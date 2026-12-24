@@ -3,7 +3,8 @@
 struct Blade {
     root: vec4<f32>,      // xyz, half width
     tip: vec4<f32>,       // displacement to tip, twist (flowering culms store form)
-    pigment: vec4<f32>,   // linear RGB, natural azimuth
+    pigment: vec3<f32>,   // linear RGB
+    finish: u32,          // unorm16 pair: azimuth in turns, dry leaf fraction
 }
 
 // Each removable row reaches its coarser neighbour before that batch
@@ -18,32 +19,12 @@ fn grass_row(row:f32, distance:f32, ends:vec3<f32>)->f32 {
     return mix(t,0.,f.z);
 }
 
-fn grass_hash(word:u32) -> u32 {
-    var x = word;
-    x = (x ^ (x >> 16u)) * 0x7feb352du;
-    x = (x ^ (x >> 15u)) * 0x846ca68bu;
-    return x ^ (x >> 16u);
-}
-
 // Every prefix of this two-dimensional sequence covers the patch. Independent
 // rotations and small jitter keep the triangular lattice out of the skyline.
 fn grass_offset(index:u32, key:u32) -> vec2<f32> {
     let rotation = unpack2x16unorm(grass_hash(key));
     let jitter = unpack2x16snorm(grass_hash(key + index * 239u)) * .008;
     return fract(vec2(.754877666, .569840291) * f32(index) + rotation + jitter);
-}
-
-// Value noise on a torus. A phase wrap, unlike a floating-origin rebase,
-// actually changes the numeric coordinates supplied by the caller.
-fn grass_noise(p:vec2<f32>, cells:u32) -> f32 {
-    let q = p * f32(cells);
-    let a = vec2<u32>(floor(q)) % vec2(cells);
-    let b = (a + vec2(1u)) % vec2(cells);
-    let f = fract(q);
-    let t = f * f * (3. - 2. * f);
-    let key = vec4(a.x,b.x,a.x,b.x) + vec4(a.yy,b.yy) * 65537u;
-    let v = vec4<f32>(vec4(grass_hash(key.x),grass_hash(key.y),grass_hash(key.z),grass_hash(key.w))) / 4294967296.;
-    return mix(mix(v.x,v.y,t.x),mix(v.z,v.w,t.x),t.y);
 }
 
 // wind.xy is the current velocity. wind.zw is the weather system's
@@ -72,13 +53,15 @@ fn grass_form(override_form:u32, straw:f32, shade:f32, clump:f32, tuft:f32, vari
     return 0u;
 }
 
-// A cool lower canopy and warm translucent new leaves. All values are linear.
-fn grass_pigment(ripe:f32, shade:f32, vigor:f32, hue:f32, season:f32) -> vec3<f32> {
+// Living leaves and hollow, weathered stems respond differently to
+// species and regional pigment. These are linear reflectances.
+fn grass_green(shade:f32, vigor:f32, hue:f32) -> vec3<f32> {
     let fresh = mix(vec3(.047,.177,.016), vec3(.197,.387,.039), hue);
     let glade = mix(fresh, vec3(.034,.133,.049), shade*.74);
-    let summer = glade * mix(vec3(.64,.79,.83),vec3(1.19,1.14,.93),vigor);
-    let straw = mix(vec3(.214,.143,.037),vec3(.62,.464,.162),hue);
-    let late = smoothstep(.31,.59,season) * (1. - smoothstep(.82,1.,season));
-    let gold = smoothstep(.14,.94,ripe + .62*late + .17*(1.-vigor));
-    return mix(summer,straw,gold);
+    return glade * mix(vec3(.64,.79,.83),vec3(1.19,1.14,.93),vigor);
+}
+
+fn grass_straw(hue:f32, clump:f32)->vec3<f32> {
+    let stem = mix(vec3(.255,.104,.032),vec3(.74,.463,.18),hue);
+    return mix(stem,vec3(.76,.62,.37),clump*.36+.12*hue);
 }

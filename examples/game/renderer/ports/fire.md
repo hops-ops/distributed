@@ -42,13 +42,15 @@ of the west trench in `pit.-6.0` and checks the player remains grounded.
 
 ## Live woodland and workshops
 
-The room authority surveys a 10×10 fuel grid every quarter second. Laser
-contacts and deterministic lightning can ignite dry, unflooded fuel. The
-ignition gate samples the actual ground point. Active fire uses local rain
-for every cell's cooling, moisture and regrowth, with wind-directed spread.
-Outgoing embers sample wind and rain at the shared boundary lane. F douses a
-reachable fire and leaves a wet firebreak. Persisted heat, char and moisture
-control damage, crops, orchard recovery and the rendered vegetation succession.
+The [burnout measurements](fire-behavior.md) compare the original
+four-metre cutoff with the current per-metre fuel model. The room surveys
+a 10 × 10 grid every quarter second and integrates affected sites at 60 Hz.
+Laser contacts and deterministic lightning test the actual point of impact.
+Green leaves, cured stems, fallen litter and wood feed separate gas and
+carbon reactions. Slopes and wind bias contact with immediate neighbors.
+Dry firebrands can cross gaps. Local rain, snow, dousing and inundation
+change which stems remain receptive. Burn damage follows release at the
+player's feet. The orchard and each crop recover from their own losses.
 
 **Find dry fuel** in the [world atlas](http://localhost:5173/#map/-88/-94/tree)
 uses the same Rust survey as the simulation in a background worker. It
@@ -73,19 +75,20 @@ saved fuel moisture. It generates no new burning heat or ember relay. The
 stored strike timestamp prevents replay after dousing or restart. Durable
 ember deliveries and ice fractures are described in [seams.md](seams.md).
 
-The WebGPU renderer reconstructs a moving front inside the cells the room
-reports as burning. The shared Rust `Fireline` follows connected one-metre
-fuel samples across room edges. Wind changes the arrival time. Water, cliffs,
-walls and paving interrupt the path. A separate ignition can start a new
-front. Dousing clears heat immediately. The grass and soil read the same
-heat and char field, so the grass disappears as the flames reach it. These
-presentation timings leave damage, ignition and recovery on the server.
+The WebGPU client uses the room's reached mask and reported ages. The
+Rust `Fireline` smooths the local release, glow and smoke independently.
+Water cuts the affected metres immediately. The ground and grass use
+reported biomass loss, so cooling ash stays bare until growth returns.
+Signed world coordinates keep moving gusts and smoke continuous through
+an origin change. Neighboring sources form groups which split around
+gaps and reunite without restarting the surviving flames.
 
-One instanced draw covers the advancing flames within 48 m of the camera,
-with space for 8,192 roots. The shared burn field uses at most 84,100 bytes
-across 25 rooms and skips uploads on unchanged frames. The renderer also
-uses at most 18 local flame volumes and 11 ash volumes from one resident
-pool. Flame origins follow surveyed trees, crops or seeded vegetation.
+One instanced draw covers advancing flames within 48 m, with space for
+8,192 roots. The shared burn field uses up to 164,100 bytes across 25 rooms.
+Unchanged frames skip uploads. The renderer budgets 18 nearby volume
+proxies for burning trunks, older room observations and lofted smoke.
+Detached smoke drifts, thins and can outlive its source. Dropping a
+low-ranked plume leaves the ground fire intact. Ash has 11 separate slots.
 The separate volcanic ash run uses a seeded `AshFlow`
 route over the lava cut with a moving basal head, rising backwash and trailing
 billows. Rain reduces its intensity and wind bends the suspended cloud.

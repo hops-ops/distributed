@@ -6,11 +6,11 @@ use distributed_game_world::combustion::fireline::{offset, Patch, SAMPLES};
 // At most one root per square metre within a 48 m disc, including the rim.
 const CAPACITY: usize = 8192;
 const HEADER: usize = 16;
-const BYTES: usize = 32;
+const BYTES: usize = 48;
 
 struct Flame {
     distance: f32,
-    data: [f32; 8],
+    data: [f32; 12],
 }
 
 pub(super) struct FireBed {
@@ -24,13 +24,17 @@ fn ribbon() -> Result<BufferGeometry, String> {
     let mut xyz = Vec::new();
     let mut uv = Vec::new();
     let mut indices = Vec::new();
-    for (row, t) in [0., 0.16, 0.38, 0.65, 1.].into_iter().enumerate() {
+    // Resolve the curl between the root and tip. A handful of long
+    // segments leave sharp elbows when viewed along the wind.
+    const SEGMENTS: u32 = 10;
+    for row in 0..=SEGMENTS {
+        let t = row as f32 / SEGMENTS as f32;
         for side in [-1., 1.] {
             xyz.extend([side, t, 0.]);
             uv.extend([side, t]);
         }
         if row > 0 {
-            let j = (row * 2) as u32;
+            let j = row * 2;
             indices.extend([j - 2, j - 1, j, j, j - 1, j + 1]);
         }
     }
@@ -86,21 +90,61 @@ impl FireBed {
         })
     }
 
-    pub(super) fn gather(&mut self, cell: &Burn, patch: &Patch, eye: Vector3) {
+    pub(super) fn gather(
+        &mut self,
+        cell: &Burn,
+        patch: &Patch,
+        eye: Vector3,
+        ground: Option<(&RoomTerrain, distributed_game_world::ecology::WaterField)>,
+        [trunk_roots, wet_roots]: [u16; 2],
+    ) {
         let [x, y] = scorch::corner(cell.key);
         for i in 0..SAMPLES {
+            if wet_roots & (1 << i) != 0 {
+                continue;
+            }
             let Scar { heat, char } = patch.sample(i);
-            if heat < 0.17 {
+            let rich = patch.emission(i);
+            let basal_litter = trunk_roots & (1 << i) != 0;
+            let rising = rich.map_or(heat, |s| s.release * if basal_litter { 0.24 } else { 1. });
+            if rich.map_or(rising < 0.17, |_| rising < 0.0025) {
                 continue;
             }
             let [u, v] = offset(i);
+            let key = grid::hash32(cell.id ^ (i as u32).wrapping_mul(0x9e37_79b9));
+            let seed = grid::unit(key);
+            let mut point = [x + u, y + v];
+            let mut height = patch.bed[i];
+            if let Some((terrain, water)) = ground {
+                let jitter = |salt| grid::unit(grid::hash32(key ^ salt)) - 0.5;
+                // The whole support square is surveyed. Keep variation inside
+                // that square and take the height at the actual tuft.
+                let shifted = [
+                    point[0] + jitter(0x90ef) * 0.66,
+                    point[1] + jitter(0xd824) * 0.66,
+                ];
+                if let Some((altitude, _)) = terrain
+                    .surface(shifted[0], shifted[1])
+                    .filter(|(_, slope)| slope[0].hypot(slope[1]) < 1.2)
+                {
+                    if altitude > water.at(living::uv(shifted)) + 0.025 {
+                        point = shifted;
+                        height = altitude;
+                    }
+                }
+            }
             let foot = cell.origin
-                + Vector3::new(f64::from(x + u), patch.bed[i].into(), -f64::from(y + v));
+                + Vector3::new(f64::from(point[0]), height.into(), -f64::from(point[1]));
             let distance = foot.distance(eye) as f32;
             if distance >= 48. {
                 continue;
             }
-            let seed = grid::unit(grid::hash32(cell.id ^ (i as u32).wrapping_mul(0x9e37_79b9)));
+            let [east, north] = [
+                cell.key[0] as f64 * 4. + f64::from(u),
+                cell.key[1] as f64 * 4. + f64::from(v),
+            ];
+            let phase = |x: f64| x.rem_euclid(std::f64::consts::TAU) as f32;
+            let [wx, wy] = patch.wind();
             self.flames.push(Flame {
                 distance,
                 data: [
@@ -108,31 +152,40 @@ impl FireBed {
                     foot.y as f32,
                     foot.z as f32,
                     seed,
-                    heat,
+                    rising,
                     char,
-                    cell.flow[0],
-                    cell.flow[1],
+                    wx,
+                    -wy,
+                    rich.map_or(0., |s| if s.wood { 2. } else { 1. }),
+                    phase(0.23 * east + 0.31 * north),
+                    phase(-0.48 * east + 0.34 * north),
+                    grid::unit(grid::hash32(key ^ 0xa8cf_de73)),
                 ],
             });
         }
     }
 
-    pub(super) fn draw(&mut self, gpu: &mut GpuApp, time: f32) -> Result<(), String> {
+    pub(super) fn draw(&mut self, gpu: &mut GpuApp, time: f32) -> Result<[usize; 2], String> {
+        let clipped = self.flames.len().saturating_sub(CAPACITY);
+        let order = |a: &Flame, b: &Flame| {
+            b.distance
+                .total_cmp(&a.distance)
+                .then(a.data[3].total_cmp(&b.data[3]))
+        };
+        if clipped > 0 {
+            self.flames.select_nth_unstable_by(clipped, order);
+            self.flames.drain(..clipped);
+        }
         let count = self.flames.len();
-        debug_assert!(count <= CAPACITY);
         if count != 0 {
             // Back to front in one instanced draw. The secondary key keeps
             // the order deterministic when roots are equidistant.
-            self.flames.sort_unstable_by(|a, b| {
-                b.distance
-                    .total_cmp(&a.distance)
-                    .then(a.data[3].total_cmp(&b.data[3]))
-            });
+            self.flames.sort_unstable_by(order);
             self.bytes.clear();
             self.bytes.reserve(HEADER + count * BYTES);
             self.bytes.extend_from_slice(&time.to_le_bytes());
             self.bytes.resize(HEADER, 0);
-            for f in self.flames.drain(..).take(CAPACITY) {
+            for f in self.flames.drain(..) {
                 for value in f.data {
                     self.bytes.extend_from_slice(&value.to_le_bytes());
                 }
@@ -145,8 +198,8 @@ impl FireBed {
             .scene_mut()
             .get_mut(self.node)
             .map_err(|e| e.to_string())?;
-        batch.instance_count = Some(count.min(CAPACITY) as u32);
+        batch.instance_count = Some(count as u32);
         batch.visible = count > 0;
-        Ok(())
+        Ok([count, clipped])
     }
 }

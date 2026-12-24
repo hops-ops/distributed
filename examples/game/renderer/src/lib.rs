@@ -71,6 +71,9 @@ mod render;
 #[cfg(any(target_arch = "wasm32", test))]
 mod textures;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/environment/verge.rs"]
+mod verge;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/water/contact.rs"]
 mod water_contact;
 
@@ -79,6 +82,9 @@ use glam::DVec3 as Vector3;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/lightning/model.rs"]
 mod lightning_model;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/wildfire/incident.rs"]
+mod wildfire_incident;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod habitat;

@@ -1,18 +1,22 @@
 //! Seeded, room-local sun temple remains. The stonework stays inside the
 //! collision footprints and trees spread their branches above head height.
 use crate::wall_layout::{wall_pieces, WallPiece};
+#[cfg(test)]
+use distributed_game_world::architecture::Region;
 use distributed_game_world::architecture::{
-    add, blend, gateway, plan_settlement, rock_cut, tint, BuildingStyle, Color, FireBowl,
-    Mesh as Architecture, ObjectKind, ObjectSite, Palette, PavedDeck, Point, Random, Recipe,
-    Region, SiteSurvey, Surface, BRONZE, DEEP_TEAL, GOLD, TEAL,
+    add, blend, gateway, rock_cut, tint, BuildingStyle, Color, FireBowl, Mesh as Architecture,
+    Palette, PavedDeck, Point, Random, Recipe, Surface, BRONZE, DEEP_TEAL, GOLD, TEAL,
 };
+#[cfg(any(test, target_arch = "wasm32"))]
+use game_sim::mobpit::DWELLING_FOUNDATION_LOOK;
 use game_sim::{
     arena::HALF,
     grid,
     mobpit::{
         drainage::{offshore_room, BASIN},
-        PitRoomContext, PitRoomLayout, Platform, Ramp, RoomTerrain, DOOR_HALF,
-        DWELLING_FOUNDATION_LOOK, WALL_HEIGHT, WALL_THICKNESS,
+        roads::{region, settlement_recipes},
+        PitRoomContext, PitRoomLayout, Platform, Ramp, RoomTerrain, DOOR_HALF, WALL_HEIGHT,
+        WALL_THICKNESS,
     },
 };
 use std::f32::consts::FRAC_PI_2;
@@ -22,6 +26,7 @@ mod coastal;
 #[cfg(any(target_arch = "wasm32", test))]
 mod homes;
 mod roads;
+use roads::Dressing;
 pub(crate) mod tree_cover;
 pub(crate) mod windows;
 // Mirror the thirteen environment surface IDs for a reference building.
@@ -35,15 +40,6 @@ pub(crate) use roads::RoadNetwork;
 
 pub(crate) fn natural_wall(ctx: &PitRoomContext, piece: &WallPiece) -> bool {
     boundary::span(ctx, piece).is_some_and(|span| span.treatment == boundary::Treatment::Rock)
-}
-
-fn region(biome: u8) -> Region {
-    match biome {
-        0 => Region::Highlands,
-        1 => Region::Steppe,
-        2 => Region::Forest,
-        _ => Region::Meadow,
-    }
 }
 
 /// Map a wall-local (length, height, depth) frame to room coordinates.
@@ -448,7 +444,7 @@ pub(crate) fn build(
 ) -> Architecture {
     let sites = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
     let plan = settlement_plan(ctx, layout, terrain, &sites, false);
-    assemble(ctx, layout, terrain, &plan, None, None, |_, _| {})
+    assemble(ctx, layout, terrain, &plan, None, None, |_, _| {}).0
 }
 
 /// Keep both halves of an arch in the lower owner's stone, even when the
@@ -471,7 +467,8 @@ pub(crate) fn build_styled(
 ) -> (Architecture, Vec<u8>) {
     let sites = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
     let plan = settlement_plan(ctx, layout, terrain, &sites, style.is_some());
-    finish_parts(ctx, layout, terrain, &plan, style, None)
+    let (mesh, tags, _) = finish_parts(ctx, layout, terrain, &plan, style, None);
+    (mesh, tags)
 }
 
 /// Separate the renewable crowns from the permanent built surfaces while
@@ -490,6 +487,7 @@ pub(crate) fn build_living(
 
 /// Reuse the same surveyed recipes and pavement mask for architecture and
 /// vegetation. Terrain and gameplay allocation are immutable for a chunk.
+#[cfg(test)]
 pub(crate) fn build_living_with_plan(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
@@ -497,9 +495,21 @@ pub(crate) fn build_living_with_plan(
     plan: &SettlementPlan,
     style: Option<&BuildingStyle>,
 ) -> (Architecture, Vec<u8>, Architecture) {
-    let mut trees = Architecture::default();
-    let (mesh, tags) = finish_parts(ctx, layout, terrain, plan, style, Some(&mut trees));
+    let (mesh, tags, trees, _) = build_stonework(ctx, layout, terrain, plan, style);
     (mesh, tags, trees)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn build_stonework(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    plan: &SettlementPlan,
+    style: Option<&BuildingStyle>,
+) -> (Architecture, Vec<u8>, Architecture, Dressing) {
+    let mut trees = Architecture::default();
+    let (mesh, tags, dressing) = finish_parts(ctx, layout, terrain, plan, style, Some(&mut trees));
+    (mesh, tags, trees, dressing)
 }
 
 fn finish_parts(
@@ -509,9 +519,9 @@ fn finish_parts(
     plan: &SettlementPlan,
     style: Option<&BuildingStyle>,
     trees: Option<&mut Architecture>,
-) -> (Architecture, Vec<u8>) {
+) -> (Architecture, Vec<u8>, Dressing) {
     let mut overrides = Vec::new();
-    let mesh = assemble(ctx, layout, terrain, plan, style, trees, |range, stone| {
+    let (mesh, dressing) = assemble(ctx, layout, terrain, plan, style, trees, |range, stone| {
         if stone != layout.biome {
             overrides.push((range, stone));
         }
@@ -526,81 +536,24 @@ fn finish_parts(
             }
         }
     }
-    (mesh, tags)
-}
-
-/// Survey an entire site's reserved circle, including shoreline access.
-/// Heights and slopes come from the same field that players stand on.
-fn site_surveys(terrain: &RoomTerrain, sites: &[ObjectSite]) -> Vec<SiteSurvey> {
-    let wet = terrain
-        .heights
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &h)| {
-            (h > -100. && h < BASIN.level()).then_some([
-                terrain.min_x + (i % usize::from(terrain.nx)) as f32 * terrain.cell,
-                terrain.min_y + (i / usize::from(terrain.nx)) as f32 * terrain.cell,
-            ])
-        })
-        .collect::<Vec<_>>();
-    sites
-        .iter()
-        .map(|site| {
-            let [x, z] = site.center;
-            let (elevation, _) = terrain.surface(x, z).unwrap_or_default();
-            let mut dry = 0.;
-            let mut access = 0.;
-            let mut lo = f32::INFINITY;
-            let mut hi = f32::NEG_INFINITY;
-            for i in 0..9 {
-                let a = std::f32::consts::TAU * i as f32 / 8.;
-                let r = if i == 8 { 0. } else { site.radius };
-                if i < 8 {
-                    let r = site.radius + 1.8;
-                    if terrain
-                        .surface(x + r * a.cos(), z + r * a.sin())
-                        .is_some_and(|(h, slope)| {
-                            h > BASIN.level() + 0.09 && slope[0].hypot(slope[1]) < 0.65
-                        })
-                    {
-                        access += 1.;
-                    }
-                }
-                if let Some((h, _)) = terrain.surface(x + r * a.cos(), z + r * a.sin()) {
-                    lo = lo.min(h);
-                    hi = hi.max(h);
-                    if h > BASIN.level() + 0.06 {
-                        dry += 1.;
-                    }
-                }
-            }
-            let water_distance = wet
-                .iter()
-                .map(|p| (p[0] - x).hypot(p[1] - z))
-                .fold(24., f32::min);
-            let gate_distance = [(HALF, 0.), (-HALF, 0.), (0., HALF), (0., -HALF)]
-                .into_iter()
-                .map(|(u, v)| (u - x).hypot(v - z))
-                .fold(50., f32::min);
-            SiteSurvey {
-                elevation,
-                slope: ((hi - lo) / (2. * site.radius)).max(0.),
-                water_distance,
-                gate_distance,
-                dry_fraction: dry / 9.,
-                access_fraction: access / 8.,
-            }
-        })
-        .collect()
+    (mesh, tags, dressing)
 }
 
 pub(crate) struct SettlementPlan {
     recipes: Vec<Recipe>,
     pub(crate) roads: RoadNetwork,
     pub(crate) authored: bool,
+    preview_roads: bool,
 }
 
 impl SettlementPlan {
+    /// Fuel can reuse the canonical routes directly. An authored preview
+    /// can still show an approach to a building promoted from a solid site.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn canonical_roads(&self) -> Option<&RoadNetwork> {
+        (!self.preview_roads).then_some(&self.roads)
+    }
+
     /// Use the final recipes, including a house adapted to a dry secondary
     /// site. The original obstacle kind alone cannot identify these houses.
     pub(crate) fn homes<'a>(
@@ -622,70 +575,6 @@ fn recipe_homes<'a>(
         .map(|(_, obstacle)| [obstacle.x, obstacle.y])
 }
 
-/// Select the exact reserved sites and authored facade promotion before
-/// building the road network, vegetation masks or mesh. The world location
-/// hint can ask the same questions for an unstreamed tile.
-fn settlement_recipes(
-    ctx: &PitRoomContext,
-    layout: &PitRoomLayout,
-    terrain: &RoomTerrain,
-    authored_style: bool,
-) -> Vec<Recipe> {
-    let sites: Vec<_> = layout
-        .obstacles
-        .iter()
-        .map(|o| ObjectSite {
-            center: [o.x, o.y],
-            radius: o.r,
-            kind: match o.look {
-                1 => ObjectKind::Boulder,
-                2 => ObjectKind::Tree,
-                3 => ObjectKind::Crystal,
-                DWELLING_FOUNDATION_LOOK => ObjectKind::Foundation,
-                _ => ObjectKind::Column,
-            },
-        })
-        .collect();
-    let surveys = site_surveys(terrain, &sites);
-    let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
-    let mut recipes = plan_settlement(seed, region(layout.biome), &sites, &surveys);
-    // Preview the facade on one existing solid site when there is no
-    // residential foundation nearby. Keep the original collision radius,
-    // regional canopy, crystals and hearths; use ordinary cover or a
-    // secondary building on dry accessible ground.
-    if authored_style && !recipes.contains(&Recipe::House) {
-        let eligible = |i: usize, site: &ObjectSite| {
-            site.radius >= 0.8
-                && surveys[i].dry_fraction >= 0.78
-                && surveys[i].slope < 0.5
-                && !matches!(site.kind, ObjectKind::Tree | ObjectKind::Crystal)
-                && !matches!(recipes[i], Recipe::Crystal | Recipe::Altar)
-        };
-        let mut candidates = sites
-            .iter()
-            .enumerate()
-            .filter(|(i, s)| eligible(*i, s))
-            .map(|(i, s)| {
-                let preference = match recipes[i] {
-                    Recipe::Column
-                    | Recipe::Boulder
-                    | Recipe::Pavilion
-                    | Recipe::Colonnade
-                    | Recipe::Guildhall
-                    | Recipe::Market => 4.,
-                    _ => 1.,
-                };
-                (i, preference + s.radius.min(3.5))
-            })
-            .collect::<Vec<_>>();
-        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
-        if let Some(&(i, _)) = candidates.first() {
-            recipes[i] = Recipe::House;
-        }
-    }
-    recipes
-}
-
 pub(crate) fn settlement_plan(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
@@ -693,29 +582,29 @@ pub(crate) fn settlement_plan(
     living: &game_sim::mobpit::living::Sites,
     authored_style: bool,
 ) -> SettlementPlan {
-    let recipes = settlement_recipes(ctx, layout, terrain, authored_style);
-    let garden = living.garden.map(|garden| {
-        let [x, z] = garden.center;
-        let [w, d] = if garden.east_west {
-            [2.6, 1.8]
-        } else {
-            [1.8, 2.6]
-        };
-        ([x - w, z - d], [x + w, z + d])
-    });
-    let roads = RoadNetwork::plan(
-        layout,
-        terrain,
-        &recipes,
-        garden,
-        living.smithy,
-        living.tree,
-        living.ledge(),
-    );
+    let mut recipes = settlement_recipes(ctx, layout, terrain, false);
+    let mut roads = RoadNetwork::for_room(layout, terrain, &recipes, living);
+    let mut preview_roads = false;
+    if authored_style && !recipes.contains(&Recipe::House) {
+        let preview = settlement_recipes(ctx, layout, terrain, true);
+        // A restyled building can keep its existing doorstep and approach.
+        // A facade promoted from an isolated solid site still needs the
+        // preview's own direct approach to the rest of the settlement.
+        preview_roads = recipes
+            .iter()
+            .zip(&preview)
+            .zip(roads.approaches())
+            .any(|((base, preview), approach)| base != preview && approach.is_none());
+        if preview_roads {
+            roads = RoadNetwork::for_room(layout, terrain, &preview, living);
+        }
+        recipes = preview;
+    }
     SettlementPlan {
         recipes,
         roads,
         authored: authored_style,
+        preview_roads,
     }
 }
 
@@ -739,7 +628,7 @@ fn assemble(
     style: Option<&BuildingStyle>,
     mut trees: Option<&mut Architecture>,
     mut record_finish: impl FnMut(std::ops::Range<usize>, u8),
-) -> Architecture {
+) -> (Architecture, Dressing) {
     debug_assert_eq!(plan.authored, style.is_some());
     let mut mesh = Architecture::default();
     let mut rng = Random::new(grid::mix(ctx.seed, 7219, ctx.x, ctx.y));
@@ -785,7 +674,7 @@ fn assemble(
     let visual_region = region(layout.biome);
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
     let roads = &plan.roads;
-    roads.pave(&mut mesh, terrain, &palette, seed);
+    let dressing = roads::pave(roads, &mut mesh, terrain, &palette, seed);
     for (i, (o, recipe)) in layout
         .obstacles
         .iter()
@@ -794,7 +683,7 @@ fn assemble(
     {
         let origin = [o.x, height(terrain, o.x, o.y), o.y];
         let key = grid::hash32(seed ^ (i as u32).wrapping_mul(0x9e37_79b9));
-        let facing = roads.approaches[i];
+        let facing = roads.approaches()[i];
         if recipe == Recipe::Tree {
             if let Some(trees) = trees.as_deref_mut() {
                 recipe.emit_facing(trees, origin, o.r, visual_region, key, facing);
@@ -841,7 +730,7 @@ fn assemble(
     // A small corner shoal may be the only solid surface in open sea.
     // Preserve it for collision without erecting a chain of burning hearths.
     if offshore_room(ctx.seed, (ctx.x, ctx.y)) {
-        return mesh;
+        return (mesh, dressing);
     }
     // The rare layout with fewer than two obstacles still has corner posts.
     // These small wall-top dishes are outside the traversal area.
@@ -870,7 +759,7 @@ fn assemble(
             radius: 0.14,
         });
     }
-    mesh
+    (mesh, dressing)
 }
 
 /// Layer codes used by masonry.wgsl. The four regional stones lead the
@@ -1261,7 +1150,7 @@ mod tests {
                     *recipe == Recipe::House
                 );
             }
-            assert_eq!(plan.roads.approaches, roads.approaches);
+            assert_eq!(plan.roads.approaches(), roads.approaches());
             for y in -40..40 {
                 for x in -40..40 {
                     let p = [x as f32 * 0.5 + 0.25, y as f32 * 0.5 + 0.25];
@@ -1344,7 +1233,7 @@ mod tests {
                 &mut expected,
                 origin,
                 o.r,
-                roads.approaches[i].unwrap_or(0.),
+                roads.approaches()[i].unwrap_or(0.),
                 key,
             );
             let find = |mesh: &Architecture| {
@@ -1448,6 +1337,8 @@ mod tests {
     fn concept_previews_use_existing_clear_solid_sites_and_preserve_trees() {
         let mut promoted = 0;
         let mut trees = 0;
+        let mut kept_routes = 0;
+        let mut preview_routes = 0;
         for y in -4..=0 {
             for x in -3..=1 {
                 let ctx = PitRoomContext {
@@ -1457,8 +1348,11 @@ mod tests {
                 };
                 let layout = pit_room(&ctx);
                 let ground = terrain(&ctx);
-                let (regional, _) = settlement(&ctx, &layout, &ground, false);
-                let (authored, roads) = settlement(&ctx, &layout, &ground, true);
+                let (regional, original_roads) = settlement(&ctx, &layout, &ground, false);
+                let sites = game_sim::mobpit::living::Sites::new(&ctx, &layout, &ground);
+                let plan = settlement_plan(&ctx, &layout, &ground, &sites, true);
+                let roads = &plan.roads;
+                let authored = &plan.recipes;
                 let mut changes = 0;
                 for (i, obstacle) in layout.obstacles.iter().enumerate() {
                     if obstacle.look == 2 {
@@ -1470,6 +1364,15 @@ mod tests {
                     }
                     changes += 1;
                     promoted += 1;
+                    if original_roads.approaches()[i].is_some() {
+                        assert!(plan.canonical_roads().is_some());
+                        assert_eq!(roads.tiles(), original_roads.tiles());
+                        kept_routes += 1;
+                    } else {
+                        assert!(plan.canonical_roads().is_none());
+                        assert!(roads.approaches()[i].is_some());
+                        preview_routes += 1;
+                    }
                     assert_eq!(authored[i], Recipe::House);
                     assert!(matches!(obstacle.look, 0 | 1));
                     assert!(!matches!(regional[i], Recipe::Altar | Recipe::Crystal));
@@ -1492,7 +1395,7 @@ mod tests {
                         &mut mesh,
                         origin,
                         obstacle.r,
-                        roads.approaches[i].unwrap_or(0.),
+                        roads.approaches()[i].unwrap_or(0.),
                         99,
                     );
                     assert_eq!(mesh.placements[0].center, [obstacle.x, obstacle.y]);
@@ -1510,6 +1413,7 @@ mod tests {
                 assert!(changes <= usize::from(!regional.contains(&Recipe::House)));
             }
         }
+        assert!(kept_routes > 0 && preview_routes > 0);
         assert!(promoted > 0 && trees > 0);
     }
 
@@ -1529,7 +1433,7 @@ mod tests {
                 if o.look == DWELLING_FOUNDATION_LOOK {
                     assert_eq!(recipes[i], Recipe::House);
                     assert!(o.r >= 2.25);
-                    if roads.approaches[i].is_some() {
+                    if roads.approaches()[i].is_some() {
                         inhabited += 1;
                     }
                 }

@@ -81,22 +81,48 @@ export async function startBrowserPit() {
 	}
 }
 
-// Let the target run normally while holding back its Welcome and all
-// following packets. Preserve order when releasing the queued messages.
-export async function delayRoomAdmission(page, zone, ms, shouldDelay = () => true) {
-	await page.routeWebSocket(`**/zones/${zone}`, socket => {
-		const server = socket.connectToServer();
-		if (!shouldDelay()) return;
-		const inbox = [];
-		let released = false;
-		server.onMessage(message => {
-			if (released) return socket.send(message);
-			if (inbox.push(message) === 1) setTimeout(() => {
-				released = true;
-				for (const frame of inbox.splice(0)) socket.send(frame);
-			}, ms);
-		});
+// Hold the target's Welcome and subsequent messages in order. Playwright's
+// routeWebSocket also wraps unrelated observers. A fast handoff can close one
+// before the relay opens it, then the relay delivers into a closed socket.
+// Keep native sockets and intercept only the chosen room's incoming events.
+function holdRoomMessages({ zone, ms, nextOnly }) {
+	window.WebSocket = new Proxy(window.WebSocket, {
+		construct(NativeSocket, args, newTarget) {
+			const socket = Reflect.construct(NativeSocket, args, newTarget);
+			if (new URL(socket.url).pathname !== `/zones/${zone}`) return socket;
+			if (nextOnly) window.WebSocket = NativeSocket;
+
+			const inbox = [];
+			let timer;
+			function detach() {
+				clearTimeout(timer);
+				socket.removeEventListener('message', hold);
+				socket.removeEventListener('close', detach);
+			}
+			function release() {
+				detach();
+				for (const frame of inbox) {
+					// A handler may retire the session during the flush.
+					if (socket.readyState !== NativeSocket.OPEN) break;
+					socket.dispatchEvent(new MessageEvent('message', frame));
+				}
+			}
+			function hold(event) {
+				event.stopImmediatePropagation();
+				inbox.push({ data: event.data, origin: event.origin });
+				if (inbox.length === 1) timer = setTimeout(release, ms);
+			}
+			socket.addEventListener('message', hold);
+			socket.addEventListener('close', detach);
+			return socket;
+		}
 	});
+}
+
+export async function delayRoomAdmission(page, zone, ms, { nextOnly = false } = {}) {
+	const options = { zone, ms, nextOnly };
+	if (nextOnly) await page.evaluate(holdRoomMessages, options);
+	else await page.addInitScript(holdRoomMessages, options);
 }
 
 /** Separate contexts are separate players, even when both renderer pages use localhost. */

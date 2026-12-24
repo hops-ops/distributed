@@ -61,6 +61,25 @@ fn is_seam(plate: Plate, room: (i32, i32)) -> bool {
     })
 }
 
+/// One edge site's release at the source room's survey tick.
+#[derive(Clone, Copy, Debug, PartialEq, GameRecord)]
+pub struct FireContactSample {
+    pub generation: u16,
+    pub age: f32,
+    pub release: u16,
+    pub elevation: f32,
+}
+
+/// A complete contact face, with samples ordered by set bits in the mask.
+/// Signed room ownership comes from the authenticated zone envelope.
+#[derive(Clone, Debug, PartialEq, GameRecord)]
+pub struct FireContact {
+    pub tick: u64,
+    pub revision: u16,
+    pub mask: u64,
+    pub samples: Vec<FireContactSample>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, GameRecord)]
 pub struct Fracture {
     pub plate: Plate,

@@ -260,7 +260,7 @@ pub use falls::FallSite;
 mod dry_fuel;
 mod fuel;
 pub use dry_fuel::{dry_fuel, DryFuel, DryFuelFn};
-pub use fuel::{FuelSite, FuelSurvey};
+pub use fuel::{FuelSample, FuelSeason, FuelSite, FuelSurvey};
 mod ice;
 pub use ice::{
     ice_cover, ice_line, ice_thickness, snowline_height, thickness_for_cover, IceSite, SOLID_COVER,

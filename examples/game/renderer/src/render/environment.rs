@@ -10,6 +10,9 @@ use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
 const FIELD_BYTES: usize =
     size_of::<atmosphere::Snapshot>() + size_of::<crate::region::Swatches>() + deposits::SIZE;
 
+mod verge;
+use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_SLOTS};
+
 mod deposits;
 mod storm;
 #[path = "underwater.rs"]
@@ -37,6 +40,11 @@ pub(super) struct Environment {
     pub foundry_fx: foundry::FoundryFx,
     pub finishes: finishes::Finishes,
     field: GpuBuffer,
+    verge: GpuBuffer,
+    verge_rooms: [Option<VergeAddress>; ROAD_SLOTS * ROAD_SLOTS],
+    verge_focus: Option<VergeAddress>,
+    verge_seed: u32,
+    verge_generation: u32,
     deposits: deposits::Deposits,
     sky: Object3D,
     relief: GpuBuffer,
@@ -195,12 +203,16 @@ impl Environment {
         let magma = magma::Magma::new(gpu, &field).await?;
         let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
-        let grass = grass::Grass::new(gpu, &field, &wildfire.scorch).await?;
+        let verge = GpuBuffer::zeroed(gpu.renderer(), ROAD_BYTES as u64, BufferAccess::Read)
+            .map_err(|e| e.to_string())?;
+        let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
         let bank = format!(
-            "{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
+            distributed_game_world::grass::CANOPY,
             water::SHORE_SHADER,
             include_str!("fire_ground.wgsl"),
+            include_str!("grass/verge.wgsl"),
             include_str!("soil.wgsl")
         );
         let gravel = gpu
@@ -213,7 +225,7 @@ impl Environment {
                 &bank,
                 include_str!("sediment.wgsl"),
                 "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
-                &[&field, &water.shore_buffer, &wildfire.scorch],
+                &[&field, &water.shore_buffer, &wildfire.scorch, &verge],
                 &[
                     (&gravel.view, &gravel.sampler),
                     (&finishes.pigment.view, &finishes.pigment.sampler),
@@ -310,6 +322,11 @@ impl Environment {
             grass,
             deposits: deposits::Deposits::default(),
             field,
+            verge,
+            verge_rooms: [None; ROAD_SLOTS * ROAD_SLOTS],
+            verge_focus: None,
+            verge_seed: 0,
+            verge_generation: 1,
             sky,
             relief,
             rain,
@@ -338,6 +355,10 @@ impl Environment {
     }
 
     pub fn set_seed(&mut self, gpu: &GpuApp, seed: u32) -> Result<(), String> {
+        self.verge_seed = seed;
+        self.verge_generation = self.verge_generation.wrapping_add(1).max(1);
+        self.verge_rooms.fill(None);
+        self.verge_focus = None;
         self.clouds.set_seed(seed);
         self.magma.set_seed(gpu, seed)?;
         self.relief
@@ -390,6 +411,19 @@ impl Environment {
         origin: Vector3,
         listener: Vector3,
     ) -> Result<(), String> {
+        let span = f64::from(ROOM_SIZE);
+        let focus = VergeAddress {
+            x: (origin.x / span).round() as i32,
+            y: (-origin.z / span).round() as i32,
+            seed: self.verge_seed,
+            authored: false,
+        };
+        if self.verge_focus != Some(focus) {
+            self.verge
+                .write(gpu.renderer(), 0, &focus.header(self.verge_generation))
+                .map_err(|e| e.to_string())?;
+            self.verge_focus = Some(focus);
+        }
         let dt = dt_ms.clamp(0., 100.) as f32 * 0.001;
         self.time += dt;
         self.cycle.step(self.weather, dt);
@@ -610,7 +644,7 @@ impl Environment {
                 (fire.id >> 16) as f32,
                 (fire.intensity as f32 * 0.52).min(1.),
                 fire.wind,
-                source.state.power as f32,
+                fire.drive.unwrap_or(source.state.power as f32),
                 fire.distance as f32,
                 pan,
                 0.8,
@@ -641,11 +675,36 @@ impl Environment {
         String,
     > {
         let ctx = &room.context;
+        let address = VergeAddress {
+            x: ctx.x,
+            y: ctx.y,
+            seed: ctx.seed,
+            authored: plan.authored,
+        };
+        let slot = address.slot();
+        if self.verge_rooms[slot] != Some(address) {
+            let page = verge_page(address, self.verge_generation, |point| {
+                plan.roads.covers(point)
+            });
+            let bytes = if page[ROAD_HEADER - 4..ROAD_HEADER] == [0; 4] {
+                &page[..ROAD_HEADER]
+            } else {
+                &page[..]
+            };
+            self.verge
+                .write(
+                    gpu.renderer(),
+                    (ROAD_HEADER + slot * ROAD_PAGE) as u64,
+                    bytes,
+                )
+                .map_err(|e| e.to_string())?;
+            self.verge_rooms[slot] = Some(address);
+        }
         let layout = &room.layout;
         let terrain = &room.terrain;
         let scars = &room.living.scars;
-        let (mut structures, mut tags, trees) =
-            architecture::build_living_with_plan(ctx, layout, terrain, plan, self.style.as_ref());
+        let (mut structures, mut tags, trees, dressing) =
+            architecture::build_stonework(ctx, layout, terrain, plan, self.style.as_ref());
         if let Some(site) = room.living.sites.garden {
             crate::habitat::append_garden_structure(&mut structures, &site, terrain, Detail::Near);
             let start = tags.len();
@@ -691,6 +750,7 @@ impl Environment {
         }
         let mut uv = architecture::facade_uv(&structures);
         architecture::windows::project_windows(&structures, &mut uv, &mut radiance);
+        dressing.project(&mut centers);
         let mut stone = mesh_from(structures.positions, uv, structures.indices)?;
         stone.set_attribute(
             "uv1",

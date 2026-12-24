@@ -478,6 +478,12 @@ fn terrain_args() -> Vec<Vec<u8>> {
         .collect()
 }
 
+// The native step test needs the movement streams alone. The parity suite
+// asks for the full trace below, including the more expensive world surveys.
+fn step_traces() -> [Value; 1] {
+    [trace::<PitStep>(pit_streams())]
+}
+
 /// Every demo step's and pure function's native trace (see the module docs).
 pub fn traces() -> Value {
     json!({
@@ -492,9 +498,7 @@ pub fn traces() -> Value {
             pure_trace::<game_sim::mobpit::RoomTerrainFn>(terrain_args()),
             pure_trace::<game_sim::mobpit::FloorPatchFn>(floor_patch_args()),
         ],
-        "steps": [
-            trace::<PitStep>(pit_streams()),
-        ],
+        "steps": step_traces(),
     })
 }
 
@@ -504,10 +508,7 @@ mod tests {
 
     #[test]
     fn traces_cover_every_step_and_collide() {
-        let traces = traces();
-        let steps = traces["steps"].as_array().unwrap();
-        assert_eq!(steps.len(), 1);
-        for step in steps {
+        for step in step_traces() {
             for stream in step["streams"].as_array().unwrap() {
                 assert_eq!(
                     stream["inputs"].as_array().unwrap().len(),

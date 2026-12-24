@@ -46,12 +46,6 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		const page = await h.browser.newPage({ viewport });
 		const errors = [];
 		page.on('pageerror', error => errors.push(error.message));
-		let delayNext = false;
-		await delayRoomAdmission(page, 'pit.24.-6', 500, () => {
-			const delay = delayNext;
-			delayNext = false;
-			return delay;
-		});
 		await page.goto(h.url + '/mobpit/?name=GhostBrowser&zone=pit.23.-6');
 		await page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable');
 		await page.evaluate(() => {
@@ -77,8 +71,8 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 			// on return trips, including while the keyboard is idle.
 			// Steer back to the centre before each measured crossing.
 			await alignWithDoorway(page);
-			if (i === 6) delayNext = true;
 			const target = i % 2 ? 'pit.23.-6' : 'pit.24.-6';
+			if (i === 6) await delayRoomAdmission(page, target, 500, { nextOnly: true });
 			const key = i % 2 ? 'KeyA' : 'KeyD';
 			await page.keyboard.down(key);
 			try {
@@ -125,9 +119,8 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		console.log('moving server ghost', { startup, returns, crossings: summary });
 		const growth = visits => median(visits.slice(3)) - median(visits.slice(0, 3));
 		assert.ok(growth(returns) <= 2, 'pending commands accumulated on return to the original room');
-		// Only the eastbound socket goes through Playwright. Compare three
-		// moving visits per direction before and after the delayed admission
-		// so a constant extra packet batch on one route cancels out.
+		// Compare three moving visits per direction before and after the
+		// delayed admission, keeping terrain and direction consistent.
 		for (const direction of [0, 1]) {
 			const visits = summary.filter((_, i) => i % 2 === direction);
 			assert.ok(growth(visits.map(s => s.pending)) <= 2, 'pending commands accumulated across handoffs');

@@ -1,6 +1,20 @@
 # Room seam disturbances
 
-Ice fractures and windborne embers cross the same signed room grid as player handoffs.
+Ice fractures, ground fire, water strikes and airborne embers use the same signed room grid as player handoffs.
+
+## Ground contact between live rooms
+
+Each of the four faces has 40 one-metre lanes. An active owner sends a mask, tick and revision with the mean release, elevation, generation and age at the contributing lanes. Its neighbor accepts only the facing owner and applies at most one exposure per lane on a later quarter-second tick. The transport allowance is two ticks. Losing contact cancels unspent lanes. Corrections cannot charge a second dose, and packets from an earlier activation cannot start a new episode. Heat cannot cross a diagonal. Each owner integrates its own mass, slope, local weather and water.
+
+A bucket sends one disk to every intersected live neighbor, including a diagonal at a corner. Each recipient transforms the center into its own room and deduplicates the event before wetting individual metres. Wet-history masks survive saves. Water that missed a tree cannot suppress a delayed strike on its trunk. Old records without a mask describe the entire patch.
+
+## Replication and recovery
+
+The `fireline` field on the room's `pit` entity uses a 30-byte ASCII header with a format tag, quarter-second clock, revision and membership mask. Each `firePatch` entity (kind 5) holds one 43–123 byte ASCII string. Byte-identical patches need no fresh delta. Observers reject superseded rows, age missing observations and reconstruct the current stage from a late baseline. The 100-character `woodland` projection remains available for older observations. New workers and generated game clients must be deployed together.
+
+A sparse checkpoint retains the fuel classes, bound water, shoots, gas, carbon, heat, emissions, ages, pending local firebrands and integration remainder. Loading validates the entire record before replacing state. Older snapshots can still supply precise or six-bit scars. Sleep ages existing pockets locally with bounded work. Ground contact never wakes an unoccupied neighbor or simulates a chain of dormant rooms.
+
+## Durable embers and ice
 
 - The authority applies a fracture immediately to the physical plate, including its one-plate overlap. Active neighbours receive prompt zone messages. Signed handoffs add only the unexpired plates shared by the two surveys and recompute support at arrival. Ordinary dry handoffs keep their original wire format.
 - Each destination has a `room-ecology/pit.x.y` celld cell. The room's fact outbox records disturbances without waiting on storage in the tick. The cell validates source, adjacency, timestamp and hop budget, then merges a single SQLite row by physical plate and by ingress lane. State remains bounded by the 10×10 plate survey and 4×10 ingress lanes. It stores no growing event log. A duplicate can't extend a fracture or reignite a consumed ember.
@@ -14,8 +28,10 @@ Ice fractures and windborne embers cross the same signed room grid as player han
   ingress rain and inundation. A historical ember cannot relay further.
   A recovered burn sets the regrowth deadline for the affected orchard
   or plot using the original event time. This keeps a subsequent harvest or
-  planting intact. Fresh fire can sustain a bounded tick window. A consumed ember stays
-  deduplicated across sleep and dousing.
+  planting intact. A fresh ignition can keep an empty room ticking for up to
+  18 seconds while gas burns or a local firebrand is airborne. A charred
+  patch alone cannot delay sleep. A consumed ember stays deduplicated
+  across sleep and dousing.
 - For a live tick gap of up to one second the authority replays at most
   four quarter-second steps. Lightning strikes encounter the same weather,
   standing water and fuel on the same step as in uninterrupted play.
@@ -29,4 +45,4 @@ Ice fractures and windborne embers cross the same signed room grid as player han
 
 The seam cell migration is v9 and the internal room view is message 16. Native hosts without celld retain prompt delivery and the signed handoff behavior.
 
-Tests cover expiry, source validation, deduplication, prior doorway format, signed carried plates, rain at a shared contact, wet and dry ignition, aged ember recovery, sleeping and active celld destinations, process restart, dormant delivery, restored masks and missed lightning. The actual headless authority scenario is `examples/game/client/tests/mobpit-seams-headless.test.mjs`.
+The [two-host test](../../server/rooms/src/zone/landscape/tests.rs) checks dropped and reordered contact, a late baseline and a water cut that leaves another burning metre in the same patch. The celld scenarios cover [durable embers and ice](../../client/tests/mobpit-seams-headless.test.mjs) and [late join, dousing, reconnect, doorway and sleep](../../client/tests/mobpit-wildfire-headless.test.mjs).

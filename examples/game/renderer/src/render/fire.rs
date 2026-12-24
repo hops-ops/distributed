@@ -20,6 +20,7 @@ pub(super) struct Emitter {
     pub distance: f64,
     pub intensity: f64,
     pub wind: f32,
+    pub drive: Option<f32>,
 }
 
 #[derive(Default)]
@@ -38,6 +39,7 @@ pub(super) struct Flames {
     next: f64,
     lamps: [Object3D; LAMPS],
     pub emitters: Vec<Emitter>,
+    light_sources: Vec<Emitter>,
 }
 
 fn key(ctx: &PitRoomContext, index: usize) -> u32 {
@@ -147,6 +149,7 @@ impl Flames {
             next: 0.,
             lamps,
             emitters: Vec::with_capacity(40),
+            light_sources: Vec::with_capacity(40),
         })
     }
 
@@ -174,7 +177,7 @@ impl Flames {
         listener: Vector3,
         sky: &atmosphere::SkyCycle,
         exposure: crate::exposure::Source,
-        burning: &[Emitter],
+        wildfire: &wildfire::Wildfire,
     ) -> Result<(), String> {
         let weather = &sky.weather;
         let t = weather.elapsed;
@@ -223,7 +226,9 @@ impl Flames {
             .write(gpu.renderer(), 0, &bytes)
             .map_err(|e| e.to_string())?;
         self.emitters.clear();
-        self.emitters.extend_from_slice(burning);
+        self.emitters.extend_from_slice(&wildfire.emitters);
+        self.light_sources.clear();
+        self.light_sources.extend_from_slice(&wildfire.lights);
         let power = (state.light * 0.75 + state.power * 0.7) * self.fuel.radiance;
         for room in rooms.values() {
             let Some(handle) = room.hearths.flames else {
@@ -267,7 +272,7 @@ impl Flames {
                 let phase = game_sim::grid::unit(variation(id)) as f64 * 7.1;
                 let flicker =
                     1. + 0.08 * (t * 11.3 + phase).sin() + 0.065 * (t * 17.6 + phase * 3.).cos();
-                self.emitters.push(Emitter {
+                let emitter = Emitter {
                     id,
                     at,
                     distance,
@@ -275,12 +280,17 @@ impl Flames {
                         * flicker
                         * f64::from(strength * (radius * 1.6).clamp(0.3, 1.2)),
                     wind: (wx.hypot(wz) / (14. * 0.082 * 0.45)).min(1.),
-                });
+                    drive: None,
+                };
+                self.emitters.push(emitter);
+                self.light_sources.push(emitter);
             }
         }
         self.emitters
             .sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance).then(a.id.cmp(&b.id)));
-        let last = self.emitters.get(LAMPS).map_or(20., |s| s.distance);
+        self.light_sources
+            .sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance).then(a.id.cmp(&b.id)));
+        let last = self.light_sources.get(LAMPS).map_or(20., |s| s.distance);
         let tint = palette(lut.light).0;
         let warm = Color(tint * tint);
         for (slot, handle) in self.lamps.iter().enumerate() {
@@ -289,7 +299,7 @@ impl Flames {
                 .get_mut(*handle)
                 .map_err(|e| e.to_string())?;
             let mut glow = 0.;
-            if let Some(lamp) = self.emitters.get(slot) {
+            if let Some(lamp) = self.light_sources.get(slot) {
                 let fade = ((last.min(20.) - lamp.distance) * 0.42).clamp(0., 1.);
                 glow = lamp.intensity * fade * (9.7 + 3. * sky.sun.night);
                 n.position = lamp.at;

@@ -198,10 +198,10 @@ pub mod botany;
 pub mod caldera;
 pub mod combustion;
 pub mod ecology;
-#[cfg(feature = "presentation")]
 pub mod grass;
 #[cfg(feature = "presentation")]
 pub mod horizon;
+pub mod settlement;
 #[cfg(feature = "presentation")]
 pub mod sound;
 #[cfg(feature = "presentation")]

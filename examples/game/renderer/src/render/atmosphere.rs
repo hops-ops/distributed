@@ -1,9 +1,10 @@
 //! The adapter selects a local visual clock and maps borough weather onto
 //! physical targets. The world simulation and the sky tables are reusable.
 use super::*;
+use distributed_game_world::grass::Season as GrassSeason;
 use distributed_game_world::weather::forecast::{Light as Sunlight, Preset, Weather};
 
-pub(super) const VECTORS: usize = 13;
+pub(super) const VECTORS: usize = 14;
 pub(super) type Snapshot = [[f32; 4]; VECTORS];
 // One allocation for each baked field. A const slice can be emitted in
 // both codegen units when WebGL and WebGPU borrow the same large image.
@@ -219,6 +220,8 @@ impl SkyCycle {
             self.season,
             s.moonlight as f32,
         ];
+        let [drying, autumn, litter] = GrassSeason::at(self.season).parameters();
+        out[13] = [drying, autumn, litter, GrassSeason::flowering(self.season)];
     }
     pub fn apply(&self, gpu: &mut GpuApp, light: f64) -> Result<(), String> {
         let s = self.sun;

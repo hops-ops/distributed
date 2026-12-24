@@ -13,6 +13,7 @@ struct Climate {
     strike: vec4<f32>, // direction XYZ, return stroke
     optics: vec4<f32>, // flash, rainbow, season, moonlight
     dome: vec4<f32>, // two panorama pages, interpolation, authored formation
+    grass: vec4<f32>, // drying, autumn curing, winter litter, flowering
     region_stone: vec4<f32>, // normalized pigment RGB, optional material strength
     region_earth: vec4<f32>,
     region_timber: vec4<f32>,

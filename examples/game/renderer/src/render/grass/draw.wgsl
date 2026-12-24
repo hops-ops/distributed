@@ -11,7 +11,7 @@ var<private> blade_t:f32;
 fn grass_chaff(p:vec3<f32>,light:f32,blade:Blade,axis:vec3<f32>,size:f32)->vec3<f32> {
     let wet = climate.field.z+climate.heat.x+climate.haze.w;
     if size<=0. || wet>=.45 || climate.edge.w>0. || turf.eye.w<=0. {return vec3(0.);}
-    let v = unpack4x8unorm(grass_hash(bitcast<u32>(blade.pigment.w)^bitcast<u32>(blade.tip.w)));
+    let v = unpack4x8unorm(grass_hash((blade.finish & 65535u)^bitcast<u32>(blade.tip.w)));
     let age = fract(climate.field.x*(.067+.06*v.x)+v.y)/.175;
     if age>=1. {return vec3(0.);}
     let wind = normalize(climate.wind.xy+vec2(.001,.002));
@@ -37,7 +37,7 @@ fn grass_spike(p:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     if blade.root.w>=0. {return vec3(0.);}
     let end = blade.tip.xyz;
     let axis = normalize(vec3(end.x*1.82,end.y-.34*length(end.xz),end.z*1.82));
-    let angle = blade.pigment.w;
+    let angle = unpack2x16unorm(blade.finish).x*6.2831853;
     let a = normalize(cross(axis,vec3(cos(angle),.015,sin(angle)))+vec3(.00001));
     let b = cross(axis,a);
     let fade = 1.-smoothstep(8.,11.5,length(u.camera.xyz-blade.root.xyz));
@@ -68,7 +68,8 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     let bow = length(tip.xz)*.34;
     let shape = vec3(tip.x*(.18+.82*t),tip.y+bow*(1.-t),tip.z*(.18+.82*t));
     let tangent = normalize(vec3(tip.x*(.18+1.64*t),tip.y+bow*(1.-2.*t),tip.z*(.18+1.64*t)));
-    let azimuth = blade.pigment.w + select(blade.tip.w,0.,blade.root.w<0.)*t;
+    let finish = unpack2x16unorm(blade.finish);
+    let azimuth = finish.x*6.2831853 + select(blade.tip.w,0.,blade.root.w<0.)*t;
     let axis = vec3(-sin(azimuth),0.,cos(azimuth));
     let edge = normalize(axis - tangent*dot(tangent,axis) + vec3(.00001));
     let view = normalize(u.camera.xyz-blade.root.xyz+vec3(.00001));
@@ -79,7 +80,15 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     let profile = select((1.-t)*(.90+.97*t),1.-t*.2,blade.root.w<0.);
     let offset = lateral * abs(blade.root.w) * profile * uv.x;
     blade_normal = normalize(cross(edge,tangent)+edge*(uv.x*.32));
-    blade_tint = vec4(blade.pigment.xyz,1.-smoothstep(3.,14.,reach));
+    // The last green stays at the crown. Dry tips become a pale, fibrous
+    // buff while the sheaths near the soil weather to a darker umber.
+    let dry = finish.y;
+    let bleaching = smoothstep(.68,1.39,t+dry*.78)*dry;
+    let value = dot(blade.pigment,vec3(.39,.51,.10));
+    let paper = value*vec3(1.68,1.29,.72);
+    let sheath = mix(vec3(1.),vec3(.84,.54,.39),dry*(1.-t)*(1.-t));
+    let pigment = mix(blade.pigment*sheath,paper,bleaching*.85);
+    blade_tint = vec4(pigment,1.-smoothstep(3.,14.,reach));
     return blade.root.xyz + shape*t + offset;
 }
 

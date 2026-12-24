@@ -59,8 +59,17 @@ fn flame_harm_only_reaches_dry_nearby_grounded_travellers() {
         }),
         0
     );
+    let dry = land.field;
     land.field = WaterField([fuel.elevation + 0.05; 4]);
     assert_eq!(land.harm(state), 0);
+    land.field = dry;
+    let mut hp = PLAYER_HP;
+    assert_eq!(
+        land.action(state, &mut hp),
+        Some("Fire doused · wet ground")
+    );
+    assert_eq!(land.harm(state), 0);
+    assert_eq!(land.action(state, &mut hp), None);
 }
 
 fn reopen(land: &Landscape, gap: u32) -> Landscape {
@@ -91,7 +100,9 @@ fn repeated_room_wakes_keep_fractional_fuel_and_legacy_snapshot_compatibility() 
     let saved = serde_json::to_value(land.snapshot()).unwrap();
     assert!(saved.get("precise_fire").is_some());
     let mut legacy = saved.clone();
-    legacy.as_object_mut().unwrap().remove("precise_fire");
+    for field in ["precise_fire", "fire_checkpoint", "fire_ms"] {
+        legacy.as_object_mut().unwrap().remove(field);
+    }
     let mut old = patch(5, -17, START);
     old.restore(serde_json::from_value(legacy).unwrap());
     assert_eq!(old.woods.visible, original);
@@ -575,6 +586,23 @@ fn a_dry_strike_burns_an_orchard_before_the_showers_arrive() {
 }
 
 #[test]
+fn a_doused_scar_does_not_keep_an_empty_room_ticking() {
+    let mut land = patch(-88, -94, START);
+    let tree = land.sites.tree.unwrap();
+    assert!(land.ignite(tree, EMBER_LIMIT));
+    assert_eq!(land.seam_work(), Some("seam fire"));
+    for _ in 0..16 {
+        land.advance_to(land.last_ms + SURVEY_MS);
+    }
+    land.douse(tree, DOUSE_RADIUS);
+    assert!(land.fire_until > land.second);
+    assert!(!land.woods.visible.is_empty(), "the charred ground remains");
+    assert!(land.woods.front.embers.is_empty());
+    assert!(!(0..GRID * GRID).any(|i| land.woods.has_flame(i)));
+    assert_eq!(land.seam_work(), None);
+}
+
+#[test]
 fn laser_respects_the_resolved_segment_and_quenching_persists_across_sleep() {
     let mut land = patch(-88, -94, START);
     let room = RoomMovement::new(land.context);
@@ -728,16 +756,33 @@ fn cold_destination_merges_carried_and_durable_fractures_once() {
     assert_eq!(expired.cracks, 0);
 }
 
+fn west_edge(lane: u8) -> [f32; 2] {
+    [-20., f32::from(lane) * 4. - 18.]
+}
+
+fn west_landing(land: &Landscape, lane: u8) -> Option<living::FuelSample> {
+    land.fuel_sites.sample_at([-18., west_edge(lane)[1]])
+}
+
+fn dry_west_landing(land: &Landscape, lane: u8, second: u32) -> Option<living::FuelSample> {
+    let fuel = west_landing(land, lane)?;
+    let time = f64::from(second);
+    let c = &land.context;
+    let air = living::fuel_weather(c, west_edge(lane), time);
+    let weather = living::fuel_weather_at_altitude(c, fuel.point, time, fuel.altitude);
+    let wetness = land.woods.moisture_since(fuel.point, &[], 0.);
+    (air.rain <= 0.36
+        && fuel.dry_at(living::water_field(c, time))
+        && land.woods.can_kindle(fuel.point, weather, wetness))
+    .then_some(fuel)
+}
+
 #[test]
 fn delivered_ember_remembers_its_identity_after_sleep_and_dousing() {
     let mut target = patch(5, -17, START);
-    let lane = (0..GRID)
-        .find(|lane| {
-            let y = (*lane as f32 + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
-            let cell = target.woods.front.sample(-18., y.into());
-            cell.fuel > 0. && cell.elevation > f64::from(target.field.at(living::uv([-18., y])))
-        })
-        .unwrap() as u8;
+    let (lane, fuel) = (0..GRID as u8)
+        .find_map(|lane| dry_west_landing(&target, lane, START).map(|fuel| (lane, fuel)))
+        .expect("a dry supported landing");
     let e = Ember {
         x: 4,
         y: -17,
@@ -747,8 +792,8 @@ fn delivered_ember_remembers_its_identity_after_sleep_and_dousing() {
     };
     target.apply_seams(Vec::new(), vec![e]);
     assert!(!target.woods.visible.is_empty());
-    let y = (f32::from(lane) + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
-    target.woods.douse([-18., y], 5.);
+    assert!(target.woods.release_at(fuel.point) > 0.);
+    target.douse(fuel.point, 5.);
     let mut restored = reopen(&target, 1);
     let before = restored.woods.visible.clone();
     restored.apply_seams(Vec::new(), vec![e]);
@@ -757,26 +802,59 @@ fn delivered_ember_remembers_its_identity_after_sleep_and_dousing() {
 }
 
 #[test]
+fn an_ember_on_blocked_ground_cannot_move_to_the_coarse_cell_anchor() {
+    let (room, lane, anchor) = [(5, -17), (-12, 18), (-88, -94), (2, -7)]
+        .into_iter()
+        .find_map(|room| {
+            let probe = patch(room.0, room.1, START + 50);
+            (0..GRID as u8).find_map(|lane| {
+                let passage =
+                    living::fuel_weather(&probe.context, west_edge(lane), f64::from(probe.second));
+                if west_landing(&probe, lane).is_some() || passage.rain > 0.36 {
+                    return None;
+                }
+                let anchor = probe.fuel_sites.at([-18., west_edge(lane)[1]]).point;
+                let site = probe.fuel_sites.sample_at(anchor)?;
+                let weather = living::fuel_weather_at_altitude(
+                    &probe.context,
+                    anchor,
+                    f64::from(probe.second),
+                    site.altitude,
+                );
+                let moisture = probe.woods.moisture_since(anchor, &[], 0.);
+                (site.dry_at(probe.field) && probe.woods.can_kindle(anchor, weather, moisture))
+                    .then_some((room, lane, anchor))
+            })
+        })
+        .expect("invalid landing beside dry fuel in its cell");
+    let event = Ember {
+        x: room.0 - 1,
+        y: room.1,
+        lane,
+        hops: 1,
+        sent: START + 50,
+    };
+    for delay in [0, 30] {
+        let mut land = patch(room.0, room.1, event.sent + delay);
+        land.apply_seams(Vec::new(), vec![event]);
+        assert!(land.woods.visible.is_empty());
+        assert_eq!(land.woods.site_scar(anchor), Scar::default());
+        assert_eq!(land.hops, 0);
+        if delay == 0 {
+            assert!(land.ignite(anchor, 0), "the alternate anchor really burns");
+        }
+    }
+}
+
+#[test]
 fn a_cold_ember_reconstructs_a_bounded_scar_without_late_relay() {
     let arrival = START + 30;
     let mut target = patch(5, -17, arrival);
-    let (sent, lane) = (START..=START + 10)
+    let (sent, lane, fuel) = (START..=START + 10)
         .find_map(|sent| {
-            let t = f64::from(sent);
-            let c = target.context;
-            let field = living::water_field(&c, t);
-            (0..GRID)
-                .find(|lane| {
-                    let y = (*lane as f32 + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
-                    let contact = Front::at(c.seed, living::world(&c, [-20., y]), t);
-                    let ingress = living::fuel_weather(&c, [-18., y], t);
-                    let site = target.woods.front.sample(-18., y.into());
-                    contact.rain * (1. - living::cold(c.seed, living::world(&c, [-20., y]), t))
-                        <= 0.36
-                        && target.woods.can_kindle([-18., y], ingress, site.moisture)
-                        && site.elevation >= f64::from(field.at(living::uv([-18., y])))
-                })
-                .map(|lane| (sent, lane as u8))
+            (0..GRID as u8).find_map(|lane| {
+                dry_west_landing(&target, lane, sent).map(|fuel| (sent, lane, fuel))
+            })
         })
         .expect("dry fuel at packet departure");
     let e = Ember {
@@ -787,10 +865,10 @@ fn a_cold_ember_reconstructs_a_bounded_scar_without_late_relay() {
         sent,
     };
     target.apply_seams(Vec::new(), vec![e]);
-    let y = (f32::from(lane) + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
-    let site = target.woods.front.sample(-18., y.into());
-    assert!(site.char > 0.1);
-    assert_eq!(site.heat, 0.);
+    let scar = target.woods.site_scar(fuel.point);
+    assert!(scar.char > 0.1);
+    assert_eq!(scar.heat, 0.);
+    assert!(!target.woods.has_flame(fuel.index));
     assert_eq!(target.hops, 0);
     assert!(target.seam_work().is_none());
     let previous = target.woods.visible.clone();
@@ -804,23 +882,10 @@ fn a_cold_ember_reconstructs_a_bounded_scar_without_late_relay() {
 #[test]
 fn delayed_ember_uses_manual_wetness_at_its_actual_arrival_epoch() {
     let survey = patch(5, -17, START);
-    let c = survey.context;
     let (sent, lane, point) = (START + 3..START + 192 * 2)
         .find_map(|sent| {
-            let time = f64::from(sent);
-            let field = living::water_field(&c, time);
-            (0..GRID).find_map(|lane| {
-                let y = (lane as f32 + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
-                let contact = [-20., y];
-                let fuel = survey.fuel_sites.at([-18., y]);
-                let p = fuel.point;
-                let weather = living::fuel_weather_at_altitude(&c, p, time, fuel.altitude);
-                let passage = living::fuel_weather(&c, contact, time);
-                let site = survey.woods.front.sample(p[0].into(), p[1].into());
-                (passage.rain <= 0.36
-                    && survey.woods.can_kindle(p, weather, site.moisture)
-                    && site.elevation >= f64::from(field.at(living::uv(p))))
-                .then_some((sent, lane as u8, p))
+            (0..GRID as u8).find_map(|lane| {
+                dry_west_landing(&survey, lane, sent).map(|fuel| (sent, lane, fuel.point))
             })
         })
         .expect("real dry ingress for historical ember");
@@ -831,7 +896,7 @@ fn delayed_ember_uses_manual_wetness_at_its_actual_arrival_epoch() {
         hops: 1,
         sent,
     };
-    let at = |land: &Landscape| land.woods.front.sample(point[0].into(), point[1].into());
+    let at = |land: &Landscape| land.woods.site_scar(point);
     let mut dry = patch(5, -17, sent + 35);
     dry.apply_seams(Vec::new(), vec![event]);
     assert!(at(&dry).char > 0.05);
@@ -845,9 +910,13 @@ fn delayed_ember_uses_manual_wetness_at_its_actual_arrival_epoch() {
     assert!(wet
         .wet_history
         .iter()
-        .any(|r| r.index == index && r.from <= sent && sent < r.until));
+        .any(|r| r.index == index && r.contains(sent)));
     let mut restored = reopen(&wet, 37);
-    assert!(at(&restored).moisture < distributed_game_world::ecology::woodland::SATURATION);
+    let restored_fuel = restored
+        .woods
+        .front
+        .sample(point[0].into(), point[1].into());
+    assert!(restored_fuel.moisture < distributed_game_world::ecology::woodland::SATURATION);
     restored.apply_seams(Vec::new(), vec![event]);
     assert_eq!(at(&restored).heat, 0.);
     assert_eq!(at(&restored).char, 0.);
@@ -857,15 +926,79 @@ fn delayed_ember_uses_manual_wetness_at_its_actual_arrival_epoch() {
     // must never reconstruct a flame or full uninterrupted burn afterward.
     let mut quenched = patch(5, -17, sent + 3);
     quenched.history_due = false;
-    let full = at(&quenched).fuel;
     quenched.douse(point, 5.8);
     let mut after = reopen(&quenched, 21);
     after.apply_seams(Vec::new(), vec![event]);
     let scar = at(&after);
-    assert!((scar.char / full - (3. * 0.12 - 24. * 0.004)).abs() < 0.00002);
+    assert!((scar.char - (3. * 0.12 - 24. * 0.004)).abs() < 1. / 63.);
     assert_eq!(scar.heat, 0.);
     assert_eq!(after.hops, 0);
     assert!(after.seam_work().is_none());
+}
+
+#[test]
+fn a_doused_neighbour_in_the_same_cell_neither_blocks_nor_shortens_a_delayed_ember() {
+    let survey = patch(5, -17, START);
+    let (sent, lane, landing, beside) = (START + 3..START + 192)
+        .find_map(|sent| {
+            (0..GRID as u8).find_map(|lane| {
+                let landing = dry_west_landing(&survey, lane, sent)?;
+                let neighbour = (0..16)
+                    .filter(|&site| site != landing.local)
+                    .find_map(|site| survey.fuel_sites.sample(landing.index, site))?;
+                Some((sent, lane, landing, neighbour))
+            })
+        })
+        .expect("two supported metres in one dry ingress cell");
+    let event = Ember {
+        x: 4,
+        y: -17,
+        lane,
+        hops: 1,
+        sent,
+    };
+    for doused_at in [sent - 2, sent + 3] {
+        let mut wet = patch(5, -17, doused_at);
+        wet.history_due = false;
+        wet.douse(beside.point, 0.35);
+        assert!(wet.wet_history.iter().any(|r| r.covers(beside)));
+        assert!(!wet.wet_history.iter().any(|r| r.covers(landing)));
+        let mut restored = reopen(&wet, sent + 24 - doused_at);
+        assert_eq!(restored.wet_history, wet.wet_history);
+        restored.apply_seams(Vec::new(), vec![event]);
+        let scar = restored.woods.site_scar(landing.point);
+        assert!((scar.char - (1. - 24. * 0.004)).abs() < 1. / 63.);
+        assert_eq!(scar.heat, 0.);
+        assert_eq!(restored.woods.site_scar(beside.point), Scar::default());
+    }
+}
+
+#[test]
+fn a_shared_wet_interval_preserves_launch_times_for_its_separate_metres() {
+    let legacy: WetInterval = serde_json::from_str(r#"{ "index":3, "from":100, "until":112 }"#)
+        .expect("legacy wet history");
+    assert_eq!(legacy.mask, u16::MAX);
+    let mut history = vec![legacy];
+    remember_wet_sites(&mut history, 3, 0b011, 106, 12);
+    remember_wet_sites(&mut history, 3, 0b110, 115, 15);
+    let wet = |history: &[WetInterval], second| {
+        history
+            .iter()
+            .filter(|entry| entry.index == 3 && entry.contains(second))
+            .fold(0, |mask, entry| mask | entry.mask)
+    };
+    assert_eq!(wet(&history, 111), u16::MAX);
+    assert_eq!(wet(&history, 114), 0b011);
+    assert_eq!(wet(&history, 116), 0b111);
+    assert_eq!(wet(&history, 124), 0b110);
+    assert_eq!(wet(&history, 130), 0);
+    assert_eq!(history.len(), 4);
+
+    // A delivery can extend an existing window backward even when the
+    // windows that touch it were recorded in a different order.
+    remember_wet_sites(&mut history, 3, 0b100, 110, 5);
+    assert_eq!(wet(&history, 114), 0b111);
+    assert_eq!(wet(&history, 124), 0b110);
 }
 
 #[test]
@@ -975,12 +1108,14 @@ fn upcoming_dry_strike() -> (u32, [f32; 2]) {
     let tree = survey.sites.tree.unwrap();
     let c = survey.context;
     let point = living::world(&c, tree);
-    let moisture = living::fuel_moisture(pit_room(&c).biome);
+    let support = survey.fuel_sites.sample_at(tree).expect("orchard support");
+    let moisture = survey.woods.moisture_since(tree, &[], 0.);
     let event = (START..START + 192 * 10)
         .find(|&s| {
             let f = Front::at(c.seed, point, f64::from(s));
             (19. ..=20.).contains(&f.peak_in())
-                && living::fuel_weather(&c, tree, f64::from(s))
+                && support.dry_at(living::water_field(&c, f64::from(s)))
+                && living::fuel_weather_at_altitude(&c, tree, f64::from(s), support.altitude)
                     .ignition_block(moisture, moisture)
                     .is_none()
                 && grid::mix(c.seed ^ f.id, 14017, c.x, c.y) % 5 < 2
@@ -1039,9 +1174,9 @@ fn a_missed_lightning_strike_leaves_local_char_without_phantom_harm_or_relays() 
     let restored = reopen(&before(), 11);
     for mut resumed in [cold, lagged, restored] {
         assert_eq!(resumed.strike, event);
-        let sample = resumed.woods.front.sample(tree[0].into(), tree[1].into());
-        assert!(sample.char > 0.1);
-        assert_eq!(sample.heat, 0.);
+        let scar = resumed.woods.site_scar(tree);
+        assert!(scar.char > 0.1);
+        assert_eq!(resumed.woods.release_at(tree), 0.);
         assert_eq!(resumed.harm(standing(tree)), 0);
         assert_eq!(resumed.hops, 0);
         assert!(resumed.seam_work().is_none());
@@ -1051,6 +1186,35 @@ fn a_missed_lightning_strike_leaves_local_char_without_phantom_harm_or_relays() 
         assert_eq!(reopened.woods.visible, scar);
         assert!(reopened.windborne().is_none());
         assert!(resumed.windborne().is_none());
+    }
+}
+
+#[test]
+fn a_missed_orchard_strike_respects_only_the_water_at_its_own_metre() {
+    let (event, tree) = upcoming_dry_strike();
+    let survey = patch(-88, -94, event - 1);
+    let support = survey.fuel_sites.sample_at(tree).unwrap();
+    let beside = (0..16)
+        .filter(|&j| j != support.local)
+        .find_map(|j| survey.fuel_sites.sample(support.index, j))
+        .expect("orchard and adjoining support share a cell");
+    for (point, quenched) in [(beside.point, false), (support.point, true)] {
+        let mut before = patch(-88, -94, event - 1);
+        before.history_due = false;
+        before.douse(point, 0.35);
+        assert_eq!(
+            before
+                .wet_history
+                .iter()
+                .any(|cut| cut.covers(support) && cut.contains(event)),
+            quenched
+        );
+        let resumed = reopen(&before, 11);
+        assert_eq!(resumed.strike, event);
+        assert_eq!(resumed.woods.release_at(tree), 0.);
+        assert_eq!(resumed.woods.site_scar(tree).char > 0.1, !quenched);
+        assert_eq!(resumed.growth(3) < 1., !quenched);
+        assert_eq!(resumed.woods.site_scar(beside.point), Scar::default());
     }
 }
 
@@ -1168,17 +1332,23 @@ fn a_pristine_tree_retains_recent_rain_without_running_a_dormant_room() {
     let survey = patch(-12, 14, START);
     let point = survey.sites.tree.unwrap();
     let c = survey.context;
-    let biome = pit_room(&c).biome;
-    let base = living::fuel_moisture(biome);
-    let site = survey.woods.front.sample(point[0].into(), point[1].into());
-    let weather = |second| living::fuel_weather(&c, point, f64::from(second));
+    let support = survey
+        .fuel_sites
+        .sample_at(point)
+        .expect("orchard fuel support");
+    let base = survey
+        .woods
+        .front
+        .sample(point[0].into(), point[1].into())
+        .moisture;
+    let weather =
+        |second| living::fuel_weather_at_altitude(&c, point, f64::from(second), support.altitude);
     let soaked = (START..START + 192)
         .find(|&second| {
             let sample = weather(second);
             sample.rain < 0.015
                 && sample.ignition_block(base, base) == Some(FuelBlock::WetFuel)
-                && site.elevation
-                    >= f64::from(living::water_field(&c, f64::from(second)).at(living::uv(point)))
+                && support.dry_at(living::water_field(&c, f64::from(second)))
         })
         .expect("dry air above a recently wetted tree");
     let dry = (soaked + 1..soaked + 100)
@@ -1199,7 +1369,7 @@ fn a_pristine_tree_retains_recent_rain_without_running_a_dormant_room() {
     let mut untouched = patch(c.x, c.y, dry);
     for land in [&mut restored, &mut untouched] {
         laser(land);
-        assert!(land.woods.front.sample(x.into(), y.into()).heat > 0.5);
+        assert!(land.woods.release_at(point) > 0.);
     }
 }
 
@@ -1208,26 +1378,24 @@ fn an_old_ember_cannot_ignite_previously_soaked_fuel_after_it_drains() {
     use distributed_game_world::ecology::woodland::FuelBlock;
     let survey = patch(5, -17, START);
     let c = survey.context;
-    let base = living::fuel_moisture(pit_room(&c).biome);
     let (sent, lane) = (START..START + 192)
         .find_map(|sent| {
             let time = f64::from(sent);
             let field = living::water_field(&c, time);
-            (0..GRID)
-                .find(|lane| {
-                    let y = (*lane as f32 + 0.5) * ROOM_SIZE / GRID as f32 - movement::HALF;
-                    let site = survey.woods.front.sample(-18., y.into());
-                    let fuel = living::fuel_weather(&c, [-18., y], time);
-                    let crossing = living::fuel_weather(&c, [-20., y], time);
-                    let later = living::fuel_weather(&c, [-18., y], time + 65.);
-                    crossing.rain <= 0.36
-                        && fuel.rain < 0.015
-                        && fuel.ignition_block(base, base) == Some(FuelBlock::WetFuel)
-                        && later.ignition_block(base, base).is_none()
-                        && site.fuel > 0.005
-                        && site.elevation >= f64::from(field.at(living::uv([-18., y])))
-                })
-                .map(|lane| (sent, lane as u8))
+            (0..GRID as u8).find_map(|lane| {
+                let support = west_landing(&survey, lane)?;
+                let point = support.point;
+                let base = survey.woods.moisture_since(point, &[], 0.);
+                let at = |time| living::fuel_weather_at_altitude(&c, point, time, support.altitude);
+                let fuel = at(time);
+                let crossing = living::fuel_weather(&c, west_edge(lane), time);
+                (crossing.rain <= 0.36
+                    && fuel.rain < 0.015
+                    && fuel.ignition_block(base, base) == Some(FuelBlock::WetFuel)
+                    && at(time + 65.).ignition_block(base, base).is_none()
+                    && support.dry_at(field))
+                .then_some((sent, lane))
+            })
         })
         .expect("a wet seam fuel bed under dry air");
     let event = Ember {
@@ -1298,141 +1466,518 @@ fn active_fuel_weather_remains_bounded_at_thirty_hertz() {
     }
 }
 
+fn harvest_ember() -> (Ember, [f32; 2]) {
+    let land = patch(5, -17, START);
+    let (lane, fuel) = (0..GRID as u8)
+        .find_map(|lane| dry_west_landing(&land, lane, START).map(|fuel| (lane, fuel)))
+        .expect("a dry supported ember landing");
+    (
+        Ember {
+            x: 4,
+            y: -17,
+            lane,
+            hops: 1,
+            sent: START,
+        },
+        fuel.point,
+    )
+}
+
+fn ember_harvest_room(second: u32, point: [f32; 2], plot: usize) -> Landscape {
+    let mut land = patch(5, -17, second);
+    land.history_due = false;
+    land.sites.tree = (plot == 3).then_some(point);
+    land.sites.garden = (plot < 3).then_some(living::GardenSite {
+        center: point,
+        east_west: false,
+        seed: land.context.seed,
+    });
+    land
+}
+
+fn reopen_ember_harvest(land: &Landscape, gap: u32, point: [f32; 2], plot: usize) -> Landscape {
+    let body = serde_json::to_vec(&land.snapshot()).unwrap();
+    let mut resumed = ember_harvest_room(land.second + gap, point, plot);
+    resumed.restore(serde_json::from_slice(&body).unwrap());
+    resumed
+}
+
 #[test]
 fn accepted_delayed_boundary_embers_reset_only_the_affected_harvest() {
-    // These are surveyed, dry, real vegetable and fig sites occupying
-    // separate boundary fuel cells at the event epoch.
-    for (x, y, plot, sx, sy, lane) in [(-12, -1, 0, -13, -1, 2), (-12, 0, 3, -12, 1, 6)] {
+    let (event, point) = harvest_ember();
+    // Place each crop fixture at the exact surveyed landing in turn. The
+    // garden also has another plot on the same coarse cell's dry bank.
+    for plot in [1, 3] {
         let span = if plot == 3 {
             living::FRUIT_TIME
         } else {
             living::REGROW[plot]
         };
-        let event = Ember {
-            x: sx,
-            y: sy,
-            lane,
-            hops: 1,
-            sent: START,
-        };
-        let mut live = patch(x, y, START);
-        live.history_due = false;
-        let point = if plot == 3 {
-            live.sites.tree.unwrap()
-        } else {
-            live.sites.garden.unwrap().plot(plot)
-        };
-        let index = Scar::index(living::uv(point));
-        let original = Scar::at(&live.woods.visible, living::uv(point));
-        assert!(!original.harvest_blocked());
+        let room = |second| ember_harvest_room(second, point, plot);
+        let mut live = room(START);
+        if let Some(garden) = live.sites.garden {
+            let adjacent = living::uv(garden.plot(0));
+            let landing = living::uv(point);
+            assert_eq!(Scar::index(adjacent), Scar::index(landing));
+            assert_ne!(Scar::site(adjacent), Scar::site(landing));
+        }
+        assert!(!live.woods.site_scar(point).harvest_blocked());
         live.apply_seams(Vec::new(), vec![event]);
-        assert!(Scar::at(&live.woods.visible, living::uv(point)).heat > 0.45);
+        assert!(live.woods.site_scar(point).heat > 0.45);
         live.advance_to(u64::from(START + 1) * 1000);
         assert!(live.growth(plot) < 1.);
 
-        let mut quenched = patch(x, y, START + 2);
+        let mut quenched = room(START + 2);
         quenched.douse(point, 5.8);
-        let mut delayed = reopen(&quenched, EMBER_FLIGHT + 1);
-        let before = delayed.harvest;
-        let before_fruit = delayed.fruit;
+        let mut delayed = reopen_ember_harvest(&quenched, EMBER_FLIGHT + 1, point, plot);
         assert_eq!(delayed.growth(plot), 1.);
         delayed.apply_seams(Vec::new(), vec![event]);
-        let cooled = Scar::at(&delayed.woods.visible, living::uv(point));
+        let cooled = delayed.woods.site_scar(point);
         assert!(cooled.char > 0. && !cooled.harvest_blocked());
         assert_eq!(cooled.heat, 0.);
-        assert!(
-            delayed.growth(plot) < 1.,
-            "accepted cooled ember leaves a harvestable site in pit.{x}.{y}"
-        );
-        assert_eq!(
-            delayed.fruit,
-            if plot == 3 {
-                START + span
-            } else {
-                before_fruit
-            }
-        );
-        for i in 0..3 {
-            let same_cell = delayed
-                .sites
-                .garden
-                .is_some_and(|g| Scar::index(living::uv(g.plot(i))) == index);
-            assert_eq!(
-                delayed.harvest[i],
-                if same_cell {
-                    before[i].max(START + living::REGROW[i])
-                } else {
-                    before[i]
-                }
-            );
+        assert!(delayed.growth(plot) < 1.);
+        assert_eq!(delayed.fruit, if plot == 3 { START + span } else { 0 });
+        for (i, &deadline) in delayed.harvest.iter().enumerate() {
+            assert_eq!(deadline, if i == plot { START + span } else { 0 });
         }
         assert_eq!(
             delayed.action(standing(point), &mut 64),
             Some("Still growing")
         );
+
         let deadlines = (delayed.harvest, delayed.fruit);
         delayed.apply_seams(Vec::new(), vec![event]);
         assert_eq!((delayed.harvest, delayed.fruit), deadlines);
 
-        // A planting or harvest performed after the historical event
-        // must keep its own later cycle, even if the scar arrives now.
-        let mut newer = reopen(&quenched, EMBER_FLIGHT + 1);
+        // Preserve a later crop cycle and its sowing state on old mail.
+        let mut newer = reopen_ember_harvest(&quenched, EMBER_FLIGHT + 1, point, plot);
         assert!(newer.action(standing(point), &mut 64).is_some());
         if plot < 3 {
             assert_eq!(newer.sow(standing(point), plot, 14), "Seed planted");
         }
-        let deadline = if plot == 3 {
-            newer.fruit
-        } else {
-            newer.harvest[plot]
-        };
-        let planting = newer.plantings;
+        let before = (newer.harvest, newer.fruit, newer.plantings);
         newer.apply_seams(Vec::new(), vec![event]);
-        assert_eq!(
-            if plot == 3 {
-                newer.fruit
-            } else {
-                newer.harvest[plot]
-            },
-            deadline
-        );
-        assert_eq!(newer.plantings, planting);
+        assert_eq!((newer.harvest, newer.fruit, newer.plantings), before);
 
-        // A dousing interval already in force at the event rejects
-        // ignition and leaves the original mature crops intact.
-        let mut protected = patch(x, y, START - 1);
+        // A dousing interval already in force protects the mature crop.
+        let mut protected = room(START - 1);
         protected.douse(point, 5.8);
-        let mut protected = reopen(&protected, EMBER_FLIGHT + 4);
-        let original = (protected.harvest, protected.fruit);
+        let mut protected = reopen_ember_harvest(&protected, EMBER_FLIGHT + 4, point, plot);
         protected.apply_seams(Vec::new(), vec![event]);
-        assert_eq!((protected.harvest, protected.fruit), original);
+        assert_eq!((protected.harvest, protected.fruit), ([0; 3], 0));
     }
 }
 
 #[test]
 fn a_delayed_ember_closes_only_the_older_sowing_window() {
-    let mut land = patch(-12, -1, START - 1);
-    let point = land.sites.garden.unwrap().plot(0);
+    let (event, point) = harvest_ember();
+    let plot = 1;
+    let mut land = ember_harvest_room(START - 1, point, plot);
     assert!(land.action(standing(point), &mut 64).is_some());
-    let mut quenched = reopen(&land, 3);
+    let mut quenched = reopen_ember_harvest(&land, 3, point, plot);
     quenched.douse(point, 5.8);
-    let mut delayed = reopen(&quenched, EMBER_FLIGHT - 1);
-    assert!(delayed.plantings[0].until > delayed.second);
-    let event = Ember {
-        x: -13,
-        y: -1,
-        lane: 2,
-        hops: 1,
-        sent: START,
-    };
+    let mut delayed = reopen_ember_harvest(&quenched, EMBER_FLIGHT - 1, point, plot);
+    assert!(delayed.plantings[plot].until > delayed.second);
     delayed.apply_seams(Vec::new(), vec![event]);
-    assert_eq!(delayed.plantings[0].until, 0);
-    assert_eq!(delayed.harvest[0], START + living::REGROW[0]);
+    assert_eq!(delayed.plantings[plot].until, 0);
+    assert_eq!(delayed.harvest[plot], START + living::REGROW[plot]);
 
-    let mut newer = reopen(&quenched, EMBER_FLIGHT - 1);
-    newer.harvest[0] = 0;
+    let mut newer = reopen_ember_harvest(&quenched, EMBER_FLIGHT - 1, point, plot);
+    newer.harvest[plot] = 0;
     assert!(newer.action(standing(point), &mut 64).is_some());
-    let before = newer.plantings[0];
+    let before = newer.plantings[plot];
     newer.apply_seams(Vec::new(), vec![event]);
-    assert_eq!(newer.plantings[0], before);
+    assert_eq!(newer.plantings[plot], before);
+}
+
+fn fire_host(
+    room: (i32, i32),
+    clock: &distributed_game::ManualClock,
+) -> distributed_game::ZoneHost<MobPit> {
+    use distributed_game::{HostConfig, ZoneHost};
+    use std::sync::Arc;
+
+    let zone = room_zone(room);
+    ZoneHost::new(
+        &zone,
+        HostConfig::default(),
+        Arc::new(clock.clone()),
+        RoomConfig::for_zone(&zone, rooms::DEFAULT_SEED).unwrap(),
+    )
+}
+
+fn observe_fire(
+    host: &mut distributed_game::ZoneHost<MobPit>,
+    name: &str,
+) -> distributed_game::ClientId {
+    use distributed_game::{Role, TicketClaims};
+    let claims = TicketClaims::new(name, host.zone_id(), u64::MAX, name, Role::Observer);
+    host.join(&claims, 0, "").unwrap().client
+}
+
+fn read_fire_view(
+    host: &mut distributed_game::ZoneHost<MobPit>,
+    clients: &mut [(
+        distributed_game::ClientId,
+        distributed_game::protocol::ClientMirror,
+    )],
+) -> usize {
+    use distributed_game::{protocol::ServerMessage, Outbound};
+    let mut bytes = 0;
+    for outbound in host.drain_outbound() {
+        if let Outbound::Frame { client, frame } = outbound {
+            if let Some((_, mirror)) = clients.iter_mut().find(|(id, _)| *id == client) {
+                if matches!(mirror.apply(&frame).unwrap(), ServerMessage::Delta(_)) {
+                    bytes += frame.len();
+                }
+            }
+        }
+    }
+    bytes
+}
+
+fn published_patch(
+    mirror: &distributed_game::protocol::ClientMirror,
+    point: [f32; 2],
+) -> Option<distributed_game_world::ecology::woodland::FirePatch> {
+    use distributed_game::schema::FieldValue;
+    use distributed_game_world::ecology::woodland::FirePatch;
+
+    let id = FIRE_PATCH_ENTITY_BASE + Scar::index(living::uv(point)) as u32;
+    let [FieldValue::Str(data)] = mirror.entities.get(&id)?.fields.as_slice() else {
+        return None;
+    };
+    FirePatch::decode(data)
+}
+
+#[test]
+fn native_room_contact_and_douse_share_only_the_facing_ground() {
+    use distributed_game::{protocol::ClientMirror, ManualClock, ZoneEnvelope};
+
+    let clock = ManualClock::new().with_unix_origin_ms(u64::from(START + 50) * 1000);
+    let mut source = fire_host((2, -7), &clock);
+    let mut target = fire_host((3, -7), &clock);
+    let mut protected = fire_host((3, -7), &clock);
+    let a = observe_fire(&mut source, "west");
+    let b = observe_fire(&mut target, "east");
+    observe_fire(&mut protected, "wet");
+    let mut a_view = [(a, ClientMirror::new())];
+    let mut b_view = [(b, ClientMirror::new())];
+    read_fire_view(&mut source, &mut a_view);
+    read_fire_view(&mut target, &mut b_view);
+    source.zone_mut().landscape.history_due = false;
+    target.zone_mut().landscape.history_due = false;
+    protected.zone_mut().landscape.history_due = false;
+
+    // Choose supported faces of the actual signed-room survey. The source
+    // starts at the bank itself with no airborne budget or durable fact.
+    let mut reached = Vec::new();
+    for lane in 0..ROOM_SIZE as u8 {
+        let y = f32::from(lane) - ROOM_SIZE * 0.5 + 0.5;
+        let p = [19.5, y];
+        let q = [-19.5, y];
+        let dest = &target.zone().landscape;
+        if !dest
+            .fuel_sites
+            .sample_at(q)
+            .is_some_and(|site| site.dry_at(dest.field))
+        {
+            continue;
+        }
+        let start = &mut source.zone_mut().landscape;
+        if start.ignite(p, 0) {
+            reached.push((p, q));
+        }
+    }
+    assert!(!reached.is_empty(), "two faces share open, dry fuel");
+    for &(_, point) in &reached {
+        protected.zone_mut().landscape.douse(point, DOUSE_RADIUS);
+    }
+
+    let mut previous: Option<ZoneEnvelope> = None;
+    let mut crossed = None;
+    let mut wire_total = 0;
+    let mut contact_peak = 0;
+    for survey in 0..32 {
+        clock.advance(Duration::from_millis(SURVEY_MS));
+        source.advance();
+        target.advance();
+        protected.advance();
+        wire_total += read_fire_view(&mut target, &mut b_view);
+        read_fire_view(&mut source, &mut a_view);
+        protected.drain_outbound();
+        for envelope in source.take_zone_messages() {
+            if envelope.to != target.zone_id() {
+                continue;
+            }
+            let message = PitMessage::decode_event(envelope.type_id, &envelope.payload)
+                .unwrap()
+                .unwrap();
+            assert!(matches!(message, PitMessage::FireContact(_)));
+            assert!(envelope.payload.len() < 1024, "one bounded contact face");
+            contact_peak = contact_peak.max(envelope.payload.len());
+            if survey % 4 == 1 {
+                previous = Some(envelope);
+                continue;
+            }
+            target.deliver_zone(envelope.clone()).unwrap();
+            protected.deliver_zone(envelope).unwrap();
+            if let Some(mut old) = previous.take() {
+                old.id.push_str("/late");
+                target.deliver_zone(old.clone()).unwrap();
+                protected.deliver_zone(old).unwrap();
+            }
+        }
+        target.take_zone_messages();
+        protected.take_zone_messages();
+        let dry = &target.zone().landscape;
+        let wet = &protected.zone().landscape;
+        assert!(reached.iter().all(|&(_, q)| wet.woods.release_at(q) == 0.));
+        crossed = reached.iter().copied().find(|&(_, q)| {
+            dry.woods.release_at(q) > 0.42
+                && published_patch(&b_view[0].1, q)
+                    .is_some_and(|patch| patch.sites.iter().any(|site| site.release > 0.42))
+        });
+        if crossed.is_some() {
+            break;
+        }
+    }
+    let (p, q) = crossed.expect("dry neighbouring room pays for its own advancing flame");
+    assert!(wire_total > 0);
+    assert_eq!(target.zone().landscape.hops, 0);
+
+    // A late observer receives a current create, without ignition replay.
+    let late = observe_fire(&mut target, "late");
+    let mut late_view = [(late, ClientMirror::new())];
+    target.patch_now();
+    let late_bytes = read_fire_view(&mut target, &mut late_view);
+    let first = published_patch(&b_view[0].1, q).expect("original observer state");
+    let newest = published_patch(&late_view[0].1, q).expect("late baseline includes active fuel");
+    assert!(newest.tick >= first.tick);
+    assert_eq!(newest.generation, first.generation);
+    assert!(late_bytes > 0 && late_bytes < 4096);
+    eprintln!(
+        "native contact peak {contact_peak} B, east observer deltas {wire_total} B before crossing, late baseline {late_bytes} B"
+    );
+
+    // Water originates in the western authority and also lands across
+    // the edge. The western room need not still be alight on this lane.
+    let dousing = reached
+        .iter()
+        .map(|&(point, _)| point)
+        .find(|&point| {
+            (p[1] - point[1]).abs() < 4.
+                && source
+                    .zone()
+                    .landscape
+                    .woods
+                    .can_douse(living::uv(point), living::DOUSE_REACH / ROOM_SIZE)
+        })
+        .expect("active fire within reach west of the seam");
+    // The exact prompt agrees with the source observer's decoded fire.
+    use distributed_game::schema::FieldValue;
+    use distributed_game_world::ecology::woodland::FireView;
+    let mirror = &a_view[0].1;
+    let FieldValue::Str(stamp) = mirror.entities[&PIT_ENTITY.get()].fields.last().unwrap() else {
+        panic!("fire membership stamp");
+    };
+    let rows: Vec<_> = mirror
+        .entities
+        .values()
+        .filter(|e| e.kind == 5)
+        .filter_map(|e| match e.fields.first() {
+            Some(FieldValue::Str(row)) => Some(row.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut published = FireView::default();
+    assert!(published.observe(stamp, &rows));
+    assert!(published.can_douse(living::uv(dousing), living::DOUSE_REACH / ROOM_SIZE));
+
+    // Light two supported sites on the eastern side of the disk's rim,
+    // belonging to the same coarse cell. The boundary message must cut
+    // the wetted flame and leave the dry side burning.
+    let delivered = [dousing[0] - ROOM_SIZE, dousing[1]];
+    let landing = &mut target.zone_mut().landscape;
+    let distance = |p: [f32; 2]| (p[0] - delivered[0]).hypot(p[1] - delivered[1]);
+    let (cut, spared) = (0..100)
+        .find_map(|cell| {
+            let dry = |site: living::FuelSample| {
+                site.dry_at(landing.field)
+                    && landing.woods.can_kindle(
+                        site.point,
+                        living::fuel_weather_at_altitude(
+                            &landing.context,
+                            site.point,
+                            landing.last_ms as f64 * 0.001,
+                            site.altitude,
+                        ),
+                        landing.woods.moisture_since(site.point, &[], 0.),
+                    )
+            };
+            let candidates: Vec<_> = (0..16)
+                .filter_map(|j| landing.fuel_sites.sample(cell, j))
+                .filter(|site| dry(*site))
+                .collect();
+            let inside = candidates
+                .iter()
+                .find(|site| distance(site.point) < DOUSE_RADIUS)?;
+            let outside = candidates
+                .iter()
+                .find(|site| distance(site.point) > DOUSE_RADIUS)?;
+            Some((inside.point, outside.point))
+        })
+        .expect("supported fuels on both sides of the disk in one patch");
+    assert!(landing.ignite(cut, 0));
+    assert!(landing.ignite(spared, 0));
+    assert!(landing.woods.release_at(cut) > 0. && landing.woods.release_at(spared) > 0.);
+    let mut hp = PLAYER_HP;
+    assert_eq!(
+        source
+            .zone_mut()
+            .landscape
+            .action(standing(dousing), &mut hp),
+        Some("Fire doused · wet ground")
+    );
+    clock.advance(Duration::from_millis(40));
+    source.advance();
+    for envelope in source.take_zone_messages() {
+        if envelope.to == target.zone_id() {
+            target.deliver_zone(envelope).unwrap();
+        }
+    }
+    assert_eq!(target.zone().landscape.woods.release_at(q), 0.);
+    assert_eq!(target.zone().landscape.woods.release_at(cut), 0.);
+    assert!(target.zone().landscape.woods.release_at(spared) > 0.);
+    assert!(target.take_zone_messages().into_iter().all(|e| {
+        !matches!(
+            PitMessage::decode_event(e.type_id, &e.payload).unwrap(),
+            Some(PitMessage::FireDouse { .. })
+        )
+    }));
+}
+
+#[test]
+fn a_quarter_second_checkpoint_keeps_live_release_and_manual_wetness() {
+    let mut live = patch(-88, -94, START);
+    live.history_due = false;
+    let point = (0..100)
+        .flat_map(|cell| (0..16).map(move |site| (cell, site)))
+        .find_map(|(cell, site)| {
+            let p = live.fuel_sites.sample(cell, site)?.point;
+            live.ignite(p, 0).then_some(p)
+        })
+        .expect("dry exposed fuel");
+    // Land in a non-integral second so a coarse save clock is detectably wrong.
+    live.advance_to(live.last_ms + 250);
+    let release = live.woods.release_at(point);
+    assert!(release > 0.);
+    let wet_point = [if point[0] > 0. { -15. } else { 15. }, point[1]];
+    live.douse(wet_point, DOUSE_RADIUS);
+    let saved_ms = live.last_ms;
+    let body = serde_json::to_vec(&live.snapshot()).unwrap();
+    let saved: Saved = serde_json::from_slice(&body).unwrap();
+    assert_eq!(saved.fire_ms, Some(saved_ms));
+    assert!(!saved.fire_checkpoint.is_empty());
+
+    let mut fresh = patch(-88, -94, START);
+    fresh.advance_to(saved_ms);
+    fresh.restore(saved);
+    assert_eq!(fresh.woods.release_at(point), release);
+    assert_eq!(fresh.woods.front.fuel, live.woods.front.fuel);
+    assert_eq!(fresh.woods.front.moisture, live.woods.front.moisture);
+    assert_eq!(fresh.wet_history.len(), live.wet_history.len());
+
+    let mut fire = distributed_game_world::ecology::woodland::FireView::default();
+    for offset in [0, 2250, 2500] {
+        live.advance_to(saved_ms + offset);
+        let rows: Vec<_> = live
+            .woods
+            .fire_patches()
+            .iter()
+            .map(|row| row.data.clone())
+            .collect();
+        assert!(fire.observe(live.woods.fireline(), &rows));
+        assert!(fire.tick <= (saved_ms + offset) / SURVEY_MS);
+    }
+
+    let mut sleeping = patch(-88, -94, START + 38);
+    sleeping.restore(serde_json::from_slice(&body).unwrap());
+    assert_eq!(sleeping.woods.release_at(point), 0.);
+    assert!(sleeping.windborne().is_none());
+}
+
+#[test]
+fn a_laser_on_paving_or_bare_ground_cannot_ignite_other_fuel_in_its_cell() {
+    use rooms::roads::{settlement_recipes, RoadNetwork};
+
+    let mut land = patch(-12, 18, START + 50);
+    let layout = pit_room(&land.context);
+    let movement = RoomMovement::new(land.context);
+    let terrain = movement.terrain();
+    let recipes = settlement_recipes(&land.context, &layout, &terrain, false);
+    let roads = RoadNetwork::for_room(&layout, &terrain, &recipes, &land.sites);
+    let laser = |land: &mut Landscape, point @ [x, y]: [f32; 2]| {
+        let z = movement
+            .ground()
+            .ground_at(point, GROUND_MASK)
+            .unwrap()
+            .height;
+        land.laser([x, y, z + 2.], [x, y, z], &movement);
+    };
+    for (point, paved) in [([-0.5, -17.5], true), ([-9.5, -15.5], false)] {
+        let on_road = [-0.25, 0.25].into_iter().any(|dx| {
+            [-0.25, 0.25]
+                .into_iter()
+                .any(|dy| roads.covers([point[0] + dx, point[1] + dy]))
+        });
+        assert_eq!(on_road, paved);
+        assert!(land.fuel_sites.sample_at(point).is_none());
+        let fuel = land.fuel_sites.at(point).point;
+        assert_eq!(
+            Scar::index(living::uv(fuel)),
+            Scar::index(living::uv(point))
+        );
+        assert!(land.fuel_sites.sample_at(fuel).unwrap().dry_at(land.field));
+        laser(&mut land, point);
+        assert_eq!(land.woods.release_at(point), 0.);
+        assert_eq!(land.woods.release_at(fuel), 0.);
+        laser(&mut land, fuel);
+        assert!(land.woods.release_at(fuel) > 0.42);
+    }
+}
+
+#[test]
+fn orchard_and_plot_response_follows_their_own_fuel_support() {
+    let mut land = patch(-12, 18, START + 50);
+    land.history_due = false;
+    let tree = land.sites.tree.unwrap();
+    let plot = land.sites.garden.unwrap().plot(0);
+    let actor = standing(plot);
+    let mut hp = 64;
+    assert_eq!(
+        land.action(actor, &mut hp),
+        Some("Harvest gathered · health restored")
+    );
+    for (plant, neighbour) in [(tree, [-11.5, -11.5]), (plot, [4.5, 4.5])] {
+        assert_eq!(
+            Scar::index(living::uv(plant)),
+            Scar::index(living::uv(neighbour))
+        );
+        assert!(land.ignite(neighbour, 0));
+        assert!(Scar::at(&land.woods.visible, living::uv(plant)).harvest_blocked());
+        assert!(!land.woods.site_scar(plant).harvest_blocked());
+    }
+    land.advance_to(land.last_ms + SURVEY_MS);
+    assert_eq!(land.fruit, 0);
+    assert_eq!(land.sow(actor, 0, 4), "Seed planted");
+
+    assert!(land.ignite(tree, 0));
+    assert!(land.ignite(plot, 0));
+    for plant in [tree, plot] {
+        assert!(land.woods.site_scar(plant).harvest_blocked());
+    }
+    assert_eq!(land.sow(actor, 0, 4), "Plot recovering from fire");
+    land.advance_to(land.last_ms + SURVEY_MS);
+    assert!(land.fruit > land.second);
 }

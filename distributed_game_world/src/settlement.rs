@@ -1,5 +1,14 @@
-use super::{objects, structures, Mesh, Palette, Point, Random, Region};
+//! Deterministic building recipes over reserved foundations.
 use crate::variation;
+
+/// Regional visual grammar.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Region {
+    Highlands,
+    Steppe,
+    Forest,
+    Meadow,
+}
 
 /// Existing reserved site, before the visual grammar is applied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,12 +63,6 @@ pub enum Recipe {
 }
 
 impl Recipe {
-    /// Emit a single asset in local coordinates. Hearths are returned as
-    /// sockets in the mesh; flames and lighting belong to the renderer.
-    pub fn emit(self, mesh: &mut Mesh, origin: Point, radius: f32, region: Region, seed: u32) {
-        self.emit_facing(mesh, origin, radius, region, seed, None);
-    }
-
     pub fn building(self) -> bool {
         matches!(
             self,
@@ -73,51 +76,6 @@ impl Recipe {
                 | Self::Colonnade
                 | Self::Guildhall
         )
-    }
-
-    /// Face entrances toward an actual approach. The angle rotates the
-    /// local +Z facade about the vertical axis.
-    pub fn emit_facing(
-        self,
-        mesh: &mut Mesh,
-        origin: Point,
-        radius: f32,
-        region: Region,
-        seed: u32,
-        facing: Option<f32>,
-    ) {
-        if !radius.is_finite() || radius <= 0.0 || !origin.iter().all(|v| v.is_finite()) {
-            return;
-        }
-        let start = mesh.positions.len() / 3;
-        let palette = Palette::for_region(region);
-        let mut rng = Random::new(seed);
-        let mut crown = None;
-        match self {
-            Self::Column => objects::column(mesh, origin, radius, &palette, &mut rng),
-            Self::Boulder => objects::rock(mesh, origin, radius, &palette, &mut rng),
-            Self::Tree => {
-                crown = Some(objects::tree_for_region(
-                    mesh, origin, radius, region, &palette, &mut rng,
-                ));
-            }
-            Self::Crystal => objects::crystal(mesh, origin, radius, &palette, &mut rng),
-            Self::Altar => objects::altar(mesh, origin, radius, &palette),
-            Self::Pagoda | Self::Watchtower | Self::Sunspire | Self::Pavilion => {
-                structures::temple(mesh, origin, radius, region, self, &mut rng, facing)
-            }
-            Self::RuinedArch => structures::ruin(mesh, origin, radius, &palette, &mut rng),
-            Self::House | Self::Market | Self::Guildhall | Self::Colonnade => {
-                structures::civil(mesh, origin, radius, region, self, &mut rng, facing)
-            }
-        }
-        mesh.placements.push(super::Placement {
-            vertices: start..mesh.positions.len() / 3,
-            center: [origin[0], origin[2]],
-            radius,
-            elevation: origin[1],
-            crown,
-        });
     }
 }
 

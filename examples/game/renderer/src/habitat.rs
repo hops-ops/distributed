@@ -1,6 +1,5 @@
 //! Mob Pit supplies climate and playable-space masks. Geometry stays in room
 //! coordinates and inherits the same floating origin as the collision floor.
-mod clearance;
 mod fields;
 pub(crate) mod focus;
 mod fringe;
@@ -21,7 +20,6 @@ pub(crate) use distributed_game_world::botany::Mesh as Cover;
 use distributed_game_world::{
     botany::{self, Biome, Placement, Recipe, Root, SiteSample, Species},
     ecology::woodland::{Scar, CELLS},
-    Site,
 };
 use game_sim::{
     arena::HALF,
@@ -31,26 +29,9 @@ use game_sim::{
     },
 };
 
-// Each 40 m room corresponds to one 32 m cell of the simulation's climate grid.
-fn site(ctx: &PitRoomContext, x: f32, y: f32) -> Site {
-    let cell = (ctx.x, ctx.y);
-    let axis = |p| (p + HALF) * (grid::CELL / ROOM_SIZE);
-    let local = (axis(x), axis(y));
-    let trail = x.abs().min(y.abs());
-    let edge = x.abs().max(y.abs());
-    let junction = ((edge - HALF + 5.) / 5.).clamp(0., 1.);
-    let width = 0.6 + junction * (DOOR_HALF - 0.6);
-    let patch = 0.56 * grid::noise(ctx.seed, 148, cell, local, 8)
-        + 0.31 * grid::noise(ctx.seed, 149, cell, local, 4)
-        + 0.13 * grid::noise(ctx.seed, 151, cell, local, 1);
-    Site {
-        elevation: grid::height(ctx.seed, cell, local),
-        moisture: grid::moisture(ctx.seed, cell, local),
-        patch,
-        wear: (width + 0.8 - trail + (0.5 - patch) * 0.9).clamp(0., 1.),
-    }
-}
+use game_sim::mobpit::meadow::climate as site;
 
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn ground_colors(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
@@ -66,6 +47,19 @@ pub(crate) fn coastal_soil(
     positions: &[f32],
     coast: &distributed_game_world::water::coast::Coast,
 ) -> Vec<f32> {
+    coastal_samples(ctx, layout, positions, coast)
+        .flat_map(|(color, _)| color)
+        .collect()
+}
+
+/// The terrain outlives the nearby blade pages. Bake the same straw and
+/// shade traits while the coastal survey already has the site's climate.
+pub(crate) fn coastal_samples<'a>(
+    ctx: &'a PitRoomContext,
+    layout: &'a PitRoomLayout,
+    positions: &'a [f32],
+    coast: &'a distributed_game_world::water::coast::Coast,
+) -> impl Iterator<Item = ([f32; 3], [f32; 2])> + 'a {
     let footings: Vec<_> = layout
         .obstacles
         .iter()
@@ -80,7 +74,8 @@ pub(crate) fn coastal_soil(
         .as_chunks::<3>()
         .0
         .iter()
-        .flat_map(|&[x, h, y]| {
+        .copied()
+        .map(move |[x, h, y]| {
             // Bake the contact shade into the same sample as the soil. Taper
             // it at the tile cut so both owners still agree on every seam.
             let depth = water_depth(h);
@@ -130,9 +125,11 @@ pub(crate) fn coastal_soil(
                 };
                 color = std::array::from_fn(|i| color[i] + (mineral[i] - color[i]) * shade);
             }
-            color.map(|v| v * (1. - 0.48 * shade * shade * edge) * (1. - 0.32 * wet))
+            let color = color.map(|v| v * (1. - 0.48 * shade * shade * edge) * (1. - 0.32 * wet));
+            // Clearance, salt and grade only affect blade count and length.
+            let stand = distributed_game_world::grass::Stand::survey(environment, [0.; 2], 1., 0.);
+            (color, [stand.straw, stand.shade])
         })
-        .collect()
 }
 
 // The authority reserves the cultivated pad itself. Keep the surrounding
@@ -484,11 +481,11 @@ pub(crate) fn apply_succession(
 /// fire and a cooling scar. Every heat step remains in the authoritative
 /// woodland stream for flame and smoke rendering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CoverScars([u8; CELLS]);
+pub(crate) struct CoverScars([[u8; 16]; CELLS]);
 
 impl Default for CoverScars {
     fn default() -> Self {
-        Self([b'0'; CELLS])
+        Self([[b'0'; 16]; CELLS])
     }
 }
 
@@ -497,7 +494,7 @@ impl CoverScars {
         let mut scars = Self::default();
         for (i, symbol) in symbols.bytes().take(CELLS).enumerate() {
             let scar = Scar::decode(symbol);
-            scars.0[i] = if scar.heat > 0.18 {
+            scars.0[i].fill(if scar.heat > 0.18 {
                 // The canopy remains scorched while the flames fluctuate.
                 Scar { char: 1., heat: 1. }.encode()
             } else {
@@ -506,9 +503,27 @@ impl CoverScars {
                     heat: 0.,
                 }
                 .encode()
-            };
+            });
         }
         scars
+    }
+
+    fn harvest_roots(sites: game_sim::mobpit::living::Sites) -> impl Iterator<Item = [f32; 2]> {
+        sites.tree.into_iter().chain(
+            sites
+                .garden
+                .into_iter()
+                .flat_map(|g| (0..3).map(move |i| g.plot(i))),
+        )
+    }
+
+    pub(crate) fn harvest_changed(
+        &self,
+        next: &Self,
+        sites: game_sim::mobpit::living::Sites,
+    ) -> bool {
+        Self::harvest_roots(sites)
+            .any(|p| self.at(p).harvest_blocked() != next.at(p).harvest_blocked())
     }
 
     /// Cultivated sites use the exact published harvest gate. Its last
@@ -519,17 +534,40 @@ impl CoverScars {
         symbols: &str,
         sites: game_sim::mobpit::living::Sites,
     ) -> Self {
-        let positions = sites.tree.into_iter().chain(
-            sites
-                .garden
-                .into_iter()
-                .flat_map(|g| (0..3).map(move |i| g.plot(i))),
-        );
-        for p in positions {
+        for p in Self::harvest_roots(sites) {
             let uv = game_sim::mobpit::living::uv(p);
             let scar = Scar::at(symbols, uv);
             if scar.heat <= 0.18 && scar.harvest_blocked() && scar.char <= 0.30 {
-                self.0[Scar::index(uv)] = scar.encode();
+                self.0[Scar::index(uv)][Scar::site(uv)] = scar.encode();
+            }
+        }
+        self
+    }
+
+    /// Gas at a neighbor's feet cannot erase a whole tree crown. Rich
+    /// observations override the coarse legacy projection per root.
+    pub(crate) fn with_fire(
+        mut self,
+        view: Option<&distributed_game_world::ecology::woodland::FireView>,
+    ) -> Self {
+        if let Some(view) = view {
+            for p in &view.patches {
+                for (out, s) in self.0[p.index as usize].iter_mut().zip(&p.sites) {
+                    let heat = if s.release > 0.18 {
+                        1.
+                    } else if s.release > 0.1 {
+                        1. / 7.
+                    } else {
+                        0.
+                    };
+                    // Preserve the harvest boundary across the lower-precision mesh cache.
+                    let char = if s.char > 0.30 {
+                        s.char.max(3. / 7.)
+                    } else {
+                        s.char
+                    };
+                    *out = Scar { heat, char }.encode();
+                }
             }
         }
         self
@@ -541,7 +579,8 @@ impl CoverScars {
     }
 
     pub(crate) fn at(&self, position: [f32; 2]) -> Scar {
-        Scar::decode(self.0[Scar::index(game_sim::mobpit::living::uv(position))])
+        let uv = game_sim::mobpit::living::uv(position);
+        Scar::decode(self.0[Scar::index(uv)][Scar::site(uv)])
     }
 }
 
@@ -627,6 +666,37 @@ mod tests {
     use game_sim::mobpit::{pit_room, terrain, DEFAULT_SEED};
 
     #[test]
+    fn a_burning_verge_leaves_the_neighbouring_trunk_and_harvest_intact() {
+        use distributed_game_world::ecology::woodland::{FirePatch, FireView};
+        let verge = [0.5, 0.5];
+        let root = [1.5, 0.5];
+        let mut coarse = [b'0'; CELLS];
+        coarse[55] = Scar {
+            heat: 1.,
+            char: 0.5,
+        }
+        .encode();
+        let common = CoverScars::from_woodland(std::str::from_utf8(&coarse).unwrap());
+        let mut patch = FirePatch {
+            index: 55,
+            reached: 1,
+            ..Default::default()
+        };
+        patch.sites[0].release = 0.82;
+        patch.sites[0].char = 0.23;
+        let mut view = FireView::default();
+        view.patches.push(patch);
+        let cover = common.with_fire(Some(&view));
+        assert!(cover.at(verge).heat > 0.18);
+        assert_eq!(cover.at(root), Scar::default());
+        view.patches[0].sites[0].release = 0.;
+        view.patches[0].sites[0].char = 0.31;
+        let cooling = common.with_fire(Some(&view));
+        assert!(cooling.at(verge).harvest_blocked());
+        assert!(!cooling.at(root).harvest_blocked());
+    }
+
+    #[test]
     fn cover_revision_tracks_burn_and_recovery_without_following_flame_flicker() {
         let packet = |heat, char| {
             let mut cells = [b'0'; CELLS];
@@ -688,6 +758,8 @@ mod tests {
         assert!(common.pristine());
         let cultivation = common.with_harvest_sites(symbols, places);
         assert_eq!(cultivation.at(tree), scar);
+        assert!(common.harvest_changed(&cultivation, places));
+        assert!(!common.harvest_changed(&cultivation, Sites::default()));
         let mut ripe = Root::new(Species::Fig, [tree[0], 0., tree[1]], 4595);
         ripe.state.cultivated = true;
         ripe.state.maturity = 0.85;
@@ -935,19 +1007,20 @@ mod tests {
         };
         let east = PitRoomContext { x: 0, ..ctx };
         let north = PitRoomContext { y: -1, ..ctx };
-        let origin = pit_room(&ctx);
-        let right = pit_room(&east);
-        let above = pit_room(&north);
+        let sample = |ctx: PitRoomContext| {
+            let layout = pit_room(&ctx);
+            let coast = game_sim::mobpit::drainage::coast(ctx.seed, (ctx.x, ctx.y));
+            move |point: [f32; 3]| {
+                coastal_samples(&ctx, &layout, &point, &coast)
+                    .next()
+                    .unwrap()
+            }
+        };
+        let [origin, right, above] = [ctx, east, north].map(sample);
         for j in 0..=80 {
             let v = j as f32 * 0.5 - HALF;
-            assert_eq!(
-                ground_colors(&ctx, &origin, &[HALF, 0., v]),
-                ground_colors(&east, &right, &[-HALF, 0., v])
-            );
-            assert_eq!(
-                ground_colors(&ctx, &origin, &[v, 0., HALF]),
-                ground_colors(&north, &above, &[v, 0., -HALF])
-            );
+            assert_eq!(origin([HALF, 0., v]), right([-HALF, 0., v]));
+            assert_eq!(origin([v, 0., HALF]), above([v, 0., -HALF]));
         }
     }
 

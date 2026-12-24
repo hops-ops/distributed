@@ -8,8 +8,8 @@ use distributed_game_world::{
 
 const STRIDE: usize = GRID * SIDE;
 const HEADER: usize = 1 + 32 * 32;
-// Two neighbouring RG8 (soot, heat) samples per storage word.
-const ROOM_BYTES: usize = STRIDE * STRIDE * 2;
+// Each packed word stores char, temperature, ember glow and substrate mode.
+const ROOM_BYTES: usize = STRIDE * STRIDE * 4;
 pub(crate) const BYTES: usize = HEADER * 4 + ROOM_BYTES * MAX_ROOMS;
 
 pub(crate) fn key(x: i32, y: i32, i: usize) -> Key {
@@ -55,24 +55,48 @@ impl Survey {
         let [u, v] = key.map(|c| c.rem_euclid(GRID as i64) as usize * SIDE);
         for i in 0..fireline::SAMPLES {
             let Scar { heat, char } = patch.sample(i);
-            let at = base + 2 * ((v + i / SIDE) * STRIDE + u + i % SIDE);
-            self.staging[at] = (char.max(heat * 0.93) * 255.).round() as u8;
-            self.staging[at + 1] = (heat * 255.).round() as u8;
+            let at = base + 4 * ((v + i / SIDE) * STRIDE + u + i % SIDE);
+            let (char, glow, rich) = patch
+                .emission(i)
+                .map_or((char.max(heat * 0.93), heat, 0), |s| (char, s.glow, 255));
+            let byte = |v: f32| (v * 255.).round() as u8;
+            self.staging[at..at + 4].copy_from_slice(&[byte(char), byte(heat), byte(glow), rich]);
         }
         Some(patch)
     }
 
-    /// Idle and settled frames cost no upload. On clearing only the active
-    /// flag needs resetting. Stale pages are unreachable, including on warp.
-    pub fn update(&mut self) -> Option<&[u8]> {
-        if self.staging == self.uploaded {
+    /// One aligned write per frame at most. When the page table stays
+    /// put, send only the span of changed texels. A warp replaces the
+    /// table and all referenced pages. Clearing only needs the live flag.
+    pub fn update(&mut self) -> Option<(u64, &[u8])> {
+        let old = &self.uploaded;
+        let new = &self.staging;
+        if new == old {
             return None;
         }
+        let range = if !new.is_empty()
+            && new.len() == old.len()
+            && new[..HEADER * 4] == old[..HEADER * 4]
+        {
+            let mut changes = new
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(old.as_chunks::<4>().0)
+                .enumerate()
+                .skip(HEADER)
+                .filter_map(|(i, (a, b))| (a != b).then_some(i));
+            let first = changes.next()?;
+            let last = changes.next_back().unwrap_or(first);
+            first * 4..(last + 1) * 4
+        } else {
+            0..new.len()
+        };
         std::mem::swap(&mut self.staging, &mut self.uploaded);
         if self.uploaded.is_empty() {
-            Some(&[0; 4])
+            Some((0, &[0; 4]))
         } else {
-            Some(&self.uploaded)
+            Some((range.start as u64, &self.uploaded[range]))
         }
     }
 }
@@ -80,14 +104,17 @@ impl Survey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distributed_game_world::combustion::fireline::{Fuel, SAMPLES};
+    use distributed_game_world::{
+        combustion::fireline::{Authority, Fuel, SAMPLES},
+        ecology::woodland::{FirePatch, FireSample},
+    };
 
-    fn read(bytes: &[u8], x: usize, y: usize) -> [u8; 2] {
+    fn read(bytes: &[u8], x: usize, y: usize) -> [u8; 3] {
         let at = 4 * (1 + (y / STRIDE) * 32 + x / STRIDE);
         let first = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
         assert!(first >= HEADER);
-        let offset = first * 4 + 2 * ((y % STRIDE) * STRIDE + x % STRIDE);
-        bytes[offset..offset + 2].try_into().unwrap()
+        let offset = first * 4 + 4 * ((y % STRIDE) * STRIDE + x % STRIDE);
+        bytes[offset..offset + 3].try_into().unwrap()
     }
 
     const ASH: Fuel = Fuel {
@@ -116,20 +143,43 @@ mod tests {
             atlas.record(b);
             let upload = atlas.update();
             if pass == 0 {
-                let bytes = upload.unwrap();
-                assert_eq!(read(bytes, 1279, 0), [255, 0]);
-                assert_eq!(read(bytes, 0, 0), [0, 0]);
-                assert_eq!(read(bytes, 1, 0), [102, 0]);
-                assert_eq!(read(bytes, 0, 1), [102, 0]);
-                assert_eq!(read(bytes, 4, 1), [0; 2]);
+                let (offset, bytes) = upload.unwrap();
+                assert_eq!(offset, 0);
+                assert_eq!(read(bytes, 1279, 0), [255, 0, 0]);
+                assert_eq!(read(bytes, 0, 0), [0; 3]);
+                assert_eq!(read(bytes, 1, 0), [102, 0, 0]);
+                assert_eq!(read(bytes, 0, 1), [102, 0, 0]);
+                assert_eq!(read(bytes, 4, 1), [0; 3]);
             } else {
                 assert!(upload.is_none());
             }
         }
         atlas.begin(4, 0.05);
-        assert_eq!(atlas.update(), Some([0; 4].as_slice()));
+        assert_eq!(atlas.update(), Some((0, [0; 4].as_slice())));
         atlas.begin(4, 0.05);
         assert!(atlas.update().is_none());
+    }
+
+    #[test]
+    fn a_span_includes_its_last_texel_and_a_page_reassignment_resends_the_map() {
+        let mut atlas = Survey::default();
+        atlas.staging.resize(HEADER * 4 + ROOM_BYTES, 0);
+        atlas.staging[0] = 1;
+        atlas.staging[4..8].copy_from_slice(&(HEADER as u32).to_le_bytes());
+        let (_, initial) = atlas.update().unwrap();
+        let mut device = initial.to_vec();
+        atlas.staging.clone_from(&device);
+        let first = HEADER * 4 + 12;
+        atlas.staging[first + 3] = 32;
+        atlas.staging[first + 40] = 85;
+        let (at, bytes) = atlas.update().unwrap();
+        assert_eq!((at, bytes.len()), (first as u64, 44));
+        device[first..first + bytes.len()].copy_from_slice(bytes);
+        assert_eq!(atlas.uploaded, device);
+        atlas.staging.clone_from(&device);
+        atlas.staging[4..12].rotate_left(4);
+        let (at, bytes) = atlas.update().unwrap();
+        assert_eq!((at, bytes.len()), (0, device.len()));
     }
 
     #[test]
@@ -145,9 +195,60 @@ mod tests {
         for k in keys() {
             atlas.record(k);
         }
-        let upload = atlas.update().unwrap();
+        let (offset, upload) = atlas.update().unwrap();
+        assert_eq!(offset, 0);
         assert_eq!(upload.len(), BYTES);
-        assert_eq!(BYTES, 84_100);
-        assert_eq!(read(upload, STRIDE * MAX_ROOMS - 1, STRIDE - 1), [255, 0]);
+        assert_eq!(BYTES, 164_100);
+        assert_eq!(
+            read(upload, STRIDE * MAX_ROOMS - 1, STRIDE - 1),
+            [255, 0, 0]
+        );
+    }
+
+    #[test]
+    fn residual_temperature_and_quenching_do_not_repaint_vegetation_loss() {
+        let mut atlas = Survey::default();
+        let mut patch = FirePatch {
+            reached: 1,
+            ..FirePatch::default()
+        };
+        patch.sites[0] = FireSample {
+            char: 0.25,
+            heat: 0.82,
+            glow: 0.38,
+            age: 2.,
+            ..FireSample::default()
+        };
+        let mut device = vec![0; BYTES];
+        for tick in [2, 3] {
+            atlas.begin(20, 0.05);
+            patch.quenched = u16::from(tick == 3);
+            atlas.fireline.observe_release(
+                [0, 0],
+                Authority {
+                    tick,
+                    elapsed: 0.,
+                    patch: Some(&patch),
+                    bed: [0.2; SAMPLES],
+                    ground: u16::MAX,
+                    char: 0.25,
+                    wind: [0.; 2],
+                },
+            );
+            atlas.record([0, 0]);
+            let (offset, bytes) = atlas.update().unwrap();
+            if tick == 3 {
+                assert_eq!((offset, bytes.len()), ((HEADER * 4) as u64, 4));
+            }
+            device[offset as usize..][..bytes.len()].copy_from_slice(bytes);
+            let value = read(&device, 0, 0);
+            assert_eq!(value[0], 64);
+            if tick == 2 {
+                assert_eq!(value[1], 209);
+                assert!(value[2] > 0);
+            } else {
+                assert_eq!(value[1..], [0, 0]);
+            }
+        }
     }
 }

@@ -625,8 +625,8 @@ impl PitRenderer {
     /// # Errors
     ///
     /// A string when `json` is not the entity array the shell sends.
-    pub fn sync(&self, json: &str, dt_ms: f64) -> Result<(), JsValue> {
-        self.with(|inner| inner.sync(json, dt_ms))
+    pub fn sync(&self, json: &str, elapsed_ms: f64) -> Result<(), JsValue> {
+        self.with(|inner| inner.sync(json, elapsed_ms))
     }
 
     /// Synchronize live beam segments, impact discs and shot markers.
@@ -753,6 +753,19 @@ impl PitRenderer {
             .environment
             .as_ref()
             .map_or([0; 8], |env| env.grass.stats)
+            .to_vec()
+    }
+
+    /// Tongues, clipped tongues, active sites, groups, peaks, airborne
+    /// puffs, drawn and clipped volumes, retired slots, atlas bytes and
+    /// changed connectivity sites from the last frame.
+    #[wasm_bindgen(js_name = wildfireStats)]
+    pub fn wildfire_stats(&self) -> Vec<u32> {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .map_or([0; 11], |env| env.wildfire.stats)
             .to_vec()
     }
 
@@ -1160,7 +1173,7 @@ impl RoomChunk {
             self.set_drip_sites(Vec::new());
             return Ok(());
         };
-        let growth = self.living.rebuild && self.pending_cover.is_none();
+        let growth = self.living.cover_due() && self.pending_cover.is_none();
         let replant = self.planting != vegetation.preset
             || self.placement_authored != Some(self.living.authored);
         let ready = !growth && !replant && self.foliage == Some((detail, season));
@@ -1173,7 +1186,7 @@ impl RoomChunk {
         if !ready {
             // A turn or a season/preset change invalidates an unshown mesh.
             self.pending_cover = None;
-            self.living.rebuild = false;
+            self.living.preparing_cover();
             if replant {
                 self.ensure_settlement();
                 let sites = self.living.sites;
@@ -1939,10 +1952,13 @@ impl Inner {
         })
     }
 
-    fn sync(&mut self, json: &str, dt_ms: f64) -> Result<(), String> {
+    fn sync(&mut self, json: &str, elapsed_ms: f64) -> Result<(), String> {
         let drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
+        // Keep animation easing bounded independently of gait timing.
+        let dt_ms = elapsed_ms.clamp(0., 50.);
         self.vessels.clear();
         if let Some(env) = &mut self.environment {
+            env.water.begin_contacts(elapsed_ms);
             env.grass.begin();
         }
         self.audio_velocity = [0.; 2];
@@ -2883,6 +2899,13 @@ impl Inner {
                 .focus
                 .and_then(|(_, x, y)| self.rooms.get(&(x, y)))
                 .map_or(6, |room| room.layout.boss_distance);
+            let world_origin = self.focus.map_or(Vector3::ZERO, |(_, x, y)| {
+                Vector3::new(
+                    f64::from(x) * f64::from(ROOM_SIZE),
+                    0.,
+                    -f64::from(y) * f64::from(ROOM_SIZE),
+                )
+            });
             env.advance(
                 &mut self.gpu,
                 dt_ms,
@@ -2893,19 +2916,14 @@ impl Inner {
                 } else {
                     self.distance as f32
                 },
-                self.focus.map_or(Vector3::ZERO, |(_, x, y)| {
-                    Vector3::new(
-                        f64::from(x) * f64::from(ROOM_SIZE),
-                        0.,
-                        -f64::from(y) * f64::from(ROOM_SIZE),
-                    )
-                }),
+                world_origin,
                 self.follow,
             )?;
             env.wildfire.advance(
                 &mut self.gpu,
                 &mut self.rooms,
                 self.follow,
+                world_origin,
                 &self.clock,
                 (dt_ms * 0.001).clamp(0., 0.1) as f32,
             )?;
@@ -2923,7 +2941,7 @@ impl Inner {
                 self.follow,
                 &env.cycle,
                 exposure,
-                &env.wildfire.emitters,
+                &env.wildfire,
             )?;
             env.magma.advance(
                 &mut self.gpu,
@@ -4081,27 +4099,32 @@ fn mesh_from_terrain(
             vec![0, 2, 1],
         );
     }
-    let colors = habitat.map(|(ctx, layout, coast)| {
-        let soil = habitat::coastal_soil(ctx, layout, &mesh.positions, coast);
-        // This floor is opaque. As with the masonry roles, use the fourth
-        // color channel for a material attribute, here continuous salinity.
-        mesh.positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .zip(soil.as_chunks::<3>().0)
-            .flat_map(|(&[x, _, y], &[r, g, b])| [r, g, b, 1. + coast.exposure([x, y])])
-            .collect::<Vec<_>>()
+    let surface = habitat.map(|(ctx, layout, coast)| {
+        let samples = habitat::coastal_samples(ctx, layout, &mesh.positions, coast);
+        let vertices = mesh.positions.as_chunks::<3>().0;
+        let mut colors = Vec::with_capacity(4 * vertices.len());
+        let mut turf = Vec::with_capacity(2 * vertices.len());
+        for (&[x, _, y], (rgb, stand)) in vertices.iter().zip(samples) {
+            // Opaque floor. The fourth colour channel carries salinity.
+            colors.extend(rgb);
+            colors.push(1. + coast.exposure([x, y]));
+            turf.extend(stand);
+        }
+        (colors, turf)
     });
     let mut geometry = attribute_mesh(mesh.positions, mesh.uvs, mesh.indices)?;
     geometry.set_attribute(
         "normal",
         Attribute::F32(BufferAttribute::new(mesh.normals, 3, false).map_err(|e| e.to_string())?),
     );
-    if let Some(colors) = colors {
+    if let Some((colors, turf)) = surface {
         geometry.set_attribute(
             "color",
             Attribute::F32(BufferAttribute::new(colors, 4, false).map_err(|e| e.to_string())?),
+        );
+        geometry.set_attribute(
+            "uv2",
+            Attribute::F32(BufferAttribute::new(turf, 2, false).map_err(|e| e.to_string())?),
         );
     }
     Ok(geometry)

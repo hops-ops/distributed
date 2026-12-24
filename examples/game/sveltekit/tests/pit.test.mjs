@@ -40,11 +40,12 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { KIND } from '../src/lib/generated/mobpit/index.ts';
+import { BUTTON, KIND } from '../src/lib/generated/mobpit/index.ts';
 import { chromium } from 'playwright';
 
 import { startCelld } from '../../client/tests/helpers/celld.mjs';
 import { startFleet } from '../../client/tests/helpers/fleet.mjs';
+import { eventually } from '../../client/tests/helpers/demo-server.mjs';
 import { teeChild } from '../../client/tests/helpers/diag.mjs';
 
 const APP = fileURLToPath(new URL('..', import.meta.url));
@@ -208,7 +209,7 @@ async function walkTo(page, goal) {
 
 // Observe the actual 3D client. Keep test counters, camera setup and combat
 // automation in Playwright, outside the player-facing render loop.
-function observeGame() {
+function observeGame(quiet) {
 	let previous;
 	const metrics = { deaths: 0, jump: 0, swings: 0, saves: 0, corrections: 0 };
 	window.pitTest = metrics;
@@ -218,6 +219,15 @@ function observeGame() {
 		const p = game?.pit.me()?.fields;
 		if (!p) return;
 		if (!metrics.ready) {
+			// Bob watches the fight and tests admission. Give him the real
+			// quiet-exploration input on every page, including after reload.
+			// A mob can otherwise kill him in the doorway before the new
+			// page paints, correctly sending him back to spawn. Ana fights
+			// with the normal controls throughout.
+			if (quiet) {
+				const sendInput = game.client.sendInput.bind(game.client);
+				game.client.sendInput = (input, dt) => sendInput({ ...input, buttons: input.buttons | quiet }, dt);
+			}
 			metrics.ready = true;
 			game.setCamera(-Math.PI / 2, ...game.cameraState().slice(1, 3));
 			game.pit.on('died', () => metrics.deaths++);
@@ -274,6 +284,32 @@ async function hunt(page, goal, ranged = false) {
 	}
 }
 
+// The HUD smooths each pong into its previous RTT (gain 1/8). Polling
+// that value on a timer can count a pong twice and carry startup stalls
+// into the baseline. Compare fresh round trips and the displayed value
+// separately. Each ping must have started after the change of settings.
+async function networkRtt(page, phase, baseline) {
+	const since = await page.evaluate(() => performance.now());
+	const reading = await page.waitForFunction(({ since, phase, baseline }) => {
+		const samples = window.mobpit.client.authority?.connection.clock.samples ?? [];
+		const recent = samples.filter(s => s.at - s.rtt >= since).slice(-7);
+		const hud = Number(document.querySelector('[data-testid=rtt]')?.textContent || NaN);
+		if (recent.length < 7 || !Number.isFinite(hud)) return false;
+		const median = Math.round(recent.map(s => s.rtt).sort((a, b) => a - b)[3]);
+		if (phase === 'delayed' && (hud <= baseline.hud + 120 || median <= baseline.median + 120)) return false;
+		if (phase === 'restored' && (hud >= baseline.hud + 60 || median >= baseline.median + 60)) return false;
+		return { median, hud };
+	}, { since, phase, baseline }, { timeout: phase === 'delayed' ? 20_000 : 15_000 }).catch(async (cause) => {
+		if (cause.name !== 'TimeoutError') throw cause;
+		const last = await page.evaluate(() => ({
+			hud: document.querySelector('[data-testid=rtt]')?.textContent,
+			pongs: window.mobpit.client.authority?.connection.clock.samples.slice(-7).map(s => Math.round(s.rtt))
+		}));
+		throw new Error(`RTT ${phase} timed out: ${JSON.stringify({ baseline, last })}`, { cause });
+	});
+	return reading.jsonValue();
+}
+
 const position = (page) => page.evaluate(() => {
 	const me = window.mobpit?.pit.me()?.fields;
 	return me && [me.x, me.y];
@@ -295,9 +331,13 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 	const bin = process.env.GAME_DEMOS_BIN;
 	// The rooms and the Crawler cells run on celld; its outbox Queue relays
 	// the domain events to the services, which publish them onto the bus.
-	const roomVars = { ZONE_HIBERNATE_AFTER_MS: '2500' };
+	// Use the headless game's short idle grace. A lightning strike can
+	// start a fire during the production 10 s grace and restart that
+	// countdown. The room must still finish its work and actually sleep.
+	const roomVars = { ZONE_DORMANT_AFTER_MS: '1000', ZONE_HIBERNATE_AFTER_MS: '2500' };
 	const fleet = await startFleet({ relayPort: GAME_PORT, vars: roomVars });
 	const celld = fleet ?? (await startCelld({ relayPort: GAME_PORT, vars: { ...roomVars, CELLD_ZONE_NODE: 'celld-dev' } }));
+	const roomInfo = (zone) => fetch(`${celld.url}/zones/${zone}/info`).then(r => r.json());
 	const roomsUrls = (fleet?.urls ?? [celld.url]).map((u) => u.replace(/^http/, 'ws')).join(',');
 	const secret = celld.ticketSecret;
 	const gameEnv = { ...process.env, ...celld.env, REDIS_URL: redisUrl, MOBPIT_REDIS_PREFIX: redisPrefix };
@@ -382,7 +422,7 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 				if (response.status() === 404 && new URL(response.url()).pathname === '/__distributed/lifecycle') return;
 				if (response.status() >= 400) errors.push(`${username} ${response.status()} ${response.url()}`);
 			});
-			await p.addInitScript(observeGame);
+			await p.addInitScript(observeGame, username === 'bob' ? BUTTON.explore : 0);
 			await p.goto(ORIGIN);
 			await p.fill('input[name=username]', username);
 			await p.click('[data-testid=signin]');
@@ -456,41 +496,40 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 		const moved = await position(page);
 		assert.ok(moved[0] > start[0] + 0.5 || Math.hypot(moved[0] - start[0], moved[1] - start[1]) > 0.5, `moved ${start} → ${moved}`);
 
-		// Jump (Q): the predicted height rises and comes back to the floor.
+		// The entrance has relief. Measure the jump from takeoff and check
+		// the settled player against the actual floor at the landing point.
+		const takeoff = await page.evaluate(() => window.mobpit.client.predictor.predicted().z);
 		await page.keyboard.down('KeyQ');
-		await page.waitForFunction(() => Number(window.mobpit.pit.me()?.fields.z ?? 0) > 0.5, null, { timeout: 5_000 });
+		await page.waitForFunction((z) => window.mobpit.client.predictor.predicted().z > z + 0.5, takeoff, { timeout: 5_000 });
 		await page.keyboard.up('KeyQ');
-		await page.waitForFunction(() => Number(window.mobpit.pit.me()?.fields.z ?? 1) === 0, null, { timeout: 5_000 });
+		await page.waitForFunction(() => {
+			const { pit, client } = window.mobpit;
+			const { x, y, z, vz } = client.predictor.predicted();
+			if (vz !== 0) return false;
+			const { seed, roomX, roomY } = pit.hello();
+			const floor = pit.pures.floorPatch({ seed, roomX, roomY, x, y, radius: 0, rings: 1, segments: 4 })[0];
+			return Math.abs(z - floor) < 0.001;
+		}, null, { timeout: 5_000 });
 
 		// Network panel: the latency slider sets the rooms' simulated network
 		// (dev route → the cells worker's dev settings → every room on celld
 		// delays its sockets); the RTT rises, the server ghost trails the
 		// predicted player while walking, and it all drops back.
-		const rtt = () => page.textContent('[data-testid=rtt]').then(Number);
-		// The 3D frame time also contributes to the observed RTT. Measure the
-		// local baseline across several pings, then require the extra latency
-		// to appear and disappear relative to that same baseline.
-		const baseline = [];
-		for (let sample = 0; sample < 7; sample++) {
-			await page.waitForTimeout(550);
-			baseline.push(await rtt());
-		}
-		const baseRtt = baseline.sort((a, b) => a - b)[3];
-		assert.ok(Number.isFinite(baseRtt), 'room clock is synchronized');
+		const baseline = await networkRtt(page, 'baseline');
 		assert.equal((await fetch(`${ORIGIN}/api/dev/netsim`)).status, 401, 'signed-out: no network control');
 		await openMenu(page, 'Network');
 		await page.locator('[data-testid=latency]').fill('100');
 		await resume(page);
 		await page.waitForSelector('[data-testid=netsim-status]:text-is("applied to every room")', { state: 'attached', timeout: 5_000 });
-		await page.waitForFunction((b) => Number(document.querySelector("[data-testid=rtt]")?.textContent) > b + 120, baseRtt, { timeout: 20_000 }).catch(async (e) => { throw new Error(`rtt stayed ${await rtt()} (base ${baseRtt}): ${e}`); });
+		const delayed = await networkRtt(page, 'delayed', baseline);
 		await page.keyboard.down('KeyA');
 		await page.waitForFunction(() => Number(window.pitTest.ghostGap ?? 0) > 0.3, null, { timeout: 5_000 });
 		await page.keyboard.up('KeyA');
-		console.error(`network panel: rtt ${baseRtt} → ${await rtt()} ms with 100 ms one way, ghost gap seen > 0.3 m`);
 		await openMenu(page, 'Network');
 		await page.locator('[data-testid=latency]').fill('0');
 		await resume(page);
-		await page.waitForFunction((b) => Number(document.querySelector('[data-testid=rtt]')?.textContent) < b + 60, baseRtt, { timeout: 15_000 });
+		const restored = await networkRtt(page, 'restored', baseline);
+		console.error('Network panel with 100 ms one way, ghost gap > 0.3 m', { baseline, delayed, restored });
 		assert.ok(await page.evaluate(() => window.pitTest.corrections) >= 0);
 
 		// The world above the room (its hood's cell, the borough's weather):
@@ -585,7 +624,15 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 			assert.ok(Math.hypot(now[0] - at[0], now[1] - at[1]) < 0.3, `${what}: same place ${at} → ${now}`);
 			assert.equal(await p.textContent('[data-testid=user]'), 'bob');
 		};
-		await bob.waitForTimeout(300);
+		// Record a live, settled position. An unacknowledged walk frame
+		// can be visible to the old page before it reaches the room.
+		await bob.waitForFunction(() => {
+			const { pit, client } = window.mobpit;
+			const me = pit.me()?.fields;
+			const server = client.predictor?.authoritative();
+			return me && server && !me.dead && server.vx === 0 && server.vy === 0
+				&& Math.hypot(me.x - server.x, me.y - server.y) < 0.1;
+		}, null, { timeout: 10_000 });
 		const bobAt = await here(bob);
 		await bob.reload();
 		await sameSpot(bob, 'bob reloads', bobAt);
@@ -625,7 +672,7 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 			// the rooms next door (a mob of one visiting another keeps both
 			// awake; `pendingWork` says which mob, where, after whom).
 			for (const zone of ['pit.0.0', 'pit.1.0', 'pit.0.1']) {
-				const info = await fetch(`${celld.url}/zones/${zone}/info`).then((r) => r.json()).catch((e) => ({ error: String(e) }));
+				const info = await roomInfo(zone).catch((e) => ({ error: String(e) }));
 				const { status, ticking, tick, activation, node, restored, droppedTicks, players, near, observers, pendingWork, factsInFlight, error: failed } = info;
 				console.error(`${zone}: ${JSON.stringify({ status, ticking, tick, activation, node, restored, droppedTicks, players, near, observers, pendingWork, factsInFlight, failed })}`);
 			}
@@ -647,11 +694,23 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 		await page.waitForFunction(() => window.mobpit.pit.near().has('pit.-1.0'), null, { timeout: 10_000 });
 		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=active]', { state: 'attached', timeout: 20_000 });
 		assert.equal(await page.textContent('[data-testid=zone]'), 'pit.0.0', 'woken before the doorway');
+		// An active map tile alone could also be a fire. Check that the
+		// server sees this observer arrive and leave with no player inside.
+		const westNear = (count) => eventually(async () => {
+			const info = await roomInfo('pit.-1.0');
+			return info.near === count && info.players === 0;
+		}, 5_000, `pit.-1.0 with ${count} near observers and no players`);
+		await westNear(1);
 		console.error(`proximity wake: pit.-1.0 woke with Ana 7 m from its doorway (kept awake: ${await nearRooms(page)})`);
 		await page.keyboard.press('KeyN');
 		assert.equal(await wakesRooms(page), false);
 		await page.waitForFunction(() => window.mobpit.pit.near().size === 0);
-		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=hibernated]', { state: 'attached', timeout: 30_000 });
+		await westNear(0);
+		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=hibernated]', { state: 'attached', timeout: 30_000 }).catch(async (error) => {
+			const { status, ticking, near, players, pendingWork } = await roomInfo('pit.-1.0');
+			console.error('pit.-1.0 after proximity release', { status, ticking, near, players, pendingWork });
+			throw error;
+		});
 		await page.keyboard.press('KeyN');
 		assert.equal(await wakesRooms(page), true);
 		// A kill in the restored room settles and the read model follows live.

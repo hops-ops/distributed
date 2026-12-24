@@ -78,6 +78,7 @@ mod catalog;
 pub mod fireline;
 #[cfg(feature = "presentation")]
 mod fixture;
+mod pyrolysis;
 mod source;
 mod spread;
 mod thermal;
@@ -86,6 +87,8 @@ mod volcanic;
 pub use catalog::*;
 #[cfg(feature = "presentation")]
 pub use fixture::*;
+pub use pyrolysis::{BurnFlux, FuelMass};
+pub(crate) use pyrolysis::{Conditions, Reaction, STEP as BURN_STEP};
 pub use source::*;
 pub use spread::*;
 pub use thermal::*;

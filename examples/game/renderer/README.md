@@ -178,8 +178,18 @@ On WebGPU, enter [Wildflower Meadow](http://localhost:5173/mobpit/webgpu/?world=
 or [walk the hillside](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-22.15&weather=clear&hour=16.3&season=summer&toward=north&camera=close&grassWind=1.4).
 Every Habitats room uses the same [terrain survey](src/habitat/grass.rs).
 It leaves room for paths, foundations and crops. Wind, snow, changing water
-levels, scorch and the season affect the standing grass. In dry summer
-conditions, look for loose husks carried off the flowering stems.
+levels, scorch and the season affect the standing grass.
+
+Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
+with the margins of the water. Exposed leaves bleach from the tips. Cured
+stems turn to straw, lean into neighbouring tufts and darken in rain.
+Sheltered growth stays greener. Pull the camera back to see the same
+patches on the ground beyond the blade cutoff.
+
+Grass colour follows the [seasonal fuel survey](../../../distributed_game_world/src/grass.rs)
+and local exposure. Treat it as a clue. Wet straw can resist ignition and
+dry litter can carry fire under green leaves. Local weather and season
+previews leave the shared fuel and burn history alone.
 
 **B → Land → Grass fields** adjusts density, variety, height, wind and
 contact. **Local mix** grows meadow rye among clumps of fine fescue and
@@ -274,7 +284,7 @@ coverage and detailed implementation limits.
 | Settlements, masonry, local facades and materials | [Architecture](ports/architecture.md), [materials](ports/caldera.md) |
 | Solar atmosphere, clouds, spatial rain and snow, lightning and tornadoes | [Weather](ports/weather.md), [precipitation](ports/precipitation.md), [storms](ports/storm.md) |
 | Spectral waves, drainage, shore wetness, breaking surf, ice, underwater optics and vessel wakes | [Water](ports/water.md) |
-| Wildfire, aged lightning scars, ember handoff, lava, ash and metalworking | [Fire](ports/fire.md), [seams](ports/seams.md) |
+| Wildfire, aged lightning scars, ember handoff, lava, ash and metalworking | [Fire](ports/fire.md), [fuel and burnout measurements](ports/fire-behavior.md), [seams](ports/seams.md) |
 | Rust stereo weather, thunder, water and workshop audio in an AudioWorklet | [Sound](ports/sound.md) |
 
 See [port evaluation](ports/evaluation.md) for integration coverage, performance
@@ -300,7 +310,8 @@ Blocked workers or unavailable storage fall back to pure generation on the
 main thread. Atlas/map previews do not create live room subscriptions.
 
 An authority stores its room snapshot, including combat, crops, ice, workshop
-and wildfire state. A durable seam cell merges expiring fractures and embers
+and per-metre wildfire state. Live rooms exchange brief ground contact and
+one-shot water disks. A durable seam cell merges expiring fractures and embers
 without starting cold-room tick chains. Cached renderer observations age when
 a room leaves observation. The next authority snapshot reconciles them.
 See [seams](ports/seams.md).

@@ -1,7 +1,7 @@
 // Finite volumes for an advecting thermal plume and rolling pyroclastic
 // cloud. The authority owns combustion. Optical samples do not feed it.
 struct WildParcel {
-    state: vec4<f32>, // kind, hot fraction or ash mass, char or basal fraction, seed
+    state: vec4<f32>, // legacy / avalanche / detached smoke / bole, power, state, seed
     flow: vec4<f32>,  // east, south, seconds, range
 }
 @group(1) @binding(1) var<storage, read> column: array<WildParcel>;
@@ -24,10 +24,96 @@ fn wild_noise(q:vec3<f32>)->f32{
     return mix(mix(r,s,u.y),mix(t,v,u.y),u.z);
 }
 
+// Integrate a thin reaction surface between ray samples. Retain the folded
+// edge at a distance without filling the whole volume with luminous gas.
+fn reaction_layer(field:f32, width:f32, last:ptr<function,vec2<f32>>)->f32{
+    let here=field*inverseSqrt(field*field+width*width);
+    let previous=*last;
+    *last=vec2(field,here);
+    let slope=abs(field-previous.x);
+    let tangent=1./(1.+field*field/(width*width));
+    return mix(tangent*sqrt(tangent),
+        width*abs(here-previous.y)/max(.00001,slope),smoothstep(0.,.003,slope));
+}
+
+fn bole(p:vec3<f32>, src:WildParcel, wind:vec2<f32>, seed:f32, t:f32, last:ptr<function,vec2<f32>>)->vec4<f32>{
+    let h=.5+.5*p.y;
+    let power=src.state.y;
+    let glow=src.state.z;
+    let bend=wind*h*(.10+.68*h);
+    let q=p.xz-bend;
+    let r=length(q);
+    if r>.89 || h>.99 {*last=vec2(.7,1.);return vec4(0.);}
+    let radial=q/max(r,.001);
+    let angle=seed*.73+h*5.8-t*2.6;
+    let helix=dot(radial,vec2(cos(angle),sin(angle)));
+    let branch=wild_noise(vec3(radial.x*2.14+seed,h*5.33-t*3.05,radial.y*2.14-seed*.43));
+    let fold=wild_noise(vec3(q.x*12.7+seed,h*11.3-t*5.2,q.y*12.7)+1.98*branch);
+    // Separate streams of gas climb the rough bark. A changing gap
+    // between the bright lobes leaves the trunk legible through the fire.
+    let ridge=sin(4.1*helix+radial.y*4.3+branch*5.3+h*6.2-t*2.04);
+    let boiling=wild_noise(vec3(q.x*19.9-seed,h*19.3-t*7.8,q.y*19.9)+2.6*fold);
+    let stream=branch*.45+fold*.34+boiling*.21+.14*ridge;
+    let crest=smoothstep(.28,.84,stream);
+    let height=(.30+.75*power)*(.31+.77*crest);
+    let tip=h/max(height,.001);
+    let neck=(.28+.09*power*smoothstep(.08,.6,tip))*(1.-.30*smoothstep(.50,1.,tip));
+    let flame_radius=neck+(branch-.50)*(.21+.23*tip)+(fold-.50)*.13+.065*ridge;
+    let field=r-flame_radius;
+    let sheet=reaction_layer(field,.018+.012*power,last);
+    let mantle=smoothstep(-.091,-.043,field)*(1.-smoothstep(-.043,.02,field));
+    let lick=smoothstep(.235,.64,stream)*(1.-smoothstep(.59,1.04,tip));
+    let reaction=power*lick*smoothstep(.003,.041,h)*(20.8*sheet+3.9*mantle);
+    let core=smoothstep(.35,.87,stream*.73+boiling*.27+.16*sheet-.32*h);
+    let copper=mix(vec3(.93,.028,.003),vec3(2.6,.33,.024),smoothstep(.21,.65,stream));
+    let luminous=mix(copper,vec3(3.4,1.36,.204),core);
+    // Glowing fissures remain short, red and close to the bark.
+    let bark=p.xz*17.1;
+    let crack=wild_noise(vec3(bark.x+seed,p.y*5.4,bark.y-seed));
+    let seam=(1.-smoothstep(.008,.039,abs(length(p.xz)-(.223-.043*h))))*
+        smoothstep(.60,.88,crack)*(1.-smoothstep(.14,.48,h));
+    let live_coals=glow*(1.16+.45*glow)*seam;
+    let density=reaction+live_coals;
+    let color=(reaction*luminous+live_coals*vec3(1.31,.074,.0065))/max(.0001,density);
+    return vec4(color,density);
+}
+
 fn wild_lobe(p:vec3<f32>, src:WildParcel, wind:vec2<f32>, seed:f32, t:f32, last:ptr<function,vec2<f32>>)->vec4<f32>{
     let h=.5+.5*p.y;
     let hot=src.state.y;
     let day=climate.sun.w;
+    if src.state.x>2.5 {
+        return bole(p,src,wind,seed,t,last);
+    }
+    if src.state.x>1.5 {
+        // The proxy and its circulation travel with the detached density.
+        // A curved wind history changes its drift without moving the old root.
+        let age=src.state.z;
+        let direction=wind/max(length(wind),.07);
+        let downwind=dot(p.xz,direction);
+        let roll=vec2(-direction.y,direction.x)*sin(2.3*downwind-p.y*2.5+seed)*.11;
+        let wake=p.xz-direction*(p.y*.18+downwind*(.11+.16*age))-roll;
+        let q=vec3(wake.x,p.y*.99,wake.y);
+        let radius=length(q);
+        if radius>.99 {return vec4(0.);}
+        let drift=vec3(.16*t,-.23*t,-.12*t);
+        let a=q*(2.58+age*.88)+vec3(seed,seed*.71,-seed*.34)+drift;
+        let large=wild_noise(a);
+        let curl=wild_noise(a*2.31+vec3(4.8,9.1,-5.5)+1.76*large);
+        let fringe=wild_noise(a*4.32-1.12*curl);
+        let marbling=.57*large+.31*curl+.12*fringe;
+        let edge=1.-smoothstep(.33,.96,radius+(.49-marbling)*.68);
+        let lit=max(0.,dot(normalize(q+vec3(.0001)),climate.sun.xyz));
+        let high=smoothstep(.09,.91,h);
+        let shadow=mix(vec3(.045,.041,.041),vec3(.28,.267,.252),day*(.45+.23*age));
+        let rim=mix(vec3(.14,.134,.131),vec3(.63,.60,.54),day);
+        let illumination=clamp(lit*.46+high*.27+curl*.25,0.,1.);
+        let vapour=src.state.x>2.;
+        let silver=mix(vec3(.36,.43,.48),vec3(.94,.97,1.),illumination)*(.3+day*.7);
+        let tint=select(mix(shadow,rim,illumination),silver,vapour);
+        let cloud=hot*select(3.06,2.53,vapour)*edge*smoothstep(.17,.81,marbling);
+        return vec4(tint,cloud);
+    }
     if src.state.x>.5 {
         let r=length(p);
         if r>.99{return vec4(0.);}
@@ -61,13 +147,7 @@ fn wild_lobe(p:vec3<f32>, src:WildParcel, wind:vec2<f32>, seed:f32, t:f32, last:
     let gas=.73-rise*.72-q*1.35+(tongue-.5)*.53+(lace-.5)*.24;
     let front=gas-.108+.044*(slow-.5);
     let width=mix(.032,.074,smoothstep(8.,23.,src.flow.w));
-    let here=front*inverseSqrt(front*front+width*width);
-    let previous=*last;
-    *last=vec2(front,here);
-    let slope=abs(front-previous.x);
-    let tangent=1./(1.+front*front/(width*width));
-    let sheet=mix(tangent*sqrt(tangent),
-        width*abs(here-previous.y)/max(.00001,slope),smoothstep(0.,.003,slope));
+    let sheet=reaction_layer(front,width,last);
     let oxygen=smoothstep(.22,.83,.25*slow+.67*lace+.43*tongue-.22*rise);
     let mantle=smoothstep(.015,.197,gas)*(1.-.72*smoothstep(.26,.62,gas));
     let gate=smoothstep(.0,.048,h)*(1.-smoothstep(.74,1.17,rise))*
@@ -113,13 +193,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let far=min(min(exit.x,exit.y),exit.z);
     let facing=dot(s.local_normal,ray);
     if far<=near || (start>0. && facing>=0.) || (start<=0. && facing<0.) {discard;}
-    let n=select(25,12,src.flow.w>17. || src.state.x>.5);
+    let wood=src.state.x>2.5;
+    let n=select(select(25,12,src.flow.w>17. || src.state.x>.5),select(24,16,src.flow.w>24.),wood);
     let interval=(far-near)/f32(n);
     let wind=src.flow.xy/(3.2+length(src.flow.xy));
     let jitter=fract(52.982*fract(dot(s.clip.xy,vec2(.06711056,.00583715))));
     var transmit=1.;
     var lit=vec3(0.);
-    var last=vec2(-.4,-1.);
+    var last=select(vec2(-.4,-1.),vec2(.7,1.),wood);
     for(var i=0;i<n;i++){
         let q=eye+ray*(near+(f32(i)+.14+.72*jitter)*interval);
         let sample=wild_lobe(q,src,wind,src.state.w,src.flow.z,&last);
@@ -135,5 +216,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let alpha=1.-transmit;
     let fade=1.-smoothstep(36.,52.,src.flow.w);
     if alpha*fade<.004 {discard;}
-    return vec4(lit/alpha,alpha*fade*clearance);
+    // A narrow trunk parcel can overlap the player's projected guard
+    // while its emitting bark is entirely behind the player.
+    let visible=select(clearance,.48+.52*clearance,wood);
+    return vec4(lit/alpha,alpha*fade*visible);
 }

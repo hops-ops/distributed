@@ -1,7 +1,7 @@
 //! A fuel map in local horizontal metres. Accounts for rain, rising
 //! water, downwind ignition and the return of vegetation to a burn scar.
 use super::{runoff::Pack, Front};
-use crate::combustion::{FireFront, FrontConfig, FrontWeather, FuelCell};
+use crate::combustion::{FireFront, FrontConfig, FuelCell};
 
 pub const GRID: usize = 10;
 pub const CELLS: usize = GRID * GRID;
@@ -76,7 +76,42 @@ impl FuelWeather {
 /// transports, with no quotes or escape characters. Empty means pristine.
 const ALPHABET: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
 
+mod bed;
 mod flights;
+mod transport;
+mod wire;
+pub use transport::gust;
+#[cfg(test)]
+mod behavior;
+mod checkpoint;
+pub use crate::combustion::{BurnFlux, FuelMass};
+pub use wire::{FirePatch, FireRow, FireSample, FireView};
+const SIDE: usize = 4;
+const SITES: usize = SIDE * SIDE;
+const SPAN: usize = SIDE * GRID;
+
+/// Terrain and seasonal dry fuel for the sixteen square metres in a
+/// four-metre patch. Local order is east first, then north.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FuelBed {
+    pub elevation: [f32; SITES],
+    pub mass: [FuelMass; SITES],
+    pub moisture: [f32; SITES],
+}
+
+fn landing_site(ember: &crate::combustion::Ember) -> usize {
+    (ember.heat.to_bits() ^ ember.life.to_bits()) as usize % SITES
+}
+
+/// A single live, facing metre of a neighbouring room, never a fuel transfer.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Contact {
+    pub lane: u8,
+    pub generation: u16,
+    pub age: f32,
+    pub release: f32,
+    pub elevation: f32,
+}
 pub use flights::Firebrand;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -109,6 +144,15 @@ impl Scar {
     pub fn index(uv: [f32; 2]) -> usize {
         let [x, y] = uv.map(|v| ((v * GRID as f32).floor() as usize).min(GRID - 1));
         y * GRID + x
+    }
+
+    /// Row-major metre sample inside this four-by-four survey cell.
+    pub fn site(uv: [f32; 2]) -> usize {
+        let [x, y] = uv.map(|v| {
+            let n = (v.clamp(0., 1.) * SPAN as f32).floor() as usize;
+            n.min(SPAN - 1) % SIDE
+        });
+        y * SIDE + x
     }
 
     pub fn at(symbols: &str, uv: [f32; 2]) -> Self {
@@ -160,6 +204,7 @@ impl Scar {
 pub struct Woodland {
     pub front: FireFront,
     initial: Vec<FuelCell>,
+    bed: bed::Bed,
     awake: bool,
     burn_clock: f32,
     pub visible: String,
@@ -190,6 +235,7 @@ impl Woodland {
         .expect("valid landscape survey");
         Self {
             front,
+            bed: bed::Bed::new(seed, &initial),
             initial,
             awake: false,
             burn_clock: 1.,
@@ -201,44 +247,77 @@ impl Woodland {
         self.kindle_weather(point, strength, FuelWeather::default())
     }
 
-    /// Test the historical or live site against the same fuel-bed conditions.
+    /// Test the live site against the current fuel-bed conditions.
     /// A rejected ignition in pristine woodland does not start a simulation.
     pub fn can_kindle(&self, point: [f32; 2], weather: FuelWeather, moisture: f32) -> bool {
-        let Some(i) = self.front.cell_at(point[0].into(), point[1].into()) else {
+        let Some((i, j)) = self.address(point) else {
             return false;
         };
-        self.front.fuel[i] > 0.005
-            && weather
-                .ignition_block(self.initial[i].moisture, moisture)
-                .is_none()
+        let tile = &self.bed.tiles[i];
+        let local = tile.moisture(j, self.initial[i].moisture, moisture);
+        let Some((energy, wet)) = self.ignition_conditions(i, j, 1., weather, local) else {
+            return false;
+        };
+        tile.at(j, self.exact_scar(i))
+            .can_light(tile.ground[j].mass, energy, wet)
+    }
+
+    /// Evaluate an earlier strike with the water present at that event.
+    /// A later dousing may shorten its burn but cannot erase a prior scar.
+    pub fn can_kindle_history(&self, point: [f32; 2], weather: FuelWeather, moisture: f32) -> bool {
+        let Some((i, j)) = self.address(point) else {
+            return false;
+        };
+        let tile = &self.bed.tiles[i];
+        let local = bed::Tile::rebase(tile.ground[j].moisture, self.initial[i].moisture, moisture);
+        let Some((energy, wet)) = self.ignition_conditions(i, j, 1., weather, local) else {
+            return false;
+        };
+        let mut s = tile.at(j, self.exact_scar(i));
+        s.quenched = false;
+        s.can_light(tile.ground[j].mass, energy, wet)
+    }
+
+    fn ignition_conditions(
+        &self,
+        i: usize,
+        j: usize,
+        strength: f32,
+        weather: FuelWeather,
+        wet: f32,
+    ) -> Option<(f32, f32)> {
+        let tile = &self.bed.tiles[i];
+        let base = tile.ground[j].moisture;
+        if tile.ground[j].rate <= 0. || weather.ignition_block(base, wet).is_some() {
+            return None;
+        }
+        let energy = strength * (1. - 0.35 * weather.snow.clamp(0., 1.));
+        Some((energy, wet.max(weather.moisture_floor(base))))
     }
 
     pub fn kindle_weather(&mut self, point: [f32; 2], strength: f32, weather: FuelWeather) -> bool {
-        let [x, y] = point;
-        let Some(i) = self.front.cell_at(x.into(), y.into()) else {
+        let Some((i, j)) = self.address(point) else {
             return false;
         };
-        if !self.can_kindle(point, weather, self.front.moisture[i]) {
+        let local = self.bed.tiles[i].moisture(j, self.initial[i].moisture, self.front.moisture[i]);
+        let Some((energy, moisture)) = self.ignition_conditions(i, j, strength, weather, local)
+        else {
+            return false;
+        };
+        let base = self.initial[i];
+        let legacy = self.exact_scar(i);
+        let tile = &mut self.bed.tiles[i];
+        let prior = tile.flux.decomposed.total();
+        if !tile.strike(j, energy, moisture, legacy) {
             return false;
         }
-        let base = self.initial[i];
+        self.front.stats.fuel_consumed +=
+            f64::from(tile.flux.decomposed.total() - prior) / SITES as f64;
         self.front.moisture[i] = self.front.moisture[i].max(weather.moisture_floor(base.moisture));
-        let snow = weather.snow.clamp(0., 1.);
-        self.front.fuel_rate[i] = base.fuel_rate * (1. - 0.55 * snow);
-        let changed = self
-            .front
-            .ignite(
-                x.into(),
-                y.into(),
-                0.,
-                f64::from(strength * (1. - 0.35 * snow)),
-            )
-            .is_ok_and(|n| n > 0);
-        self.awake |= changed;
-        if changed {
-            self.encode();
-        }
-        changed
+        tile.project(i, &mut self.front, base);
+        self.awake = true;
+        self.encode();
+        true
     }
 
     /// A dormant patch can receive a delayed ember from a durable seam.
@@ -276,13 +355,30 @@ impl Woodland {
     }
 
     fn merge_disturbance(&mut self, point: [f32; 2], scar: Scar) -> bool {
-        let Some(i) = self.front.cell_at(point[0].into(), point[1].into()) else {
+        let Some((i, j)) = self.address(point) else {
             return false;
         };
         let base = self.initial[i].fuel;
         if base <= 0.005 {
             return false;
         }
+        // Historical deliveries are local. Avoid overwriting an existing
+        // stand's gas pool, and never use a cold scar to seed a new fire.
+        if self.bed.year.is_some() || self.bed.tiles[i].sites.is_some() {
+            let legacy = self.exact_scar(i);
+            let tile = &mut self.bed.tiles[i];
+            let mass = tile.ground[j].mass;
+            let mut site = tile.at(j, legacy);
+            if !site.absorb_history(mass, scar.char, scar.heat) {
+                return false;
+            }
+            tile.wake(legacy)[j] = site;
+            tile.project(i, &mut self.front, self.initial[i]);
+            self.awake = true;
+            self.encode();
+            return true;
+        }
+        // Unsurveyed legacy callers have one historical value per patch.
         let char = scar.char * base;
         let consumed = (char - self.front.char[i]).max(0.).min(self.front.fuel[i]);
         self.front.char[i] += consumed;
@@ -306,41 +402,114 @@ impl Woodland {
         let Some(cell) = self.initial.get(index) else {
             return 0;
         };
-        let base = cell.moisture;
-        if cell.fuel <= 0.005 || base >= SATURATION || moisture <= SATURATION {
+        if cell.fuel <= 0.005 {
+            return 0;
+        }
+        Self::drain_time(cell.moisture, moisture)
+    }
+
+    fn drain_time(base: f32, moisture: f32) -> u32 {
+        if base >= SATURATION || moisture <= SATURATION {
             return 0;
         }
         (-((SATURATION - base) / (moisture - base)).ln() / DRYING_RATE).ceil() as u32
     }
 
-    /// Report precisely the wetted fuel cells and the exclusive expiry of
-    /// their natural protection relative to the dousing time. The room can
-    /// retain this compact record for durable ember deliveries.
+    /// The reach query shares quantization and metre centres with the
+    /// observer. The room radius and coordinates here are normalized.
+    pub fn can_douse(&self, uv: [f32; 2], radius: f32) -> bool {
+        self.bed
+            .tiles
+            .iter()
+            .enumerate()
+            .any(|(i, t)| t.patch(i).is_some_and(|p| p.within_reach(uv, radius)))
+    }
+
+    /// Compatibility callback for consumers which record only patch ids.
     pub fn douse_with_history(
         &mut self,
-        [x, y]: [f32; 2],
+        point: [f32; 2],
         radius: f32,
         mut record: impl FnMut(u8, u32),
     ) {
-        let here = self.front.cell_at(x.into(), y.into());
+        let mut durations = [0u32; CELLS];
+        self.douse_sites(point, radius, |i, _, duration| {
+            durations[i as usize] = durations[i as usize].max(duration);
+        });
+        for (i, duration) in durations.into_iter().enumerate() {
+            if duration > 0 {
+                record(i as u8, duration);
+            }
+        }
+    }
+
+    /// Wet the same disk in the owner and its neighbors. A partial hit
+    /// leaves other flames in the patch eligible to feed their own fronts.
+    /// The history callback receives patch, site mask and protection seconds.
+    pub fn douse_sites(
+        &mut self,
+        [x, y]: [f32; 2],
+        radius: f32,
+        mut record: impl FnMut(u8, u16, u32),
+    ) {
+        if !x.is_finite() || !y.is_finite() || !radius.is_finite() || radius < 0. {
+            return;
+        }
+        let here = self.address([x, y]);
         let extent = GRID as f32 * self.front.config.cell_size as f32;
-        for i in 0..CELLS {
-            let [u, v] = Scar::centre(i).map(|f| (f - 0.5) * extent);
-            if (u - x).hypot(v - y) <= radius || Some(i) == here {
-                self.front.heat[i] = 0.;
-                self.front.moisture[i] = 1.;
-                let duration = self.protection_seconds(i, 1.);
-                if duration != 0 {
-                    self.awake = true;
-                    record(i as u8, duration);
+        let mut affected = [0u16; CELLS];
+        for (i, hit) in affected.iter_mut().enumerate() {
+            if self.initial[i].fuel <= 0.005 {
+                continue;
+            }
+            for j in 0..SITES {
+                let [u, v] = bed::uv(i, j).map(|a| (a - 0.5) * extent);
+                if (u - x).hypot(v - y) <= radius || here == Some((i, j)) {
+                    *hit |= 1 << j;
                 }
+            }
+            if *hit == 0 {
+                continue;
+            }
+            let tile = &mut self.bed.tiles[i];
+            tile.quench(*hit);
+            if tile.sites.is_some() {
+                tile.project(i, &mut self.front, self.initial[i]);
+            } else {
+                // A prior save has no sub-patch position for residual heat.
+                self.front.heat[i] = 0.;
+                self.front.smoke[i] = 0.;
+            }
+            if *hit == u16::MAX {
+                self.front.moisture[i] = 1.;
+            }
+            self.awake = true;
+            // Shade changes drainage time. Keep a compact interval per
+            // distinct expiry, so the sunny side can dry out first.
+            let mut durations = [(0u32, 0u16); SITES];
+            let mut n = 0;
+            for (j, p) in tile.ground.iter().enumerate() {
+                if *hit & (1 << j) == 0 || p.mass.total() <= 0.005 {
+                    continue;
+                }
+                let seconds = Self::drain_time(p.moisture, 1.);
+                if seconds == 0 {
+                    continue;
+                }
+                if let Some((_, mask)) = durations[..n].iter_mut().find(|v| v.0 == seconds) {
+                    *mask |= 1 << j;
+                } else {
+                    durations[n] = (seconds, 1 << j);
+                    n += 1;
+                }
+            }
+            for &(duration, mask) in &durations[..n] {
+                record(i as u8, mask, duration);
             }
         }
         self.front.embers.retain(|e| {
-            let [u, v] = e
-                .to
-                .map(|a| (a as f32 + 0.5 - GRID as f32 / 2.) * self.front.config.cell_size as f32);
-            (u - x).hypot(v - y) > radius
+            let [ex, ey] = e.to;
+            affected[ey * GRID + ex] & (1 << landing_site(e)) == 0
         });
         self.encode();
     }
@@ -374,92 +543,21 @@ impl Woodland {
         weather_at: impl Fn([f32; 2]) -> FuelWeather,
         stage: impl Fn([f32; 2]) -> f32,
     ) {
-        if !self.awake {
+        if !self.awake || !dt.is_finite() || dt <= 0. {
             return;
         }
-        let weather: [FuelWeather; CELLS] = std::array::from_fn(|i| {
-            if self.initial[i].fuel > 0.005 {
-                weather_at(Scar::centre(i))
-            } else {
-                FuelWeather::default()
-            }
-        });
-        let rains = weather.map(FuelWeather::liquid);
-        let mut floors = [0.; CELLS];
-        let front = &mut self.front;
-        let dt = dt.clamp(0., 1.);
-        let decay = (-dt * DRYING_RATE).exp();
-        for (i, base) in self.initial.iter().enumerate() {
-            let rain = rains[i];
-            let standing = stage(Scar::centre(i)) > base.elevation as f32 + 0.01;
-            // Recent weather establishes an analytical moisture floor; a
-            // local dousing may remain wetter and drains with the same curve.
-            floors[i] = if standing && base.fuel > 0.005 {
-                1.
-            } else {
-                weather[i].moisture_floor(base.moisture)
-            };
-            front.moisture[i] =
-                (base.moisture + (front.moisture[i] - base.moisture) * decay).max(floors[i]);
-            let snow = weather[i].snow.clamp(0., 1.) * (1. - 0.78 * front.heat[i]);
-            let shielded = standing || front.moisture[i] > SATURATION || snow >= SNOW_SHIELD;
-            if shielded {
-                front.heat[i] = 0.;
-            }
-            if front.heat[i] < 0.05 && front.char[i] > 0. {
-                // Recovery is a fraction of the surveyed stand. A small
-                // grassy fringe has the same climate-dependent recovery
-                // time as dense cover despite its smaller fuel mass.
-                let growth = (dt * base.fuel * (0.004 + 0.013 * rain) * (1. - 0.60 * snow))
-                    .min(front.char[i]);
-                front.fuel[i] = (front.fuel[i] + growth).min(base.fuel);
-                front.char[i] -= growth;
-            }
-            front.fuel_rate[i] = if shielded {
-                0.
-            } else {
-                base.fuel_rate * (1. - 0.55 * snow)
-            };
-        }
-        // One grid step spans several metres. Scale exposure time so a
-        // player can still outrun the head of a fire on foot. Rain and
-        // quenching act immediately, even in a coarse survey.
-        let exposure = (1. / front.config.cell_size.sqrt()).min(1.);
-        let wet = f64::from(rains.iter().sum::<f32>() / CELLS as f32);
-        let rate = exposure + (1. - exposure) * wet;
-        self.burn_clock = rate as f32;
-        front
-            .step_spatial(
-                f64::from(dt) * rate,
-                FrontWeather {
-                    wind: Some(wind.map(f64::from)),
-                    rain: wet,
-                    radiation: None,
-                },
-                &rains,
-            )
-            .expect("bounded fuel timestep");
-        if front.stats.active == 0
-            && front.embers.is_empty()
-            && front
-                .moisture
-                .iter()
-                .zip(floors)
-                .all(|(m, floor)| *m <= floor + 0.02)
-            && front.char.iter().all(|x| *x <= 0.001)
-        {
-            self.awake = false;
-            front.reset();
-        }
-        self.encode();
+        self.advance_bed(dt.min(1.), wind, weather_at, stage);
     }
 
     fn exact_scar(&self, i: usize) -> Scar {
-        let cell = self.initial[i];
+        Self::projected(&self.front, self.initial[i], i)
+    }
+
+    fn projected(front: &FireFront, cell: FuelCell, i: usize) -> Scar {
         if cell.fuel > 0.005 {
             Scar {
-                heat: self.front.heat[i],
-                char: self.front.char[i] / cell.fuel,
+                heat: front.heat[i],
+                char: front.char[i] / cell.fuel,
             }
         } else {
             Scar::default()
@@ -467,6 +565,7 @@ impl Woodland {
     }
 
     pub fn encode(&mut self) {
+        self.bed.publish();
         self.visible.clear();
         let mut changed = false;
         for i in 0..CELLS {
@@ -519,31 +618,6 @@ impl Woodland {
         base + (saved - base) * (-DRYING_RATE * gap.max(0.)).exp()
     }
 
-    /// Apply the same sleep ageing when a paused authority resumes ticking.
-    pub fn age_existing(&mut self, gap: f32) {
-        if !self.awake {
-            return;
-        }
-        let scars = self.precise_scars();
-        // An in-memory pause does not need either public quantization or
-        // quantized moisture storage. The transient front is reset as on
-        // a cold wake, while fractional recovery and drying are retained.
-        let wet: [f32; CELLS] = std::array::from_fn(|i| self.front.moisture[i]);
-        self.front.reset();
-        self.awake = false;
-        self.restore_precise(&scars, gap);
-        let decay = (-DRYING_RATE * gap.max(0.)).exp();
-        if decay >= 0.01 {
-            for (i, &m) in wet.iter().enumerate() {
-                let base = self.initial[i];
-                if base.fuel > 0.005 && m > base.moisture + 0.001 {
-                    self.front.moisture[i] = base.moisture + (m - base.moisture) * decay;
-                    self.awake = true;
-                }
-            }
-        }
-    }
-
     pub fn restore_wet_cells(&mut self, cells: &[(u8, u8)], gap: f32) {
         let decay = (-DRYING_RATE * gap.max(0.)).exp();
         if decay < 0.01 {
@@ -564,6 +638,11 @@ impl Woodland {
 
     fn restore_scars(&mut self, scars: [Scar; CELLS], gap: f32) {
         self.awake = false;
+        self.front.embers.clear();
+        for tile in &mut self.bed.tiles {
+            tile.sites = None;
+            tile.soak.fill(0.);
+        }
         for (i, scar) in scars.into_iter().enumerate() {
             let cell = self.initial[i];
             let scar = if cell.fuel > 0.005 {

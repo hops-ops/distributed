@@ -12,6 +12,9 @@ use distributed_game_three::three_rs_wasm::{
 use distributed_game_three::{layers::Encoding, wgpu};
 use distributed_game_world::caldera::Material as Finish;
 
+// One address for the baked relief even across Wasm codegen units.
+static MINERAL: [u8; 256 * 256 * 4] = *include_bytes!(concat!(env!("OUT_DIR"), "/mineral.rgba"));
+
 pub(super) struct Finishes {
     pub current: Arc<Material>,
     default: Arc<Material>,
@@ -58,6 +61,10 @@ impl Finishes {
         };
         let pigment = layer(Encoding::Srgb, &textures::ALBEDO)?;
         let relief = layer(Encoding::Linear, &textures::RELIEF)?;
+        let mineral = gpu
+            .renderer()
+            .upload_texture(&plane(256, &MINERAL, false)?)
+            .map_err(|e| e.to_string())?;
         let shader = format!(
             "{}\n{}\n{}\nconst LAVA_LEVEL:f32={};\n{}\n{}",
             include_str!("climate.wgsl"),
@@ -80,9 +87,14 @@ impl Finishes {
             &[
                 (&pigment.view, &pigment.sampler),
                 (&relief.view, &relief.sampler),
+                (&mineral.view, &mineral.sampler),
             ],
-            &[wgpu::TextureViewDimension::D2Array; 2],
-            &[wgpu::TextureSampleType::Float { filterable: true }; 2],
+            &[
+                wgpu::TextureViewDimension::D2Array,
+                wgpu::TextureViewDimension::D2Array,
+                wgpu::TextureViewDimension::D2,
+            ],
+            &[wgpu::TextureSampleType::Float { filterable: true }; 3],
         )
         .await
         .map_err(|e| e.to_string())?;

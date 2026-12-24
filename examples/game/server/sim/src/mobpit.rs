@@ -29,6 +29,8 @@ pub use field_guide::{
 mod storm_chart;
 pub use storm_chart::{storm_chart, StormChart, StormChartFn, StormPath, StormPoint, StormQuery};
 pub mod living;
+pub mod meadow;
+pub mod roads;
 mod skiff;
 use drainage::BASIN;
 use skiff::boat_swept_blocked;
@@ -279,6 +281,11 @@ impl RoomMovement {
 
     pub fn ground(&self) -> &Colliders {
         &self.ground
+    }
+
+    /// Survey the resident collision floor without regenerating room terrain.
+    pub fn terrain(&self) -> RoomTerrain {
+        RoomTerrain::from_heightfield(self.ground.terrain().expect("room collision floor"))
     }
 
     pub fn open(&self) -> u8 {
@@ -1715,6 +1722,22 @@ pub struct RoomTerrain {
 }
 
 impl RoomTerrain {
+    fn from_heightfield(field: &Heightfield) -> Self {
+        let (nx, ny) = field.size();
+        Self {
+            min_x: field.min()[0],
+            min_y: field.min()[1],
+            cell: field.cell(),
+            nx: nx as u16,
+            ny: ny as u16,
+            heights: field
+                .samples()
+                .iter()
+                .map(|&h| if h == HOLE { TERRAIN_HOLE } else { h })
+                .collect(),
+        }
+    }
+
     /// Ground elevation and slope in the exact triangle under a point. Use
     /// this for roots, wakes, footsteps and precipitation on a drawn room.
     pub fn surface(&self, x: f32, y: f32) -> Option<(f32, [f32; 2])> {
@@ -1753,19 +1776,7 @@ pub const TERRAIN_HOLE: f32 = -1000.0;
 #[game_pure(RoomTerrainFn)]
 pub fn terrain(room: &PitRoomContext) -> RoomTerrain {
     let field = room_terrain(room.seed, (room.x, room.y));
-    let (nx, ny) = field.size();
-    RoomTerrain {
-        min_x: field.min()[0],
-        min_y: field.min()[1],
-        cell: field.cell(),
-        nx: nx as u16,
-        ny: ny as u16,
-        heights: field
-            .samples()
-            .iter()
-            .map(|&h| if h == HOLE { TERRAIN_HOLE } else { h })
-            .collect(),
-    }
+    RoomTerrain::from_heightfield(&field)
 }
 
 /// A patch of floor around a point ([`floor_patch`]'s input): the polar
@@ -2006,12 +2017,31 @@ pub struct LaserHit {
     pub nz: f32,
 }
 
+thread_local! {
+    // Aiming repeatedly at a tree or a firebreak needs the same immutable
+    // bed, ramps and walls. Keep just the last room, including its seed.
+    static LASER_ROOM: RefCell<Option<(PitRoomContext, Colliders)>> = const { RefCell::new(None) };
+}
+
 /// Where a laser goes through a room's walls, obstacles, ramps and floor
 /// with no one in the way: each bounce, then where it stops (normal zero).
 /// The page draws its shot with this before the room's verdict.
 #[game_pure(LaserPathFn)]
 pub fn laser_path(shot: &LaserShot) -> Vec<LaserHit> {
-    let colliders = room_colliders(shot.seed, (shot.room_x, shot.room_y));
+    let room = PitRoomContext {
+        seed: shot.seed,
+        x: shot.room_x,
+        y: shot.room_y,
+    };
+    LASER_ROOM.with_borrow_mut(|slot| {
+        if slot.as_ref().is_none_or(|(key, _)| *key != room) {
+            *slot = Some((room, room_colliders(room.seed, (room.x, room.y))));
+        }
+        laser_path_in(shot, &slot.as_ref().expect("filled above").1)
+    })
+}
+
+fn laser_path_in(shot: &LaserShot, colliders: &Colliders) -> Vec<LaserHit> {
     let ray = Ray::new(
         [shot.x, shot.y, shot.z],
         [shot.dx, shot.dy, shot.dz],
@@ -2019,7 +2049,7 @@ pub fn laser_path(shot: &LaserShot) -> Vec<LaserHit> {
     )
     .mask(LASER_MASK);
     let mut trace = collide::bounce(ray, LASER_BOUNCES, |r| colliders.raycast(r));
-    trace.stop_at(&colliders, LAYER_BARRIER);
+    trace.stop_at(colliders, LAYER_BARRIER);
     let mut path: Vec<LaserHit> = trace
         .hits
         .iter()
@@ -3320,6 +3350,34 @@ mod tests {
             a = step_among(a, input, &[], &Colliders::new(), 0);
             b = step_among(b, input, &[], &ramps, 0);
             assert_eq!(a, b, "frame {i}");
+        }
+    }
+
+    #[test]
+    fn laser_geometry_tracks_the_seed_and_both_signed_room_coordinates() {
+        for (seed, room_x, room_y) in [
+            (DEFAULT_SEED, -3, 7),
+            (DEFAULT_SEED, -3, 7),
+            (42, -3, 7),
+            (42, 3, 7),
+            (42, 3, -7),
+            (DEFAULT_SEED, -3, 7),
+        ] {
+            let room = room_colliders(seed, (room_x, room_y));
+            for (dx, dy, dz) in [(0.3, 1., -0.56), (-1., 0.2, 0.01)] {
+                let shot = LaserShot {
+                    seed,
+                    room_x,
+                    room_y,
+                    x: 2.5,
+                    y: -3.5,
+                    z: 2.,
+                    dx,
+                    dy,
+                    dz,
+                };
+                assert_eq!(laser_path(&shot), laser_path_in(&shot, &room), "{shot:?}");
+            }
         }
     }
 

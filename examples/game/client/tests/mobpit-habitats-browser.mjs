@@ -4,11 +4,25 @@ import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
+async function prepareField(page) {
+	await page.addStyleTag({ content: 'body > :not(.stage), .labels { visibility: hidden !important; }' });
+	await page.evaluate(() => {
+		window.fieldPixels = async image => {
+			const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(image), c => c.charCodeAt(0))], { type: 'image/png' }));
+			const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+			const context = canvas.getContext('2d');
+			context.drawImage(bitmap, 0, 0);
+			bitmap.close();
+			return context.getImageData(0, 0, canvas.width, canvas.height).data;
+		};
+	});
+}
+
 async function checkMeadowSlam(page) {
 	// The six possible spawns have different ground cover. Stage the same
 	// windup and player on a grassy patch for every capture. The authority
 	// keeps ticking and the next navigation discards the renderer fixture.
-	await page.addStyleTag({ content: 'body > :not(.stage), .labels { visibility: hidden !important; }' });
+	await prepareField(page);
 	await page.evaluate(roomSize => {
 		const renderer = window.mobpit.renderer;
 		const sync = renderer.sync.bind(renderer);
@@ -48,14 +62,7 @@ async function checkMeadowSlam(page) {
 		captures.push((await page.screenshot({ clip })).toString('base64'));
 	}
 	const { covered, visible } = await page.evaluate(async images => {
-		const [tallIdle, bareIdle, bareWarning, tallWarning] = await Promise.all(images.map(async image => {
-			const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(image), c => c.charCodeAt(0))], { type: 'image/png' }));
-			const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-			const context = canvas.getContext('2d');
-			context.drawImage(bitmap, 0, 0);
-			bitmap.close();
-			return context.getImageData(0, 0, canvas.width, canvas.height).data;
-		}));
+		const [tallIdle, bareIdle, bareWarning, tallWarning] = await Promise.all(images.map(window.fieldPixels));
 		const warningRed = (pixels, i) => pixels[i] >= 140 && pixels[i] - pixels[i + 1] >= 65 && pixels[i] - pixels[i + 2] >= 60;
 		let covered = 0;
 		let visible = 0;
@@ -123,6 +130,72 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 			}
 			await page.goBack();
 			await cards.first().waitFor();
+		}
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('summer grass retains dry high ground and a green hollow beyond blade range', { timeout: 90_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'GrassSurvey', 'pit.2.-7', {
+			world: 'habitats', grass: 'lush', weather: 'clear', season: 'summer', hour: '15', grassWind: '0', grassTouch: '0'
+		});
+		await page.waitForFunction(() => window.mobpit.renderer.grassStats()[4] > 0
+			&& window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		await prepareField(page);
+		const { width, height } = page.viewportSize();
+		// Follow each fixed plot instead of any of the six spawn points.
+		await page.evaluate(roomSize => {
+			const view = window.mobpit.renderer;
+			const follow = view.setFollow.bind(view);
+			window.lookAtPlot = async ([x, up, y, radius, density]) => {
+				view.setGrass(density, 1, 0, false, 0);
+				view.setFollow = () => follow(2 * roomSize + x, up, -7 * roomSize + y, 2000);
+				view.setFollow();
+				view.setCamera(0.5, 0.15, radius);
+				for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+				return view.grassStats()[4];
+			};
+		}, PIT_WORLD.roomSize);
+		// Sample the same ground area with blades and then beyond their cutoff.
+		for (const [plot, x, up, y] of [['rise', -14.5, 1.36, 9.6], ['hollow', 8.85, 0.1, -14.4]]) {
+			for (const radius of [7, 45]) {
+				const size = Math.round(2.4 * height / radius);
+				const clip = { x: Math.floor((width - size) / 2), y: Math.floor((height - size) / 2), width: size, height: size };
+				const capture = async density => {
+					const count = await page.evaluate(args => window.lookAtPlot(args), [x, up, y, radius, density]);
+					assert.equal(count > 0, density > 0 && radius === 7, `${plot} at ${radius}m drew ${count} grass triangles`);
+					return (await page.screenshot({ clip })).toString('base64');
+				};
+				// The ground can look dry all by itself. Up close, score only
+				// pixels that change when removing the blades from this plot.
+				const grass = await capture(3);
+				const soil = radius === 7 ? await capture(0) : null;
+				const { straw, green, area } = await page.evaluate(async ([image, bare]) => {
+					const pixels = await window.fieldPixels(image);
+					const ground = bare && await window.fieldPixels(bare);
+					let area = 0;
+					let straw = 0;
+					let green = 0;
+					for (let i = 0; i < pixels.length; i += 4) {
+						if (ground && Math.abs(pixels[i] - ground[i]) + Math.abs(pixels[i + 1] - ground[i + 1])
+							+ Math.abs(pixels[i + 2] - ground[i + 2]) < 36) continue;
+						area++;
+						if (pixels[i + 1] - pixels[i + 2] < 8) continue;
+						const warmth = pixels[i] - pixels[i + 1];
+						if (warmth >= 6) straw++;
+						if (warmth <= -8) green++;
+					}
+					return { straw, green, area };
+				}, [grass, soil]);
+				// Allow room for flowers, passing mobs, shadows and GPU differences.
+				const [expected, opposite] = plot === 'rise' ? [straw, green] : [green, straw];
+				assert.ok(area > size * size * 0.15 && expected > area * 0.30 && expected > opposite * 1.5,
+					`${plot} at ${radius}m had ${straw} straw and ${green} green pixels of ${area}`);
+			}
 		}
 		assert.deepEqual(errors, []);
 	} finally {

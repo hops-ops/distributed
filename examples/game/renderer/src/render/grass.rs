@@ -20,7 +20,8 @@ const GROUPS: usize = 6144;
 const _: () = assert!(WORKGROUP == 64);
 const CAPACITY: usize = WORKGROUP * GROUPS;
 const WARNINGS: usize = game_sim::mobpit::MAX_MOBS * MAX_ROOMS;
-const WARNING_OFFSET: usize = 64 + MAX_ROOMS * 48;
+const ROOMS_OFFSET: usize = 64;
+const WARNING_OFFSET: usize = ROOMS_OFFSET + MAX_ROOMS * 48;
 const FRAME_BYTES: usize = WARNING_OFFSET + 16 * (1 + WARNINGS);
 const CURVES: [Density; 3] = [
     Density {
@@ -147,6 +148,7 @@ impl Grass {
         gpu: &mut GpuApp,
         climate: &GpuBuffer,
         scorch: &GpuBuffer,
+        verge: &GpuBuffer,
     ) -> Result<Self, String> {
         let buffer = |size, access| {
             GpuBuffer::zeroed(gpu.renderer(), size as u64, access).map_err(|e| e.to_string())
@@ -165,13 +167,16 @@ impl Grass {
         let compute = [
             common.replace("@group(1)", "@group(0)").as_str(),
             include_str!("fire_ground.wgsl"),
+            include_str!("grass/verge.wgsl"),
             include_str!("grass/grow.wgsl"),
         ]
         .join("\n");
         let kernel = ComputeKernel::new(
             gpu.renderer(),
             &compute,
-            &[climate, &frame, scorch, &meadow, &blocks, &tracks, &stems],
+            &[
+                climate, &frame, scorch, &meadow, &blocks, &tracks, &stems, verge,
+            ],
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -504,7 +509,7 @@ impl Grass {
                 .get(room.root)
                 .map_err(|e| e.to_string())?
                 .position;
-            let i = 64 + page * 48;
+            let i = ROOMS_OFFSET + page * 48;
             let values = [
                 [
                     origin.x as f32,
