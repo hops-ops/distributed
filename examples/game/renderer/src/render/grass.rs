@@ -9,7 +9,7 @@ use distributed_game_three::three_rs_wasm::{
 };
 use distributed_game_world::grass::{
     contact::{Contact, Imprint, SIZE, STEP},
-    spike::Spike,
+    spike::{Form, Spike},
     Density, BLADES, BLADE_ROWS,
 };
 
@@ -75,6 +75,36 @@ fn geometry(position: Vec<f32>, uv: Vec<f32>, indices: Vec<u32>) -> Result<Buffe
     Ok(geometry)
 }
 
+/// Share the index list across all seed heads. The second coordinate of
+/// each vertex addresses a row of three local positions and their lighting.
+/// Negative values still designate the detached windblown husk.
+fn flowers(gpu: &GpuApp) -> Result<(BufferGeometry, GpuBuffer, u32), String> {
+    let heads = Form::ALL.map(Spike::grow);
+    let mut table = Vec::new();
+    for i in 0..heads[0].positions.len() / 3 {
+        for head in &heads {
+            let row = &head.positions[i * 3..i * 3 + 3];
+            for value in row.iter().chain([&head.traits[i * 2]]) {
+                table.extend(value.to_le_bytes());
+            }
+        }
+    }
+    let variants =
+        GpuBuffer::new(gpu.renderer(), &table, BufferAccess::Read).map_err(|e| e.to_string())?;
+    let [mut ear, ..] = heads;
+    for (i, uv) in ear.traits.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        if uv[1] >= 0. {
+            uv[1] = i as f32;
+        }
+    }
+    let triangles = (ear.indices.len() / 3) as u32;
+    Ok((
+        geometry(ear.positions, ear.traits, ear.indices)?,
+        variants,
+        triangles,
+    ))
+}
+
 struct Visible {
     key: u32,
     near: f32,
@@ -105,6 +135,7 @@ pub(super) struct Grass {
     warnings: Vec<Warning>,
     footprint: Imprint,
     quality: u8,
+    form: u8,
     length: f32,
     wind: f32,
     interaction: bool,
@@ -144,10 +175,11 @@ impl Grass {
         )
         .await
         .map_err(|e| e.to_string())?;
+        let (ear, variants, spike_triangles) = flowers(gpu)?;
         let shader = ShaderProgram::with_projection(
             gpu.renderer(),
             &[common.as_str(), include_str!("grass/draw.wgsl")].join("\n"),
-            &[climate, &frame, &stems],
+            &[climate, &frame, &stems, &variants],
             &[],
             include_str!("grass/project.wgsl"),
         )
@@ -183,12 +215,7 @@ impl Grass {
                 format!("Grass · {} segments", rows.len()),
             )?);
         }
-        let ear = Spike::rye();
-        let spike_triangles = (ear.indices.len() / 3) as u32;
-        let spike = mesh(
-            geometry(ear.positions, ear.traits, ear.indices)?,
-            "Grass · flowering spikes".into(),
-        )?;
+        let spike = mesh(ear, "Grass · flowering heads".into())?;
         Ok(Self {
             spike,
             spike_triangles,
@@ -204,6 +231,7 @@ impl Grass {
             warnings: Vec::new(),
             footprint: Imprint::default(),
             quality: 2,
+            form: 0,
             length: 1.,
             wind: 1.,
             interaction: true,
@@ -211,11 +239,16 @@ impl Grass {
         })
     }
 
-    pub fn settings(&mut self, quality: u8, height: f32, wind: f32, interaction: bool) {
+    pub fn settings(&mut self, quality: u8, height: f32, wind: f32, interaction: bool, form: u8) {
         if (quality == 0 && self.quality > 0) || interaction != self.interaction {
             self.footprint.clear();
         }
         self.quality = quality.min(3);
+        self.form = if usize::from(form) <= Form::ALL.len() {
+            form
+        } else {
+            0
+        };
         if height.is_finite() {
             self.length = height.clamp(0.5, 1.6);
         }
@@ -492,6 +525,7 @@ impl Grass {
             header[i + 32..i + 36].copy_from_slice(
                 &game_sim::grid::mix(room.context.seed, 0x6752, rx, ry).to_le_bytes(),
             );
+            header[i + 36..i + 40].copy_from_slice(&u32::from(self.form).to_le_bytes());
             self.dispatch_list(curve, eye, &frustum, room, page, origin);
         }
         // Retire spent discs first if every room attacks in one frame.

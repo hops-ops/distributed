@@ -1,5 +1,6 @@
 @group(1) @binding(1) var<uniform> turf:GrassFrame;
 @group(1) @binding(2) var<storage,read> blades:array<Blade>;
+@group(1) @binding(3) var<storage,read> heads:array<array<vec4<f32>,3>>;
 var<private> blade_tint:vec4<f32>;
 var<private> blade_normal:vec3<f32>;
 var<private> blade_t:f32;
@@ -41,12 +42,17 @@ fn grass_spike(p:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let b = cross(axis,a);
     let fade = 1.-smoothstep(8.,11.5,length(u.camera.xyz-blade.root.xyz));
     let size = (.98+.27*cos(angle*3.))*clamp(-blade.root.w/.0029,0.,1.)*fade;
+    blade_t = 1.;
     if uv.y<0. {return grass_chaff(p,uv.x,blade,axis,size);}
-    let transverse = a*p.x+b*p.z;
+    let form = u32(blade.tip.w);
+    let flower = heads[u32(uv.y)][form];
+    let transverse = a*flower.x+b*flower.z;
     blade_normal = normalize(transverse+axis*.004);
-    let hull = mix(blade.pigment.rgb, vec3(.88,.67,.29),.56);
-    blade_tint = vec4(hull*uv.x,0.);
-    return blade.root.xyz+end+(transverse+axis*p.y)*size;
+    let shell = select(select(vec3(.88,.67,.29),vec3(.75,.43,.19),form==1u),vec3(.66,.61,.275),form==2u);
+    let hull = mix(blade.pigment.rgb,shell,.60);
+    blade_t = .83+.17*min(1.,flower.y*7.7);
+    blade_tint = vec4(hull*flower.w,0.);
+    return blade.root.xyz+end+(transverse+axis*flower.y)*size;
 }
 
 // The root is fixed to its triangle. Curl increases toward the tip. The
@@ -62,7 +68,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     let bow = length(tip.xz)*.34;
     let shape = vec3(tip.x*(.18+.82*t),tip.y+bow*(1.-t),tip.z*(.18+.82*t));
     let tangent = normalize(vec3(tip.x*(.18+1.64*t),tip.y+bow*(1.-2.*t),tip.z*(.18+1.64*t)));
-    let azimuth = blade.pigment.w + blade.tip.w*t;
+    let azimuth = blade.pigment.w + select(blade.tip.w,0.,blade.root.w<0.)*t;
     let axis = vec3(-sin(azimuth),0.,cos(azimuth));
     let edge = normalize(axis - tangent*dot(tangent,axis) + vec3(.00001));
     let view = normalize(u.camera.xyz-blade.root.xyz+vec3(.00001));

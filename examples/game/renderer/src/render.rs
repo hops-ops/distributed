@@ -739,9 +739,9 @@ impl PitRenderer {
     /// Change only the visual grass budget and response. Terrain, cover
     /// placement, movement and harvesting remain authoritative.
     #[wasm_bindgen(js_name = setGrass)]
-    pub fn set_grass(&self, quality: u8, height: f32, wind: f32, interaction: bool) {
+    pub fn set_grass(&self, quality: u8, height: f32, wind: f32, interaction: bool, form: u8) {
         if let Some(env) = &mut self.inner.borrow_mut().environment {
-            env.grass.settings(quality, height, wind, interaction);
+            env.grass.settings(quality, height, wind, interaction, form);
         }
     }
 

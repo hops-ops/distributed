@@ -74,6 +74,7 @@ type PitView = HabitatRenderer & {
 	lodCounts(): Uint32Array;
 	habitatRooms(): number;
 	foregroundStats(): Uint32Array;
+	grassStats?(): Uint32Array;
 	landscapeStats(): Float32Array;
 	skiffStats(): Float64Array;
 	triangles(): number;
@@ -103,7 +104,8 @@ type RendererGlue = {
 
 const params = new URLSearchParams(location.search);
 const habitats = params.get('world') === 'habitats';
-let initialYaw = host ? undefined : arrivalBearing(params.get('toward'));
+const closeOrbit = habitats && params.get('camera') === 'close';
+let initialYaw = host ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
 const forcedZone = params.get('zone') ?? undefined;
 const storedName = (() => {
 	try {
@@ -203,7 +205,7 @@ function recover(error: unknown): void {
 		}
 		// Transfer only a bearing we have not applied yet. A device loss
 		// during play must not steer back toward the original spawn gate.
-		if (initialYaw) fallback.searchParams.set('toward', params.get('toward')!);
+		if (initialYaw && params.has('toward')) fallback.searchParams.set('toward', params.get('toward')!);
 		if (pinContent) fallback.searchParams.set('old', '1');
 		if (params.has('debug')) fallback.searchParams.set('debug', params.get('debug') === '0' ? '0' : '1');
 		if (zone !== undefined && parseRoom(zone) !== undefined) fallback.searchParams.set('zone', zone);
@@ -881,7 +883,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				});
 		}
 		if (me !== undefined && initialYaw) {
-			view.setCamera(initialYaw(me.x, me.y), 1.13, 10.8);
+			view.setCamera(initialYaw(me.x, me.y), closeOrbit ? 1.32 : 1.13, closeOrbit ? 3.25 : 10.8);
 			initialYaw = undefined;
 		}
 		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y, dt * 1000);
@@ -979,6 +981,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			if (habitats) {
 				const [plants, triangles] = view.foregroundStats();
 				hud.row('Close foliage', `${plants} plants · ${triangles} triangles`);
+				if (debug && typeof view.grassStats === 'function') {
+					const [near, mid, far, horizon, triangles, calls, clipped, tiles] = view.grassStats();
+					hud.row('Grass near / mid / far / horizon', [near, mid, far, horizon].join(' / '));
+					hud.row('Grass geometry', `${triangles} triangles · ${calls} draws · ${tiles} tiles · ${clipped} clipped`);
+				}
 			}
 		}
 		hud.row('Frame CPU', `entities ${loopTime.toFixed(2)} ms · render ${renderTime.toFixed(2)} ms`);

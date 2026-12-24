@@ -38,6 +38,7 @@ export interface HabitatRenderer extends Station, RegionRenderer, CloudRenderer 
 	setReducedMotion(reduced: boolean): void;
 	setDaylight(hour: number, season: number, scale: number, flashes: boolean): void;
 	solarHour(): number;
+	setGrass?(quality: number, height: number, wind: number, interaction: boolean, form: number): void;
 	setPlanting(id: string): boolean;
 	plantingCatalog(): string;
 	setOcean(profile: number, foam: number, lifetime: number, wash: number, drainage: number): void;
@@ -93,6 +94,20 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		</section>
 		<section role="tabpanel" id="land-options" aria-labelledby="land-tab">
 			<label>Planting<select name="plants"><option value="auto">Local climate</option></select></label>
+			<details class="habitat-grass" hidden>
+				<summary>Grass fields <span class="grass-quality"></span></summary>
+				<div class="grass-editor">
+					<div class="grass-selects">
+						<label>Density<select name="grass"><option value="off">Off</option><option value="low">Low</option><option value="normal">Normal</option><option value="lush">Lush</option></select></label>
+						<label>Variety<select name="grassForm"><option value="local">Local mix</option><option value="rye">Meadow rye</option><option value="fescue">Fine fescue</option><option value="oat">Woodland oats</option></select></label>
+					</div>
+					<div class="grass-sliders">
+						<label>Height <output for="grass-height"></output><input id="grass-height" name="grassHeight" type="range" min=".5" max="1.6" step=".05"></label>
+						<label>Wind <output for="grass-wind"></output><input id="grass-wind" name="grassWind" type="range" min="0" max="2" step=".05"></label>
+					</div>
+					<label class="habitat-flash"><input type="checkbox" name="grassTouch"> Bend around passing characters</label>
+				</div>
+			</details>
 			<button class="habitat-seeds" type="button" aria-haspopup="dialog">Browse seeds · I</button>
 			<details class="habitat-concept region">
 				<summary>Landscape materials from an image</summary>
@@ -195,6 +210,34 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	const formation = select('clouds');
 	const sea = select('sea');
 	const plants = select('plants');
+	const grass = panel.querySelector<HTMLDetailsElement>('.habitat-grass')!;
+	const grassQuality = select('grass');
+	const grassForm = select('grassForm');
+	const grassHeight = grass.querySelector<HTMLInputElement>('[name=grassHeight]')!;
+	const grassWind = grass.querySelector<HTMLInputElement>('[name=grassWind]')!;
+	const grassTouch = grass.querySelector<HTMLInputElement>('[name=grassTouch]')!;
+	grassQuality.value = params.get('grass') ?? 'normal';
+	if (!grassQuality.value) grassQuality.value = 'normal';
+	grassForm.value = params.get('grassForm') ?? 'local';
+	if (!grassForm.value) grassForm.value = 'local';
+	for (const control of [grassHeight, grassWind]) {
+		const value = Number(params.get(control.name) ?? '1');
+		control.valueAsNumber = Number.isFinite(value) ? value : 1;
+	}
+	grassTouch.checked = params.get('grassTouch') !== '0';
+
+	function applyGrass() {
+		grass.querySelector('.grass-quality')!.textContent = grassQuality.selectedOptions[0].text;
+		const enabled = grassQuality.value !== 'off';
+		for (const control of [grassHeight, grassWind]) {
+			const text = control.valueAsNumber.toFixed(2).replace(/0$/, '') + '×';
+			grass.querySelector('output[for="' + control.id + '"]')!.textContent = text;
+			control.setAttribute('aria-valuetext', text);
+			control.disabled = !enabled;
+		}
+		grassForm.disabled = grassTouch.disabled = !enabled;
+		renderer?.setGrass?.(grassQuality.selectedIndex, grassHeight.valueAsNumber, grassWind.valueAsNumber, grassTouch.checked, grassForm.selectedIndex);
+	}
 	const fuel = select('fire');
 	const palette = select('palette');
 	const finish = select('finish');
@@ -329,6 +372,10 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		for (const [key, value] of Object.entries(values)) url.searchParams.set(key, value);
 		for (const control of [rate, season, weather, formation, sea, plants, finish, fuel, palette, ...shore]) url.searchParams.set(control.name, control.value);
 		cloudShape.write(url.searchParams);
+		if (!grass.hidden) {
+			for (const control of [grassQuality, grassForm, grassHeight, grassWind]) url.searchParams.set(control.name, control.value);
+			url.searchParams.set('grassTouch', grassTouch.checked ? '1' : '0');
+		}
 		history.replaceState(history.state, '', url);
 	}
 	function cycle() {
@@ -380,11 +427,20 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		sound.volume(volume.valueAsNumber);
 		soundStatus.textContent = '';
 		for (const control of shore) control.value = '1';
+		grassQuality.value = 'normal';
+		grassForm.value = 'local';
+		grassHeight.value = grassWind.value = '1';
+		grassTouch.checked = true;
+		applyGrass();
 		flashes.checked = !motion.matches;
 		apply();
 		remember();
 	};
 	panel.addEventListener('input', (event) => {
+		if (event.target instanceof Element && event.target.closest('.habitat-grass')) {
+			applyGrass();
+			return;
+		}
 		if (event.target === chart.input || event.target === audio || event.target === volume || event.target === finish || (event.target instanceof Element && event.target.closest('.concept-panel,.habitat-clouds'))) return;
 		if (event.target === sun) rate.value = '0';
 		apply();
@@ -421,6 +477,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			library.detach();
 			region.detach();
 			renderer = undefined;
+			grass.hidden = true;
 			cloudShape.update(undefined);
 		},
 		debug(on: boolean) {
@@ -452,6 +509,8 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 					if (!hidden && params.get('controls') === '1') show(true);
 				}
 				renderer = view;
+				grass.hidden = typeof view.setGrass !== 'function';
+				if (!grass.hidden) applyGrass();
 				region.attach(view);
 				library.attach(view);
 				const image = concept.active();

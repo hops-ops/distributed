@@ -2,7 +2,7 @@
 struct GrassRoom {
     origin: vec4<f32>,  // render centre xz, absolute phase of SW corner xy
     levels: vec4<f32>,
-    seed: vec4<u32>,
+    planting: vec4<u32>, // room seed, form (0 mixes local grasses), spare, spare
 }
 struct GrassFrame {
     eye: vec4<f32>,          // position, wind multiplier

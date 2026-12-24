@@ -22,7 +22,7 @@ async function rendererCalls(page) {
 	await page.evaluate(() => {
 		window.habitatCalls = {};
 		const proto = Object.getPrototypeOf(window.mobpit.renderer);
-		for (const name of ['setDaylight', 'setOcean', 'setPlanting', 'setFire', 'setFinish', 'setReducedMotion', 'setClouds', 'setCloudProfile']) {
+		for (const name of ['setDaylight', 'setOcean', 'setPlanting', 'setFire', 'setFinish', 'setReducedMotion', 'setClouds', 'setCloudProfile', 'setGrass']) {
 			const original = proto[name];
 			if (!original) throw new Error(`Missing renderer method ${name}`);
 			proto[name] = function (...args) {
@@ -40,6 +40,15 @@ const calls = page => page.evaluate(() => window.habitatCalls);
 const params = page => new URL(page.url()).searchParams;
 const cloudFields = ['cloud-bearing', 'cloud-spacing', 'cloud-density', 'cloud-height', 'cloud-wisps'];
 const cloudValues = [105, 780, 0.72, 1.17, 0.44];
+const grassValues = { grass: 'lush', grassForm: 'oat', grassHeight: '1.25', grassWind: '0.35', grassTouch: '0' };
+
+async function grassControls(page, values) {
+	for (const name of ['grass', 'grassForm', 'grassHeight', 'grassWind']) {
+		assert.equal(await control(page, name).inputValue(), values[name], name);
+	}
+	assert.equal(await control(page, 'grassTouch').isChecked(), values.grassTouch === '1');
+	for (const [name, value] of Object.entries(values)) assert.equal(params(page).get(name), value, name);
+}
 
 async function cloudProfileApplied(page, values) {
 	const recorded = (await calls(page)).setCloudProfile.args[0];
@@ -101,7 +110,7 @@ async function audioRunning(page, contexts) {
 	assert.equal(await page.locator('#habitat-audio-status').textContent(), '');
 }
 
-test('world panel controls the real renderer and restores the last successful material', { timeout: 90_000 }, async () => {
+test('world panel controls the real renderer and restores the last successful material', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const { page, errors } = await openPit(h, 'webgpu', 'WorldAuthor', 'pit.-1.-2', {
@@ -168,6 +177,43 @@ test('world panel controls the real renderer and restores the last successful ma
 		for (const [actual, wanted] of ocean.slice(1).map((v, i) => [v, [1.65, 0.55, 2.2, 0.8][i]])) assert.ok(Math.abs(actual - wanted) < 0.001);
 
 		await panel(page).getByRole('tab', { name: 'Land' }).click();
+		await panel(page).getByText(/^Grass fields/).click();
+		assert.equal(await control(page, 'grass').inputValue(), 'normal');
+		const variety = panel(page).getByRole('combobox', { name: 'Variety' });
+		assert.equal(await variety.inputValue(), 'local');
+		assert.deepEqual(await variety.locator('option').allTextContents(), ['Local mix', 'Meadow rye', 'Fine fescue', 'Woodland oats']);
+		await control(page, 'grass').selectOption('lush');
+		await variety.selectOption('rye');
+		assert.equal((await calls(page)).setGrass.args[4], 1);
+		await page.waitForFunction(() => window.mobpit.renderer.grassStats()[4] > 0);
+		const grass = await page.evaluate(() => ({
+			stats: Array.from(window.mobpit.renderer.grassStats()),
+			total: window.mobpit.renderer.triangles(),
+		}));
+		assert.equal(grass.stats.length, 8);
+		assert.ok(grass.stats[4] > 0 && grass.stats[4] <= grass.total, 'submitted grass triangles are included in the total');
+		assert.ok(grass.stats[5] >= 1 && grass.stats[5] <= 5, 'grass uses a bounded number of draws');
+		await control(page, 'grass').selectOption('off');
+		await page.waitForFunction(() => window.mobpit.renderer.grassStats().every(count => count === 0));
+		assert.equal(await variety.isDisabled(), true);
+		assert.equal(await variety.inputValue(), 'rye');
+		assert.equal(params(page).get('grassForm'), 'rye');
+		assert.equal(await control(page, 'grassHeight').isDisabled(), true);
+		assert.equal(await control(page, 'grassWind').isDisabled(), true);
+		assert.equal(await control(page, 'grassTouch').isDisabled(), true);
+		assert.equal(params(page).get('grass'), 'off');
+		await control(page, 'grass').selectOption('lush');
+		assert.equal(await variety.isEnabled(), true);
+		await variety.selectOption('fescue');
+		assert.equal((await calls(page)).setGrass.args[4], 2);
+		await variety.selectOption('oat');
+		await setRange(control(page, 'grassHeight'), 1.25);
+		await setRange(control(page, 'grassWind'), 0.35);
+		await control(page, 'grassTouch').uncheck();
+		assert.deepEqual((await calls(page)).setGrass.args, [3, 1.25, 0.35, false, 3]);
+		await grassControls(page, grassValues);
+		await panel(page).getByText(/^Grass fields/).click();
+
 		await control(page, 'plants').selectOption('cottage');
 		assert.deepEqual((await calls(page)).setPlanting.args, ['cottage']);
 		assert.equal((await calls(page)).setPlanting.result, true);
@@ -224,10 +270,15 @@ test('world panel controls the real renderer and restores the last successful ma
 		assert.equal(params(page).get('finish'), 'brass');
 
 		const beforeCloudRemount = (await calls(page)).setCloudProfile.count;
+		const beforeGrassRemount = (await calls(page)).setGrass.count;
 		await page.evaluate(() => window.mobpit.remountRenderer());
 		await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
 		await page.waitForFunction(count => window.habitatCalls.setCloudProfile.count > count, beforeCloudRemount);
 		assert.ok((await calls(page)).setCloudProfile.count > beforeCloudRemount);
+		await page.waitForFunction(count => window.habitatCalls.setGrass.count > count, beforeGrassRemount);
+		assert.deepEqual((await calls(page)).setGrass.args, [3, 1.25, 0.35, false, 3]);
+		await grassControls(page, grassValues);
+		await page.waitForFunction(() => window.mobpit.renderer.grassStats()[4] > 0);
 		await cloudProfileApplied(page, cloudValues);
 		await cloudSliders(page, cloudValues);
 		assert.equal(params(page).get('cloudProfile'), cloudValues.join(','));
@@ -249,6 +300,7 @@ test('world panel controls the real renderer and restores the last successful ma
 		await page.reload();
 		await page.waitForFunction(() => window.mobpit?.pit?.me()?.predicted && window.mobpit?.renderer?.habitatRooms() > 0);
 		await finishApplied(page, 'brass');
+		await grassControls(page, grassValues);
 		assert.equal(await control(page, 'plants').inputValue(), 'cottage');
 		assert.equal(await control(page, 'fire').inputValue(), 'off');
 		assert.equal(await control(page, 'sea').inputValue(), 'squall');
@@ -276,10 +328,19 @@ test('world panel controls the real renderer and restores the last successful ma
 		assert.deepEqual((await calls(page)).setFinish.args, ['auto', 0, 0]);
 		assert.deepEqual((await calls(page)).setOcean.args, [-1, 1, 1, 1, 1]);
 		assert.deepEqual((await calls(page)).setPlanting.args, ['auto']);
+		assert.deepEqual((await calls(page)).setGrass.args, [2, 1, 1, true, 0]);
+		await grassControls(page, { grass: 'normal', grassForm: 'local', grassHeight: '1', grassWind: '1', grassTouch: '1' });
 		assert.deepEqual((await calls(page)).setFire.args, ['brazier', 'auto', true]);
 		assert.equal(await control(page, 'weather').inputValue(), 'live');
 		assert.equal(params(page).get('finish'), 'auto');
 		assert.equal(params(page).get('plants'), 'auto');
+		assert.deepEqual(errors, []);
+
+		// The WebGL Habitats fallback cannot expose WebGPU-only grass controls.
+		await page.goto(`${h.url}/mobpit/?${new URLSearchParams({ name: 'WorldAuthor', zone: 'pit.-1.-2', world: 'habitats', controls: '1', ...grassValues })}`);
+		await page.waitForFunction(() => window.mobpit?.habitatStats?.().enabled);
+		assert.equal(await control(page, 'grass').isVisible(), false);
+		assert.equal(await control(page, 'grassForm').isVisible(), false);
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

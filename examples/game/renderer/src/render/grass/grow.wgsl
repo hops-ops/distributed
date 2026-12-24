@@ -26,7 +26,7 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     let tile = (batch >> 16u) & 255u;
     let index = (batch & 0xffc0u) + (id & 63u);
     let room = turf.rooms[page];
-    let key = grass_hash(room.seed.x ^ (tile * 2891336453u));
+    let key = grass_hash(room.planting.x ^ (tile * 2891336453u));
     let offset = grass_offset(index,key);
     let xy = (vec2<f32>(vec2(tile%16u,tile/16u)) + offset) * 2.5;
     let coord = xy * 2.;
@@ -91,27 +91,33 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     // A mature flowering culm is tied to the first lane of a workgroup.
     // It keeps the same root and response through the whole draw range.
     let clump = grass_noise(world,486u);
+    let form = grass_form(room.planting.y,traits.z,traits.w,clump,tuft,v.y);
+    let fine = form==1u;
+    let oat = form==2u;
     let season = climate.optics.z;
     let inFlower = smoothstep(.02,.20,season)*(1.-smoothstep(.52,.74,season));
     let stalk = (index & 63u)==0u && v.w < inFlower * (.045+.38*clump) * (1.-dew.x);
     let tall = smoothstep(.87,1.,r.x) * .28;
-    let length_m = traits.y * select(.70+.49*r.x+tall,1.49+.32*r.x,stalk) * (.62+.58*vigor+.20*clump) * (.44+.56*verge)
+    let scale = select(select(1.,.61+.44*vigor,fine),1.18,oat);
+    let length_m = scale * traits.y * select(.70+.49*r.x+tall,1.49+.32*r.x,stalk) * (.62+.58*vigor+.20*clump) * (.44+.56*verge)
         * (1.-.34*winter) * turf.contact.w * mix(.44,1.,sqrt(live));
-    let angle = r.y*6.2831853;
+    let angle = (r.y+.0035*v.y)*6.2831853;
     let away = vec2(cos(angle),sin(angle));
     let angle2 = bunch*8. + 3.6*tuft;
     let tuftDir = vec2(cos(angle2),sin(angle2));
     let breeze = grass_wind(vec2(world.x,1.-world.y),climate.wind,climate.field.x,
         r.w,clamp(.32+climate.field.y*1.24,0.,1.46)*turf.eye.w);
     let lay = smoothstep(.02,.79,pressed.z);
-    let natural = (away*(.12+.45*r.z) + tuftDir*.22) * select(1.,.36,stalk)
-        + breeze*(.75+.43*v.y);
+    let flex = select(select(1.,.72,fine),1.24,oat);
+    let spread = select(away*(.12+.45*r.z) + tuftDir*.22, away*.15+tuftDir*.38, fine);
+    let natural = (spread * select(1.,.36,stalk) + breeze*(.75+.43*v.y))*flex;
     let bend = mix(natural,pressed.xy/max(.17,pressed.z)+natural*.12,lay);
     let stretch = min(length(bend),.975);
     let reach = bend*(stretch/max(length(bend),.001));
     let rise = (1.-.59*stretch*stretch)*(1.-.61*lay)*(1.-.29*dew.x);
     let offset3 = vec3(reach.x,rise,reach.y)*length_m;
-    let leaf = (.0073+.010*v.x)*mix(1.,1.26,traits.w)*mix(.79,1.19,clump);
+    let breadth = select(select(1.,.69,fine),1.34,oat);
+    let leaf = (.0073+.010*v.x)*breadth*mix(.79,1.19,clump);
     // Negative width identifies a flowering stem to both draw batches.
     let width = select(leaf,-.0029,stalk)
         * min(5.6,inverseSqrt(rate)) * sqrt(live);
@@ -119,10 +125,13 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     let maturity = traits.z*.92 + .24*v.z + seed*.50 - .12;
     var tint = grass_pigment(maturity,traits.w,vigor,.72*r.w+.28*clump,season);
     tint *= mix(vec3(.58,.74,.91),vec3(1.21,1.10,1.04),clump);
+    if fine { tint = mix(tint,tint*vec3(.90,.95,1.12)+vec3(.017,.018,.036),1.-traits.z*.75); }
+    if oat { tint *= vec3(.69,.89,1.26); }
     if stalk { tint = mix(tint,vec3(.64,.50,.18),.62); }
     tint = regional_color(tint,climate.region_canopy.xyz,.72);
     tint *= (1.-dew.y*.23)*(1.-.78*fire)*(.79+.36*v.y);
     tint = mix(tint,vec3(.5,.59,.61),dew.x*dew.x*.83);
+    let twist = select((v.z-.5)*2.2*flex,f32(form),stalk);
     stems[id] = Blade(vec4(root-vec3(0.,.013,0.),width),
-        vec4(offset3, (v.z-.5)*2.2),vec4(tint,angle));
+        vec4(offset3,twist),vec4(tint,angle));
 }

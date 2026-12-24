@@ -90,7 +90,8 @@ roots and test the current waterline before drawing a blade.
 Use `Density::at` at the closest possible point of each patch to bound its
 candidate count. The [WGSL helpers](src/grass/blades.wgsl) scatter a stable
 prefix per patch and merge successive `BLADE_ROWS` at distance. The optional
-[flowering head](src/grass/spike.rs) shares the blade tip. The [Mob Pit
+[flowering heads](src/grass/spike.rs) share one index list for rye, fescue
+and oats. Attach the selected head to its blade tip. The [Mob Pit
 adapter](../examples/game/renderer/src/render/grass.rs) shows how to feed
 the same field to a compute pass and indexed meshes.
 

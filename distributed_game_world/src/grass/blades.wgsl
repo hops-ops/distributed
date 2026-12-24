@@ -2,7 +2,7 @@
 // Rise, horizontal reach and twist describe a curved leaf, not a quad.
 struct Blade {
     root: vec4<f32>,      // xyz, half width
-    tip: vec4<f32>,       // displacement to tip, twist
+    tip: vec4<f32>,       // displacement to tip, twist (flowering culms store form)
     pigment: vec4<f32>,   // linear RGB, natural azimuth
 }
 
@@ -59,6 +59,17 @@ fn grass_wind(phase:vec2<f32>, wind:vec4<f32>, seconds:f32, flutter:f32, strengt
     let fine = sin(dot(travel,vec2(417.,-352.)) + flutter*.7 + seconds*1.3);
     let gust = .38 + .20*roll + .12*puff + .08*fine;
     return (dir*gust + crosswind*(.07*fine + .12*puff)) * strength;
+}
+
+// Local stands are mixed at two scales. Cool openings favour broad oats.
+// Fine fescue colonises drier clumps. Leave some neighbouring individuals
+// in the stand rather than drawing a sharp border around each climate.
+fn grass_form(override_form:u32, straw:f32, shade:f32, clump:f32, tuft:f32, variation:f32)->u32 {
+    if override_form!=0u {return override_form-1u;}
+    let value = .56*clump+.27*tuft+.17*variation;
+    if value<.27+.39*straw {return 1u;}
+    if value>.77-.44*shade {return 2u;}
+    return 0u;
 }
 
 // A cool lower canopy and warm translucent new leaves. All values are linear.
