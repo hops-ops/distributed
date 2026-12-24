@@ -1,5 +1,45 @@
 //! A contact samples the same stage and highest standable support as movement.
 //! A missing support stays dry even if the surrounding terrain is submerged.
+use distributed_game_world::water::interaction::{Impact, Walker, WalkerSample};
+
+/// Actor positions follow elapsed time. The wave and spray solvers integrate
+/// smaller, bounded steps. Crossing a room must not slow down a player's gait.
+#[derive(Default)]
+pub(super) struct ContactClock(f64);
+
+impl ContactClock {
+    pub fn advance(&mut self, elapsed_ms: f64) {
+        // Long suspensions expire all contacts. No missed steps are replayed.
+        if elapsed_ms.is_finite() {
+            self.0 += elapsed_ms.clamp(0., 1_500.) * 0.001;
+        }
+    }
+
+    pub fn now(&self) -> f32 {
+        self.0 as f32
+    }
+
+    pub fn observe(
+        &self,
+        walker: &mut Walker,
+        mut sample: WalkerSample,
+        period: f32,
+        swimming: bool,
+    ) -> Option<Impact> {
+        let wave_time = sample.time;
+        sample.time = self.now();
+        let mut event = if swimming {
+            walker.stroke(sample, period)
+        } else {
+            walker.observe(sample, period)
+        }?;
+        // Ripple history, spray and foam read the wave clock. Keep new
+        // impacts at age zero even when the two clocks are far apart.
+        event.born = wave_time;
+        Some(event)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GroundWater {
     pub level: f32,
@@ -19,12 +59,60 @@ impl GroundWater {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distributed_game_world::water::interaction::{Priority, Walker, WalkerSample};
+    use distributed_game_world::water::interaction::Priority;
     use game_sim::mobpit::{
         living::{self, Sites},
         pit_room, terrain, PitRoomContext, Platform, RoomTerrain, SkiffClearance, DEFAULT_SEED,
         TERRAIN_HOLE,
     };
+
+    #[test]
+    fn a_slow_frame_preserves_water_cadence_and_starts_fresh_ripples() {
+        for (swim, expected) in [(false, 21..=24), (true, 8..=10)] {
+            let mut clock = ContactClock::default();
+            let mut walker = Walker::default();
+            let mut hits = Vec::new();
+            for i in 0..=90 {
+                // 45 metres in 9 s at 10 fps. The visual simulation only
+                // advances by 4.5 s in this time.
+                let frame = i as f32;
+                let sample = WalkerSample {
+                    position: [frame * 0.5, 0.],
+                    depth: if swim { 1.4 } else { 0.28 },
+                    lift: 0.,
+                    radius: 0.34,
+                    time: frame * 0.05,
+                    priority: Priority::Local,
+                };
+                if let Some(event) = clock.observe(&mut walker, sample, 1280., swim) {
+                    assert_eq!(event.born, sample.time);
+                    assert!((event.velocity[0] - 5.).abs() < 0.001);
+                    hits.push(clock.now());
+                }
+                clock.advance(100.);
+            }
+            assert!(expected.contains(&hits.len()), "{swim:?} {hits:?}");
+            assert!(hits
+                .windows(2)
+                .all(|p| p[1] - p[0] >= if swim { 0.92 } else { 1. / 3.2 }));
+            clock.advance(60_000.);
+            assert!(clock
+                .observe(
+                    &mut walker,
+                    WalkerSample {
+                        position: [45.1, 0.],
+                        depth: 0.3,
+                        lift: 0.,
+                        radius: 0.34,
+                        time: 4.55,
+                        priority: Priority::Local,
+                    },
+                    1280.,
+                    swim
+                )
+                .is_none());
+        }
+    }
 
     #[test]
     fn raised_dry_support_blocks_splashes_and_wet_support_preserves_them() {

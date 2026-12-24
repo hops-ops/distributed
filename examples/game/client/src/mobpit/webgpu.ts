@@ -78,7 +78,7 @@ type PitView = HabitatRenderer & {
 	landscapeStats(): Float32Array;
 	skiffStats(): Float64Array;
 	triangles(): number;
-	sync(json: string, dtMs: number): void;
+	sync(json: string, elapsedMs: number): void;
 	render(dtMs: number): void;
 	effectStats(): Uint32Array;
 	cameraState(): Float64Array;
@@ -702,7 +702,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	let lastTriangleSample = 0;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
-		const dt = Math.min(now - last, 50) / 1000;
+		const elapsedMs = Math.max(0, now - last);
+		const dt = Math.min(elapsedMs, 50) / 1000;
 		last = now;
 		const stick = rightStick();
 		if (stick.x !== 0 || stick.y !== 0) {
@@ -892,7 +893,9 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		else view.shake(shake.x, shake.y, shake.roll);
 		const loopTime = performance.now() - loopStart;
 		const renderStart = performance.now();
-		view.sync(JSON.stringify(drawn), dt * 1000);
+		// Movement follows the network clock even when a frame takes over 50 ms.
+		// Water contacts need the actual interval between these actor samples.
+		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
 		for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
 		view.effects(

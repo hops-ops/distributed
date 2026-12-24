@@ -625,8 +625,8 @@ impl PitRenderer {
     /// # Errors
     ///
     /// A string when `json` is not the entity array the shell sends.
-    pub fn sync(&self, json: &str, dt_ms: f64) -> Result<(), JsValue> {
-        self.with(|inner| inner.sync(json, dt_ms))
+    pub fn sync(&self, json: &str, elapsed_ms: f64) -> Result<(), JsValue> {
+        self.with(|inner| inner.sync(json, elapsed_ms))
     }
 
     /// Synchronize live beam segments, impact discs and shot markers.
@@ -1939,10 +1939,13 @@ impl Inner {
         })
     }
 
-    fn sync(&mut self, json: &str, dt_ms: f64) -> Result<(), String> {
+    fn sync(&mut self, json: &str, elapsed_ms: f64) -> Result<(), String> {
         let drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
+        // Keep animation easing bounded independently of gait timing.
+        let dt_ms = elapsed_ms.clamp(0., 50.);
         self.vessels.clear();
         if let Some(env) = &mut self.environment {
+            env.water.begin_contacts(elapsed_ms);
             env.grass.begin();
         }
         self.audio_velocity = [0.; 2];

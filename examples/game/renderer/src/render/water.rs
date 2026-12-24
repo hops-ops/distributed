@@ -155,6 +155,7 @@ pub(super) struct WaterRenderer {
     state: SeaState,
     uploaded: Option<UploadedWaves>,
     profile: Option<SeaState>,
+    contacts: contact::ContactClock,
     actors: HashMap<String, ActorContact>,
     footfall: Footfall,
     contact_origin: Option<(i32, i32)>,
@@ -239,6 +240,7 @@ impl WaterRenderer {
             state: SeaState::HARBOR,
             uploaded: None,
             profile: None,
+            contacts: contact::ContactClock::default(),
             actors: HashMap::new(),
             footfall: Footfall::default(),
             contact_origin: None,
@@ -283,7 +285,6 @@ impl WaterRenderer {
         self.state.frost = frost;
         self.time += dt * self.state.rate;
         self.real_time += dt;
-        self.actors.retain(|_, a| self.real_time - a.seen < 1.2);
         self.splashes.advance(self.real_time);
         self.step += dt;
         if self.step >= 1. / 30. {
@@ -468,6 +469,12 @@ impl WaterRenderer {
         set_colors(&mut geometry, water.colors)?;
         Ok(geometry)
     }
+    pub fn begin_contacts(&mut self, elapsed_ms: f64) {
+        self.contacts.advance(elapsed_ms);
+        let now = self.contacts.now();
+        self.actors.retain(|_, a| now - a.seen < 1.2);
+    }
+
     /// A nearby observer contributes only when the host observes contact,
     /// actual movement, or a completed wet landing. No physics is fed
     /// back into the world or the server's authoritative actor.
@@ -509,14 +516,12 @@ impl WaterRenderer {
             time: self.real_time,
             priority,
         };
-        let observed = if mode == SWIM {
-            contact.walker.stroke(sample, PHASE_PERIOD)
-        } else {
-            contact.walker.observe(sample, PHASE_PERIOD)
-        };
+        let observed =
+            self.contacts
+                .observe(&mut contact.walker, sample, PHASE_PERIOD, mode == SWIM);
         let swing = entity.mine && entity.swing > contact.swing && depth > 0.25 && lift < 0.18;
         contact.swing = entity.swing;
-        contact.seen = self.real_time;
+        contact.seen = self.contacts.now();
         if let Some(mut event) = observed {
             // An alternating foot can be on the bank while the other is
             // submerged. Centre the disturbance on its wet support.
@@ -541,7 +546,7 @@ impl WaterRenderer {
                 let sequence = (self.footfall.id.wrapping_add(1) & !CONTACT_KIND).max(1);
                 self.footfall = Footfall {
                     id: kind | sequence,
-                    born: self.real_time,
+                    born: self.contacts.now(),
                     strength: event.strength,
                     depth: if mode == SWIM {
                         impact_depth.min(0.3)
@@ -579,7 +584,7 @@ impl WaterRenderer {
 
     pub fn footfall(&self, right: Vector3) -> [f32; 5] {
         let step = &self.footfall;
-        if step.strength <= 0. || self.real_time - step.born > 0.1 {
+        if step.strength <= 0. || self.contacts.now() - step.born > 0.1 {
             return [0.; 5];
         }
         // The camera's right axis is in render space (game y is -z).
