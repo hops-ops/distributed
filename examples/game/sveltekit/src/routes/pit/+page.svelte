@@ -1,5 +1,6 @@
 <script lang="ts">
  import { onMount } from 'svelte';
+ import { beforeNavigate } from '$app/navigation';
  import { gameTicketSource } from '@hops-ops/distributed/sveltekit/game';
  import { setWebGpuHost } from '$arena/mobpit/host.ts';
  import '$arena/shared/style.css';
@@ -10,12 +11,21 @@
  let { data } = $props();
  let failure = $state('');
 
+ // The renderer owns its canvas and input handlers for the document lifetime.
+ beforeNavigate(({ to, willUnload, cancel }) => {
+  if (to && !willUnload) {
+   cancel();
+   location.assign(to.url);
+  }
+ });
+
  onMount(() => {
   let renderer: typeof import('$arena/mobpit/webgpu.ts') | undefined;
   let disposed = false;
   setWebGpuHost({
    zone: data.zone,
    contentVersion: data.contentVersion,
+   roomOrigin: data.roomsUrls[0].replace(/^ws/, 'http'),
    principal: data.principal,
    name: data.session?.user?.name ?? data.principal,
    ticket: gameTicketSource(),

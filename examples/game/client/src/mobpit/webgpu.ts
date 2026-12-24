@@ -359,7 +359,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 }
 
 const api = new DevApi({ name: () => name });
-const pitApi = new MobPitApi();
+const pitApi = new MobPitApi('', host?.roomOrigin);
 
 void loadRenderer()
 	.then(({ step, view }) => {
