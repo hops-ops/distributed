@@ -173,23 +173,32 @@ impl Coast {
         (1. - v) * row(j) + v * row(jj)
     }
 
+    /// Fraction of exposed mineral sand at the dry ground sample. The
+    /// same irregular strandline controls soil colour and grass recruitment.
+    pub fn sand(&self, p: [f32; 2], height_above_datum: f32, patch: f32) -> f32 {
+        if self.exposure.is_empty() || !(-1.3..=1.1).contains(&height_above_datum) {
+            return 0.;
+        }
+        let top = 0.74 + 0.44 * (patch - 0.5);
+        let band =
+            smooth(-1.30, -0.28, height_above_datum) * (1. - smooth(0.22, top, height_above_datum));
+        self.exposure(p) * band
+    }
+
     /// Dry linear pigment. The host can add moving wetness, foam and
     /// glints independently without regenerating the exposed sand field.
     pub fn pigment(&self, p: [f32; 2], height_above_datum: f32, site: Site) -> [f32; 3] {
         let soil = site.soil();
-        if self.exposure.is_empty() || !(-1.3..=1.1).contains(&height_above_datum) {
+        let sand = self.sand(p, height_above_datum, site.patch);
+        if sand == 0. {
             return soil;
         }
-        let reach = self.exposure(p);
-        let top = 0.74 + 0.44 * (site.patch - 0.5);
-        let band =
-            smooth(-1.30, -0.28, height_above_datum) * (1. - smooth(0.22, top, height_above_datum));
         // Shell-rich sand on an exposed shelf, darker fine minerals on
         // the low strand. A dry ridge survives above the strandline.
         let silt = smooth(-0.14, 0.42, height_above_datum);
         let mineral = mix([0.64, 0.48, 0.26], [0.97, 0.82, 0.53], silt);
         let warm = 0.82 + 0.24 * site.patch - 0.08 * site.moisture;
-        mix(soil, mineral.map(|v| v * warm), reach * band)
+        mix(soil, mineral.map(|v| v * warm), sand)
     }
 }
 

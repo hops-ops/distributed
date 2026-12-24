@@ -199,6 +199,8 @@ pub mod caldera;
 pub mod combustion;
 pub mod ecology;
 #[cfg(feature = "presentation")]
+pub mod grass;
+#[cfg(feature = "presentation")]
 pub mod horizon;
 #[cfg(feature = "presentation")]
 pub mod sound;

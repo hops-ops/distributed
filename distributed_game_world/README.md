@@ -10,7 +10,7 @@ crate has no renderer, networking, browser or asset-server dependency.
 | Consumer | Features | Available work |
 | --- | --- | --- |
 | Simulation, prediction and map survey | `default-features = false` | `Site`, stable ground-cover placement, basin incision, bank grades, inlets, coast, hydraulics, shore, springs, ecology and combustion |
-| Renderer or native preview | `presentation` (default) | The above plus architecture, botany, materials, horizon, weather presentation, boats, breakers, ice geometry, spectral waves, optics and sound |
+| Renderer or native preview | `presentation` (default) | The above plus architecture, botany, grass, materials, horizon, weather presentation, boats, breakers, ice geometry, spectral waves, optics and sound |
 | Offline material tools | `bake` | Presentation plus PNG and JPEG input and output for the [material baker](examples/bake_materials.rs) and [seed illustrations](examples/bake_garden.rs) |
 
 Mob Pit keeps [simulation](../examples/game/server/sim/Cargo.toml) small and
@@ -77,6 +77,27 @@ convert the vertical axis at the host boundary.
    advances at quarter-second boundaries, ages persisted damage on wake,
    resolves strikes, shares ice fractures and forwards embers. Its
    bounded recovery rules avoid a tick loop over an absent world.
+
+## Growing a continuous grass field
+
+The [grass module](src/grass.rs) supplies presentation data for any
+heightfield. Sample `Stand::survey` with the local `Site`, rise per horizontal
+metre on both axes, available space (one for open soil, zero in a building)
+and the sand fraction from [`Coast::sand`](src/water/coast.rs). Keep height and
+traits at terrain vertices. Reuse the host's triangle split when planting
+roots and test the current waterline before drawing a blade.
+
+Use `Density::at` at the closest possible point of each patch to bound its
+candidate count. The [WGSL helpers](src/grass/blades.wgsl) scatter a stable
+prefix per patch and merge successive `BLADE_ROWS` at distance. The optional
+[flowering head](src/grass/spike.rs) shares the blade tip. The [Mob Pit
+adapter](../examples/game/renderer/src/render/grass.rs) shows how to feed
+the same field to a compute pass and indexed meshes.
+
+Feed grounded actors with stable IDs to [`Imprint`](src/grass/contact.rs).
+Call `shift` with the change in render coordinates during an origin handoff
+and `clear` on a teleport. The local impression recovers in 1.6 seconds.
+There is no actor trail to replicate or persist.
 
 ## Cultivating a site
 
