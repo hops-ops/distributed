@@ -79,7 +79,7 @@ mod tests {
             t += 1;
         }
         // Enter an adjacent wet bed gradually, with the same contact history.
-        for step in 0..16 {
+        for step in 0..22 {
             let at = [-0.95 + step as f32 * 0.12, 0.];
             let water = contact(at[0], at[1], &bed);
             let sample = WalkerSample {
@@ -95,7 +95,7 @@ mod tests {
             }
             t += 1;
         }
-        assert!(events >= 2);
+        assert_eq!(events, 2);
         bed.heights.fill(TERRAIN_HOLE);
         assert!(contact(1., 0., &bed).depth() < 0.);
         assert_eq!(contact(-1., 0., &bed).bed, Some(0.1));
@@ -133,7 +133,7 @@ mod tests {
                     depth: water.depth(),
                     lift: water.lift(water.level - living::SWIM_DRAFT),
                     radius: 0.34,
-                    time: (side * 20 + step) as f32 * 0.06,
+                    time: (side * 20 + step) as f32 * 0.07,
                     priority: Priority::Local,
                 };
                 if let Some(event) = swimmer.stroke(sample, phase_period) {
@@ -142,6 +142,6 @@ mod tests {
                 }
             }
         }
-        assert!(events.iter().all(|&n| n >= 2), "{events:?}");
+        assert_eq!(events, [1, 1]);
     }
 }

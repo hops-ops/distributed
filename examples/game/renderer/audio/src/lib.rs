@@ -12,7 +12,7 @@
 //! - 16..40: three eight-value fire sources: id low 16 bits, id high 16 bits,
 //!   intensity, wind, drive, distance in metres, pan, gain. Zero gain means
 //!   unused. The two ID halves preserve an exact u32 in float32 transport.
-//! - 40..45: the last fresh wading contact's id, strength, depth in metres,
+//! - 40..45: the last fresh water contact's tagged id, strength, depth in metres,
 //!   speed in metres/second and listener-relative pan. A zero id is silent.
 //! - 45..51: two waterfalls (flow after freeze, distance, pan).
 //! - 51..53: breaking surf energy and pan.
@@ -28,7 +28,8 @@
 //! are synchronous, on one worklet thread; the host accesses the exported
 //! memory only between calls and refreshes its views after memory grows.
 use distributed_game_world::sound::{
-    FireProfile, FireSource, ForgeAudio, Soundscape, WaterAudio, WaterfallAudio, WeatherAudio,
+    FireProfile, FireSource, ForgeAudio, Soundscape, WaterAudio, WaterContact, WaterfallAudio,
+    WeatherAudio,
 };
 use std::cell::RefCell;
 
@@ -59,7 +60,7 @@ struct Guest {
     left: [f32; MAX_FRAMES],
     right: [f32; MAX_FRAMES],
     seen_strikes: Vec<u32>,
-    last_splash: u32,
+    last_splash: u16,
     forge: forge::ForgeMixer,
 }
 
@@ -175,10 +176,15 @@ impl Guest {
         // Frames arrive in order over one message port. A contact persists
         // across several control frames to tolerate missed animation frames.
         let contact = &values[layout::FIRE_END..layout::CONTACT_END];
-        let id = id_half(contact[0]);
+        let id = id_half(contact[0]) as u16;
         if id != 0 && id != self.last_splash {
             self.last_splash = id;
-            synth.splash(contact[1], contact[2], contact[3], contact[4]);
+            let action = match id & layout::CONTACT_KIND {
+                layout::STROKE => WaterContact::Stroke,
+                layout::LANDING => WaterContact::Landing,
+                _ => WaterContact::Step,
+            };
+            synth.water_contact(action, contact[1], contact[2], contact[3], contact[4]);
         }
         let falls = &values[layout::CONTACT_END..layout::FALL_END];
         synth.set_water(WaterAudio {
@@ -306,38 +312,69 @@ mod tests {
         assert!(guest.seen_strikes.is_empty());
     }
     #[test]
-    fn repeated_contact_frames_make_only_one_sound() {
-        let mut a = Guest::empty();
-        let mut b = Guest::empty();
-        let mut quiet = Guest::empty();
-        for guest in [&mut a, &mut b, &mut quiet] {
-            guest.init(48000, 19);
-            guest.apply();
-        }
-        a.frame[40..layout::CONTACT_END].copy_from_slice(&[42., 2., 0.46, 5., 0.35]);
-        b.frame = a.frame;
-        a.apply();
-        b.apply();
-        let mut difference = 0.;
-        for _ in 0..12 {
-            a.render(512);
-            b.render(512);
-            quiet.render(512);
-            assert_eq!(a.left, b.left);
-            assert_eq!(a.right, b.right);
-            difference += a.left[..512]
+    fn tagged_water_contacts_play_once_and_retire_after_overlapping() {
+        let mut takes = Vec::new();
+        for (tag, action) in [
+            (0, WaterContact::Step),
+            (layout::STROKE, WaterContact::Stroke),
+            (layout::LANDING, WaterContact::Landing),
+        ] {
+            let mut observed = Guest::empty();
+            let mut reference = Guest::empty();
+            for guest in [&mut observed, &mut reference] {
+                guest.init(48000, 19);
+                guest.frame[layout::FIRE_END..layout::CONTACT_END]
+                    .copy_from_slice(&[0., 2., 0.46, 5., 0.35]);
+                guest.apply();
+                guest.render(512);
+                assert!(guest.left[..512]
+                    .iter()
+                    .chain(&guest.right[..512])
+                    .all(|&v| v == 0.));
+            }
+
+            let tagged_id = f32::from(tag | 42);
+            observed.frame[layout::FIRE_END] = tagged_id;
+            observed.apply();
+            reference
+                .synth
+                .as_mut()
+                .unwrap()
+                .water_contact(action, 2., 0.46, 5., 0.35);
+            let mut pcm = Vec::new();
+            for block in 0..12 {
+                observed.render(512);
+                reference.render(512);
+                assert_eq!(&observed.left[..512], &reference.left[..512]);
+                assert_eq!(&observed.right[..512], &reference.right[..512]);
+                pcm.extend_from_slice(&observed.left[..512]);
+                if block == 5 {
+                    observed.frame[layout::FIRE_END] = 0.;
+                    observed.apply();
+                    observed.frame[layout::FIRE_END] = tagged_id;
+                }
+                observed.apply();
+            }
+            assert!(pcm.iter().any(|v| v.abs() > 0.001));
+            assert!(takes.iter().all(|previous| *previous != pcm));
+            takes.push(pcm);
+
+            observed.frame[layout::FIRE_END] = f32::from(tag | 43);
+            observed.apply();
+            observed.render(1024);
+            reference.render(1024);
+            assert!(reference.left[..1024].iter().any(|v| v.abs() > 0.001));
+            assert_ne!(&observed.left[..1024], &reference.left[..1024]);
+            for _ in 0..48 {
+                observed.apply();
+                observed.render(MAX_FRAMES);
+            }
+            assert!(observed
+                .left
                 .iter()
-                .zip(quiet.left)
-                .map(|(x, y)| (x - y).abs())
-                .sum::<f32>();
-            a.apply();
+                .chain(&observed.right)
+                .all(|&v| v == 0.));
         }
-        assert!(difference > 0.1);
-        a.frame[40] = 43.;
-        a.apply();
-        a.render(1024);
-        b.render(1024);
-        assert_ne!(a.left, b.left);
     }
     #[test]
     fn water_controls_produce_spatial_water_without_weather_or_contact_events() {

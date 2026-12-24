@@ -12,6 +12,7 @@ pub use ambience::{WaterAudio, WaterfallAudio};
 pub use cues::{render_fire_sound, FireBurst, FireCue, FireSoundOptions};
 pub use fire::{FireProfile, FireSynth};
 pub use forge::ForgeAudio;
+pub use water::WaterContact;
 pub use weather::{WeatherAudio, WeatherMixer};
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -302,7 +303,18 @@ impl Soundscape {
     /// is in metres, speed is in metres per second and pan spans left to right.
     /// An empty or dry contact is silent.
     pub fn splash(&mut self, strength: f32, depth_m: f32, speed_m_s: f32, pan: f32) {
-        self.water.splash(strength, depth_m, speed_m_s, pan);
+        self.water_contact(WaterContact::Step, strength, depth_m, speed_m_s, pan);
+    }
+    /// Select the movement that displaced the water. Units match [Self::splash].
+    pub fn water_contact(
+        &mut self,
+        action: WaterContact,
+        strength: f32,
+        depth_m: f32,
+        speed_m_s: f32,
+        pan: f32,
+    ) {
+        self.water.splash(action, strength, depth_m, speed_m_s, pan);
     }
     pub fn thunder(&mut self, delay_seconds: f32, distance_m: f32, pan: f32, strength: f32) {
         self.weather

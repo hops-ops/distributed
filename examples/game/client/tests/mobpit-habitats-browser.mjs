@@ -219,10 +219,11 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 	const route = ['pit.4.20', 'pit.4.21', 'pit.4.22'];
 	try {
 		// Install interception before the SDK opens its observer sockets.
-		// Delay the first flooded gate only. The next one admits normally.
+		// Hold the first admission for two full running strides, including
+		// the case where a foot just landed before the doorway.
 		const { page, errors } = await openPit(h, 'webgpu', 'Wader', route[0], {
 			world: 'habitats', toward: 'north', weather: 'clear'
-		}, tab => delayRoomAdmission(tab, route[1], 500));
+		}, tab => delayRoomAdmission(tab, route[1], 850));
 		await page.waitForFunction(() => window.mobpit.renderer.forwardY() > 0.9);
 		await page.keyboard.press('KeyM');
 		await page.waitForFunction(() => document.querySelector('.chart-heading small').textContent.includes('4, 20 · live'));
@@ -268,11 +269,16 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 			return { passage: window.passage, arrivals: window.arrivals };
 		});
 		assert.deepEqual(arrivals.map(a => [a.to, a.outcome]), [[route[1], 'complete'], [route[2], 'complete']]);
-		assert.ok(arrivals[0].welcomeMs >= 490, `first flooded gate took ${arrivals[0].welcomeMs} ms`);
+		assert.ok(arrivals[0].welcomeMs >= 840, `first flooded gate took ${arrivals[0].welcomeMs} ms`);
 		assert.ok(arrivals[0].replayedInputs > 0, 'replayed commands sampled while crossing');
 		const waiting = passage.filter(row => row.room === 1 && row.waiting);
 		assert.ok(waiting.length >= 2 && waiting.at(-1).y - waiting[0].y > 1, 'advanced on the submerged bed before admission');
 		assert.ok(new Set(waiting.map(row => row.step).filter(id => id > 0)).size >= 2, 'continued producing wet footfalls');
+		const contacts = new Set(passage.map(row => row.step).filter(id => id > 0));
+		const metres = passage.at(-1).y - passage[0].y;
+		assert.ok(contacts.size >= metres / 2.5 && contacts.size <= metres + 1,
+			`expected a running stride across both gates, got ${contacts.size} splashes in ${metres.toFixed(1)} m`);
+		assert.ok([...contacts].every(id => id < 16384), 'a ford does not trigger arm strokes or landings');
 		assert.deepEqual([...new Set(passage.map(row => row.room))], [0, 1, 2]);
 		for (const i of [0, 1]) {
 			const last = passage.findLast(row => row.room === i);

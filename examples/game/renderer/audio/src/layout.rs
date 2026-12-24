@@ -2,6 +2,11 @@
 //! The original 45 weather, thunder, fire and footfall values stay fixed.
 pub const FIRE_END: usize = 40;
 pub const CONTACT_END: usize = FIRE_END + 5;
+// Contact IDs remain exact positive u16 values. The top two bits describe
+// the gait and the low 14 bits cycle through 1..=16383. Zero means idle.
+pub const STROKE: u16 = 1 << 14;
+pub const LANDING: u16 = 1 << 15;
+pub const CONTACT_KIND: u16 = STROKE | LANDING;
 pub const FALL_END: usize = CONTACT_END + 6;
 pub const SURF_END: usize = FALL_END + 2;
 pub const SKIFF_END: usize = SURF_END + 2;

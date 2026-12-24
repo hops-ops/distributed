@@ -1,50 +1,113 @@
-//! A water contact combines displacement of the surface, fine spray and
-//! entrained air bubbles. Each contact has its own envelope and noise stream,
-//! so a trail of steps overlaps naturally without playing repeated samples.
-use super::{finite, mix, pole, Resonator, Rng};
+//! Short water foley takes, edited from an original Sound recording. Each
+//! contact mixes the displaced body of water with a different wash of spray.
+//! The audio guest owns the samples. There is no decoding or I/O at play time.
+use super::{finite, mix, Rng};
 
 const VOICES: usize = 8;
+const RATE: u32 = 24000;
+const HEADER: usize = 44; // canonical, mono PCM16 WAVE, verified below
+type Take = &'static [u8];
+const SPRAY: [Take; 3] = [
+    include_bytes!("water/rill-a.wav"),
+    include_bytes!("water/rill-b.wav"),
+    include_bytes!("water/rill-c.wav"),
+];
+const WADE: [Take; 3] = [
+    include_bytes!("water/wade-a.wav"),
+    include_bytes!("water/wade-b.wav"),
+    include_bytes!("water/wade-c.wav"),
+];
+const PULL: Take = include_bytes!("water/pull.wav");
+const PLUNGE: Take = include_bytes!("water/plunge.wav");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaterContact {
+    Step,
+    Stroke,
+    Landing,
+}
 
 pub(super) struct WaterMixer {
     rate: f64,
     rng: Rng,
+    last: [Option<usize>; 2],
     voices: [Option<Splash>; VOICES],
 }
+
 impl WaterMixer {
     pub(super) fn new(rate: u32, seed: u32) -> Self {
         Self {
             rate: f64::from(rate),
             rng: Rng::named(seed, "water contacts"),
+            last: [None; 2],
             voices: std::array::from_fn(|_| None),
         }
     }
-    pub(super) fn splash(&mut self, strength: f32, depth_m: f32, speed_m_s: f32, pan: f32) {
+
+    pub(super) fn splash(
+        &mut self,
+        action: WaterContact,
+        strength: f32,
+        depth_m: f32,
+        speed_m_s: f32,
+        pan: f32,
+    ) {
         let strength = f64::from(finite(strength, 0., 2.4));
         let depth = f64::from(finite(depth_m, 0., 0.72)) / 0.72;
-        let speed = f64::from(finite(speed_m_s, 0., 7.)) / 7.;
         if strength == 0. || depth == 0. {
             return;
         }
-        // Preserve existing decays when saturated instead of abruptly
-        // truncating a voice. Eight overlaps cover normal running cadence.
-        if let Some(slot) = self.voices.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(Splash::new(
-                self.rate,
-                &mut self.rng,
-                strength,
-                depth,
-                speed,
-                f64::from(finite(pan, -1., 1.)),
-            ));
-        }
+        // Let the wash die out even in a burst of overlapping events.
+        let Some(slot) = self.voices.iter_mut().find(|slot| slot.is_none()) else {
+            return;
+        };
+        let speed = f64::from(finite(speed_m_s, 0., 7.)) / 7.;
+        let pan = f64::from(finite(pan, -1., 1.));
+        let gain = 0.57 * strength.powf(0.8) * (depth / 0.22).min(1.).sqrt();
+        let rng = &mut self.rng;
+        let spray = alternate(&SPRAY, &mut self.last[0], rng);
+        let wade = alternate(&WADE, &mut self.last[1], rng);
+        // Deeper strides push more water and leave a longer, darker tail.
+        // A faster step lifts a little more spray as the foot comes out.
+        let pitch = 1.03 + speed * 0.12 - depth * 0.19 + rng.noise() * 0.065;
+        let lag = 0.014 + rng.next() * 0.054;
+        let layers = match action {
+            WaterContact::Step => [
+                Layer::new(wade, self.rate, pitch, 0., 0.47 + 0.48 * depth.sqrt()),
+                Layer::new(
+                    spray,
+                    self.rate,
+                    pitch + rng.noise() * 0.07,
+                    lag,
+                    (0.55 + speed * 0.27) * (1. - 0.75 * depth),
+                ),
+            ],
+            WaterContact::Stroke => [
+                Layer::new(wade, self.rate, pitch * 0.81, 0., 0.69),
+                Layer::new(PULL, self.rate, pitch * 0.92, lag * 2., 0.66),
+            ],
+            WaterContact::Landing => [
+                Layer::new(PLUNGE, self.rate, pitch, 0., 0.87),
+                Layer::new(spray, self.rate, pitch * 0.93, lag, 0.49),
+            ],
+        };
+        *slot = Some(Splash {
+            layers,
+            gain: [
+                gain * (1. - pan * 0.88).sqrt(),
+                gain * (1. + pan * 0.88).sqrt(),
+            ],
+        });
     }
+
     pub(super) fn mix_into(&mut self, sample: &mut [f64; 2]) {
         for slot in &mut self.voices {
             if let Some(voice) = slot {
-                for (channel, water) in sample.iter_mut().zip(voice.next()) {
-                    *channel += water;
+                let level = voice.layers[0].next() + voice.layers[1].next();
+                for (channel, gain) in sample.iter_mut().zip(voice.gain) {
+                    *channel += level * gain;
                 }
-                if voice.remaining == 0 {
+                if voice.layers.iter().all(Layer::done) {
                     *slot = None;
                 }
             }
@@ -52,96 +115,54 @@ impl WaterMixer {
     }
 }
 
-struct Splash {
-    rng: Rng,
-    remaining: u32,
-    fade_samples: f64,
-    attack: f64,
-    attack_pole: f64,
-    impact: f64,
-    wash: f64,
-    spray: f64,
-    impact_decay: f64,
-    wash_decay: f64,
-    spray_decay: f64,
-    low: f64,
-    mid: f64,
-    high: f64,
-    low_pole: f64,
-    mid_pole: f64,
-    high_pole: f64,
-    bubbles: [Resonator; 3],
-    bubble_probability: f64,
-    pan: [f64; 2],
+fn alternate(bank: &[Take], last: &mut Option<usize>, rng: &mut Rng) -> Take {
+    // Draw once from the remaining takes. No retries on the audio thread.
+    let count = bank.len() - usize::from(last.is_some());
+    let choice = (rng.next() * count as f64) as usize;
+    let index = choice + usize::from(last.is_some_and(|i| choice >= i));
+    *last = Some(index);
+    bank[index]
 }
-impl Splash {
-    fn new(rate: f64, rng: &mut Rng, strength: f64, depth: f64, speed: f64, pan: f64) -> Self {
-        let mut rng = Rng::new((rng.next() * 4294967296.) as u32);
-        let pitch = 0.86 + 0.28 * rng.next();
-        let energy = 0.75 * strength.powf(0.8) * depth.min(0.14).sqrt() / 0.14_f64.sqrt();
-        let duration = 0.24 + depth * 0.27 + speed * 0.08;
-        let decay = |seconds: f64| (-1. / (seconds * rate)).exp();
+
+struct Splash {
+    layers: [Layer; 2],
+    gain: [f64; 2],
+}
+
+struct Layer {
+    pcm: &'static [[u8; 2]],
+    cursor: f64,
+    step: f64,
+    gain: f64,
+}
+impl Layer {
+    fn new(take: Take, rate: f64, pitch: f64, delay: f64, gain: f64) -> Self {
+        let hz = f64::from(RATE) * pitch;
         Self {
-            rng,
-            remaining: (duration * rate) as u32,
-            fade_samples: 0.018 * rate,
-            attack: 0.,
-            attack_pole: 1. - decay(0.0035),
-            impact: energy * (0.47 + depth * 0.4),
-            wash: energy * (0.31 + depth * 0.36),
-            spray: energy * (0.42 + speed * 0.55) * (1. - depth * 0.48),
-            impact_decay: decay(0.025 + depth * 0.025),
-            wash_decay: decay(0.075 + depth * 0.048),
-            spray_decay: decay(0.036 + speed * 0.04),
-            low: 0.,
-            mid: 0.,
-            high: 0.,
-            low_pole: pole(mix(430., 180., depth), rate),
-            mid_pole: pole(mix(3100., 1250., depth) * pitch, rate),
-            high_pole: pole(mix(5400., 8400., speed), rate),
-            bubbles: [
-                Resonator::new(pitch * mix(960., 405., depth), 93., rate),
-                Resonator::new(pitch * mix(1580., 720., depth), 135., rate),
-                Resonator::new(pitch * mix(2380., 1140., depth), 210., rate),
-            ],
-            bubble_probability: (75. + 65. * depth + 42. * speed) / rate,
-            pan: [(1. - pan * 0.88).sqrt(), (1. + pan * 0.88).sqrt()],
+            pcm: take[HEADER..].as_chunks::<2>().0,
+            cursor: -delay * hz,
+            step: hz / rate,
+            gain: gain / 32768.,
         }
     }
 
-    fn next(&mut self) -> [f64; 2] {
-        let noise = self.rng.noise();
-        self.low += self.low_pole * (noise - self.low);
-        self.mid += self.mid_pole * (noise - self.mid);
-        self.high += self.high_pole * (noise - self.high);
-        // Sparse impulses excite short, hollow bubble resonances. Different
-        // pitches and isolated stereo droplets keep the wash from sounding
-        // like continuous broadband hiss.
-        let impulse = if self.rng.next() < self.bubble_probability {
-            self.rng.noise()
-        } else {
-            0.
+    fn done(&self) -> bool {
+        self.cursor >= (self.pcm.len() - 1) as f64
+    }
+
+    fn next(&mut self) -> f64 {
+        let cursor = self.cursor;
+        self.cursor += self.step;
+        if cursor < 0. {
+            return 0.;
+        }
+        let i = cursor as usize;
+        let Some(pair) = self.pcm.get(i..i + 2) else {
+            return 0.;
         };
-        let bubble = self.bubbles[0].next(impulse)
-            + self.bubbles[1].next(-0.7 * impulse)
-            + self.bubbles[2].next(0.45 * impulse);
-        let spray = self.high - self.mid;
-        let body = self.low * self.impact * 2.4
-            + (self.mid - self.low) * self.wash * 0.88
-            + bubble * self.wash * 7.0;
-        let spread = self.rng.noise() * self.spray * 0.09;
-        let common = body + spray * self.spray * 0.7;
-        // The two envelopes guarantee a zero start and a quiet, tapered end.
-        let envelope = self.attack * (f64::from(self.remaining - 1) / self.fade_samples).min(1.);
-        self.attack += self.attack_pole * (1. - self.attack);
-        self.impact *= self.impact_decay;
-        self.wash *= self.wash_decay;
-        self.spray *= self.spray_decay;
-        self.remaining -= 1;
-        [
-            (common + spread) * self.pan[0] * envelope,
-            (common - spread) * self.pan[1] * envelope,
-        ]
+        let a = f64::from(i16::from_le_bytes(pair[0]));
+        let b = f64::from(i16::from_le_bytes(pair[1]));
+        mix(a, b, cursor - i as f64) * self.gain
     }
 }
 
@@ -160,6 +181,81 @@ mod tests {
 
     fn energy(samples: &[f32]) -> f64 {
         samples.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / samples.len() as f64
+    }
+
+    #[test]
+    fn water_bank_uses_canonical_mono_pcm_with_tapered_endpoints() {
+        assert_eq!(HEADER, 44);
+        assert_eq!(RATE, 24000);
+        for take in SPRAY.into_iter().chain(WADE).chain([PULL, PLUNGE]) {
+            let read_u16 = |i| u16::from_le_bytes(take[i..i + 2].try_into().unwrap());
+            let read_u32 = |i| u32::from_le_bytes(take[i..i + 4].try_into().unwrap());
+            assert_eq!(&take[..4], b"RIFF");
+            assert_eq!(read_u32(4) as usize + 8, take.len());
+            assert_eq!(&take[8..16], b"WAVEfmt ");
+            assert_eq!(read_u32(16), 16);
+            assert_eq!(read_u16(20), 1);
+            assert_eq!(read_u16(22), 1);
+            assert_eq!(read_u32(24), RATE);
+            assert_eq!(read_u32(28), RATE * 2);
+            assert_eq!(read_u16(32), 2);
+            assert_eq!(read_u16(34), 16);
+            assert_eq!(&take[36..40], b"data");
+            assert_eq!(read_u32(40) as usize, take.len() - HEADER);
+
+            let (samples, remainder) = take[HEADER..].as_chunks::<2>();
+            assert!(remainder.is_empty());
+            assert_eq!(samples.first(), Some(&[0, 0]));
+            assert_eq!(samples.last(), Some(&[0, 0]));
+            let power = |window: &[[u8; 2]]| {
+                window
+                    .iter()
+                    .map(|&v| f64::from(i16::from_le_bytes(v)).powi(2))
+                    .sum::<f64>()
+                    / window.len() as f64
+            };
+            let full = power(samples);
+            assert!(full > 1.);
+            let edge = RATE as usize / 250;
+            assert!(power(&samples[..edge]) < full * 0.01);
+            assert!(power(&samples[samples.len() - edge..]) < full * 0.01);
+        }
+    }
+
+    #[test]
+    fn successive_steps_choose_different_spray_and_wade_takes() {
+        let mut mixer = WaterMixer::new(RATE, 73);
+        let mut seen = [[false; 3]; 2];
+        for _ in 0..32 {
+            let previous = mixer.last;
+            mixer.splash(WaterContact::Step, 1., 0.4, 3., 0.);
+            let voice = mixer.voices[0].take().unwrap();
+            for (component, (bank, layer)) in [&SPRAY, &WADE]
+                .into_iter()
+                .zip(voice.layers.iter().rev())
+                .enumerate()
+            {
+                let choice = bank
+                    .iter()
+                    .position(|take| take[HEADER..].as_chunks::<2>().0 == layer.pcm)
+                    .unwrap();
+                assert_ne!(previous[component], Some(choice));
+                assert_eq!(mixer.last[component], Some(choice));
+                seen[component][choice] = true;
+            }
+        }
+        assert!(seen.into_iter().flatten().all(|heard| heard));
+    }
+
+    #[test]
+    fn delayed_spray_stays_silent_through_its_hold_off() {
+        let delay_frames = RATE / 40;
+        let mut layer = Layer::new(SPRAY[0], f64::from(RATE), 1., 0.025, 1.);
+        for _ in 0..delay_frames {
+            assert_eq!(layer.next(), 0.);
+            assert!(!layer.done());
+        }
+        assert!((0..RATE / 12).any(|_| layer.next().abs() > 0.001));
     }
 
     #[test]
@@ -208,18 +304,37 @@ mod tests {
 
     #[test]
     fn water_contacts_overlap_and_retire_without_allocating_voices() {
-        let mut mixer = WaterMixer::new(24000, 34);
+        let mut mixer = WaterMixer::new(RATE, 34);
+        let mut admitted = WaterMixer::new(RATE, 34);
+        let actions = [
+            WaterContact::Step,
+            WaterContact::Stroke,
+            WaterContact::Landing,
+        ];
+        for action in actions.into_iter().cycle().take(VOICES) {
+            mixer.splash(action, 1., 0.4, 3., 0.);
+            admitted.splash(action, 1., 0.4, 3., 0.);
+        }
         for _ in 0..20 {
-            mixer.splash(2.4, 0.72, 7., 0.);
+            mixer.splash(WaterContact::Step, 2.4, 0.72, 7., 0.);
         }
         assert_eq!(mixer.voices.iter().flatten().count(), VOICES);
-        for _ in 0..24000 {
+        let mut audible = false;
+        for _ in 0..2 * RATE {
             let mut sample = [0.; 2];
+            let mut expected = [0.; 2];
             mixer.mix_into(&mut sample);
+            admitted.mix_into(&mut expected);
+            assert_eq!(sample, expected);
             assert!(sample.iter().all(|v| v.is_finite()));
+            audible |= sample[0].abs() > 0.001;
         }
+        assert!(audible);
         assert!(mixer.voices.iter().all(Option::is_none));
-        mixer.splash(1., 0.3, 2., 0.);
+        let mut silence = [0.; 2];
+        mixer.mix_into(&mut silence);
+        assert_eq!(silence, [0.; 2]);
+        mixer.splash(WaterContact::Step, 1., 0.3, 2., 0.);
         assert_eq!(mixer.voices.iter().flatten().count(), 1);
     }
 }

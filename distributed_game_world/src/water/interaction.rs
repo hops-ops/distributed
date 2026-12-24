@@ -109,24 +109,46 @@ pub struct Walker {
     previous: Option<WalkerSample>,
     stride: f32,
     last_contact: Option<f32>,
+    dry_since: Option<f32>,
+    swimming: bool,
+    airborne: bool,
+    landed: bool,
     side: bool,
 }
+
+const WADE_INTERVAL: f32 = 1. / 3.2;
+const STROKE_INTERVAL: f32 = 0.92;
+const DRY_REENTRY: f32 = 0.18;
+// The 1.8 m player pose advances 4.8 radians per body-height and
+// alternates feet every half turn. Shorten the stride at walking pace.
+const RUN_STEP: f32 = std::f32::consts::PI * 1.8 / 4.8;
+
 impl Walker {
-    /// Swimmers displace a shallow layer with alternate arm strokes. Bed
-    /// depth has no bearing on the strength of a stroke or its sediment.
-    /// Share contact history with the last wading step on either bank.
-    pub fn stroke(&mut self, mut sample: WalkerSample, period: f32) -> Option<Impact> {
-        sample.depth = sample.depth.min(0.30);
-        sample.lift = 0.;
-        sample.radius += 0.32;
-        let mut impact = self.observe(sample, period)?;
-        impact.strength *= 0.62;
-        impact.silt = 0.;
-        Some(impact)
+    /// True when the most recent sample made a landing splash.
+    pub fn was_landing(&self) -> bool {
+        self.landed
+    }
+
+    /// Arm strokes displace surface water on a slower cadence than feet.
+    /// Share the last contact with wading when the actor changes gait.
+    pub fn stroke(&mut self, sample: WalkerSample, period: f32) -> Option<Impact> {
+        self.contact(sample, period, true)
     }
 
     pub fn observe(&mut self, sample: WalkerSample, period: f32) -> Option<Impact> {
-        let previous = self.previous.replace(sample)?;
+        self.contact(sample, period, false)
+    }
+
+    fn contact(&mut self, sample: WalkerSample, period: f32, swimming: bool) -> Option<Impact> {
+        self.landed = false;
+        let was_swimming = std::mem::replace(&mut self.swimming, swimming);
+        let wet = sample.depth > 0.018
+            && (swimming || (sample.lift <= 0.19 && sample.lift <= sample.depth + 0.025));
+        let Some(previous) = self.previous.replace(sample) else {
+            self.dry_since = (!wet).then_some(sample.time);
+            self.airborne = !swimming && sample.lift > 0.24;
+            return None;
+        };
         let elapsed = sample.time - previous.time;
         let displacement = delta(sample.position, previous.position, period);
         let travel = displacement[0].hypot(displacement[1]);
@@ -134,42 +156,72 @@ impl Walker {
         // or the reappearance of an actor culled several frames ago.
         if elapsed <= 0. || elapsed > 0.35 || travel > 1.25 {
             self.stride = 0.;
+            self.dry_since = (!wet).then_some(sample.time);
+            self.airborne = false;
+            if elapsed < 0. {
+                self.last_contact = None;
+            }
             return None;
         }
-        let wet = |s: WalkerSample| s.depth > 0.018 && s.lift <= 0.19 && s.lift <= s.depth + 0.025;
-        if !wet(sample) {
+        if !wet {
             self.stride = 0.;
+            self.dry_since.get_or_insert(sample.time);
+            // Keep a jump armed through the last few centimetres of its
+            // descent. Settling on dry ground clears it.
+            self.airborne =
+                !swimming && (sample.lift > 0.24 || (self.airborne && sample.lift > 0.025));
             return None;
         }
-        let entering = !wet(previous);
-        if entering {
+        let landing = std::mem::take(&mut self.airborne);
+        let dry_since = self.dry_since.take();
+        if was_swimming != swimming || dry_since.is_some() {
             self.stride = 0.;
         }
-        self.stride += travel;
-        let local = sample.priority == Priority::Local;
-        let spacing = (sample.radius * 0.87 + if local { 0.12 } else { 0.31 }).clamp(0.39, 0.95);
-        let since = self.last_contact.map_or(100., |t| sample.time - t);
-        let landing = entering && previous.lift > 0.19 && previous.lift > sample.lift;
-        if !landing
-            && !(entering && travel > 0.022)
-            && (travel < 0.001 || self.stride < spacing || since < if local { 0.11 } else { 0.26 })
-        {
-            return None;
+        let speed = (travel / elapsed).min(7.);
+        let moving = travel > 0.0005 && speed >= 0.10;
+        if !landing {
+            if !moving {
+                return None;
+            }
+            let scale = (sample.radius / 0.34).clamp(0.82, 1.3);
+            let spacing = if swimming {
+                1.80
+            } else {
+                (0.62 + 0.19 * speed).min(RUN_STEP)
+            } * scale;
+            self.stride = (self.stride + travel).min(spacing);
+            let entering = dry_since
+                .is_some_and(|t| self.last_contact.is_none() || sample.time - t >= DRY_REENTRY);
+            let interval = if swimming && !entering {
+                STROKE_INTERVAL
+            } else {
+                WADE_INTERVAL
+            };
+            let since = self.last_contact.map_or(f32::INFINITY, |t| sample.time - t);
+            if since < interval || (!entering && self.stride < spacing) {
+                return None;
+            }
         }
         self.stride = 0.;
         self.last_contact = Some(sample.time);
+        self.landed = landing;
         self.side = !self.side;
-        let speed = (travel / elapsed).min(7.);
-        let direction = if travel > 0.001 {
+        let direction = if moving {
             displacement.map(|x| x / travel)
         } else {
             [0., 0.]
         };
+        let depth = if swimming {
+            sample.depth.min(0.30)
+        } else {
+            sample.depth
+        };
+        let radius = sample.radius + if swimming { 0.32 } else { 0. };
+        let local = sample.priority == Priority::Local;
         let strength =
-            (0.42 + sample.depth * 1.23 + speed * 0.105 + if landing { 0.46 } else { 0. })
-                .clamp(0., 2.4);
+            (0.42 + depth * 1.23 + speed * 0.105 + if landing { 0.46 } else { 0. }).clamp(0., 2.4);
         let side = if self.side { 1. } else { -1. };
-        let offset = sample.radius * 0.35 * side;
+        let offset = radius * 0.35 * side;
         let position = [
             (sample.position[0] - direction[1] * offset).rem_euclid(period),
             (sample.position[1] + direction[0] * offset).rem_euclid(period),
@@ -177,10 +229,18 @@ impl Walker {
         Some(Impact {
             position,
             born: sample.time,
-            strength: strength * if local { 1. } else { 0.72 },
+            strength: strength
+                * if local { 1. } else { 0.72 }
+                * if swimming && !landing { 0.62 } else { 1. },
             velocity: direction.map(|x| x * speed),
-            radius: (sample.radius * 0.79 + 0.09).clamp(0.28, 0.76),
-            silt: if landing { 0.52 } else { 0.28 },
+            radius: (radius * 0.79 + 0.09).clamp(0.28, 0.76),
+            silt: if swimming {
+                0.
+            } else if landing {
+                0.52
+            } else {
+                0.28
+            },
         })
     }
 }
@@ -600,8 +660,11 @@ mod tests {
     fn paddling_crosses_room_boundaries_without_stirring_the_bed() {
         let strokes = |depth: f32| {
             let mut swimmer = Walker::default();
-            let mut move_to = |x: f32, time: f32| {
-                swimmer.stroke(
+            let mut hits = Vec::new();
+            for frame in 0..=24 {
+                let time = frame as f32 * 0.10;
+                let x = (1279.65 + time * 2.0).rem_euclid(1280.);
+                if let Some(impact) = swimmer.stroke(
                     WalkerSample {
                         position: [x, 2.],
                         depth,
@@ -611,14 +674,15 @@ mod tests {
                         priority: Priority::Local,
                     },
                     1280.,
-                )
+                ) {
+                    hits.push(impact);
+                }
+            }
+            let [left, right] = hits.as_slice() else {
+                panic!("expected two strokes, got {hits:?}");
             };
-            assert!(move_to(1279.65, 0.).is_none());
-            let left = move_to(0.42, 0.22).unwrap();
-            assert!(move_to(0.42, 0.36).is_none());
-            let right = move_to(1.15, 0.45).unwrap();
             assert!(left.position[1] > 2.2 && right.position[1] < 1.8);
-            assert!(move_to(70., 0.65).is_none());
+            assert!(right.born - left.born >= STROKE_INTERVAL);
             assert_eq!(left.silt, 0.);
             assert_eq!(right.silt, 0.);
             left.strength
@@ -637,33 +701,123 @@ mod tests {
             time: t,
             priority: Priority::Local,
         };
-        assert!(walker
-            .observe(sample(1279.8, 0., 0.42, 0.), 1280.)
-            .is_none());
-        assert!(walker
-            .observe(sample(0.06, 0.10, 0.42, 0.), 1280.)
-            .is_none());
-        let foot = walker.observe(sample(0.25, 0.20, 0.42, 0.), 1280.).unwrap();
-        assert!(delta(foot.position, [0.25, 7.], 1280.)[0].abs() < 0.10);
+        for (x, t) in [(1279.55, 0.), (1279.8, 0.11), (0.27, 0.33)] {
+            assert!(walker.observe(sample(x, t, 0.42, 0.), 1280.).is_none());
+        }
+        let foot = walker.observe(sample(0.65, 0.49, 0.42, 0.), 1280.).unwrap();
+        assert!(delta(foot.position, [0.65, 7.], 1280.)[0].abs() < 0.10);
         assert!(foot.velocity[0] > 1. && foot.velocity[0] < 3.);
-        assert!(walker
-            .observe(sample(0.65, 0.30, -0.10, 0.), 1280.)
-            .is_none());
-        assert!(walker
-            .observe(sample(0.98, 0.40, 0.42, 0.6), 1280.)
-            .is_none());
+        for (x, t, depth, lift) in [
+            (0.84, 0.53, -0.10, 0.),
+            (1.30, 0.63, 0.42, 0.6),
+            (1.30, 0.69, 0.42, 0.22),
+        ] {
+            assert!(walker.observe(sample(x, t, depth, lift), 1280.).is_none());
+            assert!(!walker.was_landing());
+        }
         // Feet cross into water on the observed landing, even when
         // horizontal motion is nearly zero.
-        assert!(walker
-            .observe(sample(0.98, 0.50, 0.42, 0.04), 1280.)
-            .is_some());
+        let landing = walker
+            .observe(sample(1.30, 0.73, 0.42, 0.04), 1280.)
+            .unwrap();
+        assert!(walker.was_landing());
+        assert_eq!(landing.velocity, [0.; 2]);
         // A held network sample must not trigger a step when the minimum
         // interval expires. Retain the stride until the next moving sample.
-        assert!(walker.observe(sample(1.5, 0.57, 0.42, 0.), 1280.).is_none());
-        assert!(walker.observe(sample(1.5, 0.62, 0.42, 0.), 1280.).is_none());
-        assert!(walker.observe(sample(1.6, 0.63, 0.42, 0.), 1280.).is_some());
-        assert!(walker.observe(sample(70., 0.65, 0.42, 0.), 1280.).is_none());
-        assert!(walker.observe(sample(70., 0.70, 0.42, 0.), 1280.).is_none());
+        for (x, t) in [(1.82, 0.80), (2.52, 0.94), (2.52, 1.06)] {
+            assert!(walker.observe(sample(x, t, 0.42, 0.), 1280.).is_none());
+            assert!(!walker.was_landing());
+        }
+        assert!(walker
+            .observe(sample(2.62, 1.10, 0.42, 0.), 1280.)
+            .is_some());
+        assert!(walker.observe(sample(70., 1.12, 0.42, 0.), 1280.).is_none());
+        assert!(walker.observe(sample(70., 1.17, 0.42, 0.), 1280.).is_none());
+    }
+
+    #[test]
+    fn pace_preserves_running_and_slow_walking_across_frame_rates() {
+        for fps in [20, 30, 60, 120] {
+            for (speed, rates) in [(0.85, 0.9..1.3), (3., 2.4..3.3), (5., 2.4..3.3)] {
+                let mut walker = Walker::default();
+                let mut hits = Vec::new();
+                for frame in 0..=8 * fps {
+                    let time = frame as f32 / fps as f32;
+                    let sample = WalkerSample {
+                        position: [speed * time, 2.],
+                        depth: 0.4,
+                        lift: 0.,
+                        radius: 0.34,
+                        time,
+                        priority: Priority::Local,
+                    };
+                    if let Some(contact) = walker.observe(sample, 1280.) {
+                        hits.push(contact.born);
+                    }
+                }
+                let rate = hits.len() as f32 / 8.;
+                assert!(
+                    rates.contains(&rate),
+                    "{rate} Hz at {speed} m/s and {fps} FPS"
+                );
+                assert!(hits.windows(2).all(|p| p[1] - p[0] >= WADE_INTERVAL));
+            }
+        }
+    }
+
+    #[test]
+    fn shore_jitter_cannot_retrigger_entry_but_returning_from_land_can() {
+        let mut walker = Walker::default();
+        let mut at = |time, depth| {
+            walker.observe(
+                WalkerSample {
+                    position: [1.5 * time, 2.],
+                    depth,
+                    lift: 0.,
+                    radius: 0.34,
+                    time,
+                    priority: Priority::Local,
+                },
+                1280.,
+            )
+        };
+        assert!(at(0., -0.1).is_none());
+        // Even at high refresh rates the first moving wet sample splashes.
+        assert!(at(0.008, 0.03).is_some());
+        for tick in 2..=60 {
+            let depth = if tick % 2 == 0 { 0.015 } else { 0.022 };
+            assert!(at(tick as f32 * 0.008, depth).is_none());
+        }
+        assert!(at(0.60, -0.1).is_none());
+        assert!(at(0.78, -0.1).is_none());
+        assert!(at(0.79, 0.08).is_some());
+    }
+
+    #[test]
+    fn entering_swim_requires_an_arm_stroke_unless_the_actor_lands() {
+        let mut walker = Walker::default();
+        let sample = |x, time, depth, lift| WalkerSample {
+            position: [x, 2.],
+            depth,
+            lift,
+            radius: 0.34,
+            time,
+            priority: Priority::Local,
+        };
+        assert!(walker.observe(sample(0., 0., -0.1, 0.), 1280.).is_none());
+        assert!(walker.observe(sample(0.2, 0.10, 0.6, 0.), 1280.).is_some());
+        assert!(walker.stroke(sample(0.4, 0.20, 1.2, 0.17), 1280.).is_none());
+        assert!(walker
+            .observe(sample(0.5, 0.25, 0.6, 0.05), 1280.)
+            .is_none());
+        assert!(walker
+            .observe(sample(0.7, 0.30, 0.6, 0.75), 1280.)
+            .is_none());
+        let splash = walker.stroke(sample(0.7, 0.45, 2.0, 0.97), 1280.).unwrap();
+        assert!(walker.was_landing());
+        assert_eq!(splash.silt, 0.);
+        assert!(walker.stroke(sample(0.7, 0.60, 2.0, 0.97), 1280.).is_none());
+        assert!(!walker.was_landing());
     }
 
     #[test]

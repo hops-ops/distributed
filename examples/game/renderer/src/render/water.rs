@@ -530,8 +530,17 @@ impl WaterRenderer {
             }
             let impact_depth = impact.depth();
             if entity.mine {
+                use crate::audio_layout::{CONTACT_KIND, LANDING, STROKE};
+                let kind = if contact.walker.was_landing() {
+                    LANDING
+                } else if mode == SWIM {
+                    STROKE
+                } else {
+                    0
+                };
+                let sequence = (self.footfall.id.wrapping_add(1) & !CONTACT_KIND).max(1);
                 self.footfall = Footfall {
-                    id: self.footfall.id.wrapping_add(1).max(1),
+                    id: kind | sequence,
                     born: self.real_time,
                     strength: event.strength,
                     depth: if mode == SWIM {

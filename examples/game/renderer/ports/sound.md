@@ -5,7 +5,7 @@ Source revisions
 - [AllWeatherJS `8e715ffa6f6e8761f96f9fff88a0ad16f54db00a`](https://github.com/maxliebscher/AllWeatherJS/tree/8e715ffa6f6e8761f96f9fff88a0ad16f54db00a), `src/sound-dsp.js`, `src/sound.js`, and `test/sound.test.mjs`.
 - [FireyJS `93a4c301167d8f60d8373032b76059d18e4183ad`](https://github.com/maxliebscher/FireyJS/tree/93a4c301167d8f60d8373032b76059d18e4183ad), `src/acoustics.js`, `src/sound.js`, and `test/sound.test.mjs`.
 
-The source projects are MIT-licensed. The world crate contains the required third-party notices. The Rust implementation generates all excitation from seeded arithmetic. The audio is synthesized locally from those numerical states.
+The source projects are MIT-licensed. The world crate contains the required third-party notices. The weather and fire voices use seeded arithmetic. The Rust mixer also plays original water foley generated with OpenAI Sound. Eight edited mono PCM16 takes at 24 kHz live in `distributed_game_world/src/sound/water/`. Their filtered attacks and tapered tails come from the same session. The browser downloads them only inside the optional audio guest.
 
 ## Host interface
 
@@ -59,7 +59,7 @@ The host should only create or resume the browser audio context from an authoriz
 | Season and shelter | Summer canopy, spring canopy, dry autumn leaves, bare winter branches, roof attenuation and collected runoff at eaves and gutters |
 | Natural control changes | Random drift between targets, 64-frame control cadence, smoothed rain/wind/snow/shelter, runoff attack and longer decay, independent directional wind-wash |
 | Discrete wet sounds | Bounded twenty-voice pool for rain, leaf crackle, roof, eaves and pipes, with damp impacts with swept bubble resonance and satellite splash |
-| Wading and landings | Eight stereo voices synthesize short water impacts. Local foot motion, depth, impact strength, speed and camera-relative pan shape each one. |
+| Wading, swimming and landings | Eight stereo voices mix original water foley. Ground speed sets foot spacing, arms displace water on a separate stroke cycle and a jump produces a single heavier entry. The depth, speed and camera-relative pan of the same visible contact shape its sound. |
 | Falling and breaking water | Two restrained stereo cascade voices follow measured discharge and the squared unfrozen fraction. Spatially weighted rendered crest height, curl and foam drive the surf wash. Moving skiffs produce aerated hull wash from their actual velocity. |
 | Underwater listening | Camera depth and submerged diving-body depth smoothly reduce environmental treble and level with cascaded low-pass filters. Gentle pressure noise and bubble resonance follow immersion and swimmer motion. |
 | Thunder | Sample-accurate acoustic onset, seeded crack envelope and multi-cluster low pressure body, distance-dependent air loss, eight filtered stereo echo taps, shelter smoothing and foreground ducking |
@@ -71,6 +71,12 @@ The host should only create or resume the browser audio context from an authoriz
 | Offline rendering | Seeded finite stereo sounds, timed bursts at sample positions, edge fades and seamless loop crossfade |
 
 The original fire profile index order is wood, embers, stove, barrel, torch, sconce, brazier, wick, oil, match, lighter, gas, blast, wild, city, wall, dragon, arc, forge, smelt, pour, lava, magma, magic, afterburner, methalox, vacuum, hall, pyroclastic. The upstream aliases campfire, candle, wildfire, welding, smelting and pyroclastic-flow resolve deterministically. `FireProfile::from_index` and `FireCue::from_index` validate enum indices for a Wasm host.
+
+## Water contacts
+
+The same `Walker` event places a ripple and plays its sound. At running speed a foot must travel a projected half-stride and at least 312.5 ms must pass between steps. The spacing decreases for a slow walk. An arm stroke needs 1.8 m of travel and at least 920 ms. The gait survives room transfers. A jump into water is a distinct one-shot, and flickering between wet and dry on a bank cannot retrigger an entry on every frame.
+
+Each step pairs a slosh with a quieter spray of droplets. The two banks vary independently, excluding the preceding take. Deeper water brings forward the low slosh. Arm pulls and landings use their own longer washes. A fixed voice pool allows tails to overlap without allocating on the audio thread. The 16-bit contact ID holds a nonzero 14-bit sequence number and a two-bit action (0 step, 1 stroke, 2 landing). Other control fields retain their original units and offsets.
 
 ## Browser integration
 
