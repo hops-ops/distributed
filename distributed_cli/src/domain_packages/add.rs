@@ -1,7 +1,7 @@
 //! Explicit, local host edits. Planning uses only source files, never native installers.
 use super::manifest::{inside, text, unique_map};
-use super::{resolve_domain, Member};
-use crate::contracts::{validate_bounded_glob, validate_catalog_path, ClientInventory};
+use super::{pack, resolve_domain, Member};
+use crate::contracts::{validate_catalog_path, ClientInventory};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
@@ -34,6 +34,9 @@ pub struct AddArgs {
     /// Select an existing module in distributed.clients.json
     #[arg(long, default_value = "$distributed")]
     client: String,
+    /// Install this verified npm tarball instead of linking the source directory
+    #[arg(long)]
+    client_archive: Option<PathBuf>,
     /// Preview only (the default)
     #[arg(long, conflicts_with = "apply")]
     dry_run: bool,
@@ -55,6 +58,7 @@ struct Edit {
 pub(super) struct Plan {
     edits: Vec<Edit>,
     pending: Vec<&'static str>,
+    archive_digest: Option<String>,
 }
 
 impl Plan {
@@ -85,6 +89,9 @@ impl Plan {
             ] {
                 hash.update(Sha256::digest(input));
             }
+        }
+        if let Some(digest) = &self.archive_digest {
+            hash.update(Sha256::digest(digest.as_bytes()));
         }
         format!("{:x}", hash.finalize())
     }
@@ -305,7 +312,7 @@ pub(super) fn exported_document(client: &Member, source: &str) -> Result<String,
         .ok_or("invalid operation extension")?;
     let key = format!("./graphql/{file}");
     let pattern = "./graphql/*.graphql";
-    let export = if client.exports.contains(&key) {
+    let export = if client.targets.contains_key(&key) {
         &key
     } else {
         pattern
@@ -335,37 +342,48 @@ fn check_host_sources(
     doc: &str,
     selected: &BTreeMap<String, String>,
 ) -> Result<(), String> {
-    let (dir, file) = doc.rsplit_once('/').unwrap_or(("", doc));
-    let parent = if dir.is_empty() {
-        ui.to_owned()
-    } else {
-        inside(ui, dir)?
-    };
-    let mut matches = Vec::new();
-    if doc.contains(['*', '?', '[', ']', '{']) {
-        validate_bounded_glob(doc).map_err(|e| e.to_string())?;
-        let pat = glob::Pattern::new(file).map_err(|e| e.to_string())?;
-        for entry in fs::read_dir(parent).map_err(|e| format!("{doc}: {e}"))? {
-            let name = entry.map_err(|e| e.to_string())?.file_name();
-            if pat.matches_path(Path::new(&name)) {
-                let name = name.to_str().ok_or("non-UTF8 document")?;
-                matches.push(inside(ui, &format!("{dir}/{name}"))?);
-                if matches.len() > crate::contracts::MAX_CATALOG_GLOB_MATCHES {
-                    return Err(format!("too many matches for {doc}"));
-                }
-            }
-        }
-    } else {
-        matches.push(inside(ui, doc)?);
+    let direct = ui.join(doc);
+    if direct.is_file() || !doc.contains(['*', '?', '[']) {
+        return check_document(ui, doc, selected);
     }
-    for file in matches {
-        let parsed = async_graphql_parser::parse_query(text(&file)?)
-            .map_err(|_| format!("invalid GraphQL in {doc}"))?;
-        for (name, _) in parsed.operations.iter() {
-            if let Some(name) = name {
-                if selected.contains_key(name.as_str()) {
-                    return Err(format!("operation {name} already owned by {doc}"));
-                }
+
+    // ClientInventory has already validated the relative pattern and rejected
+    // recursive globs. A fixed-depth route glob can span a directory segment.
+    let root = ui.to_str().ok_or("UI path is not UTF-8")?;
+    let pattern = format!("{}/{doc}", glob::Pattern::escape(root));
+    let paths = glob::glob_with(
+        &pattern,
+        glob::MatchOptions {
+            case_sensitive: true,
+            require_literal_separator: true,
+            require_literal_leading_dot: true,
+        },
+    )
+    .map_err(|e| format!("{doc}: {e}"))?;
+    for (index, path) in paths.enumerate() {
+        if index >= crate::contracts::MAX_CATALOG_GLOB_MATCHES {
+            return Err(format!("too many matches for {doc}"));
+        }
+        let path = path.map_err(|e| format!("{doc}: {e}"))?;
+        let relative = path
+            .strip_prefix(ui)
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or("invalid matched document path")?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        check_document(ui, &relative, selected)?;
+    }
+    Ok(())
+}
+
+fn check_document(ui: &Path, doc: &str, selected: &BTreeMap<String, String>) -> Result<(), String> {
+    let file = inside(ui, doc)?;
+    let parsed = async_graphql_parser::parse_query(text(&file)?)
+        .map_err(|_| format!("invalid GraphQL in {doc}"))?;
+    for (name, _) in parsed.operations.iter() {
+        if let Some(name) = name {
+            if selected.contains_key(name.as_str()) {
+                return Err(format!("operation {name} already owned by {doc}"));
             }
         }
     }
@@ -396,10 +414,14 @@ fn inventory(
             continue;
         }
         if doc.starts_with("node_modules/") {
-            if doc.contains(['*', '?', '['])
-                || selected
-                    .keys()
-                    .any(|n| doc.ends_with(&format!("/{n}.graphql")))
+            if doc.contains(['*', '?']) {
+                return Err(format!("conflicting package document {doc}"));
+            }
+            if ui.join(doc).is_file() {
+                check_document(ui, doc, selected)?;
+            } else if selected
+                .keys()
+                .any(|n| doc.ends_with(&format!("/{n}.graphql")))
             {
                 return Err(format!("conflicting package document {doc}"));
             }
@@ -445,6 +467,7 @@ pub(super) fn plan_edits(args: &AddArgs) -> Result<Plan, String> {
     let mut plan = Plan {
         edits: vec![],
         pending: vec![],
+        archive_digest: None,
     };
     if !args.client_only {
         let name = &domain.rust.name;
@@ -470,7 +493,19 @@ pub(super) fn plan_edits(args: &AddArgs) -> Result<Plan, String> {
         if args.views && !client.exports.iter().any(|e| e == "./components") {
             return Err("missing ./components export".into());
         }
-        let path = format!("file:{}", relative(&ui, &root.join(&client.path))?);
+        let source = if let Some(archive) = &args.client_archive {
+            let archive = archive.canonicalize().map_err(|e| e.to_string())?;
+            if archive.extension().and_then(|ext| ext.to_str()) != Some("tgz") {
+                return Err("--client-archive requires an npm .tgz archive".into());
+            }
+            let verified = pack::check_client_archive(&root, &domain, client, &archive)
+                .map_err(|e| format!("{}: {e}", archive.display()))?;
+            plan.archive_digest = Some(verified.digest);
+            archive
+        } else {
+            root.join(&client.path)
+        };
+        let path = format!("file:{}", relative(&ui, &source)?);
         plan.edit(
             ui.join("package.json"),
             format!("{} {path}", client.name),
@@ -506,8 +541,8 @@ pub(super) fn plan_edits(args: &AddArgs) -> Result<Plan, String> {
             plan.pending
                 .push("Bind the authorized client role, session variables, queries and commands");
         }
-    } else if args.client_only {
-        return Err("--client-only requires --operation or --views".into());
+    } else if args.client_only || args.client_archive.is_some() {
+        return Err("--client-only and --client-archive require --operation or --views".into());
     }
     plan.pending
         .push("Review access policy, install native dependencies and update locks explicitly");

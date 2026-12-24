@@ -9,12 +9,14 @@
   },
   "files": [
     "build.mjs",
-    "runtime"
+    "runtime",
+    "preview"
   ],
   "exports": {
     ".": "./build.mjs",
     "./runtime/*": "./runtime/*",
-    "./styles.css": "./runtime/styles.css"
+    "./styles.css": "./runtime/styles.css",
+    "./preview": "./preview/server.mjs"
   },
   "scripts": {
     "prepack": "node stage.mjs",

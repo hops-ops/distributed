@@ -62,3 +62,18 @@ exports and compare every installed operation with its source. Pin the
 SDK version in devDependencies and declare cross-domain imports as normal
 npm dependencies. Only the host compiles the selected operations into its
 authorized client.
+
+## Package stories
+
+With esbuild installed in the npm member, `distributed package preview .`
+from the package root builds the client and starts the loopback preview.
+Place an authored catalog in `preview/stories.mjs` in that npm member.
+Export a `title` and a `stories` array with a stable `id`, visible `name`,
+Svelte `component` and optional `props` and `description`. Import the
+package components through their public exports. Without stories, the CLI
+preview browses the declared GraphQL contract.
+
+Use `startPreview({ port: 0 })` from
+`@hops-ops/distributed-domain-sdk/preview` in headless tests and call
+`close()` when finished. Give the npm member a `test:preview` script to
+include those tests in `distributed package test`.

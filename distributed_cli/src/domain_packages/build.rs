@@ -27,12 +27,13 @@ pub struct PackageArgs {
 pub(super) enum Action {
     Build,
     Check,
+    Test,
     Pack,
 }
 
-pub(super) fn native(cwd: &Path, tool: &str, args: &[&str], stage: &str) -> Result<Vec<u8>> {
-    let mut child = Command::new(tool)
-        .args(args)
+fn native_command(cwd: &Path, tool: &str) -> Command {
+    let mut command = Command::new(tool);
+    command
         .current_dir(cwd)
         .env("CARGO_NET_OFFLINE", "true")
         .env("npm_config_offline", "true")
@@ -45,7 +46,13 @@ pub(super) fn native(cwd: &Path, tool: &str, args: &[&str], stage: &str) -> Resu
             "npm_config_userconfig",
             if cfg!(windows) { "NUL" } else { "/dev/null" },
         )
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    command
+}
+
+pub(super) fn native(cwd: &Path, tool: &str, args: &[&str], stage: &str) -> Result<Vec<u8>> {
+    let mut child = native_command(cwd, tool)
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -75,6 +82,17 @@ pub(super) fn native(cwd: &Path, tool: &str, args: &[&str], stage: &str) -> Resu
     Ok(buf)
 }
 
+fn native_test(cwd: &Path, tool: &str, args: &[&str], stage: &str) -> Result<()> {
+    let status = native_command(cwd, tool)
+        .args(args)
+        .status()
+        .map_err(|e| format!("{stage}: {tool}: {e}"))?;
+    if !status.success() {
+        return Err(format!("{stage}: {tool} failed ({status})").into());
+    }
+    Ok(())
+}
+
 pub(super) fn sensitive(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.starts_with('.')
@@ -87,13 +105,16 @@ pub(super) fn sensitive(name: &str) -> bool {
         )
 }
 
-fn stage_source(root: &Path, dest: &Path) -> Result<String> {
+fn stage_source(root: &Path, dest: &Path, staging: Option<&Path>) -> Result<String> {
     let mut inputs = BTreeMap::new();
     let mut dirs = vec![PathBuf::new()];
     let mut bytes = 0;
     while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(root.join(&dir))? {
             let entry = entry?;
+            if staging.is_some_and(|path| entry.path() == path) {
+                continue;
+            }
             let name = entry
                 .file_name()
                 .into_string()
@@ -168,7 +189,7 @@ fn compile_reference(source: &Path, domain: &Domain, out: &Path) -> Result<()> {
         vec![reference.role.clone()],
     );
     let mut checked = BTreeSet::new();
-    let mut queries = Vec::new();
+    let mut documents = Vec::new();
     for (name, path) in &domain.operations {
         let body = text(&inside(source, path)?)?;
         if let Some(command) = domain.commands.get(name) {
@@ -180,12 +201,11 @@ fn compile_reference(source: &Path, domain: &Domain, out: &Path) -> Result<()> {
                 return Err(format!("command {command} differs from {path}").into());
             }
             checked.insert(name.clone());
-        } else {
-            queries.push(ClientDocument::new(path, body));
         }
+        documents.push(ClientDocument::new(path, body));
     }
     let project = compile_client(ClientCompileInput::from_manifest_json(
-        manifest, selector, queries,
+        manifest, selector, documents,
     )?)?;
     checked.extend(project.operations.iter().map(|op| op.name.clone()));
     if checked != domain.operations.keys().cloned().collect() {
@@ -273,7 +293,7 @@ impl PackageArgs {
         };
         let source = workspace.as_ref().unwrap_or(&temp).path().join("source");
         fs::create_dir(&source)?;
-        let revision = stage_source(root, &source)?;
+        let revision = stage_source(root, &source, Some(temp.path()))?;
         let copied = resolve_domain(&source)?;
         if serde_json::to_value(&copied)? != serde_json::to_value(domain)? {
             return Err("package changed during staging".into());
@@ -320,20 +340,44 @@ impl PackageArgs {
                 "standalone lock",
             )?;
         }
-        let verb = if action == Action::Check {
+        let verb = if matches!(action, Action::Check | Action::Test) {
             "test"
         } else {
             "build"
         };
-        native(
-            &rust,
-            "cargo",
-            &[verb, "--locked", "--offline", "--all-features"],
-            "Rust member",
-        )?;
+        let args = [verb, "--locked", "--offline", "--all-features"];
+        if action == Action::Test {
+            native_test(&rust, "cargo", &args, "Rust tests")?;
+        } else {
+            native(&rust, "cargo", &args, "Rust member")?;
+        }
         compile_reference(&source, domain, &reference)?;
+        if action == Action::Test {
+            if let Some(client) = &domain.client {
+                let js = source.join(&client.path);
+                for (script, stage) in [
+                    ("test", "client tests"),
+                    ("test:preview", "browser stories"),
+                ] {
+                    native_test(
+                        &js,
+                        "npm",
+                        &[
+                            "--offline",
+                            "--ignore-scripts",
+                            "run",
+                            "--if-present",
+                            script,
+                        ],
+                        stage,
+                    )?;
+                }
+            }
+        }
         match action {
-            Action::Pack => pack::pack_domain(&source, &product, domain, &revision, &requirements)?,
+            Action::Pack | Action::Test => {
+                pack::pack_domain(&source, &product, domain, &revision, &requirements)?
+            }
             Action::Build => {
                 if reference.exists() {
                     fs::rename(reference, product.join("reference"))?;
@@ -342,7 +386,7 @@ impl PackageArgs {
                     let dist = inside(&source, &format!("{}/dist", client.path))?;
                     let destination = product.join("dist");
                     fs::create_dir(&destination)?;
-                    stage_source(&dist, &destination)?;
+                    stage_source(&dist, &destination, None)?;
                 }
             }
             Action::Check => {
@@ -351,7 +395,7 @@ impl PackageArgs {
             }
         }
         if output.try_exists()? {
-            if action == Action::Pack
+            if matches!(action, Action::Pack | Action::Test)
                 && text(&output.join("inventory.json"))? == text(&product.join("inventory.json"))?
             {
                 return pack::verify(

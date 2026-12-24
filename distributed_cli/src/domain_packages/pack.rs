@@ -123,9 +123,20 @@ fn pack_client(root: &Path, dest: &Path, domain: &Domain, client: &Member) -> Re
         ],
         "client pack",
     )?;
-    let artifact = archive(&dest.join(file), "package")?;
-    if !artifact.files.contains_key("package.json") {
-        return Err("missing package.json".into());
+    check_client_archive(root, domain, client, &dest.join(file))
+}
+
+pub(super) fn check_client_archive(
+    root: &Path,
+    domain: &Domain,
+    client: &Member,
+    file: &Path,
+) -> Result<Archive> {
+    let artifact = archive(file, "package")?;
+    let manifest = inside(root, &format!("{}/package.json", client.path))?;
+    let expected_manifest = digest_bytes(text(&manifest)?.as_bytes());
+    if artifact.files.get("package.json") != Some(&expected_manifest) {
+        return Err("npm archive manifest differs from the package source".into());
     }
     for key in &client.exports {
         verify_exports(&client.targets[key], &artifact.files)?;

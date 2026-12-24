@@ -1,0 +1,134 @@
+<script>
+  import { onMount } from 'svelte';
+
+  let { title, stories } = $props();
+  const initial = new URLSearchParams(location.search).get('story');
+  let selected = $state(stories.findIndex(story => story.id === initial));
+  let width = $state('wide');
+  let revision = $state(0);
+  let story = $derived(stories[Math.max(0, selected)]);
+
+  function select(id) {
+    selected = stories.findIndex(candidate => candidate.id === id);
+    revision += 1;
+  }
+
+  onMount(() => {
+    const restore = () => select(new URLSearchParams(location.search).get('story'));
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  });
+
+  function navigate(event, id) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (story.id === id) return;
+    history.pushState(null, '', `?story=${encodeURIComponent(id)}`);
+    select(id);
+  }
+</script>
+
+<div class="frame">
+  <header>
+    <div class="identity">
+      <span class="mark" aria-hidden="true"></span>
+      <span>Package preview</span>
+    </div>
+    <span class="title">{title}</span>
+  </header>
+
+  {#if story}
+    <aside>
+      <h2>Stories</h2>
+      <nav aria-label="Stories">
+        {#each stories as candidate (candidate.id)}
+          <a href="?story={encodeURIComponent(candidate.id)}" aria-current={story === candidate ? 'page' : undefined}
+            onclick={event => navigate(event, candidate.id)}>{candidate.name}</a>
+        {/each}
+      </nav>
+    </aside>
+
+    <main>
+      <div class="toolbar">
+        <div>
+          <h1>{story.name}</h1>
+          {#if story.description}<p>{story.description}</p>{/if}
+        </div>
+        <div class="controls">
+          <label>Viewport
+            <select bind:value={width}>
+              <option value="wide">Flexible</option>
+              <option value="narrow">390 px</option>
+            </select>
+          </label>
+          <button onclick={() => revision += 1}>Reset story</button>
+        </div>
+      </div>
+      <div class="canvas">
+        <div class:narrow={width === 'narrow'} class="viewport" aria-label="Story preview">
+          {#key revision}
+            <story.component {...story.props} />
+          {/key}
+        </div>
+      </div>
+    </main>
+  {:else}
+    <main class="empty"><h1>{title}</h1><p>Add a story to preview this package.</p></main>
+  {/if}
+</div>
+
+<style>
+  :global(body) { margin: 0; }
+  .frame {
+    --ink: #25332a;
+    --muted: #586359;
+    --line: #d0d5c6;
+    --paper: #f6f6eb;
+    display: grid;
+    grid-template-columns: 14rem minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    min-height: 100vh;
+    background: var(--paper);
+    color: var(--ink);
+    font: 15px/1.5 Verdana, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+    grid-column: 1 / -1; padding: 1rem clamp(1rem, 3vw, 2.5rem);
+    background: #203529; color: #f5f5e8; border-bottom: 3px solid #a9c67b;
+  }
+  .identity { display: flex; align-items: center; gap: .7rem; font: 600 .8rem ui-monospace, monospace; letter-spacing: .07em; text-transform: uppercase; }
+  .mark { width: .75rem; height: .75rem; background: #ccdf9f; transform: rotate(45deg); }
+  .title { overflow-wrap: anywhere; font-family: ui-monospace, monospace; color: #dbe8cf; }
+  aside { border-right: 1px solid var(--line); padding: 1.5rem .8rem; background: #edf0e2; }
+  h2 { font: 600 .75rem ui-monospace, monospace; letter-spacing: .09em; text-transform: uppercase; margin: 0 .7rem .75rem; color: var(--muted); }
+  nav { display: grid; gap: .3rem; }
+  nav a { display: block; padding: .55rem .7rem; color: inherit; text-decoration: none; border: 1px solid transparent; border-radius: .3rem; }
+  nav a:hover, nav a[aria-current] { background: #dce7cb; border-color: #c7d6b6; }
+  main { min-width: 0; display: grid; grid-template-rows: auto 1fr; }
+  .toolbar { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 1rem; padding: 1.4rem clamp(1rem, 3vw, 2.5rem); border-bottom: 1px solid var(--line); }
+  h1 { font: 500 clamp(1.7rem, 3vw, 2.5rem)/1.1 Georgia, serif; margin: 0; }
+  p { margin: .5rem 0 0; color: var(--muted); font-size: .86rem; }
+  .controls, label { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; font-size: .77rem; }
+  select, button { font: inherit; color: inherit; background: #fffef6; border: 1px solid #a6b19e; padding: .4rem .55rem; border-radius: .25rem; }
+  button { cursor: pointer; }
+  :is(a, button, select):focus-visible { outline: 2px solid #3f6b30; outline-offset: 2px; }
+  .canvas {
+    padding: clamp(.8rem, 4vw, 3rem);
+    background: radial-gradient(#acb89d 1px, transparent 1px) #e4ead9;
+    background-size: 16px 16px;
+  }
+  .viewport {
+    box-sizing: border-box; width: 100%; max-width: 70rem; min-height: 19rem; margin-inline: auto;
+    padding: clamp(.75rem, 3vw, 2rem); border: 1px solid #a8b29c; border-radius: .4rem;
+    background: #fffef6; box-shadow: 0 12px 24px #20352913; overflow-wrap: anywhere;
+  }
+  .viewport.narrow { max-width: 390px; }
+  .empty { padding: 2rem; grid-column: 1 / -1; }
+  @media (max-width: 650px) {
+    .frame { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; }
+    aside { padding: .7rem; border-right: 0; border-bottom: 1px solid var(--line); }
+    h2 { margin-bottom: .45rem; }
+    nav { display: flex; flex-wrap: wrap; }
+  }
+</style>

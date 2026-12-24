@@ -93,6 +93,16 @@ packages skip this step.
 
 ## `distributed add <directory>`
 
+Use `distributed package test .` from a trusted package checkout after
+installing its declared prerequisites. It runs Rust and npm tests, compiles
+the reference operations, runs the npm member's `test:preview` script if
+present, then packs and verifies local archives.
+
+Run `distributed package preview .` for packages with an npm member and
+the domain SDK and esbuild installed. It serves authored component stories
+or the package's GraphQL contract at a local URL. Rust-only packages expose
+their manifest through `distributed package inspect .`.
+
 Preview a local dependency from the host root. Use `--host` to point at a
 different host and `--ui` to choose its UI directory. The default selection
 adds only the Rust member. No client files are required for that selection.
@@ -107,6 +117,16 @@ Repeat the chosen command with `--apply` in place of `--dry-run`. Pass
 `--expect <digest>` with `--apply` to require the exact reviewed edit plan.
 Existing conflicting dependencies or operations stop the edit. Reapplying a
 matching dependency leaves its manifest untouched.
+
+After applying a local client dependency, run `npm install --install-links`
+in the selected UI before generating its client. This npm option installs
+a copy of the package inside `node_modules`. Build the package's public
+files first and rerun the install when those files change.
+
+If the UI also uses linked dependencies, pass `--client-archive <package.tgz>`
+to `distributed add` and use the UI's normal npm install. The CLI checks
+the archive's manifest and documents against the selected package and
+writes a direct tarball dependency.
 
 - Repeat `--operation` to select documents. The client package must export
   them under `./graphql/`. The command adds a local npm file dependency
