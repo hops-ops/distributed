@@ -4,6 +4,8 @@
  import { setWebGpuHost } from '$arena/mobpit/host.ts';
  import '$arena/shared/style.css';
  import '$arena/mobpit/style.css';
+ import MyStats from '$lib/pit/MyStats.svelte';
+ import Leaderboard from '$lib/pit/Leaderboard.svelte';
 
  let { data } = $props();
  let failure = $state('');
@@ -38,3 +40,14 @@
 <div class="stage"><canvas id="stage"></canvas></div>
 <p id="webgpu-status" class="webgpu-status" hidden></p>
 {#if failure}<p class="webgpu-status" role="alert">{failure}</p>{/if}
+
+<details class="player-data">
+ <summary>Player stats</summary>
+ <MyStats />
+ <Leaderboard me={data.principal} initial={data.board} />
+</details>
+
+<style>
+ .player-data { position: fixed; bottom: 12px; right: 12px; z-index: 10; padding: 8px 12px; background: var(--panel); border-radius: 6px; }
+ summary { cursor: pointer; }
+</style>
