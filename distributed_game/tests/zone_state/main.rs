@@ -196,10 +196,11 @@ async fn large_snapshots_go_to_object_storage_and_superseded_blobs_are_dropped()
     state_store_conformance(&store, "grid.1.0", big.clone()).await;
     // Only the live snapshot's object remains (the stale upload, the
     // superseded saves and the deleted one are gone).
-    let blobs = store.blobs.lock().unwrap();
-    assert_eq!(blobs.len(), 1, "{:?}", blobs.keys().collect::<Vec<_>>());
-    assert_eq!(blobs.values().next().unwrap(), &big);
-    drop(blobs);
+    {
+        let blobs = store.blobs.lock().unwrap();
+        assert_eq!(blobs.len(), 1, "{:?}", blobs.keys().collect::<Vec<_>>());
+        assert_eq!(blobs.values().next().unwrap(), &big);
+    }
     let state = store.cell.load().await.unwrap().unwrap();
     assert!(
         matches!(state.bytes(), Some(SnapshotBytes::Blob(blob)) if blob.len == big.len() as u64)

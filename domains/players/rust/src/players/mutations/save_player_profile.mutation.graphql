@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the profile's post-transition `PlayerProfileState`.
+mutation SavePlayerProfile {
+  upsert_player_profiles(object: $input.profile)
+}

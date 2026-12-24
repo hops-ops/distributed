@@ -1,0 +1,10 @@
+query MyNotificationPreferences @load @live {
+  toolkit_notification_preferences(order_by: [{ category: asc }], limit: 100) {
+    preference_id
+    category
+    email
+    push
+    sms
+    in_app
+  }
+}

@@ -1,0 +1,13 @@
+query BoardFeed($boardId: String!) @load @live {
+  toolkit_posts(where: { board_id: { _eq: $boardId } }, order_by: [{ created_at_ms: desc }], limit: 100) {
+    post_id
+    board_id
+    author_id
+    title
+    body
+    pinned
+    locked
+    created_at_ms
+    updated_at_ms
+  }
+}

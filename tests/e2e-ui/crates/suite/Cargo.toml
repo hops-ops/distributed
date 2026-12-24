@@ -9,10 +9,20 @@ description = "HTTP/GraphQL behavioral suite for e2e-ui"
 name = "behavioral"
 path = "tests/behavioral.rs"
 
+[[test]]
+name = "analytics"
+path = "tests/analytics.rs"
+
+[[test]]
+name = "toolkit_review"
+path = "tests/toolkit_review.rs"
+
 [dependencies]
 distributed = { workspace = true }
 e2e-service = { path = "../service" }
 e2e-readmodels = { path = "../readmodels" }
+distributed_identity = { workspace = true }
+distributed_toolkit = { workspace = true }
 todo-domain = { path = "../todo-domain" }
 tokio = { workspace = true }
 serde_json = { workspace = true }
@@ -20,6 +30,7 @@ reqwest = { workspace = true }
 sqlx = { workspace = true }
 uuid = { workspace = true }
 jsonwebtoken = { workspace = true }
+async-trait = "0.1"
 
 [dev-dependencies]
 distributed = { workspace = true }
@@ -27,3 +38,5 @@ e2e-service = { path = "../service" }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 reqwest = { workspace = true }
+tokio-tungstenite = "0.30"
+futures-util = "0.3"

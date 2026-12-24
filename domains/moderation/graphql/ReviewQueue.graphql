@@ -1,0 +1,8 @@
+query ReviewQueue @load @live {
+  toolkit_moderation_reviews(order_by: [{ review_id: asc }], limit: 100) {
+    review_id
+    subject_type
+    subject_id
+    status
+  }
+}

@@ -1,0 +1,9 @@
+query MySessions @load @live {
+  play_sessions(order_by: [{ started_at_ms: desc }], limit: 100) {
+    session_id
+    status
+    started_at_ms
+    last_heartbeat_ms
+    ended_at_ms
+  }
+}

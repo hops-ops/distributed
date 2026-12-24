@@ -43,9 +43,11 @@ export {
 } from './auth-headers.js';
 export {
 	GraphqlHttpError,
+	rateLimitRetry,
 	requestGraphql,
 	type GraphqlHttpErrorCode,
 	type FetchLike,
+	type RateLimitRetry,
 	type RequestGraphqlOptions
 } from './request.js';
 export {

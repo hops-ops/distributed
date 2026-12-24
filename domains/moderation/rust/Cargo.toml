@@ -1,0 +1,23 @@
+[package]
+name = "distributed_domain_moderation"
+description = "Moderation reviews and decisions for Distributed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../README.md"
+
+[features]
+default = []
+graphql = ["distributed_domain_support/graphql"]
+
+[dependencies]
+distributed_identity = { workspace = true, default-features = false }
+distributed = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+distributed_domain_support = { workspace = true }
+
+[[example]]
+name = "moderation_manifest"
+required-features = ["graphql"]

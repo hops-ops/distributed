@@ -1,0 +1,9 @@
+query MyInvitations @load @live {
+  identity_invitations(order_by: [{ expires_at_ms: desc }], limit: 100) {
+    invitation_id
+    org_id
+    role
+    expires_at_ms
+    status
+  }
+}

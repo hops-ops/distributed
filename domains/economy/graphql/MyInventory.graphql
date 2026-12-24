@@ -1,0 +1,8 @@
+query MyInventory @load @live {
+  inventories(limit: 1) {
+    player_id
+    stacks_json
+    instances_json
+    equipment_json
+  }
+}

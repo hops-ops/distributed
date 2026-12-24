@@ -87,9 +87,28 @@ ensure_sdk() {
 		log "building js SDK"
 		(cd "$REPO/js" && npm run build >/dev/null)
 	fi
+	if [[ ! -d "$REPO/js/ui/node_modules" ]]; then
+		log "installing js UI dependencies"
+		(cd "$REPO/js/ui" && npm ci --no-audit --no-fund)
+	fi
+	local ui_marker="$REPO/js/ui/dist/index.js"
+	if [[ ! -f "$ui_marker" ]] || [[ -n "$(find "$REPO/js/ui/src" "$REPO/js/ui/scripts" "$REPO/domains/scripts" "$REPO"/domains/*/js/src -newer "$ui_marker" -print -quit)" ]]; then
+		log "building js UI package"
+		(cd "$REPO/js/ui" && npm run build >/dev/null)
+	fi
+}
+
+ensure_babylon() {
+	local pkg="$REPO/distributed_game_babylon"
+	local stamp="$pkg/node_modules/.package-lock.json"
+	if [[ ! -f "$stamp" ]] || [[ "$pkg/package-lock.json" -nt "$stamp" ]]; then
+		log "installing distributed_game_babylon dependencies (npm ci)"
+		(cd "$pkg" && npm ci --no-audit --no-fund)
+	fi
 }
 
 ensure_client() {
+	ensure_babylon
 	local stamp="$CLIENT/node_modules/.package-lock.json"
 	if [[ ! -f "$stamp" ]] || [[ "$CLIENT/package-lock.json" -nt "$stamp" ]]; then
 		log "installing client dependencies (npm ci)"
@@ -98,6 +117,8 @@ ensure_client() {
 }
 
 ensure_sveltekit() {
+	# SvelteKit loads the same TypeScript renderer sources as the Vite client.
+	ensure_client
 	local stamp="$SVELTEKIT/node_modules/.package-lock.json"
 	if [[ ! -f "$stamp" ]] || [[ "$SVELTEKIT/package-lock.json" -nt "$stamp" ]]; then
 		log "installing SvelteKit demo dependencies (npm ci)"
@@ -474,6 +495,9 @@ run_sveltekit() {
 	local data="${MOBPIT_DATA_DIR%/}-sveltekit"
 	ensure_sdk
 	ensure_sveltekit
+	if [[ "${WEBGPU:-0}" == 1 ]]; then
+		(cd "$CLIENT" && npm run build:renderer)
+	fi
 	ensure_server
 	ensure_cli
 	mkdir -p "$data"
@@ -549,6 +573,8 @@ smoke() {
 	cargo clippy --quiet --manifest-path "$CELLS/Cargo.toml" --target wasm32-unknown-unknown -- -D warnings
 	cargo test --quiet --manifest-path "$SERVER/Cargo.toml" --workspace
 	cargo build --quiet --manifest-path "$SERVER/Cargo.toml" --workspace --bins
+	log "babylon renderer: type-check and unit tests"
+	(cd "$REPO/distributed_game_babylon" && npm run --silent quality)
 	log "client: type-check, build, tests (WASM steps + pure functions exact match, headless SDK)"
 	(cd "$CLIENT" && npm run --silent check && npx vite build --logLevel warn)
 	client_tests() (cd "$CLIENT" && GAME_DEMOS_BIN="$BIN" npm test --silent)

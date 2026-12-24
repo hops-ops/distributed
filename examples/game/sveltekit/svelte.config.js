@@ -10,6 +10,10 @@ export default {
 	kit: {
 		adapter: adapter({ out: 'build' }),
 		// `$distributed` → the lifecycle's active generated client.
-		alias: distributedSvelteKitAliases({ cwd: distributedViteOptions.cwd, clients: distributedClients })
+		alias: {
+			...distributedSvelteKitAliases({ cwd: distributedViteOptions.cwd, clients: distributedClients }),
+			'$arena': '../client/src',
+			'#mobpit': './src/lib/generated/mobpit/index.ts'
+		}
 	}
 };

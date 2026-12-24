@@ -1,0 +1,10 @@
+# A host selects the subscription from its verified billing context.
+query CommerceSubscription($subscriptionId: String!) @load @live {
+  commerce_subscriptions(where: { subscription_id: { _eq: $subscriptionId } }, limit: 1) {
+    subscription_id
+    plan
+    status
+    cancel_at_period_end
+    current_period_end_ms
+  }
+}

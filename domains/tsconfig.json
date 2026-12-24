@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "target": "ES2022",
+    "skipLibCheck": true,
+    "verbatimModuleSyntax": true,
+    "paths": {
+      "#ui/*": [
+        "../js/ui/src/runtime/*"
+      ],
+      "#domains/players/*": [
+        "players/js/src/*"
+      ],
+      "#domains/groups/*": [
+        "groups/js/src/*"
+      ]
+    }
+  },
+  "include": [
+    "*/js/src/**/*.ts",
+    "*/js/src/**/*.svelte"
+  ],
+  "exclude": [
+    "commerce",
+    "node_modules"
+  ]
+}

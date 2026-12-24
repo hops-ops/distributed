@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the listing's post-transition `AuctionListingState`.
+mutation SaveAuctionListing {
+  upsert_auction_listings(object: $input.listing)
+}

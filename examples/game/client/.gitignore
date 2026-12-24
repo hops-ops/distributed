@@ -5,3 +5,5 @@ dist/
 src/generated/
 # three-rs-wasm package from examples/game/renderer/build.sh
 public/mobpit-renderer/
+# second-consumer package from examples/game/three_scene/build.sh
+public/three-scene/

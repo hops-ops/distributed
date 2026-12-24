@@ -41,12 +41,24 @@
 //!
 //! - World structure ([`world`]): zone directory and consistent-hash ring,
 //!   fenced ownership, hibernation snapshots, zone hierarchy with tier-up
-//!   events, handoff with carried state ([`handoff`]) and the content
-//!   barrier / safe-room policy.
+//!   events, handoff with carried state ([`handoff`]), the content
+//!   barrier / safe-room policy, CDN chunk-index pointers on a content
+//!   rollout, shared [`world::player_presence`] and the open-world
+//!   [`world::chunk_grid`].
+//! - Voice and spatial audio ([`proximity_voice`], [`spatial_audio`]):
+//!   hearing-radius subscription plans over the chunk grid, LiveKit JWT
+//!   minting (`voice` feature), and renderer-agnostic 3D audio math
+//!   (plus a `web-audio` HRTF engine on wasm32).
 //! - Zone to zone ([`zone_message`], [`lease`]): typed messages between
 //!   running zones with verified principals, and leases for lending an
 //!   entity (a chasing mob) to the zone next door without losing or
 //!   duplicating it.
+//! - Instanced matches ([`match_handoff`]): [`match_handoff::MatchInstance`]
+//!   lifecycle from an open-world zone onto an allocated game server,
+//!   short-lived signed [`match_handoff::JoinTicket`]s, pluggable
+//!   [`match_handoff::MatchAllocator`]s (Agones, Fly Machines, local /
+//!   in-memory) and a 120-second Spot interruption failover that bumps
+//!   `generation` so tickets for the evicted server stop verifying.
 //!
 //! # Extension seams (later phases)
 //! Metrics hook [`AdvanceReport`] and [`replication::DeltaStats`]; plain
@@ -84,6 +96,7 @@ pub mod input;
 pub mod interest;
 pub mod lease;
 pub mod lifecycle;
+pub mod match_handoff;
 #[cfg(feature = "metrics")]
 pub mod metrics;
 #[cfg(feature = "net")]
@@ -91,12 +104,14 @@ pub mod net;
 pub mod netsim;
 pub mod prediction;
 pub mod protocol;
+pub mod proximity_voice;
 pub mod pure;
 pub mod replay;
 pub mod replication;
 pub mod rewind;
 pub mod rng;
 pub mod schema;
+pub mod spatial_audio;
 pub mod stamp;
 pub mod surface;
 /// Signed admission tickets (also `net::ticket`); usable without the axum
@@ -142,6 +157,12 @@ pub use input::{
 };
 pub use interest::{InterestConfig, UpdateRates, View};
 pub use lease::{Held, LeaseTimings, Lent, TransferId, TransferIds};
+pub use match_handoff::{
+    AllocatedEndpoint, AllocationRequest, AllocatorError, FleetTier, InMemoryAllocator, JoinTicket,
+    JoinTicketClaims, JoinTicketError, JoinTicketKey, MatchAllocator, MatchCheckpoint, MatchError,
+    MatchEvent, MatchId, MatchInstance, MatchPhase, MatchSettlementReceipt, RosterEntry,
+    SpotFailover, SpotFailoverResult, SPOT_INTERRUPTION_BUDGET_MS,
+};
 pub use prediction::{PredictContext, PredictStep};
 pub use protocol::{ClientMessage, ClientMirror, Origin, Role, ServerMessage, PROTOCOL_VERSION};
 pub use pure::GamePure;

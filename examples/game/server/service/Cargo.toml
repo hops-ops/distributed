@@ -22,12 +22,14 @@ path = "src/main.rs"
 [dependencies]
 mobpit_crawler = { path = "../crawler" }
 mobpit_tiers = { path = "../tiers" }
-distributed = { path = "../../../..", features = ["sqlite", "http", "graphql"] }
+distributed = { path = "../../../..", features = ["sqlite", "http", "graphql", "analytics"] }
 # The Redis leaderboards the zone server writes, served as GraphQL board
 # roots (`xpLeaderboard`, `killsMyRank`, … with `@live`).
 distributed_leaderboard = { path = "../../../../distributed_leaderboard", features = ["redis", "graphql"] }
 # The rooms' zone status read model (`zone_activities`, the minimap).
 distributed_game = { path = "../../../../distributed_game", features = ["cell"] }
+distributed_mcp = { path = "../../../../distributed_mcp", features = ["http", "graphql"] }
+async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1", "ws"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

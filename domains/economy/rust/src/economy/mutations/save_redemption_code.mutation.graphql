@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the code's post-transition `RedemptionCodeState`.
+mutation SaveRedemptionCode {
+  upsert_redemption_codes(object: $input.code)
+}

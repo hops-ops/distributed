@@ -1,0 +1,82 @@
+[package]
+name = "distributed_toolkit"
+description = "Web-app building blocks on `distributed` and `distributed_identity`: feature flags, webhooks, moderation, notifications, billing, search, community, courses, gamification, nurture, and an agenda scheduler."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = []
+graphql = ["distributed/graphql", "distributed_identity/graphql"]
+oidc = ["distributed_identity/oidc"]
+sqlite = ["distributed/sqlite", "graphql"]
+
+[dependencies]
+distributed = { workspace = true }
+distributed_domain_access = { workspace = true }
+distributed_domain_automation = { workspace = true }
+distributed_domain_billing = { workspace = true }
+distributed_domain_community = { workspace = true }
+distributed_domain_discovery = { workspace = true }
+distributed_domain_engagement = { workspace = true }
+distributed_domain_learning = { workspace = true }
+distributed_domain_moderation = { workspace = true }
+distributed_domain_notifications = { workspace = true }
+distributed_domain_nurture = { workspace = true }
+distributed_domain_support = { workspace = true }
+distributed_identity = { workspace = true, default-features = false }
+
+[dev-dependencies]
+serde_json = "1.0.128"
+distributed = { path = "..", features = ["graphql", "sqlite"] }
+distributed_identity = { path = "../domains/identity/rust", features = ["oidc"] }
+tokio = { version = "1", features = ["full", "test-util"] }
+
+[[test]]
+name = "lifecycle"
+path = "tests/lifecycle.rs"
+
+[[test]]
+name = "agenda"
+path = "tests/agenda.rs"
+
+[[test]]
+name = "projections"
+path = "tests/projections.rs"
+
+[[test]]
+name = "notifications"
+path = "tests/notifications.rs"
+
+[[test]]
+name = "billing"
+path = "tests/billing.rs"
+
+[[test]]
+name = "search"
+path = "tests/search.rs"
+
+[[test]]
+name = "community"
+path = "tests/community.rs"
+
+[[test]]
+name = "courses"
+path = "tests/courses.rs"
+
+[[test]]
+name = "gamification"
+path = "tests/gamification.rs"
+
+[[test]]
+name = "nurture"
+path = "tests/nurture.rs"
+
+[[test]]
+name = "drip"
+path = "tests/drip.rs"

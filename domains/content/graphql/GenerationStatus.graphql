@@ -1,0 +1,11 @@
+query GenerationStatus($jobId: String!) @load @live {
+  generation_jobs(where: { job_id: { _eq: $jobId } }, limit: 1) {
+    job_id
+    pipeline_kind
+    status
+    attempt
+    max_attempts
+    moderation_status
+    next_retry_at_ms
+  }
+}

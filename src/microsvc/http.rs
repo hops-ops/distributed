@@ -329,7 +329,24 @@ fn command_response(
                 tracing::error!(%command, error = %err, "microsvc command failed");
             }
             let body = super::wait_path::wait_path_error_response(&err);
-            (status, Json(body)).into_response()
+            let mut response = (status, Json(body)).into_response();
+            if let CausalDispatchError::RateLimited {
+                retry_after_secs,
+                remaining,
+                limit,
+            } = &err
+            {
+                crate::rate_limit::apply_rate_limit_headers(
+                    response.headers_mut(),
+                    &crate::rate_limit::RateLimitDecision {
+                        allowed: false,
+                        remaining: *remaining,
+                        retry_after: Some(std::time::Duration::from_secs(*retry_after_secs)),
+                        limit: *limit,
+                    },
+                );
+            }
+            response
         }
     }
 }

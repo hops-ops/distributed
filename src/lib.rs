@@ -51,7 +51,11 @@ mod sqlite_repo;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod sqlx_repo;
 
+#[cfg(feature = "analytics")]
+pub mod analytics;
 pub mod application;
+#[cfg(feature = "broadcast")]
+pub mod broadcast;
 pub mod bus;
 pub mod clock;
 pub mod command;
@@ -77,6 +81,7 @@ pub mod outbox_worker;
 pub mod prelude;
 pub mod projection;
 pub mod projection_protocol;
+pub mod rate_limit;
 pub mod read_model;
 pub mod saga;
 pub mod schedule;

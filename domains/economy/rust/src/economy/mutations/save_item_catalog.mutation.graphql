@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the catalog's post-transition `ItemCatalogState`.
+mutation SaveItemCatalog {
+  upsert_item_catalogs(object: $input.catalog)
+}

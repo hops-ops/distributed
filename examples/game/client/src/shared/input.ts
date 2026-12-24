@@ -34,9 +34,12 @@ export class InputSampler {
 	readonly #down = new Set<string>();
 	readonly #dispose: () => void;
 
-	constructor(target: Window = window) {
+	readonly #blocked?: () => boolean;
+
+	constructor(target: Window = window, blocked?: () => boolean) {
+		this.#blocked = blocked;
 		const down = (e: KeyboardEvent) => {
-			if (isTyping(e)) return;
+			if (blocked?.() || isTyping(e)) return;
 			this.#down.add(e.code);
 			if ([...UP, ...DOWN, ...LEFT, ...RIGHT, 'Space'].includes(e.code)) e.preventDefault();
 		};
@@ -57,6 +60,10 @@ export class InputSampler {
 	}
 
 	sample(): Sample {
+		if (this.#blocked?.()) {
+			this.#down.clear();
+			return { x: 0, y: 0, action: false, alt: false, jump: false, fire: false };
+		}
 		let x = (this.#any(RIGHT) ? 1 : 0) - (this.#any(LEFT) ? 1 : 0);
 		let y = (this.#any(UP) ? 1 : 0) - (this.#any(DOWN) ? 1 : 0);
 		let action = this.#any(ACTION);

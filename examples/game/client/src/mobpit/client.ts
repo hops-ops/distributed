@@ -63,7 +63,7 @@ import {
 	type WatchState
 } from '@hops-ops/distributed/game';
 
-import * as pit from '../generated/mobpit/index.ts';
+import * as pit from '#mobpit';
 import type { DevApi } from '../shared/dev-api.ts';
 import { latest } from '../shared/latest.ts';
 
@@ -391,7 +391,8 @@ export type MobPitClient = pit.MobpitClient &
 	}>;
 
 export type MobPitClientOptions = Readonly<{
-	api: DevApi;
+	api: Pick<DevApi, 'ticketSource'>;
+	url?: (zone: string) => string;
 	/** http(s) origin of the rooms (celld); default the page's origin. */
 	roomsBase?: string;
 	socket?: GameSocketFactory;
@@ -431,7 +432,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 			reloads.push({ zone: typedRef?.client.authority?.zoneId ?? '', version });
 			return version;
 		},
-		url: (zone) => roomUrl(zone, options.roomsBase),
+		url: options.url ?? ((zone) => roomUrl(zone, options.roomsBase)),
 		ticket: options.api.ticketSource(),
 		socket: options.socket,
 		pingIntervalMs: 500,
@@ -801,7 +802,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 }
 
 /** Polls the services' leaderboard snapshot (the board is a projection of the cells). */
-export function createBoardWatcher(pitApi: MobPitApi, everyMs = 500): Readonly<{
+export function createBoardWatcher(pitApi: MobPitApi | undefined, everyMs = 500): Readonly<{
 	board(): BoardSnapshot | undefined;
 	on(handler: (value: BoardSnapshot) => void): () => void;
 	stop(): void;
@@ -810,7 +811,7 @@ export function createBoardWatcher(pitApi: MobPitApi, everyMs = 500): Readonly<{
 	const handlers = new Set<(value: BoardSnapshot) => void>();
 	let stopped = false;
 	const poll = async () => {
-		while (!stopped) {
+		while (pitApi && !stopped) {
 			try {
 				const { snapshot } = await pitApi.leaderboard();
 				if (current === undefined || snapshot.version !== current.version) {

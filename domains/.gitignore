@@ -1,0 +1,6 @@
+node_modules/
+*/js/dist/
+*/js/.package/
+*/js/.svelte-kit/
+*.tgz
+*/js/tsconfig.package.json

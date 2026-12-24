@@ -1,0 +1,18 @@
+[package]
+name = "distributed_domain_support"
+description = "Shared role, clock, validation and GraphQL helpers for Distributed domains."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../README.md"
+
+[features]
+default = []
+graphql = ["distributed/graphql"]
+
+[dependencies]
+distributed = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"

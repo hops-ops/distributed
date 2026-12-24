@@ -66,7 +66,7 @@ fn build_engine(
 ) -> Result<GraphqlEngine, String> {
     let mut b = GraphqlEngine::builder(pool)
         .protocol_token_key(E2E_PROTOCOL_TOKEN_KEY)
-        .roles(&["user", "admin", "anonymous"])
+        .roles(&["user", "admin", "anonymous", "machine"])
         .read_models(&read_models())
         .service(service)
         .client_projection_owners(projections().all_owners())
@@ -245,7 +245,7 @@ mod client_surface_tests {
         assert_eq!(manifest.name, "e2e-ui");
         assert_eq!(
             manifest.module_ids(),
-            vec!["blob", "chat", "todo", "zitadel"]
+            vec!["blob", "chat", "identity", "todo", "toolkit", "zitadel"]
         );
         assert_eq!(manifest.surfaces.len(), 1);
         assert!(!manifest.commands.is_empty());

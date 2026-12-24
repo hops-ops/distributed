@@ -1,6 +1,6 @@
 import { PersistentPureCache, contentHash, openPureCacheStore } from '@hops-ops/distributed/game/preparation';
-import { createMobpitPures, PURES_WASM_URL } from '../generated/mobpit/pures.ts';
-import type { PitRoomContext, RoomTerrain } from '../generated/mobpit/events.ts';
+import { createMobpitPures, PURES_WASM_URL } from '#mobpit';
+import type { PitRoomContext, RoomTerrain } from '#mobpit';
 import type { RoomReply } from './room-preparation.ts';
 
 const send = (reply: RoomReply) => self.postMessage(reply);

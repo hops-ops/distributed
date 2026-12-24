@@ -1,0 +1,8 @@
+query PackVersions($packId: String!) @load @live {
+  asset_pack_versions(where: { pack_id: { _eq: $packId } }, order_by: [{ version: asc }], limit: 100) {
+    pack_id
+    version
+    manifest_sha256
+    member_count
+  }
+}

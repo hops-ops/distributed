@@ -15,6 +15,7 @@ use distributed::microsvc::Service;
 pub fn gateway_router(
     service: Arc<Service>,
     options: &crate::HostOptions,
+    hub: Arc<distributed::broadcast::BroadcastHub>,
 ) -> Result<axum::Router, std::io::Error> {
     use distributed::gateway::{delivery::*, native::*, *};
     use distributed::graphql::OidcGatewayProvider;
@@ -27,12 +28,13 @@ pub fn gateway_router(
         live: true,
     };
     let mut routes = vec![
+        Route::new("broadcast", RoutePath::prefix("/broadcast"), "broadcast"),
         Route::new("graphql", RoutePath::prefix("/graphql"), "graphql"),
         Route::new("auth", RoutePath::prefix("/auth"), "ui"),
         Route::new("auth-api", RoutePath::prefix("/api/auth"), "ui"),
         Route::new("ui", RoutePath::prefix("/"), "ui"),
     ];
-    for path in ["/health", "/healthz", "/metrics", "/graphiql"] {
+    for path in ["/health", "/healthz", "/metrics", "/graphiql", "/mcp"] {
         routes.push(Route::new(
             format!("http-{}", routes.len()),
             RoutePath::prefix(path),
@@ -59,6 +61,7 @@ pub fn gateway_router(
                     origin: options.ui_origin.clone(),
                 },
             ),
+            Binding::new("broadcast", BindingKind::Handler),
             Binding::new("service", BindingKind::Handler),
         ],
         routes,
@@ -99,7 +102,10 @@ pub fn gateway_router(
         NativeAuth::anonymous()
     };
 
-    let service_routes = distributed::microsvc::router(service);
+    let mcp = crate::modules::mcp::build_mcp_server(Arc::clone(&service), &options.public_origin)
+        .map_err(std::io::Error::other)?;
+    let service_routes =
+        distributed::microsvc::router(service).merge(distributed_mcp::mcp_router(mcp));
 
     NativeGateway::new(
         gateway,
@@ -108,6 +114,10 @@ pub fn gateway_router(
             ("graphql".into(), graphql),
             ("ui".into(), NativeBinding::UiProxy { websocket: true }),
             ("service".into(), NativeBinding::Handler(service_routes)),
+            (
+                "broadcast".into(),
+                NativeBinding::WebSocketHandler(crate::broadcast::router(hub)),
+            ),
         ],
         auth,
     )
@@ -115,12 +125,24 @@ pub fn gateway_router(
     .map_err(std::io::Error::other)
 }
 
+/// Offline suite listener: GraphQL service routes plus the broadcast hub.
+pub async fn serve_offline(
+    service: Arc<Service>,
+    hub: Arc<distributed::broadcast::BroadcastHub>,
+    bind: &str,
+) -> Result<(), std::io::Error> {
+    let app = distributed::microsvc::router(service).merge(crate::broadcast::router(hub));
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    axum::serve(listener, app).await
+}
+
 /// One backend owns the public listener; SvelteKit remains its UI/auth backend.
 pub async fn serve(
     service: Arc<Service>,
     options: &crate::HostOptions,
+    hub: Arc<distributed::broadcast::BroadcastHub>,
 ) -> Result<(), std::io::Error> {
-    let app = gateway_router(service, options)?;
+    let app = gateway_router(service, options, hub)?;
     let listener = tokio::net::TcpListener::bind(&options.bind).await?;
     axum::serve(listener, app).await
 }

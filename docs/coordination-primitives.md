@@ -301,6 +301,10 @@ Guarantees and obligations:
   state on every path: the ledger knows command ids, not which transfer was
   cancelled.
 - **`on_step_succeeded` is replayed,** so keep it deterministic.
+- **A compensation reply can resume forward.** `on_compensation_succeeded`
+  may return `ResumeForward` when the reply shows the timed-out step already
+  applied. The saga then records that step as succeeded and continues with
+  the next forward step instead of unwinding earlier ones.
 
 ### Fan-out steps
 

@@ -1,0 +1,10 @@
+query ScheduledJobs @load @live {
+  toolkit_agenda_jobs(order_by: [{ job_id: asc }], limit: 100) {
+    job_id
+    name
+    status
+    next_run_ms
+    last_run_ms
+    run_count
+  }
+}

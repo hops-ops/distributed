@@ -1,0 +1,47 @@
+{
+  "name": "@hops-ops/distributed-domain-commerce",
+  "version": "0.1.0",
+  "description": "Client-only Svelte 5 commerce UI for distributed_domain_commerce",
+  "type": "module",
+  "license": "UNLICENSED",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./components": {
+      "types": "./dist/components.d.ts",
+      "svelte": "./dist/components.js",
+      "default": "./dist/components.js"
+    },
+    "./styles.css": "./dist/commerce.css",
+    "./graphql/*.graphql": "./dist/graphql/*.graphql"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "build": "svelte-package -i src -o dist && node scripts/documents.mjs",
+    "test": "npm run check && npm run build && node --test tests/*.test.mjs",
+    "quality": "npm test",
+    "prepack": "npm run build"
+  },
+  "peerDependencies": {
+    "svelte": "^5.7.0"
+  },
+  "devDependencies": {
+    "@sveltejs/package": "2.5.7",
+    "@types/node": "^24.0.0",
+    "svelte": "5.57.1",
+    "svelte-check": "4.1.7",
+    "typescript": "5.8.3"
+  },
+  "engines": {
+    "node": ">=20.3.0"
+  }
+}

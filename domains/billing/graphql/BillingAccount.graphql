@@ -1,0 +1,8 @@
+query BillingAccount($accountId: String!) @load @live {
+  toolkit_billing_accounts(where: { account_id: { _eq: $accountId } }, limit: 1) {
+    account_id
+    subject_kind
+    subject_id
+    provider
+  }
+}

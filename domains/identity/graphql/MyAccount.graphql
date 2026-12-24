@@ -1,0 +1,7 @@
+query MyAccount @load @live {
+  identity_user_accounts(limit: 1) {
+    user_id
+    display_name
+    status
+  }
+}

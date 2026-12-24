@@ -1,0 +1,7 @@
+query FeatureFlag($flagKey: String!) @load @live {
+  toolkit_feature_flags(where: { flag_key: { _eq: $flagKey } }, limit: 1) {
+    flag_key
+    enabled
+    rollout_bps
+  }
+}

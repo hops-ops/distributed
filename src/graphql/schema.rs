@@ -880,6 +880,35 @@ pub(crate) fn client_error_with_status(
     })
 }
 
+/// GraphQL command errors. A rate-limit refusal also carries the retry
+/// metadata a client needs before sending the same command ID again.
+fn command_dispatch_error(error: &crate::microsvc::CausalDispatchError) -> async_graphql::Error {
+    use async_graphql::ErrorExtensions;
+    let code = error.code().to_string();
+    let status = error.status_code();
+    let message = error.client_message();
+    match error {
+        crate::microsvc::CausalDispatchError::RateLimited {
+            retry_after_secs,
+            remaining,
+            limit,
+        } => {
+            let retry_after_secs = *retry_after_secs;
+            let remaining = *remaining;
+            let limit = *limit;
+            async_graphql::Error::new(message).extend_with(move |_, ext| {
+                ext.set("code", code.as_str());
+                ext.set("status", status as i32);
+                ext.set("retryable", true);
+                ext.set("retryAfter", retry_after_secs as i32);
+                ext.set("remaining", remaining as i32);
+                ext.set("limit", limit as i32);
+            })
+        }
+        _ => client_error_with_status(error.code(), status, message),
+    }
+}
+
 #[cfg(test)]
 mod execute_err_mapping_tests {
     use super::{compile_client_error, CompileError, ENGINE_ERROR_CODES};
@@ -1046,9 +1075,7 @@ async fn resolve_command(
             )),
         )
         .await
-        .map_err(|error| {
-            client_error_with_status(error.code(), error.status_code(), error.client_message())
-        })?;
+        .map_err(|error| command_dispatch_error(&error))?;
     protocol
         .record_receipt(&result.receipt)
         .map_err(|_| client_error("INTERNAL", "causal receipt encoding failed"))?;

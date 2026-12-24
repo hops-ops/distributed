@@ -15,6 +15,9 @@ pub fn projections() -> LocalProjectionMounts {
         .direct(BLOB_GAMES)
         .eventual(AUTH_USERS)
         .eventual(AUTH_USER_GRANTS)
+        .eventual(distributed_identity::projections::USER_ACCOUNTS)
+        .eventual(distributed_identity::projections::ORGANIZATIONS)
+        .eventual(distributed_toolkit::projections::FEATURE_FLAGS)
         .build()
         .expect("e2e-ui projection catalog")
 }

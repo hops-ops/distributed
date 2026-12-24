@@ -1,0 +1,5 @@
+# Syntax-only read-model mutation → MutationProgram IR (not a public field).
+# The row is the offer's post-transition `StoreOfferState`.
+mutation SaveStoreOffer {
+  upsert_store_offers(object: $input.offer)
+}

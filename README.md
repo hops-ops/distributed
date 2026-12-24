@@ -482,6 +482,11 @@ outcomes saved as idempotent commands on cells without ever pausing the
 game, and zones spread across servers with handoff, hibernation and live
 content updates. Start with **[`distributed_game/README.md`](distributed_game/README.md)**;
 eight runnable demos are in [`examples/game`](examples/game/README.md).
+Shared non-zone game-service aggregates (profiles, sessions, guilds,
+parties, matchmaking, skill ratings, lobbies, friends, mail, progression,
+leaderboards, sanctions, content review, generation pipelines, inventory,
+wallet, trade, and store) live in
+[`distributed_game_toolkit`](distributed_game_toolkit/README.md).
 
 ---
 
@@ -698,6 +703,7 @@ network servers.
 | Feature | Default | Adds |
 |---|---:|---|
 | `http` | No | Axum HTTP transport for `microsvc`. |
+| `broadcast` | No | `distributed::broadcast`: WebSocket and SSE channel fan-out on the event bus, authorized by `Session` (implies `http`). |
 | `knative` | No | Knative: `bus::KnativeBus` (with `manifests` for the Brokers and Triggers) and the CloudEvents ingress `microsvc::cloud_events_router`, which also serves the Triggers' dead-letter sink (implies `http`). |
 | `grpc` | No | Tonic gRPC transport for `microsvc`. |
 | `graphql` | No | GraphQL query service over read models (pulls in `http` + WebSocket). Pair with `sqlite` and/or `postgres` for a dialect. |
@@ -709,6 +715,7 @@ network servers.
 | `redis-streams` | No | `bus::RedisStreamBus` and `bus::RedisStreamPublisher` (Redis Streams `XADD` with id dedupe, consumer groups). Sorted-set leaderboards live in the `distributed_leaderboard` crate (its own `redis` feature). |
 | `metrics` | No | `distributed::metrics`: framework counters and gauges with Prometheus text exposition (no SDK dependency); with `http`, a scrape handler. Bus receive loops record into it. |
 | `otel` | No | OpenTelemetry tracing spans for bus receive loops and `microsvc` dispatch/handlers (`opentelemetry`, `tracing-opentelemetry`). |
+| `analytics` | No | `distributed::analytics`: opt-in product analytics for typed commands and an optional bus forwarder for domain events. Bounded background batching to an in-memory, PostHog or webhook sink. |
 | `cloudflare-workers` | No | Code that runs inside a celld Worker (`wasm32` Durable Objects, Cloudflare `worker` crate): the cell host's Durable Object storage and outbox, and the celld Queue publisher/relay (`bus::CelldQueue*`). |
 | `gateway` | No | `distributed::gateway`: portable gateway declarations (bindings, routes, dispatch), whole-operation GraphQL selection (parser only) and the delivery identity/freshness contracts (snapshots, coalescing, live sharing). Starts no listeners. |
 | `gateway-native` | No | Native HTTP gateway adapter (hyper/tower), independent of GraphQL and SQL. |
@@ -716,7 +723,7 @@ network servers.
 | `gateway-worker` | No | workers-rs gateway ingress and delivery contracts, without native executors. |
 
 `runtime-tokio` is internal: every Tokio-using feature above (`http`, `grpc`,
-`postgres`, `sqlite`, `nats`, `rabbitmq`, `kafka`, `redis-streams`) implies it, and the crate gates its Tokio-only code
+`postgres`, `sqlite`, `nats`, `rabbitmq`, `kafka`, `redis-streams`, `analytics`) implies it, and the crate gates its Tokio-only code
 (the outbox drain and consumer workers) on it. Enable the transport or store you
 need rather than `runtime-tokio` itself.
 
@@ -728,18 +735,32 @@ need rather than `runtime-tokio` itself.
 
 The principles above are the short version. The guides are the reference.
 
+Scaffold a module with `distributed generate aggregate|saga|projection|route <Name>`
+(`distributed g`, `--dry-run` to preview). Agent skills for that work live in
+`.cursor/skills/` (`distributed-aggregate`, `distributed-saga`,
+`distributed-read-model`, `distributed-service`) and ship with the CLI
+(`distributed skills init`).
+
 | Guide | Covers |
 |---|---|
 | [Event sourcing](docs/guides/event-sourcing.md) | `#[sourced]`, events and versions, metadata, repositories, queued locking, snapshots, upcasters |
 | [Commands](docs/guides/commands.md) | Command contracts, `#[command]` and `command!`, the `microsvc` service, roles and guards, HTTP/gRPC/bus ingress, errors, the trust boundary |
 | [Projections and read models](docs/guides/projections-and-read-models.md) | Read-model rows, typed JSON columns, Atomic and Eventual projections, source-snapshot fencing, rebuilds |
 | [GraphQL](docs/guides/graphql.md) | The generated query API, permissions, identity (OIDC), live queries, client surfaces |
+| [MCP](docs/guides/mcp.md) | Curated command, query and read-model tools for MCP clients, permission-scoped discovery |
 | [Outbox, bus and transports](docs/guides/bus-and-outbox.md) | The outbox, schedules and sagas, the bus facade and its adapters, retries and dead letters |
-| [The `distributed` CLI](docs/guides/cli.md) | `build` / `dev`, manifests, schema output, metrics |
+| [The `distributed` CLI](docs/guides/cli.md) | `build` / `dev`, `generate` / `g`, manifests, schema output, metrics |
+| [WebSocket and SSE broadcast](docs/guides/broadcast.md) | Channel subscribe, Session authorization, bus-to-channel fan-out, WebSocket and SSE transports |
 | [Service telemetry](docs/guides/observability.md) | Metrics, tracing and operating a service |
+| [Product analytics](docs/guides/analytics.md) | Opt-in command and domain-event analytics, redaction, PostHog and webhook sinks |
 | [Testing](docs/guides/testing.md) | Test suites, live identity-provider stacks, broker integration tests, coverage |
 | [JavaScript client](js/README.md) | `@hops-ops/distributed`: transport, replica, commands, SvelteKit adapter |
+| [Shareable domains](domains/README.md) | Rust aggregates and read models, GraphQL operations and optional Svelte views grouped by capability |
 | [Multiplayer games](distributed_game/README.md) | `distributed_game`: zones, replication, prediction, cells |
+| [Assets](domains/assets/README.md) | `distributed_assets`: content-addressed assets and packs on S3/R2 |
+| [Game client renderer](distributed_game_three/README.md) | `distributed_game_three`: three-rs-wasm scene, camera, WebGPU loop |
+| [Babylon.js game renderer](distributed_game_babylon/README.md) | `distributed_game_babylon`: Babylon.js stage, camera, LOD, culling |
+| [Game toolkit](distributed_game_toolkit/README.md) | `distributed_game_toolkit`: profiles, sessions, guilds, parties, matchmaking, skill ratings, lobbies, friends, mail, progression, leaderboards, sanctions, content review, generation pipelines, inventory, wallet, trade, store |
 
 Contracts and limits, one topic each:
 [bus contract](docs/bus-contract.md) ·
@@ -766,7 +787,14 @@ src/                      # the `distributed` crate
 distributed_macros/       # its proc macros (re-exported by `distributed`)
 distributed_cli/          # the `distributed` CLI; also a library
 distributed_game/         # multiplayer zone runtime (+ distributed_game_macros/)
+distributed_game_three/   # three-rs-wasm client renderer
+distributed_game_babylon/ # Babylon.js client renderer for game titles
+distributed_game_toolkit/ # server-side game-service aggregates
 distributed_leaderboard/  # sorted-set leaderboards as a projection target
+domains/assets/rust/       # content-addressed assets and packs on S3/R2
+domains/identity/rust/     # OIDC, users, machine users, API keys, orgs, entitlements
+distributed_toolkit/      # feature flags, webhooks, moderation, notifications, billing, search, community, courses, gamification, nurture, agenda
+domains/                  # shared domains with rust/, graphql/ and optional UI in js/
 js/                       # @hops-ops/distributed: JS/TS client and SvelteKit adapter
 examples/quickstart/      # the no-Docker quickstart
 examples/graphiql.rs      # GraphQL engine over a seeded table, no commands

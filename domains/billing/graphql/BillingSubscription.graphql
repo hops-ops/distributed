@@ -1,0 +1,10 @@
+query BillingSubscription($subscriptionId: String!) @load @live {
+  toolkit_subscriptions(where: { subscription_id: { _eq: $subscriptionId } }, limit: 1) {
+    subscription_id
+    account_id
+    plan
+    status
+    current_period_end_ms
+    cancel_at_period_end
+  }
+}

@@ -1,0 +1,9 @@
+query CommunityRankings($orgId: String!) @load @live {
+  toolkit_community_leaderboards(where: { org_id: { _eq: $orgId } }, limit: 1) {
+    org_id
+    as_of_ms
+    rankings_7d
+    rankings_30d
+    rankings_all_time
+  }
+}

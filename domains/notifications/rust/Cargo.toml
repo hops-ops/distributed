@@ -1,0 +1,22 @@
+[package]
+name = "distributed_domain_notifications"
+description = "Inbox, read status, preferences and dispatch for Distributed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../README.md"
+
+[features]
+default = []
+graphql = ["distributed_domain_support/graphql"]
+
+[dependencies]
+distributed = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+distributed_domain_support = { workspace = true }
+
+[[example]]
+name = "notifications_manifest"
+required-features = ["graphql"]

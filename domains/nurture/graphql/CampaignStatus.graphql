@@ -1,0 +1,8 @@
+query CampaignStatus($campaignId: String!) @load @live {
+  toolkit_drip_campaigns(where: { campaign_id: { _eq: $campaignId } }, limit: 1) {
+    campaign_id
+    org_id
+    name
+    conversion_goal
+  }
+}

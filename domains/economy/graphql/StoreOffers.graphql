@@ -1,0 +1,11 @@
+query StoreOffers @load @live {
+  store_offers(order_by: [{ offer_id: asc }], limit: 100) {
+    offer_id
+    item_def_id
+    quantity
+    currency
+    price
+    starts_at_ms
+    ends_at_ms
+  }
+}

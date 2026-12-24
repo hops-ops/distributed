@@ -110,6 +110,7 @@ pub(in crate::microsvc) fn transport_command_error(error: CausalDispatchError) -
         CausalDispatchError::InProgress
         | CausalDispatchError::ConcurrentWrite
         | CausalDispatchError::Internal(_)
+        | CausalDispatchError::RateLimited { .. }
         | CausalDispatchError::Rejected { .. } => HandlerError::Other(Box::new(error)),
     }
 }

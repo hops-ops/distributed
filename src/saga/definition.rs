@@ -76,6 +76,17 @@ impl SagaCommand {
 /// Most commands one fan-out step may dispatch.
 pub const MAX_SAGA_FAN_OUT: usize = 64;
 
+/// What the saga does after a compensation reply succeeds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompensationFollowUp {
+    /// Keep undoing earlier applied steps.
+    #[default]
+    Continue,
+    /// The compensated step actually applied. Stop unwinding and continue
+    /// from the next forward step.
+    ResumeForward,
+}
+
 /// What a forward step dispatches: one command, or a fan-out to N cells
 /// decided at run time (for example one ticket reservation per party).
 ///
@@ -175,5 +186,19 @@ pub trait SagaDefinition: Send + Sync + 'static {
     /// keep it deterministic. Default: ignore the output.
     fn on_step_succeeded(step: &str, member: usize, data: &mut Self::Data, output: &[u8]) {
         let _ = (step, member, data, output);
+    }
+
+    /// Inspect a successful compensation reply. Default continues unwinding.
+    /// [`CompensationFollowUp::ResumeForward`] is for a decision command whose
+    /// reply shows the timed-out step already applied, so later compensations
+    /// must not release what that decision committed.
+    fn on_compensation_succeeded(
+        step: &str,
+        member: usize,
+        data: &mut Self::Data,
+        output: &[u8],
+    ) -> CompensationFollowUp {
+        let _ = (step, member, data, output);
+        CompensationFollowUp::Continue
     }
 }

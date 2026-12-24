@@ -1,0 +1,10 @@
+query MyRelationships @load @live {
+  relationships(limit: 1) {
+    player_id
+    friends
+    incoming
+    outgoing
+    blocked
+    muted
+  }
+}

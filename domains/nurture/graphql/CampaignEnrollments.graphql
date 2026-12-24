@@ -1,0 +1,9 @@
+query CampaignEnrollments($campaignId: String!) @load @live {
+  toolkit_drip_enrollments(where: { campaign_id: { _eq: $campaignId } }, order_by: [{ saga_id: asc }], limit: 100) {
+    saga_id
+    campaign_id
+    status
+    next_step
+    next_run_ms
+  }
+}

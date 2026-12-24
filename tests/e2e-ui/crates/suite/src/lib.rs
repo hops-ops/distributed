@@ -424,4 +424,60 @@ pub mod cases {
     pub const LIFECYCLE: &str = "T6_lifecycle_rename_archive";
     pub const HTTP_OFF: &str = "T0_http_commands_disabled";
     pub const ADMIN_QUERY_LIMIT: &str = "T2e_admin_todos_limit";
+    pub const MCP: &str = "T7_mcp_permissions_and_todo_reads";
+}
+
+/// POST one MCP JSON-RPC request with the suite's offline bearer.
+pub async fn mcp(
+    base: &str,
+    user_id: &str,
+    role: &str,
+    body: Value,
+) -> Result<(u16, Value), String> {
+    let client = reqwest::Client::new();
+    let request = with_identity(
+        client
+            .post(format!("{base}/mcp"))
+            .header("content-type", "application/json"),
+        user_id,
+        role,
+    )
+    .json(&body);
+    let response = request.send().await.map_err(|e| e.to_string())?;
+    let status = response.status().as_u16();
+    let value = response.json::<Value>().await.unwrap_or(Value::Null);
+    Ok((status, value))
+}
+
+/// POST one MCP JSON-RPC request with an explicit bearer.
+///
+/// Used when a test refreshes the session after a grant change.
+pub async fn mcp_with_bearer(
+    base: &str,
+    bearer: &str,
+    body: Value,
+) -> Result<(u16, Value), String> {
+    let response = reqwest::Client::new()
+        .post(format!("{base}/mcp"))
+        .header("content-type", "application/json")
+        .bearer_auth(bearer)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status().as_u16();
+    let value = response.json::<Value>().await.unwrap_or(Value::Null);
+    Ok((status, value))
+}
+
+/// POST one MCP request with no credential.
+pub async fn mcp_anonymous(base: &str, body: Value) -> Result<u16, String> {
+    let response = reqwest::Client::new()
+        .post(format!("{base}/mcp"))
+        .header("content-type", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(response.status().as_u16())
 }

@@ -1,36 +1,36 @@
 //! WebGPU scene. Rooms come from `pit_room` / `terrain` in this module; the
 //! shell only forwards replicated entities and reads the camera for input.
+//! GPU mount, the frame loop and mesh upload live in [`distributed_game_three`].
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use distributed_game_three::gpu::{listen_canvas, CanvasListeners, GpuApp};
+use distributed_game_three::three_rs_wasm::attribute::BufferAttribute;
+use distributed_game_three::three_rs_wasm::camera::Camera;
+use distributed_game_three::three_rs_wasm::geometry::{Attribute, BufferGeometry, SphereGeometry};
+use distributed_game_three::three_rs_wasm::material::{
+    Material, MeshBasicMaterial, MeshPhongMaterial, Side, Texture,
+};
+use distributed_game_three::three_rs_wasm::math::{Color, Frustum, Quaternion, Vector3};
+use distributed_game_three::three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D};
+use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
+use distributed_game_three::{RendererConfig, THREE_RS_REV};
 use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::{
     floor_patch, pit_room, terrain, FloorPatch, PitRoomContext, Ramp, RoomTerrain, DOOR_HALF,
     ROOM_SIZE, WALL_HEIGHT,
 };
 use serde::Deserialize;
-use three_rs_wasm::attribute::BufferAttribute;
-use three_rs_wasm::camera::{Camera, PerspectiveCamera};
-use three_rs_wasm::geometry::{Attribute, BoxGeometry, BufferGeometry, SphereGeometry};
-use three_rs_wasm::material::{Material, MeshBasicMaterial, MeshPhongMaterial, Side, Texture};
-use three_rs_wasm::math::{Color, Frustum, Quaternion, Vector3};
-use three_rs_wasm::render_target::{RenderTarget, RenderTargetOptions};
-use three_rs_wasm::renderer::Renderer;
-use three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D, Scene, ToneMapping};
-use three_rs_wasm::shader::ShaderProgram;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen::JsCast;
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
 use crate::step::step_components;
 use crate::terrain_mesh::visible_terrain;
 use crate::wall_layout::wall_pieces;
 
-/// `takahirox/three-rs-wasm` commit this crate links.
-const THREE_RS_REV: &str = "e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e";
 /// Rooms kept around the authority room (2 → a 5×5, matching the Babylon page).
 const ROOM_VIEW: i32 = 2;
 const EYE: f64 = 1.6;
@@ -62,6 +62,7 @@ pub fn pit_step_fields(
 #[wasm_bindgen]
 pub struct PitRenderer {
     inner: Rc<RefCell<Inner>>,
+    listeners: Option<CanvasListeners>,
 }
 
 #[wasm_bindgen]
@@ -77,8 +78,30 @@ impl PitRenderer {
             .await
             .map_err(|err| JsValue::from_str(&err))?;
         let inner = Rc::new(RefCell::new(inner));
-        listen(&canvas, &inner)?;
-        Ok(Self { inner })
+        let listeners = listen(&canvas, &inner)?;
+        Ok(Self {
+            inner,
+            listeners: Some(listeners),
+        })
+    }
+
+    /// Drop canvas listeners so a later [`Self::mount`] on the same canvas
+    /// sees one response per gesture.
+    pub fn dispose(&mut self) {
+        self.listeners.take();
+    }
+
+    /// Pin Babylon alpha/beta/radius and clear inertial orbit.
+    #[wasm_bindgen(js_name = setCamera)]
+    pub fn set_camera(&self, alpha: f64, beta: f64, radius: f64) {
+        let mut inner = self.inner.borrow_mut();
+        inner.orbit_yaw = alpha + std::f64::consts::FRAC_PI_2;
+        inner.orbit_pitch = (std::f64::consts::FRAC_PI_2 - beta).clamp(
+            std::f64::consts::FRAC_PI_2 - 1.45,
+            std::f64::consts::FRAC_PI_2 - 0.01,
+        );
+        inner.distance = radius.clamp(6.0, 60.0);
+        inner.orbit_pending = Vector3::ZERO;
     }
 
     /// # Errors
@@ -143,7 +166,7 @@ impl PitRenderer {
     /// Project a game point onto the CSS canvas, using the last rendered camera.
     pub fn project(&self, x: f64, up: f64, y: f64) -> Vec<f64> {
         let inner = self.inner.borrow();
-        let Ok(node) = inner.scene.get(inner.camera) else {
+        let Ok(node) = inner.gpu.scene().get(inner.gpu.camera_node()) else {
             return Vec::new();
         };
         let NodeKind::Camera(Camera::Perspective(camera)) = &node.kind else {
@@ -161,8 +184,8 @@ impl PitRenderer {
             return Vec::new();
         }
         vec![
-            (ndc.x + 1.0) * 0.5 * inner.canvas.client_width() as f64,
-            (1.0 - ndc.y) * 0.5 * inner.canvas.client_height() as f64,
+            (ndc.x + 1.0) * 0.5 * inner.gpu.canvas().client_width() as f64,
+            (1.0 - ndc.y) * 0.5 * inner.gpu.canvas().client_height() as f64,
         ]
     }
 
@@ -260,7 +283,7 @@ impl PitRenderer {
     /// Number of triangles in the visible meshes intersecting the camera frustum.
     pub fn triangles(&self) -> usize {
         let inner = self.inner.borrow();
-        let Ok(camera_node) = inner.scene.get(inner.camera) else {
+        let Ok(camera_node) = inner.gpu.scene().get(inner.gpu.camera_node()) else {
             return 0;
         };
         let NodeKind::Camera(Camera::Perspective(camera)) = &camera_node.kind else {
@@ -271,12 +294,13 @@ impl PitRenderer {
         };
         let frustum = Frustum::from_projection(projection * camera_node.matrix_world.inverse());
         inner
-            .scene
+            .gpu
+            .scene()
             .roots()
             .into_iter()
-            .filter_map(|root| inner.scene.traverse(root, true).ok())
+            .filter_map(|root| inner.gpu.scene().traverse(root, true).ok())
             .flatten()
-            .filter_map(|handle| inner.scene.get(handle).ok())
+            .filter_map(|handle| inner.gpu.scene().get(handle).ok())
             .filter_map(|node| {
                 let geometry = node.geometry()?;
                 if node.frustum_culled
@@ -303,10 +327,31 @@ impl PitRenderer {
     }
 
     pub fn info(&self) -> String {
-        let frames = self.inner.borrow().frames;
+        let inner = self.inner.borrow();
         format!(
-            "three-rs-wasm {THREE_RS_REV} · wgpu 26 WebGPU (vendor depthSlice patch not applied) · frame {frames}"
+            "three-rs-wasm {THREE_RS_REV} · wgpu 26 {} (vendor depthSlice patch not applied) · frame {}",
+            inner.gpu.device_info(),
+            inner.frames
         )
+    }
+
+    /// Offscreen RGBA8 of the current camera. Width and height are the first
+    /// eight bytes, little-endian, then tightly packed pixels.
+    ///
+    /// # Errors
+    ///
+    /// A string when the target cannot be copied.
+    pub async fn readback(&self) -> Result<Vec<u8>, JsValue> {
+        let pending = self
+            .inner
+            .borrow_mut()
+            .gpu
+            .begin_readback()
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        pending
+            .finish()
+            .await
+            .map_err(|err| JsValue::from_str(&err.to_string()))
     }
 }
 
@@ -344,12 +389,7 @@ struct Body {
 }
 
 struct Inner {
-    canvas: HtmlCanvasElement,
-    renderer: Renderer,
-    surface: wgpu::Surface<'static>,
-    configuration: wgpu::SurfaceConfiguration,
-    target: RenderTarget,
-    scene: Scene,
+    gpu: GpuApp,
     camera: Object3D,
     box_geom: Arc<BufferGeometry>,
     sphere_geom: Arc<BufferGeometry>,
@@ -358,8 +398,6 @@ struct Inner {
     columns: [Arc<BufferGeometry>; 3],
     trees: [Arc<BufferGeometry>; 3],
     grid: Arc<Texture>,
-    hemi: Object3D,
-    sun: Object3D,
     sky: Sky,
     fog_program: Arc<ShaderProgram>,
     tint: u32,
@@ -393,69 +431,37 @@ struct Inner {
 
 impl Inner {
     async fn mount(canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let (width, height) = pixel_size(&canvas);
-        canvas.set_width(width);
-        canvas.set_height(height);
-        let renderer = Renderer::new().await.map_err(|err| {
-            format!("WebGPU adapter unavailable ({err}). three-rs-wasm has no WebGL2 fallback")
-        })?;
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::BROWSER_WEBGPU,
-            ..Default::default()
-        });
-        let surface = instance
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+        let mut lighting = distributed_game_three::LightingConfig::outdoor();
+        lighting.sky = 0xffffff;
+        lighting.ground = 0x000000;
+        lighting.hemi_intensity = 0.65;
+        lighting.sun_color = 0xffffff;
+        lighting.sun_intensity = 0.6;
+        lighting.sun_position = distributed_game_three::Vec3::new(20.0, 50.0, 15.0);
+        let config = RendererConfig {
+            fov: 0.8_f64.to_degrees(),
+            samples: 4,
+            srgb: false,
+            lighting,
+            orbit_distance: 20.0,
+            ..RendererConfig::default()
+        };
+        let gpu = GpuApp::mount(canvas, config)
+            .await
             .map_err(|err| err.to_string())?;
-        let configuration = surface
-            .get_default_config(&renderer.adapter, width, height)
-            .ok_or_else(|| "WebGPU canvas surface is unavailable".to_owned())?;
-        surface.configure(&renderer.device, &configuration);
-        let mut target = RenderTarget::with_options(
-            &renderer.device,
-            width,
-            height,
-            RenderTargetOptions {
-                samples: 4,
-                // Babylon StandardMaterial uses the palette directly in its
-                // WebGL color buffer. Match that presentation in an unorm view,
-                // including the alpha blend and fog, without gamma encoding.
-                format: configuration.format,
-                encode_srgb: false,
-                ..Default::default()
-            },
-        )
-        .map_err(|err| err.to_string())?;
-        target.set_canvas(true);
-
         let fog_program = Arc::new(
-            ShaderProgram::with_output(&renderer, RADIAL_FOG)
+            gpu.compile_output_shader(RADIAL_FOG)
                 .await
                 .map_err(|err| err.to_string())?,
         );
-        let mut scene = Scene::new();
-        scene.background = palette(0x120f14);
-        let camera = scene.insert(NodeKind::Camera(Camera::Perspective(PerspectiveCamera {
-            aspect: (width as f64) / (height as f64),
-            fov: 0.8_f64.to_degrees(),
-            near: 0.05,
-            far: 4000.0,
-            ..Default::default()
-        })));
-        let hemi = scene.insert(NodeKind::Light(Light::Hemisphere {
-            sky: Color::WHITE,
-            ground: Color::BLACK,
-            intensity: 0.65,
-        }));
-        scene.get_mut(hemi).map_err(|err| err.to_string())?.position = Vector3::Y;
-        let sun = scene.insert(NodeKind::Light(Light::Directional {
-            color: Color::WHITE,
-            intensity: 0.6,
-            target: Vector3::ZERO,
-        }));
-        scene.get_mut(sun).map_err(|err| err.to_string())?.position =
-            Vector3::new(20.0, 50.0, 15.0);
+        let camera = gpu.camera_node();
+        let hemi = gpu.hemi_node();
+        let sun = gpu.sun_node();
+        let _ = (hemi, sun);
 
-        let mut box_geometry = BoxGeometry::build(1.0, 1.0, 1.0).map_err(|err| err.to_string())?;
+        let mut box_geometry =
+            distributed_game_three::three_rs_wasm::geometry::BoxGeometry::build(1.0, 1.0, 1.0)
+                .map_err(|err| err.to_string())?;
         box_geometry
             .compute_bounding_sphere()
             .map_err(|err| err.to_string())?;
@@ -474,12 +480,7 @@ impl Inner {
         )?);
         let mob_round = [round_levels(0.8, 0.0, 2.0)?, round_levels(1.2, 0.48, 2.8)?];
         Ok(Self {
-            canvas,
-            renderer,
-            surface,
-            configuration,
-            target,
-            scene,
+            gpu,
             camera,
             box_geom,
             sphere_geom,
@@ -492,8 +493,6 @@ impl Inner {
             columns,
             trees,
             grid,
-            hemi,
-            sun,
             sky: Sky::default(),
             fog_program,
             tint: 0,
@@ -565,7 +564,8 @@ impl Inner {
             .collect();
         for room in stale {
             if let Some(chunk) = self.rooms.remove(&room) {
-                self.scene
+                self.gpu
+                    .scene_mut()
                     .dispose(chunk.root)
                     .map_err(|err| err.to_string())?;
             }
@@ -578,7 +578,8 @@ impl Inner {
             self.rooms.insert(room, chunk);
         }
         for (&(rx, ry), chunk) in &self.rooms {
-            self.scene
+            self.gpu
+                .scene_mut()
                 .get_mut(chunk.root)
                 .map_err(|err| err.to_string())?
                 .position = Vector3::new(
@@ -594,9 +595,13 @@ impl Inner {
         let ctx = PitRoomContext { seed, x, y };
         let layout = pit_room(&ctx);
         let ground = terrain(&ctx);
-        let root = self.scene.insert(NodeKind::Group);
+        let root = self.gpu.scene_mut().insert(NodeKind::Group);
         {
-            let node = self.scene.get_mut(root).map_err(|err| err.to_string())?;
+            let node = self
+                .gpu
+                .scene_mut()
+                .get_mut(root)
+                .map_err(|err| err.to_string())?;
             node.name = format!("pit.{x}.{y}");
             node.scale.z = -1.0;
         }
@@ -786,7 +791,8 @@ impl Inner {
             .collect();
         for key in stale {
             if let Some(body) = self.bodies.remove(&key) {
-                self.scene
+                self.gpu
+                    .scene_mut()
                     .dispose(body.root)
                     .map_err(|err| err.to_string())?;
             }
@@ -816,11 +822,12 @@ impl Inner {
         let height = if mob { mob_height(entity.tier) } else { 1.8 };
         if rebuild {
             if let Some(previous) = self.bodies.remove(&entity.k) {
-                self.scene
+                self.gpu
+                    .scene_mut()
                     .dispose(previous.root)
                     .map_err(|err| err.to_string())?;
             }
-            let root = self.scene.insert(NodeKind::Group);
+            let root = self.gpu.scene_mut().insert(NodeKind::Group);
             let (geometry, scale) = if mob {
                 let r = mob_radius(entity.tier);
                 if entity.tier >= 3 {
@@ -904,8 +911,11 @@ impl Inner {
             let bar = if ghost {
                 None
             } else {
-                let group = self.scene.insert(NodeKind::Group);
-                self.scene.add(root, group).map_err(|err| err.to_string())?;
+                let group = self.gpu.scene_mut().insert(NodeKind::Group);
+                self.gpu
+                    .scene_mut()
+                    .add(root, group)
+                    .map_err(|err| err.to_string())?;
                 let back_mat = self.material(0x1b1b1b);
                 self.spawn_material(
                     group,
@@ -968,7 +978,8 @@ impl Inner {
             entity.ry as f64 * ROOM_SIZE as f64 + entity.y as f64,
         );
         let eye = self
-            .scene
+            .gpu
+            .scene_mut()
             .get(self.camera)
             .map_err(|err| err.to_string())?
             .position;
@@ -977,14 +988,16 @@ impl Inner {
             .get_mut(&entity.k)
             .ok_or_else(|| format!("missing body {}", entity.k))?;
         let root = self
-            .scene
+            .gpu
+            .scene_mut()
             .get_mut(body.root)
             .map_err(|err| err.to_string())?;
         root.position = position;
         root.visible = true;
         let hide = entity.mine && self.first_person;
         let mesh = self
-            .scene
+            .gpu
+            .scene_mut()
             .get_mut(body.mesh)
             .map_err(|err| err.to_string())?;
         mesh.visible = !hide;
@@ -1016,7 +1029,11 @@ impl Inner {
         }
         let face = entity.face as f64;
         if let Some(nose) = body.nose {
-            let node = self.scene.get_mut(nose).map_err(|err| err.to_string())?;
+            let node = self
+                .gpu
+                .scene_mut()
+                .get_mut(nose)
+                .map_err(|err| err.to_string())?;
             node.visible = !hide && !entity.dead;
             node.position = Vector3::new(face.cos() * 0.5, 1.3, -face.sin() * 0.5);
             node.quaternion = Quaternion::from_rotation_y(face);
@@ -1029,13 +1046,21 @@ impl Inner {
                 -std::f64::consts::PI / 2.5
             };
             let a = face + sweep;
-            let node = self.scene.get_mut(blade).map_err(|err| err.to_string())?;
+            let node = self
+                .gpu
+                .scene_mut()
+                .get_mut(blade)
+                .map_err(|err| err.to_string())?;
             node.visible = !entity.dead;
             node.position = Vector3::new(a.cos() * 0.8, 1.0, -a.sin() * 0.8);
             node.quaternion = Quaternion::from_rotation_y(a);
         }
         if let Some(swing) = body.swing {
-            let node = self.scene.get_mut(swing).map_err(|err| err.to_string())?;
+            let node = self
+                .gpu
+                .scene_mut()
+                .get_mut(swing)
+                .map_err(|err| err.to_string())?;
             node.visible = entity.swing > 0 && !entity.dead;
             node.position.y = 0.05 - base;
             node.quaternion = Quaternion::from_rotation_y(face);
@@ -1054,7 +1079,8 @@ impl Inner {
                 segments: SLAM_SEGMENTS as u8,
             };
             for handle in [outline, fill] {
-                self.scene
+                self.gpu
+                    .scene_mut()
                     .get_mut(handle)
                     .map_err(|err| err.to_string())?
                     .visible = winding;
@@ -1073,7 +1099,8 @@ impl Inner {
                     };
                     let geom = area.geometry(1.0, 0.05)?;
                     if let NodeKind::Mesh(mesh) = &mut self
-                        .scene
+                        .gpu
+                        .scene_mut()
                         .get_mut(outline)
                         .map_err(|err| err.to_string())?
                         .kind
@@ -1087,7 +1114,8 @@ impl Inner {
                     if (progress - area.progress).abs() > 0.001 {
                         let geom = area.geometry(progress, 0.06)?;
                         if let NodeKind::Mesh(mesh) = &mut self
-                            .scene
+                            .gpu
+                            .scene_mut()
                             .get_mut(fill)
                             .map_err(|err| err.to_string())?
                             .kind
@@ -1108,16 +1136,28 @@ impl Inner {
                 (entity.hp / 100.0).clamp(0.0, 1.0)
             };
             body.hp_shown += (target - body.hp_shown) * (1.0 - (-dt_ms / 90.0).exp());
-            let node = self.scene.get_mut(bar).map_err(|err| err.to_string())?;
+            let node = self
+                .gpu
+                .scene_mut()
+                .get_mut(bar)
+                .map_err(|err| err.to_string())?;
             node.position.y = if mob { height + 0.35 } else { 2.05 };
             node.visible = !hide;
-            let node = self.scene.get_mut(fill).map_err(|err| err.to_string())?;
+            let node = self
+                .gpu
+                .scene_mut()
+                .get_mut(fill)
+                .map_err(|err| err.to_string())?;
             node.position = Vector3::new(-0.58 + 0.58 * body.hp_shown, 0.0, 0.02);
             node.scale = Vector3::new((1.16 * body.hp_shown).max(0.001), 0.1, 0.02);
             node.visible = body.hp_shown > 0.002;
         }
         if let Some(ring) = body.ring {
-            let node = self.scene.get_mut(ring).map_err(|err| err.to_string())?;
+            let node = self
+                .gpu
+                .scene_mut()
+                .get_mut(ring)
+                .map_err(|err| err.to_string())?;
             node.visible = entity.interest > 0.0;
             node.scale = Vector3::splat(entity.interest);
             node.position.y = 0.03 - base;
@@ -1173,7 +1213,11 @@ impl Inner {
             } else if effect.opacity != opacity {
                 let material = self.overlay_material(row.color, opacity);
                 for &mesh in &effect.slot.meshes {
-                    let node = self.scene.get_mut(mesh).map_err(|err| err.to_string())?;
+                    let node = self
+                        .gpu
+                        .scene_mut()
+                        .get_mut(mesh)
+                        .map_err(|err| err.to_string())?;
                     if node.visible {
                         if let NodeKind::Mesh(mesh) = &mut node.kind {
                             mesh.materials[0] = Arc::clone(&material);
@@ -1182,7 +1226,8 @@ impl Inner {
                 }
                 effect.opacity = opacity;
             }
-            self.scene
+            self.gpu
+                .scene_mut()
                 .get_mut(effect.slot.root)
                 .map_err(|err| err.to_string())?
                 .position = origin;
@@ -1198,12 +1243,13 @@ impl Inner {
         } else {
             self.effect_pool.created += 1;
             EffectSlot {
-                root: self.scene.insert(NodeKind::Group),
+                root: self.gpu.scene_mut().insert(NodeKind::Group),
                 meshes: Vec::new(),
                 kind,
             }
         };
-        self.scene
+        self.gpu
+            .scene_mut()
             .get_mut(slot.root)
             .map_err(|err| err.to_string())?
             .visible = true;
@@ -1215,11 +1261,13 @@ impl Inner {
         // Retain the normal peak, as the Babylon pools do, but never retain
         // an unbounded number of nodes after a multiplayer burst.
         if free.len() >= slot.kind.retained() {
-            self.scene
+            self.gpu
+                .scene_mut()
                 .dispose(slot.root)
                 .map_err(|err| err.to_string())?;
         } else {
-            self.scene
+            self.gpu
+                .scene_mut()
                 .get_mut(slot.root)
                 .map_err(|err| err.to_string())?
                 .visible = false;
@@ -1298,7 +1346,11 @@ impl Inner {
             self.effect_pool.meshes += 1;
         }
         for (i, &handle) in slot.meshes.iter().enumerate() {
-            let node = self.scene.get_mut(handle).map_err(|err| err.to_string())?;
+            let node = self
+                .gpu
+                .scene_mut()
+                .get_mut(handle)
+                .map_err(|err| err.to_string())?;
             node.visible = i < poses.len();
             if let Some(&(position, scale, rotation)) = poses.get(i) {
                 node.position = position;
@@ -1345,37 +1397,42 @@ impl Inner {
         self.place_camera()?;
         self.update_lods()?;
         let camera_position = self
-            .scene
+            .gpu
+            .scene_mut()
             .get(self.camera)
             .map_err(|err| err.to_string())?
             .position;
         for body in self.bodies.values() {
             if let Some((bar, _)) = body.bar {
-                self.scene
+                self.gpu
+                    .scene_mut()
                     .look_at(bar, camera_position)
                     .map_err(|err| err.to_string())?;
             }
         }
         let sky = self.sky;
-        self.scene.background = sky.color;
+        self.gpu.scene_mut().background = sky.color;
         let near = sky.clear_m
             + if self.first_person {
                 0.0
             } else {
                 self.distance
             };
-        self.scene.fog = Some(Fog::Linear {
+        self.gpu.scene_mut().fog = Some(Fog::Linear {
             color: sky.color,
             near,
             far: near + sky.fade_m,
         });
+        let hemi = self.gpu.hemi_node();
+        let sun = self.gpu.sun_node();
         if let NodeKind::Light(Light::Hemisphere {
             sky: color,
             intensity,
             ..
         }) = &mut self
-            .scene
-            .get_mut(self.hemi)
+            .gpu
+            .scene_mut()
+            .get_mut(hemi)
             .map_err(|err| err.to_string())?
             .kind
         {
@@ -1385,54 +1442,39 @@ impl Inner {
         if let NodeKind::Light(Light::Directional {
             color, intensity, ..
         }) = &mut self
-            .scene
-            .get_mut(self.sun)
+            .gpu
+            .scene_mut()
+            .get_mut(sun)
             .map_err(|err| err.to_string())?
             .kind
         {
             *color = sky.tint;
             *intensity = std::f64::consts::PI * 0.6 * sky.light;
         }
-        self.renderer
-            .render(&mut self.scene, self.camera, &self.target)
-            .map_err(|err| err.to_string())?;
-        let frame = self
-            .surface
-            .get_current_texture()
-            .map_err(|err| err.to_string())?;
-        let format = self.configuration.format;
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(format),
-            ..Default::default()
-        });
-        self.renderer.blit_with_tone_mapping(
-            &self.target,
-            &view,
-            format,
-            self.scene.exposure,
-            ToneMapping::None,
-        );
-        frame.present();
-        self.frames = self.frames.wrapping_add(1);
+        self.gpu.present().map_err(|err| err.to_string())?;
+        self.frames = self.gpu.frames();
         Ok(())
     }
 
     fn update_lods(&mut self) -> Result<(), String> {
         let eye = self
-            .scene
+            .gpu
+            .scene_mut()
             .get(self.camera)
             .map_err(|err| err.to_string())?
             .position;
         self.lod_counts = [0; 3];
         for room in self.rooms.values_mut() {
             let root = self
-                .scene
+                .gpu
+                .scene_mut()
                 .get(room.root)
                 .map_err(|err| err.to_string())?
                 .position;
             for prop in &mut room.lods {
                 let node = self
-                    .scene
+                    .gpu
+                    .scene_mut()
                     .get_mut(prop.node)
                     .map_err(|err| err.to_string())?;
                 let position =
@@ -1456,26 +1498,14 @@ impl Inner {
     }
 
     fn resize(&mut self) -> Result<(), String> {
-        let (width, height) = pixel_size(&self.canvas);
-        if width == self.configuration.width && height == self.configuration.height {
-            return Ok(());
-        }
-        self.canvas.set_width(width);
-        self.canvas.set_height(height);
-        self.target
-            .set_size(&self.renderer.device, width, height)
-            .map_err(|err| err.to_string())?;
-        self.configuration.width = width;
-        self.configuration.height = height;
-        self.surface
-            .configure(&self.renderer.device, &self.configuration);
-        Ok(())
+        self.gpu.resize_to_canvas().map_err(|err| err.to_string())
     }
 
     fn place_camera(&mut self) -> Result<(), String> {
-        let (width, height) = (self.configuration.width, self.configuration.height);
+        let (width, height) = (self.gpu.size().0, self.gpu.size().1);
         if let NodeKind::Camera(Camera::Perspective(camera)) = &mut self
-            .scene
+            .gpu
+            .scene_mut()
             .get_mut(self.camera)
             .map_err(|err| err.to_string())?
             .kind
@@ -1496,11 +1526,13 @@ impl Inner {
                 self.look_pitch.sin(),
                 -self.look_yaw.sin() * flat,
             );
-            self.scene
+            self.gpu
+                .scene_mut()
                 .get_mut(self.camera)
                 .map_err(|err| err.to_string())?
                 .position = eye;
-            self.scene
+            self.gpu
+                .scene_mut()
                 .look_at(self.camera, eye + dir)
                 .map_err(|err| err.to_string())?;
         } else {
@@ -1510,16 +1542,19 @@ impl Inner {
                 self.distance * self.orbit_pitch.sin(),
                 horizontal * self.orbit_yaw.cos(),
             );
-            self.scene
+            self.gpu
+                .scene_mut()
                 .get_mut(self.camera)
                 .map_err(|err| err.to_string())?
                 .position = target + offset;
-            self.scene
+            self.gpu
+                .scene_mut()
                 .look_at(self.camera, target)
                 .map_err(|err| err.to_string())?;
         }
         let camera = self
-            .scene
+            .gpu
+            .scene_mut()
             .get_mut(self.camera)
             .map_err(|err| err.to_string())?;
         camera.position += camera.quaternion * Vector3::new(self.shake.x, self.shake.y, 0.0);
@@ -1687,12 +1722,18 @@ impl Inner {
         pose: Pose,
     ) -> Result<Object3D, String> {
         let handle = self
-            .scene
+            .gpu
+            .scene_mut()
             .insert(NodeKind::Mesh(Mesh::new(geometry, material)));
-        self.scene
+        self.gpu
+            .scene_mut()
             .add(parent, handle)
             .map_err(|err| err.to_string())?;
-        let node = self.scene.get_mut(handle).map_err(|err| err.to_string())?;
+        let node = self
+            .gpu
+            .scene_mut()
+            .get_mut(handle)
+            .map_err(|err| err.to_string())?;
         node.position = pose.position;
         node.scale = pose.scale;
         node.quaternion = Quaternion::from_rotation_y(pose.yaw);
@@ -1902,8 +1943,8 @@ fn grid_texture() -> Result<Texture, String> {
     }
     let mut texture = Texture::from_rgba(SIZE, SIZE, rgba, false).map_err(|err| err.to_string())?;
     texture.anisotropy = 8;
-    texture.min_filter = Some(three_rs_wasm::material::Filter::Linear);
-    texture.mipmap_filter = Some(three_rs_wasm::material::Filter::Linear);
+    texture.min_filter = Some(distributed_game_three::three_rs_wasm::material::Filter::Linear);
+    texture.mipmap_filter = Some(distributed_game_three::three_rs_wasm::material::Filter::Linear);
     Ok(texture)
 }
 
@@ -2077,7 +2118,7 @@ fn mix_hex(base: u32, tint: u32) -> u32 {
 }
 
 fn overlay_properties(
-    properties: &mut three_rs_wasm::material::MaterialProperties,
+    properties: &mut distributed_game_three::three_rs_wasm::material::MaterialProperties,
     color: u32,
     opacity: f64,
     fog: &Arc<ShaderProgram>,
@@ -2286,92 +2327,66 @@ fn mesh_from(
     Ok(geometry)
 }
 
-fn pixel_size(canvas: &HtmlCanvasElement) -> (u32, u32) {
-    let ratio = web_sys::window()
-        .map(|window| window.device_pixel_ratio())
-        .unwrap_or(1.0);
-    let width = ((canvas.client_width().max(1) as f64) * ratio)
-        .round()
-        .max(1.0) as u32;
-    let height = ((canvas.client_height().max(1) as f64) * ratio)
-        .round()
-        .max(1.0) as u32;
-    (width, height)
-}
-
-/// Page-lifetime listeners. The closures are forgotten so the canvas can keep
-/// calling them; the renderer lives as long as the page.
-fn listen(canvas: &HtmlCanvasElement, inner: &Rc<RefCell<Inner>>) -> Result<(), JsValue> {
+/// Canvas listeners owned by [`PitRenderer`]. Dropping the guard removes
+/// them so a remount sees one orbit response per gesture.
+fn listen(
+    canvas: &HtmlCanvasElement,
+    inner: &Rc<RefCell<Inner>>,
+) -> Result<CanvasListeners, JsValue> {
     let drag_state = Rc::clone(inner);
     let drag_canvas = canvas.clone();
-    let down = Closure::wrap(Box::new(move |event: PointerEvent| {
-        if event.button() != 0 {
-            return;
-        }
-        let Ok(mut state) = drag_state.try_borrow_mut() else {
-            return;
-        };
-        if state.first_person {
-            return;
-        }
-        state.dragging = Some((event.pointer_id(), event.client_x(), event.client_y()));
-        let _ = drag_canvas.set_pointer_capture(event.pointer_id());
-    }) as Box<dyn FnMut(PointerEvent)>);
-    canvas.add_event_listener_with_callback("pointerdown", down.as_ref().unchecked_ref())?;
-    down.forget();
-
     let move_state = Rc::clone(inner);
-    let pointer_move = Closure::wrap(Box::new(move |event: PointerEvent| {
-        let Ok(mut state) = move_state.try_borrow_mut() else {
-            return;
-        };
-        let Some((id, x, y)) = state.dragging else {
-            return;
-        };
-        if event.pointer_id() != id {
-            return;
-        }
-        let dx = (event.client_x() - x) as f64;
-        let dy = (event.client_y() - y) as f64;
-        state.dragging = Some((id, event.client_x(), event.client_y()));
-        state.drag(dx, dy);
-    }) as Box<dyn FnMut(PointerEvent)>);
-    canvas
-        .add_event_listener_with_callback("pointermove", pointer_move.as_ref().unchecked_ref())?;
-    pointer_move.forget();
-
     let up_state = Rc::clone(inner);
-    let up = Closure::wrap(Box::new(move |event: PointerEvent| {
-        let Ok(mut state) = up_state.try_borrow_mut() else {
-            return;
-        };
-        if state
-            .dragging
-            .is_some_and(|(id, _, _)| id == event.pointer_id())
-        {
-            state.dragging = None;
-        }
-    }) as Box<dyn FnMut(PointerEvent)>);
-    canvas.add_event_listener_with_callback("pointerup", up.as_ref().unchecked_ref())?;
-    canvas.add_event_listener_with_callback("pointercancel", up.as_ref().unchecked_ref())?;
-    up.forget();
-
     let wheel_state = Rc::clone(inner);
-    let wheel = Closure::wrap(Box::new(move |event: WheelEvent| {
-        event.prevent_default();
-        let Ok(mut state) = wheel_state.try_borrow_mut() else {
-            return;
-        };
-        let scale = if event.delta_mode() == 1 { 40.0 } else { 1.0 };
-        state.zoom(event.delta_y() * scale);
-    }) as Box<dyn FnMut(WheelEvent)>);
-    let options = web_sys::AddEventListenerOptions::new();
-    options.set_passive(false);
-    canvas.add_event_listener_with_callback_and_add_event_listener_options(
-        "wheel",
-        wheel.as_ref().unchecked_ref(),
-        &options,
-    )?;
-    wheel.forget();
-    Ok(())
+    listen_canvas(
+        canvas,
+        move |event: PointerEvent| {
+            if event.button() != 0 {
+                return;
+            }
+            let Ok(mut state) = drag_state.try_borrow_mut() else {
+                return;
+            };
+            if state.first_person {
+                return;
+            }
+            state.dragging = Some((event.pointer_id(), event.client_x(), event.client_y()));
+            let _ = drag_canvas.set_pointer_capture(event.pointer_id());
+        },
+        move |event: PointerEvent| {
+            let Ok(mut state) = move_state.try_borrow_mut() else {
+                return;
+            };
+            let Some((id, x, y)) = state.dragging else {
+                return;
+            };
+            if event.pointer_id() != id {
+                return;
+            }
+            let dx = (event.client_x() - x) as f64;
+            let dy = (event.client_y() - y) as f64;
+            state.dragging = Some((id, event.client_x(), event.client_y()));
+            state.drag(dx, dy);
+        },
+        move |event: PointerEvent| {
+            let Ok(mut state) = up_state.try_borrow_mut() else {
+                return;
+            };
+            if state
+                .dragging
+                .is_some_and(|(id, _, _)| id == event.pointer_id())
+            {
+                state.dragging = None;
+            }
+        },
+        move |event: WheelEvent| {
+            event.prevent_default();
+            let Ok(mut state) = wheel_state.try_borrow_mut() else {
+                return;
+            };
+            let scale = if event.delta_mode() == 1 { 40.0 } else { 1.0 };
+            state.zoom(event.delta_y() * scale);
+        },
+    )
+    .map_err(|err| JsValue::from_str(&err.to_string()))
 }

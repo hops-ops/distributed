@@ -1,6 +1,21 @@
 [workspace]
-members = ["tests/common", "examples/quickstart", "examples/transactional-query", "distributed_macros", "distributed_cli", "distributed_game", "distributed_leaderboard", "distributed_game_macros", "tests/fixtures/renamed-dependency"]
-exclude = ["tests/e2e-ui", "tests/celld/worker", "tests/celld/relay-worker", "tests/celld/alarm-worker", "tests/celld/fact-worker", "tests/celld/zone-worker", "tests/fixtures/wasm32-native-domain", "examples/game/server", "examples/game/renderer"]
+members = [
+    "distributed_cli",
+    "distributed_game",
+    "distributed_game_macros",
+    "distributed_game_three",
+    "distributed_game_toolkit",
+    "distributed_leaderboard",
+    "distributed_macros",
+    "distributed_mcp",
+    "distributed_toolkit",
+    "domains/*/rust",
+    "examples/quickstart",
+    "examples/transactional-query",
+    "tests/common",
+    "tests/fixtures/renamed-dependency",
+]
+exclude = ["tests/e2e-ui", "tests/celld/worker", "tests/celld/relay-worker", "tests/celld/alarm-worker", "tests/celld/fact-worker", "tests/celld/zone-worker", "tests/fixtures/wasm32-native-domain", "examples/game/server", "examples/game/renderer", "examples/game/three_scene"]
 resolver = "2"
 
 [workspace.package]
@@ -16,6 +31,82 @@ version = "0.1.0"
 path = "."
 default-features = false
 
+[workspace.dependencies.distributed_domain_access]
+version = "0.1.0"
+path = "domains/access/rust"
+
+[workspace.dependencies.distributed_domain_automation]
+version = "0.1.0"
+path = "domains/automation/rust"
+
+[workspace.dependencies.distributed_domain_billing]
+version = "0.1.0"
+path = "domains/billing/rust"
+
+[workspace.dependencies.distributed_domain_community]
+version = "0.1.0"
+path = "domains/community/rust"
+
+[workspace.dependencies.distributed_domain_content]
+version = "0.1.0"
+path = "domains/content/rust"
+
+[workspace.dependencies.distributed_domain_discovery]
+version = "0.1.0"
+path = "domains/discovery/rust"
+
+[workspace.dependencies.distributed_domain_economy]
+version = "0.1.0"
+path = "domains/economy/rust"
+
+[workspace.dependencies.distributed_domain_engagement]
+version = "0.1.0"
+path = "domains/engagement/rust"
+
+[workspace.dependencies.distributed_domain_groups]
+version = "0.1.0"
+path = "domains/groups/rust"
+
+[workspace.dependencies.distributed_domain_learning]
+version = "0.1.0"
+path = "domains/learning/rust"
+
+[workspace.dependencies.distributed_domain_matches]
+version = "0.1.0"
+path = "domains/matches/rust"
+
+[workspace.dependencies.distributed_domain_moderation]
+version = "0.1.0"
+path = "domains/moderation/rust"
+
+[workspace.dependencies.distributed_domain_nurture]
+version = "0.1.0"
+path = "domains/nurture/rust"
+
+[workspace.dependencies.distributed_domain_notifications]
+version = "0.1.0"
+path = "domains/notifications/rust"
+
+[workspace.dependencies.distributed_domain_players]
+version = "0.1.0"
+path = "domains/players/rust"
+
+[workspace.dependencies.distributed_domain_progression]
+version = "0.1.0"
+path = "domains/progression/rust"
+
+[workspace.dependencies.distributed_domain_relationships]
+version = "0.1.0"
+path = "domains/relationships/rust"
+
+[workspace.dependencies.distributed_domain_safety]
+version = "0.1.0"
+path = "domains/safety/rust"
+
+[workspace.dependencies.distributed_domain_support]
+version = "0.1.0"
+path = "domains/support/rust"
+
 [workspace.dependencies.distributed_game]
 version = "0.1.0"
 path = "distributed_game"
@@ -27,6 +118,11 @@ path = "distributed_game_macros"
 [workspace.dependencies.distributed_leaderboard]
 version = "0.1.0"
 path = "distributed_leaderboard"
+
+[workspace.dependencies.distributed_identity]
+version = "0.1.0"
+path = "domains/identity/rust"
+default-features = false
 
 [workspace.dependencies.distributed_macros]
 version = "0.1.0"
@@ -68,9 +164,15 @@ gateway-worker = ["gateway", "dep:worker", "dep:futures-channel"]
 # (snapshots, coalescing, live sharing; each still opt-in at runtime).
 gateway-graphql-native = ["gateway-native", "graphql", "dep:tokio-tungstenite"]
 metrics = []
+# Opt-in product analytics: `distributed::analytics` command capture, a
+# bounded background batcher, and PostHog / webhook sinks.
+analytics = ["runtime-tokio", "dep:reqwest"]
 diagnostics = ["http", "failure-logs"]
 failure-logs = ["common/failure-logs"]
 http = ["dep:axum", "dep:reqwest", "runtime-tokio"]
+# WebSocket and SSE broadcaster (`distributed::broadcast`): channel fan-out
+# on the event bus, Session-authorized subscribe, Axum routes.
+broadcast = ["http", "axum?/ws", "futures-util/sink"]
 # Knative: `bus::KnativeBus` (and its manifests) and the CloudEvents
 # ingress `microsvc::cloud_events_router`.
 knative = ["http"]

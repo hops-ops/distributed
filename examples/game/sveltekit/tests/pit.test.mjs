@@ -2,13 +2,13 @@
  * Headless SvelteKit demo (production build, real `game-demos mobpit`
  * services, real `mobpit-service`, Mob Pit's rooms on a multi-node celld):
  * dev session sign-in → the page joins the entrance room with a
- * session-minted ticket → keyboard movement → auto-hunt kills a mob → the
+ * session-minted ticket → keyboard movement → orbit and attack a mob → the
  * celld Crawler cell commits it, its domain event goes through the cell
  * outbox and celld's Queue to the services' relay, onto the bus, and is
  * projected into `player_stats` → the `@live` GraphQL queries (MyStats,
  * bound to the session; Leaderboard) update without a reload, for the
  * killer and for a second signed-in player → both players walk through
- * doorways into other rooms (one on another celld node: the debug overlay
+ * doorways into other rooms (one on another celld node: the live map
  * shows each room's node) → the room they left goes dormant, then asleep
  * on the live minimap (`zone_activities` @live) → walking back restores it
  * (toast, minimap active) → a player who reloads, or closes the browser and
@@ -40,6 +40,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import { KIND } from '../src/lib/generated/mobpit/index.ts';
 import { chromium } from 'playwright';
 
 import { startCelld } from '../../client/tests/helpers/celld.mjs';
@@ -113,20 +114,20 @@ const MAX_JUMP = 0.26;
  */
 async function walkThrough(page, side) {
 	const goal = { east: [21, 1.7], west: [-21, 1.7], north: [1.7, 21], south: [1.7, -21] }[side];
-	const room = () => page.evaluate(() => document.querySelector('canvas')?.dataset.room);
-	const world = () => page.evaluate(() => document.querySelector('canvas')?.dataset.world?.split(',').map(Number));
-	const deaths = () => page.evaluate(() => Number(document.querySelector('canvas')?.dataset.deaths ?? 0));
+	const room = () => page.evaluate(() => window.mobpit.pit.room());
+	const world = () => page.evaluate(() => Object.values(window.mobpit.pit.position()));
+	const deaths = () => page.evaluate(() => Number(window.pitTest.deaths ?? 0));
 	const from = await room();
 	for (let attempt = 1; ; attempt += 1) {
 		// Measured only on a walk you survive: a death respawns you at a
 		// spawn point (a cut by design, not a doorway jump).
-		await page.waitForFunction(() => document.querySelector('canvas')?.dataset.dead === 'false', null, { timeout: 15_000 });
+		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.dead === false, null, { timeout: 15_000 });
 		const died = await deaths();
-		await page.evaluate(() => (document.querySelector('canvas').dataset.jump = '0'));
+		await page.evaluate(() => (window.pitTest.jump = 0));
 		const before = await world();
 		const arrived = await walkInto(page, goal, room, from);
 		// The new room's first snapshot, then the held prediction resumes there.
-		await page.waitForSelector(`[data-testid=zone]:text-is("${arrived}")`, { timeout: 10_000 });
+		await page.waitForSelector(`[data-testid=zone]:text-is("${arrived}")`, { state: 'attached', timeout: 10_000 });
 		await page.waitForTimeout(500);
 		if ((await deaths()) !== died) {
 			assert.ok(attempt < 3, `died on every walk ${side} out of ${from}`);
@@ -134,17 +135,16 @@ async function walkThrough(page, side) {
 			if (arrived !== from) {
 				// Back (unmeasured), then the measured walk again.
 				const back = { east: [-21, 1.7], west: [21, 1.7], north: [1.7, -21], south: [1.7, 21] }[side];
-				await page.waitForFunction(() => document.querySelector('canvas')?.dataset.dead === 'false', null, { timeout: 15_000 });
+				await page.waitForFunction(() => window.mobpit.pit.me()?.fields.dead === false, null, { timeout: 15_000 });
 				assert.equal(await walkInto(page, back, room, arrived), from);
-				await page.waitForSelector(`[data-testid=zone]:text-is("${from}")`, { timeout: 10_000 });
+				await page.waitForSelector(`[data-testid=zone]:text-is("${from}")`, { state: 'attached', timeout: 10_000 });
 			}
 			continue;
 		}
-		const jump = Number(await page.evaluate(() => document.querySelector('canvas').dataset.jump));
+		const jump = Number(await page.evaluate(() => window.pitTest.jump));
 		const after = await world();
 		const [dx, dy] = { east: [1, 0], west: [-1, 0], north: [0, 1], south: [0, -1] }[side];
 		console.error(`doorway ${from} → ${arrived}: largest unexplained frame move ${jump} m, world ${before} → ${after}`);
-		if (jump > MAX_JUMP) console.error(`JUMP DEBUG ${await page.evaluate(() => JSON.stringify({ jump: document.querySelector('canvas').dataset.jumpDebug, failed: document.querySelector('canvas').dataset.handoffFailed, closed: document.querySelector('canvas').dataset.zoneClosed }))}`);
 		assert.ok(jump <= MAX_JUMP, `${from} → ${arrived}: the view jumped ${jump} m in one frame`);
 		// Moved on in the doorway's direction, a few metres, not a room.
 		const along = (after[0] - before[0]) * dx + (after[1] - before[1]) * dy;
@@ -164,8 +164,8 @@ async function walkInto(page, goal, room, from) {
 		for (const start = Date.now(); Date.now() - start < 60_000; ) {
 			const now = await room();
 			if (now !== from) return now;
-			me = await page.evaluate(() => document.querySelector('canvas')?.dataset.me);
-			const [x, y] = (me ?? '0,0').split(',').map(Number);
+			me = await position(page);
+			const [x, y] = me ?? [0, 0];
 			const keys = [];
 			if (goal[0] - x > 0.3) keys.push('KeyD');
 			if (goal[0] - x < -0.3) keys.push('KeyA');
@@ -189,8 +189,8 @@ async function walkTo(page, goal) {
 	};
 	try {
 		for (const start = Date.now(); Date.now() - start < 30_000; ) {
-			const me = await page.evaluate(() => document.querySelector('canvas')?.dataset.me);
-			const [x, y] = (me ?? '0,0').split(',').map(Number);
+			const me = await position(page);
+			const [x, y] = me ?? [0, 0];
 			if (Math.hypot(goal[0] - x, goal[1] - y) < 0.6) return;
 			const keys = [];
 			if (goal[0] - x > 0.3) keys.push('KeyD');
@@ -206,13 +206,84 @@ async function walkTo(page, goal) {
 	}
 }
 
-/** Rooms the page keeps awake (proximity wake). */
-const nearRooms = (page) => page.evaluate(() => (document.querySelector('[data-testid=near]')?.dataset.rooms ?? '').split(' ').filter(Boolean));
+// Observe the actual 3D client. Keep test counters, camera setup and combat
+// automation in Playwright, outside the player-facing render loop.
+function observeGame() {
+	let previous;
+	const metrics = { deaths: 0, jump: 0, swings: 0, saves: 0, corrections: 0 };
+	window.pitTest = metrics;
+	function sample(now) {
+		requestAnimationFrame(sample);
+		const game = window.mobpit;
+		const p = game?.pit.me()?.fields;
+		if (!p) return;
+		if (!metrics.ready) {
+			metrics.ready = true;
+			game.setCamera(-Math.PI / 2, ...game.cameraState().slice(1, 3));
+			game.pit.on('died', () => metrics.deaths++);
+			game.pit.on('saved', (s) => { if (s.ok) metrics.saves++; });
+			game.client.on('correction', () => metrics.corrections++);
+		}
+		const pos = game.pit.position();
+		const speed = Math.hypot(p.vx, p.vy);
+		const drawn = performance.now();
+		if (previous && pos) {
+			const dt = Math.max(now - previous.now, drawn - previous.drawn);
+			if (dt <= 50) {
+				const moved = Math.hypot(pos.x - previous.x, pos.y - previous.y);
+				metrics.jump = Math.max(metrics.jump, moved - Math.max(previous.speed, speed) * dt / 1000);
+			}
+		}
+		previous = pos && { ...pos, now, drawn, speed };
+		if (p.swing > 0) metrics.swings++;
+		const server = game.client.predictor?.authoritative();
+		if (server) metrics.ghostGap = Math.hypot(server.x - p.x, server.y - p.y);
+	}
+	requestAnimationFrame(sample);
+}
 
-/** The minimap's view of `zone` (the zone status read model, live). */
+// Follow the nearest live mob with the real orbit camera. W moves toward
+// it, Space swings the sword, and R fires along the camera heading.
+async function hunt(page, goal, ranged = false) {
+	const deadline = Date.now() + 90_000;
+	try {
+		while (!(await goal())) {
+			assert.ok(Date.now() < deadline, 'combat goal timed out');
+			const distance = await page.evaluate((kind) => {
+				const game = window.mobpit;
+				const me = game.pit.me()?.fields;
+				if (!me || me.dead) return;
+				const targets = game.client.render().filter(e => e.zoneId === game.pit.room() && e.kind === kind && !e.stale)
+					.map(({ fields: m }) => ({ dx: m.x - me.x, dy: m.y - me.y, d: Math.hypot(m.x - me.x, m.y - me.y) }));
+				const target = targets.sort((a, b) => a.d - b.d)[0];
+				if (!target) return;
+				game.setCamera(Math.atan2(-target.dy, -target.dx), ...game.cameraState().slice(1, 3));
+				return target.d;
+			}, KIND.mob);
+			if (distance > (ranged ? 3 : 1.25)) await page.keyboard.down('KeyW');
+			else await page.keyboard.up('KeyW');
+			if (ranged) await page.keyboard.press('KeyR');
+			else if (distance < 2) await page.keyboard.down('Space');
+			else await page.keyboard.up('Space');
+			await page.waitForTimeout(100);
+		}
+	} finally {
+		await page.keyboard.up('KeyW');
+		await page.keyboard.up('Space');
+		await page.evaluate(() => window.mobpit.setCamera(-Math.PI / 2, ...window.mobpit.cameraState().slice(1, 3)));
+	}
+}
+
+const position = (page) => page.evaluate(() => {
+	const me = window.mobpit?.pit.me()?.fields;
+	return me && [me.x, me.y];
+});
+const wakesRooms = (page) => page.evaluate(() => window.mobpit.pit.wakeRooms());
+const nearRooms = (page) => page.evaluate(() => Array.from(window.mobpit.pit.near()));
+
 const roomStatus = (page, zone) => page.getAttribute(`[data-testid="room-${zone}"]`, 'data-status');
 
-test('sign in, join, move, kill, walk through rooms on celld, live read models for two players', { timeout: 600_000 }, async () => {
+test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live scores to two players', { timeout: 600_000 }, async () => {
 	// The leaderboard is the Redis board the services write and
 	// mobpit-service serves through its GraphQL board roots.
 	const redisUrl = process.env.REDIS_URL;
@@ -289,10 +360,13 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		assert.equal(anonymous.status, 401);
 		assert.equal(anonymous.headers.get('cache-control'), 'no-store');
 
-		browser = await chromium.launch({ args: ["--mute-audio"] });
+		browser = await chromium.launch({
+			args: ['--mute-audio'],
+			...(process.env.MOBPIT_WEBGPU === '1' ? { channel: 'chromium', args: ['--mute-audio', '--enable-unsafe-webgpu'] } : {})
+		});
 		const errors = [];
 		const signIn = async (username) => {
-			const context = await browser.newContext();
+			const context = await browser.newContext({ viewport: { width: 920, height: 620 } });
 			const p = await context.newPage();
 			p.on('pageerror', (error) => errors.push(`${username} pageerror: ${error.message}`));
 			p.on('console', (message) => {
@@ -308,15 +382,32 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 				if (response.status() === 404 && new URL(response.url()).pathname === '/__distributed/lifecycle') return;
 				if (response.status() >= 400) errors.push(`${username} ${response.status()} ${response.url()}`);
 			});
+			await p.addInitScript(observeGame);
 			await p.goto(ORIGIN);
 			await p.fill('input[name=username]', username);
 			await p.click('[data-testid=signin]');
 			await p.waitForURL(`${ORIGIN}/pit`);
+			await p.waitForFunction(() => window.pitTest?.ready || document.querySelector('[role="alert"]'), null, { timeout: 60_000 });
+			assert.deepEqual(await p.locator('[role="alert"]').allTextContents(), []);
+			console.error('rendered', username, await p.locator('#stage').getAttribute('data-renderer'));
+			const scene = await p.evaluate(() => {
+				const g = window.mobpit;
+				return g.renderer ? g.renderer.triangles() : g.scene.getActiveMeshes().length;
+			});
+			assert.ok(scene > 0, 'the 3D renderer drew geometry');
 			assert.equal(await p.textContent('[data-testid=user]'), username);
 			return p;
 		};
 		const page = await signIn('ana');
-
+		console.error('session established');
+		const openMenu = async (p, panel) => {
+			await p.getByTestId('menu').click();
+			await p.getByRole('button', { name: panel, exact: true }).click();
+		};
+		const resume = async (p) => {
+			await p.getByRole('button', { name: 'Return to game' }).click();
+			await p.waitForFunction(() => document.activeElement === document.getElementById('stage'));
+		};
 		// With the session cookie: a ticket for the entrance (or a room the
 		// player rejoins); a smuggled principal, something that is not a room
 		// or a cross-site origin is refused.
@@ -333,61 +424,84 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		assert.equal((await ticket({ zone: 'pit.0.0' }, 'http://evil.example')).status, 403);
 
 		// HUD: connected to the entrance room, RTT measured, WASM prediction loaded.
-		await page.waitForSelector('[data-testid=status]:text-is("open")', { timeout: 30_000 });
+		await page.waitForSelector('[data-testid=status]:text-is("open")', { state: 'attached', timeout: 30_000 });
 		assert.equal(await page.textContent('[data-testid=zone]'), 'pit.0.0');
 		await page.waitForFunction(() => /^\d+$/.test(document.querySelector('[data-testid=rtt]')?.textContent ?? ''), null, { timeout: 10_000 });
-		await page.waitForSelector('[data-testid=prediction]:text-is("wasm")', { timeout: 10_000 });
+		await page.waitForFunction(() => window.mobpit.client.predictor?.active);
+
+		// The arena fills the viewport even when a menu is open. Demo UI
+		// is opt-in and the menu never fires a shot or changes game settings.
+		const viewport = page.viewportSize();
+		const arena = page.locator('#stage');
+		assert.deepEqual(await arena.boundingBox(), { x: 0, y: 0, ...viewport });
+		assert.equal(await page.getByTestId('community').isVisible(), false);
+		await openMenu(page, 'Inventory');
+		assert.equal(await page.getByRole('region', { name: 'Inventory' }).isVisible(), true);
+		assert.deepEqual(await arena.boundingBox(), { x: 0, y: 0, ...viewport });
+		await page.keyboard.press('KeyN');
+		assert.equal(await wakesRooms(page), true);
+		await page.keyboard.press('Escape');
+		await page.waitForSelector('dialog', { state: 'hidden' });
+		await page.waitForFunction(() => document.activeElement === document.getElementById('stage'));
 
 		// Movement (keyboard → predicted + authoritative position).
-		await page.waitForFunction(() => document.querySelector('canvas')?.dataset.me !== undefined, null, { timeout: 10_000 });
-		const start = await page.evaluate(() => document.querySelector('canvas').dataset.me.split(',').map(Number));
+		await page.waitForFunction(() => window.pitTest.ready, null, { timeout: 10_000 });
+		const start = await position(page);
 		await page.keyboard.down('KeyD');
-		await page.waitForTimeout(700);
+		await page.waitForFunction(([x, y]) => {
+			const me = window.mobpit.pit.me()?.fields;
+			return me && Math.hypot(me.x - x, me.y - y) > 0.5;
+		}, start, { timeout: 10_000 });
 		await page.keyboard.up('KeyD');
-		const moved = await page.evaluate(() => document.querySelector('canvas').dataset.me.split(',').map(Number));
+		const moved = await position(page);
 		assert.ok(moved[0] > start[0] + 0.5 || Math.hypot(moved[0] - start[0], moved[1] - start[1]) > 0.5, `moved ${start} → ${moved}`);
 
 		// Jump (Q): the predicted height rises and comes back to the floor.
 		await page.keyboard.down('KeyQ');
-		await page.waitForFunction(() => Number(document.querySelector('canvas')?.dataset.z ?? 0) > 0.5, null, { timeout: 5_000 });
+		await page.waitForFunction(() => Number(window.mobpit.pit.me()?.fields.z ?? 0) > 0.5, null, { timeout: 5_000 });
 		await page.keyboard.up('KeyQ');
-		await page.waitForFunction(() => Number(document.querySelector('canvas')?.dataset.z ?? 1) === 0, null, { timeout: 5_000 });
+		await page.waitForFunction(() => Number(window.mobpit.pit.me()?.fields.z ?? 1) === 0, null, { timeout: 5_000 });
 
 		// Network panel: the latency slider sets the rooms' simulated network
 		// (dev route → the cells worker's dev settings → every room on celld
 		// delays its sockets); the RTT rises, the server ghost trails the
 		// predicted player while walking, and it all drops back.
 		const rtt = () => page.textContent('[data-testid=rtt]').then(Number);
-		// The RTT is smoothed (1/8 per 500 ms ping) and seeded by the first
-		// sample, which can be slow while the page boots: let it settle to
-		// a loopback value before taking the baseline.
-		await page
-			.waitForFunction(() => Number(document.querySelector('[data-testid=rtt]')?.textContent) < 40, null, { timeout: 15_000 })
-			.catch(async (e) => {
-				throw new Error(`base rtt stayed ${await rtt()}: ${e}`);
-			});
-		const baseRtt = await rtt();
+		// The 3D frame time also contributes to the observed RTT. Measure the
+		// local baseline across several pings, then require the extra latency
+		// to appear and disappear relative to that same baseline.
+		const baseline = [];
+		for (let sample = 0; sample < 7; sample++) {
+			await page.waitForTimeout(550);
+			baseline.push(await rtt());
+		}
+		const baseRtt = baseline.sort((a, b) => a - b)[3];
+		assert.ok(Number.isFinite(baseRtt), 'room clock is synchronized');
 		assert.equal((await fetch(`${ORIGIN}/api/dev/netsim`)).status, 401, 'signed-out: no network control');
+		await openMenu(page, 'Network');
 		await page.locator('[data-testid=latency]').fill('100');
-		await page.waitForSelector('[data-testid=netsim-status]:text-is("applied to every room")', { timeout: 5_000 });
+		await resume(page);
+		await page.waitForSelector('[data-testid=netsim-status]:text-is("applied to every room")', { state: 'attached', timeout: 5_000 });
 		await page.waitForFunction((b) => Number(document.querySelector("[data-testid=rtt]")?.textContent) > b + 120, baseRtt, { timeout: 20_000 }).catch(async (e) => { throw new Error(`rtt stayed ${await rtt()} (base ${baseRtt}): ${e}`); });
 		await page.keyboard.down('KeyA');
-		await page.waitForFunction(() => Number(document.querySelector('canvas')?.dataset.ghostGap ?? 0) > 0.3, null, { timeout: 5_000 });
+		await page.waitForFunction(() => Number(window.pitTest.ghostGap ?? 0) > 0.3, null, { timeout: 5_000 });
 		await page.keyboard.up('KeyA');
 		console.error(`network panel: rtt ${baseRtt} → ${await rtt()} ms with 100 ms one way, ghost gap seen > 0.3 m`);
+		await openMenu(page, 'Network');
 		await page.locator('[data-testid=latency]').fill('0');
+		await resume(page);
 		await page.waitForFunction((b) => Number(document.querySelector('[data-testid=rtt]')?.textContent) < b + 60, baseRtt, { timeout: 15_000 });
-		assert.ok(Number(await page.textContent('[data-testid=corrections]')) >= 0);
+		assert.ok(await page.evaluate(() => window.pitTest.corrections) >= 0);
 
 		// The world above the room (its hood's cell, the borough's weather):
 		// nobody felled a boss yet, so the storm darkens the view.
-		await page.waitForSelector('[data-testid=weather]:text-is("storm")', { timeout: 15_000 });
+		await page.waitForFunction(() => window.mobpit.pit.world()?.weather === 0);
 		assert.equal(await page.textContent('[data-testid=hood-tier]'), '0');
-		await page.waitForFunction(() => Number(document.querySelector('canvas')?.dataset.dark ?? 0) > 0.3, null, { timeout: 5_000 });
+		await page.waitForFunction(() => window.mobpit.renderer || window.mobpit.scene.fogEnd > window.mobpit.scene.fogStart, null, { timeout: 5_000 });
 
 		// Attack: the server's swing reaches the client and the cone is drawn.
 		await page.keyboard.down('Space');
-		await page.waitForFunction(() => Number(document.querySelector('canvas')?.dataset.swings ?? 0) > 0, null, { timeout: 5_000 });
+		await page.waitForFunction(() => Number(window.pitTest.swings ?? 0) > 0, null, { timeout: 5_000 });
 		await page.keyboard.up('Space');
 
 		// A second signed-in player watches the same leaderboard.
@@ -395,17 +509,15 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		await bob.waitForSelector('[data-testid=leaderboard]', { state: 'attached' });
 		assert.equal(await bob.locator('[data-testid=leaderboard] li', { hasText: 'ana' }).count(), 0);
 
-		// Settled fact: auto-hunt kills a mob; the cell commits it (XP decided
+		// Settled fact: orbit and attack a mob; the cell commits it (XP decided
 		// by the cell); the domain event is projected into player_stats and the
 		// @live queries push it — no reload, no zone profile/board events.
 		assert.equal(await page.textContent('[data-testid=xp]'), '0');
 		const navigations = [];
 		page.on('framenavigated', (frame) => frame === page.mainFrame() && navigations.push(frame.url()));
-		await page.check('[data-testid=autohunt]');
-		await page.waitForFunction(() => Number(document.querySelector('[data-testid=xp]')?.textContent) > 0, null, { timeout: 90_000 });
-		await page.waitForSelector('.saved', { timeout: 10_000 });
-		await page.waitForSelector('[data-testid=leaderboard] li.me', { timeout: 15_000 });
-		await page.uncheck('[data-testid=autohunt]');
+		await hunt(page, async () => Number(await page.textContent('[data-testid=xp]')) > 0);
+		await page.waitForFunction(() => window.pitTest.saves > 0);
+		await page.waitForSelector('[data-testid=leaderboard] li.me', { state: 'attached', timeout: 15_000 });
 		await page.waitForFunction(() => document.querySelector('[data-testid=unsaved]')?.textContent === '0', null, { timeout: 15_000 });
 		// Every kill is saved; let the projection and the (debounced) live
 		// push catch up: the shown numbers stop changing.
@@ -431,48 +543,42 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 			{ timeout: 15_000 }
 		);
 
-		// Bow: auto-hunt turns ana to the nearest mob; R looses arrows; the
+		// Aim the camera at the nearest mob and fire the laser. The
 		// room rewinds the mobs to what she saw (lag compensation) and its
 		// verdicts come back (green markers). First person turns the view.
-		await page.check('[data-testid=autohunt]');
-		await page.check('[data-testid=first-person]');
-		for (let i = 0; i < 30; i += 1) {
-			if (Number(await page.evaluate(() => document.querySelector('canvas')?.dataset.confirmed ?? 0)) > 0) break;
-			await page.keyboard.press('KeyR');
-			await page.waitForTimeout(450);
-		}
-		await page.waitForFunction(() => Number(document.querySelector('canvas')?.dataset.confirmed ?? 0) > 0, null, { timeout: 10_000 });
-		const bow = await page.evaluate(() => ({ ...document.querySelector('canvas').dataset }));
-		console.error(`bow: ${bow.shots} arrows, ${bow.resolved} verdicts, ${bow.confirmed} confirmed hits, ${bow.agreed} as seen`);
-		await page.uncheck('[data-testid=first-person]');
-		await page.uncheck('[data-testid=autohunt]');
+		await hunt(page, () => page.evaluate(() => window.mobpit.pit.rangedStats.confirmedHits > 0), true);
+		const shots = await page.evaluate(() => window.mobpit.pit.rangedStats);
+		console.error(`laser: ${shots.shots} shots, ${shots.confirmedHits} confirmed hits`);
+		await page.keyboard.press('KeyV');
+		await page.waitForSelector('.pit-crosshair', { state: 'visible' });
+		await page.keyboard.press('KeyV');
+		await page.waitForSelector('.pit-crosshair', { state: 'hidden' });
 
-		// Rooms. The overlay shows which celld node runs the entrance (celld
-		// chose it; the game only shows it).
-		await page.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=active]', { timeout: 15_000 });
+		await page.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=active]', { state: 'attached', timeout: 15_000 });
 		const nodeOf = async (p, zone) => {
-			await p.waitForFunction((z) => document.querySelector('[data-testid=overlay]')?.textContent?.includes(z) && document.querySelector('[data-testid=node]')?.textContent !== 'unknown', zone, { timeout: 20_000 });
-			return p.textContent('[data-testid=node]');
+			const room = p.getByTestId('room-' + zone);
+			await p.waitForFunction(z => document.querySelector(`[data-testid="room-${z}"]`)?.dataset.node, zone);
+			return room.getAttribute('data-node');
 		};
 		const entranceNode = await nodeOf(page, 'pit.0.0');
 		// Ana walks east, Bob north: the entrance empties.
 		assert.equal(await walkThrough(page, 'east'), 'pit.1.0');
-		await page.waitForSelector('[data-testid=zone]:text-is("pit.1.0")', { timeout: 10_000 });
+		await page.waitForSelector('[data-testid=zone]:text-is("pit.1.0")', { state: 'attached', timeout: 10_000 });
 		const eastNode = await nodeOf(page, 'pit.1.0');
 		assert.equal(await walkThrough(bob, 'north'), 'pit.0.1');
 		const northNode = await nodeOf(bob, 'pit.0.1');
 		// Next door: Bob watches the 8 rooms around pit.0.1 (passively) and
 		// sees the mobs of the awake ones — pit.1.0, where Ana is.
-		await bob.waitForFunction(() => Number(document.querySelector('canvas')?.dataset.nextDoorMobs ?? 0) > 0, null, { timeout: 15_000 });
-		await bob.waitForFunction(() => Number(document.querySelector('[data-testid=watching]')?.textContent) >= 1, null, { timeout: 15_000 });
+		await bob.waitForFunction(kind => window.mobpit.client.render().some(e => e.kind === kind && e.zoneId !== window.mobpit.pit.room()), KIND.mob, { timeout: 15_000 });
+		await bob.waitForFunction(() => [...window.mobpit.pit.neighbours().values()].includes('watching'), null, { timeout: 15_000 });
 		// Bob reloads, then closes the browser and signs in again: the same
 		// player, back in pit.0.1 where he stood (the room kept his body
 		// through the reload; the ticket handler chose his last room).
-		const here = (p) => p.evaluate(() => document.querySelector('canvas')?.dataset.me?.split(',').map(Number));
+		const here = position;
 		const sameSpot = async (p, what, at) => {
-			await p.waitForSelector('[data-testid=zone]:text-is("pit.0.1")', { timeout: 20_000 });
-			await p.waitForSelector('[data-testid=status]:text-is("open")', { timeout: 20_000 });
-			await p.waitForFunction(() => document.querySelector('canvas')?.dataset.me !== undefined, null, { timeout: 10_000 });
+			await p.waitForSelector('[data-testid=zone]:text-is("pit.0.1")', { state: 'attached', timeout: 20_000 });
+			await p.waitForSelector('[data-testid=status]:text-is("open")', { state: 'attached', timeout: 20_000 });
+			await p.waitForFunction(() => window.pitTest.ready, null, { timeout: 10_000 });
 			await p.waitForTimeout(300);
 			const now = await here(p);
 			console.error(`${what}: ${at} → ${now}`);
@@ -495,24 +601,24 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		// keeps the room behind it awake: "wake rooms in reach").
 		// Ana stood next door while Bob reloaded: a mob may have killed her,
 		// and a respawn puts her mid-room, out of reach of the doorway.
-		await page.waitForFunction(() => document.querySelector('canvas')?.dataset.dead === 'false', null, { timeout: 15_000 });
+		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.dead === false, null, { timeout: 15_000 });
 		const anaAt = await here(page);
 		if (Math.hypot(anaAt[0] + 17, anaAt[1]) > 4) {
 			console.error(`ana at ${anaAt}, away from the doorway (died?): back to it`);
 			await walkTo(page, [-17, 0]);
 		}
-		await page.waitForFunction(() => document.querySelector('[data-testid=near]')?.dataset.rooms === 'pit.0.0', null, { timeout: 5_000 }).catch(() => {});
+		await page.waitForFunction(() => window.mobpit.pit.near().has('pit.0.0'), null, { timeout: 5_000 }).catch(() => {});
 		assert.deepEqual(await nearRooms(page), ['pit.0.0'], `Ana at the doorway keeps the entrance awake (at ${await here(page)})`);
 		await walkTo(page, [3, 3]);
 		await walkTo(bob, [2, 1]);
-		await page.waitForFunction(() => document.querySelector('[data-testid=near]')?.dataset.rooms === '', null, { timeout: 10_000 });
+		await page.waitForFunction(() => window.mobpit.pit.near().size === 0, null, { timeout: 10_000 });
 		// The left room goes dormant, then asleep, live on both minimaps —
 		// although Bob, next door, watches it (a passive watcher keeps no
 		// room awake).
-		await page.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=hibernated]', { timeout: 30_000 }).catch(async (error) => {
+		await page.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=hibernated]', { state: 'attached', timeout: 30_000 }).catch(async (error) => {
 			// Say who could be holding the room awake before failing.
 			for (const [who, p] of [['ana', page], ['bob', bob]]) {
-				const dead = await p.evaluate(() => document.querySelector('canvas')?.dataset.dead);
+				const dead = await p.evaluate(() => window.mobpit.pit.me()?.fields.dead);
 				console.error(`${who}: at ${await here(p)}, dead ${dead}, near [${await nearRooms(p)}], sees pit.0.0 ${await roomStatus(p, 'pit.0.0')}`);
 			}
 			// Each room's own account of what keeps it awake: the entrance and
@@ -525,34 +631,32 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 			}
 			throw error;
 		});
-		await bob.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=hibernated]', { timeout: 10_000 });
+		await bob.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=hibernated]', { state: 'attached', timeout: 10_000 });
 		assert.equal(await roomStatus(page, 'pit.1.0'), 'active');
 		// Ana walks back: the entrance wakes from its snapshot.
 		assert.equal(await walkThrough(page, 'west'), 'pit.0.0');
-		await page.waitForSelector('[data-testid=toasts] .toast:has-text("restored from hibernation")', { timeout: 15_000 });
-		await page.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=active]', { timeout: 15_000 });
-		await bob.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=active]', { timeout: 15_000 });
+		await page.waitForSelector('.pit-toast:has-text("restored from hibernation")', { timeout: 15_000 });
+		await page.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=active]', { state: 'attached', timeout: 15_000 });
+		await bob.waitForSelector('[data-testid=room-pit\\.0\\.0][data-status=active]', { state: 'attached', timeout: 15_000 });
 		// Proximity wake (on by default): walking up to the west doorway wakes
 		// the room behind it, which never ran, before Ana gets there; N turns
 		// it off and the room is let go.
-		assert.equal(await page.isChecked('[data-testid=wake]'), true, 'wake rooms in reach: on by default');
+		assert.equal(await wakesRooms(page), true, 'wake rooms in reach: on by default');
 		await walkTo(page, [-3, 3]);
 		await walkTo(page, [-13, 1.7]);
-		await page.waitForFunction(() => (document.querySelector('[data-testid=near]')?.dataset.rooms ?? '').split(' ').includes('pit.-1.0'), null, { timeout: 10_000 });
-		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=active]', { timeout: 20_000 });
+		await page.waitForFunction(() => window.mobpit.pit.near().has('pit.-1.0'), null, { timeout: 10_000 });
+		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=active]', { state: 'attached', timeout: 20_000 });
 		assert.equal(await page.textContent('[data-testid=zone]'), 'pit.0.0', 'woken before the doorway');
 		console.error(`proximity wake: pit.-1.0 woke with Ana 7 m from its doorway (kept awake: ${await nearRooms(page)})`);
 		await page.keyboard.press('KeyN');
-		assert.equal(await page.isChecked('[data-testid=wake]'), false);
-		assert.equal(await page.textContent('[data-testid=near]'), 'off');
-		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=hibernated]', { timeout: 30_000 });
+		assert.equal(await wakesRooms(page), false);
+		await page.waitForFunction(() => window.mobpit.pit.near().size === 0);
+		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=hibernated]', { state: 'attached', timeout: 30_000 });
 		await page.keyboard.press('KeyN');
-		assert.equal(await page.isChecked('[data-testid=wake]'), true);
+		assert.equal(await wakesRooms(page), true);
 		// A kill in the restored room settles and the read model follows live.
 		const before = Number(await page.textContent('[data-testid=kills]'));
-		await page.check('[data-testid=autohunt]');
-		await page.waitForFunction((k) => Number(document.querySelector('[data-testid=kills]')?.textContent) > k, before, { timeout: 90_000 });
-		await page.uncheck('[data-testid=autohunt]');
+		await hunt(page, async () => Number(await page.textContent('[data-testid=kills]')) > before);
 		await page.waitForFunction(() => document.querySelector('[data-testid=unsaved]')?.textContent === '0', null, { timeout: 15_000 });
 		xp = -1;
 		kills = -1;
@@ -580,7 +684,7 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		);
 		assert.equal(await page.getAttribute('[data-testid=events]', 'data-live'), 'active');
 		console.error(`world event (read model, @live): ${await page.textContent('[data-testid=events] li[data-borough="0.0"]')}`);
-		await page.waitForSelector('[data-testid=world-event]', { timeout: 10_000 });
+		await page.waitForSelector('.pit-event', { state: 'attached', timeout: 10_000 });
 
 		// Live content update (dev admin): every room freezes with the change
 		// notes, switches to the pack and resumes; the page patches live.
@@ -591,12 +695,12 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 			notes
 		);
 		assert.equal(started, 200);
-		await page.waitForSelector('[data-testid=frozen]', { timeout: 10_000 });
-		assert.match(await page.textContent('[data-testid=frozen]'), /Frostfall: slower, tougher mobs\./);
-		await page.waitForSelector('[data-testid=frozen]', { state: 'detached', timeout: 15_000 });
+		await page.waitForSelector('.pit-freeze', { timeout: 10_000 });
+		assert.match(await page.textContent('.pit-freeze'), /Frostfall: slower, tougher mobs\./);
+		await page.waitForSelector('.pit-freeze', { state: 'hidden', timeout: 15_000 });
 		await page.waitForFunction(() => document.querySelector('[data-testid=content]')?.getAttribute('data-version') === 'frostfall', null, { timeout: 5_000 });
 		assert.equal(await page.textContent('[data-testid=world-content]'), 'Frostfall');
-		assert.equal(await page.$('[data-testid=stale]'), null, 'patched live: not stale');
+		assert.equal(await page.locator('.pit-stale').isVisible(), false, 'patched live');
 		console.error(`content: rolled out ${await page.textContent('[data-testid=content]')} (froze with the notes, resumed)`);
 
 		// SSR after a reload: the settled numbers are in the server HTML.
@@ -608,6 +712,7 @@ test('sign in, join, move, kill, walk through rooms on celld, live read models f
 		assert.equal(Number(await page.textContent('[data-testid=xp]')), xp, 'hydrated from the SSR seed');
 
 		// Navigation away disposes the client (no errors, socket closed).
+		await page.getByTestId('menu').click();
 		await page.click('header a');
 		await page.waitForURL(`${ORIGIN}/`);
 		await page.waitForTimeout(300);

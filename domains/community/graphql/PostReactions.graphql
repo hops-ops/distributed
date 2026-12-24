@@ -1,0 +1,9 @@
+query PostReactions($targetId: String!) @load @live {
+  toolkit_reactions(where: { target_id: { _eq: $targetId } }, order_by: [{ reaction_id: asc }], limit: 100) {
+    reaction_id
+    target_kind
+    target_id
+    emoji
+    active
+  }
+}

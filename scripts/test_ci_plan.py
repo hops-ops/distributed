@@ -37,6 +37,13 @@ class Selection(unittest.TestCase):
             (["tests/gateway-postgres/run.py"], {"gateway-freshness"}),
             ([".github/workflows/on-pr-quality.yaml"], set()),
             (["unknown/file"], ci_plan.ALL),
+            (["distributed_game_babylon/src/stage.ts"], ci_plan.GAME),
+            (["domains/scripts/build.mjs"], {"js-client"}),
+            (["domains/groups/rust/src/lib.rs"], ci_plan.CORE | ci_plan.GAME | {"celld", "distributed-cli"}),
+            (["domains/identity/graphql/MyAccount.graphql"], ci_plan.CORE | ci_plan.UI | {"js-client", "distributed-cli"}),
+            (["domains/commerce/rust/src/lib.rs"], ci_plan.CORE | {"distributed-cli"}),
+            (["domains/commerce/js/src/index.ts"], {"js-client"}),
+            (["domains/commerce/graphql/CommercePlans.graphql"], ci_plan.CORE | {"js-client", "distributed-cli"}),
         ]
         for paths, expected in cases:
             with self.subTest(paths=paths):

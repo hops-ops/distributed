@@ -91,21 +91,22 @@ RULES = [
     (("scripts/check-doc-paths.py",), set()),
     (("js/",), {"js-client", "gateway-freshness", "e2e-ui", "game-demos"}),
     (("examples/game/sveltekit/", "examples/game/renderer/"), {"game-demos"}),
-    (("examples/game/", "game_services/"), GAME),
+    (("examples/game/", "game_services/", "distributed_game_babylon/"), GAME),
     (
         (
             "distributed_game/",
             "distributed_game_macros/",
             "distributed_game_toolkit/",
+            "distributed_game_three/",
             "distributed_leaderboard/",
         ),
         CORE | GAME | {"celld"},
     ),
+    (("domains/scripts/", "domains/package", "domains/tsconfig.json"), {"js-client"}),
+    (("domains/",), CORE | {"distributed-cli"}),
     (
         (
             "distributed_toolkit/",
-            "distributed_identity/",
-            "distributed_assets/",
             "distributed_mcp/",
         ),
         CORE,
@@ -177,6 +178,24 @@ def select(paths, base=None):
             selected.remove("gateway")
             selected.update(GATEWAY)
     for path in paths:
+        # The domain contract compiles GraphQL against the Rust catalog and
+        # ships the same documents in the npm package.
+        parts = path.split("/")
+        if len(parts) >= 4 and parts[0] == "domains" and parts[1] != "commerce":
+            if parts[1] in {
+                "assets", "content", "economy", "groups", "matches", "players",
+                "progression", "relationships", "safety", "support",
+            }:
+                selected.update(GAME | {"celld"})
+            if parts[1] in {
+                "access", "automation", "billing", "community", "discovery", "engagement",
+                "identity", "learning", "moderation", "notifications", "nurture", "support",
+            }:
+                selected.update(UI)
+        if len(parts) >= 4 and parts[0] == "domains" and parts[2] in {"js", "graphql"}:
+            selected.add("js-client")
+            if parts[2] == "js":
+                continue
         for prefixes, suites in RULES:
             if path.startswith(prefixes):
                 selected.update(suites)

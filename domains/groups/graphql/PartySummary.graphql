@@ -1,0 +1,8 @@
+query PartySummary($partyId: String!) @load @live {
+  parties(where: { party_id: { _eq: $partyId } }, limit: 1) {
+    party_id
+    status
+    leader_id
+    member_count
+  }
+}

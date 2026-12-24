@@ -4,3 +4,4 @@ build/
 # Generated game clients + WASM (`distributed game-client`/`game-wasm`), built
 # from the Rust surfaces by the Vite plugin and scripts/games.mjs.
 src/lib/generated/
+static/mobpit-renderer/

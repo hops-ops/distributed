@@ -1,0 +1,10 @@
+query LobbyReady($lobbyId: String!) @load @live {
+  lobbies(where: { lobby_id: { _eq: $lobbyId } }, limit: 1) {
+    lobby_id
+    status
+    host_id
+    member_ids
+    ready_ids
+    all_ready
+  }
+}

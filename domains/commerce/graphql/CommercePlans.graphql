@@ -1,0 +1,9 @@
+# Tenant visibility comes from the user role's row grant.
+query CommercePlans @load @live {
+  commerce_plans(where: { active: { _eq: true } }, order_by: [{ plan_id: asc }], limit: 100) {
+    plan_id
+    name
+    price_id
+    active
+  }
+}

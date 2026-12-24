@@ -1,0 +1,27 @@
+[package]
+name = "distributed_domain_matches"
+description = "Match queues, skill ratings, lobbies and readiness for Distributed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../README.md"
+
+[features]
+default = []
+graphql = ["distributed_domain_support/graphql"]
+
+[dependencies]
+distributed = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+distributed_domain_support = { workspace = true }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+uuid = { version = "1", features = ["v4", "js"] }
+
+
+[[example]]
+name = "matches_manifest"
+required-features = ["graphql"]

@@ -47,5 +47,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Run distributed_cli integration tests (incl. harness e2e)
         run: cargo test -p distributed_cli --verbose -- --include-ignored
+      - name: Compile domain documents against their reference roles
+        run: make -C domains queries
       - name: Run lifecycle CLI acceptance tests
         run: make test-cli-lifecycle

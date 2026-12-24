@@ -11,6 +11,8 @@ mod transport_listen;
 mod transport_subscribe;
 
 #[cfg(feature = "http")]
+mod rate_limit_http;
+#[cfg(feature = "http")]
 mod transport_http;
 #[cfg(feature = "http")]
 mod transport_http_edge;
