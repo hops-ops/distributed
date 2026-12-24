@@ -40,7 +40,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { KIND } from '../src/lib/generated/mobpit/index.ts';
+import { BUTTON, KIND } from '../src/lib/generated/mobpit/index.ts';
 import { chromium } from 'playwright';
 
 import { startCelld } from '../../client/tests/helpers/celld.mjs';
@@ -208,7 +208,7 @@ async function walkTo(page, goal) {
 
 // Observe the actual 3D client. Keep test counters, camera setup and combat
 // automation in Playwright, outside the player-facing render loop.
-function observeGame() {
+function observeGame(quiet) {
 	let previous;
 	const metrics = { deaths: 0, jump: 0, swings: 0, saves: 0, corrections: 0 };
 	window.pitTest = metrics;
@@ -218,6 +218,15 @@ function observeGame() {
 		const p = game?.pit.me()?.fields;
 		if (!p) return;
 		if (!metrics.ready) {
+			// Bob watches the fight and tests admission. Give him the real
+			// quiet-exploration input on every page, including after reload.
+			// A mob can otherwise kill him in the doorway before the new
+			// page paints, correctly sending him back to spawn. Ana fights
+			// with the normal controls throughout.
+			if (quiet) {
+				const sendInput = game.client.sendInput.bind(game.client);
+				game.client.sendInput = (input, dt) => sendInput({ ...input, buttons: input.buttons | quiet }, dt);
+			}
 			metrics.ready = true;
 			game.setCamera(-Math.PI / 2, ...game.cameraState().slice(1, 3));
 			game.pit.on('died', () => metrics.deaths++);
@@ -382,7 +391,7 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 				if (response.status() === 404 && new URL(response.url()).pathname === '/__distributed/lifecycle') return;
 				if (response.status() >= 400) errors.push(`${username} ${response.status()} ${response.url()}`);
 			});
-			await p.addInitScript(observeGame);
+			await p.addInitScript(observeGame, username === 'bob' ? BUTTON.explore : 0);
 			await p.goto(ORIGIN);
 			await p.fill('input[name=username]', username);
 			await p.click('[data-testid=signin]');
@@ -594,7 +603,15 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 			assert.ok(Math.hypot(now[0] - at[0], now[1] - at[1]) < 0.3, `${what}: same place ${at} → ${now}`);
 			assert.equal(await p.textContent('[data-testid=user]'), 'bob');
 		};
-		await bob.waitForTimeout(300);
+		// Record a live, settled position. An unacknowledged walk frame
+		// can be visible to the old page before it reaches the room.
+		await bob.waitForFunction(() => {
+			const { pit, client } = window.mobpit;
+			const me = pit.me()?.fields;
+			const server = client.predictor?.authoritative();
+			return me && server && !me.dead && server.vx === 0 && server.vy === 0
+				&& Math.hypot(me.x - server.x, me.y - server.y) < 0.1;
+		}, null, { timeout: 10_000 });
 		const bobAt = await here(bob);
 		await bob.reload();
 		await sameSpot(bob, 'bob reloads', bobAt);
