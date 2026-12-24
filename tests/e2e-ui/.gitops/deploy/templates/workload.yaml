@@ -28,7 +28,7 @@ spec:
             - secretRef:
                 name: e2e-ui-auth
           env:
-            - {name: BIND, value: "0.0.0.0:8791"}
+            - {name: BIND, value: "[::]:8791"}
             - {name: PUBLIC_ORIGIN, value: {{ printf "https://%s" .Values.host | quote }}}
             - {name: UI_INTERNAL_ORIGIN, value: "http://127.0.0.1:5180"}
             - {name: OIDC_ISSUER, value: {{ .Values.issuer | quote }}}
@@ -50,7 +50,7 @@ spec:
             - secretRef:
                 name: e2e-ui-auth
           env:
-            - {name: HOST, value: "0.0.0.0"}
+            - {name: HOST, value: "::"}
             - {name: PORT, value: "5180"}
             - {name: AUTH_URL, value: {{ printf "https://%s" .Values.host | quote }}}
             - {name: ORIGIN, value: {{ printf "https://%s" .Values.host | quote }}}

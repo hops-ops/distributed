@@ -32,7 +32,7 @@ spec:
       containers:
         - name: zone
           image: {{ $image | quote }}
-          command: [/app/game-demos, mobpit, --host, "0.0.0.0", --port, "2567"]
+          command: [/app/game-demos, mobpit, --host, "::", --port, "2567"]
           envFrom:
             - secretRef: {name: mobpit-auth}
           env:
@@ -54,7 +54,7 @@ spec:
           envFrom:
             - secretRef: {name: mobpit-auth}
           env:
-            - {name: BIND, value: "0.0.0.0:8791"}
+            - {name: BIND, value: "[::]:8791"}
             - {name: DATABASE_URL, value: "sqlite:/data/service.db?mode=rwc"}
             - {name: MOBPIT_BUS_URL, value: "sqlite:/data/bus.db?mode=rwc"}
             - {name: MOBPIT_API_ISSUER, value: mobpit-sveltekit}
@@ -74,7 +74,7 @@ spec:
           envFrom:
             - secretRef: {name: mobpit-auth}
           env:
-            - {name: HOST, value: "0.0.0.0"}
+            - {name: HOST, value: "::"}
             - {name: PORT, value: "5180"}
             - {name: AUTH_URL, value: {{ $origin | quote }}}
             - {name: ORIGIN, value: {{ $origin | quote }}}
