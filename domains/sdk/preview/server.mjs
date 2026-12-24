@@ -4,12 +4,14 @@ import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { startWorkflowHost } from './workflow-host.mjs';
 
 const shell = fileURLToPath(new URL('./Studio.svelte', import.meta.url));
 const operationView = fileURLToPath(new URL('./Operation.svelte', import.meta.url));
+const liveWorkflow = fileURLToPath(new URL('./LiveWorkflow.svelte', import.meta.url));
 const page = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Package preview</title><link rel="stylesheet" href="/preview.css"></head><body><script type="module" src="/preview.js"></script></body></html>';
 
-async function catalog(entry, contract) {
+async function catalog(entry, contract, backend) {
   try {
     await access(entry);
     return `import { title, stories } from ${JSON.stringify(entry)};`;
@@ -18,12 +20,79 @@ async function catalog(entry, contract) {
     const stories = contract.operations.map(({ name, source, command }) => ({
       id: name, name, props: { source, command }
     }));
+    const live = backend?.projections && contract.workflow
+      ? await workflowStory(entry, contract)
+      : '';
     return `
       import Operation from ${JSON.stringify(operationView)};
       const title = ${JSON.stringify(contract.title)};
       const stories = ${JSON.stringify(stories)}.map(story => ({ ...story, component: Operation }));
+      ${live}
     `;
   }
+}
+
+async function workflowStory(entry, contract) {
+  const workflow = { ...contract.workflow, package: contract.title };
+  const model = contract.architecture?.readModels?.find(model => model.table_name === workflow.result);
+  workflow.booleanFields = model?.columns.filter(column => column.column_type === 'Boolean').map(column => column.column_name) ?? [];
+  const operation = workflow.document
+    ? { name: workflow.query, source: workflow.document }
+    : contract.operations.find(item => item.name === workflow.query);
+  if (!operation) throw new Error(`Unknown workflow query ${workflow.query}`);
+  const read = {
+    name: operation.name,
+    path: workflow.document ? 'Preview query' : 'graphql/' + operation.name + '.graphql',
+    source: operation.source,
+    document: operation.source.replace(/@(load|live)\b/g, '')
+  };
+  const document = workflow.mutation ?? 'mutation Client_applyPreviewChange($commandId: ID!, $input: PreviewChange!) { applyPreviewChange(commandId: $commandId, input: $input) { stream_id } }';
+  const write = { name: 'Client_applyPreviewChange', path: 'rust/preview/workflow.rs', document, source: document };
+  const components = [{
+    name: 'LiveWorkflow.svelte',
+    path: '@hops-ops/distributed-domain-sdk/preview',
+    source: await readFile(liveWorkflow, 'utf8')
+  }];
+  const view = resolve(dirname(entry), 'workflow-view.svelte');
+  let adapter = 'const View = null;';
+  const viewSource = await readFile(view, 'utf8').catch(error => {
+    if (error.code === 'ENOENT' && !workflow.components?.length) return undefined;
+    throw error;
+  });
+  if (viewSource !== undefined) {
+    adapter = `import View from ${JSON.stringify(view)};`;
+    components.push({
+      name: 'workflow-view.svelte', path: 'js/preview/workflow-view.svelte',
+      source: viewSource,
+      children: await Promise.all((workflow.components ?? []).map(async name => ({
+        name: name + '.svelte',
+        path: 'js/src/' + name + '.svelte',
+        source: await readFile(resolve(dirname(entry), '../src', name + '.svelte'), 'utf8')
+      })))
+    });
+  }
+  const variables = Object.fromEntries(Object.entries(workflow.variables ?? {})
+    .map(([name, preset]) => [name, preset === '$value' ? workflow.value : preset]));
+  const first = workflow.heading ?? model?.primary_key?.columns.find(field => Object.hasOwn(workflow.fields, field))
+    ?? Object.keys(workflow.fields)[0];
+  const story = {
+    id: 'live', name: workflow.name, description: workflow.description, live: true,
+    components, operations: [read, write], props: { workflow, read, write },
+    playground: {
+      document: read.document,
+      endpoint: '/__preview/playground',
+      variables,
+      html: `<article><h1>{{${workflow.result}.0.${first}}}</h1></article>`,
+      css: 'body { font-family: Georgia, serif; background: #edf0e2; color: #25332a; padding: 1rem; }'
+    }
+  };
+  return `
+    import LiveWorkflow from ${JSON.stringify(liveWorkflow)};
+    import '@hops-ops/distributed-domain-sdk/styles.css';
+    ${adapter}
+    const live = ${JSON.stringify(story)};
+    stories.unshift({ ...live, component: LiveWorkflow, props: { ...live.props, View } });
+  `;
 }
 
 async function bundle(root, entry, contract, backend) {
@@ -35,7 +104,7 @@ async function bundle(root, entry, contract, backend) {
       contents: `
         import { mount } from 'svelte';
         import Studio from ${JSON.stringify(shell)};
-        ${await catalog(entry, contract)}
+        ${await catalog(entry, contract, backend)}
         mount(Studio, { target: document.body, props: {
           title, directory: ${JSON.stringify(contract?.directory ?? null)},
           hasArchitecture: ${!!(backend?.describe || contract?.architecture)},
@@ -55,6 +124,9 @@ async function bundle(root, entry, contract, backend) {
     plugins: [{
       name: 'svelte',
       setup(builder) {
+        builder.onResolve({ filter: /^#ui\/[a-z-]+\.js$/ }, ({ path }) => ({
+          path: fileURLToPath(new URL('../runtime/' + path.slice(4, -3) + '.ts', import.meta.url))
+        }));
         // Use the member's runtime for both its components and the preview shell.
         builder.onResolve({ filter: /^svelte(?:\/|$)/ }, ({ path, kind, resolveDir }) => {
           if (resolveDir !== root) return builder.resolve(path, { kind, resolveDir: root });
@@ -148,11 +220,18 @@ export async function startPreview({
     throw new Error('PORT must be an integer between 0 and 65535');
   }
   const entry = resolve(root, stories);
-  const backend = await openHost(entry, live);
+  const backend = await openHost(entry, live) ?? (live && contract?.workflow
+    ? await startWorkflowHost(contract.title, createRequire(resolve(root, 'package.json')))
+    : undefined);
   let architecture;
   let assets;
   try {
     architecture = await describeCatalog(contract?.architecture);
+    if (architecture && backend?.projections) {
+      for (const projection of architecture.projections) {
+        projection.active = backend.projections.includes(projection.name);
+      }
+    }
     assets = await bundle(root, entry, contract, backend);
   } catch (error) {
     await backend?.close();

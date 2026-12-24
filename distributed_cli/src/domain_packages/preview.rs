@@ -26,6 +26,14 @@ pub(super) fn run(path: &Path) -> Result<()> {
     } else {
         architecture::describe(&root, &package)?
     };
+    let workflow = inside(&root, "preview.json")?;
+    let workflow = if workflow.is_file() {
+        Some(serde_json::from_str::<serde_json::Value>(&text(
+            &workflow,
+        )?)?)
+    } else {
+        None
+    };
 
     let operations = package
         .operations
@@ -45,6 +53,7 @@ pub(super) fn run(path: &Path) -> Result<()> {
             "title": package.name,
             "operations": operations,
             "architecture": architecture,
+            "workflow": workflow,
             "directory": std::env::var("DISTRIBUTED_PREVIEW_DIRECTORY").ok(),
         }),
     )?;

@@ -12,16 +12,19 @@
   let requests = $state.raw([]);
   let requestNumber = 0;
   let recipient = $state('');
+  let variables = $state.raw(null);
   const changeRecipient = value => { recipient = value; };
   let inspecting = $state(true);
   let story = $derived(stories[Math.max(0, selected)]);
   const playgroundEndpoint = $derived(
     story?.playground?.endpoints?.[recipient] ?? story?.playground?.endpoint
   );
+  const playground = $derived(variables && story?.playground ? { ...story.playground, variables } : story?.playground);
 
   function reset() {
     requests = [];
     recipient = '';
+    variables = null;
     revision += 1;
   }
 
@@ -91,7 +94,7 @@
             </select>
           </label>
           <button onclick={reset}>Reset story</button>
-          {#if story.playground}<Playground example={story.playground} endpoint={playgroundEndpoint} />{/if}
+          {#if playground}<Playground example={playground} endpoint={playgroundEndpoint} />{/if}
           {#if hasArchitecture}<Architecture />{/if}
           <button aria-expanded={inspecting} onclick={() => inspecting = !inspecting}>Inspector</button>
         </div>
@@ -103,6 +106,7 @@
               <story.component
                 {...story.props}
                 {...(story.playground?.endpoints ? { onRecipientChange: changeRecipient } : {})}
+                {...(story.props?.workflow ? { onVariablesChange: value => variables = value } : {})}
               />
             {/key}
           </div>

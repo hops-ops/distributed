@@ -34,3 +34,21 @@ export async function runPreviewOperation(endpoint, operation, variables = {}, {
     }
   }
 }
+
+/** Adapt a projected snapshot and the story's live commands to a package view. */
+export function previewUiClient(snapshot, execute) {
+  return {
+    session: () => ({ userId: 'alice', displayName: 'Alice', status: 'authenticated', role: null, tenantId: null }),
+    connection: () => 'online',
+    read: snapshot,
+    async execute(request) {
+      try {
+        if (!execute) throw new Error('This view has no write actions');
+        const output = await execute(request);
+        return { status: 'succeeded', commandId: request.commandId, output };
+      } catch (error) {
+        return { status: 'rejected', commandId: request.commandId, code: 'preview', message: error.message };
+      }
+    }
+  };
+}

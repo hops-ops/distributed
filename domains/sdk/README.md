@@ -99,3 +99,11 @@ their source path and the package's compiled projection descriptors. Print
 the returned JSON. The CLI finds aggregate, event and saga declarations in
 the package's Rust source. The SDK uses the exported DDL to create an empty
 SQLite schema and displays the table and index definitions SQLite records.
+
+A local package host can provide a `preview.json` workflow and point
+`DISTRIBUTED_PREVIEW_RUNNER` at its Rust preview executable. The workflow
+selects a bundled GraphQL document and supplies the action and read-result
+labels. Use `preview/workflow-view.svelte` to adapt projected rows to the
+package's Svelte components. Install `jose` alongside the JS preview tools
+to sign the loopback host's demo session. The playground uses the host's
+read-only endpoint.

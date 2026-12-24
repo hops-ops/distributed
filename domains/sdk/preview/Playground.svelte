@@ -4,6 +4,7 @@
   let { example, endpoint = example.endpoint } = $props();
   let drawer;
   let document = $state('');
+  let variables = $state('{}');
   let html = $state('');
   let css = $state('');
   let data = $state.raw({});
@@ -39,7 +40,8 @@
     try {
       data = await runPreviewOperation(
         endpoint,
-        { name: 'Playground query', document }
+        { name: 'Playground query', document },
+        JSON.parse(variables)
       );
     } catch (error) {
       problem = error.message;
@@ -50,6 +52,7 @@
 
   function open() {
     document = example.document;
+    variables = JSON.stringify(example.variables ?? {}, null, 2);
     html = example.html;
     css = example.css;
     data = {};
@@ -76,6 +79,9 @@
       </nav>
       {#if tab === 'GraphQL'}
         <textarea aria-label="GraphQL query" bind:value={document} spellcheck="false"></textarea>
+        {#if example.variables}
+          <label class="variables">Variables<textarea rows="3" bind:value={variables} spellcheck="false"></textarea></label>
+        {/if}
         <button onclick={execute} disabled={running}>{running ? 'Running…' : 'Run query'}</button>
         {#if problem}<p role="alert">{problem}</p>{/if}
       {:else if tab === 'HTML'}
@@ -108,6 +114,8 @@
   .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; padding: 1rem; }
   nav { display: flex; gap: .35rem; margin-bottom: .5rem; }
   textarea { box-sizing: border-box; width: 100%; height: 15rem; padding: .6rem; border: 1px solid #a6b19e; font: .8rem/1.5 ui-monospace, monospace; background: #fffef6; resize: vertical; }
+  .variables { display: block; font-size: .82rem; }
+  .variables textarea { display: block; height: 4.5rem; }
   iframe { box-sizing: border-box; width: 100%; height: 18rem; background: #fffef6; border: 1px solid #a6b19e; }
   summary, p { font-size: .82rem; }
   pre { overflow: auto; max-height: 12rem; padding: .55rem; background: #e7ebdc; }

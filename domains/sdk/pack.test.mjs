@@ -36,8 +36,9 @@ test('the packed SDK builds a typed Svelte package with public documents and sty
   assert.deepEqual(files.filter(p => p.startsWith('runtime/')).sort(),
     [...runtimeModules.map(name => 'runtime/' + name + '.ts'), 'runtime/styles.css'].sort());
   const previewFiles = [
-    'preview/Architecture.svelte', 'preview/Inspector.svelte', 'preview/Operation.svelte',
-    'preview/Playground.svelte', 'preview/Studio.svelte', 'preview/client.mjs', 'preview/server.mjs'
+    'preview/Architecture.svelte', 'preview/Inspector.svelte', 'preview/LiveWorkflow.svelte',
+    'preview/Operation.svelte', 'preview/Playground.svelte', 'preview/Studio.svelte',
+    'preview/client.mjs', 'preview/server.mjs', 'preview/workflow-host.mjs'
   ];
   assert.deepEqual(files.filter(file => file.startsWith('preview/')).sort(), previewFiles);
   assert.ok(files.every(path => path.startsWith('runtime/') || previewFiles.includes(path) ||
