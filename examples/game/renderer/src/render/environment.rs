@@ -207,8 +207,9 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
         let bank = format!(
-            "{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
+            distributed_game_world::grass::CANOPY,
             water::SHORE_SHADER,
             include_str!("fire_ground.wgsl"),
             include_str!("grass/verge.wgsl"),

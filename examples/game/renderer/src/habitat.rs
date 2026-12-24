@@ -31,6 +31,7 @@ use game_sim::{
 
 use game_sim::mobpit::meadow::climate as site;
 
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn ground_colors(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
@@ -46,6 +47,19 @@ pub(crate) fn coastal_soil(
     positions: &[f32],
     coast: &distributed_game_world::water::coast::Coast,
 ) -> Vec<f32> {
+    coastal_samples(ctx, layout, positions, coast)
+        .flat_map(|(color, _)| color)
+        .collect()
+}
+
+/// The terrain outlives the nearby blade pages. Bake the same straw and
+/// shade traits while the coastal survey already has the site's climate.
+pub(crate) fn coastal_samples<'a>(
+    ctx: &'a PitRoomContext,
+    layout: &'a PitRoomLayout,
+    positions: &'a [f32],
+    coast: &'a distributed_game_world::water::coast::Coast,
+) -> impl Iterator<Item = ([f32; 3], [f32; 2])> + 'a {
     let footings: Vec<_> = layout
         .obstacles
         .iter()
@@ -60,7 +74,8 @@ pub(crate) fn coastal_soil(
         .as_chunks::<3>()
         .0
         .iter()
-        .flat_map(|&[x, h, y]| {
+        .copied()
+        .map(move |[x, h, y]| {
             // Bake the contact shade into the same sample as the soil. Taper
             // it at the tile cut so both owners still agree on every seam.
             let depth = water_depth(h);
@@ -110,9 +125,11 @@ pub(crate) fn coastal_soil(
                 };
                 color = std::array::from_fn(|i| color[i] + (mineral[i] - color[i]) * shade);
             }
-            color.map(|v| v * (1. - 0.48 * shade * shade * edge) * (1. - 0.32 * wet))
+            let color = color.map(|v| v * (1. - 0.48 * shade * shade * edge) * (1. - 0.32 * wet));
+            // Clearance, salt and grade only affect blade count and length.
+            let stand = distributed_game_world::grass::Stand::survey(environment, [0.; 2], 1., 0.);
+            (color, [stand.straw, stand.shade])
         })
-        .collect()
 }
 
 // The authority reserves the cultivated pad itself. Keep the surrounding
@@ -990,19 +1007,20 @@ mod tests {
         };
         let east = PitRoomContext { x: 0, ..ctx };
         let north = PitRoomContext { y: -1, ..ctx };
-        let origin = pit_room(&ctx);
-        let right = pit_room(&east);
-        let above = pit_room(&north);
+        let sample = |ctx: PitRoomContext| {
+            let layout = pit_room(&ctx);
+            let coast = game_sim::mobpit::drainage::coast(ctx.seed, (ctx.x, ctx.y));
+            move |point: [f32; 3]| {
+                coastal_samples(&ctx, &layout, &point, &coast)
+                    .next()
+                    .unwrap()
+            }
+        };
+        let [origin, right, above] = [ctx, east, north].map(sample);
         for j in 0..=80 {
             let v = j as f32 * 0.5 - HALF;
-            assert_eq!(
-                ground_colors(&ctx, &origin, &[HALF, 0., v]),
-                ground_colors(&east, &right, &[-HALF, 0., v])
-            );
-            assert_eq!(
-                ground_colors(&ctx, &origin, &[v, 0., HALF]),
-                ground_colors(&north, &above, &[v, 0., -HALF])
-            );
+            assert_eq!(origin([HALF, 0., v]), right([-HALF, 0., v]));
+            assert_eq!(origin([v, 0., HALF]), above([v, 0., -HALF]));
         }
     }
 

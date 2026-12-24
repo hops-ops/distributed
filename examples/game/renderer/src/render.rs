@@ -2931,7 +2931,6 @@ impl Inner {
                 &mut self.gpu,
                 &mut self.rooms,
                 self.follow,
-                env.cycle.season,
                 (dt_ms * 0.001).clamp(0., 0.1) as f32,
                 self.clock.reduced,
             )?;
@@ -4100,27 +4099,32 @@ fn mesh_from_terrain(
             vec![0, 2, 1],
         );
     }
-    let colors = habitat.map(|(ctx, layout, coast)| {
-        let soil = habitat::coastal_soil(ctx, layout, &mesh.positions, coast);
-        // This floor is opaque. As with the masonry roles, use the fourth
-        // color channel for a material attribute, here continuous salinity.
-        mesh.positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .zip(soil.as_chunks::<3>().0)
-            .flat_map(|(&[x, _, y], &[r, g, b])| [r, g, b, 1. + coast.exposure([x, y])])
-            .collect::<Vec<_>>()
+    let surface = habitat.map(|(ctx, layout, coast)| {
+        let samples = habitat::coastal_samples(ctx, layout, &mesh.positions, coast);
+        let vertices = mesh.positions.as_chunks::<3>().0;
+        let mut colors = Vec::with_capacity(4 * vertices.len());
+        let mut turf = Vec::with_capacity(2 * vertices.len());
+        for (&[x, _, y], (rgb, stand)) in vertices.iter().zip(samples) {
+            // Opaque floor. The fourth colour channel carries salinity.
+            colors.extend(rgb);
+            colors.push(1. + coast.exposure([x, y]));
+            turf.extend(stand);
+        }
+        (colors, turf)
     });
     let mut geometry = attribute_mesh(mesh.positions, mesh.uvs, mesh.indices)?;
     geometry.set_attribute(
         "normal",
         Attribute::F32(BufferAttribute::new(mesh.normals, 3, false).map_err(|e| e.to_string())?),
     );
-    if let Some(colors) = colors {
+    if let Some((colors, turf)) = surface {
         geometry.set_attribute(
             "color",
             Attribute::F32(BufferAttribute::new(colors, 4, false).map_err(|e| e.to_string())?),
+        );
+        geometry.set_attribute(
+            "uv2",
+            Attribute::F32(BufferAttribute::new(turf, 2, false).map_err(|e| e.to_string())?),
         );
     }
     Ok(geometry)

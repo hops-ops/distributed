@@ -9,7 +9,6 @@ struct GrassFrame {
     contact: vec4<f32>,      // corner xz, texels per metre, height scale
     density: vec4<f32>,      // peak, half distance, exponent, cutoff
     starts: vec4<u32>,       // first instance of each detail batch
-    season: vec4<f32>,       // drying, autumn curing, winter litter, preview or live year
     rooms: array<GrassRoom,25>,
     warning_count: u32,
     near_end: f32,

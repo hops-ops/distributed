@@ -19,15 +19,6 @@ fn impression(p:vec2<f32>) -> vec3<f32> {
     return mix(near,far,f.y).xyz;
 }
 
-// Same seasonal partition as grass::Stand::fuel. Fallen litter does
-// not show up as a gold blade. Return the straw fraction among standing
-// blades and the fraction of the canopy laid down as litter.
-fn grass_season(straw:f32, shade:f32, season:vec3<f32>) -> vec2<f32> {
-    let dead = clamp(.025 + .65*straw + season.x*(1.-.35*shade) + season.y, 0., .94);
-    let fallen = dead*(.06 + season.z + .12*shade);
-    return vec2((dead-fallen)/(1.-fallen),fallen);
-}
-
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     let id = invocation.x;
@@ -124,21 +115,26 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     let thickness = (1.-smoothstep(.72,1.,rank))*(1.-smoothstep(.76*curve.w,curve.w,distance));
     let live = thickness*(1.-smoothstep(.13,.79,fire))*(1.-smoothstep(.36,1.03,dew.x)*.93);
     if live<.015 { return; }
-    let dormant = grass_season(clamp(traits.z,0.,1.),clamp(traits.w,0.,1.),turf.season.xyz);
-    // A mature flowering culm is tied to the first lane of a workgroup.
-    // It keeps the same root and response through the whole draw range.
-    let clump = grass_noise(world,486u);
-    let form = grass_form(room.planting.y,traits.z,traits.w,clump,tuft,v.y);
+    let stand = saturate(traits.zw);
+    let canopy = grass_canopy(world,stand,ground-water,dew.y,climate.grass,vigor);
+    let clump = canopy.clump;
+    let form = grass_form(room.planting.y,stand.x,stand.y,clump,tuft,v.y);
     let fine = form==1u;
     let oat = form==2u;
-    let season = turf.season.w;
-    let inFlower = smoothstep(.02,.20,season)*(1.-smoothstep(.52,.74,season));
-    let stalk = (index & 63u)==0u && v.w < inFlower * (.045+.38*clump) * (1.-dew.x) * (1.-.89*shoulder);
+    // The same stems dry first at every density and level of detail.
+    // Narrow the transition for nearly all-green or all-straw patches.
+    let band = clamp(min(canopy.cured,1.-canopy.cured),.001,.06);
+    let order = (255.*v.z+.5)/256.;
+    let cured = smoothstep(1.-band,1.+band,order+canopy.cured);
+    let dry = max(cured,grass_bleaching(canopy,v.z));
+    // A flowering culm always occupies the first lane of a workgroup.
+    let stalk = (index & 63u)==0u && v.w < climate.grass.w * (.045+.38*clump) * (1.-dew.x) * (1.-.89*shoulder);
     let tall = smoothstep(.87,1.,r.x) * .28 * (1.-shoulder);
     let scale = select(select(1.,.61+.44*vigor,fine),1.18,oat);
     let length_m = scale * traits.y * select(.70+.49*r.x+tall,1.49+.32*r.x,stalk) * (.62+.58*vigor+.20*clump) * (.53+.47*verge)
-        * (1.-min(.34,.70*dormant.y)) * turf.contact.w * mix(.44,1.,sqrt(live)) * mix(1.,.36+.51*smoothstep(.27,.84,tuft),shoulder);
-    let angle = (r.y+.0035*v.y)*6.2831853;
+        * (1.-min(.34,.70*canopy.litter)) * turf.contact.w * mix(.44,1.,sqrt(live)) * mix(1.,.36+.51*smoothstep(.27,.84,tuft),shoulder);
+    let turns = fract(r.y+.0035*v.y);
+    let angle = turns*6.2831853;
     let away = vec2(cos(angle),sin(angle));
     let angle2 = bunch*8. + 3.6*tuft;
     let tuftDir = vec2(cos(angle2),sin(angle2));
@@ -147,26 +143,31 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     let lay = smoothstep(.02,.79,pressed.z);
     let flex = select(select(1.,.72,fine),1.24,oat);
     let spread = select(away*(.12+.45*r.z) + tuftDir*.22, away*.15+tuftDir*.38, fine);
-    let natural = (spread * select(1.,.36,stalk) + breeze*(.75+.43*v.y))*flex;
+    // Some old stems lodge together under the next flush of growth.
+    // Keep flowering stalks upright so the ear stays on its tangent.
+    let lodging = select(dry*smoothstep(.64,1.,v.x + canopy.litter*.48),0.,stalk);
+    let natural = (spread * select(1.,.36,stalk) + breeze*(.75+.43*v.y)*(1.-.19*cured))*flex
+        + tuftDir*.75*lodging + away*(.23*dry*v.y);
     let bend = mix(natural,pressed.xy/max(.17,pressed.z)+natural*.12,lay);
     let stretch = min(length(bend),.975);
     let reach = bend*(stretch/max(length(bend),.001));
-    let rise = (1.-.59*stretch*stretch)*(1.-.61*lay)*(1.-.29*dew.x);
+    let rise = (1.-.59*stretch*stretch)*(1.-.61*lay)*(1.-.29*dew.x)*(1.-.57*lodging);
     let offset3 = vec3(reach.x,rise,reach.y)*length_m;
     let breadth = select(select(1.,.69,fine),1.34,oat);
-    let leaf = (.0073+.010*v.x)*breadth*mix(.79,1.19,clump)*(1.-.21*shoulder);
+    let leaf = (.0073+.010*v.x)*breadth*mix(.79,1.19,clump)*(1.-.21*shoulder)*(1.-.14*dry);
     // Negative width identifies a flowering stem to both draw batches.
     let width = select(leaf,-.0029,stalk)
         * min(5.6,inverseSqrt(rate)) * sqrt(live);
-    let seed = smoothstep(.91,1.,v.w);
-    let maturity = v.z + seed*.14 + .07*(1.-vigor);
-    let gold = smoothstep(.87,1.13,maturity+dormant.x);
-    var tint = grass_pigment(gold,traits.w,vigor,.72*r.w+.28*clump);
+    var tint = grass_green(stand.y,vigor,.72*r.w+.28*clump);
     tint *= mix(vec3(.58,.74,.91),vec3(1.21,1.10,1.04),clump);
-    if fine { tint = mix(tint,tint*vec3(.90,.95,1.12)+vec3(.017,.018,.036),1.-traits.z*.75); }
+    if fine { tint = mix(tint,tint*vec3(.90,.95,1.12)+vec3(.017,.018,.036),1.-stand.x*.75); }
     if oat { tint *= vec3(.69,.89,1.26); }
-    if stalk { tint = mix(tint,vec3(.64,.50,.18),.62); }
     tint = regional_color(tint,climate.region_canopy.xyz,.72);
+    // A canopy dye or the blue cast of woodland oats must never turn
+    // bleached stems green again. Wet straw still darkens in the rain.
+    let fibre = grass_straw(r.w,.76*clump+.24*tuft);
+    tint = mix(tint,fibre,grass_straw_tint(dry));
+    if stalk { tint = mix(tint,fibre,.68); }
     tint *= (1.-dew.y*.23)*(1.-.78*fire)*(.79+.36*v.y);
     tint = mix(tint,vec3(.5,.59,.61),dew.x*dew.x*.83);
     if heat > .015 {
@@ -176,6 +177,7 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
         tint = mix(tint,vec3(.82,.28,.035)*(.60+.78*tuft),lit);
     }
     let twist = select((v.z-.5)*2.2*flex,f32(form),stalk);
+    let surface = dry*(1.-dew.x*dew.x)*(1.-smoothstep(.015,.64,heat));
     stems[id] = Blade(vec4(root-vec3(0.,.013,0.),width),
-        vec4(offset3,twist),vec4(tint,angle));
+        vec4(offset3,twist),tint,pack2x16unorm(vec2(turns,surface)));
 }

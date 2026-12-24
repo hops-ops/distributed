@@ -178,8 +178,18 @@ On WebGPU, enter [Wildflower Meadow](http://localhost:5173/mobpit/webgpu/?world=
 or [walk the hillside](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-22.15&weather=clear&hour=16.3&season=summer&toward=north&camera=close&grassWind=1.4).
 Every Habitats room uses the same [terrain survey](src/habitat/grass.rs).
 It leaves room for paths, foundations and crops. Wind, snow, changing water
-levels, scorch and the season affect the standing grass. In dry summer
-conditions, look for loose husks carried off the flowering stems.
+levels, scorch and the season affect the standing grass.
+
+Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
+with the margins of the water. Exposed leaves bleach from the tips. Cured
+stems turn to straw, lean into neighbouring tufts and darken in rain.
+Sheltered growth stays greener. Pull the camera back to see the same
+patches on the ground beyond the blade cutoff.
+
+Grass colour follows the [seasonal fuel survey](../../../distributed_game_world/src/grass.rs)
+and local exposure. Treat it as a clue. Wet straw can resist ignition and
+dry litter can carry fire under green leaves. Local weather and season
+previews leave the shared fuel and burn history alone.
 
 **B → Land → Grass fields** adjusts density, variety, height, wind and
 contact. **Local mix** grows meadow rye among clumps of fine fescue and

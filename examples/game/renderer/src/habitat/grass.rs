@@ -161,12 +161,17 @@ mod tests {
             let bytes = survey.upload.unwrap();
             assert_eq!(bytes.len(), PAGE_BYTES);
             let mut count = 0;
+            let mut ground = super::super::coastal_samples(&ctx, &layout, &drawn.positions, &coast);
             for (k, p) in bytes.as_chunks::<8>().0.iter().enumerate() {
+                let (_, turf) = ground.next().unwrap();
                 let h = f32::from_le_bytes(p[..4].try_into().unwrap());
                 assert_eq!(if h < -100. { 0. } else { h }, drawn.positions[k * 3 + 1]);
                 if p[4] == 0 {
                     continue;
                 }
+                // The distant turf must match every surviving blade page,
+                // including at a low-density edge or a salty shoreline.
+                assert_eq!(turf.map(|v| (v * 255.).round() as u8), p[6..8]);
                 let [x, y] = [k % SIDE, k / SIDE].map(|v| v as f32 * TERRAIN_CELL - HALF);
                 assert!(h > -100.);
                 assert!(water_depth(h) < 0.1 && !settlement.roads.covers([x, y]));
@@ -175,6 +180,7 @@ mod tests {
                 );
                 count += 1;
             }
+            assert!(ground.next().is_none());
             // Open Channel is mostly sea and mineral banks. It should have
             // small islands of grass, unlike the three inland landscapes.
             if (x, y) == (6, 8) {

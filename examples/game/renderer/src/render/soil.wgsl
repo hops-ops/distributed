@@ -93,6 +93,18 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let grain_gain=mix(.91,1.14,dust.a);
         inland=tint*mix(vec3(1.),fleck*contact*grain_gain,climate.region_stone.w*.65);
     }
+    // Across the blade fade the ground carries the same tufts. Average
+    // out the individual shoots, retaining the larger patches and litter.
+    // Only the green fraction of the surveyed soil can turn to thatch.
+    let turf=smoothstep(.012,.114,s.color.g-.81*s.color.r)*smoothstep(.10,.34,height);
+    if turf>0. {
+        let canopy=grass_canopy(s.uv1/32.,s.uv2,height,settled.y,climate.grass,.5);
+        let straw=mix(canopy.cured,1.,grass_straw_tint(grass_bleaching(canopy,.5)));
+        let dry=mix(straw,1.,canopy.litter);
+        let light=dot(inland,vec3(.24,.68,.08));
+        let thatch=light*mix(vec3(1.32,.85,.35),vec3(1.66,1.15,.54),canopy.clump);
+        inland=mix(inland,thatch,turf*dry*(1.-.22*detail));
+    }
     // Compacted earth follows actual pavers, with a ragged loose-gravel
     // margin that blends back into the local ground under the tufts.
     // Terrain is also the joint under every paver. Let the water and soil

@@ -6,8 +6,15 @@ pub mod contact;
 #[cfg(feature = "presentation")]
 pub mod spike;
 
+/// Continuous grass colour and clumps shared by ribbons and distant terrain.
+pub const CANOPY: &str = include_str!("grass/canopy.wgsl");
+
 /// Progressive scattering, curvature, blade colour and coherent wind for WGSL.
-pub const BLADES: &str = include_str!("grass/blades.wgsl");
+pub const BLADES: &str = concat!(
+    include_str!("grass/canopy.wgsl"),
+    "\n",
+    include_str!("grass/blades.wgsl")
+);
 
 /// Cross-sections from base to tip for successively coarser grass ribbons.
 /// Append a single vertex at 1.0. The shader slides redundant pairs of
@@ -63,6 +70,13 @@ impl Season {
     /// Uniform coefficients for the matching blade projection in WGSL.
     pub fn parameters(self) -> [f32; 3] {
         [self.drying, self.autumn, self.winter_litter]
+    }
+
+    /// Peak flowering and exposure of green tips to the summer sun.
+    /// As in [Self::at], the vernal equinox starts the year.
+    pub fn flowering(year: f32) -> f32 {
+        let year = year.rem_euclid(1.);
+        smooth(0.02, 0.20, year) * (1. - smooth(0.52, 0.74, year))
     }
 
     fn senescent(self, straw: f32, shade: f32) -> f32 {
@@ -224,6 +238,10 @@ mod tests {
             straw: 0.27,
             shade: 0.58,
         };
+        assert_eq!(
+            [0., 0.25, 0.75, 1.25, -0.75].map(Season::flowering),
+            [0., 1., 0., 1., 1.]
+        );
         let [spring, autumn, winter] = [0.21, 0.59, 0.79].map(|year| {
             let [drying, autumn, winter_litter] = Season::at(year).parameters();
             let senescent =
