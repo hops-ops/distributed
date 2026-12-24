@@ -254,10 +254,17 @@ test('rich wildfire joins late, douses coherently, and survives reconnect and ro
 
 		pit.client.close();
 		guest.client.close();
+		let last;
 		await eventually(async () => {
 			const info = await fetch(`${server.celld.url}/zones/${zone}/info`);
-			return info.ok && !(await info.json()).awake;
-		}, 15_000, 'fire room hibernates');
+			if (!info.ok) return false;
+			last = await info.json();
+			return last.awake === false;
+		}, 15_000, 'fire room hibernates').catch(error => {
+			const { status, tick, players, near, observers, pendingWork, factsInFlight } = last ?? {};
+			console.error(`${zone} after dousing and departure`, { status, tick, players, near, observers, pendingWork, factsInFlight });
+			throw error;
+		});
 		const returned = await open(zone, 'ReturningWitness');
 		assert.equal(returned.hello().restored, true);
 		// Dousing water can drain while the witness crosses or the room

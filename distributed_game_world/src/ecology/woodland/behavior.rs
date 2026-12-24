@@ -177,6 +177,7 @@ fn delayed_heat_and_green_cover_are_not_a_source_of_gas() {
     assert!(w.age_ember([1.5, 0.5], 2.));
     assert!(site(&w, 1, 0).heat > 0.5);
     assert!(!w.has_flame(55));
+    assert!(!w.has_live_fire());
     advance(&mut w, 4, EAST);
     assert_eq!(site(&w, 2, 0).heat, 0.);
     assert_eq!(w.front.stats.burning, 0);
@@ -292,6 +293,29 @@ fn a_bucket_cuts_only_the_near_arm_and_both_sides_agree_on_reach() {
     assert!(w.release_at(near) == 0. && w.release_at(far) > 0.42);
     assert!(!w.kindle(near, 1.));
     assert!(w.kindle([3.5, 3.5], 1.));
+}
+
+#[test]
+fn an_ember_in_flight_keeps_the_fire_live_after_its_source_is_doused() {
+    let mut w = stand(|_, _| STRAW);
+    let source = [0.5, 0.5];
+    let landing = [4.5, 0.5];
+    assert!(w.kindle(source, 1.));
+    w.front.embers.push(crate::combustion::Ember {
+        from: [5, 5],
+        to: [6, 5],
+        progress: 0.75,
+        life: 0.5,
+        size: 0.5,
+        heat: 1.,
+    });
+    w.douse(source, 1.);
+    assert!(!w.has_flame(55) && w.has_live_fire());
+    advance(&mut w, 1, EAST);
+    assert!(w.front.embers.is_empty());
+    assert!(w.has_flame(56) && w.has_live_fire());
+    w.douse(landing, 1.);
+    assert!(!w.has_live_fire());
 }
 
 #[test]

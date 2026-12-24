@@ -586,6 +586,23 @@ fn a_dry_strike_burns_an_orchard_before_the_showers_arrive() {
 }
 
 #[test]
+fn a_doused_scar_does_not_keep_an_empty_room_ticking() {
+    let mut land = patch(-88, -94, START);
+    let tree = land.sites.tree.unwrap();
+    assert!(land.ignite(tree, EMBER_LIMIT));
+    assert_eq!(land.seam_work(), Some("seam fire"));
+    for _ in 0..16 {
+        land.advance_to(land.last_ms + SURVEY_MS);
+    }
+    land.douse(tree, DOUSE_RADIUS);
+    assert!(land.fire_until > land.second);
+    assert!(!land.woods.visible.is_empty(), "the charred ground remains");
+    assert!(land.woods.front.embers.is_empty());
+    assert!(!(0..GRID * GRID).any(|i| land.woods.has_flame(i)));
+    assert_eq!(land.seam_work(), None);
+}
+
+#[test]
 fn laser_respects_the_resolved_segment_and_quenching_persists_across_sleep() {
     let mut land = patch(-88, -94, START);
     let room = RoomMovement::new(land.context);

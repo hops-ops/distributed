@@ -1054,7 +1054,7 @@ impl Landscape {
     pub(super) fn seam_work(&self) -> Option<&'static str> {
         if !self.pending_seams.is_empty() {
             Some("seam facts")
-        } else if self.fire_until > self.second && !self.woods.visible.is_empty() {
+        } else if self.fire_until > self.second && self.woods.has_live_fire() {
             Some("seam fire")
         } else {
             None

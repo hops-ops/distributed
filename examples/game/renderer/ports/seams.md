@@ -28,8 +28,10 @@ A sparse checkpoint retains the fuel classes, bound water, shoots, gas, carbon, 
   ingress rain and inundation. A historical ember cannot relay further.
   A recovered burn sets the regrowth deadline for the affected orchard
   or plot using the original event time. This keeps a subsequent harvest or
-  planting intact. Fresh fire can sustain a bounded tick window. A consumed ember stays
-  deduplicated across sleep and dousing.
+  planting intact. A fresh ignition can keep an empty room ticking for up to
+  18 seconds while gas burns or a local firebrand is airborne. A charred
+  patch alone cannot delay sleep. A consumed ember stays deduplicated
+  across sleep and dousing.
 - For a live tick gap of up to one second the authority replays at most
   four quarter-second steps. Lightning strikes encounter the same weather,
   standing water and fuel on the same step as in uninterrupted play.

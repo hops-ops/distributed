@@ -385,6 +385,13 @@ impl Woodland {
             .is_some_and(|sites| sites.iter().any(|s| s.release > 0.))
     }
 
+    /// A burning source or an airborne ember can still spread into new fuel.
+    /// Consult the reaction state directly. A douse can arrive between two
+    /// surveys, and a cold scar can remain visible for a whole season.
+    pub fn has_live_fire(&self) -> bool {
+        !self.front.embers.is_empty() || (0..CELLS).any(|i| self.has_flame(i))
+    }
+
     /// The precise hazard query. Pre-heating and dark oxidizing char have
     /// no invisible contact damage. Flight and feet height are tested by
     /// the caller on the same ground samples.
