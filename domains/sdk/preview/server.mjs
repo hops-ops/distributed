@@ -126,7 +126,8 @@ export async function startPreview({
       res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
       res.end(body);
     };
-    if (req.headers.host !== `127.0.0.1:${server.address().port}`) {
+    const port = server.address().port;
+    if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) {
       return respond(403, 'text/plain', 'Open the preview URL printed in the terminal');
     }
     const path = req.url?.split('?')[0];

@@ -43,15 +43,19 @@
         </details>
       {/each}
     </details>
+  {/if}
+  {#if story.operations?.length || story.playground}
     <details open>
       <summary>Requests</summary>
       {#if requests.length === 0}
         <p>Waiting for the story’s first request.</p>
       {:else}
-        {#each requests as request}
-          <details class="entry">
-            <summary>{request.name}</summary>
-            <small>{request.endpoint} · {request.result?.errors?.length ? 'GraphQL error' : request.status} · {request.elapsed} ms</small>
+        {#each requests as request, index (request.id)}
+          {@const outcome = request.result?.errors?.length ? 'GraphQL error'
+            : request.status === 0 ? 'Network error' : `HTTP ${request.status}`}
+          <details class="entry" open={index === 0}>
+            <summary><span>{request.name}</span> <small class="outcome">{outcome}</small></summary>
+            <small>{request.endpoint} · {request.elapsed} ms</small>
             <pre>{request.document.trim()}</pre>
             <pre>{JSON.stringify({ variables: request.variables, response: request.result }, null, 2)}</pre>
           </details>
@@ -70,6 +74,7 @@
   summary { cursor: pointer; font-size: .84rem; overflow-wrap: anywhere; }
   .component { border: 0; padding: .1rem 0; }
   .entry { margin-top: .45rem; padding: .45rem .55rem; border: 1px solid #cdd5c2; border-radius: .25rem; background: #f6f6eb; }
+  .outcome { display: inline; margin-left: .35rem; }
   .entry summary, pre { font-family: ui-monospace, monospace; font-size: .75rem; }
   ul { list-style: none; padding: 0; margin: .55rem 0 0; }
   ul ul { border-left: 1px solid #b3c2a5; padding-left: .7rem; margin: .35rem 0 .35rem .3rem; }

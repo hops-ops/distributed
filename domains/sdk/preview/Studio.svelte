@@ -10,11 +10,18 @@
   let width = $state('wide');
   let revision = $state(0);
   let requests = $state.raw([]);
+  let requestNumber = 0;
+  let recipient = $state('');
+  const changeRecipient = value => { recipient = value; };
   let inspecting = $state(true);
   let story = $derived(stories[Math.max(0, selected)]);
+  const playgroundEndpoint = $derived(
+    story?.playground?.endpoints?.[recipient] ?? story?.playground?.endpoint
+  );
 
   function reset() {
     requests = [];
+    recipient = '';
     revision += 1;
   }
 
@@ -27,8 +34,11 @@
     const restore = () => select(new URLSearchParams(location.search).get('story'));
     window.addEventListener('popstate', restore);
     const record = event => {
-      if (story?.operations?.some(operation => operation.name === event.detail.name)) {
-        requests = [event.detail, ...requests].slice(0, 12);
+      const request = event.detail;
+      const storyOperation = story?.operations?.some(operation => operation.name === request.name);
+      const playgroundOperation = request.endpoint === playgroundEndpoint && request.name === 'Playground query';
+      if (storyOperation || playgroundOperation) {
+        requests = [{ ...request, id: ++requestNumber }, ...requests].slice(0, 12);
       }
     };
     window.addEventListener('distributed:preview-operation', record);
@@ -81,7 +91,7 @@
             </select>
           </label>
           <button onclick={reset}>Reset story</button>
-          {#if story.playground}<Playground example={story.playground} />{/if}
+          {#if story.playground}<Playground example={story.playground} endpoint={playgroundEndpoint} />{/if}
           {#if hasArchitecture}<Architecture />{/if}
           <button aria-expanded={inspecting} onclick={() => inspecting = !inspecting}>Inspector</button>
         </div>
@@ -90,7 +100,10 @@
         <div class="canvas">
           <div class:narrow={width === 'narrow'} class="viewport" aria-label="Story preview">
             {#key revision}
-              <story.component {...story.props} />
+              <story.component
+                {...story.props}
+                {...(story.playground?.endpoints ? { onRecipientChange: changeRecipient } : {})}
+              />
             {/key}
           </div>
         </div>

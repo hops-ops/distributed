@@ -1,7 +1,7 @@
 <script>
   import { runPreviewOperation } from './client.mjs';
 
-  let { example } = $props();
+  let { example, endpoint = example.endpoint } = $props();
   let drawer;
   let document = $state('');
   let html = $state('');
@@ -38,10 +38,8 @@
     problem = '';
     try {
       data = await runPreviewOperation(
-        example.endpoint,
-        { name: 'Playground', document },
-        {},
-        { trace: false }
+        endpoint,
+        { name: 'Playground query', document }
       );
     } catch (error) {
       problem = error.message;
