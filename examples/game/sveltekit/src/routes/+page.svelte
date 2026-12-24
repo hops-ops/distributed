@@ -8,13 +8,24 @@
 		<a href="/pit" data-testid="enter">Enter the pit →</a>
 	{:else}
 		<h1>Sign in</h1>
-		<!-- Auth.js credentials sign-in (dev only, GAME_DEV_AUTH=1). -->
-		<form method="POST">
-			<input type="hidden" name="providerId" value="dev" />
-			<input type="hidden" name="redirectTo" value="/pit" />
-			<label>Username <input name="username" required pattern="[a-z][a-z0-9_\-]{'{'}2,15{'}'}" /></label>
-			<button data-testid="signin">Sign in</button>
-		</form>
+		{#if data.oidcAuth}
+			<form method="POST">
+				<input type="hidden" name="providerId" value="oidc" />
+				<input type="hidden" name="redirectTo" value="/pit" />
+				<button data-testid="signin-oidc">Sign in with your account</button>
+			</form>
+		{/if}
+		{#if data.devAuth}
+			<form method="POST">
+				<input type="hidden" name="providerId" value="dev" />
+				<input type="hidden" name="redirectTo" value="/pit" />
+				<label>Username <input name="username" required pattern="[a-z][a-z0-9_\-]{'{'}2,15{'}'}" /></label>
+				<button data-testid="signin">Sign in</button>
+			</form>
+		{/if}
+		{#if !data.devAuth && !data.oidcAuth}
+			<p>Sign-in is unavailable.</p>
+		{/if}
 	{/if}
 </main>
 
