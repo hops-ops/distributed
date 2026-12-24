@@ -81,6 +81,18 @@ export const trips: Stop[] = [
 		href: '/mobpit/webgpu/?world=habitats&zone=pit.-16.29&weather=clear&hour=15.8&find=deep'
 	},
 	{
+		key: 'meadow',
+		title: 'Wildflower Meadow',
+		section: 'Growth',
+		photo: 'meadow',
+		action: 'Walk through the grass',
+		guide:
+			'Hold [W] to walk toward the river. Drag the camera around to watch the grass spring back in your tracks. Press [V] to look across the flowers in first person.',
+		tips: 'Press B and open Land, then Grass fields. Turn up the wind and watch it move the seed heads. Change the season under Sky & sea to see the field turn to straw.',
+		href: '/mobpit/webgpu/?world=habitats&zone=pit.2.-7&weather=clear&hour=16.4&season=summer&toward=east&camera=close&grass=lush',
+		extra: ['Walk the hillside', '/mobpit/webgpu/?world=habitats&zone=pit.-22.15&weather=clear&hour=16.3&season=summer&toward=north&camera=close&grassWind=1.4']
+	},
+	{
 		key: 'garden',
 		title: 'Kitchen Garden',
 		section: 'Growth',

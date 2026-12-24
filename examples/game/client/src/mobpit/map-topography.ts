@@ -13,7 +13,7 @@ const namedSites = new Map<string, string>([
 	['7,3', 'The Blue House'], ['-11,-12', 'Squall Reach'], ['-16,16', 'Wild Orchard'],
 	['-88,-94', 'Cinder Grove'], ['-6,0', 'Molten Ravine'], ['6,-3', 'Dawn Grove'],
 	['6,8', 'Open Channel'], ['-4,1', 'Copper Pass'], ['-9,-11', 'Snowline'],
-	['10,-17', 'Frozen Spring']
+	['10,-17', 'Frozen Spring'], ['2,-7', 'Wildflower Meadow']
 ]);
 
 export function atlasName({ seed, x, y }: PitRoomContext): string | undefined {

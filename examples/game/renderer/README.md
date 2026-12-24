@@ -88,7 +88,7 @@ Follow the [field guide](ports/living-world.md) to try each environmental
 system, see which changes other players share and find the corresponding
 Rust implementation and tests.
 
-The [world atlas](http://localhost:5173/) offers 18 starting rooms on the
+The [world atlas](http://localhost:5173/) offers 19 starting rooms on the
 ordinary seeded world, with photographs captured in play. Its Explore map
 surveys the entire signed grid of room coordinates from −1,000,000 to
 +1,000,000 on either axis. Browse terrain and available landmarks, search by
@@ -108,7 +108,7 @@ water and access, then offers a bearing to a candidate. Other players can
 burn, harvest or douse a tree before you arrive. The live game shows the
 actual condition. Opening the atlas does not start a room.
 
-Use the **Field guide** link at the top of the atlas for thirteen activities.
+Use the **Field guide** link at the top of the atlas for fourteen activities.
 Select a destination from the list or the narrow-screen menu. Each selection
 has a shareable link such as [rowing](http://localhost:5173/guide/#skiff) or
 [building from a photo](http://localhost:5173/guide/#image). The guide loads
@@ -116,6 +116,7 @@ the chosen photograph. Opening the room starts the game session.
 
 Try these starts for different parts of the living world.
 
+- [Wildflower Meadow](http://localhost:5173/guide/#meadow) opens a close view of the grass beside a river. Walk east and turn the camera back toward your tracks.
 - [Meadow Ford](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.22.-16&weather=live&hour=8.4&season=summer&toward=north) leads north through the river arch. Wade or take a skiff.
 - [Reef Garden](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-16.29&weather=clear&hour=15.8&find=deep) offers a dive among coral. Hold **X** to descend and tap **V** for first person.
 - [Squall Reach](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-11.-12&weather=rain&sea=squall&hour=15.5&toward=north) starts over a deep shelf. Board with **F** and row through the rain.
@@ -154,7 +155,7 @@ The **B** panel offers three tabs.
   season, weather, authored cloud formations, wave presets and shoreline controls.
   Select a formation, then **Shape clouds** to edit bearing, spacing, density,
   height and high wisps. Copy the URL to share your [sky settings](ports/weather.md#shape-clouds).
-- **Land** offers planting, masonry, hearth profile and palette, root cutaway,
+- **Land** offers [grass fields](#grass-fields), planting, masonry, hearth profile and palette, root cutaway,
   [local image sampling for the landscape](ports/caldera.md#landscape-materials-from-an-image),
   an [editable facade and GLB export](ports/architecture.md#export-a-reference-building).
   **Mark house** points to a suitable foundation, including across multiple room edges.
@@ -170,6 +171,45 @@ the authority. The live tornado warning appears near a damaging vortex even
 when local weather or reduced motion hides its funnel. Sound begins on an
 explicit gesture. See [interactions](ports/fire.md), [weather](ports/weather.md)
 and [sound](ports/sound.md).
+
+### Grass fields
+
+On WebGPU, enter [Wildflower Meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&weather=clear&hour=16.4&season=summer&toward=east&camera=close&grass=lush)
+or [walk the hillside](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-22.15&weather=clear&hour=16.3&season=summer&toward=north&camera=close&grassWind=1.4).
+Every Habitats room uses the same [terrain survey](src/habitat/grass.rs).
+It leaves room for paths, foundations and crops. Wind, snow, changing water
+levels, scorch and the season affect the standing grass. In dry summer
+conditions, look for loose husks carried off the flowering stems.
+
+**B → Land → Grass fields** adjusts density, variety, height, wind and
+contact. **Local mix** grows meadow rye among clumps of fine fescue and
+broad, arching woodland oats. Dry, shaded and open ground favour different
+plants. Override the mix in **Variety** to compare their silhouettes.
+The URL records `grass=off|low|normal|lush`, `grassForm=local|rye|fescue|oat`,
+`grassHeight=0.5…1.6`, `grassWind=0…2` and `grassTouch=0|1`.
+Use `camera=close` for a low starting
+orbit. Reduced motion stops gusts and drifting husks. Brush marks are local
+to the viewer. A winding-up enemy clears the sightline to its damage ring
+even when contact is disabled. Grass never changes movement or the hit area.
+
+| Density | Peak candidates per m² | Cutoff |
+| --- | ---: | ---: |
+| Low | 380 | 27 m |
+| Normal (default) | 740 | 36 m |
+| Lush | 980 | 37 m |
+
+**O** shows the four detail counts, submitted triangles, draws, visible tiles
+and clipped workgroups. These counts include candidates rejected by the
+[compute pass](src/render/grass/grow.wgsl). It prioritizes nearby tiles and
+caps work at 6,144 groups of 64 per frame. Four ribbon meshes and one seed
+head mesh share the result. Off skips dispatch and drawing, keeping about
+19.4 MiB of GPU buffers allocated for switching density without reloading.
+The grid and WebGL 2 paths retain their existing ground cover.
+
+The [Grassworks demo](https://grassworks.techredux.co/) provided visual
+direction. The [field model](../../../distributed_game_world/src/grass.rs),
+geometry and shaders are original Rust and WGSL. No Grassworks package or
+assets are required.
 
 <a id="how-a-water-crossing-works"></a>
 
@@ -331,7 +371,7 @@ CELLD_BIN="$(../../../scripts/celld.sh check)" \
   npm run test:webgpu
 ```
 
-The suite checks 18 atlas starts, signed-world exploration without admission,
+The suite checks 19 atlas starts, signed-world exploration without admission,
 landmark and storm launches, controls, sound opt-in, worker and storage
 fallbacks, and a playable arrival after each of twelve doorway crossings
 including a delayed Welcome. It exercises a flooded WebGL 2 crossing and an

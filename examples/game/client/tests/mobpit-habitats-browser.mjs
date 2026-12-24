@@ -4,6 +4,78 @@ import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
+async function checkMeadowSlam(page) {
+	// The six possible spawns have different ground cover. Stage the same
+	// windup and player on a grassy patch for every capture. The authority
+	// keeps ticking and the next navigation discards the renderer fixture.
+	await page.addStyleTag({ content: 'body > :not(.stage), .labels { visibility: hidden !important; }' });
+	await page.evaluate(roomSize => {
+		const renderer = window.mobpit.renderer;
+		const sync = renderer.sync.bind(renderer);
+		let player;
+		let state = 0;
+		renderer.setCamera(2.6, 0.63, 9.6);
+		renderer.sync = (json, dt) => {
+			if (!player) {
+				const me = JSON.parse(json).find(row => row.mine);
+				if (!me) return sync(json, dt);
+				player = { ...me, x: 4.5, y: 4.5, z: 0 };
+			}
+			renderer.setFollow(player.rx * roomSize + player.x, player.z + 1.2, player.ry * roomSize + player.y, 10_000);
+			renderer.shake(0, 0, 0);
+			return sync(JSON.stringify([player, {
+				k: 'meadow-slam', kind: 'mob', rx: player.rx, ry: player.ry,
+				x: player.x + 2.6, y: player.y + 1.1, z: player.z + 0.13,
+				face: 1, tier: 2, mine: false, dead: false, hp: 100, state, tele: 201, teleRadius: 2.38
+			}]), dt);
+		};
+		window.stageMeadowSlam = (quality, winding) => {
+			state = winding ? 2 : 0;
+			renderer.setGrass(quality, 1.55, 0, false, 0);
+			return new Promise(resolve => requestAnimationFrame(() =>
+				requestAnimationFrame(() => resolve(renderer.grassStats()[4]))
+			));
+		};
+	}, PIT_WORLD.roomSize);
+
+	const { width, height } = page.viewportSize();
+	// Sample the near arc on the ground, below the mob's glowing body.
+	const clip = { x: Math.round(width * 0.24), y: Math.round(height * 0.45), width: Math.round(width * 0.29), height: Math.round(height * 0.19) };
+	const captures = [];
+	for (const [quality, winding] of [[3, false], [0, false], [0, true], [3, true]]) {
+		const triangles = await page.evaluate(([quality, winding]) => window.stageMeadowSlam(quality, winding), [quality, winding]);
+		assert.equal(triangles > 0, quality > 0);
+		captures.push((await page.screenshot({ clip })).toString('base64'));
+	}
+	const { covered, visible } = await page.evaluate(async images => {
+		const [tallIdle, bareIdle, bareWarning, tallWarning] = await Promise.all(images.map(async image => {
+			const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(image), c => c.charCodeAt(0))], { type: 'image/png' }));
+			const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+			const context = canvas.getContext('2d');
+			context.drawImage(bitmap, 0, 0);
+			bitmap.close();
+			return context.getImageData(0, 0, canvas.width, canvas.height).data;
+		}));
+		const warningRed = (pixels, i) => pixels[i] >= 140 && pixels[i] - pixels[i + 1] >= 65 && pixels[i] - pixels[i + 2] >= 60;
+		let covered = 0;
+		let visible = 0;
+		for (let i = 0; i < bareWarning.length; i += 4) {
+			if (!warningRed(bareWarning, i) || warningRed(bareIdle, i) || warningRed(tallIdle, i)) continue;
+			// Use the bare-ground warning to locate the ring, then count only
+			// the pixels whose idle backgrounds differ when the grass is on.
+			const grassDifference = Math.abs(tallIdle[i] - bareIdle[i])
+				+ Math.abs(tallIdle[i + 1] - bareIdle[i + 1])
+				+ Math.abs(tallIdle[i + 2] - bareIdle[i + 2]);
+			if (grassDifference < 45) continue;
+			covered++;
+			if (warningRed(tallWarning, i)) visible++;
+		}
+		return { covered, visible };
+	}, captures);
+	assert.ok(covered > 100, `meadow grass must cover the bare ring's position (${covered} pixels)`);
+	assert.ok(visible >= covered * 0.65, `slam ring visible through tall grass with footprints disabled (${visible}/${covered} pixels)`);
+}
+
 test('every atlas start opens its own playable WebGPU room for a returning guest', { timeout: 285_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
@@ -14,7 +86,7 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 		await page.evaluate(() => localStorage.setItem('game-demos.name', 'Explorer'));
 		const cards = page.locator('main a');
 		const zones = await cards.evaluateAll(links => links.map(link => new URL(link.href).searchParams.get('zone')));
-		assert.equal(zones.length, 18);
+		assert.equal(zones.length, 19);
 		assert.equal(new Set(zones).size, zones.length);
 		for (const landmark of ['storm', 'smithy', 'fall', 'garden', 'tree', 'vent', 'deep', 'home']) {
 			assert.equal(await cards.evaluateAll((links, site) =>
@@ -33,6 +105,15 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 					&& game.renderer?.habitatRooms?.() > 0 && game.renderer.triangles() > 0;
 			}, zone, { timeout: 20_000 });
 			assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
+			if (zone === 'pit.2.-7') {
+				const [radius, tris, clipped] = await page.evaluate(() => {
+					const g = window.mobpit;
+					const field = g.renderer.grassStats();
+					return [g.cameraState()[2], field[4], field[6]];
+				});
+				assert.ok(radius < 4 && tris > 0 && clipped === 0, 'close meadow start has full coverage');
+				await checkMeadowSlam(page);
+			}
 			if (zone === 'pit.22.-16') {
 				// The foreground pass follows room streaming and uses the same
 				// native planting. At most four nearby rooms meet at a corner.

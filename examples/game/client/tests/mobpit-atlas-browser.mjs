@@ -24,7 +24,7 @@ test('world atlas discovers rooms without admission and carries real bearings in
 		assert.equal(start.searchParams.has('season'), false);
 		const cards = await page.locator('a[href*="zone=pit."] strong').evaluateAll(nodes =>
 			nodes.map(n => [new URL(n.closest('a').href).searchParams.get('zone'), n.textContent.trim()]));
-		assert.equal(cards.length, 17);
+		assert.equal(cards.length, 18);
 		for (const [zone, name] of cards) {
 			const [, x, y] = zone.split('.').map(Number);
 			assert.equal(atlasName({ seed: PIT_WORLD.defaultSeed, x, y }), name);
@@ -253,7 +253,7 @@ test('field guide routes work without loading the renderer or joining a room', {
 		await page.getByRole('link', { name: /Field guide/ }).click();
 		const chapters = page.locator('#chapters a');
 		await chapters.first().waitFor();
-		assert.equal(await chapters.count(), 13);
+		assert.equal(await chapters.count(), 14);
 		for (const link of await chapters.all()) {
 			await link.click();
 			const hash = await link.getAttribute('href');
