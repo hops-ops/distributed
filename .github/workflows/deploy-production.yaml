@@ -2,16 +2,6 @@ name: Deploy Distributed production apps
 on:
   push:
     branches: [main]
-    paths:
-      - 'distributed/**'
-      - 'distributed_cli/**'
-      - 'js/**'
-      - 'examples/game/**'
-      - 'tests/e2e-ui/**'
-      - 'Cargo.*'
-      - 'deploy/**'
-      - '.gitops/**'
-      - '.github/workflows/deploy-production.yaml'
   workflow_dispatch:
 permissions:
   contents: read
