@@ -18,5 +18,6 @@ spec:
           env:
             - {name: CELLD_BUCKET, value: {{ .Values.bucket | quote }}}
             - {name: CELLD_QUEUE_RELAY_URL, value: {{ .Values.relay | quote }}}
+            - {name: CELLD_QUEUE_RELAY_MESH, value: "1"}
           resources:
             requests: {cpu: 100m, memory: 128Mi}

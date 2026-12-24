@@ -6,6 +6,7 @@ for (const name of ['DISTRIBUTED_INTERNAL_SECRET', 'GAME_TICKET_SECRET', 'CELLD_
   if (!process.env[name]) throw new Error(`Missing ${name}`);
   config.vars[name] = process.env[name];
 }
+if (process.env.CELLD_QUEUE_RELAY_MESH === '1') config.vars.CELLD_QUEUE_RELAY_MESH = '1';
 config.vars.ZONE_DEV_SETTINGS = '0';
 if (!process.env.CELLD_BUCKET) throw new Error('Missing CELLD_BUCKET');
 writeFileSync('/worker/wrangler.json', JSON.stringify(config), { mode: 0o600 });
