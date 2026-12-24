@@ -25,6 +25,8 @@
 	let updateFailed = $state(false);
 	let outcomeUnknown = $state(false);
 	let commandsReady = $state(false);
+	// Anonymous sign-in forms must accept input before hydration.
+	const commandsPaused = $derived(Boolean(data.session?.user) && !commandsReady);
 	$effect(() => {
 		const lifecycle = distributedReloadLifecycle();
 		function refreshCommandReadiness() {
@@ -182,9 +184,9 @@
 			{/if}
 		</aside>
 	{/if}
-	<div class="command-content" inert={!commandsReady} aria-busy={!commandsReady}>
+	<fieldset class="command-content" disabled={commandsPaused} inert={commandsPaused} aria-busy={commandsPaused}>
 		{@render children()}
-	</div>
+	</fieldset>
 </main>
 
 <style>
