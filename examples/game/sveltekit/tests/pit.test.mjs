@@ -140,7 +140,14 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		assert.equal(anonymous.status, 401);
 		assert.equal(anonymous.headers.get('cache-control'), 'no-store');
 
-		browser = await chromium.launch({ channel: "chromium", args: ["--mute-audio", "--enable-unsafe-webgpu", "--use-angle=swiftshader"] });
+		const gpuArgs = ["--mute-audio", "--enable-unsafe-webgpu"];
+		if (process.platform === 'linux') gpuArgs.push('--use-angle=swiftshader', '--enable-features=Vulkan', '--disable-vulkan-surface');
+		browser = await chromium.launch({ channel: 'chromium', args: gpuArgs });
+		const probe = await browser.newPage();
+		await probe.goto(ORIGIN);
+		const hasAdapter = await probe.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter().catch(() => null)));
+		await probe.close();
+		if (process.env.MOBPIT_WEBGPU_REQUIRED === '1') assert.ok(hasAdapter, 'WebGPU adapter required');
 		const errors = [];
 		const signIn = async (username) => {
 			const context = await browser.newContext();
@@ -187,9 +194,16 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		const waitForWebGpu = async (p) => {
 			await p.waitForFunction(() => {
 				const game = window.mobpit;
-				return Boolean(game?.renderer && game.pit?.hello() && game.pit.me()?.predicted);
-			}, null, { timeout: 45_000 });
-			assert.equal(await p.locator('#webgpu-status').isHidden(), true);
+				return Boolean(game?.renderer && game.pit?.hello() && game.pit.me()?.predicted) ||
+					document.querySelector('#webgpu-status')?.hidden === false;
+			}, null, { timeout: 45_000 }).catch(async (error) => {
+				throw new Error(`WebGPU did not initialize: ${await p.locator('#webgpu-status').textContent().catch(() => '')}; browser: ${errors.join(' | ')}`, { cause: error });
+			});
+			if (!hasAdapter) {
+				assert.match(await p.locator('#webgpu-status').textContent(), /WebGPU.*failed/i);
+				return;
+			}
+			assert.equal(await p.locator('#webgpu-status').isHidden(), true, await p.locator('#webgpu-status').textContent());
 			assert.match(await p.evaluate(() => window.mobpit.renderer.info()), /three-rs-wasm.*WebGPU/);
 			assert.equal(await p.evaluate(() => window.mobpit.pit.room()), 'pit.0.0');
 		};
