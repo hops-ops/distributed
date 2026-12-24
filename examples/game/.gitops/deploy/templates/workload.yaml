@@ -1,0 +1,126 @@
+{{- $image := printf "%s:%s" .Values.image.repository (required "image.tag is required" .Values.image.tag) }}
+{{- $origin := printf "https://%s" .Values.host }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mobpit-data
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: psql
+  resources:
+    requests: {storage: 10Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mobpit
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: mobpit}
+  template:
+    metadata:
+      labels: {app: mobpit}
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: mobpit-data
+      containers:
+        - name: zone
+          image: {{ $image | quote }}
+          command: [/app/game-demos, mobpit, --host, "0.0.0.0", --port, "2567"]
+          envFrom:
+            - secretRef: {name: mobpit-auth}
+          env:
+            - {name: CELLD_URL, value: "http://celld.mobpit-celld.svc.cluster.local:8080"}
+            - {name: PUBLIC_ORIGIN, value: {{ $origin | quote }}}
+            - {name: MOBPIT_DATA_DIR, value: /data}
+            - {name: MOBPIT_PROJECTION_BUS, value: "sqlite:/data/bus.db?mode=rwc"}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+          ports:
+            - {name: zone, containerPort: 2567}
+          readinessProbe:
+            tcpSocket: {port: zone}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+        - name: service
+          image: {{ $image | quote }}
+          command: [/app/mobpit-service]
+          envFrom:
+            - secretRef: {name: mobpit-auth}
+          env:
+            - {name: BIND, value: "0.0.0.0:8791"}
+            - {name: DATABASE_URL, value: "sqlite:/data/service.db?mode=rwc"}
+            - {name: MOBPIT_BUS_URL, value: "sqlite:/data/bus.db?mode=rwc"}
+            - {name: MOBPIT_API_ISSUER, value: mobpit-sveltekit}
+            - {name: MOBPIT_API_AUDIENCE, value: mobpit-service}
+            - {name: MOBPIT_UI_ORIGINS, value: {{ $origin | quote }}}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+          ports:
+            - {name: graphql, containerPort: 8791}
+          readinessProbe:
+            tcpSocket: {port: graphql}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+        - name: ui
+          image: {{ $image | quote }}
+          command: [node, build/index.js]
+          envFrom:
+            - secretRef: {name: mobpit-auth}
+          env:
+            - {name: HOST, value: "0.0.0.0"}
+            - {name: PORT, value: "5180"}
+            - {name: AUTH_URL, value: {{ $origin | quote }}}
+            - {name: ORIGIN, value: {{ $origin | quote }}}
+            - {name: OIDC_ISSUER, value: {{ .Values.issuer | quote }}}
+            - {name: GAME_ZONES_URL, value: {{ printf "wss://%s" .Values.host | quote }}}
+            - {name: MOBPIT_GRAPHQL_URL, value: "http://127.0.0.1:8791/graphql"}
+            - {name: MOBPIT_PUBLIC_GRAPHQL_URL, value: {{ printf "%s/graphql" $origin | quote }}}
+            - {name: MOBPIT_API_ISSUER, value: mobpit-sveltekit}
+            - {name: MOBPIT_API_AUDIENCE, value: mobpit-service}
+          ports:
+            - {name: ui, containerPort: 5180}
+          readinessProbe:
+            tcpSocket: {port: ui}
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mobpit
+spec:
+  selector: {app: mobpit}
+  ports:
+    - {name: http-ui, port: 5180, targetPort: ui}
+    - {name: http-zone, port: 2567, targetPort: zone}
+    - {name: http-graphql, port: 8791, targetPort: graphql}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mobpit
+  annotations:
+    external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.name }}
+      namespace: {{ .Values.gateway.namespace }}
+  hostnames: [{{ .Values.host | quote }}]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /zones}
+      backendRefs:
+        - {name: mobpit, port: 2567}
+    - matches:
+        - path: {type: PathPrefix, value: /graphql}
+      backendRefs:
+        - {name: mobpit, port: 8791}
+    - backendRefs:
+        - {name: mobpit, port: 5180}

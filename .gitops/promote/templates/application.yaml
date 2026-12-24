@@ -1,0 +1,30 @@
+{{- $applications := dict
+  "e2e-ui" (dict "path" "tests/e2e-ui/.gitops/deploy" "namespace" "e2e-ui")
+  "mobpit" (dict "path" "examples/game/.gitops/deploy" "namespace" "mobpit")
+  "mobpit-cells" (dict "path" "deploy/cells" "namespace" "mobpit-celld")
+}}
+{{- $app := required "app is required" (get $applications .Values.app) }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ .Values.app }}
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/hops-ops/distributed.git
+    targetRevision: {{ required "revision is required" .Values.revision | quote }}
+    path: {{ $app.path }}
+    helm:
+      parameters:
+        - name: image.tag
+          value: {{ required "imageTag is required" .Values.imageTag | quote }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ $app.namespace }}
+  syncPolicy:
+    automated:
+      selfHeal: true
+      prune: true
+    syncOptions:
+      - CreateNamespace=true

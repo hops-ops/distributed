@@ -1,0 +1,11 @@
+.git
+.kb
+**/target
+**/node_modules
+**/.svelte-kit
+**/.distributed
+**/.data
+**/.env*
+**/build
+**/dist
+**/.gitops

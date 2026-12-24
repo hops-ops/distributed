@@ -1,0 +1,78 @@
+name: Deploy Distributed production apps
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'distributed/**'
+      - 'distributed_cli/**'
+      - 'js/**'
+      - 'examples/game/**'
+      - 'tests/e2e-ui/**'
+      - 'Cargo.*'
+      - 'deploy/**'
+      - '.gitops/**'
+      - '.github/workflows/deploy-production.yaml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: distributed-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: e2e-ui
+            repository: distributed-e2e-ui
+          - app: mobpit
+            repository: mobpit
+          - app: mobpit-cells
+            repository: mobpit-cells
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: aws-actions/configure-aws-credentials@cabfdba3510de1431bac9dba27511d97497fc100
+        with:
+          role-to-assume: arn:aws:iam::855126226571:role/hops-distributed-ci
+          aws-region: us-east-2
+      - name: Build and publish immutable ARM image
+        env:
+          APP: ${{ matrix.app }}
+          REPOSITORY: ${{ matrix.repository }}
+        run: |
+          set -euo pipefail
+          registry=855126226571.dkr.ecr.us-east-2.amazonaws.com
+          tag=sha-${GITHUB_SHA}
+          if ! aws ecr describe-images --repository-name "$REPOSITORY" --image-ids imageTag="$tag" >/dev/null 2>&1; then
+            aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+            docker build --platform linux/arm64 -f deploy/Dockerfile --target "$APP" -t "$registry/$REPOSITORY:$tag" .
+            docker push "$registry/$REPOSITORY:$tag"
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: hops-ops/distributed-prod-env
+          ref: main
+          path: environment
+          ssh-key: ${{ secrets.PROD_ENV_DEPLOY_KEY }}
+      - name: Promote app
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" || exit 0
+          helm template "$APP" .gitops/promote --set-string app="$APP",revision="$GITHUB_SHA",imageTag="sha-$GITHUB_SHA" > "environment/applications/$APP.yaml"
+          git -C environment config user.name 'Hops GitOps'
+          git -C environment config user.email 'github-actions[bot]@users.noreply.github.com'
+          git -C environment add "applications/$APP.yaml"
+          git -C environment diff --cached --quiet && exit 0
+          git -C environment commit -m "deploy: $APP $GITHUB_SHA"
+          for attempt in 1 2 3 4 5; do
+            git -C environment pull --rebase origin main
+            git -C environment push origin HEAD:main && exit 0
+            sleep 2
+          done
+          exit 1
