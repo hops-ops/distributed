@@ -77,3 +77,10 @@ Use `startPreview({ port: 0 })` from
 `@hops-ops/distributed-domain-sdk/preview` in headless tests and call
 `close()` when finished. Give the npm member a `test:preview` script to
 include those tests in `distributed package test`.
+
+A live story sets `live: true`. A package's `preview/host.mjs` exports
+`startHost()`, returning `request(path, body)` and a `close()` function.
+The SDK limits those requests to the preview's origin. The optional
+`describe()` supplies read-model schemas, aggregate and event metadata
+for the walkthrough. Use `runPreviewOperation()` from `./preview/client`
+to trace the story's actual GraphQL requests in the inspector.

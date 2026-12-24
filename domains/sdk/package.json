@@ -16,7 +16,8 @@
     ".": "./build.mjs",
     "./runtime/*": "./runtime/*",
     "./styles.css": "./runtime/styles.css",
-    "./preview": "./preview/server.mjs"
+    "./preview": "./preview/server.mjs",
+    "./preview/client": "./preview/client.mjs"
   },
   "scripts": {
     "prepack": "node stage.mjs",

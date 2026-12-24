@@ -1,9 +1,9 @@
 import { createServer } from 'node:http';
-import { access, readFile } from 'node:fs/promises';
+import { access, readFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const shell = fileURLToPath(new URL('./Studio.svelte', import.meta.url));
 const operationView = fileURLToPath(new URL('./Operation.svelte', import.meta.url));
@@ -26,7 +26,7 @@ async function catalog(entry, contract) {
   }
 }
 
-async function bundle(root, entry, contract) {
+async function bundle(root, entry, contract, backend) {
   const tools = createRequire(resolve(root, 'package.json'));
   const { build } = tools('esbuild');
   const { compile } = tools('svelte/compiler');
@@ -36,7 +36,7 @@ async function bundle(root, entry, contract) {
         import { mount } from 'svelte';
         import Studio from ${JSON.stringify(shell)};
         ${await catalog(entry, contract)}
-        mount(Studio, { target: document.body, props: { title, stories } });
+        mount(Studio, { target: document.body, props: { title, hasArchitecture: ${!!backend?.describe}, stories: stories.filter(story => !story.live || ${!!backend}) } });
       `,
       resolveDir: root
     },
@@ -46,10 +46,22 @@ async function bundle(root, entry, contract) {
     format: 'esm',
     platform: 'browser',
     conditions: ['svelte'],
+    loader: { '.graphql': 'text' },
     write: false,
     plugins: [{
       name: 'svelte',
       setup(builder) {
+        builder.onResolve({ filter: /\?source$/ }, async ({ path, resolveDir }) => {
+          const input = await realpath(resolve(resolveDir, path.slice(0, -'?source'.length)));
+          const memberPath = relative(await realpath(root), input);
+          if (memberPath.startsWith('..') || isAbsolute(memberPath) || !input.endsWith('.svelte')) {
+            throw new Error('Preview source must be a Svelte component inside the npm member');
+          }
+          return { path: input, namespace: 'preview-source' };
+        });
+        builder.onLoad({ filter: /.*/, namespace: 'preview-source' }, async ({ path }) => ({
+          contents: await readFile(path, 'utf8'), loader: 'text'
+        }));
         builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => ({
           contents: compile(await readFile(path, 'utf8'), {
             filename: path, generate: 'client', css: 'injected'
@@ -64,19 +76,51 @@ async function bundle(root, entry, contract) {
   ]));
 }
 
+async function openHost(entry, enabled) {
+  if (!enabled) return;
+  const path = resolve(dirname(entry), 'host.mjs');
+  try {
+    await access(path);
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  const { startHost } = await import(pathToFileURL(path));
+  return startHost();
+}
+
+async function readRequest(req) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 256 * 1024) throw new Error('Preview request is too large');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
 /** Serve one locally authored story catalog on loopback. */
 export async function startPreview({
   root = process.cwd(),
   stories = 'preview/stories.mjs',
   port = Number(process.env.PORT ?? 0),
   watch = false,
+  live = true,
   contract
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error('PORT must be an integer between 0 and 65535');
   }
   const entry = resolve(root, stories);
-  let assets = await bundle(root, entry, contract);
+  const backend = await openHost(entry, live);
+  let assets;
+  try {
+    assets = await bundle(root, entry, contract, backend);
+  } catch (error) {
+    await backend?.close();
+    throw error;
+  }
   const server = createServer(async (req, res) => {
     const respond = (status, type, body) => {
       res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
@@ -85,12 +129,34 @@ export async function startPreview({
     if (req.headers.host !== `127.0.0.1:${server.address().port}`) {
       return respond(403, 'text/plain', 'Open the preview URL printed in the terminal');
     }
+    const path = req.url?.split('?')[0];
+    if (path === '/__preview/architecture' && req.method === 'GET' && backend?.describe) {
+      try {
+        return respond(200, 'application/json', JSON.stringify(await backend.describe()));
+      } catch (error) {
+        return respond(502, 'application/json', JSON.stringify({ error: String(error) }));
+      }
+    }
+    if (path?.startsWith('/__preview/')) {
+      if (!backend) return respond(404, 'text/plain', 'No live preview host');
+      if (req.method !== 'POST') return respond(405, 'text/plain', 'Method not allowed');
+      if (req.headers.origin !== `http://${req.headers.host}` ||
+          req.headers['content-type'] !== 'application/json') {
+        return respond(403, 'text/plain', 'Expected a same-origin JSON request');
+      }
+      try {
+        const { status, result } = await backend.request(path, await readRequest(req));
+        return respond(status, 'application/json', JSON.stringify(result));
+      } catch (error) {
+        return respond(400, 'application/json', JSON.stringify({ errors: [{ message: String(error) }] }));
+      }
+    }
     if (req.method !== 'GET') return respond(405, 'text/plain', 'Method not allowed');
-    switch (req.url?.split('?')[0]) {
+    switch (path) {
       case '/':
         if (watch) {
           try {
-            assets = await bundle(root, entry, contract);
+            assets = await bundle(root, entry, contract, backend);
           } catch (error) {
             const message = String(error).replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]);
             return respond(500, 'text/html; charset=utf-8', `<pre role="alert">${message}</pre>`);
@@ -106,14 +172,28 @@ export async function startPreview({
     }
   });
   server.listen(port, '127.0.0.1');
-  await once(server, 'listening');
+  try {
+    await once(server, 'listening');
+  } catch (error) {
+    await backend?.close();
+    throw error;
+  }
   return {
     url: `http://127.0.0.1:${server.address().port}/`,
-    close: () => new Promise((done, reject) => server.close(error => error ? reject(error) : done()))
+    async close() {
+      await backend?.close();
+      await new Promise((done, reject) => server.close(error => error ? reject(error) : done()));
+    }
   };
 }
 
 export async function serve(options = {}) {
   const preview = await startPreview({ ...options, watch: true });
   console.log(`Package preview at ${preview.url}`);
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () => preview.close().catch(error => {
+      console.error(error);
+      process.exitCode = 1;
+    }));
+  }
 }

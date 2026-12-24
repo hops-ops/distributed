@@ -1,22 +1,41 @@
 <script>
   import { onMount } from 'svelte';
+  import Inspector from './Inspector.svelte';
+  import Architecture from './Architecture.svelte';
+  import Playground from './Playground.svelte';
 
-  let { title, stories } = $props();
+  let { title, stories, hasArchitecture } = $props();
   const initial = new URLSearchParams(location.search).get('story');
   let selected = $state(stories.findIndex(story => story.id === initial));
   let width = $state('wide');
   let revision = $state(0);
+  let requests = $state.raw([]);
+  let inspecting = $state(true);
   let story = $derived(stories[Math.max(0, selected)]);
+
+  function reset() {
+    requests = [];
+    revision += 1;
+  }
 
   function select(id) {
     selected = stories.findIndex(candidate => candidate.id === id);
-    revision += 1;
+    reset();
   }
 
   onMount(() => {
     const restore = () => select(new URLSearchParams(location.search).get('story'));
     window.addEventListener('popstate', restore);
-    return () => window.removeEventListener('popstate', restore);
+    const record = event => {
+      if (story?.operations?.some(operation => operation.name === event.detail.name)) {
+        requests = [event.detail, ...requests].slice(0, 12);
+      }
+    };
+    window.addEventListener('distributed:preview-operation', record);
+    return () => {
+      window.removeEventListener('distributed:preview-operation', record);
+      window.removeEventListener('popstate', restore);
+    };
   });
 
   function navigate(event, id) {
@@ -61,15 +80,23 @@
               <option value="narrow">390 px</option>
             </select>
           </label>
-          <button onclick={() => revision += 1}>Reset story</button>
+          <button onclick={reset}>Reset story</button>
+          {#if story.playground}<Playground example={story.playground} />{/if}
+          {#if hasArchitecture}<Architecture />{/if}
+          <button aria-expanded={inspecting} onclick={() => inspecting = !inspecting}>Inspector</button>
         </div>
       </div>
-      <div class="canvas">
-        <div class:narrow={width === 'narrow'} class="viewport" aria-label="Story preview">
-          {#key revision}
-            <story.component {...story.props} />
-          {/key}
+      <div class="workspace" class:inspecting>
+        <div class="canvas">
+          <div class:narrow={width === 'narrow'} class="viewport" aria-label="Story preview">
+            {#key revision}
+              <story.component {...story.props} />
+            {/key}
+          </div>
         </div>
+        {#if inspecting}
+          <Inspector {story} {requests} />
+        {/if}
       </div>
     </main>
   {:else}
@@ -113,6 +140,9 @@
   select, button { font: inherit; color: inherit; background: #fffef6; border: 1px solid #a6b19e; padding: .4rem .55rem; border-radius: .25rem; }
   button { cursor: pointer; }
   :is(a, button, select):focus-visible { outline: 2px solid #3f6b30; outline-offset: 2px; }
+  .workspace { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+  .workspace.inspecting { grid-template-columns: minmax(0, 1fr) minmax(17rem, 26%); }
+  @media (max-width: 1000px) { .workspace.inspecting { grid-template-columns: minmax(0, 1fr); } }
   .canvas {
     padding: clamp(.8rem, 4vw, 3rem);
     background: radial-gradient(#acb89d 1px, transparent 1px) #e4ead9;

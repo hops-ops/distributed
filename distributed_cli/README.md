@@ -96,7 +96,8 @@ packages skip this step.
 Use `distributed package test .` from a trusted package checkout after
 installing its declared prerequisites. It runs Rust and npm tests, compiles
 the reference operations, runs the npm member's `test:preview` script if
-present, then packs and verifies local archives.
+present, then packs and verifies local archives. Add `--quick` to run those
+checks in place with the existing build cache and skip archive production.
 
 Run `distributed package preview .` for packages with an npm member and
 the domain SDK and esbuild installed. It serves authored component stories

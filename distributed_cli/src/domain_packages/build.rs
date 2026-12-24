@@ -255,7 +255,54 @@ fn dependencies(rust: &Path, domain: &Domain) -> Result<BTreeMap<String, String>
     Ok(versions)
 }
 
+fn client_tests(js: &Path) -> Result<()> {
+    for (script, stage) in [
+        ("test", "client tests"),
+        ("test:preview", "browser stories"),
+    ] {
+        native_test(
+            js,
+            "npm",
+            &[
+                "--offline",
+                "--ignore-scripts",
+                "run",
+                "--if-present",
+                script,
+            ],
+            stage,
+        )?;
+    }
+    Ok(())
+}
+
 impl PackageArgs {
+    pub(super) fn quick(&self) -> Result<()> {
+        let root = self.path.canonicalize()?;
+        let package = resolve_domain(&root)?;
+        let rust = inside(&root, &package.rust.path)?;
+        native_test(
+            &rust,
+            "cargo",
+            &["test", "--locked", "--offline", "--all-features"],
+            "Rust tests",
+        )?;
+        let reference = tempfile::tempdir()?;
+        compile_reference(&root, &package, reference.path())?;
+        if let Some(client) = &package.client {
+            let js = inside(&root, &client.path)?;
+            native(
+                &js,
+                "npm",
+                &["--offline", "--ignore-scripts", "run", "build"],
+                "client build",
+            )?;
+            client_tests(&js)?;
+        }
+        println!("Tested {} {} in place", package.name, package.version);
+        Ok(())
+    }
+
     pub(super) fn run(&self, action: Action) -> Result<()> {
         let root = self.path.canonicalize()?;
         let domain = resolve_domain(&root)?;
@@ -354,24 +401,7 @@ impl PackageArgs {
         compile_reference(&source, domain, &reference)?;
         if action == Action::Test {
             if let Some(client) = &domain.client {
-                let js = source.join(&client.path);
-                for (script, stage) in [
-                    ("test", "client tests"),
-                    ("test:preview", "browser stories"),
-                ] {
-                    native_test(
-                        &js,
-                        "npm",
-                        &[
-                            "--offline",
-                            "--ignore-scripts",
-                            "run",
-                            "--if-present",
-                            script,
-                        ],
-                        stage,
-                    )?;
-                }
+                client_tests(&source.join(&client.path))?;
             }
         }
         match action {

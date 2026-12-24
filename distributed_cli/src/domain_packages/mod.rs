@@ -20,7 +20,13 @@ pub enum PackageCommand {
     /// Check trusted native members and the reference contract offline
     Check(build::PackageArgs),
     /// Run native tests and declared browser stories, then pack and verify
-    Test(build::PackageArgs),
+    Test {
+        #[command(flatten)]
+        package: build::PackageArgs,
+        /// Test the working directory in place and reuse its build cache
+        #[arg(long, conflicts_with = "out")]
+        quick: bool,
+    },
     /// Run the local stories or browse the GraphQL contract of a trusted package
     Preview {
         #[arg(default_value = ".")]
@@ -46,7 +52,13 @@ impl PackageCommand {
         match self {
             Self::Build(args) => args.run(build::Action::Build)?,
             Self::Check(args) => args.run(build::Action::Check)?,
-            Self::Test(args) => args.run(build::Action::Test)?,
+            Self::Test { package, quick } => {
+                if *quick {
+                    package.quick()?;
+                } else {
+                    package.run(build::Action::Test)?;
+                }
+            }
             Self::Preview { path } => preview::run(path)?,
             Self::Pack(args) => args.run(build::Action::Pack)?,
             Self::Verify { path, expect } => pack::verify(path, expect)?,
