@@ -81,6 +81,13 @@ include those tests in `distributed package test`.
 A live story sets `live: true`. A package's `preview/host.mjs` exports
 `startHost()`, returning `request(path, body)` and a `close()` function.
 The SDK limits those requests to the preview's origin. The optional
-`describe()` supplies read-model schemas, aggregate and event metadata
-for the walkthrough. Use `runPreviewOperation()` from `./preview/client`
+`describe()` supplies read-model schemas, projections, aggregates and events
+for the walkthrough. A host can include a `sourceFiles` map keyed by
+package-relative path. Use those keys in `readModelSource` for a shared Rust
+file or `source` on individual models. Aggregates use `source`. Projections
+use `source` and `mutation`. Include
+compiled projection `triggers` and their read-model operations to show how
+each event updates a model. Provide `database.dialect` and `database.tables`
+with each table's name, model and catalog SQL statements to display the
+schema the preview created. Use `runPreviewOperation()` from `./preview/client`
 to trace the story's actual GraphQL requests in the inspector.
