@@ -177,6 +177,8 @@ pub(super) fn lintel(mesh: &mut Architecture, center: Point, angle: f32, biome: 
         depth: WALL_THICKNESS,
     };
     let stone = Palette::for_region(region(biome)).stone;
+    let pier_cap_base = 3.87;
+    let beam_base = 3.91;
     for sign in [-1., 1.] {
         let x = sign * (DOOR_HALF + 0.23);
         for i in 0..6 {
@@ -190,8 +192,8 @@ pub(super) fn lintel(mesh: &mut Architecture, center: Point, angle: f32, biome: 
         }
         frame.block(
             mesh,
-            [x, 3.87, 0.],
-            [0.46, 0.29, WALL_THICKNESS],
+            [x, pier_cap_base, 0.],
+            [0.46, beam_base - pier_cap_base, WALL_THICKNESS],
             tint(stone, 0.86),
             0.018,
         );
@@ -209,7 +211,7 @@ pub(super) fn lintel(mesh: &mut Architecture, center: Point, angle: f32, biome: 
         let width = frame.length / 3.;
         frame.block(
             mesh,
-            [(i as f32 - 1.) * width, 3.91, 0.],
+            [(i as f32 - 1.) * width, beam_base, 0.],
             [width - 0.018, 0.42, WALL_THICKNESS],
             tint(stone, 0.90 + i as f32 * 0.04),
             0.015,
@@ -629,6 +631,38 @@ mod tests {
         for ctx in [base(0, 0), base(22, -16), base(6, 11)] {
             let p = quarter_piece(0, 0);
             assert!(!isolated_skerry(&ctx, &p, corner_style(&ctx, &p)));
+        }
+    }
+
+    #[test]
+    fn lintel_beam_and_pier_do_not_overlap_on_the_facade() {
+        let probe = [DOOR_HALF + 0.21, 4.05];
+        for angle in [0., FRAC_PI_2] {
+            let mut mesh = Architecture::default();
+            lintel(&mut mesh, [0.; 3], angle, 2);
+            let positions = mesh.positions.as_chunks::<3>().0;
+            let coverage = mesh
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| tri.map(|i| positions[i as usize]))
+                .map(|tri| tri.map(|[x, y, z]| if angle == 0. { [x, y, z] } else { [z, y, x] }))
+                .filter(|tri| {
+                    tri.iter()
+                        .all(|p| (p[2] - WALL_THICKNESS / 2.).abs() < 1e-5)
+                })
+                .filter(|tri| {
+                    let side = |i| {
+                        let [x, y, _] = tri[i];
+                        let [u, v, _] = tri[(i + 1) % 3];
+                        (u - x) * (probe[1] - y) - (v - y) * (probe[0] - x)
+                    };
+                    let sides = [side(0), side(1), side(2)];
+                    sides.iter().all(|&s| s > 0.) || sides.iter().all(|&s| s < 0.)
+                })
+                .count();
+            assert_eq!(coverage, 1);
         }
     }
 

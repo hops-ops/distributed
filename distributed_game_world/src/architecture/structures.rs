@@ -307,26 +307,29 @@ fn arched_panel(
             Surface::Metal,
         );
     } else {
+        let [bar_bottom, bar_top] = [0.47, 0.52].map(|fraction| y + height * fraction);
         mesh.face_as(
             &[
-                at(-width * 0.35, y + height * 0.47),
-                at(width * 0.35, y + height * 0.47),
-                at(width * 0.35, y + height * 0.52),
-                at(-width * 0.35, y + height * 0.52),
+                at(-width * 0.35, bar_bottom),
+                at(width * 0.35, bar_bottom),
+                at(width * 0.35, bar_top),
+                at(-width * 0.35, bar_top),
             ],
             GOLD,
             Surface::Metal,
         );
-        mesh.face_as(
-            &[
-                at(-width * 0.025, y + 0.03),
-                at(width * 0.025, y + 0.03),
-                at(width * 0.025, y + height * 0.85),
-                at(-width * 0.025, y + height * 0.85),
-            ],
-            GOLD,
-            Surface::Metal,
-        );
+        for [bottom, top] in [[y + 0.03, bar_bottom], [bar_top, y + height * 0.85]] {
+            mesh.face_as(
+                &[
+                    at(-width * 0.025, bottom),
+                    at(width * 0.025, bottom),
+                    at(width * 0.025, top),
+                    at(-width * 0.025, top),
+                ],
+                GOLD,
+                Surface::Metal,
+            );
+        }
     }
 }
 
@@ -353,12 +356,15 @@ fn storey(
     };
     frame.block(mesh, [0., base, 0.], [half * 2., height, half * 2.], wall);
     let post = (half * 0.20).clamp(0.08, 0.24);
+    let band_height = 0.075;
+    let sill_top = base + band_height;
+    let head_base = base + height - 0.13;
     for sx in [-1., 1.] {
         for sz in [-1., 1.] {
             frame.block_as(
                 mesh,
-                [sx * (half - post * 0.2), base, sz * (half - post * 0.2)],
-                [post, height, post],
+                [sx * (half - post * 0.2), sill_top, sz * (half - post * 0.2)],
+                [post, head_base - sill_top, post],
                 timber,
                 post_surface,
             );
@@ -367,13 +373,13 @@ fn storey(
     frame.block(
         mesh,
         [0., base, 0.],
-        [half * 2.12, 0.075, half * 2.12],
+        [half * 2.12, band_height, half * 2.12],
         tint(stone, 0.75),
     );
     frame.block_as(
         mesh,
-        [0., base + height - 0.13, 0.],
-        [half * 2.12, 0.075, half * 2.12],
+        [0., head_base, 0.],
+        [half * 2.12, band_height, half * 2.12],
         timber,
         post_surface,
     );
@@ -912,5 +918,52 @@ pub fn gateway(
             GOLD,
             Surface::Metal,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temple_storey_facade_trims_meet_without_overlapping() {
+        let mut mesh = Mesh::default();
+        storey(
+            &mut mesh,
+            Frame {
+                origin: [0.; 3],
+                angle: 0.,
+            },
+            1.,
+            [0., 1.],
+            Region::Forest,
+            Palette::for_region(Region::Forest).stone,
+            false,
+        );
+        let positions = mesh.positions.as_chunks::<3>().0;
+        for probe in [
+            [0.98, 0.04, 1.06],
+            [0.98, 0.91, 1.06],
+            [0.009, 0.495, 1.017],
+        ] {
+            let coverage = mesh
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| tri.map(|i| positions[i as usize]))
+                .filter(|tri| tri.iter().all(|p| (p[2] - probe[2]).abs() < 1e-5))
+                .filter(|tri| {
+                    let side = |i| {
+                        let [x, y, _] = tri[i];
+                        let [u, v, _] = tri[(i + 1) % 3];
+                        (u - x) * (probe[1] - y) - (v - y) * (probe[0] - x)
+                    };
+                    let sides = [side(0), side(1), side(2)];
+                    sides.iter().all(|&s| s > 0.) || sides.iter().all(|&s| s < 0.)
+                })
+                .count();
+            assert_eq!(coverage, 1, "facade layers at {probe:?}");
+        }
     }
 }

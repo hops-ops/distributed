@@ -20,7 +20,7 @@ pub(crate) struct ExportDimensions {
     bounds_metres: [[f32; 3]; 2],
     dimensions_metres: [f32; 3],
 }
-const SURFACES: [Surface; 9] = [
+const SURFACES: [Surface; 11] = [
     Surface::Masonry,
     Surface::Rock,
     Surface::Timber,
@@ -30,6 +30,8 @@ const SURFACES: [Surface; 9] = [
     Surface::Fabric,
     Surface::Crystal,
     Surface::Cut,
+    Surface::Paving,
+    Surface::PavingInlay,
 ];
 
 fn cross(a: Point, b: Point) -> Point {
@@ -199,6 +201,8 @@ fn material(role: Surface, concept: &ParsedConcept) -> Value {
         Surface::Fabric => ("Fabric", 0.82, 0.),
         Surface::Crystal => ("Window glazing", 0.25, 0.08),
         Surface::Cut => ("Weathered stone", 0.91, 0.),
+        Surface::Paving => ("Paving stone", 0.88, 0.),
+        Surface::PavingInlay => ("Glazed paving inlay", 0.58, 0.),
     };
     let mut value = json!({
         "name":name,
@@ -282,7 +286,7 @@ pub(super) fn export_with_radius(
         .collect::<Vec<_>>();
     let color = bin.attribute(&colors, 3, "VEC3", None);
     let attributes = json!({"POSITION":positions,"NORMAL":normal,"TEXCOORD_0":uv,"COLOR_0":color});
-    let mut groups: [Vec<u32>; 9] = std::array::from_fn(|_| Vec::new());
+    let mut groups: [Vec<u32>; SURFACES.len()] = std::array::from_fn(|_| Vec::new());
     for &tri in mesh.indices.as_chunks::<3>().0 {
         let points = mesh.positions.as_chunks::<3>().0;
         let [a, b, c] = tri.map(|i| points[i as usize]);
@@ -296,6 +300,11 @@ pub(super) fn export_with_radius(
             groups[mesh.materials[tri[0] as usize] as usize].extend(tri);
         }
     }
+    let material_count = groups
+        .iter()
+        .rposition(|indices| !indices.is_empty())
+        .map_or(0, |last| last + 1)
+        .max(Surface::Cut as usize + 1);
     let mut primitives = Vec::new();
     for (i, indices) in groups.iter().enumerate() {
         if indices.is_empty() {
@@ -353,7 +362,7 @@ pub(super) fn export_with_radius(
         "images":images,
         "samplers":[{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":10497}],
         "textures":(0..3).map(|source|json!({"sampler":0,"source":source})).collect::<Vec<_>>(),
-        "materials":SURFACES.map(|role|material(role,concept)),
+        "materials":SURFACES[..material_count].iter().map(|&role|material(role,concept)).collect::<Vec<_>>(),
     });
     let mut json = serde_json::to_vec(&document).map_err(|e| e.to_string())?;
     while !json.len().is_multiple_of(4) {

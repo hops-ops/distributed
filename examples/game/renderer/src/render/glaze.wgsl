@@ -2,7 +2,8 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
     let id=craft(s);
     let moisture=climate.haze.w*(.46+.54*max(0.,s.local_normal.y));
-    if use_finish(s,id) {
+    let paved=pavement(s);
+    if use_finish(s,id) && !paved {
         result.metalness=input.metalness*.84;
         result.roughness=max(.16,input.roughness-moisture*.34);
     } else {
@@ -10,6 +11,9 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
         result.normal=craft_normal*face;
         result.metalness=select(0.,.66,id==7);
         result.roughness=clamp(craft_detail.b-moisture*.30,.17,.96);
+    }
+    if paved {
+        result.roughness=max(result.roughness,select(.62,.50,id==6)-moisture*.19);
     }
     let world_n=(transpose(u.view)*vec4(result.normal,0.)).xyz;
     let view=normalize(u.camera.xyz-s.position);

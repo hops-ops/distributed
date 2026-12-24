@@ -8,6 +8,8 @@ use game_sim::{
 };
 use std::{cmp::Reverse, collections::BinaryHeap};
 
+mod paving;
+
 const STEP: f32 = 1.;
 const GRID: usize = (2. * HALF / STEP) as usize + 1;
 const TILE: f32 = 0.5;
@@ -783,52 +785,7 @@ impl RoadNetwork {
         palette: &Palette,
         seed: u32,
     ) {
-        for (tile, &class) in self.tiles.iter().enumerate() {
-            if class == 0 {
-                continue;
-            }
-            let p = tile_center(tile);
-            let edge = [[TILE, 0.], [-TILE, 0.], [0., TILE], [0., -TILE]]
-                .iter()
-                .any(|v| !self.covers([p[0] + v[0], p[1] + v[1]]));
-            let ring = distance(p, self.plaza);
-            let key = grid::hash32(seed ^ (tile as u32).wrapping_mul(0x9e37_79b9));
-            // Subdued gravel and flagstone paths are subordinate to the
-            // broader stone street. Only the civic square has glazed inlay.
-            let accent = class == 3 && (ring > 1.0 && ring < 1.48);
-            let color = if accent {
-                blend(palette.stone, DEEP_TEAL, 0.42)
-            } else if class == 4 {
-                tint(
-                    blend(palette.stone, [0.81, 0.68, 0.43], 0.37),
-                    if edge { 0.81 } else { 1.08 },
-                )
-            } else if class == 1 {
-                tint(
-                    blend(palette.stone, palette.rock, 0.46),
-                    0.84 + grid::unit(key) * 0.30,
-                )
-            } else {
-                tint(
-                    palette.stone,
-                    if edge { 0.69 } else { 0.88 } + grid::unit(key) * 0.23,
-                )
-            };
-            let r = if edge { TILE * 0.45 } else { TILE * 0.478 };
-            let at = |x, z| {
-                let (x, z) = (p[0] + r * x, p[1] + r * z);
-                [x, height(ground, x, z) + 0.022, z]
-            };
-            let [a, b, c, d] = [at(-1., -1.), at(1., -1.), at(-1., 1.), at(1., 1.)];
-            // Same southwest/northeast diagonal as RoomTerrain.
-            let surface = if accent {
-                Surface::Roof
-            } else {
-                Surface::Masonry
-            };
-            mesh.face_as(&[a, d, b], color, surface);
-            mesh.face_as(&[a, c, d], color, surface);
-        }
+        paving::emit(self, mesh, ground, palette, seed);
     }
 }
 
@@ -1182,7 +1139,7 @@ mod tests {
         road.pave(&mut mesh, &field, &Palette::for_region(Region::Meadow), 78);
         assert!(!mesh.indices.is_empty());
         for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
-            assert!((y - field.surface(x, z).unwrap().0 - 0.022).abs() < 1e-5);
+            assert!((0. ..=0.10).contains(&(y - field.surface(x, z).unwrap().0)));
             assert!(distance([x, z], [5., -4.]) >= 1.4);
             assert!(!((-7. ..=-4.).contains(&x) && (-1.5..=1.5).contains(&z)));
             assert!(
@@ -1332,5 +1289,117 @@ mod tests {
             .0
             .iter()
             .all(|p| p[1] >= BASIN.level() + 0.025));
+    }
+
+    #[test]
+    fn paving_breaks_joints_and_stays_within_the_surveyed_mask() {
+        let mut road = RoadNetwork {
+            tiles: vec![0; TILES * TILES],
+            approaches: Vec::new(),
+            plaza: [0.; 2],
+            landings: Vec::new(),
+        };
+        for row in 37..43 {
+            for col in 34..46 {
+                if (col, row) != (40, 39) {
+                    road.tiles[row * TILES + col] = 2;
+                }
+            }
+        }
+        let field = ground(|_, _| 0.);
+        let mut mesh = Architecture::default();
+        road.pave(&mut mesh, &field, &Palette::for_region(Region::Meadow), 21);
+        let positions = mesh.positions.as_chunks::<3>().0;
+        let mut crowns = Vec::<(u32, f32, f32, usize)>::new();
+        for &tri in mesh.indices.as_chunks::<3>().0 {
+            let points = tri.map(|v| positions[v as usize]);
+            let [a, b, c] = points;
+            let winding = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+            assert!(winding > 0., "paving triangles must face up");
+            assert!(road.covers([(a[0] + b[0] + c[0]) / 3., (a[2] + b[2] + c[2]) / 3.]));
+            if points.iter().all(|p| p[1] > 0.05) {
+                let min_x = points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+                let max_x = points
+                    .iter()
+                    .map(|p| p[0])
+                    .fold(f32::NEG_INFINITY, f32::max);
+                if let Some(last) = crowns.last_mut().filter(|last| last.0 == tri[0]) {
+                    last.1 = last.1.min(min_x);
+                    last.2 = last.2.max(max_x);
+                } else {
+                    let row = ((a[2] + HALF) / TILE) as usize;
+                    crowns.push((tri[0], min_x, max_x, row));
+                }
+            }
+        }
+        let mut courses_with_long_stones = [false; 6];
+        for (_, start, end, row) in crowns {
+            if end - start > TILE {
+                let col = ((start + HALF) / TILE) as usize;
+                assert_eq!((col + row) % 2, 0);
+                courses_with_long_stones[row - 37] = true;
+            }
+        }
+        assert!(courses_with_long_stones
+            .into_iter()
+            .all(|has_long| has_long));
+        assert!(positions.iter().any(|p| p[1] < 0.02));
+        assert!(positions.iter().any(|p| p[1] > 0.07));
+    }
+
+    #[test]
+    fn stone_shoulders_and_crown_follow_a_sharp_terrain_fold() {
+        let mut road = RoadNetwork {
+            tiles: vec![0; TILES * TILES],
+            approaches: Vec::new(),
+            plaza: [0.; 2],
+            landings: Vec::new(),
+        };
+        road.tiles[(TILES / 2) * (TILES + 1)] = 2;
+        let field = ground(|x, z| if x >= 0.5 && z >= 0.5 { 0.27 } else { 0. });
+        let palette = Palette::for_region(Region::Meadow);
+        for seed in 0..64 {
+            let mut mesh = Architecture::default();
+            road.pave(&mut mesh, &field, &palette, seed);
+            let positions = mesh.positions.as_chunks::<3>().0;
+            for &triangle in mesh.indices.as_chunks::<3>().0 {
+                let points = triangle.map(|v| positions[v as usize]);
+                let [a, b, c] = points;
+                let winding = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+                assert!(winding > 0., "a folded tile must keep a positive winding");
+                let [x, y, z] = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.);
+                let relief = y - field.surface(x, z).unwrap().0;
+                assert!((0.006..0.10).contains(&relief), "invalid relief {relief}");
+            }
+        }
+    }
+
+    #[test]
+    fn paving_tags_the_bed_and_inlay_for_ground_level_shading() {
+        let mut road = RoadNetwork {
+            tiles: vec![0; TILES * TILES],
+            approaches: Vec::new(),
+            plaza: [0.; 2],
+            landings: Vec::new(),
+        };
+        let tile = (TILES / 2) * (TILES + 1) + 2;
+        road.tiles[tile] = 3;
+        let field = ground(|_, _| 0.);
+        let mut mesh = Architecture::default();
+        road.pave(&mut mesh, &field, &Palette::for_region(Region::Meadow), 21);
+        let tags = super::super::finish_codes(&mesh, 3, &[]);
+        let paving_flag = super::super::PAVEMENT;
+        let positions = mesh.positions.as_chunks::<3>().0;
+        assert!(positions.iter().any(|p| p[1] > 0.05));
+        assert!(mesh.materials.contains(&Surface::PavingInlay));
+        for ((&role, &tag), p) in mesh.materials.iter().zip(&tags).zip(positions) {
+            if role == Surface::Paving {
+                assert_eq!(tag, paving_flag | 3);
+                assert!(p[1] < 0.02);
+            } else {
+                assert_eq!(role, Surface::PavingInlay);
+                assert_eq!(tag, paving_flag | 6);
+            }
+        }
     }
 }

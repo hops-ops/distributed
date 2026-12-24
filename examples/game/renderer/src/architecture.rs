@@ -28,6 +28,7 @@ pub(crate) mod windows;
 // Only its stone pulls from the chosen PBR pack. Other materials keep the
 // measured roof, window and trim pigments during a regional recolour.
 const AUTHORED_MASONRY: u8 = 13;
+const PAVEMENT: u8 = 32;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use homes::HomeSearch;
 pub(crate) use roads::RoadNetwork;
@@ -261,6 +262,7 @@ impl WallFrame {
         let len = self.length;
         let d = self.depth;
         let stone = blend(palette.rock, palette.stone, 0.66);
+        let bedding_base = 1.42;
         self.block(
             mesh,
             [0., BASIN.level(), 0.],
@@ -271,7 +273,7 @@ impl WallFrame {
         self.block(
             mesh,
             [0., 0.16, 0.],
-            [len, 1.26, d - 0.045],
+            [len, bedding_base - 0.16, d - 0.045],
             tint(stone, 0.57),
             0.01,
         );
@@ -306,12 +308,12 @@ impl WallFrame {
             }
             y += course;
         }
-        // Use a continuous coping backed to the same physical top plane,
-        // with weathered individual stones and a thin darker bedding joint.
+        // Set the bedding above the courses and below the coping tops.
+        // The dark mortar shows through the joints between the stones.
         self.block(
             mesh,
-            [0., 1.39, 0.],
-            [len, WALL_HEIGHT - 1.39, d - 0.018],
+            [0., bedding_base, 0.],
+            [len, WALL_HEIGHT - 0.02 - bedding_base, d - 0.018],
             tint(stone, 0.70),
             0.006,
         );
@@ -876,6 +878,7 @@ fn assemble(
 /// The extra two codes identify which walls should pick up heat from below.
 /// Authored building masonry receives 13..16, preserving its regional
 /// substrate while a concept-only PBR finish is active.
+/// Pavement carries an independent flag on its stone or glaze layer.
 pub(crate) fn finish_codes(
     mesh: &Architecture,
     biome: u8,
@@ -894,6 +897,8 @@ pub(crate) fn finish_codes(
             Surface::Fabric => 9,
             Surface::Crystal => 10,
             Surface::Cut => 11,
+            Surface::Paving => PAVEMENT | biome.min(3),
+            Surface::PavingInlay => PAVEMENT | 6,
         })
         .collect();
     for vertices in hot_faces {
@@ -940,11 +945,19 @@ mod tests {
             );
             let tags = finish_codes(&mesh, layout.biome, &hot);
             assert_eq!(tags.len() * 3, mesh.positions.len());
-            for (i, (&surface, &tag)) in mesh.materials.iter().zip(&tags).enumerate() {
+            for (i, (&surface, &code)) in mesh.materials.iter().zip(&tags).enumerate() {
+                assert_eq!(
+                    code & PAVEMENT != 0,
+                    matches!(surface, Surface::Paving | Surface::PavingInlay)
+                );
+                let tag = code & !PAVEMENT;
                 seen[usize::from(tag)] = true;
                 assert_eq!(tag >= 11, i >= start);
                 assert_eq!(tag == 12, hot.iter().any(|v| v.contains(&i)));
-                assert_eq!(tag == layout.biome, surface == Surface::Masonry);
+                assert_eq!(
+                    tag == layout.biome,
+                    matches!(surface, Surface::Masonry | Surface::Paving)
+                );
             }
             for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
                 let code = |n: u32| tags[n as usize];
@@ -1215,7 +1228,7 @@ mod tests {
         assert!(tags.contains(&(AUTHORED_MASONRY + 10)), "window glass");
         assert!(tags.contains(&(AUTHORED_MASONRY + 5)), "timber");
         for (i, &code) in tags.iter().enumerate() {
-            if code >= AUTHORED_MASONRY {
+            if code & PAVEMENT == 0 && code >= AUTHORED_MASONRY {
                 assert_eq!(code - AUTHORED_MASONRY, original[i]);
                 assert_eq!(code == tag, mesh.materials[i] == Surface::Masonry);
                 assert!(mesh
@@ -1527,6 +1540,53 @@ mod tests {
             assert!(inhabited >= homes, "{x},{y}: {recipes:?}");
             assert!(recipes.iter().filter(|r| **r == Recipe::Tree).count() >= trees);
             assert_eq!(recipes.len(), layout.obstacles.len());
+        }
+    }
+
+    #[test]
+    fn rural_wall_faces_have_disjoint_interiors() {
+        fn separates(first: [[f32; 2]; 3], second: [[f32; 2]; 3]) -> bool {
+            (0..3).any(|i| {
+                let [x, z] = first[i];
+                let [end_x, end_z] = first[(i + 1) % 3];
+                let side = |[px, pz]: [f32; 2]| (end_x - x) * (pz - z) - (end_z - z) * (px - x);
+                let inside = side(first[(i + 2) % 3]).signum();
+                second.iter().all(|&point| inside * side(point) <= 1e-5)
+            })
+        }
+
+        let palette = Palette::for_region(Region::Forest);
+        for piece in wall_pieces(0).iter().filter(|p| p.width.max(p.depth) > 1.) {
+            let mut mesh = Architecture::default();
+            WallFrame::new(piece).rural(&mut mesh, &palette, &mut Random::new(19));
+            let positions = mesh.positions.as_chunks::<3>().0;
+            assert!(
+                positions.iter().any(|p| (p[1] - WALL_HEIGHT).abs() < 1e-5),
+                "coping must reach the collision height"
+            );
+            for axis in 0..3 {
+                let planes: Vec<_> = mesh
+                    .indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|tri| tri.map(|i| positions[i as usize]))
+                    .filter_map(|tri| {
+                        let plane = tri[0][axis];
+                        tri.iter()
+                            .all(|p| (p[axis] - plane).abs() < 1e-5)
+                            .then(|| (plane, tri.map(|p| [p[(axis + 1) % 3], p[(axis + 2) % 3]])))
+                    })
+                    .collect();
+                for (i, &(plane_a, a)) in planes.iter().enumerate() {
+                    for &(plane_b, b) in &planes[i + 1..] {
+                        assert!(
+                            (plane_a - plane_b).abs() >= 1e-5 || separates(a, b) || separates(b, a),
+                            "wall faces overlap on axis {axis} at {plane_a}: {a:?} and {b:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 

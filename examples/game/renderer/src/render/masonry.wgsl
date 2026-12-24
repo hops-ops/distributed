@@ -8,7 +8,10 @@ var<private> craft_detail:vec4<f32>;
 var<private> craft_normal:vec3<f32>;
 var<private> window_pixel:f32;
 
-fn raw_craft(s:VertexOut)->i32{return i32(round(s.color.a))-1;}
+const PAVEMENT:i32=32;
+fn finish_code(s:VertexOut)->i32{return i32(round(s.color.a))-1;}
+fn pavement(s:VertexOut)->bool{return (finish_code(s)&PAVEMENT)!=0;}
+fn raw_craft(s:VertexOut)->i32{return finish_code(s)&~PAVEMENT;}
 fn craft(s:VertexOut)->i32{
     let id=raw_craft(s);
     return select(id,id-13,id>=13);
@@ -19,10 +22,20 @@ fn use_finish(s:VertexOut,id:i32)->bool{
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let id=craft(s);
+    let paved=pavement(s);
     let layer=select(id,4,id>=11); // the cuts share basalt
     let projected=vec2(s.uv.x,select(s.uv.y,s.uv1.x,tree_batch()));
     let lamina=s.local_position.xz+vec2(.46,-.78)*s.local_position.y;
-    let uv=select(projected,lamina*1.87,tree_batch() && id==8)*select(vec2(1.),vec2(1.35,.75),id==5);
+    var uv=select(projected,lamina*1.87,tree_batch() && id==8)*select(vec2(1.),vec2(1.35,.75),id==5);
+    var strata=.5;
+    if paved {
+        // Run mineral grain obliquely across the courses and keep the
+        // projection continuous between the crown and bevel.
+        let p=s.local_position.xz+vec2(.19,-.33)*s.local_position.y;
+        strata=magma_noise(p*.72);
+        let drift=magma_noise(vec2(p.y,-p.x)*.54);
+        uv=vec2(dot(p,vec2(.37,.24)),dot(p,vec2(-.19,.44)))+.28*vec2(strata,drift);
+    }
     var albedo=textureSample(pigment_layers,pigment_sampler,uv,layer);
     craft_detail=textureSample(relief_layers,relief_sampler,uv,layer);
     // Damp corners and the foot of a forest wall hold moss. Warm dry
@@ -60,16 +73,27 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let tangent=craft_detail.xy*2.-1.;
     // Keep the geologic strata prominent. The much smaller roof ornaments
     // and gilding need a gentler perturbation at oblique angles.
-    let strength=select(.64,1.2,id==4 || id>=11);
+    let strength=select(select(.64,1.2,id==4 || id>=11),.25,paved);
     craft_normal=normalize(n*sqrt(max(.08,1.-dot(tangent,tangent)))+
         (t*tangent.x+b*tangent.y)*(strength*scale));
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
-    if dither<sight_mask(s.uv2,s.uv1.y,s.view_position) {discard;}
+    var occlusion_mask:f32;
+    if paved {
+        occlusion_mask=sight_fog(s.view_position);
+    } else {
+        occlusion_mask=sight_mask(s.uv2,s.uv1.y,s.view_position);
+    }
+    if dither<occlusion_mask {discard;}
     let deposits=deposition(s.position);
     let weight=select(select(.58,.31,id==5 || id==8),.39,id==7 || id==10);
     let patina=mix(vec3(.84),albedo.rgb*2.23,weight);
     let wear=mix(.82,1.16,albedo.a)*mix(.58,1.,craft_detail.a);
     var masonry=s.color.rgb*patina*wear;
+    if paved {
+        let value=dot(albedo.rgb,vec3(.2126,.7152,.0722));
+        let grain=.86+.22*value+.12*(albedo.a-.5);
+        masonry=s.color.rgb*grain*(.89+.23*strata);
+    }
     if climate.region_stone.w>0. && raw_craft(s)<11 {
         var dye=climate.region_stone.rgb;
         if id==5 { dye=climate.region_timber.rgb; }
@@ -87,7 +111,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let pigment=base.rgb/max(s.color.rgb,vec3(.015));
         let relief=base.a/s.color.a;
         let scale=select((.83+.38*s.color.rgb)*1.28,.86+.17*s.color.rgb,u.custom[0].z>.5);
-        masonry=pigment*scale*mix(.87,1.11,relief)*mix(.42,1.,occlusion);
+        let finished=pigment*scale*mix(.87,1.11,relief)*mix(.42,1.,occlusion);
+        let value=dot(finished,vec3(.2126,.7152,.0722));
+        masonry=select(finished,masonry*clamp(vec3(.88)+mix(vec3(value),finished,.22)*.28,vec3(.88),vec3(1.15)),paved);
     }
     // A pane reflects the outside and transmits the light behind it.
     // Leave only a trace of tinted diffuse pigment on its surface.

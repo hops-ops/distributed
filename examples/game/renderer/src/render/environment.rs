@@ -290,7 +290,9 @@ impl Environment {
         light.cast_shadow = true;
         light.shadow.map_size = Some(2048);
         light.shadow.extent = 49.;
-        light.shadow.bias = -0.00038;
+        // The PCF taps reuse the receiver's centre depth. Give sloping
+        // masonry and paving enough clearance across the full filter radius.
+        light.shadow.bias = -0.0008;
         light.shadow.normal_bias = 0.035;
         light.shadow.radius = 1.6;
         light.shadow.far = 160.;

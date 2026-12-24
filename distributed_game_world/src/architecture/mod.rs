@@ -165,6 +165,10 @@ pub enum Surface {
     Crystal = 7,
     /// Exposed geological cross sections along open trenches.
     Cut = 8,
+    /// Walkable flagstones and their mortar bed.
+    Paving = 9,
+    /// Glazed inlays set into the paving.
+    PavingInlay = 10,
 }
 
 #[derive(Default)]

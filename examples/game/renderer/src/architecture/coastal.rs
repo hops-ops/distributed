@@ -380,7 +380,10 @@ mod tests {
                     if normal[1] < normal[0].max(normal[2]) {
                         for n in [i, j, k] {
                             let t = n as usize * 2;
-                            assert!((uv[t + 1] - uv[t] - points[n as usize][1] / 1.5).abs() < 1e-5);
+                            let [x, y, z] = points[n as usize];
+                            let along = if normal[0] > normal[2] { -z } else { x };
+                            assert!((uv[t] - along / 1.5).abs() < 1e-5);
+                            assert!((uv[t + 1] - y / 1.5).abs() < 1e-5);
                         }
                         beds += 1;
                     }

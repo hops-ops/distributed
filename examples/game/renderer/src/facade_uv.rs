@@ -1,6 +1,5 @@
 //! Metre-scale projection shared by in-room and exported architecture.
-use distributed_game_world::architecture::{add, Mesh, Surface};
-use game_sim::arena::HALF;
+use distributed_game_world::architecture::{add, Mesh};
 
 /// Use metres for the facade projection, with one projection for every
 /// vertex on a face. Faces have independent vertices, including on bevels.
@@ -30,14 +29,8 @@ pub(crate) fn facade_uv(mesh: &Mesh) -> Vec<f32> {
                 [x, y]
             };
             let index = i as usize * 2;
-            // Caldera's basalt recipe shears the strata by -U. In the narrow
-            // coastal wall strips, counter that shear to lay the bedding
-            // along the exposed sedimentary ledges.
-            let coastal_face = mesh.materials[i as usize] == Surface::Rock
-                && x.abs().max(z.abs()) >= HALF - 0.001
-                && ny < nx.max(nz);
             uv[index] = u / 1.5;
-            uv[index + 1] = (v + if coastal_face { u } else { 0. }) / 1.5;
+            uv[index + 1] = v / 1.5;
         }
     }
     uv
