@@ -174,10 +174,32 @@ export function stop(): void {
 }
 
 function recover(error: unknown): void {
- if (stopped) return;
- showStatus('WebGPU initialization or rendering failed. Reload to retry.');
- console.warn('Mob Pit WebGPU renderer failed', error);
- stop();
+	if (stopped) return;
+ if (host) {
+  showStatus('WebGPU initialization or rendering failed. Reload to retry.');
+  console.warn('Mob Pit WebGPU renderer failed', error);
+  stop();
+  return;
+ }
+	const zone = activePit?.room() ?? forcedZone;
+	// Replace the failed renderer's history entry. Transfer only the demo's
+	// public selection parameters; the same-origin page reads the guest token
+	// from its existing browser storage, just as it does on a normal reload.
+	const fallback = new URL('/mobpit/', location.origin);
+	for (const key of ['name', 'player']) {
+		const value = params.get(key);
+		if (value !== null) fallback.searchParams.set(key, value);
+	}
+	if (pinContent) fallback.searchParams.set('old', '1');
+	if (params.has('debug')) fallback.searchParams.set('debug', params.get('debug') === '0' ? '0' : '1');
+	if (zone !== undefined && parseRoom(zone) !== undefined) fallback.searchParams.set('zone', zone);
+	showStatus('WebGPU failed. Switching to the WebGL renderer…');
+	console.warn('Mob Pit WebGPU renderer failed', error);
+	try {
+		stop();
+	} finally {
+		location.replace(fallback.href);
+	}
 }
 
 function observeRenderer(): void {

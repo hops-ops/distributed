@@ -474,6 +474,8 @@ run_sveltekit() {
 	local data="${MOBPIT_DATA_DIR%/}-sveltekit"
 	ensure_sdk
 	ensure_sveltekit
+	ensure_client
+	"$HERE/renderer/build.sh"
 	ensure_server
 	ensure_cli
 	mkdir -p "$data"
@@ -560,6 +562,8 @@ smoke() {
 	keep_output arrival-tests arrival_tests
 	log "sveltekit: game client generated (deterministic); distributed build (GraphQL client, svelte-check, vite build + game codegen/WASM); headless Playwright"
 	ensure_sveltekit
+	ensure_client
+	"$HERE/renderer/build.sh"
 	ensure_cli
 	(cd "$SVELTEKIT" && node scripts/games.mjs --check)
 	local build_log
