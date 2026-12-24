@@ -191,6 +191,12 @@ and local exposure. Treat it as a clue. Wet straw can resist ignition and
 dry litter can carry fire under green leaves. Local weather and season
 previews leave the shared fuel and burn history alone.
 
+![Wildflower Meadow in spring and autumn, with the same slope in summer, autumn rain, winter and snow](ports/grass-seasons.webp)
+
+To compare the same hillside, open [Wildflower Meadow at 15:24](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&weather=clear&hour=15.4&season=autumn&toward=east&camera=close&grass=lush).
+Keep the camera still and change **Season** and **Weather** under **B → Sky & sea**.
+Look for the straw around the pink flowers and the green growth near water.
+
 **B → Land → Grass fields** adjusts density, variety, height, wind and
 contact. **Local mix** grows meadow rye among clumps of fine fescue and
 broad, arching woodland oats. Dry, shaded and open ground favour different
