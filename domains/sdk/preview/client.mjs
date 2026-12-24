@@ -36,9 +36,9 @@ export async function runPreviewOperation(endpoint, operation, variables = {}, {
 }
 
 /** Adapt a projected snapshot and the story's live commands to a package view. */
-export function previewUiClient(snapshot, execute) {
+export function previewUiClient(snapshot, execute, actor = 'alice', role = null) {
   return {
-    session: () => ({ userId: 'alice', displayName: 'Alice', status: 'authenticated', role: null, tenantId: null }),
+    session: () => ({ userId: actor, displayName: actor[0].toUpperCase() + actor.slice(1), status: 'authenticated', role, tenantId: null }),
     connection: () => 'online',
     read: snapshot,
     async execute(request) {

@@ -107,3 +107,9 @@ labels. Use `preview/workflow-view.svelte` to adapt projected rows to the
 package's Svelte components. Install `jose` alongside the JS preview tools
 to sign the loopback host's demo session. The playground uses the host's
 read-only endpoint.
+
+Workflow definitions can include additional live `scenarios`. Each has
+its own ID and its own local host session, with optional additional
+read documents and named command actions. The preview groups live
+workflows separately from GraphQL operations and reads each scenario's
+mounted projections and database catalog in the walkthrough.

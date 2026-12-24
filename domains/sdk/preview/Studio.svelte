@@ -71,12 +71,20 @@
 
   {#if story}
     <aside>
-      <h2>Stories</h2>
       <nav aria-label="Stories">
-        {#each stories as candidate (candidate.id)}
-          <a href="?story={encodeURIComponent(candidate.id)}" aria-current={story === candidate ? 'page' : undefined}
-            onclick={event => navigate(event, candidate.id)}>{candidate.name}</a>
-        {/each}
+      {#each [
+        { label: 'Live workflows', items: stories.filter(item => item.live) },
+        { label: 'Component stories', items: stories.filter(item => !item.live && !item.operation) },
+        { label: 'GraphQL operations', items: stories.filter(item => item.operation) }
+      ] as group}
+        {#if group.items.length}
+          <h2>{group.label}</h2>
+          {#each group.items as candidate (candidate.id)}
+            <a href="?story={encodeURIComponent(candidate.id)}" aria-current={story === candidate ? 'page' : undefined}
+              onclick={event => navigate(event, candidate.id)}>{candidate.name}</a>
+          {/each}
+        {/if}
+      {/each}
       </nav>
     </aside>
 
@@ -95,7 +103,9 @@
           </label>
           <button onclick={reset}>Reset story</button>
           {#if playground}<Playground example={playground} endpoint={playgroundEndpoint} />{/if}
-          {#if hasArchitecture}<Architecture />{/if}
+          {#if hasArchitecture}
+            {#key story.id}<Architecture endpoint={(story.props?.workflow?.endpoint ?? '/__preview') + '/architecture'} />{/key}
+          {/if}
           <button aria-expanded={inspecting} onclick={() => inspecting = !inspecting}>Inspector</button>
         </div>
       </div>
@@ -156,6 +166,8 @@
   aside { border-right: 1px solid var(--line); padding: 1.5rem .8rem; background: #edf0e2; }
   h2 { font: 600 .75rem ui-monospace, monospace; letter-spacing: .09em; text-transform: uppercase; margin: 0 .7rem .75rem; color: var(--muted); }
   nav { display: grid; gap: .3rem; }
+  nav h2 { margin-top: 1rem; }
+  nav h2:first-child { margin-top: 0; }
   nav a { display: block; padding: .55rem .7rem; color: inherit; text-decoration: none; border: 1px solid transparent; border-radius: .3rem; }
   nav a:hover, nav a[aria-current] { background: #dce7cb; border-color: #c7d6b6; }
   main { min-width: 0; display: grid; grid-template-rows: auto 1fr; }

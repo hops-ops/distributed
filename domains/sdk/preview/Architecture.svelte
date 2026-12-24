@@ -1,6 +1,7 @@
 <script>
   import { onMount, tick } from 'svelte';
 
+  let { endpoint = '/__preview/architecture' } = $props();
   let info = $state.raw(null);
   let problem = $state('');
   let selected = $state('Read models');
@@ -22,7 +23,7 @@
 
   onMount(() => {
     const abort = new AbortController();
-    fetch('/__preview/architecture', { signal: abort.signal }).then(async response => {
+    fetch(endpoint, { signal: abort.signal }).then(async response => {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? 'Architecture request failed');
       info = result;

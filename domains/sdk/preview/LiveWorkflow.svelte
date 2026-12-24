@@ -4,7 +4,8 @@
   import { runPreviewOperation } from './client.mjs';
 
   let { workflow, read, write, View = null, onVariablesChange } = $props();
-  const key = 'distributed-preview:' + workflow.package;
+  const key = 'distributed-preview:' + workflow.package + ':' + (workflow.id ?? 'live');
+  const endpoint = workflow.endpoint ?? '/__preview';
   const previousValue = () => sessionStorage.getItem(key) ?? workflow.value;
   let value = $state(previousValue());
   let rows = $state.raw([]);
@@ -12,6 +13,7 @@
   let status = $state('');
   let problem = $state('');
   const abort = new AbortController();
+  let currentInput = previousValue();
 
   function readVariables(input) {
     return Object.fromEntries(Object.entries(workflow.variables ?? {})
@@ -19,17 +21,39 @@
   }
 
   async function load(input, trace = true) {
-    const data = await runPreviewOperation('/__preview/playground', read, readVariables(input), { trace, signal: abort.signal });
+    const requests = [runPreviewOperation(endpoint + '/playground', read, readVariables(input), { trace, signal: abort.signal })];
+    for (const operation of workflow.reads ?? []) {
+      requests.push(runPreviewOperation(endpoint + '/playground', operation, {}, { trace, signal: abort.signal }));
+    }
+    const data = Object.assign({}, ...await Promise.all(requests));
     const result = data[workflow.result];
-    return Array.isArray(result) ? result : result == null ? [] : [result];
+    const rows = Array.isArray(result) ? result : result == null ? [] : [result];
+    return workflow.join ? rows.map(row => ({
+      ...row,
+      ...Object.fromEntries(Object.entries(workflow.join).map(([key, table]) => [key, data[table] ?? []]))
+    })) : rows;
   }
 
   onMount(() => {
     onVariablesChange?.(readVariables(previousValue()));
-    load(previousValue()).then(result => { rows = result; }).catch(error => {
-      if (!abort.signal.aborted) problem = error.message;
-    });
-    return () => abort.abort();
+    let timer;
+    let first = true;
+    async function refresh() {
+      try {
+        if (!working) {
+          const input = currentInput;
+          const result = await load(input, first);
+          if (!abort.signal.aborted && !working && input === currentInput && JSON.stringify(rows) !== JSON.stringify(result)) rows = result;
+        }
+      } catch (error) {
+        if (!abort.signal.aborted && first) problem = error.message;
+      } finally {
+        first = false;
+        if (!abort.signal.aborted) timer = setTimeout(refresh, 800);
+      }
+    }
+    void refresh();
+    return () => { clearTimeout(timer); abort.abort(); };
   });
 
   async function submit(event) {
@@ -37,7 +61,7 @@
     try { await apply(value); } catch { /* The workflow displays the rejection. */ }
   }
 
-  async function apply(raw, commandId = createUiCommandId(), action) {
+  async function apply(raw, commandId = createUiCommandId(), action, actor = 'alice') {
     if (working) throw new Error('The previous command is still running');
     const input = raw.trim();
     if (!input) return;
@@ -46,13 +70,16 @@
     status = 'Sending command…';
     try {
       const prior = JSON.stringify(await load(input, false));
-      await runPreviewOperation('/__preview/graphql', write, {
+      const operation = action && workflow.actions?.[action] ? workflow.actions[action] : write;
+      const commandInput = operation.input ?? workflow.input;
+      await runPreviewOperation(endpoint + '/graphql' + (actor === 'alice' ? '' : '/' + actor), operation, {
         commandId,
-        input: workflow.input
-          ? Object.fromEntries(Object.entries(workflow.input).map(([name, preset]) => [name, preset === '$value' ? input : preset]))
+        input: commandInput
+          ? Object.fromEntries(Object.entries(commandInput).map(([name, preset]) => [name, preset === '$value' ? input : preset === '$commandId' ? commandId : preset]))
           : { value: input, ...(action ? { action } : {}) }
       }, { signal: abort.signal });
       sessionStorage.setItem(key, input);
+      currentInput = input;
       onVariablesChange?.(readVariables(input));
       status = 'Waiting for the read model…';
       for (let attempt = 0; attempt < 32 && !abort.signal.aborted; attempt++) {
@@ -89,7 +116,7 @@
   }
 </script>
 
-<div class="workbench" aria-label="Live workflow">
+<div class="workbench" role="region" aria-label="Live workflow">
   <div class="action">
     {#if workflow.componentAction && View}
       <View {rows} {apply} />
@@ -128,7 +155,26 @@
 </div>
 
 <style>
-  .workbench { padding: clamp(1.1rem, 4vw, 2.25rem); color: #25332a; }
+  .workbench {
+    padding: clamp(.8rem, 2.5vw, 1.5rem);
+    color: #25332a;
+    --dui-bg: #fffef6;
+    --dui-surface: #f5f6ed;
+    --dui-surface-2: #e6edda;
+    --dui-text: #25332a;
+    --dui-muted: #526052;
+    --dui-border: #c7d0b9;
+    --dui-accent: #bed49e;
+    --dui-danger: #9a382d;
+    --dui-ok: #577f42;
+    --dui-focus: 0 0 0 3px #b4c99c;
+    --dui-radius: .55rem;
+    --dui-font: Verdana, sans-serif;
+    --commerce-bg: #f5f6ed;
+    --commerce-border: #c7d0b9;
+    --commerce-accent: #31543b;
+    --commerce-radius: .55rem;
+  }
   .action { padding-bottom: 1.5rem; border-bottom: 1px solid #d0d5c6; }
   label { display: block; font-weight: 600; margin-bottom: .5rem; }
   .controls { display: flex; align-items: stretch; flex-wrap: wrap; gap: .6rem; }

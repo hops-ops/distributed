@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { access, readFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startWorkflowHost } from './workflow-host.mjs';
 
@@ -18,10 +18,10 @@ async function catalog(entry, contract, backend) {
   } catch (error) {
     if (error.code !== 'ENOENT' || !contract) throw error;
     const stories = contract.operations.map(({ name, source, command }) => ({
-      id: name, name, props: { source, command }
+      id: name, name, operation: true, props: { source, command }
     }));
     const live = backend?.projections && contract.workflow
-      ? await workflowStory(entry, contract)
+      ? await workflowStories(entry, contract)
       : '';
     return `
       import Operation from ${JSON.stringify(operationView)};
@@ -32,8 +32,21 @@ async function catalog(entry, contract, backend) {
   }
 }
 
-async function workflowStory(entry, contract) {
-  const workflow = { ...contract.workflow, package: contract.title };
+async function workflowStories(entry, contract) {
+  const definitions = [contract.workflow, ...(contract.workflow.scenarios ?? [])];
+  const stories = await Promise.all(definitions.map((definition, index) => workflowStory(entry, contract, definition, index)));
+  return `
+    import LiveWorkflow from ${JSON.stringify(liveWorkflow)};
+    import '@hops-ops/distributed-domain-sdk/styles.css';
+    ${stories.join('\n')}
+    stories.unshift(${definitions.map((_, index) => 'liveStory' + index).join(', ')});
+  `;
+}
+
+async function workflowStory(entry, contract, definition, index) {
+  const workflow = { ...definition, package: contract.title };
+  const id = workflow.id ?? 'live';
+  workflow.endpoint = id === 'live' ? '/__preview' : '/__preview/scenario/' + id;
   const model = contract.architecture?.readModels?.find(model => model.table_name === workflow.result);
   workflow.booleanFields = model?.columns.filter(column => column.column_type === 'Boolean').map(column => column.column_name) ?? [];
   const operation = workflow.document
@@ -48,21 +61,29 @@ async function workflowStory(entry, contract) {
   };
   const document = workflow.mutation ?? 'mutation Client_applyPreviewChange($commandId: ID!, $input: PreviewChange!) { applyPreviewChange(commandId: $commandId, input: $input) { stream_id } }';
   const write = { name: 'Client_applyPreviewChange', path: 'rust/preview/workflow.rs', document, source: document };
+  const additionalOperations = [...new Map(Object.values(workflow.actions ?? {}).map(operation => [
+    operation.name, { ...operation, path: 'rust/preview/workflow.rs', source: operation.document }
+  ])).values()];
+  const additionalReads = (workflow.reads ?? []).map(operation => ({
+    ...operation, path: 'Preview query', source: operation.document
+  }));
   const components = [{
     name: 'LiveWorkflow.svelte',
     path: '@hops-ops/distributed-domain-sdk/preview',
     source: await readFile(liveWorkflow, 'utf8')
   }];
-  const view = resolve(dirname(entry), 'workflow-view.svelte');
-  let adapter = 'const View = null;';
+  const view = resolve(dirname(entry), workflow.view ?? (id === 'live' ? 'workflow-view.svelte' : id + '.svelte'));
+  const viewName = 'View' + index;
+  let adapter = `const ${viewName} = null;`;
   const viewSource = await readFile(view, 'utf8').catch(error => {
     if (error.code === 'ENOENT' && !workflow.components?.length) return undefined;
     throw error;
   });
   if (viewSource !== undefined) {
-    adapter = `import View from ${JSON.stringify(view)};`;
+    adapter = `import ${viewName} from ${JSON.stringify(view)};`;
+    const memberPrefix = basename(dirname(dirname(entry))) === 'js' ? 'js/' : '';
     components.push({
-      name: 'workflow-view.svelte', path: 'js/preview/workflow-view.svelte',
+      name: basename(view), path: memberPrefix + 'preview/' + basename(view),
       source: viewSource,
       children: await Promise.all((workflow.components ?? []).map(async name => ({
         name: name + '.svelte',
@@ -76,22 +97,21 @@ async function workflowStory(entry, contract) {
   const first = workflow.heading ?? model?.primary_key?.columns.find(field => Object.hasOwn(workflow.fields, field))
     ?? Object.keys(workflow.fields)[0];
   const story = {
-    id: 'live', name: workflow.name, description: workflow.description, live: true,
-    components, operations: [read, write], props: { workflow, read, write },
+    id, name: workflow.name, description: workflow.description, live: true,
+    components, operations: [read, ...additionalReads, write, ...additionalOperations], props: { workflow, read, write },
     playground: {
       document: read.document,
-      endpoint: '/__preview/playground',
+      endpoint: workflow.endpoint + '/playground',
       variables,
       html: `<article><h1>{{${workflow.result}.0.${first}}}</h1></article>`,
       css: 'body { font-family: Georgia, serif; background: #edf0e2; color: #25332a; padding: 1rem; }'
     }
   };
   return `
-    import LiveWorkflow from ${JSON.stringify(liveWorkflow)};
-    import '@hops-ops/distributed-domain-sdk/styles.css';
     ${adapter}
-    const live = ${JSON.stringify(story)};
-    stories.unshift({ ...live, component: LiveWorkflow, props: { ...live.props, View } });
+    const liveStory${index} = ${JSON.stringify(story)};
+    liveStory${index}.component = LiveWorkflow;
+    liveStory${index}.props.View = ${viewName};
   `;
 }
 
@@ -223,6 +243,17 @@ export async function startPreview({
   const backend = await openHost(entry, live) ?? (live && contract?.workflow
     ? await startWorkflowHost(contract.title, createRequire(resolve(root, 'package.json')))
     : undefined);
+  const scenarios = new Map();
+  const scenarioIds = (contract?.workflow?.scenarios ?? []).map(story => story.id);
+  async function scenario(id) {
+    if (!scenarioIds.includes(id)) throw new Error('Unknown preview scenario');
+    if (!scenarios.has(id)) {
+      const pending = startWorkflowHost(contract.title, createRequire(resolve(root, 'package.json')), id);
+      scenarios.set(id, pending);
+      pending.catch(() => { if (scenarios.get(id) === pending) scenarios.delete(id); });
+    }
+    return scenarios.get(id);
+  }
   let architecture;
   let assets;
   try {
@@ -247,9 +278,28 @@ export async function startPreview({
       return respond(403, 'text/plain', 'Open the preview URL printed in the terminal');
     }
     const path = req.url?.split('?')[0];
-    if (path === '/__preview/architecture' && req.method === 'GET' && (backend?.describe || architecture)) {
+    const architectureScenario = /^\/__preview\/scenario\/([a-z-]+)\/architecture$/.exec(path)?.[1];
+    if ((path === '/__preview/architecture' || architectureScenario) && req.method === 'GET' && (backend?.describe || architecture)) {
       try {
-        return respond(200, 'application/json', JSON.stringify(backend?.describe ? await backend.describe() : architecture));
+        const host = architectureScenario ? await scenario(architectureScenario) : backend;
+        let result = architecture;
+        if (host?.describe) {
+          result = await host.describe();
+        } else if (host?.projections) {
+          const inspection = host.inspection ?? {};
+          const projections = new Map(architecture.projections.map(projection => [
+            projection.name, { ...projection, active: host.projections.includes(projection.name) }
+          ]));
+          for (const projection of inspection.projections ?? []) {
+            projections.set(projection.name, { ...projections.get(projection.name), ...projection });
+          }
+          result = {
+            ...architecture, ...inspection,
+            sourceFiles: { ...architecture.sourceFiles, ...inspection.sourceFiles },
+            projections: [...projections.values()]
+          };
+        }
+        return respond(200, 'application/json', JSON.stringify(result));
       } catch (error) {
         return respond(502, 'application/json', JSON.stringify({ error: String(error) }));
       }
@@ -262,7 +312,9 @@ export async function startPreview({
         return respond(403, 'text/plain', 'Expected a same-origin JSON request');
       }
       try {
-        const { status, result } = await backend.request(path, await readRequest(req));
+        const match = /^\/__preview\/scenario\/([a-z-]+)\/(graphql|playground)(\/(?:alice|bob|carol))?$/.exec(path);
+        const host = match ? await scenario(match[1]) : backend;
+        const { status, result } = await host.request(match ? '/__preview/' + match[2] + (match[3] ?? '') : path, await readRequest(req));
         return respond(status, 'application/json', JSON.stringify(result));
       } catch (error) {
         return respond(400, 'application/json', JSON.stringify({ errors: [{ message: String(error) }] }));
@@ -298,6 +350,7 @@ export async function startPreview({
   return {
     url: `http://127.0.0.1:${server.address().port}/`,
     async close() {
+      await Promise.allSettled([...scenarios.values()].map(async host => (await host).close()));
       await backend?.close();
       await new Promise((done, reject) => server.close(error => error ? reject(error) : done()));
     }
