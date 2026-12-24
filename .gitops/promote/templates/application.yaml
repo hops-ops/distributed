@@ -19,6 +19,10 @@ spec:
       parameters:
         - name: image.tag
           value: {{ required "imageTag is required" .Values.imageTag | quote }}
+        {{- if ne .Values.app "mobpit-cells" }}
+        - name: programSequence
+          value: {{ required "programSequence is required" .Values.programSequence | quote }}
+        {{- end }}
   destination:
     server: https://kubernetes.default.svc
     namespace: {{ $app.namespace }}

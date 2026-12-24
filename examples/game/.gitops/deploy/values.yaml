@@ -1,6 +1,7 @@
 image:
   repository: 855126226571.dkr.ecr.us-east-2.amazonaws.com/mobpit
   tag: ""
+programSequence: ""
 host: mobpit.distributed.ops.com.ai
 issuer: https://auth.ops.com.ai
 gateway:

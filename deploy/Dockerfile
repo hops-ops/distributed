@@ -32,6 +32,11 @@ EXPOSE 5180 8791
 CMD ["/app/e2e-ui"]
 
 FROM tooling AS mobpit-build
+ARG PREBUILT_WEBGPU=0
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,id=/cargo-target,target=/src/target \
+    if [ "$PREBUILT_WEBGPU" = 1 ]; then test -s examples/game/sveltekit/static/mobpit-renderer/mobpit_renderer_bg.wasm; \
+    else rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy && \
+    cargo install wasm-pack --version 0.15.0 --locked && examples/game/renderer/build.sh; fi
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,id=/cargo-target,target=/src/target \
     cargo run --locked -p distributed_cli --bin distributed -- build examples/game/server && \
     cargo build --locked --release --manifest-path examples/game/server/Cargo.toml -p game_demos -p mobpit_service --bin game-demos --bin mobpit-service && \

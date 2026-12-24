@@ -13,3 +13,8 @@ rustup target add wasm32-unknown-unknown --toolchain 1.100.1
 wasm-pack build --release --target web \
 	--out-dir ../client/public/mobpit-renderer \
 	--out-name mobpit_renderer
+
+# The authenticated SvelteKit page uses the exact same renderer.
+dest=../sveltekit/static/mobpit-renderer
+mkdir -p "$dest"
+cp ../client/public/mobpit-renderer/mobpit_renderer{.js,_bg.wasm} "$dest/"

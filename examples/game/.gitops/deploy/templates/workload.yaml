@@ -76,6 +76,7 @@ spec:
           env:
             - {name: HOST, value: "::"}
             - {name: PORT, value: "5180"}
+            - {name: DISTRIBUTED_PROGRAM_SEQUENCE, value: {{ required "programSequence is required" .Values.programSequence | quote }}}
             - {name: AUTH_URL, value: {{ $origin | quote }}}
             - {name: ORIGIN, value: {{ $origin | quote }}}
             - {name: OIDC_ISSUER, value: {{ .Values.issuer | quote }}}

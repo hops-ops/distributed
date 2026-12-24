@@ -52,6 +52,7 @@ spec:
           env:
             - {name: HOST, value: "::"}
             - {name: PORT, value: "5180"}
+            - {name: DISTRIBUTED_PROGRAM_SEQUENCE, value: {{ required "programSequence is required" .Values.programSequence | quote }}}
             - {name: AUTH_URL, value: {{ printf "https://%s" .Values.host | quote }}}
             - {name: ORIGIN, value: {{ printf "https://%s" .Values.host | quote }}}
             - {name: E2E_API_ORIGIN, value: "http://127.0.0.1:8791"}

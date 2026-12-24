@@ -54,7 +54,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" || exit 0
-          helm template "$APP" .gitops/promote --set-string app="$APP",revision="$GITHUB_SHA",imageTag="sha-$GITHUB_SHA" > "environment/applications/$APP.yaml"
+          sequence="$(git show -s --format=%ct "$GITHUB_SHA")"
+          helm template "$APP" .gitops/promote --set-string app="$APP",revision="$GITHUB_SHA",imageTag="sha-$GITHUB_SHA",programSequence="$sequence" > "environment/applications/$APP.yaml"
           git -C environment config user.name 'Hops GitOps'
           git -C environment config user.email 'github-actions[bot]@users.noreply.github.com'
           git -C environment add "applications/$APP.yaml"

@@ -1,4 +1,4 @@
-import { PIT_WORLD, WEATHER, type RoomTerrain } from '../generated/mobpit/index.ts';
+import { PIT_WORLD, WEATHER, type RoomTerrain } from '#mobpit';
 
 export const SKY: Record<string, { clear: string; clearM: number; fadeM: number; light: number }> = {
 	storm: { clear: '#1c2230', clearM: 12, fadeM: 34, light: 0.7 },
