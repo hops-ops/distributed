@@ -34,7 +34,7 @@ CMD ["/app/e2e-ui"]
 FROM tooling AS mobpit-build
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,id=/cargo-target,target=/src/target \
     cargo run --locked -p distributed_cli --bin distributed -- build examples/game/server && \
-    cargo build --locked --release --manifest-path examples/game/server/Cargo.toml --bin game-demos --bin mobpit-service && \
+    cargo build --locked --release --manifest-path examples/game/server/Cargo.toml -p game_demos -p mobpit_service --bin game-demos --bin mobpit-service && \
     mkdir -p /artifact && cp /src/target/release/game-demos /src/target/release/mobpit-service /artifact/ && \
     cp -a examples/game/sveltekit/build /artifact/build && \
     cp examples/game/sveltekit/package.json /artifact/package.json && \
