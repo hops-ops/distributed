@@ -45,6 +45,7 @@ import { chromium } from 'playwright';
 
 import { startCelld } from '../../client/tests/helpers/celld.mjs';
 import { startFleet } from '../../client/tests/helpers/fleet.mjs';
+import { eventually } from '../../client/tests/helpers/demo-server.mjs';
 import { teeChild } from '../../client/tests/helpers/diag.mjs';
 
 const APP = fileURLToPath(new URL('..', import.meta.url));
@@ -330,9 +331,13 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 	const bin = process.env.GAME_DEMOS_BIN;
 	// The rooms and the Crawler cells run on celld; its outbox Queue relays
 	// the domain events to the services, which publish them onto the bus.
-	const roomVars = { ZONE_HIBERNATE_AFTER_MS: '2500' };
+	// Use the headless game's short idle grace. A lightning strike can
+	// start a fire during the production 10 s grace and restart that
+	// countdown. The room must still finish its work and actually sleep.
+	const roomVars = { ZONE_DORMANT_AFTER_MS: '1000', ZONE_HIBERNATE_AFTER_MS: '2500' };
 	const fleet = await startFleet({ relayPort: GAME_PORT, vars: roomVars });
 	const celld = fleet ?? (await startCelld({ relayPort: GAME_PORT, vars: { ...roomVars, CELLD_ZONE_NODE: 'celld-dev' } }));
+	const roomInfo = (zone) => fetch(`${celld.url}/zones/${zone}/info`).then(r => r.json());
 	const roomsUrls = (fleet?.urls ?? [celld.url]).map((u) => u.replace(/^http/, 'ws')).join(',');
 	const secret = celld.ticketSecret;
 	const gameEnv = { ...process.env, ...celld.env, REDIS_URL: redisUrl, MOBPIT_REDIS_PREFIX: redisPrefix };
@@ -667,7 +672,7 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 			// the rooms next door (a mob of one visiting another keeps both
 			// awake; `pendingWork` says which mob, where, after whom).
 			for (const zone of ['pit.0.0', 'pit.1.0', 'pit.0.1']) {
-				const info = await fetch(`${celld.url}/zones/${zone}/info`).then((r) => r.json()).catch((e) => ({ error: String(e) }));
+				const info = await roomInfo(zone).catch((e) => ({ error: String(e) }));
 				const { status, ticking, tick, activation, node, restored, droppedTicks, players, near, observers, pendingWork, factsInFlight, error: failed } = info;
 				console.error(`${zone}: ${JSON.stringify({ status, ticking, tick, activation, node, restored, droppedTicks, players, near, observers, pendingWork, factsInFlight, failed })}`);
 			}
@@ -689,11 +694,23 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 		await page.waitForFunction(() => window.mobpit.pit.near().has('pit.-1.0'), null, { timeout: 10_000 });
 		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=active]', { state: 'attached', timeout: 20_000 });
 		assert.equal(await page.textContent('[data-testid=zone]'), 'pit.0.0', 'woken before the doorway');
+		// An active map tile alone could also be a fire. Check that the
+		// server sees this observer arrive and leave with no player inside.
+		const westNear = (count) => eventually(async () => {
+			const info = await roomInfo('pit.-1.0');
+			return info.near === count && info.players === 0;
+		}, 5_000, `pit.-1.0 with ${count} near observers and no players`);
+		await westNear(1);
 		console.error(`proximity wake: pit.-1.0 woke with Ana 7 m from its doorway (kept awake: ${await nearRooms(page)})`);
 		await page.keyboard.press('KeyN');
 		assert.equal(await wakesRooms(page), false);
 		await page.waitForFunction(() => window.mobpit.pit.near().size === 0);
-		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=hibernated]', { state: 'attached', timeout: 30_000 });
+		await westNear(0);
+		await page.waitForSelector('[data-testid="room-pit.-1.0"][data-status=hibernated]', { state: 'attached', timeout: 30_000 }).catch(async (error) => {
+			const { status, ticking, near, players, pendingWork } = await roomInfo('pit.-1.0');
+			console.error('pit.-1.0 after proximity release', { status, ticking, near, players, pendingWork });
+			throw error;
+		});
 		await page.keyboard.press('KeyN');
 		assert.equal(await wakesRooms(page), true);
 		// A kill in the restored room settles and the read model follows live.
