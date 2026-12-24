@@ -24,6 +24,21 @@
 
 	let updateFailed = $state(false);
 	let outcomeUnknown = $state(false);
+	let commandsReady = $state(false);
+	$effect(() => {
+		const lifecycle = distributedReloadLifecycle();
+		function refreshCommandReadiness() {
+			try {
+				lifecycle.assertDispatchOpen();
+				commandsReady = true;
+			} catch {
+				commandsReady = false;
+			}
+		}
+		refreshCommandReadiness();
+		const timer = window.setInterval(refreshCommandReadiness, 100);
+		return () => window.clearInterval(timer);
+	});
 	function retryUpdate() {
 		updateFailed = false;
 		distributedReloadLifecycle().retryUpdate?.();
@@ -167,10 +182,13 @@
 			{/if}
 		</aside>
 	{/if}
-	{@render children()}
+	<div class="command-content" inert={!commandsReady} aria-busy={!commandsReady}>
+		{@render children()}
+	</div>
 </main>
 
 <style>
+	.command-content { display: contents; }
 	aside {
 		position: fixed;
 		inset: auto 1rem 1rem;
