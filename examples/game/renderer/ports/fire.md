@@ -42,6 +42,10 @@ of the west trench in `pit.-6.0` and checks the player remains grounded.
 
 ## Live woodland and workshops
 
+The [burnout study](fire-behavior.md) traces the four-metre cutoff and
+recovery loop. It proposes a fuel and wind model and lists multiplayer
+verification cases. The implementation described below is the baseline.
+
 The room authority surveys a 10×10 fuel grid every quarter second. Laser
 contacts and deterministic lightning can ignite dry, unflooded fuel. The
 ignition gate samples the actual ground point. Active fire uses local rain
