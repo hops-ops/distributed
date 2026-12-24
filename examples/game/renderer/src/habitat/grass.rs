@@ -1,0 +1,203 @@
+//! A half-metre page of root conditions per room. Blades never have to
+//! cross the Wasm boundary. The view only selects prefixes of these tiles.
+use super::{clearance::Clearings, fields::FieldPlan, site};
+use crate::{architecture::SettlementPlan, hydrology::water_depth, room_window::MAX_ROOMS};
+use distributed_game_world::{grass::Stand, water::coast::Coast};
+use game_sim::{
+    arena::HALF,
+    mobpit::{living::Sites, PitRoomContext, PitRoomLayout, RoomTerrain, ROOM_SIZE, TERRAIN_CELL},
+};
+
+pub(crate) const TILES: usize = 16;
+pub(crate) const WIDTH: f32 = ROOM_SIZE / TILES as f32;
+pub(crate) const SIDE: usize = (ROOM_SIZE / TERRAIN_CELL) as usize + 1;
+const CELLS: usize = (SIDE - 1) / TILES;
+pub(crate) const PAGE_BYTES: usize = SIDE * SIDE * 8;
+const _: () = assert!(SIDE == 81 && CELLS == 5 && TILES == 16 && MAX_ROOMS == 25);
+
+/// Live rooms form at most one five-by-five window. A departing room
+/// releases its slot before its successor uploads a new page.
+pub(crate) fn slot(x: i32, y: i32) -> usize {
+    (x.rem_euclid(5) + y.rem_euclid(5) * 5) as usize
+}
+
+pub(crate) struct Tile {
+    pub index: u8,
+    pub low: f32,
+    pub high: f32,
+    pub cover: f32,
+}
+
+impl Tile {
+    pub fn center(&self) -> [f32; 2] {
+        let i = self.index as usize;
+        [i % TILES, i / TILES].map(|v| (v as f32 + 0.5) * WIDTH - HALF)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Survey {
+    pub tiles: Vec<Tile>,
+    pub upload: Option<Vec<u8>>,
+}
+
+impl Survey {
+    pub(crate) fn new(
+        ctx: &PitRoomContext,
+        layout: &PitRoomLayout,
+        terrain: &RoomTerrain,
+        settlement: &SettlementPlan,
+        sites: &Sites,
+        fields: &FieldPlan,
+        coast: &Coast,
+    ) -> Self {
+        let clear = Clearings::new(layout, settlement, sites, fields);
+        // Read the same vertices and apron normals as visible_terrain.
+        // surface() rejects a whole cut quad, including its valid corners.
+        // Reject those quads once in the compute pass instead of enlarging
+        // a trench by a second cell along its south and west sides.
+        let start = |min: f32| ((-HALF - min) / TERRAIN_CELL).round() as usize;
+        let (x0, y0) = (start(terrain.min_x), start(terrain.min_y));
+        let nx = usize::from(terrain.nx);
+        if terrain.cell != TERRAIN_CELL
+            || x0 + SIDE > nx
+            || y0 + SIDE > usize::from(terrain.ny)
+            || terrain.heights.len() < nx * usize::from(terrain.ny)
+        {
+            return Self::default();
+        }
+        let mut bytes = Vec::with_capacity(PAGE_BYTES);
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let [x, y] = [i, j].map(|v| v as f32 * TERRAIN_CELL - HALF);
+                let (row, col) = (y0 + j, x0 + i);
+                let h = terrain.heights[row * nx + col];
+                let dry = -water_depth(h);
+                let mut stand = Stand::default();
+                if h > -100. && dry > -0.1 {
+                    let clearance = clear.cover([x, y]);
+                    if clearance > 0. {
+                        let [a, b, c] = crate::terrain_mesh::vertex_normal(terrain, row, col);
+                        let slope = [-a / b, -c / b];
+                        let mut climate = site(ctx, x, y);
+                        let salt = coast.sand([x, y], dry, climate.patch);
+                        // The original traffic field cuts perfectly straight axes.
+                        // Vary the width of worn footpaths on the continuous grid.
+                        let fray = game_sim::grid::noise(
+                            ctx.seed,
+                            157,
+                            (ctx.x, ctx.y),
+                            (
+                                (x + HALF) * game_sim::grid::CELL / ROOM_SIZE,
+                                (y + HALF) * game_sim::grid::CELL / ROOM_SIZE,
+                            ),
+                            2,
+                        );
+                        climate.wear = (climate.wear + (fray - 0.5) * 0.89).clamp(0., 1.);
+                        stand = Stand::survey(climate, slope, clearance, salt);
+                    }
+                }
+                bytes.extend(h.to_le_bytes());
+                bytes.extend(
+                    [stand.cover, stand.length, stand.straw, stand.shade]
+                        .map(|f| (f * 255.).round() as u8),
+                );
+            }
+        }
+        let mut tiles = Vec::with_capacity(TILES * TILES);
+        for index in 0..TILES * TILES {
+            let start = (index % TILES + (index / TILES) * SIDE) * CELLS;
+            let (mut low, mut high, mut cover) = (f32::MAX, f32::MIN, 0u8);
+            for row in 0..=CELLS {
+                for col in 0..=CELLS {
+                    let offset = (start + row * SIDE + col) * 8;
+                    let h = f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+                    if h > -100. {
+                        low = low.min(h);
+                        high = high.max(h);
+                        cover = cover.max(bytes[offset + 4]);
+                    }
+                }
+            }
+            if cover > 0 {
+                tiles.push(Tile {
+                    index: index as u8,
+                    low,
+                    high,
+                    cover: cover as f32 / 255.,
+                });
+            }
+        }
+        Self {
+            tiles,
+            upload: Some(bytes),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use game_sim::mobpit::{drainage, pit_room, terrain, DEFAULT_SEED};
+    use std::collections::HashSet;
+
+    #[test]
+    fn signed_room_window_reuses_only_vacated_pages() {
+        for (x, y) in [(-1, 2), (-873_421, 991_514), (0, 0)] {
+            let pages: HashSet<_> = (-2..=2)
+                .flat_map(|a| (-2..=2).map(move |b| slot(x + a, y + b)))
+                .collect();
+            assert_eq!(pages, (0..MAX_ROOMS).collect());
+            assert_eq!(slot(x - 2, y), slot(x + 3, y));
+        }
+    }
+
+    #[test]
+    fn surveyed_blades_follow_land_around_paving_holes_and_rivers() {
+        for (x, y) in [(2, -7), (-9, 3), (4, -4), (6, 8), (10, -7)] {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let bed = terrain(&ctx);
+            let drawn = crate::terrain_mesh::visible_terrain(&bed);
+            let layout = pit_room(&ctx);
+            let sites = Sites::new(&ctx, &layout, &bed);
+            let settlement =
+                crate::architecture::settlement_plan(&ctx, &layout, &bed, &sites, false);
+            let fields = FieldPlan::survey(&ctx, &layout, &bed, &sites, &settlement.roads, None);
+            let coast = drainage::coast(ctx.seed, (x, y));
+            let survey = Survey::new(&ctx, &layout, &bed, &settlement, &sites, &fields, &coast);
+            let bytes = survey.upload.unwrap();
+            assert_eq!(bytes.len(), PAGE_BYTES);
+            let mut count = 0;
+            for (k, p) in bytes.as_chunks::<8>().0.iter().enumerate() {
+                let h = f32::from_le_bytes(p[..4].try_into().unwrap());
+                assert_eq!(if h < -100. { 0. } else { h }, drawn.positions[k * 3 + 1]);
+                if p[4] == 0 {
+                    continue;
+                }
+                let [x, y] = [k % SIDE, k / SIDE].map(|v| v as f32 * TERRAIN_CELL - HALF);
+                assert!(h > -100.);
+                assert!(water_depth(h) < 0.1 && !settlement.roads.covers([x, y]));
+                assert!(coast.sand([x, y], -water_depth(h), site(&ctx, x, y).patch) < 0.38);
+                count += 1;
+            }
+            // Open Channel is mostly sea and mineral banks. It should have
+            // small islands of grass, unlike the three inland landscapes.
+            if (x, y) == (6, 8) {
+                assert!((1..500).contains(&count));
+            } else if (x, y) == (10, -7) {
+                let spawn = 49 * SIDE + 49;
+                assert_eq!(bytes[spawn * 8 + 4], 0, "Shell Strand opens on bare sand");
+            } else {
+                assert!(count > 500, "pit.{x}.{y} only has {count} turf samples");
+            }
+            for tile in survey.tiles {
+                assert!(tile.low <= tile.high && tile.cover > 0.);
+                assert!(tile.center().into_iter().all(|v| v.abs() < HALF));
+            }
+        }
+    }
+}

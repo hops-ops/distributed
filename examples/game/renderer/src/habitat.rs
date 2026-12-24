@@ -1,9 +1,11 @@
 //! Mob Pit supplies climate and playable-space masks. Geometry stays in room
 //! coordinates and inherits the same floating origin as the collision floor.
+mod clearance;
 mod fields;
 pub(crate) mod focus;
 mod fringe;
 mod garden;
+pub(crate) mod grass;
 pub(crate) mod seabed;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use fields::{profile as field_profile, FieldPlan};

@@ -43,6 +43,7 @@ mod finishes;
 mod fire;
 mod foreground;
 mod foundry;
+mod grass;
 use crate::habitat::focus as close_plants;
 mod life;
 mod lightning;
@@ -128,7 +129,7 @@ impl PitRenderer {
             std::f64::consts::FRAC_PI_2 - 1.45,
             std::f64::consts::FRAC_PI_2 - 0.01,
         );
-        inner.distance = radius.clamp(6.0, 60.0);
+        inner.distance = radius.clamp(inner.min_orbit(), 60.0);
         inner.orbit_pending = Vector3::ZERO;
     }
 
@@ -735,6 +736,26 @@ impl PitRenderer {
         totals.to_vec()
     }
 
+    /// Change only the visual grass budget and response. Terrain, cover
+    /// placement, movement and harvesting remain authoritative.
+    #[wasm_bindgen(js_name = setGrass)]
+    pub fn set_grass(&self, quality: u8, height: f32, wind: f32, interaction: bool) {
+        if let Some(env) = &mut self.inner.borrow_mut().environment {
+            env.grass.settings(quality, height, wind, interaction);
+        }
+    }
+
+    /// Four candidate counts, submitted triangles, draws, clipped groups and tiles.
+    #[wasm_bindgen(js_name = grassStats)]
+    pub fn grass_stats(&self) -> Vec<u32> {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .map_or([0; 8], |env| env.grass.stats)
+            .to_vec()
+    }
+
     /// Room-owned vegetation batches, including those outside the current view.
     #[wasm_bindgen(js_name = habitatRooms)]
     pub fn habitat_rooms(&self) -> usize {
@@ -776,7 +797,8 @@ impl PitRenderer {
                 {
                     return None;
                 }
-                Some(geometry.draw_count() / 3)
+                let instances = node.instance_count.or(geometry.instance_count).unwrap_or(1);
+                Some(geometry.draw_count() / 3 * instances as usize)
             })
             .sum()
     }
@@ -973,6 +995,7 @@ struct RoomChunk {
     placements: Vec<Root>,
     beds: seabed::Beds,
     fields: habitat::FieldPlan,
+    grass: habitat::grass::Survey,
     foreground: foreground::Foreground,
     drip_sites: Vec<crate::drip_sites::Leaf>,
     plant_revision: u32,
@@ -1164,6 +1187,17 @@ impl RoomChunk {
                     roads,
                     vegetation.preset,
                 );
+                if let (Some(plan), Some(coast)) = (&self.settlement, &self.coast) {
+                    self.grass = habitat::grass::Survey::new(
+                        &self.context,
+                        &self.layout,
+                        &self.terrain,
+                        plan,
+                        &sites,
+                        &self.fields,
+                        coast,
+                    );
+                }
                 let surrounding = if habitat::field_profile(vegetation.preset).is_some() {
                     None
                 } else {
@@ -1577,6 +1611,12 @@ impl Inner {
                 (y - oy) as f64 * ROOM_SIZE as f64,
             );
         }
+        if let Some(env) = &mut self.environment {
+            env.grass.rebase(old.and_then(|(s, a, b)| {
+                (s == seed && a.abs_diff(x) <= 1 && b.abs_diff(y) <= 1)
+                    .then(|| [(a - x) as f32 * ROOM_SIZE, (y - b) as f32 * ROOM_SIZE])
+            }));
+        }
         self.focus = Some((seed, x, y));
         let RoomWindow {
             wanted,
@@ -1884,6 +1924,7 @@ impl Inner {
             placements: Vec::new(),
             beds: seabed::Beds::default(),
             fields: habitat::FieldPlan::default(),
+            grass: habitat::grass::Survey::default(),
             foreground: foreground::Foreground::default(),
             drip_sites: Vec::new(),
             plant_revision: 0,
@@ -1901,6 +1942,9 @@ impl Inner {
     fn sync(&mut self, json: &str, dt_ms: f64) -> Result<(), String> {
         let drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
         self.vessels.clear();
+        if let Some(env) = &mut self.environment {
+            env.grass.begin();
+        }
         self.audio_velocity = [0.; 2];
         let mut seen = HashSet::new();
         for mut entity in drawn {
@@ -2185,6 +2229,7 @@ impl Inner {
                 if entity.mine && !entity.dead {
                     env.cover.player(position, &entity, dt_ms);
                 }
+                env.grass.actor(&entity, position, room);
             }
         } else if entity.mine {
             if let (Some(grid), Some(room)) =
@@ -2859,6 +2904,13 @@ impl Inner {
             )?;
             env.wildfire
                 .advance(&mut self.gpu, &mut self.rooms, self.follow, &self.clock)?;
+            env.grass.advance(
+                &mut self.gpu,
+                &mut self.rooms,
+                self.follow,
+                (dt_ms * 0.001).clamp(0., 0.1) as f32,
+                self.clock.reduced,
+            )?;
             let exposure = env.exposure();
             env.fire.advance(
                 &mut self.gpu,
@@ -3336,6 +3388,16 @@ impl Inner {
         self.orbit_pending.y += dy * 0.01;
     }
 
+    // Keep the arena's shared orbit limits. In Habitats let the player
+    // move down to the height of the canopy while retaining the full avatar.
+    fn min_orbit(&self) -> f64 {
+        if self.environment.is_some() {
+            2.85
+        } else {
+            6.0
+        }
+    }
+
     fn zoom(&mut self, delta: f64) {
         if self.first_person || delta == 0.0 {
             return;
@@ -3352,8 +3414,8 @@ impl Inner {
             let target = (self.distance + self.orbit_pending.z - impulse / 0.1).max(0.0);
             impulse = target * amount / 1.02;
         }
-        self.orbit_pending.z =
-            (self.orbit_pending.z - impulse / 0.1).clamp(6.0 - self.distance, 60.0 - self.distance);
+        self.orbit_pending.z = (self.orbit_pending.z - impulse / 0.1)
+            .clamp(self.min_orbit() - self.distance, 60.0 - self.distance);
     }
 
     fn advance_orbit(&mut self, dt_ms: f64) {
@@ -3371,7 +3433,7 @@ impl Inner {
         if self.orbit_pitch != pitch {
             self.orbit_pending.y = 0.0;
         }
-        self.distance = (self.distance + step.z).clamp(6.0, 60.0);
+        self.distance = (self.distance + step.z).clamp(self.min_orbit(), 60.0);
     }
 
     fn material(&mut self, hex: u32) -> Arc<Material> {

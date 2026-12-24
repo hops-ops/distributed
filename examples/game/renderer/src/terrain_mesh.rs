@@ -69,7 +69,7 @@ pub(crate) fn visible_terrain(terrain: &RoomTerrain) -> TerrainMesh {
 // Every visible vertex has a sample apron in the authoritative bed. Include
 // the apron faces in the normal even though the neighboring room draws them.
 // A cut cell contributes no faces, just as in visible_terrain.
-fn vertex_normal(terrain: &RoomTerrain, row: usize, col: usize) -> [f32; 3] {
+pub(crate) fn vertex_normal(terrain: &RoomTerrain, row: usize, col: usize) -> [f32; 3] {
     let nx = usize::from(terrain.nx);
     let ny = usize::from(terrain.ny);
     let mut normal = [0.0f32; 3];

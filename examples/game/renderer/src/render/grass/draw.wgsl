@@ -1,0 +1,119 @@
+@group(1) @binding(1) var<uniform> turf:GrassFrame;
+@group(1) @binding(2) var<storage,read> blades:array<Blade>;
+var<private> blade_tint:vec4<f32>;
+var<private> blade_normal:vec3<f32>;
+var<private> blade_t:f32;
+
+// A ripe stalk sheds an occasional husk in dry weather. Keep its motion
+// keyed to that particular culm when the draw order changes. The folded
+// hull tumbles in the breeze and disappears back into the canopy.
+fn grass_chaff(p:vec3<f32>,light:f32,blade:Blade,axis:vec3<f32>,size:f32)->vec3<f32> {
+    let wet = climate.field.z+climate.heat.x+climate.haze.w;
+    if size<=0. || wet>=.45 || climate.edge.w>0. || turf.eye.w<=0. {return vec3(0.);}
+    let v = unpack4x8unorm(grass_hash(bitcast<u32>(blade.pigment.w)^bitcast<u32>(blade.tip.w)));
+    let age = fract(climate.field.x*(.067+.06*v.x)+v.y)/.175;
+    if age>=1. {return vec3(0.);}
+    let wind = normalize(climate.wind.xy+vec2(.001,.002));
+    let force = turf.eye.w*(.55+climate.field.y);
+    let theta = v.w*6.2831853 + age*(10.+v.z*7.);
+    let turn = vec2(-wind.y,wind.x);
+    let drift = wind*(.72+v.z)*min(force,1.38)*age + turn*(.16*sin(theta*.47)*age);
+    let lift = age*((1.-age)*(2.9+v.z*2.5)-.56+.08*cos(theta));
+    let center = blade.root.xyz+blade.tip.xyz+axis*.095+vec3(drift.x,lift,drift.y);
+    let pivot = vec3(turn.x,0.,turn.y);
+    let spin = vec3(wind.x*sin(theta),cos(theta),wind.y*sin(theta));
+    blade_normal = cross(pivot,spin);
+    blade_tint = vec4(vec3(.94,.71,.25)*light,0.);
+    let extent = size * smoothstep(0.,.11,age) * (1.-smoothstep(.67,1.,age))
+        * (1.-smoothstep(.09,.45,wet)) * smoothstep(.06,.54,force) * smoothstep(.17,.62,axis.y);
+    return center + (pivot*p.x+spin*(p.y-.013)+blade_normal*p.z)*extent;
+}
+
+// The spike is instanced along the tangent of its parent stem. Its position
+// follows even a completely flattened footprint without a second wind solve.
+fn grass_spike(p:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
+    let blade = blades[vertex_instance_index*64u];
+    if blade.root.w>=0. {return vec3(0.);}
+    let end = blade.tip.xyz;
+    let axis = normalize(vec3(end.x*1.82,end.y-.34*length(end.xz),end.z*1.82));
+    let angle = blade.pigment.w;
+    let a = normalize(cross(axis,vec3(cos(angle),.015,sin(angle)))+vec3(.00001));
+    let b = cross(axis,a);
+    let fade = 1.-smoothstep(8.,11.5,length(u.camera.xyz-blade.root.xyz));
+    let size = (.98+.27*cos(angle*3.))*clamp(-blade.root.w/.0029,0.,1.)*fade;
+    if uv.y<0. {return grass_chaff(p,uv.x,blade,axis,size);}
+    let transverse = a*p.x+b*p.z;
+    blade_normal = normalize(transverse+axis*.004);
+    let hull = mix(blade.pigment.rgb, vec3(.88,.67,.29),.56);
+    blade_tint = vec4(hull*uv.x,0.);
+    return blade.root.xyz+end+(transverse+axis*p.y)*size;
+}
+
+// The root is fixed to its triangle. Curl increases toward the tip. The
+// edge turns around the tangent, with a small view bias at grazing angles.
+fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
+    if p.y>=0. {return grass_spike(p,uv);}
+    let blade = blades[turf.starts[u32(p.x)] + vertex_instance_index];
+    if blade.root.w==0. { return vec3(0.); }
+    let reach = length(u.camera.xyz-blade.root.xyz);
+    let t = grass_row(uv.y,reach,vec3(turf.near_end,turf.middle_end,turf.far_end));
+    blade_t = t;
+    let tip = blade.tip.xyz;
+    let bow = length(tip.xz)*.34;
+    let shape = vec3(tip.x*(.18+.82*t),tip.y+bow*(1.-t),tip.z*(.18+.82*t));
+    let tangent = normalize(vec3(tip.x*(.18+1.64*t),tip.y+bow*(1.-2.*t),tip.z*(.18+1.64*t)));
+    let azimuth = blade.pigment.w + blade.tip.w*t;
+    let axis = vec3(-sin(azimuth),0.,cos(azimuth));
+    let edge = normalize(axis - tangent*dot(tangent,axis) + vec3(.00001));
+    let view = normalize(u.camera.xyz-blade.root.xyz+vec3(.00001));
+    let side = cross(tangent,view);
+    let flat = side / max(.001,length(side));
+    let align = dot(edge,flat);
+    let lateral = edge + flat * select(-1.,1.,align>=0.) * (.52-.50*abs(align));
+    let profile = select((1.-t)*(.90+.97*t),1.-t*.2,blade.root.w<0.);
+    let offset = lateral * abs(blade.root.w) * profile * uv.x;
+    blade_normal = normalize(cross(edge,tangent)+edge*(uv.x*.32));
+    blade_tint = vec4(blade.pigment.xyz,1.-smoothstep(3.,14.,reach));
+    return blade.root.xyz + shape*t + offset;
+}
+
+fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    let t = s.uv.y;
+    let side = abs(s.uv.x);
+    let V = normalize(u.camera.xyz-s.position);
+    let L = climate.sun.xyz;
+    var N = normalize(s.local_normal);
+    if dot(N,V)<0. {N = -N;}
+    // Sky light, self-occlusion and a thin translucent margin. Preserve
+    // the soil's directional shadows from architecture, rocks and actors.
+    let occlusion = .13 + .87*smoothstep(.0,.84,t);
+    let diffuse = .27+.73*max(0.,dot(N,L));
+    let through = max(0.,dot(-N,L));
+    let rim = pow(max(0.,dot(-V,L)),5.);
+    let gleam = pow(max(0.,dot(N,normalize(V+L+vec3(.00001)))),19.);
+    let sky = mix(vec3(.022,.048,.094),vec3(.26,.365,.45),climate.sun.w);
+    let evening = 1.-climate.sun.w;
+    let day = climate.solar.w;
+    var shadow = 1.;
+    if RECEIVE_SHADOW {
+        for(var i=0u;i<light_count();i++){
+            if u.shadow_params[i].x>0. {
+                shadow *= shadow_visibility(i,s.position,vec3(0.,1.,0.));
+            }
+        }
+    }
+    let beam = (day*climate.solar.rgb + evening*climate.optics.w*vec3(.19,.26,.41))*shadow;
+    let scatter = vec3(1.18,1.,.50)*through*(.54+rim*.68);
+    let spine = 1.-smoothstep(.005,.15,side);
+    let edge = smoothstep(.76,.99,side);
+    let detail = s.color.a*(.20*edge+.16*spine-.09*side);
+    let tip = mix(vec3(.51,.68,.69),vec3(1.28,1.15,.81),t);
+    let body = s.color.rgb * tip * (1.+detail);
+    let indirect = sky*(.87+.25*max(N.y,0.)) + climate.optics.x*.6;
+    let light = indirect + beam * (diffuse + scatter);
+    let wax = (gleam*(.031+.057*climate.haze.w)+.036*rim*edge) * beam;
+    // The game targets an unorm canvas. Convert the leaf radiance here
+    // before the renderer mixes it with the display-space valley fog.
+    let color = max((body*light + wax)*occlusion, vec3(0.));
+    return vec4(select(12.92*color,1.055*pow(color,vec3(1./2.4))-.055,color>vec3(.0031308)),1.);
+}

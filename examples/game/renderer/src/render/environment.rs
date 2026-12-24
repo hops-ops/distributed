@@ -22,6 +22,7 @@ pub(super) struct Environment {
     pub sword: Arc<BufferGeometry>,
     pub view_sword: Arc<BufferGeometry>,
     pub cover: Vegetation,
+    pub grass: grass::Grass,
     pub ground: Arc<Material>,
     pub armor: Arc<Material>,
     pub warning: Arc<Material>,
@@ -194,10 +195,12 @@ impl Environment {
         let magma = magma::Magma::new(gpu, &field).await?;
         let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
+        let grass = grass::Grass::new(gpu, &field, &wildfire.scorch).await?;
         let bank = format!(
-            "{}\n{}\n{}",
+            "{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             water::SHORE_SHADER,
+            include_str!("fire_ground.wgsl"),
             include_str!("soil.wgsl")
         );
         let gravel = gpu
@@ -302,6 +305,7 @@ impl Environment {
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
+            grass,
             deposits: deposits::Deposits::default(),
             field,
             sky,

@@ -1,0 +1,128 @@
+// Solve once per blade in a compute pass. Every output slot belongs to
+// exactly one thread. The subsequent draw reads only the projected stems.
+@group(0) @binding(1) var<uniform> turf:GrassFrame;
+@group(0) @binding(2) var<storage,read> burn_data:array<u32>;
+@group(0) @binding(3) var<storage,read> meadow:array<vec2<u32>>;
+@group(0) @binding(4) var<storage,read> patches:array<u32>;
+@group(0) @binding(5) var<storage,read> footprints:array<u32>;
+@group(0) @binding(6) var<storage,read_write> stems:array<Blade>;
+
+fn impression(p:vec2<f32>) -> vec3<f32> {
+    if turf.contact.z<=0. {return vec3(0.);}
+    let coord = (p-turf.contact.xy)*turf.contact.z;
+    if any(coord<vec2(0.)) || any(coord>=vec2(127.)) { return vec3(0.); }
+    let f = fract(coord);
+    let i = u32(coord.y)*128u + u32(coord.x);
+    let near = mix(unpack4x8snorm(footprints[i]),unpack4x8snorm(footprints[i+1u]),f.x);
+    let far = mix(unpack4x8snorm(footprints[i+128u]),unpack4x8snorm(footprints[i+129u]),f.x);
+    return mix(near,far,f.y).xyz;
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
+    let id = invocation.x;
+    let batch = patches[id >> 6u];
+    let page = batch >> 24u;
+    let tile = (batch >> 16u) & 255u;
+    let index = (batch & 0xffc0u) + (id & 63u);
+    let room = turf.rooms[page];
+    let key = grass_hash(room.seed.x ^ (tile * 2891336453u));
+    let offset = grass_offset(index,key);
+    let xy = (vec2<f32>(vec2(tile%16u,tile/16u)) + offset) * 2.5;
+    let coord = xy * 2.;
+    let cell = min(vec2<u32>(coord),vec2(79u));
+    let base = page*6561u + cell.x + cell.y*81u;
+    let a = meadow[base];
+    let b = meadow[base+1u];
+    let c = meadow[base+81u];
+    let d = meadow[base+82u];
+    // A rejected root collapses to a point in the vertex stage.
+    stems[id].root = vec4(0.);
+    let h = bitcast<vec4<f32>>(vec4(a.x,b.x,c.x,d.x));
+    if any(h < vec4(-100.)) { return; }
+    let f = coord - vec2<f32>(cell);
+    // Same diagonal and linear planes as Heightfield::triangle_plane.
+    let slope = select(vec2(h.w-h.z,h.z-h.x),vec2(h.y-h.x,h.w-h.y),f.x>f.y);
+    let ground = h.x + dot(f,slope);
+    let uv = xy/40.;
+    let water = mix(mix(room.levels.x,room.levels.y,uv.x),mix(room.levels.z,room.levels.w,uv.x),uv.y);
+    if ground <= water + .018 { return; }
+    let xz = room.origin.xy + (xy-20.)*vec2(1.,-1.);
+    let root = vec3(xz.x,ground,xz.y);
+    let traits = mix(mix(unpack4x8unorm(a.y),unpack4x8unorm(b.y),f.x),
+                     mix(unpack4x8unorm(c.y),unpack4x8unorm(d.y),f.x),f.y);
+    let distance = length(turf.eye.xyz-root);
+    let curve = turf.density;
+    let rate = 1./(1.+pow(distance/curve.y,curve.z));
+    var growth = traits.x * smoothstep(.018,.17,ground-water);
+    let warnings = select(0u,turf.warning_count,(batch & 1u)!=0u);
+    for (var n=0u;n<warnings;n++) {
+        let disc=turf.warnings[n];
+        let outside=length(xz-disc.xy)-disc.z;
+        // Keep the entire outer ring in view and feather the verge into
+        // the undisturbed stand. Fading after impact restores the same roots.
+        let border = smoothstep(0.,.82*turf.contact.w,outside);
+        growth *= mix(1.,border,disc.w);
+    }
+    let count = 6.25 * curve.x * growth * rate;
+    let rank = (f32(index)+.5)/max(count,.01);
+    if rank>=1. || distance>=curve.w { return; }
+    let phase = room.origin.zw + xy;
+    let world = phase/1280.;
+    let bunch = grass_noise(world,2048u);
+    let tuft = grass_noise(world,5304u);
+    let vigor = smoothstep(.07,.93,bunch*.63+tuft*.37);
+    // Break up the edge of lanes. A dense central stand keeps its full
+    // length while the occasional short blade strays into the verge.
+    let verge = smoothstep(.03,.71,growth + .32*(tuft-.5));
+    let k = grass_hash(key + index * 747796405u);
+    let r = unpack4x8unorm(k);
+    let v = unpack4x8unorm(grass_hash(k+19783u));
+    let dew = deposition(root);
+    let pressed = impression(xz);
+    var fire = 0.;
+    if burn_data[0]!=0u {
+        fire = fire_ground(phase,(bunch-.5)*.8,(tuft-.5)*.6).x;
+    }
+    let thickness = (1.-smoothstep(.72,1.,rank))*(1.-smoothstep(.76*curve.w,curve.w,distance));
+    let live = thickness*(1.-smoothstep(.13,.79,fire))*(1.-smoothstep(.36,1.03,dew.x)*.93);
+    if live<.015 { return; }
+    let winter = 1.-smoothstep(.08,.22,abs(climate.optics.z-.76));
+    // A mature flowering culm is tied to the first lane of a workgroup.
+    // It keeps the same root and response through the whole draw range.
+    let clump = grass_noise(world,486u);
+    let season = climate.optics.z;
+    let inFlower = smoothstep(.02,.20,season)*(1.-smoothstep(.52,.74,season));
+    let stalk = (index & 63u)==0u && v.w < inFlower * (.045+.38*clump) * (1.-dew.x);
+    let tall = smoothstep(.87,1.,r.x) * .28;
+    let length_m = traits.y * select(.70+.49*r.x+tall,1.49+.32*r.x,stalk) * (.62+.58*vigor+.20*clump) * (.44+.56*verge)
+        * (1.-.34*winter) * turf.contact.w * mix(.44,1.,sqrt(live));
+    let angle = r.y*6.2831853;
+    let away = vec2(cos(angle),sin(angle));
+    let angle2 = bunch*8. + 3.6*tuft;
+    let tuftDir = vec2(cos(angle2),sin(angle2));
+    let breeze = grass_wind(vec2(world.x,1.-world.y),climate.wind,climate.field.x,
+        r.w,clamp(.32+climate.field.y*1.24,0.,1.46)*turf.eye.w);
+    let lay = smoothstep(.02,.79,pressed.z);
+    let natural = (away*(.12+.45*r.z) + tuftDir*.22) * select(1.,.36,stalk)
+        + breeze*(.75+.43*v.y);
+    let bend = mix(natural,pressed.xy/max(.17,pressed.z)+natural*.12,lay);
+    let stretch = min(length(bend),.975);
+    let reach = bend*(stretch/max(length(bend),.001));
+    let rise = (1.-.59*stretch*stretch)*(1.-.61*lay)*(1.-.29*dew.x);
+    let offset3 = vec3(reach.x,rise,reach.y)*length_m;
+    let leaf = (.0073+.010*v.x)*mix(1.,1.26,traits.w)*mix(.79,1.19,clump);
+    // Negative width identifies a flowering stem to both draw batches.
+    let width = select(leaf,-.0029,stalk)
+        * min(5.6,inverseSqrt(rate)) * sqrt(live);
+    let seed = smoothstep(.91,1.,v.w);
+    let maturity = traits.z*.92 + .24*v.z + seed*.50 - .12;
+    var tint = grass_pigment(maturity,traits.w,vigor,.72*r.w+.28*clump,season);
+    tint *= mix(vec3(.58,.74,.91),vec3(1.21,1.10,1.04),clump);
+    if stalk { tint = mix(tint,vec3(.64,.50,.18),.62); }
+    tint = regional_color(tint,climate.region_canopy.xyz,.72);
+    tint *= (1.-dew.y*.23)*(1.-.78*fire)*(.79+.36*v.y);
+    tint = mix(tint,vec3(.5,.59,.61),dew.x*dew.x*.83);
+    stems[id] = Blade(vec4(root-vec3(0.,.013,0.),width),
+        vec4(offset3, (v.z-.5)*2.2),vec4(tint,angle));
+}

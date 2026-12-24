@@ -1,0 +1,537 @@
+//! A single compute pass evaluates the visible roots. Four blade meshes
+//! and one flowering spike reuse its result, without a per-blade scene node or CPU matrix.
+use super::*;
+use crate::habitat::grass::{slot, PAGE_BYTES, WIDTH};
+use crate::room_window::MAX_ROOMS;
+use distributed_game_three::three_rs_wasm::{
+    compute::ComputeKernel,
+    math::{Matrix4, Sphere},
+};
+use distributed_game_world::grass::{
+    contact::{Contact, Imprint, SIZE, STEP},
+    spike::Spike,
+    Density, BLADES, BLADE_ROWS,
+};
+
+// Distances at which the shader has completely merged the redundant rows.
+const MERGE: [f32; 3] = [5.5, 12., 22.];
+const WORKGROUP: usize = 64;
+const GROUPS: usize = 6144;
+const _: () = assert!(WORKGROUP == 64);
+const CAPACITY: usize = WORKGROUP * GROUPS;
+const WARNINGS: usize = game_sim::mobpit::MAX_MOBS * MAX_ROOMS;
+const WARNING_OFFSET: usize = 64 + MAX_ROOMS * 48;
+const FRAME_BYTES: usize = WARNING_OFFSET + 16 * (1 + WARNINGS);
+const CURVES: [Density; 3] = [
+    Density {
+        near: 380.,
+        half: 7.6,
+        power: 2.85,
+        reach: 27.,
+    },
+    Density {
+        near: 740.,
+        half: 9.4,
+        power: 2.78,
+        reach: 36.,
+    },
+    Density {
+        near: 980.,
+        half: 10.8,
+        power: 2.85,
+        reach: 37.,
+    },
+];
+const _: () = assert!(SIZE == 128);
+
+/// Even the one-triangle horizon blade has a point. All levels keep the
+/// same root, lateral basis, tip position and order within the field.
+fn ribbon(level: usize, rows: &[f32]) -> Result<BufferGeometry, String> {
+    let mut uv = Vec::new();
+    let mut indices = Vec::new();
+    for (i, &t) in rows.iter().enumerate() {
+        let row = 2 * i as u32;
+        uv.extend([-1., t, 1., t]);
+        indices.extend([row, row + 1, row + 2]);
+        if i + 1 < rows.len() {
+            indices.extend([row + 1, row + 3, row + 2]);
+        }
+    }
+    uv.extend([0., 1.]);
+    let position = [level as f32, -1., 0.].repeat(rows.len() * 2 + 1);
+    geometry(position, uv, indices)
+}
+
+fn geometry(position: Vec<f32>, uv: Vec<f32>, indices: Vec<u32>) -> Result<BufferGeometry, String> {
+    let mut geometry = BufferGeometry::default();
+    for (name, data, count) in [("position", position, 3), ("uv", uv, 2)] {
+        geometry.set_attribute(
+            name,
+            Attribute::F32(BufferAttribute::new(data, count, false).map_err(|e| e.to_string())?),
+        );
+    }
+    geometry.set_index(Some(indices));
+    geometry.instance_count = Some(CAPACITY as u32);
+    Ok(geometry)
+}
+
+struct Visible {
+    key: u32,
+    near: f32,
+    groups: usize,
+    level: usize,
+}
+
+struct Warning {
+    id: u32,
+    center: [f32; 2],
+    radius: f32,
+    strength: f32,
+    active: bool,
+}
+
+pub(super) struct Grass {
+    kernel: ComputeKernel,
+    batches: Vec<Object3D>,
+    spike: Object3D,
+    spike_triangles: u32,
+    frame: GpuBuffer,
+    meadow: GpuBuffer,
+    blocks: GpuBuffer,
+    tracks: GpuBuffer,
+    work: Vec<Visible>,
+    bytes: Vec<u8>,
+    bodies: Vec<Contact>,
+    warnings: Vec<Warning>,
+    footprint: Imprint,
+    quality: u8,
+    length: f32,
+    wind: f32,
+    interaction: bool,
+    pub stats: [u32; 8],
+}
+
+impl Grass {
+    pub async fn new(
+        gpu: &mut GpuApp,
+        climate: &GpuBuffer,
+        scorch: &GpuBuffer,
+    ) -> Result<Self, String> {
+        let buffer = |size, access| {
+            GpuBuffer::zeroed(gpu.renderer(), size as u64, access).map_err(|e| e.to_string())
+        };
+        let frame = buffer(FRAME_BYTES, BufferAccess::Uniform)?;
+        let meadow = buffer(PAGE_BYTES * MAX_ROOMS, BufferAccess::Read)?;
+        let blocks = buffer(GROUPS * 4, BufferAccess::Read)?;
+        let tracks = buffer(SIZE * SIZE * 4, BufferAccess::Read)?;
+        let stems = buffer(CAPACITY * 48, BufferAccess::ReadWrite)?;
+        let common = [
+            include_str!("climate.wgsl"),
+            BLADES,
+            &include_str!("grass/frame.wgsl").replace("WARNING_CAPACITY", &WARNINGS.to_string()),
+        ]
+        .join("\n");
+        let compute = [
+            common.replace("@group(1)", "@group(0)").as_str(),
+            include_str!("fire_ground.wgsl"),
+            include_str!("grass/grow.wgsl"),
+        ]
+        .join("\n");
+        let kernel = ComputeKernel::new(
+            gpu.renderer(),
+            &compute,
+            &[climate, &frame, scorch, &meadow, &blocks, &tracks, &stems],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let shader = ShaderProgram::with_projection(
+            gpu.renderer(),
+            &[common.as_str(), include_str!("grass/draw.wgsl")].join("\n"),
+            &[climate, &frame, &stems],
+            &[],
+            include_str!("grass/project.wgsl"),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let mut material = MeshBasicMaterial::default();
+        material.properties.side = Side::Double;
+        material.properties.fog = true;
+        material.properties.vertex_program = Some(Arc::new(shader));
+        let material = Arc::new(Material::Basic(material));
+        let group = gpu.insert_group();
+        let mut mesh = |shape: BufferGeometry, name: String| -> Result<Object3D, String> {
+            let node = gpu
+                .spawn_with_material(
+                    group,
+                    Arc::new(shape),
+                    Arc::clone(&material),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            let object = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+            object.name = name;
+            object.receive_shadow = true;
+            object.frustum_culled = false;
+            object.instance_count = Some(0);
+            object.visible = false;
+            Ok(node)
+        };
+        let mut batches = Vec::new();
+        for (level, rows) in BLADE_ROWS.into_iter().enumerate() {
+            batches.push(mesh(
+                ribbon(level, rows)?,
+                format!("Grass · {} segments", rows.len()),
+            )?);
+        }
+        let ear = Spike::rye();
+        let spike_triangles = (ear.indices.len() / 3) as u32;
+        let spike = mesh(
+            geometry(ear.positions, ear.traits, ear.indices)?,
+            "Grass · flowering spikes".into(),
+        )?;
+        Ok(Self {
+            spike,
+            spike_triangles,
+            kernel,
+            batches,
+            frame,
+            meadow,
+            blocks,
+            tracks,
+            work: Vec::with_capacity(1024),
+            bytes: Vec::with_capacity(SIZE * SIZE * 4),
+            bodies: Vec::new(),
+            warnings: Vec::new(),
+            footprint: Imprint::default(),
+            quality: 2,
+            length: 1.,
+            wind: 1.,
+            interaction: true,
+            stats: [0; 8],
+        })
+    }
+
+    pub fn settings(&mut self, quality: u8, height: f32, wind: f32, interaction: bool) {
+        if (quality == 0 && self.quality > 0) || interaction != self.interaction {
+            self.footprint.clear();
+        }
+        self.quality = quality.min(3);
+        if height.is_finite() {
+            self.length = height.clamp(0.5, 1.6);
+        }
+        if wind.is_finite() {
+            self.wind = wind.clamp(0., 2.);
+        }
+        self.interaction = interaction;
+    }
+
+    pub fn rebase(&mut self, shift: Option<[f32; 2]>) {
+        if let Some(delta) = shift {
+            self.footprint.shift(delta);
+            for warning in &mut self.warnings {
+                warning.center[0] += delta[0];
+                warning.center[1] += delta[1];
+            }
+        } else {
+            self.footprint.clear();
+            self.warnings.clear();
+        }
+        self.bodies.clear();
+    }
+
+    pub fn begin(&mut self) {
+        self.bodies.clear();
+        for warning in &mut self.warnings {
+            warning.active = false;
+        }
+    }
+
+    pub fn actor(&mut self, entity: &Drawn, position: Vector3, room: &RoomChunk) {
+        use game_sim::mobpit::living::{FOOT, MODE};
+        if self.quality == 0 || entity.dead {
+            return;
+        }
+        let id = entity.k.bytes().fold(2166136261_u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(16777619)
+        });
+        // Always uncover the authority's damage warning, even if the player
+        // disabled footprints. This leaves the original draped ring and its
+        // height/ice reachability mask in sole control of what gets painted.
+        if entity.kind == "mob" && entity.state == 2 && entity.tele_radius > 0. {
+            let warning = Warning {
+                id,
+                center: [position.x as f32, position.z as f32],
+                radius: entity.tele_radius as f32 + 0.30,
+                strength: 1.,
+                active: true,
+            };
+            if let Some(old) = self.warnings.iter_mut().find(|w| w.id == id) {
+                *old = warning;
+            } else {
+                self.warnings.push(warning);
+            }
+        }
+        if !self.interaction
+            || entity.travel & MODE != FOOT
+            || entity.airborne
+            || entity.kind == "ghost"
+            || !room
+                .terrain
+                .surface(entity.x, entity.y)
+                .is_some_and(|(h, _)| (entity.z - h).abs() < 0.35)
+        {
+            return;
+        }
+        self.bodies.push(Contact {
+            id,
+            position: [position.x as f32, position.z as f32],
+            radius: if entity.kind == "mob" {
+                mob_radius(entity.tier) as f32 + 0.45
+            } else {
+                0.98
+            },
+        });
+    }
+
+    fn dispatch_list(
+        &mut self,
+        curve: Density,
+        eye: Vector3,
+        frustum: &Frustum,
+        room: &RoomChunk,
+        page: usize,
+        origin: Vector3,
+    ) {
+        for tile in &room.grass.tiles {
+            let [x, y] = tile.center();
+            let center = origin
+                + Vector3::new(
+                    f64::from(x),
+                    f64::from((tile.low + tile.high) * 0.5 + 0.48),
+                    -f64::from(y),
+                );
+            let half_width = WIDTH * std::f32::consts::FRAC_1_SQRT_2;
+            let half_height = (tile.high - tile.low) * 0.5 + 0.48;
+            let radius = half_width.hypot(half_height + 0.014);
+            let distance = eye.distance(center) as f32;
+            let near = (distance - radius).max(0.);
+            if near >= curve.reach
+                || !frustum.intersects_sphere(Sphere {
+                    center,
+                    radius: f64::from(radius + 1.5 * self.length),
+                })
+            {
+                continue;
+            }
+            let groups =
+                ((curve.at(near) * WIDTH * WIDTH * tile.cover).ceil() as usize).div_ceil(WORKGROUP);
+            // Switch only once every root in this tile can use the next
+            // mesh. Sort by the same bound to keep each level contiguous.
+            let level = MERGE.partition_point(|&d| near >= d);
+            // Each block starts on a multiple of 64. Reserve its lowest
+            // bit for tiles that might intersect a warning's feathered rim.
+            let warning = self.warnings.iter().any(|w| {
+                let dx = center.x as f32 - w.center[0];
+                let dz = center.z as f32 - w.center[1];
+                let reach = half_width + w.radius + self.length;
+                dx * dx + dz * dz <= reach * reach
+            });
+            self.work.push(Visible {
+                key: (page as u32) << 24 | (tile.index as u32) << 16 | u32::from(warning),
+                near,
+                groups,
+                level,
+            });
+        }
+    }
+
+    fn batches(&mut self, gpu: &mut GpuApp, header: &mut [u8]) -> Result<usize, String> {
+        // Submit nearer work first even when a very wide frustum reaches
+        // the fixed capacity. Report dropped groups in the diagnostic HUD.
+        self.work
+            .sort_unstable_by(|a, b| a.near.total_cmp(&b.near).then(a.key.cmp(&b.key)));
+        self.bytes.clear();
+        self.stats = [0; 8];
+        for tile in &self.work {
+            let groups = tile.groups.min(GROUPS - self.bytes.len() / 4);
+            self.stats[6] += (tile.groups - groups) as u32;
+            self.stats[7] += u32::from(groups > 0);
+            for j in 0..groups {
+                self.bytes
+                    .extend((tile.key | (j * WORKGROUP) as u32).to_le_bytes());
+            }
+            self.stats[tile.level] += (groups * WORKGROUP) as u32;
+        }
+        let mut offset = 0u32;
+        for (level, node) in self.batches.iter().enumerate() {
+            let count = self.stats[level];
+            let object = gpu.scene_mut().get_mut(*node).map_err(|e| e.to_string())?;
+            object.instance_count = Some(count);
+            object.visible = count > 0;
+            self.stats[4] += count * (2 * BLADE_ROWS[level].len() as u32 - 1);
+            self.stats[5] += u32::from(count > 0);
+            let i = 48 + level * 4;
+            header[i..i + 4].copy_from_slice(&offset.to_le_bytes());
+            offset += count;
+        }
+        // Only one root per workgroup can bear a spike. The near and
+        // middle batches are contiguous at the beginning of the blade array.
+        let ears = (self.stats[0] + self.stats[1]) / WORKGROUP as u32;
+        let object = gpu
+            .scene_mut()
+            .get_mut(self.spike)
+            .map_err(|e| e.to_string())?;
+        object.instance_count = Some(ears);
+        object.visible = ears > 0;
+        self.stats[4] += ears * self.spike_triangles;
+        self.stats[5] += u32::from(ears > 0);
+        Ok(self.bytes.len() / 4)
+    }
+
+    pub fn advance(
+        &mut self,
+        gpu: &mut GpuApp,
+        rooms: &mut HashMap<(i32, i32), RoomChunk>,
+        focus: Vector3,
+        dt: f32,
+        reduced: bool,
+    ) -> Result<(), String> {
+        let mut header = [0u8; FRAME_BYTES];
+        self.work.clear();
+        self.warnings.retain_mut(|w| {
+            if !w.active {
+                w.strength -= dt / 0.46;
+            }
+            w.strength > 0.
+        });
+        if self.quality == 0 {
+            if self.stats[5] != 0 {
+                self.batches(gpu, &mut header)?;
+            }
+            return Ok(());
+        }
+        let camera = gpu
+            .scene()
+            .get(gpu.camera_node())
+            .map_err(|e| e.to_string())?;
+        let NodeKind::Camera(Camera::Perspective(lens)) = &camera.kind else {
+            return Ok(());
+        };
+        let eye = camera.position;
+        let view = Matrix4::from_rotation_translation(camera.quaternion, eye).inverse();
+        let frustum =
+            Frustum::from_projection(lens.projection_matrix().map_err(|e| e.to_string())? * view);
+        if self.interaction
+            && self
+                .footprint
+                .advance([focus.x as f32, focus.z as f32], &self.bodies, dt)
+        {
+            self.bytes.clear();
+            for pixel in self.footprint.pixels() {
+                self.bytes.extend(pixel.to_le_bytes());
+            }
+            self.tracks
+                .write(gpu.renderer(), 0, &self.bytes)
+                .map_err(|e| e.to_string())?;
+        }
+        let curve = CURVES[usize::from(self.quality - 1)];
+        let [x, z] = self.footprint.corner();
+        let values = [
+            eye.as_vec3()
+                .extend(if reduced { 0. } else { self.wind })
+                .to_array(),
+            [
+                x,
+                z,
+                if self.interaction { 1. / STEP } else { -1. },
+                self.length,
+            ],
+            curve.parameters(),
+        ];
+        for (dst, n) in header[..48]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(values.iter().flatten())
+        {
+            dst.copy_from_slice(&n.to_le_bytes());
+        }
+        for (&(rx, ry), room) in rooms {
+            if room.grass.tiles.is_empty() {
+                continue;
+            }
+            let page = slot(rx, ry);
+            if let Some(data) = room.grass.upload.take() {
+                self.meadow
+                    .write(gpu.renderer(), (page * PAGE_BYTES) as u64, &data)
+                    .map_err(|e| e.to_string())?;
+            }
+            let origin = gpu
+                .scene()
+                .get(room.root)
+                .map_err(|e| e.to_string())?
+                .position;
+            let i = 64 + page * 48;
+            let values = [
+                [
+                    origin.x as f32,
+                    origin.z as f32,
+                    rx.rem_euclid(32) as f32 * ROOM_SIZE,
+                    ry.rem_euclid(32) as f32 * ROOM_SIZE,
+                ],
+                room.living.field.0,
+            ];
+            for (dst, n) in header[i..i + 32]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(values.iter().flatten())
+            {
+                dst.copy_from_slice(&n.to_le_bytes());
+            }
+            header[i + 32..i + 36].copy_from_slice(
+                &game_sim::grid::mix(room.context.seed, 0x6752, rx, ry).to_le_bytes(),
+            );
+            self.dispatch_list(curve, eye, &frustum, room, page, origin);
+        }
+        // Retire spent discs first if every room attacks in one frame.
+        if self.warnings.len() > WARNINGS {
+            self.warnings.retain(|w| w.active);
+        }
+        let count = self.warnings.len().min(WARNINGS);
+        header[WARNING_OFFSET..WARNING_OFFSET + 4].copy_from_slice(&(count as u32).to_le_bytes());
+        for (i, distance) in MERGE.into_iter().enumerate() {
+            let offset = WARNING_OFFSET + 4 + i * 4;
+            header[offset..offset + 4].copy_from_slice(&distance.to_le_bytes());
+        }
+        for (dst, warning) in header[WARNING_OFFSET + 16..]
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
+            .zip(&self.warnings)
+        {
+            let [x, z] = warning.center;
+            for (dst, value) in
+                dst.as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip([x, z, warning.radius, warning.strength])
+            {
+                dst.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        let groups = self.batches(gpu, &mut header)?;
+        if groups > 0 {
+            self.frame
+                .write(gpu.renderer(), 0, &header)
+                .map_err(|e| e.to_string())?;
+            self.blocks
+                .write(gpu.renderer(), 0, &self.bytes)
+                .map_err(|e| e.to_string())?;
+            self.kernel
+                .dispatch(gpu.renderer(), [groups as u32, 1, 1])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
