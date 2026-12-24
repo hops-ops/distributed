@@ -19,6 +19,15 @@ fn impression(p:vec2<f32>) -> vec3<f32> {
     return mix(near,far,f.y).xyz;
 }
 
+// Same seasonal partition as grass::Stand::fuel. Fallen litter does
+// not show up as a gold blade. Return the straw fraction among standing
+// blades and the fraction of the canopy laid down as litter.
+fn grass_season(straw:f32, shade:f32, season:vec3<f32>) -> vec2<f32> {
+    let dead = clamp(.025 + .65*straw + season.x*(1.-.35*shade) + season.y, 0., .94);
+    let fallen = dead*(.06 + season.z + .12*shade);
+    return vec2((dead-fallen)/(1.-fallen),fallen);
+}
+
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     let id = invocation.x;
@@ -115,20 +124,20 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     let thickness = (1.-smoothstep(.72,1.,rank))*(1.-smoothstep(.76*curve.w,curve.w,distance));
     let live = thickness*(1.-smoothstep(.13,.79,fire))*(1.-smoothstep(.36,1.03,dew.x)*.93);
     if live<.015 { return; }
-    let winter = 1.-smoothstep(.08,.22,abs(climate.optics.z-.76));
+    let dormant = grass_season(clamp(traits.z,0.,1.),clamp(traits.w,0.,1.),turf.season.xyz);
     // A mature flowering culm is tied to the first lane of a workgroup.
     // It keeps the same root and response through the whole draw range.
     let clump = grass_noise(world,486u);
     let form = grass_form(room.planting.y,traits.z,traits.w,clump,tuft,v.y);
     let fine = form==1u;
     let oat = form==2u;
-    let season = climate.optics.z;
+    let season = turf.season.w;
     let inFlower = smoothstep(.02,.20,season)*(1.-smoothstep(.52,.74,season));
     let stalk = (index & 63u)==0u && v.w < inFlower * (.045+.38*clump) * (1.-dew.x) * (1.-.89*shoulder);
     let tall = smoothstep(.87,1.,r.x) * .28 * (1.-shoulder);
     let scale = select(select(1.,.61+.44*vigor,fine),1.18,oat);
     let length_m = scale * traits.y * select(.70+.49*r.x+tall,1.49+.32*r.x,stalk) * (.62+.58*vigor+.20*clump) * (.53+.47*verge)
-        * (1.-.34*winter) * turf.contact.w * mix(.44,1.,sqrt(live)) * mix(1.,.36+.51*smoothstep(.27,.84,tuft),shoulder);
+        * (1.-min(.34,.70*dormant.y)) * turf.contact.w * mix(.44,1.,sqrt(live)) * mix(1.,.36+.51*smoothstep(.27,.84,tuft),shoulder);
     let angle = (r.y+.0035*v.y)*6.2831853;
     let away = vec2(cos(angle),sin(angle));
     let angle2 = bunch*8. + 3.6*tuft;
@@ -150,8 +159,9 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     let width = select(leaf,-.0029,stalk)
         * min(5.6,inverseSqrt(rate)) * sqrt(live);
     let seed = smoothstep(.91,1.,v.w);
-    let maturity = traits.z*.92 + .24*v.z + seed*.50 - .12;
-    var tint = grass_pigment(maturity,traits.w,vigor,.72*r.w+.28*clump,season);
+    let maturity = v.z + seed*.14 + .07*(1.-vigor);
+    let gold = smoothstep(.87,1.13,maturity+dormant.x);
+    var tint = grass_pigment(gold,traits.w,vigor,.72*r.w+.28*clump);
     tint *= mix(vec3(.58,.74,.91),vec3(1.21,1.10,1.04),clump);
     if fine { tint = mix(tint,tint*vec3(.90,.95,1.12)+vec3(.017,.018,.036),1.-traits.z*.75); }
     if oat { tint *= vec3(.69,.89,1.26); }

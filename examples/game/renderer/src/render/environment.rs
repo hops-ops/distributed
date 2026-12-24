@@ -643,7 +643,7 @@ impl Environment {
                 (fire.id >> 16) as f32,
                 (fire.intensity as f32 * 0.52).min(1.),
                 fire.wind,
-                source.state.power as f32,
+                fire.drive.unwrap_or(source.state.power as f32),
                 fire.distance as f32,
                 pan,
                 0.8,

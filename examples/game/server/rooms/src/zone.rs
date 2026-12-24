@@ -57,7 +57,7 @@ use distributed_game::{
     schema, ConsumePolicy, Ctx, Entities, Entity, EntityId, EntitySchema, FactOutcome,
     FactSettlement, GameEvent, GameInput, GameRecord, GameSurface, InputCreditState, InputCredits,
     LeaveReason, ObserverId, Origin, PlayerId, Project, Replicated, TransferIds, VerifiedPrincipal,
-    View, Zone, ZoneSender,
+    View, WorldView, Zone, ZoneSender,
 };
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
 use game_sim::mobpit::PitState as MoveState;
@@ -75,6 +75,8 @@ pub use game_sim::mobpit::{pit_step, PitInput, PitStep};
 
 /// Entity id of the stats entity (the zone's own HUD view).
 pub const PIT_ENTITY: EntityId = EntityId(900);
+/// Stable IDs for the room's 100 fuel cells, below its HUD and players.
+const FIRE_PATCH_ENTITY_BASE: u32 = 800;
 
 /// A player: the predicted [`MoveState`] (the Arena capsule plus a jump's
 /// height, `game_sim::mobpit::PitState`) plus server-owned combat
@@ -292,6 +294,16 @@ pub struct PitView {
     pub airborne: String,
     /// Persistent species, remaining sow windows and fresh seedlings.
     pub plantings: u32,
+    /// Sparse fire revision, quarter-second time and current membership.
+    pub fireline: String,
+}
+
+/// One authoritative four-metre patch in the room's current fireline.
+#[derive(Debug, Clone, PartialEq, Replicated)]
+#[replicated(kind = "firePatch", id = 5, global)]
+pub struct FirePatchView {
+    /// The versioned patch state, including its authoritative time.
+    pub data: String,
 }
 
 /// A player's durable progress (from the cell on join, after each settlement).
@@ -511,6 +523,21 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
+    /// A contact face from the cardinal room identified by the envelope.
+    #[game_event(id = 17)]
+    FireContact(crate::seams::FireContact),
+    /// One local douse whose radius touches this live neighbouring room.
+    #[game_event(id = 18)]
+    FireDouse {
+        /// Centre in the sending room's local frame.
+        x: f32,
+        /// Centre in the sending room's local frame.
+        y: f32,
+        /// The authority quarter in which water landed.
+        tick: u64,
+        /// Distinguishes multiple douses by this owner at the same time.
+        serial: u16,
+    },
     /// Durable ecology view from the destination cell, read on wake and
     /// pushed after writes. Only the internal service path accepts this.
     #[game_event(id = 16)]
@@ -2232,7 +2259,7 @@ impl Zone for MobPit {
     type Message = PitMessage;
 
     fn schema() -> EntitySchema {
-        schema![PlayerView, MobView, PillarView, PitView]
+        schema![PlayerView, MobView, PillarView, PitView, FirePatchView]
     }
 
     fn entities() -> Entities<Self> {
@@ -2241,6 +2268,20 @@ impl Zone for MobPit {
             .each(|z: &Self| &z.mobs)
             .each(|z: &Self| &z.pillars)
             .one(|z: &Self| z)
+    }
+
+    fn replicate(&self, out: &mut WorldView) {
+        // Independent entities let the normal delta stream send only
+        // changed cells and produce explicit removals. New
+        // viewers receive all currently projected cells in their baseline.
+        for row in self.landscape.woods.fire_patches() {
+            out.add(
+                FIRE_PATCH_ENTITY_BASE + u32::from(row.index),
+                &FirePatchView {
+                    data: row.data.clone(),
+                },
+            );
+        }
     }
 
     fn on_create(ctx: &mut Ctx<'_, Self>, room: RoomConfig) -> Self {
@@ -2494,12 +2535,19 @@ impl Zone for MobPit {
         self.step_mobs(ctx);
         self.walk_through_doorways(ctx);
         self.keep_crossings(ctx);
+        self.landscape.publish_fire_seams(ctx);
         self.facts_queued = ctx.facts_queued();
     }
 
     fn on_zone_message(&mut self, ctx: &mut Ctx<'_, Self>, from: &ZoneSender, message: PitMessage) {
         match message {
             PitMessage::SeamView { .. } => {}
+            PitMessage::FireContact(packet) => self.landscape.receive_contact(ctx, from, packet),
+            PitMessage::FireDouse { x, y, tick, serial } => {
+                self.landscape.advance(ctx);
+                self.landscape
+                    .receive_douse(ctx, from, [x, y], tick, serial);
+            }
             PitMessage::IceFracture { x, y, cell, until } => {
                 self.landscape.advance(ctx);
                 self.landscape.receive_fracture(from, x, y, cell, until);
@@ -2616,6 +2664,8 @@ impl Zone for MobPit {
             PitMessage::SeamView { .. }
             | PitMessage::IceFracture { .. }
             | PitMessage::Ember { .. }
+            | PitMessage::FireContact(_)
+            | PitMessage::FireDouse { .. }
             | PitMessage::LaserLeg { .. }
             | PitMessage::MobArrive { .. }
             | PitMessage::MobBeat { .. }
@@ -2895,6 +2945,7 @@ impl Project<PitView> for MobPit {
                 cracks_lo: self.landscape.cracks as u32,
                 cracks_hi: (self.landscape.cracks >> 32) as u32,
                 woodland: self.landscape.woods.visible.clone(),
+                fireline: self.landscape.woods.fireline().to_owned(),
                 airborne: self.landscape.airborne(),
                 workshop: self.landscape.forge.encode(),
                 pending: clamp16(self.pending.len()),

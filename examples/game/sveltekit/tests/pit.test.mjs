@@ -456,11 +456,20 @@ test('3D Mob Pit signs in, moves, fights, crosses celld rooms and streams live s
 		const moved = await position(page);
 		assert.ok(moved[0] > start[0] + 0.5 || Math.hypot(moved[0] - start[0], moved[1] - start[1]) > 0.5, `moved ${start} → ${moved}`);
 
-		// Jump (Q): the predicted height rises and comes back to the floor.
+		// The entrance has relief. Measure the jump from takeoff and check
+		// the settled player against the actual floor at the landing point.
+		const takeoff = await page.evaluate(() => window.mobpit.client.predictor.predicted().z);
 		await page.keyboard.down('KeyQ');
-		await page.waitForFunction(() => Number(window.mobpit.pit.me()?.fields.z ?? 0) > 0.5, null, { timeout: 5_000 });
+		await page.waitForFunction((z) => window.mobpit.client.predictor.predicted().z > z + 0.5, takeoff, { timeout: 5_000 });
 		await page.keyboard.up('KeyQ');
-		await page.waitForFunction(() => Number(window.mobpit.pit.me()?.fields.z ?? 1) === 0, null, { timeout: 5_000 });
+		await page.waitForFunction(() => {
+			const { pit, client } = window.mobpit;
+			const { x, y, z, vz } = client.predictor.predicted();
+			if (vz !== 0) return false;
+			const { seed, roomX, roomY } = pit.hello();
+			const floor = pit.pures.floorPatch({ seed, roomX, roomY, x, y, radius: 0, rings: 1, segments: 4 })[0];
+			return Math.abs(z - floor) < 0.001;
+		}, null, { timeout: 5_000 });
 
 		// Network panel: the latency slider sets the rooms' simulated network
 		// (dev route → the cells worker's dev settings → every room on celld

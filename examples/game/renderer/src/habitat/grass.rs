@@ -1,11 +1,15 @@
 //! A half-metre page of root conditions per room. Blades never have to
 //! cross the Wasm boundary. The view only selects prefixes of these tiles.
-use super::{clearance::Clearings, fields::FieldPlan, site};
+use super::fields::FieldPlan;
 use crate::{architecture::SettlementPlan, hydrology::water_depth, room_window::MAX_ROOMS};
 use distributed_game_world::{grass::Stand, water::coast::Coast};
 use game_sim::{
     arena::HALF,
-    mobpit::{living::Sites, PitRoomContext, PitRoomLayout, RoomTerrain, ROOM_SIZE, TERRAIN_CELL},
+    mobpit::{
+        living::Sites,
+        meadow::{self, Clearings},
+        PitRoomContext, PitRoomLayout, RoomTerrain, ROOM_SIZE, TERRAIN_CELL,
+    },
 };
 
 pub(crate) const TILES: usize = 16;
@@ -51,7 +55,7 @@ impl Survey {
         fields: &FieldPlan,
         coast: &Coast,
     ) -> Self {
-        let clear = Clearings::new(layout, settlement, sites, fields);
+        let clear = Clearings::new(layout, &settlement.roads, sites);
         // Read the same vertices and apron normals as visible_terrain.
         // surface() rejects a whole cut quad, including its valid corners.
         // Reject those quads once in the compute pass instead of enlarging
@@ -75,26 +79,11 @@ impl Survey {
                 let dry = -water_depth(h);
                 let mut stand = Stand::default();
                 if h > -100. && dry > -0.1 {
-                    let clearance = clear.cover([x, y]);
+                    let point = [x, y];
+                    let clearance = clear.cover(point, |margin| fields.contains(point, margin));
                     if clearance > 0. {
-                        let [a, b, c] = crate::terrain_mesh::vertex_normal(terrain, row, col);
-                        let slope = [-a / b, -c / b];
-                        let mut climate = site(ctx, x, y);
-                        let salt = coast.sand([x, y], dry, climate.patch);
-                        // The original traffic field cuts perfectly straight axes.
-                        // Vary the width of worn footpaths on the continuous grid.
-                        let fray = game_sim::grid::noise(
-                            ctx.seed,
-                            157,
-                            (ctx.x, ctx.y),
-                            (
-                                (x + HALF) * game_sim::grid::CELL / ROOM_SIZE,
-                                (y + HALF) * game_sim::grid::CELL / ROOM_SIZE,
-                            ),
-                            2,
-                        );
-                        climate.wear = (climate.wear + (fray - 0.5) * 0.89).clamp(0., 1.);
-                        stand = Stand::survey(climate, slope, clearance, salt);
+                        let [a, b, c] = meadow::vertex_normal(terrain, row, col);
+                        stand = meadow::stand(ctx, point, [-a / b, -c / b], h, clearance, coast);
                     }
                 }
                 bytes.extend(h.to_le_bytes());
@@ -181,7 +170,9 @@ mod tests {
                 let [x, y] = [k % SIDE, k / SIDE].map(|v| v as f32 * TERRAIN_CELL - HALF);
                 assert!(h > -100.);
                 assert!(water_depth(h) < 0.1 && !settlement.roads.covers([x, y]));
-                assert!(coast.sand([x, y], -water_depth(h), site(&ctx, x, y).patch) < 0.38);
+                assert!(
+                    coast.sand([x, y], -water_depth(h), meadow::climate(&ctx, x, y).patch) < 0.38
+                );
                 count += 1;
             }
             // Open Channel is mostly sea and mineral banks. It should have

@@ -42,8 +42,12 @@ piece and adjusts surface normals, wear and moss. A [shared road mask](../src/re
 keeps roots off the walking surface and feathers gravel and compacted
 earth into each district. Each page carries a margin, signed room address,
 world seed and generation. A stale page cannot mark another district.
-This is a presentation layer. The shared fire survey still needs a
-separate authoritative firebreak mask.
+The [road survey](../../server/sim/src/mobpit/roads.rs) also supplies the
+authority's [fuel map](../../server/sim/src/mobpit/living/fuel.rs). Any
+one-metre square touching a canonical paving tile stops surface fire.
+An ember can still cross the road and land on receptive ground. Local
+facade previews can show an extra walk to an otherwise isolated building.
+That presentation override cannot change the authority's fuel map.
 
 ### Materials and cuts
 

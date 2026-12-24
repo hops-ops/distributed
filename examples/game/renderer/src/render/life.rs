@@ -6,7 +6,10 @@ use crate::discharge::Flash;
 use crate::room_memory::{Flights, Snapshot};
 use crate::storm_contact::{self, Contact, ContactGrid, ContactHistory};
 use distributed_game_world::{
-    ecology::{woodland::Scar, Front, WaterField},
+    ecology::{
+        woodland::{FireView, Scar},
+        Front, WaterField,
+    },
     weather::{
         storm::Strike,
         vortex::{seed_phase, VortexState},
@@ -29,6 +32,10 @@ pub(super) struct Observation {
     plantings: u32,
     woodland: String,
     #[serde(default)]
+    fireline: String,
+    #[serde(default)]
+    fire_patches: Vec<String>,
+    #[serde(default)]
     airborne: String,
 }
 
@@ -42,6 +49,8 @@ pub(super) struct RoomLife {
     pub field: WaterField,
     pub forge: Workshop,
     pub trees: String,
+    pub fire: Option<FireView>,
+    fire_received: f64,
     pub strike: u32,
     pub flash: Option<Flash>,
     pub airborne: Flights,
@@ -55,10 +64,12 @@ pub(super) struct RoomLife {
     pub humidity: f32,
     pub cutaway: bool,
     pub rebuild: bool,
+    fire_cover: crate::room_window::CoverRefresh,
     pub authored: bool,
     last_tick: u64,
     last_seen: Option<Snapshot>,
     last_estimate: u32,
+    observed_epoch: u32,
     pub(super) scars: habitat::CoverScars,
 }
 
@@ -79,6 +90,8 @@ impl RoomLife {
             field: WaterField([game_sim::mobpit::drainage::BASIN.level(); 4]),
             forge: Workshop::default(),
             trees: String::new(),
+            fire: None,
+            fire_received: 0.,
             strike: 0,
             flash: None,
             airborne: Flights::default(),
@@ -95,15 +108,50 @@ impl RoomLife {
             humidity: 0.625,
             cutaway: false,
             rebuild: false,
+            fire_cover: Default::default(),
             authored: false,
             last_tick: u64::MAX,
             last_seen: None,
             last_estimate: 0,
+            observed_epoch: 0,
             scars: habitat::CoverScars::default(),
         }
     }
 
+    fn site_scar(&self, point: [f32; 2]) -> Scar {
+        let uv = living::uv(point);
+        self.fire.as_ref().map_or_else(
+            || Scar::at(&self.trees, uv),
+            |v| v.site_scar(&self.trees, uv),
+        )
+    }
+
+    pub fn fire_elapsed(&self, now: f64) -> f32 {
+        (now - self.fire_received).max(0.) as f32
+    }
+
     pub fn observe(&mut self, o: Observation, ctx: &PitRoomContext, now: f64) {
+        if o.epoch < self.observed_epoch {
+            return;
+        }
+        let first = self.fire.is_none();
+        if o.fireline.is_empty() {
+            // A current legacy baseline has only the coarse scar symbols.
+            self.fire = None;
+        } else {
+            let view = self.fire.get_or_insert_with(FireView::default);
+            let previous = (view.tick, view.revision);
+            if view.observe(&o.fireline, &o.fire_patches) {
+                if previous != (view.tick, view.revision) || first {
+                    self.fire_received = now;
+                }
+            } else if first {
+                // A malformed optional stream cannot freeze the rest of
+                // the room or suppress a valid legacy projection.
+                self.fire = None;
+            }
+        }
+        self.observed_epoch = o.epoch;
         // A predicted stepped leader must not restart on confirmation.
         // An out-of-order snapshot cannot cancel a newer scheduled bolt.
         if self.strike != o.strike && o.strike > self.flash_epoch {
@@ -125,12 +173,29 @@ impl RoomLife {
         };
         self.last_estimate = o.epoch;
         self.display(&sample);
-        self.last_seen = sample.transient().then_some(sample);
+        self.last_seen = (sample.transient() || self.has_fire_history()).then_some(sample);
+    }
+
+    fn has_fire_history(&self) -> bool {
+        self.fire.as_ref().is_some_and(|view| {
+            view.patches.iter().any(|p| {
+                p.sites
+                    .iter()
+                    .any(|s| s.char > 0. || s.release > 0. || s.glow > 0. || s.smoke > 0.)
+            })
+        })
     }
 
     pub fn age_unobserved(&mut self, now: u32) {
         if now <= self.last_estimate {
             return;
+        }
+        let grace = self.observed_epoch.saturating_add(2);
+        let offline = now.saturating_sub(self.last_estimate.max(grace));
+        if offline > 0 {
+            if let Some(view) = &mut self.fire {
+                view.age_absent(offline as f32);
+            }
         }
         self.last_estimate = now;
         if let Some(aged) = self
@@ -139,7 +204,7 @@ impl RoomLife {
             .and_then(|s| s.at(now, self.sites.garden.as_ref()))
         {
             self.display(&aged);
-            if !aged.transient() {
+            if !aged.transient() && !self.has_fire_history() {
                 self.last_seen = None;
             }
         }
@@ -151,17 +216,32 @@ impl RoomLife {
         let crops = sample.crops;
         let grade = |v: f32| (v * 7.).floor() as i32;
         let scars = habitat::CoverScars::from_woodland(&sample.trees)
-            .with_harvest_sites(&sample.trees, self.sites);
+            .with_harvest_sites(&sample.trees, self.sites)
+            .with_fire(self.fire.as_ref());
         // A replacement can keep exactly the same growth band. Rebuild its
         // geometry once, never for the seconds ticking off the planting offer.
         let form = |p: Planting| (p.seed, p.sown);
         self.rebuild |= self.crops.map(grade) != crops.map(grade)
-            || self.scars != scars
             || self.plantings.map(form) != sample.plantings.map(form);
+        if self.scars != scars {
+            // A crop must stop looking pickable on the same observation as
+            // the prompt changes. The tree crowns have their own update pass.
+            self.rebuild |= self.fire.is_none() || self.scars.harvest_changed(&scars, self.sites);
+            self.fire_cover.dirty();
+        }
         self.plantings = sample.plantings;
         self.scars = scars;
         self.trees.clone_from(&sample.trees);
         self.crops = crops;
+    }
+
+    pub fn cover_due(&self) -> bool {
+        self.rebuild || self.fire_cover.due(self.last_tick)
+    }
+
+    pub fn preparing_cover(&mut self) {
+        self.rebuild = false;
+        self.fire_cover.begin(self.last_tick);
     }
 
     pub fn tick(&mut self, ctx: &PitRoomContext, clock: &Clock) {
@@ -662,7 +742,7 @@ impl Clock {
         let depth = bed.map_or(0., |h| (stage - h).max(0.));
         let cold = living::cold(ctx.seed, global, self.seconds);
         let hydro = living::runoff(ctx.seed, global, self.seconds);
-        let scar = Scar::at(&r.trees, living::uv(p));
+        let scar = r.site_scar(p);
         let plot = sites.plot(p);
         let is_tree = sites.tree.is_some_and(|q| (q[0] - x).hypot(q[1] - y) < 2.);
         // Show the authority's published damage first. The exposure hint
@@ -670,14 +750,16 @@ impl Clock {
         // other players are deliberately excluded from this forecast.
         let orchard = sites.tree.map(|point| {
             use distributed_game_world::ecology::woodland::FuelBlock;
-            let scar = Scar::at(&r.trees, living::uv(point));
+            let scar = r.site_scar(point);
             if scar.heat > 0.18 {
                 return "burning";
             }
             if scar.harvest_blocked() {
                 return "regrowing";
             }
-            let moisture = living::fuel_moisture(room.layout.biome);
+            let moisture = wildfire::fuel(room)
+                .sample_at(point)
+                .map_or_else(|| living::fuel_moisture(room.layout.biome), |p| p.moisture);
             match living::fuel_weather(ctx, point, self.seconds).ignition_block(moisture, moisture)
             {
                 Some(FuelBlock::SnowCover) => "snow cover",
@@ -711,7 +793,10 @@ impl Clock {
                 "F  Board skiff"
             }
             .to_owned()
-        } else if Scar::can_douse(&r.trees, living::uv(p), living::DOUSE_REACH / ROOM_SIZE) {
+        } else if r.fire.as_ref().map_or_else(
+            || Scar::can_douse(&r.trees, living::uv(p), living::DOUSE_REACH / ROOM_SIZE),
+            |view| view.can_douse(living::uv(p), living::DOUSE_REACH / ROOM_SIZE),
+        ) {
             "F  Douse fire".to_owned()
         } else if sites.workshop(p) {
             let progress =
@@ -745,7 +830,7 @@ impl Clock {
                 sites.garden.map(|g| g.plot(i))
             };
             let site_scar = site
-                .map(|position| Scar::at(&r.trees, living::uv(position)))
+                .map(|position| r.site_scar(position))
                 .unwrap_or_default();
             if i < 3 && !site_scar.harvest_blocked() {
                 bed_info = Some(BedInfo {

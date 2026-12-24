@@ -81,9 +81,60 @@ impl StreamBudget {
     }
 }
 
+/// Flames, blade loss and ground glow use the live field. Rebuilding all
+/// understory geometry for each metre the fire crosses stalls two frames.
+/// First damage is immediate. During sustained spread, collect changes
+/// for at most three world ticks (0.75 s), including the final quiet edge.
+#[derive(Default)]
+pub(crate) struct CoverRefresh {
+    pending: bool,
+    last: Option<u64>,
+}
+
+impl CoverRefresh {
+    pub fn dirty(&mut self) {
+        self.pending = true;
+    }
+
+    pub fn due(&self, quarter: u64) -> bool {
+        self.pending && self.last.is_none_or(|t| quarter < t || quarter - t >= 3)
+    }
+
+    /// Consume only on admission to the streaming budget, before preparing
+    /// geometry. A new observation during upload must schedule another pass.
+    pub fn begin(&mut self, quarter: u64) {
+        if self.pending {
+            self.pending = false;
+            self.last = Some(quarter);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_front_batches_understory_work_and_flushes_the_final_scar() {
+        let mut cover = CoverRefresh::default();
+        cover.begin(10); // ordinary LOD work before ignition
+        assert!(!cover.due(10));
+        cover.dirty();
+        assert!(cover.due(10));
+        assert!(cover.due(11)); // previous frame's budget was full
+        cover.begin(11);
+        cover.dirty(); // changed again during the upload
+        assert!(!cover.due(12));
+        assert!(!cover.due(13));
+        assert!(cover.due(14)); // no further observations
+        cover.begin(14);
+        assert!(!cover.due(20));
+        cover.dirty();
+        assert!(cover.due(21));
+        cover.begin(21);
+        cover.dirty();
+        assert!(cover.due(2)); // world clock correction
+    }
 
     #[test]
     fn distant_uploads_share_the_budget_but_the_near_field_stays_complete() {

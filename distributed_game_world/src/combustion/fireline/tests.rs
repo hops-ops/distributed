@@ -1,4 +1,5 @@
 use super::*;
+use crate::ecology::woodland::{FirePatch, FireSample};
 
 fn fuel(anchor: usize, bed: [f32; SAMPLES]) -> Fuel {
     Fuel {
@@ -273,4 +274,176 @@ fn attack_envelope_is_stable_at_different_small_timesteps() {
         assert!((a.heat - b.heat).abs() < 0.00001, "{a:?} != {b:?}");
         assert!((a.char - b.char).abs() < 0.00001, "{a:?} != {b:?}");
     }
+}
+
+fn observation(patch: Option<&FirePatch>, tick: u64, elapsed: f32) -> Authority<'_> {
+    Authority {
+        tick,
+        elapsed,
+        patch,
+        bed: [0.2; SAMPLES],
+        ground: u16::MAX,
+        char: 0.52,
+        wind: [4., 0.],
+    }
+}
+
+fn release(generation: u16, reached: u16) -> FirePatch {
+    FirePatch {
+        index: 0,
+        generation,
+        reached,
+        quenched: 0,
+        sites: [FireSample {
+            release: 0.70,
+            glow: 0.26,
+            smoke: 0.33,
+            heat: 0.48,
+            char: 0.52,
+            age: 1.2,
+            wood: false,
+        }; SAMPLES],
+        ..FirePatch::default()
+    }
+}
+
+fn emissions(line: &Fireline, key: Key) -> [FireSample; SAMPLES] {
+    let patch = line.patch(key).expect("observed authoritative patch");
+    std::array::from_fn(|i| patch.emission(i).unwrap())
+}
+
+#[test]
+fn authority_budget_and_reach_are_preserved_for_a_late_viewer() {
+    let mut line = Fireline::default();
+    let key = [-1, 4];
+    let patch = release(3, 0x13);
+    line.begin(17, 1. / 60.);
+    line.observe_release(key, observation(Some(&patch), 301, 0.12));
+    line.finish();
+    let view = emissions(&line, key);
+    let power: f32 = view.iter().map(|s| s.release).sum();
+    assert!((power - 2.1).abs() < 0.001);
+    for (i, s) in view.into_iter().enumerate() {
+        if (1 << i) & patch.reached != 0 {
+            assert!((s.age - 1.32).abs() < 0.001);
+            assert_eq!(s.heat, 0.48);
+        } else {
+            assert_eq!(s.release, 0.);
+            assert_eq!(s.heat, 0.);
+        }
+    }
+}
+
+#[test]
+fn ordinary_retirement_breaks_up_at_all_display_rates() {
+    let keys = [[-1, 4], [0, 4], [-1, 5], [0, 5]];
+    let patch = release(3, u16::MAX);
+    for hz in [30., 60., 120.] {
+        for phase in [0., 0.003, 0.011] {
+            let dt = 1. / hz;
+            let mut line = Fireline::default();
+            let mut previous = [SAMPLES; 4];
+            let mut largest_cell_loss = 0;
+            let mut largest_frame_loss = 0;
+            let mut stopped = 0;
+            for frame in 0..(4. * hz) as u32 {
+                let t = frame as f32 * dt + phase;
+                let tick = (t / 0.25).floor() as u64;
+                line.begin(17, dt);
+                for key in keys {
+                    line.observe_release(
+                        key,
+                        observation((tick == 0).then_some(&patch), tick, t - tick as f32 * 0.25),
+                    );
+                }
+                line.finish();
+                let next = keys.map(|key| {
+                    emissions(&line, key)
+                        .iter()
+                        .filter(|s| s.release > 0.025)
+                        .count()
+                });
+                let losses: [usize; 4] =
+                    std::array::from_fn(|i| previous[i].saturating_sub(next[i]));
+                largest_cell_loss = largest_cell_loss.max(losses.into_iter().max().unwrap());
+                largest_frame_loss = largest_frame_loss.max(losses.into_iter().sum());
+                previous = next;
+                if next == [0; 4] {
+                    stopped = frame;
+                    break;
+                }
+            }
+            assert!(
+                largest_cell_loss <= 6,
+                "{hz} Hz, {phase}: {largest_cell_loss}"
+            );
+            assert!(
+                largest_frame_loss <= 14,
+                "{hz} Hz, {phase}: {largest_frame_loss}"
+            );
+            assert!(stopped > hz as u32 / 2);
+            assert!(keys
+                .iter()
+                .all(|&key| emissions(&line, key).iter().all(|s| s.char == 0.52)));
+        }
+    }
+}
+
+#[test]
+fn hard_stop_ends_local_emission_and_wet_ground_cannot_replay_an_old_sample() {
+    let key = [-2, -8];
+    let mut line = Fireline::default();
+    let mut patch = release(2, u16::MAX);
+    line.begin(17, 0.016);
+    line.observe_release(key, observation(Some(&patch), 391, 0.));
+    line.finish();
+    assert!(emissions(&line, key).iter().all(|s| s.release > 0.));
+
+    patch.quenched = 1;
+    let mut flood = observation(Some(&patch), 392, 0.);
+    flood.bed[1] = f32::NEG_INFINITY;
+    line.begin(17, 0.016);
+    line.observe_release(key, flood);
+    line.finish();
+    let view = emissions(&line, key);
+    for s in &view[..2] {
+        assert_eq!([s.release, s.glow, s.smoke, s.heat], [0.; 4]);
+        assert_eq!(s.char, 0.52);
+    }
+    assert!(view[2].release > 0.9 * 0.70);
+    let (hit, power) = line.patch(key).unwrap().quench_contact().unwrap();
+    assert_eq!(hit, 0);
+    assert!(power > 0.1);
+
+    line.begin(17, 0.016);
+    line.observe_release(key, observation(Some(&patch), 392, 0.02));
+    assert_eq!(emissions(&line, key)[1].release, 0.);
+    assert!(line.patch(key).unwrap().quench_contact().is_none());
+    let mut late = Fireline::default();
+    late.begin(17, 0.016);
+    late.observe_release(key, observation(Some(&patch), 392, 0.02));
+    assert!(late.patch(key).unwrap().quench_contact().is_none());
+}
+
+#[test]
+fn wind_turn_and_merge_do_not_restart_surviving_root_ages() {
+    let key = [-1, 2];
+    let mut line = Fireline::default();
+    let mut patch = release(3, 0x0f);
+    let mut active = observation(Some(&patch), 4, 0.);
+    line.begin(17, 0.05);
+    line.observe_release(key, active);
+    let before = emissions(&line, key)[0];
+    patch.generation += 1;
+    patch.reached |= 1 << 4;
+    patch.sites[0].age += 0.25;
+    patch.sites[4].age = 0.;
+    active = observation(Some(&patch), 5, 0.03);
+    active.wind = [0., 4.];
+    line.begin(17, 0.05);
+    line.observe_release(key, active);
+    assert!(emissions(&line, key)[0].age > before.age);
+    assert!(emissions(&line, key)[4].release < 0.18);
+    let [east, north] = line.patch(key).unwrap().wind();
+    assert!(east > 2. && north > 0. && north < 2.);
 }

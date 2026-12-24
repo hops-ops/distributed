@@ -17,43 +17,104 @@ use game_sim::{
     },
 };
 
+mod fire_seam;
 mod ice;
 use crate::seams::{
     Disturbance, Ember, Fracture, Plate, SeamInput, CRACK_SECONDS, EMBER_FLIGHT, EMBER_LIMIT,
     EMBER_MEMORY, PLATES,
 };
+use fire_seam::{FireSeams, DOUSE_RADIUS, SURVEY_MS};
 const STRIKE_PERIOD: u32 = 100;
 
-/// A manually wetted fuel cell cannot accept an ignition during this
-/// interval. The bounded durable ember horizon only needs sparse intervals,
-/// and repeated dousing extends an existing interval instead of logging
-/// every input packet.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+/// A manually wetted region of a fuel cell cannot accept an ignition
+/// during this interval. Older saves describe whole four-metre cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct WetInterval {
     index: u8,
+    /// The affected square metres in the fuel survey's row-major order.
+    #[serde(default = "full_wet_mask", skip_serializing_if = "is_full_wet_mask")]
+    mask: u16,
     from: u32,
     until: u32,
 }
 
+impl WetInterval {
+    fn covers(self, fuel: living::FuelSample) -> bool {
+        usize::from(self.index) == fuel.index && self.mask & (1 << fuel.local) != 0
+    }
+
+    fn contains(self, second: u32) -> bool {
+        self.from <= second && second < self.until
+    }
+}
+
+fn full_wet_mask() -> u16 {
+    u16::MAX
+}
+
+fn is_full_wet_mask(mask: &u16) -> bool {
+    *mask == full_wet_mask()
+}
+
 fn remember_wet(history: &mut Vec<WetInterval>, index: u8, from: u32, duration: u32) {
-    if duration == 0 {
+    remember_wet_sites(history, index, full_wet_mask(), from, duration);
+}
+
+fn remember_wet_sites(
+    history: &mut Vec<WetInterval>,
+    index: u8,
+    mask: u16,
+    from: u32,
+    duration: u32,
+) {
+    let until = from.saturating_add(duration);
+    if mask == 0 || until == from {
         return;
     }
-    let mut interval = WetInterval {
-        index,
-        from,
-        until: from.saturating_add(duration),
-    };
-    history.retain(|old| {
-        if old.index == index && old.until >= interval.from && old.from <= interval.until {
-            interval.from = interval.from.min(old.from);
-            interval.until = interval.until.max(old.until);
-            false
-        } else {
-            true
+    let mut windows = [(from, until); u16::BITS as usize];
+    loop {
+        // Merge each metre's connected intervals. A partly overlapping
+        // bucket can extend some sites and leave the others undisturbed.
+        let mut expanded = false;
+        for old in history.iter_mut().filter(|old| old.index == index) {
+            let mut common = old.mask & mask;
+            while common != 0 {
+                let site = common.trailing_zeros() as usize;
+                let bit = 1 << site;
+                common &= !bit;
+                let (start, end) = &mut windows[site];
+                if old.until >= *start && old.from <= *end {
+                    expanded |= old.from < *start || old.until > *end;
+                    *start = old.from.min(*start);
+                    *end = old.until.max(*end);
+                    old.mask &= !bit;
+                }
+            }
         }
-    });
-    history.push(interval);
+        if !expanded {
+            break;
+        }
+    }
+    history.retain(|entry| entry.mask != 0);
+    for (site, (from, until)) in windows.into_iter().enumerate() {
+        let bit = 1 << site;
+        if mask & bit == 0 {
+            continue;
+        }
+        if let Some(entry) = history
+            .iter_mut()
+            .find(|entry| entry.index == index && entry.from == from && entry.until == until)
+        {
+            entry.mask |= bit;
+        } else {
+            history.push(WetInterval {
+                index,
+                mask: bit,
+                from,
+                until,
+            });
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +139,10 @@ pub(super) struct Saved {
     fruit: u32,
     cracks: Vec<(u8, u32)>,
     fire: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    fire_checkpoint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fire_ms: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     precise_fire: Vec<(u8, f32, f32)>,
     wet: Vec<(u8, u8)>,
@@ -117,6 +182,8 @@ pub(super) struct Landscape {
     loads: [f32; PLATES],
     thaw: [u32; PLATES],
     pub woods: Woodland,
+    fuel_season: living::FuelSeason,
+    fire_seams: FireSeams,
     wet_history: Vec<WetInterval>,
     /// Static actual fuel positions and climate altitudes, including the
     /// tree and garden anchors within their survey cells.
@@ -141,15 +208,20 @@ impl Landscape {
         movement: &RoomMovement,
         ms: u64,
     ) -> Self {
-        let height = |x, y| movement.ground().terrain()?.height_at([x, y]).map(|p| p.0);
+        let terrain = movement.terrain();
         let sites = movement.sites();
         let seed = grid::mix(context.seed, 14006, context.x, context.y);
-        let fuel_sites = living::FuelSurvey::new(&context, layout, sites, height);
-        let woods = Woodland::new(seed, ROOM_SIZE, |point| {
+        let fuel_sites = living::FuelSurvey::from_terrain(&context, layout, sites, &terrain, None);
+        let mut woods = Woodland::new(seed, ROOM_SIZE, |point| {
             fuel_sites.at(point).cell(&context, point, layout.biome)
         });
-        let ms = ms / 250 * 250;
+        let ms = ms / SURVEY_MS * SURVEY_MS;
         let seconds = ms as f64 * 0.001;
+        let fuel_season = living::FuelSeason::at(living::year(context.seed, seconds));
+        fuel_sites.apply(&mut woods, context, fuel_season);
+        woods.set_tick(ms / SURVEY_MS);
+        let mut fire_seams = FireSeams::default();
+        fire_seams.start_at((ms / SURVEY_MS).saturating_sub(1));
         Self {
             context,
             sites,
@@ -164,6 +236,8 @@ impl Landscape {
             loads: [0.; PLATES],
             thaw: [0; PLATES],
             woods,
+            fuel_season,
+            fire_seams,
             wet_history: Vec::new(),
             fuel_sites,
             forge: Workshop::default(),
@@ -180,6 +254,8 @@ impl Landscape {
     }
 
     pub(super) fn snapshot(&self) -> Saved {
+        let fire_checkpoint = self.woods.checkpoint();
+        let fire_ms = (!fire_checkpoint.is_empty()).then_some(self.last_ms);
         Saved {
             second: self.second,
             harvest: self.harvest,
@@ -193,6 +269,8 @@ impl Landscape {
                 .map(|(i, &t)| (i as u8, t))
                 .collect(),
             fire: self.woods.visible.clone(),
+            fire_checkpoint,
+            fire_ms,
             precise_fire: self.woods.precise_scars(),
             wet: self.woods.wet_cells(),
             wet_history: self.wet_history.clone(),
@@ -242,27 +320,38 @@ impl Landscape {
                 *load = (value - gap * 0.035).clamp(0., 2.);
             }
         }
-        if saved.precise_fire.is_empty() {
-            self.woods.restore(&saved.fire, gap);
-        } else {
-            self.woods.restore_precise(&saved.precise_fire, gap);
-        }
-        self.woods.restore_wet_cells(&saved.wet, gap);
-        // Older room histories lack dousing epochs. Their saved moisture
-        // still establishes a known interval from the snapshot onward.
-        for &(index, moisture) in &saved.wet {
-            let duration = self
-                .woods
-                .protection_seconds(usize::from(index), f32::from(moisture) / 255.);
-            if saved
-                .second
-                .saturating_add(duration)
-                .saturating_add(EMBER_MEMORY)
-                > self.second
-            {
-                remember_wet(&mut self.wet_history, index, saved.second, duration);
+        let fire_gap = saved
+            .fire_ms
+            .filter(|ms| ms / 1000 == u64::from(saved.second))
+            .map_or(gap, |ms| self.last_ms.saturating_sub(ms) as f32 * 0.001);
+        if !self
+            .woods
+            .restore_checkpoint(&saved.fire_checkpoint, fire_gap)
+        {
+            if saved.precise_fire.is_empty() {
+                self.woods.restore(&saved.fire, gap);
+            } else {
+                self.woods.restore_precise(&saved.precise_fire, gap);
+            }
+            self.woods.restore_wet_cells(&saved.wet, gap);
+            // Old room histories lack dousing epochs. Saved moisture
+            // establishes a known interval starting at that snapshot.
+            for &(index, moisture) in &saved.wet {
+                let duration = self
+                    .woods
+                    .protection_seconds(usize::from(index), f32::from(moisture) / 255.);
+                if saved
+                    .second
+                    .saturating_add(duration)
+                    .saturating_add(EMBER_MEMORY)
+                    > self.second
+                {
+                    remember_wet(&mut self.wet_history, index, saved.second, duration);
+                }
             }
         }
+        self.fire_seams.start_at(self.last_ms / SURVEY_MS);
+        self.fire_seams.changed = true;
         self.history_due = false;
         if gap >= 18. {
             self.hops = 0;
@@ -326,8 +415,7 @@ impl Landscape {
                 plot.sown = false;
             }
             if plot.until != 0 || plot.sown {
-                let blocked =
-                    Scar::at(&self.woods.visible, living::uv(garden.plot(i))).harvest_blocked();
+                let blocked = self.woods.site_scar(garden.plot(i)).harvest_blocked();
                 if blocked {
                     plot.until = 0;
                 } else if self.harvest[i] <= self.second {
@@ -352,7 +440,7 @@ impl Landscape {
         if !garden.contains(point[0], point[1]) || self.sites.plot(point) != Some(index) {
             return "Stand on the selected plot";
         }
-        if Scar::at(&self.woods.visible, living::uv(garden.plot(index))).harvest_blocked() {
+        if self.woods.site_scar(garden.plot(index)).harvest_blocked() {
             return "Plot recovering from fire";
         }
         let plot = &mut self.plantings[index];
@@ -378,13 +466,13 @@ impl Landscape {
     }
 
     fn advance_to(&mut self, ms: u64) -> Option<(String, PitMessage)> {
-        let ms = ms / 250 * 250;
+        let ms = ms / SURVEY_MS * SURVEY_MS;
         if self.history_due {
             self.history_due = false;
             self.strikes_since(self.second.saturating_sub(EMBER_MEMORY), false, &[]);
         }
         let elapsed = ms.saturating_sub(self.last_ms);
-        if elapsed < 250 {
+        if elapsed < SURVEY_MS {
             return None;
         }
         if elapsed > 1000 {
@@ -397,7 +485,7 @@ impl Landscape {
         // relay cooldown permits at most one notice in this interval.
         let mut notice = None;
         while self.last_ms < ms {
-            notice = self.survey_at(self.last_ms + 250).or(notice);
+            notice = self.survey_at(self.last_ms + SURVEY_MS).or(notice);
         }
         notice
     }
@@ -405,6 +493,7 @@ impl Landscape {
     fn survey_at(&mut self, ms: u64) -> Option<(String, PitMessage)> {
         let gap = ms.saturating_sub(self.last_ms) as f32 * 0.001;
         let previous = self.second;
+        let tick = ms / SURVEY_MS;
         let wet = if gap > 1. {
             self.woods.wet_cells()
         } else {
@@ -417,12 +506,21 @@ impl Landscape {
                 self.hops = 0;
             }
         }
+        self.woods.set_tick(tick);
         self.last_ms = ms;
         self.second = (ms / 1000) as u32;
         let time = ms as f64 * 0.001;
         let c = &self.context;
         self.field = living::water_field(c, time);
         self.weather = Front::at(c.seed, living::world(c, [0.; 2]), time);
+        let year = living::year(c.seed, time);
+        let season = living::FuelSeason::at(year);
+        if season != self.fuel_season {
+            self.fuel_season = season;
+            self.fuel_sites.apply(&mut self.woods, *c, season);
+        }
+        self.fire_seams.apply(&mut self.woods, tick, gap <= 0.25);
+        self.fire_seams.changed = true;
         for i in 0..PLATES {
             self.loads[i] = (self.loads[i] - dt * 0.035).max(0.);
             if i < living::ICE_RES * living::ICE_RES && self.thaw[i] <= self.second {
@@ -440,18 +538,25 @@ impl Landscape {
                 let site = fuel_sites.sites[Scar::index(uv)];
                 living::fuel_weather_at_altitude(c, site.point, time, site.altitude)
             },
-            |uv| field.at(living::uv(fuel_sites.sites[Scar::index(uv)].point)),
+            |uv| {
+                let point = uv.map(|axis| (axis - 0.5) * ROOM_SIZE);
+                let level = field.at(uv);
+                match fuel_sites.sample_at(point) {
+                    // A wet channel under this square blocks contact even
+                    // when its centre is still above the water.
+                    Some(site) if !site.dry_at(field) => level.max(site.elevation),
+                    _ => level,
+                }
+            },
         );
-        if let Some([x, y]) = self.sites.tree {
-            if self.woods.front.sample(x.into(), y.into()).heat > 0.45 {
+        if let Some(tree) = self.sites.tree {
+            if self.woods.release_at(tree) > 0.45 {
                 self.fruit = self.second.saturating_add(living::FRUIT_TIME);
             }
         }
         if let Some(garden) = self.sites.garden {
             for i in 0..3 {
-                let [x, y] = garden.plot(i);
-                let burn = self.woods.front.sample(x.into(), y.into());
-                if burn.heat > 0.45 {
+                if self.woods.release_at(garden.plot(i)) > 0.45 {
                     self.harvest[i] = self.second.saturating_add(living::REGROW[i]);
                     self.plantings[i].until = 0;
                 }
@@ -462,20 +567,21 @@ impl Landscape {
         self.windborne()
     }
 
-    /// A recorded fire destroys the harvest in its own fuel cell. Anchor
+    /// A recorded fire destroys the harvest at its own metre. Anchor
     /// recovery at the event time so a delayed notice cannot restart a
     /// newer crop or lengthen an already running recovery interval.
-    fn burned_harvest_at(&mut self, index: usize, event: u32) {
-        if self
-            .sites
-            .tree
-            .is_some_and(|tree| Scar::index(living::uv(tree)) == index)
-        {
+    fn burned_harvest_at(&mut self, hit: living::FuelSample, event: u32) {
+        let fuel = &self.fuel_sites;
+        let burned = |point| {
+            fuel.sample_at(point)
+                .is_some_and(|site| site.index == hit.index && site.local == hit.local)
+        };
+        if self.sites.tree.is_some_and(burned) {
             self.fruit = self.fruit.max(event.saturating_add(living::FRUIT_TIME));
         }
         if let Some(garden) = self.sites.garden {
             for (i, harvest) in self.harvest.iter_mut().enumerate() {
-                if Scar::index(living::uv(garden.plot(i))) != index {
+                if !burned(garden.plot(i)) {
                     continue;
                 }
                 *harvest = (*harvest).max(event.saturating_add(living::REGROW[i]));
@@ -487,6 +593,14 @@ impl Landscape {
                 }
             }
         }
+    }
+
+    fn first_quench_after(&self, fuel: living::FuelSample, event: u32) -> Option<u32> {
+        self.wet_history
+            .iter()
+            .filter(|cut| cut.covers(fuel) && cut.from > event && cut.from <= self.second)
+            .map(|cut| cut.from)
+            .min()
     }
 
     /// The leading edge reaches a tree once per front period. Recover at most
@@ -517,22 +631,38 @@ impl Landscape {
                 self.ignite(tree, EMBER_LIMIT);
                 continue;
             }
-            let site = self.woods.front.sample(tree[0].into(), tree[1].into());
-            let moisture = self
-                .woods
-                .moisture_since(tree, wet, event.saturating_sub(from) as f32);
-            let field = living::water_field(&c, when);
-            let conditions = living::fuel_weather(&c, tree, when);
-            if site.elevation < f64::from(field.at(living::uv(tree)))
-                || !self.woods.can_kindle(tree, conditions, moisture)
+            let Some(fuel) = self.fuel_sites.sample_at(tree) else {
+                continue;
+            };
+            if self
+                .wet_history
+                .iter()
+                .any(|cut| cut.covers(fuel) && cut.contains(event))
             {
                 continue;
             }
-            if self
-                .woods
-                .age_strike(tree, self.second.saturating_sub(event) as f32)
-            {
-                self.burned_harvest_at(Scar::index(living::uv(tree)), event);
+            let tracked_wetness = self
+                .wet_history
+                .iter()
+                .any(|cut| usize::from(cut.index) == fuel.index && cut.contains(from));
+            let legacy = if tracked_wetness { &[] } else { wet };
+            let moisture =
+                self.woods
+                    .moisture_since(tree, legacy, event.saturating_sub(from) as f32);
+            let field = living::water_field(&c, when);
+            let conditions = living::fuel_weather_at_altitude(&c, tree, when, fuel.altitude);
+            if !fuel.dry_at(field) || !self.woods.can_kindle_history(tree, conditions, moisture) {
+                continue;
+            }
+            let age = self.second.saturating_sub(event) as f32;
+            let changed = if let Some(when) = self.first_quench_after(fuel, event) {
+                self.woods
+                    .age_ember_after_quench(tree, age, (when - event) as f32)
+            } else {
+                self.woods.age_strike(tree, age)
+            };
+            if changed {
+                self.burned_harvest_at(fuel, event);
             }
         }
         self.refresh_plantings();
@@ -604,24 +734,20 @@ impl Landscape {
     }
 
     fn ignite(&mut self, point: [f32; 2], hops: u8) -> bool {
-        let fuel = self.fuel_sites.at(point);
-        if fuel.cover <= 0. {
+        let Some(fuel) = self.fuel_sites.sample_at(point) else {
             return false;
-        }
-        let point = fuel.point;
-        let site = self.woods.front.sample(point[0].into(), point[1].into());
+        };
         let weather = living::fuel_weather_at_altitude(
             &self.context,
             point,
             self.last_ms as f64 * 0.001,
             fuel.altitude,
         );
-        if site.elevation < self.field.at(living::uv(point)) as f64
-            || !self.woods.kindle_weather(point, 1., weather)
-        {
+        if !fuel.dry_at(self.field) || !self.woods.kindle_weather(point, 1., weather) {
             return false;
         }
         self.refresh_plantings();
+        self.fire_seams.changed = true;
         self.hops = self.hops.max(hops.min(EMBER_LIMIT));
         self.fire_until = self.fire_until.max(self.second.saturating_add(18));
         true
@@ -646,7 +772,7 @@ impl Landscape {
                     lane + a * GRID
                 };
                 let heat = front.heat[index];
-                if heat <= 0.36 || front.fuel[index] <= 0.005 {
+                if heat <= 0.36 || front.fuel[index] <= 0.005 || !self.woods.has_flame(index) {
                     continue;
                 }
                 let lateral = (lane as f32 + 0.5) * ROOM_SIZE / GRID as f32 - ROOM_SIZE * 0.5;
@@ -729,11 +855,18 @@ impl Landscape {
         }
         let (dx, dy) = (ember.x - room.0, ember.y - room.1);
         let lateral = (f32::from(ember.lane) + 0.5) * ROOM_SIZE / GRID as f32 - ROOM_SIZE * 0.5;
-        let point = if dx != 0 {
+        let landing = if dx != 0 {
             [18. * dx as f32, lateral]
         } else {
             [lateral, 18. * dy as f32]
         };
+        // The lane identifies the same metre for live and delayed mail.
+        // Its grass, paving and water are evaluated independently of the
+        // representative ignition anchor of its four-metre cell.
+        let Some(fuel) = self.fuel_sites.sample_at(landing) else {
+            return;
+        };
+        let point = fuel.point;
         let contact = if dx != 0 {
             [dx as f32 * ROOM_SIZE * 0.5, lateral]
         } else {
@@ -760,38 +893,22 @@ impl Landscape {
             // Historical arrival: determine inundation and the storm at the
             // time of ignition. Reconstruct its local char but don't relay
             // expired fire through additional, unobserved rooms.
-            let fuel = self.fuel_sites.at(point);
-            if fuel.cover <= 0. {
-                return;
-            }
-            let point = fuel.point;
             let weather =
                 living::fuel_weather_at_altitude(&self.context, point, time, fuel.altitude);
             let field = living::water_field(&self.context, time);
-            let site = self.woods.front.sample(point[0].into(), point[1].into());
-            let index = Scar::index(living::uv(point)) as u8;
             let was_wet = self
                 .wet_history
                 .iter()
-                .any(|wet| wet.index == index && wet.from <= ember.sent && ember.sent < wet.until);
+                .any(|wet| wet.covers(fuel) && wet.contains(ember.sent));
             let moisture = if was_wet {
                 1.
             } else {
                 self.woods.moisture_since(point, &[], 0.)
             };
-            if site.elevation >= f64::from(field.at(living::uv(point)))
-                && self.woods.can_kindle(point, weather, moisture)
-            {
+            if fuel.dry_at(field) && self.woods.can_kindle_history(point, weather, moisture) {
                 // A later dousing could quench this historical arrival, but
                 // cannot erase whatever scar was already formed by then.
-                let quench = self
-                    .wet_history
-                    .iter()
-                    .filter(|wet| {
-                        wet.index == index && wet.from > ember.sent && wet.from <= self.second
-                    })
-                    .map(|wet| wet.from)
-                    .min();
+                let quench = self.first_quench_after(fuel, ember.sent);
                 let changed = if let Some(when) = quench {
                     self.woods
                         .age_ember_after_quench(point, age as f32, (when - ember.sent) as f32)
@@ -802,12 +919,13 @@ impl Landscape {
                         self.last_ms as f64 * 0.001,
                         fuel.altitude,
                     );
-                    let warm = site.elevation >= f64::from(self.field.at(living::uv(point)))
-                        && self.woods.can_kindle(point, current, site.moisture);
+                    let bed = self.woods.front.sample(point[0].into(), point[1].into());
+                    let warm = fuel.dry_at(self.field)
+                        && self.woods.can_kindle(point, current, bed.moisture);
                     self.woods.age_ember_with_warmth(point, age as f32, warm)
                 };
                 if changed {
-                    self.burned_harvest_at(usize::from(index), ember.sent);
+                    self.burned_harvest_at(fuel, ember.sent);
                 }
                 self.refresh_plantings();
             }
@@ -836,6 +954,58 @@ impl Landscape {
             Disturbance::Ice { fracture } => fracture.until > self.second,
             Disturbance::Fire { ember } => ember.sent.saturating_add(EMBER_MEMORY) > self.second,
         });
+    }
+
+    pub(super) fn receive_contact(
+        &mut self,
+        ctx: &mut Ctx<'_, MobPit>,
+        from: &ZoneSender,
+        packet: crate::seams::FireContact,
+    ) {
+        if let Some(owner) = parse_room(&from.zone) {
+            self.fire_seams.receive(
+                owner,
+                (self.context.x, self.context.y),
+                packet,
+                ctx.unix_ms() / SURVEY_MS,
+                self.last_ms / SURVEY_MS,
+            );
+        }
+    }
+
+    pub(super) fn receive_douse(
+        &mut self,
+        ctx: &mut Ctx<'_, MobPit>,
+        from: &ZoneSender,
+        point: [f32; 2],
+        tick: u64,
+        serial: u16,
+    ) {
+        let Some(owner) = parse_room(&from.zone) else {
+            return;
+        };
+        if let Some(point) = self.fire_seams.accept_douse(
+            owner,
+            (self.context.x, self.context.y),
+            point,
+            tick,
+            serial,
+            ctx.unix_ms() / SURVEY_MS,
+        ) {
+            self.douse(point, DOUSE_RADIUS);
+            self.publish_fire_seams(ctx);
+        }
+    }
+
+    // Live contact uses the native/DO zone message path. The durable seam
+    // remains reserved for disturbances with a valid historical meaning.
+    pub(super) fn publish_fire_seams(&mut self, ctx: &mut Ctx<'_, MobPit>) {
+        self.fire_seams.publish(
+            &self.woods,
+            (self.context.x, self.context.y),
+            self.last_ms / SURVEY_MS,
+            |to, message| ctx.send_zone(&to, &message),
+        );
     }
 
     pub(super) fn send_seam(&mut self, ctx: &mut Ctx<'_, MobPit>, to: String, msg: PitMessage) {
@@ -891,8 +1061,8 @@ impl Landscape {
         }
     }
 
-    /// A contact on land is usable tinder. Test the first resolved segment
-    /// against the landmark tree, so firing through a wall cannot light it.
+    /// The resolved impact must land on supported fuel. The landmark tree
+    /// also catches a beam crossing its trunk on this resolved segment.
     pub(super) fn laser(&mut self, from: [f32; 3], end: [f32; 3], movement: &RoomMovement) {
         if let Some(p) = self.sites.tree {
             let [dx, dy] = [end[0] - from[0], end[1] - from[1]];
@@ -1051,19 +1221,20 @@ impl Landscape {
         let at = self.second;
         let history = &mut self.wet_history;
         self.woods
-            .douse_with_history(point, radius, |index, duration| {
-                remember_wet(history, index, at, duration)
+            .douse_sites(point, radius, |index, mask, duration| {
+                remember_wet_sites(history, index, mask, at, duration)
             });
+        self.fire_seams.changed = true;
     }
 
     pub(super) fn action(&mut self, state: MoveState, hp: &mut i32) -> Option<&'static str> {
         let p = [state.x, state.y];
-        if Scar::can_douse(
-            &self.woods.visible,
-            living::uv(p),
-            living::DOUSE_REACH / ROOM_SIZE,
-        ) {
-            self.douse(p, 5.8);
+        if self
+            .woods
+            .can_douse(living::uv(p), living::DOUSE_REACH / ROOM_SIZE)
+        {
+            self.douse(p, DOUSE_RADIUS);
+            self.fire_seams.queue_douse(p);
             return Some("Fire doused · wet ground");
         }
         if self.sites.workshop(p) {
@@ -1079,8 +1250,7 @@ impl Landscape {
         } else {
             self.sites.garden?.plot(i)
         };
-        let scar = Scar::at(&self.woods.visible, living::uv(site));
-        if self.growth(i) < 1. || scar.harvest_blocked() {
+        if self.growth(i) < 1. || self.woods.site_scar(site).harvest_blocked() {
             return Some("Still growing");
         }
         if fruit {
@@ -1102,9 +1272,15 @@ impl Landscape {
 
     pub(super) fn harm(&self, state: MoveState) -> i32 {
         let p = [state.x, state.y];
-        let scar = Scar::at(&self.woods.visible, living::uv(p));
+        let release = self.woods.release_at(p);
         let burn = state.travel & living::MODE == living::FOOT
-            && self.fuel_sites.exposed(p, state.z, self.field, scar.heat);
+            && release > 0.42
+            && self.fuel_sites.sample_at(p).is_some_and(|site| {
+                site.dry_at(self.field)
+                    && state.z > self.field.at(living::uv(p)) + 0.02
+                    && state.z >= site.elevation - 0.55
+                    && state.z <= site.elevation + 0.3 + 1.4 * release
+            });
         let point = living::world(&self.context, p);
         let front = Front::at(self.context.seed, point, self.last_ms as f64 * 0.001);
         let swirl = (point[0] - front.vortex[0]).hypot(point[1] - front.vortex[1])

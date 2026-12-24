@@ -756,6 +756,19 @@ impl PitRenderer {
             .to_vec()
     }
 
+    /// Tongues, clipped tongues, active sites, groups, peaks, airborne
+    /// puffs, drawn and clipped volumes, retired slots, atlas bytes and
+    /// changed connectivity sites from the last frame.
+    #[wasm_bindgen(js_name = wildfireStats)]
+    pub fn wildfire_stats(&self) -> Vec<u32> {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .map_or([0; 11], |env| env.wildfire.stats)
+            .to_vec()
+    }
+
     /// Room-owned vegetation batches, including those outside the current view.
     #[wasm_bindgen(js_name = habitatRooms)]
     pub fn habitat_rooms(&self) -> usize {
@@ -1160,7 +1173,7 @@ impl RoomChunk {
             self.set_drip_sites(Vec::new());
             return Ok(());
         };
-        let growth = self.living.rebuild && self.pending_cover.is_none();
+        let growth = self.living.cover_due() && self.pending_cover.is_none();
         let replant = self.planting != vegetation.preset
             || self.placement_authored != Some(self.living.authored);
         let ready = !growth && !replant && self.foliage == Some((detail, season));
@@ -1173,7 +1186,7 @@ impl RoomChunk {
         if !ready {
             // A turn or a season/preset change invalidates an unshown mesh.
             self.pending_cover = None;
-            self.living.rebuild = false;
+            self.living.preparing_cover();
             if replant {
                 self.ensure_settlement();
                 let sites = self.living.sites;
@@ -2886,6 +2899,13 @@ impl Inner {
                 .focus
                 .and_then(|(_, x, y)| self.rooms.get(&(x, y)))
                 .map_or(6, |room| room.layout.boss_distance);
+            let world_origin = self.focus.map_or(Vector3::ZERO, |(_, x, y)| {
+                Vector3::new(
+                    f64::from(x) * f64::from(ROOM_SIZE),
+                    0.,
+                    -f64::from(y) * f64::from(ROOM_SIZE),
+                )
+            });
             env.advance(
                 &mut self.gpu,
                 dt_ms,
@@ -2896,19 +2916,14 @@ impl Inner {
                 } else {
                     self.distance as f32
                 },
-                self.focus.map_or(Vector3::ZERO, |(_, x, y)| {
-                    Vector3::new(
-                        f64::from(x) * f64::from(ROOM_SIZE),
-                        0.,
-                        -f64::from(y) * f64::from(ROOM_SIZE),
-                    )
-                }),
+                world_origin,
                 self.follow,
             )?;
             env.wildfire.advance(
                 &mut self.gpu,
                 &mut self.rooms,
                 self.follow,
+                world_origin,
                 &self.clock,
                 (dt_ms * 0.001).clamp(0., 0.1) as f32,
             )?;
@@ -2916,6 +2931,7 @@ impl Inner {
                 &mut self.gpu,
                 &mut self.rooms,
                 self.follow,
+                env.cycle.season,
                 (dt_ms * 0.001).clamp(0., 0.1) as f32,
                 self.clock.reduced,
             )?;
@@ -2926,7 +2942,7 @@ impl Inner {
                 self.follow,
                 &env.cycle,
                 exposure,
-                &env.wildfire.emitters,
+                &env.wildfire,
             )?;
             env.magma.advance(
                 &mut self.gpu,

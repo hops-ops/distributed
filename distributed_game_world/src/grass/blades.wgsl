@@ -73,12 +73,10 @@ fn grass_form(override_form:u32, straw:f32, shade:f32, clump:f32, tuft:f32, vari
 }
 
 // A cool lower canopy and warm translucent new leaves. All values are linear.
-fn grass_pigment(ripe:f32, shade:f32, vigor:f32, hue:f32, season:f32) -> vec3<f32> {
+fn grass_pigment(gold:f32, shade:f32, vigor:f32, hue:f32) -> vec3<f32> {
     let fresh = mix(vec3(.047,.177,.016), vec3(.197,.387,.039), hue);
     let glade = mix(fresh, vec3(.034,.133,.049), shade*.74);
     let summer = glade * mix(vec3(.64,.79,.83),vec3(1.19,1.14,.93),vigor);
     let straw = mix(vec3(.214,.143,.037),vec3(.62,.464,.162),hue);
-    let late = smoothstep(.31,.59,season) * (1. - smoothstep(.82,1.,season));
-    let gold = smoothstep(.14,.94,ripe + .62*late + .17*(1.-vigor));
     return mix(summer,straw,gold);
 }

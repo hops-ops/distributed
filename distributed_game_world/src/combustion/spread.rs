@@ -313,6 +313,13 @@ impl FireFront {
             self.embers.swap_remove(i);
         }
     }
+    /// Reuse the finite spread model's seeded ballistic source and optical
+    /// flight. A layered fuel bed evaluates the landing against local stock.
+    pub(crate) fn loft(&mut self, source: usize, consumed: f64, wind: [f32; 2]) {
+        self.wind = wind.map(f64::from);
+        self.emit_ember(source, consumed);
+    }
+
     fn emit_ember(&mut self, source: usize, consumed: f64) {
         let c = self.config;
         if self.embers.len() >= c.ember_capacity || c.ember_rate == 0. {

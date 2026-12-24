@@ -5,6 +5,10 @@ use crate::ecology::woodland::Scar;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
+mod release;
+pub use release::Authority;
+use release::Emission;
+
 pub const SIDE: usize = 4;
 pub const SAMPLES: usize = SIDE * SIDE;
 /// Signed world coordinates in four-metre fuel cells, independent of the eye.
@@ -53,6 +57,7 @@ pub struct Patch {
     /// Time since arrival. Negative times are scheduled ignitions.
     age: [f32; SAMPLES],
     fresh: bool,
+    emission: Option<Box<Emission>>,
 }
 
 impl Patch {
@@ -63,12 +68,34 @@ impl Patch {
     }
 
     pub fn sample(&self, i: usize) -> Scar {
+        if let Some(emission) = &self.emission {
+            let s = emission.sites[i];
+            return Scar {
+                heat: s.heat,
+                char: s.char,
+            };
+        }
         let t = (self.age[i] / ATTACK).clamp(0., 1.);
         let burn = t * t * (3. - 2. * t);
         Scar {
             heat: self.scar.heat * burn,
             char: self.residue[i].max(self.scar.char * burn),
         }
+    }
+
+    /// Interpolated air and fuel signals for negotiated one-metre observations.
+    pub fn emission(&self, i: usize) -> Option<crate::ecology::woodland::FireSample> {
+        self.emission.as_ref().map(|p| p.sites[i])
+    }
+
+    /// The root and previous power of a newly extinguished hot pocket.
+    /// This is a one-frame condensation cue, independent of the gas field.
+    pub fn quench_contact(&self) -> Option<(usize, f32)> {
+        self.emission.as_ref()?.quench
+    }
+
+    pub fn wind(&self) -> [f32; 2] {
+        self.wind
     }
 
     fn delay_ms(&self, i: usize, direction: [i32; 2]) -> u32 {
@@ -123,7 +150,7 @@ impl Fireline {
         else {
             return;
         };
-        let old = self.prior.get(&key);
+        let old = self.prior.get(&key).filter(|p| p.emission.is_none());
         let hot = scar.heat > 0.;
         let fresh = hot && old.is_none_or(|p| p.scar.heat <= 0. || p.bed != bed);
         let mut age = [UNREACHED; SAMPLES];
@@ -174,6 +201,51 @@ impl Fireline {
                 residue,
                 age,
                 fresh,
+                emission: None,
+            },
+        );
+    }
+
+    /// True for a rich observation that can still affect the next frame
+    /// even after its sparse authority entry is removed.
+    pub fn has_release_history(&self, key: Key) -> bool {
+        self.prior
+            .get(&key)
+            .and_then(|p| p.emission.as_ref())
+            .is_some_and(|p| p.live())
+    }
+
+    pub fn observe_release(&mut self, key: Key, authority: Authority<'_>) {
+        let old = self.prior.remove(&key).filter(|p| p.emission.is_some());
+        let wind = old.as_ref().map_or(authority.wind, |p| {
+            let approach = 1. - (-self.dt / 0.32).exp();
+            std::array::from_fn(|i| p.wind[i] + (authority.wind[i] - p.wind[i]) * approach)
+        });
+        let bed = authority.bed;
+        let next = Emission::update(
+            self.seed.unwrap_or_default(),
+            key,
+            self.dt,
+            old.as_ref().and_then(|p| p.emission.as_deref()),
+            authority,
+        );
+        let emission = if let Some(mut memory) = old.and_then(|p| p.emission) {
+            *memory = next;
+            memory
+        } else {
+            Box::new(next)
+        };
+        self.current.insert(
+            key,
+            Patch {
+                bed,
+                source: 0,
+                wind,
+                scar: Scar::default(),
+                fresh: false,
+                age: [UNREACHED; SAMPLES],
+                residue: [0.; SAMPLES],
+                emission: Some(emission),
             },
         );
     }
@@ -196,6 +268,7 @@ impl Fireline {
                         continue;
                     };
                     if peer.fresh
+                        || peer.emission.is_some()
                         || peer.scar.heat == 0.
                         || !peer.age[j].is_finite()
                         || !connected(h, peer.bed[j])

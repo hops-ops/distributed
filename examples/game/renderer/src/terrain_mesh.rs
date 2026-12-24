@@ -1,7 +1,10 @@
 //! The simulation samples a two-metre passage beyond every room edge.
 //! Rendering owns only the room's square: adjacent chunks meet at the
 //! same elevation without drawing two coplanar floors.
-use game_sim::{arena::HALF, mobpit::RoomTerrain};
+use game_sim::{
+    arena::HALF,
+    mobpit::{meadow::vertex_normal, RoomTerrain},
+};
 
 pub(crate) struct TerrainMesh {
     pub positions: Vec<f32>,
@@ -63,46 +66,6 @@ pub(crate) fn visible_terrain(terrain: &RoomTerrain) -> TerrainMesh {
         }
     }
     mesh
-}
-
-// Average the same upward triangle faces on both sides of the room edge.
-// Every visible vertex has a sample apron in the authoritative bed. Include
-// the apron faces in the normal even though the neighboring room draws them.
-// A cut cell contributes no faces, just as in visible_terrain.
-pub(crate) fn vertex_normal(terrain: &RoomTerrain, row: usize, col: usize) -> [f32; 3] {
-    let nx = usize::from(terrain.nx);
-    let ny = usize::from(terrain.ny);
-    let mut normal = [0.0f32; 3];
-    for j in row.saturating_sub(1)..=row.min(ny - 2) {
-        for i in col.saturating_sub(1)..=col.min(nx - 2) {
-            let start = j * nx + i;
-            let [a, b, c, d] =
-                [start, start + 1, start + nx, start + nx + 1].map(|k| terrain.heights[k]);
-            if [a, b, c, d].iter().any(|&h| h < -100.0) {
-                continue;
-            }
-            let corner = (row - j) * 2 + col - i;
-            // Same top-left to bottom-right diagonal and winding as the
-            // index buffer. Divide each cross product by the common cell
-            // spacing, preserving area weights without a redundant factor.
-            if corner != 2 {
-                normal[0] += a - b;
-                normal[1] += terrain.cell;
-                normal[2] += b - d;
-            }
-            if corner != 1 {
-                normal[0] += c - d;
-                normal[1] += terrain.cell;
-                normal[2] += a - c;
-            }
-        }
-    }
-    let length = normal.iter().map(|v| v * v).sum::<f32>().sqrt();
-    if length > 0.0 {
-        normal.map(|v| v / length)
-    } else {
-        [0.0, 1.0, 0.0]
-    }
 }
 
 #[cfg(test)]

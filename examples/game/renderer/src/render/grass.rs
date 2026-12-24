@@ -10,7 +10,7 @@ use distributed_game_three::three_rs_wasm::{
 use distributed_game_world::grass::{
     contact::{Contact, Imprint, SIZE, STEP},
     spike::{Form, Spike},
-    Density, BLADES, BLADE_ROWS,
+    Density, Season, BLADES, BLADE_ROWS,
 };
 
 // Distances at which the shader has completely merged the redundant rows.
@@ -20,7 +20,9 @@ const GROUPS: usize = 6144;
 const _: () = assert!(WORKGROUP == 64);
 const CAPACITY: usize = WORKGROUP * GROUPS;
 const WARNINGS: usize = game_sim::mobpit::MAX_MOBS * MAX_ROOMS;
-const WARNING_OFFSET: usize = 64 + MAX_ROOMS * 48;
+const SEASON_OFFSET: usize = 64;
+const ROOMS_OFFSET: usize = SEASON_OFFSET + 16;
+const WARNING_OFFSET: usize = ROOMS_OFFSET + MAX_ROOMS * 48;
 const FRAME_BYTES: usize = WARNING_OFFSET + 16 * (1 + WARNINGS);
 const CURVES: [Density; 3] = [
     Density {
@@ -430,6 +432,7 @@ impl Grass {
         gpu: &mut GpuApp,
         rooms: &mut HashMap<(i32, i32), RoomChunk>,
         focus: Vector3,
+        year: f32,
         dt: f32,
         reduced: bool,
     ) -> Result<(), String> {
@@ -493,6 +496,15 @@ impl Grass {
         {
             dst.copy_from_slice(&n.to_le_bytes());
         }
+        let [drying, autumn, winter_litter] = Season::at(year).parameters();
+        for (dst, n) in header[SEASON_OFFSET..ROOMS_OFFSET]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip([drying, autumn, winter_litter, year])
+        {
+            dst.copy_from_slice(&n.to_le_bytes());
+        }
         for (&(rx, ry), room) in rooms {
             if room.grass.tiles.is_empty() {
                 continue;
@@ -508,7 +520,7 @@ impl Grass {
                 .get(room.root)
                 .map_err(|e| e.to_string())?
                 .position;
-            let i = 64 + page * 48;
+            let i = ROOMS_OFFSET + page * 48;
             let values = [
                 [
                     origin.x as f32,

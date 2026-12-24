@@ -1,6 +1,6 @@
 /** World interactions use the normal command stream. All map coordinates
  * stay room-local until a projection, even on the outer edges of the world. */
-import { isPit, pitFields, PIT_WORLD } from '#mobpit';
+import { firePatchFields, isFirePatch, isPit, pitFields, PIT_WORLD } from '#mobpit';
 import type { RenderedEntity } from '@hops-ops/distributed/game';
 import { parseRoom } from './client.ts';
 import { habitatShortcut } from './habitat-heading.ts';
@@ -211,12 +211,19 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 			if (now - lastSample >= 100 || !info) {
 				lastSample = now;
 				const frames = [];
+				const patches = new Map<string, string[]>();
+				for (const row of rendered) {
+					if (row.stale || !isFirePatch(row)) continue;
+					const rows = patches.get(row.zoneId) ?? [];
+					rows.push(firePatchFields(row).data);
+					patches.set(row.zoneId, rows);
+				}
 				for (const row of rendered) {
 					if (!isPit(row) || row.stale) continue;
 					const at = parseRoom(row.zoneId);
 					if (!at) continue;
-					const { epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne } = pitFields(row);
-					frames.push({ rx: at[0], ry: at[1], epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne });
+					const { epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne, fireline } = pitFields(row);
+					frames.push({ rx: at[0], ry: at[1], epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne, fireline, firePatches: patches.get(row.zoneId) });
 				}
 				const packet = JSON.stringify(frames);
 				if (packet !== previous || now - refreshed > 1250) {

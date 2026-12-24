@@ -1,5 +1,5 @@
 //! Shared components for temples, settlements, and ruined thresholds.
-use super::{plan::Recipe, *};
+use super::*;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 mod buildings;

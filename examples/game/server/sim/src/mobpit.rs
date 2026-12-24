@@ -29,6 +29,8 @@ pub use field_guide::{
 mod storm_chart;
 pub use storm_chart::{storm_chart, StormChart, StormChartFn, StormPath, StormPoint, StormQuery};
 pub mod living;
+pub mod meadow;
+pub mod roads;
 mod skiff;
 use drainage::BASIN;
 use skiff::boat_swept_blocked;
@@ -279,6 +281,11 @@ impl RoomMovement {
 
     pub fn ground(&self) -> &Colliders {
         &self.ground
+    }
+
+    /// Survey the resident collision floor without regenerating room terrain.
+    pub fn terrain(&self) -> RoomTerrain {
+        RoomTerrain::from_heightfield(self.ground.terrain().expect("room collision floor"))
     }
 
     pub fn open(&self) -> u8 {
@@ -1715,6 +1722,22 @@ pub struct RoomTerrain {
 }
 
 impl RoomTerrain {
+    fn from_heightfield(field: &Heightfield) -> Self {
+        let (nx, ny) = field.size();
+        Self {
+            min_x: field.min()[0],
+            min_y: field.min()[1],
+            cell: field.cell(),
+            nx: nx as u16,
+            ny: ny as u16,
+            heights: field
+                .samples()
+                .iter()
+                .map(|&h| if h == HOLE { TERRAIN_HOLE } else { h })
+                .collect(),
+        }
+    }
+
     /// Ground elevation and slope in the exact triangle under a point. Use
     /// this for roots, wakes, footsteps and precipitation on a drawn room.
     pub fn surface(&self, x: f32, y: f32) -> Option<(f32, [f32; 2])> {
@@ -1753,19 +1776,7 @@ pub const TERRAIN_HOLE: f32 = -1000.0;
 #[game_pure(RoomTerrainFn)]
 pub fn terrain(room: &PitRoomContext) -> RoomTerrain {
     let field = room_terrain(room.seed, (room.x, room.y));
-    let (nx, ny) = field.size();
-    RoomTerrain {
-        min_x: field.min()[0],
-        min_y: field.min()[1],
-        cell: field.cell(),
-        nx: nx as u16,
-        ny: ny as u16,
-        heights: field
-            .samples()
-            .iter()
-            .map(|&h| if h == HOLE { TERRAIN_HOLE } else { h })
-            .collect(),
-    }
+    RoomTerrain::from_heightfield(&field)
 }
 
 /// A patch of floor around a point ([`floor_patch`]'s input): the polar

@@ -1,7 +1,8 @@
 //! A finite, weather-aware orchard search. It never opens a room or reads
 //! mutable player scars; those remain subject to live authority on arrival.
 use super::{
-    fuel_moisture, fuel_weather_at_altitude, uv, water_field, FuelSite, FuelSurvey, WaterField,
+    fuel_moisture, fuel_weather_at_altitude, uv, water_field, FuelSample, FuelSite, FuelSurvey,
+    WaterField,
 };
 use crate::mobpit::{
     pit_room, PitRoomContext, RoomMovement, StormQuery, GROUND_MASK, LASER_MASK, MAX_ROOM,
@@ -40,30 +41,28 @@ pub struct DryFuel {
     pub edge: bool,
 }
 
-fn available(ctx: &PitRoomContext, site: FuelSite, base: f32, seconds: u32) -> bool {
-    site.cover > 0.
-        && site.elevation > water_field(ctx, f64::from(seconds)).at(uv(site.point))
-        && fuel_weather_at_altitude(ctx, site.point, f64::from(seconds), site.altitude)
-            .ignition_block(base, base)
+fn available(ctx: &PitRoomContext, bed: FuelSample, seconds: u32) -> bool {
+    let seconds = f64::from(seconds);
+    bed.dry_at(water_field(ctx, seconds))
+        && fuel_weather_at_altitude(ctx, bed.point, seconds, bed.altitude)
+            .ignition_block(bed.moisture, bed.moisture)
             .is_none()
 }
 
-fn recent_strike(ctx: &PitRoomContext, site: FuelSite, base: f32, seconds: u32) -> bool {
-    super::orchard_strikes(ctx, site.point, seconds)
+fn recent_strike(ctx: &PitRoomContext, tree: FuelSite, bed: FuelSample, seconds: u32) -> bool {
+    super::orchard_strikes(ctx, tree.point, seconds)
         .into_iter()
         .flatten()
-        .any(|event| {
-            seconds.saturating_sub(event) < STRIKE_CAUTION && available(ctx, site, base, event)
-        })
+        .any(|event| seconds.saturating_sub(event) < STRIKE_CAUTION && available(ctx, bed, event))
 }
 
-fn horizon(ctx: &PitRoomContext, site: FuelSite, base: f32, second: u32) -> u8 {
+fn horizon(ctx: &PitRoomContext, tree: FuelSite, bed: FuelSample, second: u32) -> u8 {
     let mut dry = 0;
     for offset in (0..=FORECAST).step_by(usize::from(SAMPLE)) {
         let Some(t) = second.checked_add(u32::from(offset)) else {
             break;
         };
-        if !available(ctx, site, base, t) || recent_strike(ctx, site, base, t) {
+        if !available(ctx, bed, t) || recent_strike(ctx, tree, bed, t) {
             break;
         }
         dry = offset;
@@ -174,18 +173,11 @@ fn survey(
     movement: &RoomMovement,
     layout: &crate::mobpit::PitRoomLayout,
 ) -> FuelSurvey {
-    FuelSurvey::new(&ctx, layout, movement.sites(), |x, y| {
-        movement.ground().terrain()?.height_at([x, y]).map(|p| p.0)
-    })
+    let terrain = movement.terrain();
+    FuelSurvey::from_terrain(&ctx, layout, movement.sites(), &terrain, None)
 }
 
-fn edge_fuel(
-    ctx: PitRoomContext,
-    fuel: &FuelSurvey,
-    tree: FuelSite,
-    base: f32,
-    seconds: u32,
-) -> bool {
+fn edge_fuel(ctx: PitRoomContext, fuel: &FuelSurvey, tree: FuelSite, seconds: u32) -> bool {
     let wind = Front::at(ctx.seed, super::world(&ctx, tree.point), f64::from(seconds)).wind;
     let axis = usize::from(wind[1].abs() > wind[0].abs());
     let side = if wind[axis] < 0. { -1 } else { 1 };
@@ -196,7 +188,10 @@ fn edge_fuel(
     let cell = ROOM_SIZE / GRID as f32;
     let mut p = tree.point;
     p[axis] = side as f32 * (half - cell * 0.5);
-    if !available(&ctx, fuel.at(p), base, seconds) {
+    if fuel
+        .sample_at(fuel.at(p).point)
+        .is_none_or(|bed| !available(&ctx, bed, seconds))
+    {
         return false;
     }
     let next = PitRoomContext {
@@ -211,7 +206,8 @@ fn edge_fuel(
     let layout = pit_room(&next);
     let movement = RoomMovement::new(next);
     let fuel = survey(next, &movement, &layout);
-    available(&next, fuel.at(p), fuel_moisture(layout.biome), seconds)
+    fuel.sample_at(fuel.at(p).point)
+        .is_some_and(|bed| available(&next, bed, seconds))
 }
 
 /// One bounded, nearest-first search. Prefer durable dry windows, clear
@@ -250,10 +246,13 @@ pub fn dry_fuel(query: &StormQuery) -> DryFuel {
         }
         let fuel = survey(ctx, &movement, &layout);
         let site = fuel.at(point);
-        if site.point != point || !site.tree || site.cell(&ctx, point, layout.biome).fuel <= 0.005 {
+        if site.point != point || !site.tree {
             continue;
         }
-        let dry_seconds = horizon(&ctx, site, base, query.second);
+        let Some(bed) = fuel.sample_at(point) else {
+            continue;
+        };
+        let dry_seconds = horizon(&ctx, site, bed, query.second);
         if dry_seconds < SAMPLE {
             continue;
         }
@@ -261,7 +260,7 @@ pub fn dry_fuel(query: &StormQuery) -> DryFuel {
         let Some(direct) = approach(&movement, field, site) else {
             continue;
         };
-        let edge = edge_fuel(ctx, &fuel, site, base, query.second);
+        let edge = edge_fuel(ctx, &fuel, site, query.second);
         let candidate = DryFuel {
             found: true,
             x: ctx.x,
@@ -321,10 +320,10 @@ mod tests {
             assert_eq!(movement.sites().tree, Some(point));
             let fuel = survey(ctx, &movement, &layout);
             let tree = fuel.at(point);
-            let base = fuel_moisture(layout.biome);
+            let bed = fuel.sample_at(point).unwrap();
             assert!(tree.tree && tree.point == point);
-            assert!(available(&ctx, tree, base, query.second));
-            assert_eq!(horizon(&ctx, tree, base, query.second), result.dry_seconds);
+            assert!(available(&ctx, bed, query.second));
+            assert_eq!(horizon(&ctx, tree, bed, query.second), result.dry_seconds);
             assert!(
                 approach(&movement, water_field(&ctx, f64::from(query.second)), tree).is_some()
             );

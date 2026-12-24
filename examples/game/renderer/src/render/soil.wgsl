@@ -99,9 +99,16 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // gradients win as the road descends to a landing.
     let behind_shore=(1.-smoothstep(.045,.67,pale))*smoothstep(.032,.275,height+ridge*.61);
     var verge=0.;
-    if behind_shore>.002 {
+    var burnable=burn_data[0]!=0u && height>0.;
+    if behind_shore>.002 || burnable {
         let point=verge_point(s.position.xz*vec2(1.,-1.));
-        verge=verge_profile(point,verge_page(point.room),verge_side(point.local));
+        let page=verge_page(point.room);
+        if behind_shore>.002 {
+            verge=verge_profile(point,page,verge_side(point.local));
+        }
+        // The noisy edge of a hot verge may reach the compacted shoulder.
+        // Its interpolation must never light a joint under a paving stone.
+        if burnable {burnable=verge_core(page,point.local)!=255u;}
     }
     road_surface=vec2(0.);
     if verge>0. {
@@ -161,25 +168,40 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let frozen=clamp(.67*bank.y+.39*bank.z,0.,1.);
     let foam=mix(stranded,frozen,bank.w);
     var ground=mix(sand,vec3(.82,.94,.92),foam);
-    if burn_data[0]!=0u && height>0. {
+    if burnable {
         // Fresh soot is black, the cooler leeward pockets retain pale ash.
         // Keep the mineral and relief detail underneath. Wet banks extinguish
         // the glowing fragments independently of the old charcoal stain.
         let grit=clamp((fine-.84)*5.,-1.,1.);
         let streaks=clamp(mottling*.63+(soil-.84)*2.4,-1.,1.);
         let burn=fire_ground(p,grit,streaks)*smoothstep(0.,.11,height);
-        frost*=1.-smoothstep(.03,.35,burn.y);
-        let charred=smoothstep(.035,.89,burn.x*(1.+.25*grit+.13*mottling));
-        let ash=smoothstep(-.26,.84,streaks-.54*grit+.31*stones.z)*(1.-.68*burn.y);
-        let carbon=mix(vec3(.035,.022,.020),vec3(.27,.25,.23),ash*.87);
-        let black=carbon*relief*(.84+.14*grit+.18*stones.w)*(1.-.46*wet);
-        let crust=mix(ground*vec3(.56,.37,.21),black,smoothstep(.03,.48,burn.x));
-        ground=mix(ground,crust,charred*.96);
-        let pulse=.71+.29*sin(climate.field.x*4.8+21.*soil+streaks*4.);
-        let cracks=1.-smoothstep(.008,.09,abs(soil-fine-.076));
-        let firelight=burn.y*burn.y;
-        let coal=firelight*(.073+cracks*cracks*smoothstep(.07,.71,grit)*1.96);
-        cinders=vec2(charred,coal*pulse*(1.-wet)*(.48+.52*detail));
+        if any(burn.xyz>vec3(0.)) {
+            frost*=1.-smoothstep(.03,.35,burn.y);
+            let charred=smoothstep(.035,.89,burn.x*(1.+.25*grit+.13*mottling));
+            let ash=smoothstep(-.26,.84,streaks-.54*grit+.31*stones.z)*(1.-.68*burn.y);
+            let carbon=mix(vec3(.035,.022,.020),vec3(.27,.25,.23),ash*.87);
+            // Integer cycles across the 1280 m wrapped texture domain.
+            let flakes=.50+.50*sin(14.20098054*p.x+12.30129873*p.y+9.3*mottling+3.5*grit);
+            let rubble=mix(1.,.82+.36*flakes,burn.w);
+            let black=carbon*relief*(.84+.14*grit+.18*stones.w)*(1.-.46*wet)*rubble;
+            let crust=mix(ground*vec3(.56,.37,.21),black,smoothstep(.03,.48,burn.x));
+            ground=mix(ground,crust,charred*.96);
+            let pulse=.71+.29*sin(climate.field.x*4.8+21.*soil+streaks*4.);
+            let cracks=1.-smoothstep(.008,.09,abs(soil-fine-.076));
+            let warmth=smoothstep(.36,.88,burn.y);
+            let firelight=burn.z*burn.z;
+            let coal_legacy=firelight*(.073+cracks*cracks*smoothstep(.07,.71,grit)*1.96);
+            // Oxidation lingers in narrow pockets as the gas front recedes.
+            // Let the points shrink into the dark ash without brightening
+            // the entire spent field or turning residual heat into flame.
+            let pocket=flakes*.55+grit*.32+.24*stones.w;
+            let bed=.026+.077*smoothstep(.39,.85,pocket);
+            let incandescence=smoothstep(.004,.22,burn.z);
+            let ember=cracks*cracks*smoothstep(.71-.32*incandescence,1.-.24*incandescence,pocket);
+            let coal_wild=warmth*bed+sqrt(burn.z)*(.035+incandescence*3.6*ember);
+            let coal=mix(coal_legacy,coal_wild,burn.w);
+            cinders=vec2(charred,coal*pulse*(1.-wet)*(.48+.52*detail));
+        }
     }
     soil_weather=vec2(frost,wet);
     let powder=mix(vec3(.46,.61,.76),vec3(.85,.91,.97),.29+.63*lee)

@@ -12,11 +12,11 @@ struct Finish {
 }
 
 impl Finish {
-    fn at(road: &RoadNetwork, tile: usize) -> Self {
-        let class = road.tiles[tile];
+    fn at(tiles: &[u8], plaza: [f32; 2], tile: usize) -> Self {
+        let class = tiles[tile];
         Self {
             class,
-            inlay: class == 3 && (1.0..1.48).contains(&distance(tile_center(tile), road.plaza)),
+            inlay: class == 3 && (1.0..1.48).contains(&distance(tile_center(tile), plaza)),
         }
     }
 
@@ -279,19 +279,30 @@ impl Outline {
     }
 }
 
-pub(super) fn emit(
+pub(crate) fn emit(
     road: &RoadNetwork,
     mesh: &mut Architecture,
     ground: &RoomTerrain,
     palette: &Palette,
     seed: u32,
 ) -> Dressing {
+    emit_tiles(road.tiles(), road.plaza(), mesh, ground, palette, seed)
+}
+
+pub(super) fn emit_tiles(
+    tiles: &[u8],
+    plaza: [f32; 2],
+    mesh: &mut Architecture,
+    ground: &RoomTerrain,
+    palette: &Palette,
+    seed: u32,
+) -> Dressing {
     let mut sites = Vec::new();
-    let mut owner = vec![usize::MAX; road.tiles.len()];
+    let mut owner = vec![usize::MAX; tiles.len()];
     let mut dressing = Dressing::default();
-    let mut claimed = vec![false; road.tiles.len()];
-    for tile in 0..road.tiles.len() {
-        let finish = Finish::at(road, tile);
+    let mut claimed = vec![false; tiles.len()];
+    for tile in 0..tiles.len() {
+        let finish = Finish::at(tiles, plaza, tile);
         if finish.class == 0 || claimed[tile] {
             continue;
         }
@@ -325,7 +336,7 @@ pub(super) fn emit(
                     && candidate.col + cols <= TILES
                     && candidate
                         .tiles()
-                        .all(|i| !claimed[i] && road.tiles[i] != 0 && !Finish::at(road, i).inlay)
+                        .all(|i| !claimed[i] && tiles[i] != 0 && !Finish::at(tiles, plaza, i).inlay)
                     && candidate.bed_is_planar(ground)
                 {
                     patch = candidate;

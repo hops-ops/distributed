@@ -82,6 +82,9 @@ use glam::DVec3 as Vector3;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/lightning/model.rs"]
 mod lightning_model;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/wildfire/incident.rs"]
+mod wildfire_incident;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod habitat;

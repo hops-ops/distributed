@@ -274,7 +274,7 @@ coverage and detailed implementation limits.
 | Settlements, masonry, local facades and materials | [Architecture](ports/architecture.md), [materials](ports/caldera.md) |
 | Solar atmosphere, clouds, spatial rain and snow, lightning and tornadoes | [Weather](ports/weather.md), [precipitation](ports/precipitation.md), [storms](ports/storm.md) |
 | Spectral waves, drainage, shore wetness, breaking surf, ice, underwater optics and vessel wakes | [Water](ports/water.md) |
-| Wildfire, aged lightning scars, ember handoff, lava, ash and metalworking | [Fire](ports/fire.md), [seams](ports/seams.md) |
+| Wildfire, aged lightning scars, ember handoff, lava, ash and metalworking | [Fire](ports/fire.md), [fuel and burnout measurements](ports/fire-behavior.md), [seams](ports/seams.md) |
 | Rust stereo weather, thunder, water and workshop audio in an AudioWorklet | [Sound](ports/sound.md) |
 
 See [port evaluation](ports/evaluation.md) for integration coverage, performance
@@ -300,7 +300,8 @@ Blocked workers or unavailable storage fall back to pure generation on the
 main thread. Atlas/map previews do not create live room subscriptions.
 
 An authority stores its room snapshot, including combat, crops, ice, workshop
-and wildfire state. A durable seam cell merges expiring fractures and embers
+and per-metre wildfire state. Live rooms exchange brief ground contact and
+one-shot water disks. A durable seam cell merges expiring fractures and embers
 without starting cold-room tick chains. Cached renderer observations age when
 a room leaves observation. The next authority snapshot reconciles them.
 See [seams](ports/seams.md).
