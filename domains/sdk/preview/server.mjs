@@ -247,6 +247,7 @@ export async function startPreview({
   const scenarioIds = (contract?.workflow?.scenarios ?? []).map(story => story.id);
   async function scenario(id) {
     if (!scenarioIds.includes(id)) throw new Error('Unknown preview scenario');
+    if (contract.workflow.sharedHost) return backend;
     if (!scenarios.has(id)) {
       const pending = startWorkflowHost(contract.title, createRequire(resolve(root, 'package.json')), id);
       scenarios.set(id, pending);

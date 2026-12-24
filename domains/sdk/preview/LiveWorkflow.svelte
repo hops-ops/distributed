@@ -12,6 +12,8 @@
   let working = $state(false);
   let status = $state('');
   let problem = $state('');
+  let readError = $state('');
+  let revision = 0;
   const abort = new AbortController();
   let currentInput = previousValue();
 
@@ -21,16 +23,33 @@
   }
 
   async function load(input, trace = true) {
-    const requests = [runPreviewOperation(endpoint + '/playground', read, readVariables(input), { trace, signal: abort.signal })];
+    // Owner-filtered models are queried with each participant's own session.
+    const actors = workflow.readActors ?? ['alice'];
+    const requests = actors.map(actor => runPreviewOperation(
+      endpoint + '/playground' + (actor === 'alice' ? '' : '/' + actor),
+      read, readVariables(input), { trace, signal: abort.signal }
+    ));
     for (const operation of workflow.reads ?? []) {
-      requests.push(runPreviewOperation(endpoint + '/playground', operation, {}, { trace, signal: abort.signal }));
+      for (const actor of operation.actors ?? ['alice']) {
+        requests.push(runPreviewOperation(endpoint + '/playground' + (actor === 'alice' ? '' : '/' + actor),
+          operation, {}, { trace, signal: abort.signal }));
+      }
     }
-    const data = Object.assign({}, ...await Promise.all(requests));
-    const result = data[workflow.result];
-    const rows = Array.isArray(result) ? result : result == null ? [] : [result];
+    const responses = await Promise.all(requests);
+    const data = {};
+    for (const response of responses) {
+      for (const [table, entries] of Object.entries(response)) {
+        if (Array.isArray(entries)) (data[table] ??= []).push(...entries);
+      }
+    }
+    const rows = responses.slice(0, actors.length).flatMap(response => response[workflow.result] ?? []);
     return workflow.join ? rows.map(row => ({
       ...row,
-      ...Object.fromEntries(Object.entries(workflow.join).map(([key, table]) => [key, data[table] ?? []]))
+      ...Object.fromEntries(Object.entries(workflow.join).map(([key, table]) => {
+        const field = workflow.joinOn?.[key];
+        const related = data[table] ?? [];
+        return [key, field ? related.filter(entry => entry[field] === row[field]) : related];
+      }))
     })) : rows;
   }
 
@@ -42,11 +61,14 @@
       try {
         if (!working) {
           const input = currentInput;
+          const started = revision;
           const result = await load(input, first);
+          if (revision !== started || abort.signal.aborted) return;
+          readError = '';
           if (!abort.signal.aborted && !working && input === currentInput && JSON.stringify(rows) !== JSON.stringify(result)) rows = result;
         }
       } catch (error) {
-        if (!abort.signal.aborted && first) problem = error.message;
+        if (!abort.signal.aborted && !working) readError = error.message;
       } finally {
         first = false;
         if (!abort.signal.aborted) timer = setTimeout(refresh, 800);
@@ -64,13 +86,18 @@
   async function apply(raw, commandId = createUiCommandId(), action, actor = 'alice', payload) {
     if (working) throw new Error('The previous command is still running');
     const input = raw.trim();
-    if (!input) return;
+    if (!input) {
+      problem = 'Enter a non-empty value.';
+      throw new Error(problem);
+    }
+    revision++;
     working = true;
     problem = '';
     status = 'Sending command…';
     try {
       const prior = JSON.stringify(await load(input, false));
       const operation = action && workflow.actions?.[action] ? workflow.actions[action] : write;
+      if (action && workflow.mutation && operation === write) throw new Error('Unknown command ' + action);
       const commandInput = operation.input ?? workflow.input;
       await runPreviewOperation(endpoint + '/graphql' + (actor === 'alice' ? '' : '/' + actor), operation, {
         commandId,
@@ -84,7 +111,7 @@
       status = 'Waiting for the read model…';
       for (let attempt = 0; attempt < 32 && !abort.signal.aborted; attempt++) {
         const candidate = await load(input, false);
-        if (candidate.length && JSON.stringify(candidate) !== prior) {
+        if (JSON.stringify(candidate) !== prior) {
           rows = await load(input);
           status = 'Projected update';
           return;
@@ -130,7 +157,7 @@
       </form>
     {/if}
     {#if status}<p class="status" role="status">{status}</p>{/if}
-    {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+    {#if problem || readError}<p class="problem" role="alert">{problem || readError}</p>{/if}
   </div>
 
   <section aria-label={workflow.resultLabel}>
@@ -144,7 +171,8 @@
       {#each rows as row}
         <dl>
           {#each Object.entries(workflow.fields) as [field, label]}
-            <div><dt>{label}</dt><dd>{format(row[field], field)}</dd></div>
+            {@const content = format(row[field], field)}
+            <div class:wide={String(content).length > 56}><dt>{label}</dt><dd>{content}</dd></div>
           {/each}
         </dl>
       {:else}
@@ -175,7 +203,17 @@
     --commerce-accent: #31543b;
     --commerce-radius: .55rem;
   }
-  .action { padding-bottom: 1.5rem; border-bottom: 1px solid #d0d5c6; }
+  .action :global(.dui-stack) { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+  .action :global(.dui-row) { flex-wrap: wrap; }
+  .action :global(.dui-row > label) { flex: 1 1 9rem; min-width: 0; }
+  .action :global(.dui-card + .dui-card) { margin-top: .85rem; }
+  .action :global(.dui-stack > h3) { margin: .3rem 0; }
+  .action :global(.dui-input), .action :global(.dui-select) { display: block; min-width: 0; margin-top: .2rem; }
+  .action :global(.dui-stack > .dui-btn) { justify-self: start; }
+  .action :global(fieldset) { min-inline-size: 0; }
+  .wide { grid-column: 1 / -1; }
+  .wide dd { font: .78rem/1.55 ui-monospace, monospace; }
+  .action { overflow-wrap:anywhere; padding-bottom: 1.5rem; border-bottom: 1px solid #d0d5c6; }
   label { display: block; font-weight: 600; margin-bottom: .5rem; }
   .controls { display: flex; align-items: stretch; flex-wrap: wrap; gap: .6rem; }
   input, button { font: inherit; border-radius: .25rem; padding: .55rem .75rem; }

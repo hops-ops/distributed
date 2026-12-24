@@ -35,6 +35,7 @@ export async function startWorkflowHost(name, tools, scenario = 'live') {
   let endpoint;
   let role;
   let observerRole;
+  let carolRole;
   let inspection;
   const projections = [];
   const timeout = AbortSignal.timeout(10_000);
@@ -42,6 +43,7 @@ export async function startWorkflowHost(name, tools, scenario = 'live') {
     endpoint = await Promise.race([
       (async () => {
         for await (const line of createInterface({ input: child.stdout, signal: timeout })) {
+          if (line.startsWith('CAROL_ROLE ')) carolRole = line.slice(11);
           if (line.startsWith('ROLE ')) role = line.slice(5);
           if (line.startsWith('OBSERVER_ROLE ')) observerRole = line.slice(14);
           if (line.startsWith('ARCHITECTURE ')) inspection = JSON.parse(line.slice(13));
@@ -63,9 +65,21 @@ export async function startWorkflowHost(name, tools, scenario = 'live') {
     projections,
     inspection,
     async request(path, body) {
+      if (name === 'assets' && path === '/__preview/upload') {
+        const response = await fetch(endpoint + '/upload', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body), signal: AbortSignal.timeout(5_000)
+        });
+        return { status: response.status, result: await response.json() };
+      }
       const [, mode, actor = 'alice'] = /^\/__preview\/(graphql|playground)(?:\/(alice|bob|carol))?$/.exec(path) ?? [];
       if (!mode) return { status: 404, result: { errors: [{ message: 'Unknown preview route' }] } };
-      const token = await new SignJWT({ roles: [mode === 'playground' ? observerRole ?? role : role] })
+      const actorRole = actor === 'carol' ? carolRole ?? role : role;
+      const token = await new SignJWT({
+        roles: [mode === 'playground' ? observerRole ?? role : actorRole],
+        email: actor + '@example.test',
+        email_verified: true
+      })
         .setProtectedHeader({ alg: 'ES256', kid: jwk.kid })
         .setIssuer(issuer)
         .setAudience(name)
