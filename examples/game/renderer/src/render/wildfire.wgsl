@@ -89,8 +89,8 @@ fn wild_lobe(p:vec3<f32>, src:WildParcel, wind:vec2<f32>, seed:f32, t:f32, last:
     let ember=smoothstep(.87,.99,wild_hash(floor(grid)))*
         (1.-smoothstep(.052,.21,length(fleck*vec3(1.,.44,1.))))*
         smoothstep(.08,.33,h)*cap*(1.-smoothstep(.36,.70,radius));
-    let f=hot*(flame*4.68+ember*18.);
-    let s=smoke*(2.45+1.85*src.state.z)*(.54+.49*hot);
+    let f=hot*(flame*3.03+ember*18.);
+    let s=smoke*(2.08+1.74*src.state.z)*(.51+.49*hot);
     let density=f+s;
     let tint=(haze*s+(fire+vec3(1.9,.43,.02)*ember)*f)/max(.0001,density);
     return vec4(tint,density);

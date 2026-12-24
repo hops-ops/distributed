@@ -206,6 +206,12 @@ impl FuelSurvey {
         self.sites[Scar::index(uv(point))]
     }
 
+    /// The existing one-metre support heights, ordered by local y then x.
+    /// A missing or obstructed support sample has a height of negative infinity.
+    pub fn support_samples(&self, index: usize) -> Option<&[f32; SAMPLES]> {
+        self.samples.get(index)
+    }
+
     /// Ground-level exposure to the actual flame, not the smoke volume.
     /// Inundated, obstructed and overhead support samples cannot burn a
     /// traveller. The cached one-metre samples bound work per actor.

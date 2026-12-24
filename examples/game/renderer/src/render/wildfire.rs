@@ -2,11 +2,15 @@
 //! rooms own no GPU fire resources. Each occupied cell chooses a stable site
 //! and contributes at most one volume, sound and point-light candidate.
 use super::*;
-use crate::scorch;
-use distributed_game_world::ecology::{woodland::Scar, Front};
+use crate::{burn_sites, scorch};
+use distributed_game_world::{
+    combustion::fireline::{Fuel, Key},
+    ecology::{woodland::Scar, Front},
+};
 use game_sim::{grid, mobpit::living};
 
 mod firebrands;
+mod front;
 
 const BURNS: usize = 18;
 const CLOUDS: usize = 11;
@@ -22,7 +26,18 @@ struct Parcel {
     flow: [f32; 2],
 }
 
+struct Burn {
+    id: u32,
+    key: Key,
+    origin: Vector3,
+    site: living::FuelSite,
+    scar: Scar,
+    flow: [f32; 2],
+}
+
 pub(super) struct Wildfire {
+    front: front::FireBed,
+    cells: Vec<Burn>,
     slots: Vec<Object3D>,
     trails: firebrands::Trails,
     params: GpuBuffer,
@@ -112,6 +127,8 @@ impl Wildfire {
         let scorch = GpuBuffer::zeroed(gpu.renderer(), scorch::BYTES as u64, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
         Ok(Self {
+            front: front::FireBed::new(gpu, climate).await?,
+            cells: Vec::new(),
             scorch,
             survey: scorch::Survey::default(),
             slots,
@@ -130,9 +147,12 @@ impl Wildfire {
         rooms: &mut HashMap<(i32, i32), RoomChunk>,
         listener: Vector3,
         clock: &life::Clock,
+        dt: f32,
     ) -> Result<(), String> {
         self.trails.advance(gpu, rooms, listener, clock)?;
-        self.survey.begin();
+        let seed = rooms.values().next().map_or(0, |r| r.context.seed);
+        self.survey.begin(seed, dt);
+        self.cells.clear();
         self.burns.clear();
         self.ash.clear();
         self.emitters.clear();
@@ -154,31 +174,37 @@ impl Wildfire {
                 continue;
             }
             let ctx = &room.context;
-            self.survey.record(ctx.x, ctx.y, &room.living.trees, |i| {
-                burn_point(room, i).map(|(point, _)| point)
-            });
             for (index, site, scar) in survey(room) {
-                if scar.heat <= 0. {
-                    continue;
-                }
-                let [x, y] = site.point;
-                let ground = site.elevation;
-                let foot = origin + Vector3::new(x.into(), ground.into(), -f64::from(y));
-                let distance = foot.distance(listener);
-                if distance > 52. {
-                    continue;
-                }
-                let id = grid::mix(ctx.seed, 9973 + index as u32, ctx.x, ctx.y);
-                let w = Front::at(ctx.seed, living::world(ctx, [x, y]), t);
-                let flow = [w.wind[0], -w.wind[1]];
-                let [width, rise] = site.volume(scar.heat).map(f64::from);
-                self.burns.push(Parcel {
-                    id,
-                    distance,
-                    position: foot + Vector3::new(0., rise - 0.1, 0.),
-                    scale: Vector3::new(width, rise, width),
-                    params: [0., scar.heat, scar.char, grid::unit(id) * 113.],
-                    flow,
+                let key = scorch::key(ctx.x, ctx.y, index);
+                let [x, y] = scorch::corner(key);
+                let wind = if scar.heat > 0. {
+                    Front::at(ctx.seed, living::world(ctx, site.point), t).wind
+                } else {
+                    [0.; 2]
+                };
+                let bed = burn_sites::bed(
+                    fuel(room),
+                    index,
+                    room.living.field,
+                    |p| room.settlement.as_ref().is_some_and(|s| s.roads.covers(p)),
+                    room.layout.open,
+                );
+                self.survey.fireline.observe(
+                    key,
+                    Fuel {
+                        bed,
+                        wind,
+                        scar,
+                        anchor: [site.point[0] - x, site.point[1] - y],
+                    },
+                );
+                self.cells.push(Burn {
+                    key,
+                    site,
+                    scar,
+                    origin,
+                    flow: [wind[0], -wind[1]],
+                    id: grid::mix(ctx.seed, 9973 + index as u32, ctx.x, ctx.y),
                 });
             }
             if let Some(avalanche) = &mut room.avalanche {
@@ -220,6 +246,57 @@ impl Wildfire {
                 }
             }
         }
+        self.survey.fireline.finish();
+        let eye = gpu
+            .scene()
+            .get(gpu.camera_node())
+            .map_err(|e| e.to_string())?
+            .position;
+        for cell in &self.cells {
+            let patch = self.survey.record(cell.key);
+            if cell.scar.heat <= 0. {
+                continue;
+            }
+            // Keep the expensive smoke columns at the surveyed fuel sites.
+            // Their ignition follows the local advancing front, including
+            // on the far side of a portal. A solitary tree can carry fire
+            // even where no square metre supports a whole stand of grass.
+            let heat = if let Some(patch) = patch {
+                self.front.gather(cell, patch, eye);
+                patch.source_heat()
+            } else if cell.site.tree {
+                cell.scar.heat
+            } else {
+                continue;
+            };
+            if heat < 0.035 {
+                continue;
+            }
+            let [x, y] = cell.site.point;
+            let foot =
+                cell.origin + Vector3::new(x.into(), cell.site.elevation.into(), -f64::from(y));
+            let distance = foot.distance(listener);
+            if distance > 52. {
+                continue;
+            }
+            let [width, rise] = cell.site.volume(heat).map(f64::from);
+            self.burns.push(Parcel {
+                id: cell.id,
+                distance,
+                position: foot + Vector3::new(0., rise - 0.1, 0.),
+                scale: Vector3::new(width, rise, width),
+                params: [0., heat, cell.scar.char, grid::unit(cell.id) * 113.],
+                flow: cell.flow,
+            });
+        }
+        self.front.draw(gpu, now)?;
+        // Cold charcoal and the last cleared patch must reach the soil and
+        // grass compute passes even after the final smoke volume retires.
+        if let Some(bytes) = self.survey.update() {
+            self.scorch
+                .write(gpu.renderer(), 0, bytes)
+                .map_err(|e| e.to_string())?;
+        }
         for (items, cap) in [(&mut self.burns, BURNS), (&mut self.ash, CLOUDS)] {
             items.sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance).then(a.id.cmp(&b.id)));
             items.truncate(cap);
@@ -260,11 +337,6 @@ impl Wildfire {
                 .get_mut(slot)
                 .map_err(|e| e.to_string())?
                 .visible = false;
-        }
-        if let Some(bytes) = self.survey.update() {
-            self.scorch
-                .write(gpu.renderer(), 0, bytes)
-                .map_err(|e| e.to_string())?;
         }
         self.visible = n;
         if n > 0 {

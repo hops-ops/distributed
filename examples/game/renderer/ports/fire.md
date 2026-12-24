@@ -73,9 +73,20 @@ saved fuel moisture. It generates no new burning heat or ember relay. The
 stored strike timestamp prevents replay after dousing or restart. Durable
 ember deliveries and ice fractures are described in [seams.md](seams.md).
 
-The WebGPU wildfire renderer uses at most 18 local flame volumes and 11 ash
-volumes from one resident pool. Flame origins follow surveyed trees, crops or
-seeded vegetation. The separate volcanic ash run uses a seeded `AshFlow`
+The WebGPU renderer reconstructs a moving front inside the cells the room
+reports as burning. The shared Rust `Fireline` follows connected one-metre
+fuel samples across room edges. Wind changes the arrival time. Water, cliffs,
+walls and paving interrupt the path. A separate ignition can start a new
+front. Dousing clears heat immediately. The grass and soil read the same
+heat and char field, so the grass disappears as the flames reach it. These
+presentation timings leave damage, ignition and recovery on the server.
+
+One instanced draw covers the advancing flames within 48 m of the camera,
+with space for 8,192 roots. The shared burn field uses at most 84,100 bytes
+across 25 rooms and skips uploads on unchanged frames. The renderer also
+uses at most 18 local flame volumes and 11 ash volumes from one resident
+pool. Flame origins follow surveyed trees, crops or seeded vegetation.
+The separate volcanic ash run uses a seeded `AshFlow`
 route over the lava cut with a moving basal head, rising backwash and trailing
 billows. Rain reduces its intensity and wind bends the suspended cloud.
 Reduced motion holds the ash phase. The cut retains its surveyed collision

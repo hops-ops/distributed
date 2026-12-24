@@ -2902,8 +2902,13 @@ impl Inner {
                 }),
                 self.follow,
             )?;
-            env.wildfire
-                .advance(&mut self.gpu, &mut self.rooms, self.follow, &self.clock)?;
+            env.wildfire.advance(
+                &mut self.gpu,
+                &mut self.rooms,
+                self.follow,
+                &self.clock,
+                (dt_ms * 0.001).clamp(0., 0.1) as f32,
+            )?;
             env.grass.advance(
                 &mut self.gpu,
                 &mut self.rooms,

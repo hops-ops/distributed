@@ -134,8 +134,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         ground=mix(ground,crust,charred*.96);
         let pulse=.71+.29*sin(climate.field.x*4.8+21.*soil+streaks*4.);
         let cracks=1.-smoothstep(.008,.09,abs(soil-fine-.076));
-        let coal=burn.y*burn.y*(.022+cracks*cracks*smoothstep(.14,.71,grit)*1.7);
-        cinders=vec2(charred,coal*pulse*(1.-wet)*detail);
+        let firelight=burn.y*burn.y;
+        let coal=firelight*(.073+cracks*cracks*smoothstep(.07,.71,grit)*1.96);
+        cinders=vec2(charred,coal*pulse*(1.-wet)*(.48+.52*detail));
     }
     soil_weather=vec2(frost,wet);
     let powder=mix(vec3(.46,.61,.76),vec3(.85,.91,.97),.29+.63*lee)

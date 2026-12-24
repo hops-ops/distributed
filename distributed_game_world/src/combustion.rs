@@ -75,6 +75,8 @@ mod tests {
 
 mod catalog;
 #[cfg(feature = "presentation")]
+pub mod fireline;
+#[cfg(feature = "presentation")]
 mod fixture;
 mod source;
 mod spread;

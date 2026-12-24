@@ -1,31 +1,35 @@
-// A cell can be part river, part hillside. Centre each irregular patch
-// on the dry fuel point, then join the ash across adjacent cells. Fetch
-// the wrapped address but measure distance in unwrapped metres so even
-// the -1/0 room transition samples the other side of the fire.
+// The same continuous field clips living stems and paints the soil beneath.
+// Wrapping each neighbour separately interpolates across signed room edges.
+fn burn_at(q:vec2<i32>)->vec2<f32>{
+    let wrapped=(q+1280)%1280;
+    let room=wrapped/40;
+    let page=burn_data[1u+u32(room.y*32+room.x)];
+    if page==0u {return vec2(0.);}
+    let local=wrapped%40;
+    let index=u32(local.y*40+local.x);
+    let pair=unpack4x8unorm(burn_data[page+(index>>1u)]);
+    return select(pair.xy,pair.zw,(index&1u)!=0u);
+}
+
 fn fire_ground(p:vec2<f32>,grain:f32,drift:f32)->vec2<f32>{
-    let seed=floor(p*.25);
-    var cover=vec2(0.);
-    for(var dy=-1;dy<=1;dy++){
-        for(var dx=-1;dx<=1;dx++){
-            let index=vec2<i32>(seed)+vec2(dx,dy);
-            let wrapped=((index%320)+320)%320;
-            let room=wrapped/10;
-            let tile=burn_data[1u+u32(room.y*32+room.x)];
-            if tile==0u {continue;}
-            let local=wrapped%10;
-            let word=burn_data[tile+u32(local.y*10+local.x)];
-            if word==0u {continue;}
-            let item=unpack4x8unorm(word);
-            let delta=p-(vec2<f32>(index)+item.xy)*4.;
-            let distance=length(delta);
-            // The radii remain below the four-metre lookup reach, even
-            // at the roughest edge or when a tree sits astride a boundary.
-            let radius=clamp(2.29+.74*drift+grain*.83,.93,3.08);
-            let scar=max(item.z,item.w*.72);
-            let amount=scar*(1.-smoothstep(.33*radius,radius+.67,distance));
-            let coal=item.w*(1.-smoothstep(.26,radius*.83,distance));
-            cover=max(cover,vec2(amount,coal));
-        }
+    // A stationary ripple in the edge breaks up the metre lattice. It is
+    // bounded so that a full sample of wet ground remains a firebreak.
+    // Most rooms are cold. Away from a doorway the local page alone
+    // can reject every root without touching its three neighbours.
+    let room=vec2<i32>(floor(p/40.));
+    let page=(room+32)%32;
+    let inner=abs(p-vec2<f32>(room)*40.-20.);
+    if burn_data[1u+u32(page.y*32+page.x)]==0u && max(inner.x,inner.y)<19. {
+        return vec2(0.);
     }
-    return cover;
+    let wave=p*.78539816;
+    let curl=sin(2.*wave.yx+sin(wave*3.));
+    let q=p-.5+.285*curl+.17*vec2(grain,drift);
+    let corner=vec2<i32>(floor(q));
+    let f=fract(q);
+    let south=mix(burn_at(corner),burn_at(corner+vec2(1,0)),f.x);
+    let north=mix(burn_at(corner+vec2(0,1)),burn_at(corner+vec2(1,1)),f.x);
+    let cell=mix(south,north,f.y);
+    let edge=smoothstep(.03,.92,cell.x);
+    return vec2(mix(cell.x,edge,.62),cell.y);
 }

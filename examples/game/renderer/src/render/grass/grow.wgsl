@@ -81,8 +81,11 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     let dew = deposition(root);
     let pressed = impression(xz);
     var fire = 0.;
+    var heat = 0.;
     if burn_data[0]!=0u {
-        fire = fire_ground(phase,(bunch-.5)*.8,(tuft-.5)*.6).x;
+        let burn = fire_ground(phase,(bunch-.5)*.8,(tuft-.5)*.6);
+        fire = burn.x;
+        heat = burn.y;
     }
     let thickness = (1.-smoothstep(.72,1.,rank))*(1.-smoothstep(.76*curve.w,curve.w,distance));
     let live = thickness*(1.-smoothstep(.13,.79,fire))*(1.-smoothstep(.36,1.03,dew.x)*.93);
@@ -131,6 +134,12 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     tint = regional_color(tint,climate.region_canopy.xyz,.72);
     tint *= (1.-dew.y*.23)*(1.-.78*fire)*(.79+.36*v.y);
     tint = mix(tint,vec3(.5,.59,.61),dew.x*dew.x*.83);
+    if heat > .015 {
+        // Dry to straw and catch reflected light while the moving edge
+        // shortens the blade. A cold scar never lights regrowth.
+        let lit = smoothstep(.012,.64,heat);
+        tint = mix(tint,vec3(.82,.28,.035)*(.60+.78*tuft),lit);
+    }
     let twist = select((v.z-.5)*2.2*flex,f32(form),stalk);
     stems[id] = Blade(vec4(root-vec3(0.,.013,0.),width),
         vec4(offset3,twist),vec4(tint,angle));
