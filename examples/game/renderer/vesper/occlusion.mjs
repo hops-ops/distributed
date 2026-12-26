@@ -58,10 +58,8 @@ function sample(view, center, phi, h) {
 	return [nx, h, nz];
 }
 
-function exposure(ctx, face, center) {
-	const meshes = ['Windswept', 'Braided_knot', 'Side_part', 'Mohawk'].map((name) =>
-		projection(ctx.group.getObjectByName(name).geometry)
-	);
+function exposure(ctx, face, center, crowns) {
+	const meshes = crowns.map((name) => name && projection(ctx.group.getObjectByName(name).geometry));
 	const head = projection(face);
 	const n = face.attributes.normal;
 	const depth = new Float32Array(res * res);
@@ -73,6 +71,7 @@ function exposure(ctx, face, center) {
 		const phi = r * Math.PI * (3 - Math.sqrt(5));
 		const [dx, dy, dz] = sample(head, center, phi, h);
 		for (const [channel, mesh] of meshes.entries()) {
+			if (!mesh) continue;
 			depth.fill(-Infinity);
 			sample(mesh, center, phi, h);
 			const { indices, xys, zs } = mesh;
@@ -95,11 +94,7 @@ function exposure(ctx, face, center) {
 	return blocked.map((value, i) => 255 * (1 - (0.83 * value) / Math.max(0.001, weights[i >> 2])));
 }
 
-export function hairOcclusion(ctx, name) {
-	const head = ctx.group.getObjectByName('Face');
-	const mesh = head.geometry;
-	const values = exposure(ctx, mesh, name === 'Kael' ? 1.71 : 1.59);
-	const size = 512;
+function tile(mesh, values, size) {
 	const xy = Float32Array.from(mesh.attributes.uv.array, (x) => x * size - 0.5);
 	const pixels = new Uint8ClampedArray(4 * size * size).fill(255);
 	const mask = new Uint8Array(size * size);
@@ -120,8 +115,38 @@ export function hairOcclusion(ctx, name) {
 			}
 		}
 	}
-	// Keep portable viewers neutral. The game chooses a channel according
-	// to the equipped style. A ponytail uses the braided crown.
-	head.material.aoMap = texture('Scalp visibility', size, size, pixels);
+	return pixels;
+}
+
+// A 2x2 atlas with four channels per tile. Each silhouette bakes its
+// own face shadow. Keep portable viewers neutral by setting strength to zero.
+export function hairOcclusion(ctx, name) {
+	const head = ctx.group.getObjectByName('Face');
+	const mesh = head.geometry;
+	const size = 512;
+	const pixels = new Uint8ClampedArray(16 * size * size);
+	const crowns = [
+		'Windswept',
+		'Braided_knot',
+		'Side_part',
+		null,
+		'Braided_knot',
+		'Mohawk',
+		...Array.from({ length: 10 }, (_, i) => 'Groom_' + (i + 6))
+	];
+	for (let group = 0; group < 4; group++) {
+		const values = exposure(
+			ctx,
+			mesh,
+			name === 'Kael' ? 1.71 : 1.59,
+			crowns.slice(4 * group, 4 * group + 4)
+		);
+		const map = tile(mesh, values, size);
+		for (let y = 0; y < size; y++) {
+			const row = (group >> 1) * size + y;
+			pixels.set(map.subarray(4 * y * size, 4 * (y + 1) * size), 4 * size * (2 * row + (group & 1)));
+		}
+	}
+	head.material.aoMap = texture('Scalp visibility', size * 2, size * 2, pixels);
 	head.material.aoMapIntensity = 0;
 }

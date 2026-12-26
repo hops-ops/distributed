@@ -144,9 +144,47 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	background: #071215a6; border-radius: 5px;
 }
 .vr-options button, .vr-presets button { flex: 1; font-size: 12px; min-height: 29px; padding-inline: 5px; }
-[data-field="hair"] .vr-options { display: grid; grid-template-columns: repeat(3, 1fr); }
-.vr-options svg { display: none; }
-.vr-options button.vr-locked svg { display: block; height: 12px; width: 12px; }
+[data-field="hair"] .vr-options, .vr-presets {
+	display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 4px;
+}
+.vr [data-field="hair"] { grid-template-columns: 1fr; margin-top: 9px; }
+.vr :is([data-preset], [data-field=hair] button) {
+	position: relative;
+	flex-direction: column;
+	padding: 2px 2px 7px;
+	gap: 6px;
+	overflow: hidden;
+	scroll-margin-block: 8px;
+}
+.vr :is([data-preset], [data-field=hair] button)::before {
+	content: '';
+	width: 100%;
+	border-radius: 2px;
+	background: #17282d url('./hair.webp') var(--x) var(--y) / 400% 800% no-repeat;
+	aspect-ratio: 192 / 166;
+}
+.vr .vr-presets [data-preset]::before {
+	background-image: url('./outfits.webp');
+	background-size: 400% 1000%;
+	aspect-ratio: 168 / 182;
+}
+.vr[data-frame="1"] :is([data-preset], [data-field=hair] button)::before { background-position-y: var(--alternate); }
+.vr .vr-presets .vr-locked svg {
+	position: absolute;
+	top: 5px;
+	right: 5px;
+	width: 21px;
+	height: 21px;
+	padding: 4px;
+	color: var(--gold);
+	background: #0a1017cf;
+	border: 1px solid #c9ab7144;
+	border-radius: 50%;
+}
+.vr-kit .vr-options { flex-wrap: wrap; }
+.vr-kit .vr-options button { flex: 1 0 76px; }
+.vr-options svg, .vr-presets svg { display: none; }
+.vr button.vr-locked svg { display: block; height: 12px; width: 12px; flex-shrink: 0; }
 .vr-swatches, .vr-range { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
 .vr-swatches button {
 	display: block; border-radius: 50%; min-height: 0; padding: 0; position: relative;
@@ -155,7 +193,20 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 .vr-swatches button::before { content: ''; position: absolute; inset: 2px; border: 1px solid #fff3; border-radius: inherit; background: var(--swatch); }
 .vr-swatches button:hover { border-color: #fff9; }
 .vr-swatches button[aria-pressed=true] { border: 2px solid var(--gold); }
-.vr-range { gap: 15px; }
+.vr-range { gap: 10px; }
+.vr [data-field=height] output { min-width: 50px; text-align: end; white-space: nowrap; }
+.vr .vr-range button {
+	min-height: 27px;
+	min-width: 32px;
+	padding: 0 3px;
+	margin-right: -7px;
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+	color: var(--gold);
+}
+.vr .vr-range button:hover { border-color: #ead09852; }
+.vr .vr-jump button[aria-current=true] { color: var(--gold); background:#e5c78c0e; }
+.vr .vr-views button[aria-pressed=true] { border-color:#8fbab980; color:#b2e2dc; background:#81b8ac12; }
 .vr-range output { min-width: 17px; color: var(--gold); text-align: center; font: 600 13px system-ui; }
 .vr-range input {
 	flex: 1; min-width: 0; margin: 0; height: 21px; appearance: none; cursor: pointer; border: none; outline-offset: 2px;
@@ -166,9 +217,25 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	box-shadow: 0 0 0 1px var(--gold); transform: rotate(45deg);
 }
 .vr-range input::-moz-range-thumb { background: var(--gold); border: 2px solid #132226; transform: rotate(45deg); }
-.vr-kit { padding-top: 16px; }
-.vr-kit .vr-field { min-height: 39px; }
-.vr-kit .vr-rule { height: 33px; }
+.vr-jump {
+	display: flex; gap: 2px; justify-content: space-between; position: sticky; top: 0; z-index: 2;
+	background: #101e22; border-bottom: 1px solid var(--edge); padding: 6px 0;
+}
+.vr-scroll { scroll-padding-top: 50px; }
+.vr-figures, .vr-views {
+	display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 4px;
+	background: #091518; padding: 3px; border-radius: 5px; margin: 8px 0;
+}
+.vr-views { grid-template-columns: repeat(3,1fr); margin-top: 0; }
+.vr-figures button, .vr-views button { font-size: 12px; min-height: 31px; padding-inline: 1px; }
+.vr-views button { color: #b9d6ce; }
+.vr-range input[min="-8"] {
+	background: linear-gradient(#af9463,#af9463) 53.33% 50%/1px 10px no-repeat,
+		linear-gradient(#687472,#687472) center/100% 2px no-repeat;
+}
+.vr-jump button { font-size: 12px; padding: 0 4px; min-height: 30px; border-color: transparent; }
+.vr-kit .vr-field { min-height: 39px; margin-bottom: 5px; }
+.vr-kit .vr-rule { height: 33px; margin: 12px 0 5px; }
 .vr footer { align-items: stretch; flex-direction: column; gap: 10px; border-top: 1px solid var(--edge); padding-block: 14px 18px; background: #0711157a; }
 .vr footer div { display: flex; justify-content: space-between; gap: 12px; }
 .vr-status { margin: 0; min-height: 17px; font-size: 12px; color: #9ccbc3; }
@@ -210,6 +277,7 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	.vr footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 	.vr-presets button, .vr-options button { font-size: 11px; }
 	.vr-field > span svg { display: none; }
+	.vr-pose button svg { display: none; }
 }
 @media (max-height: 540px) {
 	.vr-studio { top: 9px; right: 9px; gap: 4px; }
@@ -226,4 +294,18 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	.vr-pose button svg, .vr-rotate, .vr-identity h2 { display: none; }
 	.vr-pose button { padding-inline: 4px; min-height: 26px; }
 	.vr-tabs button, .vr-tabs button[aria-pressed=true] { min-height: 43px; }
+}
+@media (max-width: 920px) {
+	.vr-figures button, .vr-views button { font-size: 11px; }
+	.vr-kit .vr-options button { flex-basis: 71px; }
+	.vr-jump button { font-size: 11px; padding: 0 2px; }
+	.vr-pose button { padding-inline: 6px; }
+}
+@media (max-width: 430px) {
+	.vr .vr-presets { grid-template-columns: repeat(3, minmax(0,1fr)); }
+	.vr [data-field="hair"] button { font-size: 10px; }
+}
+@media (max-width: 360px) {
+	.vr-jump button { font-size: 10px; }
+	.vr-kit .vr-field { grid-template-columns: 1fr; gap: 5px; margin-bottom: 10px; }
 }

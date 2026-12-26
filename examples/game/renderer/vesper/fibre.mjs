@@ -192,7 +192,7 @@ export function trimBeard(source) {
 // silhouette without paying for the translucent edges.
 const V = (x, y, z) => new T.Vector3(x, y, z);
 
-class Strips {
+export class Strips {
 	p = [];
 	normal = [];
 	color = [];

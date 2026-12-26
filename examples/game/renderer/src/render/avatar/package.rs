@@ -38,7 +38,7 @@ pub async fn prepare_avatars(bytes: Vec<u8>) -> Result<AvatarLibrary, JsValue> {
     let a = decode(kael, &mut cache).await?;
     pause().await?;
     let b = decode(lyra, &mut cache).await?;
-    Ok(AvatarLibrary(Rc::new(Models([a, b]))))
+    Ok(AvatarLibrary(Rc::new(Models([a, b], Default::default()))))
 }
 
 fn glb_length(data: &[u8]) -> Result<usize, JsValue> {

@@ -555,8 +555,10 @@ under [Run](#run)).
 
 The WebGPU client opens the [character creator](renderer/vesper/README.md#character-creator)
 on a new account. Press **U** during play to change appearance and equipment.
-Start in a T-shirt, jeans and sneakers. The first five committed kills unlock
-a sword, shield, Skyweave boxers, Ranger clothing and steel armor in order.
+Start in a T-shirt, jeans and sneakers. Try five builds and adjust shoulders,
+chest, waist, belly, hip width, seat depth, thighs and arms separately.
+Choose from 16 haircuts and 20 outfits. The first five committed kills
+unlock weapons, shields, Skyweave boxers, Ranger clothing and armor in order.
 Try any item in the private fitting room. Save an unlocked outfit to wear it
 in the shared world. With Skyweave equipped under any clothing, hold **Q**
 to fly and release it to land. The two preview menus let you inspect

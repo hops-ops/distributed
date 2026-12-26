@@ -16,7 +16,9 @@ const pair = Buffer.concat(parts);
 assert.ok(pair.length <= 64 * 1024 * 1024, 'increase the client limit before publishing larger models');
 const bundle = zstdCompressSync(pair, {
 	params: {
-		[constants.ZSTD_c_windowLog]: 25,
+		// The shared images are more than 32 MiB apart in the expanded pair.
+		[constants.ZSTD_c_windowLog]: 26,
+		[constants.ZSTD_c_enableLongDistanceMatching]: 1,
 		[constants.ZSTD_c_compressionLevel]: 13
 	}
 });

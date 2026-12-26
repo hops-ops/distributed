@@ -3960,7 +3960,9 @@ struct Drawn {
     #[serde(default)]
     look: Option<u32>,
     #[serde(default)]
-    gear: Option<u16>,
+    gear: Option<u32>,
+    #[serde(default)]
+    physique: u32,
     #[serde(default)]
     condition: u32,
     #[serde(default)]

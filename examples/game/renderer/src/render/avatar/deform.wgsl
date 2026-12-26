@@ -38,7 +38,7 @@ fn deform(position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         let flutter=sin(uv.x*9.1+uv.y*13.3-u.custom[5].w*6.7)*uv.y;
         return position+travel+u.custom[5].xyz*flutter*.66;
     }
-    if kind==4. || kind==5. {
+    if kind==4. || kind==5. || (kind==13. && u.custom[8].w==12.) {
         let t=clamp(uv.y,0.,1.);
         let state=u.custom[4];
         let style=u.custom[8].w;
@@ -52,7 +52,12 @@ fn deform(position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         // Natural bob, short swept hair, ties and stiff upright crest have
         // different free lengths. All roots are exactly pinned at t=0.
         let length=select(select(.21,.09,style==1.),.63,style==2.);
-        let free=select(length,1.27,style==5.);
+        var free=select(length,1.27,style==5.);
+        if style==6. {free=.11;}
+        if style==7. || style==9. {free=.31;}
+        if style==8. || style==15. {free=.76;}
+        if style==10. || style==12. || style==13. {free=.87;}
+        if style==11. {free=1.19;}
         return position+motion*free*t*t;
     }
     if kind==8. || kind==10. || (kind==11. && u.custom[8].w==1.) {
