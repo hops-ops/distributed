@@ -68,7 +68,7 @@
   {habitats ? 'Show grid' : 'Explore habitats'}
  </a>
  {#if webgpu}
-  <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. Press Z to blast the ground ahead or aim in first person with V. Hold Q to fly with Skyweave.</p>
+  <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. Press Z or D-pad Up to blast the ground ahead or aim in first person with V. Hold Q to fly with Skyweave.</p>
  {/if}
  <MyStats />
  <Leaderboard me={data.principal} initial={data.board} />

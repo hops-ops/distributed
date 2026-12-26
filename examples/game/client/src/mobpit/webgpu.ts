@@ -851,7 +851,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
 			if (event.code === 'KeyR') fireQueued = true;
-			if (event.code === 'KeyZ') chargeQueued = true;
+			if (event.code === 'KeyZ' && !event.defaultPrevented && !(event.target instanceof HTMLSelectElement)
+				&& !living?.browsing() && !document.querySelector('.pit-rooms.chart-open')) chargeQueued = true;
 		},
 		{ signal }
 	);
@@ -945,6 +946,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		}
 		if (body.drive || sample.interact || travel?.interact || paused() || travel?.sowing || living?.browsing()) chargeQueued = fireQueued = false;
 		const ready = now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30;
+		if (chargeQueued && (travel?.interact || document.querySelector('.pit-rooms.chart-open'))) chargeQueued = false;
 		if (chargeQueued && ready) {
 			// Guard and dodge also set AIM, but only the first-person
 			// crosshair should override the five-metre orbit target.

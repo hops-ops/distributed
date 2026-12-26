@@ -39,9 +39,14 @@ test('orbit and first-person charges cut the same road for both players', { time
 		const { page } = first;
 		const before = await page.evaluate(() => window.earth.ground());
 		assert.deepEqual(await page.evaluate(() => window.earth.report()), []);
-		// Weather and editor shortcuts must never fire the weapon.
+		// Weather, chart and editor shortcuts must never fire the weapon.
 		await page.keyboard.press('KeyT');
 		await page.keyboard.press('Control+KeyZ');
+		await page.keyboard.press('KeyM');
+		await page.waitForSelector('.pit-rooms.chart-open');
+		await page.keyboard.press('KeyZ');
+		await page.keyboard.press('KeyM');
+		await page.waitForSelector('.pit-rooms.chart-open', { state: 'detached' });
 		await page.waitForTimeout(650);
 		assert.deepEqual(await page.evaluate(() => window.earth.shots), []);
 		await page.keyboard.down('KeyZ');
@@ -67,7 +72,7 @@ test('orbit and first-person charges cut the same road for both players', { time
 		assert.deepEqual(await late.page.evaluate(() => window.earth.report()), report);
 		assert.deepEqual(await late.page.evaluate(() => window.earth.shots), []);
 		assert.equal(await late.page.evaluate(() => window.earth.chartDepth()), lost);
-		// Aim down at the player's feet using the controller. Leave Y held
+		// Aim down at the player's feet using the controller. Leave D-pad Up held
 		// for longer than cooldown and check the live observer also updates.
 		await late.page.bringToFront();
 		await late.page.keyboard.press('KeyV');
@@ -77,7 +82,7 @@ test('orbit and first-person charges cut the same road for both players', { time
 			renderer.look(0, 1.15 / 0.0025);
 			const { x, y } = pit.me().fields;
 			const pad = { id: 'test', index: 0, mapping: 'standard', connected: true,
-				axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === 3, value: +(i === 3) })) };
+				axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === 12, value: +(i === 12) })) };
 			Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true });
 			return { x, y };
 		});

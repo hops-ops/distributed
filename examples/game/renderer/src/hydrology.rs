@@ -27,7 +27,7 @@ pub(crate) fn water_depth(ground: f32) -> f32 {
 /// A batch of upward-facing, clipped water triangles in room coordinates.
 /// UVs identify their persistent wave phase. RGB stores depth, open-water
 /// influence and channel flow, interpolated independently in the shader.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct Water {
     pub positions: Vec<f32>,
     pub colors: Vec<f32>,

@@ -400,6 +400,14 @@ Bedrock, crags, caverns, temple floors, foundations and the two-metre
 overlap at each room edge stay solid. The room replicates runs of missing
 layers. The renderer rebuilds the bed, clips paving and vegetation, and
 surveys the new shoreline. Dust, clods and spray play only on live hits.
+The plant shader checks a 2 KiB visibility mask for the room so each
+uprooted plant disappears as a whole. An intact room keeps the same
+placement and wind phase. The chart samples the edited triangles and
+marks sealed depressions as dry.
+
+With the demo built, run
+`cd client && node --test tests/mobpit-earth-browser.mjs` from the game
+directory to check two WebGPU players against a fresh room.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.
@@ -416,7 +424,7 @@ their own, with one WGSL file for each and no game around them.
 | Space | Strike on foot or brake while riding |
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
-| Z or controller Y / Triangle | Fire an impact charge five metres ahead, or at the crosshair in first person |
+| Z or D-pad Up | Fire an impact charge five metres ahead, or at the crosshair in first person |
 | V / H / O | First person or orbit, hide the interface, diagnostics |
 | I | Browse seeds, choose a variety or replant a harvested bed |
 | L | Point to the next landmark, including surveyed diving pools and nearby wildfires |

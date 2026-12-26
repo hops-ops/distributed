@@ -258,8 +258,10 @@ impl WaterRenderer {
         result.advance(gpu, 0., 0.25, 0., 0.)?;
         Ok(result)
     }
-    pub fn recut(&mut self, ctx: &PitRoomContext, terrain: &RoomTerrain) {
-        self.shore.recut(ctx, terrain);
+
+    /// The assembled sheet spans all visible rooms. Rebuild it only if
+    /// recutting the ground actually changed a tile in that sheet.
+    pub fn invalidate_surface(&mut self) {
         self.drawn.clear();
     }
 

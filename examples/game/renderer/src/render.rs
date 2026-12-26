@@ -1156,6 +1156,7 @@ struct Vegetation {
     previous: Option<[f64; 2]>,
     wind: GpuBuffer,
     substitutions: close_plants::Mask,
+    uprooted: GpuBuffer,
     time: f32,
     material: Arc<Material>,
 }
@@ -1167,6 +1168,12 @@ impl Vegetation {
             gpu.renderer(),
             (48 + size_of::<close_plants::Mask>()) as u64,
             BufferAccess::Uniform,
+        )
+        .map_err(|err| err.to_string())?;
+        let uprooted = GpuBuffer::zeroed(
+            gpu.renderer(),
+            close_plants::BYTES as u64,
+            BufferAccess::Read,
         )
         .map_err(|err| err.to_string())?;
         let maps = crate::textures::plants()
@@ -1187,7 +1194,7 @@ impl Vegetation {
             &shader,
             include_str!("render/tissue.wgsl"),
             "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
-            &[field, &wind, shore],
+            &[field, &wind, shore, &uprooted],
             &[(&maps.view, &maps.sampler)],
             &[wgpu::TextureViewDimension::D2Array],
             &[wgpu::TextureSampleType::Float { filterable: true }],
@@ -1206,6 +1213,7 @@ impl Vegetation {
             previous: None,
             wind,
             substitutions: [[0; 4]; close_plants::ROWS],
+            uprooted,
             time: 0.,
             material: Arc::new(Material::Standard(leaves)),
         })
@@ -1385,6 +1393,12 @@ impl RoomChunk {
             self.drip_sites = sites;
             self.plant_revision = self.plant_revision.wrapping_add(1);
         }
+    }
+
+    fn clip_roots(&mut self, gpu: &mut GpuApp, plants: &Vegetation) -> Result<(), String> {
+        let sites = self.foreground.excavate(gpu, plants, &self.cuts)?;
+        self.set_drip_sites(sites);
+        Ok(())
     }
 
     fn ensure_settlement(&mut self) {
@@ -1754,9 +1768,6 @@ impl RoomChunk {
             self.cover_cut = false;
             self.foliage = Some((detail, season));
             let mut roots = self.placements.clone();
-            if !self.cuts.is_empty() {
-                roots.retain(|r| !self.cuts.disturbed(r.position[0], r.position[2]));
-            }
             self.beds.survey(gpu, &mut roots)?;
             if let Some(p) = self.living.sites.tree {
                 let mut tree = habitat::bearing_tree(&self.context, &self.terrain, p);
@@ -1773,14 +1784,14 @@ impl RoomChunk {
                     self.layout.biome == 2 && vegetation.preset.is_none() && level,
                 );
             }
-            let (mut batch, catalogue) = habitat::grow_cover(&roots, detail, &self.context);
+            let (mut batch, mut catalogue) = habitat::grow_cover(&roots, detail, &self.context);
             self.fields.append(
                 &mut batch,
-                &self.terrain,
+                self.original.as_ref().unwrap_or(&self.terrain),
                 detail,
                 season,
                 &self.living.scars,
-                &self.cuts,
+                &mut catalogue,
             );
             if let Some(coast) = &self.coast {
                 let ctx = &self.context;
@@ -1883,8 +1894,8 @@ impl RoomChunk {
             prepared.geometry,
             vegetation,
         )?);
-        self.set_drip_sites(prepared.sites.clone());
         self.foreground.install(prepared.catalogue, prepared.sites);
+        self.clip_roots(gpu, vegetation)?;
 
         Ok(())
     }

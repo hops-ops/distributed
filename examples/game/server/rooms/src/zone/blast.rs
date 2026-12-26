@@ -93,17 +93,24 @@ impl MobPit {
             }
         }
         self.hit_street(ctx, at, 3);
-        let changed = self.movement.excavate(at);
         if let Some(ruin) = &mut self.ruin {
             ruin.shot(by.clone(), charge.from, at);
-            if changed {
-                ruin.undermine(ctx.colliders(), self.movement.ground(), by);
-            }
         }
-        if changed {
-            self.earth = self.movement.cuts().pack();
-            self.refresh_ground(ctx);
+        self.excavate_ground(ctx, at, by);
+    }
+
+    /// Apply the ground impulse of a room-resolved explosion. Call after
+    /// testing damage against pre-blast cover. The weapon owns its own
+    /// transient report, so a grenade can reuse this without a second hit.
+    pub(super) fn excavate_ground(&mut self, ctx: &mut Ctx<'_, Self>, at: [f32; 3], by: Killer) {
+        if !self.movement.excavate(at) {
+            return;
         }
+        if let Some(ruin) = &mut self.ruin {
+            ruin.undermine(ctx.colliders(), self.movement.ground(), by);
+        }
+        self.earth = self.movement.cuts().pack();
+        self.refresh_ground(ctx);
     }
 }
 
