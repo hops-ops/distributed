@@ -189,12 +189,27 @@ opt-in. Business packages keep their own release versions.
 ### Before the first SDK release
 
 Leave the repository variable `RELEASE_DOMAIN_SUPPORT` unset until a
-maintainer confirms the SDK license (currently `UNLICENSED`), ownership of
+maintainer confirms ownership of
 `distributed_domain_support` on crates.io and registration of
 `@hops-ops/distributed-domain-sdk` on npm. The JS client's existing trusted
 publisher only covers that package. After setup, set the variable to
 `true` before tagging to release both additions at the framework version.
 Preflight checks all selected npm names before the first registry upload.
+
+Rehearse registration from a reviewed main checkout with
+`bash scripts/prepare-domain-sdk.sh`. It archives committed sources into
+a temporary directory, runs the SDK consumer tests and packs a prerelease
+version containing the source SHA. It prints the tarball location and
+SHA-256 and exits unsuccessfully while the license is unresolved.
+It never publishes or tags. Check the archive contents and redistribution
+terms before registration.
+
+If the SDK name is unregistered, the npm scope owner can use the approved
+prerelease archive for first registration under the `bootstrap` dist-tag.
+Keep this separate from the framework release and leave `latest` for the
+stable version. Verify the downloaded bytes against SHA256SUMS. If the
+name already exists, verify its ownership instead. Stop if provenance or
+permissions are unclear. Do not bypass registration checks in the tag job.
 
 Configure the npm trusted publisher for both packages to allow `npm publish`
 from the `hops-ops/distributed` repository, workflow
@@ -204,6 +219,12 @@ Each public npm job uses GitHub Actions OIDC with job-scoped
 `id-token: write` and npm 11.5.1. No long-lived npm token is required.
 
 ### Release checks and recovery
+
+Run `bash scripts/test-framework-release-members.sh` for offline checks.
+After registration and license approval, run
+`RELEASE_DOMAINS=true bash scripts/framework-release-members.sh` to check
+the live npm names and inspect the paired release matrix. The read-only
+lookup cannot verify publishing permissions.
 
 The existing main-branch version workflow owns the framework tag.
 `bash scripts/check-framework-release.sh vX.Y.Z` checks the locked Rust

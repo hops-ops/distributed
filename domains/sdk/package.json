@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Build tools and UI bindings for standalone Distributed domains",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": {
     "node": ">=24"
   },
