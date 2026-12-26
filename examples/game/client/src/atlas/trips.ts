@@ -171,8 +171,8 @@ export const trips: Stop[] = [
 		photo: 'coppercross',
 		action: 'Walk the market',
 		guide:
-			'Look northeast for the gold compass. Enter the guild hall and take the stairs on your left. From the gallery, look back across the hall. Go downstairs and follow the red runner out to the lane.',
-		tips: 'Teal awnings mark booksellers, red marks inns and ochre marks cloth merchants. Try [V] inside a shop. Southwest of the crossroads, try [Space] on the mason’s cottage.',
+			'Enter the guild hall under the gold compass northeast of the crossroads. Take the left stairs, cross the gallery and climb the stairs on the right. Walk around the railing at each landing to keep climbing.',
+		tips: 'Press [V] to look through the windows. Shops and inns have stairs on the left. To make your own entrance, face a wall, fire with [R] and strike up close with [Space]. Watch the floors above you.',
 		href: '/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=16.5&toward=north',
 		extra: ['Visit at dusk', '/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=17.28&toward=north']
 	},

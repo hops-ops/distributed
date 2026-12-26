@@ -218,7 +218,7 @@ shader, then use the rule where the renderer builds or draws a room.
 | [Portal and temple](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.-1&weather=clear&season=summer&hour=10.5) | A window onto another map, with mirrored floors and folding walls | `portal.rs`, `temple.rs` | `temple/` |
 | [Mason's wall](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.1.-1&weather=clear&season=summer&hour=9.5) | Stones that come out one at a time, and a wall that falls when too few are left | `ruin.rs` | `ruin/` |
 | [Mason's cottage](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-2&weather=clear&season=summer&hour=9.5) | A house of stone and oak that keeps the rain out, until its walls no longer carry the roof | `ruin.rs` | `ruin/` |
-| [Coppercross](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=16.5&toward=north) | A market city with furnished shops, back lanes and a walkable gallery | [Street plan](../server/sim/src/mobpit/city.rs), [architecture](src/architecture/city.rs) | [city.wgsl](src/render/city.wgsl) |
+| [Coppercross](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=16.5&toward=north) | A destructible market city with furnished upper floors, stairwells and back lanes | [Street plan](../server/sim/src/mobpit/city.rs), [architecture](src/architecture/city.rs) | [city.wgsl](src/render/city.wgsl) |
 
 A mountain, a cavern or the temple changes the ground itself. Movement,
 collision and the picture all read its height from `upland.rs`. A portal
@@ -237,29 +237,44 @@ sides, which looks the same with about a sixth of the triangles.
 
 ### Walking Coppercross
 
-Start at the market in `pit.20.-60`. The compass above the north-east
-entrance marks the guild hall. Walk up the stairs on the left to the gallery,
-or pass under it into the lane behind the hall. Press **V** to look around
-in first person and **Y** to see the windows light up at dusk. The shops
-have a front and rear door. Awning colours mark booksellers (teal), inns
-(red) and cloth merchants (ochre). The mason's cottage south-west of the
-crossroads uses the same breakable stone and oak as Mason's Cottage.
+Start at the market in `pit.20.-60`. The gold compass northeast of the
+crossroads marks the guild hall. Walk in, turn left and go up the short
+flight. Cross the gallery at the back of the hall and take the stairs on
+the right. On each landing, walk around the railing toward the back of
+the building to climb again. The hall has six full floors above the gallery.
+Press **V** to look around in first person or **Y** to watch dusk fall.
 
-The default seed puts 153 permanent buildings in 25 rooms here. Elsewhere
-the generator surveys a five-by-five site every 80 rooms, leaving the
-starting region, mountains and open sea alone. A room can be regenerated
-independently. Each street continues across an open room edge. Perimeter
-walls have gates into the surrounding country.
+The compass switches to a north-up floor plan as you enter. The label
+matches the brass number on the landing. **UP** and **DN** mark the
+ends of usable flights. A broken flight loses its markers. Press **M**
+for the street map and **Escape** to return to the floor plan.
 
-Rust supplies the placement and solids to the authority, browser prediction
-and renderer. Interiors share the outdoor room, so a shot can pass through
-both doors. The upper storeys above the shops and hall are scenery. The
-permanent buildings do not fracture. The WebGPU renderer batches trim,
-furniture and roofs with room geometry. One quad per upper facade carries
-a chart of bays for the GPU to draw brick courses, arched windows, mullions
-and evening lights. Grid mode and Babylon show the collision boxes. The city
-adds no imported models or textures. The atlas thumbnail is a capture from
-the running demo.
+Every shop and inn has a front door, a back door into a lane and a stairwell
+on the left as you enter from the street. Look for the open book, crossed
+needles and tankard on the hanging signs. The floors, furniture, windows
+and street share one space. You can look down from the gallery, walk
+straight through the ground floor or shoot through both doorways.
+
+To make another entrance, face the stonework beside the front door, fire
+with **R** and strike it up close with **Space**. A broken section opens
+for everyone. Stairs, stock and furnishings can break too. Bring down
+enough load-bearing wall or destroy the floor joists and the unsupported
+storeys collapse. Rubble from these buildings is visual. The mason's cottage
+southwest of the crossroads uses individual stones and beams with physics.
+
+The default seed places 153 multistorey buildings and the cottage across
+25 streamed rooms. The generator surveys a five-by-five site every 80
+rooms, avoiding the starting region, mountains and open sea. The street
+continues across each open room edge. Perimeter gates lead into the country.
+
+The server, browser predictor and renderer share the seeded Rust plan.
+Each room stores two damage bits per member, up to 512 bytes for a ruined
+block and zero for an intact one. The room restores damage from its
+snapshot. WebGPU draws the street and buildings in a shared mesh. Nearby
+rooms include the interiors, stair cuts, window reveals and shop displays.
+WGSL shades the paving, brick courses, timber, glazing, stock and fabric.
+The city uses no imported models or textures. The atlas thumbnail comes
+from the running demo.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.

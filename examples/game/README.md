@@ -96,6 +96,11 @@ opens the seed collection. Choose **Field guide** in the atlas for
 [interactive routes](http://localhost:5173/guide/) or see the
 [world guide](renderer/README.md#habitats) for controls and verification.
 
+In [Coppercross](renderer/README.md#walking-coppercross), the world keeps
+running while you explore furnished shops and climb the guild hall's six
+upper floors. The minimap switches to a floor plan as you enter. The
+buildings share their damage across players and room restores.
+
 ```sh
 examples/game/renderer/build.sh          # wasm-pack → client/public/mobpit-renderer/
 examples/game/run.sh mobpit
