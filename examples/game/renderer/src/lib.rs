@@ -105,6 +105,8 @@ mod facade_uv;
 #[cfg(any(target_arch = "wasm32", test))]
 mod fissure;
 #[cfg(any(target_arch = "wasm32", test))]
+mod flight_camera;
+#[cfg(any(target_arch = "wasm32", test))]
 mod hydrology;
 #[cfg(any(target_arch = "wasm32", test))]
 mod locomotion;
@@ -123,6 +125,8 @@ mod reef_model;
 mod sky_model;
 #[cfg(any(target_arch = "wasm32", test))]
 mod twist;
+#[cfg(any(target_arch = "wasm32", test))]
+mod wardrobe;
 
 #[cfg(target_arch = "wasm32")]
 mod fallback;

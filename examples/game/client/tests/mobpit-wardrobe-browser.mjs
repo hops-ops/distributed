@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { choose, presets, wardrobeFrame } from '../src/mobpit/outfit.ts';
+import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+
+async function expectSelection(page, { look, gear }) {
+	await page.waitForFunction(([look, gear]) => {
+		const { client, renderer } = window.mobpit;
+		const peer = client.render().find(e => e.kind === 1 && e.fields.name === 'Kael')?.fields;
+		return peer?.look === look && peer?.gear === gear && renderer.avatarStats()[2] === 1 + (look & 1);
+	}, [look, gear]);
+}
+
+test('WebGPU fitting stays private, rejects locked equipment and replicates the saved character', { timeout: 180_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const [{ page, errors }, peer] = await Promise.all([
+			openPit(h, 'webgpu', 'Kael', 'pit.0.0', { creator: 1, world: 'habitats', camera: 'close' }),
+			openPit(h, 'webgpu', 'Lyra', 'pit.0.0')
+		]);
+		const panel = page.locator('dialog.vr');
+		const op = key => panel.locator('[data-op=' + key + ']');
+		const pick = (field, i) => panel.locator('[data-field=' + field + '] [data-value="' + i + '"]').click();
+		await panel.locator('canvas[data-rendered]').waitFor();
+		await peer.page.keyboard.press('KeyK');
+		const catalog = await page.evaluate(() => JSON.parse(window.mobpit.renderer.wardrobeCatalog()));
+		const preset = presets(catalog);
+		const initial = { look: catalog.starters[0], gear: preset.Everyday };
+		await expectSelection(peer.page, initial);
+		const field = key => catalog.features.find(f => f.key === key);
+		const look = choose(choose(choose(initial.look, field('frame'), 1), field('beard'), 0), field('hair'), 2);
+		const edited = { look: choose(look, field('nose'), 7), gear: preset.Training };
+
+		await pick('frame', 1);
+		await pick('hair', 2);
+		await panel.locator('[data-field=nose] input').press('End');
+		await op('kit').click();
+		await panel.locator('[data-preset=Ranger]').click();
+		assert.equal(await op('save').isDisabled(), true);
+		assert.match(await panel.locator('.vr-status').textContent(), /5 total kills/);
+		await op('guard').click();
+		await op('fly').click();
+		await expectSelection(peer.page, initial);
+		// Bypass the disabled button with the actual wire command. The room
+		// must enforce ownership independently of the editor.
+		const result = await page.evaluate(frame => new Promise(resolve => {
+			const { pit, client } = window.mobpit;
+			pit.on('wardrobe', e => resolve(e));
+			client.sendInput(frame);
+		}), wardrobeFrame({ look: edited.look, gear: preset.Ranger }, true));
+		assert.deepEqual([result.status, result.gear, result.revision], ['locked', initial.gear, 0]);
+
+		await panel.locator('[data-preset=Training]').click();
+		await op('save').click();
+		await panel.waitFor({ state: 'hidden' });
+		await expectSelection(peer.page, edited);
+		await page.waitForFunction(({ look, gear }) => {
+			const me = window.mobpit.pit.me()?.fields;
+			return me?.look === look && me?.gear === gear && !(me.travel & 16);
+		}, edited);
+
+		await page.keyboard.press('KeyU');
+		await panel.locator('[data-preset=Everyday]').click();
+		await page.keyboard.press('Escape');
+		await panel.waitFor({ state: 'hidden' });
+		await expectSelection(peer.page, edited);
+		const principal = await page.evaluate(() => window.mobpit.api.last.principal);
+		await page.reload();
+		await panel.locator('canvas[data-rendered]').waitFor();
+		assert.equal(await page.evaluate(() => window.mobpit.api.last.principal), principal);
+		assert.equal(await panel.locator('[data-field=hair] [aria-pressed=true]').textContent(), 'Bob');
+		assert.equal(await panel.locator('[data-field=nose] input').inputValue(), '7');
+		await op('kit').click();
+		assert.equal(await panel.locator('[data-preset=Training]').getAttribute('aria-pressed'), 'true');
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.waitForFunction(() => {
+			const canvas = document.querySelector('dialog.vr canvas');
+			return Math.abs(canvas.width / canvas.height - canvas.clientWidth / canvas.clientHeight) < .01;
+		});
+		assert.equal(await panel.evaluate(el => el.scrollWidth > el.clientWidth), false);
+		assert.deepEqual([...errors, ...peer.errors], []);
+	} finally {
+		await h.stop();
+	}
+});

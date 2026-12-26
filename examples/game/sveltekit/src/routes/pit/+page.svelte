@@ -11,6 +11,7 @@
 
  let { data } = $props();
  const habitats = $derived(page.url.searchParams.get('world') === 'habitats');
+ let webgpu = $state(false);
  let statsOpen = $state(false);
  let failure = $state('');
 
@@ -39,6 +40,7 @@
   });
   const babylon = new URL(location.href).searchParams.get('renderer') === 'babylon'
    || !import.meta.env.MOBPIT_WEBGPU || !('gpu' in navigator);
+  webgpu = !babylon;
   const entry = babylon ? import('$arena/mobpit/main.ts') : import('$arena/mobpit/webgpu.ts');
   void entry.then(module => {
    renderer = module;
@@ -64,12 +66,16 @@
  <a href={habitats ? '/pit' : '/pit?world=habitats'} data-sveltekit-reload>
   {habitats ? 'Show grid' : 'Explore habitats'}
  </a>
+ {#if webgpu}
+  <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. Hold Q to fly with Skyweave.</p>
+ {/if}
  <MyStats />
  <Leaderboard me={data.principal} initial={data.board} />
 </details>
 
 <style>
  .player-data { position: fixed; bottom: 12px; right: 12px; z-index: 10; padding: 8px 12px; background: var(--panel); border-radius: 6px; }
+ .player-data p { max-width: 32ch; }
  summary { cursor: pointer; }
  a { color: #ffd166; }
 </style>

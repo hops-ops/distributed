@@ -41,13 +41,17 @@ test('download and import failures keep procedural players and do not reject the
 	let status = 404;
 	t.mock.method(globalThis, 'fetch', async () => new Response('bad asset', { status }));
 	const { signal } = new AbortController();
-	await avatarLoader(signal, () => view)(view);
+	const load = avatarLoader(signal, () => view);
+	assert.equal(await load(view), false);
 	assert.equal(view.setAvatars.mock.callCount(), 0);
 	assert.match(warn.mock.calls[0].arguments[1].message, /HTTP 404/);
 	status = 200;
-	await avatarLoader(signal, () => view)(view);
+	assert.equal(await load(view), false);
 	assert.equal(view.setAvatars.mock.callCount(), 1);
 	assert.match(warn.mock.calls[1].arguments[1].message, /invalid GLB/);
+	view.setAvatars = t.mock.fn();
+	assert.equal(await load(view), true, 'opening the editor can retry a transient failure');
+	assert.equal(view.setAvatars.mock.callCount(), 1);
 });
 
 test('page teardown discards late models silently', async (t) => {

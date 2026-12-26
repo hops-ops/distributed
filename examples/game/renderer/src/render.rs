@@ -28,6 +28,7 @@ use game_sim::mobpit::{
     pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain, DOOR_HALF,
     ROOM_SIZE, WALL_HEIGHT,
 };
+use game_sim::vesper::{Kit, SWORD};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
@@ -36,6 +37,7 @@ mod atmosphere;
 mod audio;
 mod avatar;
 mod cascade;
+mod fitting;
 pub(crate) use cascade::static_cliff;
 mod clouds;
 #[path = "render/underwater/camera.rs"]
@@ -145,8 +147,14 @@ impl PitRenderer {
         Ok(())
     }
 
-    /// Visible rigs, Kael, Lyra, moving, slashing, jumping, dashing, firing,
-    /// each of the three sword cuts and guarding.
+    /// The browser editor uses the authority's exact slot layout and unlocks.
+    #[wasm_bindgen(js_name = wardrobeCatalog)]
+    pub fn wardrobe_catalog(&self) -> String {
+        crate::wardrobe::catalog()
+    }
+
+    /// Visible rigs, Kael, Lyra, moving, attacking, jumping, dashing, firing,
+    /// each of the three melee stages and guarding.
     #[wasm_bindgen(js_name = avatarStats)]
     pub fn avatar_stats(&self) -> Vec<u32> {
         let mut stats = [0; 12];
@@ -1504,6 +1512,7 @@ struct Inner {
     roofed: f64,
     /// Share of the orbit distance that the rock of a cave leaves it.
     boom_scale: f64,
+    flight_camera: crate::flight_camera::Follow,
     dive_boom: Option<[f64; 3]>,
     gpu: GpuApp,
     camera: Object3D,
@@ -1643,6 +1652,7 @@ impl Inner {
             boom_raise: 0.,
             roofed: 0.,
             boom_scale: 1.,
+            flight_camera: Default::default(),
             dive_boom: None,
             rooms: HashMap::new(),
             pending_rooms: Vec::new(),
@@ -2051,6 +2061,14 @@ impl Inner {
         self.audio_velocity = [0.; 2];
         let mut seen = HashSet::new();
         for mut entity in drawn {
+            if entity.mine && entity.kind == "player" {
+                self.flight_camera.track(
+                    entity.travel,
+                    entity.airborne && !entity.dead,
+                    f64::from(entity.z),
+                    elapsed_ms,
+                );
+            }
             // An authority handoff changes network IDs, but the controlled
             // avatar and its footfall and material state remain continuous.
             if self.environment.is_some() && entity.mine && entity.kind == "player" {
@@ -2317,6 +2335,9 @@ impl Inner {
                 self.lod,
             ) < 2;
         let skinned = player && near && !hide;
+        // First person, distant peers and the asset-loading fallback all
+        // share this older blade. Respect the same confirmed hand slot.
+        let sword = Kit(entity.gear.unwrap_or_default()).has(SWORD);
         if skinned && body.avatar.is_none() {
             if let Some(models) = &self.avatars {
                 body.avatar = Some(models.spawn(
@@ -2362,7 +2383,7 @@ impl Inner {
                             .as_ref()
                             .filter(|a| a.visible)
                             .map_or(body.mesh, |a| a.mount),
-                        blade: body.blade.filter(|_| !hide && !skinned),
+                        blade: body.blade.filter(|_| sword && !hide && !skinned),
                         rowing: crate::pose::Rowing::default(),
                         controlled: entity.mine,
                         position,
@@ -2505,6 +2526,7 @@ impl Inner {
                 avatar::Tick {
                     entity: &entity,
                     distance: body.motion.distance,
+                    camera_distance: if self.lod { eye.distance(position) } else { 0. },
                     dt: elapsed_ms.clamp(0., 100.) * 0.001,
                     reduced: self.clock.reduced,
                 },
@@ -2547,7 +2569,7 @@ impl Inner {
                 .scene_mut()
                 .get_mut(blade)
                 .map_err(|err| err.to_string())?;
-            node.visible = !entity.dead && !skinned;
+            node.visible = sword && !entity.dead && !skinned;
             if let Some(mut pose) = animation.filter(|_| detailed) {
                 // Both hands hold the oars until the attack actually starts.
                 node.visible &= vessel.is_none() || pose[1][2] >= 0.;
@@ -3469,13 +3491,14 @@ impl Inner {
         let target = if self.first_person {
             self.follow
         } else {
+            let height = if self.environment.is_some() {
+                self.follow.y - 0.45 - self.diving * 0.36 + self.roofed * 1.25
+            } else {
+                0.0
+            };
             Vector3::new(
                 self.follow.x,
-                if self.environment.is_some() {
-                    self.follow.y - 0.45 - self.diving * 0.36 + self.roofed * 1.25
-                } else {
-                    0.0
-                },
+                self.flight_camera.height(height),
                 self.follow.z,
             )
         };
@@ -3918,12 +3941,16 @@ impl EffectRow {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Drawn {
     k: String,
     kind: String,
     #[serde(default)]
     avatar: u8,
+    #[serde(default)]
+    look: Option<u32>,
+    #[serde(default)]
+    gear: Option<u16>,
     rx: i32,
     ry: i32,
     x: f32,

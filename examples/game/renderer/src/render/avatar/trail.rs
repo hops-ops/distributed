@@ -6,6 +6,7 @@ use super::super::{
     ROOM_SIZE,
 };
 use super::{error, Arc, NodeKind, Object3D, Quaternion, Scene, FRAC_PI_2};
+use game_sim::vesper::{Kit, SHIELD, SWORD};
 use std::collections::VecDeque;
 
 struct Edge {
@@ -21,8 +22,10 @@ pub(super) struct Trail {
     direction: Vector3,
     samples: VecDeque<Edge>,
     mesh: Option<Object3D>,
-    contact: (Object3D, Vector3),
+    shield: (Object3D, Vector3),
     sparks: Option<Object3D>,
+    feet: [Object3D; 2],
+    streams: [Option<Object3D>; 2],
 }
 
 impl Trail {
@@ -41,23 +44,18 @@ impl Trail {
         let direction = (edge - grip * edge.dot(grip)).normalize();
         let tip = grip * 0.071 - grip.cross(direction) * 0.034 + direction * 0.913;
         let hand = find("right_hand")?;
-        let shield = nodes
-            .iter()
-            .any(|id| scene.get(*id).is_ok_and(|n| n.name.starts_with("Shield_")));
         // A shield is strapped to the forearm. A sword intercepts the blow
         // on the strong half of the blade. Both use the fitted weapon basis.
-        let contact = if shield {
+        let shield = {
             let arm = offset("left_elbow")?;
             let fore = offset("left_hand")?;
             (
                 find("left_elbow")?,
                 fore * 0.58 + fore.cross(arm).normalize() * 0.24,
             )
-        } else {
-            (hand, tip - direction * 0.55)
         };
         Ok(Self {
-            contact,
+            shield,
             sparks: None,
             model,
             hand,
@@ -65,7 +63,87 @@ impl Trail {
             direction,
             samples: VecDeque::new(),
             mesh: None,
+            feet: [find("left_foot")?, find("right_foot")?],
+            streams: [None; 2],
         })
+    }
+
+    // Skyweave stays visible in motion even when its garment is covered.
+    // The two translucent ribbons follow the final ankle transforms and
+    // turn into a longer wake as the character leans into flight. Allocate
+    // each mesh only on first use, then update just its rigid transform.
+    pub fn lift(
+        &mut self,
+        scene: &mut Scene,
+        amount: f64,
+        speed: f64,
+        clock: f64,
+    ) -> Result<(), String> {
+        for (i, foot) in self.feet.into_iter().enumerate() {
+            if amount < 0.025 {
+                if let Some(id) = self.streams[i] {
+                    scene.get_mut(id).map_err(error)?.visible = false;
+                }
+                continue;
+            }
+            if self.streams[i].is_none() {
+                let mut positions = Vec::new();
+                let mut colors = Vec::new();
+                let mut indices = Vec::new();
+                for strand in 0..3 {
+                    let start = (positions.len() / 3) as u32;
+                    for j in 0..=24 {
+                        let t = f64::from(j) / 24.;
+                        let angle = t * 3.9 + f64::from(strand) * 2.0944;
+                        let (sin, cos) = angle.sin_cos();
+                        let width = 0.019 + t * 0.013;
+                        let fade = (1. - t).powi(2) * (t * 9.).min(1.);
+                        let r = 0.065 + 0.065 * t;
+                        let y = 0.046 - (0.63 - f64::from(strand) * 0.12) * t;
+                        let hue = if strand == 1 {
+                            [1., 0.76, 0.3]
+                        } else {
+                            [0.34, 0.93, 1.]
+                        };
+                        for (edge, color, opacity) in [
+                            (-2.5, hue, 0.),
+                            (-0.25, hue, 0.74),
+                            (0., [0.97, 1., 1.], 1.),
+                            (2.5, hue, 0.),
+                        ] {
+                            let x = r * cos + width * edge * sin;
+                            let z = r * sin - width * edge * cos;
+                            positions.extend([x as f32, y as f32, z as f32]);
+                            colors.extend(color);
+                            colors.push((fade * opacity) as f32);
+                        }
+                        if j != 24 {
+                            for n in start + j * 4..start + j * 4 + 3 {
+                                indices.extend([n, n + 1, n + 4, n + 4, n + 1, n + 5]);
+                            }
+                        }
+                    }
+                }
+                draw(
+                    scene,
+                    self.model,
+                    &mut self.streams[i],
+                    positions,
+                    colors,
+                    indices,
+                )?;
+            }
+            let (at, _) = self.transform(scene, foot, Vector3::new(0., -0.04, 0.03), Vector3::Y)?;
+            let id = self.streams[i].ok_or("missing Skyweave trail")?;
+            let node = scene.get_mut(id).map_err(error)?;
+            node.visible = true;
+            node.position = at;
+            node.quaternion = Quaternion::from_rotation_x(speed * 1.39)
+                * Quaternion::from_rotation_y(clock * 3.6 * if i == 0 { 1. } else { -1. });
+            node.scale = Vector3::new(1., 1. + speed * 1.65, 1.) * amount;
+            node.matrix_world_needs_update = true;
+        }
+        Ok(())
     }
 
     pub fn update(
@@ -76,7 +154,8 @@ impl Trail {
         melee: &crate::melee::Melee,
         reduced: bool,
     ) -> Result<(), String> {
-        if reduced || entity.dead {
+        let kit = Kit(entity.gear.unwrap_or_default());
+        if reduced || entity.dead || (!kit.has(SWORD) && !kit.has(SHIELD)) {
             self.samples.clear();
             for mesh in [self.mesh, self.sparks].into_iter().flatten() {
                 scene.get_mut(mesh).map_err(error)?.visible = false;
@@ -88,12 +167,17 @@ impl Trail {
         }
         let age = motion.attack_time.unwrap_or(0.) - if melee.cut() == 3 { 0.026 } else { 0. };
         if let Some((kind @ (3 | 4), t)) = melee.contact().filter(|(_, t)| *t < 0.225) {
-            let (center, _) = self.transform(scene, self.contact.0, self.contact.1, Vector3::Z)?;
+            let (joint, point) = if kit.has(SHIELD) {
+                self.shield
+            } else {
+                (self.hand, self.tip - self.direction * 0.55)
+            };
+            let (center, _) = self.transform(scene, joint, point, Vector3::Z)?;
             self.impact(scene, center, t, kind == 4)?;
         } else if let Some(id) = self.sparks {
             scene.get_mut(id).map_err(error)?.visible = false;
         }
-        if !(0.055..0.258).contains(&age) {
+        if !kit.has(SWORD) || !(0.055..0.258).contains(&age) {
             if !self.samples.is_empty() {
                 self.samples.clear();
                 if let Some(mesh) = self.mesh {

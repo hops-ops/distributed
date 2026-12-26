@@ -343,6 +343,10 @@ pub const BOAT: u8 = 3;
 pub const ICE: u8 = 4;
 pub const MODE: u8 = 7;
 pub const USING: u8 = 8;
+/// Replicated permission from the room's last committed equipment.
+pub const LIFT: u8 = 16;
+/// Holding jump while flying. Independent of the water mode and action edge.
+pub const FLYING: u8 = 32;
 const FROZEN: u32 = 1 << 10;
 
 /// The same load-bearing ice surface supports creatures and players.
@@ -634,9 +638,9 @@ impl WaterContact {
             } else {
                 toggle && mode != DIVE && depth >= EMBARK_DEPTH
             };
-        next.travel = if action { USING } else { 0 };
+        next.travel = (next.travel & (LIFT | FLYING)) | if action { USING } else { 0 };
         let settle = |next: &mut PitState, mode: u8, height: f32| {
-            next.travel |= mode;
+            next.travel = (next.travel & !FLYING) | mode;
             next.z = height.max(bed);
             next.vz = 0.;
             next.air = 0;

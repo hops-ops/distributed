@@ -33,6 +33,7 @@ pub(super) struct Melee {
 
 pub(super) struct Contact {
     pub damage: i32,
+    pub blocked: bool,
     pub parried: bool,
 }
 
@@ -115,6 +116,7 @@ impl Melee {
         {
             return Contact {
                 damage,
+                blocked: false,
                 parried: false,
             };
         } else if self.parry > 0 {
@@ -136,6 +138,7 @@ impl Melee {
                 0
             },
             parried: result == PARRIED,
+            blocked: result == BLOCKED,
         }
     }
 
@@ -306,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn held_sword_chains_on_authority_cooldowns_and_resets_after_a_pause() {
+    fn held_attack_chains_on_authority_cooldowns_and_resets_after_a_pause() {
         let mut fight = Fight::new(crate::zone::WINDUP_TICKS);
         let mut health = 60;
         for i in 0..=3 * SWING_COOLDOWN {
@@ -329,6 +332,53 @@ mod tests {
             assert_eq!(fight.tick(PitInput::default()).combo, 1);
         }
         assert_eq!(fight.tick(PitInput::default()).combo, 0);
+    }
+
+    #[test]
+    fn confirmed_gear_changes_real_strikes_and_blocks_without_protecting_the_back() {
+        use crate::zone::PitMessage;
+        use distributed_game::ZoneInbound;
+        use game_sim::vesper::{self, ARMS, FEET, SHIELD, SHOULDERS, SWORD};
+
+        let gear = [SWORD, SHIELD, ARMS, SHOULDERS]
+            .into_iter()
+            .fold(FEET.set(vesper::EVERYDAY.into(), 2), |word, slot| {
+                slot.set(word, 1)
+            }) as u16;
+        let equipped = |windup| {
+            let mut fight = Fight::new(windup);
+            fight.room.deliver(ZoneInbound::Message(PitMessage::Loaded {
+                principal: "fighter".into(),
+                xp: 50,
+                level: 2,
+                kills: 5,
+                revision: 1,
+                look: vesper::starter("Lyra"),
+                gear,
+            }));
+            fight
+        };
+        let mut fight = equipped(crate::zone::WINDUP_TICKS);
+        let player = fight.tick(PitInput {
+            buttons: PitInput::ATTACK,
+            ..Default::default()
+        });
+        assert_eq!(player.gear, gear);
+        assert_eq!(fight.room.zone().mobs[0].hp, 60 - 15);
+        for (yaw, loss) in [(0., 0), (std::f32::consts::PI, 13)] {
+            let mut fight = equipped(6);
+            let guard = PitInput {
+                buttons: HOLD,
+                yaw,
+                ..Default::default()
+            };
+            for _ in 0..5 {
+                fight.tick(guard);
+            }
+            let view = fight.tick(guard);
+            assert_eq!(view.hp, (PLAYER_HP - loss) as u8);
+            assert_eq!(view.defense == BLOCKED, loss == 0);
+        }
     }
 
     #[test]

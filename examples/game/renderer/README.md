@@ -84,40 +84,44 @@ resident through the handoff. See [room_window.rs](src/room_window.rs).
 
 The WebGPU client loads [two gameplay GLBs](vesper/README.md) asynchronously
 from `/mobpit-renderer/vesper/`. Run `./build.sh` to copy the models and their
-notices to both browser hosts. Use the display names **Kael** and **Lyra**
-in two browser profiles to try armor and everyday clothes in the same room.
-Until the game replicates a saved appearance, both clients derive a model
-index from the replicated name. Changing a display name can change the look.
-The sword, shield and clothing are fitted to these examples. A shield changes
-the guarding pose. Both loadouts use the same damage and defense rules.
+notices to both browser hosts. New characters wear a T-shirt, jeans and
+sneakers. Press **U** or click **Character** to change the body, face, hair,
+colors and eleven equipment slots. See the [character creator](vesper/README.md#character-creator)
+for progression and the save protocol. Names seed only the first preset.
+The account's Crawler cell owns saved choices. The room replicates the
+confirmed appearance and outfit to other players.
 
 [Avatar playback](src/render/avatar.rs) shares geometry and textures. Each
 player gets a separate skeleton, face tracks and mixer. A shared
 [motion bank](vesper/README.md#movement-in-mob-pit) supplies distance-driven
 locomotion, jump and landing poses, sword actions and reactions. Held
 poses stop advancing. The HUD links to [credits](vesper/THIRD_PARTY_LICENSES.md).
-Travel
-uses the same stroke and rowing phases as the water simulation. First person
-hides only the local rig and keeps the existing camera-space weapon. The
-server ghost stays separate. With LOD enabled, distant peers use the existing
+Travel uses the same stroke and rowing phases as the water simulation. First person
+hides only the local rig and shows the camera-space blade when equipped. The
+server ghost stays separate. Close views have extra hair, brow and eyelash
+detail, with transitions at 8 m in and 10 m out. With LOD enabled, distant peers use the existing
 lightweight actor beyond the 45 m boundary with hysteresis. That actor also
 covers startup and missing assets.
 
 For a two-client check, follow [Verification](#verification) and run
-`node --test tests/mobpit-avatars-browser.mjs` from the client directory
+`node --test --test-concurrency=1 tests/mobpit-avatars-browser.mjs tests/mobpit-wardrobe-browser.mjs tests/mobpit-wardrobe-headless.test.mjs` from the client directory
 with the same environment. `window.mobpit.renderer.avatarStats()` reports
-active rig counts in the order total, Kael, Lyra, moving, slashing, jumping,
-dashing, firing, each of the three sword cuts and guarding.
+active rig counts in the order total, Kael, Lyra, moving, attacking, jumping,
+dashing, firing, each of the three combo stages and guarding.
 
 ### Melee combat
 
-Hold **Space** for a rising cut, a return slash and an overhead finish.
-The room resolves strikes 13 ticks apart at 30 Hz. They deal 10, 12 and
-16 damage inside the existing cone. A pause of 24 ticks resets the chain.
+Hold **Space** to jab, cross and uppercut. Equipping a longsword changes
+the sequence to a rising cut, return slash and overhead finish.
+The room resolves strikes 13 ticks apart at 30 Hz. Unarmed strikes deal
+10, 12 and 16 damage inside the existing cone. The sword adds 5 per
+strike. A pause of 24 ticks resets the chain.
 The three diamonds by the XP bar show the current strike.
 
 Face the attacker with the camera and hold **Shift**. A hit from within
 60° of either side of your facing deals one quarter damage, rounded up.
+With a shield that block absorbs the whole hit. Each equipped steel piece
+reduces a damaging monster hit by one, with at least one damage left.
 Press just before impact to parry. The first five ticks can deflect one
 frontal hit and extend the attacker's recovery by 12 ticks. A new parry
 requires a fresh press after an 18-tick cooldown. Attacks from behind
@@ -223,10 +227,11 @@ their own, with one WGSL file for each and no game around them.
 | Key | Action |
 |---|---|
 | WASD | Move, swim, steer or row the skiff |
-| E / Q | Dodge while moving, dash or break thin ice, jump |
+| E / Q | Dodge while moving, dash or break thin ice, jump or hold to fly with Skyweave |
+| U | Open or close character creation and equipment |
 | F | Interact, harvest, douse, operate a workshop, board or leave a skiff |
 | X | Hold to dive in deep water, release to surface |
-| Space | Strike or hold to chain three sword attacks |
+| Space | Strike or hold to chain three punches or sword attacks |
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
 | V / H / O | First person or orbit, hide the interface, diagnostics |

@@ -1,0 +1,214 @@
+/* Keep the wardrobe portable between the standalone and signed-in HUDs. */
+.vr-launch, .vr-notice {
+	position: fixed;
+	z-index: 4;
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	font: 600 13px/1.3 system-ui, sans-serif;
+	color: #fff3d7;
+	background: #0c1d20ec;
+	border: 1px solid #d2ab68a3;
+	border-radius: 5px;
+	padding: 8px 13px;
+	box-shadow: 0 4px 18px #04101659;
+}
+.vr-launch { right: 308px; top: 12px; cursor: pointer; }
+@media (max-width: 900px) {
+	.vr-launch { right: 16px; }
+}
+body:has(#stage[data-renderer=webgpu]) .vr-launch {
+	right: calc(clamp(12px,2vw,24px) + 112px);
+	top: clamp(12px,2vw,24px);
+	min-height: 44px;
+}
+.habitat-play .vr-launch { right: 32px; top: calc(47px + clamp(112px,13vw,184px)); }
+.vr-launch:disabled { opacity: .6; cursor: wait; }
+.vr-launch:hover { border-color: #ffda84; background: #18363a; }
+.vr-launch kbd { font: 700 12px system-ui; color: #ffda84; }
+.vr-launch[data-new]::after {
+	content: ''; position: absolute; right: -4px; top: -4px;
+	width: 9px; height: 9px; transform: rotate(45deg);
+	background: #ffda84; box-shadow: 0 0 12px #ffc870;
+}
+.vr-notice { left: 50%; bottom: 14%; transform: translateX(-50%); pointer-events: none; white-space: nowrap; }
+.vr-notice[hidden], .vr [hidden], .habitat-hidden :is(.vr-launch,.vr-notice),
+body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
+.vr svg, .vr-launch svg {
+	width: 17px; height: 17px; flex: none; color: #e6be77;
+	stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; fill: none;
+}
+.vr {
+	--gold: #efd097;
+	--edge: #354448;
+	--paper: #f5efdf;
+	--muted: #a4b7b9;
+	--gutter: clamp(18px, 2.2vw, 36px);
+	position: fixed;
+	inset: 0;
+	box-sizing: border-box;
+	width: min(1152px, 95vw);
+	height: min(812px, 94dvh);
+	max-width: none;
+	max-height: none;
+	padding: 0;
+	margin: auto;
+	border: 1px solid #998160;
+	border-radius: 9px;
+	background: #0d191d;
+	color: var(--paper);
+	overflow: hidden;
+	font: 500 13px/1.4 system-ui, sans-serif;
+	box-shadow: 0 14px 90px #020a0ee0, inset 0 0 0 4px #0d191d;
+}
+.vr[open] { display: grid; grid-template-columns: 49% 1fr; }
+.vr::backdrop { background: #031015cd; backdrop-filter: blur(8px) saturate(.72); }
+.vr *, .vr *::before { box-sizing: border-box; }
+.vr button {
+	display: inline-flex; justify-content: center; gap: 7px; align-items: center;
+	background: transparent; color: var(--muted); border: 1px solid transparent;
+	padding: 0 8px; min-height: 32px; font: 600 13px/1.15 system-ui, sans-serif;
+	letter-spacing: normal; cursor: pointer; border-radius: 4px; white-space: nowrap;
+}
+.vr button:hover:enabled { background: #e6eac50d; color: #fff5db; }
+.vr button:disabled { opacity: .52; cursor: default; }
+.vr button[aria-pressed=true] { color: var(--gold); border-color: #b1965f; background: #dbb66314; }
+.vr :focus-visible { outline: 2px solid #fff0bf; outline-offset: 3px; }
+.vr-scene { position: relative; min-height: 0; background: #0c171d; isolation: isolate; }
+.vr-scene canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.vr-scene canvas:active { cursor: grabbing; }
+.vr-scene canvas:focus-visible { outline-offset: -4px; }
+.vr-scene::after {
+	content: ''; position: absolute; inset: 0; pointer-events: none;
+	background: linear-gradient(145deg, #041015a3, transparent 30%), linear-gradient(transparent 77%, #061015d9);
+	box-shadow: inset 0 0 84px #02080d69;
+}
+.vr-identity { position: absolute; left: var(--gutter); max-width: 39%; top: 23px; z-index: 1; pointer-events: none; }
+.vr-identity small { white-space: nowrap; }
+.vr-identity small, .vr-rule {
+	font: 700 11px/1.3 system-ui, sans-serif;
+	color: var(--gold); text-transform: uppercase; letter-spacing: .19em;
+}
+.vr-identity small::before {
+	display: inline-block; content: ''; height: 8px; width: 8px; transform: rotate(45deg);
+	border: 1px solid currentColor; margin: 0 10px 1px 2px; vertical-align: middle;
+}
+.vr-identity h2 { margin: 4px 0 0; font: 400 clamp(26px, 3vw, 40px)/1.05 Georgia, serif; letter-spacing: -.04em; text-shadow: 0 2px 8px #0008; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vr-rotate, .vr-pose, .vr-loading {
+	position: absolute; display: flex; justify-content: center; inset-inline: 0; align-items: center; gap: 8px;
+	z-index: 1;
+}
+.vr-loading { top: 48%; color: var(--gold); pointer-events: none; }
+.vr-rotate { top: 19px; inset-inline: auto 12px; gap: 2px; color: #bccecc; font-size: 11px; }
+.vr-rotate span { display: flex; align-items: center; gap: 6px; }
+.vr-rotate button { font: 22px Georgia,serif; width: 32px; }
+.vr-pose { bottom: 3%; }
+.vr-pose button { background: #0d1b20be; border-color: #9fb9ba52; color: #eee8d9; min-height: 36px; padding: 0 14px; }
+.vr-pose button:hover:enabled { background: #203136; }
+.vr-deck {
+	min-width: 0; min-height: 0;
+	display: grid; grid-template-rows: auto 1fr auto;
+	border-left: 1px solid #b299656b;
+	background: radial-gradient(ellipse at 0 -5%,#2333367a,transparent 73%),#0d191d;
+}
+.vr header, .vr footer { display: flex; flex: none; gap: 12px; padding: 0 var(--gutter); align-items: center; }
+.vr header { justify-content: space-between; border-bottom: 1px solid var(--edge); }
+.vr header button[data-op=cancel] { padding: 6px; }
+.vr header button[data-op=cancel] svg { color: #b3c3c4; width: 20px; height: 20px; }
+.vr-tabs { display: flex; align-items: stretch; gap: clamp(15px,2.5vw,34px); }
+.vr-tabs button:focus-visible { outline-offset: -5px; }
+.vr-tabs button, .vr-tabs button[aria-pressed=true] {
+	font: 400 clamp(20px,2vw,27px) Georgia, serif;
+	min-height: clamp(56px,9dvh,80px); border: 0; border-radius: 0;
+	background: none; letter-spacing: -.02em; padding: 0 2px; position: relative;
+}
+.vr-tabs button[aria-pressed=true]::after { content: ''; position: absolute; bottom: -1px; left: 0; width: 100%; height: 2px; background: var(--gold); }
+.vr-scroll { min-height: 0; padding: 0 var(--gutter) 16px; overflow: auto; scrollbar-color: #627271 transparent; scrollbar-width: thin; }
+.vr-rule { display: flex; gap: 12px; align-items: center; height: clamp(40px,5.8dvh,56px); margin-top: 6px; }
+.vr-rule::after { content: ''; display: block; flex: 1; height: 1px; background: var(--edge); }
+.vr-rule button { order: 2; font: 500 12px system-ui; padding: 0 2px 0 4px; letter-spacing: normal; }
+.vr-field { display: grid; grid-template-columns: 25% 1fr; align-items: center; gap: 9px; min-height: clamp(38px,5.2dvh,49px); }
+.vr-field > span { display: flex; align-items: center; gap: 9px; }
+.vr-options, .vr-presets {
+	display: flex; gap: 2px; padding: 2px; border: 1px solid #304046;
+	background: #071215a6; border-radius: 5px;
+}
+.vr-options button, .vr-presets button { flex: 1; font-size: 12px; min-height: 29px; padding-inline: 5px; }
+.vr-options svg { display: none; }
+.vr-options button.vr-locked svg { display: block; height: 12px; width: 12px; }
+.vr-swatches, .vr-range { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.vr-swatches button {
+	display: block; border-radius: 50%; min-height: 0; padding: 0; position: relative;
+	width: min(31px,11%); aspect-ratio: 1; overflow: hidden;
+}
+.vr-swatches button::before { content: ''; position: absolute; inset: 2px; border: 1px solid #fff3; border-radius: inherit; background: var(--swatch); }
+.vr-swatches button:hover { border-color: #fff9; }
+.vr-swatches button[aria-pressed=true] { border: 2px solid var(--gold); }
+.vr-range { gap: 15px; }
+.vr-range output { min-width: 17px; color: var(--gold); text-align: center; font: 600 13px system-ui; }
+.vr-range input {
+	flex: 1; min-width: 0; margin: 0; height: 21px; appearance: none; cursor: pointer; border: none; outline-offset: 2px;
+	background: linear-gradient(#687472,#687472) center/100% 2px no-repeat;
+}
+.vr-range input::-webkit-slider-thumb {
+	appearance: none; width: 12px; height: 12px; background: var(--gold); border: 2px solid #132226;
+	box-shadow: 0 0 0 1px var(--gold); transform: rotate(45deg);
+}
+.vr-range input::-moz-range-thumb { background: var(--gold); border: 2px solid #132226; transform: rotate(45deg); }
+.vr-kit { padding-top: 16px; }
+.vr-kit .vr-field { min-height: 39px; }
+.vr-kit .vr-rule { height: 33px; }
+.vr footer { align-items: stretch; flex-direction: column; gap: 10px; border-top: 1px solid var(--edge); padding-block: 14px 18px; background: #0711157a; }
+.vr footer div { display: flex; justify-content: space-between; gap: 12px; }
+.vr-status { margin: 0; min-height: 17px; font-size: 12px; color: #9ccbc3; }
+.vr-status.vr-alert { color: #ffd294; }
+.vr footer button { min-height: 40px; }
+.vr footer button[data-op=save] { min-width: 55%; font-size: 14px; color: #251e14; background: linear-gradient(#f8da9a, #c99b56); border-color: #f2cf8d; }
+.vr footer button[data-op=save] svg { color: inherit; stroke-width: 2.1; }
+.vr footer button[data-op=save]:enabled:hover { background: #f9dda4; color: #302410; }
+@media (max-height: 776px) {
+	.vr-kit .vr-field { min-height: 35px; }
+	.vr-kit .vr-rule { height: 25px; }
+	.vr-kit { padding-top: 10px; }
+	.vr-field { min-height: 36px; }
+	.vr-rule { height: 39px; }
+	.vr-options, .vr-presets { padding: 1px; }
+	.vr-options button, .vr-presets button { min-height: 26px; }
+	.vr footer { padding-block: 10px 13px; gap: 8px; }
+	.vr footer button { min-height: 36px; }
+}
+@media (max-width: 1000px) {
+	.vr[open] { grid-template-columns: 43% 1fr; }
+	.vr-field > span { gap: 5px; font-size: 12px; }
+	.vr-field { grid-template-columns: 26% 1fr; gap: 4px; }
+	.vr-pose button { padding-inline: 8px; font-size: 12px; }
+	.vr-rotate { display: none; }
+	.vr-presets button, .vr-options button { padding-inline: 2px; font-size: 11px; }
+}
+@media (max-width: 760px) and (orientation: portrait) {
+	.vr[open] { width: 100vw; height: 100dvh; grid-template-columns: 1fr; grid-template-rows: 42dvh 1fr; border: 0; border-radius: 0; }
+	.vr-identity { top: 15px; max-width: 38%; overflow-wrap: anywhere; }
+	.vr-identity h2 { font-size: 22px; }
+	.vr-deck { border-left: 0; }
+	.vr-tabs button, .vr-tabs button[aria-pressed=true] { min-height: 46px; }
+	.vr-pose { bottom: 2%; gap: 4px; }
+	.vr-pose button { min-height: 30px; }
+	.vr-launch, .habitat-play .vr-launch { top: 143px; right: 14px; font-size: 11px; padding: 6px; gap: 4px; }
+	.vr footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+	.vr-presets button, .vr-options button { font-size: 11px; }
+	.vr-field > span svg { display: none; }
+}
+@media (max-height: 540px) {
+	.vr-identity h2, .vr-rotate { display: none; }
+	.vr-identity { top: 12px; }
+}
+@media (max-height: 640px) and (orientation: portrait) {
+	.vr-pose { bottom: 1%; }
+	.vr-pose button { min-height: 27px; }
+}
+@media (max-width: 760px) and (orientation: landscape) {
+	.vr[open] { width: 100vw; height: 100dvh; grid-template-columns: 36% 1fr; }
+	.vr-pose button svg, .vr-rotate, .vr-identity h2 { display: none; }
+	.vr-pose button { padding-inline: 4px; min-height: 26px; }
+	.vr-tabs button, .vr-tabs button[aria-pressed=true] { min-height: 43px; }
+}

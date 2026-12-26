@@ -203,6 +203,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		assert.equal((await ticket({ zone: 'pit.3.-1' })).status, 200, 'rejoining a room');
 		assert.equal((await ticket({ zone: 'pit.0.0' }, 'http://evil.example')).status, 403);
 
+		const characters = new Map();
 		const waitForGame = async (p, expectBabylon = false) => {
 			await p.waitForFunction(() => {
 				const game = window.mobpit;
@@ -216,6 +217,30 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			else if (requireGpu || (gpu && !gpu.fallback)) assert.match(backend, /three-rs-wasm.*WebGPU/i);
 			assert.equal(await p.evaluate(() => window.mobpit.pit.room()), 'pit.0.0');
 			assert.equal(await p.evaluate(() => window.mobpit.api.last), undefined, 'no guest ticket');
+			if (backend !== 'babylon') {
+				const username = await p.textContent('[data-testid=user]');
+				const panel = p.getByRole('dialog', { name: 'Your character' });
+				await p.waitForSelector('.vr-launch:enabled', { state: 'attached' });
+				if (!characters.has(username)) {
+					await panel.locator('canvas[data-rendered]').waitFor();
+					const body = username === 'ana' ? 'Woman' : 'Man';
+					await panel.getByRole('button', { name: 'Body · ' + body, exact: true }).click();
+					await panel.getByRole('button', { name: 'Equipment', exact: true }).click();
+					await panel.getByRole('button', { name: 'Training', exact: true }).click();
+					await panel.getByRole('button', { name: 'Create character' }).click();
+					await panel.waitFor({ state: 'hidden' });
+					await p.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22);
+					const look = await p.evaluate(() => window.mobpit.pit.me().fields.look);
+					assert.equal(look & 1, Number(body === 'Woman'));
+					characters.set(username, look);
+				} else {
+					await p.waitForFunction(look => {
+						const me = window.mobpit.pit.me()?.fields;
+						return me?.gear === 22 && me.look === look;
+					}, characters.get(username));
+					assert.equal(await panel.isVisible(), false, 'the account already has a saved character');
+				}
+			}
 		};
 		await waitForGame(page);
 		await page.reload();

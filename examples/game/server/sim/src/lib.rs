@@ -19,3 +19,4 @@
 pub mod arena;
 pub mod grid;
 pub mod mobpit;
+pub use vesper;

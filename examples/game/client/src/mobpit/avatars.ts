@@ -1,12 +1,12 @@
-// Room-local keys change at doorways. Until the game replicates a character
-// choice, all observers use the same display name to pick Kael (0) or Lyra (1).
+// Compatibility for pre-wardrobe recordings. Live players have a
+// server-confirmed look whose low bit selects the fitted frame.
 export function avatarIndex(name: string): number {
 	let hash = 2166136261;
 	for (let i = 0; i < name.length; i++) hash = Math.imul(hash ^ name.charCodeAt(i), 16777619);
 	return hash & 1;
 }
 
-/** One download per document. Each WebGPU device owns its own decoded models. */
+/** Cache successful downloads for the document. Retry a failed pair on demand. */
 type AvatarTarget = { setAvatars(kael: Uint8Array, lyra: Uint8Array): void };
 
 async function model(name: string, signal: AbortSignal): Promise<Uint8Array> {
@@ -23,11 +23,15 @@ export function avatarLoader(signal: AbortSignal, active: () => AvatarTarget | u
 			models ??= Promise.all([model('kael', signal), model('lyra', signal)]);
 			const [kael, lyra] = await models;
 			// A remount can free this wasm object while the downloads are pending.
-			if (!signal.aborted && active() === view) view.setAvatars(kael, lyra);
+			if (signal.aborted || active() !== view) return false;
+			view.setAvatars(kael, lyra);
+			return true;
 		} catch (error) {
 			if (!signal.aborted && active() === view) {
+				models = undefined;
 				console.warn('Mob Pit could not load Vesper avatars. Keeping procedural players.', error);
 			}
+			return false;
 		}
 	};
 }

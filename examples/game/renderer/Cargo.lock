@@ -401,6 +401,7 @@ version = "0.1.0"
 dependencies = [
  "distributed_game",
  "distributed_game_world",
+ "vesper",
 ]
 
 [[package]]
@@ -1609,6 +1610,13 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "vesper"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@
 # Own workspace (like tests/gateway-native) so demo-only dependencies never
 # reach the framework's lockfile; excluded from the root workspace.
 [workspace]
-members = [".", "sim", "crawler", "rooms", "service", "tiers"]
+members = [".", "sim", "crawler", "rooms", "service", "tiers", "vesper"]
 resolver = "2"
 
 # `distributed build|dev examples/game/server` owns the SvelteKit demo's

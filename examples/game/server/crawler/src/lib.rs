@@ -2,7 +2,8 @@
 //! its own celld cell (`examples/game/cells`, kind [`CRAWLER_KIND`]), fed by
 //! the zone server's `distributed_game::celld::CelldFactSink`.
 //!
-//! The only command is [`RECORD_KILL`], declared on the aggregate method
+//! [`SAVE_CHARACTER`] stores a private, versioned look and equipment choice.
+//! It never publishes a kill or changes the player's XP. [`RECORD_KILL`] is declared on the aggregate method
 //! [`Crawler::record_kill`] with `#[command]` (which generates the
 //! [`RecordKill`] mount and its handler). It is dispatched by the zone's fact
 //! worker through `distributed_game::celld::CelldFactSink`, never by a client:
@@ -46,6 +47,13 @@ pub const XP_BOARD: &str = "mobpit.xp";
 pub const BOARD_REDIS_PREFIX: &str = "mobpit";
 /// Command dispatched for every `MobKilled` fact.
 pub const RECORD_KILL: &str = RecordKill::COMMAND;
+/// Private wardrobe change, on the same serialized stream as its unlocks.
+pub const SAVE_CHARACTER: &str = SaveCharacter::COMMAND;
+
+/// The first five committed kills each unlock one set of items.
+pub fn wardrobe_rank(kills: u32) -> u8 {
+    kills.min(u32::from(vesper::MAX_RANK)) as u8
+}
 /// Event recorded by [`RECORD_KILL`].
 pub const MOB_KILLED_EVENT: &str = "crawler.mob_killed";
 
@@ -78,6 +86,7 @@ pub fn level_floor(level: u32) -> u64 {
 
 /// One player's durable progress.
 #[derive(Clone, Default, Serialize, Deserialize, distributed::Snapshot)]
+#[snapshot(version = 2)]
 pub struct Crawler {
     entity: Entity,
     /// Last display name seen with a kill (cosmetic; identity is the id).
@@ -88,6 +97,12 @@ pub struct Crawler {
     pub kills: u32,
     /// Derived from `xp`.
     pub level: u32,
+    /// Zero until a character is created. Independent of the kill sequence.
+    pub revision: u32,
+    /// Appearance choices in the Vesper v1 catalog.
+    pub look: u32,
+    /// Equipped items, including any hidden layers.
+    pub gear: u16,
 }
 
 /// The public post-kill state carried by `crawler.mob_killed` domain events
@@ -127,6 +142,50 @@ impl From<&Crawler> for CrawlerState {
     domain_state = CrawlerState
 )]
 impl Crawler {
+    /// Compare and swap against the character revision. A stale room gets
+    /// the current choices back and cannot overwrite a later fitting.
+    #[command(
+        "crawler.save_character",
+        shard = principal,
+        load = or_create,
+        outcome = succeeded
+    )]
+    pub fn save_character(
+        &mut self,
+        #[principal] principal: &str,
+        input: SaveCharacterInput,
+    ) -> Result<CharacterReceipt, String> {
+        if !vesper::allowed(input.look, input.gear, wardrobe_rank(self.kills)) {
+            return Err("unavailable equipment or appearance".into());
+        }
+        if self.revision == input.revision
+            && (self.revision == 0 || self.gear != input.gear || self.look != input.look)
+        {
+            let revision = self
+                .revision
+                .checked_add(1)
+                .ok_or("character revision exhausted")?;
+            self.character_saved(principal.into(), revision, input.look, input.gear)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(CharacterReceipt {
+            crawler: principal.into(),
+            revision: self.revision,
+            look: self.look,
+            gear: self.gear,
+            kills: self.kills,
+        })
+    }
+
+    #[event("crawler.character_saved", version = 1)]
+    fn character_saved(&mut self, id: String, revision: u32, look: u32, gear: u16) {
+        self.entity.set_id(id);
+        self.revision = revision;
+        self.look = look;
+        self.gear = gear;
+        self.level = self.level.max(1);
+    }
+
     /// Credit a kill to the session principal: XP from the mob tier, the
     /// name capped at 16 characters. The receipt carries the recorded
     /// event's stream position (the leaderboard occurrence).
@@ -198,6 +257,32 @@ impl Crawler {
 /// (`EventRecord::decode` of the stored payload).
 pub type MobKilledArgs = (String, String, String, u8, u32);
 
+/// The room supplies the last loaded character revision. Neither the
+/// principal nor a claimed inventory/level appears in this command.
+#[derive(
+    Debug,
+    Clone,
+    Serialize,
+    Deserialize,
+    distributed::command::CommandInput,
+    distributed_game::FactCommand,
+)]
+#[fact(command = SAVE_CHARACTER)]
+pub struct SaveCharacterInput {
+    pub revision: u32,
+    pub look: u32,
+    pub gear: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandOutput)]
+pub struct CharacterReceipt {
+    pub crawler: String,
+    pub revision: u32,
+    pub look: u32,
+    pub gear: u16,
+    pub kills: u32,
+}
+
 /// [`RECORD_KILL`] input. No principal, no XP: both are server-decided.
 ///
 /// `FactCommand` binds it to [`RECORD_KILL`] (the name the generated
@@ -250,6 +335,40 @@ pub struct KillReceipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wardrobe_uses_settled_kills_and_a_separate_revision() {
+        let mut c = Crawler::default();
+        let mut request = SaveCharacterInput {
+            revision: 0,
+            look: vesper::starter("Lyra"),
+            gear: vesper::EVERYDAY,
+        };
+        let first = c.save_character("p", request.clone()).unwrap();
+        assert_eq!((first.revision, c.kills, c.level, c.xp), (1, 0, 1, 0));
+        request.gear |= vesper::SWORD.set(0, 1) as u16;
+        assert!(c.save_character("p", request.clone()).is_err());
+        let kill = c
+            .record_kill(
+                "p",
+                RecordKillInput {
+                    mob: "pit.0.0/m2".into(),
+                    tier: 1,
+                    name: "L".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!((kill.kills, kill.total_xp, c.revision), (1, 10, 1));
+        // An old door ticket cannot undo a newer save.
+        let stale = c.save_character("p", request.clone()).unwrap();
+        assert_eq!((stale.revision, stale.gear), (1, vesper::EVERYDAY));
+        request.revision = 1;
+        let second = c.save_character("p", request.clone()).unwrap();
+        assert_eq!((second.revision, second.gear), (2, request.gear));
+        assert_eq!(c.save_character("p", request).unwrap().revision, 2);
+        assert_eq!((c.kills, c.xp, c.name.as_str()), (1, 10, "L"));
+        assert_eq!(c.snapshot().gear, second.gear);
+    }
 
     #[test]
     fn levels_follow_the_quadratic_curve() {

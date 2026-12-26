@@ -5,10 +5,12 @@ use crate::locomotion::{bend, Gait, Leg, Motion};
 use crate::motion_bank::{Frame, NAMES};
 use crate::performance::Performance;
 use crate::pose::{Rowing, Uniforms};
+use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
     math::{Quaternion, Vector3},
     scene::{Object3D, Scene},
 };
+use game_sim::vesper::{SHIELD, SWORD};
 
 struct Side {
     sign: f64,
@@ -33,17 +35,13 @@ pub(super) struct Travel {
     neck: Object3D,
     head: Object3D,
     sides: [Side; 2],
-    weapons: Vec<Object3D>,
+    stature: [f64; 3],
     pub melee: crate::melee::Melee,
     rig: crate::melee::Rig,
 }
 
 impl Travel {
-    pub(super) fn new(
-        scene: &Scene,
-        nodes: &[Object3D],
-        meshes: &[Object3D],
-    ) -> Result<Self, String> {
+    pub(super) fn new(scene: &Scene, nodes: &[Object3D]) -> Result<Self, String> {
         let find = |name: &str| {
             nodes
                 .iter()
@@ -83,15 +81,6 @@ impl Travel {
                 fore: offset(hand)?,
             })
         };
-        let mut weapons = Vec::new();
-        let mut shield = false;
-        for &id in meshes {
-            let name = &scene.get(id).map_err(|e| e.to_string())?.name;
-            if name.starts_with("Blade_") || name.starts_with("Shield_") {
-                shield |= name.starts_with("Shield_");
-                weapons.push(id);
-            }
-        }
         let hips = find("hips")?;
         let mut controls = [hips; NAMES.len()];
         for (id, name) in controls.iter_mut().zip(NAMES) {
@@ -103,7 +92,8 @@ impl Travel {
             fore: [sides[1].fore, sides[0].fore],
             knuckle: offset(find("right_hand_middle_1")?)?,
             blade: offset(find("right_hand_index_1")?)? - offset(find("right_hand_pinky_1")?)?,
-            shield,
+            shield: false,
+            sword: false,
         };
         Ok(Self {
             controls,
@@ -113,14 +103,20 @@ impl Travel {
             neck: find("neck")?,
             head: find("head")?,
             sides,
-            weapons,
+            stature: [1.; 3],
             melee: Default::default(),
             rig,
         })
     }
 
+    pub(super) fn equip(&mut self, outfit: Outfit) {
+        self.rig.shield = outfit.kit.has(SHIELD);
+        self.rig.sword = outfit.kit.has(SWORD);
+        self.stature = outfit.scale();
+    }
+
     pub(super) fn leg_length(&self) -> f64 {
-        self.sides[0].bind.length()
+        self.sides[0].bind.length() * self.stature[1]
     }
 
     pub(super) fn animate(
@@ -129,6 +125,7 @@ impl Travel {
         motion: &Motion,
         performance: &Performance,
         pose: &Uniforms,
+        flying: f64,
         surface: impl Fn(f64, f64) -> Option<f64>,
     ) -> Result<(), String> {
         let gait = motion.gait(self.leg_length());
@@ -143,6 +140,7 @@ impl Travel {
         for (q, id) in body.q.iter_mut().zip(self.controls) {
             *q = scene.get(id).map_err(super::error)?.quaternion;
         }
+        let authored = body;
         performance.compose(
             &mut body,
             &gait,
@@ -152,6 +150,17 @@ impl Travel {
             motion.attack_time.unwrap_or(0.),
         );
         let footwork = self.rig.apply(&self.melee, motion, &mut body);
+        // The authored fist and flight controls already include their
+        // shoulder, spine and pelvis motion. Preserve the additive reactions.
+        if !self.rig.sword {
+            for (joint, original) in body.q.iter_mut().take(14).zip(authored.q) {
+                *joint = joint.slerp(original, attack);
+            }
+            body.hips = body.hips.lerp(authored.hips, attack * (1. - moving * 0.65));
+        }
+        if flying > 0.001 {
+            body.blend(&authored, flying);
+        }
         performance.react(&mut body);
         let mut hips = self.rest + body.hips * scale;
         let planted = moving.max(footwork.weight()) * performance.ground_weight();
@@ -163,8 +172,13 @@ impl Travel {
                 let flat = (self.rest + bind.socket + bind.thigh + bind.shin).y;
                 let (mut ankle, pitch, weight) =
                     footwork.target(side.sign, self.rest, flat, ankle, pitch, weight);
-                let height = surface(ankle.z * cos - ankle.x * sin, ankle.z * sin + ankle.x * cos)
-                    .unwrap_or(0.);
+                let [width, height, depth] = self.stature;
+                let height = surface(
+                    ankle.z * depth * cos - ankle.x * width * sin,
+                    ankle.z * depth * sin + ankle.x * width * cos,
+                )
+                .unwrap_or(0.)
+                    / height;
                 ankle.y += height;
                 (ankle, pitch, weight, height)
             });
@@ -184,6 +198,10 @@ impl Travel {
             node.quaternion = q;
             node.matrix_world_needs_update = true;
         }
+        // A broader torso need not stretch the head, hair or eye sockets.
+        let [width, height, depth] = self.stature;
+        scene.get_mut(self.head).map_err(super::error)?.scale =
+            Vector3::new(width.powf(-0.66), height.powf(-0.55), depth.powf(-0.66));
         if performance.falling() < 0.5 {
             self.apply(scene, pose)?;
         }
@@ -240,10 +258,6 @@ impl Travel {
     fn apply(&self, scene: &mut Scene, pose: &Uniforms) -> Result<(), String> {
         let [swim, dive, boat, skate] = pose[4].map(f64::from);
         let attack = pose[1][2] >= 0.;
-        for &id in &self.weapons {
-            scene.get_mut(id).map_err(|e| e.to_string())?.visible =
-                attack || swim + dive + boat < 0.5;
-        }
         let travel = (swim + dive + boat + skate).min(1.);
         let weight = travel;
         if weight < 0.001 {

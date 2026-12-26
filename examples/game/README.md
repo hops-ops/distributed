@@ -553,6 +553,14 @@ laser, **E** dash, **Q** jump, **V** first-person view, **O** debug
 overlay, **P** prediction, **G** server ghost (see the network panel
 under [Run](#run)).
 
+The WebGPU client opens the [character creator](renderer/vesper/README.md#character-creator)
+on a new account. Press **U** during play to change appearance and equipment.
+Start in a T-shirt, jeans and sneakers. The first five committed kills unlock
+a sword, shield, Skyweave boxers, Ranger clothing and steel armor in order.
+Try any item in the private fitting room. Save an unlocked outfit to wear it
+in the shared world. With Skyweave equipped under any clothing, hold **Q**
+to fly and release it to land.
+
 In [WebGPU melee combat](renderer/README.md#melee-combat), hold **Space**
 to chain three strikes. Face the attacker with the camera and hold **Shift**
 to guard, or press just before a slam to parry. Use **E** with a movement

@@ -169,12 +169,18 @@ pub struct PlayerView {
     /// Bow animation frames left (a ranged shot was loosed).
     #[correct(replace)]
     pub shot: u8,
-    /// Sword strike 1–3 through recovery, or 0 outside the chain.
+    /// Melee strike 1–3 through recovery, or 0 outside the chain.
     #[correct(replace)]
     pub combo: u8,
     /// Guard (1), parry window (2), blocked (3), parried (4), dodged (5), or 0.
     #[correct(replace)]
     pub defense: u8,
+    /// Confirmed Vesper appearance and the equipped slots. Owners can
+    /// preview other choices locally, but peers only see committed changes.
+    #[correct(replace)]
+    pub look: u32,
+    #[correct(replace)]
+    pub gear: u16,
 }
 
 /// A mob (dead mobs are not replicated).
@@ -332,6 +338,15 @@ pub struct Profile {
 /// Mob Pit's events.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitEvent {
+    /// Private inventory and edit acknowledgement, addressed to its owner.
+    #[game_event(id = 13)]
+    Wardrobe {
+        look: u32,
+        gear: u16,
+        revision: u32,
+        rank: u8,
+        status: String,
+    },
     /// An action on the landscape was acknowledged by the room.
     #[game_event(id = 12)]
     Activity {
@@ -586,6 +601,9 @@ pub enum PitMessage {
         level: u32,
         /// Kills.
         kills: u32,
+        revision: u32,
+        look: u32,
+        gear: u16,
     },
     /// The tiers above the room, read from their cells (off the tick).
     #[game_event(id = 2)]
@@ -1129,6 +1147,12 @@ struct MeleeHandoff {
     melee: melee::Melee,
 }
 
+#[derive(GameRecord)]
+struct CharacterHandoff {
+    fight: MeleeHandoff,
+    wardrobe: wardrobe::Ticket,
+}
+
 /// Only the player can request quiet exploration. An accepted attack
 /// overrides it for five seconds, even across a room change.
 const ALERT_TICKS: u8 = 150;
@@ -1161,6 +1185,7 @@ struct Player {
     swing_cd: u8,
     swing_anim: u8,
     melee: melee::Melee,
+    wardrobe: wardrobe::Wardrobe,
     dead_until: Option<u64>,
     level: u32,
     regen: u8,
@@ -1573,6 +1598,11 @@ impl MobPit {
             while let Some(input) = self.credits.take_next(ctx, *id) {
                 let client_tick = input.client_tick;
                 let input = input.input;
+                if let Some((look, gear)) = input.wardrobe() {
+                    p.wardrobe.request(ctx, *id, look, gear);
+                }
+                let input = input.controls();
+                p.wardrobe.movement(&mut p.state);
                 p.approach.exploring = input.buttons & PitInput::EXPLORE != 0;
                 // Same step as the Wasm predictor, with the room already prepared.
                 let action = input.buttons & PitInput::INTERACT != 0
@@ -1658,7 +1688,7 @@ impl MobPit {
                         player: *id,
                         position: [p.state.x, p.state.y, p.state.z],
                         face: p.face,
-                        damage: p.melee.strike(),
+                        damage: p.wardrobe.kit().strike(p.melee.strike()),
                     });
                 }
                 // Past a wall line: the neighbour takes the rest.
@@ -1746,7 +1776,23 @@ impl MobPit {
             }
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
-                if p.melee != melee::Melee::default() {
+                if let Some(wardrobe) = p.wardrobe.ticket() {
+                    ctx.handoff(
+                        player,
+                        &target,
+                        &CharacterHandoff {
+                            fight: MeleeHandoff {
+                                seam: SeamHandoff {
+                                    player: carried,
+                                    fractures,
+                                },
+                                melee: p.melee,
+                            },
+                            wardrobe,
+                        },
+                    )
+                    .is_ok()
+                } else if p.melee != melee::Melee::default() {
                     ctx.handoff(
                         player,
                         &target,
@@ -2106,8 +2152,9 @@ impl MobPit {
                                 let p = self.players.get_mut(id).expect("living player");
                                 let hit = p.melee.defend(p.face, [m.x - x, m.y - y], damage);
                                 staggered |= hit.parried;
-                                if hit.damage > 0 {
-                                    hits.push((*id, hit.damage));
+                                let received = p.wardrobe.kit().received(hit.damage, hit.blocked);
+                                if received > 0 {
+                                    hits.push((*id, received));
                                 }
                             }
                         }
@@ -2261,6 +2308,7 @@ impl MobPit {
             Player {
                 id: entity,
                 principal,
+                wardrobe: wardrobe::Wardrobe::new(&name),
                 name,
                 state,
                 hp: combat.hp,
@@ -2304,6 +2352,7 @@ impl MobPit {
             },
         );
         ctx.send(player, &PitEvent::World(self.world.clone()));
+        p.wardrobe.send(ctx, player, "current");
     }
 }
 
@@ -2313,6 +2362,7 @@ mod melee;
 #[cfg(test)]
 mod mob_support_tests;
 mod transfer;
+mod wardrobe;
 
 impl Zone for MobPit {
     type Config = RoomConfig;
@@ -2476,7 +2526,8 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let (state, credits, combat, approach, fractures, melee) = transfer::decode(&carried);
+        let ((state, credits, combat, approach, fractures, melee), ticket) =
+            transfer::unpack(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
         if let Some(budget) = credits {
@@ -2515,9 +2566,13 @@ impl Zone for MobPit {
             self.parked.retain(|p| p.principal != principal);
         }
         self.admit(ctx, player, at, combat);
-        if let Some(player) = self.players.get_mut(&player) {
-            player.approach = approach;
-            player.melee = melee;
+        if let Some(p) = self.players.get_mut(&player) {
+            p.approach = approach;
+            p.melee = melee;
+            if let Some(ticket) = ticket {
+                p.wardrobe.arrive(ctx, player, ticket);
+            }
+            p.wardrobe.movement(&mut p.state);
         }
     }
 
@@ -2674,12 +2729,30 @@ impl Zone for MobPit {
                 xp,
                 level,
                 kills,
+                revision,
+                look,
+                gear,
             } => {
                 let Some(id) = self.player_by_principal(&principal) else {
                     return;
                 };
                 if let Some(p) = self.players.get_mut(&id) {
-                    p.level = level.max(1);
+                    p.level = p.level.max(level);
+                    let stale = kills < p.wardrobe.current.kills;
+                    p.wardrobe.load(
+                        ctx,
+                        id,
+                        wardrobe::Character {
+                            look,
+                            gear,
+                            kills,
+                            revision,
+                        },
+                    );
+                    p.wardrobe.movement(&mut p.state);
+                    if stale {
+                        return;
+                    }
                 }
                 ctx.send(id, &Self::profile_event(xp, level.max(1), kills, "cell"));
             }
@@ -2740,6 +2813,10 @@ impl Zone for MobPit {
     }
 
     fn on_fact_settled(&mut self, ctx: &mut Ctx<'_, Self>, settlement: FactSettlement) {
+        if settlement.is::<mobpit_crawler::SaveCharacterInput>() {
+            self.settle_character(ctx, settlement);
+            return;
+        }
         // The host's own lifecycle facts (presence) are not kills.
         if settlement.command == crate::seams::COMMAND
             || distributed_game::lifecycle::LIFECYCLE_COMMANDS
@@ -2769,7 +2846,8 @@ impl Zone for MobPit {
                 };
                 let Some(player) = player else { return };
                 if let Some(p) = self.players.get_mut(&player) {
-                    p.level = kill.level;
+                    p.level = p.level.max(kill.level);
+                    p.wardrobe.earned(ctx, player, kill.kills);
                 }
                 ctx.send(
                     player,
@@ -2954,6 +3032,8 @@ impl Project<PlayerView> for Player {
                 shot: self.shot_anim,
                 combo: self.melee.combo,
                 defense: self.melee.defense(),
+                look: self.wardrobe.current.look,
+                gear: self.wardrobe.current.gear,
             },
         ))
     }
