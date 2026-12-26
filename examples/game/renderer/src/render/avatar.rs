@@ -1,12 +1,17 @@
 //! Vesper players share imported geometry and textures. Bind a fresh hierarchy
 //! and mixer for each player, then sample it from distance travelled.
-use super::{Arc, NodeKind, Object3D, Quaternion, ShaderProgram};
+use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
+use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
     animation::{AnimationMixer, Clip, LoopMode, Property},
     gltf::{import_animated, AnimatedGltf},
     scene::Scene,
     shader::DEFAULT_HOOKS,
     shadow::ShadowProgram,
+};
+use game_sim::{
+    mobpit::living,
+    vesper::{self, Kit, SWORD},
 };
 use std::f64::consts::{FRAC_PI_2, TAU};
 mod trail;
@@ -41,6 +46,7 @@ impl Programs {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Models([AnimatedGltf; 2]);
 
 impl Models {
@@ -83,6 +89,7 @@ impl Models {
             tracks: Vec::new(),
         };
         let mut clips = instance.clips;
+        let mut grip = Vec::new();
         for name in CLIPS {
             let index = clips
                 .iter()
@@ -97,6 +104,20 @@ impl Models {
                         .is_ok_and(|n| matches!(n.name.as_str(), "left_eye" | "right_eye"))
             });
             body.tracks = joints;
+            if name == "Slash" {
+                // The sword uses one fixed hilt. Preserve its actual finger
+                // curl while walking, hovering or guarding with the shield.
+                for track in &body.tracks {
+                    if track.property == Property::Rotation
+                        && scene
+                            .get(track.target)
+                            .is_ok_and(|j| j.name.starts_with("right_hand_"))
+                    {
+                        let v = track.sample(0.).map_err(error)?;
+                        grip.push((track.target, Quaternion::from_xyzw(v[0], v[1], v[2], v[3])));
+                    }
+                }
+            }
             if name == "Idle" {
                 face.tracks = expression;
             }
@@ -106,10 +127,15 @@ impl Models {
             }
         }
         mixer.play(Arc::new(face)).map_err(error)?;
-        let travel = travel::Travel::new(scene, &instance.nodes, &instance.meshes)?;
+        let travel = travel::Travel::new(scene, &instance.nodes)?;
         let twist = crate::twist::Rig::new(scene, &instance.nodes)?;
         Ok(Avatar {
             mount,
+            model,
+            grip,
+            outfit: None,
+            flight: 0.,
+            lean: 0.,
             meshes: instance.meshes,
             mixer,
             twist,
@@ -123,7 +149,7 @@ impl Models {
     }
 }
 
-const CLIPS: [&str; 3] = ["Idle", "Walk", "Slash"];
+const CLIPS: [&str; 5] = ["Idle", "Walk", "Slash", "Combo", "Flight"];
 
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -134,6 +160,21 @@ fn error(e: impl std::fmt::Display) -> String {
 fn decode(bytes: &[u8]) -> Result<AnimatedGltf, String> {
     let mut asset = gltf::Gltf::from_slice(bytes).map_err(error)?;
     let bin = asset.blob.take().ok_or("missing avatar BIN chunk")?;
+    // Portable GLBs default to an everyday outfit. Traverse the union of
+    // scene roots once so all fitted options share a single armature.
+    let mut doc = asset.document.into_json();
+    let mut roots = doc
+        .scenes
+        .iter()
+        .flat_map(|s| s.nodes.iter().copied())
+        .collect::<Vec<_>>();
+    roots.sort_unstable_by_key(|node| node.value());
+    roots.dedup_by_key(|node| node.value());
+    doc.scenes
+        .first_mut()
+        .ok_or("missing wardrobe scenes")?
+        .nodes = roots;
+    asset.document = gltf::Document::from_json(doc).map_err(error)?;
     if asset.buffers().len() != 1
         || asset.skins().len() != 1
         || !CLIPS
@@ -158,7 +199,26 @@ fn decode(bytes: &[u8]) -> Result<AnimatedGltf, String> {
     // can interrupt a live sync or replace the existing player models.
     let mut scene = Scene::new();
     let instance = data.clone().instantiate(&mut scene).map_err(error)?;
-    travel::Travel::new(&scene, &instance.nodes, &instance.meshes)?;
+    travel::Travel::new(&scene, &instance.nodes)?;
+    for part in [
+        "Sports_top",
+        "Boxers",
+        "Crew neck T-shirt",
+        "Training_shorts",
+        "Body_0",
+        "Underlayer_0",
+        "Tunic_Textile",
+        "Blade_Metal",
+        "Shield_Metal",
+    ] {
+        if !instance
+            .meshes
+            .iter()
+            .any(|&id| scene.get(id).is_ok_and(|m| m.name == part))
+        {
+            return Err(format!("missing Vesper part {part}"));
+        }
+    }
     crate::twist::Rig::new(&scene, &instance.nodes)?;
     let root = *instance.roots.first().ok_or("missing player root")?;
     trail::Trail::new(&scene, root, &instance.nodes)?;
@@ -167,6 +227,11 @@ fn decode(bytes: &[u8]) -> Result<AnimatedGltf, String> {
 
 pub(super) struct Avatar {
     pub mount: Object3D,
+    model: Object3D,
+    grip: Vec<(Object3D, Quaternion)>,
+    outfit: Option<Outfit>,
+    pub(super) flight: f64,
+    lean: f64,
     twist: crate::twist::Rig,
     trail: trail::Trail,
     performance: crate::performance::Performance,
@@ -181,21 +246,48 @@ pub(super) struct Avatar {
 pub(super) struct Tick<'a> {
     pub entity: &'a super::Drawn,
     pub distance: f32,
+    pub camera_distance: f64,
     pub dt: f64,
     pub reduced: bool,
 }
 
 impl Avatar {
+    fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
+        if self.outfit == Some(outfit) {
+            return Ok(());
+        }
+        let root = scene.get_mut(self.model).map_err(error)?;
+        root.scale = super::Vector3::from_array(outfit.scale());
+        root.matrix_world_needs_update = true;
+        let (target, base) = outfit.skin();
+        let skin = Color(Color::from_hex(target).0 / Color::from_hex(base).0);
+        for &id in &self.meshes {
+            let node = scene.get_mut(id).map_err(error)?;
+            node.visible = outfit.visible(&node.name);
+            if let NodeKind::Mesh(mesh) = &mut node.kind {
+                let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
+                if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
+                    properties.color = skin;
+                }
+                properties.vertex_uniforms[6] = outfit.pigment(&node.name);
+            }
+        }
+        self.travel.equip(outfit);
+        self.outfit = Some(outfit);
+        Ok(())
+    }
+
     pub fn count(&self, stats: &mut [u32; 12]) {
         if self.visible {
             stats[0] += 1;
             stats[1 + self.index] += 1;
             stats[3] += u32::from(self.mixer.actions[1].weight > 0.05);
-            stats[4] += u32::from(self.mixer.actions[2].weight > 0.);
+            let attacking = self.mixer.actions[2].weight > 0. || self.mixer.actions[3].weight > 0.;
+            stats[4] += u32::from(attacking);
             for (count, active) in stats[5..].iter_mut().zip(self.performance.active()) {
                 *count += u32::from(active);
             }
-            if self.mixer.actions[2].weight > 0. {
+            if attacking {
                 stats[7 + usize::from(self.travel.melee.cut())] += 1;
             }
             stats[11] += u32::from(self.travel.melee.guarding());
@@ -212,9 +304,25 @@ impl Avatar {
         let Tick {
             entity,
             distance,
+            camera_distance,
             dt,
             reduced,
         } = tick;
+        let outfit = Outfit {
+            look: entity
+                .look
+                .unwrap_or_else(|| vesper::starter(if self.index == 0 { "Kael" } else { "Lyra" })),
+            kit: Kit(entity.gear.unwrap_or(vesper::EVERYDAY)),
+            close: camera_distance
+                < if self.outfit.is_some_and(|o| o.close) {
+                    10.
+                } else {
+                    8.
+                },
+            stowed: pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5,
+        };
+        self.dress(scene, outfit)?;
+        let armed = outfit.kit.has(SWORD);
         let length = self.travel.leg_length();
         let on_foot =
             !entity.airborne && !entity.dead && entity.travel & game_sim::mobpit::living::MODE == 0;
@@ -246,6 +354,10 @@ impl Avatar {
         let moving = self.motion.moving * (1. - dead);
         let walk = moving * (1. - attack);
         if !entity.held {
+            let flying = entity.travel & living::FLYING != 0 && outfit.kit.flight() && !entity.dead;
+            self.flight += (f64::from(flying) - self.flight) * (1. - (-dt * 11.).exp());
+            let speed = f64::from(entity.vx.hypot(entity.vy));
+            self.lean += ((speed / 4.5).min(1.) - self.lean) * (1. - (-dt * 6.).exp());
             self.travel.melee.advance(
                 crate::melee::Action {
                     combo: entity.combo,
@@ -270,26 +382,59 @@ impl Avatar {
                 attack,
             );
         }
-        let [idle, gait, slash, face] = &mut self.mixer.actions[..] else {
+        let [idle, gait, slash, combo, flight, face] = &mut self.mixer.actions[..] else {
             unreachable!()
         };
         idle.time = clock + phase / TAU * idle.clip.duration();
         face.time = idle.time;
-        idle.weight = (1. - walk - attack).max(0.);
+        flight.weight = self.flight * (1. - dead) * (1. - attack);
+        // Sample the authored hover when stationary, then the lift and
+        // bank keys as horizontal speed increases. The room supplies Z.
+        flight.time = 0.16 + 2.37 * self.lean + (0.14 + 0.5 * self.lean) * (clock * 1.8).sin();
+        idle.weight = (1. - walk - attack).max(0.) * (1. - self.flight);
         gait.time = self.motion.phase * gait.clip.duration();
-        gait.weight = walk;
+        gait.weight = walk * (1. - self.flight);
         slash.time = time;
-        slash.weight = attack;
+        slash.weight = if armed { attack } else { 0. };
+        combo.time = self
+            .travel
+            .melee
+            .punch_time(self.motion.attack_time.unwrap_or(0.));
+        combo.weight = if armed { 0. } else { attack };
+        let flying = flight.weight;
         self.mixer.update(scene, 0.).map_err(error)?;
+        if armed {
+            for &(id, rot) in &self.grip {
+                let node = scene.get_mut(id).map_err(error)?;
+                node.quaternion = rot;
+                node.matrix_world_needs_update = true;
+            }
+        }
         self.twist.decode(scene)?;
-        self.travel
-            .animate(scene, &self.motion, &self.performance, pose, surface)?;
+        self.travel.animate(
+            scene,
+            &self.motion,
+            &self.performance,
+            pose,
+            flying,
+            surface,
+        )?;
         self.twist.apply(scene)?;
+        self.trail
+            .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
         self.trail
             .update(scene, entity, &self.motion, &self.travel.melee, reduced)?;
         for &id in &self.meshes {
             let mesh = scene.get_mut(id).map_err(error)?;
-            if mesh.morph_weights.len() == 12 {
+            if !mesh.visible {
+                continue;
+            }
+            let count = mesh.morph_weights.len();
+            if count == 14 || count == 2 {
+                mesh.morph_weights[count - 2] = outfit.amount(vesper::FACE);
+                mesh.morph_weights[count - 1] = outfit.amount(vesper::NOSE);
+            }
+            if count == 14 {
                 // Vesper's Blink, JawOpen, Squint and Snarl. Preserve the
                 // natural and player-authored expressions beneath the overlay.
                 let pain = self.performance.pain();

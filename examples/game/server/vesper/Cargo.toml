@@ -1,0 +1,10 @@
+[package]
+name = "vesper"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Portable Vesper appearance, equipment and item grants"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

@@ -29,7 +29,8 @@
 //! - `crawler/{principal}` (`CrawlerCell`): the `mobpit_crawler::Crawler`
 //!   aggregate with its `#[command]` `crawler.record_kill` (XP decided here
 //!   from the mob tier; the principal comes from the trusted fact session).
-//!   Each commit writes the `crawler.mob_killed` domain event to the cell
+//!   The separate `crawler.save_character` command writes a private event
+//!   for a validated outfit. Each kill publishes `crawler.mob_killed` to the cell
 //!   outbox, which drains to the `game-demo-outbox` Queue.
 //! - `presence/{principal}` (`PresenceCell`): the runtime's player lifecycle
 //!   facts (`zone.*`). A fact emitted before the one that set the current
@@ -70,7 +71,8 @@ use distributed_game::world::content_rollout::{CONTENT_ADMIN_ROLE, CONTENT_ROLLO
 use distributed_game::world::zone_activity::ZONE_ACTIVITY_KIND;
 use distributed_game::FactStamp;
 use mobpit_crawler::{
-    Crawler, MobKilledArgs, RecordKill, CRAWLER_KIND, MOB_KILLED_EVENT, PRESENCE_KIND,
+    Crawler, MobKilledArgs, RecordKill, SaveCharacter, CRAWLER_KIND, MOB_KILLED_EVENT,
+    PRESENCE_KIND,
 };
 use mobpit_tiers::{
     mount_borough, mount_city, mount_hood, Borough, BoroughRead, City, CityRead, Hood, HoodRead,
@@ -271,6 +273,7 @@ async fn read_crawler(cell: &AggregateCell<Crawler>) -> std::result::Result<Valu
     Ok(json!({
         "state": state.map(|c| json!({
             "name": c.name, "xp": c.xp, "kills": c.kills, "level": c.level,
+            "revision": c.revision, "look": c.look, "gear": c.gear,
             "version": c.version(),
         })),
         "kills": kills,
@@ -321,7 +324,9 @@ pub struct CrawlerCell {
 impl DurableObject for CrawlerCell {
     fn new(state: State, env: Env) -> Self {
         console_error_panic_hook::set_once();
-        let cell = aggregate(state, &env, "CRAWLER", 100, |cell| cell.mount(RecordKill));
+        let cell = aggregate(state, &env, "CRAWLER", 100, |cell| {
+            cell.mount(RecordKill).mount(SaveCharacter)
+        });
         Self { cell, env }
     }
 

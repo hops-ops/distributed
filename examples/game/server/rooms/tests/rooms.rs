@@ -340,11 +340,16 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
         let outbound = Issued::default();
         let mut room = host_issuing(source, &clock, outbound.clone());
         let (client, player) = join(&mut room, "ana");
+        let look = game_sim::vesper::starter("Lyra");
+        let gear = game_sim::vesper::BASE.set(game_sim::vesper::EVERYDAY.into(), 1) as u16;
         room.deliver(ZoneInbound::Message(PitMessage::Loaded {
             principal: "ana".into(),
             xp: 400,
             level: 4,
             kills: 10,
+            revision: 3,
+            look,
+            gear,
         }));
         // Keep the room's mobs out of this movement/combat-clock scenario.
         for (id, ..) in room.zone().mob_positions() {
@@ -404,6 +409,8 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
         };
         let view = next.zone().player_view(arrived).unwrap();
         assert_eq!(view.hp, 42, "damage survives departure");
+        assert_eq!((view.look, view.gear), (look, gear));
+        assert_ne!(view.travel & game_sim::mobpit::living::LIFT, 0);
         assert_eq!(view.level, 4);
         assert!(
             (view.face - yaw).abs() < 0.001,
@@ -484,6 +491,8 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
         );
         assert_eq!(view.level, 4);
         assert!((view.face - yaw).abs() < 0.001);
+        assert_eq!((view.look, view.gear), (look, gear));
+        assert_ne!(view.travel & game_sim::mobpit::living::LIFT, 0);
         assert!(view.x > 19.0 && (view.z < waterline) == submerged && view.air == 0);
     }
 }

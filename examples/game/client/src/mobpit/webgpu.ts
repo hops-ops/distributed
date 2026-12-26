@@ -29,6 +29,8 @@ import {
 	type PitInput
 } from '#mobpit';
 import { avatarIndex, avatarLoader } from './avatars.ts';
+import { wardrobe, type FittingRoom } from './wardrobe.ts';
+import { read, type Catalog } from './outfit.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
@@ -59,6 +61,8 @@ const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
 type PitView = HabitatRenderer & {
+	wardrobeCatalog(): string;
+	fittingRoom(canvas: HTMLCanvasElement, reduced: boolean): Promise<FittingRoom>;
 	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
 	observeLife(packet: string): void;
 	worldInfo(): string;
@@ -326,6 +330,8 @@ type Drawn = {
 	k: string;
 	kind: 'player' | 'mob' | 'ghost';
 	avatar?: number;
+	look?: number;
+	gear?: number;
 	rx: number;
 	ry: number;
 	x: number;
@@ -384,7 +390,9 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 	return {
 		k: entity.key,
 		kind: 'player',
-		avatar: avatarIndex(player.name),
+		avatar: player.look === undefined ? avatarIndex(player.name) : player.look & 1,
+		look: player.look,
+		gear: player.gear,
 		rx: room[0],
 		ry: room[1],
 		x: player.x,
@@ -423,7 +431,7 @@ void loadRenderer()
 function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: RendererGlue): void {
 	let view = initial;
 	const loadAvatars = avatarLoader(inputEvents.signal, () => activeView);
-	void loadAvatars(view);
+	let avatarsReady = loadAvatars(view);
 	let remounting: { camera: number[]; effects: number[] } | undefined;
 	let predictionClient: MobPitClient | undefined;
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
@@ -632,8 +640,28 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	});
 
 	const signal = inputEvents.signal;
-	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), () => !!remounting || !!host?.paused()) : undefined;
-	const sampler = new InputSampler(window, () => !!host?.paused() || !!living?.browsing() || !!remounting, 'melee');
+	const catalog: Catalog = JSON.parse(view.wardrobeCatalog());
+	const sword = catalog.slots.find(field => field.key === 'sword')!;
+	const baseLayer = catalog.slots.find(field => field.key === 'base')!;
+	const character = wardrobe({
+		pit, signal, catalog,
+		preview: async canvas => {
+			const loaded = await avatarsReady;
+			if (signal.aborted || remounting) throw new Error('Renderer is unavailable');
+			if (!loaded) {
+				avatarsReady = loadAvatars(view);
+				if (!await avatarsReady) throw new Error('Character models unavailable');
+			}
+			return view.fittingRoom(canvas, reduceMotion.matches);
+		},
+		blocked: () => !!remounting || !!host?.paused(),
+		// Named demo links go straight to play. Account creation and the
+		// normal standalone entry offer a first-time creator.
+		start: params.get('creator') === '1' ? 'open' : !host && params.has('name') ? 'play' : 'create'
+	});
+	const paused = () => !!remounting || !!host?.paused() || character.open();
+	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
+	const sampler = new InputSampler(window, () => paused() || !!living?.browsing(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
@@ -642,7 +670,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	window.addEventListener(
 		'keydown',
 		(event) => {
-			if (!host?.paused() && event.code === 'KeyR' && !event.repeat) fireQueued = true;
+			if (!paused() && event.code === 'KeyR' && !event.repeat) fireQueued = true;
 		},
 		{ signal }
 	);
@@ -699,7 +727,15 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			delayMs: 0
 		};
 		const now = performance.now();
-		if (host?.paused() || travel?.sowing || living?.browsing()) fireQueued = false;
+		if (character.open()) {
+			fireQueued = false;
+			clickFrom = undefined;
+			pit.noteArrivalInput(client.sendInput(character.take(now) ?? {
+				mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
+			}));
+			return;
+		}
+		if (paused() || travel?.sowing || living?.browsing()) fireQueued = false;
 		if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
 			// AIM also determines eye vs hip origin for simultaneous shots.
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);
@@ -726,7 +762,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const dt = Math.min(elapsedMs, 50) / 1000;
 		last = now;
 		const stick = rightStick();
-		if (stick.x !== 0 || stick.y !== 0) {
+		if (!character.open() && (stick.x !== 0 || stick.y !== 0)) {
 			if (view.view() === 'first') {
 				view.look((stick.x * STICK_YAW * dt) / LOOK_PX.first, (-stick.y * STICK_PITCH * dt) / LOOK_PX.first);
 			} else {
@@ -983,7 +1019,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				labelNodes.delete(key);
 			}
 		crosshair.style.display = first ? '' : 'none';
-		hud.frame({ entities: rendered.length });
+		if (!character.open()) hud.frame({ entities: rendered.length });
+		character.draw(elapsedMs);
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
 		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
 		hud.row('You', host ? host.name : api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);
@@ -1029,7 +1066,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				: 'off (every neighbour a passive watcher)'
 		);
 		panels.update(now, rendered, me, first);
-		showCombat(me);
+		showCombat(me, !!read(me?.gear ?? catalog.everyday, sword));
+		field?.flight(!!read(me?.gear ?? catalog.everyday, baseLayer));
 		const ranged = pit.rangedStats;
 		hud.row(
 			'Ranged',
@@ -1081,7 +1119,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				view.setLod(lodOn);
 				if (!field) view.setReducedMotion(reduceMotion.matches);
 				observeRenderer();
-				void loadAvatars(view);
+				avatarsReady = loadAvatars(view);
 				living?.invalidate();
 			} catch (error) {
 				recover(error);

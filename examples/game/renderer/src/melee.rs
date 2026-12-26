@@ -71,6 +71,21 @@ impl Melee {
         self.cut.max(1)
     }
 
+    /// Retiming the studio's jab, cross and rising uppercut into three
+    /// independent command windows makes any single strike return to guard.
+    pub fn punch_time(&self, elapsed: f64) -> f64 {
+        let (load, strike, finish) = match self.cut() {
+            2 => (0.60, 0.80, 1.03),
+            3 => (1.49, 1.80, 2.10),
+            _ => (0.23, 0.43, 0.60),
+        };
+        if elapsed <= 0.125 {
+            load + (strike - load) * (elapsed / 0.125)
+        } else {
+            strike + (finish - strike) * ((elapsed - 0.125) / 0.19).min(1.)
+        }
+    }
+
     pub fn guarding(&self) -> bool {
         (1..=4).contains(&self.defense)
     }
@@ -106,6 +121,7 @@ pub struct Rig {
     pub knuckle: V,
     pub blade: V,
     pub shield: bool,
+    pub sword: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -130,6 +146,15 @@ const READY: Key = Key {
     edge: [0.24, 0.58, 1.],
     fist: [0., -0.45, 1.],
     cover: 0.25,
+};
+const BOXER: Key = Key {
+    turn: [-10., -16., 10., 2.],
+    offset: [0., -0.10, 0.012],
+    arm: [-0.2, -0.81, 0.61],
+    fore: [0.28, 0.89, 0.47],
+    edge: [0.92, 0.28, -0.38],
+    fist: [0.28, 0.89, 0.47],
+    cover: 0.84,
 };
 const LOW: Key = Key {
     turn: [-21., -40., 13., 8.],
@@ -299,6 +324,15 @@ impl Rig {
                 cover: 1.,
                 ..READY
             })
+        } else if !self.sword {
+            self.pose(Key {
+                turn: [-6., -9., 16., 0.],
+                arm: [-0.06, -0.59, 0.83],
+                fore: [0.45, 1., 0.16],
+                fist: [0.45, 1., 0.16],
+                cover: 1.,
+                ..BOXER
+            })
         } else {
             self.pose(Key {
                 turn: [10., 19., 9., -4.],
@@ -349,11 +383,25 @@ impl Rig {
     pub fn apply(&self, melee: &Melee, motion: &Motion, body: &mut Frame) -> Footwork {
         let ready = melee.stance;
         let mut feet = Footwork::default();
+        if self.sword && ready < 0.999 {
+            // Rest the point outside the forward leg. A shortest-arc
+            // rotation preserves the grip's roll and the arm's breathing.
+            // Let the recorded counter-swing carry the wrist when running.
+            let parent = [0, 1, 2, 3, 6, 7, 8]
+                .into_iter()
+                .fold(Q::IDENTITY, |rotation, i| rotation * body.q[i]);
+            let forward = body.q[9] * self.blade.normalize();
+            let aim = parent.inverse() * V::new(-0.47, -0.58, 0.72).normalize();
+            let tilt = Q::from_rotation_arc(forward, aim);
+            body.q[9] = Q::IDENTITY.slerp(tilt, (1. - ready) * (1. - motion.moving)) * body.q[9];
+        }
         if ready < 0.001 {
             return feet;
         }
         let (attack, _) = motion.slash();
-        let ready_pose = if self.shield {
+        let ready_pose = if !self.sword {
+            BOXER
+        } else if self.shield {
             Key {
                 cover: 0.64,
                 turn: [-15., -24., 8., 2.],
@@ -369,7 +417,7 @@ impl Rig {
             pose.blend(self.guard(melee), melee.guard);
             weight = weight.max(melee.guard);
         }
-        if melee.cut > 0 && melee.since_cut < 0.65 {
+        if self.sword && melee.cut > 0 && melee.since_cut < 0.65 {
             // Leave the blade on the finishing side for the next windup.
             // A broken chain settles back to the equipment stance.
             let time = melee.since_cut;
@@ -500,6 +548,7 @@ mod tests {
             fore: [offset("right_hand"), offset("left_hand")],
             knuckle: offset("right_hand_middle_1"),
             blade: offset("right_hand_index_1") - offset("right_hand_pinky_1"),
+            sword: true,
             shield: nodes
                 .iter()
                 .any(|n| n["name"].as_str().unwrap_or("").starts_with("Shield_")),
@@ -514,19 +563,37 @@ mod tests {
     }
 
     #[test]
+    fn resting_blade_clears_the_knee_without_changing_a_bare_hand() {
+        for name in ["kael", "lyra"] {
+            let mut rig = gear(name);
+            let idle = Clip::Idle.sample(0.);
+            let mut posed = idle;
+            rig.apply(&Melee::default(), &Motion::default(), &mut posed);
+            let point = sword(&rig, &posed.q);
+            assert!(point.x < -0.4 && point.y < -0.5 && point.z > 0.6);
+            rig.sword = false;
+            let mut bare = idle;
+            rig.apply(&Melee::default(), &Motion::default(), &mut bare);
+            assert_eq!(idle.q, bare.q);
+        }
+    }
+
+    #[test]
     fn equipment_faces_the_blow_and_the_cuts_cross_in_order() {
         for name in ["kael", "lyra"] {
-            let rig = gear(name);
+            let mut rig = gear(name);
+            assert!(rig.shield);
             let guard = rig.guard(&Melee::default());
-            if name == "kael" {
-                assert!(rig.shield);
+            {
                 let elbow = [0, 1, 2, 3, 10, 11, 12]
                     .into_iter()
                     .fold(Q::IDENTITY, |a, i| a * guard.q[i]);
                 let normal = elbow * rig.fore[1].cross(rig.upper[1]).normalize();
                 assert!(normal.z > 0.95);
-            } else {
-                assert!(!rig.shield);
+            }
+            rig.shield = false;
+            {
+                let guard = rig.guard(&Melee::default());
                 let edge = sword(&rig, &guard.q);
                 assert!(edge.x > 0.7 && edge.y > 0.45);
             }
@@ -537,6 +604,18 @@ mod tests {
             for (stage, t) in [(1, 0.118), (2, 0.126), (3, 0.15)] {
                 assert!(edge(stage, t).z > 0.8);
             }
+        }
+    }
+
+    #[test]
+    fn an_unarmed_chain_samples_three_different_contact_poses() {
+        for (cut, time) in [(1, 0.43), (2, 0.8), (3, 1.80)] {
+            let move_ = Melee {
+                cut,
+                ..Default::default()
+            };
+            assert_eq!(move_.punch_time(0.125), time);
+            assert!(move_.punch_time(0.) < time && move_.punch_time(0.36) > time);
         }
     }
 
