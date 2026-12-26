@@ -355,6 +355,7 @@ mod tests {
                 revision: 1,
                 look: vesper::starter("Lyra"),
                 gear,
+                physique: 0,
                 wear_version: 0,
                 marked_ms: 0,
                 marks: 0,

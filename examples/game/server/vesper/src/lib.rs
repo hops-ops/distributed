@@ -1,4 +1,4 @@
-//! Vesper v2. Two 32-bit words describe a player. Each field
+//! Vesper v2. Three 32-bit words describe a player. Each field
 //! is a choice, never an arbitrary model path, material, grant or stat.
 //! Keep indices stable. A game decides how ranks are earned and stored.
 //! No runtime, renderer, user identity or asset dependencies.
@@ -106,6 +106,27 @@ pub const SHELL: Field = Field::new("shell", 29, 7, &[0; 8]);
 pub const HAIR_BANK: Field = Field::new("hairBank", 13, 1, &[0; 2]);
 pub const SLOTS: &[Field] = &[
     SWORD, SHIELD, BASE, SHIRT, LEGS, FEET, COAT, NECK, WAIST, SHOULDERS, ARMS, GLASSES, SHELL,
+];
+
+/// Eight signed four-bit adjustments. Zero is the neutral rest profile
+/// for all v1 records. The full range of every field is valid.
+pub const SHOULDERS_WIDTH: Field = Field::new("shoulderWidth", 0, 15, &[]);
+pub const CHEST: Field = Field::new("chest", 4, 15, &[]);
+pub const WAIST_SIZE: Field = Field::new("waistSize", 8, 15, &[]);
+pub const BELLY: Field = Field::new("belly", 12, 15, &[]);
+pub const HIP_WIDTH: Field = Field::new("hipWidth", 16, 15, &[]);
+pub const SEAT: Field = Field::new("seat", 20, 15, &[]);
+pub const THIGHS: Field = Field::new("thighs", 24, 15, &[]);
+pub const BICEPS: Field = Field::new("armsSize", 28, 15, &[]);
+pub const PHYSIQUE: &[Field] = &[
+    SHOULDERS_WIDTH,
+    CHEST,
+    WAIST_SIZE,
+    BELLY,
+    HIP_WIDTH,
+    SEAT,
+    THIGHS,
+    BICEPS,
 ];
 
 pub const EVERYDAY: u32 = FEET.set(LEGS.set(SHIRT.set(0, 1), 2), 1);

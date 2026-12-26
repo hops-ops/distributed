@@ -350,6 +350,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             revision: 3,
             look,
             gear,
+            physique: 0xf0f87878,
             wear_version: 1,
             marked_ms: 1,
             marks: 0x0321,
@@ -416,7 +417,10 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
         };
         let view = next.zone().player_view(arrived).unwrap();
         assert_eq!(view.hp, 42, "damage survives departure");
-        assert_eq!((view.look, view.gear), (look, gear));
+        assert_eq!(
+            (view.look, view.gear, view.physique),
+            (look, gear, 0xf0f87878)
+        );
         assert_eq!(view.wear & 0x33, 0x12);
         assert_ne!(view.travel & game_sim::mobpit::living::LIFT, 0);
         assert_eq!(view.level, 4);
@@ -499,7 +503,10 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
         );
         assert_eq!(view.level, 4);
         assert!((view.face - yaw).abs() < 0.001);
-        assert_eq!((view.look, view.gear), (look, gear));
+        assert_eq!(
+            (view.look, view.gear, view.physique),
+            (look, gear, 0xf0f87878)
+        );
         assert_eq!(view.wear & 0x33, 0x12);
         assert_ne!(view.travel & game_sim::mobpit::living::LIFT, 0);
         assert!(view.x > 19.0 && (view.z < waterline) == submerged && view.air == 0);
