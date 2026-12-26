@@ -127,7 +127,7 @@ struct Warning {
 
 pub(super) struct Grass {
     kernel: ComputeKernel,
-    batches: Vec<Object3D>,
+    pub(super) batches: Vec<Object3D>,
     spike: Object3D,
     spike_triangles: u32,
     commands: GpuBuffer,

@@ -42,7 +42,7 @@ export class FramePacing {
 
 	get pixels(): number { return PIXELS[this.level]; }
 
-	submitted(now = performance.now()): void {
+	submitted(now = performance.now(), completed?: (start: number, elapsed: number) => void): void {
 		const device = this.device;
 		if (!device) return;
 		this.outstanding++;
@@ -50,7 +50,9 @@ export class FramePacing {
 		const release = () => {
 			if (this.device !== device) return;
 			this.outstanding--;
-			this.completed(now, performance.now());
+			const end = performance.now();
+			this.completed(now, end);
+			completed?.(now, end - now);
 		};
 		void device.queue.onSubmittedWorkDone().then(release, release);
 	}
@@ -90,13 +92,15 @@ export class RideTimings {
 	private draw?: number;
 	private reply?: number;
 	private ack?: number;
-	private gaps = { frame: 0, draw: 0, cpu: 0, reply: 0 };
+	private since = Infinity;
+	private gaps = { frame: 0, draw: 0, cpu: 0, queue: 0, reply: 0 };
 	private count = 0;
 	private stalls = 0;
 
 	pause(): void {
 		this.callback = this.draw = this.reply = undefined;
 		this.ack = undefined;
+		this.since = Infinity;
 	}
 
 	begin(time: number, ack: number | undefined): void {
@@ -116,11 +120,12 @@ export class RideTimings {
 			this.pause();
 			this.active = driving;
 			if (driving) {
-				this.gaps = { frame: 0, draw: 0, cpu: 0, reply: 0 };
+				this.gaps = { frame: 0, draw: 0, cpu: 0, queue: 0, reply: 0 };
 				this.count = this.stalls = 0;
 			}
 		}
 		if (!driving) return;
+		if (this.since === Infinity) this.since = end;
 		if (this.draw !== undefined) {
 			const gap = end - this.draw;
 			this.gaps.draw = Math.max(this.gaps.draw, gap);
@@ -130,6 +135,12 @@ export class RideTimings {
 		this.count++;
 		this.draw = end;
 	}
+
+	// Work submitted before boarding or a visibility change can finish
+	// during a later ride. Only time submissions from this uninterrupted leg.
+	readonly completed = (start: number, elapsed: number): void => {
+		if (start >= this.since) this.gaps.queue = Math.max(this.gaps.queue, elapsed);
+	};
 
 	stats() {
 		return { ...this.gaps, frames: this.count, stalls: this.stalls };

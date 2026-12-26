@@ -55,11 +55,11 @@ pub(crate) fn static_cliff(
 }
 
 pub(super) struct CascadeRenderer {
-    curtain: Arc<Material>,
-    pool: Arc<Material>,
-    spray: Arc<Material>,
-    ice: Arc<Material>,
-    rock: Arc<Material>,
+    pub(super) curtain: Arc<Material>,
+    pub(super) pool: Arc<Material>,
+    pub(super) spray: Arc<Material>,
+    pub(super) ice: Arc<Material>,
+    pub(super) rock: Arc<Material>,
 }
 
 async fn program(

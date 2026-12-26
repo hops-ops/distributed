@@ -70,6 +70,7 @@ mod tracks;
 mod traffic;
 mod tree_cover;
 mod vista;
+mod warmup;
 mod water;
 mod wildfire;
 mod wood;
@@ -3993,19 +3994,35 @@ impl Inner {
                 *intensity = std::f64::consts::PI * 0.6 * sky.light;
             }
         }
+        let warmup = if let Some(env) = &mut self.environment {
+            if !env.road_prepared && self.rooms.values().any(|r| !r.layout.city.is_empty()) {
+                Some(env.prepare_road(&mut self.gpu)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let output = if self.environment.is_some() {
             CanvasOutput::Retained
         } else {
             CanvasOutput::Direct
         };
-        if self.first_person && self.arms.frame.kit().is_some() && self.street.current.id() == 0 {
+        let result = if self.first_person
+            && self.arms.frame.kit().is_some()
+            && self.street.current.id() == 0
+        {
             self.arms
-                .present(&mut self.gpu, self.camera, sky.light, self.roofed)?;
+                .present(&mut self.gpu, self.camera, sky.light, self.roofed)
         } else {
             self.gpu
                 .present_resized(output)
-                .map_err(|err| err.to_string())?;
+                .map_err(|err| err.to_string())
+        };
+        if let Some(group) = warmup {
+            self.gpu.dispose(group).map_err(|err| err.to_string())?;
         }
+        result?;
         // three-rs has updated matrix_world for this exact frame. Share it
         // across labels, triangle sampling and the next actor culling pass.
         let node = self

@@ -135,7 +135,7 @@ impl VisualSurface<'_> {
 }
 
 pub(super) struct WaterRenderer {
-    material: Arc<Material>,
+    pub(super) material: Arc<Material>,
     sheet: Option<Object3D>,
     origin: (i32, i32),
     drawn: Vec<(i32, i32)>,

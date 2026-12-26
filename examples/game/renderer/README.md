@@ -327,10 +327,6 @@ door closes. The rear passenger stays in the car while you drive,
 even if you park it in another block. Other cars and trucks have a
 mix of empty and occupied seats.
 
-Press **O** for ride timings. The overlay keeps the worst camera frame,
-draw, CPU and input acknowledgement gaps in milliseconds for your last
-ride. The GPU row shows the backing resolution and queued frames.
-
 On a standard gamepad, use **Y / Triangle** to get on or off and steer
 with the left stick. **LT + Y** pulls an occupant out. Squeeze **RT** for
 power or **LT** to brake and reverse. **X / Square** applies the brakes
@@ -351,7 +347,9 @@ Braking hard can lock the wheels. The handbrake locks the rear axle while
 the fronts keep turning. On dirt, adding power can spin the driven wheels.
 Pairs of ruts and skid marks follow the tyres across room boundaries and
 fade within 24 seconds. The ruts use shaded relief and leave the collision
-surface unchanged.
+surface unchanged. A blast can break through the asphalt and leave a
+physical crater. The wheels then run on loose soil. Parked vehicles settle
+with the bed, and intact foundations keep their support.
 
 A glancing blow can scrape one panel. A harder crash buckles neighbouring
 panels, pulls the steering off line and can cost engine power. Impacts can
@@ -366,11 +364,17 @@ Up to twelve nearby walkers follow the world clock, wait at crossings
 and recover from impacts. Players and combatants hit by vehicles also
 take damage and knockback.
 
-Press **O** to inspect the GPU queue and the most recent ride. The four
+When a city loads, the renderer submits a single invisible triangle for
+each material used along the road to the forest and shore. These draws
+let the GPU compile the pipelines before the first drive. The temporary
+meshes are released after submission.
+
+Press **O** to inspect the GPU queue and the most recent ride. The five
 maxima measure time between animation callbacks, time between submitted
-frames, CPU time through submission and time between acknowledged inputs.
-The page also exposes these in `window.mobpit.feel().ride` in milliseconds.
-Switching tabs suspends these measurements.
+frames, CPU time through submission, time until the queue signals completion
+and time between acknowledged inputs. The page also exposes these in
+`window.mobpit.feel().ride` in milliseconds. Switching tabs suspends the
+measurements.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.

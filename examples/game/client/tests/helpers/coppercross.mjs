@@ -4,9 +4,12 @@ import { openPit } from './webgpu-browser.mjs';
 export const market = 'pit.20.-60';
 const conditions = { world: 'habitats', season: 'summer', weather: 'clear', hour: '16.5' };
 
-export async function enter(h, name, room = market) {
+export async function enter(h, name, room = market, init) {
 	const guest = await openPit(h, 'webgpu', name, room, conditions,
-		page => page.setViewportSize({ width: 800, height: 450 }));
+		async page => {
+			await page.setViewportSize({ width: 800, height: 450 });
+			if (init) await page.addInitScript(init);
+		});
 	const { page } = guest;
 	await page.waitForFunction(() => {
 		const { pit, renderer } = window.mobpit;
