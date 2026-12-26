@@ -117,15 +117,35 @@ pub(crate) fn fragments(
             size * (0.54 + 0.4 * roll(6)),
         ];
         let color = blend([0.34, 0.216, 0.123], palette.rock, roll(7));
-        stone(
-            &mut mesh,
-            [x, ground + half[1] * 0.18, y],
-            half,
-            0.12,
-            3,
-            color,
-            id,
-        );
+        // Fresh chips are angular. A broken five-sided rim and two
+        // fracture points give ten hard faces without fitting the weathered
+        // stone planes again for every chip from every earlier blast.
+        let (sin, cos) = (roll(8) * std::f32::consts::TAU).sin_cos();
+        let at = |a: f32, b: f32, h: f32| {
+            let (dx, dz) = (a * half[0], b * half[2]);
+            [
+                x + cos * dx - sin * dz,
+                ground + h * half[1],
+                y + sin * dx + cos * dz,
+            ]
+        };
+        let rim = std::array::from_fn::<_, 5, _>(|k| {
+            let salt = 9 + k as u32 * 3;
+            let turn = (k as f32 + 0.31 * roll(salt)) * std::f32::consts::TAU / 5.;
+            let r = 0.61 + 0.39 * roll(salt + 1);
+            at(turn.cos() * r, turn.sin() * r, 0.44 * roll(salt + 2) - 0.05)
+        });
+        let high = at(roll(24) * 0.64 - 0.32, 0.19, 1.12);
+        let low = at(0., 0., -0.88);
+        for (k, &a) in rim.iter().enumerate() {
+            let b = rim[(k + 1) % rim.len()];
+            mesh.face_as(
+                &[a, high, b],
+                tint(color, 0.81 + 0.35 * roll(26 + k as u32)),
+                Surface::Rock,
+            );
+            mesh.face_as(&[a, b, low], tint(color, 0.73), Surface::Rock);
+        }
     }
     mesh
 }

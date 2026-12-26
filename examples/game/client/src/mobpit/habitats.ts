@@ -170,7 +170,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			<dl class="field-keys">
 				<dt>U</dt><dd>Customize your character and equip earned gear</dd>
 				<dt>Space</dt><dd>Hold for a three-strike fist or sword combo</dd>
-				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). Controller Y / △.</dd>
+				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). D-pad Up on a controller.</dd>
 				<dt>Q</dt><dd>Jump or hold to fly with Skyweave boxers</dd>
 				<dt>Shift</dt><dd>Face your attacker and hold to block. Press just before impact to parry.</dd>
 				<dt>E</dt><dd>Dodge in the direction you move or break thin ice</dd>

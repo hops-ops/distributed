@@ -135,9 +135,23 @@ impl RoomChunk {
                 .footings
                 .recut(mesh.geometry.get_index().unwrap_or_default(), &self.cuts)
             {
-                let mut geometry = (*mesh.geometry).clone();
+                // Retain the geometry identity so three-rs keeps the vertex
+                // buffers. Its cache checks attribute revisions before the
+                // index. Mark the new draw count even for an equal-size swap.
+                let geometry = Arc::make_mut(&mut mesh.geometry);
+                let count = indices.len() as u32;
                 geometry.set_index(Some(indices));
-                mesh.geometry = Arc::new(geometry);
+                if let Some(Attribute::U32(n)) = geometry.attributes.get_mut("visibleIndices") {
+                    n.array_mut()[0] = count;
+                } else {
+                    geometry.set_attribute(
+                        "visibleIndices",
+                        Attribute::U32(
+                            BufferAttribute::new(vec![count], 1, false)
+                                .map_err(|e| e.to_string())?,
+                        ),
+                    );
+                }
             }
         }
         if let Some(old) = batch.fragments.take() {
@@ -150,7 +164,15 @@ impl RoomChunk {
             return Ok(());
         }
         let tags = crate::architecture::finish_codes(&fragments, biome, &[]);
-        let uv = crate::architecture::facade_uv(&fragments);
+        let upland =
+            game_sim::mobpit::upland::upland(self.context.seed, (self.context.x, self.context.y));
+        let uv: Vec<_> = fragments
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[x, _, y]| strata::code(strata::rock(&upland, biome, x, y)))
+            .collect();
         let len = uv.len();
         let mut debris = mesh_from(fragments.positions, uv, fragments.indices)?;
         for attr in ["uv1", "uv2"] {
@@ -194,6 +216,14 @@ impl RoomChunk {
         };
         let base = self.original.get_or_insert_with(|| self.terrain.clone());
         self.dry = DryCuts::survey(&cuts, &base.heights);
+        // Beaches can have driftwood spanning several posts. Only a
+        // change to those banks needs the full coastal placement pass.
+        if let Some(coast) = &self.coast {
+            let coastal =
+                |(i, p, _)| self.cuts.depth(i) != cuts.depth(i) && coast.exposure(p) >= 0.25;
+            self.cover_cut |= cuts.posts().any(coastal) || self.cuts.posts().any(coastal);
+        }
+        self.beds.excavate(&self.cuts, &cuts);
         self.terrain = cuts.surface(base);
         self.cuts = cuts;
         let habitat = self
@@ -204,14 +234,22 @@ impl RoomChunk {
         if let Some(env) = env {
             water::set_ground_phase(&mut floor, &self.context)?;
             let bed = self.dry.water_bed(&self.terrain);
-            env.water.recut(&self.context, &bed);
-            if self.surface.is_some() {
-                self.surface = Some(crate::hydrology::build_with_shore(&self.context, &bed));
+            env.water.shore.recut(&self.context, &bed);
+            if let Some(sheet) = &mut self.surface {
+                let updated = crate::hydrology::build_with_shore(&self.context, &bed);
+                if *sheet != updated {
+                    *sheet = updated;
+                    env.water.invalidate_surface();
+                }
             }
             self.refresh_supports(gpu, env)?;
             self.grass.excavate(&self.terrain, &self.cuts);
-            self.cover_cut = true;
-            self.pending_cover = None;
+            if self.cover_cut {
+                self.pending_cover = None;
+            }
+            if self.cover.is_some() {
+                self.clip_roots(gpu, &env.cover)?;
+            }
         } else if let Some(grid) = grid {
             if let Some(old) = self.basin.take() {
                 gpu.dispose(old).map_err(|e| e.to_string())?;

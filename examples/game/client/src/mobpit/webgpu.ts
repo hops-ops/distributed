@@ -480,7 +480,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host ? undefined : 'WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, Y to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation.',
+		hint: host ? undefined : 'WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, D-pad Up to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation.',
 		client,
 		...hudOptions
 	});
@@ -713,7 +713,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
 			if (event.code === 'KeyR') fireQueued = true;
-			if (event.code === 'KeyZ') chargeQueued = true;
+			if (event.code === 'KeyZ' && !event.defaultPrevented && !(event.target instanceof HTMLSelectElement)
+				&& !living?.browsing() && !document.querySelector('.pit-rooms.chart-open')) chargeQueued = true;
 		},
 		{ signal }
 	);
@@ -759,7 +760,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const travel = living?.sample();
 		if (sample.fire) fireQueued = true;
 		const pad = activeGamepad();
-		const down = pad?.mapping === 'standard' && pad.buttons[3]?.pressed === true;
+		const down = pad?.mapping === 'standard' && pad.buttons[12]?.pressed === true;
 		if (down && !padChargeHeld && document.hasFocus()) chargeQueued = true;
 		padChargeHeld = down;
 		const move = cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
@@ -784,6 +785,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		}
 		if (paused() || travel?.sowing || living?.browsing()) chargeQueued = fireQueued = false;
 		const ready = now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30;
+		if (chargeQueued && (travel?.interact || document.querySelector('.pit-rooms.chart-open'))) chargeQueued = false;
 		if (chargeQueued && ready) {
 			// Guard and dodge also set AIM, but only the first-person
 			// crosshair should override the five-metre orbit target.

@@ -549,7 +549,7 @@ one celld chose.
 
 Controls: WASD / stick move (predicted by `pit_step`, the Rust step as
 WASM), **Space** attack (120° cone, 2.2 m), **R** / click / RT fire the
-laser, **Z** / Y / Triangle fire an impact charge in WebGPU,
+laser, **Z** / D-pad Up fire an impact charge in WebGPU,
 **E** dash, **Q** jump, **V** first-person view, **O** debug
 overlay, **P** prediction, **G** server ghost (see the network panel
 under [Run](#run)).
@@ -617,8 +617,15 @@ loose stones can lose their support and the laser shares the cooldown.
 
 The room [excavates the voxels](server/sim/src/mobpit/earth.rs) and sends
 the settled depths to players and observers. Their movement, laser sights
-and combat warnings follow the new surface. Depths survive room sleep.
-Only players present at impact see the blast and hear it.
+and combat warnings follow the new surface. The map shows the new banks
+and pools. Depths survive room sleep. Only players present at impact see
+the blast and hear it.
+
+To add another explosive, call
+[`MobPit::excavate_ground`](server/rooms/src/zone/blast.rs) from the
+room after resolving damage against the original cover. Pass the actual
+centre of the blast, including its height. An airburst only removes soil
+within reach. The weapon sends its own sound and impact event.
 
 **Crossing rooms** (`server/rooms/src/zone/cross.rs`). A mob chasing you
 when you leave follows you through the same side, and a mob you shoot

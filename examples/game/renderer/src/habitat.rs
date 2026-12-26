@@ -469,12 +469,10 @@ pub(crate) fn grow_cover(
     detail: botany::Detail,
     ctx: &PitRoomContext,
 ) -> (Cover, focus::Catalogue) {
-    let mut catalogue = focus::Catalogue::default();
+    let mut catalogue = focus::Catalogue::room(ctx);
     let slot = ctx.x.rem_euclid(32) + ctx.y.rem_euclid(32) * 32;
     let mesh = Cover::grow_detail_with_wind(roots, detail, |root, wind| {
-        if detail == botany::Detail::Near {
-            catalogue.record(ctx, root, wind.len() / 2);
-        }
+        catalogue.record(root, wind.len() / 2, detail == botany::Detail::Near);
         if !root.species.info().floating() {
             return;
         }
