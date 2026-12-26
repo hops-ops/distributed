@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { freePort } from './celld.mjs';
 import { startPit } from './mobpit.mjs';
+import { webGpuArgs } from './webgpu-launch.mjs';
 
 const CLIENT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -57,19 +58,15 @@ export async function startBrowserPit() {
 			}
 		}
 		await vite.listen();
-		const args = ['--enable-unsafe-webgpu'];
-		if (process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1') {
-			// Match the signed-in host's headless Chromium configuration.
-			args.push('--use-angle=swiftshader', '--enable-unsafe-swiftshader');
-			if (process.platform === 'linux') args.push('--enable-features=Vulkan', '--disable-vulkan-surface');
-			else args.push('--use-gl=angle');
-		}
 		browser = await chromium.launch({
 			channel: 'chromium',
 			executablePath: process.env.MOBPIT_CHROMIUM,
 			headless: true,
-			args
+			args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
 		});
+		browser.on('context', context => context.on('console', message => {
+			if (message.text().includes('Mob Pit WebGPU renderer failed')) console.warn(message.text());
+		}));
 		const url = `http://127.0.0.1:${port}`;
 		return {
 			server,
@@ -132,8 +129,8 @@ export async function delayRoomAdmission(page, zone, ms, { nextOnly = false } = 
 }
 
 /** Separate contexts are separate players, even when both renderer pages use localhost. */
-export async function openPit(harness, renderer, name, zone, params = {}, beforeNavigation) {
-	const page = await harness.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+export async function openPit(harness, renderer, name, zone, params = {}, beforeNavigation, pageOptions = {}) {
+	const page = await harness.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, ...pageOptions });
 	const errors = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	const path = renderer === 'webgpu' ? '/mobpit/webgpu/' : '/mobpit/';
@@ -157,7 +154,7 @@ export async function openPit(harness, renderer, name, zone, params = {}, before
 	return { page, errors };
 }
 
-export async function alignWithDoorway(page) {
+export async function alignWithDoorway(page, timeout = 10_000) {
 	const y = () => page.evaluate(() => window.mobpit.pit.me().fields.y);
 	// The two rooms share a clear east-west lane along y=0.
 	// A fixed key pulse can fall entirely between frames on a software GPU.
@@ -169,7 +166,7 @@ export async function alignWithDoorway(page) {
 		await page.keyboard.down(key);
 		try {
 			await page.waitForFunction(sign => sign * window.mobpit.pit.me().fields.y <= 0.55,
-				Math.sign(start), { timeout: 10_000 });
+				Math.sign(start), { timeout });
 		} finally {
 			await page.keyboard.up(key);
 		}

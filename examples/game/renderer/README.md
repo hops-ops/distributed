@@ -588,18 +588,19 @@ CELLD_BIN="$(../../../scripts/celld.sh check)" \
   npm run test:webgpu
 ```
 
-The suite checks 37 atlas starts, signed-world exploration without admission,
-landmark and storm launches, controls, sound opt-in, worker and storage
-fallbacks, and a playable arrival after each of twelve doorway crossings
-including a delayed Welcome. It exercises a flooded WebGL 2 crossing and an
-actual WebGPU device loss, compares predicted and authoritative motion, and
-checks remount and effect reuse. With the same environment, `npm run test:streaming`
-checks WebGPU arrivals and repeated handoffs. Run `npm run test:fallback`
-separately for worker caching, unavailable workers and renderer recovery. `npm run test:webgpu-parity` runs the grid comparison and the
-[Three scene example](../three_scene/). Tests use ordinary game inputs and
-real authority sessions. The city tests climb the guild hall and verify
-shared damage. The traffic tests drive all seven rides and follow a car
-from one player to another across a live block boundary.
+The suite checks 37 atlas starts, exploration without admission, landmarks,
+storms, controls, opt-in sound and a flooded WebGL 2 crossing. It compares
+the moving server ghost with the authoritative replica across twelve
+doorways, delaying one Welcome by 500 ms to catch accumulated input lag.
+Tests also cover persistent storage, renderer recovery, device loss,
+remounting and effect reuse. The city tests climb the guild hall and
+verify shared damage. The traffic tests drive all seven rides and follow
+a car between players across a live block boundary.
+
+With the same environment, run `npm run test:streaming` for WebGPU arrivals
+and repeated handoffs. Run `npm run test:fallback` for worker caching,
+unavailable workers and renderer recovery. Use `npm run test:webgpu-parity`
+for the grid comparison and the [Three scene example](../three_scene/).
 
 For a longer water route run `npm run test:webgpu-channel` with the same
 environment. It boards a skiff in Open Channel, steers north two rooms and

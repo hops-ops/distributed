@@ -16,7 +16,28 @@ function assertPlayable(sample, kind, destination) {
 }
 
 // Keep the framebuffer small on software GPUs.
-const viewport = { width: 640, height: 360 };
+const software = process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1';
+const pageOptions = {
+	viewport: { width: 640, height: 360 },
+	deviceScaleFactor: software ? 0.25 : 1
+};
+// SwiftShader can still be compiling material pipelines after the first
+// playable frame. Allow for that on the initial approach in each test.
+const coldStartMs = 90_000;
+
+// A playable frame has been submitted, but SwiftShader may still be
+// compiling it. Finish those commands before starting a timed walk.
+async function warmUp(page) {
+	if (!software) return;
+	await page.evaluate(async () => {
+		const context = document.querySelector('#stage').getContext('webgpu');
+		const { queue } = context.getConfiguration().device;
+		for (let i = 0; i < 3; i++) {
+			await new Promise(requestAnimationFrame);
+			await queue.onSubmittedWorkDone();
+		}
+	});
+}
 
 async function assertWebGpu(page) {
 	const backend = await page.evaluate(() => window.mobpit.renderer?.info());
@@ -24,10 +45,10 @@ async function assertWebGpu(page) {
 	console.log('arrival renderer', backend);
 }
 
-test('repeated doorways keep the moving server ghost and input queue close to baseline', { timeout: 120_000 }, async () => {
+test('repeated doorways keep the moving server ghost and input queue close to baseline', { timeout: software ? 240_000 : 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const page = await h.browser.newPage({ viewport });
+		const page = await h.browser.newPage(pageOptions);
 		const errors = [];
 		page.on('pageerror', error => errors.push(error.message));
 		await page.goto(h.url + '/mobpit/webgpu/?name=GhostBrowser&zone=pit.23.-6');
@@ -48,14 +69,13 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		}));
 		// Startup is a different workload. In particular, software renderers
 		// may send several more commands per frame once the walk is underway.
+		await warmUp(page);
 		const startup = await idleQueue();
 		const returns = [];
 		const samples = [];
 		for (let i = 0; i < 12; i++) {
-			// These rooms share a flooded lane. Lateral drift accumulates
-			// on return trips, including while the keyboard is idle.
-			// Steer back to the centre before each measured crossing.
-			await alignWithDoorway(page);
+			// Keep the approach centred before measuring either direction.
+			await alignWithDoorway(page, software && i === 0 ? coldStartMs : undefined);
 			const target = i % 2 ? 'pit.23.-6' : 'pit.24.-6';
 			if (i === 6) await delayRoomAdmission(page, target, 500, { nextOnly: true });
 			const key = i % 2 ? 'KeyA' : 'KeyD';
@@ -64,7 +84,7 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 				await page.waitForFunction((zone) => {
 					const p = window.mobpit.pit;
 					return p.room() === zone && p.arrival.snapshot()?.status === 'playable' && p.client.predictor.active;
-				}, target, { timeout: 15_000 });
+				}, target, { timeout: software && i === 0 ? coldStartMs : 15_000 });
 				if (i === 6) assert.ok(await page.evaluate(() => window.lastWelcome >= 490), 'delayed actual Welcome');
 				// Sample in motion, after the bridge settles. Idle poses can coincide
 				// even with a full queue of unacknowledged commands.
@@ -88,6 +108,13 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 					} while (performance.now() - start < 1_500);
 					return frames;
 				}, i % 2 ? -1 : 1));
+			} catch (error) {
+				console.error('doorway', i + 1, target, await page.evaluate(() => {
+					const { pit, renderer } = window.mobpit;
+					const { x, y, hp } = pit.me()?.fields ?? {};
+					return { room: pit.room(), x, y, hp, frame: renderer?.info(), arrival: pit.arrival.snapshot() };
+				}).catch(() => null));
+				throw error;
 			} finally {
 				await page.keyboard.up(key);
 			}
@@ -117,17 +144,17 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 	}
 });
 
-test('initial arrival and real handoff have distinct first playable frames', { timeout: 120_000 }, async () => {
+test('initial arrival and real handoff have distinct first playable frames', { timeout: software ? 240_000 : 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const source = 'pit.23.-6';
 		const target = 'pit.24.-6';
-		const { page, errors } = await openPit(h, 'webgpu', 'ArrivalBrowser', source);
-		await page.setViewportSize(viewport);
+		const { page, errors } = await openPit(h, 'webgpu', 'ArrivalBrowser', source, {}, undefined, pageOptions);
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable', null, { timeout: 30_000 });
 		await assertWebGpu(page);
 		const snapshot = () => page.evaluate(() => window.mobpit.pit.arrival.snapshot());
 		const initial = await snapshot();
+		await warmUp(page);
 		assertPlayable(initial, 'initial', source);
 		// Delay the arrival evidence from the renderer while the actual rendering,
 		// movement and network handoff run normally. Even once the destination
@@ -148,13 +175,13 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 				report(frame);
 			};
 		});
-		await alignWithDoorway(page);
+		await alignWithDoorway(page, software ? coldStartMs : undefined);
 		await page.keyboard.down('KeyD');
 		try {
 			await page.waitForFunction((zone) => {
 				const p = window.mobpit.pit;
 				return p.room() === zone && p.client.predictor.active;
-			}, target, { timeout: 30_000 });
+			}, target, { timeout: software ? coldStartMs : 30_000 });
 		} finally {
 			await page.keyboard.up('KeyD');
 		}
