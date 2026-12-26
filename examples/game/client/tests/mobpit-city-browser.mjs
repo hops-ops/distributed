@@ -1,58 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
-
-const market = 'pit.20.-60';
-const conditions = { world: 'habitats', season: 'summer', weather: 'clear', hour: '16.5' };
-
-async function enter(h, name) {
-	const guest = await openPit(h, 'webgpu', name, market, conditions,
-		page => page.setViewportSize({ width: 800, height: 450 }));
-	const { page } = guest;
-	await page.waitForFunction(() => {
-		const { pit, renderer } = window.mobpit;
-		return pit.arrival.snapshot()?.status === 'playable' && renderer.landscapeStats()[0] > 0;
-	});
-	assert.match(await page.evaluate(() => window.mobpit.renderer.info()), /three-rs-wasm.*WebGPU/i);
-	if (await page.locator('dialog.vr').isVisible()) await page.keyboard.press('Escape');
-	return guest;
-}
+import { startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { enter, market, walk } from './helpers/coppercross.mjs';
 
 function damage() {
 	const { client, pit } = window.mobpit;
 	const room = client.render().find(e => e.kind === 4 && e.zoneId === pit.room());
 	const bytes = room?.fields.city_damage;
 	return bytes?.some(v => v !== 0) ? Array.from(bytes) : undefined;
-}
-
-// Steer with ordinary movement. The test never writes a position or injects
-// damage. The streamed room, predictor and renderer must agree on the route.
-async function walk(page, x, y, z) {
-	await page.evaluate(([x, y]) => {
-		const { pit, renderer } = window.mobpit;
-		const p = pit.me().fields;
-		renderer.setCamera(Math.atan2(p.y - y, p.x - x), 1.32, 4.2);
-	}, [x, y]);
-	await page.keyboard.down('KeyW');
-	try {
-		await page.waitForFunction(([x, y]) => {
-			const { pit, renderer } = window.mobpit;
-			const p = pit.me()?.fields;
-			if (!p) return false;
-			const dx = p.x - x, dy = p.y - y;
-			renderer.setCamera(Math.atan2(dy, dx), 1.32, 4.2);
-			return Math.hypot(dx, dy) < 0.32;
-		}, [x, y], { timeout: 12_000 });
-	} finally {
-		await page.keyboard.up('KeyW');
-	}
-	// Check the latest server snapshot too. A prediction which walks through
-	// an intact wall or misses a stair will be corrected on reconciliation.
-	await page.waitForFunction(([x, y, z]) => {
-		const { pit, client } = window.mobpit;
-		return [pit.me()?.fields, client.predictor?.authoritative()].every(p =>
-			p && Math.hypot(p.x - x, p.y - y) < 0.64 && Math.abs(p.z - z) < 0.05);
-	}, [x, y, z], { timeout: 6000 });
 }
 
 test('Coppercross shares a new entrance, upstairs route and collapse with a late arrival', { timeout: 120_000 }, async () => {
