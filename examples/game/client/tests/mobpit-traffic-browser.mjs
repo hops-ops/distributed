@@ -364,3 +364,35 @@ test('a rear passenger crosses with the driver, steps out and pulls them from th
 		await h.stop();
 	}
 });
+
+test('a solo visitor can pull out the waiting driver and take their rear passenger for a ride', { timeout: 105_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await enter(h, 'EastCurb');
+		await centre(page);
+		await walk(page, 12.78, 0.52);
+		const seats = mask => page.waitForFunction(mask => window.mobpit.renderer.streetPose()[18] === mask, mask);
+		await seats(9);
+		await page.keyboard.down('ShiftLeft');
+		await page.keyboard.press('KeyF');
+		await page.keyboard.up('ShiftLeft');
+		await page.waitForFunction(() => {
+			const p = window.mobpit.renderer.streetPose();
+			return p[31] === 128 && p[26] > 0.65;
+		});
+		await seats(8);
+		await page.waitForFunction(() => window.mobpit.client.render().some(e =>
+			e.kind === 8 && e.fields.handle === 128 && !e.fields.drive && Math.hypot(e.fields.vx, e.fields.vy) > 0.1));
+		await board(page, 128, 'Car');
+		await seats(9);
+		await page.keyboard.down('KeyW');
+		await page.waitForFunction(() => window.mobpit.client.predictor.authoritative()?.x < 10.7);
+		await seats(9);
+		const parked = await stopAndPark(page);
+		assert.ok(parked.x < 10.7 && Math.abs(parked.y - 2.06) < 0.06);
+		await seats(8);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});

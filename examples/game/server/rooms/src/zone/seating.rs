@@ -282,6 +282,88 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn taking_a_locals_car_keeps_the_back_seat_occupied_during_the_ride_and_after_parking() {
+        let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
+        let zone = "pit.20.-60";
+        let mut host = ZoneHost::<MobPit>::new(
+            zone,
+            HostConfig::default(),
+            Arc::new(clock.clone()),
+            RoomConfig::for_zone(zone, rooms::DEFAULT_SEED).unwrap(),
+        );
+        let claims = TicketClaims::new("guest", zone, u64::MAX, "guest", Role::Player);
+        let joined = host.join(&claims, 0, "").unwrap();
+        let Viewer::Player(id) = joined.viewer else {
+            panic!()
+        };
+        let mut seq = 0;
+        let mut run = |room: &mut ZoneHost<MobPit>, buttons, gas, steps| {
+            for _ in 0..steps {
+                seq += 1;
+                let input = PitInput {
+                    buttons: buttons | PitInput::EXPLORE,
+                    my: gas,
+                    ..Default::default()
+                };
+                room.push_input(joined.client, seq, seq, &input.to_payload());
+                clock.advance(Duration::from_micros(33_334));
+                room.advance();
+                room.drain_outbound();
+            }
+        };
+        let parked = |room: &ZoneHost<MobPit>| {
+            room.zone()
+                .movement
+                .parking()
+                .0
+                .iter()
+                .find(|v| v.drive.id() == 128)
+                .copied()
+        };
+        let car = parked(&host).unwrap();
+        let f = PitInput::INTERACT;
+        let pull = f | PitInput::SEED_ONE;
+        assert_eq!(car.locals, 9);
+        let [x, y] = car.point(0., 1.52);
+        host.zone_mut().place_player(id, x, y);
+        run(&mut host, pull, 0, 1);
+        let resident = &host.zone().street.alighting[0];
+        assert_eq!(resident.handle, 128);
+        assert_eq!(resident.state.dash & 192, 192);
+        run(&mut host, 0, 0, 60);
+        assert_eq!(host.zone().street.alighting[0].state.drive, 0);
+        assert_eq!(parked(&host).unwrap().locals, 8);
+        run(&mut host, f, 0, 1);
+        run(&mut host, 0, 0, 50);
+        assert!(parked(&host).is_none());
+        assert_eq!(host.zone().players[&id].locals, 8);
+        assert_eq!(host.zone().view().unwrap().cabins.last(), Some(&8));
+        run(&mut host, 0, 127, 17);
+        run(&mut host, PitInput::ATTACK, 0, 45);
+        run(&mut host, f, 0, 1);
+        run(&mut host, 0, 0, 55);
+        let stopped = parked(&host).unwrap();
+        assert!(stopped.x < car.x - 0.4);
+        assert_eq!(stopped.locals, 8);
+        assert_eq!(host.zone().players[&id].locals, 0);
+        let packet = host.zone().movement.parking_bytes();
+        host.zone_mut().movement.restore_parking(&packet);
+        assert_eq!(parked(&host).unwrap().locals, 8);
+        let [x, y] = stopped.point(-0.91, -1.52);
+        host.zone_mut().place_player(id, x, y);
+        run(&mut host, pull, 0, 1);
+        run(&mut host, 0, 0, 55);
+        assert_eq!(parked(&host).unwrap().locals, 0);
+        assert_eq!(host.zone().street.alighting.len(), 2);
+        assert!(host
+            .zone()
+            .street
+            .alighting
+            .iter()
+            .all(|r| r.state.drive == 0));
+    }
+
+    #[test]
     fn a_full_car_moves_as_one_body_and_only_clear_seats_can_be_taken() {
         let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
         let zone = "pit.20.-60";

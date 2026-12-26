@@ -53,6 +53,8 @@ test('street markers follow live parking, including signed positions and a car m
 	assert.equal(rideNear(spots, 0, 0, 2), undefined);
 	assert.equal(rideNear(undefined, 0, 0, 2), undefined);
 	for (const bad of [[], [1], [2], [1, 121, 0]]) assert.deepEqual(parkedRides(new Uint8Array(bad)), []);
+	const occupied = parkedRides(new Uint8Array([4, 128, 12, 8, 26, 34, 0, 16, 0, 0, 0, 0, 0, 0, 9]));
+	assert.deepEqual(occupied, [spots[0]]);
 	const parked = parkedRides(new Uint8Array([1, 121, 12, 8, 64, 193, 0, 16]));
 	assert.equal(rideNear(parked, 2, -16, 2).name, 'Car');
 	assert.equal(rideNear(parked, 2, 9, 2), undefined);
