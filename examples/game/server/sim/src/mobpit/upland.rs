@@ -285,7 +285,14 @@ impl Upland {
         // Trees and boulders stand on the slope as it is.
         for o in obstacles.iter().filter(|o| !matches!(o.look, 1 | 2)) {
             let d = ((x - o.x) * (x - o.x) + (y - o.y) * (y - o.y)).sqrt() - o.r - 0.4;
-            let weight = 1. - ease(d / (2. * o.r + 2.));
+            // Give the pad and its interpolation margin priority over
+            // neighbouring terraces. Fade back to the ordinary blend
+            // over the next metre so the approach stays continuous.
+            let blend = ease(d - 0.2);
+            if blend == 0. {
+                return height + inland * (self.at(o.x, o.y) - height);
+            }
+            let weight = (1. - ease(d / (2. * o.r + 2.))) / blend;
             if weight > 0. {
                 sum += weight * (self.at(o.x, o.y) - height);
                 total += weight;
