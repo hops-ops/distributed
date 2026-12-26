@@ -884,7 +884,7 @@ impl PitRenderer {
         }
     }
 
-    /// Four candidate counts, submitted triangles, draws, clipped groups and tiles.
+    /// Four candidate counts, triangle budget, draws, clipped groups and tiles.
     #[wasm_bindgen(js_name = grassStats)]
     pub fn grass_stats(&self) -> Vec<u32> {
         self.inner
@@ -919,7 +919,7 @@ impl PitRenderer {
             .count()
     }
 
-    /// Number of triangles in the visible meshes intersecting the camera frustum.
+    /// Triangle budget in the camera frustum, before GPU grass rejection.
     pub fn triangles(&self) -> usize {
         let inner = self.inner.borrow();
         let Some(matrix) = inner.view_projection else {
@@ -943,7 +943,11 @@ impl PitRenderer {
                 {
                     return None;
                 }
-                let instances = node.instance_count.or(geometry.instance_count).unwrap_or(1);
+                let instances = node
+                    .instance_count
+                    .or(geometry.instance_count)
+                    .or_else(|| inner.environment.as_ref()?.grass.candidates(geometry))
+                    .unwrap_or(1);
                 Some(geometry.draw_count() / 3 * instances as usize)
             })
             .sum()
@@ -4441,10 +4445,19 @@ fn grid_texture() -> Result<Texture, String> {
         };
         (coverage, color)
     };
+    // Major lines repeat every five metres. Rasterize one exact period
+    // when it lands on a pixel boundary, then copy the rows and bands.
+    let repeats = if lines >= 5 && lines.is_multiple_of(5) && SIZE.is_multiple_of(lines / 5) {
+        lines / 5
+    } else {
+        1
+    };
+    let period = SIZE / repeats;
     let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
+    for y in 0..period {
+        let row = rgba.len();
         let (v, vc) = stripe(y);
-        for x in 0..SIZE {
+        for x in 0..period {
             let (h, hc) = stripe(x);
             for c in 0..3 {
                 let sample = (255.0 * (1.0 - h) + hc[c] as f64 * h) * (1.0 - v) + vc[c] as f64 * v;
@@ -4452,6 +4465,14 @@ fn grid_texture() -> Result<Texture, String> {
             }
             rgba.push(255);
         }
+        let end = rgba.len();
+        for _ in 1..repeats {
+            rgba.extend_from_within(row..end);
+        }
+    }
+    let band = rgba.len();
+    for _ in 1..repeats {
+        rgba.extend_from_within(..band);
     }
     let mut texture = Texture::from_rgba(SIZE, SIZE, rgba, false).map_err(|err| err.to_string())?;
     texture.anisotropy = 8;

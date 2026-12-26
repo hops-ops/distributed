@@ -46,6 +46,12 @@ async function measure() {
 
 	// Instrument WebGPU only after timing. Hooks live on this disposable page.
 	const calls = {};
+	const indirect = [];
+	renderer.render = dt => {
+		indirect.length = 0;
+		render(dt);
+		rendered++;
+	};
 	for (const [type, methods] of [
 		[GPUQueue, ['submit', 'writeBuffer']],
 		[GPUCommandEncoder, ['beginRenderPass', 'beginComputePass']],
@@ -55,6 +61,7 @@ async function measure() {
 			const original = type.prototype[method];
 			type.prototype[method] = function (...args) {
 				calls[method] = (calls[method] ?? 0) + 1;
+				if (method === 'drawIndexedIndirect') indirect.push(args);
 				return original.apply(this, args);
 			};
 		}
@@ -63,11 +70,29 @@ async function measure() {
 	while (rendered - start < 30 && performance.now() < deadline) await new Promise(raf);
 	const count = rendered - start;
 	if (count < 30) throw new Error('WebGPU frame sampling timed out');
-	for (const key of Object.keys(calls)) calls[key] = Number((calls[key] / count).toFixed(1));
+	// A new frame can begin while the readback promise below settles.
+	const averages = Object.fromEntries(Object.entries(calls).map(([key, n]) => [key, Number((n / count).toFixed(1))]));
+	// Read back just the last frame's five-word indexed commands. The live
+	// renderer never waits for the GPU to count the surviving grass blades.
+	const grass = [...renderer.grassStats()];
+	let indirectTriangles = 0;
+	if (indirect.length) {
+		const readback = device.createBuffer({ size: 20 * indirect.length, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+		const encoder = device.createCommandEncoder();
+		for (const [i, [buffer, offset]] of indirect.entries()) {
+			encoder.copyBufferToBuffer(buffer, offset, readback, 20 * i, 20);
+		}
+		device.queue.submit([encoder.finish()]);
+		await readback.mapAsync(GPUMapMode.READ);
+		const words = new Uint32Array(readback.getMappedRange());
+		for (let i = 0; i < words.length; i += 5) indirectTriangles += words[i] * words[i + 1] / 3;
+		readback.unmap();
+		readback.destroy();
+	}
 	return {
-		timings, calls, zone: pit.room(), size: [canvas.width, canvas.height],
+		timings, calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
 		vendor: adapter?.vendor, architecture: adapter?.architecture, software: adapter?.isFallbackAdapter,
-		grass: [...renderer.grassStats()], avatars: renderer.avatarStats()[0]
+		grass, indirectTriangles, avatars: renderer.avatarStats()[0]
 	};
 }
 
@@ -90,7 +115,11 @@ try {
 		assert.equal(scene.zone, zone);
 		assert.equal(timings.length, 360);
 		assert.ok(scene.calls.beginRenderPass > 0 && scene.avatars > 0);
-		if (name === 'meadow') assert.ok(scene.grass[4] > 0, 'expected lush grass');
+		if (name === 'meadow') {
+			assert.ok(scene.grass[4] > 0, 'expected lush grass');
+			assert.ok(scene.calls.drawIndexedIndirect > 0 && scene.calls.drawIndexedIndirect <= 5, 'expected at most five grass draws');
+			assert.ok(scene.indirectTriangles > 0 && scene.indirectTriangles <= scene.grass[4], 'expected grass within the candidate budget');
+		}
 		console.log(JSON.stringify({
 			name, browser: harness.browser.version(), frames: timings.length, ...scene,
 			cpuMs: distribution(timings.map(f => f.cpuMs)),

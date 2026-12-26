@@ -288,7 +288,9 @@ levels, scorch and the season affect the standing grass.
 
 On a first visit, select **Create character** to close the fitting room.
 Look for separate blades around the player's legs. In the browser console,
-`window.mobpit.renderer.grassStats()[4]` reports the grass triangle count.
+`window.mobpit.renderer.grassStats()[4]` reports the candidate triangle budget.
+The GPU drops stems outside the view or excluded by the terrain, density
+and weather before drawing. The game never waits for those counts.
 `window.mobpit.synth6k()` reports the separate terrain and stone texture
 upload. When `uploaded` is true, the atlas is resident. Add `&s6k=0` to
 the meadow URL to compare the underlying procedural materials without
@@ -328,12 +330,15 @@ even when contact is disabled. Grass never changes movement or the hit area.
 | Normal (default) | 740 | 36 m |
 | Lush | 980 | 37 m |
 
-**O** shows the four detail counts, submitted triangles, draws, visible tiles
-and clipped workgroups. These counts include candidates rejected by the
-[compute pass](src/render/grass/grow.wgsl). It prioritizes nearby tiles and
-caps work at 6,144 groups of 64 per frame. Four ribbon meshes and one seed
-head mesh share the result. Off skips dispatch and drawing, keeping about
-19.4 MiB of GPU buffers allocated for switching density without reloading.
+**O** shows the four candidate counts, triangle budget, draws, visible tiles
+and clipped workgroups. The budget includes candidates rejected by the
+[compute pass](src/render/grass/grow.wgsl). The renderer prioritizes nearby
+tiles and caps work at 6,144 groups of 64 per frame. Each group packs its
+surviving blades in lane order. The GPU supplies the instance counts for
+four ribbon meshes and one seed head mesh through indexed indirect draws.
+This avoids vertex work for rejected blades and a CPU wait for the counts.
+Off skips dispatch and drawing, keeping about 19.7 MiB of GPU buffers
+allocated for switching density without reloading.
 The grid and WebGL 2 paths retain their existing ground cover.
 
 The [Grassworks demo](https://grassworks.techredux.co/) provided visual
@@ -519,7 +524,8 @@ Each headless 1440×810 run waits for the player model and a playable frame,
 warms up, then reports 360 submitted frames as JSON. `cpuMs` covers the game
 callback, `renderMs` measures the Wasm render call within it, and `intervalMs`
 includes display pacing. GPU work continues asynchronously. The benchmark
-counts WebGPU calls per frame in a separate sample. Compare repeated runs on
+counts WebGPU calls per frame in a separate sample and reads back the final
+grass draw arguments as `indirectTriangles` after timing. Compare repeated runs on
 the same adapter, viewport and build profile. Live mobs and weather can vary.
 
 For a longer water route run `npm run test:webgpu-channel` with the same
