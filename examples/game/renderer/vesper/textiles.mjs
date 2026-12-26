@@ -160,7 +160,7 @@ export function textiles(ctx, name) {
 		const tee = name === 'Crew neck T-shirt'||name.endsWith('_Knit');
 		const denim = /^(Jeans|Tucked_jeans|Ankle_jeans)/.test(name);
 		const woven = /_Textile$/.test(name);
-		const added=/^(?:shirt|legs|feet|coat|neck|waist|arms|shoulders|shield|sword|glasses)_/.test(name) || name.startsWith('Trousers');
+		const added=/^(?:shirt|legs|feet|coat|neck|waist|arms|shoulders|shield|sword|glasses)_/.test(name) || name.startsWith('Trousers') || name==='Groom_12_Cuffs';
 		const panel = name === 'Scarf_Drape';
 		if (
 			!(

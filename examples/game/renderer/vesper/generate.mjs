@@ -118,7 +118,8 @@ function matches(s, name, label, hair, gear) {
 	if(s.startsWith('Jeans'))return legs===2&&!tall&&!mid;
 	if(slot==='Trousers')return legs>=3&&legs<=5 && s.includes('_tucked')===tall && s.includes('_ankle')===mid;
 	if(s.startsWith('Sneakers'))return feet===1;
-	const legacy={Tunic:'coat',Blade:'sword',Shield:'shield',Scarf:'neck',Belt:'waist',Harness:'shoulders',Pauldron:'shoulders',Vambraces:'arms'};
+	if((slot==='waist'||slot==='neck'&&id==='2') && s.includes('_Light_')!==(coat===0))return false;
+    const legacy={Tunic:'coat',Blade:'sword',Shield:'shield',Scarf:'neck',Belt:'waist',Harness:'shoulders',Pauldron:'shoulders',Vambraces:'arms'};
 	if(legacy[slot])return gear[legacy[slot]]===1;
 	if(slot==='Greaves'||slot==='Boots')return feet===2;
 	if(slot==='shirt' && (ranger||coat===5||sleeve&&s.includes('_Sleeve')||coat&&s.includes('_Front')))return false;
@@ -184,6 +185,16 @@ try {
 				if (!mesh.visible || !mesh.isSkinnedMesh) continue;
 				const geometry = mesh.geometry;
 				const { color, skinIndex, skinWeight } = geometry.attributes;
+                // Keep portable FLOAT accessors. Snap noise below 8 micrometres
+                // and 0.013 degrees to a shared grid for the web compressor.
+                // Do this before export so the accessor bounds stay exact.
+                for (const key of ["position","normal","tangent","uv","uv1","uv2"]) {
+                    const src=geometry.attributes[key];
+                    if (!src) continue;
+                    const n=key==="normal"||key==="tangent"?4096:65536;
+                    const a=src.array;
+                    for(let i=0;i<a.length;i++) a[i]=Math.round(a[i]*n)/n;
+                }
 				// Core glTF supports byte joint IDs, UNORM8 colors and UNORM16 weights.
 				geometry.setAttribute(
 					'color',

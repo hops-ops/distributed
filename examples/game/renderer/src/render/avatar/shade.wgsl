@@ -123,6 +123,16 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         color=tint*shade*select(1.,.73,pigment.w==5.);
         if kind==4. || kind==5. {
             vesper_strands=vesper_fibers(s.uv)*u.custom[7].y;
+            // Tight curls scatter in multiple directions. The locs have a
+            // helically banded grain around each guide instead of long streaks.
+            let cut=u.custom[8].w;
+            if cut==7. || cut==9. || cut==12. {
+                let close=u.custom[7].y;
+                let arc=vec2(s.uv.x,s.uv.y*2.);
+                let coil=vesper_noise(arc*vec2(39.,80.))-.5;
+                let crimp=sin(205.*s.uv.y+18.*s.uv.x+3.*coil);
+                vesper_strands=.34*vesper_strands+close*(.73*coil+.14*crimp);
+            }
             let depth=1.-.29*(1.-smoothstep(.0,.18,s.uv.y));
             let value=mix(shade,.62+shade*.36,.35);
             color=tint*value*depth*exp(vesper_strands*1.06);

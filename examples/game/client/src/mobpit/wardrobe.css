@@ -147,7 +147,40 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 [data-field="hair"] .vr-options, .vr-presets {
 	display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 4px;
 }
-[data-field="hair"] { grid-template-columns: 1fr; margin-top: 9px; }
+.vr [data-field="hair"] { grid-template-columns: 1fr; margin-top: 9px; }
+.vr :is([data-preset], [data-field=hair] button) {
+	position: relative;
+	flex-direction: column;
+	padding: 2px 2px 7px;
+	gap: 6px;
+	overflow: hidden;
+	scroll-margin-block: 8px;
+}
+.vr :is([data-preset], [data-field=hair] button)::before {
+	content: '';
+	width: 100%;
+	border-radius: 2px;
+	background: #17282d url('./hair.webp') var(--x) var(--y) / 400% 800% no-repeat;
+	aspect-ratio: 192 / 166;
+}
+.vr .vr-presets [data-preset]::before {
+	background-image: url('./outfits.webp');
+	background-size: 400% 1000%;
+	aspect-ratio: 168 / 182;
+}
+.vr[data-frame="1"] :is([data-preset], [data-field=hair] button)::before { background-position-y: var(--alternate); }
+.vr .vr-presets .vr-locked svg {
+	position: absolute;
+	top: 5px;
+	right: 5px;
+	width: 21px;
+	height: 21px;
+	padding: 4px;
+	color: var(--gold);
+	background: #0a1017cf;
+	border: 1px solid #c9ab7144;
+	border-radius: 50%;
+}
 .vr-kit .vr-options { flex-wrap: wrap; }
 .vr-kit .vr-options button { flex: 1 0 76px; }
 .vr-options svg, .vr-presets svg { display: none; }
@@ -160,7 +193,20 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 .vr-swatches button::before { content: ''; position: absolute; inset: 2px; border: 1px solid #fff3; border-radius: inherit; background: var(--swatch); }
 .vr-swatches button:hover { border-color: #fff9; }
 .vr-swatches button[aria-pressed=true] { border: 2px solid var(--gold); }
-.vr-range { gap: 15px; }
+.vr-range { gap: 10px; }
+.vr [data-field=height] output { min-width: 50px; text-align: end; white-space: nowrap; }
+.vr .vr-range button {
+    min-height: 27px;
+    min-width: 32px;
+    padding: 0 3px;
+    margin-right: -7px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: var(--gold);
+}
+.vr .vr-range button:hover { border-color: #ead09852; }
+.vr .vr-jump button[aria-current=true] { color: var(--gold); background:#e5c78c0e; }
+.vr .vr-views button[aria-pressed=true] { border-color:#8fbab980; color:#b2e2dc; background:#81b8ac12; }
 .vr-range output { min-width: 17px; color: var(--gold); text-align: center; font: 600 13px system-ui; }
 .vr-range input {
 	flex: 1; min-width: 0; margin: 0; height: 21px; appearance: none; cursor: pointer; border: none; outline-offset: 2px;
@@ -251,10 +297,14 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 }
 @media (max-width: 920px) {
 	.vr-figures button, .vr-views button { font-size: 11px; }
-	.vr-presets { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+	.vr .vr-presets { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 	.vr-kit .vr-options button { flex-basis: 71px; }
 	.vr-jump button { font-size: 11px; padding: 0 2px; }
 	.vr-pose button { padding-inline: 6px; }
+}
+@media (max-width: 430px) {
+	.vr .vr-presets { grid-template-columns: repeat(3, minmax(0,1fr)); }
+	.vr [data-field="hair"] button { font-size: 10px; }
 }
 @media (max-width: 360px) {
 	.vr-jump button { font-size: 10px; }

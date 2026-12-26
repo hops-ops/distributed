@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { choose, presets, wardrobeFrame } from '../src/mobpit/outfit.ts';
+import { choose, cutHair, figures, presets, sculpt, wardrobeFrame } from '../src/mobpit/outfit.ts';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
-async function expectSelection(page, { look, gear }) {
-	await page.waitForFunction(([look, gear]) => {
+async function expectSelection(page, { look, gear, physique = 0 }) {
+	await page.waitForFunction(([look, gear, physique]) => {
 		const { client, renderer } = window.mobpit;
 		const peer = client.render().find(e => e.kind === 1 && e.fields.name === 'Kael')?.fields;
-		return peer?.look === look && peer?.gear === gear && renderer.avatarStats()[2] === 1 + (look & 1);
-	}, [look, gear]);
+		return peer?.look === look && peer?.gear === gear && peer?.physique === physique && renderer.avatarStats()[2] === 1 + (look & 1);
+	}, [look, gear, physique]);
 }
 
 test('WebGPU fitting stays private, rejects locked equipment and replicates the saved character', { timeout: 180_000 }, async () => {
@@ -104,6 +104,57 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		assert.equal(await panel.locator('[data-field=nose] input').inputValue(), '7');
 		await op('kit').click();
 		assert.equal(await panel.locator('[data-preset=Training]').getAttribute('aria-pressed'), 'true');
+		// The second haircut bank, the signed shape channels and the high
+		// gear bits must all survive a preset switch and a real save.
+		await op('features').click();
+		const measure = key => panel.locator('[data-field=' + key + '] input');
+		const body = key => catalog.physique.find(f => f.key === key);
+		const slot = key => catalog.slots.find(f => f.key === key);
+		await panel.locator('[data-figure=Lean]').click();
+		await op('side').click();
+		assert.equal(await measure('seat').inputValue(), '-7');
+		await measure('seat').press('Home');
+		await measure('chest').press('End');
+		assert.equal(await measure('seat').inputValue(), '-8');
+		assert.equal(await measure('hipWidth').inputValue(), '-5');
+		await op('back').click();
+		await op('front').click();
+		await panel.locator('[data-jump=groom]').click();
+		await pick('hair',14);
+		await op('kit').click();
+		await panel.locator('[data-preset=Rider]').click();
+		assert.equal(await op('save').isDisabled(), false);
+		await pick('shell',7);
+		await panel.locator('[data-jump=footwear]').click();
+		await pick('feet',5);
+		assert.equal(await op('boots').getAttribute('aria-pressed'),'true');
+		await expectSelection(peer.page,edited);
+		const {Lean} = figures(catalog);
+		const changed = cutHair({
+			look: choose(edited.look,field('build'),Lean.build),
+			gear: choose(choose(preset.Rider,slot('shell'),7),slot('feet'),5),
+			physique: sculpt(sculpt(Lean.physique,body('seat'),-8),body('chest'),7)
+		},field('hair'),catalog,14);
+		await op('save').click();
+		await panel.waitFor({state:'hidden'});
+		await expectSelection(peer.page,changed);
+		await page.keyboard.press('KeyU');
+		await op('features').click();
+		await op('neutral').click();
+		assert.equal(await measure('seat').inputValue(),'0');
+		await op('cancel').click();
+		await panel.waitFor({state:'hidden'});
+		await expectSelection(peer.page,changed);
+		await page.reload();
+		await panel.locator('canvas[data-rendered]').waitFor();
+		assert.equal(await measure('seat').inputValue(),'-8');
+		assert.equal(await measure('chest').inputValue(),'7');
+		assert.equal(await panel.locator('[data-field=hair] [aria-pressed=true]').textContent(),'Space buns');
+		await op('kit').click();
+		assert.equal(await panel.locator('[data-field=feet] [aria-pressed=true]').textContent(),'Work boots');
+		assert.equal(await panel.locator('[data-field=shell] [aria-pressed=true]').getAttribute('data-value'),'7');
+		assert.equal(await page.evaluate(() => window.mobpit.api.last.principal), principal);
+		assert.equal(newGuests, 1);
 		await page.setViewportSize({ width: 390, height: 844 });
 		await page.waitForFunction(() => {
 			const canvas = document.querySelector('dialog.vr canvas');

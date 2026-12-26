@@ -257,6 +257,14 @@ fn validate(data: AnimatedGltf) -> Result<AnimatedGltf, String> {
         "Tunic_Textile",
         "Blade_Metal",
         "Shield_Metal",
+        "Roots",
+        "Groom_15",
+        "coat_2_Shell_Leather",
+        "Trousers_Leather",
+        "feet_6_Leather",
+        "sword_5_Metal",
+        "shield_3_Metal",
+        "glasses_3_Glow_Steel",
     ] {
         if !instance
             .meshes
@@ -354,6 +362,8 @@ impl Avatar {
                         outfit.kit.get(vesper::LEGS) as f32
                     }
                     n if n.starts_with("coat_") => outfit.kit.get(vesper::COAT) as f32,
+                    n if n.contains("_Glow_") => 30.,
+                    n if n.contains("_Lens_") => 31.,
                     "Training_shorts" | "Brows" => 1.,
                     _ => 0.,
                 };

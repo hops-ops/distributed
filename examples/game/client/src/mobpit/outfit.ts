@@ -4,6 +4,8 @@ export type Selection = { look: number; gear: number; physique: number };
 export type Field = { key: string; shift: number; mask: number; high?: number; ranks: readonly number[] };
 export type Catalog = {
 	version: number;
+	heightCm: number[][];
+	legBases: number[];
 	hairBank: Field;
 	physique: Field[];
 	collection: {

@@ -26,7 +26,7 @@
 		["Street",12,{"shirt":1,"legs":5,"feet":3,"coat":5,"shell":3}],
 		["Lifeguard",11,{"shirt":2,"legs":6,"feet":1,"glasses":1,"neck":2}],
 		["Courtside",6,{"shirt":4,"legs":1,"feet":4}],
-		["Mechanic",14,{"shirt":3,"legs":4,"feet":5}],
+		["Mechanic",14,{"shirt":3,"legs":4,"feet":5,"waist":3}],
 		["Roadie",10,{"shirt":5,"legs":3,"feet":6,"coat":6,"shell":4,"neck":2,"waist":2}],
 		["Runner",4,{"shirt":2,"legs":5,"feet":1,"arms":0}],
 		["After hours",8,{"shirt":4,"legs":3,"feet":4,"neck":2,"glasses":2}],

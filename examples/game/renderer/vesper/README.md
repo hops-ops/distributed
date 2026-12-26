@@ -10,16 +10,16 @@ shield is fitted to the left forearm.
 
 | File | Everyday triangles | Sentinel triangles | All meshes in file | Bytes |
 | --- | ---: | ---: | ---: | ---: |
-| `kael.glb` | 66,856 | 85,394 | 502,961 triangles | 33,004,404 |
-| `lyra.glb` | 74,808 | 82,990 | 508,088 triangles | 33,583,584 |
+| `kael.glb` | 66,856 | 85,394 | 497,697 triangles | 32,877,940 |
+| `lyra.glb` | 74,808 | 82,990 | 502,824 triangles | 33,456,448 |
 
 ## Loading in WebGPU
 
 The build [packs both complete GLBs](bundle.mjs) in order into a single
-Zstandard frame, `vesper-v1.zst`. It verifies the decompressed bytes before
+Zstandard frame, `vesper-v2.zst`. It verifies the decompressed bytes before
 publishing to the local build directories. Serve this file as binary data
 without applying a Zstandard HTTP content encoding. The browser downloads
-about 34.3 MB once per page. The ordinary GLBs remain available individually
+about 24.5 MB once per page. The ordinary GLBs remain available individually
 for asset tools and as a recovery path.
 
 The [loader](../src/render/avatar/package.rs) yields between decompression
@@ -239,3 +239,7 @@ node generate.mjs /path/to/gnm-studio
 
 The script uses the studio's dependencies, checks the rig and clips, runs
 the Khronos glTF validator and rewrites the models and notices in this directory.
+
+After rebuilding the renderer, run `node swatches.mjs` from this directory
+to refresh the hair and outfit previews. It runs the same fitting room in
+headless Chromium and writes the two WebP sheets used by the picker.

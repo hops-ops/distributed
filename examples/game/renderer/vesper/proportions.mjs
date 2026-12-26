@@ -19,7 +19,7 @@ function baseTop(ctx) {
 	mesh.geometry=g;
 }
 
-function restShape(p,male,out) {
+function restShape(p,male,looseTop,out) {
 	let {x,y,z}=p;
 	const v=y*(male?1.7/1.82:1);
 	out.copy(p);
@@ -39,6 +39,13 @@ function restShape(p,male,out) {
 	// Taper it through the small of the back, leaving room for the fabric.
 	const hem=bell((v-.997)/.108)*side;
 	out.z+=hem*smooth((-.097-z)/.083)*.026;
+    if (looseTop) {
+        // Take in the extra ease of the studio tee where it meets a belt.
+        // Preserve the gap above the jeans and the ease around the ribs.
+        const tuck=bell((v-.951)/.103)*side;
+        out.x*=1-.056*tuck;
+        out.z+=tuck*(.014*smooth((.025-z)/.109)-.006*smooth((z-.056)/.121));
+    }
 	return out;
 }
 
@@ -46,15 +53,17 @@ export function fitRest(ctx,name) {
 	const male=name==='Kael';
 	if(male)baseTop(ctx);
 	const p=V(),base=V(),n=V(),t=V(),jac=new T.Matrix3(),normalMatrix=new T.Matrix3();
-	const derivative=(offset)=>restShape(p.clone().addScaledVector(offset,.0003),male,V()).sub(base).multiplyScalar(1/.0003);
+	let looseTop;
+const derivative=(offset)=>restShape(p.clone().addScaledVector(offset,.0003),male,looseTop,V()).sub(base).multiplyScalar(1/.0003);
 	const axes=[V(1,0,0),V(0,1,0),V(0,0,1)];
 	for(const mesh of ctx.group.children){
 		if(!mesh.isSkinnedMesh||!mesh.visible)continue;
 		if(!/^(Body_|Underlayer_|Sports_|Boxers|Crew |Trousers|Ankle_|Tucked_|Jeans |Training_|Tunic_|Belt_|Liner_|VestSleeve_|Thermal_|Pauldron_|Harness_|shirt_|coat_|legs_|waist_|shoulders_|neck_)/.test(mesh.name))continue;
-		const {position,normal,tangent}=mesh.geometry.attributes;
+		looseTop=/^(Crew |Sports_|Thermal_|shirt_)/.test(mesh.name);
+const {position,normal,tangent}=mesh.geometry.attributes;
 		for(let i=0;i<position.count;i++){
 			p.fromBufferAttribute(position,i);
-			restShape(p,male,base);
+			restShape(p,male,looseTop,base);
 			if(base.distanceToSquared(p)<1e-15)continue;
 			const [a,b,c]=axes.map(derivative);
 			jac.set(a.x,b.x,c.x,a.y,b.y,c.y,a.z,b.z,c.z);

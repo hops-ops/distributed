@@ -82,9 +82,18 @@ fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
         cloth.height=.0011*drape+.00005*slub;
         cloth.albedo*=1.+.11*drape+grain*.5;
     } else if kind==12. {
-        cloth.height=.00013*slub+.00013*fleck;
-        cloth.rough+=.16*fleck;
-        cloth.albedo*=.98+grain+.066*broad;
+        // Leather has short ridges and a grain that breaks up reflected
+        // light. Creases bunch around the elbows, lap and back of the knee.
+        let pebbles=vesper_noise(pattern*366.+.67*fleck);
+        let pore=smoothstep(.19,.48,pebbles)*(1.-smoothstep(.67,.91,pebbles))-.48;
+        let knee=vesper_ridge(y-.498,.085);
+        let bend=vesper_ridge(y-1.19,.12)*smoothstep(.24,.38,lateral);
+        let hip=vesper_ridge(y-.843,.098);
+        let ridge=sin(131.*y+18.*x+3.*sin(19.*x+27.*z)+.63*step_w);
+        let fold=(.58*knee+.77*bend+.36*hip)*ridge;
+        cloth.height=.00019*pore+.00008*fleck+.00084*fold;
+        cloth.rough+=.12*fleck-.075+.087*pore-.022*fold;
+        cloth.albedo*=.98+.74*grain+.055*broad+.079*fold+.042*pore;
     } else if kind==13. {
         let marks=vesper_noise(pattern*vec2(196.,937.));
         let scratch=smoothstep(.866,.975,marks)*close;

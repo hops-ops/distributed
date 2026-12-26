@@ -138,14 +138,15 @@ function shields(k){
 			disk(.039,.009,.077,brass);
 		}else{
 			const shape=[[0,.329],[.214,.258],[.229,.154],[.215,.02],[.181,-.127],[.107,-.278],[0,-.409],[-.107,-.278],[-.181,-.127],[-.215,.02],[-.229,.154],[-.214,.258]];
-			const panel=(f,h,color)=>add(plate(shape.map(([a,b])=>[a*f,b*f]),.012,.006),color,0,0,h);
+			// The forearm +Y axis points toward the fingers. The taper follows it.
+const panel=(f,h,color)=>add(plate(shape.map(([a,b])=>[a*f,-b*f]),.012,.006),color,0,0,h);
 			panel(1,0,gunmetal);
 			panel(.972,.012,brass);
 			panel(.93,.018,0x244154);
 			// Split swallowtail and a raised, riveted boss.
 			for(const s of sides){
-				add(plate([[.011*s,.139],[.163*s,.23],[.072*s,.093],[.163*s,.117],[.059*s,-.026],[.097*s,-.098],[.015*s,-.251]],.004,.002),gold,0,0,.032);
-				for(const [u,v] of shape.slice(1,6)) add(new T.OctahedronGeometry(.01),edge,u*.957*s,v*.958,.023);
+				add(plate([[.011*s,.139],[.163*s,.23],[.072*s,.093],[.163*s,.117],[.059*s,-.026],[.097*s,-.098],[.015*s,-.251]],.004,.002),gold,0,0,.032,PI);
+				for(const [u,v] of shape.slice(1,6)) add(new T.OctahedronGeometry(.01),edge,u*.957*s,-v*.958,.023);
 			}
 			disk(.062,.02,.036,gunmetal);
 			add(new T.OctahedronGeometry(.045).scale(.94,1.26,.5),gold,0,0,.052);
@@ -170,13 +171,14 @@ function eyewear(k){
 		const mat=round?metal:plate;
 		section(name,'head');
 		for(const side of sides){
-			const temple=t=>fit(side*(.069+.012*sin(t*PI*.8)),.004-.003*t-.013*t**6,.011-.125*t);
+			const hinge=visor?.071:aviator?.0655:.0617;
+            const temple=t=>fit(side*(hinge+(.081-hinge)*(1-(1-t)**4)),.003-.002*t-.013*t**6,(visor?.007:.019)-.125*t);
 			seam(mat,trim,visor?.005:.0023,7,temple);
 			stud(temple(0),visor?[.007,.01,.009]:.004,mat,trim);
 			if(visor)continue;
 			const lens=(a,r=1)=>{
 				const x=.036+(round?.026:.031)*r*sin(a);
-				const y=round?.025*r*cos(a):.021*r*cos(a)-.003+.005*r*sin(a)*(cos(a)-1);
+				const y=round?.025*r*cos(a):.021*r*cos(a)-.003+.0035*r*sin(a)*(cos(a)-1);
 				return fit(side*x,y,.033-.016*(x/.069)**2+.002*(1-r*r));
 			};
 			ring(mat,trim,.00195,24,lens);
@@ -195,7 +197,7 @@ function eyewear(k){
 			section(name+'_Glow','head');
 			grid(plate,0x58eeec,22,1,(u,v)=>screen(u,.395+.101*v).add(V(0,0,.0015)));
 		}else{
-			seam(mat,trim,.002,10,t=>fit(.025*(2*t-1),.005+.007*sin(t*PI),.032+.005*sin(t*PI)));
+			seam(mat,trim,.002,10,t=>fit(.014*(2*t-1),.004+.007*sin(t*PI),.032+.005*sin(t*PI)));
 			if(aviator)seam(plate,steel,.00155,8,t=>fit(.054*(2*t-1),.017+.002*sin(t*PI),.03+.007*sin(t*PI)));
 		}
 	}
@@ -203,25 +205,28 @@ function eyewear(k){
 
 function necklaces(k){
 	const {chest,section,trunk,Y,grid,seam,stud,ring,brass,cloth,plate}=k;
-	chest('neck_2');
+	for(const close of [false,true]){
+    const ease=close?.006:.024;
+    chest('neck_2'+(close?'_Light':''));
 	// Each half of the curb chain runs from the clasp to a bronze sun.
 	for(const side of sides){
 		const chain=t=>{
 			const h=1.422-.2*t+.016*sin(t*PI);
-			const p=trunk(side*.413*(1-t),h,.036);
-			p.z-=.048*(1-t)**8;
+			const p=trunk(side*.413*(1-t),h,ease);
+			p.z-=(.029+ease)*(1-t)**8;
 			return p;
 		};
 		seam(brass,gold,.0036,21,chain);
 		for(let i=1;i<=11;i++) stud(chain(i/12),[.0039,.0043,.0038],brass,edge);
 	}
-	const token=trunk(0,1.193,.044);
+	const token=trunk(0,1.193,ease+.008);
 	const circle=a=>token.clone().add(V(.032*sin(a),.032*cos(a),0));
 	stud(token,[.033,.033,.009],brass,gold);
 	ring(brass,edge,.0022,20,circle);
 	stud(token.clone().add(V(0,0,.007)),[.022,.022,.005],plate,patina);
 	stud(token.clone().add(V(0,0,.011)),[.008,.014,.004],brass,edge);
-	section('neck_3','spine_3');
+	}
+section('neck_3','spine_3');
 	const gaiter=(a,t)=>{
 		const f=max(0,cos(a)),drape=.004*sin(5*a+12*t)+.005*cos(22*t+4*sin(a*2));
 		const r=.092+.055*(1-t)**2+.012*sin(PI*t)+drape;
@@ -233,10 +238,11 @@ function necklaces(k){
 
 function belts(k){
 	const {chest,trunk,strip,ring,seam,grid,stud,skin,brass,plate}=k;
-	for(const id of [2,3]){
-		chest('waist_'+id);
+	for(const close of [false,true])for(const id of [2,3]){
+        const ease=close?.026:.034;
+        chest('waist_'+id+(close?'_Light':''));
 		const pouches=id===3;
-		const belt=(a,t,r=0)=>trunk(a,.935+.044*t+.014*k.beltRise+.011*sin(a+.2),.031+r);
+		const belt=(a,t,r=0)=>trunk(a,.933+.044*t+.19*k.beltRise+.011*sin(a+.2),ease+r);
 		strip(skin,pouches?welt:ink,40,3,belt);
 		for(const v of [0,1])ring(skin,welt,.0035,36,a=>belt(a,v));
 		const buckle=(u,v)=>belt((u-.5)*.322,v*1.22-.11,.006);
@@ -254,7 +260,7 @@ function belts(k){
 			for(const a of [.93,2.48]){
 				const pocket=(u,v,r=0)=>{
 					const h=.859+v*.128+.011*side;
-					return trunk(side*(a+.551*(u-.5)),h,.034+.037*max(0,sin(PI*u)*sin(PI*v))**.24+r);
+					return trunk(side*(a+.551*(u-.5)),h,ease+.002+.03*max(0,sin(PI*u)*sin(PI*v))**.24+r);
 				};
 				grid(skin,0x70432d,9,6,pocket);
 				const flap=(u,v)=>pocket(.021+.958*u,.515+.485*v+.085*abs(2*u-1),.007);

@@ -127,7 +127,7 @@ test('WebGPU peers agree on player models, camera visibility and replicated acti
 		}
 		await kael.page.evaluate(() => window.mobpit.remountRenderer());
 		await expectPlayers(kael.page, 1, 1);
-		assert.deepEqual(requests, ['vesper-v1.zst']);
+		assert.deepEqual(requests, ['vesper-v2.zst']);
 		for (const tab of tabs) assert.deepEqual(tab.errors, []);
 	} finally {
 		await h.stop();

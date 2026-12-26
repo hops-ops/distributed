@@ -311,7 +311,7 @@ impl FittingRoom {
             .map_err(js)?;
         let footwear = (-zoom).clamp(0., 1.);
         let zoom = zoom.clamp(0., 1.);
-        let height = [1.82, 1.70][index] * stage.scale()[1];
+        let height = crate::wardrobe::STATURE[index] * stage.scale()[1];
         // Include the swept blade and a guard's outstretched elbow in
         // the turntable framing, even on a narrow tablet.
         let armed = stage.kit.has(vesper::SWORD);

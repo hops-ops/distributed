@@ -24,7 +24,8 @@ struct Edge {
 pub(super) struct Trail {
     model: Object3D,
     hand: Object3D,
-    tip: Vector3,
+    grip: Vector3,
+    side: Vector3,
     direction: Vector3,
     samples: VecDeque<Edge>,
     mesh: Option<Object3D>,
@@ -48,7 +49,7 @@ impl Trail {
         let grip = offset("right_hand_middle_1")?.normalize();
         let edge = offset("right_hand_index_1")? - offset("right_hand_pinky_1")?;
         let direction = (edge - grip * edge.dot(grip)).normalize();
-        let tip = grip * 0.071 - grip.cross(direction) * 0.034 + direction * 0.913;
+        let palm = grip * 0.071 - grip.cross(direction) * 0.034;
         let hand = find("right_hand")?;
         // A shield is strapped to the forearm. A sword intercepts the blow
         // on the strong half of the blade. Both use the fitted weapon basis.
@@ -65,7 +66,8 @@ impl Trail {
             sparks: None,
             model,
             hand,
-            tip,
+            grip: palm,
+            side: grip,
             direction,
             samples: VecDeque::new(),
             mesh: None,
@@ -171,12 +173,22 @@ impl Trail {
         if entity.held {
             return Ok(());
         }
+        // The fixed gameplay range belongs to the server. The glint follows
+        // the cutting edge or head made in vesper/equipment.mjs.
+        let (reach, lateral, width) = match kit.get(SWORD) {
+            2 => (0.939, -0.133, 0.50),
+            3 => (0.709, 0.159, 0.27),
+            4 => (0.656, 0.123, 0.19),
+            5 => (0.72, 0., 0.23),
+            _ => (0.913, 0., 0.52),
+        };
+        let point = self.grip + self.side * lateral + self.direction * reach;
         let age = motion.attack_time.unwrap_or(0.) - if melee.cut() == 3 { 0.026 } else { 0. };
         if let Some((kind @ (3 | 4), t)) = melee.contact().filter(|(_, t)| *t < 0.225) {
             let (joint, point) = if kit.has(SHIELD) {
                 self.shield
             } else {
-                (self.hand, self.tip - self.direction * 0.55)
+                (self.hand, self.grip + self.direction * (reach * 0.4))
             };
             let (center, _) = self.transform(scene, joint, point, Vector3::Z)?;
             self.impact(scene, center, t, kind == 4)?;
@@ -194,7 +206,7 @@ impl Trail {
         }
         let origin = origin(entity);
         let yaw = Quaternion::from_rotation_y(motion.heading + FRAC_PI_2);
-        let (mut tip, direction) = self.transform(scene, self.hand, self.tip, self.direction)?;
+        let (mut tip, direction) = self.transform(scene, self.hand, point, self.direction)?;
         tip = origin + yaw * tip;
         self.samples
             .retain(|s| s.age < age && age - s.age <= 0.085 && tip.distance_squared(s.tip) < 10.);
@@ -226,7 +238,7 @@ impl Trail {
                 (0., [0.8, 0.98, 1.], 0.),
                 (0.024, [0.87, 1., 1.], 0.9),
                 (0.065, tint, 0.46),
-                (0.52, tint, 0.),
+                (width, tint, 0.),
             ] {
                 let p = yaw.inverse() * (sample.tip - origin - sample.direction * (depth * fade));
                 positions.extend(p.to_array().map(|v| v as f32));

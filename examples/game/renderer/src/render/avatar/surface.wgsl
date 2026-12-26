@@ -122,7 +122,9 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
                     sheen+=u.light_color[i].rgb*lobe;
                 }
             }
-            let damp=1.+1.34*vesper_film.moisture;
+            let cut=u.custom[8].w;
+            let matte=select(1.,.39,cut==7. || cut==9. || cut==12.);
+            let damp=matte+1.34*vesper_film.moisture;
             m.emissive+=sheen*(.005+.042*sqrt(color))*(.42+.58*smoothstep(0.,.24,s.uv.y))*damp;
         }
         m.thickness_color=vec3(.047,.032,.015)*sqrt(color);
@@ -150,12 +152,19 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         m.roughness=clamp(m.roughness+vesper_film.rough,.136,.98);
         m.metalness*=1.-vesper_film.occlusion;
         let coat=vesper_film.moisture;
-        if kind==13. || coat>0. {
+        if kind==13. && u.custom[8].w==30. {
+            m.emissive+=color*.86;
+        }
+        if kind==13. && u.custom[8].w==31. {
+            m.roughness=.17;
+        }
+        if kind==12. || kind==13. || coat>0. {
             let incident=vesper_horizon(reflect(-view,m.normal),m.roughness);
             let edge=pow(fres,4.);
-            let f0=mix(vec3(.023*coat),color*.66,m.metalness);
+            let leather=select(0.,.59,kind==12.);
+            let f0=mix(vec3(.023*coat+.04*leather),color*.66,m.metalness);
             let reflectance=mix(f0,vec3(.44),edge);
-            m.emissive+=incident*reflectance*(1.-.71*m.roughness)*max(coat,m.metalness);
+            m.emissive+=incident*reflectance*(1.-.71*m.roughness)*max(leather,max(coat,m.metalness));
         }
     }
     return m;

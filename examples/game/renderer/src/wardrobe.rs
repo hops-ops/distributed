@@ -22,11 +22,25 @@ const SHELL_COLORS: [u32; 8] = [
     0x292930, 0x44618a, 0x9b3332, 0x2c5952, 0xb7814e, 0x594271, 0xded8c7, 0x693827,
 ];
 
+const LEG_BASE: [u32; 7] = [
+    ACCENT[0], ACCENT[0], ACCENT[0], 0x29282e, 0x68644b, 0x545762, ACCENT[0],
+];
+pub const STATURE: [f64; 2] = [1.82, 1.70];
+
+fn height_scale(setting: u32) -> f64 {
+    1. + (f64::from(setting) - 3.) * 0.022
+}
+
 pub fn catalog() -> String {
+    let heights = STATURE.map(|h| {
+        (0..=HEIGHT.mask)
+            .map(|n| (h * height_scale(n) * 100.).round() as u32)
+            .collect::<Vec<_>>()
+    });
     let collection: serde_json::Value =
         serde_json::from_str(include_str!("../vesper/collection.json")).expect("Vesper catalog");
     serde_json::json!({
-        "version":2, "features": FEATURES, "slots": SLOTS, "everyday": EVERYDAY,
+        "version":2, "heightCm":heights,"legBases":LEG_BASE, "features": FEATURES, "slots": SLOTS, "everyday": EVERYDAY,
         "hairBank": HAIR_BANK, "physique":PHYSIQUE, "collection": collection,
         "starters":[starter("Kael"), starter("Lyra")],
         "colors": { "skin": SKINS, "hairColor": HAIR_COLORS, "eyes": IRIS, "dye": COTTON, "trim": ACCENT, "shell": SHELL_COLORS }
@@ -49,6 +63,7 @@ pub fn surface(name: &str) -> f32 {
         "Face" => 1.,
         "Eyes" => 2.,
         "Toes" => 3.,
+        "Groom_12_Cuffs" => 13.,
         _ if name.starts_with("Body_") => 3.,
         _ if name.starts_with("Groom_") || name == "Roots" => 4.,
         "Windswept" | "Side_part" | "Braided_knot" | "Mohawk" | "Ponytail" => 4.,
@@ -174,6 +189,10 @@ impl Outfit {
             {
                 false
             }
+            "waist" | "neck" if key == "waist" || id == Some(2) => {
+                name.contains("_Light_") == (coat == 0)
+                    && id == Some(kit.get(if key == "waist" { WAIST } else { NECK }))
+            }
             "legs" if (tall || mid) && name.contains("_Hem") => false,
             _ => id.is_some_and(|index| {
                 index > 0 && SLOTS.iter().any(|s| s.key == key && kit.get(*s) == index)
@@ -220,12 +239,7 @@ impl Outfit {
                 (color(DYE, COTTON), COTTON[0], 0.)
             }
             _ if name.starts_with("Trousers") || name.contains("_Bottom_") => {
-                let base = match self.kit.get(LEGS) {
-                    3 => 0x29282e,
-                    4 => 0x68644b,
-                    5 => 0x545762,
-                    _ => ACCENT[0],
-                };
+                let base = LEG_BASE[self.kit.get(LEGS) as usize];
                 (
                     if TRIM.read(self.look) == 0 {
                         base
@@ -253,7 +267,7 @@ impl Outfit {
     /// Shared parent transform keeps the armature, sockets and every layer
     /// coincident. Collision and reach remain the same for every player.
     pub fn scale(self) -> [f64; 3] {
-        let height = 1. + self.amount(HEIGHT) * 0.088;
+        let height = height_scale(HEIGHT.read(self.look));
         let build = self.amount(BUILD);
         [1. + 0.154 * build, height, 1. + 0.13 * build]
     }
@@ -274,131 +288,222 @@ mod tests {
         serde_json::from_slice(&data[20..20 + size]).unwrap()
     }
 
-    #[test]
-    fn portable_defaults_and_all_wardrobe_combinations_keep_coverage() {
-        let _: Value = serde_json::from_str(&catalog()).unwrap();
-        for (name, look) in [("kael", starter("Kael")), ("lyra", starter("Lyra"))] {
-            let doc = model(name);
-            let nodes = doc["nodes"].as_array().unwrap();
-            let initial = doc["scenes"][0]["nodes"].as_array().unwrap();
-            let outfit = Outfit {
-                look,
-                kit: Kit(EVERYDAY),
-                physique: 0,
-                stowed: false,
-                close: true,
-            };
-            let mut names = Vec::new();
-            for (i, node) in nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| n["mesh"].is_number())
-            {
-                let part = node["name"].as_str().unwrap();
-                assert_eq!(
-                    initial.contains(&Value::from(i)),
-                    outfit.visible(part),
-                    "{name}: {part}"
-                );
-                assert!(outfit.pigment(part).iter().all(|x| x.is_finite()));
-                assert!(outfit.fabric(part).is_finite());
-                if (8.0..=14.0).contains(&surface(part)) {
-                    // Eyewear is cosmetic. Its metal and lenses share the
-                    // material shader, but have no condition on the peer.
-                    assert_eq!(
-                        outfit.wear_slot(part).is_some(),
-                        !part.starts_with("glasses_"),
-                        "{part}"
-                    );
-                }
-                names.push(part);
-            }
-            // The original 13-bit kit sweep below cannot reach these
-            // extended choices. Check each against the actual draw nodes.
-            for field in [SWORD, SHIELD, NECK, WAIST, SHOULDERS, ARMS, GLASSES] {
-                let first = if field.key == GLASSES.key { 1 } else { 2 };
-                for choice in first..field.ranks.len() {
-                    let fitted = Outfit {
-                        kit: Kit(field.set(EVERYDAY, choice as u32)),
-                        ..outfit
-                    };
-                    let prefix = format!("{}_{choice}_", field.key);
-                    assert!(
-                        names
-                            .iter()
-                            .any(|part| part.starts_with(&prefix) && fitted.visible(part)),
-                        "{name} has no visible {prefix} mesh"
-                    );
-                }
-            }
-            for gear in 0..8192 {
-                if !allowed(look, gear, u16::MAX) {
-                    continue;
-                }
-                let kit = Kit(gear);
-                let fitted = Outfit { kit, ..outfit };
-                let has = |part| names.contains(&part) && fitted.visible(part);
-                assert!(
-                    has("Sports_top")
-                        || has("Crew neck T-shirt")
-                        || (has("Underlayer_0") && has("Tunic_Textile"))
-                );
-                assert!(
-                    has("Boxers")
-                        || has("Underlayer_0")
-                        || has("Training_shorts")
-                        || has("Tucked_jeans")
-                        || has("Ankle_jeans")
-                        || has("Jeans · indigo")
-                        || names
-                            .iter()
-                            .any(|part| part.starts_with("Trousers_") && fitted.visible(part))
-                );
-                assert_ne!(has("Body_0"), has("Underlayer_0"));
-                assert_eq!(has("Blade_Metal"), kit.has(SWORD));
-                assert_eq!(has("Shield_Metal"), kit.has(SHIELD));
-                assert!(!Outfit {
-                    stowed: true,
-                    ..fitted
-                }
-                .visible("Blade_Metal"));
-            }
-            assert_eq!(outfit.scale(), [1., 1., 1.]);
-            for (cut, locks) in [
-                "Windswept",
-                "Braided_knot",
-                "Side_part",
-                "",
-                "Ponytail",
-                "Mohawk",
-            ]
+    fn models() -> impl Iterator<Item = (&'static str, Value, Outfit)> {
+        [("kael", starter("Kael")), ("lyra", starter("Lyra"))]
+            .into_iter()
+            .map(|(name, look)| {
+                (
+                    name,
+                    model(name),
+                    Outfit {
+                        look,
+                        kit: Kit(EVERYDAY),
+                        physique: 0,
+                        stowed: false,
+                        close: true,
+                    },
+                )
+            })
+    }
+
+    fn parts(doc: &Value) -> impl Iterator<Item = (usize, &str)> {
+        doc["nodes"]
+            .as_array()
+            .unwrap()
             .iter()
             .enumerate()
-            {
-                let o = Outfit {
-                    look: HAIR.set(look, cut as u32),
+            .filter(|(_, node)| node["mesh"].is_number())
+            .map(|(i, node)| (i, node["name"].as_str().unwrap()))
+    }
+
+    #[test]
+    fn every_portable_scene_and_piece_matches_the_game() {
+        let catalog: Value = serde_json::from_str(&catalog()).unwrap();
+        assert_eq!(catalog["version"], 2);
+        assert_eq!(catalog["collection"]["hair"].as_array().unwrap().len(), 16);
+        assert_eq!(catalog["physique"].as_array().unwrap().len(), 8);
+        for field in SLOTS {
+            let items = catalog["collection"]["items"][field.key]
+                .as_array()
+                .unwrap();
+            if field.key == "shell" {
+                assert_eq!(
+                    catalog["colors"]["shell"].as_array().unwrap().len(),
+                    field.ranks.len()
+                );
+            } else {
+                assert_eq!(items.len(), 1 + field.ranks.len(), "{}", field.key);
+            }
+        }
+        for (name, doc, outfit) in models() {
+            let mut seen = std::collections::HashSet::new();
+            for (i, scene) in doc["scenes"].as_array().unwrap().iter().enumerate() {
+                let label = scene["name"].as_str().unwrap();
+                let fitting = &scene["extras"]["fitting"];
+                let cut = fitting["hair"].as_u64().unwrap() as u32;
+                let mut gear = HAIR_BANK.set(0, cut / 8);
+                for (key, item) in fitting["gear"].as_object().unwrap() {
+                    let slot = SLOTS.iter().find(|field| field.key == key).unwrap();
+                    gear = slot.set(gear, item.as_u64().unwrap() as u32);
+                }
+                let look = BEARD.set(
+                    HAIR.set(outfit.look, cut % 8),
+                    u32::from(fitting["beard"].as_bool().unwrap()),
+                );
+                assert!(allowed(look, gear, u16::MAX), "{name} {label}");
+                if i == 0 {
+                    assert_eq!((look, gear), (outfit.look, EVERYDAY));
+                }
+                let selected = Outfit {
+                    look,
+                    kit: Kit(gear),
                     ..outfit
                 };
-                assert!(locks.is_empty() || (names.contains(locks) && o.visible(locks)));
+                let inside = scene["nodes"].as_array().unwrap();
+                for (node, part) in parts(&doc) {
+                    let visible = selected.visible(part);
+                    assert_eq!(
+                        inside.contains(&Value::from(node)),
+                        visible,
+                        "{name} {label} {part}"
+                    );
+                    if visible {
+                        seen.insert(node);
+                    }
+                    assert!(selected.pigment(part).iter().all(|x| x.is_finite()));
+                    if (8.0..=14.0).contains(&outfit.fabric(part))
+                        && !part.starts_with("glasses_")
+                        && part != "Groom_12_Cuffs"
+                    {
+                        assert!(outfit.wear_slot(part).is_some(), "{part}");
+                    }
+                }
+            }
+            assert_eq!(seen.len(), parts(&doc).count(), "{name} unreachable mesh");
+        }
+    }
+
+    #[test]
+    fn every_layer_and_boot_combination_keeps_coverage() {
+        let mut gears = vec![0];
+        for slot in [SHIRT, COAT, LEGS, FEET] {
+            gears = gears
+                .into_iter()
+                .flat_map(|gear| (0..slot.ranks.len()).map(move |i| slot.set(gear, i as u32)))
+                .collect();
+        }
+        for (name, doc, outfit) in models() {
+            let parts = parts(&doc)
+                .map(|(_, p)| p)
+                .collect::<std::collections::HashSet<_>>();
+            for &gear in &gears {
+                let kit = Kit(gear);
+                let fitted = Outfit { kit, ..outfit };
+                let has = |part: &str| parts.contains(part) && fitted.visible(part);
+                let exactly_one = |options: &[&str]| {
+                    assert_eq!(
+                        options.iter().filter(|p| has(p)).count(),
+                        1,
+                        "{name} {gear:x} {options:?}"
+                    )
+                };
+                exactly_one(&["Body_0", "Underlayer_0"]);
+                if kit.get(COAT) == 1 {
+                    assert!(has("Underlayer_0") && has("Tunic_Textile"));
+                } else if kit.get(COAT) == 5 {
+                    assert!(has("coat_5_Shell_Textile"));
+                } else {
+                    exactly_one(&[
+                        "Sports_top",
+                        "Crew neck T-shirt",
+                        "shirt_2_Knit",
+                        "shirt_3_Knit",
+                        "Liner_Top_Textile",
+                    ]);
+                }
+                if kit.get(COAT) != 1 || kit.get(LEGS) != 0 {
+                    exactly_one(&[
+                        "Boxers",
+                        "Training_shorts",
+                        "Tucked_jeans",
+                        "Ankle_jeans",
+                        "Jeans · indigo",
+                        "Trousers_tucked_Leather",
+                        "Trousers_ankle_Leather",
+                        "Trousers_Leather",
+                    ]);
+                }
+                assert_eq!(has("Toes"), kit.get(COAT) != 1 && !kit.has(FEET));
+                assert_eq!(has("Scarf_Drape"), kit.get(NECK) == 1);
+                assert_eq!(
+                    has("Tucked_jeans") || has("Trousers_tucked_Leather"),
+                    (2..=5).contains(&kit.get(LEGS)) && matches!(kit.get(FEET), 2 | 6)
+                );
+            }
+            for slot in [SWORD, SHIELD] {
+                for id in 1..slot.ranks.len() as u32 {
+                    let fitted = Outfit {
+                        kit: Kit(slot.set(0, id)),
+                        ..outfit
+                    };
+                    let stowed = Outfit {
+                        stowed: true,
+                        ..fitted
+                    };
+                    let prefix = match (slot.key, id) {
+                        ("sword", 1) => "Blade_".to_owned(),
+                        ("shield", 1) => "Shield_".to_owned(),
+                        _ => format!("{}_{id}_", slot.key),
+                    };
+                    assert!(parts
+                        .iter()
+                        .any(|p| p.starts_with(&prefix) && fitted.visible(p)));
+                    assert!(!parts
+                        .iter()
+                        .any(|p| p.starts_with(&prefix) && stowed.visible(p)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_haircuts_keep_their_own_closeup_and_distance_variants() {
+        for (name, doc, outfit) in models() {
+            let look = outfit.look;
+            let names = parts(&doc).map(|(_, n)| n).collect::<Vec<_>>();
+            assert_eq!(outfit.scale(), [1., 1., 1.]);
+            for cut in 0..16 {
+                let o = Outfit {
+                    look: HAIR.set(look, cut % 8),
+                    kit: Kit(HAIR_BANK.set(EVERYDAY, cut / 8)),
+                    ..outfit
+                };
                 let far = Outfit { close: false, ..o };
-                for name in &names {
-                    if name.starts_with("Flyaways_") {
-                        assert!(!far.visible(name));
+                let locks = match cut {
+                    0 => "Windswept".into(),
+                    1 => "Braided_knot".into(),
+                    2 => "Side_part".into(),
+                    3 => String::new(),
+                    4 => "Ponytail".into(),
+                    5 => "Mohawk".into(),
+                    _ => format!("Groom_{cut}"),
+                };
+                if cut != 3 {
+                    assert!(names.contains(&locks.as_str()) && far.visible(&locks));
+                    assert!(names.contains(&format!("Flyaways_{cut}").as_str()));
+                }
+                assert_eq!(far.visible("Roots"), cut >= 6);
+                for part in &names {
+                    if part.starts_with("Flyaways_") {
+                        assert!(!far.visible(part));
                         assert_eq!(
-                            o.visible(name),
-                            *name == format!("Flyaways_{cut}")
-                                || (cut == 4 && *name == "Flyaways_1")
+                            o.visible(part),
+                            *part == format!("Flyaways_{cut}")
+                                || (cut == 4 && *part == "Flyaways_1")
                         );
                     }
                 }
             }
-            assert!(names.contains(&"Scarf_Drape"));
-            assert!(!outfit.visible("Scarf_Drape"));
-            assert!(Outfit {
-                kit: Kit(NECK.set(EVERYDAY, 1)),
-                ..outfit
-            }
-            .visible("Scarf_Drape"));
             let (target, baked) = outfit.skin();
             assert_eq!(target, baked, "{name} has a neutral default complexion");
             for (index, &swatch) in SKINS.iter().enumerate() {

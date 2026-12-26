@@ -20,7 +20,7 @@ async function model(name: string, signal: AbortSignal): Promise<Uint8Array> {
 async function load(signal: AbortSignal, prepare?: PrepareAvatars): Promise<Library> {
 	if (prepare) {
 		try {
-			const bytes = await model('vesper-v1.zst', signal);
+			const bytes = await model('vesper-v2.zst', signal);
 			signal.throwIfAborted();
 			return await prepare(bytes);
 		} catch (error) {
