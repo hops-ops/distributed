@@ -47,6 +47,7 @@ async function measure() {
 	// Instrument WebGPU only after timing. Hooks live on this disposable page.
 	const calls = {};
 	const indirect = [];
+	let triangles = 0;
 	renderer.render = dt => {
 		indirect.length = 0;
 		render(dt);
@@ -55,12 +56,14 @@ async function measure() {
 	for (const [type, methods] of [
 		[GPUQueue, ['submit', 'writeBuffer']],
 		[GPUCommandEncoder, ['beginRenderPass', 'beginComputePass']],
+		[GPUComputePassEncoder, ['dispatchWorkgroups']],
 		[GPURenderPassEncoder, ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect']]
 	]) {
 		for (const method of methods) {
 			const original = type.prototype[method];
 			type.prototype[method] = function (...args) {
 				calls[method] = (calls[method] ?? 0) + 1;
+				if (method === 'drawIndexed' || method === 'draw') triangles += args[0] * (args[1] ?? 1) / 3;
 				if (method === 'drawIndexedIndirect') indirect.push(args);
 				return original.apply(this, args);
 			};
@@ -72,6 +75,7 @@ async function measure() {
 	if (count < 30) throw new Error('WebGPU frame sampling timed out');
 	// A new frame can begin while the readback promise below settles.
 	const averages = Object.fromEntries(Object.entries(calls).map(([key, n]) => [key, Number((n / count).toFixed(1))]));
+	const directTriangles = Math.round(triangles / count);
 	// Read back just the last frame's five-word indexed commands. The live
 	// renderer never waits for the GPU to count the surviving grass blades.
 	const grass = [...renderer.grassStats()];
@@ -92,7 +96,7 @@ async function measure() {
 	return {
 		timings, calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
 		vendor: adapter?.vendor, architecture: adapter?.architecture, software: adapter?.isFallbackAdapter,
-		grass, indirectTriangles, avatars: renderer.avatarStats()[0]
+		directTriangles, grass, indirectTriangles, oceanCompute: renderer.oceanCompute(), avatars: renderer.avatarStats()[0]
 	};
 }
 
