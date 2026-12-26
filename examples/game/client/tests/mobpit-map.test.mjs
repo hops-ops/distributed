@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createMobpitPures, PIT_WORLD } from '../src/generated/mobpit/index.ts';
 import { atlasName, chartRoom, rasterTopography, surveyPoint, surveyableRoom, MAP_TILE_SIZE } from '../src/mobpit/map-topography.ts';
+import { floorAt } from '../src/mobpit/map-city.ts';
 import { TerrainMap } from '../src/mobpit/map-tiles.ts';
 import { nearestPassage, passageProfile } from '../src/mobpit/map-passage.ts';
 
@@ -37,6 +38,48 @@ test('printed names stay on their seed and the minimap uses the atlas bed at unl
 		assert.equal(mini.name, expected);
 		assert.equal(mini.guide, undefined);
 		assert.equal(atlasName({ ...job, seed: seed + 1 }), undefined);
+	}
+});
+
+test('the indoor map follows the gallery, every stair and its damage, including rotated shops', async () => {
+	const pures = createMobpitPures(readFileSync(new URL('../src/generated/mobpit/wasm/mobpit.wasm', import.meta.url)));
+	await pures.ready;
+	const seed = PIT_WORLD.defaultSeed;
+	const missing = member => {
+		const damage = new Uint8Array((member >> 2) + 1);
+		damage[member >> 2] = 3 << ((member & 3) * 2);
+		return damage;
+	};
+	for (const [x, y] of [[20, -60], [21, -60], [18, -62]]) {
+		const ctx = { x, y, seed };
+		const { lots } = pures.cityDirectory(ctx);
+		const { city } = pures.pitRoom(ctx);
+		assert.equal(floorAt(lots, undefined, 0, 0, 0), undefined);
+		for (const lot of lots) {
+			const { bounds: b, stairs } = lot;
+			const at = (z, damage) => floorAt(lots, damage, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, z);
+			assert.equal(at(0).label, 'Ground');
+			assert.equal(at(0, missing(b.member)), undefined);
+			for (const [i, stair] of stairs.entries()) {
+				const from = at(stair.base);
+				const to = at(stair.top);
+				assert.equal(from.up, stair);
+				assert.equal(to.down, stair);
+				assert.equal(to.up, stairs[i + 1]);
+				if (!stair.floor) assert.equal(to.label, 'Gallery');
+				const gone = missing(stair.member);
+				assert.equal(at(stair.base, gone).up, undefined);
+				if (stair.member !== stair.landing) {
+					const cutOff = at(stair.top, gone);
+					assert.equal(cutOff.label, to.label);
+					assert.equal(cutOff.down, undefined);
+				}
+				// Both ends of every marker touch actual collision treads.
+				for (const [px, py] of [[stair.fromX, stair.fromY], [stair.toX, stair.toY]]) {
+					assert.ok(city.some(p => p.member === stair.member && p.x0 <= px && p.x1 >= px && p.y0 <= py && p.y1 >= py));
+				}
+			}
+		}
 	}
 });
 

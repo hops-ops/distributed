@@ -162,9 +162,17 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 		out.disabled = span === MAX;
 		into.disabled = span === MIN;
 	}
+	function floor(label?: string) {
+		if ((canvas.dataset.floor ?? '') === (label ?? '')) return;
+		if (label) canvas.dataset.floor = label;
+		else delete canvas.dataset.floor;
+		canvas.title = label ? label + ' · Open street map (M)' : 'Open map (M) · scroll to zoom';
+		canvas.setAttribute('aria-label', (label ? 'North-up floor plan. ' : 'North-up topographic map of water, land and players. ') + canvas.title);
+	}
 	function show(on: boolean) {
 		if (on && document.pointerLockElement) document.exitPointerLock();
 		expanded = on;
+		floor();
 		select();
 		panel.classList.toggle('chart-open', on);
 		canvas.width = canvas.height = on ? 640 : 256;
@@ -204,6 +212,7 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 	canvas.addEventListener('pointerleave', () => { pointer = undefined; });
 	canvas.addEventListener('wheel', e => {
 		e.preventDefault();
+		if (canvas.dataset.floor) show(true);
 		zoom(Math.exp(e.deltaY * 0.0015));
 	}, { passive: false });
 	canvas.addEventListener('keydown', e => {
@@ -305,5 +314,5 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 		ctx.stroke();
 		ctx.restore();
 	}
-	return { tiles, read, setSurvey, refreshSurvey, drawSites, get span() { return span; }, get width() { return expanded ? 320 : 256; } };
+	return { tiles, read, setSurvey, refreshSurvey, drawSites, floor, get expanded() { return expanded; }, get span() { return span; }, get width() { return expanded ? 320 : 256; } };
 }

@@ -645,6 +645,94 @@ pub fn buildings(seed: u32, room: Room) -> Vec<Building> {
     lots
 }
 
+/// North-up plans for the local map. Only the browser doing a city survey
+/// needs these. No floor plan or route data travels on the network.
+#[derive(Debug, Clone, PartialEq, GameRecord)]
+pub struct CityDirectory {
+    pub lots: Vec<CityLot>,
+}
+
+#[derive(Debug, Clone, PartialEq, GameRecord)]
+pub struct CityLot {
+    pub name: String,
+    pub bounds: CitySolid,
+    pub stairs: Vec<CityStair>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, GameRecord)]
+pub struct CityStair {
+    /// Number on the destination rail. Zero is the gallery.
+    pub floor: u8,
+    pub base: f32,
+    pub top: f32,
+    pub from_x: f32,
+    pub from_y: f32,
+    pub to_x: f32,
+    pub to_y: f32,
+    pub member: u16,
+    /// A broken flight can leave the floor it reached standing.
+    pub landing: u16,
+}
+
+#[distributed_game::game_pure(CityDirectoryFn)]
+pub fn city_directory(ctx: &super::PitRoomContext) -> CityDirectory {
+    let lots = buildings(ctx.seed, (ctx.x, ctx.y))
+        .into_iter()
+        .map(|b| {
+            let bounds = b.world(CitySolid {
+                x0: -b.width,
+                x1: b.width,
+                y0: -b.depth,
+                y1: b.depth,
+                base: 0.,
+                top: b.roof(),
+                member: b.id(0, COLLAPSED),
+            });
+            let name = match b.trade {
+                Trade::Hall => "Guild Hall",
+                Trade::Books => "Bookshop",
+                Trade::Cloth => "Cloth Merchant",
+                Trade::Inn => "Inn",
+            }
+            .to_owned();
+            let mut stairs = Vec::new();
+            let mut add = |s: Flight, floor, member, landing| {
+                let [from_x, from_y] = b.point(s.center(), s.start);
+                let [to_x, to_y] = b.point(s.center(), s.end);
+                stairs.push(CityStair {
+                    floor,
+                    base: s.base,
+                    top: s.top,
+                    from_x,
+                    from_y,
+                    to_x,
+                    to_y,
+                    member,
+                    landing,
+                });
+            };
+            if b.trade == Trade::Hall {
+                let loft = b.id(0, LOFT);
+                add(b.gallery_stair(), 0, loft, loft);
+            }
+            for level in 0..b.floors {
+                add(
+                    b.stair(level),
+                    level + 1,
+                    b.id(level, FLIGHT),
+                    b.id(level, DECK),
+                );
+            }
+            CityLot {
+                name,
+                bounds,
+                stairs,
+            }
+        })
+        .collect();
+    CityDirectory { lots }
+}
+
 pub(super) fn solids(seed: u32, room: Room) -> Vec<CitySolid> {
     let mut out = Vec::new();
     for building in buildings(seed, room) {

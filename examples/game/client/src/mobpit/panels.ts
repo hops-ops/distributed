@@ -11,10 +11,12 @@ import {
 	mobFields,
 	playerFields,
 	pitFields,
+	type CityLot,
 	type CitySolid,
 	type Platform,
 	type Ramp
 } from '#mobpit';
+import { drawFloor, floorAt } from './map-city.ts';
 import { cityStanding } from './pieces.ts';
 import { host } from './host.ts';
 import { surveyableRoom } from './map-topography.ts';
@@ -212,10 +214,9 @@ export function createMobPitPanels(options: {
 	if (!host) void pollTiers();
 
 	/** A dot on the minimap, in world metres (room (x, y) is centred on (x, y) × ROOM_SIZE). */
-	type MiniDot = { wx: number; wy: number; kind: 'me' | 'player' | 'mob'; tier: number; face: number; dead: boolean };
+	type MiniDot = { wx: number; wy: number; z: number; kind: 'me' | 'player' | 'mob'; tier: number; face: number; dead: boolean };
 	const miniDots: MiniDot[] = [];
 	let miniMe: MiniDot | undefined;
-	let elevation = 0;
 	const damage = new Map<string, Uint8Array>();
 	type Box = { x0: number; y0: number; x1: number; y1: number };
 	type MiniLayout = {
@@ -225,6 +226,7 @@ export function createMobPitPanels(options: {
 		holes: readonly Box[];
 		platforms: readonly Platform[];
 		city: readonly CitySolid[];
+		lots: readonly CityLot[];
 		open: number;
 	};
 	const roomLayouts = new Map<string, MiniLayout>();
@@ -241,6 +243,7 @@ export function createMobPitPanels(options: {
 				holes: room.holes,
 				platforms: room.platforms,
 				city: room.city,
+				lots: room.city.length ? pit.pures.cityDirectory({ seed, x, y }).lots : [],
 				open: room.open
 			};
 			if (roomLayouts.size > 400) roomLayouts.clear();
@@ -265,18 +268,34 @@ export function createMobPitPanels(options: {
 		const width = chart.width, height = width;
 		const density = roomsMap.width / width;
 		ctx.setTransform(density, 0, 0, density, 0, 0);
-		const miniSpanM = chart.span;
-		const s = width / miniSpanM;
-		// Centre on you (between frames of a handoff: your room's centre).
-		const cx = miniMe?.wx ?? here[0] * ROOM_SIZE;
-		const cy = miniMe?.wy ?? here[1] * ROOM_SIZE;
-		const toMap = (wx: number, wy: number): [number, number] => [width / 2 + (wx - cx) * s, height / 2 - (wy - cy) * s];
-		ctx.fillStyle = '#0b0d12';
-		ctx.fillRect(0, 0, width, height);
 		const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
-		chart.tiles.prepare(seed, cx, cy, miniSpanM);
-		options.heading?.(chart.tiles.nameAt(seed, here[0], here[1]), here[0], here[1]);
+		const ox = here[0] * ROOM_SIZE, oy = here[1] * ROOM_SIZE;
+		const wx = miniMe?.wx ?? ox, wy = miniMe?.wy ?? oy;
+		const elevation = miniMe?.z ?? 0;
+		const local = roomLayout(seed, here[0], here[1]);
+		const broken = damage.get(roomZone(here[0], here[1]));
+		const floor = !chart.expanded && local?.lots.length
+			? floorAt(local.lots, broken, wx - ox, wy - oy, elevation) : undefined;
+		const b = floor?.lot.bounds;
+		// Fit the whole floor inside the round compass. Keep the player's
+		// outdoor zoom and the large map independent from the plan.
+		const miniSpanM = b ? Math.max(b.x1 - b.x0, b.y1 - b.y0) * 1.56 : chart.span;
+		const s = width / miniSpanM;
+		const cx = b ? ox + (b.x0 + b.x1) / 2 : wx;
+		const cy = b ? oy + (b.y0 + b.y1) / 2 : wy;
+		const toMap = (wx: number, wy: number): [number, number] => [width / 2 + (wx - cx) * s, height / 2 - (wy - cy) * s];
+		ctx.fillStyle = floor ? '#0c2329' : '#0b0d12';
+		ctx.fillRect(0, 0, width, height);
+		chart.tiles.prepare(seed, wx, wy, chart.span);
+		chart.floor(floor && `${floor.lot.name} · ${floor.label}`);
+		options.heading?.(floor?.lot.name ?? chart.tiles.nameAt(seed, here[0], here[1]), here[0], here[1]);
 		chart.refreshSurvey(seed);
+		if (floor && local) {
+			drawFloor(ctx, floor, local.city, broken, s, (x, y) => toMap(ox + x, oy + y));
+			drawMarkers(ctx, toMap, width, elevation, floor.label);
+			chart.read(ctx, seed, wx, wy, width, roomLayout);
+			return;
+		}
 		let surveyed = 0;
 		let visible = 0;
 		const reach = Math.ceil(miniSpanM / ROOM_SIZE / 2) + 1;
@@ -437,10 +456,42 @@ export function createMobPitPanels(options: {
 			ctx.stroke();
 		}
 		chart.drawSites(ctx, toMap, width);
+		drawMarkers(ctx, toMap, width);
+		roomsMap.dataset.surveyed = `${surveyed}/${visible}`;
+		ctx.save();
+		ctx.textAlign = 'center';
+		ctx.font = 'bold 13px system-ui, sans-serif';
+		ctx.strokeStyle = '#14262c';
+		ctx.lineWidth = 3;
+		ctx.fillStyle = '#fff0c6';
+		const metres = Math.max(10, Math.round(miniSpanM / 6 / 10) * 10);
+		const barX = width / 2 - metres * s / 2;
+		const barY = height - 18;
+		ctx.strokeText(`${metres} m`, width / 2, barY - 5);
+		ctx.fillText(`${metres} m`, width / 2, barY - 5);
+		const bar = () => {
+			ctx.beginPath();
+			ctx.moveTo(barX, barY - 2);
+			ctx.lineTo(barX, barY);
+			ctx.lineTo(barX + metres * s, barY);
+			ctx.lineTo(barX + metres * s, barY - 2);
+			ctx.stroke();
+		};
+		bar();
+		ctx.strokeStyle = '#fff0c6';
+		ctx.lineWidth = 1.25;
+		bar();
+		ctx.restore();
+		chart.read(ctx, seed, cx, cy, width, roomLayout);
+	}
+
+	function drawMarkers(ctx: CanvasRenderingContext2D, toMap: (wx: number, wy: number) => [number, number],
+		width: number, elevation?: number, label?: string) {
 		// Mobs, other players, then you on top.
 		for (const d of miniDots) {
+			if (elevation !== undefined && Math.abs(d.z - elevation) > 1.9) continue;
 			const [x, y] = toMap(d.wx, d.wy);
-			if (x < -4 || y < -4 || x > width + 4 || y > height + 4) continue;
+			if (x < -4 || y < -4 || x > width + 4 || y > width + 4) continue;
 			ctx.fillStyle = d.kind === 'mob' ? (d.tier >= 4 ? '#ff2d55' : '#ff8a65') : d.dead ? '#666' : '#64b5f6';
 			ctx.beginPath();
 			ctx.arc(x, y, d.kind === 'mob' ? (d.tier >= 4 ? 3.5 : 2) : 3, 0, Math.PI * 2);
@@ -461,7 +512,6 @@ export function createMobPitPanels(options: {
 			ctx.stroke();
 			ctx.fill();
 		}
-		roomsMap.dataset.surveyed = `${surveyed}/${visible}`;
 		ctx.save();
 		ctx.textAlign = 'center';
 		ctx.font = 'bold 13px system-ui, sans-serif';
@@ -470,25 +520,11 @@ export function createMobPitPanels(options: {
 		ctx.fillStyle = '#fff0c6';
 		ctx.strokeText('N', width / 2, 17);
 		ctx.fillText('N', width / 2, 17);
-		const metres = Math.max(10, Math.round(miniSpanM / 6 / 10) * 10);
-		const barX = width / 2 - metres * s / 2;
-		const barY = height - 18;
-		ctx.strokeText(`${metres} m`, width / 2, barY - 5);
-		ctx.fillText(`${metres} m`, width / 2, barY - 5);
-		const bar = () => {
-			ctx.beginPath();
-			ctx.moveTo(barX, barY - 2);
-			ctx.lineTo(barX, barY);
-			ctx.lineTo(barX + metres * s, barY);
-			ctx.lineTo(barX + metres * s, barY - 2);
-			ctx.stroke();
-		};
-		bar();
-		ctx.strokeStyle = '#fff0c6';
-		ctx.lineWidth = 1.25;
-		bar();
+		if (label) {
+			ctx.font = 'bold 19px system-ui, sans-serif';
+			ctx.fillText(label, width / 2, width - 17);
+		}
 		ctx.restore();
-		chart.read(ctx, seed, cx, cy, width, roomLayout);
 	}
 
 	function renderDebug(): void {
@@ -641,17 +677,15 @@ export function createMobPitPanels(options: {
 				damage.set(entity.zoneId, pitFields(entity).cityDamage);
 			} else if (isMob(entity)) {
 				const m = mobFields(entity);
-				miniDots.push({ wx: wx + m.x, wy: wy + m.y, kind: 'mob', tier: m.tier || 1, face: m.face, dead: false });
+				miniDots.push({ wx: wx + m.x, wy: wy + m.y, z: m.z, kind: 'mob', tier: m.tier || 1, face: m.face, dead: false });
 			} else if (isPlayer(entity)) {
 				const p = playerFields(entity);
 				const mine =
 					entity.predicted ||
 					(authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);
-				const dot: MiniDot = { wx: wx + p.x, wy: wy + p.y, kind: mine ? 'me' : 'player', tier: 0, face: p.face, dead: p.dead };
-				if (mine) {
-					miniMe = dot;
-					elevation = p.z;
-				} else miniDots.push(dot);
+				const dot: MiniDot = { wx: wx + p.x, wy: wy + p.y, z: p.z, kind: mine ? 'me' : 'player', tier: 0, face: p.face, dead: p.dead };
+				if (mine) miniMe = dot;
+				else miniDots.push(dot);
 			}
 		}
 		const compact = options.compact?.() ?? false;

@@ -857,6 +857,7 @@ pub fn game_surface() -> GameSurface {
         .predict::<PitStep>()
         .pure::<PitRoomFn>()
         .pure::<FieldGuideFn>()
+        .pure::<city::CityDirectoryFn>()
         .pure::<StormChartFn>()
         .pure::<rooms::living::DryFuelFn>()
         .pure::<RoomsInReachFn>()

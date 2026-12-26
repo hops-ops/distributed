@@ -66,11 +66,22 @@ test('Coppercross replicates a player-made entrance and the turn from the galler
 		// Ascend the short west flight, cross the open gallery and climb
 		// the taller east flight in the opposite direction.
 		await walk(page, 8.75, 8, 0);
+		const map = page.locator('.pit-rooms canvas').first();
+		const floor = label => page.waitForFunction(name =>
+			document.querySelector('.pit-rooms canvas')?.dataset.floor === name, `Guild Hall · ${label}`);
+		await floor('Ground');
 		await walk(page, 6.45, 8, 0);
 		await walk(page, 6.45, 15.42, 2.52);
+		await floor('Gallery');
 		await walk(page, 15.71, 15.42, 2.52);
 		await walk(page, 15.71, 8.86, 5.64);
 		await walk(page, 11, 8.86, 5.64);
+		await floor('Floor I');
+		await page.keyboard.press('KeyM');
+		await page.locator('.pit-rooms.chart-open').waitFor();
+		assert.equal(await map.getAttribute('data-floor'), null);
+		await page.keyboard.press('Escape');
+		await floor('Floor I');
 		assert.equal(await page.evaluate(() => window.mobpit.pit.room()), market);
 		assert.ok(await page.evaluate(() => window.mobpit.client.predictor.active));
 		assert.deepEqual(errors, []);
