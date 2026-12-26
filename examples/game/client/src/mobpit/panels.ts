@@ -220,6 +220,7 @@ export function createMobPitPanels(options: {
 		ramps: readonly Ramp[];
 		holes: readonly Box[];
 		platforms: readonly Platform[];
+		city: readonly Box[];
 		open: number;
 	};
 	const roomLayouts = new Map<string, MiniLayout>();
@@ -235,6 +236,7 @@ export function createMobPitPanels(options: {
 				ramps: room.ramps,
 				holes: room.holes,
 				platforms: room.platforms,
+				city: room.city.filter(p => p.base === 0),
 				open: room.open
 			};
 			if (roomLayouts.size > 400) roomLayouts.clear();
@@ -324,6 +326,7 @@ export function createMobPitPanels(options: {
 						ctx.fillStyle = fill;
 						ctx.fillRect(ax, ay, (b.x1 - b.x0) * s, (b.y1 - b.y0) * s);
 					};
+					for (const c of layout.city) box(c, '#f7d698');
 					for (const h of layout.holes) box(h, '#000000ee');
 					for (const p of layout.platforms) box(p, p.height > 0 ? '#b8a88caa' : '#8c7f6acc');
 				}

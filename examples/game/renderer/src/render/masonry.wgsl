@@ -37,7 +37,7 @@ fn growth(q:vec2<f32>)->vec3<f32>{
 }
 fn finish_code(s:VertexOut)->i32{return i32(round(s.color.a))-1;}
 fn pavement(s:VertexOut)->bool{return (finish_code(s)&PAVEMENT)!=0;}
-fn raw_craft(s:VertexOut)->i32{return finish_code(s)&~(PAVEMENT|GROWTH);}
+fn raw_craft(s:VertexOut)->i32{return finish_code(s)&~(PAVEMENT|GROWTH|CITY);}
 fn craft(s:VertexOut)->i32{
     let id=raw_craft(s);
     return select(id,id-13,id>=13);
@@ -142,6 +142,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     } else {
         occlusion_mask=sight_mask(s.uv2,s.uv1.y,s.view_position);
     }
+    let apron=fwidth(s.local_position.xz);
+    if climate.house[1].w>.5 && climate.edge.z>.25 && s.position.y>.1 {
+        let v=s.view_position;
+        let reveal=(1.-smoothstep(2.7,3.4,length(v.xy)))*smoothstep(.2,1.1,climate.edge.z+v.z);
+        occlusion_mask=max(occlusion_mask,reveal);
+    }
     if dither<occlusion_mask {discard;}
     let deposits=deposition(s.position);
     let weight=select(select(.58,.31,id==5 || id==8),.39,id==7 || id==10);
@@ -230,6 +236,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let pore=cover*(1.-h)*smoothstep(.05,.26,field.x)*1.5;
         let dusk=mix(.25,1.,1.-climate.sun.w);
         growth_light=(vec3(.02,.66,.60)*pore*(.07+1.7*awake)+crown*tip*h*(.03+.75*awake))*dusk;
+    }
+    if (finish_code(s)&CITY)!=0 {
+        if paved {
+            masonry=street(s.local_position.xz,apron,masonry);
+        } else {
+            let bay=city_window(s.uv,window_pixel,masonry,s.color.rgb);
+            growth_light+=bay.rgb*bay.a;
+            masonry=bay.rgb*(1.-bay.a*.81);
+        }
     }
     // A pane reflects the outside and transmits the light behind it.
     // Leave only a trace of tinted diffuse pigment on its surface.

@@ -18,6 +18,11 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     // has come through leaves, a door or a window.
     var bounce=mix(vec3(.150,.240,.380),vec3(.230,.290,.140),climate.sun.w);
     if house>0. {bounce=mix(vec3(.060,.075,.110),vec3(.230,.195,.150),climate.sun.w);}
+    if house>0. && climate.house[1].w>.5 {
+        let center=(climate.house[0].xy+climate.house[0].zw)*.5;
+        let offset=s.position.xz-center;
+        bounce+=vec3(.72,.39,.19)*(.32+.68*exp(-.068*dot(offset,offset)));
+    }
     if cave>0. {bounce=vec3(.15,.21,.29);}
     result.emissive+=deep*fragment_diffuse.rgb*(bounce-(1.-keep)*(1.-result.metalness)*sky*.31830989);
     return result;

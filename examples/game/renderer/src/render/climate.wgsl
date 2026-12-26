@@ -26,7 +26,7 @@ struct Climate {
     caves: array<vec4<f32>,8>,
     // The closest house: the ground that it covers inside of its walls, from and
     // to, then the height of its eaves, how much of its roof is left, and the
-    // height of its floor.
+    // height of its floor and whether it has a flat ceiling.
     house: array<vec4<f32>,2>,
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
     deposits: vec4<f32>, // live clock, fraction between the two samples
@@ -68,7 +68,7 @@ fn indoors(p:vec3<f32>)->f32 {
     if roof.y<=0. {return 0.;}
     let wall=min(p.xz-ground.xy,ground.zw-p.xz);
     let size=ground.zw-ground.xy;
-    let eaves=select(wall.x,wall.y,size.x>size.y);
+    let eaves=select(select(wall.x,wall.y,size.x>size.y),0.,roof.w>.5);
     return roof.y*smoothstep(-.09,-.03,min(wall.x,wall.y))
         *(1.-smoothstep(0.,.06,p.y-roof.x-max(eaves,0.)));
 }

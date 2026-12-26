@@ -831,6 +831,9 @@ impl Environment {
             }
         }
         let mut uv = architecture::facade_uv(&structures);
+        if !layout.city.is_empty() {
+            architecture::city::charts(&structures, &tags, &mut uv);
+        }
         let upland = game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y));
         let points = structures.positions.as_chunks::<3>().0;
         let uvs = uv.as_chunks_mut::<2>().0.iter_mut();

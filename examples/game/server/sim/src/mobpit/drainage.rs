@@ -362,6 +362,11 @@ fn offset(cell: Cell, step: Cell) -> Cell {
 // Only join wet approaches. Both neighbours evaluate the exact same two
 // half-channels. A remote puddle in a dry room cannot open a flooded door.
 pub(super) fn inlet(seed: u32, cell: Cell, step: Cell) -> Option<Inlet> {
+    if super::city::block(seed, cell).is_some()
+        || super::city::block(seed, offset(cell, step)).is_some()
+    {
+        return None;
+    }
     let wet = |at: Cell, dir: Cell| {
         let mut count = 0;
         for d in [3., 5., 7.] {
@@ -420,6 +425,7 @@ pub fn foundation_apron(seed: u32, cell: Cell, center: [f32; 2]) -> water::coast
 }
 
 struct Relief {
+    city: bool,
     open: u8,
     apron: water::coast::TidalApron,
     hills: Vec<Hill>,
@@ -442,6 +448,7 @@ impl Relief {
             })
             .collect();
         Self {
+            city: super::city::block(seed, cell).is_some(),
             open: open_sides(seed, cell),
             apron,
             hills: room_hills(seed, cell),
@@ -480,6 +487,10 @@ impl Relief {
     // Keep the ground level under foundations and ramps. Force the rim of
     // a trench above the water table, including under a stepping stone.
     fn clearance(&self, x: f32, y: f32, mut d: f32, exposure: f32) -> f32 {
+        if self.city {
+            // Grade the far bank towards the paved edge on both room halos.
+            return d.min(x.abs().max(y.abs()) - arena::HALF);
+        }
         for h in &self.holes {
             d = d.min((x - h.x1).max(h.x0 - x).max(y - h.y1).max(h.y0 - y) - 0.55);
         }

@@ -75,7 +75,11 @@ impl Finishes {
             include_str!("sight.wgsl"),
             crate::fissure::LAVA_LEVEL,
             include_str!("canopy.wgsl"),
-            include_str!("masonry.wgsl")
+            concat!(
+                include_str!("city.wgsl"),
+                "\n",
+                include_str!("masonry.wgsl")
+            )
         );
         let program = ShaderProgram::with_surface_texture_types(
             gpu.renderer(),

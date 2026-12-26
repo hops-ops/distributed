@@ -93,7 +93,7 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 		await page.evaluate(() => localStorage.setItem('game-demos.name', 'Explorer'));
 		const cards = page.locator('main a');
 		const zones = await cards.evaluateAll(links => links.map(link => new URL(link.href).searchParams.get('zone')));
-		assert.equal(zones.length, 37);
+		assert.equal(zones.length, 38);
 		assert.equal(new Set(zones).size, zones.length);
 		for (const landmark of ['storm', 'smithy', 'fall', 'garden', 'tree', 'vent', 'deep', 'home']) {
 			assert.equal(await cards.evaluateAll((links, site) =>
@@ -109,7 +109,8 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 			await page.waitForFunction(expected => {
 				const game = window.mobpit;
 				return game?.pit?.room() === expected && game.pit.arrival.snapshot()?.status === 'playable'
-					&& game.renderer?.habitatRooms?.() > 0 && game.renderer.triangles() > 0;
+					&& (expected === 'pit.20.-60' ? game.renderer?.landscapeStats()[0] > 0 : game.renderer?.habitatRooms?.() > 0)
+					&& game.renderer.triangles() > 0;
 			}, zone, { timeout: 20_000 });
 			assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
 			if (zone === 'pit.2.-7') {

@@ -68,6 +68,9 @@ fn kind(seed: u32, room: (i32, i32)) -> u32 {
 /// The cottage of a room. It is there first: hills, rocks and everything else
 /// keep clear of it.
 pub fn cottage(seed: u32, room: (i32, i32)) -> Option<Site> {
+    if let Some(local) = super::city::block(seed, room) {
+        return super::city::cottage(local);
+    }
     lot(seed, room).filter(|_| {
         !super::drainage::offshore_room(seed, room) && super::wonders::look(seed, room).is_none()
     })

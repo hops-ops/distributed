@@ -21,6 +21,7 @@
 
 use std::cell::RefCell;
 
+pub mod city;
 pub mod drainage;
 pub mod encounter;
 mod field_guide;
@@ -1115,7 +1116,7 @@ pub struct Obstacle {
 }
 
 /// Room patterns, by index ([`PitRoomLayout::pattern`]).
-pub const PATTERNS: [&str; 7] = [
+pub const PATTERNS: [&str; 8] = [
     "pillars",
     "colonnade",
     "ring",
@@ -1123,6 +1124,7 @@ pub const PATTERNS: [&str; 7] = [
     "hall",
     "grove",
     "cavern",
+    "city",
 ];
 /// Patterns drawn by lot. The last one follows from the ground instead.
 const DRAWN: u32 = 6;
@@ -1197,6 +1199,9 @@ const KEEP: [(f32, f32, f32); 7] = [
 /// points, the mob homes and the other obstacles (by at least a player's
 /// width), so the floor stays one connected place. Pure and deterministic.
 pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
+    if city::block(seed, room).is_some() {
+        return (city::CITY, Vec::new());
+    }
     let h = grid::mix(seed, SALT_OBSTACLE, room.0, room.1);
     let upland = upland::upland(seed, room);
     let wood = wonders::wood(seed, room);
@@ -1694,7 +1699,8 @@ fn clear_of_cross(x: f32, y: f32, r: f32) -> bool {
 /// wide, far enough out to keep clear of the spawn points and the boss's
 /// home. Crossing the room means jumping it. Pure and deterministic.
 pub fn room_holes(seed: u32, room: (i32, i32)) -> Vec<Hole> {
-    if room.0.unsigned_abs() + room.1.unsigned_abs() < 2
+    if city::block(seed, room).is_some()
+        || room.0.unsigned_abs() + room.1.unsigned_abs() < 2
         || !upland::upland(seed, room).level()
         || wonders::wooded(seed, room)
         || ruin::lot(seed, room).is_some()
@@ -1762,7 +1768,9 @@ pub fn room_holes(seed: u32, room: (i32, i32)) -> Vec<Hole> {
 
 /// Level country with ramps and terraces in it.
 fn settled(seed: u32, room: (i32, i32)) -> bool {
-    upland::upland(seed, room).level() && !wonders::wood(seed, room)
+    city::block(seed, room).is_none()
+        && upland::upland(seed, room).level()
+        && !wonders::wood(seed, room)
 }
 
 /// Seed salt of the shared edges ([`open_sides`]).
@@ -1778,6 +1786,9 @@ const OPEN_PERCENT: u32 = 35;
 /// (that would be a way round the trench).
 fn edge_open(seed: u32, room: (i32, i32), step: (i32, i32)) -> bool {
     let other = (room.0 + step.0, room.1 + step.1);
+    if city::block(seed, room).is_some() || city::block(seed, other).is_some() {
+        return city::block(seed, room).is_some() && city::block(seed, other).is_some();
+    }
     let near_entrance = |r: (i32, i32)| r.0.unsigned_abs() + r.1.unsigned_abs() < 2;
     let trench_ends = |r: (i32, i32), along_x: bool| {
         room_holes(seed, r).iter().any(|h| {
@@ -1914,7 +1925,10 @@ pub fn room_platforms(seed: u32, room: (i32, i32)) -> Vec<Platform> {
 /// The rolling hills of room `room`: none in the entrance; in seven rooms
 /// in ten, two to five bumps 0.5–1.8 m high and 4–9 m across.
 fn room_hills(seed: u32, room: (i32, i32)) -> Vec<Hill> {
-    if room == (0, 0) || drainage::offshore_room(seed, room) || !upland::upland(seed, room).level()
+    if city::block(seed, room).is_some()
+        || room == (0, 0)
+        || drainage::offshore_room(seed, room)
+        || !upland::upland(seed, room).level()
     {
         return Vec::new();
     }
@@ -2105,11 +2119,20 @@ pub fn room_terrain(seed: u32, room: (i32, i32)) -> Heightfield {
 /// What a player stands on in room `room`: its ramps and platforms over
 /// its terrain (the predicted step's ground).
 pub fn room_ground(seed: u32, room: (i32, i32)) -> Colliders {
-    room_platforms(seed, room)
+    let mut ground = room_platforms(seed, room)
         .iter()
         .map(Platform::collider)
         .fold(ramp_colliders(&room_ramps(seed, room)), Colliders::with)
-        .with_terrain(room_terrain(seed, room), LAYER_FLOOR)
+        .with_terrain(room_terrain(seed, room), LAYER_FLOOR);
+    for b in city::buildings(seed, room) {
+        b.parts(|_, p| {
+            ground.push_with_base(
+                Collider::aabb([p.x0, p.y0], [p.x1, p.y1], p.top).on_layers(LAYER_PIECE),
+                p.base,
+            );
+        });
+    }
+    ground
 }
 
 /// Room `room`'s terrain samples, for the page to draw ([`room_terrain`]).
@@ -2570,6 +2593,8 @@ pub struct PitRoomLayout {
     pub holes: Vec<Hole>,
     /// Its platforms ([`room_platforms`]).
     pub platforms: Vec<Platform>,
+    /// City walls, overhead floors and fittings, including passage clearances.
+    pub city: Vec<city::CitySolid>,
     /// Open sides ([`open_sides`]: [`DOORWAYS`] bits): no wall, the whole
     /// side is a passage.
     pub open: u8,
@@ -2692,6 +2717,7 @@ pub fn pit_room(room: &PitRoomContext) -> PitRoomLayout {
         ramps: room_ramps(room.seed, at),
         holes,
         platforms: room_platforms(room.seed, at),
+        city: city::solids(room.seed, at),
         open: open_sides(room.seed, at),
         portals: portal::PortalSite::of(room.seed, at),
     }
@@ -2745,6 +2771,7 @@ fn mob_slots(seed: u32, at: (i32, i32)) -> Vec<RoomMob> {
     // Under a roof they keep to the open floor.
     let upland = upland::upland(seed, at);
     let reach = if upland.enclosed() { 0.55 } else { 1.0 };
+    let city = city::block(seed, at).is_some();
     let yard = ruin::yard(seed, at);
     for i in 0..count {
         let roll = grid::hash32(h ^ (i as u32).wrapping_mul(0x9e37_79b9));
@@ -2766,11 +2793,20 @@ fn mob_slots(seed: u32, at: (i32, i32)) -> Vec<RoomMob> {
             (r, d) if r < 15 + 20 * u32::from(d) => 2,
             _ => 1,
         };
-        mobs.push(RoomMob {
-            tier,
-            x: ring * dx,
-            y: ring * dy,
-        });
+        // The broad avenues continue to every city gate.
+        let (x, y) = if city {
+            let lane = if i < 4 {
+                9.
+            } else if i < 8 {
+                13.
+            } else {
+                17.
+            };
+            [(lane, 1.8), (-1.8, lane), (-lane, -1.8), (1.8, -lane)][i % 4]
+        } else {
+            (ring * dx, ring * dy)
+        };
+        mobs.push(RoomMob { tier, x, y });
     }
     mobs
 }

@@ -42,6 +42,7 @@ pub fn portal(seed: u32, room: (i32, i32)) -> Option<Portal> {
     };
     let h = grid::mix(seed, SALT, above.0, above.1);
     if !h.is_multiple_of(16)
+        || super::city::block(seed, above).is_some()
         || !below && !temple(to)
         || above
             .0

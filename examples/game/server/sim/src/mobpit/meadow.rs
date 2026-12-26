@@ -38,7 +38,11 @@ pub fn stand(
     coast: &Coast,
 ) -> Stand {
     let dry = -BASIN.depth_above(height);
-    if height <= -100. || dry <= -0.1 || clearance <= 0. {
+    if super::city::block(ctx.seed, (ctx.x, ctx.y)).is_some()
+        || height <= -100.
+        || dry <= -0.1
+        || clearance <= 0.
+    {
         return Stand::default();
     }
     let mut climate = climate(ctx, x, y);

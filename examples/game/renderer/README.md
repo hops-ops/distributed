@@ -218,6 +218,7 @@ shader, then use the rule where the renderer builds or draws a room.
 | [Portal and temple](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.-1&weather=clear&season=summer&hour=10.5) | A window onto another map, with mirrored floors and folding walls | `portal.rs`, `temple.rs` | `temple/` |
 | [Mason's wall](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.1.-1&weather=clear&season=summer&hour=9.5) | Stones that come out one at a time, and a wall that falls when too few are left | `ruin.rs` | `ruin/` |
 | [Mason's cottage](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-2&weather=clear&season=summer&hour=9.5) | A house of stone and oak that keeps the rain out, until its walls no longer carry the roof | `ruin.rs` | `ruin/` |
+| [Coppercross](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=16.5&toward=north) | A market city with furnished shops, back lanes and a walkable gallery | [Street plan](../server/sim/src/mobpit/city.rs), [architecture](src/architecture/city.rs) | [city.wgsl](src/render/city.wgsl) |
 
 A mountain, a cavern or the temple changes the ground itself. Movement,
 collision and the picture all read its height from `upland.rs`. A portal
@@ -233,6 +234,32 @@ which stones are gone and where the others lie. It draws them as smooth stones
 and straight timbers, never as cubes, and walks against the same shapes as the
 authority. From more than 12 m away a whole piece is drawn as only its visible
 sides, which looks the same with about a sixth of the triangles.
+
+### Walking Coppercross
+
+Start at the market in `pit.20.-60`. The compass above the north-east
+entrance marks the guild hall. Walk up the stairs on the left to the gallery,
+or pass under it into the lane behind the hall. Press **V** to look around
+in first person and **Y** to see the windows light up at dusk. The shops
+have a front and rear door. Awning colours mark booksellers (teal), inns
+(red) and cloth merchants (ochre). The mason's cottage south-west of the
+crossroads uses the same breakable stone and oak as Mason's Cottage.
+
+The default seed puts 153 permanent buildings in 25 rooms here. Elsewhere
+the generator surveys a five-by-five site every 80 rooms, leaving the
+starting region, mountains and open sea alone. A room can be regenerated
+independently. Each street continues across an open room edge. Perimeter
+walls have gates into the surrounding country.
+
+Rust supplies the placement and solids to the authority, browser prediction
+and renderer. Interiors share the outdoor room, so a shot can pass through
+both doors. The upper storeys above the shops and hall are scenery. The
+permanent buildings do not fracture. The WebGPU renderer batches trim,
+furniture and roofs with room geometry. One quad per upper facade carries
+a chart of bays for the GPU to draw brick courses, arched windows, mullions
+and evening lights. Grid mode and Babylon show the collision boxes. The city
+adds no imported models or textures. The atlas thumbnail is a capture from
+the running demo.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.

@@ -550,6 +550,10 @@ function createChunk(room: Room): Chunk {
 			shaft.isPickable = false;
 			shaft.parent = grid;
 		}
+		for (const [i, p] of layout.city.entries()) {
+			const part = add(templates.platform, `city-${i}`, (p.x0 + p.x1) / 2, (p.y0 + p.y1) / 2, (p.base + p.top) / 2);
+			part.scaling.set(p.x1 - p.x0, p.top - p.base, p.y1 - p.y0);
+		}
 		// Platforms; a stepping stone (height 0) is a column from the bottom of its hole up to the floor.
 		layout.platforms.forEach((p, i) => {
 			const bottom = p.height > 0 ? 0 : -4;

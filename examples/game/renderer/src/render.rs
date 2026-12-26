@@ -2075,6 +2075,25 @@ impl Inner {
             node.receive_shadow = self.environment.is_some();
         }
         if self.environment.is_none() {
+            for p in &layout.city {
+                self.block(
+                    root,
+                    0x956f56,
+                    Pose {
+                        position: Vector3::new(
+                            f64::from(p.x0 + p.x1) * 0.5,
+                            f64::from(p.base + p.top) * 0.5,
+                            f64::from(p.y0 + p.y1) * 0.5,
+                        ),
+                        scale: Vector3::new(
+                            f64::from(p.x1 - p.x0),
+                            f64::from(p.top - p.base),
+                            f64::from(p.y1 - p.y0),
+                        ),
+                        ..Pose::default()
+                    },
+                )?;
+            }
             for platform in &layout.platforms {
                 let width = (platform.x1 - platform.x0) as f64;
                 let depth = (platform.y1 - platform.y0) as f64;
@@ -3270,17 +3289,32 @@ impl Inner {
                         self.follow.z as f32,
                     ];
                     env.caves = caves_around(&room.context);
-                    env.house = self
-                        .rooms
+                    // The elevated part of a city building spans its entire
+                    // shop floor. Use that same footprint for shelter and cutaway.
+                    let shop = room
+                        .layout
+                        .city
                         .iter()
-                        .filter_map(|(&(x, y), room)| {
-                            let away = [x - origin.1, origin.2 - y].map(|v| v as f32 * ROOM_SIZE);
-                            room.ruin.as_ref()?.house(away)
+                        .filter(|p| p.base >= 3.8)
+                        .find(|p| {
+                            (p.x0..p.x1).contains(&(self.follow.x as f32))
+                                && (p.y0..p.y1).contains(&(-self.follow.z as f32))
                         })
-                        .min_by_key(|[[x0, z0, x1, z1], _]| {
-                            let x = 0.5 * f64::from(x0 + x1) - self.follow.x;
-                            let z = 0.5 * f64::from(z0 + z1) - self.follow.z;
-                            x.hypot(z) as u32
+                        .map(|p| [[p.x0, -p.y1, p.x1, -p.y0], [p.base, 1., 0., 1.]]);
+                    env.house = shop
+                        .or_else(|| {
+                            self.rooms
+                                .iter()
+                                .filter_map(|(&(x, y), room)| {
+                                    let away =
+                                        [x - origin.1, origin.2 - y].map(|v| v as f32 * ROOM_SIZE);
+                                    room.ruin.as_ref()?.house(away)
+                                })
+                                .min_by_key(|[[x0, z0, x1, z1], _]| {
+                                    let x = 0.5 * f64::from(x0 + x1) - self.follow.x;
+                                    let z = 0.5 * f64::from(z0 + z1) - self.follow.z;
+                                    x.hypot(z) as u32
+                                })
                         })
                         .unwrap_or_default();
                     env.wood.follow(&mut self.gpu, &room.context)?;

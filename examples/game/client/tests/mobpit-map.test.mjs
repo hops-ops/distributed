@@ -27,7 +27,7 @@ test('printed names stay on their seed and the minimap uses the atlas bed at unl
 	await pures.ready;
 	const seed = PIT_WORLD.defaultSeed;
 	for (const [x, y, expected] of [
-		[22, -16, 'Meadow Ford'], [-16, 29, 'Reef Garden'], [6, 8, 'Open Channel'],
+		[20, -60, 'Coppercross'], [21, -60, 'Market Quarter'], [22, -16, 'Meadow Ford'], [-16, 29, 'Reef Garden'], [6, 8, 'Open Channel'],
 		[6, 9, 'Open Water'], [-7, -12, 'Shoreline'], [4, 20, 'Wetlands'], [0, 0, 'Forest']
 	]) {
 		const job = { seed, x, y };

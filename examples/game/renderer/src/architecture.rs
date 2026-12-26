@@ -27,6 +27,7 @@ use std::f32::consts::FRAC_PI_2;
 
 mod boundary;
 pub(crate) mod cavity;
+pub(crate) mod city;
 mod coastal;
 mod grotto;
 pub(crate) mod halls;
@@ -540,14 +541,16 @@ fn finish_parts(
     let mut tags = finish_codes(&mesh, layout.biome, &[]);
     for (range, stone) in overrides {
         for code in &mut tags[range] {
-            if stone >= AUTHORED_MASONRY {
+            if stone >= city::BAYS {
+                *code = stone;
+            } else if stone >= AUTHORED_MASONRY {
                 *code += AUTHORED_MASONRY;
             } else if *code < 4 {
                 *code = stone.min(3);
             }
         }
     }
-    if game_sim::mobpit::wonders::living_stone(ctx) {
+    if layout.city.is_empty() && game_sim::mobpit::wonders::living_stone(ctx) {
         // Bare stone only: the regional masonry and the boulders.
         for code in tags.iter_mut().filter(|code| **code <= 4) {
             *code |= GROWTH;
@@ -715,6 +718,10 @@ fn assemble(
         for [x, y, z] in mesh.positions.as_chunks_mut::<3>().0 {
             *y += upland.at(*x, *z) - (1.4 * upland.crag(*x, *z)).min(3.);
         }
+    }
+    if layout.pattern == game_sim::mobpit::city::CITY {
+        city::build(&mut mesh, ctx, record_finish);
+        return (mesh, Dressing::default());
     }
     let visual_region = region(layout.biome);
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);

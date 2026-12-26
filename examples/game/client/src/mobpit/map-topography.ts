@@ -20,7 +20,7 @@ const namedSites = new Map<string, string>([
 	['-3,-1', 'Ink World'], ['-4,-3', 'Neon World'], ['9,-1', 'Crystal Cavern'], ['10,-2', 'Neon Cavern'],
 	['-3,-13', 'Basalt Pass'], ['-1,-20', 'Slate Pass'], ['-3,20', 'Sandstone Pass'], ['60,-4', 'Granite Pass'],
 	['4,0', 'Old Wood'], ['4,-1', 'Temple Portal'], ['1,-1', 'Mason’s Wall'],
-	['2,-2', 'Mason’s Cottage']
+	['2,-2', 'Mason’s Cottage'], ['20,-60', 'Coppercross']
 ]);
 
 export function atlasName({ seed, x, y }: PitRoomContext): string | undefined {
@@ -152,7 +152,7 @@ export function chartTile(terrain: RoomTerrain, biome: number) {
  * the atlas pays for landmark searches outside the resident rooms. */
 export function chartRoom(pures: MobpitPures, job: PitRoomContext, guide = false) {
 	const terrain = pures.terrain(job);
-	const { biome, open, obstacles, danger, boss } = pures.pitRoom(job);
+	const { biome, open, obstacles, danger, boss, city } = pures.pitRoom(job);
 	const tile = chartTile(terrain, biome);
 	// Area from cell centres, excluding neighbouring overlap samples and holes.
 	let wet = 0, surveyed = 0, deepest = 0;
@@ -167,7 +167,21 @@ export function chartRoom(pures: MobpitPures, job: PitRoomContext, guide = false
 		}
 	}
 	const coverage = surveyed ? Math.round(wet * 100 / surveyed) : 0;
-	const name = atlasName(job) ?? landscapeName(biome, coverage, deepest);
+	const name = atlasName(job) ?? (city.length ? 'Market Quarter' : landscapeName(biome, coverage, deepest));
+	// Pick out the street plan on the atlas. The in-game minimap draws
+	// these same walls as vectors over its changing weather raster.
+	if (guide) {
+		const pixel = (v: number) => Math.round((v + HALF) * MAP_TILE_SIZE / (2 * HALF));
+		for (const wall of city) {
+			if (wall.base > 0) continue;
+			const x = pixel(wall.x0), y = pixel(-wall.y1);
+			for (let j = y; j < Math.max(y + 1, pixel(-wall.y0)); j++) {
+				for (let i = x; i < Math.max(x + 1, pixel(wall.x1)); i++) {
+					tile.pixels.set([236, 191, 120, 255], (j * MAP_TILE_SIZE + i) * 4);
+				}
+			}
+		}
+	}
 	if (!guide) return { ...tile, name, guide: undefined };
 	const { places } = pures.fieldGuide(job);
 	return { ...tile, name, guide: { name, biome, open, obstacles, places, coverage, deepest, danger, boss } };
