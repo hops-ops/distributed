@@ -2,7 +2,8 @@
 //! The rules here are where they stand and what their pieces block. What
 //! happens to them is up to the authority of the room.
 use super::{
-    drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE, LAYER_SOLID,
+    drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE, LAYER_SOLID, SLIM,
+    STONE_STEP, TALL, TOUCH,
 };
 use crate::grid;
 use distributed_game::collide::{Collider, Colliders, Ray, RayHit};
@@ -290,35 +291,54 @@ pub struct Landing {
 /// The solid thing that ends a strike. The authority breaks what is there, and
 /// everybody sees the blade stop there.
 ///
-/// Each cut comes in at a height of its own, but whatever is closest between
-/// the knees and the head is in its way, so that a hole grows to the size of a
-/// body. A player who aims hits what they aim at.
+/// Each cut comes in at a height of its own. It gets whatever would keep a body
+/// from walking on, the closest first, so that a hole grows until its maker
+/// fits through. A player who aims hits what they aim at.
 pub fn lands(solids: &Colliders, strike: Strike) -> Option<Landing> {
     let Strike { at, face, .. } = strike;
     // From the middle of the body to the tip or the knuckles (m).
     let reach = if strike.sword { 1.4 } else { 0.95 };
+    let (s, c) = face.sin_cos();
     let cast = |up: f32, side: f32, pitch: f32| {
-        let (s, c) = (face + side).sin_cos();
         let way = [c * pitch.cos(), s * pitch.cos(), pitch.sin()];
         let far = (reach / pitch.cos()).clamp(reach, DOWN);
-        let ray = Ray::new([at[0], at[1], at[2] + up], way, far).mask(LAYER_PIECE | LAYER_SOLID);
+        let from = [at[0] - s * side, at[1] + c * side, at[2] + up];
+        let ray = Ray::new(from, way, far).mask(LAYER_PIECE | LAYER_SOLID);
         let hit = solids.raycast(&ray)?;
         Some(Landing { hit, way })
     };
     if let Some(pitch) = strike.pitch {
         return cast(EYES, 0., pitch);
     }
-    let heights = match (strike.sword, strike.cut) {
-        (true, 1) => [0.75, 1.1, 1.45, 0.42],
-        (true, 2) => [1.1, 0.75, 1.45, 0.42],
-        (true, _) => [1.45, 1.1, 0.75, 0.42],
-        (false, _) => [1.4, 1.1, 0.75, 0.6],
+    let height = match (strike.sword, strike.cut) {
+        (true, 1) => 0.75,
+        (true, 2) => 1.1,
+        (true, _) => 1.45,
+        (false, _) => 1.4,
     };
-    heights
-        .into_iter()
-        .flat_map(|up| [0., 0.16, -0.16].map(|side| (up, side)))
-        .filter_map(|(up, side)| cast(up, side, 0.))
-        .min_by(|a, b| a.hit.distance.total_cmp(&b.hit.distance))
+    // Who steps up needs room for the head there.
+    let step = |far: f32| {
+        let on = [at[0] + far * c, at[1] + far * s];
+        solids.ground_below(on, at[2] + STONE_STEP + TOUCH, LAYER_PIECE)
+    };
+    let up = [0.2, 0.4, 0.6].into_iter().filter_map(step);
+    let up = up.map(|g| g.height - at[2]).fold(0., f32::max);
+    // A little more than what is in the way, and no voxel of it slips between
+    // two of these.
+    let [low, high] = [STONE_STEP, up + TALL + TOUCH];
+    let rows = ((high - low) / CELL).ceil() as i32;
+    let ups = (0..=rows).map(|i| low + (high - low) * i as f32 / rows as f32);
+    let sides = |up| (-5..=5).map(move |i| (up, 0.198 * SLIM * i as f32));
+    std::iter::once(height)
+        .chain(ups)
+        .flat_map(sides)
+        .filter_map(|(up, side)| {
+            let land = cast(up, side, 0.)?;
+            let off = (up - height).abs() + side.abs();
+            Some((land.hit.distance + 0.1 * off, land))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, land)| land)
 }
 
 /// What of a room's wall a client has been told.
@@ -530,7 +550,7 @@ mod tests {
 
     #[test]
     fn a_head_meets_the_stones_above() {
-        let (room, [x, y, _]) = breached(|[a, _, c]| (a - 6.).abs() < 0.9 && c < 1.9);
+        let (room, [x, y, _]) = breached(|[a, _, c]| (a - 6.).abs() < 0.9 && c < 2.3);
         let (x, y) = (x + 6., y + 0.28);
         let z = super::super::ground(room.ground(), x, y).0;
         let mut s = PitState {

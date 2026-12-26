@@ -603,7 +603,17 @@ impl Ruin {
         let key = (self.roll() * 1e9) as u32;
         self.stir(grown([at; 2], 0.4), |_, _| true);
         let far = |a: V3, b: V3| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
-        if let Some(place) = self.standing.piece_at(&self.plan, at, 0.06) {
+        // What stops a blow is a box around what is left of a stone. Where
+        // that is hollow the stone is further away.
+        let (mut standing, mut lying) = (None, None);
+        for far in [0.06, 0.3] {
+            standing = self.standing.piece_at(&self.plan, at, far);
+            lying = self.lying_at(at, far);
+            if standing.is_some() || lying.is_some() {
+                break;
+            }
+        }
+        if let Some(place) = standing {
             // With stones behind it a stone springs back out of its seat,
             // straight away from the face that was hit so that it does not jam.
             let behind: V3 = std::array::from_fn(|k| at[k] + 0.42 * way[k]);
@@ -625,7 +635,7 @@ impl Ruin {
                 let fast = (push / cluster.mass(plan)).min(FASTEST);
                 way.map(|v| v * fast * near)
             });
-        } else if let Some(id) = self.lying_at(at, 0.08) {
+        } else if let Some(id) = lying {
             self.loose.entry(id).and_modify(|r| r.by = self.by.clone());
             self.crack(id, at, work, key, way.map(|v| v * push));
         }
@@ -1409,5 +1419,79 @@ mod tests {
         let (open, guarded) = (PLAYER_HP - hp(0), PLAYER_HP - hp(guard));
         println!("{open} HP, behind a guard {guarded}");
         assert!((20..90).contains(&open) && guarded > 0 && guarded <= open / 3);
+    }
+
+    /// Seven places of a cottage's walls, with the way in from outside, on its
+    /// own lattice (m).
+    const WALLS: [([f32; 2], [f32; 2]); 7] = [
+        ([0.6, 0.], [0., 1.]),
+        ([4.3, 0.], [0., 1.]),
+        ([5.2, 0.], [0., 1.]),
+        ([1.3, 4.34], [0., -1.]),
+        ([4.3, 4.34], [0., -1.]),
+        ([0., 1.2], [1., 0.]),
+        ([6.44, 2.4], [-1., 0.]),
+    ];
+
+    #[test]
+    fn who_hews_at_a_wall_gets_through_once_they_fit() {
+        for (at, way) in WALLS {
+            for jumps in [false, true] {
+                let clock = ManualClock::new();
+                let zone = "pit.2.-2";
+                let config = RoomConfig::for_zone(zone, game_sim::mobpit::DEFAULT_SEED).unwrap();
+                let host = HostConfig::default();
+                let mut room = ZoneHost::<MobPit>::new(zone, host, Arc::new(clock.clone()), config);
+                let claims = TicketClaims::new("mason", zone, u64::MAX, "hew", Role::Player);
+                let client = room.join(&claims, 0, "").unwrap().client;
+                let pit = room.zone_mut();
+                let me = *pit.players.keys().next().unwrap();
+                let on = pit.movement.ruin().unwrap().frames[0];
+                let [x, y] = [0, 1].map(|k| at[k] - 1.2 * way[k]);
+                let from = on.place([x, y, 0.5]);
+                pit.place_player(me, from[0], from[1]);
+                let dir = turned(on.turn, [way[0], way[1], 0.]);
+                let mut least = f32::MAX;
+                let through = (1..=1200).find(|tick| {
+                    let jump = if jumps && tick % 40 < 5 {
+                        PitInput::JUMP
+                    } else {
+                        0
+                    };
+                    let input = PitInput {
+                        mx: (127. * dir[0]) as i8,
+                        my: (127. * dir[1]) as i8,
+                        buttons: PitInput::ATTACK | jump,
+                        ..PitInput::default()
+                    };
+                    let seq = room.tick() as u32 + 1;
+                    room.push_input(client, seq, seq, &input.to_payload());
+                    clock.advance(Duration::from_micros(33_334));
+                    room.advance();
+                    room.drain_outbound();
+                    let pit = room.zone_mut();
+                    pit.players.get_mut(&me).unwrap().hp = PLAYER_HP;
+                    let s = pit.players[&me].state;
+                    let ruin = pit.ruin.as_ref().unwrap();
+                    let still = Frame::level([0.; 3]);
+                    for piece in &ruin.standing.pieces {
+                        for [lo, hi] in piece.boxes(&ruin.plan, &still) {
+                            // Not the crown of the head: rubble that slides
+                            // under the feet lifts it into what is above.
+                            if lo[2] < s.z + 1.6 && hi[2] > s.z + 0.381 {
+                                let d = |p: f32, k: usize| p - p.clamp(lo[k], hi[k]);
+                                least = least.min(d(s.x, 0).hypot(d(s.y, 1)));
+                            }
+                        }
+                    }
+                    let p = on.find([s.x, s.y, s.z]);
+                    (p[0] - at[0]) * way[0] + (p[1] - at[1]) * way[1] > 0.7
+                });
+                assert!(through.is_some(), "{at:?} {jumps}: never through");
+                // Half a body, or less of one that came down on an edge.
+                let most = if jumps { 0.1 } else { 0.25 };
+                assert!(least > most, "{at:?} {jumps}: {least} m from a stone");
+            }
+        }
     }
 }
