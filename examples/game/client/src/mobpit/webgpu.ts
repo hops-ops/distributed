@@ -341,6 +341,8 @@ type Drawn = {
 	avatar?: number;
 	look?: number;
 	gear?: number;
+	/** A mob that is a person: the seed of its look and kit. */
+	raider?: number;
 	condition?: number;
 	wear?: number;
 	rx: number;
@@ -371,7 +373,18 @@ type Drawn = {
 	interest?: number;
 };
 
-function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
+/** FNV-1a of a short string. */
+function hashOf(text: string): number {
+	let hash = 2166136261;
+	for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+	return hash >>> 0;
+}
+
+/**
+ * `wave` is the run of the entity's room when that room is an arena in a
+ * run: its own mobs are that wave's raiders, each a person of its own.
+ */
+function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; wave: number }): Drawn | undefined {
 	if (entity.stale || isPit(entity) || isPillar(entity)) return undefined;
 	const room = parseRoom(entity.zoneId);
 	if (room === undefined) return undefined;
@@ -380,6 +393,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		return {
 			k: entity.key,
 			kind: 'mob',
+			raider: wave !== undefined && mob.from === 0 ? hashOf(`${entity.key}:${wave.depth}:${wave.wave}`) : undefined,
 			rx: room[0],
 			ry: room[1],
 			x: mob.x,
@@ -648,6 +662,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const crossing = new Map<string, { row: Drawn; until: number }>();
 	const slides = new Map<string, { from: Drawn; born: number }>();
 	const killed = new Map<string, number>();
+	/** Raiders that fell: they lie where they died for a moment. */
+	const fallen = new Map<string, { row: Drawn; until: number }>();
 	pit.on('kill', (event, zone) => {
 		const key = `${zone}:${event.mob}`;
 		const now = performance.now();
@@ -868,13 +884,20 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const hits: { row: Drawn; drop: number }[] = [];
 		let me: Drawn | undefined;
 		let culled = 0;
+		const waves = new Map<string, { depth: number; wave: number }>();
+		for (const entity of rendered) {
+			if (!isPit(entity) || entity.stale) continue;
+			const run = pitFields(entity);
+			if (run.run) waves.set(entity.zoneId, { depth: run.depth, wave: run.wave });
+		}
 		for (const entity of rendered) {
 			const mine =
 				entity.predicted ||
 				(authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);
-			const row = drawnOf(entity, mine);
+			const row = drawnOf(entity, mine, waves.get(entity.zoneId));
 			if (row === undefined) continue;
 			seen.add(row.k);
+			fallen.delete(row.k);
 			if (isPlayer(entity)) {
 				const player = playerFields(entity);
 				names.set(row.k, `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
@@ -972,7 +995,13 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			const row = previous.row;
 			if (row.kind === 'mob' && !killed.has(key) && Math.max(Math.abs(row.x), Math.abs(row.y)) > ROOM_SIZE / 2 - 3)
 				crossing.set(key, { row, until: now + 500 });
+			if (row.raider !== undefined && killed.has(key))
+				fallen.set(key, { row: { ...row, dead: true, hp: 0, state: 0, tele: 0, held: false }, until: now + 1600 });
 			health.delete(key);
+		}
+		for (const [key, value] of fallen) {
+			if (now >= value.until) fallen.delete(key);
+			else drawn.push(value.row);
 		}
 		for (const [key, value] of crossing) {
 			if (now >= value.until) crossing.delete(key);

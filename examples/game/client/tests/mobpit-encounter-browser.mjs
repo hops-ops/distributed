@@ -192,7 +192,12 @@ test('WebGPU arena: banner, Enter, loot on the floor, Quick Equip seen by a peer
 			}
 			await phase('active');
 			assert.match(await banner.locator('span').textContent(), /^\d+ left$/);
-			if (wave === 1) await screenshot(page, 'arena-3-wave');
+			if (wave === 1) {
+				// A wave is people: more bodies with a face and a kit than
+				// the two players in the room.
+				await page.waitForFunction(() => window.mobpit.renderer.avatarStats()[0] > 2, null, { timeout: 15_000 });
+				await screenshot(page, 'arena-3-wave');
+			}
 			await phase(wave < ARENA.waves ? 'breather' : 'victory');
 
 			if (wave < ARENA.waves) {

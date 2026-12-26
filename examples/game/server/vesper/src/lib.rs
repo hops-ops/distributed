@@ -136,6 +136,52 @@ pub fn starter(name: &str) -> u32 {
     look
 }
 
+/// A hostile fighter from a seed: a look and a kit with every choice in
+/// range, always armed, in the dark reds and blacks its side wears. The
+/// same seed is the same raider everywhere it is drawn.
+pub fn raider(seed: u32) -> (u32, u32) {
+    let mut state = seed;
+    let mut roll = |choices: u32| {
+        state = state.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
+        (word ^ (word >> 22)) % choices
+    };
+    let frame = roll(2);
+    let mut look = 0;
+    for (field, choice) in [
+        (FRAME, frame),
+        (HAIR, roll(6)),
+        (BEARD, (1 - frame) * roll(2)),
+        (SKIN, roll(8)),
+        (HAIR_COLOR, roll(8)),
+        (EYES, roll(8)),
+        // Never slighter than the starters.
+        (HEIGHT, 3 + roll(4)),
+        (BUILD, 3 + roll(5)),
+        (DYE, [2, 6][roll(2) as usize]),
+        (FACE, roll(8)),
+        (TRIM, [1, 6][roll(2) as usize]),
+        (NOSE, roll(8)),
+    ] {
+        look = field.set(look, choice);
+    }
+    let mut gear = EVERYDAY;
+    for (slot, choice) in [
+        (SWORD, 1),
+        (LEGS, roll(3)),
+        (FEET, 1 + roll(2)),
+        (COAT, roll(2)),
+        (SHOULDERS, roll(2)),
+        (ARMS, roll(2)),
+        (NECK, roll(2)),
+        (WAIST, roll(2)),
+        (SHIELD, u32::from(roll(4) == 0)),
+    ] {
+        gear = slot.set(gear, choice);
+    }
+    (look, gear)
+}
+
 /// The nine arena drops keep their original indices in saved loot. A drop
 /// unlocks the ranked variants of that slot with the same grant. Equipping
 /// the drop directly uses its original choice.
@@ -256,6 +302,27 @@ mod tests {
         assert_eq!(FRAME.read(starter("Lyra")), 1);
         assert_eq!(FRAME.read(starter("Kael")), 0);
         assert!(allowed(starter("🌍"), EVERYDAY, 0));
+    }
+
+    #[test]
+    fn a_raider_is_a_valid_armed_character_and_seeds_differ() {
+        let mut seen = std::collections::HashSet::new();
+        for seed in 0..2000u32 {
+            let (look, gear) = raider(seed);
+            assert_eq!(raider(seed), (look, gear), "the same seed, the same raider");
+            assert!(
+                allowed(look, gear, u16::MAX),
+                "seed {seed}: {look:#x} {gear:#x}"
+            );
+            let kit = Kit(gear);
+            assert!(
+                kit.has(SWORD) && !kit.flight(),
+                "seed {seed}: armed, on foot"
+            );
+            assert!(HEIGHT.read(look) >= 3 && BUILD.read(look) >= 3);
+            seen.insert((look, gear));
+        }
+        assert!(seen.len() > 1500, "{} distinct raiders of 2000", seen.len());
     }
 
     #[test]

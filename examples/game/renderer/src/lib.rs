@@ -118,6 +118,8 @@ mod motion_bank;
 mod performance;
 #[cfg(any(target_arch = "wasm32", test))]
 mod pose;
+#[cfg(any(target_arch = "wasm32", test))]
+mod raider;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/reef/model.rs"]
 mod reef_model;

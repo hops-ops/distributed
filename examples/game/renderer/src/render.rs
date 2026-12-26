@@ -1667,6 +1667,7 @@ struct Body {
     motion: crate::pose::Motion,
     lod_level: Option<usize>,
     slam: Option<SlamArea>,
+    raider: crate::raider::Raider,
 }
 
 struct Inner {
@@ -2377,13 +2378,22 @@ impl Inner {
         Ok(())
     }
 
-    fn upsert(&mut self, entity: Drawn, elapsed_ms: f64) -> Result<(), String> {
+    fn upsert(&mut self, mut entity: Drawn, elapsed_ms: f64) -> Result<(), String> {
         // Keep animation easing bounded independently of gait timing.
         let dt_ms = elapsed_ms.clamp(0., 50.);
         let mob = entity.kind == "mob";
         let ghost = entity.kind == "ghost";
+        // A raider is a mob to the room and a person to look at.
+        let person = !mob || entity.raider.is_some();
+        if let Some(seed) = entity.raider.filter(|_| mob) {
+            let (look, gear) = game_sim::vesper::raider(seed);
+            (entity.look, entity.gear, entity.avatar) = (Some(look), Some(gear), (look & 1) as u8);
+        }
+        let creature = mob && !person;
         let detailed = self.environment.is_some() && !ghost;
-        let color = if detailed && mob {
+        let color = if mob && person {
+            0xb5443c
+        } else if detailed && mob {
             mob_color(entity.tier)
         } else if mob {
             mix_hex(mob_color(entity.tier), self.tint)
@@ -2397,12 +2407,16 @@ impl Inner {
             0xf2a65a
         };
         let model = usize::from(entity.avatar == 1);
-        let appearance = format!("{}:{}:{}:{model}", entity.kind, entity.tier, color);
+        let appearance = format!("{}:{}:{}:{model}:{person}", entity.kind, entity.tier, color);
         let rebuild = self
             .bodies
             .get(&entity.k)
             .is_none_or(|body| body.appearance != appearance);
-        let height = if mob { mob_height(entity.tier) } else { 1.8 };
+        let height = if creature {
+            mob_height(entity.tier)
+        } else {
+            1.8
+        };
         if rebuild {
             if let Some(previous) = self.bodies.remove(&entity.k) {
                 self.gpu
@@ -2414,10 +2428,10 @@ impl Inner {
             let (geometry, scale) = if let Some(env) = self.environment.as_mut().filter(|_| !ghost)
             {
                 (
-                    env.actor(mob, if mob { entity.tier } else { 0 }, color, 0)?,
+                    env.actor(creature, if creature { entity.tier } else { 0 }, color, 0)?,
                     Vector3::ONE,
                 )
-            } else if mob {
+            } else if creature {
                 let r = mob_radius(entity.tier);
                 if entity.tier >= 3 {
                     (
@@ -2457,7 +2471,7 @@ impl Inner {
                     ..Pose::default()
                 },
             )?;
-            let (nose, blade, swing) = if !mob && !ghost {
+            let (nose, blade, swing) = if person && !ghost {
                 let mat = self.material(0xe8eef7);
                 let nose = if detailed {
                     None
@@ -2574,8 +2588,9 @@ impl Inner {
                     appearance,
                     motion: crate::pose::Motion::new(&entity.k, entity.hp as f32),
                     hp_shown: entity.hp / 100.0,
-                    lod_level: (mob && (detailed || entity.tier >= 3)).then_some(0),
+                    lod_level: (creature && (detailed || entity.tier >= 3)).then_some(0),
                     slam: None,
+                    raider: crate::raider::Raider::default(),
                     strike: crate::strike::Strike::default(),
                 },
             );
@@ -2600,9 +2615,24 @@ impl Inner {
             .get_mut(&entity.k)
             .ok_or_else(|| format!("missing body {}", entity.k))?;
         let hide = entity.mine && self.first_person;
+        if mob && person {
+            let shown = body.raider.drive(
+                crate::raider::Seen {
+                    at: [
+                        entity.rx as f32 * ROOM_SIZE + entity.x,
+                        entity.ry as f32 * ROOM_SIZE + entity.y,
+                    ],
+                    winding: entity.state == 2,
+                    tele: entity.tele,
+                },
+                (dt_ms * 0.001) as f32,
+            );
+            [entity.vx, entity.vy] = shown.velocity;
+            (entity.swing, entity.combo) = (shown.swing, shown.combo);
+        }
         // Keep the inexpensive procedural representation beyond the last
         // LOD boundary, with hysteresis to avoid churn near that boundary.
-        let player = !mob && !ghost && self.avatars.is_some();
+        let player = person && !ghost && self.avatars.is_some();
         let near = entity.mine
             || lod_level(
                 if body.avatar.is_some() { 1 } else { 2 },
@@ -2715,10 +2745,10 @@ impl Inner {
                     local: [entity.x, entity.y],
                     feet: base as f32,
                     height: height as f32,
-                    tier: entity.tier,
-                    mob,
+                    tier: if creature { entity.tier } else { 0 },
+                    mob: creature,
                     swing: entity.swing,
-                    charge: if mob && entity.state == 2 {
+                    charge: if creature && entity.state == 2 {
                         (entity.tele as f32 / 255.).clamp(0., 1.)
                     } else {
                         0.
@@ -2733,7 +2763,7 @@ impl Inner {
             // A negative diameter enables an eye cutaway for other actors.
             // In first person a nearby enemy is the target, never an obstacle.
             if !entity.mine && (!mob || !self.first_person) {
-                pose[3][3] = if mob {
+                pose[3][3] = if creature {
                     -2. * mob_radius(entity.tier) as f32
                 } else {
                     -1.
@@ -2755,7 +2785,7 @@ impl Inner {
             };
             self.vessels.push(boat);
         }
-        if mob {
+        if creature {
             let tele = if entity.state == 2 {
                 1.0 + 0.15 * entity.tele / 255.0
             } else {
@@ -2951,7 +2981,8 @@ impl Inner {
                 .scene_mut()
                 .get_mut(swing)
                 .map_err(|err| err.to_string())?;
-            node.visible = entity.swing > 0 && !entity.dead;
+            // A raider's reach is its red warning, never a player's arc.
+            node.visible = entity.swing > 0 && !entity.dead && !mob;
             if node.visible {
                 let context = PitRoomContext {
                     seed: self.focus.map(|f| f.0).unwrap_or(0),
@@ -3090,8 +3121,11 @@ impl Inner {
                     .clamp(0.04, 1.);
                 node.scale = Vector3::new(ratio, ratio * 0.70, ratio);
             }
-            node.visible =
-                !hide && !(detailed && entity.mine) && (!detailed || !mob || target < 0.999);
+            // A fallen raider has no health left to show.
+            node.visible = !hide
+                && !(detailed && entity.mine)
+                && !(mob && entity.dead)
+                && (!detailed || !mob || target < 0.999);
             let node = self
                 .gpu
                 .scene_mut()
@@ -4344,6 +4378,9 @@ struct Drawn {
     look: Option<u32>,
     #[serde(default)]
     gear: Option<u32>,
+    /// A mob that is a person: the seed of its look and kit.
+    #[serde(default)]
+    raider: Option<u32>,
     #[serde(default)]
     condition: u32,
     #[serde(default)]
