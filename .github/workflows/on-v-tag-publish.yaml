@@ -13,6 +13,9 @@ jobs:
   release-preflight:
     name: Verify release registries are ready
     runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.plan.outputs.packages }}
+      extensions: ${{ steps.plan.outputs.extensions }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -33,20 +36,35 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Verify both npm package names are registered
+      # Keep the Rust and JS prerequisites on the same release. An unset
+      # variable preserves the framework's existing publication targets.
+      - name: Select release members and verify npm registrations
+        id: plan
+        env:
+          RELEASE_DOMAINS: ${{ vars.RELEASE_DOMAIN_SUPPORT }}
         run: |
-          for name in @hops-ops/distributed @hops-ops/distributed-domain-sdk; do
-            test "$(npm view "$name" name)" = "$name"
+          packages='["distributed"]'
+          extensions='["distributed_game","distributed_leaderboard"]'
+          if [[ "$RELEASE_DOMAINS" == true ]]; then
+            packages='["distributed","distributed-domain-sdk"]'
+            extensions='["distributed_game","distributed_leaderboard","domains/support/rust"]'
+          fi
+          for name in $(jq -r '.[]' <<< "$packages"); do
+            test "$(npm view "@hops-ops/$name" name)" = "@hops-ops/$name"
           done
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          echo "extensions=$extensions" >> "$GITHUB_OUTPUT"
 
-      # Keep package scripts out of the job with an OIDC token. Both tarballs
-      # must be ready before the first Rust or npm upload.
-      - name: Test and pack the client and SDK at the release version
+      # Keep package scripts out of the jobs with publishing credentials.
+      - name: Test and pack the selected npm packages at the release version
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          PACKAGES: ${{ steps.plan.outputs.packages }}
         run: |
           mkdir "$RUNNER_TEMP/packages"
-          for dir in js domains/sdk; do
+          for name in $(jq -r '.[]' <<< "$PACKAGES"); do
+            dir=js
+            if [[ "$name" == distributed-domain-sdk ]]; then dir=domains/sdk; fi
             (
               cd "$dir"
               npm ci
@@ -54,14 +72,12 @@ jobs:
               npm run quality
               npm pack --pack-destination "$RUNNER_TEMP/packages"
             )
-          done
-          cd "$RUNNER_TEMP/packages"
-          for name in distributed distributed-domain-sdk; do
-            file="hops-ops-$name-${RELEASE_TAG#v}.tgz"
+            file="$RUNNER_TEMP/packages/hops-ops-$name-${RELEASE_TAG#v}.tgz"
             tar -xzOf "$file" package/package.json |
               jq -e --arg name "@hops-ops/$name" --arg version "${RELEASE_TAG#v}" \
                 '.name == $name and .version == $version'
           done
+          cd "$RUNNER_TEMP/packages"
           sha256sum -- *.tgz > SHA256SUMS
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -96,11 +112,11 @@ jobs:
       cargo_publish_args: "--locked"
 
   publish-extensions:
-    needs: publish
+    needs: [release-preflight, publish]
     strategy:
       fail-fast: false
       matrix:
-        crate: [distributed_game, distributed_leaderboard, domains/support/rust]
+        crate: ${{ fromJSON(needs.release-preflight.outputs.extensions) }}
     uses: unbounded-tech/workflows-rust/.github/workflows/publish.yaml@feat/cargo-publish
     secrets:
       crates_io_token: ${{ secrets.CRATES_IO_TOKEN }}
@@ -123,7 +139,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [distributed, distributed-domain-sdk]
+        package: ${{ fromJSON(needs.release-preflight.outputs.packages) }}
     runs-on: ubuntu-latest
     environment: npm
     permissions:
@@ -149,11 +165,11 @@ jobs:
 
   publish-js-github:
     name: Publish @hops-ops/${{ matrix.package }} to GitHub Packages
-    needs: publish-js
+    needs: [release-preflight, publish-js]
     strategy:
       fail-fast: false
       matrix:
-        package: [distributed, distributed-domain-sdk]
+        package: ${{ fromJSON(needs.release-preflight.outputs.packages) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
