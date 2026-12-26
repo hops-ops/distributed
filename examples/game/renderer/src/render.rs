@@ -1959,13 +1959,16 @@ impl Inner {
         let mut gpu = GpuApp::mount_with_pixel_limit(canvas, config, habitats.then_some(2_304_000))
             .await
             .map_err(|err| err.to_string())?;
-        let flock = raptor::Flock::new(&gpu, habitats).await?;
-        let avatar_program = avatar::Programs::new(&gpu, habitats).await?;
-        let fog_program = Arc::new(
-            gpu.compile_output_shader(RADIAL_FOG)
-                .await
-                .map_err(|err| err.to_string())?,
-        );
+        let (flock, avatar_program, fog_program) = futures_util::try_join!(
+            raptor::Flock::new(&gpu, habitats),
+            avatar::Programs::new(&gpu, habitats),
+            async {
+                gpu.compile_output_shader(RADIAL_FOG)
+                    .await
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            },
+        )?;
         let mut rock = MeshPhongMaterial::default();
         rock.properties.vertex_colors = true;
         rock.properties.vertex_program = Some(Arc::clone(&fog_program));

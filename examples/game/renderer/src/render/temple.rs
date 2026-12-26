@@ -27,24 +27,7 @@ pub(super) struct Temple {
 
 impl Temple {
     pub async fn new(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
-        let mut materials = Vec::new();
-        for (source, additive) in [
-            (
-                concat!(
-                    include_str!("temple/halls.wgsl"),
-                    include_str!("temple/wall.wgsl")
-                ),
-                false,
-            ),
-            (
-                concat!(
-                    include_str!("temple/halls.wgsl"),
-                    include_str!("temple/window.wgsl")
-                ),
-                false,
-            ),
-            (include_str!("temple/glow.wgsl"), true),
-        ] {
+        let material = async |source: &str, fog, additive| {
             let source = [include_str!("climate.wgsl"), source].join("\n");
             let program = ShaderProgram::new(gpu.renderer(), &source, &[climate])
                 .await
@@ -52,7 +35,7 @@ impl Temple {
             let mut mat = MeshBasicMaterial::default();
             let p = &mut mat.properties;
             // The halls and the glow thin out by themselves.
-            p.fog = materials.len() == 1;
+            p.fog = fog;
             p.side = Side::Double;
             p.vertex_program = Some(Arc::new(program));
             if additive {
@@ -69,11 +52,27 @@ impl Temple {
                 p.depth_write = false;
                 p.force_single_pass = true;
             }
-            materials.push(Arc::new(Material::Basic(mat)));
-        }
-        let glow = materials.pop().expect("three materials");
-        let window = materials.pop().expect("three materials");
-        let wall = materials.pop().expect("three materials");
+            Ok::<_, String>(Arc::new(Material::Basic(mat)))
+        };
+        let (wall, window, glow) = futures_util::try_join!(
+            material(
+                concat!(
+                    include_str!("temple/halls.wgsl"),
+                    include_str!("temple/wall.wgsl")
+                ),
+                false,
+                false
+            ),
+            material(
+                concat!(
+                    include_str!("temple/halls.wgsl"),
+                    include_str!("temple/window.wgsl")
+                ),
+                true,
+                false
+            ),
+            material(include_str!("temple/glow.wgsl"), false, true),
+        )?;
         Ok(Self {
             halls: foundry::geometry(halls())?,
             wall,

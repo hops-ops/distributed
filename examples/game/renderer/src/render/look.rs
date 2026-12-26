@@ -25,11 +25,7 @@ impl Looks {
     pub async fn new(gpu: &mut GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
         let frame = GpuBuffer::zeroed(gpu.renderer(), (VECTORS * 16) as u64, BufferAccess::Uniform)
             .map_err(|e| e.to_string())?;
-        let mut programs = Vec::new();
-        for shade in [
-            include_str!("look/gate.wgsl"),
-            include_str!("look/room.wgsl"),
-        ] {
+        let compile = async |shade: &str| {
             let source = [
                 include_str!("climate.wgsl"),
                 include_str!("aurora.wgsl"),
@@ -38,12 +34,15 @@ impl Looks {
                 shade,
             ]
             .join("\n");
-            programs.push(Arc::new(
-                ShaderProgram::new(gpu.renderer(), &source, &[climate, &frame])
-                    .await
-                    .map_err(|e| e.to_string())?,
-            ));
-        }
+            ShaderProgram::new(gpu.renderer(), &source, &[climate, &frame])
+                .await
+                .map(Arc::new)
+                .map_err(|e| e.to_string())
+        };
+        let (gate, room) = futures_util::try_join!(
+            compile(include_str!("look/gate.wgsl")),
+            compile(include_str!("look/room.wgsl")),
+        )?;
         let material = |program: &Arc<ShaderProgram>, look: Look, depth_test| {
             let mut mat = MeshBasicMaterial::default();
             let p = &mut mat.properties;
@@ -62,7 +61,7 @@ impl Looks {
             .spawn_with_material(
                 root,
                 Arc::new(environment::cards([[0.; 3]])?),
-                material(&programs[1], Look::Ink, false),
+                material(&room, Look::Ink, false),
                 Default::default(),
             )
             .map_err(|e| e.to_string())?;
@@ -74,8 +73,8 @@ impl Looks {
         node.visible = false;
         Ok(Self {
             frame,
-            ink: material(&programs[0], Look::Ink, true),
-            neon: material(&programs[0], Look::Neon, true),
+            ink: material(&gate, Look::Ink, true),
+            neon: material(&gate, Look::Neon, true),
             screen,
             drawn: None,
             spread: 0.,
