@@ -15,8 +15,22 @@ pub const FORGE_SLOTS: usize = 2;
 pub const FORGE_WIDTH: usize = 9;
 pub const ROAD_START: usize = WATER_END + FORGE_SLOTS * FORGE_WIDTH;
 pub const ROAD_SLOTS: usize = 2;
-pub const ROAD_WIDTH: usize = 8;
-pub const FRAME_LEN: usize = ROAD_START + ROAD_SLOTS * ROAD_WIDTH;
+pub const ROAD_WIDTH: usize = 12;
+pub const IMPACT_START: usize = ROAD_START + ROAD_SLOTS * ROAD_WIDTH;
+pub const IMPACT_WIDTH: usize = 5;
+pub const IMPACT_SLOTS: usize = 3;
+pub const FRAME_LEN: usize = IMPACT_START + IMPACT_SLOTS * IMPACT_WIDTH;
+
+// Contact timbres. The wire format doesn't depend on a particular block's
+// ordering of pedestrians or props.
+pub const BODY: u8 = 1;
+pub const PANEL: u8 = 2;
+pub const WALL: u8 = 3;
+pub const WOOD: u8 = 4;
+pub const POST: u8 = 5;
+pub const PIPE: u8 = 6;
+pub const HINGE: u8 = 7;
+pub const LATCH: u8 = 8;
 
 pub const CAR: u8 = 1;
 pub const TRUCK: u8 = 2;

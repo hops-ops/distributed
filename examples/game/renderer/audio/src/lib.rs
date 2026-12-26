@@ -1,7 +1,7 @@
 //! Import-free stereo guest for an AudioWorklet. No audio device, JavaScript
 //! callbacks, DOM access or host imports are needed by the synthesis code.
 //!
-//! The renderer sends a `Float32Array` of **91 values**, in this order:
+//! The renderer sends a `Float32Array` of **114 values**, in this order:
 //!
 //! - 0..10: rain, wind, storm, snow, shelter, drips, gutter, season, gust,
 //!   wind pan. Optional drips/gutter use a negative value for automatic levels.
@@ -20,8 +20,11 @@
 //! - 55..57: listener immersion and swim movement, normalized.
 //! - 57..75: two workshop sources: id low/high, stage, elapsed seconds,
 //!   stage-start clock modulo 65536 seconds, heat, liquid, distance and pan.
-//! - 75..91: two road users. Each sends its id, type, signed speed,
-//!   drive, brake, skid, distance and pan. Parked wheels are silent.
+//! - 75..99: two road users. ID, type, signed speed, throttle, brake,
+//!   tyre slip, distance, pan, loose ground, wheelspin, engine damage and
+//!   water depth. Parked motors are silent.
+//! - 99..114: up to three recent impacts. Exact 24-bit ID, material,
+//!   closing speed in m/s, distance in metres and pan.
 //!
 //! `audio_init` resets an instance at the AudioContext sample rate. The host
 //! writes the frame to `audio_frame_ptr`, then calls `audio_update`. It asks
@@ -464,7 +467,7 @@ mod tests {
         guest.apply();
         guest.render(128);
         assert!(guest.left[..128].iter().all(|v| v.is_finite()));
-        assert_eq!(audio_frame_len(), 91);
+        assert_eq!(audio_frame_len(), 114);
         assert_eq!(audio_max_frames(), MAX_FRAMES as u32);
         assert!(!audio_frame_ptr().is_null());
         assert!(!audio_left_ptr().is_null());

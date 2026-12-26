@@ -16,10 +16,70 @@ fn registration(uv:vec2<f32>,number:u32)->vec3<f32> {
     let bit=u32(p.y)*3u+col;
     return select(paper,ink,col<3u && ((glyphs[text[place]]>>bit)&1u)!=0u);
 }
+// Wheel material coordinates rotate with the hub, even at a standstill
+// under power. Tread chevrons flank two nearly continuous rain channels.
+fn tyre_paint(uv:vec3<f32>,distance:f32)->vec3<f32> {
+    let dir=2.*uv.xy-1.;
+    let r=length(dir);
+    let a=atan2(dir.y,dir.x);
+    let width=abs(uv.z-.5);
+    let edge=1.-smoothstep(.25,.45,width);
+    let groove=1.-smoothstep(.014,.027,abs(width-.118));
+    let tread=1.-smoothstep(.08,.31,abs(sin(26.*a+width*5.11)));
+    let codes=step(.61,sin(54.*a))*step(.2,cos(4.*a))*(1.-smoothstep(.018,.039,abs(r-.79)));
+    let ridge=1.-smoothstep(.008,.025,abs(r-.91));
+    let near=1.-smoothstep(4.,11.,distance);
+    let detail=mix(.154+.032*ridge+.112*codes,.213-.077*groove-.055*tread,edge);
+    let balance=1.-smoothstep(.036,.065,length(dir-vec2(.698,.32)));
+    let rubber=mix(vec3(.148,.156,.168),vec3(detail*.89,detail*.94,detail),near);
+    return mix(rubber,vec3(.83,.659,.28),balance*near);
+}
+fn worn_paint(p:vec3<f32>,base:vec3<f32>,wear:f32)->vec3<f32> {
+    let half=u.custom[8].x;
+    let edge=max(abs(p.x)/max(.1,half),abs(p.z)/max(.1,u.custom[8].y));
+    let along=select(p.x,p.z,abs(p.x)>.73*half);
+    let grit=fract(sin(dot(floor(p*145.),vec3(16.35,31.37,64.47)))*2854.92);
+    let path=p.y+along*.081+.016*sin(2.*along)+.003*grit;
+    let score=abs(sin(path*88.+.49*sin(along*10.)+.54*grit));
+    let sweep=smoothstep(.58,.79,edge)*(1.-smoothstep(.24,.37,abs(path-.548)));
+    let gash=1.-smoothstep(.08,.26,score);
+    let scrape=sweep*smoothstep(.03,.34,wear)*(gash+.17*grit);
+    let chipped=sweep*smoothstep(.39,.93,wear)*step(.63,grit);
+    let scuff=mix(base,vec3(.155,.143,.137),.56*chipped);
+    return mix(scuff,vec3(.68,.65,.59),min(.78,scrape));
+}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    if s.uv.x>=128. {
+        let pivot=fract(s.uv/64.)*64.-32.;
+        let radius=select(0.,.17,fixture_slot(s.uv)<8u && fixture_angle(s.uv)==0.);
+        let mask=sight_mask(pivot,radius,s.view_position);
+        if fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))))<mask {discard;}
+        let finish=u32(s.uv.y/64.);
+        var c=base.rgb;
+        if finish==2u {
+            let p=s.local_position;
+            let wood=sin((p.x+p.z)*94.+sin(p.y*4.78+p.z*8.));
+            c*=.946+.033*wood+.021*sin(wood*14.+p.y*11.);
+        }
+        return vec4(c,base.a);
+    }
     // The driver's eye is behind the windscreen, looking out over the bonnet.
     let finish=i32(round(s.uv.y));
     if u.custom[2].z>.5 && (finish==3 || length(s.view_position)<.32) {discard;}
+    if finish==13 {
+        let p=s.local_position.zy;
+        let d=length(s.view_position);
+        let cell=p*vec2(52.,96.);
+        let row=floor(cell.y);
+        let q=abs(fract(cell+vec2(.5*(row%2.),0.))-.5);
+        let border=max(q.y*.91,q.x+.38*q.y);
+        let mesh=smoothstep(.39,.48,border)*(1.-smoothstep(2.,6.,d));
+        return vec4(vec3(.069,.078,.097)+mesh*.13,1.);
+    }
+    if finish==12 {return vec4(tyre_paint(s.color.rgb,length(s.view_position)),1.);}
+    if u.custom[8].w>.5 && (finish==1 || finish==2 || finish==0) {
+        return vec4(worn_paint(s.local_position,base.rgb,panel_wear(s.local_position)),base.a);
+    }
     if finish==9 {return vec4(registration(s.color.rg,u32(abs(u.custom[2].w))),1.);}
     if finish==4 || finish==5 || finish==6 || finish==8 || finish==10 {
         return vec4(base.rgb*.19,base.a);

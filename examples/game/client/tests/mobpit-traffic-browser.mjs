@@ -9,7 +9,7 @@ async function board(page, id, name) {
 	await expectDriver(page, id);
 	await page.waitForFunction(id => {
 		const sound = window.mobpit.renderer.soundFrame();
-		return sound.length === 91 && sound.every(Number.isFinite) && sound[75] === id && sound[76] > 0;
+		return sound.length === 114 && sound.every(Number.isFinite) && sound[75] === id && sound[76] > 0;
 	}, id);
 	await page.locator('.field-wheels:not([hidden])').waitFor();
 	assert.equal(await page.locator('.field-wheels strong').textContent(), name);
@@ -173,6 +173,88 @@ test('standard pad meters throttle while steering, reverses and parks on the ser
 		await pad(0, { 3: 1 });
 		await page.waitForFunction(() => window.mobpit.client.predictor.authoritative()?.drive === 0);
 		await pad(0, {});
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('a utility pole falls on contact, the collision sounds once and the dents stay with the parked car', { timeout: 110_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await enter(h, 'PoleRoute');
+		await walk(page, 3.51, 8.68);
+		await board(page, 121, 'Car');
+		// Start turning halfway to the zebra crossing. The utility pole
+		// on the other pavement lies in the swept path of the front axle.
+		await page.keyboard.down('KeyW');
+		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.y > 9.23);
+		await page.keyboard.down('KeyA');
+		await page.waitForFunction(() => window.mobpit.renderer.streetPose()[3] > 2.7);
+		await page.keyboard.up('KeyA');
+		await page.waitForFunction(() => window.mobpit.renderer.streetPose()[11] > 0);
+		await page.keyboard.up('KeyW');
+		const hit = await page.evaluate(() => {
+			const f = window.mobpit.renderer.soundFrame();
+			return [99, 104, 109].map(i => Array.from(f.slice(i, i + 5))).find(row => row[1] === 4);
+		});
+		assert.ok(hit?.[0] > 0 && hit[2] > 1.5 && hit[3] < 5, 'fresh spatial wood contact');
+		await page.keyboard.down('Space');
+		await page.waitForFunction(() => {
+			const { client, renderer } = window.mobpit;
+			const p = client.predictor.authoritative();
+			return p?.dents && Math.hypot(p.vx, p.vy) < 0.09 && renderer.streetPose()[8] === p.dents;
+		});
+		await page.keyboard.up('Space');
+		const dents = await page.evaluate(() => window.mobpit.client.predictor.authoritative().dents);
+		await stopAndPark(page);
+		await board(page, 121, 'Car');
+		await page.waitForFunction(expected => {
+			const { client, renderer } = window.mobpit;
+			const f = renderer.soundFrame();
+			return client.predictor.authoritative()?.dents === expected && renderer.streetPose()[8] === expected
+				&& renderer.streetPose()[11] > 0 && [99, 104, 109].every(i => f[i] === 0);
+		}, dents);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('the market car drives over the city limit, locks its wheels, parks on the bank and spins up the driven axle', { timeout: 125_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await enter(h, 'BankRoute');
+		await walk(page, 3.51, 8.68);
+		await board(page, 121, 'Car');
+		await page.keyboard.down('KeyW');
+		await page.waitForFunction(() => {
+			const { pit, renderer } = window.mobpit;
+			return pit.room() === 'pit.20.-58' && pit.me()?.fields.y >= 11.2 && Math.abs(renderer.streetPose()[4]) > 0.05;
+		});
+		await page.keyboard.up('KeyW');
+		await page.keyboard.down('Space');
+		await page.waitForFunction(() => {
+			const { client, renderer } = window.mobpit;
+			const drive = client.predictor.authoritative()?.drive ?? 0;
+			return drive >>> 31 && renderer.streetPose()[13] > 0 && renderer.soundFrame()[79] > 0;
+		});
+		await stopAndPark(page);
+		assert.equal(await page.evaluate(() => window.mobpit.pit.room()), 'pit.20.-57');
+		await board(page, 121, 'Car');
+		await page.keyboard.down('KeyW');
+		await page.waitForFunction(() => {
+			const { renderer } = window.mobpit;
+			const p = renderer.streetPose();
+			const f = renderer.soundFrame();
+			return p[15] === 1 && p[9] > 0.25 && Math.abs(p[6] - p[4]) > 0.25 && f[83] === 1 && f[84] > 0.25;
+		});
+		await page.waitForFunction(() => {
+			const { renderer } = window.mobpit;
+			const p = renderer.streetPose();
+			return p[14] > 0.11 && p[15] === 0 && renderer.soundFrame()[86] > 0.11;
+		});
+		await page.keyboard.up('KeyW');
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

@@ -35,9 +35,7 @@ impl Bond {
 // A target never travels to another room. Both timers do, even on recall.
 #[derive(GameRecord)]
 pub(super) struct Handoff {
-    pub fight: MeleeHandoff,
-    pub wardrobe: Option<wardrobe::Ticket>,
-    pub condition: Option<condition::Ticket>,
+    pub actor: VehicleHandoff,
     pub bond: Bond,
 }
 
@@ -445,27 +443,30 @@ mod tests {
         let bond = p.pet.bond;
         assert!(bond.cooldown > 0);
         let ticket = Handoff {
-            fight: MeleeHandoff {
-                seam: SeamHandoff {
-                    player: PlayerHandoff {
-                        doorway: Doorway {
-                            state: p.state.into(),
-                            credits: InputCredits::new(4).snapshot(h.player),
+            actor: VehicleHandoff {
+                fight: MeleeHandoff {
+                    seam: SeamHandoff {
+                        player: PlayerHandoff {
+                            doorway: Doorway {
+                                state: p.state.into(),
+                                credits: InputCredits::new(4).snapshot(h.player),
+                            },
+                            combat: PlayerCombat::carried(p),
+                            approach: p.approach,
                         },
-                        combat: PlayerCombat::carried(p),
-                        approach: p.approach,
+                        fractures: vec![],
                     },
-                    fractures: vec![],
+                    melee: p.melee,
                 },
-                melee: p.melee,
+                wardrobe: None,
+                condition: Default::default(),
+                dents: 0,
             },
-            wardrobe: None,
-            condition: None,
             bond,
         };
         assert_eq!(transfer::unpack(&to_bytes(&ticket)).3, bond);
         assert_eq!(
-            transfer::unpack(&to_bytes(&ticket.fight)).3,
+            transfer::unpack(&to_bytes(&ticket.actor.fight)).3,
             Bond::default()
         );
     }

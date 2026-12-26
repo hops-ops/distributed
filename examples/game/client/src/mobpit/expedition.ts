@@ -59,7 +59,6 @@ type Scene = {
 	observeLife(packet: string): void;
 	worldInfo(): string;
 	streetRide(): string | undefined;
-	streetAtSeam(): boolean;
 	setCamera(alpha: number, beta: number, radius: number): void;
 	forwardX(): number;
 	forwardY(): number;
@@ -244,8 +243,8 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 					if (!isPit(row) || row.stale) continue;
 					const at = parseRoom(row.zoneId);
 					if (!at) continue;
-					const { epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne, fireline } = pitFields(row);
-					frames.push({ rx: at[0], ry: at[1], epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne, fireline, firePatches: patches.get(row.zoneId) });
+					const { epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne, fireline, street } = pitFields(row);
+					frames.push({ rx: at[0], ry: at[1], epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne, fireline, street: [...(street ?? [])], firePatches: patches.get(row.zoneId) });
 				}
 				const packet = JSON.stringify(frames);
 				if (packet !== previous || now - refreshed > 1250) {
@@ -293,7 +292,6 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 				let action = info.action ?? '';
 				if (driving) {
 					if (metres > 0.65) action = '';
-					else if (view.streetAtSeam()) action = 'Move clear of the block boundary to park';
 					else action = enclosed ? 'F  Get out' : skates ? 'F  Remove skates' : 'F  Get off';
 				} else if (ride) {
 					action = skates ? 'F  Put on inline skates' : (enclosed ? 'F  Drive ' : 'F  Ride ') + ride.toLowerCase();

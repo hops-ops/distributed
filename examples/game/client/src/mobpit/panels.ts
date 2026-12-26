@@ -338,7 +338,7 @@ export function createMobPitPanels(options: {
 				}
 				// Obstacles.
 				if (layout !== undefined && s > 0.6) {
-					if (layout.city.length) drawStreet(ctx, ...toMap(rx * ROOM_SIZE, ry * ROOM_SIZE), s, HALF, parking.get(zone));
+					if (layout.city.length || parking.has(zone)) drawStreet(ctx, ...toMap(rx * ROOM_SIZE, ry * ROOM_SIZE), s, HALF, parking.get(zone), layout.city.length > 0);
 					ctx.fillStyle = '#0b0d12aa';
 					for (const o of layout.obstacles) {
 						const [ox, oy] = toMap(rx * ROOM_SIZE + o.x, ry * ROOM_SIZE + o.y);

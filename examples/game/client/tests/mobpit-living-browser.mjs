@@ -266,7 +266,7 @@ test('two players see the same thermal process through a remount, forging, weldi
 			// The browser test never starts an audio device.
 			const handle = await tab.page.waitForFunction(stage => {
 				const frame = window.mobpit.renderer.soundFrame();
-				if (frame.length !== 91 || !frame.every(Number.isFinite)) return false;
+				if (frame.length !== 114 || !frame.every(Number.isFinite)) return false;
 				for (const start of [57, 66]) {
 					if (frame[start + 2] === stage && (frame[start] || frame[start + 1])) {
 						return frame[start] + 65536 * frame[start + 1];

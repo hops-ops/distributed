@@ -68,6 +68,12 @@ const STOREYS: usize = 8;
 const LOTS: usize = 8;
 const MEMBERS: usize = 32;
 
+// The eighth lot only exists outside the market, where the height limit
+// is six storeys. Its two spare rows hold the district street furniture
+// and door leaves in the existing damage record, including old saves.
+const STREET: u16 = ((LOTS * STOREYS - 2) * MEMBERS) as u16;
+const ENTRY: u16 = STREET + 32;
+
 /// Damage is two bits per structural member. An intact room sends no bytes,
 /// a completely ruined one at most 512. Decoding never indexes untrusted data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -82,6 +88,16 @@ impl Damage {
         &self.0
     }
 
+    /// Fixtures and door leaves have their own articulated draw. Ignore
+    /// the zero padding up to their reserved slots when comparing walls.
+    pub fn same_structure(&self, other: &Self) -> bool {
+        fn walls(bytes: &[u8]) -> &[u8] {
+            let prefix = &bytes[..bytes.len().min(usize::from(STREET) / 4)];
+            &prefix[..prefix.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1)]
+        }
+        walls(&self.0) == walls(&other.0)
+    }
+
     pub fn grade(&self, member: u16) -> u8 {
         let i = member as usize;
         (self.0.get(i / 4).copied().unwrap_or(0) >> (2 * (i % 4))) & 3
@@ -89,6 +105,57 @@ impl Damage {
 
     pub fn stands(&self, member: u16) -> bool {
         self.grade(member) < 3
+    }
+
+    /// Two adjacent grades encode the angle in fifteen directions. Zero
+    /// is still standing. A restart retains the direction of the fall.
+    pub fn fallen(&self, index: usize) -> Option<f32> {
+        let m = STREET + index as u16 * 2;
+        let code = self.grade(m) | (self.grade(m + 1) << 2);
+        if code == 0 {
+            None
+        } else {
+            Some((code - 1) as f32 * std::f32::consts::TAU / 15.)
+        }
+    }
+
+    pub fn topple(&mut self, buildings: &[Building], index: usize, direction: [f32; 2]) -> bool {
+        if index >= super::street::FITTINGS.len() || self.fallen(index).is_some() {
+            return false;
+        }
+        let (_, x, y, r, height) = super::street::FITTINGS[index];
+        let angle = libm::atan2f(direction[1], direction[0]);
+        let step = std::f32::consts::TAU / 15.;
+        let nearest = ((angle / step).round() as i32).rem_euclid(15);
+        // A long post can land across the road or slide along a shop
+        // front. Deflect it towards the closest clear bearing instead of
+        // letting the shaft disappear through the side of a building.
+        let mut best = f32::NEG_INFINITY;
+        let mut code = nearest as u8 + 1;
+        for bearing in 0..15 {
+            let yaw = bearing as f32 * step;
+            let (dx, dy) = (libm::cosf(yaw), libm::sinf(yaw));
+            let clear = (1..=24).all(|sample| {
+                let d = (height + 0.1) * sample as f32 / 24.;
+                let (px, py) = (x + d * dx, y + d * dy);
+                px.abs().max(py.abs()) < 19.78
+                    && buildings.iter().all(|b| {
+                        let [a, c] = b.local(px, py);
+                        a.abs() > b.width + r + 0.14 || c.abs() > b.depth + r + 0.14
+                    })
+            });
+            if clear {
+                let score = libm::cosf(yaw - angle);
+                if score > best {
+                    code = bearing as u8 + 1;
+                    best = score;
+                }
+            }
+        }
+        let m = STREET + index as u16 * 2;
+        self.mark(m, code & 3);
+        self.mark(m + 1, code >> 2);
+        true
     }
 
     fn mark(&mut self, member: u16, grade: u8) {
@@ -105,12 +172,32 @@ impl Damage {
     /// of a ray or a swept strike, never a member number from the client.
     pub fn strike(&mut self, buildings: &[Building], at: [f32; 3], force: u8) -> bool {
         let [x, y, z] = at;
+        if !buildings.is_empty() {
+            for (i, (_, a, b, r, h)) in super::street::FITTINGS.into_iter().enumerate() {
+                if z <= h + 0.03
+                    && (x - a).hypot(y - b) <= r + 0.04
+                    && self.topple(buildings, i, [a - x, b - y])
+                {
+                    return true;
+                }
+            }
+        }
         for &b in buildings {
             let [x, y] = b.local(x, y);
             if x.abs() > b.width + 0.78 || y.abs() > b.depth + 1.06 || z > b.roof() + 0.03 {
                 continue;
             }
             let mut hit = None;
+            if x.abs() < DOOR
+                && (y.abs() - b.depth + 0.5 * WALL).abs() < 0.5 * WALL + 0.03
+                && z < 2.58
+            {
+                let door = b.door_id(y > 0.);
+                if self.stands(door) && self.stands(b.lintel(y > 0.)) {
+                    self.mark(door, (self.grade(door) + force.min(3)).min(3));
+                    return true;
+                }
+            }
             let mut nearest = 0.025;
             b.parts(|_, p| {
                 let dist = (p.x0 - x)
@@ -236,6 +323,20 @@ impl Flight {
 }
 
 impl Building {
+    /// Both leaves share the door's joinery. A lost lintel also removes them.
+    pub fn door_id(self, rear: bool) -> u16 {
+        ENTRY + self.lot as u16 * 2 + rear as u16
+    }
+
+    pub fn lintel(self, rear: bool) -> u16 {
+        let bays = ((self.width - DOOR) / 2.3).round().clamp(1., 2.) as u8;
+        self.id(0, if rear { 12 + bays } else { bays })
+    }
+
+    pub fn entrance(self, rear: bool) -> [f32; 2] {
+        self.point(0., (self.depth - WALL * 0.5) * if rear { 1. } else { -1. })
+    }
+
     pub fn point(self, x: f32, y: f32) -> [f32; 2] {
         let [a, b] = match self.turn {
             0 => [x, y],
@@ -760,6 +861,61 @@ mod tests {
     }
 
     #[test]
+    fn the_market_utility_pole_lands_along_the_pavement_if_a_wall_is_in_the_way() {
+        let buildings = buildings(DEFAULT_SEED, (20, -60));
+        for (index, dx) in [(6, 1.), (7, -1.)] {
+            let mut damage = Damage::default();
+            assert!(damage.topple(&buildings, index, [dx, 0.]));
+            assert!(damage.same_structure(&Damage::default()));
+            let yaw = Damage::read(damage.bytes()).fallen(index).unwrap();
+            let (_, x, y, r, height) = super::super::street::FITTINGS[index];
+            for j in 1..=50 {
+                let d = height * j as f32 / 50.;
+                let (px, py) = (x + d * yaw.cos(), y + d * yaw.sin());
+                assert!(
+                    buildings.iter().all(|b| {
+                        let [a, c] = b.local(px, py);
+                        a.abs() >= b.width + r || c.abs() >= b.depth + r
+                    }),
+                    "pole {index} landed in building at ({px}, {py})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn spare_damage_rows_never_alias_a_member_and_entry_pairs_break_independently() {
+        for seed in [DEFAULT_SEED, 3, 7, 26, 333, 1019] {
+            for x in 18..=22 {
+                for y in -62..=-58 {
+                    let lots = buildings(seed, (x, y));
+                    let mut damage = Damage::default();
+                    for i in 0..super::super::street::FITTINGS.len() {
+                        assert!(damage.topple(&lots, i, [1., -2.]));
+                    }
+                    for &b in &lots {
+                        b.parts(|part, p| {
+                            assert!(p.member < STREET);
+                            assert!(damage.stands(p.member));
+                            if let Part::Wall { side, door: true } = part {
+                                assert_eq!(b.lintel(side == 2), p.member);
+                            }
+                        });
+                        for rear in [false, true] {
+                            assert!(damage.stands(b.door_id(rear)));
+                            let [x, y] = b.entrance(rear);
+                            assert!(damage.strike(&lots, [x, y, 1.3], 3));
+                            assert!(!damage.stands(b.door_id(rear)));
+                            assert!(damage.stands(b.lintel(rear)));
+                        }
+                    }
+                    assert_eq!(Damage::read(damage.bytes()), damage);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn city_streets_are_dry_connected_and_clear() {
         let mut count = 0;
         for x in -2..=2 {
@@ -780,7 +936,7 @@ mod tests {
                         .0;
                     let open = layout.open & bit != 0;
                     assert_eq!(open, open_sides(ctx.seed, next) & opposite != 0);
-                    assert_eq!(open, block(ctx.seed, next).is_some());
+                    assert!(open, "city approaches must be open on both sides at {at:?}");
                 }
                 for p in &layout.city {
                     assert!(p.x0 < p.x1 && p.y0 < p.y1 && p.base < p.top);
@@ -798,8 +954,8 @@ mod tests {
                         .ground()
                         .overlaps([mob.x, mob.y], 1., [0.4, 1.6], LAYER_PIECE));
                 }
-                // An outer wall can border a trench on the far side. At the
-                // boundary sample the open gates and all internal streets.
+                // A trench in the neighbouring landscape may meet the outer
+                // apron, away from the road.
                 for i in -20_i32..=20 {
                     for j in -20_i32..=20 {
                         if (x * i == 40 && j.abs() > 2) || (y * j == 40 && i.abs() > 2) {

@@ -1,19 +1,120 @@
-//! Permanent curb furniture. The simulation publishes the positions and
-//! dimensions of the bases. Narrow ironwork and signs share the street draw.
+//! One articulated mesh per block. The shader uses a slot and pivot per
+//! vertex for both colour and depth, including both leaves of a door.
 use super::*;
 use game_sim::mobpit::street::{Fitting, FITTINGS};
 use std::f32::consts::{FRAC_PI_4, FRAC_PI_8};
 
+const BRASS: Color = [0.91, 0.68, 0.31];
 const CREAM: Color = [0.98, 0.922, 0.801];
 const RED: Color = [0.805, 0.045, 0.024];
 
-pub(super) fn place(m: &mut Architecture, near: bool) {
-    for (kind, x, z, r, h) in FITTINGS {
+pub(crate) fn batch(
+    buildings: &[Building],
+    cottage: Option<crate::traffic::hinges::Opening>,
+) -> (Architecture, Vec<f32>) {
+    let mut m = Architecture::default();
+    let mut uv = Vec::new();
+    let near = true;
+    for (index, (kind, x, z, r, h)) in FITTINGS
+        .into_iter()
+        .enumerate()
+        .filter(|_| !buildings.is_empty())
+    {
         let o = [x, 0.015, z];
         let metal = Surface::Metal;
         let toward = -x.signum();
         let n = if near { 10 } else { 5 };
         match kind {
+            Fitting::Utility => {
+                // Tarred foot, weathered cedar, climbing pegs, crossarm
+                // braces, ceramic insulators and the transformer can.
+                let wood = Surface::Timber;
+                m.lathe_as(
+                    o,
+                    &[
+                        (0., r * 1.13, INK),
+                        (0.45, r * 1.08, INK),
+                        (0.49, r, OAK),
+                        (h - 0.15, r * 0.70, WOOD),
+                        (h, r * 0.67, OAK),
+                    ],
+                    n,
+                    0.,
+                    0.,
+                    wood,
+                );
+                slab(&mut m, [x, h - 0.62, z], [1.95, 0.135, 0.126], OAK, wood);
+                for k in [-1., 1.] {
+                    m.limb_as(
+                        [x, h - 1.45, z],
+                        [x + 0.74 * k, h - 0.56, z],
+                        [0.031; 2],
+                        INK,
+                        5,
+                        metal,
+                    );
+                    for offset in [0.47, 0.86] {
+                        m.lathe_as(
+                            [x + k * offset, h - 0.49, z],
+                            &[
+                                (0., 0.046, INK),
+                                (0.11, 0.042, INK),
+                                (0.13, 0.088, CREAM),
+                                (0.18, 0.051, CREAM),
+                                (0.195, 0.083, CREAM),
+                                (0.251, 0.044, CREAM),
+                                (0.277, 0.05, INK),
+                            ],
+                            7,
+                            0.,
+                            0.,
+                            Surface::Masonry,
+                        );
+                    }
+                }
+                let tx = x + toward * 0.364;
+                let tin = [0.59, 0.62, 0.58];
+                m.lathe_as(
+                    [tx, h - 2.46, z],
+                    &[
+                        (0., 0.20, INK),
+                        (0.047, 0.24, INK),
+                        (0.058, 0.22, tin),
+                        (0.71, 0.22, tin),
+                        (0.72, 0.244, INK),
+                        (0.766, 0.233, INK),
+                    ],
+                    12,
+                    0.,
+                    0.,
+                    metal,
+                );
+                for n in 0..9 {
+                    let side = if n % 2 == 0 { 0.265 } else { -0.265 };
+                    m.limb_as(
+                        [x, 1.26 + 0.326 * n as f32, z],
+                        [x + side, 1.26 + 0.326 * n as f32, z],
+                        [0.015; 2],
+                        INK,
+                        5,
+                        metal,
+                    );
+                }
+                slab(
+                    &mut m,
+                    [x, 1.8, z + 0.161],
+                    [0.155, 0.225, 0.016],
+                    GOLD,
+                    metal,
+                );
+                slab(
+                    &mut m,
+                    [x, 1.823, z + 0.172],
+                    [0.121, 0.036, 0.012],
+                    INK,
+                    metal,
+                );
+            }
             Fitting::Light => {
                 if near {
                     m.lathe_as(
@@ -46,13 +147,13 @@ pub(super) fn place(m: &mut Architecture, near: bool) {
                         metal,
                     );
                     let a = x + 0.31 * toward;
-                    slab(m, [a, 2.88, z], [0.76, 0.23, 0.043], COPPER, metal);
+                    slab(&mut m, [a, 2.88, z], [0.76, 0.23, 0.043], COPPER, metal);
                     for y in [2.89, 3.079] {
-                        slab(m, [a, y, z], [0.72, 0.018, 0.054], CREAM, metal);
+                        slab(&mut m, [a, y, z], [0.72, 0.018, 0.054], CREAM, metal);
                     }
                     for k in 0..3 {
                         slab(
-                            m,
+                            &mut m,
                             [a + toward * (0.02 + 0.064 * k as f32), 2.94, z],
                             [0.034, 0.105, 0.052],
                             CREAM,
@@ -231,6 +332,259 @@ pub(super) fn place(m: &mut Architecture, near: bool) {
                         m.limb_as(p(0.081), p(0.649), [0.014; 2], INK, 4, metal);
                     }
                 }
+            }
+        }
+        tag(&m, &mut uv, index, [x, z], false);
+    }
+    for &b in buildings {
+        for rear in [false, true] {
+            let slot = FITTINGS.len() + 2 * usize::from(b.lot) + usize::from(rear);
+            for left in [true, false] {
+                let hinge = leaf(&mut m, b, rear, left);
+                tag(&m, &mut uv, slot, hinge, rear == left);
+            }
+        }
+    }
+    if let Some(door) = cottage {
+        let hinge = cottage_leaf(&mut m, door);
+        tag(
+            &m,
+            &mut uv,
+            FITTINGS.len() + crate::traffic::hinges::COTTAGE,
+            hinge,
+            false,
+        );
+    }
+    (m, uv)
+}
+
+/// A ledged and braced oak door for the stone cottage. The same local
+/// basis places an angled rural cottage and the market's rear yard.
+fn cottage_leaf(m: &mut Architecture, door: crate::traffic::hinges::Opening) -> [f32; 2] {
+    let start = m.positions.len();
+    let [x, y, z] = door.centre;
+    let [nx, ny] = door.inward;
+    let width = door.half * 2. - 0.048;
+    let height = door.height - 0.06;
+    let timber = Surface::Timber;
+    let iron = Surface::Metal;
+    for i in 0..7 {
+        let centre = (i as f32 - 3.) * width / 7.;
+        slab(
+            m,
+            [centre, 0.025, 0.],
+            [width / 7. - 0.005, height, 0.065],
+            tint(WOOD, 0.83 + 0.043 * ((i * 3) % 5) as f32),
+            timber,
+        );
+    }
+    for h in [0.29, height - 0.23] {
+        slab(
+            m,
+            [0., h, 0.053],
+            [width - 0.033, 0.111, 0.055],
+            tint(WOOD, 0.72),
+            timber,
+        );
+        slab(
+            m,
+            [-width * 0.317, h + 0.031, -0.043],
+            [width * 0.41, 0.049, 0.032],
+            INK,
+            iron,
+        );
+        for i in 0..3 {
+            slab(
+                m,
+                [-width * (0.43 - 0.133 * i as f32), h + 0.043, -0.064],
+                [0.026; 3],
+                BRASS,
+                iron,
+            );
+        }
+    }
+    m.limb_as(
+        [-0.43 * width, 0.38, 0.049],
+        [0.42 * width, height - 0.24, 0.049],
+        [0.061; 2],
+        tint(WOOD, 0.81),
+        4,
+        timber,
+    );
+    for sign in [-1., 1.] {
+        slab(
+            m,
+            [0.38 * width, 0.881, sign * 0.04],
+            [0.083, 0.185, 0.021],
+            INK,
+            iron,
+        );
+        m.limb_as(
+            [0.38 * width, 0.999, 0.052 * sign],
+            [0.38 * width, 0.999, 0.119 * sign],
+            [0.045; 2],
+            BRASS,
+            8,
+            iron,
+        );
+    }
+    let point = |a: f32, b: f32| [x + a * ny + b * nx, y - a * nx + b * ny];
+    for p in m.positions[start..].as_chunks_mut::<3>().0 {
+        [p[0], p[2]] = point(p[0], p[2]);
+        p[1] += z;
+    }
+    point(-0.5 * width, 0.)
+}
+
+/// Encode slot and direction in the integer part of a 64 m cell. Leave
+/// two cells at the origin for the tags on ordinary vehicle geometry.
+fn tag(m: &Architecture, uv: &mut Vec<f32>, index: usize, [x, z]: [f32; 2], reverse: bool) {
+    let slot = index + if reverse { 24 } else { 0 };
+    for &mat in &m.materials[uv.len() / 2..] {
+        uv.extend([
+            (slot + 2) as f32 * 64. + 32. + x,
+            (mat as u8) as f32 * 64. + 32. + z,
+        ]);
+    }
+}
+
+fn leaf(m: &mut Architecture, b: Building, rear: bool, left: bool) -> [f32; 2] {
+    let side = if left { -1. } else { 1. };
+    let z = (b.depth - 0.5 * WALL) * if rear { 1. } else { -1. };
+    let wood = Surface::Timber;
+    let first = m.positions.len();
+    let dye = if rear {
+        WOOD
+    } else {
+        match b.trade {
+            Trade::Hall => [0.43, 0.121, 0.055],
+            Trade::Inn => [0.185, 0.29, 0.217],
+            Trade::Cloth => [0.24, 0.14, 0.196],
+            Trade::Books => [0.087, 0.231, 0.29],
+        }
+    };
+    let x = side * 0.55;
+    // A raised lower panel, upper glazing bars, lock stile and rails.
+    slab(m, [x, 0.033, z], [1.078, 0.831, 0.072], dye, wood);
+    slab(m, [x, 2.328, z], [1.078, 0.125, 0.076], dye, wood);
+    for k in [-1., 1.] {
+        slab(m, [x + 0.48 * k, 0.841, z], [0.123, 1.52, 0.084], dye, wood);
+        slab(
+            m,
+            [x, 0.12, z + 0.042 * k],
+            [0.825, 0.603, 0.028],
+            tint(dye, 0.78),
+            wood,
+        );
+        slab(
+            m,
+            [x, 0.158, z + 0.061 * k],
+            [0.733, 0.513, 0.018],
+            tint(dye, 1.17),
+            wood,
+        );
+        slab(
+            m,
+            [x, 0.055, z + 0.047 * k],
+            [0.987, 0.097, 0.015],
+            COPPER,
+            Surface::Metal,
+        );
+        let latch = side * 0.112;
+        slab(
+            m,
+            [latch, 0.926, z + 0.048 * k],
+            [0.075, 0.28, 0.018],
+            GOLD,
+            Surface::Metal,
+        );
+        for h in [0.97, 1.175] {
+            m.limb_as(
+                [latch, h, z + k * 0.054],
+                [latch, h, z + k * 0.111],
+                [0.013; 2],
+                GOLD,
+                6,
+                Surface::Metal,
+            );
+        }
+        m.limb_as(
+            [latch, 0.97, z + k * 0.11],
+            [latch, 1.175, z + k * 0.11],
+            [0.017; 2],
+            GOLD,
+            7,
+            Surface::Metal,
+        );
+        for h in [0.83, 2.292] {
+            slab(
+                m,
+                [x, h, z + 0.046 * k],
+                [1.08, 0.052, 0.028],
+                tint(dye, 1.4),
+                wood,
+            );
+        }
+    }
+    if rear {
+        slab(m, [x, 0.864, z], [0.86, 1.473, 0.065], dye, wood);
+        for i in 0..4 {
+            slab(
+                m,
+                [x + 0.169 * (i as f32 - 1.5), 0.94, z],
+                [0.142, 1.311, 0.091],
+                tint(dye, 1.2),
+                wood,
+            );
+        }
+    } else {
+        // Blue-grey glazing recessed into the timber frame.
+        slab(
+            m,
+            [x, 0.866, z],
+            [0.86, 1.468, 0.025],
+            [0.10, 0.16, 0.19],
+            Surface::Roof,
+        );
+        slab(m, [x, 0.855, z], [0.038, 1.46, 0.052], dye, wood);
+        for h in [1.46, 1.984] {
+            slab(m, [x, h, z], [0.863, 0.045, 0.054], dye, wood);
+        }
+    }
+    for h in [0.25, 1.18, 2.05] {
+        m.limb_as(
+            [1.085 * side, h, z],
+            [1.085 * side, h + 0.137, z],
+            [0.032; 2],
+            INK,
+            6,
+            Surface::Metal,
+        );
+    }
+    for p in m.positions[first..].as_chunks_mut::<3>().0 {
+        [p[0], p[2]] = b.point(p[0], p[2]);
+    }
+    b.point(side * 1.088, z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_post_and_leaf_has_a_valid_pivot_and_room_uniform() {
+        for x in 18..=22 {
+            for y in -62..=-58 {
+                let b = city::buildings(game_sim::mobpit::DEFAULT_SEED, (x, y));
+                let (m, uv) = batch(&b, None);
+                assert_eq!(m.positions.len() / 3, uv.len() / 2);
+                let mut slots = [0; 48];
+                for &[a, z] in uv.as_chunks::<2>().0 {
+                    let slot = (a / 64.) as usize - 2;
+                    slots[slot] += 1;
+                    assert!((a % 64. - 32.).abs() < 20. && (z % 64. - 32.).abs() < 20.);
+                }
+                assert!(slots[..8 + 2 * b.len()].iter().all(|s| *s > 0));
+                assert!(slots[32..32 + 2 * b.len()].iter().all(|s| *s > 0));
             }
         }
     }

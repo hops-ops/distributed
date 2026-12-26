@@ -295,7 +295,7 @@ pub struct PitState {
     pub vy: f32,
     /// Remaining dash frames.
     pub dash: u8,
-    /// Remaining dash cooldown frames.
+    /// Remaining dash cooldown frames. On wheels, signed yaw rate in 1/50 rad/s.
     pub cd: u8,
     /// Foot elevation (m). The bed can lie below zero and ramps above it.
     pub z: f32,
@@ -304,9 +304,9 @@ pub struct PitState {
     /// Ticks since the feet last stood on walkable ground (saturating;
     /// [`JUMPED`] once a jump used the coyote window).
     pub air: u8,
-    /// Jump buffer: ticks a jump press stays wanted ([`JUMP_BUFFER`]).
+    /// Jump buffer ([`JUMP_BUFFER`]). On wheels, signed throttle demand.
     pub buf: u8,
-    /// The jump button was held last tick (a press is its first tick).
+    /// The jump button was held last tick, or the handbrake on wheels.
     pub held: bool,
     /// Published local stage, current and ice support. Prediction keeps
     /// the last sample until the next authoritative correction.
@@ -315,6 +315,8 @@ pub struct PitState {
     pub travel: u8,
     /// Zero on foot. See [`street::Drive`] for the compact vehicle state.
     pub drive: u32,
+    /// Eight local panel damage grades. Zero on foot.
+    pub dents: u32,
 }
 
 impl PitState {
@@ -360,6 +362,7 @@ pub struct RoomMovement {
     solids: SkiffClearance,
     ground: Colliders,
     city: Vec<city::CitySolid>,
+    damage: city::Damage,
     /// The static bed and barriers precede all replaceable pieces.
     firm: usize,
     /// City inventory changes independently of the surrounding masonry.
@@ -381,11 +384,8 @@ impl RoomMovement {
     // touching the permanent colliders (including the extra aiming barriers).
     fn permanent(context: PitRoomContext) -> Self {
         let at = (context.x, context.y);
-        let mut ground = room_bed(context.seed, at);
+        let ground = room_bed(context.seed, at);
         let layout = pit_room(&context);
-        if !layout.city.is_empty() {
-            street::fixtures(&mut ground);
-        }
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
         });
@@ -397,6 +397,7 @@ impl RoomMovement {
             sites,
             solids: SkiffClearance::new(context, &layout, &sites),
             city: layout.city,
+            damage: city::Damage::default(),
             firm: ground.len(),
             parking: street::Parking::default(),
             curb: 0,
@@ -415,11 +416,11 @@ impl RoomMovement {
     /// Take the stones of the wall as they are now.
     pub fn tell(&mut self, report: &ruin::PiecesReport) {
         self.ground.truncate(self.firm);
-        add_city(
-            &mut self.ground,
-            &self.city,
-            &city::Damage::read(&report.city),
-        );
+        self.damage = city::Damage::read(&report.city);
+        if !self.city.is_empty() {
+            street::fixtures(&mut self.ground, &self.damage);
+        }
+        add_city(&mut self.ground, &self.city, &self.damage);
         if let Some(plan) = &self.ruin {
             for (solid, base) in report.solids(plan) {
                 self.ground.push_with_base(solid, base);
@@ -526,7 +527,7 @@ impl RoomMovement {
     pub fn step(&self, state: PitState, input: PitInput) -> PitState {
         let input = input.controls();
         if state.drive != 0 || input.buttons & PitInput::INTERACT != 0 {
-            if let Some(next) = self.road_step(state, input) {
+            if let Some((next, _)) = self.road_step(state, input) {
                 return next;
             }
         }
@@ -1612,7 +1613,10 @@ pub const LAYER_PIECE: u32 = 1 << 5;
 /// Parked vehicles stop walkers and shots. Drivers test each parked
 /// footprint by id, since the prediction may still see its own old bay.
 pub const LAYER_PARKED: u32 = 1 << 6;
-const STREET_SOLIDS: u32 = LAYER_PIECE | LAYER_PARKED;
+/// A standing roadside post, light, hydrant or bin.
+pub const LAYER_FIXTURE: u32 = 1 << 7;
+/// Solid scenery shared by swept melee, laser termination and walking.
+pub const STREET_SOLIDS: u32 = LAYER_PIECE | LAYER_PARKED | LAYER_FIXTURE;
 /// What a laser meets: everything but the holes' footprints.
 pub const LASER_MASK: u32 = !LAYER_HOLE;
 /// What can be stood on: everything but the laser barrier, and the stones.
@@ -1881,7 +1885,8 @@ const OPEN_PERCENT: u32 = 35;
 fn edge_open(seed: u32, room: (i32, i32), step: (i32, i32)) -> bool {
     let other = (room.0 + step.0, room.1 + step.1);
     if city::block(seed, room).is_some() || city::block(seed, other).is_some() {
-        return city::block(seed, room).is_some() && city::block(seed, other).is_some();
+        // The street flows out into the surrounding terrain on every side.
+        return true;
     }
     let near_entrance = |r: (i32, i32)| r.0.unsigned_abs() + r.1.unsigned_abs() < 2;
     let trench_ends = |r: (i32, i32), along_x: bool| {
@@ -3063,7 +3068,8 @@ pub fn admissible_with_open(s: &PitState, open: u8) -> bool {
         && s.z.is_finite()
         && s.vz.is_finite()
         && (drainage::REEF_FLOOR - SLACK..=64.0).contains(&s.z)
-        && ((ax <= lim && ay <= lim)
+        && ((s.drive != 0 && s.travel & living::MODE == street::WHEELS && ax <= far && ay <= far)
+            || (ax <= lim && ay <= lim)
             || (ay <= gap(s.x, 1, 2) && ax <= far)
             || (ax <= gap(s.y, 4, 8) && ay <= far))
 }

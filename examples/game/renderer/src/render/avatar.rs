@@ -470,7 +470,7 @@ impl Avatar {
         let [_, dead, phase, _] = pose[2].map(f64::from);
         let (attack, time) = self.motion.slash();
         let attack = attack * (1. - dead);
-        let moving = self.motion.moving * (1. - dead);
+        let moving = self.motion.moving * (1. - dead) * (1. - f64::from(entity.tumble));
         let walk = moving * (1. - attack);
         if !entity.held {
             let flying = entity.travel & living::FLYING != 0 && outfit.kit.flight() && !entity.dead;

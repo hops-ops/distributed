@@ -29,6 +29,77 @@ pub(super) struct Ticket {
     physique: u32,
 }
 
+// The first equipment release carried two 16-bit kits and no physique.
+// Keep its wire layout separate so a doorway can finish during an upgrade.
+#[derive(GameRecord)]
+struct LegacyCharacter {
+    look: u32,
+    gear: u16,
+    revision: u32,
+    kills: u32,
+}
+
+#[derive(GameRecord)]
+pub(super) struct LegacyTicket {
+    current: LegacyCharacter,
+    pending: bool,
+    look: u32,
+    gear: u16,
+}
+
+impl From<LegacyTicket> for Ticket {
+    fn from(old: LegacyTicket) -> Self {
+        Self {
+            current: Character {
+                look: old.current.look,
+                gear: old.current.gear.into(),
+                physique: 0,
+                revision: old.current.revision,
+                kills: old.current.kills,
+                loot: 0,
+            },
+            pending: old.pending,
+            look: old.look,
+            gear: old.gear.into(),
+            physique: 0,
+        }
+    }
+}
+
+// The fitted character immediately preceding equipment pickups had two
+// full-width outfits with physique words, but no loot mask.
+#[derive(GameRecord)]
+pub(super) struct FittedTicket {
+    look: u32,
+    gear: u32,
+    physique: u32,
+    revision: u32,
+    kills: u32,
+    pending: bool,
+    next_look: u32,
+    next_gear: u32,
+    next_physique: u32,
+}
+
+impl From<FittedTicket> for Ticket {
+    fn from(fit: FittedTicket) -> Self {
+        Self {
+            current: Character {
+                look: fit.look,
+                gear: fit.gear,
+                physique: fit.physique,
+                revision: fit.revision,
+                kills: fit.kills,
+                loot: 0,
+            },
+            pending: fit.pending,
+            look: fit.next_look,
+            gear: fit.next_gear,
+            physique: fit.next_physique,
+        }
+    }
+}
+
 struct Request {
     key: String,
     look: u32,

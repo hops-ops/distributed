@@ -570,6 +570,12 @@ impl Ruin {
         }
     }
 
+    /// A bumper transfers its momentum to a stone or timber.
+    pub fn ram(&mut self, by: Killer, at: V3, way: [f32; 2], strength: f32) {
+        self.by = by;
+        self.hit(at, [way[0], way[1], 0.12], SWING.map(|v| v * strength));
+    }
+
     /// A laser shot ends at a point of the room.
     pub fn shot(&mut self, by: Killer, from: V3, to: V3) {
         let way: V3 = std::array::from_fn(|k| to[k] - from[k]);

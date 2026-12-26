@@ -11,7 +11,11 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 mod cabin;
 mod coachwork;
 mod cycles;
-pub(crate) mod neighbours;
+mod fascia;
+pub(crate) mod hinges;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use game_sim::mobpit::street::crowd as neighbours;
+pub(crate) mod presentation;
 pub(crate) mod tyres;
 
 type P = [f32; 3];
@@ -226,7 +230,31 @@ impl Model {
             (rim, -0.43, SILVER),
         ] {
             let end = section(r, w);
-            self.join(&prev, &end, skin);
+            // Dedicated rubber material. Tread blocks, raised sidewall
+            // lettering and a balance mark rotate with the wheel.
+            let tread = if r >= rim && skin.1 == 0 {
+                Enamel(skin.0, 12)
+            } else {
+                skin
+            };
+            let first = self.positions.len();
+            self.join(&prev, &end, tread);
+            if tread.1 == 12 {
+                // Use an unwrapped unit direction instead of a scalar
+                // angle. Interpolation then has no seam at one revolution.
+                for (rgb, p) in self.colors[first..]
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(self.positions[first..].as_chunks::<3>().0)
+                {
+                    *rgb = [
+                        0.5 + 0.5 * (p[0] - x) / radius,
+                        0.5 + 0.5 * (p[1] - y) / radius,
+                        0.5 + (p[2] - z) / width,
+                    ];
+                }
+            }
             prev = end;
         }
         let hub = if open { radius * 0.079 } else { radius * 0.212 };
@@ -343,10 +371,19 @@ mod tests {
 
     #[test]
     fn every_vehicle_fits_its_chassis_and_reaches_the_road() {
-        for id in 121..=127 {
+        let mut visited = std::collections::HashSet::new();
+        for id in 1..=250 {
+            if !(121..=127).contains(&id)
+                && !matches!(Drive(id).kind(), Some(Kind::Car | Kind::Truck))
+            {
+                continue;
+            }
             for detail in [true, false] {
                 for riding in [false, true] {
                     let style = Style::new(Drive(id), detail, riding);
+                    if !visited.insert(style) {
+                        continue;
+                    }
                     let m = style.build();
                     let size = style.kind.chassis();
                     assert!(
@@ -382,11 +419,20 @@ mod tests {
 /// The pedal angle and lean are sampled once. The rider IK and the GPU's
 /// two geometry passes then share the exact same values.
 #[derive(Default, Clone, Copy)]
+pub(crate) struct Road {
+    pub hand: bool,
+    pub throttle: f32,
+    pub loose: bool,
+}
+
+#[derive(Default, Clone, Copy)]
 pub(crate) struct Ride {
     pub turn: f32,
     pub pitch: f32,
     pub lean: f32,
     pub roll: f32,
+    rear: f32,
+    pub burnout: f32,
     wheels: tyres::Wheels,
     pub crank: f32,
     pub effort: f32,
@@ -394,7 +440,26 @@ pub(crate) struct Ride {
 }
 
 impl Ride {
-    pub fn tick(&mut self, drive: Drive, vx: f32, vy: f32, dt: f32) {
+    #[cfg(test)]
+    fn tick(&mut self, drive: Drive, vx: f32, vy: f32, dt: f32) {
+        self.advance(
+            drive,
+            vx,
+            vy,
+            dt,
+            Road {
+                hand: drive.skid(),
+                throttle: f32::from(drive.power()),
+                loose: false,
+            },
+        );
+    }
+
+    pub fn spins(self) -> [f32; 4] {
+        self.wheels.spin
+    }
+
+    pub fn advance(&mut self, drive: Drive, vx: f32, vy: f32, dt: f32, road: Road) {
         let kind = drive.kind().unwrap();
         let s = kind.chassis();
         let [dx, dy] = drive.axis();
@@ -413,11 +478,32 @@ impl Ride {
         };
         self.lean += (roll - self.lean) * amount;
         self.pitch += ((acceleration * 0.004).clamp(-0.036, 0.029) - self.pitch) * amount;
-        let step = speed * dt / radius(kind);
-        if kind.enclosed() {
-            self.wheels.advance(kind, self.turn, step, drive.skid());
+        let motor = matches!(
+            kind,
+            Kind::Car | Kind::Truck | Kind::Motorcycle | Kind::Moped
+        );
+        let slip = if road.loose && motor && drive.power() && !road.hand {
+            let launch = (1. - speed.abs() / (s.speed * 0.55)).clamp(0., 1.);
+            let effort = ((road.throttle.abs() - 0.53) / 0.47).clamp(0., 1.);
+            (launch * effort * if drive.skid() { 1. } else { 0.41 }).copysign(road.throttle)
         } else {
-            self.roll = (self.roll + step) % TAU;
+            0.
+        };
+        self.burnout += (slip - self.burnout) * (1. - (-dt * 12.5).exp());
+        let step = dt / radius(kind);
+        let lock = drive.braking() && drive.skid();
+        let front = if lock && !road.hand { 0. } else { speed * step };
+        let rear = if lock || road.hand {
+            0.
+        } else {
+            (speed + self.burnout * 10.7) * step
+        };
+        if kind.enclosed() {
+            self.wheels.advance(kind, self.turn, front, rear);
+        } else {
+            self.roll = (self.roll + front) % TAU;
+            self.rear = (self.rear + rear) % TAU;
+            self.wheels.spin = [self.roll, self.roll, self.rear, self.rear];
         }
         let active = if drive.power() && speed.abs() > 0.15 {
             1.
@@ -490,6 +576,9 @@ impl Ride {
             // white reversing lamps without adding another uniform row.
             u[2][3] = f32::from(drive.id()) * if self.speed < -0.12 { -1. } else { 1. };
         }
+        if !kind.enclosed() {
+            u[3][3] = self.rear;
+        }
         if occupied && kind.enclosed() {
             u[3][..3].copy_from_slice(&cabin::wheel_centre(kind));
             u[3][3] = -self.turn * 7.4;
@@ -537,6 +626,35 @@ mod motion_tests {
                 let [e, f, g, h] = pose.uniform(drive, true, false)[5];
                 assert!(e < a && f < b && g < c && h < d);
             }
+        }
+    }
+
+    #[test]
+    fn dirt_launch_spins_the_driven_axle_and_service_brakes_lock_both() {
+        for id in [121, 122, 123, 125] {
+            let mut pose = Ride::default();
+            let drive = Drive(id | (1 << 31) | (1 << 30));
+            pose.advance(
+                drive,
+                1.4,
+                0.,
+                0.05,
+                Road {
+                    throttle: 1.,
+                    loose: true,
+                    hand: false,
+                },
+            );
+            let wheels = pose.spins();
+            assert!(wheels[2] > wheels[0] * 1.5 && pose.burnout > 0.2);
+            pose.advance(
+                Drive(id | (1 << 31) | (1 << 29)),
+                6.,
+                0.,
+                0.05,
+                Road::default(),
+            );
+            assert_eq!(pose.spins(), wheels);
         }
     }
 

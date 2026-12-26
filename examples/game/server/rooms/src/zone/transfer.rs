@@ -114,6 +114,18 @@ struct PriorPlayer {
     combat: PlayerCombat,
 }
 
+#[derive(GameRecord)]
+struct LegacyCharacterHandoff {
+    fight: MeleeHandoff,
+    wardrobe: super::wardrobe::LegacyTicket,
+}
+
+#[derive(GameRecord)]
+struct FittedHandoff {
+    fight: MeleeHandoff,
+    wardrobe: super::wardrobe::FittedTicket,
+}
+
 type Transfer = (
     Option<MoveState>,
     Option<InputCreditState>,
@@ -132,30 +144,53 @@ pub(super) fn unpack(
     super::companion::Bond,
 ) {
     if let Ok(ticket) = from_bytes::<super::companion::Handoff>(carried) {
+        let actor = ticket.actor;
+        let mut transfer = from_fight(actor.fight);
+        if let Some(s) = transfer.0.as_mut().filter(|s| s.drive != 0) {
+            s.dents = actor.dents;
+        }
         return (
-            from_fight(ticket.fight),
-            ticket.wardrobe,
-            ticket.condition,
+            transfer,
+            actor.wardrobe,
+            Some(actor.condition),
             ticket.bond.validated(),
         );
+    }
+    let (transfer, outfit, condition) = unpack_legacy(carried);
+    (transfer, outfit, condition, Default::default())
+}
+
+fn unpack_legacy(
+    carried: &[u8],
+) -> (
+    Transfer,
+    Option<super::wardrobe::Ticket>,
+    Option<super::condition::Ticket>,
+) {
+    if let Ok(ticket) = from_bytes::<super::VehicleHandoff>(carried) {
+        let mut transfer = from_fight(ticket.fight);
+        if let Some(s) = transfer.0.as_mut().filter(|s| s.drive != 0) {
+            s.dents = ticket.dents;
+            return (transfer, ticket.wardrobe, Some(ticket.condition));
+        }
     }
     if let Ok(ticket) = from_bytes::<super::ConditionHandoff>(carried) {
         return (
             from_fight(ticket.actor.fight),
             Some(ticket.actor.wardrobe),
             Some(ticket.condition),
-            Default::default(),
         );
     }
     if let Ok(ticket) = from_bytes::<super::CharacterHandoff>(carried) {
-        return (
-            from_fight(ticket.fight),
-            Some(ticket.wardrobe),
-            None,
-            Default::default(),
-        );
+        return (from_fight(ticket.fight), Some(ticket.wardrobe), None);
     }
-    (decode(carried), None, None, Default::default())
+    if let Ok(ticket) = from_bytes::<FittedHandoff>(carried) {
+        return (from_fight(ticket.fight), Some(ticket.wardrobe.into()), None);
+    }
+    if let Ok(ticket) = from_bytes::<LegacyCharacterHandoff>(carried) {
+        return (from_fight(ticket.fight), Some(ticket.wardrobe.into()), None);
+    }
+    (decode(carried), None, None)
 }
 
 fn from_fight(MeleeHandoff { seam: p, melee }: MeleeHandoff) -> Transfer {
@@ -275,6 +310,106 @@ mod tests {
         }
         assert!(!arrived.attracts());
         assert!(Approach::default().attracts());
+    }
+
+    #[test]
+    fn original_equipment_crosses_with_a_pending_edit_and_neutral_proportions() {
+        let state = MoveState {
+            x: -19.4,
+            vx: 4.,
+            ..Default::default()
+        };
+        let mut melee = Melee::default();
+        melee.strike();
+        let mut bytes = to_bytes(&MeleeHandoff {
+            seam: SeamHandoff {
+                player: PlayerHandoff {
+                    doorway: Doorway {
+                        state: state.into(),
+                        credits: InputCredits::new(4).snapshot(PlayerId(1)),
+                    },
+                    combat: PlayerCombat::fresh(29, 0.7),
+                    approach: Approach::default(),
+                },
+                fractures: vec![],
+            },
+            melee,
+        });
+        // Original wire suffix, all single-byte values. Current look, gear,
+        // revision, kills, then the pending flag and requested look and gear.
+        bytes.extend([3, 22, 7, 4, 1, 5, 9]);
+        let ((position, credits, combat, _, _, carried), outfit, wear, _) = unpack(&bytes);
+        assert_eq!(position, Some(state));
+        assert!(credits.is_some());
+        assert_eq!(combat.unwrap().hp, 29);
+        assert!(carried == melee);
+        assert!(wear.is_none());
+        // Each gear word now has an independent physique word after it.
+        assert_eq!(to_bytes(&outfit.unwrap()), [3, 22, 0, 7, 4, 0, 1, 5, 9, 0]);
+        let mut fitted = bytes[..bytes.len() - 7].to_owned();
+        fitted.extend([3, 22, 40, 7, 4, 1, 5, 9, 80]);
+        assert_eq!(
+            to_bytes(&unpack(&fitted).1.unwrap()),
+            [3, 22, 40, 7, 4, 0, 1, 5, 9, 80]
+        );
+        bytes.pop();
+        assert!(unpack(&bytes).1.is_none(), "reject a truncated edit");
+    }
+
+    #[test]
+    fn a_battered_car_brings_its_panel_damage_and_momentum() {
+        let state = MoveState {
+            drive: street::Drive::new(121, 0.42, -0.37).0,
+            travel: street::WHEELS,
+            dents: 0xf010_8001,
+            buf: 101,
+            cd: 235,
+            vx: 8.5,
+            vy: 4.1,
+            ..Default::default()
+        };
+        let ticket = super::super::VehicleHandoff {
+            fight: MeleeHandoff {
+                seam: SeamHandoff {
+                    player: PlayerHandoff {
+                        doorway: Doorway {
+                            state: state.into(),
+                            credits: InputCredits::new(4).snapshot(PlayerId(1)),
+                        },
+                        combat: PlayerCombat::fresh(93, 0.42),
+                        approach: Approach::default(),
+                    },
+                    fractures: vec![],
+                },
+                melee: Melee::default(),
+            },
+            dents: state.dents,
+            wardrobe: Some(from_bytes(&[3, 22, 40, 7, 4, 3, 1, 5, 9, 80]).unwrap()),
+            condition: Default::default(),
+        };
+        let (arrival, outfit, kit, _) = unpack(&to_bytes(&ticket));
+        assert_eq!(
+            to_bytes(&outfit.unwrap()),
+            [3, 22, 40, 7, 4, 3, 1, 5, 9, 80]
+        );
+        assert_eq!(arrival.0, Some(state));
+        assert!(kit.is_some());
+
+        let mut bond = super::super::companion::Bond::default();
+        bond.kind = 2;
+        bond.cooldown = 211;
+        let carried = super::super::companion::Handoff {
+            actor: ticket,
+            bond,
+        };
+        let (arrival, outfit, kit, companion) = unpack(&to_bytes(&carried));
+        assert_eq!(companion, bond);
+        assert_eq!(arrival.0, Some(state));
+        assert_eq!(
+            to_bytes(&outfit.unwrap()),
+            [3, 22, 40, 7, 4, 3, 1, 5, 9, 80]
+        );
+        assert!(kit.is_some());
     }
 
     #[test]

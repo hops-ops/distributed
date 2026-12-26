@@ -90,16 +90,17 @@ export function drawFloor(ctx: CanvasRenderingContext2D, floor: FloorPlan, solid
 	ctx.restore();
 }
 
-// The Parking v1 wire format from game_sim::mobpit::street. Only show
+// Flat, elevated and damaged parking rows from game_sim::mobpit::street. Only show
 // vehicles the room actually advertises, even when a bay starts occupied.
 const vehicles = ['Car', 'Truck', 'Motorcycle', 'Bicycle', 'Moped', 'Skateboard', 'Inline skates', 'Car', 'Truck', 'Car'];
 export type ParkedRide = { x: number; y: number; yaw: number; name: string };
 
 export function parkedRides(bytes: Uint8Array): ParkedRide[] {
 	const spots: ParkedRide[] = [];
-	if (bytes[0] !== 1 || bytes.length > 1751 || (bytes.length - 1) % 7) return spots;
+	const size = bytes[0] === 1 ? 7 : bytes[0] === 2 ? 9 : bytes[0] === 3 ? 13 : 0;
+	if (!size || bytes.length > 1 + 250 * size || (bytes.length - 1) % size) return spots;
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	for (let i = 1; i < bytes.length; i += 7) {
+	for (let i = 1; i < bytes.length; i += size) {
 		const slot = bytes[i] - 1;
 		if (slot < 0 || slot >= 250) continue;
 		spots.push({
@@ -125,7 +126,7 @@ export function rideNear(rides: readonly ParkedRide[] | undefined, x: number, y:
 }
 
 export function drawStreet(ctx: CanvasRenderingContext2D, x: number, y: number, scale: number, half: number,
-	rides: readonly ParkedRide[] | undefined) {
+	rides: readonly ParkedRide[] | undefined, paved = true) {
 	ctx.save();
 	ctx.translate(x, y);
 	ctx.scale(scale, scale);
@@ -134,9 +135,11 @@ export function drawStreet(ctx: CanvasRenderingContext2D, x: number, y: number, 
 		ctx.fillRect(-r, -half, 2 * r, half * 2);
 		ctx.fillRect(-half, -r, 2 * half, 2 * r);
 	};
-	cross(4.36, '#9b9b87');
-	cross(3.06, '#243c43');
-	if (scale > 1.8) {
+	if (paved) {
+		cross(4.36, '#9b9b87');
+		cross(3.06, '#243c43');
+	}
+	if (paved && scale > 1.8) {
 		for (let side = 0; side < 4; side++) {
 			ctx.fillStyle = '#e9d49699';
 			for (let i = 6; i < half; i += 4) ctx.fillRect(i, -0.1, 2, 0.2);

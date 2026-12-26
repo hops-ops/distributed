@@ -1,19 +1,28 @@
 //! The city's wheel meshes and street population. Mobility remains in
 //! game_sim. The renderer only owns articulation and the view.
 use super::*;
+mod acoustics;
+pub(super) mod props;
+pub(super) mod trails;
 use crate::audio_layout as sound;
-use crate::traffic::{neighbours::Traffic, tyres, Ride, Style};
+use crate::traffic::{
+    neighbours::Traffic,
+    presentation::{Sample, Suspension},
+    tyres, Ride, Style,
+};
 use distributed_game_three::three_rs_wasm::{
     material::MeshStandardMaterial, shadow::ShadowProgram,
 };
 use game_sim::mobpit::{
-    street::{Drive, Kind, Vehicle},
+    street::{incident, Drive, Kind, Vehicle},
     PitState,
 };
 
 pub(super) async fn material(gpu: &GpuApp, field: &GpuBuffer) -> Result<Arc<Material>, String> {
     let shader = concat!(
         include_str!("climate.wgsl"),
+        "\n",
+        include_str!("sight.wgsl"),
         "\n",
         include_str!("traffic.wgsl"),
         "\n",
@@ -56,7 +65,23 @@ struct Model {
     present: bool,
 }
 
+#[derive(Clone, Hash, PartialEq, Eq)]
+enum Key {
+    Local,
+    Driver(String),
+    Bay(i32, i32, usize),
+}
+
 struct Frame {
+    key: Key,
+    actor: Option<usize>,
+    tilt: Quaternion,
+    throttle: f32,
+    hand: bool,
+    dents: u32,
+    loose: bool,
+    depth: f32,
+    marks: bool,
     drive: Drive,
     at: Vector3,
     driver: bool,
@@ -69,12 +94,16 @@ struct Frame {
 pub(super) struct Street {
     root: Option<Object3D>,
     shapes: HashMap<Style, Arc<BufferGeometry>>,
-    models: HashMap<u8, Model>,
+    models: HashMap<Key, Model>,
+    suspension: HashMap<Key, Suspension>,
+    pub telemetry: [f64; 16],
+    pub widen: f64,
+    bank: Option<Quaternion>,
     rubber: tyres::Marks,
-    acoustic: [(Drive, Vector3, f32); sound::ROAD_SLOTS],
+    acoustic: acoustics::Acoustics,
+    fountain: Option<Vector3>,
     pub current: Drive,
     pub name: Option<&'static str>,
-    pub seam: bool,
     pub stats: [u32; 6],
     pub manual: f64,
     saved: Option<(f64, f64)>,
@@ -82,32 +111,7 @@ pub(super) struct Street {
 
 impl Street {
     pub(super) fn audio(&self, right: Vector3, packet: &mut [f32]) {
-        for ((drive, offset, speed), dst) in self.acoustic.into_iter().zip(
-            packet[sound::ROAD_START..]
-                .as_chunks_mut::<{ sound::ROAD_WIDTH }>()
-                .0,
-        ) {
-            let Some(kind) = drive.kind() else { continue };
-            let code = match kind {
-                Kind::Car => sound::CAR,
-                Kind::Truck => sound::TRUCK,
-                Kind::Motorcycle => sound::MOTORCYCLE,
-                Kind::Moped => sound::MOPED,
-                Kind::Bicycle => sound::BICYCLE,
-                Kind::Skateboard => sound::BOARD,
-                Kind::Skates => sound::SKATES,
-            };
-            *dst = [
-                drive.id() as f32,
-                code as f32,
-                speed,
-                drive.power() as u8 as f32,
-                drive.braking() as u8 as f32,
-                drive.skid() as u8 as f32,
-                offset.length() as f32,
-                right.dot(offset.normalize_or_zero()) as f32,
-            ];
-        }
+        self.acoustic.write(right, packet);
     }
 
     fn upload(
@@ -119,16 +123,16 @@ impl Street {
         dt: f32,
         first: bool,
     ) -> Result<(), String> {
-        let id = f.drive.id();
+        let id = &f.key;
         let detail = f.driver
             || range
-                < if self.models.get(&id).is_some_and(|m| m.style.detail) {
+                < if self.models.get(id).is_some_and(|m| m.style.detail) {
                     22.
                 } else {
                     18.
                 };
         let style = Style::new(f.drive, detail, f.driver);
-        if self.models.get(&id).is_none_or(|m| m.style != style) {
+        if self.models.get(id).is_none_or(|m| m.style != style) {
             if let std::collections::hash_map::Entry::Vacant(entry) = self.shapes.entry(style) {
                 let parts = style.build();
                 let mut mesh = mesh_from(parts.positions, parts.uv, parts.indices)?;
@@ -145,7 +149,7 @@ impl Street {
                 )
                 .map_err(|e| e.to_string())?;
             let old = self.models.insert(
-                id,
+                id.clone(),
                 Model {
                     node,
                     style,
@@ -157,10 +161,20 @@ impl Street {
                 gpu.dispose(old.node).map_err(|e| e.to_string())?;
             }
         }
-        let model = self.models.get_mut(&id).unwrap();
+        let model = self.models.get_mut(id).unwrap();
         model.present = true;
         if f.driver {
-            model.pose.tick(f.drive, f.vx, f.vy, dt);
+            model.pose.advance(
+                f.drive,
+                f.vx,
+                f.vy,
+                dt,
+                crate::traffic::Road {
+                    hand: f.hand,
+                    throttle: f.throttle,
+                    loose: f.loose,
+                },
+            );
         } else {
             model.pose = Ride::default();
         }
@@ -169,12 +183,32 @@ impl Street {
             .get_mut(model.node)
             .map_err(|e| e.to_string())?;
         n.position = f.at;
-        n.quaternion = Quaternion::from_rotation_y(f64::from(f.drive.yaw()));
+        n.quaternion = Quaternion::from_rotation_y(f64::from(f.drive.yaw())) * f.tilt;
         n.cast_shadow = detail;
         n.receive_shadow = true;
         n.matrix_world_needs_update = true;
         if let NodeKind::Mesh(m) = &mut n.kind {
             apply_pose(m, &model.pose.uniform(f.drive, f.driver, f.mine && first));
+            let panels = game_sim::mobpit::street::Panels(f.dents);
+            let uniforms = &mut Arc::make_mut(&mut m.materials[0])
+                .properties_mut()
+                .vertex_uniforms;
+            for i in 0..8 {
+                uniforms[6 + i / 4][i % 4] = f32::from(panels.grade(i)) / 15.;
+            }
+            let shape = f.drive.kind().unwrap().chassis();
+            uniforms[8] = [
+                shape.half,
+                shape.width,
+                shape.height,
+                f32::from(f.dents != 0),
+            ];
+            uniforms[9] = [
+                model.pose.burnout,
+                f32::from(f.loose),
+                f32::from(f.hand),
+                model.pose.speed,
+            ];
         }
         Ok(())
     }
@@ -189,7 +223,8 @@ impl Street {
             None => return Vector3::ZERO,
         };
         Quaternion::from_rotation_y(self.current.yaw().into())
-            * Vector3::new(nose, height - EYE, offset)
+            * (self.bank.unwrap_or(Quaternion::IDENTITY) * Vector3::new(nose, height, offset)
+                - Vector3::Y * EYE)
     }
 }
 
@@ -202,12 +237,30 @@ impl Inner {
         let Some((seed, rx, ry)) = self.focus else {
             return Ok(());
         };
-        let at = (rx, ry);
-        let dt = (elapsed_ms * 0.001).clamp(0., 0.14);
-        let active = game_sim::mobpit::city::block(seed, at).is_some();
-        if !active && self.street.current.id() == 0 && self.street.models.is_empty() {
+        let dt = (elapsed_ms * 0.001).clamp(0., 0.25);
+        self.street.telemetry = [0.; 16];
+        self.street.acoustic = Default::default();
+        self.street.fountain = None;
+        let doors = |r: &RoomChunk| {
+            !r.layout.city.is_empty() || r.ruin.as_ref().is_some_and(|r| r.plan.inside.is_some())
+        };
+        let active = drawn.iter().any(|e| e.drive != 0)
+            || self.rooms.iter().any(|(&(x, y), room)| {
+                (x - rx).abs().max((y - ry).abs()) <= 1
+                    && (doors(room) || !room.parking.0.is_empty() || !room.incidents.is_empty())
+            });
+        if !active
+            && self.street.current.id() == 0
+            && self.street.models.is_empty()
+            && self.street.rubber.is_empty()
+            && !self
+                .environment
+                .as_ref()
+                .is_some_and(|env| env.trails.active())
+        {
             self.street.name = None;
             self.street.stats = [0; 6];
+            self.street.widen = 0.;
             return Ok(());
         }
         for model in self.street.models.values_mut() {
@@ -218,42 +271,104 @@ impl Inner {
             .as_ref()
             .map_or(&self.rock, |env| &env.traffic);
         let mut frames = Vec::new();
-        let mut local = None;
-        let mut taken = HashSet::new();
-        for e in drawn.iter().filter(|e| e.kind == "player" && !e.dead) {
-            if e.mine {
-                local = Some(e);
-            }
-            let drive = Drive(e.drive);
-            if drive.kind().is_none() || !taken.insert(drive.id()) {
+        let local = drawn
+            .iter()
+            .position(|e| e.mine && e.kind == "player" && !e.dead);
+        let mut raw = 0;
+        let mut occupied = HashSet::new();
+        for (actor, e) in drawn
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, e)| e.kind == "player" && !e.dead)
+        {
+            let d = Drive(e.drive);
+            if d.kind().is_none() {
                 continue;
             }
+            let key = if e.mine {
+                Key::Local
+            } else {
+                Key::Driver(e.k.clone())
+            };
+            if !occupied.insert(key.clone()) {
+                continue;
+            }
+            let [x, y] = [e.rx, e.ry].map(|v| f64::from(v) * 40.);
+            let sample = self
+                .street
+                .suspension
+                .entry(key.clone())
+                .or_default()
+                .update(
+                    Sample {
+                        point: [x + f64::from(e.x), y + f64::from(e.y), f64::from(e.z)],
+                        velocity: [e.vx, e.vy, e.vz].map(f64::from),
+                        heading: f64::from(d.yaw()),
+                    },
+                    dt,
+                );
+            e.x = (sample.point[0] - x) as f32;
+            e.y = (sample.point[1] - y) as f32;
+            e.z = sample.point[2] as f32;
+            [e.vx, e.vy] = [sample.velocity[0] as f32, sample.velocity[1] as f32];
+            let drive =
+                Drive(Drive::new(d.id(), sample.heading as f32, d.steer()).0 | (d.0 & 0xe000_0000));
+            let at = Vector3::new(
+                (e.rx - rx) as f64 * 40. + f64::from(e.x),
+                f64::from(e.z) + 0.018,
+                -((e.ry - ry) as f64 * 40. + f64::from(e.y)),
+            );
+            if e.mine {
+                raw = d.0;
+                // Lock the target to the same inter-tick estimate as the
+                // car. Smoothing a second time here makes a zooming camera
+                // alternately chase and overtake the bumper.
+                self.follow = at + Vector3::Y * 1.182;
+                self.street.telemetry[..3].copy_from_slice(&sample.point);
+                self.street.telemetry[3] = sample.heading;
+                self.street.telemetry[8] = f64::from(e.dents);
+            }
+            let water = game_sim::mobpit::living::WaterContact::decode(e.ambient);
+            let wet = e.z < water.level - 0.012 && !water.solid;
+            let ice = water.solid && e.z < water.level + 0.03;
+            let marks = !e.airborne && !ice && !wet;
+            let loose = marks
+                && self
+                    .rooms
+                    .get(&(e.rx, e.ry))
+                    .is_some_and(|r| r.layout.city.is_empty());
+            let depth = if wet { (water.level - e.z).min(1.) } else { 0. };
+            if e.mine {
+                self.street.telemetry[14] = f64::from(depth);
+                self.street.telemetry[15] = f64::from(loose);
+            }
             frames.push(Frame {
+                key,
+                actor: Some(actor),
+                tilt: Quaternion::IDENTITY,
+                throttle: e.throttle,
+                hand: e.hand,
+                dents: e.dents,
+                loose,
+                depth,
+                marks,
                 drive,
-                at: Vector3::new(
-                    (e.rx - rx) as f64 * 40. + f64::from(e.x),
-                    0.018,
-                    -((e.ry - ry) as f64 * 40. + f64::from(e.y)),
-                ),
+                at,
                 driver: true,
                 mine: e.mine,
                 vx: e.vx,
                 vy: e.vy,
             });
         }
+        self.street
+            .suspension
+            .retain(|key, _| occupied.contains(key));
         let me = frames.iter().find(|f| f.mine);
         let drive = me.map_or(Drive(0), |f| f.drive);
         let speed = me.map_or(0., |f| f.vx.hypot(f.vy)) as f64;
         self.street.name = drive.kind().map(Kind::name);
-        self.street.seam = local.is_some_and(|e| {
-            drive.kind().is_some()
-                && !Vehicle {
-                    drive,
-                    x: e.x,
-                    y: e.y,
-                }
-                .can_park()
-        });
+        self.street.bank = None;
+        let local = local.map(|i| &drawn[i]);
         if self.street.name.is_none() {
             if let Some(e) = local {
                 self.street.name = self
@@ -278,25 +393,90 @@ impl Inner {
             let mut traffic = Vec::new();
             let driving = frames.len();
             for (&(x, y), room) in &mut self.rooms {
-                if room.layout.city.is_empty() || (x - rx).abs().max((y - ry).abs()) > 1 {
+                if (x - rx).abs().max((y - ry).abs()) > 1 {
                     continue;
                 }
                 let base = Vector3::new((x - rx) as f64 * 40., 0.018, -((y - ry) as f64 * 40.));
+                if doors(room) && self.environment.is_some() {
+                    let (fallen, open, cue) = props::Props::animate(
+                        &mut self.gpu,
+                        room,
+                        material,
+                        drawn,
+                        dt as f32,
+                        self.clock.reduced,
+                    )?;
+                    self.street.telemetry[11] += fallen as f64;
+                    self.street.telemetry[12] += open as f64;
+                    if let Some(sound) = cue {
+                        let [a, b, z] = sound.at.map(f64::from);
+                        let offset = base + Vector3::new(a, z + 1., -b) - self.follow;
+                        self.street.acoustic.door(sound, offset);
+                    }
+                }
+                for hit in &room.incidents {
+                    if hit.kind >= incident::FIXTURE
+                        && game_sim::mobpit::street::FITTINGS
+                            .get(usize::from(hit.kind - incident::FIXTURE))
+                            .is_some_and(|f| f.0 == game_sim::mobpit::street::Fitting::Hydrant)
+                    {
+                        let at = base + Vector3::new(hit.at[0].into(), 0., -f64::from(hit.at[1]));
+                        if at.distance(self.follow) < 24.
+                            && self
+                                .street
+                                .fountain
+                                .is_none_or(|v| v.distance(self.follow) > at.distance(self.follow))
+                        {
+                            self.street.fountain = Some(at);
+                        }
+                    }
+                }
+                for &hit in room
+                    .incidents
+                    .iter()
+                    .filter(|i| i.age(self.clock.seconds) < 0.51)
+                {
+                    let [a, b, z] = hit.at.map(f64::from);
+                    self.street.acoustic.hit(
+                        hit,
+                        (x, y),
+                        base + Vector3::new(a, z, -b) - self.follow,
+                    );
+                }
                 traffic.clear();
                 for f in &frames[..driving] {
                     let offset = f.at - base;
                     let v = Vehicle {
                         drive: f.drive,
+                        dents: f.dents,
                         x: offset.x as f32,
                         y: -offset.z as f32,
+                        z: offset.y as f32,
                     };
-                    traffic.push(Traffic::new(v, f.vx, f.vy));
+                    if v.z.abs() < 1.5 {
+                        traffic.push(Traffic::new(v, f.vx, f.vy));
+                    }
                 }
-                for v in &room.parking.0 {
-                    let pos = base + Vector3::new(v.x.into(), 0., -f64::from(v.y));
-                    if !taken.contains(&v.drive.id()) && pos.distance(self.follow) < 45. {
-                        traffic.push(Traffic::new(*v, 0., 0.));
+                for (slot, v) in room.parking.0.iter().enumerate() {
+                    let pos = base + Vector3::new(v.x.into(), v.z.into(), -f64::from(v.y));
+                    if pos.distance(self.follow) < 45.
+                        && !frames[..driving]
+                            .iter()
+                            .any(|f| f.drive.id() == v.drive.id() && pos.distance(f.at) < 3.2)
+                    {
+                        if v.z.abs() < 1.5 {
+                            traffic.push(Traffic::new(*v, 0., 0.));
+                        }
                         frames.push(Frame {
+                            key: Key::Bay(x, y, slot),
+                            actor: None,
+                            tilt: Quaternion::IDENTITY,
+                            throttle: 0.,
+                            hand: false,
+                            dents: v.dents,
+                            loose: room.layout.city.is_empty(),
+                            depth: 0.,
+                            marks: false,
                             drive: v.drive,
                             at: pos,
                             driver: false,
@@ -310,7 +490,35 @@ impl Inner {
                     continue;
                 }
                 for (i, citizen) in room.residents.iter_mut().enumerate() {
-                    let walk = citizen.walk(self.clock.seconds, &traffic);
+                    let time = self.clock.seconds;
+                    let fall = room
+                        .incidents
+                        .iter()
+                        .find(|hit| hit.resident(i) && time - hit.time < incident::LIFE);
+                    let mut walk = citizen.step(
+                        time,
+                        &traffic,
+                        fall.is_some_and(|e| time - e.time < incident::REST),
+                    );
+                    let (mut lift, mut tumble, mut tilt) = (0., 0., None);
+                    if let Some(hit) = fall {
+                        let ([px, py, z], roll) = hit.tumble(time, [walk.x, walk.y]);
+                        walk.x = px;
+                        walk.y = py;
+                        lift = z;
+                        tumble = roll;
+                        let direction = f64::from(hit.way[1].atan2(hit.way[0]));
+                        if roll > 0.01 {
+                            let q = Quaternion::from_rotation_y(direction);
+                            tilt = Some(
+                                q * Quaternion::from_rotation_z(-1.405 * f64::from(roll))
+                                    * q.conjugate(),
+                            );
+                            walk.vx = 0.;
+                            walk.vy = 0.;
+                        }
+                        self.street.telemetry[10] += 1.;
+                    }
                     let location = base + Vector3::new(walk.x.into(), 0., -f64::from(walk.y));
                     let distance = location.distance(self.follow);
                     if distance > 26. {
@@ -334,7 +542,9 @@ impl Inner {
                             ry: y,
                             x: walk.x,
                             y: walk.y,
-                            z: 0.018,
+                            z: 0.018 + lift + 0.12 * tumble,
+                            tilt,
+                            tumble,
                             face: walk.yaw,
                             vx: walk.vx,
                             vy: walk.vy,
@@ -345,7 +555,11 @@ impl Inner {
                 }
             }
         }
-        for frame in &frames {
+        for frame in &mut frames {
+            self.road_attitude(frame);
+            if frame.mine {
+                self.street.bank = Some(frame.tilt);
+            }
             self.street.upload(
                 &mut self.gpu,
                 material,
@@ -359,31 +573,39 @@ impl Inner {
             .street
             .models
             .iter()
-            .filter_map(|(&k, m)| (!m.present).then_some(k))
+            .filter(|(_, m)| !m.present)
+            .map(|(k, _)| k.clone())
             .collect();
         for id in stale {
             if let Some(m) = self.street.models.remove(&id) {
                 self.gpu.dispose(m.node).map_err(|e| e.to_string())?;
             }
         }
-        for e in drawn.iter_mut().filter(|e| e.drive != 0) {
-            let d = Drive(e.drive);
-            if let Some(ride) = self.street.models.get(&d.id()) {
-                e.ride = ride.pose;
-                e.face = d.yaw();
+        for f in frames.iter().filter(|f| f.driver) {
+            if let Some(model) = self.street.models.get(&f.key) {
+                let e = &mut drawn[f.actor.unwrap()];
+                e.ride = model.pose;
+                e.face = f.drive.yaw();
+                let yaw = Quaternion::from_rotation_y(f64::from(e.face));
+                e.tilt = Some(yaw * f.tilt * yaw.conjugate());
+                e.z = f.at.y as f32;
+                if f.mine {
+                    self.street.telemetry[4..8].copy_from_slice(&model.pose.spins().map(f64::from));
+                    self.street.telemetry[9] = f64::from(model.pose.burnout);
+                }
             }
         }
         crowd.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.k.cmp(&b.1.k)));
         crowd.truncate(12);
         self.street.stats = [
-            (frames.len() - taken.len()) as u32,
-            taken.len() as u32,
+            (frames.len() - occupied.len()) as u32,
+            occupied.len() as u32,
             crowd.len() as u32,
             crowd
                 .iter()
                 .filter(|(_, e)| e.vx != 0. || e.vy != 0.)
                 .count() as u32,
-            drive.0,
+            raw,
             crowd
                 .iter()
                 .filter_map(|(_, e)| e.gear)
@@ -392,7 +614,7 @@ impl Inner {
         ];
         drawn.extend(crowd.into_iter().map(|(_, e)| e));
         if let Some(env) = &mut self.environment {
-            env.contacts = if active {
+            env.contacts = if active || !self.street.rubber.is_empty() {
                 let x = f64::from(rx) * f64::from(ROOM_SIZE);
                 let z = -f64::from(ry) * f64::from(ROOM_SIZE);
                 self.street.rubber.update(
@@ -400,37 +622,83 @@ impl Inner {
                     dt as f32,
                     frames
                         .iter()
-                        .filter(|f| f.driver)
-                        .map(|f| (f.drive, x + f.at.x, z + f.at.z)),
+                        .filter(|f| f.driver && f.marks)
+                        .map(|f| tyres::Contact {
+                            drive: f.drive,
+                            x: x + f.at.x,
+                            z: z + f.at.z,
+                            loose: f.loose,
+                            hand: f.hand,
+                        }),
                 );
                 let mut rows = contacts(&mut frames, drawn, rx, ry, self.follow);
                 rows[0][2] = self.street.rubber.write(&mut rows[CONTACTS..], x, z);
+                rows[0][3] = f32::from(rows[CONTACTS..].iter().step_by(3).any(|v| v[3] < 0.));
+                self.street.telemetry[13] = f64::from(rows[0][2]);
                 rows
             } else {
                 self.street.rubber = tyres::Marks::default();
                 EMPTY
             };
+            env.trails.update(
+                &mut self.gpu,
+                &self.street,
+                &frames,
+                (seed, rx, ry),
+                dt as f32,
+                self.clock.reduced,
+            )?;
         }
-        self.street.acoustic = Default::default();
-        for (slot, driver) in self
-            .street
+        self.street
             .acoustic
-            .iter_mut()
-            .zip(frames.iter().filter(|f| f.driver))
-        {
-            let [x, y] = driver.drive.axis();
-            let relative = if driver.mine {
-                Vector3::ZERO
-            } else {
-                driver.at - self.follow
-            };
-            *slot = (driver.drive, relative, x * driver.vx + y * driver.vy);
-        }
+            .motors(&frames, &self.street.models, self.follow);
         self.chase(drive, speed, dt);
         Ok(())
     }
 
+    /// Sample all four tyre contacts in their owning rooms so a vehicle
+    /// can crest a ridge or cross the seam on a banked hillside.
+    fn road_attitude(&self, f: &mut Frame) {
+        let Some((_, rx, ry)) = self.focus else {
+            return;
+        };
+        let shape = f.drive.kind().unwrap().chassis();
+        let [u, w] = f.drive.axis().map(f64::from);
+        let half = 0.5 * f64::from(shape.axles);
+        let track = f64::from(shape.width) * 0.84;
+        let height = |ahead: f64, right: f64| {
+            let x = f.at.x + u * ahead + w * right;
+            let y = -f.at.z + w * ahead - u * right;
+            let i = ((x + 20.) / 40.).floor() as i32;
+            let j = ((y + 20.) / 40.).floor() as i32;
+            let bed = self.rooms.get(&(rx + i, ry + j)).and_then(|room| {
+                room.living.support(
+                    &room.terrain,
+                    (x - 40. * i as f64) as f32,
+                    (y - 40. * j as f64) as f32,
+                )
+            });
+            let floor = f.at.y - 0.018;
+            bed.map(f64::from)
+                .filter(|v| (v - floor).abs() < 1.4)
+                .unwrap_or(floor)
+        };
+        let [fl, fr, rl, rr] = [
+            height(half, -track),
+            height(half, track),
+            height(-half, -track),
+            height(-half, track),
+        ];
+        let pitch = ((fl + fr - rl - rr) * 0.25).atan2(half).clamp(-0.64, 0.64);
+        let bank = ((fl + rl - fr - rr) * 0.25).atan2(track).clamp(-0.55, 0.55);
+        f.tilt = Quaternion::from_rotation_z(pitch) * Quaternion::from_rotation_x(bank);
+        let offset = ((fl + fr + rl + rr) * 0.25 + 0.018 - f.at.y).clamp(-0.075, 0.24);
+        f.at.y += offset;
+    }
+
     fn chase(&mut self, drive: Drive, speed: f64, dt: f64) {
+        self.street.widen +=
+            (0.109 * (speed / 15.).min(1.).powi(2) - self.street.widen) * (1. - (-dt * 3.6).exp());
         let prev = self.street.current;
         self.street.current = drive;
         self.street.manual = (self.street.manual - dt).max(0.);

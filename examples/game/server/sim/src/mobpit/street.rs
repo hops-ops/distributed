@@ -11,16 +11,24 @@ use crate::arena::{DT, HALF};
 use distributed_game::collide::{Collider, Colliders};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+pub mod crowd;
+mod damage;
+mod drive;
+pub mod incident;
+mod motion;
+pub use drive::{Impact, Obstacle};
+
 pub const WHEELS: u8 = 5;
 pub const KERB: f32 = 3.06;
+pub use damage::Panels;
 pub const STOP: f32 = 0.65;
 const LAST: u8 = 250;
 const PER_BLOCK: u8 = 10;
-const ROW: usize = 7;
+const RAISED: u8 = 2;
+const DAMAGED: u8 = 3;
 const FORMAT: u8 = 1;
-const MAX_YAW_RATE: f32 = 2.05;
 
-/// Stable within one 25-block district. Several car bodies can share the
+/// The livery and number originate in a district. Several car bodies can share the
 /// same handling without losing their paint or identity on a crossing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -59,7 +67,7 @@ impl Kind {
                     4.28, 1.78, 1.48, 2.58, 0.66, 14.9, 4.7, 4.7, 8.5, 8.2, 0.27, 3.7,
                 ],
                 Self::Truck => [
-                    5.74, 1.92, 2.77, 3.44, 0.63, 11.8, 3.4, 2.6, 5.5, 6.1, 0.32, 2.6,
+                    5.74, 1.92, 2.77, 3.44, 0.63, 11.8, 3.4, 2.95, 5.5, 6.1, 0.32, 2.8,
                 ],
                 Self::Motorcycle => [
                     2.12, 0.74, 1.18, 1.46, 0.55, 15.7, 1.3, 6.6, 8.0, 8.8, 0.31, 5.3,
@@ -163,8 +171,10 @@ impl Drive {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vehicle {
     pub drive: Drive,
+    pub dents: u32,
     pub x: f32,
     pub y: f32,
+    pub z: f32,
 }
 
 impl Vehicle {
@@ -172,8 +182,10 @@ impl Vehicle {
         let drive = Drive(state.drive);
         drive.kind().map(|_| Self {
             drive,
+            dents: state.dents,
             x: state.x,
             y: state.y,
+            z: state.z,
         })
     }
 
@@ -185,7 +197,7 @@ impl Vehicle {
         ]
     }
 
-    fn nearest(self, x: f32, y: f32) -> f32 {
+    pub fn nearest(self, x: f32, y: f32) -> f32 {
         let s = self.drive.kind().unwrap().chassis();
         let [dx, dy] = [x - self.x, y - self.y];
         let [u, v] = self.drive.axis();
@@ -205,16 +217,14 @@ impl Vehicle {
         })
     }
 
-    /// Keep a parked body in a single room. Straddling a streaming seam
-    /// would leave the next room without the other half of the collider.
-    pub fn can_park(self) -> bool {
-        let Some(kind) = self.drive.kind() else {
-            return false;
-        };
-        let shape = kind.chassis();
-        let margin = HALF - shape.width - 0.2;
-        self.probes(shape)
-            .all(|[x, y]| x.abs().max(y.abs()) < margin)
+    // Plates are unique at home but can repeat after a long journey.
+    // Boarding transfers only the vehicle at this point, even in a room
+    // containing another car from the same slot of a different district.
+    pub fn same_spot(self, other: Self) -> bool {
+        self.drive.id() == other.drive.id()
+            && (self.x - other.x).abs() < 0.002
+            && (self.y - other.y).abs() < 0.002
+            && (self.z - other.z).abs() < 0.004
     }
 
     /// A handoff transfers the driver's centre. The front axle can already
@@ -234,7 +244,10 @@ impl Vehicle {
 
     pub fn overlaps(self, other: Self) -> bool {
         let shape = self.drive.kind().unwrap().chassis();
-        if (self.x - other.x).abs().max((self.y - other.y).abs()) > shape.half + 3. {
+        if self.z >= other.z + other.drive.kind().unwrap().chassis().height
+            || other.z >= self.z + shape.height
+            || (self.x - other.x).abs().max((self.y - other.y).abs()) > shape.half + 3.
+        {
             return false;
         }
         self.probes(shape)
@@ -244,26 +257,32 @@ impl Vehicle {
 
 /// Street fittings with solid bases in plan coordinates. The four corners
 /// are outside the traffic envelope. A clear strip remains for pedestrians.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fitting {
     Light,
     Stop,
     Hydrant,
     Bin,
+    Utility,
 }
 
-pub const FITTINGS: [(Fitting, f32, f32, f32, f32); 6] = [
+pub const FITTINGS: [(Fitting, f32, f32, f32, f32); 8] = [
     (Fitting::Light, 3.54, 3.54, 0.137, 3.9),
     (Fitting::Light, -3.54, -3.54, 0.137, 3.9),
     (Fitting::Stop, -3.57, 3.54, 0.081, 2.43),
     (Fitting::Stop, 3.57, -3.54, 0.081, 2.43),
     (Fitting::Hydrant, -3.57, -6.25, 0.171, 0.76),
     (Fitting::Bin, 3.54, 17.43, 0.225, 0.87),
+    (Fitting::Utility, 3.72, -12.8, 0.16, 6.6),
+    (Fitting::Utility, -3.72, 12.8, 0.16, 6.6),
 ];
 
-pub(super) fn fixtures(ground: &mut Colliders) {
-    for (_, x, y, r, h) in FITTINGS {
-        ground.push(Collider::cylinder([x, y], r, h).on_layers(LAYER_PIECE));
+pub(super) fn fixtures(ground: &mut Colliders, damage: &city::Damage) {
+    for (i, (_, x, y, r, h)) in FITTINGS.into_iter().enumerate() {
+        if damage.fallen(i).is_some() {
+            continue;
+        }
+        ground.push(Collider::cylinder([x, y], r, h).on_layers(super::LAYER_FIXTURE));
     }
 }
 
@@ -279,8 +298,10 @@ pub fn bays(c: &PitRoomContext) -> Vec<Vehicle> {
     let mut park = |n, x: f32, y: f32, a: f32| {
         slots.push(Vehicle {
             drive: Drive::new(base + n, a, 0.),
+            dents: 0,
             x,
             y,
+            z: 0.,
         });
     };
     if market {
@@ -328,77 +349,117 @@ pub fn bays(c: &PitRoomContext) -> Vec<Vehicle> {
     slots
 }
 
-/// An empty byte string denotes the generated inventory. A header alone
-/// means somebody really took the last vehicle. Each row is 7 bytes.
+/// An empty byte string selects the generated bays. A header alone is
+/// an emptied block. Flat spots retain the original seven-byte rows.
+/// Slopes and elevated floors add signed height in two-millimetre units.
 #[derive(Clone, Debug, Default)]
 pub struct Parking(pub Vec<Vehicle>);
 
 impl Parking {
     pub fn read(c: &PitRoomContext, bytes: &[u8]) -> Self {
         let default = || Self(bays(c));
-        if bytes.first() != Some(&FORMAT)
-            || !(bytes.len() - 1).is_multiple_of(ROW)
-            || bytes.len() > 1 + ROW * LAST as usize
-            || city::block(c.seed, (c.x, c.y)).is_none()
-        {
+        let size = match bytes.first() {
+            Some(&FORMAT) => 7,
+            Some(&RAISED) => 9,
+            Some(&DAMAGED) => 13,
+            _ => return default(),
+        };
+        if !(bytes.len() - 1).is_multiple_of(size) || bytes.len() > 1 + size * LAST as usize {
             return default();
         }
         let mut out = Self::default();
-        for row in bytes[1..].as_chunks::<ROW>().0 {
+        for row in bytes[1..].chunks_exact(size) {
             let coord = |i| f32::from(i16::from_le_bytes([row[i], row[i + 1]])) * 0.001;
             let drive = Drive(
                 u32::from(row[0]) | (u32::from(u16::from_le_bytes([row[5], row[6]])) & 16383) << 8,
             );
-            let (x, y) = (coord(1), coord(3));
+            let v = Vehicle {
+                drive,
+                x: coord(1),
+                y: coord(3),
+                z: if size >= 9 { coord(7) * 2. } else { 0. },
+                dents: if size == 13 {
+                    u32::from_le_bytes([row[9], row[10], row[11], row[12]])
+                } else {
+                    0
+                },
+            };
             if drive.kind().is_none()
-                || x.abs().max(y.abs()) > HALF + super::PASSAGE
-                || out.0.iter().any(|v| v.drive.id() == drive.id())
+                || v.x.abs().max(v.y.abs()) > HALF + super::PASSAGE
+                || v.z.abs() > 64.
+                || out.0.iter().any(|other| v.same_spot(*other))
             {
                 return default();
             }
-            out.0.push(Vehicle { drive, x, y });
+            out.0.push(v);
         }
         out
     }
 
     pub fn pack(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(1 + self.0.len() * ROW);
-        out.push(FORMAT);
+        let damaged = self.0.iter().any(|v| v.dents != 0);
+        let raised = damaged || self.0.iter().any(|v| v.z.abs() >= 0.001);
+        let mut out = Vec::with_capacity(
+            1 + self.0.len()
+                * if damaged {
+                    13
+                } else if raised {
+                    9
+                } else {
+                    7
+                },
+        );
+        out.push(if damaged {
+            DAMAGED
+        } else if raised {
+            RAISED
+        } else {
+            FORMAT
+        });
         for v in &self.0 {
             out.push(v.drive.id());
             for coord in [v.x, v.y] {
                 out.extend_from_slice(&((coord * 1000.).round() as i16).to_le_bytes());
             }
             out.extend_from_slice(&(((v.drive.0 >> 8) & 16383) as u16).to_le_bytes());
+            if raised {
+                out.extend_from_slice(&((v.z * 500.).round() as i16).to_le_bytes());
+            }
+            if damaged {
+                out.extend_from_slice(&v.dents.to_le_bytes());
+            }
         }
         out
     }
 
     pub fn put(&mut self, state: PitState) {
         if let Some(mut v) = Vehicle::of(state) {
-            self.take(v.drive);
+            self.take(v);
             v.drive = Drive::new(v.drive.id(), v.drive.yaw(), 0.);
             v.x = (v.x * 1000.).round() * 0.001;
             v.y = (v.y * 1000.).round() * 0.001;
+            v.z = (v.z * 500.).round() * 0.002;
             self.0.push(v);
         }
     }
 
-    fn take(&mut self, drive: Drive) {
-        self.0.retain(|v| v.drive.id() != drive.id());
+    fn take(&mut self, at: Vehicle) {
+        self.0.retain(|v| !v.same_spot(at));
     }
 
     pub fn nearby(&self, state: PitState) -> Option<Vehicle> {
-        if !state.grounded()
-            || state.travel & (living::MODE | living::FLYING) != living::FOOT
-            || state.z.abs() > 0.37
+        if state.travel & living::FLYING != 0
+            || state.drive != 0
+            || state.travel & living::MODE == living::BOAT
+            || !state.grounded()
+                && !matches!(state.travel & living::MODE, living::SWIM | living::DIVE)
         {
             return None;
         }
         self.0
             .iter()
             .map(|&v| (v.nearest(state.x, state.y), v))
-            .filter(|(d, _)| *d <= 1.08)
+            .filter(|(d, v)| *d <= 1.08 && (v.z - state.z).abs() <= 1.6)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, v)| v)
     }
@@ -407,8 +468,10 @@ impl Parking {
         for &v in &self.0 {
             let s = v.drive.kind().unwrap().chassis();
             for p in v.probes(s) {
-                ground
-                    .push(Collider::cylinder(p, s.width, s.height).on_layers(super::LAYER_PARKED));
+                ground.push_with_base(
+                    Collider::cylinder(p, s.width, v.z + s.height).on_layers(super::LAYER_PARKED),
+                    v.z,
+                );
             }
         }
     }
@@ -418,53 +481,13 @@ fn length(x: f32, y: f32) -> f32 {
     (x * x + y * y).sqrt()
 }
 
-enum Contact {
-    Solid,
-    Kerb([f32; 2]),
-}
-
-impl Contact {
-    /// Resolve a shallow impact into motion along the kerb. Remove only
-    /// the inward component, spending some of the remaining speed on tyre
-    /// scrub. A broadside skid or a direct hit must still stop the vehicle.
-    fn glance(self, from: Vehicle, next: PitState, s: Chassis) -> Option<PitState> {
-        let Self::Kerb([nx, ny]) = self else {
-            return None;
-        };
-        let normal = nx * next.vx + ny * next.vy;
-        let along = nx * next.vy - ny * next.vx;
-        let [u, w] = from.drive.axis();
-        let across = nx * u + ny * w;
-        // Require both the motion and the body to be within about 25°
-        // of the tangent, including when reversing.
-        if along.abs() < 0.01 || -normal > 0.46 * along.abs() || across.abs() > 0.42 {
-            return None;
-        }
-        let roll = along - (0.38 * (-normal).max(0.)).copysign(along);
-        let vx = nx * normal.max(0.) - ny * roll;
-        let vy = ny * normal.max(0.) + nx * roll;
-        // Contact at the leading wheel straightens the chassis over the
-        // wheelbase. Limit yaw as for a free turn and retain pedal flags.
-        let align = across * (u * ny - w * nx) * (roll.abs() * DT / s.axles).min(1.);
-        let yaw = from.drive.yaw() - align.clamp(-MAX_YAW_RATE * DT, MAX_YAW_RATE * DT);
-        Some(canonicalize(PitState {
-            x: from.x + vx * DT,
-            y: from.y + vy * DT,
-            vx,
-            vy,
-            drive: Drive(next.drive).with_yaw(yaw).0,
-            ..next
-        }))
-    }
-}
-
 impl RoomMovement {
     pub fn parking(&self) -> &Parking {
         &self.parking
     }
 
     pub fn parking_bytes(&self) -> Vec<u8> {
-        if self.city.is_empty() {
+        if self.city.is_empty() && self.parking.0.is_empty() {
             Vec::new()
         } else {
             self.parking.pack()
@@ -488,254 +511,13 @@ impl RoomMovement {
         if from.kind().is_some() {
             self.parking.put(before);
         }
-        if to.kind().is_some() {
-            self.parking.take(to);
+        if let Some(v) = Vehicle::of(after) {
+            self.parking.take(v);
         }
         self.ground.truncate(self.curb);
         self.parking.install(&mut self.ground);
         true
     }
-
-    /// Walk clear of the parked footprint, trying both doors before the
-    /// ends. A narrow gap must never deposit the rider in a wall or a car.
-    pub fn leave_vehicle(&self, state: PitState) -> Option<PitState> {
-        let v = Vehicle::of(state)?;
-        let s = v.drive.kind()?.chassis();
-        let side = s.width + 0.58;
-        let end = s.half + 0.62;
-        for (along, left) in [
-            (0., side),
-            (0., -side),
-            (-end, 0.),
-            (end, 0.),
-            (-s.half * 0.6, side),
-            (-s.half * 0.6, -side),
-        ] {
-            let [x, y] = v.point(along, left);
-            if x.abs().max(y.abs()) < HALF - 0.42
-                && !self.ground.overlaps([x, y], 0.38, [0.1, 1.78], LAYER_PIECE)
-                && self
-                    .parking
-                    .0
-                    .iter()
-                    .all(|other| other.drive.id() == v.drive.id() || other.nearest(x, y) > 0.42)
-            {
-                return Some(canonicalize(PitState {
-                    x,
-                    y,
-                    ambient: state.ambient,
-                    travel: (state.travel & living::LIFT) | living::USING,
-                    ..Default::default()
-                }));
-            }
-        }
-        None
-    }
-
-    pub(super) fn road_step(&self, state: PitState, input: PitInput) -> Option<PitState> {
-        let use_key = input.buttons & PitInput::INTERACT != 0;
-        let toggle = use_key && state.travel & living::USING == 0;
-        let travel =
-            WHEELS | (state.travel & living::LIFT) | if use_key { living::USING } else { 0 };
-        let Some(v) = Vehicle::of(state) else {
-            if !toggle {
-                return None;
-            }
-            let v = self.parking.nearby(state)?;
-            return Some(canonicalize(PitState {
-                x: v.x,
-                y: v.y,
-                travel,
-                drive: v.drive.0,
-                ambient: state.ambient,
-                ..Default::default()
-            }));
-        };
-        let kind = v.drive.kind()?;
-        let s = kind.chassis();
-        if toggle && length(state.vx, state.vy) <= STOP && v.can_park() {
-            if let Some(next) = self.leave_vehicle(state) {
-                return Some(next);
-            }
-        }
-
-        let throttle = (input.my as f32 / 127.).clamp(-1., 1.);
-        let brake = input.attack() || input.jump() || use_key;
-        let hand = (input.buttons & PitInput::DASH != 0 || input.guard()) && kind.enclosed();
-        let [fx, fy] = v.drive.axis();
-        // Steering changes the direction of travel. Keep the measured
-        // road speed through a rolling turn, including the lateral motion
-        // of the body centre about the rear contact patch.
-        let speed = length(state.vx, state.vy).copysign(state.vx * fx + state.vy * fy);
-        let opposed = speed.abs() > 0.05 && speed * throttle < 0.;
-        let pressure = throttle.abs();
-        let slowing = brake || hand || opposed;
-        let target = if slowing {
-            0.
-        } else if throttle < 0. {
-            throttle * s.reverse
-        } else {
-            throttle * s.speed
-        };
-        let coasting = target.abs() < 0.01 || speed.abs() > target.abs();
-        let rate = if hand {
-            0.69 * s.brakes
-        } else if brake {
-            s.brakes
-        } else if opposed {
-            s.brakes * pressure
-        } else if coasting {
-            s.drag + speed * speed * 0.0036
-        } else if throttle < 0. {
-            pressure * s.pull.min(2.7)
-        } else {
-            pressure * s.pull * (1. - 0.62 * (speed / s.speed).powi(2)).max(0.1)
-        };
-        let initial_speed = speed.abs();
-        let speed = approach(speed, target, rate * DT);
-        // A/D (positive stick right) turn the front wheel, never the camera.
-        // The wheel eases to lock and self-centres. Speed progressively
-        // limits curvature; a locked rear axle breaks lateral traction.
-        let wheel = approach(
-            v.drive.steer(),
-            -(input.mx as f32 / 127.).clamp(-1., 1.),
-            s.response * DT,
-        );
-        let angle = wheel * s.lock;
-        // A bicycle model. The rear contact rolls along the chassis,
-        // the front along the steered wheel. At the midpoint the tangent
-        // is different from either. Rotating about the centre would drive
-        // the rear corner through the kerb before a parked car could leave.
-        let rear = match kind {
-            Kind::Skateboard | Kind::Skates => 0., // symmetric carving
-            _ => 0.5 * s.axles,
-        };
-        let curvature = libm::tanf(angle) / s.axles;
-        let path = curvature / (1. + (curvature * rear).powi(2)).sqrt();
-        // Braking and turning share the tyre contact patch. Locking the
-        // rear axle with the handbrake allows more yaw but less side force.
-        let available = s.grip * if slowing { 0.74 } else { 1. };
-        let limit = if hand { s.grip * 1.37 } else { available };
-        let max_turn = (limit / speed.abs().max(0.5)).min(MAX_YAW_RATE);
-        let yaw_rate = (speed * path).clamp(-max_turn, max_turn);
-        let mut drive = Drive::new(v.drive.id(), v.drive.yaw() + yaw_rate * DT, wheel);
-        let [fx, fy] = drive.axis();
-        let sin = if speed.abs() > 0.01 {
-            rear * yaw_rate / speed
-        } else {
-            0.
-        };
-        let cos = (1. - sin * sin).max(0.).sqrt();
-        let (u, w) = (fx * cos - fy * sin, fy * cos + fx * sin);
-        // Deceleration scales the entire velocity vector before tyre
-        // grip bends it. Keeping full lateral speed under braking could
-        // push the vehicle outwards even on an initially straight path.
-        let retained = (speed.abs() / initial_speed.max(0.001)).min(1.);
-        let lateral = (state.vy * u - state.vx * w) * retained;
-        let grip = if hand { s.grip * 0.19 } else { available };
-        let slip = approach(lateral, 0., grip * DT).clamp(-speed.abs(), speed.abs());
-        let motion = (speed * speed - slip * slip).max(0.).sqrt().copysign(speed);
-        let vx = motion * u - slip * w;
-        let vy = motion * w + slip * u;
-        drive.0 |= (u32::from(slowing) << 29)
-            | (u32::from(!slowing && throttle.abs() > 0.05) << 30)
-            | (u32::from(hand && slip.abs() > 0.18) << 31);
-        let next = canonicalize(PitState {
-            x: state.x + vx * DT,
-            y: state.y + vy * DT,
-            vx,
-            vy,
-            drive: drive.0,
-            travel,
-            ambient: state.ambient,
-            ..Default::default()
-        });
-        // Sweep both the intended path and any deflected path. A scrape
-        // along the kerb still has to clear parked cars, posts and gates.
-        let sweep = |end: PitState| {
-            let target = Drive(end.drive);
-            let angle = (target.yaw() - v.drive.yaw() + PI).rem_euclid(TAU) - PI;
-            let dx = end.x - v.x;
-            let dy = end.y - v.y;
-            let distance = length(dx, dy) + angle.abs() * s.half;
-            let n = (distance / 0.16).ceil().max(1.) as u32;
-            (1..=n).find_map(|i| {
-                let t = i as f32 / n as f32;
-                let at = Vehicle {
-                    drive: if i == n {
-                        target
-                    } else {
-                        Drive::new(target.id(), v.drive.yaw() + angle * t, wheel)
-                    },
-                    x: v.x + dx * t,
-                    y: v.y + dy * t,
-                };
-                self.road_contact(v, at, kind, s)
-            })
-        };
-        if let Some(contact) = sweep(next) {
-            if let Some(slide) = contact.glance(v, next, s).filter(|&p| sweep(p).is_none()) {
-                return Some(slide);
-            }
-            // Keep steering authority while stopped so the driver can back
-            // out of a tight corner without rotating through the obstacle.
-            let stop = Drive::new(drive.id(), v.drive.yaw(), wheel).0 | (1 << 29);
-            return Some(canonicalize(PitState {
-                vx: 0.,
-                vy: 0.,
-                drive: stop,
-                travel,
-                ..state
-            }));
-        }
-        Some(next)
-    }
-
-    fn road_contact(&self, from: Vehicle, v: Vehicle, kind: Kind, s: Chassis) -> Option<Contact> {
-        if self
-            .parking
-            .0
-            .iter()
-            .any(|&p| p.drive.id() != v.drive.id() && v.blocked_by(Some(from), p))
-        {
-            return Some(Contact::Solid);
-        }
-        let limit = if kind.enclosed() { KERB + 0.04 } else { 4.5 };
-        // Leave enough room for the driver to get out at the city gate.
-        let edge = HALF - s.width - 0.22;
-        let closed = |coord: f32, plus, minus| {
-            coord.abs() > edge && self.open & if coord > 0. { plus } else { minus } == 0
-        };
-        for p @ [x, y] in v.probes(s) {
-            if closed(x, 1, 2)
-                || closed(y, 4, 8)
-                || self
-                    .ground
-                    .overlaps(p, s.width, [0.09, s.height.max(1.8)], LAYER_PIECE)
-            {
-                return Some(Contact::Solid);
-            }
-            // The gradient of the rounded pavement corner shared with the
-            // road shader. On a straight it reduces to one axis.
-            let dx = (limit + 1. - x.abs()).max(0.);
-            let dy = (limit + 1. - y.abs()).max(0.);
-            let distance = length(dx, dy);
-            if distance < 1. + s.width {
-                if distance < 0.0001 {
-                    return Some(Contact::Solid);
-                }
-                return Some(Contact::Kerb([
-                    -x.signum() * dx / distance,
-                    -y.signum() * dy / distance,
-                ]));
-            }
-        }
-        None
-    }
-}
-
-fn approach(from: f32, to: f32, step: f32) -> f32 {
-    from + (to - from).clamp(-step, step)
 }
 
 #[cfg(test)]

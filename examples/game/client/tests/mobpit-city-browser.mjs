@@ -116,3 +116,33 @@ test('the market material switch follows the GPU upload and survives a renderer 
 		await h.stop();
 	}
 });
+
+test('the Guild Hall doors swing both ways and latch after the visitor clears the opening', { timeout: 100_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await enter(h, 'HallVisitor');
+		await walk(page, 11, 2);
+		await page.waitForFunction(() => window.mobpit.renderer.streetPose()[12] === 0);
+		await page.evaluate(() => {
+			window.hallSounds = new Set();
+			const listen = () => {
+				const frame = window.mobpit.renderer.soundFrame();
+				for (const i of [99, 104, 109]) {
+					if (frame[i] && [7, 8].includes(frame[i + 1]) && frame[i + 3] < 5) window.hallSounds.add(frame[i + 1]);
+				}
+				if (window.hallSounds.size < 2) requestAnimationFrame(listen);
+			};
+			listen();
+		});
+		for (const [threshold, beyond] of [[4.23, 8], [5.93, 2]]) {
+			await walk(page, 11, threshold);
+			await page.waitForFunction(() => window.mobpit.renderer.streetPose()[12] > 0);
+			await walk(page, 11, beyond);
+			await page.waitForFunction(() => window.mobpit.renderer.streetPose()[12] === 0);
+		}
+		await page.waitForFunction(() => window.hallSounds.has(7) && window.hallSounds.has(8));
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});

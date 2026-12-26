@@ -6,7 +6,7 @@ use game_sim::mobpit::city::{self, Building, CitySolid, Damage, Part, Trade, DOO
 use std::ops::Range;
 
 mod fittings;
-mod fixtures;
+pub(crate) mod fixtures;
 mod street;
 
 #[derive(Clone, Default)]
@@ -505,11 +505,8 @@ pub(super) fn build(
     m.top(&ring([0., 0.012, 0.], 20., 20.), [0.5, 0.465, 0.415]);
     finish(first..m.materials.len(), STREET);
     let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
-    if !state.skyline() {
-        fixtures::place(m, state.near());
-        if (ctx.x + ctx.y) % 2 == 0 {
-            street::garlands(m, &buildings, &state.damage);
-        }
+    if !state.skyline() && (ctx.x + ctx.y) % 2 == 0 {
+        street::garlands(m, &buildings, &state.damage);
     }
     for b in buildings {
         let dye = match b.trade {
