@@ -8,7 +8,10 @@ publish = false
 crate-type = ["cdylib"]
 [dependencies]
 distributed = { path = "../..", default-features = false, features = ["gateway-worker"] }
+# Keep the Worker SDK and its generated bindings on the same release.
 worker = "=0.8.5"
+worker-macros = "=0.8.5"
+worker-sys = "=0.8.5"
 serde_json = "1"
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false
