@@ -1,7 +1,61 @@
 //! A street population independent of the combat roster. A block seed
-//! chooses clothes, build, pace and phase. The replicated world clock keeps
-//! the same person at the same crossing on a late join, with no agent rows.
-use game_sim::{grid, mobpit::PitRoomContext, vesper::*};
+//! chooses clothes, build, pace and phase. Start on the replicated world
+//! clock. A walker who waits for traffic eases back onto that schedule.
+use game_sim::{
+    grid,
+    mobpit::{street::Vehicle, PitRoomContext},
+    vesper::*,
+};
+
+/// A driver's swept footprint in room-local metres. Resolve both axes in
+/// chassis space so a turning lorry blocks the crossing with its tail too.
+pub(crate) struct Traffic {
+    origin: [f32; 2],
+    axis: [f32; 2],
+    size: [f32; 2],
+    motion: [f32; 2],
+}
+
+impl Traffic {
+    pub fn new(v: Vehicle, vx: f32, vy: f32) -> Self {
+        let shape = v.drive.kind().unwrap().chassis();
+        Self {
+            origin: [v.x, v.y],
+            axis: v.drive.axis(),
+            size: [shape.half + 0.32, shape.width + 0.32],
+            motion: [vx, vy],
+        }
+    }
+
+    fn blocks(&self, w: Walk, pace: f32, horizon: f32) -> bool {
+        let dx = w.x - self.origin[0];
+        let dy = w.y - self.origin[1];
+        let vx = w.vx * pace - self.motion[0];
+        let vy = w.vy * pace - self.motion[1];
+        let [u, v] = self.axis;
+        let mut enter = 0f32;
+        let mut exit = horizon;
+        for (gap, speed, reach) in [
+            (dx * u + dy * v, vx * u + vy * v, self.size[0]),
+            (dy * u - dx * v, vy * u - vx * v, self.size[1]),
+        ] {
+            if speed.abs() < 0.0001 {
+                if gap.abs() > reach {
+                    return false;
+                }
+            } else {
+                let a = (-reach - gap) / speed;
+                let b = (reach - gap) / speed;
+                enter = enter.max(a.min(b));
+                exit = exit.min(a.max(b));
+                if enter > exit {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Person {
@@ -10,6 +64,8 @@ pub(crate) struct Person {
     pub physique: u32,
     seed: u32,
     slot: u32,
+    last: f64,
+    delay: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -83,10 +139,62 @@ impl Person {
             physique,
             seed,
             slot,
+            last: f64::NEG_INFINITY,
+            delay: 0.,
         }
     }
 
-    pub fn at(self, seconds: f64) -> Walk {
+    /// Do not let late joins put someone inside a car parked across the
+    /// zebra stripes. On subsequent frames change only the pace, never snap
+    /// a walker to the other side of a vehicle.
+    pub fn walk(&mut self, seconds: f64, traffic: &[Traffic]) -> Walk {
+        let dt = seconds - self.last;
+        self.last = seconds;
+        if !(0.0..=0.65).contains(&dt) {
+            self.delay = 0.;
+            for _ in 0..32 {
+                let w = self.at(seconds - self.delay);
+                if !traffic.iter().any(|v| v.blocks(w, 0., 0.)) {
+                    break;
+                }
+                self.delay += 0.25;
+            }
+        } else {
+            let w = self.at(seconds - dt - self.delay);
+            let pace = self.pace(w, traffic);
+            self.delay += dt * (1. - f64::from(pace));
+            if self.delay.abs() < 0.0001 {
+                self.delay = 0.;
+            }
+        }
+        let mut w = self.at(seconds - self.delay);
+        let pace = self.pace(w, traffic);
+        w.vx *= pace;
+        w.vy *= pace;
+        w
+    }
+
+    fn pace(self, w: Walk, traffic: &[Traffic]) -> f32 {
+        let recover = 1. + (self.delay as f32 * 0.5).clamp(-0.2, 0.18);
+        if w.vx == 0. && w.vy == 0. {
+            return 1. + (self.delay as f32).clamp(-0.5, 0.8);
+        }
+        // Look both ways before stepping off the kerb. If already in
+        // a driver's path, clear the lane instead of freezing in it.
+        let verge =
+            self.slot >= 8 && w.x * w.vx + w.y * w.vy < 0. && w.x.abs().min(w.y.abs()) > 3.35;
+        let ahead = if verge { 3.2 } else { 1. };
+        if !traffic.iter().any(|v| v.blocks(w, recover, ahead)) {
+            return recover;
+        }
+        if traffic.iter().any(|v| v.blocks(w, 0., ahead)) {
+            1.55
+        } else {
+            0.
+        }
+    }
+
+    fn at(self, seconds: f64) -> Walk {
         let s = self.slot;
         let velocity = 0.943 + 0.521 * grid::unit(self.seed);
         let wait = 1.6 + f64::from(grid::unit(grid::hash32(self.seed))) * 3.1;
@@ -135,6 +243,47 @@ impl Person {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn car(x: f32, y: f32, vx: f32) -> Traffic {
+        let drive = game_sim::mobpit::street::Drive::new(121, std::f32::consts::PI, 0.);
+        Traffic::new(Vehicle { drive, x, y }, vx, 0.)
+    }
+
+    #[test]
+    fn wait_for_an_approaching_car_then_cross_and_rejoin_the_shared_clock() {
+        let mut walker = Person::new(0, 8);
+        let mut prior = walker.at(0.);
+        for i in 0..=900 {
+            let t = f64::from(i) / 30.;
+            let moving = car(18. - 8. * t as f32, -1.8, -8.);
+            let w = walker.walk(t, std::slice::from_ref(&moving));
+            assert!(!moving.blocks(w, 0., 0.));
+            assert!((w.y - prior.y).abs() < 0.08);
+            if t <= 1. {
+                assert_eq!((w.y, w.vy), (-3.69, 0.));
+            }
+            if i == 220 {
+                assert!(w.y > 0.);
+            }
+            prior = w;
+        }
+        assert!(walker.delay.abs() < 0.01);
+    }
+
+    #[test]
+    fn a_parked_vehicle_can_block_a_crossing_even_on_a_late_join() {
+        let mut walker = Person::new(0, 8);
+        let parked = car(4.731, 0., 0.);
+        for i in 0..=120 {
+            let w = walker.walk(4. + f64::from(i) / 30., std::slice::from_ref(&parked));
+            assert!(!parked.blocks(w, 0., 0.));
+            assert_eq!(w.vy, 0.);
+        }
+        for i in 1..=150 {
+            walker.walk(8. + f64::from(i) / 30., &[]);
+        }
+        assert!(walker.walk(13., &[]).y > 1.);
+    }
+
     #[test]
     fn the_same_block_has_the_same_unarmed_neighbours_on_both_browsers() {
         let ctx = PitRoomContext {

@@ -2,12 +2,12 @@
 //! game_sim. The renderer only owns articulation and the view.
 use super::*;
 use crate::audio_layout as sound;
-use crate::traffic::{Ride, Style};
+use crate::traffic::{neighbours::Traffic, Ride, Style};
 use distributed_game_three::three_rs_wasm::{
     material::MeshStandardMaterial, shadow::ShadowProgram,
 };
 use game_sim::mobpit::{
-    street::{Drive, Kind},
+    street::{Drive, Kind, Vehicle},
     PitState,
 };
 
@@ -250,7 +250,7 @@ impl Inner {
         self.street.name = drive.kind().map(Kind::name);
         self.street.seam = local.is_some_and(|e| {
             drive.kind().is_some()
-                && !game_sim::mobpit::street::Vehicle {
+                && !Vehicle {
                     drive,
                     x: e.x,
                     y: e.y,
@@ -278,14 +278,27 @@ impl Inner {
         }
         let mut crowd = Vec::new();
         if active {
-            for (&(x, y), room) in &self.rooms {
+            let mut traffic = Vec::new();
+            let driving = frames.len();
+            for (&(x, y), room) in &mut self.rooms {
                 if room.layout.city.is_empty() || (x - rx).abs().max((y - ry).abs()) > 1 {
                     continue;
                 }
                 let base = Vector3::new((x - rx) as f64 * 40., 0.018, -((y - ry) as f64 * 40.));
+                traffic.clear();
+                for f in &frames[..driving] {
+                    let offset = f.at - base;
+                    let v = Vehicle {
+                        drive: f.drive,
+                        x: offset.x as f32,
+                        y: -offset.z as f32,
+                    };
+                    traffic.push(Traffic::new(v, f.vx, f.vy));
+                }
                 for v in &room.parking.0 {
                     let pos = base + Vector3::new(v.x.into(), 0., -f64::from(v.y));
                     if !taken.contains(&v.drive.id()) && pos.distance(self.follow) < 45. {
+                        traffic.push(Traffic::new(*v, 0., 0.));
                         frames.push(Frame {
                             drive: v.drive,
                             at: pos,
@@ -299,8 +312,8 @@ impl Inner {
                 if self.environment.is_none() || self.avatars.is_none() {
                     continue;
                 }
-                for (i, citizen) in room.residents.iter().enumerate() {
-                    let walk = citizen.at(self.clock.seconds);
+                for (i, citizen) in room.residents.iter_mut().enumerate() {
+                    let walk = citizen.walk(self.clock.seconds, &traffic);
                     let location = base + Vector3::new(walk.x.into(), 0., -f64::from(walk.y));
                     let distance = location.distance(self.follow);
                     if distance > 26. {
