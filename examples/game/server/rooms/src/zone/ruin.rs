@@ -595,11 +595,39 @@ impl Ruin {
 
     /// A new bed invalidates Rapier's static heightfield. Loose stones in
     /// the disturbed area lose support even if they had gone to sleep.
-    pub(super) fn undermine(&mut self, at: V3, by: Killer) {
+    pub(super) fn undermine(&mut self, before: &Colliders, after: &Colliders, by: Killer) {
         self.tumble = None;
-        let reach = rooms::earth::RADIUS * 2. + rooms::TERRAIN_CELL;
-        let bounds = [-reach, reach].map(|d| [at[0] + d, at[1] + d, at[2] + d]);
+        if self.loose.is_empty() {
+            return;
+        }
+        let (Some(old), Some(new)) = (before.terrain(), after.terrain()) else {
+            return;
+        };
+        let (width, _) = old.size();
+        let cell = old.cell();
+        // One lowered vertex changes the triangles in the four incident
+        // quads. Wake only the stones over them, leaving nearby piles and
+        // their kill attribution alone.
+        let mut bounds = NOTHING;
+        let mut dropped = Vec::new();
+        for (i, (&a, &b)) in old.samples().iter().zip(new.samples()).enumerate() {
+            if b >= a {
+                continue;
+            }
+            let x = old.min()[0] + (i % width) as f32 * cell;
+            let y = old.min()[1] + (i / width) as f32 * cell;
+            let patch = grown([[x, y, b], [x, y, a]], cell);
+            bounds = around(bounds, patch);
+            dropped.push(patch);
+        }
         self.stir(bounds, |_, stone| {
+            let [lo, hi] = stone.bounds;
+            if !dropped
+                .iter()
+                .any(|[a, b]| (0..3).all(|k| lo[k] < b[k] && a[k] < hi[k]))
+            {
+                return false;
+            }
             stone.by = by.clone();
             true
         });
@@ -1355,6 +1383,37 @@ mod tests {
         assert!(heavy.0 > 1.5 * light.0 && heavy.1 > light.1 + 5);
         assert!(drop(60, 2.).1 > light.1 + 5 && drop(60, 0.1).1 < light.1 / 2 + 1);
         assert!((20..40).contains(&light.1));
+    }
+
+    #[test]
+    fn only_rubble_over_lost_support_wakes_and_drops_to_the_new_bed() {
+        let mut ruin = ruin();
+        for x in [0., 3.] {
+            let mut piece = stone(&ruin, 60, [x, 5., 0.27], [0.; 3]);
+            piece.rest();
+            ruin.add(piece);
+        }
+        let after = Colliders::new().with_terrain(
+            Heightfield::new([-20., -20.], 0.5, 81, 81, |x, y| {
+                (0.55 * x.hypot(y - 5.) - 0.97).min(0.1)
+            }),
+            1,
+        );
+        let old = flat();
+        let untouched = ruin.loose.values().next_back().unwrap().at;
+        ruin.undermine(&old, &after, Killer::Here(PlayerId(7)));
+        let mut pieces = ruin.loose.values();
+        assert_ne!(pieces.next().unwrap().moving, 0);
+        assert_eq!(pieces.next().unwrap().moving, 0);
+        for _ in 0..450 {
+            ruin.advance(&after, &[]);
+            if !ruin.restless() {
+                break;
+            }
+        }
+        assert!(!ruin.restless());
+        assert!(ruin.loose.values().any(|s| s.at[2] < -0.35));
+        assert!(ruin.loose.values().any(|s| s.at == untouched));
     }
 
     #[test]

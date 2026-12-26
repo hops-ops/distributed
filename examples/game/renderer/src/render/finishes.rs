@@ -247,7 +247,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         // separately animated steel tools keep their own thermal materials.
         for handle in rooms.values().flat_map(|room| {
             room.structure
-                .into_iter()
+                .iter()
+                .map(|m| m.node)
                 .chain(room.foundry.as_ref().map(|foundry| foundry.foundation))
         }) {
             let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;

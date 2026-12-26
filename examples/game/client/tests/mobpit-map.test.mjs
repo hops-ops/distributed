@@ -279,6 +279,25 @@ test('resident survey corners, ice cells and landmarks use north-up world metres
 	assert.equal(parseRoomSurveys('{'), undefined);
 });
 
+test('a dry cut changes the relief without inventing water and a breach floods the same triangle', async () => {
+	const { parseRoomSurveys, rasterKey } = await import('../src/mobpit/map-survey.ts');
+	const base = { minX: -20, minY: -20, cell: 20, nx: 3, ny: 3, heights: Array(9).fill(0) };
+	const read = earth => parseRoomSurveys(JSON.stringify([
+		{ x: 0, y: 0, levels: [-0.3, -0.3, -0.3, -0.3], ice: '0'.repeat(64), earth }
+	]))[0];
+	const dry = read([[4, -1.4]]), wet = read([[4, 1.4]]);
+	assert.notEqual(rasterKey(dry), rasterKey(wet));
+	assert.equal(surveyPoint(base, 0, 0, dry.earth).height, Math.fround(-1.4));
+	assert.equal(surveyPoint(base, 5, -5, dry.earth).dry, true);
+	assert.equal(surveyPoint(base, 15, -15, dry.earth).height, 0);
+	assert.equal(surveyPoint(base, 0, 0).height, 0);
+	const center = MAP_TILE_SIZE / 2;
+	const raster = survey => rasterTopography(base, 3, MAP_TILE_SIZE, survey);
+	assert.equal(water(raster(dry), center, center), false);
+	assert.equal(water(raster(wet), center, center), true);
+	assert.equal(read([[4, 44]]).earth, undefined);
+});
+
 test('rising live water recolors the exact bed, and ice cells never cover dry land or holes', () => {
 	const half = PIT_WORLD.half;
 	const terrain = { minX:-half, minY:-half, cell:half, nx:3, ny:3,

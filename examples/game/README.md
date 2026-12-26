@@ -560,7 +560,8 @@ one celld chose.
 
 Controls: WASD / stick move (predicted by `pit_step`, the Rust step as
 WASM), **Space** attack (120° cone, 2.2 m), **R** / click / RT fire the
-laser, **E** dash, **Q** jump, **V** first-person view, **O** debug
+laser, **Z** / Y / Triangle fire an impact charge in WebGPU,
+**E** dash, **Q** jump, **V** first-person view, **O** debug
 overlay, **P** prediction, **G** server ghost (see the network panel
 under [Run](#run)).
 
@@ -638,6 +639,18 @@ move, so a left drag turns the camera without shooting. Walls stop it at any hei
 it never clears a wall into the next room); through a doorway or an open
 side it carries on into the next room (`PitMessage::LaserLeg`), which
 resolves the rest against its own mobs and credits you for a kill.
+
+**Impact charges.** In [this riverside room](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.5.4&toward=west&hour=10.5&weather=clear&season=summer&grass=lush),
+press **Z** to blast a crater five metres ahead. Wait for the dust to clear
+and fire again to reach groundwater. Turn the camera to join cuts into a
+trench. In first person (**V**), aim at the ground with the crosshair
+within 22 m. The first solid surface stops the charge. Cover shields mobs,
+loose stones can lose their support and the laser shares the cooldown.
+
+The room [excavates the voxels](server/sim/src/mobpit/earth.rs) and sends
+the settled depths to players and observers. Their movement, laser sights
+and combat warnings follow the new surface. Depths survive room sleep.
+Only players present at impact see the blast and hear it.
 
 **Crossing rooms** (`server/rooms/src/zone/cross.rs`). A mob chasing you
 when you leave follows you through the same side, and a mob you shoot

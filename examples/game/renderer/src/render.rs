@@ -1262,10 +1262,11 @@ struct RoomChunk {
     /// Light from a black hole, a crystal hollow or the lamps of the temple.
     beacons: Vec<fire::Beacon>,
     city_lights: Vec<fire::Beacon>,
-    structure: Option<Object3D>,
+    structure: Option<excavation::Masonry>,
     tree_cover: Option<tree_cover::TreeCover>,
     avalanche: Option<crate::fissure::Avalanche>,
     placements: Vec<Root>,
+    cover_cut: bool,
     beds: seabed::Beds,
     fields: habitat::FieldPlan,
     grass: habitat::grass::Survey,
@@ -1350,18 +1351,20 @@ impl RoomChunk {
             .as_ref()
             .is_none_or(|plan| plan.authored != authored)
         {
-            let mut plan = crate::architecture::settlement_plan(
+            let plan = crate::architecture::settlement_plan(
                 &self.context,
                 &self.layout,
                 self.original.as_ref().unwrap_or(&self.terrain),
                 &self.living.sites,
                 authored,
             );
-            plan.cuts.clone_from(&self.cuts);
             self.settlement = Some(plan);
         }
         if let Some(plan) = &mut self.settlement {
             plan.city.clone_from(&self.city);
+            if !self.layout.city.is_empty() {
+                plan.cuts.clone_from(&self.cuts);
+            }
         }
     }
 
@@ -1375,14 +1378,17 @@ impl RoomChunk {
     ) -> Result<(), String> {
         self.ensure_settlement();
         let plan = self.settlement.as_ref().expect("surveyed settlement");
-        let (hearths, masonry, tree_cover) = env.room(gpu, group, self, plan)?;
-        if let Some(old) = self.structure.replace(masonry) {
+        let (hearths, mut masonry, tree_cover) = env.room(gpu, group, self, plan)?;
+        if let Some(old) = self.structure.take() {
             // Only city blocks take this path. They have no separate
             // tree canopy or hearth draw. Street trees are in the batch.
             debug_assert!(!self.layout.city.is_empty());
             debug_assert!(self.tree_cover.is_none() && self.hearths.flames.is_none());
-            gpu.dispose(old).map_err(|e| e.to_string())?;
+            // Loose soil is separate from the block and its detail level.
+            masonry.fragments = old.fragments;
+            gpu.dispose(old.node).map_err(|e| e.to_string())?;
         }
+        self.structure = Some(masonry);
         self.tree_cover = tree_cover;
         self.hearths = hearths;
         self.refresh_city_lights();
@@ -1522,7 +1528,7 @@ impl RoomChunk {
                 group,
                 &self.context,
                 &self.layout,
-                &self.terrain,
+                self.original.as_ref().unwrap_or(&self.terrain),
                 &env.cover,
             )?);
             self.foundry = foundry::Foundry::new(
@@ -1540,6 +1546,9 @@ impl RoomChunk {
                 &self.terrain,
             )?);
             self.landscape = Some(group);
+            if !self.cuts.is_empty() {
+                self.refresh_supports(gpu, env)?;
+            }
         }
         if let Some(trees) = &mut self.tree_cover {
             let season = env.cycle.plant_season();
@@ -1591,7 +1600,8 @@ impl RoomChunk {
         let growth = self.living.cover_due() && self.pending_cover.is_none();
         let replant = self.planting != vegetation.preset
             || self.placement_authored != Some(self.living.authored);
-        let ready = !growth && !replant && self.foliage == Some((detail, season));
+        let ready =
+            !growth && !replant && !self.cover_cut && self.foliage == Some((detail, season));
         if ready && self.pending_cover.is_none() {
             return Ok(());
         }
@@ -1607,10 +1617,12 @@ impl RoomChunk {
                 let sites = self.living.sites;
                 let roads = &self.settlement.as_ref().expect("surveyed settlement").roads;
                 let ledges = sites.ledge().collect::<Vec<_>>();
+                // Keep seeds, parcels and routes where they were planted.
+                // Clip disturbed furrows and crowns when building the cover.
                 self.fields = habitat::FieldPlan::survey(
                     &self.context,
                     &self.layout,
-                    &self.terrain,
+                    self.original.as_ref().unwrap_or(&self.terrain),
                     &sites,
                     roads,
                     vegetation.preset,
@@ -1619,12 +1631,15 @@ impl RoomChunk {
                     self.grass = habitat::grass::Survey::new(
                         &self.context,
                         &self.layout,
-                        &self.terrain,
+                        self.original.as_ref().unwrap_or(&self.terrain),
                         plan,
                         &sites,
                         &self.fields,
                         coast,
                     );
+                    if !self.cuts.is_empty() {
+                        self.grass.excavate(&self.terrain, &self.cuts);
+                    }
                 }
                 let surrounding = if habitat::field_profile(vegetation.preset).is_some() {
                     None
@@ -1640,7 +1655,7 @@ impl RoomChunk {
                 );
                 self.placements.retain(|r| {
                     let (x, y) = (r.position[0], r.position[2]);
-                    if self.cuts.disturbed(x, y) || self.fields.contains([x, y], 0.45) {
+                    if self.fields.contains([x, y], 0.45) {
                         return false;
                     }
                     let dry = -crate::hydrology::water_depth(r.position[1]);
@@ -1692,10 +1707,14 @@ impl RoomChunk {
                 });
                 self.planting = vegetation.preset;
                 self.placement_authored = Some(self.living.authored);
-                self.beds.survey(gpu, &mut self.placements)?;
             }
+            self.cover_cut = false;
             self.foliage = Some((detail, season));
             let mut roots = self.placements.clone();
+            if !self.cuts.is_empty() {
+                roots.retain(|r| !self.cuts.disturbed(r.position[0], r.position[2]));
+            }
+            self.beds.survey(gpu, &mut roots)?;
             if let Some(p) = self.living.sites.tree {
                 let mut tree = habitat::bearing_tree(&self.context, &self.terrain, p);
                 tree.state.fruit = self.living.crops[3];
@@ -1718,6 +1737,7 @@ impl RoomChunk {
                 detail,
                 season,
                 &self.living.scars,
+                &self.cuts,
             );
             if let Some(coast) = &self.coast {
                 let ctx = &self.context;
@@ -2603,6 +2623,7 @@ impl Inner {
             layout,
             settlement: None,
             placements: Vec::new(),
+            cover_cut: false,
             beds: seabed::Beds::default(),
             fields: habitat::FieldPlan::default(),
             grass: habitat::grass::Survey::default(),
@@ -3298,7 +3319,11 @@ impl Inner {
                 };
                 if let Some((positions, indices)) =
                     body.strike
-                        .update(&context, entity.x, entity.y, entity.face)
+                        .update(&context, entity.x, entity.y, entity.face, |owner, p| {
+                            self.rooms
+                                .get(&(owner.x, owner.y))
+                                .map_or(game_sim::mobpit::drainage::BASIN.level(), |r| r.stage(p))
+                        })
                 {
                     let uvs = vec![0.; positions.len() / 3 * 2];
                     if let NodeKind::Mesh(mesh) = &mut node.kind {
@@ -4092,7 +4117,10 @@ impl Inner {
                         self.clock.seconds,
                         room.living.field,
                         distance,
-                        (&room.layout, &room.terrain),
+                        (
+                            &room.layout,
+                            room.original.as_ref().unwrap_or(&room.terrain),
+                        ),
                         reef::Presence {
                             room_origin: root,
                             swimmer,

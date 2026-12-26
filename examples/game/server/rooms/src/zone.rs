@@ -2141,8 +2141,8 @@ impl MobPit {
                     );
                 }
                 let (sx, sy) = (f32::from(input.mx), f32::from(input.my));
-                if input.aims() && input.yaw.is_finite() {
-                    // First person: you face where you look.
+                if (input.aims() || input.charge()) && input.yaw.is_finite() {
+                    // Face the target when placing a charge in orbit view, too.
                     p.face = input.yaw;
                 } else if sx * sx + sy * sy > 20.0 * 20.0 {
                     p.face = sy.atan2(sx);

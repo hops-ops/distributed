@@ -4,7 +4,7 @@ use game_sim::mobpit::roads::{tile_center, TILE, TILES};
 
 mod paving;
 pub(crate) use game_sim::mobpit::roads::RoadNetwork;
-pub(crate) use paving::Dressing;
+pub(crate) use paving::{Dressing, Footings};
 
 pub(super) fn pave(
     plan: &SettlementPlan,
@@ -13,20 +13,7 @@ pub(super) fn pave(
     palette: &Palette,
     seed: u32,
 ) -> Dressing {
-    let road = &plan.roads;
-    if plan.cuts.is_empty() {
-        return paving::emit(road, mesh, terrain, palette, seed);
-    }
-    // Cut the tile mask before fitting slabs. Intact stones keep their
-    // irregular joints up to the broken edge instead of spanning a void.
-    let mut tiles = road.tiles().to_vec();
-    for (i, tile) in tiles.iter_mut().enumerate().filter(|(_, t)| **t != 0) {
-        let [x, y] = tile_center(i);
-        if plan.cuts.disturbed(x, y) {
-            *tile = 0;
-        }
-    }
-    paving::emit_tiles(&tiles, road.plaza(), mesh, terrain, palette, seed)
+    paving::emit(&plan.roads, mesh, terrain, palette, seed)
 }
 
 fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -69,6 +56,59 @@ mod tests {
             ny: n,
             heights,
         }
+    }
+
+    #[test]
+    fn a_crater_breaks_the_road_without_rerouting_the_approaches() {
+        use game_sim::mobpit::{living::Sites, RoomMovement};
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 4,
+            y: 0,
+        };
+        let mut room = RoomMovement::new(ctx);
+        let layout = pit_room(&ctx);
+        let ground = room.terrain();
+        let sites = Sites::new(&ctx, &layout, &ground);
+        let plan = settlement_plan(&ctx, &layout, &ground, &sites, false);
+        let mut mesh = Architecture::default();
+        let mut footings = pave(
+            &plan,
+            &mut mesh,
+            &ground,
+            &Palette::for_region(Region::Meadow),
+            9,
+        )
+        .footings;
+        let [x, y] = [-0.5, 4.5];
+        let point = |&i: &u32| {
+            let i = i as usize * 3;
+            [mesh.positions[i], mesh.positions[i + 2]]
+        };
+        let near = |p: [f32; 2]| distance(p, [x, y]) < 1.3;
+        assert!(mesh.indices.iter().map(point).any(near));
+        assert!(room.excavate([x, y, ground.surface(x, y).unwrap().0]));
+        let after = footings.recut(&mesh.indices, room.cuts()).unwrap();
+        let rubble = scree::fragments(&ctx, layout.biome, &room.terrain(), room.cuts());
+        assert!(!rubble.indices.is_empty());
+        assert!(!after.iter().map(point).any(near));
+        let far = |indices: &[u32]| {
+            indices
+                .iter()
+                .copied()
+                .filter(|i| {
+                    let [x, z] = point(i);
+                    x.abs().max(z.abs()) > 16.
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!far(&after).is_empty());
+        assert_eq!(far(&mesh.indices), far(&after));
+        assert!(footings.recut(&after, room.cuts()).is_none());
+        assert_eq!(
+            footings.recut(&after, &Default::default()).unwrap(),
+            mesh.indices
+        );
     }
 
     #[test]

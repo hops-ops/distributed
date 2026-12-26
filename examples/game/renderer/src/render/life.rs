@@ -970,6 +970,10 @@ struct ChartTile {
     smithy: Option<[f32; 2]>,
     fall: Option<[f32; 2]>,
     vent: Option<[f32; 2]>,
+    /// Disturbed post indices and signed metres removed. Negative values
+    /// mark sealed vertices that cannot carry water or ice.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    earth: Vec<(usize, f32)>,
     /// Sparse local anchors with three-bit heat and damage as seen in play.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     burns: Vec<([f32; 2], u8, u8)>,
@@ -1004,6 +1008,11 @@ impl Clock {
                 smithy: life.sites.smithy,
                 fall: room.waterfall.as_ref().and_then(cascade::RoomCascade::site),
                 vent: room.avalanche.as_ref().map(|v| v.center),
+                earth: room
+                    .cuts
+                    .posts()
+                    .map(|(i, _, depth)| (i, if room.dry.sealed(i) { -depth } else { depth }))
+                    .collect(),
                 burns: wildfire::survey(room)
                     .map(|(_, site, scar)| {
                         (

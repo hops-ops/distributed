@@ -99,6 +99,7 @@ pub(super) enum Flies {
     Sparks,
     Splinters,
     Earth,
+    Spray,
 }
 
 /// A single sound member can span several boxes (for instance the treads).

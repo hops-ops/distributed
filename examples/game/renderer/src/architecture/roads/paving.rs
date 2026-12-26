@@ -88,21 +88,82 @@ impl Patch {
 
 type Xz = [f32; 2];
 
+enum Support {
+    Slab(Patch),
+    Pebble(Xz),
+}
+
+/// A paving slab spans up to four tiles. Keep it as one object, with
+/// both parts of a fractured top and all the bevels in the same run.
+#[derive(Default)]
+pub(crate) struct Footings {
+    runs: Vec<(std::ops::Range<usize>, Support)>,
+    removed: Vec<usize>,
+    complete: Option<Vec<u32>>,
+}
+
+impl Footings {
+    pub(crate) fn stone(&mut self, indices: std::ops::Range<usize>, point: Xz) {
+        self.runs.push((indices, Support::Pebble(point)));
+    }
+
+    /// Original indices are retained only for a damaged batch. A reset
+    /// or a replacement snapshot restores the exact original joints.
+    pub(crate) fn recut(
+        &mut self,
+        indices: &[u32],
+        cuts: &game_sim::mobpit::earth::Excavation,
+    ) -> Option<Vec<u32>> {
+        let dug = |[x, y]: Xz| cuts.disturbed(x, y);
+        let removed: Vec<_> = self
+            .runs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, support))| {
+                let loose = match support {
+                    Support::Slab(patch) => patch.tiles().map(tile_center).any(dug),
+                    Support::Pebble(p) => dug(*p),
+                };
+                loose.then_some(i)
+            })
+            .collect();
+        if removed == self.removed {
+            return None;
+        }
+        self.removed = removed;
+        if self.removed.is_empty() {
+            return self.complete.take();
+        }
+        let all = self.complete.get_or_insert_with(|| indices.to_vec());
+        let mut next = Vec::with_capacity(all.len());
+        let mut start = 0;
+        for &i in &self.removed {
+            let range = &self.runs[i].0;
+            next.extend_from_slice(&all[start..range.start]);
+            start = range.end;
+        }
+        next.extend_from_slice(&all[start..]);
+        Some(next)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Dressing {
     caps: Vec<(std::ops::Range<usize>, f32)>,
+    pub(crate) footings: Footings,
 }
 
 impl Dressing {
     /// Reserve UV2.x for exposure to the joint. Each top fan interpolates
     /// out to its own irregular perimeter. UV2.y stays fixed per stone.
-    pub(crate) fn project(self, uv: &mut [f32]) {
+    pub(crate) fn project(self, uv: &mut [f32]) -> Footings {
         let uv = uv.as_chunks_mut::<2>().0;
         for (range, salt) in self.caps {
             let first = range.start;
             uv[range].fill([1., salt]);
             uv[first] = [0., salt];
         }
+        self.footings
     }
 }
 
@@ -369,6 +430,7 @@ pub(super) fn emit_tiles(
     let mut shape = Outline::default();
     let mut half = Outline::default();
     for &site in &sites {
+        let first = mesh.indices.len();
         let mut rng = Random::new(site.key ^ 0x2bb5_f00d);
         shape.fit(site, &sites, &owner, ground);
         if !site.folded && !site.finish.inlay && shape.ring.len() >= 5 && rng.sample() < 0.065 {
@@ -407,6 +469,10 @@ pub(super) fn emit_tiles(
             &mut rng,
             &mut dressing,
         );
+        dressing
+            .footings
+            .runs
+            .push((first..mesh.indices.len(), Support::Slab(site.patch)));
     }
     dressing
 }

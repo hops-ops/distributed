@@ -9,7 +9,10 @@ use distributed_game_world::{
 use game_sim::{
     arena::HALF,
     grid,
-    mobpit::{drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, RoomTerrain},
+    mobpit::{
+        drainage::BASIN, earth::Excavation, living::Sites, PitRoomContext, PitRoomLayout,
+        RoomTerrain,
+    },
 };
 
 const STEP: f32 = 0.5;
@@ -234,6 +237,7 @@ fn unsafe_tiles(
                 || reserved(layout, x, z)
                 || roads.covers(p)
                 || sites.garden.is_some_and(|g| garden_reserved(g, x, z))
+                || sites.ruin.is_some_and(|r| !r.clear(p, 0.75))
                 || circles
                     .iter()
                     .any(|(q, r, _)| (x - q[0]).hypot(z - q[1]) < r + 0.75)
@@ -434,11 +438,12 @@ impl FieldPlan {
         detail: Detail,
         season: Season,
         scars: &CoverScars,
+        cuts: &Excavation,
     ) {
         for parcel in &self.parcels {
-            parcel.soil(mesh, terrain, detail, scars);
-            parcel.crops(mesh, detail, season, scars);
-            parcel.fringe(mesh, terrain, detail, season, scars);
+            parcel.soil(mesh, terrain, detail, scars, cuts);
+            parcel.crops(mesh, detail, season, scars, cuts);
+            parcel.fringe(mesh, terrain, detail, season, scars, cuts);
         }
     }
 }
@@ -487,7 +492,14 @@ impl Parcel {
         mesh.texcoords.extend(uv);
     }
 
-    fn soil(&self, mesh: &mut Cover, terrain: &RoomTerrain, detail: Detail, scars: &CoverScars) {
+    fn soil(
+        &self,
+        mesh: &mut Cover,
+        terrain: &RoomTerrain,
+        detail: Detail,
+        scars: &CoverScars,
+        cuts: &Excavation,
+    ) {
         let (along_step, across_step) = if detail >= Detail::Mid {
             (0.42, 0.14)
         } else {
@@ -503,11 +515,18 @@ impl Parcel {
         };
         for j in 0..rows {
             for i in 0..cols {
-                let start = mesh.positions.len() as u32 / 3;
-                for (k, [u, v]) in [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]
-                    .into_iter()
-                    .enumerate()
+                let quad = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                if !cuts.is_empty()
+                    && quad.iter().any(|&[u, v]| {
+                        let [a, b] = self.irregular_edge(u, v);
+                        let [x, z] = self.point(a, b);
+                        cuts.disturbed(x, z)
+                    })
                 {
+                    continue;
+                }
+                let start = mesh.positions.len() as u32 / 3;
+                for (k, [u, v]) in quad.into_iter().enumerate() {
                     let [a, b] = self.irregular_edge(u, v);
                     let [x, z] = self.point(a, b);
                     let h = terrain.surface(x, z).expect("surveyed parcel floor").0;
@@ -542,6 +561,9 @@ impl Parcel {
                 let radius = 0.035 + 0.045 * random(0x299);
                 let height = 0.010 + 0.017 * random(0xba3);
                 let mid = self.surface(terrain, u, v);
+                if cuts.disturbed(mid[0], mid[2]) {
+                    continue;
+                }
                 let scar = scars.at([mid[0], mid[2]]).char;
                 let color = self
                     .soil_color(u, v, scar)
@@ -569,7 +591,14 @@ impl Parcel {
         }
     }
 
-    fn crops(&self, mesh: &mut Cover, detail: Detail, season: Season, scars: &CoverScars) {
+    fn crops(
+        &self,
+        mesh: &mut Cover,
+        detail: Detail,
+        season: Season,
+        scars: &CoverScars,
+        cuts: &Excavation,
+    ) {
         let allotment = match detail {
             Detail::Near | Detail::Macro => 11_300,
             Detail::Mid => 7_000,
@@ -579,6 +608,9 @@ impl Parcel {
         // Use the entire row distribution at near detail. Middle and far
         // retain a deterministic subset without changing any crown anchor.
         for (i, original) in self.roots.iter().enumerate() {
+            if cuts.disturbed(original.position[0], original.position[2]) {
+                continue;
+            }
             let rank = grid::unit(original.seed ^ 0x178);
             if rank
                 > match detail {
@@ -653,6 +685,7 @@ impl Parcel {
         detail: Detail,
         season: Season,
         scars: &CoverScars,
+        cuts: &Excavation,
     ) {
         if detail < Detail::Mid {
             return;
@@ -671,7 +704,7 @@ impl Parcel {
             let [a, b] = self.irregular_edge(u, v);
             let pos = self.surface(terrain, a, b);
             let scar = scars.at([pos[0], pos[2]]);
-            if scar.char > 0.5 {
+            if scar.char > 0.5 || cuts.disturbed(pos[0], pos[2]) {
                 continue;
             }
             let species = if season == Season::Winter {
@@ -729,6 +762,32 @@ mod tests {
     }
 
     #[test]
+    fn a_charge_tears_out_only_the_part_of_a_field_it_hits() {
+        let (ctx, _, bed, _, _, plan) = fixture(-12, 18, Some("rootBed"));
+        let [x, y] = plan.parcels[0].center;
+        let mut room = game_sim::mobpit::RoomMovement::new(ctx);
+        let field = |room: &game_sim::mobpit::RoomMovement| {
+            let mut mesh = Cover::default();
+            plan.append(
+                &mut mesh,
+                &room.terrain(),
+                Detail::Near,
+                Season::Summer,
+                &CoverScars::default(),
+                room.cuts(),
+            );
+            mesh.positions
+        };
+        let near = |p: &[f32]| (p[0] - x).hypot(p[2] - y) < 1.;
+        let before = field(&room);
+        assert!(before.chunks_exact(3).any(near));
+        assert!(room.excavate([x, y, bed.surface(x, y).unwrap().0]));
+        let after = field(&room);
+        assert!(!after.chunks_exact(3).any(near));
+        assert!(!after.is_empty() && after.len() < before.len());
+    }
+
+    #[test]
     fn real_room_parcels_preserve_terrain_routes_sites_and_seasonal_budget() {
         for (x, y, id) in [
             (3, 4, "rootBed"),
@@ -748,7 +807,13 @@ mod tests {
                 assert_eq!(parcel.center, other.center);
                 assert_eq!(parcel.roots, other.roots);
                 let mut soil = Cover::default();
-                parcel.soil(&mut soil, &bed, Detail::Near, &CoverScars::default());
+                parcel.soil(
+                    &mut soil,
+                    &bed,
+                    Detail::Near,
+                    &CoverScars::default(),
+                    &Excavation::default(),
+                );
                 // Each soil edge remains inside its reserved rectangle but
                 // gently changes position between sampled spade strokes.
                 let edge = parcel.width * 0.5;
@@ -772,6 +837,7 @@ mod tests {
                     assert!(floor >= DRY && (h - floor) > 0.015 && h - floor <= 0.085);
                     assert!(!reserved(&layout, px, pz));
                     assert!(!roads.covers([px, pz]));
+                    assert!(sites.ruin.is_none_or(|r| r.clear([px, pz], 0.35)));
                     assert!(sites.garden.is_none_or(|g| !garden_reserved(g, px, pz)));
                     assert!(sites
                         .cylinders()
@@ -812,7 +878,14 @@ mod tests {
                 (Detail::Far, Season::Summer),
             ] {
                 let mut mesh = Cover::default();
-                plan.append(&mut mesh, &bed, detail, season, &CoverScars::default());
+                plan.append(
+                    &mut mesh,
+                    &bed,
+                    detail,
+                    season,
+                    &CoverScars::default(),
+                    &Excavation::default(),
+                );
                 assert_eq!(mesh.maps.len(), mesh.positions.len() / 3);
                 assert!(mesh
                     .positions
