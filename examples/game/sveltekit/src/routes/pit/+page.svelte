@@ -2,13 +2,14 @@
  import { onMount } from 'svelte';
  import { beforeNavigate } from '$app/navigation';
  import { gameTicketSource } from '@hops-ops/distributed/sveltekit/game';
- import { setWebGpuHost } from '$arena/mobpit/host.ts';
+ import { setPitHost } from '$arena/mobpit/host.ts';
  import '$arena/shared/style.css';
  import '$arena/mobpit/style.css';
  import MyStats from '$lib/pit/MyStats.svelte';
  import Leaderboard from '$lib/pit/Leaderboard.svelte';
 
  let { data } = $props();
+ let statsOpen = $state(false);
  let failure = $state('');
 
  // The renderer owns its canvas and input handlers for the document lifetime.
@@ -20,9 +21,11 @@
  });
 
  onMount(() => {
-  let renderer: typeof import('$arena/mobpit/webgpu.ts') | undefined;
+  let renderer: { stop(): void } | undefined;
   let disposed = false;
-  setWebGpuHost({
+  setPitHost({
+   paused: () => statsOpen,
+   fail: message => { failure = message; },
    zone: data.zone,
    contentVersion: data.contentVersion,
    roomOrigin: data.roomsUrls[0].replace(/^ws/, 'http'),
@@ -32,11 +35,14 @@
    url: zone => `${data.roomsUrls[0]}/zones/${encodeURIComponent(zone)}`,
    liveVersion: async () => (await (await fetch('/api/game/content')).json()).version
   });
-  void import('$arena/mobpit/webgpu.ts').then(module => {
+  const babylon = new URL(location.href).searchParams.get('renderer') === 'babylon'
+   || !import.meta.env.MOBPIT_WEBGPU || !('gpu' in navigator);
+  const entry = babylon ? import('$arena/mobpit/main.ts') : import('$arena/mobpit/webgpu.ts');
+  void entry.then(module => {
    renderer = module;
    if (disposed) renderer.stop();
   }).catch(() => {
-   failure = 'The WebGPU renderer could not load. Reload to retry.';
+   failure = 'The renderer could not load. Reload to retry.';
   });
   return () => {
    disposed = true;
@@ -45,13 +51,13 @@
  });
 </script>
 
-<svelte:head><title>Mob Pit · WebGPU</title></svelte:head>
+<svelte:head><title>Mob Pit</title></svelte:head>
 
 <div class="stage"><canvas id="stage"></canvas></div>
 <p id="webgpu-status" class="webgpu-status" hidden></p>
 {#if failure}<p class="webgpu-status" role="alert">{failure}</p>{/if}
 
-<details class="player-data">
+<details class="player-data" bind:open={statsOpen}>
  <summary>Player stats</summary>
  <MyStats />
  <Leaderboard me={data.principal} initial={data.board} />

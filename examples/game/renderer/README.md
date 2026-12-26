@@ -1,12 +1,14 @@
 # Mob Pit WebGPU renderer
 
-A `three-rs-wasm` scene for the Mob Pit demo. It uses the same procedural
+A Mob Pit page on [`distributed_game_three`](../../../distributed_game_three),
+the shared `three-rs-wasm` client renderer. It uses the same procedural
 world, presentation, and HUD as the Babylon.js page at `/mobpit/`. This crate is a separate workspace
 (`examples/game/renderer`), excluded from the framework workspace and from
-`examples/game/server`, because `three-rs-wasm` is edition 2024 and pins
-Rust 1.100 (`rust-toolchain.toml` here). The framework workspace never
-builds this crate, so a checkout whose default `rustc` is older than 1.94
-still builds the rest of the repo.
+`examples/game/server`, because it is a wasm-pack cdylib and
+`three-rs-wasm` is edition 2024 and pins Rust 1.100
+(`rust-toolchain.toml` here). Scene, camera, mesh, lighting, material,
+input and the WebGPU frame loop come from `distributed_game_three`; this
+crate keeps `pit_step`, `pit_room` / `terrain` meshes and the JS bindings.
 
 ## What runs where
 
@@ -14,7 +16,7 @@ still builds the rest of the repo.
 |---|---|
 | Zone watches, doorway handoffs, `handoffFrame`, `InputPacer` | `client/src/mobpit/client.ts` (unchanged networking) |
 | Predicted `pit_step` | This crate, `step_components`, called from the page's `predict` hook. The generated scratch-buffer module is not loaded. |
-| Room meshes (`pit_room`, `terrain`) | This crate, in Rust, for the 5×5 around the authority room |
+| Room meshes (`pit_room`, `terrain`) | This crate, in Rust, for the 5×5 around the authority room. GPU upload goes through `distributed_game_three`. |
 | Proximity wake (`roomsInReach`) and bow path (`laserPath`) | Still the generated pure module inside `client.ts` |
 | Scene meshes, fog, lights, camera, HUD projection and combat effects | This crate, in Rust and WebGPU |
 | Canvas, keys, network statistics and effects events | `client/src/mobpit/webgpu.ts` |
@@ -120,9 +122,9 @@ commit, not of this demo.
   mirrored in Z and positioned relative to the authority room (floating
   origin). Entity yaw uses `Quaternion::from_rotation_y(face)` so yaw 0
   looks along +game x and camera-relative movement agrees with Babylon.
-- **`Object3D` is `Copy`.** Handles are cheap. Page-lifetime input closures
-  are `Closure::forget`d; they leak for the life of the tab, which is the
-  usual wasm-bindgen pattern.
+- **`Object3D` is `Copy`.** Handles are cheap. Canvas listeners live in a
+  `CanvasListeners` guard from `distributed_game_three`; `PitRenderer.dispose`
+  drops them so a remount sees one orbit response per gesture.
 - **Not used here, present in the crate:** glTF, WebP, skinning, TSL, and
   rapier3d 0.36. Authoritative movement stays `pit_step`. Rapier is linked
   by `three-rs-wasm` and not called.
@@ -180,5 +182,13 @@ Chromium renderer/GPU process RSS. `MOBPIT_WEBGPU_SOAK_S` defaults to 120;
 `MOBPIT_WEBGPU_SCREENSHOTS` saves comparison and gameplay screenshots when set
 to a directory. `MOBPIT_CHROMIUM` selects an existing Chromium executable;
 `MOBPIT_WEBGPU_SWIFTSHADER=1` opts into software rendering for headless machines
-that have no native WebGPU adapter. The default client test suite does not
+that have no native WebGPU adapter (`--use-gl=angle --use-angle=swiftshader`). The default client test suite does not
 require the renderer artifact or a browser installation.
+
+`npm run test:webgpu-parity` is the pinned comparison: the same seed, camera,
+1280×720 viewport and recorded pointer path on Babylon and Three/WebGPU.
+It covers the connected floors between zones, an outside wall corner, moving
+frames at a shallow camera angle, remounting the WebGPU scene, a room
+crossing and a rejoin. It logs the adapter backend and device. Build
+`examples/game/three_scene` and open `/three-scene/` to check the same
+renderer from a second consumer.

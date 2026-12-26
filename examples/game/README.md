@@ -76,8 +76,9 @@ Ports:
 [`takahirox/three-rs-wasm`](https://github.com/takahirox/three-rs-wasm)
 pinned at `e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e`. It is its own crate,
 `examples/game/renderer` (Rust 1.100, excluded from this repo's workspace
-and from CI's Rust 1.83). The Babylon and WebGPU pages share their HUD panels
-and weather palette.
+and built separately for the browser). The [Babylon adapter](../../distributed_game_babylon/)
+and the [Three adapter](../../distributed_game_three/) provide the rendering
+code. Both pages use the same room client, HUD and weather palette.
 
 ```sh
 examples/game/renderer/build.sh          # wasm-pack → client/public/mobpit-renderer/
@@ -94,7 +95,15 @@ initialization, rendering or the device fails, Mob Pit releases the WebGPU
 client and opens the Babylon page in the same room. See
 [the renderer guide](renderer/README.md) for build details and upstream caveats.
 `npm run check` and the default `vite build` do not require the wasm
-artifact. `WEBGPU=1 npx vite build` includes the page after `build.sh`.
+artifact. For a production build with both WebGPU entries, also run
+`examples/game/three_scene/build.sh`, then `WEBGPU=1 npx vite build` from
+the client directory. Use `npm run test:webgpu-parity` there to compare
+the renderers and check the second scene.
+
+The signed-in SvelteKit host uses the same adapters. Open
+`/pit?renderer=babylon` to select WebGL. If WebGPU fails during play, the
+host returns to that route with the existing session. The server selects
+the starting room and issues tickets for both renderers.
 
 **Room streaming and recovery.** Run `examples/game/run.sh test-streaming`
 from the repository root with the [renderer prerequisites](renderer/README.md)

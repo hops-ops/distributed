@@ -28,8 +28,7 @@ import {
 	playerFields,
 	type PitInput
 } from '#mobpit';
-import { DevApi } from '../shared/dev-api.ts';
-import { host } from './host.ts';
+import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
@@ -38,7 +37,6 @@ import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared
 import {
 	createMobPitClient,
 	DEFAULT_ZONE,
-	MobPitApi,
 	parseRoom,
 	ROOM_SIZE,
 	roomZone,
@@ -72,6 +70,7 @@ type PitView = {
 	render(dtMs: number): void;
 	effectStats(): Uint32Array;
 	cameraState(): Float64Array;
+	setCamera(alpha: number, beta: number, radius: number): void;
 	forwardX(): number;
 	forwardY(): number;
 	aimYaw(): number;
@@ -80,6 +79,9 @@ type PitView = {
 	setView(view: string): void;
 	look(dx: number, dy: number): void;
 	info(): string;
+	dispose(): void;
+	free(): void;
+	readback(): Promise<Uint8Array>;
 };
 
 type RendererGlue = {
@@ -89,7 +91,7 @@ type RendererGlue = {
 };
 
 const params = new URLSearchParams(location.search);
-const forcedZone = params.get('zone') ?? undefined;
+const forcedZone = host?.zone ?? params.get('zone') ?? undefined;
 const storedName = (() => {
 	try {
 		return localStorage.getItem('game-demos.name') ?? undefined;
@@ -175,24 +177,20 @@ export function stop(): void {
 
 function recover(error: unknown): void {
 	if (stopped) return;
- if (host) {
-  showStatus('WebGPU initialization or rendering failed. Reload to retry.');
-  console.warn('Mob Pit WebGPU renderer failed', error);
-  stop();
-  return;
- }
 	const zone = activePit?.room() ?? forcedZone;
 	// Replace the failed renderer's history entry. Transfer only the demo's
 	// public selection parameters; the same-origin page reads the guest token
 	// from its existing browser storage, just as it does on a normal reload.
-	const fallback = new URL('/mobpit/', location.origin);
-	for (const key of ['name', 'player']) {
-		const value = params.get(key);
-		if (value !== null) fallback.searchParams.set(key, value);
+	const fallback = new URL(host ? '/pit?renderer=babylon' : '/mobpit/', location.origin);
+	if (!host) {
+		for (const key of ['name', 'player']) {
+			const value = params.get(key);
+			if (value !== null) fallback.searchParams.set(key, value);
+		}
+		if (pinContent) fallback.searchParams.set('old', '1');
+		if (params.has('debug')) fallback.searchParams.set('debug', params.get('debug') === '0' ? '0' : '1');
+		if (zone !== undefined && parseRoom(zone) !== undefined) fallback.searchParams.set('zone', zone);
 	}
-	if (pinContent) fallback.searchParams.set('old', '1');
-	if (params.has('debug')) fallback.searchParams.set('debug', params.get('debug') === '0' ? '0' : '1');
-	if (zone !== undefined && parseRoom(zone) !== undefined) fallback.searchParams.set('zone', zone);
 	showStatus('WebGPU failed. Switching to the WebGL renderer…');
 	console.warn('Mob Pit WebGPU renderer failed', error);
 	try {
@@ -202,12 +200,15 @@ function recover(error: unknown): void {
 	}
 }
 
-function observeRenderer(watchLoss = true): void {
+function observeRenderer(): void {
 	activeContext = (canvas.getContext('webgpu') as RendererContext | null) ?? undefined;
 	activeDevice = activeContext?.getConfiguration?.()?.device;
-	if (watchLoss && activeDevice !== undefined) {
+	if (activeDevice !== undefined) {
 		// The loss promise can settle even when render() continues returning.
-		void activeDevice.lost.then((loss) => recover(`Device lost: ${loss.message}`));
+		const device = activeDevice;
+		void device.lost.then((loss) => {
+			if (device === activeDevice) recover(`Device lost: ${loss.message}`);
+		});
 		activeDevice.addEventListener('uncapturederror', () => recover('Uncaptured GPU error'), { signal: inputEvents.signal });
 	}
 }
@@ -231,7 +232,7 @@ function rendererAction(action: () => void): void {
 
 const num = (value: FieldValue | undefined): number => (typeof value === 'number' ? value : 0);
 
-async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; view: PitView }> {
+async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; view: PitView; glue: RendererGlue }> {
 	// Vite rewrites `import()` and then refuses to transform a file under
 	// `public/` (`?import` → 500). A runtime import fetches the static file,
 	// and tsc never resolves the gitignored wasm package.
@@ -246,13 +247,11 @@ async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; vi
 	}
 	try {
 		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement);
-		return { step: glue.pitStepFields, view };
+		return { step: glue.pitStepFields, view, glue };
 	} catch (error) {
-		// Capture a partially mounted device for cleanup without observing its
-		// loss. A failed mount may already have destroyed it, and the mount
-		// exception contains the actual cause.
+		// Mount may have configured a device before a later initialization failed.
 		try {
-			observeRenderer(false);
+			observeRenderer();
 			if (stopped) releaseRenderer();
 		} catch {
 			/* No usable canvas context */
@@ -360,19 +359,20 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 	};
 }
 
-const api = new DevApi({ name: () => name });
-const pitApi = new MobPitApi('', host?.roomOrigin);
+const { api, pitApi, connection, hudOptions, join } = pitSession(name);
 
 void loadRenderer()
-	.then(({ step, view }) => {
+	.then(({ step, view, glue }) => {
 		activeView = view;
 		observeRenderer();
 		if (stopped) releaseRenderer();
-		else start(step, view);
+		else start(step, view, glue);
 	})
 	.catch(recover);
 
-function start(step: RendererGlue['pitStepFields'], view: PitView): void {
+function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: RendererGlue): void {
+	let view = initial;
+	let remounting = false;
 	let predictionClient: MobPitClient | undefined;
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
 		// `pit` is still unset while createMobPitClient runs. Until hello and
@@ -393,11 +393,9 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		}
 	};
 	const pit = createMobPitClient({
-		api: host ? { ticketSource: () => host!.ticket } : api,
-		url: host?.url,
+		...connection,
 		pinContent,
 		wake: wakeInitial,
-		liveVersion: host?.liveVersion ?? (async () => (await pitApi.content()).state?.version ?? ''),
 		predict
 	});
 	predictionClient = pit;
@@ -406,9 +404,9 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 
 	const hud = new Hud({
 		title: 'Mob Pit · WebGPU',
-		hint: 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
+		hint: host ? undefined : 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
 		client,
-		devApi: host ? undefined : api
+		...hudOptions
 	});
 	hud.root.classList.add('webgpu-hud');
 	let debug = host ? params.has('debug') : params.get('debug') !== '0';
@@ -551,7 +549,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		crossing.delete(key);
 	});
 
-	const sampler = new InputSampler();
+	const sampler = new InputSampler(window, host?.paused);
 	activeSampler = sampler;
 	const signal = inputEvents.signal;
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
@@ -560,7 +558,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 	window.addEventListener(
 		'keydown',
 		(event) => {
-			if (event.code === 'KeyR' && !event.repeat) fireQueued = true;
+			if (!host?.paused() && event.code === 'KeyR' && !event.repeat) fireQueued = true;
 		},
 		{ signal }
 	);
@@ -617,6 +615,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 			delayMs: 0
 		};
 		const now = performance.now();
+		if (host?.paused()) fireQueued = false;
 		if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, first);
 			if (shot !== undefined) {
@@ -637,6 +636,7 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 	let last = performance.now();
 	let lastTriangleSample = 0;
 	const drawFrame = (now: number): void => {
+		if (remounting) return;
 		const dt = Math.min(now - last, 50) / 1000;
 		last = now;
 		const stick = rightStick();
@@ -945,6 +945,34 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		rooms: panels.rooms,
 		boards: panels.boards,
 		renderer: view,
+		cameraState: () => Array.from(view.cameraState()),
+		setCamera: (alpha: number, beta: number, radius: number) => view.setCamera(alpha, beta, radius),
+		async remountRenderer() {
+			remounting = true;
+			await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+			try {
+				view.dispose();
+				releaseRenderer();
+				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement);
+				activeView = view;
+				observeRenderer();
+				if (stopped) releaseRenderer();
+			} catch (error) {
+				recover(error);
+				throw error;
+			} finally {
+				remounting = false;
+			}
+			const page = window.mobpit as {
+				renderer: PitView;
+				cameraState: () => number[];
+				setCamera: (alpha: number, beta: number, radius: number) => void;
+			};
+			page.renderer = view;
+			page.cameraState = () => Array.from(view.cameraState());
+			page.setCamera = (alpha: number, beta: number, radius: number) => view.setCamera(alpha, beta, radius);
+			return view.info();
+		},
 		feel: () => ({
 			trauma: trauma.value,
 			hitStops: [...health.values()].filter((h) => h.stopUntil > performance.now()).length,
@@ -963,18 +991,12 @@ function start(step: RendererGlue['pitStepFields'], view: PitView): void {
 		})
 	};
 	void (async () => {
-		const live = host ? undefined : await pitApi.content().catch(() => undefined);
-		if (stopped) return;
-		client.setContentVersion(host?.contentVersion ?? live?.state?.version ?? '');
-		const zone = host?.zone ?? forcedZone ?? (await pitApi.startRoom(api.guest).catch(() => DEFAULT_ZONE));
+		const zone = await join(pit, forcedZone);
 		if (stopped) return;
 		await pit.connectForArrival(zone);
 		if (!stopped) hud.row('Status', 'connected');
 	})().catch((error: unknown) => {
 		if (!stopped) hud.row('Status', `failed: ${String(error)}`);
+		if (!stopped) host?.fail(String(error));
 	});
-}
-
-declare global {
- interface Window { mobpit?: unknown; }
 }

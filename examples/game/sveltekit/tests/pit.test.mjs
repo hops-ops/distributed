@@ -1,7 +1,7 @@
-/** Authenticated WebGPU smoke on the actual Celld, Redis and GraphQL services.
+/** Authenticated WebGPU and Babylon smoke on the actual Celld, Redis and GraphQL services.
  * The standalone game tests cover combat, handoffs, prediction and recovery.
  * Here we verify the SvelteKit host binds admission and queries to the session
- * while using the same three-rs-wasm renderer as the standalone demo.
+ * across renderer recovery and a fresh browser session.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -201,31 +201,23 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		assert.equal((await ticket({ zone: 'pit.3.-1' })).status, 200, 'rejoining a room');
 		assert.equal((await ticket({ zone: 'pit.0.0' }, 'http://evil.example')).status, 403);
 
-		const waitForWebGpu = async (p) => {
+		const waitForGame = async (p, expectBabylon = false) => {
 			await p.waitForFunction(() => {
 				const game = window.mobpit;
-				return Boolean(game?.renderer && game.pit?.hello() && game.pit.me()?.predicted) ||
-					document.querySelector('#webgpu-status')?.hidden === false;
-			}, null, { timeout: 45_000 }).catch(async (error) => {
-				throw new Error(`WebGPU did not initialize: ${await p.locator('#webgpu-status').textContent().catch(() => '')}; browser: ${errors.join(' | ')}`, { cause: error });
+				return game?.pit.hello() && game.pit.me()?.predicted &&
+					(game.renderer?.triangles() > 0 || game.scene?.getActiveIndices() > 0);
+			}, null, { timeout: 45_000 }).catch((error) => {
+				throw new Error(`Game did not initialize at ${p.url()}: ${[...rendererWarnings, ...errors].join(' | ')}`, { cause: error });
 			});
-			if (!(await p.locator('#webgpu-status').isHidden())) {
-				const status = await p.locator('#webgpu-status').textContent();
-				assert.match(status, /WebGPU.*failed/i);
-				// Software adapters on headless CI can expose WebGPU but fail to
-				// initialize or sustain the renderer. Keep authenticated ticket and
-				// read-model coverage in that environment. GPU-required runs must render.
-				assert.ok(!requireGpu && (!gpu || gpu.fallback), `${status}; adapter: ${JSON.stringify(gpu)}; ${rendererWarnings.join(' | ')}`);
-				assert.match(rendererWarnings.at(-1) ?? '', /WebGPU mount failed|WebGPU adapter unavailable|Device lost:/);
-				console.log(`WebGPU unavailable on CI adapter ${JSON.stringify(gpu)}: ${rendererWarnings.join(' | ')}`);
-				return;
-			}
-			assert.match(await p.evaluate(() => window.mobpit.renderer.info()), /three-rs-wasm.*WebGPU/);
+			const backend = await p.evaluate(() => window.mobpit.renderer?.info() ?? 'babylon');
+			if (expectBabylon) assert.equal(backend, 'babylon');
+			else if (requireGpu || (gpu && !gpu.fallback)) assert.match(backend, /three-rs-wasm.*WebGPU/i);
 			assert.equal(await p.evaluate(() => window.mobpit.pit.room()), 'pit.0.0');
+			assert.equal(await p.evaluate(() => window.mobpit.api.last), undefined, 'no guest ticket');
 		};
-		await waitForWebGpu(page);
-		const bob = await signIn('bob');
-		await waitForWebGpu(bob);
+		await waitForGame(page);
+		let bob = await signIn('bob');
+		await waitForGame(bob);
 		// The second session receives a different verified principal.
 		const bobCookie = (await bob.context().cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
 		const bobTicket = await fetch(`${ORIGIN}/api/game/ticket`, {
@@ -236,11 +228,58 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		const bobClaims = JSON.parse(Buffer.from((await bobTicket.json()).ticket.split('.')[1], 'base64url').toString());
 		assert.equal(bobClaims.sub, 'dev-bob');
 		await page.reload();
-		await waitForWebGpu(page);
+		await waitForGame(page);
 		// The SvelteKit player stats use the signed-in GraphQL identity.
 		await page.locator('.player-data summary').click();
 		await page.getByTestId('xp').waitFor();
 		assert.ok(Number.isFinite(Number(await page.getByTestId('xp').textContent())));
+		// Capture a settled, acknowledged position away from the spawn point.
+		// A client-side predicted walk can otherwise race the reconnect.
+		const settled = async (p) => {
+			await p.waitForFunction(() => {
+				const { pit, client } = window.mobpit;
+				const me = pit.me()?.fields;
+				const server = client.predictor?.authoritative();
+				return me && server && !me.dead && server.vx === 0 && server.vy === 0
+					&& Math.hypot(me.x - server.x, me.y - server.y) < 0.1;
+			}, null, { timeout: 15_000 });
+			return p.evaluate(() => {
+				const { x, y } = window.mobpit.pit.me().fields;
+				return [x, y];
+			});
+		};
+		const start = await settled(bob);
+		await bob.keyboard.down('KeyA');
+		try {
+			await bob.waitForFunction(([x, y]) => {
+				const me = window.mobpit.pit.me()?.fields;
+				return me && Math.hypot(me.x - x, me.y - y) > 1;
+			}, start, { timeout: 10_000 });
+		} finally {
+			await bob.keyboard.up('KeyA');
+		}
+		const at = await settled(bob);
+		const checkBob = async () => {
+			const now = await settled(bob);
+			assert.ok(Math.hypot(now[0] - at[0], now[1] - at[1]) < 0.3, `Bob rejoined at ${now}, expected ${at}`);
+			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
+		};
+		// A broken WASM module must return to the signed-in route. No guest
+		// parameters should cross the navigation, including a forged zone.
+		const supportsGpu = await bob.evaluate(() => 'gpu' in navigator);
+		await bob.route('**/mobpit-renderer/mobpit_renderer.js', route => route.fulfill({
+			contentType: 'text/javascript', body: 'throw new Error("simulated renderer failure")'
+		}));
+		await bob.goto(`${ORIGIN}/pit?name=guest&zone=pit.9.9&old=1`, { waitUntil: 'commit' });
+		if (supportsGpu) {
+			await bob.waitForURL(`${ORIGIN}/pit?renderer=babylon`);
+		}
+		await waitForGame(bob, true);
+		await checkBob();
+		await bob.context().close();
+		bob = await signIn('bob');
+		await waitForGame(bob);
+		await checkBob();
 		assert.deepEqual(errors, []);
 
 	} finally {

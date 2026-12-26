@@ -34,15 +34,24 @@ import type { StandardMaterial } from '@babylonjs/core/Materials/standardMateria
 import { DynamicTexture } from '@babylonjs/core/Materials/Textures/dynamicTexture';
 import { Color3, Color4 } from '@babylonjs/core/Maths/math.color';
 import { Scene } from '@babylonjs/core/scene';
-import { Frustum } from '@babylonjs/core/Maths/math.frustum';
-import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector';
-import type { Plane } from '@babylonjs/core/Maths/math.plane';
+import { Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { Mesh } from '@babylonjs/core/Meshes/mesh';
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData';
 import { MeshBuilder } from '@babylonjs/core/Meshes/meshBuilder';
 import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
-import type { AbstractMesh } from '@babylonjs/core/Meshes/abstractMesh';
+// Side effect: Mesh.prototype.createInstance (room chunks instance templates).
+import '@babylonjs/core/Meshes/instancedMesh';
 import { InputPacer, type RenderedEntity } from '@hops-ops/distributed/game';
+import {
+	applyLod,
+	createRing,
+	createStage,
+	lodOf,
+	lodTemplates,
+	material,
+	ViewFrustum,
+	type Lod
+} from '@hops-ops/distributed-game-babylon';
 
 import {
 	BUTTON,
@@ -61,18 +70,16 @@ import {
 	type Ramp,
 	type RoomTerrain
 } from '#mobpit';
-import { DevApi } from '../shared/dev-api.ts';
+import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
-import { cameraRelative, InputSampler, PAD, toAxis } from '../shared/input.ts';
+import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import { easeOutCubic, Pool, Trauma, tween } from '../shared/feel.ts';
-import { createRing, createStage, material } from '../shared/scene.ts';
 import { BIOME_COLOR, createMobPitPanels, div } from './panels.ts';
 import { prepareRooms } from './room-preparation.ts';
 import { BIOME_LIGHT, roomSkyAt, roomWallPieces, SKY, visibleTerrain } from './presentation.ts';
 import {
 	createMobPitClient,
 	DEFAULT_ZONE,
-	MobPitApi,
 	parseRoom,
 	ROOM_SIZE,
 	roomZone,
@@ -96,7 +103,7 @@ const PLAYER_HP = 100;
 
 const params = new URLSearchParams(location.search);
 /** `?zone=` forces a room; otherwise you start where you last were (`/dev/mobpit/start`). */
-const forcedZone = params.get('zone') ?? undefined;
+const forcedZone = host?.zone ?? params.get('zone') ?? undefined;
 const storedName = (() => {
 	try {
 		return localStorage.getItem('game-demos.name') ?? undefined;
@@ -106,11 +113,10 @@ const storedName = (() => {
 })();
 const name = params.get('name') ?? storedName;
 
-const api = new DevApi({ name: () => name });
-const pitApi = new MobPitApi();
+const { api, pitApi, connection, hudOptions, join } = pitSession(name);
 // `?old=1` simulates a client built before the next content update: it
 // keeps its pack when the rooms move on, and only the entrance reloads it.
-const pinContent = params.has('old');
+const pinContent = !host && params.has('old');
 /** "Wake rooms in reach" (proximity wake), remembered per browser. */
 const WAKE_KEY = 'game-demos.mobpit.wake';
 const wakeInitial = (() => {
@@ -121,15 +127,14 @@ const wakeInitial = (() => {
 	}
 })();
 const pit = createMobPitClient({
-	api,
+	...connection,
 	pinContent,
-	wake: wakeInitial,
-	liveVersion: async () => (await pitApi.content()).state?.version ?? ''
+	wake: wakeInitial
 });
 const { client } = pit;
 
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
-const stage = createStage(canvas, { half: HALF, background: '#120f14' });
+const stage = createStage(canvas, { half: HALF, background: '#120f14', lookStick: rightStick });
 const { scene } = stage;
 
 // ---- weather and darkness (Boss Ripple's sky, now the borough's) ----
@@ -178,11 +183,11 @@ function applySky(dtMs: number): void {
 
 const hud = new Hud({
 	title: 'Mob Pit',
-	hint: 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
+	hint: host ? undefined : 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
 	client,
-	devApi: api
+	...hudOptions
 });
-let debug = params.get('debug') !== '0';
+let debug = host ? params.has('debug') : params.get('debug') !== '0';
 hud.toggle('Debug overlay (celld node per room)', debug, (on) => (debug = on), 'o');
 hud.toggle('Client prediction', true, (on) => client.setPredictionEnabled(on), 'p');
 hud.toggle('First-person view (click to look, R / click / RT fires)', false, (on) => stage.setView(on ? 'first' : 'third'), 'v', PAD.r3);
@@ -272,52 +277,13 @@ function placeIn(zoneId: string, x: number, y: number, height = 0): Vector3 {
 }
 
 // ---- level of detail ----
-// Round props and the bigger mobs come in three levels, about 100 %, 30 %
-// and 10 % of the full level's triangles; an object's level follows its
-// distance from the camera, past LOD_AT[0] the middle one, past LOD_AT[1]
-// the coarsest. Around each threshold a 10 % band (±5 %): a coarser level
-// only past T × 1.05, a finer one only inside T × 0.95, so an object
-// standing near a threshold does not flicker between levels.
-const LOD_AT = [18, 45];
-const LOD_BAND = 0.05;
-type Lod = { node: TransformNode; levels: readonly AbstractMesh[]; level: number };
-/** Three template meshes of one shape (level 0 the finest), hidden: objects are instances of them. */
-function lodTemplates(name: string, mat: StandardMaterial, make: (name: string, level: 0 | 1 | 2) => Mesh): Mesh[] {
-	return ([0, 1, 2] as const).map((l) => {
-		const mesh = make(`${name}-lod${l}`, l);
-		mesh.material = mat;
-		mesh.isPickable = false;
-		mesh.setEnabled(false);
-		return mesh;
-	});
-}
-/** An object of `templates` (one instance per level under `node`; the finest shown). */
-function lodOf(node: TransformNode, templates: readonly Mesh[]): Lod {
-	const levels = templates.map((t, l) => {
-		const instance = t.createInstance(`${node.name}-lod${l}`);
-		instance.parent = node;
-		instance.isPickable = false;
-		instance.setEnabled(l === 0);
-		return instance;
-	});
-	return { node, levels, level: 0 };
-}
-/** The level for distance `d` (m) from `level`, with the band round each threshold. */
-function lodLevel(level: number, d: number, count: number): number {
-	let l = level;
-	while (l < count - 1 && d > LOD_AT[l]! * (1 + LOD_BAND)) l += 1;
-	while (l > 0 && d < LOD_AT[l - 1]! * (1 - LOD_BAND)) l -= 1;
-	return l;
-}
-/** Objects per level this frame (for the HUD). */
+// Round props and the bigger mobs come in three levels (`lodTemplates` /
+// `applyLod` in `@hops-ops/distributed-game-babylon`). The HUD counts how
+// many objects sat in each level this frame.
 const lodCounts = [0, 0, 0];
-function applyLod(lod: Lod, eye: Vector3): void {
-	const want = lodOn ? lodLevel(lod.level, Vector3.Distance(eye, lod.node.getAbsolutePosition()), lod.levels.length) : 0;
+function noteLod(lod: Lod, eye: Vector3): void {
+	const want = applyLod(lod, eye, { enabled: lodOn });
 	lodCounts[want] = (lodCounts[want] ?? 0) + 1;
-	if (want === lod.level) return;
-	lod.levels[lod.level]!.setEnabled(false);
-	lod.levels[want]!.setEnabled(true);
-	lod.level = want;
 }
 
 /** Room templates, instanced per room: floor per biome, wall segment, doorway gate, pillar. */
@@ -954,7 +920,7 @@ pit.on('kill', (kill, zoneId) => {
 });
 
 // ---- input ----
-const sampler = new InputSampler();
+const sampler = new InputSampler(window, host?.paused);
 const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
 
 // Ranged: R, a click or RT fires along the view (first person: where you
@@ -965,7 +931,7 @@ let fireQueued = false;
 let lastFireAt = 0;
 let compensated = true;
 window.addEventListener('keydown', (e) => {
-	if (e.code === 'KeyR' && !e.repeat) fireQueued = true;
+	if (!host?.paused() && e.code === 'KeyR' && !e.repeat) fireQueued = true;
 });
 // Third person, a left drag orbits the camera: fire on release, and only
 // if the mouse stayed put. Pointer events, not mouse events: Babylon
@@ -1004,6 +970,7 @@ function sendCommandFrame(): void {
 		delayMs: 0
 	};
 	const now = performance.now();
+	if (host?.paused()) fireQueued = false;
 	if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
 		const shot = pit.aimShot(aim.yaw, aim.pitch, compensated, first);
 		if (shot !== undefined) {
@@ -1166,20 +1133,7 @@ function marker(record: ShotRecord): void {
 // place and animate it. An entity wholly outside the view (with a margin)
 // has every mesh disabled and is not updated at all; it snaps to its
 // current state when it comes back.
-const CULL_MARGIN = 1;
-const viewProjection = new Matrix();
-const frustumPlanes: Plane[] = Frustum.GetPlanes(Matrix.IdentityReadOnly);
-/** This frame's view (the eye's rotation is already this frame's; its position lags a frame, which the margin covers). */
-function updateFrustum(): void {
-	const camera = scene.activeCamera;
-	if (camera === null) return;
-	camera.getViewMatrix(true).multiplyToRef(camera.getProjectionMatrix(true), viewProjection);
-	Frustum.GetPlanesToRef(viewProjection, frustumPlanes);
-}
-function onScreen(centre: Vector3, radius: number): boolean {
-	const r = radius + CULL_MARGIN;
-	return frustumPlanes.every((plane) => plane.dotCoordinate(centre) > -r);
-}
+const frustum = new ViewFrustum();
 function setCulled(visual: Visual, culled: boolean): void {
 	if (visual.culled === culled) return;
 	visual.culled = culled;
@@ -1280,11 +1234,11 @@ stage.onFrame((now, dtMs) => {
 	let playerRendered = false;
 	let stats: PitFields | undefined;
 	const loopStart = performance.now();
-	updateFrustum();
+	frustum.update(scene);
 	// Levels of detail from the camera (its last rendered spot; the band absorbs a frame's move).
 	const eye = scene.activeCamera?.globalPosition ?? Vector3.ZeroReadOnly;
 	lodCounts.fill(0);
-	for (const chunk of chunks.values()) for (const lod of chunk.lods) applyLod(lod, eye);
+	for (const chunk of chunks.values()) for (const lod of chunk.lods) noteLod(lod, eye);
 	let drawn = 0;
 	let culled = 0;
 	for (const entity of rendered) {
@@ -1315,7 +1269,7 @@ stage.onFrame((now, dtMs) => {
 			const f = visual.kind === 'mob' ? mobFields(entity) : playerFields(entity);
 			const lift = visual.kind === 'mob' ? groundAt(entity.zoneId, f.x, f.y) : 'z' in f ? f.z : 0;
 			const radius = visual.kind === 'mob' ? Math.max(TIERS[visual.tier]?.tele ?? 1, 1.5) : ATTACK_REACH;
-			const out = !onScreen(at(f.x, f.y, lift + 1), radius);
+			const out = !frustum.onScreen(at(f.x, f.y, lift + 1), radius);
 			setCulled(visual, out);
 			if (out) {
 				culled += 1;
@@ -1342,7 +1296,7 @@ stage.onFrame((now, dtMs) => {
 				visual.body.position.copyFrom(at(x, y, height));
 			}
 			visual.body.rotation.y = -mob.face;
-			if (visual.lod !== undefined) applyLod(visual.lod, eye);
+			if (visual.lod !== undefined) noteLod(visual.lod, eye);
 			const hp = mob.hp / 100;
 			const top = height * 2 - ground + 0.35;
 			showHp(visual, at(x, y, top), hp, dtMs);
@@ -1450,7 +1404,7 @@ stage.onFrame((now, dtMs) => {
 	const pending = stats?.pending ?? 0;
 	const tickMs = stats?.tickMs ?? 0;
 	const tickMax = stats?.tickMaxMs ?? 0;
-	hud.row('You', api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);
+	hud.row('You', host ? host.name : api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);
 	hud.row('HP', me === undefined ? '—' : me.dead ? 'dead' : String(me.hp));
 	hud.row('Facts pending (zone)', String(pending));
 	hud.row('Facts saved (zone)', String(stats?.committed ?? 0));
@@ -1505,6 +1459,15 @@ window.mobpit = {
 	rooms,
 	boards,
 	camera: stage.camera,
+	cameraState: () => [stage.camera.alpha, stage.camera.beta, stage.camera.radius],
+	setCamera(alpha: number, beta: number, radius: number) {
+		stage.camera.alpha = alpha;
+		stage.camera.beta = beta;
+		stage.camera.radius = radius;
+		stage.camera.inertialAlphaOffset = 0;
+		stage.camera.inertialBetaOffset = 0;
+		stage.camera.inertialRadiusOffset = 0;
+	},
 	origin: () => origin,
 	feel: () => ({
 		trauma: trauma.value,
@@ -1513,12 +1476,23 @@ window.mobpit = {
 	})
 };
 
+let stopped = false;
+export function stop(): void {
+	if (stopped) return;
+	stopped = true;
+	sampler.dispose();
+	pit.close();
+	stage.engine.dispose();
+}
+
 // The same browser is the same player: back in the room you were last in.
 (async () => {
 	// Start on the world's live content (the packs are built in).
-	const live = await pitApi.content().catch(() => undefined);
-	client.setContentVersion(live?.state?.version ?? '');
-	const zone = forcedZone ?? (await pitApi.startRoom(api.guest).catch(() => DEFAULT_ZONE));
+	const zone = await join(pit, forcedZone);
+	if (stopped) return;
 	origin = parseRoom(zone) ?? origin;
 	await pit.connectForArrival(zone);
-})().catch((error: unknown) => hud.row('Status', `failed: ${String(error)}`));
+})().catch((error: unknown) => {
+	hud.row('Status', String(error));
+	host?.fail(String(error));
+});
