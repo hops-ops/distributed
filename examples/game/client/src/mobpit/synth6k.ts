@@ -191,7 +191,7 @@ export async function installSynth6k(
 				size: SIDE,
 				format: uploadBake,
 				generateMips: false,
-				antiRepeat: antiRepeat ? { enabled: true, uvRepeat: 4, seed: 11 } : null
+				antiRepeat: antiRepeat ? { uvRepeat: 4, seed: 11 } : null
 			}) as Baked;
 			bakeMs += baked.bakeMs;
 			decodedVram += baked.residentBytes;
