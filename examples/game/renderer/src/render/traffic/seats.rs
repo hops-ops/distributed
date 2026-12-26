@@ -10,6 +10,7 @@ pub(super) struct Cabin {
     pub angles: [f32; 4],
     pub mine: bool,
     pub mask: u8,
+    pub locals: u8,
 }
 
 impl Cabin {
@@ -55,7 +56,7 @@ impl Seating {
             let e = &drawn[i];
             let drive = Drive(e.drive);
             let Some(kind) = drive.kind() else { continue };
-            if e.kind != "player" || e.dead {
+            if (e.kind != "player" && e.kind != "resident") || e.dead {
                 continue;
             }
             let seat = Seat::of(e.travel);
@@ -77,6 +78,7 @@ impl Seating {
             let cabin = &mut groups[group];
             cabin.actors[seat.index()] = Some(i);
             cabin.mask |= seat.mask();
+            cabin.locals |= e.locals;
             cabin.mine |= e.mine;
             let [cd, buf] = e.approach.to_le_bytes();
             let b = Boarding::read(e.dash, cd, buf);
@@ -108,6 +110,7 @@ impl Seating {
                         z: e.z,
                         drive: Drive::new(drive.id(), drive.yaw(), 0.),
                         dents: e.dents,
+                        locals: e.locals,
                     },
                 });
                 stop.life = 1.5;
@@ -197,12 +200,73 @@ impl Seating {
                     z: f.at.y as f32,
                     drive: f.drive,
                     dents: f.dents,
+                    locals: f.cabin.locals,
                 };
                 (v.drive.kind()?.enclosed() && v.reachable(feet)).then_some((v, &f.cabin))
             })?;
         self.nearby = cabin.mask;
         self.in_use = cabin.driver();
         v.drive.kind().map(Kind::name)
+    }
+}
+
+/// A resident and their seat share the vehicle transformation. Never add
+/// a second body for a seat already occupied by a replicated actor. This
+/// covers both ends of an exit while parking and actors arrive separately.
+pub(super) fn residents(
+    frames: &mut [Frame],
+    drawn: &mut Vec<Drawn>,
+    seed: u32,
+    (rx, ry): (i32, i32),
+    eye: Vector3,
+) {
+    use game_sim::mobpit::street::{crowd, WHEELS};
+    for e in drawn
+        .iter_mut()
+        .filter(|e| e.kind == "resident" && e.tumble > 0.)
+    {
+        let q = Quaternion::from_rotation_y(f64::from(e.face));
+        e.tilt =
+            Some(q * Quaternion::from_rotation_z(-1.405 * f64::from(e.tumble)) * q.conjugate());
+        e.z += 0.12 * e.tumble;
+    }
+    for f in frames {
+        if f.cabin.locals == 0 || f.at.distance(eye) > 24. {
+            continue;
+        }
+        for seat in Seat::ALL {
+            if f.cabin.locals & seat.mask() == 0 || f.cabin.mask & seat.mask() != 0 {
+                continue;
+            }
+            let handle = seat.handle(f.drive);
+            let key = format!("rider/{handle}");
+            if drawn.iter().any(|e| e.k == key) {
+                continue;
+            }
+            let person = crowd::passenger(seed, handle);
+            f.cabin.actors[seat.index()] = Some(drawn.len());
+            f.cabin.mask |= seat.mask();
+            drawn.push(Drawn {
+                k: key,
+                kind: "resident".into(),
+                avatar: (person.look & 1) as u8,
+                look: Some(person.look),
+                gear: Some(person.gear),
+                physique: person.physique,
+                hp: 100.,
+                rx,
+                ry,
+                x: f.at.x as f32,
+                y: -f.at.z as f32,
+                z: f.at.y as f32,
+                travel: WHEELS | seat.bits(),
+                face: f.drive.yaw(),
+                drive: f.drive.0,
+                dents: f.dents,
+                passage: Some(Passage::seated(seat)),
+                ..Default::default()
+            });
+        }
     }
 }
 
@@ -256,7 +320,10 @@ impl Frame {
     pub fn parked(key: Key, v: Vehicle, at: Vector3, loose: bool) -> Self {
         Self {
             key,
-            cabin: Cabin::default(),
+            cabin: Cabin {
+                locals: v.locals,
+                ..Default::default()
+            },
             tilt: Quaternion::IDENTITY,
             throttle: 0.,
             hand: false,

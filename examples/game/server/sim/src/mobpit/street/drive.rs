@@ -283,7 +283,12 @@ impl RoomMovement {
                 return None;
             }
             let v = self.parking.nearby(state)?;
-            return Some((v.board(state, Seat::DRIVER), None));
+            let seat = if v.locals & Seat::DRIVER.mask() == 0 {
+                Seat::DRIVER
+            } else {
+                v.door(state, !v.locals)?
+            };
+            return Some((v.board(state, seat), None));
         };
         if let Some(motion) = Boarding::read(state.dash, state.cd, state.buf) {
             return Some((motion.step(self, PitState { travel, ..state }), None));
@@ -361,6 +366,7 @@ impl RoomMovement {
                 y: v.y + dy * t,
                 z: v.z + (next.z - v.z) * t,
                 dents: v.dents,
+                locals: v.locals,
             };
             self.road_contact(v, at, s, ignored)
         })

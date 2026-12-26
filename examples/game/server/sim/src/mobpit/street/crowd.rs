@@ -77,6 +77,30 @@ pub struct Walk {
     pub yaw: f32,
 }
 
+/// The same plate keeps its passengers and their clothes wherever it travels.
+/// Generate seats only when a district first lays out its bays.
+pub(super) fn waiting(seed: u32, drive: super::Drive) -> u8 {
+    use super::{Kind, Seat};
+    match drive.id() {
+        121..=127 => return 0,
+        128 => return Seat::DRIVER.mask() | Seat::REAR_RIGHT.mask(),
+        _ => {}
+    }
+    let pick = grid::hash32(seed ^ (u32::from(drive.id()) * 0x73f451));
+    match (drive.kind(), pick % 8) {
+        (Some(Kind::Car), 0) => Seat::DRIVER.mask() | Seat::FRONT.mask(),
+        (Some(Kind::Car), 1) => Seat::REAR_LEFT.mask(),
+        (Some(Kind::Car | Kind::Truck), 2) => Seat::DRIVER.mask(),
+        (Some(Kind::Truck), 1) => Seat::FRONT.mask(),
+        _ => 0,
+    }
+}
+
+pub fn passenger(seed: u32, handle: u16) -> Person {
+    let key = grid::hash32(seed ^ 0x5eed_4cab ^ u32::from(handle));
+    Person::new(key, u32::from(handle))
+}
+
 pub fn population(ctx: &PitRoomContext) -> Vec<Person> {
     let district = grid::mix(ctx.seed, 0xcc53, ctx.x, ctx.y);
     let count = 10 + district % 3;
@@ -272,6 +296,7 @@ mod tests {
                 x,
                 y,
                 z: 0.,
+                locals: 0,
                 dents: 0,
             },
             vx,

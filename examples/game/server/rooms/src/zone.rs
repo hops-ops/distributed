@@ -1413,6 +1413,8 @@ struct Player {
     swing_cd: u8,
     swing_anim: u8,
     pull: Option<(u16, u64)>,
+    /// Residents riding with this driver. Kept out of predicted movement.
+    locals: u8,
     melee: melee::Melee,
     wardrobe: wardrobe::Wardrobe,
     pet: companion::Companion,
@@ -1865,7 +1867,7 @@ impl MobPit {
                 // A vehicle survives its driver. Never drop the only copy on respawn.
                 if p.state.drive != 0 {
                     self.movement
-                        .transfer_vehicle(p.state, MoveState::default());
+                        .transfer_vehicle(p.state, MoveState::default(), &mut p.locals);
                     ctx.set_colliders(self.movement.colliders());
                     p.state.drive = 0;
                     p.state.dents = 0;
@@ -1909,7 +1911,7 @@ impl MobPit {
                 let mut collision = None;
                 if before.drive == 0 && input.pull() {
                     if action {
-                        cabins.request_pull(*id, before);
+                        cabins.request_pull(*id);
                     }
                     // Only the initial edge can request a pull. Holding this
                     // chord must not board, attack or interact with a crop.
@@ -1917,11 +1919,11 @@ impl MobPit {
                     continue;
                 }
                 if let Some(seated) = (action && before.drive == 0)
-                    .then(|| cabins.board(before))
+                    .then(|| cabins.board(before, self.movement.parking()))
                     .flatten()
                 {
                     p.state = seated;
-                } else if cabins.waiting(before) {
+                } else if cabins.waiting(before, &self.street.alighting) {
                     p.state.vx = 0.;
                     p.state.vy = 0.;
                     p.state.drive |= 1 << 29;
@@ -1960,10 +1962,13 @@ impl MobPit {
                             passes.push(traffic::Pass::moving(*id, before, p.state, collision));
                         }
                     }
-                    if self.movement.transfer_vehicle(before, p.state) {
+                    if self
+                        .movement
+                        .transfer_vehicle(before, p.state, &mut p.locals)
+                    {
                         ctx.set_colliders(self.movement.colliders());
                     }
-                    cabins.update(*id, p.state);
+                    cabins.update(*id, p.state, p.locals);
                     traffic.retain(|(who, _)| who != id);
                     if let Some(v) = Vehicle::of(p.state) {
                         traffic.push((*id, v));
@@ -2142,6 +2147,7 @@ impl MobPit {
                 m.target = None;
             }
         }
+        self.step_riders(ctx);
         self.resolve_traffic(ctx, passes);
         cabins.finish(self, ctx);
         self.fires = fires;
@@ -2188,7 +2194,7 @@ impl MobPit {
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
                 let with_bird = p.pet.bond != companion::Bond::default();
-                if with_bird || (state.drive != 0 && state.dents != 0) {
+                if with_bird || p.locals != 0 || (state.drive != 0 && state.dents != 0) {
                     let actor = VehicleHandoff {
                         fight: MeleeHandoff {
                             seam: SeamHandoff {
@@ -2201,16 +2207,24 @@ impl MobPit {
                         condition: p.condition.ticket(),
                         dents: state.dents,
                     };
-                    if with_bird {
-                        ctx.handoff(
-                            player,
-                            &target,
-                            &companion::Handoff {
-                                actor,
-                                bond: p.pet.bond,
-                            },
-                        )
-                        .is_ok()
+                    if with_bird || p.locals != 0 {
+                        let riding = companion::Handoff {
+                            actor,
+                            bond: p.pet.bond,
+                        };
+                        if p.locals != 0 {
+                            ctx.handoff(
+                                player,
+                                &target,
+                                &seating::Handoff {
+                                    riding,
+                                    locals: p.locals,
+                                },
+                            )
+                            .is_ok()
+                        } else {
+                            ctx.handoff(player, &target, &riding).is_ok()
+                        }
                     } else {
                         ctx.handoff(player, &target, &actor).is_ok()
                     }
@@ -2797,6 +2811,7 @@ impl MobPit {
                 swing_cd: combat.swing_cd,
                 swing_anim: combat.swing_anim,
                 pull: None,
+                locals: 0,
                 melee: melee::Melee::default(),
                 dead_until: None,
                 level: combat.level,
@@ -2867,7 +2882,8 @@ impl Zone for MobPit {
             PitView,
             FirePatchView,
             LooseView,
-            encounter::LootView
+            encounter::LootView,
+            seating::RiderView
         ]
     }
 
@@ -2891,6 +2907,9 @@ impl Zone for MobPit {
                     data: row.data.clone(),
                 },
             );
+        }
+        for rider in &self.street.alighting {
+            rider.replicate(out);
         }
         for (id, stone) in self.ruin.iter().flat_map(ruin::Ruin::views) {
             out.add(id, &stone);
@@ -3034,7 +3053,7 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let ((state, credits, combat, approach, fractures, melee), ticket, condition, bond) =
+        let ((state, credits, combat, approach, fractures, melee), ticket, condition, bond, locals) =
             transfer::unpack(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
@@ -3081,6 +3100,10 @@ impl Zone for MobPit {
         if let Some(p) = self.players.get_mut(&player) {
             p.approach = approach;
             p.pet.bond = bond;
+            if let Some(v) = Vehicle::of(at) {
+                p.locals =
+                    locals & v.drive.kind().unwrap().seats() & !rooms::street::Seat::DRIVER.mask();
+            }
             p.melee = melee;
             if let Some(ticket) = ticket {
                 p.wardrobe.arrive(ctx, player, ticket);
@@ -3101,7 +3124,7 @@ impl Zone for MobPit {
                     .movement
                     .leave_vehicle(p.state)
                     .unwrap_or_else(|| spawn_state(player, self.movement.ground()));
-                self.movement.transfer_vehicle(p.state, walk);
+                self.movement.transfer_vehicle(p.state, walk, &mut p.locals);
                 ctx.set_colliders(self.movement.colliders());
                 p.state = walk;
             }
@@ -3524,7 +3547,7 @@ impl Zone for MobPit {
             parking: {
                 let mut parked = self.movement.parking().clone();
                 for p in self.players.values().filter(|p| !p.leaving) {
-                    parked.put(p.state);
+                    parked.put(p.state, p.locals);
                 }
                 if self.buildings.is_empty() && parked.0.is_empty() {
                     Vec::new()

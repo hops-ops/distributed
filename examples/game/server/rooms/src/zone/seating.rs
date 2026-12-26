@@ -2,16 +2,27 @@
 //! A passenger follows the driver after all inputs and collision responses,
 //! independently of whose commands happened to run first this tick.
 use super::*;
-use rooms::street::{Boarding, Seat, STOP};
+use rooms::street::{Boarding, Parking, Seat, STOP};
 
-/// One sparse row per actor: entity (u32), plate and seat (u16), little endian.
+#[derive(GameRecord)]
+pub(super) struct Handoff {
+    pub riding: companion::Handoff,
+    pub locals: u8,
+}
+
+mod curb;
+pub(super) use curb::Rider;
+pub use curb::RiderView;
+
+/// One sparse row per actor: entity (u32), plate and seat (u16), local seats (u8).
 /// No new predicted state or updates per animation frame.
 pub(super) fn cabins(players: &BTreeMap<PlayerId, Player>) -> Vec<u8> {
     let mut bytes = Vec::new();
     for p in players.values() {
-        if let Some((handle, _)) = p.pull {
+        if p.pull.is_some() || p.locals != 0 {
             bytes.extend(p.id.0.to_le_bytes());
-            bytes.extend(handle.to_le_bytes());
+            bytes.extend(p.pull.map_or(0, |(handle, _)| handle).to_le_bytes());
+            bytes.push(p.locals);
         }
     }
     bytes
@@ -20,7 +31,8 @@ pub(super) fn cabins(players: &BTreeMap<PlayerId, Player>) -> Vec<u8> {
 #[derive(Default)]
 pub(super) struct Cabins {
     riders: Vec<(PlayerId, MoveState)>,
-    pulls: Vec<(PlayerId, PlayerId)>,
+    locals: Vec<(PlayerId, u8)>,
+    pulls: Vec<PlayerId>,
 }
 
 fn stopped(s: MoveState) -> bool {
@@ -53,11 +65,20 @@ impl Cabins {
                         .then_some((id, p.state))
                 })
                 .collect(),
+            locals: players
+                .iter()
+                .filter_map(|(&id, p)| (p.locals != 0).then_some((id, p.locals)))
+                .collect(),
             ..Default::default()
         }
     }
 
-    pub fn update(&mut self, id: PlayerId, state: MoveState) {
+    pub fn update(&mut self, id: PlayerId, state: MoveState, locals: u8) {
+        if let Some((_, mask)) = self.locals.iter_mut().find(|(who, _)| *who == id) {
+            *mask = locals;
+        } else if locals != 0 {
+            self.locals.push((id, locals));
+        }
         if let Some((_, old)) = self.riders.iter_mut().find(|(who, _)| *who == id) {
             *old = state;
         } else if state.drive != 0 {
@@ -65,24 +86,34 @@ impl Cabins {
         }
     }
 
-    pub fn waiting(&self, s: MoveState) -> bool {
+    pub fn waiting(&self, s: MoveState, alighting: &[Rider]) -> bool {
         let Some(v) = Vehicle::of(s) else {
             return false;
         };
         s.dash == 0
             && stopped(s)
-            && self
-                .riders
-                .iter()
-                .any(|(_, p)| p.dash != 0 && Seat::of(p.travel).passenger() && aboard(*p, v))
+            && (alighting.iter().any(|r| aboard(r.state, v))
+                || self
+                    .riders
+                    .iter()
+                    .any(|(_, p)| p.dash != 0 && Seat::of(p.travel).passenger() && aboard(*p, v)))
     }
 
-    fn nearest(&self, feet: MoveState, pull: bool) -> Option<Vehicle> {
+    fn nearest(&self, feet: MoveState, parking: &Parking) -> Option<Vehicle> {
         self.riders
             .iter()
-            .filter(|(_, p)| stopped(*p) && (pull || !Seat::of(p.travel).passenger()))
-            .filter_map(|(_, p)| Vehicle::under(*p))
-            .filter(|v| v.drive.kind().is_some_and(|k| k.enclosed()) && v.reachable(feet))
+            .filter(|(_, p)| stopped(*p))
+            .filter_map(|(id, p)| {
+                let mut v = Vehicle::of(*p)?;
+                v.locals = self
+                    .locals
+                    .iter()
+                    .find(|(who, _)| who == id)
+                    .map_or(0, |(_, mask)| *mask);
+                Some(v)
+            })
+            .chain(parking.0.iter().copied())
+            .filter(|v| v.reachable(feet))
             .min_by(|a, b| {
                 a.nearest(feet.x, feet.y)
                     .total_cmp(&b.nearest(feet.x, feet.y))
@@ -93,28 +124,30 @@ impl Cabins {
         self.riders
             .iter()
             .filter(|(_, p)| aboard(*p, v))
-            .fold(0, |mask, (_, p)| mask | Seat::of(p.travel).mask())
+            .fold(v.locals, |mask, (_, p)| mask | Seat::of(p.travel).mask())
     }
 
-    pub fn board(&self, feet: MoveState) -> Option<MoveState> {
-        let v = self.nearest(feet, false)?;
-        let seat = v.door(feet, !self.occupied(v))?;
-        Some(v.board(feet, seat))
+    /// None leaves ordinary mounting to the shared predictor. A full
+    /// cabin consumes the edge without claiming any other vehicle.
+    pub fn board(&self, feet: MoveState, parking: &Parking) -> Option<MoveState> {
+        let v = self.nearest(feet, parking)?;
+        let occupied = self.occupied(v);
+        if !v.drive.kind()?.enclosed() || occupied & Seat::DRIVER.mask() == 0 {
+            return None;
+        }
+        Some(if let Some(seat) = v.door(feet, !occupied) {
+            v.board(feet, seat)
+        } else {
+            MoveState {
+                travel: feet.travel | rooms::living::USING,
+                ..feet
+            }
+        })
     }
 
-    pub fn request_pull(&mut self, id: PlayerId, feet: MoveState) {
-        let Some(v) = self.nearest(feet, true) else {
-            return;
-        };
-        let Some(seat) = v.door(feet, self.occupied(v)) else {
-            return;
-        };
-        if let Some(&(target, _)) = self
-            .riders
-            .iter()
-            .find(|(_, p)| aboard(*p, v) && p.dash == 0 && Seat::of(p.travel) == seat)
-        {
-            self.pulls.push((id, target));
+    pub fn request_pull(&mut self, id: PlayerId) {
+        if !self.pulls.contains(&id) {
+            self.pulls.push(id);
         }
     }
 
@@ -172,27 +205,72 @@ impl Cabins {
             ctx.set_view(id, View::new(p.state.x, p.state.y, VIEW_RADIUS));
         }
 
-        for (who, target) in self.pulls {
+        // Recheck proximity and reservations after all collision and seat
+        // changes. An occupant can only leave once, even on simultaneous input.
+        if self.pulls.is_empty() {
+            return;
+        }
+        self = Self {
+            pulls: std::mem::take(&mut self.pulls),
+            ..Self::read(&pit.players)
+        };
+        for &who in &self.pulls {
             let Some(actor) = pit
                 .players
                 .get(&who)
-                .filter(|p| !p.leaving && p.dead_until.is_none())
+                .filter(|p| !p.leaving && p.dead_until.is_none() && p.pull.is_none())
             else {
                 continue;
             };
             let feet = actor.state;
-            let Some(rider) = pit.players.get_mut(&target).filter(|p| {
-                !p.leaving && p.dead_until.is_none() && p.state.dash == 0 && stopped(p.state)
-            }) else {
+            let Some(v) = self.nearest(feet, pit.movement.parking()) else {
                 continue;
             };
-            let Some(exit) = pit.movement.pull_out(rider.state, feet) else {
+            if !v.drive.kind().is_some_and(|k| k.enclosed()) {
+                continue;
+            }
+            let Some(seat) = v.door(feet, self.occupied(v)) else {
                 continue;
             };
-            rider.state = Boarding::pull(rider.state, exit);
-            let taken = rider.state;
-            let actor = pit.players.get_mut(&who).unwrap();
-            actor.pull_from(taken, ctx.tick());
+            let taken = if v.locals & seat.mask() != 0 {
+                if pit
+                    .street
+                    .alighting
+                    .iter()
+                    .any(|r| r.handle == seat.handle(v.drive))
+                {
+                    continue;
+                }
+                let state = v.board(feet, seat);
+                let Some(exit) = pit.movement.pull_out(state, feet) else {
+                    continue;
+                };
+                let taken = Boarding::pull(state, exit);
+                pit.street
+                    .alighting
+                    .push(Rider::new(taken, ctx.tick(), pit.room.seed));
+                taken
+            } else {
+                let Some(rider) = pit.players.values_mut().find(|p| {
+                    !p.leaving
+                        && p.dead_until.is_none()
+                        && p.state.dash == 0
+                        && stopped(p.state)
+                        && aboard(p.state, v)
+                        && Seat::of(p.state.travel) == seat
+                }) else {
+                    continue;
+                };
+                let Some(exit) = pit.movement.pull_out(rider.state, feet) else {
+                    continue;
+                };
+                rider.state = Boarding::pull(rider.state, exit);
+                rider.state
+            };
+            pit.players
+                .get_mut(&who)
+                .unwrap()
+                .pull_from(taken, ctx.tick());
         }
     }
 }
@@ -306,6 +384,7 @@ mod tests {
         let shown = actor.view().unwrap();
         let mut packet = actor.id.0.to_le_bytes().to_vec();
         packet.extend(Seat::REAR_RIGHT.handle(car.drive).to_le_bytes());
+        packet.push(0);
         assert_eq!(host.zone().view().unwrap().cabins, packet);
         assert_eq!(shown.swing, 0);
         for _ in 0..55 {

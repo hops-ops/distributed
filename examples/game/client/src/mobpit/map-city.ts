@@ -90,14 +90,14 @@ export function drawFloor(ctx: CanvasRenderingContext2D, floor: FloorPlan, solid
 	ctx.restore();
 }
 
-// Flat, elevated and damaged parking rows from game_sim::mobpit::street. Only show
+// Flat, elevated, damaged and occupied parking rows from game_sim::mobpit::street. Only show
 // vehicles the room actually advertises, even when a bay starts occupied.
 const vehicles = ['Car', 'Truck', 'Motorcycle', 'Bicycle', 'Moped', 'Skateboard', 'Inline skates', 'Car', 'Truck', 'Car'];
 export type ParkedRide = { x: number; y: number; yaw: number; name: string };
 
 export function parkedRides(bytes: Uint8Array): ParkedRide[] {
 	const spots: ParkedRide[] = [];
-	const size = bytes[0] === 1 ? 7 : bytes[0] === 2 ? 9 : bytes[0] === 3 ? 13 : 0;
+	const size = bytes[0] === 1 ? 7 : bytes[0] === 2 ? 9 : bytes[0] === 3 ? 13 : bytes[0] === 4 ? 14 : 0;
 	if (!size || bytes.length > 1 + 250 * size || (bytes.length - 1) % size) return spots;
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	for (let i = 1; i < bytes.length; i += size) {

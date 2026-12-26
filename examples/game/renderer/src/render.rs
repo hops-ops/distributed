@@ -4683,11 +4683,13 @@ struct Drawn {
     passage: Option<crate::traffic::boarding::Passage>,
     #[serde(default)]
     pulling: u16,
+    #[serde(default)]
+    locals: u8,
     #[serde(skip)]
     reach: Option<crate::traffic::boarding::Reach>,
     #[serde(skip)]
     tilt: Option<Quaternion>,
-    #[serde(skip)]
+    #[serde(default)]
     tumble: f32,
     #[serde(default)]
     ambient: u32,

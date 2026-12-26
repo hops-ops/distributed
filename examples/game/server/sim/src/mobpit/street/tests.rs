@@ -30,10 +30,15 @@ fn get_in(room: &mut RoomMovement, v: Vehicle) -> PitState {
         travel: living::LIFT,
         ..person
     };
+    if v.locals & Seat::DRIVER.mask() != 0 {
+        let passenger = room.step(from, controls(0, 0, PitInput::INTERACT));
+        assert!(Seat::of(passenger.travel).passenger());
+        assert!(room.unseat(v, Seat::DRIVER));
+    }
     let rider = room.step(from, controls(0, 0, PitInput::INTERACT));
     assert_eq!(rider.drive, v.drive.0, "at {v:?} from {from:?}");
     assert_eq!(rider.travel, living::LIFT | WHEELS | living::USING);
-    assert!(room.transfer_vehicle(from, rider));
+    assert!(room.transfer_vehicle(from, rider, &mut 0));
     // Another player at the same door cannot take the same set of wheels.
     assert_ne!(
         room.step(from, controls(0, 0, PitInput::INTERACT)).drive,
@@ -143,7 +148,7 @@ fn all_district_bays_are_accessible_unique_and_fit_their_street() {
                 let exit = get_out(&room, s);
                 assert_eq!(exit.drive, 0, "cannot exit {i} {j} {v:?}");
                 assert_eq!(exit.travel, living::LIFT | living::USING);
-                assert!(room.transfer_vehicle(s, exit));
+                assert!(room.transfer_vehicle(s, exit, &mut 0));
                 let bytes = room.parking_bytes();
                 assert_eq!(bytes, Parking::read(&context, &bytes).pack());
                 assert_eq!(
@@ -220,7 +225,7 @@ fn car_can_leave_the_district_park_remount_and_drive_back() {
     }
     let on_foot = get_out(&room, s);
     assert_eq!(on_foot.drive, 0, "cannot park beyond town {s:?}");
-    assert!(room.transfer_vehicle(s, on_foot));
+    assert!(room.transfer_vehicle(s, on_foot, &mut 0));
     let mut restored = RoomMovement::new(room.context);
     restored.restore_parking(&room.parking_bytes());
     let parked = restored
@@ -382,6 +387,7 @@ fn a_driver_meeting_an_occupied_lane_on_entry_can_back_out_but_not_drive_through
     });
     let obstacle = Vehicle {
         drive: Drive::new(171, FRAC_PI_2, 0.),
+        locals: 0,
         dents: 0,
         x: 1.6,
         y: -17.4,
@@ -530,7 +536,7 @@ fn every_kind_can_cross_both_pavements_and_park_in_the_cottage_yard() {
         }
         let exit = get_out(&room, state);
         assert_eq!(exit.drive, 0, "{state:?}");
-        assert!(room.transfer_vehicle(state, exit));
+        assert!(room.transfer_vehicle(state, exit, &mut 0));
         let parked = Parking::read(&CENTRE, &room.parking_bytes()).0[0];
         assert!(parked.same_spot(Vehicle::of(state).unwrap()));
         let mut start = get_in(&mut room, parked);
@@ -571,7 +577,7 @@ fn same_plate_from_another_district_survives_a_transfer_on_a_slope() {
         ..Default::default()
     };
     let driver = room.step(feet, controls(0, 0, PitInput::INTERACT));
-    assert!(room.transfer_vehicle(feet, driver));
+    assert!(room.transfer_vehicle(feet, driver, &mut 0));
     assert!(Vehicle::of(driver).unwrap().same_spot(v));
     assert_eq!(room.parking().0.len(), 1);
     assert!(room.parking().0[0].same_spot(other));

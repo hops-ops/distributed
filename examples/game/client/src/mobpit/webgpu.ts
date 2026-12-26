@@ -28,6 +28,8 @@ import {
 	isPillar,
 	isPit,
 	isPlayer,
+	isRider,
+	riderFields,
 	lootFields,
 	mobFields,
 	playerFields,
@@ -355,7 +357,7 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 
 type Drawn = {
 	k: string;
-	kind: 'player' | 'mob' | 'ghost';
+	kind: 'player' | 'mob' | 'ghost' | 'resident';
 	avatar?: number;
 	look?: number;
 	gear?: number;
@@ -379,6 +381,8 @@ type Drawn = {
 	hp: number;
 	swing?: number;
 	pulling?: number;
+	locals?: number;
+	tumble?: number;
 	combo?: number;
 	defense?: number;
 	shot?: number;
@@ -436,6 +440,20 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 			state: mob.state,
 			tele: mob.tele,
 			teleRadius: TIERS[mob.tier || 1]?.tele ?? 1
+		};
+	}
+	if (isRider(entity)) {
+		const rider = riderFields(entity);
+		return {
+			k: 'rider/' + rider.handle,
+			kind: 'resident',
+			avatar: rider.look & 1, look: rider.look, gear: rider.gear, physique: rider.physique,
+			rx: room[0], ry: room[1], x: rider.x, y: rider.y, z: rider.z,
+			vx: rider.vx, vy: rider.vy, face: rider.face, tumble: rider.tumble / 255,
+			drive: rider.drive >>> 0, dents: rider.dents >>> 0,
+			travel: rider.drive ? 5 | ((rider.handle >>> 8) << 6) : 0,
+			dash: rider.dash, approach: rider.approach,
+			tier: 0, mine: false, dead: false, hp: 100
 		};
 	}
 	if (!isPlayer(entity)) return undefined;
@@ -950,16 +968,16 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const hits: { row: Drawn; drop: number }[] = [];
 		let me: Drawn | undefined;
 		let culled = 0;
-		const cabins = new Map<string, Map<number, number>>();
+		const cabins = new Map<string, Map<number, { pulling: number; locals: number }>>();
 		const waves = new Map<string, { depth: number; wave: number }>();
 		for (const entity of rendered) {
 			if (!isPit(entity) || entity.stale) continue;
 			const run = pitFields(entity);
 			if (run.cabins?.length) {
-				const seats = new Map<number, number>();
+				const seats = new Map<number, { pulling: number; locals: number }>();
 				const data = new DataView(run.cabins.buffer, run.cabins.byteOffset, run.cabins.byteLength);
-				for (let i = 0; i + 6 <= data.byteLength; i += 6) {
-					seats.set(data.getUint32(i, true), data.getUint16(i + 4, true));
+				for (let i = 0; i + 7 <= data.byteLength; i += 7) {
+					seats.set(data.getUint32(i, true), { pulling: data.getUint16(i + 4, true), locals: data.getUint8(i + 6) });
 				}
 				cabins.set(entity.zoneId, seats);
 			}
@@ -975,7 +993,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			fallen.delete(row.k);
 			if (isPlayer(entity)) {
 				const player = playerFields(entity);
-				row.pulling = cabins.get(entity.zoneId)?.get(entity.id);
+				const cabin = cabins.get(entity.zoneId)?.get(entity.id);
+				if (cabin) {
+					row.pulling = cabin.pulling;
+					row.locals = cabin.locals;
+				}
 				if (mine) {
 					birds.show(player);
 					field?.companion(player.pet, player.petFlight);

@@ -92,6 +92,7 @@ mod tests {
             x: 0.,
             y: 0.,
             z: 0.,
+            locals: 0,
             dents: 0,
         };
         car.dents = car.damage([-0.9, 0., 0.6], 0.12, 12.);
@@ -110,7 +111,7 @@ mod tests {
             ..Default::default()
         };
         let mut parked = Parking::default();
-        parked.put(state);
+        parked.put(state, 0);
         let ctx = PitRoomContext {
             seed: 7,
             x: 21,

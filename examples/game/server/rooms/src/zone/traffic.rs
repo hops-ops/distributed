@@ -12,6 +12,7 @@ use rooms::street::{
 
 pub(super) struct Street {
     people: Vec<Person>,
+    pub(super) alighting: Vec<seating::Rider>,
     incidents: Vec<Incident>,
     /// A continuous shove is a single hit until the bodies separate.
     touching: Vec<(EntityId, u64)>,
@@ -22,6 +23,7 @@ impl Street {
         Self {
             people: if city { population(ctx) } else { Vec::new() },
             incidents: Vec::new(),
+            alighting: Vec::new(),
             touching: Vec::new(),
         }
     }
@@ -221,6 +223,25 @@ impl MobPit {
                     speed: pass.speed(),
                 });
                 self.absorb(*pass, 0.075);
+            }
+        }
+        for index in 0..self.street.alighting.len() {
+            let rider = &self.street.alighting[index];
+            if rider.state.drive != 0 || rider.hit.is_some() {
+                continue;
+            }
+            let at = [rider.state.x, rider.state.y, rider.state.z];
+            if let Some(&pass) = passes.iter().find(|p| p.hits(at, 0.32, 1.74)) {
+                let hit = Incident {
+                    kind: incident::PERSON,
+                    time: now,
+                    at,
+                    way: clearance(ctx.colliders(), at, pass.knock(at), 0.28),
+                    speed: pass.speed(),
+                };
+                self.street.alighting[index].hit = Some(hit);
+                self.street.record(hit);
+                self.absorb(pass, 0.075);
             }
         }
         for pass in passes {

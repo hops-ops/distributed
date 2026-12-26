@@ -29,6 +29,7 @@ pub const STOP: f32 = 0.65;
 const LAST: u8 = 250;
 const PER_BLOCK: u8 = 10;
 const RAISED: u8 = 2;
+const OCCUPIED: u8 = 4;
 const DAMAGED: u8 = 3;
 const FORMAT: u8 = 1;
 
@@ -174,6 +175,9 @@ impl Drive {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vehicle {
+    /// Seats occupied by local residents. The authority moves this mask
+    /// from the parking row to the driver and back, independently of input.
+    pub locals: u8,
     pub drive: Drive,
     pub dents: u32,
     pub x: f32,
@@ -195,6 +199,7 @@ impl Vehicle {
         let drive = Drive(state.drive);
         drive.kind().map(|_| Self {
             drive,
+            locals: 0,
             dents: state.dents,
             x: state.x,
             y: state.y,
@@ -307,10 +312,12 @@ pub fn bays(c: &PitRoomContext) -> Vec<Vehicle> {
     };
     let base = ((j + 2) * 5 + i + 2) as u8 * PER_BLOCK;
     let market = i == 0 && j == 0;
-    let mut slots = Vec::with_capacity(7);
+    let mut slots = Vec::with_capacity(8);
     let mut park = |n, x: f32, y: f32, a: f32| {
+        let drive = Drive::new(base + n, a, 0.);
         slots.push(Vehicle {
-            drive: Drive::new(base + n, a, 0.),
+            locals: crowd::waiting(c.seed, drive),
+            drive,
             dents: 0,
             x,
             y,
@@ -325,6 +332,9 @@ pub fn bays(c: &PitRoomContext) -> Vec<Vehicle> {
         park(5, 13.76, -2.51, 0.);
         park(6, 2.87, -6.90, PI);
         park(7, -2.89, 6.87, 0.);
+        // A second sedan by the east kerb. Leave the northbound one
+        // empty so the first ride is immediately available.
+        park(8, 12.93, 2.06, PI);
         return slots;
     }
     let h = grid::mix(c.seed, 804, c.x, c.y);
@@ -375,6 +385,7 @@ impl Parking {
             Some(&FORMAT) => 7,
             Some(&RAISED) => 9,
             Some(&DAMAGED) => 13,
+            Some(&OCCUPIED) => 14,
             _ => return default(),
         };
         if !(bytes.len() - 1).is_multiple_of(size) || bytes.len() > 1 + size * LAST as usize {
@@ -391,13 +402,16 @@ impl Parking {
                 x: coord(1),
                 y: coord(3),
                 z: if size >= 9 { coord(7) * 2. } else { 0. },
-                dents: if size == 13 {
+                locals: row.get(13).copied().unwrap_or(0),
+                dents: if size >= 13 {
                     u32::from_le_bytes([row[9], row[10], row[11], row[12]])
                 } else {
                     0
                 },
             };
-            if drive.kind().is_none()
+            if drive
+                .kind()
+                .is_none_or(|k| v.locals != 0 && (!k.enclosed() || v.locals & !k.seats() != 0))
                 || v.x.abs().max(v.y.abs()) > HALF + super::PASSAGE
                 || v.z.abs() > 64.
                 || out.0.iter().any(|other| v.same_spot(*other))
@@ -410,25 +424,20 @@ impl Parking {
     }
 
     pub fn pack(&self) -> Vec<u8> {
-        let damaged = self.0.iter().any(|v| v.dents != 0);
+        let occupied = self.0.iter().any(|v| v.locals != 0);
+        let damaged = occupied || self.0.iter().any(|v| v.dents != 0);
         let raised = damaged || self.0.iter().any(|v| v.z.abs() >= 0.001);
-        let mut out = Vec::with_capacity(
-            1 + self.0.len()
-                * if damaged {
-                    13
-                } else if raised {
-                    9
-                } else {
-                    7
-                },
-        );
-        out.push(if damaged {
-            DAMAGED
+        let (format, size) = if occupied {
+            (OCCUPIED, 14)
+        } else if damaged {
+            (DAMAGED, 13)
         } else if raised {
-            RAISED
+            (RAISED, 9)
         } else {
-            FORMAT
-        });
+            (FORMAT, 7)
+        };
+        let mut out = Vec::with_capacity(1 + self.0.len() * size);
+        out.push(format);
         for v in &self.0 {
             out.push(v.drive.id());
             for coord in [v.x, v.y] {
@@ -441,12 +450,16 @@ impl Parking {
             if damaged {
                 out.extend_from_slice(&v.dents.to_le_bytes());
             }
+            if occupied {
+                out.push(v.locals);
+            }
         }
         out
     }
 
-    pub fn put(&mut self, state: PitState) {
+    pub fn put(&mut self, state: PitState, locals: u8) {
         if let Some(mut v) = Vehicle::of(state) {
+            v.locals = locals;
             self.take(v);
             v.drive = Drive::new(v.drive.id(), v.drive.yaw(), 0.);
             v.x = (v.x * 1000.).round() * 0.001;
@@ -456,8 +469,11 @@ impl Parking {
         }
     }
 
-    fn take(&mut self, at: Vehicle) {
-        self.0.retain(|v| !v.same_spot(at));
+    fn take(&mut self, at: Vehicle) -> u8 {
+        let Some(i) = self.0.iter().position(|v| v.same_spot(at)) else {
+            return 0;
+        };
+        self.0.remove(i).locals
     }
 
     pub fn nearby(&self, state: PitState) -> Option<Vehicle> {
@@ -507,9 +523,19 @@ impl RoomMovement {
         self.parking.install(&mut self.ground);
     }
 
+    /// Only change seats. Neither the footprint nor the colliders move.
+    pub fn unseat(&mut self, vehicle: Vehicle, seat: Seat) -> bool {
+        let Some(v) = self.parking.0.iter_mut().find(|v| v.same_spot(vehicle)) else {
+            return false;
+        };
+        let present = v.locals & seat.mask() != 0;
+        v.locals &= !seat.mask();
+        present
+    }
+
     /// Change ownership before the next player's input, even when both
     /// interact on the very same tick. Never run during a predictor replay.
-    pub fn transfer_vehicle(&mut self, before: PitState, after: PitState) -> bool {
+    pub fn transfer_vehicle(&mut self, before: PitState, after: PitState, locals: &mut u8) -> bool {
         if Seat::of(before.travel).passenger() || Seat::of(after.travel).passenger() {
             return false;
         }
@@ -519,10 +545,10 @@ impl RoomMovement {
             return false;
         }
         if from.kind().is_some() {
-            self.parking.put(before);
+            self.parking.put(before, std::mem::take(locals));
         }
         if let Some(v) = Vehicle::of(after) {
-            self.parking.take(v);
+            *locals = self.parking.take(v);
         }
         self.ground.truncate(self.curb);
         self.parking.install(&mut self.ground);

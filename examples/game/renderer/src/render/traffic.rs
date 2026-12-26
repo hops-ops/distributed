@@ -308,7 +308,7 @@ impl Inner {
         for cabin in self.street.seats.group(drawn, dt) {
             let e = &mut drawn[cabin.lead()];
             let mine = cabin.mine;
-            let driver = cabin.driver();
+            let driver = cabin.driver() && e.kind == "player";
             let d = Drive(e.drive);
             if d.kind().is_none() {
                 continue;
@@ -406,9 +406,8 @@ impl Inner {
         let speed = me.map_or(0., |f| f.vx.hypot(f.vy)) as f64;
         self.street.name = drive.kind().map(Kind::name);
         self.street.bank = None;
-        let local = local.map(|i| &drawn[i]);
         if self.street.name.is_none() {
-            if let Some(e) = local {
+            if let Some(e) = local.map(|i| &drawn[i]) {
                 self.street.name = self
                     .rooms
                     .get(&(e.rx, e.ry))
@@ -486,6 +485,7 @@ impl Inner {
                     let offset = f.at - base;
                     let v = Vehicle {
                         drive: f.drive,
+                        locals: f.cabin.locals,
                         dents: f.dents,
                         x: offset.x as f32,
                         y: -offset.z as f32,
@@ -497,11 +497,17 @@ impl Inner {
                 }
                 for (slot, v) in room.parking.0.iter().enumerate() {
                     let pos = base + Vector3::new(v.x.into(), v.z.into(), -f64::from(v.y));
-                    if pos.distance(self.follow) < 45.
-                        && !frames[..driving]
-                            .iter()
-                            .any(|f| f.drive.id() == v.drive.id() && pos.distance(f.at) < 3.2)
+                    if pos.distance(self.follow) >= 45. {
+                        continue;
+                    }
+                    if let Some(frame) = frames[..driving]
+                        .iter_mut()
+                        .find(|f| f.drive.id() == v.drive.id() && pos.distance(f.at) < 3.2)
                     {
+                        if !frame.driver {
+                            frame.cabin.locals = v.locals;
+                        }
+                    } else {
                         if v.z.abs() < 1.5 {
                             traffic.push(Traffic::new(*v, 0., 0.));
                         }
@@ -583,6 +589,8 @@ impl Inner {
             }
         }
         self.street.seats.bridge(&mut frames, rx, ry, dt);
+        seats::residents(&mut frames, drawn, seed, (rx, ry), self.follow);
+        let local = local.map(|i| &drawn[i]);
         if let Some(e) = local.filter(|e| e.drive == 0) {
             self.street.telemetry[31] = f64::from(e.pulling);
             if let Some(name) = self.street.seats.prompt(e, &frames, rx, ry) {
