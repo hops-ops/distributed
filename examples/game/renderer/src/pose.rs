@@ -49,6 +49,17 @@ impl Rowing {
     }
 }
 
+/// When a blade that met something solid is back, in lengths of a swing.
+const BACK: f32 = 1.7;
+
+/// How far a swing is that stops half-way, rests there and goes back.
+fn thrown_back(swing: f32) -> f32 {
+    const STOP: f32 = 0.53;
+    const REST: f32 = 0.3;
+    let back = (swing - STOP - REST).max(0.) / (BACK - STOP - REST);
+    swing.min(STOP * (1. - 0.9 * back * (2. - back)))
+}
+
 pub(crate) struct Motion {
     last: Option<[f64; 2]>,
     pub distance: f32,
@@ -60,6 +71,8 @@ pub(crate) struct Motion {
     jump: f32,
     previous_swing: u8,
     swing: f32,
+    /// Something solid is in the way of this swing.
+    pub met: bool,
     charge: f32,
     hp: f32,
     flash: f32,
@@ -105,6 +118,7 @@ impl Motion {
             jump: 0.,
             swing: -1.,
             previous_swing: 0,
+            met: false,
             charge: 0.,
             hp,
             flash: 0.,
@@ -191,9 +205,10 @@ impl Motion {
             self.jump += (f32::from(s.airborne) - self.jump) * (1. - (-dt * 18.).exp());
             if s.swing > self.previous_swing || (s.mob && self.charge > 0.68 && s.charge == 0.) {
                 self.swing = 0.;
+                self.met = false;
             } else if self.swing >= 0. {
                 self.swing += dt / if s.mob { 0.29 } else { 0.225 };
-                if self.swing >= 1. {
+                if self.swing >= if self.met { BACK } else { 1. } {
                     self.swing = -1.;
                 }
             }
@@ -207,7 +222,16 @@ impl Motion {
         };
         [
             [self.clock, self.stride, self.movement, s.height],
-            [f32::from(s.mob), f32::from(s.tier), self.swing, self.charge],
+            [
+                f32::from(s.mob),
+                f32::from(s.tier),
+                if self.met {
+                    thrown_back(self.swing)
+                } else {
+                    self.swing
+                },
+                self.charge,
+            ],
             [
                 self.jump,
                 self.dead,
@@ -525,5 +549,32 @@ mod tests {
             16.,
         );
         assert!(after[1][2] > hit[1][2] && after[3][0] < hit[3][0]);
+    }
+
+    #[test]
+    fn a_blade_that_meets_a_wall_stops_there_and_goes_back() {
+        let mut actor = Motion::new("local", 100.);
+        let mut swing = |swing, met| {
+            let sample = Sample { swing, ..step(0.) };
+            let shown = actor.sample(sample, 15.)[1][2];
+            actor.met |= met;
+            shown
+        };
+        assert_eq!(swing(6, true), 0.);
+        let shown: Vec<f32> = (0..30).map(|_| swing(5, false)).collect();
+        let far = shown.iter().copied().fold(0., f32::max);
+        assert!((0.5..0.54).contains(&far));
+        let rests = shown.iter().filter(|v| **v == far).count();
+        assert!((4..7).contains(&rests), "{shown:?}");
+        // It never looks like another swing begins.
+        assert!(shown.iter().all(|v| *v > 0. || *v == -1.));
+        assert!(shown
+            .windows(2)
+            .all(|w| (w[0] - w[1]).abs() < 0.12 || w[1] == -1.));
+        assert_eq!(shown[29], -1.);
+        // The next one is free.
+        swing(0, false);
+        swing(6, false);
+        assert!((0..20).any(|_| swing(5, false) > 0.9));
     }
 }

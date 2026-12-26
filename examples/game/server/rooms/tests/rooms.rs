@@ -1519,7 +1519,7 @@ fn everyone_sees_the_same_broken_wall() {
     };
     let sites = game_sim::mobpit::RoomMovement::new(context).sites();
     let [[x, y], _] = sites.ruin.expect("a wall").area();
-    room.zone_mut().place_player(mason.1, x + 6., y - 1.);
+    room.zone_mut().place_player(mason.1, x + 6., y - 0.6);
     let mut mirrors = vec![(mason.0, distributed_game::ClientMirror::new())];
     let watch = |room: &mut ZoneHost<MobPit>, mirrors: &mut Vec<(ClientId, _)>, ticks| {
         for _ in 0..ticks {

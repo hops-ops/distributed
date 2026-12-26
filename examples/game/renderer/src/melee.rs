@@ -1,6 +1,6 @@
 //! Visual sword work in the rig's +Z-forward frame. Combat outcomes and
 //! combo stages arrive from the room. No local timer grants a hit or a save.
-use crate::locomotion::{smooth, Motion};
+use crate::locomotion::{bend, smooth, Motion};
 use crate::motion_bank::Frame;
 #[cfg(target_arch = "wasm32")]
 use distributed_game_three::three_rs_wasm::math::{Quaternion as Q, Vector3 as V};
@@ -17,8 +17,58 @@ pub struct Action {
     pub on_foot: bool,
 }
 
+/// Something solid that ends a strike, in the frame of the rig.
+#[derive(Clone, Copy, Debug)]
+pub struct Solid {
+    pub at: V,
+    /// Out of its surface.
+    pub normal: V,
+    /// An edge bites into wood. Stone throws it back.
+    pub wood: bool,
+}
+
+/// When a strike lands, in seconds from its start.
+pub fn lands(cut: u8, sword: bool) -> f64 {
+    match (sword, cut) {
+        (false, _) => 0.125,
+        (_, 2) => 0.126,
+        (_, 3) => 0.15,
+        _ => 0.118,
+    }
+}
+
+/// What a solid thing does to a strike that is this old.
+struct Stop {
+    /// How old the strike is in its motion: it gets no further.
+    time: f64,
+    /// Seconds since it landed. Negative before.
+    since: f64,
+    /// How much of the arm the solid thing has.
+    touch: f64,
+    /// How far it is thrown back, from 0 to 1.
+    back: f64,
+    /// How much of the arm is free again.
+    free: f64,
+}
+
+impl Solid {
+    fn stop(&self, elapsed: f64, at: f64) -> Stop {
+        let since = elapsed - at;
+        let stuck = if self.wood { 0.105 } else { 0.06 };
+        Stop {
+            time: elapsed.min(at),
+            since,
+            touch: smooth(since / 0.06 + 1.),
+            back: smooth((since - stuck) / 0.11),
+            free: smooth((since - stuck - 0.07) / 0.2),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Melee {
+    /// What the strike meets, for as long as the player stays at it.
+    pub solid: Option<Solid>,
     cut: u8,
     defense: u8,
     ready: f64,
@@ -38,7 +88,10 @@ impl Melee {
             return;
         }
         if action.strike {
-            self.lead = if self.since_cut < 0.56 { self.cut } else { 0 };
+            // What was thrown back does not go on from where it would have ended.
+            let through = self.since_cut < 0.56 && self.solid.is_none();
+            self.lead = if through { self.cut } else { 0 };
+            self.solid = None;
             self.since_cut = 0.;
             self.cut = action.combo.clamp(1, 3);
         } else {
@@ -79,10 +132,14 @@ impl Melee {
             3 => (1.49, 1.80, 2.10),
             _ => (0.23, 0.43, 0.60),
         };
-        if elapsed <= 0.125 {
-            load + (strike - load) * (elapsed / 0.125)
+        let at = lands(self.cut(), false);
+        if elapsed <= at {
+            load + (strike - load) * (elapsed / at)
         } else {
-            strike + (finish - strike) * ((elapsed - 0.125) / 0.19).min(1.)
+            // A fist rests on a wall for a moment.
+            let rest = if self.solid.is_some() { 0.06 } else { 0. };
+            let since = (elapsed - at - rest).max(0.);
+            strike + (finish - strike) * (since / 0.19).min(1.)
         }
     }
 
@@ -116,6 +173,8 @@ fn align(a: V, b: V, aim: V, up: V) -> Q {
 }
 
 pub struct Rig {
+    /// From the hips up the spine to each arm, joint by joint.
+    pub chain: [[V; 5]; 2],
     pub upper: [V; 2],
     pub fore: [V; 2],
     pub knuckle: V,
@@ -363,11 +422,12 @@ impl Rig {
     }
 
     fn cut(&self, n: u8, time: f64) -> Upper {
-        let (wind, strike, follow, center) = match n {
-            2 => (HIGH_LEFT, CROSS, WIDE, 0.126),
-            3 => (CROWN, CHOP, FINISH, 0.15),
-            _ => (LOW, RISE, HIGH_LEFT, 0.118),
+        let (wind, strike, follow) = match n {
+            2 => (HIGH_LEFT, CROSS, WIDE),
+            3 => (CROWN, CHOP, FINISH),
+            _ => (LOW, RISE, HIGH_LEFT),
         };
+        let center = lands(n, true);
         // A single ease through the arc preserves speed at contact.
         let sweep = smooth((time - (center - 0.073)) / 0.146) * 2.;
         let (a, b, t) = if sweep < 1. {
@@ -411,6 +471,16 @@ impl Rig {
         } else {
             READY
         };
+        let ready_pose = match melee.solid {
+            // No room to point it forward.
+            Some(_) if self.sword => Key {
+                arm: [-0.55, -1., 0.02],
+                fore: [0.2, 0.75, 0.72],
+                edge: [-0.3, 1., 0.05],
+                ..ready_pose
+            },
+            _ => ready_pose,
+        };
         let mut pose = self.pose(ready_pose);
         let mut weight = ready * (1. - 0.69 * motion.moving);
         if melee.guard > 0.001 {
@@ -421,7 +491,9 @@ impl Rig {
             // Leave the blade on the finishing side for the next windup.
             // A broken chain settles back to the equipment stance.
             let time = melee.since_cut;
-            let mut cut = self.cut(melee.cut(), time);
+            let at = lands(melee.cut(), true);
+            let stop = melee.solid.map(|s| s.stop(time, at));
+            let mut cut = self.cut(melee.cut(), stop.as_ref().map_or(time, |s| s.time));
             if time < 0.075 && matches!((melee.lead, melee.cut), (1, 2) | (2, 3)) {
                 cut.blend(
                     self.pose(if melee.lead == 1 { HIGH_LEFT } else { WIDE }),
@@ -434,8 +506,11 @@ impl Rig {
             } else {
                 smooth(time / 0.071)
             };
-            let amount = lift * smooth((0.65 - time) / (0.65 - end)) * (1. - melee.guard);
-            pose.blend(cut, amount);
+            let kept = match stop {
+                Some(stop) => 1. - stop.back,
+                None => smooth((0.65 - time) / (0.65 - end)),
+            };
+            pose.blend(cut, lift * kept * (1. - melee.guard));
             weight = weight.max(attack);
         }
         if let Some((direction, t)) = melee.dash.filter(|(_, t)| *t < 0.38) {
@@ -475,6 +550,96 @@ impl Rig {
             weight * (1. - 0.42 * motion.moving * (1. - feet.dodge)),
         );
         feet
+    }
+
+    /// Put the edge or the knuckles on the solid thing that a strike meets, and
+    /// throw them back from it. `hips` is where the body hangs. Returns where
+    /// it has to lean, if an arm is too short.
+    pub fn meet(&self, melee: &Melee, body: &mut Frame, hips: V) -> V {
+        let Some(solid) = melee.solid.filter(|_| melee.cut > 0) else {
+            return V::ZERO;
+        };
+        let cut = melee.cut();
+        let stop = solid.stop(melee.since_cut, lands(cut, self.sword));
+        let weight = stop.touch * (1. - stop.free) * (1. - melee.guard);
+        if weight < 0.001 {
+            return V::ZERO;
+        }
+        // The jab is the left hand's.
+        let i = usize::from(!self.sword && cut == 1);
+        let base = 6 + 4 * i;
+        // The blow goes through the chest too.
+        let jolt = smooth(stop.since / 0.03) * smooth((0.2 - stop.since) / 0.15);
+        body.q[2] = Q::from_rotation_x(-0.11 * jolt) * body.q[2];
+
+        let mut turn = Q::IDENTITY;
+        let mut socket = hips;
+        for (q, offset) in [0, 1, 2, 3, base].into_iter().zip(self.chain[i]) {
+            turn *= body.q[q];
+            socket += turn * offset;
+        }
+        let parent = turn;
+        let arm = parent * body.q[base + 1];
+        let fore = arm * body.q[base + 2];
+        let hand = fore * body.q[base + 3];
+        let (long, short) = (self.upper[i].length(), self.fore[i].length());
+        let reach = 0.985 * (long + short);
+
+        let bounce = if solid.wood { 0.07 } else { 0.24 };
+        let target = solid.at + solid.normal * (bounce * stop.back);
+        let mut knuckle = self.knuckle.normalize();
+        if i == 1 {
+            knuckle.x = -knuckle.x;
+        }
+        let (grip, wrist) = if self.sword {
+            let edge = (self.blade - knuckle * self.blade.dot(knuckle)).normalize();
+            // Where the hand is when the edge lands: over a cut from below,
+            // beside one from the side and under one from above.
+            // It is thrown back to where it came from.
+            let (side, from, fist) = match cut {
+                _ if solid.at.y < 0.6 => ([0.1, -1.], [-1., -0.3], RISE.fist),
+                2 => ([0.95, 0.3], [0.6, 1.], CROSS.fist),
+                3 => ([0.12, 1.], [-0.1, 1.], CHOP.fist),
+                _ => ([0.3, -1.], [-1., -0.3], RISE.fist),
+            };
+            let flat = |[x, y]: [f64; 2]| V::new(x, y, 0.).normalize();
+            let side = flat(side).lerp(flat(from), stop.back).normalize();
+            let fist = V::from(fist).lerp(V::from(READY.fist), stop.back);
+            // With the tip from afar, and with the strong half close up. There
+            // it lies flatter, so that the tip stays out.
+            let along = 0.45 + 0.39 * ((solid.at.z - 0.5) / 0.45).clamp(0., 1.);
+            let ahead = ((target.z - 0.32) / along).min(0.1 / (0.913 - along));
+            // A blade that hits stone rings.
+            let ring = if solid.wood { 0. } else { 0.055 };
+            let ring = ring * (stop.since.max(0.) * 190.).sin() * (-stop.since / 0.035).exp();
+            let ahead = ahead.clamp(-0.1, 0.96) * (1. - 0.45 * stop.back) + ring;
+            let ahead = ahead.min(0.99);
+            let aim = side * (1. - ahead * ahead).sqrt() + V::Z * ahead;
+            let grip = align(edge, knuckle, aim, fist);
+            let on = knuckle * 0.071 - knuckle.cross(edge) * 0.034 + edge * along;
+            (grip, target - grip * on)
+        } else {
+            let aim = (target - socket).normalize();
+            let grip = Q::from_rotation_arc(hand * knuckle, aim) * hand;
+            (grip, target - aim * (self.knuckle.length() + 0.015))
+        };
+
+        let away = wrist - socket;
+        let short_of = (away.length() - reach).clamp(0., 0.5);
+        let lean = away.normalize_or(V::Z) * (short_of * weight * (1. - stop.back));
+        // The elbow stays down and out.
+        let out = if i == 0 { -0.7 } else { 0.7 };
+        let (a, b) = bend(long, short, wrist - socket - lean, V::new(out, -1., -0.25));
+        let arm = Q::from_rotation_arc(arm * self.upper[i].normalize(), a) * arm;
+        let fore = Q::from_rotation_arc(fore * self.fore[i].normalize(), b) * fore;
+        for (joint, q) in [
+            (base + 1, parent.inverse() * arm),
+            (base + 2, arm.inverse() * fore),
+            (base + 3, fore.inverse() * grip),
+        ] {
+            body.q[joint] = body.q[joint].slerp(q, weight);
+        }
+        lean
     }
 }
 
@@ -543,7 +708,17 @@ mod tests {
                 node["translation"][i].as_f64().unwrap()
             }))
         };
+        let chain = |side: &str| {
+            [
+                offset("spine_1"),
+                offset("spine_2"),
+                offset("spine_3"),
+                offset(&format!("{side}_shoulder")),
+                offset(&format!("{side}_arm")),
+            ]
+        };
         Rig {
+            chain: [chain("right"), chain("left")],
             upper: [offset("right_elbow"), offset("left_elbow")],
             fore: [offset("right_hand"), offset("left_hand")],
             knuckle: offset("right_hand_middle_1"),
@@ -649,6 +824,120 @@ mod tests {
                 previous = tip;
             }
             assert_eq!(m.cut(), 3);
+        }
+    }
+
+    /// Where the hips of both hang.
+    const HIPS: V = V::new(0., 0.9652, 0.);
+
+    /// The hand that strikes: where it is, and how it is turned.
+    fn hand(rig: &Rig, side: usize, body: &Frame, hips: V) -> (V, Q) {
+        let base = 6 + 4 * side;
+        let bones = [rig.upper[side], rig.fore[side]];
+        let joints = [0, 1, 2, 3, base, base + 1, base + 2];
+        let (mut at, mut turn) = (hips, Q::IDENTITY);
+        for (q, bone) in joints
+            .into_iter()
+            .zip(rig.chain[side].into_iter().chain(bones))
+        {
+            turn *= body.q[q];
+            at += turn * bone;
+        }
+        (at, turn * body.q[base + 3])
+    }
+
+    /// Where the blade begins in a hand, and where it ends.
+    fn blade(rig: &Rig, (at, turn): (V, Q)) -> [V; 2] {
+        let grip = rig.knuckle.normalize();
+        let edge = (rig.blade - grip * rig.blade.dot(grip)).normalize();
+        let from = grip * 0.071 - grip.cross(edge) * 0.034;
+        [from, from + edge * 0.913].map(|on| at + turn * on)
+    }
+
+    fn off_the_edge([from, tip]: [V; 2], point: V) -> f64 {
+        let along = (point - from).dot(tip - from) / from.distance_squared(tip);
+        from.lerp(tip, along.clamp(0.2, 1.)).distance(point)
+    }
+
+    #[test]
+    fn every_blow_stops_where_it_lands_and_goes_back_from_there() {
+        for (name, sword) in [
+            ("kael", true),
+            ("lyra", true),
+            ("kael", false),
+            ("lyra", false),
+        ] {
+            let mut rig = gear(name);
+            (rig.sword, rig.shield) = (sword, false);
+            let marks = if sword {
+                [(1, 0.75), (2, 1.1), (3, 1.45), (1, 0.42), (2, 0.42)]
+            } else {
+                [(1, 1.4), (2, 1.4), (3, 1.1), (2, 0.75), (1, 0.6)]
+            };
+            for (cut, height) in marks {
+                for far in if sword {
+                    [0.5, 0.9, 1.35]
+                } else {
+                    [0.5, 0.7, 0.9]
+                } {
+                    let wall = V::new(0.06, height, far);
+                    let mut m = Melee::default();
+                    let mut motion = Motion::default();
+                    let mut deepest = [f64::MIN; 2];
+                    let mut before: Option<V> = None;
+                    for frame in 0..=52 {
+                        m.advance(
+                            Action {
+                                combo: cut,
+                                strike: frame == 0,
+                                on_foot: true,
+                                ..Default::default()
+                            },
+                            if frame == 0 { 0. } else { 1. / 120. },
+                        );
+                        m.solid = Some(Solid {
+                            at: wall,
+                            normal: V::NEG_Z,
+                            wood: false,
+                        });
+                        let time = f64::from(frame) / 120.;
+                        motion.attack_time = (time < 0.4).then_some(time);
+                        let mut body = Clip::Guard.sample(0.);
+                        rig.apply(&m, &motion, &mut body);
+                        let mut hips = HIPS + body.hips;
+                        hips += rig.meet(&m, &mut body, hips);
+                        assert!(body.q.iter().all(|q| q.is_normalized()));
+                        let side = usize::from(!sword && cut == 1);
+                        let (at, turn) = hand(&rig, side, &body, hips);
+                        let since = time - lands(cut, sword);
+                        let what = format!("{name} {sword} {cut} at {far}, {height}: {since:.3}");
+                        // Nothing jumps from one frame to the next.
+                        if let Some(before) = before.replace(at) {
+                            assert!(at.distance(before) < 0.3, "{what}: {}", at.distance(before));
+                        }
+                        if (0.0..0.05).contains(&since) {
+                            let off = if sword {
+                                off_the_edge(blade(&rig, (at, turn)), wall)
+                            } else {
+                                (at.distance(wall) - rig.knuckle.length() - 0.015).abs()
+                            };
+                            assert!(off < 0.03, "{what}: {off}");
+                        }
+                        let tip = if sword {
+                            at.z.max(blade(&rig, (at, turn))[1].z)
+                        } else {
+                            at.z + rig.knuckle.length()
+                        };
+                        if since >= 0. {
+                            let late = usize::from(since > 0.17);
+                            deepest[late] = deepest[late].max(tip - far);
+                        }
+                    }
+                    // A swing that nothing stops goes a metre further.
+                    let what = format!("{name} {sword} {cut} at {far}, {height}: {deepest:?}");
+                    assert!(deepest[0] < 0.15 && deepest[1] < 0.02, "{what}");
+                }
+            }
         }
     }
 
