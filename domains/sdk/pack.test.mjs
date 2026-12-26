@@ -66,7 +66,8 @@ test('the packed SDK builds a typed Svelte package with public documents and sty
   }}));
   put('src/Badge.svelte', '<script lang="ts">let { label }: { label: string } = $props();</script><span>{label}</span>');
   put('src/index.ts', `export { requireAuthenticated } from '#ui/auth.js';
-    export { createOptimisticStore } from '#ui/optimistic-store.js';`);
+    export { createOptimisticStore } from '#ui/optimistic-store.js';
+    export const loadAuth = () => import(\`#ui/auth.js\`);`);
   const document = 'query Tasks { tasks { id } }';
   put('../graphql/Tasks.graphql', document);
   run(js, 'npm', 'run', 'build');
@@ -74,6 +75,7 @@ test('the packed SDK builds a typed Svelte package with public documents and sty
   const resolve = createRequire(join(dir, 'entry.js')).resolve;
   const api = await import(pathToFileURL(resolve(app.name)));
   assert.deepEqual(api.documents, ['Tasks']);
+  assert.equal((await api.loadAuth()).requireAuthenticated, api.requireAuthenticated);
   assert.equal(api.requireAuthenticated({ status: 'anonymous' }).code, 'UNAUTHENTICATED');
   const reply = Promise.withResolvers();
   const store = api.createOptimisticStore({
@@ -89,6 +91,32 @@ test('the packed SDK builds a typed Svelte package with public documents and sty
   assert.deepEqual(store.getSnapshot().pending, []);
   assert.equal(store.getSnapshot().error.code, 'FORBIDDEN');
   store.destroy();
+
+  const responses = [Promise.withResolvers(), Promise.withResolvers()];
+  const refresh = Promise.withResolvers();
+  const concurrent = api.createOptimisticStore({
+    initial: 0, channel: 'tasks',
+    client: {
+      connection: () => 'online',
+      execute: ({ commandId }) => responses[commandId].promise,
+      refresh: () => refresh.promise,
+      read: channel => channel === 'tasks' ? 42 : undefined
+    }
+  });
+  const stale = concurrent.refresh();
+  const changes = responses.map((_, id) =>
+    concurrent.mutate('task.add', {}, n => n + 1, { commandId: String(id) }));
+  for (const id of [1, 0]) {
+    responses[id].resolve({ status: 'succeeded', commandId: String(id) });
+    await changes[id];
+    assert.equal(concurrent.getSnapshot().value, 2);
+  }
+  refresh.resolve();
+  await stale;
+  assert.equal(concurrent.getSnapshot().confirmed, 2);
+  await concurrent.refresh('reconnect');
+  assert.equal(concurrent.getSnapshot().confirmed, 42);
+  concurrent.destroy();
   assert.equal(read(resolve(app.name + '/graphql/Tasks.graphql')), document);
   assert.match(read(resolve(app.name + '/styles.css')), /--dui-/);
   const filename = resolve(app.name + '/Badge.svelte');
@@ -115,7 +143,7 @@ test('an installed SDK checks document-only exports and removes stale documents'
   writeFileSync(query, 'query Tasks { tasks { id } }');
   writeFileSync(join(js, 'package.json'), JSON.stringify({
     name: '@sample/documents', type: 'module',
-    exports: { '.': './dist/index.js', './graphql/*.graphql': './dist/graphql/*.graphql' },
+    exports: { '.': { import: './dist/index.js' }, './graphql/*.graphql': { import: './dist/graphql/*.graphql' } },
     devDependencies: { [sdk.name]: sdk.version }
   }));
   const build = "const sdk = require('@hops-ops/distributed-domain-sdk'); sdk.build({ documentsOnly: true }).then(sdk.checkPackage)";
@@ -124,6 +152,7 @@ test('an installed SDK checks document-only exports and removes stale documents'
   writeFileSync(query, 'query Tasks { tasks { name } }');
   assert.throws(() => run(js, process.execPath, '-e', "require('@hops-ops/distributed-domain-sdk').checkPackage()"), /differs/);
   rmSync(query);
+  assert.throws(() => run(js, process.execPath, '-e', "require('@hops-ops/distributed-domain-sdk').checkPackage()"), /Stale packaged document/);
   assert.throws(() => run(js, process.execPath, '-e', build), /Missing GraphQL/);
   assert.throws(() => read(join(js, 'dist/graphql/Tasks.graphql')), /ENOENT/);
 });

@@ -8,7 +8,28 @@ import { fileURLToPath } from 'node:url';
 
 export const runtimeModules = Object.freeze(['auth', 'bind', 'context', 'ids', 'optimistic-store', 'rune-store', 'types']);
 
-export function checkImports(source, file, pkg, requireFromDomain) {
+// Resolve once per build from the consuming package, with the same export
+// conditions used by Svelte. Node's ESM resolver does not load the modules.
+function resolveExports(specifiers) {
+  const names = [...new Set(specifiers)];
+  if (!names.length) return new Map();
+  const script = `
+    import { readFileSync, statSync } from 'node:fs';
+    import { fileURLToPath } from 'node:url';
+    const paths = JSON.parse(readFileSync(0, 'utf8')).map(name => {
+      const path = fileURLToPath(import.meta.resolve(name));
+      if (!statSync(path).isFile()) throw Error('Expected an exported file for ' + name);
+      return [name, path];
+    });
+    process.stdout.write(JSON.stringify(paths));
+  `;
+  return new Map(JSON.parse(execFileSync(process.execPath,
+    ['--conditions=svelte', '--input-type=module', '-e', script],
+    { input: JSON.stringify(names), encoding: 'utf8', stdio: 'pipe' })));
+}
+
+export function checkImports(source, file, pkg, requireFromDomain, pending) {
+  const imports = pending ?? new Set();
   const ts = requireFromDomain('typescript');
   for (const { fileName: ref } of ts.preProcessFile(source, true, true).importedFiles) {
     if (ref.startsWith('./') && !ref.split('/').includes('..') && !ref.includes('\\')) continue;
@@ -17,8 +38,9 @@ export function checkImports(source, file, pkg, requireFromDomain) {
     if (!Object.hasOwn(pkg.dependencies ?? {}, name) && !Object.hasOwn(pkg.peerDependencies ?? {}, name)) {
       throw Error(file + ' imports undeclared ' + ref + '. Use a declared package export.');
     }
-    requireFromDomain.resolve(ref);
+    imports.add(ref);
   }
+  if (!pending) resolveExports(imports);
 }
 
 export async function build({ documentsOnly = false } = {}) {
@@ -37,12 +59,14 @@ export async function build({ documentsOnly = false } = {}) {
     const input = join(stage, 'src');
     const source = join(input, 'client');
     await mkdir(source, { recursive: true });
+    const imports = new Set();
     for (const entry of await readdir('src', { withFileTypes: true })) {
       if (!entry.isFile() || !/\.(ts|svelte)$/.test(entry.name)) throw Error('Unsupported input ' + entry.name);
       const text = await readFile(join('src', entry.name), 'utf8');
-      checkImports(text, entry.name, pkg, requireFromDomain);
-      await writeFile(join(source, entry.name), text.replace(/(['"])#ui\//g, '$1../runtime/'));
+      checkImports(text, entry.name, pkg, requireFromDomain, imports);
+      await writeFile(join(source, entry.name), text.replace(/(['"`])#ui\//g, '$1../runtime/'));
     }
+    resolveExports(imports);
     const runtime = join(input, 'runtime');
     await mkdir(runtime);
     for (const name of runtimeModules) {
@@ -83,13 +107,19 @@ async function emitDocuments(withViews) {
 // Resolve through the consuming package's public exports, including wildcard documents.
 export async function checkPackage() {
   const pkg = JSON.parse(await readFile('package.json', 'utf8'));
-  const local = createRequire(resolve('package.json'));
-  for (const key of Object.keys(pkg.exports)) {
-    if (!key.includes('*')) local.resolve(pkg.name + key.slice(1));
+  const exports = Object.keys(pkg.exports).filter(key => !key.includes('*'))
+    .map(key => pkg.name + key.slice(1));
+  const documents = pkg.exports['./graphql/*.graphql'];
+  const files = documents ? await readdir('../graphql') : [];
+  const operation = file => pkg.name + '/graphql/' + file;
+  const resolved = resolveExports([...exports, ...files.map(operation)]);
+  if (!documents) return;
+  const packaged = await readdir('dist/graphql');
+  for (const file of packaged) {
+    if (!files.includes(file)) throw Error('Stale packaged document ' + file);
   }
-  if (!pkg.exports['./graphql/*.graphql']) return;
-  for (const file of await readdir('../graphql')) {
-    const installed = local.resolve(pkg.name + '/graphql/' + file);
+  for (const file of files) {
+    const installed = resolved.get(operation(file));
     if (!(await readFile(installed)).equals(await readFile(join('../graphql', file)))) {
       throw Error('Packaged document differs from ' + file);
     }

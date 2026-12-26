@@ -53,7 +53,8 @@
 .dui-btn:focus-visible,
 .dui-input:focus-visible,
 .dui-select:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
+  outline-offset: 2px;
   box-shadow: var(--dui-focus);
 }
 
