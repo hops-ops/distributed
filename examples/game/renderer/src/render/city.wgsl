@@ -83,8 +83,8 @@ fn city_wall(chart:vec2<f32>,code:i32,aa:f32,stone:vec3<f32>,pigment:vec3<f32>,a
     let top=select(select(.818,.89,hall),.85,shop);
     let p=vec2(uv.x,(uv.y-sill)/(top-sill));
     let r=abs(p.x)/w;
-    let arch=hall || (!shop && key.y<.32);
-    let radius=select(0.,.30,arch);
+    let arch=hall || (!shop && chart.x>=256.);
+    let radius=select(0.,w,arch);
     let arc=length(vec2(p.x,max(0.,p.y-(1.-radius))*.991))-w;
     let straight=max(abs(p.x)-w,(p.y-1.)*.7);
     let cut=max(-p.y*.7,select(straight,arc,arch));
@@ -101,7 +101,11 @@ fn city_wall(chart:vec2<f32>,code:i32,aa:f32,stone:vec3<f32>,pigment:vec3<f32>,a
     let frame=max(max(bars,horiz),city_line(cut,.021,aa));
     let occupancy=smoothstep(.26,.51,key.x+.13*select(0.,1.,shop));
     let light=occupancy*(1.-.89*climate.sun.w);
-    let cool=mix(vec3(.023,.041,.047),vec3(.16,.238,.286),smoothstep(.08,.94,p.y));
+    // Day glass catches the sky above the roofline across the street.
+    let ridge=floor(7.*p.x+key.x*4.);
+    let skyline=.44+.18*magma_hash(vec2(ridge,key.y)).x+.13*p.x;
+    let sky=smoothstep(skyline-.046,skyline+.038,p.y);
+    let cool=mix(vec3(.05,.074,.082),vec3(.305,.379,.416),.72*sky+.28*clamp(p.y,0.,1.));
     let candle=mix(vec3(.67,.233,.056),vec3(1.22,.657,.237),key.y);
     let folds=.81+.14*sin(53.*p.x+2.*key.y)+.05*sin(125.*p.x);
     let curtain=smoothstep(.52+key.x*.37,.96,r+.17*p.y)*select(1.,0.,shop);
@@ -110,7 +114,8 @@ fn city_wall(chart:vec2<f32>,code:i32,aa:f32,stone:vec3<f32>,pigment:vec3<f32>,a
     // Close glass transmits the actual room behind it. Keep a highlight
     // along the lead and retain the curtain on either side of a sash.
     let d=length(view);
-    if pane>.95 && frame<.12 && curtain<.46 && (d<8.5 || (grade==2 && d<15.)) {
+    let clear_range=select(9.2,17.5,grade==2 || climate.house[1].w>.5);
+    if pane>.95 && frame<.12 && curtain<.46 && d<clear_range {
         discard;
     }
     glass=mix(glass,vec3(.042,.029,.021),frame);

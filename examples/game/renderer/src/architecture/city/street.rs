@@ -440,8 +440,67 @@ impl Shop<'_> {
         }
     }
 
+    /// Leave staggered ends on intact courses bordering a lost bay. Neither
+    /// an adjoining hole nor a missing floor can support these fragments.
+    pub(super) fn breach(&mut self, p: CitySolid, side: u8, a: f32, b: f32, z: f32) {
+        let damage = &self.state.damage;
+        let level = city::level(p.member);
+        let limit = if side % 2 == 0 {
+            self.b.width
+        } else {
+            self.b.depth - WALL
+        };
+        let mut rng = grid::hash32(self.b.key ^ u32::from(p.member));
+        let mut draw = || {
+            rng = grid::hash32(rng.wrapping_add(1));
+            grid::unit(rng)
+        };
+        let course: f32 = if self.b.trade == Trade::Hall {
+            1. / 2.76
+        } else {
+            1. / 5.75
+        };
+        for (edge, sign) in [(a, 1.), (b, -1.)] {
+            if edge.abs() >= limit - 0.01
+                || !damage.stands((i32::from(p.member) - sign as i32) as u16)
+            {
+                continue;
+            }
+            let above_door = side % 2 == 0 && level == 0 && (edge.abs() - DOOR).abs() < 0.01;
+            let mut y = if above_door { 2.58 } else { p.base };
+            while y < p.top - 0.07 {
+                let w = 0.04 + 0.123 * draw();
+                let h = (course * 0.95).min(p.top - y);
+                let color = tint(self.wall, 0.54 + 0.58 * draw());
+                let dz = z + 0.5 * WALL;
+                let bottom = ring([edge + sign * w * 0.32, y, dz], 0.56 * w, 0.132);
+                let mut top = ring([edge + sign * w * 0.32, y + h, dz], 0.56 * w, 0.134);
+                for v in &mut top {
+                    if (v[0] - edge) * sign > 0. {
+                        v[0] += sign * (draw() - 0.5) * 0.065;
+                        v[1] -= draw() * h * 0.4;
+                    }
+                }
+                let lower = bottom.map(|v| self.point(v));
+                let upper = top.map(|v| self.point(v));
+                self.m.join(&lower, &upper, color);
+                self.m.top(&upper, color);
+                self.m.face_as(&lower, tint(color, 0.7), Surface::Masonry);
+                y += course;
+            }
+        }
+        if self.b.covered(damage, level) {
+            for i in 0..7 {
+                let x = a + (i as f32 + 0.5) * (b - a) / 7.;
+                let drop = 0.047 + 0.18 * draw();
+                let end = [x + 0.18 * (draw() - 0.5), p.top - drop, z + WALL * draw()];
+                self.beam([x, p.top, z + 0.14], end, 0.049, OAK, Surface::Timber);
+            }
+        }
+    }
+
     pub(super) fn rubble(&mut self, [x, y, z]: Point, span: f32, key: u32, collapse: bool) {
-        let count = if collapse { 72 } else { 9 };
+        let count = if collapse { 96 } else { 19 };
         let mut key = key;
         let mut draw = || {
             key = grid::hash32(key.wrapping_add(1));
@@ -449,7 +508,7 @@ impl Shop<'_> {
         };
         for i in 0..count {
             let xx = x + span * (draw() - 0.5);
-            let zz = z + (draw() - 0.5) * if collapse { 1.97 * self.b.depth } else { 0.88 };
+            let zz = z + (draw() - 0.5) * if collapse { 1.97 * self.b.depth } else { 1.73 };
             let w = if collapse {
                 0.35 + draw() * 0.85
             } else {

@@ -171,7 +171,10 @@ impl Shop<'_> {
         if grade == 3 {
             // Torn headers, broken brick ends and timber sit on the surviving
             // deck, never in the opening at player height.
-            if self.b.standing(&self.state.damage, l) && !door {
+            if self.state.near {
+                self.breach(p, side, a, b, z);
+            }
+            if !door {
                 self.rubble([x, h, z + 0.08], w, u32::from(p.member), false);
             }
             self.b.turn = turn;
@@ -480,13 +483,19 @@ pub(crate) fn charts(m: &Architecture, tags: &[u8], uv: &mut [f32]) {
         let [a, _, c, _] = points[i..i + 4] else {
             unreachable!()
         };
+        // Seed a sash by its station along the elevation. Across the
+        // thickness of a wall only its normal coordinate changes. Lower
+        // floors have arched heads, upper floors have level lintels.
+        let along_x = (a[0] - c[0]).abs() > 0.01;
+        let k = if along_x { 0 } else { 2 };
         let tile = grid::mix(
             71,
             (a[1] * 5.) as u32,
-            (a[0] + c[0]).round() as i32,
-            (a[2] + c[2]).round() as i32,
+            ((a[k] + c[k]) * 3.).round() as i32,
+            k as i32,
         ) % 128;
-        let u = 2. * tile as f32;
+        let arch = a[1] < city::STOREY + 0.01;
+        let u = 2. * (tile + u32::from(arch) * 128) as f32;
         let chart = if tag == BAYS + RUNNER && a[1] == c[1] {
             [u, 0., u + 1., 0., u + 1., 1., u, 1.]
         } else {
@@ -548,6 +557,18 @@ mod tests {
                     .filter(|&&tag| (BAYS..=BAYS + LIME).contains(&tag))
                     .count();
                 assert_eq!(faces, if near { bays * 8 } else { bays * 4 });
+                if near {
+                    let mut uv = vec![0.; tags.len() * 2];
+                    charts(&m, &tags, &mut uv);
+                    let windows = (0..tags.len())
+                        .filter(|&i| (BAYS..=BAYS + LIME).contains(&tags[i]))
+                        .step_by(4)
+                        .map(|i| uv[2 * i])
+                        .collect::<Vec<_>>();
+                    for pair in windows.chunks_exact(2) {
+                        assert_eq!(pair[0], pair[1], "glazing differs across the wall");
+                    }
+                }
                 let triangles = m.indices.len() / 3;
                 eprintln!("room {x}/{y}, near {near}: {triangles} triangles, {bays} bays");
                 assert!(triangles < if near { 98_000 } else { 23_000 });
@@ -569,7 +590,7 @@ mod tests {
         };
         let lots = city::buildings(ctx.seed, (ctx.x, ctx.y));
         let hall = lots.iter().find(|b| b.trade == Trade::Hall).unwrap();
-        let (m, whole) = street(ctx, state.clone());
+        let (_, whole) = street(ctx, state.clone());
         let count = |tags: &[u8]| tags.iter().filter(|&&t| t == BAYS + HALL).count();
         let [x, y] = hall.point(-2.15, -hall.depth);
         assert!(state.damage.strike(&lots, [x, y, 1.3], 1));
@@ -579,6 +600,15 @@ mod tests {
         let (breached, gone) = street(ctx, state);
         assert_eq!(count(&whole) - count(&gone), 8);
         assert!(!gone.contains(&(BAYS + HALL + 8)));
-        assert!(breached.indices.len() < m.indices.len());
+        // Fractured brickwork stays at the two jambs and the header.
+        // Both faces, the sill, trim and pane must leave headroom clear.
+        let mut exposed = false;
+        for &[u, h, v] in breached.positions.as_chunks::<3>().0 {
+            if (v - y).abs() < 0.39 && (0.34..2.25).contains(&h) {
+                assert!((u - x).abs() > 0.77, "blocked by {u} {h} {v}");
+                exposed |= u < x && (u - x).abs() < 1.32;
+            }
+        }
+        assert!(exposed);
     }
 }

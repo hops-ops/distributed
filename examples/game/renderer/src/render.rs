@@ -1093,6 +1093,7 @@ struct RoomChunk {
     vents: Vec<magma::Cut>,
     /// Light from a black hole, a crystal hollow or the lamps of the temple.
     beacons: Vec<fire::Beacon>,
+    city_lights: Vec<fire::Beacon>,
     structure: Option<Object3D>,
     tree_cover: Option<tree_cover::TreeCover>,
     avalanche: Option<crate::fissure::Avalanche>,
@@ -1194,6 +1195,64 @@ impl RoomChunk {
         }
     }
 
+    // A city has one masonry draw. Replacing it after a hit also renews
+    // its rain cover and lamps. Keep the rest of the streamed tile alive.
+    fn build_structure(
+        &mut self,
+        gpu: &mut GpuApp,
+        env: &mut Environment,
+        group: Object3D,
+    ) -> Result<(), String> {
+        self.ensure_settlement();
+        let plan = self.settlement.as_ref().expect("surveyed settlement");
+        let (hearths, masonry, tree_cover) = env.room(gpu, group, self, plan)?;
+        if let Some(old) = self.structure.replace(masonry) {
+            // Only city blocks take this path. They have no separate
+            // tree canopy or hearth draw. Street trees are in the batch.
+            debug_assert!(!self.layout.city.is_empty());
+            debug_assert!(self.tree_cover.is_none() && self.hearths.flames.is_none());
+            gpu.dispose(old).map_err(|e| e.to_string())?;
+        }
+        self.tree_cover = tree_cover;
+        self.hearths = hearths;
+        self.city_lights.clear();
+        if self.city.near {
+            let ctx = &self.context;
+            for b in city::buildings(ctx.seed, (ctx.x, ctx.y)) {
+                for l in 0..=b.floors {
+                    if !b.covered(&self.city.damage, l) {
+                        break;
+                    }
+                    let hall = b.trade == city::Trade::Hall && l == 0;
+                    let y = crate::architecture::city::lamp_height(b, l);
+                    self.city_lights.push(fire::Beacon {
+                        at: [b.center[0], y, b.center[1]],
+                        tint: palette(0xffb065),
+                        power: if hall { 2.1 } else { 0.54 },
+                    });
+                }
+                b.parts(|part, p| {
+                    if matches!(
+                        part,
+                        city::Part::Wall {
+                            side: 0,
+                            door: true
+                        }
+                    ) && self.city.damage.stands(p.member)
+                    {
+                        let [x, z] = b.point(0., -b.depth - 0.85);
+                        self.city_lights.push(fire::Beacon {
+                            at: [x, 2.14, z],
+                            tint: palette(0xffb567),
+                            power: 0.53,
+                        });
+                    }
+                });
+            }
+        }
+        Ok(())
+    }
+
     // A second ring keeps the high-detail environment resident a little
     // beyond the fog. Chunk roots, terrain and gameplay remain on the 5×5.
     fn update_landscape(
@@ -1215,6 +1274,12 @@ impl RoomChunk {
                 self.city.near = near;
                 self.refresh |= self.landscape.is_some();
             }
+            if self.refresh && distance <= 63. && budget.admit(distance < 7.) {
+                if let Some(group) = self.landscape {
+                    self.build_structure(gpu, env, group)?;
+                    self.refresh = false;
+                }
+            }
         }
         if distance > 63. || (self.refresh && !budget.busy) {
             self.refresh = false;
@@ -1228,6 +1293,7 @@ impl RoomChunk {
                 self.hearths = fire::Hearths::default();
                 self.vents.clear();
                 self.beacons.clear();
+                self.city_lights.clear();
                 self.structure = None;
             }
             if distance > 63. {
@@ -1251,45 +1317,9 @@ impl RoomChunk {
             gpu.scene_mut()
                 .add(self.root, group)
                 .map_err(|e| e.to_string())?;
-            self.ensure_settlement();
-            let plan = self.settlement.as_ref().expect("surveyed settlement");
-            let (hearths, masonry, tree_cover) = env.room(gpu, group, self, plan)?;
+            self.build_structure(gpu, env, group)?;
             self.vents = env.magma.room(gpu, group, &self.context, &self.layout)?;
             self.beacons = temple::Temple::beacons(&self.context);
-            if self.city.near {
-                let ctx = &self.context;
-                for b in city::buildings(ctx.seed, (ctx.x, ctx.y)) {
-                    for l in 0..=b.floors {
-                        if !b.covered(&self.city.damage, l) {
-                            break;
-                        }
-                        let hall = b.trade == city::Trade::Hall && l == 0;
-                        let y = crate::architecture::city::lamp_height(b, l);
-                        self.beacons.push(fire::Beacon {
-                            at: [b.center[0], y, b.center[1]],
-                            tint: palette(0xffb065),
-                            power: if hall { 2.1 } else { 0.54 },
-                        });
-                    }
-                    b.parts(|part, p| {
-                        if matches!(
-                            part,
-                            city::Part::Wall {
-                                side: 0,
-                                door: true
-                            }
-                        ) && self.city.damage.stands(p.member)
-                        {
-                            let [x, z] = b.point(0., -b.depth - 0.85);
-                            self.beacons.push(fire::Beacon {
-                                at: [x, 2.14, z],
-                                tint: palette(0xffb567),
-                                power: 0.53,
-                            });
-                        }
-                    });
-                }
-            }
             self.beacons.extend(
                 env.star
                     .room(gpu, group, &self.context, &self.layout, &self.terrain)?
@@ -1299,7 +1329,6 @@ impl RoomChunk {
             env.grotto
                 .room(gpu, group, &self.context, &self.layout, &self.terrain)?;
             env.looks.room(gpu, group, &self.context)?;
-            self.tree_cover = tree_cover;
             self.reef = Some(env.reef.room(
                 gpu,
                 group,
@@ -1322,8 +1351,6 @@ impl RoomChunk {
                 self.living.sites.fall,
                 &self.terrain,
             )?);
-            self.hearths = hearths;
-            self.structure = Some(masonry);
             self.landscape = Some(group);
         }
         if let Some(trees) = &mut self.tree_cover {
@@ -2272,6 +2299,7 @@ impl Inner {
             hearths: fire::Hearths::default(),
             vents: Vec::new(),
             beacons: Vec::new(),
+            city_lights: Vec::new(),
             structure: None,
             tree_cover: None,
             avalanche: crate::fissure::Avalanche::new(&ctx, &layout, &ground),
