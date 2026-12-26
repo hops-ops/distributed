@@ -35,6 +35,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 distributed_game_world = { path = "../../../distributed_game_world" }
 distributed_game_three = { path = "../../../distributed_game_three" }
+gltf = { version = "1.4", default-features = false }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["HtmlCanvasElement", "PointerEvent", "WheelEvent"] }

@@ -34,6 +34,7 @@ use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
 mod atmosphere;
 mod audio;
+mod avatar;
 mod cascade;
 pub(crate) use cascade::static_cliff;
 mod clouds;
@@ -127,6 +128,37 @@ impl PitRenderer {
     /// sees one response per gesture.
     pub fn dispose(&mut self) {
         self.listeners.take();
+    }
+
+    /// Install the shared player models atomically. Existing bodies pick
+    /// them up on the next sync, including players already in the room.
+    #[wasm_bindgen(js_name = setAvatars)]
+    pub fn set_avatars(&self, kael: &[u8], lyra: &[u8]) -> Result<(), JsValue> {
+        let models = avatar::Models::load(kael, lyra).map_err(|e| JsValue::from_str(&e))?;
+        let mut inner = self.inner.borrow_mut();
+        inner.avatars = Some(models);
+        for body in inner.bodies.values_mut() {
+            if body.avatar.is_some() {
+                body.appearance.clear();
+            }
+        }
+        Ok(())
+    }
+
+    /// Visible rigs, Kael, Lyra, moving, slashing, jumping, dashing and firing.
+    #[wasm_bindgen(js_name = avatarStats)]
+    pub fn avatar_stats(&self) -> Vec<u32> {
+        let mut stats = [0; 8];
+        for player in self
+            .inner
+            .borrow()
+            .bodies
+            .values()
+            .filter_map(|b| b.avatar.as_ref())
+        {
+            player.count(&mut stats);
+        }
+        stats.to_vec()
     }
 
     /// Pin Babylon alpha/beta/radius and clear inertial orbit.
@@ -1443,6 +1475,7 @@ fn apply_pose(mesh: &mut Mesh, pose: &crate::pose::Uniforms) {
 }
 
 struct Body {
+    avatar: Option<avatar::Avatar>,
     root: Object3D,
     mesh: Object3D,
     nose: Option<Object3D>,
@@ -1484,6 +1517,7 @@ struct Inner {
     sky: Sky,
     rock: Arc<Material>,
     fog_program: Arc<ShaderProgram>,
+    avatar_program: avatar::Programs,
     tint: u32,
     interest_geom: Arc<BufferGeometry>,
     mob_round: [[Arc<BufferGeometry>; 3]; 2],
@@ -1500,6 +1534,7 @@ struct Inner {
     rooms: HashMap<(i32, i32), RoomChunk>,
     pending_rooms: Vec<(i32, i32)>,
     bodies: HashMap<String, Body>,
+    avatars: Option<avatar::Models>,
     focus: Option<(u32, i32, i32)>,
     follow: Vector3,
     snap_follow: bool,
@@ -1534,6 +1569,7 @@ impl Inner {
         let mut gpu = GpuApp::mount(canvas, config)
             .await
             .map_err(|err| err.to_string())?;
+        let avatar_program = avatar::Programs::new(&gpu, habitats).await?;
         let fog_program = Arc::new(
             gpu.compile_output_shader(RADIAL_FOG)
                 .await
@@ -1585,6 +1621,7 @@ impl Inner {
             sky: Sky::default(),
             rock: Arc::new(Material::Phong(rock)),
             fog_program,
+            avatar_program,
             tint: 0,
             interest_geom,
             mob_round,
@@ -1609,6 +1646,7 @@ impl Inner {
             rooms: HashMap::new(),
             pending_rooms: Vec::new(),
             bodies: HashMap::new(),
+            avatars: None,
             focus: None,
             follow: Vector3::ZERO,
             snap_follow: habitats,
@@ -2004,8 +2042,6 @@ impl Inner {
 
     fn sync(&mut self, json: &str, elapsed_ms: f64) -> Result<(), String> {
         let drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
-        // Keep animation easing bounded independently of gait timing.
-        let dt_ms = elapsed_ms.clamp(0., 50.);
         self.vessels.clear();
         if let Some(env) = &mut self.environment {
             env.water.begin_contacts(elapsed_ms);
@@ -2028,7 +2064,7 @@ impl Inner {
                 continue;
             }
             seen.insert(entity.k.clone());
-            self.upsert(entity, dt_ms)?;
+            self.upsert(entity, elapsed_ms)?;
         }
         let stale: Vec<String> = self
             .bodies
@@ -2047,7 +2083,9 @@ impl Inner {
         Ok(())
     }
 
-    fn upsert(&mut self, entity: Drawn, dt_ms: f64) -> Result<(), String> {
+    fn upsert(&mut self, entity: Drawn, elapsed_ms: f64) -> Result<(), String> {
+        // Keep animation easing bounded independently of gait timing.
+        let dt_ms = elapsed_ms.clamp(0., 50.);
         let mob = entity.kind == "mob";
         let ghost = entity.kind == "ghost";
         let detailed = self.environment.is_some() && !ghost;
@@ -2064,7 +2102,8 @@ impl Inner {
         } else {
             0xf2a65a
         };
-        let appearance = format!("{}:{}:{}", entity.kind, entity.tier, color);
+        let model = usize::from(entity.avatar == 1);
+        let appearance = format!("{}:{}:{}:{model}", entity.kind, entity.tier, color);
         let rebuild = self
             .bodies
             .get(&entity.k)
@@ -2229,6 +2268,7 @@ impl Inner {
             self.bodies.insert(
                 entity.k.clone(),
                 Body {
+                    avatar: None,
                     root,
                     mesh,
                     nose,
@@ -2266,6 +2306,42 @@ impl Inner {
             .get_mut(&entity.k)
             .ok_or_else(|| format!("missing body {}", entity.k))?;
         let hide = entity.mine && self.first_person;
+        // Keep the inexpensive procedural representation beyond the last
+        // LOD boundary, with hysteresis to avoid churn near that boundary.
+        let player = !mob && !ghost && self.avatars.is_some();
+        let near = entity.mine
+            || lod_level(
+                if body.avatar.is_some() { 1 } else { 2 },
+                eye.distance(position),
+                self.lod,
+            ) < 2;
+        let skinned = player && near && !hide;
+        if skinned && body.avatar.is_none() {
+            if let Some(models) = &self.avatars {
+                body.avatar = Some(models.spawn(
+                    self.gpu.scene_mut(),
+                    body.root,
+                    model,
+                    detailed,
+                    &self.avatar_program,
+                )?);
+            }
+        } else if !near {
+            if let Some(avatar) = body.avatar.take() {
+                self.gpu
+                    .scene_mut()
+                    .dispose(avatar.mount)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if let Some(avatar) = &mut body.avatar {
+            avatar.visible = skinned;
+            self.gpu
+                .scene_mut()
+                .get_mut(avatar.mount)
+                .map_err(|e| e.to_string())?
+                .visible = skinned;
+        }
         let mut vessel = None;
         if detailed {
             if let (Some(env), Some(room)) = (
@@ -2280,8 +2356,12 @@ impl Inner {
                     let water = game_sim::mobpit::living::WaterContact::decode(entity.ambient);
                     vessel = Some(surf::VesselFrame {
                         rider: body.root,
-                        mesh: body.mesh,
-                        blade: body.blade.filter(|_| !hide),
+                        mesh: body
+                            .avatar
+                            .as_ref()
+                            .filter(|a| a.visible)
+                            .map_or(body.mesh, |a| a.mount),
+                        blade: body.blade.filter(|_| !hide && !skinned),
                         rowing: crate::pose::Rowing::default(),
                         controlled: entity.mine,
                         position,
@@ -2321,9 +2401,9 @@ impl Inner {
             .map_err(|err| err.to_string())?;
         mesh.cast_shadow = detailed;
         mesh.receive_shadow = detailed;
-        mesh.visible = !hide;
+        mesh.visible = !hide && !skinned;
         mesh.quaternion = rotation;
-        let animation = if detailed {
+        let animation = if detailed || player {
             let mut pose = body.motion.sample(
                 crate::pose::Sample {
                     travel: entity.travel & game_sim::mobpit::living::MODE,
@@ -2362,8 +2442,10 @@ impl Inner {
                     -1.
                 };
             }
-            if let NodeKind::Mesh(m) = &mut mesh.kind {
-                apply_pose(m, &pose);
+            if detailed && !skinned {
+                if let NodeKind::Mesh(m) = &mut mesh.kind {
+                    apply_pose(m, &pose);
+                }
             }
             Some(pose)
         } else {
@@ -2413,6 +2495,30 @@ impl Inner {
                 ) * tele;
             }
         }
+        if let (Some(avatar), Some(pose)) = (body.avatar.as_mut().filter(|a| a.visible), animation)
+        {
+            let rooms = &self.rooms;
+            avatar.update(
+                self.gpu.scene_mut(),
+                &pose,
+                &entity,
+                body.motion.distance,
+                elapsed_ms.clamp(0., 100.) * 0.001,
+                |dx, dy| {
+                    let [x, y] = [entity.x + dx as f32, entity.y + dy as f32];
+                    let [rx, ry] = [x, y].map(|v| (v / ROOM_SIZE).round() as i32);
+                    let room = rooms.get(&(entity.rx + rx, entity.ry + ry))?;
+                    let height = room.living.support(
+                        &room.terrain,
+                        x - rx as f32 * ROOM_SIZE,
+                        y - ry as f32 * ROOM_SIZE,
+                    )?;
+                    let offset = f64::from(height) - base;
+                    // Unsupported ledges and overhead platforms are not steps.
+                    (offset.abs() < 0.26).then_some(offset)
+                },
+            )?;
+        }
         let face = entity.face as f64;
         if let Some(nose) = body.nose {
             let node = self
@@ -2420,7 +2526,7 @@ impl Inner {
                 .scene_mut()
                 .get_mut(nose)
                 .map_err(|err| err.to_string())?;
-            node.visible = !hide && !entity.dead;
+            node.visible = !hide && !entity.dead && !skinned;
             node.position = Vector3::new(face.cos() * 0.5, 1.3, -face.sin() * 0.5);
             node.quaternion = Quaternion::from_rotation_y(face);
         }
@@ -2437,8 +2543,8 @@ impl Inner {
                 .scene_mut()
                 .get_mut(blade)
                 .map_err(|err| err.to_string())?;
-            node.visible = !entity.dead;
-            if let Some(mut pose) = animation {
+            node.visible = !entity.dead && !skinned;
+            if let Some(mut pose) = animation.filter(|_| detailed) {
                 // Both hands hold the oars until the attack actually starts.
                 node.visible &= vessel.is_none() || pose[1][2] >= 0.;
                 if hide {
@@ -3812,6 +3918,8 @@ impl EffectRow {
 struct Drawn {
     k: String,
     kind: String,
+    #[serde(default)]
+    avatar: u8,
     rx: i32,
     ry: i32,
     x: f32,
@@ -3838,6 +3946,12 @@ struct Drawn {
     hp: f64,
     #[serde(default)]
     swing: u8,
+    #[serde(default)]
+    dash: u8,
+    #[serde(default)]
+    shot: u8,
+    #[serde(default)]
+    vz: f32,
     #[serde(default)]
     airborne: bool,
     #[serde(default)]

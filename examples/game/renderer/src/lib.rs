@@ -107,12 +107,20 @@ mod fissure;
 #[cfg(any(target_arch = "wasm32", test))]
 mod hydrology;
 #[cfg(any(target_arch = "wasm32", test))]
+mod locomotion;
+#[cfg(any(target_arch = "wasm32", test))]
+mod motion_bank;
+#[cfg(any(target_arch = "wasm32", test))]
+mod performance;
+#[cfg(any(target_arch = "wasm32", test))]
 mod pose;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/reef/model.rs"]
 mod reef_model;
 #[cfg(any(target_arch = "wasm32", test))]
 mod sky_model;
+#[cfg(any(target_arch = "wasm32", test))]
+mod twist;
 
 #[cfg(target_arch = "wasm32")]
 mod fallback;
