@@ -38,6 +38,8 @@ const STEPS: usize = 2;
 const DT: f32 = 1. / 60.;
 /// The fastest that a blow sends a stone (m/s).
 const FASTEST: f32 = 4.5;
+/// How fast what gives way moves sideways while it turns (m).
+const BULGES: f32 = 2.;
 /// Part of the energy of an impact that breaks something.
 const BREAKS: f32 = 0.05;
 /// Space around a loose piece, so that it does not jam in its seat (m).
@@ -416,6 +418,18 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// Which of x and y the closest side of some boxes faces that something can
+/// hit on this way.
+fn face(boxes: &[[V3; 2]], at: V3, way: V3) -> Option<usize> {
+    let far = |k: usize| {
+        let side = |[lo, hi]: &[V3; 2]| (at[k] - if way[k] > 0. { lo[k] } else { hi[k] }).abs();
+        boxes.iter().map(side).fold(f32::MAX, f32::min)
+    };
+    (0..2)
+        .filter(|&k| way[k].abs() > 0.3)
+        .min_by(|&a, &b| far(a).total_cmp(&far(b)))
+}
+
 impl Ruin {
     pub fn new(plan: &Plan) -> Self {
         Self {
@@ -537,10 +551,14 @@ impl Ruin {
     /// Whatever hangs on nothing now comes out of the wall.
     fn shed(&mut self, speed: impl Fn(&Plan, &Cluster) -> V3) {
         for cluster in self.standing.shed(true) {
-            let speed = speed(&self.plan, &cluster);
-            // A chunk of the wall topples. A single stone tumbles.
+            let mut speed = speed(&self.plan, &cluster);
+            // A chunk of the wall topples. A single stone tumbles, and not
+            // straight down: the wall bulges before it gives way.
             let wild = if cluster.pieces.len() > 3 { 0.1 } else { 0.5 };
             let spin = std::array::from_fn(|_| (self.roll() - 0.5) * wild);
+            for v in &mut speed[..2] {
+                *v += (self.roll() - 0.5) * wild * BULGES;
+            }
             self.add(Rubble {
                 by: self.by.clone(),
                 ..Rubble::new(&self.plan, cluster, speed, spin)
@@ -624,21 +642,28 @@ impl Ruin {
             let boxed = |r: &Rubble| r.lies().boxes(&self.plan).into_iter().any(holds);
             lying = loose.find(|(_, r)| boxed(r)).map(|(&id, _)| id);
         }
+        // With stones behind it a stone springs back out of its place, straight
+        // away from the face that was hit so that it does not jam.
+        let behind: V3 = std::array::from_fn(|k| at[k] + 0.42 * way[k]);
+        let backed = self.standing.piece_at(&self.plan, behind, 0.02).is_some()
+            || self.lying_at(behind, 0.02).is_some();
+        let boxes = match (standing, lying) {
+            (Some(place), _) => {
+                self.standing.pieces[place].boxes(&self.plan, &Frame::level([0.; 3]))
+            }
+            (_, Some(id)) => self.loose[&id].lies().boxes(&self.plan),
+            _ => return,
+        };
+        let way = match face(&boxes, at, way) {
+            Some(k) if backed => {
+                let mut back = way.map(|v| -0.1 * v);
+                back[k] = -0.7 * way[k].signum();
+                back[2] = 0.;
+                back
+            }
+            _ => way,
+        };
         if let Some(place) = standing {
-            // With stones behind it a stone springs back out of its seat,
-            // straight away from the face that was hit so that it does not jam.
-            let behind: V3 = std::array::from_fn(|k| at[k] + 0.42 * way[k]);
-            let backed = self.standing.piece_at(&self.plan, behind, 0.02).is_some()
-                || self.lying_at(behind, 0.02).is_some();
-            let way = match self.face(place, at, way) {
-                Some(k) if backed => {
-                    let mut back = way.map(|v| -0.1 * v);
-                    back[k] = -0.9 * way[k].signum();
-                    back[2] = 0.;
-                    back
-                }
-                _ => way,
-            };
             self.standing
                 .strike(&self.plan, place, Blow { at, work }, key);
             self.shed(|plan, cluster| {
@@ -650,19 +675,6 @@ impl Ruin {
             self.loose.entry(id).and_modify(|r| r.by = self.by.clone());
             self.crack(id, at, work, key, way.map(|v| v * push));
         }
-    }
-
-    /// Which of x and y the closest side of a standing piece faces that
-    /// something can hit on this way.
-    fn face(&self, place: usize, at: V3, way: V3) -> Option<usize> {
-        let boxes = self.standing.pieces[place].boxes(&self.plan, &Frame::level([0.; 3]));
-        let far = |k: usize| {
-            let side = |[lo, hi]: &[V3; 2]| (at[k] - if way[k] > 0. { lo[k] } else { hi[k] }).abs();
-            boxes.iter().map(side).fold(f32::MAX, f32::min)
-        };
-        (0..2)
-            .filter(|&k| way[k].abs() > 0.3)
-            .min_by(|&a, &b| far(a).total_cmp(&far(b)))
     }
 
     /// The loose thing within `far` of a point of the room.
@@ -1068,7 +1080,7 @@ mod tests {
     fn a_blow_reaches_a_stone_where_it_is_hollow() {
         let plan = cottage(3, Frame::level([0.; 3]));
         // A sill of which the front is gone, but for one end.
-        let sill = |s: &Seat| s.at[1] == -1 && s.size[1] == 6;
+        let sill = |s: &Seat| s.at[1] == -70 && s.size[1] == 420;
         let seat = plan.seats.iter().position(sill).expect("a sill");
         let mut piece = plan.whole(seat as u16);
         for i in piece.cells.iter() {
@@ -1077,17 +1089,18 @@ mod tests {
                 piece.cells.take(i);
             }
         }
-        let [lo, hi] = piece.bounds(&plan);
-        let front = [0.5 * (lo[0] + hi[0]), lo[1], 0.5 * (lo[2] + hi[2])];
-        let mut ruin = Ruin::new(&plan);
-        ruin.standing = joined(&plan, vec![piece], Vec::new());
         // Nothing holds it, so that it comes out. Then it lies there.
-        for _ in 0..2 {
-            ruin.hit(front, [0., 1., 0.], SWING);
-            assert!(ruin.standing.pieces.is_empty());
-            for rubble in ruin.loose.values_mut() {
-                assert!(rubble.speed[1] != 0.);
-                rubble.rest();
+        for [lo, hi] in piece.boxes(&plan, &Frame::level([0.; 3])) {
+            let front = [0.5 * (lo[0] + hi[0]), lo[1], 0.5 * (lo[2] + hi[2])];
+            let mut ruin = Ruin::new(&plan);
+            ruin.standing = Cluster::of(&plan, vec![piece], Vec::new());
+            for _ in 0..2 {
+                ruin.hit(front, [0., 1., 0.], SWING);
+                assert!(ruin.standing.pieces.is_empty());
+                for rubble in ruin.loose.values_mut() {
+                    assert!(rubble.speed[1] != 0.);
+                    rubble.rest();
+                }
             }
         }
     }
@@ -1157,7 +1170,7 @@ mod tests {
         // People stand below the beams from the front wall to the back one.
         let beams = (0..plan.seats.len()).filter(|&i| {
             let seat = &plan.seats[i];
-            seat.frame == 0 && seat.size[1] > 50
+            seat.frame == 0 && seat.size[1] > 3500
         });
         let below = |i| plan.whole(i as u16).center(&plan)[0];
         let bodies: Vec<_> = beams
@@ -1181,7 +1194,7 @@ mod tests {
             ruin.standing = Cluster::of(&plan, pieces.collect(), Vec::new());
             ruin.shed(|_, _| [0.; 3]);
             let mut times = Vec::new();
-            let mut cost = [0; 12];
+            let mut cost = vec![0; bodies.len()];
             while ruin.restless() {
                 let start = Instant::now();
                 for fall in ruin.advance(&floor, &bodies) {

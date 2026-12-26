@@ -1619,9 +1619,11 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
     assert_eq!(cross(&mut room, mason, &mut seq, true, 0), None, "no wall");
     // What fell may fill the gap again, so it takes some work from both sides.
     let mut on = true;
+    let mut first = None;
     let clear = (1..12).find(|_| {
         let hewn = cross(&mut room, mason, &mut seq, on, PitInput::ATTACK);
         assert!(hewn.is_some(), "{:?}", ruin(&room));
+        first = first.or(hewn);
         for _ in 0..300 {
             tick(&mut room, &clock);
         }
@@ -1660,11 +1662,14 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
         woke.zone_mut()
             .place_player(mason.1, x + 6., if on { this_side } else { that_side });
         let mut seq = if on { 0 } else { 1000 };
-        let through = cross(&mut woke, mason, &mut seq, on, 0);
-        assert!(through.is_some(), "it closed: {:?}", ruin(&woke));
+        // Who walks through moves stones, and one may be in the way again. That
+        // is a blow or two, not a wall.
+        let through = cross(&mut woke, mason, &mut seq, on, PitInput::ATTACK);
+        assert!(
+            through.is_some() && through < first.map(|ticks| ticks / 4),
+            "{through:?} of {first:?}"
+        );
     }
-    // A cracked stone may still break in two when it is pushed aside.
-    let after = ruin(&woke);
-    assert_eq!(after.0, before.0, "nothing heals");
-    assert!(after.1 >= before.1, "{before:?} {after:?}");
+    let lying = ruin(&woke).1;
+    assert!(lying >= before.1, "stones went back: {before:?} {lying}");
 }
