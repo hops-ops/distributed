@@ -1199,8 +1199,9 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
     if portal::temple(room) {
         return (CAVERN, jambs.chain(temple::columns()).collect());
     }
-    // The classic pillars leave no room for one.
-    let pattern = if portal.is_some() && pattern == 0 {
+    // The classic pillars leave no room for one, or for a cottage.
+    let yard = ruin::yard(seed, room);
+    let pattern = if (portal.is_some() || yard.is_some()) && pattern == 0 {
         5
     } else {
         pattern
@@ -1520,6 +1521,7 @@ pub fn room_ramps(seed: u32, room: (i32, i32)) -> Vec<Ramp> {
         grid::mix(seed, SALT_OBSTACLE, room.0, room.1) % DRAWN
     };
     let mut keep: Vec<(f32, f32, f32)> = KEEP.to_vec();
+    keep.extend(ruin::yard(seed, room));
     for m in mob_slots(seed, room) {
         keep.push((m.x, m.y, 0.8 + GAP));
     }
@@ -1673,6 +1675,7 @@ pub fn room_holes(seed: u32, room: (i32, i32)) -> Vec<Hole> {
     if room.0.unsigned_abs() + room.1.unsigned_abs() < 2
         || !upland::upland(seed, room).level()
         || wonders::wooded(seed, room)
+        || ruin::lot(seed, room).is_some()
     {
         return Vec::new();
     }
@@ -1829,6 +1832,7 @@ pub fn room_platforms(seed: u32, room: (i32, i32)) -> Vec<Platform> {
         }
     }
     let mut keep: Vec<(f32, f32, f32)> = KEEP.to_vec();
+    keep.extend(ruin::yard(seed, room));
     for m in mob_slots(seed, room) {
         keep.push((m.x, m.y, 0.8 + GAP));
     }
@@ -1940,8 +1944,8 @@ fn wall_fade(x: f32, y: f32) -> f32 {
     ease((arena::HALF - x.abs().max(y.abs()) - 0.5) / 3.5)
 }
 
-/// Room `room`'s ramps and platforms as circles `(x, y, r)` the hills
-/// ease to level round.
+/// Room `room`'s ramps, platforms and cottage as circles `(x, y, r)` the
+/// hills ease to level round.
 fn ramp_and_platform_circles(seed: u32, room: (i32, i32)) -> Vec<(f32, f32, f32)> {
     room_ramps(seed, room)
         .iter()
@@ -1955,6 +1959,7 @@ fn ramp_and_platform_circles(seed: u32, room: (i32, i32)) -> Vec<(f32, f32, f32)
             let (hx, hy) = ((x1 - x0) / 2.0, (y1 - y0) / 2.0);
             (x0 + hx, y0 + hy, (hx * hx + hy * hy).sqrt())
         })
+        .chain(ruin::yard(seed, room))
         .collect()
 }
 
@@ -2714,11 +2719,18 @@ fn mob_slots(seed: u32, at: (i32, i32)) -> Vec<RoomMob> {
     // Under a roof they keep to the open floor.
     let upland = upland::upland(seed, at);
     let reach = if upland.enclosed() { 0.55 } else { 1.0 };
+    let yard = ruin::yard(seed, at);
     for i in 0..count {
         let roll = grid::hash32(h ^ (i as u32).wrapping_mul(0x9e37_79b9));
         let (dx, dy) = SLOTS[i * SLOTS.len() / count];
         let mut ring = reach * if i % 2 == 0 { 11.5 } else { 16.0 };
-        while ring > 6. && upland.craggy(ring * dx, ring * dy, 0.8) {
+        let built = |ring: f32| {
+            yard.is_some_and(|(x, y, r)| {
+                let (x, y, r) = (ring * dx - x, ring * dy - y, r + 0.8 + GAP);
+                x * x + y * y < r * r
+            })
+        };
+        while ring > 6. && (upland.craggy(ring * dx, ring * dy, 0.8) || built(ring)) {
             ring -= 0.5;
         }
         // Elites only where it is dangerous; brutes grow with danger.

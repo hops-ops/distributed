@@ -19,13 +19,21 @@ fn cut(plan: &Plan, all: &mut Cluster, out: impl Fn(V3) -> bool) {
     }
 }
 
+fn strains(plan: &Plan, all: &Cluster) -> Vec<f64> {
+    let mut load = Load::default();
+    let found = (0..20).find_map(|_| load.strains(plan, all));
+    found.expect("a balance")
+}
+
 /// What falls until the rest holds.
 fn fall(plan: &Plan, all: &mut Cluster) -> usize {
     let mut load = Load::default();
     let mut fell: usize = all.shed(true).iter().map(|c| c.pieces.len()).sum();
-    for _ in 0..500 {
-        if !load.part(plan, all) {
-            return fell;
+    for _ in 0..2000 {
+        match load.part(plan, all) {
+            Some(0) => return fell,
+            Some(_) => {}
+            None => continue,
         }
         fell += all.shed(true).iter().map(|c| c.pieces.len()).sum::<usize>();
     }
@@ -62,7 +70,7 @@ fn a_wall_carries_itself() {
         let plan = plan(key);
         let all = plan.built();
         let start = Instant::now();
-        let strains = Load::default().strains(&plan, &all);
+        let strains = strains(&plan, &all);
         let worst = strains.iter().copied().fold(0., f64::max);
         println!(
             "{key}: {} stones, {} joints, {:.0} kg, worst {worst:.2}, {:?}",
@@ -127,14 +135,18 @@ fn blows_loosen_a_stone_and_some_crack_it() {
 
 #[test]
 fn nothing_is_lost_on_the_wire() {
-    let plan = plan(3);
+    survives_the_wire(&plan(3));
+    survives_the_wire(&cottage::cottage(3, Frame::level([0.; 3])));
+}
+
+fn survives_the_wire(plan: &Plan) {
     let mut all = plan.built();
-    assert!(wire::pack_damage(&plan, &all.pieces).is_empty());
+    assert!(wire::pack_damage(plan, &all.pieces).is_empty());
     let mut loose = Vec::new();
     for i in 0..60 {
-        let at = [2.5 * roll(5, i), -0.28, 0.2 + 2.4 * roll(6, i)];
-        if let Some(hit) = all.piece_at(&plan, at, 0.2) {
-            all.strike(&plan, hit, Blow { at, work: 30. }, i);
+        let at = [6. * roll(5, i), 0., 0.2 + 2.4 * roll(6, i)];
+        if let Some(hit) = all.piece_at(plan, at, 0.35) {
+            all.strike(plan, hit, Blow { at, work: 30. }, i);
             loose.extend(all.shed(true));
         }
     }
@@ -143,34 +155,34 @@ fn nothing_is_lost_on_the_wire() {
     let mut data = Vec::new();
     for (i, cluster) in loose.iter().enumerate() {
         lying.push(Loose {
-            at: center(&plan, &cluster.pieces),
+            at: center(plan, &cluster.pieces),
             turn: [0., 0., 0.6, 0.8],
             pieces: cluster.pieces.clone(),
         });
-        wire::pack_loose(&plan, &lying[i], &mut data);
+        wire::pack_loose(plan, &lying[i], &mut data);
     }
-    assert_eq!(wire::unpack_loose(&plan, &data), lying);
+    assert_eq!(wire::unpack_loose(plan, &data), lying);
     for cluster in &loose {
-        let data = wire::pack(&plan, &cluster.pieces);
-        assert_eq!(wire::unpack(&plan, &data).unwrap(), cluster.pieces);
-        assert!(wire::unpack(&plan, &data[..data.len() - 1]).is_none());
+        let data = wire::pack(plan, &cluster.pieces);
+        assert_eq!(wire::unpack(plan, &data).unwrap(), cluster.pieces);
+        assert!(wire::unpack(plan, &data[..data.len() - 1]).is_none());
     }
     let sorted = |mut p: Vec<Piece>| {
         p.sort_by_key(|p| (p.seat, p.cells.0));
         p
     };
-    let data = wire::pack_damage(&plan, &all.pieces);
+    let data = wire::pack_damage(plan, &all.pieces);
     println!("{} bytes of damage", data.len());
     assert_eq!(
-        sorted(wire::unpack_damage(&plan, &data)),
+        sorted(wire::unpack_damage(plan, &data)),
         sorted(all.pieces.clone())
     );
     // Bytes from anywhere do no harm.
     for i in 0..2000 {
         let junk: Vec<u8> = (0..i % 90).map(|k| variation(i * 91 + k) as u8).collect();
-        wire::unpack_damage(&plan, &junk);
-        wire::unpack(&plan, &junk);
-        wire::unpack_loose(&plan, &junk);
+        wire::unpack_damage(plan, &junk);
+        wire::unpack(plan, &junk);
+        wire::unpack_loose(plan, &junk);
     }
 }
 
@@ -222,4 +234,129 @@ fn a_loose_stone_has_a_box_where_it_lies() {
         ended[0],
         [at[0] - half[2], at[1] - half[1], at[2] - half[0]]
     ));
+}
+
+/// One after another, without end.
+fn cottages() -> impl Iterator<Item = Plan> {
+    (0..).map(|key| cottage::cottage(key, Frame::level([-3., 2., 0.1])))
+}
+
+#[test]
+fn a_cottage_is_built_of_pieces_that_fit() {
+    for plan in cottages().take(24) {
+        let mut taken = std::collections::HashSet::new();
+        for seat in &plan.seats {
+            assert!(seat.volume() <= MOST && seat.cells.count() > 0, "{seat:?}");
+            for i in seat.cells.iter() {
+                assert!(taken.insert((seat.frame, seat.cell(i))), "{seat:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cottage_carries_itself() {
+    let worst = |plan: &Plan, all: &Cluster| strains(plan, all).into_iter().fold(0., f64::max);
+    for plan in cottages().take(24) {
+        let mut all = plan.built();
+        assert!(all.shed(true).is_empty());
+        let whole = worst(&plan, &all);
+        let (pieces, joints, mass) = (all.pieces.len(), all.joints.len(), all.mass(&plan));
+        // Without the ties its feet push the walls apart.
+        let tie = Seat::new([0; 3], [2, cottage::DEEP - 2, 2], Material::Oak).size;
+        let stays = |p: &&Piece| plan.seats[usize::from(p.seat)].size != tie;
+        let mut loose = Cluster::default();
+        for piece in all.pieces.iter().filter(stays) {
+            loose.lay(&plan, *piece);
+        }
+        let without = worst(&plan, &loose);
+        println!("{pieces} pieces, {joints} joints, {mass:.0} kg, {whole:.2}, {without:.2}");
+        assert!(whole < 0.75 && without > 1.2);
+    }
+}
+
+#[test]
+fn a_roof_falls_when_nothing_carries_it() {
+    let of = |plan: &Plan, all: &Cluster, frame| {
+        let on = |p: &&Piece| plan.seats[usize::from(p.seat)].frame == frame;
+        all.pieces.iter().filter(on).count()
+    };
+    for plan in cottages().take(8) {
+        let without = |out: fn(V3) -> bool| {
+            let mut all = plan.built();
+            let on = plan.frames[0];
+            cut(&plan, &mut all, |c| out(on.find(c)));
+            let fell = fall(&plan, &mut all);
+            (fell, of(&plan, &all, 1))
+        };
+        let roof = of(&plan, &plan.built(), 1);
+        let door = without(|[x, y, z]| y > 3.9 && z < 2. && (1.6..2.6).contains(&x));
+        assert!(door.0 < 6 && door.1 == roof, "a doorway stands: {door:?}");
+        let walls = without(|[_, y, z]| !(0.4..3.9).contains(&y) && z < 2.7);
+        // A rafter may stay on top of a gable.
+        assert!(walls.1 < roof / 8, "the long walls carry it: {walls:?}");
+    }
+}
+
+#[test]
+fn a_beam_takes_a_few_blows() {
+    let plan = cottages().next().unwrap();
+    let mut blows = Vec::new();
+    for (i, seat) in plan.seats.iter().enumerate() {
+        if seat.material != Material::Oak || seat.size[seat.long()] < 30 {
+            continue;
+        }
+        let mut all = Cluster::default();
+        all.lay(&plan, plan.whole(i as u16));
+        // Against its side, near the middle.
+        let mut at = corner(seat.at);
+        for (k, at) in at.iter_mut().enumerate() {
+            let along = if k == seat.long() { 0.45 } else { 0.25 };
+            *at += CELL * f32::from(seat.size[k]) * along;
+        }
+        let at = plan.frames[usize::from(seat.frame)].place(at);
+        let mut count = 0;
+        while all.pieces.len() == 1 {
+            count += 1;
+            assert!(count < 9, "{seat:?}");
+            let hit = all.piece_at(&plan, at, 0.15).expect("it is there");
+            all.strike(&plan, hit, Blow { at, work: 38. }, i as u32 * 100 + count);
+        }
+        // Cut in two, not to splinters.
+        let long = all.pieces.iter().filter(|p| {
+            let [lo, hi] = p.bounds(&plan);
+            hi[seat.long()] - lo[seat.long()] > 0.8
+        });
+        assert!(long.count() >= 2, "{seat:?}");
+        if !seat.is_board() {
+            blows.push(count);
+        }
+    }
+    let mean = f64::from(blows.iter().sum::<u32>()) / blows.len() as f64;
+    println!("{mean:.1} blows for a beam: {blows:?}");
+    assert!((2.5..6.).contains(&mean));
+}
+
+#[test]
+fn what_lies_askew_has_short_boxes() {
+    let plan = cottages().next().unwrap();
+    let mut most = 0;
+    for piece in plan.built().pieces {
+        let seat = &plan.seats[usize::from(piece.seat)];
+        let boxes = piece.boxes(&plan, &Frame::level([0.; 3]));
+        most = most.max(boxes.len());
+        for i in piece.cells.iter() {
+            let at = corner(seat.cell(i)).map(|v| v + 0.5 * CELL);
+            let at = plan.frame(&piece).place(at);
+            let inside = |[lo, hi]: &[V3; 2]| (0..3).all(|k| (lo[k]..hi[k]).contains(&at[k]));
+            assert!(boxes.iter().any(inside), "{seat:?}");
+        }
+        if seat.frame == 1 {
+            // Along x it is straight.
+            for [lo, hi] in &boxes {
+                assert!((1..3).all(|k| hi[k] - lo[k] < 0.5), "{seat:?}");
+            }
+        }
+    }
+    assert!((8..16).contains(&most), "{most}");
 }
