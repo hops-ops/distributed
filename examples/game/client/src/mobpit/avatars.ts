@@ -1,3 +1,5 @@
+import { runAssetWorker } from './asset-worker.ts';
+
 // Compatibility for pre-wardrobe recordings. Live players have a
 // server-confirmed look whose low bit selects the fitted frame.
 export function avatarIndex(name: string): number {
@@ -9,6 +11,35 @@ export function avatarIndex(name: string): number {
 type AvatarTarget = { setAvatars(kael: Uint8Array, lyra: Uint8Array): void };
 type Library = { install(target: AvatarTarget): void; free(): void };
 export type PrepareAvatars = (bytes: Uint8Array) => Promise<Library>;
+
+export type AvatarBindings = {
+	prepareAvatars?: PrepareAvatars;
+	avatarModule?(): WebAssembly.Module;
+	prepareExpandedAvatars?: PrepareAvatars;
+};
+
+export function avatarPreparation(glue: AvatarBindings, gluePath: string, signal: AbortSignal): PrepareAvatars | undefined {
+	const { prepareAvatars, prepareExpandedAvatars, avatarModule } = glue;
+	if (!prepareExpandedAvatars || !avatarModule || !prepareAvatars || typeof Worker === 'undefined') {
+		return prepareAvatars;
+	}
+	return async bytes => {
+		let expanded: Uint8Array;
+		try {
+			const request = { gluePath, module: avatarModule(), bytes };
+			expanded = await runAssetWorker<Uint8Array>(
+				new Worker(new URL('./avatar-worker.ts', import.meta.url), { type: 'module' }), request, signal
+			);
+		} catch {
+			// A blocked worker or a browser unable to clone a Wasm module can
+			// still open the same bundle in short slices on the page.
+			signal.throwIfAborted();
+			return prepareAvatars(bytes);
+		}
+		signal.throwIfAborted();
+		return prepareExpandedAvatars(expanded);
+	};
+}
 
 async function model(name: string, signal: AbortSignal): Promise<Uint8Array> {
 	const path = '/mobpit-renderer/vesper/' + name;
@@ -35,7 +66,10 @@ async function load(signal: AbortSignal, prepare?: PrepareAvatars): Promise<Libr
 /** Reuse imported models on renderer recovery. The document owns the
  * library and each live renderer holds its own reference to the same data. */
 export function avatarLoader(signal: AbortSignal, active: () => AvatarTarget | undefined, prepare?: PrepareAvatars) {
-	let models: Promise<Library> | undefined;
+	// Overlap the first download and expansion with GPU initialization.
+	// Installation below observes failures even if they precede mount.
+	let models = signal.aborted ? undefined : load(signal, prepare);
+	void models?.catch(() => {});
 	const release = () => {
 		void models?.then(library => library.free(), () => {});
 		models = undefined;

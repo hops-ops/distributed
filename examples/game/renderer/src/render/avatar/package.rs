@@ -1,8 +1,8 @@
 //! The download is one Zstandard frame containing two complete GLBs.
 //! The GLB header already describes the size of each model. A shared
 //! frame allows the second model to reference common images in the first.
-use super::super::{HashMap, PitRenderer, Rc, Texture};
-use super::{document, error, images, validate, AnimatedGltf, Models};
+use super::super::{PitRenderer, Rc, Texture};
+use super::{document, error, images, validate, Models};
 use distributed_game_three::three_rs_wasm::gltf::import_animated_decoded;
 use js_sys::{Array, Promise, Uint8Array};
 use ruzstd::{BlockDecodingStrategy, FrameDecoder};
@@ -24,8 +24,26 @@ impl AvatarLibrary {
 
 #[wasm_bindgen(js_name=prepareAvatars)]
 pub async fn prepare_avatars(bytes: Vec<u8>) -> Result<AvatarLibrary, JsValue> {
-    let data = expand(&bytes).await?;
-    drop(bytes);
+    prepare_expanded_avatars(expand_avatar_bundle(bytes).await?).await
+}
+
+// The short-lived decompression worker reuses the already compiled module.
+// It needs neither the renderer nor a second download of the Wasm binary.
+#[wasm_bindgen(js_name=avatarModule)]
+pub fn avatar_module() -> JsValue {
+    wasm_bindgen::module()
+}
+
+#[wasm_bindgen(js_name=expandAvatarBundle)]
+pub async fn expand_avatar_bundle(bytes: Vec<u8>) -> Result<Vec<u8>, JsValue> {
+    expand(&bytes).await
+}
+
+#[wasm_bindgen(js_name=prepareExpandedAvatars)]
+pub async fn prepare_expanded_avatars(data: Vec<u8>) -> Result<AvatarLibrary, JsValue> {
+    if !(40..=64 * 1024 * 1024).contains(&data.len()) {
+        return Err("invalid character bundle size".into());
+    }
     let split = glb_length(&data)?;
     if !(20..=data.len() - 20).contains(&split) {
         return Err("invalid character boundary".into());
@@ -34,10 +52,18 @@ pub async fn prepare_avatars(bytes: Vec<u8>) -> Result<AvatarLibrary, JsValue> {
     if glb_length(lyra)? != lyra.len() {
         return Err("unexpected character data length".into());
     }
-    let mut cache = HashMap::new();
-    let a = decode(kael, &mut cache).await?;
+    let (kael, a_bin) = document(kael)?;
+    let (lyra, b_bin) = document(lyra)?;
+    drop(data);
+    // Match the two small image tables once, before creating bitmaps.
+    // Borrow the encoded bytes from the BIN chunks until decoding ends.
+    let mut maps = images(&kael, &a_bin)?;
+    let cut = maps.len();
+    maps.extend(images(&lyra, &b_bin)?);
+    let textures = decode(maps).await?;
+    let a = validate(import_animated_decoded(&kael, &[a_bin], &textures[..cut]).map_err(error)?)?;
     pause().await?;
-    let b = decode(lyra, &mut cache).await?;
+    let b = validate(import_animated_decoded(&lyra, &[b_bin], &textures[cut..]).map_err(error)?)?;
     Ok(AvatarLibrary(Rc::new(Models([a, b], Default::default()))))
 }
 
@@ -72,6 +98,8 @@ async fn expand(mut bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
     }
     // Work in short slices so a player can still move while a cold cache
     // fills. Check the announced and actual sizes before parsing either GLB.
+    // Only the fallback on the page shares a thread with player input.
+    let on_page = web_sys::window().is_some();
     let mut decoder = FrameDecoder::new();
     decoder.init(&mut bytes).map_err(error)?;
     while !decoder
@@ -81,7 +109,9 @@ async fn expand(mut bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
         if decoder.can_collect() as u64 > length {
             return Err("oversize character bundle".into());
         }
-        pause().await?;
+        if on_page {
+            pause().await?;
+        }
     }
     if !bytes.is_empty() || decoder.can_collect() as u64 != length {
         return Err("incomplete character bundle".into());
@@ -91,37 +121,36 @@ async fn expand(mut bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
         .ok_or_else(|| "missing character data".into())
 }
 
-async fn decode(
-    bytes: &[u8],
-    cache: &mut HashMap<Vec<u8>, Texture>,
-) -> Result<AnimatedGltf, JsValue> {
-    let (asset, bin) = document(bytes)?;
+async fn decode(maps: Vec<&[u8]>) -> Result<Vec<Texture>, JsValue> {
     let window = web_sys::window().ok_or("missing browser window")?;
     let options = ImageBitmapOptions::new();
     options.set_color_space_conversion(ColorSpaceConversion::None);
     options.set_premultiply_alpha(PremultiplyAlpha::None);
     let promises = Array::new();
-    let mut pending = Vec::new();
-    let maps = images(&asset, &bin)?;
-    for &image in &maps {
-        if cache.contains_key(image) || pending.contains(&image) {
+    let mut unique = Vec::new();
+    let mut indices = Vec::with_capacity(maps.len());
+    for image in maps {
+        // Sizes usually differ. Only equal-sized candidates need a byte
+        // comparison, and no encoded image needs copying into a map key.
+        if let Some(index) = unique.iter().position(|&seen| seen == image) {
+            indices.push(index);
             continue;
         }
+        indices.push(unique.len());
+        unique.push(image);
         let blob = Blob::new_with_u8_array_sequence(&Array::of1(&Uint8Array::from(image)))?;
         let promise =
             window.create_image_bitmap_with_blob_and_image_bitmap_options(&blob, &options)?;
         promises.push(&promise);
-        pending.push(image);
     }
     let decoded = Array::from(&JsFuture::from(Promise::all(&promises)).await?);
-    for (image, handle) in pending.into_iter().zip(decoded.iter()) {
+    let mut textures = Vec::with_capacity(unique.len());
+    for handle in decoded.iter() {
         let bitmap = handle.dyn_into::<ImageBitmap>()?;
-        cache.insert(image.to_vec(), Texture::from_bitmap(bitmap).map_err(error)?);
+        textures.push(Texture::from_bitmap(bitmap).map_err(error)?);
     }
-    let textures = maps
+    Ok(indices
         .into_iter()
-        .map(|data| cache.get(data).cloned().ok_or("missing texture"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let model = import_animated_decoded(&asset, &[bin], &textures).map_err(error)?;
-    Ok(validate(model)?)
+        .map(|index| textures[index].clone())
+        .collect())
 }
