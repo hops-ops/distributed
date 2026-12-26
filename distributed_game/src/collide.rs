@@ -3,7 +3,7 @@
 //! A zone declares its level geometry once, in [`Zone::on_create`] (which
 //! runs on every wake): vertical cylinders (columns, trees) and axis-aligned
 //! boxes (walls, crates), each extruded from the floor (`z = 0`) to a
-//! height.
+//! height, or from a [base](Collider::with_base) of its own (a lintel).
 //!
 //! ```ignore
 //! ctx.set_colliders(
@@ -174,11 +174,13 @@ pub fn reflect(v: Vec3, n: Vec3) -> Vec3 {
     sub(v, scale(n, 2.0 * d))
 }
 
-/// One piece of level geometry, from the floor (`z = 0`) up to `height`.
+/// One piece of level geometry, from its `base` up to `height`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Collider {
     /// Footprint.
     pub shape: Footprint,
+    /// Underside (`z`): the floor, 0, unless set ([`Collider::with_base`]).
+    pub base: f32,
     /// Top (`z`); a ramp's high edge.
     pub height: f32,
     /// A ramp ([`Collider::ramp`]): the way its top climbs from `0` to
@@ -595,6 +597,7 @@ impl Collider {
     pub fn cylinder(center: [f32; 2], radius: f32, height: f32) -> Self {
         Self {
             shape: Footprint::Circle { center, radius },
+            base: 0.0,
             height,
             uphill: None,
             layers: layer::DEFAULT,
@@ -608,6 +611,7 @@ impl Collider {
                 min: [a[0].min(b[0]), a[1].min(b[1])],
                 max: [a[0].max(b[0]), a[1].max(b[1])],
             },
+            base: 0.0,
             height,
             uphill: None,
             layers: layer::DEFAULT,
@@ -706,20 +710,48 @@ impl Collider {
         self
     }
 
+    /// Start a cylinder or a box at `base` instead of the floor. Movers and
+    /// rays pass below it. (A ramp still climbs from the floor.)
+    pub fn with_base(mut self, base: f32) -> Self {
+        self.base = base;
+        self
+    }
+
+    /// Whether its footprint comes closer than `radius` to `[x, y]`.
+    fn near(&self, at: [f32; 2], radius: f32) -> bool {
+        let (d, reach) = match self.shape {
+            Footprint::Circle { center, radius: r } => {
+                ([at[0] - center[0], at[1] - center[1]], radius + r)
+            }
+            Footprint::Rect { min, max } => (
+                [
+                    at[0] - at[0].clamp(min[0], max[0]),
+                    at[1] - at[1].clamp(min[1], max[1]),
+                ],
+                radius,
+            ),
+        };
+        d[0] * d[0] + d[1] * d[1] < reach * reach
+    }
+
     /// Entry distance and normal of `ray` (ignoring its mask).
     pub fn raycast(&self, ray: &Ray) -> Option<(f32, Vec3)> {
         if ray.max_dist <= 0.0 {
             return None;
         }
         let (t, normal) = match self.shape {
-            Footprint::Circle { center, radius } => {
-                ray_cylinder(ray.origin, ray.dir, center, radius, self.height)?
-            }
+            Footprint::Circle { center, radius } => ray_cylinder(
+                ray.origin,
+                ray.dir,
+                center,
+                radius,
+                [self.base, self.height],
+            )?,
             Footprint::Rect { min, max } => {
-                let (lo, hi) = ([min[0], min[1], 0.0], [max[0], max[1], self.height]);
+                let hi = [max[0], max[1], self.height];
                 match self.ramp_plane(min, max) {
-                    None => ray_box(ray.origin, ray.dir, lo, hi)?,
-                    Some(top) => ray_wedge(ray.origin, ray.dir, lo, hi, top)?,
+                    None => ray_box(ray.origin, ray.dir, [min[0], min[1], self.base], hi)?,
+                    Some(top) => ray_wedge(ray.origin, ray.dir, [min[0], min[1], 0.0], hi, top)?,
                 }
             }
         };
@@ -820,6 +852,13 @@ impl Colliders {
         self.shapes.len() - 1
     }
 
+    /// Keep only the first `len` colliders, to replace those that change
+    /// and were added after the ones that never do.
+    pub fn truncate(&mut self, len: usize) {
+        self.shapes.truncate(len);
+        self.grid.take();
+    }
+
     /// Terrain under everything, on `layers` (builder).
     pub fn with_terrain(mut self, field: Heightfield, layers: u32) -> Self {
         self.terrain = Some((field, layers));
@@ -895,6 +934,12 @@ impl Colliders {
 
     /// The highest top surface on `mask` under `[x, y]`.
     pub fn ground_at(&self, at: [f32; 2], mask: u32) -> Option<Ground> {
+        self.ground_below(at, f32::INFINITY, mask)
+    }
+
+    /// The highest top surface on `mask` at `[x, y]` that is no higher than
+    /// `limit`: what feet land on below an arch.
+    pub fn ground_below(&self, at: [f32; 2], limit: f32, mask: u32) -> Option<Ground> {
         let mut best: Option<Ground> = None;
         // In index order (a cell lists its shapes so), so the first of
         // equal tops wins.
@@ -905,7 +950,7 @@ impl Colliders {
             }
             tested();
             if let Some((height, normal)) = collider.top_at(at) {
-                if best.is_none_or(|b| height > b.height) {
+                if height <= limit && best.is_none_or(|b| height > b.height) {
                     best = Some(Ground {
                         target: Target::Static(index),
                         height,
@@ -923,7 +968,7 @@ impl Colliders {
         if let Some((field, layers)) = &self.terrain {
             if mask & layers != 0 {
                 if let Some((height, normal)) = field.height_at(at) {
-                    if best.is_none_or(|b| height > b.height) {
+                    if height <= limit && best.is_none_or(|b| height > b.height) {
                         best = Some(Ground {
                             target: Target::Terrain,
                             height,
@@ -934,6 +979,27 @@ impl Colliders {
             }
         }
         best
+    }
+
+    /// Whether an upright cylinder of `radius` at `[x, y]`, from `low` to
+    /// `high`, runs into a collider on `mask`. It may touch one. A ramp
+    /// counts as its box, and the terrain does not count.
+    pub fn overlaps(&self, at: [f32; 2], radius: f32, [low, high]: [f32; 2], mask: u32) -> bool {
+        let mut hit = false;
+        let mut test = |index: usize| {
+            let c = &self.shapes[index];
+            if !hit && mask & c.layers != 0 && c.base < high && c.height > low {
+                tested();
+                hit = c.near(at, radius);
+            }
+        };
+        match self.grid() {
+            Some(grid) if at.iter().chain([&radius]).all(|v| v.is_finite()) => {
+                grid.near(at, radius.abs(), |cell| cell.iter().for_each(|&i| test(i)));
+            }
+            _ => (0..self.shapes.len()).for_each(test),
+        }
+        hit
     }
 
     /// Where a circle of `radius` at `[x, y]` ends up once pushed out of
@@ -1288,10 +1354,16 @@ fn unit_or(v: Vec3, fallback: Vec3) -> Vec3 {
 
 /// Entry of `ro + t·rd` (`rd` unit) into a vertical cylinder standing on
 /// the floor: side wall or top cap; inside = 0.
-fn ray_cylinder(ro: Vec3, rd: Vec3, c: [f32; 2], r: f32, h: f32) -> Option<(f32, Vec3)> {
+fn ray_cylinder(
+    ro: Vec3,
+    rd: Vec3,
+    c: [f32; 2],
+    r: f32,
+    [low, high]: [f32; 2],
+) -> Option<(f32, Vec3)> {
     let (ox, oy) = (ro[0] - c[0], ro[1] - c[1]);
     let inside_xy = ox * ox + oy * oy <= r * r;
-    if inside_xy && (0.0..=h).contains(&ro[2]) {
+    if inside_xy && (low..=high).contains(&ro[2]) {
         return Some((0.0, scale(rd, -1.0)));
     }
     let mut best: Option<(f32, Vec3)> = None;
@@ -1309,15 +1381,15 @@ fn ray_cylinder(ro: Vec3, rd: Vec3, c: [f32; 2], r: f32, h: f32) -> Option<(f32,
         if disc >= 0.0 {
             let t = (-b - disc.sqrt()) / a;
             let z = ro[2] + rd[2] * t;
-            if (0.0..=h).contains(&z) {
+            if (low..=high).contains(&z) {
                 let (px, py) = (ox + rd[0] * t, oy + rd[1] * t);
                 consider(t, unit_or([px, py, 0.0], scale(rd, -1.0)));
             }
         }
     }
-    // Top cap (from above) and floor cap (from below the floor).
+    // Top cap (from above) and lower cap (from below).
     if rd[2].abs() > 1e-12 {
-        for (z, nz) in [(h, 1.0), (0.0, -1.0)] {
+        for (z, nz) in [(high, 1.0), (low, -1.0)] {
             let t = (z - ro[2]) / rd[2];
             let (px, py) = (ox + rd[0] * t, oy + rd[1] * t);
             if rd[2] * nz < 0.0 && px * px + py * py <= r * r {
@@ -2076,6 +2148,11 @@ mod tests {
             best
         }
 
+        pub fn overlaps(c: &Colliders, at: [f32; 2], r: f32, z: [f32; 2], mask: u32) -> bool {
+            c.iter()
+                .any(|c| mask & c.layers != 0 && c.base < z[1] && c.height > z[0] && c.near(at, r))
+        }
+
         pub fn push_out(c: &Colliders, at: [f32; 2], radius: f32, mask: u32) -> [f32; 2] {
             let mut at = at;
             for _ in 0..3 {
@@ -2158,6 +2235,12 @@ mod tests {
                     scan::push_out(&level, at, radius, mask),
                     "round {round} push {at:?} {radius}"
                 );
+                let span = [rng.range(-1.0, 5.0), rng.range(-1.0, 5.0)];
+                assert_eq!(
+                    level.overlaps(at, radius.abs(), span, mask),
+                    scan::overlaps(&level, at, radius.abs(), span, mask),
+                    "round {round} overlap {at:?} {radius} {span:?}"
+                );
                 // Rays of every kind: level, steep, axis-aligned, vertical,
                 // short, endless, from far off.
                 let z = rng.range(-1.0, 5.0);
@@ -2201,6 +2284,37 @@ mod tests {
             level.ground_at([10.0, 0.0], layer::ALL).map(|g| g.height),
             Some(5.0)
         );
+    }
+
+    #[test]
+    fn a_lintel_leaves_room_below_it() {
+        let lintel = Collider::aabb([-2.0, 0.0], [2.0, 0.5], 3.0).with_base(2.0);
+        let pipe = Collider::cylinder([5.0, 0.0], 1.0, 3.0).with_base(2.0);
+        let mut level = Colliders::new()
+            .with(Collider::aabb([-2.0, 0.0], [2.0, 0.5], 0.2))
+            .with(lintel)
+            .with(pipe);
+        let at = [0.0, 0.25];
+        // Below it, on it, and into it with the head.
+        let top = |limit| level.ground_below(at, limit, layer::ALL).map(|g| g.height);
+        assert_eq!(top(0.5), Some(0.2));
+        assert_eq!(top(3.0), Some(3.0));
+        assert_eq!(top(0.1), None);
+        assert!(!level.overlaps(at, 0.4, [0.3, 2.0], layer::ALL));
+        assert!(level.overlaps(at, 0.4, [0.3, 2.1], layer::ALL));
+        assert!(!level.overlaps(at, 0.4, [3.0, 5.0], layer::ALL));
+        assert!(!level.overlaps(at, 0.4, [0.3, 2.1], layer::NONE));
+        // Rays pass below both and meet their undersides.
+        for x in [0.0, 5.0] {
+            let along = |z| Ray::new([x, -4.0, z], [0.0, 1.0, 0.0], 10.0);
+            assert_eq!(level.raycast(&along(1.0)), None);
+            assert!(level.raycast(&along(2.5)).is_some());
+            let up = level.raycast(&Ray::new([x, 0.1, 1.0], [0.0, 0.0, 1.0], 9.0));
+            assert_eq!(up.map(|h| (h.point[2], h.normal[2])), Some((2.0, -1.0)));
+        }
+        level.truncate(1);
+        assert_eq!(level.len(), 1);
+        assert!(!level.overlaps(at, 0.4, [0.3, 5.0], layer::ALL));
     }
 
     #[test]

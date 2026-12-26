@@ -168,6 +168,10 @@ let at = hit.map_or_else(|| ray.at(ray.max_dist), |h| h.point);
 - Ramps (`Collider::ramp`), terrain (`Colliders::with_terrain`, a
   `Heightfield`) and `ground_at(at, mask)` + `walkable(normal)` give a
   step what it needs to climb, slide and fall; the step itself is yours.
+- `Collider::with_base(z)` starts a shape above the floor (a lintel, an
+  arch). `ground_below(at, limit, mask)` and `overlaps(at, radius, [low,
+  high], mask)` let a step go under it; `truncate(len)` drops the shapes
+  added last, to replace those that change.
 - `bounce(ray, n, cast)` reflects a ray off static surfaces;
   `trace.stop_at(colliders, layers)` cuts it at walls it must not pass;
   `trace.exit_box(origin, half)` says where it leaves the zone's square.
