@@ -62,6 +62,7 @@ const LOFT: u8 = 26;
 const STOCK: u8 = 27;
 const TABLE: u8 = 28;
 const SCREEN: u8 = 29;
+const FRONTAGE: u8 = 30;
 const COLLAPSED: u8 = 31;
 const STOREYS: usize = 8;
 const LOTS: usize = 8;
@@ -106,7 +107,7 @@ impl Damage {
         let [x, y, z] = at;
         for &b in buildings {
             let [x, y] = b.local(x, y);
-            if x.abs() > b.width + 0.03 || y.abs() > b.depth + 0.03 || z > b.roof() + 0.03 {
+            if x.abs() > b.width + 0.78 || y.abs() > b.depth + 1.06 || z > b.roof() + 0.03 {
                 continue;
             }
             let mut hit = None;
@@ -202,6 +203,8 @@ pub enum Part {
     Rail,
     Deck,
     Partition,
+    StreetTree,
+    Goods,
 }
 
 /// Successive flights share a well but leave both landings free. The
@@ -411,6 +414,37 @@ impl Building {
                     },
                 );
             };
+            if level == 0 {
+                // Keep the whole centre of the street, approaches to both
+                // doors and the small gap between paired shops clear.
+                let along = self.local(0., 0.)[0];
+                let side = -along.signum();
+                if hall || (along.abs() > 10. && (self.key >> 19) % 3 != 0) {
+                    let x = side * (w + 0.47);
+                    put(
+                        Part::StreetTree,
+                        FRONTAGE,
+                        x - 0.196,
+                        -d - 0.94,
+                        x + 0.196,
+                        -d - 0.548,
+                        0.,
+                        3.32,
+                    );
+                } else if self.key & 0x4000 != 0 || self.trade == Trade::Inn {
+                    let x = side * (w - 0.693);
+                    put(
+                        Part::Goods,
+                        FRONTAGE,
+                        x - 0.491,
+                        -d - 0.986,
+                        x + 0.491,
+                        -d - 0.267,
+                        0.,
+                        0.925,
+                    );
+                }
+            }
             let mut steps = |f: Flight, slot| {
                 for i in 0..f.steps {
                     let [y, _] = f.tread(i);
@@ -874,10 +908,20 @@ mod tests {
 
     #[test]
     fn every_lot_can_be_breached_and_only_the_unsupported_stack_falls() {
-        let mut damage = Damage::default();
-        for at in [HUB, (21, -60), (22, -62)] {
+        for at in (-2..=2).flat_map(|x| (-2..=2).map(move |y| (HUB.0 + x, HUB.1 + y))) {
+            let mut damage = Damage::default();
             let lots = buildings(DEFAULT_SEED, at);
             for b in &lots {
+                b.parts(|kind, p| {
+                    if matches!(kind, Part::StreetTree | Part::Goods) {
+                        // Hitting the display out on the pavement must not
+                        // take a section out of the wall behind it.
+                        let [x, y] = b.point((p.x0 + p.x1) * 0.5, p.y0);
+                        assert!(damage.strike(&lots, [x, y, 0.8], 3));
+                        assert!(!damage.stands(p.member));
+                        b.walls(0, |_, wall| assert_eq!(damage.grade(wall.member), 0));
+                    }
+                });
                 let mut targets = Vec::new();
                 b.walls(0, |_, p| {
                     let p = b.world(p);
@@ -901,7 +945,6 @@ mod tests {
                     .all(|n| n.standing(&damage, 0)));
                 assert_eq!(Damage::read(damage.bytes()), damage);
             }
-            damage = Damage::default();
         }
     }
 }

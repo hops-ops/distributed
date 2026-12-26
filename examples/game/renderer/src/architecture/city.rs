@@ -376,6 +376,8 @@ impl Shop<'_> {
                 Part::Counter if near => self.counter(p, timber),
                 Part::Partition if near => self.partition(p, timber),
                 Part::Shelves if near => self.shelves(p, grade),
+                Part::StreetTree => self.tree(p, grade),
+                Part::Goods if near => self.stockpile(p, timber),
                 _ => {}
             }
         });

@@ -3,6 +3,130 @@ use super::*;
 use std::f32::consts::{FRAC_PI_4, TAU};
 
 impl Shop<'_> {
+    pub(super) fn tree(&mut self, p: CitySolid, grade: u8) {
+        use distributed_game_world::architecture::{Recipe, Region};
+        let (x, z) = ((p.x0 + p.x1) * 0.5, (p.y0 + p.y1) * 0.5);
+        let base = self.point([x, 0.03, z]);
+        let seed = grid::hash32(self.b.key ^ 586);
+        let garden = 0.72 + 0.13 * grid::unit(seed);
+        if self.state.near {
+            // Prune the crown away from the wall. Root and stem keep the
+            // same position as the collision footprint at pavement level.
+            let start = self.m.positions.len();
+            Recipe::Tree.emit(self.m, base, 0.317, Region::Meadow, seed);
+            let away = self.point([x, 0.03, z - 1.]);
+            for v in self.m.positions[start..].chunks_exact_mut(3) {
+                let sag = ((v[1] - 1.75) * 0.28).clamp(0., 1.);
+                let size = 1. - sag * 0.48;
+                for k in [0, 2] {
+                    v[k] = base[k] + (v[k] - base[k]) * size + sag * (away[k] - base[k]) * 0.74;
+                }
+                v[1] *= garden;
+            }
+            // A cast-iron grate around the trunk.
+            self.block([x, 0.016, z], [0.988, 0.036, 0.95], INK, Surface::Metal);
+            for i in -4..=4 {
+                self.block(
+                    [x + i as f32 * 0.103, 0.052, z],
+                    [0.044, 0.019, 0.89],
+                    tint(STONE, 0.39),
+                    Surface::Metal,
+                );
+            }
+        } else {
+            self.beam(
+                [x, 0., z],
+                [x, 3.91, z - 0.54],
+                0.153,
+                WOOD,
+                Surface::Timber,
+            );
+            for i in 0..6 {
+                let (s, c) = (i as f32 * 2.4).sin_cos();
+                let leaf = tint(
+                    [0.21, 0.34, 0.107],
+                    0.63 + 0.73 * grid::unit(grid::hash32(seed ^ i)),
+                );
+                let mid = self.point([
+                    x + s * 0.87,
+                    (4.36 + 0.22 * i as f32) * garden,
+                    z - 0.76 + c * 0.73,
+                ]);
+                self.m.lathe_as(
+                    mid,
+                    &[
+                        (-0.52, 0.154, leaf),
+                        (-0.14, 0.94, leaf),
+                        (0.42, 0.76, leaf),
+                        (0.83, 0.093, leaf),
+                    ],
+                    5,
+                    s,
+                    0.,
+                    Surface::Foliage,
+                );
+            }
+        }
+        if grade > 0 {
+            self.block(
+                [x, 1.11, z],
+                [0.39, 0.12, 0.36],
+                tint(OAK, 1.3),
+                Surface::Timber,
+            );
+        }
+    }
+
+    pub(super) fn stockpile(&mut self, p: CitySolid, timber: Color) {
+        let (x, z) = ((p.x0 + p.x1) * 0.5, (p.y0 + p.y1) * 0.5);
+        if self.b.trade == Trade::Inn {
+            for (u, v, k) in [(x - 0.17, z, 0.302), (x + 0.31, z + 0.107, 0.159)] {
+                let h = k * 3.;
+                let at = self.point([u, 0.012, v]);
+                self.m.lathe_as(
+                    at,
+                    &[
+                        (0., 0.84 * k, timber),
+                        (h * 0.37, k, OAK),
+                        (h * 0.69, k, OAK),
+                        (h, 0.84 * k, timber),
+                    ],
+                    12,
+                    0.,
+                    0.,
+                    Surface::Timber,
+                );
+                for (a, r) in [(0.08, 0.93), (0.44, 1.02), (0.87, 0.94)] {
+                    self.m.lathe_as(
+                        at,
+                        &[(h * a, r * k, INK), (h * (a + 0.056), r * k, INK)],
+                        12,
+                        0.,
+                        0.,
+                        Surface::Metal,
+                    );
+                }
+            }
+            return;
+        }
+        for (y, w) in [(0.022, 0.931), (0.483, 0.802)] {
+            self.block([x, y, z], [w, 0.446, 0.621], timber, Surface::Timber);
+            for x in [x - w * 0.5 + 0.05, x + w * 0.5 - 0.05] {
+                self.block([x, y, z], [0.083, 0.457, 0.679], OAK, Surface::Timber);
+            }
+            for h in [y + 0.046, y + 0.378] {
+                self.block([x, h, z - 0.318], [w, 0.063, 0.056], OAK, Surface::Timber);
+            }
+            self.beam(
+                [x - w * 0.42, y + 0.082, z - 0.331],
+                [x + w * 0.42, y + 0.4, z - 0.331],
+                0.047,
+                OAK,
+                Surface::Timber,
+            );
+        }
+    }
+
     pub(super) fn door(&mut self, front: bool, z: f32, top: f32, hall: bool) {
         let c = if hall { STONE } else { WOOD };
         for side in [-1., 1.] {
