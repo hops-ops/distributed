@@ -1,0 +1,26 @@
+// Thin pigment admits angled sunlight. Coral, pods and the stone substrate
+// keep a denser response. Surface rain briefly sharpens the reflected sky.
+fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
+    var result=input;
+    let id=organ_id(s);
+    let leaf=id==0 || id==7;
+    let petal=id==1;
+    let pad=id==2;
+    let pod=id==6;
+    let wax=select(.0,1.,pod||pad);
+    let wet=max(climate.haze.w,select(0.,.86,s.uv.y<0.));
+    let eye=normalize(-s.view_position);
+    let world_n=normalize((transpose(u.view)*vec4(input.normal,0.)).xyz);
+    let facing=clamp(dot(eye,input.normal),0.,1.);
+    let edge=pow(1.-facing,3.);
+    let translucence=select(select(.025,.16,leaf||pad),.24,petal);
+    let transmission=clamp(.33-dot(world_n,climate.sun.xyz),0.,1.);
+    let lit=climate.solar.rgb*(.14+.86*climate.sun.w)*transmission;
+    let thin=translucence*(1.-.31*tissue.r)*(.44+.56*facing);
+    let fresnel=climate.haze.rgb*(.11+.89*climate.sun.w)*edge;
+    result.roughness=clamp(.77-.25*wet-.18*wax+vein_relief*.23,.24,.91);
+    result.metalness=0.;
+    result.emissive=s.color.rgb*(lit*thin+.033*climate.sun.w)
+        +fresnel*(.022+.08*wet+.072*wax);
+    return result;
+}

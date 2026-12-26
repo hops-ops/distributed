@@ -1,0 +1,21 @@
+#habitat-controls .habitat-clouds { margin-top: 7px; }
+#habitat-controls .habitat-clouds summary { cursor: pointer; }
+#habitat-controls .cloud-custom { float: right; color: #9de6bb; font-size: 11px; font-weight: 600; }
+#habitat-controls .cloud-hint:not([hidden]) { display: block; font-size: 11px; line-height: 1.4; color: #abcfc5; margin: 7px 0 0 12px; }
+#habitat-controls .cloud-editor:not([hidden]) { margin-top: 8px; border-radius: 5px; background: #061a225c; padding: 9px 10px 6px; }
+#habitat-controls .cloud-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px 12px; }
+#habitat-controls .cloud-fields label { display: grid; grid-template-columns: 1fr auto; gap: 2px 4px; margin: 0; font-size: 11px; align-items: center; min-width: 0; }
+#habitat-controls .cloud-fields label:last-child { grid-column: 1/-1; }
+#habitat-controls .cloud-fields output { color: #ffe3a6; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#habitat-controls .cloud-fields input[type=range] { grid-column: 1/-1; width: 100%; min-width: 0; margin: 0; height: 24px; }
+#habitat-controls .cloud-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #abcfc5; margin-top: 3px; }
+#habitat-controls .cloud-actions button { padding: 5px 0 5px 6px; min-height: 29px; font-size: 11px; }
+#habitat-controls .cloud-actions button:disabled { opacity: .45; cursor: default; text-decoration: none; }
+@media (max-width: 360px) {
+	#habitat-controls .cloud-editor:not([hidden]) { padding-inline: 8px; }
+	#habitat-controls .cloud-fields { gap: 8px; }
+}
+
+@media (pointer: coarse) {
+	#habitat-controls .cloud-fields input[type=range] { height: 30px; }
+}

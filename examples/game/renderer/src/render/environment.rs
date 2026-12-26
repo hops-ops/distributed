@@ -1,0 +1,801 @@
+//! One set of environmental GPU resources per device. Rooms own their meshes.
+use super::*;
+use crate::{actors, architecture};
+use distributed_game_three::three_rs_wasm::material::{Filter, MeshStandardMaterial, Wrapping};
+use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
+use distributed_game_three::wgpu;
+use distributed_game_world::horizon;
+use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
+
+const FIELD_BYTES: usize =
+    size_of::<atmosphere::Snapshot>() + size_of::<crate::region::Swatches>() + deposits::SIZE;
+
+mod verge;
+use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_SLOTS};
+
+mod deposits;
+mod storm;
+#[path = "underwater.rs"]
+mod underwater;
+pub(crate) use storm::StormFrame;
+pub(crate) use underwater::UnderwaterFrame;
+
+pub(super) struct Environment {
+    actors: HashMap<(bool, u8, u32, usize), Arc<BufferGeometry>>,
+    pub sword: Arc<BufferGeometry>,
+    pub view_sword: Arc<BufferGeometry>,
+    pub cover: Vegetation,
+    pub grass: grass::Grass,
+    pub ground: Arc<Material>,
+    pub armor: Arc<Material>,
+    pub warning: Arc<Material>,
+    pub water: water::WaterRenderer,
+    pub cascades: cascade::CascadeRenderer,
+    pub reef: reef::ReefRenderer,
+    pub style: Option<distributed_game_world::architecture::BuildingStyle>,
+    pub cold: f32,
+    pub fire: fire::Flames,
+    pub wildfire: wildfire::Wildfire,
+    pub magma: magma::Magma,
+    pub foundry_fx: foundry::FoundryFx,
+    pub finishes: finishes::Finishes,
+    field: GpuBuffer,
+    verge: GpuBuffer,
+    verge_rooms: [Option<VergeAddress>; ROAD_SLOTS * ROAD_SLOTS],
+    verge_focus: Option<VergeAddress>,
+    verge_seed: u32,
+    verge_generation: u32,
+    deposits: deposits::Deposits,
+    sky: Object3D,
+    relief: GpuBuffer,
+    pub rain: rain::Rain,
+    pub surf: super::surf::Surf,
+    lightning: lightning::Lightning,
+    clouds: clouds::Clouds,
+    tornado: storm::Tornado,
+    storm: Option<StormFrame>,
+    underwater: underwater::Underwater,
+    submerged: Option<UnderwaterFrame>,
+    hearth: Hearth,
+    pub weather: u8,
+    pub air: Atmosphere,
+    pub cycle: atmosphere::SkyCycle,
+    wave_phase: f32,
+    pub time: f32,
+}
+
+fn tile(data: Vec<u8>) -> Result<Arc<Texture>, String> {
+    let n = surface::SIDE as u32;
+    let mut texture = Texture::from_rgba(n, n, data, false).map_err(|e| e.to_string())?;
+    texture.wrap_s = Wrapping::Repeat;
+    texture.wrap_t = Wrapping::Repeat;
+    texture.anisotropy = 4;
+    texture.min_filter = Some(Filter::Linear);
+    texture.mipmap_filter = Some(Filter::Linear);
+    Ok(Arc::new(texture))
+}
+
+pub(super) fn ranges(binding: u32) -> String {
+    format!("@group(1) @binding({binding}) var<storage,read> ridge_map:array<u32>;\nconst RIDGE_SIZE=vec2({},{});\nconst RIDGE_TOP={};\n{}",horizon::COLUMNS,horizon::ROWS,horizon::TOP,include_str!("ranges.wgsl"))
+}
+
+async fn dome(
+    gpu: &GpuApp,
+    field: &GpuBuffer,
+    clouds: &GpuBuffer,
+    relief: &GpuBuffer,
+) -> Result<Arc<Material>, String> {
+    let mut mat = MeshBasicMaterial::default();
+    let p = &mut mat.properties;
+    let lut = GpuBuffer::new(
+        gpu.renderer(),
+        &atmosphere::DAYLIGHT_TABLE,
+        BufferAccess::Read,
+    )
+    .map_err(|e| e.to_string())?;
+    let source = format!(
+        "{}\n{}\n{}\n{}",
+        include_str!("climate.wgsl"),
+        clouds::PANORAMA,
+        ranges(3),
+        include_str!("sky.wgsl")
+    );
+    p.vertex_program = Some(Arc::new(
+        ShaderProgram::new(gpu.renderer(), &source, &[field, &lut, clouds, relief])
+            .await
+            .map_err(|e| e.to_string())?,
+    ));
+    p.force_single_pass = true;
+    p.depth_write = false;
+    p.side = Side::Double;
+    p.fog = false;
+    Ok(Arc::new(Material::Basic(mat)))
+}
+
+/// A reusable transparent pass with GPU-driven vertex positions. The
+/// original card geometry has no meaningful world-space culling bounds.
+pub(super) fn transparent_mesh(
+    gpu: &mut GpuApp,
+    shader: ShaderProgram,
+    mesh: BufferGeometry,
+    order: i32,
+) -> Result<Object3D, String> {
+    let mut mat = MeshBasicMaterial::default();
+    let p = &mut mat.properties;
+    p.transparent = true;
+    p.depth_write = false;
+    p.force_single_pass = true;
+    p.side = Side::Double;
+    p.fog = false;
+    p.vertex_program = Some(Arc::new(shader));
+    let root = gpu.insert_group();
+    let node = gpu
+        .spawn_with_material(
+            root,
+            Arc::new(mesh),
+            Arc::new(Material::Basic(mat)),
+            Default::default(),
+        )
+        .map_err(|e| e.to_string())?;
+    let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+    item.frustum_culled = false;
+    item.visible = false;
+    item.render_order = order;
+    Ok(node)
+}
+
+// Vertices in a particle share an anchor. Their UVs are billboard corners.
+// The shader positions the corners relative to the current view.
+pub(super) fn cards(anchors: impl IntoIterator<Item = [f32; 3]>) -> Result<BufferGeometry, String> {
+    let mut pos = Vec::new();
+    let mut uv = Vec::new();
+    let mut colors = Vec::new();
+    let mut indices = Vec::new();
+    for (i, center) in anchors.into_iter().enumerate() {
+        let rand = |salt| game_sim::grid::unit(distributed_game_world::variation(i as u32 ^ salt));
+        let start = (pos.len() / 3) as u32;
+        for [s, t] in [[-1., 0.], [1., 0.], [1., 1.], [-1., 1.]] {
+            pos.extend(center);
+            uv.extend([s, t]);
+            colors.extend([rand(17), rand(81), rand(845)]);
+        }
+        indices.extend([start, start + 1, start + 2, start, start + 2, start + 3]);
+    }
+    let mut geometry = BufferGeometry::default();
+    for (name, data, size) in [("position", pos, 3), ("uv", uv, 2), ("color", colors, 3)] {
+        geometry.set_attribute(
+            name,
+            Attribute::F32(BufferAttribute::new(data, size, false).map_err(|e| e.to_string())?),
+        );
+    }
+    geometry.set_index(Some(indices));
+    Ok(geometry)
+}
+
+fn actor_geometry(actor: actors::Actor) -> Result<Arc<BufferGeometry>, String> {
+    let mut geometry = mesh_from(actor.positions, actor.uv, actor.indices)?;
+    set_colors(&mut geometry, actor.colors)?;
+    Ok(Arc::new(geometry))
+}
+
+impl Environment {
+    pub async fn new(gpu: &mut GpuApp) -> Result<Self, String> {
+        let field = GpuBuffer::zeroed(gpu.renderer(), FIELD_BYTES as u64, BufferAccess::Uniform)
+            .map_err(|e| e.to_string())?;
+        let cascades = cascade::CascadeRenderer::new(gpu, &field).await?;
+        let maps = surface::substrate(0x5eeda111);
+        let mut ground = MeshStandardMaterial::default();
+        ground.properties.vertex_colors = true;
+        ground.properties.map = Some(tile(maps.pigment)?);
+        ground.normal_map = Some(tile(maps.normals)?);
+        let orm = tile(maps.orm)?;
+        ground.metallic_roughness_map = Some(Arc::clone(&orm));
+        ground.occlusion_map = Some(orm);
+        let clouds = clouds::Clouds::new(gpu).await?;
+        let relief = GpuBuffer::zeroed(
+            gpu.renderer(),
+            (horizon::COLUMNS * horizon::ROWS * 4) as u64,
+            BufferAccess::Read,
+        )
+        .map_err(|e| e.to_string())?;
+        let water = water::WaterRenderer::new(gpu, &field, &clouds.atlas, &relief).await?;
+        let cover = Vegetation::new(gpu, &field, &water.shore_buffer).await?;
+        let magma = magma::Magma::new(gpu, &field).await?;
+        let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
+        let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
+        let verge = GpuBuffer::zeroed(gpu.renderer(), ROAD_BYTES as u64, BufferAccess::Read)
+            .map_err(|e| e.to_string())?;
+        let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
+        let bank = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            include_str!("climate.wgsl"),
+            distributed_game_world::grass::CANOPY,
+            water::SHORE_SHADER,
+            include_str!("fire_ground.wgsl"),
+            include_str!("grass/verge.wgsl"),
+            include_str!("soil.wgsl")
+        );
+        let gravel = gpu
+            .renderer()
+            .upload_texture(&tile(surface::alluvium(0x4272616e))?)
+            .map_err(|e| e.to_string())?;
+        ground.properties.vertex_program = Some(Arc::new(
+            ShaderProgram::with_surface_texture_types(
+                gpu.renderer(),
+                &bank,
+                include_str!("sediment.wgsl"),
+                "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
+                &[&field, &water.shore_buffer, &wildfire.scorch, &verge],
+                &[
+                    (&gravel.view, &gravel.sampler),
+                    (&finishes.pigment.view, &finishes.pigment.sampler),
+                    (&finishes.relief.view, &finishes.relief.sampler),
+                ],
+                &[
+                    wgpu::TextureViewDimension::D2,
+                    wgpu::TextureViewDimension::D2Array,
+                    wgpu::TextureViewDimension::D2Array,
+                ],
+                &[wgpu::TextureSampleType::Float { filterable: true }; 3],
+            )
+            .await
+            .map_err(|e| e.to_string())?,
+        ));
+        // Visible and depth passes consume the same pose attributes and
+        // 16 per-draw constants. No vertex buffer is recreated for a step.
+        let mut armor = MeshStandardMaterial::default();
+        armor.properties.vertex_colors = true;
+        armor.properties.flat_shading = true;
+        armor.properties.side = Side::Double;
+        let gait = include_str!("gait.wgsl");
+        let shader = format!(
+            "{}\n{gait}\n{}",
+            include_str!("climate.wgsl"),
+            include_str!("armor.wgsl")
+        );
+        let program = ShaderProgram::with_surface(
+            gpu.renderer(),
+            &shader,
+            include_str!("armor-surface.wgsl"),
+            "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
+            &[&field],
+            &[],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        armor.properties.vertex_program = Some(Arc::new(program));
+        let depth =
+            format!("{gait}\nfn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{{return base;}}");
+        armor.properties.shadow_program = Some(Arc::new(
+            ShadowProgram::new(gpu.renderer(), &depth)
+                .await
+                .map_err(|e| e.to_string())?,
+        ));
+        let mut warning = MeshBasicMaterial::default();
+        warning.properties.vertex_colors = true;
+        warning.properties.transparent = true;
+        warning.properties.force_single_pass = true;
+        warning.properties.side = Side::Double;
+        warning.properties.depth_write = false;
+        warning.properties.vertex_program = Some(Arc::new(
+            ShaderProgram::new(gpu.renderer(), include_str!("warning.wgsl"), &[])
+                .await
+                .map_err(|e| e.to_string())?,
+        ));
+        let fire = fire::Flames::new(gpu, &field).await?;
+        let dome = dome(gpu, &field, &clouds.atlas, &relief).await?;
+        let rain = rain::Rain::new(gpu, &field).await?;
+        let lightning = lightning::Lightning::new(gpu, &field, &clouds.atlas).await?;
+        let tornado = storm::Tornado::new(gpu, &field).await?;
+        let underwater = underwater::Underwater::new(gpu, &field).await?;
+        let surf =
+            super::surf::Surf::new(gpu, &field, &water.wave_buffer, &water.shore_buffer).await?;
+        let root = gpu.insert_group();
+        let sky = gpu
+            .spawn_with_material(root, sphere_geometry(32)?, dome, Default::default())
+            .map_err(|e| e.to_string())?;
+        let n = gpu.scene_mut().get_mut(sky).map_err(|e| e.to_string())?;
+        n.frustum_culled = false;
+        n.render_order = 6;
+        let sun = gpu.sun_node();
+        let light = gpu.scene_mut().get_mut(sun).map_err(|e| e.to_string())?;
+        light.cast_shadow = true;
+        light.shadow.map_size = Some(2048);
+        light.shadow.extent = 49.;
+        // The PCF taps reuse the receiver's centre depth. Give sloping
+        // masonry and paving enough clearance across the full filter radius.
+        light.shadow.bias = -0.0008;
+        light.shadow.normal_bias = 0.035;
+        light.shadow.radius = 1.6;
+        light.shadow.far = 160.;
+        light.position = Vector3::new(-53., 58., -36.);
+        Ok(Self {
+            actors: HashMap::new(),
+            foundry_fx: foundry::FoundryFx::new(gpu).await?,
+            cascades,
+            reef: reef::ReefRenderer::new(gpu, &field).await?,
+            style: None,
+            cold: 0.,
+            sword: actor_geometry(actors::sword())?,
+            view_sword: actor_geometry(actors::view_sword())?,
+            cover,
+            grass,
+            deposits: deposits::Deposits::default(),
+            field,
+            verge,
+            verge_rooms: [None; ROAD_SLOTS * ROAD_SLOTS],
+            verge_focus: None,
+            verge_seed: 0,
+            verge_generation: 1,
+            sky,
+            relief,
+            rain,
+            surf,
+            lightning,
+            clouds,
+            tornado,
+            storm: None,
+            underwater,
+            submerged: None,
+            ground: Arc::new(Material::Standard(ground)),
+            armor: Arc::new(Material::Standard(armor)),
+            warning: Arc::new(Material::Basic(warning)),
+            water,
+            fire,
+            wildfire,
+            magma,
+            finishes,
+            hearth: Hearth::default(),
+            weather: 3,
+            air: Atmosphere::default(),
+            cycle: atmosphere::SkyCycle::default(),
+            wave_phase: 0.,
+            time: 0.,
+        })
+    }
+
+    pub fn set_seed(&mut self, gpu: &GpuApp, seed: u32) -> Result<(), String> {
+        self.verge_seed = seed;
+        self.verge_generation = self.verge_generation.wrapping_add(1).max(1);
+        self.verge_rooms.fill(None);
+        self.verge_focus = None;
+        self.clouds.set_seed(seed);
+        self.magma.set_seed(gpu, seed)?;
+        self.relief
+            .write(gpu.renderer(), 0, &horizon::relief(seed))
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn set_clouds(&mut self, index: u8) {
+        self.clouds.set_art(index);
+    }
+
+    pub fn cloud_profile(&self, family: u8) -> Vec<f32> {
+        self.clouds.default_profile(family)
+    }
+
+    pub fn set_cloud_profile(&mut self, settings: &[f32]) -> Result<(), String> {
+        self.clouds.set_profile(settings)
+    }
+
+    pub fn set_storm(
+        &mut self,
+        frame: Option<StormFrame>,
+        ctx: Option<game_sim::mobpit::PitRoomContext>,
+    ) {
+        self.deposits
+            .update(ctx.zip(frame.filter(|f| f.live_temperature).map(|f| f.elapsed)));
+        if self.storm.is_some() && frame.is_none() {
+            self.cycle.mode = u8::MAX;
+            self.cycle.weather.direction = 249.;
+        }
+        self.storm = frame;
+        self.rain.set_storm(frame);
+    }
+
+    pub fn set_underwater(&mut self, frame: Option<UnderwaterFrame>) {
+        self.submerged = frame;
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "frame context and shared scene sky"
+    )]
+    pub fn advance(
+        &mut self,
+        gpu: &mut GpuApp,
+        dt_ms: f64,
+        sky: &mut Sky,
+        boss_distance: u8,
+        distance: f32,
+        origin: Vector3,
+        listener: Vector3,
+    ) -> Result<(), String> {
+        let span = f64::from(ROOM_SIZE);
+        let focus = VergeAddress {
+            x: (origin.x / span).round() as i32,
+            y: (-origin.z / span).round() as i32,
+            seed: self.verge_seed,
+            authored: false,
+        };
+        if self.verge_focus != Some(focus) {
+            self.verge
+                .write(gpu.renderer(), 0, &focus.header(self.verge_generation))
+                .map_err(|e| e.to_string())?;
+            self.verge_focus = Some(focus);
+        }
+        let dt = dt_ms.clamp(0., 100.) as f32 * 0.001;
+        self.time += dt;
+        self.cycle.step(self.weather, dt);
+        if let Some(storm) = &self.storm {
+            let position = [listener.x + origin.x, listener.z + origin.z];
+            let rain = f64::from(storm.rain_at(position));
+            let proximity = storm.proximity(position);
+            let strength = f64::from(storm.strength) * proximity;
+            let weather = &mut self.cycle.weather;
+            weather.direction = storm.heading[0].atan2(-storm.heading[1]).to_degrees();
+            weather.customize(
+                distributed_game_world::weather::forecast::Conditions {
+                    clouds: 0.42 + 0.52 * strength,
+                    rain: rain * (1. - f64::from(self.cold)),
+                    snow: rain * f64::from(self.cold),
+                    speed: 3.5 + f64::from(storm.wind) * proximity,
+                    fog: 0.015 + 0.10 * rain + 0.035 * strength,
+                    storm: strength,
+                },
+                true,
+            );
+            weather.stroke = if weather.flashes {
+                storm
+                    .strike
+                    .map_or(Default::default(), |strike| strike.at(storm.elapsed))
+            } else {
+                Default::default()
+            };
+            self.cycle.sun = weather.clock.light(weather.conditions);
+        }
+        self.cycle.scene_sky(sky, boss_distance, dt);
+        let c = self.cycle.weather.conditions;
+        let instant = c.rain as f32;
+        self.air.advance(dt, instant, c.snow as f32);
+        self.air.rain = instant;
+        self.air.snow = c.snow as f32;
+        let wind = (c.speed as f32 / 13.5).clamp(0.1, 1.);
+        let wave_speed = 0.24 + 0.60 * wind;
+        self.wave_phase += dt * wave_speed;
+        self.water.shore.set_weather(self.storm.map(|storm| {
+            crate::hydrology::shore::ShoreWeather {
+                front: [storm.front[0], -storm.front[1]],
+                heading: [storm.heading[0], -storm.heading[1]],
+                width: storm.width,
+                peak: storm.rain,
+                live_temperature: storm.live_temperature,
+            }
+        }));
+        self.water
+            .advance(gpu, dt, wind, self.air.rain, self.air.frost)?;
+        if let Some(column) = &mut self.submerged {
+            column.update_surface(&self.water.visual_surface());
+        }
+        self.hearth
+            .advance(dt, wind, self.air.rain + self.air.snow * 0.55);
+        let [a, b, c, d, e] = self.hearth.heat();
+        let mut values = atmosphere::Snapshot::default();
+        let s = self.cycle.sun;
+        values[0] = [
+            self.time,
+            wind,
+            self.air.rain,
+            (sky.light * (0.25 + 0.75 * s.daylight)) as f32,
+        ];
+        values[1] = [self.air.snow, a, b, c];
+        values[2] = [d, e, distance, 0.];
+        values[3] = [
+            sky.color.0.x as f32,
+            sky.color.0.y as f32,
+            sky.color.0.z as f32,
+            self.air.wetness,
+        ];
+        values[4] = [
+            self.air.frost,
+            self.wave_phase,
+            wave_speed,
+            game_sim::mobpit::drainage::BASIN.level(),
+        ];
+        self.cycle.write(&mut values);
+        let eye = gpu
+            .scene()
+            .get(gpu.camera_node())
+            .map_err(|e| e.to_string())?
+            .position;
+        // The underwater compositor and wave underside share the camera's
+        // actual position against the surveyed free surface.
+        values[2][3] = self
+            .submerged
+            .map_or(-1., |water| (water.level - eye.y as f32).clamp(-1., 4.));
+        let direction =
+            self.lightning
+                .advance(gpu, &self.cycle, origin, listener, eye, self.storm.as_ref())?;
+        values[10][..3].copy_from_slice(&direction.as_vec3().to_array());
+        // Keep the illuminated cloud translucent around the white-hot channel.
+        values[11][0] *= 0.38;
+        values[12] =
+            self.clouds
+                .advance(gpu, &self.cycle, dt, self.storm.as_ref(), origin + eye)?;
+        self.tornado
+            .advance(gpu, self.storm.as_ref(), origin, &self.cycle)?;
+        self.underwater
+            .advance(gpu, self.submerged, origin, eye, dt)?;
+        let mut bytes = [0; FIELD_BYTES];
+        let region = self.finishes.region.unwrap_or_default();
+        let uniforms = values.iter().chain(&region).flatten();
+        for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
+        bytes[FIELD_BYTES - deposits::SIZE..].copy_from_slice(self.deposits.bytes());
+        self.field
+            .write(gpu.renderer(), 0, &bytes)
+            .map_err(|e| e.to_string())?;
+        self.cover
+            .advance(gpu, dt_ms, wind, &self.air, self.cycle.season)?;
+        gpu.scene_mut()
+            .get_mut(self.sky)
+            .map_err(|e| e.to_string())?
+            .position = eye;
+        Ok(())
+    }
+
+    pub fn actor(
+        &mut self,
+        mob: bool,
+        tier: u8,
+        color: u32,
+        lod: usize,
+    ) -> Result<Arc<BufferGeometry>, String> {
+        let key = (mob, tier, color, lod);
+        if let Some(g) = self.actors.get(&key) {
+            return Ok(Arc::clone(g));
+        }
+        let g = actor_geometry(if lod == 0 {
+            actors::build(mob, tier, color)
+        } else {
+            actors::build_detail(mob, tier, color, lod)
+        })?;
+        self.actors.insert(key, Arc::clone(&g));
+        Ok(g)
+    }
+
+    /// Fixed visual controls are uniform. Live weather and the travelling
+    /// preview sample every source at its own signed coordinates.
+    pub fn exposure(&self) -> crate::exposure::Source {
+        use crate::exposure::{Sample, Source};
+        if let Some(storm) = &self.storm {
+            if storm.live_temperature {
+                return Source::Live(storm.elapsed);
+            }
+            return Source::Preview {
+                center: storm.front,
+                heading: storm.heading,
+                width: storm.width,
+                speed: 3.5 + storm.wind,
+            };
+        }
+        Source::Fixed(Sample {
+            rain: self.air.rain,
+            snow: self.air.snow,
+            advection: (self.cycle.weather.wind() * 0.082).as_vec2().to_array(),
+        })
+    }
+
+    /// See mobpit_audio's wire layout. Keep the listener with the player
+    /// across a rebase. Pan relative to the actual orbit/eye orientation.
+    pub fn sound_frame(&self, listener: Vector3, right: Vector3) -> Vec<f32> {
+        use distributed_game_world::sound::FireProfile;
+        let mut frame = vec![0.; crate::audio_layout::FRAME_LEN];
+        let weather = &self.cycle.weather;
+        let c = weather.conditions;
+        let wind = weather.wind();
+        let wind_pan = right.dot(Vector3::new(wind.x, 0., wind.y).normalize_or_zero());
+        let gust = (weather.elapsed * 0.97).sin() * 0.21 + (weather.elapsed * 1.61).cos() * 0.16;
+        let strength = (c.speed / 14.).min(1.) as f32;
+        frame[..10].copy_from_slice(&[
+            self.air.rain,
+            strength,
+            c.storm as f32,
+            self.air.snow,
+            self.rain.shelter,
+            self.rain.drips,
+            self.rain.gutter,
+            f32::from(weather.clock.season),
+            strength * (0.58 + gust as f32),
+            wind_pan as f32,
+        ]);
+        let strike = weather.stroke.source;
+        if strike.id > 0 {
+            let ground = self.lightning.ground_from_listener;
+            let distance = ground.length();
+            let elapsed = self
+                .storm
+                .as_ref()
+                .map_or(weather.elapsed, |storm| storm.elapsed);
+            let delay = strike.time + distance / 343. - elapsed;
+            let pan = right.dot(ground.normalize_or_zero());
+            frame[10..15].copy_from_slice(&[
+                strike.id as f32,
+                delay.max(0.) as f32,
+                distance as f32,
+                pan as f32,
+                strike.strength as f32,
+            ]);
+        }
+        let source = &self.fire.source;
+        let profile =
+            FireProfile::named(source.preset.info().sound).unwrap_or(FireProfile::Brazier);
+        frame[15] = profile as u8 as f32;
+        for (channel, fire) in frame[16..crate::audio_layout::FIRE_END]
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(&self.fire.emitters)
+        {
+            let pan = right.dot((fire.at - listener).normalize_or_zero()) as f32;
+            channel.copy_from_slice(&[
+                (fire.id & 65535) as f32,
+                (fire.id >> 16) as f32,
+                (fire.intensity as f32 * 0.52).min(1.),
+                fire.wind,
+                fire.drive.unwrap_or(source.state.power as f32),
+                fire.distance as f32,
+                pan,
+                0.8,
+            ]);
+        }
+        frame[crate::audio_layout::FIRE_END..crate::audio_layout::CONTACT_END]
+            .copy_from_slice(&self.water.footfall(right));
+        frame
+    }
+
+    pub fn camera_water_depth(&self, eye: Vector3) -> f32 {
+        self.submerged
+            .map_or(0., |frame| (frame.level - eye.y as f32).max(0.))
+    }
+
+    pub fn room(
+        &mut self,
+        gpu: &mut GpuApp,
+        root: Object3D,
+        room: &RoomChunk,
+        plan: &architecture::SettlementPlan,
+    ) -> Result<
+        (
+            fire::Hearths,
+            Object3D,
+            Option<super::tree_cover::TreeCover>,
+        ),
+        String,
+    > {
+        let ctx = &room.context;
+        let address = VergeAddress {
+            x: ctx.x,
+            y: ctx.y,
+            seed: ctx.seed,
+            authored: plan.authored,
+        };
+        let slot = address.slot();
+        if self.verge_rooms[slot] != Some(address) {
+            let page = verge_page(address, self.verge_generation, |point| {
+                plan.roads.covers(point)
+            });
+            let bytes = if page[ROAD_HEADER - 4..ROAD_HEADER] == [0; 4] {
+                &page[..ROAD_HEADER]
+            } else {
+                &page[..]
+            };
+            self.verge
+                .write(
+                    gpu.renderer(),
+                    (ROAD_HEADER + slot * ROAD_PAGE) as u64,
+                    bytes,
+                )
+                .map_err(|e| e.to_string())?;
+            self.verge_rooms[slot] = Some(address);
+        }
+        let layout = &room.layout;
+        let terrain = &room.terrain;
+        let scars = &room.living.scars;
+        let (mut structures, mut tags, trees, dressing) =
+            architecture::build_stonework(ctx, layout, terrain, plan, self.style.as_ref());
+        if let Some(site) = room.living.sites.garden {
+            crate::habitat::append_garden_structure(&mut structures, &site, terrain, Detail::Near);
+            let start = tags.len();
+            tags.extend_from_slice(
+                &architecture::finish_codes(&structures, layout.biome, &[])[start..],
+            );
+        }
+        self.rain.register(ctx, layout, &structures);
+        let trees = super::tree_cover::TreeCover::new(
+            gpu,
+            root,
+            ctx,
+            trees,
+            (scars, self.cycle.plant_season()),
+            self.finishes.rock(),
+            &mut self.rain,
+        )?;
+        let mut radiance: Vec<f32> = structures
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|p| {
+                let heat = structures
+                    .hearths
+                    .iter()
+                    .map(|bowl| {
+                        let q = bowl.origin;
+                        let d =
+                            (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2);
+                        (1. - d / (bowl.radius + 0.15).powi(2)).max(0.).powi(3)
+                    })
+                    .fold(0_f32, f32::max);
+                [heat, 0.]
+            })
+            .collect();
+        let mut centers = vec![0.; radiance.len()];
+        for placement in &structures.placements {
+            for i in placement.vertices.clone() {
+                centers[i * 2..i * 2 + 2].copy_from_slice(&placement.center);
+                radiance[i * 2 + 1] = placement.radius;
+            }
+        }
+        let mut uv = architecture::facade_uv(&structures);
+        architecture::windows::project_windows(&structures, &mut uv, &mut radiance);
+        dressing.project(&mut centers);
+        let mut stone = mesh_from(structures.positions, uv, structures.indices)?;
+        stone.set_attribute(
+            "uv1",
+            Attribute::F32(BufferAttribute::new(radiance, 2, false).map_err(|e| e.to_string())?),
+        );
+        stone.set_attribute(
+            "uv2",
+            Attribute::F32(BufferAttribute::new(centers, 2, false).map_err(|e| e.to_string())?),
+        );
+        set_layer_colors(&mut stone, &structures.colors, tags)?;
+        let handle = gpu
+            .spawn_with_material(
+                root,
+                Arc::new(stone),
+                Arc::clone(&self.finishes.current),
+                Default::default(),
+            )
+            .map_err(|e| e.to_string())?;
+        let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
+        node.cast_shadow = true;
+        node.receive_shadow = true;
+        let flames = if !structures.hearths.is_empty() {
+            let geom = fire::geometry(ctx, &structures.hearths)?;
+            let fire = gpu
+                .spawn_with_material(
+                    root,
+                    Arc::new(geom),
+                    Arc::clone(&self.fire.material),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            let node = gpu.scene_mut().get_mut(fire).map_err(|e| e.to_string())?;
+            node.render_order = 3;
+            node.frustum_culled = false;
+            Some(fire)
+        } else {
+            None
+        };
+        Ok((
+            fire::Hearths {
+                bowls: structures.hearths,
+                flames,
+            },
+            handle,
+            trees,
+        ))
+    }
+}

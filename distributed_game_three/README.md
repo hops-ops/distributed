@@ -9,6 +9,13 @@ camera, a scene graph, mesh data, materials, lights, pointer input and
 renderer config. Unit tests cover that layer with `cargo test -p
 distributed_game_three`.
 
+[`layers::Layers`](src/layers.rs) packs square RGBA8 texture arrays for
+batched materials. Bake each image independently through its 1×1 mip level.
+Choose `Encoding::Srgb` for color and `Encoding::Linear` for data. Alpha
+always remains linear. The descriptor validates dimensions and byte counts
+both offline and before WebGPU upload. Mob Pit uses it for architectural
+surfaces and plant organs.
+
 On `wasm32-unknown-unknown` the `gpu` module mounts a canvas, builds a
 [`three-rs-wasm`](https://github.com/takahirox/three-rs-wasm) scene and
 runs the WebGPU frame loop. `GpuApp::info` records the adapter backend,

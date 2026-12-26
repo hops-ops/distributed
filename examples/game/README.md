@@ -80,6 +80,22 @@ and built separately for the browser). The [Babylon adapter](../../distributed_g
 and the [Three adapter](../../distributed_game_three/) provide the rendering
 code. Both pages use the same room client, HUD and weather palette.
 
+[Habitats](renderer/README.md#habitats) uses the same live world
+with procedural vegetation, architecture, materials, atmosphere, fire and
+water. Both the grid and habitat views use the surveyed bed for movement
+and collision. A flooded doorway connects the two lowered approaches.
+Press **M** or tap the minimap to see the waterways in either view.
+Point for a depth reading. Tap an opening or use **Passage** to inspect
+the route and its banks for five metres either side of the room boundary.
+The [water guide](renderer/README.md#water-crossings-and-surface-interaction) covers
+the shared geometry, handoff and headless checks.
+
+The WebGPU view adds live storm tracking, seasonal ice, swimming and diving,
+fire spread, harvesting and metalwork. **L** cycles local landmarks. **I**
+opens the seed collection. Choose **Field guide** in the atlas for
+[interactive routes](http://localhost:5173/guide/) or see the
+[world guide](renderer/README.md#habitats) for controls and verification.
+
 ```sh
 examples/game/renderer/build.sh          # wasm-pack → client/public/mobpit-renderer/
 examples/game/run.sh mobpit
@@ -105,12 +121,23 @@ The signed-in SvelteKit host uses the same adapters. Open
 host returns to that route with the existing session. The server selects
 the starting room and issues tickets for both renderers.
 
+Open `/pit?world=habitats` after signing in for the living terrain. The server still selects the starting room.
+
 **WebGPU room streaming.** Run `examples/game/run.sh test-streaming`
 from the repository root with the [renderer prerequisites](renderer/README.md)
 and Playwright Chromium installed. The command builds this checkout's JS SDK,
 server, cells, generated game client and renderer. For an existing Chromium
-installation, set `MOBPIT_CHROMIUM` to the browser executable. After setup,
-rerun just the browser tests with `cd examples/game/client && npm run test:streaming`.
+installation, set `MOBPIT_CHROMIUM` to the browser executable. After setup, rerun the browser tests from the repository root.
+
+```sh
+cd examples/game/client
+export CELLD_BIN="$(../../../scripts/celld.sh check)"
+export GAME_DEMOS_BIN="$PWD/../server/target/debug/game-demos"
+export CELLD_ESBUILD="$PWD/node_modules/.bin/esbuild"
+npm run test:streaming
+```
+
+Keep these exports for the other browser commands below.
 Rebuild the SDK after SDK edits. Both commands use temporary rooms and guests.
 The game smoke suite builds the same three-rs-wasm renderer before running
 `npm run test:arrival`. The tests require WebGPU throughout the twelve doorway

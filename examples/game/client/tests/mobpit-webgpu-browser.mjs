@@ -328,7 +328,7 @@ test('pooled effects stay reusable during sustained shooting and repeated render
 				const me = p.me();
 				return { x: me?.fields.x, y: me?.fields.y, zone: p.room(), active: p.client.predictor?.active };
 			});
-		// The seeded colonnades share a clear east-west lane along y=0.
+		// The seeded coastal rooms share a clear east-west lane along y=0.
 		const steerDeadline = Date.now() + 10_000;
 		while (Math.abs((await pos()).y) > 0.55 && Date.now() < steerDeadline) {
 			const current = await pos();
@@ -348,16 +348,31 @@ test('pooled effects stay reusable during sustained shooting and repeated render
 			['pit.23.-6', 'KeyA']
 		]) {
 			const started = Date.now();
+			let nextShot = started;
+			let steering;
 			await page.keyboard.down(key);
 			try {
 				for (;;) {
 					const p = await pos();
 					if (p.zone === target && p.active) break;
-					assert.ok(Date.now() - started < 30_000, `handoff to ${target}: ${JSON.stringify(p)}`);
-					await page.keyboard.press('KeyR');
-					await page.waitForTimeout(500);
+					const now = Date.now();
+					assert.ok(now - started < 45_000, `handoff to ${target}: ${JSON.stringify(p)}`);
+					// Current crosses the channel. Steer back toward the
+					// original lane while holding forward and firing as usual.
+					const correction = Math.abs(p.y) > 0.5 ? p.y > 0 ? 'KeyS' : 'KeyW' : undefined;
+					if (correction !== steering) {
+						if (steering) await page.keyboard.up(steering);
+						if (correction) await page.keyboard.down(correction);
+						steering = correction;
+					}
+					if (now >= nextShot) {
+						await page.keyboard.press('KeyR');
+						nextShot = now + 500;
+					}
+					await page.waitForTimeout(105);
 				}
 			} finally {
+				if (steering) await page.keyboard.up(steering);
 				await page.keyboard.up(key);
 			}
 			await checkRenderer(gpu);

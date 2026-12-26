@@ -93,6 +93,10 @@ test('proximity wake: doorway rooms in reach wake, release with hysteresis, corn
 		assert.equal(pit.near().size, 0);
 		await eventually(async () => (await status('pit.1.0')) === 'hibernated' && (await status('pit.0.1')) === 'hibernated', 20_000, 'both asleep with the toggle off');
 		const before = (await pitApi.roomInfo('pit.1.0')).wakes;
+		// The north-east platform reaches x=15.43 and y=7.42. Stay east
+		// of it until clear. The direct diagonal hits the platform lip
+		// and previously depended on dying and respawning on the far side.
+		await walkTo(pit, obstacles, [17, 3], seen);
 		await walkTo(pit, obstacles, [15, 3], seen);
 		await walkTo(pit, obstacles, [13, 2.5], seen);
 		await idle(pit, 3000, seen);

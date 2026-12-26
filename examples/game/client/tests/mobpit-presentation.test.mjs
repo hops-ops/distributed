@@ -2,7 +2,18 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createMobpitPures, PIT_WORLD } from '../src/generated/mobpit/index.ts';
-import { roomWallPieces, visibleTerrain } from '../src/mobpit/presentation.ts';
+import { arrivalBearing, roomWallPieces, trenchShafts, visibleTerrain } from '../src/mobpit/presentation.ts';
+
+test('a shared preview bearing points from an off-axis spawn to the chosen opening', () => {
+	const h = PIT_WORLD.half;
+	for (const [side, dx, dy] of [['north', 0, h], ['south', 0, -h], ['east', h, 0], ['west', -h, 0]]) {
+		const x = -5, y = 7, yaw = arrivalBearing(side)(x, y);
+		const distance = Math.hypot(dx - x, dy - y);
+		assert.ok(Math.abs(x - Math.cos(yaw) * distance - dx) < 1e-8);
+		assert.ok(Math.abs(y - Math.sin(yaw) * distance - dy) < 1e-8);
+	}
+	for (const value of [null, '', 'inland', 'constructor', '__proto__']) assert.equal(arrivalBearing(value), undefined);
+});
 
 test('drawn room floors meet at the boundary without overlapping the simulation passages', async () => {
 	const pures = createMobpitPures(readFileSync(new URL('../src/generated/mobpit/wasm/mobpit.wasm', import.meta.url)));
@@ -15,6 +26,7 @@ test('drawn room floors meet at the boundary without overlapping the simulation 
 		const terrain = pures.terrain({ seed: PIT_WORLD.defaultSeed, x, y });
 		assert.ok(terrain.minX < -PIT_WORLD.half, 'simulation retains the passage');
 		const mesh = visibleTerrain(terrain);
+		const edges = { west: [], east: [], south: [], north: [] };
 		let minX = Infinity,
 			maxX = -Infinity,
 			minY = Infinity,
@@ -22,7 +34,10 @@ test('drawn room floors meet at the boundary without overlapping the simulation 
 		for (let i = 0; i < mesh.positions.length; i += 3) {
 			const [px, up, py] = mesh.positions.slice(i, i + 3);
 			assert.ok(Math.abs(px) <= PIT_WORLD.half && Math.abs(py) <= PIT_WORLD.half);
-			if (Math.abs(px) === PIT_WORLD.half || Math.abs(py) === PIT_WORLD.half) assert.equal(Math.abs(up), 0, 'flat seam');
+			if (px === -PIT_WORLD.half) edges.west.push([py, up]);
+			if (px === PIT_WORLD.half) edges.east.push([py, up]);
+			if (py === -PIT_WORLD.half) edges.south.push([px, up]);
+			if (py === PIT_WORLD.half) edges.north.push([px, up]);
 			minX = Math.min(minX, px + x * PIT_WORLD.roomSize);
 			maxX = Math.max(maxX, px + x * PIT_WORLD.roomSize);
 			minY = Math.min(minY, py + y * PIT_WORLD.roomSize);
@@ -30,10 +45,62 @@ test('drawn room floors meet at the boundary without overlapping the simulation 
 		}
 		assert.ok(mesh.uvs.every((uv) => uv >= 0 && uv <= 1));
 		assert.ok(mesh.indices.length > 0);
-		return { minX, maxX, minY, maxY };
+		return { minX, maxX, minY, maxY, edges };
 	});
 	assert.equal(meshes[0].maxX, meshes[1].minX, 'east seam');
 	assert.equal(meshes[0].maxY, meshes[2].minY, 'north seam');
+	const { east, north } = meshes[0].edges;
+	assert.deepEqual(east, meshes[1].edges.west, 'east edge agrees at every vertex');
+	assert.deepEqual(north, meshes[2].edges.south, 'north edge agrees at every vertex');
+	assert.ok([...east, ...north].some(([, up]) => up < PIT_WORLD.waterLevel), 'a submerged edge exercises the basin seam');
+});
+
+test('trench faces meet every terrain rim segment and close only below the fall floor', async () => {
+	const pures = createMobpitPures(readFileSync(new URL('../src/generated/mobpit/wasm/mobpit.wasm', import.meta.url)));
+	await pures.ready;
+	for (const [x, y] of [[-8, 0], [-1, 5]]) {
+		const at = { seed: PIT_WORLD.defaultSeed, x, y };
+		const terrain = pures.terrain(at);
+		const { holes } = pures.pitRoom(at);
+		const { positions, indices, colors } = trenchShafts(terrain, holes);
+		assert.ok(holes.length && indices.length);
+		assert.equal(colors.length, positions.length / 3 * 4);
+		const vertex = (i) => positions.slice(i * 3, i * 3 + 3);
+		const edge = (a, b) => [a.join(','), b.join(',')].sort().join('|');
+		const edges = new Set();
+		let bottoms = 0;
+		for (let i = 0; i < indices.length; i += 3) {
+			const [a, b, c] = indices.slice(i, i + 3).map(vertex);
+			// Left-handed face normal = (c - a) × (b - a).
+			const u = c.map((v, k) => v - a[k]);
+			const v = b.map((v, k) => v - a[k]);
+			const normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+			const h = holes.find(h => [a, b, c].every(([x, , y]) => x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1));
+			assert.ok(h, 'nothing outside the trench footprint');
+			if ([a, b, c].every(p => p[1] === -4)) {
+				assert.ok(normal[1] > 0, 'bottom faces upward');
+				bottoms++;
+			} else {
+				assert.ok([h.x0, h.x1].some(x => [a, b, c].every(p => p[0] === x)) ||
+					[h.y0, h.y1].some(y => [a, b, c].every(p => p[2] === y)), 'no surface over the opening');
+				assert.ok(normal[0] * ((h.x0 + h.x1) / 2 - a[0]) + normal[2] * ((h.y0 + h.y1) / 2 - a[2]) > 0, 'wall faces inward');
+			}
+			edges.add(edge(a, b));
+			edges.add(edge(b, c));
+			edges.add(edge(c, a));
+		}
+		assert.equal(bottoms, holes.length * 2);
+		assert.ok(positions.some((v, i) => i % 3 === 1 && v > 1), 'raised rim');
+		const sample = (x, y) => [x, terrain.heights[(y - terrain.minY) / terrain.cell * terrain.nx + (x - terrain.minX) / terrain.cell], y];
+		for (const h of holes) {
+			for (const y of [h.y0, h.y1]) {
+				for (let x = h.x0; x < h.x1; x += terrain.cell) assert.ok(edges.has(edge(sample(x, y), sample(x + terrain.cell, y))));
+			}
+			for (const x of [h.x0, h.x1]) {
+				for (let y = h.y0; y < h.y1; y += terrain.cell) assert.ok(edges.has(edge(sample(x, y), sample(x, y + terrain.cell))));
+			}
+		}
+	}
 });
 
 test('adjacent wall and corner post footprints meet without overlapping', () => {
@@ -69,18 +136,22 @@ test('adjacent wall and corner post footprints meet without overlapping', () => 
 
 test('one five-room strip for each possible doorway, keyed by seed and signed coordinates', async () => {
 	const { nextRooms } = await import('../src/mobpit/room-preparation.ts');
-	const at = { seed: 186474221, x: 23, y: -6 };
 	const pures = createMobpitPures();
 	await pures.ready;
-	assert.equal(pures.pitRoom(at).open, 0, 'even rooms with four walls have four central doorways');
-	const jobs = nextRooms(at, 2);
-	assert.equal(jobs.length, 20);
-	assert.equal(new Set(jobs.map(({ key }) => key)).size, 20);
-	for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-		const strip = jobs.filter(({ job }) => dx * (job.x - at.x) + dy * (job.y - at.y) === 3);
-		assert.equal(strip.length, 5);
-		assert.equal(strip.filter(j => j.priority() === 0).length, 1);
+	// The same strips are needed on a walled ford, an open coast and
+	// a fully offshore room. All four sides support transfers.
+	for (const [x, y, open] of [[22, -16, 0], [23, -6, 11], [6, 9, 15]]) {
+		const at = { seed: 186474221, x, y };
+		assert.equal(pures.pitRoom(at).open, open);
+		const jobs = nextRooms(at, 2);
+		assert.equal(jobs.length, 20);
+		assert.equal(new Set(jobs.map(({ key }) => key)).size, 20);
+		for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+			const strip = jobs.filter(({ job }) => dx * (job.x - at.x) + dy * (job.y - at.y) === 3);
+			assert.equal(strip.length, 5);
+			assert.equal(strip.filter(j => j.priority() === 0).length, 1);
+		}
+		const other = new Set(nextRooms({ ...at, seed: at.seed + 1 }, 2).map(j => j.key));
+		assert.ok(jobs.every(({ key }) => !other.has(key)));
 	}
-	const other = new Set(nextRooms({ ...at, seed: at.seed + 1 }, 2).map(j => j.key));
-	assert.ok(jobs.every(({ key }) => !other.has(key)));
 });

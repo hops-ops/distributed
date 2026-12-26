@@ -1,0 +1,300 @@
+//! Meadow conditions shared by the grass renderer and the authoritative fuel bed.
+use super::{
+    drainage::BASIN,
+    living::Sites,
+    roads::{RoadNetwork, TILE},
+    PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, ROOM_SIZE, WALL_THICKNESS,
+};
+use crate::{arena::HALF, grid};
+use distributed_game_world::{grass::Stand, water::coast::Coast, Site};
+
+// Each 40 m room corresponds to one 32 m cell of the simulation's climate grid.
+pub fn climate(ctx: &PitRoomContext, x: f32, y: f32) -> Site {
+    let cell = (ctx.x, ctx.y);
+    let axis = |p| (p + HALF) * (grid::CELL / ROOM_SIZE);
+    let local = (axis(x), axis(y));
+    let trail = x.abs().min(y.abs());
+    let edge = x.abs().max(y.abs());
+    let junction = ((edge - HALF + 5.) / 5.).clamp(0., 1.);
+    let width = 0.6 + junction * (DOOR_HALF - 0.6);
+    let patch = 0.56 * grid::noise(ctx.seed, 148, cell, local, 8)
+        + 0.31 * grid::noise(ctx.seed, 149, cell, local, 4)
+        + 0.13 * grid::noise(ctx.seed, 151, cell, local, 1);
+    Site {
+        elevation: grid::height(ctx.seed, cell, local),
+        moisture: grid::moisture(ctx.seed, cell, local),
+        patch,
+        wear: (width + 0.8 - trail + (0.5 - patch) * 0.9).clamp(0., 1.),
+    }
+}
+
+/// Project the room climate into the same root traits used by the grass shader.
+pub fn stand(
+    ctx: &PitRoomContext,
+    [x, y]: [f32; 2],
+    slope: [f32; 2],
+    height: f32,
+    clearance: f32,
+    coast: &Coast,
+) -> Stand {
+    let dry = -BASIN.depth_above(height);
+    if height <= -100. || dry <= -0.1 || clearance <= 0. {
+        return Stand::default();
+    }
+    let mut climate = climate(ctx, x, y);
+    let salt = coast.sand([x, y], dry, climate.patch);
+    // Vary the width of the traffic axes on the continuous climate grid.
+    let fray = grid::noise(
+        ctx.seed,
+        157,
+        (ctx.x, ctx.y),
+        (
+            (x + HALF) * grid::CELL / ROOM_SIZE,
+            (y + HALF) * grid::CELL / ROOM_SIZE,
+        ),
+        2,
+    );
+    climate.wear = (climate.wear + (fray - 0.5) * 0.89).clamp(0., 1.);
+    Stand::survey(climate, slope, clearance, salt)
+}
+
+// Average the same upward triangle faces on both sides of the room edge.
+// Every visible vertex has a sample apron in the authoritative bed. Include
+// the apron faces in the normal even though the neighboring room draws them.
+// A cut cell contributes no faces, just as in visible_terrain.
+pub fn vertex_normal(terrain: &RoomTerrain, row: usize, col: usize) -> [f32; 3] {
+    let nx = usize::from(terrain.nx);
+    let ny = usize::from(terrain.ny);
+    let mut normal = [0.0f32; 3];
+    for j in row.saturating_sub(1)..=row.min(ny - 2) {
+        for i in col.saturating_sub(1)..=col.min(nx - 2) {
+            let start = j * nx + i;
+            let [a, b, c, d] =
+                [start, start + 1, start + nx, start + nx + 1].map(|k| terrain.heights[k]);
+            if [a, b, c, d].iter().any(|&h| h < -100.0) {
+                continue;
+            }
+            let corner = (row - j) * 2 + col - i;
+            // Same top-left to bottom-right diagonal and winding as the
+            // index buffer. Divide each cross product by the common cell
+            // spacing, preserving area weights without a redundant factor.
+            if corner != 2 {
+                normal[0] += a - b;
+                normal[1] += terrain.cell;
+                normal[2] += b - d;
+            }
+            if corner != 1 {
+                normal[0] += c - d;
+                normal[1] += terrain.cell;
+                normal[2] += a - c;
+            }
+        }
+    }
+    let length = normal.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if length > 0.0 {
+        normal.map(|v| v / length)
+    } else {
+        [0.0, 1.0, 0.0]
+    }
+}
+
+/// Footing rectangle relative to the owner of a room wall.
+pub struct WallPiece {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub depth: f64,
+}
+
+/// Perpendicular walls stop at the inner edges of the shared corner posts.
+pub fn wall_pieces(open: u8) -> Vec<WallPiece> {
+    let thickness = WALL_THICKNESS as f64;
+    let segment = (HALF - DOOR_HALF) as f64 - thickness;
+    let off = DOOR_HALF as f64 + segment / 2.0;
+    let out = HALF as f64 + thickness / 2.0;
+    let mut pieces = Vec::with_capacity(12);
+    for side in [-1.0, 1.0] {
+        let open_h = open & (if side > 0.0 { 4 } else { 8 }) != 0;
+        let open_v = open & (if side > 0.0 { 1 } else { 2 }) != 0;
+        for along in [-1.0, 1.0] {
+            if !open_h {
+                pieces.push(WallPiece {
+                    x: along * off,
+                    y: side * out,
+                    width: segment,
+                    depth: thickness,
+                });
+            }
+            if !open_v {
+                pieces.push(WallPiece {
+                    x: side * out,
+                    y: along * off,
+                    width: thickness,
+                    depth: segment,
+                });
+            }
+            pieces.push(WallPiece {
+                x: side * out,
+                y: along * out,
+                width: thickness,
+                depth: thickness,
+            });
+        }
+    }
+    pieces
+}
+
+const MARGIN: f32 = 0.36;
+const FEATHER: f32 = 0.48;
+const REACH: f32 = MARGIN + FEATHER;
+// A circular footing or a field need not align to the paving grid.
+// Reserve at least one sample diagonal so every contributing corner
+// is bare for a root inside the footprint.
+const EXTRA: f32 = TILE * std::f32::consts::SQRT_2 - MARGIN;
+
+fn feather(distance: f32) -> f32 {
+    let t = ((distance - MARGIN) / FEATHER).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+#[derive(Clone, Copy)]
+enum Footprint {
+    Circle { center: [f32; 2], radius: f32 },
+    Rect { min: [f32; 2], max: [f32; 2] },
+}
+
+impl Footprint {
+    fn rect(center: [f32; 2], half: [f32; 2]) -> Self {
+        Self::Rect {
+            min: [center[0] - half[0], center[1] - half[1]],
+            max: [center[0] + half[0], center[1] + half[1]],
+        }
+    }
+
+    fn distance(self, p: [f32; 2]) -> f32 {
+        match self {
+            Self::Circle { center, radius } => (p[0] - center[0]).hypot(p[1] - center[1]) - radius,
+            Self::Rect { min, max } => {
+                let dx = (min[0] - p[0]).max(p[0] - max[0]).max(0.);
+                let dz = (min[1] - p[1]).max(p[1] - max[1]).max(0.);
+                dx.hypot(dz)
+            }
+        }
+    }
+}
+
+/// Static grass clearances around gameplay structures and the shared roads.
+pub struct Clearings<'a> {
+    paving: &'a RoadNetwork,
+    footprints: Vec<Footprint>,
+}
+
+impl<'a> Clearings<'a> {
+    pub fn new(layout: &PitRoomLayout, paving: &'a RoadNetwork, sites: &Sites) -> Self {
+        // Every settlement recipe, including a promoted authored house,
+        // fits within its authoritative site. This footprint also contains
+        // the buttress roots and the plinths below monuments and hearths.
+        let mut footprints: Vec<_> = layout
+            .obstacles
+            .iter()
+            .map(|o| Footprint::Circle {
+                center: [o.x, o.y],
+                radius: o.r,
+            })
+            .collect();
+
+        // The constructed ramps and platforms are paved over their full
+        // rectangles, including the far bank of a crossing.
+        footprints.extend(layout.ramps.iter().map(|p| Footprint::Rect {
+            min: [p.x0, p.y0],
+            max: [p.x1, p.y1],
+        }));
+        footprints.extend(layout.platforms.iter().map(|p| Footprint::Rect {
+            min: [p.x0, p.y0],
+            max: [p.x1, p.y1],
+        }));
+        footprints.extend(wall_pieces(layout.open).into_iter().map(|wall| {
+            Footprint::rect(
+                [wall.x as f32, wall.y as f32],
+                [wall.width as f32 * 0.5, wall.depth as f32 * 0.5],
+            )
+        }));
+
+        if let Some(garden) = sites.garden {
+            // The working pad includes its borders and cultivated samples.
+            footprints.push(Footprint::rect(
+                garden.center,
+                if garden.east_west {
+                    [2.6, 1.8]
+                } else {
+                    [1.8, 2.6]
+                },
+            ));
+        }
+
+        // The smithy's radial masonry foundation extends beyond its smaller
+        // physics cylinder. The living tree has a similarly wider root base.
+        for (center, radius) in [(sites.smithy, 1.22), (sites.tree, 0.49)] {
+            if let Some(center) = center {
+                footprints.push(Footprint::Circle { center, radius });
+            }
+        }
+        footprints.extend(
+            sites
+                .ledge()
+                .map(|(center, radius, _)| Footprint::Circle { center, radius }),
+        );
+
+        Self { paving, footprints }
+    }
+
+    pub fn cover(&self, p: [f32; 2], field_contains: impl Fn(f32) -> bool) -> f32 {
+        if self.paving.covers(p) {
+            return 0.;
+        }
+        let mut distance = REACH;
+        for footprint in &self.footprints {
+            distance = distance.min(footprint.distance(p) - EXTRA);
+            if distance <= MARGIN {
+                return 0.;
+            }
+        }
+
+        // The field owns its private parcel rectangles. Its margin query
+        // is monotone, so locate the edge only if it is in feather range.
+        if field_contains(MARGIN + EXTRA) {
+            return 0.;
+        }
+        if field_contains(distance + EXTRA) {
+            let (mut lo, mut hi) = (MARGIN, distance);
+            for _ in 0..5 {
+                let mid = (lo + hi) * 0.5;
+                if field_contains(mid + EXTRA) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            distance = lo;
+        }
+        feather(distance)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn footing_feather_preserves_the_turf_outside_its_edge() {
+        let disk = Footprint::Circle {
+            center: [2., 2.],
+            radius: 1.,
+        };
+        assert_eq!(feather(disk.distance([3.2, 2.])), 0.);
+        assert_eq!(feather(disk.distance([4., 2.])), 1.);
+        let pad = Footprint::rect([2., 2.], [2., 1.]);
+        assert_eq!(feather(pad.distance([4.2, 2.])), 0.);
+        assert_eq!(feather(pad.distance([5., 2.])), 1.);
+    }
+}

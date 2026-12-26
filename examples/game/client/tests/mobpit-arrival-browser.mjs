@@ -1,7 +1,7 @@
 /** First playable frame evidence across a real rendered Mob Pit doorway. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { alignWithDoorway, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { alignWithDoorway, delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 function assertPlayable(sample, kind, destination) {
 	assert.equal(sample.kind, kind);
@@ -30,30 +30,12 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		const page = await h.browser.newPage({ viewport });
 		const errors = [];
 		page.on('pageerror', error => errors.push(error.message));
-		let delayNext = false;
-		// Let the receiving room tick for half a second after admission
-		// before the client can see Welcome and replay its commands.
-		await page.routeWebSocket('**/zones/pit.24.-6', socket => {
-			const server = socket.connectToServer();
-			if (!delayNext) return;
-			delayNext = false;
-			const inbox = [];
-			let released = false;
-			server.onMessage(message => {
-				if (released) return socket.send(message);
-				if (inbox.push(message) === 1) setTimeout(() => {
-					released = true;
-					for (const frame of inbox.splice(0)) socket.send(frame);
-				}, 500);
-			});
-		});
 		await page.goto(h.url + '/mobpit/webgpu/?name=GhostBrowser&zone=pit.23.-6');
 		await page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable');
 		await assertWebGpu(page);
 		await page.evaluate(() => {
 			window.mobpit.pit.client.on('handoffMetrics', m => { window.lastWelcome = m.welcomeMs; });
 		});
-		await alignWithDoorway(page);
 		const median = (values) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
 		const idleQueue = async () => median(await page.evaluate(async () => {
 			const pending = [];
@@ -70,8 +52,12 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		const returns = [];
 		const samples = [];
 		for (let i = 0; i < 12; i++) {
-			if (i === 6) delayNext = true;
+			// These rooms share a flooded lane. Lateral drift accumulates
+			// on return trips, including while the keyboard is idle.
+			// Steer back to the centre before each measured crossing.
+			await alignWithDoorway(page);
 			const target = i % 2 ? 'pit.23.-6' : 'pit.24.-6';
+			if (i === 6) await delayRoomAdmission(page, target, 500, { nextOnly: true });
 			const key = i % 2 ? 'KeyA' : 'KeyD';
 			await page.keyboard.down(key);
 			try {
@@ -119,9 +105,8 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		console.log('moving server ghost', { startup, returns, crossings: summary });
 		const growth = visits => median(visits.slice(3)) - median(visits.slice(0, 3));
 		assert.ok(growth(returns) <= 2, 'pending commands accumulated on return to the original room');
-		// Only the eastbound socket goes through Playwright. Compare three
-		// moving visits per direction before and after the delayed admission
-		// so a constant extra packet batch on one route cancels out.
+		// Compare three moving visits per direction before and after the
+		// delayed admission, keeping terrain and direction consistent.
 		for (const direction of [0, 1]) {
 			const visits = summary.filter((_, i) => i % 2 === direction);
 			assert.ok(growth(visits.map(s => s.pending)) <= 2, 'pending commands accumulated across handoffs');
