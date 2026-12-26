@@ -58,6 +58,7 @@ export class DevApi {
 	readonly #storage: Pick<Storage, 'getItem' | 'setItem'> | undefined;
 	readonly #key: string;
 	#guest: string | undefined;
+	#firstTicket: Promise<DevTicket> | undefined;
 	/** Last ticket response (principal and display name in effect). */
 	last: DevTicket | undefined;
 
@@ -85,6 +86,20 @@ export class DevApi {
 
 	/** Mint a single-use admission ticket for `zone`. */
 	async ticket(zone: string, role: 'player' | 'observer' = 'player'): Promise<DevTicket> {
+		// Nearby rooms can request observer tickets before the first player
+		// ticket returns. Share only the guest identity. Each admission still
+		// needs its own single-use ticket for the requested room and role.
+		if (this.#firstTicket) await this.#firstTicket;
+		if (this.#guest !== undefined) return this.#mint(zone, role);
+		this.#firstTicket = this.#mint(zone, role);
+		try {
+			return await this.#firstTicket;
+		} finally {
+			this.#firstTicket = undefined;
+		}
+	}
+
+	async #mint(zone: string, role: 'player' | 'observer'): Promise<DevTicket> {
 		const response = await this.#json('/dev/ticket', {
 			zone,
 			role,
