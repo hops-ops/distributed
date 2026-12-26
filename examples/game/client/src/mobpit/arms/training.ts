@@ -1,0 +1,432 @@
+import type { DuelEvent, RangeHitEvent } from '#mobpit';
+import type { MobPitClient } from '../client.ts';
+import { wrap } from './command.ts';
+import { Drill } from './drill.ts';
+import type { feedback } from './feedback.ts';
+import {
+	CLOSED,
+	FREE,
+	LIVE,
+	OVER,
+	READY,
+	ROUND,
+	WAITING,
+	WISH,
+	fightersOf,
+	modeName,
+	refusal,
+	sideNames,
+	standings,
+	tieOf,
+	type Fighter,
+	type Wish
+} from './match.ts';
+import { RANGE, WallMarks, atWall, hitLine, onWall } from './range.ts';
+import { Recap, recapLines, type Fire } from './recap.ts';
+import { TIERS, WardenLog, type Player, type Store } from './warden.ts';
+import { destination, RANGE_ZONE, YARD_ZONE } from './yard-site.ts';
+import './training.css';
+
+type View = {
+	aimYaw(): number;
+	aimPitch(): number;
+	look(dx: number, dy: number): void;
+	setRange(tick: number, fallen: number): void;
+};
+type Options = {
+	pit: MobPitClient;
+	fx: ReturnType<typeof feedback>;
+	signal: AbortSignal;
+	view(): View;
+	note(message: string, ms?: number): void;
+	sound(): void;
+	store?: Store;
+	seed(): number;
+	params: URLSearchParams;
+};
+const seconds = (t: number) => Math.ceil(Math.max(0, t));
+const text = (e: HTMLElement, s: string) => {
+	if (e.textContent !== s) e.textContent = s;
+};
+const formatClock = (time: number) => Math.floor(seconds(time) / 60) + ':' + String(seconds(time) % 60).padStart(2, '0');
+
+export function training(o: Options) {
+	const { pit, fx } = o;
+	const el = document.createElement('aside');
+	el.className = 'fp-training';
+	el.hidden = true;
+	el.innerHTML = `<strong></strong><b></b><p></p><div class="fp-standings" hidden></div>
+    <svg viewBox="-150 -240 300 240" role="img" aria-label="Current and previous group on the recoil wall" hidden>
+    <path fill="none" stroke="#9bafb847" d="M-150 -120H150 M0 0V-240"/><g></g></svg>
+    <small></small>`;
+	document.querySelector('.fp-field')!.append(el);
+	const get = (s: string) => el.querySelector<HTMLElement>(s)!;
+	const title = get('strong'),
+		info = get('b'),
+		desc = get('p'),
+		foot = get('small'),
+		board = get('.fp-standings'),
+		chart = get('svg');
+	const log = new WardenLog(o.store);
+	const recap = new Recap();
+	const known = new Map<number, string>();
+	const marks = new WallMarks();
+	let match: DuelEvent | undefined,
+		fighters: Fighter[] = [],
+		mine: Fighter | undefined;
+	let last: RangeHitEvent | undefined,
+		lastAt = 0,
+		clock = 0,
+		until = 0,
+		hits = 0,
+		downs = 0;
+	let tick = 0,
+		tickAt = 0,
+		fallen = 0,
+		wish: Wish | undefined,
+		initial = true;
+	let drill: Drill | undefined,
+		tier = 0;
+	let me: Player | undefined,
+		tab = false;
+	let waitingForTurn: number | undefined;
+	try {
+		tier = Math.max(0, Math.min(TIERS.length - 1, Number(o.store?.getItem('mobpit.arms.tier')) | 0));
+	} catch {
+		/* session only */
+	}
+	const player = () => pit.hello()?.entity;
+	const here = () => destination(pit.room());
+	const local = (zone: string) => pit.room() === zone;
+	const tally = (f: Fire) => {
+		const id = player();
+		if (!me || id === undefined) return;
+		recap.heard(f, id, me, (i) => (i === 0x3fffffff ? drill?.name : known.get(i)), performance.now());
+	};
+	const request = (w: Wish) => {
+		wish = w;
+		o.sound();
+	};
+	function start() {
+		const entity = player();
+		if (!me || entity === undefined || mine || here() !== 'yard') return;
+		drill = new Drill(
+			{
+				fx,
+				entity,
+				log,
+				tier,
+				seed: o.seed() || 0x738ba2,
+				tally,
+				ready() {
+					recap.life();
+					request(WISH.practise);
+				}
+			},
+			me
+		);
+	}
+	function leave() {
+		if (mine) request(WISH.leave);
+		if (drill) {
+			drill = undefined;
+			recap.life();
+			o.note('Practice ended');
+		}
+	}
+	function action(code: string, shift = false, down = true) {
+		const place = here();
+		if (place === 'field') return false;
+		if (code === 'Tab') {
+			tab = down;
+			return true;
+		}
+		if (!down) return false;
+		if (place === 'range') {
+			if (code === 'KeyJ') {
+				request(WISH.practise);
+				o.note('Ammunition replenished');
+				return true;
+			}
+			if (code === 'KeyY') {
+				marks.clear();
+				hits = downs = 0;
+				last = undefined;
+				showMarks();
+				o.note('Score reset');
+				return true;
+			}
+			return false;
+		}
+		if (code === 'KeyY' && !mine && !drill) {
+			tier = (tier + 1) % TIERS.length;
+			try {
+				o.store?.setItem('mobpit.arms.tier', String(tier));
+			} catch {
+				/* session only */
+			}
+			o.note('Warden ' + TIERS[tier].rank);
+			return true;
+		}
+		if (!['KeyJ', 'KeyN', 'KeyU'].includes(code)) return false;
+		if (mine || drill) {
+			if (code === 'KeyJ') leave();
+			return true;
+		}
+		if (code === 'KeyJ' && shift) start();
+		else request(code === 'KeyN' ? WISH.teams : code === 'KeyU' ? WISH.free : WISH.ask);
+		return true;
+	}
+	function align(yaw: number) {
+		const v = o.view();
+		v.look(-wrap(yaw - v.aimYaw()) / 0.0025, v.aimPitch() / 0.0025);
+	}
+
+	function showMarks() {
+		const dots = chart.querySelector('g')!;
+		dots.replaceChildren();
+		for (const [group, colour] of [
+			[marks.previous, '#789294'],
+			[marks.current, '#ffc771']
+		] as const) {
+			for (const [x, y] of group) {
+				const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+				dot.setAttribute('cx', String(x * 100));
+				dot.setAttribute('cy', String(-y * 100));
+				dot.setAttribute('r', '3.3');
+				dot.setAttribute('fill', colour);
+				dots.append(dot);
+			}
+		}
+	}
+	pit.on('rangeState', (r, zone) => {
+		if (zone !== RANGE_ZONE || !local(zone)) return;
+		tick = r.tick;
+		fallen = r.fallen;
+		tickAt = performance.now();
+	});
+	pit.on('rangeHit', (r, zone) => {
+		if (zone !== RANGE_ZONE || r.by !== player() || !local(zone)) return;
+		last = r;
+		lastAt = performance.now();
+		hits++;
+		if (r.down) downs++;
+	});
+	pit.on('gunfire', (r, zone) => {
+		if (!local(zone) || r.source) return;
+		if (zone === RANGE_ZONE && r.by === player()) {
+			for (const h of r.hits)
+				if (h.kind === 1 && onWall(h.x, h.y, h.z)) {
+					marks.add(h.x - RANGE.wall.x, h.z - RANGE.floor - RANGE.wall.foot, performance.now());
+					showMarks();
+				}
+		}
+		if (zone !== YARD_ZONE) return;
+		if (drill) drill.shot(r);
+		else if (mine) tally(r);
+	});
+	pit.on('thrown', (r, zone) => {
+		if (zone !== YARD_ZONE || !local(zone)) return;
+		if (drill) drill.blast(r);
+		else if (mine && r.hits.length) tally({ ...r, slot: 0, weapon: 'Grenade' });
+	});
+	pit.on('bash', (r, zone) => {
+		if (zone !== YARD_ZONE || !local(zone)) return;
+		tally({ ...r, slot: 0, hits: [r.hit], weapon: 'Bash' });
+		fx.contacts(zone, [r.hit], r.by === player());
+	});
+	pit.on('matchRefused', (r, zone) => {
+		if (local(zone)) o.note(refusal(r.reason, r.limit), 3500);
+	});
+	pit.on('duel', (r, zone) => {
+		if (zone !== YARD_ZONE || !local(zone)) return;
+		const before = match?.phase;
+		if (r.phase === CLOSED) {
+			match = mine = undefined;
+			fighters = [];
+			recap.life();
+			known.clear();
+			return;
+		}
+		match = r;
+		fighters = fightersOf(r, known);
+		mine = fighters.find((f) => f.entity === player() && !f.gone);
+		until = performance.now() + r.ms;
+		if (mine) {
+			drill = undefined;
+			if (r.phase === READY && before !== READY) {
+				const i = fighters.indexOf(mine);
+				waitingForTurn = r.mode === FREE ? undefined : mine.side === 0 ? 0 : Math.PI;
+				if (r.mode === FREE && i >= 0) waitingForTurn = NaN;
+				recap.life();
+			}
+			if (before !== r.phase && r.phase !== WAITING) o.sound();
+		}
+	});
+
+	function range(now: number, p: Player) {
+		const ctx = pit.client.authority;
+		// The network clock and interpolation delay match the one sent on
+		// each volley. The event supplies a bounded fallback during startup.
+		const elapsed = Math.max(0, Math.min(400, now - tickAt));
+		let t = tick + elapsed * 0.03;
+		if (ctx && tickAt) {
+			const input = pit.client.inputContext(ctx);
+			const at = ctx.connection.serverNow() - (input?.interpolationDelayMs ?? 0);
+			const aligned = tick + (at - ctx.connection.tickTime(tick)) * 0.03;
+			if (Math.abs(aligned - t) < 14) t = aligned;
+		}
+		clock = t;
+		o.view().setRange(t, fallen);
+		const wall = atWall(p.x, p.y);
+		chart.toggleAttribute('hidden', !wall);
+		text(title, wall ? 'Recoil wall' : 'Fathom Range');
+		if (wall) {
+			text(info, `${marks.current.length} on board`);
+			text(desc, 'Gold    Current burst\nGrey    Previous burst');
+		} else if (last && now - lastAt < 5300) {
+			const h = hitLine(last);
+			text(info, h.target + (last.down ? '   /   Down' : ''));
+			text(desc, `${h.region}   ·   ${h.damage} damage\n${h.distance}   ·   ${h.time}`);
+		} else {
+			text(info, `${hits} hits   /   ${downs} down`);
+			text(desc, 'Orange   Fixed    ·    Cyan   Moving\n10   /   25   /   50   /   100 m\nRecoil wall    ←    6.5 m');
+		}
+		text(foot, 'J   Refill      Y   Reset      L   Travel');
+	}
+	function yard(now: number) {
+		const phase = drill?.phase ?? match?.phase;
+		const left = drill?.left ?? (until - now) / 1000;
+		const score = drill?.scores ?? match?.score ?? [];
+		const sides = drill ? ['You', drill.name] : match ? sideNames(match.mode, fighters) : [];
+		const summary = !!((match && tab) || (match && phase === OVER && !drill));
+		board.hidden = !summary;
+		if (summary && match) {
+			const rows = standings(match.mode, fighters, score, player());
+			text(
+				board,
+				rows
+					.map(
+						(r) =>
+							`${r.me ? '›' : ' '} ${r.name}     ${r.gone ? 'Out' : r.health ? Math.ceil(r.health) + ' HP' : 'Down'}   /   ${r.rounds}`
+					)
+					.join('\n')
+			);
+		}
+		if (phase === undefined) {
+			text(title, 'Fathom Yard');
+			text(info, 'First to three');
+			text(desc, `J   Duel      N   Teams      U   Free-for-all\nShift + J   Warden ${TIERS[tier].rank}   ·   Y   Tier`);
+			text(foot, 'L   Loadout and travel');
+			return;
+		}
+		text(title, drill ? drill.name + '   /   Practice' : match ? modeName(match.mode) : 'Fathom Yard');
+		if (phase === WAITING) {
+			text(info, (mine ? 'Joined' : 'Join') + `   ·   ${fighters.length} / ${match!.limit}`);
+			text(desc, until > now ? `Starting in ${seconds(left)} s` : mine ? 'Waiting for another fighter' : 'J   Join match');
+			text(foot, mine ? 'J   Leave      Tab   Roster' : 'Tab   Roster');
+			return;
+		}
+		const took = drill?.took ?? match?.took ?? 0;
+		const round = drill?.round ?? match?.round ?? 1;
+		const winner = sides[took];
+		const heading =
+			phase === READY
+				? `Ready   ·   ${seconds(left)}`
+				: phase === OVER
+					? `${winner ?? 'Nobody'} won`
+					: phase === ROUND
+						? winner
+							? `${winner} took round ${round}`
+							: 'Round drawn'
+						: `Round ${round}   ·   ${formatClock(left)}`;
+		text(info, heading);
+		const show = recap.card && (phase === ROUND || phase === OVER || mine?.health === 0);
+		if (show && recap.card) {
+			const c = recapLines(recap.card);
+			text(desc, `${c.who}    ·    ${c.how}\n${c.where}     ${c.damage}`);
+		} else if (score.length <= 2) {
+			text(desc, sides.map((s, i) => s + '   ' + (score[i] ?? 0)).join('      /      '));
+		} else text(desc, mine ? `${mine.name}    /    ${score[mine.side] ?? 0} rounds` : `${fighters.length} fighters`);
+		text(foot, drill ? 'J   Leave practice' : (mine ? 'J   Leave      ' : 'Watching      ') + 'Tab   Scores');
+	}
+	return {
+		action,
+		leave,
+		get pending() {
+			return wish !== undefined;
+		},
+		get hold() {
+			return drill
+				? drill.phase !== LIVE
+				: !!(mine && match && match.phase !== WAITING && (match.phase !== LIVE || mine.health <= 0));
+		},
+		get inMatch() {
+			return !!drill || !!mine;
+		},
+		get health() {
+			return drill ? Math.ceil(drill.health) : mine?.health;
+		},
+		get warden() {
+			return drill?.actor();
+		},
+		get pattern() {
+			return here() === 'range' && !!me && atWall(me.x, me.y);
+		},
+		tie(id: number) {
+			return drill ? 'apart' : tieOf(fighters, player(), id);
+		},
+		strike() {
+			if (me) drill?.bash(me);
+		},
+		gear() {
+			const w = wish;
+			wish = undefined;
+			return w === undefined ? 0 : w + 10;
+		},
+		update(now: number, dt: number, p: Player, armed: boolean) {
+			const place = here();
+			el.hidden = !armed || place === 'field';
+			if (place === 'field') return;
+			me = p;
+			if (initial && armed) {
+				align(place === 'yard' ? 0 : Math.PI / 2);
+				initial = false;
+				if (place === 'yard' && o.params.has('warden')) {
+					tier = Math.max(0, Math.min(2, (Number(o.params.get('warden')) || 1) - 1));
+					start();
+				}
+			}
+			if (place === 'range') {
+				range(now, p);
+				return;
+			}
+			if (waitingForTurn !== undefined) {
+				align(Number.isNaN(waitingForTurn) ? Math.atan2(-p.y, -p.x) : waitingForTurn);
+				waitingForTurn = undefined;
+			}
+			if (drill) {
+				drill.step(dt, p);
+				if (drill.finished) drill = undefined;
+			}
+			yard(now);
+		},
+		diagnostics() {
+			return {
+				place: here(),
+				tick: clock,
+				fallen,
+				last,
+				hits,
+				downs,
+				marks: marks.current.length,
+				phase: match?.phase,
+				score: match ? Array.from(match.score) : undefined,
+				me: mine,
+				fighters,
+				recap: recap.card,
+				warden: drill?.diagnostics()
+			};
+		}
+	};
+}

@@ -100,7 +100,15 @@ export function feedback({ pit, sound, signal, effect, hit, knock }: FeedbackOpt
 			const bounce = h.kind === 3;
 			if (bounce) stats.reflections++;
 			stats.impacts++;
-			if (played++ < 2) placed(bounce ? 'ricochet' : 'impact', p, h.material, played === 1 ? 1 : 0.45);
+			if (played++ < 2) {
+				const plate = h.kind === 4;
+				placed(
+					plate ? 'plate' : bounce ? 'ricochet' : 'impact',
+					p,
+					plate ? Number(h.zone === 1) + 2 * Number(h.down) : h.material,
+					played === 1 ? 1 : 0.45
+				);
+			}
 			const c = bounce ? 0x59eeff : colour(look.sparks.count ? look.sparks.colour : look.chips.colour);
 			effect([p], c, bounce ? 0.11 : 0.074, 140, undefined, normal);
 			const mark = look.mark;
@@ -186,6 +194,7 @@ export function feedback({ pit, sound, signal, effect, hit, knock }: FeedbackOpt
 		placed,
 		clouds,
 		gunfire,
+		contacts,
 		get enclosure() {
 			return enclosure;
 		},
@@ -199,8 +208,10 @@ export function feedback({ pit, sound, signal, effect, hit, knock }: FeedbackOpt
 			const now = clock();
 			if (now > checkAt && listen) {
 				const roof = trace(ear, [0, 0, 1], 10);
-				const side = trace(ear, [Math.sin(yaw), -Math.cos(yaw), 0], 6);
-				enclosure = (roof < 10 ? 0.68 : 0.04) + (side < 6 ? 0.25 : 0);
+				const left = trace(ear, [-Math.sin(yaw), Math.cos(yaw), 0], 9);
+				const right = trace(ear, [Math.sin(yaw), -Math.cos(yaw), 0], 9);
+				const wall = (metres: number) => 1 - Math.min(metres, 9) / 9;
+				enclosure = (roof < 10 ? 0.64 : 0.04) + (wall(left) + wall(right)) * 0.18;
 				checkAt = now + 0.28;
 			}
 			for (const [key, time] of active) if (time < now) active.delete(key);

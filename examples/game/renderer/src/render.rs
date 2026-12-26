@@ -24,6 +24,7 @@ use distributed_game_world::architecture::FireBowl;
 use distributed_game_world::botany::{self, Detail, Root, Season};
 use distributed_game_world::water::coast::Coast;
 use game_sim::arena::{HALF, PLAYER_RADIUS};
+use game_sim::mobpit::arms::{range, yard};
 use game_sim::mobpit::{
     pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain, DOOR_HALF,
     ROOM_SIZE, WALL_HEIGHT,
@@ -130,8 +131,12 @@ impl PitRenderer {
     /// # Errors
     ///
     /// A string naming the adapter, surface or shader failure.
-    pub async fn mount(canvas: HtmlCanvasElement, habitats: bool) -> Result<PitRenderer, JsValue> {
-        let inner = Inner::mount(canvas.clone(), habitats)
+    pub async fn mount(
+        canvas: HtmlCanvasElement,
+        habitats: bool,
+        training: Option<u8>,
+    ) -> Result<PitRenderer, JsValue> {
+        let inner = Inner::mount(canvas.clone(), habitats, training.unwrap_or(0))
             .await
             .map_err(|err| JsValue::from_str(&err))?;
         let inner = Rc::new(RefCell::new(inner));
@@ -239,6 +244,16 @@ impl PitRenderer {
         // The habitat cycle writes its own scene fog and light from the
         // current spatial front or local preview during the frame.
         if inner.environment.is_some() {
+            return;
+        }
+        if let Some((_, x, y)) = inner.focus.filter(|&(_, x, y)| yard::practice((x, y))) {
+            inner.sky = Sky {
+                color: palette(0x9bbfca),
+                tint: palette(0xe3f5ff),
+                clear_m: if (x, y) == yard::RANGE { 94. } else { 21. },
+                fade_m: if (x, y) == yard::RANGE { 54. } else { 63. },
+                light: 1.07,
+            };
             return;
         }
         let k = 1.0 - (-dt_ms / 600.0).exp();
@@ -991,6 +1006,27 @@ impl PitRenderer {
         Ok(())
     }
 
+    /// Rewindable gallery positions use the very same fractional room
+    /// tick as the server. One shared mesh per finish, no per-tick rebuild.
+    #[wasm_bindgen(js_name=setRange)]
+    pub fn set_range(&self, tick: f64, fallen: u8) {
+        if !tick.is_finite() {
+            return;
+        }
+        let mut view = self.inner.borrow_mut();
+        let Inner { rooms, gpu, .. } = &mut *view;
+        let Some(room) = rooms.get(&yard::RANGE) else {
+            return;
+        };
+        for (i, &handle) in room.targets.iter().enumerate() {
+            let [x, y, z] = range::target(i).feet(tick);
+            if let Ok(node) = gpu.scene_mut().get_mut(handle) {
+                node.position = Vector3::new(x.into(), z.into(), y.into());
+                node.visible = fallen & (1 << i) == 0;
+            }
+        }
+    }
+
     /// Slot, triangles, resident builds, foreground draws, lens draws,
     /// held world meshes and resident world builds.
     #[wasm_bindgen(js_name = firearmStats)]
@@ -1164,6 +1200,7 @@ impl Vegetation {
 }
 
 struct RoomChunk {
+    targets: Vec<Object3D>,
     living: life::RoomLife,
     waterfall: Option<cascade::RoomCascade>,
     foundry: Option<foundry::Foundry>,
@@ -1657,6 +1694,7 @@ struct Inner {
     environment: Option<Environment>,
     sky: Sky,
     rock: Arc<Material>,
+    training: Option<Arc<Material>>,
     fog_program: Arc<ShaderProgram>,
     avatar_program: avatar::Programs,
     tint: u32,
@@ -1699,7 +1737,11 @@ struct Inner {
 }
 
 impl Inner {
-    async fn mount(canvas: HtmlCanvasElement, habitats: bool) -> Result<Self, String> {
+    async fn mount(
+        canvas: HtmlCanvasElement,
+        habitats: bool,
+        practice: u8,
+    ) -> Result<Self, String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
         lighting.ground = 0x000000;
@@ -1728,6 +1770,35 @@ impl Inner {
         rock.properties.vertex_colors = true;
         rock.properties.vertex_program = Some(Arc::clone(&fog_program));
         rock.specular = Color::BLACK;
+        let training = if matches!(practice, 1 | 2) {
+            let room = if practice == 1 {
+                yard::ROOM
+            } else {
+                yard::RANGE
+            };
+            let field = crate::training::light::field(room);
+            let light = GpuBuffer::new(
+                gpu.renderer(),
+                bytemuck::cast_slice(&field),
+                BufferAccess::Read,
+            )
+            .map_err(|err| err.to_string())?;
+            let program = ShaderProgram::new(
+                gpu.renderer(),
+                include_str!("render/training.wgsl"),
+                &[&light],
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            let mut surface = MeshBasicMaterial::default();
+            surface.properties.vertex_colors = true;
+            surface.properties.vertex_program = Some(Arc::new(program));
+            surface.properties.side = Side::Double;
+            surface.properties.fog = false;
+            Some(Arc::new(Material::Basic(surface)))
+        } else {
+            None
+        };
         let camera = gpu.camera_node();
         let hemi = gpu.hemi_node();
         let sun = gpu.sun_node();
@@ -1769,6 +1840,7 @@ impl Inner {
             environment,
             sky: Sky::default(),
             rock: Arc::new(Material::Phong(rock)),
+            training,
             fog_program,
             avatar_program,
             tint: 0,
@@ -2004,6 +2076,44 @@ impl Inner {
         Ok(changed)
     }
 
+    fn training_mesh(&mut self, root: Object3D, room: (i32, i32)) -> Result<Vec<Object3D>, String> {
+        let material = self.training.as_ref().unwrap_or(&self.rock).clone();
+        let geometry =
+            |m: distributed_game_world::architecture::Mesh| -> Result<Arc<BufferGeometry>, String> {
+                let uv = vec![0.; m.positions.len() / 3 * 2];
+                let mut geo = mesh_from(m.positions, uv, m.indices)?;
+                set_colors(&mut geo, m.colors)?;
+                Ok(Arc::new(geo))
+            };
+        self.spawn_material(
+            root,
+            geometry(crate::training::build(room, self.training.is_some()))?,
+            Arc::clone(&material),
+            Pose::default(),
+        )?;
+        let mut targets = Vec::new();
+        if room == yard::RANGE {
+            let fixed = geometry(crate::training::target(false))?;
+            let moving = geometry(crate::training::target(true))?;
+            for i in 0..range::TARGETS {
+                let target = range::target(i);
+                let [x, y, z] = target.feet(0.);
+                let shape = if target.moving() { &moving } else { &fixed };
+                let pose = Pose {
+                    position: Vector3::new(x.into(), z.into(), y.into()),
+                    ..Pose::default()
+                };
+                targets.push(self.spawn_material(
+                    root,
+                    Arc::clone(shape),
+                    Arc::clone(&material),
+                    pose,
+                )?);
+            }
+        }
+        Ok(targets)
+    }
+
     fn build_room(&mut self, seed: u32, x: i32, y: i32) -> Result<RoomChunk, String> {
         let ctx = PitRoomContext { seed, x, y };
         let layout = pit_room(&ctx);
@@ -2040,8 +2150,12 @@ impl Inner {
             material.specular = Color::BLACK;
             Arc::new(Material::Phong(material))
         };
+        let training = yard::practice((x, y));
+        let mut targets = Vec::new();
         let temple = game_sim::mobpit::portal::temple((x, y));
-        if let Some(env) = self.environment.as_ref().filter(|_| temple) {
+        if training {
+            targets = self.training_mesh(root, (x, y))?;
+        } else if let Some(env) = self.environment.as_ref().filter(|_| temple) {
             env.temple.halls(&mut self.gpu, root, &ctx)?;
         } else {
             let ground_node =
@@ -2059,7 +2173,11 @@ impl Inner {
             node.cast_shadow = self.environment.is_some()
                 && !game_sim::mobpit::upland::upland(seed, (x, y)).level();
         }
-        if let Some(grid) = self.grid.as_ref().filter(|_| self.environment.is_none()) {
+        if let Some(grid) = self
+            .grid
+            .as_ref()
+            .filter(|_| !training && self.environment.is_none())
+        {
             let sheet = crate::hydrology::build_surface(&ctx, &ground);
             if !sheet.indices.is_empty() {
                 let geometry = Arc::new(water::WaterRenderer::grid_geometry(sheet)?);
@@ -2079,7 +2197,7 @@ impl Inner {
         let wall_h = f64::from(WALL_HEIGHT) - base;
         let wall_color = scale_hex(biome, 0.55);
         let open = layout.open;
-        if self.environment.is_none() {
+        if !training && self.environment.is_none() {
             for piece in wall_pieces(open) {
                 self.block(
                     root,
@@ -2092,10 +2210,40 @@ impl Inner {
                 )?;
             }
         }
-        for side in [-1.0, 1.0] {
+        let sealed = yard::sealed((x, y));
+        if !training && sealed != 0 {
+            for (bit, (dx, dy)) in game_sim::mobpit::DOORWAYS {
+                if sealed & bit == 0 {
+                    continue;
+                }
+                let edge = f64::from(HALF) + 0.24;
+                let height = sample_height(&ground, dx as f32 * HALF, dy as f32 * HALF);
+                // Close the opening that would otherwise invite a handoff
+                // into a separate practice site, including over the water.
+                self.block(
+                    root,
+                    wall_color,
+                    Pose {
+                        position: Vector3::new(
+                            f64::from(dx) * edge,
+                            f64::from(height),
+                            f64::from(dy) * edge,
+                        ),
+                        scale: if dx == 0 {
+                            Vector3::new(5.1, 8., 0.48)
+                        } else {
+                            Vector3::new(0.48, 8., 5.1)
+                        },
+                        ..Default::default()
+                    },
+                )?;
+            }
+        }
+        for side in [-1.0, 1.0].into_iter().filter(|_| !training) {
             let open_across = open & (if side > 0.0 { 4 } else { 8 }) != 0;
             let open_along = open & (if side > 0.0 { 1 } else { 2 }) != 0;
             if self.environment.is_none()
+                && sealed & (if side > 0. { 4 } else { 8 }) == 0
                 && !open_across
                 && sample_height(&ground, 0., side as f32 * HALF) >= 0.
             {
@@ -2110,6 +2258,7 @@ impl Inner {
                 )?;
             }
             if self.environment.is_none()
+                && sealed & (if side > 0. { 1 } else { 2 }) == 0
                 && !open_along
                 && sample_height(&ground, side as f32 * HALF, 0.) >= 0.
             {
@@ -2258,6 +2407,7 @@ impl Inner {
             ruin = Some(wall);
         }
         Ok(RoomChunk {
+            targets,
             coast,
             living,
             ruin,

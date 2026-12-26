@@ -33,6 +33,14 @@ impl RoomWindow {
                     continue;
                 };
                 let pos = (rx, ry);
+                // Training rooms contain all their own scenery, including
+                // the full range past the edge of the walkable apron.
+                if pos != (x, y)
+                    && (game_sim::mobpit::arms::yard::practice((x, y))
+                        || game_sim::mobpit::arms::yard::practice(pos))
+                {
+                    continue;
+                }
                 wanted.insert(pos);
                 if same_world && present(pos) {
                     continue;

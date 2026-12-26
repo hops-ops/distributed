@@ -118,9 +118,18 @@ fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
         case 1u: {albedo=vec3f(.285,.302,.315); rough=.285; metal=.91;}
         case 2u: {albedo=vec3f(.092,.099,.096); rough=.76; metal=.0;}
         case 3u: {
-            let bands = grain((p+seed)*vec3f(.052,.035,.011));
-            let mask = smoothstep(.46,.47,bands*.78+.22*mottling);
-            albedo=gun.coating.rgb*(.86+.19*mask+.05*brush);
+            // Spray through a cut stencil. Sample in grip coordinates
+            // so the pattern wraps curved panels without any UV seams.
+            let panel = vec3f(p.x, p.y, p.z+.52*p.y);
+            let cell = floor(panel*.23)/.23;
+            let snapped = mix(panel,cell,step(.5,fract(seed/12.)));
+            let bands = grain((snapped+seed)*vec3f(.047,.038,.016));
+            let spray = bands*.82+.18*mottling;
+            let blur = min(.12,.006+pixel*.009);
+            let dark = 1.-smoothstep(.41-blur,.41+blur,spray);
+            let pale = smoothstep(.61-blur,.61+blur,spray);
+            albedo=gun.coating.rgb*(.98-.36*dark+.19*pale+.05*brush);
+            albedo+=pale*vec3f(.045,.049,.041);
             rough=.48; metal=.28;
             if s.part==9u {
                 albedo=select(vec3f(.24,.31,.19),vec3f(.78,.21,.09),gun.trim.w==1.);
@@ -140,9 +149,10 @@ fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
         case 9u,10u: {
             let textile = id==9u;
             let weave = sin((p.x+p.z)*5.)*sin(p.y*5.-p.x*2.);
+            let creases=grain(p*vec3f(.64,.24,.48)+seed);
             let fiber = weave*(1.-smoothstep(.42,1.6,pixel));
             albedo=select(vec3f(.187,.146,.118),gun.coating.rgb*.63,textile)
-                * (.94+.15*fiber+.2*fine+.12*mottling);
+                * (.72+.2*fiber+.19*fine+.22*mottling+.35*creases);
             rough=select(.56,.88,textile);
             metal=0.;
         }

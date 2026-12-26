@@ -41,7 +41,8 @@ pub fn portal(seed: u32, room: (i32, i32)) -> Option<Portal> {
         (room, (room.0.wrapping_sub(LAYER), room.1))
     };
     let h = grid::mix(seed, SALT, above.0, above.1);
-    if !h.is_multiple_of(16)
+    if yard::practice(above)
+        || !h.is_multiple_of(16)
         || !below && !temple(to)
         || above
             .0

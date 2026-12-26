@@ -707,7 +707,7 @@ impl Sites {
         layout: &PitRoomLayout,
         ground: impl Fn(f32, f32) -> Option<f32>,
     ) -> Self {
-        if layout.pattern == super::CAVERN {
+        if layout.pattern == super::CAVERN || super::arms::yard::practice((ctx.x, ctx.y)) {
             return Self::default();
         }
         let garden = garden_on(ctx, layout, &ground);

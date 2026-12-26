@@ -60,6 +60,9 @@ impl MobPit {
         }
         let [sx, sy] = exit.side;
         let (rx, ry) = self.room.room;
+        if rooms::arms::yard::practice((rx + sx, ry + sy)) {
+            return;
+        }
         let to = room_zone((rx + sx, ry + sy));
         let [x, y, z] = delta(
             exit.point,
@@ -164,6 +167,7 @@ impl MobPit {
             parts: leg.parts,
             step: leg.step,
             time,
+            bout: None,
             origin: start,
             dir,
             rounds: vec![Round {

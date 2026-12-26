@@ -9,6 +9,7 @@ import { scene, direction } from './feedback.ts';
 import type { Point } from './sight.ts';
 
 type Options = {
+	training(code: string, shift: boolean, down: boolean): boolean;
 	canvas: HTMLCanvasElement;
 	signal: AbortSignal;
 	options(): Readonly<ArmsOptions>;
@@ -90,7 +91,16 @@ export function controls(o: Options) {
 			}
 			return;
 		}
-		if (o.paused() || textField(e.target) || !codes.has(e.code)) return;
+		if (o.paused() || textField(e.target)) return;
+		if (o.current() && ['KeyJ', 'KeyY', 'KeyN', 'KeyU', 'Tab'].includes(e.code)) {
+			if (!e.repeat && o.training(e.code, e.shiftKey, down)) {
+				if (down) o.gesture();
+				e.stopImmediatePropagation();
+				e.preventDefault();
+			}
+			return;
+		}
+		if (!codes.has(e.code)) return;
 		const current = o.current();
 		if (!current && !/^Digit[1-5]$/.test(e.code) && e.code !== 'Backquote') return;
 		e.stopImmediatePropagation();

@@ -121,8 +121,35 @@ impl Shape {
                 }
             }
         });
-        self.link(Steel, [0., base - 32., 2.], [0., base - 31., 45.], 3.2, 3.4);
-        self.link(Steel, [0., base - 31., 45.], [0., base - 3., 49.], 3.4, 3.6);
+        // The rear of the guard follows the rake so its tongue remains
+        // seated in the grip across all five patterns.
+        let tongue = -4. - 31. * rake.to_radians().tan();
+        self.loft(
+            Steel,
+            [Vec3::X, Vec3::Y],
+            &[
+                [0., base - 31., tongue, 7.8, 5.],
+                [0., base - 33., tongue + 9., 6.8, 3.4],
+                [0., base - 34., 18., 6.2, 2.3],
+                [0., base - 33., 35., 6.2, 2.3],
+                [0., base - 31., 41., 6.6, 2.8],
+                [0., base - 28., 45., 7., 4.4],
+            ],
+            0.53,
+            12,
+        );
+        self.loft(
+            Steel,
+            [Vec3::X, Vec3::NEG_Z],
+            &[
+                [0., base - 32., 42., 6.2, 2.8],
+                [0., base - 27., 45., 7., 4.],
+                [0., base - 16., 47., 7., 3.4],
+                [0., base + 2., 48., 8., 5.],
+            ],
+            0.53,
+            12,
+        );
         self.part = Part::Trigger;
         self.link(Silver, [0., base - 2., 21.], [0., base - 18., 17.], 3., 2.8);
         self.link(

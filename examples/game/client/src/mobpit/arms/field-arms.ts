@@ -26,9 +26,12 @@ import { StanceKeys, type Stand } from './stances.ts';
 import { darkening } from './suppression.ts';
 import { grenade, KIND_NAMES, SMOKE, type Kind } from './thrown.ts';
 import { kickStrength, ViewMotion } from './view-motion.ts';
+import { training } from './training.ts';
+import { destination, trainingZone, visit } from './yard-site.ts';
 import { Walkthrough, type Where } from './walkthrough.ts';
 
 type View = {
+	setRange(tick: number, fallen: number): void;
 	view(): string;
 	setView(view: string): void;
 	look(dx: number, dy: number): void;
@@ -58,6 +61,7 @@ type Actor = {
 	ammo?: number;
 };
 type Options = {
+	travel: boolean;
 	pit: MobPitClient;
 	view(): View;
 	signal: AbortSignal;
@@ -222,6 +226,7 @@ export function fieldArms(o: Options) {
 	}
 	function stow() {
 		if (!id) return;
+		practice.leave();
 		reset();
 		id = undefined;
 		rumble.stop(activeGamepad());
@@ -235,11 +240,13 @@ export function fieldArms(o: Options) {
 		fresh.parts = kit.parts;
 		play = fresh;
 		hud.show(false, busy());
-		sound.listener(0, 0, volume);
+		sound.listener(0, 0, soundOn() ? volume : 0);
 	}
 	const hud = createHud(
 		{
 			settings,
+			travel: o.travel ? (place) => visit(place) : undefined,
+			place: () => destination(pit.room()),
 			kit,
 			equip,
 			stow,
@@ -287,7 +294,19 @@ export function fieldArms(o: Options) {
 		},
 		signal
 	);
+	const practice = training({
+		pit,
+		fx,
+		signal,
+		view,
+		params,
+		store: storage(),
+		seed: () => seed,
+		sound: () => cue('call'),
+		note: hud.note
+	});
 	const input = controls({
+		training: practice.action,
 		canvas,
 		signal,
 		options,
@@ -297,7 +316,7 @@ export function fieldArms(o: Options) {
 		modal: () => hud.modal,
 		current: () => id,
 		primary: () => kit.primary,
-		previous: () => equip(previous),
+		previous: () => equip(id === kit.primary ? kit.sidearm : id === kit.sidearm ? kit.primary : previous),
 		panel: hud.open,
 		skip: () => walk.skip(),
 		gesture: activate,
@@ -337,13 +356,35 @@ export function fieldArms(o: Options) {
 	);
 	const desired = params.get('weapon');
 	const startWith = ORDER.find((k) => desired === k || desired === String(gun(k).slot));
-	if (startWith || params.get('fps') === '1') equip(startWith ?? kit.primary);
+	if (
+		startWith ||
+		params.get('fps') === '1' ||
+		trainingZone(params) ||
+		destination(params.get('zone') ?? undefined) !== 'field'
+	)
+		equip(startWith ?? kit.primary);
 	if (params.get('walkthrough') === '1') walk.start();
 
 	function step(base: PitInput, body: PlayerFields): PitInput {
-		if (!id) return base;
+		if (!id) {
+			if (!practice.pending) return base;
+			return armed(base, {
+				id: kit.primary,
+				parts: kit.parts[kit.primary] ?? 0,
+				seed,
+				ads: false,
+				sprint: false,
+				stance: 0,
+				lean: 0,
+				reload: false,
+				jump: false,
+				strike: false,
+				delay: 0,
+				gear: practice.gear()
+			});
+		}
 		const unavailable = busy() || input.away || !grounded(body.travel) || !!lastActor?.dead || body.dead;
-		if (unavailable || hud.modal) {
+		if (unavailable || hud.modal || practice.hold) {
 			if (!away) reset();
 			away = true;
 			play.step(STEP, {
@@ -356,7 +397,7 @@ export function fieldArms(o: Options) {
 				melee: false
 			});
 			const idle = { ...base, mx: 0, my: 0, buttons: BUTTON.explore, yaw: wrap(base.yaw) };
-			if (unavailable)
+			if (unavailable && !practice.pending)
 				return grounded(body.travel)
 					? idle
 					: { ...base, buttons: base.buttons & (BUTTON.jump | BUTTON.dive | BUTTON.interact | BUTTON.explore) };
@@ -372,7 +413,7 @@ export function fieldArms(o: Options) {
 				jump: false,
 				strike: false,
 				delay: 0,
-				gear: 0
+				gear: practice.gear()
 			});
 		}
 		away = false;
@@ -426,9 +467,9 @@ export function fieldArms(o: Options) {
 			} else hud.note('Pouch empty', 700);
 		}
 		heldPin = keys.grenade;
-		let gear = 0;
+		let gear = practice.gear();
 		if (pin && kind === 0 && time - pin >= grenade(0).fuse) pin = 0;
-		if (pin) {
+		if (pin && !gear) {
 			const hold = keys.grenade && time - pin < 7.5;
 			gear = grenadeWord(kind, hold, keys.ads);
 			if (!hold) {
@@ -479,10 +520,15 @@ export function fieldArms(o: Options) {
 			sliding: slide > 0,
 			landed,
 			mounted,
+			pattern: practice.pattern,
 			suppressed: fx.suppression.level
 		};
 		lastIntent = intent;
+		const holding = play.breath.holding;
+		const shouldered = play.ads > 0.5;
 		const { shots, cues } = play.step(STEP, intent);
+		if (holding !== play.breath.holding) cue('breath', play.breath.holding ? 1 : play.breath.gasping ? 2 : 0);
+		if (shouldered !== play.ads > 0.5) cue('shoulder', Number(!shouldered));
 		for (const c of cues) if (c !== 'loaded') cue(c);
 		const shot = shots[0];
 		if (shot) {
@@ -492,7 +538,8 @@ export function fieldArms(o: Options) {
 			motion.kick(kickStrength(play.gun?.kick.pattern[0]?.[0] ?? 1));
 		}
 		const context = pit.client.authority;
-		const clock = context && shot ? pit.client.inputContext(context) : undefined;
+		if (cues.includes('bashHit')) practice.strike();
+		const clock = context && (shot || cues.includes('bashHit')) ? pit.client.inputContext(context) : undefined;
 		const delay =
 			clock && context
 				? context.connection.tickTime(clock.clientTick) - context.connection.serverNow() + clock.interpolationDelayMs
@@ -530,7 +577,7 @@ export function fieldArms(o: Options) {
 
 	function where(): Where {
 		return {
-			match: false,
+			match: practice.inMatch,
 			blocked: away || hud.modal,
 			armed: !!id,
 			gun: !!play.gun,
@@ -539,6 +586,12 @@ export function fieldArms(o: Options) {
 		};
 	}
 
+	function footing(row: Actor) {
+		const room = destination(pit.room());
+		if (room === 'range') return 0;
+		if (room === 'yard') return row.z > 2.4 ? 1 : 0;
+		return row.z < 0 ? 4 : 3;
+	}
 	function observe(now: number, dt: number, me: Actor | undefined, rows: Actor[]) {
 		targets = [];
 		feet.clear();
@@ -567,17 +620,17 @@ export function fieldArms(o: Options) {
 			const last = moving.get(row.k);
 			const delta = last ? Math.hypot(last.x - at[0], last.y - at[1]) : 0;
 			const step = (last?.steps ?? 0) + (delta < 1 ? delta : 0);
-			if (step > 1.65) fx.placed('step', [at[0], at[1], at[2] + 0.14], 3, 0.67);
+			if (step > 1.65) fx.placed('step', [at[0], at[1], at[2] + 0.14], footing(row), 0.67);
 			moving.set(row.k, { x: at[0], y: at[1], steps: step > 1.65 ? 0 : step, last: now });
 		}
 		fx.update(ear, yaw, dt, soundOn() && !busy(), feet);
 		for (const [key, item] of moving) if (now - item.last > 1000) moving.delete(key);
 		if (!id) return;
-		hp = me.hp;
+		hp = practice.health ?? me.hp;
 		if (hp < lastHp) {
 			motion.knock(Math.PI, Math.min(1, (lastHp - hp) / 24));
 			rumble.play(activeGamepad(), 'hit');
-			cue(me.dead ? 'fell' : 'hurt');
+			cue(me.dead || hp === 0 ? 'fell' : 'hurt');
 		}
 		if (hp > 0 && hp < 30 && now > nextBeat) {
 			cue('heart');
@@ -596,7 +649,7 @@ export function fieldArms(o: Options) {
 			travel += speed * dt;
 			if (travel >= stepAt) {
 				stepAt = travel + (sprint ? 1.89 : stance ? 1.07 : 1.55);
-				cue('step', 3, sprint ? 0.96 : stance ? 0.36 : 0.64, steps++ % 2 ? 0.13 : -0.13);
+				cue('step', footing(me), sprint ? 0.96 : stance ? 0.36 : 0.64, steps++ % 2 ? 0.13 : -0.13);
 			}
 		}
 		sound.listener(hp > 0 && hp < 30 ? 1 : 0, Math.round(fx.suppression.level * 50) / 50, soundOn() ? volume : 0);
@@ -731,6 +784,32 @@ export function fieldArms(o: Options) {
 		});
 	}
 	return {
+		get pending() {
+			return practice.pending;
+		},
+		updatePractice(now: number, dt: number, me?: Actor) {
+			if (!me || destination(pit.room()) === 'field') return;
+			const a = stanceCode();
+			practice.update(
+				now,
+				dt,
+				{
+					x: me.x,
+					y: me.y,
+					z: me.z,
+					facing: view().aimYaw(),
+					health: hp,
+					stance: a === 2 ? 'prone' : a === 1 ? 'crouched' : 'standing',
+					height: a === 2 ? 0.8 : a === 1 ? 1.3 : 1.74,
+					lean,
+					speed,
+					reloading: !!play.reload,
+					firing: play.time - play.lastShot < 0.25
+				},
+				!!id
+			);
+			return practice.warden;
+		},
 		hiddenBySmoke(row: Actor) {
 			return (
 				fx.clouds.live.size > 0 &&
@@ -777,6 +856,7 @@ export function fieldArms(o: Options) {
 				grenades: counts.grenades,
 				smoke: counts.smoke,
 				clouds: fx.clouds.live.size,
+				training: practice.diagnostics(),
 				...fx.stats
 			};
 		}

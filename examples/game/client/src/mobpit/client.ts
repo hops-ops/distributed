@@ -50,6 +50,7 @@
  * fact is only *queued*) → `saved` (to the killer, when the durable cell
  * commit settled) → `profile`.
  */
+import { destination } from './arms/yard-site.ts';
 import {
 	PlayableArrival,
 	watchZones,
@@ -122,7 +123,11 @@ export function reachRooms(room: readonly [number, number], near: number): strin
 		[4, [0, 1]],
 		[8, [0, -1]]
 	];
-	return doors.filter(([bit]) => (near & bit) !== 0).map(([, [dx, dy]]) => roomZone(room[0] + dx, room[1] + dy));
+	if (destination(roomZone(...room)) !== 'field') return [];
+	return doors
+		.filter(([bit]) => (near & bit) !== 0)
+		.map(([, [dx, dy]]) => roomZone(room[0] + dx, room[1] + dy))
+		.filter((zone) => destination(zone) === 'field');
 }
 
 /** The 8 rooms around `zone`. */
@@ -149,12 +154,12 @@ export function withoutHomeCopies<T extends RenderedEntity>(rendered: readonly T
 
 export function neighbourRooms(zone: string): string[] {
 	const at = parseRoom(zone);
-	if (at === undefined) return [];
+	if (at === undefined || destination(zone) !== 'field') return [];
 	const out: string[] = [];
 	for (let dy = -1; dy <= 1; dy += 1) {
 		for (let dx = -1; dx <= 1; dx += 1) if (dx !== 0 || dy !== 0) out.push(roomZone(at[0] + dx, at[1] + dy));
 	}
-	return out;
+	return out.filter((zone) => destination(zone) === 'field');
 }
 
 

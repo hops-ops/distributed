@@ -290,6 +290,90 @@ impl Paint<'_> {
         }
     }
 
+    /// A suspended plate. The modes are deliberately inharmonic, the
+    /// smaller head plate rings higher, and a falling target hits its stop.
+    fn plate(&mut self, kind: u32) {
+        let size = if kind & 1 != 0 { 1.42 } else { 1. };
+        self.knock(0., 3150., 1.9, 0.53, 0.042);
+        self.thud(0.003, 535., 0.74, 0.084);
+        for (t, hz, level, seconds, side) in [
+            (0., 633., 0.16, 0.74, 0.03),
+            (0.0006, 957., 0.085, 0.66, -0.04),
+            (0.0012, 1597., 0.135, 0.95, 0.),
+            (0.0021, 2548., 0.072, 0.38, 0.08),
+            (0.0005, 3763., 0.04, 0.21, -0.06),
+        ] {
+            self.voice(
+                t,
+                Sine(hz * size * 0.996),
+                hz * size,
+                1.,
+                level,
+                0.0008,
+                0.,
+                seconds,
+                side,
+                0.87,
+            );
+        }
+        if kind & 2 != 0 {
+            self.knock(0.11, 811., 4., 0.32, 0.14);
+            self.thud(0.24, 420., 1.25, 0.21);
+            self.click(0.245, 2100., 0.16);
+            self.tone(0.246, 345., 335., 0.065, 0.34);
+        }
+    }
+
+    fn step(&mut self, kind: u32) {
+        let heel = self.drift(0.003);
+        self.thud(0., 490., 0.46, 0.082);
+        self.knock(
+            0.012 + heel,
+            if kind == 3 { 1160. } else { 2500. },
+            1.,
+            0.096,
+            0.111,
+        );
+        self.tone(0.004, 135., 65., 0.067, 0.082);
+        // Change the toe scuff independently of the heel. Alternating
+        // pan and pitch alone sound conspicuously regular at a steady run.
+        match kind {
+            1 => {
+                self.knock(0.011, 1200., 4., 0.28, 0.12);
+                self.tone(0.012, 581., 576., 0.043, 0.205);
+                self.tone(0.024, 232., 228., 0.047, 0.27);
+            }
+            2 => {
+                self.knock(0.011, 650., 4., 0.28, 0.12);
+                self.knock(0.041, 333., 5., 0.18, 0.19);
+            }
+            3 => {
+                for i in 0..4 {
+                    let t = 0.018 + 0.018 * i as f32 + self.drift(0.009);
+                    let hz = 2100. + self.drift(1100.);
+                    self.knock(t, hz, 1.2, 0.038, 0.067);
+                }
+            }
+            4 => {
+                self.voice(0.011, High, 2150., 0.7, 0.067, 0.009, 0., 0.21, 0., 0.36);
+                self.tone(0.077, 390., 890., 0.042, 0.08);
+            }
+            _ => self.knock(0.043 + heel, 2710., 1.2, 0.09, 0.068),
+        }
+        self.voice(
+            0.062 + heel,
+            Band,
+            1240.,
+            0.72,
+            0.061,
+            0.016,
+            0.,
+            0.092,
+            0.,
+            0.24,
+        );
+    }
+
     fn blast(&mut self) {
         self.mix.send = 0.62;
         self.voice(0., High, 1700., 0.7, 0.88, 0.001, 0., 0.106, 0., 0.85);
@@ -358,26 +442,23 @@ impl Paint<'_> {
             11 => self.click(0., 1700., 0.14),
             12 => self.voice(0., Low, 820., 0.81, 0.47, 0.028, 0., 0.23, -0.15, 0.4),
             13 => self.impact(kind),
-            14 => {
-                self.thud(0., 490., 0.46, 0.082);
-                self.knock(
-                    0.012,
-                    if kind == 3 { 1160. } else { 2500. },
-                    1.,
-                    0.096,
-                    0.111,
-                );
-                self.tone(0.004, 135., 65., 0.067, 0.082);
-                if kind == 1 || kind == 2 {
-                    self.knock(0.011, if kind == 1 { 1200. } else { 650. }, 4., 0.28, 0.12);
-                }
-            }
+            14 => self.step(kind),
             15 => {
                 self.tone(0., 110., 42., 0.38, 0.21);
                 self.thud(0., 510., 1., 0.20);
                 self.knock(0.03, 1800., 1., 0.13, 0.13);
             }
-            16 => self.voice(0., Low, 790., 0.9, 0.61, 0.047, 0.034, 0.53, 0., 0.31),
+            16 => {
+                self.voice(0., Low, 790., 0.9, 0.61, 0.047, 0.034, 0.53, 0., 0.31);
+                self.voice(
+                    0.038, Band, 1990., 1.1, 0.12, 0.048, 0.094, 0.49, -0.32, 0.42,
+                );
+                for i in 0..7 {
+                    let t = 0.062 + 0.043 * i as f32 + self.drift(0.021);
+                    let hz = 2630. + self.drift(1250.);
+                    self.knock(t, hz, 2., 0.088 - i as f32 * 0.009, 0.061);
+                }
+            }
             17 => {
                 self.click(0., 3800., 0.2);
                 self.knock(0.048, 2400., 3., 0.18, 0.088);
@@ -435,8 +516,48 @@ impl Paint<'_> {
                 self.tone(0.024, 2400., 1960., 0.105, 0.16);
             }
             31 => {
-                self.tone(0., 1320., 1810., 0.18, 0.115);
+                // An off-axis double chirp warns of the Warden's reload.
+                if kind == 1 {
+                    self.tone(0., 1680., 930., 0.27, 0.14);
+                    self.tone(0.088, 1430., 760., 0.21, 0.15);
+                } else {
+                    self.tone(0., 1320., 1810., 0.18, 0.115);
+                }
                 self.knock(0.025, 3100., 3., 0.17, 0.06);
+            }
+            32 => self.plate(kind),
+            33 => {
+                // Stock to shoulder and the glove taking up the weight.
+                self.voice(0., Band, 1150., 0.65, 0.088, 0.019, 0., 0.19, -0.12, 0.08);
+                if kind != 0 {
+                    self.thud(0.072, 375., 0.26, 0.106);
+                    self.click(0.084, 2350., 0.045);
+                }
+            }
+            34 => {
+                // Inhale, quiet release, or the longer recovery from an
+                // exhausted breath hold. Keep these close to the listener.
+                let (attack, len, amp, formant) = match kind {
+                    1 => (0.061, 0.27, 0.098, 1560.),
+                    2 => (0.059, 1.13, 0.16, 730.),
+                    _ => (0.042, 0.52, 0.082, 860.),
+                };
+                self.voice(0., Band, formant, 1.6, amp, attack, 0.02, len, 0., 0.045);
+                self.voice(
+                    0.022,
+                    Band,
+                    formant * 2.34,
+                    1.2,
+                    amp * 0.42,
+                    attack,
+                    0.,
+                    len,
+                    -0.16,
+                    0.06,
+                );
+                if kind == 2 {
+                    self.voice(0.58, Band, 1350., 1.6, 0.107, 0.107, 0., 0.42, 0.08, 0.075);
+                }
             }
             _ => {}
         }

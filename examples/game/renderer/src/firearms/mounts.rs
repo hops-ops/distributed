@@ -89,8 +89,28 @@ impl Shape {
         self.block(Alloy, [0., h - 28., f + 13.], [53., 16., 75.], 4.);
         self.block(Steel, [0., h - 21., f], [49., 6., 40.], 2.);
         for side in [-1., 1.] {
-            self.block(Paint, [side * 23., h, f], [6., 43., 29.], 2.);
-            self.block(Steel, [side * 21., h, f + 16.], [4., 41., 7.], 1.3);
+            self.block(Paint, [side * 23., h - 2., f], [6., 38., 29.], 2.);
+            let corner = [side * 20., h + 17., f];
+            self.rotate(
+                corner,
+                Quat::from_rotation_z(side * std::f32::consts::FRAC_PI_4),
+                |s| {
+                    s.block(Paint, corner, [6.5, 12., 29.], 2.);
+                    s.block(Alloy, [corner[0], corner[1], f - 14.], [5., 10., 1.6], 0.7);
+                },
+            );
+            if !self.coarse {
+                self.block(Steel, [side * 23., h - 1., f - 14.5], [3.8, 27., 1.5], 0.65);
+                for i in 0..3 {
+                    self.block(
+                        Stripe,
+                        [side * 23., h - 6. + 4. * i as f32, f - 15.4],
+                        [2.5, 1.5, 1.],
+                        0.4,
+                    );
+                }
+            }
+            self.block(Steel, [side * 21., h - 2., f + 16.], [4., 35., 7.], 1.3);
             self.block(Grip, [side * 22., h - 19., f - 5.], [10., 15., 27.], 3.);
             self.lathe(
                 Silver,
@@ -123,7 +143,7 @@ impl Shape {
                 }
             }
         }
-        self.block(Paint, [0., h + 21., f], [51., 6., 30.], 2.4);
+        self.block(Paint, [0., h + 21., f], [39., 6., 30.], 2.4);
         self.block(Steel, [0., h + 18., f + 16.], [42., 3., 6.], 1.);
         self.block(Stripe, [0., h + 21., f - 15.], [16., 1.7, 0.8], 0.3);
         if !self.coarse {
@@ -183,6 +203,19 @@ impl Shape {
         for p in if rifle { [88., 194.] } else { [24., 65.] } {
             self.block(Steel, [0., h - 23., f + p], [39., 17., 19.], 3.);
             self.ring(Paint, h, f + p - 8., inner, r + 4., 16.);
+        }
+        if !self.coarse {
+            let h0 = h - 23.;
+            // Clamping shoe and thumbscrew on the sight rail.
+            let a = if rifle { 88. } else { 24. };
+            let b = if rifle { 194. } else { 65. };
+            self.block(
+                Alloy,
+                [0., h0 - 8., f + (a + b) * 0.5],
+                [40., 9., b - a + 34.],
+                2.,
+            );
+            self.pins(20., &[[h0 - 7., f + a], [h0 - 7., f + b]]);
         }
         if rifle {
             for theta in [0., -FRAC_PI_2] {

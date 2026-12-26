@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import cases from './range-cases.json' with { type: 'json' };
+import {
+	RANGE,
+	TARGETS,
+	feet,
+	atWall,
+	onWall,
+	hitLine,
+	WallMarks,
+	WALL_MARKS,
+	BURST_GAP_MS
+} from '../src/mobpit/arms/range.ts';
+import { destination, trainingZone, RANGE_ZONE, YARD_ZONE } from '../src/mobpit/arms/yard-site.ts';
+import { neighbourRooms, reachRooms, parseRoom, roomZone } from '../src/mobpit/client.ts';
+import { armed } from '../src/mobpit/arms/command.ts';
+import { BUTTON } from '../src/generated/mobpit/input.ts';
+import { WISH } from '../src/mobpit/arms/match.ts';
+
+test('Fathom Range has four pairs on shared fixed and fractional ticks', () => {
+	assert.equal(TARGETS.length, 8);
+	for (const d of [10, 25, 50, 100]) {
+		const pair = TARGETS.filter((t) => t.distance === d);
+		assert.deepEqual(
+			pair.map((t) => t.moving),
+			[false, true]
+		);
+	}
+	for (const sample of cases) {
+		const actual = feet(sample.target, sample.tick);
+		assert.ok(Math.hypot(...actual.map((v, i) => v - sample.feet[i])) < 1e-3);
+	}
+	assert.deepEqual(hitLine({ target: 7, zone: 1, damage: 100, down: true, distance: 10008, time: 132 }), {
+		target: '100 m moving',
+		region: 'Head',
+		damage: '100',
+		down: true,
+		distance: '100.1 m',
+		time: '132 ms'
+	});
+	assert.equal(hitLine({ target: 2, zone: 4, time: 0, distance: 2499, damage: 42 }).time, 'instant');
+});
+test('the recoil board only takes front-face marks and retains two bounded groups', () => {
+	const { x, y, thickness } = RANGE.wall;
+	assert.ok(atWall(...RANGE.wallStation));
+	assert.ok(!atWall(...RANGE.station));
+	assert.ok(onWall(x, y - thickness / 2, RANGE.floor + 1));
+	assert.ok(!onWall(x, y + thickness / 2, RANGE.floor + 1));
+	const marks = new WallMarks();
+	for (let i = 0; i < 100; i++) marks.add(0.01 * i, 1.25, i * 10);
+	assert.equal(marks.current.length, WALL_MARKS);
+	marks.add(0, 1, 1000 + BURST_GAP_MS);
+	assert.equal(marks.previous.length, WALL_MARKS);
+	assert.deepEqual(marks.current, [[0, 1]]);
+	marks.clear();
+	assert.deepEqual([marks.current, marks.previous], [[], []]);
+});
+test('practice is opt-in and a roster request cannot be misread as a pellet or a grenade', () => {
+	for (const [query, zone, kind] of [
+		['', undefined, 'field'],
+		['range=1', RANGE_ZONE, 'range'],
+		['yard=1', YARD_ZONE, 'yard']
+	]) {
+		assert.equal(trainingZone(new URLSearchParams(query)), zone);
+		assert.equal(destination(zone), kind);
+	}
+	for (const wish of Object.values(WISH)) {
+		const frame = armed(
+			{ mx: 0, my: 0, yaw: 0, pitch: 0, buttons: 0, shot: 0, delayMs: 0 },
+			{ id: 'rifle', seed: 123, gear: 10 + wish, parts: 0, stance: 0, lean: 0, delay: 0 }
+		);
+		assert.equal(frame.buttons & BUTTON.fire, 0);
+		assert.equal(frame.shot & 15, 10 + wish);
+		assert.equal((frame.shot >> 4) & 15, 3);
+		assert.ok((frame.shot & 15) > 9);
+	}
+});
+
+test('practice cannot watch the world or wake its neighbours in either direction', () => {
+	for (const zone of [YARD_ZONE, RANGE_ZONE]) {
+		const [x, y] = parseRoom(zone);
+		const next = roomZone(x, y + 1);
+		assert.deepEqual(neighbourRooms(zone), []);
+		assert.deepEqual(reachRooms([x, y], 15), []);
+		assert.ok(!neighbourRooms(next).includes(zone));
+		assert.ok(!reachRooms([x, y + 1], 15).includes(zone));
+	}
+});

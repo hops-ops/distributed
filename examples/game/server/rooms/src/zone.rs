@@ -419,6 +419,46 @@ pub struct ArmsHit {
 /// Mob Pit's events.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitEvent {
+    /// Scores and round clock are independent of a player's PvE health.
+    #[game_event(id = 17)]
+    Duel {
+        phase: u8,
+        round: u8,
+        mode: u8,
+        fighters: Vec<MatchFighter>,
+        names: Vec<String>,
+        score: Vec<u8>,
+        took: u8,
+        ms: u32,
+        limit: u8,
+    },
+    #[game_event(id = 18)]
+    MatchRefused { reason: u8, limit: u8 },
+    /// Synchronise moving range targets. One bit per fallen silhouette.
+    #[game_event(id = 19)]
+    RangeState { tick: u32, fallen: u8 },
+    #[game_event(id = 20)]
+    RangeHit {
+        by: u32,
+        shot: u16,
+        round: u8,
+        target: u8,
+        zone: u8,
+        damage: u8,
+        down: bool,
+        distance: u16,
+        time: u16,
+    },
+
+    /// A close strike in a match. Its health stays on the board.
+    #[game_event(id = 21)]
+    Bash {
+        by: u32,
+        x: f32,
+        y: f32,
+        z: f32,
+        hit: ArmsHit,
+    },
     /// Start or end of a smoke cloud. Send its current age to late arrivals.
     #[game_event(id = 16)]
     Smoke {
@@ -1494,6 +1534,7 @@ pub struct MobPit {
     /// Ranged shots of this tick, resolved after the players stepped.
     fires: Vec<Fire>,
     ordnance: arms::Ordnance,
+    practice: arms::Practice,
     /// The content pack of the room's content version.
     pack: ContentPack,
     /// Seeded ground, obstacles and open sides for this activation.
@@ -1522,6 +1563,7 @@ enum Killer {
 /// A melee swing with the position at the exact consumed command.
 struct Swing {
     player: PlayerId,
+    timing: Option<ShotTiming>,
     strike: Strike,
     damage: i32,
 }
@@ -1537,7 +1579,15 @@ struct Fire {
     compensated: bool,
 }
 
-fn spawn_state(player: PlayerId, ground: &Colliders) -> MoveState {
+fn spawn_state(player: PlayerId, ground: &Colliders, room: (i32, i32)) -> MoveState {
+    if let Some([x, y, z]) = rooms::arms::yard::spawn(room) {
+        return MoveState {
+            x,
+            y,
+            z,
+            ..MoveState::default()
+        };
+    }
     let (x, y) = spawn_point(player);
     rooms::canonicalize(MoveState {
         x,
@@ -1777,7 +1827,6 @@ impl MobPit {
         let elapsed = u8::try_from(ctx.dropped_ticks().saturating_add(1)).unwrap_or(u8::MAX);
         for (id, p) in &mut self.players {
             p.melee.advance(elapsed);
-            p.hands.advance(elapsed);
             p.swing_cd = p.swing_cd.saturating_sub(elapsed);
             p.fire_cd = p.fire_cd.saturating_sub(elapsed);
             p.shot_anim = p.shot_anim.saturating_sub(1);
@@ -1786,7 +1835,7 @@ impl MobPit {
                 // Dead: inputs are consumed but ignored.
                 let _ = ctx.take_inputs(*id, ConsumePolicy::Drain);
                 if tick >= until {
-                    p.state = spawn_state(*id, self.movement.ground());
+                    p.state = spawn_state(*id, self.movement.ground(), self.room.room);
                     p.hp = PLAYER_HP;
                     p.condition.revive(ctx.unix_ms());
                     p.hands = arms::Hands::default();
@@ -1800,12 +1849,18 @@ impl MobPit {
             }
             p.approach.step();
             while let Some(input) = self.credits.take_next(ctx, *id) {
+                // The room may drain multiple funded 30 Hz frames after a
+                // stall. Advance weapon timers once for each of those frames,
+                // exactly as on the predicting client, never from client time.
+                p.hands.advance(1);
                 let client_tick = input.client_tick;
                 let input = input.input;
                 if let Some(part) = input.fitting() {
                     p.wardrobe.fit(ctx, *id, part);
                 }
                 let input = input.controls();
+                self.practice.request(*id, p, input);
+                let held = self.practice.holding(*id);
                 p.wardrobe.movement(&mut p.state);
                 p.approach.exploring = input.buttons & PitInput::EXPLORE != 0;
                 // Same step as the Wasm predictor, with the room already prepared.
@@ -1813,7 +1868,9 @@ impl MobPit {
                     && p.state.travel & rooms::living::USING == 0;
                 p.state.ambient = self.landscape.ambient(p.state);
                 let before = p.state;
-                p.state = self.movement.step(p.state, input);
+                if !held {
+                    p.state = self.movement.step(p.state, input);
+                }
                 if before.dash == 0
                     && p.state.dash > 0
                     && before.air == 0
@@ -1873,11 +1930,11 @@ impl MobPit {
                 if let Some(command) = input.firearm() {
                     // A rejected firearm input must never become a free bow shot.
                     self.ordnance
-                        .command(ctx, *id, p, input, client_tick, command);
+                        .command(ctx, *id, p, input, client_tick, command, &self.practice);
                 } else {
                     p.hands.stow();
                 }
-                if input.firearm().is_none() && input.fire() && p.fire_cd == 0 {
+                if !held && input.firearm().is_none() && input.fire() && p.fire_cd == 0 {
                     p.fire_cd = FIRE_COOLDOWN;
                     p.approach.provoke();
                     p.shot_anim = SHOT_FRAMES;
@@ -1905,8 +1962,16 @@ impl MobPit {
                         compensated: input.buttons & PitInput::NO_COMP == 0,
                     });
                 }
-                if input.attack() && p.swing_cd == 0 {
-                    p.swing_cd = SWING_COOLDOWN;
+                if !held && input.attack() && p.swing_cd == 0 {
+                    let timing = input.firearm().map(|cmd| ShotTiming {
+                        client_tick,
+                        interp_delay: Duration::from_millis(u64::from(cmd.delay_ms)),
+                    });
+                    p.swing_cd = if timing.is_some() {
+                        (rooms::arms::moves::STRIKE_REST_MS * 30).div_ceil(1000) as u8
+                    } else {
+                        SWING_COOLDOWN
+                    };
                     p.approach.provoke();
                     p.swing_anim = SWING_FRAMES;
                     let kit = p.wardrobe.kit();
@@ -1919,6 +1984,7 @@ impl MobPit {
                         sword: kit.has(SWORD),
                     };
                     swings.push(Swing {
+                        timing,
                         player: *id,
                         strike,
                         damage,
@@ -2113,11 +2179,16 @@ impl MobPit {
     fn resolve_swings(&mut self, ctx: &mut Ctx<'_, Self>, swings: Vec<Swing>) {
         for Swing {
             player,
+            timing,
             strike,
             damage,
         } in swings
         {
             let ([x, y, z], (fy, fx)) = (strike.at, strike.face.sin_cos());
+            if let Some(timing) = timing {
+                self.practice
+                    .bash(ctx, &self.players, player, timing, strike);
+            }
             if let Some(ruin) = &mut self.ruin {
                 let force = damage as f32 / ATTACK_DAMAGE as f32;
                 ruin.swing(Killer::Here(player), ctx.colliders(), strike, force);
@@ -2626,11 +2697,13 @@ impl MobPit {
     }
 
     /// Tell the player which entity it controls and where it is.
-    fn greet(&self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
+    fn greet(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
+        self.greet_duel();
         let Some(p) = self.players.get(&player) else {
             return;
         };
         self.ordnance.greet(ctx, player);
+        self.practice.greet(ctx, player);
         let (entity, state) = (p.id, p.state);
         ctx.set_view(player, View::new(state.x, state.y, VIEW_RADIUS));
         ctx.send(
@@ -2654,6 +2727,7 @@ impl MobPit {
 }
 
 mod arms;
+pub use arms::duel::MatchFighter;
 pub use arms::GunLeg;
 mod condition;
 mod cross;
@@ -2788,6 +2862,7 @@ impl Zone for MobPit {
             awake_reported: false,
             fires: Vec::new(),
             ordnance: Default::default(),
+            practice: arms::Practice::for_room(room.room),
             pack: content_pack(ctx.content_version()),
         }
     }
@@ -2798,9 +2873,13 @@ impl Zone for MobPit {
             .player(player)
             .map(|p| p.principal.clone())
             .unwrap_or_default();
-        let (state, hp, face) = self
-            .unpark(&principal)
-            .unwrap_or_else(|| (spawn_state(player, self.movement.ground()), PLAYER_HP, 0.0));
+        let (state, hp, face) = self.unpark(&principal).unwrap_or_else(|| {
+            (
+                spawn_state(player, self.movement.ground(), self.room.room),
+                PLAYER_HP,
+                0.0,
+            )
+        });
         self.admit(ctx, player, state, PlayerCombat::fresh(hp, face));
     }
 
@@ -2864,7 +2943,7 @@ impl Zone for MobPit {
                     ..s
                 })
             })
-            .unwrap_or_else(|| spawn_state(player, self.movement.ground()));
+            .unwrap_or_else(|| spawn_state(player, self.movement.ground(), self.room.room));
         // Admission can trail departure by several water updates. Keep
         // the signed motion and travel mode but start prediction with
         // this room's live stage, current and support under the hull.
@@ -2895,6 +2974,9 @@ impl Zone for MobPit {
 
     fn on_leave(&mut self, _ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
         self.credits.remove(player);
+        if let Some(g) = self.practice.duel.as_deref_mut() {
+            g.leave(player);
+        }
         let left = self.players.remove(&player);
         // Its place is kept unless it moved on (a doorway) or is rejoining.
         if !matches!(reason, LeaveReason::Handoff | LeaveReason::Rejoined) {
@@ -2966,7 +3048,9 @@ impl Zone for MobPit {
         // Shots first, against the history up to the previous tick (what
         // the shooters were shown), then the melee swings.
         self.resolve_fires(ctx);
+        self.step_duel(ctx, ctx.unix_ms());
         self.step_ordnance(ctx);
+        self.practice.record(ctx, &self.players);
         self.resolve_swings(ctx, swings);
         self.advance_ruin(ctx);
         self.step_mobs(ctx);
@@ -2982,6 +3066,11 @@ impl Zone for MobPit {
     }
 
     fn on_zone_message(&mut self, ctx: &mut Ctx<'_, Self>, from: &ZoneSender, message: PitMessage) {
+        if rooms::arms::yard::practice(self.room.room)
+            || parse_room(&from.zone).is_some_and(rooms::arms::yard::practice)
+        {
+            return;
+        }
         match message {
             PitMessage::SeamView { .. } => {}
             PitMessage::FireContact(packet) => self.landscape.receive_contact(ctx, from, packet),

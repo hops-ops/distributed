@@ -55,7 +55,20 @@ impl Shape {
         self.link(Leather, [x + side * 12., y - 10., z - 18.], hand, 31., 29.);
         let clasp = [x + side * 32., y + 11., z - 41.];
         self.rotate(clasp, Quat::from_rotation_x(-0.6), |s| {
-            s.block(Grip, clasp, [35., 11., 26.], 3.5);
+            s.block(Grip, clasp, [39., 11., 27.], 3.5);
+            for offset in [-15., 15.] {
+                let [x, y, z] = clasp;
+                for i in -2..=2 {
+                    let f = z + 4. * i as f32;
+                    s.link(
+                        Cloth,
+                        [x + offset, y + 5.2, f],
+                        [x + offset + 0.6, y + 5.2, f + 2.],
+                        0.75,
+                        0.75,
+                    );
+                }
+            }
             s.block(
                 Stripe,
                 [clasp[0], clasp[1] + 5., clasp[2]],
@@ -70,6 +83,9 @@ impl Shape {
         self.link(Leather, a, b, r, r * 0.95);
         self.link(Grip, b, c, r * 0.96, r * 0.86);
         self.link(Leather, c, d, r * 0.88, r * 0.79);
+        let between = |t| Vec3::from(c).lerp(Vec3::from(d), t).to_array();
+        self.link(Grip, between(0.64), d, r * 0.84, r * 0.83);
+        self.link(Cloth, between(0.44), between(0.52), r * 0.88, r * 0.88);
     }
 
     pub(super) fn hands(&mut self, kit: Kit, s: Sockets) {
@@ -211,14 +227,25 @@ impl Shape {
                     ],
                     9.5,
                 );
-                self.block(Grip, [-w - 32., y - 17., p - 3.], [14., 22., 16.], 6.);
+                let pad = [-w - 32., y - 17. - (i as f32 - 1.5).abs() * 2., p - 3.];
+                self.rotate(pad, Quat::from_rotation_z(-0.42), |s| {
+                    s.block(Grip, pad, [15., 23., 17.], 6.);
+                    for offset in [-4., 0., 4.] {
+                        s.block(
+                            Dark,
+                            [pad[0] - 6., pad[1] + offset, pad[2]],
+                            [4., 2., 11.],
+                            0.88,
+                        );
+                    }
+                });
             }
             self.finger(
                 [
                     [-w - 8., y - 21., f - 38.],
-                    [-w - 14., y + 4., f - 20.],
-                    [-w - 8., y + 17., f + 8.],
-                    [-w + 1., y + 20., f + 36.],
+                    [-w - 11., y + 1., f - 18.],
+                    [-w - 6., y + 9., f + 12.],
+                    [-w + 1., y + 10., f + 39.],
                 ],
                 12.,
             );

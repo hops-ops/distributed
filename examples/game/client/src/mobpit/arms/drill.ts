@@ -1,0 +1,307 @@
+// The Warden is a private practice opponent, as in Meridian. The room
+// still accepts the player's shots and throws. Constrain our hit tests to
+// their *reported* paths, so the Warden cannot be hit through solid cover.
+import type { ArmsHit, GunfireEvent, ThrownEvent } from '#mobpit';
+import { ROOM_SIZE } from '../client.ts';
+import { fit } from './attachments.ts';
+import { type feedback, scene } from './feedback.ts';
+import { distance, type V3 } from './flight.ts';
+import { damageAt, isGun, loadoutAt } from './loadouts.ts';
+import { LIVE, READY, ROUND, OVER } from './match.ts';
+import { MOVES } from './moves.ts';
+import { type Fire } from './recap.ts';
+import { meetShape, partClass, PART_ZONE, regions, type Part } from './regions.ts';
+import { clear, solid } from './sight.ts';
+import { BURST, exposure, grenade, harm, kindOf, LIFT, SMOKE } from './thrown.ts';
+import { flyRound, TIERS, Warden, WardenLog, type Player, type V } from './warden.ts';
+import { NODES, YARD, YARD_ZONE } from './yard-site.ts';
+
+const ID = 0x3fffffff;
+const triple = (p: V): V3 => [p.x, p.y, p.z];
+export const world = ([x, y, z]: V3): V3 => [YARD.zoneX * ROOM_SIZE + x, YARD.zoneY * ROOM_SIZE + y, z];
+const unblocked = (a: V3, b: V3) => solid(scene(world(a)), scene(world(b)));
+const sight = (a: V, b: V) => clear(scene(world(triple(a))), scene(world(triple(b))));
+type Options = {
+	fx: ReturnType<typeof feedback>;
+	seed: number;
+	tier: number;
+	log: WardenLog;
+	entity: number;
+	tally(f: Fire): void;
+	ready(): void;
+};
+type Score = [number, number];
+const contact = (at: V3, target: number, damage: number, part: Part, down: boolean): ArmsHit => ({
+	x: at[0],
+	y: at[1],
+	z: at[2],
+	nx: 0,
+	ny: 0,
+	nz: 1,
+	round: 0,
+	kind: 5,
+	material: 5,
+	damage,
+	target,
+	zone: PART_ZONE[part],
+	down
+});
+
+export class Drill {
+	readonly options: Options;
+	readonly brain: Warden;
+	readonly scores: Score = [0, 0];
+	readonly shots: Score = [0, 0];
+	readonly hits: Score = [0, 0];
+	readonly name: string;
+	phase = READY;
+	round = 1;
+	health = 100;
+	elapsed = 0;
+	left = 2.5;
+	took = 2;
+	finished = false;
+	#sinceHurt = 0;
+	#flash = 0;
+	#foot = 0;
+	#fired = false;
+	#facing = 0;
+	#struck = new Set<number>();
+	constructor(options: Options, p: Player) {
+		this.options = options;
+		this.brain = new Warden({ nodes: NODES, floor: YARD.floor, sight, seed: options.seed, tier: options.tier });
+		this.name = 'Warden ' + TIERS[options.tier].rank;
+		this.#reset(p);
+	}
+	#reset(p: Player) {
+		this.options.ready();
+		this.health = 100;
+		this.phase = READY;
+		this.left = 2.5;
+		this.#sinceHurt = this.#foot = this.#flash = 0;
+		this.#struck.clear();
+		this.#fired = false;
+		this.brain.place(p);
+	}
+	#finish(side: number) {
+		this.took = side;
+		if (side < 2) this.scores[side]++;
+		if (this.scores.includes(3)) {
+			this.phase = OVER;
+			this.left = 7;
+			this.options.log.record({
+				tier: this.options.tier,
+				won: side === 0,
+				rounds: this.scores,
+				seconds: this.elapsed,
+				shots: this.shots,
+				hits: this.hits,
+				at: Date.now()
+			});
+		} else {
+			this.phase = ROUND;
+			this.left = 3.2;
+		}
+	}
+	#hit(at: V3, points: number, part: Part, fire: Fire, shot = false) {
+		const damage = Math.min(this.brain.hp, Math.max(1, Math.round(points)));
+		const down = this.brain.hurt(damage, part);
+		const h = contact(at, ID, damage, part, down);
+		if (shot) this.hits[0]++;
+		this.options.fx.contacts(YARD_ZONE, [h], true);
+		this.options.tally({ ...fire, hits: [h] });
+		if (down) this.#finish(0);
+	}
+	// The room sends the complete beam or each ballistic contact, in
+	// order. A pass through a crate resumes at its exit, at reduced power.
+	shot(g: GunfireEvent) {
+		if (this.phase !== LIVE || g.by !== this.options.entity) return;
+		if (g.step === 0) {
+			this.shots[0]++;
+			this.#fired = true;
+			this.#struck.delete(g.shot);
+		}
+		const weapon = loadoutAt(g.slot);
+		if (!isGun(weapon)) return;
+		const kit = fit(weapon, g.parts);
+		const b = this.brain;
+		const shape = regions('standing', 1.74, b.face);
+		const paths = new Map<number, { p: V3; d: number; power: number }>();
+		for (const h of g.hits) {
+			const path = paths.get(h.round) ?? { p: triple(g), d: 0, power: 1 };
+			const q = triple(h),
+				n = distance(q, path.p);
+			if (h.kind === 7) path.power *= Math.max(0, 1 - 50 / Math.max(1, kit.penetration));
+			else if (n > 1e-4 && this.phase === LIVE) {
+				const dir = q.map((x, i) => (x - path.p[i]) / n) as V3;
+				const met = meetShape(shape, [b.x, b.y, YARD.floor], path.p, dir, n);
+				if (met) {
+					const at = path.p.map((x, i) => x + dir[i] * met.t) as V3;
+					const points = damageAt(kit, path.d + met.t, partClass(met.part)) * path.power;
+					this.#hit(at, points, met.part, g, !this.#struck.has(g.shot));
+					this.#struck.add(g.shot);
+					paths.delete(h.round);
+					continue;
+				}
+			}
+			paths.set(h.round, { p: q, d: path.d + n, power: path.power });
+		}
+	}
+	blast(g: ThrownEvent) {
+		if (g.by !== this.options.entity || g.what !== BURST || g.kind === SMOKE || this.phase !== LIVE) return;
+		const b = this.brain;
+		const item = grenade(kindOf(g.kind));
+		const hit = exposure(
+			[g.x, g.y, g.z + LIFT],
+			[b.x, b.y, YARD.floor],
+			regions('standing', 1.74, b.face),
+			item.radius,
+			unblocked
+		);
+		if (hit)
+			this.#hit([b.x, b.y, YARD.floor + 1], harm(item, hit.distance), hit.part, { ...g, slot: 0, weapon: 'Grenade' });
+	}
+	bash(p: Player) {
+		const b = this.brain;
+		const angle = Math.atan2(b.y - p.y, b.x - p.x) - p.facing;
+		if (this.phase !== LIVE || Math.cos(angle) < Math.cos(MOVES.strikeArc)) return;
+		const hit = exposure(
+			[p.x, p.y, p.z + p.height * 0.7],
+			[b.x, b.y, YARD.floor],
+			regions('standing', 1.74, b.face),
+			MOVES.strikeReach + 0.25,
+			unblocked
+		);
+		if (hit)
+			this.#hit([b.x, b.y, YARD.floor + 1], MOVES.strikePoints, hit.part, {
+				...p,
+				by: this.options.entity,
+				slot: 0,
+				hits: [],
+				weapon: 'Bash'
+			});
+	}
+	step(dt: number, p: Player) {
+		if (this.finished) return;
+		this.left -= dt;
+		this.elapsed += dt;
+		this.#flash = Math.max(0, this.#flash - dt);
+		if (this.left <= 0) {
+			if (this.phase === OVER) {
+				this.finished = true;
+				return;
+			}
+			if (this.phase === ROUND) {
+				if (this.took < 2) this.round++;
+				this.#reset(p);
+			} else if (this.phase === READY) {
+				this.phase = LIVE;
+				this.left = 90;
+			} else this.#finish(this.health > this.brain.hp ? 0 : this.health < this.brain.hp ? 1 : 2);
+		}
+		if (this.phase !== LIVE) return;
+		this.#sinceHurt += dt;
+		if (this.#sinceHurt > 4.5) this.health = Math.min(100, this.health + 22 * dt);
+		const b = this.brain,
+			{ fx, entity, tally } = this.options;
+		const before = b.drawn;
+		p = { ...p, health: this.health, firing: this.#fired };
+		this.#fired = false;
+		const out = b.step(dt, p, true);
+		const pos = world([b.x, b.y, YARD.floor + 1.32]);
+		this.#foot += Math.hypot(b.drawn.x - before.x, b.drawn.y - before.y);
+		if (this.#foot > 1.56) {
+			fx.placed('step', pos, 0, 0.82);
+			this.#foot = 0;
+		}
+		for (const c of out.calls) {
+			fx.placed('call', pos, c.call === 'reload' ? 1 : 0, 0.78);
+			if (c.call === 'reload') fx.placed('magout', pos);
+		}
+		for (const r of out.rounds) {
+			this.#flash = 0.09;
+			this.shots[1]++;
+			const path = flyRound(
+				r,
+				(from, dir, length) => {
+					const t = fx.trace(world(triple(from)), triple(dir), length);
+					return t < length ? { t } : undefined;
+				},
+				p
+			);
+			const q = path.path[path.path.length - 1];
+			const met = path.strike;
+			let hit: ArmsHit;
+			if (met) {
+				const damage = Math.min(this.health, b.wound(r, met.part, path.flown, path.share));
+				this.health -= damage;
+				this.hits[1]++;
+				this.#sinceHurt = 0;
+				hit = contact(q, entity, Math.round(damage), met.part, this.health <= 0);
+			} else hit = { ...contact(q, 0, 0, 'torso', false), kind: 1, material: 0 };
+			const report: GunfireEvent = {
+				...r.from,
+				dx: r.dir.x,
+				dy: r.dir.y,
+				dz: r.dir.z,
+				step: 0,
+				slot: 4,
+				source: '',
+				parts: 0,
+				shot: this.shots[1],
+				by: ID,
+				hits: [hit]
+			};
+			fx.gunfire(report, YARD_ZONE);
+			tally(report);
+			if (this.health <= 0) {
+				this.#finish(1);
+				break;
+			}
+		}
+		this.#facing = b.face;
+	}
+	actor() {
+		const b = this.brain;
+		const pitch = Math.round((Math.max(-1.5, Math.min(1.5, b.aim)) + 1.5) * 85);
+		const arms =
+			4 | (b.shouldered ? 1 << 12 : 0) | (3 << 15) | (pitch << 18) | (this.#flash ? 3 << 26 : 0) | (b.reload ? 1 << 28 : 0);
+		return {
+			k: 'range-warden',
+			kind: 'player' as const,
+			avatar: 0,
+			rx: YARD.zoneX,
+			ry: YARD.zoneY,
+			x: b.drawn.x,
+			y: b.drawn.y,
+			z: YARD.floor,
+			face: b.face,
+			vx: b.speed * Math.cos(this.#facing),
+			vy: b.speed * Math.sin(this.#facing),
+			hp: b.hp,
+			tier: 0,
+			mine: false,
+			dead: b.hp <= 0,
+			arms,
+			ammo: 3 << 28
+		};
+	}
+	diagnostics() {
+		const b = this.brain;
+		return {
+			x: b.x,
+			y: b.y,
+			z: YARD.floor,
+			hp: b.hp,
+			doing: b.doing,
+			visible: b.clear,
+			tier: this.options.tier,
+			phase: this.phase,
+			shots: this.shots,
+			hits: this.hits,
+			health: this.health,
+			round: this.round,
+			score: this.scores
+		};
+	}
+}

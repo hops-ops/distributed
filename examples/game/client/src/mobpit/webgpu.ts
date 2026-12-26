@@ -35,6 +35,7 @@ import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
+import { destination, trainingZone } from './arms/yard-site.ts';
 import { fieldArms } from './arms/field-arms.ts';
 import { HabitatSound } from './habitat-sound.ts';
 import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
@@ -65,6 +66,7 @@ const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
 type PitView = HabitatRenderer & PiecesView & {
+	setRange(tick: number, fallen: number): void;
 	setFirearm(json: string): void;
 	firearmStats(): Uint32Array;
 	wardrobeCatalog(): string;
@@ -114,14 +116,16 @@ type RendererGlue = {
 	default: () => Promise<unknown>;
 	prepareAvatars?: PrepareAvatars;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
-	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean): Promise<PitView> };
+	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number): Promise<PitView> };
 };
 
 const params = new URLSearchParams(location.search);
-const forcedZone = host?.zone ?? params.get('zone') ?? undefined;
-const habitats = params.get('world') === 'habitats';
+const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? undefined;
+const practiceIndex = { field: 0, yard: 1, range: 2 }[destination(forcedZone)];
+const training = practiceIndex !== 0;
+const habitats = !training && params.get('world') === 'habitats';
 const closeOrbit = habitats && params.get('camera') === 'close';
-let initialYaw = host ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
+let initialYaw = host || training ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
 const storedName = (() => {
 	try {
 		return localStorage.getItem('game-demos.name') ?? undefined;
@@ -132,7 +136,7 @@ const storedName = (() => {
 const name = params.get('name') ?? storedName;
 const pinContent = !host && params.has('old');
 const WAKE_KEY = 'game-demos.mobpit.wake';
-const wakeInitial = (() => {
+const wakeInitial = !training && (() => {
 	try {
 		return localStorage.getItem(WAKE_KEY) !== 'off';
 	} catch {
@@ -285,7 +289,7 @@ async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; vi
 		throw new Error(`WebGPU renderer failed to load: ${String(error)}`);
 	}
 	try {
-		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
+		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex);
 		return { step: glue.pitStepFields, view, glue };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
@@ -692,7 +696,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	const arms = fieldArms({
-		pit, canvas, signal, params, view: () => view, effect, sound: field?.sound ?? new HabitatSound(signal),
+		pit, canvas, signal, params, travel: !host, view: () => view, effect, sound: field?.sound ?? new HabitatSound(signal),
 		audio: field?.audio, paused: () => paused() || !!living?.browsing(),
 		reduced: () => reduceMotion.matches
 	});
@@ -770,7 +774,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			}));
 			return;
 		}
-		if (arms.active) {
+		if (arms.active || arms.pending) {
 			fireQueued = false;
 			clickFrom = undefined;
 			pit.noteArrivalInput(client.sendInput(arms.step(input, body)));
@@ -1007,6 +1011,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const renderStart = performance.now();
 		// Movement follows the network clock even when a frame takes over 50 ms.
 		// Water contacts need the actual interval between these actor samples.
+		const warden = arms.updatePractice(now, dt, me);
+		if (warden && !arms.hiddenBySmoke(warden)) drawn.push(warden);
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
 		stones.refresh(view, rendered, now);
@@ -1179,7 +1185,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				if (stopped) return;
 				view.dispose();
 				releaseRenderer();
-				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
+				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex);
 				activeView = view;
 				if (stopped) { releaseRenderer(); return; }
 				view.setCamera(camera[0], camera[1], camera[2]);
