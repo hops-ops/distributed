@@ -662,6 +662,7 @@ pub(super) async fn material(
         include_str!("climate.wgsl"),
         include_str!("stone.wgsl"),
         include_str!("sight.wgsl"),
+        include_str!("ruin/cut.wgsl"),
         include_str!("ruin/stones.wgsl"),
         include_str!("ruin/rubble.wgsl"),
         include_str!("ruin/ashlar.wgsl"),

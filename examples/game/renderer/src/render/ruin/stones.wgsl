@@ -33,6 +33,12 @@ struct Cut {
     // To the eye, and how large a pixel is there (m).
     away:f32,
     pixel:f32,
+    // Which way the eye is: along both sides of the face, and out of it.
+    eye:vec3<f32>,
+    // Its place in the room, only for what the weather brings.
+    place:vec3<f32>,
+    // Its height in the building, for what was laid down level (m).
+    level:f32,
 };
 struct Finish {
     color:vec3<f32>,
@@ -43,6 +49,8 @@ struct Finish {
     metal:f32,
 };
 var<private> face:vec3<f32>;
+// The two sides of a face and the way out of it, as the eye sees them.
+var<private> frame:mat3x3<f32>;
 var<private> rough:f32;
 var<private> metal:f32;
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
@@ -53,6 +61,65 @@ fn joint(c:Cut,wide:f32)->f32{
 }
 // How visible something of that size still is.
 fn fine(c:Cut,size:f32)->f32{return 1.-smoothstep(.3,.9,c.pixel/size);}
+// Noise that fades to its mean before it is finer than a pixel.
+fn detail(c:Cut,q:vec3<f32>,size:f32)->vec3<f32>{
+    let share=fine(c,size);
+    if share<=0. {return vec3(.5);}
+    return mix(vec3(.5),grains(q,size),share);
+}
+// Small holes, a few large and most of them tiny: how deep it is there (m).
+// `size` is how far apart they are.
+fn pocks(c:Cut,q:vec3<f32>,size:f32,often:f32)->f32{
+    let share=fine(c,.3*size);
+    if share<=0. {return 0.;}
+    let hole=strewn(q,size);
+    let wide=size*(.04+.24*hole.y*hole.y*hole.y);
+    return .6*wide*(1.-smoothstep(.3,1.,hole.x/wide))*step(hole.z,often)*share;
+}
+// How much of a pixel lies less than `wide` from a line that is `far` away.
+fn covers(c:Cut,far:f32,wide:f32)->f32{
+    let h=.5*c.pixel;
+    return clamp((min(far+h,wide)-max(far-h,-wide))/c.pixel,0.,1.);
+}
+// To the edge of a face whose corners have worn round, from a place on it.
+fn rim(half:vec2<f32>,on:vec2<f32>,worn:f32)->f32{
+    let far=abs(half-abs(on));
+    let turn=max(vec2(worn)-far,vec2(0.));
+    return select(min(far.x,far.y),worn-length(turn),min(turn.x,turn.y)>0.);
+}
+// The mortar between two pieces. It lies behind their faces, so one sees it
+// from aside less than from in front, and their edges cast a shadow on it.
+struct Bed {
+    // How much of the pixel it fills.
+    fill:f32,
+    // From there to the worn edge of the piece (m).
+    edge:f32,
+    // How far it stands out, less than 0 (m).
+    relief:f32,
+};
+struct Ditch {on:vec2<f32>,half:vec2<f32>,deep:f32,wide:f32,worn:f32,fill:f32,pixel:f32};
+var<private> ditch:Ditch;
+fn mortar(c:Cut,wide:f32,deep:f32,worn:f32)->Bed{
+    let here=rim(c.half,c.on,worn);
+    let near=1.-smoothstep(.5,1.6,c.pixel/wide);
+    let on=c.on-c.eye.xy/max(c.eye.z,.3)*deep*near;
+    let there=rim(c.half,on,worn);
+    let over=covers(c,here,wide);
+    let fill=over*mix(1.,covers(c,there,wide),near);
+    // Between the two one looks at the side of the piece.
+    let side=clamp((wide-here)/max(there-here,1.e-4),0.,1.)*(over-fill);
+    let round=1.-smoothstep(0.,worn,here-wide);
+    ditch=Ditch(on,c.half,deep,wide,worn,fill,c.pixel);
+    return Bed(fill,here-wide,-deep*(fill+side)*fine(c,3.*wide)-.35*worn*round*round*fine(c,worn));
+}
+fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
+    if ditch.fill<=0. || light_type(i)!=0. {return color;}
+    let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz*frame;
+    let at=ditch.on+l.xy/max(l.z,.08)*ditch.deep;
+    let edge=rim(ditch.half,at,ditch.worn)-ditch.wide;
+    let soft=.0012+.5*ditch.pixel;
+    return color*(1.-ditch.fill*smoothstep(-soft,soft,edge));
+}
 fn finish(c:Cut,material:i32)->Finish{
     switch material {
         case 0,1,3: {return ashlar(c,material);}
@@ -72,6 +139,16 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let close=1.-smoothstep(12.,34.,away);
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
     let v=s.view_position;
+    let side=code/8192-1;
+    let q=vec3(s.uv,s.uv1.x);
+    let on=select(select(q.xy,q.xz,side==1),q.yz,side==0);
+    // How the place on the face changes with the place in the view.
+    let out=normalize(s.normal);
+    let dx=dpdx(v); let dy=dpdy(v);
+    let r=cross(dy,out); let t=cross(out,dx);
+    let turn=select(-1.,1.,dot(dx,r)>0.);
+    let ox=dpdx(on); let oy=dpdy(on);
+    frame=mat3x3(normalize(turn*(r*ox.x+t*oy.x)+vec3(1.e-12)),normalize(turn*(r*ox.y+t*oy.y)+vec3(0.,1.e-12,0.)),out);
     // Whoever is in the house sees its room, and not only a hole in its roof.
     let hero=indoors(vec3(climate.wonder.z,climate.house[1].x-1.,climate.wonder.w));
     let room=hero*(1.-smoothstep(2.7,3.4,length(v.xy)))*smoothstep(.2,1.1,climate.edge.z+v.z)*step(.25,climate.edge.z);
@@ -92,14 +169,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // How well moss takes hold.
     var bed=1.;
     if dressed {
-        let side=code/8192-1;
-        let q=vec3(s.uv,s.uv1.x);
-        var on=q.xy;
-        if side==0 {on=q.yz;} else if side==1 {on=q.xz;}
         let gap=s.uv2-abs(on);
         let paint=(code%8192)/32;
         let material=(code%8192)%32;
-        let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,paint,fresh,up,high,inside,away,pixel);
+        let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,paint,fresh,up,high,inside,away,pixel,-v/away*frame,s.position,s.color.g);
         look=finish(cut,material);
         bed=select(.35,1.,material==0||material==1||material==3||material==5||material==6);
     } else {
@@ -123,7 +196,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     color*=1.-.38*settled.y;
     rough=mix(rough,.42,.75*settled.y);
     let n=normalize(normalize(s.normal)+(u.view*vec4(look.tilt,0.)).xyz);
-    face=stone_face(n,s.view_position,relief,1.);
+    let lean=turn*(dpdxFine(relief)*r+dpdyFine(relief)*t)/max(abs(dot(dx,r)),1.e-12);
+    face=normalize(n-lean*min(1.,1.6/max(length(lean),1.e-6)));
     let snow=settled.x*smoothstep(.35,.80,s.local_normal.y+.12*grit);
     rough=mix(rough,.80,snow);
     return vec4(mix(color,vec3(.79,.87,.95),.94*snow),1.);
@@ -134,4 +208,27 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     result.normal=face*select(-1.,1.,dot(s.normal,input.normal)>=0.);
     result.roughness=rough;
     return without_sky(s,result,.6);
+}
+// Where rain runs down a wall: 1 on the streaks that it blackened.
+fn soot(c:Cut)->f32{
+    let wide=grains(c.place*vec3(1.,.55,1.),1.9);
+    let run=grains(c.place*vec3(1.,.07,1.)+vec3(0.,.02*wide.y,0.),.13);
+    return smoothstep(.50,.78,.55*wide.x+.45*run.x)*(1.-c.inside);
+}
+// Crusts of lichen: each grew around the place where it began, and the oldest
+// ones have died off in the middle. The last number is how much they cover.
+fn lichen(c:Cut,q:vec3<f32>,much:f32)->vec4<f32>{
+    if much<=0. || c.inside>.99 {return vec4(0.);}
+    let torn=detail(c,q,.011);
+    let dust=detail(c,q.yzx,.0032);
+    let spot=strewn(q,.085);
+    let far=spot.x/.085+.10*(torn.x-.5)+.05*(dust.x-.5);
+    let size=.05+.40*spot.y*spot.y;
+    let disc=step(1.-much,spot.w)*(1.-smoothstep(size-.05,size,far));
+    let old=smoothstep(.16,.34,size)*(1.-smoothstep(.35,.95,far/size));
+    let crumbs=smoothstep(.60,.72,dust.y*.5+torn.y*.5+.22*(much-.6));
+    var color=mix(vec3(.330,.340,.300),vec3(.520,.525,.480),torn.z);
+    color=mix(color,vec3(.330,.300,.095),step(.84,spot.z));
+    let there=max(disc*(1.-.65*old)*(.45+.55*dust.z),.6*crumbs*much);
+    return vec4(color*(.80+.40*dust.x),there*(1.-c.inside)*(1.-c.fresh));
 }
