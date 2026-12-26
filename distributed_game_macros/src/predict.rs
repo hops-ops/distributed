@@ -80,7 +80,7 @@ fn referenced(arg: &FnArg, what: &str) -> syn::Result<Type> {
 pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
     let root = runtime()?;
     let sig = &function.sig;
-    if !sig.generics.params.is_empty() || sig.asyncness.is_some() || sig.unsafety.is_some() {
+    if !sig.generics.params.is_empty() || sig.asyncness.is_some() || matches!(sig.safety, syn::Safety::Unsafe(_)) {
         return Err(syn::Error::new(
             sig.span(),
             "a predicted step must be a plain, non-generic, synchronous fn",

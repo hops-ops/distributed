@@ -745,7 +745,7 @@ pub(crate) fn expand_sourced(attr: TokenStream2, item: TokenStream2) -> syn::Res
                     if !matches!(
                         method.sig.inputs.first(),
                         Some(FnArg::Receiver(receiver))
-                            if receiver.reference.is_some() && receiver.mutability.is_some()
+                            if matches!(receiver.kind, syn::ReceiverKind::Reference(_, _, Some(_)))
                     ) {
                         return Err(syn::Error::new_spanned(
                             &method.sig,

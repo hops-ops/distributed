@@ -279,7 +279,7 @@ pub(crate) fn take(method: &mut ImplItemFn) -> syn::Result<Option<CommandMethod>
     }
     if !matches!(
         method.sig.inputs.first(),
-        Some(FnArg::Receiver(receiver)) if receiver.reference.is_some() && receiver.mutability.is_some()
+        Some(FnArg::Receiver(receiver)) if matches!(receiver.kind, syn::ReceiverKind::Reference(_, _, Some(_)))
     ) {
         return Err(syn::Error::new_spanned(
             &method.sig,
