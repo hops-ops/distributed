@@ -11,7 +11,7 @@
 //! | 3 `pillar` | 100 + i | x y r (global) |
 //! | 4 `pit`    | 900 | pending committed backlog tickMs tickMaxMs kills (global) |
 //!
-//! The room's mobs come from its seeded layout ([`pit_room`]: tiers and
+//! The room's mobs come from its seeded layout ([`rooms::pit_room`]: tiers and
 //! homes); the rest of a room is the Arena floor with a doorway in the
 //! middle of each wall. The rooms tile one continuous world (room `(x, y)`
 //! at `(x, y) × ROOM_SIZE`): a doorway is a passage the predicted step walks
@@ -62,9 +62,9 @@ use distributed_game::{
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
 use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
-    self as rooms, admissible_with_open, borough_of, hood_of, pair_shard, parse_room, pit_room,
-    pit_world, room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn, PitRoomContext,
-    PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, BOSS_TIER,
+    self as rooms, admissible_with_open, borough_of, hood_of, pair_shard, parse_room, pit_world,
+    room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn, PitRoomContext, PitRoomFn,
+    RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, BOSS_TIER,
     GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR, LAYER_PIECE,
 };
 use game_sim::mobpit::{
@@ -3088,10 +3088,10 @@ impl Zone for MobPit {
             x: room.room.0,
             y: room.room.1,
         };
-        let layout = pit_room(&context);
-        let pillars = Pillar::of(&layout.obstacles);
         let movement = RoomMovement::new(context);
-        let landscape = landscape::Landscape::new(context, &layout, &movement, ctx.unix_ms());
+        let layout = movement.layout();
+        let pillars = Pillar::of(&layout.obstacles);
+        let landscape = landscape::Landscape::new(context, layout, &movement, ctx.unix_ms());
         ctx.set_colliders(movement.colliders());
         let mut mobs: Vec<Mob> = layout
             .mobs

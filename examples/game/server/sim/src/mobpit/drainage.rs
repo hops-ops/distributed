@@ -2,6 +2,7 @@
 //! terrain mesh, vegetation and water all read the same half-metre samples.
 use super::*;
 use distributed_game_world::water::{self, Basin, Inlet, WaterSample};
+use std::rc::Rc;
 
 /// Low water datum and the maximum fluvial incision. The continental
 /// shelf continues below the streams and pools feeding it.
@@ -434,12 +435,34 @@ struct Relief {
     levels: Vec<Footing>,
 }
 impl Relief {
+    /// Adjacent surveys share six of their nine rooms. These are seeded
+    /// support heights, before any player excavations or building damage.
+    /// Keep the five-by-five window and its one-room apron in bounded slots.
+    fn shared(seed: u32, cell: Cell) -> Rc<Self> {
+        type Entry = Option<((u32, Cell), Rc<Relief>)>;
+        thread_local! {
+            static CACHE: RefCell<[Entry; 64]> = const { RefCell::new([const { None }; 64]) };
+        }
+        let index = (cell.0.rem_euclid(8) + 8 * cell.1.rem_euclid(8)) as usize;
+        let key = (seed, cell);
+        if let Some((_, relief)) =
+            CACHE.with_borrow(|entries| entries[index].clone().filter(|e| e.0 == key))
+        {
+            return relief;
+        }
+        let relief = Rc::new(Self::new(seed, cell));
+        CACHE.with_borrow_mut(|entries| entries[index] = Some((key, Rc::clone(&relief))));
+        relief
+    }
+
     fn new(seed: u32, cell: Cell) -> Self {
         let apron = tidal_apron(seed, cell);
-        let levels = room_obstacles(seed, cell)
-            .1
+        let obstacles = room_obstacles(seed, cell).1;
+        let hills = room_hills(seed, cell);
+        let flat = ramp_and_platform_circles(seed, cell);
+        let levels = obstacles
             .iter()
-            .zip(footing_levels(seed, cell))
+            .zip(footing_levels(seed, cell, &obstacles, &hills, &flat))
             .map(|(o, level)| Footing {
                 center: [o.x, o.y],
                 radius: o.r + 1.,
@@ -451,9 +474,9 @@ impl Relief {
             city: super::city::block(seed, cell).is_some(),
             open: open_sides(seed, cell),
             apron,
-            hills: room_hills(seed, cell),
+            hills,
             holes: room_holes(seed, cell),
-            flat: ramp_and_platform_circles(seed, cell),
+            flat,
             levels,
         }
     }
@@ -515,7 +538,7 @@ impl Relief {
 pub(super) struct Catchment {
     seed: u32,
     cell: Cell,
-    relief: [Relief; 9],
+    relief: [Rc<Relief>; 9],
     inlets: [Option<Inlet>; 4],
 }
 
@@ -525,7 +548,7 @@ impl Catchment {
             seed,
             cell,
             relief: std::array::from_fn(|i| {
-                Relief::new(seed, offset(cell, (i as i32 % 3 - 1, i as i32 / 3 - 1)))
+                Relief::shared(seed, offset(cell, (i as i32 % 3 - 1, i as i32 / 3 - 1)))
             }),
             inlets: DOORWAYS.map(|(_, step)| inlet(seed, cell, step)),
         }

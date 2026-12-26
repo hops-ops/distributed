@@ -85,6 +85,30 @@ pub fn building(seed: u32, room: (i32, i32)) -> Option<Site> {
 /// Dry and level ground for a building. What keeps one away may depend on the
 /// trenches of a room, and those make way for this.
 pub(super) fn lot(seed: u32, room: (i32, i32)) -> Option<Site> {
+    // Ramps, trenches, homes and obstacles all reserve the same footprint.
+    // A dry-site survey can sample hundreds of points. Cache failed lots
+    // as well, since those check the most candidates.
+    type Lot = ((u32, (i32, i32)), Option<Site>);
+    thread_local! {
+        static LOTS: [std::cell::Cell<Option<Lot>>; 16] = const {
+            [const { std::cell::Cell::new(None) }; 16]
+        };
+    }
+    let key = (seed, room);
+    let index = (room.0.rem_euclid(4) + 4 * room.1.rem_euclid(4)) as usize;
+    LOTS.with(|lots| {
+        if let Some((found, site)) = lots[index].get() {
+            if found == key {
+                return site;
+            }
+        }
+        let site = survey_lot(seed, room);
+        lots[index].set(Some((key, site)));
+        site
+    })
+}
+
+fn survey_lot(seed: u32, room: (i32, i32)) -> Option<Site> {
     let what = kind(seed, room).filter(|&what| what != Building::Wall)?;
     if !super::settled(seed, room)
         || super::portal::temple(room)

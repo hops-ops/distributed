@@ -451,7 +451,10 @@ fn pit_streams() -> Vec<Stream> {
     // the shared prediction, targeting and floor caches.
     for (name, cuts) in [
         ("Coppercross drive through a dry crater", road.cuts().pack()),
-        ("Coppercross drive after a fresh market observation", Vec::new()),
+        (
+            "Coppercross drive after a fresh market observation",
+            Vec::new(),
+        ),
     ] {
         streams.push(Stream {
             name: name.into(),

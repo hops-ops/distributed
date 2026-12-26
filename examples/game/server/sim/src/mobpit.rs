@@ -398,8 +398,8 @@ impl RoomMovement {
     // touching the permanent colliders (including the extra aiming barriers).
     fn permanent(context: PitRoomContext) -> Self {
         let at = (context.x, context.y);
-        let ground = room_bed(context.seed, at);
         let layout = pit_room(&context);
+        let ground = room_bed(context.seed, at, &layout.ramps, &layout.platforms);
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
         });
@@ -484,6 +484,11 @@ impl RoomMovement {
         Some((portal.to, portal.through(seed, (x, y), s)?))
     }
 
+    /// The static layout used to build this room's movement and sight lines.
+    pub fn layout(&self) -> &PitRoomLayout {
+        &self.layout
+    }
+
     pub fn sites(&self) -> living::Sites {
         self.sites
     }
@@ -505,7 +510,7 @@ impl RoomMovement {
     /// Reuse the same bed the player stands on, including the overlap.
     pub fn colliders(&self) -> Colliders {
         let PitRoomContext { seed, x, y } = self.context;
-        add_room_solids(seed, (x, y), self.ground.clone(), self.sites)
+        add_room_solids(seed, (x, y), self.ground.clone(), self.sites, &self.layout)
     }
 
     /// A room to cast rays in, as far as a client has been told about it: its
@@ -2150,25 +2155,34 @@ fn ramp_and_platform_circles(seed: u32, room: (i32, i32)) -> Vec<(f32, f32, f32)
 pub fn obstacle_levels(seed: u32, room: (i32, i32)) -> Vec<f32> {
     let upland = upland::upland(seed, room);
     let obstacles = room_obstacles(seed, room).1;
-    footing_levels(seed, room)
-        .into_iter()
-        .zip(obstacles)
-        .map(|(level, o)| level + upland.at(o.x, o.y))
-        .collect()
+    footing_levels(
+        seed,
+        room,
+        &obstacles,
+        &room_hills(seed, room),
+        &ramp_and_platform_circles(seed, room),
+    )
+    .into_iter()
+    .zip(obstacles)
+    .map(|(level, o)| level + upland.at(o.x, o.y))
+    .collect()
 }
 
 /// The same levels over the datum, without the mountain beneath them.
-fn footing_levels(seed: u32, room: (i32, i32)) -> Vec<f32> {
-    let hills = room_hills(seed, room);
-    let flat = ramp_and_platform_circles(seed, room);
-    let obstacles = room_obstacles(seed, room).1;
+fn footing_levels(
+    seed: u32,
+    room: (i32, i32),
+    obstacles: &[Obstacle],
+    hills: &[Hill],
+    flat: &[(f32, f32, f32)],
+) -> Vec<f32> {
     let mut levels: Vec<f32> = obstacles
         .iter()
         .map(|o| {
             if hills.is_empty() {
                 0.0
             } else {
-                hill_height(&hills, &flat, o.x, o.y) * wall_fade(o.x, o.y)
+                hill_height(hills, flat, o.x, o.y) * wall_fade(o.x, o.y)
             }
         })
         .collect();
@@ -2206,7 +2220,7 @@ fn footing_levels(seed: u32, room: (i32, i32)) -> Vec<f32> {
         let r = o.r + 1.;
         let wall = arena::HALF - o.x.abs().max(o.y.abs()) - r;
         let mut limit = (wall * drainage::GRADE + BASIN.minimum()).max(0.);
-        for &(x, y, radius) in &flat {
+        for &(x, y, radius) in flat {
             let reach = (distance(o.x - x, o.y - y) - r - radius).max(0.);
             limit = limit.min(reach * drainage::GRADE);
         }
@@ -2262,7 +2276,12 @@ pub fn room_terrain(seed: u32, room: (i32, i32)) -> Heightfield {
 /// What a player stands on in room `room`: its ramps and platforms over
 /// its terrain (the predicted step's ground).
 pub fn room_ground(seed: u32, room: (i32, i32)) -> Colliders {
-    let mut ground = room_bed(seed, room);
+    let mut ground = room_bed(
+        seed,
+        room,
+        &room_ramps(seed, room),
+        &room_platforms(seed, room),
+    );
     add_city(
         &mut ground,
         &city::solids(seed, room),
@@ -2280,11 +2299,11 @@ fn add_city(ground: &mut Colliders, solids: &[city::CitySolid], damage: &city::D
     }
 }
 
-fn room_bed(seed: u32, room: (i32, i32)) -> Colliders {
-    room_platforms(seed, room)
+fn room_bed(seed: u32, room: (i32, i32), ramps: &[Ramp], platforms: &[Platform]) -> Colliders {
+    platforms
         .iter()
         .map(Platform::collider)
-        .fold(ramp_colliders(&room_ramps(seed, room)), Colliders::with)
+        .fold(ramp_colliders(ramps), Colliders::with)
         .with_terrain(room_terrain(seed, room), LAYER_FLOOR)
 }
 
@@ -2505,7 +2524,13 @@ pub fn room_colliders(seed: u32, room: (i32, i32)) -> Colliders {
         x: room.0,
         y: room.1,
     });
-    add_room_solids(seed, room, movement.ground, movement.sites)
+    add_room_solids(
+        seed,
+        room,
+        movement.ground,
+        movement.sites,
+        &movement.layout,
+    )
 }
 
 fn add_room_solids(
@@ -2513,6 +2538,7 @@ fn add_room_solids(
     room: (i32, i32),
     mut ground: Colliders,
     sites: living::Sites,
+    layout: &PitRoomLayout,
 ) -> Colliders {
     for (p, r, top) in sites.ledge() {
         ground.push(Collider::cylinder(p, r, top).on_layers(LAYER_SOLID));
@@ -2525,26 +2551,26 @@ fn add_room_solids(
     // Use the same triangulated ground as movement and rendering. On flat
     // rooms and across missing samples, keep the original footing level.
     let mut colliders = ground;
-    for (o, footing) in room_obstacles(seed, room)
-        .1
-        .iter()
-        .zip(obstacle_levels(seed, room))
-    {
+    let mut fallback = None;
+    for (index, o) in layout.obstacles.iter().enumerate() {
         let center = [o.x, o.y];
         let level = colliders
             .terrain()
             .and_then(|t| t.height_at(center))
-            .map_or(footing, |(h, _)| h);
+            .map_or_else(
+                || fallback.get_or_insert_with(|| obstacle_levels(seed, room))[index],
+                |(h, _)| h,
+            );
         colliders
             .push(Collider::cylinder(center, o.r, level + OBSTACLE_HEIGHT).on_layers(LAYER_SOLID));
     }
-    for hole in room_holes(seed, room) {
+    for hole in &layout.holes {
         colliders.push(
             Collider::aabb([hole.x0, hole.y0], [hole.x1, hole.y1], 0.0).on_layers(LAYER_HOLE),
         );
     }
     let (h, t, d) = (arena::HALF, WALL_THICKNESS, DOOR_HALF);
-    let open = open_sides(seed, room);
+    let open = layout.open;
     let upland = upland::upland(seed, room);
     // Each wall has its laser barrier on the same footprint. On a slope it
     // is a row of short pieces, each as high as its upper end.

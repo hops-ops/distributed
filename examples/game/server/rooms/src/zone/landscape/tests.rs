@@ -11,7 +11,7 @@ fn patch(x: i32, y: i32, second: u32) -> Landscape {
     let movement = RoomMovement::new(context);
     Landscape::new(
         context,
-        &pit_room(&context),
+        movement.layout(),
         &movement,
         u64::from(second) * 1000,
     )
@@ -1026,7 +1026,7 @@ fn ignition_uses_the_tree_fuel_weather_instead_of_the_room_centre() {
     let survey = patch(-12, 14, start);
     let ctx = survey.context;
     let point = survey.sites.tree.unwrap();
-    let base = living::fuel_moisture(pit_room(&ctx).biome);
+    let base = living::fuel_moisture(rooms::pit_room(&ctx).biome);
     let permissible = |point, time| {
         living::fuel_weather(&ctx, point, time)
             .ignition_block(base, base)
@@ -1916,7 +1916,7 @@ fn a_laser_on_paving_or_bare_ground_cannot_ignite_other_fuel_in_its_cell() {
     use rooms::roads::{settlement_recipes, RoadNetwork};
 
     let mut land = patch(-12, 18, START + 50);
-    let layout = pit_room(&land.context);
+    let layout = rooms::pit_room(&land.context);
     let movement = RoomMovement::new(land.context);
     let terrain = movement.terrain();
     let recipes = settlement_recipes(&land.context, &layout, &terrain, false);
