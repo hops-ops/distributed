@@ -422,7 +422,8 @@ impl Avatar {
                 } else {
                     8.
                 },
-            stowed: pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5,
+            stowed: entity.drive != 0
+                || (pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5),
         };
         self.dress(scene, outfit)?;
         let armed = outfit.kit.has(SWORD);
@@ -449,7 +450,11 @@ impl Avatar {
             length,
         );
         scene.get_mut(self.mount).map_err(error)?.quaternion =
-            Quaternion::from_rotation_y(self.motion.heading);
+            Quaternion::from_rotation_y(if entity.drive != 0 {
+                f64::from(entity.face)
+            } else {
+                self.motion.heading
+            });
         let clock = f64::from(pose[0][0]);
         let [_, dead, phase, _] = pose[2].map(f64::from);
         let (attack, time) = self.motion.slash();
@@ -529,6 +534,9 @@ impl Avatar {
             flying,
             surface,
         )?;
+        if let Some(kind) = game_sim::mobpit::street::Drive(entity.drive).kind() {
+            self.travel.ride(scene, kind, entity.ride)?;
+        }
         self.twist.apply(scene)?;
         self.trail
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;

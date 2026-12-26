@@ -404,3 +404,156 @@ impl Side {
         )
     }
 }
+
+impl Travel {
+    /// Solve hands on the turning bars and feet on the moving crank in
+    /// Vesper's local +Z frame. Body measurements belong to the outfit.
+    /// Dividing the contact targets by the model scale keeps different
+    /// length limbs on the same footrests.
+    pub(super) fn ride(
+        &self,
+        scene: &mut Scene,
+        kind: game_sim::mobpit::street::Kind,
+        ride: crate::traffic::Ride,
+    ) -> Result<(), String> {
+        use crate::traffic::{handles, seat};
+        use game_sim::mobpit::street::Kind;
+        let [width, height, depth] = self.stature;
+        let frame = |x: f64, y: f64, z: f64| Vector3::new(-z / width, y / height, x / depth);
+        let [x, y, _] = seat(kind).map(f64::from);
+        let effort = f64::from(ride.effort);
+        let phase = f64::from(ride.crank);
+        let coast = ride.speed.abs() as f64;
+        let roll = Quaternion::from_rotation_z(-f64::from(ride.lean));
+        let board = kind == Kind::Skateboard;
+        let blades = kind == Kind::Skates;
+        let (seat, pitch, twist) = if board {
+            (
+                frame(0., 0.967 - 0.06 * phase.sin().abs() * effort, 0.),
+                0.18,
+                0.89,
+            )
+        } else if blades {
+            (
+                frame(
+                    0.,
+                    0.908 + 0.037 * (phase * 2.).sin() * effort,
+                    0.091 * phase.sin() * effort,
+                ),
+                0.33,
+                0.16 * phase.sin() * effort,
+            )
+        } else {
+            (
+                frame(x, y + 0.104, 0.),
+                if kind == Kind::Moped { 0.102 } else { 0.371 },
+                0.,
+            )
+        };
+        let pitch = pitch - f64::from(ride.pitch);
+        let upper = Quaternion::from_rotation_y(twist) * Quaternion::from_rotation_x(pitch);
+        let hips = scene.get_mut(self.hips).map_err(super::error)?;
+        hips.position = roll * seat;
+        hips.quaternion = roll * upper;
+        hips.matrix_world_needs_update = true;
+        let mut joint = |id, q| -> Result<(), String> {
+            let n = scene.get_mut(id).map_err(super::error)?;
+            n.quaternion = q;
+            n.matrix_world_needs_update = true;
+            Ok(())
+        };
+        for id in self.spine {
+            joint(id, Quaternion::IDENTITY)?;
+        }
+        joint(self.neck, Quaternion::from_rotation_x(-pitch * 0.46))?;
+        joint(
+            self.head,
+            Quaternion::from_rotation_y(-twist * 0.94 + f64::from(ride.turn) * 0.43)
+                * Quaternion::from_rotation_x(-pitch * 0.37),
+        )?;
+        for side in &self.sides {
+            let right = -side.sign;
+            let flat = (self.rest + side.bind.socket + side.bind.thigh + side.bind.shin).y;
+            let lift = flat * height;
+            let foot = match kind {
+                Kind::Bicycle => frame(
+                    -0.098 + right * 0.149 * phase.sin(),
+                    0.313 + lift + right * 0.149 * phase.cos(),
+                    right * 0.157,
+                ),
+                Kind::Motorcycle | Kind::Moped => {
+                    let stopped = if right < 0. {
+                        (1. - coast).clamp(0., 1.)
+                    } else {
+                        0.
+                    };
+                    frame(
+                        0.011 - stopped * 0.14,
+                        0.291 * (1. - stopped) + lift,
+                        right * (0.213 + 0.1 * stopped),
+                    )
+                }
+                Kind::Skateboard => {
+                    let push = if right > 0. { effort } else { 0. };
+                    frame(
+                        -right * 0.188 - 0.331 * phase.sin() * push,
+                        lift + 0.113 + (phase.cos() * 0.133 - 0.028).max(-0.109) * push,
+                        0.18 * push,
+                    )
+                }
+                Kind::Skates => {
+                    let [x, y, z] = ride.stride(right as f32).map(f64::from);
+                    frame(x - 0.066, y + lift + 0.113, z + right * 0.119)
+                }
+                _ => return Ok(()),
+            };
+            let [thigh, shin, ankle] = side.bind.solve(foot, 0., seat, upper);
+            joint(side.leg, thigh)?;
+            joint(side.knee, shin)?;
+            joint(
+                side.foot,
+                if board {
+                    ankle * Quaternion::from_rotation_y(0.87)
+                } else {
+                    ankle
+                },
+            )?;
+            let target = if blades {
+                frame(
+                    -0.151 + 0.379 * phase.sin() * right * effort,
+                    0.975 + 0.14 * (phase * 2.).cos() * effort,
+                    0.457 * right,
+                )
+            } else if board {
+                frame(
+                    -right * 0.486,
+                    1.075 + 0.13 * right * phase.cos() * effort,
+                    0.144 * right - 0.16,
+                )
+            } else {
+                let [x, y, z] = handles(kind).map(f64::from);
+                let front = kind.chassis().axles as f64 * 0.5;
+                let (s, c) = (ride.turn as f64).sin_cos();
+                frame(
+                    front + c * (x - front - 0.017) + s * z * right,
+                    y + 0.024,
+                    c * z * right - s * (x - front),
+                )
+            };
+            let reach = upper.inverse() * (target - seat) - side.socket;
+            let (u, f) = bend(
+                side.upper.length(),
+                side.fore.length() + 0.072,
+                reach,
+                Vector3::new(side.sign * 0.64, -1., -0.3),
+            );
+            let arm = Quaternion::from_rotation_arc(side.upper.normalize(), u);
+            let fore = Quaternion::from_rotation_arc(side.fore.normalize(), f);
+            joint(side.shoulder, Quaternion::IDENTITY)?;
+            joint(side.arm, arm)?;
+            joint(side.elbow, arm.inverse() * fore)?;
+            joint(side.hand, Quaternion::IDENTITY)?;
+        }
+        Ok(())
+    }
+}

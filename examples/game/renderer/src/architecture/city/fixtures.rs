@@ -134,7 +134,7 @@ pub(super) fn place(m: &mut Architecture, near: bool) {
                                 let u = (i as f32 * 4. + (j % 3) as f32 - 7.) * 0.034;
                                 let y = 2.171 + (2. - (j / 3) as f32) * 0.035;
                                 let v = z + sign * 0.079;
-                                let a = x + sign * u;
+                                let a = x - sign * u;
                                 m.face_as(
                                     &[
                                         [a - 0.0171, y + 0.0176, v],

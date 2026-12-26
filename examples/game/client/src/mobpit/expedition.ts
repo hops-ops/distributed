@@ -58,6 +58,7 @@ export type ExpeditionInfo = {
 type Scene = {
 	observeLife(packet: string): void;
 	worldInfo(): string;
+	streetRide(): string | undefined;
 	setCamera(alpha: number, beta: number, radius: number): void;
 	forwardX(): number;
 	forwardY(): number;
@@ -75,7 +76,7 @@ function landmark(place: Place, info: ExpeditionInfo): string {
 	if (frozen > 0.24) return 'Icy falls';
 	return flow > 0.67 ? 'Swollen falls' : flow < 0.26 ? 'Spring trickle' : 'Waterfall';
 }
-type Player = { rx: number; ry: number; x: number; y: number; dead: boolean };
+type Player = { rx: number; ry: number; x: number; y: number; dead: boolean; vx?: number; vy?: number; drive?: number };
 
 export function expedition(params: URLSearchParams, signal: AbortSignal, catalogue: () => string, paused?: () => boolean) {
 	const layer = document.createElement('div');
@@ -89,6 +90,14 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 			<div class="field-temperature"><i></i></div>
 		</div>
 		<div class="field-depth" hidden></div>
+		<div class="field-wheels" hidden>
+			<div><strong></strong><span></span><output></output><small>km/h</small></div>
+			<div class="wheel-gauge"><i></i></div>
+			<div class="wheel-keys">
+				<div><b>W S</b> Drive / reverse</div><div><b>A D</b> Steer</div>
+				<div><b>Space</b> Brake</div><div><b>E</b> Handbrake</div>
+			</div>
+		</div>
 		<button class="field-use" type="button" hidden></button>
 		<button class="field-dive" type="button" hidden>Hold to dive</button>`;
 	document.body.append(layer);
@@ -100,6 +109,12 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 	const reading = work.querySelector('output')!;
 	const gauge = work.querySelector('i')!;
 	const depth = layer.querySelector<HTMLElement>('.field-depth')!;
+	const panel = layer.querySelector<HTMLElement>('.field-wheels')!;
+	const rideName = panel.querySelector('strong')!;
+	const speed = panel.querySelector('output')!;
+	const gear = panel.querySelector('span')!;
+	const needle = panel.querySelector('i')!;
+	const handbrake = panel.querySelector<HTMLElement>('.wheel-keys > :last-child')!;
 	const dive = layer.querySelector<HTMLButtonElement>('.field-dive')!;
 	const bearing = layer.querySelector<HTMLElement>('.field-bearing')!;
 	const arrow = bearing.querySelector('svg')!;
@@ -195,6 +210,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 		read() { return info; },
 		refresh(view: Scene, rendered: readonly RenderedEntity[], me: Player | undefined, now: number) {
 			if (me === undefined) {
+				panel.hidden = true;
 				seeds.update(undefined, '', true);
 				return;
 			}
@@ -245,7 +261,25 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 					turn = false;
 					if (message.hidden && !me.dead) announce('No nearby fire in sight');
 				}
-				const action = info.action ?? '';
+				const ride = view.streetRide();
+				const driving = !!me.drive && !!ride && !me.dead;
+				const metres = Math.hypot(me.vx ?? 0, me.vy ?? 0);
+				panel.hidden = !driving;
+				if (driving) {
+					const angle = (((me.drive ?? 0) >>> 8) & 16383) * Math.PI / 8192;
+					const forward = Math.cos(angle) * (me.vx ?? 0) + Math.sin(angle) * (me.vy ?? 0);
+					const motor = ride === 'Car' || ride === 'Truck';
+					rideName.textContent = ride;
+					speed.textContent = String(Math.round(metres * 3.6)).padStart(2, '0');
+					gear.textContent = forward < -0.15 ? 'R' : forward > 0.15 ? 'D' : 'P';
+					panel.classList.toggle('braking', !!((me.drive ?? 0) & (1 << 29)));
+					needle.style.transform = 'scaleX(' + Math.min(1, metres / 16).toFixed(3) + ')';
+					handbrake.hidden = !motor;
+				}
+				const enclosed = ride === 'Car' || ride === 'Truck';
+				const action = !ride ? info.action ?? ''
+					: driving ? metres > 0.65 ? '' : enclosed ? 'F  Get out' : 'F  Get off'
+					: (enclosed ? 'F  Drive ' : 'F  Ride ') + ride.toLowerCase();
 				work.hidden = !info.smithing || !info.stage || me.dead;
 				if (!work.hidden) {
 					const cooling = info.stage === 2 || info.stage === 5;

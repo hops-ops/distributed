@@ -40,6 +40,7 @@ pub(super) struct Environment {
     pub grass: grass::Grass,
     pub ground: Arc<Material>,
     pub armor: Arc<Material>,
+    pub traffic: Arc<Material>,
     pub warning: Arc<Material>,
     pub water: water::WaterRenderer,
     pub cascades: cascade::CascadeRenderer,
@@ -324,6 +325,7 @@ impl Environment {
                 .await
                 .map_err(|e| e.to_string())?,
         ));
+        let traffic = traffic::material(gpu, &field).await?;
         let mut warning = MeshBasicMaterial::default();
         warning.properties.vertex_colors = true;
         warning.properties.transparent = true;
@@ -405,6 +407,7 @@ impl Environment {
             submerged: None,
             ground: Arc::new(Material::Standard(ground)),
             armor: Arc::new(Material::Standard(armor)),
+            traffic,
             warning: Arc::new(Material::Basic(warning)),
             water,
             fire,

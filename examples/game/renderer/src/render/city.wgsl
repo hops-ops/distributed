@@ -53,10 +53,10 @@ fn street(p:vec2<f32>,apron:vec2<f32>,c:vec3<f32>)->vec3<f32>{
     // colour. Polished wheel paths and old utility patches catch the rain.
     let tracks=city_line(abs(lane-1.49)-.766,.153,.18)*smoothstep(3.5,6.3,along);
     let seam=city_line(q.x-1.78-.073*(weather-.5)-.06*stone,.013,aa);
-    let patch=city_box(p-vec2(-1.87,10.42)+.055*(porous-.5),vec2(.53,1.683),aa);
+    let repair=city_box(p-vec2(-1.87,10.42)+.055*(porous-.5),vec2(.53,1.683),aa);
     let tar=.8+.16*cloud+.13*weather+.097*porous+.251*stone+.211*fines;
     var wearing=mix(vec3(.184,.195,.207),vec3(.227,.214,.196),dirt)*tar;
-    wearing*=1.-.14*tracks-.17*patch-.29*seam*smoothstep(7.,10.,along);
+    wearing*=1.-.14*tracks-.17*repair-.29*seam*smoothstep(7.,10.,along);
     wearing=mix(wearing,c*.49,.17);
     // Brushed bands at the crossings and intermittent chalk-white lane
     // dividers. Paint abrades fastest on the wheel paths.

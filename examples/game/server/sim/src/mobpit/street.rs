@@ -21,7 +21,7 @@ const FORMAT: u8 = 1;
 
 /// Stable within one 25-block district. Several car bodies can share the
 /// same handling without losing their paint or identity on a crossing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Car,
     Truck,

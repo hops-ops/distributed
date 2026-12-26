@@ -92,6 +92,8 @@ type PitView = HabitatRenderer & PiecesView & {
 	grassStats?(): Uint32Array;
 	landscapeStats(): Float32Array;
 	skiffStats(): Float64Array;
+	streetRide(): string | undefined;
+	streetStats(): Uint32Array;
 	triangles(): number;
 	sync(json: string, elapsedMs: number): void;
 	render(dtMs: number): void;
@@ -497,7 +499,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host ? undefined : 'WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation.',
+		hint: host ? undefined : 'WASD move · F use or ride · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation.',
 		client,
 		...hudOptions
 	});
@@ -791,8 +793,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const sample = sampler.sample();
 		const travel = living?.sample();
 		if (sample.fire) fireQueued = true;
-		const move = cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
-		const body = playerFields({ fields: client.predicted() ?? {} });
+		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
+		// Drivers send steering and pedal axes in chassis space. Rotating
+		// the camera to check a cross street must leave the tyres alone.
+		const move = body.drive ? sample : cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
 		let input: PitInput = {
 			mx: toAxis(move.x),
 			my: toAxis(move.y),
@@ -819,7 +823,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			pit.noteArrivalInput(client.sendInput(exclusive));
 			return;
 		}
-		if (paused() || travel?.sowing || living?.browsing()) fireQueued = false;
+		if (body.drive || paused() || travel?.sowing || living?.browsing()) fireQueued = false;
 		if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
 			// AIM also determines eye vs hip origin for simultaneous shots.
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);

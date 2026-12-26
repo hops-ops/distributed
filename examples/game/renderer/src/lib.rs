@@ -130,6 +130,8 @@ mod secondary;
 #[cfg(any(target_arch = "wasm32", test))]
 mod sky_model;
 #[cfg(any(target_arch = "wasm32", test))]
+mod traffic;
+#[cfg(any(target_arch = "wasm32", test))]
 mod twist;
 #[cfg(any(target_arch = "wasm32", test))]
 mod wardrobe;

@@ -63,6 +63,7 @@ mod star;
 mod surf;
 mod temple;
 mod tracks;
+mod traffic;
 mod tree_cover;
 mod vista;
 mod water;
@@ -82,7 +83,7 @@ pub fn start() {
     console_error_panic_hook::set_once();
 }
 
-/// One predicted tick. State is `x y vx vy dash cd z vz air buf held`.
+/// One predicted tick. State is `x y vx vy dash cd z vz air buf held ambient travel drive`.
 /// Input is `mx my buttons yaw pitch shot delayMs`.
 ///
 /// # Errors
@@ -175,6 +176,31 @@ impl PitRenderer {
             player.count(&mut stats);
         }
         stats.to_vec()
+    }
+
+    /// The controlled or nearest usable ride. The simulation checks actual
+    /// reach and ground contact again when it receives the command.
+    #[wasm_bindgen(js_name = streetRide)]
+    pub fn street_ride(&self) -> Option<String> {
+        self.inner.borrow().street.name.map(str::to_owned)
+    }
+
+    /// Parked and occupied vehicles, residents, walkers, local drive word,
+    /// distinct outfits and residents currently on the Vesper rig.
+    #[wasm_bindgen(js_name = streetStats)]
+    pub fn street_stats(&self) -> Vec<u32> {
+        let inner = self.inner.borrow();
+        let mut stats = inner.street.stats.to_vec();
+        stats.push(
+            inner
+                .bodies
+                .iter()
+                .filter(|(key, body)| {
+                    key.starts_with("street/") && body.avatar.as_ref().is_some_and(|a| a.visible)
+                })
+                .count() as u32,
+        );
+        stats
     }
 
     /// Pin Babylon alpha/beta/radius and clear inertial orbit.
@@ -1083,6 +1109,8 @@ struct RoomChunk {
     ruin: Option<ruin::Ruin>,
     city: crate::architecture::city::State,
     city_grid: Option<Object3D>,
+    parking: game_sim::mobpit::street::Parking,
+    residents: Vec<crate::traffic::neighbours::Person>,
     refresh: bool,
     context: PitRoomContext,
     layout: PitRoomLayout,
@@ -1683,6 +1711,7 @@ struct Body {
 
 struct Inner {
     clock: life::Clock,
+    street: traffic::Street,
     vessels: Vec<surf::VesselFrame>,
     audio_velocity: [f32; 2],
     diving: f64,
@@ -1840,6 +1869,7 @@ impl Inner {
             roofed: 0.,
             boom_scale: 1.,
             flight_camera: Default::default(),
+            street: Default::default(),
             dive_boom: None,
             news: HashMap::new(),
             told: Default::default(),
@@ -1994,6 +2024,10 @@ impl Inner {
                 } else {
                     Vec::new()
                 };
+                if !room.layout.city.is_empty() {
+                    room.parking =
+                        game_sim::mobpit::street::Parking::read(&room.context, &news.parking);
+                }
                 if !room.layout.city.is_empty() && room.city.damage.bytes() != news.city {
                     let damage = city::Damage::read(&news.city);
                     if self.news.contains_key(&at) {
@@ -2315,6 +2349,15 @@ impl Inner {
             structure: None,
             tree_cover: None,
             avalanche: crate::fissure::Avalanche::new(&ctx, &layout, &ground),
+            parking: game_sim::mobpit::street::Parking::read(
+                &ctx,
+                self.news.get(&(x, y)).map_or(&[], |n| n.parking.as_slice()),
+            ),
+            residents: if layout.city.is_empty() {
+                Vec::new()
+            } else {
+                crate::traffic::neighbours::population(&ctx)
+            },
             layout,
             settlement: None,
             placements: Vec::new(),
@@ -2336,7 +2379,8 @@ impl Inner {
     }
 
     fn sync(&mut self, json: &str, elapsed_ms: f64) -> Result<(), String> {
-        let drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
+        let mut drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
+        self.street_frame(&mut drawn, elapsed_ms)?;
         self.vessels.clear();
         if let Some(env) = &mut self.environment {
             env.water.begin_contacts(elapsed_ms);
@@ -2366,7 +2410,11 @@ impl Inner {
                 self.audio_velocity = [entity.vx, entity.vy];
                 entity.k = String::from("controlled");
             }
-            if entity.kind != "player" && entity.kind != "mob" && entity.kind != "ghost" {
+            if entity.kind != "player"
+                && entity.kind != "mob"
+                && entity.kind != "ghost"
+                && entity.kind != "resident"
+            {
                 continue;
             }
             seen.insert(entity.k.clone());
@@ -2546,7 +2594,7 @@ impl Inner {
             } else {
                 None
             };
-            let bar = if ghost {
+            let bar = if ghost || entity.kind == "resident" {
                 None
             } else {
                 let group = self.gpu.scene_mut().insert(NodeKind::Group);
@@ -2625,7 +2673,8 @@ impl Inner {
             .bodies
             .get_mut(&entity.k)
             .ok_or_else(|| format!("missing body {}", entity.k))?;
-        let hide = entity.mine && self.first_person;
+        let driving = game_sim::mobpit::street::Drive(entity.drive).kind();
+        let hide = (entity.mine && self.first_person) || driving.is_some_and(|d| d.enclosed());
         if mob && person {
             let shown = body.raider.drive(
                 crate::raider::Seen {
@@ -2653,7 +2702,7 @@ impl Inner {
         let skinned = player && near && !hide;
         // First person, distant peers and the asset-loading fallback all
         // share this older blade. Respect the same confirmed hand slot.
-        let sword = Kit(entity.gear.unwrap_or_default()).has(SWORD);
+        let sword = driving.is_none() && Kit(entity.gear.unwrap_or_default()).has(SWORD);
         if skinned && body.avatar.is_none() {
             if let Some(models) = &self.avatars {
                 body.avatar = Some(models.spawn(
@@ -3903,7 +3952,12 @@ impl Inner {
             self.follow
         } else {
             let height = if self.environment.is_some() {
-                self.follow.y - 0.45 - self.diving * 0.36 + self.roofed * 1.25
+                let lift = match self.street.current.kind() {
+                    Some(game_sim::mobpit::street::Kind::Truck) => 0.95,
+                    Some(_) => 0.27,
+                    _ => 0.,
+                };
+                self.follow.y - 0.45 - self.diving * 0.36 + self.roofed * 1.25 + lift
             } else {
                 0.0
             };
@@ -3915,7 +3969,8 @@ impl Inner {
         };
         if self.first_person {
             self.dive_boom = None;
-            let eye = target + Vector3::new(0.0, EYE - 1.2 - self.diving * 0.88, 0.0);
+            let eye =
+                target + self.street.eye() + Vector3::new(0.0, EYE - 1.2 - self.diving * 0.88, 0.0);
             let flat = self.look_pitch.cos();
             let dir = Vector3::new(
                 self.look_yaw.cos() * flat,
@@ -4149,6 +4204,9 @@ impl Inner {
     }
 
     fn look(&mut self, dx: f64, dy: f64) {
+        if self.street.current.id() != 0 && dx.abs() + dy.abs() > 0.01 {
+            self.street.manual = 1.2;
+        }
         if self.first_person {
             self.look_yaw -= dx * 0.0025;
             self.look_pitch = (self.look_pitch - dy * 0.0025).clamp(-1.3, 1.3);
@@ -4163,6 +4221,9 @@ impl Inner {
     // a 0.9 inertia factor at 60Hz. Keep the outstanding displacement in
     // world units so the same gesture feels the same at 60 or 120Hz.
     fn drag(&mut self, dx: f64, dy: f64) {
+        if self.street.current.id() != 0 {
+            self.street.manual = 1.7;
+        }
         self.orbit_pending.x -= dx * 0.01;
         self.orbit_pending.y += dy * 0.01;
     }
@@ -4408,6 +4469,8 @@ struct Drawn {
     travel: u8,
     #[serde(default)]
     drive: u32,
+    #[serde(skip)]
+    ride: crate::traffic::Ride,
     #[serde(default)]
     ambient: u32,
     #[serde(default)]
