@@ -119,8 +119,20 @@ impl ChunkGrid {
 
     /// `(x, y)` in `chunk`'s local frame (origin at the west-south corner).
     pub fn local_of(&self, chunk: ChunkCoord, x: f32, y: f32) -> (f32, f32) {
-        let (ox, oy) = self.origin_of(chunk);
-        (x - ox, y - oy)
+        // Keep the same precision as axis_chunk until the final cast.
+        let local = |world: f32, origin: f32, index: i32| {
+            let size = f64::from(self.chunk_size);
+            let offset = f64::from(world) - f64::from(origin) - f64::from(index) * size;
+            if offset < size && offset as f32 == self.chunk_size {
+                self.chunk_size.next_down()
+            } else {
+                offset as f32
+            }
+        };
+        (
+            local(x, self.origin_x, chunk.x),
+            local(y, self.origin_y, chunk.y),
+        )
     }
 
     /// Zone id of `chunk` (`{prefix}.{x}.{y}`).
@@ -445,11 +457,20 @@ mod tests {
             ChunkGridError::OutOfRange
         );
         // A representable extreme still maps, and the local frame stays inside.
-        let last = wide.chunk_at(32.0 * (i32::MAX as f32 - 1.0), 0.0);
-        if let Ok(chunk) = last {
-            let (lx, _) = wide.local_of(chunk, 32.0 * (i32::MAX as f32 - 1.0), 0.0);
-            assert!(lx >= 0.0 && lx < wide.chunk_size);
-        }
+        let x = (32.0 * i32::MAX as f32).next_down();
+        let last = wide.chunk_at(x, 0.0).unwrap();
+        assert_eq!(last.x, i32::MAX - 127);
+        assert_eq!(wide.local_of(last, x, 0.0), (0., 0.));
+    }
+
+    #[test]
+    fn fractional_chunks_keep_local_positions_inside_the_selected_chunk() {
+        let grid = ChunkGrid::new(0.1).unwrap();
+        let chunk = grid.chunk_at(2., -2.).unwrap();
+        assert_eq!(chunk, ChunkCoord::new(19, -20));
+        let (x, y) = grid.local_of(chunk, 2., -2.);
+        assert!((0.0..grid.chunk_size).contains(&x));
+        assert!((0.0..grid.chunk_size).contains(&y));
     }
 
     #[test]

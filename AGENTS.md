@@ -28,6 +28,19 @@ This project tracks its work in GitKB; see `.kb/AGENTS.md` for that workflow.
 | `docs/` | Guides (`docs/guides/`), contracts (`docs/*.md`), design notes (`docs/design/`), review snapshots (`docs/reviews/`). |
 | `scripts/` | CI and local helpers: OIDC stacks, celld, the wasm32 check, the docs path check. |
 
+## Mob Pit renderer
+
+Target **three-rs-wasm on WebGPU** for Mob Pit features, fixtures, debugging
+and release checks. Run `examples/game/run.sh test-streaming` for doorway
+changes. Verify that the browser stayed on WebGPU. Leave the legacy Babylon
+fallback alone unless the user explicitly requests work on it.
+
+For living terrain, open `/pit?world=habitats` after signing in. For a
+reproducible grass check use Wildflower Meadow in the standalone atlas
+(`/mobpit/webgpu/?world=habitats&zone=pit.2.-7&grass=lush&camera=close`).
+Confirm visible blades and a positive `window.mobpit.renderer.grassStats()[4]`
+before reporting grass as verified. The grid route cannot verify habitats.
+
 ## Rust
 
 From the repository root:
