@@ -475,3 +475,114 @@ async fn replaying_the_saga_stream_reproduces_fan_out_state() {
         "the compensated saga cancelled its timeout"
     );
 }
+
+struct ResolveTimeout;
+
+impl SagaDefinition for ResolveTimeout {
+    const SAGA_TYPE: &'static str = "test.resolve_timeout";
+    const REPLY_TO: &'static str = "resolve-timeout";
+    const TIMEOUT_COMMAND: &'static str = StartMatch::TIMEOUT_COMMAND;
+    const MAX_COMPENSATION_ATTEMPTS: u32 = 1;
+    type Data = Vec<String>;
+
+    fn steps() -> &'static [SagaStep] {
+        StartMatch::steps()
+    }
+
+    fn action(step: &str, id: &str, data: &Self::Data) -> Result<SagaAction, SagaError> {
+        if step == "reserve" && data.first().is_some_and(|item| item == "fan-out") {
+            return StartMatch::action(step, id, &super::fan_out_tests::data(2));
+        }
+        Ok(SagaCommand::json("party", step, data)?.into())
+    }
+
+    fn compensation(
+        _: &str,
+        _: usize,
+        id: &str,
+        _: &Self::Data,
+    ) -> Result<Option<SagaCommand>, SagaError> {
+        SagaCommand::json("party", "resolve", &id).map(Some)
+    }
+
+    fn on_compensation_succeeded(
+        _: &str,
+        _: usize,
+        data: &mut Self::Data,
+        output: &[u8],
+    ) -> super::CompensationFollowUp {
+        data.push(String::from_utf8_lossy(output).into_owned());
+        if output == b"committed" {
+            super::CompensationFollowUp::ResumeForward
+        } else {
+            super::CompensationFollowUp::Continue
+        }
+    }
+}
+
+#[tokio::test]
+async fn recovered_timeout_replays_and_can_compensate_again_with_one_attempt() {
+    let runner = SagaRunner::<_, ResolveTimeout, _>::with_clock(
+        InMemoryRepository::new(),
+        ManualClock::new(now()),
+    );
+    let start = runner.start("decision", vec![]).await.unwrap();
+    let mut saga = runner.get("decision").await.unwrap().unwrap();
+    let first = saga.time_out(&armed(&start).1, now()).unwrap();
+    runner.commit(&mut saga, &first).await.unwrap();
+    let reply = succeeded(&first.messages[0], "committed");
+    let resumed = runner.handle(&reply).await.unwrap();
+    let recovered = runner.get("decision").await.unwrap().unwrap();
+    assert_eq!(recovered.data(), &["committed"]);
+    assert_eq!(recovered.applied_steps(), ["reserve"]);
+    assert!(recovered.failure().is_none());
+
+    let second = runner
+        .handle(&failed(&resumed.messages[0], "full"))
+        .await
+        .unwrap();
+    assert_ne!(first.messages[0].id(), second.messages[0].id());
+    assert_eq!(
+        runner.handle(&reply).await.unwrap().outcome,
+        SagaOutcome::Duplicate
+    );
+    let mut late = reply;
+    late.message_id.push_str("-late");
+    assert_eq!(
+        runner.handle(&late).await.unwrap().outcome,
+        SagaOutcome::Ignored
+    );
+    let mut saga = runner.get("decision").await.unwrap().unwrap();
+    assert_eq!(
+        saga.time_out(&armed(&first).1, now()).unwrap().outcome,
+        SagaOutcome::Ignored
+    );
+    runner
+        .handle(&succeeded(&second.messages[0], "released"))
+        .await
+        .unwrap();
+    let done = runner.get("decision").await.unwrap().unwrap();
+    assert_eq!(done.data(), &["committed", "released"]);
+    assert_eq!(done.status(), SagaStatus::Compensated);
+}
+
+#[test]
+fn one_member_cannot_resume_a_rejected_fan_out() {
+    let mut saga = Saga::<ResolveTimeout>::new();
+    let start = saga
+        .start("partial", vec!["fan-out".into()], now())
+        .unwrap();
+    saga.handle(&failed(&start.messages[0], "rejected"), now())
+        .unwrap();
+    let undo = saga.time_out(&armed(&start).1, now()).unwrap();
+    let cursor = saga.cursor().cloned();
+    let reply = succeeded(&undo.messages[0], "committed");
+    assert!(matches!(
+        saga.handle(&reply, now()),
+        Err(SagaError::Definition(_))
+    ));
+    assert_eq!(saga.cursor(), cursor.as_ref());
+    assert_eq!(saga.data(), &["fan-out"]);
+    assert!(!saga.has_processed(&reply.message_id));
+    assert_eq!(saga.status(), SagaStatus::Compensating);
+}

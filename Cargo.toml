@@ -1,5 +1,5 @@
 [workspace]
-members = ["tests/common", "examples/quickstart", "examples/transactional-query", "distributed_macros", "distributed_cli", "distributed_game", "distributed_leaderboard", "distributed_game_macros", "tests/fixtures/renamed-dependency"]
+members = ["tests/common", "examples/quickstart", "examples/transactional-query", "distributed_macros", "distributed_cli", "domains/support/rust", "distributed_game", "distributed_leaderboard", "distributed_game_macros", "tests/fixtures/renamed-dependency"]
 exclude = ["tests/e2e-ui", "tests/celld/worker", "tests/celld/relay-worker", "tests/celld/alarm-worker", "tests/celld/fact-worker", "tests/celld/zone-worker", "tests/fixtures/wasm32-native-domain", "examples/game/server", "examples/game/renderer"]
 resolver = "2"
 
@@ -40,6 +40,7 @@ description = "CQRS/ES framework for Rust using Plain Old Rust Structs — appen
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
+exclude = ["/domains", "/js/ui"]
 keywords = ["event-sourcing", "cqrs", "ddd", "aggregate", "domain-driven-design"]
 categories = ["data-structures", "database"]
 

@@ -9,6 +9,7 @@ mod atlas;
 mod cli;
 mod client_compiler;
 pub mod contracts;
+pub mod domain_packages;
 mod game_client;
 mod game_wasm;
 mod generated_dir;

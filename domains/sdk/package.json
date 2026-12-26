@@ -1,0 +1,42 @@
+{
+  "name": "@hops-ops/distributed-domain-sdk",
+  "version": "0.1.0",
+  "description": "Build tools and UI bindings for standalone Distributed domains",
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "build.mjs",
+    "runtime",
+    "preview"
+  ],
+  "exports": {
+    ".": "./build.mjs",
+    "./runtime/*": "./runtime/*",
+    "./styles.css": "./runtime/styles.css",
+    "./preview": "./preview/server.mjs",
+    "./preview/client": "./preview/client.mjs"
+  },
+  "scripts": {
+    "prepack": "node stage.mjs",
+    "test": "node --test test.mjs pack.test.mjs",
+    "quality": "npm test"
+  },
+  "peerDependencies": {
+    "@sveltejs/package": "2.5.7",
+    "svelte": "^5.7.0",
+    "typescript": "^5.8.3"
+  },
+  "devDependencies": {
+    "@sveltejs/package": "2.5.7",
+    "svelte": "5.57.1",
+    "typescript": "5.8.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hops-ops/distributed.git",
+    "directory": "domains/sdk"
+  }
+}

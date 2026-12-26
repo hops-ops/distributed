@@ -804,6 +804,9 @@ fn discover_client_lifecycle(
             }
         }
         for document in client.documents {
+            if let Some(package) = crate::domain_packages::host::package_root(&document) {
+                sources.insert(Pattern::escape(&rooted(&format!("{package}/package.json"))));
+            }
             if CLIENT_TREES
                 .iter()
                 .any(|tree| Path::new(&document).starts_with(tree) && ui.join(tree).is_dir())
@@ -2361,12 +2364,16 @@ mod tests {
         );
 
         fs::write(ui.join(CLIENT_CONFIG), "").unwrap();
+        let package_file = "node_modules/@studio/inbox/dist/graphql/Inbox.graphql";
+        fs::create_dir_all(ui.join(package_file).parent().unwrap()).unwrap();
+        fs::write(ui.join(package_file), "query Inbox { inbox }").unwrap();
         fs::write(
             ui.join("distributed.clients.json"),
             inventory(serde_json::json!([
                 "queries/[id].graphql",
                 "queries/*/item.graphql",
-                "other/*.gql"
+                "other/*.gql",
+                package_file
             ])),
         )
         .unwrap();
@@ -2380,6 +2387,8 @@ mod tests {
                     "queries/[[]id[]].graphql*",
                     "queries",
                     "other",
+                    "node_modules/@studio/inbox/package.json",
+                    "node_modules/@studio/inbox/dist/graphql/Inbox.graphql*",
                 ]
                 .map(String::from)
             )

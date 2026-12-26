@@ -12,12 +12,14 @@ This project tracks its work in GitKB; see `.kb/AGENTS.md` for that workflow.
 |---|---|
 | `src/` | The `distributed` crate. `src/lib.rs` includes `README.md` as crate docs, so README Rust blocks are doctests. |
 | `distributed_macros/` | Proc macros, re-exported by `distributed`. Generated code names `distributed::…` paths, so it only works from another crate. |
-| `distributed_cli/` | The `distributed` CLI (`build`, `dev`, `describe`, `schema`, …) and its library. |
+| `distributed_cli/` | The `distributed` CLI (`build`, `dev`, `add`, `package`, `describe`, `schema`, …) and its library. |
 | `distributed_game/`, `distributed_game_macros/` | The multiplayer zone runtime. |
 | `distributed_leaderboard/` | Leaderboards as a projection target. |
 | `tests/common/` | Shared test support: fixtures (the Todo aggregate, ids, service guard) and the conformance suites every backend instantiates (repository, bus, lock, lease, schedule, GraphQL dialects). |
 | `tests/{core,gateway,graphql,observability,read_models,repositories,services,transports}/` | The eight integration test binaries of the `distributed` crate (`cargo test --test <name>`). |
 | `examples/quickstart/` | The no-Docker quickstart crate (workspace member). |
+| `domains/support/rust/` | Shared validation, clock, session and reference-surface helpers for standalone packages. |
+| `domains/sdk/` | Svelte package builder. Its prepack step takes the shared runtime and stylesheet from `js/ui/src/`. |
 | `js/` | `@hops-ops/distributed`, the JS/TS client. |
 | `tests/e2e-ui/` | The full-stack playground and template. Its own Cargo workspace and `Cargo.lock`. |
 | `tests/e2e-celld/` | The same application on celld cells. |
@@ -76,6 +78,13 @@ cd js
 npm ci
 npm run quality   # typecheck, generated-file check, tests, pack smoke test, publint
 ```
+
+## Domain package tooling
+
+Run `cargo test --locked -p distributed_cli --test domain_packages` for the
+CLI fixtures and `cargo test --locked -p distributed_domain_support --all-features`
+for the support crate. In `domains/sdk`, use Node 24 or newer and run
+`npm ci && npm run quality` to test the packed SDK with a Svelte consumer.
 
 ## The e2e-ui application
 

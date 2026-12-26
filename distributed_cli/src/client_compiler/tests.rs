@@ -4144,6 +4144,41 @@ fn generated_command_typescript_covers_typed_json_fields_and_no_input_wrappers()
 }
 
 #[test]
+fn command_documents_assert_the_exact_authorized_operation() {
+    let manifest = generated_command_types_manifest();
+    let assertion = ClientDocument::new(
+        "node_modules/@studio/tasks/dist/graphql/Import.graphql",
+        manifest["commands"][1]["operation"].as_str().unwrap(),
+    );
+    let generate = |documents| {
+        compile(ClientCompileInput::from_manifest_json(
+            manifest.clone(),
+            ClientSurfaceIdentity::role("user"),
+            documents,
+        ))
+    };
+
+    let project = generate(vec![assertion.clone()]).unwrap();
+    assert!(project.operations.is_empty());
+    assert!(project.islands.is_empty());
+    assert_golden("generated-commands.ts", file(&project, "commands.ts"));
+
+    let mut changed = assertion.clone();
+    changed.source = changed.source.replace("result summary tags", "result");
+    assert_eq!(
+        generate(vec![changed]).unwrap_err().code,
+        "client.operation.query_required"
+    );
+
+    let mut duplicate = assertion.clone();
+    duplicate.path = "another.graphql".into();
+    assert_eq!(
+        generate(vec![assertion, duplicate]).unwrap_err().code,
+        "client.operation.duplicate_name"
+    );
+}
+
+#[test]
 fn generated_command_namespaces_reject_prefix_collisions() {
     let mut value = generated_command_types_manifest();
     value["commands"][0]["name"] = json!("todo");

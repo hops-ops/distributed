@@ -1,0 +1,163 @@
+:root {
+  --dui-bg: #14111a;
+  --dui-surface: #1c1824;
+  --dui-surface-2: #262131;
+  --dui-border: #3a3348;
+  --dui-text: #f3eef8;
+  --dui-muted: #b3a9c2;
+  --dui-accent: #f0b429;
+  --dui-accent-2: #7dd3c7;
+  --dui-danger: #ff6b7a;
+  --dui-ok: #8fd18a;
+  --dui-away: #f0b429;
+  --dui-offline: #7d748c;
+  --dui-radius: 10px;
+  --dui-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  --dui-font: "Segoe UI", system-ui, sans-serif;
+  --dui-focus: 0 0 0 3px rgba(240, 180, 41, 0.45);
+}
+
+.dui {
+  color: var(--dui-text);
+  font: 14px/1.45 var(--dui-font);
+}
+
+.dui *,
+.dui *::before,
+.dui *::after {
+  box-sizing: border-box;
+}
+
+.dui-card {
+  background: var(--dui-surface);
+  border: 1px solid var(--dui-border);
+  border-radius: var(--dui-radius);
+  padding: 0.85rem 1rem;
+}
+
+.dui-btn {
+  appearance: none;
+  border: 1px solid var(--dui-border);
+  background: var(--dui-surface-2);
+  color: var(--dui-text);
+  border-radius: 8px;
+  padding: 0.4rem 0.75rem;
+  cursor: pointer;
+  font: inherit;
+}
+
+.dui-btn:hover:not(:disabled) {
+  border-color: var(--dui-accent);
+}
+
+.dui-btn:focus-visible,
+.dui-input:focus-visible,
+.dui-select:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  box-shadow: var(--dui-focus);
+}
+
+.dui-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dui-btn-primary {
+  background: var(--dui-accent);
+  color: #1a1408;
+  border-color: transparent;
+  font-weight: 650;
+}
+
+.dui-btn-danger {
+  border-color: var(--dui-danger);
+  color: var(--dui-danger);
+}
+
+.dui-input,
+.dui-select,
+.dui-textarea {
+  width: 100%;
+  background: var(--dui-bg);
+  color: var(--dui-text);
+  border: 1px solid var(--dui-border);
+  border-radius: 8px;
+  padding: 0.45rem 0.65rem;
+  font: inherit;
+}
+
+.dui-muted { color: var(--dui-muted); }
+.dui-error { color: var(--dui-danger); margin: 0.4rem 0 0; }
+.dui-row { display: flex; gap: 0.6rem; align-items: center; }
+.dui-stack { display: grid; gap: 0.65rem; }
+.dui-badge {
+  display: inline-flex;
+  min-width: 1.2rem;
+  justify-content: center;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: var(--dui-danger);
+  color: white;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.dui-dot {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 50%;
+  display: inline-block;
+  background: var(--dui-offline);
+  box-shadow: 0 0 0 2px var(--dui-surface);
+}
+.dui-dot[data-status="online"] { background: var(--dui-ok); }
+.dui-dot[data-status="away"] { background: var(--dui-away); }
+.dui-dot[data-status="offline"] { background: var(--dui-offline); }
+
+.dui-progress {
+  height: 0.55rem;
+  background: var(--dui-surface-2);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.dui-progress > span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--dui-accent-2), var(--dui-accent));
+}
+
+.dui-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.dui-table th,
+.dui-table td {
+  text-align: left;
+  padding: 0.4rem 0.35rem;
+  border-bottom: 1px solid var(--dui-border);
+}
+
+.dui-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(4.4rem, 1fr));
+  gap: 0.45rem;
+}
+.dui-slot {
+  min-height: 4.4rem;
+  border: 1px dashed var(--dui-border);
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--dui-bg);
+  padding: 0.3rem;
+  text-align: center;
+}
+
+.dui-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}

@@ -180,41 +180,52 @@ jobs:
 
 ## npm release setup
 
-Version tags publish `@hops-ops/distributed` from [`js/`](../../js/) to npm and
-GitHub Packages. The workflow uses `X.Y.Z` from the `vX.Y.Z` tag for both
-`js/package.json` and `js/package-lock.json`, runs the same package quality gate
-used on pull requests, and publishes the same tarball to both registries.
+By default a framework tag publishes six Rust crates, the CLI binary and
+[`@hops-ops/distributed`](../../js/) on npm and GitHub Packages. The
+[domain support crate](../../domains/support/) and
+[domain SDK](../../domains/sdk/) are tested in CI. Their publication is
+opt-in. Business packages keep their own release versions.
 
-Configure an npm **Trusted Publisher** for `@hops-ops/distributed` with these
-exact GitHub Actions coordinates:
+### Before the first SDK release
 
-- Organization or user: `hops-ops`
-- Repository: `distributed`
-- Workflow filename: `on-v-tag-publish.yaml`
-- Environment: `npm`
-- Allowed action: `npm publish`
+Leave the repository variable `RELEASE_DOMAIN_SUPPORT` unset until a
+maintainer confirms the SDK license (currently `UNLICENSED`), ownership of
+`distributed_domain_support` on crates.io and registration of
+`@hops-ops/distributed-domain-sdk` on npm. The JS client's existing trusted
+publisher only covers that package. After setup, set the variable to
+`true` before tagging to release both additions at the framework version.
+Preflight checks all selected npm names before the first registry upload.
 
-Trusted Publisher configuration is available only after the npm package exists.
-One-time bootstrap (already completed for this repo):
+Configure the npm trusted publisher for both packages to allow `npm publish`
+from the `hops-ops/distributed` repository, workflow
+`on-v-tag-publish.yaml`, environment `npm`. Restrict the environment to
+reviewed release tags. Keep credentials out of the package build jobs.
+Each public npm job uses GitHub Actions OIDC with job-scoped
+`id-token: write` and npm 11.5.1. No long-lived npm token is required.
 
-1. Publish a throwaway non-release version such as `0.0.0` for
-   `@hops-ops/distributed` on the public npm registry.
-2. Configure the npm Trusted Publisher using the exact coordinates above
-   (`npm trust github @hops-ops/distributed --file on-v-tag-publish.yaml
-   --repo hops-ops/distributed --env npm --allow-publish`).
-3. Create the GitHub `npm` deployment environment (optional protection rules:
-   tag pattern `v*`, required reviewers).
+### Release checks and recovery
 
-Release preflight validates the tag form and that `@hops-ops/distributed`
-exists on the public registry before publication begins. The npm job publishes
-with provenance using GitHub Actions OIDC, job-scoped `id-token: write` and
-npm 11.5.1 or newer.
+The existing main-branch version workflow owns the framework tag.
+`bash scripts/check-framework-release.sh vX.Y.Z` checks the locked Rust
+workspace and npm identities locally. Pass the version in the checkout.
+The each-feature job repeats the check on a temporary version bump.
 
-The `publish-js-github` job runs after npm succeeds and uses the built-in
-`GITHUB_TOKEN` with `packages: write`. If this job fails, rerun failed jobs to
-reuse the uploaded tarball. GitHub Packages defaults to private on first
-publish. An administrator can change the package visibility in GitHub's package
-settings. [GitHub Packages npm registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#publishing-a-package)
+The tag job requires a new tag pointing at the triggering commit on main.
+It stamps the selected npm manifests and lockfiles with the tag version,
+runs quality checks and verifies the tarball names and versions. Publishing
+jobs check the digests and upload those files without running package
+scripts. Rust publication proceeds from macros to the framework, selected
+extensions and CLI.
+
+After npm succeeds, `publish-js-github` verifies and publishes the same
+tarballs to GitHub Packages with the built-in `GITHUB_TOKEN` and job-scoped
+`packages: write`. The binary release waits for this job and the Rust CLI. GitHub Packages
+defaults to private on first publish. An administrator can change visibility
+in [package settings](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#publishing-a-package).
+
+After a partial upload, compare registry checksums with the reviewed
+artifacts before retrying a failed job. Leave existing versions and tags
+in place. Use a new reviewed version if any published bytes need to change.
 
 ## Speed rules for this repo's pipeline
 

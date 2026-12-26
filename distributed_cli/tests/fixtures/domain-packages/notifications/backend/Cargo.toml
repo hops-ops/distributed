@@ -1,0 +1,4 @@
+[package]
+name = "studio_inbox"
+version.workspace = true
+edition = "2021"
