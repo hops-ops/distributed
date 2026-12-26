@@ -43,5 +43,9 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     }
     let immersed=mix(color,vec3(.11,.45,.45),.21*wet);
     let hit=mix(immersed,vec3(.99,.82,.57),.75*u.custom[3].x);
-    return vec4(mix(hit,u.fog_color.rgb,haze),value.a);
+    var coverage=value.a;
+    if kind==5. {coverage=smoothstep(.07,.81,vesper_coverage);}
+    if kind==6. && u.custom[8].w==1. {coverage=1.-.48*u.custom[7].y;}
+    if kind==7. {coverage=.62;}
+    return vec4(mix(hit,u.fog_color.rgb,haze),coverage);
 }

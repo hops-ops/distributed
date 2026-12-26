@@ -59,16 +59,16 @@ function filaments() {
 	}
 	// Cards group hairs with different lengths, widths and curl phases.
 	// Leave a few isolated fibers outside each dense center.
-	for (let j = 0; j < 37; j++) {
+	for (let j = 0; j < 15; j++) {
 		const u = 0.085 + rand() * 0.83,
 			h = 0.61 + 0.39 * Math.sqrt(rand());
 		const phase = tau * rand(),
-			width = 0.004 + 0.018 * rand();
+			width = 0.005 + 0.014 * rand();
 		const light = 164 + 91 * rand();
 		for (let y = 0; y < h * n; y++) {
 			const t = y / (h * n);
 			const center = n * (u + 0.045 * sin(t * 5 + phase) + 0.024 * cos(t * 9 + phase * 0.7));
-			const thick = n * width * (1 - t * t * t) * (0.52 + 0.48 * clamp(t * 8));
+			const thick = n * width * (1 - t ** 5) * (0.52 + 0.48 * clamp(t * 8));
 			for (let x = Math.ceil(center - thick); x < center + thick; x++) {
 				const i = 4 * (x + n * y),
 					alpha = 255 * clamp(thick - Math.abs(center - x));
@@ -128,10 +128,10 @@ export function loosen(cards, face) {
 		if (uv.getX(i) !== 0 || uv.getX(i + 1) !== 1) continue;
 		const t = uv.getY(i);
 		if (t === 0) {
-			single = rand() < 0.58;
-			width = 0.00009 + 0.00018 * rand();
+			single = rand() < 0.36;
+			width = 0.00009 + 0.00014 * rand();
 			phase = rand() * 6.28;
-			off = 0.0006 + rand() ** 2 * (single ? 0.011 : 0.0045);
+			off = 0.0012 + rand() ** 2 * (single ? 0.011 : 0.0055);
 			bend = (rand() - 0.5) * 0.013;
 		}
 		const a = V().fromBufferAttribute(position, i),
@@ -146,7 +146,7 @@ export function loosen(cards, face) {
 			.addScaledVector(radial, off * sin(2.69 * t) + t * t * 0.0023)
 			.addScaledVector(dir, t * t * bend + 0.0008 * sin(t * 14 + phase));
 		if (single) lateral.copy(dir).multiplyScalar(width * (1.12 - 0.7 * t * t));
-		else lateral.multiplyScalar(1.16);
+		else lateral.multiplyScalar(1.64);
 		for (let j = 0; j <= 1; j++) {
 			const p = mid.clone().addScaledVector(lateral, 2 * j - 1);
 			position.setXYZ(i + j, p.x, p.y, p.z);
@@ -155,6 +155,36 @@ export function loosen(cards, face) {
 		}
 		i++;
 	}
+}
+
+// The studio emits single triangles along the cheeks and five-point
+// curved hairs on the chin. Trim alternate hairs to one tapered triangle,
+// keeping the root and tip's original skin weights and expression IDs.
+export function trimBeard(source) {
+	const { position } = source.attributes;
+	const out = [];
+	const v = source.index.array;
+	const root = V(),
+		point = V();
+	let strip = 0;
+	for (let i = 0; i < v.length; ) {
+		const start = v[i];
+		const curved = v[i + 2] === start + 3;
+		const tip = start + (curved ? 4 : 2);
+		if (v[i + 1] !== start + 1 || v[i + (curved ? 8 : 2)] !== tip)
+			throw Error('Unexpected beard strand topology');
+		if (strip++ % 2 === 0) {
+			root.fromBufferAttribute(position, start);
+			for (const j of [start + 1, tip]) {
+				point.fromBufferAttribute(position, j);
+				point.lerp(root, j === tip && curved ? 0.45 : 0.26);
+				position.setXYZ(j, point.x, point.y, point.z);
+			}
+			out.push(start, start + 1, tip);
+		}
+		i += curved ? 9 : 3;
+	}
+	return out;
 }
 
 // A strip can be a curved lock, a mask carrying many hairs, or just one

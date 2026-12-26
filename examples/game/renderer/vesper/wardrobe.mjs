@@ -4,7 +4,8 @@
 import { createAvatar, baseLayer, everyday, ranger, starters } from '/src/character.js';
 import { shape, nearestIndex } from '/src/model.js';
 import { complexion } from '/complexion.mjs';
-import { hairMaterials, hairDensity, loosen, styles } from '/fibre.mjs';
+import { hairOcclusion } from '/occlusion.mjs';
+import { hairMaterials, hairDensity, loosen, trimBeard, styles } from '/fibre.mjs';
 import { textiles } from '/textiles.mjs';
 import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
 export { BufferAttribute as Attribute } from 'three';
@@ -129,18 +130,9 @@ function groom(ctx, style, index) {
 	if (beard) {
 		// Use real tapered hairs over the follicle mask, including moustache
 		// and chin motion. Keep the mask only when playing at a distance.
-		const bristles = [];
 		const source = beard.geometry;
-		let last = -1,
-			strip = -1;
-		for (let i = 0; i < source.index.count; i += 3) {
-			const [a, b, c] = source.index.array.subarray(i, i + 3);
-			if (Math.min(a, b, c) > last) strip++;
-			last = Math.max(last, a, b, c);
-			if (strip % 4 === 0) bristles.push(a, b, c);
-		}
 		const mesh = ctx.group.getObjectByName('Beard');
-		mesh.geometry = subset(source, bristles);
+		mesh.geometry = subset(source, trimBeard(source));
 		mesh.material = beard.material;
 	}
 	const { normal, position, uv } = g.attributes;
@@ -157,7 +149,7 @@ function groom(ctx, style, index) {
 		5,
 		[0.012, 0.012, 0.012, 0.005, 0.005],
 		null,
-		3 * Math.round((g.index.count * 0.48) / 3),
+		3 * Math.round((g.index.count * (index === 2 ? 0.6 : 0.48)) / 3),
 		0.028,
 		['RegularizeLight']
 	);
@@ -317,6 +309,7 @@ export function assemble(data, name) {
 	sculpt(ctx);
 	complexion(ctx, name);
 	styles(ctx, name);
+	hairOcclusion(ctx, name);
 	textiles(ctx, name);
 	// Scene zero is the portable, fully dressed starting character.
 	Object.assign(ctx.options, everyday, {
