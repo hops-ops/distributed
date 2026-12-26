@@ -644,7 +644,10 @@ impl Inner {
                 }
             }
         }
-        self.street.seats.bridge(&mut frames, rx, ry, dt);
+        let pending_exit = local.map_or(0, |i| drawn[i].pending_exit);
+        self.street
+            .seats
+            .bridge(&mut frames, rx, ry, dt, pending_exit);
         seats::residents(&mut frames, drawn, seed, (rx, ry), self.follow);
         let local = local.map(|i| &drawn[i]);
         if let Some(e) = local.filter(|e| e.drive == 0) {

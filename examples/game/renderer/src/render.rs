@@ -4932,6 +4932,8 @@ struct Drawn {
     #[serde(default)]
     drive: u32,
     #[serde(default)]
+    pending_exit: u8,
+    #[serde(default)]
     dents: u32,
     #[serde(default)]
     throttle: f32,

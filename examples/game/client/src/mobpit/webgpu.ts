@@ -409,6 +409,7 @@ type Drawn = {
 	airborne?: boolean;
 	travel?: number;
 	drive?: number;
+	pending_exit?: number;
 	approach?: number;
 	dents?: number;
 	throttle?: number;
@@ -1203,6 +1204,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		let ghostGap: number | undefined;
 		if (authoritative !== undefined && authority !== undefined) {
 			const g = playerFields({ fields: authoritative });
+			// A predicted step onto the pavement can lead the parking patch by
+			// several seconds. Keep the stopped chassis while the server still
+			// has this player at the wheel.
+			if (me) me.pending_exit = !me.drive && g.drive ? g.drive & 255 : undefined;
 			const [rx, ry] = parseRoom(authority.zoneId) ?? [0, 0];
 			if (me !== undefined) ghostGap = Math.hypot((rx - me.rx) * ROOM_SIZE + g.x - me.x, (ry - me.ry) * ROOM_SIZE + g.y - me.y);
 			if (ghostOn && (me === undefined || Math.hypot(ghostGap ?? 0, g.z - me.z) > (first ? 0.8 : 0.02)))

@@ -152,7 +152,7 @@ impl Seating {
     /// Predicted dismount can lead the independently replicated parking
     /// patch. Keep the actual car at its last stop until the bay is drawn.
     /// No fabricated collision or new ownership, and no echo on re-entry.
-    pub fn bridge(&mut self, frames: &mut Vec<Frame>, rx: i32, ry: i32, dt: f64) {
+    pub fn bridge(&mut self, frames: &mut Vec<Frame>, rx: i32, ry: i32, dt: f64, pending_exit: u8) {
         self.leaving.retain(|key, last| {
             let v = last.car;
             let at = Vector3::new(
@@ -160,7 +160,12 @@ impl Seating {
                 f64::from(v.z) + 0.018,
                 -f64::from(last.ry - ry) * 40. - f64::from(v.y),
             );
-            last.life -= dt;
+            // Only start the replication grace period after the authoritative
+            // driver has released this car. The parking or re-entry frame
+            // below always wins, even during a long interruption.
+            if *key != Key::Local || pending_exit != v.drive.id() {
+                last.life -= dt;
+            }
             if last.life <= 0. || (last.rx - rx).abs().max((last.ry - ry).abs()) > 1 {
                 return false;
             }
