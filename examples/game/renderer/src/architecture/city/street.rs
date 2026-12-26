@@ -362,7 +362,7 @@ impl Shop<'_> {
 
 /// Suspend lamps and festival bunting between opposite street fronts.
 /// Find the actual walls, since some lots face a perpendicular street.
-pub(super) fn garlands(m: &mut Architecture, buildings: &[Building]) {
+pub(super) fn garlands(m: &mut Architecture, buildings: &[Building], damage: &Damage) {
     for cross in [false, true] {
         for lane in [-8., 8.] {
             let axes = |[x, z]: [f32; 2]| if cross { [z, x] } else { [x, z] };
@@ -389,6 +389,35 @@ pub(super) fn garlands(m: &mut Architecture, buildings: &[Building]) {
                 let [x, z] = axes([ends[0] + (ends[1] - ends[0]) * t, lane]);
                 [x, 5.9 - 5.6 * t * (1. - t), z]
             };
+            // A cable loosens only when one of its attachment points goes.
+            if !damage.bytes().is_empty()
+                && [0., 1.].iter().any(|&t| {
+                    let [x, y, z] = point(t);
+                    !buildings.iter().any(|&b| {
+                        let [u, v] = b.local(x, z);
+                        if u.abs() > b.width + 0.01 || v.abs() > b.depth + 0.01 {
+                            return false;
+                        }
+                        let mut anchored = false;
+                        b.parts(|part, p| {
+                            if matches!(part, Part::Wall { .. })
+                                && p.base <= y
+                                && y <= p.top
+                                && u >= p.x0 - 0.01
+                                && u <= p.x1 + 0.01
+                                && v >= p.y0 - 0.01
+                                && v <= p.y1 + 0.01
+                                && damage.stands(p.member)
+                            {
+                                anchored = true;
+                            }
+                        });
+                        anchored
+                    })
+                })
+            {
+                continue;
+            }
             for i in 0..16 {
                 let t = i as f32 / 16.;
                 let p = point(t);

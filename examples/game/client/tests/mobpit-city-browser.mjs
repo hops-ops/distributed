@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+
+const market = 'pit.20.-60';
+
+// Steer with ordinary movement. The test never writes a position or injects
+// damage. The streamed room, predictor and renderer must agree on the route.
+async function walk(page, x, y, z) {
+	await page.keyboard.down('KeyW');
+	try {
+		await page.waitForFunction(([x, y]) => {
+			const { pit, renderer } = window.mobpit;
+			const p = pit.me()?.fields;
+			if (!p) return false;
+			const dx = p.x - x, dy = p.y - y;
+			renderer.setCamera(Math.atan2(dy, dx), 1.32, 4.2);
+			return Math.hypot(dx, dy) < 0.43;
+		}, [x, y], { timeout: 12_000 });
+	} finally {
+		await page.keyboard.up('KeyW');
+	}
+	// Check the latest server snapshot too. A prediction which walks through
+	// an intact wall or misses a stair will be corrected on reconciliation.
+	await page.waitForFunction(([x, y, z]) => {
+		const { pit, client } = window.mobpit;
+		return [pit.me()?.fields, client.predictor?.authoritative()].every(p =>
+			p && Math.hypot(p.x - x, p.y - y) < 0.64 && Math.abs(p.z - z) < 0.05);
+	}, [x, y, z], { timeout: 6000 });
+}
+
+test('Coppercross replicates a player-made entrance and the turn from the gallery to the upper floor', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'Builder', market,
+			{ world: 'habitats', season: 'summer', weather: 'clear', hour: '16.5' });
+		await page.waitForFunction(() => {
+			const { pit, renderer } = window.mobpit;
+			return pit.arrival.snapshot()?.status === 'playable' && renderer.landscapeStats()[0] > 0;
+		});
+		if (await page.locator('dialog.vr').isVisible()) await page.keyboard.press('Escape');
+
+		// Walk into the stone bay west of the compass, well clear of the door.
+		await walk(page, 8.75, 2, 0);
+		await page.evaluate(() => window.mobpit.renderer.setCamera(-Math.PI / 2, 1.42, 4.6));
+		await page.keyboard.down('KeyW');
+		try {
+			await page.waitForFunction(() => {
+				const p = window.mobpit.pit.me().fields;
+				return p.y > 4.51 && p.y < 4.69 && Math.abs(p.vy) < 0.01;
+			});
+			await page.keyboard.press('KeyR');
+			await page.waitForFunction(() => {
+				const { client, pit } = window.mobpit;
+				const room = client.render().find(e => e.kind === 4 && e.zoneId === pit.room());
+				return room?.fields.city_damage?.some(v => v !== 0);
+			});
+			assert.ok(await page.evaluate(() => window.mobpit.pit.me().fields.y < 5));
+			await page.keyboard.down('Space');
+			await page.waitForFunction(() => window.mobpit.pit.me().fields.y > 6.6);
+		} finally {
+			await page.keyboard.up('Space');
+			await page.keyboard.up('KeyW');
+		}
+
+		// Ascend the short west flight, cross the open gallery and climb
+		// the taller east flight in the opposite direction.
+		await walk(page, 8.75, 8, 0);
+		await walk(page, 6.45, 8, 0);
+		await walk(page, 6.45, 15.42, 2.52);
+		await walk(page, 15.71, 15.42, 2.52);
+		await walk(page, 15.71, 8.86, 5.64);
+		await walk(page, 11, 8.86, 5.64);
+		assert.equal(await page.evaluate(() => window.mobpit.pit.room()), market);
+		assert.ok(await page.evaluate(() => window.mobpit.client.predictor.active));
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});

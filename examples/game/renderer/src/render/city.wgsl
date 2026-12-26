@@ -193,9 +193,10 @@ fn city_timber(uv:vec2<f32>,c:vec3<f32>,pixel:f32,grade:i32)->vec3<f32>{
     let seed=magma_hash(floor(plank));
     let knots=magma_noise(plank*vec2(3.,1.3));
     let grain=.94+.057*sin(34.*(v+.043*knots)+seed.x*17.);
-    let joint=city_joint(plank,.025,pixel*5.);
+    let joint=max(city_line(fract(v+.5)-.5,.026,pixel*6.),city_line(fract(u+.5)-.5,.003,pixel*.8))
+        *(1.-smoothstep(.038,.093,pixel));
     let oak=mix(vec3(.372,.155,.065),vec3(.492,.259,.124),seed.y);
-    var board=mix(oak,c,.57)*grain*(.83+.28*seed.x)*(.92+.18*knots)*(1.-.71*joint);
+    var board=mix(oak,c,.39)*grain*(.83+.28*seed.x)*(.92+.18*knots)*(1.-.67*joint);
     if grade>0 {
         let crack=city_line(fract(v)-.38-.169*knots,.028,pixel*4.)*step(.60-.17*f32(grade),seed.x);
         board*=1.-.93*crack;

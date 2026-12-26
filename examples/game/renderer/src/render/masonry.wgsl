@@ -146,17 +146,22 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     craft_normal=normalize(n*sqrt(max(.08,1.-dot(tangent,tangent)))+
         (t*tangent.x+b*tangent.y)*(strength*scale));
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
-    var occlusion_mask:f32;
-    if paved || (climate.house[1].w>.5 && s.position.y<.1) {
-        occlusion_mask=sight_fog(s.view_position);
-    } else {
-        occlusion_mask=sight_mask(s.uv2,s.uv1.y,s.view_position);
-    }
+    var occlusion_mask=sight_fog(s.view_position);
     let apron=fwidth(s.local_position.xz);
-    if climate.house[1].w>.5 && climate.edge.z>.25 && s.position.y>.1 {
-        let v=s.view_position;
-        let reveal=(1.-smoothstep(2.7,3.4,length(v.xy)))*smoothstep(.2,1.1,climate.edge.z+v.z);
-        occlusion_mask=max(occlusion_mask,reveal);
+    if !paved {
+        if climate.house[1].w>.5 {
+            // Only remove what's between the camera and the player. Feet,
+            // rugs and lower flights must remain opaque on every storey.
+            let v=s.view_position;
+            let depth=climate.edge.z+v.z;
+            if climate.edge.z>.25 && s.position.y>climate.house[1].z+.13 {
+                let cut=1.-smoothstep(1.27,1.57,length(v.xy*vec2(1.17,1.)));
+                let near=1.-smoothstep(.27,.49,-v.z);
+                occlusion_mask=max(occlusion_mask,max(near,cut*smoothstep(.12,.43,depth)));
+            }
+        } else {
+            occlusion_mask=sight_mask(s.uv2,s.uv1.y,s.view_position);
+        }
     }
     if dither<occlusion_mask {discard;}
     let deposits=deposition(s.position);
@@ -285,6 +290,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let drift=magma_noise(2.7*(p.xz+vec2(.43,-.72)*p.y));
         let settle=s.local_normal.y+.42*(drift-.5)+.18*(albedo.a-.5);
         frost*=.14+.81*smoothstep(.69,1.04,settle);
+    }
+    if climate.house[1].w>.5 && up>.67 {
+        let floor=climate.house[1].z;
+        let wall=min(s.position.xz-climate.house[0].xy,climate.house[0].zw-s.position.xz);
+        let edge=min(wall.x,wall.y);
+        let hero=s.position.xz-climate.wonder.zw;
+        let contact=exp(-6.1*dot(hero,hero))*(1.-smoothstep(.06,.41,abs(s.position.y-floor)));
+        let corner=exp(-2.45*abs(edge-.22))*step(0.,edge);
+        masonry*=1.-.52*contact-.39*corner;
     }
     let rain=deposits.y*(.09+.19*up);
     return vec4(mix(masonry*(1.-rain),vec3(.79,.89,.99)*(.8+.4*albedo.a),frost),1.);

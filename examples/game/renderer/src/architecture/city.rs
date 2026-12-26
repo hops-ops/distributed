@@ -42,6 +42,16 @@ const DYES: [Color; 6] = [
     [0.182, 0.243, 0.073],
 ];
 
+/// Centre of the hanging lantern, shared with the local light pool.
+pub(crate) fn lamp_height(b: Building, level: u8) -> f32 {
+    let drop = if b.trade == Trade::Hall && level == 0 {
+        2.05
+    } else {
+        0.235
+    };
+    b.floor(level + 1) - city::JOIST - drop - 0.18
+}
+
 fn ring([x, y, z]: Point, w: f32, d: f32) -> [Point; 4] {
     [
         [x - w, y, z - d],
@@ -412,8 +422,8 @@ pub(super) fn build(
     m.top(&ring([0., 0.012, 0.], 20., 20.), [0.5, 0.465, 0.415]);
     finish(first..m.materials.len(), STREET);
     let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
-    if state.damage.bytes().is_empty() && (ctx.x + ctx.y) % 2 == 0 {
-        street::garlands(m, &buildings);
+    if (ctx.x + ctx.y) % 2 == 0 {
+        street::garlands(m, &buildings, &state.damage);
     }
     for b in buildings {
         let dye = match b.trade {
@@ -475,7 +485,12 @@ pub(crate) fn charts(m: &Architecture, tags: &[u8], uv: &mut [f32]) {
             (a[2] + c[2]).round() as i32,
         ) % 128;
         let u = 2. * tile as f32;
-        uv[i * 2..i * 2 + 8].copy_from_slice(&[u, 0., u, 1., u + 1., 1., u + 1., 0.]);
+        let chart = if tag == BAYS + RUNNER && a[1] == c[1] {
+            [u, 0., u + 1., 0., u + 1., 1., u, 1.]
+        } else {
+            [u, 0., u, 1., u + 1., 1., u + 1., 0.]
+        };
+        uv[i * 2..i * 2 + 8].copy_from_slice(&chart);
         i += 4;
     }
 }

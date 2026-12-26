@@ -206,7 +206,7 @@ impl FittingRoom {
     pub fn draw(
         &mut self,
         look: u32,
-        gear: u16,
+        gear: u32,
         angle: f64,
         zoom: f64,
         action: u8,
@@ -215,7 +215,7 @@ impl FittingRoom {
         demo: u8,
         condition: u32,
         wear: u32,
-        equipped: u16,
+        equipped: u32,
     ) -> Result<(), JsValue> {
         if !vesper::allowed(look, gear, u16::MAX) || !angle.is_finite() || !zoom.is_finite() {
             return Err(js("Invalid fitting"));

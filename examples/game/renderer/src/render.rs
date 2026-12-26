@@ -1161,7 +1161,7 @@ impl RoomChunk {
             let [x1, y1] = b.point(b.width, b.depth);
             return Some([
                 [x0.min(x1), -y0.max(y1), x0.max(x1), -y0.min(y1)],
-                [height, 1., 0., 1.],
+                [height, 1., at.y as f32 - 1.2, 1.],
             ]);
         }
         None
@@ -1256,6 +1256,40 @@ impl RoomChunk {
             let (hearths, masonry, tree_cover) = env.room(gpu, group, self, plan)?;
             self.vents = env.magma.room(gpu, group, &self.context, &self.layout)?;
             self.beacons = temple::Temple::beacons(&self.context);
+            if self.city.near {
+                let ctx = &self.context;
+                for b in city::buildings(ctx.seed, (ctx.x, ctx.y)) {
+                    for l in 0..=b.floors {
+                        if !b.covered(&self.city.damage, l) {
+                            break;
+                        }
+                        let hall = b.trade == city::Trade::Hall && l == 0;
+                        let y = crate::architecture::city::lamp_height(b, l);
+                        self.beacons.push(fire::Beacon {
+                            at: [b.center[0], y, b.center[1]],
+                            tint: palette(0xffb065),
+                            power: if hall { 2.1 } else { 0.54 },
+                        });
+                    }
+                    b.parts(|part, p| {
+                        if matches!(
+                            part,
+                            city::Part::Wall {
+                                side: 0,
+                                door: true
+                            }
+                        ) && self.city.damage.stands(p.member)
+                        {
+                            let [x, z] = b.point(0., -b.depth - 0.85);
+                            self.beacons.push(fire::Beacon {
+                                at: [x, 2.14, z],
+                                tint: palette(0xffb567),
+                                power: 0.53,
+                            });
+                        }
+                    });
+                }
+            }
             self.beacons.extend(
                 env.star
                     .room(gpu, group, &self.context, &self.layout, &self.terrain)?
@@ -4281,7 +4315,7 @@ struct Drawn {
     #[serde(default)]
     look: Option<u32>,
     #[serde(default)]
-    gear: Option<u16>,
+    gear: Option<u32>,
     #[serde(default)]
     condition: u32,
     #[serde(default)]

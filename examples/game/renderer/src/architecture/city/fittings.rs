@@ -111,7 +111,7 @@ impl Shop<'_> {
             );
         }
         // Keep the bottom of the lantern safely above a walking player.
-        let drop = if hall && level == 0 { 2.05 } else { 0.235 };
+        let drop = h - lamp_height(b, level) - 0.18;
         self.beam([0., h, 0.], [0., h - drop, 0.], 0.026, INK, Surface::Metal);
         self.lantern(
             [0., h - drop - 0.375, 0.],

@@ -20,7 +20,7 @@ const ACCENT: [u32; 8] = [
 
 pub fn catalog() -> String {
     serde_json::json!({
-        "version":1, "features": FEATURES, "slots": SLOTS, "everyday": EVERYDAY,
+        "version":1, "features": FEATURES, "slots": &SLOTS[..11], "everyday": EVERYDAY,
         "starters":[starter("Kael"), starter("Lyra")],
         "colors": { "skin": SKINS, "hairColor": HAIR_COLORS, "eyes": IRIS, "dye": COTTON, "trim": ACCENT }
     }).to_string()
@@ -83,7 +83,7 @@ impl Outfit {
     pub fn visible(self, name: &str) -> bool {
         let kit = self.kit;
         let coat = kit.has(COAT);
-        let legs = kit.get(LEGS);
+        let legs = kit.get(LEGS).min(2);
         let feet = kit.get(FEET);
         let tee = kit.has(SHIRT) && !coat;
         let cut = HAIR.read(self.look);
@@ -278,7 +278,7 @@ mod tests {
             assert!(names.contains(&"Scarf_Drape"));
             assert!(!outfit.visible("Scarf_Drape"));
             assert!(Outfit {
-                kit: Kit(NECK.set(EVERYDAY.into(), 1) as u16),
+                kit: Kit(NECK.set(EVERYDAY, 1)),
                 ..outfit
             }
             .visible("Scarf_Drape"));
