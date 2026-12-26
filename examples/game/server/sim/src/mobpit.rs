@@ -25,6 +25,7 @@ pub mod city;
 pub mod drainage;
 pub mod encounter;
 mod field_guide;
+pub mod street;
 pub use field_guide::{
     dive_site, field_guide, volcanic_fissure, FieldGuide, FieldGuideFn, SurveyMark,
 };
@@ -305,6 +306,8 @@ pub struct PitState {
     pub ambient: u32,
     /// Travel mode and interaction edge latch.
     pub travel: u8,
+    /// Zero on foot. See [`street::Drive`] for the compact vehicle state.
+    pub drive: u32,
 }
 
 impl PitState {
@@ -352,6 +355,9 @@ pub struct RoomMovement {
     city: Vec<city::CitySolid>,
     /// The static bed and barriers precede all replaceable pieces.
     firm: usize,
+    /// City inventory changes independently of the surrounding masonry.
+    parking: street::Parking,
+    curb: usize,
     ruin: Option<Plan>,
     open: u8,
     portal: Option<portal::Portal>,
@@ -368,8 +374,11 @@ impl RoomMovement {
     // touching the permanent colliders (including the extra aiming barriers).
     fn permanent(context: PitRoomContext) -> Self {
         let at = (context.x, context.y);
-        let ground = room_bed(context.seed, at);
+        let mut ground = room_bed(context.seed, at);
         let layout = pit_room(&context);
+        if !layout.city.is_empty() {
+            street::fixtures(&mut ground);
+        }
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
         });
@@ -382,6 +391,8 @@ impl RoomMovement {
             solids: SkiffClearance::new(context, &layout, &sites),
             city: layout.city,
             firm: ground.len(),
+            parking: street::Parking::default(),
+            curb: 0,
             ground,
             ruin,
             open: layout.open,
@@ -407,6 +418,9 @@ impl RoomMovement {
                 self.ground.push_with_base(solid, base);
             }
         }
+        self.curb = self.ground.len();
+        self.parking = street::Parking::read(&self.context, &report.parking);
+        self.parking.install(&mut self.ground);
     }
 
     /// This room as far as a client has been told about it.
@@ -485,7 +499,9 @@ impl RoomMovement {
         let free = |[x, y]: [f32; 2]| {
             // Low stones it steps over, and it ducks under high ones.
             let body = [z + 0.5, z + 1.5];
-            !self.ground.stops(from, [x, y], 0.8 * r, body, LAYER_PIECE)
+            !self
+                .ground
+                .stops(from, [x, y], 0.8 * r, body, STREET_SOLIDS)
                 && [(0., 0.), (r, 0.), (-r, 0.), (0., r), (0., -r)]
                     .into_iter()
                     .filter_map(|(dx, dy)| Some((bed([x + dx, y + dy])?, dx.abs() + dy.abs())))
@@ -502,6 +518,11 @@ impl RoomMovement {
 
     pub fn step(&self, state: PitState, input: PitInput) -> PitState {
         let input = input.controls();
+        if state.drive != 0 || input.buttons & PitInput::INTERACT != 0 {
+            if let Some(next) = self.road_step(state, input) {
+                return next;
+            }
+        }
         let water = living::WaterContact::decode(state.ambient);
         let bed = ground(&self.ground, state.x, state.y).0;
         let controls = water.controls(state, input, bed);
@@ -692,10 +713,10 @@ fn stones_block(stones: &Colliders, from: (f32, f32), to: (f32, f32), z: f32) ->
     // The state is on the wire's grid, so what is tested is too.
     let at = |t: f32| [from.0 + dx * t, from.1 + dy * t].map(|v| arena::snap(POS, v));
     let [here, there] = [at(0.0), at(1.0)];
-    let step = stones.ground_below(there, z + STONE_STEP + TOUCH, LAYER_PIECE);
+    let step = stones.ground_below(there, z + STONE_STEP + TOUCH, STREET_SOLIDS);
     let up = step.map_or(z, |g| g.height) + TALL;
-    (1..=steps).any(|i| stones.stops(here, at(i as f32 / steps as f32), SLIM, body, LAYER_PIECE))
-        || up > body[1] && stones.overlaps(there, SLIM, [body[1], up], LAYER_PIECE)
+    (1..=steps).any(|i| stones.stops(here, at(i as f32 / steps as f32), SLIM, body, STREET_SOLIDS))
+        || up > body[1] && stones.overlaps(there, SLIM, [body[1], up], STREET_SOLIDS)
 }
 
 /// Whether the move from `(x0, y0)` to `(x1, y1)` with feet at `z` hits
@@ -920,7 +941,7 @@ pub fn step_among(
         // Sweep the head after applying lift so flight also stops under stone.
         let head = s.z + TALL;
         let up = [head, head + vz * arena::DT];
-        if vz > 0.0 && ramps.overlaps([next.x, next.y], SLIM, up, LAYER_PIECE) {
+        if vz > 0.0 && ramps.overlaps([next.x, next.y], SLIM, up, STREET_SOLIDS) {
             vz = 0.0;
         }
         if flying && z + vz * arena::DT >= CEILING {
@@ -1017,7 +1038,7 @@ fn footing(ramps: &Colliders, x: f32, y: f32, z: f32, open: u8) -> (f32, [f32; 3
             && along.abs() > DOOR_HALF
     };
     let mut below = ground(ramps, x, y);
-    if let Some(stone) = ramps.ground_below([x, y], z + STONE_STEP + TOUCH, LAYER_PIECE) {
+    if let Some(stone) = ramps.ground_below([x, y], z + STONE_STEP + TOUCH, STREET_SOLIDS) {
         if stone.height > below.0 {
             below = (stone.height, stone.normal);
         }
@@ -1581,10 +1602,14 @@ pub const LAYER_BARRIER: u32 = 1 << 4;
 /// The stones of an old wall, standing or fallen ([`ruin`]). They have an
 /// underside, so they are asked for apart from the ground.
 pub const LAYER_PIECE: u32 = 1 << 5;
+/// Parked vehicles stop walkers and shots. Drivers test each parked
+/// footprint by id, since the prediction may still see its own old bay.
+pub const LAYER_PARKED: u32 = 1 << 6;
+const STREET_SOLIDS: u32 = LAYER_PIECE | LAYER_PARKED;
 /// What a laser meets: everything but the holes' footprints.
 pub const LASER_MASK: u32 = !LAYER_HOLE;
 /// What can be stood on: everything but the laser barrier, and the stones.
-pub const GROUND_MASK: u32 = !(LAYER_BARRIER | LAYER_PIECE);
+pub const GROUND_MASK: u32 = !(LAYER_BARRIER | STREET_SOLIDS);
 /// How high the laser barrier reaches (m): above any shot's whole range.
 const BARRIER_HEIGHT: f32 = 1000.0;
 /// Height of the room walls and obstacles a laser meets (m).
@@ -2587,7 +2612,7 @@ fn laser_path_in(shot: &LaserShot, colliders: &Colliders) -> Vec<LaserHit> {
     )
     .mask(LASER_MASK);
     let mut trace = collide::bounce(ray, LASER_BOUNCES, |r| colliders.raycast(r));
-    trace.stop_at(colliders, LAYER_BARRIER | LAYER_PIECE);
+    trace.stop_at(colliders, LAYER_BARRIER | STREET_SOLIDS);
     let mut path: Vec<LaserHit> = trace
         .hits
         .iter()

@@ -3,8 +3,8 @@
 
 use game_sim::mobpit::{pit_step, PitInput, PitRoomContext, PitState};
 
-/// Numbers in a predicted state: `x y vx vy dash cd z vz air buf held ambient travel`.
-pub const STEP_STATE_LEN: usize = 13;
+/// Numbers in a predicted state: `x y vx vy dash cd z vz air buf held ambient travel drive`.
+pub const STEP_STATE_LEN: usize = 14;
 /// Numbers in one input: `mx my buttons yaw pitch shot delayMs`.
 pub const STEP_INPUT_LEN: usize = 7;
 
@@ -79,6 +79,7 @@ fn unpack_state(state: &[f64]) -> PitState {
         held: state[10] != 0.0,
         ambient: state[11] as u32,
         travel: u8_of(state[12]),
+        drive: state[13] as u32,
     }
 }
 
@@ -109,6 +110,7 @@ fn pack_state(state: PitState) -> [f64; STEP_STATE_LEN] {
         if state.held { 1.0 } else { 0.0 },
         f64::from(state.ambient),
         f64::from(state.travel),
+        f64::from(state.drive),
     ]
 }
 

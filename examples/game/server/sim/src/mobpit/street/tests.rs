@@ -1,0 +1,201 @@
+use super::*;
+use crate::mobpit::{DEFAULT_SEED, ROOM_SIZE};
+
+const CENTRE: PitRoomContext = PitRoomContext {
+    seed: DEFAULT_SEED,
+    x: 20,
+    y: -60,
+};
+
+fn controls(mx: i8, my: i8, buttons: u16) -> PitInput {
+    PitInput {
+        mx,
+        my,
+        buttons,
+        ..Default::default()
+    }
+}
+
+fn get_in(room: &mut RoomMovement, v: Vehicle) -> PitState {
+    let person = room
+        .leave_vehicle(PitState {
+            x: v.x,
+            y: v.y,
+            drive: v.drive.0,
+            ..Default::default()
+        })
+        .expect("an open door");
+    let from = PitState {
+        travel: living::LIFT,
+        ..person
+    };
+    let rider = room.step(from, controls(0, 0, PitInput::INTERACT));
+    assert_eq!(rider.drive, v.drive.0, "at {v:?} from {from:?}");
+    assert_eq!(rider.travel, living::LIFT | WHEELS | living::USING);
+    assert!(room.transfer_vehicle(from, rider));
+    // Another player at the same door cannot take the same set of wheels.
+    assert_ne!(
+        room.step(from, controls(0, 0, PitInput::INTERACT)).drive,
+        v.drive.0
+    );
+    let held = room.step(rider, controls(0, 0, PitInput::INTERACT));
+    assert_eq!(Drive(held.drive).id(), v.drive.id());
+    assert!(Drive(held.drive).braking());
+    room.step(held, PitInput::default())
+}
+
+#[test]
+fn all_district_bays_are_accessible_unique_and_fit_their_street() {
+    let mut seen = [false; 256];
+    for i in -2..=2 {
+        for j in -2..=2 {
+            let context = PitRoomContext {
+                x: CENTRE.x + i,
+                y: CENTRE.y + j,
+                ..CENTRE
+            };
+            let mut room = RoomMovement::new(context);
+            let all = bays(&context);
+            assert_eq!(room.parking().0, all);
+            for v in all {
+                let index = v.drive.id() as usize;
+                assert!(!std::mem::replace(&mut seen[index], true));
+                let kind = v.drive.kind().unwrap();
+                assert!(room.clear_road(v, kind, kind.chassis()), "{i} {j} {v:?}");
+                let mut s = get_in(&mut room, v);
+                for _ in 0..8 {
+                    s = room.step(s, controls(0, 127, 0));
+                }
+                assert!(length(s.vx, s.vy) > 0.35, "cannot pull away {i} {j} {v:?}");
+                for _ in 0..15 {
+                    s = room.step(s, controls(0, 0, PitInput::ATTACK));
+                }
+                let exit = room.step(s, controls(0, 0, PitInput::INTERACT));
+                assert_eq!(exit.drive, 0, "cannot exit {i} {j} {v:?}");
+                assert_eq!(exit.travel, living::LIFT | living::USING);
+                assert!(room.transfer_vehicle(s, exit));
+                let bytes = room.parking_bytes();
+                assert_eq!(bytes, Parking::read(&context, &bytes).pack());
+                assert_eq!(
+                    room.parking()
+                        .nearby(PitState { travel: 0, ..exit })
+                        .unwrap()
+                        .drive
+                        .id(),
+                    v.drive.id()
+                );
+            }
+        }
+    }
+    assert!(seen.iter().filter(|&&on| on).count() > 85);
+}
+
+#[test]
+fn car_coasts_brakes_reverses_and_survives_handoffs_to_the_outer_kerb() {
+    let mut room = RoomMovement::new(CENTRE);
+    let car = bays(&CENTRE)[0];
+    let mut s = get_in(&mut room, car);
+    let mut at = (20, -60);
+    let mut peak = 0f32;
+    for _ in 0..420 {
+        s = room.step(s, controls(0, 127, 0));
+        peak = peak.max(s.vy);
+        if let Some((next, moved)) = room.onward(s) {
+            assert_eq!(next, (at.0, at.1 + 1));
+            assert!(next.1 <= -58);
+            assert_eq!(Drive(moved.drive).id(), car.drive.id());
+            assert!((moved.y + ROOM_SIZE - s.y).abs() < 0.001);
+            assert_eq!(moved.vy, s.vy);
+            at = next;
+            room = RoomMovement::new(PitRoomContext {
+                x: at.0,
+                y: at.1,
+                ..CENTRE
+            });
+            s = moved;
+        }
+    }
+    assert!(peak > 14.5 && peak < 16.);
+    assert_eq!(at, (20, -58));
+    assert!((17.3..17.9).contains(&s.y), "{s:?}");
+    assert!(s.vy.abs() < 0.01);
+    for _ in 0..45 {
+        s = room.step(s, controls(0, -127, 0));
+    }
+    assert!(s.vy < -3.);
+    let coast = room.step(s, PitInput::default());
+    let brake = room.step(s, controls(0, 0, PitInput::ATTACK));
+    assert!(brake.vy > coast.vy && coast.vy > s.vy && coast.vy < -3.);
+    assert!(Drive(brake.drive).braking());
+    let fast = room.step(s, controls(0, 0, PitInput::INTERACT));
+    assert_eq!(Drive(fast.drive).id(), car.drive.id());
+}
+
+#[test]
+fn steering_is_speed_dependent_and_does_not_use_look_or_spin_in_place() {
+    let mut room = RoomMovement::new(CENTRE);
+    room.restore_parking(&[FORMAT]);
+    for v in bays(&CENTRE) {
+        let start = PitState {
+            x: 0.,
+            y: 0.,
+            travel: WHEELS,
+            drive: Drive::new(v.drive.id(), 0., 0.).0,
+            ..Default::default()
+        };
+        let parked = room.step(start, controls(127, 0, 0));
+        assert_eq!(Drive(parked.drive).yaw(), 0.);
+        let mut s = start;
+        for _ in 0..21 {
+            let input = controls(94, 127, 0);
+            let fwd = room.step(s, input);
+            let looking_back = room.step(
+                s,
+                PitInput {
+                    yaw: PI,
+                    pitch: 0.3,
+                    ..input
+                },
+            );
+            assert_eq!(fwd, looking_back);
+            s = fwd;
+        }
+        assert!(Drive(s.drive).yaw() < -0.07 && s.y < -0.015, "{v:?} {s:?}");
+        let rev = room.step(PitState { vx: -2., ..start }, controls(127, -127, 0));
+        assert!(Drive(rev.drive).yaw() > 0.);
+    }
+}
+
+#[test]
+fn no_picking_up_from_another_storey_or_driving_through_a_parked_car() {
+    let room = RoomMovement::new(CENTRE);
+    let v = bays(&CENTRE)[0];
+    let high = PitState {
+        x: v.x,
+        y: v.y,
+        z: city::STOREY,
+        ..Default::default()
+    };
+    assert!(room.parking().nearby(high).is_none());
+    let mut s = PitState {
+        x: v.x,
+        y: -2.,
+        vy: 15.5,
+        drive: Drive::new(101, FRAC_PI_2, 0.).0,
+        travel: WHEELS,
+        ..Default::default()
+    };
+    for _ in 0..35 {
+        s = room.step(s, controls(0, 127, 0));
+    }
+    assert!((3.7..4.5).contains(&s.y) && s.vy.abs() < 0.01, "{s:?}");
+    assert!(!Vehicle::of(s).unwrap().overlaps(v));
+    assert!(Parking::read(&CENTRE, &[1]).0.is_empty());
+    for bytes in [
+        &[1, 2][..],
+        &[1, 0, 0, 0, 0, 0, 0, 0],
+        &[1, 5, 255, 127, 0, 0, 0, 0],
+    ] {
+        assert_eq!(Parking::read(&CENTRE, bytes).0, bays(&CENTRE));
+    }
+}

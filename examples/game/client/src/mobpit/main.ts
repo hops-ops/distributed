@@ -1428,7 +1428,7 @@ stage.onFrame((now, dtMs) => {
 				}
 				if (here === entity.zoneId && (changed || toldCity !== here)) {
 					const [x, y] = chunk.room;
-					pit.pures.tellPieces({ seed: chunk.seed, x, y, damage: fields.ruin, city, loose: new Uint8Array() });
+					pit.pures.tellPieces({ seed: chunk.seed, x, y, damage: fields.ruin, city, parking: fields.parking, loose: new Uint8Array() });
 					toldCity = here;
 				}
 			}

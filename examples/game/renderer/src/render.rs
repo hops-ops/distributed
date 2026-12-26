@@ -487,6 +487,7 @@ impl PitRenderer {
                 "y": report.y,
                 "damage": report.damage,
                 "city": report.city,
+                "parking": report.parking,
                 "loose": report.loose,
             })
             .to_string()
@@ -1218,6 +1219,16 @@ impl RoomChunk {
         self.city_lights.clear();
         if self.city.near {
             let ctx = &self.context;
+            use game_sim::mobpit::street::{Fitting, FITTINGS};
+            for (kind, x, z, _, _) in FITTINGS {
+                if matches!(kind, Fitting::Light) {
+                    self.city_lights.push(fire::Beacon {
+                        at: [x - 0.87 * x.signum(), 3.18, z],
+                        tint: palette(0xffcb85),
+                        power: 2.75,
+                    });
+                }
+            }
             for b in city::buildings(ctx.seed, (ctx.x, ctx.y)) {
                 for l in 0..=b.floors {
                     if !b.covered(&self.city.damage, l) {
@@ -4395,6 +4406,8 @@ struct Drawn {
     z: f32,
     #[serde(default)]
     travel: u8,
+    #[serde(default)]
+    drive: u32,
     #[serde(default)]
     ambient: u32,
     #[serde(default)]

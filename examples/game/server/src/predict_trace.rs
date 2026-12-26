@@ -228,6 +228,46 @@ fn pit_streams() -> Vec<Stream> {
             inputs: pit_frames(vec![vec![0, 127, 0]; 96], 20),
         });
     }
+    // The driver looks around independently, accelerates, steers, brakes,
+    // reverses and gets off. Exercise every chassis and the parking codec.
+    use game_sim::mobpit::{street, PitInput};
+    let market = PitRoomContext {
+        seed: DEFAULT_SEED,
+        x: 20,
+        y: -60,
+    };
+    let inventory = street::Parking(street::bays(&market));
+    for v in &inventory.0 {
+        let [x, y] = v.point(0., v.drive.kind().unwrap().chassis().width + 0.58);
+        let mut frames = vec![vec![0, 0, PitInput::INTERACT as u8]];
+        for (steps, steer, gas, flags) in [
+            (29, 0i8, 127i8, 0),
+            (9, 71, 127, 0),
+            (7, -61, 0, PitInput::DASH),
+            (26, 0, 0, PitInput::ATTACK),
+            (18, -80, -127, 0),
+            (30, 0, 0, PitInput::ATTACK),
+            (1, 0, 0, PitInput::INTERACT),
+        ] {
+            frames.extend(vec![vec![steer as u8, gas as u8, flags as u8]; steps]);
+        }
+        streams.push(Stream {
+            name: format!("Coppercross ride {}", v.drive.kind().unwrap().name()),
+            told: Some(
+                PiecesReport {
+                    seed: DEFAULT_SEED,
+                    x: 20,
+                    y: -60,
+                    parking: inventory.pack(),
+                    ..Default::default()
+                }
+                .encode_context(),
+            ),
+            context: context(20, -60),
+            start: start(x, y),
+            inputs: pit_frames(frames, v.drive.id() as u32),
+        });
+    }
     // Stacked stairwells, then the same route after removing the floor.
     use game_sim::mobpit::city;
     let lots = city::buildings(DEFAULT_SEED, (20, -60));
@@ -402,6 +442,7 @@ fn broken((x, y): (i32, i32), gone: impl Fn([f32; 3]) -> bool) -> PiecesReport {
         x: context.x,
         y: context.y,
         city: Vec::new(),
+        parking: Vec::new(),
         damage: wire::pack_damage(plan, &standing),
         loose,
     }
@@ -423,6 +464,7 @@ fn tell_pieces_args() -> Vec<Vec<u8>> {
                 x,
                 y,
                 city: noise(),
+                parking: noise(),
                 damage: noise(),
                 loose: noise(),
             };

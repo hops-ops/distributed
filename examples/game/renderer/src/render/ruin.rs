@@ -28,6 +28,8 @@ pub(super) struct News {
     damage: Vec<u8>,
     #[serde(default)]
     pub city: Vec<u8>,
+    #[serde(default)]
+    pub parking: Vec<u8>,
     loose: Vec<Told>,
 }
 
@@ -72,6 +74,7 @@ impl News {
             y: self.ry,
             damage: self.damage.clone(),
             city: self.city.clone(),
+            parking: self.parking.clone(),
             loose,
         }
     }

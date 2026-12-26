@@ -359,6 +359,8 @@ pub struct PiecesReport {
     pub loose: Vec<u8>,
     /// Damage to the city buildings in the same room.
     pub city: Vec<u8>,
+    /// The current parked vehicles, empty for the original layout.
+    pub parking: Vec<u8>,
 }
 
 impl PiecesReport {
@@ -421,6 +423,7 @@ mod tests {
             damage: wire::pack_damage(&plan, &standing),
             loose: Vec::new(),
             city: Vec::new(),
+            parking: Vec::new(),
         });
         (room, [x, y, z + BURIED])
     }
@@ -528,6 +531,7 @@ mod tests {
             damage: wire::pack_damage(&plan, &standing),
             loose: Vec::new(),
             city: Vec::new(),
+            parking: Vec::new(),
         };
         let strikes = (0..60).map(|i| {
             let x = x0 + (x1 - x0) * i as f32 / 59.;
@@ -632,6 +636,7 @@ mod tests {
             damage: wire::pack_damage(&plan, &standing),
             loose: Vec::new(),
             city: Vec::new(),
+            parking: Vec::new(),
         });
         (room, on)
     }

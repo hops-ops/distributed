@@ -12,38 +12,80 @@ fn city_joint(at:vec2<f32>,size:f32,pixel:f32)->f32 {
     return (1.-smoothstep(size-pixel,size+pixel,min(edge.x,edge.y)))*(1.-smoothstep(.13,.57,pixel));
 }
 
+// A six-metre carriageway in the heritage quarter. The radius at each
+// corner matches street::KERB. Distance is measured in metres so markings,
+// aggregate and cast joints keep their scale even from a sixth-floor window.
 fn street(p:vec2<f32>,apron:vec2<f32>,c:vec3<f32>)->vec3<f32>{
-    // The gutter turns the corner before the paving. Give the crossing
-    // its own bond rather than cutting the cobbles across a diagonal.
-    let axis=min(abs(p.x),abs(p.y));
-    let dist=length(max(vec2(3.84)-abs(p),vec2(0.)));
-    let road=smoothstep(1.0,1.05,dist);
-    let pixel=max(apron.x,apron.y);
-    let q=select(p,p.yx,abs(p.x)>abs(p.y) && abs(p.x)>3.);
-    let clay=magma_noise(p*.53);
-    var at=mix(p*vec2(1.62,1.91),q*vec2(3.13,4.46),road);
-    at+=.044*vec2(magma_noise(3.7*p),magma_noise(p.yx*5.7));
-    at.x+=floor(at.y)*.5;
-    let key=magma_hash(floor(at));
-    let block=mix(vec3(.96,.92,.84),vec3(.49,.525,.553),road);
-    let edge=abs(fract(at)-.5);
-    let seam=city_joint(at,.027,pixel*2.4);
-    let bevel=1.-smoothstep(.02,.09+pixel,.5-max(edge.x,edge.y));
-    let warm=mix(vec3(.71,.81,.91),vec3(1.14,1.05,.92),key.y);
-    var stone=(.31*c+.69*vec3(.52))*block*warm*(.74+.46*key.x)*(.82+.29*clay);
-    stone*=1.-.51*seam-.16*bevel+.19*bevel*step(.5,fract(at.y));
-    // Dressed kerbstones, drainage channels, iron grates, two wheel ruts.
-    let along=max(abs(p.x),abs(p.y));
-    let kerb=city_line(dist-.957,.112,pixel);
-    let drain=city_line(dist-1.22,.151,pixel);
-    let wear=city_line(axis-1.09,.086,.11)*road;
-    let dirt=magma_noise(p*vec2(.71,.89));
-    stone*=1.-.35*drain-.125*wear-.18*smoothstep(.44,.84,dirt)*road;
-    stone=mix(stone,vec3(.436,.397,.332)*(.86+.24*clay)*(1.-.6*city_line(fract(along*1.43)-.5,.014,pixel)),kerb);
-    let drain_at=along-6.78;
-    let iron=city_line(drain_at,.405,pixel)*drain;
-    let grate=city_line(fract(drain_at*11.)-.5,.21,12.*pixel);
-    return mix(stone,vec3(.105,.102,.095)*(1.-.85*grate),iron);
+    let aa=max(.001,.52*max(apron.x,apron.y));
+    let q=select(p,p.yx,abs(p.x)>abs(p.y));
+    let lane=abs(q.x);
+    let along=abs(q.y);
+    let r=length(max(vec2(4.06)-abs(p),vec2(0.)))-1.;
+    let road=smoothstep(-aa,aa,r);
+    let grit=magma_hash(floor(p*114.));
+    let fines=(grit.x-.5)*(1.-smoothstep(.002,.014,aa));
+    let stone=(magma_noise(p*32.7)-.5)*(1.-smoothstep(.008,.058,aa));
+    let porous=magma_noise(p*7.71);
+    let cloud=magma_noise(p*.62);
+    let weather=magma_noise(p*1.91);
+    let dirt=.44*weather+.41*cloud+.15*porous;
+    // Portland cement flags. Warm variations at the pour, fine broom
+    // strokes, tool marks along the lips and weed-stained expansion joints.
+    let cell=p*vec2(.8,1.);
+    let casting=magma_hash(floor(cell));
+    let edge=.5-abs(fract(cell)-.5);
+    let cut=min(edge.x*1.25,edge.y)+.005*stone;
+    let joint=city_line(cut,.006,aa)*(1.-smoothstep(.032,.24,aa));
+    let groove=city_line(cut-.024,.014,aa);
+    let lip=city_line(cut-.043,.006,aa);
+    let broom=(magma_hash(vec2(floor(cell.x),floor(p.y*211.))).x-.5)*(1.-smoothstep(.001,.007,aa));
+    let fracture=city_line(fract(cell.x)-.35-.21*fract(cell.y)-.14*(weather-.5)-.055*(porous-.5),.003,aa);
+    let chip=fracture*step(.86,casting.y)*(1.-smoothstep(.016,.067,aa));
+    var cement=mix(vec3(.423,.403,.354),vec3(.554,.543,.505),casting.x);
+    cement*=.87+.23*cloud+.109*stone+.071*fines+.045*broom+.073*(porous-.5);
+    cement*=1.-.51*joint-.065*groove+.074*lip-.38*chip-.28*smoothstep(.54,.87,dirt);
+    // Faint dark fans under roof edges and a wider gutter at the lip.
+    cement*=1.-.29*smoothstep(4.35,5.72,lane);
+    let kerb=city_line(r+.073,.106,aa);
+    let saw=city_line(fract(along*1.25)-.5,.012,aa*1.25);
+    cement=mix(cement,vec3(.645,.609,.543)*(.91+.19*weather-.46*saw+.15*stone),kerb);
+    // Rolled asphalt. The tar between the two tyre tracks retains its
+    // colour. Polished wheel paths and old utility patches catch the rain.
+    let tracks=city_line(abs(lane-1.49)-.766,.153,.18)*smoothstep(3.5,6.3,along);
+    let seam=city_line(q.x-1.78-.073*(weather-.5)-.06*stone,.013,aa);
+    let patch=city_box(p-vec2(-1.87,10.42)+.055*(porous-.5),vec2(.53,1.683),aa);
+    let tar=.8+.16*cloud+.13*weather+.097*porous+.251*stone+.211*fines;
+    var wearing=mix(vec3(.184,.195,.207),vec3(.227,.214,.196),dirt)*tar;
+    wearing*=1.-.14*tracks-.17*patch-.29*seam*smoothstep(7.,10.,along);
+    wearing=mix(wearing,c*.49,.17);
+    // Brushed bands at the crossings and intermittent chalk-white lane
+    // dividers. Paint abrades fastest on the wheel paths.
+    let band=city_line(along-4.72,.792,aa)*city_line(lane,2.684,aa);
+    let bars=city_line(fract((q.x+.34)/.68)-.5,.277,aa/.68);
+    let stripes=band*mix(bars,.554,smoothstep(.067,.26,aa));
+    let middle=city_line(lane,.047,aa)*city_line(fract(along*.25)-.46,.209,aa*.25)*smoothstep(6.,6.6,along);
+    let stopline=city_box(vec2(p.x*sign(p.y)+1.49,abs(p.y)-6.04),vec2(1.32,.091),aa);
+    let paint=max(stopline,max(middle,stripes));
+    let scuff=clamp(.57+.37*weather+.184*stone-.31*tracks-.19*step(.78,porous),0.,1.);
+    wearing=mix(wearing,vec3(.754,.726,.632)*tar,paint*scuff);
+    // Recessed iron inspection cover with rings, diamond tread and keyholes.
+    let lid=p-vec2(1.08,-1.47);
+    let d=length(lid);
+    let hatch=city_line(d,.386,aa);
+    let cross=fract(vec2(lid.x+lid.y,lid.x-lid.y)*14.);
+    let tread=city_line(min(cross.x,cross.y)-.41,.09,aa*14.)*(1.-smoothstep(.012,.04,aa));
+    let rings=max(city_line(d-.354,.019,aa),city_line(d-.254,.012,aa));
+    let slot=city_box(abs(lid)-vec2(.181,0.),vec2(.028,.053),aa);
+    wearing=mix(wearing,vec3(.148,.137,.128)*(.76+.31*tread+.21*stone+.66*rings-.57*slot),hatch);
+    // Cast gutter with rain gullies, dirt in the low corners and narrow
+    // highlights on the upstream edge of each bar.
+    let gutter=city_line(r-.142,.139,aa);
+    let grate_at=along-6.87;
+    let iron=city_box(vec2(grate_at,r-.154),vec2(.382,.148),aa);
+    let grill=city_line(fract(grate_at*11.)-.5,.207,11.*aa)*city_line(r-.154,.106,aa);
+    wearing*=1.-.19*gutter-.40*city_line(r,.028,aa)-.135*city_line(r-.282,.017,aa);
+    wearing=mix(wearing,vec3(.153,.141,.127)*(1.-.88*grill),iron);
+    return mix(cement,wearing,road);
 }
 
 // A torn diagonal follows a branching, staggered mortar joint. All damage

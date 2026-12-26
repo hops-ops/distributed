@@ -67,7 +67,11 @@ use game_sim::mobpit::{
     PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, BOSS_TIER,
     GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR, LAYER_PIECE,
 };
-use game_sim::mobpit::{city, ruin::Strike};
+use game_sim::mobpit::{
+    city,
+    ruin::Strike,
+    street::{Drive, Vehicle},
+};
 use game_sim::vesper::SWORD;
 use mobpit_crawler::{level_floor, KillReceipt, RecordKillInput};
 use mobpit_tiers::{BossDefeatedInput, WEATHER};
@@ -146,6 +150,10 @@ pub struct PlayerView {
     #[correct(snap)]
     #[from(state.travel)]
     pub travel: u8,
+    /// Vehicle identity, heading, steering and signals.
+    #[correct(snap)]
+    #[from(state.drive)]
+    pub drive: u32,
     /// Display name.
     #[priority(0.2)]
     #[correct(replace)]
@@ -336,6 +344,8 @@ pub struct PitView {
     pub ruin: Vec<u8>,
     /// Two bits of damage per addressable city member.
     pub city_damage: Vec<u8>,
+    /// Compact curb inventory. An occupied vehicle rides in its player's row.
+    pub parking: Vec<u8>,
 }
 
 /// One authoritative four-metre patch in the room's current fireline.
@@ -1441,6 +1451,8 @@ struct Snapshot {
     ruin: Option<ruin::SavedRuin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     city_damage: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parking: Vec<u8>,
     /// An arena's run and what lies on its floor.
     #[serde(default)]
     encounter: Option<encounter::Saved>,
@@ -1794,6 +1806,11 @@ impl MobPit {
         // InputCredits accounts for dropped ticks. Cooldowns use the same
         // elapsed time so a shot or swing after a stall is still answered.
         let elapsed = u8::try_from(ctx.dropped_ticks().saturating_add(1)).unwrap_or(u8::MAX);
+        let mut traffic: Vec<_> = self
+            .players
+            .iter()
+            .filter_map(|(id, p)| Vehicle::of(p.state).map(|v| (*id, v)))
+            .collect();
         for (id, p) in &mut self.players {
             p.melee.advance(elapsed);
             p.swing_cd = p.swing_cd.saturating_sub(elapsed);
@@ -1801,6 +1818,14 @@ impl MobPit {
             p.shot_anim = p.shot_anim.saturating_sub(1);
             p.swing_anim = p.swing_anim.saturating_sub(1);
             if let Some(until) = p.dead_until {
+                // A vehicle survives its driver. Never drop the only copy on respawn.
+                if p.state.drive != 0 {
+                    self.movement
+                        .transfer_vehicle(p.state, MoveState::default());
+                    ctx.set_colliders(self.movement.colliders());
+                    p.state.drive = 0;
+                    p.state.travel = 0;
+                }
                 // Dead: inputs are consumed but ignored.
                 let _ = ctx.take_inputs(*id, ConsumePolicy::Drain);
                 if tick >= until {
@@ -1834,6 +1859,41 @@ impl MobPit {
                 p.state.ambient = self.landscape.ambient(p.state);
                 let before = p.state;
                 p.state = self.movement.step(p.state, input);
+                if before.drive != 0 || p.state.drive != 0 {
+                    // Other driven vehicles are authoritative, just as other
+                    // players are. Test the same footprints as parked traffic.
+                    if let Some(v) = Vehicle::of(p.state) {
+                        if traffic
+                            .iter()
+                            .any(|(other, hull)| other != id && v.overlaps(*hull))
+                        {
+                            p.state = rooms::canonicalize(MoveState {
+                                vx: 0.,
+                                vy: 0.,
+                                ..before
+                            });
+                        }
+                    }
+                    if self.movement.transfer_vehicle(before, p.state) {
+                        ctx.set_colliders(self.movement.colliders());
+                    }
+                    traffic.retain(|(who, _)| who != id);
+                    if let Some(v) = Vehicle::of(p.state) {
+                        traffic.push((*id, v));
+                    }
+                    p.face = Drive(if p.state.drive != 0 {
+                        p.state.drive
+                    } else {
+                        before.drive
+                    })
+                    .yaw();
+                    p.melee = melee::Melee::default();
+                    p.shot_anim = 0;
+                    p.swing_anim = 0;
+                    // Pedals, brakes and steering cannot also fire a weapon,
+                    // plant a crop, roll or interact with the landscape.
+                    continue;
+                }
                 if before.dash == 0
                     && p.state.dash > 0
                     && before.air == 0
@@ -2898,9 +2958,20 @@ impl Zone for MobPit {
         }
     }
 
-    fn on_leave(&mut self, _ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
+    fn on_leave(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
         self.credits.remove(player);
-        let left = self.players.remove(&player);
+        let mut left = self.players.remove(&player);
+        if reason != LeaveReason::Handoff {
+            if let Some(p) = left.as_mut().filter(|p| p.state.drive != 0 && !p.leaving) {
+                let walk = self
+                    .movement
+                    .leave_vehicle(p.state)
+                    .unwrap_or_else(|| spawn_state(player, self.movement.ground()));
+                self.movement.transfer_vehicle(p.state, walk);
+                ctx.set_colliders(self.movement.colliders());
+                p.state = walk;
+            }
+        }
         // The last one out ends a run, unless it is only reconnecting.
         if self.players.is_empty() && reason != LeaveReason::Rejoined {
             self.encounter.abandon(&mut self.mobs);
@@ -3303,6 +3374,15 @@ impl Zone for MobPit {
             landscape: self.landscape.snapshot(),
             ruin: self.ruin.as_ref().map(ruin::Ruin::save),
             city_damage: self.city_damage.bytes().to_vec(),
+            parking: if self.buildings.is_empty() {
+                Vec::new()
+            } else {
+                let mut parked = self.movement.parking().clone();
+                for p in self.players.values().filter(|p| !p.leaving) {
+                    parked.put(p.state);
+                }
+                parked.pack()
+            },
             kills: self.kills,
             mobs: self
                 .mobs
@@ -3327,7 +3407,15 @@ impl Zone for MobPit {
                 // Connected players too, newest: a crash after this
                 // snapshot brings them back here.
                 let mut parked = self.parked.clone();
-                for p in self.players.values().filter_map(Self::parked_of) {
+                for p in self.players.values().filter_map(|player| {
+                    let mut pos = Self::parked_of(player)?;
+                    if player.state.drive != 0 {
+                        let walk = self.movement.leave_vehicle(player.state)?;
+                        pos.x = walk.x;
+                        pos.y = walk.y;
+                    }
+                    Some(pos)
+                }) {
                     parked.retain(|q| q.principal != p.principal);
                     parked.push(p);
                 }
@@ -3346,6 +3434,7 @@ impl Zone for MobPit {
         };
         self.landscape.restore(snapshot.landscape);
         self.city_damage = city::Damage::read(&snapshot.city_damage);
+        self.movement.restore_parking(&snapshot.parking);
         self.city_changed = !self.buildings.is_empty();
         if let (Some(ruin), Some(saved)) = (&mut self.ruin, snapshot.ruin) {
             ruin.restore(saved);
@@ -3474,6 +3563,7 @@ impl Project<PitView> for MobPit {
                 woodland: self.landscape.woods.visible.clone(),
                 fireline: self.landscape.woods.fireline().to_owned(),
                 city_damage: self.city_damage.bytes().to_vec(),
+                parking: self.movement.parking_bytes(),
                 ruin: self
                     .ruin
                     .as_ref()
@@ -3579,6 +3669,7 @@ impl MobPit {
                     .unwrap_or_default()
             });
             report.city = self.city_damage.bytes().to_vec();
+            report.parking = self.movement.parking_bytes();
             self.movement.tell(&report);
             ctx.set_colliders(self.movement.colliders());
         }

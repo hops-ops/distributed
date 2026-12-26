@@ -309,7 +309,8 @@ function packState(state: EntityFields): Float64Array {
 		num(state.buf),
 		state.held === true ? 1 : 0,
 		num(state.ambient),
-		num(state.travel)
+		num(state.travel),
+		num(state.drive)
 	]);
 }
 
@@ -331,7 +332,8 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 		buf: next[9] ?? 0,
 		held: (next[10] ?? 0) !== 0,
 		ambient: next[11] ?? 0,
-		travel: next[12] ?? 0
+		travel: next[12] ?? 0,
+		drive: next[13] ?? 0
 	};
 }
 
@@ -364,6 +366,7 @@ type Drawn = {
 	vz?: number;
 	airborne?: boolean;
 	travel?: number;
+	drive?: number;
 	ambient?: number;
 	vx?: number;
 	vy?: number;
@@ -433,6 +436,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 		dead: player.dead,
 		hp: player.hp,
 		travel: player.travel,
+		drive: player.drive || undefined,
 		ambient: mine || player.travel ? player.ambient : undefined,
 		vx: player.vx,
 		vy: player.vy,

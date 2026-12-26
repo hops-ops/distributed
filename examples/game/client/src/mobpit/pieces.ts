@@ -49,8 +49,8 @@ export function pieces(tell: (report: PiecesReport) => void) {
 				if (row.stale || !isPit(row)) continue;
 				const at = parseRoom(row.zoneId);
 				if (!at) continue;
-				const { ruin, cityDamage } = pitFields(row);
-				const text = JSON.stringify({ rx: at[0], ry: at[1], damage: [...ruin], city: [...cityDamage], loose: loose.get(row.zoneId) ?? [] });
+				const { ruin, cityDamage, parking } = pitFields(row);
+				const text = JSON.stringify({ rx: at[0], ry: at[1], damage: [...ruin], city: [...cityDamage], parking: [...parking], loose: loose.get(row.zoneId) ?? [] });
 				const last = sent.get(row.zoneId);
 				if (!(crossing && row.zoneId === here) && last?.text === text && now - last.at < AGAIN) continue;
 				sent.set(row.zoneId, { text, at: now });
@@ -59,8 +59,8 @@ export function pieces(tell: (report: PiecesReport) => void) {
 			if (news.length === 0) return;
 			const report = view.observePieces('[' + news.join(',') + ']');
 			if (report === undefined) return;
-			const { damage, city, loose: lying, ...room } = JSON.parse(report);
-			tell({ ...room, damage: Uint8Array.from(damage), city: Uint8Array.from(city ?? []), loose: Uint8Array.from(lying) });
+			const { damage, city, parking, loose: lying, ...room } = JSON.parse(report);
+			tell({ ...room, damage: Uint8Array.from(damage), city: Uint8Array.from(city ?? []), parking: Uint8Array.from(parking ?? []), loose: Uint8Array.from(lying) });
 		}
 	};
 }
