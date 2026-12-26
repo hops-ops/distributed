@@ -173,9 +173,16 @@ impl PitInput {
         self.buttons & !Self::EXPLORE == Self::BED_ONE | Self::BED_TWO | Self::NO_COMP
     }
 
+    /// Exclusive companion order. The shot word selects recall, hawk,
+    /// owl or use ability. Never accept a target or power from the client.
+    pub fn companion(self) -> Option<u16> {
+        (self.buttons & !Self::EXPLORE == Self::BED_TWO | Self::NO_COMP | Self::DIVE)
+            .then_some(self.shot)
+    }
+
     /// Strip the fitting payload before any movement or game action reads it.
     pub fn controls(self) -> Self {
-        if self.fitting().is_some() || self.ready() {
+        if self.fitting().is_some() || self.ready() || self.companion().is_some() {
             Self {
                 buttons: self.buttons & Self::EXPLORE,
                 ..Self::default()

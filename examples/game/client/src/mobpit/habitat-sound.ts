@@ -15,6 +15,8 @@ export class HabitatSound {
 	private ready = false;
 	private outputVolume = 0.7;
 	private lastSent = -Infinity;
+	private bird = 0;
+	private flight = 0;
 	private seenStrikes = new Set<number>();
 
 	constructor(signal: AbortSignal) {
@@ -137,6 +139,17 @@ export class HabitatSound {
 		if (!context || context.state === 'closed') return;
 		if (document.hidden) void context.suspend().catch(() => {});
 		else if (context.state !== 'running') void context.resume().catch(() => {});
+	}
+
+	/** Only a new summon or launch on this player triggers a call. */
+	companion(kind: number, flight: number): void {
+		const action = (flight >> 5) & 7;
+		const cue = kind && (kind !== this.bird || (action && action !== this.flight));
+		this.bird = kind;
+		this.flight = action;
+		if (cue && this.ready && this.context?.state === 'running' && !document.hidden) {
+			this.node?.port.postMessage({ type: 'companion', kind, action });
+		}
 	}
 
 	/** Forward at most one control frame per ~33 ms. The Wasm-backed source

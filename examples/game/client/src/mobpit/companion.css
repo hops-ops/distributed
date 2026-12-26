@@ -1,0 +1,39 @@
+.pit-companion {
+	--plume: #ffcb86;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin-bottom: 7px;
+	pointer-events: auto;
+}
+.pit-companion[data-pet="2"] { --plume: #9aefdf; }
+.pit-companion button {
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	min-height: 32px;
+	padding: 4px 7px;
+	background: #0a191eef;
+	border: 1px solid #d0bb876e;
+	border-radius: 4px;
+	color: #fff4d7;
+	font: 600 12px/1.2 system-ui, sans-serif;
+	font-variant-numeric: tabular-nums;
+	cursor: pointer;
+}
+.pit-companion button:enabled:is(:hover, :focus-visible) { border-color: var(--plume); }
+.pit-companion button:disabled { color: #b2beba; cursor: default; }
+.pit-companion svg { width: 20px; color: var(--plume); }
+.pit-companion kbd {
+	border: 1px solid #ffe0a968;
+	border-radius: 3px;
+	color: var(--plume);
+	padding: 1px 4px;
+	font: inherit;
+}
+.pit-companion button[hidden], body:has(.pit-rooms.chart-open) .pit-companion { display: none; }
+
+.pit-companion.veteran svg {
+	filter: drop-shadow(0 0 4px var(--plume));
+}
+.pit-companion.veteran button:first-child { border-color: var(--plume); }

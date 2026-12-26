@@ -37,6 +37,7 @@ use std::cell::RefCell;
 
 mod forge;
 mod layout;
+mod raptor;
 mod road;
 pub use layout::FRAME_LEN;
 pub const MAX_FRAMES: usize = 2048;
@@ -66,6 +67,7 @@ struct Guest {
     last_splash: u16,
     forge: forge::ForgeMixer,
     road: road::Mixer,
+    bird: raptor::Voice,
 }
 
 impl Guest {
@@ -79,6 +81,7 @@ impl Guest {
             last_splash: 0,
             forge: forge::ForgeMixer::new(),
             road: road::Mixer::empty(),
+            bird: raptor::Voice::new(48000),
         }
     }
     fn init(&mut self, rate: u32, seed: u32) {
@@ -90,6 +93,7 @@ impl Guest {
         self.last_splash = 0;
         self.forge = forge::ForgeMixer::new();
         self.road = road::Mixer::new(rate, seed);
+        self.bird = raptor::Voice::new(rate.clamp(8000, 192000));
     }
     fn apply(&mut self) {
         let Some(synth) = self.synth.as_mut() else {
@@ -214,6 +218,7 @@ impl Guest {
         if let Some(synth) = self.synth.as_mut() {
             synth.render(left, right);
             self.road.mix(left, right);
+            self.bird.mix(left, right);
         } else {
             left.fill(0.);
             right.fill(0.);
@@ -224,6 +229,12 @@ impl Guest {
 
 thread_local! {
     static AUDIO:RefCell<Guest> = const {RefCell::new(Guest::empty())};
+}
+
+/// Edge-triggered separately from the continuous environment frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_companion(kind: u32, action: u32) {
+    AUDIO.with(|guest| guest.borrow_mut().bird.cue(kind, action));
 }
 
 #[unsafe(no_mangle)]

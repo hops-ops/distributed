@@ -36,6 +36,7 @@ import { avatarIndex, avatarLoader, type PrepareAvatars } from './avatars.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { itemName, read, wearing, type Catalog } from './outfit.ts';
 import { rarity, readyFrame } from './encounter.ts';
+import { companionHud } from './companion.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
@@ -352,6 +353,9 @@ type Drawn = {
 	avatar?: number;
 	look?: number;
 	gear?: number;
+	pet?: number;
+	pet_flight?: number;
+	pet_level?: number;
 	/** A mob that is a person: the seed of its look and kit. */
 	raider?: number;
 	physique?: number;
@@ -431,6 +435,9 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 		avatar: player.look === undefined ? avatarIndex(player.name) : player.look & 1,
 		look: player.look,
 		gear: player.gear,
+		pet: player.pet || undefined,
+		pet_flight: player.petFlight || undefined,
+		pet_level: player.pet ? player.level : undefined,
 		physique: player.physique,
 		condition: player.condition || undefined,
 		wear: player.wear || undefined,
@@ -727,6 +734,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const paused = () => !!remounting || !!host?.paused() || character.open();
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
+	const birds = companionHud(panels.xpPanel, signal, () => paused() || !!living?.browsing());
 	const arena = encounterHud({
 		stack: panels.top,
 		pit,
@@ -834,8 +842,9 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			}));
 			return;
 		}
-		// A Quick Equip or a ready call owns its frame, like the open panel's save.
-		const exclusive = fitting ?? (arena.takeReady() ? readyFrame(!!field?.exploring()) : undefined);
+		// Fittings, arena readiness and companion orders each own one input frame.
+		const explore = !!field?.exploring();
+		const exclusive = fitting ?? (arena.takeReady() ? readyFrame(explore) : birds.take(explore));
 		if (exclusive !== undefined) {
 			fireQueued = false;
 			pit.noteArrivalInput(client.sendInput(exclusive));
@@ -936,6 +945,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			fallen.delete(row.k);
 			if (isPlayer(entity)) {
 				const player = playerFields(entity);
+				if (mine) {
+					birds.show(player);
+					field?.companion(player.pet, player.petFlight);
+				}
 				names.set(row.k, `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
 			}
 			const previous = health.get(row.k);

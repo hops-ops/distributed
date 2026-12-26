@@ -18,6 +18,9 @@
 mod step;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod raptor;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod room_window;
 
 #[cfg(any(target_arch = "wasm32", test))]

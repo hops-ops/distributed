@@ -314,6 +314,17 @@ pub(super) struct Tick<'a> {
 }
 
 impl Avatar {
+    /// Shoulder socket in the player root, after animation and physique scaling.
+    pub(super) fn perch(&self, scene: &Scene, root: Object3D) -> Result<super::Vector3, String> {
+        Ok(dynamics::anchor(
+            scene,
+            self.travel.right_arm(),
+            Some(root),
+            super::Vector3::ZERO,
+        )?
+        .0)
+    }
+
     pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {
         self.dynamics.focus(scene)
     }
