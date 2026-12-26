@@ -96,6 +96,9 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
         let leaf_light=max(0.,-dot(world_n,climate.sun.xyz))*(.14+.38*toward*toward);
         result.emissive+=s.color.rgb*climate.solar.rgb*leaf_light*climate.solar.w*(1.-.77*climate.ground.x);
     }
+    if paved && (finish_code(s)&CITY)!=0 {
+        result.emissive=(result.emissive+road_light.rgb)*(1.-road_light.w);
+    }
     result.emissive+=growth_light;
     if !tree_batch() && s.uv1.x>.001 {
         for(var i=0u;i<light_count();i++){

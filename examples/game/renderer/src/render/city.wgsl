@@ -239,3 +239,51 @@ fn city_timber(uv:vec2<f32>,c:vec3<f32>,pixel:f32,grade:i32)->vec3<f32>{
     }
     return board;
 }
+
+// Ambient occlusion below the chassis and feet survives in the shade of
+// a building, where there is no direct sun to cast a second shadow.
+// RGB is light reaching the road. Alpha is the fraction of sky occluded.
+var<private> road_light: vec4<f32>;
+fn street_contacts(p:vec2<f32>)->vec4<f32> {
+    let count=vec2<u32>(climate.contacts[0].xy);
+    var dark=0.;
+    var beam=vec3(0.);
+    let night=1.-smoothstep(.07,.67,climate.sun.w);
+    for(var i=0u;i<count.x;i++) {
+        let v=climate.contacts[1u+2u*i];
+        let dims=climate.contacts[2u+2u*i];
+        let d=p-v.xy;
+        let dist2=dot(d,d);
+        if dist2>16. && (dims.w==0. || dist2>361.) {continue;}
+        let x=dot(d,v.zw);
+        let z=abs(dot(d,vec2(-v.w,v.z)));
+        let wide=step(.71,dims.y);
+        let track=wide*(dims.y-.124);
+        if dist2<16. {
+            let axle=abs(x)-dims.z;
+            let tyre=vec2(axle,z-track)*vec2(5.18,mix(9.2,6.65,wide));
+            let body=vec2(max(0.,axle),max(0.,z-.61*dims.y))/(vec2(.11)+.58*dims.xy*vec2(.56,1.));
+            let under=exp(-1.65*dot(body,body))*mix(.41,.79,wide);
+            let tread=exp(-1.09*dot(tyre,tyre))*.83;
+            dark=max(dark,max(under,tread));
+        }
+        if dims.w!=0. {
+            let beyond=x-dims.x;
+            let span=.25+max(0.,beyond)*.245;
+            let side=abs(z-.88*track)/span;
+            let project=smoothstep(.1,2.4,beyond)*(1.-smoothstep(4.8,15.5,beyond));
+            let pool=project*(1.-smoothstep(.0,1.45,side))/(1.+.051*max(0.,beyond));
+            beam+=vec3(1.,.892,.67)*pool*abs(dims.w)*(.043+.58*night);
+            let tail=vec2((x+dims.x+.56)*1.25,(z-.91*track)*2.14);
+            let brake=mix(.034,.47,step(dims.w,0.));
+            beam+=vec3(1.,.021,.005)*exp(-dot(tail,tail))*brake*abs(dims.w)*(.15+.85*night);
+        }
+    }
+    for(var i=0u;i<count.y;i++) {
+        let person=climate.contacts[33u+i];
+        let d=p-person.xy;
+        let rr=dot(d,d);
+        if rr<1.8 { dark=max(dark,person.w*.69*exp(-.87*rr/(person.z*person.z))); }
+    }
+    return vec4(beam,dark);
+}

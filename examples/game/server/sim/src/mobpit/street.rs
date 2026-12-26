@@ -313,7 +313,7 @@ impl Parking {
             return default();
         }
         let mut out = Self::default();
-        for row in bytes[1..].chunks_exact(ROW) {
+        for row in bytes[1..].as_chunks::<ROW>().0 {
             let coord = |i| f32::from(i16::from_le_bytes([row[i], row[i + 1]])) * 0.001;
             let drive = Drive(
                 u32::from(row[0]) | (u32::from(u16::from_le_bytes([row[5], row[6]])) & 16383) << 8,

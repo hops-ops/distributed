@@ -70,9 +70,13 @@ impl Person {
         ] {
             gear = field.set(gear, value);
         }
-        let physique = PHYSIQUE
-            .iter()
-            .fold(0, |body, field| field.set(body, pick(11)));
+        // Vesper's sliders are signed four-bit values. Correlate the
+        // measurements a little and prefer the middle of each range.
+        let build = BUILD.read(look) as i32 / 2 - 2;
+        let physique = PHYSIQUE.iter().fold(0, |body, field| {
+            let delta = pick(5) as i32 - pick(5) as i32 + build;
+            field.set(body, delta as u32 & 15)
+        });
         Self {
             look,
             gear,

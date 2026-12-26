@@ -29,6 +29,9 @@ struct Climate {
     // height of its floor and whether it has a flat ceiling.
     house: array<vec4<f32>,2>,
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
+    // Road contacts in camera-relative room coordinates. Counts, then
+    // two vectors per vehicle and one per person on the street.
+    contacts: array<vec4<f32>,49>,
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
 };

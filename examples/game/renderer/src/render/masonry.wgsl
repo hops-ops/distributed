@@ -255,6 +255,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if (finish_code(s)&CITY)!=0 {
         if paved {
             masonry=street(s.local_position.xz,apron,masonry);
+            if abs(s.position.y)<.18 {
+                road_light=street_contacts(s.position.xz);
+            }
         } else {
             let code=finish_code(s)&31;
             let kind=code&7;
@@ -301,5 +304,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         masonry*=1.-.52*contact-.39*corner;
     }
     let rain=deposits.y*(.09+.19*up);
-    return vec4(mix(masonry*(1.-rain),vec3(.79,.89,.99)*(.8+.4*albedo.a),frost),1.);
+    return vec4(mix(masonry*(1.-rain),vec3(.79,.89,.99)*(.8+.4*albedo.a),frost)*(1.-road_light.w),1.);
 }

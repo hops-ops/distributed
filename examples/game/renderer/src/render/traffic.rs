@@ -340,6 +340,13 @@ impl Inner {
                 .len() as u32,
         ];
         drawn.extend(crowd.into_iter().map(|(_, e)| e));
+        if let Some(env) = &mut self.environment {
+            env.contacts = if active {
+                contacts(&mut frames, drawn, rx, ry, self.follow)
+            } else {
+                EMPTY
+            };
+        }
         self.chase(drive, speed, dt);
         Ok(())
     }
@@ -382,4 +389,74 @@ impl Inner {
             self.orbit_yaw += angle(rear - self.orbit_yaw) * (1. - (-dt * 6.).exp());
         }
     }
+}
+
+// The material uses only the nearest contact patches. The sun shadow
+// still uses the full geometry. Coordinates share the terrain's floating
+// origin so there is no discontinuity when a car changes rooms.
+const VEHICLES: usize = 16;
+const PEOPLE: usize = 16;
+pub(super) type Contacts = [[f32; 4]; 1 + 2 * VEHICLES + PEOPLE];
+pub(super) const EMPTY: Contacts = [[0.; 4]; 1 + 2 * VEHICLES + PEOPLE];
+
+fn contacts(frames: &mut [Frame], drawn: &[Drawn], rx: i32, ry: i32, eye: Vector3) -> Contacts {
+    let mut rows = EMPTY;
+    frames.sort_by(|a, b| {
+        b.driver.cmp(&a.driver).then_with(|| {
+            a.at.distance_squared(eye)
+                .total_cmp(&b.at.distance_squared(eye))
+        })
+    });
+    for (i, f) in frames.iter().take(VEHICLES).enumerate() {
+        let kind = f.drive.kind().unwrap();
+        let shape = kind.chassis();
+        let [dx, dy] = f.drive.axis();
+        let lamps = if !f.driver {
+            0.
+        } else {
+            match kind {
+                Kind::Car | Kind::Truck => 1.,
+                Kind::Moped | Kind::Motorcycle => 0.72,
+                Kind::Bicycle => 0.25,
+                _ => 0.,
+            }
+        };
+        rows[1 + 2 * i] = [f.at.x as f32, f.at.z as f32, dx, -dy];
+        rows[2 + 2 * i] = [
+            shape.half,
+            shape.width,
+            shape.axles * 0.5,
+            if f.drive.braking() { -lamps } else { lamps },
+        ];
+    }
+    rows[0][0] = frames.len().min(VEHICLES) as f32;
+    let mut count = 0;
+    for actors in [true, false] {
+        for e in drawn
+            .iter()
+            .filter(|e| (e.kind != "mob") == actors && !e.dead && e.drive == 0 && e.z.abs() < 0.5)
+        {
+            if count == PEOPLE {
+                break;
+            }
+            let at = Vector3::new(
+                (e.rx - rx) as f64 * 40. + f64::from(e.x),
+                0.,
+                -((e.ry - ry) as f64 * 40. + f64::from(e.y)),
+            );
+            if at.distance_squared(eye) > 26. * 26. {
+                continue;
+            }
+            let radius = if actors {
+                0.334
+            } else {
+                0.429 + 0.103 * f32::from(e.tier)
+            };
+            rows[1 + 2 * VEHICLES + count] =
+                [at.x as f32, at.z as f32, radius, 1. - 2. * e.z.abs()];
+            count += 1;
+        }
+    }
+    rows[0][1] = count as f32;
+    rows
 }
