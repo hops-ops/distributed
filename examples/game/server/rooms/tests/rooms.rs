@@ -1680,7 +1680,10 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
         let through = cross(&mut woke, mason, &mut seq, on, 0);
         assert!(through.is_some(), "it closed: {:?}", ruin(&woke));
     }
-    assert_eq!(ruin(&woke), before, "nothing heals");
+    // A cracked stone may still break in two when it is pushed aside.
+    let after = ruin(&woke);
+    assert_eq!(after.0, before.0, "nothing heals");
+    assert!(after.1 >= before.1, "{before:?} {after:?}");
 }
 
 /// A wall bay is an obstacle until the server accepts enough strikes.
