@@ -1,0 +1,14 @@
+#habitat-controls .region-studio:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; }
+#habitat-controls .region-status:empty { display:none; }
+#habitat-controls .region-count { white-space:nowrap; color:#9de6bb; }
+#habitat-controls .region-samples { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; }
+#habitat-controls .region-samples button {
+	display:grid; gap:4px; padding:3px 3px 5px; text-align:center;
+	font-size:11px; line-height:1.2; color:#cce1d9;
+}
+#habitat-controls .region-samples i { display:block; height:22px; border:1px solid #fff3; border-radius:3px; }
+#habitat-controls .region button[aria-pressed=true] { border-color:#ffc574; color:#ffe9bc; background:#324a42; }
+#habitat-controls .region-mix { display:grid; grid-template-columns:1fr auto; gap:5px; margin:0; }
+#habitat-controls .region-mix input { margin:0; grid-column:1/-1; }
+#habitat-controls .region-mix output { font-variant-numeric:tabular-nums; color:#a8e2cb; }
+#habitat-controls .region button { min-height:34px; }

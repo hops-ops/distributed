@@ -1,0 +1,90 @@
+/* The book stays on the left so the garden and player remain visible. */
+dialog.seed-catalog {
+	--gold: #ffdc95;
+	--sage: #aac4b2;
+	width: min(470px, calc(100dvw - 32px));
+	max-height: calc(100dvh - 48px);
+	box-sizing: border-box;
+	margin: auto auto auto clamp(18px, 4vw, 80px);
+	overflow: auto;
+	padding: 0;
+	background: linear-gradient(165deg, #163835fc, #0b2325fc 56%, #091d20fc);
+	box-shadow: 0 22px 76px #02101388, inset 0 0 0 4px #0b2627;
+	border: 1px solid #c5b483b3;
+	border-radius: 10px;
+	font: 500 13px/1.35 system-ui, sans-serif;
+	color: #fff3d5;
+}
+dialog.seed-catalog::backdrop { background: linear-gradient(90deg, #00151860, #00151813); }
+.seed-catalog :is(header, .seed-choice) { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.seed-catalog header { padding: 20px 20px 12px; }
+.seed-catalog small { color: var(--gold); font: 700 10px/1.2 system-ui; text-transform: uppercase; letter-spacing: .18em; }
+.seed-catalog h2 { font: 500 30px/1.15 Georgia, serif; color:#fff4d7; margin:4px 0 0; }
+.seed-catalog button {
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 5px;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+.seed-catalog button:focus-visible { outline: 2px solid #fcdb92; outline-offset: 1px; }
+.seed-catalog button:hover { background-color: #ffffff0b; color:#fff; border-color: #9caf92; }
+.seed-catalog header button { color: var(--gold); font-size: 26px; width: 36px; height: 36px; line-height: 1; }
+.seed-tabs { display: flex; margin: 0 20px; border-bottom:1px solid #90b1a253; }
+.seed-tabs button { flex:1; padding:8px; font-weight:600; color:#bdd0be; border-radius:2px; }
+.seed-tabs button[aria-pressed=true] { border-bottom:2px solid var(--gold); color:var(--gold); }
+.seed-grid {
+	display:grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	grid-auto-rows: minmax(84px, 1fr);
+	gap:6px;
+	padding: 14px 20px;
+}
+.seed-grid button {
+	padding: 6px 2px;
+	background-color:#ffffff06;
+	border-color:#d1cd9c25;
+	font-size: 12px;
+	line-height:1.18;
+	text-wrap: balance;
+}
+.seed-grid button span {
+	display:block;
+	width:min(69px, 100%, 9dvh);
+	aspect-ratio:1;
+	margin:0 auto 5px;
+	background-image: url('/mobpit-renderer/garden.png');
+	background-size: 800% 400%;
+	filter: drop-shadow(1px 3px 3px #03141080);
+}
+.seed-grid button[aria-pressed=true] {
+	background:radial-gradient(ellipse at top, #6c6734aa, #4e572b66);
+	border-color:var(--gold);
+	color:var(--gold);
+}
+.seed-catalog footer {
+	position:sticky;
+	bottom:0;
+	padding:14px 20px 16px;
+	background:#0a2123;
+	border-top:1px solid #90b1a253;
+}
+.seed-catalog strong { display:block; font: 500 20px/1.15 Georgia,serif; color: #ffebbb; }
+.seed-catalog i { color: var(--sage); font-size:12px; }
+.seed-choice button { flex:none; font-weight:650; background-color:var(--gold); color:#122321; padding: 11px 15px; }
+.seed-choice button:hover { background:#ffe9b2; color:#091b19; }
+.seed-hint { margin-top:9px; font-size:12px; color:#d6e6da; font-variant-numeric:tabular-nums; }
+.field-actions button.seed-offer:not([hidden]) { border-color:#bfeb9b; color:#e2ffc4; }
+#habitat-controls button.habitat-seeds { margin-top: 8px; font-size: 12px; padding: 3px 0; }
+@media (max-width: 700px), (max-height: 650px) {
+	dialog.seed-catalog { margin:auto; max-height:calc(100dvh - 22px); }
+	.seed-catalog header { padding: 12px 12px 6px; }
+	.seed-catalog h2 { font-size:23px; }
+	.seed-tabs { margin:0 12px; }
+	.seed-grid { grid-auto-rows:minmax(62px, 1fr); padding:10px; gap:4px; }
+	.seed-grid button { font-size:11px; overflow-wrap:anywhere; }
+	.seed-grid button span { width:min(50px, 100%, 7dvh); }
+	.seed-catalog footer { padding:10px 12px; }
+	.seed-choice button { padding:10px 8px; }
+}

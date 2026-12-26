@@ -19,6 +19,12 @@ package exports TypeScript source so Vite can bundle it with the game.
 `createStage` takes an optional `lookStick` callback. Gamepad sampling
 stays in the game (`examples/game/client/src/shared/input.ts`).
 
+For uneven terrain, `stage.follow(x, y, dtMs, feet, orbitHeight)` uses
+the foot elevation for the first-person eye and eases the orbit target
+toward an absolute elevation. Both elevations default to zero. In linked
+Vite apps, add `@babylonjs/core` to `resolve.dedupe` so the stage and the
+app share Babylon classes and shader registrations.
+
 ```ts
 import { createStage, toWorld } from '@hops-ops/distributed-game-babylon';
 

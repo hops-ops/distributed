@@ -144,7 +144,7 @@ fn pit_frames(frames: Vec<Vec<u8>>, seed: u32) -> Vec<Vec<u8>> {
             PitInput {
                 mx: f[0] as i8,
                 my: f[1] as i8,
-                buttons: f[2],
+                buttons: f[2].into(),
                 yaw: (unit(&mut rng) - 0.5) * 6.2,
                 pitch: unit(&mut rng) * 3.0 - 1.5,
                 shot: rng.next() as u16,
@@ -301,6 +301,66 @@ fn pit_room_args() -> Vec<Vec<u8>> {
     args
 }
 
+/// Probe weather and orchard forecasts through clock wraps, a live dry
+/// window, offshore and snowbound rooms, and the signed address limits.
+fn weather_survey_args() -> Vec<Vec<u8>> {
+    use game_sim::mobpit::{StormQuery, DEFAULT_SEED};
+    let mut args = Vec::new();
+    for (x, y) in [
+        (0, 0),
+        (3, -7),
+        (-3, 1),
+        (4, -17),
+        (-7, -12),
+        (6, 8),
+        (-1_000_000, -1_000_000),
+        (1_000_000, 1_000_000),
+        (1_000_000, -1_000_000),
+        (-1_000_000, 1_000_000),
+    ] {
+        for second in [
+            0,
+            191,
+            192,
+            1_795_000_319,
+            1_795_000_320,
+            u32::MAX - 10,
+            u32::MAX,
+        ] {
+            args.push(
+                StormQuery {
+                    seed: DEFAULT_SEED,
+                    x,
+                    y,
+                    second,
+                }
+                .encode_context(),
+            );
+        }
+    }
+    for (x, y) in [(-88, -94), (-16, 16), (-11, -12), (0, 1)] {
+        args.push(
+            StormQuery {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+                second: 1_798_011_322,
+            }
+            .encode_context(),
+        );
+    }
+    args.push(
+        StormQuery {
+            seed: 0xdead_beef,
+            x: -23,
+            y: 17,
+            second: 191,
+        }
+        .encode_context(),
+    );
+    args
+}
+
 /// Proximity wake: positions over the room and its doorway passages (a
 /// lattice plus seeded random points, edge values included), with every
 /// prior near set.
@@ -375,6 +435,8 @@ fn floor_patch_args() -> Vec<Vec<u8>> {
             (0.0f32, 0.0f32, 2.6f32),
             (12.0, -7.5, 3.2),
             (-16.0, 9.0, 1.8),
+            (19.875, 0.0, 2.625),
+            (0.0, -20.125, 2.625),
         ] {
             args.push(
                 game_sim::mobpit::FloorPatch {
@@ -416,20 +478,27 @@ fn terrain_args() -> Vec<Vec<u8>> {
         .collect()
 }
 
+// The native step test needs the movement streams alone. The parity suite
+// asks for the full trace below, including the more expensive world surveys.
+fn step_traces() -> [Value; 1] {
+    [trace::<PitStep>(pit_streams())]
+}
+
 /// Every demo step's and pure function's native trace (see the module docs).
 pub fn traces() -> Value {
     json!({
         "abi": distributed_game::prediction::ABI_VERSION,
         "pures": [
             pure_trace::<game_sim::mobpit::PitRoomFn>(pit_room_args()),
+            pure_trace::<game_sim::mobpit::FieldGuideFn>(pit_room_args()),
+            pure_trace::<game_sim::mobpit::StormChartFn>(weather_survey_args()),
+            pure_trace::<game_sim::mobpit::living::DryFuelFn>(weather_survey_args()),
             pure_trace::<game_sim::mobpit::RoomsInReachFn>(rooms_in_reach_args()),
             pure_trace::<game_sim::mobpit::LaserPathFn>(laser_path_args()),
             pure_trace::<game_sim::mobpit::RoomTerrainFn>(terrain_args()),
             pure_trace::<game_sim::mobpit::FloorPatchFn>(floor_patch_args()),
         ],
-        "steps": [
-            trace::<PitStep>(pit_streams()),
-        ],
+        "steps": step_traces(),
     })
 }
 
@@ -439,10 +508,7 @@ mod tests {
 
     #[test]
     fn traces_cover_every_step_and_collide() {
-        let traces = traces();
-        let steps = traces["steps"].as_array().unwrap();
-        assert_eq!(steps.len(), 1);
-        for step in steps {
+        for step in step_traces() {
             for stream in step["streams"].as_array().unwrap() {
                 assert_eq!(
                     stream["inputs"].as_array().unwrap().len(),

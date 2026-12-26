@@ -1,0 +1,304 @@
+//! Mature settlement trees keep their original root and woody framework.
+//! Individual foliage sprays are retained in stable seed order as scars heal.
+use crate::habitat::CoverScars;
+use distributed_game_world::{
+    architecture::{Crown, Mesh, Surface},
+    botany::Season,
+};
+
+/// Trees have no adjacent hearth attribute. Move the paving texture's
+/// vertical coordinate into that slot so both colour and shadow shaders
+/// receive signed height above the surveyed root in the primary UV.
+pub(crate) fn crown_chart(mesh: &Mesh, uv: &mut [f32]) -> Vec<f32> {
+    let mut material = vec![0.; uv.len()];
+    for tree in &mesh.placements {
+        for i in tree.vertices.clone() {
+            material[2 * i] = uv[2 * i + 1];
+            material[2 * i + 1] = tree.radius;
+            let h = (mesh.positions[3 * i + 1] - tree.elevation).max(0.);
+            uv[2 * i + 1] = if mesh.materials[i] == Surface::Foliage {
+                -h
+            } else {
+                h
+            };
+        }
+    }
+    material
+}
+
+pub(crate) struct TreeCoverModel {
+    source: Mesh,
+    ranks: Vec<f32>,
+}
+
+impl TreeCoverModel {
+    pub(crate) fn new(source: Mesh) -> Self {
+        let mut ranks = vec![0.; source.materials.len()];
+        // The tree recipes emit each spray as a consecutive range of leaf
+        // vertices. Keep the whole spray together when shedding foliage.
+        for tree in &source.placements {
+            let key = distributed_game_world::variation(
+                tree.center[0].to_bits() ^ tree.center[1].to_bits().rotate_left(13),
+            );
+            let mut rank = 0.;
+            let mut foliage = false;
+            for i in tree.vertices.clone() {
+                let leaf = source.materials[i] == Surface::Foliage;
+                if leaf && !foliage {
+                    rank = game_sim::grid::unit(distributed_game_world::variation(
+                        key ^ (i - tree.vertices.start) as u32 ^ 0x7c591,
+                    ));
+                }
+                if leaf {
+                    ranks[i] = rank;
+                }
+                foliage = leaf;
+            }
+        }
+        Self { source, ranks }
+    }
+
+    pub(crate) fn empty(&self) -> bool {
+        self.source.indices.is_empty()
+    }
+
+    /// Each tree follows the scar at its own permanent root. An unrelated
+    /// burning patch never invalidates the tree geometry.
+    pub(crate) fn revision(&self, scars: &CoverScars) -> Vec<u8> {
+        self.source
+            .placements
+            .iter()
+            .map(|tree| (scars.at(tree.center).char * 7.).round() as u8)
+            .collect()
+    }
+
+    pub(crate) fn matches_revision(&self, scars: &CoverScars, revision: &[u8]) -> bool {
+        self.source.placements.len() == revision.len()
+            && self
+                .source
+                .placements
+                .iter()
+                .zip(revision)
+                .all(|(tree, &grade)| (scars.at(tree.center).char * 7.).round() as u8 == grade)
+    }
+
+    pub(crate) fn mesh(&self, revision: &[u8], season: Season) -> Mesh {
+        let mut colors = self.source.colors.clone();
+        let mut visible = vec![true; self.source.materials.len()];
+        for (tree, &grade) in self.source.placements.iter().zip(revision) {
+            let seasonal = tree.crown == Some(Crown::Deciduous)
+                && !matches!(season, Season::Summer | Season::Peak);
+            if grade == 0 && !seasonal {
+                continue;
+            }
+            let retained = match (seasonal, season) {
+                (true, Season::Spring) => 0.81,
+                (true, Season::Autumn) => 0.86,
+                (true, Season::Winter) => 0.0,
+                _ => 1.0,
+            };
+            let char = f32::from(grade.min(7)) / 7.;
+            let foliage = retained * (1. - char).powf(1.16);
+            let soot = char.powf(0.85) * 0.90;
+            for i in tree.vertices.clone() {
+                if self.source.materials[i] == Surface::Foliage {
+                    let rank = self.ranks[i];
+                    visible[i] = rank < foliage;
+                    if seasonal && visible[i] {
+                        let pigment = &mut colors[i * 3..i * 3 + 3];
+                        let [r, g, b] = [pigment[0], pigment[1], pigment[2]];
+                        // Warmer base colour in early autumn, with ochre
+                        // through russet variation between whole sprays.
+                        let tone = match season {
+                            Season::Autumn => [
+                                (g * 1.35 + r * 0.34).min(1.),
+                                g * (0.31 + 0.48 * rank) + 0.04 * r,
+                                b * (0.30 + rank * 0.13),
+                            ],
+                            Season::Spring => [r * 0.8 + 0.18 * g, (g * 1.14).min(1.), b * 0.89],
+                            _ => [r, g, b],
+                        };
+                        pigment.copy_from_slice(&tone);
+                    }
+                }
+                for (v, dark) in colors[i * 3..i * 3 + 3]
+                    .iter_mut()
+                    .zip([0.072, 0.049, 0.034])
+                {
+                    *v = *v * (1. - soot) + dark * soot;
+                }
+            }
+        }
+        let indices = self
+            .source
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|face| visible[face[0] as usize])
+            .flatten()
+            .copied()
+            .collect();
+        Mesh {
+            positions: self.source.positions.clone(),
+            colors,
+            materials: self.source.materials.clone(),
+            indices,
+            placements: self.source.placements.clone(),
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::architecture::build_living;
+    use distributed_game_world::architecture::{Recipe, Region};
+    use game_sim::mobpit::{pit_room, terrain, PitRoomContext, DEFAULT_SEED};
+
+    #[test]
+    fn seeded_trees_retain_real_wood_shadow_and_regrow_complete_sprays() {
+        for region in [
+            Region::Highlands,
+            Region::Forest,
+            Region::Meadow,
+            Region::Steppe,
+        ] {
+            let mut source = Mesh::default();
+            Recipe::Tree.emit(&mut source, [-10., 0.6, -10.], 0.7, region, 7);
+            Recipe::Tree.emit(&mut source, [10., 0.6, 10.], 0.7, region, 8);
+            let model = TreeCoverModel::new(source);
+            assert!(!model.empty());
+            let healthy = model.mesh(&[0, 0], Season::Summer);
+            let hot = model.mesh(&[7, 0], Season::Summer);
+            let recovering = model.mesh(&[3, 0], Season::Summer);
+            assert_eq!(hot.positions, healthy.positions);
+            let first = healthy.placements[0].vertices.clone();
+            assert!(healthy.indices.len() > recovering.indices.len());
+            assert!(recovering.indices.len() > hot.indices.len());
+            for &[a, b, c] in hot.indices.as_chunks::<3>().0 {
+                if first.contains(&(a as usize)) {
+                    assert!([a, b, c]
+                        .into_iter()
+                        .all(|i| hot.materials[i as usize] == Surface::Timber));
+                }
+            }
+            let wood = |mesh: &Mesh| {
+                mesh.indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|face| {
+                        first.contains(&(face[0] as usize))
+                            && mesh.materials[face[0] as usize] == Surface::Timber
+                    })
+                    .count()
+            };
+            assert_eq!(wood(&healthy), wood(&hot));
+            let after = healthy.placements[1].vertices.start * 3;
+            assert_eq!(hot.colors[after..], healthy.colors[after..]);
+            let mut symbols = [b'0'; 100];
+            symbols[22] = b'_';
+            let state = CoverScars::from_woodland(std::str::from_utf8(&symbols).unwrap());
+            assert_eq!(model.revision(&state), [7, 0]);
+            assert!(model.matches_revision(&state, &[7, 0]));
+            assert!(!model.matches_revision(&state, &[0, 0]));
+            symbols[22] = b'0';
+            symbols[44] = b'_';
+            let unrelated = CoverScars::from_woodland(std::str::from_utf8(&symbols).unwrap());
+            assert_eq!(model.revision(&unrelated), [0, 0]);
+        }
+    }
+
+    #[test]
+    fn winter_strips_deciduous_sprays_but_keeps_pines_and_grounded_stems() {
+        let mut source = Mesh::default();
+        Recipe::Tree.emit(&mut source, [-10., 1.5, 1.], 0.8, Region::Meadow, 36);
+        Recipe::Tree.emit(&mut source, [10., 0.4, 2.], 0.7, Region::Highlands, 7);
+        assert_eq!(source.placements[0].crown, Some(Crown::Deciduous));
+        assert_eq!(source.placements[1].crown, Some(Crown::Evergreen));
+        let mut chart = crate::architecture::facade_uv(&source);
+        let original = chart.clone();
+        let material = crown_chart(&source, &mut chart);
+        for tree in &source.placements {
+            for i in tree.vertices.clone() {
+                let h = chart[i * 2 + 1];
+                assert_eq!(material[i * 2], original[i * 2 + 1]);
+                assert_eq!(
+                    h.abs(),
+                    (source.positions[3 * i + 1] - tree.elevation).max(0.)
+                );
+                assert_eq!(h < 0., source.materials[i] == Surface::Foliage);
+            }
+        }
+        let trees = TreeCoverModel::new(source);
+        let summer = trees.mesh(&[0, 0], Season::Summer);
+        let winter = trees.mesh(&[0, 0], Season::Winter);
+        let autumn = trees.mesh(&[0, 0], Season::Autumn);
+        let burned = trees.mesh(&[7, 0], Season::Spring);
+        let first = summer.placements[0].vertices.clone();
+        let leaf_count = |m: &Mesh, first_tree: bool| {
+            m.indices
+                .iter()
+                .filter(|&&id| {
+                    first.contains(&(id as usize)) == first_tree
+                        && m.materials[id as usize] == Surface::Foliage
+                })
+                .count()
+        };
+        assert_eq!(leaf_count(&winter, true), 0);
+        assert_eq!(leaf_count(&burned, true), 0);
+        assert!(leaf_count(&summer, false) > 0);
+        assert_eq!(leaf_count(&winter, false), leaf_count(&summer, false));
+        assert!(leaf_count(&autumn, true) > 0);
+        assert_ne!(autumn.colors, summer.colors);
+        assert_eq!(winter.positions, summer.positions);
+        let restored = trees.mesh(&[0, 0], Season::Summer);
+        assert_eq!(restored.colors, summer.colors);
+        assert_eq!(restored.indices, summer.indices);
+    }
+
+    #[test]
+    fn living_mesh_separates_tree_recipes_from_masonry_without_changing_sites() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -17,
+            y: 8,
+        };
+        let layout = pit_room(&ctx);
+        let terrain = terrain(&ctx);
+        let (masonry, _, trees) = build_living(&ctx, &layout, &terrain, None);
+        let original = crate::architecture::build(&ctx, &layout, &terrain);
+        assert!(!trees.indices.is_empty());
+        assert!(trees
+            .materials
+            .iter()
+            .all(|s| matches!(s, Surface::Timber | Surface::Foliage)));
+        assert_eq!(
+            original.indices.len(),
+            masonry.indices.len() + trees.indices.len()
+        );
+        let centers = |mesh: &Mesh| mesh.placements.iter().map(|p| p.center).collect::<Vec<_>>();
+        let mut combined = centers(&masonry);
+        combined.extend(centers(&trees));
+        for center in centers(&original) {
+            assert!(combined.contains(&center));
+        }
+        let model = TreeCoverModel::new(trees);
+        let start = std::time::Instant::now();
+        let healthy = model.mesh(&model.revision(&CoverScars::default()), Season::Summer);
+        let burnt = model.mesh(
+            &model.revision(&CoverScars::from_woodland(&"_".repeat(100))),
+            Season::Summer,
+        );
+        assert!(burnt.indices.len() < healthy.indices.len());
+        eprintln!(
+            "{} trees, two crown states {:?}, healthy/burnt faces {}/{}",
+            healthy.placements.len(),
+            start.elapsed(),
+            healthy.indices.len() / 3,
+            burnt.indices.len() / 3
+        );
+    }
+}

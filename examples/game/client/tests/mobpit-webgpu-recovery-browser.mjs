@@ -91,8 +91,10 @@ test('Mob Pit recovers to WebGL after startup or runtime WebGPU failure', { time
 				const principal = await page.evaluate(() => window.mobpit.api.last.principal);
 				const paths = navigations(page);
 				await page.route('**/mobpit-renderer/mobpit_renderer.js', (route) => route.abort());
-				await page.goto(`${h.url}/mobpit/webgpu/?${new URLSearchParams({ name: 'StartupRecovery', zone, ...options })}`, { waitUntil: 'commit' });
+				await page.goto(`${h.url}/mobpit/webgpu/?${new URLSearchParams({ name: 'StartupRecovery', zone, toward: 'east', ...options })}`, { waitUntil: 'commit' });
 				await webglReady(page, h, zone, principal);
+				assert.equal(new URL(page.url()).searchParams.get('toward'), 'east');
+				assert.ok(await page.evaluate(() => -Math.cos(window.mobpit.cameraState()[0]) > 0.9));
 				assert.deepEqual(paths, ['/mobpit/webgpu/', '/mobpit/']);
 				assert.deepEqual(errors, []);
 			} finally {
@@ -124,7 +126,7 @@ test('Mob Pit recovers to WebGL after startup or runtime WebGPU failure', { time
 			try {
 				const principal = await gpuReady(page);
 				const position = () => page.evaluate(() => window.mobpit.pit.me().fields.y);
-				// The seeded colonnades have an open east-west lane at y=0.
+				// The seeded coastal rooms have an open east-west lane at y=0.
 				const deadline = Date.now() + 10_000;
 				while (Math.abs(await position()) > 0.55 && Date.now() < deadline) {
 					const key = (await position()) > 0 ? 'KeyS' : 'KeyW';
@@ -174,6 +176,96 @@ test('Mob Pit recovers to WebGL after startup or runtime WebGPU failure', { time
 				await page.close();
 			}
 		});
+	} finally {
+		await h.stop();
+	}
+});
+
+test('WebGPU renders incandescent fissures below the grounded player', { timeout: 90_000 }, async () => {
+	const h = await startBrowserPit();
+	const zone = 'pit.-6.0';
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'FissureWalker', zone, {
+			world: 'habitats', toward: 'west', weather: 'clear', hour: '18.8'
+		});
+		await gpuReady(page);
+		await page.waitForFunction(() => window.mobpit.renderer.forwardX() < -0.9 && window.mobpit.renderer.habitatRooms() > 0);
+		await page.keyboard.down('KeyW');
+		try {
+			await page.waitForFunction(() => window.mobpit.pit.me().fields.x <= -10.5, null, { timeout: 15_000 });
+		} finally {
+			await page.keyboard.up('KeyW');
+		}
+		await page.waitForFunction(() => {
+			const p = window.mobpit.pit.me().fields;
+			return p.air === 0 && Math.hypot(p.vx, p.vy) < 0.1;
+		});
+		const position = await page.evaluate(() => window.mobpit.pit.me().fields);
+		assert.ok(!position.dead && position.z > -1, 'alive and supported on the bed beside the fissure');
+		await page.keyboard.press('KeyH');
+		await page.evaluate(() => {
+			const g = window.mobpit;
+			g.setCamera(g.cameraState()[0], 0.45, 12);
+		});
+		// Sample along the seeded western trench at the elevation of its molten
+		// sheet. Wide coverage along the channel excludes individual braziers,
+		// short-lived combat effects and the nearby sunset-lit ground.
+		const sections = await page.evaluate(async () => {
+			await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+			const { pit, renderer } = window.mobpit;
+			const hello = pit.hello();
+			const p = pit.me().fields;
+			const at = pit.position();
+			const { holes } = pit.pures.pitRoom({ seed: hello.seed, x: hello.roomX, y: hello.roomY });
+			const cut = holes.find(h => h.x1 < p.x && h.y1 - h.y0 > h.x1 - h.x0);
+			if (!cut) throw new Error('Western trench missing from seeded room');
+			const sections = [];
+			for (let offset = -3; offset <= 3; offset++) {
+				const points = [];
+				for (let along = -4; along <= 4; along++) {
+					for (let across = 3; across <= 17; across++) {
+						const x = at.x - p.x + cut.x0 + (cut.x1 - cut.x0) * across / 20;
+						const y = at.y + 2 * offset + along / 5;
+						const point = Array.from(renderer.project(x, -1.65, y));
+						if (point.length === 2) points.push(point);
+					}
+				}
+				sections.push(points);
+			}
+			return sections;
+		});
+		const capture = await page.screenshot();
+		const coverage = await page.evaluate(async ({ image, sections }) => {
+			const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${image}`)).blob());
+			const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+			const ctx = canvas.getContext('2d');
+			ctx.drawImage(bitmap, 0, 0);
+			bitmap.close();
+			const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+			return sections.map(points => {
+				let hot = 0;
+				let visible = 0;
+				for (const [px, py] of points) {
+					const x = Math.round(px);
+					const y = Math.round(py);
+					if (x < 0 || x >= canvas.width || y < 0 || y >= canvas.height) continue;
+					visible++;
+					const i = 4 * (y * canvas.width + x);
+					const [r, g, b] = data.subarray(i, i + 3);
+					if (r > 170 && r - g > 55 && r - b > 120) hot++;
+				}
+				return { hot, visible };
+			});
+		}, { image: capture.toString('base64'), sections });
+		assert.ok(coverage.filter(({ hot, visible }) => visible >= 60 && hot / visible > 0.1).length >= 4, `expected continuous glowing channel, got ${JSON.stringify(coverage)}`);
+		assert.equal(await page.evaluate(() => window.mobpit.pit.room()), zone);
+		assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
+		assert.ok(await page.evaluate(() => {
+			const { renderer, pit } = window.mobpit;
+			const p = pit.me().fields;
+			return renderer.triangles() > 0 && pit.arrival.snapshot().status === 'playable' && !p.dead && p.air === 0 && p.z > -1;
+		}), 'WebGPU remains playable and the player stays grounded');
+		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
 	}

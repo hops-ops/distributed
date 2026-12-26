@@ -37,7 +37,14 @@ import { Scene } from '@babylonjs/core/scene';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { Mesh } from '@babylonjs/core/Meshes/mesh';
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData';
-import { MeshBuilder } from '@babylonjs/core/Meshes/meshBuilder';
+import { CreateBox } from '@babylonjs/core/Meshes/Builders/boxBuilder.js';
+import { CreateCapsule } from '@babylonjs/core/Meshes/Builders/capsuleBuilder.js';
+import { CreateCylinder } from '@babylonjs/core/Meshes/Builders/cylinderBuilder.js';
+import { CreateDisc } from '@babylonjs/core/Meshes/Builders/discBuilder.js';
+import { CreateGround } from '@babylonjs/core/Meshes/Builders/groundBuilder.js';
+import { CreatePlane } from '@babylonjs/core/Meshes/Builders/planeBuilder.js';
+import { CreateSphere } from '@babylonjs/core/Meshes/Builders/sphereBuilder.js';
+import { CreateTube } from '@babylonjs/core/Meshes/Builders/tubeBuilder.js';
 import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
 // Side effect: Mesh.prototype.createInstance (room chunks instance templates).
 import '@babylonjs/core/Meshes/instancedMesh';
@@ -76,7 +83,12 @@ import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared
 import { easeOutCubic, Pool, Trauma, tween } from '../shared/feel.ts';
 import { BIOME_COLOR, createMobPitPanels, div } from './panels.ts';
 import { prepareRooms } from './room-preparation.ts';
-import { BIOME_LIGHT, roomSkyAt, roomWallPieces, SKY, visibleTerrain } from './presentation.ts';
+import { surveyPoint } from './map-topography.ts';
+import { STRIKE_RINGS, STRIKE_SAMPLES, STRIKE_VERTICES, STRIKE_INDEX_COUNT, strikeSurface } from './strike-surface.ts';
+import { FallbackWater, type WaterWalkerSample } from './fallback-water.ts';
+import type { FallbackHabitat, HabitatDressing } from './fallback-habitats.ts';
+import { habitatHeading, habitatShortcut, nextSolarHour } from './habitat-heading.ts';
+import { arrivalBearing, BIOME_LIGHT, roomSkyAt, roomWallPieces, trenchShafts, SKY, visibleTerrain } from './presentation.ts';
 import {
 	createMobPitClient,
 	DEFAULT_ZONE,
@@ -94,7 +106,8 @@ const { half: HALF, playerRadius: PLAYER_RADIUS, pillars: PILLARS } = PIT_WORLD;
 const ROOM_VIEW = 2;
 /** Wall thickness and height (m), drawn just outside each room's floor:
  * the box a laser bounces off (`game_sim::mobpit::room_colliders`). */
-const WALL_H = PIT_WORLD.wallHeight;
+// Sink the base under the tapered bank, with the collision top unchanged.
+const WALL_H = PIT_WORLD.wallHeight - PIT_WORLD.waterLevel;
 /** Swing cone, from the server's rules: reach to a mob's edge, plus the body. */
 const { attackRange, attackHalfAngle: SWING_HALF, swingFrames: SWING_FRAMES } = PIT_RULES;
 const ATTACK_REACH = attackRange + PLAYER_RADIUS;
@@ -102,6 +115,13 @@ const ATTACK_REACH = attackRange + PLAYER_RADIUS;
 const PLAYER_HP = 100;
 
 const params = new URLSearchParams(location.search);
+const wantsHabitat = params.get('world') === 'habitats';
+let initialYaw = host ? undefined : arrivalBearing(params.get('toward'));
+let habitats: FallbackHabitat | undefined;
+let heading: ReturnType<typeof habitatHeading> | undefined;
+const planting = params.get('plants') ?? undefined;
+const weatherPhases = ['storm', 'rain', 'clearing', 'clear'];
+const weatherModes = ['live', 'clear', 'rain', 'storm', 'clearing'];
 /** `?zone=` forces a room; otherwise you start where you last were (`/dev/mobpit/start`). */
 const forcedZone = host?.zone ?? params.get('zone') ?? undefined;
 const storedName = (() => {
@@ -152,13 +172,27 @@ function roomSky(): { clear: string; clearM: number; fadeM: number; light: numbe
 	const here = parseRoom(pit.room() ?? DEFAULT_ZONE);
 	const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
 	const distance = here !== undefined && pit.pures.loaded() ? pit.pures.pitRoom({ seed, x: here[0], y: here[1] }).bossDistance : 6;
-	return roomSkyAt(pit.world()?.weather ?? 0, distance);
+	return roomSkyAt(weatherNow(), distance);
 }
 let fogClearM = SKY.storm!.clearM;
 let fogFadeM = SKY.storm!.fadeM;
+const water = new FallbackWater(scene, PIT_WORLD.waterLevel, HALF);
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const weatherOverride = () => habitats ? weatherPhases.indexOf(params.get('weather') ?? '') : -1;
+const weatherNow = () => {
+	const phase = weatherOverride();
+	return phase >= 0 ? phase : pit.world()?.weather ?? 0;
+};
 function applySky(dtMs: number): void {
 	const target = roomSky();
-	const want = Color4.FromHexString(`${target.clear}ff`).scale(1 - 0.25 * target.near);
+	const weather = weatherNow();
+	const seed = pit.hello()?.seed;
+	const sky = seed === undefined ? undefined : habitats?.sky;
+	if (sky && seed !== undefined) sky.advance(seed, weather, Math.min(dtMs / 1000, 0.1), reducedMotion.matches);
+	heading?.weather(weatherPhases[weather]!, weatherOverride() < 0);
+	if (habitats?.sky) heading?.time(habitats.sky.hour);
+	const atmospheric = habitats ? (['#85828a', '#a0a5af', '#b7c7cf', '#a4cbe4'][weather] ?? target.clear) : target.clear;
+	const want = (sky ? Color4.FromColor3(sky.horizon) : Color4.FromHexString(`${atmospheric}ff`)).scale(1 - (habitats ? 0.12 : 0.25) * target.near);
 	const k = 1 - Math.exp(-dtMs / 600);
 	scene.clearColor = Color4.Lerp(scene.clearColor, new Color4(want.r, want.g, want.b, 1), k);
 	scene.fogColor = new Color3(scene.clearColor.r, scene.clearColor.g, scene.clearColor.b);
@@ -168,15 +202,26 @@ function applySky(dtMs: number): void {
 	const toPlayer = stage.view() === 'first' ? 0 : stage.camera.radius;
 	scene.fogStart = toPlayer + fogClearM;
 	scene.fogEnd = scene.fogStart + fogFadeM;
-	const storm = (pit.world()?.weather ?? 0) === 0;
-	const flash = storm && Math.random() < 0.004 ? 1.8 : 1;
-	for (const { light, base } of lights) light.intensity += (base * target.light * flash - light.intensity) * Math.min(1, k * (flash > 1 ? 20 : 1));
+	water.advance(dtMs, weather, habitats ? Math.max(0.85, target.light) : target.light,
+		seed, habitats, reducedMotion.matches);
+	const flash = !sky && weather === 0 && !reducedMotion.matches && Math.random() < 0.004 ? 1.8 : 1;
+	for (const { light, base } of lights) {
+		const direct = light.name === 'sun';
+		const goal = sky
+			? (direct ? sky.strength : sky.ambient) * Math.max(0.83, target.light)
+			: base * (habitats ? 1.65 : 1) * target.light * flash;
+		light.intensity += (goal - light.intensity) * Math.min(1, k * (flash > 1 || sky?.flash ? 20 : 1));
+		if (sky) Color3.LerpToRef(light.diffuse, direct ? sky.direct : sky.fill, k, light.diffuse);
+	}
 	// The room's biome tints the light.
 	const here = parseRoom(pit.room() ?? DEFAULT_ZONE);
-	if (here !== undefined && pit.pures.loaded()) {
+	if (!sky && here !== undefined && pit.pures.loaded()) {
 		const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
 		const tint = Color3.FromHexString(BIOME_LIGHT[pit.pures.pitRoom({ seed, x: here[0], y: here[1] }).biome] ?? '#ffffff');
-		for (const { light } of lights) light.diffuse = Color3.Lerp(light.diffuse, tint, k);
+		for (const { light } of lights) {
+			const grade = habitats ? (light.name === 'sun' ? new Color3(1, 0.86, 0.67) : new Color3(0.75, 0.88, 1)) : tint;
+			light.diffuse = Color3.Lerp(light.diffuse, grade, k);
+		}
 	}
 	canvas.dataset.fog = `${fogClearM.toFixed(1)}/${fogFadeM.toFixed(1)}`;
 }
@@ -187,13 +232,22 @@ const hud = new Hud({
 	client,
 	...hudOptions
 });
-let debug = host ? params.has('debug') : params.get('debug') !== '0';
-hud.toggle('Debug overlay (celld node per room)', debug, (on) => (debug = on), 'o');
+let debug = host || wantsHabitat ? params.has('debug') && params.get('debug') !== '0' : params.get('debug') !== '0';
+hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
+	debug = on;
+	if (habitats && !host) {
+		document.body.classList.toggle('habitat-play', !on);
+		document.body.classList.remove('habitat-hidden');
+		heading?.compass.setAttribute('aria-expanded', String(on));
+		if (on && document.pointerLockElement) document.exitPointerLock();
+	}
+}, 'o');
+const debugToggle = hud.root.querySelector<HTMLInputElement>('.toggle input');
 hud.toggle('Client prediction', true, (on) => client.setPredictionEnabled(on), 'p');
 hud.toggle('First-person view (click to look, R / click / RT fires)', false, (on) => stage.setView(on ? 'first' : 'third'), 'v', PAD.r3);
 hud.toggle('Lag compensation (ranged)', true, (on) => (compensated = on), 'c', PAD.view);
-let ghostOn = true;
-hud.toggle('Server ghost', true, (on) => (ghostOn = on), 'g');
+let ghostOn = !wantsHabitat;
+hud.toggle('Server ghost', ghostOn, (on) => (ghostOn = on), 'g');
 let cullOn = true;
 hud.toggle('Skip off-screen entities', true, (on) => (cullOn = on), 'k');
 let lodOn = true;
@@ -218,7 +272,12 @@ client.on('correction', (c) => {
 	lastCorrection = Math.hypot(c.errors.x ?? 0, c.errors.y ?? 0);
 });
 
-const panels = createMobPitPanels({ pit, api, pitApi, hud, pinContent, params, debug: () => debug, popup });
+const panels = createMobPitPanels({
+	pit, api, pitApi, hud, pinContent, params, debug: () => debug,
+	compact: () => Boolean(habitats) && !host && !debug,
+	heading: (name, x, y) => heading?.room(name, x, y),
+	popup
+});
 const { boards, rooms } = panels;
 
 // ---- materials and templates ----
@@ -238,9 +297,8 @@ const mats = {
 };
 mats.ghost.wireframe = true;
 for (const m of [mats.swing, mats.tele, mats.teleFill, mats.hpFill, mats.playerHpFill]) m.emissiveColor = m.diffuseColor.clone();
-// Slam warnings lie on the floor: both faces, drawn over it where they meet
-// (the floor's triangles and the room's bilinear ground differ by a few cm).
-for (const m of [mats.tele, mats.teleFill]) {
+// Both attack indicators follow the floor. Offset both faces to avoid z-fighting.
+for (const m of [mats.swing, mats.tele, mats.teleFill]) {
 	m.backFaceCulling = false;
 	m.zOffset = -2;
 }
@@ -311,37 +369,37 @@ const templates = (() => {
 		m.diffuseTexture = texture;
 		m.diffuseColor = Color3.FromHexString(color).scale(0.42);
 		m.specularColor = Color3.Black();
-		const ground = MeshBuilder.CreateGround(`floor-${biome}`, { width: HALF * 2, height: HALF * 2 }, scene);
+		const ground = CreateGround(`floor-${biome}`, { width: HALF * 2, height: HALF * 2 }, scene);
 		ground.material = m;
 		ground.isPickable = false;
 		ground.setEnabled(false);
 		return ground;
 	});
 	const wallMat = material(scene, 'room-wall', '#4b5668');
-	const wall = MeshBuilder.CreateBox('room-wall', { size: 1 }, scene);
+	const wall = CreateBox('room-wall', { size: 1 }, scene);
 	wall.material = wallMat;
 	wall.isPickable = false;
 	wall.setEnabled(false);
 	const doorMat = material(scene, 'door', '#4dd0e1', 0.55);
 	doorMat.emissiveColor = Color3.FromHexString('#4dd0e1');
-	const gate = MeshBuilder.CreateBox('door', { width: PIT_WORLD.doorHalf * 2, depth: 0.15, height: 0.08 }, scene);
+	const gate = CreateBox('door', { width: PIT_WORLD.doorHalf * 2, depth: 0.15, height: 0.08 }, scene);
 	gate.material = doorMat;
 	gate.isPickable = false;
 	gate.setEnabled(false);
 	// Columns, boulders and trees have three levels of detail (LOD_DETAIL).
 	const pillar = lodTemplates('room-pillar', mats.pillar, (name, l) =>
-		MeshBuilder.CreateCylinder(name, { diameter: 1, height: 2.4, tessellation: [40, 12, 4][l] }, scene)
+		CreateCylinder(name, { diameter: 1, height: 2.4, tessellation: [40, 12, 4][l] }, scene)
 	);
 	// Obstacle looks of the seeded layouts: 0 column · 1 boulder · 2 tree · 3 crystal.
 	const boulder = lodTemplates('room-boulder', material(scene, 'boulder', '#6e6a62'), (name, l) =>
-		MeshBuilder.CreateSphere(name, { diameter: 1, segments: [16, 8, 4][l] }, scene)
+		CreateSphere(name, { diameter: 1, segments: [16, 8, 4][l] }, scene)
 	);
 	const tree = lodTemplates('room-tree', material(scene, 'tree', '#2f6b3a'), (name, l) =>
-		MeshBuilder.CreateCylinder(name, { diameterTop: 0, diameterBottom: 1.6, height: 3.2, tessellation: [40, 12, 4][l] }, scene)
+		CreateCylinder(name, { diameterTop: 0, diameterBottom: 1.6, height: 3.2, tessellation: [40, 12, 4][l] }, scene)
 	);
 	const crystalMat = material(scene, 'crystal', '#7fe3ff', 0.85);
 	crystalMat.emissiveColor = Color3.FromHexString('#2a6f88');
-	const crystal = MeshBuilder.CreateBox('room-crystal', { size: 1 }, scene);
+	const crystal = CreateBox('room-crystal', { size: 1 }, scene);
 	crystal.material = crystalMat;
 	crystal.isPickable = false;
 	crystal.setEnabled(false);
@@ -362,19 +420,15 @@ const templates = (() => {
 		m.backFaceCulling = false;
 		m.specularColor = Color3.Black();
 	}
-	// Holes: an open-topped dark shaft (inside faces only), scaled per hole.
-	const shaft = MeshBuilder.CreateBox('room-hole', { size: 1, sideOrientation: Mesh.BACKSIDE }, scene);
-	const shaftMat = material(scene, 'room-hole', '#07050a');
+	// Terrain-matched, vertex-colored rock faces share one material.
+	const shaftMat = material(scene, 'room-hole', '#ffffff');
 	shaftMat.specularColor = Color3.Black();
-	shaft.material = shaftMat;
-	shaft.isPickable = false;
-	shaft.setEnabled(false);
 	// Platforms: boxes to jump onto; stepping stones are columns rising out of a hole.
-	const platform = MeshBuilder.CreateBox('room-platform', { size: 1 }, scene);
+	const platform = CreateBox('room-platform', { size: 1 }, scene);
 	platform.material = material(scene, 'room-platform', '#8c7f6a');
 	platform.isPickable = false;
 	platform.setEnabled(false);
-	return { floors, wall, walls, gate, pillar, boulder, tree, crystal, rampMats, shaft, platform };
+	return { floors, wall, walls, gate, pillar, boulder, tree, crystal, rampMats, shaftMat, platform };
 })();
 
 /** Each built room's terrain, for standing mobs on it. */
@@ -383,26 +437,15 @@ const terrains = new Map<string, RoomTerrain>();
 /** Whether terrain sample `h` lies over a hole (`TERRAIN_HOLE`, -1000). */
 const isHole = (h: number) => h < -100;
 
-/** Terrain height at room-local `(x, y)` of zone `zoneId` (bilinear; 0 off the terrain or over a hole). */
-function groundAt(zoneId: string, x: number, y: number): number {
-	const t = terrains.get(zoneId);
-	if (t === undefined) return 0;
-	const fx = (x - t.minX) / t.cell;
-	const fy = (y - t.minY) / t.cell;
-	const i = Math.floor(fx);
-	const j = Math.floor(fy);
-	if (i < 0 || j < 0 || i + 1 >= t.nx || j + 1 >= t.ny) return 0;
-	const at = (a: number, b: number) => t.heights[b * t.nx + a]!;
-	const c = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
-	if (c.some(isHole)) return 0;
-	const u = fx - i;
-	const v = fy - j;
-	return (c[0]! * (1 - u) + c[1]! * u) * (1 - v) + (c[2]! * (1 - u) + c[3]! * u) * v;
+/** Terrain height on the authoritative triangle at room-local `(x, y)` (0 off the terrain or over a hole). */
+function groundAt(zoneId: string, x: number, y: number, fallback = 0): number {
+	const terrain = terrains.get(zoneId);
+	return terrain ? surveyPoint(terrain, x, y)?.height ?? fallback : fallback;
 }
 
 /** A room's ground as one mesh (room-local, scene axes: x, up, y): cells touching a hole are left open. */
-function terrainMesh(name: string, t: RoomTerrain, biome: number): Mesh {
-	const { positions, uvs, indices } = visibleTerrain(t);
+function terrainMesh(name: string, surface: ReturnType<typeof visibleTerrain>, biome: number): Mesh {
+	const { positions, uvs, indices } = surface;
 	const data = new VertexData();
 	data.positions = positions;
 	data.indices = indices;
@@ -457,7 +500,7 @@ function rampMesh(name: string, r: Ramp): Mesh {
 	return mesh;
 }
 
-type Chunk = { room: Room; node: TransformNode; biome: number | undefined; seed: number; lods: Lod[] };
+type Chunk = { room: Room; node: TransformNode; grid: TransformNode; ground?: Mesh; dressing?: HabitatDressing; near?: boolean; failed?: boolean; biome: number | undefined; seed: number; lods: Lod[] };
 const chunks = new Map<string, Chunk>();
 const preparation = prepareRooms(ROOM_VIEW);
 scene.onDisposeObservable.addOnce(preparation.dispose);
@@ -466,6 +509,9 @@ scene.onDisposeObservable.addOnce(preparation.dispose);
 function createChunk(room: Room): Chunk {
 	const key = roomZone(room[0], room[1]);
 	const node = new TransformNode(`room-${key}`, scene);
+	const grid = new TransformNode(`${key}-grid`, scene);
+	grid.parent = node;
+	let ground: Mesh | undefined;
 	const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
 	const at = { seed, x: room[0], y: room[1] };
 	const prepared = pit.pures.loaded() ? preparation.take(at) : undefined;
@@ -473,7 +519,7 @@ function createChunk(room: Room): Chunk {
 	const biome = layout?.biome;
 	const addAt = (mesh: Mesh, name: string, x: number, y: number, height: number, turn = 0) => {
 		const instance = mesh.createInstance(`${key}-${name}`);
-		instance.parent = node;
+		instance.parent = grid;
 		instance.position.set(x, height, y);
 		instance.rotation.y = turn;
 		instance.isPickable = false;
@@ -483,12 +529,26 @@ function createChunk(room: Room): Chunk {
 	if (layout !== undefined && biome !== undefined) {
 		const terrain = prepared?.terrain ?? pit.pures.terrain(at);
 		terrains.set(key, terrain);
-		terrainMesh(`${key}-terrain`, terrain, biome).parent = node;
-		// Each hole: a shaft 4 m deep (falling past 2 m kills).
-		layout.holes.forEach((h, i) => {
-			const instance = add(templates.shaft, `hole-${i}`, (h.x0 + h.x1) / 2, (h.y0 + h.y1) / 2, -2);
-			instance.scaling.set(h.x1 - h.x0, 4, h.y1 - h.y0);
-		});
+		const surface = visibleTerrain(terrain);
+		ground = terrainMesh(`${key}-terrain`, surface, biome);
+		ground.parent = node;
+		const waterMesh = water.mesh(`${key}-water`, surface, room);
+		if (waterMesh !== undefined) waterMesh.parent = node;
+		if (layout.holes.length) {
+			const { positions, indices, colors } = trenchShafts(terrain, layout.holes);
+			const data = new VertexData();
+			data.positions = positions;
+			data.indices = indices;
+			data.colors = colors;
+			const normals: number[] = [];
+			VertexData.ComputeNormals(positions, indices, normals);
+			data.normals = normals;
+			const shaft = new Mesh(`${key}-holes`, scene);
+			data.applyToMesh(shaft);
+			shaft.material = templates.shaftMat;
+			shaft.isPickable = false;
+			shaft.parent = grid;
+		}
 		// Platforms; a stepping stone (height 0) is a column from the bottom of its hole up to the floor.
 		layout.platforms.forEach((p, i) => {
 			const bottom = p.height > 0 ? 0 : -4;
@@ -503,14 +563,26 @@ function createChunk(room: Room): Chunk {
 	const wall = templates.walls[biome ?? 0] ?? templates.wall;
 	const open = layout?.open ?? 0;
 	for (const piece of roomWallPieces(open)) {
-		const instance = add(wall, piece.name, piece.x, piece.y, WALL_H / 2);
+		const instance = add(wall, piece.name, piece.x, piece.y, PIT_WORLD.waterLevel + WALL_H / 2);
 		instance.scaling.set(piece.width, WALL_H, piece.depth);
 	}
 	for (const side of [-1, 1]) {
 		const openH = (open & (side > 0 ? 4 : 8)) !== 0;
 		const openV = (open & (side > 0 ? 1 : 2)) !== 0;
-		if (!openH) add(templates.gate, `door-h${side}`, 0, side * (HALF - 0.075), 0.04);
-		if (!openV) add(templates.gate, `door-v${side}`, side * (HALF - 0.075), 0, 0.04, Math.PI / 2);
+		// A marker lies on the dry landing. Where the surveyed inlet is
+		// submerged or uneven, the water/terrain already delineates the passage.
+		const gate = (horizontal: boolean) => {
+			const at = side * (HALF - 0.075);
+			const survey = terrains.get(key);
+			const h = (across: number) => survey === undefined ? 0 : horizontal ? groundAt(key, across, at, NaN) : groundAt(key, at, across, NaN);
+			const steps = Math.ceil(PIT_WORLD.doorHalf * 4 / (survey?.cell ?? 0.5));
+			const heights = Array.from({ length: steps + 1 }, (_, i) => h(-PIT_WORLD.doorHalf + 2 * PIT_WORLD.doorHalf * i / steps));
+			if (heights.some((height) => !Number.isFinite(height) || height <= PIT_WORLD.waterLevel + 0.015)) return;
+			if (Math.max(...heights) - Math.min(...heights) > 0.08) return;
+			add(templates.gate, `door-${horizontal ? 'h' : 'v'}${side}`, horizontal ? 0 : at, horizontal ? at : 0, h(0) + 0.04, horizontal ? 0 : Math.PI / 2);
+		};
+		if (!openH) gate(true);
+		if (!openV) gate(false);
 	}
 	const lods: Lod[] = [];
 	// The room's seeded obstacles (what the step collides with).
@@ -522,7 +594,7 @@ function createChunk(room: Room): Chunk {
 		// A three-level prop: a node at its place, its levels under it.
 		const addLod = (levels: readonly Mesh[], name: string, x: number, y: number, height: number) => {
 			const prop = new TransformNode(`${key}-${name}`, scene);
-			prop.parent = node;
+			prop.parent = grid;
 			prop.position.set(x, base + height, y);
 			lods.push(lodOf(prop, levels));
 			return prop;
@@ -545,9 +617,9 @@ function createChunk(room: Room): Chunk {
 	// Its sloped ramps (what the step walks on and the laser bounces off).
 	const ramps = layout?.ramps ?? [];
 	ramps.forEach((r, i) => {
-		rampMesh(`${key}-ramp-${i}`, r).parent = node;
+		rampMesh(`${key}-ramp-${i}`, r).parent = grid;
 	});
-	return { room, node, biome, seed, lods };
+	return { room, node, grid, ground, biome, seed, lods };
 }
 
 /** Keep the rooms within `ROOM_VIEW` of the origin built and placed. */
@@ -562,12 +634,14 @@ function syncChunks(): void {
 			// Built before the world module loaded or the seed was known: rebuild.
 			const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
 			if (chunk !== undefined && chunk.seed === seed && (chunk.biome !== undefined || !pit.pures.loaded())) continue;
+			chunk?.dressing?.dispose();
 			chunk?.node.dispose();
 			chunks.set(key, createChunk(room));
 		}
 	}
 	for (const [key, chunk] of chunks) {
 		if (!wanted.has(key)) {
+			chunk.dressing?.dispose();
 			chunk.node.dispose();
 			chunks.delete(key);
 			terrains.delete(key);
@@ -581,6 +655,48 @@ function syncChunks(): void {
 		const at = { seed: hello.seed, x: origin[0], y: origin[1] };
 		preparation.predict(at);
 	}
+}
+
+/** A small set of nearest habitat rooms owns detailed native batches. The
+ * ordinary terrain and low-LOD grid props remain the fallback beyond it. */
+function updateHabitats(player: Vector3, dtMs: number): void {
+	if (!habitats) return;
+	const distance = (chunk: Chunk) => Math.hypot(
+		Math.max(0, Math.abs(chunk.node.position.x - player.x) - HALF),
+		Math.max(0, Math.abs(chunk.node.position.z - player.z) - HALF)
+	);
+	const local = (chunk: Chunk) => chunk.room[0] === origin[0] && chunk.room[1] === origin[1];
+	const candidates = [...chunks.values()].filter((chunk) => chunk.ground && distance(chunk) <= (chunk.dressing ? 38 : 28));
+	candidates.sort((a, b) => Number(local(b)) - Number(local(a)) || distance(a) - distance(b));
+	const selected = new Set(candidates.slice(0, 5));
+	for (const chunk of chunks.values()) if (chunk.dressing && !selected.has(chunk)) {
+		chunk.dressing.dispose();
+		chunk.dressing = undefined;
+		chunk.near = undefined;
+		chunk.grid.setEnabled(true);
+	}
+	// One bounded native build/upload per frame. Prioritize the physical room
+	// over its visible neighbors, and upgrade its cover once upon entry.
+	const next = [...selected].find((chunk) => !chunk.failed && (!chunk.dressing || local(chunk) !== chunk.near));
+	if (next?.ground) {
+		const near = local(next);
+		try {
+			const built = habitats.room(roomZone(next.room[0], next.room[1]), next.seed, next.room, next.node, next.ground, near, planting);
+			if (built) {
+				next.dressing?.dispose();
+				next.dressing = built;
+				next.near = near;
+				next.grid.setEnabled(false);
+			} else {
+				next.failed = true;
+			}
+		} catch {
+			// A failed upload never blocks the playable Babylon room.
+			next.failed = true;
+			next.grid.setEnabled(!next.dressing);
+		}
+	}
+	habitats.advance(dtMs, player, [...chunks.values()].flatMap(chunk => chunk.dressing ? [chunk.dressing] : []), roomSky().light);
 }
 
 /** Re-centre on `to` without a visible move: the camera shifts with the world. */
@@ -604,30 +720,35 @@ const DOORS: { dx: number; dy: number }[] = [
 	{ dx: 0, dy: -1 }
 ];
 const doorAnchors = DOORS.map(({ dx, dy }, i) => {
-	const anchor = MeshBuilder.CreateBox(`door-anchor-${i}`, { size: 0.01 }, scene);
+	const anchor = CreateBox(`door-anchor-${i}`, { size: 0.01 }, scene);
 	anchor.isVisible = false;
 	anchor.isPickable = false;
 	anchor.position.set(dx * HALF, 0.1, dy * HALF);
 	return anchor;
 });
 let shownRoom = '';
+let shownSeed: number | undefined;
 
 function showRoom(zone: string): void {
 	const at = parseRoom(zone);
-	if (at === undefined || zone === shownRoom) return;
-	shownRoom = zone;
-	DOORS.forEach(({ dx, dy }, i) => {
-		stage.labels.set(`door-${i}`, doorAnchors[i]!, `→ ${roomZone(at[0] + dx, at[1] + dy)}`, 0.6, 'door');
-	});
+	if (at === undefined) return;
+	if (zone !== shownRoom) {
+		shownRoom = zone;
+		shownSeed = undefined;
+		DOORS.forEach(({ dx, dy }, i) => {
+			stage.labels.set(`door-${i}`, doorAnchors[i]!, `→ ${roomZone(at[0] + dx, at[1] + dy)}`, 0.6, 'door');
+		});
+	}
 	const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
-	if (pit.pures.loaded()) {
+	if (pit.pures.loaded() && seed !== shownSeed) {
 		const room = pit.pures.pitRoom({ seed, x: at[0], y: at[1] });
+		shownSeed = seed;
 		hud.row('Room', `${zone} · ${PIT_WORLD.biomes[room.biome] ?? '?'} · ${PATTERNS[room.pattern] ?? '?'} · danger ${room.danger} · ${room.mobs.length} mobs${room.boss ? ' · BOSS ROOM' : ''}`);
 	}
 }
 
 // ---- network panel: server ghost and interest ring ----
-const ghost = MeshBuilder.CreateCapsule('ghost', { radius: PLAYER_RADIUS, height: 1.8 }, scene);
+const ghost = CreateCapsule('ghost', { radius: PLAYER_RADIUS, height: 1.8 }, scene);
 ghost.material = mats.ghost;
 ghost.isPickable = false;
 ghost.setEnabled(false);
@@ -645,7 +766,7 @@ type Culled = {
 	/** Hit stop: drawn frozen until then (performance.now ms). */
 	stopUntil: number;
 };
-type PlayerVisual = { kind: 'player'; body: Mesh; blade: Mesh; arc: Mesh; nose: Mesh } & HpBar & Culled;
+type PlayerVisual = { kind: 'player'; body: Mesh; blade: Mesh; arc: Mesh; strike: StrikeArea; nose: Mesh; detailed: boolean } & HpBar & Culled;
 /**
  * `edge`: last seen near its room's side (it may be crossing); `slide`: it
  * just came across from the room next door and glides from where its old
@@ -668,24 +789,58 @@ type MobVisual = {
 type Visual = PlayerVisual | MobVisual;
 const visuals = new Map<string, Visual>();
 
-function flatDisc(id: string, radius: number, mat: StandardMaterial, arc = 1): Mesh {
-	const disc = MeshBuilder.CreateDisc(id, { radius, arc, tessellation: 48, sideOrientation: Mesh.DOUBLESIDE }, scene);
-	disc.rotation.x = Math.PI / 2;
-	disc.material = mat;
-	disc.isPickable = false;
-	return disc;
+type StrikeArea = {
+	positions: Float32Array;
+	indices: number[];
+	sample?: { zone: string; x: number; y: number; face: number; heights: readonly number[]; loaded: boolean };
+};
+
+function strikeMesh(id: string, surface: StrikeArea): Mesh {
+	const mesh = new Mesh(id, scene);
+	const data = new VertexData();
+	data.positions = surface.positions;
+	data.normals = Array.from({ length: STRIKE_VERTICES * 3 }, (_, i) => (i % 3 === 1 ? 1 : 0));
+	data.indices = surface.indices;
+	data.applyToMesh(mesh, true);
+	mesh.material = mats.swing;
+	mesh.isPickable = false;
+	mesh.alwaysSelectAsActiveMesh = true;
+	return mesh;
+}
+
+function updateStrike(visual: PlayerVisual, zone: string, x: number, y: number, z: number, face: number): void {
+	const surface = visual.strike;
+	const old = surface.sample;
+	const loaded = pit.pures.loaded();
+	const moved = old === undefined || old.zone !== zone || old.loaded !== loaded || Math.hypot(x - old.x, y - old.y) >= 0.04;
+	if (moved || old.face !== face) {
+		const room = parseRoom(zone);
+		const heights = !moved ? old.heights : room !== undefined && loaded
+			? pit.pures.floorPatch({ seed: pit.hello()?.seed ?? PIT_WORLD.defaultSeed, roomX: room[0], roomY: room[1], x, y, radius: ATTACK_REACH, rings: STRIKE_RINGS, segments: STRIKE_SAMPLES })
+			: new Array<number>(1 + STRIKE_RINGS * STRIKE_SAMPLES).fill(groundAt(zone, x, y));
+		const sample = { zone, x: moved ? x : old.x, y: moved ? y : old.y, face, heights, loaded };
+		surface.sample = sample;
+		strikeSurface(surface.positions, surface.indices, heights, ATTACK_REACH, face, SWING_HALF, z, PIT_WORLD.waterLevel);
+		visual.arc.updateVerticesData('position', surface.positions);
+		visual.arc.updateIndices(surface.indices);
+	}
+	const sample = surface.sample!;
+	visual.arc.position.copyFrom(place(parseRoom(zone) ?? origin, sample.x, sample.y, 0));
 }
 
 function createPlayer(entity: RenderedEntity, mine: boolean): PlayerVisual {
-	const body = MeshBuilder.CreateCapsule(entity.key, { radius: PLAYER_RADIUS, height: 1.8 }, scene);
-	body.material = mine ? mats.me : mats.other;
-	const nose = MeshBuilder.CreateBox(`${entity.key}-nose`, { width: 0.35, height: 0.15, depth: 0.2 }, scene);
+	const native = habitats?.actor(entity.key, false, 0, mine ? 0x6cc4ff : 0xf2a65a);
+	const body = native ?? CreateCapsule(entity.key, { radius: PLAYER_RADIUS, height: 1.8 }, scene);
+	if (!native) body.material = mine ? mats.me : mats.other;
+	const nose = CreateBox(`${entity.key}-nose`, { width: 0.35, height: 0.15, depth: 0.2 }, scene);
 	nose.material = mats.blade;
-	const blade = MeshBuilder.CreateBox(`${entity.key}-blade`, { width: 1.6, height: 0.08, depth: 0.14 }, scene);
-	blade.material = mats.blade;
-	// Swing wedge: 120° (the server's cone), flat on the floor.
-	const arc = flatDisc(`${entity.key}-arc`, ATTACK_REACH, mats.swing, SWING_HALF / Math.PI);
-	return { kind: 'player', body, blade, arc, nose, culled: false, lastHp: Number.NaN, stopUntil: 0, ...hpBar(entity.key, mats.playerHpFill) };
+	const nativeBlade = habitats?.sword(`${entity.key}-blade`);
+	const blade = nativeBlade ?? CreateBox(`${entity.key}-blade`, { width: 1.6, height: 0.08, depth: 0.14 }, scene);
+	if (!nativeBlade) blade.material = mats.blade;
+	// Swing wedge: the server's cone draped over the floor and water.
+	const strike = { positions: new Float32Array(STRIKE_VERTICES * 3), indices: new Array<number>(STRIKE_INDEX_COUNT).fill(0) };
+	const arc = strikeMesh(`${entity.key}-arc`, strike);
+	return { kind: 'player', body, blade, arc, strike, nose, detailed: native !== undefined, culled: false, lastHp: Number.NaN, stopUntil: 0, ...hpBar(entity.key, mats.playerHpFill) };
 }
 
 // ---- slam warnings, draped on the floor ----
@@ -744,8 +899,8 @@ function drape(mesh: Mesh, area: SlamArea, scale: number): void {
 		const t = Math.min(f - r, 1);
 		const a = at(r, k);
 		const b = at(r + 1, k);
-		const ha = isHole(a) ? at(0, k) - 3 : a;
-		const hb = isHole(b) ? at(0, k) - 3 : b;
+		const ha = isHole(a) ? at(0, k) - 3 : Math.max(a, PIT_WORLD.waterLevel + 0.025);
+		const hb = isHole(b) ? at(0, k) - 3 : Math.max(b, PIT_WORLD.waterLevel + 0.025);
 		return ha + (hb - ha) * t + SLAM_LIFT;
 	};
 	const positions = new Float32Array((1 + SLAM_RINGS * SLAM_SEGMENTS) * 3);
@@ -774,7 +929,7 @@ function mobLodTemplates(tier: number): Mesh[] | undefined {
 		const top = tier === 4 ? t.radius * 0.8 : 0;
 		const height = tier === 4 ? 2.8 : 2;
 		levels = lodTemplates(`mob-tier${tier}`, tierMats.get(tier) ?? mats.other, (name, l) =>
-			MeshBuilder.CreateCylinder(name, { diameterTop: top, diameterBottom: t.radius * 2, height, tessellation: [40, 12, 4][l] }, scene)
+			CreateCylinder(name, { diameterTop: top, diameterBottom: t.radius * 2, height, tessellation: [40, 12, 4][l] }, scene)
 		);
 		mobLods.set(tier, levels);
 	}
@@ -785,14 +940,17 @@ function createMob(entity: RenderedEntity): MobVisual {
 	const tier = mobFields(entity).tier || 1;
 	const t = TIERS[tier] ?? TIERS[1]!;
 	// The round tiers in three levels; a box (grunt, brute) cannot go lower.
-	const levels = mobLodTemplates(tier);
+	const native = habitats?.actor(entity.key,true,tier,Number.parseInt((tierMats.get(tier) ?? mats.other).diffuseColor.toHexString().slice(1),16));
+	const levels = native ? undefined : mobLodTemplates(tier);
 	let body: TransformNode;
 	let lod: Lod | undefined;
-	if (levels !== undefined) {
+	if (native) {
+		body = native;
+	} else if (levels !== undefined) {
 		body = new TransformNode(entity.key, scene);
 		lod = lodOf(body, levels);
 	} else {
-		const box = MeshBuilder.CreateBox(entity.key, { width: t.radius * 2, depth: t.radius * 2, height: tier === 2 ? 1.5 : 0.9 }, scene);
+		const box = CreateBox(entity.key, { width: t.radius * 2, depth: t.radius * 2, height: tier === 2 ? 1.5 : 0.9 }, scene);
 		box.material = tierMats.get(tier) ?? mats.other;
 		body = box;
 	}
@@ -851,11 +1009,11 @@ const HP_FILL_W = 1.16;
  * edge, so it drains right to left.
  */
 function hpBar(key: string, fillMat: StandardMaterial): HpBar {
-	const hpBack = MeshBuilder.CreatePlane(`${key}-hpb`, { width: HP_W, height: 0.14 }, scene);
+	const hpBack = CreatePlane(`${key}-hpb`, { width: HP_W, height: 0.14 }, scene);
 	hpBack.material = mats.hpBack;
 	hpBack.billboardMode = Mesh.BILLBOARDMODE_ALL;
 	hpBack.isPickable = false;
-	const hpFill = MeshBuilder.CreatePlane(`${key}-hpf`, { width: HP_FILL_W, height: 0.1 }, scene);
+	const hpFill = CreatePlane(`${key}-hpf`, { width: HP_FILL_W, height: 0.1 }, scene);
 	// Origin at the left edge: scaling x shortens it from the right.
 	hpFill.position.x = HP_FILL_W / 2;
 	hpFill.bakeCurrentTransformIntoVertices();
@@ -893,7 +1051,7 @@ function killRoom(key: string, fallback: string): string {
 function popup(key: string, zoneId: string, x: number, y: number, text: string, className: string, ttlMs: number): void {
 	let p = popups.get(key);
 	if (p === undefined) {
-		const mesh = MeshBuilder.CreateBox(`popup-${popupSeq++}`, { size: 0.01 }, scene);
+		const mesh = CreateBox(`popup-${popupSeq++}`, { size: 0.01 }, scene);
 		mesh.isVisible = false;
 		p = { mesh, until: 0, zone: killRoom(key, zoneId), x, y, born: performance.now() };
 		mesh.position.copyFrom(placeIn(p.zone, x, y, 1.2));
@@ -912,6 +1070,10 @@ pit.on('kill', (kill, zoneId) => {
 	// Killed, not crossing: never held at the side.
 	const key = `${zoneId}:${kill.mob}`;
 	killedAt.set(key, performance.now());
+	if (myVisual && kill.killer === pit.hello()?.entity && zoneId === pit.room()) {
+		hitStops += 1;
+		myVisual.stopUntil = Math.max(myVisual.stopUntil, performance.now() + 80);
+	}
 	const held = crossing.get(key);
 	if (held !== undefined) {
 		dispose(held.visual);
@@ -1020,7 +1182,7 @@ const beamPool = new Pool<Beam>(
 	16,
 	() => {
 		const path = Array.from({ length: BEAM_POINTS }, (_, i) => new Vector3(i, 0, 0));
-		const tube = MeshBuilder.CreateTube(`laser-${beamSeq++}`, { path, radius: 0.05, tessellation: 6, cap: Mesh.CAP_ALL, updatable: true }, scene);
+		const tube = CreateTube(`laser-${beamSeq++}`, { path, radius: 0.05, tessellation: 6, cap: Mesh.CAP_ALL, updatable: true }, scene);
 		tube.isPickable = false;
 		return { tube, born: 0, ms: 1 };
 	},
@@ -1039,7 +1201,7 @@ function beamPath(points: Vector3[]): Vector3[] {
 function beam(points: Vector3[], mat: StandardMaterial, radius: number, ms: number): void {
 	if (points.length < 2) return;
 	const b = beamPool.take();
-	MeshBuilder.CreateTube('', { path: beamPath(points), radius, instance: b.tube });
+	CreateTube('', { path: beamPath(points), radius, instance: b.tube });
 	b.tube.refreshBoundingInfo();
 	b.tube.material = mat;
 	b.tube.visibility = 1;
@@ -1063,7 +1225,7 @@ const sparkPool = new Pool<Mesh>(
 	'sparks',
 	24,
 	() => {
-		const disc = MeshBuilder.CreateDisc(`spark-${sparkSeq++}`, { radius: 0.22, tessellation: 10 }, scene);
+		const disc = CreateDisc(`spark-${sparkSeq++}`, { radius: 0.22, tessellation: 10 }, scene);
 		disc.material = sparkMat;
 		disc.isPickable = false;
 		return disc;
@@ -1083,7 +1245,7 @@ const ballPool = new Pool<Mesh>(
 	'shot-balls',
 	12,
 	() => {
-		const ball = MeshBuilder.CreateSphere(`shot-${ballSeq++}`, { diameter: 0.35, segments: 6 }, scene);
+		const ball = CreateSphere(`shot-${ballSeq++}`, { diameter: 0.35, segments: 6 }, scene);
 		ball.isPickable = false;
 		return ball;
 	},
@@ -1154,8 +1316,8 @@ scene.onAfterRenderObservable.add(() => (cullStats.renderMs = smooth(cullStats.r
 // Drawing only: the rooms simulate everyone at one pace, so a stop freezes
 // the drawn attacker and target and they catch up after it. Input is read
 // and sent throughout; bars, beams and marks keep moving.
-/** How long a hit freezes them (ms): the least, and the most for a big hit. */
-const STOP_MS = [50, 100] as const;
+/** Light visual contact pause (ms), increasing with hit strength. */
+const STOP_MS = [20, 30] as const;
 /** A hit taking this share of health (or more) stops longest and shakes hardest. */
 const BIG_HIT = 0.25;
 const trauma = new Trauma({ x: 0.2, y: 0.14, roll: 0.05 });
@@ -1232,13 +1394,14 @@ stage.onFrame((now, dtMs) => {
 	const seen = new Set<string>();
 	let me: { at: Vector3; hp: number; dead: boolean } | undefined;
 	let playerRendered = false;
+	let walkerSample: WaterWalkerSample | undefined;
 	let stats: PitFields | undefined;
 	const loopStart = performance.now();
 	frustum.update(scene);
 	// Levels of detail from the camera (its last rendered spot; the band absorbs a frame's move).
 	const eye = scene.activeCamera?.globalPosition ?? Vector3.ZeroReadOnly;
 	lodCounts.fill(0);
-	for (const chunk of chunks.values()) for (const lod of chunk.lods) noteLod(lod, eye);
+	for (const chunk of chunks.values()) if (!chunk.dressing) for (const lod of chunk.lods) noteLod(lod, eye);
 	let drawn = 0;
 	let culled = 0;
 	for (const entity of rendered) {
@@ -1267,7 +1430,7 @@ stage.onFrame((now, dtMs) => {
 		// Off screen (never your own): nothing to place or animate.
 		if (cullOn && !mine && visible) {
 			const f = visual.kind === 'mob' ? mobFields(entity) : playerFields(entity);
-			const lift = visual.kind === 'mob' ? groundAt(entity.zoneId, f.x, f.y) : 'z' in f ? f.z : 0;
+			const lift = f.z ?? (visual.kind === 'mob' ? groundAt(entity.zoneId, f.x, f.y) : 0);
 			const radius = visual.kind === 'mob' ? Math.max(TIERS[visual.tier]?.tele ?? 1, 1.5) : ATTACK_REACH;
 			const out = !frustum.onScreen(at(f.x, f.y, lift + 1), radius);
 			setCulled(visual, out);
@@ -1285,7 +1448,7 @@ stage.onFrame((now, dtMs) => {
 				continue;
 			}
 			const { x, y } = mob;
-			const ground = groundAt(entity.zoneId, x, y);
+			const ground = mob.z ?? groundAt(entity.zoneId, x, y);
 			const height = ground + (visual.tier === 4 ? 1.4 : visual.tier === 3 ? 1 : visual.tier === 2 ? 0.75 : 0.45);
 			visual.edge = Math.max(Math.abs(x), Math.abs(y)) > ROOM_SIZE / 2 - CROSS_MATCH;
 			const slide = visual.slide;
@@ -1316,13 +1479,25 @@ stage.onFrame((now, dtMs) => {
 			const player = playerFields(entity);
 			if (entity.authoritative && !entity.stale && entity.zoneId === here && entity.id === hello?.entity) playerRendered = true;
 			const { x, y, z, dead, face, swing } = player;
+			if (mine && initialYaw) {
+				stage.camera.alpha = initialYaw(x, y);
+				initialYaw = undefined;
+			}
 			if (now < visual.stopUntil) {
 				showHp(visual, visual.hpBack.position, dead ? 0 : player.hp / PLAYER_HP, dtMs);
 				if (mine) me = { at: visual.body.position, hp: player.hp, dead };
 				continue;
 			}
 			visual.body.position.copyFrom(at(x, y, 0.9 + z));
-			visual.body.material = dead ? mats.dead : mine ? mats.me : mats.other;
+			if (mine && visible && !dead) {
+				const room = parseRoom(entity.zoneId);
+				const ground = groundAt(entity.zoneId, x, y, NaN);
+				if (room !== undefined && Number.isFinite(ground)) {
+					walkerSample = { room, x, y, depth: PIT_WORLD.waterLevel - ground, lift: Math.max(0, z - ground) };
+				}
+			}
+			visual.body.material = dead ? mats.dead : visual.detailed && habitats ? habitats.actors : mine ? mats.me : mats.other;
+			if (visual.detailed) visual.body.rotation.y = -face;
 			visual.nose.position.copyFrom(at(x + Math.cos(face) * 0.5, y + Math.sin(face) * 0.5, 1.3 + z));
 			visual.nose.rotation.y = -face;
 			// Blade sweeps through the swing cone while `swing` counts down to 0.
@@ -1331,12 +1506,8 @@ stage.onFrame((now, dtMs) => {
 			visual.blade.position.copyFrom(at(x + Math.cos(a) * 0.8, y + Math.sin(a) * 0.8, 1.0 + z));
 			visual.blade.rotation.y = -a;
 			visual.blade.setEnabled(visible && !dead);
-			visual.arc.setEnabled(visible && swing > 0);
-			if (swing > 0) {
-				visual.arc.position.copyFrom(at(x, y, 0.05));
-				// Disc arcs start at +x and run counter-clockwise; centre it on `face`.
-				visual.arc.rotation.y = -(face - SWING_HALF);
-			}
+			visual.arc.setEnabled(visible && !dead && swing > 0);
+			if (visible && !dead && swing > 0) updateStrike(visual, entity.zoneId, x, y, z, face);
 			const label = `${player.name} · L${player.level}`;
 			// First person: you are the camera (no body, no label or bar of your own).
 			const hidden = mine && stage.view() === 'first';
@@ -1346,10 +1517,11 @@ stage.onFrame((now, dtMs) => {
 			showHp(visual, at(x, y, top), dead ? 0 : player.hp / PLAYER_HP, dtMs);
 			visual.hpBack.setEnabled(visible && !hidden);
 			visual.body.setEnabled(visible && !hidden);
-			visual.nose.setEnabled(visible && !dead && !hidden);
+			visual.nose.setEnabled(visible && !dead && !hidden && !visual.detailed);
 			if (mine) me = { at: visual.body.position, hp: player.hp, dead };
 		}
 	}
+	water.observePlayer(walkerSample, now, reducedMotion.matches);
 	attributeHits();
 	cullStats.drawn = drawn;
 	cullStats.culled = culled;
@@ -1379,7 +1551,12 @@ stage.onFrame((now, dtMs) => {
 		stage.labels.delete(`popup:${key}`);
 		popups.delete(key);
 	}
-	if (me !== undefined) stage.follow(me.at.x, me.at.z, dtMs, me.at.y - 0.9);
+	if (me !== undefined) {
+		const feet = me.at.y - 0.9;
+		// Match the WebGPU habitat orbit as the player descends into a basin.
+		stage.follow(me.at.x, me.at.z, dtMs, feet, habitats ? feet + 0.75 : 0);
+		updateHabitats(me.at, dtMs);
+	}
 	stage.shake(trauma.update(dtMs / 1000));
 	crosshair.style.display = stage.view() === 'first' ? '' : 'none';
 
@@ -1393,7 +1570,7 @@ stage.onFrame((now, dtMs) => {
 		if (me !== undefined) ghostGap = Math.hypot(ghost.position.x - me.at.x, ghost.position.z - me.at.z);
 	}
 	ghost.setEnabled(ghostOn && authoritative !== undefined && !(stage.view() === 'first' && (ghostGap ?? 0) < 0.8));
-	interestRing.setEnabled(me !== undefined && hello !== undefined);
+	interestRing.setEnabled(!habitats && me !== undefined && hello !== undefined);
 	if (me !== undefined && hello !== undefined) {
 		interestRing.position.set(me.at.x, 0, me.at.z);
 		interestRing.scaling.setAll(hello.viewRadius);
@@ -1469,6 +1646,12 @@ window.mobpit = {
 		stage.camera.inertialRadiusOffset = 0;
 	},
 	origin: () => origin,
+	habitatStats: () => ({
+		enabled: habitats !== undefined,
+		rooms: [...chunks.values()].filter(c => c.dressing).length,
+		triangles: [...chunks.values()].reduce((n, c) => n + (c.dressing?.triangles ?? 0), 0),
+		waveFrames: habitats?.waves?.updates ?? 0
+	}),
 	feel: () => ({
 		trauma: trauma.value,
 		hitStops,
@@ -1483,6 +1666,82 @@ export function stop(): void {
 	sampler.dispose();
 	pit.close();
 	stage.engine.dispose();
+}
+
+// Grid never fetches the optional renderer module. A WebGL-only checkout
+// without it remains completely playable with the default room materials.
+if (wantsHabitat) {
+	void import('./fallback-habitats.ts').then(module => module.loadFallbackHabitat(scene, params)).then((loaded) => {
+		if (!loaded || scene.isDisposed) return;
+		habitats = loaded;
+		canvas.dataset.habitats = 'ready';
+		if (!host) {
+			hud.root.classList.add('webgpu-hud');
+			document.body.classList.toggle('habitat-play', !debug);
+			hud.root.id = 'habitat-debug';
+			const lifetime = new AbortController();
+			const sky = loaded.sky;
+			const field = habitatHeading(lifetime.signal, true, sky !== undefined);
+			heading = field;
+			shownSeed = undefined;
+			field.compass.setAttribute('aria-expanded', String(debug));
+			if (!debug && params.get('hud') === '0') document.body.classList.add('habitat-hidden');
+			function remember(values: Record<string, string>) {
+				const url = new URL(location.href);
+				for (const [key, value] of Object.entries(values)) {
+					params.set(key, value);
+					url.searchParams.set(key, value);
+				}
+				history.replaceState(history.state, '', url);
+			}
+			function cycleWeather() {
+				const mode = Math.max(0, weatherModes.indexOf(params.get('weather') ?? 'live'));
+				remember({ weather: weatherModes[(mode + 1) % weatherModes.length]! });
+				field.button.blur();
+			}
+			function cycleHour() {
+				if (!sky) return;
+				const hour = nextSolarHour(sky.hour);
+				sky.setHour(hour);
+				remember({ hour: String(hour), rate: '0' });
+				field.clock.blur();
+			}
+			field.compass.onclick = () => {
+				debugToggle?.click();
+				field.compass.blur();
+			};
+			field.button.onclick = cycleWeather;
+			if (sky) field.clock.onclick = cycleHour;
+			window.addEventListener('keydown', (event) => {
+				if (!habitatShortcut(event)) return;
+				switch (event.key.toLowerCase()) {
+					case 't': cycleWeather(); break;
+					case 'y': cycleHour(); break;
+					case 'h': if (!debug) document.body.classList.toggle('habitat-hidden'); break;
+				}
+			}, { signal: lifetime.signal });
+			scene.onDisposeObservable.addOnce(() => {
+				lifetime.abort();
+				heading = undefined;
+				document.body.classList.remove('habitat-play', 'habitat-hidden');
+			});
+		}
+		// Distant, cheap rooms retain a muted plain floor; native color and
+		// substrate replace it as their detailed room enters the view.
+		for (const floor of templates.floors) if (floor.material) (floor.material as StandardMaterial).diffuseTexture = null;
+		scene.ambientColor = new Color3(0.38, 0.32, 0.25);
+		stage.camera.beta = 1.12;
+		stage.camera.radius = 13.6;
+		// The live replica is untouched; rebuild the old debug visuals with
+		// native actor mesh templates on the next draw.
+		for (const [key, visual] of visuals) {
+			dispose(visual);
+			stage.labels.delete(key);
+		}
+		visuals.clear();
+		for (const held of crossing.values()) dispose(held.visual);
+		crossing.clear();
+	}).catch(() => undefined);
 }
 
 // The same browser is the same player: back in the room you were last in.

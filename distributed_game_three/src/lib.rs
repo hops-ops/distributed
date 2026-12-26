@@ -20,6 +20,7 @@ pub mod camera;
 pub mod config;
 pub mod coords;
 pub mod input;
+pub mod layers;
 pub mod lighting;
 pub mod material;
 pub mod math;
@@ -33,6 +34,10 @@ pub mod gpu;
 /// name scene types without a second git dependency.
 #[cfg(target_arch = "wasm32")]
 pub use three_rs_wasm;
+
+/// The exact WebGPU types used by the renderer's custom shader bindings.
+#[cfg(target_arch = "wasm32")]
+pub use wgpu;
 
 pub use camera::{CameraRig, ViewMode};
 pub use config::{ConfigError, RendererConfig};

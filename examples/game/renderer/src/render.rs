@@ -10,6 +10,7 @@ use std::sync::Arc;
 use distributed_game_three::gpu::{listen_canvas, CanvasListeners, GpuApp};
 use distributed_game_three::three_rs_wasm::attribute::BufferAttribute;
 use distributed_game_three::three_rs_wasm::camera::Camera;
+use distributed_game_three::three_rs_wasm::compute::{BufferAccess, GpuBuffer};
 use distributed_game_three::three_rs_wasm::geometry::{Attribute, BufferGeometry, SphereGeometry};
 use distributed_game_three::three_rs_wasm::material::{
     Material, MeshBasicMaterial, MeshPhongMaterial, Side, Texture,
@@ -18,21 +19,49 @@ use distributed_game_three::three_rs_wasm::math::{Color, Frustum, Quaternion, Ve
 use distributed_game_three::three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D};
 use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
 use distributed_game_three::{RendererConfig, THREE_RS_REV};
+use distributed_game_world::architecture::FireBowl;
+use distributed_game_world::botany::{self, Detail, Root, Season};
+use distributed_game_world::water::coast::Coast;
 use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::{
-    floor_patch, pit_room, terrain, FloorPatch, PitRoomContext, Ramp, RoomTerrain, DOOR_HALF,
+    pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain, DOOR_HALF,
     ROOM_SIZE, WALL_HEIGHT,
 };
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
+mod atmosphere;
+mod audio;
+mod cascade;
+pub(crate) use cascade::static_cliff;
+mod clouds;
+#[path = "render/underwater/camera.rs"]
+mod dive_camera;
+mod environment;
+mod finishes;
+mod fire;
+mod foreground;
+mod foundry;
+mod grass;
+use crate::habitat::focus as close_plants;
+mod life;
+mod lightning;
+mod magma;
+mod rain;
+mod reef;
+mod seabed;
+mod surf;
+mod tree_cover;
+mod water;
+mod wildfire;
+use crate::habitat;
+use crate::room_window::{RoomWindow, StreamBudget};
 use crate::step::step_components;
 use crate::terrain_mesh::visible_terrain;
 use crate::wall_layout::wall_pieces;
+use environment::Environment;
 
-/// Rooms kept around the authority room (2 → a 5×5, matching the Babylon page).
-const ROOM_VIEW: i32 = 2;
 const EYE: f64 = 1.6;
 
 #[wasm_bindgen(start)]
@@ -73,8 +102,8 @@ impl PitRenderer {
     /// # Errors
     ///
     /// A string naming the adapter, surface or shader failure.
-    pub async fn mount(canvas: HtmlCanvasElement) -> Result<PitRenderer, JsValue> {
-        let inner = Inner::mount(canvas.clone())
+    pub async fn mount(canvas: HtmlCanvasElement, habitats: bool) -> Result<PitRenderer, JsValue> {
+        let inner = Inner::mount(canvas.clone(), habitats)
             .await
             .map_err(|err| JsValue::from_str(&err))?;
         let inner = Rc::new(RefCell::new(inner));
@@ -100,7 +129,7 @@ impl PitRenderer {
             std::f64::consts::FRAC_PI_2 - 1.45,
             std::f64::consts::FRAC_PI_2 - 0.01,
         );
-        inner.distance = radius.clamp(6.0, 60.0);
+        inner.distance = radius.clamp(inner.min_orbit(), 60.0);
         inner.orbit_pending = Vector3::ZERO;
     }
 
@@ -118,8 +147,12 @@ impl PitRenderer {
     pub fn set_follow(&self, x: f64, up: f64, y: f64, dt_ms: f64) {
         let mut inner = self.inner.borrow_mut();
         let at = inner.world(x, up, y);
-        if inner.first_person {
+        // The first sample has no previous camera target. Easing from the
+        // room origin would send the eye through the bed and props during
+        // a cold join or device recovery. Adjacent handoffs keep momentum.
+        if inner.first_person || inner.snap_follow {
             inner.follow = at;
+            inner.snap_follow = false;
         } else {
             let k = 1.0 - (-dt_ms / 120.0).exp();
             inner.follow = inner.follow.lerp(at, k);
@@ -143,6 +176,11 @@ impl PitRenderer {
         dt_ms: f64,
     ) {
         let mut inner = self.inner.borrow_mut();
+        // The habitat cycle writes its own scene fog and light from the
+        // current spatial front or local preview during the frame.
+        if inner.environment.is_some() {
+            return;
+        }
         let k = 1.0 - (-dt_ms / 600.0).exp();
         let desired = palette(color);
         let shade = palette(tint);
@@ -152,6 +190,396 @@ impl PitRenderer {
         inner.sky.fade_m += (fade_m - inner.sky.fade_m) * k;
         inner.sky.light +=
             (light * flash - inner.sky.light) * (k * if flash > 1.0 { 20.0 } else { 1.0 }).min(1.0);
+    }
+
+    /// Set local atmospheric conditions from the replicated weather phase.
+    #[wasm_bindgen(js_name = setWeather)]
+    pub fn set_weather(&self, phase: u8) {
+        let mut inner = self.inner.borrow_mut();
+        if let Some(env) = &mut inner.environment {
+            env.weather = phase;
+        } else if let Some(grid) = &mut inner.grid {
+            grid.weather = phase;
+        }
+    }
+
+    /// Choose a local cloud formation. Rainfall and winds stay authoritative.
+    #[wasm_bindgen(js_name = setClouds)]
+    pub fn set_clouds(&self, formation: u8) {
+        if let Some(env) = &mut self.inner.borrow_mut().environment {
+            env.set_clouds(formation);
+        }
+    }
+
+    /// Seeded [bearing, spacing, density, height, cirrus] for an authored family.
+    #[wasm_bindgen(js_name = cloudProfile)]
+    pub fn cloud_profile(&self, family: u8) -> Vec<f32> {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .map(|env| env.cloud_profile(family))
+            .unwrap_or_default()
+    }
+
+    /// Set the local volume parameters, or return to preset values with an empty slice.
+    #[wasm_bindgen(js_name = setCloudProfile)]
+    pub fn set_cloud_profile(&self, settings: &[f32]) -> Result<(), JsValue> {
+        self.with(|inner| {
+            if let Some(env) = &mut inner.environment {
+                env.set_cloud_profile(settings)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Local solar time in hours, season fraction, time multiplier and flashes.
+    #[wasm_bindgen(js_name = setDaylight)]
+    pub fn set_daylight(&self, hour: f64, season: f32, scale: f64, flashes: bool) {
+        if hour.is_finite() && season.is_finite() && scale.is_finite() {
+            if let Some(env) = &mut self.inner.borrow_mut().environment {
+                env.cycle.configure(hour, season, scale, flashes);
+            }
+        }
+    }
+
+    /// Current local solar time in hours. The renderer advances it from frame deltas.
+    #[wasm_bindgen(js_name = solarHour)]
+    pub fn solar_hour(&self) -> f64 {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .map_or(0., |env| env.cycle.weather.clock.hour)
+    }
+
+    /// Local ocean spectrum and response of the porous banks. No simulation state is changed.
+    #[wasm_bindgen(js_name = setOcean)]
+    pub fn set_ocean(&self, profile: i8, foam: f32, lifetime: f32, wash: f32, drainage: f32) {
+        if let Some(env) = &mut self.inner.borrow_mut().environment {
+            let scale = |v: f32| if v.is_finite() { v.clamp(0.05, 4.) } else { 1. };
+            env.water
+                .set_profile((0..=2).contains(&profile).then_some(profile as u8));
+            env.water
+                .set_controls(distributed_game_world::water::shore::FoamControls {
+                    amount: scale(foam),
+                    lifetime: scale(lifetime),
+                    wash_off: scale(wash),
+                    absorption: scale(drainage),
+                });
+        }
+    }
+
+    /// Reports the active transform backend after any device fallback.
+    #[wasm_bindgen(js_name = oceanCompute)]
+    pub fn ocean_compute(&self) -> bool {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .is_some_and(|env| env.water.gpu_fft_enabled())
+    }
+
+    /// Nine-probe pose at a point in room coordinates, for floating decorations.
+    #[wasm_bindgen(js_name = hullPose)]
+    pub fn hull_pose(&self, rx: i32, ry: i32, x: f32, y: f32, heading: f32) -> Vec<f32> {
+        let inner = self.inner.borrow();
+        let (Some(env), Some(room)) = (&inner.environment, inner.rooms.get(&(rx, ry))) else {
+            return Vec::new();
+        };
+        let pose = env.water.buoyancy(&room.context, x, y, heading);
+        vec![pose.heave, pose.pitch, pose.roll, pose.wet_fraction]
+    }
+
+    /// Local hull height, pitch, roll, time afloat, live wakes, and
+    /// measured deck attachment errors (metres and quaternion distance),
+    /// grip error, tip radius and height, catches, effort, bow rise,
+    /// interior coverage and third-person weapon visibility.
+    #[wasm_bindgen(js_name = skiffStats)]
+    pub fn skiff_stats(&self) -> Vec<f64> {
+        let inner = self.inner.borrow();
+        let Some(env) = &inner.environment else {
+            return Vec::new();
+        };
+        inner
+            .vessels
+            .iter()
+            .find(|v| v.controlled)
+            .and_then(|v| env.surf.skiff_stats(&inner.gpu, v))
+            .unwrap_or_default()
+    }
+
+    /// The field guide uses the Rust catalog as its source of truth.
+    #[wasm_bindgen(js_name = plantingCatalog)]
+    pub fn planting_catalog(&self) -> String {
+        let rows: Vec<_> = botany::BIOMES
+            .iter()
+            .map(|h| (h.id, h.label, h.water, h.members.len()))
+            .collect();
+        serde_json::to_string(&rows).expect("static habitat metadata")
+    }
+
+    /// Restart the visual planting in every streamed room. Room layouts and
+    /// collision masks remain owned by the authoritative world.
+    #[wasm_bindgen(js_name = setPlanting)]
+    pub fn set_planting(&self, id: &str) -> bool {
+        let Some(choice) = botany::habitat(id) else {
+            return false;
+        };
+        let mut inner = self.inner.borrow_mut();
+        let Some(env) = &mut inner.environment else {
+            return false;
+        };
+        env.cover.preset = match choice {
+            botany::Biome::Auto => None,
+            botany::Biome::Preset(b) => Some(b.id),
+        };
+        true
+    }
+
+    #[wasm_bindgen(js_name = fireCatalog)]
+    pub fn fire_catalog(&self) -> String {
+        use distributed_game_world::combustion::{FirePreset, PaletteId};
+        serde_json::to_string(&(
+            FirePreset::ALL.map(FirePreset::id),
+            PaletteId::ALL.map(PaletteId::id),
+        ))
+        .expect("static fire metadata")
+    }
+
+    #[wasm_bindgen(js_name = setFire)]
+    pub fn set_fire(&self, preset: &str, palette: &str, lit: bool) -> bool {
+        use distributed_game_world::combustion::{FirePreset, PaletteId};
+        let Some(preset) = FirePreset::from_id(preset) else {
+            return false;
+        };
+        let palette = match palette {
+            "auto" => None,
+            id => {
+                let Some(color) = PaletteId::from_id(id) else {
+                    return false;
+                };
+                Some(color)
+            }
+        };
+        let mut inner = self.inner.borrow_mut();
+        let Some(env) = &mut inner.environment else {
+            return false;
+        };
+        env.fire.set(preset, palette, lit);
+        true
+    }
+
+    /// Supply only the compact authoritative fields. Terrain and per-frame
+    /// simulation stay native, including across a change of room owner.
+    #[wasm_bindgen(js_name = observeLife)]
+    pub fn observe_life(&self, packet: &str) -> Result<(), String> {
+        let observations: Vec<life::Observation> =
+            serde_json::from_str(packet).map_err(|e| e.to_string())?;
+        let mut inner = self.inner.borrow_mut();
+        for o in observations {
+            if inner.focus.is_some_and(|(_, x, y)| x == o.rx && y == o.ry) {
+                inner.clock.observe(o.epoch);
+            }
+            let now = inner.clock.seconds;
+            if let Some(room) = inner.rooms.get_mut(&(o.rx, o.ry)) {
+                room.living.observe(o, &room.context, now);
+            }
+        }
+        // Push only the facing bits of an observed neighbour into the
+        // ice mesh. A crack may be owned across a doorway from this floe.
+        let now = inner.clock.seconds as u32;
+        for room in inner.rooms.values_mut() {
+            room.living.age_unobserved(now);
+        }
+        let holes: Vec<_> = inner
+            .rooms
+            .iter()
+            .filter(|(_, r)| r.living.cracks != 0)
+            .map(|(&key, r)| (key, r.living.cracks))
+            .collect();
+        for (&(x, y), room) in &mut inner.rooms {
+            if let Some(sheet) = &mut room.waterfall {
+                sheet.sides = game_sim::mobpit::DOORWAYS.map(|(side, (dx, dy))| {
+                    let border = match side {
+                        1 => 0x0101_0101_0101_0101,
+                        2 => 0x8080_8080_8080_8080,
+                        4 => 0xff,
+                        _ => 0xff00_0000_0000_0000,
+                    };
+                    holes
+                        .iter()
+                        .find(|(key, _)| *key == (x + dx, y + dy))
+                        .map_or(0, |(_, mask)| mask & border)
+                });
+            }
+        }
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name=worldMode)]
+    pub fn world_mode(&self, mode: u8, seasonal: bool, roots: bool) {
+        self.inner
+            .borrow_mut()
+            .clock
+            .configure(mode.min(2), seasonal, roots);
+    }
+
+    #[wasm_bindgen(js_name=worldInfo)]
+    pub fn world_info(&self) -> String {
+        let inner = self.inner.borrow();
+        inner
+            .focus
+            .and_then(|(_, x, y)| inner.rooms.get(&(x, y)))
+            .map_or_else(
+                || "{}".to_owned(),
+                |r| {
+                    let design = inner
+                        .environment
+                        .as_ref()
+                        .is_some_and(|e| e.style.is_some());
+                    inner.clock.info(r, &inner.rooms, design)
+                },
+            )
+    }
+
+    /// Read once, when the player first reaches an open bed. Keep the
+    /// catalogue and preview silhouettes keyed to the same native recipes.
+    #[wasm_bindgen(js_name=gardenSeeds)]
+    pub fn garden_seeds(&self) -> String {
+        let seeds: Vec<_> = (1..=game_sim::mobpit::living::SEED_COUNT)
+            .filter_map(|id| {
+                let species = botany::garden_seed_species(id)?.info();
+                Some((id, habitat::garden_seed_name(id)?, species.scientific_name))
+            })
+            .collect();
+        serde_json::to_string(&seeds).expect("fixed garden seed labels")
+    }
+
+    /// Current water surfaces, sampled ice and known landmarks for the map.
+    #[wasm_bindgen(js_name=chartSurvey)]
+    pub fn chart_survey(&self) -> String {
+        let inner = self.inner.borrow();
+        inner.clock.chart(&inner.rooms)
+    }
+
+    /// Project the local rainfall, snow and surface height on the shared
+    /// clock. Opening the controls or scrubbing this series never changes it.
+    #[wasm_bindgen(js_name=waterForecast)]
+    pub fn water_forecast(&self) -> Vec<f32> {
+        let inner = self.inner.borrow();
+        let [x, y, _] = inner.clock.feet;
+        inner
+            .focus
+            .and_then(|(_, rx, ry)| inner.rooms.get(&(rx, ry)))
+            .map(|r| crate::outlook::forecast(&r.context, [x, y], inner.clock.seconds))
+            .unwrap_or_default()
+    }
+
+    /// Install a complete landscape material set, or return to the baked
+    /// defaults with an empty slice. Geometry and physics are unchanged.
+    #[wasm_bindgen(js_name=setRegion)]
+    pub fn set_region(&self, data: &[u8], strength: f32) -> Result<(), String> {
+        let mut inner = self.inner.borrow_mut();
+        let Inner {
+            gpu, environment, ..
+        } = &mut *inner;
+        environment
+            .as_mut()
+            .ok_or("World renderer unavailable")?
+            .finishes
+            .install_region(gpu, data, strength)
+    }
+
+    /// Blending an installed set takes no texture uploads.
+    #[wasm_bindgen(js_name=setRegionStrength)]
+    pub fn set_region_strength(&self, strength: f32) {
+        if let Some(env) = &mut self.inner.borrow_mut().environment {
+            env.finishes.set_region_strength(strength);
+        }
+    }
+
+    #[wasm_bindgen(js_name=setConcept)]
+    pub fn set_concept(&self, metadata: &str, side: u32, packed: &[u8]) -> Result<(), String> {
+        let (style, tag) = if metadata.is_empty() {
+            (None, "auto")
+        } else {
+            let proposal = crate::concept::parse_metadata(metadata)?;
+            (Some(proposal.style), proposal.material)
+        };
+        let mut inner = self.inner.borrow_mut();
+        let Inner {
+            gpu,
+            rooms,
+            environment,
+            ..
+        } = &mut *inner;
+        let env = environment.as_mut().ok_or("World renderer unavailable")?;
+        env.finishes.apply_concept(gpu, rooms, tag, side, packed)?;
+        if env.style != style {
+            env.style = style;
+            for room in rooms.values_mut() {
+                room.refresh = room.landscape.is_some();
+                room.living.authored = style.is_some();
+                room.living.rebuild = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Select a precomputed material. Validation precedes any replacement.
+    #[wasm_bindgen(js_name = setFinish)]
+    pub fn set_finish(&self, tag: &str, side: u32, data: &[u8]) -> Result<(), String> {
+        let mut inner = self.inner.borrow_mut();
+        let Inner {
+            gpu,
+            environment,
+            rooms,
+            ..
+        } = &mut *inner;
+        let env = environment.as_mut().ok_or("habitats not active")?;
+        env.finishes.apply(gpu, rooms, tag, side, data)
+    }
+
+    #[wasm_bindgen(js_name = surfaceStats)]
+    pub fn surface_stats(&self) -> Vec<f64> {
+        let inner = self.inner.borrow();
+        let (resident, uploads, _) = inner.gpu.renderer().resource_counts();
+        let (geometry, bytes, _, _) = inner.gpu.renderer().transfer_counts();
+        vec![
+            resident as f64,
+            uploads as f64,
+            geometry as f64,
+            bytes as f64,
+        ]
+    }
+
+    /// Acoustic input for the separate, opt-in AudioWorklet guest.
+    #[wasm_bindgen(js_name = soundFrame)]
+    pub fn sound_frame(&self) -> Vec<f32> {
+        let inner = self.inner.borrow();
+        let Some(env) = &inner.environment else {
+            return vec![0.; crate::audio_layout::FRAME_LEN];
+        };
+        let Ok(camera) = inner.gpu.scene().get(inner.camera) else {
+            return vec![0.; crate::audio_layout::FRAME_LEN];
+        };
+        let right = camera.quaternion * Vector3::new(1., 0., 0.);
+        let mut frame = env.sound_frame(inner.follow, right);
+        audio::append_water(&inner, env, camera.position, right, &mut frame);
+        frame
+    }
+
+    #[wasm_bindgen(js_name = setReducedMotion)]
+    pub fn set_reduced_motion(&self, reduced: bool) {
+        let mut inner = self.inner.borrow_mut();
+        inner.clock.reduced = reduced;
+        if let Some(env) = &mut inner.environment {
+            env.water.set_reduced_motion(reduced);
+            env.magma.set_reduced_motion(reduced);
+        } else if let Some(grid) = &mut inner.grid {
+            grid.set_reduced_motion(reduced);
+        }
     }
 
     #[wasm_bindgen(js_name = setLod)]
@@ -197,8 +625,8 @@ impl PitRenderer {
     /// # Errors
     ///
     /// A string when `json` is not the entity array the shell sends.
-    pub fn sync(&self, json: &str, dt_ms: f64) -> Result<(), JsValue> {
-        self.with(|inner| inner.sync(json, dt_ms))
+    pub fn sync(&self, json: &str, elapsed_ms: f64) -> Result<(), JsValue> {
+        self.with(|inner| inner.sync(json, elapsed_ms))
     }
 
     /// Synchronize live beam segments, impact discs and shot markers.
@@ -280,6 +708,78 @@ impl PitRenderer {
         self.inner.borrow().lod_counts.to_vec()
     }
 
+    /// Loaded groups, rain intensity and snow coverage for diagnostics.
+    #[wasm_bindgen(js_name = landscapeStats)]
+    pub fn landscape_stats(&self) -> Vec<f32> {
+        let inner = self.inner.borrow();
+        let count = inner
+            .rooms
+            .values()
+            .filter(|room| room.landscape.is_some())
+            .count();
+        let (rain, snow) = inner
+            .environment
+            .as_ref()
+            .map_or((0., 0.), |env| (env.air.rain, env.air.snow));
+        vec![count as f32, rain, snow]
+    }
+
+    /// Visible botanical replacements and their actual triangle cost.
+    #[wasm_bindgen(js_name = foregroundStats)]
+    pub fn foreground_stats(&self) -> Vec<u32> {
+        let mut totals = [0u32; 2];
+        for room in self.inner.borrow().rooms.values() {
+            let [plants, triangles] = room.foreground.stats();
+            totals[0] += plants;
+            totals[1] += triangles;
+        }
+        totals.to_vec()
+    }
+
+    /// Change only the visual grass budget and response. Terrain, cover
+    /// placement, movement and harvesting remain authoritative.
+    #[wasm_bindgen(js_name = setGrass)]
+    pub fn set_grass(&self, quality: u8, height: f32, wind: f32, interaction: bool, form: u8) {
+        if let Some(env) = &mut self.inner.borrow_mut().environment {
+            env.grass.settings(quality, height, wind, interaction, form);
+        }
+    }
+
+    /// Four candidate counts, submitted triangles, draws, clipped groups and tiles.
+    #[wasm_bindgen(js_name = grassStats)]
+    pub fn grass_stats(&self) -> Vec<u32> {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .map_or([0; 8], |env| env.grass.stats)
+            .to_vec()
+    }
+
+    /// Tongues, clipped tongues, active sites, groups, peaks, airborne
+    /// puffs, drawn and clipped volumes, retired slots, atlas bytes and
+    /// changed connectivity sites from the last frame.
+    #[wasm_bindgen(js_name = wildfireStats)]
+    pub fn wildfire_stats(&self) -> Vec<u32> {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .map_or([0; 11], |env| env.wildfire.stats)
+            .to_vec()
+    }
+
+    /// Room-owned vegetation batches, including those outside the current view.
+    #[wasm_bindgen(js_name = habitatRooms)]
+    pub fn habitat_rooms(&self) -> usize {
+        self.inner
+            .borrow()
+            .rooms
+            .values()
+            .filter(|room| room.cover.is_some() || room.beds.visible())
+            .count()
+    }
+
     /// Number of triangles in the visible meshes intersecting the camera frustum.
     pub fn triangles(&self) -> usize {
         let inner = self.inner.borrow();
@@ -310,7 +810,8 @@ impl PitRenderer {
                 {
                     return None;
                 }
-                Some(geometry.draw_count() / 3)
+                let instances = node.instance_count.or(geometry.instance_count).unwrap_or(1);
+                Some(geometry.draw_count() / 3 * instances as usize)
             })
             .sum()
     }
@@ -361,10 +862,540 @@ impl PitRenderer {
     }
 }
 
+struct Vegetation {
+    preset: Option<&'static str>,
+    contact: [f32; 4],
+    velocity: [f32; 2],
+    previous: Option<[f64; 2]>,
+    wind: GpuBuffer,
+    substitutions: close_plants::Mask,
+    time: f32,
+    material: Arc<Material>,
+}
+
+impl Vegetation {
+    async fn new(gpu: &GpuApp, field: &GpuBuffer, shore: &GpuBuffer) -> Result<Self, String> {
+        use distributed_game_three::{three_rs_wasm::material::MeshStandardMaterial, wgpu};
+        let wind = GpuBuffer::zeroed(
+            gpu.renderer(),
+            (48 + size_of::<close_plants::Mask>()) as u64,
+            BufferAccess::Uniform,
+        )
+        .map_err(|err| err.to_string())?;
+        let maps = crate::textures::plants()
+            .upload(
+                gpu,
+                &crate::textures::BOTANICAL,
+                wgpu::AddressMode::ClampToEdge,
+            )
+            .map_err(|err| err.to_string())?;
+        let shader = format!(
+            "{}\n{}\n{}",
+            include_str!("render/climate.wgsl"),
+            water::SHORE_SHADER.replace("@binding(1)", "@binding(2)"),
+            include_str!("cover.wgsl")
+        );
+        let program = ShaderProgram::with_surface_texture_types(
+            gpu.renderer(),
+            &shader,
+            include_str!("render/tissue.wgsl"),
+            "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
+            &[field, &wind, shore],
+            &[(&maps.view, &maps.sampler)],
+            &[wgpu::TextureViewDimension::D2Array],
+            &[wgpu::TextureSampleType::Float { filterable: true }],
+        )
+        .await
+        .map_err(|err| err.to_string())?;
+        let mut leaves = MeshStandardMaterial::default();
+        leaves.properties.vertex_colors = true;
+        leaves.properties.side = Side::Double;
+        leaves.properties.vertex_program = Some(Arc::new(program));
+        leaves.energy_conservation = true;
+        Ok(Self {
+            preset: None,
+            contact: [0.; 4],
+            velocity: [0.; 2],
+            previous: None,
+            wind,
+            substitutions: [[0; 4]; close_plants::ROWS],
+            time: 0.,
+            material: Arc::new(Material::Standard(leaves)),
+        })
+    }
+
+    fn player(&mut self, position: Vector3, entity: &Drawn, dt_ms: f64) {
+        let room = f64::from(ROOM_SIZE);
+        let world = [
+            f64::from(entity.rx) * room + f64::from(entity.x),
+            -f64::from(entity.ry) * room - f64::from(entity.y),
+        ];
+        let last = self.previous.replace(world).unwrap_or(world);
+        let dt = dt_ms.clamp(1., 100.) * 0.001;
+        for i in 0..2 {
+            let v = (world[i] - last[i]) / dt;
+            // Drop teleport impulses. Continuous movement produces a short wake.
+            let speed = if v.abs() < 35. { v as f32 } else { 0. };
+            self.velocity[i] += (speed - self.velocity[i]) * (1. - (-18. * dt as f32).exp());
+        }
+        self.contact = [
+            position.x as f32,
+            position.y as f32,
+            position.z as f32,
+            0.65,
+        ];
+    }
+
+    fn advance(
+        &mut self,
+        gpu: &GpuApp,
+        dt_ms: f64,
+        wind: f32,
+        air: &distributed_game_world::weather::Atmosphere,
+        season: f32,
+    ) -> Result<(), String> {
+        self.time += dt_ms.min(100.) as f32 * 0.002;
+        let values = [
+            self.time,
+            0.07 + 0.26 * wind,
+            air.frost,
+            air.wetness,
+            self.contact[0],
+            self.contact[1],
+            self.contact[2],
+            self.contact[3],
+            self.velocity[0],
+            self.velocity[1],
+            season,
+            air.rain,
+        ];
+        let mut bytes = [0; 48 + size_of::<close_plants::Mask>()];
+        for (v, dst) in values.iter().zip(bytes.as_chunks_mut::<4>().0) {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
+        for (v, dst) in self
+            .substitutions
+            .as_flattened()
+            .iter()
+            .zip(bytes[48..].as_chunks_mut::<4>().0)
+        {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
+        self.contact[3] = 0.;
+        self.wind
+            .write(gpu.renderer(), 0, &bytes)
+            .map_err(|err| err.to_string())
+    }
+}
+
 struct RoomChunk {
+    living: life::RoomLife,
+    waterfall: Option<cascade::RoomCascade>,
+    foundry: Option<foundry::Foundry>,
+    reef: Option<reef::RoomReef>,
+    refresh: bool,
+    context: PitRoomContext,
+    layout: PitRoomLayout,
+    coast: Option<Coast>,
+    settlement: Option<crate::architecture::SettlementPlan>,
+    landscape: Option<Object3D>,
+    surface: Option<crate::hydrology::Water>,
+    hearths: fire::Hearths,
+    vents: Vec<magma::Cut>,
+    structure: Option<Object3D>,
+    tree_cover: Option<tree_cover::TreeCover>,
+    avalanche: Option<crate::fissure::Avalanche>,
+    placements: Vec<Root>,
+    beds: seabed::Beds,
+    fields: habitat::FieldPlan,
+    grass: habitat::grass::Survey,
+    foreground: foreground::Foreground,
+    drip_sites: Vec<crate::drip_sites::Leaf>,
+    plant_revision: u32,
+    placement_authored: Option<bool>,
+    planting: Option<&'static str>,
+    // The latest prepared detail can be one frame ahead of the GPU.
+    foliage: Option<(Detail, Season)>,
+    pending_cover: Option<foreground::Prepared>,
+    cover: Option<Object3D>,
     root: Object3D,
     terrain: RoomTerrain,
     lods: Vec<LodMesh>,
+}
+
+impl RoomChunk {
+    fn set_drip_sites(&mut self, sites: Vec<crate::drip_sites::Leaf>) {
+        if self.drip_sites != sites {
+            self.drip_sites = sites;
+            self.plant_revision = self.plant_revision.wrapping_add(1);
+        }
+    }
+
+    fn ensure_settlement(&mut self) {
+        let authored = self.living.authored;
+        if self
+            .settlement
+            .as_ref()
+            .is_none_or(|plan| plan.authored != authored)
+        {
+            self.settlement = Some(crate::architecture::settlement_plan(
+                &self.context,
+                &self.layout,
+                &self.terrain,
+                &self.living.sites,
+                authored,
+            ));
+        }
+    }
+
+    // A second ring keeps the high-detail environment resident a little
+    // beyond the fog. Chunk roots, terrain and gameplay remain on the 5×5.
+    fn update_landscape(
+        &mut self,
+        gpu: &mut GpuApp,
+        env: &mut Environment,
+        player: Vector3,
+        budget: &mut StreamBudget,
+    ) -> Result<(), String> {
+        self.living.authored = env.style.is_some();
+        let distance = (player.x.abs() - f64::from(HALF))
+            .max(0.)
+            .hypot((player.z.abs() - f64::from(HALF)).max(0.));
+        if distance > 63. || (self.refresh && !budget.busy) {
+            self.refresh = false;
+            self.waterfall = None;
+            self.foundry = None;
+            self.reef = None;
+            self.tree_cover = None;
+            if let Some(group) = self.landscape.take() {
+                budget.busy = true;
+                gpu.dispose(group).map_err(|e| e.to_string())?;
+                self.hearths = fire::Hearths::default();
+                self.vents.clear();
+                self.structure = None;
+            }
+            if distance > 63. {
+                self.surface = None;
+                return Ok(());
+            }
+            budget.busy = false;
+        }
+        // A new shoreline changes the connected draw. Upload it separately
+        // from the room's stonework while the tile is still behind fog.
+        // Some(empty) marks a surveyed dry tile so it never needs a retry.
+        if self.surface.is_none() && distance <= 54. && budget.admit(distance <= 49.) {
+            env.water.register(&self.context, &self.terrain);
+            self.surface = Some(crate::hydrology::build_with_shore(
+                &self.context,
+                &self.terrain,
+            ));
+        }
+        if self.landscape.is_none() && distance <= 54. && budget.admit(distance <= 49.) {
+            let group = gpu.insert_group();
+            gpu.scene_mut()
+                .add(self.root, group)
+                .map_err(|e| e.to_string())?;
+            self.ensure_settlement();
+            let plan = self.settlement.as_ref().expect("surveyed settlement");
+            let (hearths, masonry, tree_cover) = env.room(gpu, group, self, plan)?;
+            self.vents = env.magma.room(gpu, group, &self.context, &self.layout)?;
+            self.tree_cover = tree_cover;
+            self.reef = Some(env.reef.room(
+                gpu,
+                group,
+                &self.context,
+                &self.layout,
+                &self.terrain,
+                &env.cover,
+            )?);
+            self.foundry = foundry::Foundry::new(
+                gpu,
+                group,
+                self,
+                Arc::clone(&env.finishes.current),
+                &env.foundry_fx,
+            )?;
+            self.waterfall = Some(env.cascades.room(
+                gpu,
+                group,
+                &self.context,
+                self.living.sites.fall,
+                &self.terrain,
+            )?);
+            self.hearths = hearths;
+            self.structure = Some(masonry);
+            self.landscape = Some(group);
+        }
+        if let Some(trees) = &mut self.tree_cover {
+            let season = env.cycle.plant_season();
+            if trees.needs_update(&self.living.scars, season) && budget.admit(distance < 7.) {
+                trees.update(
+                    gpu,
+                    &self.context,
+                    &self.living.scars,
+                    season,
+                    &mut env.rain,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn update_cover(
+        &mut self,
+        gpu: &mut GpuApp,
+        vegetation: &Vegetation,
+        eye: Vector3,
+        season: Season,
+        budget: &mut StreamBudget,
+    ) -> Result<(), String> {
+        // Keep the same roots, with hysteresis around each level of detail.
+        // Only populate rooms intersecting the visible ring.
+        let dx = (eye.x.abs() - f64::from(HALF)).max(0.);
+        let dz = (eye.z.abs() - f64::from(HALF)).max(0.);
+        let distance = dx.hypot(dz);
+        let previous = self.foliage.map(|(d, _)| d);
+        let detail = if distance < 7. || (previous == Some(Detail::Near) && distance < 11.) {
+            Detail::Near
+        } else if distance < 19. || (previous == Some(Detail::Mid) && distance < 24.) {
+            Detail::Mid
+        } else if distance < 37. || (previous.is_some() && distance < 44.) {
+            Detail::Far
+        } else {
+            if let Some(old) = self.cover.take() {
+                gpu.dispose(old).map_err(|e| e.to_string())?;
+            }
+            if self.foliage.take().is_some() {
+                self.beds.clear(gpu)?;
+            }
+            self.pending_cover = None;
+            self.foreground.clear(gpu)?;
+            self.set_drip_sites(Vec::new());
+            return Ok(());
+        };
+        let growth = self.living.cover_due() && self.pending_cover.is_none();
+        let replant = self.planting != vegetation.preset
+            || self.placement_authored != Some(self.living.authored);
+        let ready = !growth && !replant && self.foliage == Some((detail, season));
+        if ready && self.pending_cover.is_none() {
+            return Ok(());
+        }
+        if !budget.admit(self.cover.is_none() && distance < 11.) {
+            return Ok(());
+        }
+        if !ready {
+            // A turn or a season/preset change invalidates an unshown mesh.
+            self.pending_cover = None;
+            self.living.preparing_cover();
+            if replant {
+                self.ensure_settlement();
+                let sites = self.living.sites;
+                let roads = &self.settlement.as_ref().expect("surveyed settlement").roads;
+                let ledges = sites.ledge().collect::<Vec<_>>();
+                self.fields = habitat::FieldPlan::survey(
+                    &self.context,
+                    &self.layout,
+                    &self.terrain,
+                    &sites,
+                    roads,
+                    vegetation.preset,
+                );
+                if let (Some(plan), Some(coast)) = (&self.settlement, &self.coast) {
+                    self.grass = habitat::grass::Survey::new(
+                        &self.context,
+                        &self.layout,
+                        &self.terrain,
+                        plan,
+                        &sites,
+                        &self.fields,
+                        coast,
+                    );
+                }
+                let surrounding = if habitat::field_profile(vegetation.preset).is_some() {
+                    None
+                } else {
+                    vegetation.preset
+                };
+                self.placements = habitat::plants_with_garden(
+                    &self.context,
+                    &self.layout,
+                    &self.terrain,
+                    surrounding,
+                    sites.garden,
+                );
+                self.placements.retain(|r| {
+                    let (x, y) = (r.position[0], r.position[2]);
+                    if self.fields.contains([x, y], 0.45) {
+                        return false;
+                    }
+                    if surrounding.is_none()
+                        && r.strand.is_none()
+                        && r.pebble.is_none()
+                        && !r.species.info().aquatic()
+                    {
+                        if let Some(coast) = &self.coast {
+                            let salt = coast.exposure([x, y]);
+                            let h = -crate::hydrology::water_depth(r.position[1]);
+                            let bare = ((0.52 - h) / 0.31).clamp(0., 1.);
+                            if game_sim::grid::unit(r.seed) < 0.96 * salt * bare {
+                                return false;
+                            }
+                        }
+                    }
+                    let radius = if r.undergrowth {
+                        0.28
+                    } else {
+                        (r.height * 0.56).clamp(0.24, 0.65)
+                    };
+                    let crown = [
+                        [x, y],
+                        [x - radius, y],
+                        [x + radius, y],
+                        [x, y - radius],
+                        [x, y + radius],
+                    ];
+                    !crown.into_iter().any(|p| roads.covers(p))
+                        && !ledges.iter().any(|(center, solid, _)| {
+                            (x - center[0]).hypot(y - center[1]) < solid + radius
+                        })
+                        && !sites
+                            .smithy
+                            .is_some_and(|p| (x - p[0]).hypot(y - p[1]) < 1.6)
+                        && !sites
+                            .tree
+                            .is_some_and(|p| (x - p[0]).hypot(y - p[1]) < 0.52)
+                });
+                self.planting = vegetation.preset;
+                self.placement_authored = Some(self.living.authored);
+                self.beds.survey(gpu, &mut self.placements)?;
+            }
+            self.foliage = Some((detail, season));
+            let mut roots = self.placements.clone();
+            if let Some(p) = self.living.sites.tree {
+                let mut tree = habitat::bearing_tree(&self.context, &self.terrain, p);
+                tree.state.fruit = self.living.crops[3];
+                roots.push(tree);
+            }
+            for root in &mut roots {
+                self.living.apply(
+                    root,
+                    season,
+                    self.layout.biome == 2 && vegetation.preset.is_none(),
+                );
+            }
+            let (mut batch, catalogue) = habitat::grow_cover(&roots, detail, &self.context);
+            self.fields.append(
+                &mut batch,
+                &self.terrain,
+                detail,
+                season,
+                &self.living.scars,
+            );
+            if let Some(coast) = &self.coast {
+                let ctx = &self.context;
+                let seed = game_sim::grid::mix(ctx.seed, 0x5ea11, ctx.x, ctx.y);
+                let roads = &self.settlement.as_ref().expect("surveyed settlement").roads;
+                let mut exposed_bank = |[x, z]: [f32; 2]| {
+                    if habitat::reserved(&self.layout, x, z)
+                        || roads.covers([x, z])
+                        || self.fields.contains([x, z], 0.3)
+                    {
+                        return None;
+                    }
+                    self.terrain.surface(x, z)
+                };
+                coast.append_wrack(
+                    &mut batch,
+                    seed,
+                    game_sim::mobpit::drainage::BASIN.level(),
+                    detail,
+                    &mut exposed_bank,
+                );
+                coast.append_outcrops(
+                    &mut batch,
+                    seed ^ 0x3ea89,
+                    game_sim::mobpit::drainage::BASIN.level(),
+                    self.layout.biome,
+                    detail,
+                    self.layout.obstacles.iter().map(|o| {
+                        (
+                            [o.x, o.y],
+                            o.r,
+                            game_sim::mobpit::drainage::foundation_apron(
+                                ctx.seed,
+                                (ctx.x, ctx.y),
+                                [o.x, o.y],
+                            ),
+                        )
+                    }),
+                    exposed_bank,
+                );
+            }
+            if let Some(garden) = &self.living.sites.garden {
+                habitat::append_garden(
+                    &mut batch,
+                    garden,
+                    &self.terrain,
+                    detail,
+                    season,
+                    std::array::from_fn(|i| self.living.crops[i]),
+                    self.living.plantings,
+                    self.living.cutaway,
+                    &self.living.scars,
+                );
+            }
+            if matches!(detail, Detail::Near | Detail::Mid) {
+                crate::climbers::append_surface_colonies(
+                    &mut batch,
+                    &self.context,
+                    &self.layout,
+                    &self.terrain,
+                    detail,
+                    season,
+                    self.living.humidity,
+                    self.living.age,
+                    &self.living.scars,
+                );
+                crate::climbers::append(
+                    &mut batch,
+                    &self.context,
+                    &self.layout,
+                    &self.terrain,
+                    detail,
+                    season,
+                    self.living.age,
+                    self.living.humidity,
+                    &self.living.scars,
+                );
+            }
+            if !batch.indices.is_empty() {
+                self.pending_cover = Some(foreground::Prepared::new(batch, catalogue, detail)?);
+                // Keep the current plants until the full-detail upload can
+                // use its own frame. Always fill a bare tile immediately.
+                if detail == Detail::Near && self.cover.is_some() && !budget.cold {
+                    return Ok(());
+                }
+            }
+        }
+        if let Some(old) = self.cover.take() {
+            gpu.dispose(old).map_err(|e| e.to_string())?;
+        }
+        self.foreground.clear(gpu)?;
+        let Some(prepared) = self.pending_cover.take() else {
+            self.set_drip_sites(Vec::new());
+            return Ok(());
+        };
+        self.cover = Some(foreground::spawn(
+            gpu,
+            self.root,
+            prepared.geometry,
+            vegetation,
+        )?);
+        self.set_drip_sites(prepared.sites.clone());
+        self.foreground.install(prepared.catalogue, prepared.sites);
+
+        Ok(())
+    }
 }
 
 struct LodMesh {
@@ -373,22 +1404,36 @@ struct LodMesh {
     level: usize,
 }
 
+fn apply_pose(mesh: &mut Mesh, pose: &crate::pose::Uniforms) {
+    let uniforms = &mut Arc::make_mut(&mut mesh.materials[0])
+        .properties_mut()
+        .vertex_uniforms;
+    uniforms[..pose.len()].copy_from_slice(pose);
+}
+
 struct Body {
     root: Object3D,
     mesh: Object3D,
     nose: Option<Object3D>,
     blade: Option<Object3D>,
     swing: Option<Object3D>,
-    tele: Option<(Object3D, Object3D)>,
+    strike: crate::strike::Strike,
+    tele: Option<(Object3D, Option<Object3D>)>,
     bar: Option<(Object3D, Object3D)>,
     ring: Option<Object3D>,
     appearance: String,
     hp_shown: f64,
+    motion: crate::pose::Motion,
     lod_level: Option<usize>,
     slam: Option<SlamArea>,
 }
 
 struct Inner {
+    clock: life::Clock,
+    vessels: Vec<surf::VesselFrame>,
+    audio_velocity: [f32; 2],
+    diving: f64,
+    dive_boom: Option<[f64; 3]>,
     gpu: GpuApp,
     camera: Object3D,
     box_geom: Arc<BufferGeometry>,
@@ -397,12 +1442,13 @@ struct Inner {
     capsule_geom: Arc<BufferGeometry>,
     columns: [Arc<BufferGeometry>; 3],
     trees: [Arc<BufferGeometry>; 3],
-    grid: Arc<Texture>,
+    grid: Option<water::Grid>,
+    environment: Option<Environment>,
     sky: Sky,
+    rock: Arc<Material>,
     fog_program: Arc<ShaderProgram>,
     tint: u32,
     interest_geom: Arc<BufferGeometry>,
-    swing_geom: Arc<BufferGeometry>,
     mob_round: [[Arc<BufferGeometry>; 3]; 2],
     lod: bool,
     lod_counts: [usize; 3],
@@ -415,9 +1461,11 @@ struct Inner {
     spark_geom: Arc<BufferGeometry>,
     materials: HashMap<u32, Arc<Material>>,
     rooms: HashMap<(i32, i32), RoomChunk>,
+    pending_rooms: Vec<(i32, i32)>,
     bodies: HashMap<String, Body>,
     focus: Option<(u32, i32, i32)>,
     follow: Vector3,
+    snap_follow: bool,
     orbit_yaw: f64,
     orbit_pitch: f64,
     distance: f64,
@@ -430,7 +1478,7 @@ struct Inner {
 }
 
 impl Inner {
-    async fn mount(canvas: HtmlCanvasElement) -> Result<Self, String> {
+    async fn mount(canvas: HtmlCanvasElement, habitats: bool) -> Result<Self, String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
         lighting.ground = 0x000000;
@@ -446,7 +1494,7 @@ impl Inner {
             orbit_distance: 20.0,
             ..RendererConfig::default()
         };
-        let gpu = GpuApp::mount(canvas, config)
+        let mut gpu = GpuApp::mount(canvas, config)
             .await
             .map_err(|err| err.to_string())?;
         let fog_program = Arc::new(
@@ -454,6 +1502,10 @@ impl Inner {
                 .await
                 .map_err(|err| err.to_string())?,
         );
+        let mut rock = MeshPhongMaterial::default();
+        rock.properties.vertex_colors = true;
+        rock.properties.vertex_program = Some(Arc::clone(&fog_program));
+        rock.specular = Color::BLACK;
         let camera = gpu.camera_node();
         let hemi = gpu.hemi_node();
         let sun = gpu.sun_node();
@@ -471,13 +1523,12 @@ impl Inner {
         let capsule_geom = Arc::new(capsule()?);
         let columns = round_levels(0.5, 0.5, 2.4)?;
         let trees = round_levels(0.8, 0.0, 3.2)?;
-        let grid = Arc::new(grid_texture()?);
+        let (grid, environment) = if habitats {
+            (None, Some(Environment::new(&mut gpu).await?))
+        } else {
+            (Some(water::Grid::new(&gpu).await?), None)
+        };
         let interest_geom = Arc::new(ring(0.998, 1.0, 96)?);
-        let swing_geom = Arc::new(disc(
-            2.2 + PLAYER_RADIUS as f64,
-            -std::f64::consts::PI / 3.0,
-            2.0 * std::f64::consts::PI / 3.0,
-        )?);
         let mob_round = [round_levels(0.8, 0.0, 2.0)?, round_levels(1.2, 0.48, 2.8)?];
         Ok(Self {
             gpu,
@@ -493,11 +1544,12 @@ impl Inner {
             columns,
             trees,
             grid,
+            environment,
             sky: Sky::default(),
+            rock: Arc::new(Material::Phong(rock)),
             fog_program,
             tint: 0,
             interest_geom,
-            swing_geom,
             mob_round,
             lod: true,
             lod_counts: [0; 3],
@@ -509,14 +1561,25 @@ impl Inner {
             beam_geom: Arc::new(cylinder(1.0, 1.0, 1.0, 6)?),
             spark_geom: Arc::new(disc(1.0, 0.0, std::f64::consts::TAU)?),
             materials: HashMap::new(),
+            clock: life::Clock::default(),
+            vessels: Vec::new(),
+            audio_velocity: [0.; 2],
+            diving: 0.,
+            dive_boom: None,
             rooms: HashMap::new(),
+            pending_rooms: Vec::new(),
             bodies: HashMap::new(),
             focus: None,
             follow: Vector3::ZERO,
+            snap_follow: habitats,
             // Camera sits south of the player, looking toward +game y.
             orbit_yaw: 0.0,
-            orbit_pitch: std::f64::consts::FRAC_PI_2 - 0.95,
-            distance: 20.0,
+            orbit_pitch: if habitats {
+                0.285
+            } else {
+                std::f64::consts::FRAC_PI_2 - 0.95
+            },
+            distance: if habitats { 12.8 } else { 20.0 },
             orbit_pending: Vector3::ZERO,
             first_person: false,
             look_yaw: std::f64::consts::FRAC_PI_2,
@@ -540,6 +1603,20 @@ impl Inner {
             return Ok(());
         }
         let old = self.focus;
+        // Adjacent rooms share one continuous phase. Distant warps can
+        // alias the bounded wave lattice, so discard their local trail.
+        if old.is_some_and(|(s, a, b)| seed != s || a.abs_diff(x) > 1 || b.abs_diff(y) > 1) {
+            self.snap_follow = self.environment.is_some();
+            self.dive_boom = None;
+            if let Some(grid) = &mut self.grid {
+                grid.clear();
+            }
+        }
+        if old.is_none_or(|(was, _, _)| seed != was) {
+            if let Some(env) = &mut self.environment {
+                env.set_seed(&self.gpu, seed)?;
+            }
+        }
         if let Some((_, ox, oy)) = old {
             self.follow += Vector3::new(
                 (ox - x) as f64 * ROOM_SIZE as f64,
@@ -547,12 +1624,26 @@ impl Inner {
                 (y - oy) as f64 * ROOM_SIZE as f64,
             );
         }
+        if let Some(env) = &mut self.environment {
+            env.grass.rebase(old.and_then(|(s, a, b)| {
+                (s == seed && a.abs_diff(x) <= 1 && b.abs_diff(y) <= 1)
+                    .then(|| [(a - x) as f32 * ROOM_SIZE, (y - b) as f32 * ROOM_SIZE])
+            }));
+        }
         self.focus = Some((seed, x, y));
-        let mut wanted = HashSet::new();
-        for dy in -ROOM_VIEW..=ROOM_VIEW {
-            for dx in -ROOM_VIEW..=ROOM_VIEW {
-                wanted.insert((x + dx, y + dy));
-            }
+        let RoomWindow {
+            wanted,
+            mut immediate,
+            mut pending,
+        } = RoomWindow::plan(old, (seed, x, y), |room| self.rooms.contains_key(&room));
+        // Grid fog can reach the far rim in clear weather. Its simpler
+        // materials and geometry stay complete as they do on WebGL.
+        if self.environment.is_none() {
+            immediate.append(&mut pending);
+        }
+        self.pending_rooms = pending;
+        if let Some(env) = &mut self.environment {
+            env.water.shore.retain_residents(&wanted);
         }
         let stale: Vec<(i32, i32)> = self
             .rooms
@@ -570,24 +1661,30 @@ impl Inner {
                     .map_err(|err| err.to_string())?;
             }
         }
-        for room in wanted {
-            if self.rooms.contains_key(&room) {
-                continue;
-            }
-            let chunk = self.build_room(seed, room.0, room.1)?;
-            self.rooms.insert(room, chunk);
+        for (rx, ry) in immediate {
+            let chunk = self.build_room(seed, rx, ry)?;
+            self.rooms.insert((rx, ry), chunk);
         }
-        for (&(rx, ry), chunk) in &self.rooms {
-            self.gpu
-                .scene_mut()
-                .get_mut(chunk.root)
-                .map_err(|err| err.to_string())?
-                .position = Vector3::new(
-                (rx - x) as f64 * ROOM_SIZE as f64,
-                0.0,
-                -(ry - y) as f64 * ROOM_SIZE as f64,
-            );
+        for (&pos, chunk) in &self.rooms {
+            Self::place_room(&mut self.gpu, chunk.root, (x, y), pos)?;
         }
+        Ok(())
+    }
+
+    fn place_room(
+        gpu: &mut GpuApp,
+        root: Object3D,
+        (x, y): (i32, i32),
+        (rx, ry): (i32, i32),
+    ) -> Result<(), String> {
+        gpu.scene_mut()
+            .get_mut(root)
+            .map_err(|err| err.to_string())?
+            .position = Vector3::new(
+            f64::from(rx - x) * f64::from(ROOM_SIZE),
+            0.0,
+            f64::from(y - ry) * f64::from(ROOM_SIZE),
+        );
         Ok(())
     }
 
@@ -605,41 +1702,75 @@ impl Inner {
             node.name = format!("pit.{x}.{y}");
             node.scale.z = -1.0;
         }
-        let floor = mesh_from_terrain(&ground)?;
+        let coast = self
+            .environment
+            .as_ref()
+            .map(|_| game_sim::mobpit::drainage::coast(seed, (x, y)));
+        let mut floor = mesh_from_terrain(&ground, coast.as_ref().map(|c| (&ctx, &layout, c)))?;
+        if self.environment.is_some() {
+            water::set_ground_phase(&mut floor, &ctx)?;
+        }
         let biome = BIOMES
             .get(usize::from(layout.biome))
             .copied()
             .unwrap_or(0x8a8f99);
-        let mut material = MeshPhongMaterial::default();
-        material.properties.color = scaled_color(biome, 0.42);
-        material.properties.map = Some(Arc::clone(&self.grid));
-        material.properties.vertex_program = Some(Arc::clone(&self.fog_program));
-        material.specular = Color::BLACK;
-        self.spawn_material(
-            root,
-            Arc::new(floor),
-            Arc::new(Material::Phong(material)),
-            Pose::default(),
-        )?;
+        let material = if let Some(environment) = &self.environment {
+            Arc::clone(&environment.ground)
+        } else {
+            let mut material = MeshPhongMaterial::default();
+            material.properties.color = scaled_color(biome, 0.42);
+            material.properties.map = self.grid.as_ref().map(|grid| Arc::clone(&grid.texture));
+            material.properties.vertex_program = Some(Arc::clone(&self.fog_program));
+            material.specular = Color::BLACK;
+            Arc::new(Material::Phong(material))
+        };
+        let ground_node = self.spawn_material(root, Arc::new(floor), material, Pose::default())?;
+        if self.environment.is_some() {
+            self.gpu
+                .scene_mut()
+                .get_mut(ground_node)
+                .map_err(|e| e.to_string())?
+                .receive_shadow = true;
+        } else if let Some(grid) = &self.grid {
+            let sheet = crate::hydrology::build_surface(&ctx, &ground);
+            if !sheet.indices.is_empty() {
+                let geometry = Arc::new(water::WaterRenderer::grid_geometry(sheet)?);
+                let material = Arc::clone(&grid.surface);
+                let handle = self.spawn_material(root, geometry, material, Pose::default())?;
+                let node = self
+                    .gpu
+                    .scene_mut()
+                    .get_mut(handle)
+                    .map_err(|err| err.to_string())?;
+                node.render_order = -2;
+                node.name = "Basin".into();
+            }
+        }
 
-        let wall_h = WALL_HEIGHT as f64;
+        let base = f64::from(game_sim::mobpit::drainage::BASIN.level());
+        let wall_h = f64::from(WALL_HEIGHT) - base;
         let wall_color = scale_hex(biome, 0.55);
         let open = layout.open;
-        for piece in wall_pieces(open) {
-            self.block(
-                root,
-                wall_color,
-                Pose {
-                    position: Vector3::new(piece.x, wall_h / 2.0, piece.y),
-                    scale: Vector3::new(piece.width, wall_h, piece.depth),
-                    ..Pose::default()
-                },
-            )?;
+        if self.environment.is_none() {
+            for piece in wall_pieces(open) {
+                self.block(
+                    root,
+                    wall_color,
+                    Pose {
+                        position: Vector3::new(piece.x, base + wall_h / 2.0, piece.y),
+                        scale: Vector3::new(piece.width, wall_h, piece.depth),
+                        ..Pose::default()
+                    },
+                )?;
+            }
         }
         for side in [-1.0, 1.0] {
             let open_across = open & (if side > 0.0 { 4 } else { 8 }) != 0;
             let open_along = open & (if side > 0.0 { 1 } else { 2 }) != 0;
-            if !open_across {
+            if self.environment.is_none()
+                && !open_across
+                && sample_height(&ground, 0., side as f32 * HALF) >= 0.
+            {
                 self.block(
                     root,
                     0x4dd0e1,
@@ -650,7 +1781,10 @@ impl Inner {
                     },
                 )?;
             }
-            if !open_along {
+            if self.environment.is_none()
+                && !open_along
+                && sample_height(&ground, side as f32 * HALF, 0.) >= 0.
+            {
                 self.block(
                     root,
                     0x4dd0e1,
@@ -664,119 +1798,182 @@ impl Inner {
         }
 
         let mut lods = Vec::new();
-        for obstacle in &layout.obstacles {
-            let base = sample_height(&ground, obstacle.x, obstacle.y) as f64;
-            let r = obstacle.r as f64;
-            let (levels, color, height, scale) = match obstacle.look {
-                1 => (
-                    &self.boulders,
-                    0x6e6a62,
-                    r * 0.55,
-                    Vector3::new(r * 2.0, r * 1.3, r * 2.0),
-                ),
-                2 => (
-                    &self.trees,
-                    0x2f6b3a,
-                    1.6,
-                    Vector3::new(r * 1.25, 1.0, r * 1.25),
-                ),
-                3 => {
-                    self.block(
-                        root,
-                        0x7fe3ff,
-                        Pose {
-                            position: Vector3::new(obstacle.x as f64, base + r, obstacle.y as f64),
-                            scale: Vector3::new(r * 1.4, r * 2.0, r * 1.4),
-                            yaw: 0.6,
-                        },
-                    )?;
-                    continue;
-                }
-                _ => (
-                    &self.columns,
-                    0x5d5566,
-                    1.2,
-                    Vector3::new(r * 2.0, 1.0, r * 2.0),
-                ),
-            };
-            let levels = levels.clone();
-            let material = self.material(color);
-            let position = Vector3::new(obstacle.x as f64, base + height, obstacle.y as f64);
-            let node = self.spawn_material(
-                root,
-                Arc::clone(&levels[0]),
-                material,
-                Pose {
-                    position,
-                    scale,
-                    ..Pose::default()
-                },
-            )?;
-            lods.push(LodMesh {
-                node,
-                levels,
-                level: 0,
-            });
-        }
-        for hole in &layout.holes {
-            let width = (hole.x1 - hole.x0) as f64;
-            let depth = (hole.y1 - hole.y0) as f64;
-            self.block(
-                root,
-                0x07050a,
-                Pose {
-                    position: Vector3::new(
-                        (hole.x0 + hole.x1) as f64 * 0.5,
-                        -2.0,
-                        (hole.y0 + hole.y1) as f64 * 0.5,
+        if self.environment.is_none() {
+            for obstacle in &layout.obstacles {
+                let base = sample_height(&ground, obstacle.x, obstacle.y) as f64;
+                let r = obstacle.r as f64;
+                let (levels, color, height, scale) = match obstacle.look {
+                    1 => (
+                        &self.boulders,
+                        0x6e6a62,
+                        r * 0.55,
+                        Vector3::new(r * 2.0, r * 1.3, r * 2.0),
                     ),
-                    scale: Vector3::new(width, 4.0, depth),
-                    ..Pose::default()
-                },
-            )?;
-        }
-        for platform in &layout.platforms {
-            let width = (platform.x1 - platform.x0) as f64;
-            let depth = (platform.y1 - platform.y0) as f64;
-            let (bottom, top) = if platform.height > 0.0 {
-                (0.0, (platform.height as f64))
-            } else {
-                (-4.0, 0.0)
-            };
-            self.block(
-                root,
-                0x8c7f6a,
-                Pose {
-                    position: Vector3::new(
-                        (platform.x0 + platform.x1) as f64 * 0.5,
-                        (bottom + top) / 2.0,
-                        (platform.y0 + platform.y1) as f64 * 0.5,
+                    2 => (
+                        &self.trees,
+                        0x2f6b3a,
+                        1.6,
+                        Vector3::new(r * 1.25, 1.0, r * 1.25),
                     ),
-                    scale: Vector3::new(width, (top - bottom).max(0.05), depth),
-                    ..Pose::default()
-                },
-            )?;
+                    3 => {
+                        self.block(
+                            root,
+                            0x7fe3ff,
+                            Pose {
+                                position: Vector3::new(
+                                    obstacle.x as f64,
+                                    base + r,
+                                    obstacle.y as f64,
+                                ),
+                                scale: Vector3::new(r * 1.4, r * 2.0, r * 1.4),
+                                yaw: 0.6,
+                            },
+                        )?;
+                        continue;
+                    }
+                    _ => (
+                        &self.columns,
+                        0x5d5566,
+                        1.2,
+                        Vector3::new(r * 2.0, 1.0, r * 2.0),
+                    ),
+                };
+                let levels = levels.clone();
+                let material = self.material(color);
+                let position = Vector3::new(obstacle.x as f64, base + height, obstacle.y as f64);
+                let node = self.spawn_material(
+                    root,
+                    Arc::clone(&levels[0]),
+                    material,
+                    Pose {
+                        position,
+                        scale,
+                        ..Pose::default()
+                    },
+                )?;
+                lods.push(LodMesh {
+                    node,
+                    levels,
+                    level: 0,
+                });
+            }
         }
-        for ramp in &layout.ramps {
-            let geometry = Arc::new(wedge(ramp)?);
-            let color = if ramp.degrees > 45 {
-                0xb5653b
+        // These faces belong to the permanent terrain, including when
+        // vegetation and temple detail are streamed out of a distant room.
+        if !layout.holes.is_empty() {
+            let mut cut = distributed_game_world::architecture::Mesh::default();
+            let hot = crate::architecture::line_trenches(&mut cut, &ctx, &layout, &ground);
+            let (geometry, material) = if let Some(env) = &self.environment {
+                let uv = crate::architecture::facade_uv(&cut);
+                let tags = crate::architecture::finish_codes(&cut, layout.biome, &hot);
+                let mut geometry = mesh_from(cut.positions, uv, cut.indices)?;
+                set_layer_colors(&mut geometry, &cut.colors, tags)?;
+                (geometry, env.finishes.rock())
             } else {
-                0x9a9384
+                let uv = vec![0.; cut.positions.len() / 3 * 2];
+                let mut geometry = mesh_from(cut.positions, uv, cut.indices)?;
+                set_colors(&mut geometry, cut.colors)?;
+                (geometry, Arc::clone(&self.rock))
             };
-            self.spawn(root, geometry, color, Pose::default())?;
+            let node = self.spawn_material(root, Arc::new(geometry), material, Pose::default())?;
+            let node = self
+                .gpu
+                .scene_mut()
+                .get_mut(node)
+                .map_err(|e| e.to_string())?;
+            node.name = "Rock cut".into();
+            node.receive_shadow = self.environment.is_some();
+        }
+        if self.environment.is_none() {
+            for platform in &layout.platforms {
+                let width = (platform.x1 - platform.x0) as f64;
+                let depth = (platform.y1 - platform.y0) as f64;
+                let (bottom, top) = if platform.height > 0.0 {
+                    (0.0, (platform.height as f64))
+                } else {
+                    (-4.0, 0.0)
+                };
+                self.block(
+                    root,
+                    0x8c7f6a,
+                    Pose {
+                        position: Vector3::new(
+                            (platform.x0 + platform.x1) as f64 * 0.5,
+                            (bottom + top) / 2.0,
+                            (platform.y0 + platform.y1) as f64 * 0.5,
+                        ),
+                        scale: Vector3::new(width, (top - bottom).max(0.05), depth),
+                        ..Pose::default()
+                    },
+                )?;
+            }
+            for ramp in &layout.ramps {
+                let geometry = Arc::new(wedge(ramp)?);
+                let color = if ramp.degrees > 45 {
+                    0xb5653b
+                } else {
+                    0x9a9384
+                };
+                self.spawn(root, geometry, color, Pose::default())?;
+            }
         }
         Ok(RoomChunk {
+            coast,
+            living: life::RoomLife::new(&ctx, &layout, &ground),
+            waterfall: None,
+            foundry: None,
+            reef: None,
+            refresh: false,
+            context: ctx,
+            landscape: None,
+            surface: None,
+            hearths: fire::Hearths::default(),
+            vents: Vec::new(),
+            structure: None,
+            tree_cover: None,
+            avalanche: crate::fissure::Avalanche::new(&ctx, &layout, &ground),
+            layout,
+            settlement: None,
+            placements: Vec::new(),
+            beds: seabed::Beds::default(),
+            fields: habitat::FieldPlan::default(),
+            grass: habitat::grass::Survey::default(),
+            foreground: foreground::Foreground::default(),
+            drip_sites: Vec::new(),
+            plant_revision: 0,
+            placement_authored: None,
+            planting: None,
+            foliage: None,
+            pending_cover: None,
+            cover: None,
             root,
             terrain: ground,
             lods,
         })
     }
 
-    fn sync(&mut self, json: &str, dt_ms: f64) -> Result<(), String> {
+    fn sync(&mut self, json: &str, elapsed_ms: f64) -> Result<(), String> {
         let drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
+        // Keep animation easing bounded independently of gait timing.
+        let dt_ms = elapsed_ms.clamp(0., 50.);
+        self.vessels.clear();
+        if let Some(env) = &mut self.environment {
+            env.water.begin_contacts(elapsed_ms);
+            env.grass.begin();
+        }
+        self.audio_velocity = [0.; 2];
         let mut seen = HashSet::new();
-        for entity in drawn {
+        for mut entity in drawn {
+            // An authority handoff changes network IDs, but the controlled
+            // avatar and its footfall and material state remain continuous.
+            if self.environment.is_some() && entity.mine && entity.kind == "player" {
+                self.clock.travel = entity.travel & game_sim::mobpit::living::MODE;
+                self.clock.feet = [entity.x, entity.y, entity.z];
+                self.clock.airborne = entity.airborne;
+                self.clock.contact = entity.ambient;
+                self.audio_velocity = [entity.vx, entity.vy];
+                entity.k = String::from("controlled");
+            }
             if entity.kind != "player" && entity.kind != "mob" && entity.kind != "ghost" {
                 continue;
             }
@@ -803,11 +2000,14 @@ impl Inner {
     fn upsert(&mut self, entity: Drawn, dt_ms: f64) -> Result<(), String> {
         let mob = entity.kind == "mob";
         let ghost = entity.kind == "ghost";
-        let color = if mob {
+        let detailed = self.environment.is_some() && !ghost;
+        let color = if detailed && mob {
+            mob_color(entity.tier)
+        } else if mob {
             mix_hex(mob_color(entity.tier), self.tint)
         } else if ghost {
             0xffffff
-        } else if entity.dead {
+        } else if entity.dead && !detailed {
             0x555555
         } else if entity.mine {
             0x6cc4ff
@@ -828,7 +2028,13 @@ impl Inner {
                     .map_err(|err| err.to_string())?;
             }
             let root = self.gpu.scene_mut().insert(NodeKind::Group);
-            let (geometry, scale) = if mob {
+            let (geometry, scale) = if let Some(env) = self.environment.as_mut().filter(|_| !ghost)
+            {
+                (
+                    env.actor(mob, if mob { entity.tier } else { 0 }, color, 0)?,
+                    Vector3::ONE,
+                )
+            } else if mob {
                 let r = mob_radius(entity.tier);
                 if entity.tier >= 3 {
                     (
@@ -853,6 +2059,8 @@ impl Inner {
                 mat.properties.wireframe = true;
                 mat.properties.vertex_program = Some(Arc::clone(&self.fog_program));
                 Arc::new(Material::Basic(mat))
+            } else if let Some(env) = &self.environment {
+                Arc::clone(&env.armor)
             } else {
                 self.material(color)
             };
@@ -862,49 +2070,71 @@ impl Inner {
                 material,
                 Pose {
                     scale,
-                    position: Vector3::new(0.0, height / 2.0, 0.0),
+                    position: Vector3::new(0.0, if detailed { 0. } else { height / 2.0 }, 0.0),
                     ..Pose::default()
                 },
             )?;
             let (nose, blade, swing) = if !mob && !ghost {
                 let mat = self.material(0xe8eef7);
-                let nose = self.spawn_material(
-                    root,
-                    Arc::clone(&self.box_geom),
-                    Arc::clone(&mat),
-                    Pose {
-                        scale: Vector3::new(0.35, 0.15, 0.2),
-                        ..Pose::default()
-                    },
-                )?;
-                let blade = self.spawn_material(
-                    root,
-                    Arc::clone(&self.box_geom),
-                    mat,
-                    Pose {
-                        scale: Vector3::new(1.6, 0.08, 0.14),
-                        ..Pose::default()
-                    },
-                )?;
+                let nose = if detailed {
+                    None
+                } else {
+                    Some(self.spawn_material(
+                        root,
+                        Arc::clone(&self.box_geom),
+                        Arc::clone(&mat),
+                        Pose {
+                            scale: Vector3::new(0.35, 0.15, 0.2),
+                            ..Pose::default()
+                        },
+                    )?)
+                };
+                let (blade_geom, blade_mat, pose) = if let Some(env) = &self.environment {
+                    (
+                        Arc::clone(&env.sword),
+                        Arc::clone(&env.armor),
+                        Pose::default(),
+                    )
+                } else {
+                    (
+                        Arc::clone(&self.box_geom),
+                        mat,
+                        Pose {
+                            scale: Vector3::new(1.6, 0.08, 0.14),
+                            ..Pose::default()
+                        },
+                    )
+                };
+                let blade = self.spawn_material(root, blade_geom, blade_mat, pose)?;
                 let swing_mat = self.lit_overlay(0x4da3ff, 0.3);
                 let swing = self.spawn_material(
                     root,
-                    Arc::clone(&self.swing_geom),
+                    Arc::clone(&self.spark_geom),
                     swing_mat,
                     Pose::default(),
                 )?;
-                (Some(nose), Some(blade), Some(swing))
+                (nose, Some(blade), Some(swing))
             } else {
                 (None, None, None)
             };
-            let tele = if mob {
+            let tele = if mob && detailed {
+                let mat = Arc::clone(&self.environment.as_ref().expect("habitat renderer").warning);
+                let warning =
+                    self.spawn_material(root, Arc::clone(&self.spark_geom), mat, Pose::default())?;
+                self.gpu
+                    .scene_mut()
+                    .get_mut(warning)
+                    .map_err(|e| e.to_string())?
+                    .render_order = 2;
+                Some((warning, None))
+            } else if mob {
                 let geom = Arc::new(disc(1.0, 0.0, std::f64::consts::TAU)?);
                 let outline_mat = self.lit_overlay(0xff3b3b, 0.25);
                 let fill_mat = self.lit_overlay(0xff3b3b, 0.45);
                 let outline =
                     self.spawn_material(root, Arc::clone(&geom), outline_mat, Pose::default())?;
                 let fill = self.spawn_material(root, geom, fill_mat, Pose::default())?;
-                Some((outline, fill))
+                Some((outline, Some(fill)))
             } else {
                 None
             };
@@ -958,20 +2188,18 @@ impl Inner {
                     bar,
                     ring,
                     appearance,
+                    motion: crate::pose::Motion::new(&entity.k, entity.hp as f32),
                     hp_shown: entity.hp / 100.0,
-                    lod_level: (mob && entity.tier >= 3).then_some(0),
+                    lod_level: (mob && (detailed || entity.tier >= 3)).then_some(0),
                     slam: None,
+                    strike: crate::strike::Strike::default(),
                 },
             );
         }
-        let base = if mob {
-            self.rooms
-                .get(&(entity.rx, entity.ry))
-                .map(|r| sample_height(&r.terrain, entity.x, entity.y) as f64)
-                .unwrap_or(0.0)
-        } else {
-            entity.z as f64
-        };
+        // The same support height drives immersion, ice, platforms and hit
+        // capsules on the authority. A terrain sample can be metres below it.
+        let base = f64::from(entity.z);
+        let rotation = Quaternion::from_rotation_y(entity.face as f64);
         let position = self.world(
             entity.rx as f64 * ROOM_SIZE as f64 + entity.x as f64,
             base,
@@ -987,6 +2215,45 @@ impl Inner {
             .bodies
             .get_mut(&entity.k)
             .ok_or_else(|| format!("missing body {}", entity.k))?;
+        let hide = entity.mine && self.first_person;
+        let mut vessel = None;
+        if detailed {
+            if let (Some(env), Some(room)) = (
+                &mut self.environment,
+                self.rooms.get(&(entity.rx, entity.ry)),
+            ) {
+                if entity.travel & game_sim::mobpit::living::MODE == game_sim::mobpit::living::BOAT
+                    && !entity.dead
+                {
+                    // Use the same current as prediction. A drifting boat
+                    // moving with the river makes almost no breaking wake.
+                    let water = game_sim::mobpit::living::WaterContact::decode(entity.ambient);
+                    vessel = Some(surf::VesselFrame {
+                        rider: body.root,
+                        mesh: body.mesh,
+                        blade: body.blade.filter(|_| !hide),
+                        rowing: crate::pose::Rowing::default(),
+                        controlled: entity.mine,
+                        position,
+                        heading: -entity.face,
+                        velocity: [entity.vx - water.velocity[0], water.velocity[1] - entity.vy],
+                    });
+                } else {
+                    env.water
+                        .actor(room, &entity, base as f32, position.distance(self.follow));
+                }
+                if entity.mine && !entity.dead {
+                    env.cover.player(position, &entity, dt_ms);
+                }
+                env.grass.actor(&entity, position, room);
+            }
+        } else if entity.mine {
+            if let (Some(grid), Some(room)) =
+                (&mut self.grid, self.rooms.get(&(entity.rx, entity.ry)))
+            {
+                grid.player(room, &entity);
+            }
+        }
         let root = self
             .gpu
             .scene_mut()
@@ -994,21 +2261,87 @@ impl Inner {
             .map_err(|err| err.to_string())?;
         root.position = position;
         root.visible = true;
-        let hide = entity.mine && self.first_person;
         let mesh = self
             .gpu
             .scene_mut()
             .get_mut(body.mesh)
             .map_err(|err| err.to_string())?;
+        mesh.cast_shadow = detailed;
+        mesh.receive_shadow = detailed;
         mesh.visible = !hide;
-        mesh.quaternion = Quaternion::from_rotation_y(entity.face as f64);
+        mesh.quaternion = rotation;
+        let animation = if detailed {
+            let mut pose = body.motion.sample(
+                crate::pose::Sample {
+                    travel: entity.travel & game_sim::mobpit::living::MODE,
+                    rowing_speed: vessel.map_or(0., |v| v.velocity[0].hypot(v.velocity[1])),
+                    reduced_motion: self.clock.reduced,
+                    water: self.rooms.get(&(entity.rx, entity.ry)).map_or(-0.48, |r| {
+                        r.living
+                            .field
+                            .at(game_sim::mobpit::living::uv([entity.x, entity.y]))
+                    }),
+                    room: [entity.rx, entity.ry],
+                    local: [entity.x, entity.y],
+                    feet: base as f32,
+                    height: height as f32,
+                    tier: entity.tier,
+                    mob,
+                    swing: entity.swing,
+                    charge: if mob && entity.state == 2 {
+                        (entity.tele as f32 / 255.).clamp(0., 1.)
+                    } else {
+                        0.
+                    },
+                    airborne: entity.airborne,
+                    dead: entity.dead,
+                    held: entity.held,
+                    hp: entity.hp as f32,
+                },
+                dt_ms,
+            );
+            // A negative diameter enables an eye cutaway for other actors.
+            // In first person a nearby enemy is the target, never an obstacle.
+            if !entity.mine && (!mob || !self.first_person) {
+                pose[3][3] = if mob {
+                    -2. * mob_radius(entity.tier) as f32
+                } else {
+                    -1.
+                };
+            }
+            if let NodeKind::Mesh(m) = &mut mesh.kind {
+                apply_pose(m, &pose);
+            }
+            Some(pose)
+        } else {
+            None
+        };
+        if let (Some(mut boat), Some(pose)) = (vessel, animation) {
+            boat.rowing = crate::pose::Rowing {
+                phase: pose[5][2],
+                effort: pose[5][3],
+            };
+            self.vessels.push(boat);
+        }
         if mob {
             let tele = if entity.state == 2 {
                 1.0 + 0.15 * entity.tele / 255.0
             } else {
                 1.0
             };
-            if entity.tier >= 3 {
+            if detailed {
+                mesh.scale = Vector3::splat(tele);
+                let previous = body.lod_level.unwrap_or(0);
+                let level = lod_level(previous, eye.distance(position), self.lod);
+                body.lod_level = Some(level);
+                mesh.cast_shadow = level < 2;
+                if level != previous {
+                    if let (Some(env), NodeKind::Mesh(m)) = (&mut self.environment, &mut mesh.kind)
+                    {
+                        m.geometry = env.actor(true, entity.tier, color, level)?;
+                    }
+                }
+            } else if entity.tier >= 3 {
                 mesh.scale = Vector3::splat(tele);
                 let level = lod_level(
                     body.lod_level.unwrap_or(0),
@@ -1052,8 +2385,42 @@ impl Inner {
                 .get_mut(blade)
                 .map_err(|err| err.to_string())?;
             node.visible = !entity.dead;
-            node.position = Vector3::new(a.cos() * 0.8, 1.0, -a.sin() * 0.8);
-            node.quaternion = Quaternion::from_rotation_y(a);
+            if let Some(mut pose) = animation {
+                // Both hands hold the oars until the attack actually starts.
+                node.visible &= vessel.is_none() || pose[1][2] >= 0.;
+                if hide {
+                    let diving = entity.travel & game_sim::mobpit::living::MODE
+                        == game_sim::mobpit::living::DIVE;
+                    // A diver keeps the blade out of view while swimming,
+                    // then draws it for the same animated combat swing.
+                    node.visible &= !diving || pose[1][2] >= 0.;
+                    let pivot = Vector3::new(0., EYE - 0.88 * self.diving, 0.);
+                    pose[5][1] = self.diving as f32;
+                    node.quaternion = Quaternion::from_rotation_y(self.look_yaw)
+                        * Quaternion::from_rotation_z(self.look_pitch);
+                    node.position = pivot - node.quaternion * pivot;
+                    node.frustum_culled = false;
+                    pose[3][3] = 1.;
+                } else {
+                    node.position = Vector3::ZERO;
+                    node.quaternion = Quaternion::from_rotation_y(face);
+                    node.frustum_culled = true;
+                }
+                node.receive_shadow = !hide;
+                node.cast_shadow = !hide;
+                if let NodeKind::Mesh(m) = &mut node.kind {
+                    if let Some(env) = &self.environment {
+                        let geometry = if hide { &env.view_sword } else { &env.sword };
+                        if !Arc::ptr_eq(&m.geometry, geometry) {
+                            m.geometry = Arc::clone(geometry);
+                        }
+                    }
+                    apply_pose(m, &pose);
+                }
+            } else {
+                node.position = Vector3::new(a.cos() * 0.8, 1.0, -a.sin() * 0.8);
+                node.quaternion = Quaternion::from_rotation_y(a);
+            }
         }
         if let Some(swing) = body.swing {
             let node = self
@@ -1062,8 +2429,24 @@ impl Inner {
                 .get_mut(swing)
                 .map_err(|err| err.to_string())?;
             node.visible = entity.swing > 0 && !entity.dead;
-            node.position.y = 0.05 - base;
-            node.quaternion = Quaternion::from_rotation_y(face);
+            if node.visible {
+                let context = PitRoomContext {
+                    seed: self.focus.map(|f| f.0).unwrap_or(0),
+                    x: entity.rx,
+                    y: entity.ry,
+                };
+                if let Some((positions, indices)) =
+                    body.strike
+                        .update(&context, entity.x, entity.y, entity.face)
+                {
+                    let uvs = vec![0.; positions.len() / 3 * 2];
+                    if let NodeKind::Mesh(mesh) = &mut node.kind {
+                        mesh.geometry = Arc::new(mesh_from(positions, uvs, indices)?);
+                    }
+                }
+                let [x, y] = body.strike.origin();
+                node.position = Vector3::new((x - entity.x) as f64, -base, (entity.y - y) as f64);
+            }
         }
         if let Some((outline, fill)) = body.tele {
             let winding = entity.state == 2;
@@ -1078,7 +2461,7 @@ impl Inner {
                 rings: SLAM_RINGS as u8,
                 segments: SLAM_SEGMENTS as u8,
             };
-            for handle in [outline, fill] {
+            for handle in std::iter::once(outline).chain(fill) {
                 self.gpu
                     .scene_mut()
                     .get_mut(handle)
@@ -1086,13 +2469,35 @@ impl Inner {
                     .visible = winding;
             }
             if winding {
+                let cracks = self
+                    .rooms
+                    .get(&(entity.rx, entity.ry))
+                    .map_or(0, |r| r.living.cracks);
                 let changed = body
                     .slam
                     .as_ref()
-                    .is_none_or(|area| !area.matches(&patch, base));
+                    .is_none_or(|area| !area.matches(&patch, base, cracks));
                 if changed {
+                    let contacts = crate::warning::survey(
+                        &patch,
+                        entity.z,
+                        height as f32,
+                        self.clock.seconds,
+                        |owner, p| {
+                            self.rooms.get(&(owner.x, owner.y)).map_or(
+                                (game_sim::mobpit::drainage::BASIN.level(), false),
+                                |r| {
+                                    (
+                                        r.living.field.at(game_sim::mobpit::living::uv(p)),
+                                        r.living.broken(p),
+                                    )
+                                },
+                            )
+                        },
+                    );
                     let area = SlamArea {
-                        heights: floor_patch(&patch),
+                        contacts,
+                        cracks,
                         patch,
                         base,
                         progress: -1.0,
@@ -1112,15 +2517,27 @@ impl Inner {
                 if let Some(area) = &mut body.slam {
                     let progress = (entity.tele / 255.0).max(0.05);
                     if (progress - area.progress).abs() > 0.001 {
-                        let geom = area.geometry(progress, 0.06)?;
-                        if let NodeKind::Mesh(mesh) = &mut self
+                        if let Some(fill) = fill {
+                            let geom = area.geometry(progress, 0.06)?;
+                            if let NodeKind::Mesh(mesh) = &mut self
+                                .gpu
+                                .scene_mut()
+                                .get_mut(fill)
+                                .map_err(|err| err.to_string())?
+                                .kind
+                            {
+                                mesh.geometry = Arc::new(geom);
+                            }
+                        } else if let NodeKind::Mesh(mesh) = &mut self
                             .gpu
                             .scene_mut()
-                            .get_mut(fill)
-                            .map_err(|err| err.to_string())?
+                            .get_mut(outline)
+                            .map_err(|e| e.to_string())?
                             .kind
                         {
-                            mesh.geometry = Arc::new(geom);
+                            Arc::make_mut(&mut mesh.materials[0])
+                                .properties_mut()
+                                .vertex_uniforms[0][0] = progress as f32;
                         }
                         area.progress = progress;
                     }
@@ -1141,8 +2558,17 @@ impl Inner {
                 .scene_mut()
                 .get_mut(bar)
                 .map_err(|err| err.to_string())?;
-            node.position.y = if mob { height + 0.35 } else { 2.05 };
-            node.visible = !hide;
+            node.position.y = if mob { height + 0.31 } else { 2.05 };
+            if detailed {
+                // Bound close-up bars in screen space as a mob approaches
+                // the first-person camera. Keep their scale in the distance.
+                let to_bar = position + Vector3::new(0., node.position.y, 0.) - eye;
+                let ratio = (to_bar.length() * if self.first_person { 0.112 } else { 0.092 })
+                    .clamp(0.04, 1.);
+                node.scale = Vector3::new(ratio, ratio * 0.70, ratio);
+            }
+            node.visible =
+                !hide && !(detailed && entity.mine) && (!detailed || !mob || target < 0.999);
             let node = self
                 .gpu
                 .scene_mut()
@@ -1208,6 +2634,26 @@ impl Inner {
             };
             if effect.key != Some(key) {
                 self.configure_effect(&mut effect.slot, &row, opacity)?;
+                // Only the birth of an impact can disturb the water. Rebases
+                // and changes in an existing disc's opacity are presentation.
+                if kind == EffectKind::Spark && effect.key.is_none() {
+                    let rx = (first[0] / f64::from(ROOM_SIZE)).round() as i32;
+                    let ry = (first[1] / f64::from(ROOM_SIZE)).round() as i32;
+                    if let (Some(env), Some(room)) =
+                        (&mut self.environment, self.rooms.get(&(rx, ry)))
+                    {
+                        let x = (first[0] - f64::from(rx) * f64::from(ROOM_SIZE)) as f32;
+                        let y = (first[1] - f64::from(ry) * f64::from(ROOM_SIZE)) as f32;
+                        let level = room.living.field.at(game_sim::mobpit::living::uv([x, y]));
+                        if let Some(bed) = room
+                            .living
+                            .support(&room.terrain, x, y)
+                            .filter(|h| *h < level && first[2] <= f64::from(level) + 0.14)
+                        {
+                            env.water.impact(&room.context, x, y, bed, level, 1.65);
+                        }
+                    }
+                }
                 effect.key = Some(key);
                 effect.opacity = opacity;
             } else if effect.opacity != opacity {
@@ -1392,10 +2838,172 @@ impl Inner {
     }
 
     fn render_frame(&mut self, dt_ms: f64) -> Result<(), String> {
+        self.clock.advance(dt_ms);
+        let diving = if self.clock.travel == game_sim::mobpit::living::DIVE {
+            1.
+        } else {
+            0.
+        };
+        self.diving += (diving - self.diving) * (1. - (-dt_ms / 165.).exp());
         self.advance_orbit(dt_ms);
         self.resize()?;
-        self.place_camera()?;
-        self.update_lods()?;
+        self.place_camera(dt_ms)?;
+        // Sample the player first. Limit the new outer row to one terrain
+        // mesh and its GPU uploads per frame, even at a diagonal crossing.
+        if let (Some((seed, x, y)), Some((rx, ry))) = (self.focus, self.pending_rooms.pop()) {
+            let chunk = self.build_room(seed, rx, ry)?;
+            Self::place_room(&mut self.gpu, chunk.root, (x, y), (rx, ry))?;
+            self.rooms.insert((rx, ry), chunk);
+        }
+        self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32)?;
+        if let Some(grid) = &mut self.grid {
+            grid.advance(&self.gpu, dt_ms, self.sky)?;
+        }
+        if let Some(env) = &mut self.environment {
+            if let Some(origin) = self.focus {
+                let eye = self
+                    .gpu
+                    .scene()
+                    .get(self.camera)
+                    .map_err(|e| e.to_string())?
+                    .position;
+                let current = self.rooms.get(&(origin.1, origin.2));
+                let column = self.clock.submerged(&self.rooms, origin, eye);
+                env.set_underwater(column);
+                env.set_storm(
+                    current.and_then(|r| self.clock.storm(r, self.follow, &self.rooms)),
+                    current.map(|r| r.context),
+                );
+                env.cold = if self.clock.mode == 1 {
+                    current.map_or(0., |r| {
+                        game_sim::mobpit::living::cold(
+                            origin.0,
+                            game_sim::mobpit::living::world(
+                                &r.context,
+                                [self.follow.x as f32, -self.follow.z as f32],
+                            ),
+                            self.clock.seconds,
+                        )
+                    })
+                } else {
+                    0.
+                };
+                if self.clock.seasonal {
+                    let year = game_sim::mobpit::living::year(origin.0, self.clock.seconds);
+                    env.cycle.season = year;
+                    env.cycle.weather.clock.season = (year * 4.) as u8 % 4;
+                    env.cycle.weather.clock.day = 1 + ((year * 365.) as u32 + 90) % 365;
+                }
+            }
+            let boss_distance = self
+                .focus
+                .and_then(|(_, x, y)| self.rooms.get(&(x, y)))
+                .map_or(6, |room| room.layout.boss_distance);
+            let world_origin = self.focus.map_or(Vector3::ZERO, |(_, x, y)| {
+                Vector3::new(
+                    f64::from(x) * f64::from(ROOM_SIZE),
+                    0.,
+                    -f64::from(y) * f64::from(ROOM_SIZE),
+                )
+            });
+            env.advance(
+                &mut self.gpu,
+                dt_ms,
+                &mut self.sky,
+                boss_distance,
+                if self.first_person {
+                    0.
+                } else {
+                    self.distance as f32
+                },
+                world_origin,
+                self.follow,
+            )?;
+            env.wildfire.advance(
+                &mut self.gpu,
+                &mut self.rooms,
+                self.follow,
+                world_origin,
+                &self.clock,
+                (dt_ms * 0.001).clamp(0., 0.1) as f32,
+            )?;
+            env.grass.advance(
+                &mut self.gpu,
+                &mut self.rooms,
+                self.follow,
+                (dt_ms * 0.001).clamp(0., 0.1) as f32,
+                self.clock.reduced,
+            )?;
+            let exposure = env.exposure();
+            env.fire.advance(
+                &mut self.gpu,
+                &self.rooms,
+                self.follow,
+                &env.cycle,
+                exposure,
+                &env.wildfire,
+            )?;
+            env.magma.advance(
+                &mut self.gpu,
+                env.time,
+                dt_ms as f32 * 0.001,
+                exposure,
+                &mut self.rooms,
+            )?;
+            let eye = self
+                .gpu
+                .scene()
+                .get(self.camera)
+                .map_err(|e| e.to_string())?
+                .position;
+            if let Some(origin) = self.focus {
+                // The camera column was resolved against the current uploaded
+                // wave frame by Environment::advance. The underside and
+                // skiff probes use that same frame before rendering.
+                env.water.sync_surface(
+                    &mut self.gpu,
+                    &self.rooms,
+                    origin,
+                    env.camera_water_depth(eye) > 0.,
+                )?;
+                let visual = env.water.visual_surface();
+                env.surf.advance(
+                    &mut self.gpu,
+                    &self.rooms,
+                    origin,
+                    eye,
+                    self.follow,
+                    self.clock.seconds,
+                    &visual,
+                    (dt_ms * 0.001) as f32,
+                    self.clock.reduced,
+                    &self.vessels,
+                )?;
+                for impact in env.surf.impacts() {
+                    if let Some(room) = self.rooms.get(&impact.room) {
+                        env.water.impact(
+                            &room.context,
+                            impact.x,
+                            impact.y,
+                            impact.bed,
+                            room.living
+                                .field
+                                .at(game_sim::mobpit::living::uv([impact.x, impact.y])),
+                            impact.strength,
+                        );
+                    }
+                }
+            }
+            env.water.sync_contacts(&self.gpu, &env.surf.hulls)?;
+            env.rain.advance(
+                &mut self.gpu,
+                &env.cycle,
+                &self.rooms,
+                eye,
+                self.follow,
+                (dt_ms * 0.001).clamp(0., 0.1) as f32,
+            )?;
+        }
         let camera_position = self
             .gpu
             .scene_mut()
@@ -1412,51 +3020,55 @@ impl Inner {
         }
         let sky = self.sky;
         self.gpu.scene_mut().background = sky.color;
-        let near = sky.clear_m
-            + if self.first_person {
-                0.0
-            } else {
-                self.distance
-            };
+        let offset = if self.first_person { 0. } else { self.distance };
+        let near = sky.clear_m + offset;
         self.gpu.scene_mut().fog = Some(Fog::Linear {
             color: sky.color,
             near,
-            far: near + sky.fade_m,
+            far: if self.environment.is_some() {
+                (near + sky.fade_m).min(offset + 49.)
+            } else {
+                near + sky.fade_m
+            },
         });
-        let hemi = self.gpu.hemi_node();
-        let sun = self.gpu.sun_node();
-        if let NodeKind::Light(Light::Hemisphere {
-            sky: color,
-            intensity,
-            ..
-        }) = &mut self
-            .gpu
-            .scene_mut()
-            .get_mut(hemi)
-            .map_err(|err| err.to_string())?
-            .kind
-        {
-            *color = sky.tint;
-            *intensity = std::f64::consts::PI * 0.65 * sky.light;
-        }
-        if let NodeKind::Light(Light::Directional {
-            color, intensity, ..
-        }) = &mut self
-            .gpu
-            .scene_mut()
-            .get_mut(sun)
-            .map_err(|err| err.to_string())?
-            .kind
-        {
-            *color = sky.tint;
-            *intensity = std::f64::consts::PI * 0.6 * sky.light;
+        if let Some(env) = &self.environment {
+            env.cycle.apply(&mut self.gpu, sky.light)?;
+        } else {
+            let hemi = self.gpu.hemi_node();
+            let sun = self.gpu.sun_node();
+            if let NodeKind::Light(Light::Hemisphere {
+                sky: color,
+                intensity,
+                ..
+            }) = &mut self
+                .gpu
+                .scene_mut()
+                .get_mut(hemi)
+                .map_err(|e| e.to_string())?
+                .kind
+            {
+                *color = sky.tint;
+                *intensity = std::f64::consts::PI * 0.65 * sky.light;
+            }
+            if let NodeKind::Light(Light::Directional {
+                color, intensity, ..
+            }) = &mut self
+                .gpu
+                .scene_mut()
+                .get_mut(sun)
+                .map_err(|e| e.to_string())?
+                .kind
+            {
+                *color = sky.tint;
+                *intensity = std::f64::consts::PI * 0.6 * sky.light;
+            }
         }
         self.gpu.present().map_err(|err| err.to_string())?;
         self.frames = self.gpu.frames();
         Ok(())
     }
 
-    fn update_lods(&mut self) -> Result<(), String> {
+    fn update_lods(&mut self, dt: f32) -> Result<(), String> {
         let eye = self
             .gpu
             .scene_mut()
@@ -1464,6 +3076,21 @@ impl Inner {
             .map_err(|err| err.to_string())?
             .position;
         self.lod_counts = [0; 3];
+        let swimmer = if matches!(
+            self.clock.travel,
+            game_sim::mobpit::living::SWIM | game_sim::mobpit::living::DIVE
+        ) {
+            self.bodies
+                .get("controlled")
+                .and_then(|b| self.gpu.scene().get(b.root).ok().map(|n| n.position))
+        } else {
+            None
+        };
+        let mut budget = StreamBudget {
+            cold: self.environment.is_some()
+                && self.rooms.values().all(|room| room.landscape.is_none()),
+            busy: false,
+        };
         for room in self.rooms.values_mut() {
             let root = self
                 .gpu
@@ -1471,6 +3098,62 @@ impl Inner {
                 .get(room.root)
                 .map_err(|err| err.to_string())?
                 .position;
+            if let Some(env) = &mut self.environment {
+                room.living.tick(&room.context, &self.clock);
+                room.update_landscape(&mut self.gpu, env, self.follow - root, &mut budget)?;
+                if room.surface.is_some() {
+                    env.water.shore.observe(
+                        &room.context,
+                        room.living.field,
+                        room.living.cracks,
+                        self.clock.seconds,
+                    );
+                }
+                if let Some(reef) = &mut room.reef {
+                    let local = eye - root;
+                    let distance = (local.x.abs() - f64::from(HALF))
+                        .max(0.)
+                        .hypot((local.z.abs() - f64::from(HALF)).max(0.))
+                        as f32;
+                    reef.advance(
+                        &mut self.gpu,
+                        self.clock.seconds,
+                        room.living.field,
+                        distance,
+                        (&room.layout, &room.terrain),
+                        reef::Presence {
+                            room_origin: root,
+                            swimmer,
+                            vessels: &self.vessels,
+                        },
+                        &mut budget,
+                    )?;
+                }
+                if let Some(foundry) = &mut room.foundry {
+                    foundry.update(&mut self.gpu, room.living.forge, dt)?;
+                }
+                if let Some(waterfall) = &mut room.waterfall {
+                    let life = &room.living;
+                    waterfall.advance(
+                        &mut self.gpu,
+                        &room.terrain,
+                        self.clock.seconds,
+                        life.field,
+                        life.cracks,
+                    )?;
+                }
+                if let Some(trees) = &room.tree_cover {
+                    let mut wind = [0_f32; 2];
+                    if !self.clock.reduced {
+                        let breeze = env.cycle.weather.wind();
+                        let scale = 0.038 / (1. + 0.05 * breeze.length());
+                        wind = [(scale * breeze.x) as f32, (scale * breeze.y) as f32];
+                    }
+                    trees.bend(&mut self.gpu, wind, env.time * 1.76)?;
+                }
+                let season = env.cycle.plant_season();
+                room.update_cover(&mut self.gpu, &env.cover, eye - root, season, &mut budget)?;
+            }
             for prop in &mut room.lods {
                 let node = self
                     .gpu
@@ -1489,6 +3172,64 @@ impl Inner {
                 }
             }
         }
+        if let Some(env) = &mut self.environment {
+            // Give resident rooms priority over distant foundation surveys.
+            // Only the active room can request an authored preview.
+            if !budget.busy && !budget.cold {
+                if let Some((_, x, y)) = self.focus {
+                    budget.busy =
+                        life::advance_home_search(&mut self.rooms, (x, y), env.style.is_some());
+                }
+            }
+            // Close inspection uses spare streaming frames after whole
+            // rooms, reefs and authoritative cover have been admitted.
+            env.cover.substitutions.fill([0; 4]);
+            let heading = self
+                .first_person
+                .then(|| [self.look_yaw.cos() as f32, self.look_yaw.sin() as f32]);
+            for room in self.rooms.values_mut() {
+                if room.foreground.is_empty() {
+                    continue;
+                }
+                let root = self
+                    .gpu
+                    .scene()
+                    .get(room.root)
+                    .map_err(|e| e.to_string())?
+                    .position;
+                let local = |p: Vector3| {
+                    let v = (p - root).as_vec3();
+                    [v.x, v.y, -v.z]
+                };
+                let view = close_plants::View {
+                    heading,
+                    eye: local(eye),
+                    player: local(self.follow),
+                };
+                if let Some(sites) = room.foreground.update(
+                    &mut self.gpu,
+                    room.root,
+                    &mut env.cover,
+                    view,
+                    &mut budget,
+                )? {
+                    room.set_drip_sites(sites);
+                }
+            }
+            seabed::advance(
+                &mut self.gpu,
+                &mut self.rooms,
+                &env.cover,
+                (eye, self.follow),
+                &mut budget,
+            )?;
+            cascade::advect_fragments(
+                &mut self.gpu,
+                &mut self.rooms,
+                self.clock.seconds,
+                self.clock.reduced,
+            )?;
+        }
         for body in self.bodies.values() {
             if let Some(level) = body.lod_level {
                 self.lod_counts[level] += 1;
@@ -1501,7 +3242,7 @@ impl Inner {
         self.gpu.resize_to_canvas().map_err(|err| err.to_string())
     }
 
-    fn place_camera(&mut self) -> Result<(), String> {
+    fn place_camera(&mut self, dt_ms: f64) -> Result<(), String> {
         let (width, height) = (self.gpu.size().0, self.gpu.size().1);
         if let NodeKind::Camera(Camera::Perspective(camera)) = &mut self
             .gpu
@@ -1511,15 +3252,31 @@ impl Inner {
             .kind
         {
             camera.aspect = (width as f64) / (height as f64).max(1.0);
-            camera.fov = if self.first_person { 1.2_f64 } else { 0.8_f64 }.to_degrees();
+            camera.fov = if self.first_person {
+                1.2_f64
+            } else if self.environment.is_some() {
+                0.93
+            } else {
+                0.8_f64
+            }
+            .to_degrees();
         }
         let target = if self.first_person {
             self.follow
         } else {
-            Vector3::new(self.follow.x, 0.0, self.follow.z)
+            Vector3::new(
+                self.follow.x,
+                if self.environment.is_some() {
+                    self.follow.y - 0.45 - self.diving * 0.36
+                } else {
+                    0.0
+                },
+                self.follow.z,
+            )
         };
         if self.first_person {
-            let eye = target + Vector3::new(0.0, EYE - 1.2, 0.0);
+            self.dive_boom = None;
+            let eye = target + Vector3::new(0.0, EYE - 1.2 - self.diving * 0.88, 0.0);
             let flat = self.look_pitch.cos();
             let dir = Vector3::new(
                 self.look_yaw.cos() * flat,
@@ -1536,12 +3293,40 @@ impl Inner {
                 .look_at(self.camera, eye + dir)
                 .map_err(|err| err.to_string())?;
         } else {
-            let horizontal = self.distance * self.orbit_pitch.cos();
-            let offset = Vector3::new(
+            // A horizontal diver needs room for a complete silhouette.
+            // If a rising bank obstructs the orbit, use a clear submerged
+            // angle before shortening the boom or rising above the water.
+            let distance = self.distance + (self.distance.min(4.4) - self.distance) * self.diving;
+            let pitch = self.orbit_pitch + (0.25 - self.orbit_pitch) * self.diving;
+            let horizontal = distance * pitch.cos();
+            let mut offset = Vector3::new(
                 horizontal * self.orbit_yaw.sin(),
-                self.distance * self.orbit_pitch.sin(),
+                distance * pitch.sin(),
                 horizontal * self.orbit_yaw.cos(),
             );
+            if self.diving > 0.1 {
+                if let Some((_, rx, ry)) = self.focus {
+                    let pose = dive_camera::boom(
+                        [target.x, target.y, target.z],
+                        [offset.x, offset.y, offset.z],
+                        self.dive_boom,
+                        dt_ms,
+                        self.diving > 0.8,
+                        |[x, z]| {
+                            let [dx, dy] = [x, -z].map(|v| ((v + 20.) / 40.).floor() as i32);
+                            let room = self.rooms.get(&(rx + dx, ry + dy))?;
+                            let local = [x as f32 - dx as f32 * 40., -z as f32 - dy as f32 * 40.];
+                            let bed = room.living.support(&room.terrain, local[0], local[1])?;
+                            let level = room.living.field.at(game_sim::mobpit::living::uv(local));
+                            Some((f64::from(bed), f64::from(level)))
+                        },
+                    );
+                    self.dive_boom = Some(pose);
+                    offset = Vector3::new(pose[0], pose[1], pose[2]);
+                }
+            } else {
+                self.dive_boom = None;
+            }
             self.gpu
                 .scene_mut()
                 .get_mut(self.camera)
@@ -1568,6 +3353,11 @@ impl Inner {
             let y = self.look_yaw.sin();
             let length = x.hypot(y).max(1e-6);
             (x / length, y / length)
+        } else if let Some(offset) = self.dive_boom {
+            // Movement and aiming follow the resolved camera rather than
+            // the obstructed nominal orbit.
+            let length = offset[0].hypot(offset[2]).max(1e-6);
+            (-offset[0] / length, offset[2] / length)
         } else {
             let horizontal = self.orbit_pitch.cos();
             let x = -horizontal * self.orbit_yaw.sin();
@@ -1621,6 +3411,16 @@ impl Inner {
         self.orbit_pending.y += dy * 0.01;
     }
 
+    // Keep the arena's shared orbit limits. In Habitats let the player
+    // move down to the height of the canopy while retaining the full avatar.
+    fn min_orbit(&self) -> f64 {
+        if self.environment.is_some() {
+            2.85
+        } else {
+            6.0
+        }
+    }
+
     fn zoom(&mut self, delta: f64) {
         if self.first_person || delta == 0.0 {
             return;
@@ -1637,8 +3437,8 @@ impl Inner {
             let target = (self.distance + self.orbit_pending.z - impulse / 0.1).max(0.0);
             impulse = target * amount / 1.02;
         }
-        self.orbit_pending.z =
-            (self.orbit_pending.z - impulse / 0.1).clamp(6.0 - self.distance, 60.0 - self.distance);
+        self.orbit_pending.z = (self.orbit_pending.z - impulse / 0.1)
+            .clamp(self.min_orbit() - self.distance, 60.0 - self.distance);
     }
 
     fn advance_orbit(&mut self, dt_ms: f64) {
@@ -1656,7 +3456,7 @@ impl Inner {
         if self.orbit_pitch != pitch {
             self.orbit_pending.y = 0.0;
         }
-        self.distance = (self.distance + step.z).clamp(6.0, 60.0);
+        self.distance = (self.distance + step.z).clamp(self.min_orbit(), 60.0);
     }
 
     fn material(&mut self, hex: u32) -> Arc<Material> {
@@ -1688,9 +3488,6 @@ impl Inner {
             standard.properties.depth_write = false;
         } else if hex == 0x9a9384 || hex == 0xb5653b {
             standard.properties.side = Side::Double;
-            standard.specular = Color::BLACK;
-        } else if hex == 0x07050a {
-            standard.properties.side = Side::Back;
             standard.specular = Color::BLACK;
         }
         let material = Arc::new(Material::Phong(standard));
@@ -1837,6 +3634,14 @@ struct Drawn {
     #[serde(default)]
     z: f32,
     #[serde(default)]
+    travel: u8,
+    #[serde(default)]
+    ambient: u32,
+    #[serde(default)]
+    vx: f32,
+    #[serde(default)]
+    vy: f32,
+    #[serde(default)]
     face: f32,
     #[serde(default)]
     tier: u8,
@@ -1848,6 +3653,10 @@ struct Drawn {
     hp: f64,
     #[serde(default)]
     swing: u8,
+    #[serde(default)]
+    airborne: bool,
+    #[serde(default)]
+    held: bool,
     #[serde(default)]
     state: u8,
     #[serde(default)]
@@ -2153,14 +3962,16 @@ const SLAM_SEGMENTS: u32 = 32;
 
 struct SlamArea {
     patch: FloorPatch,
-    heights: Vec<f32>,
+    contacts: Vec<crate::warning::Contact>,
+    cracks: u64,
     base: f64,
     progress: f64,
 }
 
 impl SlamArea {
-    fn matches(&self, patch: &FloorPatch, base: f64) -> bool {
+    fn matches(&self, patch: &FloorPatch, base: f64, cracks: u64) -> bool {
         self.patch.seed == patch.seed
+            && self.cracks == cracks
             && self.patch.room_x == patch.room_x
             && self.patch.room_y == patch.room_y
             && self.patch.radius == patch.radius
@@ -2176,14 +3987,7 @@ impl SlamArea {
                 1 + (r - 1) * SLAM_SEGMENTS + k % SLAM_SEGMENTS
             }
         };
-        let at = |r, k| {
-            let h = self.heights[index(r, k) as usize];
-            if h < -100.0 {
-                self.heights[0] as f64 - 3.0
-            } else {
-                h as f64
-            }
-        };
+        let at = |r, k| f64::from(self.contacts[index(r, k) as usize].z);
         let height = |ring: f64, k: u32| {
             let r = (ring.floor() as u32).min(SLAM_RINGS - 1);
             let fraction = (ring - r as f64).min(1.0);
@@ -2214,8 +4018,21 @@ impl SlamArea {
                 }
             }
         }
-        let uvs = vec![0.0; vertices.len() / 3 * 2];
-        mesh_from(vertices, uvs, indices)
+        let radius = self.patch.radius.max(0.001);
+        let uvs = vertices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|[x, _, y]| [x / radius, y / radius])
+            .collect();
+        let mut geometry = mesh_from(vertices, uvs, indices)?;
+        let coverage = self
+            .contacts
+            .iter()
+            .flat_map(|p| [if p.reachable { 1. } else { 0. }; 3])
+            .collect();
+        set_colors(&mut geometry, coverage)?;
+        Ok(geometry)
     }
 }
 
@@ -2229,30 +4046,52 @@ fn sphere_geometry(segments: u32) -> Result<Arc<BufferGeometry>, String> {
 }
 
 fn sample_height(terrain: &RoomTerrain, x: f32, y: f32) -> f32 {
-    if terrain.cell <= 0.0 || terrain.nx < 2 || terrain.ny < 2 {
-        return 0.0;
-    }
-    let fx = (x - terrain.min_x) / terrain.cell;
-    let fy = (y - terrain.min_y) / terrain.cell;
-    let i = fx.floor() as i32;
-    let j = fy.floor() as i32;
-    if i < 0 || j < 0 || i + 1 >= i32::from(terrain.nx) || j + 1 >= i32::from(terrain.ny) {
-        return 0.0;
-    }
-    let at = |column: i32, row: i32| -> f32 {
-        terrain.heights[row as usize * usize::from(terrain.nx) + column as usize]
-    };
-    let (c0, c1, c2, c3) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
-    if c0 < -100.0 || c1 < -100.0 || c2 < -100.0 || c3 < -100.0 {
-        return 0.0;
-    }
-    let u = fx - i as f32;
-    let v = fy - j as f32;
-    (c0 * (1.0 - u) + c1 * u) * (1.0 - v) + (c2 * (1.0 - u) + c3 * u) * v
+    terrain.surface(x, y).map_or(0., |(height, _)| height)
 }
 
-fn mesh_from_terrain(terrain: &RoomTerrain) -> Result<BufferGeometry, String> {
-    let mesh = visible_terrain(terrain);
+/// The renderer uploads RGB as four floats. Opaque batches reuse the spare
+/// channel for a constant per-face material index. Bias it by one to keep
+/// the product of base alpha and vertex alpha reversible in custom shaders.
+fn set_layer_colors(
+    mesh: &mut BufferGeometry,
+    colors: &[f32],
+    layers: impl IntoIterator<Item = impl Into<u32>>,
+) -> Result<(), String> {
+    let count = colors.len() / 3;
+    let mut packed = Vec::with_capacity(count * 4);
+    let mut tags = layers.into_iter();
+    for &[r, g, b] in colors.as_chunks::<3>().0 {
+        let tag = tags.next().ok_or("Missing surface role")?;
+        packed.extend([r, g, b, tag.into() as f32 + 1.]);
+    }
+    if tags.next().is_some() || !colors.len().is_multiple_of(3) {
+        return Err("Inconsistent material attributes".into());
+    }
+    mesh.set_attribute(
+        "color",
+        Attribute::F32(BufferAttribute::new(packed, 4, false).map_err(|e| e.to_string())?),
+    );
+    Ok(())
+}
+
+fn set_colors(mesh: &mut BufferGeometry, colors: Vec<f32>) -> Result<(), String> {
+    mesh.set_attribute(
+        "color",
+        Attribute::F32(BufferAttribute::new(colors, 3, false).map_err(|err| err.to_string())?),
+    );
+    Ok(())
+}
+
+fn mesh_from_terrain(
+    terrain: &RoomTerrain,
+    habitat: Option<(&PitRoomContext, &PitRoomLayout, &Coast)>,
+) -> Result<BufferGeometry, String> {
+    let mut mesh = visible_terrain(terrain);
+    if habitat.is_some() {
+        for uv in &mut mesh.uvs {
+            *uv *= 6.;
+        }
+    }
     if mesh.indices.is_empty() {
         return mesh_from(
             vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
@@ -2260,7 +4099,35 @@ fn mesh_from_terrain(terrain: &RoomTerrain) -> Result<BufferGeometry, String> {
             vec![0, 2, 1],
         );
     }
-    mesh_from(mesh.positions, mesh.uvs, mesh.indices)
+    let surface = habitat.map(|(ctx, layout, coast)| {
+        let samples = habitat::coastal_samples(ctx, layout, &mesh.positions, coast);
+        let vertices = mesh.positions.as_chunks::<3>().0;
+        let mut colors = Vec::with_capacity(4 * vertices.len());
+        let mut turf = Vec::with_capacity(2 * vertices.len());
+        for (&[x, _, y], (rgb, stand)) in vertices.iter().zip(samples) {
+            // Opaque floor. The fourth colour channel carries salinity.
+            colors.extend(rgb);
+            colors.push(1. + coast.exposure([x, y]));
+            turf.extend(stand);
+        }
+        (colors, turf)
+    });
+    let mut geometry = attribute_mesh(mesh.positions, mesh.uvs, mesh.indices)?;
+    geometry.set_attribute(
+        "normal",
+        Attribute::F32(BufferAttribute::new(mesh.normals, 3, false).map_err(|e| e.to_string())?),
+    );
+    if let Some((colors, turf)) = surface {
+        geometry.set_attribute(
+            "color",
+            Attribute::F32(BufferAttribute::new(colors, 4, false).map_err(|e| e.to_string())?),
+        );
+        geometry.set_attribute(
+            "uv2",
+            Attribute::F32(BufferAttribute::new(turf, 2, false).map_err(|e| e.to_string())?),
+        );
+    }
+    Ok(geometry)
 }
 
 fn wedge(ramp: &Ramp) -> Result<BufferGeometry, String> {
@@ -2308,6 +4175,20 @@ fn mesh_from(
     uvs: Vec<f32>,
     indices: Vec<u32>,
 ) -> Result<BufferGeometry, String> {
+    let mut geometry = attribute_mesh(positions, uvs, indices)?;
+    geometry
+        .compute_vertex_normals()
+        .map_err(|err| err.to_string())?;
+    Ok(geometry)
+}
+
+/// The water shaders compute normals from their waves. Keep the uploaded
+/// attributes to the ones actually consumed by each vertex program.
+fn attribute_mesh(
+    positions: Vec<f32>,
+    uvs: Vec<f32>,
+    indices: Vec<u32>,
+) -> Result<BufferGeometry, String> {
     let mut geometry = BufferGeometry::default();
     geometry.set_attribute(
         "position",
@@ -2318,9 +4199,6 @@ fn mesh_from(
         Attribute::F32(BufferAttribute::new(uvs, 2, false).map_err(|err| err.to_string())?),
     );
     geometry.set_index(Some(indices));
-    geometry
-        .compute_vertex_normals()
-        .map_err(|err| err.to_string())?;
     geometry
         .compute_bounding_sphere()
         .map_err(|err| err.to_string())?;

@@ -15,6 +15,8 @@ import {
 	type Ramp
 } from '#mobpit';
 import { host } from './host.ts';
+import { surveyableRoom } from './map-topography.ts';
+import { mapView } from './map-view.ts';
 import type { DevApi } from '../shared/dev-api.ts';
 import type { Hud } from '../shared/hud.ts';
 import {
@@ -51,6 +53,8 @@ export function createMobPitPanels(options: {
 	pinContent: boolean;
 	params: URLSearchParams;
 	debug: () => boolean;
+	compact?: () => boolean;
+	heading?: (name: string, x: number, y: number) => void;
 	popup: (key: string, zone: string, x: number, y: number, text: string, className: string, ttlMs: number) => void;
 }) {
 	const { pit, api, pitApi, hud, pinContent, params, debug, popup } = options;
@@ -81,10 +85,13 @@ export function createMobPitPanels(options: {
 	const topStack = div('pit-top', document.body);
 	const eventBanner = div('pit-event', topStack);
 	eventBanner.style.display = 'none';
+	const eventName = document.createTextNode('');
+	const eventDetail = document.createElement('span');
+	eventBanner.append(eventName, eventDetail);
 	const EVENT_TEXT: Record<string, string> = {
-		invasion: 'INVASION — the mobs of this borough come at you from afar and rise again at once',
-		frenzy: 'FRENZY — the mobs of this borough are 40 % faster',
-		blessing: 'BLESSING — you heal five times as fast in this borough'
+		invasion: 'Mobs pursue from afar and respawn immediately',
+		frenzy: 'Mobs move 40% faster',
+		blessing: 'You heal five times faster'
 	};
 	deathBanner.style.display = 'none';
 	// ---- live content: freeze overlay, old-client banner, admin panel ----
@@ -95,7 +102,7 @@ export function createMobPitPanels(options: {
 	client.on('resume', (zone, message) => {
 		if (zone !== client.authority?.zoneId || (message.version === '' && message.notes === '')) return;
 		const pack = CONTENT_PACKS.find((p) => p.version === message.version);
-		toast(`World updated to ${pack?.name ?? message.version}${message.notes === '' ? '' : ` — ${message.notes}`}`);
+		toast(`World updated to ${pack?.name ?? message.version}${message.notes === '' ? '' : ` — ${message.notes}`}`, true);
 	});
 	const adminParam = host ? null : params.get('admin');
 	const adminSecret = (() => {
@@ -129,11 +136,12 @@ export function createMobPitPanels(options: {
 
 	// ---- rooms: minimap from the zone status read model, toasts, debug ----
 	const roomsPanel = div('pit-rooms', document.body);
-	roomsPanel.innerHTML = `<h2>Rooms <small data-k="here"></small></h2>
+	roomsPanel.innerHTML = `<h2>Rooms <small data-k="here"></small> <small class="chart-hint">M · map</small></h2>
 		<canvas width="256" height="256" title="Scroll to zoom"></canvas>
-		<div class="pit-legend"><span class="c-active">■ active</span> <span class="c-dormant">■ dormant</span> <span class="c-hibernated">■ asleep</span> <span class="c-cold">■ never ran</span> <span class="c-watched">┄ watched</span> <span class="c-watched">□ kept awake</span> <span class="c-me">▲ you</span> <span class="c-other">● players</span> <span class="c-mob">● mobs</span></div>
+		<div class="pit-legend"><span class="c-active">⌞ active</span> <span class="c-dormant">⌞ dormant</span> <span class="c-hibernated">⌞ asleep</span> <span class="c-water">≈ water</span> <span class="c-watched">┄ watched</span> <span class="c-watched">⌞ kept awake</span> <span class="c-me">▲ you</span> <span class="c-other">● players</span> <span class="c-mob">● mobs</span></div>
 		<div class="pit-debug" data-k="debug"></div>`;
 	const roomsMap = roomsPanel.querySelector('canvas') as HTMLCanvasElement;
+	const chart = mapView(roomsPanel, pit.pures);
 	const roomsField = (k: string) => roomsPanel.querySelector(`[data-k="${k}"]`) as HTMLElement;
 	const toasts = div('pit-toasts', topStack);
 	const rooms = new Map<string, RoomStatus>();
@@ -144,8 +152,8 @@ export function createMobPitPanels(options: {
 	const DROP_WINDOW_MS = 30_000;
 	const STATUS_COLOR: Record<string, string> = { active: '#4caf50', dormant: '#f2c94c', hibernated: '#6c7aa0' };
 
-	function toast(text: string): void {
-		const t = div('pit-toast', toasts);
+	function toast(text: string, important = false): void {
+		const t = div(important ? 'pit-toast important' : 'pit-toast', toasts);
 		t.textContent = text;
 		setTimeout(() => t.remove(), 5000);
 	}
@@ -205,16 +213,6 @@ export function createMobPitPanels(options: {
 	type MiniDot = { wx: number; wy: number; kind: 'me' | 'player' | 'mob'; tier: number; face: number; dead: boolean };
 	const miniDots: MiniDot[] = [];
 	let miniMe: MiniDot | undefined;
-	/** Metres across the minimap; the mouse wheel zooms. */
-	let miniSpanM = 4 * ROOM_SIZE;
-	roomsMap.addEventListener(
-		'wheel',
-		(event) => {
-			event.preventDefault();
-			miniSpanM = Math.min(12 * ROOM_SIZE, Math.max(1.5 * ROOM_SIZE, miniSpanM * Math.exp(event.deltaY * 0.0015)));
-		},
-		{ passive: false }
-	);
 	type Box = { x0: number; y0: number; x1: number; y1: number };
 	type MiniLayout = {
 		biome: number;
@@ -226,7 +224,7 @@ export function createMobPitPanels(options: {
 	};
 	const roomLayouts = new Map<string, MiniLayout>();
 	function roomLayout(seed: number, x: number, y: number): MiniLayout | undefined {
-		if (!pit.pures.loaded()) return undefined;
+		if (!pit.pures.loaded() || !surveyableRoom(x, y)) return undefined;
 		const key = `${seed}:${x}:${y}`;
 		let layout = roomLayouts.get(key);
 		if (layout === undefined) {
@@ -249,16 +247,19 @@ export function createMobPitPanels(options: {
 	/**
 	 * The minimap: a top-down map that follows you every frame. Rooms show their
 	 * biome floor, walls with doorway gaps and obstacles; the room's state (zone
-	 * status read model) is the tile's border; you, other players and mobs are
+	 * status read model) is shown in the corners; you, other players and mobs are
 	 * dots at their live positions (your room and the watched rooms next door).
-	 * A watched neighbour has a dashed cyan border; one you keep awake
-	 * (proximity wake) a solid one.
+	 * A watched neighbour has dashed cyan corners; one you keep awake
+	 * (proximity wake) solid ones.
 	 */
 	function drawRooms(): void {
 		const ctx = roomsMap.getContext('2d');
 		const here = parseRoom(pit.room() ?? DEFAULT_ZONE);
 		if (ctx === null || here === undefined) return;
-		const { width, height } = roomsMap;
+		const width = chart.width, height = width;
+		const density = roomsMap.width / width;
+		ctx.setTransform(density, 0, 0, density, 0, 0);
+		const miniSpanM = chart.span;
 		const s = width / miniSpanM;
 		// Centre on you (between frames of a handoff: your room's centre).
 		const cx = miniMe?.wx ?? here[0] * ROOM_SIZE;
@@ -267,6 +268,11 @@ export function createMobPitPanels(options: {
 		ctx.fillStyle = '#0b0d12';
 		ctx.fillRect(0, 0, width, height);
 		const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
+		chart.tiles.prepare(seed, cx, cy, miniSpanM);
+		options.heading?.(chart.tiles.nameAt(seed, here[0], here[1]), here[0], here[1]);
+		chart.refreshSurvey(seed);
+		let surveyed = 0;
+		let visible = 0;
 		const reach = Math.ceil(miniSpanM / ROOM_SIZE / 2) + 1;
 		const rx0 = Math.round(cx / ROOM_SIZE);
 		const ry0 = Math.round(cy / ROOM_SIZE);
@@ -276,14 +282,25 @@ export function createMobPitPanels(options: {
 		ctx.font = '10px monospace';
 		for (let ry = ry0 - reach; ry <= ry0 + reach; ry++) {
 			for (let rx = rx0 - reach; rx <= rx0 + reach; rx++) {
+				if (!surveyableRoom(rx, ry)) continue;
+				const [x0, y0] = toMap(rx * ROOM_SIZE - HALF, ry * ROOM_SIZE + HALF);
+				const size = HALF * 2 * s;
+				if (x0 + size <= 0 || x0 >= width || y0 + size <= 0 || y0 >= height) continue;
 				const zone = roomZone(rx, ry);
 				const row = rooms.get(zone);
 				const layout = roomLayout(seed, rx, ry);
-				const [x0, y0] = toMap(rx * ROOM_SIZE - HALF, ry * ROOM_SIZE + HALF);
-				const size = HALF * 2 * s;
-				// Floor: biome colour, dimmer for rooms that never ran.
-				ctx.fillStyle = `${BIOME_COLOR[layout?.biome ?? 0] ?? '#333'}${row === undefined ? '33' : '66'}`;
-				ctx.fillRect(x0, y0, size, size);
+				const tile = chart.tiles.get(seed, rx, ry);
+				visible += 1;
+				if (tile) {
+					// Snap the abutting raster rectangles to shared display pixels.
+					// Their world-coordinate shores align without a drawn seam.
+					const x = Math.round(x0), y = Math.round(y0);
+					ctx.drawImage(tile, x, y, Math.round(x0 + size) - x, Math.round(y0 + size) - y);
+					surveyed += 1;
+				} else {
+					ctx.fillStyle = `${BIOME_COLOR[layout?.biome ?? 0] ?? '#333'}${row === undefined ? '33' : '66'}`;
+					ctx.fillRect(x0, y0, size, size);
+				}
 				// Obstacles.
 				if (layout !== undefined && s > 0.6) {
 					ctx.fillStyle = '#0b0d12aa';
@@ -311,7 +328,7 @@ export function createMobPitPanels(options: {
 					for (const p of layout.platforms) box(p, p.height > 0 ? '#b8a88caa' : '#8c7f6acc');
 				}
 				// Walls with a doorway gap in the middle of each.
-				ctx.strokeStyle = '#9aa3b2';
+				ctx.strokeStyle = '#d2c6a2bf';
 				ctx.lineWidth = 1;
 				const wall = (ax: number, ay: number, bx: number, by: number) => {
 					ctx.beginPath();
@@ -331,25 +348,29 @@ export function createMobPitPanels(options: {
 						wall(sign * HALF, door, sign * HALF, HALF);
 					}
 				}
-				// Room state as the tile's inner border.
+				// Keep status and proximity marks clear of the middle of each
+				// side, where the traversable doorway and watercourse cross.
+				const statusMark = (color: string, inset: number, line: number, dashed = false) => {
+					ctx.strokeStyle = color;
+					ctx.lineWidth = line;
+					if (dashed) ctx.setLineDash([3, 3]);
+					const length = Math.min(size * 0.13, 8);
+					ctx.beginPath();
+					for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+						const x = x0 + (sx < 0 ? inset : size - inset);
+						const y = y0 + (sy < 0 ? inset : size - inset);
+						ctx.moveTo(x - sx * length, y);
+						ctx.lineTo(x, y);
+						ctx.lineTo(x, y - sy * length);
+					}
+					ctx.stroke();
+					if (dashed) ctx.setLineDash([]);
+				};
 				const status = row === undefined ? undefined : STATUS_COLOR[row.status];
-				if (status !== undefined) {
-					ctx.strokeStyle = status;
-					ctx.lineWidth = 2;
-					ctx.strokeRect(x0 + 3, y0 + 3, size - 6, size - 6);
-				}
+				if (status !== undefined) statusMark(status, 3, 1.5);
 				const watched = pit.neighbours().get(zone);
-				if (pit.near().has(zone)) {
-					ctx.strokeStyle = '#4dd0e1';
-					ctx.lineWidth = 2;
-					ctx.strokeRect(x0 + 6, y0 + 6, size - 12, size - 12);
-				} else if (watched === 'watching' && !(rx === here[0] && ry === here[1])) {
-					ctx.strokeStyle = '#4dd0e1';
-					ctx.lineWidth = 1;
-					ctx.setLineDash([3, 3]);
-					ctx.strokeRect(x0 + 6, y0 + 6, size - 12, size - 12);
-					ctx.setLineDash([]);
-				}
+				if (pit.near().has(zone)) statusMark('#4dd0e1', 6, 1.5);
+				else if (watched === 'watching' && !(rx === here[0] && ry === here[1])) statusMark('#4dd0e1', 6, 1, true);
 				if (size > 36) {
 					ctx.fillStyle = '#e6e9ef';
 					if (row !== undefined && row.players > 0) ctx.fillText(`${row.players}p`, x0 + 6, y0 + 14);
@@ -369,29 +390,31 @@ export function createMobPitPanels(options: {
 				}
 			}
 		}
-		// Hood (3 × 3 rooms) and borough (9 × 9) borders: the left / bottom wall of
-		// every room whose index is a multiple of 3 (9).
-		for (let r = rx0 - reach; r <= rx0 + reach; r++) {
-			if (mod(r, 3) !== 0) continue;
-			const borough = mod(r, 9) === 0;
-			const [x] = toMap(r * ROOM_SIZE - HALF, 0);
-			ctx.strokeStyle = borough ? '#ffd166' : '#8a6dd1';
-			ctx.lineWidth = borough ? 2.5 : 1.25;
-			ctx.beginPath();
-			ctx.moveTo(x, 0);
-			ctx.lineTo(x, height);
-			ctx.stroke();
-		}
-		for (let r = ry0 - reach; r <= ry0 + reach; r++) {
-			if (mod(r, 3) !== 0) continue;
-			const borough = mod(r, 9) === 0;
-			const [, y] = toMap(0, r * ROOM_SIZE - HALF);
-			ctx.strokeStyle = borough ? '#ffd166' : '#8a6dd1';
-			ctx.lineWidth = borough ? 2.5 : 1.25;
-			ctx.beginPath();
-			ctx.moveTo(0, y);
-			ctx.lineTo(width, y);
-			ctx.stroke();
+		if (debug()) {
+			// Hood (3 × 3 rooms) and borough (9 × 9) borders: the left / bottom wall of
+			// every room whose index is a multiple of 3 (9).
+			for (let r = rx0 - reach; r <= rx0 + reach; r++) {
+				if (mod(r, 3) !== 0) continue;
+				const borough = mod(r, 9) === 0;
+				const [x] = toMap(r * ROOM_SIZE - HALF, 0);
+				ctx.strokeStyle = borough ? '#ffd166' : '#8a6dd1';
+				ctx.lineWidth = borough ? 2.5 : 1.25;
+				ctx.beginPath();
+				ctx.moveTo(x, 0);
+				ctx.lineTo(x, height);
+				ctx.stroke();
+			}
+			for (let r = ry0 - reach; r <= ry0 + reach; r++) {
+				if (mod(r, 3) !== 0) continue;
+				const borough = mod(r, 9) === 0;
+				const [, y] = toMap(0, r * ROOM_SIZE - HALF);
+				ctx.strokeStyle = borough ? '#ffd166' : '#8a6dd1';
+				ctx.lineWidth = borough ? 2.5 : 1.25;
+				ctx.beginPath();
+				ctx.moveTo(0, y);
+				ctx.lineTo(width, y);
+				ctx.stroke();
+			}
 		}
 		// Your interest ring.
 		const viewRadius = pit.hello()?.viewRadius;
@@ -402,6 +425,7 @@ export function createMobPitPanels(options: {
 			ctx.arc(width / 2, height / 2, viewRadius * s, 0, Math.PI * 2);
 			ctx.stroke();
 		}
+		chart.drawSites(ctx, toMap, width);
 		// Mobs, other players, then you on top.
 		for (const d of miniDots) {
 			const [x, y] = toMap(d.wx, d.wy);
@@ -426,6 +450,34 @@ export function createMobPitPanels(options: {
 			ctx.stroke();
 			ctx.fill();
 		}
+		roomsMap.dataset.surveyed = `${surveyed}/${visible}`;
+		ctx.save();
+		ctx.textAlign = 'center';
+		ctx.font = 'bold 13px system-ui, sans-serif';
+		ctx.strokeStyle = '#14262c';
+		ctx.lineWidth = 3;
+		ctx.fillStyle = '#fff0c6';
+		ctx.strokeText('N', width / 2, 17);
+		ctx.fillText('N', width / 2, 17);
+		const metres = Math.max(10, Math.round(miniSpanM / 6 / 10) * 10);
+		const barX = width / 2 - metres * s / 2;
+		const barY = height - 18;
+		ctx.strokeText(`${metres} m`, width / 2, barY - 5);
+		ctx.fillText(`${metres} m`, width / 2, barY - 5);
+		const bar = () => {
+			ctx.beginPath();
+			ctx.moveTo(barX, barY - 2);
+			ctx.lineTo(barX, barY);
+			ctx.lineTo(barX + metres * s, barY);
+			ctx.lineTo(barX + metres * s, barY - 2);
+			ctx.stroke();
+		};
+		bar();
+		ctx.strokeStyle = '#fff0c6';
+		ctx.lineWidth = 1.25;
+		bar();
+		ctx.restore();
+		chart.read(ctx, seed, cx, cy, width, roomLayout);
 	}
 
 	function renderDebug(): void {
@@ -445,6 +497,8 @@ export function createMobPitPanels(options: {
 			`<b>celld object</b> ${info.zone}<br>node ${node}<br>isolate ${info.isolate} · activation ${info.activation}` +
 			`<br>wakes ${info.wakes} · ${info.restored ? 'restored from snapshot' : 'fresh'} · ${info.players} players` +
 			`<br>tick ${info.hz} Hz · late p50 ${info.lateMs.p50.toFixed(1)} / p99 ${info.lateMs.p99.toFixed(1)} ms` +
+			// Some worker clocks stay fixed for a synchronous turn.
+			(info.workMs?.p99 > 0 ? `<br>tick work p50 ${info.workMs.p50.toFixed(1)} / p99 ${info.workMs.p99.toFixed(1)} ms` : '') +
 			`<br>${tickHealth(info)}`;
 	}
 
@@ -484,7 +538,7 @@ export function createMobPitPanels(options: {
 		}
 	});
 	pit.on('bossDown', (b, zoneId) => {
-		if (zoneId === pit.room()) toast(`${b.by} felled the boss! The hood is now tier ${b.hoodTier} — its rooms get tougher`);
+		if (zoneId === pit.room()) toast(`${b.by} felled the boss! The hood is now tier ${b.hoodTier} — its rooms get tougher`, true);
 	});
 	let lastWeather: number | undefined;
 	let lastEvent = '';
@@ -584,7 +638,8 @@ export function createMobPitPanels(options: {
 				else miniDots.push(dot);
 			}
 		}
-		hpRow.style.display = first && me !== undefined ? '' : 'none';
+		const compact = options.compact?.() ?? false;
+		hpRow.style.display = (first || compact) && me !== undefined ? '' : 'none';
 		if (me !== undefined) {
 			const share = me.dead ? 0 : Math.max(0, Math.min(1, me.hp / PLAYER_HP));
 			hpLabel.textContent = me.dead ? 'HP — dead' : `HP ${me.hp} / ${PLAYER_HP}`;
@@ -604,7 +659,13 @@ export function createMobPitPanels(options: {
 		const left = w === undefined || w.event === '' ? 0 : Math.max(0, Math.round((w.eventUntilMs - Date.now()) / 1000));
 		hud.row('World event', w === undefined || w.event === '' ? 'none (the borough schedules the next)' : `${w.event} · ${left} s left`);
 		eventBanner.style.display = w !== undefined && w.event !== '' ? '' : 'none';
-		if (w !== undefined && w.event !== '') eventBanner.textContent = `${EVENT_TEXT[w.event] ?? w.event} · ${left} s`;
+		if (w !== undefined && w.event !== '') {
+			const label = w.event.toUpperCase() + ' · ' + left + 's';
+			if (eventName.data !== label) {
+				eventName.data = label;
+				eventDetail.textContent = EVENT_TEXT[w.event] ? ' · ' + EVENT_TEXT[w.event] : '';
+			}
+		}
 		const c = pit.content();
 		hud.row(
 			'Content',
@@ -624,7 +685,9 @@ export function createMobPitPanels(options: {
 		if (profile !== undefined) {
 			const span = Math.max(1, profile.nextLevelXp - profile.levelXp);
 			xpFill.style.width = `${Math.min(100, ((profile.xp - profile.levelXp) / span) * 100).toFixed(1)}%`;
-			xpLabel.textContent = `Level ${profile.level} · ${profile.xp} XP · ${profile.kills} kills · next level at ${profile.nextLevelXp} XP (${profile.source === 'cell' ? 'loaded from cell' : 'saved'})`;
+			xpLabel.textContent = compact
+				? `Level ${profile.level}  ·  ${profile.xp} / ${profile.nextLevelXp} XP  ·  ${profile.kills} kills`
+				: `Level ${profile.level} · ${profile.xp} XP · ${profile.kills} kills · next level at ${profile.nextLevelXp} XP (${profile.source === 'cell' ? 'loaded from cell' : 'saved'})`;
 		} else {
 			xpLabel.textContent = 'Loading your Crawler cell…';
 		}
@@ -641,5 +704,5 @@ export function createMobPitPanels(options: {
 		}
 	}
 
-	return { update, toast, boards, rooms };
+	return { update, toast, boards, rooms, setSurvey: chart.setSurvey };
 }

@@ -224,6 +224,14 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		await page.locator('.player-data summary').click();
 		await page.getByTestId('xp').waitFor();
 		assert.ok(Number.isFinite(Number(await page.getByTestId('xp').textContent())));
+		// Enter the production habitat view using the same session and room.
+		await page.getByRole('link', { name: 'Explore habitats' }).click();
+		await page.waitForURL(`${ORIGIN}/pit?world=habitats`);
+		await waitForGame(page);
+		assert.equal(await page.textContent('[data-testid=user]'), 'ana');
+		if (await page.evaluate(() => !!window.mobpit.renderer)) {
+			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
+		}
 		// SwiftShader shares one CPU renderer across browser contexts.
 		// Release Ana's scene before loading Bob's on software adapters.
 		if (gpu?.fallback) await page.context().close();

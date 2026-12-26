@@ -255,6 +255,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_game_world"
+version = "0.1.0"
+dependencies = [
+ "glam 0.30.10",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -393,6 +400,7 @@ name = "game_sim"
 version = "0.1.0"
 dependencies = [
  "distributed_game",
+ "distributed_game_world",
 ]
 
 [[package]]
@@ -796,12 +804,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mobpit_audio"
+version = "0.1.0"
+dependencies = [
+ "distributed_game_world",
+]
+
+[[package]]
 name = "mobpit_renderer"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
  "distributed_game_three",
+ "distributed_game_world",
  "game_sim",
+ "glam 0.30.10",
+ "image",
  "serde",
  "serde_json",
  "wasm-bindgen",

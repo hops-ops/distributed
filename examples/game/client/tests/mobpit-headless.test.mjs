@@ -52,7 +52,7 @@ test('rooms on celld: kills settle, doorways hand over, left rooms sleep and res
 		const pit = createMobPitClient({ api, roomsBase: server.roomsUrl, wake: false });
 		clients.push(pit.client);
 		const welcome = await pit.connectForArrival('pit.0.0');
-		assert.deepEqual(welcome.schema.kinds.map((k) => k.name), ['player', 'mob', 'pillar', 'pit']);
+		assert.deepEqual(welcome.schema.kinds.map((k) => k.name), ['player', 'mob', 'pillar', 'pit', 'firePatch']);
 		const hello = await pit.ready;
 		const initial = pit.arrival.snapshot();
 		assert.equal(initial.kind, 'initial');

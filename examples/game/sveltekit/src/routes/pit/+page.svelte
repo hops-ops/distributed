@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { page } from '$app/state';
  import { onMount } from 'svelte';
  import { beforeNavigate } from '$app/navigation';
  import { gameTicketSource } from '@hops-ops/distributed/sveltekit/game';
@@ -9,6 +10,7 @@
  import Leaderboard from '$lib/pit/Leaderboard.svelte';
 
  let { data } = $props();
+ const habitats = $derived(page.url.searchParams.get('world') === 'habitats');
  let statsOpen = $state(false);
  let failure = $state('');
 
@@ -59,6 +61,9 @@
 
 <details class="player-data" bind:open={statsOpen}>
  <summary>Player stats</summary>
+ <a href={habitats ? '/pit' : '/pit?world=habitats'} data-sveltekit-reload>
+  {habitats ? 'Show grid' : 'Explore habitats'}
+ </a>
  <MyStats />
  <Leaderboard me={data.principal} initial={data.board} />
 </details>
@@ -66,4 +71,5 @@
 <style>
  .player-data { position: fixed; bottom: 12px; right: 12px; z-index: 10; padding: 8px 12px; background: var(--panel); border-radius: 6px; }
  summary { cursor: pointer; }
+ a { color: #ffd166; }
 </style>

@@ -14,6 +14,7 @@
 
 #[cfg(all(feature = "celld", target_arch = "wasm32"))]
 pub mod celld;
+pub mod seams;
 pub mod zone;
 
 pub use game_sim::mobpit::{

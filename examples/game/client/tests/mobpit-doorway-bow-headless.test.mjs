@@ -18,7 +18,7 @@ import { BUTTON, isMob, mobFields, PIT_RULES, playerFields } from '../src/genera
 import { createMobPitClient, MobPitApi, roomZone } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage, sleep, until } from './helpers/demo-server.mjs';
-import { largestStep, startPit, walkThroughDoor } from './helpers/mobpit.mjs';
+import { largestStep, mobCentreHeight, startPit, walkThroughDoor } from './helpers/mobpit.mjs';
 
 /** One tick's walk (5 m/s at 30 Hz) plus a dash frame's worth of slack. */
 const STEP = 0.5;
@@ -52,7 +52,7 @@ async function bowFight(pit, ms, pick = () => true) {
 		}
 		const d = Math.hypot(mob.x - at.x, mob.y - at.y);
 		const yaw = Math.atan2(mob.y - at.y, mob.x - at.x);
-		const pitch = Math.atan2((PIT_RULES.mobHeights[mob.tier] ?? 1) / 2 - (at.z + PIT_RULES.eyeHeight), d);
+		const pitch = Math.atan2(mobCentreHeight(pit, mob) - (at.z + PIT_RULES.eyeHeight), d);
 		// Keep some distance and shoot; first person faces the aim.
 		// (Away from the walls: the fight stays in this room.)
 		const inside = Math.abs(at.x) < 14 && Math.abs(at.y) < 14;

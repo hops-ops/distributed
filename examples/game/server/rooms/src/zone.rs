@@ -1,7 +1,8 @@
 //! One Mob Pit room: authoritative melee combat at 30 Hz.
 //!
-//! Movement is the Arena's step through [`pit_step`], the declared predicted
-//! step the client runs as WebAssembly; combat is server-only. Entities:
+//! Each room keeps its [`RoomMovement`] for the lifetime of an activation.
+//! The client runs the same movement code through [`pit_step`] in Wasm.
+//! Combat is server-only. Entities
 //!
 //! | kind | ids | fields |
 //! |---|---|---|
@@ -56,15 +57,15 @@ use distributed_game::{
     schema, ConsumePolicy, Ctx, Entities, Entity, EntityId, EntitySchema, FactOutcome,
     FactSettlement, GameEvent, GameInput, GameRecord, GameSurface, InputCreditState, InputCredits,
     LeaveReason, ObserverId, Origin, PlayerId, Project, Replicated, TransferIds, VerifiedPrincipal,
-    View, Zone, ZoneSender,
+    View, WorldView, Zone, ZoneSender,
 };
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
 use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
-    self as rooms, admissible, borough_of, crossing, hood_of, into_neighbour, pair_shard,
-    parse_room, pit_room, pit_world, room_colliders, room_ground, room_zone, FloorPatchFn,
-    LaserHit, LaserPathFn, PitRoomContext, PitRoomFn, RoomTerrainFn, RoomsInReachFn, BOSS_TIER,
-    GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR,
+    self as rooms, admissible_with_open, borough_of, crossing, hood_of, into_neighbour, pair_shard,
+    parse_room, pit_room, pit_world, room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn,
+    PitRoomContext, PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn,
+    BOSS_TIER, GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR,
 };
 use mobpit_crawler::{level_floor, KillReceipt, RecordKillInput};
 use mobpit_tiers::{BossDefeatedInput, WEATHER};
@@ -74,6 +75,8 @@ pub use game_sim::mobpit::{pit_step, PitInput, PitStep};
 
 /// Entity id of the stats entity (the zone's own HUD view).
 pub const PIT_ENTITY: EntityId = EntityId(900);
+/// Stable IDs for the room's 100 fuel cells, below its HUD and players.
+const FIRE_PATCH_ENTITY_BASE: u32 = 800;
 
 /// A player: the predicted [`MoveState`] (the Arena capsule plus a jump's
 /// height, `game_sim::mobpit::PitState`) plus server-owned combat
@@ -133,6 +136,14 @@ pub struct PlayerView {
     #[correct(snap)]
     #[from(state.held)]
     pub held: bool,
+    /// Quantized water stage, ice and current under the capsule.
+    #[correct(snap)]
+    #[from(state.ambient)]
+    pub ambient: u32,
+    /// Movement through water or over ice and the action button latch.
+    #[correct(snap)]
+    #[from(state.travel)]
+    pub travel: u8,
     /// Display name.
     #[priority(0.2)]
     #[correct(replace)]
@@ -191,6 +202,13 @@ pub struct MobView {
     /// hold the home copy after the visitor appears: it draws the visitor
     /// and hides the copy this names.
     pub from: u32,
+    /// Authoritative feet elevation, on land, ice or buoyant water support.
+    #[field_type(rooms::HEIGHT)]
+    #[from(support.z)]
+    pub z: f32,
+    /// Shared travel modes: FOOT, SWIM or ICE.
+    #[from(support.travel)]
+    pub travel: u8,
 }
 
 /// A pillar of the floor (visible everywhere).
@@ -247,6 +265,19 @@ pub struct PillarView {
 #[derive(Debug, Clone, PartialEq, Replicated)]
 #[replicated(kind = "pit", id = 4, global, of = MobPit)]
 pub struct PitView {
+    /// Unix second of the authoritative weather observation.
+    pub epoch: u32,
+    /// Last directed strike on the landmark tree, or zero.
+    pub strike: u32,
+    /// Three garden plots and the orchard, normalized bytes.
+    pub crops: u32,
+    /// Broken ice cells on the south and north halves of the room.
+    pub cracks_lo: u32,
+    pub cracks_hi: u32,
+    /// Active workshop phase and metal heat.
+    pub workshop: u32,
+    /// One printable symbol per affected fuel cell, empty when pristine.
+    pub woodland: String,
     /// Facts emitted and not settled.
     pub pending: u16,
     /// Settlements received.
@@ -259,6 +290,20 @@ pub struct PitView {
     pub tick_max_ms: f32,
     /// Mobs killed in this room (kept across hibernation).
     pub kills: u32,
+    /// Active firebrand paths, empty when no embers are in flight.
+    pub airborne: String,
+    /// Persistent species, remaining sow windows and fresh seedlings.
+    pub plantings: u32,
+    /// Sparse fire revision, quarter-second time and current membership.
+    pub fireline: String,
+}
+
+/// One authoritative four-metre patch in the room's current fireline.
+#[derive(Debug, Clone, PartialEq, Replicated)]
+#[replicated(kind = "firePatch", id = 5, global)]
+pub struct FirePatchView {
+    /// The versioned patch state, including its authoritative time.
+    pub data: String,
 }
 
 /// A player's durable progress (from the cell on join, after each settlement).
@@ -281,6 +326,12 @@ pub struct Profile {
 /// Mob Pit's events.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitEvent {
+    /// An action on the landscape was acknowledged by the room.
+    #[game_event(id = 12)]
+    Activity {
+        /// A short player-facing account of the effect.
+        message: String,
+    },
     /// To a joining player.
     #[game_event(id = 1)]
     Hello {
@@ -472,6 +523,51 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
+    /// A contact face from the cardinal room identified by the envelope.
+    #[game_event(id = 17)]
+    FireContact(crate::seams::FireContact),
+    /// One local douse whose radius touches this live neighbouring room.
+    #[game_event(id = 18)]
+    FireDouse {
+        /// Centre in the sending room's local frame.
+        x: f32,
+        /// Centre in the sending room's local frame.
+        y: f32,
+        /// The authority quarter in which water landed.
+        tick: u64,
+        /// Distinguishes multiple douses by this owner at the same time.
+        serial: u16,
+    },
+    /// Durable ecology view from the destination cell, read on wake and
+    /// pushed after writes. Only the internal service path accepts this.
+    #[game_event(id = 16)]
+    SeamView {
+        fractures: Vec<crate::seams::Fracture>,
+        embers: Vec<crate::seams::Ember>,
+    },
+    /// A load-bearing plate in the shared doorway apron broke. Its
+    /// absolute expiry applies at the owner and every overlapping room.
+    #[game_event(id = 15)]
+    IceFracture {
+        /// Canonical east-west room coordinate.
+        x: i32,
+        /// Canonical north-south room coordinate.
+        y: i32,
+        /// Plate within the owner's ice survey.
+        cell: u8,
+        /// Unix second at which the opening refreezes.
+        until: u32,
+    },
+    /// A burning particle arrived at one lane of a shared room edge.
+    #[game_event(id = 14)]
+    Ember {
+        /// Transverse fuel cell along the shared boundary.
+        lane: u8,
+        /// Remaining downstream relays.
+        hops: u8,
+        /// Unix second of departure.
+        sent: u32,
+    },
     /// A player's durable progress, read from its Crawler cell after it
     /// joined (off the tick).
     #[game_event(id = 1)]
@@ -616,6 +712,9 @@ pub fn game_surface() -> GameSurface {
         .events::<PitEvent>()
         .predict::<PitStep>()
         .pure::<PitRoomFn>()
+        .pure::<FieldGuideFn>()
+        .pure::<StormChartFn>()
+        .pure::<rooms::living::DryFuelFn>()
         .pure::<RoomsInReachFn>()
         .pure::<LaserPathFn>()
         .pure::<RoomTerrainFn>()
@@ -632,7 +731,7 @@ pub fn game_surface() -> GameSurface {
 }
 
 /// Input bit: attack (bit 0 is the Arena's dash).
-pub const BUTTON_ATTACK: u8 = PitInput::ATTACK;
+pub const BUTTON_ATTACK: u16 = PitInput::ATTACK;
 /// Melee reach (m, from the player's centre to the mob's edge).
 pub const ATTACK_RANGE: f32 = 2.2;
 /// Cosine of the half cone angle (60°).
@@ -882,6 +981,8 @@ struct Mob {
     home: (f32, f32),
     x: f32,
     y: f32,
+    support: rooms::living::MobSupport,
+    contact: Option<landscape::MobContact>,
     face: f32,
     hp: i32,
     state: MobState,
@@ -904,11 +1005,136 @@ struct Mob {
     follow: Option<cross::Follow>,
 }
 
-/// A doorway preserves both the player's motion and the remaining input budget.
+impl Mob {
+    fn refresh_support(&mut self, landscape: &landscape::Landscape, ground: &Colliders) {
+        self.support = landscape.mob_support(
+            ground,
+            [self.x, self.y],
+            mob_height(self.tier),
+            &mut self.contact,
+        );
+    }
+
+    fn settle_horizontal(&mut self, colliders: &Colliders, radius: f32) {
+        let [x, y] = colliders.push_out([self.x, self.y], radius, GROUND_MASK & !LAYER_FLOOR);
+        let lim = movement::HALF - radius;
+        self.x = x.clamp(-lim, lim);
+        self.y = y.clamp(-lim, lim);
+    }
+
+    fn within_melee_height(&self, feet: f32) -> bool {
+        // The sword sweeps across the player's torso, with room for limb
+        // animation and the mob's beveled armor. Feet and water support
+        // are world elevations, so a strike cannot span a water column.
+        feet + 1.45 >= self.support.z - 0.15
+            && feet + 0.30 <= self.support.z + mob_height(self.tier) + 0.15
+    }
+
+    fn within_slam_height(&self, feet: f32) -> bool {
+        rooms::living::within_slam_height(self.support.z, mob_height(self.tier), feet)
+    }
+}
+
+/// The previous doorway record is still accepted from in-flight tickets.
 #[derive(GameRecord)]
 struct Doorway {
     state: MoveState,
     credits: InputCreditState,
+}
+
+/// Server-owned player state carried alongside motion and input credits.
+/// Timers are remaining room ticks, so the receiving room continues them.
+#[derive(Clone, Copy, GameRecord)]
+struct PlayerCombat {
+    hp: i32,
+    face: f32,
+    swing_cd: u8,
+    swing_anim: u8,
+    level: u32,
+    regen: u8,
+    fire_cd: u8,
+    shot_anim: u8,
+}
+
+impl PlayerCombat {
+    fn fresh(hp: i32, face: f32) -> Self {
+        Self {
+            hp,
+            face,
+            swing_cd: 0,
+            swing_anim: 0,
+            level: 1,
+            regen: 0,
+            fire_cd: 0,
+            shot_anim: 0,
+        }
+    }
+
+    fn carried(player: &Player) -> Self {
+        Self {
+            hp: player.hp,
+            face: player.face,
+            swing_cd: player.swing_cd,
+            swing_anim: player.swing_anim,
+            level: player.level,
+            regen: player.regen,
+            fire_cd: player.fire_cd,
+            shot_anim: player.shot_anim,
+        }
+    }
+
+    fn validated(self) -> Self {
+        Self {
+            // Only living players can depart. The signed transfer owns their HP.
+            hp: self.hp.clamp(1, PLAYER_HP),
+            face: if self.face.is_finite() {
+                self.face
+            } else {
+                0.0
+            },
+            swing_cd: self.swing_cd.min(SWING_COOLDOWN),
+            swing_anim: self.swing_anim.min(SWING_FRAMES),
+            level: self.level.max(1),
+            fire_cd: self.fire_cd.min(FIRE_COOLDOWN),
+            shot_anim: self.shot_anim.min(SHOT_FRAMES),
+            ..self
+        }
+    }
+}
+
+#[derive(GameRecord)]
+struct PlayerHandoff {
+    doorway: Doorway,
+    combat: PlayerCombat,
+    approach: Approach,
+}
+
+#[derive(GameRecord)]
+struct SeamHandoff {
+    player: PlayerHandoff,
+    fractures: Vec<crate::seams::Fracture>,
+}
+
+/// Only the player can request quiet exploration. An accepted attack
+/// overrides it for five seconds, even across a room change.
+const ALERT_TICKS: u8 = 150;
+
+#[derive(Clone, Copy, Default, GameRecord)]
+struct Approach {
+    exploring: bool,
+    alert: u8,
+}
+
+impl Approach {
+    fn step(&mut self) {
+        self.alert = self.alert.saturating_sub(1);
+    }
+    fn provoke(&mut self) {
+        self.alert = ALERT_TICKS;
+    }
+    fn attracts(self) -> bool {
+        !self.exploring || self.alert > 0
+    }
 }
 
 struct Player {
@@ -926,6 +1152,7 @@ struct Player {
     /// Ranged cooldown (ticks) and bow animation frames.
     fire_cd: u8,
     shot_anim: u8,
+    approach: Approach,
     /// Handed to a neighbouring room: no more steps here.
     leaving: bool,
     /// Told it must reload at the entrance (it runs older content).
@@ -958,6 +1185,8 @@ impl RoomConfig {
 /// What a room keeps while it hibernates (and in every periodic persist).
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Snapshot {
+    #[serde(default)]
+    landscape: landscape::Saved,
     kills: u32,
     mobs: Vec<SavedMob>,
     /// Where each player last stood, by verified principal: the parked
@@ -1000,6 +1229,7 @@ struct SavedMob {
 
 /// The Mob Pit room zone.
 pub struct MobPit {
+    landscape: landscape::Landscape,
     room: RoomConfig,
     players: BTreeMap<PlayerId, Player>,
     credits: InputCredits,
@@ -1030,15 +1260,12 @@ pub struct MobPit {
     fires: Vec<Fire>,
     /// The content pack of the room's content version.
     pack: ContentPack,
-    /// What players and mobs stand on: ramps, platforms and the terrain
-    /// (`game_sim::mobpit::room_ground`).
-    ground: Colliders,
+    /// Seeded ground, obstacles and open sides for this activation.
+    movement: RoomMovement,
     /// Players who just left through a side, for mobs to follow ([`cross`]).
     departed: Vec<cross::Departed>,
     /// Crossings started by this activation.
     transfers: TransferIds,
-    /// The room's open sides (`game_sim::mobpit::open_sides`).
-    open: u8,
 }
 
 /// Who killed a mob: a player in this room, or a shooter next door whose
@@ -1052,6 +1279,13 @@ enum Killer {
     },
 }
 
+/// A melee swing with the position at the exact consumed command.
+struct Swing {
+    player: PlayerId,
+    position: [f32; 3],
+    face: f32,
+}
+
 /// A ranged shot to resolve.
 struct Fire {
     player: PlayerId,
@@ -1063,13 +1297,14 @@ struct Fire {
     compensated: bool,
 }
 
-fn spawn_state(player: PlayerId) -> MoveState {
+fn spawn_state(player: PlayerId, ground: &Colliders) -> MoveState {
     let (x, y) = spawn_point(player);
-    MoveState {
+    rooms::canonicalize(MoveState {
         x,
         y,
+        z: floor_at(ground, x, y),
         ..MoveState::default()
-    }
+    })
 }
 
 fn spawn_point(player: PlayerId) -> (f32, f32) {
@@ -1153,9 +1388,14 @@ impl MobPit {
         let state = MoveState {
             x: parked.x,
             y: parked.y,
+            z: self
+                .movement
+                .ground()
+                .ground_at([parked.x, parked.y], GROUND_MASK)?
+                .height,
             ..MoveState::default()
         };
-        (admissible(&state) && parked.face.is_finite()).then(|| {
+        (admissible_with_open(&state, self.movement.open()) && parked.face.is_finite()).then(|| {
             (
                 rooms::canonicalize(state),
                 parked.hp.clamp(1, PLAYER_HP),
@@ -1284,17 +1524,11 @@ impl MobPit {
         ctx.broadcast(&PitEvent::World(self.world.clone()));
     }
 
-    fn step_players(&mut self, ctx: &mut Ctx<'_, Self>) -> Vec<(PlayerId, f32, f32, f32)> {
+    fn step_players(&mut self, ctx: &mut Ctx<'_, Self>) -> Vec<Swing> {
         let tick = ctx.tick();
         let mut swings = Vec::new();
         let mut fires = Vec::new();
         let mut fallen: Vec<PlayerId> = Vec::new();
-        // The predicted step's context: this room (its seeded obstacles).
-        let context = PitRoomContext {
-            seed: self.room.seed,
-            x: self.room.room.0,
-            y: self.room.room.1,
-        };
         let blessing = self.world.event == "blessing";
         // InputCredits accounts for dropped ticks. Cooldowns use the same
         // elapsed time so a shot or swing after a stall is still answered.
@@ -1308,25 +1542,55 @@ impl MobPit {
                 // Dead: inputs are consumed but ignored.
                 let _ = ctx.take_inputs(*id, ConsumePolicy::Drain);
                 if tick >= until {
-                    let (x, y) = spawn_point(*id);
-                    p.state = MoveState {
-                        x,
-                        y,
-                        ..MoveState::default()
-                    };
+                    p.state = spawn_state(*id, self.movement.ground());
                     p.hp = PLAYER_HP;
                     p.dead_until = None;
+                    p.approach.alert = 0;
                 }
                 continue;
             }
             if p.leaving {
                 continue;
             }
+            p.approach.step();
             while let Some(input) = self.credits.take_next(ctx, *id) {
                 let client_tick = input.client_tick;
                 let input = input.input;
-                // The declared predicted step: what the client runs as WASM.
-                p.state = pit_step(&p.state, &input, &context, movement::DT);
+                p.approach.exploring = input.buttons & PitInput::EXPLORE != 0;
+                // Same step as the Wasm predictor, with the room already prepared.
+                let action = input.buttons & PitInput::INTERACT != 0
+                    && p.state.travel & rooms::living::USING == 0;
+                p.state.ambient = self.landscape.ambient(p.state);
+                p.state = self.movement.step(p.state, input);
+                let feedback = if self.landscape.tread(p.state, input) {
+                    let notices = self.landscape.fracture_notices(p.state);
+                    if let Some((_, notice)) = notices.first() {
+                        let own = ctx.zone_id().to_string();
+                        self.landscape.send_seam(ctx, own, notice.clone());
+                    }
+                    for (to, notice) in notices {
+                        self.landscape.send_seam(ctx, to, notice);
+                    }
+                    Some("Ice fractured")
+                } else if let Some((plot, seed)) = input.sowing() {
+                    Some(if p.hp > 0 {
+                        self.landscape.sow(p.state, plot, seed)
+                    } else {
+                        "Stand on the selected plot"
+                    })
+                } else if action && p.state.travel & rooms::living::MODE == rooms::living::FOOT {
+                    self.landscape.action(p.state, &mut p.hp)
+                } else {
+                    None
+                };
+                if let Some(message) = feedback {
+                    ctx.send(
+                        *id,
+                        &PitEvent::Activity {
+                            message: message.to_owned(),
+                        },
+                    );
+                }
                 let (sx, sy) = (f32::from(input.mx), f32::from(input.my));
                 if input.aims() && input.yaw.is_finite() {
                     // First person: you face where you look.
@@ -1336,6 +1600,7 @@ impl MobPit {
                 }
                 if input.fire() && p.fire_cd == 0 {
                     p.fire_cd = FIRE_COOLDOWN;
+                    p.approach.provoke();
                     p.shot_anim = SHOT_FRAMES;
                     fires.push(Fire {
                         player: *id,
@@ -1363,8 +1628,13 @@ impl MobPit {
                 }
                 if input.attack() && p.swing_cd == 0 {
                     p.swing_cd = SWING_COOLDOWN;
+                    p.approach.provoke();
                     p.swing_anim = SWING_FRAMES;
-                    swings.push((*id, p.state.x, p.state.y, p.face));
+                    swings.push(Swing {
+                        player: *id,
+                        position: [p.state.x, p.state.y, p.state.z],
+                        face: p.face,
+                    });
                 }
                 // Past a wall line: the neighbour takes the rest.
                 if crossing(p.state.x, p.state.y).is_some() {
@@ -1377,8 +1647,18 @@ impl MobPit {
             if p.regen % every == 0 && p.hp < PLAYER_HP {
                 p.hp += 1;
             }
-            if p.state.z <= FALL_DEATH {
-                // Down a hole.
+            if tick.is_multiple_of(15) {
+                p.hp -= self.landscape.harm(p.state);
+            }
+            if p.hp <= 0
+                || p.state.z <= FALL_DEATH
+                    && self
+                        .movement
+                        .ground()
+                        .ground_at([p.state.x, p.state.y], GROUND_MASK)
+                        .is_none()
+            {
+                // A lethal hazard or an unsupported fall below the map.
                 p.hp = 0;
                 (p.state.vx, p.state.vy) = (0.0, 0.0);
                 p.dead_until = Some(tick + PLAYER_RESPAWN_TICKS);
@@ -1419,9 +1699,13 @@ impl MobPit {
             let p = self.players.get_mut(&player).expect("player");
             // Carried through the doorway: the player's state in the
             // neighbour's frame (a jump carries on).
-            let carried = Doorway {
-                state: into_neighbour((dx, dy), p.state),
-                credits: self.credits.snapshot(player),
+            let carried = PlayerHandoff {
+                doorway: Doorway {
+                    state: into_neighbour((dx, dy), p.state),
+                    credits: self.credits.snapshot(player),
+                },
+                combat: PlayerCombat::carried(p),
+                approach: p.approach,
             };
             if held && !p.told_stale {
                 p.told_stale = true;
@@ -1433,10 +1717,25 @@ impl MobPit {
                     },
                 );
             }
-            if !held
-                && parse_room(&target).is_some()
-                && ctx.handoff(player, &target, &carried).is_ok()
-            {
+            let arrived = if !held && parse_room(&target).is_some() {
+                let fractures = self.landscape.carried_fractures((rx + dx, ry + dy));
+                if fractures.is_empty() {
+                    ctx.handoff(player, &target, &carried).is_ok()
+                } else {
+                    ctx.handoff(
+                        player,
+                        &target,
+                        &SeamHandoff {
+                            player: carried,
+                            fractures,
+                        },
+                    )
+                    .is_ok()
+                }
+            } else {
+                false
+            };
+            if arrived {
                 p.leaving = true;
                 // Mobs chasing it may follow it across.
                 self.departed.push(cross::Departed {
@@ -1457,12 +1756,17 @@ impl MobPit {
         }
     }
 
-    fn resolve_swings(&mut self, ctx: &mut Ctx<'_, Self>, swings: Vec<(PlayerId, f32, f32, f32)>) {
-        for (player, x, y, face) in swings {
+    fn resolve_swings(&mut self, ctx: &mut Ctx<'_, Self>, swings: Vec<Swing>) {
+        for Swing {
+            player,
+            position: [x, y, z],
+            face,
+        } in swings
+        {
             let (fx, fy) = (face.cos(), face.sin());
             for i in 0..self.mobs.len() {
                 let m = &mut self.mobs[i];
-                if m.state == MobState::Dead {
+                if m.state == MobState::Dead || !m.within_melee_height(z) {
                     continue;
                 }
                 let (_, _, _, radius, _) = tier_stats(m.tier);
@@ -1585,6 +1889,8 @@ impl MobPit {
         for (fire, (mob, at, path, age, requested, clamped, leaves)) in
             fires.into_iter().zip(verdicts)
         {
+            let target = path.first().map_or(at, |p| [p.x, p.y, p.z]);
+            self.landscape.laser(fire.origin, target, &self.movement);
             if let Some(id) = mob {
                 self.hurt_mob(
                     ctx,
@@ -1628,18 +1934,32 @@ impl MobPit {
         let living: Vec<(PlayerId, f32, f32)> = self
             .players
             .iter()
-            .filter(|(_, p)| p.dead_until.is_none())
+            .filter(|(_, p)| {
+                p.dead_until.is_none()
+                    && p.approach.attracts()
+                    && self.landscape.exposed(p.state, p.approach.alert > 0)
+            })
             .map(|(id, p)| (*id, p.state.x, p.state.y))
             .collect();
-        // Who a slam reaches: the ring is on the floor, a jump clears it.
-        let low: Vec<PlayerId> = self
-            .players
+        // Resolve support only when a windup will actually land. A jump
+        // clears the ring relative to the ground or intact ice surface.
+        let slam_lands = self
+            .mobs
             .iter()
-            .filter(|(_, p)| {
-                p.state.z - floor_at(&self.ground, p.state.x, p.state.y) < SLAM_CLEARANCE
-            })
-            .map(|(id, _)| *id)
-            .collect();
+            .any(|m| m.state == MobState::Windup && m.timer <= 1);
+        let low: Vec<(PlayerId, f32)> = if slam_lands {
+            self.players
+                .iter()
+                .filter(|(_, p)| {
+                    p.dead_until.is_none()
+                        && self.landscape.exposed(p.state, p.approach.alert > 0)
+                        && self.landscape.low_for_slam(self.movement.ground(), p.state)
+                })
+                .map(|(id, p)| (*id, p.state.z))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut hits: Vec<(PlayerId, i32)> = Vec::new();
         let difficulty = self.world.hood_tier;
         let boss_down = self.world.boss_down;
@@ -1668,6 +1988,7 @@ impl MobPit {
                     .map(|(_, x, y)| (*x, *y))
             };
             let m = &mut self.mobs[i];
+            let stride = speed * pace * m.support.pace * dt;
             m.difficulty = difficulty;
             m.hp_pct = self.pack.mob_hp_pct;
             match m.state {
@@ -1704,7 +2025,7 @@ impl MobPit {
                         m.wander = (m.home.0 + r * a.cos(), m.home.1 + r * a.sin());
                     } else {
                         let (wx, wy) = m.wander;
-                        m.face = step_toward(&mut m.x, &mut m.y, wx, wy, 1.0 * dt);
+                        m.face = step_toward(&mut m.x, &mut m.y, wx, wy, m.support.pace * dt);
                     }
                 }
                 MobState::Chase => match target_pos(m.target) {
@@ -1715,10 +2036,10 @@ impl MobPit {
                             m.timer = WINDUP_TICKS;
                             m.face = (ty - m.y).atan2(tx - m.x);
                         } else {
-                            m.face = step_toward(&mut m.x, &mut m.y, tx, ty, speed * pace * dt);
+                            m.face = step_toward(&mut m.x, &mut m.y, tx, ty, stride);
                         }
                     }
-                    _ => match cross::follow_step(m, radius, speed * pace * dt, tick) {
+                    _ => match cross::follow_step(m, radius, stride, tick) {
                         cross::Followed::Moving => {}
                         cross::Followed::AtExit => crossing_now.push(i),
                         cross::Followed::GaveUp => {
@@ -1732,7 +2053,9 @@ impl MobPit {
                     if m.timer == 0 {
                         for (id, x, y) in &living {
                             if dist((m.x, m.y), (*x, *y)) <= tele + PLAYER_RADIUS * 0.5
-                                && low.contains(id)
+                                && low
+                                    .iter()
+                                    .any(|(player, z)| player == id && m.within_slam_height(*z))
                             {
                                 hits.push((*id, damage));
                             }
@@ -1749,7 +2072,13 @@ impl MobPit {
                 }
                 MobState::Return => {
                     let (hx, hy) = m.home;
-                    m.face = step_toward(&mut m.x, &mut m.y, hx, hy, speed * 1.3 * dt);
+                    m.face = step_toward(
+                        &mut m.x,
+                        &mut m.y,
+                        hx,
+                        hy,
+                        speed * 1.3 * m.support.pace * dt,
+                    );
                     if m.tier != BOSS_TIER {
                         m.hp = (m.hp + 1).min(max_hp);
                     }
@@ -1763,16 +2092,11 @@ impl MobPit {
                     }
                 }
             }
-            let m = &mut self.mobs[i];
-            [m.x, m.y] = ctx
-                .colliders()
-                .push_out([m.x, m.y], radius, GROUND_MASK & !LAYER_FLOOR);
             // Mobs stay in their room (open sides have no wall to stop them).
-            let lim = movement::HALF - radius;
-            m.x = m.x.clamp(-lim, lim);
-            m.y = m.y.clamp(-lim, lim);
+            self.mobs[i].settle_horizontal(ctx.colliders(), radius);
         }
         // Light separation so a pack does not stack on one spot.
+        let mut separated = false;
         for i in 0..self.mobs.len() {
             for j in (i + 1)..self.mobs.len() {
                 let (a, b) = (&self.mobs[i], &self.mobs[j]);
@@ -1789,9 +2113,18 @@ impl MobPit {
                     self.mobs[i].y -= ny;
                     self.mobs[j].x += nx;
                     self.mobs[j].y += ny;
+                    separated = true;
                 }
             }
         }
+        // Separation can push a mob through a retaining wall or out of its
+        // room. Restore collision clearance before sampling vertical support.
+        if separated {
+            for mob in self.mobs.iter_mut().filter(|m| m.state != MobState::Dead) {
+                mob.settle_horizontal(ctx.colliders(), tier_stats(mob.tier).3);
+            }
+        }
+        self.refresh_mob_supports();
         for i in crossing_now {
             self.start_crossing(ctx, i);
         }
@@ -1845,14 +2178,13 @@ impl MobPit {
         self.last_tick = Some(now);
     }
 
-    /// Admit `player` at `state` (with `hp` and facing `face`) and greet it.
+    /// Admit `player` at `state` with the supplied combat state and greet it.
     fn admit(
         &mut self,
         ctx: &mut Ctx<'_, Self>,
         player: PlayerId,
         state: MoveState,
-        hp: i32,
-        face: f32,
+        combat: PlayerCombat,
     ) {
         let (principal, name) = ctx
             .player(player)
@@ -1871,15 +2203,16 @@ impl MobPit {
                 principal,
                 name,
                 state,
-                hp,
-                face,
-                swing_cd: 0,
-                swing_anim: 0,
+                hp: combat.hp,
+                face: combat.face,
+                swing_cd: combat.swing_cd,
+                swing_anim: combat.swing_anim,
                 dead_until: None,
-                level: 1,
-                regen: 0,
-                fire_cd: 0,
-                shot_anim: 0,
+                level: combat.level,
+                regen: combat.regen,
+                fire_cd: combat.fire_cd,
+                shot_anim: combat.shot_anim,
+                approach: Approach::default(),
                 leaving: false,
                 told_stale: false,
             },
@@ -1914,6 +2247,10 @@ impl MobPit {
 }
 
 mod cross;
+mod landscape;
+#[cfg(test)]
+mod mob_support_tests;
+mod transfer;
 
 impl Zone for MobPit {
     type Config = RoomConfig;
@@ -1922,7 +2259,7 @@ impl Zone for MobPit {
     type Message = PitMessage;
 
     fn schema() -> EntitySchema {
-        schema![PlayerView, MobView, PillarView, PitView]
+        schema![PlayerView, MobView, PillarView, PitView, FirePatchView]
     }
 
     fn entities() -> Entities<Self> {
@@ -1933,29 +2270,45 @@ impl Zone for MobPit {
             .one(|z: &Self| z)
     }
 
+    fn replicate(&self, out: &mut WorldView) {
+        // Independent entities let the normal delta stream send only
+        // changed cells and produce explicit removals. New
+        // viewers receive all currently projected cells in their baseline.
+        for row in self.landscape.woods.fire_patches() {
+            out.add(
+                FIRE_PATCH_ENTITY_BASE + u32::from(row.index),
+                &FirePatchView {
+                    data: row.data.clone(),
+                },
+            );
+        }
+    }
+
     fn on_create(ctx: &mut Ctx<'_, Self>, room: RoomConfig) -> Self {
-        let layout = pit_room(&PitRoomContext {
+        let context = PitRoomContext {
             seed: room.seed,
             x: room.room.0,
             y: room.room.1,
-        });
-        // Columns, boulders, trees, ramps, walls and the floor: lasers
-        // bounce off them; mobs walk round all but the floor.
+        };
+        let layout = pit_room(&context);
         let pillars = Pillar::of(&layout.obstacles);
-        ctx.set_colliders(room_colliders(room.seed, room.room));
-        let ground = room_ground(room.seed, room.room);
+        let movement = RoomMovement::new(context);
+        let landscape = landscape::Landscape::new(context, &layout, &movement, ctx.unix_ms());
+        ctx.set_colliders(movement.colliders());
         let mobs = layout
             .mobs
             .iter()
             .enumerate()
             .map(|(i, slot)| {
                 let home = (slot.x, slot.y);
-                Mob {
+                let mut mob = Mob {
                     id: EntityId(i as u32 + 1),
                     tier: slot.tier,
                     home,
                     x: home.0,
                     y: home.1,
+                    support: rooms::living::MobSupport::default(),
+                    contact: None,
                     face: 0.0,
                     hp: pack_hp(slot.tier, 0, &content_pack(ctx.content_version())),
                     state: MobState::Idle,
@@ -1970,19 +2323,21 @@ impl Zone for MobPit {
                     visit: None,
                     away: None,
                     follow: None,
-                }
+                };
+                mob.refresh_support(&landscape, movement.ground());
+                mob
             })
             .collect();
         Self {
             room,
+            landscape,
             players: BTreeMap::new(),
             credits: InputCredits::new(MAX_CREDITS).with_handoff(MAX_INPUTS_PER_ADVANCE),
             mobs,
             pillars,
-            ground,
+            movement,
             departed: Vec::new(),
             transfers: TransferIds::default(),
-            open: game_sim::mobpit::open_sides(room.seed, room.room),
             pending: HashMap::new(),
             facts_queued: 0,
             last_tick: None,
@@ -2020,8 +2375,8 @@ impl Zone for MobPit {
             .unwrap_or_default();
         let (state, hp, face) = self
             .unpark(&principal)
-            .unwrap_or_else(|| (spawn_state(player), PLAYER_HP, 0.0));
-        self.admit(ctx, player, state, hp, face);
+            .unwrap_or_else(|| (spawn_state(player, self.movement.ground()), PLAYER_HP, 0.0));
+        self.admit(ctx, player, state, PlayerCombat::fresh(hp, face));
     }
 
     fn on_reconnected(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
@@ -2053,36 +2408,54 @@ impl Zone for MobPit {
         &mut self,
         ctx: &mut Ctx<'_, Self>,
         player: PlayerId,
-        _from_zone: &str,
+        from_zone: &str,
         carried: Vec<u8>,
     ) {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let state = match distributed_game::codec::from_bytes::<Doorway>(&carried) {
-            Ok(door) => {
-                self.credits.resume(ctx, player, door.credits);
-                Some(door.state)
-            }
-            // In-flight tickets from a room running the previous worker.
-            Err(_) => distributed_game::codec::from_bytes::<MoveState>(&carried).ok(),
-        };
-        let at = state
-            .filter(admissible)
+        let (state, credits, combat, approach, fractures) = transfer::decode(&carried);
+        self.landscape.advance(ctx);
+        self.landscape.apply_carried_fractures(from_zone, fractures);
+        if let Some(budget) = credits {
+            self.credits.resume(ctx, player, budget);
+        }
+        let mut at = state
+            .filter(|s| admissible_with_open(s, self.movement.open()))
+            // Low positions are valid on a submerged bed. Never admit a
+            // carried player below the receiving floor or inside a trench.
+            .filter(|s| {
+                s.z >= 0.
+                    || self
+                        .movement
+                        .ground()
+                        .ground_at([s.x, s.y], GROUND_MASK)
+                        .is_some_and(|g| s.z + 0.02 >= g.height)
+            })
             .map(|s| {
                 rooms::canonicalize(MoveState {
                     buf: s.buf.min(rooms::JUMP_BUFFER),
                     ..s
                 })
             })
-            .unwrap_or_else(|| spawn_state(player));
-        // Still here inside its reconnect grace (a doorway bounce): replace.
-        let hp = self.players.remove(&player).map_or(PLAYER_HP, |p| p.hp);
+            .unwrap_or_else(|| spawn_state(player, self.movement.ground()));
+        // Admission can trail departure by several water updates. Keep
+        // the signed motion and travel mode but start prediction with
+        // this room's live stage, current and support under the hull.
+        at.ambient = self.landscape.ambient(at);
+        // A reconnect-grace slot can still exist after a doorway bounce.
+        // The new signed payload owns combat state, including when returning.
+        let previous = self.players.remove(&player);
+        let combat = combat
+            .unwrap_or_else(|| PlayerCombat::fresh(previous.map_or(PLAYER_HP, |p| p.hp), 0.0));
         if let Some(principal) = ctx.player(player).map(|p| p.principal.clone()) {
             // It arrives from elsewhere: an old place here is stale.
             self.parked.retain(|p| p.principal != principal);
         }
-        self.admit(ctx, player, at, hp, 0.0);
+        self.admit(ctx, player, at, combat);
+        if let Some(player) = self.players.get_mut(&player) {
+            player.approach = approach;
+        }
     }
 
     fn on_leave(&mut self, _ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
@@ -2150,7 +2523,11 @@ impl Zone for MobPit {
             self.report_awake(ctx);
         }
         self.measure_tick(ctx.now());
+        self.landscape.advance(ctx);
         let swings = self.step_players(ctx);
+        // A tide update or a player's fracture may change support before
+        // this tick's melee and movement. Static contact is cached by point.
+        self.refresh_mob_supports();
         // Shots first, against the history up to the previous tick (what
         // the shooters were shown), then the melee swings.
         self.resolve_fires(ctx);
@@ -2158,16 +2535,42 @@ impl Zone for MobPit {
         self.step_mobs(ctx);
         self.walk_through_doorways(ctx);
         self.keep_crossings(ctx);
+        self.landscape.publish_fire_seams(ctx);
         self.facts_queued = ctx.facts_queued();
     }
 
     fn on_zone_message(&mut self, ctx: &mut Ctx<'_, Self>, from: &ZoneSender, message: PitMessage) {
-        self.take_next_door(ctx, from, message);
+        match message {
+            PitMessage::SeamView { .. } => {}
+            PitMessage::FireContact(packet) => self.landscape.receive_contact(ctx, from, packet),
+            PitMessage::FireDouse { x, y, tick, serial } => {
+                self.landscape.advance(ctx);
+                self.landscape
+                    .receive_douse(ctx, from, [x, y], tick, serial);
+            }
+            PitMessage::IceFracture { x, y, cell, until } => {
+                self.landscape.advance(ctx);
+                self.landscape.receive_fracture(from, x, y, cell, until);
+                self.refresh_mob_supports();
+            }
+            PitMessage::Ember { lane, hops, sent } => {
+                self.landscape.advance(ctx);
+                self.landscape.receive(from, lane, hops, sent);
+                self.refresh_mob_supports();
+            }
+            other => self.take_next_door(ctx, from, other),
+        }
     }
 
     fn on_message(&mut self, ctx: &mut Ctx<'_, Self>, message: PitMessage) {
         // One tier pushed: the room's world with that tier replaced.
         let message = match message {
+            PitMessage::SeamView { fractures, embers } => {
+                self.landscape.advance(ctx);
+                self.landscape.apply_seams(fractures, embers);
+                self.refresh_mob_supports();
+                return;
+            }
             PitMessage::Hood {
                 tier,
                 boss_down,
@@ -2258,7 +2661,12 @@ impl Zone for MobPit {
             }
             // Only from the rooms next door (`on_zone_message`), never a
             // service.
-            PitMessage::LaserLeg { .. }
+            PitMessage::SeamView { .. }
+            | PitMessage::IceFracture { .. }
+            | PitMessage::Ember { .. }
+            | PitMessage::FireContact(_)
+            | PitMessage::FireDouse { .. }
+            | PitMessage::LaserLeg { .. }
             | PitMessage::MobArrive { .. }
             | PitMessage::MobBeat { .. }
             | PitMessage::MobLease { .. }
@@ -2270,7 +2678,10 @@ impl Zone for MobPit {
 
     fn on_fact_settled(&mut self, ctx: &mut Ctx<'_, Self>, settlement: FactSettlement) {
         // The host's own lifecycle facts (presence) are not kills.
-        if distributed_game::lifecycle::LIFECYCLE_COMMANDS.contains(&settlement.command.as_str()) {
+        if settlement.command == crate::seams::COMMAND
+            || distributed_game::lifecycle::LIFECYCLE_COMMANDS
+                .contains(&settlement.command.as_str())
+        {
             return;
         }
         let pending = self.pending.remove(&settlement.key);
@@ -2347,11 +2758,10 @@ impl Zone for MobPit {
     fn record_rewind(&self, frame: &mut RewindFrame) {
         for m in self.mobs.iter().filter(|m| m.state != MobState::Dead) {
             let half = mob_height(m.tier) / 2.0;
-            // Standing on the terrain (mobs keep off ramps and platforms).
-            let base = floor_at(&self.ground, m.x, m.y);
+            // Match the replicated actor's feet, including ice and buoyancy.
             frame.push(Historic::capsule(
                 m.id.get(),
-                [m.x, m.y, base + half],
+                [m.x, m.y, m.support.z + half],
                 half,
                 tier_stats(m.tier).3,
             ));
@@ -2361,13 +2771,29 @@ impl Zone for MobPit {
     fn pending_work(&self) -> Option<impl std::fmt::Display + '_> {
         // A crossing in flight (a mob following, away or visiting) keeps the
         // room ticking: beats, leases and graces run on its clock.
+        use std::fmt::{Display, Formatter, Result};
+        enum Work<'a> {
+            Crossing(cross::Crossings<'a>),
+            Seam(&'static str),
+        }
+        impl Display for Work<'_> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+                match self {
+                    Self::Crossing(c) => c.fmt(f),
+                    Self::Seam(s) => f.write_str(s),
+                }
+            }
+        }
         self.crossings()
+            .map(Work::Crossing)
+            .or_else(|| self.landscape.seam_work().map(Work::Seam))
     }
 
     fn hibernate(&self) -> Option<Vec<u8>> {
         // Called between ticks; timers are relative to the last tick.
         let tick = self.tick;
         let snapshot = Snapshot {
+            landscape: self.landscape.snapshot(),
             kills: self.kills,
             mobs: self
                 .mobs
@@ -2408,6 +2834,7 @@ impl Zone for MobPit {
         let Ok(snapshot) = serde_json::from_slice::<Snapshot>(state) else {
             return;
         };
+        self.landscape.restore(snapshot.landscape);
         self.kills = snapshot.kills;
         self.restored = true;
         self.parked = snapshot.parked;
@@ -2442,6 +2869,7 @@ impl Zone for MobPit {
                 m.state = MobState::Return;
             }
         }
+        self.refresh_mob_supports();
     }
 }
 
@@ -2510,6 +2938,16 @@ impl Project<PitView> for MobPit {
         Some(PitView::project(
             self,
             PitViewRest {
+                epoch: self.landscape.second,
+                crops: self.landscape.crops(),
+                plantings: self.landscape.plantings(),
+                strike: self.landscape.strike,
+                cracks_lo: self.landscape.cracks as u32,
+                cracks_hi: (self.landscape.cracks >> 32) as u32,
+                woodland: self.landscape.woods.visible.clone(),
+                fireline: self.landscape.woods.fireline().to_owned(),
+                airborne: self.landscape.airborne(),
+                workshop: self.landscape.forge.encode(),
                 pending: clamp16(self.pending.len()),
                 committed: self.committed,
                 backlog: clamp16(self.facts_queued),
@@ -2543,6 +2981,12 @@ pub struct PitStats {
 }
 
 impl MobPit {
+    fn refresh_mob_supports(&mut self) {
+        for mob in self.mobs.iter_mut().filter(|m| m.state != MobState::Dead) {
+            mob.refresh_support(&self.landscape, self.movement.ground());
+        }
+    }
+
     /// Current numbers.
     /// The content pack the room runs.
     pub fn pack(&self) -> &ContentPack {
@@ -2570,7 +3014,7 @@ impl MobPit {
     /// Test hook: put a player at room-local `(x, y)`, on the ground, still.
     #[doc(hidden)]
     pub fn place_player(&mut self, player: PlayerId, x: f32, y: f32) {
-        let z = floor_at(&self.ground, x, y);
+        let z = floor_at(self.movement.ground(), x, y);
         if let Some(p) = self.players.get_mut(&player) {
             p.state = MoveState {
                 x,
@@ -2598,6 +3042,7 @@ impl MobPit {
             (m.x, m.y) = (x, y);
             m.home = (x, y);
             m.wander = (x, y);
+            m.refresh_support(&self.landscape, self.movement.ground());
         }
     }
 
@@ -2622,6 +3067,12 @@ impl MobPit {
     /// A player's predicted state and hit points (tests and bots).
     pub fn player_state(&self, player: PlayerId) -> Option<(MoveState, i32)> {
         self.players.get(&player).map(|p| (p.state, p.hp))
+    }
+
+    /// A player's public replica (tests and bots).
+    #[doc(hidden)]
+    pub fn player_view(&self, player: PlayerId) -> Option<PlayerView> {
+        self.players.get(&player)?.view()
     }
 
     /// Mobs winding up a slam: `(id, x, y, ticks left)` (tests and bots).

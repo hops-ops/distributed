@@ -57,15 +57,19 @@ impl CelldZone for MobPit {
     }
 
     fn fact_routes(sink: ObjectFactSink) -> ObjectFactSink {
-        sink.route(FactRoute::by_principal::<RecordKillInput>(CRAWLER_KIND))
-            .route(FactRoute::by_input_field::<BossDefeatedInput>(
-                HOOD_KIND, "hood",
-            ))
-            .route(FactRoute::by_input_field::<mobpit_tiers::RoomAwakeInput>(
-                BOROUGH_KIND,
-                "borough",
-            ))
-            .lifecycle_route(PRESENCE_KIND)
+        sink.route(FactRoute::by_input_field::<crate::seams::SeamInput>(
+            crate::seams::KIND,
+            "destination",
+        ))
+        .route(FactRoute::by_principal::<RecordKillInput>(CRAWLER_KIND))
+        .route(FactRoute::by_input_field::<BossDefeatedInput>(
+            HOOD_KIND, "hood",
+        ))
+        .route(FactRoute::by_input_field::<mobpit_tiers::RoomAwakeInput>(
+            BOROUGH_KIND,
+            "borough",
+        ))
+        .lifecycle_route(PRESENCE_KIND)
     }
 
     /// The tiers above the room: its hood, borough and the city, pushed by
@@ -78,6 +82,16 @@ impl CelldZone for MobPit {
         let hood = game_sim::mobpit::hood_of(room);
         let borough = game_sim::mobpit::borough_of(hood);
         Watches::new()
+            .cell(
+                crate::seams::KIND,
+                zone_id,
+                |view: crate::seams::SeamView| {
+                    Some(PitMessage::SeamView {
+                        fractures: view.fractures,
+                        embers: view.embers,
+                    })
+                },
+            )
             .cell(HOOD_KIND, &pair_shard(hood), |read: HoodRead| {
                 read.state.map(|h| PitMessage::Hood {
                     tier: h.tier,

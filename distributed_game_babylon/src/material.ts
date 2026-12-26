@@ -6,7 +6,7 @@ import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial.js'
 import { Color3 } from '@babylonjs/core/Maths/math.color.js';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import type { LinesMesh } from '@babylonjs/core/Meshes/linesMesh.js';
-import { MeshBuilder } from '@babylonjs/core/Meshes/meshBuilder.js';
+import { CreateLines } from '@babylonjs/core/Meshes/Builders/linesBuilder.js';
 import type { Scene } from '@babylonjs/core/scene.js';
 
 /** Matte StandardMaterial from an sRGB hex colour. */
@@ -25,7 +25,7 @@ export function createRing(scene: Scene, radius: number, color: string): LinesMe
 		const a = (i / 96) * Math.PI * 2;
 		points.push(new Vector3(Math.cos(a) * radius, 0.03, Math.sin(a) * radius));
 	}
-	const ring = MeshBuilder.CreateLines('ring', { points }, scene);
+	const ring = CreateLines('ring', { points }, scene);
 	ring.color = Color3.FromHexString(color);
 	return ring;
 }

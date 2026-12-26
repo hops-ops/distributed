@@ -1,54 +1,9 @@
 //! Visible wall footprints across a continuous room grid. Four different rooms
 //! meet at each corner. Their posts own the four squares around that corner,
 //! so perpendicular wall segments must end at the posts' inner edges.
-use game_sim::{
-    arena::HALF,
-    mobpit::{DOOR_HALF, WALL_THICKNESS},
-};
-
-pub(crate) struct WallPiece {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub depth: f64,
-}
-
-pub(crate) fn wall_pieces(open: u8) -> Vec<WallPiece> {
-    let thickness = WALL_THICKNESS as f64;
-    let segment = (HALF - DOOR_HALF) as f64 - thickness;
-    let off = DOOR_HALF as f64 + segment / 2.0;
-    let out = HALF as f64 + thickness / 2.0;
-    let mut pieces = Vec::with_capacity(12);
-    for side in [-1.0, 1.0] {
-        let open_h = open & (if side > 0.0 { 4 } else { 8 }) != 0;
-        let open_v = open & (if side > 0.0 { 1 } else { 2 }) != 0;
-        for along in [-1.0, 1.0] {
-            if !open_h {
-                pieces.push(WallPiece {
-                    x: along * off,
-                    y: side * out,
-                    width: segment,
-                    depth: thickness,
-                });
-            }
-            if !open_v {
-                pieces.push(WallPiece {
-                    x: side * out,
-                    y: along * off,
-                    width: thickness,
-                    depth: segment,
-                });
-            }
-            pieces.push(WallPiece {
-                x: side * out,
-                y: along * out,
-                width: thickness,
-                depth: thickness,
-            });
-        }
-    }
-    pieces
-}
+pub(crate) use game_sim::mobpit::meadow::{wall_pieces, WallPiece};
+#[cfg(test)]
+use game_sim::{arena::HALF, mobpit::WALL_THICKNESS};
 
 #[cfg(test)]
 mod tests {

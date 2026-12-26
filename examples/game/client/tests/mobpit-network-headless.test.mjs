@@ -48,17 +48,23 @@ test('Mob Pit network panel: exact prediction, NetSim on celld rooms, interest r
 		assert.deepEqual(stateFromFields(client.predictor.authoritative()), authoritative, 'the ghost is the replica');
 
 		// A jump: up and down, predicted exactly too.
-		let apex = 0;
+		const takeoff = client.predictor.predicted().z;
+		let apex = takeoff;
 		for (let i = 0; i < 30; i += 1) {
 			client.sendInput({ mx: 40, my: 0, buttons: i < 3 ? BUTTON.jump : 0 });
 			apex = Math.max(apex, client.predictor.predicted().z);
 			await sleep(1000 / 30);
 		}
-		assert.ok(apex > 1, `jumped (apex ${apex})`);
+		assert.ok(apex - takeoff > 1, `jumped from ${takeoff} to ${apex}`);
 		const landed = stateFromFields(client.predictor.predicted());
 		await until(() => client.predictor.pending.length === 0, 5_000, 'acks');
 		assert.deepEqual(stateFromFields(client.authority.replica.get(hello.entity).fields), landed, 'the jump agrees bit for bit');
-		assert.equal(landed.z, 0, 'back on the floor');
+		const floor = pit.pures.floorPatch({
+			seed: hello.seed, roomX: hello.roomX, roomY: hello.roomY,
+			x: landed.x, y: landed.y, radius: 0, rings: 1, segments: 4
+		})[0];
+		assert.equal(landed.vz, 0, 'jump has settled');
+		assert.ok(Math.abs(landed.z - floor) < 0.001, `landed at ${landed.z}, local floor ${floor}`);
 
 		// NetSim: the rooms' setting raises the RTT through celld.
 		const connection = client.authority.connection;

@@ -13,7 +13,7 @@ export async function startSceneBrowser() {
 	let browser;
 	try {
 		process.env.GAME_CODEGEN = 'external';
-		vite = await createServer({ root: CLIENT, server: { host: '127.0.0.1', port, strictPort: true }, logLevel: 'warn' });
+		vite = await createServer({ root: CLIENT, cacheDir: 'node_modules/.vite-three-scene-browser', server: { host: '127.0.0.1', port, strictPort: true }, logLevel: 'warn' });
 		await vite.listen();
 		const args = ['--enable-unsafe-webgpu'];
 		if (process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1') args.push('--use-gl=angle', '--use-angle=swiftshader');

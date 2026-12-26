@@ -16,7 +16,7 @@ import { isMob, mobFields, PIT_RULES, playerFields } from '../src/generated/mobp
 import { createMobPitClient } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage, sleep, until } from './helpers/demo-server.mjs';
-import { startPit } from './helpers/mobpit.mjs';
+import { mobCentreHeight, startPit } from './helpers/mobpit.mjs';
 
 /**
  * Loose arrows at the nearest rendered mob, each when the client sees a
@@ -50,7 +50,7 @@ async function volley(pit, n, compensated) {
 			.sort((a, b) => Math.hypot(a.m.x - at.x, a.m.y - at.y) - Math.hypot(b.m.x - at.x, b.m.y - at.y))[0];
 		if (mob === undefined) continue;
 		const eye = at.z + PIT_RULES.eyeHeight;
-		const mid = (PIT_RULES.mobHeights[mob.m.tier] ?? 1) / 2;
+		const mid = mobCentreHeight(pit, mob.m);
 		const d = Math.hypot(mob.m.x - at.x, mob.m.y - at.y);
 		const yaw = Math.atan2(mob.m.y - at.y, mob.m.x - at.x);
 		const pitch = Math.atan2(mid - eye, d);

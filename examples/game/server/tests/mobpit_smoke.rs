@@ -234,15 +234,17 @@ async fn facts_commit_once_and_board_rebuilds_identically() {
     // Listed by the directory once their kill events are projected.
     crawlers_settled(&world, &["guest-ana", "guest-bo"]).await;
 
-    // The board follows the directory; the replay changed nothing.
-    eventually("live board", Duration::from_secs(10), || async {
-        world.board().scores("guest-bo").await.unwrap() == (1.0, 60.0)
-    })
+    // Each crawler projects independently. Bo can appear on the board
+    // before Ana even though her kill committed first.
+    eventually(
+        "live board for Ana and Bo",
+        Duration::from_secs(10),
+        || async {
+            world.board().scores("guest-ana").await.unwrap() == (1.0, 25.0)
+                && world.board().scores("guest-bo").await.unwrap() == (1.0, 60.0)
+        },
+    )
     .await;
-    assert_eq!(
-        world.board().scores("guest-ana").await.unwrap(),
-        (1.0, 25.0)
-    );
     assert_eq!(assert_board_matches_cells(&world).await, 2);
 
     let report = world.rebuild_board().await.unwrap();

@@ -17,7 +17,8 @@ import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial.js'
 import { DynamicTexture } from '@babylonjs/core/Materials/Textures/dynamicTexture.js';
 import { Color3, Color4 } from '@babylonjs/core/Maths/math.color.js';
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector.js';
-import { MeshBuilder } from '@babylonjs/core/Meshes/meshBuilder.js';
+import { CreateBox } from '@babylonjs/core/Meshes/Builders/boxBuilder.js';
+import { CreateGround } from '@babylonjs/core/Meshes/Builders/groundBuilder.js';
 import { Scene } from '@babylonjs/core/scene.js';
 // Side effect: scene picking (pointer events) needs Ray.
 import '@babylonjs/core/Culling/ray.js';
@@ -46,8 +47,9 @@ export type Stage = Readonly<{
 	cameraForward(): { x: number; y: number };
 	/** Where the view looks, in game terms: yaw (radians from +x on the floor) and pitch (up positive; 0 in third person). */
 	aim(): { yaw: number; pitch: number };
-	/** Ease the camera target toward a game position (first person: place the eye there). */
-	follow(x: number, y: number, dtMs: number, height?: number): void;
+	/** Follow a player. The eye uses the foot elevation in first person.
+	 * The orbit target can track a separate elevation in world metres. */
+	follow(x: number, y: number, dtMs: number, height?: number, orbitHeight?: number): void;
 	/** Register a per-frame callback (after input, before render). */
 	onFrame(callback: (now: number, dtMs: number) => void): void;
 	/** Shake the view this frame: metres sideways and up, radians of roll (screen space). */
@@ -196,18 +198,21 @@ export function createStage(canvas: HTMLCanvasElement, options: StageOptions): S
 			const f = forward();
 			return { yaw: Math.atan2(f.y, f.x), pitch: view === 'first' ? -pitch : 0 };
 		},
-		follow(x, y, dtMs, height = 0) {
+		follow(x, y, dtMs, height = 0, orbitHeight = 0) {
 			if (view === 'first') {
 				eye.position.set(x, EYE_HEIGHT + height, y);
 				// Keep the orbit camera centred so switching back is seamless.
-				camera.setTarget(new Vector3(x, 0, y), false, false, true);
+				camera.setTarget(new Vector3(x, orbitHeight, y), false, false, true);
 				return;
 			}
 			const k = 1 - Math.exp(-dtMs / 120);
 			const t = camera.target;
 			// cloneAlphaBetaRadius: keep the orbit angles; the default rebuilds
 			// them from the last rendered position, undoing stick look.
-			camera.setTarget(new Vector3(t.x + (x - t.x) * k, 0, t.z + (y - t.z) * k), false, false, true);
+			camera.setTarget(
+				new Vector3(t.x + (x - t.x) * k, t.y + (orbitHeight - t.y) * k, t.z + (y - t.z) * k),
+				false, false, true
+			);
 		},
 		onFrame(callback) {
 			frameCallbacks.push(callback);
@@ -220,7 +225,7 @@ export function createStage(canvas: HTMLCanvasElement, options: StageOptions): S
 
 function createFloor(scene: Scene, half: number, step: number): void {
 	const size = half * 2;
-	const ground = MeshBuilder.CreateGround('floor', { width: size, height: size }, scene);
+	const ground = CreateGround('floor', { width: size, height: size }, scene);
 	const px = 2048;
 	const texture = new DynamicTexture('grid', { width: px, height: px }, scene, true);
 	const ctx = texture.getContext() as CanvasRenderingContext2D;
@@ -255,7 +260,7 @@ function createFloor(scene: Scene, half: number, step: number): void {
 		[half + t / 2, 0, t, size],
 		[-half - t / 2, 0, t, size]
 	] as const) {
-		const box = MeshBuilder.CreateBox('wall', { width: w, depth: d, height: h }, scene);
+		const box = CreateBox('wall', { width: w, depth: d, height: h }, scene);
 		box.position = new Vector3(x, h / 2, z);
 		box.material = wall;
 	}

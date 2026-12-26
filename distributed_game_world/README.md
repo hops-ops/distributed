@@ -13,8 +13,8 @@ crate has no renderer, networking, browser or asset-server dependency.
 | Renderer or native preview | `presentation` (default) | The above plus architecture, botany, grass, materials, horizon, weather presentation, boats, breakers, ice geometry, spectral waves, optics and sound |
 | Offline material tools | `bake` | Presentation plus PNG and JPEG input and output for the [material baker](examples/bake_materials.rs) and [seed illustrations](examples/bake_garden.rs) |
 
-Mob Pit keeps [simulation](https://github.com/hops-ops/distributed/blob/c6a51c0021d54278755a4891a005c6d4c0372468/examples/game/server/sim/Cargo.toml) small and
-enables the full library in its [renderer](https://github.com/hops-ops/distributed/blob/c6a51c0021d54278755a4891a005c6d4c0372468/examples/game/renderer/Cargo.toml).
+Mob Pit keeps [simulation](../examples/game/server/sim/Cargo.toml) small and
+enables the full library in its [renderer](../examples/game/renderer/Cargo.toml).
 Game rules stay in the host. The same seed can serve different renderers,
 quality settings and resource budgets.
 
@@ -40,10 +40,10 @@ quality settings and resource budgets.
    fields. Keep waves, wetness history and camera effects local so eviction
    cannot alter player movement or a recorded simulation.
 
-The complete adapter lives in [Mob Pit drainage](https://github.com/hops-ops/distributed/blob/c6a51c0021d54278755a4891a005c6d4c0372468/examples/game/server/sim/src/mobpit/drainage.rs).
-[Room movement](https://github.com/hops-ops/distributed/blob/c6a51c0021d54278755a4891a005c6d4c0372468/examples/game/server/sim/src/mobpit.rs) and
-[mesh generation](https://github.com/hops-ops/distributed/blob/c6a51c0021d54278755a4891a005c6d4c0372468/examples/game/renderer/src/terrain_mesh.rs) use its
-elevations. The [integration guide](https://github.com/hops-ops/distributed/blob/c6a51c0021d54278755a4891a005c6d4c0372468/examples/game/renderer/README.md#water-crossings-and-surface-interaction)
+The complete adapter lives in [Mob Pit drainage](../examples/game/server/sim/src/mobpit/drainage.rs).
+[Room movement](../examples/game/server/sim/src/mobpit.rs) and
+[mesh generation](../examples/game/renderer/src/terrain_mesh.rs) use its
+elevations. The [integration guide](../examples/game/renderer/README.md#water-crossings-and-surface-interaction)
 includes playable routes, controls and cross-room checks.
 
 ## Connecting weather, drainage and vegetation
@@ -65,7 +65,7 @@ convert the vertical axis at the host boundary.
    [`WaterField`](src/ecology/runoff.rs). Sample its bilinear surface
    and slope in tile UV coordinates. The host chooses a contact model,
    including how far to blend opposing edge derivatives. In Mob Pit the
-   authority sends [one packed water contact](https://github.com/hops-ops/distributed/blob/c6a51c0021d54278755a4891a005c6d4c0372468/examples/game/server/sim/src/mobpit/living.rs)
+   authority sends [one packed water contact](../examples/game/server/sim/src/mobpit/living.rs)
    with player state so prediction can replay the same current and ice.
 4. Survey initial fuels once with [`Woodland::new`](src/ecology/woodland.rs).
    Use `step_spatial` with rain and stage sampled per cell. Its normalized
@@ -73,7 +73,7 @@ convert the vertical axis at the host boundary.
    ignition and burning. Preserve wet cells separately from the compact
    visible scar string when persisting the simulation.
 5. The host owns authority, inputs, action deadlines and delivery between
-   rooms. The [Mob Pit adapter](https://github.com/hops-ops/distributed/blob/c6a51c0021d54278755a4891a005c6d4c0372468/examples/game/server/rooms/src/zone/landscape.rs)
+   rooms. The [Mob Pit adapter](../examples/game/server/rooms/src/zone/landscape.rs)
    advances at quarter-second boundaries, ages persisted damage on wake,
    resolves strikes, shares ice fractures and forwards embers. Its
    bounded recovery rules avoid a tick loop over an absent world.
@@ -92,7 +92,7 @@ candidate count. The [WGSL helpers](src/grass/blades.wgsl) scatter a stable
 prefix per patch and merge successive `BLADE_ROWS` at distance. The optional
 [flowering heads](src/grass/spike.rs) share one index list for rye, fescue
 and oats. Attach the selected head to its blade tip. The [Mob Pit
-adapter](https://github.com/hops-ops/distributed/blob/c6a51c0021d54278755a4891a005c6d4c0372468/examples/game/renderer/src/render/grass.rs) shows how to feed
+adapter](../examples/game/renderer/src/render/grass.rs) shows how to feed
 the same field to a compute pass and indexed meshes.
 
 Feed grounded actors with stable IDs to [`Imprint`](src/grass/contact.rs).
@@ -107,7 +107,7 @@ seeded variety. Positive IDs resolve to one of 31 crops in the
 [botanical catalog](src/botany/planting.rs). Keep deadlines and access checks
 in the host. A renderer can use the variety, remaining harvest time and
 freshly sown flag to distinguish a new seedling from regrowth on a mature
-vine. The [Mob Pit garden](https://github.com/hops-ops/distributed/blob/c6a51c0021d54278755a4891a005c6d4c0372468/examples/game/renderer/ports/weeds.md#playable-cultivation-and-recovery)
+vine. The [Mob Pit garden](../examples/game/renderer/ports/weeds.md#playable-cultivation-and-recovery)
 shares that state across players.
 
 ## Checks and authoring
@@ -120,6 +120,6 @@ cargo test -p distributed_game_world --all-features --all-targets
 cargo run -p distributed_game_world --features bake --example bake_materials -- --list
 ```
 
-See [port decisions and measurements](https://github.com/hops-ops/distributed/blob/c6a51c0021d54278755a4891a005c6d4c0372468/examples/game/renderer/ports/evaluation.md)
+See [port decisions and measurements](../examples/game/renderer/ports/evaluation.md)
 for source revisions, feature coverage and renderer-specific constraints.
 [Attributions](THIRD_PARTY_NOTICES.md) cover the upstream work.
