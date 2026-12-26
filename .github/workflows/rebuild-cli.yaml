@@ -69,7 +69,7 @@ jobs:
           args: --locked --release --package distributed_cli --bin distributed
           strip: true
 
-      - uses: houseabsolute/actions-rust-release@c44c1813a888b1d070680a3783d0ed0d8cc2b6b6 # v0.0.7
+      - uses: houseabsolute/actions-rust-release@e47c661840f938dcc4587f52ef780bf05b1e1381 # v0.0.9
         with:
           executable-name: distributed
           target: ${{ matrix.target }}
