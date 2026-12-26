@@ -38,6 +38,7 @@ mod audio;
 mod avatar;
 mod cascade;
 mod fitting;
+mod raptor;
 pub(crate) use cascade::static_cliff;
 mod clouds;
 #[path = "render/underwater/camera.rs"]
@@ -1804,6 +1805,7 @@ fn apply_pose(mesh: &mut Mesh, pose: &crate::pose::Uniforms) {
 }
 
 struct Body {
+    bird: Option<raptor::Bird>,
     avatar: Option<avatar::Avatar>,
     root: Object3D,
     mesh: Object3D,
@@ -1850,6 +1852,7 @@ struct Inner {
     rock: Arc<Material>,
     fog_program: Arc<ShaderProgram>,
     avatar_program: avatar::Programs,
+    flock: raptor::Flock,
     tint: u32,
     interest_geom: Arc<BufferGeometry>,
     mob_round: [[Arc<BufferGeometry>; 3]; 2],
@@ -1907,6 +1910,7 @@ impl Inner {
         let mut gpu = GpuApp::mount_with_pixel_limit(canvas, config, habitats.then_some(2_304_000))
             .await
             .map_err(|err| err.to_string())?;
+        let flock = raptor::Flock::new(&gpu, habitats).await?;
         let avatar_program = avatar::Programs::new(&gpu, habitats).await?;
         let fog_program = Arc::new(
             gpu.compile_output_shader(RADIAL_FOG)
@@ -1960,6 +1964,7 @@ impl Inner {
             rock: Arc::new(Material::Phong(rock)),
             fog_program,
             avatar_program,
+            flock,
             tint: 0,
             interest_geom,
             mob_round,
@@ -2807,6 +2812,7 @@ impl Inner {
                 entity.k.clone(),
                 Body {
                     avatar: None,
+                    bird: None,
                     root,
                     mesh,
                     nose,
@@ -3147,6 +3153,8 @@ impl Inner {
                 },
             )?;
         }
+        self.flock
+            .sync(&mut self.gpu, body, &entity, near && !ghost, dt_ms * 0.001)?;
         let face = entity.face as f64;
         if let Some(nose) = body.nose {
             let node = self
@@ -4632,6 +4640,12 @@ struct Drawn {
     kind: String,
     #[serde(default)]
     avatar: u8,
+    #[serde(default)]
+    pet: u8,
+    #[serde(default)]
+    pet_flight: u32,
+    #[serde(default)]
+    pet_level: u16,
     #[serde(default)]
     look: Option<u32>,
     #[serde(default)]

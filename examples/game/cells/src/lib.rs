@@ -71,8 +71,8 @@ use distributed_game::world::content_rollout::{CONTENT_ADMIN_ROLE, CONTENT_ROLLO
 use distributed_game::world::zone_activity::ZONE_ACTIVITY_KIND;
 use distributed_game::FactStamp;
 use mobpit_crawler::{
-    Crawler, LootItem, MobKilledArgs, RecordKill, SaveCharacter, SaveCondition, CRAWLER_KIND,
-    MOB_KILLED_EVENT, PRESENCE_KIND,
+    Crawler, LootItem, MobKilledArgs, RecordKill, SaveCharacter, SaveCompanion, SaveCondition,
+    CRAWLER_KIND, MOB_KILLED_EVENT, PRESENCE_KIND,
 };
 use mobpit_tiers::{
     mount_borough, mount_city, mount_hood, Borough, BoroughRead, City, CityRead, Hood, HoodRead,
@@ -276,6 +276,8 @@ async fn read_crawler(cell: &AggregateCell<Crawler>) -> std::result::Result<Valu
             "revision": c.revision, "look": c.look, "gear": c.gear, "physique": c.physique,
             "marked_ms":c.marked_ms, "marks":c.marks, "cloth":c.cloth, "armor":c.armor, "pieces": c.pieces,
             "wear_version":c.wear_version,
+            "companion": c.companion, "companion_stamp": c.companion_stamp,
+            "companion_ready_ms": c.companion_ready_ms,
             "version": c.version(),
         })),
         "kills": kills,
@@ -329,6 +331,7 @@ impl DurableObject for CrawlerCell {
         let cell = aggregate(state, &env, "CRAWLER", 100, |cell| {
             cell.mount(RecordKill)
                 .mount(SaveCharacter)
+                .mount(SaveCompanion)
                 .mount(SaveCondition)
                 .mount(LootItem)
         });

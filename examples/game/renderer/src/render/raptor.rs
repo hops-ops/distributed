@@ -1,0 +1,269 @@
+//! A single indexed mesh per bird, shared by all nearby owners. The bird
+//! lives under the body root, independent of equipment and first-person hide.
+use super::*;
+use distributed_game_three::three_rs_wasm::{
+    material::MeshStandardMaterial, shadow::ShadowProgram,
+};
+
+pub(super) struct Flock {
+    material: Arc<Material>,
+    shapes: [Option<Arc<BufferGeometry>>; 2],
+}
+
+pub(super) struct Bird {
+    node: Object3D,
+    kind: u8,
+    heading: f64,
+    phase: f64,
+    age: f64,
+    offset: Vector3,
+    rest: f64,
+    fold: f64,
+}
+
+impl Flock {
+    pub async fn new(gpu: &GpuApp, habitats: bool) -> Result<Self, String> {
+        let color = ShaderProgram::with_surface(
+            gpu.renderer(),
+            concat!(
+                include_str!("raptor.wgsl"),
+                "\n",
+                include_str!("raptor-color.wgsl")
+            ),
+            include_str!("raptor-surface.wgsl"),
+            include_str!("raptor-output.wgsl"),
+            &[],
+            &[],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let mut mat = MeshStandardMaterial::default();
+        mat.properties.vertex_program = Some(Arc::new(color));
+        mat.properties.side = Side::Double;
+        mat.properties.vertex_colors = true;
+        if habitats {
+            let shadow = ShadowProgram::new(
+                gpu.renderer(),
+                concat!(
+                    include_str!("raptor.wgsl"),
+                    "\nfn shade(s:VertexOut,c:vec4<f32>)->vec4<f32>{return c;}"
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            mat.properties.shadow_program = Some(Arc::new(shadow));
+        }
+        Ok(Self {
+            material: Arc::new(Material::Standard(mat)),
+            shapes: Default::default(),
+        })
+    }
+
+    pub fn sync(
+        &mut self,
+        gpu: &mut GpuApp,
+        body: &mut Body,
+        e: &Drawn,
+        visible: bool,
+        dt: f64,
+    ) -> Result<(), String> {
+        let kind = if visible && !e.dead && e.drive == 0 && e.kind == "player" {
+            e.pet
+        } else {
+            0
+        };
+        if body.bird.as_ref().is_some_and(|bird| bird.kind != kind) {
+            if let Some(old) = body.bird.take() {
+                gpu.dispose(old.node).map_err(|e| e.to_string())?;
+            }
+        }
+        if !(1..=2).contains(&kind) {
+            return Ok(());
+        }
+        if body.bird.is_none() {
+            let slot = &mut self.shapes[usize::from(kind - 1)];
+            if slot.is_none() {
+                let model = crate::raptor::Plumage::build(kind == 2);
+                let mut mesh = mesh_from(model.positions, model.uv, model.indices)?;
+                set_colors(&mut mesh, model.colors)?;
+                *slot = Some(Arc::new(mesh));
+            }
+            let shape = slot.as_ref().ok_or("missing plumage")?;
+            let node = gpu
+                .spawn_with_material(
+                    body.root,
+                    Arc::clone(shape),
+                    Arc::clone(&self.material),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            let phase = e.k.bytes().fold(0u8, u8::wrapping_add) as f64 * 0.11;
+            body.bird = Some(Bird {
+                node,
+                kind,
+                heading: f64::from(e.face),
+                phase,
+                age: phase,
+                offset: Vector3::ZERO,
+                rest: 0.,
+                fold: 0.,
+            });
+        }
+        if let Some(bird) = &mut body.bird {
+            let socket = body
+                .avatar
+                .as_ref()
+                .filter(|a| a.visible)
+                .map(|a| a.perch(gpu.scene_mut(), body.root))
+                .transpose()?;
+            bird.fly(gpu, e, dt.clamp(0., 0.15), socket)?;
+        }
+        Ok(())
+    }
+}
+
+impl Bird {
+    fn fly(
+        &mut self,
+        gpu: &mut GpuApp,
+        e: &Drawn,
+        dt: f64,
+        socket: Option<Vector3>,
+    ) -> Result<(), String> {
+        let [state, x, y, z] = e.pet_flight.to_le_bytes();
+        let action = state >> 5;
+        let t = 1. - f64::from(state & 31) / 30.;
+        let dive = action == 1 || action == 2;
+        let arc = (std::f64::consts::PI * t).sin().powi(2);
+        let reach = if dive { arc } else { 0. };
+        let speed = f64::from(e.vx.hypot(e.vy));
+        let resting = socket.is_some()
+            && speed < 0.09
+            && action == 0
+            && !e.airborne
+            && e.travel & game_sim::mobpit::living::MODE == 0
+            && e.swing == 0
+            && e.shot == 0
+            && e.defense == 0;
+        self.rest = if resting { self.rest + dt } else { 0. };
+        self.fold = (self.fold + dt * if self.rest > 3.2 { 1.09 } else { -4.7 }).clamp(0., 1.);
+        let perched = self.fold * self.fold * (3. - 2. * self.fold);
+        let cruise = (speed / 5.).min(1.);
+        let owl = self.kind == 2;
+        let beat = if owl { 3.15 } else { 3.85 };
+        self.phase = (self.phase + dt * std::f64::consts::TAU * (beat - 1.1 * cruise))
+            % std::f64::consts::TAU;
+        let (s, c) = self.phase.sin_cos();
+        // Alternate downstrokes with glides while keeping pace.
+        // Dives tuck the wings until the last flare.
+        let lift = (self.age * 2.1).sin() + 0.34 * (self.age * 3.13).cos();
+        let glide = cruise * (lift + 0.47).clamp(0., 1.);
+        let beat_strength = (1. - 0.42 * cruise) * (1. - 0.95 * glide) * (1. - 0.72 * reach);
+        let angle = f64::from(e.face);
+        let forward = Vector3::new(angle.cos(), 0., -angle.sin());
+        let right = Vector3::new(angle.sin(), 0., angle.cos());
+        // Hover off the sword side, falling behind as the owner accelerates.
+        let drift = (self.age * 1.35).sin();
+        let bank = (self.age * 0.73).sin() * (1. - cruise);
+        let trail = right * (1.31 + drift * 0.14) - forward * (0.09 + 0.64 * cruise - bank * 0.82)
+            + Vector3::new(0., 1.83 + 0.089 * (self.age * 2.2).sin(), 0.);
+        let ease = 1. - (-5.4 * dt).exp();
+        self.offset = if self.offset == Vector3::ZERO {
+            trail
+        } else {
+            self.offset + (trail - self.offset) * ease
+        };
+        self.age += dt;
+        let impact = Vector3::new(x as i8 as f64, z as i8 as f64, -(y as i8 as f64)) * 0.1;
+        let dest = impact + Vector3::new(0., 0.2, 0.);
+        let path = dest - self.offset;
+        let look = if dive && t < 0.57 {
+            path
+        } else if dive {
+            -path
+        } else if action == 3 {
+            -self.offset
+        } else {
+            forward - right * (bank * 0.62 * (1. - perched))
+        };
+        let turn = -look.z.atan2(look.x) - self.heading;
+        let delta = turn.sin().atan2(turn.cos());
+        self.heading += delta * (1. - (-(if dive { 18. } else { 5. }) * dt).exp());
+        let pitch = 0.135 * (1. - cruise) + 0.047 * c
+            - 0.57 * (t * std::f64::consts::TAU).sin() * f64::from(dive);
+        let pitch = pitch + (0.61 - pitch) * perched;
+        let roll = (delta * 0.36).clamp(-0.59, 0.59) * (1. - perched);
+        let node = gpu
+            .scene_mut()
+            .get_mut(self.node)
+            .map_err(|e| e.to_string())?;
+        node.position = self.offset
+            + path * reach
+            + Vector3::new(
+                0.,
+                0.052 * s * beat_strength
+                    + if dive {
+                        0.46 * (2. * std::f64::consts::PI * t).sin().powi(2)
+                    } else {
+                        arc * 0.38
+                    },
+                0.,
+            );
+        // The toes come forward as the breast pitches up. Align them
+        // with the animated shoulder when the wings are fully tucked.
+        let pad = socket.unwrap_or(self.offset) + right * 0.037 - forward * 0.05
+            + Vector3::new(0., 0.234, 0.);
+        node.position += (pad - node.position) * perched
+            + Vector3::new(0., 0.23 * (std::f64::consts::PI * perched).sin(), 0.);
+        node.scale = Vector3::splat(0.83);
+        node.quaternion = Quaternion::from_rotation_y(self.heading)
+            * Quaternion::from_rotation_z(pitch)
+            * Quaternion::from_rotation_x(roll);
+        node.cast_shadow = true;
+        node.receive_shadow = true;
+        node.matrix_world_needs_update = true;
+        let mut pose = crate::pose::Uniforms::default();
+        pose[0] = [
+            0.16 + 0.79 * s * beat_strength,
+            -0.58 * c * beat_strength - 0.16,
+            0.19 * c.max(0.) + 0.44 * reach,
+            -0.53 * c * beat_strength,
+        ]
+        .map(|v| v as f32);
+        // Short glances separated by holds. The head levels out and
+        // fixes on the target as soon as a strike begins.
+        let scan = (self.age * 1.39).sin() + 0.56 * (self.age * 2.42).cos();
+        let glance = (2.1 * scan).tanh() * (1. - 0.72 * cruise) * f64::from(!dive);
+        pose[1] = [
+            0.12 + 0.13 * c * (1. - perched),
+            1. - 0.45 * cruise + 0.25 * reach - 0.69 * perched,
+            -0.93 + 1.28 * reach + 0.57 * perched,
+            (if owl { 0.98 } else { 0.47 }) * glance,
+        ]
+        .map(|v| v as f32);
+        let glow = match action {
+            2 => [1., 0.31, 0.038],
+            3 => [0.08, 0.94, 0.73],
+            _ => [0.; 3],
+        };
+        pose[2] = [
+            glow[0] * arc as f32,
+            glow[1] * arc as f32,
+            glow[2] * arc as f32,
+            t as f32,
+        ];
+        pose[3] = [
+            pitch as f32,
+            f32::from(owl),
+            perched as f32,
+            f32::from(e.pet_level),
+        ];
+        let interval = if owl { 4.77 } else { 3.62 };
+        let blink = (1. - ((self.age % interval) - 0.14).abs() / 0.112).max(0.);
+        pose[4] = [(blink * f64::from(!dive)) as f32, 0., 0., 0.];
+        if let NodeKind::Mesh(m) = &mut node.kind {
+            apply_pose(m, &pose);
+        }
+        Ok(())
+    }
+}

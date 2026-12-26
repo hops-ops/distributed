@@ -141,6 +141,31 @@ pub(super) fn unpack(
     Transfer,
     Option<super::wardrobe::Ticket>,
     Option<super::condition::Ticket>,
+    super::companion::Bond,
+) {
+    if let Ok(ticket) = from_bytes::<super::companion::Handoff>(carried) {
+        let actor = ticket.actor;
+        let mut transfer = from_fight(actor.fight);
+        if let Some(s) = transfer.0.as_mut().filter(|s| s.drive != 0) {
+            s.dents = actor.dents;
+        }
+        return (
+            transfer,
+            actor.wardrobe,
+            Some(actor.condition),
+            ticket.bond.validated(),
+        );
+    }
+    let (transfer, outfit, condition) = unpack_legacy(carried);
+    (transfer, outfit, condition, Default::default())
+}
+
+fn unpack_legacy(
+    carried: &[u8],
+) -> (
+    Transfer,
+    Option<super::wardrobe::Ticket>,
+    Option<super::condition::Ticket>,
 ) {
     if let Ok(ticket) = from_bytes::<super::VehicleHandoff>(carried) {
         let mut transfer = from_fight(ticket.fight);
@@ -313,7 +338,7 @@ mod tests {
         // Original wire suffix, all single-byte values. Current look, gear,
         // revision, kills, then the pending flag and requested look and gear.
         bytes.extend([3, 22, 7, 4, 1, 5, 9]);
-        let ((position, credits, combat, _, _, carried), outfit, wear) = unpack(&bytes);
+        let ((position, credits, combat, _, _, carried), outfit, wear, _) = unpack(&bytes);
         assert_eq!(position, Some(state));
         assert!(credits.is_some());
         assert_eq!(combat.unwrap().hp, 29);
@@ -362,12 +387,28 @@ mod tests {
             wardrobe: Some(from_bytes(&[3, 22, 40, 7, 4, 3, 1, 5, 9, 80]).unwrap()),
             condition: Default::default(),
         };
-        let (arrival, outfit, kit) = unpack(&to_bytes(&ticket));
+        let (arrival, outfit, kit, _) = unpack(&to_bytes(&ticket));
         assert_eq!(
             to_bytes(&outfit.unwrap()),
             [3, 22, 40, 7, 4, 3, 1, 5, 9, 80]
         );
         assert_eq!(arrival.0, Some(state));
+        assert!(kit.is_some());
+
+        let mut bond = super::super::companion::Bond::default();
+        bond.kind = 2;
+        bond.cooldown = 211;
+        let carried = super::super::companion::Handoff {
+            actor: ticket,
+            bond,
+        };
+        let (arrival, outfit, kit, companion) = unpack(&to_bytes(&carried));
+        assert_eq!(companion, bond);
+        assert_eq!(arrival.0, Some(state));
+        assert_eq!(
+            to_bytes(&outfit.unwrap()),
+            [3, 22, 40, 7, 4, 3, 1, 5, 9, 80]
+        );
         assert!(kit.is_some());
     }
 

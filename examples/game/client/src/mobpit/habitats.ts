@@ -503,6 +503,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		},
 		room: heading.room,
 		flight: heading.flight,
+		companion: (kind: number, flight: number) => sound.companion(kind, flight),
 		exploring: () => explore.checked,
 		weather(live: number, view: HabitatRenderer, info?: ExpeditionInfo) {
 			if (renderer !== view) {

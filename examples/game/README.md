@@ -583,6 +583,27 @@ to guard, or press just before a slam to parry. Use **E** with a movement
 direction to dodge. The room resolves hits and carries combo and defense
 timers through doorways.
 
+**Companions in WebGPU.** Press **4** or click **Call hawk** above the
+XP bar. Press it again for the owl, then again to recall. A bird flies
+beside you, settles on your shoulder after a few seconds on foot and takes
+off when you move. It waits while you drive or respawn. Press **5** or
+click the ability to use it. Both birds share a 12-second cooldown.
+
+| Bird | Automatic attack at level 1 | Ability at level 1 | Unlock at level 2 |
+| --- | --- | --- | --- |
+| Ember, red-tailed hawk | Talons deal 6 damage every 2 s | Stoop dives for 22 damage and starts combat | +5 damage against enemies at or below one third HP |
+| Rime, snowy owl | Silent Rush deals 4 damage every 2.5 s | Mend restores up to 18 HP | Interrupts a non-boss enemy winding up a slam |
+
+Attack or fire to have the bird assist for five seconds. It chooses the
+nearest visible enemy within 8 m on your floor. A wall, a missed dive
+or a room crossing can break contact. The room credits the bird's damage,
+loot and kills to you. Both companions share your Crawler level and XP.
+Each level through 13 adds one damage to automatic strikes and two points
+to Stoop or Mend. The choice and cooldown persist with your character.
+Other WebGPU players see the same companion. Turn on **Sound** in Habitats
+to hear your bird's call and wing rush. The Babylon page has no bird
+controls or models.
+
 **Jumping** is part of the predicted step: Mob Pit's state is the Arena
 capsule plus a height (`PitState`: `z`, `vz`; take-off 8.5 m/s, gravity
 24 m/s², ≈ 1.5 m up, ≈ 0.7 s in the air), predicted in WASM and

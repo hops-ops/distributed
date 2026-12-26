@@ -250,8 +250,21 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			}
 		};
 		await waitForGame(page);
+		const companion = await page.evaluate(() => !!window.mobpit.renderer);
+		if (companion) {
+			await page.keyboard.press('Digit4');
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 1);
+		}
 		await page.reload();
 		await waitForGame(page);
+		if (companion) {
+			// Restored from the account on a new page without a guest identity.
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 1);
+			await page.keyboard.press('Digit4');
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 2);
+			await page.keyboard.press('Digit4');
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 0);
+		}
 		// The SvelteKit player stats use the signed-in GraphQL identity.
 		await page.locator('.player-data summary').click();
 		await page.getByTestId('xp').waitFor();

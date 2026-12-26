@@ -43,6 +43,10 @@ pub(super) struct Travel {
 }
 
 impl Travel {
+    pub(super) fn right_arm(&self) -> Object3D {
+        self.sides[1].arm
+    }
+
     pub(super) fn new(scene: &Scene, nodes: &[Object3D]) -> Result<Self, String> {
         let find = |name: &str| {
             nodes

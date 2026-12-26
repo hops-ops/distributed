@@ -206,6 +206,15 @@ pub struct PlayerView {
     /// Only the currently visible garments and equipment.
     #[correct(replace)]
     pub wear: u32,
+    /// 0 recalled, 1 hawk, 2 owl.
+    #[correct(replace)]
+    pub pet: u8,
+    /// Whole seconds remaining, rounded up.
+    #[correct(replace)]
+    pub pet_cd: u8,
+    /// Little-endian bytes: action and ticks, then signed XYZ in decimetres.
+    #[correct(replace)]
+    pub pet_flight: u32,
 }
 
 /// A mob (dead mobs are not replicated).
@@ -735,6 +744,9 @@ pub enum PitMessage {
         look: u32,
         gear: u32,
         physique: u32,
+        companion: u8,
+        companion_stamp: u64,
+        companion_ready_ms: u64,
         wear_version: u32,
         marked_ms: u64,
         marks: u32,
@@ -1404,6 +1416,7 @@ struct Player {
     pull: Option<(u16, u64)>,
     melee: melee::Melee,
     wardrobe: wardrobe::Wardrobe,
+    pet: companion::Companion,
     condition: condition::Condition,
     dead_until: Option<u64>,
     level: u32,
@@ -1880,6 +1893,9 @@ impl MobPit {
                 if let Some(part) = input.fitting() {
                     p.wardrobe.fit(ctx, *id, part);
                 }
+                if let Some(order) = input.companion() {
+                    p.pet.order(order);
+                }
                 if input.ready() {
                     self.encounter.ask(*id);
                 }
@@ -2172,24 +2188,33 @@ impl MobPit {
             }
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
-                if state.drive != 0 && state.dents != 0 {
-                    ctx.handoff(
-                        player,
-                        &target,
-                        &VehicleHandoff {
-                            fight: MeleeHandoff {
-                                seam: SeamHandoff {
-                                    player: carried,
-                                    fractures,
-                                },
-                                melee: p.melee,
+                let with_bird = p.pet.bond != companion::Bond::default();
+                if with_bird || (state.drive != 0 && state.dents != 0) {
+                    let actor = VehicleHandoff {
+                        fight: MeleeHandoff {
+                            seam: SeamHandoff {
+                                player: carried,
+                                fractures,
                             },
-                            wardrobe: p.wardrobe.ticket(),
-                            condition: p.condition.ticket(),
-                            dents: state.dents,
+                            melee: p.melee,
                         },
-                    )
-                    .is_ok()
+                        wardrobe: p.wardrobe.ticket(),
+                        condition: p.condition.ticket(),
+                        dents: state.dents,
+                    };
+                    if with_bird {
+                        ctx.handoff(
+                            player,
+                            &target,
+                            &companion::Handoff {
+                                actor,
+                                bond: p.pet.bond,
+                            },
+                        )
+                        .is_ok()
+                    } else {
+                        ctx.handoff(player, &target, &actor).is_ok()
+                    }
                 } else if let Some(wardrobe) = p.wardrobe.ticket() {
                     ctx.handoff(
                         player,
@@ -2764,6 +2789,7 @@ impl MobPit {
                 id: entity,
                 principal,
                 wardrobe: wardrobe::Wardrobe::new(&name),
+                pet: Default::default(),
                 condition: condition::Condition::default(),
                 name,
                 state,
@@ -2814,6 +2840,7 @@ impl MobPit {
     }
 }
 
+mod companion;
 mod condition;
 mod cross;
 mod encounter;
@@ -3008,7 +3035,7 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let ((state, credits, combat, approach, fractures, melee), ticket, condition) =
+        let ((state, credits, combat, approach, fractures, melee), ticket, condition, bond) =
             transfer::unpack(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
@@ -3054,6 +3081,7 @@ impl Zone for MobPit {
         self.admit(ctx, player, at, combat);
         if let Some(p) = self.players.get_mut(&player) {
             p.approach = approach;
+            p.pet.bond = bond;
             p.melee = melee;
             if let Some(ticket) = ticket {
                 p.wardrobe.arrive(ctx, player, ticket);
@@ -3154,6 +3182,7 @@ impl Zone for MobPit {
         // the shooters were shown), then the melee swings.
         self.resolve_fires(ctx);
         self.resolve_swings(ctx, swings);
+        self.step_companions(ctx);
         self.advance_ruin(ctx);
         self.step_encounter(ctx);
         self.step_mobs(ctx);
@@ -3244,6 +3273,9 @@ impl Zone for MobPit {
                 look,
                 gear,
                 physique,
+                companion,
+                companion_stamp,
+                companion_ready_ms,
                 wear_version,
                 marked_ms,
                 marks,
@@ -3257,6 +3289,12 @@ impl Zone for MobPit {
                 };
                 if let Some(p) = self.players.get_mut(&id) {
                     p.level = p.level.max(level);
+                    p.pet.load(
+                        companion,
+                        companion_stamp,
+                        companion_ready_ms,
+                        ctx.unix_ms(),
+                    );
                     p.condition.load(
                         condition::Record {
                             wear_version,
@@ -3345,6 +3383,9 @@ impl Zone for MobPit {
     }
 
     fn on_fact_settled(&mut self, ctx: &mut Ctx<'_, Self>, settlement: FactSettlement) {
+        if settlement.is::<mobpit_crawler::SaveCompanionInput>() {
+            return;
+        }
         if settlement.is::<mobpit_crawler::SaveConditionInput>() {
             self.settle_condition(ctx, settlement);
             return;
@@ -3614,6 +3655,9 @@ impl Project<PlayerView> for Player {
                 physique: self.wardrobe.current.physique,
                 condition: self.condition.body(),
                 wear: self.condition.visible(self.wardrobe.kit()),
+                pet: self.pet.bond.kind,
+                pet_cd: self.pet.bond.cooldown.div_ceil(30) as u8,
+                pet_flight: self.pet.flight(),
             },
         ))
     }
