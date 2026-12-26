@@ -75,6 +75,8 @@ jobs:
           # The SvelteKit leaderboard is the Redis board (GraphQL board roots).
           REDIS_URL: redis://127.0.0.1:6379
           MOBPIT_FLEET_REQUIRED: "1"
+          MOBPIT_WEBGPU_SWIFTSHADER: "1"
+          MOBPIT_WEBGPU_REQUIRED: "1"
           # Every process the tests start (each celld node, `celld dev`, the
           # game and services servers, the SvelteKit app) streams its output
           # here, one time-stamped file each; so do both test runs, and a door

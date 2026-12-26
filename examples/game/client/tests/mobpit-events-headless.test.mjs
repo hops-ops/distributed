@@ -79,10 +79,20 @@ test('a borough schedules a world event, affects its rooms and restores the even
 			const t = await pitApi.tiers('pit.0.0').catch(() => undefined);
 			return t?.boroughs.find((b) => b.borough === '0.0');
 		}, 15_000, 'unnamed borough reads its own stream');
-		// The original timer must survive. A new event of the same kind
-		// would have a different deadline.
-		assert.equal(restored.event, w.event);
-		assert.equal(restored.eventUntilMs, w.eventUntilMs);
+		// A slow restart can outlive the invasion. Require either its
+		// original timer or proof that the same cycle advanced.
+		if (Date.now() < w.eventUntilMs || restored.event === w.event) {
+			assert.equal(restored.event, w.event);
+			assert.equal(restored.eventUntilMs, w.eventUntilMs);
+		} else {
+			if (!restored.event) assert.equal(restored.eventUntilMs, 0);
+			const next = restored.event ? restored : await eventually(async () => {
+				const t = await pitApi.tiers('pit.0.0');
+				return t.boroughs.find((b) => b.borough === '0.0' && b.event);
+			}, 45_000, 'the recovered borough schedules its next event');
+			assert.ok(['frenzy', 'blessing'].includes(next.event));
+			assert.ok(next.eventUntilMs > w.eventUntilMs);
+		}
 	} finally {
 		for (const c of clients) c.close();
 		await server.stop();
