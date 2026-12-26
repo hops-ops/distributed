@@ -241,6 +241,10 @@ pub fn validate_mmr(field: &str, value: f64) -> Result<f64, String> {
 
 /// Round to 1e-6 so domain-event JSON stays canonical across a serde round-trip.
 pub fn canonical_f64(value: f64) -> f64 {
+    // At this magnitude the value already has no fractional bits.
+    if value.abs() >= (1_u64 << 52) as f64 {
+        return value;
+    }
     (value * 1_000_000.0).round() / 1_000_000.0
 }
 
@@ -259,17 +263,25 @@ pub fn validate_join_code(value: &str) -> Result<String, String> {
     Ok(trimmed)
 }
 
+fn shard_component(field: &str, value: &str) -> Result<String, String> {
+    let value = require_id(field, value)?;
+    if value.contains(':') {
+        return Err(format!("{field} must not contain the shard separator"));
+    }
+    Ok(value)
+}
+
 /// Composite cell shard for a matchmaking pool: `{game_mode}:{region}`.
 pub fn pool_shard(game_mode: &str, region: &str) -> Result<String, String> {
-    let game_mode = require_id("game_mode", game_mode)?;
-    let region = require_id("region", region)?;
+    let game_mode = shard_component("game_mode", game_mode)?;
+    let region = shard_component("region", region)?;
     Ok(format!("{game_mode}:{region}"))
 }
 
 /// Composite cell shard for a skill rating: `{player_id}:{ladder_id}`.
 pub fn rating_shard(player_id: &str, ladder_id: &str) -> Result<String, String> {
-    let player_id = require_id("player_id", player_id)?;
-    let ladder_id = require_id("ladder_id", ladder_id)?;
+    let player_id = shard_component("player_id", player_id)?;
+    let ladder_id = shard_component("ladder_id", ladder_id)?;
     Ok(format!("{player_id}:{ladder_id}"))
 }
 
@@ -382,6 +394,18 @@ mod tests {
         assert_eq!(pool_shard("ranked", "us-east").unwrap(), "ranked:us-east");
         assert_eq!(rating_shard("p1", "season-1").unwrap(), "p1:season-1");
         assert!(pool_shard("ranked mode", "us-east").is_err());
+        for (first, second) in [("a:b", "c"), ("a", "b:c")] {
+            assert!(pool_shard(first, second).is_err());
+            assert!(rating_shard(first, second).is_err());
+        }
+    }
+
+    #[test]
+    fn finite_ratings_stay_finite_after_rounding() {
+        for n in [f64::MAX, f64::MIN, 1500.0] {
+            assert_eq!(validate_mmr("rating", n).unwrap(), n);
+        }
+        assert_eq!(validate_mmr("rating", 1.12345678).unwrap(), 1.123457);
     }
 
     #[test]
