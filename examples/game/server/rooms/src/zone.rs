@@ -1863,9 +1863,10 @@ impl MobPit {
                     // Other driven vehicles are authoritative, just as other
                     // players are. Test the same footprints as parked traffic.
                     if let Some(v) = Vehicle::of(p.state) {
+                        let from = Vehicle::of(before);
                         if traffic
                             .iter()
-                            .any(|(other, hull)| other != id && v.overlaps(*hull))
+                            .any(|(other, hull)| other != id && v.blocked_by(from, *hull))
                         {
                             p.state = rooms::canonicalize(MoveState {
                                 vx: 0.,

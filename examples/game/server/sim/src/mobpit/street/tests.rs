@@ -61,7 +61,7 @@ fn all_district_bays_are_accessible_unique_and_fit_their_street() {
                 let index = v.drive.id() as usize;
                 assert!(!std::mem::replace(&mut seen[index], true));
                 let kind = v.drive.kind().unwrap();
-                assert!(room.clear_road(v, kind, kind.chassis()), "{i} {j} {v:?}");
+                assert!(room.clear_road(v, v, kind, kind.chassis()), "{i} {j} {v:?}");
                 let mut s = get_in(&mut room, v);
                 for _ in 0..8 {
                     s = room.step(s, controls(0, 127, 0));
@@ -246,6 +246,52 @@ fn emergency_braking_spends_speed_and_only_rear_lock_breaks_traction() {
             assert_eq!(sliding, hand && kind.enclosed(), "{kind:?}");
             assert!(!Drive(room.step(s, PitInput::default()).drive).skid());
         }
+    }
+}
+
+#[test]
+fn a_driver_meeting_an_occupied_lane_on_entry_can_back_out_but_not_drive_through() {
+    let market = RoomMovement::new(CENTRE);
+    let mut north = RoomMovement::new(PitRoomContext {
+        y: CENTRE.y + 1,
+        ..CENTRE
+    });
+    let obstacle = Vehicle {
+        drive: Drive::new(171, FRAC_PI_2, 0.),
+        x: 1.6,
+        y: -17.4,
+    };
+    assert!(obstacle.can_park());
+    north.restore_parking(&Parking(vec![obstacle]).pack());
+
+    for id in [121, 122, 123] {
+        let crossing = PitState {
+            x: obstacle.x,
+            y: 20.58,
+            vy: 8.,
+            drive: Drive::new(id, FRAC_PI_2, 0.).0,
+            travel: WHEELS,
+            ..Default::default()
+        };
+        let (_, arrival) = market.onward(crossing).unwrap();
+        assert!(Vehicle::of(arrival).unwrap().overlaps(obstacle));
+        let mut state = arrival;
+        for _ in 0..10 {
+            state = north.step(state, controls(0, 127, 0));
+            assert_eq!((state.y, state.vy), (arrival.y, 0.));
+        }
+        // Retreat through the same handoff even if the nose is still
+        // over the line when the driver's centre crosses it.
+        for _ in 0..60 {
+            state = north.step(state, controls(0, -127, 0));
+            if north.onward(state).is_some() {
+                break;
+            }
+        }
+        let (back, driver) = north.onward(state).expect("blocked at the handoff");
+        assert_eq!(back, (CENTRE.x, CENTRE.y));
+        assert!(driver.vy < 0.);
+        assert_eq!(Drive(driver.drive).id(), id);
     }
 }
 

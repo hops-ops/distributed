@@ -7,7 +7,8 @@ use distributed_game::command_sink::FactRoute;
 use distributed_game::world::watch::Watches;
 use distributed_game::HostConfig;
 use mobpit_crawler::{
-    LootItemInput, RecordKillInput, SaveCharacterInput, SaveConditionInput, CRAWLER_KIND, PRESENCE_KIND,
+    LootItemInput, RecordKillInput, SaveCharacterInput, SaveConditionInput, CRAWLER_KIND,
+    PRESENCE_KIND,
 };
 
 use crate::zone::{MobPit, PitMessage, RoomConfig};

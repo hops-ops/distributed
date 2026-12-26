@@ -213,6 +213,21 @@ impl Vehicle {
             .all(|[x, y]| x.abs().max(y.abs()) < margin)
     }
 
+    /// A handoff transfers the driver's centre. The front axle can already
+    /// be inside a vehicle that only the receiving room knew about. Reject
+    /// every new contact, but let that driver back away from an existing one.
+    /// This rule also applies when the obstruction is another player.
+    pub fn blocked_by(self, from: Option<Self>, other: Self) -> bool {
+        if !self.overlaps(other) {
+            return false;
+        }
+        let Some(start) = from else {
+            return true;
+        };
+        let distance_sq = |v: Self| (v.x - other.x).powi(2) + (v.y - other.y).powi(2);
+        distance_sq(self) <= distance_sq(start) || !start.overlaps(other)
+    }
+
     pub fn overlaps(self, other: Self) -> bool {
         let shape = self.drive.kind().unwrap().chassis();
         if (self.x - other.x).abs().max((self.y - other.y).abs()) > shape.half + 3. {
@@ -607,7 +622,7 @@ impl RoomMovement {
                 x: state.x + (next.x - state.x) * t,
                 y: state.y + (next.y - state.y) * t,
             };
-            !self.clear_road(at, kind, s)
+            !self.clear_road(v, at, kind, s)
         });
         if blocked {
             // Keep steering authority while stopped so the driver can back
@@ -624,12 +639,12 @@ impl RoomMovement {
         Some(next)
     }
 
-    fn clear_road(&self, v: Vehicle, kind: Kind, s: Chassis) -> bool {
+    fn clear_road(&self, from: Vehicle, v: Vehicle, kind: Kind, s: Chassis) -> bool {
         if self
             .parking
             .0
             .iter()
-            .any(|&p| p.drive.id() != v.drive.id() && v.overlaps(p))
+            .any(|&p| p.drive.id() != v.drive.id() && v.blocked_by(Some(from), p))
         {
             return false;
         }
