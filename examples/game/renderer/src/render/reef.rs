@@ -7,7 +7,7 @@ mod model;
 use model::School;
 
 pub(super) struct ReefRenderer {
-    fish: Arc<Material>,
+    pub(super) fish: Arc<Material>,
 }
 
 impl ReefRenderer {

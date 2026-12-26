@@ -68,6 +68,7 @@ mod tracks;
 mod traffic;
 mod tree_cover;
 mod vista;
+mod warmup;
 mod water;
 mod wildfire;
 mod wood;
@@ -3932,7 +3933,20 @@ impl Inner {
                 *intensity = std::f64::consts::PI * 0.6 * sky.light;
             }
         }
-        self.gpu.present().map_err(|err| err.to_string())?;
+        let warmup = if let Some(env) = &mut self.environment {
+            if !env.road_prepared && self.rooms.values().any(|r| !r.layout.city.is_empty()) {
+                Some(env.prepare_road(&mut self.gpu)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let result = self.gpu.present();
+        if let Some(group) = warmup {
+            self.gpu.dispose(group).map_err(|err| err.to_string())?;
+        }
+        result.map_err(|err| err.to_string())?;
         self.frames = self.gpu.frames();
         Ok(())
     }

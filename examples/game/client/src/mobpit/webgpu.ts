@@ -1199,8 +1199,9 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		);
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
-		pacing.submitted();
-		if (!document.hidden) rideTimings.drawn(!!me?.drive, performance.now());
+		const submitted = performance.now();
+		if (!document.hidden) rideTimings.drawn(!!me?.drive, submitted);
+		pacing.submitted(submitted, rideTimings.completed);
 		if (arrival?.status === 'pending') {
 			pit.reportArrivalFrame({
 				attempt: arrival.id,
@@ -1287,7 +1288,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		if (debug) {
 			const ride = rideTimings.stats();
 			if (ride.frames) {
-				hud.row('Ride maxima (ms)', `frame ${ride.frame.toFixed(0)} · draw ${ride.draw.toFixed(0)} · CPU ${ride.cpu.toFixed(0)} · ack ${ride.reply.toFixed(0)}`);
+				hud.row('Ride maxima (ms)', `frame ${ride.frame.toFixed(0)} · draw ${ride.draw.toFixed(0)} · CPU ${ride.cpu.toFixed(0)} · queue ${ride.queue.toFixed(0)} · ack ${ride.reply.toFixed(0)}`);
 			}
 			const { inFlight, latency, skipped } = pacing.stats();
 			hud.row('GPU queue', `${canvas.width}×${canvas.height} · ${inFlight} in flight · ${latency.toFixed(1)} ms · ${skipped} deferred`);

@@ -354,11 +354,17 @@ Up to twelve nearby walkers follow the world clock, wait at crossings
 and recover from impacts. Players and combatants hit by vehicles also
 take damage and knockback.
 
-Press **O** to inspect the GPU queue and the most recent ride. The four
+When a city loads, the renderer submits a single invisible triangle for
+each material used along the road to the forest and shore. These draws
+let the GPU compile the pipelines before the first drive. The temporary
+meshes are released after submission.
+
+Press **O** to inspect the GPU queue and the most recent ride. The five
 maxima measure time between animation callbacks, time between submitted
-frames, CPU time through submission and time between acknowledged inputs.
-The page also exposes these in `window.mobpit.feel().ride` in milliseconds.
-Switching tabs suspends these measurements.
+frames, CPU time through submission, time until the queue signals completion
+and time between acknowledged inputs. The page also exposes these in
+`window.mobpit.feel().ride` in milliseconds. Switching tabs suspends the
+measurements.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.
