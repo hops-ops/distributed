@@ -127,8 +127,17 @@ Open `/pit?world=habitats` after signing in for the living terrain. The server s
 from the repository root with the [renderer prerequisites](renderer/README.md)
 and Playwright Chromium installed. The command builds this checkout's JS SDK,
 server, cells, generated game client and renderer. For an existing Chromium
-installation, set `MOBPIT_CHROMIUM` to the browser executable. After setup,
-rerun just the browser tests with `cd examples/game/client && npm run test:streaming`.
+installation, set `MOBPIT_CHROMIUM` to the browser executable. After setup, rerun the browser tests from the repository root.
+
+```sh
+cd examples/game/client
+export CELLD_BIN="$(../../../scripts/celld.sh check)"
+export GAME_DEMOS_BIN="$PWD/../server/target/debug/game-demos"
+export CELLD_ESBUILD="$PWD/node_modules/.bin/esbuild"
+npm run test:streaming
+```
+
+Keep these exports for the other browser commands below.
 Rebuild the SDK after SDK edits. Both commands use temporary rooms and guests.
 The game smoke suite builds the same three-rs-wasm renderer before running
 `npm run test:arrival`. The tests require WebGPU throughout the twelve doorway
