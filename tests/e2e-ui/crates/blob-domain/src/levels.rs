@@ -5,9 +5,8 @@
 //! starting from the player (Hamiltonian path on the free-cell graph). Small grids
 //! make that check feasible.
 
-use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
-use rand::{Rng, SeedableRng};
+use rand::Rng;
 
 use crate::core::Tile;
 
@@ -32,7 +31,7 @@ pub fn demo_map() -> Vec<Vec<Tile>> {
 /// Generate a random, **solvable** level. Retries until passable or falls back
 /// to a dense no-hole grid (always solvable).
 pub fn generate_level(level_index: u32) -> Vec<Vec<Tile>> {
-    let mut rng = StdRng::from_entropy();
+    let mut rng = rand::rng();
     generate_level_with(&mut rng, level_index)
 }
 
@@ -231,6 +230,7 @@ fn hamilton_dfs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::rngs::StdRng;
     use rand::SeedableRng;
 
     #[test]

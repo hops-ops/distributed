@@ -583,8 +583,8 @@ fn read_receipt(path: &Path) -> Option<JavascriptReceipt> {
 
 fn receipt_path(project_root: &Path, package_root: &Path) -> PathBuf {
     let name = format!(
-        "{:x}.json",
-        Sha256::digest(package_root.to_string_lossy().as_bytes())
+        "{}.json",
+        crate::hex_lower(&Sha256::digest(package_root.to_string_lossy().as_bytes()))
     );
     project_root.join(".distributed/javascript").join(name)
 }
@@ -696,7 +696,7 @@ fn hash_files(root: &Path, mut files: Vec<PathBuf>) -> Result<String, LifecycleE
         hasher.update(&bytes);
         hasher.update([0]);
     }
-    Ok(format!("sha256:{:x}", hasher.finalize()))
+    Ok(format!("sha256:{}", crate::hex_lower(&hasher.finalize())))
 }
 
 fn dependency_identity(root: &Path) -> Result<String, LifecycleError> {

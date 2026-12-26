@@ -8,7 +8,7 @@ async fn separate_origin_and_client_savings() {
     use distributed::graphql::{delivery::GatewayVersionStore, IdentityConfig, OidcConfig};
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     use rsa::{pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts, RsaPrivateKey, RsaPublicKey};
-    let private = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
+    let private = RsaPrivateKey::new(&mut rand::rng(), 2048).unwrap();
     let public = RsaPublicKey::from(&private);
     let encoding = EncodingKey::from_rsa_pem(
         private
@@ -18,7 +18,7 @@ async fn separate_origin_and_client_savings() {
     )
     .unwrap();
     let jwks=json!({"keys":[{"kty":"RSA","kid":"live-test","alg":"RS256","use":"sig",
-        "n":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),"e":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.e().to_bytes_be())}]}).to_string();
+        "n":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.n().to_be_bytes_trimmed_vartime()),"e":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.e().to_be_bytes_trimmed_vartime())}]}).to_string();
     let token = |subject: &str| {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

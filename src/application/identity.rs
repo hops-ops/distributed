@@ -93,7 +93,7 @@ pub fn sha256_fingerprint(bytes: &[u8]) -> String {
     let mut digest = Sha256::new();
     digest.update(b"distributed.application-artifact.v1\0");
     digest.update(bytes);
-    format!("sha256:{:x}", digest.finalize())
+    format!("sha256:{}", crate::hex_lower(&digest.finalize()))
 }
 
 #[cfg(test)]

@@ -84,7 +84,7 @@ pub(crate) fn role_authorization_info(
         ))
     })?;
     Ok((
-        format!("sha256:{:x}", Sha256::digest(canonical)),
+        format!("sha256:{}", crate::hex_lower(&Sha256::digest(canonical))),
         claim_keys.into_iter().collect(),
     ))
 }
@@ -136,7 +136,7 @@ pub(crate) fn role_authorization_info_for_roles(
         ))
     })?;
     Ok((
-        format!("sha256:{:x}", Sha256::digest(canonical)),
+        format!("sha256:{}", crate::hex_lower(&Sha256::digest(canonical))),
         claim_keys.into_iter().collect(),
     ))
 }

@@ -42,7 +42,7 @@ pub use release::{ReleaseManifest, ReleaseMember, RELEASE_MANIFEST_SCHEMA_VERSIO
 pub(crate) fn digest_bytes(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
 
-    format!("sha256:{:x}", Sha256::digest(bytes))
+    format!("sha256:{}", crate::hex_lower(&Sha256::digest(bytes)))
 }
 
 pub(crate) fn validate_stable_value(value: &str, label: &str) -> Result<(), LifecycleError> {

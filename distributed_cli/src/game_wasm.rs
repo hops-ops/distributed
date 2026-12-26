@@ -177,7 +177,7 @@ pub(crate) fn run_game_wasm(
     let module = fs::read(&artifact)?;
     check_module(&module, &plan.exports)
         .map_err(|error| format!("{}: {error}", artifact.display()))?;
-    expected.module_sha256 = format!("{:x}", Sha256::digest(&module));
+    expected.module_sha256 = crate::hex_lower(&Sha256::digest(&module));
     expected.assets = compiled_assets(&artifact)?;
 
     let wasm_dir = module_path.parent().expect("module path has a directory");
@@ -215,9 +215,8 @@ fn asset_hash(path: &Path) -> Result<String, Box<dyn Error>> {
     if !path.is_file() {
         return Err(format!("WASM asset {} must be a regular file", path.display()).into());
     }
-    let mut hash = Sha256::new();
-    std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
+    let (_, digest) = crate::sha256_reader(fs::File::open(path)?)?;
+    Ok(crate::hex_lower(&digest))
 }
 
 fn stamp_is_current(
@@ -237,7 +236,7 @@ fn stamp_is_current(
     let assets = std::mem::take(&mut stamp.assets);
     let hash = std::mem::take(&mut stamp.module_sha256);
     Ok(stamp == *expected
-        && hash == format!("{:x}", Sha256::digest(&module))
+        && hash == crate::hex_lower(&Sha256::digest(&module))
         && assets
             .iter()
             .all(|(path, hash)| asset_hash(path).is_ok_and(|actual| actual == *hash)))
@@ -262,7 +261,7 @@ fn compiler_identity() -> Result<String, Box<dyn Error>> {
             digest.update(format!("\n{key}={value}"));
         }
     }
-    Ok(format!("sha256:{:x}", digest.finalize()))
+    Ok(format!("sha256:{}", crate::hex_lower(&digest.finalize())))
 }
 
 /// The module imports nothing and exports the ABI plus every function in
@@ -441,7 +440,7 @@ mod tests {
         };
         let built = Stamp {
             assets: compiled_assets(&wasm).unwrap(),
-            module_sha256: format!("{:x}", Sha256::digest(b"module")),
+            module_sha256: crate::hex_lower(&Sha256::digest(b"module")),
             ..expected.clone()
         };
         fs::write(&stamp, serde_json::to_vec(&built).unwrap()).unwrap();

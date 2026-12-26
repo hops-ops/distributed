@@ -58,7 +58,7 @@ impl LiveKey {
         ]))?;
         Ok(Self {
             base,
-            initial: format!("{:x}", Sha256::digest(initial)),
+            initial: crate::hex_lower(&Sha256::digest(initial)),
             fork: 0,
         })
     }

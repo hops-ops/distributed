@@ -392,14 +392,14 @@ struct E5Keys {
 }
 
 fn mint_e5_rsa_keys() -> E5Keys {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let private = RsaPrivateKey::new(&mut rng, 2048).expect("rsa");
     let public = RsaPublicKey::from(&private);
     let pem = private.to_pkcs1_pem(rsa::pkcs8::LineEnding::LF).unwrap();
     let encoding = EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
     let kid = "e5-expired-kid".to_string();
-    let n = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.n().to_bytes_be());
-    let e = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.e().to_bytes_be());
+    let n = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.n().to_be_bytes_trimmed_vartime());
+    let e = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.e().to_be_bytes_trimmed_vartime());
     let jwks_json = json!({
         "keys": [{
             "kty": "RSA",

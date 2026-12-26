@@ -339,7 +339,7 @@ pub fn canonical_json_value(value: serde_json::Value) -> serde_json::Value {
 /// The manifest's fingerprint format, `sha256:<lowercase hex>`, of `bytes`.
 pub fn hash_bytes(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
-    format!("sha256:{digest:x}")
+    format!("sha256:{}", crate::hex_lower(&digest))
 }
 
 pub(super) fn sorted_unique(mut values: Vec<String>) -> Vec<String> {

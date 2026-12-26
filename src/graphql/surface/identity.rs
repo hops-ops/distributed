@@ -125,5 +125,5 @@ pub(in crate::graphql::surface) fn opaque_relationship_dependency_id(
         "distributed.client.relationship-dependency.v1\0{source}\0{relationship}\0{target}\0join"
     );
     let digest = Sha256::digest(material.as_bytes());
-    format!("opaque:sha256:{digest:x}")
+    format!("opaque:sha256:{}", crate::hex_lower(&digest))
 }
