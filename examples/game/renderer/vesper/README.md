@@ -2,16 +2,39 @@
 
 These self-contained gameplay models use metres, +Y up, +Z forward and a
 ground plane at Y = 0. Each GLB has one 88-joint skin, 15 attachment nodes,
-12 animated facial controls and two additive rest-shape controls. All five
+12 animated facial controls and two additive rest-shape controls. All seven
 scenes share the rig. A GLB viewer opens Everyday. Other example scenes are
-Training, Foundation, Trail and Sentinel. Each file embeds `Idle`, `Walk`,
+Training, Ponytail, Mohawk, Foundation, Trail and Sentinel. Each file embeds `Idle`, `Walk`,
 `Combo`, `Flight` and `Slash`. The sword follows the right hand and the
 shield is fitted to the left forearm.
 
 | File | Everyday triangles | Sentinel triangles | All meshes in file | Bytes |
 | --- | ---: | ---: | ---: | ---: |
-| `kael.glb` | 48,862 | 69,569 | 157,469 triangles | 11,339,480 |
-| `lyra.glb` | 55,139 | 67,887 | 157,422 triangles | 11,342,896 |
+| `kael.glb` | 67,900 | 86,438 | 214,471 triangles | 19,451,628 |
+| `lyra.glb` | 74,808 | 82,990 | 214,488 triangles | 19,465,044 |
+
+## Materials and secondary motion
+
+The baker authors all added surface detail deterministically. [Complexion](complexion.mjs)
+generates a 2048² face color map, 1024² tissue, oil and fold data, a tiled
+pore normal and a 512² iris map. The [WebGPU material](../src/render/avatar/surface.wgsl)
+uses the game lights for corneal reflections and approximates light through
+thin skin. The diffuse coloring and material response remain separate.
+[Textiles](textiles.mjs) give jersey, twill and wool distinct weaves. Extra
+UVs track the rest surface while the rig moves.
+
+[Hair](fibre.mjs) combines opaque volume, masked ribbons and individual
+geometric fibers. The short beard follows the facial expressions. Close
+detail enters below 8 m and leaves above 10 m with game LOD enabled.
+[Secondary motion](../src/secondary.rs) solves six pinned ponytail links,
+spring motion for short styles and hems, and a [two-edge cloth panel](../src/secondary/drape.rs)
+on the cowl. The final head and spine poses anchor the simulation after IK.
+It runs only for close characters, freezes on held frames and resets on
+large jumps, style changes and reduced motion. The depth and color passes
+share the same [vertex displacement](../src/render/avatar/deform.wgsl).
+Head and shoulder collision is approximate. The exported GLBs have the
+rest shapes and skinned animation. The guide simulation and light response
+run in Mob Pit and are not baked into the five portable animation clips.
 
 ## Character creator
 
@@ -52,7 +75,10 @@ Swimming, diving and rowing retain their own movement rules.
   eyes, haircut, facial hair, hair color and two clothing dyes. A `u16`
   outfit holds eleven slots with 4,608 valid combinations per body after
   all unlocks. The renderer exports these descriptors to the editor. Keep
-  choice indices stable when extending the catalog.
+  choice indices stable when extending the catalog. The low two haircut
+  bits are unchanged. The high haircut bit uses bit 31 of the look word,
+  enabling Ponytail and Mohawk. Codes 6 and 7 remain invalid. Preserve
+  all 32 bits as an unsigned word in JavaScript.
 - [The baker](wardrobe.mjs) fits pieces on a common rest shape and
   splits the body and tunic lining at triangle boundaries. Region masks
   let opaque layers hide covered triangles without changing the equipped

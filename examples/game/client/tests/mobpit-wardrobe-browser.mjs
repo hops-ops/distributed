@@ -29,11 +29,13 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		const initial = { look: catalog.starters[0], gear: preset.Everyday };
 		await expectSelection(peer.page, initial);
 		const field = key => catalog.features.find(f => f.key === key);
-		const look = choose(choose(choose(initial.look, field('frame'), 1), field('beard'), 0), field('hair'), 2);
+		const look = choose(choose(choose(initial.look, field('frame'), 1), field('beard'), 0), field('hair'), 4);
 		const edited = { look: choose(look, field('nose'), 7), gear: preset.Training };
 
 		await pick('frame', 1);
 		await pick('hair', 2);
+		await pick('hair', 5);
+		await pick('hair', 4);
 		await panel.locator('[data-field=nose] input').press('End');
 		await op('kit').click();
 		await panel.locator('[data-preset=Ranger]').click();
@@ -69,7 +71,7 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		await page.reload();
 		await panel.locator('canvas[data-rendered]').waitFor();
 		assert.equal(await page.evaluate(() => window.mobpit.api.last.principal), principal);
-		assert.equal(await panel.locator('[data-field=hair] [aria-pressed=true]').textContent(), 'Bob');
+		assert.equal(await panel.locator('[data-field=hair] [aria-pressed=true]').textContent(), 'Ponytail');
 		assert.equal(await panel.locator('[data-field=nose] input').inputValue(), '7');
 		await op('kit').click();
 		assert.equal(await panel.locator('[data-preset=Training]').getAttribute('aria-pressed'), 'true');

@@ -11,7 +11,8 @@ import { hunt, startPit } from './helpers/mobpit.mjs';
 
 // Pin v1 wire examples independently of the renderer. High nose, trim,
 // shield and sword bits must all round-trip through the input codec.
-const look = 0x74adc701;
+// Ponytail occupies the last bit. Preserve it across peer and disk roundtrips.
+const look = 0xf4adc701;
 const everyday = 26, ranger = 8171;
 const lift = 16, flying = 32;
 

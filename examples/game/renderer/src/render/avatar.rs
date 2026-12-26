@@ -6,7 +6,6 @@ use distributed_game_three::three_rs_wasm::{
     animation::{AnimationMixer, Clip, LoopMode, Property},
     gltf::{import_animated, AnimatedGltf},
     scene::Scene,
-    shader::DEFAULT_HOOKS,
     shadow::ShadowProgram,
 };
 use game_sim::{
@@ -14,6 +13,7 @@ use game_sim::{
     vesper::{self, Kit, SWORD},
 };
 use std::f64::consts::{FRAC_PI_2, TAU};
+mod dynamics;
 mod trail;
 mod travel;
 
@@ -24,17 +24,34 @@ pub(super) struct Programs {
 
 impl Programs {
     pub async fn new(gpu: &super::GpuApp, habitats: bool) -> Result<Self, String> {
-        let color = gpu
-            .compile_output_shader(include_str!("avatar/output.wgsl"))
-            .await
-            .map_err(error)?;
-        // Only the display transfer is custom. The depth pass must preserve
-        // the same built-in GPU skinning and morph evaluation.
+        let color = ShaderProgram::with_surface(
+            gpu.renderer(),
+            concat!(
+                include_str!("avatar/deform.wgsl"),
+                "\n",
+                include_str!("avatar/shade.wgsl"),
+                "\n",
+                include_str!("avatar/cloth.wgsl")
+            ),
+            include_str!("avatar/surface.wgsl"),
+            include_str!("avatar/output.wgsl"),
+            &[],
+            &[],
+        )
+        .await
+        .map_err(error)?;
+        // The depth and color passes must agree on the final silhouette.
         let shadow = if habitats {
             Some(Arc::new(
-                ShadowProgram::new(gpu.renderer(), DEFAULT_HOOKS)
-                    .await
-                    .map_err(error)?,
+                ShadowProgram::new(
+                    gpu.renderer(),
+                    concat!(
+                        include_str!("avatar/deform.wgsl"),
+                        "\nfn shade(surface:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}"
+                    ),
+                )
+                .await
+                .map_err(error)?,
             ))
         } else {
             None
@@ -51,6 +68,8 @@ pub(super) struct Models([AnimatedGltf; 2]);
 
 impl Models {
     pub fn load(kael: &[u8], lyra: &[u8]) -> Result<Self, String> {
+        // The color atlases use JPEG. Normal and packed data stay lossless.
+        distributed_game_three::three_rs_wasm::material::install_image_codecs();
         Ok(Self([decode(kael)?, decode(lyra)?]))
     }
 
@@ -142,6 +161,7 @@ impl Models {
             trail: trail::Trail::new(scene, model, &instance.nodes)?,
             performance: Default::default(),
             motion: Default::default(),
+            dynamics: dynamics::Dynamics::new(scene, model, &travel, index)?,
             travel,
             index,
             visible: false,
@@ -239,6 +259,7 @@ pub(super) struct Avatar {
     mixer: AnimationMixer,
     motion: crate::locomotion::Motion,
     travel: travel::Travel,
+    dynamics: dynamics::Dynamics,
     index: usize,
     pub visible: bool,
 }
@@ -249,6 +270,7 @@ pub(super) struct Tick<'a> {
     pub camera_distance: f64,
     pub dt: f64,
     pub reduced: bool,
+    pub wind: super::Vector3,
 }
 
 impl Avatar {
@@ -270,6 +292,19 @@ impl Avatar {
                     properties.color = skin;
                 }
                 properties.vertex_uniforms[6] = outfit.pigment(&node.name);
+                properties.vertex_uniforms[7][0] = crate::wardrobe::surface(&node.name);
+                properties.vertex_uniforms[7][1] = f32::from(outfit.close);
+                let channel = |shift: u32| ((target >> shift) & 255) as f32 / 255.;
+                let style = match node.name.as_str() {
+                    "Braided_knot" | "Flyaways_1" => 1.,
+                    "Side_part" | "Flyaways_2" => 2.,
+                    "Ponytail" | "Flyaways_4" => 4.,
+                    "Mohawk" | "Flyaways_5" => 5.,
+                    "Face" => vesper::HAIR.read(outfit.look) as f32,
+                    "Training_shorts" => 1.,
+                    _ => 0.,
+                };
+                properties.vertex_uniforms[8] = [channel(16), channel(8), channel(0), style];
             }
         }
         self.travel.equip(outfit);
@@ -307,6 +342,7 @@ impl Avatar {
             camera_distance,
             dt,
             reduced,
+            wind,
         } = tick;
         let outfit = Outfit {
             look: entity
@@ -424,6 +460,31 @@ impl Avatar {
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
         self.trail
             .update(scene, entity, &self.motion, &self.travel.melee, reduced)?;
+        let wet = (pose[2][3] / 1.55).clamp(0., 1.);
+        let gust = 0.76 + 0.16 * (2.13 * clock + phase).sin() + 0.09 * (5.71 * clock + phase).sin();
+        let input = crate::secondary::Drivers {
+            velocity: super::Vector3::new(
+                entity.vx.into(),
+                entity.vz.into(),
+                -f64::from(entity.vy),
+            ),
+            wind: wind * gust,
+            impact: super::Vector3::new(0.81, 0.1, -0.59),
+            style: vesper::HAIR.read(outfit.look),
+            enabled: !reduced && outfit.close,
+            held: entity.held,
+            wet: wet.into(),
+            ..Default::default()
+        };
+        let shape = self.dynamics.update(
+            scene,
+            self.model,
+            input,
+            pose[3][0],
+            dt,
+            outfit.kit.has(vesper::NECK).then_some(clock),
+        )?;
+        let time = if input.enabled { clock as f32 } else { 0. };
         for &id in &self.meshes {
             let mesh = scene.get_mut(id).map_err(error)?;
             if !mesh.visible {
@@ -454,6 +515,11 @@ impl Avatar {
             }
             if let NodeKind::Mesh(m) = &mut mesh.kind {
                 super::apply_pose(m, pose);
+                let u = &mut Arc::make_mut(&mut m.materials[0])
+                    .properties_mut()
+                    .vertex_uniforms;
+                u[7][2] = wet;
+                dynamics::uniforms(&shape, u, time);
             }
         }
         Ok(())

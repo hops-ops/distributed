@@ -393,7 +393,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 				break;
 			}
 			case 'randomize':
-				selected.look = catalog.features.reduce((word, f) => choose(word, f, Math.floor(Math.random() * (f.mask + 1))), 0);
+				selected.look = catalog.features.reduce((word, f) =>
+					choose(word, f, Math.floor(Math.random() * (f.ranks.length || f.mask + 1))), 0);
 				if (read(selected.look, feature.frame)) selected.look = choose(selected.look, feature.beard, 0);
 				feedback = '';
 				show();

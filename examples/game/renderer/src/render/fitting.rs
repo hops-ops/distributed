@@ -194,6 +194,7 @@ impl FittingRoom {
                     entity: &entity,
                     distance: 0.,
                     camera_distance: 0.,
+                    wind: Vector3::new(1.95, 0., -0.82),
                     dt: dt / 1000.,
                     reduced: self.reduced,
                 },
@@ -222,12 +223,17 @@ impl FittingRoom {
         let lift = self.actors[index].flight;
         let focus = height
             * (0.475
-                + 0.414 * zoom
+                + 0.442 * zoom
                 + 0.077 * self.raised * (1. - zoom)
                 + lift * (0.063 + 0.046 * zoom));
         let width = if armed { 0.93 } else { 0.45 };
         let full_body = (4.62 + 0.91 * self.raised) * (width / aspect.max(0.1)).max(1.);
-        let distance = (full_body * (1. - zoom) + 1.23 * zoom) * height / 1.8;
+        let portrait = if vesper::HAIR.read(look) == 5 {
+            1.1
+        } else {
+            0.98
+        };
+        let distance = (full_body * (1. - zoom) + portrait * zoom) * height / 1.8;
         scene.get_mut(camera).map_err(js)?.position =
             Vector3::new(0., focus + 0.20 - 0.16 * zoom, distance);
         scene

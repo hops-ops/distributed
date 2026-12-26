@@ -134,6 +134,7 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	background: #071215a6; border-radius: 5px;
 }
 .vr-options button, .vr-presets button { flex: 1; font-size: 12px; min-height: 29px; padding-inline: 5px; }
+[data-field="hair"] .vr-options { display: grid; grid-template-columns: repeat(3, 1fr); }
 .vr-options svg { display: none; }
 .vr-options button.vr-locked svg { display: block; height: 12px; width: 12px; }
 .vr-swatches, .vr-range { display: flex; justify-content: space-between; align-items: center; gap: 6px; }

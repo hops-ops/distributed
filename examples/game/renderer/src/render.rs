@@ -2527,6 +2527,10 @@ impl Inner {
                     entity: &entity,
                     distance: body.motion.distance,
                     camera_distance: if self.lod { eye.distance(position) } else { 0. },
+                    wind: self.environment.as_ref().map_or(Vector3::ZERO, |env| {
+                        let breeze = env.cycle.weather.wind();
+                        Vector3::new(breeze.x, 0., -breeze.y) * 0.57
+                    }),
                     dt: elapsed_ms.clamp(0., 100.) * 0.001,
                     reduced: self.clock.reduced,
                 },
