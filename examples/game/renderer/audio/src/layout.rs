@@ -13,4 +13,15 @@ pub const SKIFF_END: usize = SURF_END + 2;
 pub const WATER_END: usize = SKIFF_END + 2;
 pub const FORGE_SLOTS: usize = 2;
 pub const FORGE_WIDTH: usize = 9;
-pub const FRAME_LEN: usize = WATER_END + FORGE_SLOTS * FORGE_WIDTH;
+pub const ROAD_START: usize = WATER_END + FORGE_SLOTS * FORGE_WIDTH;
+pub const ROAD_SLOTS: usize = 2;
+pub const ROAD_WIDTH: usize = 8;
+pub const FRAME_LEN: usize = ROAD_START + ROAD_SLOTS * ROAD_WIDTH;
+
+pub const CAR: u8 = 1;
+pub const TRUCK: u8 = 2;
+pub const MOTORCYCLE: u8 = 3;
+pub const MOPED: u8 = 4;
+pub const BICYCLE: u8 = 5;
+pub const BOARD: u8 = 6;
+pub const SKATES: u8 = 7;

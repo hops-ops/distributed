@@ -670,6 +670,7 @@ impl PitRenderer {
         let right = camera.quaternion * Vector3::new(1., 0., 0.);
         let mut frame = env.sound_frame(inner.follow, right);
         audio::append_water(&inner, env, camera.position, right, &mut frame);
+        inner.street.audio(right, &mut frame);
         frame
     }
 

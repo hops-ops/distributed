@@ -7,6 +7,10 @@ async function board(page, id, name) {
 	await page.waitForFunction(name => window.mobpit.renderer.streetRide() === name, name);
 	await page.keyboard.press('KeyF');
 	await expectDriver(page, id);
+	await page.waitForFunction(id => {
+		const sound = window.mobpit.renderer.soundFrame();
+		return sound.length === 91 && sound.every(Number.isFinite) && sound[75] === id && sound[76] > 0;
+	}, id);
 	await page.locator('.field-wheels:not([hidden])').waitFor();
 	assert.equal(await page.locator('.field-wheels strong').textContent(), name);
 }
@@ -36,6 +40,7 @@ async function stopAndPark(page) {
 	const { x, y } = await page.evaluate(() => window.mobpit.client.predictor.authoritative());
 	await page.keyboard.press('KeyF');
 	await expectDriver(page, 0);
+	await page.waitForFunction(() => window.mobpit.renderer.soundFrame()[75] === 0);
 	await page.locator('.field-wheels').waitFor({ state: 'hidden' });
 	return { x, y };
 }

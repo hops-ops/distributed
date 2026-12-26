@@ -1,6 +1,7 @@
 //! The city's wheel meshes and street population. Mobility remains in
 //! game_sim. The renderer only owns articulation and the view.
 use super::*;
+use crate::audio_layout as sound;
 use crate::traffic::{Ride, Style};
 use distributed_game_three::three_rs_wasm::{
     material::MeshStandardMaterial, shadow::ShadowProgram,
@@ -73,6 +74,7 @@ pub(super) struct Street {
     root: Option<Object3D>,
     shapes: HashMap<Style, Arc<BufferGeometry>>,
     models: HashMap<u8, Model>,
+    acoustic: [(Drive, Vector3, f32); sound::ROAD_SLOTS],
     pub current: Drive,
     pub name: Option<&'static str>,
     pub stats: [u32; 6],
@@ -81,6 +83,35 @@ pub(super) struct Street {
 }
 
 impl Street {
+    pub(super) fn audio(&self, right: Vector3, packet: &mut [f32]) {
+        for ((drive, offset, speed), dst) in self.acoustic.into_iter().zip(
+            packet[sound::ROAD_START..]
+                .as_chunks_mut::<{ sound::ROAD_WIDTH }>()
+                .0,
+        ) {
+            let Some(kind) = drive.kind() else { continue };
+            let code = match kind {
+                Kind::Car => sound::CAR,
+                Kind::Truck => sound::TRUCK,
+                Kind::Motorcycle => sound::MOTORCYCLE,
+                Kind::Moped => sound::MOPED,
+                Kind::Bicycle => sound::BICYCLE,
+                Kind::Skateboard => sound::BOARD,
+                Kind::Skates => sound::SKATES,
+            };
+            *dst = [
+                drive.id() as f32,
+                code as f32,
+                speed,
+                drive.power() as u8 as f32,
+                drive.braking() as u8 as f32,
+                drive.skid() as u8 as f32,
+                offset.length() as f32,
+                right.dot(offset.normalize_or_zero()) as f32,
+            ];
+        }
+    }
+
     fn upload(
         &mut self,
         gpu: &mut GpuApp,
@@ -346,6 +377,21 @@ impl Inner {
             } else {
                 EMPTY
             };
+        }
+        self.street.acoustic = Default::default();
+        for (slot, driver) in self
+            .street
+            .acoustic
+            .iter_mut()
+            .zip(frames.iter().filter(|f| f.driver))
+        {
+            let [x, y] = driver.drive.axis();
+            let relative = if driver.mine {
+                Vector3::ZERO
+            } else {
+                driver.at - self.follow
+            };
+            *slot = (driver.drive, relative, x * driver.vx + y * driver.vy);
         }
         self.chase(drive, speed, dt);
         Ok(())

@@ -160,7 +160,7 @@ pub(super) fn append_water(
             }
         }
     }
-    for (slot, (_, _, source)) in frame[audio_layout::WATER_END..]
+    for (slot, (_, _, source)) in frame[audio_layout::WATER_END..audio_layout::ROAD_START]
         .as_chunks_mut::<{ audio_layout::FORGE_WIDTH }>()
         .0
         .iter_mut()
