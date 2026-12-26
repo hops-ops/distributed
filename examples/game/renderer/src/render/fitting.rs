@@ -196,6 +196,7 @@ impl FittingRoom {
                     camera_distance: 0.,
                     dt: dt / 1000.,
                     reduced: self.reduced,
+                    solid: None,
                 },
                 |_, _| Some(0.),
             )

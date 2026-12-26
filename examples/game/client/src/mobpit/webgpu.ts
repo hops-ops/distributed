@@ -75,6 +75,7 @@ type PitView = HabitatRenderer & PiecesView & {
 	setWeather(phase: number): void;
 	setLod(on: boolean): void;
 	shake(x: number, y: number, roll: number): void;
+	struck(): number;
 	project(x: number, up: number, y: number): Float64Array;
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
@@ -947,6 +948,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			initialYaw = undefined;
 		}
 		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y, dt * 1000);
+		trauma.add(view.struck());
 		const shake = trauma.update(dt);
 		if (reduceMotion.matches) view.shake(0, 0, 0);
 		else view.shake(shake.x, shake.y, shake.roll);
