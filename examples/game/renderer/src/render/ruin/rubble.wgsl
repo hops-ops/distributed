@@ -54,5 +54,21 @@ fn rubble(built:vec3<f32>,kind:i32,near_edge:f32,tone:f32,up:f32,fresh:f32,away:
         relief+=fresh*(.020*stone_noise(built,420.)+.010*grain)*close;
         rough=mix(rough,.90,fresh);
     }
+    if kind!=3 {
+        // The maps have one level, and stay on a stone after it cracks or falls.
+        let uv=built.xy*.55+built.zz*.18;
+        let map=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,12,0.);
+        let bump=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,13,0.);
+        let dressed=mix(s6k_srgb(map.rgb),color,.22);
+        let on=u.custom[0].x;
+        color=mix(color,dressed*(.78+.22*bump.b),.86*(1.-.35*fresh)*on);
+        rough=mix(rough,clamp(map.a,.34,.94),.8*on);
+        tilt+=vec3(bump.xy*2.-1.,0.)*.7*on;
+    }
     return Finish(color,relief,tilt,rough,0.);
+}
+fn s6k_srgb(c:vec3<f32>)->vec3<f32>{
+    let lo=c/12.92;
+    let hi=pow((c+vec3(.055))/1.055,vec3(2.4));
+    return select(hi,lo,c<=vec3(.04045));
 }

@@ -2,6 +2,8 @@
 // (`Cut`), and the file of its material how that looks (`Finish`). Then rain,
 // moss and snow lie on all of them alike. A pattern belongs to the piece, so it
 // stays on it when it falls.
+@group(1) @binding(1) var s6k_atlas:texture_2d_array<f32>;
+@group(1) @binding(2) var s6k_atlas_smp:sampler;
 struct Cut {
     // Where on the piece, from its middle: along its longest, its second and
     // its thinnest side (m).

@@ -69,6 +69,8 @@ mod region;
 #[cfg(target_arch = "wasm32")]
 mod render;
 #[cfg(any(target_arch = "wasm32", test))]
+mod synth6k_pack;
+#[cfg(any(target_arch = "wasm32", test))]
 mod textures;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/environment/verge.rs"]
@@ -117,10 +119,14 @@ mod motion_bank;
 #[cfg(any(target_arch = "wasm32", test))]
 mod performance;
 #[cfg(any(target_arch = "wasm32", test))]
+mod physique;
+#[cfg(any(target_arch = "wasm32", test))]
 mod pose;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/reef/model.rs"]
 mod reef_model;
+#[cfg(any(target_arch = "wasm32", test))]
+mod secondary;
 #[cfg(any(target_arch = "wasm32", test))]
 mod sky_model;
 #[cfg(any(target_arch = "wasm32", test))]

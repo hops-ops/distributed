@@ -5,13 +5,15 @@ use super::{
     rooms::living, Ctx, FactOutcome, FactSettlement, GameRecord, MobPit, MoveState, PitEvent,
     PlayerId,
 };
+use game_sim::mobpit::Fitting;
 use game_sim::vesper::{self, Kit};
 use mobpit_crawler::{wardrobe_rank, CharacterReceipt, SaveCharacterInput};
 
 #[derive(Clone, Copy, GameRecord)]
 pub(super) struct Character {
     pub look: u32,
-    pub gear: u16,
+    pub gear: u32,
+    pub physique: u32,
     pub revision: u32,
     pub kills: u32,
 }
@@ -21,13 +23,51 @@ pub(super) struct Ticket {
     current: Character,
     pending: bool,
     look: u32,
+    gear: u32,
+    physique: u32,
+}
+
+// The first equipment release carried two 16-bit kits and no physique.
+// Keep its wire layout separate so a doorway can finish during an upgrade.
+#[derive(GameRecord)]
+struct LegacyCharacter {
+    look: u32,
     gear: u16,
+    revision: u32,
+    kills: u32,
+}
+
+#[derive(GameRecord)]
+pub(super) struct LegacyTicket {
+    current: LegacyCharacter,
+    pending: bool,
+    look: u32,
+    gear: u16,
+}
+
+impl From<LegacyTicket> for Ticket {
+    fn from(old: LegacyTicket) -> Self {
+        Self {
+            current: Character {
+                look: old.current.look,
+                gear: old.current.gear.into(),
+                physique: 0,
+                revision: old.current.revision,
+                kills: old.current.kills,
+            },
+            pending: old.pending,
+            look: old.look,
+            gear: old.gear.into(),
+            physique: 0,
+        }
+    }
 }
 
 struct Request {
     key: String,
     look: u32,
-    gear: u16,
+    gear: u32,
+    physique: u32,
 }
 
 pub(super) struct Wardrobe {
@@ -35,6 +75,33 @@ pub(super) struct Wardrobe {
     ready: bool,
     pending: Option<Request>,
     next_edit: u64,
+    fitting: Draft,
+}
+
+// A dropped or reordered half must never publish a partial character.
+// The tag matches halves, it grants no authority. A fitting takes two
+// input ticks and a lost message is retried as a pair by the creator.
+#[derive(Default)]
+struct Draft(Option<(u64, u32, u32)>);
+
+impl Draft {
+    fn receive(&mut self, tick: u64, part: Fitting, current: u32) -> Option<(u32, u32, u32)> {
+        match part {
+            Fitting::Begin { look, gear } => {
+                self.0 = Some((tick, look, gear));
+                None
+            }
+            Fitting::Finish { tag, physique } => {
+                let (at, look, gear) = self.0.take()?;
+                (tick.saturating_sub(at) < 45 && tag == (look.rotate_left(13) ^ gear))
+                    .then_some((look, gear, physique))
+            }
+            Fitting::Clothes { look, gear } => {
+                self.0 = None;
+                Some((look, gear, current))
+            }
+        }
+    }
 }
 
 impl Wardrobe {
@@ -43,12 +110,14 @@ impl Wardrobe {
             current: Character {
                 look: vesper::starter(name),
                 gear: vesper::EVERYDAY,
+                physique: 0,
                 revision: 0,
                 kills: 0,
             },
             ready: false,
             pending: None,
             next_edit: 0,
+            fitting: Draft::default(),
         }
     }
 
@@ -70,13 +139,14 @@ impl Wardrobe {
             pending: self.pending.is_some(),
             look: self.pending.as_ref().map_or(0, |r| r.look),
             gear: self.pending.as_ref().map_or(0, |r| r.gear),
+            physique: self.pending.as_ref().map_or(0, |r| r.physique),
         })
     }
 
     pub fn arrive(&mut self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, ticket: Ticket) {
         self.load(ctx, id, ticket.current);
         if ticket.pending {
-            self.request(ctx, id, ticket.look, ticket.gear);
+            self.request(ctx, id, ticket.look, ticket.gear, ticket.physique);
         }
     }
 
@@ -111,6 +181,7 @@ impl Wardrobe {
             let Character {
                 look,
                 gear,
+                physique,
                 revision,
                 kills,
             } = self.current;
@@ -119,6 +190,7 @@ impl Wardrobe {
                 &PitEvent::Wardrobe {
                     look,
                     gear,
+                    physique,
                     revision,
                     rank: wardrobe_rank(kills),
                     status: status.into(),
@@ -127,7 +199,23 @@ impl Wardrobe {
         }
     }
 
-    pub fn request(&mut self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, look: u32, gear: u16) {
+    pub fn fit(&mut self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, part: Fitting) {
+        if let Some((look, gear, physique)) =
+            self.fitting
+                .receive(ctx.tick(), part, self.current.physique)
+        {
+            self.request(ctx, id, look, gear, physique);
+        }
+    }
+
+    fn request(
+        &mut self,
+        ctx: &mut Ctx<'_, MobPit>,
+        id: PlayerId,
+        look: u32,
+        gear: u32,
+        physique: u32,
+    ) {
         if !self.ready {
             return self.send(ctx, id, "failed");
         }
@@ -139,7 +227,11 @@ impl Wardrobe {
             return self.send(ctx, id, "locked");
         }
         let Character { revision, .. } = self.current;
-        if revision > 0 && self.current.gear == gear && self.current.look == look {
+        if revision > 0
+            && self.current.gear == gear
+            && self.current.look == look
+            && self.current.physique == physique
+        {
             return self.send(ctx, id, "saved");
         }
         match ctx.emit(
@@ -148,9 +240,17 @@ impl Wardrobe {
                 revision,
                 look,
                 gear,
+                physique,
             },
         ) {
-            Ok(key) => self.pending = Some(Request { key, look, gear }),
+            Ok(key) => {
+                self.pending = Some(Request {
+                    key,
+                    look,
+                    gear,
+                    physique,
+                })
+            }
             Err(_) => self.send(ctx, id, "failed"),
         }
     }
@@ -183,12 +283,14 @@ impl MobPit {
         wardrobe.merge(Character {
             look: saved.look,
             gear: saved.gear,
+            physique: saved.physique,
             revision: saved.revision,
             kills: saved.kills,
         });
         wardrobe.movement(&mut player.state);
-        let confirmed =
-            request.look == wardrobe.current.look && request.gear == wardrobe.current.gear;
+        let confirmed = request.look == wardrobe.current.look
+            && request.gear == wardrobe.current.gear
+            && request.physique == wardrobe.current.physique;
         wardrobe.send(ctx, *id, if confirmed { "saved" } else { "conflict" });
     }
 }
@@ -196,6 +298,40 @@ impl MobPit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_matching_pair_commits_and_v1_preserves_shape() {
+        let mut draft = Draft::default();
+        let look = 0x81234567_u32;
+        let gear = 0xe7d0ac07;
+        let start = Fitting::Begin { look, gear };
+        let tag = look.rotate_left(13) ^ gear;
+        let physique = 0x9843257f;
+        let end = Fitting::Finish { tag, physique };
+        assert_eq!(draft.receive(1, end, 0), None);
+        assert_eq!(draft.receive(2, start, 0), None);
+        assert_eq!(
+            draft.receive(
+                3,
+                Fitting::Finish {
+                    tag: tag + 1,
+                    physique
+                },
+                0
+            ),
+            None
+        );
+        assert_eq!(draft.receive(4, end, 0), None);
+        assert_eq!(draft.receive(5, start, 0), None);
+        assert_eq!(draft.receive(50, end, 0), None);
+        assert_eq!(draft.receive(51, start, 0), None);
+        assert_eq!(draft.receive(52, end, 0), Some((look, gear, physique)));
+        assert_eq!(draft.receive(53, end, 0), None);
+        assert_eq!(
+            draft.receive(54, Fitting::Clothes { look, gear }, physique),
+            Some((look, gear, physique))
+        );
+    }
 
     #[test]
     fn old_reads_and_forged_slots_cannot_change_powers() {
@@ -207,6 +343,7 @@ mod tests {
         let first = Character {
             look: 3,
             gear: 1,
+            physique: 0,
             kills: 0,
             revision: 1,
         };

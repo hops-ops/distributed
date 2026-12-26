@@ -1270,7 +1270,13 @@ impl Landscape {
         })
     }
 
-    pub(super) fn harm(&self, state: MoveState) -> i32 {
+    #[cfg(test)]
+    fn harm(&self, state: MoveState) -> i32 {
+        self.exposure(state).0
+    }
+
+    /// Sample hazards and liquid precipitation at the same world position.
+    pub(super) fn exposure(&self, state: MoveState) -> (i32, bool, f32) {
         let p = [state.x, state.y];
         let release = self.woods.release_at(p);
         let burn = state.travel & living::MODE == living::FOOT
@@ -1285,7 +1291,12 @@ impl Landscape {
         let front = Front::at(self.context.seed, point, self.last_ms as f64 * 0.001);
         let swirl = (point[0] - front.vortex[0]).hypot(point[1] - front.vortex[1])
             < living::VORTEX_HARM_RADIUS;
-        i32::from(burn) * 4 + i32::from(swirl) * 5
+        let cold = living::cold(self.context.seed, point, self.last_ms as f64 * 0.001);
+        (
+            i32::from(burn) * 4 + i32::from(swirl) * 5,
+            burn,
+            front.rain * (1. - cold),
+        )
     }
 }
 

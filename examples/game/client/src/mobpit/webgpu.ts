@@ -28,13 +28,14 @@ import {
 	playerFields,
 	type PitInput
 } from '#mobpit';
-import { avatarIndex, avatarLoader } from './avatars.ts';
+import { avatarIndex, avatarLoader, type PrepareAvatars } from './avatars.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { read, type Catalog } from './outfit.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
+import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
@@ -107,6 +108,7 @@ type PitView = HabitatRenderer & PiecesView & {
 
 type RendererGlue = {
 	default: () => Promise<unknown>;
+	prepareAvatars?: PrepareAvatars;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
 	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean): Promise<PitView> };
 };
@@ -339,6 +341,9 @@ type Drawn = {
 	avatar?: number;
 	look?: number;
 	gear?: number;
+	physique?: number;
+	condition?: number;
+	wear?: number;
 	rx: number;
 	ry: number;
 	x: number;
@@ -400,6 +405,9 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		avatar: player.look === undefined ? avatarIndex(player.name) : player.look & 1,
 		look: player.look,
 		gear: player.gear,
+		physique: player.physique,
+		condition: player.condition || undefined,
+		wear: player.wear || undefined,
 		rx: room[0],
 		ry: room[1],
 		x: player.x,
@@ -437,7 +445,7 @@ void loadRenderer()
 
 function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: RendererGlue): void {
 	let view = initial;
-	const loadAvatars = avatarLoader(inputEvents.signal, () => activeView);
+	const loadAvatars = avatarLoader(inputEvents.signal, () => activeView, glue.prepareAvatars);
 	let avatarsReady = loadAvatars(view);
 	let remounting: { camera: number[]; effects: number[] } | undefined;
 	let predictionClient: MobPitClient | undefined;
@@ -484,6 +492,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	credits.style.color = 'inherit';
 	hud.root.append(credits);
 	const field = habitats && !host ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds()) : undefined;
+	if (habitats && params.get('s6k') !== '0') {
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));
+		});
+	}
 	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
@@ -1123,6 +1136,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		rooms: panels.rooms,
 		boards: panels.boards,
 		get renderer() { return activeView; },
+		synth6k: () => synth6kTelemetry(),
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
 		async remountRenderer() {
@@ -1149,6 +1163,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				observeRenderer();
 				avatarsReady = loadAvatars(view);
 				living?.invalidate();
+				if (habitats && params.get('s6k') !== '0') {
+					requestAnimationFrame(() => {
+						requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));
+					});
+				}
 			} catch (error) {
 				recover(error);
 				throw error;

@@ -82,14 +82,17 @@ resident through the handoff. See [room_window.rs](src/room_window.rs).
 
 ### Vesper players
 
-The WebGPU client loads [two gameplay GLBs](vesper/README.md) asynchronously
-from `/mobpit-renderer/vesper/`. Run `./build.sh` to copy the models and their
-notices to both browser hosts. New characters wear a T-shirt, jeans and
+The WebGPU client loads [two gameplay GLBs](vesper/README.md) in a shared
+Zstandard download from `/mobpit-renderer/vesper/`. Run `./build.sh` with
+the client's Node version (22.18 or newer) to bundle the models and copy
+them and the notices to both browser hosts. New characters wear a T-shirt, jeans and
 sneakers. Press **U** or click **Character** to change the body, face, hair,
-colors and eleven equipment slots. See the [character creator](vesper/README.md#character-creator)
+colors, independent body proportions and twelve equipment slots. See the [character creator](vesper/README.md#character-creator)
 for progression and the save protocol. Names seed only the first preset.
 The account's Crawler cell owns saved choices. The room replicates the
-confirmed appearance and outfit to other players.
+confirmed appearance, outfit and visible wear to other players. Open
+**Face** and try the lighting and condition menus to preview the same
+[skin, fabric and damage effects](vesper/README.md#condition-during-play).
 
 [Avatar playback](src/render/avatar.rs) shares geometry and textures. Each
 player gets a separate skeleton, face tracks and mixer. A shared
@@ -282,6 +285,14 @@ or [walk the hillside](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=
 Every Habitats room uses the same [terrain survey](src/habitat/grass.rs).
 It leaves room for paths, foundations and crops. Wind, snow, changing water
 levels, scorch and the season affect the standing grass.
+
+On a first visit, select **Create character** to close the fitting room.
+Look for separate blades around the player's legs. In the browser console,
+`window.mobpit.renderer.grassStats()[4]` reports the grass triangle count.
+`window.mobpit.synth6k()` reports the separate terrain and stone texture
+upload. When `uploaded` is true, the atlas is resident. Add `&s6k=0` to
+the meadow URL to compare the underlying procedural materials without
+changing the grass setting. The plain grid route omits both layers.
 
 Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
 with the margins of the water. Exposed leaves bleach from the tips. Cured

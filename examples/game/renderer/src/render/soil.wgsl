@@ -8,6 +8,12 @@
 @group(1) @binding(7) var land_color_sampler:sampler;
 @group(1) @binding(8) var land_shapes:texture_2d_array<f32>;
 @group(1) @binding(9) var land_shape_sampler:sampler;
+@group(1) @binding(10) var s6k_atlas:texture_2d_array<f32>;
+@group(1) @binding(11) var s6k_atlas_smp:sampler;
+var<private> s6k_tilt:vec3<f32>;
+var<private> s6k_rough:f32;
+var<private> s6k_ao:f32;
+var<private> s6k_on:f32;
 var<private> road_surface:vec2<f32>;
 var<private> regional_soil:vec4<f32>;
 var<private> cinders:vec2<f32>;
@@ -380,5 +386,41 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     soil_weather=vec2(frost,wet);
     let powder=mix(vec3(.46,.61,.76),vec3(.85,.91,.97),.29+.63*lee)
         *(.77+.16*relief+.09*drift)*(1.-.22*pressed.z);
-    return vec4(mix(ground,powder,frost*.92),1.);
+    var shaded=mix(ground,powder,frost*.92);
+    s6k_on=u.custom[0].x;
+    s6k_tilt=vec3(0.);
+    s6k_rough=.78;
+    s6k_ao=1.;
+    // Sample in uniform control flow. The enable flag only mixes the result.
+    let uv=p*.18;
+    var layer=2;
+    if turf>.35 { layer=0; }
+    else if dune>.35 || pale>.35 { layer=1; }
+    else if moss_hint(s) { layer=3; }
+    if bare>.45 { layer=4; }
+    if frost>.45 { layer=5; }
+    var alb=textureSample(s6k_atlas,s6k_atlas_smp,uv,layer);
+    var nrm=textureSample(s6k_atlas,s6k_atlas_smp,uv,layer+6);
+    let floor_alb=textureSample(s6k_atlas,s6k_atlas_smp,uv*1.35,14);
+    let floor_nrm=textureSample(s6k_atlas,s6k_atlas_smp,uv*1.35,15);
+    if cobble.z>.2 {
+        alb=floor_alb;
+        nrm=floor_nrm;
+    }
+    let tint=shaded/max(dot(shaded,vec3(.2126,.7152,.0722)),.08);
+    let mapped=s6k_srgb(alb.rgb)*mix(vec3(1.),tint,.28)*mix(.72,1.08,nrm.b);
+    shaded=mix(shaded,mapped,.82*(1.-.55*frost)*s6k_on);
+    s6k_tilt=vec3(nrm.xy*2.-1.,0.)*s6k_on;
+    s6k_rough=mix(.78,clamp(alb.a,.28,.96),s6k_on);
+    s6k_ao=mix(1.,clamp(nrm.b,.35,1.),s6k_on);
+    shaded*=mix(1.,s6k_ao,.55);
+    return vec4(shaded,1.);
+}
+fn moss_hint(s:VertexOut)->bool{
+    return s.color.g>s.color.r*1.05 && s.local_normal.y>.55;
+}
+fn s6k_srgb(c:vec3<f32>)->vec3<f32>{
+    let lo=c/12.92;
+    let hi=pow((c+vec3(.055))/1.055,vec3(2.4));
+    return select(hi,lo,c<=vec3(.04045));
 }

@@ -32,14 +32,23 @@ dest=../sveltekit/static/mobpit-renderer
 mkdir -p "$dest"
 cp ../client/public/mobpit-renderer/mobpit_renderer{.js,_bg.wasm} "$dest/"
 
+# Node ships the encoder. Neither the studio nor a texture baker is needed.
+node vesper/bundle.mjs target/vesper-v2.zst
+
 # The world generator includes MIT-licensed algorithms ported to Rust/WGSL.
 for dir in ../client/public/mobpit-renderer "$dest"; do
 	cp ../../../distributed_game_world/THIRD_PARTY_NOTICES.md "$dir/"
 	cp audio/sound-worklet.js "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/mobpit_audio.wasm" "$dir/"
 	cp "$packs/garden.png" "$dir/"
 	mkdir -p "$dir/materials" "$dir/vesper"
+	cp target/vesper-v2.zst "$dir/vesper/"
 	cp vesper/{kael.glb,lyra.glb,VESPER-LICENSE.txt,GNM-LICENSE.txt,MESHOPT-LICENSE.txt,THIRD_PARTY_LICENSES.md,README.md} "$dir/vesper/"
 	mkdir -p "$dir/vesper/motion"
 	cp vesper/motion/sources.json "$dir/vesper/motion/"
 	cp "$packs"/{*.rgba,manifest.json} "$dir/materials/"
 done
+# Synth-6K presets live in the Vite public tree; keep the authenticated host aligned.
+mkdir -p ../client/public/synth6k ../sveltekit/static/synth6k
+cp -a ../client/vendor/synth-6k/presets ../client/public/synth6k/
+cp ../client/vendor/synth-6k/LICENSE ../client/public/synth6k/
+cp -a ../client/public/synth6k/. ../sveltekit/static/synth6k/

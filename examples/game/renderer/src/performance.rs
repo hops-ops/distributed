@@ -103,10 +103,26 @@ impl Performance {
             if moving < 0.999 {
                 let idle = Clip::Idle.sample(clock / Clip::Idle.duration());
                 let blend = (1. - moving) * (1. - attack);
+                let relaxed = blend
+                    * self.ground_weight()
+                    * (1. - smooth(self.combat / 0.32))
+                    * (1. - smooth(self.landing));
+                // The source idle keeps both knees flexed for a strike.
+                // Return towards standing height when clear of combat.
+                for start in [14, 18] {
+                    for joint in &mut body.q[start..start + 3] {
+                        *joint = joint.slerp(Quaternion::IDENTITY, relaxed * 0.705);
+                    }
+                }
+                body.hips.y += 0.014 * relaxed;
+                body.hips.x *= 1. - 0.45 * relaxed;
                 for i in 1..14 {
-                    let weight = if i < 6 { 0.75 } else { 0.2 };
+                    let weight = if i < 6 { 0.75 - 0.52 * relaxed } else { 0.2 };
                     body.q[i] = body.q[i].slerp(idle.q[i], blend * weight);
                 }
+                body.q[1] = Quaternion::from_rotation_x(-0.046 * relaxed) * body.q[1];
+                body.q[4] = Quaternion::from_rotation_x(-0.047 * relaxed) * body.q[4];
+                body.q[5] = Quaternion::from_rotation_x(0.068 * relaxed) * body.q[5];
                 body.hips.x += idle.hips.x * blend * 0.5;
             }
             if moving > 0.001 {

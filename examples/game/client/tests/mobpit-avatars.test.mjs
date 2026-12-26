@@ -65,3 +65,38 @@ test('page teardown discards late models silently', async (t) => {
 	assert.equal(view.setAvatars.mock.callCount(), 0);
 	assert.equal(warn.mock.callCount(), 0);
 });
+
+test('the bundle imports once, survives device replacement and closes on teardown', async t => {
+	const controller = new AbortController();
+	const request = t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(7)));
+	const models = { install: t.mock.fn(), free: t.mock.fn() };
+	const ready = Promise.withResolvers();
+	const prepare = t.mock.fn(() => ready.promise);
+	let current = {};
+	const load = avatarLoader(controller.signal, () => current, prepare);
+	const first = load(current);
+	current = {};
+	const fresh = load(current);
+	ready.resolve(models);
+	assert.equal(await first, false);
+	assert.equal(await fresh, true);
+	assert.equal(await load(current), true);
+	assert.equal(request.mock.callCount(), 1);
+	assert.equal(prepare.mock.callCount(), 1);
+	assert.equal(models.install.mock.callCount(), 2);
+	controller.abort();
+	assert.equal(await load(current), false);
+	assert.equal(models.free.mock.callCount(), 1);
+});
+
+test('an unsupported bundle falls back to both portable GLBs', async t => {
+	t.mock.method(console, 'warn', () => {});
+	const request = t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(3)));
+	const view = { setAvatars: t.mock.fn() };
+	const load = avatarLoader(new AbortController().signal, () => view, async () => {
+		throw Error('failed to decode');
+	});
+	assert.equal(await load(view), true);
+	assert.equal(request.mock.callCount(), 3);
+	assert.equal(view.setAvatars.mock.callCount(), 1);
+});
