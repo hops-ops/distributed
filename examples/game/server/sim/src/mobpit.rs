@@ -37,6 +37,7 @@ use skiff::boat_swept_blocked;
 pub use skiff::SkiffClearance;
 pub mod cavern;
 pub mod portal;
+pub mod ruin;
 pub mod temple;
 pub mod upland;
 pub mod wonders;
@@ -46,6 +47,7 @@ use distributed_game::{game_pure, predict, FieldType, GameInput, GameRecord};
 
 use crate::arena::{self, MoveInput, MoveState};
 use crate::grid;
+use distributed_game_world::masonry::Plan;
 
 /// Input: the Arena's frame (`[mx, my, buttons]`) with attack, jump, fire,
 /// no-compensation and aim bits next to dash, then the aim — the yaw (the
@@ -296,6 +298,10 @@ pub struct RoomMovement {
     sites: living::Sites,
     solids: SkiffClearance,
     ground: Colliders,
+    /// How many of the ground's colliders never change. The stones of the
+    /// ruin come after them.
+    firm: usize,
+    ruin: Option<Plan>,
     open: u8,
     portal: Option<portal::Portal>,
 }
@@ -308,14 +314,49 @@ impl RoomMovement {
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
         });
-        Self {
+        let ruin = ruin::plan(&context, &sites, |x, y| {
+            Some(ground.terrain()?.height_at([x, y])?.0)
+        });
+        let mut room = Self {
             context,
             sites,
             solids: SkiffClearance::new(context, &layout, &sites),
+            firm: ground.len(),
             ground,
+            ruin,
             open: layout.open,
             portal: portal::portal(context.seed, at),
+        };
+        if room.ruin.is_some() {
+            room.tell(&ruin::PiecesReport::default());
         }
+        room
+    }
+
+    /// The old wall of this room, as it was built.
+    pub fn ruin(&self) -> Option<&Plan> {
+        self.ruin.as_ref()
+    }
+
+    /// Take the stones of the wall as they are now.
+    pub fn tell(&mut self, report: &ruin::PiecesReport) {
+        if let Some(plan) = &self.ruin {
+            self.ground.truncate(self.firm);
+            for (solid, base) in report.solids(plan) {
+                self.ground.push_with_base(solid, base);
+            }
+        }
+    }
+
+    /// This room as far as a client has been told about it.
+    fn told(context: PitRoomContext) -> Self {
+        let mut room = Self::new(context);
+        TOLD.with_borrow(|report| {
+            if report.of(&context) {
+                room.tell(report);
+            }
+        });
+        room
     }
 
     /// The room that a player has walked on into, and their state there.
@@ -360,10 +401,13 @@ impl RoomMovement {
             return to;
         };
         let free = |[x, y]: [f32; 2]| {
-            [(0., 0.), (r, 0.), (-r, 0.), (0., r), (0., -r)]
-                .into_iter()
-                .filter_map(|(dx, dy)| Some((bed([x + dx, y + dy])?, dx.abs() + dy.abs())))
-                .all(|((g, n), rim)| collide::walkable(n) || g <= z + TOUCH + rim)
+            // Low stones it steps over, and it ducks under high ones.
+            let body = [z + 0.5, z + 1.5];
+            !self.ground.overlaps([x, y], 0.8 * r, body, LAYER_PIECE)
+                && [(0., 0.), (r, 0.), (-r, 0.), (0., r), (0., -r)]
+                    .into_iter()
+                    .filter_map(|(dx, dy)| Some((bed([x + dx, y + dy])?, dx.abs() + dy.abs())))
+                    .all(|((g, n), rim)| collide::walkable(n) || g <= z + TOUCH + rim)
         };
         if !free(from) {
             return to;
@@ -421,6 +465,26 @@ impl RoomMovement {
 thread_local! {
     /// A predictor advances one local player, usually in the same room.
     static PREDICTED_ROOM: RefCell<Option<RoomMovement>> = const { RefCell::new(None) };
+    /// The last news of a wall that this client got.
+    static TOLD: RefCell<ruin::PiecesReport> = RefCell::default();
+}
+
+/// Tell the predictor and the aim how the stones of a room are now. Both
+/// take an untouched wall for granted until then.
+#[game_pure(TellPiecesFn)]
+pub fn tell_pieces(report: &ruin::PiecesReport) -> bool {
+    PREDICTED_ROOM.with_borrow_mut(|room| {
+        if let Some(room) = room.as_mut().filter(|r| report.of(&r.context)) {
+            room.tell(report);
+        }
+    });
+    LASER_ROOM.with_borrow_mut(|room| {
+        if room.as_ref().is_some_and(|(at, _)| report.of(at)) {
+            *room = None;
+        }
+    });
+    TOLD.set(report.clone());
+    true
 }
 
 /// The own capsule's predicted step: the Arena's movement of
@@ -437,7 +501,7 @@ pub fn pit_step(
     PREDICTED_ROOM.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.as_ref().is_none_or(|room| room.context != *context) {
-            *cache = Some(RoomMovement::new(*context));
+            *cache = Some(RoomMovement::told(*context));
         }
         cache.as_ref().expect("filled above").step(*state, *input)
     })
@@ -530,6 +594,29 @@ fn skirt(s: &PitState, next: MoveState, slope: [f32; 3], off: f32) -> MoveState 
     }
 }
 
+/// How a player fits between stones: half as wide as it is among pillars, and
+/// it ducks.
+const SLIM: f32 = 0.34;
+const DUCKED: f32 = 1.5;
+/// How high a player steps from stone to stone (m): a course of a wall.
+const STONE_STEP: f32 = 0.36;
+
+/// Whether a stone is in the way from one point to another, with the feet at
+/// `z`. A player whom one has caught gets out, but no deeper into it.
+fn stones_block(stones: &Colliders, from: (f32, f32), to: (f32, f32), z: f32) -> bool {
+    let body = [z + STONE_STEP + TOUCH, z + DUCKED];
+    let hits = |(x, y), r| stones.overlaps([x, y], r, body, LAYER_PIECE);
+    let Some(r) = [SLIM, 0.02].into_iter().find(|&r| !hits(from, r)) else {
+        return false;
+    };
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let steps = ((dx * dx + dy * dy).sqrt() / 0.2).ceil().max(1.0) as u32;
+    (1..=steps).any(|i| {
+        let t = i as f32 / steps as f32;
+        hits((from.0 + dx * t, from.1 + dy * t), r)
+    })
+}
+
 /// Whether the move from `(x0, y0)` to `(x1, y1)` with feet at `z` hits
 /// ground it can't climb anywhere along the way, not just at the end, so a
 /// fast move (a dash plus a slide) can't tunnel through geometry between
@@ -619,7 +706,7 @@ pub fn step_among(
 ) -> PitState {
     let input = input.controls();
     let planar = s.planar();
-    let (g0, n0) = footing(ramps, s.x, s.y, open);
+    let (g0, n0) = footing(ramps, s.x, s.y, s.z, open);
     let over = clears_wall(ramps, &s);
     let touching = s.z <= g0 + TOUCH && s.vz <= 0.0;
     let on_floor = touching && collide::walkable(n0);
@@ -654,6 +741,7 @@ pub fn step_among(
             ))
             || (swept_blocked(ramps, from, to, s.z)
                 && !(follow_slope && dash_slope_clear(ramps, from, to, s.z)))
+            || stones_block(ramps, from, to, s.z)
     };
     if (aboard || !ramps.is_empty() || ramps.terrain().is_some()) && blocks_move((next.x, next.y)) {
         // Rock is uneven: where it runs further out than it leans, keep clear.
@@ -706,7 +794,7 @@ pub fn step_among(
         }
         vz = 0.0;
     }
-    let (g1, n1) = footing(ramps, next.x, next.y, open);
+    let (g1, n1) = footing(ramps, next.x, next.y, s.z, open);
     // Coyote time and the jump buffer (whole ticks: the step is fixed at
     // DT). A press (the button's first tick) is wanted for JUMP_BUFFER
     // ticks; it fires on the first tick on the floor or within COYOTE
@@ -737,20 +825,26 @@ pub fn step_among(
         z = g1;
         vz = 0.0;
     } else {
+        const CEILING: f32 = 3.35;
         if flying {
-            const CEILING: f32 = 3.35;
             let target = ((CEILING - z) * 3.8).clamp(0.0, 4.8);
             vz += (target - vz).clamp(-1.2, 1.5);
-            if z + vz * arena::DT >= CEILING {
-                z = z.max(CEILING);
-                vz = 0.;
-            } else {
-                z += vz * arena::DT;
-            }
             air = JUMPED;
             buf = 0;
+        }
+        // Sweep the head after applying lift so flight also stops under stone.
+        let head = s.z + DUCKED;
+        let up = [head, head + vz * arena::DT];
+        if vz > 0.0 && ramps.overlaps([next.x, next.y], SLIM, up, LAYER_PIECE) {
+            vz = 0.0;
+        }
+        if flying && z + vz * arena::DT >= CEILING {
+            z = z.max(CEILING);
+            vz = 0.;
         } else {
             z += vz * arena::DT;
+        }
+        if !flying {
             vz -= GRAVITY * arena::DT;
         }
         if z <= g1 {
@@ -828,15 +922,21 @@ fn clears_wall(ramps: &Colliders, s: &PitState) -> bool {
     s.z + STEP_UP >= foot.0.max(0.0) + WALL_HEIGHT
 }
 
-/// What the feet land on: the ground, or a wall's top where one stands.
-fn footing(ramps: &Colliders, x: f32, y: f32, open: u8) -> (f32, [f32; 3]) {
+/// What feet at `z` land on: the ground, a wall's top where one stands, or a
+/// stone no higher than a step above them.
+fn footing(ramps: &Colliders, x: f32, y: f32, z: f32, open: u8) -> (f32, [f32; 3]) {
     let on = |across: f32, along: f32, (pos, neg): (u8, u8)| {
         let bit = if across > 0.0 { pos } else { neg };
         open & bit == 0
             && (across.abs() - arena::HALF).abs() < WALL_THICKNESS
             && along.abs() > DOOR_HALF
     };
-    let below = ground(ramps, x, y);
+    let mut below = ground(ramps, x, y);
+    if let Some(stone) = ramps.ground_below([x, y], z + STONE_STEP + TOUCH, LAYER_PIECE) {
+        if stone.height > below.0 {
+            below = (stone.height, stone.normal);
+        }
+    }
     if on(x, y, (1, 2)) || on(y, x, (4, 8)) {
         (below.0.max(0.0) + WALL_HEIGHT, [0.0, 0.0, 1.0])
     } else {
@@ -1388,10 +1488,13 @@ pub const LAYER_HOLE: u32 = 1 << 3;
 /// The wall lines above the walls, for lasers only: a shot leaves a room
 /// through a doorway or an open side, never over a wall.
 pub const LAYER_BARRIER: u32 = 1 << 4;
+/// The stones of an old wall, standing or fallen ([`ruin`]). They have an
+/// underside, so they are asked for apart from the ground.
+pub const LAYER_PIECE: u32 = 1 << 5;
 /// What a laser meets: everything but the holes' footprints.
 pub const LASER_MASK: u32 = !LAYER_HOLE;
-/// What can be stood on: everything but the laser barrier.
-pub const GROUND_MASK: u32 = !LAYER_BARRIER;
+/// What can be stood on: everything but the laser barrier, and the stones.
+pub const GROUND_MASK: u32 = !(LAYER_BARRIER | LAYER_PIECE);
 /// How high the laser barrier reaches (m): above any shot's whole range.
 const BARRIER_HEIGHT: f32 = 1000.0;
 /// Height of the room walls and obstacles a laser meets (m).
@@ -2344,7 +2447,7 @@ pub fn laser_path(shot: &LaserShot) -> Vec<LaserHit> {
     };
     LASER_ROOM.with_borrow_mut(|slot| {
         if slot.as_ref().is_none_or(|(key, _)| *key != room) {
-            *slot = Some((room, room_colliders(room.seed, (room.x, room.y))));
+            *slot = Some((room, RoomMovement::told(room).colliders()));
         }
         laser_path_in(shot, &slot.as_ref().expect("filled above").1)
     })
@@ -2358,7 +2461,7 @@ fn laser_path_in(shot: &LaserShot, colliders: &Colliders) -> Vec<LaserHit> {
     )
     .mask(LASER_MASK);
     let mut trace = collide::bounce(ray, LASER_BOUNCES, |r| colliders.raycast(r));
-    trace.stop_at(colliders, LAYER_BARRIER);
+    trace.stop_at(colliders, LAYER_BARRIER | LAYER_PIECE);
     let mut path: Vec<LaserHit> = trace
         .hits
         .iter()
@@ -2931,6 +3034,31 @@ mod tests {
                 assert_eq!(sow.sowing(), Some(((bed - 1) as usize, seed as u8)));
             }
         }
+    }
+
+    #[test]
+    fn equipped_lift_stops_below_stone_and_resumes_when_it_falls() {
+        let mut level = Colliders::new();
+        let lintel = Collider::aabb([-1., -1.], [1., 1.], 3.).on_layers(LAYER_PIECE);
+        level.push_with_base(lintel, 2.5);
+        let up = PitInput {
+            buttons: PitInput::JUMP,
+            ..Default::default()
+        };
+        let mut s = PitState {
+            travel: living::LIFT,
+            ..Default::default()
+        };
+        for _ in 0..60 {
+            s = step_among(s, up, &[], &level, 0);
+            assert!(s.z + DUCKED <= 2.5 + TOUCH, "{s:?}");
+        }
+        assert!(s.z > 0.8);
+        level.truncate(0);
+        for _ in 0..60 {
+            s = step_among(s, up, &[], &level, 0);
+        }
+        assert!(s.z > 3.2);
     }
 
     #[test]
