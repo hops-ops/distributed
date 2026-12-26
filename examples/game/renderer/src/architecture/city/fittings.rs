@@ -267,6 +267,72 @@ impl Shop<'_> {
         self.tag(first, RUNNER, 0);
     }
 
+    /// An upholstered settle against the partition, facing the shelves.
+    /// Keep it out of the central aisle.
+    pub(super) fn settle(&mut self, p: CitySolid, timber: Color) {
+        let (x, y, z) = ((p.x0 + p.x1) * 0.5, p.base, (p.y0 + p.y1) * 0.5);
+        let (w, d) = (p.x1 - p.x0, p.y1 - p.y0);
+        let level = city::level(p.member);
+        let dye = if self.b.trade == Trade::Inn {
+            self.dye
+        } else {
+            DYES[(self.b.key as usize + level as usize) % DYES.len()]
+        };
+        self.block([x, y + 0.29, z], [w, 0.118, d], timber, Surface::Timber);
+        self.block(
+            [x, y + 0.38, p.y0 + 0.048],
+            [w, 0.57, 0.108],
+            timber,
+            Surface::Timber,
+        );
+        self.block(
+            [x, y + 0.931, p.y0 + 0.055],
+            [w + 0.054, 0.055, 0.15],
+            OAK,
+            Surface::Timber,
+        );
+        for sign in [-1., 1.] {
+            let u = x + sign * (w * 0.5 - 0.062);
+            for v in [p.y0 + 0.06, p.y1 - 0.08] {
+                self.block([u, y, v], [0.104, 0.686, 0.112], timber, Surface::Timber);
+            }
+            self.block(
+                [u, y + 0.665, z],
+                [0.126, 0.069, d + 0.05],
+                OAK,
+                Surface::Timber,
+            );
+            self.block(
+                [u, y + 0.604, p.y1 - 0.079],
+                [0.11, 0.044, 0.123],
+                GOLD,
+                Surface::Metal,
+            );
+        }
+        let width = (w - 0.25) / 3.;
+        for i in -1..=1 {
+            let u = x + i as f32 * width;
+            self.block(
+                [u, y + 0.41, z + 0.05],
+                [width - 0.016, 0.103, d - 0.066],
+                dye,
+                Surface::Fabric,
+            );
+            self.block(
+                [u, y + 0.51, p.y0 + 0.13],
+                [width - 0.023, 0.376, 0.084],
+                tint(dye, 0.77),
+                Surface::Fabric,
+            );
+            self.block(
+                [u, y + 0.69, p.y0 + 0.178],
+                [0.042, 0.044, 0.015],
+                GOLD,
+                Surface::Metal,
+            );
+        }
+    }
+
     pub(super) fn counter(&mut self, p: CitySolid, c: Color) {
         let l = city::level(p.member);
         let x = (p.x0 + p.x1) * 0.5;

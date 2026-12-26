@@ -62,7 +62,7 @@ const LOFT: u8 = 26;
 const STOCK: u8 = 27;
 const TABLE: u8 = 28;
 const SCREEN: u8 = 29;
-const FRONTAGE: u8 = 30;
+const DISPLAY: u8 = 30;
 const COLLAPSED: u8 = 31;
 const STOREYS: usize = 8;
 const LOTS: usize = 8;
@@ -205,6 +205,7 @@ pub enum Part {
     Partition,
     StreetTree,
     Goods,
+    Settle,
 }
 
 /// Successive flights share a well but leave both landings free. The
@@ -423,7 +424,7 @@ impl Building {
                     let x = side * (w + 0.47);
                     put(
                         Part::StreetTree,
-                        FRONTAGE,
+                        DISPLAY,
                         x - 0.196,
                         -d - 0.94,
                         x + 0.196,
@@ -435,7 +436,7 @@ impl Building {
                     let x = side * (w - 0.693);
                     put(
                         Part::Goods,
-                        FRONTAGE,
+                        DISPLAY,
                         x - 0.491,
                         -d - 0.986,
                         x + 0.491,
@@ -522,7 +523,10 @@ impl Building {
             let end = if hall && level == 0 { 2.8 } else { d - 1.05 };
             let start = if level == 0 { -d + 1.05 } else { 0.15 };
             put(Part::Shelves, STOCK, l, start, r, end, z, z + 2.24);
-            if !hall || level > 0 {
+            if hall && level == 0 {
+                // A reception desk on the right, across from the short flight.
+                put(Part::Counter, TABLE, 2.27, -2.05, 3.09, 0.67, z, z + 1.02);
+            } else {
                 let mid = side * (w - 1.21);
                 let (front, back) = if level == 0 {
                     (-1.52, 1.52)
@@ -550,6 +554,12 @@ impl Building {
                     (-w + WALL, -1.24)
                 };
                 put(Part::Partition, SCREEN, l, -0.1, r, 0.06, z, top - JOIST);
+                let (l, r) = if side > 0. {
+                    (1.47, 3.19)
+                } else {
+                    (-3.19, -1.47)
+                };
+                put(Part::Settle, DISPLAY, l, 0.105, r, 0.755, z, z + 0.96);
             }
         }
     }

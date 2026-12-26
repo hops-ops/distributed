@@ -413,6 +413,7 @@ impl Shop<'_> {
                     }
                 }
                 Part::Rail if near => self.rail(p, timber),
+                Part::Settle if near => self.settle(p, timber),
                 Part::Counter if near => self.counter(p, timber),
                 Part::Partition if near => self.partition(p, timber),
                 Part::Shelves if near => self.shelves(p, grade),
