@@ -20,6 +20,7 @@ celld = ["distributed_game/celld-zone"]
 [dependencies]
 distributed_game = { path = "../../../../distributed_game" }
 game_sim = { path = "../sim" }
+distributed_game_world = { path = "../../../../distributed_game_world", default-features = false }
 mobpit_crawler = { path = "../crawler" }
 mobpit_tiers = { path = "../tiers" }
 serde = { version = "1", features = ["derive"] }

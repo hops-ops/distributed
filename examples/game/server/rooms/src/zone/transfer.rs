@@ -1,0 +1,220 @@
+//! Rolling room upgrades can overlap tickets from before environmental
+//! movement. Decode complete records only. A legacy state acquires the local
+//! current when its first input is simulated, just like a fresh spawn.
+use super::{
+    Approach, Doorway, GameRecord, InputCreditState, MoveState, PlayerCombat, PlayerHandoff,
+    SeamHandoff,
+};
+use distributed_game::codec::from_bytes;
+
+#[derive(Clone, Copy, Default, GameRecord)]
+struct LegacyState {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    dash: u8,
+    cd: u8,
+    z: f32,
+    vz: f32,
+    air: u8,
+    buf: u8,
+    held: bool,
+}
+impl From<LegacyState> for MoveState {
+    fn from(s: LegacyState) -> Self {
+        Self {
+            x: s.x,
+            y: s.y,
+            vx: s.vx,
+            vy: s.vy,
+            dash: s.dash,
+            cd: s.cd,
+            z: s.z,
+            vz: s.vz,
+            air: s.air,
+            buf: s.buf,
+            held: s.held,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(GameRecord)]
+struct LegacyDoor {
+    state: LegacyState,
+    credits: InputCreditState,
+}
+#[derive(GameRecord)]
+struct LegacyPlayer {
+    doorway: LegacyDoor,
+    combat: PlayerCombat,
+}
+
+#[derive(GameRecord)]
+struct PriorPlayer {
+    doorway: Doorway,
+    combat: PlayerCombat,
+}
+
+pub(super) fn decode(
+    carried: &[u8],
+) -> (
+    Option<MoveState>,
+    Option<InputCreditState>,
+    Option<PlayerCombat>,
+    Approach,
+    Vec<crate::seams::Fracture>,
+) {
+    if let Ok(p) = from_bytes::<SeamHandoff>(carried) {
+        return (
+            Some(p.player.doorway.state),
+            Some(p.player.doorway.credits),
+            Some(p.player.combat.validated()),
+            Approach {
+                alert: p.player.approach.alert.min(super::ALERT_TICKS),
+                ..p.player.approach
+            },
+            p.fractures,
+        );
+    }
+    if let Ok(p) = from_bytes::<PlayerHandoff>(carried) {
+        return (
+            Some(p.doorway.state),
+            Some(p.doorway.credits),
+            Some(p.combat.validated()),
+            Approach {
+                alert: p.approach.alert.min(super::ALERT_TICKS),
+                ..p.approach
+            },
+            Vec::new(),
+        );
+    }
+    if let Ok(p) = from_bytes::<PriorPlayer>(carried) {
+        return (
+            Some(p.doorway.state),
+            Some(p.doorway.credits),
+            Some(p.combat.validated()),
+            Approach::default(),
+            Vec::new(),
+        );
+    }
+    if let Ok(p) = from_bytes::<LegacyPlayer>(carried) {
+        return (
+            Some(p.doorway.state.into()),
+            Some(p.doorway.credits),
+            Some(p.combat.validated()),
+            Approach::default(),
+            Vec::new(),
+        );
+    }
+    if let Ok(p) = from_bytes::<Doorway>(carried) {
+        return (
+            Some(p.state),
+            Some(p.credits),
+            None,
+            Approach::default(),
+            Vec::new(),
+        );
+    }
+    if let Ok(p) = from_bytes::<LegacyDoor>(carried) {
+        return (
+            Some(p.state.into()),
+            Some(p.credits),
+            None,
+            Approach::default(),
+            Vec::new(),
+        );
+    }
+    let state = from_bytes::<MoveState>(carried)
+        .ok()
+        .or_else(|| from_bytes::<LegacyState>(carried).ok().map(Into::into));
+    (state, None, None, Approach::default(), Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use distributed_game::{codec::to_bytes, InputCredits, PlayerId};
+    #[test]
+    fn quiet_exploration_cannot_cancel_aggro_by_crossing_a_gate() {
+        let mut approach = Approach {
+            exploring: true,
+            ..Default::default()
+        };
+        assert!(!approach.attracts());
+        approach.provoke();
+        for _ in 0..23 {
+            approach.step();
+        }
+        let payload = PlayerHandoff {
+            doorway: Doorway {
+                state: MoveState::default(),
+                credits: InputCredits::new(4).snapshot(PlayerId(1)),
+            },
+            combat: PlayerCombat::fresh(34, 0.3),
+            approach,
+        };
+        let mut arrived = decode(&to_bytes(&payload)).3;
+        for _ in 23..super::super::ALERT_TICKS {
+            assert!(arrived.attracts());
+            arrived.step();
+        }
+        assert!(!arrived.attracts());
+        assert!(Approach::default().attracts());
+    }
+
+    #[test]
+    fn old_wire_motion_rehydrates_without_losing_credits_or_hit_points() {
+        let state = LegacyState {
+            x: -19.4,
+            y: 1.1,
+            vx: 4.,
+            z: -0.6,
+            held: true,
+            ..Default::default()
+        };
+        let credits = InputCredits::new(4).snapshot(PlayerId(1));
+        let payload = LegacyPlayer {
+            doorway: LegacyDoor { state, credits },
+            combat: PlayerCombat::fresh(29, 0.7),
+        };
+        let (s, credit, hp, _, _) = decode(&to_bytes(&payload));
+        assert_eq!(s.unwrap(), MoveState::from(state));
+        assert!(credit.is_some());
+        assert_eq!(hp.unwrap().hp, 29);
+        assert_eq!(decode(&to_bytes(&state)).0.unwrap(), MoveState::from(state));
+        assert!(decode(&to_bytes(&payload.doorway)).1.is_some());
+    }
+    #[test]
+    fn seam_doorway_carries_only_when_present_and_decodes_legacy() {
+        let player = PlayerHandoff {
+            doorway: Doorway {
+                state: MoveState::default(),
+                credits: InputCredits::new(4).snapshot(PlayerId(1)),
+            },
+            combat: PlayerCombat::fresh(40, 0.4),
+            approach: Approach::default(),
+        };
+        let normal = to_bytes(&player);
+        assert!(decode(&normal).4.is_empty());
+        let fracture = crate::seams::Fracture {
+            plate: crate::seams::Plate {
+                x: -14,
+                y: -18,
+                cell: 0,
+            },
+            until: 120,
+        };
+        let signed = to_bytes(&SeamHandoff {
+            player,
+            fractures: vec![fracture],
+        });
+        assert!(signed.len() > normal.len());
+        let (state, credit, combat, _, fractures) = decode(&signed);
+        assert_eq!(state.unwrap(), MoveState::default());
+        assert!(credit.is_some());
+        assert_eq!(combat.unwrap().hp, 40);
+        assert_eq!(fractures, vec![fracture]);
+    }
+}

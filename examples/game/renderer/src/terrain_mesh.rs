@@ -1,10 +1,14 @@
 //! The simulation samples a two-metre passage beyond every room edge.
 //! Rendering owns only the room's square: adjacent chunks meet at the
-//! same flat boundary without drawing two coplanar floors.
-use game_sim::{arena::HALF, mobpit::RoomTerrain};
+//! same elevation without drawing two coplanar floors.
+use game_sim::{
+    arena::HALF,
+    mobpit::{meadow::vertex_normal, RoomTerrain},
+};
 
 pub(crate) struct TerrainMesh {
     pub positions: Vec<f32>,
+    pub normals: Vec<f32>,
     pub uvs: Vec<f32>,
     pub indices: Vec<u32>,
 }
@@ -14,6 +18,7 @@ pub(crate) fn visible_terrain(terrain: &RoomTerrain) -> TerrainMesh {
     let ny = usize::from(terrain.ny);
     let mut mesh = TerrainMesh {
         positions: Vec::new(),
+        normals: Vec::new(),
         uvs: Vec::new(),
         indices: Vec::new(),
     };
@@ -40,6 +45,7 @@ pub(crate) fn visible_terrain(terrain: &RoomTerrain) -> TerrainMesh {
             let height = terrain.heights[row * nx + col];
             mesh.positions
                 .extend([x, if height < -100.0 { 0.0 } else { height }, y]);
+            mesh.normals.extend(vertex_normal(terrain, row, col));
             mesh.uvs
                 .extend([x / (HALF * 2.0) + 0.5, y / (HALF * 2.0) + 0.5]);
             if row == y1 || col == x1 {
@@ -68,7 +74,82 @@ mod tests {
     use game_sim::mobpit::{terrain, PitRoomContext, ROOM_SIZE};
 
     #[test]
-    fn neighbouring_floors_share_only_the_flat_boundary() {
+    fn normals_follow_faces_and_omit_trench_cells() {
+        let cell = 0.5;
+        let mut field = RoomTerrain {
+            min_x: -cell,
+            min_y: -cell,
+            cell,
+            nx: 3,
+            ny: 3,
+            heights: (0..9)
+                .map(|i| (i % 3) as f32 * 0.25 - (i / 3) as f32 * 0.125)
+                .collect(),
+        };
+        let length = (0.5f32 * 0.5 + 1.0 + 0.25 * 0.25).sqrt();
+        let expected = [-0.5 / length, 1.0 / length, 0.25 / length];
+        for row in 0..3 {
+            for col in 0..3 {
+                assert_eq!(vertex_normal(&field, row, col), expected);
+            }
+        }
+        // A trench removes a whole quad. Its large negative sentinel must
+        // not bend the rim normals or inversely shade the surviving faces.
+        field.heights[0] = game_sim::mobpit::TERRAIN_HOLE;
+        assert_eq!(vertex_normal(&field, 1, 1), expected);
+        assert_eq!(vertex_normal(&field, 0, 0), [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn shared_edges_and_four_way_corners_have_the_same_lighting() {
+        let mut inclined = false;
+        for (x, y) in [(-5, 2), (4, -7), (-1, -1), (-16, -13)] {
+            let mut samples = std::collections::BTreeMap::<_, Vec<_>>::new();
+            for dy in 0..=1 {
+                for dx in 0..=1 {
+                    let ground = terrain(&PitRoomContext {
+                        seed: 186474221,
+                        x: x + dx,
+                        y: y + dy,
+                    });
+                    let mesh = visible_terrain(&ground);
+                    assert_eq!(mesh.normals.len(), mesh.positions.len());
+                    for (&p, &n) in mesh
+                        .positions
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .zip(mesh.normals.as_chunks::<3>().0)
+                    {
+                        let norm = n.iter().map(|v| v * v).sum::<f32>();
+                        assert!((norm - 1.).abs() < 1e-5 && n[1] > 0.);
+                        if p[0] * p[0] != HALF * HALF && p[2] * p[2] != HALF * HALF {
+                            continue;
+                        }
+                        let key = [p[0] + dx as f32 * ROOM_SIZE, p[2] + dy as f32 * ROOM_SIZE]
+                            .map(|v| (v / ground.cell).round() as i32);
+                        samples.entry(key).or_default().push((p[1], n));
+                    }
+                }
+            }
+            assert_eq!(samples.values().filter(|v| v.len() == 4).count(), 1);
+            for (key, normals) in samples.iter().filter(|(_, v)| v.len() > 1) {
+                let (height, normal) = normals[0];
+                inclined |= normal[0].abs() + normal[2].abs() > 0.01;
+                for &(h, n) in &normals[1..] {
+                    assert_eq!(h, height, "room {x},{y} sample {key:?}");
+                    assert!(
+                        n.iter().zip(normal).all(|(a, b)| (a - b).abs() < 1e-5),
+                        "room {x},{y} sample {key:?}: {normal:?} vs {n:?}"
+                    );
+                }
+            }
+        }
+        assert!(inclined, "check more than flat floors");
+    }
+
+    #[test]
+    fn neighbouring_floors_share_only_the_boundary_profile() {
         let left = terrain(&PitRoomContext {
             seed: 186474221,
             x: 0,
@@ -97,20 +178,16 @@ mod tests {
                 assert!((b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]) > 0.0);
             }
         }
-        assert!(left
-            .positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .filter(|p| p[0] == HALF)
-            .all(|p| p[1] == 0.0));
-        assert!(right
-            .positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .filter(|p| p[0] == -HALF)
-            .all(|p| p[1] == 0.0));
+        let edge = |mesh: &TerrainMesh, x: f32| {
+            mesh.positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|v| v[0] == x)
+                .map(|v| (v[1], v[2]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(edge(&left, HALF), edge(&right, -HALF));
         let left_max = left
             .positions
             .as_chunks::<3>()

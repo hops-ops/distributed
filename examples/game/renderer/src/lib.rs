@@ -18,6 +18,39 @@
 mod step;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod room_window;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod room_memory;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod burn_sites;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod scorch;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod discharge;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod outlook;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod strike;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod storm_contact;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod warning;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod drip_sites;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod exposure;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod terrain_mesh;
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -26,4 +59,60 @@ mod wall_layout;
 pub use step::{step_components, StepError, STEP_INPUT_LEN, STEP_STATE_LEN};
 
 #[cfg(target_arch = "wasm32")]
+#[path = "../audio/src/layout.rs"]
+mod audio_layout;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/environment/deposits.rs"]
+mod deposits;
+#[cfg(any(target_arch = "wasm32", test))]
+mod region;
+#[cfg(target_arch = "wasm32")]
 mod render;
+#[cfg(any(target_arch = "wasm32", test))]
+mod textures;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/environment/verge.rs"]
+mod verge;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/water/contact.rs"]
+mod water_contact;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use glam::DVec3 as Vector3;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/lightning/model.rs"]
+mod lightning_model;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/wildfire/incident.rs"]
+mod wildfire_incident;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod habitat;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod actors;
+#[cfg(any(target_arch = "wasm32", test))]
+mod architecture;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/cascade/model.rs"]
+mod cascade_model;
+#[cfg(any(target_arch = "wasm32", test))]
+mod climbers;
+#[cfg(any(target_arch = "wasm32", test))]
+mod concept;
+#[cfg(any(target_arch = "wasm32", test))]
+mod facade_uv;
+#[cfg(any(target_arch = "wasm32", test))]
+mod fissure;
+#[cfg(any(target_arch = "wasm32", test))]
+mod hydrology;
+#[cfg(any(target_arch = "wasm32", test))]
+mod pose;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/reef/model.rs"]
+mod reef_model;
+#[cfg(any(target_arch = "wasm32", test))]
+mod sky_model;
+
+#[cfg(target_arch = "wasm32")]
+mod fallback;

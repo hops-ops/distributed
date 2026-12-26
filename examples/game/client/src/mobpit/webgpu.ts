@@ -28,11 +28,13 @@ import {
 	playerFields,
 	type PitInput
 } from '#mobpit';
+import { expedition } from './expedition.ts';
+import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
-import { BIOME_LIGHT, roomSkyAt } from './presentation.ts';
+import { arrivalBearing, BIOME_LIGHT, roomSkyAt } from './presentation.ts';
 import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import {
 	createMobPitClient,
@@ -54,10 +56,15 @@ const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
-type PitView = {
+type PitView = HabitatRenderer & {
+	observeLife(packet: string): void;
+	worldInfo(): string;
+	gardenSeeds(): string;
+	chartSurvey(): string;
 	free(): void;
 	setSky(color: number, tint: number, clearM: number, fadeM: number, light: number, flash: number, dtMs: number): void;
 	setTint(tint: number): void;
+	setWeather(phase: number): void;
 	setLod(on: boolean): void;
 	shake(x: number, y: number, roll: number): void;
 	project(x: number, up: number, y: number): Float64Array;
@@ -65,8 +72,13 @@ type PitView = {
 	setFocus(seed: number, x: number, y: number): void;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
 	lodCounts(): Uint32Array;
+	habitatRooms(): number;
+	foregroundStats(): Uint32Array;
+	grassStats?(): Uint32Array;
+	landscapeStats(): Float32Array;
+	skiffStats(): Float64Array;
 	triangles(): number;
-	sync(json: string, dtMs: number): void;
+	sync(json: string, elapsedMs: number): void;
 	render(dtMs: number): void;
 	effectStats(): Uint32Array;
 	cameraState(): Float64Array;
@@ -87,11 +99,14 @@ type PitView = {
 type RendererGlue = {
 	default: () => Promise<unknown>;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
-	PitRenderer: { mount(canvas: HTMLCanvasElement): Promise<PitView> };
+	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean): Promise<PitView> };
 };
 
 const params = new URLSearchParams(location.search);
 const forcedZone = host?.zone ?? params.get('zone') ?? undefined;
+const habitats = params.get('world') === 'habitats';
+const closeOrbit = habitats && params.get('camera') === 'close';
+let initialYaw = host ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
 const storedName = (() => {
 	try {
 		return localStorage.getItem('game-demos.name') ?? undefined;
@@ -182,11 +197,15 @@ function recover(error: unknown): void {
 	// public selection parameters; the same-origin page reads the guest token
 	// from its existing browser storage, just as it does on a normal reload.
 	const fallback = new URL(host ? '/pit?renderer=babylon' : '/mobpit/', location.origin);
+	if (habitats) fallback.searchParams.set('world', 'habitats');
 	if (!host) {
 		for (const key of ['name', 'player']) {
 			const value = params.get(key);
 			if (value !== null) fallback.searchParams.set(key, value);
 		}
+		// Transfer only a bearing we have not applied yet. A device loss
+		// during play must not steer back toward the original spawn gate.
+		if (initialYaw && params.has('toward')) fallback.searchParams.set('toward', params.get('toward')!);
 		if (pinContent) fallback.searchParams.set('old', '1');
 		if (params.has('debug')) fallback.searchParams.set('debug', params.get('debug') === '0' ? '0' : '1');
 		if (zone !== undefined && parseRoom(zone) !== undefined) fallback.searchParams.set('zone', zone);
@@ -222,7 +241,7 @@ window.addEventListener('pageshow', (event) => {
 });
 
 function rendererAction(action: () => void): void {
-	if (stopped) return;
+	if (stopped || !activeView) return;
 	try {
 		action();
 	} catch (error) {
@@ -246,7 +265,7 @@ async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; vi
 		throw new Error(`WebGPU renderer failed to load: ${String(error)}`);
 	}
 	try {
-		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement);
+		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
 		return { step: glue.pitStepFields, view, glue };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
@@ -272,7 +291,9 @@ function packState(state: EntityFields): Float64Array {
 		num(state.vz),
 		num(state.air),
 		num(state.buf),
-		state.held === true ? 1 : 0
+		state.held === true ? 1 : 0,
+		num(state.ambient),
+		num(state.travel)
 	]);
 }
 
@@ -292,7 +313,9 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 		vz: next[7] ?? 0,
 		air: next[8] ?? 0,
 		buf: next[9] ?? 0,
-		held: (next[10] ?? 0) !== 0
+		held: (next[10] ?? 0) !== 0,
+		ambient: next[11] ?? 0,
+		travel: next[12] ?? 0
 	};
 }
 
@@ -310,6 +333,12 @@ type Drawn = {
 	dead: boolean;
 	hp: number;
 	swing?: number;
+	airborne?: boolean;
+	travel?: number;
+	ambient?: number;
+	vx?: number;
+	vy?: number;
+	held?: boolean;
 	state?: number;
 	tele?: number;
 	teleRadius?: number;
@@ -329,7 +358,8 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 			ry: room[1],
 			x: mob.x,
 			y: mob.y,
-			z: 0,
+			z: mob.z,
+			travel: mob.travel,
 			face: mob.face,
 			tier: mob.tier,
 			mine: false,
@@ -355,6 +385,11 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		mine,
 		dead: player.dead,
 		hp: player.hp,
+		travel: player.travel,
+		ambient: mine || player.travel ? player.ambient : undefined,
+		vx: player.vx,
+		vy: player.vy,
+		airborne: player.air > 0,
 		swing: player.swing
 	};
 }
@@ -372,7 +407,7 @@ void loadRenderer()
 
 function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: RendererGlue): void {
 	let view = initial;
-	let remounting = false;
+	let remounting: { camera: number[]; effects: number[] } | undefined;
 	let predictionClient: MobPitClient | undefined;
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
 		// `pit` is still unset while createMobPitClient runs. Until hello and
@@ -403,14 +438,19 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const client = pit.client;
 
 	const hud = new Hud({
-		title: 'Mob Pit · WebGPU',
+		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
 		hint: host ? undefined : 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
 		client,
 		...hudOptions
 	});
 	hud.root.classList.add('webgpu-hud');
-	let debug = host ? params.has('debug') : params.get('debug') !== '0';
-	hud.toggle('Debug overlay (celld node per room)', debug, (on) => (debug = on), 'o');
+	const field = habitats && !host ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds()) : undefined;
+	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
+	field?.debug(debug);
+	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
+		debug = on;
+		field?.debug(on);
+	}, 'o');
 	hud.toggle('Client prediction', true, (on) => client.setPredictionEnabled(on), 'p');
 	hud.toggle(
 		'First-person view (click to look, R / click / RT fires)',
@@ -425,8 +465,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	);
 	let compensated = true;
 	hud.toggle('Lag compensation (ranged)', true, (on) => (compensated = on), 'c', PAD.view);
-	let ghostOn = true;
-	hud.toggle('Server ghost', true, (on) => (ghostOn = on), 'g');
+	let ghostOn = !habitats;
+	hud.toggle('Server ghost', ghostOn, (on) => (ghostOn = on), 'g');
 	let cullOn = true;
 	hud.toggle('Skip off-screen entities', true, (on) => (cullOn = on), 'k');
 	let lodOn = true;
@@ -437,7 +477,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			lodOn = on;
 			rendererAction(() => view.setLod(on));
 		},
-		'l'
+		habitats ? undefined : 'l'
 	);
 	hud.toggle(
 		'Wake rooms in reach (doorway neighbours you walk up to)',
@@ -485,6 +525,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		pinContent,
 		params,
 		debug: () => debug,
+		compact: () => field !== undefined && !debug,
+		heading: field?.room,
 		popup(key, zone, x, y, text, cls, ttl) {
 			const now = performance.now();
 			const existing = popups.get(key);
@@ -499,8 +541,15 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			});
 		}
 	});
+	if (habitats) panels.setSurvey(() => activeView?.chartSurvey() ?? '[]');
 	stopBoards = panels.boards.stop;
 	const trauma = new Trauma({ x: 0.2, y: 0.14, roll: 0.05 });
+	const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+	if (!field) {
+		const applyMotion = () => activeView?.setReducedMotion(reduceMotion.matches);
+		applyMotion();
+		reduceMotion.addEventListener('change', applyMotion, { signal: inputEvents.signal });
+	}
 	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3 }>();
 	let effectSeq = 0;
 	const worldPoint = (zone: string, point: Vec3): Vec3 => {
@@ -545,13 +594,23 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const killed = new Map<string, number>();
 	pit.on('kill', (event, zone) => {
 		const key = `${zone}:${event.mob}`;
-		killed.set(key, performance.now());
+		const now = performance.now();
+		// Keep the long beat for a confirmed finisher. It only affects
+		// presentation. Commands and server reconciliation keep running.
+		if (pit.room() === zone && pit.hello()?.entity === event.killer && !killed.has(key)) {
+			const local = health.get(`${zone}:${event.killer}`);
+			if (local) local.stopUntil = Math.max(local.stopUntil, now + 80);
+			trauma.add(0.39);
+		}
+		killed.set(key, now);
 		crossing.delete(key);
 	});
 
-	const sampler = new InputSampler(window, host?.paused);
-	activeSampler = sampler;
 	const signal = inputEvents.signal;
+	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), () => !!remounting || !!host?.paused()) : undefined;
+	const sampler = new InputSampler(window, () => !!host?.paused() || !!living?.browsing());
+	activeSampler = sampler;
+	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
 	let fireQueued = false;
 	let lastFireAt = 0;
@@ -601,6 +660,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const sendCommandFrame = (): void => {
 		const sample = sampler.sample();
+		const travel = living?.sample();
 		if (sample.fire) fireQueued = true;
 		const move = cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
 		const first = view.view() === 'first';
@@ -608,14 +668,19 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			mx: toAxis(move.x),
 			my: toAxis(move.y),
 			buttons:
-				(sample.action ? BUTTON.attack : 0) | (sample.alt ? BUTTON.dash : 0) | (sample.jump ? BUTTON.jump : 0) | (first ? BUTTON.aim : 0),
+				(sample.action ? BUTTON.attack : 0) | ((sample.alt || travel?.dash) && !travel?.interact ? BUTTON.dash : 0) |
+				(travel?.interact ? BUTTON.interact : 0) | (travel?.dive ? BUTTON.dive : 0) |
+				(sample.jump ? BUTTON.jump : 0) | (first ? BUTTON.aim : 0) | (field?.exploring() ? BUTTON.explore : 0),
 			yaw: view.aimYaw(),
 			pitch: view.aimPitch(),
 			shot: 0,
 			delayMs: 0
 		};
 		const now = performance.now();
-		if (host?.paused()) fireQueued = false;
+		if (travel?.sowing) {
+			input = { ...input, buttons: (input.buttons & (BUTTON.aim | BUTTON.explore)) | travel.sowing };
+		}
+		if (host?.paused() || travel?.sowing || living?.browsing()) fireQueued = false;
 		if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, first);
 			if (shot !== undefined) {
@@ -637,7 +702,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	let lastTriangleSample = 0;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
-		const dt = Math.min(now - last, 50) / 1000;
+		const elapsedMs = Math.max(0, now - last);
+		const dt = Math.min(elapsedMs, 50) / 1000;
 		last = now;
 		const stick = rightStick();
 		if (stick.x !== 0 || stick.y !== 0) {
@@ -666,12 +732,14 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				);
 			}
 		}
-		const weather = pit.world()?.weather ?? 0;
-		const sky = roomSkyAt(weather, roomLayout?.bossDistance ?? 6);
+		const live = pit.world()?.weather ?? 0;
+		const weather = field?.weather(live, view, living?.read()) ?? live;
+		view.setWeather(weather);
+		const sky = roomSkyAt(weather === 7 ? 1 : weather >= 4 ? 2 : weather, roomLayout?.bossDistance ?? 6);
 		const hex = Number.parseInt(sky.clear.slice(1), 16);
 		const color = [16, 8, 0].reduce((value, shift) => value | (Math.round(((hex >> shift) & 255) * (1 - 0.25 * sky.near)) << shift), 0);
 		const tint = Number.parseInt((BIOME_LIGHT[roomLayout?.biome ?? 0] ?? '#ffffff').slice(1), 16);
-		view.setSky(color, tint, sky.clearM, sky.fadeM, sky.light, weather === 0 && Math.random() < 0.004 ? 1.8 : 1, dt * 1000);
+		view.setSky(color, tint, sky.clearM, sky.fadeM, sky.light, !habitats && weather === 0 && Math.random() < 0.004 ? 1.8 : 1, dt * 1000);
 		view.setTint(pit.content().pack.tint);
 		const loopStart = performance.now();
 		const rendered = withoutHomeCopies(client.render());
@@ -716,9 +784,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 					const t = easeOutCubic(k);
 					row.x += ((slide.from.rx - row.rx) * ROOM_SIZE + slide.from.x - row.x) * (1 - t);
 					row.y += ((slide.from.ry - row.ry) * ROOM_SIZE + slide.from.y - row.y) * (1 - t);
+					row.z += (slide.from.z - row.z) * (1 - t);
 				}
 			}
-			const displayed = previous !== undefined && now < previous.stopUntil ? { ...previous.row, hp: row.hp } : row;
+			const displayed = previous !== undefined && now < previous.stopUntil ? { ...previous.row, hp: row.hp, held: true } : row;
 			health.set(row.k, { hp: row.hp, stopUntil: previous?.stopUntil ?? 0, row: displayed });
 			if (mine && row.kind === 'player') {
 				displayed.interest = hello?.viewRadius ?? 0;
@@ -731,13 +800,13 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			if (
 				cullOn &&
 				!mine &&
-				view.project(x, row.z + 1, y).length === 0 &&
+				view.project(x, displayed.z + 1, y).length === 0 &&
 				[
 					[radius, 0],
 					[-radius, 0],
 					[0, radius],
 					[0, -radius]
-				].every(([dx, dy]) => view.project(x + dx!, row.z + 1, y + dy!).length === 0)
+				].every(([dx, dy]) => view.project(x + dx!, displayed.z + 1, y + dy!).length === 0)
 			) {
 				culled += 1;
 				continue;
@@ -746,12 +815,16 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		}
 		const stop = (row: Drawn, duration: number) => {
 			const state = health.get(row.k);
-			if (state !== undefined) state.stopUntil = Math.max(state.stopUntil, now + duration);
+			if (state !== undefined) {
+				state.stopUntil = Math.max(state.stopUntil, now + duration);
+				state.row.held = true;
+			}
 		};
 		const distance = (a: Drawn, b: Drawn) => Math.hypot((a.rx - b.rx) * ROOM_SIZE + a.x - b.x, (a.ry - b.ry) * ROOM_SIZE + a.y - b.y);
 		for (const hit of hits) {
 			const size = Math.min(1, hit.drop / 25);
-			stop(hit.row, 50 + 50 * size);
+			const beat = hit.row.dead ? 80 : 20 + 10 * size;
+			stop(hit.row, beat);
 			if (hit.row.mine) {
 				trauma.add(0.3 + 0.3 * size);
 				let nearest: Drawn | undefined;
@@ -764,7 +837,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 						nearest = row;
 					}
 				}
-				if (nearest !== undefined) stop(nearest, 50 + 50 * size);
+				if (nearest !== undefined) stop(nearest, beat);
 			} else if (
 				me !== undefined &&
 				me.swing &&
@@ -772,7 +845,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				distance(me, hit.row) < PIT_RULES.attackRange + PIT_WORLD.playerRadius + 1
 			) {
 				trauma.add(0.3);
-				stop(me, 50 + 50 * size);
+				stop(me, beat);
 			}
 		}
 		for (const [key, previous] of health) {
@@ -810,12 +883,20 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 					hp: g.hp
 				});
 		}
+		if (me !== undefined && initialYaw) {
+			view.setCamera(initialYaw(me.x, me.y), closeOrbit ? 1.32 : 1.13, closeOrbit ? 3.25 : 10.8);
+			initialYaw = undefined;
+		}
 		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y, dt * 1000);
 		const shake = trauma.update(dt);
-		view.shake(shake.x, shake.y, shake.roll);
+		if (reduceMotion.matches) view.shake(0, 0, 0);
+		else view.shake(shake.x, shake.y, shake.roll);
 		const loopTime = performance.now() - loopStart;
 		const renderStart = performance.now();
-		view.sync(JSON.stringify(drawn), dt * 1000);
+		// Movement follows the network clock even when a frame takes over 50 ms.
+		// Water contacts need the actual interval between these actor samples.
+		view.sync(JSON.stringify(drawn), elapsedMs);
+		living?.refresh(view, rendered, me, now);
 		for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
 		view.effects(
 			JSON.stringify(
@@ -900,6 +981,15 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		if (now - lastTriangleSample > 250) {
 			lastTriangleSample = now;
 			hud.row('Triangles drawn', String(view.triangles()));
+			if (habitats) {
+				const [plants, triangles] = view.foregroundStats();
+				hud.row('Close foliage', `${plants} plants · ${triangles} triangles`);
+				if (debug && typeof view.grassStats === 'function') {
+					const [near, mid, far, horizon, triangles, calls, clipped, tiles] = view.grassStats();
+					hud.row('Grass near / mid / far / horizon', [near, mid, far, horizon].join(' / '));
+					hud.row('Grass geometry', `${triangles} triangles · ${calls} draws · ${tiles} tiles · ${clipped} clipped`);
+				}
+			}
 		}
 		hud.row('Frame CPU', `entities ${loopTime.toFixed(2)} ms · render ${renderTime.toFixed(2)} ms`);
 		hud.row('Ghost gap', ghostGap === undefined ? '—' : `${ghostGap.toFixed(2)} m`);
@@ -944,41 +1034,47 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		pit,
 		rooms: panels.rooms,
 		boards: panels.boards,
-		renderer: view,
-		cameraState: () => Array.from(view.cameraState()),
-		setCamera: (alpha: number, beta: number, radius: number) => view.setCamera(alpha, beta, radius),
+		get renderer() { return activeView; },
+		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
+		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
 		async remountRenderer() {
-			remounting = true;
+			if (remounting || stopped) return;
+			// Telemetry and player input can arrive while the old Wasm object
+			// has been released but the new adapter is still mounting.
+			const camera = Array.from(view.cameraState());
+			const mode = view.view(), yaw = view.aimYaw(), pitch = view.aimPitch();
+			remounting = { camera, effects: Array.from(view.effectStats()) };
+			field?.detach();
 			await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
 			try {
+				if (stopped) return;
 				view.dispose();
 				releaseRenderer();
-				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement);
+				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
 				activeView = view;
+				if (stopped) { releaseRenderer(); return; }
+				view.setCamera(camera[0], camera[1], camera[2]);
+				view.setView(mode);
+				if (mode === 'first') view.look((view.aimYaw() - yaw) / LOOK_PX.first, -pitch / LOOK_PX.first);
+				view.setLod(lodOn);
+				if (!field) view.setReducedMotion(reduceMotion.matches);
 				observeRenderer();
-				if (stopped) releaseRenderer();
+				living?.invalidate();
 			} catch (error) {
 				recover(error);
 				throw error;
 			} finally {
-				remounting = false;
+				remounting = undefined;
 			}
-			const page = window.mobpit as {
-				renderer: PitView;
-				cameraState: () => number[];
-				setCamera: (alpha: number, beta: number, radius: number) => void;
-			};
-			page.renderer = view;
-			page.cameraState = () => Array.from(view.cameraState());
-			page.setCamera = (alpha: number, beta: number, radius: number) => view.setCamera(alpha, beta, radius);
 			return view.info();
 		},
 		feel: () => ({
 			trauma: trauma.value,
+			world: living?.read(),
 			hitStops: [...health.values()].filter((h) => h.stopUntil > performance.now()).length,
 			effects: effects.size,
 			pools: (() => {
-				const [beams, liveBeams, sparks, liveSparks, markers, liveMarkers, created, reused, meshes] = Array.from(view.effectStats());
+				const [beams, liveBeams, sparks, liveSparks, markers, liveMarkers, created, reused, meshes] = remounting?.effects ?? view.effectStats();
 				return {
 					beams: { size: beams, active: liveBeams },
 					sparks: { size: sparks, active: liveSparks },

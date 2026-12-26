@@ -1,7 +1,8 @@
 /**
  * `celld dev` serving the demos' cells (`examples/game/cells`) for one Node
  * test: its own temp project, port and internal secret; `stop()` kills the
- * process tree this helper started (nothing else).
+ * process tree this helper started and releases its temporary storage.
+ * A restart keeps the same state. MOBPIT_SOAK_KEEP=1 retains it on exit.
  *
  * celld comes from CELLD_BIN (examples/game/run.sh sets it; there is no
  * native cell mode to fall back to). The worker must be built
@@ -10,7 +11,7 @@
  */
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,17 +60,14 @@ export async function startCelld({ relayPort, vars: extra = {} } = {}) {
 	if (!existsSync(join(CELLS, 'build/worker/shim.mjs'))) {
 		throw new Error(`the demos' cells worker is not built: run \`worker-build --release\` in ${CELLS}`);
 	}
-	const project = mkdtempSync(join(tmpdir(), 'game-demo-celld-js-'));
-	cpSync(join(CELLS, 'build'), join(project, 'build'), { recursive: true });
-	cpSync(join(CELLS, 'wrangler.jsonc'), join(project, 'wrangler.jsonc'));
 	const secret = `test-only-${randomBytes(24).toString('hex')}`;
 	const ticketSecret = randomBytes(32).toString('hex');
 	let vars = `DISTRIBUTED_INTERNAL_SECRET=${secret}\nGAME_TICKET_SECRET=${ticketSecret}\n`;
 	if (relayPort) vars += `CELLD_QUEUE_RELAY_URL=http://127.0.0.1:${relayPort}${RELAY_PATH}\n`;
 	for (const [key, value] of Object.entries(extra)) vars += `${key}=${value}\n`;
-	writeFileSync(join(project, '.dev.vars'), vars);
 	const port = await freePort();
 	const url = `http://127.0.0.1:${port}`;
+	const project = mkdtempSync(join(tmpdir(), 'game-demo-celld-js-'));
 	let child;
 	let output = '';
 	// Start (or start again: same project, port and state) and wait until healthy.
@@ -80,11 +78,15 @@ export async function startCelld({ relayPort, vars: extra = {} } = {}) {
 			stdio: ['ignore', 'pipe', 'pipe']
 		});
 		const started = child;
+		let failure;
+		started.once('error', (err) => { failure = err; });
 		teeChild(started, `celld-dev-${port}`);
 		started.stdout.on('data', (chunk) => (output += chunk));
 		started.stderr.on('data', (chunk) => (output += chunk));
 		const deadline = Date.now() + 90_000;
 		for (;;) {
+			if (failure) throw failure;
+			if (started.signalCode !== null) throw new Error(`celld dev killed by ${started.signalCode}:\n${output}`);
 			if (started.exitCode !== null) throw new Error(`celld dev exited with ${started.exitCode}:\n${output}`);
 			try {
 				if ((await fetch(`${url}/health`)).ok) break;
@@ -95,13 +97,25 @@ export async function startCelld({ relayPort, vars: extra = {} } = {}) {
 			await new Promise((resolve) => setTimeout(resolve, 100));
 		}
 	};
-	const stop = async () => {
-		if (child.exitCode !== null || child.signalCode !== null) return;
+	const stopProcess = async () => {
+		if (child?.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
 		const exited = new Promise((resolve) => child.on('exit', resolve));
 		killTree(child.pid);
 		await exited;
 	};
-	await up();
+	const stop = async () => {
+		await stopProcess();
+		if (process.env.MOBPIT_SOAK_KEEP !== '1') rmSync(project, { recursive: true, force: true, maxRetries: 3 });
+	};
+	try {
+		cpSync(join(CELLS, 'build'), join(project, 'build'), { recursive: true });
+		cpSync(join(CELLS, 'wrangler.jsonc'), join(project, 'wrangler.jsonc'));
+		writeFileSync(join(project, '.dev.vars'), vars);
+		await up();
+	} catch (err) {
+		await stop();
+		throw err;
+	}
 	return {
 		url,
 		secret,
@@ -112,7 +126,7 @@ export async function startCelld({ relayPort, vars: extra = {} } = {}) {
 		output: () => output,
 		/** Kill celld (SIGKILL, like a crash) and start it again on the same state and port. */
 		async restart() {
-			await stop();
+			await stopProcess();
 			await up();
 		},
 		stop

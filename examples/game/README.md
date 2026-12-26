@@ -80,6 +80,22 @@ and built separately for the browser). The [Babylon adapter](../../distributed_g
 and the [Three adapter](../../distributed_game_three/) provide the rendering
 code. Both pages use the same room client, HUD and weather palette.
 
+[Habitats](renderer/README.md#habitats) uses the same live world
+with procedural vegetation, architecture, materials, atmosphere, fire and
+water. Both the grid and habitat views use the surveyed bed for movement
+and collision. A flooded doorway connects the two lowered approaches.
+Press **M** or tap the minimap to see the waterways in either view.
+Point for a depth reading. Tap an opening or use **Passage** to inspect
+the route and its banks for five metres either side of the room boundary.
+The [water guide](renderer/README.md#water-crossings-and-surface-interaction) covers
+the shared geometry, handoff and headless checks.
+
+The WebGPU view adds live storm tracking, seasonal ice, swimming and diving,
+fire spread, harvesting and metalwork. **L** cycles local landmarks. **I**
+opens the seed collection. Choose **Field guide** in the atlas for
+[interactive routes](http://localhost:5173/guide/) or see the
+[world guide](renderer/README.md#habitats) for controls and verification.
+
 ```sh
 examples/game/renderer/build.sh          # wasm-pack → client/public/mobpit-renderer/
 examples/game/run.sh mobpit
@@ -104,6 +120,8 @@ The signed-in SvelteKit host uses the same adapters. Open
 `/pit?renderer=babylon` to select WebGL. If WebGPU fails during play, the
 host returns to that route with the existing session. The server selects
 the starting room and issues tickets for both renderers.
+
+Open `/pit?world=habitats` after signing in for the living terrain. The server still selects the starting room.
 
 **Room streaming and recovery.** Run `examples/game/run.sh test-streaming`
 from the repository root with the [renderer prerequisites](renderer/README.md)
