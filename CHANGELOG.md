@@ -1,29 +1,44 @@
-# Distributed 5.0.0
+### What's changed in v5.3.0
 
-**Upgrading from v4?** Read the [migration guide](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md)
-before deploying. Keep the Rust framework, the CLI and the JavaScript client
-on the same version.
+* feat: deploy Distributed production apps with authenticated WebGPU (#507) (by @patrickleet)
 
-- **Commands and projections.** Typed commands use a shared command ledger.
-  Projections own read model writes. Snapshot projections use source versions
-  to ignore older inputs, and stream-ordered projections stop on an ordering
-  violation.
-- **GraphQL and TypeScript.** Run authorized queries inside an application-owned
-  SQLx transaction. The [query client](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/guides/query-client.md)
-  runs generated queries over HTTP, including during SvelteKit server rendering.
-- **Operations.** Use `distributed projections stopped`, `distributed outbox failed`
-  and `distributed dead-letters list` to investigate delivery failures. A failed
-  outbox row holds later messages in its stream until you requeue or discard it.
-- **Games and leaderboards.** `distributed_game` and `distributed_game_macros`
-  support authoritative multiplayer zones. Leaderboards have moved to
-  `distributed_leaderboard`.
+  * feat: add GitOps production deployments for Distributed apps
 
-## Before upgrading
+  * fix: listen on IPv6 interfaces in production pods
 
-Plan a broker cutover. The v4 and v5 wire formats cannot share a broker.
-Review [storage migration 0020](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md#storage)
-before upgrading an existing database. It clears projector receipts and
-releases stopped partitions. Stream-ordered projections that cannot tolerate
-reapplying inputs need a rebuild.
+  * fix: preserve the build checkout boundary for MobPit
 
-[Full comparison with v4.12.3](https://github.com/hops-ops/distributed/compare/v4.12.3...v5.0.0)
+  * fix: select both MobPit workspace binaries
+
+  * fix: install Celld esbuild in an isolated prefix
+
+  * fix: promote every new main revision consistently
+
+  * fix: use encrypted mesh for Celld queue relay
+
+  * fix: offer the configured MobPit sign-in provider
+
+  * fix: deploy the resolved worker configuration
+
+  * fix: deploy WebGPU MobPit and coherent production updates
+
+  * fix: resolve the WebGPU client and retain live player stats
+
+  * test: exercise authenticated WebGPU instead of the deleted 2D demo
+
+  * fix: keep WebGPU document lifecycle and authenticated room origin
+
+  * fix: wait for the sealed lifecycle before enabling app commands
+
+  * test: detect WebGPU adapter availability and report startup failures
+
+  * fix: disable native controls during lifecycle startup
+
+  * test: retain auth smoke coverage on software GPU adapters
+
+  * fix: preserve reload fence and renderer startup diagnostics
+
+  * test: recognize device loss on headless software GPUs
+
+
+See full diff: [v5.2.0...v5.3.0](https://github.com/hops-ops/distributed/compare/v5.2.0...v5.3.0)
