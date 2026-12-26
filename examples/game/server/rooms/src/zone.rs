@@ -191,6 +191,12 @@ pub struct PlayerView {
     /// Only the currently visible garments and equipment.
     #[correct(replace)]
     pub wear: u32,
+    /// Slot, parts, sights, stance, lean, pitch, flash, reload, vent and draw.
+    #[correct(replace)]
+    pub arms: u32,
+    /// Loaded cartridges, stock, heat and pouch.
+    #[correct(replace)]
+    pub ammo: u32,
 }
 
 /// A mob (dead mobs are not replicated).
@@ -379,9 +385,84 @@ pub struct Profile {
     pub source: String,
 }
 
+/// One surface or body a round met.
+#[derive(Debug, Clone, Copy, Default, PartialEq, GameRecord)]
+pub struct ArmsHit {
+    /// Which round of the volley.
+    pub round: u8,
+    /// 0 spent in the air · 1 solid · 2 water · 3 reflected here · 4 walker
+    /// · 5 player · 6 mob · 7 left the surface or body before it, which it
+    /// passed through (ARMS-REQ-016). A round goes on after a hit of kind 7 and
+    /// after a reflection; any other kind is where it ended.
+    pub kind: u8,
+    /// 0 torso · 1 head · 2 limb of a body without regions (a creature) ·
+    /// 3 left arm · 4 right arm · 5 left leg · 6 right leg
+    /// (`game_sim::mobpit::arms::regions::Part`).
+    pub zone: u8,
+    /// What the round struck (`game_sim::mobpit::arms::surface::Stuff`): 0 stone · 1 metal
+    /// · 2 wood · 3 earth · 4 water · 5 flesh. Always flesh on a body, water
+    /// for kind 2, stone for anything untagged; 0 in the air. Never above 5.
+    pub material: u8,
+    /// Points taken.
+    pub damage: u8,
+    /// The body went down.
+    pub down: bool,
+    /// Walker route id, player entity or mob entity.
+    pub target: u32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub nx: f32,
+    pub ny: f32,
+    pub nz: f32,
+}
 /// Mob Pit's events.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitEvent {
+    /// Start or end of a smoke cloud. Send its current age to late arrivals.
+    #[game_event(id = 16)]
+    Smoke {
+        by: u32,
+        cloud: u16,
+        what: u8,
+        x: f32,
+        y: f32,
+        z: f32,
+        age: u16,
+    },
+    /// A volley at launch (step zero) or its later contacts.
+    #[game_event(id = 14)]
+    Gunfire {
+        by: u32,
+        shot: u16,
+        slot: u8,
+        parts: u8,
+        step: u8,
+        x: f32,
+        y: f32,
+        z: f32,
+        dx: f32,
+        dy: f32,
+        dz: f32,
+        hits: Vec<ArmsHit>,
+    },
+    /// Grenade state changes. Clients integrate between these with the shared gravity step.
+    #[game_event(id = 15)]
+    Thrown {
+        by: u32,
+        grenade: u16,
+        kind: u8,
+        what: u8,
+        step: u16,
+        x: f32,
+        y: f32,
+        z: f32,
+        vx: f32,
+        vy: f32,
+        vz: f32,
+        on: u32,
+        hits: Vec<ArmsHit>,
+    },
     /// Private inventory and edit acknowledgement, addressed to its owner.
     #[game_event(id = 13)]
     Wardrobe {
@@ -1237,6 +1318,14 @@ struct ConditionHandoff {
     condition: condition::Ticket,
 }
 
+#[derive(GameRecord)]
+struct ArmedHandoff {
+    fight: MeleeHandoff,
+    wardrobe: Option<wardrobe::Ticket>,
+    condition: condition::Ticket,
+    hands: arms::Hands,
+}
+
 /// Only the player can request quiet exploration. An accepted attack
 /// overrides it for five seconds, even across a room change.
 const ALERT_TICKS: u8 = 150;
@@ -1270,6 +1359,7 @@ struct Player {
     swing_anim: u8,
     melee: melee::Melee,
     wardrobe: wardrobe::Wardrobe,
+    hands: arms::Hands,
     condition: condition::Condition,
     dead_until: Option<u64>,
     level: u32,
@@ -1398,6 +1488,7 @@ pub struct MobPit {
     awake_reported: bool,
     /// Ranged shots of this tick, resolved after the players stepped.
     fires: Vec<Fire>,
+    ordnance: arms::Ordnance,
     /// The content pack of the room's content version.
     pack: ContentPack,
     /// Seeded ground, obstacles and open sides for this activation.
@@ -1681,6 +1772,7 @@ impl MobPit {
         let elapsed = u8::try_from(ctx.dropped_ticks().saturating_add(1)).unwrap_or(u8::MAX);
         for (id, p) in &mut self.players {
             p.melee.advance(elapsed);
+            p.hands.advance(elapsed);
             p.swing_cd = p.swing_cd.saturating_sub(elapsed);
             p.fire_cd = p.fire_cd.saturating_sub(elapsed);
             p.shot_anim = p.shot_anim.saturating_sub(1);
@@ -1692,6 +1784,7 @@ impl MobPit {
                     p.state = spawn_state(*id, self.movement.ground());
                     p.hp = PLAYER_HP;
                     p.condition.revive(ctx.unix_ms());
+                    p.hands = arms::Hands::default();
                     p.dead_until = None;
                     p.approach.alert = 0;
                 }
@@ -1772,7 +1865,14 @@ impl MobPit {
                         ruin.shove(ctx.colliders(), at, sy.atan2(sx));
                     }
                 }
-                if input.fire() && p.fire_cd == 0 {
+                if let Some(command) = input.firearm() {
+                    // A rejected firearm input must never become a free bow shot.
+                    self.ordnance
+                        .command(ctx, *id, p, input, client_tick, command);
+                } else {
+                    p.hands.stow();
+                }
+                if input.firearm().is_none() && input.fire() && p.fire_cd == 0 {
                     p.fire_cd = FIRE_COOLDOWN;
                     p.approach.provoke();
                     p.shot_anim = SHOT_FRAMES;
@@ -1915,7 +2015,25 @@ impl MobPit {
             }
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
-                if let Some(wardrobe) = p.wardrobe.ticket() {
+                if p.hands != arms::Hands::default() {
+                    ctx.handoff(
+                        player,
+                        &target,
+                        &ArmedHandoff {
+                            fight: MeleeHandoff {
+                                seam: SeamHandoff {
+                                    player: carried,
+                                    fractures,
+                                },
+                                melee: p.melee,
+                            },
+                            wardrobe: p.wardrobe.ticket(),
+                            condition: p.condition.ticket(),
+                            hands: p.hands,
+                        },
+                    )
+                    .is_ok()
+                } else if let Some(wardrobe) = p.wardrobe.ticket() {
                     ctx.handoff(
                         player,
                         &target,
@@ -2224,8 +2342,17 @@ impl MobPit {
                 pack_hp(tier, difficulty, &self.pack),
                 damage(tier, difficulty),
             );
+            let m = &self.mobs[i];
+            let eye = [m.x, m.y, m.support.z + mob_height(m.tier) * 0.8];
+            let visible = |id: &PlayerId| {
+                let p = &self.players[id];
+                !self
+                    .ordnance
+                    .obscured(tick, eye, [p.state.x, p.state.y, p.state.z + EYE_HEIGHT])
+            };
             let target_pos = |t: Option<PlayerId>| {
-                t.and_then(|t| living.iter().find(|(id, _, _)| *id == t))
+                t.filter(visible)
+                    .and_then(|t| living.iter().find(|(id, _, _)| *id == t))
                     .map(|(_, x, y)| (*x, *y))
             };
             let m = &mut self.mobs[i];
@@ -2254,6 +2381,7 @@ impl MobPit {
                 MobState::Idle => {
                     let nearest = living
                         .iter()
+                        .filter(|(id, _, _)| visible(id))
                         .map(|(id, x, y)| (*id, dist((m.x, m.y), (*x, *y))))
                         .filter(|(_, d)| *d < aggro)
                         .min_by(|a, b| a.1.total_cmp(&b.1));
@@ -2470,6 +2598,7 @@ impl MobPit {
                 id: entity,
                 principal,
                 wardrobe: wardrobe::Wardrobe::new(&name),
+                hands: arms::Hands::default(),
                 condition: condition::Condition::default(),
                 name,
                 state,
@@ -2496,6 +2625,7 @@ impl MobPit {
         let Some(p) = self.players.get(&player) else {
             return;
         };
+        self.ordnance.greet(ctx, player);
         let (entity, state) = (p.id, p.state);
         ctx.set_view(player, View::new(state.x, state.y, VIEW_RADIUS));
         ctx.send(
@@ -2518,6 +2648,7 @@ impl MobPit {
     }
 }
 
+mod arms;
 mod condition;
 mod cross;
 mod landscape;
@@ -2650,6 +2781,7 @@ impl Zone for MobPit {
             },
             awake_reported: false,
             fires: Vec::new(),
+            ordnance: Default::default(),
             pack: content_pack(ctx.content_version()),
         }
     }
@@ -2701,7 +2833,7 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let ((state, credits, combat, approach, fractures, melee), ticket, condition) =
+        let ((state, credits, combat, approach, fractures, melee), ticket, condition, hands) =
             transfer::unpack(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
@@ -2744,6 +2876,7 @@ impl Zone for MobPit {
         if let Some(p) = self.players.get_mut(&player) {
             p.approach = approach;
             p.melee = melee;
+            p.hands = hands;
             if let Some(ticket) = ticket {
                 p.wardrobe.arrive(ctx, player, ticket);
             }
@@ -2827,6 +2960,7 @@ impl Zone for MobPit {
         // Shots first, against the history up to the previous tick (what
         // the shooters were shown), then the melee swings.
         self.resolve_fires(ctx);
+        self.step_ordnance(ctx);
         self.resolve_swings(ctx, swings);
         self.advance_ruin(ctx);
         self.step_mobs(ctx);
@@ -3253,6 +3387,12 @@ impl Project<PlayerView> for Player {
                 physique: self.wardrobe.current.physique,
                 condition: self.condition.body(),
                 wear: self.condition.visible(self.wardrobe.kit()),
+                arms: if self.dead_until.is_some() {
+                    0
+                } else {
+                    self.hands.visible()
+                },
+                ammo: self.hands.ammo(),
             },
         ))
     }

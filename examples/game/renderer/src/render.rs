@@ -45,6 +45,7 @@ mod dive_camera;
 mod environment;
 mod finishes;
 mod fire;
+mod firearms;
 mod foreground;
 mod foundry;
 mod grass;
@@ -972,6 +973,29 @@ impl PitRenderer {
         )
     }
 
+    /// Update the foreground pose, or clear it when the weapon is stowed.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed frames without changing the rendered pose.
+    #[wasm_bindgen(js_name = setFirearm)]
+    pub fn set_firearm(&self, json: &str) -> Result<(), JsValue> {
+        let mut inner = self.inner.borrow_mut();
+        if json.is_empty() {
+            inner.arms = Default::default();
+        } else {
+            inner.arms.frame =
+                serde_json::from_str(json).map_err(|err| JsValue::from_str(&err.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Slot, triangles, resident builds, foreground draws and lens draws.
+    #[wasm_bindgen(js_name = firearmStats)]
+    pub fn firearm_stats(&self) -> Vec<u32> {
+        self.inner.borrow().arms.stats()
+    }
+
     /// Offscreen RGBA8 of the current camera. Width and height are the first
     /// eight bytes, little-endian, then tightly packed pixels.
     ///
@@ -979,12 +1003,15 @@ impl PitRenderer {
     ///
     /// A string when the target cannot be copied.
     pub async fn readback(&self) -> Result<Vec<u8>, JsValue> {
-        let pending = self
-            .inner
-            .borrow_mut()
-            .gpu
-            .begin_readback()
-            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        let pending = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.first_person && inner.arms.frame.kit().is_some() {
+                inner.gpu.read_presented()
+            } else {
+                inner.gpu.begin_readback()
+            }
+        }
+        .map_err(|err| JsValue::from_str(&err.to_string()))?;
         pending
             .finish()
             .await
@@ -1650,6 +1677,7 @@ struct Inner {
     distance: f64,
     orbit_pending: Vector3,
     first_person: bool,
+    arms: firearms::Arms,
     look_yaw: f64,
     look_pitch: f64,
     dragging: Option<(i32, i32, i32)>,
@@ -1771,6 +1799,7 @@ impl Inner {
             distance: if habitats { 12.8 } else { 20.0 },
             orbit_pending: Vector3::ZERO,
             first_person: false,
+            arms: Default::default(),
             look_yaw: std::f64::consts::FRAC_PI_2,
             look_pitch: 0.0,
             dragging: None,
@@ -3575,7 +3604,12 @@ impl Inner {
                 *intensity = std::f64::consts::PI * 0.6 * sky.light;
             }
         }
-        self.gpu.present().map_err(|err| err.to_string())?;
+        if self.first_person {
+            self.arms
+                .present(&mut self.gpu, self.camera, sky.light, self.roofed)?;
+        } else {
+            self.gpu.present().map_err(|err| err.to_string())?;
+        }
         self.frames = self.gpu.frames();
         Ok(())
     }
@@ -3755,6 +3789,8 @@ impl Inner {
     }
 
     fn place_camera(&mut self, dt_ms: f64) -> Result<(), String> {
+        let frame = self.arms.frame;
+        let armed = self.first_person && frame.kit().is_some();
         let (width, height) = (self.gpu.size().0, self.gpu.size().1);
         if let NodeKind::Camera(Camera::Perspective(camera)) = &mut self
             .gpu
@@ -3764,7 +3800,9 @@ impl Inner {
             .kind
         {
             camera.aspect = (width as f64) / (height as f64).max(1.0);
-            camera.fov = if self.first_person {
+            camera.fov = if armed {
+                f64::from(frame.fov.clamp(0.04, 2.5))
+            } else if self.first_person {
                 1.2_f64
             } else if self.environment.is_some() {
                 0.93
@@ -3793,7 +3831,17 @@ impl Inner {
         };
         if self.first_person {
             self.dive_boom = None;
-            let eye = target + Vector3::new(0.0, EYE - 1.2 - self.diving * 0.88, 0.0);
+            let (height, lean) = if armed {
+                (f64::from(frame.height), f64::from(frame.lean))
+            } else {
+                (EYE, 0.)
+            };
+            let eye = target
+                + Vector3::new(
+                    self.look_yaw.sin() * lean,
+                    height - 1.2 - self.diving * 0.88,
+                    self.look_yaw.cos() * lean,
+                );
             let flat = self.look_pitch.cos();
             let dir = Vector3::new(
                 self.look_yaw.cos() * flat,
@@ -3863,7 +3911,9 @@ impl Inner {
             .get_mut(self.camera)
             .map_err(|err| err.to_string())?;
         camera.position += camera.quaternion * Vector3::new(self.shake.x, self.shake.y, 0.0);
-        camera.quaternion *= Quaternion::from_rotation_z(self.shake.z);
+        camera.quaternion *= Quaternion::from_rotation_z(
+            self.shake.z - if armed { f64::from(frame.roll) } else { 0. },
+        );
         Ok(())
     }
 

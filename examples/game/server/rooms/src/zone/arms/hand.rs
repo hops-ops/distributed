@@ -1,0 +1,333 @@
+//! A player's inventory, timers and pose travel across a doorway together.
+//! All countdowns are in thirds of a millisecond. One 30 Hz room tick is
+//! exactly 100 units, so firing the 92 ms automatic never drifts to 100 ms.
+use super::{Ballistics, Command, GameRecord};
+use game_sim::mobpit::arms::{
+    grenades::POUCH,
+    loadouts::{LASER, MAGAZINES, STOCK},
+    SEQUENCE, SPRINT,
+};
+
+#[derive(Clone, Copy, Debug, GameRecord, PartialEq)]
+pub(crate) struct Hands {
+    slot: u8,
+    parts: u8,
+    magazines: u32,
+    reserves: u32,
+    ready: u16,
+    due: i16,
+    reload: u16,
+    last: u16,
+    flash: u8,
+    heat: u16,
+    vent: u16,
+    cooling: u16,
+    pose: u32,
+    pub grenades: u8,
+    pub smoke: u8,
+}
+
+impl Default for Hands {
+    fn default() -> Self {
+        Self {
+            slot: 0,
+            parts: 0,
+            magazines: u32::from_le_bytes(MAGAZINES),
+            reserves: u32::from_le_bytes(STOCK),
+            ready: 0,
+            due: 0,
+            reload: 0,
+            last: 0,
+            flash: 0,
+            heat: 0,
+            vent: 0,
+            cooling: 0,
+            pose: 0,
+            grenades: POUCH.stock,
+            smoke: POUCH.smoke,
+        }
+    }
+}
+
+fn duration(ms: u64) -> u16 {
+    (3 * ms).min(u64::from(u16::MAX)) as u16
+}
+
+impl Hands {
+    fn gun(self) -> Option<Ballistics> {
+        Ballistics::with(self.slot, self.parts)
+    }
+
+    pub fn checked(self) -> Self {
+        if self.slot != 0 && self.gun().is_none() {
+            return Self::default();
+        }
+        let mut state = self;
+        state.smoke = self.smoke.min(POUCH.smoke);
+        state.grenades = self.grenades.min(POUCH.stock);
+        state.heat = self.heat.min(3000);
+        state.last &= SEQUENCE;
+        for slot in 2..=5 {
+            let i = usize::from(slot - 2);
+            let (mag, reserve) = self.counts(slot);
+            let capacity = Ballistics::with(slot, 64).map_or(MAGAZINES[i], |b| b.magazine);
+            let total = STOCK[i] + MAGAZINES[i];
+            let m = mag.min(capacity);
+            state.set(slot, m, reserve.min(total - m));
+        }
+        state
+    }
+
+    fn counts(self, slot: u8) -> (u8, u8) {
+        if !(2..=5).contains(&slot) {
+            return (0, 0);
+        }
+        let i = usize::from(slot - 2);
+        (
+            self.magazines.to_le_bytes()[i],
+            self.reserves.to_le_bytes()[i],
+        )
+    }
+
+    fn set(&mut self, slot: u8, mag: u8, reserve: u8) {
+        let i = usize::from(slot - 2);
+        let mut m = self.magazines.to_le_bytes();
+        let mut r = self.reserves.to_le_bytes();
+        m[i] = mag;
+        r[i] = reserve;
+        self.magazines = u32::from_le_bytes(m);
+        self.reserves = u32::from_le_bytes(r);
+    }
+
+    pub fn advance(&mut self, ticks: u8) {
+        let time = u16::from(ticks) * 100;
+        self.ready = self.ready.saturating_sub(time);
+        self.flash = self.flash.saturating_sub(ticks);
+        // A single tick of slack for input jitter. Idle time cannot bank a burst.
+        if self.due != 0 {
+            self.due = self.due.saturating_sub(time as i16).max(-99);
+        }
+        if self.vent > 0 {
+            self.vent = self.vent.saturating_sub(time);
+            self.heat = (u32::from(self.vent) * 3000 / 5100) as u16;
+        } else if self.cooling > 0 {
+            self.cooling = self.cooling.saturating_sub(time);
+        } else {
+            self.heat = self.heat.saturating_sub(34 * u16::from(ticks));
+        }
+        if self.reload == 0 {
+            return;
+        }
+        self.reload = self.reload.saturating_sub(time);
+        if self.reload == 0 {
+            if let Some(gun) = self.gun() {
+                let (mag, reserve) = self.counts(self.slot);
+                let n = reserve
+                    .min(gun.magazine.saturating_sub(mag))
+                    .min(if self.slot == 5 { 1 } else { u8::MAX });
+                self.set(self.slot, mag + n, reserve - n);
+                if self.slot == 5 && reserve > n && mag + n < gun.magazine {
+                    self.reload = duration(560 * gun.reload_ms / 437);
+                }
+            }
+        }
+    }
+
+    pub fn stow(&mut self) {
+        if self.slot == 0 {
+            return;
+        }
+        self.ready = self.gun().map_or(0, |g| duration(g.put_away_ms));
+        self.slot = 0;
+        self.parts = 0;
+        self.pose = 0;
+        self.reload = 0;
+        self.flash = 0;
+    }
+
+    pub fn hold(&mut self, cmd: Command, pitch: f32, gun: Ballistics) {
+        if (self.slot, self.parts) != (cmd.slot, cmd.parts) {
+            let swap = self.gun().map_or(0, |g| g.put_away_ms) + gun.draw_ms;
+            // The same allowance as Meridian for a draw observed over the network.
+            self.ready = self
+                .ready
+                .max(duration(swap.saturating_sub((swap / 5).max(110))));
+            self.slot = cmd.slot;
+            self.parts = cmd.parts;
+            self.reload = 0;
+            self.flash = 0;
+            if gun.magazine > 0 {
+                let (mag, reserve) = self.counts(self.slot);
+                let extra = mag.saturating_sub(gun.magazine);
+                self.set(self.slot, mag - extra, reserve.saturating_add(extra));
+            }
+        }
+        if !cmd.reload {
+            self.reload = 0;
+        } else if self.ready == 0 && self.reload == 0 && gun.magazine > 0 {
+            let (mag, reserve) = self.counts(self.slot);
+            if mag < gun.magazine && reserve > 0 {
+                let seat = if cmd.slot == 5 {
+                    340 + gun.reload_ms
+                } else {
+                    gun.reload_ms
+                };
+                self.reload = duration(seat);
+            }
+        }
+        let elevation = ((pitch.clamp(-1.5, 1.5) + 1.5) * 85.).round() as u32;
+        self.pose = u32::from(cmd.slot)
+            | u32::from(cmd.parts) << 4
+            | u32::from(cmd.ads) << 12
+            | u32::from(cmd.stance) << 13
+            | ((cmd.lean + 3) as u32) << 15
+            | elevation << 18;
+    }
+
+    /// A validated shot consumes exactly one cartridge or one pulse of heat.
+    pub fn trigger(&mut self, cmd: Command, gun: Ballistics) -> bool {
+        let delta = cmd.word.wrapping_sub(self.last) & SEQUENCE;
+        if cmd.word == 0
+            || (self.last != 0 && !(1..512).contains(&delta))
+            || self.ready > 0
+            || self.due > 0
+            || self.reload > 0
+            || cmd.reload
+            || cmd.stance == SPRINT
+            || self.slot != cmd.slot
+            || self.parts != cmd.parts
+        {
+            return false;
+        }
+        if cmd.slot == LASER {
+            if self.vent > 0 {
+                return false;
+            }
+            self.heat += (gun.heat * 3000.).round() as u16;
+            self.cooling = 1350;
+            if self.heat >= 3000 {
+                self.heat = 3000;
+                self.vent = 5100;
+            }
+        } else {
+            let (mag, reserve) = self.counts(cmd.slot);
+            if mag == 0 {
+                return false;
+            }
+            self.set(cmd.slot, mag - 1, reserve);
+        }
+        self.last = cmd.word;
+        self.flash = 3;
+        self.due += duration(gun.interval_ms) as i16;
+        true
+    }
+
+    pub fn visible(self) -> u32 {
+        if self.slot == 0 {
+            return 0;
+        }
+        self.pose
+            | u32::from(self.flash) << 26
+            | u32::from(self.reload > 0) << 28
+            | u32::from(self.vent > 0) << 29
+            | u32::from(self.ready > 0) << 30
+    }
+
+    pub fn ammo(self) -> u32 {
+        let (mag, reserve) = self.counts(self.slot);
+        u32::from(mag)
+            | u32::from(reserve) << 8
+            | (u32::from(self.heat) * 255 / 3000) << 16
+            | u32::from(self.grenades) << 24
+            | u32::from(self.smoke) << 26
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn equip(h: &mut Hands, slot: u8, parts: u8) -> (Command, Ballistics) {
+        let c = Command {
+            slot,
+            parts,
+            word: 1,
+            ..Default::default()
+        };
+        let g = Ballistics::with(slot, parts).unwrap();
+        h.hold(c, 0., g);
+        assert!(!h.trigger(c, g));
+        h.advance(30);
+        (c, g)
+    }
+
+    #[test]
+    fn automatic_cadence_serials_and_inventory_survive_a_doorway() {
+        let mut h = Hands::default();
+        let (mut c, g) = equip(&mut h, 4, 0);
+        c.word = 1020;
+        let mut shots = 0;
+        for t in 0..60 {
+            if t == 20 {
+                let bytes = distributed_game::codec::to_bytes(&h);
+                h = distributed_game::codec::from_bytes::<Hands>(&bytes)
+                    .unwrap()
+                    .checked();
+            }
+            if h.trigger(c, g) {
+                shots += 1;
+                assert!(!h.trigger(c, g));
+                c.word = c.word % 1023 + 1;
+            }
+            h.advance(1);
+        }
+        assert_eq!(shots, 22);
+        assert_eq!(h.counts(4), (8, 90));
+        h.advance(5);
+        assert!(!h.trigger(
+            Command {
+                word: c.word - 1,
+                ..c
+            },
+            g
+        ));
+        h.hold(Command { reload: true, ..c }, 0., g);
+        h.advance(42);
+        assert_eq!(h.counts(4), (8, 90));
+        h.advance(2);
+        assert_eq!(h.counts(4), (30, 68));
+    }
+
+    #[test]
+    fn a_shell_at_a_time_and_no_free_rounds_from_swapping_parts() {
+        let mut h = Hands::default();
+        let (c, g) = equip(&mut h, 5, 64);
+        assert_eq!(h.counts(5), (6, 24));
+        h.hold(Command { reload: true, ..c }, 0., g);
+        h.advance(27);
+        assert_eq!(h.counts(5), (7, 23));
+        h.hold(c, 0., g);
+        h.advance(30);
+        assert_eq!(h.counts(5), (7, 23));
+        equip(&mut h, 5, 0);
+        assert_eq!(h.counts(5), (6, 24));
+    }
+
+    #[test]
+    fn cooling_follows_the_lance_even_while_stowed() {
+        let mut h = Hands::default();
+        let (mut c, g) = equip(&mut h, LASER, 0);
+        for i in 1..=5 {
+            c.word = i;
+            assert!(h.trigger(c, g));
+            h.advance(12);
+        }
+        h.stow();
+        h.hold(c, 0., g);
+        c.word = 6;
+        h.advance(12);
+        assert!(!h.trigger(c, g));
+        h.advance(27);
+        assert!(h.trigger(c, g));
+    }
+}

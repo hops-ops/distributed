@@ -440,6 +440,12 @@ impl GpuApp {
         (self.configuration.width, self.configuration.height)
     }
 
+    /// Colour format of the offscreen scene, before the presentation blit.
+    #[must_use]
+    pub fn target_format(&self) -> wgpu::TextureFormat {
+        self.target.texture.format()
+    }
+
     /// Compile a custom output shader against this device.
     ///
     /// # Errors
@@ -515,8 +521,44 @@ impl GpuApp {
     ///
     /// [`GpuError`] when the device rejects the frame.
     pub fn present(&mut self) -> Result<(), GpuError> {
+        self.present_with(|_, _| {})
+    }
+
+    /// Present with an optional pass over the scene's resolved color. The
+    /// callback runs before the display blit, on the same device and queue.
+    /// This lets a game composite a cockpit or a view weapon with independent
+    /// depth without putting foreground geometry in world-space culling.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the device rejects the frame.
+    pub fn present_with(
+        &mut self,
+        pass: impl FnOnce(&Renderer, &RenderTarget),
+    ) -> Result<(), GpuError> {
         self.resize()?;
-        self.draw_and_blit()
+        self.draw_and_blit(pass)
+    }
+
+    /// Render the scene into an auxiliary target with the specified camera.
+    /// Neither the surface nor the presentation counter is touched.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] for a stale camera or a device error.
+    pub fn render_to(&mut self, camera: GpuNode, target: &RenderTarget) -> Result<(), GpuError> {
+        self.renderer
+            .render(&mut self.scene, camera, target)
+            .map_err(|err| GpuError(err.to_string()))
+    }
+
+    /// Read the last composited frame, preserving the game camera and passes.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the target cannot be copied.
+    pub fn read_presented(&self) -> Result<PendingReadback, GpuError> {
+        begin_target_copy(&self.renderer, &self.target)
     }
 
     /// Resize if needed, place the camera, draw, blit, present.
@@ -527,7 +569,7 @@ impl GpuApp {
     pub fn render(&mut self) -> Result<(), GpuError> {
         self.resize()?;
         self.place_camera()?;
-        self.draw_and_blit()
+        self.draw_and_blit(|_, _| {})
     }
 
     /// Draw the current camera and copy the offscreen colour target to CPU
@@ -552,10 +594,14 @@ impl GpuApp {
         begin_target_copy(&self.renderer, &self.target)
     }
 
-    fn draw_and_blit(&mut self) -> Result<(), GpuError> {
+    fn draw_and_blit(
+        &mut self,
+        pass: impl FnOnce(&Renderer, &RenderTarget),
+    ) -> Result<(), GpuError> {
         self.renderer
             .render(&mut self.scene, self.camera_node, &self.target)
             .map_err(|err| GpuError(err.to_string()))?;
+        pass(&self.renderer, &self.target);
         let frame = self
             .surface
             .get_current_texture()

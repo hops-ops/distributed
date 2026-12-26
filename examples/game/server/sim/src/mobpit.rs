@@ -21,6 +21,7 @@
 
 use std::cell::RefCell;
 
+pub mod arms;
 pub mod drainage;
 mod field_guide;
 pub use field_guide::{
@@ -188,9 +189,10 @@ impl PitInput {
 
     /// The movement part (the Arena's step).
     pub fn movement(self) -> MoveInput {
+        let pace = self.firearm().map_or(1., |command| command.pace());
         MoveInput {
-            mx: self.mx,
-            my: self.my,
+            mx: (f32::from(self.mx) * pace).round() as i8,
+            my: (f32::from(self.my) * pace).round() as i8,
             buttons: (self.buttons & Self::DASH) as u8,
         }
     }

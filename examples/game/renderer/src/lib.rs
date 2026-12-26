@@ -16,6 +16,8 @@
 //! from the generated pure-function module.
 
 mod step;
+#[cfg(any(target_arch = "wasm32", test))]
+mod firearms;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod room_window;

@@ -5,7 +5,21 @@ const ROOT = '/mobpit-renderer/';
 const FRAME_LENGTH = 75;
 const FRAME_INTERVAL = 1000 / 30;
 
+// Keep these IDs in step with renderer/audio/src/arms/cues.rs.
+export const CUE = {
+    shot: 1, dry: 2, equip: 3, reload: 4, magout: 5, magin: 6, shell: 7, rack: 8,
+    vent: 9, cooled: 10, empty: 11, bash: 12, impact: 13, step: 14, land: 15, slide: 16,
+    pin: 17, throw: 18, clink: 19, blast: 20, hiss: 21, ricochet: 22, whiz: 23, bashHit: 24,
+    hit: 25, head: 26, down: 27, heart: 28, hurt: 29, fell: 30, call: 31
+} as const;
+export type SoundCue = keyof typeof CUE;
+export type Placement = { kind?: number; level?: number; pan?: number; metres?: number; enclosure?: number; blocked?: boolean };
+type Pending = { time: number; name: SoundCue; options: Placement };
+
 export class HabitatSound {
+	private queue: Pending[] = [];
+	private events = 0;
+	private listenerState = { wounded: 0, suppressed: 0, volume: 1 };
 	private signal: AbortSignal;
 	private context?: AudioContext;
 	private node?: AudioWorkletNode;
@@ -92,6 +106,11 @@ export class HabitatSound {
 		await ready;
 		if (signal.aborted) return;
 		this.ready = true;
+		this.node?.port.postMessage({ type: 'listener', ...this.listenerState });
+		const now = performance.now();
+		for (const cue of this.queue.splice(0)) {
+			if (now - cue.time < 300) this.cue(cue.name, cue.options);
+		}
 		this.lastSent = -Infinity;
 		this.setOutputVolume();
 		this.visibility();
@@ -103,6 +122,7 @@ export class HabitatSound {
 		this.attempt = undefined;
 		this.starting = undefined;
 		this.ready = false;
+		this.queue.length = 0;
 		const node = this.node;
 		const gain = this.gain;
 		const context = this.context;
@@ -118,6 +138,31 @@ export class HabitatSound {
 		}
 		gain?.disconnect();
 		if (context && context.state !== 'closed') void context.close().catch(() => {});
+	}
+
+	get running(): boolean {
+		return this.ready && this.context?.state === 'running';
+	}
+
+	get cueCount(): number { return this.events; }
+
+	/** One port message per cue, independent of the 30 Hz landscape frame. */
+	cue(name: SoundCue, options: Placement = {}): void {
+		if (this.signal.aborted || document.hidden) return;
+		if (!this.running || !this.node) {
+			if (this.starting && this.queue.length < 16) this.queue.push({ time: performance.now(), name, options });
+			return;
+		}
+		const { kind = 0, level = 1, pan = 0, metres = 0, enclosure = 0, blocked = false } = options;
+		this.node.port.postMessage({ type: 'cue', id: CUE[name], kind, level, pan, metres, enclosure, blocked });
+		this.events++;
+	}
+
+	listener(wounded: number, suppressed: number, volume: number): void {
+		const last = this.listenerState;
+		if (last.wounded === wounded && last.suppressed === suppressed && last.volume === volume) return;
+		this.listenerState = { wounded, suppressed, volume };
+		if (this.ready) this.node?.port.postMessage({ type: 'listener', ...this.listenerState });
 	}
 
 	volume(value: number): void {

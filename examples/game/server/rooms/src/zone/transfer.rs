@@ -78,21 +78,41 @@ pub(super) fn unpack(
     Transfer,
     Option<super::wardrobe::Ticket>,
     Option<super::condition::Ticket>,
+    super::arms::Hands,
 ) {
+    if let Ok(ticket) = from_bytes::<super::ArmedHandoff>(carried) {
+        return (
+            from_fight(ticket.fight),
+            ticket.wardrobe,
+            Some(ticket.condition),
+            ticket.hands.checked(),
+        );
+    }
     if let Ok(ticket) = from_bytes::<super::ConditionHandoff>(carried) {
         return (
             from_fight(ticket.actor.fight),
             Some(ticket.actor.wardrobe),
             Some(ticket.condition),
+            Default::default(),
         );
     }
     if let Ok(ticket) = from_bytes::<super::CharacterHandoff>(carried) {
-        return (from_fight(ticket.fight), Some(ticket.wardrobe), None);
+        return (
+            from_fight(ticket.fight),
+            Some(ticket.wardrobe),
+            None,
+            Default::default(),
+        );
     }
     if let Ok(ticket) = from_bytes::<LegacyCharacterHandoff>(carried) {
-        return (from_fight(ticket.fight), Some(ticket.wardrobe.into()), None);
+        return (
+            from_fight(ticket.fight),
+            Some(ticket.wardrobe.into()),
+            None,
+            Default::default(),
+        );
     }
-    (decode(carried), None, None)
+    (decode(carried), None, None, Default::default())
 }
 
 fn from_fight(MeleeHandoff { seam: p, melee }: MeleeHandoff) -> Transfer {
@@ -242,7 +262,7 @@ mod tests {
         // Original wire suffix, all single-byte values. Current look, gear,
         // revision, kills, then the pending flag and requested look and gear.
         bytes.extend([3, 22, 7, 4, 1, 5, 9]);
-        let ((position, credits, combat, _, _, carried), outfit, wear) = unpack(&bytes);
+        let ((position, credits, combat, _, _, carried), outfit, wear, _) = unpack(&bytes);
         assert_eq!(position, Some(state));
         assert!(credits.is_some());
         assert_eq!(combat.unwrap().hp, 29);
