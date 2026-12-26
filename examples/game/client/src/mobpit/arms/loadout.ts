@@ -53,9 +53,9 @@ export function wireOf(k: Kit) {
 type KeyValue = { getItem(key: string): string | null; setItem(key: string, value: string): void };
 
 /** The device's stored kit. */
-export function load(storage: KeyValue | undefined = globalThis.localStorage): Kit {
+export function load(storage?: KeyValue): Kit {
 	try {
-		const raw = storage?.getItem(KEY);
+		const raw = (storage ?? globalThis.localStorage)?.getItem(KEY);
 		if (raw) {
 			const parsed = JSON.parse(raw);
 			if (parsed?.v === 1) return valid(parsed.kit);
@@ -66,9 +66,9 @@ export function load(storage: KeyValue | undefined = globalThis.localStorage): K
 	return valid(DEFAULT);
 }
 
-export function save(kit: Kit, storage: KeyValue | undefined = globalThis.localStorage) {
+export function save(kit: Kit, storage?: KeyValue) {
 	try {
-		storage?.setItem(KEY, JSON.stringify({ v: 1, kit: valid(kit) }));
+		(storage ?? globalThis.localStorage)?.setItem(KEY, JSON.stringify({ v: 1, kit: valid(kit) }));
 	} catch {
 		/* private mode: kept for this page only */
 	}

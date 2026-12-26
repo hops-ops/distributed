@@ -5,7 +5,7 @@ use super::{Ballistics, Command, GameRecord};
 use game_sim::mobpit::arms::{
     grenades::POUCH,
     loadouts::{LASER, MAGAZINES, STOCK},
-    SEQUENCE, SPRINT,
+    CROUCH, SEQUENCE, SLIDE, SPRINT,
 };
 
 #[derive(Clone, Copy, Debug, GameRecord, PartialEq)]
@@ -23,6 +23,7 @@ pub(crate) struct Hands {
     vent: u16,
     cooling: u16,
     pose: u32,
+    pub finish: u8,
     pub grenades: u8,
     pub smoke: u8,
 }
@@ -43,6 +44,7 @@ impl Default for Hands {
             vent: 0,
             cooling: 0,
             pose: 0,
+            finish: 0,
             grenades: POUCH.stock,
             smoke: POUCH.smoke,
         }
@@ -104,7 +106,7 @@ impl Hands {
         self.ready = self.ready.saturating_sub(time);
         self.flash = self.flash.saturating_sub(ticks);
         // A single tick of slack for input jitter. Idle time cannot bank a burst.
-        if self.due != 0 {
+        if self.last != 0 {
             self.due = self.due.saturating_sub(time as i16).max(-99);
         }
         if self.vent > 0 {
@@ -179,7 +181,12 @@ impl Hands {
         self.pose = u32::from(cmd.slot)
             | u32::from(cmd.parts) << 4
             | u32::from(cmd.ads) << 12
-            | u32::from(cmd.stance) << 13
+            | u32::from(if cmd.stance == SLIDE {
+                CROUCH
+            } else {
+                cmd.stance
+            }) << 13
+            | u32::from(cmd.stance == SLIDE) << 31
             | ((cmd.lean + 3) as u32) << 15
             | elevation << 18;
     }
@@ -216,6 +223,11 @@ impl Hands {
             }
             self.set(cmd.slot, mag - 1, reserve);
         }
+        // Allow the very first interval the same one-tick rounding as
+        // subsequent intervals. Credits may bunch two inputs at one tick.
+        if self.last == 0 {
+            self.due = -99;
+        }
         self.last = cmd.word;
         self.flash = 3;
         self.due += duration(gun.interval_ms) as i16;
@@ -240,6 +252,7 @@ impl Hands {
             | (u32::from(self.heat) * 255 / 3000) << 16
             | u32::from(self.grenades) << 24
             | u32::from(self.smoke) << 26
+            | u32::from(self.finish % 12) << 28
     }
 }
 

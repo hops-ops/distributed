@@ -433,6 +433,8 @@ pub enum PitEvent {
     /// A volley at launch (step zero) or its later contacts.
     #[game_event(id = 14)]
     Gunfire {
+        /// Launch room for a visiting round. Empty in its own room.
+        source: String,
         by: u32,
         shot: u16,
         slot: u8,
@@ -692,6 +694,9 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
+    /// A firearm chord crossing a shared edge on behalf of its shooter.
+    #[game_event(id = 19)]
+    GunLeg(GunLeg),
     /// A contact face from the cardinal room identified by the envelope.
     #[game_event(id = 17)]
     FireContact(crate::seams::FireContact),
@@ -2649,6 +2654,7 @@ impl MobPit {
 }
 
 mod arms;
+pub use arms::GunLeg;
 mod condition;
 mod cross;
 mod landscape;
@@ -3139,6 +3145,7 @@ impl Zone for MobPit {
             | PitMessage::Ember { .. }
             | PitMessage::FireContact(_)
             | PitMessage::FireDouse { .. }
+            | PitMessage::GunLeg(_)
             | PitMessage::LaserLeg { .. }
             | PitMessage::MobArrive { .. }
             | PitMessage::MobBeat { .. }

@@ -332,7 +332,7 @@ impl Arms {
         roof: f64,
     ) -> Result<(), String> {
         let f = self.frame;
-        let Some(kit) = f.kit() else {
+        let Some(kit) = f.kit().filter(|_| !f.flat) else {
             return gpu.present().map_err(|e| e.to_string());
         };
         if self.pass.is_none() {

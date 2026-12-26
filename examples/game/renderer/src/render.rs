@@ -52,6 +52,7 @@ mod grass;
 mod grotto;
 mod growth;
 mod look;
+mod replica;
 mod synth6k;
 use crate::habitat::focus as close_plants;
 mod life;
@@ -990,10 +991,21 @@ impl PitRenderer {
         Ok(())
     }
 
-    /// Slot, triangles, resident builds, foreground draws and lens draws.
+    /// Slot, triangles, resident builds, foreground draws, lens draws,
+    /// held world meshes and resident world builds.
     #[wasm_bindgen(js_name = firearmStats)]
     pub fn firearm_stats(&self) -> Vec<u32> {
-        self.inner.borrow().arms.stats()
+        let scene = self.inner.borrow();
+        let mut stats = scene.arms.stats();
+        stats.push(
+            scene
+                .bodies
+                .values()
+                .filter(|b| b.firearm.carry.is_some())
+                .count() as u32,
+        );
+        stats.push(scene.rack.len() as u32);
+        stats
     }
 
     /// Offscreen RGBA8 of the current camera. Width and height are the first
@@ -1603,6 +1615,7 @@ fn apply_pose(mesh: &mut Mesh, pose: &crate::pose::Uniforms) {
 
 struct Body {
     avatar: Option<avatar::Avatar>,
+    firearm: replica::Replica,
     root: Object3D,
     mesh: Object3D,
     nose: Option<Object3D>,
@@ -1678,6 +1691,7 @@ struct Inner {
     orbit_pending: Vector3,
     first_person: bool,
     arms: firearms::Arms,
+    rack: replica::Rack,
     look_yaw: f64,
     look_pitch: f64,
     dragging: Option<(i32, i32, i32)>,
@@ -1800,6 +1814,7 @@ impl Inner {
             orbit_pending: Vector3::ZERO,
             first_person: false,
             arms: Default::default(),
+            rack: Default::default(),
             look_yaw: std::f64::consts::FRAC_PI_2,
             look_pitch: 0.0,
             dragging: None,
@@ -2519,6 +2534,7 @@ impl Inner {
                 entity.k.clone(),
                 Body {
                     avatar: None,
+                    firearm: Default::default(),
                     root,
                     mesh,
                     nose,
@@ -2568,7 +2584,12 @@ impl Inner {
         let skinned = player && near && !hide;
         // First person, distant peers and the asset-loading fallback all
         // share this older blade. Respect the same confirmed hand slot.
-        let sword = Kit(entity.gear.unwrap_or_default()).has(SWORD);
+        let held = crate::firearms::carry::Carry::read(entity.arms, entity.ammo)
+            .filter(|_| !mob && !ghost && !entity.dead);
+        let sword = held.is_none()
+            && !(hide && self.arms.frame.slot != 0)
+            && Kit(entity.gear.unwrap_or_default()).has(SWORD);
+        body.firearm.animate(held.filter(|_| !hide), dt_ms / 1000.);
         if skinned && body.avatar.is_none() {
             if let Some(models) = &self.avatars {
                 body.avatar = Some(models.spawn(
@@ -2588,6 +2609,7 @@ impl Inner {
             }
         }
         if let Some(avatar) = &mut body.avatar {
+            avatar.carry(body.firearm.carry);
             avatar.visible = skinned;
             self.gpu
                 .scene_mut()
@@ -2840,13 +2862,26 @@ impl Inner {
             )?;
         }
         let face = entity.face as f64;
+        let heading = body
+            .avatar
+            .as_ref()
+            .filter(|a| a.visible)
+            .map_or(face, avatar::Avatar::heading);
+        body.firearm.place(
+            self.gpu.scene_mut(),
+            &mut self.rack,
+            body.root,
+            heading,
+            &self.rock,
+            detailed,
+        )?;
         if let Some(nose) = body.nose {
             let node = self
                 .gpu
                 .scene_mut()
                 .get_mut(nose)
                 .map_err(|err| err.to_string())?;
-            node.visible = !hide && !entity.dead && !skinned;
+            node.visible = !hide && !entity.dead && !skinned && held.is_none();
             node.position = Vector3::new(face.cos() * 0.5, 1.3, -face.sin() * 0.5);
             node.quaternion = Quaternion::from_rotation_y(face);
         }
@@ -4290,6 +4325,10 @@ struct Drawn {
     look: Option<u32>,
     #[serde(default)]
     gear: Option<u32>,
+    #[serde(default)]
+    arms: u32,
+    #[serde(default)]
+    ammo: u32,
     #[serde(default)]
     physique: u32,
     #[serde(default)]

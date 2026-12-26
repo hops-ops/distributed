@@ -1,0 +1,784 @@
+// One owner of the foreground, input mode and cue routing for the standalone
+// game and signed-in host. Fixed-step decisions go on the existing command
+// clock. Rendering, listening and mouse turns follow the browser frame.
+import { BUTTON, PIT_RULES, type PitInput, type PlayerFields } from '#mobpit';
+import { activeGamepad } from '../../shared/input.ts';
+import { ROOM_SIZE, TIERS, type MobPitClient, type Vec3 } from '../client.ts';
+import type { HabitatSound, SoundCue } from '../habitat-sound.ts';
+import { armsSettings } from './arms-settings.ts';
+import { codeAt, fitted } from './attachments.ts';
+import { armed, DEG, grenadeWord, height, inventory, ORDER, wrap } from './command.ts';
+import { controls } from './controls.ts';
+import { direction, feedback, scene, type Effect } from './feedback.ts';
+import { Focus, focusWanted } from './focus.ts';
+import { Gunplay, SWAY, type Intent } from './gunplay.ts';
+import { ease, flourishPose, PULLED, smooth, wallTarget } from './hands.ts';
+import { createHud } from './hud.ts';
+import { leanFit, leanToward, leanWanted, LEAN_REACH } from './lean.ts';
+import { load, save } from './loadout.ts';
+import { gun, isGun, loadoutAt, type GunId } from './loadouts.ts';
+import { focalRatio, verticalFov, zoomedFov } from './look.ts';
+import { MOVES, slideStick } from './moves.ts';
+import { lensShown, opticWanted, surroundFov } from './optic.ts';
+import { Rumble, type Sought } from './pad-aim.ts';
+import { reach } from './sight.ts';
+import { StanceKeys, type Stand } from './stances.ts';
+import { darkening } from './suppression.ts';
+import { grenade, KIND_NAMES, SMOKE, type Kind } from './thrown.ts';
+import { kickStrength, ViewMotion } from './view-motion.ts';
+import { Walkthrough, type Where } from './walkthrough.ts';
+
+type View = {
+	view(): string;
+	setView(view: string): void;
+	look(dx: number, dy: number): void;
+	aimYaw(): number;
+	aimPitch(): number;
+	setFirearm(json: string): void;
+	firearmStats(): Uint32Array;
+};
+type Actor = {
+	k: string;
+	x: number;
+	y: number;
+	z: number;
+	rx: number;
+	ry: number;
+	tier: number;
+	kind: 'player' | 'mob' | 'ghost';
+	mine: boolean;
+	dead: boolean;
+	hp: number;
+	vx?: number;
+	vy?: number;
+	vz?: number;
+	airborne?: boolean;
+	travel?: number;
+	arms?: number;
+	ammo?: number;
+};
+type Options = {
+	pit: MobPitClient;
+	view(): View;
+	signal: AbortSignal;
+	params: URLSearchParams;
+	sound: HabitatSound;
+	audio?: HTMLInputElement;
+	canvas: HTMLCanvasElement;
+	effect: Effect;
+	paused(): boolean;
+	reduced(): boolean;
+};
+const STEP = 1 / 30;
+const PIXEL = 0.0025;
+const storage = () => {
+	try {
+		return globalThis.localStorage;
+	} catch {
+		return undefined;
+	}
+};
+const read = (key: string, fallback: number) => {
+	try {
+		const value = storage()?.getItem('mobpit.arms.' + key);
+		return value != null && Number.isFinite(Number(value)) ? Number(value) : fallback;
+	} catch {
+		return fallback;
+	}
+};
+const write = (key: string, n: number) => {
+	try {
+		storage()?.setItem('mobpit.arms.' + key, String(n));
+	} catch {
+		/* Session only. */
+	}
+};
+const grounded = (mode: number) => [0, 4].includes(mode & 7);
+
+export function fieldArms(o: Options) {
+	const { pit, view, canvas, params, signal, sound } = o;
+	const kit = load(storage()),
+		settings = armsSettings(),
+		walk = new Walkthrough(storage());
+	const stanceKeys = new StanceKeys(),
+		motion = new ViewMotion(),
+		focus = new Focus();
+	const rumble = new Rumble(() => settings.values.rumble);
+	let play = new Gunplay();
+	play.parts = kit.parts;
+	let id: GunId | undefined,
+		previous = kit.sidearm;
+	let saved = 'third',
+		volume = Math.min(1, Math.max(0, read('volume', 0.83))),
+		mute = false;
+	let seed = read('seed', 0) >>> 0,
+		sceneActive = false,
+		away = false;
+	let lastHp = 0,
+		stepAt = 0,
+		nextBeat = 0,
+		steps = 0,
+		hp = 100;
+	let stance: Stand,
+		lean = 0,
+		speed = 0,
+		strafe = 0,
+		vertical = 0,
+		air = false,
+		travel = 0,
+		sprint = false;
+	let lastSway = { x: 0, y: 0 },
+		focal = 1,
+		turnX = 0,
+		turnY = 0;
+	let mounted = false,
+		mountYaw = 0,
+		mountPitch = 0,
+		wall = 0,
+		sprintMix = 0;
+	let slide = 0,
+		rest = 0,
+		vector = [0, 0],
+		throws = 0,
+		pin = 0,
+		smoke = false;
+	let counts = inventory((2 << 24) | (1 << 26)),
+		kind: Kind = kit.grenade;
+	let heldPin = false;
+	let lastIntent: Intent = {
+		ads: false,
+		fire: false,
+		sprint: false,
+		speed: 0,
+		low: false,
+		airborne: false,
+		blocked: false,
+		melee: false,
+		reload: false
+	};
+	let targets: Sought[] = [];
+	let lastActor: Actor | undefined;
+	const feet = new Map<string, Vec3>();
+	const moving = new Map<string, { x: number; y: number; steps: number; last: number }>();
+	const stanceCode = () => (slide > 0 ? 1 : stance === 'crawl' ? 2 : stance === 'sneak' ? 1 : 0);
+	const busy = () => o.paused() || document.hidden;
+	const soundOn = () => !mute && volume > 0;
+	const options = () => settings.values;
+	const shake = () => o.reduced() || options().viewMotion !== 'full';
+	const activate = () => {
+		if (!soundOn() || sound.running || busy() || navigator.userActivation?.hasBeenActive === false) return;
+		void sound.start().catch(() => {
+			mute = true;
+			hud.note('Audio unavailable on this device');
+		});
+	};
+	const cue = (name: SoundCue, kind = 0, level = 1, pan = 0) => {
+		if (soundOn()) sound.cue(name, { level, pan, kind, enclosure: fx.enclosure });
+	};
+	const fx = feedback({
+		pit,
+		signal,
+		sound,
+		effect: o.effect,
+		hit(damage, head, down) {
+			if (!id) return;
+			hud.hit(damage, head, down);
+			cue(down ? 'down' : head ? 'head' : 'hit');
+			if (down) rumble.play(activeGamepad(), 'kill');
+		},
+		knock(strength) {
+			if (id) motion.knock(0, strength);
+		}
+	});
+
+	function reset() {
+		input.clear();
+		stanceKeys.reset();
+		stance = undefined;
+		motion.reset();
+		focus.reset();
+		lean = 0;
+		slide = rest = pin = 0;
+		heldPin = false;
+		mounted = sprint = false;
+		turnX = turnY = 0;
+		lastSway = { x: 0, y: 0 };
+	}
+	function equip(next: GunId) {
+		if (!id) {
+			saved = view().view();
+			view().setView('first');
+			activate();
+			reset();
+			play.readyNext();
+			lastHp = 0;
+		}
+		if (id === next) return;
+		if (id) previous = id;
+		id = next;
+		play.equip(next);
+		hud.selected(next);
+		cue('equip');
+	}
+	function stow() {
+		if (!id) return;
+		reset();
+		id = undefined;
+		rumble.stop(activeGamepad());
+		if (document.pointerLockElement === canvas) document.exitPointerLock();
+		view().setFirearm('');
+		sceneActive = false;
+		view().setView(saved);
+		const fresh = new Gunplay();
+		fresh.shotId = play.shotId;
+		Object.assign(fresh.ammo, play.ammo);
+		fresh.parts = kit.parts;
+		play = fresh;
+		hud.show(false, busy());
+		sound.listener(0, 0, volume);
+	}
+	const hud = createHud(
+		{
+			settings,
+			kit,
+			equip,
+			stow,
+			pause() {
+				reset();
+			},
+			store() {
+				save(kit, storage());
+			},
+			fit(current, parts) {
+				if (!fitted(current, parts)) return;
+				kit.parts[current] = parts;
+				const ammo = play.ammo[current],
+					cap = play.gunOf(current).magazine;
+				if (ammo.mag > cap) {
+					ammo.reserve += ammo.mag - cap;
+					ammo.mag = cap;
+				}
+				play.reload = undefined;
+				if (id === current) play.raise = 0;
+				cue('rack');
+				save(kit, storage());
+			},
+			seed(value) {
+				if (value !== undefined) {
+					seed = value >>> 0;
+					write('seed', seed);
+					cue('magin');
+				}
+				return seed;
+			},
+			sound(value) {
+				if (value !== undefined) {
+					volume = value;
+					mute = false;
+					write('volume', value);
+					sound.listener(0, 0, volume);
+					activate();
+				}
+				return mute ? 0 : volume;
+			},
+			tutorial() {
+				if (!walk.start()) hud.note('Walkthrough completed');
+			}
+		},
+		signal
+	);
+	const input = controls({
+		canvas,
+		signal,
+		options,
+		equip,
+		stow,
+		paused: busy,
+		modal: () => hud.modal,
+		current: () => id,
+		primary: () => kit.primary,
+		previous: () => equip(previous),
+		panel: hud.open,
+		skip: () => walk.skip(),
+		gesture: activate,
+		note: hud.note,
+		aim: () => ({ yaw: view().aimYaw(), pitch: view().aimPitch(), ads: play.ads, focal }),
+		turn(yaw, pitch) {
+			const camera = view();
+			if (mounted) {
+				const x = wrap(camera.aimYaw() - mountYaw),
+					y = camera.aimPitch() - mountPitch;
+				yaw = Math.max(-MOVES.mountYaw, Math.min(MOVES.mountYaw, x + yaw)) - x;
+				pitch = Math.max(-MOVES.mountPitch, Math.min(MOVES.mountPitch, y + pitch)) - y;
+			}
+			play.steer(pitch / DEG, -yaw / DEG);
+			camera.look(-yaw / PIXEL, -pitch / PIXEL);
+			turnX -= yaw;
+			turnY += pitch;
+		}
+	});
+	o.audio?.addEventListener(
+		'change',
+		() => {
+			mute = !o.audio?.checked;
+		},
+		{ signal }
+	);
+	const unwatch = settings.subscribe((values) => {
+		if (!values.rumble) rumble.stop(activeGamepad());
+	});
+	signal.addEventListener(
+		'abort',
+		() => {
+			unwatch();
+			rumble.stop(activeGamepad());
+		},
+		{ once: true }
+	);
+	const desired = params.get('weapon');
+	const startWith = ORDER.find((k) => desired === k || desired === String(gun(k).slot));
+	if (startWith || params.get('fps') === '1') equip(startWith ?? kit.primary);
+	if (params.get('walkthrough') === '1') walk.start();
+
+	function step(base: PitInput, body: PlayerFields): PitInput {
+		if (!id) return base;
+		const unavailable = busy() || input.away || !grounded(body.travel) || !!lastActor?.dead || body.dead;
+		if (unavailable || hud.modal) {
+			if (!away) reset();
+			away = true;
+			play.step(STEP, {
+				...lastIntent,
+				blocked: true,
+				ads: false,
+				fire: false,
+				sprint: false,
+				reload: false,
+				melee: false
+			});
+			const idle = { ...base, mx: 0, my: 0, buttons: BUTTON.explore, yaw: wrap(base.yaw) };
+			if (unavailable)
+				return grounded(body.travel)
+					? idle
+					: { ...base, buttons: base.buttons & (BUTTON.jump | BUTTON.dive | BUTTON.interact | BUTTON.explore) };
+			return armed(idle, {
+				id,
+				seed,
+				parts: kit.parts[id] ?? 0,
+				ads: false,
+				sprint: false,
+				stance: 0,
+				lean: 0,
+				reload: false,
+				jump: false,
+				strike: false,
+				delay: 0,
+				gear: 0
+			});
+		}
+		away = false;
+		const opts = options(),
+			keys = input.sample();
+		const time = play.time;
+		const fwd = direction(base.yaw, base.pitch);
+		const movingNow = Math.hypot(base.mx, base.my) > 20;
+		const landed = air && body.air === 0;
+		if (landed) {
+			motion.land(Math.abs(vertical));
+			cue('land');
+		}
+		air = body.air > 0;
+		vertical = body.vz;
+		speed = Math.hypot(body.vx, body.vy);
+		strafe = (base.mx * Math.sin(base.yaw) - base.my * Math.cos(base.yaw)) / 127;
+		if (keys.low && !stanceKeys.held) {
+			if (sprint && speed >= MOVES.slideFrom && !rest && !air) {
+				slide = MOVES.slideTicks;
+				rest = MOVES.slideRest;
+				vector = [base.mx, base.my];
+				cue('slide');
+			}
+			stance = stanceKeys.press(time, opts.crouch, stance);
+		}
+		if (!keys.low && stanceKeys.held) stance = stanceKeys.release(time, opts.crouch, stance);
+		stance = stanceKeys.frame(time, opts.crouch, stance);
+		if (keys.jump) {
+			stance = undefined;
+			slide = 0;
+			stanceKeys.moved(time);
+		}
+		if (rest) rest--;
+		if (slide > 0) {
+			const scale = slideStick(MOVES.slideTicks - slide);
+			base = { ...base, mx: Math.round(vector[0] * scale), my: Math.round(vector[1] * scale) };
+			slide--;
+		}
+		const a = stanceCode();
+		if (keys.kind && !pin) {
+			smoke = !smoke;
+			hud.note(KIND_NAMES[smoke ? SMOKE : kit.grenade], 750);
+		}
+		if (!pin) kind = smoke ? SMOKE : kit.grenade;
+		const count = kind === SMOKE ? counts.smoke : counts.grenades;
+		if (keys.grenade && !heldPin && !pin) {
+			if (count > 0) {
+				pin = time + STEP;
+				cue('pin');
+			} else hud.note('Pouch empty', 700);
+		}
+		heldPin = keys.grenade;
+		let gear = 0;
+		if (pin && kind === 0 && time - pin >= grenade(0).fuse) pin = 0;
+		if (pin) {
+			const hold = keys.grenade && time - pin < 7.5;
+			gear = grenadeWord(kind, hold, keys.ads);
+			if (!hold) {
+				pin = 0;
+				throws++;
+				cue('throw');
+			}
+		}
+		sprint = keys.sprint && !a && !air && movingNow && !keys.ads && !play.wantsWalk && !keys.fire && !gear;
+		const low = a > 0;
+		const wanted = leanWanted(keys, { sprinting: sprint, air, prone: a === 2, sliding: slide > 0 });
+		const upright: Vec3 = [
+			fx.ear[0] - Math.sin(base.yaw) * lean * LEAN_REACH,
+			fx.ear[1] + Math.cos(base.yaw) * lean * LEAN_REACH,
+			fx.ear[2]
+		];
+		lean = leanToward(lean, wanted, STEP);
+		if (lean)
+			lean = leanFit(
+				{ lean, stance: low ? 'crouched' : 'standing', facing: base.yaw, height: low ? 1.3 : 1.74 },
+				scene(upright),
+				reach
+			);
+		const obstruction = fx.trace(fx.ear, fwd, 0.65);
+		const restLine: Vec3 = [fx.ear[0], fx.ear[1], fx.ear[2] - 0.32];
+		const brace =
+			keys.mount &&
+			!movingNow &&
+			!air &&
+			!gear &&
+			(obstruction < MOVES.mountReach || fx.trace(restLine, fwd, MOVES.mountReach) < MOVES.mountReach);
+		if (brace && !mounted) {
+			mountYaw = base.yaw;
+			mountPitch = base.pitch;
+		}
+		mounted = brace;
+		wall = ease(wall, wallTarget(obstruction, Infinity, play.ads), STEP, 7);
+		const intent: Intent = {
+			...keys,
+			fire: keys.fire && !gear,
+			ads: keys.ads && !gear && !slide,
+			blocked: !!gear,
+			sprint,
+			speed: speed / 4,
+			airborne: air,
+			low,
+			prone: a === 2,
+			sliding: slide > 0,
+			landed,
+			mounted,
+			suppressed: fx.suppression.level
+		};
+		lastIntent = intent;
+		const { shots, cues } = play.step(STEP, intent);
+		for (const c of cues) if (c !== 'loaded') cue(c);
+		const shot = shots[0];
+		if (shot) {
+			const muzzle = codeAt(kit.parts[shot.weapon] ?? 0, 'muzzle');
+			cue('shot', gun(shot.weapon).slot | (muzzle << 8));
+			rumble.play(activeGamepad(), 'fire');
+			motion.kick(kickStrength(play.gun?.kick.pattern[0]?.[0] ?? 1));
+		}
+		const context = pit.client.authority;
+		const clock = context && shot ? pit.client.inputContext(context) : undefined;
+		const delay =
+			clock && context
+				? context.connection.tickTime(clock.clientTick) - context.connection.serverNow() + clock.interpolationDelayMs
+				: 0;
+		walk.observe(
+			{
+				turned: keys.turned,
+				moved: speed * STEP,
+				ads: play.ads > 0.8,
+				shots: play.shotId,
+				reloading: !!play.reload,
+				weapon: play.weapon,
+				throws,
+				lean
+			},
+			where()
+		);
+		return armed(base, {
+			id,
+			seed,
+			parts: kit.parts[id] ?? 0,
+			ads: play.ads > 0.5 && !slide,
+			sprint,
+			stance: a,
+			sliding: slide > 0,
+			lean,
+			reload: !!play.reload,
+			jump: keys.jump,
+			strike: cues.includes('bashHit'),
+			shot,
+			delay,
+			gear
+		});
+	}
+
+	function where(): Where {
+		return {
+			match: false,
+			blocked: away || hud.modal,
+			armed: !!id,
+			gun: !!play.gun,
+			grenades: counts.smoke + counts.grenades > 0,
+			reloadable: play.reserve > 0 && play.mag < (play.gun?.magazine ?? 0)
+		};
+	}
+
+	function observe(now: number, dt: number, me: Actor | undefined, rows: Actor[]) {
+		targets = [];
+		feet.clear();
+		lastActor = me;
+		if (!me) return;
+		const yaw = view().aimYaw();
+		const across = id ? lean * LEAN_REACH : 0;
+		const ear: Vec3 = [
+			me.x + me.rx * ROOM_SIZE + Math.sin(yaw) * across,
+			me.y + me.ry * ROOM_SIZE - Math.cos(yaw) * across,
+			me.z + height(stanceCode())
+		];
+		const audio = soundOn() && sound.running;
+		for (const row of rows) {
+			if (row.dead || row.kind === 'ghost') continue;
+			const at: Vec3 = [row.x + row.rx * ROOM_SIZE, row.y + row.ry * ROOM_SIZE, row.z];
+			feet.set(row.k, [row.x, row.y, row.z]);
+			if (id && row.kind === 'mob')
+				targets.push({
+					key: row.k,
+					...scene(at),
+					height: PIT_RULES.mobHeights[row.tier] ?? 1.5,
+					radius: TIERS[row.tier]?.radius ?? 0.32
+				});
+			if (!audio || row.mine || row.airborne) continue;
+			const last = moving.get(row.k);
+			const delta = last ? Math.hypot(last.x - at[0], last.y - at[1]) : 0;
+			const step = (last?.steps ?? 0) + (delta < 1 ? delta : 0);
+			if (step > 1.65) fx.placed('step', [at[0], at[1], at[2] + 0.14], 3, 0.67);
+			moving.set(row.k, { x: at[0], y: at[1], steps: step > 1.65 ? 0 : step, last: now });
+		}
+		fx.update(ear, yaw, dt, soundOn() && !busy(), feet);
+		for (const [key, item] of moving) if (now - item.last > 1000) moving.delete(key);
+		if (!id) return;
+		hp = me.hp;
+		if (hp < lastHp) {
+			motion.knock(Math.PI, Math.min(1, (lastHp - hp) / 24));
+			rumble.play(activeGamepad(), 'hit');
+			cue(me.dead ? 'fell' : 'hurt');
+		}
+		if (hp > 0 && hp < 30 && now > nextBeat) {
+			cue('heart');
+			nextBeat = now + 540 + hp * 10;
+		}
+		lastHp = hp;
+		if (me.ammo !== undefined) {
+			counts = inventory(me.ammo);
+			const weapon = loadoutAt((me.arms ?? 0) & 15);
+			if (isGun(weapon)) {
+				play.sync(weapon, counts.mag, counts.reserve);
+				if (weapon === 'laser' && play.time - play.lastShot > 0.65 && !play.venting) play.heat = counts.heat;
+			}
+		}
+		if (grounded(me.travel ?? 0) && !air && speed > 0.16 && !away) {
+			travel += speed * dt;
+			if (travel >= stepAt) {
+				stepAt = travel + (sprint ? 1.89 : stance ? 1.07 : 1.55);
+				cue('step', 3, sprint ? 0.96 : stance ? 0.36 : 0.64, steps++ % 2 ? 0.13 : -0.13);
+			}
+		}
+		sound.listener(hp > 0 && hp < 30 ? 1 : 0, Math.round(fx.suppression.level * 50) / 50, soundOn() ? volume : 0);
+	}
+
+	function frame(now: number, dt: number, me: Actor | undefined, rows: Actor[]) {
+		observe(now, dt, me, rows);
+		const camera = view();
+		const blocked = busy() || !!me?.dead || !me || !grounded(me.travel ?? 0);
+		hud.show(!!id, blocked);
+		if (!id || blocked || !isGun(play.weapon)) {
+			if (sceneActive) {
+				camera.setFirearm('');
+				sceneActive = false;
+			}
+			return;
+		}
+		if (camera.view() !== 'first') camera.setView('first');
+		const opts = options();
+		const g = play.gunOf(play.weapon);
+		const ads = smooth(play.ads);
+		motion.mode = opts.viewMotion;
+		const move = motion.step({ dt, travel, speed, strafe, sprint, air, vertical, lean });
+		const kick = play.viewKick(dt);
+		const sway = play.sway;
+		if (!hud.modal)
+			camera.look(((kick.side + sway.x - lastSway.x) * DEG) / PIXEL, (-(kick.up + sway.y - lastSway.y) * DEG) / PIXEL);
+		lastSway = { x: sway.x, y: sway.y };
+		const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+		const hipFov = verticalFov(opts.fov + move.widen, aspect);
+		const aimed = hipFov + (zoomedFov(hipFov, g.zoom) - hipFov) * ads;
+		focal = focalRatio(aimed, hipFov);
+		const lens = opticWanted(opts.renderedOptic, g.optic, true);
+		const scope = lens ? lensShown(play.ads) : 0;
+		const fov = lens && g.optic ? surroundFov(hipFov, ads, g.optic) : aimed;
+		const flat = !!g.scope && !lens && ads > 0.92;
+		const focusAt = focus.step({ dt, aimed: ads, reloading: !!play.reload, scope });
+		const blur = focusWanted(opts, { flashes: o.reduced(), motion: opts.viewMotion !== 'full' })
+			? Math.max(focusAt.sights, focusAt.reload * 0.42)
+			: 0;
+		const { dp, dr } = flourishPose(play.flourish, play.weapon);
+		const shakeScale = opts.viewMotion === 'off' ? 0 : opts.viewMotion === 'reduced' ? 0.33 : 1;
+		const lag = (1 - ads) * shakeScale;
+		const shift = [(move.x + turnX * 0.06) * lag, (move.y + move.weapon.y + turnY * 0.04) * lag, move.z * lag].map(
+			(v, i) => 1000 * (v + dp[i] + PULLED.dp[i] * wall)
+		);
+		const turn = [
+			(move.yaw - turnX * 6) * lag,
+			(move.pitch + move.weapon.pitch - turnY * 6) * lag,
+			move.roll * 0.32 * (1 - ads)
+		].map((v, i) => v + dr[i] + PULLED.dr[i] * wall);
+		turnX = ease(Math.min(0.4, Math.max(-0.4, turnX)), 0, dt, 14);
+		turnY = ease(Math.min(0.4, Math.max(-0.4, turnY)), 0, dt, 14);
+		sprintMix = ease(sprintMix, sprint || slide ? 1 : 0, dt, 13);
+		const frame = {
+			slot: g.slot,
+			parts: g.parts ?? 0,
+			seed,
+			hipFov,
+			fov,
+			ads: play.ads,
+			raise: play.raise,
+			reload: play.reloading,
+			sprint: sprintMix,
+			bash: play.bash ? play.bash.time / play.bash.length : 0,
+			shotAge: play.time - play.lastShot,
+			heat: play.heat,
+			time: now / 1000,
+			scope,
+			zoom: g.zoom,
+			blur,
+			lean: lean * LEAN_REACH,
+			height: height(stanceCode()),
+			roll: move.roll * DEG,
+			throwable: pin ? Math.min(1, (play.time - pin + 0.05) * 5) : 0,
+			kind,
+			reduced: shake(),
+			dry: !play.mag,
+			shift,
+			turn,
+			preview: hud.preview,
+			bench: hud.preview ? hud.bench : undefined
+		};
+		camera.setFirearm(JSON.stringify({ ...frame, flat }));
+		sceneActive = true;
+		const gap = (Math.tan(play.cone(lastIntent) * DEG) * canvas.clientHeight) / (2 * Math.tan(fov / 2));
+		const pose = mounted
+			? 'Braced'
+			: slide
+				? 'Sliding'
+				: sprint
+					? 'Sprint'
+					: stance === 'crawl'
+						? 'Prone'
+						: stance
+							? 'Crouched'
+							: Math.abs(lean) > 0.2
+								? 'Leaning'
+								: 'On foot';
+		const info = play.venting
+			? 'Cooling'
+			: play.reload
+				? 'Reloading'
+				: pin
+					? 'Release to throw'
+					: play.breath.holding
+						? `Steady  ${Math.round((100 * play.breath.lungs) / SWAY.hold)}%`
+						: play.breath.gasping
+							? 'Recovering'
+							: !g.heat && !play.mag
+								? 'Empty'
+								: '';
+		hud.update({
+			id: play.weapon,
+			play,
+			hp,
+			bearing: wrap(camera.aimYaw()),
+			gap,
+			pose,
+			now,
+			grenade: kind,
+			count: kind === SMOKE ? counts.smoke : counts.grenades,
+			fuse: pin && kind === 0 ? Math.max(0, grenade(0).fuse - (play.time - pin)) : 0,
+			status: info,
+			locked: input.locked,
+			drag: input.drag,
+			flat,
+			suppressed: darkening(fx.suppression.level, opts.viewMotion),
+			smoke: fx.clouds.inside(scene(fx.ear), now / 1000),
+			device: input.device,
+			card: walk.card(where(), input.device)
+		});
+	}
+	return {
+		hiddenBySmoke(row: Actor) {
+			return (
+				fx.clouds.live.size > 0 &&
+				fx.clouds.hides(
+					scene(fx.ear),
+					scene([row.x + row.rx * ROOM_SIZE, row.y + row.ry * ROOM_SIZE, row.z + 1.45]),
+					performance.now() / 1000
+				)
+			);
+		},
+		get active() {
+			return !!id;
+		},
+		get modal() {
+			return hud.modal;
+		},
+		step,
+		frame,
+		pad(dt: number) {
+			input.pad(dt, scene(fx.ear), targets);
+		},
+		diagnostics() {
+			return {
+				id,
+				seed,
+				parts: id ? (kit.parts[id] ?? 0) : 0,
+				ads: play.ads,
+				lean,
+				stance: stanceCode(),
+				mounted,
+				mag: play.mag,
+				reserve: play.reserve,
+				heat: play.heat,
+				vent: play.venting,
+				shot: play.shotId,
+				reloading: play.reloading,
+				inspect: play.flourish?.kind,
+				modal: hud.modal,
+				weapon: play.weapon,
+				audio: sound.running,
+				cues: sound.cueCount,
+				arms: lastActor?.arms,
+				ammo: lastActor?.ammo,
+				grenades: counts.grenades,
+				smoke: counts.smoke,
+				clouds: fx.clouds.live.size,
+				...fx.stats
+			};
+		}
+	};
+}

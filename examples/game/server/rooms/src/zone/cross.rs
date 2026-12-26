@@ -422,6 +422,7 @@ impl MobPit {
         }
         let tick = ctx.tick();
         match message {
+            PitMessage::GunLeg(leg) => self.receive_round(ctx, from, leg),
             PitMessage::LaserLeg {
                 shot,
                 by,

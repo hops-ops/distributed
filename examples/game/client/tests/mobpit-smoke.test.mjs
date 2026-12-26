@@ -70,3 +70,15 @@ test('from inside a cloud one sees no farther than a metre, and nobody outside s
 	const edge = blocking(full) + CLOUD.margin / 2;
 	assert.ok(!blocks(c, full, [-9, edge, 1], [9, edge, 1]) && drawn(full) > edge);
 });
+
+test('two rooms can generate the same cloud id without one ending the other',()=>{
+	const clouds=new Clouds((c,p)=>[p.x-c.base[0],p.z-c.base[1],p.y]);
+	const report={by:1001,cloud:1,what:START,x:0,y:0,z:0,age:0};
+	clouds.heard(report,[0,0],10);
+	clouds.heard(report,[40,0],10);
+	assert.equal(clouds.live.size,2);
+	clouds.heard({...report,what:END},[40,0],12);
+	assert.equal(clouds.live.size,1);
+	assert.equal(clouds.inside({x:0,y:1,z:0},12),true);
+	clouds.clear();
+});

@@ -1,5 +1,6 @@
 //! A procedural FPS lab kit. Everything from the bent magazine to the eye
 //! relief is in the same grip frame. See ports/firearms.md for provenance.
+pub mod carry;
 mod gloves;
 mod mounts;
 pub mod pose;
@@ -35,6 +36,18 @@ impl Kit {
     pub fn checked(slot: u8, parts: u8, seed: u32) -> Option<Self> {
         loadouts::Ballistics::with(slot, parts)?;
         Some(Self { slot, parts, seed })
+    }
+
+    pub fn finish(self) -> ([f32; 3], [f32; 3]) {
+        let palettes = [
+            ([0.23, 0.32, 0.33], [1., 0.53, 0.14]),
+            ([0.38, 0.32, 0.22], [0.99, 0.72, 0.26]),
+            ([0.20, 0.26, 0.37], [0.24, 0.87, 0.92]),
+            ([0.35, 0.16, 0.13], [1., 0.79, 0.43]),
+            ([0.26, 0.31, 0.17], [0.83, 0.95, 0.44]),
+            ([0.70, 0.72, 0.68], [0.99, 0.28, 0.09]),
+        ];
+        palettes[self.seed as usize % palettes.len()]
     }
 
     pub fn sockets(self) -> Sockets {

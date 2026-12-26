@@ -35,6 +35,8 @@ import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
+import { fieldArms } from './arms/field-arms.ts';
+import { HabitatSound } from './habitat-sound.ts';
 import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
@@ -63,6 +65,8 @@ const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
 type PitView = HabitatRenderer & PiecesView & {
+	setFirearm(json: string): void;
+	firearmStats(): Uint32Array;
 	wardrobeCatalog(): string;
 	fittingRoom(canvas: HTMLCanvasElement, reduced: boolean): Promise<FittingRoom>;
 	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
@@ -344,6 +348,8 @@ type Drawn = {
 	physique?: number;
 	condition?: number;
 	wear?: number;
+	arms?: number;
+	ammo?: number;
 	rx: number;
 	ry: number;
 	x: number;
@@ -408,6 +414,8 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		physique: player.physique,
 		condition: player.condition || undefined,
 		wear: player.wear || undefined,
+		arms: player.arms || undefined,
+		ammo: player.ammo,
 		rx: room[0],
 		ry: room[1],
 		x: player.x,
@@ -479,7 +487,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host ? undefined : 'WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation.',
+		hint: host ? undefined : '1–5 draw firearm · H holster · L loadout · I controls · WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation.',
 		client,
 		...hudOptions
 	});
@@ -509,6 +517,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		false,
 		(on) =>
 			rendererAction(() => {
+				if (document.body.classList.contains('fp-active')) return;
 				view.setView(on ? 'first' : 'third');
 				if (!on && document.pointerLockElement === canvas) document.exitPointerLock();
 			}),
@@ -682,7 +691,12 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const paused = () => !!remounting || !!host?.paused() || character.open();
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
-	const sampler = new InputSampler(window, () => paused() || !!living?.browsing(), 'melee');
+	const arms = fieldArms({
+		pit, canvas, signal, params, view: () => view, effect, sound: field?.sound ?? new HabitatSound(signal),
+		audio: field?.audio, paused: () => paused() || !!living?.browsing(),
+		reduced: () => reduceMotion.matches
+	});
+	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
@@ -691,7 +705,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	window.addEventListener(
 		'keydown',
 		(event) => {
-			if (!paused() && event.code === 'KeyR' && !event.repeat) fireQueued = true;
+			if (!arms.active && !paused() && event.code === 'KeyR' && !event.repeat) fireQueued = true;
 		},
 		{ signal }
 	);
@@ -700,7 +714,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		'pointerdown',
 		(event) =>
 			rendererAction(() => {
-				if (event.button !== 0) return;
+				if (arms.active || event.button !== 0) return;
 				if (view.view() === 'first') {
 					if (document.pointerLockElement !== canvas) {
 						Promise.resolve(canvas.requestPointerLock?.()).catch(() => {});
@@ -726,7 +740,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		'mousemove',
 		(event) =>
 			rendererAction(() => {
-				if (view.view() !== 'first' || document.pointerLockElement !== canvas) return;
+				if (arms.active || view.view() !== 'first' || document.pointerLockElement !== canvas) return;
 				view.look(event.movementX, event.movementY);
 			}),
 		{ signal }
@@ -741,7 +755,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		let input: PitInput = {
 			mx: toAxis(move.x),
 			my: toAxis(move.y),
-			buttons: pitButtons(sample, body, view.view() === 'first', !!field?.exploring(), travel),
+			buttons: pitButtons(sample, body, view.view() === 'first', field?.exploring() ?? params.get('explore') === '1', travel),
 			yaw: view.aimYaw(),
 			pitch: view.aimPitch(),
 			shot: 0,
@@ -754,6 +768,12 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			pit.noteArrivalInput(client.sendInput(character.take(now) ?? {
 				mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
 			}));
+			return;
+		}
+		if (arms.active) {
+			fireQueued = false;
+			clickFrom = undefined;
+			pit.noteArrivalInput(client.sendInput(arms.step(input, body)));
 			return;
 		}
 		if (paused() || travel?.sowing || living?.browsing()) fireQueued = false;
@@ -790,8 +810,9 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const elapsedMs = Math.max(0, now - last);
 		const dt = Math.min(elapsedMs, 50) / 1000;
 		last = now;
+		arms.pad(dt);
 		const stick = rightStick();
-		if (!character.open() && (stick.x !== 0 || stick.y !== 0)) {
+		if (!arms.active && !character.open() && (stick.x !== 0 || stick.y !== 0)) {
 			if (view.view() === 'first') {
 				view.look((stick.x * STICK_YAW * dt) / LOOK_PX.first, (-stick.y * STICK_PITCH * dt) / LOOK_PX.first);
 			} else {
@@ -830,6 +851,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const rendered = withoutHomeCopies(client.render());
 		const authority = client.authority;
 		const drawn: Drawn[] = [];
+		const audible: Drawn[] = [];
 		const seen = new Set<string>();
 		const names = new Map<string, string>();
 		const hits: { row: Drawn; drop: number }[] = [];
@@ -879,6 +901,9 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				me = displayed;
 				if (me.defense === 4 && previous && previous.row.defense !== 4 && !reduceMotion.matches) trauma.add(0.24);
 			}
+			// Footsteps, grenade anchors and assist need the replicated bodies
+			// even when a player turns the camera away.
+			audible.push(displayed);
 			const x = displayed.rx * ROOM_SIZE + displayed.x;
 			const y = displayed.ry * ROOM_SIZE + displayed.y;
 			// Test several points around the body so it remains visible at the viewport edge.
@@ -985,6 +1010,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
 		stones.refresh(view, rendered, now);
+		arms.frame(now, dt, me, audible);
 		for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
 		view.effects(
 			JSON.stringify(
@@ -1020,7 +1046,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const renderTime = performance.now() - renderStart;
 		activeLabels.clear();
 		for (const row of drawn) {
-			if (row.kind !== 'player' || (row.mine && first)) continue;
+			if (row.kind !== 'player' || (row.mine && first) || arms.hiddenBySmoke(row)) continue;
 			label(row.k, row.rx * ROOM_SIZE + row.x, row.ry * ROOM_SIZE + row.y, row.z + 2.3, names.get(row.k) ?? '', row.mine ? 'me' : '');
 		}
 		if (at !== undefined)
@@ -1059,7 +1085,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				el.remove();
 				labelNodes.delete(key);
 			}
-		crosshair.style.display = first ? '' : 'none';
+		crosshair.style.display = first && !arms.active ? '' : 'none';
 		if (!character.open()) hud.frame({ entities: rendered.length });
 		character.draw(elapsedMs);
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
@@ -1136,6 +1162,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		rooms: panels.rooms,
 		boards: panels.boards,
 		get renderer() { return activeView; },
+		firearms: arms.diagnostics,
 		synth6k: () => synth6kTelemetry(),
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),

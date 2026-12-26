@@ -502,7 +502,7 @@ test('results_are_recorded_by_tier: on the device, versioned, malformed reads as
 	];
 	for (const r of results) assert.ok(log.record(r));
 	assert.equal(store.getItem(LOG_KEY) !== null, true);
-	assert.equal(LOG_KEY, 'meridian.arms.warden.v1');
+	assert.equal(LOG_KEY, 'mobpit.arms.warden.v1');
 	assert.deepEqual(log.read(), results);
 	const by = log.byTier();
 	assert.deepEqual(by.map((t) => [t.rank, t.played, t.won, t.lost]), [['I', 2, 1, 1], ['II', 0, 0, 0], ['III', 1, 0, 1]]);

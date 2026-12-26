@@ -39,6 +39,7 @@ pub(super) struct Travel {
     stature: [f64; 3],
     arm_clearance: f64,
     pub melee: crate::melee::Melee,
+    pub firearm: Option<crate::firearms::carry::Carry>,
     rig: crate::melee::Rig,
 }
 
@@ -114,6 +115,7 @@ impl Travel {
             stature: [1.; 3],
             arm_clearance: 0.,
             melee: Default::default(),
+            firearm: None,
             rig,
         })
     }
@@ -200,7 +202,20 @@ impl Travel {
         performance.react(&mut body);
         let mut hips = self.rest + body.hips * scale;
         hips += self.rig.meet(&self.melee, &mut body, hips);
-        let planted = moving.max(footwork.weight()) * performance.ground_weight();
+        let mut planted = moving.max(footwork.weight()) * performance.ground_weight();
+        let mut crawl = 0.;
+        let mut crouch = 0.;
+        if let Some(carry) = self.firearm {
+            carry.pose(
+                &self.rig,
+                &mut body,
+                &mut hips,
+                Vector3::from_array(self.stature),
+            );
+            crawl = carry.crawl;
+            crouch = carry.crouch;
+            planted = planted.max(crouch + crawl).min(1.);
+        }
         if planted > 0.001 {
             let (sin, cos) = motion.heading.sin_cos();
             let contacts = self.sides.each_ref().map(|side| {
@@ -209,6 +224,10 @@ impl Travel {
                 let flat = (self.rest + bind.socket + bind.thigh + bind.shin).y;
                 let (mut ankle, pitch, weight) =
                     footwork.target(side.sign, self.rest, flat, ankle, pitch, weight);
+                ankle.z -= 0.79 * crawl + 0.1 * crouch * side.sign;
+                ankle.x += (0.11 * crawl + 0.055 * crouch) * side.sign;
+                let pitch = pitch + crawl * 1.1;
+                let weight = weight.max(crouch + crawl).min(1.);
                 let [width, height, depth] = self.stature;
                 let height = surface(
                     ankle.z * depth * cos - ankle.x * width * sin,

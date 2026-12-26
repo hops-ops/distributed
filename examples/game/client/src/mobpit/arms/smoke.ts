@@ -106,7 +106,7 @@ export class Clouds {
 
 	/** Take a report heard at `clock` (s) from a room whose corner is `base`. Returns the cloud it is about. */
 	heard(r: SmokeReport, base: [number, number], clock: number): Live | undefined {
-		const key = r.by + ':' + r.cloud;
+		const key = base.join(',') + ':' + r.by + ':' + r.cloud;
 		if (r.what === END) {
 			const c = this.live.get(key);
 			// It stopped hiding anything at its life's end if that came first (its blocker asks its age).
