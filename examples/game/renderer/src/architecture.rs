@@ -562,6 +562,8 @@ fn finish_parts(
 pub(crate) struct SettlementPlan {
     pub(crate) city: city::State,
     recipes: Vec<Recipe>,
+    /// Keep routes and foundations stable while individual stones lose support.
+    pub(crate) cuts: game_sim::mobpit::earth::Excavation,
     pub(crate) roads: RoadNetwork,
     pub(crate) authored: bool,
     preview_roads: bool,
@@ -623,6 +625,7 @@ pub(crate) fn settlement_plan(
     }
     SettlementPlan {
         city: city::State::default(),
+        cuts: Default::default(),
         recipes,
         roads,
         authored: authored_style,
@@ -743,7 +746,7 @@ fn assemble(
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
     let wood = game_sim::mobpit::wonders::wood(ctx.seed, (ctx.x, ctx.y));
     let roads = &plan.roads;
-    let dressing = roads::pave(roads, &mut mesh, terrain, &palette, seed);
+    let dressing = roads::pave(plan, &mut mesh, terrain, &palette, seed);
     for (i, (o, recipe)) in layout
         .obstacles
         .iter()
@@ -778,9 +781,9 @@ fn assemble(
             recipe.emit_facing(&mut mesh, origin, o.r, visual_region, key, facing);
         }
     }
-    scree::scatter(&mut mesh, ctx, layout, terrain, &upland, roads);
+    scree::scatter(&mut mesh, ctx, layout, terrain, &upland, plan);
     if let Some(trees) = trees.filter(|_| wood) {
-        ferns(trees, ctx, layout, terrain, roads);
+        ferns(trees, ctx, layout, terrain, plan);
     }
     strata::columns(&mut mesh, ctx, &upland, palette.rock);
     if let Some(cave) = upland.cave() {
@@ -940,7 +943,7 @@ fn ferns(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
-    roads: &RoadNetwork,
+    plan: &SettlementPlan,
 ) {
     let key = grid::mix(ctx.seed, 17581, ctx.x, ctx.y);
     for i in 0..900u32 {
@@ -950,7 +953,8 @@ fn ferns(
         let drift = game_sim::mobpit::meadow::climate(ctx, x, y).patch;
         if roll(3) > 1.9 * (0.62 - drift)
             || crate::habitat::reserved(layout, x, y)
-            || roads.covers([x, y])
+            || plan.roads.covers([x, y])
+            || plan.cuts.disturbed(x, y)
         {
             continue;
         }

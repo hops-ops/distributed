@@ -13,7 +13,7 @@ pub(super) fn scatter(
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
     upland: &Upland,
-    roads: &RoadNetwork,
+    plan: &SettlementPlan,
 ) {
     let key = grid::mix(ctx.seed, 15607, ctx.x, ctx.y);
     let palette = Palette::for_region(region(layout.biome));
@@ -21,7 +21,10 @@ pub(super) fn scatter(
         let id = grid::hash32(key ^ i.wrapping_mul(0x9e37_79b9));
         let roll = |k: u32| grid::unit(grid::hash32(id ^ k));
         let [x, y] = [1, 2].map(|k| (roll(k) - 0.5) * (2. * HALF - 1.6));
-        if crate::habitat::reserved(layout, x, y) || roads.covers([x, y]) {
+        if crate::habitat::reserved(layout, x, y)
+            || plan.roads.covers([x, y])
+            || plan.cuts.disturbed(x, y)
+        {
             continue;
         }
         let Some((ground, slope)) = terrain.surface(x, y) else {
@@ -80,6 +83,37 @@ pub(super) fn scatter(
             half,
             worn,
             if size > 0.22 { 6 } else { 4 },
+            color,
+            id,
+        );
+    }
+
+    // Fresh fracture faces catch the sun along a torn bank. A sparse,
+    // deterministic scatter joins the existing masonry draw, including
+    // its shadow pass. Each clast is seated on the current triangle.
+    for (i, [x, y], depth) in plan.cuts.posts() {
+        let id = grid::hash32(key ^ (i as u32).wrapping_mul(0x85eb_ca6b));
+        let roll = |salt| grid::unit(grid::hash32(id ^ salt));
+        if roll(1) > if depth < 0.65 { 0.38 } else { 0.14 } {
+            continue;
+        }
+        let [x, y] = [x + (roll(2) - 0.5) * 0.42, y + (roll(3) - 0.5) * 0.42];
+        let Some((ground, _)) = terrain.surface(x, y) else {
+            continue;
+        };
+        let size = 0.045 + 0.135 * roll(4).powi(3);
+        let half = [
+            size,
+            size * (0.39 + 0.44 * roll(5)),
+            size * (0.54 + 0.4 * roll(6)),
+        ];
+        let color = blend([0.34, 0.216, 0.123], palette.rock, roll(7));
+        stone(
+            mesh,
+            [x, ground + half[1] * 0.18, y],
+            half,
+            0.12,
+            3,
             color,
             id,
         );

@@ -118,7 +118,7 @@ impl RoomMovement {
             .ground_below([x, y], z + STEP_UP, LAYER_PIECE)
             .map_or(floor, |g| g.height.max(floor));
         if water.solid {
-            deck.max(water.level)
+            deck.max(self.dry.level([x, y], water.level))
         } else {
             deck
         }
@@ -127,9 +127,11 @@ impl RoomMovement {
     fn road_surface(&self, v: Vehicle, speed: f32, water: living::WaterContact) -> motion::Surface {
         let bed = self.ground.ground_at([v.x, v.y], GROUND_MASK);
         let [u, w] = v.drive.axis();
-        let paved = !self.city.is_empty() || v.z > bed.map_or(REEF_FLOOR, |b| b.height) + STEP_UP;
-        let ice = water.solid && v.z <= water.level + 0.03;
-        let depth = (water.level - v.z).clamp(0., 1.);
+        let paved =
+            !self.layout.city.is_empty() || v.z > bed.map_or(REEF_FLOOR, |b| b.height) + STEP_UP;
+        let level = self.dry.level([v.x, v.y], water.level);
+        let ice = water.solid && v.z <= level + 0.03;
+        let depth = (level - v.z).clamp(0., 1.);
         let downhill = bed.map_or(0., |g| (u * g.normal[0] + w * g.normal[1]) * 8.);
         if ice {
             return motion::Surface {
@@ -420,7 +422,7 @@ impl RoomMovement {
                     }
                 }
             }
-            if !self.city.is_empty() {
+            if !self.layout.city.is_empty() {
                 for (i, (_, cx, cy, r, h)) in FITTINGS.into_iter().enumerate() {
                     let post = Obstacle::Fixture(i);
                     if v.z < h && span[1] > 0. && Some(post) != ignored {
@@ -466,7 +468,7 @@ impl RoomMovement {
                 // The broad phase uses the spatial index. Resolve the
                 // closest point only on an actual hit so a bumper strikes
                 // the precise member, including interior walls and stock.
-                for solid in &self.city {
+                for solid in &self.layout.city {
                     if solid.base >= span[1]
                         || solid.top <= span[0]
                         || !self.damage.stands(solid.member)

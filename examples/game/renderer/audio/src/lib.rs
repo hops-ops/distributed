@@ -33,8 +33,8 @@
 //! are synchronous, on one worklet thread; the host accesses the exported
 //! memory only between calls and refreshes its views after memory grows.
 use distributed_game_world::sound::{
-    FireProfile, FireSource, ForgeAudio, Soundscape, WaterAudio, WaterContact, WaterfallAudio,
-    WeatherAudio,
+    FireCue, FireProfile, FireSource, ForgeAudio, Soundscape, WaterAudio, WaterContact,
+    WaterfallAudio, WeatherAudio,
 };
 use std::cell::RefCell;
 
@@ -264,6 +264,20 @@ pub extern "C" fn audio_left_ptr() -> *const f32 {
 pub extern "C" fn audio_right_ptr() -> *const f32 {
     AUDIO.with(|guest| guest.borrow().right.as_ptr())
 }
+/// Reliable one-shot impacts arrive separately from the ambient control
+/// frame. Use the mixer's bounded voices and the same gain as the landscape.
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_blast(distance: f32, pan: f32) {
+    AUDIO.with_borrow_mut(|guest| {
+        if let Some(synth) = &mut guest.synth {
+            let d = bounded(distance, 0., 48.);
+            let pan = bounded(pan, -1., 1.);
+            synth.cue(FireProfile::Blast, FireCue::Impact, 1., d, pan);
+            synth.thunder(d / 343., d, pan, 0.56 / (1. + d * 0.08));
+        }
+    });
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn audio_update() {
     AUDIO.with(|guest| guest.borrow_mut().apply());

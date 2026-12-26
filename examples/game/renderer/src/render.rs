@@ -44,6 +44,7 @@ mod clouds;
 #[path = "render/underwater/camera.rs"]
 mod dive_camera;
 mod environment;
+mod excavation;
 mod finishes;
 mod fire;
 mod foreground;
@@ -1201,6 +1202,11 @@ impl Vegetation {
 }
 
 struct RoomChunk {
+    floor: Option<Object3D>,
+    basin: Option<Object3D>,
+    original: Option<RoomTerrain>,
+    cuts: game_sim::mobpit::earth::Excavation,
+    dry: game_sim::mobpit::earth::DryCuts,
     living: life::RoomLife,
     waterfall: Option<cascade::RoomCascade>,
     foundry: Option<foundry::Foundry>,
@@ -1312,13 +1318,15 @@ impl RoomChunk {
             .as_ref()
             .is_none_or(|plan| plan.authored != authored)
         {
-            self.settlement = Some(crate::architecture::settlement_plan(
+            let mut plan = crate::architecture::settlement_plan(
                 &self.context,
                 &self.layout,
-                &self.terrain,
+                self.original.as_ref().unwrap_or(&self.terrain),
                 &self.living.sites,
                 authored,
-            ));
+            );
+            plan.cuts.clone_from(&self.cuts);
+            self.settlement = Some(plan);
         }
         if let Some(plan) = &mut self.settlement {
             plan.city.clone_from(&self.city);
@@ -1453,11 +1461,9 @@ impl RoomChunk {
             && distance <= HABITAT_REACH + 5.
             && budget.admit(distance <= HABITAT_REACH)
         {
-            env.water.register(&self.context, &self.terrain);
-            self.surface = Some(crate::hydrology::build_with_shore(
-                &self.context,
-                &self.terrain,
-            ));
+            let bed = self.dry.water_bed(&self.terrain);
+            env.water.register(&self.context, &bed);
+            self.surface = Some(crate::hydrology::build_with_shore(&self.context, &bed));
         }
         if self.landscape.is_none()
             && distance <= reach + 5.
@@ -1596,13 +1602,13 @@ impl RoomChunk {
                 self.placements = habitat::plants_with_garden(
                     &self.context,
                     &self.layout,
-                    &self.terrain,
+                    self.original.as_ref().unwrap_or(&self.terrain),
                     surrounding,
                     sites.garden,
                 );
                 self.placements.retain(|r| {
                     let (x, y) = (r.position[0], r.position[2]);
-                    if self.fields.contains([x, y], 0.45) {
+                    if self.cuts.disturbed(x, y) || self.fields.contains([x, y], 0.45) {
                         return false;
                     }
                     let dry = -crate::hydrology::water_depth(r.position[1]);
@@ -1687,6 +1693,7 @@ impl RoomChunk {
                 let roads = &self.settlement.as_ref().expect("surveyed settlement").roads;
                 let mut exposed_bank = |[x, z]: [f32; 2]| {
                     if habitat::reserved(&self.layout, x, z)
+                        || self.cuts.disturbed(x, z)
                         || roads.covers([x, z])
                         || self.fields.contains([x, z], 0.3)
                     {
@@ -2274,7 +2281,13 @@ impl Inner {
             .environment
             .as_ref()
             .map(|_| game_sim::mobpit::drainage::coast(seed, (x, y)));
-        let mut floor = mesh_from_terrain(&ground, coast.as_ref().map(|c| (&ctx, &layout, c)))?;
+        let cuts = game_sim::mobpit::earth::Excavation::default();
+        let mut floor = mesh_from_terrain(
+            &ground,
+            coast.as_ref().map(|c| (&ctx, &layout, c)),
+            &cuts,
+            &Default::default(),
+        )?;
         if self.environment.is_some() {
             water::set_ground_phase(&mut floor, &ctx)?;
         }
@@ -2287,17 +2300,21 @@ impl Inner {
         } else {
             let mut material = MeshPhongMaterial::default();
             material.properties.color = scaled_color(biome, 0.42);
+            material.properties.vertex_colors = true;
             material.properties.map = self.grid.as_ref().map(|grid| Arc::clone(&grid.texture));
             material.properties.vertex_program = Some(Arc::clone(&self.fog_program));
             material.specular = Color::BLACK;
             Arc::new(Material::Phong(material))
         };
+        let mut floor_node = None;
+        let mut basin = None;
         let temple = game_sim::mobpit::portal::temple((x, y));
         if let Some(env) = self.environment.as_ref().filter(|_| temple) {
             env.temple.halls(&mut self.gpu, root, &ctx)?;
         } else {
             let ground_node =
                 self.spawn_material(root, Arc::new(floor), material, Pose::default())?;
+            floor_node = Some(ground_node);
             let node = self
                 .gpu
                 .scene_mut()
@@ -2324,6 +2341,7 @@ impl Inner {
                     .map_err(|err| err.to_string())?;
                 node.render_order = -2;
                 node.name = "Basin".into();
+                basin = Some(handle);
             }
         }
 
@@ -2510,6 +2528,11 @@ impl Inner {
             ruin = Some(wall);
         }
         Ok(RoomChunk {
+            floor: floor_node,
+            basin,
+            original: None,
+            cuts,
+            dry: Default::default(),
             coast,
             living,
             ruin,
@@ -2982,11 +3005,10 @@ impl Inner {
                     travel: entity.travel & game_sim::mobpit::living::MODE,
                     rowing_speed: vessel.map_or(0., |v| v.velocity[0].hypot(v.velocity[1])),
                     reduced_motion: self.clock.reduced,
-                    water: self.rooms.get(&(entity.rx, entity.ry)).map_or(-0.48, |r| {
-                        r.living
-                            .field
-                            .at(game_sim::mobpit::living::uv([entity.x, entity.y]))
-                    }),
+                    water: self
+                        .rooms
+                        .get(&(entity.rx, entity.ry))
+                        .map_or(-0.48, |r| r.stage([entity.x, entity.y])),
                     room: [entity.rx, entity.ry],
                     local: [entity.x, entity.y],
                     feet: base as f32,
@@ -3286,15 +3308,11 @@ impl Inner {
                         height as f32,
                         self.clock.seconds,
                         |owner, p| {
-                            self.rooms.get(&(owner.x, owner.y)).map_or(
-                                (game_sim::mobpit::drainage::BASIN.level(), false),
-                                |r| {
-                                    (
-                                        r.living.field.at(game_sim::mobpit::living::uv(p)),
-                                        r.living.broken(p),
-                                    )
-                                },
-                            )
+                            self.rooms
+                                .get(&(owner.x, owner.y))
+                                .map_or((game_sim::mobpit::drainage::BASIN.level(), false), |r| {
+                                    (r.stage(p), r.living.broken(p))
+                                })
                         },
                     );
                     let area = SlamArea {
@@ -3452,7 +3470,7 @@ impl Inner {
                     {
                         let x = (first[0] - f64::from(rx) * f64::from(ROOM_SIZE)) as f32;
                         let y = (first[1] - f64::from(ry) * f64::from(ROOM_SIZE)) as f32;
-                        let level = room.living.field.at(game_sim::mobpit::living::uv([x, y]));
+                        let level = room.stage([x, y]);
                         if let Some(bed) = room
                             .living
                             .support(&room.terrain, x, y)
@@ -3856,9 +3874,7 @@ impl Inner {
                             impact.x,
                             impact.y,
                             impact.bed,
-                            room.living
-                                .field
-                                .at(game_sim::mobpit::living::uv([impact.x, impact.y])),
+                            room.stage([impact.x, impact.y]),
                             impact.strength,
                         );
                     }
@@ -4227,7 +4243,7 @@ impl Inner {
                             let room = self.rooms.get(&(rx + dx, ry + dy))?;
                             let local = [x as f32 - dx as f32 * 40., -z as f32 - dy as f32 * 40.];
                             let bed = room.living.support(&room.terrain, local[0], local[1])?;
-                            let level = room.living.field.at(game_sim::mobpit::living::uv(local));
+                            let level = room.stage(local);
                             Some((f64::from(bed), f64::from(level)))
                         },
                     );
@@ -5224,6 +5240,8 @@ fn set_colors(mesh: &mut BufferGeometry, colors: Vec<f32>) -> Result<(), String>
 fn mesh_from_terrain(
     terrain: &RoomTerrain,
     habitat: Option<(&PitRoomContext, &PitRoomLayout, &Coast)>,
+    cuts: &game_sim::mobpit::earth::Excavation,
+    dry: &game_sim::mobpit::earth::DryCuts,
 ) -> Result<BufferGeometry, String> {
     let mut mesh = visible_terrain(terrain);
     if let Some((ctx, layout, _)) = habitat {
@@ -5266,11 +5284,32 @@ fn mesh_from_terrain(
             colors.extend(rgb);
             let salt = coast.exposure([x, y]);
             colors.push(if dune > salt { 1. - dune } else { 1. + salt });
-            turf.extend(stand);
+            // Negative straw is reserved for exposed soil. Its magnitude
+            // carries the thickness lost, interpolated on the collision faces.
+            let depth = cuts.vertex_depth(x, y);
+            turf.extend(if depth > 0. {
+                [-depth, if dry.contains([x, y]) { -1. } else { 0. }]
+            } else {
+                stand
+            });
         }
         (colors, turf)
     });
+    let grid_colors = habitat.is_none().then(|| {
+        mesh.positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[x, _, y]| {
+                let t = (cuts.vertex_depth(x, y) * 2.).min(1.);
+                [1. - 0.18 * t, 1. - 0.56 * t, 1. - 0.72 * t]
+            })
+            .collect()
+    });
     let mut geometry = attribute_mesh(mesh.positions, mesh.uvs, mesh.indices)?;
+    if let Some(colors) = grid_colors {
+        set_colors(&mut geometry, colors)?;
+    }
     geometry.set_attribute(
         "normal",
         Attribute::F32(BufferAttribute::new(mesh.normals, 3, false).map_err(|e| e.to_string())?),

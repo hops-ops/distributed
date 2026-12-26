@@ -195,7 +195,7 @@ fn car_can_leave_the_district_park_remount_and_drive_back() {
     }
     assert!(peak > 14.5 && peak < 16.);
     assert_eq!(at, (20, -57));
-    assert!(room.city.is_empty());
+    assert!(room.layout.city.is_empty());
     for _ in 0..70 {
         s = room.step(s, controls(0, 0, PitInput::ATTACK));
     }

@@ -530,7 +530,7 @@ impl Ruin {
     }
 
     /// Something happens in a box: what lies still there and `gives` moves again.
-    fn stir(&mut self, [lo, hi]: [V3; 2], gives: impl Fn(&Plan, &Rubble) -> bool) {
+    fn stir(&mut self, [lo, hi]: [V3; 2], gives: impl Fn(&Plan, &mut Rubble) -> bool) {
         for (&id, rubble) in &mut self.loose {
             let [from, to] = rubble.bounds;
             let near = (0..3).all(|k| from[k] < hi[k] && lo[k] < to[k]);
@@ -591,6 +591,18 @@ impl Ruin {
     pub fn ram(&mut self, by: Killer, at: V3, way: [f32; 2], strength: f32) {
         self.by = by;
         self.hit(at, [way[0], way[1], 0.12], SWING.map(|v| v * strength));
+    }
+
+    /// A new bed invalidates Rapier's static heightfield. Loose stones in
+    /// the disturbed area lose support even if they had gone to sleep.
+    pub(super) fn undermine(&mut self, at: V3, by: Killer) {
+        self.tumble = None;
+        let reach = rooms::earth::RADIUS * 2. + rooms::TERRAIN_CELL;
+        let bounds = [-reach, reach].map(|d| [at[0] + d, at[1] + d, at[2] + d]);
+        self.stir(bounds, |_, stone| {
+            stone.by = by.clone();
+            true
+        });
     }
 
     /// A laser shot ends at a point of the room.

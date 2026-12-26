@@ -81,6 +81,7 @@ impl Survey {
                 if h > -100.
                     && dry > -0.1
                     && layout.pattern != game_sim::mobpit::city::CITY
+                    && settlement.cuts.depth(row * nx + col) == 0.
                     && layout.pattern != game_sim::mobpit::CAVERN
                 {
                     let point = [x, y];

@@ -363,6 +363,8 @@ pub struct PitView {
     pub street: Vec<u8>,
     /// Sparse vehicle interactions by player entity. See seating::cabins.
     pub cabins: Vec<u8>,
+    /// Settled voxel runs beneath this room, empty on untouched ground.
+    pub earth: Vec<u8>,
 }
 
 /// One authoritative four-metre patch in the room's current fireline.
@@ -424,6 +426,9 @@ pub struct Profile {
 /// Mob Pit's events.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitEvent {
+    /// Live impact only. Joining observers get the settled ground in PitView.
+    #[game_event(id = 16)]
+    Blast { x: f32, y: f32, z: f32 },
     /// Private inventory and edit acknowledgement, addressed to its owner.
     #[game_event(id = 13)]
     Wardrobe {
@@ -893,6 +898,7 @@ pub fn game_surface() -> GameSurface {
         .pure::<RoomsInReachFn>()
         .pure::<LaserPathFn>()
         .pure::<TellPiecesFn>()
+        .pure::<rooms::earth::TellEarthFn>()
         .pure::<RoomTerrainFn>()
         .pure::<FloorPatchFn>()
         .constant("pit_rules", &pit_rules())
@@ -1485,6 +1491,8 @@ struct Snapshot {
     #[serde(default)]
     ruin: Option<ruin::SavedRuin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earth: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     city_damage: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parking: Vec<u8>,
@@ -1559,6 +1567,8 @@ pub struct MobPit {
     pack: ContentPack,
     /// Seeded ground, obstacles and open sides for this activation.
     movement: RoomMovement,
+    /// Cached between impacts for the global view and snapshots.
+    earth: Vec<u8>,
     /// The room's old wall, if it has one.
     ruin: Option<ruin::Ruin>,
     buildings: Vec<city::Building>,
@@ -1833,7 +1843,8 @@ impl MobPit {
         ctx.broadcast(&PitEvent::World(self.world.clone()));
     }
 
-    fn step_players(&mut self, ctx: &mut Ctx<'_, Self>) -> Vec<Swing> {
+    fn step_players(&mut self, ctx: &mut Ctx<'_, Self>) -> (Vec<Swing>, Vec<blast::Charge>) {
+        let mut charges = Vec::new();
         let tick = ctx.tick();
         let mut swings = Vec::new();
         let mut fires = Vec::new();
@@ -2051,29 +2062,33 @@ impl MobPit {
                     p.fire_cd = FIRE_COOLDOWN;
                     p.approach.provoke();
                     p.shot_anim = SHOT_FRAMES;
-                    fires.push(Fire {
-                        player: *id,
-                        shot: input.shot,
-                        client_tick,
-                        delay_ms: input.delay_ms,
-                        // First person: from the eye along the look; else
-                        // level, at waist height, along the yaw.
-                        origin: [
-                            p.state.x,
-                            p.state.y,
-                            p.state.z + if input.aims() { EYE_HEIGHT } else { HIP_HEIGHT },
-                        ],
-                        dir: if input.aims() {
-                            input.aim_dir()
-                        } else {
-                            PitInput {
-                                pitch: 0.0,
-                                ..input
-                            }
-                            .aim_dir()
-                        },
-                        compensated: input.buttons & PitInput::NO_COMP == 0,
-                    });
+                    if input.charge() {
+                        charges.push(blast::Charge::new(*id, p.state, input));
+                    } else {
+                        fires.push(Fire {
+                            player: *id,
+                            shot: input.shot,
+                            client_tick,
+                            delay_ms: input.delay_ms,
+                            // First person: from the eye along the look; else
+                            // level, at waist height, along the yaw.
+                            origin: [
+                                p.state.x,
+                                p.state.y,
+                                p.state.z + if input.aims() { EYE_HEIGHT } else { HIP_HEIGHT },
+                            ],
+                            dir: if input.aims() {
+                                input.aim_dir()
+                            } else {
+                                PitInput {
+                                    pitch: 0.0,
+                                    ..input
+                                }
+                                .aim_dir()
+                            },
+                            compensated: input.buttons & PitInput::NO_COMP == 0,
+                        });
+                    }
                 }
                 if input.attack() && p.swing_cd == 0 {
                     p.swing_cd = SWING_COOLDOWN;
@@ -2151,7 +2166,7 @@ impl MobPit {
         self.resolve_traffic(ctx, passes);
         cabins.finish(self, ctx);
         self.fires = fires;
-        swings
+        (swings, charges)
     }
 
     /// Players past a wall line (through a doorway passage) move to the
@@ -2854,6 +2869,7 @@ impl MobPit {
     }
 }
 
+mod blast;
 mod companion;
 mod condition;
 mod cross;
@@ -2975,6 +2991,7 @@ impl Zone for MobPit {
             mobs,
             pillars,
             movement,
+            earth: Vec::new(),
             departed: Vec::new(),
             transfers: TransferIds::default(),
             pending: HashMap::new(),
@@ -3196,13 +3213,16 @@ impl Zone for MobPit {
         }
         self.measure_tick(ctx.now());
         self.landscape.advance(ctx);
-        let swings = self.step_players(ctx);
+        let (swings, charges) = self.step_players(ctx);
         // A tide update or a player's fracture may change support before
         // this tick's melee and movement. Static contact is cached by point.
         self.refresh_mob_supports();
         // Shots first, against the history up to the previous tick (what
         // the shooters were shown), then the melee swings.
         self.resolve_fires(ctx);
+        for charge in charges {
+            self.detonate(ctx, charge);
+        }
         self.resolve_swings(ctx, swings);
         self.step_companions(ctx);
         self.advance_ruin(ctx);
@@ -3542,6 +3562,7 @@ impl Zone for MobPit {
         let tick = self.tick;
         let snapshot = Snapshot {
             landscape: self.landscape.snapshot(),
+            earth: self.earth.clone(),
             ruin: self.ruin.as_ref().map(ruin::Ruin::save),
             city_damage: self.city_damage.bytes().to_vec(),
             parking: {
@@ -3605,6 +3626,11 @@ impl Zone for MobPit {
             return;
         };
         self.landscape.restore(snapshot.landscape);
+        if let Some(cuts) = rooms::earth::Excavation::unpack(&snapshot.earth) {
+            self.movement.set_cuts(cuts);
+            self.earth = snapshot.earth;
+            self.refresh_ground(ctx);
+        }
         self.city_damage = city::Damage::read(&snapshot.city_damage);
         self.movement.restore_parking(&snapshot.parking);
         self.city_changed = !self.buildings.is_empty() || !snapshot.parking.is_empty();
@@ -3730,6 +3756,7 @@ impl Project<PitView> for MobPit {
             self,
             PitViewRest {
                 epoch: self.landscape.second,
+                earth: self.earth.clone(),
                 crops: self.landscape.crops(),
                 plantings: self.landscape.plantings(),
                 strike: self.landscape.strike,

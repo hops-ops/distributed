@@ -510,7 +510,7 @@ impl RoomMovement {
     }
 
     pub fn parking_bytes(&self) -> Vec<u8> {
-        if self.city.is_empty() && self.parking.0.is_empty() {
+        if self.layout.city.is_empty() && self.parking.0.is_empty() {
             Vec::new()
         } else {
             self.parking.pack()

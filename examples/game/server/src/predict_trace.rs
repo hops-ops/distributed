@@ -17,6 +17,7 @@ use distributed_game::pure::{call_bytes, GamePure};
 use distributed_game::Wire;
 use distributed_game_world::masonry::{wire, Loose, Piece};
 use game_sim::arena;
+use game_sim::mobpit::earth::{EarthReport, TellEarthFn};
 use game_sim::mobpit::{ruin::PiecesReport, PitStep, TellPiecesFn};
 use serde_json::{json, Value};
 
@@ -53,6 +54,7 @@ struct Stream {
     name: String,
     /// Starting building damage and parked vehicles reported by the room.
     told: Option<Vec<u8>>,
+    earth: Option<Vec<u8>>,
     start: Vec<u8>,
     context: Vec<u8>,
     inputs: Vec<Vec<u8>>,
@@ -65,6 +67,9 @@ fn trace<P: PredictStep>(streams: Vec<Stream>) -> Value {
             if let Some(told) = &stream.told {
                 call_bytes::<TellPiecesFn>(told).expect("a report");
             }
+            if let Some(earth) = &stream.earth {
+                call_bytes::<TellEarthFn>(earth).expect("an excavation");
+            }
             let mut state = stream.start.clone();
             let mut states = Vec::with_capacity(stream.inputs.len());
             for input in &stream.inputs {
@@ -75,6 +80,7 @@ fn trace<P: PredictStep>(streams: Vec<Stream>) -> Value {
             json!({
                 "name": stream.name,
                 "told": stream.told.as_deref().map(hex),
+                "earth": stream.earth.as_deref().map(hex),
                 "start": hex(&stream.start),
                 "context": hex(&stream.context),
                 "inputs": stream.inputs.iter().map(|i| hex(i)).collect::<Vec<_>>(),
@@ -195,6 +201,7 @@ fn pit_streams() -> Vec<Stream> {
         Stream {
             name: "scripted + jumps".into(),
             told: None,
+            earth: None,
             start: start(-5.0, -5.0),
             context: context(0, 0),
             inputs: scripted_jumps,
@@ -202,6 +209,7 @@ fn pit_streams() -> Vec<Stream> {
         Stream {
             name: "random".into(),
             told: None,
+            earth: None,
             start: start(8.0, 3.0),
             context: context(0, 0),
             inputs: pit_frames(random(0x1234_5678, 3000, 0), 1),
@@ -209,6 +217,7 @@ fn pit_streams() -> Vec<Stream> {
         Stream {
             name: "corner".into(),
             told: None,
+            earth: None,
             start: start(18.5, -18.5),
             context: context(0, 0),
             inputs: pit_frames(random(0x0bad_cafe, 600, 0), 2),
@@ -341,6 +350,7 @@ fn pit_streams() -> Vec<Stream> {
         streams.push(Stream {
             name: format!("pit.{x}.2 pattern {pattern}"),
             told: None,
+            earth: None,
             start: start(4.5, 4.5),
             context: context(x, 2),
             inputs: pit_frames(random(0x51ed ^ x as u32, 1200, 0), x as u32),
@@ -369,6 +379,7 @@ fn pit_streams() -> Vec<Stream> {
         streams.push(Stream {
             name: format!("pit.{x}.{y} open sides"),
             told: None,
+            earth: None,
             start: start(12.0, 8.0),
             context: context(x, y),
             inputs: pit_frames(frames, x as u32),
@@ -382,6 +393,7 @@ fn pit_streams() -> Vec<Stream> {
         streams.push(Stream {
             name: format!("pit.{x}.3 holes"),
             told: None,
+            earth: None,
             start: start(4.5, 4.5),
             context: context(x, 3),
             inputs: pit_frames(random(0x401e ^ x as u32, 1200, 0), x as u32),
@@ -421,12 +433,75 @@ fn pit_streams() -> Vec<Stream> {
         streams.push(Stream {
             name: name.into(),
             told: report,
+            earth: None,
             start: at,
             context: context(room.x, room.y),
             inputs: pit_frames(frames, 9),
         });
     }
+    for (name, report) in [
+        ("across a flooded crater", crater()),
+        (
+            "a fresh copy of the same room",
+            EarthReport {
+                seed: DEFAULT_SEED,
+                ..Default::default()
+            },
+        ),
+    ] {
+        streams.push(Stream {
+            name: name.into(),
+            told: None,
+            earth: Some(report.encode_context()),
+            start: start(7., -5.),
+            context: context(0, 0),
+            inputs: pit_frames(vec![vec![0, 127, 0]; 150], 1),
+        });
+    }
     streams
+}
+
+fn crater() -> EarthReport {
+    use game_sim::mobpit::{PitRoomContext, RoomMovement, DEFAULT_SEED};
+    let mut room = RoomMovement::new(PitRoomContext {
+        seed: DEFAULT_SEED,
+        x: 0,
+        y: 0,
+    });
+    for _ in 0..2 {
+        let z = room.terrain().surface(7., 0.).unwrap().0;
+        assert!(room.excavate([7., 0., z]));
+    }
+    EarthReport {
+        seed: DEFAULT_SEED,
+        cuts: room.cuts().pack(),
+        ..Default::default()
+    }
+}
+
+fn tell_earth_args() -> Vec<Vec<u8>> {
+    let mut report = crater();
+    let mut args = Vec::new();
+    for (x, y) in content_cells() {
+        report.x = x;
+        report.y = y;
+        args.push(report.encode_context());
+        args.push(
+            EarthReport {
+                cuts: vec![0xff, 0xff, 1, 33],
+                ..report
+            }
+            .encode_context(),
+        );
+        args.push(
+            EarthReport {
+                cuts: Vec::new(),
+                ..report
+            }
+            .encode_context(),
+        );
+    }
+    args
 }
 
 /// A wall with a gap in it.
@@ -764,6 +839,7 @@ pub fn traces() -> Value {
             pure_trace::<game_sim::mobpit::LaserPathFn>(laser_path_args()),
             pure_trace::<game_sim::mobpit::RoomTerrainFn>(terrain_args()),
             pure_trace::<TellPiecesFn>(tell_pieces_args()),
+            pure_trace::<TellEarthFn>(tell_earth_args()),
             pure_trace::<game_sim::mobpit::FloorPatchFn>(floor_patch_args()),
         ],
         "steps": step_traces(),
