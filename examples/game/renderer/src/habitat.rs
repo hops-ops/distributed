@@ -48,18 +48,22 @@ pub(crate) fn coastal_soil(
     coast: &distributed_game_world::water::coast::Coast,
 ) -> Vec<f32> {
     coastal_samples(ctx, layout, positions, coast)
-        .flat_map(|(color, _)| color)
+        .flat_map(|(color, _, _)| color)
         .collect()
 }
 
+/// Dry linear pigment of dune sand.
+const DUNE: [f32; 3] = [0.80, 0.55, 0.31];
+
 /// The terrain outlives the nearby blade pages. Bake the same straw and
-/// shade traits while the coastal survey already has the site's climate.
+/// shade traits while the coastal survey already has the site's climate,
+/// with the share of dune sand last.
 pub(crate) fn coastal_samples<'a>(
     ctx: &'a PitRoomContext,
     layout: &'a PitRoomLayout,
     positions: &'a [f32],
     coast: &'a distributed_game_world::water::coast::Coast,
-) -> impl Iterator<Item = ([f32; 3], [f32; 2])> + 'a {
+) -> impl Iterator<Item = ([f32; 3], [f32; 2], f32)> + 'a {
     let footings: Vec<_> = layout
         .obstacles
         .iter()
@@ -126,9 +130,11 @@ pub(crate) fn coastal_samples<'a>(
                 color = std::array::from_fn(|i| color[i] + (mineral[i] - color[i]) * shade);
             }
             let color = color.map(|v| v * (1. - 0.48 * shade * shade * edge) * (1. - 0.32 * wet));
+            let dune = game_sim::mobpit::wonders::sand(ctx, [x, y], -depth);
+            let color: [f32; 3] = std::array::from_fn(|i| color[i] + (DUNE[i] - color[i]) * dune);
             // Clearance, salt and grade only affect blade count and length.
             let stand = distributed_game_world::grass::Stand::survey(environment, [0.; 2], 1., 0.);
-            (color, [stand.straw, stand.shade])
+            (color, [stand.straw, stand.shade], dune)
         })
 }
 
@@ -187,9 +193,19 @@ pub(crate) fn plants_with_garden(
     preset: Option<&str>,
     garden: Option<game_sim::mobpit::living::GardenSite>,
 ) -> Vec<Root> {
+    if layout.pattern == game_sim::mobpit::CAVERN {
+        return Vec::new();
+    }
     let biome = preset.and_then(botany::habitat).unwrap_or(Biome::Auto);
-    let occupied =
-        |x, z| reserved(layout, x, z) || garden.is_some_and(|g| garden_reserved(g, x, z));
+    // Nothing roots on a cliff.
+    let cliff = |x, z| {
+        terrain
+            .surface(x, z)
+            .is_some_and(|(_, slope)| slope[0].hypot(slope[1]) > 1.)
+    };
+    let occupied = |x, z| {
+        reserved(layout, x, z) || cliff(x, z) || garden.is_some_and(|g| garden_reserved(g, x, z))
+    };
     let mut stand = botany::scatter(
         Placement {
             seed: ctx.seed,
@@ -212,7 +228,8 @@ pub(crate) fn plants_with_garden(
             // and shore color.
             Some(SiteSample {
                 ground,
-                elevation: environment.elevation,
+                // Alpine turf takes over from woodland on the way up.
+                elevation: environment.elevation.max(ground / 9.),
                 moisture: environment.moisture,
                 disturbance: environment.wear,
                 patch: environment.patch,
@@ -224,9 +241,36 @@ pub(crate) fn plants_with_garden(
             })
         },
     );
+    // Strap ferns and spring flowers take the ground under the crowns, a kind
+    // to every few metres. The tall ferns are drawn with the trees.
+    let wood = game_sim::mobpit::wonders::wood(ctx.seed, (ctx.x, ctx.y));
+    if wood {
+        use Species::*;
+        const FLOOR: [Species; 4] = [HartsTongue, WoodAnemone, WildGarlic, WoodAnemone];
+        for root in stand.iter_mut().filter(|r| r.water_depth < -0.2) {
+            let [x, _, z] = root.position;
+            let band = site(ctx, x, z).patch * 3.1 + 0.3 * grid::unit(root.seed ^ 0x3b);
+            let mut plant = Root::new(
+                FLOOR[(band.rem_euclid(1.) * FLOOR.len() as f32) as usize],
+                root.position,
+                root.seed,
+            );
+            plant.height *= 1.1 + 0.5 * grid::unit(root.seed ^ 0x91);
+            plant.vigor = 0.85;
+            plant.exposure = 0.6;
+            plant.water_depth = root.water_depth;
+            plant.slope = root.slope;
+            plant.state.maturity = root.state.maturity;
+            *root = plant;
+        }
+    }
     // Reserve enough water for a floating organ at the lowest live stage.
     // A pad on an intermittently dry bank cannot remain afloat.
     stand.retain(|root| !root.species.info().floating() || root.water_depth >= 0.06);
+    // Butterbur wants a stream bank. Its broad leaves cannot lie on a slope.
+    stand.retain(|root| {
+        root.species != Species::Butterbur || root.slope[0].hypot(root.slope[1]) < 0.3
+    });
     for root in &mut stand {
         let info = root.species.info();
         if info.floating() {
@@ -376,7 +420,7 @@ pub(crate) fn plants_with_garden(
                             WhiteClover,
                         ]
                     } else {
-                        match layout.biome {
+                        match if wood { 2 } else { layout.biome } {
                             0 => &[Painterly, Stonecrop, Plantain, Yarrow, WhiteClover, Lawn],
                             1 => &[Painterly, Hay, Plantain, Stonecrop, WildCarrot, Yarrow],
                             2 => &[

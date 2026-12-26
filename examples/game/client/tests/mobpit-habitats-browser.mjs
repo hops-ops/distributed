@@ -83,7 +83,7 @@ async function checkMeadowSlam(page) {
 	assert.ok(visible >= covered * 0.65, `slam ring visible through tall grass with footprints disabled (${visible}/${covered} pixels)`);
 }
 
-test('every atlas start opens its own playable WebGPU room for a returning guest', { timeout: 285_000 }, async () => {
+test('every atlas start opens its own playable WebGPU room for a returning guest', { timeout: 510_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const page = await h.browser.newPage();
@@ -93,7 +93,7 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 		await page.evaluate(() => localStorage.setItem('game-demos.name', 'Explorer'));
 		const cards = page.locator('main a');
 		const zones = await cards.evaluateAll(links => links.map(link => new URL(link.href).searchParams.get('zone')));
-		assert.equal(zones.length, 19);
+		assert.equal(zones.length, 35);
 		assert.equal(new Set(zones).size, zones.length);
 		for (const landmark of ['storm', 'smithy', 'fall', 'garden', 'tree', 'vent', 'deep', 'home']) {
 			assert.equal(await cards.evaluateAll((links, site) =>

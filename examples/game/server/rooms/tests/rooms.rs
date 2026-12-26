@@ -73,6 +73,51 @@ fn hellos(out: &[Outbound]) -> Vec<PitEvent> {
 }
 
 #[test]
+fn a_portal_hands_the_player_to_the_same_place_on_another_map() {
+    use game_sim::mobpit::{portal::portal, room_zone, temple, DEFAULT_SEED};
+    let clock = ManualClock::new();
+    let above = (3, 0);
+    let ring = portal(DEFAULT_SEED, above).expect("a portal near the entrance");
+    let issued = Issued::default();
+    let mut room = host_issuing(&room_zone(above), &clock, issued.clone());
+    let (client, player) = join(&mut room, "ana");
+    room.zone_mut().place_player(player, ring.x, ring.y - 1.5);
+    let north = distributed_game::GameInput::to_payload(&PitInput {
+        my: 127,
+        ..PitInput::default()
+    });
+    let target = (1..60u32).find_map(|seq| {
+        room.push_input(client, seq, seq, &north);
+        messages(&tick(&mut room, &clock))
+            .into_iter()
+            .find_map(|m| match m {
+                ServerMessage::Handoff { target_zone, .. } => Some(target_zone),
+                _ => None,
+            })
+    });
+    let below = room_zone(ring.to);
+    assert_eq!(target.as_deref(), Some(below.as_str()));
+
+    let request = issued.lock().expect("issued").take().expect("a request");
+    let transfer = Transfer {
+        claims: TicketClaims::new("ana", &below, u64::MAX, "t2", Role::Player).with_name("ana"),
+        source_zone: room_zone(above),
+        issuer: "test".into(),
+        generation: 0,
+        carried: request.carried,
+        departed_at_ms: request.departed_at_ms,
+    };
+    let mut next = host(&below, &clock);
+    let joined = next.join_transfer(&transfer, 0, "").expect("transfer join");
+    let Viewer::Player(arrived) = joined.viewer else {
+        panic!("player")
+    };
+    let (x, y) = next.zone().player_position(arrived).expect("arrived");
+    assert!((x - ring.x).abs() < 0.1 && (0. ..0.5).contains(&(y - ring.y)));
+    assert_eq!(temple::ground(x, y), temple::FLOOR);
+}
+
+#[test]
 fn a_room_greets_with_its_coordinates_and_hands_off_through_doorways() {
     let clock = ManualClock::new();
     let issued = Issued::default();

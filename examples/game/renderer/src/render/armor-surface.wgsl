@@ -63,5 +63,5 @@ fn transform_surface(s:VertexOut,m:LitSurface)->LitSurface{
         out.emissive+=s.color.rgb*(1.05+.38*rim+.55*charge)*pulse;
     }
     out.emissive+=vec3(1.,.36,.15)*(.7*flash+charge*charge*.29);
-    return out;
+    return without_sky(s,out,.42);
 }

@@ -78,7 +78,7 @@ impl Survey {
                 let h = terrain.heights[row * nx + col];
                 let dry = -water_depth(h);
                 let mut stand = Stand::default();
-                if h > -100. && dry > -0.1 {
+                if h > -100. && dry > -0.1 && layout.pattern != game_sim::mobpit::CAVERN {
                     let point = [x, y];
                     let clearance = clear.cover(point, |margin| fields.contains(point, margin));
                     if clearance > 0. {
@@ -163,7 +163,7 @@ mod tests {
             let mut count = 0;
             let mut ground = super::super::coastal_samples(&ctx, &layout, &drawn.positions, &coast);
             for (k, p) in bytes.as_chunks::<8>().0.iter().enumerate() {
-                let (_, turf) = ground.next().unwrap();
+                let (_, turf, _) = ground.next().unwrap();
                 let h = f32::from_le_bytes(p[..4].try_into().unwrap());
                 assert_eq!(if h < -100. { 0. } else { h }, drawn.positions[k * 3 + 1]);
                 if p[4] == 0 {

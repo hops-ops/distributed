@@ -572,6 +572,7 @@ impl Wildfire {
             intensity: s.strength,
             wind: s.wind,
             drive: Some((s.strength * 0.64).clamp(0.1, 1.3) as f32),
+            tint: None,
         };
         self.emitters
             .extend(self.incidents.audio.iter().map(emitter));
@@ -674,6 +675,7 @@ impl Wildfire {
                     intensity: s * 1.7,
                     wind: (p.flow[0].hypot(p.flow[1]) / 14.).min(1.),
                     drive: None,
+                    tint: None,
                 };
                 self.emitters.push(emitter);
                 self.lights.push(emitter);

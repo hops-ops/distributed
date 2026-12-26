@@ -5,15 +5,18 @@ use std::f32::consts::TAU;
 
 mod deck;
 pub mod foundry;
+pub mod geology;
 mod objects;
+pub mod old_growth;
 mod rock;
 mod structures;
 pub use crate::settlement::{
     plan, plan_settlement, ObjectKind, ObjectSite, Recipe, Region, SiteSurvey,
 };
 pub use deck::PavedDeck;
+pub use objects::outcrop;
 pub use rock::rock_cut;
-pub use structures::{gateway, BuildingStyle, RoofForm};
+pub use structures::{gateway, portal_ring, BuildingStyle, RoofForm};
 
 impl Recipe {
     /// Emit a single asset in local coordinates. Hearths are returned as
@@ -42,7 +45,7 @@ impl Recipe {
         let mut crown = None;
         match self {
             Self::Column => objects::column(mesh, origin, radius, &palette, &mut rng),
-            Self::Boulder => objects::rock(mesh, origin, radius, &palette, &mut rng),
+            Self::Boulder => geology::boulder(mesh, origin, radius, palette.rock, seed),
             Self::Tree => {
                 crown = Some(objects::tree_for_region(
                     mesh, origin, radius, region, &palette, &mut rng,

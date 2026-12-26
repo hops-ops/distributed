@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createMobpitPrediction, createMobpitPures, PIT_WORLD as WORLD } from '../src/generated/mobpit/index.ts';
+import { createMobpitPrediction, createMobpitPures, PATTERNS, PIT_WORLD as WORLD } from '../src/generated/mobpit/index.ts';
 import { surveyPoint } from '../src/mobpit/map-topography.ts';
 import { arrivalBearing } from '../src/mobpit/presentation.ts';
 import { cameraRelative, toAxis } from '../src/shared/input.ts';
@@ -144,6 +144,10 @@ function inspectFoundations(room) {
 			const rim = at(room, obstacle.x + Math.cos(angle) * reach, obstacle.y + Math.sin(angle) * reach)?.height;
 			if (rim === undefined) continue;
 			assert.ok(rim >= waterline, `${roomName(room)} submerged foundation beside ${obstacle.x}, ${obstacle.y}`);
+			// Boulders and trees follow the natural hillside. Their bases
+			// and rims must still be dry, but only built pads are terraced.
+			const natural = obstacle.look === 1 || obstacle.look === 2 || PATTERNS[room.layout.pattern] === 'cavern';
+			if (natural && base > 0) continue;
 			const variation = Math.abs(rim - base);
 			assert.ok(variation < 0.1, `${roomName(room)} uneven foundation beside ${obstacle.x}, ${obstacle.y}: ${variation}m`);
 			report.maxPadVariation = Math.max(report.maxPadVariation, variation);
@@ -152,7 +156,7 @@ function inspectFoundations(room) {
 	}
 	if (highest) {
 		const { obstacle, base } = highest;
-		const hit = pures.laserPath({ seed: room.seed, roomX: room.x, roomY: room.y, x: obstacle.x, y: obstacle.y, z: 8, dx: 0, dy: 0, dz: -1 })[0];
+		const hit = pures.laserPath({ seed: room.seed, roomX: room.x, roomY: room.y, x: obstacle.x, y: obstacle.y, z: base + WORLD.obstacleHeight + 1, dx: 0, dy: 0, dz: -1 })[0];
 		assert.ok(hit && Math.abs(hit.z - base - WORLD.obstacleHeight) < 0.001, `${roomName(room)} obstacle collider above ${obstacle.x}, ${obstacle.y}: ${hit?.z}, expected ${base + WORLD.obstacleHeight}`);
 		report.colliderProbes += 1;
 	}

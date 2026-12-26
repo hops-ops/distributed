@@ -181,10 +181,12 @@ impl WaterRenderer {
             GpuBuffer::zeroed(gpu.renderer(), CONTACT_BYTES as u64, BufferAccess::Read)
                 .map_err(|e| e.to_string())?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\nconst HULL_START: u32 = {HULL_START}u;\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\nconst HULL_START: u32 = {HULL_START}u;\n{}",
             include_str!("climate.wgsl"),
+            include_str!("aurora.wgsl"),
             clouds::PANORAMA,
             environment::ranges(5),
+            include_str!("water/sky.wgsl"),
             SHORE_SHADER,
             include_str!("water/optics.wgsl"),
             include_str!("water/spectrum.wgsl"),

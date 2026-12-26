@@ -9,7 +9,7 @@ use crate::{
     },
     habitat::CoverScars,
 };
-use distributed_game_world::architecture::Mesh as Architecture;
+use distributed_game_world::architecture::{old_growth::spray_uv, Mesh as Architecture};
 
 pub(super) struct TreeCover {
     node: Object3D,
@@ -20,11 +20,14 @@ pub(super) struct TreeCover {
     gust_phase: f32,
 }
 
-fn geometry(mesh: Architecture) -> Result<Arc<BufferGeometry>, String> {
+fn geometry(mesh: Architecture, old: bool) -> Result<Arc<BufferGeometry>, String> {
     let mut uv = architecture::facade_uv(&mesh);
     let tags = architecture::finish_codes(&mesh, 0, &[]);
     let mut centers = vec![0.; mesh.positions.len() / 3 * 2];
     let chart = crown_chart(&mesh, &mut uv);
+    if old {
+        uv = spray_uv(&mesh);
+    }
     for tree in &mesh.placements {
         for i in tree.vertices.clone() {
             centers[i * 2..i * 2 + 2].copy_from_slice(&tree.center);
@@ -63,7 +66,7 @@ impl TreeCover {
         ctx: &PitRoomContext,
         source: Architecture,
         (scars, season): (&CoverScars, Season),
-        material: Arc<Material>,
+        [ordinary, ancient]: [Arc<Material>; 2],
         rain: &mut rain::Rain,
     ) -> Result<Option<Self>, String> {
         let model = TreeCoverModel::new(source);
@@ -76,7 +79,9 @@ impl TreeCover {
         if !damaged {
             rain.tree_roofs(ctx, &healthy);
         }
-        let base = geometry(healthy)?;
+        let old = game_sim::mobpit::wonders::wood(ctx.seed, (ctx.x, ctx.y));
+        let material = if old { ancient } else { ordinary };
+        let base = geometry(healthy, old)?;
         let draw_geometry = if damaged {
             let mesh = model.mesh(&revision, season);
             rain.tree_roofs(ctx, &mesh);
