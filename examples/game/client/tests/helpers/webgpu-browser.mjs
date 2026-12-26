@@ -88,13 +88,15 @@ export async function startBrowserPit() {
 // routeWebSocket also wraps unrelated observers. A fast handoff can close one
 // before the relay opens it, then the relay delivers into a closed socket.
 // Keep native sockets and intercept only the chosen room's incoming events.
-function holdRoomMessages({ zone, ms, nextOnly }) {
+function holdRoomMessages({ zone, ms, nextOnly, onDemand }) {
 	window.WebSocket = new Proxy(window.WebSocket, {
 		construct(NativeSocket, args, newTarget) {
 			const socket = Reflect.construct(NativeSocket, args, newTarget);
 			if (new URL(socket.url).pathname !== `/zones/${zone}`) return socket;
 			if (nextOnly) window.WebSocket = NativeSocket;
 
+			let armed = !onDemand;
+			if (onDemand) window.holdRoomUpdates = () => { armed = true; };
 			const inbox = [];
 			let timer;
 			function detach() {
@@ -111,6 +113,7 @@ function holdRoomMessages({ zone, ms, nextOnly }) {
 				}
 			}
 			function hold(event) {
+				if (!armed) return;
 				event.stopImmediatePropagation();
 				inbox.push({ data: event.data, origin: event.origin });
 				if (inbox.length === 1) timer = setTimeout(release, ms);
@@ -122,8 +125,8 @@ function holdRoomMessages({ zone, ms, nextOnly }) {
 	});
 }
 
-export async function delayRoomAdmission(page, zone, ms, { nextOnly = false } = {}) {
-	const options = { zone, ms, nextOnly };
+export async function delayRoomAdmission(page, zone, ms, { nextOnly = false, onDemand = false } = {}) {
+	const options = { zone, ms, nextOnly, onDemand };
 	if (nextOnly) await page.evaluate(holdRoomMessages, options);
 	else await page.addInitScript(holdRoomMessages, options);
 }

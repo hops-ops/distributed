@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { delayRoomAdmission, startBrowserPit } from './helpers/webgpu-browser.mjs';
 import { enter, walk } from './helpers/coppercross.mjs';
 
 async function board(page, id, name) {
@@ -46,7 +46,7 @@ async function expectDriver(page, id) {
 	}, id);
 }
 
-async function stopAndPark(page) {
+async function stopAndPark(page, lateParking = false) {
 	await page.keyboard.up('KeyW');
 	await page.keyboard.down('Space');
 	try {
@@ -59,10 +59,11 @@ async function stopAndPark(page) {
 		await page.keyboard.up('Space');
 	}
 	const { x, y } = await page.evaluate(() => window.mobpit.client.predictor.authoritative());
-	const continuity = await page.evaluateHandle(() => {
-		const { renderer } = window.mobpit;
+	const continuity = await page.evaluateHandle(lateParking => {
+		if (lateParking) window.holdRoomUpdates();
+		const { renderer, client } = window.mobpit;
 		const id = renderer.streetStats()[4] & 255;
-		const result = { id, running: true, moved: 0, missing: 0, peak: 0 };
+		const result = { id, running: true, moved: 0, missing: 0, peak: 0, predicted: 0 };
 		let stopped;
 		function track() {
 			const pose = renderer.streetPose();
@@ -73,6 +74,7 @@ async function stopAndPark(page) {
 			}
 			if (stopped) {
 				const at = inCar ? 0 : 22;
+				if (!inCar && (client.predictor.authoritative()?.drive & 255) === id) result.predicted++;
 				if (!inCar && pose[21] !== id) result.missing++;
 				else result.moved = Math.max(result.moved, Math.hypot(pose[at] - stopped[0], pose[at + 1] - stopped[1]));
 			}
@@ -80,13 +82,14 @@ async function stopAndPark(page) {
 		}
 		track();
 		return result;
-	});
+	}, lateParking);
 	await page.keyboard.press('KeyF');
 	await expectDriver(page, 0);
 	await page.waitForFunction(() => window.mobpit.renderer.soundFrame()[75] === 0);
 	await page.locator('.field-wheels').waitFor({ state: 'hidden' });
 	const trace = await continuity.evaluate(t => { t.running = false; return t; });
 	await continuity.dispose();
+	if (lateParking) assert.ok(trace.predicted > 0, 'the player stepped out before the parking patch arrived');
 	if ([121, 122].includes(trace.id)) {
 		assert.ok(trace.peak > 0.8, 'door opened during the exit');
 		assert.equal(trace.missing, 0, 'the chassis never disappeared between snapshots');
@@ -134,7 +137,10 @@ test('a car crosses a live boundary and a second driver takes the parked car', {
 		assert.equal(await page.evaluate(() => window.mobpit.client.predictor.active), true);
 		// Only the destination has this car now. A fresh browser gets the
 		// parked coordinates from the room without a local boarding history.
-		const other = await enter(h, 'ReturnTrip', north);
+		// Delay only incoming state for the return driver's exit. The
+		// predictor, input stream, animation and real room all keep ticking.
+		const other = await enter(h, 'ReturnTrip', north,
+			page => delayRoomAdmission(page, north, 3800, { onDemand: true }));
 		await findOnMap(other.page, parked, 'Car');
 		await centre(other.page);
 		await walk(other.page, parked.x - 1.54, parked.y);
@@ -142,7 +148,7 @@ test('a car crosses a live boundary and a second driver takes the parked car', {
 		await other.page.keyboard.down('KeyS');
 		await other.page.waitForFunction(() => window.mobpit.client.predictor.authoritative()?.vy < -0.75);
 		await other.page.keyboard.up('KeyS');
-		await stopAndPark(other.page);
+		await stopAndPark(other.page, true);
 		assert.deepEqual([...errors, ...other.errors], []);
 	} finally {
 		await h.stop();
@@ -287,7 +293,7 @@ function observeRoadMaterials() {
 test('the market car drives over the city limit, locks its wheels, parks on the bank and spins up the driven axle', { timeout: 125_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await enter(h, 'BankRoute', undefined, observeRoadMaterials);
+		const { page, errors } = await enter(h, 'BankRoute', undefined, page => page.addInitScript(observeRoadMaterials));
 		await walk(page, 3.51, 8.68);
 		await board(page, 121, 'Car');
 		const prepared = await page.evaluate(() => window.roadDraws);

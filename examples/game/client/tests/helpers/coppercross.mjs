@@ -8,7 +8,7 @@ export async function enter(h, name, room = market, init) {
 	const guest = await openPit(h, 'webgpu', name, room, conditions,
 		async page => {
 			await page.setViewportSize({ width: 800, height: 450 });
-			if (init) await page.addInitScript(init);
+			if (init) await init(page);
 		});
 	const { page } = guest;
 	await page.waitForFunction(() => {
