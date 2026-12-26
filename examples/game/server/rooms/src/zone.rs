@@ -6,7 +6,7 @@
 //!
 //! | kind | ids | fields |
 //! |---|---|---|
-//! | 1 `player` | 1000 + player | x y vx vy dash cd (predicted) · name hp face swing level dead |
+//! | 1 `player` | 1000 + player | x y vx vy dash cd (predicted) · name hp face swing level dead shot combo defense |
 //! | 2 `mob`    | 1..=12 | x y face tier hp state tele |
 //! | 3 `pillar` | 100 + i | x y r (global) |
 //! | 4 `pit`    | 900 | pending committed backlog tickMs tickMaxMs kills (global) |
@@ -169,6 +169,12 @@ pub struct PlayerView {
     /// Bow animation frames left (a ranged shot was loosed).
     #[correct(replace)]
     pub shot: u8,
+    /// Sword strike 1–3 through recovery, or 0 outside the chain.
+    #[correct(replace)]
+    pub combo: u8,
+    /// Guard (1), parry window (2), blocked (3), parried (4), dodged (5), or 0.
+    #[correct(replace)]
+    pub defense: u8,
 }
 
 /// A mob (dead mobs are not replicated).
@@ -736,7 +742,7 @@ pub const BUTTON_ATTACK: u16 = PitInput::ATTACK;
 pub const ATTACK_RANGE: f32 = 2.2;
 /// Cosine of the half cone angle (60°).
 pub const ATTACK_ARC_COS: f32 = 0.5;
-/// Damage per swing.
+/// Damage of the first swing in a chain.
 pub const ATTACK_DAMAGE: i32 = 10;
 /// Swing cooldown (ticks).
 pub const SWING_COOLDOWN: u8 = 13;
@@ -1115,6 +1121,14 @@ struct SeamHandoff {
     fractures: Vec<crate::seams::Fracture>,
 }
 
+/// Append the active melee clocks after the entire seam ticket to keep
+/// older in-flight records unambiguous during a room upgrade.
+#[derive(GameRecord)]
+struct MeleeHandoff {
+    seam: SeamHandoff,
+    melee: melee::Melee,
+}
+
 /// Only the player can request quiet exploration. An accepted attack
 /// overrides it for five seconds, even across a room change.
 const ALERT_TICKS: u8 = 150;
@@ -1146,6 +1160,7 @@ struct Player {
     face: f32,
     swing_cd: u8,
     swing_anim: u8,
+    melee: melee::Melee,
     dead_until: Option<u64>,
     level: u32,
     regen: u8,
@@ -1284,6 +1299,7 @@ struct Swing {
     player: PlayerId,
     position: [f32; 3],
     face: f32,
+    damage: i32,
 }
 
 /// A ranged shot to resolve.
@@ -1534,6 +1550,7 @@ impl MobPit {
         // elapsed time so a shot or swing after a stall is still answered.
         let elapsed = u8::try_from(ctx.dropped_ticks().saturating_add(1)).unwrap_or(u8::MAX);
         for (id, p) in &mut self.players {
+            p.melee.advance(elapsed);
             p.swing_cd = p.swing_cd.saturating_sub(elapsed);
             p.fire_cd = p.fire_cd.saturating_sub(elapsed);
             p.shot_anim = p.shot_anim.saturating_sub(1);
@@ -1561,7 +1578,14 @@ impl MobPit {
                 let action = input.buttons & PitInput::INTERACT != 0
                     && p.state.travel & rooms::living::USING == 0;
                 p.state.ambient = self.landscape.ambient(p.state);
+                let before = p.state;
                 p.state = self.movement.step(p.state, input);
+                p.melee.command(
+                    input,
+                    before,
+                    p.state,
+                    p.swing_anim == 0 && p.shot_anim == 0,
+                );
                 let feedback = if self.landscape.tread(p.state, input) {
                     let notices = self.landscape.fracture_notices(p.state);
                     if let Some((_, notice)) = notices.first() {
@@ -1634,6 +1658,7 @@ impl MobPit {
                         player: *id,
                         position: [p.state.x, p.state.y, p.state.z],
                         face: p.face,
+                        damage: p.melee.strike(),
                     });
                 }
                 // Past a wall line: the neighbour takes the rest.
@@ -1662,6 +1687,7 @@ impl MobPit {
                 p.hp = 0;
                 (p.state.vx, p.state.vy) = (0.0, 0.0);
                 p.dead_until = Some(tick + PLAYER_RESPAWN_TICKS);
+                p.melee = melee::Melee::default();
                 fallen.push(*id);
                 ctx.send(
                     *id,
@@ -1720,7 +1746,20 @@ impl MobPit {
             }
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
-                if fractures.is_empty() {
+                if p.melee != melee::Melee::default() {
+                    ctx.handoff(
+                        player,
+                        &target,
+                        &MeleeHandoff {
+                            seam: SeamHandoff {
+                                player: carried,
+                                fractures,
+                            },
+                            melee: p.melee,
+                        },
+                    )
+                    .is_ok()
+                } else if fractures.is_empty() {
                     ctx.handoff(player, &target, &carried).is_ok()
                 } else {
                     ctx.handoff(
@@ -1765,6 +1804,7 @@ impl MobPit {
             player,
             position: [x, y, z],
             face,
+            damage,
         } in swings
         {
             let (fx, fy) = (face.cos(), face.sin());
@@ -1787,7 +1827,7 @@ impl MobPit {
                 if cos < ATTACK_ARC_COS && d > radius + PLAYER_RADIUS {
                     continue;
                 }
-                self.hurt_mob(ctx, Killer::Here(player), i, ATTACK_DAMAGE);
+                self.hurt_mob(ctx, Killer::Here(player), i, damage);
             }
         }
     }
@@ -2056,17 +2096,23 @@ impl MobPit {
                 MobState::Windup => {
                     m.timer = m.timer.saturating_sub(1);
                     if m.timer == 0 {
+                        let mut staggered = false;
                         for (id, x, y) in &living {
                             if dist((m.x, m.y), (*x, *y)) <= tele + PLAYER_RADIUS * 0.5
                                 && low
                                     .iter()
                                     .any(|(player, z)| player == id && m.within_slam_height(*z))
                             {
-                                hits.push((*id, damage));
+                                let p = self.players.get_mut(id).expect("living player");
+                                let hit = p.melee.defend(p.face, [m.x - x, m.y - y], damage);
+                                staggered |= hit.parried;
+                                if hit.damage > 0 {
+                                    hits.push((*id, hit.damage));
+                                }
                             }
                         }
                         m.state = MobState::Recover;
-                        m.timer = RECOVER_TICKS;
+                        m.timer = RECOVER_TICKS + if staggered { melee::STAGGER_TICKS } else { 0 };
                     }
                 }
                 MobState::Recover => {
@@ -2157,6 +2203,7 @@ impl MobPit {
                 p.state.vx = 0.0;
                 p.state.vy = 0.0;
                 p.dead_until = Some(tick + PLAYER_RESPAWN_TICKS);
+                p.melee = melee::Melee::default();
                 for m in &mut self.mobs {
                     if m.target == Some(id) {
                         m.target = None;
@@ -2220,6 +2267,7 @@ impl MobPit {
                 face: combat.face,
                 swing_cd: combat.swing_cd,
                 swing_anim: combat.swing_anim,
+                melee: melee::Melee::default(),
                 dead_until: None,
                 level: combat.level,
                 regen: combat.regen,
@@ -2261,6 +2309,7 @@ impl MobPit {
 
 mod cross;
 mod landscape;
+mod melee;
 #[cfg(test)]
 mod mob_support_tests;
 mod transfer;
@@ -2427,7 +2476,7 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let (state, credits, combat, approach, fractures) = transfer::decode(&carried);
+        let (state, credits, combat, approach, fractures, melee) = transfer::decode(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
         if let Some(budget) = credits {
@@ -2468,6 +2517,7 @@ impl Zone for MobPit {
         self.admit(ctx, player, at, combat);
         if let Some(player) = self.players.get_mut(&player) {
             player.approach = approach;
+            player.melee = melee;
         }
     }
 
@@ -2902,6 +2952,8 @@ impl Project<PlayerView> for Player {
                 level: self.level.min(u32::from(u16::MAX)) as u16,
                 dead: self.dead_until.is_some(),
                 shot: self.shot_anim,
+                combo: self.melee.combo,
+                defense: self.melee.defense(),
             },
         ))
     }

@@ -69,6 +69,7 @@ pub struct PitInput {
     /// The exploration flag defers monster aggression until an attack.
     /// A sow request uses the high seven bits for the one-based seed
     /// and bed. Both codes must be present in the same command frame.
+    /// Bed one with the seed code zero is reserved for [`PitInput::guard`].
     #[buttons(
         dash,
         attack,
@@ -121,6 +122,12 @@ impl PitInput {
             my: self.my,
             buttons: (self.buttons & Self::DASH) as u8,
         }
+    }
+
+    /// Hold guard. A zero seed is never a valid sowing request, so this
+    /// encoding leaves the 12-byte input and all bed/seed pairs intact.
+    pub fn guard(self) -> bool {
+        self.buttons & !(Self::SEED_ONE - 1) == Self::BED_ONE
     }
 
     /// Attack held.

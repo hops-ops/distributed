@@ -178,8 +178,15 @@ pub(super) struct Avatar {
     pub visible: bool,
 }
 
+pub(super) struct Tick<'a> {
+    pub entity: &'a super::Drawn,
+    pub distance: f32,
+    pub dt: f64,
+    pub reduced: bool,
+}
+
 impl Avatar {
-    pub fn count(&self, stats: &mut [u32; 8]) {
+    pub fn count(&self, stats: &mut [u32; 12]) {
         if self.visible {
             stats[0] += 1;
             stats[1 + self.index] += 1;
@@ -188,6 +195,10 @@ impl Avatar {
             for (count, active) in stats[5..].iter_mut().zip(self.performance.active()) {
                 *count += u32::from(active);
             }
+            if self.mixer.actions[2].weight > 0. {
+                stats[7 + usize::from(self.travel.melee.cut())] += 1;
+            }
+            stats[11] += u32::from(self.travel.melee.guarding());
         }
     }
 
@@ -195,23 +206,32 @@ impl Avatar {
         &mut self,
         scene: &mut Scene,
         pose: &crate::pose::Uniforms,
-        entity: &super::Drawn,
-        distance: f32,
-        dt: f64,
+        tick: Tick<'_>,
         surface: impl Fn(f64, f64) -> Option<f64>,
     ) -> Result<(), String> {
+        let Tick {
+            entity,
+            distance,
+            dt,
+            reduced,
+        } = tick;
         let length = self.travel.leg_length();
+        let on_foot =
+            !entity.airborne && !entity.dead && entity.travel & game_sim::mobpit::living::MODE == 0;
         self.motion.advance(
             crate::locomotion::Sample {
                 distance: distance.into(),
                 velocity: [entity.vx.into(), entity.vy.into()],
                 face: entity.face.into(),
                 held: entity.held,
-                grounded: !entity.airborne
-                    && !entity.dead
-                    && entity.travel & game_sim::mobpit::living::MODE == 0,
+                grounded: on_foot,
                 attacking: entity.swing > 0,
-                replica: !entity.mine,
+                // Aiming independently of the movement stick also applies to
+                // the controlled player's guard and directional dodge.
+                replica: !entity.mine
+                    || entity.defense > 0
+                    || entity.dash > 0
+                    || self.travel.melee.evading(),
                 strike: pose[1][2] == 0.,
             },
             dt,
@@ -226,6 +246,17 @@ impl Avatar {
         let moving = self.motion.moving * (1. - dead);
         let walk = moving * (1. - attack);
         if !entity.held {
+            self.travel.melee.advance(
+                crate::melee::Action {
+                    combo: entity.combo,
+                    defense: entity.defense,
+                    dashing: entity.dash > 0,
+                    direction: f64::from(entity.vy.atan2(entity.vx) - entity.face),
+                    strike: pose[1][2] == 0.,
+                    on_foot,
+                },
+                dt,
+            );
             self.performance.advance(
                 crate::performance::Events {
                     hp: entity.hp,
@@ -254,7 +285,8 @@ impl Avatar {
         self.travel
             .animate(scene, &self.motion, &self.performance, pose, surface)?;
         self.twist.apply(scene)?;
-        self.trail.update(scene, entity, &self.motion)?;
+        self.trail
+            .update(scene, entity, &self.motion, &self.travel.melee, reduced)?;
         for &id in &self.meshes {
             let mesh = scene.get_mut(id).map_err(error)?;
             if mesh.morph_weights.len() == 12 {
@@ -265,7 +297,10 @@ impl Avatar {
                 for (index, value) in [
                     (1, fallen),
                     (3, 0.45 * pain),
-                    (5, 0.5 * pain + 0.25 * attack),
+                    (
+                        5,
+                        0.5 * pain + 0.25 * attack + 0.15 * self.travel.melee.brace(),
+                    ),
                     (8, 0.38 * attack),
                 ] {
                     let weight = &mut mesh.morph_weights[index];

@@ -161,9 +161,11 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			</div>
 			<span class="habitat-note" role="status" id="habitat-audio-status"></span>
 			<dl class="field-keys">
+				<dt>Space</dt><dd>Hold for a three-strike sword combo</dd>
+				<dt>Shift</dt><dd>Face your attacker and hold to block. Press just before impact to parry.</dd>
+				<dt>E</dt><dd>Dodge in the direction you move or break thin ice</dd>
 				<dt>F</dt><dd>Harvest, craft, douse fire or use a skiff</dd>
 				<dt>X</dt><dd>Hold to dive, release to surface</dd>
-				<dt>E</dt><dd>Dash or break thin ice</dd>
 				<dt>L</dt><dd>Point to the next local landmark</dd>
 				<dt>I</dt><dd>Choose seeds and replant harvested beds</dd>
 				<dt>M</dt><dd>Chart water routes, ice and fires</dd>

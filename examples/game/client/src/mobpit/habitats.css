@@ -112,9 +112,9 @@
 	border-bottom: 1px solid #edc678;
 	color: #fff1cf;
 }
-@media (max-width: 1300px) {
-    .habitat-play .habitat-guide { font-size: 12px; gap: 4px; }
-    .habitat-guide kbd { margin-left: 4px; padding-inline: 4px; }
+@media (max-width: 1350px) {
+    .habitat-play .habitat-guide { font-size: 12px; gap: 3px; }
+    .habitat-guide kbd { margin-left: 3px; padding-inline: 4px; }
 }
 @media (max-width: 1120px) {
     .habitat-play .habitat-guide { display: none; }

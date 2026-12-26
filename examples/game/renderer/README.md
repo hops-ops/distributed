@@ -88,8 +88,8 @@ notices to both browser hosts. Use the display names **Kael** and **Lyra**
 in two browser profiles to try armor and everyday clothes in the same room.
 Until the game replicates a saved appearance, both clients derive a model
 index from the replicated name. Changing a display name can change the look.
-The sword, shield and clothing are visual equipment baked into these examples.
-They do not grant stats or alter combat rules.
+The sword, shield and clothing are fitted to these examples. A shield changes
+the guarding pose. Both loadouts use the same damage and defense rules.
 
 [Avatar playback](src/render/avatar.rs) shares geometry and textures. Each
 player gets a separate skeleton, face tracks and mixer. A shared
@@ -107,7 +107,32 @@ For a two-client check, follow [Verification](#verification) and run
 `node --test tests/mobpit-avatars-browser.mjs` from the client directory
 with the same environment. `window.mobpit.renderer.avatarStats()` reports
 active rig counts in the order total, Kael, Lyra, moving, slashing, jumping,
-dashing and firing.
+dashing, firing, each of the three sword cuts and guarding.
+
+### Melee combat
+
+Hold **Space** for a rising cut, a return slash and an overhead finish.
+The room resolves strikes 13 ticks apart at 30 Hz. They deal 10, 12 and
+16 damage inside the existing cone. A pause of 24 ticks resets the chain.
+The three diamonds by the XP bar show the current strike.
+
+Face the attacker with the camera and hold **Shift**. A hit from within
+60° of either side of your facing deals one quarter damage, rounded up.
+Press just before impact to parry. The first five ticks can deflect one
+frontal hit and extend the attacker's recovery by 12 ticks. A new parry
+requires a fresh press after an 18-tick cooldown. Attacks from behind
+still land. Guarding requires free hands and ground contact.
+
+Use **WASD + E** to dodge in the chosen direction. The first four ticks
+of a ground dash evade mob slams. The dodge shares the dash cooldown.
+On a controller use X or RB to strike, LT for guard and the left stick
+with B or LB to dodge.
+
+The [room](../server/rooms/src/zone/melee.rs) replicates the combo and
+defense result. The [WebGPU poses](src/melee.rs) use the current rig's
+arm proportions and shield attachment, keeping the feet on terrain.
+Blue sparks mark a block and gold marks a parry. Reduced motion hides
+sparks and sword trails.
 
 <a id="habitats-experiment"></a>
 
@@ -198,10 +223,12 @@ their own, with one WGSL file for each and no game around them.
 | Key | Action |
 |---|---|
 | WASD | Move, swim, steer or row the skiff |
-| E / Q | Dash or break thin ice, jump |
+| E / Q | Dodge while moving, dash or break thin ice, jump |
 | F | Interact, harvest, douse, operate a workshop, board or leave a skiff |
 | X | Hold to dive in deep water, release to surface |
-| Space / R | Strike or fire a laser |
+| Space | Strike or hold to chain three sword attacks |
+| Shift | Hold to guard or press just before impact to parry |
+| R | Fire a laser |
 | V / H / O | First person or orbit, hide the interface, diagnostics |
 | I | Browse seeds, choose a variety or replant a harvested bed |
 | L | Point to the next landmark, including surveyed diving pools and nearby wildfires |

@@ -31,6 +31,11 @@ in the game.
   of the legs. Damage, firing, landing and dash are visual responses to
   existing gameplay signals. The simulation owns hit timing and travel.
   Swim, dive, boarding and ice retain their procedural controls.
+- [Melee poses](../src/melee.rs) layer original sword arcs, guard,
+  parry and directional dodge poses over the shared motion bank. They
+  use the fitted sword hand and detect the shield mesh. A shield covers
+  the chest on guard. The single sword intercepts blows across the body.
+  [Combat timing and controls](../README.md#melee-combat) follow the room.
 - [Swing and twist](../src/twist.rs) restores the controls before
   blending, then regenerates all 24 helpers after IK. Eyes and facial
   expressions have their own clock. The cutting edge follows the final

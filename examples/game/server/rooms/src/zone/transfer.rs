@@ -2,8 +2,8 @@
 //! movement. Decode complete records only. A legacy state acquires the local
 //! current when its first input is simulated, just like a fresh spawn.
 use super::{
-    Approach, Doorway, GameRecord, InputCreditState, MoveState, PlayerCombat, PlayerHandoff,
-    SeamHandoff,
+    melee::Melee, Approach, Doorway, GameRecord, InputCreditState, MeleeHandoff, MoveState,
+    PlayerCombat, PlayerHandoff, SeamHandoff,
 };
 use distributed_game::codec::from_bytes;
 
@@ -65,8 +65,14 @@ pub(super) fn decode(
     Option<PlayerCombat>,
     Approach,
     Vec<crate::seams::Fracture>,
+    Melee,
 ) {
-    if let Ok(p) = from_bytes::<SeamHandoff>(carried) {
+    if let Ok(MeleeHandoff { seam: p, melee }) = from_bytes::<MeleeHandoff>(carried).or_else(|_| {
+        from_bytes::<SeamHandoff>(carried).map(|seam| MeleeHandoff {
+            seam,
+            melee: Melee::default(),
+        })
+    }) {
         return (
             Some(p.player.doorway.state),
             Some(p.player.doorway.credits),
@@ -76,6 +82,7 @@ pub(super) fn decode(
                 ..p.player.approach
             },
             p.fractures,
+            melee.validated(),
         );
     }
     if let Ok(p) = from_bytes::<PlayerHandoff>(carried) {
@@ -88,6 +95,7 @@ pub(super) fn decode(
                 ..p.approach
             },
             Vec::new(),
+            Melee::default(),
         );
     }
     if let Ok(p) = from_bytes::<PriorPlayer>(carried) {
@@ -97,6 +105,7 @@ pub(super) fn decode(
             Some(p.combat.validated()),
             Approach::default(),
             Vec::new(),
+            Melee::default(),
         );
     }
     if let Ok(p) = from_bytes::<LegacyPlayer>(carried) {
@@ -106,6 +115,7 @@ pub(super) fn decode(
             Some(p.combat.validated()),
             Approach::default(),
             Vec::new(),
+            Melee::default(),
         );
     }
     if let Ok(p) = from_bytes::<Doorway>(carried) {
@@ -115,6 +125,7 @@ pub(super) fn decode(
             None,
             Approach::default(),
             Vec::new(),
+            Melee::default(),
         );
     }
     if let Ok(p) = from_bytes::<LegacyDoor>(carried) {
@@ -124,12 +135,20 @@ pub(super) fn decode(
             None,
             Approach::default(),
             Vec::new(),
+            Melee::default(),
         );
     }
     let state = from_bytes::<MoveState>(carried)
         .ok()
         .or_else(|| from_bytes::<LegacyState>(carried).ok().map(Into::into));
-    (state, None, None, Approach::default(), Vec::new())
+    (
+        state,
+        None,
+        None,
+        Approach::default(),
+        Vec::new(),
+        Melee::default(),
+    )
 }
 
 #[cfg(test)]
@@ -179,7 +198,7 @@ mod tests {
             doorway: LegacyDoor { state, credits },
             combat: PlayerCombat::fresh(29, 0.7),
         };
-        let (s, credit, hp, _, _) = decode(&to_bytes(&payload));
+        let (s, credit, hp, _, _, _) = decode(&to_bytes(&payload));
         assert_eq!(s.unwrap(), MoveState::from(state));
         assert!(credit.is_some());
         assert_eq!(hp.unwrap().hp, 29);
@@ -206,15 +225,34 @@ mod tests {
             },
             until: 120,
         };
-        let signed = to_bytes(&SeamHandoff {
+        let seam = SeamHandoff {
             player,
             fractures: vec![fracture],
-        });
+        };
+        let signed = to_bytes(&seam);
         assert!(signed.len() > normal.len());
-        let (state, credit, combat, _, fractures) = decode(&signed);
+        let (state, credit, combat, _, fractures, _) = decode(&signed);
         assert_eq!(state.unwrap(), MoveState::default());
         assert!(credit.is_some());
         assert_eq!(combat.unwrap().hp, 40);
         assert_eq!(fractures, vec![fracture]);
+
+        // A fighter crossing a cracked seam keeps both payloads. The
+        // transition cannot grant another parry or erase the combo.
+        let mut melee = Melee::default();
+        melee.strike();
+        melee.command(
+            crate::PitInput {
+                buttons: crate::PitInput::BED_ONE,
+                ..Default::default()
+            },
+            MoveState::default(),
+            MoveState::default(),
+            true,
+        );
+        melee.advance(2);
+        let (_, _, _, _, ice, carried) = decode(&to_bytes(&MeleeHandoff { seam, melee }));
+        assert_eq!(ice, fractures);
+        assert!(carried == melee);
     }
 }

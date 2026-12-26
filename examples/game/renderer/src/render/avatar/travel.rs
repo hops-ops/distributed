@@ -34,6 +34,8 @@ pub(super) struct Travel {
     head: Object3D,
     sides: [Side; 2],
     weapons: Vec<Object3D>,
+    pub melee: crate::melee::Melee,
+    rig: crate::melee::Rig,
 }
 
 impl Travel {
@@ -82,9 +84,11 @@ impl Travel {
             })
         };
         let mut weapons = Vec::new();
+        let mut shield = false;
         for &id in meshes {
             let name = &scene.get(id).map_err(|e| e.to_string())?.name;
             if name.starts_with("Blade_") || name.starts_with("Shield_") {
+                shield |= name.starts_with("Shield_");
                 weapons.push(id);
             }
         }
@@ -93,6 +97,14 @@ impl Travel {
         for (id, name) in controls.iter_mut().zip(NAMES) {
             *id = find(name)?;
         }
+        let sides = [side("left", 1.)?, side("right", -1.)?];
+        let rig = crate::melee::Rig {
+            upper: [sides[1].upper, sides[0].upper],
+            fore: [sides[1].fore, sides[0].fore],
+            knuckle: offset(find("right_hand_middle_1")?)?,
+            blade: offset(find("right_hand_index_1")?)? - offset(find("right_hand_pinky_1")?)?,
+            shield,
+        };
         Ok(Self {
             controls,
             rest: offset(hips)?,
@@ -100,8 +112,10 @@ impl Travel {
             spine,
             neck: find("neck")?,
             head: find("head")?,
-            sides: [side("left", 1.)?, side("right", -1.)?],
+            sides,
             weapons,
+            melee: Default::default(),
+            rig,
         })
     }
 
@@ -137,12 +151,18 @@ impl Travel {
             attack,
             motion.attack_time.unwrap_or(0.),
         );
+        let footwork = self.rig.apply(&self.melee, motion, &mut body);
+        performance.react(&mut body);
         let mut hips = self.rest + body.hips * scale;
-        let planted = moving * performance.ground_weight();
+        let planted = moving.max(footwork.weight()) * performance.ground_weight();
         if planted > 0.001 {
             let (sin, cos) = motion.heading.sin_cos();
             let contacts = self.sides.each_ref().map(|side| {
-                let (mut ankle, pitch, weight) = side.bind.target(&gait, self.rest);
+                let (ankle, pitch, weight) = side.bind.target(&gait, self.rest);
+                let bind = &side.bind;
+                let flat = (self.rest + bind.socket + bind.thigh + bind.shin).y;
+                let (mut ankle, pitch, weight) =
+                    footwork.target(side.sign, self.rest, flat, ankle, pitch, weight);
                 let height = surface(ankle.z * cos - ankle.x * sin, ankle.z * sin + ankle.x * cos)
                     .unwrap_or(0.);
                 ankle.y += height;

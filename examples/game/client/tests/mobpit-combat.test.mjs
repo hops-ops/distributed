@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { BUTTON } from '#mobpit';
+import { InputSampler } from '../src/shared/input.ts';
+import { pitButtons } from '../src/mobpit/combat.ts';
+
+const foot = { air: 0, travel: 0, dash: 0, cd: 0, dead: false };
+const keys = (target, code, type = 'keydown') => target.dispatchEvent(Object.assign(new Event(type), { code }));
+
+test('a quick guard tap survives one command frame, never attacks, and clears on blur or pause', () => {
+	const target = new EventTarget();
+	let paused = false;
+	const sampler = new InputSampler(target, () => paused, 'melee');
+	const buttons = () => pitButtons(sampler.sample(), foot, false, false);
+	keys(target, 'ShiftLeft');
+	keys(target, 'ShiftLeft', 'keyup');
+	assert.equal(buttons(), BUTTON.bedOne | BUTTON.aim);
+	assert.equal(buttons(), 0);
+	keys(target, 'ShiftRight');
+	assert.equal(buttons(), BUTTON.bedOne | BUTTON.aim);
+	assert.equal(buttons(), BUTTON.bedOne | BUTTON.aim);
+	target.dispatchEvent(new Event('blur'));
+	assert.equal(buttons(), 0);
+	target.dispatchEvent(new Event('focus'));
+	keys(target, 'Space');
+	keys(target, 'KeyE');
+	paused = true;
+	assert.equal(buttons(), 0);
+	paused = false;
+	assert.equal(buttons(), 0);
+	sampler.dispose();
+});
+
+test('standard gamepad LT guards, RB attacks and background tabs release the pad', t => {
+	const target = new EventTarget();
+	const sampler = new InputSampler(target, undefined, 'melee');
+	const pad = { mapping: 'standard', connected: true, axes: [], buttons: { 6: { value: 0.8 } } };
+	Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] });
+	t.after(() => { delete navigator.getGamepads; sampler.dispose(); });
+	assert.equal(pitButtons(sampler.sample(), foot, false, false), BUTTON.bedOne | BUTTON.aim);
+	target.dispatchEvent(new Event('blur'));
+	assert.equal(sampler.sample().guard, false);
+	target.dispatchEvent(new Event('focus'));
+	pad.buttons = { 5: { pressed: true } };
+	assert.equal(pitButtons(sampler.sample(), foot, false, false), BUTTON.attack);
+});
+
+test('dodge uses camera aim through the last movement frame, preserving travel and exploration', () => {
+	const target = new EventTarget();
+	const sampler = new InputSampler(target, undefined, 'melee');
+	for (const key of ['KeyA', 'KeyE']) {
+		keys(target, key);
+		keys(target, key, 'keyup');
+	}
+	const dodge = sampler.sample();
+	assert.equal(dodge.x, -1);
+	assert.equal(pitButtons(dodge, foot, false, true), BUTTON.dash | BUTTON.aim | BUTTON.explore);
+	assert.equal(pitButtons(dodge, { ...foot, cd: 4 }, false, false), BUTTON.dash);
+	const released = sampler.sample();
+	assert.equal(pitButtons(released, { ...foot, dash: 1, cd: 40 }, false, false), BUTTON.aim);
+	assert.equal(pitButtons(released, { ...foot, cd: 39 }, false, false), 0);
+	for (const travel of [1, 2, 3, 4]) {
+		assert.equal(pitButtons({ ...dodge, guard: true }, { ...foot, travel }, false, false), BUTTON.dash);
+	}
+	sampler.dispose();
+});
+
+test('use and planting own their command frames even with guard held', () => {
+	const guard = { guard: true };
+	assert.equal(pitButtons(guard, foot, false, false, { interact: true }), BUTTON.interact);
+	const sowing = BUTTON.seedTwo | BUTTON.bedTwo;
+	assert.equal(pitButtons({ ...guard, action: true, alt: true }, foot, true, true, { sowing }),
+		sowing | BUTTON.aim | BUTTON.explore);
+});
+
+test('a guard held through a jump cannot become a fresh parry on landing', () => {
+	const guard = { guard: true };
+	assert.equal(pitButtons(guard, { ...foot, air: 1 }, false, false), BUTTON.bedOne);
+	assert.equal(pitButtons(guard, { ...foot, dead: true }, false, false), 0);
+});

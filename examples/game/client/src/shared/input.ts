@@ -11,8 +11,10 @@
 export type Sample = Readonly<{
 	x: number;
 	y: number;
-	/** Primary action (attack, fire …): Space / Shift / gamepad X (PS: Square) or RB. */
+	/** Primary action (attack, fire …): Space / gamepad X (PS: Square) or RB. */
 	action: boolean;
+	/** Guard with Shift or LT in melee mode. Other games keep Shift as primary. */
+	guard: boolean;
 	/** Secondary action (dash): E / F / gamepad B (PS: Circle) or LB. */
 	alt: boolean;
 	/** Jump: Q / gamepad A (PS: Cross). */
@@ -25,52 +27,71 @@ const UP = ['KeyW', 'ArrowUp'];
 const DOWN = ['KeyS', 'ArrowDown'];
 const LEFT = ['KeyA', 'ArrowLeft'];
 const RIGHT = ['KeyD', 'ArrowRight'];
-const ACTION = ['Space', 'ShiftLeft', 'ShiftRight'];
+const GUARD = ['ShiftLeft', 'ShiftRight'];
 const ALT = ['KeyE', 'KeyF'];
 const JUMP = ['KeyQ'];
 const DEADZONE = 0.15;
 
 export class InputSampler {
 	readonly #down = new Set<string>();
+	readonly #taps = new Set<string>();
+	readonly #melee: boolean;
+	#blurred = false;
 	readonly #dispose: () => void;
 
 	readonly #blocked?: () => boolean;
 
-	constructor(target: Window = window, blocked?: () => boolean) {
+	constructor(target: Window = window, blocked?: () => boolean, bindings: 'standard' | 'melee' = 'standard') {
 		this.#blocked = blocked;
+		this.#melee = bindings === 'melee';
 		const down = (e: KeyboardEvent) => {
 			if (blocked?.() || isTyping(e)) return;
-			this.#down.add(e.code);
 			if ([...UP, ...DOWN, ...LEFT, ...RIGHT, 'Space'].includes(e.code)) e.preventDefault();
+			if (e.repeat) return;
+			this.#down.add(e.code);
+			// Remember presses shorter than a command frame, including the
+			// direction of a quick dodge. Never replay them after a pause.
+			if (this.#melee) this.#taps.add(e.code);
 		};
 		const up = (e: KeyboardEvent) => this.#down.delete(e.code);
-		const blur = () => this.#down.clear();
+		const blur = () => { this.#blurred = true; this.#clear(); };
+		const focus = () => { this.#blurred = false; };
 		target.addEventListener('keydown', down);
 		target.addEventListener('keyup', up);
 		target.addEventListener('blur', blur);
+		target.addEventListener('focus', focus);
 		this.#dispose = () => {
 			target.removeEventListener('keydown', down);
 			target.removeEventListener('keyup', up);
 			target.removeEventListener('blur', blur);
+			target.removeEventListener('focus', focus);
 		};
 	}
 
+	#clear(): void {
+		this.#down.clear();
+		this.#taps.clear();
+	}
+
 	#any(codes: readonly string[]): boolean {
-		return codes.some((c) => this.#down.has(c));
+		return codes.some((c) => this.#down.has(c) || this.#taps.has(c));
 	}
 
 	sample(): Sample {
 		if (this.#blocked?.()) {
-			this.#down.clear();
-			return { x: 0, y: 0, action: false, alt: false, jump: false, fire: false };
+			this.#clear();
+			return { x: 0, y: 0, action: false, guard: false, alt: false, jump: false, fire: false };
 		}
 		let x = (this.#any(RIGHT) ? 1 : 0) - (this.#any(LEFT) ? 1 : 0);
 		let y = (this.#any(UP) ? 1 : 0) - (this.#any(DOWN) ? 1 : 0);
-		let action = this.#any(ACTION);
-		let alt = this.#any(ALT);
+		const shift = this.#any(GUARD);
+		let action = this.#any(['Space']) || (!this.#melee && shift);
+		let guard = this.#melee && shift;
+		let alt = this.#melee ? this.#any(['KeyE']) : this.#any(ALT);
 		let jump = this.#any(JUMP);
+		this.#taps.clear();
 		let fire = false;
-		const pad = firstGamepad();
+		const pad = this.#blurred ? undefined : firstGamepad();
 		if (pad !== undefined) {
 			const gx = pad.axes[0] ?? 0;
 			const gy = -(pad.axes[1] ?? 0);
@@ -83,6 +104,7 @@ export class InputSampler {
 			action ||= pad.buttons[2]?.pressed === true || pad.buttons[5]?.pressed === true;
 			alt ||= pad.buttons[1]?.pressed === true || pad.buttons[4]?.pressed === true;
 			jump ||= pad.buttons[0]?.pressed === true;
+			guard ||= this.#melee && pad.mapping === 'standard' && (pad.buttons[6]?.value ?? 0) > 0.5;
 			fire = (pad.buttons[7]?.value ?? 0) > 0.5;
 		}
 		const length = Math.hypot(x, y);
@@ -90,7 +112,7 @@ export class InputSampler {
 			x /= length;
 			y /= length;
 		}
-		return { x, y, action, alt, jump, fire };
+		return { x, y, action, guard, alt, jump, fire };
 	}
 
 	dispose(): void {

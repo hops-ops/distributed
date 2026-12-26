@@ -55,7 +55,22 @@ test('WebGPU peers agree on player models, camera visibility and replicated acti
 			await kael.page.keyboard.up('KeyE');
 			await kael.page.keyboard.up('KeyD');
 		}
-		for (const [key, counter] of [['Space', 4], ['KeyQ', 5], ['KeyR', 7]]) {
+		await kael.page.keyboard.down('ShiftLeft');
+		try {
+			await observe(11);
+			await kael.page.waitForFunction(() => document.querySelector('.pit-combat span')?.textContent === 'Guard');
+			for (const { page } of tabs) assert.equal(await page.evaluate(() => window.mobpit.renderer.avatarStats()[4]), 0);
+		} finally {
+			await kael.page.keyboard.up('ShiftLeft');
+		}
+		await Promise.all(tabs.map(({ page }) => page.waitForFunction(() => window.mobpit.renderer.avatarStats()[11] === 0)));
+		await lyra.page.keyboard.down('Space');
+		try {
+			await Promise.all([4, 8, 9, 10].map(observe));
+		} finally {
+			await lyra.page.keyboard.up('Space');
+		}
+		for (const [key, counter] of [['KeyQ', 5], ['KeyR', 7]]) {
 			await lyra.page.keyboard.down(key);
 			try {
 				await observe(counter);

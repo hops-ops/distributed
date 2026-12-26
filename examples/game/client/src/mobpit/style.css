@@ -58,6 +58,45 @@
 	background: linear-gradient(90deg, #f2c94c, #f2a65a);
 	transition: width 0.3s var(--ease-out-cubic);
 }
+.pit-combat:not([hidden]) {
+	position: absolute;
+	bottom: calc(100% + 8px);
+	left: 0;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: #ffdc93;
+	background: linear-gradient(100deg, #081921e8, #0a222cc9 68%, transparent);
+	padding: 7px 28px 7px 11px;
+	border-left: 2px solid currentColor;
+	font: 650 12px/1.3 system-ui, sans-serif;
+	letter-spacing: .06em;
+	white-space: nowrap;
+	text-shadow: 0 1px 3px #021015;
+	pointer-events: none;
+}
+.pit-combat span { margin-left: 5px; }
+.pit-combat i {
+	width: 6px;
+	height: 6px;
+	transform: rotate(45deg);
+	border: 1px solid currentColor;
+	background: currentColor;
+	box-shadow: 0 0 7px currentColor;
+}
+.pit-combat[data-combo="1"] i:not(:first-child), .pit-combat[data-combo="2"] i:nth-child(3) {
+	background: transparent;
+	box-shadow: none;
+	opacity: .56;
+}
+.pit-combat[data-combo="0"] { color: #b6e9f6; }
+.pit-combat[data-combo="0"] i:not(:first-child) { display: none; }
+.pit-combat[data-defense="1"] i { background: transparent; box-shadow: none; }
+.pit-combat[data-defense="4"] { color: #a5ffda; }
+@media (prefers-reduced-motion: no-preference) {
+	.pit-combat[data-defense="4"] { animation: pit-parry .24s var(--ease-out-cubic); }
+	@keyframes pit-parry { from { translate: -5px; color: #fff; } }
+}
 .pit-facts {
 	position: fixed;
 	top: 12px;
