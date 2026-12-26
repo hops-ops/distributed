@@ -492,6 +492,9 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	}, { once: true });
 	return {
 		blast(distance: number, pan: number) { sound.blast(distance, pan); },
+		sound,
+		/** The play panel and the field controls share one worklet and volume. */
+		audio,
 		detach() {
 			library.detach();
 			region.detach();
@@ -538,7 +541,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				if (image) view.setConcept(image.metadata, image.side, image.packed);
 				apply();
 			}
-			sound.update(view);
+			if (audio.checked) sound.update(view);
 			if (rate.value !== '0') {
 				const now = view.solarHour();
 				sun.valueAsNumber = now;

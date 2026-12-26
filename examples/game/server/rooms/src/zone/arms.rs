@@ -1,0 +1,358 @@
+//! Meridian's firing rules applied to Mob Pit's authoritative, rewound
+//! capsules, colliders, breakable ruins and kill receipts. Camera motion,
+//! procedural geometry and sound are local and never decide a hit.
+use super::*;
+use distributed_game::collide::{reflect, RayHit, Target};
+use rooms::arms::{
+    ballistics::{Flight, Pierce, BODY},
+    grenades::{self, Grenade},
+    loadouts::{Ballistics, Zone as Part, LASER},
+    smoke::CLOUD,
+    surface::Stuff,
+    Command,
+};
+
+mod hand;
+mod thrown;
+pub(super) use hand::Hands;
+
+type Point = [f32; 3];
+const GAP: f32 = 0.002;
+
+fn delta(a: Point, b: Point) -> Point {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn length(v: Point) -> f32 {
+    v[0].hypot(v[1]).hypot(v[2])
+}
+fn along(p: Point, v: Point, t: f32) -> Point {
+    [p[0] + t * v[0], p[1] + t * v[1], p[2] + t * v[2]]
+}
+
+fn blocked(world: &Colliders, a: Point, b: Point) -> bool {
+    let v = delta(b, a);
+    world
+        .raycast(&Ray::new(a, v, length(v)).mask(LASER_MASK))
+        .is_some()
+}
+
+#[derive(Default)]
+pub(super) struct Ordnance {
+    volleys: Vec<Volley>,
+    thrown: thrown::Pouch,
+}
+
+struct Volley {
+    player: PlayerId,
+    by: u32,
+    gun: Ballistics,
+    parts: u8,
+    shot: u16,
+    step: u8,
+    origin: Point,
+    dir: Point,
+    time: Duration,
+    rounds: Vec<Round>,
+}
+
+struct Round {
+    number: u8,
+    flight: Flight,
+    distance: f32,
+    pierce: Pierce,
+    passed: [u32; 2],
+}
+
+/// Repeat the client's uniform-area pattern, including unsigned wraparound.
+/// A shotgun always sends eight independently swept pellets. A shooter
+/// cannot replace them with eight perfectly coincident aim directions.
+fn scatter(seed: u16, ads: bool) -> impl FnMut(PitInput) -> Point {
+    let mut s = u32::from(seed).wrapping_mul(2654435761) ^ 0x9e3779b9;
+    let mut next = move || {
+        s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(s) / 4294967296.
+    };
+    move |i| {
+        let radius = if ads { 2.9 } else { 3.8 } * next().sqrt();
+        let theta = std::f64::consts::TAU * next();
+        let yaw = i.yaw - (radius * theta.cos()).to_radians() as f32;
+        let pitch = i.pitch + (radius * theta.sin()).to_radians() as f32;
+        PitInput { yaw, pitch, ..i }.aim_dir()
+    }
+}
+
+impl Ordnance {
+    pub fn command(
+        &mut self,
+        ctx: &mut Ctx<'_, MobPit>,
+        player: PlayerId,
+        p: &mut Player,
+        input: PitInput,
+        client_tick: u32,
+        mut cmd: Command,
+    ) {
+        if !input.yaw.is_finite()
+            || !input.pitch.is_finite()
+            || !matches!(
+                p.state.travel & rooms::living::MODE,
+                rooms::living::FOOT | rooms::living::ICE
+            )
+        {
+            p.hands.stow();
+            return;
+        }
+        let Some(gun) = Ballistics::with(cmd.slot, cmd.parts) else {
+            return;
+        };
+        let eye = [p.state.x, p.state.y, p.state.z + cmd.eye()];
+        let mut origin = along(eye, cmd.offset(input.yaw), 1.);
+        if cmd.lean != 0
+            && blocked(
+                ctx.colliders(),
+                eye,
+                along(eye, cmd.offset(input.yaw), 1.24),
+            )
+        {
+            cmd.lean = 0;
+            origin = eye;
+        }
+        p.hands.hold(cmd, input.pitch, gun);
+        let dir = input.aim_dir();
+        if self.thrown.command(
+            ctx,
+            player,
+            p,
+            if input.fire() { 0 } else { cmd.word },
+            origin,
+            dir,
+        ) {
+            return;
+        }
+        if !input.fire() || input.attack() || p.swing_anim != 0 || !p.hands.trigger(cmd, gun) {
+            return;
+        }
+        p.approach.provoke();
+        let timeline = ctx.rewind();
+        let time = timeline
+            .resolve(ShotTiming {
+                client_tick,
+                interp_delay: Duration::from_millis(cmd.delay_ms.into()),
+            })
+            .map(|r| r.time)
+            .or_else(|| timeline.latest().map(|f| f.time()))
+            .unwrap_or_default();
+        let mut pattern = scatter(cmd.word, cmd.ads);
+        let rounds = (0..gun.pellets)
+            .map(|number| {
+                let direction = if gun.pellets > 1 { pattern(input) } else { dir };
+                Round {
+                    number,
+                    flight: Flight::launch(origin, direction, gun.speed),
+                    distance: 0.,
+                    pierce: Pierce::new(gun.penetration),
+                    passed: [0; 2],
+                }
+            })
+            .collect();
+        self.volleys.push(Volley {
+            player,
+            by: p.id.0,
+            gun,
+            parts: cmd.parts,
+            shot: cmd.word,
+            origin,
+            dir,
+            time,
+            step: 0,
+            rounds,
+        });
+    }
+}
+
+impl ArmsHit {
+    fn impact(round: u8, kind: u8, stuff: Stuff, [x, y, z]: Point, [nx, ny, nz]: Point) -> Self {
+        Self {
+            round,
+            kind,
+            material: stuff as u8,
+            x,
+            y,
+            z,
+            nx,
+            ny,
+            nz,
+            ..Default::default()
+        }
+    }
+}
+
+fn surface(world: &Colliders, hit: RayHit) -> Stuff {
+    match hit.target {
+        Target::Entity(_) => Stuff::Flesh,
+        Target::Terrain => Stuff::Earth,
+        Target::Static(i) => match world.get(i).map_or(0, |c| c.layers) {
+            m if m & (rooms::LAYER_PARKED | rooms::LAYER_FIXTURE) != 0 => Stuff::Metal,
+            m if m & LAYER_FLOOR != 0 => Stuff::Earth,
+            m if m & rooms::LAYER_RAMP != 0 => Stuff::Wood,
+            _ => Stuff::Stone,
+        },
+    }
+}
+
+impl MobPit {
+    pub(super) fn step_ordnance(&mut self, ctx: &mut Ctx<'_, Self>) {
+        let mut ordnance = std::mem::take(&mut self.ordnance);
+        ordnance.volleys.retain_mut(|v| {
+            let mut hits = Vec::new();
+            let mut rounds = std::mem::take(&mut v.rounds);
+            rounds.retain_mut(|r| self.sweep(ctx, v, r, &mut hits));
+            v.rounds = rounds;
+            if v.step == 0 || !hits.is_empty() {
+                let [x, y, z] = v.origin;
+                let [dx, dy, dz] = v.dir;
+                ctx.broadcast(&PitEvent::Gunfire {
+                    by: v.by,
+                    shot: v.shot,
+                    slot: v.gun.slot,
+                    parts: v.parts,
+                    step: v.step,
+                    x,
+                    y,
+                    z,
+                    dx,
+                    dy,
+                    dz,
+                    hits,
+                });
+            }
+            v.time += Duration::from_secs_f32(1. / 30.);
+            v.step += 1;
+            !v.rounds.is_empty() && v.step < 32
+        });
+        ordnance.thrown.step(self, ctx);
+        self.ordnance = ordnance;
+    }
+
+    /// One gravity chord, or the complete instantaneous reflected beam.
+    fn sweep(
+        &mut self,
+        ctx: &mut Ctx<'_, Self>,
+        v: &Volley,
+        r: &mut Round,
+        hits: &mut Vec<ArmsHit>,
+    ) -> bool {
+        let beam = v.gun.slot == LASER;
+        let (mut from, mut dir, mut left) = if beam {
+            (v.origin, v.dir, v.gun.range)
+        } else {
+            let [a, b] = r.flight.step();
+            let step = delta(b, a);
+            (
+                a,
+                Ray::new(a, step, 1.).dir,
+                length(step).min(v.gun.range - r.distance),
+            )
+        };
+        for leg in 0..=v.gun.bounces.max(2) {
+            let ray = Ray::new(from, dir, left).mask(LASER_MASK);
+            let hit = ctx.raycast_where(v.time, &ray, |id| {
+                !r.passed.contains(&id)
+                    && self
+                        .mobs
+                        .get(id.saturating_sub(1) as usize)
+                        .is_some_and(|m| m.state != MobState::Dead)
+            });
+            let end = hit.map_or_else(|| ray.at(left), |h| h.point);
+            if beam && leg == 0 {
+                self.landscape.laser(from, end, &self.movement);
+            }
+            let Some(hit) = hit else {
+                r.distance += left;
+                if beam
+                    || r.distance >= v.gun.range - 0.001
+                    || end[0].abs() > movement::HALF
+                    || end[1].abs() > movement::HALF
+                {
+                    hits.push(ArmsHit::impact(r.number, 0, Stuff::Stone, end, [0.; 3]));
+                    return false;
+                }
+                return true;
+            };
+            r.distance += hit.distance;
+            left -= hit.distance;
+            let stuff = surface(ctx.colliders(), hit);
+            let mut event = ArmsHit::impact(r.number, 1, stuff, hit.point, hit.normal);
+            if let Target::Entity(id) = hit.target {
+                let i = id as usize - 1;
+                let mob = &self.mobs[i];
+                let part = Part::at((hit.point[2] - mob.support.z) / mob_height(mob.tier));
+                event.kind = 6;
+                event.target = id;
+                event.zone = match part {
+                    Part::Body => 0,
+                    Part::Head => 1,
+                    Part::Limb => 2,
+                };
+                let points = f32::from(v.gun.points(r.distance, part)) * r.pierce.share();
+                event.damage = (points.round() as i32).clamp(1, mob.hp.max(1)) as u8;
+                self.hurt_mob(ctx, Killer::Here(v.player), i, i32::from(event.damage));
+                event.down = self.mobs[i].state == MobState::Dead;
+                hits.push(event);
+                if !r.pierce.through(Some(BODY)) {
+                    return false;
+                }
+                r.passed[usize::from(r.pierce.passed - 1)] = id;
+                hits.push(ArmsHit::impact(
+                    r.number,
+                    7,
+                    stuff,
+                    along(end, dir, GAP),
+                    dir,
+                ));
+            } else {
+                let absorbs = match hit.target {
+                    Target::Static(i) => ctx
+                        .colliders()
+                        .get(i)
+                        .is_some_and(|c| c.layers & (LAYER_BARRIER | rooms::STREET_SOLIDS) != 0),
+                    _ => false,
+                };
+                if !beam || leg >= v.gun.bounces || absorbs {
+                    self.hit_street(ctx, end, 1);
+                    if let Some(ruin) = self.ruin.as_mut() {
+                        ruin.shot(Killer::Here(v.player), from, end);
+                    }
+                    hits.push(event);
+                    return false;
+                }
+                event.kind = 3;
+                hits.push(event);
+                dir = reflect(dir, hit.normal);
+            }
+            if left <= GAP {
+                return !beam && r.distance < v.gun.range;
+            }
+            from = along(end, dir, GAP);
+            left -= GAP;
+            r.distance += GAP;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pellet_spread_is_seeded_in_the_shotgun_cone() {
+        let mut a = scatter(85, true);
+        let mut b = scatter(85, true);
+        let points = (0..8).map(|_| a(PitInput::default())).collect::<Vec<_>>();
+        for p in &points {
+            assert_eq!(*p, b(PitInput::default()));
+            assert!((length(*p) - 1.).abs() < 1e-5 && p[0].acos() <= 2.9_f32.to_radians());
+        }
+        assert!(points.windows(2).all(|pair| pair[0] != pair[1]));
+    }
+}

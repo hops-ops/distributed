@@ -816,6 +816,7 @@ dependencies = [
 name = "mobpit_renderer"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "console_error_panic_hook",
  "distributed_game_three",
  "distributed_game_world",
@@ -824,6 +825,7 @@ dependencies = [
  "gltf",
  "image",
  "js-sys",
+ "naga",
  "ruzstd",
  "serde",
  "serde_json",

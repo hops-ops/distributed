@@ -504,11 +504,18 @@ impl Grass {
         let frustum =
             Frustum::from_projection(lens.projection_matrix().map_err(|e| e.to_string())? * view);
         for (dst, plane) in header[SIDES_OFFSET..ROOMS_OFFSET]
-            .chunks_exact_mut(16)
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
             .zip(frustum.planes)
         {
             let equation = plane.normal.extend(plane.constant).as_vec4();
-            for (word, value) in dst.chunks_exact_mut(4).zip(equation.to_array()) {
+            for (word, value) in dst
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(equation.to_array())
+            {
                 word.copy_from_slice(&value.to_le_bytes());
             }
         }

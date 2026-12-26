@@ -38,6 +38,7 @@ use distributed_game_world::sound::{
 };
 use std::cell::RefCell;
 
+mod arms;
 mod forge;
 mod layout;
 mod raptor;
@@ -63,6 +64,7 @@ fn id_half(v: f32) -> u32 {
 
 struct Guest {
     synth: Option<Soundscape>,
+    arms: Option<arms::Mixer>,
     frame: [f32; FRAME_LEN],
     left: [f32; MAX_FRAMES],
     right: [f32; MAX_FRAMES],
@@ -77,6 +79,7 @@ impl Guest {
     const fn empty() -> Self {
         Self {
             synth: None,
+            arms: None,
             frame: [0.; FRAME_LEN],
             left: [0.; MAX_FRAMES],
             right: [0.; MAX_FRAMES],
@@ -89,6 +92,7 @@ impl Guest {
     }
     fn init(&mut self, rate: u32, seed: u32) {
         self.synth = Some(Soundscape::new(rate, seed));
+        self.arms = Some(arms::Mixer::new(rate, seed));
         self.frame.fill(0.);
         self.left.fill(0.);
         self.right.fill(0.);
@@ -222,6 +226,9 @@ impl Guest {
             synth.render(left, right);
             self.road.mix(left, right);
             self.bird.mix(left, right);
+            if let Some(mixer) = &mut self.arms {
+                mixer.render(left, right);
+            }
         } else {
             left.fill(0.);
             right.fill(0.);
@@ -281,6 +288,41 @@ pub extern "C" fn audio_blast(distance: f32, pan: f32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn audio_update() {
     AUDIO.with(|guest| guest.borrow_mut().apply());
+}
+/// Post a field-arm sound to the mixer. No samples cross the JS boundary.
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_cue(
+    id: u32,
+    kind: u32,
+    gain: f32,
+    pan: f32,
+    metres: f32,
+    enclosure: f32,
+    blocked: u32,
+) {
+    AUDIO.with(|guest| {
+        if let Some(bus) = &mut guest.borrow_mut().arms {
+            bus.cue(arms::Cue {
+                id,
+                kind,
+                gain,
+                pan,
+                metres,
+                enclosure,
+                blocked: blocked != 0,
+            });
+        }
+    });
+}
+
+/// Listener health, nearby rounds and the field effects level.
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_listener(injured: f32, suppressed: f32, volume: f32) {
+    AUDIO.with(|guest| {
+        if let Some(bus) = &mut guest.borrow_mut().arms {
+            bus.listen(injured, suppressed, volume);
+        }
+    });
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn audio_render(frames: u32) -> u32 {

@@ -367,15 +367,14 @@ impl Inner {
                 self.street.telemetry[8] = f64::from(e.dents);
             }
             let water = game_sim::mobpit::living::WaterContact::decode(e.ambient);
-            let wet = e.z < water.level - 0.012 && !water.solid;
-            let ice = water.solid && e.z < water.level + 0.03;
+            let room = self.rooms.get(&(e.rx, e.ry));
+            let level = room.map_or(water.level, |r| r.dry.level([e.x, e.y], water.level));
+            let wet = e.z < level - 0.012 && !water.solid;
+            let ice = water.solid && e.z < level + 0.03;
             let marks = !e.airborne && !ice && !wet;
             let loose = marks
-                && self
-                    .rooms
-                    .get(&(e.rx, e.ry))
-                    .is_some_and(|r| r.layout.city.is_empty());
-            let depth = if wet { (water.level - e.z).min(1.) } else { 0. };
+                && room.is_some_and(|r| r.layout.city.is_empty() || r.cuts.disturbed(e.x, e.y));
+            let depth = if wet { (level - e.z).min(1.) } else { 0. };
             if mine {
                 self.street.telemetry[14] = f64::from(depth);
                 self.street.telemetry[15] = f64::from(loose);

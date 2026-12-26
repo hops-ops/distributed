@@ -143,11 +143,18 @@ pub(super) fn unpack(
     Option<super::condition::Ticket>,
     super::companion::Bond,
     u8,
+    super::arms::Hands,
 ) {
-    let riding = from_bytes::<super::seating::Handoff>(carried)
-        .map(|row| (row.riding, row.locals))
-        .or_else(|_| from_bytes::<super::companion::Handoff>(carried).map(|row| (row, 0)));
-    if let Ok((ticket, locals)) = riding {
+    let riding = from_bytes::<super::ArmedHandoff>(carried)
+        .map(|row| (row.actor.riding, row.actor.locals, row.hands.checked()))
+        .or_else(|_| {
+            from_bytes::<super::seating::Handoff>(carried)
+                .map(|row| (row.riding, row.locals, Default::default()))
+        })
+        .or_else(|_| {
+            from_bytes::<super::companion::Handoff>(carried).map(|row| (row, 0, Default::default()))
+        });
+    if let Ok((ticket, locals, hands)) = riding {
         let actor = ticket.actor;
         let mut transfer = from_fight(actor.fight);
         if let Some(s) = transfer.0.as_mut().filter(|s| s.drive != 0) {
@@ -159,10 +166,18 @@ pub(super) fn unpack(
             Some(actor.condition),
             ticket.bond.validated(),
             locals,
+            hands,
         );
     }
     let (transfer, outfit, condition) = unpack_legacy(carried);
-    (transfer, outfit, condition, Default::default(), 0)
+    (
+        transfer,
+        outfit,
+        condition,
+        Default::default(),
+        0,
+        Default::default(),
+    )
 }
 
 fn unpack_legacy(
@@ -343,7 +358,7 @@ mod tests {
         // Original wire suffix, all single-byte values. Current look, gear,
         // revision, kills, then the pending flag and requested look and gear.
         bytes.extend([3, 22, 7, 4, 1, 5, 9]);
-        let ((position, credits, combat, _, _, carried), outfit, wear, _, _) = unpack(&bytes);
+        let ((position, credits, combat, _, _, carried), outfit, wear, _, _, _) = unpack(&bytes);
         assert_eq!(position, Some(state));
         assert!(credits.is_some());
         assert_eq!(combat.unwrap().hp, 29);
@@ -392,7 +407,7 @@ mod tests {
             wardrobe: Some(from_bytes(&[3, 22, 40, 7, 4, 3, 1, 5, 9, 80]).unwrap()),
             condition: Default::default(),
         };
-        let (arrival, outfit, kit, _, _) = unpack(&to_bytes(&ticket));
+        let (arrival, outfit, kit, _, _, _) = unpack(&to_bytes(&ticket));
         assert_eq!(
             to_bytes(&outfit.unwrap()),
             [3, 22, 40, 7, 4, 3, 1, 5, 9, 80]
@@ -407,14 +422,20 @@ mod tests {
             actor: ticket,
             bond,
         };
-        let (arrival, outfit, kit, companion, seats) = unpack(&to_bytes(&carried));
+        let (arrival, outfit, kit, companion, seats, _) = unpack(&to_bytes(&carried));
         assert_eq!(seats, 0);
         let car = super::super::seating::Handoff {
             riding: carried,
             locals: 10,
         };
-        let (with_riders, _, _, bird, seats) = unpack(&to_bytes(&car));
+        let (with_riders, _, _, bird, seats, _) = unpack(&to_bytes(&car));
         assert_eq!((with_riders.0, bird, seats), (Some(state), bond, 10));
+        let mut hands = super::super::arms::Hands::default();
+        hands.grenades = 0;
+        let armed = super::super::ArmedHandoff { actor: car, hands };
+        let (mounted, _, _, bird, seats, carried_hands) = unpack(&to_bytes(&armed));
+        assert_eq!((mounted.0, bird, seats), (Some(state), bond, 10));
+        assert_eq!(carried_hands, hands);
         assert_eq!(companion, bond);
         assert_eq!(arrival.0, Some(state));
         assert_eq!(

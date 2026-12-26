@@ -646,9 +646,10 @@ mod tests {
         for i in 0..80 {
             for j in 0..80 {
                 let [x, y] = [i, j].map(|k| k as f32 * 0.5 - 19.75);
-                let paved = mesh.positions.chunks_exact(12).any(|q| {
+                let paved = mesh.positions.as_chunks::<12>().0.iter().any(|q| {
                     let contains = |a, at| {
-                        q.chunks_exact(3).any(|p| p[a] < at) && q.chunks_exact(3).any(|p| p[a] > at)
+                        q.as_chunks::<3>().0.iter().any(|p| p[a] < at)
+                            && q.as_chunks::<3>().0.iter().any(|p| p[a] > at)
                     };
                     contains(0, x) && contains(2, y)
                 });

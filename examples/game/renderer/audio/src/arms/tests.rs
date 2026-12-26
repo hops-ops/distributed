@@ -1,0 +1,96 @@
+use super::*;
+
+fn run(
+    rate: u32,
+    block: usize,
+    slot: u32,
+    pan: f32,
+    distance: f32,
+    wall: bool,
+) -> (Vec<f32>, Vec<f32>) {
+    let mut mixer = Mixer::new(rate, 1234);
+    mixer.cue(Cue {
+        id: 1,
+        kind: slot,
+        gain: 1.,
+        pan,
+        metres: distance,
+        enclosure: 0.65,
+        blocked: wall,
+    });
+    let mut l = vec![0.; rate as usize];
+    let mut r = l.clone();
+    for (a, b) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+        mixer.render(a, b);
+    }
+    (l, r)
+}
+fn power(values: &[f32]) -> f32 {
+    values.iter().map(|x| x * x).sum::<f32>() / values.len() as f32
+}
+
+#[test]
+fn reports_have_transients_bodies_space_and_independent_timelines() {
+    for rate in [44100, 48000, 96000] {
+        let mut takes = Vec::new();
+        for slot in [2, 3, 4, 5, 8] {
+            let (l, r) = run(rate, 128, slot, 0., 0., false);
+            let pair = run(rate, 503, slot, 0., 0., false);
+            assert!(l == pair.0 && r == pair.1);
+            assert!(l.iter().chain(&r).all(|v| v.is_finite() && v.abs() < 0.99));
+            let n = rate as usize / 100;
+            let attack = power(&l[..n]);
+            let body = power(&l[n..n * 6]);
+            let tail = power(&l[n * 10..n * 35]);
+            assert!(
+                attack > 0.006 && body > 0.00015 && tail > 1e-7 && attack > tail * 4.,
+                "rate {rate}, gun {slot}, powers {attack} {body} {tail}"
+            );
+            assert_ne!(l, r);
+            assert!(takes.iter().all(|v| v != &l));
+            takes.push(l);
+        }
+    }
+}
+
+#[test]
+fn reports_have_direction_and_distance_and_cover_takes_the_top_off() {
+    let (l, r) = run(48000, 128, 4, 0.8, 0., false);
+    let (far, _) = run(48000, 128, 4, 0.8, 50., false);
+    let (wall, _) = run(48000, 128, 4, 0.8, 0., true);
+    let (muted, _) = run(48000, 128, 260, 0.8, 0., false);
+    assert!(power(&r) > power(&l) * 4.);
+    assert!(power(&l) > power(&far) * 6. && power(&l) > power(&muted) * 3.);
+    let bright = |signal: &[f32]| {
+        signal
+            .windows(2)
+            .map(|w| (w[1] - w[0]).powi(2))
+            .sum::<f32>()
+    };
+    assert!(bright(&l) > bright(&wall) * 8.);
+}
+
+#[test]
+fn overlapping_events_remain_bounded_and_release_all_voices() {
+    let mut mixer = Mixer::new(44100, 1);
+    for id in (1..=31).cycle().take(180) {
+        mixer.cue(Cue {
+            id,
+            kind: 5,
+            pan: 0.,
+            gain: 1.5,
+            metres: 0.,
+            enclosure: 1.,
+            blocked: false,
+        });
+    }
+    assert_eq!(mixer.voices.len(), VOICES);
+    for _ in 0..1800 {
+        let mut l = [0.; 128];
+        let mut r = [0.; 128];
+        mixer.render(&mut l, &mut r);
+        assert!(l.iter().chain(&r).all(|v| v.is_finite() && v.abs() < 0.99));
+    }
+    assert_eq!(mixer.tail, 0);
+    assert!(mixer.voices.is_empty());
+}

@@ -15,6 +15,8 @@
 //! from [`game_sim::mobpit::pit_room`] and [`game_sim::mobpit::terrain`], not
 //! from the generated pure-function module.
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod firearms;
 mod step;
 
 #[cfg(any(target_arch = "wasm32", test))]

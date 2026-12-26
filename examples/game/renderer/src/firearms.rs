@@ -1,0 +1,285 @@
+//! A procedural FPS lab kit. Everything from the bent magazine to the eye
+//! relief is in the same grip frame. See ports/firearms.md for provenance.
+mod gloves;
+mod mounts;
+pub mod pose;
+mod shape;
+mod weapons;
+
+use game_sim::mobpit::arms::loadouts::{self, code, GRIP, MAGAZINE, MUZZLE, OPTIC};
+use glam::{Quat, Vec3};
+#[cfg(target_arch = "wasm32")]
+pub use shape::Vertex;
+pub use shape::{Finish, Part, Shape};
+use Finish::*;
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct Kit {
+    pub slot: u8,
+    pub parts: u8,
+    pub seed: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Sockets {
+    pub bore: f32,
+    pub muzzle: f32,
+    pub sight: f32,
+    pub lens: f32,
+    pub aperture: f32,
+    pub relief: f32,
+    pub support: f32,
+}
+
+impl Kit {
+    pub fn checked(slot: u8, parts: u8, seed: u32) -> Option<Self> {
+        loadouts::Ballistics::with(slot, parts)?;
+        Some(Self { slot, parts, seed })
+    }
+
+    pub fn sockets(self) -> Sockets {
+        let (bore, muzzle, sight, lens, aperture, relief, support) = match self.slot {
+            2 => (26.5, 163., 48.5, -36., 0., 515., -28.),
+            3 => (40., 802., 93., -108., 21.6, 100., 235.),
+            4 if code(self.parts, OPTIC) == 1 => (40., 571., 104., -4., 12.5, 160., 215.),
+            4 => (40., 571., 103.5, 55.8, 0., 325., 215.),
+            5 => (36., 698., 57., -24., 0., 412., 304.),
+            _ => (40., 484., 97., 28., 0., 302., 240.),
+        };
+        Sockets {
+            bore,
+            muzzle,
+            sight,
+            lens,
+            aperture,
+            relief,
+            support,
+        }
+    }
+
+    pub fn build(self, coarse: bool) -> Shape {
+        let mut mesh = Shape::new(self.seed, coarse);
+        let mounts = self.sockets();
+        match self.slot {
+            2 => mesh.pistol(),
+            3 => mesh.rifle(),
+            4 => mesh.carbine(),
+            5 => mesh.shotgun(),
+            _ => mesh.lance(),
+        }
+        mesh.fittings(self, mounts);
+        if !coarse {
+            mesh.hands(self, mounts);
+            mesh.effects(self, mounts);
+        }
+        mesh
+    }
+}
+
+impl Shape {
+    fn grip(&mut self, rake: f32, base: f32, finish: Finish) {
+        let root = [0., base, -16.];
+        self.rotate(root, Quat::from_rotation_x(rake.to_radians()), |s| {
+            // Swells at the heel and palm, with a separate rubber backstrap.
+            s.loft(
+                finish,
+                [Vec3::X, Vec3::NEG_Z],
+                &[
+                    [0., base - 106., -16., 13., 20.],
+                    [0., base - 103., -16., 16., 23.],
+                    [0., base - 94., -16., 15., 21.],
+                    [0., base - 55., -17., 15.5, 23.],
+                    [0., base - 26., -15., 13.5, 19.],
+                    [0., base - 12., -16., 14., 21.],
+                    [0., base + 5., -20., 17., 23.],
+                ],
+                0.68,
+                24,
+            );
+            s.block(Grip, [0., base - 96., -17.], [31., 6., 44.], 2.);
+            if !s.coarse {
+                for i in 0..9 {
+                    s.block(
+                        Grip,
+                        [0., base - 29. - 7. * i as f32, -37.],
+                        [19., 3., 5.],
+                        1.,
+                    );
+                }
+            }
+        });
+        self.link(Steel, [0., base - 32., 2.], [0., base - 31., 45.], 3.2, 3.4);
+        self.link(Steel, [0., base - 31., 45.], [0., base - 3., 49.], 3.4, 3.6);
+        self.part = Part::Trigger;
+        self.link(Silver, [0., base - 2., 21.], [0., base - 18., 17.], 3., 2.8);
+        self.link(
+            Silver,
+            [0., base - 18., 17.],
+            [0., base - 23., 22.],
+            2.8,
+            2.,
+        );
+        self.part = Part::Body;
+    }
+
+    fn magazine(&mut self, extended: bool, wood: bool) {
+        let height = if wood { 92. } else { 170. } + if extended { 35. } else { 0. };
+        let frame = |t: f32| (8. - height * t, 81. + 44. * t.powf(1.7));
+        let rings = |x, w, h| {
+            (0..=12)
+                .rev()
+                .map(|i| {
+                    let (y, z) = frame(i as f32 / 12.);
+                    [x, y, z, w, h]
+                })
+                .collect::<Vec<_>>()
+        };
+        let up = [Vec3::X, Vec3::NEG_Z];
+        self.part = Part::Magazine;
+        self.loft(
+            if wood { Steel } else { Grip },
+            up,
+            &rings(0., 13., 31.),
+            0.22,
+            16,
+        );
+        if !self.coarse {
+            for sign in [-1., 1.] {
+                for f in [-18., 0., 18.] {
+                    let mut path = rings(sign * 12.3, 2., 3.);
+                    for station in &mut path {
+                        station[2] += f;
+                    }
+                    self.loft(Alloy, up, &path, 0.45, 8);
+                }
+            }
+        }
+        let (y, z) = frame(1.);
+        self.block(
+            if extended { Stripe } else { Steel },
+            [0., y, z],
+            [32., 13., 68.],
+            3.,
+        );
+        self.part = Part::Body;
+    }
+
+    fn rail(&mut self, base: f32, start: f32, n: u32) {
+        self.block(
+            Steel,
+            [0., base + 2., start + 5. * (n as f32 - 1.)],
+            [17., 4., 10. * n as f32],
+            1.,
+        );
+        if self.coarse {
+            return;
+        }
+        for i in 0..n {
+            self.block(
+                Alloy,
+                [0., base + 6., start + i as f32 * 10.],
+                [22., 5., 5.2],
+                1.35,
+            );
+        }
+    }
+
+    fn pins(&mut self, half: f32, centres: &[[f32; 2]]) {
+        if self.coarse {
+            return;
+        }
+        for &[h, f] in centres {
+            for side in [-1., 1.] {
+                let p = [side * half, h, f];
+                self.rotate(
+                    p,
+                    Quat::from_rotation_y(side * std::f32::consts::FRAC_PI_2),
+                    |s| {
+                        s.lathe(
+                            Steel,
+                            p[0],
+                            h,
+                            &[[f - 0.5, 3.6], [f + 1., 3.6], [f + 1.4, 3.]],
+                            16,
+                        );
+                        s.lathe(Dark, p[0], h, &[[f + 1.3, 1.8], [f + 1.5, 1.8]], 6);
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_bounded_meshes_for_all_legal_combinations() {
+        for slot in [2, 3, 4, 5, 8] {
+            for parts in 0..=255 {
+                let Some(kit) = Kit::checked(slot, parts, 28) else {
+                    continue;
+                };
+                let m = kit.build(false);
+                assert!(
+                    (1_000..120_000).contains(&m.vertices.len()),
+                    "{kit:?}: {} verts",
+                    m.vertices.len()
+                );
+                assert!(m.indices.iter().all(|i| (*i as usize) < m.vertices.len()));
+                for v in &m.vertices {
+                    assert!(Vec3::from(v.position).is_finite());
+                    assert!(Vec3::from(v.normal).is_normalized(), "{kit:?} {v:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn aperture_and_eyepiece_match_meridian_sockets() {
+        for (slot, parts, h, f, r) in [
+            (3, 0, 93., -108., 21.6),
+            (3, 2, 93., -108., 21.6),
+            (4, 1, 104., -4., 12.5),
+        ] {
+            let kit = Kit::checked(slot, parts, 2).unwrap();
+            let m = kit.build(false);
+            let mut count = 0;
+            for v in m.vertices.iter().filter(|v| v.finish == Lens as u8 as f32) {
+                let [x, y, z] = v.position;
+                assert!((x.hypot(y - h) - r).abs() < 0.01 && (z - f).abs() < 0.2);
+                count += 1;
+            }
+            assert!(count >= 32);
+        }
+    }
+
+    #[test]
+    fn each_seed_is_repeatable_and_changes_the_geometry() {
+        let generate = |seed| {
+            Kit::checked(4, 0, seed)
+                .unwrap()
+                .build(false)
+                .vertices
+                .into_iter()
+                .map(|v| v.position)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(generate(9), generate(9));
+        assert_ne!(generate(9), generate(10));
+    }
+}
+
+#[test]
+fn shader_compiles_and_validates() {
+    let source = include_str!("render/firearms.wgsl");
+    let module = naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
+}
