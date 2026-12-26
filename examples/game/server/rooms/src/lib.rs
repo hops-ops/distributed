@@ -30,7 +30,8 @@ pub const ENTRANCE: &str = "pit.0.0";
 /// entrance. Doorway handoff stays on the room walls; this grid names the
 /// same zones and the 3×3 streaming neighbourhood.
 pub fn room_grid() -> distributed_game::world::chunk_grid::ChunkGrid {
-    distributed_game::world::chunk_grid::ChunkGrid::new(game_sim::mobpit::ROOM_SIZE)
+    let size = game_sim::mobpit::ROOM_SIZE;
+    distributed_game::world::chunk_grid::ChunkGrid::with_origin(size, -size / 2., -size / 2.)
         .and_then(|grid| grid.with_zone_prefix("pit"))
         .expect("pit room grid")
 }
@@ -43,7 +44,11 @@ pub fn streaming_rooms(zone_id: &str, radius: u32) -> Vec<String> {
     let grid = room_grid();
     let center = distributed_game::world::chunk_grid::ChunkCoord::new(x, y);
     let mut rooms = vec![grid.zone_id(center)];
-    rooms.extend(grid.observe_zone_ids(center, radius));
+    rooms.extend(
+        grid.observe_zone_ids(center, radius)
+            .into_iter()
+            .filter(|id| parse_room(id).is_some()),
+    );
     rooms
 }
 /// Env var / CLI name of the rooms' world seed.
