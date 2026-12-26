@@ -406,7 +406,7 @@ impl RoomMovement {
         let pieces = room.firm..bed.len();
         room.firm = room.ground.len();
         for i in pieces {
-            room.ground.push(bed.get(i).expect("counted above").clone());
+            room.ground.push(*bed.get(i).expect("counted above"));
         }
         room
     }
