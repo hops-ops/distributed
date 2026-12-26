@@ -1,0 +1,626 @@
+//! Visual sword work in the rig's +Z-forward frame. Combat outcomes and
+//! combo stages arrive from the room. No local timer grants a hit or a save.
+use crate::locomotion::{smooth, Motion};
+use crate::motion_bank::Frame;
+#[cfg(target_arch = "wasm32")]
+use distributed_game_three::three_rs_wasm::math::{Quaternion as Q, Vector3 as V};
+#[cfg(not(target_arch = "wasm32"))]
+use glam::{DQuat as Q, DVec3 as V};
+
+#[derive(Default)]
+pub struct Action {
+    pub combo: u8,
+    pub defense: u8,
+    pub dashing: bool,
+    pub direction: f64,
+    pub strike: bool,
+    pub on_foot: bool,
+}
+
+#[derive(Default)]
+pub struct Melee {
+    cut: u8,
+    defense: u8,
+    ready: f64,
+    since_cut: f64,
+    lead: u8,
+    stance: f64,
+    guard: f64,
+    contact: Option<(u8, f64)>,
+    dash: Option<(f64, f64)>,
+    dashing: bool,
+}
+
+impl Melee {
+    pub fn advance(&mut self, action: Action, dt: f64) {
+        if !action.on_foot {
+            *self = Self::default();
+            return;
+        }
+        if action.strike {
+            self.lead = if self.since_cut < 0.56 { self.cut } else { 0 };
+            self.since_cut = 0.;
+            self.cut = action.combo.clamp(1, 3);
+        } else {
+            self.since_cut += dt;
+        }
+        if action.defense != self.defense && (3..=5).contains(&action.defense) {
+            self.contact = Some((action.defense, 0.));
+        } else if let Some((kind, t)) = self.contact {
+            self.contact = (t + dt < 0.32).then_some((kind, t + dt));
+        }
+        self.defense = action.defense;
+        if action.dashing && !self.dashing {
+            self.dash = Some((action.direction, 0.));
+        } else if let Some((direction, t)) = self.dash {
+            self.dash = (t + dt < 0.56).then_some((direction, t + dt));
+        }
+        self.dashing = action.dashing;
+        let guard = self.guarding();
+        self.guard +=
+            (f64::from(guard) - self.guard) * (1. - (-dt * if guard { 34. } else { 17. }).exp());
+        self.ready = if guard || action.strike || action.dashing {
+            1.
+        } else {
+            (self.ready - dt / 2.1).max(0.)
+        };
+        self.stance += (smooth(self.ready / 0.32) - self.stance) * (1. - (-dt * 18.).exp());
+    }
+
+    pub fn cut(&self) -> u8 {
+        self.cut.max(1)
+    }
+
+    pub fn guarding(&self) -> bool {
+        (1..=4).contains(&self.defense)
+    }
+
+    pub fn evading(&self) -> bool {
+        self.dash.is_some()
+    }
+
+    pub fn brace(&self) -> f64 {
+        self.guard
+    }
+
+    pub fn contact(&self) -> Option<(u8, f64)> {
+        self.contact
+    }
+}
+
+// Align both axes so the edge of a sword or face of a strapped shield
+// retains its roll around the arm. A direction alone leaves that ambiguous.
+fn align(a: V, b: V, aim: V, up: V) -> Q {
+    let axis = aim.normalize();
+    let swing = Q::from_rotation_arc(a.normalize(), axis);
+    let plane = |v: V| (v - axis * v.dot(axis)).normalize_or(V::Y);
+    let x = plane(swing * b);
+    let y = plane(up);
+    let twist = axis.dot(x.cross(y)).atan2(x.dot(y));
+    Q::from_axis_angle(axis, twist) * swing
+}
+
+pub struct Rig {
+    pub upper: [V; 2],
+    pub fore: [V; 2],
+    pub knuckle: V,
+    pub blade: V,
+    pub shield: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Key {
+    // Pelvis and chest yaw, forward lean, shoulder roll in degrees.
+    turn: [f64; 4],
+    offset: [f64; 3],
+    // Model-space directions for the sword arm and the grip frame.
+    arm: [f64; 3],
+    fore: [f64; 3],
+    edge: [f64; 3],
+    fist: [f64; 3],
+    // Elbow withdraws during a cut, covers the center during a guard.
+    cover: f64,
+}
+
+const READY: Key = Key {
+    turn: [-10., -16., 8., 1.],
+    offset: [0., -0.085, -0.015],
+    arm: [-0.5, -0.9, 0.46],
+    fore: [0.35, 0.22, 1.],
+    edge: [0.24, 0.58, 1.],
+    fist: [0., -0.45, 1.],
+    cover: 0.25,
+};
+const LOW: Key = Key {
+    turn: [-21., -40., 13., 8.],
+    offset: [-0.065, -0.145, -0.055],
+    arm: [-0.69, -0.9, -0.28],
+    fore: [-0.2, -0.36, 1.],
+    edge: [-1., -0.54, 0.35],
+    fist: [0.2, -0.8, 0.5],
+    cover: 0.5,
+};
+const RISE: Key = Key {
+    turn: [6., 12., 9., 4.],
+    offset: [0., -0.12, 0.05],
+    arm: [-0.22, -0.47, 1.],
+    fore: [0.1, -0.15, 1.],
+    edge: [-0.08, -0.17, 1.],
+    fist: [0.52, -1., 0.1],
+    cover: 0.,
+};
+const HIGH_LEFT: Key = Key {
+    turn: [16., 34., 6., -5.],
+    offset: [0.052, -0.09, 0.058],
+    arm: [0.23, -0.2, 1.],
+    fore: [0.82, 0.55, 0.74],
+    edge: [0.69, 1., 0.14],
+    fist: [0.2, -0.62, 1.],
+    cover: 0.,
+};
+const CROSS: Key = Key {
+    turn: [1., 6., 13., -3.],
+    offset: [0., -0.13, 0.061],
+    arm: [-0.33, -0.23, 1.],
+    fore: [0.22, 0.18, 1.],
+    edge: [0.05, 0.1, 1.],
+    fist: [-0.51, -1., 0.24],
+    cover: 0.,
+};
+const WIDE: Key = Key {
+    turn: [-18., -37., 10., 7.],
+    offset: [-0.052, -0.12, 0.03],
+    arm: [-0.94, -0.48, 0.44],
+    fore: [-0.58, 0.28, 1.],
+    edge: [-1., -0.18, 0.25],
+    fist: [-0.22, -0.84, 0.4],
+    cover: 0.5,
+};
+const CROWN: Key = Key {
+    turn: [-12., -25., -7., -7.],
+    offset: [-0.033, -0.07, -0.06],
+    arm: [-0.45, 0.57, 1.],
+    fore: [0.5, 1., 0.01],
+    edge: [-0.12, 0.94, -0.64],
+    fist: [0., 0.8, 1.],
+    cover: 0.14,
+};
+const CHOP: Key = Key {
+    turn: [12., 19., 15., 2.],
+    offset: [0.03, -0.143, 0.105],
+    arm: [-0.18, 0.03, 1.],
+    fore: [0.13, 0.42, 1.],
+    edge: [0.05, 0.58, 1.],
+    fist: [0., -0.76, 1.],
+    cover: 0.,
+};
+const FINISH: Key = Key {
+    turn: [16., 29., 22., 4.],
+    offset: [0.05, -0.186, 0.122],
+    arm: [0.02, -0.54, 1.],
+    fore: [0.21, -0.18, 1.],
+    edge: [0.23, -0.58, 1.],
+    fist: [0., -1., 0.19],
+    cover: 0.,
+};
+
+fn orient(yaw: f64, pitch: f64, roll: f64) -> Q {
+    Q::from_rotation_y(yaw.to_radians())
+        * Q::from_rotation_x(pitch.to_radians())
+        * Q::from_rotation_z(roll.to_radians())
+}
+
+struct Upper {
+    hips: V,
+    q: [Q; 14],
+}
+
+impl Upper {
+    fn blend(&mut self, other: Self, weight: f64) {
+        self.hips = self.hips.lerp(other.hips, weight);
+        for (q, target) in self.q.iter_mut().zip(other.q) {
+            *q = q.slerp(target, weight);
+        }
+    }
+}
+
+impl Rig {
+    fn pose(&self, key: Key) -> Upper {
+        let mut q = [Q::IDENTITY; 14];
+        let [pelvis, yaw, pitch, roll] = key.turn;
+        q[0] = orient(pelvis, pitch * 0.32, roll * 0.35);
+        let chest = orient(yaw, pitch, roll);
+        let head = orient(yaw * 0.18, 4., roll * 0.23);
+        let spine = Q::IDENTITY.slerp(q[0].inverse() * chest, 1. / 3.);
+        q[1..4].fill(spine);
+        q[4..6].fill(Q::IDENTITY.slerp(chest.inverse() * head, 0.5));
+        let c = key.cover;
+        for i in 0..2 {
+            let base = 6 + i * 4;
+            let (arm, fore) = if i == 0 {
+                (V::from(key.arm), V::from(key.fore))
+            } else if self.shield {
+                (
+                    V::new(0.69 - c * 0.54, -1. + c * 0.56, -0.3 + c * 1.3),
+                    V::new(0.18 - c * 1.18, 0.36, 1. - c * 0.98),
+                )
+            } else {
+                (
+                    V::new(0.88 - c * 0.3, -1., -0.47 + c * 0.85),
+                    V::new(-0.22 - c * 0.36, 0.16 + c * 0.82, 1. - c * 0.64),
+                )
+            };
+            let shoulder = if i == 0 {
+                orient(11., 0., -6.)
+            } else {
+                orient(9. - 26. * c, 0., 6. * c)
+            };
+            let a = align(self.upper[i], self.fore[i], arm, fore);
+            let b = if i == 1 && self.shield {
+                // The shield normal is perpendicular to the forearm and
+                // upper arm in bind space. Roll it toward the incoming blow.
+                let normal = self.fore[i].cross(self.upper[i]);
+                align(
+                    self.fore[i],
+                    normal,
+                    fore,
+                    V::new(1. - 0.88 * c, 0.07, 0.22 + c),
+                )
+            } else {
+                align(self.fore[i], self.upper[i], fore, arm)
+            };
+            q[base] = shoulder;
+            q[base + 1] = (chest * shoulder).inverse() * a;
+            q[base + 2] = a.inverse() * b;
+            if i == 0 {
+                q[base + 3] = b.inverse()
+                    * align(
+                        self.blade,
+                        self.knuckle,
+                        V::from(key.edge),
+                        V::from(key.fist),
+                    );
+            }
+        }
+        Upper {
+            hips: V::from(key.offset),
+            q,
+        }
+    }
+
+    fn guard(&self, melee: &Melee) -> Upper {
+        let mut guard = if self.shield {
+            self.pose(Key {
+                turn: [-20., -27., 12., 2.],
+                offset: [0.03, -0.145, 0.04],
+                arm: [-0.81, -0.54, -0.21],
+                fore: [0.16, 0.3, 1.],
+                edge: [-0.15, 1., 0.28],
+                cover: 1.,
+                ..READY
+            })
+        } else {
+            self.pose(Key {
+                turn: [10., 19., 9., -4.],
+                offset: [-0.02, -0.12, 0.015],
+                arm: [-0.54, -0.61, 0.78],
+                fore: [0.17, 0.56, 1.],
+                edge: [0.97, 0.65, 0.08],
+                fist: [-0.42, -0.45, 1.],
+                cover: 0.8,
+            })
+        };
+        if let Some((kind @ (3 | 4), t)) = melee.contact {
+            let parry = kind == 4;
+            let recoil = smooth(t / 0.048) * smooth((0.18 - t) / 0.132);
+            guard.hips += V::new(0., -0.035, -0.055) * recoil;
+            guard.q[1] = Q::from_rotation_x(-0.22 * recoil) * guard.q[1];
+            if parry {
+                // Throw the incoming weapon out of line, then reset.
+                let beat = smooth((t - 0.025) / 0.095) * smooth((0.30 - t) / 0.18);
+                let index = if self.shield { 11 } else { 7 };
+                guard.q[index] = orient(if self.shield { 33. } else { -46. }, -15., 0.)
+                    .slerp(Q::IDENTITY, 1. - beat)
+                    * guard.q[index];
+                guard.hips.z += 0.08 * beat;
+            }
+        }
+        guard
+    }
+
+    fn cut(&self, n: u8, time: f64) -> Upper {
+        let (wind, strike, follow, center) = match n {
+            2 => (HIGH_LEFT, CROSS, WIDE, 0.126),
+            3 => (CROWN, CHOP, FINISH, 0.15),
+            _ => (LOW, RISE, HIGH_LEFT, 0.118),
+        };
+        // A single ease through the arc preserves speed at contact.
+        let sweep = smooth((time - (center - 0.073)) / 0.146) * 2.;
+        let (a, b, t) = if sweep < 1. {
+            (wind, strike, sweep)
+        } else {
+            (strike, follow, sweep - 1.)
+        };
+        let mut pose = self.pose(a);
+        pose.blend(self.pose(b), t);
+        pose
+    }
+
+    pub fn apply(&self, melee: &Melee, motion: &Motion, body: &mut Frame) -> Footwork {
+        let ready = melee.stance;
+        let mut feet = Footwork::default();
+        if ready < 0.001 {
+            return feet;
+        }
+        let (attack, _) = motion.slash();
+        let ready_pose = if self.shield {
+            Key {
+                cover: 0.64,
+                turn: [-15., -24., 8., 2.],
+                edge: [-0.16, 1., 0.56],
+                ..READY
+            }
+        } else {
+            READY
+        };
+        let mut pose = self.pose(ready_pose);
+        let mut weight = ready * (1. - 0.69 * motion.moving);
+        if melee.guard > 0.001 {
+            pose.blend(self.guard(melee), melee.guard);
+            weight = weight.max(melee.guard);
+        }
+        if melee.cut > 0 && melee.since_cut < 0.65 {
+            // Leave the blade on the finishing side for the next windup.
+            // A broken chain settles back to the equipment stance.
+            let time = melee.since_cut;
+            let mut cut = self.cut(melee.cut(), time);
+            if time < 0.075 && matches!((melee.lead, melee.cut), (1, 2) | (2, 3)) {
+                cut.blend(
+                    self.pose(if melee.lead == 1 { HIGH_LEFT } else { WIDE }),
+                    1. - smooth(time / 0.075),
+                );
+            }
+            let end = if melee.cut() == 3 { 0.31 } else { 0.43 };
+            let lift = if matches!((melee.lead, melee.cut), (1, 2) | (2, 3)) {
+                1.
+            } else {
+                smooth(time / 0.071)
+            };
+            let amount = lift * smooth((0.65 - time) / (0.65 - end)) * (1. - melee.guard);
+            pose.blend(cut, amount);
+            weight = weight.max(attack);
+        }
+        if let Some((direction, t)) = melee.dash.filter(|(_, t)| *t < 0.38) {
+            let ease = smooth(t / 0.058) * smooth((0.38 - t) / 0.18);
+            let (side, forward) = direction.sin_cos();
+            let load = 1. - smooth((t - 0.05) / 0.08) + smooth((t - 0.16) / 0.072);
+            let evade = Key {
+                turn: [-9., -18., 13. + 14. * forward, -23. * side],
+                offset: [0.08 * side, -0.085 - 0.09 * load, 0.074 * forward],
+                arm: [-0.75 - 0.44 * side, -0.78, -0.26 * forward],
+                fore: [-0.08, -0.06, 1.],
+                edge: [-0.66, 0.04, 1.],
+                fist: [0., -1., 0.2],
+                cover: 0.15,
+            };
+            pose.blend(self.pose(evade), ease * (1. - attack));
+            weight = weight.max(ease);
+            feet.dodge = ease;
+            feet.slide = V::new(side, 0., forward);
+            feet.air = (std::f64::consts::PI * smooth((t - 0.035) / 0.18)).sin();
+        }
+        feet.stance = weight * (1. - motion.moving);
+        // Breathing and grip stay in the base layer. Retain a little of
+        // the recorded first cut, especially in the shoulder girdle.
+        for (i, (joint, target)) in body.q.iter_mut().zip(pose.q).enumerate() {
+            let capture = if melee.cut() == 1 && i < 9 {
+                0.12 * attack
+            } else {
+                0.
+            };
+            *joint = joint.slerp(target, weight * (1. - capture));
+        }
+        let mut hips = pose.hips;
+        hips.z *= 1. - 0.76 * motion.moving;
+        body.hips = body.hips.lerp(
+            hips,
+            weight * (1. - 0.42 * motion.moving * (1. - feet.dodge)),
+        );
+        feet
+    }
+}
+
+#[derive(Default)]
+pub struct Footwork {
+    stance: f64,
+    dodge: f64,
+    slide: V,
+    air: f64,
+}
+
+impl Footwork {
+    pub fn weight(&self) -> f64 {
+        self.stance.max(self.dodge)
+    }
+
+    pub fn target(
+        &self,
+        side: f64,
+        rest: V,
+        height: f64,
+        ankle: V,
+        pitch: f64,
+        weight: f64,
+    ) -> (V, f64, f64) {
+        let mut planted = V::new(
+            side * 0.205 * rest.y,
+            height,
+            rest.z + 0.176 * rest.y * side,
+        );
+        if self.dodge > 0. {
+            let lead = if self.slide.x.abs() > 0.35 {
+                self.slide.x
+            } else {
+                self.slide.z
+            };
+            let reach = if lead * side > 0. { 1. } else { -1. };
+            planted.z *= 1. - self.dodge;
+            planted.x *= 1. - 0.28 * self.dodge;
+            planted += self.slide * (reach * 0.245 * self.dodge);
+            planted.y += (0.11 - 0.045 * reach) * self.air * self.dodge;
+        }
+        let t = self.weight();
+        (
+            ankle.lerp(planted, t),
+            pitch * (1. - t),
+            weight + (1. - weight) * t,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::motion_bank::Clip;
+    use std::f64::consts::PI;
+
+    fn gear(name: &str) -> Rig {
+        let bytes = std::fs::read(format!("vesper/{name}.glb")).unwrap();
+        let size = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let data: serde_json::Value = serde_json::from_slice(&bytes[20..20 + size]).unwrap();
+        let nodes = data["nodes"].as_array().unwrap();
+        let offset = |name: &str| {
+            let node = nodes.iter().find(|n| n["name"] == name).unwrap();
+            V::from_array(std::array::from_fn(|i| {
+                node["translation"][i].as_f64().unwrap()
+            }))
+        };
+        Rig {
+            upper: [offset("right_elbow"), offset("left_elbow")],
+            fore: [offset("right_hand"), offset("left_hand")],
+            knuckle: offset("right_hand_middle_1"),
+            blade: offset("right_hand_index_1") - offset("right_hand_pinky_1"),
+            shield: nodes
+                .iter()
+                .any(|n| n["name"].as_str().unwrap_or("").starts_with("Shield_")),
+        }
+    }
+
+    fn sword(rig: &Rig, q: &[Q]) -> V {
+        let wrist = [0, 1, 2, 3, 6, 7, 8, 9]
+            .into_iter()
+            .fold(Q::IDENTITY, |a, i| a * q[i]);
+        wrist * rig.blade.normalize()
+    }
+
+    #[test]
+    fn equipment_faces_the_blow_and_the_cuts_cross_in_order() {
+        for name in ["kael", "lyra"] {
+            let rig = gear(name);
+            let guard = rig.guard(&Melee::default());
+            if name == "kael" {
+                assert!(rig.shield);
+                let elbow = [0, 1, 2, 3, 10, 11, 12]
+                    .into_iter()
+                    .fold(Q::IDENTITY, |a, i| a * guard.q[i]);
+                let normal = elbow * rig.fore[1].cross(rig.upper[1]).normalize();
+                assert!(normal.z > 0.95);
+            } else {
+                assert!(!rig.shield);
+                let edge = sword(&rig, &guard.q);
+                assert!(edge.x > 0.7 && edge.y > 0.45);
+            }
+            let edge = |stage, t| sword(&rig, &rig.cut(stage, t).q);
+            assert!(edge(1, 0.04).y < 0. && edge(1, 0.20).y > 0.75);
+            assert!(edge(2, 0.04).x > 0.5 && edge(2, 0.21).x < -0.8);
+            assert!(edge(3, 0.07).y > 0.7 && edge(3, 0.23).y < -0.4);
+            for (stage, t) in [(1, 0.118), (2, 0.126), (3, 0.15)] {
+                assert!(edge(stage, t).z > 0.8);
+            }
+        }
+    }
+
+    #[test]
+    fn chained_cuts_preserve_weapon_continuity_at_the_cooldown_boundary() {
+        for name in ["lyra", "kael"] {
+            let rig = gear(name);
+            let mut m = Melee::default();
+            let mut motion = Motion::default();
+            let mut previous = V::ZERO;
+            for frame in 0..=210 {
+                let stage = frame / 52 + 1;
+                let strike = frame % 52 == 0 && stage <= 3;
+                m.advance(
+                    Action {
+                        on_foot: true,
+                        combo: stage as u8,
+                        strike,
+                        ..Default::default()
+                    },
+                    1. / 120.,
+                );
+                motion.attack_time = (m.since_cut < 0.4).then_some(m.since_cut);
+                let mut pose = Clip::Guard.sample(0.);
+                rig.apply(&m, &motion, &mut pose);
+                assert!(pose.q.iter().all(|q| q.is_normalized()) && pose.hips.is_finite());
+                let tip = sword(&rig, &pose.q);
+                if strike && frame > 0 {
+                    assert!(tip.dot(previous) > 0.98);
+                }
+                previous = tip;
+            }
+            assert_eq!(m.cut(), 3);
+        }
+    }
+
+    #[test]
+    fn dodge_stays_facing_through_braking_and_releases_on_time() {
+        for direction in [PI / 2., -PI / 2., PI, 0.] {
+            let rig = gear("kael");
+            let mut state = Melee::default();
+            for f in 0..40 {
+                state.advance(
+                    Action {
+                        dashing: f < 10,
+                        on_foot: true,
+                        direction,
+                        ..Default::default()
+                    },
+                    1. / 60.,
+                );
+                let mut body = Clip::Idle.sample(0.);
+                let feet = rig.apply(&state, &Motion::default(), &mut body);
+                if f == 6 {
+                    let (a, _, weight) = feet.target(1., V::Y, 0.07, V::ZERO, 0., 0.);
+                    assert!(weight > 0.99 && a.y > 0.095);
+                    assert!(body.hips.dot(V::new(direction.sin(), 0., direction.cos())) > 0.06);
+                }
+                if f < 30 {
+                    assert!(state.evading());
+                }
+            }
+            assert!(!state.evading());
+        }
+    }
+
+    #[test]
+    fn sustained_feedback_creates_one_contact_and_leaving_foot_mode_resets_it() {
+        let mut m = Melee::default();
+        for step in 0..30 {
+            m.advance(
+                Action {
+                    on_foot: true,
+                    defense: 4,
+                    ..Default::default()
+                },
+                1. / 60.,
+            );
+            if step == 0 {
+                assert_eq!(m.contact(), Some((4, 0.)));
+            }
+        }
+        assert!(m.guarding() && m.brace() > 0.99 && m.contact().is_none());
+        m.advance(Action::default(), 1. / 60.);
+        assert!(!m.guarding() && m.brace() == 0.);
+    }
+}

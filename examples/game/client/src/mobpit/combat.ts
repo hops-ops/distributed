@@ -1,0 +1,52 @@
+import { BUTTON, type PlayerFields } from '#mobpit';
+import type { Sample } from '../shared/input.ts';
+
+// The low three bits are the travel mode. Flags like USING can share this byte.
+const MODE = 7;
+type Motion = Pick<PlayerFields, 'travel' | 'air' | 'dash' | 'cd' | 'dead'>;
+type Travel = { interact: boolean; dive: boolean; dash: boolean; sowing: number };
+
+/** Keep the camera's facing through a sidestep, including after E is released. */
+export function pitButtons(sample: Sample, body: Motion, first: boolean, explore: boolean, travel?: Travel): number {
+	const base = (first ? BUTTON.aim : 0) | (explore ? BUTTON.explore : 0);
+	// The room reserves bed one *without* a seed for guard. Planting always
+	// has a seed and owns the entire action frame, even with Shift held.
+	if (travel?.sowing) return base | travel.sowing;
+	const foot = (body.travel & MODE) === 0 && !body.dead;
+	const dash = (sample.alt || travel?.dash) && !travel?.interact;
+	const dodge = body.dash > 0 || (dash && body.cd <= 1);
+	// Preserve a held button in flight. The room ignores it but must see
+	// continuous pressure so landing cannot grant another timed parry.
+	const guard = foot && sample.guard && !travel?.interact && !travel?.dive;
+	const faceCamera = foot && !body.air && (guard || dodge);
+	return base | (sample.action ? BUTTON.attack : 0) | (sample.jump ? BUTTON.jump : 0) |
+		(dash ? BUTTON.dash : 0) | (faceCamera ? BUTTON.aim : 0) | (guard ? BUTTON.bedOne : 0) |
+		(travel?.interact ? BUTTON.interact : 0) | (travel?.dive ? BUTTON.dive : 0);
+}
+
+const cuts = ['', 'Rising cut', 'Return slash', 'Overhead finish'];
+const defenses = ['', 'Guard', 'Guard', 'Blocked', 'Parried', 'Evaded'];
+
+/** Only server-confirmed moves light the indicator. A parry window shows
+ * a ready guard until an actual hit has been turned aside. */
+export function combatIndicator(parent: HTMLElement) {
+	const cue = document.createElement('div');
+	cue.className = 'pit-combat';
+	cue.hidden = true;
+	cue.setAttribute('role', 'status');
+	cue.innerHTML = '<i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span></span>';
+	const label = cue.querySelector('span')!;
+	parent.append(cue);
+	let lastCombo = 0, lastDefense = 0;
+	return (me?: { combo?: number; defense?: number; dead: boolean }) => {
+		const defense = me?.dead ? 0 : me?.defense ?? 0;
+		const combo = me?.dead || defense ? 0 : me?.combo ?? 0;
+		if (lastCombo === combo && lastDefense === defense) return;
+		lastCombo = combo;
+		lastDefense = defense;
+		cue.hidden = !combo && !defense;
+		cue.dataset.combo = String(combo);
+		cue.dataset.defense = String(defense);
+		label.textContent = defenses[defense] || cuts[combo] || '';
+	};
+}

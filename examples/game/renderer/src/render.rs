@@ -145,10 +145,11 @@ impl PitRenderer {
         Ok(())
     }
 
-    /// Visible rigs, Kael, Lyra, moving, slashing, jumping, dashing and firing.
+    /// Visible rigs, Kael, Lyra, moving, slashing, jumping, dashing, firing,
+    /// each of the three sword cuts and guarding.
     #[wasm_bindgen(js_name = avatarStats)]
     pub fn avatar_stats(&self) -> Vec<u32> {
-        let mut stats = [0; 8];
+        let mut stats = [0; 12];
         for player in self
             .inner
             .borrow()
@@ -2501,9 +2502,12 @@ impl Inner {
             avatar.update(
                 self.gpu.scene_mut(),
                 &pose,
-                &entity,
-                body.motion.distance,
-                elapsed_ms.clamp(0., 100.) * 0.001,
+                avatar::Tick {
+                    entity: &entity,
+                    distance: body.motion.distance,
+                    dt: elapsed_ms.clamp(0., 100.) * 0.001,
+                    reduced: self.clock.reduced,
+                },
                 |dx, dy| {
                     let [x, y] = [entity.x + dx as f32, entity.y + dy as f32];
                     let [rx, ry] = [x, y].map(|v| (v / ROOM_SIZE).round() as i32);
@@ -3946,6 +3950,10 @@ struct Drawn {
     hp: f64,
     #[serde(default)]
     swing: u8,
+    #[serde(default)]
+    combo: u8,
+    #[serde(default)]
+    defense: u8,
     #[serde(default)]
     dash: u8,
     #[serde(default)]

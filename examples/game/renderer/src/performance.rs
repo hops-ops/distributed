@@ -180,7 +180,18 @@ impl Performance {
                     body.q[i] = body.q[i].slerp(slash.q[i], attack * weight);
                 }
             }
+        }
+        if self.death > 0. {
+            body.blend(
+                &Clip::Death.sample(self.death / Clip::Death.duration()),
+                self.falling(),
+            );
+        }
+    }
 
+    /// Apply reactions after the combat stance has posed the upper body.
+    pub fn react(&self, body: &mut Frame) {
+        if self.death == 0. {
             if self.flinch > 0. {
                 let hit = Clip::Hit.sample(1. - self.flinch);
                 let rest = Clip::Hit.sample(0.8);
@@ -190,12 +201,6 @@ impl Performance {
                 }
             }
             body.q[2] = Quaternion::from_rotation_x(-0.15 * self.recoil.powi(2)) * body.q[2];
-        }
-        if self.death > 0. {
-            body.blend(
-                &Clip::Death.sample(self.death / Clip::Death.duration()),
-                self.falling(),
-            );
         }
     }
 }
@@ -260,6 +265,7 @@ mod tests {
                 attack,
                 motion.attack_time.unwrap_or(0.),
             );
+            player.react(&mut body);
             assert!(body.hips.is_finite() && body.q.iter().all(|q| q.is_normalized()));
             match frame {
                 11 => assert!(player.active()[2] && attack > 0.5),

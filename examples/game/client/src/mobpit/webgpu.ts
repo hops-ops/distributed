@@ -29,6 +29,7 @@ import {
 	type PitInput
 } from '#mobpit';
 import { avatarIndex, avatarLoader } from './avatars.ts';
+import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { host, pitSession } from './host.ts';
@@ -336,6 +337,8 @@ type Drawn = {
 	dead: boolean;
 	hp: number;
 	swing?: number;
+	combo?: number;
+	defense?: number;
 	shot?: number;
 	dash?: number;
 	vz?: number;
@@ -400,6 +403,8 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		vz: player.vz,
 		dash: player.dash,
 		shot: player.shot,
+		combo: player.combo,
+		defense: player.defense,
 		swing: player.swing
 	};
 }
@@ -451,7 +456,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host ? undefined : 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
+		hint: host ? undefined : 'WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation.',
 		client,
 		...hudOptions
 	});
@@ -561,6 +566,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		}
 	});
 	if (habitats) panels.setSurvey(() => activeView?.chartSurvey() ?? '[]');
+	const showCombat = combatIndicator(panels.xpPanel);
 	stopBoards = panels.boards.stop;
 	const trauma = new Trauma({ x: 0.2, y: 0.14, roll: 0.05 });
 	const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -627,7 +633,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const signal = inputEvents.signal;
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), () => !!remounting || !!host?.paused()) : undefined;
-	const sampler = new InputSampler(window, () => !!host?.paused() || !!living?.browsing());
+	const sampler = new InputSampler(window, () => !!host?.paused() || !!living?.browsing() || !!remounting, 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
@@ -682,26 +688,21 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const travel = living?.sample();
 		if (sample.fire) fireQueued = true;
 		const move = cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
-		const first = view.view() === 'first';
+		const body = playerFields({ fields: client.predicted() ?? {} });
 		let input: PitInput = {
 			mx: toAxis(move.x),
 			my: toAxis(move.y),
-			buttons:
-				(sample.action ? BUTTON.attack : 0) | ((sample.alt || travel?.dash) && !travel?.interact ? BUTTON.dash : 0) |
-				(travel?.interact ? BUTTON.interact : 0) | (travel?.dive ? BUTTON.dive : 0) |
-				(sample.jump ? BUTTON.jump : 0) | (first ? BUTTON.aim : 0) | (field?.exploring() ? BUTTON.explore : 0),
+			buttons: pitButtons(sample, body, view.view() === 'first', !!field?.exploring(), travel),
 			yaw: view.aimYaw(),
 			pitch: view.aimPitch(),
 			shot: 0,
 			delayMs: 0
 		};
 		const now = performance.now();
-		if (travel?.sowing) {
-			input = { ...input, buttons: (input.buttons & (BUTTON.aim | BUTTON.explore)) | travel.sowing };
-		}
 		if (host?.paused() || travel?.sowing || living?.browsing()) fireQueued = false;
 		if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
-			const shot = pit.aimShot(input.yaw, input.pitch, compensated, first);
+			// AIM also determines eye vs hip origin for simultaneous shots.
+			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);
 			if (shot !== undefined) {
 				input = { ...input, ...shot.input, buttons: input.buttons | shot.input.buttons };
 				lastFireAt = now;
@@ -811,6 +812,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			if (mine && row.kind === 'player') {
 				displayed.interest = hello?.viewRadius ?? 0;
 				me = displayed;
+				if (me.defense === 4 && previous && previous.row.defense !== 4 && !reduceMotion.matches) trauma.add(0.24);
 			}
 			const x = displayed.rx * ROOM_SIZE + displayed.x;
 			const y = displayed.ry * ROOM_SIZE + displayed.y;
@@ -1027,6 +1029,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				: 'off (every neighbour a passive watcher)'
 		);
 		panels.update(now, rendered, me, first);
+		showCombat(me);
 		const ranged = pit.rangedStats;
 		hud.row(
 			'Ranged',

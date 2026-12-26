@@ -553,6 +553,12 @@ laser, **E** dash, **Q** jump, **V** first-person view, **O** debug
 overlay, **P** prediction, **G** server ghost (see the network panel
 under [Run](#run)).
 
+In [WebGPU melee combat](renderer/README.md#melee-combat), hold **Space**
+to chain three strikes. Face the attacker with the camera and hold **Shift**
+to guard, or press just before a slam to parry. Use **E** with a movement
+direction to dodge. The room resolves hits and carries combo and defense
+timers through doorways.
+
 **Jumping** is part of the predicted step: Mob Pit's state is the Arena
 capsule plus a height (`PitState`: `z`, `vz`; take-off 8.5 m/s, gravity
 24 m/s², ≈ 1.5 m up, ≈ 0.7 s in the air), predicted in WASM and
