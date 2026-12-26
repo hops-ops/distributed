@@ -90,8 +90,13 @@ export type GamePredictionOptions<TInput> = PredictorOptions<TInput> &
 		 * latency is hidden.
 		 */
 		handoffFrame?: (fields: EntityFields, from: string, to: string) => EntityFields | undefined;
-		/** Choose the last drawn pose (default) or the latest simulation endpoint for handoffFrame. */
-		handoffPose?: 'drawn' | 'predicted';
+		/**
+		 * Start from the last drawn pose (default) or the simulation endpoint
+		 * ('predicted'). For translated zone coordinates, 'interpolated' takes
+		 * the endpoint and keeps drawing the in-progress step during transfer.
+		 * With smoothSteps disabled it behaves like 'predicted'.
+		 */
+		handoffPose?: 'drawn' | 'predicted' | 'interpolated';
 		/**
 		 * Draw each predicted step as motion over its input interval
 		 * (fixed-timestep interpolation; default true). The controlled
@@ -227,7 +232,12 @@ export class GameClient<TInput = unknown> {
 	readonly #handedOff = new WeakMap<EntityReplica, number>();
 	/** Inputs cross independently of whether an avatar is available to draw. */
 	#carry:
-		| { zoneId: string; pose?: RenderedEntity; unsent: { input: TInput; dtMs: number }[] }
+		| {
+				zoneId: string;
+				pose?: RenderedEntity;
+				motion?: Predictor<TInput>;
+				unsent: { input: TInput; dtMs: number }[];
+			}
 		| undefined;
 	#closed = false;
 	/** The player's world position (`setPosition`): observed zones focus on it. */
@@ -429,7 +439,8 @@ export class GameClient<TInput = unknown> {
 		if (carry !== undefined) {
 			// Handoff in flight: keep predicting what is drawn.
 			if (carry.pose !== undefined) {
-				const fields = this.#predictor!.step(carry.pose.fields, input, dt);
+				carry.motion?.advance(input, dt, this.#scheduler.now());
+				const fields = carry.motion?.predicted() ?? this.#predictor!.step(carry.pose.fields, input, dt);
 				carry.pose = { ...carry.pose, fields };
 			}
 			if (!connection.canSendInput()) {
@@ -527,7 +538,10 @@ export class GameClient<TInput = unknown> {
 			}
 		}
 		const bridge = this.#carry?.pose ?? this.#handoffBridge;
-		if (this.#predictionEnabled && bridge !== undefined) out.push(bridge);
+		if (this.#predictionEnabled && bridge !== undefined) {
+			const fields = this.#carry?.motion?.current(now);
+			out.push(fields === undefined ? bridge : { ...bridge, fields });
+		}
 		this.#lastControlled = mine;
 		return out;
 	}
@@ -697,7 +711,7 @@ export class GameClient<TInput = unknown> {
 	#settleBridge(): void {
 		if (!this.#predictor?.active) return;
 		const pose = this.#carry?.pose;
-		if (pose !== undefined) this.#predictor.easeFrom(pose.fields, this.#scheduler.now());
+		if (pose !== undefined) this.#predictor.easeFrom(pose.fields, this.#scheduler.now(), this.#carry?.motion);
 		this.#carry = undefined;
 		this.#handoffBridge = undefined;
 	}
@@ -741,7 +755,9 @@ export class GameClient<TInput = unknown> {
 			? rendered(from, entity, true, true, fields)
 			: this.#carry?.pose;
 		const drawn = this.#lastControlled?.id === id ? this.#lastControlled : undefined;
-		const last = prediction?.handoffPose === 'predicted' ? simulated ?? drawn : drawn ?? simulated;
+		const sourceMotion = this.#carry?.motion ?? this.#predictor;
+		const endpoint = prediction?.handoffPose === 'predicted' || prediction?.handoffPose === 'interpolated';
+		const last = endpoint ? simulated ?? drawn : drawn ?? simulated;
 		this.#lastControlled = undefined;
 		if (id !== undefined) this.#handedOff.set(zone.replica, id);
 		if (last !== undefined) this.#handoffBridge = { ...last, stale: false };
@@ -757,7 +773,10 @@ export class GameClient<TInput = unknown> {
 				const unsent = (this.#predictor?.pending ?? [])
 					.filter((p) => p.seq > message.ackSeq)
 					.map(({ input, dtMs }) => ({ input, dtMs }));
-				this.#carry = { zoneId: to, pose, unsent };
+				const motion = pose !== undefined && prediction.handoffPose === 'interpolated' && prediction.smoothSteps !== false
+					? sourceMotion?.translated(pose.fields)
+					: undefined;
+				this.#carry = { zoneId: to, pose, motion, unsent };
 			}
 		}
 		this.#controlledOverride = undefined;

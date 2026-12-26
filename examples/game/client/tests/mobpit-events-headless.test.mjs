@@ -10,6 +10,8 @@
  * (normally four).
  */
 import assert from 'node:assert/strict';
+import { renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import { isMob } from '../src/generated/mobpit/index.ts';
@@ -18,7 +20,7 @@ import { DevApi } from '../src/shared/dev-api.ts';
 import { eventually, memoryStorage, until } from './helpers/demo-server.mjs';
 import { hunt, startPit } from './helpers/mobpit.mjs';
 
-test('a borough schedules a world event; its rooms feel it', { timeout: 600_000 }, async () => {
+test('a borough schedules a world event, affects its rooms and restores the event by object ID', { timeout: 600_000 }, async () => {
 	const server = await startPit('mobpit');
 	const clients = [];
 	try {
@@ -50,6 +52,47 @@ test('a borough schedules a world event; its rooms feel it', { timeout: 600_000 
 		await until(() => mobs() === layout.mobs.length, 3_000, 'the slain mob is back within seconds');
 		console.error(`back after ${Date.now() - killedAt} ms`);
 		assert.ok(Date.now() - killedAt < 3_500);
+
+		// A cold alarm on a large store may get a valid ID with no name.
+		// Exercise that activation deterministically, keeping the real worker,
+		// namespace and stored events. Only this temporary entry point changes.
+		clients.pop().close();
+		const wrapper = join(server.celld.project, 'build/worker');
+		renameSync(join(wrapper, 'shim.mjs'), join(wrapper, 'normal.mjs'));
+		writeFileSync(join(wrapper, 'shim.mjs'), `
+			export * from './normal.mjs';
+			export { default } from './normal.mjs';
+			import { BoroughCell as Borough } from './normal.mjs';
+			export class BoroughCell extends Borough {
+				constructor(state, env) {
+					if (state.id.equals(env.BOROUGH.idFromName('0.0'))) {
+						const id = env.BOROUGH.idFromString(state.id.toString());
+						if (id.name !== undefined) throw new Error('expected an unnamed id');
+						state = Object.create(state, { id: { value: id } });
+					}
+					super(state, env);
+				}
+			}
+		`);
+		await server.restartCelld();
+		const restored = await eventually(async () => {
+			const t = await pitApi.tiers('pit.0.0').catch(() => undefined);
+			return t?.boroughs.find((b) => b.borough === '0.0');
+		}, 15_000, 'unnamed borough reads its own stream');
+		// A slow restart can outlive the invasion. Require either its
+		// original timer or proof that the same cycle advanced.
+		if (Date.now() < w.eventUntilMs || restored.event === w.event) {
+			assert.equal(restored.event, w.event);
+			assert.equal(restored.eventUntilMs, w.eventUntilMs);
+		} else {
+			if (!restored.event) assert.equal(restored.eventUntilMs, 0);
+			const next = restored.event ? restored : await eventually(async () => {
+				const t = await pitApi.tiers('pit.0.0');
+				return t.boroughs.find((b) => b.borough === '0.0' && b.event);
+			}, 45_000, 'the recovered borough schedules its next event');
+			assert.ok(['frenzy', 'blessing'].includes(next.event));
+			assert.ok(next.eventUntilMs > w.eventUntilMs);
+		}
 	} finally {
 		for (const c of clients) c.close();
 		await server.stop();

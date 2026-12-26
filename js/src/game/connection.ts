@@ -189,6 +189,7 @@ type Attempt = {
 	socket: GameSocket;
 	mode: 'fresh' | 'resume';
 	welcomed: boolean;
+	helloNear?: boolean;
 	ticket: string;
 	token: string;
 	redirect?: string;
@@ -572,6 +573,7 @@ export class GameConnection {
 		}
 		socket.onopen = () => {
 			if (this.#attempt !== attempt) return;
+			attempt.helloNear = this.#near;
 			this.#send({
 				type: 'Hello',
 				protocolVersion: GAME_PROTOCOL_VERSION,
@@ -579,7 +581,7 @@ export class GameConnection {
 				capabilities: this.#options.capabilities ?? 0,
 				ticket,
 				reconnectToken: token,
-				near: this.#near
+				near: attempt.helloNear
 			});
 		};
 		socket.onmessage = (event) => {
@@ -695,6 +697,11 @@ export class GameConnection {
 		this.#frozen = false;
 		this.clock.reset();
 		this.clock.seed(welcome.serverTime, this.#scheduler.now());
+		// The player can leave a doorway while this observer is joining.
+		// Reconcile before open listeners can change proximity again.
+		if (welcome.role === 'observer' && attempt.helloNear !== this.#near) {
+			this.#send({ type: 'Near', near: this.#near });
+		}
 		this.#setState('open');
 		this.#focusSent = undefined;
 		this.#sendFocus();

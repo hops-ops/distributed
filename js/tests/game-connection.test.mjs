@@ -127,6 +127,27 @@ test('an observer says it is near in Hello and with Near, without reconnecting',
 	player.close();
 });
 
+test('an observer reconciles changes of proximity between Hello and Welcome', async () => {
+	for (const [initial, changes] of [[true, [false]], [false, [true]], [true, [false, true]]]) {
+		const network = new FakeNetwork();
+		const { conn } = connection(network, new FakeScheduler(), { role: 'observer', near: initial });
+		const joined = conn.connect();
+		await flush();
+		const server = network.last();
+		assert.equal(server.lastHello.near, initial);
+		for (const near of changes) conn.setNear(near);
+		assert.equal(server.inbox.length, 1, 'only Hello until admission');
+		server.send(welcome({ zoneId: server.zoneId, role: 'observer' }));
+		await joined;
+		const near = changes.at(-1);
+		assert.deepEqual(
+			server.inbox.filter((m) => m.type === 'Near'),
+			near === initial ? [] : [{ type: 'Near', near }]
+		);
+		conn.close();
+	}
+});
+
 test('an observer sends Focus throttled, and again after a reconnect', async () => {
 	const network = new FakeNetwork();
 	const scheduler = new FakeScheduler();

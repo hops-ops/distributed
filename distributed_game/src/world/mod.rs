@@ -31,6 +31,7 @@
 
 pub mod allocation;
 pub mod barrier;
+pub mod chunk_grid;
 #[cfg(feature = "cell")]
 #[allow(missing_docs)]
 pub mod content_rollout;
@@ -59,6 +60,10 @@ pub use allocation::{
     ZoneAllocationStore, ZoneCreateError,
 };
 pub use barrier::{BarrierMode, FreezeState, StalePolicy};
+pub use chunk_grid::{
+    BorderHandoff, ChunkCoord, ChunkFollow, ChunkGrid, ChunkGridError, DEFAULT_HYSTERESIS,
+    DEFAULT_OBSERVE_RADIUS,
+};
 pub use directory::{HashRing, HostAddr, StaticDirectory, ZoneDirectory};
 #[cfg(feature = "lease")]
 pub use ownership::FencedLeaseOwnership;

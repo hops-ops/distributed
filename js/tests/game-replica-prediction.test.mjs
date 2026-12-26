@@ -142,6 +142,33 @@ test('ease blends the divergence out over time while snap jumps', () => {
 	assert.equal(ce.resolved.hp, 'replace');
 });
 
+test('a translated step retains the original correction clock unless the new pose teleports', () => {
+	const policy = { mode: 'ease', durationMs: 200, snapAbove: 3 };
+	const source = boundPredictor(policy);
+	source.record(1, 10, 100);
+	source.reconcile(1, { ...source.predicted(), x: 0 }, 0);
+	source.record(2, 20, 100, 50);
+	const pose = { ...source.predicted(), x: -8 };
+	const motion = source.translated(pose);
+	assert.deepEqual(motion.pending, [], 'the connection is the only owner of replay');
+	source.bind(undefined);
+	close(motion.current(75).x, -8.875, 1e-9);
+	for (const error of [0, 1e-7, 9]) {
+		const destination = boundPredictor(policy);
+		destination.bind(4, ARENA_SCHEMA.byId.get(1), { ...pose, x: pose.x + error });
+		destination.easeFrom(pose, 100, motion);
+		if (error === 9) {
+			close(destination.current(100).x, 1, 1e-9);
+			assert.deepEqual(destination.visualError(100), {});
+		} else {
+			close(destination.current(100).x, -8.5, 1e-6);
+			close(destination.current(150).x, -7.75, 1e-6);
+			close(destination.current(200).x, -8, 1e-6);
+			assert.deepEqual(destination.visualError(200), {});
+		}
+	}
+});
+
 test('ease with snapAbove: a small error eases, a teleport cuts', () => {
 	const near = boundPredictor({ mode: 'ease', durationMs: 200, snapAbove: 3 });
 	const far = boundPredictor({ mode: 'ease', durationMs: 200, snapAbove: 3 });

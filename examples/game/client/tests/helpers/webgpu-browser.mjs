@@ -1,9 +1,11 @@
 /** Browser-only renderer checks share the real Mob Pit test services and a Vite proxy. */
+import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { fileURLToPath } from 'node:url';
 import { freePort } from './celld.mjs';
 import { startPit } from './mobpit.mjs';
+import { webGpuArgs } from './webgpu-launch.mjs';
 
 const CLIENT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -27,14 +29,15 @@ export async function startBrowserPit() {
 			}
 		}
 		await vite.listen();
-		const args = ['--enable-unsafe-webgpu'];
-		if (process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1') args.push('--use-gl=angle', '--use-angle=swiftshader');
 		browser = await chromium.launch({
 			channel: 'chromium',
 			executablePath: process.env.MOBPIT_CHROMIUM,
 			headless: true,
-			args
+			args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
 		});
+		browser.on('context', context => context.on('console', message => {
+			if (message.text().includes('Mob Pit WebGPU renderer failed')) console.warn(message.text());
+		}));
 		const url = `http://127.0.0.1:${port}`;
 		return {
 			server,
@@ -60,13 +63,58 @@ export async function startBrowserPit() {
 	}
 }
 
+// Hold the target's Welcome and subsequent messages in order. Playwright's
+// routeWebSocket also wraps unrelated observers. A fast handoff can close one
+// before the relay opens it, then the relay delivers into a closed socket.
+// Keep native sockets and intercept only the chosen room's incoming events.
+function holdRoomMessages({ zone, ms, nextOnly }) {
+	window.WebSocket = new Proxy(window.WebSocket, {
+		construct(NativeSocket, args, newTarget) {
+			const socket = Reflect.construct(NativeSocket, args, newTarget);
+			if (new URL(socket.url).pathname !== `/zones/${zone}`) return socket;
+			if (nextOnly) window.WebSocket = NativeSocket;
+
+			const inbox = [];
+			let timer;
+			function detach() {
+				clearTimeout(timer);
+				socket.removeEventListener('message', hold);
+				socket.removeEventListener('close', detach);
+			}
+			function release() {
+				detach();
+				for (const frame of inbox) {
+					// A handler may retire the session during the flush.
+					if (socket.readyState !== NativeSocket.OPEN) break;
+					socket.dispatchEvent(new MessageEvent('message', frame));
+				}
+			}
+			function hold(event) {
+				event.stopImmediatePropagation();
+				inbox.push({ data: event.data, origin: event.origin });
+				if (inbox.length === 1) timer = setTimeout(release, ms);
+			}
+			socket.addEventListener('message', hold);
+			socket.addEventListener('close', detach);
+			return socket;
+		}
+	});
+}
+
+export async function delayRoomAdmission(page, zone, ms, { nextOnly = false } = {}) {
+	const options = { zone, ms, nextOnly };
+	if (nextOnly) await page.evaluate(holdRoomMessages, options);
+	else await page.addInitScript(holdRoomMessages, options);
+}
+
 /** Separate contexts are separate players, even when both renderer pages use localhost. */
-export async function openPit(harness, renderer, name, zone, params = {}) {
-	const page = await harness.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+export async function openPit(harness, renderer, name, zone, params = {}, beforeNavigation, pageOptions = {}) {
+	const page = await harness.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, ...pageOptions });
 	const errors = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	const path = renderer === 'webgpu' ? '/mobpit/webgpu/' : '/mobpit/';
 	const query = new URLSearchParams({ name, zone, ...params });
+	await beforeNavigation?.(page);
 	await page.goto(`${harness.url}${path}?${query}`);
 	await page.waitForFunction(
 		() =>
@@ -83,4 +131,26 @@ export async function openPit(harness, renderer, name, zone, params = {}) {
 		throw new Error(`Requested ${renderer} renderer did not start`);
 	}
 	return { page, errors };
+}
+
+export async function alignWithDoorway(page, timeout = 10_000) {
+	const y = () => page.evaluate(() => window.mobpit.pit.me().fields.y);
+	// The two rooms share a clear east-west lane along y=0.
+	// A fixed key pulse can fall entirely between frames on a software GPU.
+	// Hold until the player reaches or crosses the centre, then let braking settle.
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const start = await y();
+		if (Math.abs(start) <= 0.55) break;
+		const key = start > 0 ? 'KeyS' : 'KeyW';
+		await page.keyboard.down(key);
+		try {
+			await page.waitForFunction(sign => sign * window.mobpit.pit.me().fields.y <= 0.55,
+				Math.sign(start), { timeout });
+		} finally {
+			await page.keyboard.up(key);
+		}
+		await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+	}
+	const offset = await y();
+	assert.ok(Math.abs(offset) <= 1.5, `aligned with clear lane, y=${offset}`);
 }

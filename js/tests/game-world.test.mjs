@@ -629,6 +629,77 @@ test('a predicted handoff carries the simulation endpoint and respects the displ
 	assert.deepEqual(client.render().map((e) => e.key), ['z1:1']);
 });
 
+function expectCrossingX(client, drawn, predicted) {
+	const entities = client.render().filter((e) => e.predicted);
+	assert.equal(entities.length, 1);
+	const actual = entities[0].fields.x;
+	assert.ok(Math.abs(actual - drawn) < 0.001, `drew ${actual}, expected ${drawn}`);
+	assert.ok(Math.abs(client.predicted().x - predicted) < 0.001);
+}
+
+for (const delayed of [false, true]) {
+	test(`translated steps continue across handoff, delayed welcome = ${delayed}`, async (t) => {
+		const { client, scheduler, zone, transfer, inputs } = crossingHarness(t, { handoffPose: 'interpolated' });
+		await client.connect('z1');
+		zone('z1').send(delta({ creates: [avatar(1, 9)] }));
+		client.sendInput(2, 100);
+		await scheduler.advance(25);
+		expectCrossingX(client, 9.5, 11);
+		transfer('z1', 'z2', 0);
+		await scheduler.advance(10);
+		expectCrossingX(client, -0.3, 1);
+		if (delayed) {
+			await scheduler.advance(65);
+			expectCrossingX(client, 1, 1);
+			client.sendInput(2, 100);
+			await scheduler.advance(25);
+			expectCrossingX(client, 1.5, 3);
+		}
+		zone('z2').send(welcome({ zoneId: 'z2' }));
+		const x = delayed ? 3 : 1;
+		assert.deepEqual(inputs('z2'), delayed ? [[1, 2], [2, 2]] : [[1, 2]]);
+		zone('z2').send(delta({ ackSeq: delayed ? 2 : 1, creates: [avatar(1, x)] }));
+		expectCrossingX(client, delayed ? 1.5 : -0.3, x);
+		await scheduler.advance(20);
+		expectCrossingX(client, delayed ? 1.9 : 0.1, x);
+		await scheduler.advance(delayed ? 55 : 45);
+		expectCrossingX(client, x, x);
+	});
+}
+
+test('a forwarded step survives two translations and eases only the destination error', async (t) => {
+	const { client, scheduler, zone, transfer, inputs } = crossingHarness(t, { handoffPose: 'interpolated' });
+	await client.connect('z1');
+	zone('z1').send(delta({ creates: [avatar(1, 9)] }));
+	client.sendInput(12, 100);
+	transfer('z1', 'z2', 0);
+	await scheduler.advance(10);
+	zone('z2').send(welcome({ zoneId: 'z2' }));
+	transfer('z2', 'z3', 0);
+	await scheduler.advance(15);
+	expectCrossingX(client, -8, 1);
+	zone('z3').send(welcome({ zoneId: 'z3' }));
+	assert.deepEqual(inputs('z3'), [[1, 12]]);
+	zone('z3').send(delta({ ackSeq: 1, creates: [avatar(1, 2)] }));
+	expectCrossingX(client, -8, 2);
+	await scheduler.advance(50);
+	expectCrossingX(client, -1.5, 2);
+	await scheduler.advance(50);
+	expectCrossingX(client, 2, 2);
+});
+
+test('interpolated handoff honors disabled step smoothing', async (t) => {
+	const { client, scheduler, zone, transfer } = crossingHarness(t, { handoffPose: 'interpolated', smoothSteps: false });
+	await client.connect('z1');
+	zone('z1').send(delta({ creates: [avatar(1, 9)] }));
+	client.sendInput(2, 100);
+	transfer('z1', 'z2', 0);
+	await scheduler.advance(10);
+	expectCrossingX(client, 1, 1);
+	client.sendInput(2, 100);
+	expectCrossingX(client, 3, 3);
+});
+
 test('a late control event releases the bridge and respects earlier acknowledgements', async (t) => {
 	const { client, scheduler, zone, transfer, inputs } = crossingHarness(t, { controlledEntity: undefined });
 	await client.connect('z1');

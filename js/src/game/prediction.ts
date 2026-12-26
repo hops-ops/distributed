@@ -148,21 +148,66 @@ export class Predictor<TInput> {
 	}
 
 	/**
+	 * Continue a step across a translated zone boundary. Only motion moves
+	 * to the new frame. The connection owns acknowledgements and replay.
+	 */
+	translated(endpoint: EntityFields): Predictor<TInput> {
+		const motion = new Predictor(this.#options);
+		motion.#kind = this.#kind;
+		motion.#predicted = { ...endpoint };
+		motion.#blend = this.#translatedBlend(endpoint);
+		motion.#offsets = new Map(this.#offsets);
+		return motion;
+	}
+
+	/** Shift the start and end together, retaining the original step clock. */
+	#translatedBlend(endpoint: EntityFields): Blend | undefined {
+		const blend = this.#blend;
+		const previous = this.#predicted;
+		const kind = this.#kind;
+		if (blend === undefined || previous === undefined || kind === undefined) return undefined;
+		const from: Record<string, FieldValue> = { ...endpoint };
+		for (const [name, value] of Object.entries(blend.from)) {
+			const was = previous[name];
+			const next = endpoint[name];
+			if (typeof value !== 'number' || typeof was !== 'number' || typeof next !== 'number') continue;
+			const angle = kind.fields.some((f) => f.name === name && f.type === 'angle');
+			from[name] = angle ? wrapAngle(value + angleDelta(was, next)) : value + (next - was);
+		}
+		return { ...blend, from };
+	}
+
+	/**
 	 * Show `shown` now and ease into the prediction (each `ease` field by its
 	 * policy), e.g. what was drawn before a handoff rebound the entity.
 	 */
-	easeFrom(shown: EntityFields, now: number): void {
+	easeFrom(shown: EntityFields, now: number, motion?: Predictor<TInput>): void {
 		const predicted = this.#predicted;
 		const kind = this.#kind;
 		if (predicted === undefined || kind === undefined) return;
 		const epsilon = this.#options.epsilon ?? 1e-6;
 		const cut = this.#teleported(shown, predicted);
+		// Transit can end partway through a step. Keep the rest of that
+		// step separate from any actual difference the authority returned.
+		if (motion !== undefined && !cut) this.#blend = motion.#translatedBlend(predicted);
+		const before = motion?.current(now) ?? shown;
+		const after = motion === undefined ? predicted : this.#blendedFrom(predicted, now);
 		for (const field of kind.fields) {
 			const policy = this.#policy(field.name);
-			const from = shown[field.name];
-			const to = predicted[field.name];
+			const from = before[field.name];
+			const to = after[field.name];
 			if (policy.mode !== 'ease' || typeof from !== 'number' || typeof to !== 'number') continue;
+			const was = shown[field.name];
+			const next = predicted[field.name];
 			const angle = field.type === 'angle';
+			if (!cut && motion !== undefined && typeof was === 'number' && typeof next === 'number'
+				&& Math.abs(angle ? angleDelta(was, next) : next - was) <= epsilon) {
+				// Acknowledging the same step must not restart a running ease.
+				const offset = motion.#offsets.get(field.name);
+				if (offset !== undefined) this.#offsets.set(field.name, offset);
+				else this.#offsets.delete(field.name);
+				continue;
+			}
 			const value = angle ? -angleDelta(from, to) : from - to;
 			const duration = policy.durationMs ?? 100;
 			if (Math.abs(value) > epsilon && duration > 0 && !cut) {
@@ -210,6 +255,11 @@ export class Predictor<TInput> {
 		this.#pending.push({ seq, input, dtMs });
 		const max = this.#options.maxPending ?? 256;
 		if (this.#pending.length > max) this.#pending.splice(0, this.#pending.length - max);
+		this.advance(input, dtMs, now);
+	}
+
+	/** Advance a pose without adding an input to the connection's replay queue. */
+	advance(input: TInput, dtMs: number, now?: number): void {
 		if (this.#predicted !== undefined) {
 			const shown = now === undefined ? undefined : this.#blended(now);
 			this.#predicted = this.#step(this.#predicted, input, dtMs);
@@ -227,7 +277,6 @@ export class Predictor<TInput> {
 		if (authoritative === undefined || this.#kind === undefined) return undefined;
 		const before = this.#predicted === undefined ? undefined : this.current(now);
 		const previous = this.#predicted;
-		const blend = this.#blend;
 		this.#authoritative = { ...authoritative };
 
 		let rebased: Record<string, FieldValue> = { ...authoritative };
@@ -241,19 +290,7 @@ export class Predictor<TInput> {
 		// Keep the step's motion: shift its start by the correction, so only
 		// the error itself is eased (dropping the blend would stall the entity
 		// for the rest of the step on every Delta).
-		if (blend !== undefined && previous !== undefined && !cut) {
-			const from: Record<string, FieldValue> = { ...rebased };
-			for (const [name, value] of Object.entries(blend.from)) {
-				const was = previous[name];
-				const next = rebased[name];
-				if (typeof value !== 'number' || typeof was !== 'number' || typeof next !== 'number') continue;
-				const angle = this.#kind.fields.some((f) => f.name === name && f.type === 'angle');
-				from[name] = angle ? wrapAngle(value + angleDelta(was, next)) : value + (next - was);
-			}
-			this.#blend = { ...blend, from };
-		} else {
-			this.#blend = undefined;
-		}
+		this.#blend = cut ? undefined : this.#translatedBlend(rebased);
 		const after = this.#blendedFrom(rebased, now);
 		for (const field of this.#kind.fields) {
 			const name = field.name;

@@ -640,7 +640,38 @@ where
         let name = state.id().name().ok_or_else(|| {
             RepositoryError::Model("aggregate cells require a named Durable Object".into())
         })?;
-        let shard = StreamIdentity::new(A::aggregate_type(), name)?;
+        Self::open_snapshot_cell(
+            state,
+            frequency,
+            StreamIdentity::new(A::aggregate_type(), name)?,
+        )
+    }
+
+    /// Open a snapshotting cell in its bound Durable Object namespace.
+    ///
+    /// A cold alarm may arrive without the original object name. Only an
+    /// existing, exclusive event stream can then supply a candidate. Verify
+    /// the candidate against the runtime-issued object ID before opening the
+    /// store. An empty, foreign or multi-stream store cannot supply a name.
+    #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
+    pub fn from_state_with_snapshots_in(
+        state: worker::State,
+        frequency: u64,
+        namespace: &worker::ObjectNamespace,
+    ) -> Result<Self, RepositoryError> {
+        if state.id().name().is_some() {
+            return Self::from_state_with_snapshots(state, frequency);
+        }
+        let shard = super::sql_store::recover_named_stream(&state, namespace, A::aggregate_type())?;
+        Self::open_snapshot_cell(state, frequency, shard)
+    }
+
+    #[cfg(all(feature = "cloudflare-workers", target_arch = "wasm32"))]
+    fn open_snapshot_cell(
+        state: worker::State,
+        frequency: u64,
+        shard: StreamIdentity,
+    ) -> Result<Self, RepositoryError> {
         let storage = worker::send::SendWrapper::new(state.storage());
         let store = CellStreamStore::from_state(state, shard.clone())?;
         Ok(Self {
