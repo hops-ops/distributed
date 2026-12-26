@@ -96,7 +96,7 @@ fn thermal_palette() -> Vec<Arc<Material>> {
         .collect()
 }
 
-fn geometry(mesh: WorldMesh) -> Result<Arc<BufferGeometry>, String> {
+pub(super) fn geometry(mesh: WorldMesh) -> Result<Arc<BufferGeometry>, String> {
     let uv = crate::architecture::facade_uv(&mesh);
     let mut g = mesh_from(mesh.positions, uv, mesh.indices)?;
     set_colors(&mut g, mesh.colors)?;

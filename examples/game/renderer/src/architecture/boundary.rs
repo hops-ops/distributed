@@ -145,7 +145,8 @@ pub(super) fn gate(ctx: &PitRoomContext, edge: u8) -> Option<(Point, f32, u8, Ga
     // A framed river prospect is a regional landmark in its own right.
     // Deep marine openings and wild ridges otherwise stay mostly bare.
     let roll = grid::unit(grid::hash32(key ^ 151));
-    let kind = if river > 0.38 && sea < 0.38 {
+    let drawn = |room| game_sim::mobpit::wonders::look(ctx.seed, room).is_some();
+    let kind = if drawn(owner) || drawn(neighbor) || (river > 0.38 && sea < 0.38) {
         GateKind::Arch
     } else if sea > 0.38 {
         (roll < 0.10).then_some(GateKind::Arch)?

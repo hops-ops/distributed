@@ -2,16 +2,25 @@
 use super::*;
 use crate::{actors, architecture};
 use distributed_game_three::three_rs_wasm::material::{Filter, MeshStandardMaterial, Wrapping};
+use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
 use distributed_game_three::wgpu;
+use distributed_game_world::architecture::Surface;
 use distributed_game_world::horizon;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
 
-const FIELD_BYTES: usize =
-    size_of::<atmosphere::Snapshot>() + size_of::<crate::region::Swatches>() + deposits::SIZE;
+const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
+    + size_of::<crate::region::Swatches>()
+    + tracks::PRINTS * 16
+    + size_of::<Caves>()
+    + size_of::<[f32; 4]>()
+    + deposits::SIZE;
 
 mod verge;
 use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_SLOTS};
+
+/// Up to four caves around the hero, as climate.wgsl reads them.
+pub(super) type Caves = [[f32; 4]; 8];
 
 mod deposits;
 mod storm;
@@ -34,10 +43,22 @@ pub(super) struct Environment {
     pub reef: reef::ReefRenderer,
     pub style: Option<distributed_game_world::architecture::BuildingStyle>,
     pub cold: f32,
+    /// Strength of the aurora and of glowing plankton at the viewer.
+    pub wonder: [f32; 4],
+    pub caves: Caves,
     pub fire: fire::Flames,
     pub wildfire: wildfire::Wildfire,
     pub magma: magma::Magma,
     pub foundry_fx: foundry::FoundryFx,
+    pub star: star::StarFx,
+    pub looks: look::Looks,
+    pub wood: wood::Wood,
+    pub temple: temple::Temple,
+    pub grotto: grotto::Grotto,
+    /// Whether the hero is down in the temple, out of the weather.
+    pub below: bool,
+    pub vista: vista::Vista,
+    pub tracks: tracks::Tracks,
     pub finishes: finishes::Finishes,
     field: GpuBuffer,
     verge: GpuBuffer,
@@ -94,8 +115,9 @@ async fn dome(
     )
     .map_err(|e| e.to_string())?;
     let source = format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         include_str!("climate.wgsl"),
+        include_str!("aurora.wgsl"),
         clouds::PANORAMA,
         ranges(3),
         include_str!("sky.wgsl")
@@ -186,9 +208,17 @@ impl Environment {
         let maps = surface::substrate(0x5eeda111);
         let mut ground = MeshStandardMaterial::default();
         ground.properties.vertex_colors = true;
-        ground.properties.map = Some(tile(maps.pigment)?);
-        ground.normal_map = Some(tile(maps.normals)?);
-        let orm = tile(maps.orm)?;
+        // Six tiles to a room, laid out by the ground's second coordinates.
+        // The first ones name its rock.
+        let paint = |data| -> Result<Arc<Texture>, String> {
+            let mut texture = Arc::unwrap_or_clone(tile(data)?);
+            texture.tex_coord = 1;
+            texture.repeat = Vector2::new(6., 6.);
+            Ok(Arc::new(texture))
+        };
+        ground.properties.map = Some(paint(maps.pigment)?);
+        ground.normal_map = Some(paint(maps.normals)?);
+        let orm = paint(maps.orm)?;
         ground.metallic_roughness_map = Some(Arc::clone(&orm));
         ground.occlusion_map = Some(orm);
         let clouds = clouds::Clouds::new(gpu).await?;
@@ -207,13 +237,15 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
         let bank = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             distributed_game_world::grass::CANOPY,
             water::SHORE_SHADER,
             include_str!("fire_ground.wgsl"),
             include_str!("grass/verge.wgsl"),
-            include_str!("soil.wgsl")
+            include_str!("stone.wgsl"),
+            include_str!("soil.wgsl"),
+            include_str!("vista.wgsl")
         );
         let gravel = gpu
             .renderer()
@@ -223,8 +255,12 @@ impl Environment {
             ShaderProgram::with_surface_texture_types(
                 gpu.renderer(),
                 &bank,
-                include_str!("sediment.wgsl"),
-                "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
+                concat!(
+                    include_str!("cavern.wgsl"),
+                    "\n",
+                    include_str!("sediment.wgsl")
+                ),
+                include_str!("vista_near.wgsl"),
                 &[&field, &water.shore_buffer, &wildfire.scorch, &verge],
                 &[
                     (&gravel.view, &gravel.sampler),
@@ -241,6 +277,13 @@ impl Environment {
             .await
             .map_err(|e| e.to_string())?,
         ));
+        let depth = "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
+            fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}";
+        ground.properties.shadow_program = Some(Arc::new(
+            ShadowProgram::new(gpu.renderer(), depth)
+                .await
+                .map_err(|e| e.to_string())?,
+        ));
         // Visible and depth passes consume the same pose attributes and
         // 16 per-draw constants. No vertex buffer is recreated for a step.
         let mut armor = MeshStandardMaterial::default();
@@ -256,8 +299,12 @@ impl Environment {
         let program = ShaderProgram::with_surface(
             gpu.renderer(),
             &shader,
-            include_str!("armor-surface.wgsl"),
-            "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
+            concat!(
+                include_str!("cavern.wgsl"),
+                "\n",
+                include_str!("armor-surface.wgsl")
+            ),
+            "fn transform_output(c:vec4<f32>)->vec4<f32>{return cave_air(c);}",
             &[&field],
             &[],
         )
@@ -312,10 +359,20 @@ impl Environment {
         Ok(Self {
             actors: HashMap::new(),
             foundry_fx: foundry::FoundryFx::new(gpu).await?,
+            tracks: tracks::Tracks::default(),
+            looks: look::Looks::new(gpu, &field).await?,
+            wood: wood::Wood::new(gpu, &field).await?,
+            temple: temple::Temple::new(gpu, &field).await?,
+            grotto: grotto::Grotto::new(gpu, &field).await?,
+            below: false,
+            vista: vista::Vista::new(gpu, &field).await?,
+            star: star::StarFx::new(gpu, &field, &clouds.atlas, &relief).await?,
             cascades,
             reef: reef::ReefRenderer::new(gpu, &field).await?,
             style: None,
             cold: 0.,
+            wonder: [0.; 4],
+            caves: Default::default(),
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
@@ -503,6 +560,7 @@ impl Environment {
             game_sim::mobpit::drainage::BASIN.level(),
         ];
         self.cycle.write(&mut values);
+        values[14] = self.wonder;
         let eye = gpu
             .scene()
             .get(gpu.camera_node())
@@ -528,7 +586,19 @@ impl Environment {
             .advance(gpu, self.submerged, origin, eye, dt)?;
         let mut bytes = [0; FIELD_BYTES];
         let region = self.finishes.region.unwrap_or_default();
-        let uniforms = values.iter().chain(&region).flatten();
+        self.tracks.advance(dt);
+        let prints = self
+            .tracks
+            .uniforms(origin)
+            .chain(std::iter::repeat([0.; 4]));
+        let uniforms = values
+            .iter()
+            .chain(&region)
+            .copied()
+            .chain(prints.take(tracks::PRINTS))
+            .chain(self.caves)
+            .chain([self.wood.near])
+            .flatten();
         for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
             dst.copy_from_slice(&v.to_le_bytes());
         }
@@ -538,10 +608,12 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         self.cover
             .advance(gpu, dt_ms, wind, &self.air, self.cycle.season)?;
-        gpu.scene_mut()
+        let sky = gpu
+            .scene_mut()
             .get_mut(self.sky)
-            .map_err(|e| e.to_string())?
-            .position = eye;
+            .map_err(|e| e.to_string())?;
+        sky.position = eye;
+        sky.visible = !self.below;
         Ok(())
     }
 
@@ -719,7 +791,7 @@ impl Environment {
             ctx,
             trees,
             (scars, self.cycle.plant_season()),
-            self.finishes.rock(),
+            [self.finishes.rock(), Arc::clone(&self.wood.tree)],
             &mut self.rain,
         )?;
         let mut radiance: Vec<f32> = structures
@@ -749,6 +821,14 @@ impl Environment {
             }
         }
         let mut uv = architecture::facade_uv(&structures);
+        let upland = game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y));
+        let points = structures.positions.as_chunks::<3>().0;
+        let uvs = uv.as_chunks_mut::<2>().0.iter_mut();
+        for ((uv, &[x, _, y]), surface) in uvs.zip(points).zip(&structures.materials) {
+            if *surface == Surface::Rock {
+                *uv = strata::code(strata::rock(&upland, layout.biome, x, y));
+            }
+        }
         architecture::windows::project_windows(&structures, &mut uv, &mut radiance);
         dressing.project(&mut centers);
         let mut stone = mesh_from(structures.positions, uv, structures.indices)?;

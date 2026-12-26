@@ -14,7 +14,7 @@ const DEMOS = ['mobpit', 'leaderboard'];
 // require the three-rs wasm artifact. Dev still serves mobpit/webgpu/index.html
 // from disk. Set WEBGPU=1 to include it in `vite build`.
 const webgpu = process.env.WEBGPU === '1';
-const PAGES = webgpu ? [...DEMOS, 'mobpit/webgpu', 'three-scene', 'guide'] : DEMOS;
+const PAGES = webgpu ? [...DEMOS, 'mobpit/webgpu', 'three-scene', 'guide', 'shaders'] : DEMOS;
 const server = process.env.GAME_DEMOS_SERVER ?? 'http://127.0.0.1:2567';
 
 export default defineConfig({

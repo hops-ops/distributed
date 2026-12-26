@@ -95,14 +95,18 @@ export function worldOf(entity: RenderedEntity): { x: number; y: number } | unde
 /**
  * The own player's predicted fields re-expressed in the next room's frame
  * (the same world point): lets the SDK keep predicting through a doorway
- * handoff instead of holding the player still (`handoffFrame`).
+ * handoff instead of holding the player still (`handoffFrame`). A portal
+ * leads to the same place one map further along x, where the ground stands
+ * `rise` metres higher.
  */
-export function pitHandoffFrame(fields: EntityFields, from: string, to: string): EntityFields | undefined {
+export function pitHandoffFrame(fields: EntityFields, from: string, to: string, rise = 0): EntityFields | undefined {
 	const a = parseRoom(from);
 	const b = parseRoom(to);
 	const { x, y } = fields as { x?: unknown; y?: unknown };
 	if (a === undefined || b === undefined || typeof x !== 'number' || typeof y !== 'number') return undefined;
-	return { ...fields, x: x + (a[0] - b[0]) * ROOM_SIZE, y: y + (a[1] - b[1]) * ROOM_SIZE };
+	const maps = Math.round((a[0] - b[0]) / pit.PIT_WORLD.layer) * pit.PIT_WORLD.layer;
+	const next = { ...fields, x: x + (a[0] - b[0] - maps) * ROOM_SIZE, y: y + (a[1] - b[1]) * ROOM_SIZE };
+	return maps === 0 || typeof fields.z !== 'number' ? next : { ...next, z: fields.z + rise };
 }
 
 /** `[x, y]` → `pit.<x>.<y>`. */
@@ -430,7 +434,12 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		// Either way the doorway handoff rewrites the capsule into the next
 		// room's frame.
 		prediction: {
-			handoffFrame: pitHandoffFrame,
+			handoffFrame: (fields, from, to) => {
+				const at = parseRoom(from);
+				const seed = hello.get()?.seed ?? pit.PIT_WORLD.defaultSeed;
+				const portal = at && pures.loaded() ? pures.pitRoom({ seed, x: at[0], y: at[1] }).portals[0] : undefined;
+				return pitHandoffFrame(fields, from, to, portal?.rise);
+			},
 			handoffPose: 'interpolated',
 			...(options.predict === undefined ? {} : { predict: options.predict })
 		}
