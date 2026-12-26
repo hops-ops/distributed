@@ -21,6 +21,37 @@ pub(super) struct Emitter {
     pub intensity: f64,
     pub wind: f32,
     pub drive: Option<f32>,
+    /// Color of a light that is not a flame.
+    pub tint: Option<Color>,
+}
+
+/// A steady light that borrows a lamp from the hearths' pool, in room
+/// coordinates. The renderer takes eight lights in all.
+pub(super) struct Beacon {
+    pub at: [f32; 3],
+    pub tint: Color,
+    pub power: f64,
+}
+
+impl Beacon {
+    pub fn hollow(
+        ctx: &PitRoomContext,
+        layout: &PitRoomLayout,
+        terrain: &RoomTerrain,
+    ) -> Option<Self> {
+        let heart = &layout.obstacles[game_sim::mobpit::wonders::crystal_hollow(ctx, layout)?];
+        let ground = terrain.surface(heart.x, heart.y).map_or(0., |p| p.0);
+        Some(Self {
+            at: [heart.x, ground + 5.6, heart.y],
+            tint: palette(0x5fc8ff),
+            // Underground it is the only light for most of the floor.
+            power: if layout.pattern == game_sim::mobpit::CAVERN {
+                44.
+            } else {
+                3.4
+            },
+        })
+    }
 }
 
 #[derive(Default)]
@@ -231,14 +262,27 @@ impl Flames {
         self.light_sources.extend_from_slice(&wildfire.lights);
         let power = (state.light * 0.75 + state.power * 0.7) * self.fuel.radiance;
         for room in rooms.values() {
-            let Some(handle) = room.hearths.flames else {
-                continue;
-            };
             let root = gpu
                 .scene()
                 .get(room.root)
                 .map_err(|e| e.to_string())?
                 .position;
+            for (i, beacon) in room.beacons.iter().enumerate() {
+                let [x, up, z] = beacon.at.map(f64::from);
+                let at = root + Vector3::new(x, up, -z);
+                self.light_sources.push(Emitter {
+                    id: key(&room.context, 16 + i),
+                    at,
+                    distance: at.distance(listener),
+                    intensity: beacon.power,
+                    wind: 0.,
+                    drive: None,
+                    tint: Some(beacon.tint),
+                });
+            }
+            let Some(handle) = room.hearths.flames else {
+                continue;
+            };
             let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
             let NodeKind::Mesh(mesh) = &mut node.kind else {
                 continue;
@@ -281,6 +325,7 @@ impl Flames {
                         * f64::from(strength * (radius * 1.6).clamp(0.3, 1.2)),
                     wind: (wx.hypot(wz) / (14. * 0.082 * 0.45)).min(1.),
                     drive: None,
+                    tint: None,
                 };
                 self.emitters.push(emitter);
                 self.light_sources.push(emitter);
@@ -299,17 +344,19 @@ impl Flames {
                 .get_mut(*handle)
                 .map_err(|e| e.to_string())?;
             let mut glow = 0.;
+            let mut tint = warm;
             if let Some(lamp) = self.light_sources.get(slot) {
                 let fade = ((last.min(20.) - lamp.distance) * 0.42).clamp(0., 1.);
                 glow = lamp.intensity * fade * (9.7 + 3. * sky.sun.night);
                 n.position = lamp.at;
+                tint = lamp.tint.unwrap_or(warm);
             }
             if let NodeKind::Light(Light::Point {
                 color, intensity, ..
             }) = &mut n.kind
             {
                 *intensity = glow;
-                *color = warm;
+                *color = tint;
             }
         }
         Ok(())

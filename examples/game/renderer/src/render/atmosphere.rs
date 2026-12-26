@@ -4,7 +4,7 @@ use super::*;
 use distributed_game_world::grass::Season as GrassSeason;
 use distributed_game_world::weather::forecast::{Light as Sunlight, Preset, Weather};
 
-pub(super) const VECTORS: usize = 14;
+pub(super) const VECTORS: usize = 15;
 pub(super) type Snapshot = [[f32; 4]; VECTORS];
 // One allocation for each baked field. A const slice can be emitted in
 // both codegen units when WebGL and WebGPU borrow the same large image.

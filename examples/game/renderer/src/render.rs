@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::architecture::strata;
 use distributed_game_three::gpu::{listen_canvas, CanvasListeners, GpuApp};
 use distributed_game_three::three_rs_wasm::attribute::BufferAttribute;
 use distributed_game_three::three_rs_wasm::camera::Camera;
@@ -44,6 +45,9 @@ mod fire;
 mod foreground;
 mod foundry;
 mod grass;
+mod grotto;
+mod growth;
+mod look;
 use crate::habitat::focus as close_plants;
 mod life;
 mod lightning;
@@ -51,10 +55,15 @@ mod magma;
 mod rain;
 mod reef;
 mod seabed;
+mod star;
 mod surf;
+mod temple;
+mod tracks;
 mod tree_cover;
+mod vista;
 mod water;
 mod wildfire;
+mod wood;
 use crate::habitat;
 use crate::room_window::{RoomWindow, StreamBudget};
 use crate::step::step_components;
@@ -1002,6 +1011,8 @@ struct RoomChunk {
     surface: Option<crate::hydrology::Water>,
     hearths: fire::Hearths,
     vents: Vec<magma::Cut>,
+    /// Light from a black hole, a crystal hollow or the lamps of the temple.
+    beacons: Vec<fire::Beacon>,
     structure: Option<Object3D>,
     tree_cover: Option<tree_cover::TreeCover>,
     avalanche: Option<crate::fissure::Avalanche>,
@@ -1072,6 +1083,7 @@ impl RoomChunk {
                 gpu.dispose(group).map_err(|e| e.to_string())?;
                 self.hearths = fire::Hearths::default();
                 self.vents.clear();
+                self.beacons.clear();
                 self.structure = None;
             }
             if distance > 63. {
@@ -1099,6 +1111,16 @@ impl RoomChunk {
             let plan = self.settlement.as_ref().expect("surveyed settlement");
             let (hearths, masonry, tree_cover) = env.room(gpu, group, self, plan)?;
             self.vents = env.magma.room(gpu, group, &self.context, &self.layout)?;
+            self.beacons = temple::Temple::beacons(&self.context);
+            self.beacons.extend(
+                env.star
+                    .room(gpu, group, &self.context, &self.layout, &self.terrain)?
+                    .or_else(|| fire::Beacon::hollow(&self.context, &self.layout, &self.terrain)),
+            );
+            env.temple.portal(gpu, group, &self.context)?;
+            env.grotto
+                .room(gpu, group, &self.context, &self.layout, &self.terrain)?;
+            env.looks.room(gpu, group, &self.context)?;
             self.tree_cover = tree_cover;
             self.reef = Some(env.reef.room(
                 gpu,
@@ -1228,6 +1250,12 @@ impl RoomChunk {
                     if self.fields.contains([x, y], 0.45) {
                         return false;
                     }
+                    let dry = -crate::hydrology::water_depth(r.position[1]);
+                    if game_sim::grid::unit(r.seed)
+                        < 1.05 * game_sim::mobpit::wonders::sand(&self.context, [x, y], dry)
+                    {
+                        return false;
+                    }
                     if surrounding.is_none()
                         && r.strand.is_none()
                         && r.pebble.is_none()
@@ -1276,11 +1304,14 @@ impl RoomChunk {
                 tree.state.fruit = self.living.crops[3];
                 roots.push(tree);
             }
+            let PitRoomContext { seed, x, y } = self.context;
+            let level = game_sim::mobpit::upland::upland(seed, (x, y)).level();
             for root in &mut roots {
                 self.living.apply(
                     root,
                     season,
-                    self.layout.biome == 2 && vegetation.preset.is_none(),
+                    // Woodland spreads over level country only.
+                    self.layout.biome == 2 && vegetation.preset.is_none() && level,
                 );
             }
             let (mut batch, catalogue) = habitat::grow_cover(&roots, detail, &self.context);
@@ -1433,6 +1464,12 @@ struct Inner {
     vessels: Vec<surf::VesselFrame>,
     audio_velocity: [f32; 2],
     diving: f64,
+    /// Extra orbit pitch that keeps the camera out of the ground.
+    boom_raise: f64,
+    /// How far the hero has come under a roof, from 0 to 1.
+    roofed: f64,
+    /// Share of the orbit distance that the rock of a cave leaves it.
+    boom_scale: f64,
     dive_boom: Option<[f64; 3]>,
     gpu: GpuApp,
     camera: Object3D,
@@ -1565,6 +1602,9 @@ impl Inner {
             vessels: Vec::new(),
             audio_velocity: [0.; 2],
             diving: 0.,
+            boom_raise: 0.,
+            roofed: 0.,
+            boom_scale: 1.,
             dive_boom: None,
             rooms: HashMap::new(),
             pending_rooms: Vec::new(),
@@ -1724,14 +1764,23 @@ impl Inner {
             material.specular = Color::BLACK;
             Arc::new(Material::Phong(material))
         };
-        let ground_node = self.spawn_material(root, Arc::new(floor), material, Pose::default())?;
-        if self.environment.is_some() {
-            self.gpu
+        let temple = game_sim::mobpit::portal::temple((x, y));
+        if let Some(env) = self.environment.as_ref().filter(|_| temple) {
+            env.temple.halls(&mut self.gpu, root, &ctx)?;
+        } else {
+            let ground_node =
+                self.spawn_material(root, Arc::new(floor), material, Pose::default())?;
+            let node = self
+                .gpu
                 .scene_mut()
                 .get_mut(ground_node)
-                .map_err(|e| e.to_string())?
-                .receive_shadow = true;
-        } else if let Some(grid) = &self.grid {
+                .map_err(|e| e.to_string())?;
+            node.receive_shadow = self.environment.is_some();
+            // Crags and the rock around a cave stand in the sun's way.
+            node.cast_shadow = self.environment.is_some()
+                && !game_sim::mobpit::upland::upland(seed, (x, y)).level();
+        }
+        if let Some(grid) = self.grid.as_ref().filter(|_| self.environment.is_none()) {
             let sheet = crate::hydrology::build_surface(&ctx, &ground);
             if !sheet.indices.is_empty() {
                 let geometry = Arc::new(water::WaterRenderer::grid_geometry(sheet)?);
@@ -1929,6 +1978,7 @@ impl Inner {
             surface: None,
             hearths: fire::Hearths::default(),
             vents: Vec::new(),
+            beacons: Vec::new(),
             structure: None,
             tree_cover: None,
             avalanche: crate::fissure::Avalanche::new(&ctx, &layout, &ground),
@@ -2246,6 +2296,9 @@ impl Inner {
                     env.cover.player(position, &entity, dt_ms);
                 }
                 env.grass.actor(&entity, position, room);
+                if env.air.frost > 0.05 || tracks::loose(room, &entity) {
+                    env.tracks.actor(&entity, room);
+                }
             }
         } else if entity.mine {
             if let (Some(grid), Some(room)) =
@@ -2870,8 +2923,11 @@ impl Inner {
                 let current = self.rooms.get(&(origin.1, origin.2));
                 let column = self.clock.submerged(&self.rooms, origin, eye);
                 env.set_underwater(column);
+                env.below = game_sim::mobpit::portal::temple((origin.1, origin.2));
                 env.set_storm(
-                    current.and_then(|r| self.clock.storm(r, self.follow, &self.rooms)),
+                    current
+                        .filter(|_| !env.below)
+                        .and_then(|r| self.clock.storm(r, self.follow, &self.rooms)),
                     current.map(|r| r.context),
                 );
                 env.cold = if self.clock.mode == 1 {
@@ -2888,6 +2944,37 @@ impl Inner {
                 } else {
                     0.
                 };
+                if let Some(room) = current {
+                    let at = game_sim::mobpit::living::world(
+                        &room.context,
+                        [self.follow.x as f32, -self.follow.z as f32],
+                    );
+                    env.wonder = [
+                        game_sim::mobpit::wonders::aurora(origin.0, at),
+                        game_sim::mobpit::wonders::plankton(origin.0, at),
+                        self.follow.x as f32,
+                        self.follow.z as f32,
+                    ];
+                    env.caves = caves_around(&room.context);
+                    env.wood.follow(&mut self.gpu, &room.context)?;
+                    env.vista.follow(&mut self.gpu, &room.context)?;
+                    env.looks.advance(
+                        &mut self.gpu,
+                        &room.context,
+                        self.follow,
+                        (dt_ms * 0.001).clamp(0., 0.1) as f32,
+                        self.clock.reduced,
+                    )?;
+                }
+                if self
+                    .rooms
+                    .values()
+                    .any(|r| game_sim::mobpit::wonders::living_stone(&r.context))
+                {
+                    env.finishes
+                        .growth
+                        .advance(&self.gpu, self.clock.seconds as f32)?;
+                }
                 if self.clock.seasonal {
                     let year = game_sim::mobpit::living::year(origin.0, self.clock.seconds);
                     env.cycle.season = year;
@@ -2914,7 +3001,7 @@ impl Inner {
                 if self.first_person {
                     0.
                 } else {
-                    self.distance as f32
+                    (self.distance * self.boom_scale) as f32
                 },
                 world_origin,
                 self.follow,
@@ -2995,10 +3082,11 @@ impl Inner {
                 }
             }
             env.water.sync_contacts(&self.gpu, &env.surf.hulls)?;
+            let dry = HashMap::new();
             env.rain.advance(
                 &mut self.gpu,
                 &env.cycle,
-                &self.rooms,
+                if env.below { &dry } else { &self.rooms },
                 eye,
                 self.follow,
                 (dt_ms * 0.001).clamp(0., 0.1) as f32,
@@ -3033,6 +3121,9 @@ impl Inner {
         });
         if let Some(env) = &self.environment {
             env.cycle.apply(&mut self.gpu, sky.light)?;
+            if env.below {
+                temple::Temple::light(&mut self.gpu)?;
+            }
         } else {
             let hemi = self.gpu.hemi_node();
             let sun = self.gpu.sun_node();
@@ -3261,13 +3352,17 @@ impl Inner {
             }
             .to_degrees();
         }
+        // Under a roof the camera sinks and looks along the hall, not down on it.
+        let under = matches!(self.ground(self.follow.x, self.follow.z), Some((_, Some(roof))) if roof > self.follow.y);
+        let step = 1. - (-dt_ms / 700.).exp();
+        self.roofed += (f64::from(under) - self.roofed) * step;
         let target = if self.first_person {
             self.follow
         } else {
             Vector3::new(
                 self.follow.x,
                 if self.environment.is_some() {
-                    self.follow.y - 0.45 - self.diving * 0.36
+                    self.follow.y - 0.45 - self.diving * 0.36 + self.roofed * 1.25
                 } else {
                     0.0
                 },
@@ -3296,8 +3391,10 @@ impl Inner {
             // A horizontal diver needs room for a complete silhouette.
             // If a rising bank obstructs the orbit, use a clear submerged
             // angle before shortening the boom or rising above the water.
-            let distance = self.distance + (self.distance.min(4.4) - self.distance) * self.diving;
-            let pitch = self.orbit_pitch + (0.25 - self.orbit_pitch) * self.diving;
+            let distance = self.distance + (self.distance.min(8.5) - self.distance) * self.roofed;
+            let distance = distance + (distance.min(4.4) - distance) * self.diving;
+            let level = self.orbit_pitch - 0.24 * self.roofed;
+            let pitch = level + (0.25 - level) * self.diving;
             let horizontal = distance * pitch.cos();
             let mut offset = Vector3::new(
                 horizontal * self.orbit_yaw.sin(),
@@ -3326,6 +3423,7 @@ impl Inner {
                 }
             } else {
                 self.dive_boom = None;
+                offset = self.clear_boom(target, offset, dt_ms);
             }
             self.gpu
                 .scene_mut()
@@ -3345,6 +3443,80 @@ impl Inner {
         camera.position += camera.quaternion * Vector3::new(self.shake.x, self.shake.y, 0.0);
         camera.quaternion *= Quaternion::from_rotation_z(self.shake.z);
         Ok(())
+    }
+
+    /// Height of the ground under a point of the render frame, and of the roof
+    /// over it in a cave.
+    fn ground(&self, x: f64, z: f64) -> Option<(f64, Option<f64>)> {
+        let (seed, rx, ry) = self.focus?;
+        let size = f64::from(ROOM_SIZE);
+        let cell = |v: f64| ((v + 0.5 * size) / size).floor();
+        let (dx, dy) = (cell(x), cell(-z));
+        let key = (rx + dx as i32, ry + dy as i32);
+        let [x, y] = [x - dx * size, -z - dy * size].map(|v| v as f32);
+        let (ground, _) = self.rooms.get(&key)?.terrain.surface(x, y)?;
+        let upland = game_sim::mobpit::upland::upland(seed, key);
+        let roof = upland.roof(x, y).map(f64::from);
+        Some((f64::from(ground), roof))
+    }
+
+    /// Raise the camera over ground that would come between it and the hero.
+    /// In a cave, draw it in between the floor and the roof instead.
+    fn clear_boom(&mut self, target: Vector3, offset: Vector3, dt_ms: f64) -> Vector3 {
+        const SAMPLES: u32 = 20;
+        let settled = |now: f64, to: f64, out_of_the_way: bool| {
+            let time = if out_of_the_way { 90. } else { 600. };
+            now + (to - now) * (1. - (-dt_ms / time).exp())
+        };
+        let flat = offset.x.hypot(offset.z);
+        let length = offset.length();
+        let mut slope = f64::NEG_INFINITY;
+        for i in 1..=SAMPLES {
+            let t = f64::from(i) / f64::from(SAMPLES);
+            if let Some((ground, None)) =
+                self.ground(target.x + offset.x * t, target.z + offset.z * t)
+            {
+                slope = slope.max((ground + 0.7 - target.y) / (flat * t).max(1.));
+            }
+        }
+        let pitch = offset.y.atan2(flat);
+        let turned = |raise: f64| {
+            let (up, along) = (pitch + raise).sin_cos();
+            let scale = length * along / flat.max(1e-6);
+            Vector3::new(offset.x * scale, length * up, offset.z * scale)
+        };
+        // How much of the boom is free of rock.
+        let clear = |offset: Vector3| {
+            (1..=SAMPLES)
+                .map(|i| f64::from(i) / f64::from(SAMPLES))
+                .take_while(|&t| {
+                    let at = target + offset * t;
+                    !matches!(self.ground(at.x, at.z), Some((ground, Some(roof)))
+                        if at.y < ground + 0.45 || at.y > roof - 0.45)
+                })
+                .last()
+                .unwrap_or(0.)
+        };
+        // Backed against a wall under a roof, rather look down from above.
+        const TURN: f64 = 0.12;
+        let raise = (slope.atan() - pitch).clamp(0., (1.35 - pitch).max(0.));
+        let raise = (0..12)
+            .map(|i| f64::from(i) * TURN)
+            .take_while(|more| *more == 0. || pitch + raise + more < 1.4)
+            .map(|more| {
+                (
+                    raise + more,
+                    length * clear(turned(raise + more)) - 6. * more,
+                )
+            })
+            .reduce(|best, next| if next.1 > best.1 { next } else { best })
+            .map_or(raise, |best| best.0);
+        let raise = settled(self.boom_raise, raise, raise > self.boom_raise);
+        let offset = if raise > 1e-3 { turned(raise) } else { offset };
+        let scale = clear(offset).max(1.3 / length).min(1.);
+        self.boom_raise = raise;
+        self.boom_scale = settled(self.boom_scale, scale, scale < self.boom_scale);
+        offset * self.boom_scale
     }
 
     fn forward(&self) -> (f64, f64) {
@@ -3372,7 +3544,20 @@ impl Inner {
             (self.look_yaw, self.look_pitch)
         } else {
             let (x, y) = self.forward();
-            (y.atan2(x), 0.0)
+            // Shots follow a mountain's slope instead of running into it.
+            let mountain = self.focus.is_some_and(|(seed, rx, ry)| {
+                let upland = game_sim::mobpit::upland::upland(seed, (rx, ry));
+                !upland.level() && !upland.enclosed()
+            });
+            let rise = |reach: f64| {
+                let at = self.follow + Vector3::new(x, 0., -y) * reach;
+                Some(self.ground(at.x, at.z)?.0 - self.ground(self.follow.x, self.follow.z)?.0)
+            };
+            let pitch = match rise(7.) {
+                Some(rise) if mountain => (rise / 7.).atan().clamp(-0.7, 0.7),
+                _ => 0.,
+            };
+            (y.atan2(x), pitch)
         }
     }
 
@@ -3692,6 +3877,29 @@ fn palette(hex: u32) -> Color {
         ((hex >> 8) & 255) as f64 / 255.0,
         (hex & 255) as f64 / 255.0,
     )
+}
+
+/// The caves in reach of the hero's room, nearest first.
+fn caves_around(ctx: &PitRoomContext) -> environment::Caves {
+    if game_sim::mobpit::portal::temple((ctx.x, ctx.y)) {
+        // The temple has no end: see `underground` in climate.wgsl.
+        let mut caves = environment::Caves::default();
+        caves[0][2] = 2.;
+        return caves;
+    }
+    let upland = |x, y| game_sim::mobpit::upland::upland(ctx.seed, (ctx.x + x, ctx.y + y));
+    let mut near: Vec<(i32, i32)> = (-2..=2)
+        .flat_map(|y| (-2..=2).map(move |x| (x, y)))
+        .filter(|&(x, y)| upland(x, y).cave().is_some())
+        .collect();
+    near.sort_by_key(|(x, y)| x * x + y * y);
+    let mut caves = environment::Caves::default();
+    for ((x, y), slot) in near.into_iter().zip(caves.chunks_exact_mut(2)) {
+        let at = |v: i32| v as f32 * ROOM_SIZE;
+        slot[0] = [at(x), at(-y), 1., 0.];
+        slot[1] = upland(x, y).cave().map_or([0.; 4], |cave| cave.plane);
+    }
+    caves
 }
 
 // The pinned three-rs fog first mixes by smoothstep(view depth). Babylon's
@@ -4087,9 +4295,26 @@ fn mesh_from_terrain(
     habitat: Option<(&PitRoomContext, &PitRoomLayout, &Coast)>,
 ) -> Result<BufferGeometry, String> {
     let mut mesh = visible_terrain(terrain);
-    if habitat.is_some() {
-        for uv in &mut mesh.uvs {
-            *uv *= 6.;
+    if let Some((ctx, layout, _)) = habitat {
+        let upland = game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y));
+        let points = mesh.positions.as_chunks_mut::<3>().0.iter_mut();
+        for ([x, height, y], uv) in points.zip(mesh.uvs.as_chunks_mut::<2>().0) {
+            *height -= strata::sunk(&upland, *x, *y);
+            *uv = strata::code(strata::rock(&upland, layout.biome, *x, *y));
+        }
+        if upland.cave().is_some() {
+            // The skin of the cave lies there instead.
+            let at = mesh.positions.as_chunks::<3>().0;
+            let inside = |i: u32| {
+                let [x, _, y] = at[i as usize];
+                x.abs().max(y.abs()) <= crate::architecture::cavity::EDGE
+            };
+            let faces = mesh.indices.as_chunks::<3>().0.iter();
+            mesh.indices = faces
+                .filter(|face| !face.iter().all(|&i| inside(i)))
+                .flatten()
+                .copied()
+                .collect();
         }
     }
     if mesh.indices.is_empty() {
@@ -4104,10 +4329,12 @@ fn mesh_from_terrain(
         let vertices = mesh.positions.as_chunks::<3>().0;
         let mut colors = Vec::with_capacity(4 * vertices.len());
         let mut turf = Vec::with_capacity(2 * vertices.len());
-        for (&[x, _, y], (rgb, stand)) in vertices.iter().zip(samples) {
-            // Opaque floor. The fourth colour channel carries salinity.
+        for (&[x, _, y], (rgb, stand, dune)) in vertices.iter().zip(samples) {
+            // Opaque floor. The fourth colour channel carries salinity over
+            // one, or loose sand under it.
             colors.extend(rgb);
-            colors.push(1. + coast.exposure([x, y]));
+            let salt = coast.exposure([x, y]);
+            colors.push(if dune > salt { 1. - dune } else { 1. + salt });
             turf.extend(stand);
         }
         (colors, turf)

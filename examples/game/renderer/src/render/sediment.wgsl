@@ -18,14 +18,22 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     let packed=profile*.36+facets*(.22+2.1*aggregate);
     let slope=mix(natural,packed,shoulder)*detail;
     let offset=(u.view*vec4(slope.x,0.,-slope.y,0.)).xyz;
-    result.normal=normalize(input.normal+offset*(1.-.68*snow));
+    let loose=(u.view*vec4(-loose_slope.x,0.,-loose_slope.y,0.)).xyz*smoothstep(.05,.5,max(clamp(1.-s.color.a,0.,1.),snow));
+    result.normal=normalize(input.normal+offset*(1.-.68*max(snow,clamp(1.-s.color.a,0.,1.)))+loose);
+    let broken=(u.view*vec4(outcrop_tilt*vec3(1.,1.,-1.),0.)).xyz;
+    let round=(u.view*vec4(cobble.x,0.,-cobble.y,0.)).xyz*cobble.z;
+    result.normal=normalize(result.normal+.9*round);
+    let face=stone_face(normalize(input.normal+broken),s.view_position,outcrop.x,1.);
+    result.normal=normalize(mix(result.normal,face,outcrop.y*(1.-.7*snow)));
     let roughness=mix(input.roughness,regional_soil.z,transfer*.56);
     let soil_roughness=mix(roughness,.67+.24*aggregate,shoulder);
     result.roughness=clamp(soil_roughness*(1.-.43*wet)-rock.z*.08+.09*exposed,.31,.96);
+    result.roughness=mix(result.roughness,outcrop.z,outcrop.y);
+    result.roughness=mix(result.roughness,mix(.62,.24,wet),cobble.z);
     let up=max(dot(result.normal,normalize(-s.view_position)),.0);
     result.emissive+=pow(1.-up,3.)*wet*climate.haze.rgb*vec3(.065,.094,.13);
     result.roughness=mix(result.roughness,.94,cinders.x*(1.-wet)*.88);
     result.roughness=mix(result.roughness,.88,snow);
     result.emissive+=vec3(2.2,.29,.019)*cinders.y;
-    return result;
+    return without_sky(s,result,.24);
 }

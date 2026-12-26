@@ -13,10 +13,18 @@ const namedSites = new Map<string, string>([
 	['7,3', 'The Blue House'], ['-11,-12', 'Squall Reach'], ['-16,16', 'Wild Orchard'],
 	['-88,-94', 'Cinder Grove'], ['-6,0', 'Molten Ravine'], ['6,-3', 'Dawn Grove'],
 	['6,8', 'Open Channel'], ['-4,1', 'Copper Pass'], ['-9,-11', 'Snowline'],
-	['10,-17', 'Frozen Spring'], ['2,-7', 'Wildflower Meadow']
+	['10,-17', 'Frozen Spring'], ['2,-7', 'Wildflower Meadow'],
+	['-4,-5', 'Northern Lights'], ['-7,2', 'Glowing Lagoon'], ['0,-10', 'Fallen Star'],
+	['-4,11', 'Rippled Dunes'], ['4,-4', 'Crystal Hollow'], ['0,-7', 'Living Stones'],
+	// The cards of these worlds and caverns start next door.
+	['-3,-1', 'Ink World'], ['-4,-3', 'Neon World'], ['9,-1', 'Crystal Cavern'], ['10,-2', 'Neon Cavern'],
+	['-3,-13', 'Basalt Pass'], ['-1,-20', 'Slate Pass'], ['-3,20', 'Sandstone Pass'], ['60,-4', 'Granite Pass'],
+	['4,0', 'Old Wood'], ['4,-1', 'Temple Portal']
 ]);
 
 export function atlasName({ seed, x, y }: PitRoomContext): string | undefined {
+	// The layer of rooms that `portal::temple` sets apart in every world.
+	if (Math.floor((x + 200_000) / 400_000) === -1) return 'Fractal Temple';
 	return seed === PIT_WORLD.defaultSeed ? namedSites.get(x + ',' + y) : undefined;
 }
 

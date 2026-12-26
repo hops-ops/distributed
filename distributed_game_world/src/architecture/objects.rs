@@ -240,108 +240,6 @@ pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
     }
 }
 
-/// An irregular polyhedral volume, with tapered rings and independently
-/// coloured triangles. Used for both crags and clumps of foliage.
-pub(super) fn crag(
-    mesh: &mut Mesh,
-    center: Point,
-    scale: Point,
-    color: Color,
-    top_color: Color,
-    rng: &mut Random,
-    sides: usize,
-) {
-    let angle = rng.range(0., TAU);
-    let mut rings = Vec::new();
-    for (height, radius, shift) in [
-        (-0.86, 0.65, 0.),
-        (-0.27, 1., 0.10),
-        (0.38, 0.85, 0.13),
-        (0.83, 0.43, 0.13),
-    ] {
-        let ring: Vec<_> = (0..sides)
-            .map(|i| {
-                let (s, c) =
-                    (angle + TAU * i as f32 / sides as f32 + shift + rng.range(-0.08, 0.08))
-                        .sin_cos();
-                let r = radius * rng.range(0.83, 1.12);
-                add(
-                    center,
-                    [
-                        scale[0] * c * r,
-                        scale[1] * (height + rng.range(-0.12, 0.12)),
-                        scale[2] * s * r,
-                    ],
-                )
-            })
-            .collect();
-        rings.push(ring);
-    }
-    let peak = add(
-        center,
-        [
-            scale[0] * rng.range(-0.19, 0.19),
-            scale[1],
-            scale[2] * rng.range(-0.19, 0.19),
-        ],
-    );
-    for (layer, pair) in rings.windows(2).enumerate() {
-        for i in 0..sides {
-            let j = (i + 1) % sides;
-            let color = blend(color, top_color, layer as f32 * 0.34);
-            mesh.face_as(
-                &[pair[0][i], pair[1][i], pair[1][j]],
-                tint(color, rng.range(0.78, 1.14)),
-                Surface::Rock,
-            );
-            mesh.face_as(
-                &[pair[0][i], pair[1][j], pair[0][j]],
-                tint(color, rng.range(0.78, 1.14)),
-                Surface::Rock,
-            );
-        }
-    }
-    let ring = rings.last().unwrap();
-    for i in 0..sides {
-        mesh.face_as(
-            &[ring[i], peak, ring[(i + 1) % sides]],
-            tint(top_color, rng.range(0.87, 1.13)),
-            Surface::Rock,
-        );
-    }
-    mesh.face_as(&rings[0], tint(color, 0.65), Surface::Rock);
-}
-
-pub(super) fn rock(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Random) {
-    let angle = rng.range(0., TAU);
-    let high = (1.10 + r * 0.48).min(2.4);
-    let stone = tint(palette.rock, rng.range(0.88, 1.18));
-    let moss = blend(stone, palette.moss, rng.range(0.18, 0.68));
-    crag(
-        mesh,
-        add(origin, [0., high * 0.50, 0.]),
-        [r * 0.82, high * 0.54, r * 0.82],
-        stone,
-        moss,
-        rng,
-        7,
-    );
-    for i in 0..3 {
-        let (s, c) = (angle + TAU * i as f32 / 3.).sin_cos();
-        let size = rng.range(0.36, 0.46) * r;
-        let height = high * rng.range(0.26, 0.50);
-        crag(
-            mesh,
-            add(origin, [r * 0.53 * c, height * 0.5, r * 0.53 * s]),
-            [size, height * 0.57, size * 0.95],
-            tint(stone, 0.85),
-            moss,
-            rng,
-            5,
-        );
-    }
-}
-
 fn roots(mesh: &mut Mesh, origin: Point, r: f32, trunk: Color, angle: f32, rng: &mut Random) {
     // Buttress roots curve from the lower trunk into the ground within the
     // reserved collision footprint. Broad shoulders break the circular base.
@@ -373,7 +271,13 @@ fn roots(mesh: &mut Mesh, origin: Point, r: f32, trunk: Color, angle: f32, rng: 
 // A curved woody axis shares its complete joint rings. This keeps the
 // branch continuous where its direction changes and avoids duplicating
 // four vertices for every side of every fork.
-fn curved_limb(mesh: &mut Mesh, points: &[Point], radii: &[f32], sides: usize, color: Color) {
+pub(super) fn curved_limb(
+    mesh: &mut Mesh,
+    points: &[Point],
+    radii: &[f32],
+    sides: usize,
+    color: Color,
+) {
     let first = (mesh.positions.len() / 3) as u32;
     for (i, (&center, &radius)) in points.iter().zip(radii).enumerate() {
         let direction = unit(add(
@@ -941,6 +845,40 @@ pub(super) fn crystal(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette,
         );
         let tip = add(upper, [c * r * 0.10, width * 0.62, s * r * 0.10]);
         mesh.limb_as(upper, tip, [width, 0.018], glint, 6, Surface::Crystal);
+    }
+}
+
+/// A spray of bare crystals pushing out of the ground, `height` to its tallest
+/// tip. The host decides where a visitor may walk.
+pub fn outcrop(mesh: &mut Mesh, origin: Point, height: f32, seed: u32) {
+    let mut rng = Random::new(seed);
+    let turn = rng.range(0., TAU);
+    let count = 4 + (rng.range(0., 3.)) as usize;
+    for i in 0..count {
+        let (s, c) = (turn + TAU * i as f32 / count as f32 + rng.range(-0.3, 0.3)).sin_cos();
+        // The tallest stands nearly upright and the rest lean out from it.
+        let (long, lean) = if i == 0 {
+            (height, 0.08)
+        } else {
+            (height * rng.range(0.34, 0.74), rng.range(0.22, 0.62))
+        };
+        let width = 0.05 + long * rng.range(0.085, 0.125);
+        let foot = add(origin, [c * width * 0.9, -0.12, s * width * 0.9]);
+        let reach = |t: f32| add(foot, [c * lean * long * t, long * t, s * lean * long * t]);
+        let (body, shoulder) = (reach(0.78), reach(1.));
+        let hue = rng.range(0., 1.);
+        let color = std::array::from_fn(|k| {
+            [0.10, 0.74, 0.80][k] * (1. - hue) + [0.52, 0.30, 0.92][k] * hue
+        });
+        mesh.limb_as(
+            foot,
+            body,
+            [width * 0.86, width],
+            color,
+            6,
+            Surface::Crystal,
+        );
+        mesh.limb_as(body, shoulder, [width, 0.012], color, 6, Surface::Crystal);
     }
 }
 
