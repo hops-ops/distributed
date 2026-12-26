@@ -109,6 +109,8 @@ mod hydrology;
 #[cfg(any(target_arch = "wasm32", test))]
 mod locomotion;
 #[cfg(any(target_arch = "wasm32", test))]
+mod melee;
+#[cfg(any(target_arch = "wasm32", test))]
 mod motion_bank;
 #[cfg(any(target_arch = "wasm32", test))]
 mod performance;

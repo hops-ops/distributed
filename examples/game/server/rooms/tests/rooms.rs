@@ -409,7 +409,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             (view.face - yaw).abs() < 0.001,
             "facing survives departure: {view:?}"
         );
-        assert_eq!((view.swing, view.shot), (6, 6));
+        assert_eq!((view.swing, view.shot, view.combo), (6, 6, 1));
         assert!(view.x < -19.0 && (view.z < waterline) == submerged && view.air == 0);
 
         // Attack and fire immediately while reversing back to the original
@@ -432,8 +432,8 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             .any(|e| matches!(e, PitEvent::Shot { shot: 2, .. })));
         let view = next.zone().player_view(arrived).unwrap();
         assert_eq!(
-            (view.swing, view.shot),
-            (5, 5),
+            (view.swing, view.shot, view.combo),
+            (5, 5, 1),
             "animations count down, not restart"
         );
         assert_eq!(view.hp, 43, "regen phase survived the handoff");

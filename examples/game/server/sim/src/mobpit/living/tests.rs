@@ -4,6 +4,12 @@ use crate::mobpit::{crossing, into_neighbour, pit_room, terrain, RoomMovement, D
 #[test]
 fn sow_requests_and_three_published_beds_never_alias_another_command_or_plot() {
     use crate::mobpit::PitInput as Input;
+    let guard = Input {
+        buttons: Input::BED_ONE | Input::EXPLORE | Input::AIM,
+        ..Default::default()
+    };
+    assert!(guard.guard());
+    assert_eq!(guard.sowing(), None);
     let open = Planting {
         seed: 0,
         remaining: SOW_WINDOW,
@@ -14,6 +20,7 @@ fn sow_requests_and_three_published_beds_never_alias_another_command_or_plot() {
         for seed in 1..=SEED_COUNT {
             let buttons =
                 (Input::SEED_ONE * u16::from(seed)) | (Input::BED_ONE * (index as u16 + 1));
+            assert!(!Input { buttons, ..guard }.guard());
             let choice = |buttons| {
                 Input {
                     buttons,
