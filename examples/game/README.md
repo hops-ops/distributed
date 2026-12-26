@@ -123,16 +123,19 @@ the starting room and issues tickets for both renderers.
 
 Open `/pit?world=habitats` after signing in for the living terrain. The server still selects the starting room.
 
-**Room streaming and recovery.** Run `examples/game/run.sh test-streaming`
+**WebGPU room streaming.** Run `examples/game/run.sh test-streaming`
 from the repository root with the [renderer prerequisites](renderer/README.md)
 and Playwright Chromium installed. The command builds this checkout's JS SDK,
 server, cells, generated game client and renderer. For an existing Chromium
 installation, set `MOBPIT_CHROMIUM` to the browser executable. After setup,
 rerun just the browser tests with `cd examples/game/client && npm run test:streaming`.
 Rebuild the SDK after SDK edits. Both commands use temporary rooms and guests.
-The ordinary game smoke suite also runs the Babylon crossing, reload and
-worker-failure cases via `npm run test:arrival`. Those tests need Chromium
-and the normal game build. They can run without a WebGPU device.
+The game smoke suite builds the same three-rs-wasm renderer before running
+`npm run test:arrival`. The tests require WebGPU throughout the twelve doorway
+crossings and first playable frame checks. Linux CI uses Chromium's SwiftShader.
+Set `MOBPIT_WEBGPU_SWIFTSHADER=1` to request it locally.
+The legacy worker and device recovery checks are available separately with
+`npm run test:fallback`.
 
 Babylon draws a 5×5 area. A dedicated worker prepares the four strips just
 outside it. The player can walk through a central doorway even on a side with

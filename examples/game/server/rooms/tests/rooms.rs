@@ -1343,6 +1343,14 @@ fn a_player_next_door_sees_this_room_from_where_it_stands() {
 
 #[test]
 fn room_chunk_grid_names_the_streaming_neighbourhood() {
+    let grid = mobpit_rooms::room_grid();
+    for (x, expected) in [(-20.01, -1), (-20., 0), (-1., 0), (19.99, 0), (20., 1)] {
+        assert_eq!(grid.chunk_at(x, x).unwrap().x, expected);
+        assert_eq!(grid.chunk_at(x, x).unwrap().y, expected);
+    }
+    let corner = mobpit_rooms::streaming_rooms("pit.1000000.-1000000", 1);
+    assert_eq!(corner.len(), 4);
+    assert!(corner.contains(&"pit.999999.-999999".to_string()));
     let rooms = mobpit_rooms::streaming_rooms("pit.0.0", 1);
     assert!(rooms.contains(&"pit.0.0".to_string()));
     assert!(rooms.contains(&"pit.1.0".to_string()));
