@@ -275,15 +275,18 @@ impl Woodland {
         weather_at: impl Fn([f32; 2]) -> FuelWeather,
         stage: impl Fn([f32; 2]) -> f32,
     ) {
+        self.bed.carry += f64::from(dt);
+        let n = (self.bed.carry * 60. + 1e-7).floor() as u32;
+        self.bed.carry = (self.bed.carry - n as f64 / 60.).max(0.);
+        // Fifteen integrated steps make one authority quarter. Both the
+        // step count and the fractional step carry survive checkpoints.
         if !self.bed.external_time {
-            self.bed.tick += (dt * 4.).round() as u64;
+            let quarters = (self.front.stats.fixed_steps % 15 + u64::from(n)) / 15;
+            self.bed.tick = self.bed.tick.saturating_add(quarters);
         }
         self.bed.external_time = false;
         let mut field = self.prepare(dt, wind, weather_at, stage);
         self.front.stats.time += f64::from(dt);
-        self.bed.carry += f64::from(dt);
-        let n = (self.bed.carry * 60. + 1e-7).floor() as u32;
-        self.bed.carry = (self.bed.carry - n as f64 / 60.).max(0.);
         for face in &mut self.bed.outgoing {
             face.resize(SPAN, 0.);
             face.fill(0.);
