@@ -14,6 +14,11 @@ upstream Node Dawn helper. The browser bundle uses `gelatin-synth6k.js`,
 `s6k-baker.js`, `s6k-codec.js` and the compiled WGSL in `compiled-wgsl.js`.
 No WASM, no ML runtime, and no `node:*` imports are required.
 
+Each vendored `src/*.js` file starts with `// @ts-nocheck`. The SvelteKit
+demo runs `svelte-check` with `checkJs`, and the upstream runtime is not
+annotated for that checker. Mob Pit types the baker through
+`src/mobpit/synth6k-vendor.d.ts`.
+
 ## Presets used by Mob Pit
 
 | Role | File | Tier | Size |

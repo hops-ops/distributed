@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Honest GPU Resource Ledger for Synth-6K v2
 // Tracks exact allocated, steady, peak, and post-dispose bytes for RGBA8, F32, BC7, BC5, and BC4 textures & buffers.
 

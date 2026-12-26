@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Synth-6K v6.0 Universal WebGPU Compute Baker (src/s6k-baker.js)
 // - Loads single-source Slang-compiled WGSL kernels (src/compiled-wgsl.js)
 // - Supports Tier 1 Classic (<= 6 KiB, H=64 Q7) & Ultra (<= 16 KiB, H=128 Q8),

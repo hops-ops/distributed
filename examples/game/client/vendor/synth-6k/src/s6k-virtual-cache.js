@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Synth-6K v2 Mode-Q Aproned Virtual Tile Cache (S6kVirtualTileCache)
 // Holds up to 32 simultaneous 4096^2 PBR materials in <= 82.3 MiB steady resident VRAM!
 //   - Tier 0 (Pinned Coarse BC7 Array): [512, 512, maxMaterials], 10 mips -> 21.33 MiB for 32 materials

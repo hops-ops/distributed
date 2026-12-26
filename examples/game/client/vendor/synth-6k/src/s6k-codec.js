@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Synth-6K v2 Universal Binary Container (.s6k) Reader/Writer
 // - 64-byte little-endian header ("S6K2") + CRC32C integrity check
 // - IEEE-754 half-precision f16 + monotone OT delta coding + byte-plane transposition

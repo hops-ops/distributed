@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Synth-6K v2 Exact 64-bit Clipped-Gaussian Log-Moment Normalizer Lambda_2(V, c)
 // & 6x6 Covariance Recursion for Stage-2 Kahane Cascade (NEW-M3 exact schedule).
 

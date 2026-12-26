@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Synth-6K v6.0 Zero-Dependency Off-Main-Thread Worker Decoder (src/s6k-worker-decode.js)
 // - Runs `decodeS6k()` off the main thread in both Browsers (ESM Web Worker) and Node (worker_threads).
 // - Zero external dependencies, zero static `node:*` imports (Vite / Rolldown / browser ESM bundle safe!).

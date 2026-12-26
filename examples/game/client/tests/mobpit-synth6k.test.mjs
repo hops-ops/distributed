@@ -37,12 +37,16 @@ test('Synth-6K runtime sources stay free of node: imports', async () => {
 		'gelatin-synth6k.js',
 		's6k-baker.js',
 		's6k-codec.js',
+		's6k-ledger.js',
+		's6k-schedules.js',
 		's6k-schema.js',
+		's6k-virtual-cache.js',
 		's6k-worker-decode.js',
 		'compiled-wgsl.js'
 	];
 	for (const file of files) {
 		const text = await readFile(join(ROOT, 'vendor/synth-6k/src', file), 'utf8');
+		assert.equal(text.startsWith('// @ts-nocheck\n'), true, file);
 		assert.equal(/from\s+['"]node:/.test(text), false, file);
 		assert.equal(/import\s*\(\s*['"]node:/.test(text), false, file);
 	}

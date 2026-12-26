@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Synth-6K v2 Universal Material Schema (Single Source of Truth)
 // Shared across JS codec, Dawn/Browser WebGPU baker, Slang shaders, Python/Node extractor, and Godot/Unity adapters.
 

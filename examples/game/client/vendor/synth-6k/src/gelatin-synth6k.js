@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Synth-6K v6.0 Standard `@gelatin/engine` Integration (src/gelatin-synth6k.js)
 // - 100% browser-safe & Node Dawn-safe ES module (ZERO node:* imports; bundles cleanly into single-file Vite/Rolldown HTML!)
 // - Accepts WebGPU GPUDevice OR any Gelatin GPU context ({ device }, { renderer: { device } }, { gpu: { device } }, { getDevice() })
