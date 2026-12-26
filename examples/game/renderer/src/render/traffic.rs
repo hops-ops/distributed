@@ -302,13 +302,13 @@ impl Inner {
         let mut frames = Vec::new();
         let local = drawn
             .iter()
-            .position(|e| e.mine && e.kind == "player" && !e.dead);
+            .position(|e| e.mine && e.kind == ActorKind::Player && !e.dead);
         let mut raw = 0;
         let mut occupied = HashSet::new();
         for cabin in self.street.seats.group(drawn, dt) {
             let e = &mut drawn[cabin.lead()];
             let mine = cabin.mine;
-            let driver = cabin.driver() && e.kind == "player";
+            let driver = cabin.driver() && e.kind == ActorKind::Player;
             let d = Drive(e.drive);
             if d.kind().is_none() {
                 continue;
@@ -566,7 +566,7 @@ impl Inner {
                         distance - if known { 3. } else { 0. },
                         Drawn {
                             k: key,
-                            kind: "resident".into(),
+                            kind: ActorKind::Resident,
                             avatar: (citizen.look & 1) as u8,
                             look: Some(citizen.look),
                             gear: Some(citizen.gear),
@@ -908,10 +908,9 @@ fn contacts(frames: &mut [Frame], drawn: &[Drawn], rx: i32, ry: i32, eye: Vector
     rows[0][0] = frames.len().min(VEHICLES) as f32;
     let mut count = 0;
     for actors in [true, false] {
-        for e in drawn
-            .iter()
-            .filter(|e| (e.kind != "mob") == actors && !e.dead && e.drive == 0 && e.z.abs() < 0.5)
-        {
+        for e in drawn.iter().filter(|e| {
+            (e.kind != ActorKind::Mob) == actors && !e.dead && e.drive == 0 && e.z.abs() < 0.5
+        }) {
             if count == PEOPLE {
                 break;
             }

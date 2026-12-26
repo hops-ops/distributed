@@ -56,7 +56,7 @@ impl Seating {
             let e = &drawn[i];
             let drive = Drive(e.drive);
             let Some(kind) = drive.kind() else { continue };
-            if (e.kind != "player" && e.kind != "resident") || e.dead {
+            if (e.kind != ActorKind::Player && e.kind != ActorKind::Resident) || e.dead {
                 continue;
             }
             let seat = Seat::of(e.travel);
@@ -223,7 +223,7 @@ pub(super) fn residents(
     use game_sim::mobpit::street::{crowd, WHEELS};
     for e in drawn
         .iter_mut()
-        .filter(|e| e.kind == "resident" && e.tumble > 0.)
+        .filter(|e| e.kind == ActorKind::Resident && e.tumble > 0.)
     {
         let q = Quaternion::from_rotation_y(f64::from(e.face));
         e.tilt =
@@ -248,7 +248,7 @@ pub(super) fn residents(
             f.cabin.mask |= seat.mask();
             drawn.push(Drawn {
                 k: key,
-                kind: "resident".into(),
+                kind: ActorKind::Resident,
                 avatar: (person.look & 1) as u8,
                 look: Some(person.look),
                 gear: Some(person.gear),
@@ -287,7 +287,10 @@ pub(super) fn pulling(f: &Frame, drawn: &mut [Drawn], rx: i32, ry: i32) {
         let catch = f.at + rot * latch;
         let door = f.at + rot * Vector3::new(f64::from(p.door.doorway(kind)), 0.91, 0.);
         let Some(actor) = drawn.iter_mut().find(|e| {
-            e.kind == "player" && !e.dead && e.drive == 0 && e.pulling == p.seat.handle(f.drive)
+            e.kind == ActorKind::Player
+                && !e.dead
+                && e.drive == 0
+                && e.pulling == p.seat.handle(f.drive)
         }) else {
             continue;
         };

@@ -644,6 +644,15 @@ and repeated handoffs. Run `npm run test:fallback` for worker caching,
 unavailable workers and renderer recovery. Use `npm run test:webgpu-parity`
 for the grid comparison and the [Three scene example](../three_scene/).
 
+To measure the WebGPU client with the same environment, run `npm run perf:webgpu`
+in the client directory. Select routes with `npm run perf:webgpu -- grid meadow sea storm`.
+Each headless 1440×810 run waits for the player model and a playable frame,
+warms up, then reports 360 submitted frames as JSON. `cpuMs` covers the game
+callback, `renderMs` measures the Wasm render call within it, and `intervalMs`
+includes display pacing. GPU work continues asynchronously. The benchmark
+counts WebGPU calls per frame in a separate sample. Compare repeated runs on
+the same adapter, viewport and build profile. Live mobs and weather can vary.
+
 For a longer water route run `npm run test:webgpu-channel` with the same
 environment. It boards a skiff in Open Channel, steers north two rooms and
 rows back three times. Set `MOBPIT_CHANNEL_TRIPS=12` to reproduce the

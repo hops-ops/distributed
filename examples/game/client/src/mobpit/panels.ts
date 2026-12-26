@@ -78,11 +78,16 @@ export function createMobPitPanels(options: {
 		<div class="pit-big"><span data-k="pending">0</span><small> pending</small> <span data-k="saved">0</span><small> saved ✓</small></div>
 		<canvas width="260" height="90"></canvas>
 		<div class="pit-legend"><span class="c-pending">■ pending facts</span> <span class="c-tick">■ tick interval (ms)</span></div>
-		<div class="pit-note" data-k="note"></div>
+		<div class="pit-note" data-k="note">Kills settle in your Crawler cell next to the room on celld; the tick never waits for them.</div>
 		<h2>Leaderboard <a href="/leaderboard/" target="_blank">open ↗</a></h2>
 		<ol data-k="board"></ol>`;
 	const graph = factsPanel.querySelector('canvas') as HTMLCanvasElement;
 	const field = (k: string) => factsPanel.querySelector(`[data-k="${k}"]`) as HTMLElement;
+	const pendingLabel = field('pending');
+	const savedLabel = field('saved');
+	const setText = (node: HTMLElement, value: string) => {
+		if (node.textContent !== value) node.textContent = value;
+	};
 	const deathBanner = div('pit-death', document.body);
 	// Top centre, one column: the borough's world event (scheduled by its cell;
 	// a banner while it runs), then the toasts under it.
@@ -468,7 +473,8 @@ export function createMobPitPanels(options: {
 		}
 		chart.drawSites(ctx, toMap, width);
 		drawMarkers(ctx, toMap, width);
-		roomsMap.dataset.surveyed = `${surveyed}/${visible}`;
+		const progress = `${surveyed}/${visible}`;
+		if (roomsMap.dataset.surveyed !== progress) roomsMap.dataset.surveyed = progress;
 		ctx.save();
 		ctx.textAlign = 'center';
 		ctx.font = 'bold 13px system-ui, sans-serif';
@@ -707,9 +713,10 @@ export function createMobPitPanels(options: {
 		hpRow.style.display = (first || compact) && me !== undefined ? '' : 'none';
 		if (me !== undefined) {
 			const share = me.dead ? 0 : Math.max(0, Math.min(1, me.hp / PLAYER_HP));
-			hpLabel.textContent = me.dead ? 'HP — dead' : `HP ${me.hp} / ${PLAYER_HP}`;
+			setText(hpLabel, me.dead ? 'HP — dead' : `HP ${me.hp} / ${PLAYER_HP}`);
 			hpFillBar.style.width = `${share * 100}%`;
-			hpFillBar.className = `pit-hp-fill${share < 0.3 ? ' low' : share < 0.6 ? ' mid' : ''}`;
+			const hpClass = `pit-hp-fill${share < 0.3 ? ' low' : share < 0.6 ? ' mid' : ''}`;
+			if (hpFillBar.className !== hpClass) hpFillBar.className = hpClass;
 		}
 		const w = pit.world();
 		hud.row(
@@ -750,15 +757,15 @@ export function createMobPitPanels(options: {
 		if (profile !== undefined) {
 			const span = Math.max(1, profile.nextLevelXp - profile.levelXp);
 			xpFill.style.width = `${Math.min(100, ((profile.xp - profile.levelXp) / span) * 100).toFixed(1)}%`;
-			xpLabel.textContent = compact
+			setText(xpLabel, compact
 				? `Level ${profile.level}  ·  ${profile.xp} / ${profile.nextLevelXp} XP  ·  ${profile.kills} kills`
-				: `Level ${profile.level} · ${profile.xp} XP · ${profile.kills} kills · next level at ${profile.nextLevelXp} XP (${profile.source === 'cell' ? 'loaded from cell' : 'saved'})`;
+				: `Level ${profile.level} · ${profile.xp} XP · ${profile.kills} kills · next level at ${profile.nextLevelXp} XP (${profile.source === 'cell' ? 'loaded from cell' : 'saved'})`
+			);
 		} else {
-			xpLabel.textContent = 'Loading your Crawler cell…';
+			setText(xpLabel, 'Loading your Crawler cell…');
 		}
-		field('pending').textContent = String(pending);
-		field('saved').textContent = String(savedCount);
-		field('note').textContent = 'Kills settle in your Crawler cell next to the room on celld; the tick never waits for them.';
+		setText(pendingLabel, String(pending));
+		setText(savedLabel, String(savedCount));
 		drawRooms();
 		if (now - lastSampleAt > 250) {
 			renderDebug();

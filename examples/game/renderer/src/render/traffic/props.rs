@@ -73,7 +73,7 @@ impl Props {
         let ctx = &room.context;
         let visitors = drawn
             .iter()
-            .filter(|e| !e.dead && (e.kind == "player" || e.kind == "mob"))
+            .filter(|e| !e.dead && (e.kind == ActorKind::Player || e.kind == ActorKind::Mob))
             .map(|e| Visitor {
                 at: [
                     (e.rx - ctx.x) as f32 * 40. + e.x,

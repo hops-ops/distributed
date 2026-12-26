@@ -46,7 +46,7 @@ impl Tracks {
         if entity.dead || entity.airborne || entity.travel & MODE != FOOT || !grounded {
             return;
         }
-        let length = if entity.kind == "mob" {
+        let length = if entity.kind == ActorKind::Mob {
             (mob_radius(entity.tier) as f32 * 0.62).clamp(0.3, 0.9)
         } else {
             0.36

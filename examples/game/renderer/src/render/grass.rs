@@ -295,7 +295,7 @@ impl Grass {
         // Always uncover the authority's damage warning, even if the player
         // disabled footprints. This leaves the original draped ring and its
         // height/ice reachability mask in sole control of what gets painted.
-        if entity.kind == "mob" && entity.state == 2 && entity.tele_radius > 0. {
+        if entity.kind == ActorKind::Mob && entity.state == 2 && entity.tele_radius > 0. {
             let warning = Warning {
                 id,
                 center: [position.x as f32, position.z as f32],
@@ -312,7 +312,7 @@ impl Grass {
         if !self.interaction
             || (entity.travel & MODE != FOOT && entity.drive == 0)
             || entity.airborne
-            || entity.kind == "ghost"
+            || entity.kind == ActorKind::Ghost
             || !room
                 .terrain
                 .surface(entity.x, entity.y)
@@ -342,7 +342,7 @@ impl Grass {
         self.bodies.push(Contact {
             id,
             position: [position.x as f32, position.z as f32],
-            radius: if entity.kind == "mob" {
+            radius: if entity.kind == ActorKind::Mob {
                 mob_radius(entity.tier) as f32 + 0.45
             } else {
                 0.98

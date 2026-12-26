@@ -501,7 +501,7 @@ impl WaterRenderer {
         } else {
             Priority::Remote
         };
-        let radius = if entity.kind == "mob" {
+        let radius = if entity.kind == ActorKind::Mob {
             mob_radius(entity.tier) as f32
         } else {
             0.34
