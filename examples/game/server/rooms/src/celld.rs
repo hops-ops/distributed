@@ -134,12 +134,15 @@ impl CelldZone for MobPit {
                 kills: state["kills"].as_u64().unwrap_or(0) as u32,
                 revision: state["revision"].as_u64().unwrap_or(0) as u32,
                 look: state["look"].as_u64().unwrap_or(0) as u32,
-                gear: state["gear"].as_u64().unwrap_or(0) as u16,
+                gear: state["gear"].as_u64().unwrap_or(0) as u32,
                 marked_ms: state["marked_ms"].as_u64().unwrap_or(0),
                 wear_version: state["wear_version"].as_u64().unwrap_or(0) as u32,
                 marks: state["marks"].as_u64().unwrap_or(0) as u32,
                 cloth: state["cloth"].as_u64().unwrap_or(0) as u32,
                 armor: state["armor"].as_u64().unwrap_or(0) as u32,
+                pieces: serde_json::from_value::<[u32; 4]>(state["pieces"].clone())
+                    .unwrap_or_default()
+                    .into(),
             })
         }))
     }

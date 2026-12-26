@@ -62,44 +62,58 @@ impl Body {
 pub struct Closet {
     pub cloth: u32,
     pub armor: u32,
+    pub pieces: [u32; 4],
 }
 
 /// A covering garment intercepts the wear. In particular a covered
 /// Skyweave still grants flight but does not take a rip through the jeans.
 impl Closet {
     fn visible(kit: Kit) -> [Option<usize>; 8] {
-        let top = if kit.has(COAT) {
-            2
-        } else if kit.has(SHIRT) {
-            1
-        } else {
-            0
+        // The first sixteen indices are the persisted v1 closet. Reserve
+        // a separate nibble for each additional piece, regardless of dye.
+        let top = match kit.get(COAT) {
+            0 => match kit.get(SHIRT) {
+                n @ 0..=1 => n,
+                n => 16 + (n - 2),
+            },
+            1 => 2,
+            n => 20 + (n - 2),
         };
         let legs = match kit.get(LEGS) {
+            0 if kit.get(COAT) == 1 => 7,
+            0 if kit.has(BASE) => 4,
+            0 => 3,
             1 => 5,
             2 => 6,
-            _ if kit.has(COAT) => 7,
-            _ if kit.has(BASE) => 4,
-            _ => 3,
+            n => 25 + (n - 3),
+        };
+        let item = |field, old, new| match kit.get(field) as usize {
+            0 => None,
+            1 => Some(old),
+            n => Some(new + n - 2),
         };
         [
-            Some(top),
-            Some(legs),
+            Some(top as usize),
+            Some(legs as usize),
             match kit.get(FEET) {
-                1 => Some(8),
-                2 => Some(9),
-                _ => None,
+                0 => None,
+                n @ 1..=2 => Some(7 + n as usize),
+                n => Some(29 + (n as usize - 3)),
             },
-            kit.has(NECK).then_some(10),
-            kit.has(WAIST).then_some(11),
-            kit.has(SHOULDERS).then_some(12),
-            kit.has(ARMS).then_some(13),
-            if kit.has(SHIELD) {
-                Some(15)
-            } else {
-                kit.has(SWORD).then_some(14)
-            },
+            item(NECK, 10, 34),
+            item(WAIST, 11, 36),
+            item(SHOULDERS, 12, 38),
+            item(ARMS, 13, 40),
+            item(SHIELD, 15, 46).or_else(|| item(SWORD, 14, 42)),
         ]
+    }
+
+    fn word(&mut self, id: usize) -> &mut u32 {
+        match id / 8 {
+            0 => &mut self.cloth,
+            1 => &mut self.armor,
+            n => &mut self.pieces[n - 2],
+        }
     }
 
     /// The fitting room knows the visible word only. Keep the marks for
@@ -118,11 +132,11 @@ impl Closet {
         result
     }
 
-    pub fn project(self, kit: Kit) -> u32 {
+    pub fn project(mut self, kit: Kit) -> u32 {
         let mut result = 0;
         for (index, id) in Self::visible(kit).into_iter().enumerate() {
             if let Some(id) = id {
-                let word = if id < 8 { self.cloth } else { self.armor };
+                let word = *self.word(id);
                 result |= ((word >> ((id % 8) * 4)) & 15) << (index * 4);
             }
         }
@@ -133,11 +147,7 @@ impl Closet {
         let ids = Self::visible(kit);
         for slot in slots {
             if let Some(id) = ids[*slot] {
-                let word = if id < 8 {
-                    &mut self.cloth
-                } else {
-                    &mut self.armor
-                };
+                let word = self.word(id);
                 *word |= (flags & 15) << ((id % 8) * 4);
             }
         }
@@ -145,11 +155,7 @@ impl Closet {
 
     pub fn wash(&mut self, kit: Kit) {
         for id in Self::visible(kit).into_iter().flatten() {
-            let word = if id < 8 {
-                &mut self.cloth
-            } else {
-                &mut self.armor
-            };
+            let word = self.word(id);
             *word &= !(MUD << ((id % 8) * 4));
         }
     }
@@ -159,6 +165,9 @@ impl Closet {
     pub fn retain_damage(&mut self, earlier: Self) {
         self.cloth |= earlier.cloth & !0x4444_4444;
         self.armor |= earlier.armor & !0x4444_4444;
+        for (word, old) in self.pieces.iter_mut().zip(earlier.pieces) {
+            *word |= old & !0x4444_4444;
+        }
     }
 }
 
@@ -166,6 +175,48 @@ impl Closet {
 mod tests {
     use super::*;
     use crate::EVERYDAY;
+    #[test]
+    fn every_wearable_has_its_own_persistent_record() {
+        let mut ids = std::collections::BTreeSet::new();
+        let mut record = |slot: usize, gear| {
+            let kit = Kit(gear);
+            let id = Closet::visible(kit)[slot].unwrap();
+            assert!(ids.insert(id), "duplicate closet item {id}");
+            let mut items = Closet::default();
+            items.mark(kit, &[slot], MUD | LEFT);
+            assert_eq!(items.project(kit), (MUD | LEFT) << (slot * 4));
+            let mut after = Closet::default();
+            after.retain_damage(items);
+            items.wash(kit);
+            assert_eq!(after, items);
+            assert_eq!(items.project(kit), LEFT << (slot * 4));
+        };
+        for (field, slot) in [
+            (SHIRT, TOP),
+            (COAT, TOP),
+            (LEGS, BOTTOM),
+            (FEET, SHOES),
+            (NECK, COWL),
+            (WAIST, BELT),
+            (SHOULDERS, HARNESS),
+            (ARMS, BRACERS),
+            (SWORD, HANDS),
+            (SHIELD, HANDS),
+        ] {
+            let first = if field.key == "shirt" { 0 } else { 1 };
+            for value in first..field.ranks.len() as u32 {
+                record(slot, field.set(0, value));
+            }
+        }
+        for underwear in [0, BASE.set(0, 1), COAT.set(0, 1)] {
+            record(BOTTOM, underwear);
+        }
+        assert_eq!(
+            ids.into_iter().collect::<Vec<_>>(),
+            (0..48).collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn contact_and_healing_preserve_independent_channels() {
         let mut body = Body::default();
@@ -189,7 +240,7 @@ mod tests {
     #[test]
     fn changing_clothes_and_washing_never_transfer_or_repair_tears() {
         let day = Kit(EVERYDAY);
-        let coat = Kit(COAT.set(EVERYDAY.into(), 1) as u16);
+        let coat = Kit(COAT.set(EVERYDAY, 1));
         let base = Kit(0);
         let mut wardrobe = Closet::default();
         wardrobe.mark(day, &[TOP, BOTTOM], LEFT | MUD);

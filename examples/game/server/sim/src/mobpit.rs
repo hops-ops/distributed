@@ -105,17 +105,26 @@ pub struct PitInput {
 impl PitInput {
     /// One exclusive command inside the existing 16-byte frame. No movement,
     /// shot, aim, guard, interaction or planting can share it. Two positive
-    /// seven-bit axes carry gear, and the two shot words carry appearance.
-    pub fn wardrobe(self) -> Option<(u32, u16)> {
+    /// seven-bit axes carry the original equipment. Two nine-bit integers
+    /// use the otherwise idle aim channels. The fractions survive the
+    /// 16-bit wire quantizer with ample margin. Old frames send zeros.
+    pub fn wardrobe(self) -> Option<(u32, u32)> {
         if self.buttons & !Self::EXPLORE != Self::BED_TWO | Self::NO_COMP
             || self.mx < 0
             || self.my < 0
         {
             return None;
         }
+        fn channel(value: f32) -> Option<u32> {
+            let code = value.round();
+            ((0.0..=511.0).contains(&code) && (value - code).abs() < 0.1).then_some(code as u32)
+        }
         Some((
             u32::from(self.shot) | u32::from(self.delay_ms) << 16,
-            self.mx as u16 | (self.my as u16) << 7,
+            self.mx as u32
+                | (self.my as u32) << 7
+                | channel(self.yaw * 256.)? << 14
+                | channel(self.pitch * 512.)? << 23,
         ))
     }
 
@@ -2900,6 +2909,21 @@ mod tests {
         assert_eq!(bytes.len(), 16);
         let decoded = PitInput::from_payload(&bytes).unwrap();
         assert_eq!(decoded.wardrobe(), Some((0x0abc_cdef, 8049)));
+        for high in 0..512u32 {
+            let low = 511 - high;
+            let packed = PitInput {
+                yaw: low as f32 / 256.,
+                pitch: high as f32 / 512.,
+                ..change
+            };
+            let restored = PitInput::from_payload(&packed.to_payload()).unwrap();
+            assert_eq!(
+                restored.wardrobe(),
+                Some((0x0abc_cdef, 8049 | low << 14 | high << 23))
+            );
+            assert_eq!(restored.controls().yaw, 0.);
+            assert_eq!(restored.controls().pitch, 0.);
+        }
         assert!(!decoded.guard() && !decoded.fire() && decoded.sowing().is_none());
         assert_eq!(
             step(PitState::default(), decoded),

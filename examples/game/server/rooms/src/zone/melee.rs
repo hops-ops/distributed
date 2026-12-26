@@ -342,9 +342,9 @@ mod tests {
 
         let gear = [SWORD, SHIELD, ARMS, SHOULDERS]
             .into_iter()
-            .fold(FEET.set(vesper::EVERYDAY.into(), 2), |word, slot| {
+            .fold(FEET.set(vesper::EVERYDAY, 2), |word, slot| {
                 slot.set(word, 1)
-            }) as u16;
+            });
         let equipped = |windup| {
             let mut fight = Fight::new(windup);
             fight.room.deliver(ZoneInbound::Message(PitMessage::Loaded {
@@ -360,6 +360,7 @@ mod tests {
                 marks: 0,
                 cloth: 0,
                 armor: 0,
+                pieces: Default::default(),
             }));
             fight
         };
