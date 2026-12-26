@@ -231,6 +231,7 @@ fn pit_streams() -> Vec<Stream> {
     ] {
         streams.push(Stream {
             name: format!("Coppercross {route}"),
+            earth: None,
             told: None,
             start: start(x, y),
             context: context(20, -60),
@@ -262,6 +263,7 @@ fn pit_streams() -> Vec<Stream> {
         }
         streams.push(Stream {
             name: format!("Coppercross ride {}", v.drive.kind().unwrap().name()),
+            earth: None,
             told: Some(
                 PiecesReport {
                     seed: DEFAULT_SEED,
@@ -282,6 +284,7 @@ fn pit_streams() -> Vec<Stream> {
     let [u, w] = drive.axis();
     streams.push(Stream {
         name: "Coppercross pavement crossing".into(),
+        earth: None,
         told: Some(
             PiecesReport {
                 seed: market.seed,
@@ -321,6 +324,7 @@ fn pit_streams() -> Vec<Stream> {
         let [x, y] = hall.point(flight.center(), flight.start + 0.7);
         streams.push(Stream {
             name: format!("Coppercross {name}"),
+            earth: None,
             told: Some(
                 PiecesReport {
                     seed: DEFAULT_SEED,
@@ -439,6 +443,42 @@ fn pit_streams() -> Vec<Stream> {
             inputs: pit_frames(frames, 9),
         });
     }
+    // The loose surface and the dry side of the water line must match
+    // on both sides, including when the asphalt has been torn away.
+    let mut road = game_sim::mobpit::RoomMovement::new(market);
+    assert!(road.excavate([0., 0., 0.]));
+    streams.push(Stream {
+        name: "Coppercross drive through a dry crater".into(),
+        told: Some(
+            PiecesReport {
+                seed: market.seed,
+                x: market.x,
+                y: market.y,
+                parking: street::Parking::default().pack(),
+                ..Default::default()
+            }
+            .encode_context(),
+        ),
+        earth: Some(
+            EarthReport {
+                seed: market.seed,
+                x: market.x,
+                y: market.y,
+                cuts: road.cuts().pack(),
+            }
+            .encode_context(),
+        ),
+        context: market.encode_context(),
+        start: state_bytes(&canonicalize(PitState {
+            x: -5.,
+            y: 0.,
+            vx: 8.,
+            drive: street::Drive::new(121, 0., 0.).0,
+            travel: street::WHEELS,
+            ..Default::default()
+        })),
+        inputs: pit_frames(vec![vec![0, 127, 0]; 35], 121),
+    });
     for (name, report) in [
         ("across a flooded crater", crater()),
         (
