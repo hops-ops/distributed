@@ -248,6 +248,11 @@ fn a_drop_is_owned_once_its_crawler_says_so_and_can_then_be_worn() {
         revision: 0,
         look: vesper::starter("ana"),
         gear: vesper::EVERYDAY,
+        wear_version: 0,
+        marked_ms: 0,
+        marks: 0,
+        cloth: 0,
+        armor: 0,
         loot: 0,
     }));
     let mut seq = 0;

@@ -81,6 +81,7 @@ type PitView = HabitatRenderer & PiecesView & {
 	setWeather(phase: number): void;
 	setLod(on: boolean): void;
 	shake(x: number, y: number, roll: number): void;
+	struck(): number;
 	project(x: number, up: number, y: number): Float64Array;
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;

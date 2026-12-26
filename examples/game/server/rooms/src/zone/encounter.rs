@@ -20,7 +20,7 @@ const DROP_ENTITY_BASE: u32 = 700;
 
 /// An item on the floor of a room, for everyone in it.
 #[derive(Debug, Clone, PartialEq, Replicated)]
-#[replicated(kind = "loot", id = 6, global, of = Drop)]
+#[replicated(kind = "loot", id = 7, global, of = Drop)]
 pub struct LootView {
     /// Where it lies.
     #[from]

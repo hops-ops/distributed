@@ -10,7 +10,7 @@ async function expectPlayers(page, kael, lyra) {
 	}, [kael, lyra]);
 }
 
-test('habitat hair retains its pigment with the lightning light idle', { timeout: 90_000 }, async () => {
+test('habitat hair retains its pigment between lightning flashes', { timeout: 90_000 }, async t => {
 	const h = await startBrowserPit();
 	try {
 		const { page, errors } = await openPit(h, 'webgpu', 'Kael', 'pit.0.0', {
@@ -44,11 +44,12 @@ test('habitat hair retains its pigment with the lightning light idle', { timeout
 			const a = draw(dark), b = draw(light), c = draw(dark);
 			let pixels = 0;
 			for (let i = 0; i < b.length; i += 4) {
-				if (b[i] - Math.max(a[i], c[i]) > 40 && b[i + 1] - Math.max(a[i+1], c[i+1]) > 25) pixels++;
+				if (b[i] - Math.max(a[i], c[i]) > 40 && b[i + 1] - Math.max(a[i + 1], c[i + 1]) > 25) pixels++;
 			}
 			return pixels;
 		}, looks);
-		assert.ok(changed > 120, `Only ${changed} pixels responded to hair color`);
+		t.diagnostic(`${changed} pixels responded to hair color`);
+		assert.ok(changed > 120, 'Hair pigment must affect a visible area of the crown');
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
