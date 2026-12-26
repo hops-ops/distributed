@@ -104,7 +104,7 @@ pub fn settlement_recipes(
             center: [o.x, o.y],
             radius: o.r,
             kind: match o.look {
-                1 => ObjectKind::Boulder,
+                1 | super::temple::UNLISTED_LOOK => ObjectKind::Boulder,
                 2 => ObjectKind::Tree,
                 3 => ObjectKind::Crystal,
                 DWELLING_FOUNDATION_LOOK => ObjectKind::Foundation,
@@ -112,9 +112,38 @@ pub fn settlement_recipes(
             },
         })
         .collect();
+    if layout.pattern == super::CAVERN {
+        return sites
+            .iter()
+            .map(|site| match site.kind {
+                ObjectKind::Boulder => Recipe::Boulder,
+                ObjectKind::Crystal => Recipe::Crystal,
+                _ => Recipe::Altar,
+            })
+            .collect();
+    }
     let surveys = site_surveys(terrain, &sites);
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
     let mut recipes = plan_settlement(seed, region(layout.biome), &sites, &surveys);
+    let high = super::upland::upland(ctx.seed, (ctx.x, ctx.y)).high();
+    if high || super::wonders::wood(ctx.seed, (ctx.x, ctx.y)) {
+        // Nobody settled up there, but somebody keeps a fire for those who pass.
+        let fire = recipes.iter().position(|r| high && *r == Recipe::Altar);
+        return sites
+            .iter()
+            .enumerate()
+            .map(|(i, site)| match site.kind {
+                _ if fire == Some(i) => Recipe::Altar,
+                ObjectKind::Tree => Recipe::Tree,
+                ObjectKind::Crystal => Recipe::Crystal,
+                _ => Recipe::Boulder,
+            })
+            .collect();
+    }
+    let star = super::wonders::fallen_star(ctx, layout);
+    if let Some(i) = star {
+        recipes[i] = Recipe::RuinedArch;
+    }
     // Preview the facade on one existing solid site when there is no
     // residential foundation nearby. Keep the original collision radius,
     // regional canopy, crystals and hearths; use ordinary cover or a
@@ -126,6 +155,7 @@ pub fn settlement_recipes(
                 && surveys[i].slope < 0.5
                 && !matches!(site.kind, ObjectKind::Tree | ObjectKind::Crystal)
                 && !matches!(recipes[i], Recipe::Crystal | Recipe::Altar)
+                && star != Some(i)
         };
         let mut candidates = sites
             .iter()
@@ -574,6 +604,9 @@ impl RoadNetwork {
         recipes: &[Recipe],
         sites: &Sites,
     ) -> Self {
+        if layout.pattern == super::CAVERN {
+            return Self::empty(layout.obstacles.len());
+        }
         let garden = sites.garden.map(|garden| {
             let [x, z] = garden.center;
             let [w, d] = if garden.east_west {

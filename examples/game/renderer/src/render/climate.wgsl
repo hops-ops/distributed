@@ -14,11 +14,17 @@ struct Climate {
     optics: vec4<f32>, // flash, rainbow, season, moonlight
     dome: vec4<f32>, // two panorama pages, interpolation, authored formation
     grass: vec4<f32>, // drying, autumn curing, winter litter, flowering
+    wonder: vec4<f32>, // aurora and plankton where the hero stands, hero XZ
     region_stone: vec4<f32>, // normalized pigment RGB, optional material strength
     region_earth: vec4<f32>,
     region_timber: vec4<f32>,
     region_canopy: vec4<f32>,
     region_accent: vec4<f32>,
+    prints: array<vec4<f32>,64>, // footprints: XZ, heading, length in cm + freshness
+    // The caves nearest to the hero: middle XZ and whether there is one, then
+    // the height, slopes and bend of the ledge (mobpit::cavern::Cave::plane).
+    caves: array<vec4<f32>,8>,
+    woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
 };
@@ -32,6 +38,43 @@ fn regional_color(source:vec3<f32>, pigment:vec3<f32>, amount:f32)->vec3<f32> {
     return mix(source,transfer,climate.region_stone.w*amount);
 }
 
+// How far a place lies under the roof of a cave, out of reach of the sky.
+fn underground(p:vec3<f32>)->f32 {
+    if climate.caves[0].z>1.5 {return 1.;} // down in the temple
+    var deep=0.;
+    for(var i=0u;i<8u;i+=2u) {
+        let cave=climate.caves[i];
+        if cave.z<.5 {continue;}
+        let q=vec2(p.x-cave.x,cave.y-p.z);
+        let edge=max(abs(q.x),abs(q.y));
+        if edge>19.6 {continue;}
+        let plane=climate.caves[i+1u];
+        let ledge=plane.x+q.x*plane.y+q.y*plane.z+plane.w*(q.x*q.x-q.y*q.y)*.0025;
+        // Between the lower and the upper face of the roof.
+        let roof=ledge+7.7+3.1*(1.-edge*edge*.0025);
+        deep=max(deep,(1.-smoothstep(roof-.4,roof+.4,p.y))*smoothstep(19.6,15.2,edge));
+    }
+    return deep;
+}
+
+// How far a place lies in an old wood, under its leaves.
+fn wood_room(at:vec2<i32>)->f32 {
+    if any(at<vec2(0)) || any(at>vec2(4)) {return 0.;}
+    let i=at.x+5*at.y;
+    let bits=u32(select(climate.woods.x,climate.woods.y,i>=15));
+    return f32((bits>>u32(i%15))&1u);
+}
+fn wooded(p:vec3<f32>)->f32 {
+    if climate.woods.x+climate.woods.y==0. {return 0.;}
+    let q=vec2(p.x,-p.z)*.025+2.;
+    let i=vec2<i32>(floor(q));
+    // It ends within a few metres of the edge of a room.
+    let k=smoothstep(vec2(.42),vec2(.58),fract(q));
+    let south=mix(wood_room(i),wood_room(i+vec2(1,0)),k.x);
+    let north=mix(wood_room(i+vec2(0,1)),wood_room(i+vec2(1)),k.x);
+    return mix(south,north,k.y)*(1.-smoothstep(7.,12.,p.y));
+}
+
 // Maps the rolling room window into the same 10 m lattice as the local
 // snow budget. Render Z runs south. The authority's horizontal Y runs north.
 fn deposit_node(cell:vec2<u32>)->vec2<f32> {
@@ -40,10 +83,11 @@ fn deposit_node(cell:vec2<u32>)->vec2<f32> {
     return mix(values.xy,values.zw,climate.deposits.y);
 }
 fn deposition(position:vec3<f32>)->vec2<f32> {
-    if climate.deposits.x<.5 { return vec2(climate.ground.x,climate.haze.w); }
+    let open=1.-underground(position);
+    if climate.deposits.x<.5 { return vec2(climate.ground.x,climate.haze.w)*open; }
     let p=clamp(vec2(position.x,-position.z)*.1+10.,vec2(0.),vec2(20.));
     let i=min(vec2<u32>(p),vec2(19u));
     let f=p-vec2<f32>(i);
-    return mix(mix(deposit_node(i),deposit_node(i+vec2(1u,0u)),f.x),
+    return open*mix(mix(deposit_node(i),deposit_node(i+vec2(1u,0u)),f.x),
         mix(deposit_node(i+vec2(0u,1u)),deposit_node(i+vec2(1u,1u)),f.x),f.y);
 }

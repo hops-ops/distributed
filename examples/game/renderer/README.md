@@ -88,7 +88,7 @@ Follow the [field guide](ports/living-world.md) to try each environmental
 system, see which changes other players share and find the corresponding
 Rust implementation and tests.
 
-The [world atlas](http://localhost:5173/) offers 19 starting rooms on the
+The [world atlas](http://localhost:5173/) offers 35 starting rooms on the
 ordinary seeded world, with photographs captured in play. Its Explore map
 surveys the entire signed grid of room coordinates from −1,000,000 to
 +1,000,000 on either axis. Browse terrain and available landmarks, search by
@@ -133,6 +133,36 @@ Launch links choose the room and an initial heading (`toward`) or landmark
 (`find`). The same browser guest can revisit different rooms. Movement and
 camera control remain available immediately after playable arrival. All
 starts share the same generated geometry and multiplayer authority.
+
+### Shader areas
+
+Each of these places demonstrates one kind of shader. The world seed decides
+where they are, so they turn up all over the map. The rules for that are in
+[game_sim](../server/sim/src/mobpit), which the server and the renderer share.
+The shaders are in [src/render](src/render). To add an area, write a rule and a
+shader, then use the rule where the renderer builds or draws a room.
+
+| Area | What it shows | Where it is decided | Shader |
+|---|---|---|---|
+| [Northern lights](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-4.-5&weather=clear&hour=23&season=winter) | Marched curtains of light, reflected in the water | `wonders::aurora` | `aurora.wgsl` |
+| [Glowing lagoon](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-7.2&weather=clear&season=summer&hour=22.5) | Light where the water is disturbed | `wonders::plankton` | `water/surface.wgsl` |
+| [Fallen star](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.0.-10&weather=clear&season=summer&hour=18.6) | A black hole that bends the finished picture behind it | `wonders::fallen_star` | `star.wgsl` |
+| [Dunes](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-4.11&weather=clear&season=summer&hour=17) | Wind ripples, and footprints that fill in | `wonders::sand` | `soil.wgsl`, `tracks.rs` |
+| [Crystal hollow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.-4&weather=clear&season=summer&hour=20) | Facets seen inside the crystal | `wonders::crystal_hollow` | `glaze.wgsl` |
+| [Living stones](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.0.-7&weather=clear&season=summer&hour=17) | Reaction and diffusion, simulated on the GPU | `wonders::living_stone` | `growth.wgsl`, `masonry.wgsl` |
+| [Ink and neon worlds](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-2.-1&weather=clear&season=summer&hour=11&toward=west) | A whole room redrawn after it is lit. Its gates show it from outside | `wonders::look` | `look/` |
+| [Mountain passes](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-3.-13&weather=clear&season=summer&hour=10) | Granite, sandstone, slate and basalt without a texture | `upland.rs` | `stone.wgsl`, `vista*.wgsl` |
+| [Caverns](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.8.-1&weather=clear&season=summer&hour=11&toward=east) | Crystals that split light, a dripstone roof and a pool, in a room under the hill | `cavern.rs`, `cavity.rs` | `grotto/` |
+| [Old wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&weather=clear&season=summer&hour=9.5) | Leaves that let the sun through, shafts of light, fireflies | `wonders::wood` | `wood/` |
+| [Portal and temple](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.-1&weather=clear&season=summer&hour=10.5) | A window onto another map, with mirrored floors and folding walls | `portal.rs`, `temple.rs` | `temple/` |
+
+A mountain, a cavern or the temple changes the ground itself. Movement,
+collision and the picture all read its height from `upland.rs`. A portal
+leads to a room of the same grid so far away that nobody walks there, which is
+all that a second map is.
+
+The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
+their own, with one WGSL file for each and no game around them.
 
 ### Controls
 
@@ -388,7 +418,7 @@ CELLD_BIN="$(../../../scripts/celld.sh check)" \
   npm run test:webgpu
 ```
 
-The suite checks 19 atlas starts, signed-world exploration without admission,
+The suite checks 35 atlas starts, signed-world exploration without admission,
 landmark and storm launches, controls, sound opt-in, worker and storage
 fallbacks, and a playable arrival after each of twelve doorway crossings
 including a delayed Welcome. It exercises a flooded WebGL 2 crossing and an

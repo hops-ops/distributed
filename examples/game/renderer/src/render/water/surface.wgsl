@@ -34,7 +34,10 @@ fn sea_runup(p:vec2<f32>,flow:f32,rain:f32)->f32 {
         sin(dot(q,vec2(134.,80.))-t*2.12)*group*(0.038+0.044*contact_grid[0].z)*(1.0-flow*0.41);
 }
 // Height, slope-x/z and suspended sediment from a bounded contact history.
+// How much the same contacts stir the water, for the plankton in it.
+var<private> sea_stirred:f32;
 fn sea_contacts(p:vec2<f32>)->vec4<f32> {
+    sea_stirred=0.;
     var result=vec4(0.0);
     for(var i=0u;i<16u;i++) {
         let e=contact_grid[1u+i*2u];let data=contact_grid[2u+i*2u];
@@ -43,6 +46,8 @@ fn sea_contacts(p:vec2<f32>)->vec4<f32> {
         let d=sea_delta(p,e.xy);
         // Elliptical metric from water::interaction::ripple. The gradient
         // uses the same metric so the reflected highlights move with the crest.
+        sea_stirred+=e.w*exp(-age*1.15)*(1.-smoothstep(2.3,3.2,age))*
+            exp(-dot(d,d)/(.10+.75*age));
         let packet=d-data.xy*(.043*age/(age+.18));
         let axis=packet-data.xy*(.29*dot(packet,data.xy)/(8.+dot(data.xy,data.xy)));
         let dist=sqrt(max(0.,dot(packet,axis)));
@@ -123,18 +128,6 @@ fn sea_fresnel(cosine:f32)->f32 {
     let rs=(c-1.333*t)/(c+1.333*t);let rp=(1.333*c-t)/(1.333*c+t);
     return 0.5*(rs*rs+rp*rp);
 }
-fn sea_sky(ray:vec3<f32>,sun:vec3<f32>,moon:vec3<f32>,daylight:f32,night:f32)->vec3<f32> {
-    let up=max(0.,ray.y);
-    let horizon=climate.haze.rgb;
-    let deep_sky=mix(vec3(0.018,0.027,0.075),vec3(0.055,0.24,0.52),daylight);
-    let air=mix(horizon*1.38,deep_sky,smoothstep(0.0,0.72,up));
-    let sd=max(dot(ray,sun),0.0);
-    let beam=clamp(climate.solar.w,0.,1.);
-    var color=cloudy(ray,air);
-    color+=climate.solar.rgb*(pow(sd,22.)*.14*(.25+.75*beam)+pow(sd,240.)*1.2*beam)*(0.35+0.65*daylight);
-    color+=vec3(0.36,0.49,0.88)*pow(max(dot(ray,moon),0.0),1400.)*night*1.2;
-    return ranges(ray,color);
-}
 fn sea_caustic(p:vec2<f32>,t:f32)->f32 {
     // The two travelling wave trains refract into narrow converging folds.
     let q=p*SEA_TAU/40.;
@@ -143,6 +136,17 @@ fn sea_caustic(p:vec2<f32>,t:f32)->f32 {
     let b=sin(dot(q+warp,vec2(-11.,26.))-0.67*t);
     let c=sin(dot(q+warp,vec2(11.,-17.))+0.37*t);
     return pow(1.0-smoothstep(0.015,0.31,min(abs(a+0.64*b+0.28*c),abs(b+0.55*c-0.23*a))),1.8);
+}
+// Plankton answers a disturbance with cold light: a soft cloud with bright
+// grains in it that wink out one by one.
+fn sea_plankton(p:vec2<f32>,stir:f32,t:f32)->vec3<f32> {
+    let strength=climate.wonder.y*climate.moon.w*stir;
+    if strength<.004 {return vec3(0.);}
+    let cloud=.35+1.1*sea_noise(p*3.2+vec2(t*.21,-t*.17));
+    let grain=sea_noise(p*38.4+vec2(t*.4,t*.3));
+    let wink=smoothstep(.72,.93,grain)*(.5+.5*sin(t*3.+grain*90.));
+    let light=strength*cloud;
+    return vec3(.02,.62,.95)*(1.-exp(-2.6*light))+vec3(.45,1.,.92)*wink*min(1.,2.4*light);
 }
 // One random impact per local epoch with a long quiet interval. Wavelets
 // contribute signed slopes to the reflections instead of luminous outlines.
@@ -298,7 +302,8 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         let glint=pow(max(0.,dot(sky_ray,sun)),42.)*climate.solar.w;
         let caustic=sea_noise(p*4.3+vec2(t*.13,-t*.09));
         let glow=vec3(.015,.095,.13)*(.30+.70*caustic)*daylight;
-        let underwater=mix(mirrored+glow,looking_out+climate.solar.rgb*glint*.14,transmitted);
+        var underwater=mix(mirrored+glow,looking_out+climate.solar.rgb*glint*.14,transmitted);
+        underwater+=sea_plankton(p,sea_stirred+hull.foam,t)*(1.-ice);
         let lit_ice=mix(underwater,vec3(.23,.42,.47)*(.32+.68*daylight),ice);
         return vec4(max(lit_ice,vec3(0.)),smoothstep(0.,.035,wade)*clipped_edge*base.a*(1.-hull.exclusion));
     }
@@ -373,6 +378,9 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let foam=foam_mass*mix(0.08+0.92*lace,0.63,foam_mass)*(0.7+0.3*pore)*liquid;
     color=mix(color,mix(vec3(0.45,0.58,0.57),vec3(0.90,0.97,0.94),pore)*mix(0.33,1.,daylight),foam);
     color+=vec3(.076,.139,.15)*ripples.z*lit;
+    // Wakes and footfalls, the lace of a breaking edge and tumbling crests.
+    let stir=sea_stirred+hull.foam*1.3+foam*.85+.55*crest+.35*spectral_foam;
+    color+=sea_plankton(p,stir*smoothstep(0.,.05,wade),t)*liquid;
     if ice>0.025 {
         let cracks=sea_cells(p*3.2+sea_noise(p*3.2)*0.4);
         let hairline=1.0-smoothstep(0.014,0.055,cracks);

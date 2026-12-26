@@ -186,16 +186,23 @@ pub fn orchard_strikes(ctx: &PitRoomContext, tree: [f32; 2], through: u32) -> [O
     })
 }
 
-/// Altitude in the shared climate lattice. Keep the fractional part
-/// positive west and south of the origin and preserve precision at the rim.
-pub fn altitude(seed: u32, point: [f64; 2]) -> f32 {
+/// A world point as a cell of the shared climate lattice and the offset in it.
+/// Keep the fractional part positive west and south of the origin and preserve
+/// precision at the rim.
+pub fn climate_cell(point: [f64; 2]) -> ((i32, i32), (f32, f32)) {
     let axis = |x: f64| {
         let f = x / f64::from(ROOM_SIZE) + 0.5;
         (f.floor() as i32, (f - f.floor()) as f32 * grid::CELL)
     };
     let (x, u) = axis(point[0]);
     let (y, v) = axis(point[1]);
-    grid::height(seed, (x, y), (u, v))
+    ((x, y), (u, v))
+}
+
+/// Altitude in the shared climate lattice.
+pub fn altitude(seed: u32, point: [f64; 2]) -> f32 {
+    let (cell, at) = climate_cell(point);
+    grid::height(seed, cell, at)
 }
 
 /// Fraction of precipitation arriving as snow. Glacier country persists
@@ -693,6 +700,9 @@ impl Sites {
         layout: &PitRoomLayout,
         ground: impl Fn(f32, f32) -> Option<f32>,
     ) -> Self {
+        if layout.pattern == super::CAVERN {
+            return Self::default();
+        }
         let garden = garden_on(ctx, layout, &ground);
         let key = grid::mix(ctx.seed, 14003, ctx.x, ctx.y);
         let find = |salt, margin: f32, exclude: Option<[f32; 2]>| {

@@ -921,9 +921,54 @@ pub fn gateway(
     }
 }
 
+/// The ring of a portal: two stacks of heavy blocks and a round top, clear
+/// for `half_opening` to both sides and up to `spring` before it curves in.
+pub fn portal_ring(mesh: &mut Mesh, origin: Point, half_opening: f32, spring: f32, region: Region) {
+    let frame = Frame { origin, angle: 0. };
+    let stone = tint(Palette::for_region(region).stone, 0.82);
+    let (inner, outer) = (half_opening, half_opening + 0.82);
+    let (middle, width) = ((inner + outer) / 2., outer - inner);
+    const COURSES: usize = 5;
+    let foot = 0.34;
+    let course = (spring - foot) / COURSES as f32;
+    for side in [-1., 1.] {
+        // The footing reaches into sloping ground.
+        frame.block(
+            mesh,
+            [side * (middle + 0.08), -0.6, 0.],
+            [width + 0.16, foot + 0.6, 1.06],
+            tint(stone, 0.8),
+        );
+        for i in 0..COURSES {
+            let odd = i % 2 == 1;
+            frame.block(
+                mesh,
+                [side * middle, foot + i as f32 * course, 0.],
+                [
+                    width - if odd { 0.05 } else { 0. },
+                    course - 0.016,
+                    if odd { 0.78 } else { 0.84 },
+                ],
+                tint(stone, if odd { 1.08 } else { 0.94 }),
+            );
+        }
+    }
+    arch(mesh, frame, spring, [inner, outer], 0.84, stone, false);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_portal_ring_leaves_its_opening_clear() {
+        let mut mesh = Mesh::default();
+        portal_ring(&mut mesh, [0.; 3], 1.7, 2.2, Region::Meadow);
+        for [x, y, _] in mesh.positions.as_chunks::<3>().0 {
+            let r = if *y > 2.2 { x.hypot(y - 2.2) } else { x.abs() };
+            assert!(r >= 1.7 - 1e-3, "{x} {y}");
+        }
+    }
 
     #[test]
     fn temple_storey_facade_trims_meet_without_overlapping() {

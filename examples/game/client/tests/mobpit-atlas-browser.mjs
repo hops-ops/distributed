@@ -23,11 +23,16 @@ test('world atlas discovers rooms without admission and carries real bearings in
 		assert.equal(start.searchParams.get('weather'), 'live');
 		assert.equal(start.searchParams.has('season'), false);
 		const cards = await page.locator('a[href*="zone=pit."] strong').evaluateAll(nodes =>
-			nodes.map(n => [new URL(n.closest('a').href).searchParams.get('zone'), n.textContent.trim()]));
-		assert.equal(cards.length, 18);
-		for (const [zone, name] of cards) {
+			nodes.map(n => {
+				const query = new URL(n.closest('a').href).searchParams;
+				return [query.get('zone'), query.get('toward'), n.textContent.trim()];
+			}));
+		assert.equal(cards.length, 34);
+		for (const [zone, toward, name] of cards) {
 			const [, x, y] = zone.split('.').map(Number);
-			assert.equal(atlasName({ seed: PIT_WORLD.defaultSeed, x, y }), name);
+			const nameAt = x => atlasName({ seed: PIT_WORLD.defaultSeed, x, y });
+			// The card of a world or a cavern starts next door, facing its gate.
+			assert.equal(nameAt(x) ?? nameAt(x + ({ east: 1, west: -1 }[toward] ?? 0)), name);
 		}
 		const follow = page.getByLabel('Use live weather');
 		const strand = await linkFor(/Shell Strand/);

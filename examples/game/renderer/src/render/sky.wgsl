@@ -72,7 +72,11 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     clear+=vec3(.055,.13,.18)*day*(1.-sunset);
     let warm=mix(vec3(.99,.88,.74),vec3(1.,.46,.185),sunset);
     clear=mix(clear,vec3(.027,.053,.128)+vec3(.058,.115,.17)*(1.-r.y),night);
-    if night>.01 {clear+=stars(r,moon)*night;}
+    if night>.01 {
+        let veil=aurora(r,22,.15+.7*fract(52.9829*fract(dot(floor(s.clip.xy),vec2(.06711,.00584)))));
+        // The faint stars behind a bright fold are lost in it.
+        clear+=stars(r,moon)*night*(1.-.7*veil.g)+veil;
+    }
     let wisps=billow(p*vec2(.93,3.42)+drift*1.47);
     clear+=smoothstep(.48,.82,wisps)*.19*warm*day;
     let halo=glow*.36+.45*pow(sun_cos,72.)+.76*pow(sun_cos,730.);

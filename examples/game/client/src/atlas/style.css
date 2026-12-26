@@ -124,6 +124,7 @@ kbd {
 	gap: 6px 16px;
 	margin: 36px 0 4px;
 }
+nav + .atlas-heading { margin: 56px 0 20px; }
 .atlas-heading label {
 	display: flex;
 	gap: 8px;

@@ -1,3 +1,35 @@
+// Light inside a crystal. The eye's ray bends as it enters, then passes
+// through blocks split by old fractures, each turned a little differently, so
+// the facets slide past the faces as the camera moves.
+fn crystal_block(q:vec3<f32>)->vec2<f32>{
+    // Skewed, warped cells: no two fractures run parallel.
+    let bent=q+.21*sin(q.yzx*vec3(3.1,2.3,3.7)+1.7*q.zxy);
+    let p=vec3(dot(bent,vec3(2.1,.9,-.7)),dot(bent,vec3(-.8,1.5,1.1)),dot(bent,vec3(.6,-1.2,2.3)));
+    let cell=floor(p);
+    let edge=.5-abs(p-cell-.5);
+    let near=min(edge.x,min(edge.y,edge.z));
+    return vec2(fract(sin(dot(cell,vec3(127.1,311.7,74.7)))*43758.5453),smoothstep(.035,.0,near));
+}
+fn crystal_glow(s:VertexOut,view:vec3<f32>,n:vec3<f32>)->vec3<f32>{
+    let ray=refract(-view,n,.64);
+    let p=s.local_position;
+    let grown=magma_noise(p.xz*.33);
+    let deep=mix(vec3(.05,.72,.95),vec3(.62,.16,1.),smoothstep(.3,.7,grown+.18*sin(p.y*1.3)));
+    var light=vec3(0.);
+    var through=1.;
+    for(var i=0;i<4;i++){
+        let q=p+ray*(.05+.13*f32(i));
+        let block=crystal_block(q*(1.+.35*f32(i)));
+        // Most blocks are clear; a few catch the light full on.
+        let facet=.10+.24*block.x+.95*smoothstep(.86,1.,block.x);
+        light+=through*(deep*facet+vec3(.45,.75,.80)*block.y*step(.55,block.x)*.22)*.52;
+        through*=.66;
+    }
+    let pulse=.86+.14*sin(p.y*1.7-climate.field.x*1.1+grown*9.);
+    let rim=pow(1.-clamp(dot(view,n),0.,1.),2.5);
+    let dark=max(1.-climate.sun.w,underground(s.position));
+    return (light+deep*rim*.55)*pulse*mix(.30,1.15,dark);
+}
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
     let id=craft(s);
@@ -33,11 +65,15 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let sky=mix(vec3(.037,.048,.033),climate.haze.rgb,smoothstep(-.46,.63,R.y));
     let fresnel=pow(1.-clamp(dot(view,world_n),.0,1.),4.);
     let gloss=.012+(.14+.17*fresnel)*(1.-result.roughness);
-    result.emissive=sky*gloss*(.38+result.metalness+moisture*.55)*(.18+.82*climate.sun.w);
+    result.emissive=sky*gloss*(.38+result.metalness+moisture*.55)*(.18+.82*climate.sun.w)*(1.-.92*underground(s.position));
     if id==10 || id==7 {
         let sun=pow(max(0.,dot(R,climate.sun.xyz)),24.);
         let sheen=select(.13,.24,id==10);
         result.emissive+=s.color.rgb*(sheen*(.58+.72*fresnel)+.48*sun*climate.sun.w);
+    }
+    if id==10 && s.color.b>max(.5,s.color.r) {
+        result.emissive+=crystal_glow(s,view,normalize((transpose(u.view)*vec4(normalize(s.normal),0.)).xyz));
+        result.roughness=min(result.roughness,.24);
     }
     // Warm lanterns and stained glass also glow after sunset.
     if id==10 && s.color.r>s.color.b*1.85 && s.color.r>s.color.g*1.24 {
@@ -60,6 +96,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
         let leaf_light=max(0.,-dot(world_n,climate.sun.xyz))*(.14+.38*toward*toward);
         result.emissive+=s.color.rgb*climate.solar.rgb*leaf_light*climate.solar.w*(1.-.77*climate.ground.x);
     }
+    result.emissive+=growth_light;
     if !tree_batch() && s.uv1.x>.001 {
         for(var i=0u;i<light_count();i++){
             if light_type(i)==1. {
@@ -68,5 +105,5 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
             }
         }
     }
-    return result;
+    return without_sky(s,result,.24);
 }

@@ -62,10 +62,10 @@ use distributed_game::{
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
 use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
-    self as rooms, admissible_with_open, borough_of, crossing, hood_of, into_neighbour, pair_shard,
-    parse_room, pit_room, pit_world, room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn,
-    PitRoomContext, PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn,
-    BOSS_TIER, GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR,
+    self as rooms, admissible_with_open, borough_of, hood_of, pair_shard, parse_room, pit_room,
+    pit_world, room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn, PitRoomContext,
+    PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, BOSS_TIER, GROUND_MASK,
+    LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR,
 };
 use mobpit_crawler::{level_floor, KillReceipt, RecordKillInput};
 use mobpit_tiers::{BossDefeatedInput, WEATHER};
@@ -1637,7 +1637,7 @@ impl MobPit {
                     });
                 }
                 // Past a wall line: the neighbour takes the rest.
-                if crossing(p.state.x, p.state.y).is_some() {
+                if self.movement.onward(p.state).is_some() {
                     break;
                 }
             }
@@ -1682,17 +1682,18 @@ impl MobPit {
     }
 
     /// Players past a wall line (through a doorway passage) move to the
-    /// neighbouring room, at the same world point.
+    /// neighbouring room, at the same world point. A portal takes them to its
+    /// other side.
     fn walk_through_doorways(&mut self, ctx: &mut Ctx<'_, Self>) {
         let (rx, ry) = self.room.room;
-        let crossing_now: Vec<(PlayerId, (i32, i32))> = self
+        let crossing_now: Vec<_> = self
             .players
             .iter()
             .filter(|(_, p)| p.dead_until.is_none() && !p.leaving)
-            .filter_map(|(id, p)| Some((*id, crossing(p.state.x, p.state.y)?)))
+            .filter_map(|(&id, p)| Some((id, self.movement.onward(p.state)?)))
             .collect();
-        for (player, (dx, dy)) in crossing_now {
-            let target = room_zone((rx + dx, ry + dy));
+        for (player, (to, state)) in crossing_now {
+            let target = room_zone(to);
             // A client on older content (a live update happened) only
             // passes into the entrance, which reloads it.
             let held = ctx.is_stale(player) && target != GATE_ROOM;
@@ -1701,7 +1702,7 @@ impl MobPit {
             // neighbour's frame (a jump carries on).
             let carried = PlayerHandoff {
                 doorway: Doorway {
-                    state: into_neighbour((dx, dy), p.state),
+                    state,
                     credits: self.credits.snapshot(player),
                 },
                 combat: PlayerCombat::carried(p),
@@ -1718,7 +1719,7 @@ impl MobPit {
                 );
             }
             let arrived = if !held && parse_room(&target).is_some() {
-                let fractures = self.landscape.carried_fractures((rx + dx, ry + dy));
+                let fractures = self.landscape.carried_fractures(to);
                 if fractures.is_empty() {
                     ctx.handoff(player, &target, &carried).is_ok()
                 } else {
@@ -1737,14 +1738,17 @@ impl MobPit {
             };
             if arrived {
                 p.leaving = true;
-                // Mobs chasing it may follow it across.
-                self.departed.push(cross::Departed {
-                    player,
-                    principal: p.principal.clone(),
-                    step: (dx, dy),
-                    at: (p.state.x, p.state.y),
-                    tick: ctx.tick(),
-                });
+                // Mobs chasing it may follow it across, but not to another map.
+                let step = (to.0 - rx, to.1 - ry);
+                if cross::home_side(step) != 0 {
+                    self.departed.push(cross::Departed {
+                        player,
+                        principal: p.principal.clone(),
+                        step,
+                        at: (p.state.x, p.state.y),
+                        tick: ctx.tick(),
+                    });
+                }
             } else {
                 // The edge of the world: back inside the wall line.
                 let line = movement::HALF - PLAYER_RADIUS;
@@ -1988,6 +1992,7 @@ impl MobPit {
                     .map(|(_, x, y)| (*x, *y))
             };
             let m = &mut self.mobs[i];
+            let from = [m.x, m.y];
             let stride = speed * pace * m.support.pace * dt;
             m.difficulty = difficulty;
             m.hp_pct = self.pack.mob_hp_pct;
@@ -2092,11 +2097,14 @@ impl MobPit {
                     }
                 }
             }
+            let m = &mut self.mobs[i];
+            [m.x, m.y] = self.movement.tread(from, [m.x, m.y], radius);
             // Mobs stay in their room (open sides have no wall to stop them).
             self.mobs[i].settle_horizontal(ctx.colliders(), radius);
         }
         // Light separation so a pack does not stack on one spot.
         let mut separated = false;
+        let stood: Vec<_> = self.mobs.iter().map(|m| [m.x, m.y]).collect();
         for i in 0..self.mobs.len() {
             for j in (i + 1)..self.mobs.len() {
                 let (a, b) = (&self.mobs[i], &self.mobs[j]);
@@ -2120,8 +2128,13 @@ impl MobPit {
         // Separation can push a mob through a retaining wall or out of its
         // room. Restore collision clearance before sampling vertical support.
         if separated {
-            for mob in self.mobs.iter_mut().filter(|m| m.state != MobState::Dead) {
-                mob.settle_horizontal(ctx.colliders(), tier_stats(mob.tier).3);
+            for (mob, from) in self.mobs.iter_mut().zip(stood) {
+                if mob.state == MobState::Dead {
+                    continue;
+                }
+                let radius = tier_stats(mob.tier).3;
+                [mob.x, mob.y] = self.movement.tread(from, [mob.x, mob.y], radius);
+                mob.settle_horizontal(ctx.colliders(), radius);
             }
         }
         self.refresh_mob_supports();

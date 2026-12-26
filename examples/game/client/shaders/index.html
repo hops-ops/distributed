@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<link rel="icon" href="/mobpit/compass.svg" />
+		<title>Mob Pit · Shader gallery</title>
+		<style>
+			html, body { margin: 0; height: 100%; background: #05070c; color: #f4ecd8; font: 15px/1.5 system-ui, sans-serif; overflow: hidden; }
+			canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
+			header { position: fixed; left: 28px; top: 22px; pointer-events: none; text-shadow: 0 1px 8px #000; }
+			h1 { margin: 0; font: 34px/1.2 Georgia, serif; }
+			p { margin: 4px 0; max-width: 42ch; }
+			nav { position: fixed; left: 28px; right: 28px; bottom: 22px; display: flex; flex-wrap: wrap; gap: 8px; }
+			nav a { padding: 7px 14px; border-radius: 99px; background: #0b1018cc; border: 1px solid #ffffff2e; color: inherit; text-decoration: none; }
+			nav a[aria-current] { background: #f4ecd8; color: #10131a; }
+		</style>
+	</head>
+	<body>
+		<canvas></canvas>
+		<header><h1></h1><p></p></header>
+		<nav aria-label="Shaders"></nav>
+		<script type="module" src="/src/shaders/main.ts"></script>
+	</body>
+</html>

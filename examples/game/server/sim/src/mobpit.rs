@@ -35,6 +35,11 @@ mod skiff;
 use drainage::BASIN;
 use skiff::boat_swept_blocked;
 pub use skiff::SkiffClearance;
+pub mod cavern;
+pub mod portal;
+pub mod temple;
+pub mod upland;
+pub mod wonders;
 
 use distributed_game::collide::{self, layer, Collider, Colliders, Heightfield, Ray, Uphill, HOLE};
 use distributed_game::{game_pure, predict, FieldType, GameInput, GameRecord};
@@ -176,7 +181,7 @@ pub const GRAVITY: f32 = 24.0;
 /// Take-off speed of a jump (m/s): about 1.5 m up, 0.7 s in the air.
 pub const JUMP_SPEED: f32 = 8.5;
 /// Wire type of `z` (foot elevation relative to the room datum, m).
-pub const HEIGHT: FieldType = FieldType::quant_centered(4.0, 14);
+pub const HEIGHT: FieldType = FieldType::quant_centered(64.0, 18);
 
 /// Mob Pit's predicted state: the Arena capsule on the floor plus a
 /// vertical axis (foot elevation `z` and vertical velocity `vz`). Every field is replicated
@@ -256,6 +261,7 @@ pub struct RoomMovement {
     solids: SkiffClearance,
     ground: Colliders,
     open: u8,
+    portal: Option<portal::Portal>,
 }
 
 impl RoomMovement {
@@ -272,7 +278,18 @@ impl RoomMovement {
             solids: SkiffClearance::new(context, &layout, &sites),
             ground,
             open: layout.open,
+            portal: portal::portal(context.seed, at),
         }
+    }
+
+    /// The room that a player has walked on into, and their state there.
+    pub fn onward(&self, s: PitState) -> Option<((i32, i32), PitState)> {
+        let PitRoomContext { seed, x, y } = self.context;
+        if let Some(step) = crossing(s.x, s.y) {
+            return Some(((x + step.0, y + step.1), into_neighbour(step, s)));
+        }
+        let portal = self.portal?;
+        Some((portal.to, portal.through(seed, (x, y), s)?))
     }
 
     pub fn sites(&self) -> living::Sites {
@@ -297,6 +314,28 @@ impl RoomMovement {
     pub fn colliders(&self) -> Colliders {
         let PitRoomContext { seed, x, y } = self.context;
         add_room_solids(seed, (x, y), self.ground.clone(), self.sites)
+    }
+
+    /// Where a creature of radius `r` gets to that sets out for `to`. It never
+    /// climbs, so it goes along the foot of a cliff in its way.
+    pub fn tread(&self, from: [f32; 2], to: [f32; 2], r: f32) -> [f32; 2] {
+        let bed = |p| self.ground.terrain()?.height_at(p);
+        let Some((z, _)) = bed(from) else {
+            return to;
+        };
+        let free = |[x, y]: [f32; 2]| {
+            [(0., 0.), (r, 0.), (-r, 0.), (0., r), (0., -r)]
+                .into_iter()
+                .filter_map(|(dx, dy)| Some((bed([x + dx, y + dy])?, dx.abs() + dy.abs())))
+                .all(|((g, n), rim)| collide::walkable(n) || g <= z + TOUCH + rim)
+        };
+        if !free(from) {
+            return to;
+        }
+        [to, [to[0], from[1]], [from[0], to[1]]]
+            .into_iter()
+            .find(|&p| free(p))
+            .unwrap_or(from)
     }
 
     pub fn step(&self, state: PitState, input: PitInput) -> PitState {
@@ -416,22 +455,42 @@ fn ground(ground: &Colliders, x: f32, y: f32) -> (f32, [f32; 3]) {
     }
 }
 
-/// Whether a capsule with feet at `z` may move to `[x, y]`: no point of
-/// its footprint (centre and four rims) is on ground it can't climb —
-/// walkable ground more than [`STEP_UP`] (plus the rim's own rise) above
-/// the feet, or steep ground above them at all.
-fn blocked(ramps: &Colliders, x: f32, y: f32, z: f32) -> bool {
+/// The normal of the ground that keeps a capsule with feet at `z` from
+/// `[x, y]`: a point of its footprint (centre and four rims) is on ground it
+/// can't climb — walkable ground more than [`STEP_UP`] (plus the rim's own
+/// rise) above the feet, or steep ground above them at all, but for a rim
+/// that rises no more than on the steepest walkable slope.
+fn barrier(ramps: &Colliders, x: f32, y: f32, z: f32) -> Option<[f32; 3]> {
     let r = arena::PLAYER_RADIUS;
     [(0.0, 0.0), (r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r)]
         .into_iter()
-        .any(|(dx, dy)| {
+        .find_map(|(dx, dy)| {
             let (g, n) = ground(ramps, x + dx, y + dy);
-            if collide::walkable(n) {
-                g > z + STEP_UP + if dx == 0.0 && dy == 0.0 { 0.0 } else { r }
-            } else {
-                g > z + TOUCH
-            }
+            let rim = if dx == 0.0 && dy == 0.0 { 0.0 } else { r };
+            let step = if collide::walkable(n) { STEP_UP } else { TOUCH };
+            (g > z + step + rim).then_some(n)
         })
+}
+
+/// A move turned along the foot of the slope that bars its way, `off` times
+/// as far away from it, and no longer for that. Head on it comes to nothing.
+fn skirt(s: &PitState, next: MoveState, slope: [f32; 3], off: f32) -> MoveState {
+    let level = (slope[0] * slope[0] + slope[1] * slope[1]).sqrt();
+    let (nx, ny) = (slope[0] / level, slope[1] / level);
+    let along = |x: f32, y: f32| y * nx - x * ny;
+    let step = along(next.x - s.x, next.y - s.y);
+    let speed = along(next.vx, next.vy);
+    let (step, off) = {
+        let k = 1.0 / (1.0 + off * off).sqrt();
+        (step * k, step.abs() * off * k)
+    };
+    MoveState {
+        x: s.x - ny * step + nx * off,
+        y: s.y + nx * step + ny * off,
+        vx: -ny * speed,
+        vy: nx * speed,
+        ..next
+    }
 }
 
 /// Whether the move from `(x0, y0)` to `(x1, y1)` with feet at `z` hits
@@ -448,7 +507,7 @@ fn swept_blocked(ramps: &Colliders, (x0, y0): (f32, f32), (x1, y1): (f32, f32), 
     let steps = (dist / (arena::PLAYER_RADIUS / 2.0)).ceil().max(1.0) as u32;
     if (1..=steps).any(|i| {
         let t = i as f32 / steps as f32;
-        blocked(ramps, x0 + dx * t, y0 + dy * t, z)
+        barrier(ramps, x0 + dx * t, y0 + dy * t, z).is_some()
     }) {
         return true;
     }
@@ -507,7 +566,8 @@ fn dash_slope_clear(ramps: &Colliders, from: (f32, f32), to: (f32, f32), z: f32)
 /// ramps and the jump, snapped to the wire precision.
 ///
 /// The ramps: a move onto ground the player can't climb is refused (it
-/// slides along the other axis if that one is free). Ground counts as
+/// slides along the foot of a steep slope, or else along the other axis if
+/// that one is free). Ground counts as
 /// floor only when [`collide::walkable`] (normal up component above 0.7,
 /// about 45°): on it the feet follow the surface and the player can jump.
 /// On a steeper slope it slides downhill at [`SLIDE_SPEED`]; landing on
@@ -521,7 +581,8 @@ pub fn step_among(
     open: u8,
 ) -> PitState {
     let planar = s.planar();
-    let (g0, n0) = ground(ramps, s.x, s.y);
+    let (g0, n0) = footing(ramps, s.x, s.y, open);
+    let over = clears_wall(ramps, &s);
     let touching = s.z <= g0 + TOUCH && s.vz <= 0.0;
     let on_floor = touching && collide::walkable(n0);
     // Half the grip off the ground.
@@ -538,6 +599,7 @@ pub fn step_among(
         planar,
         arena::advance_with(planar, input.movement(), obstacles, rates),
         open,
+        over,
     );
     let from = (s.x, s.y);
     let follow_slope =
@@ -556,7 +618,18 @@ pub fn step_among(
                 && !(follow_slope && dash_slope_clear(ramps, from, to, s.z)))
     };
     if (aboard || !ramps.is_empty() || ramps.terrain().is_some()) && blocks_move((next.x, next.y)) {
-        if !blocks_move((next.x, s.y)) {
+        // Rock is uneven: where it runs further out than it leans, keep clear.
+        let turned = barrier(ramps, next.x, next.y, s.z)
+            .filter(|&slope| !collide::walkable(slope))
+            .and_then(|slope| {
+                [0.1, 0.4, 1.0, 3.0]
+                    .into_iter()
+                    .map(|off| walls(planar, skirt(&s, next, slope, off), open, over))
+                    .find(|to| !blocks_move((to.x, to.y)))
+            });
+        if let Some(to) = turned {
+            next = to;
+        } else if !blocks_move((next.x, s.y)) {
             (next.y, next.vy) = (s.y, 0.0);
         } else if !blocks_move((s.x, next.y)) {
             (next.x, next.vx) = (s.x, 0.0);
@@ -579,6 +652,7 @@ pub fn step_among(
                     ..next
                 },
                 open,
+                over,
             );
             if !aboard
                 || !boat_swept_blocked(
@@ -594,7 +668,7 @@ pub fn step_among(
         }
         vz = 0.0;
     }
-    let (g1, n1) = ground(ramps, next.x, next.y);
+    let (g1, n1) = footing(ramps, next.x, next.y, open);
     // Coyote time and the jump buffer (whole ticks: the step is fixed at
     // DT). A press (the button's first tick) is wanted for JUMP_BUFFER
     // ticks; it fires on the first tick on the floor or within COYOTE
@@ -685,12 +759,40 @@ fn clamp_axis(p: f32, v: f32, lim: f32) -> (f32, f32) {
     }
 }
 
-/// Keep `s` (one frame after `prev`) inside the room square or a passage:
-/// a doorway's, or along the whole of an open side ([`open_sides`] bits
-/// in `open`). A player already in a passage stays within it; one in the
-/// room may enter a passage only through its gap. The corner squares
-/// (past two sides at once) stay walled even where both sides are open.
-fn walls(prev: MoveState, s: MoveState, open: u8) -> MoveState {
+/// Top of the wall a player may be crossing beside `(x, y)`, and whether
+/// its feet clear it. A wall stands on the ground beneath it; over a
+/// channel or a trench it spans from the datum.
+fn clears_wall(ramps: &Colliders, s: &PitState) -> bool {
+    let side = |v: f32| arena::HALF.copysign(v);
+    let foot = if s.x.abs() >= s.y.abs() {
+        ground(ramps, side(s.x), s.y)
+    } else {
+        ground(ramps, s.x, side(s.y))
+    };
+    s.z + STEP_UP >= foot.0.max(0.0) + WALL_HEIGHT
+}
+
+/// What the feet land on: the ground, or a wall's top where one stands.
+fn footing(ramps: &Colliders, x: f32, y: f32, open: u8) -> (f32, [f32; 3]) {
+    let on = |across: f32, along: f32, (pos, neg): (u8, u8)| {
+        let bit = if across > 0.0 { pos } else { neg };
+        open & bit == 0
+            && (across.abs() - arena::HALF).abs() < WALL_THICKNESS
+            && along.abs() > DOOR_HALF
+    };
+    let below = ground(ramps, x, y);
+    if on(x, y, (1, 2)) || on(y, x, (4, 8)) {
+        (below.0.max(0.0) + WALL_HEIGHT, [0.0, 0.0, 1.0])
+    } else {
+        below
+    }
+}
+
+/// Clamp a move to the room and its passages. A closed side is crossed
+/// through its doorway, or anywhere by a player whose feet clear the wall
+/// (`over`). One that has come over stays beyond the wall until the
+/// neighbour takes it.
+fn walls(prev: MoveState, s: MoveState, open: u8, over: bool) -> MoveState {
     let lim = arena::HALF - arena::PLAYER_RADIUS;
     // Snapped to the wire, a player held at the wall may sit a hair past it.
     let inside = lim + SLACK;
@@ -698,18 +800,33 @@ fn walls(prev: MoveState, s: MoveState, open: u8) -> MoveState {
     // Half width of the passage through the side facing `v` on that axis.
     let gap = |v: f32, (pos, neg): (u8, u8)| {
         let bit = if v > 0.0 { pos } else { neg };
-        if open & bit != 0 {
+        if over || open & bit != 0 {
             lim
         } else {
             DOOR_HALF - arena::PLAYER_RADIUS
         }
     };
+    // Along a side the player is already in: past its doorway's edge only
+    // a jump over the wall can have brought it.
+    let within = |across: f32, along: f32, sides| {
+        let gap = gap(across, sides);
+        if along.abs() > gap + SLACK {
+            (lim, true)
+        } else {
+            (gap, false)
+        }
+    };
     let (sides_x, sides_y) = ((1, 2), (4, 8));
     let mut s = s;
+    let mut fallen = (false, false);
     let (lim_x, lim_y) = if prev.x.abs() > inside {
-        (far, gap(prev.x, sides_x))
+        let (gap, beside) = within(prev.x, prev.y, sides_x);
+        fallen.0 = beside;
+        (far, gap)
     } else if prev.y.abs() > inside {
-        (gap(prev.y, sides_y), far)
+        let (gap, beside) = within(prev.y, prev.x, sides_y);
+        fallen.1 = beside;
+        (gap, far)
     } else {
         (
             if s.y.abs() <= gap(s.x, sides_x) {
@@ -726,6 +843,23 @@ fn walls(prev: MoveState, s: MoveState, open: u8) -> MoveState {
     };
     (s.x, s.vx) = clamp_axis(s.x, s.vx, lim_x);
     (s.y, s.vy) = clamp_axis(s.y, s.vy, lim_y);
+    // Beside a wall and below its top, it holds from either face.
+    let hold = |prev: f32, v: f32, speed: f32| {
+        let (near, off) = (arena::HALF - WALL_THICKNESS, arena::HALF + WALL_THICKNESS);
+        if prev.abs() < arena::HALF {
+            clamp_axis(v, speed, near)
+        } else if v.abs() < off {
+            (off.copysign(prev), 0.0)
+        } else {
+            (v, speed)
+        }
+    };
+    if fallen.0 {
+        (s.x, s.vx) = hold(prev.x, s.x, s.vx);
+    }
+    if fallen.1 {
+        (s.y, s.vy) = hold(prev.y, s.y, s.vy);
+    }
     if s.x.abs() > inside && s.y.abs() > inside {
         // Into a corner through two open sides: keep the deeper one.
         if s.x.abs() >= s.y.abs() {
@@ -803,7 +937,18 @@ pub struct Obstacle {
 }
 
 /// Room patterns, by index ([`PitRoomLayout::pattern`]).
-pub const PATTERNS: [&str; 6] = ["pillars", "colonnade", "ring", "rubble", "hall", "grove"];
+pub const PATTERNS: [&str; 7] = [
+    "pillars",
+    "colonnade",
+    "ring",
+    "rubble",
+    "hall",
+    "grove",
+    "cavern",
+];
+/// Patterns drawn by lot. The last one follows from the ground instead.
+const DRAWN: u32 = 6;
+pub const CAVERN: u8 = 6;
 /// Most obstacles a room has.
 pub const MAX_OBSTACLES: usize = 24;
 /// A reserved, world-authoritative dwelling footprint.
@@ -875,14 +1020,35 @@ const KEEP: [(f32, f32, f32); 7] = [
 /// width), so the floor stays one connected place. Pure and deterministic.
 pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
     let h = grid::mix(seed, SALT_OBSTACLE, room.0, room.1);
+    let upland = upland::upland(seed, room);
+    let wood = wonders::wood(seed, room);
     let pattern = if room == (0, 0) {
         0
+    } else if h >> 28 < 11 && !upland.level() {
+        // Mountains are mostly rubble.
+        3
+    } else if upland.high() || wood {
+        5
     } else {
-        (h % PATTERNS.len() as u32) as u8
+        (h % DRAWN) as u8
     };
     if drainage::offshore_room(seed, room) {
         return (pattern, Vec::new());
     }
+    if let Some(cave) = upland.cave() {
+        return (CAVERN, cave.obstacles());
+    }
+    let portal = portal::portal(seed, room);
+    let jambs = portal.iter().flat_map(portal::Portal::jambs);
+    if portal::temple(room) {
+        return (CAVERN, jambs.chain(temple::columns()).collect());
+    }
+    // The classic pillars leave no room for one.
+    let pattern = if portal.is_some() && pattern == 0 {
+        5
+    } else {
+        pattern
+    };
     if pattern == 0 {
         // Only the four outer pillars of this legacy pattern intersect
         // the eight-metre approaches. Leave a clear course in wet ones.
@@ -901,6 +1067,7 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
         {
             drainage::open_beach(seed, room, &mut pillars, true);
         }
+        pillars.retain(|o: &Obstacle| !upland.craggy(o.x, o.y, o.r));
         return (0, pillars);
     }
     let mut keep: Vec<(f32, f32, f32)> = KEEP.to_vec();
@@ -910,7 +1077,8 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
     let flat = ramp_and_platform_circles(seed, room);
     keep.extend(flat.iter().map(|&(x, y, r)| (x, y, r + GAP)));
     let holes = room_holes(seed, room);
-    let mut placed: Vec<Obstacle> = Vec::new();
+    keep.extend(portal.iter().flat_map(portal::Portal::approach));
+    let mut placed: Vec<Obstacle> = jambs.collect();
     let place = |x: f32, y: f32, r: f32, look: u8, placed: &mut Vec<Obstacle>| {
         if placed.len() < MAX_OBSTACLES
             && fits(x, y, r, &keep, placed)
@@ -958,6 +1126,24 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
             }
             place(0.0, 0.0, 1.5, 3, &mut placed);
         }
+        // An old wood: room to walk between the trunks, and a few boulders.
+        _ if wood => {
+            for i in 0..120u32 {
+                let x = -17.5 + 35.0 * roll(2 * i + 7);
+                let y = -17.5 + 35.0 * roll(2 * i + 8);
+                let (r, look, apart) = if i < 90 {
+                    (0.95 + 0.4 * roll(300 + i), 2, 6.4f32)
+                } else {
+                    (0.6 + 0.7 * roll(300 + i), 1, 3.2)
+                };
+                if placed
+                    .iter()
+                    .all(|o| (x - o.x).powi(2) + (y - o.y).powi(2) > apart * apart)
+                {
+                    place(x, y, r, look, &mut placed);
+                }
+            }
+        }
         // A grove of trees.
         _ => {
             for i in 0..60u32 {
@@ -971,7 +1157,7 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
     // Foundation growth happens after the original pattern has claimed all
     // its sites; it never displaces another obstacle. The actual mob homes
     // can move away from trenches, so reserve both sets of positions.
-    if placed.len() >= 5 && boss_room(seed, hood_of(room)) != room {
+    if placed.len() >= 5 && boss_room(seed, hood_of(room)) != room && !upland.high() && !wood {
         let mut mobs = mob_slots(seed, room);
         move_mobs_from_holes(&mut mobs, &holes);
         keep.extend(mobs.iter().map(|m| (m.x, m.y, 0.8 + GAP)));
@@ -980,6 +1166,7 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
     if !placed.is_empty() && boss_room(seed, hood_of(room)) != room {
         drainage::open_beach(seed, room, &mut placed, false);
     }
+    placed.retain(|o| !upland.craggy(o.x, o.y, o.r));
     (pattern, placed)
 }
 
@@ -1008,6 +1195,7 @@ fn grow_foundations(
             && fits(o.x, o.y, radius, keep, others)
             && clear_of_holes(o.x, o.y, radius, holes)
     };
+    let upland = upland::upland(seed, room);
     let dry = |o: Obstacle, r: f32| {
         let mut lo = f32::INFINITY;
         let mut hi = f32::NEG_INFINITY;
@@ -1020,6 +1208,9 @@ fn grow_foundations(
         );
         for (x, y) in probes {
             if x.abs().max(y.abs()) >= arena::HALF
+                // A hillside dwelling needs room to level its entire pad
+                // before the terrace fades into the shared doorway strip.
+                || (upland.at(o.x, o.y) > 0. && x.abs().max(y.abs()) > arena::HALF - PASSAGE - 2.5)
                 || drainage::survey(seed, room, x, y).depth > -0.075
             {
                 return false;
@@ -1160,14 +1351,14 @@ pub const WALL_THICKNESS: f32 = 0.4;
 /// classic room) and each other. Placed before the room's other
 /// obstacles, which keep clear of them. Pure and deterministic.
 pub fn room_ramps(seed: u32, room: (i32, i32)) -> Vec<Ramp> {
-    if drainage::offshore_room(seed, room) {
+    if drainage::offshore_room(seed, room) || !settled(seed, room) {
         return Vec::new();
     }
     let h = grid::mix(seed, SALT_RAMP, room.0, room.1);
     let pattern = if room == (0, 0) {
         0
     } else {
-        grid::mix(seed, SALT_OBSTACLE, room.0, room.1) % PATTERNS.len() as u32
+        grid::mix(seed, SALT_OBSTACLE, room.0, room.1) % DRAWN
     };
     let mut keep: Vec<(f32, f32, f32)> = KEEP.to_vec();
     for m in mob_slots(seed, room) {
@@ -1320,7 +1511,10 @@ fn clear_of_cross(x: f32, y: f32, r: f32) -> bool {
 /// wide, far enough out to keep clear of the spawn points and the boss's
 /// home. Crossing the room means jumping it. Pure and deterministic.
 pub fn room_holes(seed: u32, room: (i32, i32)) -> Vec<Hole> {
-    if room.0.unsigned_abs() + room.1.unsigned_abs() < 2 {
+    if room.0.unsigned_abs() + room.1.unsigned_abs() < 2
+        || !upland::upland(seed, room).level()
+        || wonders::wooded(seed, room)
+    {
         return Vec::new();
     }
     let h = grid::mix(seed, SALT_HOLE, room.0, room.1);
@@ -1382,6 +1576,11 @@ pub fn room_holes(seed: u32, room: (i32, i32)) -> Vec<Hole> {
     holes
 }
 
+/// Level country with ramps and terraces in it.
+fn settled(seed: u32, room: (i32, i32)) -> bool {
+    upland::upland(seed, room).level() && !wonders::wood(seed, room)
+}
+
 /// Seed salt of the shared edges ([`open_sides`]).
 const SALT_EDGE: u32 = 907;
 /// Chance an edge is open (percent).
@@ -1389,7 +1588,8 @@ const OPEN_PERCENT: u32 = 35;
 
 /// Whether the edge between `room` and its neighbour at offset `step` is
 /// open (no wall: the whole side is a passage). Seeded from the edge's
-/// own coordinates (twice its midpoint), so both rooms agree. Never next
+/// own coordinates (twice its midpoint), so both rooms agree. Nobody walls in
+/// a mountain or an old wood. Never next
 /// to the entrance, and never where a trench of either room ends on it
 /// (that would be a way round the trench).
 fn edge_open(seed: u32, room: (i32, i32), step: (i32, i32)) -> bool {
@@ -1404,10 +1604,20 @@ fn edge_open(seed: u32, room: (i32, i32), step: (i32, i32)) -> bool {
             }
         })
     };
+    if portal::temple(room) {
+        return true;
+    }
     let (ex, ey) = (2 * room.0 + step.0, 2 * room.1 + step.1);
+    let wild = |r| {
+        let upland = upland::upland(seed, r);
+        upland.high() && upland.cave().is_none() || wonders::wood(seed, r)
+    };
     !near_entrance(room)
         && !near_entrance(other)
-        && (grid::mix(seed, SALT_EDGE, ex, ey) % 100 < OPEN_PERCENT
+        && wonders::look(seed, room).is_none()
+        && wonders::look(seed, other).is_none()
+        && (wild(room) && wild(other)
+            || grid::mix(seed, SALT_EDGE, ex, ey) % 100 < OPEN_PERCENT
             || drainage::offshore_edge(seed, room, step))
         && !trench_ends(room, step.0 != 0)
         && !trench_ends(other, step.0 != 0)
@@ -1426,7 +1636,7 @@ pub fn open_sides(seed: u32, room: (i32, i32)) -> u8 {
 /// stepping stones at floor level to hop across on. Pure and
 /// deterministic.
 pub fn room_platforms(seed: u32, room: (i32, i32)) -> Vec<Platform> {
-    if drainage::offshore_room(seed, room) {
+    if drainage::offshore_room(seed, room) || !settled(seed, room) {
         return Vec::new();
     }
     let h = grid::mix(seed, SALT_PLATFORM, room.0, room.1);
@@ -1466,7 +1676,7 @@ pub fn room_platforms(seed: u32, room: (i32, i32)) -> Vec<Platform> {
     let pattern = if room == (0, 0) {
         0
     } else {
-        grid::mix(seed, SALT_OBSTACLE, room.0, room.1) % PATTERNS.len() as u32
+        grid::mix(seed, SALT_OBSTACLE, room.0, room.1) % DRAWN
     };
     let mut placed: Vec<Obstacle> = if pattern == 0 {
         arena::PILLARS
@@ -1519,7 +1729,8 @@ pub fn room_platforms(seed: u32, room: (i32, i32)) -> Vec<Platform> {
 /// The rolling hills of room `room`: none in the entrance; in seven rooms
 /// in ten, two to five bumps 0.5–1.8 m high and 4–9 m across.
 fn room_hills(seed: u32, room: (i32, i32)) -> Vec<Hill> {
-    if room == (0, 0) || drainage::offshore_room(seed, room) {
+    if room == (0, 0) || drainage::offshore_room(seed, room) || !upland::upland(seed, room).level()
+    {
         return Vec::new();
     }
     let h = grid::mix(seed, SALT_HILL, room.0, room.1);
@@ -1594,6 +1805,17 @@ fn ramp_and_platform_circles(seed: u32, room: (i32, i32)) -> Vec<(f32, f32, f32)
 /// near a wall), so it stands on a hill at its full height, never sunk in
 /// one (nor left a stub that looks like a platform).
 pub fn obstacle_levels(seed: u32, room: (i32, i32)) -> Vec<f32> {
+    let upland = upland::upland(seed, room);
+    let obstacles = room_obstacles(seed, room).1;
+    footing_levels(seed, room)
+        .into_iter()
+        .zip(obstacles)
+        .map(|(level, o)| level + upland.at(o.x, o.y))
+        .collect()
+}
+
+/// The same levels over the datum, without the mountain beneath them.
+fn footing_levels(seed: u32, room: (i32, i32)) -> Vec<f32> {
     let hills = room_hills(seed, room);
     let flat = ramp_and_platform_circles(seed, room);
     let obstacles = room_obstacles(seed, room).1;
@@ -1923,15 +2145,22 @@ fn add_room_solids(
             ground.push(Collider::cylinder(p, r, h + rise).on_layers(LAYER_SOLID));
         }
     }
-    let mut colliders = room_obstacles(seed, room)
+    // Use the same triangulated ground as movement and rendering. On flat
+    // rooms and across missing samples, keep the original footing level.
+    let mut colliders = ground;
+    for (o, footing) in room_obstacles(seed, room)
         .1
         .iter()
         .zip(obstacle_levels(seed, room))
-        .map(|(o, level)| {
-            // From the floor up to its full height above its ground.
-            Collider::cylinder([o.x, o.y], o.r, level + OBSTACLE_HEIGHT).on_layers(LAYER_SOLID)
-        })
-        .fold(ground, Colliders::with);
+    {
+        let center = [o.x, o.y];
+        let level = colliders
+            .terrain()
+            .and_then(|t| t.height_at(center))
+            .map_or(footing, |(h, _)| h);
+        colliders
+            .push(Collider::cylinder(center, o.r, level + OBSTACLE_HEIGHT).on_layers(LAYER_SOLID));
+    }
     for hole in room_holes(seed, room) {
         colliders.push(
             Collider::aabb([hole.x0, hole.y0], [hole.x1, hole.y1], 0.0).on_layers(LAYER_HOLE),
@@ -1939,31 +2168,55 @@ fn add_room_solids(
     }
     let (h, t, d) = (arena::HALF, WALL_THICKNESS, DOOR_HALF);
     let open = open_sides(seed, room);
+    let upland = upland::upland(seed, room);
+    // Each wall has its laser barrier on the same footprint. On a slope it
+    // is a row of short pieces, each as high as its upper end.
+    let stand = |colliders: &mut Colliders, a: [f32; 2], b: [f32; 2]| {
+        let span = [b[0] - a[0], b[1] - a[1]];
+        let pieces = if upland.level() {
+            1
+        } else {
+            (span[0].max(span[1]) / 1.5).ceil() as usize
+        };
+        let at = |i: usize| {
+            let t = i as f32 / pieces as f32;
+            [a[0] + span[0] * t, a[1] + span[1] * t]
+        };
+        for i in 0..pieces {
+            let (mut from, mut to) = (at(i), at(i + 1));
+            if span[0] >= span[1] {
+                (from[1], to[1]) = (a[1], b[1]);
+            } else {
+                (from[0], to[0]) = (a[0], b[0]);
+            }
+            let top = upland.at(from[0], from[1]).max(upland.at(to[0], to[1]));
+            colliders.push(Collider::aabb(from, to, top + WALL_HEIGHT).on_layers(LAYER_SOLID));
+            colliders.push(Collider::aabb(from, to, top + BARRIER_HEIGHT).on_layers(LAYER_BARRIER));
+        }
+    };
     for sign in [-1.0f32, 1.0] {
         let (near, far) = (sign * h, sign * (h + t));
+        let (near, far) = (near.min(far), near.max(far));
         let (north_south, east_west) = if sign > 0.0 { (4, 1) } else { (8, 2) };
         for (a, b) in [([-h - t, near], [-d, far]), ([d, near], [h + t, far])] {
             // A wall along x (north/south), then the same along y (east/west).
-            // Each wall has its laser barrier on the same footprint.
             if open & north_south == 0 {
-                colliders.push(Collider::aabb(a, b, WALL_HEIGHT).on_layers(LAYER_SOLID));
-                colliders.push(Collider::aabb(a, b, BARRIER_HEIGHT).on_layers(LAYER_BARRIER));
+                stand(&mut colliders, a, b);
             }
             if open & east_west == 0 {
-                let (a, b) = ([a[1], a[0]], [b[1], b[0]]);
-                colliders.push(Collider::aabb(a, b, WALL_HEIGHT).on_layers(LAYER_SOLID));
-                colliders.push(Collider::aabb(a, b, BARRIER_HEIGHT).on_layers(LAYER_BARRIER));
+                stand(&mut colliders, [a[1], a[0]], [b[1], b[0]]);
             }
         }
         // Corner posts stand even between open sides.
         for other in [-1.0f32, 1.0] {
             let (x0, x1) = (sign * h, sign * (h + t));
             let (y0, y1) = (other * h, other * (h + t));
+            let level = upland.at(x0, y0);
             colliders.push(
                 Collider::aabb(
                     [x0.min(x1), y0.min(y1)],
                     [x0.max(x1), y0.max(y1)],
-                    WALL_HEIGHT,
+                    level + WALL_HEIGHT,
                 )
                 .on_layers(LAYER_SOLID),
             );
@@ -2130,6 +2383,8 @@ pub struct PitRoomLayout {
     /// Open sides ([`open_sides`]: [`DOORWAYS`] bits): no wall, the whole
     /// side is a passage.
     pub open: u8,
+    /// Its portal to another map, if it has one ([`portal::portal`]).
+    pub portals: Vec<portal::PortalSite>,
 }
 
 /// The farthest [`PitRoomLayout::boss_distance`] reported.
@@ -2183,8 +2438,8 @@ pub fn boss_room(seed: u32, hood: (i32, i32)) -> (i32, i32) {
     let h = grid::mix(seed, SALT_BOSS, hood.0, hood.1);
     let pick = |k: i32| {
         (
-            hood.0 * HOOD_ROOMS + k % HOOD_ROOMS,
-            hood.1 * HOOD_ROOMS + k / HOOD_ROOMS,
+            hood.0.wrapping_mul(HOOD_ROOMS).wrapping_add(k % HOOD_ROOMS),
+            hood.1.wrapping_mul(HOOD_ROOMS).wrapping_add(k / HOOD_ROOMS),
         )
     };
     let room = pick((h % 9) as i32);
@@ -2248,6 +2503,7 @@ pub fn pit_room(room: &PitRoomContext) -> PitRoomLayout {
         holes,
         platforms: room_platforms(room.seed, at),
         open: open_sides(room.seed, at),
+        portals: portal::PortalSite::of(room.seed, at),
     }
 }
 
@@ -2296,10 +2552,16 @@ fn mob_slots(seed: u32, at: (i32, i32)) -> Vec<RoomMob> {
     let h = grid::mix(seed, SALT_ROOM, at.0, at.1);
     let count = 6 + (h % 7) as usize;
     let mut mobs = Vec::with_capacity(count);
+    // Under a roof they keep to the open floor.
+    let upland = upland::upland(seed, at);
+    let reach = if upland.enclosed() { 0.55 } else { 1.0 };
     for i in 0..count {
         let roll = grid::hash32(h ^ (i as u32).wrapping_mul(0x9e37_79b9));
-        let ring = if i % 2 == 0 { 11.5 } else { 16.0 };
         let (dx, dy) = SLOTS[i * SLOTS.len() / count];
+        let mut ring = reach * if i % 2 == 0 { 11.5 } else { 16.0 };
+        while ring > 6. && upland.craggy(ring * dx, ring * dy, 0.8) {
+            ring -= 0.5;
+        }
         // Elites only where it is dangerous; brutes grow with danger.
         let tier = match (roll % 100, danger) {
             (r, 3) if r < 25 => 3,
@@ -2351,6 +2613,8 @@ pub struct PitWorld {
     pub hysteresis: f32,
     /// Largest |room coordinate|.
     pub max_room: i32,
+    /// Rooms from one map to the next along x ([`portal::LAYER`]).
+    pub layer: i32,
     /// Biome names by index.
     pub biomes: Vec<String>,
     /// Proximity wake: a doorway neighbour wakes within this distance of
@@ -2385,6 +2649,7 @@ pub fn pit_world() -> PitWorld {
         passage: PASSAGE,
         hysteresis: HYSTERESIS,
         max_room: MAX_ROOM,
+        layer: portal::LAYER,
         biomes: grid::BIOMES.map(String::from).to_vec(),
         wake_reach: WAKE_REACH,
         wake_release: WAKE_RELEASE,
@@ -2459,7 +2724,7 @@ pub fn admissible_with_open(s: &PitState, open: u8) -> bool {
         && s.vy.is_finite()
         && s.z.is_finite()
         && s.vz.is_finite()
-        && (drainage::REEF_FLOOR - SLACK..=4.0).contains(&s.z)
+        && (drainage::REEF_FLOOR - SLACK..=64.0).contains(&s.z)
         && ((ax <= lim && ay <= lim)
             || (ay <= gap(s.x, 1, 2) && ax <= far)
             || (ax <= gap(s.y, 4, 8) && ay <= far))
@@ -2901,6 +3166,10 @@ mod tests {
                     assert!(layout.ramps.is_empty());
                     assert!(layout.platforms.is_empty());
                     assert!(layout.obstacles.is_empty());
+                } else if wonders::wood(DEFAULT_SEED, (x, y)) {
+                    assert!(layout.ramps.is_empty());
+                    assert!(layout.platforms.is_empty());
+                    assert!(layout.obstacles.len() >= 10);
                 } else {
                     assert!(
                         (1..=MAX_RAMPS).contains(&layout.ramps.len()),
@@ -3015,7 +3284,7 @@ mod tests {
             for x in -8..=8 {
                 let ramps = room_ramps(DEFAULT_SEED, (x, y));
                 assert_eq!(ramps, room_ramps(DEFAULT_SEED, (x, y)));
-                if drainage::offshore_room(DEFAULT_SEED, (x, y)) {
+                if !settled(DEFAULT_SEED, (x, y)) || drainage::offshore_room(DEFAULT_SEED, (x, y)) {
                     assert!(ramps.is_empty());
                 } else {
                     assert!(!ramps.is_empty(), "room ({x}, {y}) has no ramp");
@@ -3988,7 +4257,7 @@ mod tests {
             (-0.6 - arena::PLAYER_RADIUS, 0.0),
             (0.6 + arena::PLAYER_RADIUS, 0.0),
         );
-        assert!(!blocked(&wall, to.0, to.1, 0.0));
+        assert!(barrier(&wall, to.0, to.1, 0.0).is_none());
         assert!(swept_blocked(&wall, from, to, 0.0));
         assert!(!swept_blocked(
             &wall,

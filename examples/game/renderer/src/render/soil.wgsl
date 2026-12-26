@@ -12,6 +12,12 @@ var<private> road_surface:vec2<f32>;
 var<private> regional_soil:vec4<f32>;
 var<private> cinders:vec2<f32>;
 var<private> soil_weather:vec2<f32>;
+// Slope of ripples and footprints in loose ground, and how loose it is.
+var<private> loose_slope:vec3<f32>;
+// Relief of bare rock, how much of the ground it is, and its roughness.
+var<private> outcrop:vec3<f32>;
+var<private> outcrop_tilt:vec3<f32>;
+var<private> cobble:vec4<f32>;
 
 fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32>{return p;}
 
@@ -29,6 +35,93 @@ fn riparian_at(s:VertexOut,h:f32)->f32{
 }
 fn riparian(s:VertexOut)->f32{
     return riparian_at(s,s.position.y-climate.ground.w-water_stage(s.uv1).x);
+}
+// Footprints pressed into loose ground: slope XZ, depth and scuffed ripples.
+fn tread(p:vec2<f32>)->vec4<f32>{
+    var result=vec4(0.);
+    for(var i=0;i<64;i++){
+        let print=climate.prints[i];
+        let size=floor(print.w)*.01;
+        let d=p-print.xy;
+        if dot(d,d)>size*size {continue;}
+        let fresh=fract(print.w);
+        let way=vec2(cos(print.z),sin(print.z));
+        // One foot length; y runs toward the toes.
+        let q=vec2(d.x*way.y-d.y*way.x,dot(d,way))/size;
+        let heel=smoothstep(.15,-.25,q.y);
+        let from_axis=q-vec2(0.,clamp(q.y,-.30,.27));
+        let away=length(from_axis);
+        let sole=away-mix(.21,.155,heel);
+        // Wind rounds old prints off as it fills them in.
+        let soft=mix(.13,.05,fresh);
+        let floor_=smoothstep(soft,-.10,sole);
+        let rim=exp(-pow((sole-.11)/.07,2.));
+        let strength=smoothstep(0.,.35,fresh);
+        // Slope of the wall along the outward normal, up out of the hollow.
+        let wall=(floor_*(1.-floor_)*4.*.95-rim*(sole-.11)/.07*.30)*strength;
+        let out=from_axis/max(away,.001);
+        result+=vec4((out.x*vec2(way.y,-way.x)+out.y*way)*wall,floor_*strength,max(floor_,rim*.6)*strength);
+    }
+    return vec4(clamp(result.xy,vec2(-1.6),vec2(1.6)),min(result.zw,vec2(1.)));
+}
+// Wind ripples: a long climb and a short drop. Wave numbers divide the 1280 m
+// phase lattice, so the pattern is continuous across it.
+// Returns the height and the slope along the wind.
+fn ripples(p:vec2<f32>)->vec2<f32>{
+    let k=vec2(23.561945,9.424778);
+    let sway=sin(dot(p,vec2(1.374447,.589049)));
+    let bend=2.3*sin(dot(p,vec2(.417243,-.981748))+1.3*sway)+1.2*sin(dot(p,vec2(-2.208932,2.748894))+1.7*sway);
+    let phase=fract((dot(p,k)+bend)*.159154943);
+    let height=smoothstep(0.,.70,phase)*smoothstep(1.,.70,phase);
+    return vec2(height,smoothstep(0.,.35,phase)*smoothstep(.74,.60,phase)-2.1*smoothstep(.70,.82,phase)*smoothstep(1.,.90,phase));
+}
+// Round stones packed in a stream bed, `n` to 40 m: slope, height above the
+// gravel and a random number of the stone.
+fn cobbles(p:vec2<f32>,n:f32,rare:f32)->vec4<f32>{
+    let q=p*n*.025;
+    let base=floor(q);
+    var best=vec4(0.);
+    for(var k=0;k<9;k++){
+        let i=base+vec2(f32(k%3),f32(k/3))-1.;
+        let r=stone_cell(vec3(i.x,11.,i.y),n);
+        if r.z<rare {continue;}
+        let turn=6.2832*fract(r.x*7.3+r.y);
+        let way=vec2(cos(turn),sin(turn));
+        let size=.34+.30*fract(r.z*13.7);
+        let d=q-i-.5-.6*(r.xy-.5);
+        let e=vec2(dot(d,way),dot(d,vec2(-way.y,way.x))*1.45)/size;
+        let inside=1.-dot(e,e);
+        if inside<=0. {continue;}
+        let h=sqrt(inside)*size;
+        if h>best.z {
+            let g=vec2(e.x,e.y*1.45)/max(sqrt(inside),.35);
+            best=vec4(g.x*way+g.y*vec2(-way.y,way.x),h,fract(r.x*3.1+r.z*5.7));
+        }
+    }
+    return best;
+}
+// Dead leaves lying over one another, in whole metres of the phase lattice: colour, and
+// how high the topmost lies.
+fn fallen_leaves(p:vec2<f32>,wet:f32,detail:f32)->vec4<f32>{
+    var litter=vec4(vec3(.120,.075,.043)*(.75+.5*stone_noise(vec3(p.x,0.,p.y),200.)),.0);
+    if detail<=0. {return vec4(.19,.115,.060,0.);}
+    for(var k=0;k<3;k++){
+        let turned=array<vec2<f32>,3>(vec2(1.,0.),vec2(.6,.8),vec2(-.8,.6))[k];
+        let q=vec2(dot(p,turned),dot(p,vec2(-turned.y,turned.x)))*(5.+1.5*f32(k))+f32(k)*3.7;
+        let r=stone_cell(vec3(floor(q.x),23.+f32(k),floor(q.y)),4096.);
+        if r.z<.22 {continue;}
+        let a=r.x*6.2832;
+        let o=fract(q)-.5-.34*(r.yz-.5);
+        let l=vec2(o.x*cos(a)+o.y*sin(a),o.y*cos(a)-o.x*sin(a))/.46;
+        let wide=.52*(1.-l.x*l.x)*(1.-.18*sin(l.x*17.));
+        if abs(l.x)>1. || abs(l.y)>wide {continue;}
+        let rib=1.-.35*smoothstep(.07,.02,min(abs(l.y),abs(fract(l.x*3.+abs(l.y)*2.)-.5)*.5+.02));
+        var c=mix(vec3(.40,.185,.070),vec3(.54,.33,.115),r.y);
+        c=mix(c,vec3(.25,.155,.095),step(.6,r.x));
+        c*=(.62+.55*r.z)*rib;
+        litter=vec4(c,.3+.35*f32(k)*(1.-abs(l.y)/max(wide,.05)*.4));
+    }
+    return vec4(mix(vec3(.19,.115,.060),litter.rgb,detail)*(1.-.35*wet),litter.w*detail);
 }
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let p=s.uv1*40.;
@@ -105,6 +198,26 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let thatch=light*mix(vec3(1.32,.85,.35),vec3(1.66,1.15,.54),canopy.clump);
         inland=mix(inland,thatch,turf*dry*(1.-.22*detail));
     }
+    // Dunes: ripples combed by the prevailing wind, and grains that flash as
+    // the eye passes.
+    let dune=clamp(1.-s.color.a,0.,1.)*(1.-.8*wet);
+    loose_slope=vec3(0.,0.,max(dune,settled.x));
+    var pressed=vec4(0.);
+    if loose_slope.z>.01 {
+        if length(s.view_position)<30. {pressed=tread(s.position.xz);}
+        loose_slope=vec3(pressed.xy*1.15,loose_slope.z);
+    }
+    if dune>.01 {
+        let close=1.-smoothstep(7.,24.,length(s.view_position));
+        let wave=ripples(p);
+        let calm=(1.-pressed.w)*close*dune;
+        loose_slope=vec3(loose_slope.xy+vec2(.928,.371)*wave.y*.17*calm,loose_slope.z);
+        let tone=mix(vec3(.66,.41,.21),vec3(.86,.62,.38),clamp(.52+.13*mottling+.7*(grain-.86),0.,1.));
+        let spark=fract(sin(dot(floor(p*46.),vec2(12.9898,78.233)))*43758.5453);
+        let flash=step(.998,fract(spark+dot(normalize(s.view_position),vec3(3.,5.,2.))*.7));
+        let desert=tone*(.92+.16*wave.x*calm)*(1.-.38*pressed.z)+vec3(1.,.86,.62)*flash*close*climate.solar.w*.55;
+        inland=mix(inland,desert*(1.-.42*damp_variation),dune);
+    }
     // Compacted earth follows actual pavers, with a ragged loose-gravel
     // margin that blends back into the local ground under the tufts.
     // Terrain is also the joint under every paver. Let the water and soil
@@ -180,6 +293,39 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let frozen=clamp(.67*bank.y+.39*bank.z,0.,1.);
     let foam=mix(stranded,frozen,bank.w);
     var ground=mix(sand,vec3(.82,.94,.92),foam);
+    // Fresh water rolls its stones round. They lie thickest under it and
+    // thin out up the bank.
+    cobble=vec4(0.);
+    let bed=(1.-smoothstep(-.02,.30,height+.10*mottling))*(1.-smoothstep(.02,.22,saline))*(1.-smoothstep(26.,44.,length(s.view_position)));
+    if bed>.01 {
+        let rare=1.02-.86*bed*smoothstep(-.75,.35,mottling);
+        let big=cobbles(p+.12*mottling,72.,rare+.25);
+        let small=cobbles(p.yx+vec2(3.1,7.7),200.,rare);
+        let one=select(small*vec4(1.,1.,.36,1.),big,big.z>.02);
+        if one.z>0. {
+            let cool=mix(vec3(.17,.185,.20),vec3(.44,.45,.44),fract(one.w*7.1));
+            let warm=mix(vec3(.30,.20,.14),vec3(.60,.50,.38),fract(one.w*11.3));
+            var pebble=mix(cool,warm,step(.55,one.w));
+            pebble=mix(pebble,vec3(.72,.70,.66),step(.94,one.w));
+            pebble*=(.80+.28*grain+.20*(stones.w-.5))*mix(.62,.46+.54*smoothstep(.0,.25,height),.9);
+            let edge=smoothstep(0.,.13,one.z);
+            ground=mix(ground*mix(.45,1.,edge),pebble,edge);
+            cobble=vec4(one.xy,edge,one.w);
+        } else {
+            ground*=mix(1.,.62,bed);
+        }
+    }
+    // An old wood sheds its leaves on the earth between moss and paths.
+    let shed=wooded(s.position)*smoothstep(.03,.20,height+.08*mottling)*(1.-.8*road_surface.x);
+    if shed>0. {
+        let near=1.-smoothstep(12.,26.,length(s.view_position));
+        let leaves=fallen_leaves(p,wet,near);
+        let damp_=stone_noise(vec3(p.x,3.,p.y),20.)*.7+.3*stone_noise(vec3(p.x,9.,p.y),90.);
+        let moss=smoothstep(.50,.60,damp_+.10*(grain-.86)*5.-.05*leaves.w);
+        let tuft=stone_noise(vec3(p.x,1.,p.y),1400.);
+        let green=mix(vec3(.050,.088,.016),vec3(.210,.330,.055),mix(.5,tuft,near)*(.6+.4*stone_noise(vec3(p.x,5.,p.y),260.)));
+        ground=mix(ground,mix(leaves.rgb,green,moss),shed*smoothstep(.0,.25,shed+.2*mottling));
+    }
     if burnable {
         // Fresh soot is black, the cooler leeward pockets retain pale ash.
         // Keep the mineral and relief detail underneath. Wet banks extinguish
@@ -215,8 +361,24 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
             cinders=vec2(charred,coal*pulse*(1.-wet)*(.48+.52*detail));
         }
     }
+    // Too steep for soil: the rock beneath shows.
+    outcrop=vec3(0.);
+    // Nor does any soil settle underground.
+    let bare=max(smoothstep(.80,.67,s.local_normal.y+.45*(grain-.86)+.03*mottling)*smoothstep(.15,.6,height),
+        smoothstep(.05,.3,underground(s.position)+.25*(grain-.86)));
+    if bare>0. {
+        let q=vec3(p.x-20.,s.position.y,p.y-20.);
+        // Moss needs light.
+        let open=vec3(1.,1.-underground(s.position),1.);
+        let rock=bedrock(q,s.uv,s.local_normal*open,length(s.view_position),wet);
+        ground=mix(ground,rock.color,bare);
+        frost*=mix(1.,smoothstep(.45,.75,s.local_normal.y),bare);
+        outcrop=vec3(rock.relief,bare,rock.rough);
+        outcrop_tilt=rock.tilt;
+    }
+    frost=max(frost,summit_snow(p,s.position.y,s.local_normal.y)*step(underground(s.position),.02));
     soil_weather=vec2(frost,wet);
     let powder=mix(vec3(.46,.61,.76),vec3(.85,.91,.97),.29+.63*lee)
-        *(.77+.16*relief+.09*drift);
+        *(.77+.16*relief+.09*drift)*(1.-.22*pressed.z);
     return vec4(mix(ground,powder,frost*.92),1.);
 }
