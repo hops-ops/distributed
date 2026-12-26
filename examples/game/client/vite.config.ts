@@ -13,15 +13,20 @@ const DEMOS = ['mobpit', 'leaderboard'];
 // The WebGPU page is a separate entry so the default build (and CI) does not
 // require the three-rs wasm artifact. Dev still serves mobpit/webgpu/index.html
 // from disk. Set WEBGPU=1 to include it in `vite build`.
-const PAGES = process.env.WEBGPU === '1' ? [...DEMOS, 'mobpit/webgpu'] : DEMOS;
+const webgpu = process.env.WEBGPU === '1';
+const PAGES = webgpu ? [...DEMOS, 'mobpit/webgpu', 'three-scene'] : DEMOS;
 const server = process.env.GAME_DEMOS_SERVER ?? 'http://127.0.0.1:2567';
 
 export default defineConfig({
+	define: { 'import.meta.env.MOBPIT_WEBGPU': JSON.stringify(webgpu) },
 	// Generates src/generated/<surface>/ (typed client + WASM) from the Rust
 	// surfaces on dev start, Rust changes and build.
 	// GAME_CODEGEN=external: something else generates them (the local hops
 	// pod's Node container has no cargo; its services container does it).
 	plugins: process.env.GAME_CODEGEN === 'external' ? [] : [distributedGames(distributedGamesOptions)],
+	// The linked renderer also installs its Babylon peer for its own tests.
+	// Resolve both callers to one engine, including shared shader registries.
+	resolve: { dedupe: ['@babylonjs/core'] },
 	server: {
 		port: Number(process.env.GAME_DEMOS_CLIENT_PORT ?? 5173),
 		strictPort: true,
@@ -31,9 +36,17 @@ export default defineConfig({
 			'/metrics': server
 		},
 		// The SDK is a symlinked local package (file:../../../js).
-		fs: { allow: [resolve(__dirname, '..'), resolve(__dirname, '../../../js')] }
+		fs: {
+			allow: [
+				resolve(__dirname, '..'),
+				resolve(__dirname, '../../../js'),
+				resolve(__dirname, '../../../distributed_game_babylon')
+			]
+		}
 	},
 	build: {
+		// The optional three-scene entry awaits its Wasm module at top level.
+		...(webgpu ? { target: 'es2022' } : {}),
 		chunkSizeWarningLimit: 2000,
 		rollupOptions: {
 			input: Object.fromEntries([

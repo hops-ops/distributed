@@ -19,6 +19,8 @@ class Selection(unittest.TestCase):
     def test_paths(self):
         cases = [
             (["docs/guide.md"], set()),
+            (["distributed_game_babylon/src/stage.ts"], ci_plan.GAME),
+            (["distributed_game_three/src/lib.rs"], ci_plan.CORE | ci_plan.GAME | {"celld"}),
             (["domains/sdk/build.mjs"], {"js-client"}),
             (["domains/support/rust/src/time.rs"], ci_plan.CORE),
             (["scripts/check-framework-release.sh"], {"all-features"}),

@@ -16,11 +16,13 @@
     "test": "node --test --test-concurrency=4 tests/*.test.mjs",
     "test:arrival": "node --test tests/mobpit-arrival-browser.mjs",
     "test:streaming": "node --test --test-concurrency=1 tests/mobpit-arrival-browser.mjs tests/mobpit-webgpu-recovery-browser.mjs",
-    "test:webgpu": "node --test --test-concurrency=1 tests/mobpit-*-browser.mjs"
+    "test:webgpu": "node --test --test-concurrency=1 tests/mobpit-*-browser.mjs",
+    "test:webgpu-parity": "node --test --test-concurrency=1 tests/mobpit-webgpu-parity.mjs tests/three-scene-browser.mjs"
   },
   "dependencies": {
     "@babylonjs/core": "9.30.0",
-    "@hops-ops/distributed": "file:../../../js"
+    "@hops-ops/distributed": "file:../../../js",
+    "@hops-ops/distributed-game-babylon": "file:../../../distributed_game_babylon"
   },
   "devDependencies": {
     "playwright": "1.61.1",

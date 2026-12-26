@@ -1,33 +1,37 @@
 /**
- * Babylon.js stage shared by the demos: engine + scene + light, a gridded
- * floor, a third-person follow camera with an optional first-person view
- * (click to lock the pointer, mouse to look), gamepad right-stick look in
- * both views, DOM name labels and helpers.
+ * Babylon.js stage: engine + scene + light, a gridded floor, a third-person
+ * follow camera with an optional first-person view (click to lock the
+ * pointer, mouse to look), optional look-stick in both views, DOM name
+ * labels and helpers.
  *
  * Coordinates: the server's 2D plane (x, y) maps to Babylon (x, 0, z = y),
  * Y up. Use `toWorld(x, y, height)`.
  */
 // Deep imports keep the bundle small (the package root pulls in everything).
-import { ArcRotateCamera } from '@babylonjs/core/Cameras/arcRotateCamera';
-import type { Camera } from '@babylonjs/core/Cameras/camera';
-import { FreeCamera } from '@babylonjs/core/Cameras/freeCamera';
-import { Engine } from '@babylonjs/core/Engines/engine';
-import { DirectionalLight } from '@babylonjs/core/Lights/directionalLight';
-import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight';
-import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial';
-import { DynamicTexture } from '@babylonjs/core/Materials/Textures/dynamicTexture';
-import { Color3, Color4 } from '@babylonjs/core/Maths/math.color';
-import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector';
-import type { AbstractMesh } from '@babylonjs/core/Meshes/abstractMesh';
-import type { LinesMesh } from '@babylonjs/core/Meshes/linesMesh';
-import { MeshBuilder } from '@babylonjs/core/Meshes/meshBuilder';
-import { Scene } from '@babylonjs/core/scene';
-import type { Shake } from './feel.ts';
-import { rightStick } from './input.ts';
+import { ArcRotateCamera } from '@babylonjs/core/Cameras/arcRotateCamera.js';
+import { FreeCamera } from '@babylonjs/core/Cameras/freeCamera.js';
+import { Engine } from '@babylonjs/core/Engines/engine.js';
+import { DirectionalLight } from '@babylonjs/core/Lights/directionalLight.js';
+import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight.js';
+import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial.js';
+import { DynamicTexture } from '@babylonjs/core/Materials/Textures/dynamicTexture.js';
+import { Color3, Color4 } from '@babylonjs/core/Maths/math.color.js';
+import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector.js';
+import { MeshBuilder } from '@babylonjs/core/Meshes/meshBuilder.js';
+import { Scene } from '@babylonjs/core/scene.js';
 // Side effect: scene picking (pointer events) needs Ray.
-import '@babylonjs/core/Culling/ray';
+import '@babylonjs/core/Culling/ray.js';
 // Side effect: Mesh.prototype.createInstance.
-import '@babylonjs/core/Meshes/instancedMesh';
+import '@babylonjs/core/Meshes/instancedMesh.js';
+
+import { LabelLayer } from './labels.ts';
+import { material } from './material.ts';
+
+/** Metres sideways and up, radians of roll (screen space). */
+export type Shake = Readonly<{ x: number; y: number; roll: number }>;
+
+/** Look stick in [-1, 1]²: +x right, +y up. */
+export type LookStick = Readonly<{ x: number; y: number }>;
 
 export type Stage = Readonly<{
 	engine: Engine;
@@ -55,12 +59,15 @@ export type CameraView = 'third' | 'first';
 /** First-person eye height (m) and mouse-look sensitivity (rad per pixel). */
 const EYE_HEIGHT = 1.6;
 const LOOK_SPEED = 0.0025;
-/** Gamepad right-stick look rates (rad/s) and deadzone. */
+/** Look-stick rates (rad/s). */
 const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 
 /** The longest frame step animations take (ms). */
 const MAX_FRAME_MS = 50;
+
+const ZERO_SHAKE: Shake = { x: 0, y: 0, roll: 0 };
+const ZERO_STICK: LookStick = { x: 0, y: 0 };
 
 export type StageOptions = Readonly<{
 	/** Floor half extent (m). */
@@ -68,24 +75,18 @@ export type StageOptions = Readonly<{
 	/** Grid line spacing (m). */
 	gridStep?: number;
 	background?: string;
+	/**
+	 * Optional look stick sampled each frame (gamepad right stick, …).
+	 * The default is no stick look.
+	 */
+	lookStick?: () => LookStick;
 }>;
-
-export function toWorld(x: number, y: number, height = 0): Vector3 {
-	return new Vector3(x, height, y);
-}
-
-export function material(scene: Scene, name: string, color: string, alpha = 1): StandardMaterial {
-	const m = new StandardMaterial(name, scene);
-	m.diffuseColor = Color3.FromHexString(color);
-	m.specularColor = new Color3(0.1, 0.1, 0.1);
-	m.alpha = alpha;
-	return m;
-}
 
 export function createStage(canvas: HTMLCanvasElement, options: StageOptions): Stage {
 	const engine = new Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
 	const scene = new Scene(engine);
 	scene.clearColor = Color4.FromHexString(`${options.background ?? '#0e1116'}ff`);
+	const lookStick = options.lookStick ?? (() => ZERO_STICK);
 
 	const hemi = new HemisphericLight('sky', new Vector3(0, 1, 0), scene);
 	hemi.intensity = 0.65;
@@ -129,7 +130,7 @@ export function createStage(canvas: HTMLCanvasElement, options: StageOptions): S
 	const frameCallbacks: ((now: number, dtMs: number) => void)[] = [];
 	// The shake goes on the view Babylon is about to draw with (after its
 	// camera update), and the clean view is rebuilt after the frame.
-	let shake: Shake = { x: 0, y: 0, roll: 0 };
+	let shake: Shake = ZERO_SHAKE;
 	const shaken = new Matrix();
 	scene.onBeforeCameraRenderObservable.add((cam) => {
 		if (shake.x === 0 && shake.y === 0 && shake.roll === 0) return;
@@ -144,8 +145,8 @@ export function createStage(canvas: HTMLCanvasElement, options: StageOptions): S
 		// Clamped: a stalled tab or a debugger pause never jumps animations.
 		const dt = Math.min(now - last, MAX_FRAME_MS);
 		last = now;
-		// Right stick looks around: turns the eye in first person, orbits in third.
-		const stick = rightStick();
+		// Look stick: turns the eye in first person, orbits in third.
+		const stick = lookStick();
 		if (stick.x !== 0 || stick.y !== 0) {
 			const s = dt / 1000;
 			if (view === 'first') {
@@ -257,74 +258,5 @@ function createFloor(scene: Scene, half: number, step: number): void {
 		const box = MeshBuilder.CreateBox('wall', { width: w, depth: d, height: h }, scene);
 		box.position = new Vector3(x, h / 2, z);
 		box.material = wall;
-	}
-}
-
-/** A flat ring (e.g. an interest radius) on the floor; move it with `.position`. */
-export function createRing(scene: Scene, radius: number, color: string): LinesMesh {
-	const points: Vector3[] = [];
-	for (let i = 0; i <= 96; i += 1) {
-		const a = (i / 96) * Math.PI * 2;
-		points.push(new Vector3(Math.cos(a) * radius, 0.03, Math.sin(a) * radius));
-	}
-	const ring = MeshBuilder.CreateLines('ring', { points }, scene);
-	ring.color = Color3.FromHexString(color);
-	return ring;
-}
-
-/** HTML labels that follow meshes (cheap, crisp, no GUI dependency). */
-export class LabelLayer {
-	readonly #root: HTMLDivElement;
-	readonly #labels = new Map<string, { el: HTMLDivElement; mesh: AbstractMesh; offset: number }>();
-	readonly #scene: Scene;
-
-	constructor(canvas: HTMLCanvasElement, scene: Scene) {
-		this.#scene = scene;
-		this.#root = document.createElement('div');
-		this.#root.className = 'labels';
-		canvas.parentElement?.appendChild(this.#root);
-	}
-
-	set(key: string, mesh: AbstractMesh, text: string, offset = 2.2, className = ''): void {
-		let label = this.#labels.get(key);
-		if (label === undefined) {
-			const el = document.createElement('div');
-			this.#root.appendChild(el);
-			label = { el, mesh, offset };
-			this.#labels.set(key, label);
-		}
-		label.mesh = mesh;
-		label.offset = offset;
-		if (label.el.textContent !== text) label.el.textContent = text;
-		const cls = `label ${className}`.trim();
-		if (label.el.className !== cls) label.el.className = cls;
-	}
-
-	delete(key: string): void {
-		this.#labels.get(key)?.el.remove();
-		this.#labels.delete(key);
-	}
-
-	update(): void {
-		const engine = this.#scene.getEngine();
-		const width = engine.getRenderWidth();
-		const height = engine.getRenderHeight();
-		const scale = engine.getHardwareScalingLevel();
-		const camera: Camera | null = this.#scene.activeCamera;
-		if (camera === null) return;
-		const viewport = camera.viewport.toGlobal(width, height);
-		const transform = this.#scene.getTransformMatrix();
-		for (const { el, mesh, offset } of this.#labels.values()) {
-			// Disabled (off screen or hidden): no projection.
-			if (!mesh.isEnabled()) {
-				if (el.style.display !== 'none') el.style.display = 'none';
-				continue;
-			}
-			const world = mesh.getAbsolutePosition().add(new Vector3(0, offset, 0));
-			const p = Vector3.Project(world, Matrix.IdentityReadOnly, transform, viewport);
-			const visible = p.z > 0 && p.z < 1;
-			el.style.display = visible ? '' : 'none';
-			if (visible) el.style.transform = `translate(${p.x * scale}px, ${p.y * scale}px) translate(-50%, -100%)`;
-		}
 	}
 }

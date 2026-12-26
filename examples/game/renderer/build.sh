@@ -14,7 +14,7 @@ wasm-pack build --release --target web \
 	--out-dir ../client/public/mobpit-renderer \
 	--out-name mobpit_renderer
 
-# The authenticated SvelteKit page uses the exact same renderer.
+# The authenticated host loads the same renderer module as the standalone page.
 dest=../sveltekit/static/mobpit-renderer
 mkdir -p "$dest"
 cp ../client/public/mobpit-renderer/mobpit_renderer{.js,_bg.wasm} "$dest/"

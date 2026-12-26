@@ -38,6 +38,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
     else rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy && \
     cargo install wasm-pack --version 0.15.0 --locked && examples/game/renderer/build.sh; fi
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,id=/cargo-target,target=/src/target \
+    npm ci --prefix distributed_game_babylon --no-audit --no-fund && \
     npm ci --prefix examples/game/client --no-audit --no-fund && \
     cargo run --locked -p distributed_cli --bin distributed -- build examples/game/server && \
     cargo build --locked --release --manifest-path examples/game/server/Cargo.toml -p game_demos -p mobpit_service --bin game-demos --bin mobpit-service && \

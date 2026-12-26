@@ -1,6 +1,8 @@
 # Mob Pit's WebGPU client. Own workspace, excluded from the framework
-# workspace and from `examples/game/server`: `three-rs-wasm` is edition 2024
-# and needs Rust 1.94+, and its wgpu graph must not enter the framework lockfile.
+# workspace and from `examples/game/server`. The reusable three-rs-wasm
+# backend lives in `distributed_game_three` (framework workspace). This
+# crate keeps the wasm-bindgen page, pit_step and room meshes.
+# `three-rs-wasm` is edition 2024 and needs Rust 1.94+ (`rust-toolchain.toml`).
 [workspace]
 members = ["."]
 resolver = "2"
@@ -23,27 +25,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# Pinned commit of takahirox/three-rs-wasm (2026-11-06, "Collapse the
-# specializer's nested ifs for clippy"). Not on crates.io. `basisu` stays
-# off: this slice builds procedural rooms, not KTX2. Cargo ignores the
-# `[patch] wgpu` table inside that repo; see README.
-three-rs-wasm = { git = "https://github.com/takahirox/three-rs-wasm", rev = "e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e", default-features = false }
-wgpu = { version = "=26.0.1", default-features = false, features = ["std", "webgpu", "wgsl"] }
+distributed_game_three = { path = "../../../distributed_game_three" }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-js-sys = "0.3"
-web-sys = { version = "0.3", features = [
-    "Window",
-    "Document",
-    "Element",
-    "HtmlCanvasElement",
-    "EventTarget",
-    "MouseEvent",
-    "PointerEvent",
-    "WheelEvent",
-    "AddEventListenerOptions",
-    "console",
-] }
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "PointerEvent", "WheelEvent"] }
 console_error_panic_hook = "0.1"
 
 # Keep the wasm link from running whole-crate LTO. three-rs-wasm is large.
