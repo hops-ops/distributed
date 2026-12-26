@@ -428,7 +428,7 @@ impl RoomMovement {
         let free = |[x, y]: [f32; 2]| {
             // Low stones it steps over, and it ducks under high ones.
             let body = [z + 0.5, z + 1.5];
-            !self.ground.overlaps([x, y], 0.8 * r, body, LAYER_PIECE)
+            !self.ground.stops(from, [x, y], 0.8 * r, body, LAYER_PIECE)
                 && [(0., 0.), (r, 0.), (-r, 0.), (0., r), (0., -r)]
                     .into_iter()
                     .filter_map(|(dx, dy)| Some((bed([x + dx, y + dy])?, dx.abs() + dy.abs())))
@@ -619,27 +619,26 @@ fn skirt(s: &PitState, next: MoveState, slope: [f32; 3], off: f32) -> MoveState 
     }
 }
 
-/// How a player fits between stones: half as wide as it is among pillars, and
-/// it ducks.
+/// How a player fits between stones: not as wide as it is among pillars (m).
 const SLIM: f32 = 0.34;
-const DUCKED: f32 = 1.5;
+const TALL: f32 = 1.7;
 /// How high a player steps from stone to stone (m): a course of a wall.
 const STONE_STEP: f32 = 0.36;
 
 /// Whether a stone is in the way from one point to another, with the feet at
-/// `z`. A player whom one has caught gets out, but no deeper into it.
+/// `z`. A player whom one has caught gets out, but no deeper into it. Nobody
+/// steps up where the head would meet a stone.
 fn stones_block(stones: &Colliders, from: (f32, f32), to: (f32, f32), z: f32) -> bool {
-    let body = [z + STONE_STEP + TOUCH, z + DUCKED];
-    let hits = |(x, y), r| stones.overlaps([x, y], r, body, LAYER_PIECE);
-    let Some(r) = [SLIM, 0.02].into_iter().find(|&r| !hits(from, r)) else {
-        return false;
-    };
+    let body = [z + STONE_STEP + TOUCH, z + TALL];
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let steps = ((dx * dx + dy * dy).sqrt() / 0.2).ceil().max(1.0) as u32;
-    (1..=steps).any(|i| {
-        let t = i as f32 / steps as f32;
-        hits((from.0 + dx * t, from.1 + dy * t), r)
-    })
+    // The state is on the wire's grid, so what is tested is too.
+    let at = |t: f32| [from.0 + dx * t, from.1 + dy * t].map(|v| arena::snap(POS, v));
+    let [here, there] = [at(0.0), at(1.0)];
+    let step = stones.ground_below(there, z + STONE_STEP + TOUCH, LAYER_PIECE);
+    let up = step.map_or(z, |g| g.height) + TALL;
+    (1..=steps).any(|i| stones.stops(here, at(i as f32 / steps as f32), SLIM, body, LAYER_PIECE))
+        || up > body[1] && stones.overlaps(there, SLIM, [body[1], up], LAYER_PIECE)
 }
 
 /// Whether the move from `(x0, y0)` to `(x1, y1)` with feet at `z` hits
@@ -858,7 +857,7 @@ pub fn step_among(
             buf = 0;
         }
         // Sweep the head after applying lift so flight also stops under stone.
-        let head = s.z + DUCKED;
+        let head = s.z + TALL;
         let up = [head, head + vz * arena::DT];
         if vz > 0.0 && ramps.overlaps([next.x, next.y], SLIM, up, LAYER_PIECE) {
             vz = 0.0;
@@ -3092,9 +3091,9 @@ mod tests {
         };
         for _ in 0..60 {
             s = step_among(s, up, &[], &level, 0);
-            assert!(s.z + DUCKED <= 2.5 + TOUCH, "{s:?}");
+            assert!(s.z + TALL <= 2.5 + TOUCH, "{s:?}");
         }
-        assert!(s.z > 0.8);
+        assert!(s.z + TALL > 2.3);
         level.truncate(0);
         for _ in 0..60 {
             s = step_among(s, up, &[], &level, 0);
