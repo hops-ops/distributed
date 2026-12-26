@@ -228,6 +228,43 @@ fn pit_streams() -> Vec<Stream> {
             inputs: pit_frames(vec![vec![0, 127, 0]; 96], 20),
         });
     }
+    // Stacked stairwells, then the same route after removing the floor.
+    use game_sim::mobpit::city;
+    let lots = city::buildings(DEFAULT_SEED, (20, -60));
+    let hall = lots.iter().find(|b| b.trade == city::Trade::Hall).unwrap();
+    let mut damage = city::Damage::default();
+    for _ in 0..3 {
+        assert!(damage.strike(&lots, [11., 11., hall.floor(1) - 0.1], 1));
+    }
+    for (name, level, city) in [
+        ("guild stair", 0, Vec::new()),
+        ("upper stair", 3, Vec::new()),
+        ("falling through a breach", 3, damage.bytes().to_vec()),
+    ] {
+        let flight = hall.stair(level);
+        let [x, y] = hall.point(flight.center(), flight.start + 0.7);
+        streams.push(Stream {
+            name: format!("Coppercross {name}"),
+            told: Some(
+                PiecesReport {
+                    seed: DEFAULT_SEED,
+                    x: 20,
+                    y: -60,
+                    city,
+                    ..Default::default()
+                }
+                .encode_context(),
+            ),
+            start: state_bytes(&canonicalize(PitState {
+                x,
+                y,
+                z: flight.base,
+                ..Default::default()
+            })),
+            context: context(20, -60),
+            inputs: pit_frames(vec![vec![0, (-127i8) as u8, 0]; 95], 22),
+        });
+    }
     let mut patterns = std::collections::BTreeSet::new();
     for x in 1..60 {
         let (pattern, _) = room_obstacles(DEFAULT_SEED, (x, 2));
@@ -364,6 +401,7 @@ fn broken((x, y): (i32, i32), gone: impl Fn([f32; 3]) -> bool) -> PiecesReport {
         seed: context.seed,
         x: context.x,
         y: context.y,
+        city: Vec::new(),
         damage: wire::pack_damage(plan, &standing),
         loose,
     }
@@ -384,6 +422,7 @@ fn tell_pieces_args() -> Vec<Vec<u8>> {
                 seed: game_sim::mobpit::DEFAULT_SEED,
                 x,
                 y,
+                city: noise(),
                 damage: noise(),
                 loose: noise(),
             };

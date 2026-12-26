@@ -307,8 +307,8 @@ pub struct RoomMovement {
     sites: living::Sites,
     solids: SkiffClearance,
     ground: Colliders,
-    /// How many of the ground's colliders never change. The stones of the
-    /// ruin come after them.
+    city: Vec<city::CitySolid>,
+    /// The static bed and barriers precede all replaceable pieces.
     firm: usize,
     ruin: Option<Plan>,
     open: u8,
@@ -326,7 +326,7 @@ impl RoomMovement {
     // touching the permanent colliders (including the extra aiming barriers).
     fn permanent(context: PitRoomContext) -> Self {
         let at = (context.x, context.y);
-        let ground = room_ground(context.seed, at);
+        let ground = room_bed(context.seed, at);
         let layout = pit_room(&context);
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
@@ -338,6 +338,7 @@ impl RoomMovement {
             context,
             sites,
             solids: SkiffClearance::new(context, &layout, &sites),
+            city: layout.city,
             firm: ground.len(),
             ground,
             ruin,
@@ -353,8 +354,13 @@ impl RoomMovement {
 
     /// Take the stones of the wall as they are now.
     pub fn tell(&mut self, report: &ruin::PiecesReport) {
+        self.ground.truncate(self.firm);
+        add_city(
+            &mut self.ground,
+            &self.city,
+            &city::Damage::read(&report.city),
+        );
         if let Some(plan) = &self.ruin {
-            self.ground.truncate(self.firm);
             for (solid, base) in report.solids(plan) {
                 self.ground.push_with_base(solid, base);
             }
@@ -852,14 +858,18 @@ pub fn step_among(
     }
     let held = input.jump();
     // Lift follows a real jump. Keep the same horizontal collision sweep
-    // and doorways as a jump. The ceiling is below the wire's 4 m limit.
-    let flying = held && !touching && s.travel & (living::LIFT | living::MODE) == living::LIFT;
+    // and doorways as a jump. Above the lift's service ceiling, ordinary
+    // gravity still applies, even when a floor disappears under the player.
+    const CEILING: f32 = 3.35;
+    let flying = held
+        && !touching
+        && z <= CEILING
+        && s.travel & (living::LIFT | living::MODE) == living::LIFT;
     if touching && vz <= 0.0 && g1 >= z - SNAP_DOWN {
         // Walking (or sliding): the feet follow the ground.
         z = g1;
         vz = 0.0;
     } else {
-        const CEILING: f32 = 3.35;
         if flying {
             let target = ((CEILING - z) * 3.8).clamp(0.0, 4.8);
             vz += (target - vz).clamp(-1.2, 1.5);
@@ -873,7 +883,7 @@ pub fn step_among(
             vz = 0.0;
         }
         if flying && z + vz * arena::DT >= CEILING {
-            z = z.max(CEILING);
+            z = CEILING;
             vz = 0.;
         } else {
             z += vz * arena::DT;
@@ -2130,20 +2140,30 @@ pub fn room_terrain(seed: u32, room: (i32, i32)) -> Heightfield {
 /// What a player stands on in room `room`: its ramps and platforms over
 /// its terrain (the predicted step's ground).
 pub fn room_ground(seed: u32, room: (i32, i32)) -> Colliders {
-    let mut ground = room_platforms(seed, room)
+    let mut ground = room_bed(seed, room);
+    add_city(
+        &mut ground,
+        &city::solids(seed, room),
+        &city::Damage::default(),
+    );
+    ground
+}
+
+fn add_city(ground: &mut Colliders, solids: &[city::CitySolid], damage: &city::Damage) {
+    for p in solids.iter().filter(|p| damage.stands(p.member)) {
+        ground.push_with_base(
+            Collider::aabb([p.x0, p.y0], [p.x1, p.y1], p.top).on_layers(LAYER_PIECE),
+            p.base,
+        );
+    }
+}
+
+fn room_bed(seed: u32, room: (i32, i32)) -> Colliders {
+    room_platforms(seed, room)
         .iter()
         .map(Platform::collider)
         .fold(ramp_colliders(&room_ramps(seed, room)), Colliders::with)
-        .with_terrain(room_terrain(seed, room), LAYER_FLOOR);
-    for b in city::buildings(seed, room) {
-        b.parts(|_, p| {
-            ground.push_with_base(
-                Collider::aabb([p.x0, p.y0], [p.x1, p.y1], p.top).on_layers(LAYER_PIECE),
-                p.base,
-            );
-        });
-    }
-    ground
+        .with_terrain(room_terrain(seed, room), LAYER_FLOOR)
 }
 
 /// Room `room`'s terrain samples, for the page to draw ([`room_terrain`]).

@@ -45,12 +45,118 @@ pub(super) fn cottage(local: Room) -> Option<ruin::Site> {
 }
 
 pub const CITY: u8 = 7;
-pub const STOREY: f32 = 3.;
-pub const CEILING: f32 = 3.9;
+pub const STOREY: f32 = 3.12;
 pub const DOOR: f32 = 1.12;
-pub const STEPS: usize = 9;
-pub const RISE: f32 = 0.28;
-pub const RUN: f32 = 0.48;
+pub const WALL: f32 = 0.28;
+pub const JOIST: f32 = 0.2;
+pub const GALLERY: f32 = 2.52;
+pub const LANDING: f32 = 3.45;
+const RUN: f32 = 0.395;
+const STEPS: usize = 12;
+
+// A storey has up to six bays per elevation and eight interior members.
+// Keep the order stable, including across style and furniture variations.
+const FLIGHT: u8 = 24;
+const DECK: u8 = 25;
+const LOFT: u8 = 26;
+const STOCK: u8 = 27;
+const TABLE: u8 = 28;
+const SCREEN: u8 = 29;
+const COLLAPSED: u8 = 31;
+const STOREYS: usize = 8;
+const LOTS: usize = 8;
+const MEMBERS: usize = 32;
+
+/// Damage is two bits per structural member. An intact room sends no bytes,
+/// a completely ruined one at most 512. Decoding never indexes untrusted data.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Damage(Vec<u8>);
+
+impl Damage {
+    pub fn read(bytes: &[u8]) -> Self {
+        Self(bytes[..bytes.len().min(LOTS * STOREYS * MEMBERS / 4)].to_vec())
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn grade(&self, member: u16) -> u8 {
+        let i = member as usize;
+        (self.0.get(i / 4).copied().unwrap_or(0) >> (2 * (i % 4))) & 3
+    }
+
+    pub fn stands(&self, member: u16) -> bool {
+        self.grade(member) < 3
+    }
+
+    fn mark(&mut self, member: u16, grade: u8) {
+        let i = member as usize;
+        let shift = 2 * (i % 4);
+        if i / 4 >= self.0.len() {
+            self.0.resize(i / 4 + 1, 0);
+        }
+        let byte = &mut self.0[i / 4];
+        *byte = (*byte & !(3 << shift)) | (grade << shift);
+    }
+
+    /// Find the solid actually hit. The server supplies the terminal point
+    /// of a ray or a swept strike, never a member number from the client.
+    pub fn strike(&mut self, buildings: &[Building], at: [f32; 3], force: u8) -> bool {
+        let [x, y, z] = at;
+        for &b in buildings {
+            let [x, y] = b.local(x, y);
+            if x.abs() > b.width + 0.03 || y.abs() > b.depth + 0.03 || z > b.roof() + 0.03 {
+                continue;
+            }
+            let mut hit = None;
+            let mut nearest = 0.025;
+            b.parts(|_, p| {
+                let dist = (p.x0 - x)
+                    .max(x - p.x1)
+                    .max(p.y0 - y)
+                    .max(y - p.y1)
+                    .max(p.base - z)
+                    .max(z - p.top);
+                if dist < nearest && self.stands(p.member) {
+                    hit = Some(p.member);
+                    nearest = dist;
+                }
+            });
+            let Some(id) = hit else { continue };
+            let level = level(id);
+            let slot = (id % MEMBERS as u16) as u8;
+            // Thick joists take three direct blows even from a laser.
+            let hit = if slot == DECK { force.min(1) } else { force };
+            let grade = self.grade(id).saturating_add(hit).min(3);
+            self.mark(id, grade);
+            if grade < 3 {
+                return true;
+            }
+            // The stringers need both landings. The gallery is also the
+            // bottom landing for the first full flight in the guild hall.
+            if slot == DECK || slot == LOFT {
+                self.mark(b.id(level, FLIGHT), 3);
+            }
+            // The deck ties the walls together. Once the joists go, or
+            // too little bearing wall is left, the stack it carried falls.
+            if slot == DECK || (slot < FLIGHT && !b.supported(self, level)) {
+                let first = if slot == DECK { level + 1 } else { level };
+                for storey in first..=b.floors {
+                    for part in 0..MEMBERS as u8 {
+                        self.mark(b.id(storey, part), 3);
+                    }
+                }
+            }
+            return true;
+        }
+        false
+    }
+}
+
+pub fn level(member: u16) -> u8 {
+    (member as usize / MEMBERS % STOREYS) as u8
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Trade {
@@ -60,7 +166,8 @@ pub enum Trade {
     Inn,
 }
 
-/// Shop coordinates run from the front (-depth) to the back (+depth).
+/// Local coordinates run from the frontage (-depth) to the lane (+depth).
+/// Width and depth are half extents. Floors counts the levels above the shop.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Building {
     pub center: [f32; 2],
@@ -70,10 +177,9 @@ pub struct Building {
     pub floors: u8,
     pub trade: Trade,
     pub key: u32,
+    pub lot: u8,
 }
 
-/// The same boxes drive prediction, creature movement, rays and simple
-/// renderers. An elevated base leaves space under lintels and galleries.
 #[derive(Debug, Clone, Copy, PartialEq, GameRecord)]
 pub struct CitySolid {
     pub x0: f32,
@@ -82,16 +188,47 @@ pub struct CitySolid {
     pub y1: f32,
     pub base: f32,
     pub top: f32,
+    /// Several boxes can form one member, e.g. the steps of a flight.
+    pub member: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Part {
-    Wall,
-    Upper,
+    Wall { side: u8, door: bool },
     Counter,
     Shelves,
     Stair,
     Gallery,
+    Rail,
+    Deck,
+    Partition,
+}
+
+/// Successive flights share a well but leave both landings free. The
+/// gallery turns the route in the hall so that it crosses the whole room.
+#[derive(Debug, Clone, Copy)]
+pub struct Flight {
+    pub x0: f32,
+    pub x1: f32,
+    pub start: f32,
+    pub end: f32,
+    pub base: f32,
+    pub top: f32,
+    pub steps: usize,
+}
+
+impl Flight {
+    pub fn center(self) -> f32 {
+        (self.x0 + self.x1) * 0.5
+    }
+
+    pub fn tread(self, i: usize) -> [f32; 2] {
+        let t = i as f32 / self.steps as f32;
+        [
+            self.start + t * (self.end - self.start),
+            self.base + t * (self.top - self.base),
+        ]
+    }
 }
 
 impl Building {
@@ -104,63 +241,283 @@ impl Building {
         };
         [self.center[0] + a, self.center[1] + b]
     }
-    pub fn ceiling(self) -> f32 {
-        if self.trade == Trade::Hall {
-            6.8
-        } else {
-            CEILING
+
+    pub fn local(self, x: f32, y: f32) -> [f32; 2] {
+        let (x, y) = (x - self.center[0], y - self.center[1]);
+        match self.turn {
+            0 => [x, y],
+            1 => [y, -x],
+            2 => [-x, -y],
+            _ => [-y, x],
         }
     }
+
+    pub fn world(self, p: CitySolid) -> CitySolid {
+        let [x, y] = self.point(p.x0, p.y0);
+        let [u, v] = self.point(p.x1, p.y1);
+        CitySolid {
+            x0: x.min(u),
+            x1: x.max(u),
+            y0: y.min(v),
+            y1: y.max(v),
+            ..p
+        }
+    }
+
+    fn id(self, level: u8, member: u8) -> u16 {
+        ((self.lot as usize * STOREYS + level as usize) * MEMBERS + member as usize) as u16
+    }
+
+    pub fn floor(self, level: u8) -> f32 {
+        level as f32 * STOREY
+            + if self.trade == Trade::Hall && level > 0 {
+                GALLERY
+            } else {
+                0.
+            }
+    }
+
     pub fn roof(self) -> f32 {
-        self.ceiling() + STOREY * f32::from(self.floors)
+        self.floor(self.floors + 1)
     }
-    pub fn parts(self, mut emit: impl FnMut(Part, CitySolid)) {
-        let (w, d, h) = (self.width, self.depth, self.ceiling());
-        let mut put = |kind, x0, y0, x1, y1, base, top| {
-            let [x, y] = self.point(x0, y0);
-            let [u, v] = self.point(x1, y1);
-            emit(
-                kind,
-                CitySolid {
-                    x0: x.min(u),
-                    y0: y.min(v),
-                    x1: x.max(u),
-                    y1: y.max(v),
-                    base,
-                    top,
-                },
-            );
+
+    pub fn standing(self, damage: &Damage, level: u8) -> bool {
+        damage.stands(self.id(level, COLLAPSED))
+    }
+
+    pub fn covered(self, damage: &Damage, level: u8) -> bool {
+        damage.stands(self.id(level, DECK))
+    }
+
+    pub fn stair(self, level: u8) -> Flight {
+        let length = STEPS as f32 * RUN;
+        let w = self.width - WALL;
+        let (x0, x1, start, end) = if self.trade == Trade::Hall {
+            (w - 1.68, w, LANDING, LANDING - length)
+        } else {
+            (-w, -w + 1.32, -length * 0.5, length * 0.5)
         };
-        let t = 0.28;
-        put(Part::Wall, -w, -d, -w + t, d, 0., h);
-        put(Part::Wall, w - t, -d, w, d, 0., h);
-        // A through passage gives each shop a service door on the alley.
-        for y in [-d, d - t] {
-            put(Part::Wall, -w + t, y, -DOOR, y + t, 0., h);
-            put(Part::Wall, DOOR, y, w - t, y + t, 0., h);
-            put(Part::Wall, -DOOR, y, DOOR, y + t, 2.85, h);
+        Flight {
+            x0,
+            x1,
+            start,
+            end,
+            base: self.floor(level + 1) - STOREY,
+            top: self.floor(level + 1),
+            steps: STEPS,
         }
-        put(Part::Upper, -w, -d, w, d, h, self.roof());
-        if self.trade == Trade::Hall {
-            let landing = d - 2.55;
-            let up = STEPS as f32 * RISE;
-            for i in 0..STEPS {
-                let y = landing - (STEPS - i) as f32 * RUN;
+    }
+
+    pub fn gallery_stair(self) -> Flight {
+        Flight {
+            x0: -self.width + WALL,
+            x1: -self.width + 2.25,
+            start: LANDING - 9. * 0.48,
+            end: LANDING,
+            base: 0.,
+            top: GALLERY,
+            steps: 9,
+        }
+    }
+
+    fn supported(self, damage: &Damage, storey: u8) -> bool {
+        let mut span = 0.;
+        let mut standing = 0.;
+        self.walls(storey, |_, p| {
+            let width = (p.x1 - p.x0).max(p.y1 - p.y0);
+            if p.base == self.floor(storey) {
+                span += width;
+                if damage.stands(p.member) {
+                    standing += width;
+                }
+            }
+        });
+        // The ground storey of a tall block needs more bearing area.
+        standing > span * (0.51 + 0.027 * f32::from(self.floors - storey))
+    }
+
+    /// Each side is split into independently breakable bays. A door is a
+    /// lintel over air, not a portal. The other three sides share its datum.
+    fn walls(self, level: u8, mut emit: impl FnMut(Part, CitySolid)) {
+        let (w, d) = (self.width, self.depth);
+        for side in 0..4 {
+            let (long, short) = if side % 2 == 0 { (w, d) } else { (d - WALL, w) };
+            let mut index = 0;
+            let mut panel = |a: f32, b: f32, door: bool| {
+                let (x0, y0, x1, y1) = match side {
+                    0 => (a, -short, b, -short + WALL),
+                    1 => (short - WALL, a, short, b),
+                    2 => (-b, short - WALL, -a, short),
+                    _ => (-short, -b, -short + WALL, -a),
+                };
+                let member = self.id(level, side * 6 + index);
+                index += 1;
+                emit(
+                    Part::Wall { side, door },
+                    CitySolid {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        member,
+                        base: self.floor(level) + if door { 2.58 } else { 0. },
+                        top: self.floor(level + 1) - JOIST,
+                    },
+                );
+            };
+            if side % 2 == 0 && level == 0 {
+                let n = ((long - DOOR) / 2.3).round().clamp(1., 2.) as u8;
+                let dx = (long - DOOR) / f32::from(n);
+                for i in 0..n {
+                    let a = -long + dx * f32::from(i);
+                    panel(a, a + dx, false);
+                }
+                panel(-DOOR, DOOR, true);
+                for i in 0..n {
+                    let a = DOOR + dx * f32::from(i);
+                    panel(a, a + dx, false);
+                }
+            } else {
+                let n = (long * 2. / 2.32).round().clamp(2., 6.) as u8;
+                let dx = 2. * long / f32::from(n);
+                for i in 0..n {
+                    let a = -long + dx * f32::from(i);
+                    panel(a, a + dx, false);
+                }
+            }
+        }
+    }
+
+    /// Emit in building-local space so the renderer and the authority use
+    /// exactly the same stair cuts, headers, rooms and breakable members.
+    pub fn parts(self, mut emit: impl FnMut(Part, CitySolid)) {
+        let (w, d) = (self.width, self.depth);
+        let hall = self.trade == Trade::Hall;
+        for level in 0..=self.floors {
+            self.walls(level, &mut emit);
+            let z = self.floor(level);
+            let top = self.floor(level + 1);
+            let mut put = |part, slot, x0, y0, x1, y1, base, top| {
+                emit(
+                    part,
+                    CitySolid {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        base,
+                        top,
+                        member: self.id(level, slot),
+                    },
+                );
+            };
+            let mut steps = |f: Flight, slot| {
+                for i in 0..f.steps {
+                    let [y, _] = f.tread(i);
+                    let [end, h] = f.tread(i + 1);
+                    put(
+                        Part::Stair,
+                        slot,
+                        f.x0,
+                        y.min(end),
+                        f.x1,
+                        y.max(end),
+                        (h - 0.42).max(f.base),
+                        h,
+                    );
+                }
+            };
+            if hall && level == 0 {
+                steps(self.gallery_stair(), LOFT);
+            }
+            let stair = self.stair(level);
+            if level < self.floors {
+                steps(stair, FLIGHT);
+                let (a, b) = (stair.start.min(stair.end), stair.start.max(stair.end));
+                let (x0, x1) = if hall { (-w, stair.x0) } else { (stair.x1, w) };
+                let (left, right) = if hall { (stair.x0, w) } else { (-w, stair.x1) };
+                for (l, front, r, back) in
+                    [(x0, -d, x1, d), (left, -d, right, a), (left, b, right, d)]
+                {
+                    put(Part::Deck, DECK, l, front, r, back, top - JOIST, top);
+                }
+                // The rail guards the open side. Both ends stay open so the
+                // player can turn at the landing and take the next flight.
+                let edge = if hall { stair.x0 } else { stair.x1 };
                 put(
-                    Part::Stair,
-                    -w + t,
-                    y,
+                    Part::Rail,
+                    FLIGHT,
+                    edge - 0.04,
+                    a,
+                    edge + 0.04,
+                    b,
+                    top,
+                    top + 0.93,
+                );
+            } else {
+                put(Part::Deck, DECK, -w, -d, w, d, top - JOIST, top);
+            }
+            if hall && level == 0 {
+                put(
+                    Part::Gallery,
+                    LOFT,
+                    -w + WALL,
+                    LANDING,
+                    w - WALL,
+                    d - WALL,
+                    GALLERY - JOIST,
+                    GALLERY,
+                );
+                put(
+                    Part::Rail,
+                    LOFT,
                     -w + 2.25,
-                    y + RUN,
-                    0.,
-                    (i + 1) as f32 * RISE,
+                    LANDING,
+                    stair.x0,
+                    LANDING + 0.09,
+                    GALLERY,
+                    GALLERY + 0.94,
                 );
             }
-            put(Part::Gallery, -w + t, landing, w - t, d - t, up - 0.22, up);
-        } else {
-            put(Part::Counter, -w + 0.55, -1.6, -w + 1.35, 1.55, 0., 1.03);
+            let side = if hall && level > 0 { -1. } else { 1. };
+            let (l, r) = if side > 0. {
+                (w - 0.88, w - WALL)
+            } else {
+                (-w + WALL, -w + 0.88)
+            };
+            let end = if hall && level == 0 { 2.8 } else { d - 1.05 };
+            let start = if level == 0 { -d + 1.05 } else { 0.15 };
+            put(Part::Shelves, STOCK, l, start, r, end, z, z + 2.24);
+            if !hall || level > 0 {
+                let mid = side * (w - 1.21);
+                let (front, back) = if level == 0 {
+                    (-1.52, 1.52)
+                } else {
+                    (-d + 0.76, -d + 2.85)
+                };
+                let mid = if level == 0 { side * (w - 1.62) } else { mid };
+                put(
+                    Part::Counter,
+                    TABLE,
+                    mid - 0.41,
+                    front,
+                    mid + 0.41,
+                    back,
+                    z,
+                    z + if level == 0 { 1.02 } else { 0.77 },
+                );
+            }
+            if level > 0 && w > 4. {
+                // A partial cross-wall divides the sleeping alcove from the
+                // stair. Light reaches the landing through the central gap.
+                let (l, r) = if side > 0. {
+                    (1.24, w - WALL)
+                } else {
+                    (-w + WALL, -1.24)
+                };
+                put(Part::Partition, SCREEN, l, -0.1, r, 0.06, z, top - JOIST);
+            }
         }
-        put(Part::Shelves, w - 0.9, -d + 1.1, w - t, d - 1.1, 0., 2.45);
     }
 }
 
@@ -200,7 +557,7 @@ pub fn buildings(seed: u32, room: Room) -> Vec<Building> {
             let depth = if hall {
                 6.
             } else {
-                3.4 + 2.45 * grid::unit(key)
+                4.08 + 1.77 * grid::unit(key)
             };
             let front = if hall {
                 5.
@@ -230,6 +587,7 @@ pub fn buildings(seed: u32, room: Room) -> Vec<Building> {
                 [Trade::Books, Trade::Cloth, Trade::Inn][((key >> 12) % 3) as usize]
             };
             lots.push(Building {
+                lot: lots.len() as u8,
                 center,
                 turn,
                 width,
@@ -246,7 +604,7 @@ pub fn buildings(seed: u32, room: Room) -> Vec<Building> {
 pub(super) fn solids(seed: u32, room: Room) -> Vec<CitySolid> {
     let mut out = Vec::new();
     for building in buildings(seed, room) {
-        building.parts(|_, solid| out.push(solid));
+        building.parts(|_, solid| out.push(building.world(solid)));
     }
     out
 }
@@ -407,6 +765,143 @@ mod tests {
                 break;
             }
         }
-        assert!((s.z - STEPS as f32 * RISE).abs() < 0.01, "{s:?}");
+        assert!((s.z - GALLERY).abs() < 0.01, "{s:?}");
+    }
+
+    /// Trace the route a player can actually walk, with no jumps, flight or
+    /// teleports. There must be room to turn on the narrowest landing.
+    #[test]
+    fn every_floor_has_a_continuous_route_up_and_down() {
+        let mut count = 0;
+        for i in -2..=2 {
+            for j in -2..=2 {
+                let at = (HUB.0 + i, HUB.1 + j);
+                let room = RoomMovement::new(context(at));
+                for b in buildings(DEFAULT_SEED, at) {
+                    let mut route = vec![(0., -b.depth - 0.75, 0.)];
+                    if b.trade == Trade::Hall {
+                        let g = b.gallery_stair();
+                        route.extend([
+                            (0., g.start - 0.62, 0.),
+                            (g.center(), g.start - 0.62, 0.),
+                            (g.center(), g.end + 0.7, g.top),
+                        ]);
+                    }
+                    for level in 0..b.floors {
+                        let f = b.stair(level);
+                        let pad = (f.end - f.start).signum() * 0.72;
+                        route.extend([
+                            (0., f.start - pad, f.base),
+                            (f.center(), f.start - pad, f.base),
+                            (f.center(), f.end + pad, f.top),
+                            (0., f.end + pad, f.top),
+                            (0., 0., f.top),
+                        ]);
+                    }
+                    let [x, y] = b.point(0., route[0].1);
+                    let mut player = PitState {
+                        x,
+                        y,
+                        ..Default::default()
+                    };
+                    for &(u, v, height) in route.iter().chain(route.iter().rev()) {
+                        let [tx, ty] = b.point(u, v);
+                        for _ in 0..95 {
+                            let dx = tx - player.x;
+                            let dy = ty - player.y;
+                            let d = dx.hypot(dy);
+                            if d < 0.11 {
+                                break;
+                            }
+                            let axis = |delta: f32| (127. * delta / d) as i8;
+                            player = room.step(
+                                player,
+                                PitInput {
+                                    mx: axis(dx),
+                                    my: axis(dy),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        assert!((tx-player.x).hypot(ty-player.y)<0.15 && (player.z-height).abs()<0.02,
+                            "room {at:?} {b:?}: aiming for {u},{v},{height} stopped at {:?} height {}",b.local(player.x,player.y),player.z);
+                    }
+                    count += 1;
+                }
+            }
+        }
+        assert_eq!(count, 153);
+    }
+
+    #[test]
+    fn broken_joists_drop_the_upper_floors_and_anyone_on_them() {
+        let buildings = buildings(DEFAULT_SEED, HUB);
+        let hall = buildings.iter().find(|b| b.trade == Trade::Hall).unwrap();
+        let [x, y] = hall.point(0., 0.);
+        let mut room = RoomMovement::new(context(HUB));
+        let mut player = PitState {
+            x,
+            y,
+            z: hall.floor(2),
+            ..Default::default()
+        };
+        let mut damage = Damage::default();
+        for _ in 0..3 {
+            assert!(damage.strike(&buildings, [x, y, hall.floor(1) - 0.1], 2));
+        }
+        assert!(hall.standing(&damage, 0) && !hall.covered(&damage, 0));
+        assert!(!damage.stands(hall.id(0, FLIGHT)) && damage.stands(hall.id(0, LOFT)));
+        room.tell(&super::ruin::PiecesReport {
+            city: damage.bytes().to_vec(),
+            ..Default::default()
+        });
+        player.travel = super::super::living::LIFT;
+        for _ in 0..110 {
+            player = room.step(
+                player,
+                PitInput {
+                    buttons: PitInput::JUMP,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(player.z <= 3.36, "{player:?}");
+        for _ in 0..90 {
+            player = room.step(player, PitInput::default());
+        }
+        assert!(player.z.abs() < 0.01 && player.grounded());
+    }
+
+    #[test]
+    fn every_lot_can_be_breached_and_only_the_unsupported_stack_falls() {
+        let mut damage = Damage::default();
+        for at in [HUB, (21, -60), (22, -62)] {
+            let lots = buildings(DEFAULT_SEED, at);
+            for b in &lots {
+                let mut targets = Vec::new();
+                b.walls(0, |_, p| {
+                    let p = b.world(p);
+                    if p.base == 0. {
+                        targets.push(([0.5 * (p.x0 + p.x1), 0.5 * (p.y0 + p.y1), 1.2], p.member));
+                    }
+                });
+                let (first, id) = targets[0];
+                assert!(damage.strike(&lots, first, 1));
+                assert_eq!(damage.grade(id), 1);
+                assert!(damage.strike(&lots, first, 2));
+                assert!(!damage.stands(id) && b.standing(&damage, 0));
+                assert!(!damage.strike(&lots, first, 2));
+                for (at, _) in targets {
+                    damage.strike(&lots, at, 3);
+                }
+                b.parts(|_, p| assert!(!damage.stands(p.member)));
+                assert!(lots
+                    .iter()
+                    .filter(|n| n.lot > b.lot)
+                    .all(|n| n.standing(&damage, 0)));
+                assert_eq!(Damage::read(damage.bytes()), damage);
+            }
+            damage = Damage::default();
+        }
     }
 }

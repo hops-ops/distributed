@@ -8,7 +8,7 @@ use distributed_game_world::masonry::{
 };
 use game_sim::{
     arena::snap,
-    mobpit::ruin::{lands, Landing, PiecesReport},
+    mobpit::ruin::{Landing, PiecesReport},
 };
 use rapier3d::parry::{query, shape::Capsule};
 use rapier3d::prelude::{
@@ -490,17 +490,19 @@ impl Ruin {
 
     /// What blocks the way now, if that changed since the last time.
     pub fn news(&mut self) -> Option<PiecesReport> {
-        std::mem::take(&mut self.changed).then(|| {
-            let mut loose = Vec::new();
-            for rubble in self.loose.values().filter(|r| r.moving == 0) {
-                wire::pack_loose(&self.plan, &rubble.lies(), &mut loose);
-            }
-            PiecesReport {
-                damage: self.damage.clone(),
-                loose,
-                ..PiecesReport::default()
-            }
-        })
+        std::mem::take(&mut self.changed).then(|| self.report())
+    }
+
+    pub fn report(&self) -> PiecesReport {
+        let mut loose = Vec::new();
+        for rubble in self.loose.values().filter(|r| r.moving == 0) {
+            wire::pack_loose(&self.plan, &rubble.lies(), &mut loose);
+        }
+        PiecesReport {
+            damage: self.damage.clone(),
+            loose,
+            ..PiecesReport::default()
+        }
     }
 
     fn add(&mut self, mut rubble: Rubble) {
@@ -556,10 +558,15 @@ impl Ruin {
 
     /// A strike lands on something solid. `force` is its damage to a body next
     /// to that of a plain blow.
-    pub fn swing(&mut self, by: Killer, solids: &Colliders, strike: Strike, force: f32) {
-        if let Some(Landing { hit, way }) = lands(solids, strike) {
-            self.by = by;
-            self.hit(hit.point, way, SWING.map(|v| v * force));
+    pub fn blow(&mut self, by: Killer, Landing { hit, way }: Landing, force: f32) {
+        self.by = by;
+        self.hit(hit.point, way, SWING.map(|v| v * force));
+    }
+
+    #[cfg(test)]
+    fn swing(&mut self, by: Killer, solids: &Colliders, strike: Strike, force: f32) {
+        if let Some(landing) = game_sim::mobpit::ruin::lands(solids, strike) {
+            self.blow(by, landing, force);
         }
     }
 

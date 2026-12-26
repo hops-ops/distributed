@@ -60,7 +60,6 @@ use distributed_game::{
     View, WorldView, Zone, ZoneSender,
 };
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
-use game_sim::mobpit::ruin::Strike;
 use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
     self as rooms, admissible_with_open, borough_of, hood_of, pair_shard, parse_room, pit_room,
@@ -68,6 +67,7 @@ use game_sim::mobpit::{
     PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, BOSS_TIER,
     GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR, LAYER_PIECE,
 };
+use game_sim::mobpit::{city, ruin::Strike};
 use game_sim::vesper::SWORD;
 use mobpit_crawler::{level_floor, KillReceipt, RecordKillInput};
 use mobpit_tiers::{BossDefeatedInput, WEATHER};
@@ -332,6 +332,8 @@ pub struct PitView {
     /// What stands no longer of the room's old wall
     /// (`masonry::wire::pack_damage`).
     pub ruin: Vec<u8>,
+    /// Two bits of damage per addressable city member.
+    pub city_damage: Vec<u8>,
 }
 
 /// One authoritative four-metre patch in the room's current fireline.
@@ -1409,6 +1411,8 @@ struct Snapshot {
     parked: Vec<Parked>,
     #[serde(default)]
     ruin: Option<ruin::SavedRuin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    city_damage: Vec<u8>,
     /// An arena's run and what lies on its floor.
     #[serde(default)]
     encounter: Option<encounter::Saved>,
@@ -1482,6 +1486,9 @@ pub struct MobPit {
     movement: RoomMovement,
     /// The room's old wall, if it has one.
     ruin: Option<ruin::Ruin>,
+    buildings: Vec<city::Building>,
+    city_damage: city::Damage,
+    city_changed: bool,
     /// Players who just left through a side, for mobs to follow ([`cross`]).
     departed: Vec<cross::Departed>,
     /// Crossings started by this activation.
@@ -2078,9 +2085,15 @@ impl MobPit {
         } in swings
         {
             let ([x, y, z], (fy, fx)) = (strike.at, strike.face.sin_cos());
-            if let Some(ruin) = &mut self.ruin {
-                let force = damage as f32 / ATTACK_DAMAGE as f32;
-                ruin.swing(Killer::Here(player), ctx.colliders(), strike, force);
+            if !self.buildings.is_empty() || self.ruin.is_some() {
+                if let Some(landing) = rooms::ruin::lands(ctx.colliders(), strike) {
+                    let force = damage as f32 / ATTACK_DAMAGE as f32;
+                    if !self.hit_city(landing.hit.point, if force >= 1.5 { 2 } else { 1 }) {
+                        if let Some(ruin) = &mut self.ruin {
+                            ruin.blow(Killer::Here(player), landing, force);
+                        }
+                    }
+                }
             }
             for i in 0..self.mobs.len() {
                 let m = &mut self.mobs[i];
@@ -2213,11 +2226,13 @@ impl MobPit {
         {
             let target = path.first().map_or(at, |p| [p.x, p.y, p.z]);
             self.landscape.laser(fire.origin, target, &self.movement);
-            if let Some(ruin) = self.ruin.as_mut().filter(|_| mob.is_none()) {
-                // It ends where it meets a stone, straight or by a bounce.
-                let last = path.len().checked_sub(2).map(|i| &path[i]);
-                let from = last.map_or(fire.origin, |p| [p.x, p.y, p.z]);
-                ruin.shot(Killer::Here(fire.player), from, at);
+            if mob.is_none() && !self.hit_city(at, 2) {
+                if let Some(ruin) = self.ruin.as_mut() {
+                    // It ends where it meets a stone, straight or by a bounce.
+                    let last = path.len().checked_sub(2).map(|i| &path[i]);
+                    let from = last.map_or(fire.origin, |p| [p.x, p.y, p.z]);
+                    ruin.shot(Killer::Here(fire.player), from, at);
+                }
             }
             if let Some(id) = mob {
                 self.hurt_mob(
@@ -2715,6 +2730,9 @@ impl Zone for MobPit {
             encounter,
             room,
             ruin: movement.ruin().map(ruin::Ruin::new),
+            buildings: city::buildings(context.seed, (context.x, context.y)),
+            city_damage: city::Damage::default(),
+            city_changed: false,
             landscape,
             players: BTreeMap::new(),
             credits: InputCredits::new(MAX_CREDITS).with_handoff(MAX_INPUTS_PER_ADVANCE),
@@ -3252,6 +3270,7 @@ impl Zone for MobPit {
         let snapshot = Snapshot {
             landscape: self.landscape.snapshot(),
             ruin: self.ruin.as_ref().map(ruin::Ruin::save),
+            city_damage: self.city_damage.bytes().to_vec(),
             kills: self.kills,
             mobs: self
                 .mobs
@@ -3294,6 +3313,8 @@ impl Zone for MobPit {
             return;
         };
         self.landscape.restore(snapshot.landscape);
+        self.city_damage = city::Damage::read(&snapshot.city_damage);
+        self.city_changed = !self.buildings.is_empty();
         if let (Some(ruin), Some(saved)) = (&mut self.ruin, snapshot.ruin) {
             ruin.restore(saved);
         }
@@ -3419,6 +3440,7 @@ impl Project<PitView> for MobPit {
                 cracks_hi: (self.landscape.cracks >> 32) as u32,
                 woodland: self.landscape.woods.visible.clone(),
                 fireline: self.landscape.woods.fireline().to_owned(),
+                city_damage: self.city_damage.bytes().to_vec(),
                 ruin: self
                     .ruin
                     .as_ref()
@@ -3467,6 +3489,7 @@ impl MobPit {
     /// Stones and beams fall, on whoever stands there.
     fn advance_ruin(&mut self, ctx: &mut Ctx<'_, Self>) {
         let Some(ruin) = &mut self.ruin else {
+            self.settle_ruin(ctx);
             return;
         };
         let players = self.players.iter();
@@ -3504,10 +3527,26 @@ impl MobPit {
         self.settle_ruin(ctx);
     }
 
-    /// Let everything in the room collide with the stones as they are now.
+    fn hit_city(&mut self, at: [f32; 3], force: u8) -> bool {
+        let hit = self.city_damage.strike(&self.buildings, at, force);
+        self.city_changed |= hit;
+        hit
+    }
+
+    /// Publish the two systems together. A falling stone must never reset
+    /// a breach across the street, nor a broken window rebuild a cottage.
     fn settle_ruin(&mut self, ctx: &mut Ctx<'_, Self>) {
-        if let Some(news) = self.ruin.as_mut().and_then(ruin::Ruin::news) {
-            self.movement.tell(&news);
+        let changed = std::mem::take(&mut self.city_changed);
+        let news = self.ruin.as_mut().and_then(ruin::Ruin::news);
+        if changed || news.is_some() {
+            let mut report = news.unwrap_or_else(|| {
+                self.ruin
+                    .as_ref()
+                    .map(ruin::Ruin::report)
+                    .unwrap_or_default()
+            });
+            report.city = self.city_damage.bytes().to_vec();
+            self.movement.tell(&report);
             ctx.set_colliders(self.movement.colliders());
         }
     }

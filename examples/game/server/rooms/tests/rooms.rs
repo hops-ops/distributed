@@ -1666,3 +1666,63 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
     }
     assert_eq!(ruin(&woke), before, "nothing heals");
 }
+
+/// A wall bay is an obstacle until the server accepts enough strikes.
+/// Test the market (also has piece physics) and an ordinary shopping street.
+#[test]
+fn city_breaches_open_for_players_and_survive_hibernation() {
+    use game_sim::mobpit::city::{self, Trade};
+    for (x, y) in [(20, -60), (21, -60)] {
+        let zone = format!("pit.{x}.{y}");
+        let clock = ManualClock::new();
+        let mut room = host(&zone, &clock);
+        let lots = city::buildings(DEFAULT_SEED, (x, y));
+        let b = lots
+            .iter()
+            .find(|b| b.trade == Trade::Hall)
+            .unwrap_or(&lots[0]);
+        let offset = -city::DOOR - 0.87;
+        let [u, v] = b.point(offset, -b.depth - 1.2);
+        let [tx, ty] = b.point(offset, -b.depth - 0.2);
+        let drive = |room: &mut ZoneHost<MobPit>, me: (ClientId, _), seq: &mut u32, buttons| {
+            (0..145).any(|_| {
+                *seq += 1;
+                let input = PitInput {
+                    mx: ((tx - u) * 127.).round() as i8,
+                    my: ((ty - v) * 127.).round() as i8,
+                    yaw: (ty - v).atan2(tx - u),
+                    buttons,
+                    ..Default::default()
+                };
+                room.push_input(
+                    me.0,
+                    *seq,
+                    *seq,
+                    &distributed_game::GameInput::to_payload(&input),
+                );
+                room.zone_mut().set_player_hp(me.1, 100);
+                tick(room, &clock);
+                let (px, py) = room.zone().player_position(me.1).unwrap();
+                b.local(px, py)[1] > -b.depth + 0.72
+            })
+        };
+        let me = join(&mut room, "builder");
+        room.zone_mut().place_player(me.1, u, v);
+        let mut seq = 0;
+        assert!(!drive(&mut room, me, &mut seq, 0));
+        assert!(
+            drive(&mut room, me, &mut seq, PitInput::ATTACK),
+            "{zone} {b:?}"
+        );
+        let snapshot = room.hibernate_state().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
+        assert!(json["city_damage"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()));
+        let mut restored = host(&zone, &clock);
+        restored.restore(&snapshot, "");
+        let me = join(&mut restored, "visitor");
+        restored.zone_mut().place_player(me.1, u, v);
+        assert!(drive(&mut restored, me, &mut 0, 0));
+    }
+}

@@ -337,6 +337,8 @@ pub struct PiecesReport {
     pub damage: Vec<u8>,
     /// Stones that lie still ([`wire::pack_loose`]).
     pub loose: Vec<u8>,
+    /// Damage to the city buildings in the same room.
+    pub city: Vec<u8>,
 }
 
 impl PiecesReport {
@@ -398,6 +400,7 @@ mod tests {
             y: context.y,
             damage: wire::pack_damage(&plan, &standing),
             loose: Vec::new(),
+            city: Vec::new(),
         });
         (room, [x, y, z + BURIED])
     }
@@ -504,6 +507,7 @@ mod tests {
             y: context.y,
             damage: wire::pack_damage(&plan, &standing),
             loose: Vec::new(),
+            city: Vec::new(),
         };
         let strikes = (0..60).map(|i| {
             let x = x0 + (x1 - x0) * i as f32 / 59.;
@@ -607,6 +611,7 @@ mod tests {
             y: context.y,
             damage: wire::pack_damage(&plan, &standing),
             loose: Vec::new(),
+            city: Vec::new(),
         });
         (room, on)
     }

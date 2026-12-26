@@ -655,9 +655,11 @@ impl MobPit {
             principal: principal.clone(),
             name: by.clone(),
         };
-        if let Some(ruin) = self.ruin.as_mut().filter(|_| hit.is_none()) {
-            let last = trace.hits.len().checked_sub(2).map(|i| trace.hits[i].point);
-            ruin.shot(killer.clone(), last.unwrap_or(start), trace.end);
+        if hit.is_none() && !self.hit_city(trace.end, 2) {
+            if let Some(ruin) = self.ruin.as_mut() {
+                let last = trace.hits.len().checked_sub(2).map(|i| trace.hits[i].point);
+                ruin.shot(killer.clone(), last.unwrap_or(start), trace.end);
+            }
         }
         let leaves = if hit.is_none() {
             leaving_leg(start, &trace, dist, usize::from(bounces))
