@@ -1,29 +1,88 @@
-# Distributed 5.0.0
+### What's changed in v5.2.0
 
-**Upgrading from v4?** Read the [migration guide](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md)
-before deploying. Keep the Rust framework, the CLI and the JavaScript client
-on the same version.
+* chore: publish npm releases to GitHub Packages (#504) (by @patrickleet)
 
-- **Commands and projections.** Typed commands use a shared command ledger.
-  Projections own read model writes. Snapshot projections use source versions
-  to ignore older inputs, and stream-ordered projections stop on an ordering
-  violation.
-- **GraphQL and TypeScript.** Run authorized queries inside an application-owned
-  SQLx transaction. The [query client](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/guides/query-client.md)
-  runs generated queries over HTTP, including during SvelteKit server rendering.
-- **Operations.** Use `distributed projections stopped`, `distributed outbox failed`
-  and `distributed dead-letters list` to investigate delivery failures. A failed
-  outbox row holds later messages in its stream until you requeue or discard it.
-- **Games and leaderboards.** `distributed_game` and `distributed_game_macros`
-  support authoritative multiplayer zones. Leaderboards have moved to
-  `distributed_leaderboard`.
+  Track the release workflow and validation in [[tasks/github-packages-npm]].
 
-## Before upgrading
+* feat: add standalone domain packaging to the Distributed framework (#502) (by @patrickleet)
 
-Plan a broker cutover. The v4 and v5 wire formats cannot share a broker.
-Review [storage migration 0020](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md#storage)
-before upgrading an existing database. It clears projector receipts and
-releases stopped partitions. Stream-ordered projections that cannot tolerate
-reapplying inputs need a rebuild.
+  * feat: package standalone domains with the Distributed CLI and Svelte SDK
 
-[Full comparison with v4.12.3](https://github.com/hops-ops/distributed/compare/v4.12.3...v5.0.0)
+  Release the support crate and SDK alongside the existing framework components. Keep business domain versions outside the framework release. Exercise native archives, role-scoped client selection and staged host edits.
+
+  Refs [[tasks/framework-release-pr-1]]
+
+  * feat(domains): support calendar, saga and document-only package consumers
+
+  Refs [[tasks/live-domain-hosts]]
+
+  * feat(saga): resume forward settlement after a committed transfer
+
+  Refs [[tasks/live-domain-hosts]]
+
+  * feat(packages): preview and test standalone packages
+
+  Refs [[tasks/package-preview]]
+
+  * feat(packages): run live previews and inspect package architecture
+
+  Refs [[tasks/live-package-preview]]
+
+  * fix(preview): show playground responses and accept localhost
+
+  Refs [[tasks/fix-live-preview-idle]]
+
+  * feat(preview): inspect projection definitions and database schema
+
+  Refs [[tasks/preview-rust-and-storage]]
+
+  * feat(preview): inspect compiled package catalogs
+
+  Refs [[tasks/all-package-walkthroughs]]
+
+  * feat(preview): support live package workflows
+
+  Refs [[tasks/live-all-package-workflows]]
+
+  * feat(preview): support multiple live component scenarios
+
+  Refs [[tasks/package-preview-component-coverage]]
+
+  * feat(previews): support structured commands and observer roles
+
+  [[tasks/package-feature-workflows]]
+
+  * feat(previews): support multiple actors and shared workflow state
+
+  [[tasks/package-feature-workflows]]
+
+  * ci: opt in to publishing the support crate and SDK together
+
+  Keep the client going to npm and GitHub Packages until SDK registration and licensing are confirmed. Select both new release targets with RELEASE_DOMAIN_SUPPORT.
+
+  Refs [[rebase-package-tooling-502]]
+
+  * fix(saga): replay compensation decisions and fence recovered dispatches
+
+  Persist the output and decision for each resolved compensation. Only the timed-out single step may resume. Carry the consumed attempt into subsequent unwind IDs with a fresh retry budget.
+
+  Refs [[tasks/package-review-502]]
+
+  * fix(support): validate calendar, rating and shard boundaries
+
+  Refs [[tasks/package-review-502]]
+
+  * fix(sdk): resolve Svelte exports and preserve concurrent confirmations
+
+  Check import and Svelte export conditions, reject stale documents, rewrite template imports and restore focus visibility. Refresh non-live stores and fence stale reads independently of pending patches.
+
+  Refs [[tasks/package-review-502]]
+
+  * fix(cli): lock package edits and verify command-only installations
+
+  Preserve executable scripts and verify the complete staged export map. Expose opt-in native stderr and exercise build, check, pack, verify, local npm installation and host client generation.
+
+  Refs [[tasks/package-review-502]]
+
+
+See full diff: [v5.1.5...v5.2.0](https://github.com/hops-ops/distributed/compare/v5.1.5...v5.2.0)
