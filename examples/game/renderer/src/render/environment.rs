@@ -13,6 +13,7 @@ const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<crate::region::Swatches>()
     + tracks::PRINTS * 16
     + size_of::<Caves>()
+    + size_of::<House>()
     + size_of::<[f32; 4]>()
     + deposits::SIZE;
 
@@ -21,6 +22,8 @@ use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_S
 
 /// Up to four caves around the hero, as climate.wgsl reads them.
 pub(super) type Caves = [[f32; 4]; 8];
+/// The house closest to the hero, as climate.wgsl reads it.
+pub(super) type House = [[f32; 4]; 2];
 
 mod deposits;
 mod storm;
@@ -46,6 +49,7 @@ pub(super) struct Environment {
     /// Strength of the aurora and of glowing plankton at the viewer.
     pub wonder: [f32; 4],
     pub caves: Caves,
+    pub house: House,
     pub fire: fire::Flames,
     pub wildfire: wildfire::Wildfire,
     pub magma: magma::Magma,
@@ -377,6 +381,7 @@ impl Environment {
             cold: 0.,
             wonder: [0.; 4],
             caves: Default::default(),
+            house: Default::default(),
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
@@ -601,6 +606,7 @@ impl Environment {
             .copied()
             .chain(prints.take(tracks::PRINTS))
             .chain(self.caves)
+            .chain(self.house)
             .chain([self.wood.near])
             .flatten();
         for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {

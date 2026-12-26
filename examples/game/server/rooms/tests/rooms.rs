@@ -1510,10 +1510,7 @@ fn everyone_sees_the_same_broken_wall() {
         y: -1,
     };
     let sites = game_sim::mobpit::RoomMovement::new(context).sites();
-    let [x, y] = sites
-        .wall
-        .expect("a wall")
-        .map(|v| f32::from(v) * distributed_game_world::masonry::CELL);
+    let [[x, y], _] = sites.ruin.expect("a wall").area();
     room.zone_mut().place_player(mason.1, x + 6., y - 1.);
     let mut mirrors = vec![(mason.0, distributed_game::ClientMirror::new())];
     let watch = |room: &mut ZoneHost<MobPit>, mirrors: &mut Vec<(ClientId, _)>, ticks| {
@@ -1572,9 +1569,9 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
     };
     let wall = game_sim::mobpit::RoomMovement::new(context)
         .sites()
-        .wall
+        .ruin
         .expect("a wall");
-    let [x, y] = wall.map(|v| f32::from(v) * distributed_game_world::masonry::CELL);
+    let [[x, y], _] = wall.area();
     let (this_side, that_side) = (y - 1., y + 1.6);
     let clock = ManualClock::new();
 

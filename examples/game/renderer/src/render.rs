@@ -3126,9 +3126,13 @@ impl Inner {
             self.rooms.insert((rx, ry), chunk);
         }
         let stones = self.stones();
+        let place = |gpu: &GpuApp, node| gpu.scene().get(node).map(|n| n.position);
+        let eye = place(&self.gpu, self.camera).map_err(|e| e.to_string())?;
         for room in self.rooms.values_mut() {
             if let Some(wall) = &mut room.ruin {
-                wall.mend(&mut self.gpu, room.root, &stones)?;
+                let mut eye = eye - place(&self.gpu, room.root).map_err(|e| e.to_string())?;
+                eye.z = -eye.z;
+                wall.mend(&mut self.gpu, room.root, &stones, eye)?;
             }
         }
         self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32)?;
@@ -3180,6 +3184,19 @@ impl Inner {
                         self.follow.z as f32,
                     ];
                     env.caves = caves_around(&room.context);
+                    env.house = self
+                        .rooms
+                        .iter()
+                        .filter_map(|(&(x, y), room)| {
+                            let away = [x - origin.1, origin.2 - y].map(|v| v as f32 * ROOM_SIZE);
+                            room.ruin.as_ref()?.house(away)
+                        })
+                        .min_by_key(|[[x0, z0, x1, z1], _]| {
+                            let x = 0.5 * f64::from(x0 + x1) - self.follow.x;
+                            let z = 0.5 * f64::from(z0 + z1) - self.follow.z;
+                            x.hypot(z) as u32
+                        })
+                        .unwrap_or_default();
                     env.wood.follow(&mut self.gpu, &room.context)?;
                     env.vista.follow(&mut self.gpu, &room.context)?;
                     env.looks.advance(

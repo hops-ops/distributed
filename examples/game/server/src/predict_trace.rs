@@ -51,7 +51,7 @@ fn hex(bytes: &[u8]) -> String {
 /// A recorded stream: the start state, the context and one payload per frame.
 struct Stream {
     name: String,
-    /// What the client was told of a broken wall before.
+    /// What the client was told of a broken wall or cottage before.
     told: Option<Vec<u8>>,
     start: Vec<u8>,
     context: Vec<u8>,
@@ -269,20 +269,24 @@ fn pit_streams() -> Vec<Stream> {
             inputs: pit_frames(random(0x401e ^ x as u32, 1200, 0), x as u32),
         });
     }
-    // At a wall, along it and over it, then through where it is broken.
-    let wall = broken_wall();
+    // At a wall, along it and over it, then through where it is broken. Then in
+    // and around a cottage.
     let told = |report: &PiecesReport| Some(report.encode_context());
-    for (name, report) in [
-        ("a whole wall", None),
-        ("a broken wall", told(&wall)),
-        (
-            "a wall again",
-            told(&PiecesReport {
-                damage: Vec::new(),
-                loose: Vec::new(),
-                ..wall.clone()
-            }),
-        ),
+    let whole = |report: &PiecesReport| {
+        told(&PiecesReport {
+            damage: Vec::new(),
+            loose: Vec::new(),
+            ..report.clone()
+        })
+    };
+    let (wall, cottage) = (broken_wall(), broken_cottage());
+    for (name, room, at, report) in [
+        ("a whole wall", &wall, start(13.2, 6.6), None),
+        ("a broken wall", &wall, start(13.2, 6.6), told(&wall)),
+        ("a wall again", &wall, start(13.2, 6.6), whole(&wall)),
+        ("a cottage", &cottage, start(8.4, 5.6), None),
+        ("a hole", &cottage, start(11., 5.6), told(&cottage)),
+        ("a door again", &cottage, start(8.4, 5.6), whole(&cottage)),
     ] {
         let mut frames = Vec::new();
         for (mx, my, buttons, n) in [
@@ -299,28 +303,36 @@ fn pit_streams() -> Vec<Stream> {
         streams.push(Stream {
             name: name.into(),
             told: report,
-            start: start(13.2, 6.6),
-            context: context(wall.x, wall.y),
+            start: at,
+            context: context(room.x, room.y),
             inputs: pit_frames(frames, 9),
         });
     }
     streams
 }
 
-/// A wall with a gap in it, and some of its stones in and around the gap.
+/// A wall with a gap in it.
 fn broken_wall() -> PiecesReport {
+    broken((1, -1), |[x, _, z]| (x - 13.2).abs() < 0.7 && z < 1.9)
+}
+
+/// A cottage without a part of its front and of the roof above.
+fn broken_cottage() -> PiecesReport {
+    broken((2, -2), |[x, y, _]| (x - 11.).abs() < 0.8 && y < 9.)
+}
+
+/// Some of the pieces that are gone from a room lie in and around the gap.
+fn broken((x, y): (i32, i32), gone: impl Fn([f32; 3]) -> bool) -> PiecesReport {
     let context = game_sim::mobpit::PitRoomContext {
         seed: game_sim::mobpit::DEFAULT_SEED,
-        x: 1,
-        y: -1,
+        x,
+        y,
     };
     let movement = game_sim::mobpit::RoomMovement::new(context);
-    let plan = movement.ruin().expect("a wall");
-    let (gone, standing): (Vec<Piece>, Vec<Piece>) =
-        plan.built().pieces.into_iter().partition(|p| {
-            let [x, _, z] = p.center(plan);
-            (x - 13.2).abs() < 0.7 && z < 1.9
-        });
+    let plan = movement.ruin().expect("a wall or a cottage");
+    let pieces = plan.built().pieces.into_iter();
+    let (gone, standing): (Vec<Piece>, Vec<Piece>) = pieces.partition(|p| gone(p.center(plan)));
+    assert!(gone.len() > 10 && !standing.is_empty());
     let mut loose = Vec::new();
     for (i, piece) in gone.into_iter().enumerate().step_by(3) {
         let [x, y, _] = piece.center(plan);
@@ -343,10 +355,13 @@ fn broken_wall() -> PiecesReport {
     }
 }
 
-/// Reports about every content room, most of which have no wall, and some
+/// Reports about every content room, most of which have nothing, and some
 /// that make no sense.
 fn tell_pieces_args() -> Vec<Vec<u8>> {
-    let mut args = vec![broken_wall().encode_context()];
+    let mut args = vec![
+        broken_wall().encode_context(),
+        broken_cottage().encode_context(),
+    ];
     let mut rng = Rng(0x0b5e_55ed);
     for (x, y) in content_cells() {
         for long in [0, 37] {
@@ -382,6 +397,7 @@ fn content_cells() -> Vec<(i32, i32)> {
         (0, 0),
         (-1, 0),
         (1, -1),
+        (2, -2),
         (3, -7),
         (-12, 5),
         (999_999, -1_000_000),

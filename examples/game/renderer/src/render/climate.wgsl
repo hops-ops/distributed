@@ -24,6 +24,10 @@ struct Climate {
     // The caves nearest to the hero: middle XZ and whether there is one, then
     // the height, slopes and bend of the ledge (mobpit::cavern::Cave::plane).
     caves: array<vec4<f32>,8>,
+    // The closest house: the ground that it covers inside of its walls, from and
+    // to, then the height of its eaves, how much of its roof is left, and the
+    // height of its floor.
+    house: array<vec4<f32>,2>,
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
@@ -57,6 +61,18 @@ fn underground(p:vec3<f32>)->f32 {
     return deep;
 }
 
+// How far a place lies in a house, between its walls and under what is left of
+// its roof (masonry::Plan::inside).
+fn indoors(p:vec3<f32>)->f32 {
+    let ground=climate.house[0]; let roof=climate.house[1];
+    if roof.y<=0. {return 0.;}
+    let wall=min(p.xz-ground.xy,ground.zw-p.xz);
+    let size=ground.zw-ground.xy;
+    let eaves=select(wall.x,wall.y,size.x>size.y);
+    return roof.y*smoothstep(-.09,-.03,min(wall.x,wall.y))
+        *(1.-smoothstep(0.,.06,p.y-roof.x-max(eaves,0.)));
+}
+
 // How far a place lies in an old wood, under its leaves.
 fn wood_room(at:vec2<i32>)->f32 {
     if any(at<vec2(0)) || any(at>vec2(4)) {return 0.;}
@@ -83,7 +99,7 @@ fn deposit_node(cell:vec2<u32>)->vec2<f32> {
     return mix(values.xy,values.zw,climate.deposits.y);
 }
 fn deposition(position:vec3<f32>)->vec2<f32> {
-    let open=1.-underground(position);
+    let open=(1.-underground(position))*(1.-indoors(position));
     if climate.deposits.x<.5 { return vec2(climate.ground.x,climate.haze.w)*open; }
     let p=clamp(vec2(position.x,-position.z)*.1+10.,vec2(0.),vec2(20.));
     let i=min(vec2<u32>(p),vec2(19u));

@@ -1,5 +1,5 @@
-//! The stones of an old wall: parts of what stands, and batches of what came
-//! loose. Their shapes are `architecture::stones`.
+//! The pieces of an old wall or a cottage: parts of what stands, and batches of
+//! what came loose. Their shapes are `architecture::stones`.
 use super::*;
 use crate::architecture::stones::{self, Skin};
 use distributed_game_three::{
@@ -8,13 +8,15 @@ use distributed_game_three::{
     },
     wgpu,
 };
-use distributed_game_world::masonry::{center, wire, Loose, Piece, Plan, CELL, V3};
-use std::ops::Range;
+use distributed_game_world::masonry::{center, corner, wire, Frame, Loose, Piece, Plan, V3};
 
-/// Length of the parts that a wall is drawn in, in cells.
-const PART: usize = 20;
 /// How many loose stones are drawn as one.
 const BATCH: usize = 32;
+
+/// From how far away nobody can tell the two shapes of a part apart (m), and
+/// how much closer one has to come for the finer one.
+const FAR: f64 = 12.;
+const BACK: f64 = 2.;
 
 /// How a room's wall is now, as its authority tells.
 #[derive(Clone, Deserialize)]
@@ -155,18 +157,22 @@ impl Batch {
     }
 }
 
-/// A stretch of what stands.
+/// Some of what stands.
 struct Part {
-    along: Range<i32>,
+    place: stones::Place,
     node: Option<Object3D>,
     stale: bool,
 }
 
 pub(super) struct Ruin {
     pub plan: Plan,
-    damage: Vec<u8>,
+    pub damage: Vec<u8>,
     standing: Vec<Piece>,
     parts: Vec<Part>,
+    /// Whether they are drawn for someone far away.
+    far: bool,
+    /// The ground that it was built on: lowest and highest x and y.
+    ground: Vec<[[f32; 2]; 2]>,
     loose: BTreeMap<u32, Stone>,
     batches: Vec<Batch>,
     /// Whether any news came yet. What broke before that raises no dust.
@@ -229,18 +235,25 @@ fn drop_node(gpu: &mut GpuApp, node: &mut Option<Object3D>) -> Result<(), String
 
 impl Ruin {
     pub fn new(plan: Plan) -> Self {
-        let begins = plan.seats.iter().map(|s| i32::from(s.at[0]));
-        let from = begins.clone().min().unwrap_or(0);
-        let until = begins.max().unwrap_or(0) + 1;
-        let part = |x| Part {
-            along: x..x + PART as i32,
+        let part = |place| Part {
+            place,
             node: None,
             stale: true,
         };
+        let standing = wire::unpack_damage(&plan, &[]);
+        let still = Frame::level([0.; 3]);
+        let lowest = |p: &&Piece| {
+            let seat = &plan.seats[usize::from(p.seat)];
+            seat.frame == 0 && seat.at[2] <= 0
+        };
+        let ground = standing.iter().filter(lowest);
+        let ground = ground.flat_map(|p| p.boxes(&plan, &still));
         Self {
-            standing: wire::unpack_damage(&plan, &[]),
-            parts: (from..until).step_by(PART).map(part).collect(),
+            ground: ground.map(|b| b.map(|[x, y, _]| [x, y])).collect(),
+            parts: stones::parts(&plan).into_iter().map(part).collect(),
+            standing,
             plan,
+            far: true,
             damage: Vec::new(),
             loose: BTreeMap::new(),
             batches: Vec::new(),
@@ -248,33 +261,103 @@ impl Ruin {
         }
     }
 
-    /// Draw some of what stands anew where it changed. A whole wall is more
-    /// than a frame has time for, and until then a stone that came out of it is
-    /// drawn twice in one place.
+    /// Draw some of what stands anew where it changed, or where the `eye`, in the
+    /// frame of `parent`, came close or went away. A whole wall is more than a frame has time for, and
+    /// until then a stone that came out of it is drawn twice in one place.
     pub fn mend(
         &mut self,
         gpu: &mut GpuApp,
         parent: Object3D,
         material: &Arc<Material>,
+        eye: Vector3,
     ) -> Result<(), String> {
+        let out = |[lo, hi]: &[[f32; 2]; 2]| {
+            let [x, z] = [(0, eye.x), (1, eye.z)].map(|(k, v)| {
+                let (lo, hi) = (f64::from(lo[k]), f64::from(hi[k]));
+                (lo - v).max(v - hi).max(0.)
+            });
+            x.hypot(z).hypot(eye.y)
+        };
+        let away = self.ground.iter().map(out).fold(f64::MAX, f64::min);
+        let far = away > if self.far { FAR - BACK } else { FAR };
+        if far != self.far {
+            self.far = far;
+            for part in &mut self.parts {
+                part.stale = true;
+            }
+        }
         for part in self.parts.iter_mut().filter(|p| p.stale).take(2) {
             drop_node(gpu, &mut part.node)?;
-            let skin = Skin::part(&self.plan, &self.standing, part.along.clone());
+            let skin = Skin::part(&self.plan, &self.standing, part.place, self.far);
             part.node = put(gpu, parent, material, skin, &[])?;
             part.stale = false;
         }
         Ok(())
     }
 
-    /// Whether something this wide would grow into the wall as it was built.
-    pub fn covers(&self, at: [f32; 2], radius: f32) -> bool {
-        self.plan.seats.iter().any(|seat| {
-            let lo = self.plan.corner(seat.at);
-            (0..2).all(|k| {
-                let hi = lo[k] + f32::from(seat.size[k]) * CELL;
-                (lo[k] - radius..hi + radius).contains(&at[k])
+    /// Corners of all faces of what stands, across from the first one last.
+    pub fn faces(&self) -> impl Iterator<Item = [V3; 4]> + '_ {
+        self.standing.iter().flat_map(|piece| {
+            let (ends, frame) = (piece.bounds(&self.plan), self.plan.frame(piece));
+            (0..6).map(move |face| {
+                let (axis, side) = (face / 2, face % 2);
+                std::array::from_fn(|i| {
+                    let mut at = ends[side];
+                    at[(axis + 1) % 3] = ends[i & 1][(axis + 1) % 3];
+                    at[(axis + 2) % 3] = ends[i >> 1][(axis + 2) % 3];
+                    let [x, y, z] = frame.place(at);
+                    [x, z, -y]
+                })
             })
         })
+    }
+
+    /// The room inside and how much of its roof is left, for climate.wgsl, from
+    /// the middle of a room that lies so far away.
+    pub fn house(&self, away: [f32; 2]) -> Option<environment::House> {
+        let ends = self
+            .plan
+            .inside?
+            .map(|c| self.plan.frames[0].place(corner(c)));
+        let x = ends.map(|p| p[0] + away[0]);
+        let z = ends.map(|p| -p[1] + away[1]);
+        let roof = |p: &&Piece| self.plan.seats[usize::from(p.seat)].is_board();
+        let boards = self.standing.iter().filter(roof);
+        let left: usize = boards.map(|p| p.cells.count()).sum();
+        let all = self.plan.seats.iter().filter(|s| s.is_board());
+        let all: usize = all.map(|s| s.volume()).sum();
+        Some([
+            [
+                x[0].min(x[1]),
+                z[0].min(z[1]),
+                x[0].max(x[1]),
+                z[0].max(z[1]),
+            ],
+            [ends[1][2], left as f32 / all.max(1) as f32, ends[0][2], 0.],
+        ])
+    }
+
+    /// Whether something this wide would grow into the wall as it was built.
+    pub fn covers(&self, at: [f32; 2], radius: f32) -> bool {
+        let near = |[lo, hi]: &[[f32; 2]; 2]| {
+            (0..2).all(|k| (lo[k] - radius..hi[k] + radius).contains(&at[k]))
+        };
+        self.ground.iter().any(near)
+    }
+
+    /// Where another loose stone goes: with others that are new as well, or
+    /// where few have to be drawn anew with it.
+    fn free_slot(&self) -> usize {
+        let filled = |b: &Batch| b.stones.iter().flatten().count();
+        let batches = self.batches.iter().enumerate();
+        let least = batches
+            .filter(|(_, b)| filled(b) < if b.stale { BATCH } else { BATCH / 2 })
+            .min_by_key(|(_, b)| (!b.stale, filled(b)));
+        let free = least.map(|(i, b)| {
+            let free = b.stones.iter().position(Option::is_none);
+            i * BATCH + free.expect("one is free")
+        });
+        free.unwrap_or(self.batches.len() * BATCH)
     }
 
     pub fn show(
@@ -290,12 +373,9 @@ impl Ruin {
             self.damage.clone_from(&news.damage);
             let standing = wire::unpack_damage(plan, &news.damage);
             let before = std::mem::replace(&mut self.standing, standing);
-            // Where the two differ, and as far as mortar reaches from there.
-            let differs = |a: &[Piece], b: &[Piece]| -> Vec<i32> {
-                a.iter()
-                    .filter(|p| !b.contains(p))
-                    .map(|p| i32::from(plan.seats[usize::from(p.seat)].at[0]))
-                    .collect()
+            let differs = |a: &[Piece], b: &[Piece]| -> Vec<usize> {
+                let gone = a.iter().filter(|p| !b.contains(p));
+                gone.map(|p| usize::from(p.seat)).collect()
             };
             let mut changed = differs(&before, &self.standing);
             changed.extend(differs(&self.standing, &before));
@@ -310,8 +390,8 @@ impl Ruin {
                 });
             }
             for part in &mut self.parts {
-                let near = part.along.start - 12..part.along.end + 1;
-                part.stale |= changed.iter().any(|x| near.contains(x));
+                let shows = |&seat: &usize| stones::shows_in(&plan.seats[seat], part.place);
+                part.stale |= changed.iter().any(shows);
             }
         }
 
@@ -323,9 +403,12 @@ impl Ruin {
             .collect();
         for id in gone {
             if let Some(stone) = self.loose.remove(&id) {
+                // Its joint makes it vanish: to draw the batch anew takes long.
                 let batch = &mut self.batches[stone.slot / BATCH];
                 batch.stones[stone.slot % BATCH] = None;
-                batch.stale = true;
+                let joint = batch.joints[stone.slot % BATCH];
+                let item = gpu.scene_mut().get_mut(joint).map_err(|e| e.to_string())?;
+                item.scale = Vector3::new(0., 0., 0.);
             }
         }
         for told in &news.loose {
@@ -336,12 +419,7 @@ impl Ruin {
             if before.is_none_or(|s| s.told != told.pieces) {
                 let slot = match before {
                     Some(stone) => stone.slot,
-                    None => self
-                        .batches
-                        .iter()
-                        .flat_map(|b| b.stones)
-                        .position(|s| s.is_none())
-                        .unwrap_or(self.batches.len() * BATCH),
+                    None => self.free_slot(),
                 };
                 if slot == self.batches.len() * BATCH {
                     self.batches.push(Batch::new(gpu, parent)?);
@@ -377,6 +455,7 @@ impl Ruin {
             let item = gpu.scene_mut().get_mut(joint).map_err(|e| e.to_string())?;
             item.position = Vector3::from_array(at.map(f64::from));
             item.quaternion = Quaternion::from_array(turn.map(f64::from));
+            item.scale = Vector3::new(1., 1., 1.);
         }
         for batch in self.batches.iter_mut().filter(|b| b.stale) {
             batch.draw(gpu, parent, material, &self.loose)?;
