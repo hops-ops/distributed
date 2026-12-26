@@ -202,10 +202,10 @@ function recover(error: unknown): void {
 	}
 }
 
-function observeRenderer(): void {
+function observeRenderer(watchLoss = true): void {
 	activeContext = (canvas.getContext('webgpu') as RendererContext | null) ?? undefined;
 	activeDevice = activeContext?.getConfiguration?.()?.device;
-	if (activeDevice !== undefined) {
+	if (watchLoss && activeDevice !== undefined) {
 		// The loss promise can settle even when render() continues returning.
 		void activeDevice.lost.then((loss) => recover(`Device lost: ${loss.message}`));
 		activeDevice.addEventListener('uncapturederror', () => recover('Uncaptured GPU error'), { signal: inputEvents.signal });
@@ -248,9 +248,11 @@ async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; vi
 		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement);
 		return { step: glue.pitStepFields, view };
 	} catch (error) {
-		// Mount may have configured a device before a later initialization failed.
+		// Capture a partially mounted device for cleanup without observing its
+		// loss. A failed mount may already have destroyed it, and the mount
+		// exception contains the actual cause.
 		try {
-			observeRenderer();
+			observeRenderer(false);
 			if (stopped) releaseRenderer();
 		} catch {
 			/* No usable canvas context */
