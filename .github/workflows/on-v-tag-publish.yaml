@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify a new framework tag on main and the package identities
+      - name: Verify a new framework tag derived from main and the package identities
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           NEW_TAG: ${{ github.event.created && !github.event.forced && !github.event.deleted }}
@@ -30,7 +30,7 @@ jobs:
           test "$NEW_TAG" = true
           bash scripts/check-framework-release.sh "$RELEASE_TAG"
           test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          bash scripts/check-framework-release-origin.sh "$RELEASE_TAG" origin/main
 
       - uses: actions/setup-node@v7
         with:
