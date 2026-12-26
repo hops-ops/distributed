@@ -41,11 +41,17 @@ Build from `examples/game/renderer` with Rust, `wasm-pack` and the
 ./build.sh
 ```
 
-The script produces the WebGPU module, separate Wasm audio guest and offline
-material packs and seed illustrations in the ignored client and SvelteKit static directories. It
-runs the material authoring example natively. Preserve the
-[third-party notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md)
-when distributing those files.
+The script produces the WebGPU module, separate Wasm audio guest, offline
+material packs and seed illustrations in the ignored client and SvelteKit
+static directories. It runs the material authoring example natively.
+
+The renderer and its procedural city assets use the [MIT license](LICENSE).
+Both browser hosts include the license and the [world shader
+notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md).
+Keep the [Vesper credits](vesper/THIRD_PARTY_LICENSES.md), including
+the attribution for adapted 100STYLE motion, with the characters.
+The optional Synth-6K surfaces have a separate [MIT license](../client/public/synth6k/LICENSE)
+and [CC0 source list](../client/public/synth6k/PROVENANCE.md).
 
 Start the game services and client from `examples/game`.
 
