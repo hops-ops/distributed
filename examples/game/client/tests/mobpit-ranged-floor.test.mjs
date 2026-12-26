@@ -34,7 +34,7 @@ test('ranged prediction samples ramp and platform tops and handles absent ground
 	const centre = ({ x0, y0, x1, y1 }) => [(x0 + x1) / 2, (y0 + y1) / 2];
 	close(mobFloor(pures, room, ...centre(ramp)), ramp.height / 2);
 	close(mobFloor(pures, room, ...centre(platform)), platform.height);
-	const trench = { ...room, x: -3, y: 1 };
+	const trench = { ...room, x: 0, y: 4 };
 	assert.equal(pures.floorPatch({ seed: trench.seed, roomX: trench.x, roomY: trench.y, x: 0, y: -13.25, radius: 0, rings: 1, segments: 4 })[0], -1000);
 	assert.equal(mobFloor(pures, trench, 0, -13.25), 0);
 	assert.equal(mobFloor(pures, undefined, 19, 0), 0);

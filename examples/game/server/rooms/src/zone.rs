@@ -60,13 +60,15 @@ use distributed_game::{
     View, WorldView, Zone, ZoneSender,
 };
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
+use game_sim::mobpit::ruin::Strike;
 use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
     self as rooms, admissible_with_open, borough_of, hood_of, pair_shard, parse_room, pit_room,
     pit_world, room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn, PitRoomContext,
-    PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, BOSS_TIER, GROUND_MASK,
-    LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR,
+    PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, BOSS_TIER,
+    GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR, LAYER_PIECE,
 };
+use game_sim::vesper::SWORD;
 use mobpit_crawler::{level_floor, KillReceipt, RecordKillInput};
 use mobpit_tiers::{BossDefeatedInput, WEATHER};
 use serde::{Deserialize, Serialize};
@@ -316,6 +318,9 @@ pub struct PitView {
     pub plantings: u32,
     /// Sparse fire revision, quarter-second time and current membership.
     pub fireline: String,
+    /// What stands no longer of the room's old wall
+    /// (`masonry::wire::pack_damage`).
+    pub ruin: Vec<u8>,
 }
 
 /// One authoritative four-metre patch in the room's current fireline.
@@ -324,6 +329,37 @@ pub struct PitView {
 pub struct FirePatchView {
     /// The versioned patch state, including its authoritative time.
     pub data: String,
+}
+
+/// Stones that came out of a wall together. They move as one.
+#[derive(Debug, Clone, PartialEq, Replicated)]
+#[replicated(kind = "loose", id = 6, global)]
+pub struct LooseView {
+    /// Which stones, and what is left of them (`masonry::wire::pack`).
+    pub pieces: Vec<u8>,
+    /// It lies still: it can be stood on.
+    pub still: bool,
+    /// Centre of mass, room-local.
+    #[field_type(ruin::LOOSE_POS)]
+    pub x: f32,
+    /// Centre y.
+    #[field_type(ruin::LOOSE_POS)]
+    pub y: f32,
+    /// Centre height.
+    #[field_type(ruin::LOOSE_POS)]
+    pub z: f32,
+    /// How it is turned since it stood: a quaternion.
+    #[field_type(ruin::LOOSE_TURN)]
+    pub qx: f32,
+    /// Its y.
+    #[field_type(ruin::LOOSE_TURN)]
+    pub qy: f32,
+    /// Its z.
+    #[field_type(ruin::LOOSE_TURN)]
+    pub qz: f32,
+    /// Its w.
+    #[field_type(ruin::LOOSE_TURN)]
+    pub qw: f32,
 }
 
 /// A player's durable progress (from the cell on join, after each settlement).
@@ -779,6 +815,7 @@ pub fn game_surface() -> GameSurface {
         .pure::<rooms::living::DryFuelFn>()
         .pure::<RoomsInReachFn>()
         .pure::<LaserPathFn>()
+        .pure::<TellPiecesFn>()
         .pure::<RoomTerrainFn>()
         .pure::<FloorPatchFn>()
         .constant("pit_rules", &pit_rules())
@@ -837,11 +874,14 @@ pub const FIRE_COOLDOWN: u8 = 12;
 /// Shot animation frames.
 const SHOT_FRAMES: u8 = 6;
 /// Eye height above the feet (m): where first-person shots leave from.
-pub const EYE_HEIGHT: f32 = 1.5;
+pub const EYE_HEIGHT: f32 = game_sim::mobpit::ruin::EYES;
 /// Where third-person (and top-down) shots leave from, flying level (m).
 pub const HIP_HEIGHT: f32 = 0.6;
 /// Furthest a shot is rewound (ms): the anti-cheat clamp.
 pub const MAX_REWIND_MS: u64 = 600;
+/// The body of a player for what falls on it: its radius and height (m).
+const PLAYER_BREADTH: f32 = 0.28;
+const PLAYER_HEIGHT: f32 = 1.8;
 /// Mob body height by tier (m): their hit capsule.
 fn mob_height(tier: u8) -> f32 {
     match tier {
@@ -1244,6 +1284,19 @@ struct Player {
     told_stale: bool,
 }
 
+impl Player {
+    /// A blow comes from `source`, seen from them. What their guard and
+    /// steel let through of it.
+    fn defend(&mut self, source: [f32; 2], damage: i32) -> melee::Contact {
+        let mut contact = self.melee.defend(self.face, source, damage);
+        contact.damage = self
+            .wardrobe
+            .kit()
+            .received(contact.damage, contact.blocked);
+        contact
+    }
+}
+
 struct PendingKill {
     principal: String,
     x: f32,
@@ -1279,6 +1332,8 @@ struct Snapshot {
     /// node crash keeps the last persisted position).
     #[serde(default)]
     parked: Vec<Parked>,
+    #[serde(default)]
+    ruin: Option<ruin::SavedRuin>,
 }
 
 /// A player's place in a room after its slot ended (closed the page, grace
@@ -1347,6 +1402,8 @@ pub struct MobPit {
     pack: ContentPack,
     /// Seeded ground, obstacles and open sides for this activation.
     movement: RoomMovement,
+    /// The room's old wall, if it has one.
+    ruin: Option<ruin::Ruin>,
     /// Players who just left through a side, for mobs to follow ([`cross`]).
     departed: Vec<cross::Departed>,
     /// Crossings started by this activation.
@@ -1355,20 +1412,21 @@ pub struct MobPit {
 
 /// Who killed a mob: a player in this room, or a shooter next door whose
 /// laser came through (its principal verified there).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Killer {
     Here(PlayerId),
     Next {
         principal: VerifiedPrincipal,
         name: String,
     },
+    /// A stone that fell for no one's doing.
+    Nobody,
 }
 
 /// A melee swing with the position at the exact consumed command.
 struct Swing {
     player: PlayerId,
-    position: [f32; 3],
-    face: f32,
+    strike: Strike,
     damage: i32,
 }
 
@@ -1507,6 +1565,7 @@ impl MobPit {
                 (p.name.clone(), p.id.get())
             }
             Killer::Next { name, .. } => (name.clone(), 0),
+            Killer::Nobody => return,
         };
         self.kills += 1;
         // The cell command's own input: what died, never who or how much XP.
@@ -1546,6 +1605,7 @@ impl MobPit {
                 ctx.queue_fact_as(principal, fact),
                 principal.as_str().to_string(),
             ),
+            Killer::Nobody => return,
         };
         // Refused only when the killer left first or the room has no sink:
         // nothing durable to wait for.
@@ -1705,6 +1765,13 @@ impl MobPit {
                 } else if sx * sx + sy * sy > 20.0 * 20.0 {
                     p.face = sy.atan2(sx);
                 }
+                if let Some(ruin) = &mut self.ruin {
+                    let walks = sx.hypot(sy) > 20.0;
+                    if walks && p.state.vx.hypot(p.state.vy) < 0.3 {
+                        let at = [p.state.x, p.state.y, p.state.z];
+                        ruin.shove(ctx.colliders(), at, sy.atan2(sx));
+                    }
+                }
                 if input.fire() && p.fire_cd == 0 {
                     p.fire_cd = FIRE_COOLDOWN;
                     p.approach.provoke();
@@ -1737,11 +1804,19 @@ impl MobPit {
                     p.swing_cd = SWING_COOLDOWN;
                     p.approach.provoke();
                     p.swing_anim = SWING_FRAMES;
+                    let kit = p.wardrobe.kit();
+                    let damage = kit.strike(p.melee.strike());
+                    let strike = Strike {
+                        at: [p.state.x, p.state.y, p.state.z],
+                        face: p.face,
+                        pitch: (input.aims() && input.pitch.is_finite()).then_some(input.pitch),
+                        cut: p.melee.combo,
+                        sword: kit.has(SWORD),
+                    };
                     swings.push(Swing {
                         player: *id,
-                        position: [p.state.x, p.state.y, p.state.z],
-                        face: p.face,
-                        damage: p.wardrobe.kit().strike(p.melee.strike()),
+                        strike,
+                        damage,
                     });
                 }
                 // Past a wall line: the neighbour takes the rest.
@@ -1915,12 +1990,15 @@ impl MobPit {
     fn resolve_swings(&mut self, ctx: &mut Ctx<'_, Self>, swings: Vec<Swing>) {
         for Swing {
             player,
-            position: [x, y, z],
-            face,
+            strike,
             damage,
         } in swings
         {
-            let (fx, fy) = (face.cos(), face.sin());
+            let ([x, y, z], (fy, fx)) = (strike.at, strike.face.sin_cos());
+            if let Some(ruin) = &mut self.ruin {
+                let force = damage as f32 / ATTACK_DAMAGE as f32;
+                ruin.swing(Killer::Here(player), ctx.colliders(), strike, force);
+            }
             for i in 0..self.mobs.len() {
                 let m = &mut self.mobs[i];
                 if m.state == MobState::Dead || !m.within_melee_height(z) {
@@ -2014,7 +2092,7 @@ impl MobPit {
                             .is_some_and(|m| m.state != MobState::Dead)
                     })
                 });
-                trace.stop_at(ctx.colliders(), LAYER_BARRIER);
+                trace.stop_at(ctx.colliders(), LAYER_BARRIER | LAYER_PIECE);
                 let path = trace
                     .hits
                     .iter()
@@ -2048,6 +2126,12 @@ impl MobPit {
         {
             let target = path.first().map_or(at, |p| [p.x, p.y, p.z]);
             self.landscape.laser(fire.origin, target, &self.movement);
+            if let Some(ruin) = self.ruin.as_mut().filter(|_| mob.is_none()) {
+                // It ends where it meets a stone, straight or by a bounce.
+                let last = path.len().checked_sub(2).map(|i| &path[i]);
+                let from = last.map_or(fire.origin, |p| [p.x, p.y, p.z]);
+                ruin.shot(Killer::Here(fire.player), from, at);
+            }
             if let Some(id) = mob {
                 self.hurt_mob(
                     ctx,
@@ -2218,9 +2302,9 @@ impl MobPit {
                             {
                                 let p = self.players.get_mut(id).expect("living player");
                                 let source = [m.x - x, m.y - y];
-                                let hit = p.melee.defend(p.face, source, damage);
+                                let hit = p.defend(source, damage);
                                 staggered |= hit.parried;
-                                let received = p.wardrobe.kit().received(hit.damage, hit.blocked);
+                                let received = hit.damage;
                                 if received > 0 || hit.blocked || hit.parried {
                                     let sector =
                                         game_sim::vesper::condition::Body::sector(p.face, source);
@@ -2308,33 +2392,38 @@ impl MobPit {
             self.visitor_home(ctx, i);
         }
         for (id, damage, sector) in hits {
-            let Some(p) = self.players.get_mut(&id) else {
-                continue;
-            };
-            if p.dead_until.is_some() {
-                continue;
-            }
-            p.condition
-                .strike(ctx.unix_ms(), p.wardrobe.kit(), sector, damage);
-            p.hp -= damage;
-            if p.hp <= 0 {
-                p.hp = 0;
-                p.state.vx = 0.0;
-                p.state.vy = 0.0;
-                p.dead_until = Some(tick + PLAYER_RESPAWN_TICKS);
-                p.melee = melee::Melee::default();
-                for m in &mut self.mobs {
-                    if m.target == Some(id) {
-                        m.target = None;
-                    }
+            self.hurt_player(ctx, id, damage, sector);
+        }
+    }
+
+    /// What got through a player's guard reaches them.
+    fn hurt_player(&mut self, ctx: &mut Ctx<'_, Self>, id: PlayerId, damage: i32, sector: usize) {
+        let Some(p) = self.players.get_mut(&id) else {
+            return;
+        };
+        if p.dead_until.is_some() {
+            return;
+        }
+        p.condition
+            .strike(ctx.unix_ms(), p.wardrobe.kit(), sector, damage);
+        p.hp -= damage;
+        if p.hp <= 0 {
+            p.hp = 0;
+            p.state.vx = 0.0;
+            p.state.vy = 0.0;
+            p.dead_until = Some(self.tick + PLAYER_RESPAWN_TICKS);
+            p.melee = melee::Melee::default();
+            for m in &mut self.mobs {
+                if m.target == Some(id) {
+                    m.target = None;
                 }
-                ctx.send(
-                    id,
-                    &PitEvent::Died {
-                        respawn_ms: (PLAYER_RESPAWN_TICKS * 1000 / 30) as u32,
-                    },
-                );
             }
+            ctx.send(
+                id,
+                &PitEvent::Died {
+                    respawn_ms: (PLAYER_RESPAWN_TICKS * 1000 / 30) as u32,
+                },
+            );
         }
     }
 
@@ -2435,6 +2524,7 @@ mod landscape;
 mod melee;
 #[cfg(test)]
 mod mob_support_tests;
+mod ruin;
 mod transfer;
 mod wardrobe;
 
@@ -2445,7 +2535,14 @@ impl Zone for MobPit {
     type Message = PitMessage;
 
     fn schema() -> EntitySchema {
-        schema![PlayerView, MobView, PillarView, PitView, FirePatchView]
+        schema![
+            PlayerView,
+            MobView,
+            PillarView,
+            PitView,
+            FirePatchView,
+            LooseView
+        ]
     }
 
     fn entities() -> Entities<Self> {
@@ -2467,6 +2564,9 @@ impl Zone for MobPit {
                     data: row.data.clone(),
                 },
             );
+        }
+        for (id, stone) in self.ruin.iter().flat_map(ruin::Ruin::views) {
+            out.add(id, &stone);
         }
     }
 
@@ -2516,6 +2616,7 @@ impl Zone for MobPit {
             .collect();
         Self {
             room,
+            ruin: movement.ruin().map(ruin::Ruin::new),
             landscape,
             players: BTreeMap::new(),
             credits: InputCredits::new(MAX_CREDITS).with_handoff(MAX_INPUTS_PER_ADVANCE),
@@ -2727,6 +2828,7 @@ impl Zone for MobPit {
         // the shooters were shown), then the melee swings.
         self.resolve_fires(ctx);
         self.resolve_swings(ctx, swings);
+        self.advance_ruin(ctx);
         self.step_mobs(ctx);
         for (id, p) in &mut self.players {
             if !p.leaving {
@@ -3033,6 +3135,10 @@ impl Zone for MobPit {
         self.crossings()
             .map(Work::Crossing)
             .or_else(|| self.landscape.seam_work().map(Work::Seam))
+            .or_else(|| {
+                let falls = self.ruin.as_ref().is_some_and(ruin::Ruin::restless);
+                falls.then_some(Work::Seam("falling stones"))
+            })
     }
 
     fn hibernate(&self) -> Option<Vec<u8>> {
@@ -3040,6 +3146,7 @@ impl Zone for MobPit {
         let tick = self.tick;
         let snapshot = Snapshot {
             landscape: self.landscape.snapshot(),
+            ruin: self.ruin.as_ref().map(ruin::Ruin::save),
             kills: self.kills,
             mobs: self
                 .mobs
@@ -3081,6 +3188,10 @@ impl Zone for MobPit {
             return;
         };
         self.landscape.restore(snapshot.landscape);
+        if let (Some(ruin), Some(saved)) = (&mut self.ruin, snapshot.ruin) {
+            ruin.restore(saved);
+        }
+        self.settle_ruin(ctx);
         self.kills = snapshot.kills;
         self.restored = true;
         self.parked = snapshot.parked;
@@ -3199,6 +3310,10 @@ impl Project<PitView> for MobPit {
                 cracks_hi: (self.landscape.cracks >> 32) as u32,
                 woodland: self.landscape.woods.visible.clone(),
                 fireline: self.landscape.woods.fireline().to_owned(),
+                ruin: self
+                    .ruin
+                    .as_ref()
+                    .map_or_else(Vec::new, |r| r.damage.clone()),
                 airborne: self.landscape.airborne(),
                 workshop: self.landscape.forge.encode(),
                 pending: clamp16(self.pending.len()),
@@ -3234,6 +3349,57 @@ pub struct PitStats {
 }
 
 impl MobPit {
+    /// Stones and beams fall, on whoever stands there.
+    fn advance_ruin(&mut self, ctx: &mut Ctx<'_, Self>) {
+        let Some(ruin) = &mut self.ruin else {
+            return;
+        };
+        let players = self.players.iter();
+        let players = players.filter(|(_, p)| p.dead_until.is_none() && !p.leaving);
+        let players = players.map(|(&id, p)| ruin::Body {
+            who: ruin::Who::Player(id),
+            feet: [p.state.x, p.state.y, p.state.z],
+            radius: PLAYER_BREADTH,
+            height: PLAYER_HEIGHT,
+        });
+        let mobs = self.mobs.iter().enumerate();
+        let mobs = mobs.filter(|(_, m)| m.state != MobState::Dead);
+        let mobs = mobs.map(|(i, m)| ruin::Body {
+            who: ruin::Who::Mob(i),
+            feet: [m.x, m.y, m.support.z],
+            radius: tier_stats(m.tier).3,
+            height: mob_height(m.tier),
+        });
+        let bodies: Vec<_> = players.chain(mobs).collect();
+        for fall in ruin.advance(self.movement.ground(), &bodies) {
+            match fall.on {
+                ruin::Who::Player(id) => {
+                    if let Some(p) = self.players.get_mut(&id) {
+                        let hit = p.defend(fall.from, fall.damage);
+                        if hit.damage > 0 || hit.blocked || hit.parried {
+                            let sector =
+                                game_sim::vesper::condition::Body::sector(p.face, fall.from);
+                            self.hurt_player(ctx, id, hit.damage, sector);
+                        }
+                    }
+                }
+                ruin::Who::Mob(i) if self.mobs[i].state != MobState::Dead => {
+                    self.hurt_mob(ctx, fall.by, i, fall.damage);
+                }
+                ruin::Who::Mob(_) => {}
+            }
+        }
+        self.settle_ruin(ctx);
+    }
+
+    /// Let everything in the room collide with the stones as they are now.
+    fn settle_ruin(&mut self, ctx: &mut Ctx<'_, Self>) {
+        if let Some(news) = self.ruin.as_mut().and_then(ruin::Ruin::news) {
+            self.movement.tell(&news);
+            ctx.set_colliders(self.movement.colliders());
+        }
+    }
+
     fn refresh_mob_supports(&mut self) {
         for mob in self.mobs.iter_mut().filter(|m| m.state != MobState::Dead) {
             mob.refresh_support(&self.landscape, self.movement.ground());

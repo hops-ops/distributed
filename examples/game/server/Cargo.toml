@@ -36,6 +36,8 @@ mobpit_crawler = { path = "crawler" }
 # Mob Pit's room zone (hosted on celld; linked here for the client surface,
 # tests and bots).
 mobpit_rooms = { path = "rooms" }
+# The stones of Mob Pit's walls, for the prediction traces.
+distributed_game_world = { path = "../../../distributed_game_world", default-features = false }
 # The world tiers (hood / borough / city cells) the minimap reads.
 mobpit_tiers = { path = "tiers" }
 distributed_game = { path = "../../../distributed_game", features = ["net", "cell", "celld"] }
@@ -63,3 +65,9 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tokio-tungstenite = "0.30"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+# Falling walls take minutes to test without it.
+[profile.dev.package]
+rapier3d = { opt-level = 3 }
+parry3d = { opt-level = 3 }
+distributed_game_world = { opt-level = 3 }

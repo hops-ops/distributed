@@ -3,7 +3,7 @@ use super::{
     drainage::BASIN,
     living::Sites,
     roads::{RoadNetwork, TILE},
-    PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, ROOM_SIZE, WALL_THICKNESS,
+    ruin, PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, ROOM_SIZE, WALL_THICKNESS,
 };
 use crate::{arena::HALF, grid};
 use distributed_game_world::{grass::Stand, water::coast::Coast, Site};
@@ -256,6 +256,15 @@ impl<'a> Clearings<'a> {
                 .ledge()
                 .map(|(center, radius, _)| Footprint::Circle { center, radius }),
         );
+
+        if let Some(house @ ruin::Site::Cottage(..)) = sites.ruin {
+            // It grows up to the walls.
+            let [min, max] = house.area();
+            footprints.push(Footprint::Rect {
+                min: min.map(|v| v + MARGIN + EXTRA),
+                max: max.map(|v| v - MARGIN - EXTRA),
+            });
+        }
 
         Self { paving, footprints }
     }

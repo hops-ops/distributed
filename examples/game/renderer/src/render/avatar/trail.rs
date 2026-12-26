@@ -9,6 +9,12 @@ use super::{error, Arc, NodeKind, Object3D, Quaternion, Scene, FRAC_PI_2};
 use game_sim::vesper::{Kit, SHIELD, SWORD};
 use std::collections::VecDeque;
 
+/// Where somebody stands in the world.
+pub(super) fn origin(entity: &super::super::Drawn) -> Vector3 {
+    Vector3::new(entity.rx as f64, 0., -f64::from(entity.ry)) * f64::from(ROOM_SIZE)
+        + Vector3::new(entity.x.into(), entity.z.into(), -f64::from(entity.y))
+}
+
 struct Edge {
     age: f64,
     tip: Vector3,
@@ -198,9 +204,7 @@ impl Trail {
             }
             return Ok(());
         }
-        let origin = Vector3::new(entity.rx as f64, 0., -f64::from(entity.ry))
-            * f64::from(ROOM_SIZE)
-            + Vector3::new(entity.x.into(), entity.z.into(), -f64::from(entity.y));
+        let origin = origin(entity);
         let yaw = Quaternion::from_rotation_y(motion.heading + FRAC_PI_2);
         let (mut tip, direction) = self.transform(scene, self.hand, point, self.direction)?;
         tip = origin + yaw * tip;

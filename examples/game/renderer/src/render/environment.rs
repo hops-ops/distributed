@@ -13,6 +13,7 @@ const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<crate::region::Swatches>()
     + tracks::PRINTS * 16
     + size_of::<Caves>()
+    + size_of::<House>()
     + size_of::<[f32; 4]>()
     + deposits::SIZE;
 
@@ -21,6 +22,8 @@ use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_S
 
 /// Up to four caves around the hero, as climate.wgsl reads them.
 pub(super) type Caves = [[f32; 4]; 8];
+/// The house closest to the hero, as climate.wgsl reads it.
+pub(super) type House = [[f32; 4]; 2];
 
 mod deposits;
 mod storm;
@@ -46,6 +49,7 @@ pub(super) struct Environment {
     /// Strength of the aurora and of glowing plankton at the viewer.
     pub wonder: [f32; 4],
     pub caves: Caves,
+    pub house: House,
     pub fire: fire::Flames,
     pub wildfire: wildfire::Wildfire,
     pub magma: magma::Magma,
@@ -55,11 +59,14 @@ pub(super) struct Environment {
     pub wood: wood::Wood,
     pub temple: temple::Temple,
     pub grotto: grotto::Grotto,
+    pub stones: Arc<Material>,
+    pub dust: ruin::Dust,
     /// Whether the hero is down in the temple, out of the weather.
     pub below: bool,
     pub vista: vista::Vista,
     pub tracks: tracks::Tracks,
     pub finishes: finishes::Finishes,
+    pub synth6k: synth6k::Maps,
     field: GpuBuffer,
     verge: GpuBuffer,
     verge_rooms: [Option<VergeAddress>; ROAD_SLOTS * ROAD_SLOTS],
@@ -232,6 +239,7 @@ impl Environment {
         let cover = Vegetation::new(gpu, &field, &water.shore_buffer).await?;
         let magma = magma::Magma::new(gpu, &field).await?;
         let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
+        let synth6k = synth6k::Maps::new(gpu);
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
         let verge = GpuBuffer::zeroed(gpu.renderer(), ROAD_BYTES as u64, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
@@ -251,6 +259,8 @@ impl Environment {
             .renderer()
             .upload_texture(&tile(surface::alluvium(0x4272616e))?)
             .map_err(|e| e.to_string())?;
+        ground.properties.vertex_uniforms[0][0] = 0.;
+        ground.properties.vertex_uniforms[0][1] = synth6k::SIDE as f32;
         ground.properties.vertex_program = Some(Arc::new(
             ShaderProgram::with_surface_texture_types(
                 gpu.renderer(),
@@ -266,13 +276,15 @@ impl Environment {
                     (&gravel.view, &gravel.sampler),
                     (&finishes.pigment.view, &finishes.pigment.sampler),
                     (&finishes.relief.view, &finishes.relief.sampler),
+                    (&synth6k.atlas.view, &synth6k.atlas.sampler),
                 ],
                 &[
                     wgpu::TextureViewDimension::D2,
                     wgpu::TextureViewDimension::D2Array,
                     wgpu::TextureViewDimension::D2Array,
+                    wgpu::TextureViewDimension::D2Array,
                 ],
-                &[wgpu::TextureSampleType::Float { filterable: true }; 3],
+                &[wgpu::TextureSampleType::Float { filterable: true }; 4],
             )
             .await
             .map_err(|e| e.to_string())?,
@@ -364,6 +376,8 @@ impl Environment {
             wood: wood::Wood::new(gpu, &field).await?,
             temple: temple::Temple::new(gpu, &field).await?,
             grotto: grotto::Grotto::new(gpu, &field).await?,
+            stones: ruin::material(gpu, &field, &synth6k).await?,
+            dust: ruin::Dust::new(gpu, &field).await?,
             below: false,
             vista: vista::Vista::new(gpu, &field).await?,
             star: star::StarFx::new(gpu, &field, &clouds.atlas, &relief).await?,
@@ -373,6 +387,7 @@ impl Environment {
             cold: 0.,
             wonder: [0.; 4],
             caves: Default::default(),
+            house: Default::default(),
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
@@ -402,6 +417,7 @@ impl Environment {
             wildfire,
             magma,
             finishes,
+            synth6k,
             hearth: Hearth::default(),
             weather: 3,
             air: Atmosphere::default(),
@@ -597,6 +613,7 @@ impl Environment {
             .copied()
             .chain(prints.take(tracks::PRINTS))
             .chain(self.caves)
+            .chain(self.house)
             .chain([self.wood.near])
             .flatten();
         for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
@@ -877,5 +894,29 @@ impl Environment {
             handle,
             trees,
         ))
+    }
+
+    pub fn apply_synth6k(&mut self, gpu: &GpuApp, data: &[u8]) -> Result<(), String> {
+        self.synth6k.apply(gpu, data)?;
+        self.stamp_synth6k();
+        Ok(())
+    }
+
+    pub fn set_synth6k_enabled(&mut self, on: bool) {
+        self.synth6k.set_enabled(on);
+        self.stamp_synth6k();
+    }
+
+    pub fn synth6k_format(&self) -> &'static str {
+        self.synth6k.format_name()
+    }
+
+    pub fn synth6k_stats(&self) -> String {
+        synth6k::stats_json(&self.synth6k)
+    }
+
+    fn stamp_synth6k(&mut self) {
+        self.synth6k.stamp(Arc::make_mut(&mut self.ground));
+        self.synth6k.stamp(Arc::make_mut(&mut self.stones));
     }
 }

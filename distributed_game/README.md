@@ -1058,9 +1058,11 @@ a wedge rising along one axis, and `Colliders::with_terrain` adds a
 `Heightfield` (rolling ground; a `HOLE` sample is no ground at all).
 `ground_at(at, mask)` gives the top surface under a point, with its
 height and normal, and `walkable(normal)` says whether that is floor
-(about 45° or flatter). That is enough for a game's own step to climb
-ramps, slide off steep ones and fall into holes; the movement itself
-stays the game's, as physics does. `bounce(ray, max_bounces, cast)`
+(about 45° or flatter). A collider added with `push_with_base(collider, z)` hangs above the floor:
+`ground_below(at, limit, mask)` finds the ground beneath it, and
+`overlaps(at, radius, [low, high], mask)` says whether a body fits there.
+That is enough for a game's own step to climb ramps, slide off steep ones
+and fall into holes; the movement itself stays the game's, as physics does. `bounce(ray, max_bounces, cast)`
 follows a ray, reflecting it off each static surface it meets and
 stopping at the first entity:
 

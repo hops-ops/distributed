@@ -27,7 +27,7 @@ test('world atlas discovers rooms without admission and carries real bearings in
 				const query = new URL(n.closest('a').href).searchParams;
 				return [query.get('zone'), query.get('toward'), n.textContent.trim()];
 			}));
-		assert.equal(cards.length, 34);
+		assert.equal(cards.length, 36);
 		for (const [zone, toward, name] of cards) {
 			const [, x, y] = zone.split('.').map(Number);
 			const nameAt = x => atlasName({ seed: PIT_WORLD.defaultSeed, x, y });
@@ -65,7 +65,7 @@ test('world atlas discovers rooms without admission and carries real bearings in
 		await input.press('Enter');
 		assert.equal(await input.evaluate(el => el.validity.customError), true);
 		await search('−1000000, 1000000');
-		await chosen('vent').waitFor();
+		await chosen('smithy').waitFor();
 		await canvas.press('ArrowUp');
 		assert.equal(await input.inputValue(), '-1000000, 1000000');
 		await canvas.press('ArrowRight');

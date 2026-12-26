@@ -33,7 +33,9 @@ import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { read, type Catalog } from './outfit.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
+import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
+import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
@@ -60,7 +62,7 @@ const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
-type PitView = HabitatRenderer & {
+type PitView = HabitatRenderer & PiecesView & {
 	wardrobeCatalog(): string;
 	fittingRoom(canvas: HTMLCanvasElement, reduced: boolean): Promise<FittingRoom>;
 	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
@@ -74,6 +76,7 @@ type PitView = HabitatRenderer & {
 	setWeather(phase: number): void;
 	setLod(on: boolean): void;
 	shake(x: number, y: number, roll: number): void;
+	struck(): number;
 	project(x: number, up: number, y: number): Float64Array;
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
@@ -489,6 +492,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	credits.style.color = 'inherit';
 	hud.root.append(credits);
 	const field = habitats && !host ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds()) : undefined;
+	if (habitats && params.get('s6k') !== '0') {
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));
+		});
+	}
 	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
@@ -673,6 +681,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	});
 	const paused = () => !!remounting || !!host?.paused() || character.open();
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
+	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	const sampler = new InputSampler(window, () => paused() || !!living?.browsing(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
@@ -965,6 +974,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			initialYaw = undefined;
 		}
 		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y, dt * 1000);
+		trauma.add(view.struck());
 		const shake = trauma.update(dt);
 		if (reduceMotion.matches) view.shake(0, 0, 0);
 		else view.shake(shake.x, shake.y, shake.roll);
@@ -974,6 +984,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		// Water contacts need the actual interval between these actor samples.
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
+		stones.refresh(view, rendered, now);
 		for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
 		view.effects(
 			JSON.stringify(
@@ -1125,6 +1136,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		rooms: panels.rooms,
 		boards: panels.boards,
 		get renderer() { return activeView; },
+		synth6k: () => synth6kTelemetry(),
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
 		async remountRenderer() {
@@ -1151,6 +1163,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				observeRenderer();
 				avatarsReady = loadAvatars(view);
 				living?.invalidate();
+				if (habitats && params.get('s6k') !== '0') {
+					requestAnimationFrame(() => {
+						requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));
+					});
+				}
 			} catch (error) {
 				recover(error);
 				throw error;

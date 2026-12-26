@@ -3,7 +3,7 @@
 //! GPU mount, the frame loop and mesh upload live in [`distributed_game_three`].
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -51,12 +51,14 @@ mod grass;
 mod grotto;
 mod growth;
 mod look;
+mod synth6k;
 use crate::habitat::focus as close_plants;
 mod life;
 mod lightning;
 mod magma;
 mod rain;
 mod reef;
+mod ruin;
 mod seabed;
 mod star;
 mod surf;
@@ -473,6 +475,24 @@ impl PitRenderer {
         Ok(())
     }
 
+    /// How the stones of the walls around are now. Returns, as JSON, what a
+    /// player collides with in the room in focus, where that changed.
+    #[wasm_bindgen(js_name = observePieces)]
+    pub fn observe_pieces(&self, packet: &str) -> Result<Option<String>, String> {
+        let news = serde_json::from_str(packet).map_err(|e| e.to_string())?;
+        let told = self.inner.borrow_mut().observe_pieces(news)?;
+        Ok(told.map(|report| {
+            serde_json::json!({
+                "seed": report.seed,
+                "x": report.x,
+                "y": report.y,
+                "damage": report.damage,
+                "loose": report.loose,
+            })
+            .to_string()
+        }))
+    }
+
     #[wasm_bindgen(js_name=worldMode)]
     pub fn world_mode(&self, mode: u8, seasonal: bool, roots: bool) {
         self.inner
@@ -597,6 +617,56 @@ impl PitRenderer {
         env.finishes.apply(gpu, rooms, tag, side, data)
     }
 
+    /// Device texture format the Synth-6K baker must emit: bc7, astc or rgba8.
+    #[wasm_bindgen(js_name = synth6kFormat)]
+    pub fn synth6k_format(&self) -> String {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .map(|env| env.synth6k_format().to_string())
+            .unwrap_or_else(|| "rgba8".into())
+    }
+
+    /// Upload packed Synth-6K maps baked for [`Self::synth6k_format`].
+    #[wasm_bindgen(js_name = setSynth6k)]
+    pub fn set_synth6k(&self, data: &[u8]) -> Result<(), String> {
+        let mut inner = self.inner.borrow_mut();
+        let Inner {
+            gpu,
+            environment,
+            rooms,
+            ..
+        } = &mut *inner;
+        let env = environment.as_mut().ok_or("habitats not active")?;
+        env.apply_synth6k(gpu, data)?;
+        Inner::refresh_synth6k_materials(gpu, env, rooms)
+    }
+
+    #[wasm_bindgen(js_name = setSynth6kEnabled)]
+    pub fn set_synth6k_enabled(&self, on: bool) -> Result<(), String> {
+        let mut inner = self.inner.borrow_mut();
+        let Inner {
+            gpu,
+            environment,
+            rooms,
+            ..
+        } = &mut *inner;
+        let env = environment.as_mut().ok_or("habitats not active")?;
+        env.set_synth6k_enabled(on);
+        Inner::refresh_synth6k_materials(gpu, env, rooms)
+    }
+
+    #[wasm_bindgen(js_name = synth6kStats)]
+    pub fn synth6k_stats(&self) -> String {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .map(|env| env.synth6k_stats())
+            .unwrap_or_else(|| "{\"format\":\"fallback\",\"enabled\":false}".into())
+    }
+
     #[wasm_bindgen(js_name = surfaceStats)]
     pub fn surface_stats(&self) -> Vec<f64> {
         let inner = self.inner.borrow();
@@ -645,6 +715,16 @@ impl PitRenderer {
 
     pub fn shake(&self, x: f64, y: f64, roll: f64) {
         self.inner.borrow_mut().shake = Vector3::new(x, y, roll);
+    }
+
+    /// How hard the blow feels that the hero just landed on something solid, or
+    /// 0 for none.
+    pub fn struck(&self) -> f64 {
+        let mut inner = self.inner.borrow_mut();
+        inner
+            .knock
+            .take_if(|(left, _)| *left <= 0.)
+            .map_or(0., |k| k.1)
     }
 
     /// Project a game point onto the CSS canvas, using the last rendered camera.
@@ -1049,6 +1129,7 @@ struct RoomChunk {
     waterfall: Option<cascade::RoomCascade>,
     foundry: Option<foundry::Foundry>,
     reef: Option<reef::RoomReef>,
+    ruin: Option<ruin::Ruin>,
     refresh: bool,
     context: PitRoomContext,
     layout: PitRoomLayout,
@@ -1336,6 +1417,10 @@ impl RoomChunk {
                         && !sites
                             .smithy
                             .is_some_and(|p| (x - p[0]).hypot(y - p[1]) < 1.6)
+                        && !self
+                            .ruin
+                            .as_ref()
+                            .is_some_and(|wall| wall.covers([x, y], radius))
                         && !sites
                             .tree
                             .is_some_and(|p| (x - p[0]).hypot(y - p[1]) < 0.52)
@@ -1540,6 +1625,9 @@ struct Inner {
     lod: bool,
     lod_counts: [usize; 3],
     shake: Vector3,
+    /// In how many seconds a blow of the hero lands on something solid, and how
+    /// hard it feels.
+    knock: Option<(f64, f64)>,
     effects: HashMap<String, Effect>,
     effect_pool: EffectPool,
     overlays: HashMap<(u32, u8), Arc<Material>>,
@@ -1548,6 +1636,9 @@ struct Inner {
     spark_geom: Arc<BufferGeometry>,
     materials: HashMap<u32, Arc<Material>>,
     rooms: HashMap<(i32, i32), RoomChunk>,
+    /// The last news of the walls around, for rooms that are built later.
+    news: HashMap<(i32, i32), ruin::News>,
+    told: game_sim::mobpit::ruin::PiecesReport,
     pending_rooms: Vec<(i32, i32)>,
     bodies: HashMap<String, Body>,
     avatars: Option<Rc<avatar::Models>>,
@@ -1644,6 +1735,7 @@ impl Inner {
             lod: true,
             lod_counts: [0; 3],
             shake: Vector3::ZERO,
+            knock: None,
             effects: HashMap::new(),
             effect_pool: EffectPool::default(),
             overlays: HashMap::new(),
@@ -1660,6 +1752,8 @@ impl Inner {
             boom_scale: 1.,
             flight_camera: Default::default(),
             dive_boom: None,
+            news: HashMap::new(),
+            told: Default::default(),
             rooms: HashMap::new(),
             pending_rooms: Vec::new(),
             bodies: HashMap::new(),
@@ -1726,6 +1820,8 @@ impl Inner {
             }));
         }
         self.focus = Some((seed, x, y));
+        self.news
+            .retain(|(a, b), _| a.abs_diff(x) <= 3 && b.abs_diff(y) <= 3);
         let RoomWindow {
             wanted,
             mut immediate,
@@ -1783,6 +1879,87 @@ impl Inner {
         Ok(())
     }
 
+    fn stones(&mut self) -> Arc<Material> {
+        match &self.environment {
+            Some(environment) => Arc::clone(&environment.stones),
+            None => self.material(0x9c8a70),
+        }
+    }
+
+    fn refresh_synth6k_materials(
+        gpu: &mut GpuApp,
+        env: &environment::Environment,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+    ) -> Result<(), String> {
+        fn walk(
+            gpu: &mut GpuApp,
+            node: Object3D,
+            ground: &Arc<Material>,
+            stones: &Arc<Material>,
+        ) -> Result<(), String> {
+            let children = gpu
+                .scene()
+                .get(node)
+                .map_err(|e| e.to_string())?
+                .children()
+                .to_vec();
+            {
+                let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+                if item.name == "Terrain" {
+                    if let NodeKind::Mesh(mesh) = &mut item.kind {
+                        mesh.materials[0] = Arc::clone(ground);
+                    }
+                } else if item.name == "Stones" {
+                    if let NodeKind::Mesh(mesh) = &mut item.kind {
+                        mesh.materials[0] = Arc::clone(stones);
+                    }
+                }
+            }
+            for child in children {
+                walk(gpu, child, ground, stones)?;
+            }
+            Ok(())
+        }
+        for room in rooms.values() {
+            walk(gpu, room.root, &env.ground, &env.stones)?;
+        }
+        Ok(())
+    }
+
+    /// Show how the walls of some rooms are now. Returns what the hero
+    /// collides with, where that changed.
+    fn observe_pieces(
+        &mut self,
+        news: Vec<ruin::News>,
+    ) -> Result<Option<game_sim::mobpit::ruin::PiecesReport>, String> {
+        let stones = self.stones();
+        let mut changed = None;
+        for news in news {
+            let at = (news.rx, news.ry);
+            if let Some(room) = self.rooms.get_mut(&at) {
+                if let Some(wall) = &mut room.ruin {
+                    let blows = wall.show(&mut self.gpu, room.root, &stones, &news)?;
+                    if let Some(env) = &mut self.environment {
+                        let ground = |x, y| sample_height(&room.terrain, x, y);
+                        let now = env.time;
+                        env.dust
+                            .raise(&mut self.gpu, room.root, &blows, now, ground)?;
+                    }
+                    if self.focus.is_some_and(|(_, x, y)| (x, y) == at) {
+                        let report = news.report(room.context.seed, &wall.plan);
+                        if self.told != report {
+                            self.told.clone_from(&report);
+                            game_sim::mobpit::tell_pieces(&report);
+                            changed = Some(report);
+                        }
+                    }
+                }
+            }
+            self.news.insert(at, news);
+        }
+        Ok(changed)
+    }
+
     fn build_room(&mut self, seed: u32, x: i32, y: i32) -> Result<RoomChunk, String> {
         let ctx = PitRoomContext { seed, x, y };
         let layout = pit_room(&ctx);
@@ -1830,6 +2007,9 @@ impl Inner {
                 .scene_mut()
                 .get_mut(ground_node)
                 .map_err(|e| e.to_string())?;
+            if self.environment.is_some() {
+                node.name = "Terrain".into();
+            }
             node.receive_shadow = self.environment.is_some();
             // Crags and the rock around a cave stand in the sun's way.
             node.cast_shadow = self.environment.is_some()
@@ -2021,9 +2201,22 @@ impl Inner {
                 self.spawn(root, geometry, color, Pose::default())?;
             }
         }
+        let living = life::RoomLife::new(&ctx, &layout, &ground);
+        let plan =
+            game_sim::mobpit::ruin::plan(&ctx, &living.sites, |x, y| Some(ground.surface(x, y)?.0));
+        let mut ruin = None;
+        if let Some(plan) = plan {
+            let mut wall = ruin::Ruin::new(plan);
+            let stones = self.stones();
+            if let Some(news) = self.news.get(&(x, y)) {
+                wall.show(&mut self.gpu, root, &stones, news)?;
+            }
+            ruin = Some(wall);
+        }
         Ok(RoomChunk {
             coast,
-            living: life::RoomLife::new(&ctx, &layout, &ground),
+            living,
+            ruin,
             waterfall: None,
             foundry: None,
             reef: None,
@@ -2065,6 +2258,9 @@ impl Inner {
             env.grass.begin();
         }
         self.audio_velocity = [0.; 2];
+        if let Some((left, _)) = &mut self.knock {
+            *left -= elapsed_ms * 0.001;
+        }
         let mut seen = HashSet::new();
         for mut entity in drawn {
             if entity.mine && entity.kind == "player" {
@@ -2523,6 +2719,64 @@ impl Inner {
                 ) * tele;
             }
         }
+        // A strike that begins ends at the first solid thing in its way. It is
+        // where the authority breaks it.
+        let begins = !mob && !entity.held && animation.is_some_and(|pose| pose[1][2] == 0.);
+        let at = (entity.rx, entity.ry);
+        let room = self.rooms.get(&at).filter(|_| begins);
+        let mut solid = None;
+        if let (Some(room), Some((seed, ..))) = (room, self.focus.filter(|f| (f.1, f.2) == at)) {
+            let strike = game_sim::mobpit::ruin::Strike {
+                at: [entity.x, entity.y, entity.z],
+                face: entity.face,
+                pitch: hide.then_some(self.look_pitch as f32),
+                cut: entity.combo,
+                sword,
+            };
+            let context = PitRoomContext {
+                seed,
+                x: at.0,
+                y: at.1,
+            };
+            if let Some(landing) = game_sim::mobpit::strike_lands(context, strike) {
+                let [x, y, z] = landing.hit.point;
+                let tree = room
+                    .living
+                    .sites
+                    .tree
+                    .is_some_and(|t| (x - t[0]).hypot(y - t[1]) < 0.4);
+                let wood = tree || room.ruin.as_ref().is_some_and(|r| r.oak([x, y, z]));
+                let after = crate::melee::lands(entity.combo, sword);
+                body.motion.met = true;
+                if entity.mine {
+                    self.knock = Some((after, if sword && !wood { 0.24 } else { 0.16 }));
+                }
+                if let Some(env) = self.environment.as_mut().filter(|_| !self.clock.reduced) {
+                    let blow = ruin::Blow {
+                        at: [x, y, z],
+                        size: if wood { 0.1 } else { 0.18 },
+                        normal: landing.hit.normal,
+                        flies: match (wood, sword) {
+                            (true, _) => ruin::Flies::Splinters,
+                            (_, true) => ruin::Flies::Sparks,
+                            _ => ruin::Flies::Chips,
+                        },
+                        after: after as f32,
+                    };
+                    let ground = |x, y| sample_height(&room.terrain, x, y);
+                    let now = env.time;
+                    env.dust
+                        .raise(&mut self.gpu, room.root, &[blow], now, ground)?;
+                }
+                let world = |[x, y, z]: [f32; 3]| Vector3::new(x.into(), z.into(), -f64::from(y));
+                let corner = Vector3::new(at.0.into(), 0., -f64::from(at.1)) * f64::from(ROOM_SIZE);
+                solid = Some(crate::melee::Solid {
+                    at: corner + world([x, y, z]),
+                    normal: world(landing.hit.normal),
+                    wood,
+                });
+            }
+        }
         if let (Some(avatar), Some(pose)) = (body.avatar.as_mut().filter(|a| a.visible), animation)
         {
             let rooms = &self.rooms;
@@ -2539,6 +2793,7 @@ impl Inner {
                     }),
                     dt: elapsed_ms.clamp(0., 100.) * 0.001,
                     reduced: self.clock.reduced,
+                    solid,
                 },
                 |dx, dy| {
                     let [x, y] = [entity.x + dx as f32, entity.y + dy as f32];
@@ -3050,11 +3305,22 @@ impl Inner {
             Self::place_room(&mut self.gpu, chunk.root, (x, y), (rx, ry))?;
             self.rooms.insert((rx, ry), chunk);
         }
+        let stones = self.stones();
+        let place = |gpu: &GpuApp, node| gpu.scene().get(node).map(|n| n.position);
+        let eye = place(&self.gpu, self.camera).map_err(|e| e.to_string())?;
+        for room in self.rooms.values_mut() {
+            if let Some(wall) = &mut room.ruin {
+                let mut eye = eye - place(&self.gpu, room.root).map_err(|e| e.to_string())?;
+                eye.z = -eye.z;
+                wall.mend(&mut self.gpu, room.root, &stones, eye)?;
+            }
+        }
         self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32)?;
         if let Some(grid) = &mut self.grid {
             grid.advance(&self.gpu, dt_ms, self.sky)?;
         }
         if let Some(env) = &mut self.environment {
+            env.dust.settle(&mut self.gpu, env.time);
             if let Some(origin) = self.focus {
                 let eye = self
                     .gpu
@@ -3098,6 +3364,19 @@ impl Inner {
                         self.follow.z as f32,
                     ];
                     env.caves = caves_around(&room.context);
+                    env.house = self
+                        .rooms
+                        .iter()
+                        .filter_map(|(&(x, y), room)| {
+                            let away = [x - origin.1, origin.2 - y].map(|v| v as f32 * ROOM_SIZE);
+                            room.ruin.as_ref()?.house(away)
+                        })
+                        .min_by_key(|[[x0, z0, x1, z1], _]| {
+                            let x = 0.5 * f64::from(x0 + x1) - self.follow.x;
+                            let z = 0.5 * f64::from(z0 + z1) - self.follow.z;
+                            x.hypot(z) as u32
+                        })
+                        .unwrap_or_default();
                     env.wood.follow(&mut self.gpu, &room.context)?;
                     env.vista.follow(&mut self.gpu, &room.context)?;
                     env.looks.advance(

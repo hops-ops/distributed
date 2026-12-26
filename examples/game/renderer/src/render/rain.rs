@@ -344,9 +344,27 @@ struct Tile {
     shapes: GroundShapes,
     roof_patches: Vec<Patch>,
     static_patches: Vec<Patch>,
+    /// What stands of a wall or a cottage, and the damage that it shows.
+    ruin: Option<(Vec<u8>, RoofGrid)>,
     pool: Option<SurfacePool>,
 }
 impl Tile {
+    fn roof(&self, p: Vector2) -> Option<RoofSample> {
+        let ruin = self.ruin.as_ref().and_then(|(_, grid)| grid.sample(p));
+        let other = self.roof.sample(p);
+        let higher = |a: &RoofSample, b: &RoofSample| a.height.total_cmp(&b.height);
+        ruin.into_iter().chain(other).max_by(higher)
+    }
+    fn shelter(&mut self, ruin: &ruin::Ruin) {
+        if self.ruin.as_ref().is_none_or(|(d, _)| *d != ruin.damage) {
+            let mut grid = RoofGrid::empty();
+            for [a, b, c, d] in ruin.faces() {
+                grid.triangle([a, b, c].map(point), 1.);
+                grid.triangle([b, c, d].map(point), 1.);
+            }
+            self.ruin = Some((ruin.damage.clone(), grid));
+        }
+    }
     fn ensure_pool(&mut self, room: &RoomChunk, listener: Vector3) -> Result<(), String> {
         let changed = self.pool.as_ref().is_none_or(|p| {
             p.plant_revision != room.plant_revision || p.leaf_center.distance(listener) > 10.
@@ -433,7 +451,7 @@ impl RunoffHost for PatchHost<'_> {
 fn roof_at(tiles: &HashMap<RoomKey, Tile>, p: Vector2) -> Option<RoofSample> {
     let main = key(p);
     let q = p - center(main);
-    let mut result = tiles.get(&main).and_then(|tile| tile.roof.sample(q));
+    let mut result = tiles.get(&main).and_then(|tile| tile.roof(q));
     // The adjoining owner also registers the wall thickness at a room edge.
     if q.abs().max_element() > f64::from(HALF) - ROOF_MARGIN {
         let dx = if q.x.abs() > f64::from(HALF) - ROOF_MARGIN {
@@ -716,6 +734,7 @@ impl Rain {
                 shapes: GroundShapes::from_layout(layout),
                 static_patches: roof_patches.clone(),
                 roof_patches,
+                ruin: None,
                 pool: None,
             },
         );
@@ -783,6 +802,11 @@ impl Rain {
         let listener = world(listener, origin);
         self.tiles
             .retain(|k, t| rooms.get(k).is_some_and(|room| room.context.seed == t.seed));
+        for (key, tile) in &mut self.tiles {
+            if let Some(ruin) = &rooms[key].ruin {
+                tile.shelter(ruin);
+            }
+        }
         let c = sky.weather.conditions;
         let peak = self.storm.map_or(c.rain, |storm| {
             // Only activate the peak budget when the camera's falling

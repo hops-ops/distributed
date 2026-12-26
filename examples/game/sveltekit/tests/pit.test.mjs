@@ -264,9 +264,13 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		if (await page.evaluate(() => !!window.mobpit.renderer)) {
 			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
 		}
-		// SwiftShader shares one CPU renderer across browser contexts.
-		// Release Ana's scene before loading Bob's on software adapters.
-		if (gpu?.fallback) await page.context().close();
+		// SwiftShader shares a GPU process across contexts. Even after
+		// closing Ana's habitat page, queued draws can stall the compositor
+		// on Bob's sign-in page. Give him a fresh software renderer.
+		if (gpu?.fallback) {
+			await browser.close();
+			browser = await chromium.launch({ channel: 'chromium', args: gpuArgs });
+		}
 		let bob = await signIn('bob');
 		await waitForGame(bob);
 		// The second session receives a different verified principal.

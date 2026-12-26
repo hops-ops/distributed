@@ -305,6 +305,7 @@ impl FittingRoom {
                     wind: Vector3::new(1.95, 0., -0.82) * if demo == 1 { 2.37 } else { 1. },
                     dt: dt / 1000.,
                     reduced: self.reduced,
+                    solid: None,
                 },
                 |_, _| Some(0.),
             )

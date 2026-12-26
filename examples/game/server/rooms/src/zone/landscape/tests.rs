@@ -1778,7 +1778,11 @@ fn native_room_contact_and_douse_share_only_the_facing_ground() {
     use distributed_game::schema::FieldValue;
     use distributed_game_world::ecology::woodland::FireView;
     let mirror = &a_view[0].1;
-    let FieldValue::Str(stamp) = mirror.entities[&PIT_ENTITY.get()].fields.last().unwrap() else {
+    let schema = MobPit::schema();
+    let pit = &mirror.entities[&PIT_ENTITY.get()];
+    let mut fields = schema.get(pit.kind).unwrap().fields.iter();
+    let place = fields.position(|f| f.name == "fireline").unwrap();
+    let FieldValue::Str(stamp) = &pit.fields[place] else {
         panic!("fire membership stamp");
     };
     let rows: Vec<_> = mirror

@@ -15,8 +15,9 @@
 use distributed_game::prediction::{step_bytes, PredictContext, PredictStep};
 use distributed_game::pure::{call_bytes, GamePure};
 use distributed_game::Wire;
+use distributed_game_world::masonry::{wire, Loose, Piece};
 use game_sim::arena;
-use game_sim::mobpit::PitStep;
+use game_sim::mobpit::{ruin::PiecesReport, PitStep, TellPiecesFn};
 use serde_json::{json, Value};
 
 /// Deterministic xorshift32 (streams must be identical on every run).
@@ -50,6 +51,8 @@ fn hex(bytes: &[u8]) -> String {
 /// A recorded stream: the start state, the context and one payload per frame.
 struct Stream {
     name: String,
+    /// What the client was told of a broken wall or cottage before.
+    told: Option<Vec<u8>>,
     start: Vec<u8>,
     context: Vec<u8>,
     inputs: Vec<Vec<u8>>,
@@ -59,6 +62,9 @@ fn trace<P: PredictStep>(streams: Vec<Stream>) -> Value {
     let streams: Vec<Value> = streams
         .into_iter()
         .map(|stream| {
+            if let Some(told) = &stream.told {
+                call_bytes::<TellPiecesFn>(told).expect("a report");
+            }
             let mut state = stream.start.clone();
             let mut states = Vec::with_capacity(stream.inputs.len());
             for input in &stream.inputs {
@@ -68,6 +74,7 @@ fn trace<P: PredictStep>(streams: Vec<Stream>) -> Value {
             }
             json!({
                 "name": stream.name,
+                "told": stream.told.as_deref().map(hex),
                 "start": hex(&stream.start),
                 "context": hex(&stream.context),
                 "inputs": stream.inputs.iter().map(|i| hex(i)).collect::<Vec<_>>(),
@@ -187,18 +194,21 @@ fn pit_streams() -> Vec<Stream> {
     let mut streams = vec![
         Stream {
             name: "scripted + jumps".into(),
+            told: None,
             start: start(-5.0, -5.0),
             context: context(0, 0),
             inputs: scripted_jumps,
         },
         Stream {
             name: "random".into(),
+            told: None,
             start: start(8.0, 3.0),
             context: context(0, 0),
             inputs: pit_frames(random(0x1234_5678, 3000, 0), 1),
         },
         Stream {
             name: "corner".into(),
+            told: None,
             start: start(18.5, -18.5),
             context: context(0, 0),
             inputs: pit_frames(random(0x0bad_cafe, 600, 0), 2),
@@ -212,6 +222,7 @@ fn pit_streams() -> Vec<Stream> {
         }
         streams.push(Stream {
             name: format!("pit.{x}.2 pattern {pattern}"),
+            told: None,
             start: start(4.5, 4.5),
             context: context(x, 2),
             inputs: pit_frames(random(0x51ed ^ x as u32, 1200, 0), x as u32),
@@ -239,6 +250,7 @@ fn pit_streams() -> Vec<Stream> {
         }
         streams.push(Stream {
             name: format!("pit.{x}.{y} open sides"),
+            told: None,
             start: start(12.0, 8.0),
             context: context(x, y),
             inputs: pit_frames(frames, x as u32),
@@ -251,12 +263,120 @@ fn pit_streams() -> Vec<Stream> {
     for x in holed {
         streams.push(Stream {
             name: format!("pit.{x}.3 holes"),
+            told: None,
             start: start(4.5, 4.5),
             context: context(x, 3),
             inputs: pit_frames(random(0x401e ^ x as u32, 1200, 0), x as u32),
         });
     }
+    // At a wall, along it and over it, then through where it is broken. Then in
+    // and around a cottage.
+    let told = |report: &PiecesReport| Some(report.encode_context());
+    let whole = |report: &PiecesReport| {
+        told(&PiecesReport {
+            damage: Vec::new(),
+            loose: Vec::new(),
+            ..report.clone()
+        })
+    };
+    let (wall, cottage) = (broken_wall(), broken_cottage());
+    for (name, room, at, report) in [
+        ("a whole wall", &wall, start(13.2, 6.6), None),
+        ("a broken wall", &wall, start(13.2, 6.6), told(&wall)),
+        ("a wall again", &wall, start(13.2, 6.6), whole(&wall)),
+        ("a cottage", &cottage, start(8.4, 5.6), None),
+        ("a hole", &cottage, start(11., 5.6), told(&cottage)),
+        ("a door again", &cottage, start(8.4, 5.6), whole(&cottage)),
+    ] {
+        let mut frames = Vec::new();
+        for (mx, my, buttons, n) in [
+            (0i8, 127i8, 0u8, 60usize),
+            (0, 127, 0x04, 60),
+            (127, 60, 0, 40),
+            (-127, 60, 0, 80),
+            (0, -127, 0x04, 90),
+            (-60, -127, 0, 60),
+        ] {
+            frames.extend(std::iter::repeat_n(vec![mx as u8, my as u8, buttons], n));
+        }
+        frames.extend(random(0x3a11, 600, 0));
+        streams.push(Stream {
+            name: name.into(),
+            told: report,
+            start: at,
+            context: context(room.x, room.y),
+            inputs: pit_frames(frames, 9),
+        });
+    }
     streams
+}
+
+/// A wall with a gap in it.
+fn broken_wall() -> PiecesReport {
+    broken((1, -1), |[x, _, z]| (x - 13.2).abs() < 0.7 && z < 1.9)
+}
+
+/// A cottage without a part of its front and of the roof above.
+fn broken_cottage() -> PiecesReport {
+    broken((2, -2), |[x, y, _]| (x - 11.).abs() < 0.8 && y < 9.)
+}
+
+/// Some of the pieces that are gone from a room lie in and around the gap.
+fn broken((x, y): (i32, i32), gone: impl Fn([f32; 3]) -> bool) -> PiecesReport {
+    let context = game_sim::mobpit::PitRoomContext {
+        seed: game_sim::mobpit::DEFAULT_SEED,
+        x,
+        y,
+    };
+    let movement = game_sim::mobpit::RoomMovement::new(context);
+    let plan = movement.ruin().expect("a wall or a cottage");
+    let pieces = plan.built().pieces.into_iter();
+    let (gone, standing): (Vec<Piece>, Vec<Piece>) = pieces.partition(|p| gone(p.center(plan)));
+    assert!(gone.len() > 10 && !standing.is_empty());
+    let mut loose = Vec::new();
+    for (i, piece) in gone.into_iter().enumerate().step_by(3) {
+        let [x, y, _] = piece.center(plan);
+        let i = i as f32;
+        let turn = [0.1 * (i % 5.), 0.2, 0.07 * (i % 9.), 0.8];
+        let long = turn.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let lies = Loose {
+            at: [x, y + 0.06 * (i % 23.) - 0.6, 0.12 * (i % 4.)],
+            turn: turn.map(|v| v / long),
+            pieces: vec![piece],
+        };
+        wire::pack_loose(plan, &lies, &mut loose);
+    }
+    PiecesReport {
+        seed: context.seed,
+        x: context.x,
+        y: context.y,
+        damage: wire::pack_damage(plan, &standing),
+        loose,
+    }
+}
+
+/// Reports about every content room, most of which have nothing, and some
+/// that make no sense.
+fn tell_pieces_args() -> Vec<Vec<u8>> {
+    let mut args = vec![
+        broken_wall().encode_context(),
+        broken_cottage().encode_context(),
+    ];
+    let mut rng = Rng(0x0b5e_55ed);
+    for (x, y) in content_cells() {
+        for long in [0, 37] {
+            let mut noise = || (0..long).map(|_| rng.next() as u8).collect();
+            let report = PiecesReport {
+                seed: game_sim::mobpit::DEFAULT_SEED,
+                x,
+                y,
+                damage: noise(),
+                loose: noise(),
+            };
+            args.push(report.encode_context());
+        }
+    }
+    args
 }
 
 fn pure_trace<F: GamePure>(args: Vec<Vec<u8>>) -> Value {
@@ -277,6 +397,7 @@ fn content_cells() -> Vec<(i32, i32)> {
         (0, 0),
         (-1, 0),
         (1, -1),
+        (2, -2),
         (3, -7),
         (-12, 5),
         (999_999, -1_000_000),
@@ -496,6 +617,7 @@ pub fn traces() -> Value {
             pure_trace::<game_sim::mobpit::RoomsInReachFn>(rooms_in_reach_args()),
             pure_trace::<game_sim::mobpit::LaserPathFn>(laser_path_args()),
             pure_trace::<game_sim::mobpit::RoomTerrainFn>(terrain_args()),
+            pure_trace::<TellPiecesFn>(tell_pieces_args()),
             pure_trace::<game_sim::mobpit::FloorPatchFn>(floor_patch_args()),
         ],
         "steps": step_traces(),
