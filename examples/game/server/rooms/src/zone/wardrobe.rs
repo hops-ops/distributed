@@ -11,7 +11,7 @@ use mobpit_crawler::{owned, wardrobe_rank, CharacterReceipt, SaveCharacterInput}
 #[derive(Clone, Copy, GameRecord)]
 pub(super) struct Character {
     pub look: u32,
-    pub gear: u16,
+    pub gear: u32,
     pub revision: u32,
     pub kills: u32,
     /// Items picked up, a mask over `vesper::ITEMS`.
@@ -23,13 +23,13 @@ pub(super) struct Ticket {
     current: Character,
     pending: bool,
     look: u32,
-    gear: u16,
+    gear: u32,
 }
 
 struct Request {
     key: String,
     look: u32,
-    gear: u16,
+    gear: u32,
 }
 
 pub(super) struct Wardrobe {
@@ -142,7 +142,7 @@ impl Wardrobe {
         }
     }
 
-    pub fn request(&mut self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, look: u32, gear: u16) {
+    pub fn request(&mut self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, look: u32, gear: u32) {
         if !self.ready {
             return self.send(ctx, id, "failed");
         }

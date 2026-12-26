@@ -109,10 +109,10 @@ pub struct Crawler {
     pub level: u32,
     /// Zero until a character is created. Independent of the kill sequence.
     pub revision: u32,
-    /// Appearance choices in the Vesper v1 catalog.
+    /// Appearance choices in the Vesper catalog.
     pub look: u32,
     /// Equipped items, including any hidden layers.
-    pub gear: u16,
+    pub gear: u32,
     /// Independent logical clock carried by the signed room ticket.
     pub wear_version: u32,
     /// Last room observation, body marks and wear by closet item. A cold
@@ -123,6 +123,7 @@ pub struct Crawler {
     pub armor: u32,
     /// Items picked up, a mask over [`vesper::ITEMS`].
     pub loot: u16,
+    pub pieces: [u32; 4],
 }
 
 /// The public post-kill state carried by `crawler.mob_killed` domain events
@@ -180,13 +181,21 @@ impl Crawler {
         if input.wear_version == 0 || input.marks & !DRY_MASK != 0 {
             return Err("invalid condition observation".into());
         }
-        let mut latest = Closet {
+        let previous = Closet {
             cloth: self.cloth,
             armor: self.armor,
+            pieces: self.pieces,
         };
+        let mut latest = previous;
         let mut other = Closet {
             cloth: input.cloth,
             armor: input.armor,
+            pieces: [
+                input.pieces_0,
+                input.pieces_1,
+                input.pieces_2,
+                input.pieces_3,
+            ],
         };
         let mut marks = self.marks;
         let mut marked_ms = self.marked_ms;
@@ -197,14 +206,15 @@ impl Crawler {
         }
         latest.retain_damage(other);
         let version = input.wear_version.max(self.wear_version);
-        if (version, latest.cloth, latest.armor) != (self.wear_version, self.cloth, self.armor) {
-            self.condition_saved(
+        if version != self.wear_version || latest != previous {
+            self.surfaces_saved(
                 principal.into(),
                 version,
                 marked_ms,
                 marks,
                 latest.cloth,
                 latest.armor,
+                latest.pieces,
             )
             .map_err(|e| e.to_string())?;
         }
@@ -215,11 +225,43 @@ impl Crawler {
             marks: self.marks,
             cloth: self.cloth,
             armor: self.armor,
+            pieces_0: self.pieces[0],
+            pieces_1: self.pieces[1],
+            pieces_2: self.pieces[2],
+            pieces_3: self.pieces[3],
         })
     }
 
     #[event("crawler.condition_saved", version = 1)]
     fn condition_saved(
+        &mut self,
+        id: String,
+        version: u32,
+        marked_ms: u64,
+        marks: u32,
+        cloth: u32,
+        armor: u32,
+    ) {
+        self.apply_wear(id, version, marked_ms, marks, cloth, armor);
+    }
+
+    #[event("crawler.surfaces_saved", version = 1)]
+    #[allow(clippy::too_many_arguments)]
+    fn surfaces_saved(
+        &mut self,
+        id: String,
+        version: u32,
+        marked_ms: u64,
+        marks: u32,
+        cloth: u32,
+        armor: u32,
+        pieces: [u32; 4],
+    ) {
+        self.apply_wear(id, version, marked_ms, marks, cloth, armor);
+        self.pieces = pieces;
+    }
+
+    fn apply_wear(
         &mut self,
         id: String,
         version: u32,
@@ -260,7 +302,7 @@ impl Crawler {
                 .revision
                 .checked_add(1)
                 .ok_or("character revision exhausted")?;
-            self.character_saved(principal.into(), revision, input.look, input.gear)
+            self.loadout_saved(principal.into(), revision, input.look, input.gear)
                 .map_err(|e| e.to_string())?;
         }
         Ok(CharacterReceipt {
@@ -316,6 +358,16 @@ impl Crawler {
 
     #[event("crawler.character_saved", version = 1)]
     fn character_saved(&mut self, id: String, revision: u32, look: u32, gear: u16) {
+        self.apply_loadout(id, revision, look, gear.into());
+    }
+
+    // Keep the old event decoder intact when replaying a pre-expansion character.
+    #[event("crawler.loadout_saved", version = 1)]
+    fn loadout_saved(&mut self, id: String, revision: u32, look: u32, gear: u32) {
+        self.apply_loadout(id, revision, look, gear);
+    }
+
+    fn apply_loadout(&mut self, id: String, revision: u32, look: u32, gear: u32) {
         self.entity.set_id(id);
         self.revision = revision;
         self.look = look;
@@ -408,7 +460,7 @@ pub type MobKilledArgs = (String, String, String, u8, u32);
 pub struct SaveCharacterInput {
     pub revision: u32,
     pub look: u32,
-    pub gear: u16,
+    pub gear: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandOutput)]
@@ -416,7 +468,7 @@ pub struct CharacterReceipt {
     pub crawler: String,
     pub revision: u32,
     pub look: u32,
-    pub gear: u16,
+    pub gear: u32,
     pub kills: u32,
     pub loot: u16,
 }
@@ -464,6 +516,10 @@ pub struct SaveConditionInput {
     pub marks: u32,
     pub cloth: u32,
     pub armor: u32,
+    pub pieces_0: u32,
+    pub pieces_1: u32,
+    pub pieces_2: u32,
+    pub pieces_3: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandOutput)]
@@ -474,6 +530,10 @@ pub struct ConditionReceipt {
     pub marks: u32,
     pub cloth: u32,
     pub armor: u32,
+    pub pieces_0: u32,
+    pub pieces_1: u32,
+    pub pieces_2: u32,
+    pub pieces_3: u32,
 }
 
 /// [`RECORD_KILL`] input. No principal, no XP: both are server-decided.
@@ -530,6 +590,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn original_events_and_new_outfits_share_one_character() {
+        let mut c = Crawler::default();
+        let old = vesper::starter("Kael");
+        c.character_saved("p".into(), 1, old, 26).unwrap();
+        c.condition_saved("p".into(), 1, 3000, 0, 0x10, 0x20)
+            .unwrap();
+        assert_eq!((c.gear, c.look, c.pieces), (vesper::EVERYDAY, old, [0; 4]));
+        let jacket = vesper::COAT.set(vesper::EVERYDAY, 2);
+        let gear = vesper::SHELL.set(vesper::HAIR_BANK.set(jacket, 1), 7);
+        let saved = c
+            .save_character(
+                "p",
+                SaveCharacterInput {
+                    revision: 1,
+                    look: old,
+                    gear,
+                },
+            )
+            .unwrap();
+        assert_eq!((saved.revision, saved.gear), (2, gear));
+        assert_eq!(vesper::Kit(saved.gear).haircut(old), 8);
+        let record = SaveConditionInput {
+            wear_version: 2,
+            marked_ms: 3900,
+            marks: 0,
+            cloth: c.cloth,
+            armor: c.armor,
+            pieces_0: 0x5555,
+            pieces_1: 0x44444444,
+            pieces_2: 0x50000000,
+            pieces_3: 1,
+        };
+        c.save_condition("p", record).unwrap();
+        let next = SaveConditionInput {
+            wear_version: 3,
+            pieces_0: 0,
+            pieces_1: 0,
+            pieces_2: 0,
+            pieces_3: 0,
+            ..record
+        };
+        c.save_condition("p", next).unwrap();
+        c.save_condition("p", record).unwrap();
+        let profile = c.snapshot();
+        assert_eq!(profile.pieces, [0x1111, 0, 0x10000000, 1]);
+        assert_eq!(
+            (profile.gear, profile.cloth, profile.armor),
+            (gear, 0x10, 0x20)
+        );
+    }
+
+    #[test]
     fn wear_is_idempotent_and_late_tears_cannot_restore_soil_or_grant_items() {
         let mut c = Crawler::default();
         let wet = SaveConditionInput {
@@ -538,6 +650,10 @@ mod tests {
             marks: 0x050001,
             cloth: 0x50,
             armor: 0,
+            pieces_0: 0,
+            pieces_1: 0,
+            pieces_2: 0,
+            pieces_3: 0,
         };
         let washed = SaveConditionInput {
             wear_version: 2,
@@ -545,6 +661,10 @@ mod tests {
             marks: 0,
             cloth: 0x10,
             armor: 0,
+            pieces_0: 0,
+            pieces_1: 0,
+            pieces_2: 0,
+            pieces_3: 0,
         };
         c.save_condition("p", wet).unwrap();
         c.save_condition("p", washed).unwrap();
@@ -596,7 +716,7 @@ mod tests {
         };
         let first = c.save_character("p", request.clone()).unwrap();
         assert_eq!((first.revision, c.kills, c.level, c.xp), (1, 0, 1, 0));
-        request.gear |= vesper::SWORD.set(0, 1) as u16;
+        request.gear |= vesper::SWORD.set(0, 1);
         assert!(c.save_character("p", request.clone()).is_err());
         let kill = c
             .record_kill(

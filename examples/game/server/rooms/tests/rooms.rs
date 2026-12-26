@@ -341,7 +341,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
         let mut room = host_issuing(source, &clock, outbound.clone());
         let (client, player) = join(&mut room, "ana");
         let look = game_sim::vesper::starter("Lyra");
-        let gear = game_sim::vesper::BASE.set(game_sim::vesper::EVERYDAY.into(), 1) as u16;
+        let gear = game_sim::vesper::BASE.set(game_sim::vesper::EVERYDAY, 1);
         room.deliver(ZoneInbound::Message(PitMessage::Loaded {
             principal: "ana".into(),
             xp: 400,
@@ -357,6 +357,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             cloth: 0x0100_0020,
             armor: 0,
             loot: 0,
+            pieces: Default::default(),
         }));
         // Keep the room's mobs out of this movement/combat-clock scenario.
         for (id, ..) in room.zone().mob_positions() {

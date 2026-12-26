@@ -182,7 +182,7 @@ pub struct PlayerView {
     #[correct(replace)]
     pub look: u32,
     #[correct(replace)]
-    pub gear: u16,
+    pub gear: u32,
     /// Four directional wounds, soil, soot, water and exertion.
     #[correct(replace)]
     pub condition: u32,
@@ -399,7 +399,7 @@ pub enum PitEvent {
     #[game_event(id = 13)]
     Wardrobe {
         look: u32,
-        gear: u16,
+        gear: u32,
         revision: u32,
         rank: u8,
         status: String,
@@ -593,6 +593,28 @@ pub enum PitEvent {
     },
 }
 
+/// Four additional packed wear words for a room load or signed handoff.
+/// Do not expose the contents of the full closet in the peer snapshot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, GameRecord)]
+pub struct WearBank {
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+}
+
+impl From<[u32; 4]> for WearBank {
+    fn from([a, b, c, d]: [u32; 4]) -> Self {
+        Self { a, b, c, d }
+    }
+}
+
+impl From<WearBank> for [u32; 4] {
+    fn from(v: WearBank) -> Self {
+        [v.a, v.b, v.c, v.d]
+    }
+}
+
 /// The tiers above a room, as its players see them.
 #[derive(Debug, Clone, Default, PartialEq, GameRecord)]
 pub struct WorldTiers {
@@ -689,7 +711,7 @@ pub enum PitMessage {
         kills: u32,
         revision: u32,
         look: u32,
-        gear: u16,
+        gear: u32,
         wear_version: u32,
         marked_ms: u64,
         marks: u32,
@@ -697,6 +719,7 @@ pub enum PitMessage {
         armor: u32,
         /// Items picked up, a mask over the shared item list.
         loot: u16,
+        pieces: WearBank,
     },
     /// The tiers above the room, read from their cells (off the tick).
     #[game_event(id = 2)]
@@ -3043,6 +3066,7 @@ impl Zone for MobPit {
                 cloth,
                 armor,
                 loot,
+                pieces,
             } => {
                 let Some(id) = self.player_by_principal(&principal) else {
                     return;
@@ -3056,6 +3080,7 @@ impl Zone for MobPit {
                             marks,
                             cloth,
                             armor,
+                            pieces,
                         },
                         ctx.unix_ms(),
                     );

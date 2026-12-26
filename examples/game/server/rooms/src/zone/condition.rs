@@ -13,6 +13,7 @@ pub(super) struct Record {
     pub marks: u32,
     pub cloth: u32,
     pub armor: u32,
+    pub pieces: super::WearBank,
 }
 
 impl Record {
@@ -27,12 +28,14 @@ impl Record {
         Closet {
             cloth: self.cloth,
             armor: self.armor,
+            pieces: self.pieces.into(),
         }
     }
     fn absorb(&mut self, old: Self) {
         let mut items = self.items();
         items.retain_damage(old.items());
         self.armor = items.armor;
+        self.pieces = items.pieces.into();
         self.cloth = items.cloth;
     }
 }
@@ -88,6 +91,11 @@ impl Condition {
             self.saved.marked_ms = now;
             self.saved.cloth |= next.cloth;
             self.saved.armor |= next.armor;
+            let mut words = self.saved.items().pieces;
+            for (word, incoming) in words.iter_mut().zip(next.items().pieces) {
+                *word |= incoming;
+            }
+            self.saved.pieces = words.into();
             self.saved.wear_version = next.wear_version.saturating_add(1);
         } else if next.wear_version >= self.saved.wear_version {
             next.absorb(self.saved);
@@ -123,6 +131,7 @@ impl Condition {
             marks: body.0,
             cloth: items.cloth,
             armor: items.armor,
+            pieces: items.pieces.into(),
         };
         self.dirty = true;
     }
@@ -216,7 +225,9 @@ impl Condition {
             marks,
             cloth,
             armor,
+            pieces,
         } = self.saved;
+        let pieces: [u32; 4] = pieces.into();
         match ctx.emit(
             id,
             SaveConditionInput {
@@ -225,6 +236,10 @@ impl Condition {
                 marks,
                 cloth,
                 armor,
+                pieces_0: pieces[0],
+                pieces_1: pieces[1],
+                pieces_2: pieces[2],
+                pieces_3: pieces[3],
             },
         ) {
             Ok(key) => {
@@ -259,6 +274,7 @@ impl MobPit {
                     marks: r.marks,
                     cloth: r.cloth,
                     armor: r.armor,
+                    pieces: [r.pieces_0, r.pieces_1, r.pieces_2, r.pieces_3].into(),
                 },
                 ctx.unix_ms(),
             );
@@ -322,6 +338,7 @@ mod tests {
             marks: 8,
             cloth: 0x10,
             armor: 0,
+            pieces: Default::default(),
         };
         c.load(loaded, 18);
         assert_eq!(c.saved.wear_version, 21);

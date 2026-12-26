@@ -260,13 +260,14 @@ fn a_drop_is_owned_once_its_crawler_says_so_and_can_then_be_worn() {
         marks: 0,
         cloth: 0,
         armor: 0,
+        pieces: Default::default(),
         loot: 0,
     }));
     let mut seq = 0;
     win(&mut room, &clock, who, &mut seq);
     room.take_emitted_facts();
     let (x, y, item, _) = *room.zone().drops().first().expect("a drop on the floor");
-    let wear = |gear: u16| PitInput {
+    let wear = |gear: u32| PitInput {
         buttons: PitInput::BED_TWO | PitInput::NO_COMP,
         mx: (gear & 0x7f) as i8,
         my: (gear >> 7) as i8,

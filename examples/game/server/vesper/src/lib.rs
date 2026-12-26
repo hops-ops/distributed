@@ -1,4 +1,4 @@
-//! Vesper v1. Two small, independent words describe a player. Each field
+//! Vesper v2. Two 32-bit words describe a player. Each field
 //! is a choice, never an arbitrary model path, material, grant or stat.
 //! Keep indices stable. A game decides how ranks are earned and stored.
 //! No runtime, renderer, user identity or asset dependencies.
@@ -12,7 +12,7 @@ pub struct Field {
     pub key: &'static str,
     pub shift: u8,
     pub mask: u32,
-    /// Optional high bit outside the original contiguous field. Existing
+    /// Optional first upper bit outside the original contiguous field. Existing
     /// character records keep their indices and their exact wire format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub high: Option<u8>,
@@ -34,15 +34,24 @@ impl Field {
     pub const fn read(self, word: u32) -> u32 {
         let low = (word >> self.shift) & self.mask;
         match self.high {
-            Some(bit) => low + ((word >> bit) & 1) * (self.mask + 1),
+            Some(bit) => low + ((word >> bit) & self.upper_mask()) * (self.mask + 1),
             None => low,
         }
+    }
+
+    const fn extend(mut self, at: u8) -> Self {
+        self.high = Some(at);
+        self
+    }
+
+    const fn upper_mask(self) -> u32 {
+        ((self.ranks.len() as u32).next_power_of_two() - 1) / (self.mask + 1)
     }
 
     const fn bits(self) -> u32 {
         let low = self.mask << self.shift;
         match self.high {
-            Some(bit) => low | (1 << bit),
+            Some(bit) => low | (self.upper_mask() << bit),
             None => low,
         }
     }
@@ -51,7 +60,7 @@ impl Field {
         assert!(choice <= self.read(u32::MAX));
         let low = (word & !self.bits()) | ((choice & self.mask) << self.shift);
         match self.high {
-            Some(bit) if choice > self.mask => low | (1 << bit),
+            Some(bit) => low | ((choice / (self.mask + 1)) << bit),
             _ => low,
         }
     }
@@ -60,7 +69,7 @@ impl Field {
 pub const FRAME: Field = Field::new("frame", 0, 1, &[]);
 pub const HAIR: Field = Field {
     high: Some(31),
-    ..Field::new("hair", 1, 3, &[0; 6])
+    ..Field::new("hair", 1, 3, &[0; 8])
 };
 pub const BEARD: Field = Field::new("beard", 3, 1, &[]);
 pub const SKIN: Field = Field::new("skin", 4, 7, &[]);
@@ -79,21 +88,27 @@ pub const FEATURES: &[Field] = &[
 /// Zero always leaves safe base coverage. The ordinary and enchanted
 /// versions share a slot, so a covered item keeps its grant until replaced.
 pub const BASE: Field = Field::new("base", 0, 1, &[0, 3]);
-pub const SHIRT: Field = Field::new("shirt", 1, 1, &[0, 0]);
-pub const LEGS: Field = Field::new("legs", 2, 3, &[0, 0, 0]);
-pub const FEET: Field = Field::new("feet", 4, 3, &[0, 0, 5]);
-pub const COAT: Field = Field::new("coat", 6, 1, &[0, 4]);
-pub const SHOULDERS: Field = Field::new("shoulders", 7, 1, &[0, 5]);
-pub const NECK: Field = Field::new("neck", 8, 1, &[0, 4]);
-pub const WAIST: Field = Field::new("waist", 9, 1, &[0, 4]);
-pub const ARMS: Field = Field::new("arms", 10, 1, &[0, 5]);
-pub const SWORD: Field = Field::new("sword", 11, 1, &[0, 1]);
-pub const SHIELD: Field = Field::new("shield", 12, 1, &[0, 2]);
+pub const SHIRT: Field = Field::new("shirt", 1, 1, &[0; 6]).extend(14);
+pub const LEGS: Field = Field::new("legs", 2, 3, &[0; 7]).extend(16);
+pub const FEET: Field = Field::new("feet", 4, 3, &[0, 0, 5, 0, 0, 0, 0, 0]).extend(17);
+pub const COAT: Field = Field::new("coat", 6, 1, &[0, 4, 0, 0, 0, 0, 0]).extend(18);
+pub const SHOULDERS: Field = Field::new("shoulders", 7, 1, &[0, 5, 5, 5]).extend(22);
+pub const NECK: Field = Field::new("neck", 8, 1, &[0, 4, 0, 0]).extend(20);
+pub const WAIST: Field = Field::new("waist", 9, 1, &[0, 4, 0, 0]).extend(21);
+pub const ARMS: Field = Field::new("arms", 10, 1, &[0, 5, 5, 5]).extend(23);
+pub const SWORD: Field = Field::new("sword", 11, 1, &[0, 1, 1, 1, 1, 1]).extend(24);
+pub const SHIELD: Field = Field::new("shield", 12, 1, &[0, 2, 2, 2]).extend(26);
+pub const GLASSES: Field = Field::new("glasses", 27, 3, &[0; 4]);
+pub const SHELL: Field = Field::new("shell", 29, 7, &[0; 8]);
+
+/// The first three bits of the haircut stay in the original look. This
+/// bit travels in gear but survives presets and grants no effects.
+pub const HAIR_BANK: Field = Field::new("hairBank", 13, 1, &[0; 2]);
 pub const SLOTS: &[Field] = &[
-    SWORD, SHIELD, BASE, SHIRT, LEGS, FEET, COAT, NECK, WAIST, SHOULDERS, ARMS,
+    SWORD, SHIELD, BASE, SHIRT, LEGS, FEET, COAT, NECK, WAIST, SHOULDERS, ARMS, GLASSES, SHELL,
 ];
 
-pub const EVERYDAY: u16 = FEET.set(LEGS.set(SHIRT.set(0, 1), 2), 1) as u16;
+pub const EVERYDAY: u32 = FEET.set(LEGS.set(SHIRT.set(0, 1), 2), 1);
 pub const MAX_RANK: u8 = 5;
 
 /// Match the original Kael and Lyra presets. Names only seed an unsaved
@@ -121,9 +136,9 @@ pub fn starter(name: &str) -> u32 {
     look
 }
 
-/// Everything that has to be owned before it is worn: each choice with a
-/// rank, in an order that never changes. A set of owned items is a mask
-/// over this list.
+/// The nine arena drops keep their original indices in saved loot. A drop
+/// unlocks the ranked variants of that slot with the same grant. Equipping
+/// the drop directly uses its original choice.
 pub const ITEMS: &[(Field, u32)] = &[
     (SWORD, 1),
     (SHIELD, 1),
@@ -150,15 +165,15 @@ pub fn earned(rank: u8) -> u16 {
 }
 
 /// `gear` with item `item` put on.
-pub fn wearing(gear: u16, item: usize) -> u16 {
+pub fn wearing(gear: u32, item: usize) -> u32 {
     let (slot, choice) = ITEMS[item];
-    slot.set(gear.into(), choice) as u16
+    slot.set(gear, choice)
 }
 
 /// Bounds-check every choice, including reserved bits, before committing,
 /// applying a receipt or accepting a handoff. A choice with a rank must be
 /// among the `owned` items, however they were come by.
-pub fn allowed(look: u32, gear: u16, owned: u16) -> bool {
+pub fn allowed(look: u32, gear: u32, owned: u16) -> bool {
     let within = |fields: &[Field], word: u32| {
         let mut remaining = word;
         for field in fields {
@@ -167,9 +182,9 @@ pub fn allowed(look: u32, gear: u16, owned: u16) -> bool {
             let free = match field.ranks.get(choice as usize) {
                 _ if field.ranks.is_empty() => true,
                 Some(0) => true,
-                Some(_) => ITEMS
+                Some(&rank) => ITEMS
                     .iter()
-                    .position(|&(slot, c)| slot.key == field.key && c == choice)
+                    .position(|&(slot, c)| slot.key == field.key && slot.ranks[c as usize] == rank)
                     .is_some_and(|item| owned >> item & 1 == 1),
                 None => false,
             };
@@ -179,15 +194,19 @@ pub fn allowed(look: u32, gear: u16, owned: u16) -> bool {
         }
         remaining == 0
     };
-    within(FEATURES, look) && within(SLOTS, gear.into())
+    within(FEATURES, look) && within(SLOTS, gear & !HAIR_BANK.bits())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Kit(pub u16);
+pub struct Kit(pub u32);
 
 impl Kit {
     pub const fn get(self, slot: Field) -> u32 {
-        slot.read(self.0 as u32)
+        slot.read(self.0)
+    }
+
+    pub const fn haircut(self, look: u32) -> u32 {
+        HAIR.read(look) + 8 * self.get(HAIR_BANK)
     }
 
     pub const fn has(self, slot: Field) -> bool {
@@ -240,19 +259,21 @@ mod tests {
     }
 
     #[test]
-    fn the_items_are_exactly_the_choices_with_a_rank() {
-        let mut ranked = 0;
+    fn each_ranked_variant_has_one_arena_unlock() {
         for slot in SLOTS {
             for (choice, &rank) in slot.ranks.iter().enumerate() {
-                let listed = ITEMS
+                if rank == 0 {
+                    continue;
+                }
+                let item = ITEMS
                     .iter()
-                    .filter(|&&(s, c)| s.key == slot.key && c as usize == choice)
-                    .count();
-                assert_eq!(listed, usize::from(rank > 0), "{} {choice}", slot.key);
-                ranked += usize::from(rank > 0);
+                    .position(|&(s, c)| s.key == slot.key && s.ranks[c as usize] == rank)
+                    .unwrap();
+                let gear = slot.set(EVERYDAY, choice as u32);
+                assert!(allowed(0, gear, 1 << item));
+                assert!(!allowed(0, gear, !(1 << item)));
             }
         }
-        assert_eq!(ranked, ITEMS.len());
         assert!(ITEMS.len() <= 16);
         assert_eq!(earned(0), 0);
         assert_eq!(earned(MAX_RANK), (1 << ITEMS.len()) - 1);
@@ -266,41 +287,63 @@ mod tests {
     }
 
     #[test]
-    fn every_wire_value_obeys_the_rank_table() {
-        let mut counts = [0; 6];
-        for bits in 0..=u16::MAX {
-            let mut could = false;
-            for rank in 0..=MAX_RANK {
-                let can_wear = allowed(0, bits, earned(rank));
-                assert!(!could || can_wear);
-                if can_wear {
-                    counts[rank as usize] += 1;
+    fn new_choices_are_rank_checked_including_invalid_upper_values() {
+        let mut used = HAIR_BANK.bits();
+        let old = starter("Lyra");
+        for &field in SLOTS {
+            assert_eq!(field.bits() & used, 0);
+            used |= field.bits();
+            for value in 0..=field.read(u32::MAX) {
+                let gear = field.set(EVERYDAY, value);
+                for rank in 0..=MAX_RANK {
+                    assert_eq!(
+                        allowed(old, gear, earned(rank)),
+                        field.ranks.get(value as usize).is_some_and(|r| rank >= *r),
+                        "{} at {value}",
+                        field.key
+                    );
                 }
-                could = can_wear;
             }
         }
-        assert_eq!(counts, [12, 24, 48, 96, 768, 4608]);
-        let old = starter("Lyra");
-        for cut in 0..8 {
-            let styled = HAIR.set(old, cut);
-            assert_eq!(allowed(styled, EVERYDAY, 0), cut < 6);
-            assert_eq!(styled >> 31, cut >> 2);
+        assert_eq!(used, u32::MAX);
+        for cut in 0..16 {
+            let styled = HAIR.set(old, cut % 8);
+            let gear = HAIR_BANK.set(EVERYDAY, cut / 8);
+            assert!(allowed(styled, gear, 0));
+            assert_eq!(Kit(gear).haircut(styled), cut);
             assert_eq!(HAIR.set(styled, HAIR.read(old)), old);
         }
     }
 
     #[test]
+    fn all_v1_equipment_and_effects_are_unchanged() {
+        let mut counts = [0; 6];
+        for bits in 0..8192 {
+            let kit = Kit(bits);
+            if kit.get(LEGS) == 3 || kit.get(FEET) == 3 {
+                continue;
+            }
+            for rank in 0..=MAX_RANK {
+                if allowed(0, bits, earned(rank)) {
+                    counts[rank as usize] += 1;
+                }
+            }
+        }
+        assert_eq!(counts, [12, 24, 48, 96, 768, 4608]);
+    }
+
+    #[test]
     fn grants_depend_on_the_actual_slot_even_under_a_coat() {
         let basic = Kit(EVERYDAY);
-        let flying = Kit(BASE.set(COAT.set(EVERYDAY.into(), 1), 1) as u16);
+        let flying = Kit(BASE.set(COAT.set(EVERYDAY, 1), 1));
         assert!(!basic.flight());
         assert!(flying.flight());
-        assert!(!Kit(BASE.set(flying.0.into(), 0) as u16).flight());
-        let steel = Kit(SHIELD.set(ARMS.set(SHOULDERS.set(FEET.set(0, 2), 1), 1), 1) as u16);
+        assert!(!Kit(BASE.set(flying.0, 0)).flight());
+        let steel = Kit(SHIELD.set(ARMS.set(SHOULDERS.set(FEET.set(0, 2), 1), 1), 1));
         assert_eq!(steel.received(4, true), 0);
         assert_eq!(steel.received(12, false), 9);
         assert_eq!(basic.received(12, false), 12);
-        assert_eq!(Kit(SWORD.set(0, 1) as u16).strike(10), 15);
+        assert_eq!(Kit(SWORD.set(0, 1)).strike(10), 15);
         assert_eq!(basic.strike(10), 10);
     }
 }
