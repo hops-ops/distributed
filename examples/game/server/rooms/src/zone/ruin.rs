@@ -476,10 +476,10 @@ impl Ruin {
     }
 
     pub fn restore(&mut self, saved: SavedRuin) {
+        let mut motion = saved.motion.into_iter();
         self.damage = unhex(&saved.standing);
         let standing = wire::unpack_damage(&self.plan, &self.damage);
         self.standing = joined(&self.plan, standing, saved.parted);
-        let mut motion = saved.motion.into_iter();
         for (data, parted, moves) in saved.loose {
             let flight = if moves { motion.next() } else { None };
             for lies in wire::unpack_loose(&self.plan, &unhex(&data)) {
@@ -1434,6 +1434,15 @@ mod tests {
         assert_eq!(resumed.spin, falling.spin);
         assert_eq!(resumed.moving, falling.moving);
         assert_eq!(resumed.spot, falling.spot);
+        // A pre-motion save has only the flag and the pose.
+        let mut legacy = serde_json::to_value(&saved).unwrap();
+        legacy.as_object_mut().unwrap().remove("motion");
+        let mut old = Ruin::new(&ruin.plan);
+        old.restore(serde_json::from_value(legacy).unwrap());
+        let old_piece = old.loose.values().next().unwrap();
+        assert_eq!(old_piece.moving, 1);
+        assert_eq!(old_piece.at, falling.at);
+        assert_eq!(old_piece.spot.0, falling.at);
         let mut ruin = woke;
         for _ in 0..450 {
             ruin.advance(&after, &[]);
