@@ -27,6 +27,42 @@ pub(super) struct Ticket {
     physique: u32,
 }
 
+// The first equipment release carried two 16-bit kits and no physique.
+// Keep its wire layout separate so a doorway can finish during an upgrade.
+#[derive(GameRecord)]
+struct LegacyCharacter {
+    look: u32,
+    gear: u16,
+    revision: u32,
+    kills: u32,
+}
+
+#[derive(GameRecord)]
+pub(super) struct LegacyTicket {
+    current: LegacyCharacter,
+    pending: bool,
+    look: u32,
+    gear: u16,
+}
+
+impl From<LegacyTicket> for Ticket {
+    fn from(old: LegacyTicket) -> Self {
+        Self {
+            current: Character {
+                look: old.current.look,
+                gear: old.current.gear.into(),
+                physique: 0,
+                revision: old.current.revision,
+                kills: old.current.kills,
+            },
+            pending: old.pending,
+            look: old.look,
+            gear: old.gear.into(),
+            physique: 0,
+        }
+    }
+}
+
 struct Request {
     key: String,
     look: u32,

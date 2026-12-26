@@ -57,6 +57,12 @@ struct PriorPlayer {
     combat: PlayerCombat,
 }
 
+#[derive(GameRecord)]
+struct LegacyCharacterHandoff {
+    fight: MeleeHandoff,
+    wardrobe: super::wardrobe::LegacyTicket,
+}
+
 type Transfer = (
     Option<MoveState>,
     Option<InputCreditState>,
@@ -82,6 +88,9 @@ pub(super) fn unpack(
     }
     if let Ok(ticket) = from_bytes::<super::CharacterHandoff>(carried) {
         return (from_fight(ticket.fight), Some(ticket.wardrobe), None);
+    }
+    if let Ok(ticket) = from_bytes::<LegacyCharacterHandoff>(carried) {
+        return (from_fight(ticket.fight), Some(ticket.wardrobe.into()), None);
     }
     (decode(carried), None, None)
 }
@@ -205,6 +214,44 @@ mod tests {
         }
         assert!(!arrived.attracts());
         assert!(Approach::default().attracts());
+    }
+
+    #[test]
+    fn original_equipment_crosses_with_a_pending_edit_and_neutral_proportions() {
+        let state = MoveState {
+            x: -19.4,
+            vx: 4.,
+            ..Default::default()
+        };
+        let mut melee = Melee::default();
+        melee.strike();
+        let mut bytes = to_bytes(&MeleeHandoff {
+            seam: SeamHandoff {
+                player: PlayerHandoff {
+                    doorway: Doorway {
+                        state,
+                        credits: InputCredits::new(4).snapshot(PlayerId(1)),
+                    },
+                    combat: PlayerCombat::fresh(29, 0.7),
+                    approach: Approach::default(),
+                },
+                fractures: vec![],
+            },
+            melee,
+        });
+        // Original wire suffix, all single-byte values. Current look, gear,
+        // revision, kills, then the pending flag and requested look and gear.
+        bytes.extend([3, 22, 7, 4, 1, 5, 9]);
+        let ((position, credits, combat, _, _, carried), outfit, wear) = unpack(&bytes);
+        assert_eq!(position, Some(state));
+        assert!(credits.is_some());
+        assert_eq!(combat.unwrap().hp, 29);
+        assert!(carried == melee);
+        assert!(wear.is_none());
+        // Each gear word now has an independent physique word after it.
+        assert_eq!(to_bytes(&outfit.unwrap()), [3, 22, 0, 7, 4, 1, 5, 9, 0]);
+        bytes.pop();
+        assert!(unpack(&bytes).1.is_none(), "reject a truncated edit");
     }
 
     #[test]
