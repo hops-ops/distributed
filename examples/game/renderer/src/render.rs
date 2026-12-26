@@ -185,6 +185,12 @@ impl PitRenderer {
         self.inner.borrow().street.name.map(str::to_owned)
     }
 
+    /// Both axles must be inside a single block before dismounting.
+    #[wasm_bindgen(js_name = streetAtSeam)]
+    pub fn street_at_seam(&self) -> bool {
+        self.inner.borrow().street.seam
+    }
+
     /// Parked and occupied vehicles, residents, walkers, local drive word,
     /// distinct outfits and residents currently on the Vesper rig.
     #[wasm_bindgen(js_name = streetStats)]

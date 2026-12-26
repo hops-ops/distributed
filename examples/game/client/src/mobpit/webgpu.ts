@@ -93,6 +93,7 @@ type PitView = HabitatRenderer & PiecesView & {
 	landscapeStats(): Float32Array;
 	skiffStats(): Float64Array;
 	streetRide(): string | undefined;
+	streetAtSeam(): boolean;
 	streetStats(): Uint32Array;
 	triangles(): number;
 	sync(json: string, elapsedMs: number): void;

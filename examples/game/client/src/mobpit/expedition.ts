@@ -59,6 +59,7 @@ type Scene = {
 	observeLife(packet: string): void;
 	worldInfo(): string;
 	streetRide(): string | undefined;
+	streetAtSeam(): boolean;
 	setCamera(alpha: number, beta: number, radius: number): void;
 	forwardX(): number;
 	forwardY(): number;
@@ -278,7 +279,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 				}
 				const enclosed = ride === 'Car' || ride === 'Truck';
 				const action = !ride ? info.action ?? ''
-					: driving ? metres > 0.65 ? '' : enclosed ? 'F  Get out' : 'F  Get off'
+					: driving ? metres > 0.65 ? '' : view.streetAtSeam() ? 'Move clear of the block boundary to park' : enclosed ? 'F  Get out' : 'F  Get off'
 					: (enclosed ? 'F  Drive ' : 'F  Ride ') + ride.toLowerCase();
 				work.hidden = !info.smithing || !info.stage || me.dead;
 				if (!work.hidden) {

@@ -219,6 +219,11 @@ impl Model {
             self.block([2.133, 0.621, side * 0.716], [0.023, 0.102, 0.049], AMBER);
             self.block([-2.126, 0.651, side * 0.563], [0.04, 0.171, 0.341], TAIL);
             self.block([-2.15, 0.662, side * 0.448], [0.022, 0.072, 0.102], AMBER);
+            self.block(
+                [-2.149, 0.613, side * 0.693],
+                [0.024, 0.041, 0.074],
+                Enamel(0xacafb8, 8),
+            );
             if self.near {
                 self.beam(
                     [1., 0.873, side * 0.11],
@@ -348,6 +353,11 @@ impl Model {
             self.block([2.847, 0.721, s * 0.711], [0.081, 0.156, 0.328], HEAD);
             self.block([2.862, 0.868, s * 0.779], [0.069, 0.068, 0.169], AMBER);
             self.block([-2.917, 0.629, s * 0.67], [0.04, 0.159, 0.334], TAIL);
+            self.block(
+                [-2.931, 0.629, s * 0.551],
+                [0.027, 0.093, 0.078],
+                Enamel(0xc0c6d2, 8),
+            );
             self.beam(
                 [2.539, 1.571, s * 0.87],
                 [2.577, 1.571, s * 1.074],
@@ -373,6 +383,51 @@ impl Model {
                 }
             }
             if self.near {
+                // Recessed quarter light, rain channel, window seals and
+                // the runner below the cab step, visible from pavement level.
+                let skirt = |x, y| [x, y, s * 0.953];
+                self.beam(skirt(1.363, 0.884), skirt(1.363, 1.303), 0.009, TYRE);
+                self.beam(skirt(1.363, 1.303), skirt(2.717, 1.303), 0.021, RUBBER);
+                self.beam(skirt(2.57, 0.883), skirt(2.646, 1.291), 0.009, TYRE);
+                self.beam(skirt(1.373, 0.929), skirt(2.573, 0.929), 0.012, TRIM);
+                self.beam(
+                    [1.309, 2.081, s * 0.891],
+                    [2.476, 2.081, s * 0.891],
+                    0.016,
+                    TRIM,
+                );
+                self.beam(
+                    [2.26, 1.32, s * 0.908],
+                    [2.203, 2.047, s * 0.84],
+                    0.022,
+                    BLACK,
+                );
+                self.block([1.053, 0.358, s * 0.925], [0.546, 0.074, 0.153], BLACK);
+                self.block([1.055, 0.408, s * 0.949], [0.464, 0.03, 0.098], SILVER);
+                for i in 0..9 {
+                    self.block(
+                        [0.874 + 0.045 * i as f32, 0.421, s * 0.974],
+                        [0.018, 0.012, 0.041],
+                        TYRE,
+                    );
+                }
+                self.block(skirt(2.403, 1.116), [0.149, 0.056, 0.03], AMBER);
+                self.block([2.062, 2.223, s * 0.697], [0.223, 0.052, 0.119], AMBER);
+                self.block([0.941, 1.509, s * 0.924], [0.179, 0.326, 0.041], BLACK);
+                for h in 0..5 {
+                    self.block(
+                        [0.942, 1.394 + 0.054 * h as f32, s * 0.952],
+                        [0.171, 0.022, 0.024],
+                        TRIM,
+                    );
+                }
+                for x in [-2.755, -1.795, 0.653] {
+                    self.block([x, 0.885, s * 0.978], [0.118, 0.058, 0.039], AMBER);
+                }
+                self.block([-2.877, 2.657, s * 0.73], [0.042, 0.057, 0.162], TAIL);
+                self.block([-2.909, 1.786, s * 0.822], [0.071, 1.744, 0.04], SILVER);
+                self.block([-2.926, 1.503, s * 0.245], [0.062, 0.042, 0.224], TRIM);
+                self.block([-2.937, 0.796, s * 0.659], [0.047, 0.044, 0.466], AMBER);
                 for i in 0..20 {
                     self.block(
                         [-2.73 + i as f32 * 0.177, 1.804, s * 0.952],

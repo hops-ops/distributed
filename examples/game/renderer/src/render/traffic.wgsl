@@ -30,7 +30,12 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
         let hinge=vec2(-.208,.316);
         q=vec3(wheel_rotate(q.xy-hinge,-1.085)+hinge,q.z*.627);
     }
-    if code==0 || code==3 || code==8 {
+    if code==9 || code==10 {
+        let centre=select(u.custom[3],u.custom[4],code==10);
+        let shifted=wheel_rotate(q.yz-centre.yz,centre.w)+centre.yz;
+        q=vec3(q.x+select(0.,.17*(shifted.x-q.y),code==9),shifted);
+    }
+    if code==0 || code==3 || code>=8 {
         let suspension=wheel_rotate(q.xy-vec2(0.,.42),action.y);
         q=vec3(suspension.x,suspension.y+.42, q.z);
     }

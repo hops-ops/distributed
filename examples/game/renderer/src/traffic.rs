@@ -8,6 +8,7 @@ use crate::Vector3;
 use distributed_game_three::three_rs_wasm::math::Vector3;
 use game_sim::mobpit::street::{Drive, Kind};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+mod cabin;
 mod coachwork;
 mod cycles;
 pub(crate) mod neighbours;
@@ -67,7 +68,7 @@ impl Style {
             kind,
             colour,
             detail,
-            riding: riding && kind == Kind::Skates,
+            riding: riding && (kind == Kind::Skates || kind.enclosed()),
         }
     }
     pub fn build(self) -> Model {
@@ -82,6 +83,9 @@ impl Style {
             Kind::Bicycle | Kind::Moped | Kind::Motorcycle => m.cycle(self.kind, paint),
             Kind::Skateboard => m.board(paint),
             Kind::Skates => m.skates(paint, self.riding),
+        }
+        if self.riding && self.detail && self.kind.enclosed() {
+            m.cabin(self.kind);
         }
         m
     }
@@ -162,6 +166,10 @@ impl Model {
     /// Horizontal rings. Corners of the roof, tank and lamp housings are
     /// rounded in plan as well as tapered between successive stations.
     fn loft(&mut self, sections: &[[f32; 5]], skin: Enamel) {
+        self.loft_at(0., sections, skin);
+    }
+
+    fn loft_at(&mut self, centre: f32, sections: &[[f32; 5]], skin: Enamel) {
         let n = if self.near { 4 } else { 1 };
         let section = |[x, y, length, width, r]: [f32; 5]| {
             let r = r.min(width).min(length);
@@ -170,7 +178,11 @@ impl Model {
                 let (sx, sz) = [(1., 1.), (-1., 1.), (-1., -1.), (1., -1.)][i];
                 for j in 0..=n {
                     let (s, c) = (FRAC_PI_2 * (i as f32 + j as f32 / n as f32)).sin_cos();
-                    ring.push([x + sx * (length - r) + c * r, y, sz * (width - r) + s * r]);
+                    ring.push([
+                        x + sx * (length - r) + c * r,
+                        y,
+                        centre + sz * (width - r) + s * r,
+                    ]);
                 }
             }
             ring.reverse();
@@ -432,6 +444,13 @@ impl Ride {
             driver_eye as u8 as f32,
             0.,
         ];
+        if occupied && kind.enclosed() {
+            u[3][..3].copy_from_slice(&cabin::wheel_centre(kind));
+            u[3][3] = -self.turn * 7.4;
+            u[4][..3].copy_from_slice(&cabin::speedometer(kind));
+            u[4][3] = (self.speed.abs() / 16.).min(1.) * 4.356 - 2.178;
+            u[2][3] = f32::from(self.speed < -0.12);
+        }
         if occupied && kind == Kind::Skates {
             u[4][..3].copy_from_slice(&self.stride(1.));
             u[5][..3].copy_from_slice(&self.stride(-1.));

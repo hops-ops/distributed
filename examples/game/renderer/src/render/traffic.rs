@@ -77,6 +77,7 @@ pub(super) struct Street {
     acoustic: [(Drive, Vector3, f32); sound::ROAD_SLOTS],
     pub current: Drive,
     pub name: Option<&'static str>,
+    pub seam: bool,
     pub stats: [u32; 6],
     pub manual: f64,
     saved: Option<(f64, f64)>,
@@ -247,6 +248,15 @@ impl Inner {
         let drive = me.map_or(Drive(0), |f| f.drive);
         let speed = me.map_or(0., |f| f.vx.hypot(f.vy)) as f64;
         self.street.name = drive.kind().map(Kind::name);
+        self.street.seam = local.is_some_and(|e| {
+            drive.kind().is_some()
+                && !game_sim::mobpit::street::Vehicle {
+                    drive,
+                    x: e.x,
+                    y: e.y,
+                }
+                .can_park()
+        });
         if self.street.name.is_none() {
             if let Some(e) = local {
                 self.street.name = self
