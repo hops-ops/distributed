@@ -6,6 +6,49 @@ import { alignWithDoorway, openPit, startBrowserPit } from './helpers/webgpu-bro
 // Keep the framebuffer small on software GPUs.
 const viewport = { width: 640, height: 360 };
 
+test('WebGPU uses the next terrain strip when ready and crosses without a worker', { timeout: 150_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		for (const blocked of [false, true]) {
+			const { page, errors } = await openPit(h, 'webgpu', 'TerrainBrowser', 'pit.23.-6', {}, async page => {
+				if (blocked) await page.route('**/mobpit/terrain-worker.ts*', route => route.abort());
+			}, { viewport });
+			await page.waitForFunction(() => {
+				const g = window.mobpit;
+				const stats = g.preparation();
+				return g.pit.arrival.snapshot()?.status === 'playable' && (stats.unavailable || stats.ready === 20);
+			});
+			const prepared = () => page.evaluate(() => window.mobpit.preparation());
+			const before = await prepared();
+			assert.equal(before.unavailable, blocked);
+			await alignWithDoorway(page);
+			await page.keyboard.down('KeyD');
+			try {
+				await page.waitForFunction(() => {
+					const { pit, renderer } = window.mobpit;
+					return pit.room() === 'pit.24.-6' && pit.client.predictor.active
+						&& pit.arrival.snapshot()?.status === 'playable' && renderer.triangles() > 0;
+				});
+			} finally {
+				await page.keyboard.up('KeyD');
+			}
+			const crossed = await prepared();
+			assert.equal(crossed.staged - before.staged, blocked ? 0 : 5);
+			assert.ok(crossed.resident <= 25 && crossed.retained <= 20);
+			if (!blocked) {
+				await page.evaluate(() => window.mobpit.remountRenderer());
+				await page.waitForFunction(() => window.mobpit.renderer?.triangles() > 0);
+				const recovered = await prepared();
+				assert.equal(recovered.reused - crossed.reused, crossed.resident);
+			}
+			assert.deepEqual(errors, []);
+			await page.close();
+		}
+	} finally {
+		await h.stop();
+	}
+});
+
 test('the room worker reuses cached terrain across reload and handoff', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {

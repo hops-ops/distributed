@@ -38,6 +38,7 @@ import {
 	type PitInput
 } from '#mobpit';
 import { avatarIndex, avatarLoader, avatarPreparation, type AvatarBindings } from './avatars.ts';
+import { prepareTerrain } from './terrain-preparation.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { itemName, read, wearing, type Catalog } from './outfit.ts';
 import { rarity, readyFrame } from './encounter.ts';
@@ -99,6 +100,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
 	setFramePixels(pixels: number): void;
+	stageTerrain?(seed: number, x: number, y: number, heights: Float32Array): boolean;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
 	lodCounts(): Uint32Array;
 	habitatRooms(): number;
@@ -300,10 +302,15 @@ async function loadRenderer() {
 		throw new Error(`WebGPU renderer failed to load: ${String(error)}`);
 	}
 	try {
+		const terrain = glue.rendererModule && !inputEvents.signal.aborted
+			? prepareTerrain({ gluePath, module: glue.rendererModule() }, inputEvents.signal)
+			: undefined;
+		const start = parseRoom(forcedZone ?? DEFAULT_ZONE);
+		if (start) terrain?.prime({ seed: PIT_WORLD.defaultSeed, x: start[0], y: start[1] });
 		const prepare = avatarPreparation(glue, gluePath, inputEvents.signal);
 		const loadAvatars = avatarLoader(inputEvents.signal, () => activeView, prepare);
 		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
-		return { step: glue.pitStepFields, view, glue, loadAvatars };
+		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
 		try {
@@ -511,15 +518,15 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 const { api, pitApi, connection, hudOptions, join } = pitSession(name);
 
 void loadRenderer()
-	.then(({ step, view, glue, loadAvatars }) => {
-		activeView = view;
+	.then(mounted => {
+		activeView = mounted.view;
 		observeRenderer();
 		if (stopped) releaseRenderer();
-		else start(step, view, glue, loadAvatars);
+		else start(mounted);
 	})
 	.catch(recover);
 
-function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: RendererGlue, loadAvatars: ReturnType<typeof avatarLoader>): void {
+function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<ReturnType<typeof loadRenderer>>): void {
 	let view = initial;
 	let avatarsReady = loadAvatars(view);
 	let remounting: { camera: number[]; effects: number[] } | undefined;
@@ -1001,6 +1008,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const at = here === undefined ? undefined : parseRoom(here);
 		const seed = hello?.seed ?? PIT_WORLD.defaultSeed;
 		if (at !== undefined) {
+			terrain?.supply(view, seed, at[0], at[1]);
 			view.setFocus(seed, at[0], at[1]);
 			if (pit.pures.loaded() && (here !== lastRoom || seed !== lastSeed || roomLayout === undefined)) {
 				roomLayout = pit.pures.pitRoom({ seed, x: at[0], y: at[1] });
@@ -1421,6 +1429,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		get renderer() { return activeView; },
 		firearms: arms.diagnostics,
 		synth6k: () => synth6kTelemetry(),
+		preparation: () => terrain?.stats(),
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
 		async remountRenderer() {
@@ -1435,6 +1444,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
 			try {
 				if (stopped) return;
+				terrain?.prime();
 				view.dispose();
 				releaseRenderer();
 				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);

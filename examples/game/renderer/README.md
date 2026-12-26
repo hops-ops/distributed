@@ -84,7 +84,14 @@ Z (`-game_y`). Rooms share a two-metre simulation overlap, while drawn terrain
 and walls end at the room edges. The 5×5 renderer window maintains a floating
 origin and defers expensive non-urgent uploads. At a gate the outer row begins
 80 m away and streams into view as the player moves. Nearby terrain remains
-resident through the handoff. See [room_window.rs](src/room_window.rs).
+resident through the handoff. A worker uses the same compiled Wasm module
+to prepare height samples during GPU startup and then along the four edges.
+The client retains up to 25 grids for device recovery and 20 for crossings.
+Only ready samples for the exact world seed and room coordinates are passed
+to the renderer. It generates missing terrain synchronously and keeps one
+window of staged or recently evicted grids for quick reversals. See
+[room_window.rs](src/room_window.rs) and
+[terrain-preparation.ts](../client/src/mobpit/terrain-preparation.ts).
 
 ### Vesper players
 

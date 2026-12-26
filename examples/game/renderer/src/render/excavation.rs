@@ -201,6 +201,9 @@ impl RoomChunk {
             .as_ref()
             .map(|c| (&self.context, &self.layout, c));
         let mut floor = mesh_from_terrain(&self.terrain, habitat, &self.cuts, &self.dry)?;
+        // Both the floor and the grid water sheet change bounds and can
+        // change index counts. Never trim the new basin with a retired node.
+        self.static_surfaces.clear();
         if let Some(env) = env {
             water::set_ground_phase(&mut floor, &self.context)?;
             let bed = self.dry.water_bed(&self.terrain);
@@ -226,7 +229,7 @@ impl RoomChunk {
                 let handle = gpu
                     .spawn_with_material(
                         self.root,
-                        geometry,
+                        Arc::clone(&geometry),
                         Arc::clone(&grid.surface),
                         Default::default(),
                     )
@@ -234,9 +237,11 @@ impl RoomChunk {
                 let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
                 node.render_order = -2;
                 node.name = "Basin".into();
+                self.static_surfaces.push(clip::Surface::new(handle, &geometry));
                 self.basin = Some(handle);
             }
         }
+        self.static_surfaces.push(clip::Surface::new(node, &floor));
         let node = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
         if let NodeKind::Mesh(mesh) = &mut node.kind {
             mesh.geometry = Arc::new(floor);

@@ -37,6 +37,7 @@ mod atmosphere;
 mod audio;
 mod avatar;
 mod cascade;
+mod clip;
 mod fitting;
 mod raptor;
 pub(crate) use cascade::static_cliff;
@@ -77,7 +78,7 @@ mod water;
 mod wildfire;
 mod wood;
 use crate::habitat;
-use crate::room_window::{self, RoomWindow, StreamBudget, CITY_REACH, HABITAT_REACH};
+use crate::room_window::{self, RoomWindow, StreamBudget, TerrainCache, CITY_REACH, HABITAT_REACH};
 use crate::step::step_components;
 use crate::terrain_mesh::visible_terrain;
 use crate::wall_layout::wall_pieces;
@@ -88,6 +89,18 @@ const EYE: f64 = 1.6;
 #[wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
+}
+
+/// Asset and terrain workers instantiate the same compiled module.
+#[wasm_bindgen(js_name = rendererModule)]
+pub fn renderer_module() -> JsValue {
+    wasm_bindgen::module()
+}
+
+/// Visual preparation only. Movement and collision keep their own terrain.
+#[wasm_bindgen(js_name = terrainSamples)]
+pub fn terrain_samples(seed: u32, x: i32, y: i32) -> Vec<f32> {
+    terrain(&PitRoomContext { seed, x, y }).heights
 }
 
 /// One predicted tick. State is `x y vx vy dash cd z vz air buf held ambient travel drive`.
@@ -227,6 +240,15 @@ impl PitRenderer {
         );
         inner.distance = radius.clamp(inner.min_orbit(), 60.0);
         inner.orbit_pending = Vector3::ZERO;
+    }
+
+    /// Stage a completed worker job without waiting for any other room.
+    #[wasm_bindgen(js_name = stageTerrain)]
+    pub fn stage_terrain(&self, seed: u32, x: i32, y: i32, heights: Vec<f32>) -> bool {
+        self.inner
+            .borrow_mut()
+            .terrain_cache
+            .stage((seed, x, y), heights)
     }
 
     /// # Errors
@@ -1032,7 +1054,13 @@ impl PitRenderer {
                     .or(geometry.instance_count)
                     .or_else(|| inner.environment.as_ref()?.grass.candidates(geometry))
                     .unwrap_or(1);
-                Some(geometry.draw_count() / 3 * instances as usize)
+                let mut count = geometry.draw_count();
+                if let Some(range) = node.draw_range {
+                    count = count
+                        .saturating_sub(range.start)
+                        .min(range.count.unwrap_or(count));
+                }
+                Some(count / 3 * instances as usize)
             })
             .sum()
     }
@@ -1270,6 +1298,7 @@ struct RoomChunk {
     settlement: Option<crate::architecture::SettlementPlan>,
     landscape: Option<Object3D>,
     surface: Option<crate::hydrology::Water>,
+    static_surfaces: Vec<clip::Surface>,
     hearths: fire::Hearths,
     vents: Vec<magma::Cut>,
     /// Light from a black hole, a crystal hollow or the lamps of the temple.
@@ -1949,6 +1978,7 @@ struct Inner {
     news: HashMap<(i32, i32), ruin::News>,
     told: game_sim::mobpit::ruin::PiecesReport,
     pending_rooms: Vec<(i32, i32)>,
+    terrain_cache: TerrainCache,
     bodies: HashMap<String, Body>,
     avatars: Option<Rc<avatar::Models>>,
     focus: Option<(u32, i32, i32)>,
@@ -2067,6 +2097,7 @@ impl Inner {
             told: Default::default(),
             rooms: HashMap::new(),
             pending_rooms: Vec::new(),
+            terrain_cache: TerrainCache::default(),
             bodies: HashMap::new(),
             avatars: None,
             focus: None,
@@ -2175,8 +2206,16 @@ impl Inner {
                 !wanted.contains(room) || old.is_some_and(|(previous, _, _)| seed != previous)
             })
             .collect();
+        let crossing =
+            old.is_some_and(|(s, a, b)| s == seed && a.abs_diff(x).max(b.abs_diff(y)) == 1);
         for room in stale {
             if let Some(chunk) = self.rooms.remove(&room) {
+                // Cache the original bed only. A returning room reapplies
+                // the current cuts and must never excavate the same layer twice.
+                if crossing {
+                    self.terrain_cache
+                        .remember((seed, room.0, room.1), chunk.original.unwrap_or(chunk.terrain));
+                }
                 self.gpu
                     .scene_mut()
                     .dispose(chunk.root)
@@ -2327,7 +2366,10 @@ impl Inner {
     fn build_room(&mut self, seed: u32, x: i32, y: i32) -> Result<RoomChunk, String> {
         let ctx = PitRoomContext { seed, x, y };
         let layout = pit_room(&ctx);
-        let ground = terrain(&ctx);
+        let ground = self
+            .terrain_cache
+            .take((seed, x, y))
+            .unwrap_or_else(|| terrain(&ctx));
         let root = self.gpu.scene_mut().insert(NodeKind::Group);
         {
             let node = self
@@ -2342,16 +2384,8 @@ impl Inner {
             .environment
             .as_ref()
             .map(|_| game_sim::mobpit::drainage::coast(seed, (x, y)));
+        let mut static_surfaces = Vec::with_capacity(2);
         let cuts = game_sim::mobpit::earth::Excavation::default();
-        let mut floor = mesh_from_terrain(
-            &ground,
-            coast.as_ref().map(|c| (&ctx, &layout, c)),
-            &cuts,
-            &Default::default(),
-        )?;
-        if self.environment.is_some() {
-            water::set_ground_phase(&mut floor, &ctx)?;
-        }
         let biome = BIOMES
             .get(usize::from(layout.biome))
             .copied()
@@ -2373,8 +2407,14 @@ impl Inner {
         if let Some(env) = self.environment.as_ref().filter(|_| temple) {
             env.temple.halls(&mut self.gpu, root, &ctx)?;
         } else {
+            let mut floor = mesh_from_terrain(&ground, coast.as_ref().map(|c| (&ctx, &layout, c)), &cuts, &Default::default())?;
+            if self.environment.is_some() {
+                water::set_ground_phase(&mut floor, &ctx)?;
+            }
+            let floor = Arc::new(floor);
             let ground_node =
-                self.spawn_material(root, Arc::new(floor), material, Pose::default())?;
+                self.spawn_material(root, Arc::clone(&floor), material, Pose::default())?;
+            static_surfaces.push(clip::Surface::new(ground_node, &floor));
             floor_node = Some(ground_node);
             let node = self
                 .gpu
@@ -2394,7 +2434,9 @@ impl Inner {
             if !sheet.indices.is_empty() {
                 let geometry = Arc::new(water::WaterRenderer::grid_geometry(sheet)?);
                 let material = Arc::clone(&grid.surface);
-                let handle = self.spawn_material(root, geometry, material, Pose::default())?;
+                let handle =
+                    self.spawn_material(root, Arc::clone(&geometry), material, Pose::default())?;
+                static_surfaces.push(clip::Surface::new(handle, &geometry));
                 let node = self
                     .gpu
                     .scene_mut()
@@ -2591,6 +2633,7 @@ impl Inner {
             context: ctx,
             landscape: None,
             surface: None,
+            static_surfaces,
             hearths: fire::Hearths::default(),
             vents: Vec::new(),
             beacons: Vec::new(),
@@ -3754,28 +3797,31 @@ impl Inner {
             self.rooms.insert((rx, ry), chunk);
         }
         let stones = self.stones();
-        let place = |gpu: &GpuApp, node| gpu.scene().get(node).map(|n| n.position);
-        let eye = place(&self.gpu, self.camera).map_err(|e| e.to_string())?;
+        let camera = clip::View::new(&self.gpu)?;
+        let eye = camera.eye;
         for room in self.rooms.values_mut() {
+            let root = self
+                .gpu
+                .scene()
+                .get(room.root)
+                .map_err(|e| e.to_string())?
+                .position;
+            for surface in &room.static_surfaces {
+                surface.trim(&mut self.gpu, &camera.frustum, root)?;
+            }
             if let Some(wall) = &mut room.ruin {
-                let mut eye = eye - place(&self.gpu, room.root).map_err(|e| e.to_string())?;
+                let mut eye = eye - root;
                 eye.z = -eye.z;
                 wall.mend(&mut self.gpu, room.root, &stones, eye)?;
             }
         }
-        self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32)?;
+        self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32, &camera)?;
         if let Some(grid) = &mut self.grid {
             grid.advance(&self.gpu, dt_ms, self.sky)?;
         }
         if let Some(env) = &mut self.environment {
             env.dust.settle(&mut self.gpu, env.time);
             if let Some(origin) = self.focus {
-                let eye = self
-                    .gpu
-                    .scene()
-                    .get(self.camera)
-                    .map_err(|e| e.to_string())?
-                    .position;
                 let current = self.rooms.get(&(origin.1, origin.2));
                 let column = self.clock.submerged(&self.rooms, origin, eye);
                 env.set_underwater(column);
@@ -3889,6 +3935,7 @@ impl Inner {
             )?;
             env.grass.advance(
                 &mut self.gpu,
+                &camera,
                 &mut self.rooms,
                 self.follow,
                 (dt_ms * 0.001).clamp(0., 0.1) as f32,
@@ -3910,12 +3957,6 @@ impl Inner {
                 exposure,
                 &mut self.rooms,
             )?;
-            let eye = self
-                .gpu
-                .scene()
-                .get(self.camera)
-                .map_err(|e| e.to_string())?
-                .position;
             if let Some(origin) = self.focus {
                 // The camera column was resolved against the current uploaded
                 // wave frame by Environment::advance. The underside and
@@ -3963,17 +4004,11 @@ impl Inner {
                 (dt_ms * 0.001).clamp(0., 0.1) as f32,
             )?;
         }
-        let camera_position = self
-            .gpu
-            .scene_mut()
-            .get(self.camera)
-            .map_err(|err| err.to_string())?
-            .position;
         for body in self.bodies.values() {
             if let Some((bar, _)) = body.bar {
                 self.gpu
                     .scene_mut()
-                    .look_at(bar, camera_position)
+                    .look_at(bar, eye)
                     .map_err(|err| err.to_string())?;
             }
         }
@@ -4058,30 +4093,13 @@ impl Inner {
             self.gpu.dispose(group).map_err(|err| err.to_string())?;
         }
         result?;
-        // three-rs has updated matrix_world for this exact frame. Share it
-        // across labels, triangle sampling and the next actor culling pass.
-        let node = self
-            .gpu
-            .scene()
-            .get(self.camera)
-            .map_err(|e| e.to_string())?;
-        if let NodeKind::Camera(Camera::Perspective(camera)) = &node.kind {
-            self.view_projection = Some(
-                camera.projection_matrix().map_err(|e| e.to_string())?
-                    * node.matrix_world.inverse(),
-            );
-        }
+        self.view_projection = Some(camera.projection);
         self.frames = self.gpu.frames();
         Ok(())
     }
 
-    fn update_lods(&mut self, dt: f32) -> Result<(), String> {
-        let eye = self
-            .gpu
-            .scene_mut()
-            .get(self.camera)
-            .map_err(|err| err.to_string())?
-            .position;
+    fn update_lods(&mut self, dt: f32, camera: &clip::View) -> Result<(), String> {
+        let eye = camera.eye;
         self.lod_counts = [0; 3];
         let swimmer = if matches!(
             self.clock.travel,
@@ -4223,6 +4241,7 @@ impl Inner {
         } else if let Some(props) = &mut self.grid_props {
             props.update(
                 &mut self.gpu,
+                camera,
                 &mut self.rooms,
                 self.lod,
                 &mut self.lod_counts,

@@ -3,10 +3,7 @@
 use super::*;
 use crate::habitat::grass::{slot, HALF_DIAGONAL, PAGE_BYTES, WIDTH};
 use crate::room_window::MAX_ROOMS;
-use distributed_game_three::three_rs_wasm::{
-    compute::ComputeKernel,
-    math::{Matrix4, Sphere},
-};
+use distributed_game_three::three_rs_wasm::{compute::ComputeKernel, math::Sphere};
 use distributed_game_world::grass::{
     contact::{Contact, Imprint, SIZE, STEP},
     spike::{Form, Spike},
@@ -473,6 +470,7 @@ impl Grass {
     pub fn advance(
         &mut self,
         gpu: &mut GpuApp,
+        camera: &clip::View,
         rooms: &mut HashMap<(i32, i32), RoomChunk>,
         focus: Vector3,
         dt: f32,
@@ -492,17 +490,8 @@ impl Grass {
             }
             return Ok(());
         }
-        let camera = gpu
-            .scene()
-            .get(gpu.camera_node())
-            .map_err(|e| e.to_string())?;
-        let NodeKind::Camera(Camera::Perspective(lens)) = &camera.kind else {
-            return Ok(());
-        };
-        let eye = camera.position;
-        let view = Matrix4::from_rotation_translation(camera.quaternion, eye).inverse();
-        let frustum =
-            Frustum::from_projection(lens.projection_matrix().map_err(|e| e.to_string())? * view);
+        let eye = camera.eye;
+        let frustum = &camera.frustum;
         for (dst, plane) in header[SIDES_OFFSET..ROOMS_OFFSET]
             .as_chunks_mut::<16>()
             .0
@@ -591,7 +580,7 @@ impl Grass {
                 &game_sim::grid::mix(room.context.seed, 0x6752, rx, ry).to_le_bytes(),
             );
             header[i + 36..i + 40].copy_from_slice(&u32::from(self.form).to_le_bytes());
-            self.dispatch_list(curve, eye, &frustum, room, page, origin);
+            self.dispatch_list(curve, eye, frustum, room, page, origin);
         }
         // Retire spent discs first if every room attacks in one frame.
         if self.warnings.len() > WARNINGS {

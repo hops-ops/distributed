@@ -126,7 +126,7 @@ test('avatar expansion overlaps mount, releases its worker and retains a local f
 		const models = { install: t.mock.fn(), free: t.mock.fn() };
 		const prepareAvatars = t.mock.fn(async () => models);
 		const prepareExpandedAvatars = t.mock.fn(async () => models);
-		const prepare = avatarPreparation({ avatarModule: () => module, prepareAvatars, prepareExpandedAvatars },
+		const prepare = avatarPreparation({ rendererModule: () => module, prepareAvatars, prepareExpandedAvatars },
 			'https://demo.invalid/renderer.js', controller.signal);
 		const load = avatarLoader(controller.signal, () => view, prepare);
 		await new Promise(setImmediate);
