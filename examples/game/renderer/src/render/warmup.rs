@@ -71,6 +71,7 @@ impl Environment {
             .air
             .iter()
             .map(|&id| (id, &card))
+            .chain(std::iter::once((self.water.spray_node(), &card)))
             .chain(self.surf.batches().map(|id| (id, &sheet)))
             .chain(self.grass.batches.first().map(|&id| (id, &sheet)))
         {

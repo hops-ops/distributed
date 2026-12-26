@@ -6,7 +6,7 @@ use distributed_game_world::water::interaction::{SplashKind, Splashes, MAX_SPLAS
 const RECORD_BYTES: usize = 48;
 
 pub(super) struct Spray {
-    node: Object3D,
+    pub(super) node: Object3D,
     buffer: GpuBuffer,
     bytes: Vec<u8>,
 }

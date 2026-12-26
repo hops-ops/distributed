@@ -166,6 +166,10 @@ pub(super) struct WaterRenderer {
 }
 
 impl WaterRenderer {
+    pub(super) fn spray_node(&self) -> Object3D {
+        self.spray.node
+    }
+
     pub async fn new(
         gpu: &mut GpuApp,
         field: &GpuBuffer,
