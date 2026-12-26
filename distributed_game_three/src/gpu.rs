@@ -85,6 +85,7 @@ impl From<Transform> for Pose {
 /// Mounted WebGPU renderer. Games keep one of these for the page lifetime.
 pub struct GpuApp {
     canvas: HtmlCanvasElement,
+    max_pixels: Option<u32>,
     renderer: Renderer,
     surface: wgpu::Surface<'static>,
     configuration: wgpu::SurfaceConfiguration,
@@ -115,9 +116,23 @@ impl GpuApp {
         canvas: HtmlCanvasElement,
         config: RendererConfig,
     ) -> Result<Self, GpuError> {
+        Self::mount_with_pixel_limit(canvas, config, None).await
+    }
+
+    /// Mount with an optional backing pixel ceiling. CSS dimensions, input
+    /// coordinates and camera projection still span the full visible canvas.
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::mount`].
+    pub async fn mount_with_pixel_limit(
+        canvas: HtmlCanvasElement,
+        config: RendererConfig,
+        max_pixels: Option<u32>,
+    ) -> Result<Self, GpuError> {
         config.validate().map_err(|err| GpuError(err.to_string()))?;
         console_error_panic_hook::set_once();
-        let (width, height) = pixel_size(&canvas);
+        let (width, height) = pixel_size(&canvas, max_pixels);
         canvas.set_width(width);
         canvas.set_height(height);
         let renderer = Renderer::new().await.map_err(|err| {
@@ -197,6 +212,7 @@ impl GpuApp {
         let follow = camera.follow();
         Ok(Self {
             canvas,
+            max_pixels,
             renderer,
             surface,
             configuration,
@@ -499,6 +515,12 @@ impl GpuApp {
             .map_err(|err| GpuError(err.to_string()))
     }
 
+    /// Adjust the backing resolution on the next resize or present.
+    /// Pass `None` to follow the full display density again.
+    pub fn set_pixel_limit(&mut self, max_pixels: Option<u32>) {
+        self.max_pixels = max_pixels;
+    }
+
     /// Match the drawing buffer to the canvas CSS size.
     ///
     /// # Errors
@@ -620,7 +642,7 @@ impl GpuApp {
     }
 
     fn resize(&mut self) -> Result<(), GpuError> {
-        let (width, height) = pixel_size(&self.canvas);
+        let (width, height) = pixel_size(&self.canvas, self.max_pixels);
         if width == self.configuration.width && height == self.configuration.height {
             return Ok(());
         }
@@ -972,17 +994,19 @@ fn adapter_label(adapter: &wgpu::Adapter) -> String {
     )
 }
 
-fn pixel_size(canvas: &HtmlCanvasElement) -> (u32, u32) {
+fn pixel_size(canvas: &HtmlCanvasElement, max_pixels: Option<u32>) -> (u32, u32) {
     let ratio = web_sys::window()
         .map(|window| window.device_pixel_ratio())
         .unwrap_or(1.0);
-    let width = ((canvas.client_width().max(1) as f64) * ratio)
-        .round()
-        .max(1.0) as u32;
-    let height = ((canvas.client_height().max(1) as f64) * ratio)
-        .round()
-        .max(1.0) as u32;
-    (width, height)
+    crate::config::canvas_size(
+        [
+            canvas.client_width().max(1) as u32,
+            canvas.client_height().max(1) as u32,
+        ],
+        ratio,
+        max_pixels,
+    )
+    .into()
 }
 
 fn to_three(v: Vec3) -> Vector3 {

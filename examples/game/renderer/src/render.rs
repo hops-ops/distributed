@@ -764,6 +764,16 @@ impl PitRenderer {
         frame
     }
 
+    /// Apply the page's pacing budget to the backing buffer. Camera and
+    /// marker coordinates continue to use CSS pixels at every budget.
+    #[wasm_bindgen(js_name = setFramePixels)]
+    pub fn set_frame_pixels(&self, pixels: u32) {
+        self.inner
+            .borrow_mut()
+            .gpu
+            .set_pixel_limit(Some(pixels.max(1)));
+    }
+
     #[wasm_bindgen(js_name = setReducedMotion)]
     pub fn set_reduced_motion(&self, reduced: bool) {
         let mut inner = self.inner.borrow_mut();
@@ -1894,7 +1904,7 @@ impl Inner {
             orbit_distance: 20.0,
             ..RendererConfig::default()
         };
-        let mut gpu = GpuApp::mount(canvas, config)
+        let mut gpu = GpuApp::mount_with_pixel_limit(canvas, config, habitats.then_some(2_304_000))
             .await
             .map_err(|err| err.to_string())?;
         let avatar_program = avatar::Programs::new(&gpu, habitats).await?;

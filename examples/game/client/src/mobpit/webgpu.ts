@@ -12,6 +12,7 @@
  * `tsc` and the default Vite build do not require it, and so Vite dev does
  * not try to transform a file under `public/`.
  */
+import { FramePacing } from './frame-pacing.ts';
 import { InputPacer, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
 import {
@@ -86,6 +87,7 @@ type PitView = HabitatRenderer & PiecesView & {
 	project(x: number, up: number, y: number): Float64Array;
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
+	setFramePixels(pixels: number): void;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
 	lodCounts(): Uint32Array;
 	habitatRooms(): number;
@@ -872,15 +874,15 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	let last = performance.now();
 	let lastTriangleSample = 0;
-	let pendingFrame: RendererDevice | undefined;
+	let pacing = new FramePacing();
+	let pixels = 0;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
-		// A software adapter can stall the main thread if we keep submitting
-		// while it is still drawing. Keep sampling controls at the network
-		// rate, but measure render time from the last frame we actually drew.
-		if (pendingFrame && pendingFrame === activeDevice) {
-			commandFrames.update(now, sendCommandFrame);
-			return;
+		commandFrames.update(now, sendCommandFrame);
+		if (!pacing.canRender(activeDevice)) return;
+		if (habitats && pixels !== pacing.pixels) {
+			pixels = pacing.pixels;
+			view.setFramePixels(pixels);
 		}
 		const elapsedMs = Math.max(0, now - last);
 		const dt = Math.min(elapsedMs, 50) / 1000;
@@ -893,7 +895,6 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				view.look((stick.x * STICK_YAW * dt) / LOOK_PX.orbit, (-stick.y * STICK_PITCH * dt) / LOOK_PX.orbit);
 			}
 		}
-		commandFrames.update(now, sendCommandFrame);
 		const here = pit.room();
 		const hello = pit.hello();
 		// Establish the first camera origin at the actual destination. Rebasing
@@ -1143,16 +1144,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		);
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
-		const device = activeDevice;
-		if (device?.adapterInfo?.isFallbackAdapter) {
-			pendingFrame = device;
-			const release = () => {
-				if (pendingFrame === device) pendingFrame = undefined;
-			};
-			// Device loss is handled by observeRenderer. A completion from an
-			// old device must leave the replacement's frame alone.
-			void device.queue.onSubmittedWorkDone().then(release, release);
-		}
+		pacing.submitted();
 		if (arrival?.status === 'pending') {
 			pit.reportArrivalFrame({
 				attempt: arrival.id,
@@ -1236,6 +1228,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				}
 			}
 		}
+		if (debug) {
+			const { inFlight, latency, skipped } = pacing.stats();
+			hud.row('GPU queue', `${canvas.width}×${canvas.height} · ${inFlight} in flight · ${latency.toFixed(1)} ms · ${skipped} deferred`);
+		}
 		hud.row('Frame CPU', `entities ${loopTime.toFixed(2)} ms · render ${renderTime.toFixed(2)} ms`);
 		hud.row('Ghost gap', ghostGap === undefined ? '—' : `${ghostGap.toFixed(2)} m`);
 		const neighbours = [...pit.neighbours().values()];
@@ -1308,6 +1304,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				view.setLod(lodOn);
 				if (!field) view.setReducedMotion(reduceMotion.matches);
 				observeRenderer();
+				pacing = new FramePacing();
+				pixels = 0;
 				avatarsReady = loadAvatars(view);
 				living?.invalidate();
 				prepareMaterials(view);
@@ -1320,6 +1318,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			return view.info();
 		},
 		feel: () => ({
+			pacing: pacing.stats(),
 			trauma: trauma.value,
 			world: living?.read(),
 			hitStops: [...health.values()].filter((h) => h.stopUntil > performance.now()).length,
