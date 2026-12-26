@@ -1,0 +1,262 @@
+//! Where a piece belongs, how large it is and which form it has, and the voxels
+//! that it is made of.
+use super::{Material, CELL, MOST, V3};
+
+/// How a block of voxels is bent into the shape of a piece. All of it is on a
+/// cube from 0 to 1, whatever the size of the piece.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Form {
+    Block,
+    /// A stone of an arch: at its foot it is this part of its width along x.
+    Wedge(f32),
+    /// Round about z, like a drum of a column, a capital or a chimney pot.
+    Round {
+        /// Its radius at some heights, from 0 to 1 both, the lowest first.
+        profile: &'static [[f32; 2]],
+        /// How many flutes run up its side.
+        flutes: u8,
+    },
+}
+
+/// As wide everywhere.
+pub static DRUM: [[f32; 2]; 2] = [[0., 1.], [1., 1.]];
+
+impl Form {
+    /// How wide something round is at a height.
+    fn wide(profile: &[[f32; 2]], z: f32) -> f32 {
+        let above = profile.iter().position(|p| p[0] >= z);
+        match above {
+            Some(0) => profile[0][1],
+            Some(i) => {
+                let ([z0, r0], [z1, r1]) = (profile[i - 1], profile[i]);
+                r0 + (r1 - r0) * (z - z0) / (z1 - z0).max(1e-6)
+            }
+            None => profile.last().map_or(1., |p| p[1]),
+        }
+    }
+
+    pub fn bend(&self, [x, y, z]: V3) -> V3 {
+        match *self {
+            Self::Block => [x, y, z],
+            Self::Wedge(foot) => [0.5 + (x - 0.5) * (foot + (1. - foot) * z), y, z],
+            Self::Round { profile, .. } => {
+                // The square becomes a disc, its rim the circle.
+                let r = 0.5 * Self::wide(profile, z);
+                let (u, v) = (2. * x - 1., 2. * y - 1.);
+                [
+                    0.5 + r * u * (1. - 0.5 * v * v).max(0.).sqrt(),
+                    0.5 + r * v * (1. - 0.5 * u * u).max(0.).sqrt(),
+                    z,
+                ]
+            }
+        }
+    }
+
+    /// Where [`Form::bend`] took a point from.
+    pub fn unbend(&self, [x, y, z]: V3) -> V3 {
+        match *self {
+            Self::Block => [x, y, z],
+            Self::Wedge(foot) => [0.5 + (x - 0.5) / (foot + (1. - foot) * z).max(1e-3), y, z],
+            Self::Round { profile, .. } => {
+                let r = 0.5 * Self::wide(profile, z).max(1e-3);
+                let (x, y) = ((x - 0.5) / r, (y - 0.5) / r);
+                // Outside of the circle it stays outside.
+                let far = (x * x + y * y).sqrt();
+                let over = far.max(1.);
+                let (x, y) = (x / over, y / over);
+                let root = |v: f32| v.max(0.).sqrt();
+                let twice = std::f32::consts::SQRT_2 * 2.;
+                let side = |a: f32, b: f32| {
+                    let c = 2. + a * a - b * b;
+                    0.5 * (root(c + twice * a) - root(c - twice * a)) * over
+                };
+                [0.5 + 0.5 * side(x, y), 0.5 + 0.5 * side(y, x), z]
+            }
+        }
+    }
+
+    /// Which part of its box it fills.
+    fn fills(&self) -> f32 {
+        match *self {
+            Self::Block => 1.,
+            Self::Wedge(foot) => 0.5 * (1. + foot),
+            Self::Round { profile, .. } => {
+                let round = |i: i32| Self::wide(profile, (i as f32 + 0.5) / 16.).powi(2);
+                std::f32::consts::FRAC_PI_4 * (0..16).map(round).sum::<f32>() / 16.
+            }
+        }
+    }
+}
+
+/// Where a piece belongs, on a lattice of millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seat {
+    /// Which of [`Plan::frames`](super::Plan::frames).
+    pub frame: u16,
+    /// Its lower corner (mm).
+    pub at: [i16; 3],
+    /// With its share of the joints around it (mm).
+    pub size: [i16; 3],
+    /// How many voxels it has along each side.
+    pub grid: [u8; 3],
+    pub form: Form,
+    pub material: Material,
+    /// 0 is bare. What the others are is up to the material.
+    pub paint: u8,
+    /// The voxels of a whole piece. A stone can be cut to fit under a roof.
+    pub cells: Cells,
+}
+
+impl Seat {
+    /// A block, on the first lattice, with voxels as its material has them.
+    pub fn new(at: [i16; 3], size: [i16; 3], material: Material) -> Self {
+        let [across, along] = material.traits().voxel;
+        let long = (0..3).max_by_key(|&k| size[k]).unwrap_or(0);
+        let mut target: V3 =
+            std::array::from_fn(|k| f32::from(if k == long { along } else { across }));
+        // Larger ones where there are the most, if there would be too many.
+        let grid = loop {
+            let grid: V3 =
+                std::array::from_fn(|k| (f32::from(size[k]) / target[k]).round().max(1.));
+            if grid.iter().product::<f32>() <= MOST as f32 && grid.iter().all(|&n| n < 256.) {
+                break grid.map(|n| n as u8);
+            }
+            let most = (0..3).max_by(|&a, &b| grid[a].total_cmp(&grid[b]));
+            target[most.unwrap_or(long)] *= 1.05;
+        };
+        Self::of(at, size, grid, material)
+    }
+
+    /// A block with this many voxels.
+    pub fn of(at: [i16; 3], size: [i16; 3], grid: [u8; 3], material: Material) -> Self {
+        Self {
+            frame: 0,
+            at,
+            size,
+            grid,
+            form: Form::Block,
+            material,
+            paint: 0,
+            cells: Cells::full(grid.iter().map(|&n| usize::from(n)).product()),
+        }
+    }
+
+    /// A rough stone or an old timber: place and size in voxels of [`CELL`].
+    pub fn rough(at: [i16; 3], size: [i16; 3], material: Material) -> Self {
+        let mm = |v: i16| v * (CELL * 1e3) as i16;
+        Self::of(at.map(mm), size.map(mm), size.map(|v| v as u8), material)
+    }
+
+    pub fn on(self, frame: u16) -> Self {
+        Self { frame, ..self }
+    }
+
+    pub fn form(self, form: Form) -> Self {
+        Self { form, ..self }
+    }
+
+    pub fn paint(self, paint: u8) -> Self {
+        Self { paint, ..self }
+    }
+
+    pub fn volume(&self) -> usize {
+        self.grid.iter().map(|&n| usize::from(n)).product()
+    }
+
+    /// kg of one voxel.
+    pub(super) fn weight(&self) -> f32 {
+        let all: f32 = self.size.iter().map(|&v| f32::from(v) * 1e-3).product();
+        all * self.form.fills() * self.material.traits().density / self.volume() as f32
+    }
+
+    /// Edges of a voxel (m).
+    pub fn cell(&self) -> V3 {
+        std::array::from_fn(|k| f32::from(self.size[k]) * 1e-3 / f32::from(self.grid[k]))
+    }
+
+    pub(super) fn index(&self, [x, y, z]: [u8; 3]) -> usize {
+        let [nx, ny, _] = self.grid.map(usize::from);
+        usize::from(x) + nx * (usize::from(y) + ny * usize::from(z))
+    }
+
+    /// Voxel `i`, counted along x, then y, then z.
+    pub fn voxel(&self, i: usize) -> [u8; 3] {
+        let [nx, ny, _] = self.grid.map(usize::from);
+        [i % nx, i / nx % ny, i / (nx * ny)].map(|v| v as u8)
+    }
+
+    /// Where on the lattice something is that is so many voxels from the lower
+    /// corner (m).
+    pub fn point(&self, voxels: V3) -> V3 {
+        let unit = std::array::from_fn(|k| voxels[k] / f32::from(self.grid[k]));
+        let unit = self.form.bend(unit);
+        std::array::from_fn(|k| (f32::from(self.at[k]) + f32::from(self.size[k]) * unit[k]) * 1e-3)
+    }
+
+    /// The middle of a voxel, on the lattice (m).
+    pub fn middle(&self, i: usize) -> V3 {
+        self.point(self.voxel(i).map(|v| f32::from(v) + 0.5))
+    }
+
+    /// The voxel at a point of the lattice (m), if that lies in this seat.
+    pub fn find(&self, p: V3) -> Option<usize> {
+        let unit: V3 =
+            std::array::from_fn(|k| (p[k] * 1e3 - f32::from(self.at[k])) / f32::from(self.size[k]));
+        let unit = self.form.unbend(unit);
+        if unit.iter().any(|v| !(0. ..1.).contains(v)) {
+            return None;
+        }
+        let voxel = std::array::from_fn(|k| {
+            ((unit[k] * f32::from(self.grid[k])) as u8).min(self.grid[k] - 1)
+        });
+        Some(self.index(voxel))
+    }
+
+    /// The box around it, on its lattice (mm).
+    pub fn ends(&self) -> [[i16; 3]; 2] {
+        [self.at, std::array::from_fn(|k| self.at[k] + self.size[k])]
+    }
+
+    /// One voxel thin.
+    pub fn is_board(&self) -> bool {
+        self.grid.contains(&1)
+    }
+
+    /// Along which axis its grain runs.
+    pub fn long(&self) -> usize {
+        (0..3).max_by_key(|&k| self.size[k]).unwrap_or(0)
+    }
+}
+
+/// A set of voxels of one seat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cells(pub(super) [u64; MOST / 64]);
+
+impl Cells {
+    pub fn full(n: usize) -> Self {
+        Self(std::array::from_fn(|w| match n.saturating_sub(64 * w) {
+            left @ 0..=63 => (1 << left) - 1,
+            _ => u64::MAX,
+        }))
+    }
+
+    pub fn has(&self, i: usize) -> bool {
+        self.0[i / 64] >> (i % 64) & 1 != 0
+    }
+
+    pub fn put(&mut self, i: usize) {
+        self.0[i / 64] |= 1 << (i % 64);
+    }
+
+    pub fn take(&mut self, i: usize) {
+        self.0[i / 64] &= !(1 << (i % 64));
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = usize> {
+        (0..MOST).filter(move |&i| self.has(i))
+    }
+}

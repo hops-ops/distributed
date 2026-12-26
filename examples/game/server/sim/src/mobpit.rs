@@ -1223,7 +1223,7 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
     if portal::temple(room) {
         return (CAVERN, jambs.chain(temple::columns()).collect());
     }
-    // The classic pillars leave no room for one, or for a cottage.
+    // The classic pillars leave no room for one, or for a building.
     let yard = ruin::yard(seed, room);
     let pattern = if (portal.is_some() || yard.is_some()) && pattern == 0 {
         5
@@ -1968,7 +1968,7 @@ fn wall_fade(x: f32, y: f32) -> f32 {
     ease((arena::HALF - x.abs().max(y.abs()) - 0.5) / 3.5)
 }
 
-/// Room `room`'s ramps, platforms and cottage as circles `(x, y, r)` the
+/// Room `room`'s ramps, platforms and building as circles `(x, y, r)` the
 /// hills ease to level round.
 fn ramp_and_platform_circles(seed: u32, room: (i32, i32)) -> Vec<(f32, f32, f32)> {
     room_ramps(seed, room)
@@ -3185,6 +3185,7 @@ mod tests {
     }
 
     use super::*;
+    use distributed_game_world::masonry::Building;
 
     #[test]
     fn proximity_wake_reaches_doorways_only_two_at_most_with_hysteresis() {
@@ -3479,8 +3480,11 @@ mod tests {
                     assert!(layout.platforms.is_empty());
                     assert!(layout.obstacles.len() >= 10);
                 } else {
+                    // A castle fills its room.
+                    let castle = ruin::building(DEFAULT_SEED, (x, y))
+                        .is_some_and(|site| site.what == Building::Castle);
                     assert!(
-                        (1..=MAX_RAMPS).contains(&layout.ramps.len()),
+                        (usize::from(!castle)..=MAX_RAMPS).contains(&layout.ramps.len()),
                         "pit.{x}.{y}: {} ramps",
                         layout.ramps.len()
                     );
@@ -3592,7 +3596,12 @@ mod tests {
             for x in -8..=8 {
                 let ramps = room_ramps(DEFAULT_SEED, (x, y));
                 assert_eq!(ramps, room_ramps(DEFAULT_SEED, (x, y)));
-                if !settled(DEFAULT_SEED, (x, y)) || drainage::offshore_room(DEFAULT_SEED, (x, y)) {
+                let castle = ruin::building(DEFAULT_SEED, (x, y))
+                    .is_some_and(|site| site.what == Building::Castle);
+                if castle
+                    || !settled(DEFAULT_SEED, (x, y))
+                    || drainage::offshore_room(DEFAULT_SEED, (x, y))
+                {
                     assert!(ramps.is_empty());
                 } else {
                     assert!(!ramps.is_empty(), "room ({x}, {y}) has no ramp");

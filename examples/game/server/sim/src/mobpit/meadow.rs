@@ -3,10 +3,10 @@ use super::{
     drainage::BASIN,
     living::Sites,
     roads::{RoadNetwork, TILE},
-    ruin, PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, ROOM_SIZE, WALL_THICKNESS,
+    PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, ROOM_SIZE, WALL_THICKNESS,
 };
 use crate::{arena::HALF, grid};
-use distributed_game_world::{grass::Stand, water::coast::Coast, Site};
+use distributed_game_world::{grass::Stand, masonry::Building, water::coast::Coast, Site};
 
 // Each 40 m room corresponds to one 32 m cell of the simulation's climate grid.
 pub fn climate(ctx: &PitRoomContext, x: f32, y: f32) -> Site {
@@ -257,9 +257,9 @@ impl<'a> Clearings<'a> {
                 .map(|(center, radius, _)| Footprint::Circle { center, radius }),
         );
 
-        if let Some(house @ ruin::Site::Cottage(..)) = sites.ruin {
+        if let Some(site) = sites.ruin.filter(|s| s.what != Building::Wall) {
             // It grows up to the walls.
-            let [min, max] = house.area();
+            let [min, max] = site.area();
             footprints.push(Footprint::Rect {
                 min: min.map(|v| v + MARGIN + EXTRA),
                 max: max.map(|v| v - MARGIN - EXTRA),

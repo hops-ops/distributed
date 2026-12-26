@@ -25,8 +25,8 @@ struct Climate {
     // the height, slopes and bend of the ledge (mobpit::cavern::Cave::plane).
     caves: array<vec4<f32>,8>,
     // The closest house: the ground that it covers inside of its walls, from and
-    // to, then the height of its eaves, how much of its roof is left, and the
-    // height of its floor.
+    // to, then the height of its eaves, how much of its roof is left, the height
+    // of its floor, and how steep its ceiling is.
     house: array<vec4<f32>,2>,
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
     deposits: vec4<f32>, // live clock, fraction between the two samples
@@ -62,7 +62,7 @@ fn underground(p:vec3<f32>)->f32 {
 }
 
 // How far a place lies in a house, between its walls and under what is left of
-// its roof (masonry::Plan::inside).
+// its roof (masonry::Hall).
 fn indoors(p:vec3<f32>)->f32 {
     let ground=climate.house[0]; let roof=climate.house[1];
     if roof.y<=0. {return 0.;}
@@ -70,7 +70,7 @@ fn indoors(p:vec3<f32>)->f32 {
     let size=ground.zw-ground.xy;
     let eaves=select(wall.x,wall.y,size.x>size.y);
     return roof.y*smoothstep(-.09,-.03,min(wall.x,wall.y))
-        *(1.-smoothstep(0.,.06,p.y-roof.x-max(eaves,0.)));
+        *(1.-smoothstep(0.,.06,p.y-roof.x-roof.w*max(eaves,0.)));
 }
 
 // How far a place lies in an old wood, under its leaves.

@@ -1,4 +1,4 @@
-//! The old wall or cottage of a room: what stands of it, what fell, and how
+//! The building of a room: what stands of it, what fell, and how
 //! its pieces tumble. Pieces, joints and weight are `distributed_game_world::masonry`.
 //! Rapier moves the loose ones, only while any of them moves.
 use super::*;
@@ -176,6 +176,16 @@ fn blocks(plan: &Plan, piece: &Piece, origin: V3) -> Vec<ColliderBuilder> {
     let frame = plan.frame(piece);
     let [x, y, z, w] = frame.turn;
     let turn = Rotation::from_xyzw(x, y, z, w).normalize();
+    if let Some(corners) = piece.hull(plan) {
+        let place = |&p: &V3| {
+            let p = frame.place(p);
+            vector(std::array::from_fn(|k| p[k] - origin[k]))
+        };
+        let corners: Vec<_> = corners.iter().map(place).collect();
+        if let Some(hull) = ColliderBuilder::convex_hull(&corners) {
+            return vec![hull.mass(piece.mass(plan)).friction(0.7).restitution(0.05)];
+        }
+    }
     let boxes = piece.blocks(plan);
     let half = |[lo, hi]: [V3; 2]| -> V3 { std::array::from_fn(|k| 0.5 * (hi[k] - lo[k]) - SLACK) };
     let volume = |b: &[V3; 2]| 8. * half(*b).iter().product::<f32>();
@@ -365,7 +375,7 @@ impl Tumble {
     }
 }
 
-/// The wall or cottage of a room and all that came out of it.
+/// The building of a room and all that came out of it.
 pub(super) struct Ruin {
     plan: Plan,
     standing: Cluster,
@@ -406,17 +416,6 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-fn joined(plan: &Plan, pieces: Vec<Piece>, parted: Vec<[u16; 2]>) -> Cluster {
-    let mut cluster = Cluster {
-        parted,
-        ..Cluster::default()
-    };
-    for piece in pieces {
-        cluster.lay(plan, piece);
-    }
-    cluster
-}
-
 impl Ruin {
     pub fn new(plan: &Plan) -> Self {
         Self {
@@ -452,10 +451,10 @@ impl Ruin {
     pub fn restore(&mut self, saved: SavedRuin) {
         self.damage = unhex(&saved.standing);
         let standing = wire::unpack_damage(&self.plan, &self.damage);
-        self.standing = joined(&self.plan, standing, saved.parted);
+        self.standing = Cluster::of(&self.plan, standing, saved.parted);
         for (data, parted, moves) in saved.loose {
             for lies in wire::unpack_loose(&self.plan, &unhex(&data)) {
-                let cluster = joined(&self.plan, lies.pieces, parted.clone());
+                let cluster = Cluster::of(&self.plan, lies.pieces, parted.clone());
                 let mut rubble = Rubble::new(&self.plan, cluster, [0.; 3], [0.; 3]);
                 (rubble.at, rubble.turn) = (lies.at, lies.turn);
                 rubble.moving = moves.into();
@@ -949,7 +948,7 @@ mod tests {
     }
 
     fn ruin() -> Ruin {
-        Ruin::new(&wall(4, [-60, -4], [120, 41], -0.2))
+        Ruin::new(&wall(4, [120, 41], Frame::level([-4.2, -0.28, -0.2])))
     }
 
     /// Until nothing moves, in ticks.
@@ -1130,7 +1129,7 @@ mod tests {
             let plan = ruin.plan.clone();
             let stays = |p: &Piece| !out(plan.frames[0].find(p.center(&plan)));
             let pieces = ruin.standing.pieces.iter().copied().filter(stays);
-            ruin.standing = joined(&plan, pieces.collect(), Vec::new());
+            ruin.standing = Cluster::of(&plan, pieces.collect(), Vec::new());
             ruin.shed(|_, _| [0.; 3]);
             let mut times = Vec::new();
             let mut cost = [0; 12];
@@ -1230,7 +1229,7 @@ mod tests {
 
     /// One stone of a wall, let go somewhere.
     fn stone(ruin: &Ruin, seat: u16, at: V3, speed: V3) -> Rubble {
-        let cluster = joined(&ruin.plan, vec![ruin.plan.whole(seat)], Vec::new());
+        let cluster = Cluster::of(&ruin.plan, vec![ruin.plan.whole(seat)], Vec::new());
         Rubble {
             at,
             ..Rubble::new(&ruin.plan, cluster, speed, [0.; 3])
@@ -1279,7 +1278,7 @@ mod tests {
         };
         for piece in [ruin().plan.whole(60), six] {
             let mut ruin = ruin();
-            let cluster = joined(&ruin.plan, vec![piece], Vec::new());
+            let cluster = Cluster::of(&ruin.plan, vec![piece], Vec::new());
             let mut rubble = Rubble::new(&ruin.plan, cluster, [0.; 3], [0.; 3]);
             // It lies on something at the height of a knee.
             rubble.at = [0., 5., 0.57];
