@@ -250,3 +250,22 @@ test('a correction mid-step eases only the error, not the motion', () => {
 	close(p.current(200).x, 1.9, 1e-9, 'motion done, half the error left');
 	close(p.current(250).x, 1.8, 1e-9);
 });
+
+test('correction and handoff translate motion without subtracting unsigned state flags', () => {
+	const p = new Predictor({
+		predict: () => ({ x: 1, hp: 5 }),
+		corrections: { avatar: { hp: { mode: 'snap' }, x: { mode: 'snap' } } }
+	});
+	const origin = { x: 0, y: 0, yaw: 0, hp: 0, name: 'p' };
+	p.bind(7, ARENA_SCHEMA.byId.get(1), origin);
+	p.record(1, {}, 100, 0);
+	// A denied action changes the endpoint back from 5 to 0 midway
+	// through the step. Shifting the start by this delta would draw -5.
+	const pose = { ...origin, x: -9 };
+	const crossed = p.translated(pose);
+	assert.equal(crossed.current(50).hp, 0);
+	close(crossed.current(50).x, -9.5);
+	p.reconcile(1, { ...origin, x: 1 }, 50);
+	assert.equal(p.current(50).hp, 0);
+	close(p.current(50).x, 0.5);
+});
