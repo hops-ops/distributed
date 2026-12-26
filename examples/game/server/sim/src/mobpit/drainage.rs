@@ -540,9 +540,15 @@ impl Catchment {
         let positions: Vec<_> = (0..width).map(at).collect();
         let survey = SurveyGrid::new(self.seed, self.cell, &positions);
         let mut heights = Vec::with_capacity(width * width);
+        // Include the foot of each mountain in the bank grade, including
+        // the halo shared with neighbours. Adding it after smoothing can
+        // combine two walkable slopes into an impassable shoreline.
+        const APRON: f32 = 1.0;
         for (j, &y) in positions.iter().enumerate() {
             for (i, &x) in positions.iter().enumerate() {
-                heights.push(self.bed(x, y, survey.sample(i, j)));
+                let bed = self.bed(x, y, survey.sample(i, j));
+                let foot = upland.at(x, y).min(APRON);
+                heights.push((bed + foot).min(TERRAIN_TOP));
             }
         }
         grade.smooth(&mut heights, width, |i| {
@@ -550,14 +556,15 @@ impl Catchment {
             let owner = |v: f32| ((v + arena::HALF) / ROOM_SIZE).floor() as i32;
             let (a, b) = (owner(x), owner(y));
             let (x, y) = (x - a as f32 * ROOM_SIZE, y - b as f32 * ROOM_SIZE);
-            self.relief[(4 + a + b * 3) as usize]
-                .levels
-                .iter()
-                .any(|footing| {
-                    footing.level > 0.
-                        && (x - footing.center[0]).powi(2) + (y - footing.center[1]).powi(2)
-                            <= footing.radius * footing.radius
-                })
+            upland.at(at(i % width), at(i / width)) > 0.
+                || self.relief[(4 + a + b * 3) as usize]
+                    .levels
+                    .iter()
+                    .any(|footing| {
+                        footing.level > 0.
+                            && (x - footing.center[0]).powi(2) + (y - footing.center[1]).powi(2)
+                                <= footing.radius * footing.radius
+                    })
         });
         for j in 0..n {
             let start = (j + halo) * width + halo;
@@ -569,7 +576,9 @@ impl Catchment {
         }
         let obstacles = room_obstacles(self.seed, self.cell).1;
         for (i, height) in heights.iter_mut().enumerate() {
-            *height += upland.terraced(sample(i % n), sample(i / n), &obstacles);
+            let (x, y) = (sample(i % n), sample(i / n));
+            let foot = upland.at(x, y).min(APRON);
+            *height += upland.terraced(x, y, &obstacles) - foot;
         }
         Heightfield::from_samples([-edge, -edge], cell, n, n, heights).triangulated()
     }
