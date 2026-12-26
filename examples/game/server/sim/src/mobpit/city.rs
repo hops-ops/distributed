@@ -788,6 +788,12 @@ mod tests {
                     assert!(p.y1 < -4. || p.y0 > 4.);
                 }
                 for mob in &layout.mobs {
+                    if (mob.x, mob.y) != super::super::BOSS_HOME {
+                        assert!(
+                            mob.x.abs().min(mob.y.abs()) > 6.,
+                            "patrol on the road at {at:?}"
+                        );
+                    }
                     assert!(!room
                         .ground()
                         .overlaps([mob.x, mob.y], 1., [0.4, 1.6], LAYER_PIECE));

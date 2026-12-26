@@ -119,6 +119,8 @@ fn car_coasts_brakes_reverses_and_survives_handoffs_to_the_outer_kerb() {
     assert_eq!(at, (20, -58));
     assert!((17.3..17.9).contains(&s.y), "{s:?}");
     assert!(s.vy.abs() < 0.01);
+    let on_foot = room.step(s, controls(0, 0, PitInput::INTERACT));
+    assert_eq!(on_foot.drive, 0, "cannot park at the end of the avenue");
     for _ in 0..45 {
         s = room.step(s, controls(0, -127, 0));
     }
@@ -197,5 +199,57 @@ fn no_picking_up_from_another_storey_or_driving_through_a_parked_car() {
         &[1, 5, 255, 127, 0, 0, 0, 0],
     ] {
         assert_eq!(Parking::read(&CENTRE, bytes).0, bays(&CENTRE));
+    }
+}
+
+#[test]
+fn pull_out_of_the_market_bays_without_scrubbing_the_rear_axle_into_the_kerb() {
+    for v in &bays(&CENTRE)[..2] {
+        let mut room = RoomMovement::new(CENTRE);
+        let mut s = get_in(&mut room, *v);
+        let initial = Drive(s.drive);
+        let [dx, dy] = initial.axis();
+        for _ in 0..31 {
+            s = room.step(s, controls(-127, 127, 0));
+        }
+        let ahead = (s.x - v.x) * dx + (s.y - v.y) * dy;
+        let into_street = (s.y - v.y) * dx - (s.x - v.x) * dy;
+        assert!(
+            ahead > 1. && into_street > 0.32 && length(s.vx, s.vy) > 2.,
+            "{v:?} got stuck at {s:?}"
+        );
+    }
+}
+
+#[test]
+fn a_low_speed_right_turn_fits_the_crossroads_and_straightens_on_the_next_lane() {
+    let room = RoomMovement::new(CENTRE);
+    for (id, entry) in [(121, -3.46), (122, -4.33)] {
+        let mut s = PitState {
+            x: 1.34,
+            y: entry,
+            vy: 3.,
+            drive: Drive::new(id, FRAC_PI_2, 0.).0,
+            travel: WHEELS,
+            ..Default::default()
+        };
+        let mut straight = false;
+        for _ in 0..122 {
+            let heading = Drive(s.drive).yaw();
+            straight |= heading < 0.135;
+            s = room.step(
+                s,
+                controls(
+                    if straight { 0 } else { 127 },
+                    if length(s.vx, s.vy) < 3. { 62 } else { 0 },
+                    0,
+                ),
+            );
+            assert!(length(s.vx, s.vy) > 2.5, "clipped a corner {s:?}");
+        }
+        assert!(
+            s.x > 7. && (-2.2..-0.52).contains(&s.y) && Drive(s.drive).yaw().abs() < 0.14,
+            "{s:?}"
+        );
     }
 }

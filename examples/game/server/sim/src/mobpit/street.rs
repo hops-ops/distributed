@@ -201,6 +201,18 @@ impl Vehicle {
         })
     }
 
+    /// Keep a parked body in a single room. Straddling a streaming seam
+    /// would leave the next room without the other half of the collider.
+    pub fn can_park(self) -> bool {
+        let Some(kind) = self.drive.kind() else {
+            return false;
+        };
+        let shape = kind.chassis();
+        let margin = HALF - shape.width - 0.2;
+        self.probes(shape)
+            .all(|[x, y]| x.abs().max(y.abs()) < margin)
+    }
+
     pub fn overlaps(self, other: Self) -> bool {
         let shape = self.drive.kind().unwrap().chassis();
         if (self.x - other.x).abs().max((self.y - other.y).abs()) > shape.half + 3. {
@@ -482,7 +494,7 @@ impl RoomMovement {
         };
         let kind = v.drive.kind()?;
         let s = kind.chassis();
-        if toggle && length(state.vx, state.vy) <= STOP && self.can_park(v, s) {
+        if toggle && length(state.vx, state.vy) <= STOP && v.can_park() {
             if let Some(next) = self.leave_vehicle(state) {
                 return Some(next);
             }
@@ -492,7 +504,10 @@ impl RoomMovement {
         let brake = input.attack() || input.jump() || use_key;
         let hand = (input.buttons & PitInput::DASH != 0 || input.guard()) && kind.enclosed();
         let [fx, fy] = v.drive.axis();
-        let speed = state.vx * fx + state.vy * fy;
+        // Steering changes the direction of travel. Keep the measured
+        // road speed through a rolling turn, including the lateral motion
+        // of the body centre about the rear contact patch.
+        let speed = length(state.vx, state.vy).copysign(state.vx * fx + state.vy * fy);
         let opposed = speed * throttle < -0.05;
         let slowing = brake || hand || opposed;
         let target = if slowing {
@@ -524,21 +539,35 @@ impl RoomMovement {
             s.response * DT,
         );
         let angle = wheel * s.lock;
-        let limit = s.grip * if hand { 1.37 } else { 1. };
-        let yaw_rate = (speed * libm::tanf(angle) / s.axles)
-            .clamp(-2.05, 2.05)
-            .clamp(-limit / speed.abs().max(0.5), limit / speed.abs().max(0.5));
+        // A bicycle model. The rear contact rolls along the chassis,
+        // the front along the steered wheel. At the midpoint the tangent
+        // is different from either. Rotating about the centre would drive
+        // the rear corner through the kerb before a parked car could leave.
+        let rear = match kind {
+            Kind::Skateboard | Kind::Skates => 0., // symmetric carving
+            _ => 0.5 * s.axles,
+        };
+        let curvature = libm::tanf(angle) / s.axles;
+        let path = curvature / (1. + (curvature * rear).powi(2)).sqrt();
+        // Braking and turning share the tyre contact patch. Locking the
+        // rear axle with the handbrake allows more yaw but less side force.
+        let available = s.grip * if slowing { 0.74 } else { 1. };
+        let limit = if hand { s.grip * 1.37 } else { available };
+        let max_turn = (limit / speed.abs().max(0.5)).min(2.05);
+        let yaw_rate = (speed * path).clamp(-max_turn, max_turn);
         let mut drive = Drive::new(v.drive.id(), v.drive.yaw() + yaw_rate * DT, wheel);
-        let [u, w] = drive.axis();
+        let [fx, fy] = drive.axis();
+        let sin = if speed.abs() > 0.01 {
+            rear * yaw_rate / speed
+        } else {
+            0.
+        };
+        let cos = (1. - sin * sin).max(0.).sqrt();
+        let (u, w) = (fx * cos - fy * sin, fy * cos + fx * sin);
         let lateral = state.vy * u - state.vx * w;
-        let grip = if hand { s.grip * 0.19 } else { s.grip };
-        let slip = approach(lateral, 0., grip * DT);
-        // A skid dissipates energy. Rotating the chassis under a locked
-        // axle can't increase the magnitude of the velocity.
-        let motion = (speed * speed + (state.vy * fx - state.vx * fy).powi(2) - slip * slip)
-            .max(0.)
-            .sqrt()
-            .copysign(speed);
+        let grip = if hand { s.grip * 0.19 } else { available };
+        let slip = approach(lateral, 0., grip * DT).clamp(-speed.abs(), speed.abs());
+        let motion = (speed * speed - slip * slip).max(0.).sqrt().copysign(speed);
         let vx = motion * u - slip * w;
         let vy = motion * w + slip * u;
         drive.0 |= (u32::from(slowing) << 29)
@@ -587,11 +616,6 @@ impl RoomMovement {
         Some(next)
     }
 
-    fn can_park(&self, v: Vehicle, shape: Chassis) -> bool {
-        let margin = HALF - shape.width - 0.2;
-        v.probes(shape).all(|[x, y]| x.abs().max(y.abs()) < margin)
-    }
-
     fn clear_road(&self, v: Vehicle, kind: Kind, s: Chassis) -> bool {
         if self
             .parking
@@ -602,7 +626,8 @@ impl RoomMovement {
             return false;
         }
         let limit = if kind.enclosed() { KERB + 0.04 } else { 4.5 };
-        let edge = HALF - s.width - 0.05;
+        // Leave enough room for the driver to get out at the city gate.
+        let edge = HALF - s.width - 0.22;
         let closed = |coord: f32, plus, minus| {
             coord.abs() > edge && self.open & if coord > 0. { plus } else { minus } == 0
         };

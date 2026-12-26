@@ -2890,16 +2890,17 @@ fn mob_slots(seed: u32, at: (i32, i32)) -> Vec<RoomMob> {
             (r, d) if r < 15 + 20 * u32::from(d) => 2,
             _ => 1,
         };
-        // The broad avenues continue to every city gate.
+        // Patrol the service lanes behind the row houses. Keep the
+        // market, parking bays and through lanes clear for residents and
+        // riders. A pursuer can still follow a player onto the avenue.
         let (x, y) = if city {
-            let lane = if i < 4 {
-                9.
-            } else if i < 8 {
-                13.
-            } else {
-                17.
-            };
-            [(lane, 1.8), (-1.8, lane), (-lane, -1.8), (1.8, -lane)][i % 4]
+            let lane = [8.2, -10.7, 14.6][i / 4];
+            [
+                (lane, 18.89),
+                (-18.89, lane),
+                (-lane, -18.89),
+                (18.89, -lane),
+            ][i % 4]
         } else {
             (ring * dx, ring * dy)
         };
