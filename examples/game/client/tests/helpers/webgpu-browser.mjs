@@ -108,12 +108,13 @@ export async function delayRoomAdmission(page, zone, ms, { nextOnly = false } = 
 }
 
 /** Separate contexts are separate players, even when both renderer pages use localhost. */
-export async function openPit(harness, renderer, name, zone, params = {}) {
-	const page = await harness.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+export async function openPit(harness, renderer, name, zone, params = {}, beforeNavigation, pageOptions = {}) {
+	const page = await harness.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, ...pageOptions });
 	const errors = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	const path = renderer === 'webgpu' ? '/mobpit/webgpu/' : '/mobpit/';
 	const query = new URLSearchParams({ name, zone, ...params });
+	await beforeNavigation?.(page);
 	await page.goto(`${harness.url}${path}?${query}`);
 	await page.waitForFunction(
 		() =>
@@ -132,7 +133,7 @@ export async function openPit(harness, renderer, name, zone, params = {}) {
 	return { page, errors };
 }
 
-export async function alignWithDoorway(page) {
+export async function alignWithDoorway(page, timeout = 10_000) {
 	const y = () => page.evaluate(() => window.mobpit.pit.me().fields.y);
 	// The two rooms share a clear east-west lane along y=0.
 	// A fixed key pulse can fall entirely between frames on a software GPU.
@@ -144,7 +145,7 @@ export async function alignWithDoorway(page) {
 		await page.keyboard.down(key);
 		try {
 			await page.waitForFunction(sign => sign * window.mobpit.pit.me().fields.y <= 0.55,
-				Math.sign(start), { timeout: 10_000 });
+				Math.sign(start), { timeout });
 		} finally {
 			await page.keyboard.up(key);
 		}
