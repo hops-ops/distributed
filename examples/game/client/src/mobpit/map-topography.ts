@@ -19,7 +19,7 @@ const namedSites = new Map<string, string>([
 	// The cards of these worlds and caverns start next door.
 	['-3,-1', 'Ink World'], ['-4,-3', 'Neon World'], ['9,-1', 'Crystal Cavern'], ['10,-2', 'Neon Cavern'],
 	['-3,-13', 'Basalt Pass'], ['-1,-20', 'Slate Pass'], ['-3,20', 'Sandstone Pass'], ['60,-4', 'Granite Pass'],
-	['4,0', 'Old Wood'], ['4,-1', 'Temple Portal']
+	['4,0', 'Old Wood'], ['4,-1', 'Temple Portal'], ['1,-1', 'Mason’s Wall']
 ]);
 
 export function atlasName({ seed, x, y }: PitRoomContext): string | undefined {

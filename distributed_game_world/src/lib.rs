@@ -201,6 +201,7 @@ pub mod ecology;
 pub mod grass;
 #[cfg(feature = "presentation")]
 pub mod horizon;
+pub mod masonry;
 pub mod settlement;
 #[cfg(feature = "presentation")]
 pub mod sound;

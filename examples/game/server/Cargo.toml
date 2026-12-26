@@ -36,6 +36,8 @@ mobpit_crawler = { path = "crawler" }
 # Mob Pit's room zone (hosted on celld; linked here for the client surface,
 # tests and bots).
 mobpit_rooms = { path = "rooms" }
+# The stones of Mob Pit's walls, for the prediction traces.
+distributed_game_world = { path = "../../../distributed_game_world", default-features = false }
 # The world tiers (hood / borough / city cells) the minimap reads.
 mobpit_tiers = { path = "tiers" }
 distributed_game = { path = "../../../distributed_game", features = ["net", "cell", "celld"] }

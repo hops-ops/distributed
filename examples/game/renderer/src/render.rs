@@ -3,7 +3,7 @@
 //! GPU mount, the frame loop and mesh upload live in [`distributed_game_three`].
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -57,6 +57,7 @@ mod lightning;
 mod magma;
 mod rain;
 mod reef;
+mod ruin;
 mod seabed;
 mod star;
 mod surf;
@@ -465,6 +466,24 @@ impl PitRenderer {
             }
         }
         Ok(())
+    }
+
+    /// How the stones of the walls around are now. Returns, as JSON, what a
+    /// player collides with in the room in focus, where that changed.
+    #[wasm_bindgen(js_name = observePieces)]
+    pub fn observe_pieces(&self, packet: &str) -> Result<Option<String>, String> {
+        let news = serde_json::from_str(packet).map_err(|e| e.to_string())?;
+        let told = self.inner.borrow_mut().observe_pieces(news)?;
+        Ok(told.map(|report| {
+            serde_json::json!({
+                "seed": report.seed,
+                "x": report.x,
+                "y": report.y,
+                "damage": report.damage,
+                "loose": report.loose,
+            })
+            .to_string()
+        }))
     }
 
     #[wasm_bindgen(js_name=worldMode)]
@@ -1043,6 +1062,7 @@ struct RoomChunk {
     waterfall: Option<cascade::RoomCascade>,
     foundry: Option<foundry::Foundry>,
     reef: Option<reef::RoomReef>,
+    ruin: Option<ruin::Ruin>,
     refresh: bool,
     context: PitRoomContext,
     layout: PitRoomLayout,
@@ -1330,6 +1350,10 @@ impl RoomChunk {
                         && !sites
                             .smithy
                             .is_some_and(|p| (x - p[0]).hypot(y - p[1]) < 1.6)
+                        && !self
+                            .ruin
+                            .as_ref()
+                            .is_some_and(|wall| wall.covers([x, y], radius))
                         && !sites
                             .tree
                             .is_some_and(|p| (x - p[0]).hypot(y - p[1]) < 0.52)
@@ -1542,6 +1566,9 @@ struct Inner {
     spark_geom: Arc<BufferGeometry>,
     materials: HashMap<u32, Arc<Material>>,
     rooms: HashMap<(i32, i32), RoomChunk>,
+    /// The last news of the walls around, for rooms that are built later.
+    news: HashMap<(i32, i32), ruin::News>,
+    told: game_sim::mobpit::ruin::PiecesReport,
     pending_rooms: Vec<(i32, i32)>,
     bodies: HashMap<String, Body>,
     avatars: Option<avatar::Models>,
@@ -1654,6 +1681,8 @@ impl Inner {
             boom_scale: 1.,
             flight_camera: Default::default(),
             dive_boom: None,
+            news: HashMap::new(),
+            told: Default::default(),
             rooms: HashMap::new(),
             pending_rooms: Vec::new(),
             bodies: HashMap::new(),
@@ -1720,6 +1749,8 @@ impl Inner {
             }));
         }
         self.focus = Some((seed, x, y));
+        self.news
+            .retain(|(a, b), _| a.abs_diff(x) <= 3 && b.abs_diff(y) <= 3);
         let RoomWindow {
             wanted,
             mut immediate,
@@ -1775,6 +1806,47 @@ impl Inner {
             f64::from(y - ry) * f64::from(ROOM_SIZE),
         );
         Ok(())
+    }
+
+    fn stones(&mut self) -> Arc<Material> {
+        match &self.environment {
+            Some(environment) => Arc::clone(&environment.stones),
+            None => self.material(0x9c8a70),
+        }
+    }
+
+    /// Show how the walls of some rooms are now. Returns what the hero
+    /// collides with, where that changed.
+    fn observe_pieces(
+        &mut self,
+        news: Vec<ruin::News>,
+    ) -> Result<Option<game_sim::mobpit::ruin::PiecesReport>, String> {
+        let stones = self.stones();
+        let mut changed = None;
+        for news in news {
+            let at = (news.rx, news.ry);
+            if let Some(room) = self.rooms.get_mut(&at) {
+                if let Some(wall) = &mut room.ruin {
+                    let blows = wall.show(&mut self.gpu, room.root, &stones, &news)?;
+                    if let Some(env) = &mut self.environment {
+                        let ground = |x, y| sample_height(&room.terrain, x, y);
+                        let now = env.time;
+                        env.dust
+                            .raise(&mut self.gpu, room.root, &blows, now, ground)?;
+                    }
+                    if self.focus.is_some_and(|(_, x, y)| (x, y) == at) {
+                        let report = news.report(room.context.seed, &wall.plan);
+                        if self.told != report {
+                            self.told.clone_from(&report);
+                            game_sim::mobpit::tell_pieces(&report);
+                            changed = Some(report);
+                        }
+                    }
+                }
+            }
+            self.news.insert(at, news);
+        }
+        Ok(changed)
     }
 
     fn build_room(&mut self, seed: u32, x: i32, y: i32) -> Result<RoomChunk, String> {
@@ -2015,9 +2087,22 @@ impl Inner {
                 self.spawn(root, geometry, color, Pose::default())?;
             }
         }
+        let living = life::RoomLife::new(&ctx, &layout, &ground);
+        let plan =
+            game_sim::mobpit::ruin::plan(&ctx, &living.sites, |x, y| Some(ground.surface(x, y)?.0));
+        let mut ruin = None;
+        if let Some(plan) = plan {
+            let mut wall = ruin::Ruin::new(plan);
+            let stones = self.stones();
+            if let Some(news) = self.news.get(&(x, y)) {
+                wall.show(&mut self.gpu, root, &stones, news)?;
+            }
+            ruin = Some(wall);
+        }
         Ok(RoomChunk {
             coast,
-            living: life::RoomLife::new(&ctx, &layout, &ground),
+            living,
+            ruin,
             waterfall: None,
             foundry: None,
             reef: None,
@@ -3040,11 +3125,18 @@ impl Inner {
             Self::place_room(&mut self.gpu, chunk.root, (x, y), (rx, ry))?;
             self.rooms.insert((rx, ry), chunk);
         }
+        let stones = self.stones();
+        for room in self.rooms.values_mut() {
+            if let Some(wall) = &mut room.ruin {
+                wall.mend(&mut self.gpu, room.root, &stones)?;
+            }
+        }
         self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32)?;
         if let Some(grid) = &mut self.grid {
             grid.advance(&self.gpu, dt_ms, self.sky)?;
         }
         if let Some(env) = &mut self.environment {
+            env.dust.settle(&mut self.gpu, env.time);
             if let Some(origin) = self.focus {
                 let eye = self
                     .gpu

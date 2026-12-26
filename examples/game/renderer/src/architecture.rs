@@ -34,6 +34,7 @@ pub(crate) mod halls;
 mod homes;
 mod roads;
 mod scree;
+pub(crate) mod stones;
 pub(crate) mod strata;
 use roads::Dressing;
 pub(crate) mod tree_cover;

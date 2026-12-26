@@ -691,6 +691,8 @@ pub struct Sites {
     pub smithy: Option<[f32; 2]>,
     pub tree: Option<[f32; 2]>,
     pub fall: Option<FallSite>,
+    /// Where the lattice of an old wall begins ([`super::ruin`]).
+    pub wall: Option<[i16; 2]>,
 }
 impl Sites {
     pub fn new(ctx: &PitRoomContext, layout: &PitRoomLayout, terrain: &RoomTerrain) -> Self {
@@ -783,8 +785,10 @@ impl Sites {
             smithy,
             tree,
             fall: None,
+            wall: None,
         };
-        result.fall = falls::survey(ctx, layout, &result, ground);
+        result.fall = falls::survey(ctx, layout, &result, &ground);
+        result.wall = super::ruin::site(ctx, layout, &result, ground);
         result
     }
 

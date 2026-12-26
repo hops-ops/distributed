@@ -27,7 +27,7 @@ test('world atlas discovers rooms without admission and carries real bearings in
 				const query = new URL(n.closest('a').href).searchParams;
 				return [query.get('zone'), query.get('toward'), n.textContent.trim()];
 			}));
-		assert.equal(cards.length, 34);
+		assert.equal(cards.length, 35);
 		for (const [zone, toward, name] of cards) {
 			const [, x, y] = zone.split('.').map(Number);
 			const nameAt = x => atlasName({ seed: PIT_WORLD.defaultSeed, x, y });
