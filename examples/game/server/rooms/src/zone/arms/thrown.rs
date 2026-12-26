@@ -349,6 +349,71 @@ impl Live {
             hit.down = room.mobs[i].state == MobState::Dead;
             hits.push(hit);
         }
+        // Use the actual charge position. Only the damage rays above
+        // need a lift off the surface. Smoke never enters this path.
+        room.excavate_ground(ctx, self.flight.at, Killer::Here(self.player));
         hits
+    }
+}
+
+#[cfg(test)]
+mod excavation_tests {
+    use super::*;
+    use distributed_game::{HostConfig, ManualClock, Role, TicketClaims, ZoneHost};
+    use std::sync::Arc;
+
+    #[test]
+    fn grounded_explosives_cut_the_floor_but_airbursts_and_smoke_leave_it_alone() {
+        for (kind, height, cuts) in [
+            (grenades::FRAG, grenades::GAP, true),
+            (grenades::STICKY, grenades::GAP, true),
+            (grenades::SMOKE, grenades::GAP, false),
+            (grenades::FRAG, 4., false),
+        ] {
+            let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
+            let zone = "pit.0.0";
+            let config = RoomConfig::for_zone(zone, rooms::DEFAULT_SEED).unwrap();
+            let mut host = ZoneHost::<MobPit>::new(
+                zone,
+                HostConfig::default(),
+                Arc::new(clock.clone()),
+                config,
+            );
+            let claims = TicketClaims::new("miner", zone, u64::MAX, "grenade", Role::Player);
+            host.join(&claims, 0, "").unwrap();
+            let player = *host.zone().players.keys().next().unwrap();
+            let g = Grenade::of(kind).unwrap();
+            let at = [
+                7.,
+                0.,
+                host.zone().movement.terrain().surface(7., 0.).unwrap().0 + height,
+            ];
+            host.zone_mut().ordnance.thrown.live.push(Live {
+                player,
+                by: 1,
+                id: 1,
+                g,
+                flight: Flight::launch(at, [0., 0., 1.], 0.),
+                holding: false,
+                resting: true,
+                bounces: 0,
+                step: 0,
+                pinned: 0,
+                lit: Some(0),
+                on: 0,
+                updated: 0,
+            });
+            for _ in 0..(g.fuse_ms * 30 / 1000 + 2) {
+                clock.advance(Duration::from_micros(33_334));
+                host.advance();
+                host.drain_outbound();
+            }
+            assert!(host.zone().ordnance.thrown.live.is_empty());
+            assert_eq!(
+                !host.zone().earth.is_empty(),
+                cuts,
+                "kind {kind}, height {height}"
+            );
+        }
     }
 }
