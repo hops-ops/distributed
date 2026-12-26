@@ -51,6 +51,7 @@ impl Rowing {
 
 pub(crate) struct Motion {
     last: Option<[f64; 2]>,
+    pub distance: f32,
     stride: f32,
     movement: f32,
     phase: f32,
@@ -95,6 +96,7 @@ impl Motion {
             game_sim::grid::unit(distributed_game_world::variation(seed)) * std::f32::consts::TAU;
         Self {
             last: None,
+            distance: 0.,
             stride: 0.,
             movement: 0.,
             phase,
@@ -132,6 +134,7 @@ impl Motion {
             .last
             .replace(now)
             .map_or(0., |[x, y]| (now[0] - x).hypot(now[1] - y) as f32);
+        self.distance = if !s.held && travel < 0.75 { travel } else { 0. };
         if s.hp < self.hp {
             self.flash = (0.46 + (self.hp - s.hp) / 45.).min(1.);
         } else {
@@ -142,8 +145,8 @@ impl Motion {
             self.clock += dt;
             // Reject corrections and respawns. Avoid pumping the torso with
             // the 30 Hz network staircase between interpolated frames.
-            let travel = if travel < 0.75 && (!s.airborne || mode != 0) {
-                travel.min(dt * 10.)
+            let travel = if !s.airborne || mode != 0 {
+                self.distance.min(dt * 10.)
             } else {
                 0.
             };
@@ -249,9 +252,11 @@ mod tests {
         let mut next = step(-19.95);
         next.room[0] = 0;
         let v = actor.sample(next, 33.);
+        assert!((actor.distance - 0.1).abs() < 1e-5);
         assert!((v[0][1] - 0.1 * 4.8 / 1.8).abs() < 1e-5);
         assert!((v[2][3] - 0.52).abs() < 1e-5);
         assert_eq!(actor.sample(step(0.), 33.)[0][1], v[0][1]);
+        assert_eq!(actor.distance, 0.);
     }
 
     #[test]

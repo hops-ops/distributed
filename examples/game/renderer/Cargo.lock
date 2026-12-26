@@ -819,6 +819,7 @@ dependencies = [
  "distributed_game_world",
  "game_sim",
  "glam 0.30.10",
+ "gltf",
  "image",
  "serde",
  "serde_json",
