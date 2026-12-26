@@ -839,7 +839,7 @@ impl Environment {
         }
         let mut uv = architecture::facade_uv(&structures);
         if !layout.city.is_empty() {
-            architecture::city::charts(&structures, &tags, &mut uv, plan.city.near);
+            architecture::city::charts(&structures, &tags, &mut uv, plan.city.near());
         }
         let upland = game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y));
         let points = structures.positions.as_chunks::<3>().0;

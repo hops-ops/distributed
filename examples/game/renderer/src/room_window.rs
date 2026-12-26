@@ -16,6 +16,23 @@ pub(crate) struct RoomWindow {
     pub pending: Vec<Address>,
 }
 
+// The incoming strip starts 80 m beyond the player at a handoff. Leave a
+// few metres for its upload, and taper down to the normal visibility at
+// the outskirts where the water and wildlife draws end earlier.
+pub(crate) const CITY_REACH: f64 = 76.;
+pub(crate) const HABITAT_REACH: f64 = 49.;
+
+pub(crate) fn visibility(block: Option<Address>, x: f64, y: f64) -> f64 {
+    let Some((i, j)) = block else {
+        return HABITAT_REACH;
+    };
+    let size = f64::from(game_sim::arena::HALF) * 2.;
+    let far = (f64::from(i) * size + x)
+        .abs()
+        .max((f64::from(j) * size + y).abs());
+    (2.5 * size - far).clamp(HABITAT_REACH, CITY_REACH)
+}
+
 impl RoomWindow {
     pub fn plan(
         old: Option<Focus>,
@@ -113,6 +130,26 @@ impl CoverRefresh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_city_skyline_survives_handoffs_without_exposing_missing_water_at_the_edge() {
+        assert!(CITY_REACH < f64::from(RANGE) * 2. * f64::from(game_sim::arena::HALF));
+        assert_eq!(visibility(Some((0, 0)), 0., 0.), CITY_REACH);
+        for i in -2..2 {
+            assert_eq!(
+                visibility(Some((i, 0)), 20., 1.),
+                visibility(Some((i + 1, 0)), -20., 1.)
+            );
+            assert_eq!(
+                visibility(Some((0, i)), 2., 20.),
+                visibility(Some((0, i + 1)), 2., -20.)
+            );
+        }
+        assert_eq!(
+            visibility(Some((-2, 1)), -20., 0.),
+            visibility(None, 20., 0.)
+        );
+    }
 
     #[test]
     fn a_front_batches_understory_work_and_flushes_the_final_scar() {

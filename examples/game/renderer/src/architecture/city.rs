@@ -12,7 +12,42 @@ mod street;
 #[derive(Clone, Default)]
 pub(crate) struct State {
     pub damage: Damage,
-    pub near: bool,
+    detail: Distance,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Distance {
+    Interior,
+    #[default]
+    Street,
+    Skyline,
+}
+
+impl State {
+    pub(crate) fn near(&self) -> bool {
+        self.detail == Distance::Interior
+    }
+
+    pub(super) fn skyline(&self) -> bool {
+        self.detail == Distance::Skyline
+    }
+
+    /// Distance is to the closest point on the block. Overlap each
+    /// threshold so reversing a metre doesn't rebuild the entire block.
+    pub(crate) fn update_detail(&mut self, distance: f64) -> bool {
+        let inside = if self.near() { 12. } else { 8. };
+        let outside = if self.skyline() { 42. } else { 49. };
+        let next = if distance < inside {
+            Distance::Interior
+        } else if distance > outside {
+            Distance::Skyline
+        } else {
+            Distance::Street
+        };
+        let changed = next != self.detail;
+        self.detail = next;
+        changed
+    }
 }
 
 // Mirrored in city.wgsl. The low three bits select a surface, the next two
@@ -172,10 +207,10 @@ impl Shop<'_> {
         if grade == 3 {
             // Torn headers, broken brick ends and timber sit on the surviving
             // deck, never in the opening at player height.
-            if self.state.near {
+            if self.state.near() {
                 self.breach(p, side, a, b, z);
             }
-            if !door {
+            if !door && !self.state.skyline() {
                 self.rubble([x, h, z + 0.08], w, u32::from(p.member), Some(side));
             }
             self.b.turn = turn;
@@ -187,7 +222,11 @@ impl Shop<'_> {
             role,
             grade,
         );
-        if self.state.near {
+        if self.state.skyline() {
+            self.b.turn = turn;
+            return;
+        }
+        if self.state.near() {
             self.glass(
                 [[b, h, back], [b, top, back], [a, top, back], [a, h, back]],
                 tint(STONE, 0.84),
@@ -195,7 +234,7 @@ impl Shop<'_> {
                 grade,
             );
         }
-        if self.state.near || !self.state.damage.bytes().is_empty() {
+        if self.state.near() || !self.state.damage.bytes().is_empty() {
             // Jambs and soffits are visible through a doorway or a breach.
             for (x, z0, z1) in [(a, back, z), (b, z, back)] {
                 self.panel(
@@ -235,7 +274,7 @@ impl Shop<'_> {
                     if hall { STONE } else { WOOD },
                     Surface::Timber,
                 );
-                if self.state.near {
+                if self.state.near() {
                     self.block([x, 0.03, back], [w, 0.58, 0.09], WOOD, Surface::Timber);
                     self.block([x, 0.605, back], [w, 0.065, 0.16], OAK, Surface::Timber);
                     self.block(
@@ -247,7 +286,7 @@ impl Shop<'_> {
                 }
                 if side == 0 && !hall {
                     self.canopy(a, b, z);
-                    if self.state.near && a.abs().max(b.abs()) > self.b.width - 0.02 {
+                    if self.state.near() && a.abs().max(b.abs()) > self.b.width - 0.02 {
                         self.goods(a, b, z);
                     }
                 }
@@ -261,7 +300,7 @@ impl Shop<'_> {
             };
             let y = h + (top - h) * sill;
             let sill_width = w * width + 0.16;
-            if self.state.near || side == 0 {
+            if self.state.near() || side == 0 {
                 self.block(
                     [x, y - 0.12, z - 0.063],
                     [sill_width, 0.119, 0.25],
@@ -269,7 +308,7 @@ impl Shop<'_> {
                     Surface::Masonry,
                 );
             }
-            if self.state.near {
+            if self.state.near() {
                 self.block(
                     [x, y - 0.08, back + 0.045],
                     [sill_width, 0.08, 0.18],
@@ -357,7 +396,7 @@ impl Shop<'_> {
                 WOOD,
                 Surface::Timber,
             );
-            if self.state.near && role == PLAIN {
+            if self.state.near() && role == PLAIN {
                 self.beam(
                     [a + 0.08, h, z - 0.03],
                     [b - 0.08, top, z - 0.03],
@@ -373,7 +412,7 @@ impl Shop<'_> {
     fn assemble(&mut self) {
         let b = self.b;
         let damage = &self.state.damage;
-        let near = self.state.near;
+        let near = self.state.near();
         b.parts(|part, p| {
             let grade = damage.grade(p.member);
             let level = city::level(p.member);
@@ -418,7 +457,7 @@ impl Shop<'_> {
                 Part::Counter if near => self.counter(p, timber),
                 Part::Partition if near => self.partition(p, timber),
                 Part::Shelves if near => self.shelves(p, grade),
-                Part::StreetTree => self.tree(p, grade),
+                Part::StreetTree if !self.state.skyline() => self.tree(p, grade),
                 Part::Goods if near => self.stockpile(p, timber),
                 _ => {}
             }
@@ -465,10 +504,12 @@ pub(super) fn build(
     let first = m.materials.len();
     m.top(&ring([0., 0.012, 0.], 20., 20.), [0.5, 0.465, 0.415]);
     finish(first..m.materials.len(), STREET);
-    fixtures::place(m, state.near);
     let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
-    if (ctx.x + ctx.y) % 2 == 0 {
-        street::garlands(m, &buildings, &state.damage);
+    if !state.skyline() {
+        fixtures::place(m, state.near());
+        if (ctx.x + ctx.y) % 2 == 0 {
+            street::garlands(m, &buildings, &state.damage);
+        }
     }
     for b in buildings {
         let dye = match b.trade {
@@ -575,7 +616,7 @@ mod tests {
         plan.city = state;
         let (mesh, tags, _) = super::super::finish_parts(&ctx, &layout, &bed, &plan, None, None);
         let mut uv = super::super::facade_uv(&mesh);
-        charts(&mesh, &tags, &mut uv, plan.city.near);
+        charts(&mesh, &tags, &mut uv, plan.city.near());
         assert!(mesh.positions.iter().chain(&uv).all(|x| x.is_finite()));
         assert_eq!(tags.len(), mesh.materials.len());
         assert_eq!(tags.iter().filter(|&&t| t == STREET).count(), 4);
@@ -605,11 +646,12 @@ mod tests {
             for b in city::buildings(DEFAULT_SEED, (x, y)) {
                 b.parts(|part, _| bays += usize::from(matches!(part, Part::Wall { .. })));
             }
-            for near in [false, true] {
+            for detail in [Distance::Interior, Distance::Street, Distance::Skyline] {
+                let near = detail == Distance::Interior;
                 let (m, tags) = street(
                     ctx,
                     State {
-                        near,
+                        detail,
                         ..Default::default()
                     },
                 );
@@ -631,10 +673,33 @@ mod tests {
                     }
                 }
                 let triangles = m.indices.len() / 3;
-                eprintln!("room {x}/{y}, near {near}: {triangles} triangles, {bays} bays");
-                assert!(triangles < if near { 98_000 } else { 23_000 });
+                eprintln!("room {x}/{y}, {detail:?}: {triangles} triangles, {bays} bays");
+                let budget = match detail {
+                    Distance::Interior => 98_000,
+                    Distance::Street => 23_000,
+                    Distance::Skyline => 3_000,
+                };
+                assert!(triangles < budget);
                 assert_eq!(tags.contains(&(BAYS + STOCK)), near);
             }
+        }
+    }
+
+    #[test]
+    fn small_reversals_dont_change_the_building_mesh() {
+        let mut state = State::default();
+        for (distance, changed, detail) in [
+            (58., true, Distance::Skyline),
+            (46., false, Distance::Skyline),
+            (41., true, Distance::Street),
+            (46., false, Distance::Street),
+            (7., true, Distance::Interior),
+            (10., false, Distance::Interior),
+            (14., true, Distance::Street),
+            (10., false, Distance::Street),
+        ] {
+            assert_eq!(state.update_detail(distance), changed);
+            assert_eq!(state.detail, detail);
         }
     }
 
@@ -643,7 +708,7 @@ mod tests {
         let lots = city::buildings(DEFAULT_SEED, (20, -60));
         let b = *lots.iter().find(|b| b.trade == Trade::Hall).unwrap();
         let mut state = State {
-            near: true,
+            detail: Distance::Interior,
             ..Default::default()
         };
         let [x, z] = b.center;
@@ -675,7 +740,7 @@ mod tests {
             seed: DEFAULT_SEED,
         };
         let mut state = State {
-            near: true,
+            detail: Distance::Interior,
             ..Default::default()
         };
         let lots = city::buildings(ctx.seed, (ctx.x, ctx.y));

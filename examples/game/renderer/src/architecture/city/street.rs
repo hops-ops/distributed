@@ -9,7 +9,7 @@ impl Shop<'_> {
         let base = self.point([x, 0.03, z]);
         let seed = grid::hash32(self.b.key ^ 586);
         let garden = 0.72 + 0.13 * grid::unit(seed);
-        if self.state.near {
+        if self.state.near() {
             // Prune the crown away from the wall. Root and stem keep the
             // same position as the collision footprint at pavement level.
             let start = self.m.positions.len();
@@ -139,7 +139,7 @@ impl Shop<'_> {
                 OAK,
                 Surface::Timber,
             );
-            if self.state.near {
+            if self.state.near() {
                 self.lantern([u, 1.82, z - 0.267], 0.87);
                 self.lantern([u, 1.83, z + 0.43], 0.79);
             }
@@ -256,7 +256,7 @@ impl Shop<'_> {
                 c,
                 Surface::Fabric,
             );
-            if self.state.near {
+            if self.state.near() {
                 self.panel(
                     [
                         [l, 2.421, front],
@@ -269,7 +269,7 @@ impl Shop<'_> {
                 );
             }
         }
-        if self.state.near {
+        if self.state.near() {
             for u in [x(0), x(n)] {
                 self.beam([u, 2.073, z], [u, 2.414, front], 0.035, INK, Surface::Metal);
             }

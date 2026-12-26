@@ -685,6 +685,20 @@ fn assemble(
         }
     });
     for piece in &pieces {
+        if plan.city.skyline() {
+            // Keep the perimeter and its gate gaps, skip individual stones.
+            let first = mesh.materials.len();
+            let frame = WallFrame::new(piece);
+            frame.block(
+                &mut mesh,
+                [0., 0., 0.],
+                [frame.length, 1.47, frame.depth],
+                palette.stone,
+                0.04,
+            );
+            record_finish(first..mesh.materials.len(), layout.biome);
+            continue;
+        }
         let Some(span) = boundary::span(ctx, piece) else {
             boundary::post(ctx, piece, &mut mesh, &mut record_finish);
             continue;

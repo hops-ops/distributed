@@ -70,7 +70,7 @@ mod water;
 mod wildfire;
 mod wood;
 use crate::habitat;
-use crate::room_window::{RoomWindow, StreamBudget};
+use crate::room_window::{self, RoomWindow, StreamBudget, CITY_REACH, HABITAT_REACH};
 use crate::step::step_components;
 use crate::terrain_mesh::visible_terrain;
 use crate::wall_layout::wall_pieces;
@@ -1252,7 +1252,7 @@ impl RoomChunk {
         self.tree_cover = tree_cover;
         self.hearths = hearths;
         self.city_lights.clear();
-        if self.city.near {
+        if self.city.near() {
             let ctx = &self.context;
             use game_sim::mobpit::street::{Fitting, FITTINGS};
             for (kind, x, z, _, _) in FITTINGS {
@@ -1312,22 +1312,23 @@ impl RoomChunk {
         let distance = (player.x.abs() - f64::from(HALF))
             .max(0.)
             .hypot((player.z.abs() - f64::from(HALF)).max(0.));
-        if !self.layout.city.is_empty() {
+        let city = !self.layout.city.is_empty();
+        let reach = if city { CITY_REACH } else { HABITAT_REACH };
+        let retire = reach + 14.;
+        if city {
             // Keep furniture and the deep window reveals through a handoff.
             // The outer ring needs only the street elevations and rooftops.
-            let near = distance < if self.city.near { 12. } else { 8. };
-            if self.city.near != near {
-                self.city.near = near;
+            if self.city.update_detail(distance) {
                 self.refresh |= self.landscape.is_some();
             }
-            if self.refresh && distance <= 63. && budget.admit(distance < 7.) {
+            if self.refresh && distance <= retire && budget.admit(distance < 7.) {
                 if let Some(group) = self.landscape {
                     self.build_structure(gpu, env, group)?;
                     self.refresh = false;
                 }
             }
         }
-        if distance > 63. || (self.refresh && !budget.busy) {
+        if distance > retire || (self.refresh && !budget.busy) {
             self.refresh = false;
             self.waterfall = None;
             self.foundry = None;
@@ -1342,7 +1343,7 @@ impl RoomChunk {
                 self.city_lights.clear();
                 self.structure = None;
             }
-            if distance > 63. {
+            if distance > retire {
                 self.surface = None;
                 return Ok(());
             }
@@ -1351,14 +1352,20 @@ impl RoomChunk {
         // A new shoreline changes the connected draw. Upload it separately
         // from the room's stonework while the tile is still behind fog.
         // Some(empty) marks a surveyed dry tile so it never needs a retry.
-        if self.surface.is_none() && distance <= 54. && budget.admit(distance <= 49.) {
+        if self.surface.is_none()
+            && distance <= HABITAT_REACH + 5.
+            && budget.admit(distance <= HABITAT_REACH)
+        {
             env.water.register(&self.context, &self.terrain);
             self.surface = Some(crate::hydrology::build_with_shore(
                 &self.context,
                 &self.terrain,
             ));
         }
-        if self.landscape.is_none() && distance <= 54. && budget.admit(distance <= 49.) {
+        if self.landscape.is_none()
+            && distance <= reach + 5.
+            && budget.admit(distance <= HABITAT_REACH)
+        {
             let group = gpu.insert_group();
             gpu.scene_mut()
                 .add(self.root, group)
@@ -2281,14 +2288,10 @@ impl Inner {
             node.name = "Rock cut".into();
             node.receive_shadow = self.environment.is_some();
         }
-        let city = crate::architecture::city::State {
-            damage: self
-                .news
-                .get(&(x, y))
-                .map(|news| city::Damage::read(&news.city))
-                .unwrap_or_default(),
-            near: false,
-        };
+        let mut city = crate::architecture::city::State::default();
+        if let Some(news) = self.news.get(&(x, y)) {
+            city.damage = city::Damage::read(&news.city);
+        }
         let mut city_grid = None;
         if self.environment.is_none() {
             city_grid = grid_buildings(&mut self.gpu, root, &layout, &city.damage, &self.rock)?;
@@ -3713,7 +3716,11 @@ impl Inner {
             color: sky.color,
             near,
             far: if self.environment.is_some() {
-                (near + sky.fade_m).min(offset + 49.)
+                let block = self
+                    .focus
+                    .and_then(|(seed, x, y)| city::block(seed, (x, y)));
+                let reach = room_window::visibility(block, self.follow.x, -self.follow.z);
+                (near + sky.fade_m).min(offset + reach)
             } else {
                 near + sky.fade_m
             },
