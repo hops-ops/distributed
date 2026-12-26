@@ -244,6 +244,32 @@ fn city_timber(uv:vec2<f32>,c:vec3<f32>,pixel:f32,grade:i32)->vec3<f32>{
 // a building, where there is no direct sun to cast a second shadow.
 // RGB is light reaching the road. Alpha is the fraction of sky occluded.
 var<private> road_light: vec4<f32>;
+fn tyre_strip(p:vec2<f32>,line:vec4<f32>,aa:f32)->f32 {
+    let axis=line.zw-line.xy;
+    let v=p-line.xy;
+    let t=clamp(dot(v,axis)/max(.0001,dot(axis,axis)),0.,1.);
+    let d=length(v-t*axis);
+    let edge=1.-smoothstep(.084-aa,.117+aa,d);
+    let groove=city_line(d-.053,.009,aa);
+    return edge*(1.-.36*groove);
+}
+
+fn street_rubber(p:vec2<f32>,apron:vec2<f32>)->f32 {
+    let aa=max(apron.x,apron.y);
+    let count=u32(climate.contacts[0].z);
+    var scuff=0.;
+    for(var i=0u;i<count;i++) {
+        let j=49u+3u*i;
+        let m=climate.contacts[j];
+        let d=p-m.xy;
+        if dot(d,d)>5.76 {continue;}
+        let left=tyre_strip(p,climate.contacts[j+1u],aa);
+        let right=tyre_strip(p,climate.contacts[j+2u],aa);
+        scuff=max(scuff,m.z*max(left,right));
+    }
+    return scuff*(1.-smoothstep(.071,.21,aa));
+}
+
 fn street_contacts(p:vec2<f32>)->vec4<f32> {
     let count=vec2<u32>(climate.contacts[0].xy);
     var dark=0.;

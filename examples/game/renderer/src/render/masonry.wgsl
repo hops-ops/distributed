@@ -257,6 +257,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             masonry=street(s.local_position.xz,apron,masonry);
             if abs(s.position.y)<.18 {
                 road_light=street_contacts(s.position.xz);
+                if climate.contacts[0].z>.5 {
+                    masonry*=1.-.63*street_rubber(s.position.xz,apron);
+                }
             }
         } else {
             let code=finish_code(s)&31;

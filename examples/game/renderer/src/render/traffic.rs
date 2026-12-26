@@ -2,7 +2,7 @@
 //! game_sim. The renderer only owns articulation and the view.
 use super::*;
 use crate::audio_layout as sound;
-use crate::traffic::{neighbours::Traffic, Ride, Style};
+use crate::traffic::{neighbours::Traffic, tyres, Ride, Style};
 use distributed_game_three::three_rs_wasm::{
     material::MeshStandardMaterial, shadow::ShadowProgram,
 };
@@ -74,6 +74,7 @@ pub(super) struct Street {
     root: Option<Object3D>,
     shapes: HashMap<Style, Arc<BufferGeometry>>,
     models: HashMap<u8, Model>,
+    rubber: tyres::Marks,
     acoustic: [(Drive, Vector3, f32); sound::ROAD_SLOTS],
     pub current: Drive,
     pub name: Option<&'static str>,
@@ -396,8 +397,21 @@ impl Inner {
         drawn.extend(crowd.into_iter().map(|(_, e)| e));
         if let Some(env) = &mut self.environment {
             env.contacts = if active {
-                contacts(&mut frames, drawn, rx, ry, self.follow)
+                let x = f64::from(rx) * f64::from(ROOM_SIZE);
+                let z = -f64::from(ry) * f64::from(ROOM_SIZE);
+                self.street.rubber.update(
+                    seed,
+                    dt as f32,
+                    frames
+                        .iter()
+                        .filter(|f| f.driver)
+                        .map(|f| (f.drive, x + f.at.x, z + f.at.z)),
+                );
+                let mut rows = contacts(&mut frames, drawn, rx, ry, self.follow);
+                rows[0][2] = self.street.rubber.write(&mut rows[CONTACTS..], x, z);
+                rows
             } else {
+                self.street.rubber = tyres::Marks::default();
                 EMPTY
             };
         }
@@ -465,8 +479,9 @@ impl Inner {
 // origin so there is no discontinuity when a car changes rooms.
 const VEHICLES: usize = 16;
 const PEOPLE: usize = 16;
-pub(super) type Contacts = [[f32; 4]; 1 + 2 * VEHICLES + PEOPLE];
-pub(super) const EMPTY: Contacts = [[0.; 4]; 1 + 2 * VEHICLES + PEOPLE];
+const CONTACTS: usize = 1 + 2 * VEHICLES + PEOPLE;
+pub(super) type Contacts = [[f32; 4]; CONTACTS + tyres::ROWS];
+pub(super) const EMPTY: Contacts = [[0.; 4]; CONTACTS + tyres::ROWS];
 
 fn contacts(frames: &mut [Frame], drawn: &[Drawn], rx: i32, ry: i32, eye: Vector3) -> Contacts {
     let mut rows = EMPTY;

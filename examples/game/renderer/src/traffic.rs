@@ -12,6 +12,7 @@ mod cabin;
 mod coachwork;
 mod cycles;
 pub(crate) mod neighbours;
+pub(crate) mod tyres;
 
 type P = [f32; 3];
 
@@ -442,11 +443,7 @@ impl Ride {
             drive.braking() as u8 as f32,
         ];
         u[2] = [
-            match kind {
-                Kind::Car => 0.772,
-                Kind::Truck => 0.808,
-                _ => 0.,
-            },
+            tyres::half_track(kind),
             occupied as u8 as f32,
             driver_eye as u8 as f32,
             0.,

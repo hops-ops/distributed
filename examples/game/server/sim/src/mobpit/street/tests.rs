@@ -169,6 +169,41 @@ fn steering_is_speed_dependent_and_does_not_use_look_or_spin_in_place() {
 }
 
 #[test]
+fn emergency_braking_spends_speed_and_only_rear_lock_breaks_traction() {
+    let mut room = RoomMovement::new(CENTRE);
+    room.restore_parking(&[FORMAT]);
+    for v in bays(&CENTRE) {
+        let kind = v.drive.kind().unwrap();
+        let speed = kind.chassis().speed.min(8.);
+        for hand in [false, true] {
+            let mut s = PitState {
+                x: -1.8,
+                travel: WHEELS,
+                drive: Drive::new(v.drive.id(), 0., 0.).0,
+                vx: speed,
+                ..Default::default()
+            };
+            let buttons = if hand && kind.enclosed() {
+                PitInput::DASH
+            } else {
+                PitInput::ATTACK
+            };
+            let mut sliding = false;
+            for _ in 0..9 {
+                let next = room.step(s, controls(-106, 0, buttons));
+                let drive = Drive(next.drive);
+                assert!(drive.braking());
+                assert!(next.vx.hypot(next.vy) < s.vx.hypot(s.vy));
+                sliding |= drive.skid();
+                s = next;
+            }
+            assert_eq!(sliding, hand && kind.enclosed(), "{kind:?}");
+            assert!(!Drive(room.step(s, PitInput::default()).drive).skid());
+        }
+    }
+}
+
+#[test]
 fn no_picking_up_from_another_storey_or_driving_through_a_parked_car() {
     let room = RoomMovement::new(CENTRE);
     let v = bays(&CENTRE)[0];
