@@ -22,6 +22,7 @@
 use std::cell::RefCell;
 
 pub mod city;
+pub mod companion;
 pub mod drainage;
 pub mod encounter;
 mod field_guide;
@@ -174,7 +175,7 @@ impl PitInput {
     }
 
     /// Exclusive companion order. The shot word selects recall, hawk,
-    /// owl or use ability. Never accept a target or power from the client.
+    /// owl, ability, dog, cat or goat. Never accept a target or power from the client.
     pub fn companion(self) -> Option<u16> {
         (self.buttons & !Self::EXPLORE == Self::BED_TWO | Self::NO_COMP | Self::DIVE)
             .then_some(self.shot)

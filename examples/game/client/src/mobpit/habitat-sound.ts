@@ -15,8 +15,8 @@ export class HabitatSound {
 	private ready = false;
 	private outputVolume = 0.7;
 	private lastSent = -Infinity;
-	private bird = 0;
-	private flight = 0;
+	private pet = 0;
+	private lastAction = 0;
 	private seenStrikes = new Set<number>();
 
 	constructor(signal: AbortSignal) {
@@ -142,11 +142,11 @@ export class HabitatSound {
 	}
 
 	/** Only a new summon or launch on this player triggers a call. */
-	companion(kind: number, flight: number): void {
-		const action = (flight >> 5) & 7;
-		const cue = kind && (kind !== this.bird || (action && action !== this.flight));
-		this.bird = kind;
-		this.flight = action;
+	companion(kind: number, status: number): void {
+		const action = (status >> 5) & 7;
+		const cue = kind && (kind !== this.pet || (action && action !== this.lastAction));
+		this.pet = kind;
+		this.lastAction = action;
 		if (cue && this.ready && this.context?.state === 'running' && !document.hidden) {
 			this.node?.port.postMessage({ type: 'companion', kind, action });
 		}

@@ -143,7 +143,7 @@ pub(super) fn unpack(
     Option<super::condition::Ticket>,
     super::companion::Bond,
 ) {
-    if let Ok(ticket) = from_bytes::<super::companion::Handoff>(carried) {
+    if let Some(ticket) = super::companion::Handoff::read(carried) {
         let actor = ticket.actor;
         let mut transfer = from_fight(actor.fight);
         if let Some(s) = transfer.0.as_mut().filter(|s| s.drive != 0) {

@@ -203,15 +203,15 @@ pub struct PlayerView {
     /// Only the currently visible garments and equipment.
     #[correct(replace)]
     pub wear: u32,
-    /// 0 recalled, 1 hawk, 2 owl.
+    /// 0 recalled, 1 hawk, 2 owl, 3 dog, 4 cat, 5 goat.
     #[correct(replace)]
     pub pet: u8,
-    /// Whole seconds remaining, rounded up.
+    /// Action and ticks, cooldown and guard seconds, heading and locomotion.
     #[correct(replace)]
-    pub pet_cd: u8,
-    /// Little-endian bytes: action and ticks, then signed XYZ in decimetres.
+    pub pet_status: u32,
+    /// Dive target or position relative to the owner. See companion::GroundPose.
     #[correct(replace)]
-    pub pet_flight: u32,
+    pub pet_offset: u32,
 }
 
 /// A mob (dead mobs are not replicated).
@@ -2151,8 +2151,8 @@ impl MobPit {
             }
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
-                let with_bird = p.pet.bond != companion::Bond::default();
-                if with_bird || (state.drive != 0 && state.dents != 0) {
+                let with_companion = p.pet.bond != companion::Bond::default();
+                if with_companion || (state.drive != 0 && state.dents != 0) {
                     let actor = VehicleHandoff {
                         fight: MeleeHandoff {
                             seam: SeamHandoff {
@@ -2165,7 +2165,7 @@ impl MobPit {
                         condition: p.condition.ticket(),
                         dents: state.dents,
                     };
-                    if with_bird {
+                    if with_companion {
                         ctx.handoff(
                             player,
                             &target,
@@ -2685,6 +2685,7 @@ impl MobPit {
         if p.dead_until.is_some() {
             return;
         }
+        let damage = p.pet.guarded_damage(damage);
         p.condition
             .strike(ctx.unix_ms(), p.wardrobe.kit(), sector, damage);
         p.hp -= damage;
@@ -3594,6 +3595,7 @@ impl Entity for Player {
 
 impl Project<PlayerView> for Player {
     fn view(&self) -> Option<PlayerView> {
+        let (pet_status, pet_offset) = self.pet.pose(self.state);
         Some(PlayerView::project(
             self,
             PlayerViewRest {
@@ -3610,8 +3612,8 @@ impl Project<PlayerView> for Player {
                 condition: self.condition.body(),
                 wear: self.condition.visible(self.wardrobe.kit()),
                 pet: self.pet.bond.kind,
-                pet_cd: self.pet.bond.cooldown.div_ceil(30) as u8,
-                pet_flight: self.pet.flight(),
+                pet_status,
+                pet_offset,
             },
         ))
     }

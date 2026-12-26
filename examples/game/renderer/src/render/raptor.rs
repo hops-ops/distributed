@@ -130,7 +130,8 @@ impl Bird {
         dt: f64,
         socket: Option<Vector3>,
     ) -> Result<(), String> {
-        let [state, x, y, z] = e.pet_flight.to_le_bytes();
+        let state = e.pet_status as u8;
+        let [x, y, z, _] = e.pet_offset.to_le_bytes();
         let action = state >> 5;
         let t = 1. - f64::from(state & 31) / 30.;
         let dive = action == 1 || action == 2;

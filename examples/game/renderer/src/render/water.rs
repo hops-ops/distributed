@@ -501,7 +501,13 @@ impl WaterRenderer {
         } else {
             Priority::Remote
         };
-        let radius = if entity.kind == "mob" {
+        let radius = if entity.kind == "companion" {
+            match entity.pet {
+                game_sim::mobpit::companion::CAT => 0.16,
+                game_sim::mobpit::companion::DOG => 0.26,
+                _ => 0.28,
+            }
+        } else if entity.kind == "mob" {
             mob_radius(entity.tier) as f32
         } else {
             0.34

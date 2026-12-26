@@ -1,12 +1,16 @@
 .pit-companion {
-	--plume: #ffcb86;
+	--pet-tint: #ffcb86;
+	position: relative;
 	display: flex;
-	flex-wrap: wrap;
+	width: min(294px, calc(100vw - 56px));
 	gap: 4px;
 	margin-bottom: 7px;
 	pointer-events: auto;
 }
-.pit-companion[data-pet="2"] { --plume: #9aefdf; }
+.pit-companion[data-pet="2"], .pit-companion [data-kind="2"] { --pet-tint: #9aefdf; }
+.pit-companion[data-pet="3"], .pit-companion [data-kind="3"] { --pet-tint: #8bcaff; }
+.pit-companion[data-pet="4"], .pit-companion [data-kind="4"] { --pet-tint: #ffab7d; }
+.pit-companion[data-pet="5"], .pit-companion [data-kind="5"] { --pet-tint: #e4eb91; }
 .pit-companion button {
 	display: flex;
 	gap: 6px;
@@ -21,19 +25,100 @@
 	font-variant-numeric: tabular-nums;
 	cursor: pointer;
 }
-.pit-companion button:enabled:is(:hover, :focus-visible) { border-color: var(--plume); }
+.pit-companion button:enabled:is(:hover, :focus-visible) { border-color: var(--pet-tint); }
 .pit-companion button:disabled { color: #b2beba; cursor: default; }
-.pit-companion svg { width: 20px; color: var(--plume); }
+.pit-companion svg { width: 20px; color: var(--pet-tint); }
 .pit-companion kbd {
 	border: 1px solid #ffe0a968;
 	border-radius: 3px;
-	color: var(--plume);
+	color: var(--pet-tint);
 	padding: 1px 4px;
 	font: inherit;
 }
 .pit-companion button[hidden], body:has(.pit-rooms.chart-open) .pit-companion { display: none; }
 
-.pit-companion.veteran svg {
-	filter: drop-shadow(0 0 4px var(--plume));
+.pit-companion.veteran:not([data-pet="0"]) .pet-cycle svg { filter: drop-shadow(0 0 4px var(--pet-tint)); }
+.pit-companion.veteran:not([data-pet="0"]) .pet-cycle { border-color: var(--pet-tint); }
+.pit-companion .pet-choose[aria-expanded="true"] { background: #294343; border-color: var(--pet-tint); }
+.pit-companion:not([data-pet="0"]) .pet-choose span { display: none; }
+.pit-companion .pet-choose { order: 1; }
+.pit-companion .pet-choose svg { width: 16px; }
+.pit-companion .pet-cycle { gap: 4px; }
+.pit-companion .pet-power { padding-inline: 6px; }
+.pit-companion:not([data-pet="0"]) > :is(.pet-cycle,.pet-power) {
+	justify-content: space-between;
+	flex: 1 1 144px;
+	white-space: nowrap;
 }
-.pit-companion.veteran button:first-child { border-color: var(--plume); }
+.pit-companion:not([data-pet="0"]) > .pet-power { flex-basis: 108px; }
+.pit-companion > .pet-choose { flex: none; }
+@media (max-width: 364px) {
+	.pit-companion > button kbd { display: none; }
+	.pit-companion > button { gap: 3px; padding-inline: 4px; }
+	.pit-companion > .pet-cycle svg { width: 15px; }
+}
+@media (max-width: 316px) {
+	.pit-companion > .pet-cycle svg { display: none; }
+	.pit-companion > button { font-size: 11px; }
+}
+#pit-pet-list {
+	--pet-tint: #ffcb86;
+	position: absolute;
+	bottom: calc(100% + 8px);
+	z-index: 5;
+	background: linear-gradient(140deg, #183431fa, #081b23fa 64%);
+	box-shadow: 0 12px 28px #020d1199;
+	border: 1px solid #dcb9779c;
+	border-radius: 7px;
+	width: min(346px, calc(100vw - 48px));
+	box-sizing: border-box;
+	max-height: calc(100dvh - 196px);
+	overflow: auto;
+	padding: 9px;
+	scrollbar-width: thin;
+	color: #fff7dd;
+	font: 500 13px/1.3 system-ui, sans-serif;
+}
+#pit-pet-list header {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	margin: 4px 6px 10px;
+	font-size: 16px;
+	font-weight: 650;
+}
+#pit-pet-list header small { color: #ffdf9b; font-size: 12px; }
+#pit-pet-list button {
+	justify-content: flex-start;
+	text-align: left;
+	width: 100%;
+	font-weight: 500;
+	line-height: 1.38;
+	gap: 13px;
+	background: none;
+	border-color: transparent;
+	border-radius: 4px;
+	padding: 6px 9px;
+	color: #fcf4dd;
+}
+#pit-pet-list button:is(:focus-visible, :hover):enabled { background: #f6c27113; border-color: #ffde98a1; }
+#pit-pet-list button[aria-pressed="true"] { background: #79b4ae20; border-color: var(--pet-tint); }
+#pit-pet-list svg { width: 26px; flex: none; }
+#pit-pet-list b { color: var(--pet-tint); font-size: 14px; }
+#pit-pet-list span span, #pit-pet-list button small { display: block; }
+#pit-pet-list button small { color: #b0bfbc; font-size: 11px; }
+.veteran #pit-pet-list button small { color: #acf2ca; }
+#pit-pet-list button[data-kind="0"] {
+	justify-content: center;
+	margin-top: 6px;
+	padding-block: 8px;
+	border-color: #dcb97757;
+}
+#pit-pet-list button:disabled { opacity: .55; }
+
+#pit-pet-list .pet-camera {
+	justify-content: center;
+	border-color: #dcb97757;
+	margin-top: 6px;
+}
+#pit-pet-list .pet-camera[hidden] { display: none; }

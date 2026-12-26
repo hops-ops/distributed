@@ -185,7 +185,7 @@ impl Crawler {
         #[principal] principal: &str,
         input: SaveCompanionInput,
     ) -> Result<CompanionReceipt, String> {
-        if input.kind > 2 || input.stamp == 0 {
+        if input.kind > 5 || input.stamp == 0 {
             return Err("invalid companion".into());
         }
         if input.stamp > self.companion_stamp || input.ready_ms > self.companion_ready_ms {
@@ -683,6 +683,23 @@ pub struct KillReceipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_companion_choice_can_be_saved_but_an_unknown_one_cannot() {
+        let mut c = Crawler::default();
+        for kind in [1, 2, 3, 4, 5, 0, 6, 255] {
+            let result = c.save_companion(
+                "keeper",
+                SaveCompanionInput {
+                    kind,
+                    stamp: c.companion_stamp + 1,
+                    ready_ms: 0,
+                },
+            );
+            assert_eq!(result.is_ok(), kind <= 5);
+            assert_eq!(c.companion, if kind <= 5 { kind } else { 0 });
+        }
+    }
 
     #[test]
     fn a_late_ability_cannot_resummon_a_recalled_companion() {

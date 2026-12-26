@@ -252,17 +252,19 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		await waitForGame(page);
 		const companion = await page.evaluate(() => !!window.mobpit.renderer);
 		if (companion) {
-			await page.keyboard.press('Digit4');
-			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 1);
+			await page.keyboard.press('Digit6');
+			await page.getByRole('button', { name: /Bramble · Dog/ }).click();
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 3);
 		}
 		await page.reload();
 		await waitForGame(page);
 		if (companion) {
 			// Restored from the account on a new page without a guest identity.
-			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 1);
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 3);
 			await page.keyboard.press('Digit4');
-			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 2);
-			await page.keyboard.press('Digit4');
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4);
+			await page.keyboard.press('Digit6');
+			await page.getByRole('button', { name: 'Recall companion' }).click();
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 0);
 		}
 		// The SvelteKit player stats use the signed-in GraphQL identity.

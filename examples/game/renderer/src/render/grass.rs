@@ -339,6 +339,20 @@ impl Grass {
             }
             return;
         }
+        // The chest and haunches part a short strip along the animal.
+        if entity.kind == "companion" {
+            let (s, c) = entity.face.sin_cos();
+            let cat = entity.pet == game_sim::mobpit::companion::CAT;
+            for (i, d) in [-0.22, 0.31].into_iter().enumerate() {
+                let d = if cat { d * 0.63 } else { d };
+                self.bodies.push(Contact {
+                    id: id.wrapping_add(i as u32),
+                    position: [position.x as f32 + d * c, position.z as f32 - d * s],
+                    radius: if cat { 0.68 } else { 0.79 },
+                });
+            }
+            return;
+        }
         self.bodies.push(Contact {
             id,
             position: [position.x as f32, position.z as f32],

@@ -33,10 +33,36 @@ struct Climate {
     // two vectors per vehicle and one per person, then 32 paired tyre paths
     // with a midpoint and freshness followed by the two wheel paths.
     contacts: array<vec4<f32>,145>,
+    companions: array<vec4<f32>,16>, // four animals, four vectors each
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
 };
 @group(1) @binding(0) var<uniform> climate: Climate;
+
+// Broad occlusion underneath the ribcage and closer, darker contacts
+// underneath each pad. The pads are in the animal's animated local frame.
+fn paw_shade(p:vec3<f32>)->f32 {
+    var dark=0.;
+    for(var i=0u;i<16u;i+=4u) {
+        let center=climate.companions[i];
+        if center.w<=0. {break;}
+        let d=p-center.xyz;
+        if dot(d,d)>1.45 {continue;}
+        let axis=climate.companions[i+1u].xy;
+        let q=vec2(dot(d.xz,axis*vec2(1.,-1.)),dot(d.xz,axis.yx))/center.w;
+        let body=q*vec2(1.79,3.04);
+        var shade=.48*exp(-1.36*dot(body,body));
+        for(var j=2u;j<4u;j++) {
+            let pad=climate.companions[i+j];
+            let dx=q.x-pad.xy;
+            let dz=q.y-vec2(.1,-.1);
+            let gap=dx*dx*78.+dz*dz*121.;
+            shade+=.68*dot(exp(-gap),pad.zw);
+        }
+        dark=max(dark,shade*(1.-smoothstep(.09,.36,abs(d.y)/center.w)));
+    }
+    return 1.-min(.91,dark);
+}
 
 // Mix pigments at the material stage. This retains the surface lighting,
 // local shade, wet film, season and snow cover from the generated world.

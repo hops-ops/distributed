@@ -118,6 +118,29 @@ with the same environment. `window.mobpit.renderer.avatarStats()` reports
 active rig counts in the order total, Kael, Lyra, moving, attacking, jumping,
 dashing, firing, each of the three combo stages and guarding.
 
+### Companions
+
+[The play guide](../README.md) lists every companion and ability. The
+[room](../server/rooms/src/zone/companion.rs) drives target selection,
+movement, recovery and damage. The [shared pose](../server/sim/src/mobpit/companion.rs)
+packs the action clock, cooldown and guard timers together with a ground
+animal's heading, speed, swim state and position relative to the owner.
+Birds use the position word for the endpoint of the current dive.
+
+[Quadrupeds](src/quadruped.rs) use original, species-specific lofts and
+rest skeletons. Each frame the stride solver fits four feet to the terrain.
+The colour and shadow passes use the same joints. Players share two mesh
+resolutions per species. Only the near mesh carries individual guard hairs.
+The environment uses the animal's location for wakes, grass, contact shadows
+and footprints. In third person, **7** moves the orbit to the animal and
+**Escape** restores the player's camera.
+
+[Companion audio](audio/src/companion.rs) combines synthesized wings,
+impacts and bells with four original animal calls generated using OpenAI
+Sound. The [trimmed calls](audio/clips/) are 24 kHz, 16-bit mono PCM.
+The Habitats audio worklet decodes them from the Wasm module, so the
+browser needs no additional fetch or audio permission beyond enabling Sound.
+
 ### Melee combat
 
 Hold **Space** to jab, cross and uppercut. Equipping a longsword changes
