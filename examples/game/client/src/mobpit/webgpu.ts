@@ -94,8 +94,8 @@ type PitView = HabitatRenderer & PiecesView & {
 	landscapeStats(): Float32Array;
 	skiffStats(): Float64Array;
 	streetRide(): string | undefined;
-	streetAtSeam(): boolean;
 	streetStats(): Uint32Array;
+	streetPose(): Float64Array;
 	triangles(): number;
 	sync(json: string, elapsedMs: number): void;
 	render(dtMs: number): void;
@@ -319,7 +319,10 @@ function packState(state: EntityFields): Float64Array {
 		state.held === true ? 1 : 0,
 		num(state.ambient),
 		num(state.travel),
-		num(state.drive)
+		// The top bit is a valid skid flag or a crushed corner. Keep
+		// these words unsigned at both JS to Wasm boundaries.
+		num(state.drive) >>> 0,
+		num(state.dents) >>> 0
 	]);
 }
 
@@ -342,7 +345,8 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 		held: (next[10] ?? 0) !== 0,
 		ambient: next[11] ?? 0,
 		travel: next[12] ?? 0,
-		drive: next[13] ?? 0
+		drive: next[13] ?? 0,
+		dents: next[14] ?? 0
 	};
 }
 
@@ -376,6 +380,9 @@ type Drawn = {
 	airborne?: boolean;
 	travel?: number;
 	drive?: number;
+	dents?: number;
+	throttle?: number;
+	hand?: boolean;
 	ambient?: number;
 	vx?: number;
 	vy?: number;
@@ -445,8 +452,11 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 		dead: player.dead,
 		hp: player.hp,
 		travel: player.travel,
-		drive: player.drive || undefined,
-		ambient: mine || player.travel ? player.ambient : undefined,
+		drive: (player.drive >>> 0) || undefined,
+		dents: (player.dents >>> 0) || undefined,
+		throttle: player.drive ? (player.buf << 24 >> 24) / 127 : undefined,
+		hand: player.drive ? player.held : undefined,
+		ambient: mine || player.travel || player.drive ? player.ambient : undefined,
 		vx: player.vx,
 		vy: player.vy,
 		airborne: player.air > 0,

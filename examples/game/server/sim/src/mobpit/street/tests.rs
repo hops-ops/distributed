@@ -21,6 +21,7 @@ fn get_in(room: &mut RoomMovement, v: Vehicle) -> PitState {
         .leave_vehicle(PitState {
             x: v.x,
             y: v.y,
+            z: v.z,
             drive: v.drive.0,
             ..Default::default()
         })
@@ -62,7 +63,7 @@ fn all_district_bays_are_accessible_unique_and_fit_their_street() {
                 assert!(!std::mem::replace(&mut seen[index], true));
                 let kind = v.drive.kind().unwrap();
                 assert!(
-                    room.road_contact(v, v, kind, kind.chassis()).is_none(),
+                    room.road_contact(v, v, kind.chassis(), None).is_none(),
                     "{i} {j} {v:?}"
                 );
                 let mut s = get_in(&mut room, v);
@@ -94,7 +95,7 @@ fn all_district_bays_are_accessible_unique_and_fit_their_street() {
 }
 
 #[test]
-fn car_coasts_brakes_reverses_and_survives_handoffs_to_the_outer_kerb() {
+fn car_can_leave_the_district_park_remount_and_drive_back() {
     let mut room = RoomMovement::new(CENTRE);
     let car = bays(&CENTRE)[0];
     let mut s = get_in(&mut room, car);
@@ -105,7 +106,7 @@ fn car_coasts_brakes_reverses_and_survives_handoffs_to_the_outer_kerb() {
         peak = peak.max(s.vy);
         if let Some((next, moved)) = room.onward(s) {
             assert_eq!(next, (at.0, at.1 + 1));
-            assert!(next.1 <= -58);
+            assert!(next.1 <= -57);
             assert_eq!(Drive(moved.drive).id(), car.drive.id());
             assert!((moved.y + ROOM_SIZE - s.y).abs() < 0.001);
             assert_eq!(moved.vy, s.vy);
@@ -116,24 +117,75 @@ fn car_coasts_brakes_reverses_and_survives_handoffs_to_the_outer_kerb() {
                 ..CENTRE
             });
             s = moved;
+            if at.1 == -57 {
+                break;
+            }
         }
     }
     assert!(peak > 14.5 && peak < 16.);
-    assert_eq!(at, (20, -58));
-    assert!((17.3..17.9).contains(&s.y), "{s:?}");
+    assert_eq!(at, (20, -57));
+    assert!(room.city.is_empty());
+    for _ in 0..70 {
+        s = room.step(s, controls(0, 0, PitInput::ATTACK));
+    }
     assert!(s.vy.abs() < 0.01);
+    // The north road descends into a pond. The same full-throttle
+    // launch on its dry bank throws gravel, while the submerged tyres
+    // churn water and must not be marked as a dirt burnout.
+    let y = -14.;
+    let z = room
+        .ground()
+        .terrain()
+        .unwrap()
+        .height_at([s.x, y])
+        .unwrap()
+        .0;
+    let bank = PitState { y, z, ..s };
+    for (mut launch, dry) in [(s, false), (bank, true)] {
+        assert_eq!(
+            launch.z >= living::WaterContact::decode(launch.ambient).level,
+            dry
+        );
+        for _ in 0..6 {
+            launch = room.step(launch, controls(0, 127, 0));
+        }
+        assert!(Drive(launch.drive).power());
+        assert_eq!(Drive(launch.drive).skid(), dry, "launch {launch:?}");
+    }
     let on_foot = room.step(s, controls(0, 0, PitInput::INTERACT));
-    assert_eq!(on_foot.drive, 0, "cannot park at the end of the avenue");
+    assert_eq!(on_foot.drive, 0, "cannot park beyond town {s:?}");
+    assert!(room.transfer_vehicle(s, on_foot));
+    let mut restored = RoomMovement::new(room.context);
+    restored.restore_parking(&room.parking_bytes());
+    let parked = restored
+        .parking()
+        .nearby(PitState {
+            travel: 0,
+            ..on_foot
+        })
+        .unwrap();
+    assert!(parked.same_spot(Vehicle::of(s).unwrap()));
+    room = restored;
+    s = get_in(&mut room, parked);
     for _ in 0..45 {
         s = room.step(s, controls(0, -127, 0));
     }
-    assert!(s.vy < -3.);
+    assert!(s.vy < -3., "{s:?}");
     let coast = room.step(s, PitInput::default());
     let brake = room.step(s, controls(0, 0, PitInput::ATTACK));
     assert!(brake.vy > coast.vy && coast.vy > s.vy && coast.vy < -3.);
     assert!(Drive(brake.drive).braking());
     let fast = room.step(s, controls(0, 0, PitInput::INTERACT));
     assert_eq!(Drive(fast.drive).id(), car.drive.id());
+    for _ in 0..200 {
+        s = room.step(s, controls(0, -127, 0));
+        if let Some((next, moved)) = room.onward(s) {
+            assert_eq!(next, (20, -58));
+            assert_eq!(Drive(moved.drive).id(), car.drive.id());
+            return;
+        }
+    }
+    panic!("could not come back into town: {s:?}");
 }
 
 #[test]
@@ -218,7 +270,7 @@ fn independent_pedals_meter_power_and_brake_force_while_turning() {
 }
 
 #[test]
-fn emergency_braking_spends_speed_and_only_rear_lock_breaks_traction() {
+fn hard_braking_skids_under_all_seven_vehicles_and_releases_with_grip() {
     let mut room = RoomMovement::new(CENTRE);
     room.restore_parking(&[FORMAT]);
     for v in bays(&CENTRE) {
@@ -246,8 +298,11 @@ fn emergency_braking_spends_speed_and_only_rear_lock_breaks_traction() {
                 sliding |= drive.skid();
                 s = next;
             }
-            assert_eq!(sliding, hand && kind.enclosed(), "{kind:?}");
-            assert!(!Drive(room.step(s, PitInput::default()).drive).skid());
+            assert!(sliding, "{kind:?}");
+            for _ in 0..20 {
+                s = room.step(s, PitInput::default());
+            }
+            assert!(!Drive(s.drive).skid(), "{s:?}");
         }
     }
 }
@@ -261,10 +316,11 @@ fn a_driver_meeting_an_occupied_lane_on_entry_can_back_out_but_not_drive_through
     });
     let obstacle = Vehicle {
         drive: Drive::new(171, FRAC_PI_2, 0.),
+        dents: 0,
         x: 1.6,
         y: -17.4,
+        z: 0.,
     };
-    assert!(obstacle.can_park());
     north.restore_parking(&Parking(vec![obstacle]).pack());
 
     for id in [121, 122, 123] {
@@ -281,7 +337,7 @@ fn a_driver_meeting_an_occupied_lane_on_entry_can_back_out_but_not_drive_through
         let mut state = arrival;
         for _ in 0..10 {
             state = north.step(state, controls(0, 127, 0));
-            assert_eq!((state.y, state.vy), (arrival.y, 0.));
+            assert!(state.y <= arrival.y, "pushed into occupied lane: {state:?}");
         }
         // Retreat through the same handoff even if the nose is still
         // over the line when the driver's centre crosses it.
@@ -291,7 +347,9 @@ fn a_driver_meeting_an_occupied_lane_on_entry_can_back_out_but_not_drive_through
                 break;
             }
         }
-        let (back, driver) = north.onward(state).expect("blocked at the handoff");
+        let (back, driver) = north
+            .onward(state)
+            .unwrap_or_else(|| panic!("blocked at the handoff {state:?}"));
         assert_eq!(back, (CENTRE.x, CENTRE.y));
         assert!(driver.vy < 0.);
         assert_eq!(Drive(driver.drive).id(), id);
@@ -317,7 +375,7 @@ fn no_picking_up_from_another_storey_or_driving_through_a_parked_car() {
         travel: WHEELS,
         ..Default::default()
     };
-    for _ in 0..35 {
+    for _ in 0..65 {
         s = room.step(s, controls(0, 127, 0));
     }
     assert!((3.7..4.5).contains(&s.y) && s.vy.abs() < 0.01, "{s:?}");
@@ -333,7 +391,7 @@ fn no_picking_up_from_another_storey_or_driving_through_a_parked_car() {
 }
 
 #[test]
-fn pull_out_of_the_market_bays_without_scrubbing_the_rear_axle_into_the_kerb() {
+fn pull_out_of_the_market_bays_in_one_smooth_turn() {
     for v in &bays(&CENTRE)[..2] {
         let mut room = RoomMovement::new(CENTRE);
         let mut s = get_in(&mut room, *v);
@@ -378,92 +436,235 @@ fn a_low_speed_right_turn_fits_the_crossroads_and_straightens_on_the_next_lane()
             assert!(length(s.vx, s.vy) > 2.5, "clipped a corner {s:?}");
         }
         assert!(
-            s.x > 7. && (-2.2..-0.52).contains(&s.y) && Drive(s.drive).yaw().abs() < 0.14,
+            s.x > 7. && (-2.2..-0.25).contains(&s.y) && Drive(s.drive).yaw().abs() < 0.14,
             "{s:?}"
         );
     }
 }
 
 #[test]
-fn a_glancing_kerb_contact_scrubs_speed_and_keeps_the_body_on_the_road() {
+fn every_kind_can_cross_both_pavements_and_park_in_the_cottage_yard() {
     let mut room = RoomMovement::new(CENTRE);
-    room.restore_parking(&[FORMAT]);
-    for v in bays(&CENTRE) {
-        let kind = v.drive.kind().unwrap();
-        let s = kind.chassis();
-        let limit = if kind.enclosed() { KERB + 0.04 } else { 4.5 };
-        for (tilt, speed) in [(0.15_f32, 6.), (-0.15, 6.), (0.15, -1.)] {
-            let drive = Drive::new(v.drive.id(), tilt, 0.);
-            let [u, w] = drive.axis();
-            let start = canonicalize(PitState {
-                x: 10.,
-                y: (limit - s.width - (s.half - s.width) * w.abs() - 0.002).copysign(w * speed),
-                vx: u * speed,
-                vy: w * speed,
-                travel: WHEELS,
-                drive: drive.0,
-                ..Default::default()
-            });
-            let mut car = start;
-            for i in 0..14 {
-                let at = Vehicle::of(car).unwrap();
-                assert!(
-                    room.road_contact(at, at, kind, s).is_none(),
-                    "overlap {kind:?} at {car:?}"
-                );
-                car = room.step(car, PitInput::default());
-                if i == 0 {
-                    assert!(
-                        car.vx / start.vx > 0.7 && car.vx / start.vx < 1.,
-                        "{kind:?} speed {speed} after {car:?}"
-                    );
-                    assert!(car.vy.abs() < 0.01, "{kind:?} {car:?}");
-                }
-            }
-            assert!((car.x - start.x) / speed > 0.25, "{kind:?} {car:?}");
-            assert!(Drive(car.drive).axis()[1].abs() < w.abs());
-        }
-
-        let hit = PitState {
-            x: 10.,
-            y: limit - s.half - 0.02,
-            vy: 6.,
-            drive: Drive::new(v.drive.id(), FRAC_PI_2, 0.).0,
+    for vehicle in bays(&CENTRE) {
+        room.restore_parking(&[FORMAT]);
+        let mut state = PitState {
+            x: -18.5,
+            y: 0.,
+            vy: -5.,
+            drive: Drive::new(vehicle.drive.id(), -FRAC_PI_2, 0.).0,
             travel: WHEELS,
             ..Default::default()
         };
-        let stopped = room.step(hit, PitInput::default());
-        assert_eq!((stopped.vx, stopped.vy), (0., 0.), "{kind:?}");
-        assert!(Drive(stopped.drive).braking());
+        for _ in 0..32 {
+            state = room.step(state, controls(0, 127, 0));
+        }
+        assert!(state.y < -5. && state.vy < -4.9, "{state:?}");
+        for _ in 0..50 {
+            state = room.step(state, controls(0, 0, PitInput::ATTACK));
+        }
+        let exit = room.step(state, controls(0, 0, PitInput::INTERACT));
+        assert_eq!(exit.drive, 0, "{state:?}");
+        assert!(room.transfer_vehicle(state, exit));
+        let parked = Parking::read(&CENTRE, &room.parking_bytes()).0[0];
+        assert!(parked.same_spot(Vehicle::of(state).unwrap()));
+        let mut start = get_in(&mut room, parked);
+        for _ in 0..580 {
+            start = room.step(start, controls(0, -127, 0));
+            if start.y > 3.2 {
+                break;
+            }
+        }
+        assert!(start.y > KERB, "{start:?}");
     }
 }
 
 #[test]
-fn sliding_along_a_kerb_does_not_skip_a_parked_car_in_the_same_step() {
+fn same_plate_from_another_district_survives_a_transfer_on_a_slope() {
+    let mut room = RoomMovement::new(PitRoomContext {
+        x: 22,
+        y: -56,
+        ..CENTRE
+    });
+    let mut v = bays(&CENTRE)[0];
+    v.z = 2.53;
+    v.x = -6.2;
+    let other = Vehicle {
+        x: 9.,
+        y: -8.,
+        z: -1.38,
+        ..v
+    };
+    let parked = Parking(vec![v, other]);
+    room.restore_parking(&parked.pack());
+    assert_eq!(room.parking_bytes()[0], RAISED);
+    assert_eq!(room.parking_bytes(), parked.pack());
+    let feet = PitState {
+        x: v.x,
+        y: v.y,
+        z: v.z,
+        ..Default::default()
+    };
+    let driver = room.step(feet, controls(0, 0, PitInput::INTERACT));
+    assert!(room.transfer_vehicle(feet, driver));
+    assert!(Vehicle::of(driver).unwrap().same_spot(v));
+    assert_eq!(room.parking().0.len(), 1);
+    assert!(room.parking().0[0].same_spot(other));
+}
+
+#[test]
+fn a_powered_drift_has_sideslip_and_countersteering_recovers_it() {
     let mut room = RoomMovement::new(CENTRE);
     room.restore_parking(&[FORMAT]);
-    let drive = Drive::new(121, 0.12, 0.);
-    let [u, w] = drive.axis();
-    let start = canonicalize(PitState {
-        x: 8.,
-        y: 2.057,
-        vx: 14. * u,
-        vy: 14. * w,
-        drive: drive.0,
+    let start = PitState {
+        x: -10.,
+        vx: 12.,
+        drive: 121,
         travel: WHEELS,
         ..Default::default()
-    });
-    let slide = room.step(start, PitInput::default());
-    assert!(slide.vx > 10. && slide.vy.abs() < 0.01);
-    let parked = Vehicle {
-        drive: Drive::new(131, 0., 0.),
-        x: start.x + 4.5,
-        y: start.y,
     };
-    assert!(!Vehicle::of(start).unwrap().overlaps(parked));
-    assert!(Vehicle::of(slide).unwrap().overlaps(parked));
-    room.restore_parking(&Parking(vec![parked]).pack());
-    let stopped = room.step(start, PitInput::default());
-    assert_eq!((stopped.vx, stopped.vy), (0., 0.));
-    assert!(!Vehicle::of(stopped).unwrap().overlaps(parked));
+    let side = |s: PitState| {
+        let [u, w] = Drive(s.drive).axis();
+        s.vy * u - s.vx * w
+    };
+    let mut turning = start;
+    let mut slide = start;
+    for _ in 0..14 {
+        turning = room.step(turning, controls(-115, 127, 0));
+        slide = room.step(slide, controls(-115, 127, PitInput::DASH));
+    }
+    assert!(Drive(slide.drive).skid() && Drive(slide.drive).power());
+    assert!(Drive(slide.drive).yaw() > 1.45 * Drive(turning.drive).yaw());
+    assert!(
+        side(slide) < -3. && side(turning).abs() < 1.2,
+        "{slide:?} / {turning:?}"
+    );
+    let mut recovered = slide;
+    for _ in 0..13 {
+        recovered = room.step(recovered, controls(127, 127, 0));
+    }
+    assert!(Drive::yaw_rate(recovered) < 0., "{recovered:?}");
+    assert!(
+        side(recovered).abs() < side(slide).abs() * 0.45,
+        "{slide:?} / {recovered:?}"
+    );
+    assert!(recovered.vx > 8.);
+}
+
+#[test]
+fn a_bumper_topples_each_street_fitting_only_with_enough_momentum() {
+    let mut room = RoomMovement::new(CENTRE);
+    for (i, (_, x, y, r, _)) in FITTINGS.into_iter().enumerate() {
+        room.tell(&super::super::ruin::PiecesReport {
+            parking: vec![FORMAT],
+            ..Default::default()
+        });
+        let dir = x.signum();
+        let car = PitState {
+            x: x - dir * (2.14 + r + 0.006),
+            y,
+            vx: dir * 12.,
+            drive: Drive::new(121, if dir > 0. { 0. } else { PI }, 0.).0,
+            travel: WHEELS,
+            ..Default::default()
+        };
+        let (_, soft) = room
+            .road_step(
+                PitState {
+                    vx: dir * 0.6,
+                    ..car
+                },
+                PitInput::default(),
+            )
+            .unwrap();
+        let v = Vehicle::of(car).unwrap();
+        assert!(!v.breaks(soft.unwrap()));
+        let (after, hard) = room.road_step(car, PitInput::default()).unwrap();
+        let hard = hard.unwrap();
+        assert_eq!(hard.obstacle, Obstacle::Fixture(i));
+        assert!(v.breaks(hard));
+        assert!(after.vx * dir > 3.);
+        let mut damage = city::Damage::default();
+        let buildings = city::buildings(CENTRE.seed, (CENTRE.x, CENTRE.y));
+        assert!(damage.topple(&buildings, i, hard.direction));
+        assert!(!damage.topple(&buildings, i, [1., 0.]));
+        room.tell(&super::super::ruin::PiecesReport {
+            city: damage.bytes().to_vec(),
+            parking: vec![FORMAT],
+            ..Default::default()
+        });
+        assert!(room
+            .road_step(car, PitInput::default())
+            .unwrap()
+            .1
+            .is_none());
+        assert!(!room
+            .ground
+            .overlaps([x, y], 0.05, [0.1, 0.6], super::super::LAYER_FIXTURE));
+    }
+}
+
+#[test]
+fn a_real_wall_takes_the_strike_and_a_parked_car_can_be_shunted() {
+    let mut room = RoomMovement::new(CENTRE);
+    let ram = PitState {
+        x: 8.5,
+        y: 2.75,
+        vy: 14.,
+        drive: Drive::new(121, FRAC_PI_2, 0.).0,
+        travel: WHEELS,
+        ..Default::default()
+    };
+    let (after, hit) = room.road_step(ram, PitInput::default()).unwrap();
+    let hit = hit.expect("contact against the front of the hall");
+    assert_eq!(hit.obstacle, Obstacle::Structure);
+    assert!(after.vy < 0. && hit.speed > 13.);
+    let mut damage = city::Damage::default();
+    assert!(damage.strike(
+        &city::buildings(CENTRE.seed, (CENTRE.x, CENTRE.y)),
+        hit.at,
+        3
+    ));
+    room.tell(&super::super::ruin::PiecesReport {
+        city: damage.bytes().to_vec(),
+        ..Default::default()
+    });
+    assert!(room.step(ram, PitInput::default()).vy > 12.);
+    let parked = room.parking().0[0];
+    let driver = PitState {
+        x: parked.x,
+        y: parked.y - 4.45,
+        drive: Drive::new(221, FRAC_PI_2, 0.).0,
+        ..ram
+    };
+    let (_, bump) = room.road_step(driver, PitInput::default()).unwrap();
+    let bump = bump.unwrap();
+    assert_eq!(bump.obstacle, Obstacle::Parked(parked));
+    assert!(room.shunt(Vehicle::of(driver).unwrap(), bump));
+    assert!(room.parking().0[0].y > parked.y + 1.);
+}
+
+#[test]
+fn a_melee_hit_ends_on_the_cars_door_and_the_dent_survives_a_driver_change() {
+    use crate::mobpit::ruin::{lands, Strike};
+    let mut room = RoomMovement::new(CENTRE);
+    let car = bays(&CENTRE)[0];
+    let blow = Strike {
+        at: [car.x + 1.52, car.y, 0.],
+        face: PI,
+        pitch: None,
+        cut: 1,
+        sword: true,
+    };
+    let contact = lands(&room.colliders(), blow).expect("the door is in reach");
+    let [x, y, z] = contact.hit.point;
+    assert!((x - car.x - 0.89).abs() < 0.1);
+    assert_eq!(room.strike_parked([x, y, z + 3.], 2), None);
+    assert!(room.strike_parked([x, y, z], 2).is_some());
+    let mut restored = RoomMovement::new(CENTRE);
+    restored.restore_parking(&room.parking_bytes());
+    let mounted = get_in(&mut restored, car);
+    let damage = Panels(mounted.dents);
+    assert_eq!(damage.grade(6), 2);
+    assert_eq!(damage.grade(2), 0);
+    assert_eq!(damage.grade(0), 0);
 }

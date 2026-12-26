@@ -308,6 +308,12 @@ fn drop_node(gpu: &mut GpuApp, node: &mut Option<Object3D>) -> Result<(), String
 }
 
 impl Ruin {
+    pub fn has_seat(&self, seat: usize) -> bool {
+        self.standing
+            .iter()
+            .any(|piece| usize::from(piece.seat) == seat)
+    }
+
     pub fn new(plan: Plan) -> Self {
         let part = |place| Part {
             place,

@@ -22,7 +22,7 @@ impl Model {
         self.part = 0;
     }
 
-    fn plate(&mut self, x: f32, y: f32) {
+    pub(super) fn plate(&mut self, x: f32, y: f32) {
         if !self.near {
             return;
         }
@@ -79,7 +79,30 @@ impl Model {
                     );
                 }
                 if self.near && (y > 0.32 || last[1][1] > 0.32) {
-                    self.beam(last[1], row[1], 0.014, BLACK);
+                    // Two connected strips wrap the arch. A narrow
+                    // rolled lip throws a highlight above the rubber seal.
+                    let lip = |p: P, scale: f32, offset: f32| {
+                        let centre = p[0].signum() * axle;
+                        [
+                            centre + (p[0] - centre) * scale,
+                            0.33 + (p[1] - 0.33) * scale,
+                            side * (0.886 + offset),
+                        ]
+                    };
+                    for (a, b, c, d, skin) in [
+                        (0.994, 1.059, 0., 0.011, BLACK),
+                        (1.059, 1.089, 0.011, 0.005, paint),
+                    ] {
+                        self.face(
+                            &[
+                                lip(last[1], a, c),
+                                lip(row[1], a, c),
+                                lip(row[1], b, d),
+                                lip(last[1], b, d),
+                            ],
+                            skin,
+                        );
+                    }
                 }
             }
             prev = Some(row);
@@ -120,8 +143,18 @@ impl Model {
             0.025,
             BLACK,
         );
-        self.block([0.76, 0.962, z(0.947)], [0.133, 0.107, 0.192], paint);
-        self.block([0.688, 0.962, z(0.947)], [0.016, 0.084, 0.168], SILVER);
+        self.loft_at(
+            z(0.938),
+            &[
+                [0.745, 0.907, 0.046, 0.083, 0.036],
+                [0.765, 0.941, 0.077, 0.106, 0.039],
+                [0.761, 0.992, 0.075, 0.111, 0.037],
+                [0.744, 1.028, 0.056, 0.083, 0.043],
+            ],
+            paint,
+        );
+        self.block([0.685, 0.966, z(0.938)], [0.016, 0.088, 0.170], BLACK);
+        self.block([0.676, 0.966, z(0.938)], [0.006, 0.075, 0.150], SILVER);
         self.block([1.01, 0.73, z(0.877)], [0.142, 0.041, 0.028], AMBER);
         if wagon {
             self.beam(
@@ -138,6 +171,20 @@ impl Model {
             );
         }
         if self.near {
+            self.block([0., 0.384, z(0.891)], [1.787, 0.046, 0.017], TRIM);
+            self.block([0., 0.401, z(0.902)], [1.771, 0.009, 0.008], SILVER);
+            self.beam(
+                [-1.186, 0.792, z(0.883)],
+                [-0.892, 0.484, z(0.896)],
+                0.006,
+                TRIM,
+            );
+            self.beam(
+                [-0.892, 0.484, z(0.896)],
+                [-0.881, 0.249, z(0.883)],
+                0.006,
+                TRIM,
+            );
             for k in [-0.23, 0.853] {
                 self.beam([k, 0.285, z(0.883)], [k, 0.827, z(0.88)], 0.007, TRIM);
             }
@@ -159,7 +206,7 @@ impl Model {
     pub(super) fn car(&mut self, paint: Enamel, variant: usize) {
         self.wheels(Kind::Car, 0.218);
         self.block([0., 0.232, 0.], [4.072, 0.177, 1.255], TYRE);
-        self.block([0., 0.537, 0.], [4.135, 0.41, 1.313], BLACK);
+        self.block([0., 0.501, 0.], [4.071, 0.328, 1.284], BLACK);
         let wagon = matches!(variant, 0 | 4 | 5 | 9);
         let rear = if wagon { -1.744 } else { -1.52 };
         let high = if wagon { -1.505 } else { -0.912 };
@@ -217,64 +264,8 @@ impl Model {
         );
         for side in [-1., 1.] {
             self.car_side(side, paint, wagon);
-            let rear = [-2.071, 0.493, side * 0.61];
-            self.block(rear, [0.097, 0.504, 0.279], paint);
-            self.block([2.056, 0.51, side * 0.611], [0.122, 0.423, 0.249], paint);
-            self.block([2.105, 0.612, side * 0.552], [0.058, 0.191, 0.369], TRIM);
-            self.block([2.13, 0.623, side * 0.54], [0.038, 0.112, 0.303], HEAD);
-            self.block([2.133, 0.621, side * 0.716], [0.023, 0.102, 0.049], AMBER);
-            self.block([-2.126, 0.651, side * 0.563], [0.04, 0.171, 0.341], TAIL);
-            self.block([-2.15, 0.662, side * 0.448], [0.022, 0.072, 0.102], AMBER);
-            self.block(
-                [-2.149, 0.613, side * 0.693],
-                [0.024, 0.041, 0.074],
-                Enamel(0xacafb8, 8),
-            );
-            if self.near {
-                self.beam(
-                    [1., 0.873, side * 0.11],
-                    [0.968, 0.915, side * 0.604],
-                    0.012,
-                    BLACK,
-                );
-                self.beam(
-                    [1.069, 0.888, side * 0.59],
-                    [2., 0.775, side * 0.525],
-                    0.009,
-                    TRIM,
-                );
-                self.tube(
-                    [2.124, 0.616, side * 0.499],
-                    [2.157, 0.616, side * 0.499],
-                    0.05,
-                    12,
-                    HEAD,
-                );
-            }
         }
-        for end in [-1., 1.] {
-            self.block([2.061 * end, 0.326, 0.], [0.164, 0.245, 1.408], paint);
-            self.block([2.093 * end, 0.249, 0.], [0.111, 0.091, 1.499], BLACK);
-            self.block([2.078 * end, 0.608, 0.], [0.096, 0.326, 1.248], paint);
-            self.block([2.142 * end, 0.422, 0.], [0.043, 0.056, 1.496], CHROME);
-        }
-        self.block([2.135, 0.583, 0.], [0.037, 0.245, 0.782], TYRE);
-        for i in 0..4 {
-            self.block(
-                [2.157, 0.49 + 0.064 * i as f32, 0.],
-                [0.018, 0.011, 0.767],
-                SILVER,
-            );
-        }
-        self.plate(2.16, 0.343);
-        self.plate(-2.136, 0.616);
-        self.tube(
-            [-2.04, 0.157, 0.52],
-            [-2.16, 0.157, 0.52],
-            0.057,
-            10,
-            SILVER,
-        );
+        self.car_ends(paint, wagon);
         if self.near {
             // The blade rests against the glazed tailgate, clear of the
             // shelf and below the high stop light.

@@ -1,5 +1,25 @@
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
+    if s.uv.x>=128. {
+        let finish=u32(s.uv.y/64.);
+        let sky=clamp(climate.sun.w,.0,1.);
+        m.metalness=select(.045,.63,finish==4u);
+        m.roughness=select(.76,.32,finish==4u);
+        m.emissive=.035*s.color.rgb;
+        if finish==7u && fixture_angle(s.uv)==0. {
+            m.emissive+=vec3(1.,.72,.38)*(.18+1.7*(1.-sky));
+        }
+        if finish==3u {
+            let v=normalize(-s.view_position);
+            let fresnel=pow(1.-abs(clamp(dot(v,m.normal),-1.,1.)),3.);
+            let ray=normalize((transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz);
+            let highlight=smoothstep(.13,.44,ray.y);
+            let warm=vec3(.51,.283,.119)*(1.-.51*sky);
+            m.emissive=mix(warm,vec3(.3,.45,.58)*sky,clamp(.39+.6*highlight+.38*fresnel,0.,1.));
+            m.roughness=.17;
+        }
+        return m;
+    }
     let finish=i32(round(s.uv.y));
     let truck=u.custom[0].x>1.5;
     let enclosed=u.custom[2].x>.1;
@@ -133,6 +153,40 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     }
     if finish==11 {
         m.emissive=vec3(1.,.035,.012)*(.015+.91*u.custom[1].w);
+    }
+    if finish==13 {
+        m.roughness=.56;
+        m.metalness=.43;
+        m.emissive=vec3(.003);
+    } else if finish==14 {
+        m.roughness=.21;
+        m.metalness=.28;
+        m.emissive=vec3(.164,.019,.011);
+    }
+    if finish==12 {
+        m.roughness=.87-.24*wet;
+        m.metalness=.02;
+        m.emissive=vec3(.003);
+    }
+    if u.custom[8].w>.5 {
+        let wear=panel_wear(panel);
+        if finish==3 && wear>.34 {
+            // A star-shaped fracture branches across the struck pane.
+            let d=vec2(select(panel.x,panel.z,abs(panel.x)>.6*u.custom[8].x),panel.y);
+            let q=d-vec2(.27*sign(d.x),select(1.04,1.65,truck));
+            let r=length(q);
+            let a=atan2(q.y,q.x);
+            let crack=abs(sin(6.*a+sin(3.*a)+.32*sin(55.*r+2.4*a)));
+            let rings=abs(sin(45.*r+1.2*sin(7.*a)));
+            let lines=min(crack,rings+.16*step(.13,r));
+            let silk=(1.-smoothstep(.012,.067,lines))*(1.-smoothstep(.05,.55*wear,r));
+            m.emissive+=vec3(.64,.72,.79)*silk;
+            m.roughness+=.25*silk;
+        }
+        if finish>=4 && finish<=6 {
+            m.emissive*=1.-.96*smoothstep(.54,.78,wear);
+        }
+        if finish==1 {m.roughness+=.33*wear;}
     }
     return without_sky(s,m,.48);
 }

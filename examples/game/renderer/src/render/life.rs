@@ -23,6 +23,8 @@ pub(super) struct Observation {
     pub rx: i32,
     pub ry: i32,
     pub epoch: u32,
+    #[serde(default)]
+    pub street: Vec<u8>,
     strike: u32,
     cracks_lo: u32,
     cracks_hi: u32,

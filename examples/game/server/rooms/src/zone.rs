@@ -154,6 +154,10 @@ pub struct PlayerView {
     #[correct(snap)]
     #[from(state.drive)]
     pub drive: u32,
+    /// Collision damage follows the vehicle across changes of driver.
+    #[correct(snap)]
+    #[from(state.dents)]
+    pub dents: u32,
     /// Display name.
     #[priority(0.2)]
     #[correct(replace)]
@@ -346,6 +350,8 @@ pub struct PitView {
     pub city_damage: Vec<u8>,
     /// Compact curb inventory. An occupied vehicle rides in its player's row.
     pub parking: Vec<u8>,
+    /// Changes to the crowd's timetable and short-lived street impacts.
+    pub street: Vec<u8>,
 }
 
 /// One authoritative four-metre patch in the room's current fireline.
@@ -1352,6 +1358,15 @@ struct ConditionHandoff {
     condition: condition::Ticket,
 }
 
+/// Preserve existing tickets verbatim for undamaged vehicles and walkers.
+#[derive(GameRecord)]
+struct VehicleHandoff {
+    fight: MeleeHandoff,
+    dents: u32,
+    wardrobe: Option<wardrobe::Ticket>,
+    condition: condition::Ticket,
+}
+
 /// Only the player can request quiet exploration. An accepted attack
 /// overrides it for five seconds, even across a room change.
 const ALERT_TICKS: u8 = 150;
@@ -1529,6 +1544,7 @@ pub struct MobPit {
     buildings: Vec<city::Building>,
     city_damage: city::Damage,
     city_changed: bool,
+    street: traffic::Street,
     /// Players who just left through a side, for mobs to follow ([`cross`]).
     departed: Vec<cross::Departed>,
     /// Crossings started by this activation.
@@ -1806,6 +1822,7 @@ impl MobPit {
         // InputCredits accounts for dropped ticks. Cooldowns use the same
         // elapsed time so a shot or swing after a stall is still answered.
         let elapsed = u8::try_from(ctx.dropped_ticks().saturating_add(1)).unwrap_or(u8::MAX);
+        let mut passes = Vec::new();
         let mut traffic: Vec<_> = self
             .players
             .iter()
@@ -1824,6 +1841,7 @@ impl MobPit {
                         .transfer_vehicle(p.state, MoveState::default());
                     ctx.set_colliders(self.movement.colliders());
                     p.state.drive = 0;
+                    p.state.dents = 0;
                     p.state.travel = 0;
                 }
                 // Dead: inputs are consumed but ignored.
@@ -1858,21 +1876,38 @@ impl MobPit {
                     && p.state.travel & rooms::living::USING == 0;
                 p.state.ambient = self.landscape.ambient(p.state);
                 let before = p.state;
-                p.state = self.movement.step(p.state, input);
+                let mut collision = None;
+                if let Some((next, impact)) = (before.drive != 0)
+                    .then(|| self.movement.road_step(before, input))
+                    .flatten()
+                {
+                    p.state = next;
+                    collision = impact;
+                } else {
+                    p.state = self.movement.step(before, input);
+                }
                 if before.drive != 0 || p.state.drive != 0 {
                     // Other driven vehicles are authoritative, just as other
                     // players are. Test the same footprints as parked traffic.
                     if let Some(v) = Vehicle::of(p.state) {
                         let from = Vehicle::of(before);
-                        if traffic
+                        if let Some(&(other, hull)) = traffic
                             .iter()
-                            .any(|(other, hull)| other != id && v.blocked_by(from, *hull))
+                            .find(|(other, hull)| other != id && v.blocked_by(from, *hull))
                         {
+                            if let Some(body) = from {
+                                let crash = traffic::bump(body, hull, p.state);
+                                passes.push(traffic::Pass::collision(*id, other, before, crash));
+                            }
                             p.state = rooms::canonicalize(MoveState {
-                                vx: 0.,
-                                vy: 0.,
+                                vx: -before.vx * 0.12,
+                                vy: -before.vy * 0.12,
+                                buf: 0,
+                                cd: 0,
                                 ..before
                             });
+                        } else if from.is_some() {
+                            passes.push(traffic::Pass::moving(*id, before, p.state, collision));
                         }
                     }
                     if self.movement.transfer_vehicle(before, p.state) {
@@ -1891,6 +1926,11 @@ impl MobPit {
                     p.melee = melee::Melee::default();
                     p.shot_anim = 0;
                     p.swing_anim = 0;
+                    // Stop consuming commands on the departing side. A
+                    // quick driver can clear the overlap in a few inputs.
+                    if self.movement.onward(p.state).is_some() {
+                        break;
+                    }
                     // Pedals, brakes and steering cannot also fire a weapon,
                     // plant a crop, roll or interact with the landscape.
                     continue;
@@ -2051,6 +2091,7 @@ impl MobPit {
                 m.target = None;
             }
         }
+        self.resolve_traffic(ctx, passes);
         self.fires = fires;
         swings
     }
@@ -2094,7 +2135,25 @@ impl MobPit {
             }
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
-                if let Some(wardrobe) = p.wardrobe.ticket() {
+                if state.drive != 0 && state.dents != 0 {
+                    ctx.handoff(
+                        player,
+                        &target,
+                        &VehicleHandoff {
+                            fight: MeleeHandoff {
+                                seam: SeamHandoff {
+                                    player: carried,
+                                    fractures,
+                                },
+                                melee: p.melee,
+                            },
+                            wardrobe: p.wardrobe.ticket(),
+                            condition: p.condition.ticket(),
+                            dents: state.dents,
+                        },
+                    )
+                    .is_ok()
+                } else if let Some(wardrobe) = p.wardrobe.ticket() {
                     ctx.handoff(
                         player,
                         &target,
@@ -2177,7 +2236,7 @@ impl MobPit {
             if !self.buildings.is_empty() || self.ruin.is_some() {
                 if let Some(landing) = rooms::ruin::lands(ctx.colliders(), strike) {
                     let force = damage as f32 / ATTACK_DAMAGE as f32;
-                    if !self.hit_city(landing.hit.point, if force >= 1.5 { 2 } else { 1 }) {
+                    if !self.hit_street(ctx, landing.hit.point, if force >= 1.5 { 2 } else { 1 }) {
                         if let Some(ruin) = &mut self.ruin {
                             ruin.blow(Killer::Here(player), landing, force);
                         }
@@ -2281,7 +2340,7 @@ impl MobPit {
                             .is_some_and(|m| m.state != MobState::Dead)
                     })
                 });
-                trace.stop_at(ctx.colliders(), LAYER_BARRIER | LAYER_PIECE);
+                trace.stop_at(ctx.colliders(), LAYER_BARRIER | rooms::STREET_SOLIDS);
                 let path = trace
                     .hits
                     .iter()
@@ -2315,7 +2374,7 @@ impl MobPit {
         {
             let target = path.first().map_or(at, |p| [p.x, p.y, p.z]);
             self.landscape.laser(fire.origin, target, &self.movement);
-            if mob.is_none() && !self.hit_city(at, 2) {
+            if mob.is_none() && !self.hit_street(ctx, at, 2) {
                 if let Some(ruin) = self.ruin.as_mut() {
                     // It ends where it meets a stone, straight or by a bounce.
                     let last = path.len().checked_sub(2).map(|i| &path[i]);
@@ -2723,6 +2782,7 @@ mod melee;
 #[cfg(test)]
 mod mob_support_tests;
 mod ruin;
+mod traffic;
 mod transfer;
 mod wardrobe;
 
@@ -2822,6 +2882,7 @@ impl Zone for MobPit {
             buildings: city::buildings(context.seed, (context.x, context.y)),
             city_damage: city::Damage::default(),
             city_changed: false,
+            street: traffic::Street::new(&context, !layout.city.is_empty()),
             landscape,
             players: BTreeMap::new(),
             credits: InputCredits::new(MAX_CREDITS).with_handoff(MAX_INPUTS_PER_ADVANCE),
@@ -3375,14 +3436,16 @@ impl Zone for MobPit {
             landscape: self.landscape.snapshot(),
             ruin: self.ruin.as_ref().map(ruin::Ruin::save),
             city_damage: self.city_damage.bytes().to_vec(),
-            parking: if self.buildings.is_empty() {
-                Vec::new()
-            } else {
+            parking: {
                 let mut parked = self.movement.parking().clone();
                 for p in self.players.values().filter(|p| !p.leaving) {
                     parked.put(p.state);
                 }
-                parked.pack()
+                if self.buildings.is_empty() && parked.0.is_empty() {
+                    Vec::new()
+                } else {
+                    parked.pack()
+                }
             },
             kills: self.kills,
             mobs: self
@@ -3436,7 +3499,7 @@ impl Zone for MobPit {
         self.landscape.restore(snapshot.landscape);
         self.city_damage = city::Damage::read(&snapshot.city_damage);
         self.movement.restore_parking(&snapshot.parking);
-        self.city_changed = !self.buildings.is_empty();
+        self.city_changed = !self.buildings.is_empty() || !snapshot.parking.is_empty();
         if let (Some(ruin), Some(saved)) = (&mut self.ruin, snapshot.ruin) {
             ruin.restore(saved);
         }
@@ -3565,6 +3628,7 @@ impl Project<PitView> for MobPit {
                 fireline: self.landscape.woods.fireline().to_owned(),
                 city_damage: self.city_damage.bytes().to_vec(),
                 parking: self.movement.parking_bytes(),
+                street: self.street.packet(),
                 ruin: self
                     .ruin
                     .as_ref()

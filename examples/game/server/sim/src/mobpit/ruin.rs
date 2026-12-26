@@ -306,7 +306,7 @@ pub fn lands(solids: &Colliders, strike: Strike) -> Option<Landing> {
         let way = [c * pitch.cos(), s * pitch.cos(), pitch.sin()];
         let far = (reach / pitch.cos()).clamp(reach, DOWN);
         let from = [at[0] - s * side, at[1] + c * side, at[2] + up];
-        let ray = Ray::new(from, way, far).mask(LAYER_PIECE | LAYER_SOLID);
+        let ray = Ray::new(from, way, far).mask(super::STREET_SOLIDS | LAYER_SOLID);
         let hit = solids.raycast(&ray)?;
         Some(Landing { hit, way })
     };

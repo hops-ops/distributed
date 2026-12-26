@@ -268,12 +268,11 @@ fn pit_streams() -> Vec<Stream> {
             inputs: pit_frames(frames, v.drive.id() as u32),
         });
     }
-    // The front tyre catches the north kerb of the eastbound road. The
-    // contact normal changes the heading and the remainder of the sweep.
+    // Cross the pavement diagonally onto the apron outside the shops.
     let drive = street::Drive::new(inventory.0[0].drive.id(), 0.12, 0.);
     let [u, w] = drive.axis();
     streams.push(Stream {
-        name: "Coppercross kerb deflection".into(),
+        name: "Coppercross pavement crossing".into(),
         told: Some(
             PiecesReport {
                 seed: market.seed,

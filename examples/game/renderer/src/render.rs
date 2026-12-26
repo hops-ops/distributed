@@ -186,10 +186,10 @@ impl PitRenderer {
         self.inner.borrow().street.name.map(str::to_owned)
     }
 
-    /// Both axles must be inside a single block before dismounting.
-    #[wasm_bindgen(js_name = streetAtSeam)]
-    pub fn street_at_seam(&self) -> bool {
-        self.inner.borrow().street.seam
+    /// Displayed chassis centre, yaw, tyre angles and contact counts.
+    #[wasm_bindgen(js_name = streetPose)]
+    pub fn street_pose(&self) -> Vec<f64> {
+        self.inner.borrow().street.telemetry.to_vec()
     }
 
     /// Parked and occupied vehicles, residents, walkers, local drive word,
@@ -472,7 +472,40 @@ impl PitRenderer {
                 inner.clock.observe(o.epoch);
             }
             let now = inner.clock.seconds;
-            if let Some(room) = inner.rooms.get_mut(&(o.rx, o.ry)) {
+            let Inner {
+                gpu,
+                rooms,
+                environment,
+                clock,
+                ..
+            } = &mut *inner;
+            if let Some(room) = rooms.get_mut(&(o.rx, o.ry)) {
+                let incoming = game_sim::mobpit::street::incident::observe(
+                    &o.street,
+                    &mut room.residents,
+                    now,
+                );
+                if let Some(env) = environment
+                    .as_mut()
+                    .filter(|_| !clock.reduced && !incoming.is_empty())
+                {
+                    let blows: Vec<_> = incoming
+                        .iter()
+                        .filter(|i| {
+                            i.age(now) < 0.51 && !room.incidents.iter().any(|prev| prev.same(**i))
+                        })
+                        .copied()
+                        .filter_map(traffic::trails::debris)
+                        .collect();
+                    if !blows.is_empty() {
+                        env.dust
+                            .raise(gpu, room.root, &blows, env.time, |x, y| {
+                                sample_height(&room.terrain, x, y)
+                            })
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+                room.incidents = incoming;
                 room.living.observe(o, &room.context, now);
             }
         }
@@ -1167,8 +1200,10 @@ struct RoomChunk {
     ruin: Option<ruin::Ruin>,
     city: crate::architecture::city::State,
     city_grid: Option<Object3D>,
+    props: Option<traffic::props::Props>,
     parking: game_sim::mobpit::street::Parking,
     residents: Vec<crate::traffic::neighbours::Person>,
+    incidents: Vec<game_sim::mobpit::street::incident::Incident>,
     refresh: bool,
     context: PitRoomContext,
     layout: PitRoomLayout,
@@ -1302,12 +1337,16 @@ impl RoomChunk {
         }
         self.tree_cover = tree_cover;
         self.hearths = hearths;
+        self.refresh_city_lights();
+        Ok(())
+    }
+    fn refresh_city_lights(&mut self) {
         self.city_lights.clear();
         if self.city.near() {
             let ctx = &self.context;
             use game_sim::mobpit::street::{Fitting, FITTINGS};
-            for (kind, x, z, _, _) in FITTINGS {
-                if matches!(kind, Fitting::Light) {
+            for (i, (kind, x, z, _, _)) in FITTINGS.into_iter().enumerate() {
+                if matches!(kind, Fitting::Light) && self.city.damage.fallen(i).is_none() {
                     self.city_lights.push(fire::Beacon {
                         at: [x - 0.87 * x.signum(), 3.18, z],
                         tint: palette(0xffcb85),
@@ -1347,7 +1386,6 @@ impl RoomChunk {
                 });
             }
         }
-        Ok(())
     }
 
     // A second ring keeps the high-detail environment resident a little
@@ -2140,17 +2178,23 @@ impl Inner {
                 } else {
                     Vec::new()
                 };
-                if !room.layout.city.is_empty() {
+                if !room.layout.city.is_empty()
+                    || !room.parking.0.is_empty()
+                    || !news.parking.is_empty()
+                {
                     room.parking =
                         game_sim::mobpit::street::Parking::read(&room.context, &news.parking);
                 }
                 if !room.layout.city.is_empty() && room.city.damage.bytes() != news.city {
                     let damage = city::Damage::read(&news.city);
-                    if self.news.contains_key(&at) {
+                    let rebuild = !room.city.damage.same_structure(&damage);
+                    if rebuild && self.news.contains_key(&at) {
                         blows.extend(ruin::city_blows(&room.context, &room.city.damage, &damage));
                     }
                     room.city.damage = damage;
-                    if self.environment.is_none() {
+                    if !rebuild {
+                        room.refresh_city_lights();
+                    } else if self.environment.is_none() {
                         if let Some(old) = room.city_grid.take() {
                             self.gpu.dispose(old).map_err(|e| e.to_string())?;
                         }
@@ -2468,6 +2512,8 @@ impl Inner {
                 &ctx,
                 self.news.get(&(x, y)).map_or(&[], |n| n.parking.as_slice()),
             ),
+            incidents: Vec::new(),
+            props: None,
             residents: if layout.city.is_empty() {
                 Vec::new()
             } else {
@@ -2878,7 +2924,7 @@ impl Inner {
                     env.cover.player(position, &entity, dt_ms);
                 }
                 env.grass.actor(&entity, position, room);
-                if env.air.frost > 0.05 || tracks::loose(room, &entity) {
+                if entity.drive == 0 && (env.air.frost > 0.05 || tracks::loose(room, &entity)) {
                     env.tracks.actor(&entity, room);
                 }
             }
@@ -2895,6 +2941,7 @@ impl Inner {
             .get_mut(body.root)
             .map_err(|err| err.to_string())?;
         root.position = position;
+        root.quaternion = entity.tilt.unwrap_or(Quaternion::IDENTITY);
         root.visible = true;
         let mesh = self
             .gpu
@@ -4057,7 +4104,11 @@ impl Inner {
             camera.fov = if self.first_person {
                 1.2_f64
             } else if self.environment.is_some() {
-                0.93
+                0.93 + if self.clock.reduced {
+                    0.
+                } else {
+                    self.street.widen
+                }
             } else {
                 0.8_f64
             }
@@ -4588,8 +4639,18 @@ struct Drawn {
     travel: u8,
     #[serde(default)]
     drive: u32,
+    #[serde(default)]
+    dents: u32,
+    #[serde(default)]
+    throttle: f32,
+    #[serde(default)]
+    hand: bool,
     #[serde(skip)]
     ride: crate::traffic::Ride,
+    #[serde(skip)]
+    tilt: Option<Quaternion>,
+    #[serde(skip)]
+    tumble: f32,
     #[serde(default)]
     ambient: u32,
     #[serde(default)]

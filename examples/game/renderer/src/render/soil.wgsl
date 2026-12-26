@@ -20,6 +20,44 @@ var<private> cinders:vec2<f32>;
 var<private> soil_weather:vec2<f32>;
 // Slope of ripples and footprints in loose ground, and how loose it is.
 var<private> loose_slope:vec3<f32>;
+var<private> tyre_slope:vec3<f32>;
+
+// The compressed centre reflects a little more light than the two soft
+// shoulders. Parallel grooves and diagonal tread blocks run along the
+// wheel path, continuously over the local terrain and tile origin.
+fn wheel_cut(p:vec2<f32>,line:vec4<f32>,radius:f32,aa:f32)->vec4<f32> {
+    let axis=line.zw-line.xy;
+    let unit=axis*inverseSqrt(max(.0001,dot(axis,axis)));
+    let n=vec2(-unit.y,unit.x);
+    let d=p-line.xy;
+    let along=dot(d,unit);
+    let delta=d-clamp(along,0.,length(axis))*unit;
+    let r=length(delta)/radius;
+    let a=clamp(aa/radius,.02,.72);
+    let f=dot(delta,n)/radius;
+    let tread=smoothstep(.2,.76,sin((along-.038*abs(f))*65.))*(1.-smoothstep(.014,.047,aa));
+    let ribs=1.-smoothstep(.03,.13+a,abs(r-.46));
+    let bed=1.-smoothstep(.72-a,1.12+a,r);
+    let lip=1.-smoothstep(.07,.31+a,abs(r-1.16));
+    let depth=bed*(.93-.22*tread+.14*ribs);
+    let slope=-n*sign(f)*(.59*lip+.20*ribs*sign(r-.46))+.074*tread*bed*unit;
+    return vec4(slope,depth,lip);
+}
+fn ground_ruts(p:vec2<f32>,aa:f32)->vec4<f32> {
+    var cuts=vec4(0.);
+    let count=u32(climate.contacts[0].z);
+    for(var i=0u;i<count;i++) {
+        let j=49u+3u*i;
+        let m=climate.contacts[j];
+        let delta=p-m.xy;
+        if m.w>=0. || dot(delta,delta)>5.76 { continue; }
+        for(var k=1u;k<=2u;k++) {
+            let layer=wheel_cut(p,climate.contacts[j+k],-m.w,aa)*m.z;
+            if layer.z+.28*layer.w>cuts.z+.28*cuts.w {cuts=layer;}
+        }
+    }
+    return cuts*(1.-smoothstep(.058,.22,aa));
+}
 // Relief of bare rock, how much of the ground it is, and its roughness.
 var<private> outcrop:vec3<f32>;
 var<private> outcrop_tilt:vec3<f32>;
@@ -414,6 +452,14 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     s6k_rough=mix(.78,clamp(alb.a,.28,.96),s6k_on);
     s6k_ao=mix(1.,clamp(nrm.b,.35,1.),s6k_on);
     shaded*=mix(1.,s6k_ao,.55);
+    let footprint=max(length(dpdx(s.position.xz)),length(dpdy(s.position.xz)));
+    if climate.contacts[0].w>0. && footprint<.22 && length(s.view_position)<42. {
+        let cut=ground_ruts(s.position.xz,footprint);
+        let soil=mix(vec3(.135,.074,.037),vec3(.31,.322,.325),frost);
+        let turned=mix(shaded*.52,soil*(.79+.32*grain),.52);
+        shaded=mix(shaded,turned,cut.z)+.17*cut.w*soil;
+        tyre_slope=cut.xyz;
+    }
     return vec4(shaded,1.);
 }
 fn moss_hint(s:VertexOut)->bool{

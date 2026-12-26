@@ -1,12 +1,12 @@
-//! Steering, wheel spin and short-lived rear tyre marks. Keep both contact
+//! Steering, wheel spin and tread impressions. Keep both contact
 //! points in world metres across a handoff and project them to the current
 //! floating origin when packing the road shader. No extra draw calls.
 use super::{Drive, Kind};
 use std::collections::VecDeque;
 
-const PAIRS: usize = 16;
+const PAIRS: usize = 32;
 pub(crate) const ROWS: usize = PAIRS * 3;
-const SECONDS: f32 = 14.;
+const SECONDS: f32 = 24.;
 
 pub(crate) fn half_track(kind: Kind) -> f32 {
     match kind {
@@ -25,7 +25,7 @@ pub(super) struct Wheels {
 }
 
 impl Wheels {
-    pub fn advance(&mut self, kind: Kind, turn: f32, step: f32, locked: bool) {
+    pub fn advance(&mut self, kind: Kind, turn: f32, front: f32, rear: f32) {
         // The forward component of velocity measures distance at the middle
         // of the rear axle. The outside tyre covers a longer arc. The front
         // tyres also travel sideways as the nose swings round.
@@ -33,10 +33,8 @@ impl Wheels {
         let offset = half_track(kind) * tangent / kind.chassis().axles;
         for (i, forward) in [1. - offset, 1. + offset].into_iter().enumerate() {
             self.angles[i] = tangent.atan2(forward);
-            self.spin[i] = (self.spin[i] + step * forward.hypot(tangent)) % super::TAU;
-            if !locked {
-                self.spin[i + 2] = (self.spin[i + 2] + step * forward) % super::TAU;
-            }
+            self.spin[i] = (self.spin[i] + front * forward.hypot(tangent)) % super::TAU;
+            self.spin[i + 2] = (self.spin[i + 2] + rear * forward) % super::TAU;
         }
     }
 }
@@ -48,9 +46,9 @@ struct Axle {
 }
 
 impl Axle {
-    fn rear(drive: Drive, kind: Kind, x: f64, z: f64) -> Self {
+    fn contact(drive: Drive, kind: Kind, x: f64, z: f64, front: bool) -> Self {
         let [dx, dy] = drive.axis().map(f64::from);
-        let rear = f64::from(kind.chassis().axles) * 0.5;
+        let rear = f64::from(kind.chassis().axles) * if front { -0.5 } else { 0.5 };
         let offset = f64::from(half_track(kind));
         Self {
             at: [x - rear * dx, z + rear * dy],
@@ -63,17 +61,31 @@ struct Segment {
     start: Axle,
     end: Axle,
     age: f32,
+    width: f32,
+    strength: f32,
+}
+
+/// Signed width distinguishes a cut through the soil from a rubber mark.
+pub(crate) struct Contact {
+    pub drive: Drive,
+    pub x: f64,
+    pub z: f64,
+    pub loose: bool,
+    pub hand: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct Marks {
     seed: Option<u32>,
-    sliding: Vec<(u8, Axle, bool)>,
+    sliding: Vec<(u8, bool, bool, Axle, bool)>,
     recent: VecDeque<Segment>,
 }
 
 impl Marks {
-    pub fn update(&mut self, seed: u32, dt: f32, drivers: impl Iterator<Item = (Drive, f64, f64)>) {
+    pub fn is_empty(&self) -> bool {
+        self.sliding.is_empty() && self.recent.is_empty()
+    }
+    pub fn update(&mut self, seed: u32, dt: f32, drivers: impl Iterator<Item = Contact>) {
         if self.seed.replace(seed) != Some(seed) {
             self.sliding.clear();
             self.recent.clear();
@@ -82,42 +94,74 @@ impl Marks {
             line.age += dt;
         }
         self.recent.retain(|line| line.age < SECONDS);
-        for (_, _, seen) in &mut self.sliding {
+        for (.., seen) in &mut self.sliding {
             *seen = false;
         }
-        for (drive, x, z) in drivers {
-            if !drive.skid() {
+        for Contact {
+            drive,
+            x,
+            z,
+            loose,
+            hand,
+        } in drivers
+        {
+            if !loose && !drive.skid() {
                 continue;
             }
-            let Some(kind) = drive.kind().filter(|k| k.enclosed()) else {
+            let Some(kind) = drive.kind() else {
                 continue;
             };
-            let end = Axle::rear(drive, kind, x, z);
-            let Some((_, start, seen)) = self.sliding.iter_mut().find(|(id, ..)| *id == drive.id())
-            else {
-                self.sliding.push((drive.id(), end, true));
-                continue;
-            };
-            *seen = true;
-            // Sample by distance to give slow and fast frames equal coverage.
-            // A correction or a missing observation must not draw a long stripe.
-            let length = (end.at[0] - start.at[0]).hypot(end.at[1] - start.at[1]);
-            if length < 0.39 {
-                continue;
-            }
-            if length < 2.4 {
-                if self.recent.len() == PAIRS {
-                    self.recent.pop_front();
+            let width = match kind {
+                Kind::Truck => 0.144,
+                Kind::Car => 0.113,
+                Kind::Bicycle => 0.034,
+                Kind::Motorcycle | Kind::Moped => 0.078,
+                Kind::Skateboard | Kind::Skates => 0.038,
+            } * if loose { -1. } else { 1. };
+            for front in [false, true] {
+                if front && (!kind.enclosed() || hand || !drive.skid() || !drive.braking()) {
+                    continue;
                 }
-                self.recent.push_back(Segment {
-                    start: *start,
-                    end,
-                    age: 0.,
-                });
+                let end = Axle::contact(drive, kind, x, z, front);
+                let Some((_, _, _, start, seen)) =
+                    self.sliding.iter_mut().find(|(id, is_front, earth, a, _)| {
+                        *id == drive.id()
+                            && *is_front == front
+                            && *earth == loose
+                            && (a.at[0] - end.at[0]).hypot(a.at[1] - end.at[1]) < 2.7
+                    })
+                else {
+                    self.sliding.push((drive.id(), front, loose, end, true));
+                    continue;
+                };
+                *seen = true;
+                let length = (end.at[0] - start.at[0]).hypot(end.at[1] - start.at[1]);
+                let turn = (end.side[0] - start.side[0]).hypot(end.side[1] - start.side[1]);
+                if length < 0.28 || (turn < 0.04 && length < if loose { 0.91 } else { 0.42 }) {
+                    continue;
+                }
+                if length < 2.4 {
+                    if self.recent.len() == PAIRS {
+                        self.recent.pop_front();
+                    }
+                    self.recent.push_back(Segment {
+                        start: *start,
+                        end,
+                        age: 0.,
+                        width,
+                        strength: if front {
+                            0.75
+                        } else if drive.skid() {
+                            1.
+                        } else {
+                            0.72
+                        },
+                    });
+                }
+                *start = end;
             }
-            *start = end;
         }
-        self.sliding.retain(|(_, _, seen)| *seen);
+        self.sliding.retain(|(.., seen)| *seen);
     }
 
     pub fn write(&self, rows: &mut [[f32; 4]], x: f64, z: f64) -> f32 {
@@ -139,8 +183,8 @@ impl Marks {
                 [
                     (ax + bx) * 0.5,
                     (az + bz) * 0.5,
-                    (2. - 2. * line.age / SECONDS).min(1.),
-                    0.,
+                    line.strength * (2. - 2. * line.age / SECONDS).min(1.),
+                    line.width,
                 ],
                 strip(-1.),
                 strip(1.),
@@ -155,12 +199,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn soil_takes_a_rut_at_cruise_and_hard_braking_marks_both_axles() {
+        let mut marks = Marks::default();
+        assert!(marks.is_empty());
+        for loose in [true, false] {
+            for x in [0., 1.06] {
+                let drive = Drive(if loose {
+                    121
+                } else {
+                    121 | (1 << 29) | (1 << 31)
+                });
+                marks.update(
+                    7,
+                    0.07,
+                    std::iter::once(Contact {
+                        drive,
+                        x,
+                        z: 0.,
+                        loose,
+                        hand: false,
+                    }),
+                );
+            }
+        }
+        assert_eq!(marks.recent.len(), 3);
+        assert!(marks.recent[0].width < 0. && marks.recent[2].width > 0.);
+        assert!((marks.recent[2].end.at[0] - marks.recent[1].end.at[0] - 2.58).abs() < 0.001);
+    }
+
+    #[test]
     fn only_link_observed_slides_and_rebase_both_tyres_across_a_block() {
         let mut marks = Marks::default();
         let mut packet = [[0.; 4]; ROWS];
         let mut step = |brake: bool, x: f64, dt| {
             let drive = Drive(121 | 1 << 29 | (u32::from(brake) << 31));
-            marks.update(7, dt, std::iter::once((drive, x, 0.)));
+            marks.update(
+                7,
+                dt,
+                std::iter::once(Contact {
+                    drive,
+                    x,
+                    z: 0.,
+                    hand: true,
+                    loose: false,
+                }),
+            );
             let n = marks.write(&mut packet, 40., 0.);
             (n, packet)
         };
@@ -176,10 +259,10 @@ mod tests {
         assert_eq!(step(true, 35., 0.1).0, 1.);
         step(false, 35.5, 0.1);
         assert_eq!(step(true, 36., 0.1).0, 1.);
-        for i in 1..30 {
+        for i in 1..=PAIRS as u16 + 2 {
             step(true, 36. + f64::from(i), 0.1);
         }
-        assert_eq!(step(false, 66., 0.1).0, PAIRS as f32);
-        assert_eq!(step(false, 66., SECONDS).0, 0.);
+        assert_eq!(step(false, 71., 0.1).0, PAIRS as f32);
+        assert_eq!(step(false, 71., SECONDS).0, 0.);
     }
 }

@@ -1,7 +1,7 @@
 //! A street population independent of the combat roster. A block seed
 //! chooses clothes, build, pace and phase. Start on the replicated world
 //! clock. A walker who waits for traffic eases back onto that schedule.
-use game_sim::{
+use crate::{
     grid,
     mobpit::{street::Vehicle, PitRoomContext},
     vesper::*,
@@ -9,7 +9,7 @@ use game_sim::{
 
 /// A driver's swept footprint in room-local metres. Resolve both axes in
 /// chassis space so a turning lorry blocks the crossing with its tail too.
-pub(crate) struct Traffic {
+pub struct Traffic {
     origin: [f32; 2],
     axis: [f32; 2],
     size: [f32; 2],
@@ -58,7 +58,7 @@ impl Traffic {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Person {
+pub struct Person {
     pub look: u32,
     pub gear: u32,
     pub physique: u32,
@@ -69,7 +69,7 @@ pub(crate) struct Person {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Walk {
+pub struct Walk {
     pub x: f32,
     pub y: f32,
     pub vx: f32,
@@ -77,7 +77,7 @@ pub(crate) struct Walk {
     pub yaw: f32,
 }
 
-pub(crate) fn population(ctx: &PitRoomContext) -> Vec<Person> {
+pub fn population(ctx: &PitRoomContext) -> Vec<Person> {
     let district = grid::mix(ctx.seed, 0xcc53, ctx.x, ctx.y);
     let count = 10 + district % 3;
     (0..count)
@@ -148,6 +148,10 @@ impl Person {
     /// zebra stripes. On subsequent frames change only the pace, never snap
     /// a walker to the other side of a vehicle.
     pub fn walk(&mut self, seconds: f64, traffic: &[Traffic]) -> Walk {
+        self.step(seconds, traffic, false)
+    }
+
+    pub fn step(&mut self, seconds: f64, traffic: &[Traffic], resting: bool) -> Walk {
         let dt = seconds - self.last;
         self.last = seconds;
         if !(0.0..=0.65).contains(&dt) {
@@ -161,17 +165,33 @@ impl Person {
             }
         } else {
             let w = self.at(seconds - dt - self.delay);
-            let pace = self.pace(w, traffic);
+            let pace = if resting { 0. } else { self.pace(w, traffic) };
             self.delay += dt * (1. - f64::from(pace));
             if self.delay.abs() < 0.0001 {
                 self.delay = 0.;
             }
         }
         let mut w = self.at(seconds - self.delay);
-        let pace = self.pace(w, traffic);
+        let pace = if resting { 0. } else { self.pace(w, traffic) };
         w.vx *= pace;
         w.vy *= pace;
         w
+    }
+
+    /// A late joiner need only learn how long this walker has waited.
+    /// Once in sync, use small corrections to allow smooth sub-tick steps.
+    pub fn sync(&mut self, delay: f64, now: f64) {
+        let gap = delay - self.delay;
+        if !self.last.is_finite() || gap.abs() > 1.6 {
+            self.last = now;
+            self.delay = delay;
+        } else if gap.abs() > 0.05 {
+            self.delay += gap.clamp(-0.045, 0.045);
+        }
+    }
+
+    pub fn delay(&self) -> f64 {
+        self.delay
     }
 
     fn pace(self, w: Walk, traffic: &[Traffic]) -> f32 {
@@ -222,7 +242,8 @@ impl Person {
         let offset = if across {
             4.731
         } else {
-            3.652 + 0.086 * grid::unit(self.seed)
+            // Leave shoulder room at the curb for utility poles and bins.
+            4.085 + 0.068 * grid::unit(self.seed)
         };
         let axis = if s < 8 { s >= 4 } else { s & 2 != 0 };
         let swap = |a, b| if axis { [a, b] } else { [b, a] };
@@ -244,8 +265,18 @@ impl Person {
 mod tests {
     use super::*;
     fn car(x: f32, y: f32, vx: f32) -> Traffic {
-        let drive = game_sim::mobpit::street::Drive::new(121, std::f32::consts::PI, 0.);
-        Traffic::new(Vehicle { drive, x, y }, vx, 0.)
+        let drive = crate::mobpit::street::Drive::new(121, std::f32::consts::PI, 0.);
+        Traffic::new(
+            Vehicle {
+                drive,
+                x,
+                y,
+                z: 0.,
+                dents: 0,
+            },
+            vx,
+            0.,
+        )
     }
 
     #[test]
@@ -287,7 +318,7 @@ mod tests {
     #[test]
     fn the_same_block_has_the_same_unarmed_neighbours_on_both_browsers() {
         let ctx = PitRoomContext {
-            seed: game_sim::mobpit::DEFAULT_SEED,
+            seed: crate::mobpit::DEFAULT_SEED,
             x: 20,
             y: -60,
         };

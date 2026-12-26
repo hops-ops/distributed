@@ -130,6 +130,13 @@ pub(super) fn unpack(
     Option<super::wardrobe::Ticket>,
     Option<super::condition::Ticket>,
 ) {
+    if let Ok(ticket) = from_bytes::<super::VehicleHandoff>(carried) {
+        let mut transfer = from_fight(ticket.fight);
+        if let Some(s) = transfer.0.as_mut().filter(|s| s.drive != 0) {
+            s.dents = ticket.dents;
+            return (transfer, ticket.wardrobe, Some(ticket.condition));
+        }
+    }
     if let Ok(ticket) = from_bytes::<super::ConditionHandoff>(carried) {
         return (
             from_fight(ticket.actor.fight),
@@ -260,6 +267,42 @@ mod tests {
         }
         assert!(!arrived.attracts());
         assert!(Approach::default().attracts());
+    }
+
+    #[test]
+    fn a_battered_car_brings_its_panel_damage_and_momentum() {
+        let state = MoveState {
+            drive: street::Drive::new(121, 0.42, -0.37).0,
+            travel: street::WHEELS,
+            dents: 0xf010_8001,
+            buf: 101,
+            cd: 235,
+            vx: 8.5,
+            vy: 4.1,
+            ..Default::default()
+        };
+        let ticket = super::super::VehicleHandoff {
+            fight: MeleeHandoff {
+                seam: SeamHandoff {
+                    player: PlayerHandoff {
+                        doorway: Doorway {
+                            state: state.into(),
+                            credits: InputCredits::new(4).snapshot(PlayerId(1)),
+                        },
+                        combat: PlayerCombat::fresh(93, 0.42),
+                        approach: Approach::default(),
+                    },
+                    fractures: vec![],
+                },
+                melee: Melee::default(),
+            },
+            dents: state.dents,
+            wardrobe: None,
+            condition: Default::default(),
+        };
+        let (arrival, _, kit) = unpack(&to_bytes(&ticket));
+        assert_eq!(arrival.0, Some(state));
+        assert!(kit.is_some());
     }
 
     #[test]
