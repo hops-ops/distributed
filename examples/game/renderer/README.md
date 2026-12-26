@@ -321,7 +321,9 @@ to continue into the countryside on foot.
 The Rust simulation and WebAssembly predictor share a kinematic steering
 model with wheelbase, limited grip, drag, braking and separate tuning per
 ride. The top speeds suit the 40 m blocks and the network velocity range.
-The fastest is the motorcycle at about 57 km/h. A collision stops the ride.
+The fastest is the motorcycle at about 57 km/h. Brush a kerb at a shallow
+angle and the tyres scrub off speed as the chassis turns along it. A
+direct impact or a collision with a parked vehicle stops the ride.
 The driver carries its ID, heading and control state across a room handoff.
 A parked vehicle belongs to the receiving block and survives room sleep.
 The GPU animates steering, wheels and cranks from the same pose that

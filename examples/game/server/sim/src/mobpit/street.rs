@@ -18,6 +18,7 @@ const LAST: u8 = 250;
 const PER_BLOCK: u8 = 10;
 const ROW: usize = 7;
 const FORMAT: u8 = 1;
+const MAX_YAW_RATE: f32 = 2.05;
 
 /// Stable within one 25-block district. Several car bodies can share the
 /// same handling without losing their paint or identity on a crossing.
@@ -116,9 +117,12 @@ pub struct Drive(pub u32);
 
 impl Drive {
     pub fn new(id: u8, yaw: f32, steer: f32) -> Self {
-        let turn = (yaw * (16384. / TAU)).round() as i32 as u32 & 16383;
         let rudder = (steer.clamp(-1., 1.) * 63.).round() as i8 as u8 & 127;
-        Self(u32::from(id) | turn << 8 | u32::from(rudder) << 22)
+        Self(u32::from(id) | u32::from(rudder) << 22).with_yaw(yaw)
+    }
+    fn with_yaw(self, yaw: f32) -> Self {
+        let turn = (yaw * (16384. / TAU)).round() as i32 as u32 & 16383;
+        Self((self.0 & !(16383 << 8)) | turn << 8)
     }
     pub fn id(self) -> u8 {
         self.0 as u8
@@ -414,6 +418,46 @@ fn length(x: f32, y: f32) -> f32 {
     (x * x + y * y).sqrt()
 }
 
+enum Contact {
+    Solid,
+    Kerb([f32; 2]),
+}
+
+impl Contact {
+    /// Resolve a shallow impact into motion along the kerb. Remove only
+    /// the inward component, spending some of the remaining speed on tyre
+    /// scrub. A broadside skid or a direct hit must still stop the vehicle.
+    fn glance(self, from: Vehicle, next: PitState, s: Chassis) -> Option<PitState> {
+        let Self::Kerb([nx, ny]) = self else {
+            return None;
+        };
+        let normal = nx * next.vx + ny * next.vy;
+        let along = nx * next.vy - ny * next.vx;
+        let [u, w] = from.drive.axis();
+        let across = nx * u + ny * w;
+        // Require both the motion and the body to be within about 25°
+        // of the tangent, including when reversing.
+        if along.abs() < 0.01 || -normal > 0.46 * along.abs() || across.abs() > 0.42 {
+            return None;
+        }
+        let roll = along - (0.38 * (-normal).max(0.)).copysign(along);
+        let vx = nx * normal.max(0.) - ny * roll;
+        let vy = ny * normal.max(0.) + nx * roll;
+        // Contact at the leading wheel straightens the chassis over the
+        // wheelbase. Limit yaw as for a free turn and retain pedal flags.
+        let align = across * (u * ny - w * nx) * (roll.abs() * DT / s.axles).min(1.);
+        let yaw = from.drive.yaw() - align.clamp(-MAX_YAW_RATE * DT, MAX_YAW_RATE * DT);
+        Some(canonicalize(PitState {
+            x: from.x + vx * DT,
+            y: from.y + vy * DT,
+            vx,
+            vy,
+            drive: Drive(next.drive).with_yaw(yaw).0,
+            ..next
+        }))
+    }
+}
+
 impl RoomMovement {
     pub fn parking(&self) -> &Parking {
         &self.parking
@@ -572,7 +616,7 @@ impl RoomMovement {
         // rear axle with the handbrake allows more yaw but less side force.
         let available = s.grip * if slowing { 0.74 } else { 1. };
         let limit = if hand { s.grip * 1.37 } else { available };
-        let max_turn = (limit / speed.abs().max(0.5)).min(2.05);
+        let max_turn = (limit / speed.abs().max(0.5)).min(MAX_YAW_RATE);
         let yaw_rate = (speed * path).clamp(-max_turn, max_turn);
         let mut drive = Drive::new(v.drive.id(), v.drive.yaw() + yaw_rate * DT, wheel);
         let [fx, fy] = drive.axis();
@@ -606,25 +650,33 @@ impl RoomMovement {
             ambient: state.ambient,
             ..Default::default()
         });
-        // Up to 52 cm per command. Sweep the full footprint in short
-        // increments, including the arc of the outside corners.
-        let n = ((length(vx, vy) + yaw_rate.abs() * s.half) * DT / 0.16)
-            .ceil()
-            .max(1.) as u32;
-        let blocked = (1..=n).any(|i| {
-            let t = i as f32 / n as f32;
-            let at = Vehicle {
-                drive: if i == n {
-                    drive
-                } else {
-                    Drive::new(drive.id(), v.drive.yaw() + yaw_rate * DT * t, wheel)
-                },
-                x: state.x + (next.x - state.x) * t,
-                y: state.y + (next.y - state.y) * t,
-            };
-            !self.clear_road(v, at, kind, s)
-        });
-        if blocked {
+        // Sweep both the intended path and any deflected path. A scrape
+        // along the kerb still has to clear parked cars, posts and gates.
+        let sweep = |end: PitState| {
+            let target = Drive(end.drive);
+            let angle = (target.yaw() - v.drive.yaw() + PI).rem_euclid(TAU) - PI;
+            let dx = end.x - v.x;
+            let dy = end.y - v.y;
+            let distance = length(dx, dy) + angle.abs() * s.half;
+            let n = (distance / 0.16).ceil().max(1.) as u32;
+            (1..=n).find_map(|i| {
+                let t = i as f32 / n as f32;
+                let at = Vehicle {
+                    drive: if i == n {
+                        target
+                    } else {
+                        Drive::new(target.id(), v.drive.yaw() + angle * t, wheel)
+                    },
+                    x: v.x + dx * t,
+                    y: v.y + dy * t,
+                };
+                self.road_contact(v, at, kind, s)
+            })
+        };
+        if let Some(contact) = sweep(next) {
+            if let Some(slide) = contact.glance(v, next, s).filter(|&p| sweep(p).is_none()) {
+                return Some(slide);
+            }
             // Keep steering authority while stopped so the driver can back
             // out of a tight corner without rotating through the obstacle.
             let stop = Drive::new(drive.id(), v.drive.yaw(), wheel).0 | (1 << 29);
@@ -639,14 +691,14 @@ impl RoomMovement {
         Some(next)
     }
 
-    fn clear_road(&self, from: Vehicle, v: Vehicle, kind: Kind, s: Chassis) -> bool {
+    fn road_contact(&self, from: Vehicle, v: Vehicle, kind: Kind, s: Chassis) -> Option<Contact> {
         if self
             .parking
             .0
             .iter()
             .any(|&p| p.drive.id() != v.drive.id() && v.blocked_by(Some(from), p))
         {
-            return false;
+            return Some(Contact::Solid);
         }
         let limit = if kind.enclosed() { KERB + 0.04 } else { 4.5 };
         // Leave enough room for the driver to get out at the city gate.
@@ -654,19 +706,31 @@ impl RoomMovement {
         let closed = |coord: f32, plus, minus| {
             coord.abs() > edge && self.open & if coord > 0. { plus } else { minus } == 0
         };
-        v.probes(s).all(|p @ [x, y]| {
-            // Radius at a curved pavement corner, shared with the road shader.
-            let corner = length(
-                (limit + 1. - x.abs()).max(0.),
-                (limit + 1. - y.abs()).max(0.),
-            );
-            corner >= 1. + s.width
-                && !closed(x, 1, 2)
-                && !closed(y, 4, 8)
-                && !self
+        for p @ [x, y] in v.probes(s) {
+            if closed(x, 1, 2)
+                || closed(y, 4, 8)
+                || self
                     .ground
                     .overlaps(p, s.width, [0.09, s.height.max(1.8)], LAYER_PIECE)
-        })
+            {
+                return Some(Contact::Solid);
+            }
+            // The gradient of the rounded pavement corner shared with the
+            // road shader. On a straight it reduces to one axis.
+            let dx = (limit + 1. - x.abs()).max(0.);
+            let dy = (limit + 1. - y.abs()).max(0.);
+            let distance = length(dx, dy);
+            if distance < 1. + s.width {
+                if distance < 0.0001 {
+                    return Some(Contact::Solid);
+                }
+                return Some(Contact::Kerb([
+                    -x.signum() * dx / distance,
+                    -y.signum() * dy / distance,
+                ]));
+            }
+        }
+        None
     }
 }
 

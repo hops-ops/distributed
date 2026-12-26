@@ -51,7 +51,7 @@ fn hex(bytes: &[u8]) -> String {
 /// A recorded stream: the start state, the context and one payload per frame.
 struct Stream {
     name: String,
-    /// What the client was told of a broken wall or cottage before.
+    /// Starting building damage and parked vehicles reported by the room.
     told: Option<Vec<u8>>,
     start: Vec<u8>,
     context: Vec<u8>,
@@ -268,6 +268,34 @@ fn pit_streams() -> Vec<Stream> {
             inputs: pit_frames(frames, v.drive.id() as u32),
         });
     }
+    // The front tyre catches the north kerb of the eastbound road. The
+    // contact normal changes the heading and the remainder of the sweep.
+    let drive = street::Drive::new(inventory.0[0].drive.id(), 0.12, 0.);
+    let [u, w] = drive.axis();
+    streams.push(Stream {
+        name: "Coppercross kerb deflection".into(),
+        told: Some(
+            PiecesReport {
+                seed: market.seed,
+                x: market.x,
+                y: market.y,
+                parking: street::Parking(inventory.0[1..].to_vec()).pack(),
+                ..Default::default()
+            }
+            .encode_context(),
+        ),
+        context: market.encode_context(),
+        start: state_bytes(&canonicalize(PitState {
+            x: 8.,
+            y: 2.057,
+            vx: 14. * u,
+            vy: 14. * w,
+            drive: drive.0,
+            travel: street::WHEELS,
+            ..Default::default()
+        })),
+        inputs: pit_frames(vec![vec![0, 0, 0]; 21], 121),
+    });
     // Stacked stairwells, then the same route after removing the floor.
     use game_sim::mobpit::city;
     let lots = city::buildings(DEFAULT_SEED, (20, -60));

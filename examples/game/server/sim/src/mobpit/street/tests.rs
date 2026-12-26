@@ -61,7 +61,10 @@ fn all_district_bays_are_accessible_unique_and_fit_their_street() {
                 let index = v.drive.id() as usize;
                 assert!(!std::mem::replace(&mut seen[index], true));
                 let kind = v.drive.kind().unwrap();
-                assert!(room.clear_road(v, v, kind, kind.chassis()), "{i} {j} {v:?}");
+                assert!(
+                    room.road_contact(v, v, kind, kind.chassis()).is_none(),
+                    "{i} {j} {v:?}"
+                );
                 let mut s = get_in(&mut room, v);
                 for _ in 0..8 {
                     s = room.step(s, controls(0, 127, 0));
@@ -379,4 +382,88 @@ fn a_low_speed_right_turn_fits_the_crossroads_and_straightens_on_the_next_lane()
             "{s:?}"
         );
     }
+}
+
+#[test]
+fn a_glancing_kerb_contact_scrubs_speed_and_keeps_the_body_on_the_road() {
+    let mut room = RoomMovement::new(CENTRE);
+    room.restore_parking(&[FORMAT]);
+    for v in bays(&CENTRE) {
+        let kind = v.drive.kind().unwrap();
+        let s = kind.chassis();
+        let limit = if kind.enclosed() { KERB + 0.04 } else { 4.5 };
+        for (tilt, speed) in [(0.15_f32, 6.), (-0.15, 6.), (0.15, -1.)] {
+            let drive = Drive::new(v.drive.id(), tilt, 0.);
+            let [u, w] = drive.axis();
+            let start = canonicalize(PitState {
+                x: 10.,
+                y: (limit - s.width - (s.half - s.width) * w.abs() - 0.002).copysign(w * speed),
+                vx: u * speed,
+                vy: w * speed,
+                travel: WHEELS,
+                drive: drive.0,
+                ..Default::default()
+            });
+            let mut car = start;
+            for i in 0..14 {
+                let at = Vehicle::of(car).unwrap();
+                assert!(
+                    room.road_contact(at, at, kind, s).is_none(),
+                    "overlap {kind:?} at {car:?}"
+                );
+                car = room.step(car, PitInput::default());
+                if i == 0 {
+                    assert!(
+                        car.vx / start.vx > 0.7 && car.vx / start.vx < 1.,
+                        "{kind:?} speed {speed} after {car:?}"
+                    );
+                    assert!(car.vy.abs() < 0.01, "{kind:?} {car:?}");
+                }
+            }
+            assert!((car.x - start.x) / speed > 0.25, "{kind:?} {car:?}");
+            assert!(Drive(car.drive).axis()[1].abs() < w.abs());
+        }
+
+        let hit = PitState {
+            x: 10.,
+            y: limit - s.half - 0.02,
+            vy: 6.,
+            drive: Drive::new(v.drive.id(), FRAC_PI_2, 0.).0,
+            travel: WHEELS,
+            ..Default::default()
+        };
+        let stopped = room.step(hit, PitInput::default());
+        assert_eq!((stopped.vx, stopped.vy), (0., 0.), "{kind:?}");
+        assert!(Drive(stopped.drive).braking());
+    }
+}
+
+#[test]
+fn sliding_along_a_kerb_does_not_skip_a_parked_car_in_the_same_step() {
+    let mut room = RoomMovement::new(CENTRE);
+    room.restore_parking(&[FORMAT]);
+    let drive = Drive::new(121, 0.12, 0.);
+    let [u, w] = drive.axis();
+    let start = canonicalize(PitState {
+        x: 8.,
+        y: 2.057,
+        vx: 14. * u,
+        vy: 14. * w,
+        drive: drive.0,
+        travel: WHEELS,
+        ..Default::default()
+    });
+    let slide = room.step(start, PitInput::default());
+    assert!(slide.vx > 10. && slide.vy.abs() < 0.01);
+    let parked = Vehicle {
+        drive: Drive::new(131, 0., 0.),
+        x: start.x + 4.5,
+        y: start.y,
+    };
+    assert!(!Vehicle::of(start).unwrap().overlaps(parked));
+    assert!(Vehicle::of(slide).unwrap().overlaps(parked));
+    room.restore_parking(&Parking(vec![parked]).pack());
+    let stopped = room.step(start, PitInput::default());
+    assert_eq!((stopped.vx, stopped.vy), (0., 0.));
+    assert!(!Vehicle::of(stopped).unwrap().overlaps(parked));
 }
