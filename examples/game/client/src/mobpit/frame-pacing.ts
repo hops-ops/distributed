@@ -80,3 +80,58 @@ export class FramePacing {
 			submitted: this.frames, skipped: this.skipped, pixels: this.pixels };
 	}
 }
+
+/** Maxima from the current (or most recent) ride, including frames the
+ * renderer deferred. A missing room acknowledgement is a different clock
+ * from a missing animation callback or a backed-up draw queue. */
+export class RideTimings {
+	private active = false;
+	private callback?: number;
+	private draw?: number;
+	private reply?: number;
+	private ack?: number;
+	private gaps = { frame: 0, draw: 0, cpu: 0, reply: 0 };
+	private count = 0;
+	private stalls = 0;
+
+	pause(): void {
+		this.callback = this.draw = this.reply = undefined;
+		this.ack = undefined;
+	}
+
+	begin(time: number, ack: number | undefined): void {
+		if (!this.active) return;
+		if (this.callback !== undefined) this.gaps.frame = Math.max(this.gaps.frame, time - this.callback);
+		this.callback = time;
+		if (ack === undefined) this.reply = undefined;
+		else {
+			if (this.reply !== undefined) this.gaps.reply = Math.max(this.gaps.reply, time - this.reply);
+			if (this.reply === undefined || ack !== this.ack) this.reply = time;
+		}
+		this.ack = ack;
+	}
+
+	drawn(driving: boolean, end: number): void {
+		if (driving !== this.active) {
+			this.pause();
+			this.active = driving;
+			if (driving) {
+				this.gaps = { frame: 0, draw: 0, cpu: 0, reply: 0 };
+				this.count = this.stalls = 0;
+			}
+		}
+		if (!driving) return;
+		if (this.draw !== undefined) {
+			const gap = end - this.draw;
+			this.gaps.draw = Math.max(this.gaps.draw, gap);
+			if (gap >= 250) this.stalls++;
+		}
+		if (this.callback !== undefined) this.gaps.cpu = Math.max(this.gaps.cpu, end - this.callback);
+		this.count++;
+		this.draw = end;
+	}
+
+	stats() {
+		return { ...this.gaps, frames: this.count, stalls: this.stalls };
+	}
+}

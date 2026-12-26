@@ -31,6 +31,8 @@ pub const POST: u8 = 5;
 pub const PIPE: u8 = 6;
 pub const HINGE: u8 = 7;
 pub const LATCH: u8 = 8;
+pub const HANDLE: u8 = 9;
+pub const SLAM: u8 = 10;
 
 pub const CAR: u8 = 1;
 pub const TRUCK: u8 = 2;

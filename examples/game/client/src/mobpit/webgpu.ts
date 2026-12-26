@@ -12,7 +12,7 @@
  * `tsc` and the default Vite build do not require it, and so Vite dev does
  * not try to transform a file under `public/`.
  */
-import { FramePacing } from './frame-pacing.ts';
+import { FramePacing, RideTimings } from './frame-pacing.ts';
 import { InputPacer, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
 import {
@@ -374,6 +374,7 @@ type Drawn = {
 	dead: boolean;
 	hp: number;
 	swing?: number;
+	pulling?: number;
 	combo?: number;
 	defense?: number;
 	shot?: number;
@@ -382,6 +383,7 @@ type Drawn = {
 	airborne?: boolean;
 	travel?: number;
 	drive?: number;
+	approach?: number;
 	dents?: number;
 	throttle?: number;
 	hand?: boolean;
@@ -456,7 +458,8 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 		travel: player.travel,
 		drive: (player.drive >>> 0) || undefined,
 		dents: (player.dents >>> 0) || undefined,
-		throttle: player.drive ? (player.buf << 24 >> 24) / 127 : undefined,
+		approach: player.drive && player.dash ? player.cd | (player.buf << 8) : undefined,
+		throttle: player.drive && !player.dash ? (player.buf << 24 >> 24) / 127 : undefined,
 		hand: player.drive ? player.held : undefined,
 		ambient: mine || player.travel || player.drive ? player.ambient : undefined,
 		vx: player.vx,
@@ -467,6 +470,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 		shot: player.shot,
 		combo: player.combo,
 		defense: player.defense,
+		pulling: player.pulling || undefined,
 		swing: player.swing
 	};
 }
@@ -518,7 +522,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host ? undefined : 'WASD move · F use or ride · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. Y boards or parks a ride. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
+		hint: host ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
 		client,
 		...hudOptions
 	});
@@ -822,7 +826,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const sendCommandFrame = (): void => {
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
 		const sample = sampler.sample(body.drive ? 'drive' : 'move');
-		const travel = living?.sample();
+		const use = living?.sample();
+		// Resolve the chord against the latest rendered seats. The slower
+		// expedition HUD can still be showing a passenger's last frame.
+		const travel = use && !body.drive && (use.interact || sample.interact)
+			? { ...use, occupied: !!view.streetPose()[18] } : use;
 		if (sample.fire && !sample.interact) fireQueued = true;
 		// Drivers send steering and pedal axes in chassis space. Rotating
 		// the camera to check a cross street must leave the tyres alone.
@@ -853,7 +861,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			pit.noteArrivalInput(client.sendInput(exclusive));
 			return;
 		}
-		if (body.drive || paused() || travel?.sowing || living?.browsing()) fireQueued = false;
+		if (body.drive || sample.interact || travel?.interact || paused() || travel?.sowing || living?.browsing()) fireQueued = false;
 		if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
 			// AIM also determines eye vs hip origin for simultaneous shots.
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);
@@ -874,10 +882,13 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	let last = performance.now();
 	let lastTriangleSample = 0;
+	const rideTimings = new RideTimings();
+	document.addEventListener('visibilitychange', () => rideTimings.pause(), { signal });
 	let pacing = new FramePacing();
 	let pixels = 0;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
+		if (!document.hidden) rideTimings.begin(performance.now(), client.predictor?.lastAck);
 		commandFrames.update(now, sendCommandFrame);
 		if (!pacing.canRender(activeDevice)) return;
 		if (habitats && pixels !== pacing.pixels) {
@@ -1145,6 +1156,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
 		pacing.submitted();
+		if (!document.hidden) rideTimings.drawn(!!me?.drive, performance.now());
 		if (arrival?.status === 'pending') {
 			pit.reportArrivalFrame({
 				attempt: arrival.id,
@@ -1229,6 +1241,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			}
 		}
 		if (debug) {
+			const ride = rideTimings.stats();
+			if (ride.frames) {
+				hud.row('Ride maxima (ms)', `frame ${ride.frame.toFixed(0)} · draw ${ride.draw.toFixed(0)} · CPU ${ride.cpu.toFixed(0)} · ack ${ride.reply.toFixed(0)}`);
+			}
 			const { inFlight, latency, skipped } = pacing.stats();
 			hud.row('GPU queue', `${canvas.width}×${canvas.height} · ${inFlight} in flight · ${latency.toFixed(1)} ms · ${skipped} deferred`);
 		}
@@ -1319,6 +1335,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		},
 		feel: () => ({
 			pacing: pacing.stats(),
+			ride: rideTimings.stats(),
 			trauma: trauma.value,
 			world: living?.read(),
 			hitStops: [...health.values()].filter((h) => h.stopUntil > performance.now()).length,

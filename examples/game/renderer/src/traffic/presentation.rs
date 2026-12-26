@@ -72,9 +72,74 @@ impl Suspension {
     }
 }
 
+/// Ray from the camera target to a candidate eye in local (x, y, height)
+/// coordinates. Leave room for the near plane in front of surviving walls.
+/// A ray starting in the same masonry is left to the normal cutaway.
+pub fn street_clearance(
+    from: [f32; 3],
+    delta: [f32; 3],
+    solids: &[game_sim::mobpit::city::CitySolid],
+    damage: &game_sim::mobpit::city::Damage,
+) -> f32 {
+    let mut limit = 1.0_f32;
+    let inv = delta.map(|v| if v.abs() < 1e-6 { 1e6 } else { 1. / v });
+    for p in solids {
+        if p.top < from[2].min(from[2] + delta[2]) - 0.25
+            || p.base > from[2].max(from[2] + delta[2]) + 0.25
+        {
+            continue;
+        }
+        let lo = [p.x0, p.y0, p.base];
+        let hi = [p.x1, p.y1, p.top];
+        let (mut enter, mut leave) = (0_f32, limit);
+        for i in 0..3 {
+            let a = (lo[i] - 0.22 - from[i]) * inv[i];
+            let b = (hi[i] + 0.22 - from[i]) * inv[i];
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+            if enter >= leave {
+                break;
+            }
+        }
+        if enter > 0. && enter < leave && damage.stands(p.member) {
+            limit = enter;
+        }
+    }
+    limit
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn door_camera_avoids_walls_but_can_see_above_and_past_them() {
+        use game_sim::mobpit::city::{CitySolid, Damage};
+        let wall = CitySolid {
+            x0: 5.,
+            x1: 5.28,
+            y0: 5.,
+            y1: 13.,
+            base: 0.,
+            top: 3.,
+            member: 0,
+        };
+        let scale = |a, b| street_clearance(a, b, &[wall], &Damage::default());
+        for (start, delta) in [
+            ([3., 9., 1.], [4., 0., 1.]),
+            ([7.28, 9., 1.], [-4., 0., 1.]),
+        ] {
+            assert!((scale(start, delta) - 0.445).abs() < 1e-4);
+        }
+        for (start, delta) in [
+            ([3., 9., 1.], [1., 0., 0.]),
+            ([3., 9., 1.], [3., 0., 6.]),
+            ([3., 9., 1.], [0., 6., 0.]),
+            ([3., 2., 1.], [4., 0., 1.]),
+        ] {
+            assert_eq!(scale(start, delta), 1.);
+        }
+    }
+
     #[test]
     fn a_repeated_tick_does_not_stutter_or_jump_at_a_block_boundary() {
         for hz in [60, 90, 120, 144] {

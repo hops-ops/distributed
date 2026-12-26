@@ -4,7 +4,7 @@ import type { Sample } from '../shared/input.ts';
 // The low three bits are the travel mode. Flags like USING can share this byte.
 const MODE = 7;
 type Motion = Pick<PlayerFields, 'travel' | 'air' | 'dash' | 'cd' | 'dead'>;
-type Travel = { interact: boolean; dive: boolean; dash: boolean; sowing: number };
+type Travel = { pull?: boolean; occupied?: boolean; interact: boolean; dive: boolean; dash: boolean; sowing: number };
 
 /** Keep the camera's facing through a sidestep, including after E is released. */
 export function pitButtons(sample: Sample, body: Motion, first: boolean, explore: boolean, travel?: Travel): number {
@@ -14,6 +14,8 @@ export function pitButtons(sample: Sample, body: Motion, first: boolean, explore
 	if (travel?.sowing) return base | travel.sowing;
 	const foot = (body.travel & MODE) === 0 && !body.dead;
 	const interact = travel && (travel.interact || sample.interact);
+	// Grabbing an occupied seat requires an explicit chord. F alone joins the ride.
+	if (interact && travel?.occupied && (travel.pull || sample.guard) && foot) return base | BUTTON.interact | BUTTON.seedOne;
 	const dash = (sample.alt || travel?.dash) && !interact;
 	const dodge = body.dash > 0 || (dash && body.cd <= 1);
 	// Preserve a held button in flight. The room ignores it but must see

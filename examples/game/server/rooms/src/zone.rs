@@ -174,6 +174,9 @@ pub struct PlayerView {
     /// Swing animation frames left.
     #[correct(replace)]
     pub swing: u8,
+    /// Stopped vehicle and seat being pulled open. Independent of melee.
+    #[correct(replace)]
+    pub pulling: u16,
     /// Level (from the durable cell).
     #[correct(replace)]
     pub level: u16,
@@ -1398,6 +1401,7 @@ struct Player {
     face: f32,
     swing_cd: u8,
     swing_anim: u8,
+    pull: Option<(u16, u64)>,
     melee: melee::Melee,
     wardrobe: wardrobe::Wardrobe,
     condition: condition::Condition,
@@ -1412,6 +1416,8 @@ struct Player {
     leaving: bool,
     /// Told it must reload at the entrance (it runs older content).
     told_stale: bool,
+    /// Passenger admission can precede the independent driver handoff.
+    waiting_for_driver: Option<u64>,
 }
 
 impl Player {
@@ -1823,6 +1829,7 @@ impl MobPit {
         // elapsed time so a shot or swing after a stall is still answered.
         let elapsed = u8::try_from(ctx.dropped_ticks().saturating_add(1)).unwrap_or(u8::MAX);
         let mut passes = Vec::new();
+        let mut cabins = seating::Cabins::read(&self.players);
         let mut traffic: Vec<_> = self
             .players
             .iter()
@@ -1834,6 +1841,14 @@ impl MobPit {
             p.fire_cd = p.fire_cd.saturating_sub(elapsed);
             p.shot_anim = p.shot_anim.saturating_sub(1);
             p.swing_anim = p.swing_anim.saturating_sub(1);
+            p.pull = p.pull.filter(|&(_, until)| {
+                ctx.tick() < until
+                    && !p.leaving
+                    && p.dead_until.is_none()
+                    && p.state.drive == 0
+                    && p.swing_anim == 0
+                    && p.state.vx.hypot(p.state.vy) < 1.
+            });
             if let Some(until) = p.dead_until {
                 // A vehicle survives its driver. Never drop the only copy on respawn.
                 if p.state.drive != 0 {
@@ -1877,7 +1892,27 @@ impl MobPit {
                 p.state.ambient = self.landscape.ambient(p.state);
                 let before = p.state;
                 let mut collision = None;
-                if let Some((next, impact)) = (before.drive != 0)
+                if before.drive == 0 && input.pull() {
+                    if action {
+                        cabins.request_pull(*id, before);
+                    }
+                    // Only the initial edge can request a pull. Holding this
+                    // chord must not board, attack or interact with a crop.
+                    p.state = self.movement.step(before, input);
+                    continue;
+                }
+                if let Some(seated) = (action && before.drive == 0)
+                    .then(|| cabins.board(before))
+                    .flatten()
+                {
+                    p.state = seated;
+                } else if cabins.waiting(before) {
+                    p.state.vx = 0.;
+                    p.state.vy = 0.;
+                    p.state.drive |= 1 << 29;
+                    p.state.buf = 0;
+                    p.state.cd = 0;
+                } else if let Some((next, impact)) = (before.drive != 0)
                     .then(|| self.movement.road_step(before, input))
                     .flatten()
                 {
@@ -1913,6 +1948,7 @@ impl MobPit {
                     if self.movement.transfer_vehicle(before, p.state) {
                         ctx.set_colliders(self.movement.colliders());
                     }
+                    cabins.update(*id, p.state);
                     traffic.retain(|(who, _)| who != id);
                     if let Some(v) = Vehicle::of(p.state) {
                         traffic.push((*id, v));
@@ -2092,6 +2128,7 @@ impl MobPit {
             }
         }
         self.resolve_traffic(ctx, passes);
+        cabins.finish(self, ctx);
         self.fires = fires;
         swings
     }
@@ -2733,6 +2770,7 @@ impl MobPit {
                 face: combat.face,
                 swing_cd: combat.swing_cd,
                 swing_anim: combat.swing_anim,
+                pull: None,
                 melee: melee::Melee::default(),
                 dead_until: None,
                 level: combat.level,
@@ -2742,6 +2780,7 @@ impl MobPit {
                 approach: Approach::default(),
                 leaving: false,
                 told_stale: false,
+                waiting_for_driver: None,
             },
         );
         self.greet(ctx, player);
@@ -2782,6 +2821,7 @@ mod melee;
 #[cfg(test)]
 mod mob_support_tests;
 mod ruin;
+mod seating;
 mod traffic;
 mod transfer;
 mod wardrobe;
@@ -2988,7 +3028,11 @@ impl Zone for MobPit {
             })
             .map(|s| {
                 rooms::canonicalize(MoveState {
-                    buf: s.buf.min(rooms::JUMP_BUFFER),
+                    buf: if s.drive == 0 {
+                        s.buf.min(rooms::JUMP_BUFFER)
+                    } else {
+                        s.buf
+                    },
                     ..s
                 })
             })
@@ -3558,6 +3602,7 @@ impl Project<PlayerView> for Player {
             PlayerViewRest {
                 hp: self.hp.clamp(0, 255) as u8,
                 swing: self.swing_anim,
+                pulling: self.pull.map_or(0, |(seat, _)| seat),
                 level: self.level.min(u32::from(u16::MAX)) as u16,
                 dead: self.dead_until.is_some(),
                 shot: self.shot_anim,

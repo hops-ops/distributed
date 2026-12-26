@@ -11,12 +11,16 @@ use crate::arena::{DT, HALF};
 use distributed_game::collide::{Collider, Colliders};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+mod boarding;
+pub use boarding::Boarding;
 pub mod crowd;
 mod damage;
 mod drive;
 pub mod incident;
 mod motion;
+mod seats;
 pub use drive::{Impact, Obstacle};
+pub use seats::Seat;
 
 pub const WHEELS: u8 = 5;
 pub const KERB: f32 = 3.06;
@@ -178,7 +182,16 @@ pub struct Vehicle {
 }
 
 impl Vehicle {
+    /// The unique physical vehicle. A passenger is never another collider,
+    /// another source of parking rows, or a second collision impulse.
     pub fn of(state: PitState) -> Option<Self> {
+        if Seat::of(state.travel).passenger() {
+            return None;
+        }
+        Self::under(state)
+    }
+
+    pub fn under(state: PitState) -> Option<Self> {
         let drive = Drive(state.drive);
         drive.kind().map(|_| Self {
             drive,
@@ -448,20 +461,14 @@ impl Parking {
     }
 
     pub fn nearby(&self, state: PitState) -> Option<Vehicle> {
-        if state.travel & living::FLYING != 0
-            || state.drive != 0
-            || state.travel & living::MODE == living::BOAT
-            || !state.grounded()
-                && !matches!(state.travel & living::MODE, living::SWIM | living::DIVE)
-        {
-            return None;
-        }
         self.0
             .iter()
-            .map(|&v| (v.nearest(state.x, state.y), v))
-            .filter(|(d, v)| *d <= 1.08 && (v.z - state.z).abs() <= 1.6)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, v)| v)
+            .copied()
+            .filter(|v| v.reachable(state))
+            .min_by(|a, b| {
+                a.nearest(state.x, state.y)
+                    .total_cmp(&b.nearest(state.x, state.y))
+            })
     }
 
     pub(super) fn install(&self, ground: &mut Colliders) {
@@ -503,6 +510,9 @@ impl RoomMovement {
     /// Change ownership before the next player's input, even when both
     /// interact on the very same tick. Never run during a predictor replay.
     pub fn transfer_vehicle(&mut self, before: PitState, after: PitState) -> bool {
+        if Seat::of(before.travel).passenger() || Seat::of(after.travel).passenger() {
+            return false;
+        }
         let from = Drive(before.drive);
         let to = Drive(after.drive);
         if from.id() == to.id() {

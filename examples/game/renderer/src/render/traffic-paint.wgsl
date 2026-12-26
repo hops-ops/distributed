@@ -66,6 +66,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // The driver's eye is behind the windscreen, looking out over the bonnet.
     let finish=i32(round(s.uv.y));
     if u.custom[2].z>.5 && (finish==3 || length(s.view_position)<.32) {discard;}
+    // A shared opaque material keeps the car to one draw. Cut through the
+    // glazing with a fine ordered coverage mask to reveal actual occupants.
+    if finish==3 && u.custom[11].x>.5 {
+        let glass_height=select((s.local_position.y-.88)/.51,(s.local_position.y-1.29)/.78,u.custom[0].x>1.5);
+        let opening=smoothstep(.015,.075,glass_height)*(1.-smoothstep(.79,.993,glass_height));
+        let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
+        if dither < opening*.78 {discard;}
+    }
     if finish==13 {
         let p=s.local_position.zy;
         let d=length(s.view_position);

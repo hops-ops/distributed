@@ -286,7 +286,7 @@ pub struct PitState {
     pub vx: f32,
     /// Velocity y.
     pub vy: f32,
-    /// Remaining dash frames.
+    /// Remaining dash frames. On wheels, the boarding clock and direction.
     pub dash: u8,
     /// Remaining dash cooldown frames. On wheels, signed yaw rate in 1/50 rad/s.
     pub cd: u8,
@@ -524,6 +524,23 @@ impl RoomMovement {
                 return next;
             }
         }
+        if input.pull() {
+            // A failed grab must neither launch a boat nor suspend the
+            // actor in midair. Keep the edge consumed until F is released.
+            let mut next = self.off_road(
+                state,
+                PitInput {
+                    buttons: input.buttons & PitInput::EXPLORE,
+                    ..input
+                },
+            );
+            next.travel |= living::USING;
+            return next;
+        }
+        self.off_road(state, input)
+    }
+
+    fn off_road(&self, state: PitState, input: PitInput) -> PitState {
         let water = living::WaterContact::decode(state.ambient);
         let bed = ground(&self.ground, state.x, state.y).0;
         let controls = water.controls(state, input, bed);

@@ -20,6 +20,45 @@ const NEEDLE: Enamel = Enamel(0xff6b39, 7);
 const DASH: Enamel = Enamel(0x22252a, 0);
 
 impl Model {
+    pub(super) fn screen(&mut self, bottom: P, top: P) {
+        let [x, y, w] = bottom;
+        let [a, b, c] = top;
+        // A gently bowed sheet, with no opaque box beneath the windows.
+        let slice = |side: f32| {
+            let bulge = (1. - side * side) * x.signum();
+            [
+                [x + 0.027 * bulge, y, side * w],
+                [a + 0.017 * bulge, b, side * c],
+            ]
+        };
+        let mut prev = slice(-1.);
+        for side in [-0.78, -0.43, 0., 0.43, 0.78, 1.] {
+            let points = slice(side);
+            self.face(&[prev[0], prev[1], points[1], points[0]], GLASS);
+            prev = points;
+        }
+    }
+
+    pub(super) fn door_card(&mut self, l: f32, r: f32, bottom: f32, top: f32, side: f32) {
+        let sign = side.signum();
+        let x = (l + r) * 0.5;
+        self.block(
+            [x, (bottom + top) * 0.5, side],
+            [r - l, top - bottom, 0.077],
+            BLACK,
+        );
+        self.block(
+            [x, top - 0.139, side - sign * 0.055],
+            [(r - l) * 0.77, 0.069, 0.086],
+            RUBBER,
+        );
+        self.block(
+            [x, top - 0.07, side - sign * 0.049],
+            [(r - l) * 0.64, 0.014, 0.032],
+            SILVER,
+        );
+    }
+
     pub(super) fn cabin(&mut self, kind: Kind) {
         let [x, y, z] = wheel_centre(kind);
         let truck = kind == Kind::Truck;
@@ -44,19 +83,29 @@ impl Model {
         );
         self.block([a - 0.045, b - 0.176, 0.], [0.158, 0.119, 1.481], RUBBER);
         self.block([a - 0.11, b - 0.125, 0.], [0.014, 0.017, 1.401], TRIM);
+        // Sculpted squabs, back rests and adjustable headrests. Leave a
+        // low footwell for the legs and keep the sill open at both doors.
         for side in [-1., 1.] {
-            let level = if truck { 1.188 } else { 0.803 };
-            let offset = if truck { 0.843 } else { 0.79 };
-            self.block(
-                [x - 0.428, level, side * offset],
-                [1.396, 0.165, 0.051],
-                BLACK,
-            );
-            self.block(
-                [x - 0.253, level + 0.062, side * (offset - 0.033)],
-                [0.846, 0.014, 0.014],
-                TRIM,
-            );
+            for rear in [false, true] {
+                if rear && truck {
+                    continue;
+                }
+                let [x, y, z] = if truck {
+                    [1.675, 0.982, 0.39 * side]
+                } else if rear {
+                    [-0.949, 0.37, 0.354 * side]
+                } else {
+                    [0.064, 0.38, 0.361 * side]
+                };
+                self.block([x, y, z], [0.473, 0.115, 0.497], BLACK);
+                self.block([x - 0.235, y + 0.223, z], [0.106, 0.551, 0.476], RUBBER);
+                self.block([x - 0.236, y + 0.563, z], [0.108, 0.157, 0.299], BLACK);
+                self.block([x - 0.258, y + 0.711, z], [0.149, 0.194, 0.243], RUBBER);
+            }
+        }
+        if !truck {
+            self.block([-1.459, 0.709, 0.], [0.312, 0.252, 1.509], BLACK);
+            self.block([0.1, 0.437, 0.], [0.862, 0.195, 0.167], TRIM);
         }
         for offset in [-0.112, 0., 0.112] {
             let size = if offset == 0. { 0.061 } else { 0.035 };
@@ -68,11 +117,15 @@ impl Model {
                 let (d, h) = angle.sin_cos();
                 let p = |r: f32| [a - 0.009, b + h * size * r, z + d * size * r];
                 let principal = i % 3 == 0;
-                self.tube(
-                    p(if principal { 0.643 } else { 0.75 }),
-                    p(0.865),
-                    if principal { 0.0023 } else { 0.0013 },
-                    4,
+                let edge = |mut at: P, side: f32| {
+                    let width = if principal { 0.0023 } else { 0.0013 };
+                    at[1] -= d * width * side;
+                    at[2] += h * width * side;
+                    at
+                };
+                let (lo, hi) = (p(if principal { 0.643 } else { 0.75 }), p(0.865));
+                self.face(
+                    &[edge(lo, -1.), edge(lo, 1.), edge(hi, 1.), edge(hi, -1.)],
                     DIAL,
                 );
             }
@@ -110,15 +163,23 @@ impl Model {
             let (s, c) = angle.sin_cos();
             [x + 0.17 * r * c, y + r * c, z + r * s]
         };
-        for i in 0..36 {
-            let angle = i as f32 * TAU / 36.;
-            self.tube(
-                point(angle, radius),
-                point(angle + TAU / 36., radius),
-                0.016,
-                8,
-                if i == 0 { HIDE } else { TYRE },
-            );
+        // A continuous stitched rim shares each cross section. Capping
+        // separate tubes at every rim segment left hundreds of hidden faces.
+        let rim = |a: f32| {
+            (0..6)
+                .map(|j| {
+                    let (s, c) = (TAU * j as f32 / 6.).sin_cos();
+                    let mut p = point(a, radius + 0.016 * c);
+                    p[0] += 0.016 * s;
+                    p
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut last = rim(0.);
+        for i in 1..=28 {
+            let next = rim(TAU * i as f32 / 28.);
+            self.join(&last, &next, if i == 1 { HIDE } else { TYRE });
+            last = next;
         }
         for theta in [PI, 1.319, -1.319] {
             self.beam([x, y, z], point(theta, radius), 0.018, DASH);

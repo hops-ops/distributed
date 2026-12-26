@@ -2845,7 +2845,7 @@ impl Inner {
             .get_mut(&entity.k)
             .ok_or_else(|| format!("missing body {}", entity.k))?;
         let driving = game_sim::mobpit::street::Drive(entity.drive).kind();
-        let hide = (entity.mine && self.first_person) || driving.is_some_and(|d| d.enclosed());
+        let hide = entity.mine && self.first_person;
         if mob && person {
             let shown = body.raider.drive(
                 crate::raider::Seen {
@@ -2873,7 +2873,9 @@ impl Inner {
         let skinned = player && near && !hide;
         // First person, distant peers and the asset-loading fallback all
         // share this older blade. Respect the same confirmed hand slot.
-        let sword = driving.is_none() && Kit(entity.gear.unwrap_or_default()).has(SWORD);
+        let sword = driving.is_none()
+            && entity.reach.is_none()
+            && Kit(entity.gear.unwrap_or_default()).has(SWORD);
         if skinned && body.avatar.is_none() {
             if let Some(models) = &self.avatars {
                 body.avatar = Some(models.spawn(
@@ -2960,7 +2962,7 @@ impl Inner {
             .map_err(|err| err.to_string())?;
         mesh.cast_shadow = detailed;
         mesh.receive_shadow = detailed;
-        mesh.visible = !hide && !skinned;
+        mesh.visible = !hide && !skinned && !driving.is_some_and(|d| d.enclosed());
         mesh.quaternion = rotation;
         let animation = if detailed || player {
             let mut pose = body.motion.sample(
@@ -4132,12 +4134,7 @@ impl Inner {
             self.follow
         } else {
             let height = if self.environment.is_some() {
-                let lift = match self.street.current.kind() {
-                    Some(game_sim::mobpit::street::Kind::Truck) => 0.95,
-                    Some(_) => 0.27,
-                    _ => 0.,
-                };
-                self.follow.y - 0.45 - self.diving * 0.36 + self.roofed * 1.25 + lift
+                self.follow.y - 0.45 - self.diving * 0.36 + self.roofed * 1.25 + self.street.lift()
             } else {
                 0.0
             };
@@ -4320,8 +4317,17 @@ impl Inner {
                 }
             }
         }
+        // An orbit beside a vehicle can cross the opposite facade.
+        // Pull the lens inside immediately, then release it gradually.
+        let street = self.street_clearance(target, offset).max(1.21 / length);
+        scale = scale.min(street);
         self.boom_raise = raise;
-        self.boom_scale = settled(self.boom_scale, scale, scale < self.boom_scale);
+        self.boom_scale = settled(
+            self.boom_scale,
+            scale,
+            scale < self.boom_scale || self.street.current.id() != 0,
+        )
+        .min(street);
         offset * self.boom_scale
     }
 
@@ -4657,6 +4663,14 @@ struct Drawn {
     hand: bool,
     #[serde(skip)]
     ride: crate::traffic::Ride,
+    #[serde(default)]
+    approach: u16,
+    #[serde(skip)]
+    passage: Option<crate::traffic::boarding::Passage>,
+    #[serde(default)]
+    pulling: u16,
+    #[serde(skip)]
+    reach: Option<crate::traffic::boarding::Reach>,
     #[serde(skip)]
     tilt: Option<Quaternion>,
     #[serde(skip)]

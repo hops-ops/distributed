@@ -93,7 +93,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         let chin=length((rel-vec2(.007,.027))*vec2(1.,.83));
         let driver=(1.-smoothstep(.092,.149,chin))*step(through.z,0.)*u.custom[2].y;
         let seat_back=1.-smoothstep(.035,.105,back);
-        let chair=max(max(1.-smoothstep(.036,.074,head),seat_back),driver)*screen;
+        let chair=max(max(1.-smoothstep(.036,.074,head),seat_back),driver)*screen*select(1.,0.,u.custom[11].x>.5);
         let tint=vec3(.015,.036,.044)*(.095+.905*daylight)*(1.-.80*chair);
         m.emissive=(tint+reflection*(.39+.48*glare-.16*chair)+sun*.37)*shade*seal;
         // Rear demister filaments fade before they become subpixel noise.

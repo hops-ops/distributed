@@ -7,6 +7,11 @@ async function board(page, id, name) {
 	await page.waitForFunction(name => window.mobpit.renderer.streetRide() === name, name);
 	await page.keyboard.press('KeyF');
 	await expectDriver(page, id);
+	await page.waitForFunction(() => {
+		const { client, pit, renderer } = window.mobpit;
+		return [client.predictor.authoritative(), pit.me()?.fields].every(p => p?.dash === 0)
+			&& renderer.streetPose()[16] === 1;
+	});
 	await page.waitForFunction(id => {
 		const sound = window.mobpit.renderer.soundFrame();
 		return sound.length === 114 && sound.every(Number.isFinite) && sound[75] === id && sound[76] > 0;
@@ -54,10 +59,39 @@ async function stopAndPark(page) {
 		await page.keyboard.up('Space');
 	}
 	const { x, y } = await page.evaluate(() => window.mobpit.client.predictor.authoritative());
+	const continuity = await page.evaluateHandle(() => {
+		const { renderer } = window.mobpit;
+		const id = renderer.streetStats()[4] & 255;
+		const result = { id, running: true, moved: 0, missing: 0, peak: 0 };
+		let stopped;
+		function track() {
+			const pose = renderer.streetPose();
+			const inCar = (renderer.streetStats()[4] & 255) === id;
+			if (inCar && pose[17] > 0.32) {
+				stopped ??= [pose[0], pose[1]];
+				result.peak = Math.max(result.peak, pose[17]);
+			}
+			if (stopped) {
+				const at = inCar ? 0 : 22;
+				if (!inCar && pose[21] !== id) result.missing++;
+				else result.moved = Math.max(result.moved, Math.hypot(pose[at] - stopped[0], pose[at + 1] - stopped[1]));
+			}
+			if (result.running) requestAnimationFrame(track);
+		}
+		track();
+		return result;
+	});
 	await page.keyboard.press('KeyF');
 	await expectDriver(page, 0);
 	await page.waitForFunction(() => window.mobpit.renderer.soundFrame()[75] === 0);
 	await page.locator('.field-wheels').waitFor({ state: 'hidden' });
+	const trace = await continuity.evaluate(t => { t.running = false; return t; });
+	await continuity.dispose();
+	if ([121, 122].includes(trace.id)) {
+		assert.ok(trace.peak > 0.8, 'door opened during the exit');
+		assert.equal(trace.missing, 0, 'the chassis never disappeared between snapshots');
+		assert.ok(trace.moved < 0.09, `parked vehicle moved ${trace.moved} m during exit`);
+	}
 	return { x, y };
 }
 
@@ -256,6 +290,76 @@ test('the market car drives over the city limit, locks its wheels, parks on the 
 		});
 		await page.keyboard.up('KeyW');
 		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('a rear passenger crosses with the driver, steps out and pulls them from the stopped car', { timeout: 115_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const driver = await enter(h, 'CityDriver');
+		await walk(driver.page, 3.51, 8.68);
+		await board(driver.page, 121, 'Car');
+		const rider = await enter(h, 'SeatThree');
+		await centre(rider.page);
+		await walk(rider.page, 3.55, 7.72);
+		await rider.page.waitForFunction(() => window.mobpit.renderer.streetPose()[18] === 1);
+		await rider.page.keyboard.press('KeyF');
+		await rider.page.waitForFunction(() => {
+			const { client, renderer } = window.mobpit;
+			const state = client.predictor.authoritative();
+			return state?.travel >>> 6 === 3 && renderer.streetPose()[29] > 0.65;
+		});
+		const together = (page, room, seat) => page.waitForFunction(([room, seat]) => {
+			const { client, pit, renderer } = window.mobpit;
+			const pose = renderer.streetPose();
+			return pit.room() === room && pose[18] === 9 && pose[19] === seat && pose[16] === 1
+				&& renderer.streetStats()[1] === 1 && [client.predictor.authoritative(), pit.me()?.fields]
+					.every(p => (p?.drive & 255) === 121 && (p.travel >>> 6) === seat && !p.dash);
+		}, [room, seat]);
+		await together(rider.page, 'pit.20.-60', 3);
+		assert.equal(await rider.page.locator('.field-wheels strong').textContent(), 'Rear seat');
+		await together(driver.page, 'pit.20.-60', 0);
+		await driver.page.keyboard.down('KeyW');
+		const north = 'pit.20.-59';
+		await driver.page.waitForFunction(room => {
+			const { pit } = window.mobpit;
+			return pit.room() === room && pit.me()?.fields.y > -17;
+		}, north);
+		await driver.page.keyboard.up('KeyW');
+		await driver.page.keyboard.down('Space');
+		await driver.page.waitForFunction(() => {
+			const p = window.mobpit.client.predictor.authoritative();
+			return p && Math.hypot(p.vx, p.vy) < 0.05;
+		});
+		await driver.page.keyboard.up('Space');
+		await together(rider.page, north, 3);
+		await together(driver.page, north, 0);
+		const positions = await Promise.all([driver, rider].map(({ page }) => page.evaluate(() => {
+			const p = window.mobpit.client.predictor.authoritative();
+			return [p.x, p.y, p.z, p.dents];
+		})));
+		assert.deepEqual(positions[0], positions[1]);
+		await rider.page.keyboard.press('KeyF');
+		await expectDriver(rider.page, 0);
+		await rider.page.waitForFunction(() => window.mobpit.renderer.streetPose()[18] === 1);
+		await rider.page.keyboard.down('ShiftLeft');
+		await rider.page.keyboard.press('KeyF');
+		await rider.page.keyboard.up('ShiftLeft');
+		await driver.page.waitForFunction(() => {
+			const { client, renderer } = window.mobpit;
+			const pose = renderer.streetPose();
+			return (client.predictor.authoritative()?.dash & 192) === 192 && pose[20] && pose[17] > 0.1;
+		});
+		await rider.page.waitForFunction(() => window.mobpit.pit.me()?.fields.pulling === 121);
+		await expectDriver(driver.page, 0);
+		await rider.page.waitForFunction(() => window.mobpit.renderer.streetPose()[21] === 121);
+		const [former, person] = await Promise.all([driver, rider].map(({ page }) =>
+			page.evaluate(() => window.mobpit.client.predictor.authoritative())));
+		assert.ok(Math.hypot(former.x - person.x, former.y - person.y) > 0.75);
+		await board(rider.page, 121, 'Car');
+		assert.deepEqual([...driver.errors, ...rider.errors], []);
 	} finally {
 		await h.stop();
 	}

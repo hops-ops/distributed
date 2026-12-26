@@ -97,11 +97,19 @@ presentation path.
 
 [Road audio](../audio/src/road.rs) synthesizes the two closest occupied
 rides in the same worklet. Each control row carries the vehicle ID, kind,
-signed speed, effort, braking and slip, distance and stereo pan. Rain changes
-the tyre noise. Motors use an engine cycle with separate upshift and
-downshift thresholds. The bicycle coasts on a freewheel, and boards and
-skates roll over pavement joints. A parked ride fades to silence.
-No engine recordings are needed.
+signed speed, effort, braking, slip, distance and stereo pan. The motor
+changes under load, with separate upshift and downshift thresholds. Rain,
+loose ground, standing water and damage affect the sound. The bicycle
+coasts on a freewheel. Boards and skates roll over pavement joints. A
+parked ride fades to silence.
+
+The [shared control layout](../audio/src/layout.rs) reserves two 12-value
+motor rows and three 5-value event rows in a 114-value frame. An event
+serial keeps a collision from sounding again on every render. Distinct
+synthesized transients cover a body, sheet metal, masonry, timber, a post,
+a pipe, a building hinge and latch, and a vehicle handle and door slam.
+Door sounds follow the moving leaf. The entire street mix is generated
+by Rust in the audio worklet without sample downloads.
 
 ## Numerical checks
 

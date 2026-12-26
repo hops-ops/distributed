@@ -59,6 +59,7 @@ type Scene = {
 	observeLife(packet: string): void;
 	worldInfo(): string;
 	streetRide(): string | undefined;
+	streetPose(): Float64Array;
 	setCamera(alpha: number, beta: number, radius: number): void;
 	forwardX(): number;
 	forwardY(): number;
@@ -76,7 +77,7 @@ function landmark(place: Place, info: ExpeditionInfo): string {
 	if (frozen > 0.24) return 'Icy falls';
 	return flow > 0.67 ? 'Swollen falls' : flow < 0.26 ? 'Spring trickle' : 'Waterfall';
 }
-type Player = { rx: number; ry: number; x: number; y: number; dead: boolean; vx?: number; vy?: number; drive?: number };
+type Player = { rx: number; ry: number; x: number; y: number; dead: boolean; vx?: number; vy?: number; drive?: number; dash?: number; travel?: number };
 
 export function expedition(params: URLSearchParams, signal: AbortSignal, catalogue: () => string, paused?: () => boolean) {
 	const layer = document.createElement('div');
@@ -115,7 +116,8 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 	const speed = panel.querySelector('output')!;
 	const gear = panel.querySelector('span')!;
 	const needle = panel.querySelector('i')!;
-	const keys = panel.querySelectorAll('.wheel-keys b');
+	const controls = panel.querySelector<HTMLElement>('.wheel-keys')!;
+	const keys = controls.querySelectorAll('b');
 	const keyboard = Array.from(keys, b => b.textContent);
 	const controller = ['RT LT', 'Left stick', 'X', 'B'];
 	let padHints = false;
@@ -141,10 +143,11 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 	let current = '';
 	let f = false;
 	let tap = false;
+	let pull = false;
 	let dash = false;
 	let x = false;
 	let hold = false;
-	function reset() { f = tap = dash = x = hold = false; }
+	function reset() { f = tap = pull = dash = x = hold = false; }
 	function announce(text: string) {
 		message.textContent = text;
 		message.hidden = false;
@@ -161,7 +164,10 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 	}
 	window.addEventListener('keydown', e => {
 		if (paused?.() || !habitatShortcut(e)) return;
-		if (e.code === 'KeyF') f = tap = true;
+		if (e.code === 'KeyF') {
+			f = tap = true;
+			pull = e.shiftKey;
+		}
 		if (e.code === 'KeyX') x = true;
 		if (e.code === 'KeyL') next();
 		if (e.code === 'KeyI' && !document.querySelector('.pit-rooms.chart-open')) seeds.open();
@@ -171,9 +177,9 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 		if (e.code === 'KeyX') x = false;
 	}, { signal });
 	window.addEventListener('blur', reset, { signal });
-	use.addEventListener('click', () => {
+	use.addEventListener('click', e => {
 		if (info?.mode === 4) dash = true;
-		else tap = true;
+		else { tap = true; pull = e.shiftKey; }
 		use.blur();
 	});
 	dive.addEventListener('pointerdown', e => {
@@ -208,8 +214,9 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 			const blocked = paused?.() || seeds.browsing();
 			const sowing = seeds.take();
 			if (blocked || sowing) reset();
-			const result = { interact: f || tap, dive: x || hold, dash, sowing: blocked ? 0 : sowing };
+			const result = { pull, interact: f || tap, dive: x || hold, dash, sowing: blocked ? 0 : sowing };
 			tap = dash = false;
+			if (!f) pull = false;
 			return result;
 		},
 		read() { return info; },
@@ -270,6 +277,11 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 				const enclosed = ride === 'Car' || ride === 'Truck';
 				const skates = ride === 'Inline skates';
 				const driving = !!me.drive && !!ride && !me.dead;
+				const seats = enclosed ? view.streetPose()[18] : 0;
+				const seat = driving ? (me.travel ?? 0) >>> 6 : 0;
+				const inMotion = driving && !!me.dash;
+				const passenger = seat !== 0;
+				const capacity = ride === 'Truck' ? 3 : 15;
 				const metres = Math.hypot(me.vx ?? 0, me.vy ?? 0);
 				panel.hidden = !driving;
 				if (driving) {
@@ -282,7 +294,8 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 					const push = skates || ride === 'Skateboard';
 					pedals.textContent = push ? 'Push / reverse' : ride === 'Bicycle' ? 'Pedal / reverse' : 'Drive / reverse';
 					gear.hidden = !enclosed;
-					rideName.textContent = ride;
+					rideName.textContent = passenger ? (seat > 1 ? 'Rear seat' : 'Passenger') : ride;
+					controls.hidden = passenger;
 					speed.textContent = String(Math.round(metres * 3.6)).padStart(2, '0');
 					gear.textContent = forward < -0.15 ? 'R' : forward > 0.15 ? 'D' : 'P';
 					panel.classList.toggle('braking', !!((me.drive ?? 0) & (1 << 29)));
@@ -291,8 +304,13 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 				}
 				let action = info.action ?? '';
 				if (driving) {
-					if (metres > 0.65) action = '';
+					if (inMotion) action = ((me.dash ?? 0) & 64) ? 'Pulled out' : ((me.dash ?? 0) & 128) ? 'Getting out' : 'Getting in';
+					else if (metres > 0.65) action = '';
 					else action = enclosed ? 'F  Get out' : skates ? 'F  Remove skates' : 'F  Get off';
+				} else if (seats) {
+					const chord = usingPad ? 'LT + Y' : 'Shift + F';
+					const choice = !(seats & 1) ? 'F  Drive' : seats === capacity ? 'Full' : 'F  Ride along';
+					action = choice + ' · ' + chord + '  Pull out';
 				} else if (ride) {
 					action = skates ? 'F  Put on inline skates' : (enclosed ? 'F  Drive ' : 'F  Ride ') + ride.toLowerCase();
 				}

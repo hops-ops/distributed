@@ -56,6 +56,27 @@ impl Hit {
         let ring = |hz: f32| (phase * hz).sin();
         // The hinge creaks up in pitch for part of its travel. Closing
         // lands the wood first and seats the latch a few milliseconds later.
+        if self.material == HANDLE {
+            // Spring and metal pawl unwind, then the door seal releases.
+            let release = (t - 0.054).max(0.);
+            let lock = (0.89 * rasp + 0.24 * ring(1390.)) * tick;
+            let seal = (0.62 * self.body + 0.154 * ring(261.))
+                * (release * 880.).min(1.)
+                * (-31. * release).exp();
+            return self.gain * (t * 1750.).min(1.) * (lock + seal);
+        }
+        if self.material == SLAM {
+            // An air pulse in the closed cabin, flexing sheet metal and
+            // a second, short metal strike when the latch catches.
+            let catch = (t - 0.023).max(0.);
+            let shell = 0.23 * ring(157.) + 0.135 * ring(311.) + 0.4 * self.body;
+            let click = (rasp * 0.81 + 0.148 * ring(1178.))
+                * (catch * 1380.).min(1.)
+                * (-89. * catch).exp();
+            return self.gain
+                * (t * 700.).min(1.)
+                * (0.92 * thump + shell * (-19. * t).exp() + click);
+        }
         if self.material == HINGE {
             let slide = (phase * (204. + 113. * t) + 0.56 * ring(12.)).sin();
             let wood = 0.32 * ring(186.) * tick + 0.35 * self.body * punch;
@@ -125,7 +146,7 @@ impl Impacts {
     pub fn update(&mut self, packet: &[f32], seed: u32) {
         for &[id, code, speed, distance, pan] in packet.as_chunks::<IMPACT_WIDTH>().0 {
             let id = bounded(id, 0., 16_777_215.) as u32;
-            let material = bounded(code, 0., LATCH as f32) as u8;
+            let material = bounded(code, 0., SLAM as f32) as u8;
             if id == 0 || material == 0 || self.recent.contains(&id) {
                 continue;
             }

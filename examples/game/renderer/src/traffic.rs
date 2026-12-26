@@ -8,6 +8,7 @@ use crate::Vector3;
 use distributed_game_three::three_rs_wasm::math::Vector3;
 use game_sim::mobpit::street::{Drive, Kind};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+pub(crate) mod boarding;
 mod cabin;
 mod coachwork;
 mod cycles;

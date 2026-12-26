@@ -101,8 +101,10 @@ running while you explore furnished shops and climb the guild hall's six
 upper floors. The minimap switches to a floor plan as you enter. The
 buildings share their damage across players and room restores. Outside,
 residents walk to the crossings in Vesper street clothes. Open **M** and
-point at a parked ride. Stand beside it and press **F** to take it. The
-[driving guide](renderer/README.md#driving-and-skating) covers all seven
+point at a parked ride. Press **F** beside a door to drive or join a
+stopped car, then press **F** again at a stop to step out. **Shift + F**
+pulls an occupant out. Vehicles can cross the sidewalk and continue
+into the countryside. The [driving guide](renderer/README.md#driving-and-skating) covers all seven
 rides and where to find them.
 
 ```sh

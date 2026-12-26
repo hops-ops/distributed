@@ -42,7 +42,73 @@ fn get_in(room: &mut RoomMovement, v: Vehicle) -> PitState {
     let held = room.step(rider, controls(0, 0, PitInput::INTERACT));
     assert_eq!(Drive(held.drive).id(), v.drive.id());
     assert!(Drive(held.drive).braking());
-    room.step(held, PitInput::default())
+    settle_door(room, held)
+}
+
+#[test]
+fn a_missed_grab_still_falls_and_never_takes_a_free_vehicle() {
+    let room = RoomMovement::new(CENTRE);
+    let car = bays(&CENTRE)[0];
+    let mut s = PitState {
+        x: car.x + 1.52,
+        y: car.y,
+        z: 0.65,
+        air: 1,
+        ..Default::default()
+    };
+    for _ in 0..22 {
+        s = room.step(s, controls(0, 0, PitInput::INTERACT | PitInput::SEED_ONE));
+        assert_eq!(s.drive, 0);
+        assert_ne!(s.travel & living::USING, 0);
+    }
+    assert!(s.grounded());
+    assert_eq!(room.step(s, controls(0, 0, PitInput::INTERACT)).drive, 0);
+    s = room.step(s, controls(0, 0, 0));
+    assert_eq!(
+        room.step(s, controls(0, 0, PitInput::INTERACT)).drive,
+        car.drive.0
+    );
+}
+
+#[test]
+fn the_person_pulled_out_plants_their_feet_beside_the_actor() {
+    let mut room = RoomMovement::new(CENTRE);
+    let car = bays(&CENTRE)[0];
+    let driver = get_in(&mut room, car);
+    for along in [-0.91, -0.35, 0., 0.18, 0.94] {
+        for side in [-1.47, 1.47] {
+            let [x, y] = car.point(along, side);
+            let actor = PitState {
+                x,
+                y,
+                ..Default::default()
+            };
+            let exit = room.pull_out(driver, actor).unwrap();
+            let feet = settle_door(&room, Boarding::pull(driver, exit));
+            assert!(length(x - feet.x, y - feet.y) > 0.75);
+            assert!(length(exit.x - feet.x, exit.y - feet.y) < 0.025);
+        }
+    }
+}
+
+fn settle_door(room: &RoomMovement, mut s: PitState) -> PitState {
+    let hold = [s.x, s.y, s.z];
+    let motion = Boarding::read(s.dash, s.cd, s.buf).expect("boarding");
+    for i in 0..motion.remaining {
+        assert_eq!([s.x, s.y, s.z], hold);
+        assert_eq!(s.dash & 63, motion.remaining - i);
+        s = room.step(s, controls(0, 127, 0));
+    }
+    assert_eq!(s.dash, 0);
+    assert_eq!(s.buf, 0);
+    assert_eq!(s.cd, 0);
+    assert_eq!(s.drive == 0, motion.exiting);
+    s
+}
+
+fn get_out(room: &RoomMovement, s: PitState) -> PitState {
+    let opening = room.step(s, controls(0, 0, PitInput::INTERACT));
+    settle_door(room, opening)
 }
 
 #[test]
@@ -74,7 +140,7 @@ fn all_district_bays_are_accessible_unique_and_fit_their_street() {
                 for _ in 0..15 {
                     s = room.step(s, controls(0, 0, PitInput::ATTACK));
                 }
-                let exit = room.step(s, controls(0, 0, PitInput::INTERACT));
+                let exit = get_out(&room, s);
                 assert_eq!(exit.drive, 0, "cannot exit {i} {j} {v:?}");
                 assert_eq!(exit.travel, living::LIFT | living::USING);
                 assert!(room.transfer_vehicle(s, exit));
@@ -152,7 +218,7 @@ fn car_can_leave_the_district_park_remount_and_drive_back() {
         assert!(Drive(launch.drive).power());
         assert_eq!(Drive(launch.drive).skid(), dry, "launch {launch:?}");
     }
-    let on_foot = room.step(s, controls(0, 0, PitInput::INTERACT));
+    let on_foot = get_out(&room, s);
     assert_eq!(on_foot.drive, 0, "cannot park beyond town {s:?}");
     assert!(room.transfer_vehicle(s, on_foot));
     let mut restored = RoomMovement::new(room.context);
@@ -462,7 +528,7 @@ fn every_kind_can_cross_both_pavements_and_park_in_the_cottage_yard() {
         for _ in 0..50 {
             state = room.step(state, controls(0, 0, PitInput::ATTACK));
         }
-        let exit = room.step(state, controls(0, 0, PitInput::INTERACT));
+        let exit = get_out(&room, state);
         assert_eq!(exit.drive, 0, "{state:?}");
         assert!(room.transfer_vehicle(state, exit));
         let parked = Parking::read(&CENTRE, &room.parking_bytes()).0[0];

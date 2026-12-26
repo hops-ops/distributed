@@ -299,45 +299,66 @@ are 122 rides across the district. All seven kinds start at the market.
 | South | Motorcycle on the west side, skateboard on the east side |
 | West | Delivery truck along the north curb |
 
-Stand beside a ride and press **F**. Use **W** to accelerate, pedal or
-push. Release to coast. Hold **S** to slow down and reverse. Steer with
-**A** and **D**, even while looking sideways. **V** switches between
-the chase camera and the driver's view. Hold **Space** to brake. The car
-and truck also have a handbrake on **E** or **Shift**. Stop fully inside
-a block and tap **F** to park. Anyone can take the ride from its new spot.
+Stand beside a ride and press **F**. Your character steps to the door or
+saddle before the controls engage. **W** accelerates, pedals or pushes.
+Release to coast. **S** slows you down and then reverses. Steer with
+**A** and **D** while looking around. **V** switches between the chase
+camera and the view from your seat. Hold **Space** to brake. **E** or
+**Shift** pulls the handbrake in a car or truck.
+
+Stop and tap **F** again. The person steps out on a clear side and the
+vehicle stays where it stopped. If both sides and ends are obstructed,
+move to a spot with room to get off. The receiving room saves parked
+vehicles, including their heading, elevation and damage, through room
+sleep. Anyone can take the wheel from there.
+
+A car seats four and a truck seats two. Approach a stopped, occupied cab
+and press **F** for a free seat. Stand behind the front door to favour the
+rear bench. The driver waits for the last door to close. Passengers can
+look around and leave at a stop. They travel with the driver across room
+boundaries. To pull someone out, stand beside their door and press
+**Shift + F**. The room checks the reach, speed and landing first.
 
 On a standard gamepad, use **Y / Triangle** to get on or off and steer
-with the left stick. Squeeze **RT** for power or **LT** to brake and
-reverse. **X / Square** applies the brakes and **B / Circle** pulls the
-handbrake. Sliding rear tyres leave marks that fade over 14 seconds.
+with the left stick. **LT + Y** pulls an occupant out. Squeeze **RT** for
+power or **LT** to brake and reverse. **X / Square** applies the brakes
+and **B / Circle** pulls the handbrake.
 
-For a first drive, take the red car north through one block. Brake before
-the next crossing and turn left at low speed. Take a wide turn in the
-truck. The bike and motorcycle lean, the skateboard carves and the inline
-skates alternate strides. Choose **B → Play & sound** to hear engines,
-tyres, bicycle freewheels and skate wheels. Park at the edge of the city
-to continue into the countryside on foot.
+For a first drive, take the red car north past the guild hall. Try a
+low-speed turn at the next crossing, or keep going into the countryside.
+You can drive across pavements, yards and room boundaries. Rocks, steep
+slopes, deep water and walls still matter. The bike and motorcycle lean,
+the skateboard carves and the inline skates alternate strides. Enable
+sound under **B → Play & sound** to hear the engine change gear, tyres
+on different surfaces, bicycle freewheels, skate wheels, door latches
+and impacts.
 
-The Rust simulation and WebAssembly predictor share a kinematic steering
-model with wheelbase, limited grip, drag, braking and separate tuning per
-ride. The top speeds suit the 40 m blocks and the network velocity range.
-The fastest is the motorcycle at about 57 km/h. Brush a kerb at a shallow
-angle and the tyres scrub off speed as the chassis turns along it. A
-direct impact or a collision with a parked vehicle stops the ride.
-The driver carries its ID, heading and control state across a room handoff.
-A parked vehicle belongs to the receiving block and survives room sleep.
-The GPU animates steering, wheels and cranks from the same pose that
-positions the rider's hands and feet. On cars and trucks, the inside
-front wheel steers more sharply and the outside wheels cover more ground.
-The tyres stay planted as the body rolls. In a handbrake slide the rear
-wheels lock and the front pair keep rolling.
+The Rust simulation and WebAssembly predictor share steering, powered
+and braked tyre forces, limited lateral grip, drag and the effect of slopes.
+Braking hard can lock the wheels. The handbrake locks the rear axle while
+the fronts keep turning. On dirt, adding power can spin the driven wheels.
+Pairs of ruts and skid marks follow the tyres across room boundaries and
+fade within 24 seconds. The ruts use shaded relief and leave the collision
+surface unchanged.
 
-The street population uses the bundled open-source Vesper character
-generator and its fitted clothing. A block seed selects outfits, faces,
-proportions and walking routes. Residents follow the world clock, wait
-for traffic at crossings and resume their walks. Up to twelve nearby
-residents are drawn. They are ambient characters with no combat state.
-Players drive the vehicles. The city has no autonomous traffic.
+A glancing blow can scrape one panel. A harder crash buckles neighbouring
+panels, pulls the steering off line and can cost engine power. Impacts can
+shove other vehicles, knock over street furniture, break a water pipe or
+damage a wall. Steering, wheel spin, hinged doors and cranks share a pose
+with the hands and feet of the Vesper rig. The chassis rolls above the
+tyre contact points. The inside front wheel takes the tighter turn.
+
+The street population uses the bundled open-source Vesper generator and
+fitted clothing. A block seed selects outfits, faces, builds and routes.
+Up to twelve nearby walkers follow the world clock, wait at crossings
+and recover from impacts. Players and combatants hit by vehicles also
+take damage and knockback.
+
+Press **O** to inspect the GPU queue and the most recent ride. The four
+maxima measure time between animation callbacks, time between submitted
+frames, CPU time through submission and time between acknowledged inputs.
+The page also exposes these in `window.mobpit.feel().ride` in milliseconds.
+Switching tabs suspends these measurements.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.

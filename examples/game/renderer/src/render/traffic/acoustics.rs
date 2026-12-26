@@ -122,6 +122,17 @@ impl Acoustics {
         }
     }
 
+    pub(super) fn car_door(&mut self, id: u32, opening: bool, offset: Vector3) {
+        if offset.length_squared() < 17. * 17. {
+            self.add(
+                id,
+                if opening { sound::HANDLE } else { sound::SLAM },
+                if opening { 1.9 } else { 3.4 },
+                offset,
+            );
+        }
+    }
+
     fn add(&mut self, id: u32, kind: u8, speed: f32, offset: Vector3) {
         let mut candidate = Source {
             row: [

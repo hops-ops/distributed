@@ -192,7 +192,7 @@ impl Shop<'_> {
             HALL
         } else if ground && side == 0 {
             SHOP
-        } else if side % 2 == 1 && (p.member % 3 == 0 || (ground && side == 1)) {
+        } else if side % 2 == 1 && (p.member.is_multiple_of(3) || (ground && side == 1)) {
             PLAIN
         } else if brick || ground {
             BRICK
@@ -376,7 +376,7 @@ impl Shop<'_> {
                         trim,
                         Surface::Timber,
                     );
-                    if l > 0 && self.b.key % 3 == 1 && side % 2 == 0 && w > 1.85 {
+                    if l > 0 && self.b.key % 3 == 1 && side.is_multiple_of(2) && w > 1.85 {
                         let shutter = w * 0.125;
                         self.block(
                             [edge + sign * (shutter * 0.5 + 0.05), y + 0.035, z - 0.055],

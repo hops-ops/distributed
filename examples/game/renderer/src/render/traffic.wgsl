@@ -74,7 +74,19 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     let car=u.custom[0];
     let action=u.custom[1];
     var q=p;
-    if code==0 && u.custom[8].w>.5 {q=crumple(p);}
+    let leaf=code>=16 && code<=19;
+    if (code==0 || leaf) && u.custom[8].w>.5 {q=crumple(p);}
+    // Front and rear doors rotate around the same hinge in shadow,
+    // colour and the Vesper hand target. A swung door keeps its dents.
+    if leaf {
+        let slot=code-16;
+        let side=select(-1.,1.,slot%2==1);
+        let truck=car.x>1.5;
+        let pivot=vec2(select(select(.853,-.23,slot>=2),2.57,truck),
+            side*select(.875,.933,truck));
+        let dir=wheel_rotate(q.xz-pivot,-side*u.custom[10][u32(slot)])+pivot;
+        q=vec3(dir.x,q.y,dir.y);
+    }
     if code==1 || code==2 {
         let centre=vec2(select(-car.x,car.x,code==1),car.y);
         if u.custom[2].x>.1 {
@@ -126,7 +138,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
         let shifted=wheel_rotate(q.yz-centre.yz,centre.w)+centre.yz;
         q=vec3(q.x+select(0.,.17*(shifted.x-q.y),code==9),shifted);
     }
-    if code==0 || code==3 || (code>=8 && code<=10) {
+    if leaf || code==0 || code==3 || (code>=8 && code<=10) {
         let suspension=wheel_rotate(q.xy-vec2(0.,.42),action.y);
         q=vec3(suspension.x,suspension.y+.42, q.z);
     }
@@ -134,7 +146,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
         let stride=select(u.custom[5],u.custom[4],code==4 || code==14);
         q+=stride.xyz;
     }
-    if code>=11 { return q; }
+    if code>=11 && !leaf { return q; }
     let lean=wheel_rotate(q.yz,-action.z);
     return vec3(q.x,lean);
 }

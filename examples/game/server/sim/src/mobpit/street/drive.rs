@@ -171,14 +171,53 @@ impl RoomMovement {
     /// Walk clear of the parked footprint, trying both doors before the
     /// ends. The new footing may be higher or lower than the vehicle.
     pub fn leave_vehicle(&self, state: PitState) -> Option<PitState> {
-        let v = Vehicle::of(state)?;
-        let s = v.drive.kind()?.chassis();
-        let side = s.width + 0.58;
+        self.leave_on_side(state, Seat::of(state.travel).right(), None)
+    }
+
+    /// Stage the rider clear of the person opening the door. A rear
+    /// passenger can be standing right where the driver normally lands.
+    pub fn pull_out(&self, rider: PitState, actor: PitState) -> Option<PitState> {
+        let v = Vehicle::under(rider)?;
+        if !v.reachable(actor) {
+            return None;
+        }
+        let [u, w] = v.drive.axis();
+        let (x, y) = (actor.x - v.x, actor.y - v.y);
+        let right = x * w > y * u;
+        let door = Seat::of(rider.travel).doorway(v.drive.kind()?);
+        let offset = x * u + y * w - door;
+        let away = if offset < -0.03 { 0.88 } else { -0.88 };
+        for along in [door, door + away, door - away] {
+            if (along - door - offset).abs() < 0.8 {
+                continue;
+            }
+            if let Some(exit) = self.leave_on_side(rider, right, Some(along)) {
+                let gap = length(actor.x - exit.x, actor.y - exit.y);
+                if (0.8..=2.15).contains(&gap) {
+                    return Some(exit);
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn leave_on_side(
+        &self,
+        state: PitState,
+        right: bool,
+        landing: Option<f32>,
+    ) -> Option<PitState> {
+        let v = Vehicle::under(state)?;
+        let kind = v.drive.kind()?;
+        let s = kind.chassis();
+        let seat = Seat::of(state.travel);
+        let side = (s.width + 0.58) * if right { -1. } else { 1. };
+        let door = landing.unwrap_or_else(|| seat.doorway(kind));
         let end = s.half + 0.62;
         let water = living::WaterContact::decode(state.ambient);
         for (along, left) in [
-            (0., side),
-            (0., -side),
+            (door, side),
+            (door, -side),
             (-end, 0.),
             (end, 0.),
             (-s.half * 0.6, side),
@@ -234,31 +273,31 @@ impl RoomMovement {
     ) -> Option<(PitState, Option<Impact>)> {
         let use_key = input.buttons & PitInput::INTERACT != 0;
         let toggle = use_key && state.travel & living::USING == 0;
-        let travel =
-            WHEELS | (state.travel & living::LIFT) | if use_key { living::USING } else { 0 };
-        let Some(v) = Vehicle::of(state) else {
-            if !toggle {
+        let seat = Seat::of(state.travel);
+        let travel = WHEELS
+            | seat.bits()
+            | (state.travel & living::LIFT)
+            | if use_key { living::USING } else { 0 };
+        let Some(v) = Vehicle::under(state) else {
+            if !toggle || input.pull() {
                 return None;
             }
             let v = self.parking.nearby(state)?;
-            return Some((
-                canonicalize(PitState {
-                    x: v.x,
-                    y: v.y,
-                    z: v.z,
-                    travel,
-                    drive: v.drive.0,
-                    dents: v.dents,
-                    ambient: state.ambient,
-                    ..Default::default()
-                }),
-                None,
-            ));
+            return Some((v.board(state, Seat::DRIVER), None));
         };
+        if let Some(motion) = Boarding::read(state.dash, state.cd, state.buf) {
+            return Some((motion.step(self, PitState { travel, ..state }), None));
+        }
         if toggle && state.grounded() && length(state.vx, state.vy) <= STOP {
             if let Some(exit) = self.leave_vehicle(state) {
-                return Some((exit, None));
+                return Some((
+                    Boarding::start(PitState { travel, ..state }, exit, true),
+                    None,
+                ));
             }
+        }
+        if seat.passenger() {
+            return Some((PitState { travel, ..state }, None));
         }
         let water = living::WaterContact::decode(state.ambient);
         let surface = self.road_surface(v, length(state.vx, state.vy), water);

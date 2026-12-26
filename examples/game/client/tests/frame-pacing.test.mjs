@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FramePacing } from '../src/mobpit/frame-pacing.ts';
+import { FramePacing, RideTimings } from '../src/mobpit/frame-pacing.ts';
 
 function adapter(software = false) {
 	const jobs = [];
@@ -54,4 +54,23 @@ test('a single missed frame leaves the resolution alone, sustained pressure lowe
 	assert.ok(pacing.pixels < pixels);
 	for (let i=0; i<400; i++) await sample(10);
 	assert.ok(pacing.pixels >= pixels);
+});
+
+test('driving distinguishes deferred frames, blocked callbacks and late replies without counting time in a hidden tab', () => {
+	const ride = new RideTimings();
+	ride.drawn(true, 0);
+	for (let t = 10; t <= 300; t += 10) ride.begin(t, 1);
+	ride.drawn(true, 304);
+	assert.deepEqual(ride.stats(), { frame: 10, draw: 304, cpu: 4, reply: 290, frames: 2, stalls: 1 });
+	ride.begin(310, 2);
+	ride.drawn(true, 330);
+	ride.pause();
+	ride.begin(30_000, 15);
+	ride.drawn(true, 30_010);
+	ride.begin(34_000, 16);
+	ride.drawn(true, 34_020);
+	ride.drawn(false, 34_040);
+	assert.deepEqual(ride.stats(), { frame: 4000, draw: 4010, cpu: 20, reply: 4000, frames: 5, stalls: 2 });
+	ride.drawn(true, 50_000);
+	assert.equal(ride.stats().stalls, 0);
 });

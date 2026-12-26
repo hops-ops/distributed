@@ -107,6 +107,12 @@ test('dodge uses camera aim through the last movement frame, preserving travel a
 test('use and planting own their command frames even with guard held', () => {
 	const guard = { guard: true };
 	assert.equal(pitButtons(guard, foot, false, false, { interact: true }), BUTTON.interact);
+	const occupied = { interact: true, occupied: true };
+	assert.equal(pitButtons(guard, foot, false, false, occupied), BUTTON.interact | BUTTON.seedOne);
+	assert.equal(pitButtons({}, foot, false, false, occupied), BUTTON.interact);
+	// Shift can be released after keydown but before the next command tick.
+	assert.equal(pitButtons({}, foot, false, false, { ...occupied, pull: true }), BUTTON.interact | BUTTON.seedOne);
+	assert.equal(pitButtons(guard, { ...foot, travel: 6 }, false, false, occupied), BUTTON.interact);
 	const sowing = BUTTON.seedTwo | BUTTON.bedTwo;
 	assert.equal(pitButtons({ ...guard, action: true, alt: true }, foot, true, true, { sowing }),
 		sowing | BUTTON.aim | BUTTON.explore);

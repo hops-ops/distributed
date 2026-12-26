@@ -448,7 +448,9 @@ mod tests {
     fn crash_is_spatial_distinct_and_not_restarted_by_a_repeated_snapshot() {
         for rate in [8000, 48000, 96000] {
             let mut signatures = std::collections::HashSet::new();
-            for material in [BODY, WOOD, WALL, PANEL, PIPE, POST, HINGE, LATCH] {
+            for material in [
+                BODY, WOOD, WALL, PANEL, PIPE, POST, HINGE, LATCH, HANDLE, SLAM,
+            ] {
                 let mut f = [0.; FRAME_LEN];
                 let mut mixer = Mixer::new(rate, 43);
                 let mut baseline = Mixer::new(rate, 43);

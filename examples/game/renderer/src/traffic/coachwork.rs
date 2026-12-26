@@ -59,6 +59,9 @@ impl Model {
             }
             stations.push([x + 0.395, 0.181, 0.871]);
         }
+        // Split the belt and skin at the B-pillar and front hinge.
+        stations.splice(15..15, [[-0.23, 0.181, 0.871], [0.853, 0.181, 0.871]]);
+        let tag = 16 + u8::from(side > 0.);
         stations.extend([[1.88, 0.185, 0.834], [2.098, 0.262, 0.69]]);
         let mut prev: Option<[P; 6]> = None;
         for [x, y, width] in stations {
@@ -72,12 +75,17 @@ impl Model {
                 [x, top + 0.057, 0.],
             ];
             if let Some(last) = prev {
-                for i in 0..5 {
+                let leaf = last[0][0] >= -0.896 && x <= 0.854;
+                if leaf {
+                    self.part = if x <= -0.23 { tag + 2 } else { tag };
+                }
+                for i in 0..if leaf { 4 } else { 5 } {
                     self.face(
                         &[last[i], row[i], row[i + 1], last[i + 1]],
                         if i == 0 { TYRE } else { paint },
                     );
                 }
+                self.part = 0;
                 if self.near && (y > 0.32 || last[1][1] > 0.32) {
                     // Two connected strips wrap the arch. A narrow
                     // rolled lip throws a highlight above the rubber seal.
@@ -112,30 +120,79 @@ impl Model {
         let z = |width| side * width;
         let rear = if wagon { -1.744 } else { -1.52 };
         let high = if wagon { -1.505 } else { -0.912 };
-        let glass_row = [
-            [rear, 0.879, z(0.813)],
-            [high, 1.371, z(0.672)],
-            [0.30, 1.397, z(0.667)],
-            [0.993, 0.878, z(0.809)],
-        ];
-        self.face(&glass_row, GLASS);
-        let [a, b, c, d] = glass_row;
-        for (from, to, r) in [(a, b, 0.052), (b, c, 0.046), (c, d, 0.047), (d, a, 0.03)] {
+        let a = [rear, 0.879, z(0.813)];
+        let b = [high, 1.371, z(0.672)];
+        let c = [0.30, 1.397, z(0.667)];
+        let d = [0.993, 0.878, z(0.809)];
+        let lower = [-0.226, 0.879, z(0.812)];
+        let upper = [-0.27, 1.389, z(0.67)];
+        let quarter = [-1.133, 0.879, z(0.813)];
+        let quarter_top = if wagon { [-1.044, 1.379, z(0.678)] } else { b };
+        if wagon {
+            self.face(&[a, b, quarter_top, quarter], GLASS);
+        } else {
+            self.face(&[a, b, quarter], GLASS);
+        }
+        for (from, to, r) in [
+            (a, b, 0.052),
+            (b, c, 0.046),
+            (c, d, 0.047),
+            (a, quarter, 0.03),
+        ] {
             self.beam(from, to, r, paint);
         }
-        self.beam(
-            [-0.226, 0.887, z(0.819)],
-            [-0.27, 1.381, z(0.685)],
-            0.043,
-            BLACK,
-        );
+        self.beam(lower, upper, 0.043, BLACK);
         self.beam(
             [rear, 0.859, z(0.839)],
-            [1.038, 0.859, z(0.833)],
+            [-1.133, 0.859, z(0.839)],
             0.013,
             CHROME,
         );
+        // Window, weather seals, outer lip, inner card and handle all
+        // belong to the same leaf. The jamb and sill stay on the car.
+        self.part = tag + 2;
+        self.face(&[quarter, quarter_top, upper, lower], GLASS);
+        self.beam(quarter, lower, 0.031, paint);
+        self.beam(quarter, quarter_top, 0.022, BLACK);
+        self.beam(quarter_top, upper, 0.022, BLACK);
+        self.beam(upper, lower, 0.024, BLACK);
+        self.beam(
+            [-1.133, 0.859, z(0.839)],
+            [-0.23, 0.859, z(0.836)],
+            0.013,
+            CHROME,
+        );
+        self.face(
+            &[
+                [-0.895, 0.475, z(0.877)],
+                [-1.133, 0.869, z(0.835)],
+                [-0.895, 0.858, z(0.834)],
+            ],
+            paint,
+        );
+        self.part = tag;
+        self.face(&[lower, upper, c, d], GLASS);
+        self.beam(lower, d, 0.03, paint);
+        self.beam(lower, upper, 0.024, BLACK);
+        self.beam(upper, c, 0.022, BLACK);
+        self.beam(c, d, 0.024, BLACK);
+        self.beam(
+            [-0.23, 0.859, z(0.836)],
+            [1.021, 0.859, z(0.833)],
+            0.013,
+            CHROME,
+        );
+        self.part = 0;
+        if self.near {
+            self.block([-0.226, 0.553, z(0.778)], [0.072, 0.639, 0.102], BLACK);
+            for (piece, l, r) in [(tag, -0.228, 0.851), (tag + 2, -0.893, -0.232)] {
+                self.part = piece;
+                self.door_card(l, r, 0.252, 0.828, z(0.812));
+            }
+            self.part = 0;
+        }
         self.block([0., 0.225, z(0.864)], [1.78, 0.107, 0.048], TRIM);
+        self.part = tag;
         // Exterior mirror, door cuts, pull handles and a side repeater.
         self.beam(
             [0.802, 0.919, z(0.802)],
@@ -155,6 +212,7 @@ impl Model {
         );
         self.block([0.685, 0.966, z(0.938)], [0.016, 0.088, 0.170], BLACK);
         self.block([0.676, 0.966, z(0.938)], [0.006, 0.075, 0.150], SILVER);
+        self.part = 0;
         self.block([1.01, 0.73, z(0.877)], [0.142, 0.041, 0.028], AMBER);
         if wagon {
             self.beam(
@@ -171,8 +229,12 @@ impl Model {
             );
         }
         if self.near {
-            self.block([0., 0.384, z(0.891)], [1.787, 0.046, 0.017], TRIM);
-            self.block([0., 0.401, z(0.902)], [1.771, 0.009, 0.008], SILVER);
+            for (piece, x, len) in [(tag, 0.311, 1.076), (tag + 2, -0.561, 0.659)] {
+                self.part = piece;
+                self.block([x, 0.384, z(0.891)], [len, 0.046, 0.017], TRIM);
+                self.block([x, 0.401, z(0.902)], [len, 0.009, 0.008], SILVER);
+            }
+            self.part = tag + 2;
             self.beam(
                 [-1.186, 0.792, z(0.883)],
                 [-0.892, 0.484, z(0.896)],
@@ -185,10 +247,12 @@ impl Model {
                 0.006,
                 TRIM,
             );
+            self.part = tag;
             for k in [-0.23, 0.853] {
                 self.beam([k, 0.285, z(0.883)], [k, 0.827, z(0.88)], 0.007, TRIM);
             }
             for x in [-1.033, -0.05] {
+                self.part = if x < -0.5 { tag + 2 } else { tag };
                 self.block([x, 0.765, z(0.884)], [0.156, 0.037, 0.025], BLACK);
                 self.block([x, 0.774, z(0.901)], [0.139, 0.021, 0.016], CHROME);
             }
@@ -201,41 +265,21 @@ impl Model {
                 );
             }
         }
+        self.part = 0;
     }
 
     pub(super) fn car(&mut self, paint: Enamel, variant: usize) {
         self.wheels(Kind::Car, 0.218);
         self.block([0., 0.232, 0.], [4.072, 0.177, 1.255], TYRE);
-        self.block([0., 0.501, 0.], [4.071, 0.328, 1.284], BLACK);
+        for x in [-1.5, 1.5] {
+            self.block([x, 0.501, 0.], [1.036, 0.328, 1.284], BLACK);
+        }
+        self.block([0., 0.287, 0.], [2.026, 0.085, 1.731], TYRE);
         let wagon = matches!(variant, 0 | 4 | 5 | 9);
         let rear = if wagon { -1.744 } else { -1.52 };
         let high = if wagon { -1.505 } else { -0.912 };
-        self.loft(
-            &[
-                [
-                    (rear + 0.985) * 0.5,
-                    0.812,
-                    (0.985 - rear) * 0.5,
-                    0.802,
-                    0.165,
-                ],
-                [
-                    (rear + 0.985) * 0.5,
-                    0.889,
-                    (0.985 - rear) * 0.5,
-                    0.798,
-                    0.136,
-                ],
-                [
-                    (high + 0.274) * 0.5,
-                    1.39,
-                    (0.274 - high) * 0.5,
-                    0.657,
-                    0.104,
-                ],
-            ],
-            GLASS,
-        );
+        self.screen([0.993, 0.877, 0.811], [0.30, 1.397, 0.667]);
+        self.screen([rear, 0.879, 0.813], [high, 1.371, 0.672]);
         self.loft(
             &[
                 [
@@ -286,6 +330,7 @@ impl Model {
             self.block([-0.22, 1.526, 0.], [0.271, 0.154, 0.532], HEAD);
             for side in [-0.897, 0.897] {
                 for i in 0..14 {
+                    self.part = 16 + u8::from(side > 0.) + 2 * u8::from(i < 5);
                     self.block(
                         [
                             -0.817 + i as f32 * 0.124,
@@ -298,6 +343,7 @@ impl Model {
                 }
             }
         }
+        self.part = 0;
     }
 
     pub(super) fn truck(&mut self, paint: Enamel) {
@@ -312,20 +358,10 @@ impl Model {
             ],
             IVORY,
         );
-        self.loft(
-            &[
-                [1.878, 0.83, 0.99, 0.93, 0.106],
-                [1.86, 1.296, 0.998, 0.931, 0.118],
-            ],
-            paint,
-        );
-        self.loft(
-            &[
-                [1.84, 1.284, 0.968, 0.905, 0.089],
-                [1.735, 2.072, 0.819, 0.834, 0.121],
-            ],
-            GLASS,
-        );
+        self.block([1.858, 0.858, 0.], [1.922, 0.114, 1.797], BLACK);
+        self.block([1.127, 1.437, 0.], [0.447, 1.229, 1.669], paint);
+        self.block([2.699, 1.041, 0.], [0.309, 0.508, 1.824], paint);
+        self.screen([2.808, 1.284, 0.905], [2.554, 2.072, 0.834]);
         self.loft(
             &[
                 [1.73, 2.043, 0.852, 0.891, 0.138],
@@ -363,6 +399,33 @@ impl Model {
                 [0.027, 0.093, 0.078],
                 Enamel(0xc0c6d2, 8),
             );
+            let tag = 16 + u8::from(s > 0.);
+            self.part = tag;
+            self.block([1.961, 1.084, s * 0.894], [1.217, 0.431, 0.085], paint);
+            self.face(
+                &[
+                    [1.35, 1.294, s * 0.912],
+                    [1.35, 2.077, s * 0.834],
+                    [2.554, 2.072, s * 0.834],
+                    [2.731, 1.294, s * 0.906],
+                ],
+                GLASS,
+            );
+            self.beam(
+                [1.35, 1.29, s * 0.93],
+                [1.35, 2.063, s * 0.841],
+                0.025,
+                BLACK,
+            );
+            self.beam(
+                [1.35, 2.063, s * 0.841],
+                [2.554, 2.072, s * 0.834],
+                0.025,
+                BLACK,
+            );
+            if self.near {
+                self.door_card(1.37, 2.55, 0.901, 1.283, s * 0.856);
+            }
             self.beam(
                 [2.539, 1.571, s * 0.87],
                 [2.577, 1.571, s * 1.074],
@@ -371,6 +434,7 @@ impl Model {
             );
             self.block([2.577, 1.626, s * 1.041], [0.12, 0.338, 0.126], BLACK);
             self.block([2.509, 1.626, s * 1.041], [0.022, 0.3, 0.12], SILVER);
+            self.part = 0;
             for h in [0.895, 2.68] {
                 self.block([-1.04, h, s * 0.953], [3.562, 0.066, 0.021], SILVER);
             }
@@ -394,6 +458,7 @@ impl Model {
             if self.near {
                 // Recessed quarter light, rain channel, window seals and
                 // the runner below the cab step, visible from pavement level.
+                self.part = tag;
                 let skirt = |x, y| [x, y, s * 0.953];
                 self.beam(skirt(1.363, 0.884), skirt(1.363, 1.303), 0.009, TYRE);
                 self.beam(skirt(1.363, 1.303), skirt(2.717, 1.303), 0.021, RUBBER);
@@ -411,6 +476,7 @@ impl Model {
                     0.022,
                     BLACK,
                 );
+                self.part = 0;
                 self.block([1.053, 0.358, s * 0.925], [0.546, 0.074, 0.153], BLACK);
                 self.block([1.055, 0.408, s * 0.949], [0.464, 0.03, 0.098], SILVER);
                 for i in 0..9 {
@@ -454,7 +520,9 @@ impl Model {
                 for y in [1.174, 1.87, 2.469] {
                     self.block([-2.915, y, s * 0.738], [0.067, 0.077, 0.26], TRIM);
                 }
+                self.part = tag;
                 self.block([1.456, 1.131, s * 0.951], [0.197, 0.058, 0.052], BLACK);
+                self.part = 0;
                 self.beam(
                     [2.806, 1.326, s * 0.109],
                     [2.724, 1.483, s * 0.636],

@@ -423,6 +423,7 @@ impl Avatar {
                     8.
                 },
             stowed: entity.drive != 0
+                || entity.reach.is_some()
                 || (pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5),
         };
         self.dress(scene, outfit)?;
@@ -450,7 +451,7 @@ impl Avatar {
             length,
         );
         scene.get_mut(self.mount).map_err(error)?.quaternion =
-            Quaternion::from_rotation_y(if entity.drive != 0 {
+            Quaternion::from_rotation_y(if entity.drive != 0 || entity.reach.is_some() {
                 f64::from(entity.face)
             } else {
                 self.motion.heading
@@ -535,7 +536,14 @@ impl Avatar {
             surface,
         )?;
         if let Some(kind) = game_sim::mobpit::street::Drive(entity.drive).kind() {
-            self.travel.ride(scene, kind, entity.ride)?;
+            if !kind.enclosed() {
+                self.travel.ride(scene, kind, entity.ride)?;
+            }
+            if let Some(passage) = entity.passage {
+                self.travel.board(scene, kind, entity.ride, passage)?;
+            }
+        } else if let Some(reach) = entity.reach {
+            self.travel.pull(scene, reach)?;
         }
         self.twist.apply(scene)?;
         self.trail

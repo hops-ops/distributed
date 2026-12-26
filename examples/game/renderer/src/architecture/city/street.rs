@@ -445,7 +445,7 @@ impl Shop<'_> {
     pub(super) fn breach(&mut self, p: CitySolid, side: u8, a: f32, b: f32, z: f32) {
         let damage = &self.state.damage;
         let level = city::level(p.member);
-        let limit = if side % 2 == 0 {
+        let limit = if side.is_multiple_of(2) {
             self.b.width
         } else {
             self.b.depth - WALL
@@ -466,7 +466,8 @@ impl Shop<'_> {
             {
                 continue;
             }
-            let above_door = side % 2 == 0 && level == 0 && (edge.abs() - DOOR).abs() < 0.01;
+            let above_door =
+                side.is_multiple_of(2) && level == 0 && (edge.abs() - DOOR).abs() < 0.01;
             let mut y = if above_door { 2.58 } else { p.base };
             while y < p.top - 0.07 {
                 let w = 0.04 + 0.123 * draw();
