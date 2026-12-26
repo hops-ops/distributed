@@ -32,11 +32,12 @@ pub(super) struct Travel {
     rest: Vector3,
     controls: [Object3D; NAMES.len()],
     hips: Object3D,
-    spine: [Object3D; 3],
-    neck: Object3D,
-    head: Object3D,
+    pub(super) spine: [Object3D; 3],
+    pub(super) neck: Object3D,
+    pub(super) head: Object3D,
     sides: [Side; 2],
     stature: [f64; 3],
+    arm_clearance: f64,
     pub melee: crate::melee::Melee,
     rig: crate::melee::Rig,
 }
@@ -111,6 +112,7 @@ impl Travel {
             head: find("head")?,
             sides,
             stature: [1.; 3],
+            arm_clearance: 0.,
             melee: Default::default(),
             rig,
         })
@@ -120,6 +122,12 @@ impl Travel {
         self.rig.shield = outfit.kit.has(SHIELD);
         self.rig.sword = outfit.kit.has(SWORD);
         self.stature = outfit.scale();
+        use game_sim::vesper::{ARMS, WAIST};
+        self.arm_clearance = crate::physique::arm_clearance(
+            outfit.physique,
+            matches!(outfit.kit.get(WAIST), 1 | 3),
+            outfit.kit.has(ARMS),
+        );
     }
 
     /// What is before somebody in the world, in the frame of the rig. Nothing
@@ -177,6 +185,14 @@ impl Travel {
                 *joint = joint.slerp(original, attack);
             }
             body.hips = body.hips.lerp(authored.hips, attack * (1. - moving * 0.65));
+        }
+        // Blend out the clearance as the authored action takes over.
+        // The arm twist helpers and the weapon trail see this same pose.
+        let clearance = self.arm_clearance
+            * performance.ground_weight()
+            * (1. - attack.max(self.melee.brace()).max(footwork.weight()));
+        for (arm, sign) in [(7, -1.), (11, 1.)] {
+            body.q[arm] = Quaternion::from_rotation_z(sign * clearance) * body.q[arm];
         }
         if flying > 0.001 {
             body.blend(&authored, flying);

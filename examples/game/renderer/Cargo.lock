@@ -822,6 +822,8 @@ dependencies = [
  "glam 0.30.10",
  "gltf",
  "image",
+ "js-sys",
+ "ruzstd",
  "serde",
  "serde_json",
  "wasm-bindgen",

@@ -1,17 +1,67 @@
 # Vesper players
 
-These self-contained gameplay models use metres, +Y up, +Z forward and a
-ground plane at Y = 0. Each GLB has one 88-joint skin, 15 attachment nodes,
-12 animated facial controls and two additive rest-shape controls. All five
-scenes share the rig. A GLB viewer opens Everyday. Other example scenes are
-Training, Foundation, Trail and Sentinel. Each file embeds `Idle`, `Walk`,
-`Combo`, `Flight` and `Slash`. The sword follows the right hand and the
-shield is fitted to the left forearm.
+These self-contained gameplay models use metres, +Y up, +Z forward
+and a ground plane at Y = 0. Each GLB contains an 88-joint skin,
+15 attachment nodes, 12 animated facial controls and two additive
+rest-shape controls for the jaw and nose. The 24 scenes share meshes,
+rig and clips. A viewer opens Everyday. Scene extras include the gear,
+haircut and beard settings needed to reproduce the visible pieces.
+Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
-| File | Everyday triangles | Sentinel triangles | All meshes in file | Bytes |
-| --- | ---: | ---: | ---: | ---: |
-| `kael.glb` | 48,862 | 69,569 | 157,469 triangles | 11,339,480 |
-| `lyra.glb` | 55,139 | 67,887 | 157,422 triangles | 11,342,896 |
+| Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `kael.glb` | 66,856 | 63,569 | 85,394 | 497,339 | 32,860,268 |
+| `lyra.glb` | 74,808 | 61,171 | 82,990 | 502,566 | 33,443,552 |
+
+The last two columns include alternate outfits, hairstyles and hidden
+body regions. Mob Pit draws the selected layers and adapts close details
+to camera distance.
+
+## Loading in WebGPU
+
+The build [packs both complete GLBs](bundle.mjs) in order into a single
+Zstandard frame, `vesper-v2.zst`. It verifies the decompressed bytes before
+publishing to the local build directories. Serve this file as binary data
+without applying a Zstandard HTTP content encoding. The browser downloads
+about 24.5 MB once per page. The ordinary GLBs remain available individually
+for asset tools and as a recovery path.
+
+The [loader](../src/render/avatar/package.rs) yields between decompression
+steps, checks the GLB lengths and decodes distinct images through the
+browser without premultiplication or color conversion. A page keeps one
+device-independent library through renderer replacement. Each mounted
+player gets independent pose, animation and material state.
+
+## Materials and secondary motion
+
+The baker authors all added surface detail deterministically. [Complexion](complexion.mjs)
+generates a 2048² face color map, 1024² tissue, oil and fold data, a tiled
+pore normal and a 512² iris map. The [WebGPU material](../src/render/avatar/surface.wgsl)
+uses the game lights for corneal reflections, adjusts pupil size to the sky
+and approximates light through thin skin. Skin tone affects diffuse color
+separately from surface reflections.
+[Textiles](textiles.mjs) give jersey, twill and wool distinct weaves. Extra
+UVs track the rest surface while the rig moves.
+
+[Hair](fibre.mjs) combines opaque volume, masked ribbons and individual
+geometric fibers. Both WebGPU views use alpha-to-coverage on the fine
+strands with 4× multisampling. The [occlusion baker](occlusion.mjs) measures
+the sky visible around the fitted locks from 72 directions. Each quadrant
+of a 1024² atlas packs four haircut masks. [Additional cuts](haircuts.mjs)
+include tapered fades, curls, locs, plaits and buns. The ponytail shares the braided crown
+and the shaved style bypasses the map. Ordinary glTF viewers see zero
+occlusion strength because they cannot select a channel by style.
+The short beard follows the facial expressions. Close
+detail enters below 8 m and leaves above 10 m with game LOD enabled.
+[Secondary motion](../src/secondary.rs) solves six pinned ponytail links,
+spring motion for short styles and hems, and a [two-edge cloth panel](../src/secondary/drape.rs)
+on the cowl. The final head and spine poses anchor the simulation after IK.
+It runs only for close characters, freezes on held frames and resets on
+large jumps, style changes and reduced motion. The depth and color passes
+share the same [vertex displacement](../src/render/avatar/deform.wgsl).
+Head and shoulder collision is approximate. The exported GLBs have the
+rest shapes and skinned animation. The guide simulation and light response
+run in Mob Pit and are not baked into the five portable animation clips.
 
 ## Character creator
 
@@ -22,21 +72,43 @@ opens the creator automatically. Named standalone demo links such as
 browser storage identifies a standalone player. Use separate browser
 profiles or distinct `?player=` labels to test different guest identities.
 
-Press **U** to reopen the creator. Drag the preview to turn or use the
-arrow keys on its canvas. **Face** moves in for a close-up. **Strike** can
-chain three attacks. **Guard** and **Fly** toggle poses. **Escape** discards
-the draft. The private stage uses the same GPU skinning, materials, facial
-animation and equipment rules as the world. Other players see a change
-only after its save is confirmed. The world keeps running during a fitting.
+Press **U** to reopen the creator. Drag to rotate or use the arrow keys
+on the canvas. **Appearance** offers two frames, five starting builds and
+16 haircuts. Choose **Proportions** and check **Front**, **Side** or
+**Back**. Shoulders, chest, waist, belly, hip width, seat depth, thighs
+and arm size adjust independently. Try **Lean**, then reduce **Seat depth**
+to flatten the rear profile without narrowing the hips. Select the number
+beside a slider to reset just that adjustment. **Reset shape** restores
+the default build and proportions. **Reset** restores the saved character.
+The relaxed standing pose allows extra space for wide builds and pouches.
+
+**Equipment** includes 20 [outfit presets](collection.json). Mix any of
+the layers, footwear, eyewear, accessories, armor, weapons and dyes.
+**Face** and **Feet** move in for a close-up. **Strike** chains attacks.
+**Guard** and **Fly** toggle poses. **Escape** discards the draft.
+The private stage uses the game's WebGPU skinning, materials, facial
+animation and equipment rules. Other players see changes only after a
+confirmed save. The world keeps running during a fitting.
+
+Use the two menus above the character to inspect a fit in **Studio**,
+**Sunset** or **Moonlight**. **As worn** shows the live body and the
+condition of pieces still equipped. A replacement appears clean until the
+room confirms it. **Clean**, **Rain**, **Battle wear** and **Ash** show
+temporary samples. Closing the dialog resets the menus. These samples
+cannot change saved wear, health, rewards or the room's weather.
 
 | Settled kills | New items | Effect while equipped |
 | ---: | --- | --- |
-| 0 | Boxers, sport top, T-shirt, shorts, jeans, sneakers | Fists and basic guard |
-| 1 | Longsword | Sword combo, +5 damage each strike |
-| 2 | Round shield | An active frontal block absorbs the full monster hit |
+| 0 | Everyday clothes, leather pieces, jackets, civilian footwear, eyewear, pendant, gaiter and belts | Fists and basic guard |
+| 1 | Longsword, saber, battle axe, war hammer, mace | Shared melee combo and +5 damage per strike |
+| 2 | Round shield, kite shield, buckler | An active frontal block absorbs the full monster hit |
 | 3 | Skyweave boxers | Hold **Q** on foot to rise, hover and fly. Release to land |
 | 4 | Tunic with lining, cowl, belt | Cosmetic layers |
-| 5 | Steel boots, harness, bracers | Each absorbs one damage per monster hit, minimum one on a damaging hit |
+| 5 | Steel boots, shoulders and forearm gear | Each absorbs one damage per monster hit, minimum one on a damaging hit |
+
+All five weapons use the same combat timings and reach. Weapon trails
+follow the fitted blade or striking head. Character size and clothing
+do not affect the collision capsule or damage range.
 
 This progression is a prototype rule. The room counts committed kills.
 An item can be previewed before it is earned. Clothing can cover the
@@ -47,32 +119,78 @@ Swimming, diving and rowing retain their own movement rules.
 
 ## Data and layering
 
-- The [portable Rust catalog](../../server/vesper/src/lib.rs) defines the
-  v1 bit layout. A `u32` look holds body, height, build, skin, jaw, nose,
-  eyes, haircut, facial hair, hair color and two clothing dyes. A `u16`
-  outfit holds eleven slots with 4,608 valid combinations per body after
-  all unlocks. The renderer exports these descriptors to the editor. Keep
-  choice indices stable when extending the catalog.
-- [The baker](wardrobe.mjs) fits pieces on a common rest shape and
-  splits the body and tunic lining at triangle boundaries. Region masks
-  let opaque layers hide covered triangles without changing the equipped
-  items. The sports top and shorts-style underwear provide base coverage.
-  Jeans have a tucked variant for steel boots. Height and build scale the
-  rig and all clothing together. Reach and collision stay identical.
-- [The input codec](../../server/sim/src/mobpit.rs) uses an exclusive
-  16-byte input frame with `BED_TWO | NO_COMP`, optional `EXPLORE`, and
-  zero seed. Two nonnegative 7-bit axes carry gear. The shot and delay
-  words carry the low and high halves of look. Both prediction and the
-  authority strip the edit payload before movement, combat and gardening.
+- The [portable catalog](../../server/vesper/src/lib.rs) exports a v2
+  schema to the editor. A saved character is three unsigned 32-bit words.
+  `look` holds the frame, height, overall build, complexion, jaw, nose,
+  eyes, facial hair, hair color, shirt and leg dyes and three haircut bits.
+  `gear` holds twelve equipment slots, the outer dye and one additional
+  haircut bit. Field descriptors retain the original low bits and can
+  specify a separate high field. Use the [shared accessors](../../client/src/mobpit/outfit.ts)
+  for both words. Bit 31 can be set in all three.
+- `physique` holds eight independent signed four-bit adjustments from
+  −8 to +7. Existing saves start at zero. The five profiles set these
+  adjustments and overall build together. They leave height, frame,
+  face, hair, skin, dyes and equipment alone. Gear presets preserve the
+  high haircut bit. [The profile map](../src/physique.rs) changes the
+  rest shape before skinning. [The renderer](../src/render/avatar/patterns.rs)
+  builds only the relevant position and normal targets for each visible
+  piece on first use, caches them per frame and shares the geometry.
+  Each player has independent weights. The GLBs include the revised
+  default shapes. The eight live body sliders are generated in Mob Pit.
+- [The baker](wardrobe.mjs) cuts garments on both rest bodies and splits
+  the body and tunic lining at triangle boundaries. Opaque layers hide
+  covered triangles. The sport top and boxers provide base coverage.
+  [Streetwear](streetwear.mjs) includes fitted linings, short and long
+  sleeves, a sleeveless vest, jackets and a pullover. An open jacket can
+  show the top color. Remove it to see the full garment and print.
+  Jeans and trousers have low, ankle and tucked cuts matched to each
+  [shoe or boot](footwear.mjs). [Accessories and equipment](equipment.mjs)
+  use the same measured waist, neck, hand and forearm frames.
+- The [input codec](../../server/sim/src/mobpit.rs) retains the 16-byte
+  movement packet. Two fitting commands carry the three words and a
+  matching tag. Both have `BED_TWO | BED_ONE | NO_COMP`, an optional
+  `EXPLORE` and zero seed. The second also has `AIM`. Two seven-bit axes
+  and the yaw and pitch fields carry the gear or physique word. Shot and
+  delay carry the look or tag. Both prediction and authority consume the
+  edit before movement, combat and gardening. A first half alone cannot
+  change the player. The room accepts a matching second half within
+  45 ticks. Legacy single-command edits retain the current physique.
 - [The room](../../server/rooms/src/zone/wardrobe.rs) and [the player
   cell](../../server/crawler/src/lib.rs) each check earned choices.
   `crawler.save_character` uses the ticket principal and a character
   revision independent of XP. A successful change stores a private
-  `crawler.character_saved` event. The owner receives rank and revision.
-  Peers receive only the confirmed appearance and equipment. A door
-  ticket can carry a pending edit across rooms. A retry against the old
-  revision returns the latest choices. Rebuilding scores reads kill
-  events only.
+  `crawler.figure_saved` event. Earlier character and loadout events
+  still replay. Peers receive the confirmed appearance, equipment and
+  visible wear. A door ticket carries a pending edit across rooms.
+  Retrying a superseded revision returns the latest confirmed choices.
+  Rebuilding scores reads kill events only.
+
+## Condition during play
+
+- **E** plus a direction on the ground marks the exposed clothes and
+  shoes. A hit leaves a bruise on the side facing the attacker. The
+  strength controls discoloration and the visibility of cuts. A full
+  shield block can scuff the shield while protecting the wearer.
+- Exertion adds perspiration. Water and rainfall darken fabric, change
+  skin reflections and damp hair movement. A swim or sustained heavy
+  rain washes off soil and soot on the body and mud on exposed items.
+  Stored clothes keep their own dirt. Fire can leave a lasting scorch.
+- Bruises and skin soot fade one grade per 30 seconds, including offline.
+  Respawning clears the injuries. Tears, scratches and scorch marks stay
+  on each item for now. Wear has no effect on protection or abilities.
+- [The room](../../server/rooms/src/zone/condition.rs) sends a body word
+  and a visible wear word with each player's state. These two unsigned
+  32-bit fields have their own [packing rules](../../server/vesper/src/condition.rs).
+  The inventory keeps separate wear for 48 items, including alternate
+  pieces within each slot. Eyewear and dye choices are cosmetic.
+  Room handoffs carry pending changes and transient moisture. The private
+  `crawler.save_condition` command persists only changes to dry condition,
+  independently of wardrobe revision and XP. A delayed receipt can add a
+  permanent tear without undoing a wash. Unworn inventory stays private.
+- [Surface shading](../src/render/avatar/condition.wgsl) uses fixed rest
+  coordinates for damage, pigment, relief and gloss. Marks indicate
+  direction and severity with predefined patterns. They do not locate
+  individual contact triangles or cut holes through the mesh.
 
 ## Movement in Mob Pit
 
@@ -132,7 +250,7 @@ Vesper 1.2.0 derives its body and facial data from
 Vesper adjusts proportions and anatomy, simplifies the mesh, fits clothing
 and weapons, and adds materials and animation. This game export adds
 two sculpt targets, modular outfits, alternate hair and shared scenes. It packs vertex
-colors and joint IDs into bytes and weights into normalized 16-bit values.
+colors and joint IDs into bytes and weights into normalized 8-bit or 16-bit values.
 Each GLB records its source revision, parameters, modifications and GNM notices.
 
 Keep [GNM-LICENSE.txt](GNM-LICENSE.txt) (Apache 2.0 and the MIT notice for
@@ -148,7 +266,7 @@ the models and the baked animation bank.
 
 Normal builds use the checked-in files. Regeneration requires the external
 `gnm-studio` 1.2.0 project, including `public/model.json`, `public/model.bin`,
-its npm dependencies and Playwright Chromium. With Node 22.12 or later,
+its npm dependencies and Playwright Chromium. With Node 22.18 or later,
 run from this directory.
 
 ```sh
@@ -157,3 +275,15 @@ node generate.mjs /path/to/gnm-studio
 
 The script uses the studio's dependencies, checks the rig and clips, runs
 the Khronos glTF validator and rewrites the models and notices in this directory.
+
+Picker thumbnails are checked-in WebP sheets. After changing models or
+the catalog, rebuild the renderer and run the following from this directory
+with the game client's dependencies installed and a WebGPU-capable GPU.
+
+```sh
+node swatches.mjs
+```
+
+It renders both frames through the private fitting room in headless
+Chromium. It writes `hair.webp` and `outfits.webp` in `client/src/mobpit`.
+The fitting room always renders the player's own settings live.

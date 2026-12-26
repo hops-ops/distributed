@@ -6,7 +6,9 @@ use distributed_game::celld_zone::{CelldZone, LocalFuture, ObjectEnv, ObjectFact
 use distributed_game::command_sink::FactRoute;
 use distributed_game::world::watch::Watches;
 use distributed_game::HostConfig;
-use mobpit_crawler::{RecordKillInput, SaveCharacterInput, CRAWLER_KIND, PRESENCE_KIND};
+use mobpit_crawler::{
+    RecordKillInput, SaveCharacterInput, SaveConditionInput, CRAWLER_KIND, PRESENCE_KIND,
+};
 
 use crate::zone::{MobPit, PitMessage, RoomConfig};
 use crate::{DEFAULT_SEED, SEED_VAR};
@@ -63,6 +65,7 @@ impl CelldZone for MobPit {
         ))
         .route(FactRoute::by_principal::<RecordKillInput>(CRAWLER_KIND))
         .route(FactRoute::by_principal::<SaveCharacterInput>(CRAWLER_KIND))
+        .route(FactRoute::by_principal::<SaveConditionInput>(CRAWLER_KIND))
         .route(FactRoute::by_input_field::<BossDefeatedInput>(
             HOOD_KIND, "hood",
         ))
@@ -131,7 +134,16 @@ impl CelldZone for MobPit {
                 kills: state["kills"].as_u64().unwrap_or(0) as u32,
                 revision: state["revision"].as_u64().unwrap_or(0) as u32,
                 look: state["look"].as_u64().unwrap_or(0) as u32,
-                gear: state["gear"].as_u64().unwrap_or(0) as u16,
+                gear: state["gear"].as_u64().unwrap_or(0) as u32,
+                physique: state["physique"].as_u64().unwrap_or(0) as u32,
+                marked_ms: state["marked_ms"].as_u64().unwrap_or(0),
+                wear_version: state["wear_version"].as_u64().unwrap_or(0) as u32,
+                marks: state["marks"].as_u64().unwrap_or(0) as u32,
+                cloth: state["cloth"].as_u64().unwrap_or(0) as u32,
+                armor: state["armor"].as_u64().unwrap_or(0) as u32,
+                pieces: serde_json::from_value::<[u32; 4]>(state["pieces"].clone())
+                    .unwrap_or_default()
+                    .into(),
             })
         }))
     }

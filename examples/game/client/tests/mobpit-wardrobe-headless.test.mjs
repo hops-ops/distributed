@@ -4,15 +4,20 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { BUTTON } from '#mobpit';
 import { createMobPitClient, MobPitApi } from '../src/mobpit/client.ts';
-import { wardrobeFrame } from '../src/mobpit/outfit.ts';
+import { fittingFrames, wardrobeFrame } from '../src/mobpit/outfit.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage, until } from './helpers/demo-server.mjs';
 import { hunt, startPit } from './helpers/mobpit.mjs';
 
 // Pin v1 wire examples independently of the renderer. High nose, trim,
 // shield and sword bits must all round-trip through the input codec.
-const look = 0x74adc701;
+// Ponytail occupies the last bit. Preserve it across peer and disk roundtrips.
+const look = 0xf4adc701;
 const everyday = 26, ranger = 8171;
+// War hammer and kite shield occupy only the new upper bits. Both must
+// be locked at rank zero. Outer dye 7 reaches the unsigned high bit.
+const expanded = 0xfeffa7a3;
+const physique = 0xad8c27df;
 const lift = 16, flying = 32;
 
 test('settled kills unlock equipment, covered boxers grant flight, and saves survive a cold restart', { timeout: 180_000 }, async () => {
@@ -32,12 +37,17 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 				pit.client.sendInput({ mx: 0, my: 0, buttons: buttons | BUTTON.explore });
 				await sleep(34);
 			};
-			const change = async (gear, expected = 'saved') => {
-				const frame = wardrobeFrame({ look, gear }, true);
+			const change = async (gear, expected = 'saved', shape) => {
+				const frames = shape === undefined
+					? [wardrobeFrame({ look, gear }, true)]
+					: fittingFrames({ look, gear, physique: shape }, true);
 				const before = events.length;
 				const deadline = Date.now() + 8_000;
 				for (;;) {
-					pit.client.sendInput(frame);
+					for (const frame of frames) {
+						pit.client.sendInput(frame);
+						await sleep(34);
+					}
 					for (let i = 0; i < 10; i++) {
 						await command();
 						const answer = events.slice(before).find(e => !['busy', 'current', 'earned'].includes(e.status));
@@ -55,6 +65,8 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 		const a = await join('Kael');
 		assert.equal(a.events[0].rank, 0);
 		assert.equal((await a.change(ranger, 'locked')).revision, 0);
+		assert.equal((await a.change(2 << 24, 'locked')).revision, 0);
+		assert.equal((await a.change(1 << 26, 'locked')).revision, 0);
 		assert.equal((await a.change(everyday)).revision, 1);
 		assert.equal((await a.change(everyday)).revision, 1, 'an acknowledgement retry is idempotent');
 
@@ -63,6 +75,9 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 		const profile = a.pit.profile();
 		assert.deepEqual(a.events.filter(e => e.status === 'earned').map(e => e.rank), [1, 2, 3, 4, 5]);
 		assert.equal((await a.change(ranger)).revision, 2);
+		const tailored = await a.change(expanded, 'saved', physique);
+		assert.deepEqual([tailored.revision, tailored.physique], [3, physique]);
+		assert.equal((await a.change(expanded, 'saved', physique)).revision, 3);
 		const board = await new MobPitApi(server.httpUrl, server.roomsUrl).rebuild();
 		assert.equal(board.events, profile.kills, 'fittings must not count as kills');
 		assert.equal(board.matchesCells, true);
@@ -73,18 +88,71 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 		assert.equal(b.principal, a.principal);
 		assert.deepEqual([b.pit.profile().xp, b.pit.profile().kills], [profile.xp, profile.kills]);
 		const restored = b.events[0];
-		assert.deepEqual([restored.look, restored.gear, restored.revision, restored.rank], [look, ranger, 2, 5]);
+		assert.deepEqual([restored.look, restored.gear, restored.revision, restored.rank, restored.physique], [look, expanded, 3, 5, physique]);
 
 		const me = () => b.pit.me().fields;
-		await until(() => me().gear === ranger && (me().travel & lift), 10_000, 'confirmed equipment applied');
+		await until(() => me().gear === expanded && me().physique === physique && (me().travel & lift), 10_000, 'confirmed equipment applied');
 		for (let n = 0; n < 34; n++) await b.command(BUTTON.jump);
 		assert.ok((me().travel & flying) && me().z > 3, 'enchanted base works under the outer layers');
-		assert.equal((await b.change(ranger - 1)).revision, 3, 'changing just the boxers removes lift');
+		assert.equal((await b.change(expanded - 1)).revision, 4, 'changing just the boxers removes lift');
 		for (let n = 0; n < 40; n++) await b.command(BUTTON.jump);
 		assert.equal(me().travel & (lift | flying), 0);
 		assert.ok(me().z < 2 && !me().air, 'normal jump settles back on the floor');
+		assert.equal(me().physique, physique, 'a legacy clothes edit preserves the physique');
+		const neutral = await b.change(expanded - 1, 'saved', 0);
+		assert.deepEqual([neutral.physique, neutral.revision], [0, 5], 'body-only edit');
 	} finally {
 		for (const c of clients) c.close();
+		await server.stop();
+	}
+});
+
+test('a dodge marks the worn pieces for peers and for the same account after a restart', { timeout: 90_000 }, async () => {
+	const server = await startPit();
+	const clients = [];
+	const storage = memoryStorage();
+	try {
+		async function enter(name, store) {
+			const api = new DevApi({ base: server.httpUrl, storage: store, name: () => name });
+			const pit = createMobPitClient({ api, roomsBase: server.roomsUrl, wake: false });
+			clients.push(pit.client);
+			let equipped;
+			pit.on('wardrobe', e => { equipped = e; });
+			await pit.client.connect('pit.0.0');
+			await until(() => equipped && pit.profile() && pit.me()?.predicted, 12_000, 'loaded character');
+			return pit;
+		}
+		const owner = await enter('Kael', storage);
+		const peer = await enter('Lyra', memoryStorage());
+		const observed = () => peer.client.render().find(e => e.kind === 1 && e.fields.name === 'Kael')?.fields;
+		await until(() => observed()?.gear === everyday, 8_000, 'peer wearing everyday outfit');
+		assert.equal(observed().wear, 0);
+		for (let n = 0; n < 6; n++) {
+			owner.client.sendInput({ mx: 127, my: 0, buttons: BUTTON.dash | BUTTON.explore });
+			await sleep(34);
+		}
+		const muddy = 0x444; // shirt, jeans, sneakers
+		await until(() => (observed()?.wear & muddy) === muddy, 6_000, 'ground contact on peer');
+		assert.equal((observed().condition >>> 16) & 15, 11);
+		assert.equal(peer.me().fields.wear, 0);
+		// Only the leg slot changes. Neither the shirt nor the shoes should reset.
+		const shorts = 22;
+		owner.client.sendInput(wardrobeFrame({ look, gear: shorts }, true));
+		await until(() => observed()?.gear === shorts, 8_000, 'change to clean shorts');
+		assert.equal(observed().wear & muddy, 0x404);
+		owner.client.close();
+		peer.client.close();
+		await server.restartCelld();
+		await server.restart();
+		const back = await enter('Kael', storage);
+		await until(() => back.me()?.fields.gear === shorts && (back.me()?.fields.wear & muddy) === 0x404,
+			10_000, 'mud on the reloaded shirt and shoes');
+		back.client.sendInput(wardrobeFrame({ look, gear: everyday }, true));
+		await until(() => back.me()?.fields.gear === everyday, 8_000, 'return to jeans');
+		assert.equal(back.me().fields.wear & muddy, muddy, 'jeans retained their own condition');
+		assert.equal(back.profile().kills, 0);
+	} finally {
+		for (const client of clients) client.close();
 		await server.stop();
 	}
 });

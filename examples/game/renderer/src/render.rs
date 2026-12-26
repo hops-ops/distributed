@@ -108,6 +108,18 @@ pub struct PitRenderer {
     listeners: Option<CanvasListeners>,
 }
 
+impl PitRenderer {
+    fn install_avatars(&self, models: Rc<avatar::Models>) {
+        let mut inner = self.inner.borrow_mut();
+        inner.avatars = Some(models);
+        for body in inner.bodies.values_mut() {
+            if body.avatar.is_some() {
+                body.appearance.clear();
+            }
+        }
+    }
+}
+
 #[wasm_bindgen]
 impl PitRenderer {
     /// Open a WebGPU device on `canvas` and an empty scene. Fails when the
@@ -139,13 +151,7 @@ impl PitRenderer {
     #[wasm_bindgen(js_name = setAvatars)]
     pub fn set_avatars(&self, kael: &[u8], lyra: &[u8]) -> Result<(), JsValue> {
         let models = avatar::Models::load(kael, lyra).map_err(|e| JsValue::from_str(&e))?;
-        let mut inner = self.inner.borrow_mut();
-        inner.avatars = Some(models);
-        for body in inner.bodies.values_mut() {
-            if body.avatar.is_some() {
-                body.appearance.clear();
-            }
-        }
+        self.install_avatars(Rc::new(models));
         Ok(())
     }
 
@@ -1635,7 +1641,7 @@ struct Inner {
     told: game_sim::mobpit::ruin::PiecesReport,
     pending_rooms: Vec<(i32, i32)>,
     bodies: HashMap<String, Body>,
-    avatars: Option<avatar::Models>,
+    avatars: Option<Rc<avatar::Models>>,
     focus: Option<(u32, i32, i32)>,
     follow: Vector3,
     snap_follow: bool,
@@ -2781,6 +2787,10 @@ impl Inner {
                     entity: &entity,
                     distance: body.motion.distance,
                     camera_distance: if self.lod { eye.distance(position) } else { 0. },
+                    wind: self.environment.as_ref().map_or(Vector3::ZERO, |env| {
+                        let breeze = env.cycle.weather.wind();
+                        Vector3::new(breeze.x, 0., -breeze.y) * 0.57
+                    }),
                     dt: elapsed_ms.clamp(0., 100.) * 0.001,
                     reduced: self.clock.reduced,
                     solid,
@@ -4229,7 +4239,13 @@ struct Drawn {
     #[serde(default)]
     look: Option<u32>,
     #[serde(default)]
-    gear: Option<u16>,
+    gear: Option<u32>,
+    #[serde(default)]
+    physique: u32,
+    #[serde(default)]
+    condition: u32,
+    #[serde(default)]
+    wear: u32,
     rx: i32,
     ry: i32,
     x: f32,
@@ -4322,7 +4338,7 @@ fn caves_around(ctx: &PitRoomContext) -> environment::Caves {
         .collect();
     near.sort_by_key(|(x, y)| x * x + y * y);
     let mut caves = environment::Caves::default();
-    for ((x, y), slot) in near.into_iter().zip(caves.chunks_exact_mut(2)) {
+    for ((x, y), slot) in near.into_iter().zip(caves.as_chunks_mut::<2>().0) {
         let at = |v: i32| v as f32 * ROOM_SIZE;
         slot[0] = [at(x), at(-y), 1., 0.];
         slot[1] = upland(x, y).cave().map_or([0.; 4], |cave| cave.plane);

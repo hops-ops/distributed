@@ -71,8 +71,8 @@ use distributed_game::world::content_rollout::{CONTENT_ADMIN_ROLE, CONTENT_ROLLO
 use distributed_game::world::zone_activity::ZONE_ACTIVITY_KIND;
 use distributed_game::FactStamp;
 use mobpit_crawler::{
-    Crawler, MobKilledArgs, RecordKill, SaveCharacter, CRAWLER_KIND, MOB_KILLED_EVENT,
-    PRESENCE_KIND,
+    Crawler, MobKilledArgs, RecordKill, SaveCharacter, SaveCondition, CRAWLER_KIND,
+    MOB_KILLED_EVENT, PRESENCE_KIND,
 };
 use mobpit_tiers::{
     mount_borough, mount_city, mount_hood, Borough, BoroughRead, City, CityRead, Hood, HoodRead,
@@ -273,7 +273,9 @@ async fn read_crawler(cell: &AggregateCell<Crawler>) -> std::result::Result<Valu
     Ok(json!({
         "state": state.map(|c| json!({
             "name": c.name, "xp": c.xp, "kills": c.kills, "level": c.level,
-            "revision": c.revision, "look": c.look, "gear": c.gear,
+            "revision": c.revision, "look": c.look, "gear": c.gear, "physique": c.physique,
+            "marked_ms":c.marked_ms, "marks":c.marks, "cloth":c.cloth, "armor":c.armor, "pieces": c.pieces,
+            "wear_version":c.wear_version,
             "version": c.version(),
         })),
         "kills": kills,
@@ -325,7 +327,9 @@ impl DurableObject for CrawlerCell {
     fn new(state: State, env: Env) -> Self {
         console_error_panic_hook::set_once();
         let cell = aggregate(state, &env, "CRAWLER", 100, |cell| {
-            cell.mount(RecordKill).mount(SaveCharacter)
+            cell.mount(RecordKill)
+                .mount(SaveCharacter)
+                .mount(SaveCondition)
         });
         Self { cell, env }
     }
