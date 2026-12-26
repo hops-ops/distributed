@@ -279,6 +279,14 @@ Every Habitats room uses the same [terrain survey](src/habitat/grass.rs).
 It leaves room for paths, foundations and crops. Wind, snow, changing water
 levels, scorch and the season affect the standing grass.
 
+On a first visit, select **Create character** to close the fitting room.
+Look for separate blades around the player's legs. In the browser console,
+`window.mobpit.renderer.grassStats()[4]` reports the grass triangle count.
+`window.mobpit.synth6k()` reports the separate terrain and stone texture
+upload. When `uploaded` is true, the atlas is resident. Add `&s6k=0` to
+the meadow URL to compare the underlying procedural materials without
+changing the grass setting. The plain grid route omits both layers.
+
 Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
 with the margins of the water. Exposed leaves bleach from the tips. Cured
 stems turn to straw, lean into neighbouring tufts and darken in rain.

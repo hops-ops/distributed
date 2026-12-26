@@ -62,6 +62,7 @@ pub(super) struct Environment {
     pub vista: vista::Vista,
     pub tracks: tracks::Tracks,
     pub finishes: finishes::Finishes,
+    pub synth6k: synth6k::Maps,
     field: GpuBuffer,
     verge: GpuBuffer,
     verge_rooms: [Option<VergeAddress>; ROAD_SLOTS * ROAD_SLOTS],
@@ -234,6 +235,7 @@ impl Environment {
         let cover = Vegetation::new(gpu, &field, &water.shore_buffer).await?;
         let magma = magma::Magma::new(gpu, &field).await?;
         let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
+        let synth6k = synth6k::Maps::new(gpu);
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
         let verge = GpuBuffer::zeroed(gpu.renderer(), ROAD_BYTES as u64, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
@@ -253,6 +255,8 @@ impl Environment {
             .renderer()
             .upload_texture(&tile(surface::alluvium(0x4272616e))?)
             .map_err(|e| e.to_string())?;
+        ground.properties.vertex_uniforms[0][0] = 0.;
+        ground.properties.vertex_uniforms[0][1] = synth6k::SIDE as f32;
         ground.properties.vertex_program = Some(Arc::new(
             ShaderProgram::with_surface_texture_types(
                 gpu.renderer(),
@@ -268,13 +272,15 @@ impl Environment {
                     (&gravel.view, &gravel.sampler),
                     (&finishes.pigment.view, &finishes.pigment.sampler),
                     (&finishes.relief.view, &finishes.relief.sampler),
+                    (&synth6k.atlas.view, &synth6k.atlas.sampler),
                 ],
                 &[
                     wgpu::TextureViewDimension::D2,
                     wgpu::TextureViewDimension::D2Array,
                     wgpu::TextureViewDimension::D2Array,
+                    wgpu::TextureViewDimension::D2Array,
                 ],
-                &[wgpu::TextureSampleType::Float { filterable: true }; 3],
+                &[wgpu::TextureSampleType::Float { filterable: true }; 4],
             )
             .await
             .map_err(|e| e.to_string())?,
@@ -366,7 +372,7 @@ impl Environment {
             wood: wood::Wood::new(gpu, &field).await?,
             temple: temple::Temple::new(gpu, &field).await?,
             grotto: grotto::Grotto::new(gpu, &field).await?,
-            stones: ruin::material(gpu, &field).await?,
+            stones: ruin::material(gpu, &field, &synth6k).await?,
             dust: ruin::Dust::new(gpu, &field).await?,
             below: false,
             vista: vista::Vista::new(gpu, &field).await?,
@@ -406,6 +412,7 @@ impl Environment {
             wildfire,
             magma,
             finishes,
+            synth6k,
             hearth: Hearth::default(),
             weather: 3,
             air: Atmosphere::default(),
@@ -881,5 +888,29 @@ impl Environment {
             handle,
             trees,
         ))
+    }
+
+    pub fn apply_synth6k(&mut self, gpu: &GpuApp, data: &[u8]) -> Result<(), String> {
+        self.synth6k.apply(gpu, data)?;
+        self.stamp_synth6k();
+        Ok(())
+    }
+
+    pub fn set_synth6k_enabled(&mut self, on: bool) {
+        self.synth6k.set_enabled(on);
+        self.stamp_synth6k();
+    }
+
+    pub fn synth6k_format(&self) -> &'static str {
+        self.synth6k.format_name()
+    }
+
+    pub fn synth6k_stats(&self) -> String {
+        synth6k::stats_json(&self.synth6k)
+    }
+
+    fn stamp_synth6k(&mut self) {
+        self.synth6k.stamp(Arc::make_mut(&mut self.ground));
+        self.synth6k.stamp(Arc::make_mut(&mut self.stones));
     }
 }

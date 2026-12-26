@@ -3,6 +3,7 @@ import { HabitatSound } from './habitat-sound.ts';
 import { conceptControls } from './concept-controls.ts';
 import { regionControls, type RegionRenderer } from './region-controls.ts';
 import { finishes } from './finishes.ts';
+import { bindSynth6kControls } from './synth6k.ts';
 import { outlook, type Station } from './outlook.ts';
 import { cloudControls, type CloudRenderer } from './cloud-controls.ts';
 import type { ExpeditionInfo } from './expedition.ts';
@@ -46,6 +47,10 @@ export interface HabitatRenderer extends Station, RegionRenderer, CloudRenderer 
 	fireCatalog(): string;
 	setFire(id: string, palette: string, lit: boolean): boolean;
 	setFinish(tag: string, side: number, packed: Uint8Array): void;
+	synth6kFormat(): string;
+	setSynth6k(data: Uint8Array): void;
+	setSynth6kEnabled(on: boolean): void;
+	synth6kStats(): string;
 	soundFrame(): Float32Array;
 }
 
@@ -115,6 +120,8 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			</details>
 			<label>Masonry<select name="finish"><option value="auto">Regional stone</option></select></label>
 			<span class="habitat-note" role="status" id="habitat-finish-status"></span>
+			<label class="habitat-flash"><input type="checkbox" name="synth6k" checked> Synth-6K PBR maps</label>
+			<span class="habitat-note" role="status" id="habitat-synth6k-status">Synth-6K waiting for WebGPU bake</span>
 			<details class="habitat-concept concept">
 				<summary>Build from a reference image</summary>
 				<div class="concept-panel">
@@ -493,6 +500,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		exploring: () => explore.checked,
 		weather(live: number, view: HabitatRenderer, info?: ExpeditionInfo) {
 			if (renderer !== view) {
+				bindSynth6kControls(panel, view, signal);
 				if (!populated) {
 					populated = true;
 					const [sources, colors] = JSON.parse(view.fireCatalog()) as [string[], string[]];
