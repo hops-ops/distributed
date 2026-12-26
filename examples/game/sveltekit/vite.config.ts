@@ -6,5 +6,6 @@ import { distributedViteOptions } from './distributed.config.js';
 
 export default defineConfig({
 	plugins: [distributedSvelteKit(distributedViteOptions), sveltekit()],
-	server: { port: Number(process.env.PORT ?? 5573), strictPort: true }
+	resolve: { dedupe: ['@hops-ops/distributed'] },
+	server: { fs: { allow: ['..', '../../../js'] }, port: Number(process.env.PORT ?? 5573), strictPort: true }
 });

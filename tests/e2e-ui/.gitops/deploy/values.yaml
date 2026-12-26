@@ -1,0 +1,9 @@
+image:
+  repository: 855126226571.dkr.ecr.us-east-2.amazonaws.com/distributed-e2e-ui
+  tag: ""
+programSequence: ""
+host: e2e-ui.distributed.ops.com.ai
+issuer: https://auth.ops.com.ai
+gateway:
+  name: platform
+  namespace: istio-ingress

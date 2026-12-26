@@ -1,0 +1,90 @@
+{{- $image := printf "%s:%s" .Values.image.repository (required "image.tag is required" .Values.image.tag) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: e2e-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: e2e-ui
+  template:
+    metadata:
+      labels:
+        app: e2e-ui
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      containers:
+        - name: api
+          image: {{ $image | quote }}
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              : "${OIDC_AUDIENCE:?}" "${OIDC_ISSUER:?}" "${OIDC_CLIENT_ID:?}"
+              export DISTRIBUTED_CLIENT_CONTRACT="$(node --input-type=module -e 'import {readFileSync} from "node:fs"; console.log(JSON.parse(readFileSync("/app/build/distributed-program.json")).contractId)')"
+              exec /app/e2e-ui
+          envFrom:
+            - secretRef:
+                name: e2e-ui-auth
+          env:
+            - {name: BIND, value: "[::]:8791"}
+            - {name: PUBLIC_ORIGIN, value: {{ printf "https://%s" .Values.host | quote }}}
+            - {name: UI_INTERNAL_ORIGIN, value: "http://127.0.0.1:5180"}
+            - {name: OIDC_ISSUER, value: {{ .Values.issuer | quote }}}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: e2e-ui-pg-app
+                  key: uri
+          ports:
+            - {name: api, containerPort: 8791}
+          readinessProbe:
+            tcpSocket: {port: api}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+        - name: ui
+          image: {{ $image | quote }}
+          command: [node, build/index.js]
+          envFrom:
+            - secretRef:
+                name: e2e-ui-auth
+          env:
+            - {name: HOST, value: "::"}
+            - {name: PORT, value: "5180"}
+            - {name: DISTRIBUTED_PROGRAM_SEQUENCE, value: {{ required "programSequence is required" .Values.programSequence | quote }}}
+            - {name: AUTH_URL, value: {{ printf "https://%s" .Values.host | quote }}}
+            - {name: ORIGIN, value: {{ printf "https://%s" .Values.host | quote }}}
+            - {name: E2E_API_ORIGIN, value: "http://127.0.0.1:8791"}
+            - {name: OIDC_ISSUER, value: {{ .Values.issuer | quote }}}
+            - {name: AUTH_USE_SECURE_COOKIES, value: "true"}
+          ports:
+            - {name: ui, containerPort: 5180}
+          readinessProbe:
+            tcpSocket: {port: ui}
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: e2e-ui
+spec:
+  selector: {app: e2e-ui}
+  ports:
+    - {name: http, port: 8791, targetPort: api}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: e2e-ui
+  annotations:
+    external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.name }}
+      namespace: {{ .Values.gateway.namespace }}
+  hostnames: [{{ .Values.host | quote }}]
+  rules:
+    - backendRefs:
+        - {name: e2e-ui, port: 8791}

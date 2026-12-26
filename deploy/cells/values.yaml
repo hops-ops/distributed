@@ -1,0 +1,6 @@
+image:
+  repository: 855126226571.dkr.ecr.us-east-2.amazonaws.com/mobpit-cells
+  tag: ""
+bucket: s3://hops-mobpit-celld-855126226571
+serviceAccount: celld
+relay: http://mobpit.mobpit.svc.cluster.local:2567/internal/celld-queue/relay

@@ -1,0 +1,23 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mobpit-cells-{{ required "image.tag is required" .Values.image.tag | sha256sum | trunc 12 }}
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ .Values.serviceAccount }}
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      containers:
+        - name: deploy
+          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+          envFrom:
+            - secretRef: {name: mobpit-cells-auth}
+          env:
+            - {name: CELLD_BUCKET, value: {{ .Values.bucket | quote }}}
+            - {name: CELLD_QUEUE_RELAY_URL, value: {{ .Values.relay | quote }}}
+            - {name: CELLD_QUEUE_RELAY_MESH, value: "1"}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
