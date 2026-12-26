@@ -6,7 +6,6 @@
 @group(1) @binding(2) var s6k_atlas_smp:sampler;
 var<private> face:vec3<f32>;
 var<private> rough:f32;
-var<private> s6k_wall_tilt:vec3<f32>;
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 // Oak, `q.x` along its grain: colour, and how high it stands. A trunk is made of
 // rings around its heart, and what one sees of a timber is a cut through them.
@@ -115,19 +114,17 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     color*=1.-.38*settled.y;
     rough=mix(rough,.42,.75*settled.y);
     var n=normalize(normalize(s.normal)+(u.view*vec4(tilt,0.)).xyz);
-    s6k_wall_tilt=vec3(0.);
     // Built-space UVs stay glued to a stone after it cracks or falls.
-    // Sample in uniform control flow; the enable flag only mixes.
-    let uv=built.xy*.55+built.zz*.18;
-    let alb=textureSample(s6k_atlas,s6k_atlas_smp,uv,12);
-    let nrm=textureSample(s6k_atlas,s6k_atlas_smp,uv,13);
-    let dressed=mix(s6k_srgb(alb.rgb),color,.22);
     // Oak keeps its grain and splinters, including after a collapse.
-    let on=select(u.custom[0].x,0.,kind==3);
-    color=mix(color,dressed*(.78+.22*nrm.b),.86*(1.-.35*fresh)*on);
-    rough=mix(rough,clamp(alb.a,.34,.94),.8*on);
-    s6k_wall_tilt=vec3(nrm.xy*2.-1.,0.)*on;
-    n=normalize(n+(u.view*vec4(s6k_wall_tilt,0.)).xyz*.7);
+    if u.custom[0].x>0. && kind!=3 {
+        let uv=built.xy*.55+built.zz*.18;
+        let alb=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,12,0.);
+        let nrm=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,13,0.);
+        let dressed=mix(s6k_srgb(alb.rgb),color,.22);
+        color=mix(color,dressed*(.78+.22*nrm.b),.86*(1.-.35*fresh));
+        rough=mix(rough,clamp(alb.a,.34,.94),.8);
+        n=normalize(n+(u.view*vec4(nrm.xy*2.-1.,0.,0.)).xyz*.7);
+    }
     face=stone_face(n,s.view_position,relief,1.);
     let snow=settled.x*smoothstep(.35,.80,s.local_normal.y+.12*grit);
     rough=mix(rough,.80,snow);
