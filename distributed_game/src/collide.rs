@@ -3,7 +3,7 @@
 //! A zone declares its level geometry once, in [`Zone::on_create`] (which
 //! runs on every wake): vertical cylinders (columns, trees) and axis-aligned
 //! boxes (walls, crates), each extruded from the floor (`z = 0`) to a
-//! height.
+//! height, or from a [base](Colliders::push_with_base) of its own (a lintel).
 //!
 //! ```ignore
 //! ctx.set_colliders(
@@ -174,7 +174,7 @@ pub fn reflect(v: Vec3, n: Vec3) -> Vec3 {
     sub(v, scale(n, 2.0 * d))
 }
 
-/// One piece of level geometry, from the floor (`z = 0`) up to `height`.
+/// One piece of level geometry, from the floor or assigned base up to `height`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Collider {
     /// Footprint.
@@ -706,20 +706,41 @@ impl Collider {
         self
     }
 
+    /// Whether its footprint comes closer than `radius` to `[x, y]`.
+    fn near(&self, at: [f32; 2], radius: f32) -> bool {
+        let (d, reach) = match self.shape {
+            Footprint::Circle { center, radius: r } => {
+                ([at[0] - center[0], at[1] - center[1]], radius + r)
+            }
+            Footprint::Rect { min, max } => (
+                [
+                    at[0] - at[0].clamp(min[0], max[0]),
+                    at[1] - at[1].clamp(min[1], max[1]),
+                ],
+                radius,
+            ),
+        };
+        d[0] * d[0] + d[1] * d[1] < reach * reach
+    }
+
     /// Entry distance and normal of `ray` (ignoring its mask).
     pub fn raycast(&self, ray: &Ray) -> Option<(f32, Vec3)> {
+        self.raycast_from(ray, 0.0)
+    }
+
+    fn raycast_from(&self, ray: &Ray, base: f32) -> Option<(f32, Vec3)> {
         if ray.max_dist <= 0.0 {
             return None;
         }
         let (t, normal) = match self.shape {
             Footprint::Circle { center, radius } => {
-                ray_cylinder(ray.origin, ray.dir, center, radius, self.height)?
+                ray_cylinder(ray.origin, ray.dir, center, radius, [base, self.height])?
             }
             Footprint::Rect { min, max } => {
-                let (lo, hi) = ([min[0], min[1], 0.0], [max[0], max[1], self.height]);
+                let hi = [max[0], max[1], self.height];
                 match self.ramp_plane(min, max) {
-                    None => ray_box(ray.origin, ray.dir, lo, hi)?,
-                    Some(top) => ray_wedge(ray.origin, ray.dir, lo, hi, top)?,
+                    None => ray_box(ray.origin, ray.dir, [min[0], min[1], base], hi)?,
+                    Some(top) => ray_wedge(ray.origin, ray.dir, [min[0], min[1], 0.0], hi, top)?,
                 }
             }
         };
@@ -781,6 +802,8 @@ impl Collider {
 #[derive(Clone, Default)]
 pub struct Colliders {
     shapes: Vec<Collider>,
+    // Indexed alongside shapes so existing Collider literals stay valid.
+    bases: Vec<f32>,
     terrain: Option<(Heightfield, u32)>,
     /// `None`: no grid ([`Grid::new`]); queries test every shape.
     grid: OnceLock<Option<Grid>>,
@@ -788,7 +811,7 @@ pub struct Colliders {
 
 impl PartialEq for Colliders {
     fn eq(&self, other: &Self) -> bool {
-        self.shapes == other.shapes && self.terrain == other.terrain
+        self.shapes == other.shapes && self.bases == other.bases && self.terrain == other.terrain
     }
 }
 
@@ -796,6 +819,7 @@ impl fmt::Debug for Colliders {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Colliders")
             .field("shapes", &self.shapes)
+            .field("bases", &self.bases)
             .field("terrain", &self.terrain)
             .finish()
     }
@@ -815,9 +839,26 @@ impl Colliders {
 
     /// Add a collider; returns its index ([`Target::Static`]).
     pub fn push(&mut self, collider: Collider) -> usize {
+        self.push_with_base(collider, 0.0)
+    }
+
+    /// Insert a box or cylinder with its underside at an absolute height.
+    /// Its top remains at `collider.height`. Ramps always start at the floor.
+    /// The base applies to level raycasts and vertical overlap queries.
+    pub fn push_with_base(&mut self, collider: Collider, base: f32) -> usize {
+        self.bases
+            .push(if collider.uphill.is_some() { 0.0 } else { base });
         self.shapes.push(collider);
         self.grid.take();
         self.shapes.len() - 1
+    }
+
+    /// Keep only the first `len` colliders, to replace those that change
+    /// and were added after the ones that never do.
+    pub fn truncate(&mut self, len: usize) {
+        self.shapes.truncate(len);
+        self.bases.truncate(len);
+        self.grid.take();
     }
 
     /// Terrain under everything, on `layers` (builder).
@@ -895,6 +936,12 @@ impl Colliders {
 
     /// The highest top surface on `mask` under `[x, y]`.
     pub fn ground_at(&self, at: [f32; 2], mask: u32) -> Option<Ground> {
+        self.ground_below(at, f32::INFINITY, mask)
+    }
+
+    /// The highest top surface on `mask` at `[x, y]` that is no higher than
+    /// `limit`: what feet land on below an arch.
+    pub fn ground_below(&self, at: [f32; 2], limit: f32, mask: u32) -> Option<Ground> {
         let mut best: Option<Ground> = None;
         // In index order (a cell lists its shapes so), so the first of
         // equal tops wins.
@@ -905,7 +952,7 @@ impl Colliders {
             }
             tested();
             if let Some((height, normal)) = collider.top_at(at) {
-                if best.is_none_or(|b| height > b.height) {
+                if height <= limit && best.is_none_or(|b| height > b.height) {
                     best = Some(Ground {
                         target: Target::Static(index),
                         height,
@@ -923,7 +970,7 @@ impl Colliders {
         if let Some((field, layers)) = &self.terrain {
             if mask & layers != 0 {
                 if let Some((height, normal)) = field.height_at(at) {
-                    if best.is_none_or(|b| height > b.height) {
+                    if height <= limit && best.is_none_or(|b| height > b.height) {
                         best = Some(Ground {
                             target: Target::Terrain,
                             height,
@@ -934,6 +981,27 @@ impl Colliders {
             }
         }
         best
+    }
+
+    /// Whether an upright cylinder of `radius` at `[x, y]`, from `low` to
+    /// `high`, runs into a collider on `mask`. It may touch one. A ramp
+    /// counts as its box, and the terrain does not count.
+    pub fn overlaps(&self, at: [f32; 2], radius: f32, [low, high]: [f32; 2], mask: u32) -> bool {
+        let mut hit = false;
+        let mut test = |index: usize| {
+            let c = &self.shapes[index];
+            if !hit && mask & c.layers != 0 && self.bases[index] < high && c.height > low {
+                tested();
+                hit = c.near(at, radius);
+            }
+        };
+        match self.grid() {
+            Some(grid) if at.iter().chain([&radius]).all(|v| v.is_finite()) => {
+                grid.near(at, radius.abs(), |cell| cell.iter().for_each(|&i| test(i)));
+            }
+            _ => (0..self.shapes.len()).for_each(test),
+        }
+        hit
     }
 
     /// Where a circle of `radius` at `[x, y]` ends up once pushed out of
@@ -998,7 +1066,7 @@ impl Colliders {
             return;
         }
         tested();
-        if let Some((distance, normal)) = collider.raycast(ray) {
+        if let Some((distance, normal)) = collider.raycast_from(ray, self.bases[index]) {
             let closer = best.is_none_or(|b| {
                 distance < b.distance
                     || (distance == b.distance
@@ -1288,10 +1356,16 @@ fn unit_or(v: Vec3, fallback: Vec3) -> Vec3 {
 
 /// Entry of `ro + t·rd` (`rd` unit) into a vertical cylinder standing on
 /// the floor: side wall or top cap; inside = 0.
-fn ray_cylinder(ro: Vec3, rd: Vec3, c: [f32; 2], r: f32, h: f32) -> Option<(f32, Vec3)> {
+fn ray_cylinder(
+    ro: Vec3,
+    rd: Vec3,
+    c: [f32; 2],
+    r: f32,
+    [low, high]: [f32; 2],
+) -> Option<(f32, Vec3)> {
     let (ox, oy) = (ro[0] - c[0], ro[1] - c[1]);
     let inside_xy = ox * ox + oy * oy <= r * r;
-    if inside_xy && (0.0..=h).contains(&ro[2]) {
+    if inside_xy && (low..=high).contains(&ro[2]) {
         return Some((0.0, scale(rd, -1.0)));
     }
     let mut best: Option<(f32, Vec3)> = None;
@@ -1309,15 +1383,15 @@ fn ray_cylinder(ro: Vec3, rd: Vec3, c: [f32; 2], r: f32, h: f32) -> Option<(f32,
         if disc >= 0.0 {
             let t = (-b - disc.sqrt()) / a;
             let z = ro[2] + rd[2] * t;
-            if (0.0..=h).contains(&z) {
+            if (low..=high).contains(&z) {
                 let (px, py) = (ox + rd[0] * t, oy + rd[1] * t);
                 consider(t, unit_or([px, py, 0.0], scale(rd, -1.0)));
             }
         }
     }
-    // Top cap (from above) and floor cap (from below the floor).
+    // Top cap (from above) and lower cap (from below).
     if rd[2].abs() > 1e-12 {
-        for (z, nz) in [(h, 1.0), (0.0, -1.0)] {
+        for (z, nz) in [(high, 1.0), (low, -1.0)] {
             let t = (z - ro[2]) / rd[2];
             let (px, py) = (ox + rd[0] * t, oy + rd[1] * t);
             if rd[2] * nz < 0.0 && px * px + py * py <= r * r {
@@ -2043,7 +2117,7 @@ mod tests {
                 if !ray.meets(collider.layers) {
                     continue;
                 }
-                if let Some((distance, normal)) = collider.raycast(ray) {
+                if let Some((distance, normal)) = collider.raycast_from(ray, c.bases[index]) {
                     if best.is_none_or(|b| distance < b.distance) {
                         best = Some(RayHit {
                             target: Target::Static(index),
@@ -2074,6 +2148,12 @@ mod tests {
                 }
             }
             best
+        }
+
+        pub fn overlaps(c: &Colliders, at: [f32; 2], r: f32, z: [f32; 2], mask: u32) -> bool {
+            c.iter().zip(&c.bases).any(|(shape, &base)| {
+                mask & shape.layers != 0 && base < z[1] && shape.height > z[0] && shape.near(at, r)
+            })
         }
 
         pub fn push_out(c: &Colliders, at: [f32; 2], radius: f32, mask: u32) -> [f32; 2] {
@@ -2158,6 +2238,12 @@ mod tests {
                     scan::push_out(&level, at, radius, mask),
                     "round {round} push {at:?} {radius}"
                 );
+                let span = [rng.range(-1.0, 5.0), rng.range(-1.0, 5.0)];
+                assert_eq!(
+                    level.overlaps(at, radius.abs(), span, mask),
+                    scan::overlaps(&level, at, radius.abs(), span, mask),
+                    "round {round} overlap {at:?} {radius} {span:?}"
+                );
                 // Rays of every kind: level, steep, axis-aligned, vertical,
                 // short, endless, from far off.
                 let z = rng.range(-1.0, 5.0);
@@ -2201,6 +2287,44 @@ mod tests {
             level.ground_at([10.0, 0.0], layer::ALL).map(|g| g.height),
             Some(5.0)
         );
+    }
+
+    #[test]
+    fn a_lintel_leaves_room_below_it() {
+        let lintel = Collider::aabb([-2.0, 0.0], [2.0, 0.5], 3.0);
+        let pipe = Collider::cylinder([5.0, 0.0], 1.0, 3.0);
+        let mut level = Colliders::new().with(Collider::aabb([-2.0, 0.0], [2.0, 0.5], 0.2));
+        level.push_with_base(lintel, 2.0);
+        level.push_with_base(pipe, 2.0);
+        let at = [0.0, 0.25];
+        // Below it, on it, and into it with the head.
+        let top = |limit| level.ground_below(at, limit, layer::ALL).map(|g| g.height);
+        assert_eq!(top(0.5), Some(0.2));
+        assert_eq!(top(3.0), Some(3.0));
+        assert_eq!(top(0.1), None);
+        assert!(!level.overlaps(at, 0.4, [0.3, 2.0], layer::ALL));
+        assert!(level.overlaps(at, 0.4, [0.3, 2.1], layer::ALL));
+        assert!(!level.overlaps(at, 0.4, [3.0, 5.0], layer::ALL));
+        assert!(!level.overlaps(at, 0.4, [0.3, 2.1], layer::NONE));
+        // Rays pass below both and meet their undersides.
+        for x in [0.0, 5.0] {
+            let along = |z| Ray::new([x, -4.0, z], [0.0, 1.0, 0.0], 10.0);
+            assert_eq!(level.raycast(&along(1.0)), None);
+            assert!(level.raycast(&along(2.5)).is_some());
+            let up = level.raycast(&Ray::new([x, 0.1, 1.0], [0.0, 0.0, 1.0], 9.0));
+            assert_eq!(up.map(|h| (h.point[2], h.normal[2])), Some((2.0, -1.0)));
+        }
+        level.truncate(1);
+        assert_eq!(level.len(), 1);
+        assert!(!level.overlaps(at, 0.4, [0.3, 5.0], layer::ALL));
+        // Reuse the lintel index with an ordinary floor-level struct literal.
+        level.push(Collider {
+            shape: lintel.shape,
+            height: 3.0,
+            layers: layer::DEFAULT,
+            uphill: None,
+        });
+        assert!(level.overlaps(at, 0.4, [0.3, 1.0], layer::ALL));
     }
 
     #[test]

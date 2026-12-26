@@ -33,6 +33,7 @@ import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { read, type Catalog } from './outfit.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
+import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
@@ -60,7 +61,7 @@ const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
-type PitView = HabitatRenderer & {
+type PitView = HabitatRenderer & PiecesView & {
 	wardrobeCatalog(): string;
 	fittingRoom(canvas: HTMLCanvasElement, reduced: boolean): Promise<FittingRoom>;
 	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
@@ -661,6 +662,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	});
 	const paused = () => !!remounting || !!host?.paused() || character.open();
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
+	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	const sampler = new InputSampler(window, () => paused() || !!living?.browsing(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
@@ -954,6 +956,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		// Water contacts need the actual interval between these actor samples.
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
+		stones.refresh(view, rendered, now);
 		for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
 		view.effects(
 			JSON.stringify(

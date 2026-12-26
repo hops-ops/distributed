@@ -7,7 +7,7 @@ use std::time::Duration;
 use distributed_game::protocol::ServerMessage;
 use distributed_game::{
     ClientId, FactQueue, GameEvent, HandoffRequest, HostConfig, ManualClock, Outbound, Role,
-    TicketClaims, Transfer, Viewer, ZoneHost,
+    TicketClaims, Transfer, Viewer, Zone, ZoneHost,
 };
 use mobpit_rooms::{encode_bot_input, MobPit, PitEvent, PitInput, RoomConfig, DEFAULT_SEED};
 
@@ -1463,4 +1463,185 @@ fn a_player_crosses_a_room_boundary_during_a_content_update() {
     };
     next.join_transfer(&transfer, 0, "frostfall")
         .expect("transfer join on the new pack");
+}
+
+/// How much of the wall changed, and how many things came out of it.
+fn ruin(room: &ZoneHost<MobPit>) -> (usize, usize) {
+    let saved: serde_json::Value =
+        serde_json::from_slice(&room.zone().hibernate().expect("a snapshot")).unwrap();
+    let ruin = &saved["ruin"];
+    (
+        ruin["standing"].as_str().unwrap().len(),
+        ruin["loose"].as_array().unwrap().len(),
+    )
+}
+
+/// The kinds of the pit and of what came out of a wall.
+const PIT: u16 = 4;
+const LOOSE: u16 = 6;
+
+/// What a client knows of the room's wall.
+fn seen(
+    mirror: &distributed_game::ClientMirror,
+) -> std::collections::BTreeMap<u32, Vec<distributed_game::schema::FieldValue>> {
+    let schema = MobPit::schema();
+    let ruin = |f: &distributed_game::schema::FieldDef| f.name == "ruin";
+    let place = schema.get(PIT).unwrap().fields.iter().position(ruin);
+    mirror
+        .entities
+        .iter()
+        .filter_map(|(&id, e)| match e.kind {
+            LOOSE => Some((id, e.fields.clone())),
+            PIT => Some((id, vec![e.fields[place.unwrap()].clone()])),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn everyone_sees_the_same_broken_wall() {
+    let zone = "pit.1.-1";
+    let clock = ManualClock::new();
+    let mut room = host(zone, &clock);
+    let mason = join(&mut room, "mason");
+    let context = game_sim::mobpit::PitRoomContext {
+        seed: DEFAULT_SEED,
+        x: 1,
+        y: -1,
+    };
+    let sites = game_sim::mobpit::RoomMovement::new(context).sites();
+    let [x, y] = sites
+        .wall
+        .expect("a wall")
+        .map(|v| f32::from(v) * distributed_game_world::masonry::CELL);
+    room.zone_mut().place_player(mason.1, x + 6., y - 1.);
+    let mut mirrors = vec![(mason.0, distributed_game::ClientMirror::new())];
+    let watch = |room: &mut ZoneHost<MobPit>, mirrors: &mut Vec<(ClientId, _)>, ticks| {
+        for _ in 0..ticks {
+            for out in tick(room, &clock) {
+                let Outbound::Frame { client, frame } = out else {
+                    continue;
+                };
+                let known = mirrors.iter_mut().find(|(id, _)| *id == client);
+                let known: Option<&mut (_, distributed_game::ClientMirror)> = known;
+                if let Some((_, mirror)) = known {
+                    mirror.apply(&frame).expect("a frame");
+                }
+            }
+        }
+    };
+    watch(&mut room, &mut mirrors, 5);
+    let whole = seen(&mirrors[0].1);
+    assert_eq!(whole.len(), 1, "a pit and nothing loose");
+    for seq in 1..400 {
+        // In first person a swing goes where the player looks.
+        let input = PitInput {
+            yaw: std::f32::consts::FRAC_PI_2 + 0.5 * (seq as f32 / 40.).sin(),
+            pitch: -0.3,
+            buttons: PitInput::ATTACK | PitInput::AIM,
+            ..PitInput::default()
+        };
+        let input = distributed_game::GameInput::to_payload(&input);
+        room.push_input(mason.0, seq, seq, &input);
+        room.zone_mut().set_player_hp(mason.1, 100);
+        watch(&mut room, &mut mirrors, 1);
+    }
+    watch(&mut room, &mut mirrors, 300);
+
+    let late = join(&mut room, "late").0;
+    let claims = TicketClaims::new("next door", zone, u64::MAX, "next door", Role::Observer);
+    let observer = room.join(&claims, 0, "").expect("observe").client;
+    for client in [late, observer] {
+        mirrors.push((client, distributed_game::ClientMirror::new()));
+    }
+    watch(&mut room, &mut mirrors, 30);
+    let first = seen(&mirrors[0].1);
+    assert_eq!(first.len() - 1, ruin(&room).1, "all that is loose");
+    assert!(first.len() > 3 && first != whole);
+    assert_eq!(first, seen(&mirrors[1].1), "who comes late");
+    assert_eq!(first, seen(&mirrors[2].1), "who looks in from next door");
+}
+
+#[test]
+fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
+    let zone = "pit.1.-1";
+    let context = game_sim::mobpit::PitRoomContext {
+        seed: DEFAULT_SEED,
+        x: 1,
+        y: -1,
+    };
+    let wall = game_sim::mobpit::RoomMovement::new(context)
+        .sites()
+        .wall
+        .expect("a wall");
+    let [x, y] = wall.map(|v| f32::from(v) * distributed_game_world::masonry::CELL);
+    let (this_side, that_side) = (y - 1., y + 1.6);
+    let clock = ManualClock::new();
+
+    // Walk at the wall and jump, for so many ticks at most. Says how many it
+    // took to be on the other side.
+    let cross =
+        |room: &mut ZoneHost<MobPit>, me: (ClientId, _), seq: &mut u32, on: bool, buttons| {
+            (0..3000)
+                .take(if buttons == 0 { 150 } else { 3000 })
+                .find(|_| {
+                    *seq += 1;
+                    let jump = if *seq % 20 < 10 { PitInput::JUMP } else { 0 };
+                    let input = PitInput {
+                        my: if on { 127 } else { -127 },
+                        yaw: std::f32::consts::FRAC_PI_2 * if on { 1. } else { -1. },
+                        buttons: buttons | jump,
+                        ..PitInput::default()
+                    };
+                    let input = distributed_game::GameInput::to_payload(&input);
+                    room.push_input(me.0, *seq, *seq, &input);
+                    room.zone_mut().set_player_hp(me.1, 100);
+                    tick(room, &clock);
+                    let at = room.zone().player_position(me.1).unwrap().1;
+                    if on {
+                        at > that_side
+                    } else {
+                        at < this_side
+                    }
+                })
+        };
+
+    let mut room = host(zone, &clock);
+    let mason = join(&mut room, "mason");
+    room.zone_mut().place_player(mason.1, x + 6., this_side);
+    assert_eq!(ruin(&room), (0, 0));
+    let mut seq = 0;
+    assert_eq!(cross(&mut room, mason, &mut seq, true, 0), None, "no wall");
+    // What fell may fill the gap again, so it takes some work from both sides.
+    let mut on = true;
+    let clear = (1..12).find(|_| {
+        let hewn = cross(&mut room, mason, &mut seq, on, PitInput::ATTACK);
+        assert!(hewn.is_some(), "{:?}", ruin(&room));
+        for _ in 0..300 {
+            tick(&mut room, &clock);
+        }
+        on = !on;
+        room.zone_mut()
+            .place_player(mason.1, x + 6., if on { this_side } else { that_side });
+        let through = cross(&mut room, mason, &mut seq, on, 0).is_some();
+        on ^= through;
+        through
+    });
+    println!("{clear:?} {:?}", ruin(&room));
+    assert!(clear.is_some(), "{:?}", ruin(&room));
+
+    let before = ruin(&room);
+    assert!(before.0 > 0 && before.1 > 3);
+    let snapshot = room.hibernate_state().expect("snapshot");
+    let mut woke = host(zone, &clock);
+    woke.restore(&snapshot, "");
+    let mason = join(&mut woke, "mason");
+    for on in [true, false] {
+        woke.zone_mut()
+            .place_player(mason.1, x + 6., if on { this_side } else { that_side });
+        let mut seq = if on { 0 } else { 1000 };
+        let through = cross(&mut woke, mason, &mut seq, on, 0);
+        assert!(through.is_some(), "it closed: {:?}", ruin(&woke));
+    }
+    assert_eq!(ruin(&woke), before, "nothing heals");
 }
