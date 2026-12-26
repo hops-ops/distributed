@@ -214,6 +214,20 @@ fn pit_streams() -> Vec<Stream> {
             inputs: pit_frames(random(0x0bad_cafe, 600, 0), 2),
         },
     ];
+    // Replay the same hall at both elevations. The first walker passes
+    // under the gallery, the second takes the steps and hits the back wall.
+    for (route, x, y) in [
+        ("through the guild hall", 11., 3.),
+        ("up the gallery", 6.4, 9.),
+    ] {
+        streams.push(Stream {
+            name: format!("Coppercross {route}"),
+            told: None,
+            start: start(x, y),
+            context: context(20, -60),
+            inputs: pit_frames(vec![vec![0, 127, 0]; 96], 20),
+        });
+    }
     let mut patterns = std::collections::BTreeSet::new();
     for x in 1..60 {
         let (pattern, _) = room_obstacles(DEFAULT_SEED, (x, 2));
@@ -399,6 +413,7 @@ fn content_cells() -> Vec<(i32, i32)> {
         (1, -1),
         (2, -2),
         (3, -7),
+        (20, -60),
         (-12, 5),
         (999_999, -1_000_000),
         (-1_000_000, 1_000_000),

@@ -373,6 +373,16 @@ mod tests {
     }
 
     #[test]
+    fn aiming_before_the_first_damage_report_sees_the_intact_market_cottage() {
+        let ctx = context(HUB);
+        let room = RoomMovement::new(ctx);
+        let aimed = RoomMovement::aimed(ctx);
+        let ray = Ray::new([-10., 0., 1.], [0., -1., 0.], 18.).mask(LAYER_PIECE);
+        let hit = room.colliders().raycast(&ray).expect("cottage");
+        assert_eq!(aimed.ground().raycast(&ray).unwrap().point, hit.point);
+    }
+
+    #[test]
     fn hall_gallery_is_walkable_above_the_rear_exit() {
         let room = RoomMovement::new(context(HUB));
         let hall = buildings(DEFAULT_SEED, HUB)

@@ -317,6 +317,14 @@ pub struct RoomMovement {
 
 impl RoomMovement {
     pub fn new(context: PitRoomContext) -> Self {
+        let mut room = Self::permanent(context);
+        room.tell(&ruin::PiecesReport::default());
+        room
+    }
+
+    // Add the breakable pieces last, so an update can replace them without
+    // touching the permanent colliders (including the extra aiming barriers).
+    fn permanent(context: PitRoomContext) -> Self {
         let at = (context.x, context.y);
         let ground = room_ground(context.seed, at);
         let layout = pit_room(&context);
@@ -326,7 +334,7 @@ impl RoomMovement {
         let ruin = ruin::plan(&context, &sites, |x, y| {
             Some(ground.terrain()?.height_at([x, y])?.0)
         });
-        let mut room = Self {
+        Self {
             context,
             sites,
             solids: SkiffClearance::new(context, &layout, &sites),
@@ -335,11 +343,7 @@ impl RoomMovement {
             ruin,
             open: layout.open,
             portal: portal::portal(context.seed, at),
-        };
-        if room.ruin.is_some() {
-            room.tell(&ruin::PiecesReport::default());
         }
-        room
     }
 
     /// The old wall of this room, as it was built.
@@ -359,9 +363,18 @@ impl RoomMovement {
 
     /// This room as far as a client has been told about it.
     fn told(context: PitRoomContext) -> Self {
-        let mut room = Self::new(context);
-        TOLD.with_borrow(|report| room.tell_own(report));
-        room
+        Self::permanent(context).with_known_pieces()
+    }
+
+    fn with_known_pieces(mut self) -> Self {
+        TOLD.with_borrow(|report| {
+            if report.of(&self.context) {
+                self.tell(report);
+            } else {
+                self.tell(&ruin::PiecesReport::default());
+            }
+        });
+        self
     }
 
     /// Take the news if it is about this room.
@@ -408,12 +421,10 @@ impl RoomMovement {
     /// A room to cast rays in, as far as a client has been told about it: its
     /// walls and obstacles are among what never changes.
     fn aimed(context: PitRoomContext) -> Self {
-        let mut room = Self::new(context);
-        room.ground.truncate(room.firm);
+        let mut room = Self::permanent(context);
         room.ground = room.colliders();
         room.firm = room.ground.len();
-        TOLD.with_borrow(|report| room.tell_own(report));
-        room
+        room.with_known_pieces()
     }
 
     /// Where a creature of radius `r` gets to that sets out for `to`. It never
@@ -1126,7 +1137,7 @@ pub const PATTERNS: [&str; 8] = [
     "cavern",
     "city",
 ];
-/// Patterns drawn by lot. The last one follows from the ground instead.
+/// Patterns drawn by lot. Caverns and cities follow from the site instead.
 const DRAWN: u32 = 6;
 pub const CAVERN: u8 = 6;
 /// Most obstacles a room has.

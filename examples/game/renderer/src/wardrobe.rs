@@ -219,7 +219,7 @@ mod tests {
                 names.push(part);
             }
             for gear in 0..8192 {
-                if !allowed(look, gear, MAX_RANK) {
+                if !allowed(look, gear, u16::MAX) {
                     continue;
                 }
                 let kit = Kit(gear);
