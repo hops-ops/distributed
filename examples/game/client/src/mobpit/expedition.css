@@ -158,6 +158,7 @@
 .wheel-gauge i { display:block; height:100%; background:#f4c67d; transform-origin:left; transition:transform .1s linear; }
 .braking .wheel-gauge i { background:#ff7e61; }
 .wheel-keys { display:flex; flex-wrap:wrap; font-size:11px; font-weight:500; color:#dbd9ca; gap:4px 12px; }
+.wheel-keys em { font-style:normal; }
 .wheel-keys b { color:#fff2cd; }
 @media (max-width:960px) {
 	.field-actions .field-wheels:not([hidden]) { padding:6px 11px; right:calc(50% - 50vw + 14px); }

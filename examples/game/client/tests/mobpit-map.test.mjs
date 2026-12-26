@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createMobpitPures, PIT_WORLD } from '../src/generated/mobpit/index.ts';
 import { atlasName, chartRoom, rasterTopography, surveyPoint, surveyableRoom, MAP_TILE_SIZE } from '../src/mobpit/map-topography.ts';
-import { floorAt } from '../src/mobpit/map-city.ts';
+import { floorAt, parkedRides, rideNear } from '../src/mobpit/map-city.ts';
 import { TerrainMap } from '../src/mobpit/map-tiles.ts';
 import { nearestPassage, passageProfile } from '../src/mobpit/map-passage.ts';
 
@@ -39,6 +39,23 @@ test('printed names stay on their seed and the minimap uses the atlas bed at unl
 		assert.equal(mini.guide, undefined);
 		assert.equal(atlasName({ ...job, seed: seed + 1 }), undefined);
 	}
+});
+
+test('street markers follow live parking, including signed positions and a car moved to another block', () => {
+	// V1 rows from a nonzero packet offset. Avoid assuming aligned coordinates.
+	const packet = new Uint8Array([88, 1, 121, 12, 8, 26, 34, 0, 16, 127, 182, 244, 214, 26, 0, 48, 99]);
+	const spots = parkedRides(packet.subarray(1, -1));
+	assert.deepEqual(spots, [
+		{ name: 'Car', x: 2.06, y: 8.73, yaw: Math.PI / 2 },
+		{ name: 'Inline skates', x: -2.89, y: 6.87, yaw: Math.PI * 1.5 }
+	]);
+	assert.equal(rideNear(spots, -1, 7, 4), spots[1]);
+	assert.equal(rideNear(spots, 0, 0, 2), undefined);
+	assert.equal(rideNear(undefined, 0, 0, 2), undefined);
+	for (const bad of [[], [1], [2], [1, 121, 0]]) assert.deepEqual(parkedRides(new Uint8Array(bad)), []);
+	const parked = parkedRides(new Uint8Array([1, 121, 12, 8, 64, 193, 0, 16]));
+	assert.equal(rideNear(parked, 2, -16, 2).name, 'Car');
+	assert.equal(rideNear(parked, 2, 9, 2), undefined);
 });
 
 test('the indoor map follows the gallery, every stair and its damage, including rotated shops', async () => {

@@ -1,4 +1,4 @@
-import { PIT_WORLD, type MobpitPures, type Platform } from '#mobpit';
+import { PIT_WORLD, type MobpitPures, type CityLot, type Platform } from '#mobpit';
 import { drawPassage, nearestPassage, passageProfile, type Passage } from './map-passage.ts';
 import { surveyableRoom } from './map-topography.ts';
 import { parseRoomSurveys, type Landmark, type SiteKind } from './map-survey.ts';
@@ -18,7 +18,8 @@ const sites: Record<SiteKind, { mark: string; label: string; color: string }> = 
 
 /** The same north-up map follows the player in both sizes. Looking ahead
  * never activates a room or asks the server for another subscription. */
-export function mapView(panel: HTMLElement, pures: MobpitPures) {
+export function mapView(panel: HTMLElement, pures: MobpitPures,
+	street: (lots: readonly CityLot[], x: number, y: number, lx: number, ly: number, radius: number) => string) {
 	const tiles = new TerrainMap(pures);
 	const canvas = panel.querySelector('canvas')!;
 	const header = document.createElement('div');
@@ -30,7 +31,7 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 		<button type="button" aria-label="Close map" title="Close map (M)">×</button>`;
 	const key = document.createElement('div');
 	key.className = 'chart-key';
-	key.innerHTML = '<span>Shallow <i></i> Deep</span><button type="button"></button><b></b>';
+	key.innerHTML = '<span>Shallow <i></i> Deep</span><span class="street-key">Cars <i></i> Rides</span><button type="button"></button><b></b>';
 	const inspect = key.querySelector('button')!;
 	const profile = document.createElement('section');
 	profile.className = 'chart-profile';
@@ -44,10 +45,14 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 	flame.innerHTML = '<i class="chart-flame"></i>Fire';
 	const scar = document.createElement('span');
 	scar.innerHTML = '<i class="chart-ash"></i>Burn scar';
-	features.append(flame, scar);
+	const streetHint = document.createElement('span');
+	streetHint.className = 'street-hint';
+	streetHint.textContent = 'Point or tap to identify a building or parked ride';
+	features.append(flame, scar, streetHint);
 	panel.prepend(header);
 	panel.append(key, features, profile);
 	const location = header.querySelector('small')!;
+	const heading = header.querySelector('strong')!;
 	const reading = key.querySelector('b')!;
 	const [out, into, close] = header.querySelectorAll('button');
 	const events = new AbortController();
@@ -243,11 +248,9 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 	}, { signal });
 
 	function read(ctx: CanvasRenderingContext2D, seed: number, cx: number, cy: number, width: number,
-		layout: (seed: number, x: number, y: number) => { platforms: readonly Platform[] } | undefined) {
+		layout: (seed: number, x: number, y: number) => { platforms: readonly Platform[]; lots: readonly CityLot[] } | undefined) {
 		centre.x = cx;
 		centre.y = cy;
-		const hideFeatures = !expanded || !tiles.hasSurvey;
-		if (features.hidden !== hideFeatures) features.hidden = hideFeatures;
 		if (!expanded) return;
 		if (selectionSeed !== undefined && selectionSeed !== seed) select();
 		selectionSeed = seed;
@@ -255,6 +258,16 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 		const point = pointer ? at(pointer) : pinned;
 		const { x, y } = point ?? centre;
 		const rx = Math.round(x / ROOM), ry = Math.round(y / ROOM);
+		const local = layout(seed, rx, ry);
+		const urban = !!local?.lots.length && width / span > 0.6;
+		const hideFeatures = !urban && !tiles.hasSurvey;
+		if (features.hidden !== hideFeatures) features.hidden = hideFeatures;
+		const title = urban ? 'Street map' : 'Waterways';
+		if (heading.textContent !== title) {
+			heading.textContent = title;
+			key.classList.toggle('urban', urban);
+			features.classList.toggle('urban', urban);
+		}
 		const water = tiles.waterAt(seed, x, y);
 		const site = point && nearSite(x, y, SITE_RADIUS / width * span);
 		const room = (pinned?.axis
@@ -277,10 +290,11 @@ export function mapView(panel: HTMLElement, pures: MobpitPures) {
 			retry = result || !tiles.surveying ? Infinity : performance.now() + 100;
 		}
 		const lx = x - rx * ROOM, ly = y - ry * ROOM;
-		const platform = layout(seed, rx, ry)?.platforms.some(
+		const platform = local?.platforms.some(
 			p => lx >= p.x0 && lx <= p.x1 && ly >= p.y0 && ly <= p.y1);
 		let value: string;
 		if (!surveyableRoom(rx, ry)) value = 'World edge';
+		else if (urban) value = street(local.lots, rx, ry, lx, ly, Math.max(2.2, 6 * span / width));
 		else if (platform) value = 'Platform';
 		else if (depth === undefined) value = tiles.surveying ? 'Surveying…' : 'Unavailable';
 		else if (depth === null) value = 'Gap';

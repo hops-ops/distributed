@@ -89,3 +89,81 @@ export function drawFloor(ctx: CanvasRenderingContext2D, floor: FloorPlan, solid
 	if (down) stair(down, false);
 	ctx.restore();
 }
+
+// The Parking v1 wire format from game_sim::mobpit::street. Only show
+// vehicles the room actually advertises, even when a bay starts occupied.
+const vehicles = ['Car', 'Truck', 'Motorcycle', 'Bicycle', 'Moped', 'Skateboard', 'Inline skates', 'Car', 'Truck', 'Car'];
+export type ParkedRide = { x: number; y: number; yaw: number; name: string };
+
+export function parkedRides(bytes: Uint8Array): ParkedRide[] {
+	const spots: ParkedRide[] = [];
+	if (bytes[0] !== 1 || bytes.length > 1751 || (bytes.length - 1) % 7) return spots;
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	for (let i = 1; i < bytes.length; i += 7) {
+		const slot = bytes[i] - 1;
+		if (slot < 0 || slot >= 250) continue;
+		spots.push({
+			x: view.getInt16(i + 1, true) / 1000,
+			y: view.getInt16(i + 3, true) / 1000,
+			yaw: (view.getUint16(i + 5, true) & 16383) * Math.PI / 8192,
+			name: vehicles[slot % vehicles.length]
+		});
+	}
+	return spots;
+}
+
+export function rideNear(rides: readonly ParkedRide[] | undefined, x: number, y: number, radius: number) {
+	let closest: ParkedRide | undefined;
+	for (const ride of rides ?? []) {
+		const distance = Math.hypot(ride.x - x, ride.y - y);
+		if (distance <= radius) {
+			closest = ride;
+			radius = distance;
+		}
+	}
+	return closest;
+}
+
+export function drawStreet(ctx: CanvasRenderingContext2D, x: number, y: number, scale: number, half: number,
+	rides: readonly ParkedRide[] | undefined) {
+	ctx.save();
+	ctx.translate(x, y);
+	ctx.scale(scale, scale);
+	const cross = (r: number, color: string) => {
+		ctx.fillStyle = color;
+		ctx.fillRect(-r, -half, 2 * r, half * 2);
+		ctx.fillRect(-half, -r, 2 * half, 2 * r);
+	};
+	cross(4.36, '#9b9b87');
+	cross(3.06, '#243c43');
+	if (scale > 1.8) {
+		for (let side = 0; side < 4; side++) {
+			ctx.fillStyle = '#e9d49699';
+			for (let i = 6; i < half; i += 4) ctx.fillRect(i, -0.1, 2, 0.2);
+			if (scale > 3) {
+				ctx.fillStyle = '#e8efe685';
+				for (let i = -2.6; i < 2.6; i += 0.7) ctx.fillRect(4.06, i, 1.4, 0.36);
+			}
+			ctx.rotate(Math.PI / 2);
+		}
+	}
+	for (const ride of rides ?? []) {
+		const car = ride.name === 'Car' || ride.name === 'Truck';
+		const small = ride.name === 'Inline skates' || ride.name === 'Skateboard';
+		const length = Math.max(3.2 / scale, car ? ride.name === 'Truck' ? 5.7 : 4.3 : small ? 1 : 1.9);
+		const width = Math.max(2.1 / scale, car ? 1.8 : 0.75);
+		ctx.save();
+		ctx.translate(ride.x, -ride.y);
+		ctx.rotate(-ride.yaw);
+		ctx.fillStyle = '#071a1e';
+		ctx.fillRect(-length / 2 - 0.2, -width / 2 - 0.2, length + 0.4, width + 0.4);
+		ctx.fillStyle = car ? '#ffc36b' : '#73f5dc';
+		ctx.fillRect(-length / 2, -width / 2, length, width);
+		if (car && scale > 1.8) {
+			ctx.fillStyle = '#624529';
+			ctx.fillRect(length * 0.14, -width * 0.42, length * 0.18, width * 0.84);
+		}
+		ctx.restore();
+	}
+	ctx.restore();
+}

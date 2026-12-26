@@ -16,7 +16,7 @@ import {
 	type Platform,
 	type Ramp
 } from '#mobpit';
-import { drawFloor, floorAt } from './map-city.ts';
+import { drawFloor, drawStreet, floorAt, parkedRides, rideNear, type ParkedRide } from './map-city.ts';
 import { cityStanding } from './pieces.ts';
 import { host } from './host.ts';
 import { surveyableRoom } from './map-topography.ts';
@@ -145,7 +145,13 @@ export function createMobPitPanels(options: {
 		<div class="pit-legend"><span class="c-active">⌞ active</span> <span class="c-dormant">⌞ dormant</span> <span class="c-hibernated">⌞ asleep</span> <span class="c-water">≈ water</span> <span class="c-watched">┄ watched</span> <span class="c-watched">⌞ kept awake</span> <span class="c-me">▲ you</span> <span class="c-other">● players</span> <span class="c-mob">● mobs</span></div>
 		<div class="pit-debug" data-k="debug"></div>`;
 	const roomsMap = roomsPanel.querySelector('canvas') as HTMLCanvasElement;
-	const chart = mapView(roomsPanel, pit.pures);
+	const parking = new Map<string, ParkedRide[]>();
+	const chart = mapView(roomsPanel, pit.pures, (lots, x, y, lx, ly, radius) => {
+		const zone = roomZone(x, y);
+		return rideNear(parking.get(zone), lx, ly, radius)?.name
+			?? floorAt(lots, damage.get(zone), lx, ly, 0)?.lot.name
+			?? (Math.min(Math.abs(lx), Math.abs(ly)) < 3.06 ? 'Street' : 'Pavement');
+	});
 	const roomsField = (k: string) => roomsPanel.querySelector(`[data-k="${k}"]`) as HTMLElement;
 	const toasts = div('pit-toasts', topStack);
 	const rooms = new Map<string, RoomStatus>();
@@ -316,7 +322,11 @@ export function createMobPitPanels(options: {
 				const layout = roomLayout(seed, rx, ry);
 				const tile = chart.tiles.get(seed, rx, ry);
 				visible += 1;
-				if (tile) {
+				if (layout?.city.length && s > 0.6) {
+					ctx.fillStyle = '#163035';
+					ctx.fillRect(x0, y0, size, size);
+					surveyed += 1;
+				} else if (tile) {
 					// Snap the abutting raster rectangles to shared display pixels.
 					// Their world-coordinate shores align without a drawn seam.
 					const x = Math.round(x0), y = Math.round(y0);
@@ -328,6 +338,7 @@ export function createMobPitPanels(options: {
 				}
 				// Obstacles.
 				if (layout !== undefined && s > 0.6) {
+					if (layout.city.length) drawStreet(ctx, ...toMap(rx * ROOM_SIZE, ry * ROOM_SIZE), s, HALF, parking.get(zone));
 					ctx.fillStyle = '#0b0d12aa';
 					for (const o of layout.obstacles) {
 						const [ox, oy] = toMap(rx * ROOM_SIZE + o.x, ry * ROOM_SIZE + o.y);
@@ -667,6 +678,7 @@ export function createMobPitPanels(options: {
 		const tickMs = fields?.tickMs ?? 0;
 		miniDots.length = 0;
 		damage.clear();
+		parking.clear();
 		for (const entity of rendered) {
 			if (entity.stale) continue;
 			const room = parseRoom(entity.zoneId);
@@ -674,7 +686,9 @@ export function createMobPitPanels(options: {
 			const wx = room[0] * ROOM_SIZE;
 			const wy = room[1] * ROOM_SIZE;
 			if (isPit(entity)) {
-				damage.set(entity.zoneId, pitFields(entity).cityDamage);
+				const roomState = pitFields(entity);
+				damage.set(entity.zoneId, roomState.cityDamage);
+				if (roomState.parking.length) parking.set(entity.zoneId, parkedRides(roomState.parking));
 			} else if (isMob(entity)) {
 				const m = mobFields(entity);
 				miniDots.push({ wx: wx + m.x, wy: wy + m.y, z: m.z, kind: 'mob', tier: m.tier || 1, face: m.face, dead: false });
@@ -683,7 +697,8 @@ export function createMobPitPanels(options: {
 				const mine =
 					entity.predicted ||
 					(authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);
-				const dot: MiniDot = { wx: wx + p.x, wy: wy + p.y, z: p.z, kind: mine ? 'me' : 'player', tier: 0, face: p.face, dead: p.dead };
+				const face = p.drive ? ((p.drive >>> 8) & 16383) * Math.PI / 8192 : p.face;
+				const dot: MiniDot = { wx: wx + p.x, wy: wy + p.y, z: p.z, kind: mine ? 'me' : 'player', tier: 0, face, dead: p.dead };
 				if (mine) miniMe = dot;
 				else miniDots.push(dot);
 			}

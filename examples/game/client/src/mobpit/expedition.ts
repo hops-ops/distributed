@@ -95,7 +95,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 			<div><strong></strong><span></span><output></output><small>km/h</small></div>
 			<div class="wheel-gauge"><i></i></div>
 			<div class="wheel-keys">
-				<div><b>W S</b> Drive / reverse</div><div><b>A D</b> Steer</div>
+				<div><b>W S</b> <em></em></div><div><b>A D</b> Steer</div>
 				<div><b>Space</b> Brake</div><div><b>E</b> Handbrake</div>
 			</div>
 		</div>
@@ -112,6 +112,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 	const depth = layer.querySelector<HTMLElement>('.field-depth')!;
 	const panel = layer.querySelector<HTMLElement>('.field-wheels')!;
 	const rideName = panel.querySelector('strong')!;
+	const pedals = panel.querySelector('em')!;
 	const speed = panel.querySelector('output')!;
 	const gear = panel.querySelector('span')!;
 	const needle = panel.querySelector('i')!;
@@ -263,24 +264,32 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 					if (message.hidden && !me.dead) announce('No nearby fire in sight');
 				}
 				const ride = view.streetRide();
+				const enclosed = ride === 'Car' || ride === 'Truck';
+				const skates = ride === 'Inline skates';
 				const driving = !!me.drive && !!ride && !me.dead;
 				const metres = Math.hypot(me.vx ?? 0, me.vy ?? 0);
 				panel.hidden = !driving;
 				if (driving) {
 					const angle = (((me.drive ?? 0) >>> 8) & 16383) * Math.PI / 8192;
 					const forward = Math.cos(angle) * (me.vx ?? 0) + Math.sin(angle) * (me.vy ?? 0);
-					const motor = ride === 'Car' || ride === 'Truck';
+					const push = skates || ride === 'Skateboard';
+					pedals.textContent = push ? 'Push / reverse' : ride === 'Bicycle' ? 'Pedal / reverse' : 'Drive / reverse';
+					gear.hidden = !enclosed;
 					rideName.textContent = ride;
 					speed.textContent = String(Math.round(metres * 3.6)).padStart(2, '0');
 					gear.textContent = forward < -0.15 ? 'R' : forward > 0.15 ? 'D' : 'P';
 					panel.classList.toggle('braking', !!((me.drive ?? 0) & (1 << 29)));
 					needle.style.transform = 'scaleX(' + Math.min(1, metres / 16).toFixed(3) + ')';
-					handbrake.hidden = !motor;
+					handbrake.hidden = !enclosed;
 				}
-				const enclosed = ride === 'Car' || ride === 'Truck';
-				const action = !ride ? info.action ?? ''
-					: driving ? metres > 0.65 ? '' : view.streetAtSeam() ? 'Move clear of the block boundary to park' : enclosed ? 'F  Get out' : 'F  Get off'
-					: (enclosed ? 'F  Drive ' : 'F  Ride ') + ride.toLowerCase();
+				let action = info.action ?? '';
+				if (driving) {
+					if (metres > 0.65) action = '';
+					else if (view.streetAtSeam()) action = 'Move clear of the block boundary to park';
+					else action = enclosed ? 'F  Get out' : skates ? 'F  Remove skates' : 'F  Get off';
+				} else if (ride) {
+					action = skates ? 'F  Put on inline skates' : (enclosed ? 'F  Drive ' : 'F  Ride ') + ride.toLowerCase();
+				}
 				work.hidden = !info.smithing || !info.stage || me.dead;
 				if (!work.hidden) {
 					const cooling = info.stage === 2 || info.stage === 5;

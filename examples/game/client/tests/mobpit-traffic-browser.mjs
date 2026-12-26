@@ -15,6 +15,22 @@ async function board(page, id, name) {
 	assert.equal(await page.locator('.field-wheels strong').textContent(), name);
 }
 
+async function findOnMap(page, { x, y }, label) {
+	await page.keyboard.press('KeyM');
+	const map = page.locator('.pit-rooms.chart-open canvas');
+	await map.waitFor();
+	const player = await page.evaluate(() => {
+		const { x, y } = window.mobpit.pit.me().fields;
+		return { x, y };
+	});
+	// The opening scale is three 40 m rooms. Hit the live vehicle itself.
+	const box = await map.boundingBox();
+	await page.mouse.move(box.x + box.width * (0.5 + (x - player.x) / 120),
+		box.y + box.height * (0.5 - (y - player.y) / 120));
+	await page.waitForFunction(label => document.querySelector('.chart-key b').textContent === 'Here · ' + label, label);
+	await page.keyboard.press('KeyM');
+}
+
 async function expectDriver(page, id) {
 	await page.waitForFunction(id => {
 		const { pit, renderer, client } = window.mobpit;
@@ -59,6 +75,7 @@ test('a car crosses a live boundary and a second driver takes the parked car', {
 			const [parked, drivers, people, moving, , outfits, dressed] = window.mobpit.renderer.streetStats();
 			return parked >= 7 && drivers === 0 && people >= 8 && moving && outfits >= 7 && dressed >= 6;
 		});
+		await findOnMap(page, { x: -2.89, y: 6.87 }, 'Inline skates');
 		await walk(page, 3.51, 8.68);
 		await board(page, 121, 'Car');
 		await page.keyboard.press('KeyV');
@@ -76,6 +93,7 @@ test('a car crosses a live boundary and a second driver takes the parked car', {
 		// Only the destination has this car now. A fresh browser gets the
 		// parked coordinates from the room without a local boarding history.
 		const other = await enter(h, 'ReturnTrip', north);
+		await findOnMap(other.page, parked, 'Car');
 		await centre(other.page);
 		await walk(other.page, parked.x - 1.54, parked.y);
 		await board(other.page, 121, 'Car');
