@@ -253,6 +253,11 @@ impl WaterRenderer {
         result.advance(gpu, 0., 0.25, 0., 0.)?;
         Ok(result)
     }
+    pub fn recut(&mut self, ctx: &PitRoomContext, terrain: &RoomTerrain) {
+        self.shore.recut(ctx, terrain);
+        self.drawn.clear();
+    }
+
     pub fn register(&mut self, ctx: &PitRoomContext, terrain: &RoomTerrain) {
         if self.seed != ctx.seed {
             self.seed = ctx.seed;
@@ -488,7 +493,7 @@ impl WaterRenderer {
             return;
         }
         let water_at = |x, y| GroundWater {
-            level: room.living.field.at(game_sim::mobpit::living::uv([x, y])),
+            level: room.stage([x, y]),
             bed: room.living.support(&room.terrain, x, y),
         };
         let center = water_at(entity.x, entity.y);

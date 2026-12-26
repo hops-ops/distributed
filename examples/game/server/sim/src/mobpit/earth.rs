@@ -1,0 +1,693 @@
+//! Loose earth under the seeded terrain. Each half-metre post has 32 soil
+//! voxels above bedrock. A charge can intersect a post partway down. The
+//! unsupported cap falls into the void, so a settled post can always be
+//! encoded by one byte (number of empty cells, counting down from the top).
+use super::*;
+use std::collections::VecDeque;
+
+/// Vertical size of a soil voxel in metres.
+pub const LAYER: f32 = 0.1;
+const LAYERS: u8 = 32;
+pub const RADIUS: f32 = 2.85;
+const DEPTH: f32 = 1.42;
+// A triangle can slope along both axes. Even the diagonal stays walkable.
+const RISE: f32 = TERRAIN_CELL * drainage::GRADE;
+const SIDE: usize = ((arena::HALF + PASSAGE) * 2. / TERRAIN_CELL) as usize + 1;
+const POSTS: usize = SIDE * SIDE;
+const _: () = assert!(POSTS <= u16::MAX as usize);
+
+/// Absolute room state, independent of the order or number of observed blasts.
+#[derive(Clone, Debug, Default, PartialEq, GameRecord)]
+pub struct EarthReport {
+    pub seed: u32,
+    pub x: i32,
+    pub y: i32,
+    pub cuts: Vec<u8>,
+}
+
+/// Unchanged rooms allocate no voxel storage.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Excavation {
+    empty: Vec<u8>,
+}
+
+impl Excavation {
+    /// Runs of excavated posts, each with a little-endian start, length
+    /// and one depth per post. Never replay a growing history of shots.
+    pub fn pack(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.empty.len() {
+            if self.empty[i] == 0 {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < self.empty.len() && self.empty[i] != 0 && i - start < 255 {
+                i += 1;
+            }
+            out.extend((start as u16).to_le_bytes());
+            out.push((i - start) as u8);
+            out.extend(&self.empty[start..i]);
+        }
+        out
+    }
+
+    pub fn unpack(mut bytes: &[u8]) -> Option<Self> {
+        if bytes.is_empty() {
+            return Some(Self::default());
+        }
+        let mut empty = vec![0; POSTS];
+        let mut end = 0;
+        while !bytes.is_empty() {
+            let [lo, hi, n, rest @ ..] = bytes else {
+                return None;
+            };
+            let start = usize::from(u16::from_le_bytes([*lo, *hi]));
+            if *n == 0 || start < end {
+                return None;
+            }
+            end = start + usize::from(*n);
+            let (values, tail) = rest.split_at_checked(usize::from(*n))?;
+            for (k, &depth) in (start..end).zip(values) {
+                if !(1..=LAYERS).contains(&depth) || k >= POSTS || apron(k) {
+                    return None;
+                }
+            }
+            empty.get_mut(start..end)?.copy_from_slice(values);
+            bytes = tail;
+        }
+        Some(Self { empty })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.empty.is_empty()
+    }
+
+    /// Index, room coordinates and depth of each disturbed post.
+    pub fn posts(&self) -> impl Iterator<Item = (usize, [f32; 2], f32)> + '_ {
+        self.empty
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| **d > 0)
+            .map(|(i, &d)| (i, point(i), f32::from(d) * LAYER))
+    }
+
+    pub fn depth(&self, index: usize) -> f32 {
+        f32::from(self.empty.get(index).copied().unwrap_or(0)) * LAYER
+    }
+
+    /// Depth at a terrain vertex, in metres.
+    pub fn vertex_depth(&self, x: f32, y: f32) -> f32 {
+        let [i, j] = [x, y].map(|v| ((v + arena::HALF + PASSAGE) / TERRAIN_CELL).round() as usize);
+        if i < SIDE && j < SIDE {
+            self.depth(i + j * SIDE)
+        } else {
+            0.
+        }
+    }
+
+    pub fn disturbed(&self, x: f32, y: f32) -> bool {
+        if self.empty.is_empty() {
+            return false;
+        }
+        let [i, j] = [x, y].map(|v| ((v + arena::HALF + PASSAGE) / TERRAIN_CELL).floor() as isize);
+        if i < 0 || j < 0 || i >= SIDE as isize - 1 || j >= SIDE as isize - 1 {
+            return false;
+        }
+        let k = i as usize + j as usize * SIDE;
+        [k, k + 1, k + SIDE, k + SIDE + 1]
+            .iter()
+            .any(|&i| self.empty[i] > 0)
+    }
+
+    /// Always subtract from the same unmodified samples. This keeps a full
+    /// resync bit-identical to a long series of edits, also on Wasm.
+    pub fn surface(&self, original: &RoomTerrain) -> RoomTerrain {
+        let mut surface = original.clone();
+        for (i, h) in surface.heights.iter_mut().enumerate() {
+            if *h != TERRAIN_HOLE {
+                *h -= self.depth(i);
+            }
+        }
+        surface
+    }
+
+    pub(super) fn field(&self, original: &Heightfield) -> Heightfield {
+        let (nx, ny) = original.size();
+        let heights = original
+            .samples()
+            .iter()
+            .enumerate()
+            .map(|(i, h)| h - self.depth(i))
+            .collect();
+        Heightfield::from_samples(original.min(), original.cell(), nx, ny, heights).triangulated()
+    }
+
+    fn carve(
+        &mut self,
+        field: &Heightfield,
+        layout: &PitRoomLayout,
+        sites: &living::Sites,
+        at: [f32; 3],
+    ) -> bool {
+        let [x, y, z] = at;
+        if !at.into_iter().all(f32::is_finite)
+            || layout.pattern == CAVERN
+            || field.size() != (SIDE, SIDE)
+        {
+            return false;
+        }
+        let base = field.samples();
+        let mut next = self.empty.clone();
+        next.resize(POSTS, 0);
+        let mut queue = VecDeque::new();
+        // A blast touches at most a 13 × 13 window, even in a mined room.
+        let [cx, cy] = [x, y].map(|p| (p + arena::HALF + PASSAGE) / TERRAIN_CELL);
+        let window = |c: f32| {
+            let extent = RADIUS / TERRAIN_CELL;
+            (c - extent).ceil() as usize..=((c + extent) as usize).min(SIDE - 1)
+        };
+        for i in window(cy).flat_map(|row| window(cx).map(move |col| row * SIDE + col)) {
+            let h = base[i];
+            let [a, b] = point(i);
+            let d2 = (a - x).powi(2) + (b - y).powi(2);
+            if d2 > RADIUS * RADIUS || h == HOLE || apron(i) || fixed(layout, sites, a, b) {
+                continue;
+            }
+            let horizontal = d2 / (RADIUS * RADIUS);
+            // A slightly irregular fracture front through the full volume.
+            // Compact remaining soil under gravity before relaxing the banks.
+            let mut removed = 0u32;
+            for layer in next[i]..LAYERS {
+                let top = h - f32::from(layer) * LAYER;
+                if top - LAYER < drainage::REEF_FLOOR || top < z - DEPTH {
+                    break;
+                }
+                let vertical = (top - LAYER * 0.5 - z) / DEPTH;
+                let grit = grid::unit(grid::hash32((i as u32) * 32 + u32::from(layer)));
+                if horizontal + vertical * vertical < 0.90 + 0.13 * grit {
+                    removed |= 1 << layer;
+                }
+            }
+            if removed != 0 {
+                next[i] += removed.count_ones() as u8;
+                queue.push_back(i);
+            }
+        }
+        if queue.is_empty() {
+            return false;
+        }
+        // Slump the lip outwards after deep or overlapping explosions, then
+        // let debris settle against immovable rock and foundations. Each pass
+        // is monotone, bounded by the 32 cells of each post.
+        let mut changed = queue.clone();
+        while let Some(i) = queue.pop_front() {
+            let low = base[i] - f32::from(next[i]) * LAYER;
+            for j in neighbours(i) {
+                let [a, b] = point(j);
+                if (a - x).powi(2) + (b - y).powi(2) > (RADIUS * 2.).powi(2)
+                    || apron(j)
+                    || base[j] == HOLE
+                    || (base[i] - base[j]).abs() > RISE
+                {
+                    continue;
+                }
+                let required = ((base[j] - low - RISE) / LAYER).ceil() as u8;
+                let depth = required
+                    .min(LAYERS)
+                    .min(((base[j] - drainage::REEF_FLOOR) / LAYER) as u8);
+                if depth > next[j] && !fixed(layout, sites, a, b) {
+                    next[j] = depth;
+                    queue.push_back(j);
+                    changed.push_back(j);
+                }
+            }
+        }
+        while let Some(i) = changed.pop_front() {
+            let before = self.empty.get(i).copied().unwrap_or(0);
+            let mut depth = next[i];
+            for j in neighbours(i) {
+                let above = base[j] - f32::from(next[j]) * LAYER;
+                let limit = ((base[i] - above + RISE) / LAYER).floor() as u8;
+                depth = depth.min(limit.max(before));
+            }
+            if depth < next[i] {
+                next[i] = depth;
+                changed.extend(neighbours(i).into_iter().filter(|&j| next[j] > 0));
+            }
+        }
+        if next == self.empty || next.iter().all(|&d| d == 0) {
+            return false;
+        }
+        self.empty = next;
+        true
+    }
+}
+
+fn point(i: usize) -> [f32; 2] {
+    [i % SIDE, i / SIDE].map(|k| k as f32 * TERRAIN_CELL - (arena::HALF + PASSAGE))
+}
+
+fn neighbours(i: usize) -> [usize; 4] {
+    [i - SIDE, i - 1, i + 1, i + SIDE]
+}
+
+// The entire overlap is also simulated by the neighbouring room.
+fn apron(i: usize) -> bool {
+    point(i)
+        .into_iter()
+        .any(|v| v.abs() >= arena::HALF - PASSAGE)
+}
+
+fn fixed(layout: &PitRoomLayout, sites: &living::Sites, x: f32, y: f32) -> bool {
+    let near = |[a, b]: [f32; 2], r| (x - a).hypot(y - b) < r + TERRAIN_CELL;
+    let under = |x0: f32, y0: f32, x1: f32, y1: f32| near([x.clamp(x0, x1), y.clamp(y0, y1)], 0.1);
+    sites.ruin.is_some_and(|r| !r.clear([x, y], 0.65))
+        || sites.tree.is_some_and(|p| near(p, 0.55))
+        || sites.smithy.is_some_and(|p| near(p, 1.6))
+        || sites.garden.is_some_and(|p| p.contains(x, y))
+        || sites.fall.is_some_and(|f| near(f.lip, f.width))
+        || layout.obstacles.iter().any(|o| near([o.x, o.y], o.r))
+        || layout.portals.iter().any(|p| near([p.x, p.y], 1.))
+        || layout
+            .platforms
+            .iter()
+            .any(|p| under(p.x0, p.y0, p.x1, p.y1))
+        || layout.ramps.iter().any(|p| under(p.x0, p.y0, p.x1, p.y1))
+}
+
+/// Soil above the aquifer holds back seepage. An isolated crater can lie
+/// below river level without filling. A cut through the bank or a second
+/// deep blast opens the whole connected depression to the local water stage.
+/// Recomputed only on terrain changes, never per simulation tick.
+#[derive(Default, Clone, Debug)]
+pub struct DryCuts(Option<std::sync::Arc<[bool]>>);
+
+impl DryCuts {
+    const HIGH: f32 = -BASIN.bank + distributed_game_world::ecology::MAX_RISE;
+    const AQUIFER: f32 = -2.;
+
+    pub fn survey(cuts: &Excavation, original: &[f32]) -> Self {
+        if cuts.empty.is_empty() || original.len() != POSTS {
+            return Self::default();
+        }
+        // Only newly submerged vertices can be dry. Existing channels
+        // and deep springs seed a flood along the terrain triangle edges.
+        let mut dry = vec![false; POSTS];
+        let mut flood = VecDeque::new();
+        let edges = |i| {
+            // Edited vertices never touch the boundary of the apron.
+            let [s, w, e, n] = neighbours(i);
+            [s, w, e, n, s - 1, n + 1]
+        };
+        let below = |i: usize| {
+            original[i] >= drainage::REEF_FLOOR && original[i] - cuts.depth(i) < Self::HIGH
+        };
+        for (i, &depth) in cuts.empty.iter().enumerate() {
+            if depth == 0 || !below(i) {
+                continue;
+            }
+            let source = original[i] < Self::HIGH
+                || original[i] - cuts.depth(i) <= Self::AQUIFER
+                || edges(i).into_iter().any(|j| cuts.empty[j] == 0 && below(j));
+            if source {
+                flood.push_back(i);
+            } else {
+                dry[i] = true;
+            }
+        }
+        while let Some(i) = flood.pop_front() {
+            for j in edges(i) {
+                if std::mem::take(&mut dry[j]) {
+                    flood.push_back(j);
+                }
+            }
+        }
+        Self(dry.contains(&true).then(|| dry.into()))
+    }
+
+    /// A dry and a flooded low vertex can never share a triangle. Use the
+    /// same SW–NE diagonal as Heightfield::triangle_plane.
+    pub fn contains(&self, [x, y]: [f32; 2]) -> bool {
+        let Some(dry) = &self.0 else { return false };
+        let [u, v] = [x, y].map(|p| (p + arena::HALF + PASSAGE) / TERRAIN_CELL);
+        let [a, b] = [u as usize, v as usize];
+        if a >= SIDE - 1 || b >= SIDE - 1 {
+            return false;
+        }
+        let i = a + b * SIDE;
+        dry[i] || dry[i + SIDE + 1] || dry[i + if u.fract() > v.fract() { 1 } else { SIDE }]
+    }
+
+    pub fn level(&self, p: [f32; 2], stage: f32) -> f32 {
+        if self.contains(p) {
+            drainage::REEF_FLOOR - 1.
+        } else {
+            stage
+        }
+    }
+
+    /// Clip the water mesh and survey the shoreline against the sealed
+    /// bed, while still rendering and walking on the excavated floor.
+    pub fn water_bed<'a>(&self, terrain: &'a RoomTerrain) -> std::borrow::Cow<'a, RoomTerrain> {
+        let Some(dry) = &self.0 else {
+            return std::borrow::Cow::Borrowed(terrain);
+        };
+        let mut bed = terrain.clone();
+        for (h, &sealed) in bed.heights.iter_mut().zip(dry.iter()) {
+            if sealed {
+                *h = 0.;
+            }
+        }
+        std::borrow::Cow::Owned(bed)
+    }
+}
+
+impl RoomMovement {
+    /// Resolve a blast against the resident floor. The caller owns hit
+    /// testing and publishes the resulting settled state.
+    pub fn excavate(&mut self, at: [f32; 3]) -> bool {
+        if portal::temple((self.context.x, self.context.y)) {
+            return false;
+        }
+        let Some(field) = self.original.as_ref().or_else(|| self.ground.terrain()) else {
+            return false;
+        };
+        let changed = self.excavation.carve(field, &self.layout, &self.sites, at);
+        if changed {
+            self.set_floor();
+        }
+        changed
+    }
+
+    pub fn cuts(&self) -> &Excavation {
+        &self.excavation
+    }
+
+    pub fn dry_cuts(&self) -> &DryCuts {
+        &self.dry
+    }
+
+    pub fn set_cuts(&mut self, cuts: Excavation) {
+        if cuts != self.excavation {
+            self.excavation = cuts;
+            self.set_floor();
+        }
+    }
+
+    fn set_floor(&mut self) {
+        let original = self
+            .original
+            .get_or_insert_with(|| self.ground.terrain().expect("room floor").clone());
+        self.dry = DryCuts::survey(&self.excavation, original.samples());
+        self.ground = std::mem::take(&mut self.ground)
+            .with_terrain(self.excavation.field(original), LAYER_FLOOR);
+    }
+}
+
+// These caches live in each Wasm instance. Server rooms own their cuts directly.
+thread_local! {
+    static KNOWN: RefCell<Vec<(PitRoomContext, Excavation)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn known(ctx: &PitRoomContext, apply: impl FnOnce(&Excavation)) {
+    KNOWN.with_borrow(|rooms| {
+        if let Some((_, cuts)) = rooms.iter().find(|(room, _)| room == ctx) {
+            apply(cuts);
+        }
+    });
+}
+
+#[game_pure(TellEarthFn)]
+pub fn tell_earth(report: &EarthReport) -> bool {
+    let Some(cuts) = Excavation::unpack(&report.cuts) else {
+        return false;
+    };
+    let ctx = PitRoomContext {
+        seed: report.seed,
+        x: report.x,
+        y: report.y,
+    };
+    observe(ctx, cuts);
+    true
+}
+
+/// Share the renderer's decoded cut with the predictor in the same module.
+pub fn observe(ctx: PitRoomContext, cuts: Excavation) {
+    for cache in [&PREDICTED_ROOM, &AIMED_ROOM] {
+        cache.with_borrow_mut(|slot| {
+            if let Some(room) = slot.as_mut().filter(|r| r.context == ctx) {
+                room.set_cuts(cuts.clone());
+            }
+        });
+    }
+    GROUNDS.with_borrow_mut(|rooms| rooms.retain(|(key, _)| *key != (ctx.seed, ctx.x, ctx.y)));
+    KNOWN.with_borrow_mut(|rooms| {
+        rooms.retain(|(room, _)| room != &ctx);
+        if !cuts.empty.is_empty() {
+            // Keep the entire streamed five-by-five room window.
+            if rooms.len() >= 25 {
+                rooms.remove(0);
+            }
+            rooms.push((ctx, cuts));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ORIGIN: PitRoomContext = PitRoomContext {
+        x: 0,
+        y: 0,
+        seed: DEFAULT_SEED,
+    };
+
+    #[test]
+    fn overlapping_blasts_only_remove_voxels_and_preserve_passages_and_footings() {
+        for (x, y) in [(0, 0), (2, -7), (-4, 3), (6, 8)] {
+            let ctx = PitRoomContext { x, y, ..ORIGIN };
+            let mut room = RoomMovement::new(ctx);
+            let seed = room.terrain();
+            let mut prior = seed.clone();
+            for (x, y) in [
+                (0., 0.),
+                (1., 0.),
+                (1., 0.),
+                (2., 0.),
+                (0., 17.5),
+                (-18., -12.),
+                (9., 9.),
+            ] {
+                let Some((z, _)) = prior.surface(x, y) else {
+                    continue;
+                };
+                room.excavate([x, y, z]);
+                let packed = room.cuts().pack();
+                let cuts = Excavation::unpack(&packed).unwrap();
+                let now = room.terrain();
+                assert_eq!(cuts.surface(&seed), now);
+                for (i, &h) in now.heights.iter().enumerate() {
+                    assert!(h <= prior.heights[i]);
+                    if h == seed.heights[i] {
+                        continue;
+                    }
+                    let [a, b] = point(i);
+                    assert!(!apron(i) && !fixed(&room.layout, &room.sites, a, b));
+                    assert!(h >= drainage::REEF_FLOOR - 1e-5);
+                    for j in neighbours(i) {
+                        if now.heights[j] != TERRAIN_HOLE {
+                            assert!(
+                                now.heights[j] - h <= RISE + 1e-5,
+                                "{ctx:?} {a} {b} {h} {}",
+                                now.heights[j]
+                            );
+                        }
+                    }
+                }
+                prior = now;
+            }
+        }
+    }
+
+    #[test]
+    fn a_charge_removes_only_intersected_layers_and_a_second_hit_digs_deeper() {
+        let mut room = RoomMovement::new(ORIGIN);
+        let top = room.terrain().surface(7., 0.).unwrap().0;
+        assert!(!room.excavate([7., 0., top + 5.]));
+        assert!(!room.excavate([f32::NAN, 0., top]));
+        assert!(room.cuts().pack().is_empty());
+        assert!(room.excavate([7., 0., top]));
+        let first = room.terrain().surface(7., 0.).unwrap().0;
+        assert!(top - first >= 1., "{top} -> {first}");
+        assert!(room.cuts().pack().len() < 260);
+        assert!(room.excavate([7., 0., first]));
+        let second = room.terrain().surface(7., 0.).unwrap().0;
+        assert!(second < first - 0.3, "{first} -> {second}");
+        for _ in 0..8 {
+            let at = room.terrain().surface(7., 0.).unwrap().0;
+            room.excavate([7., 0., at]);
+        }
+        assert!(room.cuts().vertex_depth(7., 0.) <= LAYER * f32::from(LAYERS));
+        assert!(!room.excavate([7., 0., room.terrain().surface(7., 0.).unwrap().0]));
+    }
+
+    #[test]
+    fn predictor_laser_and_slam_patch_replace_even_cached_ground_and_reset_cleanly() {
+        let mut room = RoomMovement::new(ORIGIN);
+        let z = room.terrain().surface(7., 0.).unwrap().0;
+        let shot = LaserShot {
+            x: 7.,
+            seed: ORIGIN.seed,
+            z: z + 2.,
+            dz: -1.,
+            ..Default::default()
+        };
+        let patch = FloorPatch {
+            x: 7.,
+            seed: ORIGIN.seed,
+            ..Default::default()
+        };
+        let mut state = PitState {
+            x: 7.,
+            z,
+            ..Default::default()
+        };
+        let input = PitInput::default();
+        let _ = pit_step(&state, &input, &ORIGIN, 0.);
+        assert!((laser_path(&shot)[0].z - z).abs() < 0.001);
+        assert_eq!(floor_patch(&patch)[0], z);
+        assert!(room.excavate([7., 0., z]));
+        let report = EarthReport {
+            seed: ORIGIN.seed,
+            cuts: room.cuts().pack(),
+            ..Default::default()
+        };
+        assert!(tell_earth(&report));
+        assert!(tell_earth(&report));
+        let bottom = room.terrain().surface(7., 0.).unwrap().0;
+        assert!((laser_path(&shot)[0].z - bottom).abs() < 0.001);
+        assert_eq!(floor_patch(&patch)[0], bottom);
+        for _ in 0..30 {
+            let predicted = pit_step(&state, &input, &ORIGIN, 0.);
+            state = room.step(state, input);
+            assert_eq!(state, predicted);
+        }
+        assert!(state.z < z - 0.3);
+        assert!(tell_earth(&EarthReport {
+            seed: ORIGIN.seed,
+            ..Default::default()
+        }));
+        assert_eq!(floor_patch(&patch)[0], z);
+    }
+
+    #[test]
+    fn dry_pit_takes_water_only_when_a_cut_reaches_a_channel_or_the_aquifer() {
+        let mut base = vec![0.; POSTS];
+        let mut cuts = Excavation {
+            empty: vec![0; POSTS],
+        };
+        let center = POSTS / 2;
+        // A second, unrelated pit must stay dry when the first fills.
+        cuts.empty[center + 10] = 14;
+        cuts.empty[center] = 14;
+        base[center + 4] = -0.7;
+        let at = |i| point(center + i);
+        let dry = DryCuts::survey(&cuts, &base);
+        assert!(dry.contains(at(0)) && dry.contains(at(10)));
+        assert_eq!(dry.level(at(4), -0.4), -0.4);
+        let field = Heightfield::from_samples([-22., -22.], TERRAIN_CELL, SIDE, SIDE, base.clone());
+        let terrain = cuts.surface(&RoomTerrain::from_heightfield(&field));
+        assert!(dry.water_bed(&terrain).heights[center] > DryCuts::HIGH);
+        assert!(terrain.heights[center] < -1.);
+        cuts.empty[center + 1..center + 4].fill(9);
+        let linked = DryCuts::survey(&cuts, &base);
+        assert!(!linked.contains(at(0)) && linked.contains(at(10)));
+        cuts.empty[center + 10] = 21;
+        let full = DryCuts::survey(&cuts, &base);
+        assert!(!full.contains(at(10)));
+    }
+
+    #[test]
+    fn an_isolated_excavation_is_walkable_and_cannot_launch_a_boat_or_form_ice() {
+        let mut room = RoomMovement::new(PitRoomContext { x: 4, ..ORIGIN });
+        let (x, y) = (-0.5, 4.5);
+        let top = room.terrain().surface(x, y).unwrap().0;
+        assert!(room.excavate([x, y, top]));
+        let z = room.terrain().surface(x, y).unwrap().0;
+        assert!(z < -1. && room.dry.contains([x, y]), "{z}");
+        for solid in [false, true] {
+            let ambient = living::WaterContact {
+                level: -0.23,
+                velocity: [0., 0.],
+                solid,
+            }
+            .encode();
+            let state = PitState {
+                x,
+                y,
+                z,
+                ambient,
+                ..Default::default()
+            };
+            let input = PitInput {
+                buttons: PitInput::INTERACT,
+                ..Default::default()
+            };
+            let next = room.step(state, input);
+            assert_eq!(next.travel & living::MODE, living::FOOT);
+            assert!((next.z - z).abs() < 0.002 && next.grounded());
+        }
+    }
+
+    #[test]
+    fn cross_a_flooded_double_cut_and_climb_out_without_jumping() {
+        let mut room = RoomMovement::new(ORIGIN);
+        for _ in 0..2 {
+            let z = room.terrain().surface(7., 0.).unwrap().0;
+            assert!(room.excavate([7., 0., z]));
+        }
+        let mut state = PitState {
+            x: 7.,
+            y: -5.,
+            z: room.terrain().surface(7., -5.).unwrap().0,
+            ..Default::default()
+        };
+        let input = PitInput {
+            my: 127,
+            ..Default::default()
+        };
+        let mut low = state.z;
+        let mut swam = false;
+        for _ in 0..150 {
+            state = room.step(state, input);
+            low = low.min(state.z);
+            swam |= state.travel & living::MODE == living::SWIM;
+            if state.y > 5.8 {
+                break;
+            }
+        }
+        assert!(
+            swam && state.y > 5.8 && state.z > low + 0.45 && state.grounded(),
+            "low {low}, end {state:?}"
+        );
+    }
+
+    #[test]
+    fn reject_truncated_overlapping_or_out_of_bounds_soil_runs() {
+        for invalid in [
+            vec![1],
+            vec![0, 0, 1, 1],
+            vec![255, 255, 1, 1],
+            vec![123, 12, 1, 1, 123, 12, 1, 1],
+            vec![123, 12, 1, 33],
+            vec![123, 12, 0],
+            vec![123, 12, 2, 1],
+            vec![123, 12, 1, 0],
+        ] {
+            assert_eq!(Excavation::unpack(&invalid), None, "{invalid:?}");
+        }
+    }
+}

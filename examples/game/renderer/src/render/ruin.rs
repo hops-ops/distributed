@@ -93,6 +93,7 @@ pub(super) enum Flies {
     Chips,
     Sparks,
     Splinters,
+    Earth,
 }
 
 struct Stone {

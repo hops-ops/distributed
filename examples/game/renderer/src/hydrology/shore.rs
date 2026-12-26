@@ -332,6 +332,18 @@ impl ShoreAtlas {
         }
     }
 
+    pub(crate) fn recut(&mut self, ctx: &PitRoomContext, terrain: &RoomTerrain) {
+        if let Some(room) = self
+            .rooms
+            .iter_mut()
+            .find(|s| s.as_ref().is_some_and(|r| r.ctx == *ctx))
+        {
+            // The vacancy is reused immediately, preserving the occupied prefix.
+            *room = None;
+            self.register(ctx, terrain);
+        }
+    }
+
     pub(crate) fn register(&mut self, ctx: &PitRoomContext, terrain: &RoomTerrain) {
         self.clock += 1;
         if let Some(room) = self

@@ -4,7 +4,30 @@ use game_sim::mobpit::roads::{tile_center, TILE, TILES};
 
 mod paving;
 pub(crate) use game_sim::mobpit::roads::RoadNetwork;
-pub(crate) use paving::{emit as pave, Dressing};
+pub(crate) use paving::Dressing;
+
+pub(super) fn pave(
+    plan: &SettlementPlan,
+    mesh: &mut Architecture,
+    terrain: &RoomTerrain,
+    palette: &Palette,
+    seed: u32,
+) -> Dressing {
+    let road = &plan.roads;
+    if plan.cuts.is_empty() {
+        return paving::emit(road, mesh, terrain, palette, seed);
+    }
+    // Cut the tile mask before fitting slabs. Intact stones keep their
+    // irregular joints up to the broken edge instead of spanning a void.
+    let mut tiles = road.tiles().to_vec();
+    for (i, tile) in tiles.iter_mut().enumerate().filter(|(_, t)| **t != 0) {
+        let [x, y] = tile_center(i);
+        if plan.cuts.disturbed(x, y) {
+            *tile = 0;
+        }
+    }
+    paving::emit_tiles(&tiles, road.plaza(), mesh, terrain, palette, seed)
+}
 
 fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])

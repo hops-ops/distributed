@@ -311,7 +311,7 @@ fn vortex_surface(
     let (key, p) = storm_contact::owner(point);
     if let Some(room) = rooms.get(&key) {
         let bed = room.terrain.surface(p[0], p[1]).map_or(0., |s| s.0);
-        let level = room.living.field.at(living::uv(p));
+        let level = room.stage(p);
         let frozen = level - bed > 0.035
             && !room.living.broken(p)
             && living::ice_thickness(&room.context, p, seconds) > 0.;
@@ -531,7 +531,7 @@ impl Clock {
             p,
             room.living.broken(p),
         );
-        if bed >= contact.level || (eye.y as f32) < bed - 0.25 {
+        if room.dry.contains(p) || bed >= contact.level || (eye.y as f32) < bed - 0.25 {
             return None;
         }
         let sky = living::cold(ctx.seed, living::world(ctx, p), self.seconds);
@@ -737,7 +737,10 @@ impl Clock {
         // Boarding uses the same contact as the next predicted step.
         // The presentation clock can be ahead during a first observation.
         let contact = (self.contact != 0).then(|| living::WaterContact::decode(self.contact));
-        let stage = contact.map_or_else(|| r.field.at(living::uv(p)), |c| c.level);
+        let stage = room.dry.level(
+            p,
+            contact.map_or_else(|| r.field.at(living::uv(p)), |c| c.level),
+        );
         let bed = r.support(&room.terrain, x, y);
         let depth = bed.map_or(0., |h| (stage - h).max(0.));
         let cold = living::cold(ctx.seed, global, self.seconds);

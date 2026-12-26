@@ -78,7 +78,11 @@ impl Survey {
                 let h = terrain.heights[row * nx + col];
                 let dry = -water_depth(h);
                 let mut stand = Stand::default();
-                if h > -100. && dry > -0.1 && layout.pattern != game_sim::mobpit::CAVERN {
+                if h > -100.
+                    && dry > -0.1
+                    && settlement.cuts.depth(row * nx + col) == 0.
+                    && layout.pattern != game_sim::mobpit::CAVERN
+                {
                     let point = [x, y];
                     let clearance = clear.cover(point, |margin| fields.contains(point, margin));
                     if clearance > 0. {
