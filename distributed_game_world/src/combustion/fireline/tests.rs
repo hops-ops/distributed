@@ -27,6 +27,23 @@ fn samples(line: &Fireline, key: Key) -> [Scar; SAMPLES] {
 }
 
 #[test]
+fn repeated_nonfinite_firebreaks_do_not_restart_spread() {
+    let mut line = Fireline::default();
+    for frame in 0..30 {
+        let mut bed = [0.; SAMPLES];
+        bed[2] = if frame % 2 == 0 {
+            f32::NAN
+        } else {
+            f32::NEG_INFINITY
+        };
+        update(&mut line, 4, 0.05, &[([0, 0], fuel(0, bed))]);
+    }
+    let seen = samples(&line, [0, 0]);
+    assert!(seen[1].heat > 0.);
+    assert_eq!(seen[2].heat, 0.);
+}
+
+#[test]
 fn flame_follows_a_winding_supported_path() {
     let key = [2, -3];
     let route = [0, 1, 5, 6, 10, 14, 15];

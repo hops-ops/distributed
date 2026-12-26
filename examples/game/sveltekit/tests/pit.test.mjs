@@ -14,6 +14,7 @@ import test from 'node:test';
 
 import { chromium } from 'playwright';
 
+import { webGpuArgs } from '../../client/tests/helpers/webgpu-launch.mjs';
 import { startCelld } from '../../client/tests/helpers/celld.mjs';
 import { startFleet } from '../../client/tests/helpers/fleet.mjs';
 import { teeChild } from '../../client/tests/helpers/diag.mjs';
@@ -142,8 +143,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		assert.equal(anonymous.status, 401);
 		assert.equal(anonymous.headers.get('cache-control'), 'no-store');
 
-		const gpuArgs = ["--mute-audio", "--enable-unsafe-webgpu"];
-		if (process.platform === 'linux') gpuArgs.push('--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--enable-features=Vulkan', '--disable-vulkan-surface');
+		const gpuArgs = ['--mute-audio', ...webGpuArgs(process.platform === 'linux' || process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')];
 		browser = await chromium.launch({ channel: 'chromium', args: gpuArgs });
 		const probe = await browser.newPage();
 		await probe.goto(ORIGIN);
@@ -257,9 +257,13 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		if (await page.evaluate(() => !!window.mobpit.renderer)) {
 			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
 		}
-		// SwiftShader shares one CPU renderer across browser contexts.
-		// Release Ana's scene before loading Bob's on software adapters.
-		if (gpu?.fallback) await page.context().close();
+		// SwiftShader shares a GPU process across contexts. Even after
+		// closing Ana's habitat page, queued draws can stall the compositor
+		// on Bob's sign-in page. Give him a fresh software renderer.
+		if (gpu?.fallback) {
+			await browser.close();
+			browser = await chromium.launch({ channel: 'chromium', args: gpuArgs });
+		}
 		let bob = await signIn('bob');
 		await waitForGame(bob);
 		// The second session receives a different verified principal.

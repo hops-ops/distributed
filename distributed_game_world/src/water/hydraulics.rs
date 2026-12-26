@@ -284,7 +284,10 @@ impl WaterNetwork {
                 let head = (a.level() - e.sill.max(b.level())).max(0.);
                 let q =
                     e.coefficient * e.width * (2. * 9.81_f64).sqrt() * above * head.sqrt() / 60.;
-                q.min(head / (1. / a.area + if b.level() > e.sill { 1. / b.area } else { 0. }))
+                // A receiver below the sill still rises. Stop at equal
+                // surface heights or the donor's sill, whichever comes first.
+                let equal = (a.level() - b.level()).max(0.) / (1. / a.area + 1. / b.area);
+                q.min(equal).min(above * a.area)
             })
             .collect();
         // The highest outlets may withdraw only the water over their sill.
@@ -343,8 +346,16 @@ impl WaterNetwork {
             self.supplied += supply;
             self.drained += drain;
         }
-        for (e, v) in self.connections.iter_mut().zip(volumes) {
-            let amount = v * scales[e.from];
+        // Apply previously dispatched water before bounding new transfers.
+        for e in &mut self.connections {
+            let slot = self.tick % e.queue.len();
+            self.bodies[e.to].volume += std::mem::take(&mut e.queue[slot]);
+        }
+        for (e, amount) in self.connections.iter().zip(&mut volumes) {
+            *amount *= scales[e.from];
+        }
+        self.limit_transfers(&mut volumes);
+        for (e, amount) in self.connections.iter_mut().zip(volumes) {
             self.bodies[e.from].volume -= amount;
             let n = e.queue.len();
             let slot = (self.tick + e.delay) % n;
@@ -355,6 +366,38 @@ impl WaterNetwork {
             *arrival = 0.;
         }
         self.tick += 1;
+    }
+
+    // Each immediate link must still run downhill after all its donor's
+    // withdrawals and all its receiver's inflows. Bound both sets together.
+    // Ignoring counterflows is conservative and keeps link order immaterial.
+    fn limit_transfers(&self, volumes: &mut [f64]) {
+        if !self.connections.iter().any(|e| e.delay == 0) {
+            return;
+        }
+        let mut fall = vec![0.; self.bodies.len()];
+        let mut rise = vec![0.; self.bodies.len()];
+        for (e, &v) in self.connections.iter().zip(volumes.iter()) {
+            fall[e.from] += v / self.bodies[e.from].area;
+            if e.delay == 0 {
+                rise[e.to] += v * (1. - e.fraction) / self.bodies[e.to].area;
+            }
+        }
+        let mut send = vec![1.0_f64; self.bodies.len()];
+        let mut receive = send.clone();
+        for (e, &v) in self.connections.iter().zip(volumes.iter()) {
+            if e.delay != 0 || v == 0. {
+                continue;
+            }
+            let head = self.bodies[e.from].level() - self.bodies[e.to].level();
+            let fraction = head.max(0.) / (fall[e.from] + rise[e.to]);
+            send[e.from] = send[e.from].min(fraction);
+            receive[e.to] = receive[e.to].min(fraction);
+        }
+        for (e, v) in self.connections.iter().zip(volumes) {
+            let cap = if e.delay == 0 { receive[e.to] } else { 1. };
+            *v *= send[e.from].min(cap);
+        }
     }
 }
 
@@ -454,6 +497,42 @@ mod tests {
         grid.follow_stage(&mut baseline, |_| 0.);
         assert_eq!(grid.state[1].depth, 0.);
     }
+    #[test]
+    fn simultaneous_spillways_stop_at_equal_levels() {
+        let reservoir = |volume| Reservoir {
+            area: 1.,
+            floor: 0.,
+            volume,
+            source: 0.,
+        };
+        for (donors, receivers, high, low, sill) in [
+            (1, 1, 1., 0., 0.),
+            (1, 1, 1., 0., 0.25),
+            (2, 1, 2., 1., 0.),
+            (1, 2, 2., 1., 0.),
+        ] {
+            let mut bodies = vec![reservoir(high); donors];
+            bodies.extend(vec![reservoir(low); receivers]);
+            let mut links = Vec::new();
+            for from in 0..donors {
+                for to in donors..bodies.len() {
+                    links.push(Connection::new(from, to, sill, 100., 0.));
+                }
+            }
+            let mut network = WaterNetwork::new(bodies, links);
+            let total = network.total_volume();
+            let level = total / network.bodies.len() as f64;
+            network.step();
+            assert!((network.total_volume() - total).abs() < 1e-10);
+            for body in network.bodies {
+                assert!(
+                    (body.level() - level).abs() < 1e-10,
+                    "{donors} to {receivers}: {body:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn delayed_reservoir_conserves_inflight_volume() {
         let a = Reservoir {
