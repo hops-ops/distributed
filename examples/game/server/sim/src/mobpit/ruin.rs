@@ -265,6 +265,9 @@ pub fn solids(plan: &Plan, standing: &[Piece], loose: &[Loose]) -> Vec<(Collider
 pub const EYES: f32 = 1.5;
 /// The furthest that somebody hits who looks down at what lies there (m).
 const DOWN: f32 = 2.2;
+/// How close together a blow feels for what is in the way (m). Nothing there is
+/// thinner: one voxel, less what [`solids`] takes off.
+const CLOSE: f32 = 0.8 * CELL;
 
 /// Somebody strikes with a blade or a fist.
 #[derive(Clone, Copy, Debug)]
@@ -317,18 +320,19 @@ pub fn lands(solids: &Colliders, strike: Strike) -> Option<Landing> {
         (false, _) => 1.4,
     };
     // Who steps up needs room for the head there.
-    let step = |far: f32| {
+    let step = |i: i32| {
+        let far = CLOSE * i as f32;
         let on = [at[0] + far * c, at[1] + far * s];
         solids.ground_below(on, at[2] + STONE_STEP + TOUCH, LAYER_PIECE)
     };
-    let up = [0.2, 0.4, 0.6].into_iter().filter_map(step);
+    let up = (0..=11).filter_map(step);
     let up = up.map(|g| g.height - at[2]).fold(0., f32::max);
-    // A little more than what is in the way, and no voxel of it slips between
-    // two of these.
-    let [low, high] = [STONE_STEP, up + TALL + TOUCH];
-    let rows = ((high - low) / CELL).ceil() as i32;
+    // A little more than what is in the way, to each side as well: a stone that
+    // a blow misses by a hair would stop its maker for good.
+    let [low, high, wide] = [STONE_STEP, up + TALL + TOUCH, SLIM + TOUCH];
+    let [rows, half] = [high - low, wide].map(|v| (v / CLOSE).ceil() as i32);
     let ups = (0..=rows).map(|i| low + (high - low) * i as f32 / rows as f32);
-    let sides = |up| (-5..=5).map(move |i| (up, 0.198 * SLIM * i as f32));
+    let sides = |up| (-half..=half).map(move |i| (up, wide * i as f32 / half as f32));
     std::iter::once(height)
         .chain(ups)
         .flat_map(sides)
@@ -546,6 +550,51 @@ mod tests {
         }
         assert_ne!(after[30], before, "it goes into the hole");
         assert!(after.iter().flatten().count() > 40);
+    }
+
+    /// Else its maker stays there for good, whatever they do.
+    #[test]
+    fn a_blow_meets_whatever_stops_a_body() {
+        let snap = |v| crate::arena::snap(super::super::POS, v);
+        let mut stops = 0;
+        for key in 0..15_000 {
+            let mut rolls = 0;
+            let mut roll = |lo: f32, hi: f32| {
+                rolls += 1;
+                lo + (hi - lo) * grid::unit(grid::mix(key, RUIN, rolls, 0))
+            };
+            // A stone somewhere, and one below it to step on. Many are as thin
+            // as they get.
+            let mut stones = Colliders::new();
+            for up in [[0., 2.1], [-0.3, 0.3]] {
+                let thin = [0.84, 0.84, 0.92].map(|v| v * CELL);
+                let size = thin.map(|v| if roll(0., 1.) < 0.3 { v } else { roll(v, 0.7) });
+                let lo = [roll(-0.8, 0.5), roll(-0.8, 0.5), roll(up[0], up[1])];
+                let hi: V3 = std::array::from_fn(|k| lo[k] + size[k]);
+                let stone = Collider::aabb([lo[0], lo[1]], [hi[0], hi[1]], hi[2]);
+                stones.push_with_base(stone.on_layers(LAYER_PIECE), lo[2]);
+            }
+            let [x, y] = [0; 2].map(|_| snap(roll(-0.2, 0.2)));
+            let (face, far) = (roll(-3.1, 3.1), roll(0.01, 0.12));
+            let to = (x + far * face.cos(), y + far * face.sin());
+            if !super::super::stones_block(&stones, (x, y), to, 0.) {
+                continue;
+            }
+            stops += 1;
+            for sword in [false, true] {
+                let strike = Strike {
+                    at: [x, y, 0.],
+                    face,
+                    pitch: None,
+                    cut: 1,
+                    sword,
+                };
+                let missed = || format!("{key}: {strike:?} {far} {stones:?}");
+                assert!(lands(&stones, strike).is_some(), "{}", missed());
+            }
+        }
+        println!("{stops} were stopped");
+        assert!(stops > 3_000);
     }
 
     #[test]
