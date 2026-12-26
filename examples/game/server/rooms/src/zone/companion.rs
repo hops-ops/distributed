@@ -12,6 +12,7 @@ const SPECIAL: u16 = 30 * 12;
 const TRAIT_LEVEL: u32 = 2;
 const FLIGHT: u8 = 30;
 const CONTACT: u8 = 15;
+const MANUAL_PRIORITY: u16 = 6;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, GameRecord)]
 pub(super) struct Bond {
@@ -156,6 +157,18 @@ fn step(p: &mut Player, mobs: &[Mob], ground: &Colliders, elapsed: u16) -> Optio
         return None;
     }
     let bonus = p.level.saturating_sub(1).min(12) as i32;
+    let special = request && bond.cooldown == 0;
+    // The ability button can still show ready when an automatic strike
+    // starts in the room. For the first 200 ms, a valid cast replaces it.
+    // Count skipped ticks too. Never queue a late cast or refund a hit.
+    if special
+        && bird.action == STRIKE
+        && u16::from(FLIGHT - bird.ticks).saturating_add(elapsed) <= MANUAL_PRIORITY
+        && (bond.kind != OWL || p.hp < PLAYER_HP)
+    {
+        bird.land();
+    }
+    let bond = &mut bird.bond;
     if bird.ticks > 0 {
         let before = bird.ticks;
         bird.ticks = before.saturating_sub(elapsed.min(255) as u8);
@@ -193,7 +206,6 @@ fn step(p: &mut Player, mobs: &[Mob], ground: &Colliders, elapsed: u16) -> Optio
         }
         return None;
     }
-    let special = request && bond.cooldown == 0;
     if special && bond.kind == OWL {
         if p.hp >= PLAYER_HP {
             return None;
@@ -424,6 +436,43 @@ mod tests {
                 u32::from(invalid.is_empty()),
                 "{invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn a_manual_cast_can_beat_a_just_launched_assist_but_never_hits_twice() {
+        for (kind, age, hp, action, damage, healing) in [
+            (OWL, 1, 60, MEND, 0, 18),
+            (HAWK, 6, 60, STOOP, 22, 0),
+            (OWL, 1, 100, STRIKE, 4, 0),
+            (OWL, 9, 60, STRIKE, 4, 0),
+            (HAWK, 18, 60, STRIKE, 6, 0),
+        ] {
+            let mut h = Hunt::new(1);
+            h.tick(order(kind.into()));
+            let room = h.room.zone_mut();
+            room.set_player_hp(h.player, hp);
+            room.players.get_mut(&h.player).unwrap().approach.provoke();
+            h.wait(age);
+            assert_eq!(h.room.zone().players[&h.player].pet.action, STRIKE);
+            let cast = h.tick(order(3));
+            assert_eq!(
+                cast.pet_flight as u8 >> 5,
+                action,
+                "bird {kind}, tick {age}"
+            );
+            assert_eq!(cast.pet_cd > 0, action != STRIKE);
+            h.wait(CONTACT - 1);
+            let player = h.room.zone_mut().players.get_mut(&h.player).unwrap();
+            // Isolate the ability from passive regeneration on the impact tick.
+            player.regen = 0;
+            let before = player.hp;
+            h.wait(1);
+            assert_eq!(h.room.zone().players[&h.player].hp, before + healing);
+            h.wait(FLIGHT - CONTACT);
+            let room = h.room.zone();
+            assert_eq!(room.mobs[0].hp, 60 - damage);
+            assert_eq!(room.players[&h.player].pet.action, 0);
         }
     }
 
