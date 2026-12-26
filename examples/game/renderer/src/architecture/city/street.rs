@@ -15,7 +15,7 @@ impl Shop<'_> {
             let start = self.m.positions.len();
             Recipe::Tree.emit(self.m, base, 0.317, Region::Meadow, seed);
             let away = self.point([x, 0.03, z - 1.]);
-            for v in self.m.positions[start..].chunks_exact_mut(3) {
+            for v in self.m.positions[start..].as_chunks_mut::<3>().0 {
                 let sag = ((v[1] - 1.75) * 0.28).clamp(0., 1.);
                 let size = 1. - sag * 0.48;
                 for k in [0, 2] {
@@ -115,7 +115,7 @@ impl Shop<'_> {
                 self.block([x, y, z], [0.083, 0.457, 0.679], OAK, Surface::Timber);
             }
             for h in [y + 0.046, y + 0.378] {
-                self.block([x, h, z - 0.318], [w, 0.063, 0.056], OAK, Surface::Timber);
+                self.block([x, h, z - 0.32], [w, 0.063, 0.056], OAK, Surface::Timber);
             }
             self.beam(
                 [x - w * 0.42, y + 0.082, z - 0.331],
@@ -499,7 +499,23 @@ impl Shop<'_> {
         }
     }
 
-    pub(super) fn rubble(&mut self, [x, y, z]: Point, span: f32, key: u32, collapse: bool) {
+    pub(super) fn rubble(&mut self, [x, y, z]: Point, span: f32, key: u32, side: Option<u8>) {
+        // A wall is already rotated to face the street. Restore its lot
+        // orientation to locate the actual decks and openings below it.
+        let mut floors = Vec::new();
+        if y > 0. {
+            let mut lot = self.b;
+            lot.turn = (lot.turn + 4 - side.unwrap_or(0)) % 4;
+            lot.parts(|kind, p| {
+                if matches!(kind, Part::Deck | Part::Gallery | Part::Stair)
+                    && p.top <= y + 0.01
+                    && self.state.damage.stands(p.member)
+                {
+                    floors.push(lot.world(p));
+                }
+            });
+        }
+        let collapse = side.is_none();
         let count = if collapse { 96 } else { 19 };
         let mut key = key;
         let mut draw = || {
@@ -509,6 +525,12 @@ impl Shop<'_> {
         for i in 0..count {
             let xx = x + span * (draw() - 0.5);
             let zz = z + (draw() - 0.5) * if collapse { 1.97 * self.b.depth } else { 1.73 };
+            let [u, v] = self.b.point(xx, zz);
+            let y = floors
+                .iter()
+                .filter(|p| (p.x0..=p.x1).contains(&u) && (p.y0..=p.y1).contains(&v))
+                .map(|p| p.top)
+                .fold(0_f32, f32::max);
             let w = if collapse {
                 0.35 + draw() * 0.85
             } else {

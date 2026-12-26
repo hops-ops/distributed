@@ -22,7 +22,78 @@ impl Shop<'_> {
             let [u, v] = if along_x { [x + t, z] } else { [x, z + t] };
             let w = if i == 0 || i == count { 0.105 } else { 0.041 };
             self.block([u, p.base, v], [w, p.top - p.base, w], c, Surface::Timber);
+            if i == 0 || i == count {
+                self.block([u, p.top, v], [0.15, 0.052, 0.15], OAK, Surface::Timber);
+                self.block(
+                    [u, p.top + 0.052, v],
+                    [0.09, 0.057, 0.09],
+                    GOLD,
+                    Surface::Metal,
+                );
+            }
         }
+        if !along_x {
+            self.landing_number(p);
+        }
+    }
+
+    // Brass numerals on enamel. The sign belongs to the landing rail so
+    // destroying a flight takes its wayfinding with it.
+    fn landing_number(&mut self, p: CitySolid) {
+        let level = city::level(p.member) + 1;
+        let letters = ["I", "II", "III", "IV", "V", "VI", "VII"][level as usize - 1];
+        let turn = self.b.turn;
+        let (x, z) = if self.b.trade == Trade::Hall {
+            self.b.turn = (turn + 1) % 4;
+            (p.y0 + 0.67, -0.5 * (p.x0 + p.x1))
+        } else {
+            self.b.turn = (turn + 3) % 4;
+            (-p.y1 + 0.67, 0.5 * (p.x0 + p.x1))
+        };
+        let h = p.base + 0.57;
+        self.block(
+            [x, h - 0.232, z],
+            [0.81, 0.464, 0.127],
+            GOLD,
+            Surface::Metal,
+        );
+        self.block(
+            [x, h - 0.207, z],
+            [0.763, 0.414, 0.138],
+            INK,
+            Surface::Metal,
+        );
+        for sign in [-1., 1.] {
+            let z = z + sign * 0.074;
+            for (i, glyph) in letters.bytes().enumerate() {
+                let u = x - sign * (i as f32 - 0.5 * (letters.len() - 1) as f32) * 0.187;
+                if glyph == b'V' {
+                    for arm in [-1., 1.] {
+                        self.beam(
+                            [u, h - 0.128, z],
+                            [u + arm * 0.068, h + 0.128, z],
+                            0.016,
+                            GOLD,
+                            Surface::Metal,
+                        );
+                    }
+                } else {
+                    for (offset, w, t) in [
+                        (-0.128, 0.102, 0.02),
+                        (0., 0.032, 0.256),
+                        (0.128, 0.102, 0.02),
+                    ] {
+                        self.block(
+                            [u, h + offset - t * 0.5, z],
+                            [w, t, 0.018],
+                            GOLD,
+                            Surface::Metal,
+                        );
+                    }
+                }
+            }
+        }
+        self.b.turn = turn;
     }
 
     pub(super) fn balustrade(&mut self, f: Flight) {
@@ -127,7 +198,7 @@ impl Shop<'_> {
                 (0., 0.078 * k, LAMP),
                 (0.057 * k, 0.126 * k, LAMP),
                 (0.273 * k, 0.144 * k, LAMP),
-                (0.318 * k, 0.094 * k, LAMP),
+                (0.32 * k, 0.094 * k, LAMP),
             ],
             6,
             0.,
@@ -288,13 +359,13 @@ impl Shop<'_> {
                 );
             }
         } else {
-            for i in 0..3 {
+            for (i, &dye) in DYES.iter().enumerate().take(3) {
                 let a = x + i as f32 * 0.026;
                 let y = p.top + i as f32 * 0.067;
                 self.block(
                     [a, y, z - 0.37],
                     [0.402, 0.068, 0.312],
-                    DYES[i],
+                    dye,
                     Surface::Fabric,
                 );
                 self.block(

@@ -2,10 +2,6 @@
 // coordinates in metres or the charts in architecture/city.rs.
 const CITY:i32=128;
 
-fn city_line(d:f32,width:f32,aa:f32)->f32 {
-    return 1.-smoothstep(width-aa,width+aa,abs(d));
-}
-
 fn city_box(p:vec2<f32>,wh:vec2<f32>,aa:f32)->f32 {
     let d=abs(p)-wh;
     return 1.-smoothstep(-aa,aa,max(d.x,d.y));
@@ -61,8 +57,8 @@ fn city_fracture(p:vec2<f32>,seed:f32,aa:f32)->f32 {
 }
 
 fn city_wall(face:vec2<f32>,code:i32,aa:f32,stone:vec3<f32>,pigment:vec3<f32>,at:vec3<f32>,normal:vec3<f32>,view:vec3<f32>)->vec4<f32>{
-    let chart=abs(face);
     let role=code&7;
+    let chart=city_chart(face,role);
     let grade=code>>3;
     let uv=vec2((chart.x%2.)-.5,chart.y);
     let key=magma_hash(vec2(floor(chart.x*.5),31.));
@@ -79,16 +75,11 @@ fn city_wall(face:vec2<f32>,code:i32,aa:f32,stone:vec3<f32>,pigment:vec3<f32>,at
     let lime=select(.0,.68,plaster);
     let stonework=mix(stone,pigment,.61)*(.83+.27*weather)*mix(.79+.31*block.x,1.,lime);
     var wall=mix(stonework,vec3(.34,.284,.223),mortar*(1.-lime)*.79);
-    let w=select(select(.265,.305,hall),.405,shop);
-    let sill=select(select(.245,.16,hall),.23,shop);
-    let top=select(select(.818,.89,hall),.85,shop);
-    let p=vec2(uv.x,(uv.y-sill)/(top-sill));
-    let r=abs(p.x)/w;
-    let arch=hall || (!shop && chart.x>=256.);
-    let radius=select(0.,w,arch);
-    let arc=length(vec2(p.x,max(0.,p.y-(1.-radius))))-w;
-    let straight=max(abs(p.x)-w,(p.y-1.)*.7);
-    let cut=max(-p.y*.7,select(straight,arc,arch));
+    let sash=city_sash(chart,role,aa);
+    let cut=sash.cut;
+    let p=sash.p;
+    let r=sash.r;
+    let frame=sash.frame;
     let pane=select(1.-smoothstep(-aa,aa,cut),0.,solid);
     if face.x<0. && pane>.5 {discard;}
     let trim=select(city_line(cut-.027,.029,aa),0.,solid);
@@ -97,10 +88,6 @@ fn city_wall(face:vec2<f32>,code:i32,aa:f32,stone:vec3<f32>,pigment:vec3<f32>,at
     wall*=shade*(.96+.04*weather);
     let rim=select(vec3(.64,.519,.39),vec3(.109,.061,.036),shop);
     wall=mix(wall,rim*(.88+.11*block.y),trim);
-    let xbars=select(select(2.,4.,hall),5.,shop);
-    let bars=city_line(fract((p.x/w+.999)*.5*xbars+.5)-.5,.041,aa*xbars);
-    let horiz=city_line(fract(p.y*select(3.,5.,hall)+.5)-.5,.038,aa*5.);
-    let frame=max(max(bars,horiz),city_line(cut,.021,aa));
     let occupancy=smoothstep(.26,.51,key.x+.13*select(0.,1.,shop));
     let light=occupancy*(1.-.89*climate.sun.w);
     // Day glass catches the sky above the roofline across the street.

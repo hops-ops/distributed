@@ -175,7 +175,7 @@ impl Shop<'_> {
                 self.breach(p, side, a, b, z);
             }
             if !door {
-                self.rubble([x, h, z + 0.08], w, u32::from(p.member), false);
+                self.rubble([x, h, z + 0.08], w, u32::from(p.member), Some(side));
             }
             self.b.turn = turn;
             return;
@@ -423,7 +423,7 @@ impl Shop<'_> {
         });
         for l in 0..=b.floors {
             if !b.standing(damage, l) {
-                self.rubble([0., b.floor(l), 0.], b.width * 1.86, b.key, true);
+                self.rubble([0., b.floor(l), 0.], b.width * 1.86, b.key, None);
                 break;
             }
             if near {
@@ -537,14 +537,22 @@ pub(crate) fn charts(m: &Architecture, tags: &[u8], uv: &mut [f32], near: bool) 
         // Wall faces come in exterior/interior pairs at high detail.
         // Reverse the interior chart and mark it with a negative u so
         // its plaster opening won't draw a second set of glazing bars.
-        let paired = near && tag < BAYS + RUNNER && tag & 7 <= LIME;
-        let chart = if paired && inside {
+        let wall = tag < BAYS + RUNNER && tag & 7 <= LIME;
+        let paired = near && wall;
+        let mut chart = if paired && inside {
             [-u - 1., 0., -u - 1., 1., -u, 1., -u, 0.]
         } else if tag == BAYS + RUNNER && a[1] == c[1] {
             [u, 0., u + 1., 0., u + 1., 1., u, 1.]
         } else {
             [u, 0., u, 1., u + 1., 1., u + 1., 0.]
         };
+        // The depth pass only has UVs. Put each wall profile in a
+        // separate strip above the metre-scale charts of ordinary meshes.
+        if wall {
+            for v in chart.iter_mut().skip(1).step_by(2) {
+                *v += 128. + 2. * f32::from(tag & 7);
+            }
+        }
         inside ^= paired;
         uv[i * 2..i * 2 + 8].copy_from_slice(&chart);
         i += 4;
@@ -571,7 +579,12 @@ mod tests {
         for (i, &tag) in tags.iter().enumerate() {
             if (BAYS..STREET).contains(&tag) && !matches!(tag & 7, BOARDS | TILES) {
                 assert_eq!(uv[2 * i].fract(), 0.);
-                assert!(matches!(uv[2 * i + 1], 0.0 | 1.0));
+                let v = if tag < BAYS + RUNNER && tag & 7 <= LIME {
+                    uv[2 * i + 1] - 128. - 2. * f32::from(tag & 7)
+                } else {
+                    uv[2 * i + 1]
+                };
+                assert!(matches!(v, 0.0 | 1.0));
             }
         }
         (mesh, tags)
@@ -610,7 +623,7 @@ mod tests {
                         .step_by(4)
                         .map(|i| uv[2 * i])
                         .collect::<Vec<_>>();
-                    for pair in windows.chunks_exact(2) {
+                    for pair in windows.as_chunks::<2>().0 {
                         assert_eq!(pair[0], -pair[1] - 1., "glazing differs across the wall");
                     }
                 }
@@ -620,6 +633,35 @@ mod tests {
                 assert_eq!(tags.contains(&(BAYS + STOCK)), near);
             }
         }
+    }
+
+    #[test]
+    fn debris_stops_on_the_surviving_floor_below_a_broken_deck() {
+        let lots = city::buildings(DEFAULT_SEED, (20, -60));
+        let b = *lots.iter().find(|b| b.trade == Trade::Hall).unwrap();
+        let mut state = State {
+            near: true,
+            ..Default::default()
+        };
+        let [x, z] = b.center;
+        for _ in 0..3 {
+            assert!(state.damage.strike(&lots, [x, z, b.floor(2) - 0.08], 2));
+        }
+        let mut m = Architecture::default();
+        Shop {
+            b,
+            m: &mut m,
+            state: &state,
+            dye: COPPER,
+            wall: STONE,
+            finish: &mut |_, _| {},
+        }
+        .rubble([0., b.floor(2), 0.], b.width * 1.86, b.key, None);
+        let heights = m.positions.iter().skip(1).step_by(3).copied();
+        assert!(heights.clone().any(|h| h > b.floor(1)));
+        assert!(heights.clone().all(|h| h < b.floor(1) + 0.5));
+        // Some fragments fall on through the open stairwell.
+        assert!(heights.into_iter().any(|h| h < b.floor(1) - 0.5));
     }
 
     #[test]
