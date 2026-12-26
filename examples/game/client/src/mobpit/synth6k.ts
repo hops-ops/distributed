@@ -4,7 +4,9 @@
  * match the renderer device, then releases compute scratch. WebGL2 / missing
  * WebGPU leaves the procedural materials untouched.
  */
-import { createGelatinSynth6k, decodeS6k } from './synth6k-runtime.ts';
+import {
+	createGelatinSynth6k, decodeS6k, type S6kBakedMaterial
+} from '../../vendor/synth-6k/src/gelatin-synth6k.js';
 
 const ROOT = '/synth6k/presets/';
 const SIDE = 512;
@@ -31,30 +33,6 @@ export type Synth6kTarget = {
 	setSynth6k(data: Uint8Array): void;
 	setSynth6kEnabled(on: boolean): void;
 	synth6kStats(): string;
-};
-
-type GpuNav = Navigator & {
-	gpu?: {
-		requestAdapter(opts?: { powerPreference?: string }): Promise<GpuAdapterLike | null>;
-	};
-};
-
-type GpuAdapterLike = {
-	features: { has(name: string): boolean };
-	requestDevice(desc?: { requiredFeatures?: string[] }): Promise<GpuDeviceLike>;
-};
-
-type GpuDeviceLike = {
-	features: { has(name: string): boolean };
-	destroy(): void;
-	lost: Promise<unknown>;
-};
-
-type Baked = {
-	bakeMs: number;
-	readMipRGBA8(which: 0 | 1): Promise<Uint8Array>;
-	readMipRawBytes(which: 0 | 1): Promise<Uint8Array>;
-	destroy(): void;
 };
 
 const TERRAIN: { layer: number; file: string }[] = [
@@ -115,15 +93,15 @@ async function fetchPreset(file: string, signal: AbortSignal): Promise<Uint8Arra
 	return new Uint8Array(await response.arrayBuffer());
 }
 
-async function bakeDevice(): Promise<GpuDeviceLike | undefined> {
+async function bakeDevice(): Promise<GPUDevice | undefined> {
 	// Bake on a helper device. The renderer treats any uncaptured error on its
 	// own device as fatal and falls back to Babylon.
-	const gpu = (navigator as GpuNav).gpu;
+	const gpu = navigator.gpu;
 	if (!gpu) return undefined;
 	const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' })
 		?? await gpu.requestAdapter();
 	if (!adapter) return undefined;
-	const requiredFeatures: string[] = [];
+	const requiredFeatures: GPUFeatureName[] = [];
 	if (adapter.features.has('texture-compression-bc')) requiredFeatures.push('texture-compression-bc');
 	if (adapter.features.has('texture-compression-astc')) requiredFeatures.push('texture-compression-astc');
 	return adapter.requestDevice({ requiredFeatures });
@@ -140,7 +118,7 @@ function packHeader(side: number, format: number, bytes: number): Uint8Array {
 	return out;
 }
 
-async function readMap(baked: Baked, which: 0 | 1, format: number): Promise<Uint8Array> {
+async function readMap(baked: S6kBakedMaterial, which: 0 | 1, format: number): Promise<Uint8Array> {
 	if (format === 0) return baked.readMipRGBA8(which);
 	return baked.readMipRawBytes(which);
 }
@@ -152,16 +130,16 @@ export async function installSynth6k(
 	const started = performance.now();
 	if (signal.aborted) return last;
 	publish(fallbackTelemetry('baking'));
-	if (typeof navigator === 'undefined' || !(navigator as GpuNav).gpu) {
+	if (typeof navigator === 'undefined' || !navigator.gpu) {
 		return publish(fallbackTelemetry('WebGPU unavailable'));
 	}
-	let owned: GpuDeviceLike | undefined;
+	let owned: GPUDevice | undefined;
 	try {
 		const wanted = view.synth6kFormat();
 		owned = await bakeDevice();
 		signal.throwIfAborted();
 		if (!owned) return publish(fallbackTelemetry('No WebGPU adapter'));
-		const s6k = createGelatinSynth6k(owned as never);
+		const s6k = createGelatinSynth6k(owned);
 		// The renderer may have requested fewer features than the baking
 		// adapter. Always encode and report the format of the destination.
 		const bakerCompression = { bc7: s6k.supportsBC, astc: s6k.supportsASTC };
@@ -190,8 +168,8 @@ export async function installSynth6k(
 				size: SIDE,
 				format: uploadBake,
 				generateMips: false,
-				antiRepeat: antiRepeat ? { enabled: true, uvRepeat: 4, seed: 11 } : null
-			}) as Baked;
+				antiRepeat: antiRepeat ? { uvRepeat: 4, seed: 11 } : null
+			});
 			try {
 				signal.throwIfAborted();
 				bakeMs += baked.bakeMs;
