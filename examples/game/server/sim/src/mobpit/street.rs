@@ -508,7 +508,8 @@ impl RoomMovement {
         // road speed through a rolling turn, including the lateral motion
         // of the body centre about the rear contact patch.
         let speed = length(state.vx, state.vy).copysign(state.vx * fx + state.vy * fy);
-        let opposed = speed * throttle < -0.05;
+        let opposed = speed.abs() > 0.05 && speed * throttle < 0.;
+        let pressure = throttle.abs();
         let slowing = brake || hand || opposed;
         let target = if slowing {
             0.
@@ -520,15 +521,18 @@ impl RoomMovement {
         let coasting = target.abs() < 0.01 || speed.abs() > target.abs();
         let rate = if hand {
             0.69 * s.brakes
-        } else if slowing {
+        } else if brake {
             s.brakes
+        } else if opposed {
+            s.brakes * pressure
         } else if coasting {
             s.drag + speed * speed * 0.0036
         } else if throttle < 0. {
-            s.pull.min(2.7)
+            pressure * s.pull.min(2.7)
         } else {
-            s.pull * (1. - 0.62 * (speed / s.speed).powi(2)).max(0.1)
+            pressure * s.pull * (1. - 0.62 * (speed / s.speed).powi(2)).max(0.1)
         };
+        let initial_speed = speed.abs();
         let speed = approach(speed, target, rate * DT);
         // A/D (positive stick right) turn the front wheel, never the camera.
         // The wheel eases to lock and self-centres. Speed progressively
@@ -564,7 +568,11 @@ impl RoomMovement {
         };
         let cos = (1. - sin * sin).max(0.).sqrt();
         let (u, w) = (fx * cos - fy * sin, fy * cos + fx * sin);
-        let lateral = state.vy * u - state.vx * w;
+        // Deceleration scales the entire velocity vector before tyre
+        // grip bends it. Keeping full lateral speed under braking could
+        // push the vehicle outwards even on an initially straight path.
+        let retained = (speed.abs() / initial_speed.max(0.001)).min(1.);
+        let lateral = (state.vy * u - state.vx * w) * retained;
         let grip = if hand { s.grip * 0.19 } else { available };
         let slip = approach(lateral, 0., grip * DT).clamp(-speed.abs(), speed.abs());
         let motion = (speed * speed - slip * slip).max(0.).sqrt().copysign(speed);

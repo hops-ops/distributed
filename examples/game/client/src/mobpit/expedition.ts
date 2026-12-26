@@ -116,6 +116,10 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 	const speed = panel.querySelector('output')!;
 	const gear = panel.querySelector('span')!;
 	const needle = panel.querySelector('i')!;
+	const keys = panel.querySelectorAll('.wheel-keys b');
+	const keyboard = Array.from(keys, b => b.textContent);
+	const controller = ['RT LT', 'Left stick', 'X', 'B'];
+	let padHints = false;
 	const handbrake = panel.querySelector<HTMLElement>('.wheel-keys > :last-child')!;
 	const dive = layer.querySelector<HTMLButtonElement>('.field-dive')!;
 	const bearing = layer.querySelector<HTMLElement>('.field-bearing')!;
@@ -210,7 +214,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 			return result;
 		},
 		read() { return info; },
-		refresh(view: Scene, rendered: readonly RenderedEntity[], me: Player | undefined, now: number) {
+		refresh(view: Scene, rendered: readonly RenderedEntity[], me: Player | undefined, now: number, usingPad: boolean) {
 			if (me === undefined) {
 				panel.hidden = true;
 				seeds.update(undefined, '', true);
@@ -270,6 +274,10 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 				const metres = Math.hypot(me.vx ?? 0, me.vy ?? 0);
 				panel.hidden = !driving;
 				if (driving) {
+					if (padHints !== usingPad) {
+						padHints = usingPad;
+						keys.forEach((b, i) => { b.textContent = (usingPad ? controller : keyboard)[i]; });
+					}
 					const angle = (((me.drive ?? 0) >>> 8) & 16383) * Math.PI / 8192;
 					const forward = Math.cos(angle) * (me.vx ?? 0) + Math.sin(angle) * (me.vy ?? 0);
 					const push = skates || ride === 'Skateboard';
@@ -301,9 +309,10 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 					gauge.style.transform = 'scaleX(' + info.heat.toFixed(3) + ')';
 				}
 				use.hidden = !action || me.dead || info.mode === 2;
-				use.textContent = action.replace('X  Dive    F  Board skiff', 'F  Board skiff');
+				action = action.replace('X  Dive    F  Board skiff', 'F  Board skiff');
+				use.disabled = !action.startsWith('F ') && info.mode !== 4;
+				use.textContent = ride && usingPad ? action.replace(/^F /, 'Y ') : action;
 				if (target !== 'tree' && info.orchard && action.includes('figs')) use.textContent += ' · ' + info.orchard;
-				use.disabled = !use.textContent.startsWith('F ') && info.mode !== 4;
 				dive.hidden = info.depth <= PIT_WORLD.diveDepthMm / 1000 || me.dead || info.mode === 3 || info.mode === 4;
 				dive.textContent = info.mode === 2 ? 'Release X to surface' : 'X  Hold to dive';
 				depth.hidden = info.depth < 0.15 || me.dead;

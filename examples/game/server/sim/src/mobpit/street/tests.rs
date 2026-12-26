@@ -169,6 +169,52 @@ fn steering_is_speed_dependent_and_does_not_use_look_or_spin_in_place() {
 }
 
 #[test]
+fn independent_pedals_meter_power_and_brake_force_while_turning() {
+    let mut room = RoomMovement::new(CENTRE);
+    room.restore_parking(&[FORMAT]);
+    for v in bays(&CENTRE) {
+        let start = PitState {
+            travel: WHEELS,
+            drive: Drive::new(v.drive.id(), 0., 0.).0,
+            ..Default::default()
+        };
+        for direction in [-1i8, 1] {
+            let step = |speed, axis: i8| {
+                room.step(
+                    PitState { vx: speed, ..start },
+                    controls(0, axis * direction, 0),
+                )
+                .vx * f32::from(direction)
+            };
+            let soft = step(0., 32);
+            let full = step(0., 127);
+            assert!(
+                0. < soft && soft < full * 0.5,
+                "{:?}: {soft} {full}",
+                v.drive.kind()
+            );
+            let speed = f32::from(direction) * 1.1;
+            assert!(step(speed, -32) > step(speed, -127));
+        }
+    }
+    // Removing kinetic energy from the forward component alone could
+    // push the velocity to the outside of a handbrake turn.
+    for sign in [-1i8, 1] {
+        let mut s = PitState {
+            vx: 13.4,
+            x: -9.,
+            drive: 121,
+            travel: WHEELS,
+            ..Default::default()
+        };
+        for _ in 0..17 {
+            s = room.step(s, controls(-127 * sign, 0, PitInput::DASH));
+            assert!(s.vy * f32::from(sign) > 0., "{s:?}");
+        }
+    }
+}
+
+#[test]
 fn emergency_braking_spends_speed_and_only_rear_lock_breaks_traction() {
     let mut room = RoomMovement::new(CENTRE);
     room.restore_parking(&[FORMAT]);

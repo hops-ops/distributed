@@ -283,8 +283,8 @@ The atlas thumbnail comes from the running demo.
 
 Open **M** at the market. Point or tap to identify a building or a parked
 ride. Amber marks cars and trucks. Mint marks the lighter rides. The map
-shows the live inventory in rooms you can see. These are the starting bays
-before anyone has moved a vehicle.
+shows the live inventory in rooms you can see. On the default seed there
+are 122 rides across the district. All seven kinds start at the market.
 
 | From the market crossroads | Where to look |
 |---|---|
@@ -299,6 +299,11 @@ push. Release to coast. Hold **S** to slow down and reverse. Steer with
 the chase camera and the driver's view. Hold **Space** to brake. The car
 and truck also have a handbrake on **E** or **Shift**. Stop fully inside
 a block and tap **F** to park. Anyone can take the ride from its new spot.
+
+On a standard gamepad, use **Y / Triangle** to get on or off and steer
+with the left stick. Squeeze **RT** for power or **LT** to brake and
+reverse. **X / Square** applies the brakes and **B / Circle** pulls the
+handbrake. Sliding rear tyres leave marks that fade over 14 seconds.
 
 For a first drive, take the red car north through one block. Brake before
 the next crossing and turn left at low speed. Take a wide turn in the

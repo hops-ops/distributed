@@ -500,7 +500,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host ? undefined : 'WASD move · F use or ride · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation.',
+		hint: host ? undefined : 'WASD move · F use or ride · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. Y boards or parks a ride. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
 		client,
 		...hudOptions
 	});
@@ -791,10 +791,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	);
 
 	const sendCommandFrame = (): void => {
-		const sample = sampler.sample();
-		const travel = living?.sample();
-		if (sample.fire) fireQueued = true;
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
+		const sample = sampler.sample(body.drive ? 'drive' : 'move');
+		const travel = living?.sample();
+		if (sample.fire && !sample.interact) fireQueued = true;
 		// Drivers send steering and pedal axes in chassis space. Rotating
 		// the camera to check a cross street must leave the tyres alone.
 		const move = body.drive ? sample : cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
@@ -1056,7 +1056,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		// Movement follows the network clock even when a frame takes over 50 ms.
 		// Water contacts need the actual interval between these actor samples.
 		view.sync(JSON.stringify(drawn), elapsedMs);
-		living?.refresh(view, rendered, me, now);
+		living?.refresh(view, rendered, me, now, sampler.usingPad);
 		stones.refresh(view, rendered, now, here);
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
 		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);

@@ -2,7 +2,8 @@
  * Keyboard + gamepad sampling.
  *
  * `InputSampler.sample()` returns a stick in [-1, 1]² (+x right, +y forward,
- * length ≤ 1) and named buttons. The SDK's `InputPacer` turns render frames
+ * length ≤ 1) and named buttons. With `drive`, steering and pedals are
+ * independent axes. The SDK's `InputPacer` turns render frames
  * into command frames at the server tick rate: each command frame is one
  * input the server simulates for exactly one tick (`InputCredits`), which is
  * what makes client prediction line up with the authoritative simulation.
@@ -21,6 +22,8 @@ export type Sample = Readonly<{
 	jump: boolean;
 	/** Fire (ranged): gamepad RT, held. Keyboard / mouse firing is per game. */
 	fire: boolean;
+	/** Interact on the standard gamepad's Y / Triangle button. */
+	interact: boolean;
 }>;
 
 const UP = ['KeyW', 'ArrowUp'];
@@ -37,6 +40,7 @@ export class InputSampler {
 	readonly #taps = new Set<string>();
 	readonly #melee: boolean;
 	#blurred = false;
+	#usingPad = false;
 	readonly #dispose: () => void;
 
 	readonly #blocked?: () => boolean;
@@ -48,6 +52,7 @@ export class InputSampler {
 			if (blocked?.() || isTyping(e)) return;
 			if ([...UP, ...DOWN, ...LEFT, ...RIGHT, 'Space'].includes(e.code)) e.preventDefault();
 			if (e.repeat) return;
+			this.#usingPad = false;
 			this.#down.add(e.code);
 			// Remember presses shorter than a command frame, including the
 			// direction of a quick dodge. Never replay them after a pause.
@@ -77,25 +82,46 @@ export class InputSampler {
 		return codes.some((c) => this.#down.has(c) || this.#taps.has(c));
 	}
 
-	sample(): Sample {
+	/** Keep hints on the last device used, even between button presses. */
+	get usingPad(): boolean { return this.#usingPad; }
+
+	sample(mode: 'move' | 'drive' = 'move'): Sample {
+		const driving = mode === 'drive';
 		if (this.#blocked?.()) {
 			this.#clear();
-			return { x: 0, y: 0, action: false, guard: false, alt: false, jump: false, fire: false };
+			return { x: 0, y: 0, action: false, guard: false, alt: false, jump: false, fire: false, interact: false };
 		}
 		let x = (this.#any(RIGHT) ? 1 : 0) - (this.#any(LEFT) ? 1 : 0);
 		let y = (this.#any(UP) ? 1 : 0) - (this.#any(DOWN) ? 1 : 0);
 		const shift = this.#any(GUARD);
 		let action = this.#any(['Space']) || (!this.#melee && shift);
-		let guard = this.#melee && shift;
-		let alt = this.#melee ? this.#any(['KeyE']) : this.#any(ALT);
+		let guard = this.#melee && shift && !driving;
+		let alt = this.#melee ? this.#any(['KeyE']) || (driving && shift) : this.#any(ALT);
 		let jump = this.#any(JUMP);
 		this.#taps.clear();
 		let fire = false;
+		let interact = false;
 		const pad = this.#blurred ? undefined : firstGamepad();
+		if (pad?.mapping !== 'standard') this.#usingPad = false;
 		if (pad !== undefined) {
 			const gx = pad.axes[0] ?? 0;
 			const gy = -(pad.axes[1] ?? 0);
-			if (Math.hypot(gx, gy) > DEADZONE) {
+			const standard = pad.mapping === 'standard';
+			const throttle = pad.buttons[7]?.value ?? 0;
+			const brake = pad.buttons[6]?.value ?? 0;
+			const stick = Math.hypot(gx, gy) > DEADZONE;
+			interact = standard && !!pad.buttons[3]?.pressed;
+			if (standard && (stick || interact || pad.buttons[2]?.pressed || pad.buttons[1]?.pressed ||
+				brake > 0.05 || throttle > 0.05)) {
+				this.#usingPad = true;
+			}
+			if (driving && standard) {
+				// A diagonal turn must not apply throttle. Give the brake
+				// priority if both triggers are squeezed.
+				if (Math.abs(gx) > DEADZONE) x = gx;
+				if (brake > 0.05) y = -brake;
+				else if (throttle > 0.05) y = throttle;
+			} else if (stick) {
 				x = gx;
 				y = gy;
 			}
@@ -104,15 +130,15 @@ export class InputSampler {
 			action ||= pad.buttons[2]?.pressed === true || pad.buttons[5]?.pressed === true;
 			alt ||= pad.buttons[1]?.pressed === true || pad.buttons[4]?.pressed === true;
 			jump ||= pad.buttons[0]?.pressed === true;
-			guard ||= this.#melee && pad.mapping === 'standard' && (pad.buttons[6]?.value ?? 0) > 0.5;
-			fire = (pad.buttons[7]?.value ?? 0) > 0.5;
+			guard ||= !driving && this.#melee && standard && brake > 0.5;
+			fire = !driving && throttle > 0.5;
 		}
 		const length = Math.hypot(x, y);
-		if (length > 1) {
+		if (!driving && length > 1) {
 			x /= length;
 			y /= length;
 		}
-		return { x, y, action, guard, alt, jump, fire };
+		return { x, y, action, guard, alt, jump, fire, interact };
 	}
 
 	dispose(): void {

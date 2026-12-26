@@ -132,3 +132,41 @@ test('every other market ride accelerates, brakes and returns to the street', { 
 		await h.stop();
 	}
 });
+
+test('standard pad meters throttle while steering, reverses and parks on the server', { timeout: 75_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await enter(h, 'Pedals');
+		await walk(page, 3.51, 8.68);
+		await page.waitForFunction(() => window.mobpit.renderer.streetRide() === 'Car');
+		const pad = (steer, pressed) => page.evaluate(([steer, pressed]) => {
+			const buttons = Array.from({ length: 17 }, (_, i) => ({
+				pressed: (pressed[i] ?? 0) > 0.5, value: pressed[i] ?? 0
+			}));
+			const pad = { index: 0, id: 'test', connected: true, mapping: 'standard', axes: [steer, 0, 0, 0], buttons };
+			Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] });
+		}, [steer, pressed]);
+		await pad(0, { 3: 1 });
+		await expectDriver(page, 121);
+		await page.locator('.wheel-keys').filter({ hasText: 'RT LT' }).waitFor();
+		await pad(-0.31, { 7: 0.55 });
+		await page.waitForFunction(() => {
+			const p = window.mobpit.client.predictor.authoritative();
+			return p?.vy > 1.25 && p.vx < -0.08 && ((p.drive << 3) >> 25) > 12;
+		});
+		await pad(0, { 6: 0.85 });
+		await page.waitForFunction(() => window.mobpit.client.predictor.authoritative()?.vy < -0.5);
+		await pad(0, { 2: 1 });
+		await page.waitForFunction(() => {
+			const p = window.mobpit.client.predictor.authoritative();
+			return p?.drive && Math.hypot(p.vx, p.vy) < 0.1 && (p.drive & (1 << 29));
+		});
+		await page.locator('.field-use').filter({ hasText: 'Y Get out' }).waitFor();
+		await pad(0, { 3: 1 });
+		await page.waitForFunction(() => window.mobpit.client.predictor.authoritative()?.drive === 0);
+		await pad(0, {});
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
