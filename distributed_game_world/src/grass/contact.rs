@@ -41,6 +41,9 @@ impl Cell {
 pub struct Imprint {
     cells: Vec<Cell>,
     pixels: Vec<u32>,
+    // Each row holds its first and one-past-last recovering texel. Keep
+    // unquantized marks active even when they already pack to zero.
+    spans: [(usize, usize); SIZE],
     previous: Vec<Contact>,
     current: Vec<Contact>,
     corner: [f32; 2],
@@ -53,6 +56,7 @@ impl Default for Imprint {
         Self {
             cells: vec![Cell::default(); COUNT],
             pixels: vec![0; COUNT],
+            spans: [(SIZE, 0); SIZE],
             previous: Vec::with_capacity(MAX_TRACKS),
             current: Vec::with_capacity(MAX_TRACKS),
             corner: [0.0; 2],
@@ -68,6 +72,7 @@ impl Imprint {
     pub fn clear(&mut self) {
         self.cells.fill(Cell::default());
         self.pixels.fill(0);
+        self.spans.fill((SIZE, 0));
         self.previous.clear();
         self.current.clear();
         self.initialized = false;
@@ -124,8 +129,12 @@ impl Imprint {
             changed |= self.scroll(offset);
         }
 
-        for cell in &mut self.cells {
-            cell.recover(dt / RECOVERY_SECONDS);
+        for (row, &(lo, hi)) in self.cells.chunks_exact_mut(SIZE).zip(&self.spans) {
+            if lo < hi {
+                for cell in &mut row[lo..hi] {
+                    cell.recover(dt / RECOVERY_SECONDS);
+                }
+            }
         }
         for body in bodies {
             if !body.position.iter().all(|v| v.is_finite())
@@ -155,11 +164,23 @@ impl Imprint {
         std::mem::swap(&mut self.previous, &mut self.current);
         self.current.clear();
 
-        for (cell, pixel) in self.cells.iter().zip(&mut self.pixels) {
-            let packed = if cell.flatten > 0. { cell.packed() } else { 0 };
-            if *pixel != packed {
-                *pixel = packed;
-                changed = true;
+        for (z, span) in self.spans.iter_mut().enumerate() {
+            let (lo, hi) = *span;
+            *span = (SIZE, 0);
+            for x in lo..hi {
+                let i = z * SIZE + x;
+                let cell = self.cells[i];
+                let packed = if cell.flatten > 0. {
+                    span.0 = span.0.min(x);
+                    span.1 = x + 1;
+                    cell.packed()
+                } else {
+                    0
+                };
+                if self.pixels[i] != packed {
+                    self.pixels[i] = packed;
+                    changed = true;
+                }
             }
         }
         changed
@@ -171,8 +192,11 @@ impl Imprint {
         }
         self.corner[0] += dx as f32 * STEP;
         self.corner[1] += dz as f32 * STEP;
+        // The whole texture moves. Repack only the retained spans below.
+        self.pixels.fill(0);
         if dx.unsigned_abs() >= SIZE as u32 || dz.unsigned_abs() >= SIZE as u32 {
             self.cells.fill(Cell::default());
+            self.spans.fill((SIZE, 0));
             return true;
         }
 
@@ -189,8 +213,13 @@ impl Imprint {
             let src = (src_z + row) * SIZE + src_x;
             let dst = (dst_z + row) * SIZE + dst_x;
             self.cells.copy_within(src..src + width, dst);
+            let shift = |x: usize| x.saturating_sub(src_x).min(width) + dst_x;
+            let (lo, hi) = self.spans[src_z + row];
+            self.spans[dst_z + row] = (shift(lo), shift(hi));
         }
 
+        self.spans[..dst_z].fill((SIZE, 0));
+        self.spans[dst_z + height..].fill((SIZE, 0));
         self.cells[..dst_z * SIZE].fill(Cell::default());
         self.cells[(dst_z + height) * SIZE..].fill(Cell::default());
         for row in dst_z..dst_z + height {
@@ -212,7 +241,13 @@ impl Imprint {
         let hi: [usize; 2] = std::array::from_fn(|axis| {
             (extent(axis, start[axis].max(end[axis]) + radius).floor() as usize + 1).min(SIZE)
         });
+        if lo[0] >= hi[0] {
+            return;
+        }
         for z in lo[1]..hi[1] {
+            let span = &mut self.spans[z];
+            span.0 = span.0.min(lo[0]);
+            span.1 = span.1.max(hi[0]);
             for x in lo[0]..hi[0] {
                 let point = [
                     self.corner[0] + x as f32 * STEP,
@@ -355,6 +390,28 @@ mod tests {
         assert!(map.advance(delta, &[body(1, delta[0] + 1.0, delta[1])], 0.15));
         assert_eq!(flatten(at(&map, delta[0], delta[1])), 127);
         assert!(flatten(at(&map, delta[0] - 1.0, delta[1])) > 0);
+    }
+
+    #[test]
+    fn moving_spans_match_full_texture_recovery_at_every_edge() {
+        let mut map = Imprint::default();
+        let mut dense = Imprint::default();
+        for frame in 0..150 {
+            let t = frame as f32 * 0.12;
+            let focus = [4. * t.sin(), 3. * t.cos()];
+            let bodies = [
+                body(1, 5., -5.),
+                body(2, -5., 5.),
+                body(3, t.sin(), t.cos()),
+            ];
+            let bodies = if frame < 100 { &bodies[..] } else { &[] };
+            dense.spans.fill((0, SIZE));
+            let reference = dense.advance(focus, bodies, 0.04);
+            assert_eq!(map.advance(focus, bodies, 0.04), reference, "frame {frame}");
+            assert_eq!(map.pixels(), dense.pixels(), "frame {frame}");
+        }
+        assert!(map.spans.iter().all(|&(lo, hi)| lo >= hi));
+        assert!(map.pixels().iter().all(|&pixel| pixel == 0));
     }
 
     #[test]

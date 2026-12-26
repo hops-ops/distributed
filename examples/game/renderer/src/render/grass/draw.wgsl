@@ -33,8 +33,7 @@ fn grass_chaff(p:vec3<f32>,light:f32,blade:Blade,axis:vec3<f32>,size:f32)->vec3<
 // The spike is instanced along the tangent of its parent stem. Its position
 // follows even a completely flattened footprint without a second wind solve.
 fn grass_spike(p:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
-    let blade = blades[vertex_instance_index*64u];
-    if blade.root.w>=0. {return vec3(0.);}
+    let blade = blades[arrayLength(&blades)-1u-vertex_instance_index];
     let end = blade.tip.xyz;
     let axis = normalize(vec3(end.x*1.82,end.y-.34*length(end.xz),end.z*1.82));
     let angle = unpack2x16unorm(blade.finish).x*6.2831853;
@@ -60,7 +59,6 @@ fn grass_spike(p:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     if p.y>=0. {return grass_spike(p,uv);}
     let blade = blades[turf.starts[u32(p.x)] + vertex_instance_index];
-    if blade.root.w==0. { return vec3(0.); }
     let reach = length(u.camera.xyz-blade.root.xyz);
     let t = grass_row(uv.y,reach,vec3(turf.near_end,turf.middle_end,turf.far_end));
     blade_t = t;

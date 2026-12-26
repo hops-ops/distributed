@@ -1324,14 +1324,14 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		hud.row('Corrections', `${corrections} (last ${lastCorrection.toFixed(3)} m)`);
 		hud.row('Entities drawn / off screen', `${drawn.length} / ${culled}`);
 		hud.row('LOD near / mid / far', `${Array.from(view.lodCounts()).join(' / ')}${lodOn ? '' : ' (off: all full)'}`);
-		hud.row('Triangles drawn', String(view.triangles()));
+		hud.row('Triangle budget', String(view.triangles()));
 		if (habitats) {
 			const [plants, triangles] = view.foregroundStats();
 			hud.row('Close foliage', `${plants} plants · ${triangles} triangles`);
 			if (debug && typeof view.grassStats === 'function') {
 				const [near, mid, far, horizon, triangles, calls, clipped, tiles] = view.grassStats();
 				hud.row('Grass near / mid / far / horizon', [near, mid, far, horizon].join(' / '));
-				hud.row('Grass geometry', `${triangles} triangles · ${calls} draws · ${tiles} tiles · ${clipped} clipped`);
+				hud.row('Grass geometry', `${triangles} candidate triangles · ${calls} draws · ${tiles} tiles · ${clipped} clipped`);
 			}
 		}
 		if (debug) {
