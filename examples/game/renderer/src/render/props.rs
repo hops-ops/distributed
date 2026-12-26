@@ -115,21 +115,12 @@ impl Batches {
     pub fn update(
         &mut self,
         gpu: &mut GpuApp,
+        camera: &clip::View,
         rooms: &mut HashMap<(i32, i32), RoomChunk>,
         lod: bool,
         counts: &mut [usize; 3],
     ) -> Result<(), String> {
-        let camera = gpu
-            .scene()
-            .get(gpu.camera_node())
-            .map_err(|e| e.to_string())?;
-        let NodeKind::Camera(Camera::Perspective(lens)) = &camera.kind else {
-            return Err("expected a perspective camera".into());
-        };
-        let eye = camera.position;
-        let view = Matrix4::from_rotation_translation(camera.quaternion, eye).inverse();
-        let frustum =
-            Frustum::from_projection(lens.projection_matrix().map_err(|e| e.to_string())? * view);
+        let eye = camera.eye;
         for room in rooms.values_mut() {
             let root = gpu
                 .scene()
@@ -145,7 +136,7 @@ impl Batches {
                     Shape::Tree => &mut self.trees,
                     Shape::Column => &mut self.columns,
                 };
-                levels[prop.level].add(&frustum, position, prop.scale);
+                levels[prop.level].add(&camera.frustum, position, prop.scale);
             }
         }
         for batch in self

@@ -37,6 +37,7 @@ mod atmosphere;
 mod audio;
 mod avatar;
 mod cascade;
+mod clip;
 mod fitting;
 pub(crate) use cascade::static_cliff;
 mod clouds;
@@ -970,7 +971,13 @@ impl PitRenderer {
                     .or(geometry.instance_count)
                     .or_else(|| inner.environment.as_ref()?.grass.candidates(geometry))
                     .unwrap_or(1);
-                Some(geometry.draw_count() / 3 * instances as usize)
+                let mut count = geometry.draw_count();
+                if let Some(range) = node.draw_range {
+                    count = count
+                        .saturating_sub(range.start)
+                        .min(range.count.unwrap_or(count));
+                }
+                Some(count / 3 * instances as usize)
             })
             .sum()
     }
@@ -1160,6 +1167,7 @@ struct RoomChunk {
     settlement: Option<crate::architecture::SettlementPlan>,
     landscape: Option<Object3D>,
     surface: Option<crate::hydrology::Water>,
+    static_surfaces: Vec<clip::Surface>,
     hearths: fire::Hearths,
     vents: Vec<magma::Cut>,
     /// Light from a black hole, a crystal hollow or the lamps of the temple.
@@ -2016,10 +2024,7 @@ impl Inner {
             .environment
             .as_ref()
             .map(|_| game_sim::mobpit::drainage::coast(seed, (x, y)));
-        let mut floor = mesh_from_terrain(&ground, coast.as_ref().map(|c| (&ctx, &layout, c)))?;
-        if self.environment.is_some() {
-            water::set_ground_phase(&mut floor, &ctx)?;
-        }
+        let mut static_surfaces = Vec::with_capacity(2);
         let biome = BIOMES
             .get(usize::from(layout.biome))
             .copied()
@@ -2038,8 +2043,14 @@ impl Inner {
         if let Some(env) = self.environment.as_ref().filter(|_| temple) {
             env.temple.halls(&mut self.gpu, root, &ctx)?;
         } else {
+            let mut floor = mesh_from_terrain(&ground, coast.as_ref().map(|c| (&ctx, &layout, c)))?;
+            if self.environment.is_some() {
+                water::set_ground_phase(&mut floor, &ctx)?;
+            }
+            let floor = Arc::new(floor);
             let ground_node =
-                self.spawn_material(root, Arc::new(floor), material, Pose::default())?;
+                self.spawn_material(root, Arc::clone(&floor), material, Pose::default())?;
+            static_surfaces.push(clip::Surface::new(ground_node, &floor));
             let node = self
                 .gpu
                 .scene_mut()
@@ -2058,7 +2069,9 @@ impl Inner {
             if !sheet.indices.is_empty() {
                 let geometry = Arc::new(water::WaterRenderer::grid_geometry(sheet)?);
                 let material = Arc::clone(&grid.surface);
-                let handle = self.spawn_material(root, geometry, material, Pose::default())?;
+                let handle =
+                    self.spawn_material(root, Arc::clone(&geometry), material, Pose::default())?;
+                static_surfaces.push(clip::Surface::new(handle, &geometry));
                 let node = self
                     .gpu
                     .scene_mut()
@@ -2241,6 +2254,7 @@ impl Inner {
             context: ctx,
             landscape: None,
             surface: None,
+            static_surfaces,
             hearths: fire::Hearths::default(),
             vents: Vec::new(),
             beacons: Vec::new(),
@@ -3329,28 +3343,31 @@ impl Inner {
             self.rooms.insert((rx, ry), chunk);
         }
         let stones = self.stones();
-        let place = |gpu: &GpuApp, node| gpu.scene().get(node).map(|n| n.position);
-        let eye = place(&self.gpu, self.camera).map_err(|e| e.to_string())?;
+        let camera = clip::View::new(&self.gpu)?;
+        let eye = camera.eye;
         for room in self.rooms.values_mut() {
+            let root = self
+                .gpu
+                .scene()
+                .get(room.root)
+                .map_err(|e| e.to_string())?
+                .position;
+            for surface in &room.static_surfaces {
+                surface.trim(&mut self.gpu, &camera.frustum, root)?;
+            }
             if let Some(wall) = &mut room.ruin {
-                let mut eye = eye - place(&self.gpu, room.root).map_err(|e| e.to_string())?;
+                let mut eye = eye - root;
                 eye.z = -eye.z;
                 wall.mend(&mut self.gpu, room.root, &stones, eye)?;
             }
         }
-        self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32)?;
+        self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32, &camera)?;
         if let Some(grid) = &mut self.grid {
             grid.advance(&self.gpu, dt_ms, self.sky)?;
         }
         if let Some(env) = &mut self.environment {
             env.dust.settle(&mut self.gpu, env.time);
             if let Some(origin) = self.focus {
-                let eye = self
-                    .gpu
-                    .scene()
-                    .get(self.camera)
-                    .map_err(|e| e.to_string())?
-                    .position;
                 let current = self.rooms.get(&(origin.1, origin.2));
                 let column = self.clock.submerged(&self.rooms, origin, eye);
                 env.set_underwater(column);
@@ -3460,6 +3477,7 @@ impl Inner {
             )?;
             env.grass.advance(
                 &mut self.gpu,
+                &camera,
                 &mut self.rooms,
                 self.follow,
                 (dt_ms * 0.001).clamp(0., 0.1) as f32,
@@ -3481,12 +3499,6 @@ impl Inner {
                 exposure,
                 &mut self.rooms,
             )?;
-            let eye = self
-                .gpu
-                .scene()
-                .get(self.camera)
-                .map_err(|e| e.to_string())?
-                .position;
             if let Some(origin) = self.focus {
                 // The camera column was resolved against the current uploaded
                 // wave frame by Environment::advance. The underside and
@@ -3536,17 +3548,11 @@ impl Inner {
                 (dt_ms * 0.001).clamp(0., 0.1) as f32,
             )?;
         }
-        let camera_position = self
-            .gpu
-            .scene_mut()
-            .get(self.camera)
-            .map_err(|err| err.to_string())?
-            .position;
         for body in self.bodies.values() {
             if let Some((bar, _)) = body.bar {
                 self.gpu
                     .scene_mut()
-                    .look_at(bar, camera_position)
+                    .look_at(bar, eye)
                     .map_err(|err| err.to_string())?;
             }
         }
@@ -3606,30 +3612,13 @@ impl Inner {
         self.gpu
             .present_resized(output)
             .map_err(|err| err.to_string())?;
-        // three-rs has updated matrix_world for this exact frame. Share it
-        // across labels, triangle sampling and the next actor culling pass.
-        let node = self
-            .gpu
-            .scene()
-            .get(self.camera)
-            .map_err(|e| e.to_string())?;
-        if let NodeKind::Camera(Camera::Perspective(camera)) = &node.kind {
-            self.view_projection = Some(
-                camera.projection_matrix().map_err(|e| e.to_string())?
-                    * node.matrix_world.inverse(),
-            );
-        }
+        self.view_projection = Some(camera.projection);
         self.frames = self.gpu.frames();
         Ok(())
     }
 
-    fn update_lods(&mut self, dt: f32) -> Result<(), String> {
-        let eye = self
-            .gpu
-            .scene_mut()
-            .get(self.camera)
-            .map_err(|err| err.to_string())?
-            .position;
+    fn update_lods(&mut self, dt: f32, camera: &clip::View) -> Result<(), String> {
+        let eye = camera.eye;
         self.lod_counts = [0; 3];
         let swimmer = if matches!(
             self.clock.travel,
@@ -3768,6 +3757,7 @@ impl Inner {
         } else if let Some(props) = &mut self.grid_props {
             props.update(
                 &mut self.gpu,
+                camera,
                 &mut self.rooms,
                 self.lod,
                 &mut self.lod_counts,
