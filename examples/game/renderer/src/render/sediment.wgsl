@@ -25,6 +25,8 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     result.normal=normalize(result.normal+.9*round);
     let face=stone_face(normalize(input.normal+broken),s.view_position,outcrop.x,1.);
     result.normal=normalize(mix(result.normal,face,outcrop.y*(1.-.7*snow)));
+    let mapped=(u.view*vec4(s6k_tilt.x,0.,-s6k_tilt.y,0.)).xyz;
+    result.normal=normalize(result.normal+mapped*.85*s6k_on);
     let roughness=mix(input.roughness,regional_soil.z,transfer*.56);
     let soil_roughness=mix(roughness,.67+.24*aggregate,shoulder);
     result.roughness=clamp(soil_roughness*(1.-.43*wet)-rock.z*.08+.09*exposed,.31,.96);
@@ -34,6 +36,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     result.emissive+=pow(1.-up,3.)*wet*climate.haze.rgb*vec3(.065,.094,.13);
     result.roughness=mix(result.roughness,.94,cinders.x*(1.-wet)*.88);
     result.roughness=mix(result.roughness,.88,snow);
+    result.roughness=mix(result.roughness,s6k_rough,.72*s6k_on);
     result.emissive+=vec3(2.2,.29,.019)*cinders.y;
     return without_sky(s,result,.24);
 }
