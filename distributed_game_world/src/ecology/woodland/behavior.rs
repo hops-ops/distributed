@@ -43,6 +43,21 @@ fn advance(w: &mut Woodland, quarters: usize, wind: [f32; 2]) {
 }
 
 #[test]
+fn local_fire_time_accumulates_across_frames() {
+    for hz in [30, 60, 120] {
+        let mut w = stand(|_, _| STRAW);
+        assert!(w.kindle([0.5, 0.5], 1.));
+        w.set_tick(100);
+        w.step(0.25, EAST, 0., |_| -5.);
+        assert_eq!(w.bed.tick, 100);
+        for _ in 0..hz {
+            w.step(1. / hz as f32, EAST, 0., |_| -5.);
+        }
+        assert_eq!(w.bed.tick, 104, "{hz} Hz");
+    }
+}
+
+#[test]
 fn converted_scar_survives_both_direct_ignition_and_adjacent_preheat() {
     let mut w = stand(|_, _| STRAW);
     w.restore_precise(&[(55, 0., 0.75), (54, 0., 0.98)], 0.);
