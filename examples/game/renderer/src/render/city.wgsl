@@ -60,7 +60,8 @@ fn city_fracture(p:vec2<f32>,seed:f32,aa:f32)->f32 {
     return city_line(fork,.008,aa);
 }
 
-fn city_wall(chart:vec2<f32>,code:i32,aa:f32,stone:vec3<f32>,pigment:vec3<f32>,at:vec3<f32>,normal:vec3<f32>,view:vec3<f32>)->vec4<f32>{
+fn city_wall(face:vec2<f32>,code:i32,aa:f32,stone:vec3<f32>,pigment:vec3<f32>,at:vec3<f32>,normal:vec3<f32>,view:vec3<f32>)->vec4<f32>{
+    let chart=abs(face);
     let role=code&7;
     let grade=code>>3;
     let uv=vec2((chart.x%2.)-.5,chart.y);
@@ -85,10 +86,11 @@ fn city_wall(chart:vec2<f32>,code:i32,aa:f32,stone:vec3<f32>,pigment:vec3<f32>,a
     let r=abs(p.x)/w;
     let arch=hall || (!shop && chart.x>=256.);
     let radius=select(0.,w,arch);
-    let arc=length(vec2(p.x,max(0.,p.y-(1.-radius))*.991))-w;
+    let arc=length(vec2(p.x,max(0.,p.y-(1.-radius))))-w;
     let straight=max(abs(p.x)-w,(p.y-1.)*.7);
     let cut=max(-p.y*.7,select(straight,arc,arch));
     let pane=select(1.-smoothstep(-aa,aa,cut),0.,solid);
+    if face.x<0. && pane>.5 {discard;}
     let trim=select(city_line(cut-.027,.029,aa),0.,solid);
     // Deep jambs, damp lower courses and soot under the eaves.
     let shade=1.-.29*exp(-13.*abs(uv.y-1.))-.31*exp(-11.*abs(uv.y));

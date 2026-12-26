@@ -284,6 +284,43 @@ impl Shop<'_> {
                         } else {
                             0.818
                         };
+                // A single sash sits on the street face. Connect the two
+                // sides of the opening with a deep sill and curved reveals.
+                let half = 0.5 * w * width;
+                let arched = role == HALL || (role != SHOP && h < city::STOREY + 0.01);
+                let rise = if arched {
+                    0.5 * width * (lintel - y)
+                } else {
+                    0.
+                };
+                let spring = lintel - rise;
+                let shade = tint(wall, 0.57);
+                let mut reveal = |a: [f32; 2], b: [f32; 2]| {
+                    self.panel(
+                        [
+                            [a[0], a[1], z],
+                            [a[0], a[1], back],
+                            [b[0], b[1], back],
+                            [b[0], b[1], z],
+                        ],
+                        shade,
+                        Surface::Masonry,
+                    );
+                };
+                reveal([x - half, y], [x + half, y]);
+                reveal([x - half, spring], [x - half, y]);
+                reveal([x + half, y], [x + half, spring]);
+                if arched {
+                    let at = |i: f32| {
+                        let (s, c) = (std::f32::consts::PI * i / 8.).sin_cos();
+                        [x + half * c, spring + rise * s]
+                    };
+                    for i in 0..8 {
+                        reveal(at(i as f32), at((i + 1) as f32));
+                    }
+                } else {
+                    reveal([x + half, lintel], [x - half, lintel]);
+                }
                 let trim = if role == SHOP { INK } else { tint(STONE, 0.89) };
                 self.block(
                     [x, lintel, z],
@@ -469,7 +506,8 @@ pub(super) fn build(
 
 /// Give both sides of each window a stable seed and a unit-square chart,
 /// even after an earlier section of the same wall has been demolished.
-pub(crate) fn charts(m: &Architecture, tags: &[u8], uv: &mut [f32]) {
+pub(crate) fn charts(m: &Architecture, tags: &[u8], uv: &mut [f32], near: bool) {
+    let mut inside = false;
     let points = m.positions.as_chunks::<3>().0;
     let mut i = 0;
     while i < tags.len() {
@@ -496,11 +534,18 @@ pub(crate) fn charts(m: &Architecture, tags: &[u8], uv: &mut [f32]) {
         ) % 128;
         let arch = a[1] < city::STOREY + 0.01;
         let u = 2. * (tile + u32::from(arch) * 128) as f32;
-        let chart = if tag == BAYS + RUNNER && a[1] == c[1] {
+        // Wall faces come in exterior/interior pairs at high detail.
+        // Reverse the interior chart and mark it with a negative u so
+        // its plaster opening won't draw a second set of glazing bars.
+        let paired = near && tag < BAYS + RUNNER && tag & 7 <= LIME;
+        let chart = if paired && inside {
+            [-u - 1., 0., -u - 1., 1., -u, 1., -u, 0.]
+        } else if tag == BAYS + RUNNER && a[1] == c[1] {
             [u, 0., u + 1., 0., u + 1., 1., u, 1.]
         } else {
             [u, 0., u, 1., u + 1., 1., u + 1., 0.]
         };
+        inside ^= paired;
         uv[i * 2..i * 2 + 8].copy_from_slice(&chart);
         i += 4;
     }
@@ -519,7 +564,7 @@ mod tests {
         plan.city = state;
         let (mesh, tags, _) = super::super::finish_parts(&ctx, &layout, &bed, &plan, None, None);
         let mut uv = super::super::facade_uv(&mesh);
-        charts(&mesh, &tags, &mut uv);
+        charts(&mesh, &tags, &mut uv, plan.city.near);
         assert!(mesh.positions.iter().chain(&uv).all(|x| x.is_finite()));
         assert_eq!(tags.len(), mesh.materials.len());
         assert_eq!(tags.iter().filter(|&&t| t == STREET).count(), 4);
@@ -559,14 +604,14 @@ mod tests {
                 assert_eq!(faces, if near { bays * 8 } else { bays * 4 });
                 if near {
                     let mut uv = vec![0.; tags.len() * 2];
-                    charts(&m, &tags, &mut uv);
+                    charts(&m, &tags, &mut uv, true);
                     let windows = (0..tags.len())
                         .filter(|&i| (BAYS..=BAYS + LIME).contains(&tags[i]))
                         .step_by(4)
                         .map(|i| uv[2 * i])
                         .collect::<Vec<_>>();
                     for pair in windows.chunks_exact(2) {
-                        assert_eq!(pair[0], pair[1], "glazing differs across the wall");
+                        assert_eq!(pair[0], -pair[1] - 1., "glazing differs across the wall");
                     }
                 }
                 let triangles = m.indices.len() / 3;
