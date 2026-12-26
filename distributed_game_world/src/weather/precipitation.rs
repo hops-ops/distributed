@@ -213,16 +213,11 @@ impl Layer {
             .map(|i| {
                 let key = seed ^ (i as u32).wrapping_add(1).wrapping_mul(0x9e37_79b1);
                 let mass = random(key);
-                let size = diameters.map_or_else(
-                    || {
-                        if snow {
-                            0.018 + 0.044 * mass
-                        } else {
-                            0.004 + 0.007 * mass
-                        }
-                    },
-                    |[a, b]| a + (b - a) * mass,
-                );
+                let size = match diameters {
+                    Some([a, b]) => a + (b - a) * mass,
+                    None if snow => 0.018 + 0.044 * mass,
+                    None => 0.004 + 0.007 * mass,
+                };
                 let speed = if diameters.is_some() {
                     9.65 - 10.3 * (-600. * size).exp()
                 } else if snow {

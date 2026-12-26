@@ -36,24 +36,11 @@ jobs:
         with:
           node-version: "24"
 
-      # Keep the Rust and JS prerequisites on the same release. An unset
-      # variable preserves the framework's existing publication targets.
       - name: Select release members and verify npm registrations
         id: plan
         env:
           RELEASE_DOMAINS: ${{ vars.RELEASE_DOMAIN_SUPPORT }}
-        run: |
-          packages='["distributed"]'
-          extensions='["distributed_game","distributed_leaderboard"]'
-          if [[ "$RELEASE_DOMAINS" == true ]]; then
-            packages='["distributed","distributed-domain-sdk"]'
-            extensions='["distributed_game","distributed_leaderboard","domains/support/rust"]'
-          fi
-          for name in $(jq -r '.[]' <<< "$packages"); do
-            test "$(npm view "@hops-ops/$name" name)" = "@hops-ops/$name"
-          done
-          echo "packages=$packages" >> "$GITHUB_OUTPUT"
-          echo "extensions=$extensions" >> "$GITHUB_OUTPUT"
+        run: bash scripts/framework-release-members.sh >> "$GITHUB_OUTPUT"
 
       # Keep package scripts out of the jobs with publishing credentials.
       - name: Test and pack the selected npm packages at the release version

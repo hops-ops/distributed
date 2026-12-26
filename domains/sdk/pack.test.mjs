@@ -32,6 +32,9 @@ test('the packed SDK builds a typed Svelte package with public documents and sty
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sdk = unpack(root, dir);
   assert.equal(sdk.name, '@hops-ops/distributed-domain-sdk');
+  const installed = join(dir, 'node_modules', sdk.name);
+  assert.equal(JSON.parse(read(join(installed, 'package.json'))).license, 'MIT');
+  assert.equal(read(join(installed, 'LICENSE')), read(join(root, '../../js/ui/src/LICENSE')));
   const files = sdk.files.map(file => file.path);
   assert.deepEqual(files.filter(p => p.startsWith('runtime/')).sort(),
     [...runtimeModules.map(name => 'runtime/' + name + '.ts'), 'runtime/styles.css'].sort());

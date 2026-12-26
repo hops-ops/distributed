@@ -16,7 +16,8 @@
     "test": "node --test --test-concurrency=4 tests/*.test.mjs",
     "test:water": "node scripts/check-water-passages.mjs",
     "test:arrival": "node --test tests/mobpit-arrival-browser.mjs",
-    "test:streaming": "node --test --test-concurrency=1 tests/mobpit-arrival-browser.mjs tests/mobpit-webgpu-recovery-browser.mjs",
+    "test:streaming": "npm run test:arrival",
+    "test:fallback": "node --test --test-concurrency=1 tests/mobpit-room-worker-browser.mjs tests/mobpit-webgpu-recovery-browser.mjs",
     "test:webgpu": "node --test --test-concurrency=1 tests/mobpit-*-browser.mjs",
     "test:webgpu-channel": "node --test tests/mobpit-webgpu-channel.mjs",
     "test:webgpu-parity": "node --test --test-concurrency=1 tests/mobpit-webgpu-parity.mjs tests/three-scene-browser.mjs"
