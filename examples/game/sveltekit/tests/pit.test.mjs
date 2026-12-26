@@ -74,7 +74,9 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 	const bin = process.env.GAME_DEMOS_BIN;
 	// The rooms and the Crawler cells run on celld; its outbox Queue relays
 	// the domain events to the services, which publish them onto the bus.
-	const roomVars = { ZONE_HIBERNATE_AFTER_MS: '2500' };
+	// Park the disconnected player promptly while a software renderer starts.
+	// A live body is vulnerable to mobs during the reconnect grace period.
+	const roomVars = { ZONE_HIBERNATE_AFTER_MS: '2500', ZONE_RECONNECT_GRACE_MS: '250' };
 	const fleet = await startFleet({ relayPort: GAME_PORT, vars: roomVars });
 	const celld = fleet ?? (await startCelld({ relayPort: GAME_PORT, vars: { ...roomVars, CELLD_ZONE_NODE: 'celld-dev' } }));
 	const roomsUrls = (fleet?.urls ?? [celld.url]).map((u) => u.replace(/^http/, 'ws')).join(',');
@@ -157,7 +159,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		const errors = [];
 		const rendererWarnings = [];
 		const signIn = async (username) => {
-			const context = await browser.newContext();
+			const context = await browser.newContext(gpu?.fallback ? { viewport: { width: 800, height: 540 } } : {});
 			const p = await context.newPage();
 			p.on('pageerror', (error) => errors.push(`${username} pageerror: ${error.message}`));
 			p.on('console', (message) => {
@@ -206,7 +208,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				const game = window.mobpit;
 				return game?.pit.hello() && game.pit.me()?.predicted &&
 					(game.renderer?.triangles() > 0 || game.scene?.getActiveIndices() > 0);
-			}, null, { timeout: 45_000 }).catch((error) => {
+			}, null, { timeout: gpu?.fallback ? 90_000 : 45_000 }).catch((error) => {
 				throw new Error(`Game did not initialize at ${p.url()}: ${[...rendererWarnings, ...errors].join(' | ')}`, { cause: error });
 			});
 			const backend = await p.evaluate(() => window.mobpit.renderer?.info() ?? 'babylon');
@@ -216,6 +218,15 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			assert.equal(await p.evaluate(() => window.mobpit.api.last), undefined, 'no guest ticket');
 		};
 		await waitForGame(page);
+		await page.reload();
+		await waitForGame(page);
+		// The SvelteKit player stats use the signed-in GraphQL identity.
+		await page.locator('.player-data summary').click();
+		await page.getByTestId('xp').waitFor();
+		assert.ok(Number.isFinite(Number(await page.getByTestId('xp').textContent())));
+		// SwiftShader shares one CPU renderer across browser contexts.
+		// Release Ana's scene before loading Bob's on software adapters.
+		if (gpu?.fallback) await page.context().close();
 		let bob = await signIn('bob');
 		await waitForGame(bob);
 		// The second session receives a different verified principal.
@@ -227,12 +238,6 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		assert.equal(bobTicket.status, 200);
 		const bobClaims = JSON.parse(Buffer.from((await bobTicket.json()).ticket.split('.')[1], 'base64url').toString());
 		assert.equal(bobClaims.sub, 'dev-bob');
-		await page.reload();
-		await waitForGame(page);
-		// The SvelteKit player stats use the signed-in GraphQL identity.
-		await page.locator('.player-data summary').click();
-		await page.getByTestId('xp').waitFor();
-		assert.ok(Number.isFinite(Number(await page.getByTestId('xp').textContent())));
 		// Capture a settled, acknowledged position away from the spawn point.
 		// A client-side predicted walk can otherwise race the reconnect.
 		const settled = async (p) => {
