@@ -78,6 +78,7 @@ type PitView = HabitatRenderer & PiecesView & {
 	shake(x: number, y: number, roll: number): void;
 	struck(): number;
 	project(x: number, up: number, y: number): Float64Array;
+	visible?(x: number, up: number, y: number, radius: number): boolean;
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
@@ -266,6 +267,14 @@ function rendererAction(action: () => void): void {
 }
 
 const num = (value: FieldValue | undefined): number => (typeof value === 'number' ? value : 0);
+
+function visible(view: PitView, x: number, up: number, y: number, radius: number): boolean {
+	if (view.visible) return view.visible(x, up, y, radius);
+	// A cached renderer can predate the combined test. Stay on WebGPU while
+	// the static files roll over and use its point projection instead.
+	const projects = (a: number, b: number) => view.project(a, up, b).length === 2;
+	return projects(x, y) || projects(x + radius, y) || projects(x - radius, y) || projects(x, y + radius) || projects(x, y - radius);
+}
 
 async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; view: PitView; glue: RendererGlue }> {
 	// Vite rewrites `import()` and then refuses to transform a file under
@@ -556,13 +565,14 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const activeLabels = new Set<string>();
 	function label(key: string, x: number, y: number, up: number, text: string, cls = ''): void {
 		activeLabels.add(key);
+		const className = cls ? `label ${cls}` : 'label';
 		let el = labelNodes.get(key);
 		if (el === undefined) {
-			el = div(`label ${cls}`.trim(), labels);
+			el = div(className, labels);
 			labelNodes.set(key, el);
 		}
 		if (el.textContent !== text) el.textContent = text;
-		el.className = `label ${cls}`.trim();
+		if (el.className !== className) el.className = className;
 		const point = view.project(x, up, y);
 		el.style.display = point.length === 2 ? '' : 'none';
 		if (point.length === 2) el.style.transform = `translate(${point[0]}px, ${point[1]}px) translate(-50%, -100%)`;
@@ -776,7 +786,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	document.body.append(crosshair);
 
 	let last = performance.now();
-	let lastTriangleSample = 0;
+	let lastStats = -Infinity;
+	const drawn: Drawn[] = [];
+	const seen = new Set<string>();
+	const names = new Map<string, string>();
+	const hits: { row: Drawn; drop: number }[] = [];
 	let pendingFrame: RendererDevice | undefined;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
@@ -820,19 +834,21 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const live = pit.world()?.weather ?? 0;
 		const weather = field?.weather(live, view, living?.read()) ?? live;
 		view.setWeather(weather);
-		const sky = roomSkyAt(weather === 7 ? 1 : weather >= 4 ? 2 : weather, roomLayout?.bossDistance ?? 6);
-		const hex = Number.parseInt(sky.clear.slice(1), 16);
-		const color = [16, 8, 0].reduce((value, shift) => value | (Math.round(((hex >> shift) & 255) * (1 - 0.25 * sky.near)) << shift), 0);
-		const tint = Number.parseInt((BIOME_LIGHT[roomLayout?.biome ?? 0] ?? '#ffffff').slice(1), 16);
-		view.setSky(color, tint, sky.clearM, sky.fadeM, sky.light, !habitats && weather === 0 && Math.random() < 0.004 ? 1.8 : 1, dt * 1000);
+		if (!habitats) {
+			const sky = roomSkyAt(weather === 7 ? 1 : weather >= 4 ? 2 : weather, roomLayout?.bossDistance ?? 6);
+			const hex = Number.parseInt(sky.clear.slice(1), 16);
+			const color = [16, 8, 0].reduce((value, shift) => value | (Math.round(((hex >> shift) & 255) * (1 - 0.25 * sky.near)) << shift), 0);
+			const tint = Number.parseInt((BIOME_LIGHT[roomLayout?.biome ?? 0] ?? '#ffffff').slice(1), 16);
+			view.setSky(color, tint, sky.clearM, sky.fadeM, sky.light, weather === 0 && Math.random() < 0.004 ? 1.8 : 1, dt * 1000);
+		}
 		view.setTint(pit.content().pack.tint);
 		const loopStart = performance.now();
 		const rendered = withoutHomeCopies(client.render());
 		const authority = client.authority;
-		const drawn: Drawn[] = [];
-		const seen = new Set<string>();
-		const names = new Map<string, string>();
-		const hits: { row: Drawn; drop: number }[] = [];
+		drawn.length = 0;
+		seen.clear();
+		names.clear();
+		hits.length = 0;
 		let me: Drawn | undefined;
 		let culled = 0;
 		for (const entity of rendered) {
@@ -883,17 +899,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			const y = displayed.ry * ROOM_SIZE + displayed.y;
 			// Test several points around the body so it remains visible at the viewport edge.
 			const radius = row.kind === 'mob' ? (row.teleRadius ?? 3) : 3;
-			if (
-				cullOn &&
-				!mine &&
-				view.project(x, displayed.z + 1, y).length === 0 &&
-				[
-					[radius, 0],
-					[-radius, 0],
-					[0, radius],
-					[0, -radius]
-				].every(([dx, dy]) => view.project(x + dx!, displayed.z + 1, y + dy!).length === 0)
-			) {
+			if (cullOn && !mine && !visible(view, x, displayed.z + 1, y, radius)) {
 				culled += 1;
 				continue;
 			}
@@ -946,7 +952,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			else drawn.push(value.row);
 		}
 		for (const [key, time] of killed) if (now - time > 2000) killed.delete(key);
-		const first = view.view() === 'first';
+		const mode = view.view();
+		const first = mode === 'first';
 		const authoritative = client.predictor?.authoritative();
 		let ghostGap: number | undefined;
 		if (authoritative !== undefined && authority !== undefined) {
@@ -985,16 +992,19 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
 		stones.refresh(view, rendered, now);
-		for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
-		view.effects(
-			JSON.stringify(
-				[...effects].map(([id, value]) => ({
-					id,
-					...value,
-					opacity: value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1
-				}))
-			)
-		);
+		if (effects.size) {
+			// Send the final empty array when the last effect expires.
+			for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
+			view.effects(
+				JSON.stringify(
+					Array.from(effects, ([id, value]) => ({
+						id,
+						...value,
+						opacity: value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1
+					}))
+				)
+			);
+		}
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
 		const device = activeDevice;
@@ -1062,10 +1072,19 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		crosshair.style.display = first ? '' : 'none';
 		if (!character.open()) hud.frame({ entities: rendered.length });
 		character.draw(elapsedMs);
+		panels.update(now, rendered, me, first);
+		showCombat(me, !!read(me?.gear ?? catalog.everyday, sword));
+		field?.flight(!!read(me?.gear ?? catalog.everyday, baseLayer));
+		hud.row('HP', me === undefined ? '—' : me.dead ? 'dead' : String(me.hp));
+		hud.row('View', mode);
+
+		// The debug readout follows the HUD's sample cadence. Keep input,
+		// map, combat feedback and first-playable reporting at frame rate.
+		if (now - lastStats < 250) return;
+		lastStats = now;
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
 		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
 		hud.row('You', host ? host.name : api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);
-		hud.row('HP', me === undefined ? '—' : me.dead ? 'dead' : String(me.hp));
 		hud.row('Facts pending (zone)', String(stats?.pending ?? 0));
 		hud.row('Facts saved (zone)', String(stats?.committed ?? 0));
 		hud.row('My unsaved kills', String(pit.unsaved.size));
@@ -1077,17 +1096,14 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		hud.row('Corrections', `${corrections} (last ${lastCorrection.toFixed(3)} m)`);
 		hud.row('Entities drawn / off screen', `${drawn.length} / ${culled}`);
 		hud.row('LOD near / mid / far', `${Array.from(view.lodCounts()).join(' / ')}${lodOn ? '' : ' (off: all full)'}`);
-		if (now - lastTriangleSample > 250) {
-			lastTriangleSample = now;
-			hud.row('Triangles drawn', String(view.triangles()));
-			if (habitats) {
-				const [plants, triangles] = view.foregroundStats();
-				hud.row('Close foliage', `${plants} plants · ${triangles} triangles`);
-				if (debug && typeof view.grassStats === 'function') {
-					const [near, mid, far, horizon, triangles, calls, clipped, tiles] = view.grassStats();
-					hud.row('Grass near / mid / far / horizon', [near, mid, far, horizon].join(' / '));
-					hud.row('Grass geometry', `${triangles} triangles · ${calls} draws · ${tiles} tiles · ${clipped} clipped`);
-				}
+		hud.row('Triangles drawn', String(view.triangles()));
+		if (habitats) {
+			const [plants, triangles] = view.foregroundStats();
+			hud.row('Close foliage', `${plants} plants · ${triangles} triangles`);
+			if (debug && typeof view.grassStats === 'function') {
+				const [near, mid, far, horizon, triangles, calls, clipped, tiles] = view.grassStats();
+				hud.row('Grass near / mid / far / horizon', [near, mid, far, horizon].join(' / '));
+				hud.row('Grass geometry', `${triangles} triangles · ${calls} draws · ${tiles} tiles · ${clipped} clipped`);
 			}
 		}
 		hud.row('Frame CPU', `entities ${loopTime.toFixed(2)} ms · render ${renderTime.toFixed(2)} ms`);
@@ -1106,9 +1122,6 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 					: `on · keeping ${awake.join(', ')} awake`
 				: 'off (every neighbour a passive watcher)'
 		);
-		panels.update(now, rendered, me, first);
-		showCombat(me, !!read(me?.gear ?? catalog.everyday, sword));
-		field?.flight(!!read(me?.gear ?? catalog.everyday, baseLayer));
 		const ranged = pit.rangedStats;
 		hud.row(
 			'Ranged',
@@ -1120,7 +1133,6 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		);
 		hud.row('First playable frame', pit.arrivalStatus());
 		hud.row('Renderer', view.info());
-		hud.row('View', view.view());
 	};
 	const frame = (now: number): void => {
 		rendererAction(() => drawFrame(now));

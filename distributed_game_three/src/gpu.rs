@@ -15,7 +15,7 @@ use three_rs_wasm::material::{Material, MeshStandardMaterial};
 use three_rs_wasm::math::{Color, Quaternion, Vector3};
 use three_rs_wasm::render_target::{RenderTarget, RenderTargetOptions};
 use three_rs_wasm::renderer::Renderer;
-use three_rs_wasm::scene::{Light, Mesh, NodeKind, Object3D, Scene, ToneMapping};
+use three_rs_wasm::scene::{Light, Mesh, NodeKind, Object3D, Scene};
 use three_rs_wasm::shader::ShaderProgram;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -82,9 +82,19 @@ impl From<Transform> for Pose {
     }
 }
 
+/// Whether a frame needs to sample earlier draws from the same scene.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CanvasOutput {
+    /// Resolve straight into the canvas. Only for single-pass scenes.
+    Direct,
+    /// Preserve color and depth across viewport snapshots and transmission passes.
+    Retained,
+}
+
 /// Mounted WebGPU renderer. Games keep one of these for the page lifetime.
 pub struct GpuApp {
     canvas: HtmlCanvasElement,
+    css_size: (f64, f64),
     renderer: Renderer,
     surface: wgpu::Surface<'static>,
     configuration: wgpu::SurfaceConfiguration,
@@ -98,7 +108,6 @@ pub struct GpuApp {
     input: OrbitInput,
     follow: Vec3,
     frames: u32,
-    srgb: bool,
     hemi: Object3D,
     sun: Object3D,
     device: String,
@@ -117,7 +126,7 @@ impl GpuApp {
     ) -> Result<Self, GpuError> {
         config.validate().map_err(|err| GpuError(err.to_string()))?;
         console_error_panic_hook::set_once();
-        let (width, height) = pixel_size(&canvas);
+        let (css_size, (width, height)) = canvas_size(&canvas);
         canvas.set_width(width);
         canvas.set_height(height);
         let renderer = Renderer::new().await.map_err(|err| {
@@ -136,6 +145,7 @@ impl GpuApp {
         let mut configuration = surface
             .get_default_config(&renderer.adapter, width, height)
             .ok_or_else(|| GpuError("WebGPU canvas surface is unavailable".to_owned()))?;
+        configuration.usage |= wgpu::TextureUsages::COPY_DST;
         let target_format = if config.srgb {
             configuration.view_formats = vec![configuration.format.add_srgb_suffix()];
             configuration.format.add_srgb_suffix()
@@ -197,6 +207,7 @@ impl GpuApp {
         let follow = camera.follow();
         Ok(Self {
             canvas,
+            css_size,
             renderer,
             surface,
             configuration,
@@ -210,7 +221,6 @@ impl GpuApp {
             input: OrbitInput::new(),
             follow,
             frames: 0,
-            srgb: config.srgb,
             hemi,
             sun,
             device,
@@ -440,6 +450,13 @@ impl GpuApp {
         (self.configuration.width, self.configuration.height)
     }
 
+    /// Canvas size in CSS pixels at the last resize check. Overlay projection
+    /// can reuse it without forcing layout after every DOM write.
+    #[must_use]
+    pub fn css_size(&self) -> (f64, f64) {
+        self.css_size
+    }
+
     /// Compile a custom output shader against this device.
     ///
     /// # Errors
@@ -508,7 +525,7 @@ impl GpuApp {
         self.resize()
     }
 
-    /// Resize if needed, draw the current camera, blit, present. The caller
+    /// Resize if needed, draw the current camera and present. The caller
     /// places the camera first.
     ///
     /// # Errors
@@ -516,10 +533,10 @@ impl GpuApp {
     /// [`GpuError`] when the device rejects the frame.
     pub fn present(&mut self) -> Result<(), GpuError> {
         self.resize()?;
-        self.draw_and_blit()
+        self.present_resized(CanvasOutput::Retained)
     }
 
-    /// Resize if needed, place the camera, draw, blit, present.
+    /// Resize if needed, place the camera, draw and present.
     ///
     /// # Errors
     ///
@@ -527,7 +544,7 @@ impl GpuApp {
     pub fn render(&mut self) -> Result<(), GpuError> {
         self.resize()?;
         self.place_camera()?;
-        self.draw_and_blit()
+        self.present_resized(CanvasOutput::Retained)
     }
 
     /// Draw the current camera and copy the offscreen colour target to CPU
@@ -552,30 +569,45 @@ impl GpuApp {
         begin_target_copy(&self.renderer, &self.target)
     }
 
-    fn draw_and_blit(&mut self) -> Result<(), GpuError> {
-        self.renderer
-            .render(&mut self.scene, self.camera_node, &self.target)
-            .map_err(|err| GpuError(err.to_string()))?;
+    /// Present after the caller has run [`Self::resize_to_canvas`] and placed
+    /// the camera. Avoid a second synchronous layout read in the same frame.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when acquiring the canvas or drawing the scene fails.
+    pub fn present_resized(&mut self, output: CanvasOutput) -> Result<(), GpuError> {
         let frame = self
             .surface
             .get_current_texture()
             .map_err(|err| GpuError(err.to_string()))?;
-        let format = if self.srgb {
-            self.configuration.format.add_srgb_suffix()
-        } else {
-            self.configuration.format
-        };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(format),
-            ..Default::default()
-        });
-        self.renderer.blit_with_tone_mapping(
-            &self.target,
-            &view,
-            format,
-            self.scene.exposure,
-            ToneMapping::None,
-        );
+        // three-rs keys its viewport snapshot, including the depth pipeline,
+        // by source texture. Keep that texture stable for refractive scenes.
+        let direct =
+            output == CanvasOutput::Direct && self.target.alias_color(&frame.texture).is_ok();
+        self.target.options.store_multisampled_color_buffer = !direct;
+        self.target.options.store_multisampled_depth_buffer = !direct;
+        let result = self
+            .renderer
+            .render(&mut self.scene, self.camera_node, &self.target);
+        // Restore even on error, before dropping the acquired canvas texture.
+        self.target.restore_color();
+        self.target.options.store_multisampled_color_buffer = true;
+        self.target.options.store_multisampled_depth_buffer = true;
+        result.map_err(|err| GpuError(err.to_string()))?;
+        if !direct {
+            // Both targets use the same format (or its sRGB view). The scene
+            // already produced display values, so no output shader is needed.
+            let mut encoder = self
+                .renderer
+                .device
+                .create_command_encoder(&Default::default());
+            encoder.copy_texture_to_texture(
+                self.target.texture.as_image_copy(),
+                frame.texture.as_image_copy(),
+                self.target.texture.size(),
+            );
+            self.renderer.queue.submit([encoder.finish()]);
+        }
         frame.present();
         self.frames = self.frames.wrapping_add(1);
         Ok(())
@@ -620,7 +652,8 @@ impl GpuApp {
     }
 
     fn resize(&mut self) -> Result<(), GpuError> {
-        let (width, height) = pixel_size(&self.canvas);
+        let (css_size, (width, height)) = canvas_size(&self.canvas);
+        self.css_size = css_size;
         if width == self.configuration.width && height == self.configuration.height {
             return Ok(());
         }
@@ -972,17 +1005,14 @@ fn adapter_label(adapter: &wgpu::Adapter) -> String {
     )
 }
 
-fn pixel_size(canvas: &HtmlCanvasElement) -> (u32, u32) {
+fn canvas_size(canvas: &HtmlCanvasElement) -> ((f64, f64), (u32, u32)) {
     let ratio = web_sys::window()
         .map(|window| window.device_pixel_ratio())
         .unwrap_or(1.0);
-    let width = ((canvas.client_width().max(1) as f64) * ratio)
-        .round()
-        .max(1.0) as u32;
-    let height = ((canvas.client_height().max(1) as f64) * ratio)
-        .round()
-        .max(1.0) as u32;
-    (width, height)
+    let width = f64::from(canvas.client_width());
+    let height = f64::from(canvas.client_height());
+    let pixels = |css: f64| (css.max(1.) * ratio).round().max(1.) as u32;
+    ((width, height), (pixels(width), pixels(height)))
 }
 
 fn to_three(v: Vec3) -> Vector3 {

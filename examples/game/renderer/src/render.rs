@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::architecture::strata;
-use distributed_game_three::gpu::{listen_canvas, CanvasListeners, GpuApp};
+use distributed_game_three::gpu::{listen_canvas, CanvasListeners, CanvasOutput, GpuApp};
 use distributed_game_three::three_rs_wasm::attribute::BufferAttribute;
 use distributed_game_three::three_rs_wasm::camera::Camera;
 use distributed_game_three::three_rs_wasm::compute::{BufferAccess, GpuBuffer};
@@ -16,7 +16,7 @@ use distributed_game_three::three_rs_wasm::geometry::{Attribute, BufferGeometry,
 use distributed_game_three::three_rs_wasm::material::{
     Material, MeshBasicMaterial, MeshPhongMaterial, Side, Texture,
 };
-use distributed_game_three::three_rs_wasm::math::{Color, Frustum, Quaternion, Vector3};
+use distributed_game_three::three_rs_wasm::math::{Color, Frustum, Matrix4, Quaternion, Vector3};
 use distributed_game_three::three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D};
 use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
 use distributed_game_three::{RendererConfig, THREE_RS_REV};
@@ -114,7 +114,7 @@ impl PitRenderer {
         inner.avatars = Some(models);
         for body in inner.bodies.values_mut() {
             if body.avatar.is_some() {
-                body.appearance.clear();
+                body.appearance = None;
             }
         }
     }
@@ -730,27 +730,30 @@ impl PitRenderer {
     /// Project a game point onto the CSS canvas, using the last rendered camera.
     pub fn project(&self, x: f64, up: f64, y: f64) -> Vec<f64> {
         let inner = self.inner.borrow();
-        let Ok(node) = inner.gpu.scene().get(inner.gpu.camera_node()) else {
+        let Some(matrix) = inner.view_projection else {
             return Vec::new();
         };
-        let NodeKind::Camera(Camera::Perspective(camera)) = &node.kind else {
+        let Some(ndc) = project_point(&matrix, inner.world(x, up, y)) else {
             return Vec::new();
         };
-        let Ok(projection) = camera.projection_matrix() else {
-            return Vec::new();
+        let (width, height) = inner.gpu.css_size();
+        vec![(ndc.x + 1.0) * 0.5 * width, (1.0 - ndc.y) * 0.5 * height]
+    }
+
+    /// Test the body and four edges of its telegraph in one Wasm call, without
+    /// allocating CSS coordinates. Draw conservatively before the first frame.
+    pub fn visible(&self, x: f64, up: f64, y: f64, radius: f64) -> bool {
+        let inner = self.inner.borrow();
+        let Some(matrix) = inner.view_projection else {
+            return true;
         };
-        let clip = projection * node.matrix_world.inverse() * inner.world(x, up, y).extend(1.0);
-        if clip.w <= 0.0 {
-            return Vec::new();
-        }
-        let ndc = clip / clip.w;
-        if ndc.z < 0.0 || ndc.z > 1.0 || ndc.x.abs() > 1.05 || ndc.y.abs() > 1.05 {
-            return Vec::new();
-        }
-        vec![
-            (ndc.x + 1.0) * 0.5 * inner.gpu.canvas().client_width() as f64,
-            (1.0 - ndc.y) * 0.5 * inner.gpu.canvas().client_height() as f64,
-        ]
+        let center = inner.world(x, up, y);
+        let test = |p| project_point(&matrix, p).is_some();
+        test(center)
+            || test(center + Vector3::X * radius)
+            || test(center - Vector3::X * radius)
+            || test(center - Vector3::Z * radius)
+            || test(center + Vector3::Z * radius)
     }
 
     #[wasm_bindgen(js_name = setTint)]
@@ -919,16 +922,10 @@ impl PitRenderer {
     /// Number of triangles in the visible meshes intersecting the camera frustum.
     pub fn triangles(&self) -> usize {
         let inner = self.inner.borrow();
-        let Ok(camera_node) = inner.gpu.scene().get(inner.gpu.camera_node()) else {
+        let Some(matrix) = inner.view_projection else {
             return 0;
         };
-        let NodeKind::Camera(Camera::Perspective(camera)) = &camera_node.kind else {
-            return 0;
-        };
-        let Ok(projection) = camera.projection_matrix() else {
-            return 0;
-        };
-        let frustum = Frustum::from_projection(projection * camera_node.matrix_world.inverse());
+        let frustum = Frustum::from_projection(matrix);
         inner
             .gpu
             .scene()
@@ -1574,6 +1571,14 @@ fn apply_pose(mesh: &mut Mesh, pose: &crate::pose::Uniforms) {
     uniforms[..pose.len()].copy_from_slice(pose);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Appearance {
+    kind: ActorKind,
+    tier: u8,
+    color: u32,
+    model: usize,
+}
+
 struct Body {
     avatar: Option<avatar::Avatar>,
     root: Object3D,
@@ -1585,7 +1590,8 @@ struct Body {
     tele: Option<(Object3D, Option<Object3D>)>,
     bar: Option<(Object3D, Object3D)>,
     ring: Option<Object3D>,
-    appearance: String,
+    appearance: Option<Appearance>,
+    seen: bool,
     hp_shown: f64,
     motion: crate::pose::Motion,
     lod_level: Option<usize>,
@@ -1607,7 +1613,10 @@ struct Inner {
     dive_boom: Option<[f64; 3]>,
     gpu: GpuApp,
     camera: Object3D,
+    view_projection: Option<Matrix4>,
     box_geom: Arc<BufferGeometry>,
+    // The four open sides determine all the wall and post positions.
+    grid_walls: HashMap<u8, Arc<BufferGeometry>>,
     sphere_geom: Arc<BufferGeometry>,
     boulders: [Arc<BufferGeometry>; 3],
     capsule_geom: Arc<BufferGeometry>,
@@ -1713,7 +1722,9 @@ impl Inner {
         Ok(Self {
             gpu,
             camera,
+            view_projection: None,
             box_geom,
+            grid_walls: HashMap::new(),
             sphere_geom,
             boulders: [
                 sphere_geometry(16)?,
@@ -2031,22 +2042,16 @@ impl Inner {
             }
         }
 
-        let base = f64::from(game_sim::mobpit::drainage::BASIN.level());
-        let wall_h = f64::from(WALL_HEIGHT) - base;
-        let wall_color = scale_hex(biome, 0.55);
         let open = layout.open;
         if self.environment.is_none() {
-            for piece in wall_pieces(open) {
-                self.block(
-                    root,
-                    wall_color,
-                    Pose {
-                        position: Vector3::new(piece.x, base + wall_h / 2.0, piece.y),
-                        scale: Vector3::new(piece.width, wall_h, piece.depth),
-                        ..Pose::default()
-                    },
-                )?;
-            }
+            let walls = match self.grid_walls.entry(open) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(Arc::new(grid_walls(&self.box_geom, open)?))
+                }
+            };
+            let geometry = Arc::clone(walls);
+            self.spawn(root, geometry, scale_hex(biome, 0.55), Pose::default())?;
         }
         for side in [-1.0, 1.0] {
             let open_across = open & (if side > 0.0 { 4 } else { 8 }) != 0;
@@ -2261,9 +2266,13 @@ impl Inner {
         if let Some((left, _)) = &mut self.knock {
             *left -= elapsed_ms * 0.001;
         }
-        let mut seen = HashSet::new();
+        // Use the resident map itself for mark and sweep. Cloning every
+        // network id into a second hash table is costly in a crowded room.
+        for body in self.bodies.values_mut() {
+            body.seen = false;
+        }
         for mut entity in drawn {
-            if entity.mine && entity.kind == "player" {
+            if entity.mine && entity.kind == ActorKind::Player {
                 self.flight_camera.track(
                     entity.travel,
                     entity.airborne && !entity.dead,
@@ -2273,33 +2282,25 @@ impl Inner {
             }
             // An authority handoff changes network IDs, but the controlled
             // avatar and its footfall and material state remain continuous.
-            if self.environment.is_some() && entity.mine && entity.kind == "player" {
+            if self.environment.is_some() && entity.mine && entity.kind == ActorKind::Player {
                 self.clock.travel = entity.travel & game_sim::mobpit::living::MODE;
                 self.clock.feet = [entity.x, entity.y, entity.z];
                 self.clock.airborne = entity.airborne;
                 self.clock.contact = entity.ambient;
                 self.audio_velocity = [entity.vx, entity.vy];
-                entity.k = String::from("controlled");
+                entity.k.clear();
+                entity.k.push_str("controlled");
             }
-            if entity.kind != "player" && entity.kind != "mob" && entity.kind != "ghost" {
+            if entity.kind == ActorKind::Other {
                 continue;
             }
-            seen.insert(entity.k.clone());
             self.upsert(entity, elapsed_ms)?;
         }
-        let stale: Vec<String> = self
-            .bodies
-            .keys()
-            .filter(|key| !seen.contains(*key))
-            .cloned()
-            .collect();
-        for key in stale {
-            if let Some(body) = self.bodies.remove(&key) {
-                self.gpu
-                    .scene_mut()
-                    .dispose(body.root)
-                    .map_err(|err| err.to_string())?;
-            }
+        for (_, body) in self.bodies.extract_if(|_, body| !body.seen) {
+            self.gpu
+                .scene_mut()
+                .dispose(body.root)
+                .map_err(|err| err.to_string())?;
         }
         Ok(())
     }
@@ -2307,8 +2308,8 @@ impl Inner {
     fn upsert(&mut self, entity: Drawn, elapsed_ms: f64) -> Result<(), String> {
         // Keep animation easing bounded independently of gait timing.
         let dt_ms = elapsed_ms.clamp(0., 50.);
-        let mob = entity.kind == "mob";
-        let ghost = entity.kind == "ghost";
+        let mob = entity.kind == ActorKind::Mob;
+        let ghost = entity.kind == ActorKind::Ghost;
         let detailed = self.environment.is_some() && !ghost;
         let color = if detailed && mob {
             mob_color(entity.tier)
@@ -2324,7 +2325,12 @@ impl Inner {
             0xf2a65a
         };
         let model = usize::from(entity.avatar == 1);
-        let appearance = format!("{}:{}:{}:{model}", entity.kind, entity.tier, color);
+        let appearance = Some(Appearance {
+            kind: entity.kind,
+            tier: entity.tier,
+            color,
+            model,
+        });
         let rebuild = self
             .bodies
             .get(&entity.k)
@@ -2499,6 +2505,7 @@ impl Inner {
                     bar,
                     ring,
                     appearance,
+                    seen: true,
                     motion: crate::pose::Motion::new(&entity.k, entity.hp as f32),
                     hp_shown: entity.hp / 100.0,
                     lod_level: (mob && (detailed || entity.tier >= 3)).then_some(0),
@@ -2526,6 +2533,7 @@ impl Inner {
             .bodies
             .get_mut(&entity.k)
             .ok_or_else(|| format!("missing body {}", entity.k))?;
+        body.seen = true;
         let hide = entity.mine && self.first_person;
         // Keep the inexpensive procedural representation beyond the last
         // LOD boundary, with hysteresis to avoid churn near that boundary.
@@ -3042,6 +3050,9 @@ impl Inner {
     }
 
     fn sync_effects(&mut self, json: &str) -> Result<(), String> {
+        if self.effects.is_empty() && json == "[]" {
+            return Ok(());
+        }
         let rows: Vec<EffectRow> = serde_json::from_str(json).map_err(|err| err.to_string())?;
         let seen: HashSet<_> = rows
             .iter()
@@ -3575,7 +3586,27 @@ impl Inner {
                 *intensity = std::f64::consts::PI * 0.6 * sky.light;
             }
         }
-        self.gpu.present().map_err(|err| err.to_string())?;
+        let output = if self.environment.is_some() {
+            CanvasOutput::Retained
+        } else {
+            CanvasOutput::Direct
+        };
+        self.gpu
+            .present_resized(output)
+            .map_err(|err| err.to_string())?;
+        // three-rs has updated matrix_world for this exact frame. Share it
+        // across labels, triangle sampling and the next actor culling pass.
+        let node = self
+            .gpu
+            .scene()
+            .get(self.camera)
+            .map_err(|e| e.to_string())?;
+        if let NodeKind::Camera(Camera::Perspective(camera)) = &node.kind {
+            self.view_projection = Some(
+                camera.projection_matrix().map_err(|e| e.to_string())?
+                    * node.matrix_world.inverse(),
+            );
+        }
         self.frames = self.gpu.frames();
         Ok(())
     }
@@ -4145,6 +4176,15 @@ impl Inner {
     }
 }
 
+fn project_point(matrix: &Matrix4, point: Vector3) -> Option<Vector3> {
+    let clip = *matrix * point.extend(1.);
+    if clip.w <= 0. {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    ((0. ..=1.).contains(&ndc.z) && ndc.x.abs() <= 1.05 && ndc.y.abs() <= 1.05).then_some(ndc)
+}
+
 #[derive(Clone, Copy)]
 struct Pose {
     position: Vector3,
@@ -4230,10 +4270,21 @@ impl EffectRow {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum ActorKind {
+    Player,
+    Mob,
+    Ghost,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
 #[derive(Default, Deserialize)]
 struct Drawn {
     k: String,
-    kind: String,
+    kind: ActorKind,
     #[serde(default)]
     avatar: u8,
     #[serde(default)]
@@ -4839,6 +4890,30 @@ fn wedge(ramp: &Ramp) -> Result<BufferGeometry, String> {
     }
     let uvs = vec![0.0; (positions.len() / 3) * 2];
     mesh_from(positions, uvs, indices)
+}
+
+/// Bake the solid, untextured wall pieces into one draw per room. Keep the
+/// unit box's separate face vertices for hard edges, and the room transform
+/// on the parent so the same geometry survives camera rebases.
+fn grid_walls(unit: &BufferGeometry, open: u8) -> Result<BufferGeometry, String> {
+    let pieces = wall_pieces(open);
+    let vertices = unit.positions().map_err(|err| err.to_string())?;
+    let faces = unit.get_index().ok_or("expected an indexed unit box")?;
+    let count = vertices.len() * pieces.len();
+    let mut positions = Vec::with_capacity(count * 3);
+    let mut indices = Vec::with_capacity(faces.len() * pieces.len());
+    let base = f64::from(game_sim::mobpit::drainage::BASIN.level());
+    let height = f64::from(WALL_HEIGHT) - base;
+    for piece in pieces {
+        let offset = (positions.len() / 3) as u32;
+        let center = Vector3::new(piece.x, base + height * 0.5, piece.y);
+        let scale = Vector3::new(piece.width, height, piece.depth);
+        for &vertex in &vertices {
+            positions.extend((center + scale * vertex).as_vec3().to_array());
+        }
+        indices.extend(faces.iter().map(|&i| offset + i));
+    }
+    mesh_from(positions, vec![0.; count * 2], indices)
 }
 
 fn mesh_from(

@@ -138,6 +138,25 @@ test('WebGPU and Babylon orbit, zoom and presentation agree across the four biom
 				assert.ok(Math.abs(babylon[0] - gpu[0]) < 0.15, 'orbit yaw');
 				assert.ok(Math.abs(babylon[1] - gpu[1]) < 0.1, 'orbit pitch');
 				assert.ok(Math.abs(babylon[2] - gpu[2]) < 0.5, 'wheel distance');
+				// Include bodies whose centres are clipped while the outer
+				// edge of a slam warning still reaches the rotated view.
+				const result = await tabs[1].page.evaluate(() => {
+					const { renderer } = window.mobpit;
+					let edges = 0;
+					let outside = 0;
+					for (let x = -20; x <= 20; x += 2) {
+						for (let y = -20; y <= 20; y += 2) {
+							const projects = (a, b) => renderer.project(a, 1, b).length === 2;
+							const center = projects(x, y);
+							const expected = center || projects(x + 3, y) || projects(x - 3, y) || projects(x, y + 3) || projects(x, y - 3);
+							if (renderer.visible(x, 1, y, 3) !== expected) throw new Error(`culling disagrees at ${x},${y}`);
+							if (!expected) outside++;
+							else if (!center) edges++;
+						}
+					}
+					return { edges, outside };
+				});
+				assert.ok(result.edges > 0 && result.outside > 0);
 			}
 			await Promise.all(tabs.map(({ page }) => page.close()));
 		}
