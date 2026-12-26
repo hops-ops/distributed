@@ -2956,8 +2956,9 @@ impl Inner {
         let skinned = player && near && !hide;
         // First person, distant peers and the asset-loading fallback all
         // share this older blade. Respect the same confirmed hand slot.
-        let held = crate::firearms::carry::Carry::read(entity.arms, entity.ammo)
-            .filter(|_| !mob && !ghost && !entity.dead && driving.is_none() && entity.reach.is_none());
+        let held = crate::firearms::carry::Carry::read(entity.arms, entity.ammo).filter(|_| {
+            !mob && !ghost && !entity.dead && driving.is_none() && entity.reach.is_none()
+        });
         let sword = driving.is_none()
             && entity.reach.is_none()
             && held.is_none()

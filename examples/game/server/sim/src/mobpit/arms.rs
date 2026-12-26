@@ -139,7 +139,7 @@ mod tests {
         };
         assert_eq!(i.firearm(), None);
         for code in 2..=5 {
-            i.buttons = PitInput::AIM | (code + 16) * PitInput::SEED_ONE;
+            i.buttons = PitInput::AIM | ((code + 16) * PitInput::SEED_ONE);
             let cmd = i.firearm().unwrap();
             assert_eq!(cmd.slot, code as u8);
             assert_eq!((cmd.parts, cmd.delay_ms, cmd.word), (21, 64, 939));
@@ -147,7 +147,7 @@ mod tests {
             assert!(!i.guard() && i.fitting().is_none() && i.sowing().is_none());
             for bed in 1..=3 {
                 let sow = PitInput {
-                    buttons: i.buttons | bed * PitInput::BED_ONE,
+                    buttons: i.buttons | (bed * PitInput::BED_ONE),
                     ..i
                 };
                 assert!(sow.firearm().is_none() && sow.sowing().is_some());
