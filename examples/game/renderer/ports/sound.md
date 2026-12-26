@@ -93,6 +93,16 @@ workshops retire their voices. Nearby active wildfire emitters also contribute
 to the bounded fire source selection. The Babylon fallback has its own simpler
 presentation path.
 
+## Street vehicles
+
+[Road audio](../audio/src/road.rs) synthesizes the two closest occupied
+rides in the same worklet. Each control row carries the vehicle ID, kind,
+signed speed, effort, braking and slip, distance and stereo pan. Rain changes
+the tyre noise. Motors use an engine cycle with separate upshift and
+downshift thresholds. The bicycle coasts on a freewheel, and boards and
+skates roll over pavement joints. A parked ride fades to silence.
+No engine recordings are needed.
+
 ## Numerical checks
 
 The native sound tests cover all 29 profiles against source-derived RMS fixtures, seeded stereo output, exact block-boundary independence, all ten cue families, scored impact isolation, spatial attenuation/pan, loop boundary length and fades, delayed thunder sample onset, distant treble loss, long reflection tail, weather gust movement and seasonal/shelter bands, overlapping eight-strike headroom at 8/44.1/48/96 kHz, a mixed six-voice weather/fire scene through voice retirement, cascade distance/pan/freeze attenuation, distinct surf and skiff timbres, underwater treble and power loss, smooth release to silence, and block-boundary invariance across repeated water control packets. Water controls have been checked at 8/44.1/48/96/192 kHz. The authored anvil cache is tested for seeded block independence, dry silence, duration, pan and headroom at 8/48/96/192 kHz. The tests exercise the native Rust PCM engine.

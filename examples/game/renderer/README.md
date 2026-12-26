@@ -218,7 +218,7 @@ shader, then use the rule where the renderer builds or draws a room.
 | [Portal and temple](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.-1&weather=clear&season=summer&hour=10.5) | A window onto another map, with mirrored floors and folding walls | `portal.rs`, `temple.rs` | `temple/` |
 | [Mason's wall](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.1.-1&weather=clear&season=summer&hour=9.5) | Stones that come out one at a time, and a wall that falls when too few are left | `ruin.rs` | `ruin/` |
 | [Mason's cottage](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-2&weather=clear&season=summer&hour=9.5) | A house of stone and oak that keeps the rain out, until its walls no longer carry the roof | `ruin.rs` | `ruin/` |
-| [Coppercross](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=16.5&toward=north) | A destructible market city with furnished upper floors, stairwells and back lanes | [Street plan](../server/sim/src/mobpit/city.rs), [architecture](src/architecture/city.rs) | [city.wgsl](src/render/city.wgsl) |
+| [Coppercross](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=16.5&toward=north) | A destructible market city with walkable interiors, residents and seven ways to ride | [Street plan](../server/sim/src/mobpit/city.rs), [architecture](src/architecture/city.rs), [driving](../server/sim/src/mobpit/street.rs) | [city.wgsl](src/render/city.wgsl), [traffic.wgsl](src/render/traffic.wgsl) |
 
 A mountain, a cavern or the temple changes the ground itself. Movement,
 collision and the picture all read its height from `upland.rs`. A portal
@@ -272,9 +272,56 @@ Each room stores two damage bits per member, up to 512 bytes for a ruined
 block and zero for an intact one. The room restores damage from its
 snapshot. WebGPU draws the street and buildings in a shared mesh. Nearby
 rooms include the interiors, stair cuts, window reveals and shop displays.
+Farther out, the same plan supplies street facades and a simpler skyline.
+In clear weather the view reaches 76 m in the center and tapers to 49 m at
+the edge of town. This uses the existing room window.
 WGSL shades the paving, brick courses, timber, glazing, stock and fabric.
-The city uses no imported models or textures. The atlas thumbnail comes
-from the running demo.
+The buildings, road furniture and vehicles use procedural geometry.
+The atlas thumbnail comes from the running demo.
+
+### Driving and skating
+
+Open **M** at the market. Point or tap to identify a building or a parked
+ride. Amber marks cars and trucks. Mint marks the lighter rides. The map
+shows the live inventory in rooms you can see. These are the starting bays
+before anyone has moved a vehicle.
+
+| From the market crossroads | Where to look |
+|---|---|
+| North | Red car on the right beside the guild hall, inline skates on the left |
+| East | Bicycle and moped along the south curb |
+| South | Motorcycle on the west side, skateboard on the east side |
+| West | Delivery truck along the north curb |
+
+Stand beside a ride and press **F**. Use **W** to accelerate, pedal or
+push. Release to coast. Hold **S** to slow down and reverse. Steer with
+**A** and **D**, even while looking sideways. **V** switches between
+the chase camera and the driver's view. Hold **Space** to brake. The car
+and truck also have a handbrake on **E** or **Shift**. Stop fully inside
+a block and tap **F** to park. Anyone can take the ride from its new spot.
+
+For a first drive, take the red car north through one block. Brake before
+the next crossing and turn left at low speed. Take a wide turn in the
+truck. The bike and motorcycle lean, the skateboard carves and the inline
+skates alternate strides. Choose **B → Play & sound** to hear engines,
+tyres, bicycle freewheels and skate wheels. Park at the edge of the city
+to continue into the countryside on foot.
+
+The Rust simulation and WebAssembly predictor share a kinematic steering
+model with wheelbase, limited grip, drag, braking and separate tuning per
+ride. The top speeds suit the 40 m blocks and the network velocity range.
+The fastest is the motorcycle at about 57 km/h. A collision stops the ride.
+The driver carries its ID, heading and control state across a room handoff.
+A parked vehicle belongs to the receiving block and survives room sleep.
+The GPU animates steering, wheels and cranks from the same pose that
+positions the rider's hands and feet.
+
+The street population uses the bundled open-source Vesper character
+generator and its fitted clothing. A block seed selects outfits, faces,
+proportions and walking routes. Residents follow the world clock, wait
+for traffic at crossings and resume their walks. Up to twelve nearby
+residents are drawn. They are ambient characters with no combat state.
+Players drive the vehicles. The city has no autonomous traffic.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.
@@ -283,19 +330,19 @@ their own, with one WGSL file for each and no game around them.
 
 | Key | Action |
 |---|---|
-| WASD | Move, swim, steer or row the skiff |
+| WASD | Move, swim, row the skiff or drive a street vehicle |
 | E / Q | Dodge while moving, dash or break thin ice, jump or hold to fly with Skyweave |
 | U | Open or close character creation and equipment |
-| F | Interact, harvest, douse, operate a workshop, board or leave a skiff |
+| F | Interact, harvest, douse, operate a workshop, board or leave a skiff, take or park a ride |
 | X | Hold to dive in deep water, release to surface |
-| Space | Strike or hold to chain three punches or sword attacks |
+| Space | Strike on foot or brake while riding |
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
 | V / H / O | First person or orbit, hide the interface, diagnostics |
 | I | Browse seeds, choose a variety or replant a harvested bed |
 | L | Point to the next landmark, including surveyed diving pools and nearby wildfires |
 | B / T / Y | World controls, cycle local weather, change solar hour |
-| M or minimap | Chart water, ice and wildfire. Zoom with + or −. Close with M or Escape. |
+| M or minimap | Find streets and parked rides or chart water, ice and wildfire. Zoom with + or −. Close with M or Escape. |
 
 The **B** panel offers three tabs.
 
@@ -439,7 +486,7 @@ coverage and detailed implementation limits.
 | Solar atmosphere, clouds, spatial rain and snow, lightning and tornadoes | [Weather](ports/weather.md), [precipitation](ports/precipitation.md), [storms](ports/storm.md) |
 | Spectral waves, drainage, shore wetness, breaking surf, ice, underwater optics and vessel wakes | [Water](ports/water.md) |
 | Wildfire, aged lightning scars, ember handoff, lava, ash and metalworking | [Fire](ports/fire.md), [fuel and burnout measurements](ports/fire-behavior.md), [seams](ports/seams.md) |
-| Rust stereo weather, thunder, water and workshop audio in an AudioWorklet | [Sound](ports/sound.md) |
+| Rust stereo weather, thunder, water, workshop and street audio in an AudioWorklet | [Sound](ports/sound.md) |
 
 See [port evaluation](ports/evaluation.md) for integration coverage, performance
 measurements and remaining limits. GPU-accelerated waves, volumetric clouds,
@@ -536,7 +583,7 @@ CELLD_BIN="$(../../../scripts/celld.sh check)" \
   npm run test:webgpu
 ```
 
-The suite checks 35 atlas starts, signed-world exploration without admission,
+The suite checks 37 atlas starts, signed-world exploration without admission,
 landmark and storm launches, controls, sound opt-in, worker and storage
 fallbacks, and a playable arrival after each of twelve doorway crossings
 including a delayed Welcome. It exercises a flooded WebGL 2 crossing and an
@@ -545,7 +592,9 @@ checks remount and effect reuse. With the same environment, `npm run test:stream
 checks WebGPU arrivals and repeated handoffs. Run `npm run test:fallback`
 separately for worker caching, unavailable workers and renderer recovery. `npm run test:webgpu-parity` runs the grid comparison and the
 [Three scene example](../three_scene/). Tests use ordinary game inputs and
-real authority sessions.
+real authority sessions. The city tests climb the guild hall and verify
+shared damage. The traffic tests drive all seven rides and follow a car
+from one player to another across a live block boundary.
 
 For a longer water route run `npm run test:webgpu-channel` with the same
 environment. It boards a skiff in Open Channel, steers north two rooms and

@@ -171,8 +171,8 @@ export const trips: Stop[] = [
 		photo: 'coppercross',
 		action: 'Walk the market',
 		guide:
-			'Enter the guild hall under the gold compass northeast of the crossroads. Take the left stairs, cross the gallery and climb the stairs on the right. Walk around the railing at each landing to keep climbing.',
-		tips: 'Press [V] to look through the windows. Shops and inns have stairs on the left. To make your own entrance, face a wall, fire with [R] and strike up close with [Space]. Watch the floors above you.',
+			'Walk north to the red car. Press [F] beside it, accelerate with [W] and steer with [A] and [D]. Brake with Space, then press [F] to park. Open [M] to find the other six rides.',
+		tips: 'Look for the gold compass on the guild hall. Climb the left stairs, cross the gallery and turn right. Circle the railing at each landing. Try V for first person. On foot, fire R at a wall and strike up close with Space to open a new entrance.',
 		href: '/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=16.5&toward=north',
 		extra: ['Visit at dusk', '/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=17.28&toward=north']
 	},
