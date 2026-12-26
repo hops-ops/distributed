@@ -137,7 +137,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         (t*tangent.x+b*tangent.y)*(strength*scale));
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
     var occlusion_mask:f32;
-    if paved {
+    if paved || (climate.house[1].w>.5 && s.position.y<.1) {
         occlusion_mask=sight_fog(s.view_position);
     } else {
         occlusion_mask=sight_mask(s.uv2,s.uv1.y,s.view_position);

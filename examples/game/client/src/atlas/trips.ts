@@ -165,6 +165,18 @@ export const trips: Stop[] = [
 		extra: ['See the Blue House in rain', '/mobpit/webgpu/?world=habitats&zone=pit.7.3&weather=rain&hour=16.25&find=home']
 	},
 	{
+		key: 'coppercross',
+		title: 'Coppercross',
+		section: 'Workshop',
+		photo: 'coppercross',
+		action: 'Walk the market',
+		guide:
+			'Look northeast for the gold compass. Enter the guild hall and take the stairs on your left. From the gallery, look back across the hall. Go downstairs and follow the red runner out to the lane.',
+		tips: 'Teal awnings mark booksellers, red marks inns and ochre marks cloth merchants. Try [V] inside a shop. Southwest of the crossroads, try [Space] on the mason’s cottage.',
+		href: '/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=16.5&toward=north',
+		extra: ['Visit at dusk', '/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=17.28&toward=north']
+	},
+	{
 		key: 'image',
 		title: 'Reference house',
 		section: 'Workshop',

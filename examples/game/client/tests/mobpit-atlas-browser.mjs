@@ -258,7 +258,7 @@ test('field guide routes work without loading the renderer or joining a room', {
 		await page.getByRole('link', { name: /Field guide/ }).click();
 		const chapters = page.locator('#chapters a');
 		await chapters.first().waitFor();
-		assert.equal(await chapters.count(), 14);
+		assert.equal(await chapters.count(), 15);
 		for (const link of await chapters.all()) {
 			await link.click();
 			const hash = await link.getAttribute('href');

@@ -188,6 +188,36 @@ impl Shop<'_> {
                 Surface::Timber,
             );
         }
+        // Frame the rear exit so that the route under the gallery reads
+        // clearly from the street, even in the dark.
+        for side in [-1., 1.] {
+            let x = side * (DOOR + 0.11);
+            self.block([x, 0., d - 0.29], [0.22, 2.85, 0.14], WOOD, Surface::Timber);
+            self.block([x, 0., d - 0.31], [0.26, 0.34, 0.16], INK, Surface::Masonry);
+            self.block(
+                [x, 1.45, d - 0.42],
+                [0.15, 0.44, 0.16],
+                LAMP,
+                Surface::Crystal,
+            );
+            for h in [1.4, 1.89] {
+                self.block([x, h, d - 0.42], [0.2, 0.05, 0.23], GOLD, Surface::Metal);
+            }
+            let span = w - DOOR - 0.56;
+            let mid = side * (w - 0.3 - span * 0.5);
+            self.block(
+                [mid, 0., d - 0.31],
+                [span, 0.82, 0.09],
+                WOOD,
+                Surface::Timber,
+            );
+            self.block(
+                [mid, 0.82, d - 0.31],
+                [span, 0.055, 0.13],
+                GOLD,
+                Surface::Metal,
+            );
+        }
         let chain = if b.trade == Trade::Hall { 2.1 } else { 0.5 };
         self.block(
             [0., h - chain, 0.],
@@ -209,6 +239,22 @@ impl Shop<'_> {
             Surface::Crystal,
         );
         if b.trade == Trade::Hall {
+            // Repeat the market compass in the runner's gold weave.
+            let at = |r: f32, t: f32| [r * t.cos(), 0.059, r * t.sin()];
+            for i in 0..8 {
+                let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+                let radius = if i % 2 == 0 { 0.84 } else { 0.56 };
+                self.panel(
+                    [
+                        at(0., angle),
+                        at(0.28, angle + 0.39),
+                        at(radius, angle),
+                        at(0.28, angle - 0.39),
+                    ],
+                    GOLD,
+                    Surface::Fabric,
+                );
+            }
             let z = d - 2.5;
             let up = city::RISE * city::STEPS as f32;
             self.block(
