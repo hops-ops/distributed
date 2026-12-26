@@ -1,0 +1,256 @@
+{
+  "bankSha256": "a1a41ede0eaa041af97ed998448786bb255f175b8cffa2699743a0e4e9710ad8",
+  "joints": [
+    "hips",
+    "spine_1",
+    "spine_2",
+    "spine_3",
+    "neck",
+    "head",
+    "right_shoulder",
+    "right_arm",
+    "right_elbow",
+    "right_hand",
+    "left_shoulder",
+    "left_arm",
+    "left_elbow",
+    "left_hand",
+    "right_leg",
+    "right_knee",
+    "right_foot",
+    "right_toe_base",
+    "left_leg",
+    "left_knee",
+    "left_foot",
+    "left_toe_base"
+  ],
+  "clips": [
+    {
+      "name": "Idle",
+      "source": "Neutral_ID.bvh",
+      "license": "CC-BY-4.0",
+      "sha256": "71aead2e3246bdb47a5b839cb3e60e0574e9a1a046c071cc147e2922a35f259f",
+      "range": {
+        "start": 480,
+        "mid": 600,
+        "end": 720
+      },
+      "duration": 4,
+      "samples": 240
+    },
+    {
+      "name": "Walk",
+      "source": "Neutral_FW.bvh",
+      "license": "CC-BY-4.0",
+      "sha256": "2f28800baa299547c42c257d1c926172542a1e69b46a3d3e6aa0aded0e9b40f6",
+      "range": {
+        "start": 536,
+        "mid": 576,
+        "end": 614
+      },
+      "duration": 1.3,
+      "samples": 78
+    },
+    {
+      "name": "Run",
+      "source": "Neutral_FR.bvh",
+      "license": "CC-BY-4.0",
+      "sha256": "f46ca526027a3654c8939a0123413f6008906fb32125d5e885eafcaa830831cb",
+      "range": {
+        "start": 473,
+        "mid": 499,
+        "end": 522
+      },
+      "duration": 0.8333333333333334,
+      "samples": 50
+    },
+    {
+      "name": "BackWalk",
+      "source": "Neutral_BW.bvh",
+      "license": "CC-BY-4.0",
+      "sha256": "cfa225ff3a29a38d11ecd1b72fa0d917ca6c3dc3b24b3d09a4cb5c28ee9dc5b9",
+      "range": {
+        "start": 6084,
+        "mid": 6118,
+        "end": 6153
+      },
+      "duration": 1.1666666666666667,
+      "samples": 70
+    },
+    {
+      "name": "BackRun",
+      "source": "Neutral_BR.bvh",
+      "license": "CC-BY-4.0",
+      "sha256": "5661951058a5ec50e02a6708a5f9d3ccd09ff768051584cac9611aee8402ea13",
+      "range": {
+        "start": 1318,
+        "mid": 1341,
+        "end": 1360
+      },
+      "duration": 0.7,
+      "samples": 42
+    },
+    {
+      "name": "LeftWalk",
+      "source": "Neutral_SW.bvh",
+      "license": "CC-BY-4.0",
+      "sha256": "07225ded6df11c4eb97a7b42e6121a9e985ae7e8d0f56f9ca971429f9c507ad9",
+      "range": {
+        "start": 5539,
+        "mid": 5576,
+        "end": 5613,
+        "mirrored": true
+      },
+      "duration": 1.2333333333333334,
+      "samples": 74
+    },
+    {
+      "name": "RightWalk",
+      "source": "Neutral_SW.bvh",
+      "license": "CC-BY-4.0",
+      "sha256": "07225ded6df11c4eb97a7b42e6121a9e985ae7e8d0f56f9ca971429f9c507ad9",
+      "range": {
+        "start": 5539,
+        "mid": 5576,
+        "end": 5613
+      },
+      "duration": 1.2333333333333334,
+      "samples": 74
+    },
+    {
+      "name": "LeftRun",
+      "source": "Neutral_SR.bvh",
+      "license": "CC-BY-4.0",
+      "sha256": "804046d4d29109515fa3f6268f85873bab1dc3d08b87dabbe644eddbf00aec71",
+      "range": {
+        "start": 2732,
+        "mid": 2758,
+        "end": 2771,
+        "mirrored": true
+      },
+      "duration": 0.6666666666666666,
+      "samples": 40
+    },
+    {
+      "name": "RightRun",
+      "source": "Neutral_SR.bvh",
+      "license": "CC-BY-4.0",
+      "sha256": "804046d4d29109515fa3f6268f85873bab1dc3d08b87dabbe644eddbf00aec71",
+      "range": {
+        "start": 2732,
+        "mid": 2758,
+        "end": 2771
+      },
+      "duration": 0.6666666666666666,
+      "samples": 40
+    },
+    {
+      "name": "Jog",
+      "source": "jog.glb",
+      "license": "CC0-1.0",
+      "sha256": "8262507f43549549daedc4c660ee68d0aec56748140d4e81fd82b2315d37c70b",
+      "range": [
+        0,
+        28
+      ],
+      "duration": 1.1666666666666667,
+      "samples": 56
+    },
+    {
+      "name": "Guard",
+      "source": "idle-sword.glb",
+      "license": "CC0-1.0",
+      "sha256": "54e2d11bdfe8f4b1e2e8839d58c4fd09e9fd811fe8011c866ee95fbf62a6784f",
+      "range": [
+        0,
+        49
+      ],
+      "duration": 2.0416666666666665,
+      "samples": 98
+    },
+    {
+      "name": "Takeoff",
+      "source": "jump-start.glb",
+      "license": "CC0-1.0",
+      "sha256": "3a560b390cd4732f4a4e3f4fdcdf7000f046593ba386a0a3b907834026f62e3a",
+      "range": [
+        1,
+        12
+      ],
+      "duration": 0.4583333333333333,
+      "samples": 23
+    },
+    {
+      "name": "Air",
+      "source": "jump-air.glb",
+      "license": "CC0-1.0",
+      "sha256": "666e9f7afec6e853bda3745296ea9e92626d2fb5ffefb6d5134a66a3a178f6eb",
+      "range": [
+        0,
+        74
+      ],
+      "duration": 3.0833333333333335,
+      "samples": 148
+    },
+    {
+      "name": "Land",
+      "source": "jump-land.glb",
+      "license": "CC0-1.0",
+      "sha256": "38a417280d96aa01cf34c56680863aa6435f238e581b0961d79ba06e29a03609",
+      "range": [
+        0,
+        24
+      ],
+      "duration": 1,
+      "samples": 49
+    },
+    {
+      "name": "Strike",
+      "source": "sword-regular-a.glb",
+      "license": "CC0-1.0",
+      "sha256": "e260588d6d9ca65de837ffa1a97abcff4417892211a6e1ee30e8fa4c09623a4c",
+      "range": [
+        0,
+        9
+      ],
+      "duration": 0.375,
+      "samples": 19
+    },
+    {
+      "name": "Recover",
+      "source": "sword-regular-a-rec.glb",
+      "license": "CC0-1.0",
+      "sha256": "8e8b763f963cc3aa244f756b764ebf742a36602d1a0c5883a3fdccc27220dff1",
+      "range": [
+        0,
+        19
+      ],
+      "duration": 0.7916666666666666,
+      "samples": 39
+    },
+    {
+      "name": "Hit",
+      "source": "hit-chest.glb",
+      "license": "CC0-1.0",
+      "sha256": "7051f57eeb32dd6a0f64eb9926789d5653c1d0e0427bde9340e14cc41f0457fa",
+      "range": [
+        0,
+        9
+      ],
+      "duration": 0.375,
+      "samples": 19
+    },
+    {
+      "name": "Death",
+      "source": "death-b.glb",
+      "license": "CC0-1.0",
+      "sha256": "ed3c28b7e5404e99b280a204c859b42d9e96ff87886f8280bb2d026d1a040150",
+      "range": [
+        0,
+        41
+      ],
+      "duration": 1.7083333333333333,
+      "samples": 83
+    }
+  ]
+}

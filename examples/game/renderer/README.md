@@ -80,6 +80,35 @@ origin and defers expensive non-urgent uploads. At a gate the outer row begins
 80 m away and streams into view as the player moves. Nearby terrain remains
 resident through the handoff. See [room_window.rs](src/room_window.rs).
 
+### Vesper players
+
+The WebGPU client loads [two gameplay GLBs](vesper/README.md) asynchronously
+from `/mobpit-renderer/vesper/`. Run `./build.sh` to copy the models and their
+notices to both browser hosts. Use the display names **Kael** and **Lyra**
+in two browser profiles to try armor and everyday clothes in the same room.
+Until the game replicates a saved appearance, both clients derive a model
+index from the replicated name. Changing a display name can change the look.
+The sword, shield and clothing are visual equipment baked into these examples.
+They do not grant stats or alter combat rules.
+
+[Avatar playback](src/render/avatar.rs) shares geometry and textures. Each
+player gets a separate skeleton, face tracks and mixer. A shared
+[motion bank](vesper/README.md#movement-in-mob-pit) supplies distance-driven
+locomotion, jump and landing poses, sword actions and reactions. Held
+poses stop advancing. The HUD links to [credits](vesper/THIRD_PARTY_LICENSES.md).
+Travel
+uses the same stroke and rowing phases as the water simulation. First person
+hides only the local rig and keeps the existing camera-space weapon. The
+server ghost stays separate. With LOD enabled, distant peers use the existing
+lightweight actor beyond the 45 m boundary with hysteresis. That actor also
+covers startup and missing assets.
+
+For a two-client check, follow [Verification](#verification) and run
+`node --test tests/mobpit-avatars-browser.mjs` from the client directory
+with the same environment. `window.mobpit.renderer.avatarStats()` reports
+active rig counts in the order total, Kael, Lyra, moving, slashing, jumping,
+dashing and firing.
+
 <a id="habitats-experiment"></a>
 
 ## Habitats

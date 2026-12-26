@@ -28,6 +28,7 @@ import {
 	playerFields,
 	type PitInput
 } from '#mobpit';
+import { avatarIndex, avatarLoader } from './avatars.ts';
 import { expedition } from './expedition.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { host, pitSession } from './host.ts';
@@ -57,6 +58,7 @@ const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
 type PitView = HabitatRenderer & {
+	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
 	observeLife(packet: string): void;
 	worldInfo(): string;
 	gardenSeeds(): string;
@@ -322,6 +324,7 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 type Drawn = {
 	k: string;
 	kind: 'player' | 'mob' | 'ghost';
+	avatar?: number;
 	rx: number;
 	ry: number;
 	x: number;
@@ -333,6 +336,9 @@ type Drawn = {
 	dead: boolean;
 	hp: number;
 	swing?: number;
+	shot?: number;
+	dash?: number;
+	vz?: number;
 	airborne?: boolean;
 	travel?: number;
 	ambient?: number;
@@ -375,6 +381,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 	return {
 		k: entity.key,
 		kind: 'player',
+		avatar: avatarIndex(player.name),
 		rx: room[0],
 		ry: room[1],
 		x: player.x,
@@ -390,6 +397,9 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		vx: player.vx,
 		vy: player.vy,
 		airborne: player.air > 0,
+		vz: player.vz,
+		dash: player.dash,
+		shot: player.shot,
 		swing: player.swing
 	};
 }
@@ -407,6 +417,8 @@ void loadRenderer()
 
 function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: RendererGlue): void {
 	let view = initial;
+	const loadAvatars = avatarLoader(inputEvents.signal, () => activeView);
+	void loadAvatars(view);
 	let remounting: { camera: number[]; effects: number[] } | undefined;
 	let predictionClient: MobPitClient | undefined;
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
@@ -444,6 +456,13 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		...hudOptions
 	});
 	hud.root.classList.add('webgpu-hud');
+	const credits = document.createElement('a');
+	credits.href = '/mobpit-renderer/vesper/THIRD_PARTY_LICENSES.md';
+	credits.textContent = 'Animation credits';
+	credits.target = '_blank';
+	credits.rel = 'noopener';
+	credits.style.color = 'inherit';
+	hud.root.append(credits);
 	const field = habitats && !host ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds()) : undefined;
 	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
@@ -1059,6 +1078,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				view.setLod(lodOn);
 				if (!field) view.setReducedMotion(reduceMotion.matches);
 				observeRenderer();
+				void loadAvatars(view);
 				living?.invalidate();
 			} catch (error) {
 				recover(error);
