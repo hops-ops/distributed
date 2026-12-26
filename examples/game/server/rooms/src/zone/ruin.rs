@@ -6,7 +6,10 @@ use distributed_game::FieldType;
 use distributed_game_world::masonry::{
     center, moved, turned, wire, Blow, Cluster, Frame, Load, Loose, Piece, Plan, V3,
 };
-use game_sim::{arena::snap, mobpit::ruin::PiecesReport};
+use game_sim::{
+    arena::snap,
+    mobpit::ruin::{lands, Landing, PiecesReport},
+};
 use rapier3d::prelude::{
     Array2, ColliderBuilder, ColliderHandle, PhysicsWorld, Pose, RigidBodyBuilder, RigidBodyHandle,
     Rotation, Vector,
@@ -18,7 +21,7 @@ pub(super) const LOOSE_ENTITY_BASE: u32 = 2000;
 pub const LOOSE_POS: FieldType = FieldType::quant_centered(32.0, 16);
 pub const LOOSE_TURN: FieldType = FieldType::quant_centered(1.01, 13);
 
-/// A swing of the arm and a laser shot, as work that breaks (J) and as push
+/// A plain blow and a laser shot, as work that breaks (J) and as push
 /// on what it breaks out (N s).
 const SWING: [f32; 2] = [38., 300.];
 const LASER: [f32; 2] = [60., 420.];
@@ -460,26 +463,11 @@ impl Ruin {
         (self.unsure, self.changed) = (true, true);
     }
 
-    /// A swing meets the closest stone in front, wherever between the knees
-    /// and the head it is, so that a hole grows to the size of a body. A
-    /// player who aims hits what they aim at.
-    pub fn swing(&mut self, solids: &Colliders, at: V3, face: f32, pitch: Option<f32>) {
-        let ray = |up: f32, side: f32, pitch: f32| {
-            let (s, c) = (face + side).sin_cos();
-            let way = [c * pitch.cos(), s * pitch.cos(), pitch.sin()];
-            let ray = Ray::new([at[0], at[1], at[2] + up], way, ATTACK_RANGE).mask(LAYER_PIECE);
-            Some((solids.raycast(&ray)?, way))
-        };
-        let hit = match pitch {
-            Some(pitch) => ray(EYE_HEIGHT, 0., pitch),
-            None => [1.1, 0.75, 1.45, 0.42]
-                .into_iter()
-                .flat_map(|up| [0., 0.16, -0.16].map(|side| (up, side)))
-                .filter_map(|(up, side)| ray(up, side, 0.))
-                .min_by(|a, b| a.0.distance.total_cmp(&b.0.distance)),
-        };
-        if let Some((hit, way)) = hit {
-            self.hit(hit.point, way, SWING);
+    /// A strike lands on something solid. `force` is its damage to a body next
+    /// to that of a plain blow.
+    pub fn swing(&mut self, solids: &Colliders, strike: Strike, force: f32) {
+        if let Some(Landing { hit, way }) = lands(solids, strike) {
+            self.hit(hit.point, way, SWING.map(|v| v * force));
         }
     }
 
@@ -891,7 +879,14 @@ mod tests {
                     solids.push_with_base(solid, base);
                 }
             }
-            ruin.swing(&solids, [2., -1.1, 0.], std::f32::consts::FRAC_PI_2, None);
+            let strike = Strike {
+                at: [2., -1.1, 0.],
+                face: std::f32::consts::FRAC_PI_2,
+                pitch: None,
+                cut: 2,
+                sword: true,
+            };
+            ruin.swing(&solids, strike, 1.);
             for _ in 0..12 {
                 ruin.advance(&floor);
             }

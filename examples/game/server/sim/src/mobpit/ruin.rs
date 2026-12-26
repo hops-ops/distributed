@@ -1,11 +1,13 @@
 //! Old walls and cottages of single pieces, each in some of the level rooms.
 //! The rules here are where they stand and what their pieces block. What
 //! happens to them is up to the authority of the room.
-use super::{drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE};
+use super::{
+    drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE, LAYER_SOLID,
+};
 use crate::grid;
-use distributed_game::collide::Collider;
+use distributed_game::collide::{Collider, Colliders, Ray, RayHit};
 use distributed_game_world::masonry::{
-    cottage as house, wall as stones, wire, Frame, Loose, Piece, Plan, CELL,
+    cottage as house, wall as stones, wire, Frame, Loose, Piece, Plan, CELL, V3,
 };
 use std::f32::consts::FRAC_1_SQRT_2;
 
@@ -258,6 +260,67 @@ pub fn solids(plan: &Plan, standing: &[Piece], loose: &[Loose]) -> Vec<(Collider
     out
 }
 
+/// How high the eyes of a player are (m).
+pub const EYES: f32 = 1.5;
+/// The furthest that somebody hits who looks down at what lies there (m).
+const DOWN: f32 = 2.2;
+
+/// Somebody strikes with a blade or a fist.
+#[derive(Clone, Copy, Debug)]
+pub struct Strike {
+    /// Where they stand.
+    pub at: V3,
+    pub face: f32,
+    /// How far up they look, if they aim.
+    pub pitch: Option<f32>,
+    /// Which cut of the three.
+    pub cut: u8,
+    /// With a sword, or with bare hands.
+    pub sword: bool,
+}
+
+/// Where a strike ends.
+#[derive(Clone, Copy, Debug)]
+pub struct Landing {
+    pub hit: RayHit,
+    /// Which way it came.
+    pub way: V3,
+}
+
+/// The solid thing that ends a strike. The authority breaks what is there, and
+/// everybody sees the blade stop there.
+///
+/// Each cut comes in at a height of its own, but whatever is closest between
+/// the knees and the head is in its way, so that a hole grows to the size of a
+/// body. A player who aims hits what they aim at.
+pub fn lands(solids: &Colliders, strike: Strike) -> Option<Landing> {
+    let Strike { at, face, .. } = strike;
+    // From the middle of the body to the tip or the knuckles (m).
+    let reach = if strike.sword { 1.4 } else { 0.95 };
+    let cast = |up: f32, side: f32, pitch: f32| {
+        let (s, c) = (face + side).sin_cos();
+        let way = [c * pitch.cos(), s * pitch.cos(), pitch.sin()];
+        let far = (reach / pitch.cos()).clamp(reach, DOWN);
+        let ray = Ray::new([at[0], at[1], at[2] + up], way, far).mask(LAYER_PIECE | LAYER_SOLID);
+        let hit = solids.raycast(&ray)?;
+        Some(Landing { hit, way })
+    };
+    if let Some(pitch) = strike.pitch {
+        return cast(EYES, 0., pitch);
+    }
+    let heights = match (strike.sword, strike.cut) {
+        (true, 1) => [0.75, 1.1, 1.45, 0.42],
+        (true, 2) => [1.1, 0.75, 1.45, 0.42],
+        (true, _) => [1.45, 1.1, 0.75, 0.42],
+        (false, _) => [1.4, 1.1, 0.75, 0.6],
+    };
+    heights
+        .into_iter()
+        .flat_map(|up| [0., 0.16, -0.16].map(|side| (up, side)))
+        .filter_map(|(up, side)| cast(up, side, 0.))
+        .min_by(|a, b| a.hit.distance.total_cmp(&b.hit.distance))
+}
+
 /// What of a room's wall a client has been told.
 #[derive(Debug, Clone, Default, PartialEq, distributed_game::GameRecord)]
 pub struct PiecesReport {
@@ -291,7 +354,7 @@ impl PiecesReport {
 mod tests {
     use super::super::{PitInput, PitState, RoomMovement, DEFAULT_SEED, GRAVITY, JUMP_SPEED};
     use super::*;
-    use distributed_game_world::masonry::{Seat, V3};
+    use distributed_game_world::masonry::Seat;
 
     fn rooms() -> impl Iterator<Item = (PitRoomContext, RoomMovement)> {
         (-6..=6)

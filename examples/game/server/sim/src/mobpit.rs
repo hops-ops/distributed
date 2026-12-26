@@ -351,12 +351,15 @@ impl RoomMovement {
     /// This room as far as a client has been told about it.
     fn told(context: PitRoomContext) -> Self {
         let mut room = Self::new(context);
-        TOLD.with_borrow(|report| {
-            if report.of(&context) {
-                room.tell(report);
-            }
-        });
+        TOLD.with_borrow(|report| room.tell_own(report));
         room
+    }
+
+    /// Take the news if it is about this room.
+    fn tell_own(&mut self, report: &ruin::PiecesReport) {
+        if report.of(&self.context) {
+            self.tell(report);
+        }
     }
 
     /// The room that a player has walked on into, and their state there.
@@ -391,6 +394,17 @@ impl RoomMovement {
     pub fn colliders(&self) -> Colliders {
         let PitRoomContext { seed, x, y } = self.context;
         add_room_solids(seed, (x, y), self.ground.clone(), self.sites)
+    }
+
+    /// A room to cast rays in, as far as a client has been told about it: its
+    /// walls and obstacles are among what never changes.
+    fn aimed(context: PitRoomContext) -> Self {
+        let mut room = Self::new(context);
+        room.ground.truncate(room.firm);
+        room.ground = room.colliders();
+        room.firm = room.ground.len();
+        TOLD.with_borrow(|report| room.tell_own(report));
+        room
     }
 
     /// Where a creature of radius `r` gets to that sets out for `to`. It never
@@ -465,6 +479,9 @@ impl RoomMovement {
 thread_local! {
     /// A predictor advances one local player, usually in the same room.
     static PREDICTED_ROOM: RefCell<Option<RoomMovement>> = const { RefCell::new(None) };
+    /// Aiming repeatedly at a tree or a firebreak needs the same immutable
+    /// bed, ramps and walls: the last room that somebody aimed or struck in.
+    static AIMED_ROOM: RefCell<Option<RoomMovement>> = const { RefCell::new(None) };
     /// The last news of a wall that this client got.
     static TOLD: RefCell<ruin::PiecesReport> = RefCell::default();
 }
@@ -473,16 +490,13 @@ thread_local! {
 /// take an untouched wall for granted until then.
 #[game_pure(TellPiecesFn)]
 pub fn tell_pieces(report: &ruin::PiecesReport) -> bool {
-    PREDICTED_ROOM.with_borrow_mut(|room| {
-        if let Some(room) = room.as_mut().filter(|r| report.of(&r.context)) {
-            room.tell(report);
-        }
-    });
-    LASER_ROOM.with_borrow_mut(|room| {
-        if room.as_ref().is_some_and(|(at, _)| report.of(at)) {
-            *room = None;
-        }
-    });
+    for known in [&PREDICTED_ROOM, &AIMED_ROOM] {
+        known.with_borrow_mut(|room| {
+            if let Some(room) = room {
+                room.tell_own(report);
+            }
+        });
+    }
     TOLD.set(report.clone());
     true
 }
@@ -2434,10 +2448,19 @@ pub struct LaserHit {
     pub nz: f32,
 }
 
-thread_local! {
-    // Aiming repeatedly at a tree or a firebreak needs the same immutable
-    // bed, ramps and walls. Keep just the last room, including its seed.
-    static LASER_ROOM: RefCell<Option<(PitRoomContext, Colliders)>> = const { RefCell::new(None) };
+/// Everything in a room that stops a ray, as far as this client knows it.
+fn among_solids<T>(context: PitRoomContext, ask: impl FnOnce(&Colliders) -> T) -> T {
+    AIMED_ROOM.with_borrow_mut(|slot| {
+        if slot.as_ref().is_none_or(|room| room.context != context) {
+            *slot = Some(RoomMovement::aimed(context));
+        }
+        ask(&slot.as_ref().expect("filled above").ground)
+    })
+}
+
+/// [`ruin::lands`] as far as this client knows the room.
+pub fn strike_lands(context: PitRoomContext, strike: ruin::Strike) -> Option<ruin::Landing> {
+    among_solids(context, |solids| ruin::lands(solids, strike))
 }
 
 /// Where a laser goes through a room's walls, obstacles, ramps and floor
@@ -2450,12 +2473,7 @@ pub fn laser_path(shot: &LaserShot) -> Vec<LaserHit> {
         x: shot.room_x,
         y: shot.room_y,
     };
-    LASER_ROOM.with_borrow_mut(|slot| {
-        if slot.as_ref().is_none_or(|(key, _)| *key != room) {
-            *slot = Some((room, RoomMovement::told(room).colliders()));
-        }
-        laser_path_in(shot, &slot.as_ref().expect("filled above").1)
-    })
+    among_solids(room, |solids| laser_path_in(shot, solids))
 }
 
 fn laser_path_in(shot: &LaserShot, colliders: &Colliders) -> Vec<LaserHit> {

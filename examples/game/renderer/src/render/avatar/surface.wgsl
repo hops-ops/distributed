@@ -28,6 +28,13 @@ fn vesper_horizon(ray:vec3<f32>,rough:f32)->vec3<f32> {
     return light*.31831;
 }
 
+// Habitats reserves a directional light for lightning. Its initial
+// direction and radiance are zero. Taking normalize(0) can poison the
+// entire specular sum, even when multiplied by a black light.
+fn vesper_key(i:u32)->bool {
+    return light_type(i)==0. && any(u.light_color[i].rgb>vec3(0.));
+}
+
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
     let kind=u.custom[7].x;
@@ -76,8 +83,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         let sky=smoothstep(.14,.38,world.y)*(.033+.22*fres*fres);
         var shine=vec3(0.);
         for(var i=0u;i<light_count();i++) {
-            if light_type(i)==0. {
-                let dir=normalize(u.light_position[i].xyz);
+            if vesper_key(i) {
+                let dir=u.light_position[i].xyz;
                 let d=max(dot(dir,world),0.);
                 shine+=u.light_color[i].xyz*(.61*pow(d,86.)+.025*pow(d,9.));
                 // A small softbox reflected in the additional convexity
@@ -103,9 +110,10 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.roughness=clamp(m.roughness-.093*streak,.51,.83);
             var sheen=vec3(0.);
             for(var i=0u;i<light_count();i++) {
-                if light_type(i)==0. {
-                    let l=normalize((u.view*vec4(u.light_position[i].xyz,0.)).xyz);
-                    let h=normalize(l+view);
+                if vesper_key(i) {
+                    let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz;
+                    let half_vector=l+view;
+                    let h=half_vector*inverseSqrt(max(dot(half_vector,half_vector),1.e-12));
                     let a=dot(strand,h)+.092*streak;
                     let visibility=smoothstep(-.19,.8,dot(m.normal,l));
                     let primary=exp(-55.*a*a);

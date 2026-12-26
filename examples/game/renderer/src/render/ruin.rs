@@ -8,7 +8,9 @@ use distributed_game_three::{
     },
     wgpu,
 };
-use distributed_game_world::masonry::{center, corner, wire, Frame, Loose, Piece, Plan, V3};
+use distributed_game_world::masonry::{
+    center, corner, moved, wire, Frame, Loose, Material::Oak, Piece, Plan, V3,
+};
 
 /// How many loose stones are drawn as one.
 const BATCH: usize = 32;
@@ -71,12 +73,26 @@ impl News {
     }
 }
 
-/// Where stone broke or fell hard just now.
+/// Where stone broke or fell hard just now, or where a blow lands.
+#[derive(Default)]
 pub(super) struct Blow {
     /// Room-local, z up.
-    at: V3,
+    pub at: V3,
     /// How far its dust goes (m).
-    size: f32,
+    pub size: f32,
+    /// Out of what was hit, and what flies along that with the dust.
+    pub normal: V3,
+    pub flies: Flies,
+    /// In how many seconds.
+    pub after: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum Flies {
+    #[default]
+    Chips,
+    Sparks,
+    Splinters,
 }
 
 struct Stone {
@@ -295,6 +311,26 @@ impl Ruin {
         Ok(())
     }
 
+    /// Whether it is oak that is at a point of the room.
+    pub fn oak(&self, at: V3) -> bool {
+        let there = |piece: &Piece, at: V3| {
+            let at = self.plan.frame(piece).find(at);
+            let [lo, hi] = piece.bounds(&self.plan);
+            self.plan.seats[usize::from(piece.seat)].material == Oak
+                && (0..3).all(|k| (lo[k] - 0.03..hi[k] + 0.03).contains(&at[k]))
+        };
+        let lies = |stone: &Stone| {
+            let Loose {
+                at: to,
+                turn,
+                pieces,
+            } = &stone.lies;
+            let built = moved(&self.plan, pieces, *to, *turn).find(at);
+            pieces.iter().any(|p| there(p, built))
+        };
+        self.standing.iter().any(|p| there(p, at)) || self.loose.values().any(lies)
+    }
+
     /// Corners of all faces of what stands, across from the first one last.
     pub fn faces(&self) -> impl Iterator<Item = [V3; 4]> + '_ {
         self.standing.iter().flat_map(|piece| {
@@ -381,13 +417,18 @@ impl Ruin {
             changed.extend(differs(&self.standing, &before));
             for piece in before.iter().filter(|p| !self.standing.contains(p)) {
                 // Chipped where it stands, or out of its seat.
-                let left = self.standing.iter().filter(|p| p.seat == piece.seat);
-                let left: usize = left.map(|p| p.cells.count()).sum();
-                let lost = piece.cells.count().saturating_sub(left) as f32;
-                blows.push(Blow {
-                    at: piece.center(plan),
-                    size: 0.22 + 0.05 * lost.sqrt(),
-                });
+                let mut lost = *piece;
+                for left in self.standing.iter().filter(|p| p.seat == piece.seat) {
+                    left.cells.iter().for_each(|i| lost.cells.take(i));
+                }
+                let count = lost.cells.count();
+                if count > 0 {
+                    blows.push(Blow {
+                        at: lost.center(plan),
+                        size: 0.22 + 0.05 * (count as f32).sqrt(),
+                        ..Default::default()
+                    });
+                }
             }
             for part in &mut self.parts {
                 let shows = |&seat: &usize| stones::shows_in(&plan.seats[seat], part.place);
@@ -446,6 +487,7 @@ impl Ruin {
                 blows.push(Blow {
                     at: lies.at,
                     size: 0.30 + 0.03 * (lies.pieces.len() as f32).min(12.),
+                    ..Default::default()
                 });
             }
             stone.step = step;
@@ -552,9 +594,12 @@ impl Dust {
             let [x, y, z] = blow.at;
             let key = game_sim::grid::unit(game_sim::grid::hash32(self.count));
             let mut material = Arc::clone(&self.material);
-            Arc::make_mut(&mut material)
+            let uniforms = &mut Arc::make_mut(&mut material)
                 .properties_mut()
-                .vertex_uniforms[0] = [now, blow.size, z - ground(x, y), key];
+                .vertex_uniforms;
+            uniforms[0] = [now + blow.after, blow.size, z - ground(x, y), key];
+            let [nx, ny, nz] = blow.normal;
+            uniforms[1] = [nx, nz, ny, f32::from(blow.flies as u8)];
             let node = gpu
                 .spawn_with_material(room, Arc::clone(&self.cards), material, Default::default())
                 .map_err(|e| e.to_string())?;

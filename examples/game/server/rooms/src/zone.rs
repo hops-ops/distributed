@@ -60,6 +60,7 @@ use distributed_game::{
     View, WorldView, Zone, ZoneSender,
 };
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
+use game_sim::mobpit::ruin::Strike;
 use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
     self as rooms, admissible_with_open, borough_of, hood_of, pair_shard, parse_room, pit_room,
@@ -67,6 +68,7 @@ use game_sim::mobpit::{
     PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, BOSS_TIER,
     GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR, LAYER_PIECE,
 };
+use game_sim::vesper::SWORD;
 use mobpit_crawler::{level_floor, KillReceipt, RecordKillInput};
 use mobpit_tiers::{BossDefeatedInput, WEATHER};
 use serde::{Deserialize, Serialize};
@@ -845,7 +847,7 @@ pub const FIRE_COOLDOWN: u8 = 12;
 /// Shot animation frames.
 const SHOT_FRAMES: u8 = 6;
 /// Eye height above the feet (m): where first-person shots leave from.
-pub const EYE_HEIGHT: f32 = 1.5;
+pub const EYE_HEIGHT: f32 = game_sim::mobpit::ruin::EYES;
 /// Where third-person (and top-down) shots leave from, flying level (m).
 pub const HIP_HEIGHT: f32 = 0.6;
 /// Furthest a shot is rewound (ms): the anti-cheat clamp.
@@ -1379,11 +1381,8 @@ enum Killer {
 /// A melee swing with the position at the exact consumed command.
 struct Swing {
     player: PlayerId,
-    position: [f32; 3],
-    face: f32,
+    strike: Strike,
     damage: i32,
-    /// Up or down, for a player who aims it.
-    pitch: Option<f32>,
 }
 
 /// A ranged shot to resolve.
@@ -1758,12 +1757,19 @@ impl MobPit {
                     p.swing_cd = SWING_COOLDOWN;
                     p.approach.provoke();
                     p.swing_anim = SWING_FRAMES;
+                    let kit = p.wardrobe.kit();
+                    let damage = kit.strike(p.melee.strike());
+                    let strike = Strike {
+                        at: [p.state.x, p.state.y, p.state.z],
+                        face: p.face,
+                        pitch: (input.aims() && input.pitch.is_finite()).then_some(input.pitch),
+                        cut: p.melee.combo,
+                        sword: kit.has(SWORD),
+                    };
                     swings.push(Swing {
                         player: *id,
-                        position: [p.state.x, p.state.y, p.state.z],
-                        face: p.face,
-                        damage: p.wardrobe.kit().strike(p.melee.strike()),
-                        pitch: (input.aims() && input.pitch.is_finite()).then_some(input.pitch),
+                        strike,
+                        damage,
                     });
                 }
                 // Past a wall line: the neighbour takes the rest.
@@ -1937,15 +1943,14 @@ impl MobPit {
     fn resolve_swings(&mut self, ctx: &mut Ctx<'_, Self>, swings: Vec<Swing>) {
         for Swing {
             player,
-            position: [x, y, z],
-            face,
+            strike,
             damage,
-            pitch,
         } in swings
         {
-            let (fx, fy) = (face.cos(), face.sin());
+            let ([x, y, z], (fy, fx)) = (strike.at, strike.face.sin_cos());
             if let Some(ruin) = &mut self.ruin {
-                ruin.swing(ctx.colliders(), [x, y, z], face, pitch);
+                let force = damage as f32 / ATTACK_DAMAGE as f32;
+                ruin.swing(ctx.colliders(), strike, force);
             }
             for i in 0..self.mobs.len() {
                 let m = &mut self.mobs[i];
