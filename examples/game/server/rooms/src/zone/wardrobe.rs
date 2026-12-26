@@ -6,7 +6,7 @@ use super::{
     PlayerId,
 };
 use game_sim::vesper::{self, Kit};
-use mobpit_crawler::{wardrobe_rank, CharacterReceipt, SaveCharacterInput};
+use mobpit_crawler::{owned, wardrobe_rank, CharacterReceipt, SaveCharacterInput};
 
 #[derive(Clone, Copy, GameRecord)]
 pub(super) struct Character {
@@ -14,6 +14,8 @@ pub(super) struct Character {
     pub gear: u16,
     pub revision: u32,
     pub kills: u32,
+    /// Items picked up, a mask over `vesper::ITEMS`.
+    pub loot: u16,
 }
 
 #[derive(GameRecord)]
@@ -45,6 +47,7 @@ impl Wardrobe {
                 gear: vesper::EVERYDAY,
                 revision: 0,
                 kills: 0,
+                loot: 0,
             },
             ready: false,
             pending: None,
@@ -81,12 +84,15 @@ impl Wardrobe {
     }
 
     fn merge(&mut self, next: Character) {
+        // Kills and loot only ever grow, whatever the revision says.
         self.current.kills = self.current.kills.max(next.kills);
+        self.current.loot |= next.loot;
         if next.revision > self.current.revision
-            && vesper::allowed(next.look, next.gear, wardrobe_rank(next.kills))
+            && vesper::allowed(next.look, next.gear, owned(next.kills, next.loot))
         {
             self.current = Character {
                 kills: self.current.kills,
+                loot: self.current.loot,
                 ..next
             };
         }
@@ -106,6 +112,13 @@ impl Wardrobe {
         }
     }
 
+    /// The Crawler owns what was picked up: it can be worn from now on.
+    pub fn looted(&mut self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, loot: u16, kills: u32) {
+        self.current.loot |= loot;
+        self.current.kills = self.current.kills.max(kills);
+        self.send(ctx, id, "looted");
+    }
+
     pub fn send(&self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, status: &str) {
         if self.ready || status == "failed" {
             let Character {
@@ -113,6 +126,7 @@ impl Wardrobe {
                 gear,
                 revision,
                 kills,
+                loot,
             } = self.current;
             ctx.send(
                 id,
@@ -122,6 +136,7 @@ impl Wardrobe {
                     revision,
                     rank: wardrobe_rank(kills),
                     status: status.into(),
+                    owned: owned(kills, loot),
                 },
             );
         }
@@ -135,7 +150,7 @@ impl Wardrobe {
             return self.send(ctx, id, "busy");
         }
         self.next_edit = ctx.tick().saturating_add(6);
-        if !vesper::allowed(look, gear, wardrobe_rank(self.current.kills)) {
+        if !vesper::allowed(look, gear, owned(self.current.kills, self.current.loot)) {
             return self.send(ctx, id, "locked");
         }
         let Character { revision, .. } = self.current;
@@ -185,6 +200,7 @@ impl MobPit {
             gear: saved.gear,
             revision: saved.revision,
             kills: saved.kills,
+            loot: saved.loot,
         });
         wardrobe.movement(&mut player.state);
         let confirmed =
@@ -209,6 +225,7 @@ mod tests {
             gear: 1,
             kills: 0,
             revision: 1,
+            loot: 0,
         };
         w.merge(first);
         w.movement(&mut state);

@@ -15,22 +15,28 @@
 import { InputPacer, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
 import {
+	ARENA,
 	BUTTON,
 	PATTERNS,
 	PIT_WORLD,
 	pitFields,
 	PIT_RULES,
+	RUN_PHASES,
+	isLoot,
 	isMob,
 	isPillar,
 	isPit,
 	isPlayer,
+	lootFields,
 	mobFields,
 	playerFields,
 	type PitInput
 } from '#mobpit';
 import { avatarIndex, avatarLoader, type PrepareAvatars } from './avatars.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
-import { read, type Catalog } from './outfit.ts';
+import { itemName, read, wearing, type Catalog } from './outfit.ts';
+import { rarity, readyFrame } from './encounter.ts';
+import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
 import { pieces, type PiecesView } from './pieces.ts';
@@ -589,7 +595,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		applyMotion();
 		reduceMotion.addEventListener('change', applyMotion, { signal: inputEvents.signal });
 	}
-	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3 }>();
+	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3; opacity?: number }>();
 	let effectSeq = 0;
 	const worldPoint = (zone: string, point: Vec3): Vec3 => {
 		const [rx, ry] = parseRoom(zone) ?? [0, 0];
@@ -599,6 +605,16 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const born = performance.now();
 		effects.set(key, { points, color, radius, born, until: born + ms, normal });
 		return key;
+	}
+	/** A mark that lasts for as long as it is asked for each frame: an
+	 * arena's rune, its portals and what lies on its floor. One point with
+	 * a normal is a disc, one without is a ball, two are a beam whose shape
+	 * must stay the same under its key. */
+	function mark(key: string, points: Vec3[], color: number, radius: number, opacity: number, normal?: Vec3): void {
+		const now = performance.now();
+		const held = effects.get(key);
+		const born = held !== undefined && held.color === color && held.radius === radius ? held.born : now;
+		effects.set(key, { points, color, radius, born, until: now + 200, normal, opacity });
 	}
 	function marker(record: ShotRecord): void {
 		const p = (pt: Vec3) => worldPoint(record.zone, pt);
@@ -668,6 +684,35 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const paused = () => !!remounting || !!host?.paused() || character.open();
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
+	const arena = encounterHud({
+		pit,
+		signal,
+		blocked: () => paused() || !!living?.browsing(),
+		worn: (item) => {
+			const mine = character.current();
+			return mine !== undefined && wearing(catalog.slots, mine.gear, item) === mine.gear;
+		},
+		equip: (item) => {
+			const mine = character.current();
+			return mine !== undefined && character.equip(wearing(catalog.slots, mine.gear, item), `${itemName(item)} equipped`);
+		}
+	});
+	// Floor heights under the rune and the mob slots of the current room.
+	const arenaFloor = { room: '', heights: new Map<string, number>() };
+	const floorAt = (zone: string, seed: number, room: readonly [number, number], x: number, y: number): number => {
+		if (arenaFloor.room !== `${seed}:${zone}`) {
+			arenaFloor.room = `${seed}:${zone}`;
+			arenaFloor.heights.clear();
+		}
+		const key = `${x},${y}`;
+		let height = arenaFloor.heights.get(key);
+		if (height === undefined) {
+			height = pit.pures.floorPatch({ seed, roomX: room[0], roomY: room[1], x, y, radius: 0, rings: 1, segments: 4 })[0] ?? 0;
+			arenaFloor.heights.set(key, height);
+		}
+		return height;
+	};
+	const lootSeen = new Map<string, number>();
 	const sampler = new InputSampler(window, () => paused() || !!living?.browsing(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
@@ -734,12 +779,20 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			delayMs: 0
 		};
 		const now = performance.now();
+		const fitting = character.take(now);
 		if (character.open()) {
 			fireQueued = false;
 			clickFrom = undefined;
-			pit.noteArrivalInput(client.sendInput(character.take(now) ?? {
+			pit.noteArrivalInput(client.sendInput(fitting ?? {
 				mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
 			}));
+			return;
+		}
+		// A Quick Equip or a ready call owns its frame, like the open panel's save.
+		const exclusive = fitting ?? (arena.takeReady() ? readyFrame(!!field?.exploring()) : undefined);
+		if (exclusive !== undefined) {
+			fireQueued = false;
+			pit.noteArrivalInput(client.sendInput(exclusive));
 			return;
 		}
 		if (paused() || travel?.sowing || living?.browsing()) fireQueued = false;
@@ -963,13 +1016,51 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
 		stones.refresh(view, rendered, now);
+		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
+		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
+		arena.update(stats, me?.dead ?? false);
+		// The arena in the world: its rune, the announced wave's portals and
+		// what its waves left on the floor.
+		const glow = reduceMotion.matches ? 0.8 : 0.6 + 0.3 * Math.sin(now / 150);
+		const up: Vec3 = [0, 0, 1];
+		if (here !== undefined && at !== undefined && stats?.run && roomLayout !== undefined && lastRoom === here && pit.pures.loaded()) {
+			const phase = RUN_PHASES[stats.run];
+			const on = (x: number, y: number, lift: number): Vec3 => worldPoint(here, [x, y, floorAt(here, seed, at, x, y) + lift]);
+			const open = phase !== 'telegraph' && phase !== 'active';
+			mark('arena-rune', [on(ARENA.runeX, ARENA.runeY, 0.05)], open ? 0x7fe7ff : 0x3d5a66, ARENA.runeRadius, open ? glow : 0.35, up);
+			if (phase === 'telegraph')
+				for (const [i, slot] of roomLayout.mobs.entries()) {
+					if (!((stats.spawns >>> i) & 1)) continue;
+					mark(`arena-portal-${i}`, [on(slot.x, slot.y, 0.05)], 0xff7a3d, 1.1, glow, up);
+					mark(`arena-rise-${i}`, [on(slot.x, slot.y, 0.05), on(slot.x, slot.y, 3.4)], 0xffb070, 0.07, glow);
+				}
+		}
+		const floorLoot: { key: string; point: Vec3; item: number; rarity: number }[] = [];
+		for (const entity of rendered) {
+			if (!isLoot(entity) || entity.stale) continue;
+			const loot = lootFields(entity);
+			const color = rarity(loot.rarity).color;
+			const point = worldPoint(entity.zoneId, [loot.x, loot.y, loot.z + 0.06]);
+			const seenAt = lootSeen.get(entity.key) ?? now;
+			lootSeen.set(entity.key, seenAt);
+			mark(`loot-disc:${entity.key}`, [point], color, 0.55, loot.landed ? 0.75 : 0.35, up);
+			if (loot.landed) {
+				mark(`loot-beam:${entity.key}`, [point, [point[0], point[1], point[2] + 7]], color, 0.09, glow);
+				floorLoot.push({ key: entity.key, point, item: loot.item, rarity: loot.rarity });
+			} else {
+				// It pops out in a short arc before it can be taken.
+				const t = Math.min(1, (now - seenAt) / 500);
+				mark(`loot-pop:${entity.key}`, [[point[0], point[1], point[2] + 0.3 + 1.5 * Math.sin(Math.PI * t)]], color, 0.16, 1);
+			}
+		}
+		for (const key of lootSeen.keys()) if (!effects.has(`loot-disc:${key}`)) lootSeen.delete(key);
 		for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
 		view.effects(
 			JSON.stringify(
 				[...effects].map(([id, value]) => ({
 					id,
 					...value,
-					opacity: value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1
+					opacity: value.opacity ?? (value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1)
 				}))
 			)
 		);
@@ -1007,6 +1098,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 					'door'
 				);
 			}
+		for (const loot of floorLoot)
+			label(`loot:${loot.key}`, loot.point[0], loot.point[1], loot.point[2] + 1.5, itemName(loot.item), `loot r${loot.rarity}`);
 		for (const [key, p] of popups) {
 			if (now >= p.until) {
 				popups.delete(key);
@@ -1030,8 +1123,6 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		crosshair.style.display = first ? '' : 'none';
 		if (!character.open()) hud.frame({ entities: rendered.length });
 		character.draw(elapsedMs);
-		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
-		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
 		hud.row('You', host ? host.name : api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);
 		hud.row('HP', me === undefined ? '—' : me.dead ? 'dead' : String(me.hp));
 		hud.row('Facts pending (zone)', String(stats?.pending ?? 0));

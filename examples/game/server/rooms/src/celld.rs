@@ -7,7 +7,7 @@ use distributed_game::command_sink::FactRoute;
 use distributed_game::world::watch::Watches;
 use distributed_game::HostConfig;
 use mobpit_crawler::{
-    RecordKillInput, SaveCharacterInput, SaveConditionInput, CRAWLER_KIND, PRESENCE_KIND,
+    LootItemInput, RecordKillInput, SaveCharacterInput, SaveConditionInput, CRAWLER_KIND, PRESENCE_KIND,
 };
 
 use crate::zone::{MobPit, PitMessage, RoomConfig};
@@ -66,6 +66,7 @@ impl CelldZone for MobPit {
         .route(FactRoute::by_principal::<RecordKillInput>(CRAWLER_KIND))
         .route(FactRoute::by_principal::<SaveCharacterInput>(CRAWLER_KIND))
         .route(FactRoute::by_principal::<SaveConditionInput>(CRAWLER_KIND))
+        .route(FactRoute::by_principal::<LootItemInput>(CRAWLER_KIND))
         .route(FactRoute::by_input_field::<BossDefeatedInput>(
             HOOD_KIND, "hood",
         ))
@@ -140,6 +141,7 @@ impl CelldZone for MobPit {
                 marks: state["marks"].as_u64().unwrap_or(0) as u32,
                 cloth: state["cloth"].as_u64().unwrap_or(0) as u32,
                 armor: state["armor"].as_u64().unwrap_or(0) as u32,
+                loot: state["loot"].as_u64().unwrap_or(0) as u16,
             })
         }))
     }

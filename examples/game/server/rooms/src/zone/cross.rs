@@ -255,7 +255,12 @@ impl MobPit {
                 }
                 continue;
             }
-            if m.follow.is_some() || m.tier == BOSS_TIER || m.state != MobState::Chase {
+            // A boss and an arena's own mobs never leave their room.
+            if m.follow.is_some()
+                || m.tier == BOSS_TIER
+                || m.state != MobState::Chase
+                || (self.encounter.arena && !m.guest)
+            {
                 continue;
             }
             let Some(d) = m

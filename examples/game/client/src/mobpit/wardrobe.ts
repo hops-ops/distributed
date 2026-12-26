@@ -1,7 +1,7 @@
 import { playerFields, type WardrobeEvent } from '#mobpit';
 import type { MobPitClient } from './client.ts';
 import {
-	choose, features, finds, items, presets, read, requiredRank, styles, wardrobeFrame,
+	choose, features, finds, itemIndex, itemName, items, presets, read, styles, unowned, wardrobeFrame,
 	type Catalog, type Field, type Selection
 } from './outfit.ts';
 import './wardrobe.css';
@@ -172,6 +172,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	let auto = start !== 'play';
 	let equipment = false;
 	let feedback = '';
+	// What a quick equip from outside the panel says once it is saved.
+	let equipped: string | undefined;
 	const worn = (key: string) => read(selected.gear, slot[key]);
 	const announce = (text: string) => {
 		notice.textContent = text;
@@ -179,7 +181,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		clearTimeout(toastTimer);
 		toastTimer = window.setTimeout(() => { notice.hidden = true; }, 4200);
 	};
-	const locked = () => requiredRank(catalog.slots, selected.gear) > (current?.rank ?? 0);
+	const lacking = () => unowned(catalog.slots, selected.gear, current?.owned ?? 0);
+	const locked = () => lacking().length > 0;
 	const dirty = () => selected.look !== current?.look || selected.gear !== current?.gear;
 	const setView = (value: number) => {
 		target = value;
@@ -200,9 +203,11 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 				const choice = Number(b.dataset.value);
 				b.setAttribute('aria-pressed', String(value === choice));
 				const needed = ranks[choice] ?? 0;
-				b.classList.toggle('vr-locked', needed > current.rank);
+				const item = itemIndex(field.key, choice);
+				const missing = item >= 0 && !((current.owned >>> item) & 1);
+				b.classList.toggle('vr-locked', missing);
 				const perk = needed && effects[field.key] ? ' · ' + effects[field.key] : '';
-				const unlock = needed > current.rank ? ` · Unlock at ${needed} ${needed === 1 ? 'kill' : 'kills'}` : '';
+				const unlock = missing ? ` · Unlock at ${needed} ${needed === 1 ? 'kill' : 'kills'} or find it in an arena` : '';
 				b.title = b.getAttribute('aria-label') + perk + unlock;
 				b.setAttribute('aria-description', (perk + unlock).replace(/^ · /, ''));
 			}
@@ -222,15 +227,15 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		op('reset').disabled = saving || !dirty();
 		op('cancel').disabled = saving;
 		save.innerHTML = icon('check') + (saving ? 'Saving…' : current.revision ? 'Save changes' : 'Create character');
-		const needed = requiredRank(catalog.slots, selected.gear);
+		const missing = lacking().map(itemName).join(', ');
 		const steel = worn('shoulders') + worn('arms') + Number(worn('feet') === 2);
 		const perks = [
 			worn('sword') && '+5 melee damage', worn('shield') && 'Full frontal block',
 			worn('base') && 'Hold Q to fly', steel && '−' + steel + ' per hit'
 		].filter(Boolean);
 		status.classList.toggle('vr-alert', locked() || !!feedback);
-		status.textContent = feedback || (locked()
-			? `Preview only · ${needed} total ${needed === 1 ? 'kill' : 'kills'} needed for this outfit. You have ${current.rank}.`
+		status.textContent = feedback || (missing
+			? `Preview only · Not yours yet: ${missing}. Earn it with kills or find it in an arena.`
 			: perks.join(' · ') || (current.rank < 5
 				? `Next unlock · ${finds[current.rank + 1]} at ${current.rank + 1} ${current.rank ? 'kills' : 'kill'}`
 				: 'All equipment unlocked'));
@@ -312,20 +317,24 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		delete canvas.dataset.rendered;
 	}
 
-	function submit() {
-		if (saving || !current || locked() || save.disabled) return;
+	function submit(): boolean {
+		if (saving || !current || locked() || save.disabled) return false;
 		if (pit.me()?.fields.dead) {
 			feedback = 'Wait for respawn before saving.';
-			return show();
+			show();
+			return false;
 		}
 		saving = queued = true;
 		feedback = '';
 		timer = window.setTimeout(() => {
 			saving = queued = false;
 			feedback = 'Save not confirmed. Reconnect or try again.';
+			if (equipped) announce('Equip not confirmed. Press U to try again.');
+			equipped = undefined;
 			show();
 		}, 9000);
 		show();
+		return true;
 	}
 
 	launcher.addEventListener('click', () => open(!!current?.revision || launcher.hasAttribute('data-new')));
@@ -437,11 +446,14 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			saving = queued = false;
 			if (event.status === 'saved' && !dirty()) {
 				panel.close();
-				announce(worn('base') ? 'Skyweave active  ·  Hold Q to fly' : 'Character saved');
+				announce(equipped ?? (worn('base') ? 'Skyweave active  ·  Hold Q to fly' : 'Character saved'));
+			} else if (equipped) {
+				announce(event.status === 'locked' ? 'That item is not yours yet.' : 'Could not equip. Press U to try again.');
 			} else {
 				feedback = event.status === 'failed' ? 'Save failed. Try again.' :
 					event.status === 'locked' ? 'This item is still locked.' : 'Your character changed elsewhere. Reset to load it.';
 			}
+			equipped = undefined;
 		} else if (!saving && panel.open && before && event.revision !== before.revision) {
 			feedback = 'Your character changed elsewhere. Reset to load it.';
 		}
@@ -460,6 +472,18 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	}, { once: true });
 	return {
 		open: () => panel.open,
+		/** What the character wears and owns, once its profile has loaded. */
+		current: () => current,
+		/** Save `gear` on the current look without opening the panel (an
+		 * arena's Quick Equip). False when it cannot be asked for now. */
+		equip(gear: number, done: string): boolean {
+			if (!current || saving || panel.open || blocked()) return false;
+			selected = { look: current.look, gear };
+			show();
+			if (!submit()) return false;
+			equipped = done;
+			return true;
+		},
 		take(now: number) {
 			if (!saving || (!queued && now - sentAt < 1300)) return;
 			queued = false;

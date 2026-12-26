@@ -360,6 +360,7 @@ mod tests {
                 marks: 0,
                 cloth: 0,
                 armor: 0,
+                loot: 0,
             }));
             fight
         };

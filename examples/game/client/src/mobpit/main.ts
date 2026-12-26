@@ -65,6 +65,7 @@ import {
 	PIT_RULES,
 	PIT_WORLD,
 	isMob,
+	isLoot,
 	isPillar,
 	isPit,
 	mobFields,
@@ -1409,8 +1410,9 @@ stage.onFrame((now, dtMs) => {
 			if (entity.zoneId === here) stats = pitFields(entity);
 			continue;
 		}
-		// Pillars are static: every room's are drawn with its chunk.
-		if (isPillar(entity)) continue;
+		// Pillars are static: every room's are drawn with its chunk. An
+		// arena's loot is drawn by the WebGPU page only.
+		if (isPillar(entity) || isLoot(entity)) continue;
 		// Yours: predicted, or the SDK's hold of it during a doorway handoff.
 		const mine =
 			entity.predicted || (authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);

@@ -1,4 +1,4 @@
-import { BUTTON, type PitInput } from '#mobpit';
+import { ARENA, BUTTON, type PitInput } from '#mobpit';
 
 export type Selection = { look: number; gear: number };
 export type Field = { key: string; shift: number; mask: number; high?: number; ranks: readonly number[] };
@@ -25,8 +25,25 @@ export function choose(word: number, field: Field, value: number): number {
 	return ((word & ~(field.mask << field.shift)) | ((value & field.mask) << field.shift)) >>> 0;
 }
 
-export function requiredRank(slots: Field[], gear: number): number {
-	return Math.max(...slots.map(slot => slot.ranks[read(gear, slot)] ?? Infinity));
+/** Which arena item a slot's choice is, or -1 for a choice nobody has to own. */
+export function itemIndex(slot: string, choice: number): number {
+	return ARENA.items.findIndex(item => item.slot === slot && item.choice === choice);
+}
+
+/** The items `gear` wears that `owned` (the wardrobe's mask) does not cover. */
+export function unowned(slots: Field[], gear: number, owned: number): number[] {
+	return slots.map(slot => itemIndex(slot.key, read(gear, slot))).filter(item => item >= 0 && !((owned >>> item) & 1));
+}
+
+/** `gear` with arena item `item` put on. */
+export function wearing(slots: Field[], gear: number, item: number): number {
+	const { slot, choice } = ARENA.items[item];
+	return choose(gear, slots.find(field => field.key === slot)!, choice);
+}
+
+export function itemName(item: number): string {
+	const found = ARENA.items[item];
+	return (found && items[found.slot]?.[found.choice + 1]) ?? 'Unknown item';
 }
 
 export function wardrobeFrame({ look, gear }: Selection, explore: boolean): PitInput {

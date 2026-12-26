@@ -71,7 +71,7 @@ use distributed_game::world::content_rollout::{CONTENT_ADMIN_ROLE, CONTENT_ROLLO
 use distributed_game::world::zone_activity::ZONE_ACTIVITY_KIND;
 use distributed_game::FactStamp;
 use mobpit_crawler::{
-    Crawler, MobKilledArgs, RecordKill, SaveCharacter, SaveCondition, CRAWLER_KIND,
+    Crawler, LootItem, MobKilledArgs, RecordKill, SaveCharacter, SaveCondition, CRAWLER_KIND,
     MOB_KILLED_EVENT, PRESENCE_KIND,
 };
 use mobpit_tiers::{
@@ -330,6 +330,7 @@ impl DurableObject for CrawlerCell {
             cell.mount(RecordKill)
                 .mount(SaveCharacter)
                 .mount(SaveCondition)
+                .mount(LootItem)
         });
         Self { cell, env }
     }

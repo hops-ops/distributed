@@ -356,6 +356,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             // The saved T-shirt has a right tear, the jeans a left one.
             cloth: 0x0100_0020,
             armor: 0,
+            loot: 0,
         }));
         // Keep the room's mobs out of this movement/combat-clock scenario.
         for (id, ..) in room.zone().mob_positions() {

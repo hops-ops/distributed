@@ -121,19 +121,59 @@ pub fn starter(name: &str) -> u32 {
     look
 }
 
+/// Everything that has to be owned before it is worn: each choice with a
+/// rank, in an order that never changes. A set of owned items is a mask
+/// over this list.
+pub const ITEMS: &[(Field, u32)] = &[
+    (SWORD, 1),
+    (SHIELD, 1),
+    (BASE, 1),
+    (COAT, 1),
+    (NECK, 1),
+    (WAIST, 1),
+    (SHOULDERS, 1),
+    (ARMS, 1),
+    (FEET, 2),
+];
+
+/// The rank that unlocks item `item` of [`ITEMS`], which is also how rare it is.
+pub fn item_rank(item: usize) -> u8 {
+    let (slot, choice) = ITEMS[item];
+    slot.ranks[choice as usize]
+}
+
+/// The items a rank unlocks.
+pub fn earned(rank: u8) -> u16 {
+    (0..ITEMS.len())
+        .filter(|&item| item_rank(item) <= rank)
+        .fold(0, |mask, item| mask | 1 << item)
+}
+
+/// `gear` with item `item` put on.
+pub fn wearing(gear: u16, item: usize) -> u16 {
+    let (slot, choice) = ITEMS[item];
+    slot.set(gear.into(), choice) as u16
+}
+
 /// Bounds-check every choice, including reserved bits, before committing,
-/// applying a receipt or accepting a handoff.
-pub fn allowed(look: u32, gear: u16, rank: u8) -> bool {
+/// applying a receipt or accepting a handoff. A choice with a rank must be
+/// among the `owned` items, however they were come by.
+pub fn allowed(look: u32, gear: u16, owned: u16) -> bool {
     let within = |fields: &[Field], word: u32| {
         let mut remaining = word;
         for field in fields {
             remaining &= !field.bits();
-            if !field.ranks.is_empty()
-                && !field
-                    .ranks
-                    .get(field.read(word) as usize)
-                    .is_some_and(|&r| r <= rank)
-            {
+            let choice = field.read(word);
+            let free = match field.ranks.get(choice as usize) {
+                _ if field.ranks.is_empty() => true,
+                Some(0) => true,
+                Some(_) => ITEMS
+                    .iter()
+                    .position(|&(slot, c)| slot.key == field.key && c == choice)
+                    .is_some_and(|item| owned >> item & 1 == 1),
+                None => false,
+            };
+            if !free {
                 return false;
             }
         }
@@ -200,17 +240,43 @@ mod tests {
     }
 
     #[test]
+    fn the_items_are_exactly_the_choices_with_a_rank() {
+        let mut ranked = 0;
+        for slot in SLOTS {
+            for (choice, &rank) in slot.ranks.iter().enumerate() {
+                let listed = ITEMS
+                    .iter()
+                    .filter(|&&(s, c)| s.key == slot.key && c as usize == choice)
+                    .count();
+                assert_eq!(listed, usize::from(rank > 0), "{} {choice}", slot.key);
+                ranked += usize::from(rank > 0);
+            }
+        }
+        assert_eq!(ranked, ITEMS.len());
+        assert!(ITEMS.len() <= 16);
+        assert_eq!(earned(0), 0);
+        assert_eq!(earned(MAX_RANK), (1 << ITEMS.len()) - 1);
+        // One looted item is wearable without any rank, and nothing else is.
+        for item in 0..ITEMS.len() {
+            let gear = wearing(EVERYDAY, item);
+            assert!(allowed(0, gear, 1 << item));
+            assert!(!allowed(0, gear, !(1 << item)));
+            assert!(allowed(0, gear, earned(item_rank(item))));
+        }
+    }
+
+    #[test]
     fn every_wire_value_obeys_the_rank_table() {
         let mut counts = [0; 6];
         for bits in 0..=u16::MAX {
-            let mut earned = false;
+            let mut could = false;
             for rank in 0..=MAX_RANK {
-                let can_wear = allowed(0, bits, rank);
-                assert!(!earned || can_wear);
+                let can_wear = allowed(0, bits, earned(rank));
+                assert!(!could || can_wear);
                 if can_wear {
                     counts[rank as usize] += 1;
                 }
-                earned = can_wear;
+                could = can_wear;
             }
         }
         assert_eq!(counts, [12, 24, 48, 96, 768, 4608]);

@@ -22,6 +22,7 @@
 use std::cell::RefCell;
 
 pub mod drainage;
+pub mod encounter;
 mod field_guide;
 pub use field_guide::{
     dive_site, field_guide, volcanic_fissure, FieldGuide, FieldGuideFn, SurveyMark,
@@ -121,9 +122,16 @@ impl PitInput {
         ))
     }
 
+    /// Another exclusive frame: both beds, no seed and NO_COMP alone say
+    /// the player is ready, which starts an arena's run or its next wave.
+    /// Like the wardrobe frame it moves nothing and shares no other action.
+    pub fn ready(self) -> bool {
+        self.buttons & !Self::EXPLORE == Self::BED_ONE | Self::BED_TWO | Self::NO_COMP
+    }
+
     /// Strip the fitting payload before any movement or game action reads it.
     pub fn controls(self) -> Self {
-        if self.wardrobe().is_some() {
+        if self.wardrobe().is_some() || self.ready() {
             Self {
                 buttons: self.buttons & Self::EXPLORE,
                 ..Self::default()
@@ -3060,7 +3068,7 @@ mod tests {
                     buttons: (bed * PitInput::BED_ONE) | (seed * PitInput::SEED_ONE),
                     ..change
                 };
-                assert!(sow.wardrobe().is_none());
+                assert!(sow.wardrobe().is_none() && !sow.ready());
                 assert_eq!(sow.sowing(), Some(((bed - 1) as usize, seed as u8)));
             }
         }
@@ -3089,6 +3097,34 @@ mod tests {
             s = step_among(s, up, &[], &level, 0);
         }
         assert!(s.z > 3.2);
+    }
+
+    #[test]
+    fn a_ready_frame_is_exclusive_and_moves_nothing() {
+        let ready = PitInput {
+            buttons: PitInput::BED_ONE | PitInput::BED_TWO | PitInput::NO_COMP | PitInput::EXPLORE,
+            mx: 90,
+            my: -90,
+            ..Default::default()
+        };
+        let decoded = PitInput::from_payload(&ready.to_payload()).unwrap();
+        assert!(decoded.ready());
+        assert!(!decoded.guard() && decoded.wardrobe().is_none() && decoded.sowing().is_none());
+        assert_eq!(decoded.controls().buttons, PitInput::EXPLORE);
+        assert_eq!(
+            step(PitState::default(), decoded),
+            step(PitState::default(), PitInput::default())
+        );
+        // Guard, the wardrobe and any other action are not a ready frame.
+        for buttons in [
+            PitInput::BED_ONE,
+            PitInput::BED_TWO | PitInput::NO_COMP,
+            PitInput::BED_ONE | PitInput::BED_TWO,
+            ready.buttons | PitInput::ATTACK,
+            ready.buttons | PitInput::SEED_ONE,
+        ] {
+            assert!(!PitInput { buttons, ..ready }.ready(), "{buttons:#x}");
+        }
     }
 
     #[test]
