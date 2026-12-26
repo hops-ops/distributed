@@ -39,7 +39,8 @@ export function habitatHeading(signal: AbortSignal, fallback = false, hasClock =
 	const guide = document.createElement('div');
 	guide.className = 'habitat-guide';
 	const melee = fallback ? '<kbd>Space</kbd> Strike' : '<kbd>Space</kbd> Combo <kbd>Shift</kbd> Guard';
-	guide.innerHTML = `<kbd>WASD</kbd> Move ${melee} <kbd>R</kbd> Laser <kbd>E</kbd> ${fallback ? 'Dash' : 'Dodge'} <kbd>Q</kbd> Jump ${fallback ? '' : '<kbd>F</kbd> Use <kbd>L</kbd> Find '}<kbd>V</kbd> View ${fallback ? '<kbd>O</kbd> Debug' : '<kbd>B</kbd> World'} <kbd>M</kbd> Map <kbd>H</kbd> Hide`;
+	guide.innerHTML = `<kbd>WASD</kbd> Move ${melee} <kbd>R</kbd> Laser <kbd>E</kbd> ${fallback ? 'Dash' : 'Dodge'} <kbd>Q</kbd> <span>Jump</span> ${fallback ? '' : '<kbd>F</kbd> Use <kbd>L</kbd> Find '}<kbd>V</kbd> View ${fallback ? '<kbd>O</kbd> Debug' : '<kbd>B</kbd> World'} <kbd>M</kbd> Map <kbd>H</kbd> Hide`;
+	const jump = guide.querySelector('span')!;
 	document.body.append(header, guide);
 	signal.addEventListener('abort', () => {
 		header.remove();
@@ -49,6 +50,10 @@ export function habitatHeading(signal: AbortSignal, fallback = false, hasClock =
 		compass,
 		button,
 		clock,
+		flight(equipped: boolean) {
+			const text = equipped ? 'Hold to fly' : 'Jump';
+			if (jump.textContent !== text) jump.textContent = text;
+		},
 		room(name: string, x: number, y: number) {
 			if (x !== roomX || y !== roomY) {
 				roomX = x;

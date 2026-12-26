@@ -57,33 +57,44 @@ struct PriorPlayer {
     combat: PlayerCombat,
 }
 
-pub(super) fn decode(
-    carried: &[u8],
-) -> (
+type Transfer = (
     Option<MoveState>,
     Option<InputCreditState>,
     Option<PlayerCombat>,
     Approach,
     Vec<crate::seams::Fracture>,
     Melee,
-) {
-    if let Ok(MeleeHandoff { seam: p, melee }) = from_bytes::<MeleeHandoff>(carried).or_else(|_| {
+);
+
+pub(super) fn unpack(carried: &[u8]) -> (Transfer, Option<super::wardrobe::Ticket>) {
+    if let Ok(ticket) = from_bytes::<super::CharacterHandoff>(carried) {
+        return (from_fight(ticket.fight), Some(ticket.wardrobe));
+    }
+    (decode(carried), None)
+}
+
+fn from_fight(MeleeHandoff { seam: p, melee }: MeleeHandoff) -> Transfer {
+    (
+        Some(p.player.doorway.state),
+        Some(p.player.doorway.credits),
+        Some(p.player.combat.validated()),
+        Approach {
+            alert: p.player.approach.alert.min(super::ALERT_TICKS),
+            ..p.player.approach
+        },
+        p.fractures,
+        melee.validated(),
+    )
+}
+
+fn decode(carried: &[u8]) -> Transfer {
+    if let Ok(fight) = from_bytes::<MeleeHandoff>(carried).or_else(|_| {
         from_bytes::<SeamHandoff>(carried).map(|seam| MeleeHandoff {
             seam,
             melee: Melee::default(),
         })
     }) {
-        return (
-            Some(p.player.doorway.state),
-            Some(p.player.doorway.credits),
-            Some(p.player.combat.validated()),
-            Approach {
-                alert: p.player.approach.alert.min(super::ALERT_TICKS),
-                ..p.player.approach
-            },
-            p.fractures,
-            melee.validated(),
-        );
+        return from_fight(fight);
     }
     if let Ok(p) = from_bytes::<PlayerHandoff>(carried) {
         return (

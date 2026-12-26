@@ -51,7 +51,7 @@ use crate::grid;
 /// no-compensation and aim bits next to dash, then the aim — the yaw (the
 /// facing in the room's plane, radians from +x) and pitch (up positive) the
 /// player looks along — and, for a ranged shot, its id and the view delay
-/// behind `client_tick` the shooter was rendering (lag compensation). 12
+/// behind `client_tick` the shooter was rendering (lag compensation). 16
 /// bytes per command frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, GameInput)]
 pub struct PitInput {
@@ -70,6 +70,7 @@ pub struct PitInput {
     /// A sow request uses the high seven bits for the one-based seed
     /// and bed. Both codes must be present in the same command frame.
     /// Bed one with the seed code zero is reserved for [`PitInput::guard`].
+    /// Bed two, no seed and NO_COMP alone select a stationary wardrobe frame.
     #[buttons(
         dash,
         attack,
@@ -102,6 +103,34 @@ pub struct PitInput {
 }
 
 impl PitInput {
+    /// One exclusive command inside the existing 16-byte frame. No movement,
+    /// shot, aim, guard, interaction or planting can share it. Two positive
+    /// seven-bit axes carry gear, and the two shot words carry appearance.
+    pub fn wardrobe(self) -> Option<(u32, u16)> {
+        if self.buttons & !Self::EXPLORE != Self::BED_TWO | Self::NO_COMP
+            || self.mx < 0
+            || self.my < 0
+        {
+            return None;
+        }
+        Some((
+            u32::from(self.shot) | u32::from(self.delay_ms) << 16,
+            self.mx as u16 | (self.my as u16) << 7,
+        ))
+    }
+
+    /// Strip the fitting payload before any movement or game action reads it.
+    pub fn controls(self) -> Self {
+        if self.wardrobe().is_some() {
+            Self {
+                buttons: self.buttons & Self::EXPLORE,
+                ..Self::default()
+            }
+        } else {
+            self
+        }
+    }
+
     /// Return the targeted bed and variety without reusing an interaction,
     /// movement or weapon field. A mixed command can never sow by accident.
     pub fn sowing(self) -> Option<(usize, u8)> {
@@ -125,7 +154,7 @@ impl PitInput {
     }
 
     /// Hold guard. A zero seed is never a valid sowing request, so this
-    /// encoding leaves the 12-byte input and all bed/seed pairs intact.
+    /// encoding leaves the 16-byte input and all bed/seed pairs intact.
     pub fn guard(self) -> bool {
         self.buttons & !(Self::SEED_ONE - 1) == Self::BED_ONE
     }
@@ -346,6 +375,7 @@ impl RoomMovement {
     }
 
     pub fn step(&self, state: PitState, input: PitInput) -> PitState {
+        let input = input.controls();
         let water = living::WaterContact::decode(state.ambient);
         let bed = ground(&self.ground, state.x, state.y).0;
         let controls = water.controls(state, input, bed);
@@ -587,6 +617,7 @@ pub fn step_among(
     ramps: &Colliders,
     open: u8,
 ) -> PitState {
+    let input = input.controls();
     let planar = s.planar();
     let (g0, n0) = footing(ramps, s.x, s.y, open);
     let over = clears_wall(ramps, &s);
@@ -698,13 +729,30 @@ pub fn step_among(
         buf = buf.saturating_sub(1);
     }
     let held = input.jump();
+    // Lift follows a real jump. Keep the same horizontal collision sweep
+    // and doorways as a jump. The ceiling is below the wire's 4 m limit.
+    let flying = held && !touching && s.travel & (living::LIFT | living::MODE) == living::LIFT;
     if touching && vz <= 0.0 && g1 >= z - SNAP_DOWN {
         // Walking (or sliding): the feet follow the ground.
         z = g1;
         vz = 0.0;
     } else {
-        z += vz * arena::DT;
-        vz -= GRAVITY * arena::DT;
+        if flying {
+            const CEILING: f32 = 3.35;
+            let target = ((CEILING - z) * 3.8).clamp(0.0, 4.8);
+            vz += (target - vz).clamp(-1.2, 1.5);
+            if z + vz * arena::DT >= CEILING {
+                z = z.max(CEILING);
+                vz = 0.;
+            } else {
+                z += vz * arena::DT;
+            }
+            air = JUMPED;
+            buf = 0;
+        } else {
+            z += vz * arena::DT;
+            vz -= GRAVITY * arena::DT;
+        }
         if z <= g1 {
             z = g1;
             if collide::walkable(n1) {
@@ -736,6 +784,7 @@ pub fn step_among(
             air,
             buf,
             held,
+            travel: (s.travel & !living::FLYING) | if flying { living::FLYING } else { 0 },
             ..s
         }
         .with_planar(next),
@@ -2837,6 +2886,90 @@ pub fn wake_allowed(from: (i32, i32), to: (i32, i32)) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_fitting_frame_has_no_movement_or_combat_side_effects() {
+        let change = PitInput {
+            buttons: PitInput::BED_TWO | PitInput::NO_COMP | PitInput::EXPLORE,
+            mx: 113,
+            my: 62,
+            shot: 0xcdef,
+            delay_ms: 0xabc,
+            ..Default::default()
+        };
+        let bytes = change.to_payload();
+        assert_eq!(bytes.len(), 16);
+        let decoded = PitInput::from_payload(&bytes).unwrap();
+        assert_eq!(decoded.wardrobe(), Some((0x0abc_cdef, 8049)));
+        assert!(!decoded.guard() && !decoded.fire() && decoded.sowing().is_none());
+        assert_eq!(
+            step(PitState::default(), decoded),
+            step(PitState::default(), PitInput::default())
+        );
+        for bit in [
+            PitInput::DASH,
+            PitInput::FIRE,
+            PitInput::AIM,
+            PitInput::ATTACK,
+            PitInput::JUMP,
+            PitInput::INTERACT,
+            PitInput::DIVE,
+        ] {
+            assert!(PitInput {
+                buttons: change.buttons | bit,
+                ..change
+            }
+            .wardrobe()
+            .is_none());
+        }
+        for bed in 1..=3 {
+            for seed in 1..=31 {
+                let sow = PitInput {
+                    buttons: (bed * PitInput::BED_ONE) | (seed * PitInput::SEED_ONE),
+                    ..change
+                };
+                assert!(sow.wardrobe().is_none());
+                assert_eq!(sow.sowing(), Some(((bed - 1) as usize, seed as u8)));
+            }
+        }
+    }
+
+    #[test]
+    fn only_equipped_lift_hovers_and_removal_restores_gravity() {
+        let up = PitInput {
+            buttons: PitInput::JUMP,
+            ..Default::default()
+        };
+        let mut s = PitState {
+            travel: living::LIFT,
+            ..Default::default()
+        };
+        let mut plain = PitState::default();
+        for _ in 0..100 {
+            s = step(s, up);
+            plain = step(plain, up);
+            assert!(admissible_with_open(&s, 0));
+        }
+        assert!(s.z > 3.32 && s.z < 3.36 && s.travel & living::FLYING != 0);
+        assert!(plain.grounded());
+        let from = s;
+        for _ in 0..35 {
+            s = step(s, PitInput::default());
+        }
+        assert!(s.grounded() && s.travel == living::LIFT);
+        s = PitState { travel: 0, ..from };
+        for _ in 0..35 {
+            s = step(s, up);
+        }
+        assert!(s.grounded() && s.travel == 0);
+        for mode in [living::BOAT, living::SWIM, living::DIVE] {
+            let immersed = PitState {
+                travel: mode | living::LIFT,
+                ..from
+            };
+            assert_eq!(step(immersed, up).travel & living::FLYING, 0);
+        }
+    }
+
     #[test]
     fn a_flooded_strike_sees_the_far_bank_beyond_the_overlap_from_either_room() {
         let west = FloorPatch {

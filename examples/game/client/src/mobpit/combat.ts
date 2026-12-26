@@ -25,6 +25,7 @@ export function pitButtons(sample: Sample, body: Motion, first: boolean, explore
 }
 
 const cuts = ['', 'Rising cut', 'Return slash', 'Overhead finish'];
+const punches = ['', 'Jab', 'Cross', 'Uppercut'];
 const defenses = ['', 'Guard', 'Guard', 'Blocked', 'Parried', 'Evaded'];
 
 /** Only server-confirmed moves light the indicator. A parry window shows
@@ -37,16 +38,17 @@ export function combatIndicator(parent: HTMLElement) {
 	cue.innerHTML = '<i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span></span>';
 	const label = cue.querySelector('span')!;
 	parent.append(cue);
-	let lastCombo = 0, lastDefense = 0;
-	return (me?: { combo?: number; defense?: number; dead: boolean }) => {
+	let lastCombo = 0, lastDefense = 0, lastSword = false;
+	return (me: { combo?: number; defense?: number; dead: boolean } | undefined, sword: boolean) => {
 		const defense = me?.dead ? 0 : me?.defense ?? 0;
 		const combo = me?.dead || defense ? 0 : me?.combo ?? 0;
-		if (lastCombo === combo && lastDefense === defense) return;
+		if (lastCombo === combo && lastDefense === defense && lastSword === sword) return;
+		lastSword = sword;
 		lastCombo = combo;
 		lastDefense = defense;
 		cue.hidden = !combo && !defense;
 		cue.dataset.combo = String(combo);
 		cue.dataset.defense = String(defense);
-		label.textContent = defenses[defense] || cuts[combo] || '';
+		label.textContent = defenses[defense] || (sword ? cuts : punches)[combo] || '';
 	};
 }

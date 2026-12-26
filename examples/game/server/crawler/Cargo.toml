@@ -1,5 +1,5 @@
-# Mob Pit's durable domain: the per-player `Crawler` aggregate, its one
-# command (`crawler.record_kill`) and the outward `CrawlerState` domain
+# Mob Pit's durable domain: the per-player `Crawler` aggregate, its kill
+# and character commands and the outward `CrawlerState` domain
 # event. Shared by the zone server (`game_demos`, which commits kills into
 # Crawler cells) and the read-model service (`mobpit_service`, which
 # projects the published events into SQL).
@@ -14,6 +14,7 @@ description = "Mob Pit Crawler aggregate, RecordKill command and domain events (
 path = "src/lib.rs"
 
 [dependencies]
+vesper = { path = "../vesper" }
 distributed = { path = "../../../.." }
 distributed_game = { path = "../../../../distributed_game" }
 serde = { version = "1", features = ["derive"] }

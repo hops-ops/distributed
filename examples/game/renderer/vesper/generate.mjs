@@ -13,10 +13,58 @@ const validator = require('gltf-validator');
 const { createServer } = await import(pathToFileURL(require.resolve('vite')));
 const server = await createServer({
 	root,
+	plugins: [{
+		name: 'vesper-wardrobe',
+		resolveId(id) { if (id === '/wardrobe.mjs') return resolve(root, 'wardrobe.mjs'); },
+		load(id) {
+			if (id === resolve(root, 'wardrobe.mjs'))
+				return readFile(new URL('wardrobe.mjs', import.meta.url), 'utf8');
+		}
+	}],
 	server: { host: '127.0.0.1', hmr: false },
 	logLevel: 'error'
 });
 const browser = await chromium.launch({ headless: true });
+
+// Each glTF scene is a complete, wearable example. They reference the same
+// nodes. A normal GLB viewer opens Everyday. The game imports their union.
+function outfitScenes(bytes, name) {
+	const end = 20 + bytes.readUInt32LE(12);
+	const doc = JSON.parse(bytes.subarray(20, end));
+	const original = doc.scenes[0];
+	const everyday = Number(name === 'Lyra');
+	const scene = (label, hair, coverage, parts, coat = false) => ({
+		name: label,
+		nodes: original.nodes.filter(index => {
+			const n = doc.nodes[index];
+			if (n.mesh === undefined) return true;
+			const s = n.name;
+			if (['Face', 'Mouth', 'Eyes', 'Brows', 'Lash', 'Brow_strands'].includes(s)) return true;
+			if (s === 'Beard') return name === 'Kael' || label === 'Trail';
+			if (s.startsWith('Hairline_')) return s === 'Hairline_' + hair;
+			if (s.startsWith('Flyaways_')) return s === 'Flyaways_' + hair;
+			if (s === ['Windswept', 'Braided_knot', 'Side_part'][hair] || (hair === 1 && s === 'Plait_cuff')) return true;
+			if (s.startsWith(coat ? 'Underlayer_' : 'Body_')) return !(Number(s.split('_')[1]) & coverage);
+			return parts.test(s);
+		})
+	});
+	doc.scenes = [
+		{ ...scene('Everyday', everyday, 1 | 4 | 8, /^(Crew neck|Jeans|Sneakers)/), extras: original.extras },
+		scene('Training', 2, 2 | 8, /^(Sports_top|Training_shorts|Sneakers)/),
+		scene('Foundation', 1, 0, /^(Sports_top|Boxers|Toes)/),
+		scene('Trail', 0, 0, /^(Tunic_|Scarf_|Belt_)/, true),
+		scene('Sentinel', 1, 4 | 16, /^(Tunic_|Harness_|Belt_|Scarf_|Vambraces_|Greaves_|Boots_|Pauldron_|Blade_|Shield_|Tucked_jeans)/, true)
+	];
+	assert.deepEqual(new Set(doc.scenes.flatMap(s => s.nodes)), new Set(original.nodes));
+	const json = Buffer.from(JSON.stringify(doc));
+	const length = (json.length + 3) & ~3;
+	const header = Buffer.from(bytes.subarray(0, 20));
+	const tail = bytes.subarray(end);
+	header.writeUInt32LE(20 + length + tail.length, 8);
+	header.writeUInt32LE(length, 12);
+	return Buffer.concat([header, json, Buffer.alloc(length - json.length, 32), tail]);
+}
+
 try {
 	await server.listen();
 	const page = await browser.newPage();
@@ -26,20 +74,11 @@ try {
 	await page.goto(server.resolvedUrls.local[0] + 'export.html');
 	for (const name of ['Kael', 'Lyra']) {
 		const encoded = await page.evaluate(async (name) => {
-			const { createAvatar, everyday, loadData, ranger, starters } = await import('/src/character.js');
+			const { loadData } = await import('/src/character.js');
+			const { assemble, Attribute } = await import('/wardrobe.mjs');
 			const { exportGLB } = await import('/src/export.js');
 			const data = await loadData('/');
-			const ctx = createAvatar(data, starters[name], {
-				equipment: {
-					...(name === 'Kael' ? ranger : everyday),
-					sword: true,
-					drawn: true,
-					shield: name === 'Kael'
-				},
-				learned: ['Slash'],
-				level: 'gameplay',
-				performance: 'natural'
-			});
+			const ctx = assemble(data, name);
 			// Vesper's runtime replaces the source revision with a per-vertex lookup.
 			// Keep the original model revision in the exported provenance.
 			ctx.data.source = (await (await fetch('/model.json')).json()).source;
@@ -49,7 +88,6 @@ try {
 				const geometry = mesh.geometry;
 				const { color, skinIndex, skinWeight } = geometry.attributes;
 				// Core glTF supports byte joint IDs, UNORM8 colors and UNORM16 weights.
-				const Attribute = skinWeight.constructor;
 				geometry.setAttribute(
 					'color',
 					new Attribute(
@@ -72,11 +110,11 @@ try {
 			ctx.dispose();
 			return new Uint8Array(bytes).toBase64();
 		}, name);
-		const bytes = Buffer.from(encoded, 'base64');
+		const bytes = outfitScenes(Buffer.from(encoded, 'base64'), name);
 		const doc = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)));
 		assert.deepEqual(
 			doc.animations.map((a) => a.name),
-			['Idle', 'Walk', 'Slash']
+			['Idle', 'Walk', 'Combo', 'Flight', 'Slash']
 		);
 		assert.deepEqual(
 			doc.skins.map((s) => s.joints.length),
@@ -85,7 +123,7 @@ try {
 		assert.equal(doc.nodes.filter((n) => n.name?.startsWith('Socket_')).length, 15);
 		assert.equal(doc.scenes[0].extras.level, 'gameplay');
 		assert.equal(doc.scenes[0].extras.source, '8d61589a34a9d2edbaf29a36bf280421f3aab632');
-		assert.equal(doc.meshes[0].extras.targetNames.length, 12);
+		assert.equal(doc.meshes[0].extras.targetNames.length, 14);
 		assert.ok(doc.nodes.some((n) => n.name === 'Blade_Metal'));
 		assert.ok(doc.scenes[0].extras.modelNotices.includes('Salvador Medina'));
 		const { info, issues } = await validator.validateBytes(new Uint8Array(bytes));

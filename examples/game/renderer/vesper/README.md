@@ -1,23 +1,85 @@
 # Vesper players
 
-These self-contained gameplay models use metres, +Y up, +Z forward and a ground
-plane at Y = 0. Each has an independent 88-joint skin, 15 attachment nodes,
-12 facial controls and natural facial motion. The sword is already skinned to
-`right_hand`. The clips are `Idle` (4 s), `Walk` (1.2 s) and `Slash` (2.2 s).
-The forward strike occurs about one second into `Slash`.
+These self-contained gameplay models use metres, +Y up, +Z forward and a
+ground plane at Y = 0. Each GLB has one 88-joint skin, 15 attachment nodes,
+12 animated facial controls and two additive rest-shape controls. All five
+scenes share the rig. A GLB viewer opens Everyday. Other example scenes are
+Training, Foundation, Trail and Sentinel. Each file embeds `Idle`, `Walk`,
+`Combo`, `Flight` and `Slash`. The sword follows the right hand and the
+shield is fitted to the left forearm.
 
-| File | Outfit | Triangles |
-| --- | --- | ---: |
-| `kael.glb` | Ranger armor, boots, sword and shield | 46,557 |
-| `lyra.glb` | T-shirt, jeans, sneakers and sword | 43,145 |
+| File | Everyday triangles | Sentinel triangles | All meshes in file | Bytes |
+| --- | ---: | ---: | ---: | ---: |
+| `kael.glb` | 48,862 | 69,569 | 157,469 triangles | 11,339,480 |
+| `lyra.glb` | 55,139 | 67,887 | 157,422 triangles | 11,342,896 |
+
+## Character creator
+
+Open `/mobpit/webgpu/?world=habitats&camera=close&creator=1` through the
+game server or sign in to a WebGPU-enabled SvelteKit build. A new account
+opens the creator automatically. Named standalone demo links such as
+`?name=Kael` start in play unless `creator=1` is set. The guest ticket in
+browser storage identifies a standalone player. Use separate browser
+profiles or distinct `?player=` labels to test different guest identities.
+
+Press **U** to reopen the creator. Drag the preview to turn or use the
+arrow keys on its canvas. **Face** moves in for a close-up. **Strike** can
+chain three attacks. **Guard** and **Fly** toggle poses. **Escape** discards
+the draft. The private stage uses the same GPU skinning, materials, facial
+animation and equipment rules as the world. Other players see a change
+only after its save is confirmed. The world keeps running during a fitting.
+
+| Settled kills | New items | Effect while equipped |
+| ---: | --- | --- |
+| 0 | Boxers, sport top, T-shirt, shorts, jeans, sneakers | Fists and basic guard |
+| 1 | Longsword | Sword combo, +5 damage each strike |
+| 2 | Round shield | An active frontal block absorbs the full monster hit |
+| 3 | Skyweave boxers | Hold **Q** on foot to rise, hover and fly. Release to land |
+| 4 | Tunic with lining, cowl, belt | Cosmetic layers |
+| 5 | Steel boots, harness, bracers | Each absorbs one damage per monster hit, minimum one on a damaging hit |
+
+This progression is a prototype rule. The room counts committed kills.
+An item can be previewed before it is earned. Clothing can cover the
+Skyweave without disabling it. Equipping regular boxers removes lift.
+Flight shares the normal horizontal collision sweep and room handoff.
+Its 3.35 m ceiling uses the room height datum to fit the replicated Z range.
+Swimming, diving and rowing retain their own movement rules.
+
+## Data and layering
+
+- The [portable Rust catalog](../../server/vesper/src/lib.rs) defines the
+  v1 bit layout. A `u32` look holds body, height, build, skin, jaw, nose,
+  eyes, haircut, facial hair, hair color and two clothing dyes. A `u16`
+  outfit holds eleven slots with 4,608 valid combinations per body after
+  all unlocks. The renderer exports these descriptors to the editor. Keep
+  choice indices stable when extending the catalog.
+- [The baker](wardrobe.mjs) fits pieces on a common rest shape and
+  splits the body and tunic lining at triangle boundaries. Region masks
+  let opaque layers hide covered triangles without changing the equipped
+  items. The sports top and shorts-style underwear provide base coverage.
+  Jeans have a tucked variant for steel boots. Height and build scale the
+  rig and all clothing together. Reach and collision stay identical.
+- [The input codec](../../server/sim/src/mobpit.rs) uses an exclusive
+  16-byte input frame with `BED_TWO | NO_COMP`, optional `EXPLORE`, and
+  zero seed. Two nonnegative 7-bit axes carry gear. The shot and delay
+  words carry the low and high halves of look. Both prediction and the
+  authority strip the edit payload before movement, combat and gardening.
+- [The room](../../server/rooms/src/zone/wardrobe.rs) and [the player
+  cell](../../server/crawler/src/lib.rs) each check earned choices.
+  `crawler.save_character` uses the ticket principal and a character
+  revision independent of XP. A successful change stores a private
+  `crawler.character_saved` event. The owner receives rank and revision.
+  Peers receive only the confirmed appearance and equipment. A door
+  ticket can carry a pending edit across rooms. A retry against the old
+  revision returns the latest choices. Rebuilding scores reads kill
+  events only.
 
 ## Movement in Mob Pit
 
 The WebGPU renderer keeps an in-place motion library in WASM. Both bodies
 share 18 clips built from 16 recordings. [Animation credits](THIRD_PARTY_LICENSES.md)
-cover the adapted data. Standalone GLB viewers play the three embedded
-clips. These supply a fitted stance, grips and natural facial animation
-in the game.
+cover the adapted data. The embedded clips provide the fitted stance,
+grip, punches, flight and natural facial animation.
 
 - [The motion sampler](../src/motion_bank.rs) blends captured forward,
   backward and lateral steps at matching foot contacts. Third-person
@@ -33,7 +95,7 @@ in the game.
   Swim, dive, boarding and ice retain their procedural controls.
 - [Melee poses](../src/melee.rs) layer original sword arcs, guard,
   parry and directional dodge poses over the shared motion bank. They
-  use the fitted sword hand and detect the shield mesh. A shield covers
+  use the fitted sword hand and equipped slots. A shield covers
   the chest on guard. The single sword intercepts blows across the body.
   [Combat timing and controls](../README.md#melee-combat) follow the room.
 - [Swing and twist](../src/twist.rs) restores the controls before
@@ -68,7 +130,8 @@ Run `cargo test --locked --lib` for rig, motion and gameplay pose checks.
 Vesper 1.2.0 derives its body and facial data from
 [Google GNM v4](https://huggingface.co/google/gnm-v4/tree/8d61589a34a9d2edbaf29a36bf280421f3aab632/v4_0).
 Vesper adjusts proportions and anatomy, simplifies the mesh, fits clothing
-and weapons, and adds materials and animation. The game export packs vertex
+and weapons, and adds materials and animation. This game export adds
+two sculpt targets, modular outfits, alternate hair and shared scenes. It packs vertex
 colors and joint IDs into bytes and weights into normalized 16-bit values.
 Each GLB records its source revision, parameters, modifications and GNM notices.
 
