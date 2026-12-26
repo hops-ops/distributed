@@ -1,0 +1,124 @@
+//! The mountains beyond the rooms that are resident: one coarse sheet of the
+//! same elevation the rooms stand on.
+use super::*;
+use game_sim::mobpit::upland::upland;
+
+/// Rooms from the middle of the sheet to its rim.
+const REACH: i32 = 16;
+/// The sheet moves in steps of this many rooms.
+const STEP: i32 = 4;
+/// Samples along a room.
+const FINE: i32 = 5;
+
+pub(super) struct Vista {
+    material: Arc<Material>,
+    /// Seed and middle of the sheet, and its node unless all of it is level.
+    drawn: Option<((u32, i32, i32), Option<Object3D>)>,
+}
+
+impl Vista {
+    pub async fn new(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
+        let source = format!(
+            "const REACH={:.1};\n{}\n{}\n{}\n{}",
+            2.5 * ROOM_SIZE,
+            include_str!("climate.wgsl"),
+            include_str!("stone.wgsl"),
+            include_str!("vista.wgsl"),
+            include_str!("vista_far.wgsl"),
+        );
+        let program = ShaderProgram::new(gpu.renderer(), &source, &[climate])
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut mat = MeshBasicMaterial::default();
+        mat.properties.fog = false;
+        mat.properties.vertex_program = Some(Arc::new(program));
+        Ok(Self {
+            material: Arc::new(Material::Basic(mat)),
+            drawn: None,
+        })
+    }
+
+    /// Keep the sheet around the hero's room, which is the render origin.
+    pub fn follow(&mut self, gpu: &mut GpuApp, ctx: &PitRoomContext) -> Result<(), String> {
+        let middle = |v: i32| (v + STEP / 2).div_euclid(STEP) * STEP;
+        let key = (ctx.seed, middle(ctx.x), middle(ctx.y));
+        if self.drawn.is_none_or(|(at, _)| at != key) {
+            if let Some((_, Some(old))) = self.drawn.take() {
+                gpu.dispose(old).map_err(|e| e.to_string())?;
+            }
+            let node = match sheet(key)? {
+                None => None,
+                Some(mesh) => {
+                    let parent = gpu.insert_group();
+                    let node = gpu
+                        .spawn_with_material(
+                            parent,
+                            Arc::new(mesh),
+                            Arc::clone(&self.material),
+                            Default::default(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+                    item.name = "Vista".into();
+                    item.scale.z = -1.;
+                    item.frustum_culled = false;
+                    item.cast_shadow = false;
+                    Some(node)
+                }
+            };
+            self.drawn = Some((key, node));
+        }
+        if let Some((_, Some(node))) = self.drawn {
+            let away = |v: i32| f64::from(v) * f64::from(ROOM_SIZE);
+            let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+            item.position = Vector3::new(away(key.1 - ctx.x), 0., away(ctx.y - key.2));
+        }
+        Ok(())
+    }
+}
+
+fn sheet((seed, x, y): (u32, i32, i32)) -> Result<Option<BufferGeometry>, String> {
+    let side = REACH * 2 * FINE + 1;
+    let spacing = ROOM_SIZE / FINE as f32;
+    let (mut positions, mut phase, mut rock) = (Vec::new(), Vec::new(), Vec::new());
+    for j in 0..side {
+        for i in 0..side {
+            let room = |i: i32| i.div_euclid(FINE) - REACH;
+            let local = |i: i32| i.rem_euclid(FINE) as f32 * spacing - HALF;
+            let (a, b) = (room(i), room(j));
+            let upland = upland(seed, (x + a, y + b));
+            let height = upland.mountain(local(i), local(j));
+            rock.extend(strata::code(upland.rock(local(i), local(j))));
+            let at = |room: i32, local: f32| room as f32 * ROOM_SIZE + local;
+            positions.extend([at(a, local(i)), height, at(b, local(j))]);
+            let ctx = PitRoomContext { seed, x, y };
+            phase.extend(crate::hydrology::phase(
+                &ctx,
+                at(a, local(i)),
+                at(b, local(j)),
+            ));
+        }
+    }
+    let mut indices = Vec::new();
+    for j in 0..side - 1 {
+        for i in 0..side - 1 {
+            let at = (i + j * side) as u32;
+            let next = at + side as u32;
+            // Level country is left to the horizon.
+            let corners = [at, at + 1, next, next + 1];
+            if corners.iter().all(|&k| positions[k as usize * 3 + 1] == 0.) {
+                continue;
+            }
+            indices.extend([at, next + 1, at + 1, at, next, next + 1]);
+        }
+    }
+    if indices.is_empty() {
+        return Ok(None);
+    }
+    let mut mesh = mesh_from(positions, rock, indices)?;
+    mesh.set_attribute(
+        "uv1",
+        Attribute::F32(BufferAttribute::new(phase, 2, false).map_err(|e| e.to_string())?),
+    );
+    Ok(Some(mesh))
+}

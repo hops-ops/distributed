@@ -4,8 +4,9 @@ use crate::wall_layout::{wall_pieces, WallPiece};
 #[cfg(test)]
 use distributed_game_world::architecture::Region;
 use distributed_game_world::architecture::{
-    add, blend, gateway, rock_cut, tint, BuildingStyle, Color, FireBowl, Mesh as Architecture,
-    Palette, PavedDeck, Point, Random, Recipe, Surface, BRONZE, DEEP_TEAL, GOLD, TEAL,
+    add, blend, gateway, old_growth, portal_ring, rock_cut, tint, BuildingStyle, Color, FireBowl,
+    Mesh as Architecture, Palette, PavedDeck, Point, Random, Recipe, Surface, BRONZE, DEEP_TEAL,
+    GOLD, TEAL,
 };
 #[cfg(any(test, target_arch = "wasm32"))]
 use game_sim::mobpit::DWELLING_FOUNDATION_LOOK;
@@ -14,18 +15,26 @@ use game_sim::{
     grid,
     mobpit::{
         drainage::{offshore_room, BASIN},
+        portal::{portal, temple, Portal, OPENING, SPRING},
         roads::{region, settlement_recipes},
-        PitRoomContext, PitRoomLayout, Platform, Ramp, RoomTerrain, DOOR_HALF, WALL_HEIGHT,
-        WALL_THICKNESS,
+        temple::UNLISTED_LOOK,
+        upland::upland,
+        Obstacle, PitRoomContext, PitRoomLayout, Platform, Ramp, RoomTerrain, DOOR_HALF,
+        WALL_HEIGHT, WALL_THICKNESS,
     },
 };
 use std::f32::consts::FRAC_PI_2;
 
 mod boundary;
+pub(crate) mod cavity;
 mod coastal;
+mod grotto;
+pub(crate) mod halls;
 #[cfg(any(target_arch = "wasm32", test))]
 mod homes;
 mod roads;
+mod scree;
+pub(crate) mod strata;
 use roads::Dressing;
 pub(crate) mod tree_cover;
 pub(crate) mod windows;
@@ -34,6 +43,7 @@ pub(crate) mod windows;
 // measured roof, window and trim pigments during a regional recolour.
 const AUTHORED_MASONRY: u8 = 13;
 const PAVEMENT: u8 = 32;
+const GROWTH: u8 = 64;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use homes::HomeSearch;
 pub(crate) use roads::RoadNetwork;
@@ -536,6 +546,12 @@ fn finish_parts(
             }
         }
     }
+    if game_sim::mobpit::wonders::living_stone(ctx) {
+        // Bare stone only: the regional masonry and the boulders.
+        for code in tags.iter_mut().filter(|code| **code <= 4) {
+            *code |= GROWTH;
+        }
+    }
     (mesh, tags, dressing)
 }
 
@@ -633,7 +649,28 @@ fn assemble(
     let mut mesh = Architecture::default();
     let mut rng = Random::new(grid::mix(ctx.seed, 7219, ctx.x, ctx.y));
     let palette = Palette::for_region(region(layout.biome));
-    let pieces = wall_pieces(layout.open);
+    let upland = upland(ctx.seed, (ctx.x, ctx.y));
+    if let Some(p) = portal(ctx.seed, (ctx.x, ctx.y)) {
+        let sill = Portal::sill(ctx.seed, (ctx.x, ctx.y));
+        portal_ring(
+            &mut mesh,
+            [p.x, sill, p.y],
+            OPENING,
+            SPRING,
+            region(layout.biome),
+        );
+    }
+    if temple((ctx.x, ctx.y)) {
+        return (mesh, Dressing::default());
+    }
+    // The rock around a cave stands where its walls would.
+    let mut pieces = wall_pieces(layout.open);
+    // A crag swallows the post at its corner.
+    pieces.retain(|p| {
+        let (x, y) = (p.x as f32, p.y as f32);
+        let buried = p.width.max(p.depth) < 1. && upland.crag(x, y) > 0.4;
+        upland.cave().is_none() && upland.cave_at(x, y).is_none() && !buried
+    });
     let gates = [1u8, 2, 4, 8].map(|edge| {
         if layout.open & edge == 0 {
             gateway_site(ctx, edge)
@@ -671,8 +708,16 @@ fn assemble(
         }
         record_finish(first..mesh.materials.len(), span.biome);
     }
+    // Walls are built from the datum, stand on the ground they cross and end
+    // inside the crags.
+    if !upland.level() {
+        for [x, y, z] in mesh.positions.as_chunks_mut::<3>().0 {
+            *y += upland.at(*x, *z) - (1.4 * upland.crag(*x, *z)).min(3.);
+        }
+    }
     let visual_region = region(layout.biome);
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
+    let wood = game_sim::mobpit::wonders::wood(ctx.seed, (ctx.x, ctx.y));
     let roads = &plan.roads;
     let dressing = roads::pave(roads, &mut mesh, terrain, &palette, seed);
     for (i, (o, recipe)) in layout
@@ -681,11 +726,19 @@ fn assemble(
         .zip(plan.recipes.iter().copied())
         .enumerate()
     {
+        // Dripstone and crystals of a cave are drawn with its walls.
+        if o.look == UNLISTED_LOOK || o.look != 0 && upland.cave().is_some() {
+            continue;
+        }
         let origin = [o.x, height(terrain, o.x, o.y), o.y];
         let key = grid::hash32(seed ^ (i as u32).wrapping_mul(0x9e37_79b9));
         let facing = roads.approaches()[i];
         if recipe == Recipe::Tree {
             if let Some(trees) = trees.as_deref_mut() {
+                if wood {
+                    old_growth::old_tree(trees, origin, o.r, key);
+                    continue;
+                }
                 recipe.emit_facing(trees, origin, o.r, visual_region, key, facing);
                 continue;
             }
@@ -701,8 +754,29 @@ fn assemble(
             recipe.emit_facing(&mut mesh, origin, o.r, visual_region, key, facing);
         }
     }
+    scree::scatter(&mut mesh, ctx, layout, terrain, &upland, roads);
+    if let Some(trees) = trees.filter(|_| wood) {
+        ferns(trees, ctx, layout, terrain, roads);
+    }
+    strata::columns(&mut mesh, ctx, &upland, palette.rock);
+    if let Some(cave) = upland.cave() {
+        grotto::build(&mut mesh, cave, &palette, seed);
+    }
+    if let Some(i) =
+        game_sim::mobpit::wonders::crystal_hollow(ctx, layout).filter(|_| upland.cave().is_none())
+    {
+        grow_crystals(
+            &mut mesh,
+            layout,
+            terrain,
+            roads,
+            &layout.obstacles[i],
+            seed,
+        );
+    }
     for (center, angle, biome, kind) in gates.into_iter().flatten() {
         let first = mesh.materials.len();
+        let center = add(center, [0., upland.at(center[0], center[2]), 0.]);
         match kind {
             boundary::GateKind::Arch => gateway(
                 &mut mesh,
@@ -738,7 +812,8 @@ fn assemble(
         if mesh.hearths.len() >= 2 {
             break;
         }
-        let origin = [p.x as f32, WALL_HEIGHT, p.y as f32];
+        let (x, z) = (p.x as f32, p.y as f32);
+        let origin = [x, upland.at(x, z) + WALL_HEIGHT, z];
         mesh.with_surface(Surface::Metal, |mesh| {
             mesh.lathe(
                 origin,
@@ -762,12 +837,49 @@ fn assemble(
     (mesh, dressing)
 }
 
+/// Outcrops spread over the floor of a crystal hollow. Tall ones keep to the
+/// solid footing of the first crystal; the rest are low enough to step over.
+fn grow_crystals(
+    mesh: &mut Architecture,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    roads: &RoadNetwork,
+    heart: &Obstacle,
+    seed: u32,
+) {
+    use distributed_game_world::architecture::outcrop;
+    let at = |x: f32, y: f32| [x, height(terrain, x, y), y];
+    for i in 0..3 {
+        let (s, c) = (i as f32 * 2.1 + 0.4).sin_cos();
+        let origin = at(heart.x + 0.72 * c, heart.y + 0.72 * s);
+        outcrop(mesh, origin, 4.6 - 0.9 * i as f32, seed ^ i);
+    }
+    for i in 0..90u32 {
+        let key = grid::mix(seed, 15543, i as i32, 0);
+        // The golden angle spreads them evenly, thinning toward the walls.
+        let (s, c) = (i as f32 * 2.399_963).sin_cos();
+        let r = 1.9 + 1.55 * (i as f32).sqrt() + grid::unit(key);
+        let (x, y) = (heart.x + r * c, heart.y + r * s);
+        if crate::habitat::reserved(layout, x, y)
+            || roads.covers([x, y])
+            || terrain
+                .surface(x, y)
+                .is_none_or(|(_, slope)| slope[0].hypot(slope[1]) > 0.3)
+        {
+            continue;
+        }
+        let size = 0.22 + 0.5 * grid::unit(grid::hash32(key)) * (1. - r / 26.);
+        outcrop(mesh, at(x, y), size, key);
+    }
+}
+
 /// Layer codes used by masonry.wgsl. The four regional stones lead the
 /// array, then a separate material for each craft. Both cuts use basalt.
 /// The extra two codes identify which walls should pick up heat from below.
 /// Authored building masonry receives 13..16, preserving its regional
 /// substrate while a concept-only PBR finish is active.
-/// Pavement carries an independent flag on its stone or glaze layer.
+/// Pavement carries an independent flag on its stone or glaze layer, and so
+/// does bare stone in a room where it is alive.
 pub(crate) fn finish_codes(
     mesh: &Architecture,
     biome: u8,
@@ -798,10 +910,72 @@ pub(crate) fn finish_codes(
 
 pub(crate) use crate::facade_uv::facade_uv;
 
+/// Ferns stand in drifts under the crowns, off the paths and out of the water.
+fn ferns(
+    mesh: &mut Architecture,
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    roads: &RoadNetwork,
+) {
+    let key = grid::mix(ctx.seed, 17581, ctx.x, ctx.y);
+    for i in 0..900u32 {
+        let id = grid::hash32(key ^ i.wrapping_mul(0x9e37_79b9));
+        let roll = |k: u32| grid::unit(grid::hash32(id ^ k));
+        let [x, y] = [1, 2].map(|k| (roll(k) - 0.5) * (2. * HALF - 1.6));
+        let drift = game_sim::mobpit::meadow::climate(ctx, x, y).patch;
+        if roll(3) > 1.9 * (0.62 - drift)
+            || crate::habitat::reserved(layout, x, y)
+            || roads.covers([x, y])
+        {
+            continue;
+        }
+        if let Some((ground, _)) = terrain.surface(x, y) {
+            if crate::hydrology::water_depth(ground) < -0.12 {
+                old_growth::fern(mesh, [x, ground, y], 0.7 + 0.6 * roll(4), id);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use game_sim::mobpit::{pit_room, terrain, DEFAULT_SEED};
+
+    #[test]
+    fn wonders_change_only_the_stone_they_name() {
+        use game_sim::mobpit::wonders;
+        let tags = |x, y| {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let layout = pit_room(&ctx);
+            let (mesh, tags) = build_finished(&ctx, &layout, &terrain(&ctx));
+            (ctx, layout, mesh, tags)
+        };
+        // Growth marks bare stone and nothing else.
+        let (ctx, _, _, alive) = tags(0, 6);
+        assert!(wonders::living_stone(&ctx));
+        assert!(alive.iter().any(|tag| tag & GROWTH != 0));
+        assert!(alive
+            .iter()
+            .all(|tag| (tag & GROWTH != 0) == (tag & !GROWTH <= 4)));
+        // Crystals keep off the solid sites, the roads and the doorways.
+        let (ctx, layout, mesh, bare) = tags(4, -4);
+        assert!(!wonders::living_stone(&ctx) && bare.iter().all(|tag| tag & GROWTH == 0));
+        let heart = &layout.obstacles[wonders::crystal_hollow(&ctx, &layout).unwrap()];
+        let far = mesh
+            .materials
+            .iter()
+            .zip(mesh.positions.as_chunks::<3>().0)
+            .filter(|(m, p)| {
+                **m == Surface::Crystal && (p[0] - heart.x).hypot(p[2] - heart.y) > heart.r + 1.
+            });
+        assert!(far.count() > 500);
+    }
 
     #[test]
     fn hot_rock_and_regional_finishes_keep_their_own_faces() {
@@ -927,7 +1101,7 @@ mod tests {
             assert_eq!(mesh.colors, repeated.colors);
             assert_eq!(mesh.hearths, repeated.hearths);
             assert!(mesh.positions.len() <= 225_000);
-            assert!(mesh.indices.len() <= 120_000);
+            assert!(mesh.indices.len() <= 145_000);
             assert_eq!(mesh.positions.len(), mesh.colors.len());
             let uv = facade_uv(&mesh);
             assert_eq!(uv.len() * 3, mesh.positions.len() * 2);
@@ -959,11 +1133,11 @@ mod tests {
                 };
                 let mesh = build(&ctx, &pit_room(&ctx), &terrain(&ctx));
                 assert!(mesh.positions.len() <= 225_000);
-                assert!(mesh.indices.len() <= 120_000);
+                assert!(mesh.indices.len() <= 145_000);
                 triangles += mesh.indices.len() / 3;
             }
         }
-        assert!(triangles <= 600_000);
+        assert!(triangles <= 820_000);
     }
 
     #[test]

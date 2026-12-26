@@ -1,19 +1,43 @@
 // One draw covers the entire room. The four regional stones and seven
 // surface types use independent mip chains, even where different inlays meet.
-@group(1) @binding(2) var pigment_layers:texture_2d_array<f32>;
-@group(1) @binding(3) var pigment_sampler:sampler;
-@group(1) @binding(4) var relief_layers:texture_2d_array<f32>;
-@group(1) @binding(5) var relief_sampler:sampler;
-@group(1) @binding(6) var mineral_face:texture_2d<f32>;
-@group(1) @binding(7) var mineral_sampler:sampler;
+@group(1) @binding(2) var<storage,read> growth_cells:array<vec2<f32>>;
+@group(1) @binding(3) var pigment_layers:texture_2d_array<f32>;
+@group(1) @binding(4) var pigment_sampler:sampler;
+@group(1) @binding(5) var relief_layers:texture_2d_array<f32>;
+@group(1) @binding(6) var relief_sampler:sampler;
+@group(1) @binding(7) var mineral_face:texture_2d<f32>;
+@group(1) @binding(8) var mineral_sampler:sampler;
 var<private> craft_detail:vec4<f32>;
 var<private> craft_normal:vec3<f32>;
 var<private> window_pixel:f32;
 
 const PAVEMENT:i32=32;
+const GROWTH:i32=64;
+var<private> growth_light:vec3<f32>;
+
+// Height and slope of the living pattern, `q` in metres. The tile spans 2.5 m,
+// so it runs on across the walls between 40 m rooms.
+fn growth(q:vec2<f32>)->vec3<f32>{
+    let p=q*102.4;
+    let i=vec2<i32>(floor(p));
+    let f=fract(p)-.5;
+    let wx=vec3(.5*(.5-f.x)*(.5-f.x),.75-f.x*f.x,.5*(.5+f.x)*(.5+f.x));
+    let wy=vec3(.5*(.5-f.y)*(.5-f.y),.75-f.y*f.y,.5*(.5+f.y)*(.5+f.y));
+    let dx=vec3(f.x-.5,-2.*f.x,f.x+.5);
+    let dy=vec3(f.y-.5,-2.*f.y,f.y+.5);
+    var sum=vec3(0.);
+    for(var y=0;y<3;y++){
+        for(var x=0;x<3;x++){
+            let c=(i+vec2(x,y)-1)&vec2(255);
+            let v=growth_cells[c.x+c.y*256].y;
+            sum+=v*vec3(wx[x]*wy[y],dx[x]*wy[y],wx[x]*dy[y]);
+        }
+    }
+    return vec3(sum.x,sum.yz*102.4);
+}
 fn finish_code(s:VertexOut)->i32{return i32(round(s.color.a))-1;}
 fn pavement(s:VertexOut)->bool{return (finish_code(s)&PAVEMENT)!=0;}
-fn raw_craft(s:VertexOut)->i32{return finish_code(s)&~PAVEMENT;}
+fn raw_craft(s:VertexOut)->i32{return finish_code(s)&~(PAVEMENT|GROWTH);}
 fn craft(s:VertexOut)->i32{
     let id=raw_craft(s);
     return select(id,id-13,id>=13);
@@ -102,6 +126,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     // Keep the geologic strata prominent. The much smaller roof ornaments
     // and gilding need a gentler perturbation at oblique angles.
+    let living=(finish_code(s)&GROWTH)!=0;
+    let bearing=abs(s.local_normal);
+    let living_uv=select(select(s.local_position.xy,s.local_position.zy,bearing.x>bearing.z),
+        s.local_position.xz,bearing.y>max(bearing.x,bearing.z));
+    let living_dx=dpdx(living_uv);
+    let living_dy=dpdy(living_uv);
     let strength=select(select(.64,1.2,id==4 || id>=11),select(.34,.83,flag),paved);
     craft_normal=normalize(n*sqrt(max(.08,1.-dot(tangent,tangent)))+
         (t*tangent.x+b*tangent.y)*(strength*scale));
@@ -139,6 +169,17 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             masonry=mix(masonry,s.color.rgb*grain*(.64+.51*value),.58);
         }
     }
+    // Natural rock is not dressed. It keeps a trace of the region's hue.
+    var rock:Stone;
+    let natural=id==4 && !paved;
+    if natural {
+        rock=bedrock(s.local_position,s.uv,s.local_normal,length(s.view_position),deposits.y);
+        let hue=s.color.rgb/max(dot(s.color.rgb,vec3(.2126,.7152,.0722)),.03);
+        masonry=rock.color*mix(vec3(1.),hue,.45);
+        craft_detail.b=rock.rough;
+    }
+    let broken=stone_face(normalize(n+.75*(u.view*vec4(rock.tilt*vec3(1.,1.,-1.),0.)).xyz),s.view_position,rock.relief,1.);
+    craft_normal=select(craft_normal,broken,natural);
     if climate.region_stone.w>0. && raw_craft(s)<11 {
         var dye=climate.region_stone.rgb;
         if id==5 { dye=climate.region_timber.rgb; }
@@ -159,6 +200,36 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let finished=pigment*scale*mix(.87,1.11,relief)*mix(.42,1.,occlusion);
         let value=dot(finished,vec3(.2126,.7152,.0722));
         masonry=select(finished,masonry*clamp(vec3(.88)+mix(vec3(value),finished,.22)*.28,vec3(.88),vec3(1.15)),paved);
+    }
+    if living {
+        let foot=exp(-.75*max(0.,s.local_position.y));
+        let lush=.62*magma_noise(living_uv*.71)+.30*magma_noise(living_uv*2.3+4.7)+.36*foot-.10*s.local_normal.y;
+        let cover=smoothstep(.44,.74,lush);
+        let near=1.-smoothstep(9.,34.,length(s.view_position));
+        let field=growth(living_uv);
+        // Toward its edge only the strongest knots survive.
+        let h=mix(.5*cover,smoothstep(mix(.42,.07,cover),mix(.46,.31,cover),field.x),near)*step(.001,cover);
+        // Raise the pattern off the stone, 2 cm at its thickest.
+        let slope=clamp(field.yz*h*near*.060,vec2(-1.4),vec2(1.4));
+        let det=dot(dx,perp_y);
+        let across=dot(slope,living_dx);
+        let along=dot(slope,living_dy);
+        craft_normal=normalize(mix(craft_normal,n,.7*h)-sign(det)*(across*perp_y+along*perp_x)/max(abs(det),1.e-9));
+        let hue=clamp(magma_noise(living_uv*.31+7.3)*1.7-.35,0.,1.);
+        let crown=mix(mix(vec3(.36,.075,.13),vec3(.62,.17,.10),smoothstep(0.,.5,hue)),vec3(.66,.40,.13),smoothstep(.5,1.,hue));
+        // Tips are pale and worn; the stone between them stays damp.
+        let tip=smoothstep(.27,.38,field.x)*near;
+        let skin=mix(crown*.62,crown*1.12+vec3(.09,.07,.05),tip)*mix(.66,1.22,albedo.a);
+        masonry*=mix(1.,.55,cover*(1.-h));
+        masonry=mix(masonry,skin,.94*h);
+        craft_detail.b=mix(craft_detail.b,.62,h);
+        // It wakes as somebody comes near, in rings that run outward.
+        let reach=length(s.position.xz-climate.wonder.zw);
+        let ring=pow(.5+.5*sin(reach*2.1+1.3*lush-climate.field.x*2.6),5.);
+        let awake=smoothstep(8.5,1.2,reach)*(.35+1.3*ring);
+        let pore=cover*(1.-h)*smoothstep(.05,.26,field.x)*1.5;
+        let dusk=mix(.25,1.,1.-climate.sun.w);
+        growth_light=(vec3(.02,.66,.60)*pore*(.07+1.7*awake)+crown*tip*h*(.03+.75*awake))*dusk;
     }
     // A pane reflects the outside and transmits the light behind it.
     // Leave only a trace of tinted diffuse pigment on its surface.

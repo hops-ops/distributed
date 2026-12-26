@@ -21,6 +21,7 @@ pub(super) struct Finishes {
     pub pigment: GpuTexture,
     pub relief: GpuTexture,
     pub region: Option<region::Swatches>,
+    pub growth: growth::Growth,
 }
 
 fn plane(side: u32, data: &[u8], srgb: bool) -> Result<Arc<Texture>, String> {
@@ -65,9 +66,11 @@ impl Finishes {
             .renderer()
             .upload_texture(&plane(256, &MINERAL, false)?)
             .map_err(|e| e.to_string())?;
+        let growth = growth::Growth::new(gpu).await?;
         let shader = format!(
-            "{}\n{}\n{}\nconst LAVA_LEVEL:f32={};\n{}\n{}",
+            "{}\n{}\n{}\n{}\nconst LAVA_LEVEL:f32={};\n{}\n{}",
             include_str!("climate.wgsl"),
+            include_str!("stone.wgsl"),
             include_str!("magma-state.wgsl"),
             include_str!("sight.wgsl"),
             crate::fissure::LAVA_LEVEL,
@@ -78,12 +81,14 @@ impl Finishes {
             gpu.renderer(),
             &shader,
             concat!(
+                include_str!("cavern.wgsl"),
+                "\n",
                 include_str!("windows.wgsl"),
                 "\n",
                 include_str!("glaze.wgsl")
             ),
-            "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
-            &[field, molten],
+            "fn transform_output(c:vec4<f32>)->vec4<f32>{return cave_air(c);}",
+            &[field, molten, &growth.cells],
             &[
                 (&pigment.view, &pigment.sampler),
                 (&relief.view, &relief.sampler),
@@ -124,6 +129,7 @@ impl Finishes {
             pigment,
             relief,
             region: None,
+            growth,
         })
     }
 

@@ -42,7 +42,10 @@ pub fn stand(
         return Stand::default();
     }
     let mut climate = climate(ctx, x, y);
-    let salt = coast.sand([x, y], dry, climate.patch);
+    // Neither a salty strand nor a loose dune holds turf.
+    let salt = coast
+        .sand([x, y], dry, climate.patch)
+        .max(super::wonders::sand(ctx, [x, y], dry));
     // Vary the width of the traffic axes on the continuous climate grid.
     let fray = grid::noise(
         ctx.seed,
@@ -55,7 +58,16 @@ pub fn stand(
         2,
     );
     climate.wear = (climate.wear + (fray - 0.5) * 0.89).clamp(0., 1.);
-    Stand::survey(climate, slope, clearance, salt)
+    // It thins out on the way up to bare rock and to the snow.
+    let steep = super::ease((slope[0].hypot(slope[1]) - 0.8) / 0.35);
+    let high = super::ease((height - 36.) / 9.);
+    // In an old wood it grows in glades, and thin between them.
+    let canopy = super::wonders::canopy(ctx, [x, y]);
+    let glade = super::ease((climate.patch - 0.52) / 0.14);
+    let turf = clearance * (1. - steep) * (1. - high) * (1. - 0.93 * canopy * (1. - glade));
+    let mut stand = Stand::survey(climate, slope, turf, salt);
+    stand.shade = stand.shade.max(0.8 * canopy);
+    stand
 }
 
 // Average the same upward triangle faces on both sides of the room edge.

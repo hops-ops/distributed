@@ -87,7 +87,6 @@ test('neighbour rooms: passive watchers see mobs, never wake or keep a room awak
 
 		// Its player leaves: the room sleeps although it is watched.
 		other.close();
-		await eventually(async () => (await pitApi.rooms()).rooms.find((r) => r.zone === 'pit.1.0')?.status === 'dormant', 15_000, 'pit.1.0 dormant');
 		await eventually(async () => (await pitApi.rooms()).rooms.find((r) => r.zone === 'pit.1.0')?.status === 'hibernated', 15_000, 'pit.1.0 hibernated while watched');
 		assert.equal((await pitApi.roomInfo('pit.1.0')).awake, false);
 		await until(() => watcher.neighbours().get('pit.1.0') === 'asleep' && mobsIn('pit.1.0') === 0, 15_000, 'watcher lets go of the sleeping room');

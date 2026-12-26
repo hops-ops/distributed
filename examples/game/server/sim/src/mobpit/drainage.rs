@@ -32,7 +32,20 @@ fn survey_axis(p: f32) -> f32 {
 /// so a half-metre step survives even at the farthest room.
 pub fn survey(seed: u32, room: (i32, i32), x: f32, y: f32) -> WaterSample {
     let local = (survey_axis(x), survey_axis(y));
-    water::sample(|salt, spacing| grid::noise(seed, salt, room, local, spacing))
+    let field = water::survey(|salt, spacing| grid::noise(seed, salt, room, local, spacing));
+    drained(field, upland::upland(seed, room).mountain(x, y)).water
+}
+
+/// High ground sheds its water.
+fn drained(mut field: water::Survey, height: f32) -> water::Survey {
+    if height > 0. {
+        field.foreshore_depth -= 0.5 * height;
+        field.water.depth -= 0.5 * height;
+        let wet = (1. - height).max(0.);
+        field.water.sea *= wet;
+        field.water.flow *= wet;
+    }
+    field
 }
 
 /// The signed contour underlying the surveyed channel incision.
@@ -295,6 +308,8 @@ impl NoiseWindow {
 
 struct SurveyGrid {
     channels: [NoiseWindow; 8],
+    upland: std::rc::Rc<upland::Upland>,
+    positions: Vec<f32>,
 }
 impl SurveyGrid {
     fn new(seed: u32, room: Cell, positions: &[f32]) -> Self {
@@ -311,10 +326,14 @@ impl SurveyGrid {
         let y = axis(room.1);
         let channels =
             CHANNELS.map(|(salt, spacing)| NoiseWindow::new(seed, salt, spacing, [&x, &y]));
-        Self { channels }
+        Self {
+            channels,
+            upland: upland::upland(seed, room),
+            positions: positions.to_vec(),
+        }
     }
     fn sample(&self, i: usize, j: usize) -> water::Survey {
-        water::survey(|salt, _| {
+        let field = water::survey(|salt, _| {
             let channel = match salt {
                 234 => 0,
                 235 => 1,
@@ -327,7 +346,11 @@ impl SurveyGrid {
                 _ => unreachable!("water survey channel"),
             };
             self.channels[channel].sample(i, j)
-        })
+        });
+        drained(
+            field,
+            self.upland.mountain(self.positions[i], self.positions[j]),
+        )
     }
 }
 
@@ -410,7 +433,7 @@ impl Relief {
         let levels = room_obstacles(seed, cell)
             .1
             .iter()
-            .zip(obstacle_levels(seed, cell))
+            .zip(footing_levels(seed, cell))
             .map(|(o, level)| Footing {
                 center: [o.x, o.y],
                 radius: o.r + 1.,
@@ -500,9 +523,18 @@ impl Catchment {
     /// gentle grades into a ledge. Bound the final surface before handing
     /// it to prediction, raycasts or either renderer.
     pub(super) fn terrain(&self, edge: f32, cell: f32) -> Heightfield {
+        let n = (2. * edge / cell) as usize + 1;
+        let upland = upland::upland(self.seed, self.cell);
+        let sample = |i: usize| i as f32 * cell - edge;
+        if portal::temple(self.cell) {
+            // Cut from stone: no soil lies on it and no water wears it.
+            let heights = (0..n * n)
+                .map(|i| upland.at(sample(i % n), sample(i / n)))
+                .collect();
+            return Heightfield::from_samples([-edge, -edge], cell, n, n, heights).triangulated();
+        }
         let grade = water::BankGrade { rise: cell * GRADE };
         let halo = grade.halo(TERRAIN_TOP - REEF_FLOOR);
-        let n = (2. * edge / cell) as usize + 1;
         let width = n + halo * 2;
         let at = |i: usize| (i as isize - halo as isize) as f32 * cell - edge;
         let positions: Vec<_> = (0..width).map(at).collect();
@@ -532,6 +564,13 @@ impl Catchment {
             heights.copy_within(start..start + n, j * n);
         }
         heights.truncate(n * n);
+        if upland.level() {
+            return Heightfield::from_samples([-edge, -edge], cell, n, n, heights).triangulated();
+        }
+        let obstacles = room_obstacles(self.seed, self.cell).1;
+        for (i, height) in heights.iter_mut().enumerate() {
+            *height += upland.terraced(sample(i % n), sample(i / n), &obstacles);
+        }
         Heightfield::from_samples([-edge, -edge], cell, n, n, heights).triangulated()
     }
 
