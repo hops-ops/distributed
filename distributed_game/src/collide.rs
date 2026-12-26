@@ -708,19 +708,22 @@ impl Collider {
 
     /// Whether its footprint comes closer than `radius` to `[x, y]`.
     fn near(&self, at: [f32; 2], radius: f32) -> bool {
-        let (d, reach) = match self.shape {
-            Footprint::Circle { center, radius: r } => {
-                ([at[0] - center[0], at[1] - center[1]], radius + r)
-            }
-            Footprint::Rect { min, max } => (
-                [
-                    at[0] - at[0].clamp(min[0], max[0]),
-                    at[1] - at[1].clamp(min[1], max[1]),
-                ],
-                radius,
-            ),
+        let reach = match self.shape {
+            Footprint::Circle { radius: r, .. } => radius + r,
+            Footprint::Rect { .. } => radius,
         };
-        d[0] * d[0] + d[1] * d[1] < reach * reach
+        self.away(at) < reach * reach
+    }
+
+    /// Squared distance of `[x, y]` from the middle of a circle, or from the
+    /// closest point of a box.
+    fn away(&self, at: [f32; 2]) -> f32 {
+        let to = match self.shape {
+            Footprint::Circle { center, .. } => center,
+            Footprint::Rect { min, max } => [0, 1].map(|k: usize| at[k].clamp(min[k], max[k])),
+        };
+        let d = [at[0] - to[0], at[1] - to[1]];
+        d[0] * d[0] + d[1] * d[1]
     }
 
     /// Entry distance and normal of `ray` (ignoring its mask).
@@ -986,13 +989,40 @@ impl Colliders {
     /// Whether an upright cylinder of `radius` at `[x, y]`, from `low` to
     /// `high`, runs into a collider on `mask`. It may touch one. A ramp
     /// counts as its box, and the terrain does not count.
-    pub fn overlaps(&self, at: [f32; 2], radius: f32, [low, high]: [f32; 2], mask: u32) -> bool {
+    pub fn overlaps(&self, at: [f32; 2], radius: f32, span: [f32; 2], mask: u32) -> bool {
+        self.any_near(at, radius, span, mask, |_| true)
+    }
+
+    /// Whether such a cylinder may not go on from `from` to `to`, because it
+    /// would run into a collider there. One that it is in already, say since
+    /// that came down on it, stops it only from getting closer: it can always
+    /// leave, but does not pass through. With its middle in a box it leaves on
+    /// any side.
+    pub fn stops(
+        &self,
+        from: [f32; 2],
+        to: [f32; 2],
+        radius: f32,
+        span: [f32; 2],
+        mask: u32,
+    ) -> bool {
+        self.any_near(to, radius, span, mask, |c| c.away(to) < c.away(from))
+    }
+
+    fn any_near(
+        &self,
+        at: [f32; 2],
+        radius: f32,
+        [low, high]: [f32; 2],
+        mask: u32,
+        counts: impl Fn(&Collider) -> bool,
+    ) -> bool {
         let mut hit = false;
         let mut test = |index: usize| {
             let c = &self.shapes[index];
             if !hit && mask & c.layers != 0 && self.bases[index] < high && c.height > low {
                 tested();
-                hit = c.near(at, radius);
+                hit = c.near(at, radius) && counts(c);
             }
         };
         match self.grid() {
@@ -2287,6 +2317,31 @@ mod tests {
             level.ground_at([10.0, 0.0], layer::ALL).map(|g| g.height),
             Some(5.0)
         );
+    }
+
+    #[test]
+    fn who_is_in_a_collider_gets_out_but_not_through() {
+        let wall = Collider::aabb([-2.0, 0.0], [2.0, 0.5], 3.0);
+        let level = Colliders::new()
+            .with(wall)
+            .with(Collider::cylinder([9.0, 0.0], 1.0, 3.0));
+        let stops = |from, to| level.stops(from, to, 0.4, [0.0, 2.0], layer::ALL);
+        // From outside it is a wall like any other.
+        assert!(!stops([0.0, -0.9], [0.0, -0.5]));
+        assert!(stops([0.0, -0.5], [0.0, -0.3]));
+        // From in it: along it and out of it, but no deeper.
+        assert!(!stops([0.0, -0.2], [0.5, -0.2]));
+        assert!(!stops([0.0, -0.2], [0.0, -0.3]));
+        assert!(stops([0.0, -0.2], [0.0, -0.1]));
+        // Out of the middle, where no way is any deeper.
+        assert!(!stops([0.0, 0.2], [0.0, 0.3]));
+        // The same for a pillar, whose middle is the deepest.
+        assert!(!stops([8.0, 0.0], [7.9, 0.0]));
+        assert!(stops([8.0, 0.0], [8.1, 0.0]));
+        // Not above it, and not on another layer.
+        let from = [0.0, -0.5];
+        assert!(!level.stops(from, [0.0, 0.2], 0.4, [3.0, 5.0], layer::ALL));
+        assert!(!level.stops(from, [0.0, 0.2], 0.4, [0.0, 2.0], layer::NONE));
     }
 
     #[test]
