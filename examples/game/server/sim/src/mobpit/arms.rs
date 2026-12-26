@@ -115,7 +115,7 @@ mod tests {
     fn sliding_keeps_sprint_momentum_and_a_low_eye_without_a_lean() {
         let input = PitInput {
             mx: 127,
-            buttons: PitInput::AIM | 4 * PitInput::SEED_ONE,
+            buttons: PitInput::AIM | (4 * PitInput::SEED_ONE),
             shot: (1 << 10) | (7 << 12),
             ..Default::default()
         };

@@ -45,7 +45,8 @@ type Actor = {
 	rx: number;
 	ry: number;
 	tier: number;
-	kind: 'player' | 'mob' | 'ghost';
+	kind: 'player' | 'mob' | 'ghost' | 'resident';
+	drive?: number;
 	mine: boolean;
 	dead: boolean;
 	hp: number;
@@ -563,7 +564,7 @@ export function fieldArms(o: Options) {
 					height: PIT_RULES.mobHeights[row.tier] ?? 1.5,
 					radius: TIERS[row.tier]?.radius ?? 0.32
 				});
-			if (!audio || row.mine || row.airborne) continue;
+			if (!audio || row.mine || row.airborne || row.drive) continue;
 			const last = moving.get(row.k);
 			const delta = last ? Math.hypot(last.x - at[0], last.y - at[1]) : 0;
 			const step = (last?.steps ?? 0) + (delta < 1 ? delta : 0);
