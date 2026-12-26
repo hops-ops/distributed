@@ -214,18 +214,22 @@ shader, then use the rule where the renderer builds or draws a room.
 | [Old wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&weather=clear&season=summer&hour=9.5) | Leaves that let the sun through, shafts of light, fireflies | `wonders::wood` | `wood/` |
 | [Portal and temple](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.-1&weather=clear&season=summer&hour=10.5) | A window onto another map, with mirrored floors and folding walls | `portal.rs`, `temple.rs` | `temple/` |
 | [Mason's wall](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.1.-1&weather=clear&season=summer&hour=9.5) | Stones that come out one at a time, and a wall that falls when too few are left | `ruin.rs` | `ruin/` |
+| [Mason's cottage](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-2&weather=clear&season=summer&hour=9.5) | A house of stone and oak that keeps the rain out, until its walls no longer carry the roof | `ruin.rs` | `ruin/` |
 
 A mountain, a cavern or the temple changes the ground itself. Movement,
 collision and the picture all read its height from `upland.rs`. A portal
 leads to a room of the same grid so far away that nobody walks there, which is
 all that a second map is.
 
-An old wall is made of stones, and each stone of 7 cm voxels.
-`distributed_game_world::masonry` holds how they are laid, how much weight the
-mortar carries and what a blow breaks. The authority of a room runs the
+An old wall is made of stones, a cottage of stones and timber, and each piece
+of 7 cm voxels. `distributed_game_world::masonry` holds how the pieces are laid,
+how strong stone, oak, mortar and pegs are, how much weight each joint carries
+and what a blow breaks. The authority of a room runs the
 physics of what comes loose, and what is broken stays broken. A client is told
-which stones are gone and where the others lie. It draws them as smooth stones,
-never as cubes, and walks against the same shapes as the authority.
+which stones are gone and where the others lie. It draws them as smooth stones
+and straight timbers, never as cubes, and walks against the same shapes as the
+authority. From more than 12 m away a whole piece is drawn as only its visible
+sides, which looks the same with about a sixth of the triangles.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.

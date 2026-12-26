@@ -65,3 +65,9 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tokio-tungstenite = "0.30"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+# Falling walls take minutes to test without it.
+[profile.dev.package]
+rapier3d = { opt-level = 3 }
+parry3d = { opt-level = 3 }
+distributed_game_world = { opt-level = 3 }
