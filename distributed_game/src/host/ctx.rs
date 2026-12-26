@@ -324,6 +324,14 @@ impl<'a, Z: Zone> Ctx<'a, Z> {
         self.core.now
     }
 
+    /// Unix time of the incoming stimulus in milliseconds, captured by
+    /// the host and restored on replay. Neighbouring zones can evaluate
+    /// shared time-varying fields even if their tick rates or ages differ.
+    /// Only monotonic within this host. Do not use to order remote writes.
+    pub fn unix_ms(&self) -> u64 {
+        self.core.unix_ms
+    }
+
     /// Current activity tier.
     pub fn tier(&self) -> Tier {
         self.core.tier

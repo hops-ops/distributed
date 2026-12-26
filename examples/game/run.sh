@@ -30,7 +30,7 @@
 #                           checkout (JS SDK, WebAssembly, cells worker);
 #                           the Environment's setup runs it (.gitops/local)
 #   ./run.sh test-streaming  build local SDK and run the headless Mob Pit
-#                            room preparation, arrival and GPU recovery tests
+#                            three-rs-wasm WebGPU doorway and arrival tests
 #   ./run.sh smoke          every demo's smoke tests (Rust bots + headless JS,
 #                           generated clients checked, SvelteKit headless)
 #   ./run.sh list           demos this script knows
@@ -566,12 +566,13 @@ smoke() {
 	# Both browser suites use the same Playwright version. Install before
 	# the first launch, including on a fresh local checkout.
 	(cd "$CLIENT" && npx playwright install chromium >/dev/null)
+	log "Mob Pit: build three-rs-wasm for the WebGPU doorway tests and signed-in host"
+	"$HERE/renderer/build.sh"
 	arrival_tests() (cd "$CLIENT" && GAME_DEMOS_BIN="$BIN" npm run --silent test:arrival)
 	keep_output arrival-tests arrival_tests
 	log "sveltekit: game client generated (deterministic); distributed build (GraphQL client, svelte-check, vite build + game codegen/WASM); headless Playwright"
 	ensure_sveltekit
 	ensure_client
-	"$HERE/renderer/build.sh"
 	ensure_cli
 	(cd "$SVELTEKIT" && node scripts/games.mjs --check)
 	local build_log

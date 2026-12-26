@@ -329,8 +329,8 @@ pub struct Exit {
 /// [`Heightfield`] sample with no ground: a hole.
 pub const HOLE: f32 = f32::NEG_INFINITY;
 
-/// Terrain: heights sampled on a regular grid and bilinear between the
-/// samples (rolling hills), with [`HOLE`] samples where there is no
+/// Heights on a regular grid, bilinear by default. A mesh with a fixed
+/// diagonal can opt into [`Heightfield::triangulated`]. [`HOLE`] marks missing
 /// ground. A cell with a hole corner is open: rays pass and movers fall.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heightfield {
@@ -339,6 +339,7 @@ pub struct Heightfield {
     nx: usize,
     ny: usize,
     heights: Vec<f32>,
+    triangulated: bool,
     top: f32,
     /// Lowest sample other than a hole (`INFINITY` if all are holes).
     bottom: f32,
@@ -378,9 +379,31 @@ impl Heightfield {
             nx,
             ny,
             heights,
+            triangulated: false,
             top,
             bottom,
         }
+    }
+
+    /// Use a pair of planar triangles per grid square, divided on the
+    /// (0,0) to (1,1) diagonal. Height queries, normals and raycasts all
+    /// use that surface. Cells adjoining a hole stay open as a whole.
+    #[must_use]
+    pub fn triangulated(mut self) -> Self {
+        self.triangulated = true;
+        self
+    }
+
+    /// Interpolate a solid square on that same diagonal. Samples are in
+    /// row order, uv is the fraction within the square. Return the height
+    /// and its two derivatives in world units.
+    pub fn triangle_plane([a, b, c, d]: [f32; 4], [u, v]: [f32; 2], cell: f32) -> (f32, [f32; 2]) {
+        let [dx, dy] = if u > v {
+            [b - a, d - b]
+        } else {
+            [d - c, c - a]
+        };
+        (a + dx * u + dy * v, [dx / cell, dy / cell])
     }
 
     /// The first sample's position.
@@ -425,17 +448,22 @@ impl Heightfield {
         if [h00, h10, h01, h11].contains(&HOLE) {
             return None;
         }
-        let height =
-            (h00 * (1.0 - tx) + h10 * tx) * (1.0 - ty) + (h01 * (1.0 - tx) + h11 * tx) * ty;
-        let dx = ((h10 - h00) * (1.0 - ty) + (h11 - h01) * ty) / self.cell;
-        let dy = ((h01 - h00) * (1.0 - tx) + (h11 - h10) * tx) / self.cell;
+        let (height, [dx, dy]) = if self.triangulated {
+            Self::triangle_plane([h00, h10, h01, h11], [tx, ty], self.cell)
+        } else {
+            let height =
+                (h00 * (1.0 - tx) + h10 * tx) * (1.0 - ty) + (h01 * (1.0 - tx) + h11 * tx) * ty;
+            let dx = ((h10 - h00) * (1.0 - ty) + (h11 - h01) * ty) / self.cell;
+            let dy = ((h01 - h00) * (1.0 - tx) + (h11 - h10) * tx) / self.cell;
+            (height, [dx, dy])
+        };
         let raw = [-dx, -dy, 1.0];
         Some((height, scale(raw, 1.0 / norm(raw))))
     }
 
-    /// Where `ray` first meets the surface (marched half a cell at a time
-    /// over the part of the ray above the grid and below its top, then
-    /// bisected); starting under it = 0. Any range (`f32::MAX`, infinite)
+    /// Where `ray` first meets the surface. Intersect each crossed triangle
+    /// on a mesh, or march and bisect on a smooth field. Starting under it
+    /// returns zero. Any range (`f32::MAX`, infinite)
     /// ends; a NaN range, origin or direction hits nothing.
     pub fn raycast(&self, ray: &Ray) -> Option<(f32, Vec3)> {
         if ray.max_dist.is_nan() || ray.max_dist <= 0.0 {
@@ -449,6 +477,9 @@ impl Heightfield {
             return Some((0.0, scale(ray.dir, -1.0)));
         }
         let (enter, exit) = self.span(ray)?;
+        if self.triangulated {
+            return self.mesh_hit(ray, enter, exit);
+        }
         let step = self.cell * 0.5;
         let (mut lo, mut t) = (enter, (enter + step).min(exit));
         loop {
@@ -473,6 +504,58 @@ impl Heightfield {
             }
             lo = t;
             t = (t + step).min(exit);
+        }
+    }
+
+    // In grid units the triangle edges lie on integer x, y and x-y.
+    // Split at each crossing. The signed distance to the plane sampled
+    // inside each interval is linear, even across very narrow ridges.
+    fn mesh_hit(&self, ray: &Ray, enter: f32, exit: f32) -> Option<(f32, Vec3)> {
+        let cell = f64::from(self.cell);
+        let [x, y] = [0, 1].map(|i| (f64::from(ray.origin[i]) - f64::from(self.min[i])) / cell);
+        let [dx, dy] = [0, 1].map(|i| f64::from(ray.dir[i]) / cell);
+        let mut lo = f64::from(enter);
+        let end = f64::from(exit);
+        let mut edges = [(x, dx), (y, dy), (x - y, dx - dy)].map(|(o, d)| {
+            if d == 0. {
+                return (f64::INFINITY, f64::INFINITY);
+            }
+            let at = o + lo * d;
+            let next = if d > 0. {
+                at.floor() + 1.
+            } else {
+                at.ceil() - 1.
+            };
+            ((next - o) / d, 1. / d.abs())
+        });
+        loop {
+            let hi = edges.iter().fold(end, |t, &(edge, _)| t.min(edge)).max(lo);
+            let mid = ((lo + hi) * 0.5) as f32;
+            let [px, py, pz] = ray.at(mid);
+            if let Some((z, normal)) = self.height_at([px, py]) {
+                let [a, b, c] = normal;
+                let [vx, vy, vz] = ray.dir;
+                let rate = a * vx + b * vy + c * vz;
+                let distance = (pz - z) * c;
+                if distance + rate * (lo as f32 - mid) <= 0. {
+                    return Some((lo as f32, normal));
+                }
+                if rate < 0. {
+                    let hit = mid - distance / rate;
+                    if hit <= hi as f32 {
+                        return Some((hit.max(lo as f32), normal));
+                    }
+                }
+            }
+            if hi >= end {
+                return None;
+            }
+            lo = hi;
+            for (edge, step) in &mut edges {
+                if *edge <= lo {
+                    *edge = (*edge + *step).max(lo.next_up());
+                }
+            }
         }
     }
 
@@ -1705,6 +1788,40 @@ mod tests {
     }
 
     #[test]
+    fn triangulated_ground_and_raycasts_use_the_drawn_diagonal() {
+        let smooth = Heightfield::from_samples([0., 0.], 1., 2, 2, vec![0., 0., 0., 1.]);
+        assert_eq!(smooth.height_at([0.5, 0.5]).unwrap().0, 0.25);
+        let mesh = smooth.triangulated();
+        for (x, y, slope) in [(0.5, 0.5, 0), (0.2, 0.8, 0), (0.8, 0.2, 1), (1., 1., 0)] {
+            let (height, normal) = mesh.height_at([x, y]).unwrap();
+            assert!(close(height, x.min(y)));
+            assert!(normal[slope] < -0.70 && normal[1 - slope] == 0.);
+            let (t, n) = mesh
+                .raycast(&Ray::new([x, y, 2.], [0., 0., -1.], 4.))
+                .unwrap();
+            assert!((2. - t - height).abs() < 0.0001 && n == normal);
+        }
+        let missing =
+            Heightfield::from_samples([0., 0.], 1., 2, 2, vec![0., HOLE, 0., 1.]).triangulated();
+        assert!(missing.height_at([0.2, 0.8]).is_none());
+    }
+
+    #[test]
+    fn mesh_rays_hit_a_ridge_between_march_samples() {
+        let mesh =
+            Heightfield::from_samples([0., 0.], 1., 2, 2, vec![1., 0., 0., 1.]).triangulated();
+        for (origin, dir) in [
+            ([0., 0.25, 0.875], [1., 0., 0.]),
+            ([1., 0.75, 0.875], [-1., 0., 0.]),
+            ([0.25, 0., 0.875], [0., 1., 0.]),
+        ] {
+            let (t, _) = mesh.raycast(&Ray::new(origin, dir, 2.)).unwrap();
+            assert!(close(t, 0.125));
+            assert!(mesh.raycast(&Ray::new(origin, dir, 0.12)).is_none());
+        }
+    }
+
+    #[test]
     fn terrain_has_heights_normals_and_holes() {
         let field = hill();
         let (h, n) = field.height_at([0.0, 0.0]).unwrap();
@@ -1852,7 +1969,10 @@ mod tests {
             .with(Collider::aabb([0.0, 0.0], [1.0, 1.0], 1.0))
             .with(Collider::aabb([2.0, 0.0], [3.0, 1.0], 1.0).on_layers(1 << 4))
             .with(Collider::aabb([4.0, 0.0], [5.0, 1.0], 1.0));
-        let mut trace = statics(&[[1.0, 0.0, 0.5], [2.0, 0.0, 0.5], [4.0, 0.0, 0.5]], [9.0; 3]);
+        let mut trace = statics(
+            &[[1.0, 0.0, 0.5], [2.0, 0.0, 0.5], [4.0, 0.0, 0.5]],
+            [9.0; 3],
+        );
         trace.stop_at(&colliders, 1 << 4);
         assert_eq!(trace.hits.len(), 2);
         assert_eq!(trace.end, [2.0, 0.0, 0.5]);
@@ -1890,7 +2010,10 @@ mod tests {
         assert!(close3(exit.dir, [-1.0, 0.0, 0.0]));
         // Diagonal through a corner region: the nearer side wins.
         let diagonal = statics(&[], [30.0, 15.0, 0.0]);
-        assert_eq!(diagonal.exit_box([0.0, 0.0, 0.0], half).unwrap().side, [1, 0]);
+        assert_eq!(
+            diagonal.exit_box([0.0, 0.0, 0.0], half).unwrap().side,
+            [1, 0]
+        );
     }
 
     /// A deterministic pseudo-random sequence in `0..1` (xorshift).
@@ -2159,7 +2282,10 @@ mod tests {
         }
         assert!(slabs.grid().is_none());
         let at = [3.0, -7.0];
-        assert_eq!(slabs.ground_at(at, layer::ALL), scan::ground_at(&slabs, at, layer::ALL));
+        assert_eq!(
+            slabs.ground_at(at, layer::ALL),
+            scan::ground_at(&slabs, at, layer::ALL)
+        );
         let ray = Ray::new([0.0, 0.0, 5.0], [0.3, 0.1, -1.0], 50.0);
         assert_eq!(slabs.raycast(&ray), scan::raycast(&slabs, &ray));
         // A level of ordinary shapes has one.
