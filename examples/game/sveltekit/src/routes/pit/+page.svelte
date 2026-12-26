@@ -10,7 +10,7 @@
  import Leaderboard from '$lib/pit/Leaderboard.svelte';
 
  let { data } = $props();
- const habitats = $derived(page.url.searchParams.get('world') === 'habitats');
+ const habitats = $derived(page.url.searchParams.get('world') !== 'grid');
  let webgpu = $state(false);
  let statsOpen = $state(false);
  let failure = $state('');
@@ -27,6 +27,7 @@
   let renderer: { stop(): void } | undefined;
   let disposed = false;
   setPitHost({
+   habitats,
    paused: () => statsOpen,
    fail: message => { failure = message; },
    zone: data.zone,
@@ -63,7 +64,7 @@
 
 <details class="player-data" bind:open={statsOpen}>
  <summary>Player stats</summary>
- <a href={habitats ? '/pit' : '/pit?world=habitats'} data-sveltekit-reload>
+ <a href={habitats ? '/pit?world=grid' : '/pit'} data-sveltekit-reload>
   {habitats ? 'Show grid' : 'Explore habitats'}
  </a>
  {#if webgpu}
