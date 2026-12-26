@@ -86,15 +86,32 @@ fn tread(p:vec2<f32>)->vec4<f32>{
         let print=climate.prints[i];
         let size=floor(print.w)*.01;
         let d=p-print.xy;
-        if dot(d,d)>size*size {continue;}
+        if size<=0. || dot(d,d)>size*size {continue;}
         let fresh=fract(print.w);
         let way=vec2(cos(print.z),sin(print.z));
         // One foot length; y runs toward the toes.
         let q=vec2(d.x*way.y-d.y*way.x,dot(d,way))/size;
         let heel=smoothstep(.15,-.25,q.y);
-        let from_axis=q-vec2(0.,clamp(q.y,-.30,.27));
+        var from_axis=q-vec2(0.,clamp(q.y,-.30,.27));
+        var sole=length(from_axis)-mix(.21,.155,heel);
+        if size<.25 {
+            if size>.17 {
+                // Cloven hoof. Leave an unbroken ridge between the two toes.
+                from_axis=q-vec2(select(-.18,.18,q.x>0.),clamp(q.y,-.24,.22));
+                sole=length(from_axis)-.131;
+            } else {
+                from_axis=q+vec2(0.,.156);
+                sole=length(from_axis)-.242;
+                // Central pad and a curved row of four toes.
+                for(var toe=0;toe<4;toe++) {
+                    let x=(f32(toe)-1.5)*.222;
+                    let to=q-vec2(x,.295-1.39*x*x);
+                    let sd=length(to)-.096;
+                    if sd<sole {from_axis=to;sole=sd;}
+                }
+            }
+        }
         let away=length(from_axis);
-        let sole=away-mix(.21,.155,heel);
         // Wind rounds old prints off as it fills them in.
         let soft=mix(.13,.05,fresh);
         let floor_=smoothstep(soft,-.10,sole);
@@ -495,7 +512,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         shaded=mix(shaded,turned,ruts.z)+.17*ruts.w*soil;
         tyre_slope=ruts.xyz;
     }
-    return vec4(shaded,1.);
+    return vec4(shaded*paw_shade(s.position),1.);
 }
 fn moss_hint(s:VertexOut)->bool{
     return s.color.g>s.color.r*1.05 && s.local_normal.y>.55;

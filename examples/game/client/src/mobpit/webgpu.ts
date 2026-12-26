@@ -376,7 +376,9 @@ type Drawn = {
 	look?: number;
 	gear?: number;
 	pet?: number;
-	pet_flight?: number;
+	pet_status?: number;
+	pet_offset?: number;
+	pet_focus?: boolean;
 	pet_level?: number;
 	/** A mob that is a person: the seed of its look and kit. */
 	raider?: number;
@@ -481,7 +483,8 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 		look: player.look,
 		gear: player.gear,
 		pet: player.pet || undefined,
-		pet_flight: player.petFlight || undefined,
+		pet_status: player.petStatus || undefined,
+		pet_offset: player.petOffset || undefined,
 		pet_level: player.pet ? player.level : undefined,
 		physique: player.physique,
 		condition: player.condition || undefined,
@@ -799,7 +802,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const ground = earthUpdates(report => pit.pures.loaded() && pit.pures.tellEarth(report));
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
-	const birds = companionHud(panels.xpPanel, signal, () => paused() || !!living?.browsing());
+	let priorOrbit: Float64Array | undefined;
+	const companions = companionHud(panels.xpPanel, signal, () => paused() || !!living?.browsing());
 	const arena = encounterHud({
 		stack: panels.top,
 		pit,
@@ -932,7 +936,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		}
 		// Fittings, arena readiness and companion orders each own one input frame.
 		const explore = !!field?.exploring();
-		const exclusive = fitting ?? (arena.takeReady() ? readyFrame(explore) : birds.take(explore));
+		const exclusive = fitting ?? (arena.takeReady() ? readyFrame(explore) : companions.take(explore));
 		if (exclusive !== undefined) {
 			chargeQueued = fireQueued = false;
 			pit.noteArrivalInput(client.sendInput(exclusive));
@@ -1089,8 +1093,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 					row.locals = cabin.locals;
 				}
 				if (mine) {
-					birds.show(player);
-					field?.companion(player.pet, player.petFlight);
+					companions.show(player, view.view() === 'first');
+					field?.companion(player.pet, player.petStatus);
 				}
 				names.set(row.k, `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
 			}
@@ -1220,6 +1224,17 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		if (me !== undefined && initialYaw) {
 			view.setCamera(initialYaw(me.x, me.y), closeOrbit ? 1.32 : 1.13, closeOrbit ? 3.25 : 10.8);
 			initialYaw = undefined;
+		}
+		if (me && companions.focused() && !first) {
+			me.pet_focus = true;
+			if (!priorOrbit) {
+				priorOrbit = view.cameraState();
+				view.setCamera(me.face - 0.9, me.pet === 4 ? 1.24 : 1.385, habitats ? 3.05 : 6.5);
+			}
+		} else {
+			if (me) me.pet_focus = undefined;
+			if (priorOrbit && !first) view.setCamera(priorOrbit[0], priorOrbit[1], priorOrbit[2]);
+			priorOrbit = undefined;
 		}
 		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y, dt * 1000);
 		trauma.add(view.struck());

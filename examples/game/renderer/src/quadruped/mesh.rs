@@ -1,0 +1,305 @@
+//! Closed cross sections for the skin. UV.x stores the joint number plus a
+//! local coordinate around the ring, UV.y follows the direction of the hair.
+use super::*;
+use std::f32::consts::{PI, TAU};
+
+pub(super) type Point = [f32; 3];
+pub(super) type Color = [f32; 3];
+pub(super) const BODY: u8 = 0;
+pub(super) const NECK: u8 = 1;
+pub(super) const HEAD: u8 = 2;
+pub(super) const EAR: u8 = 3;
+pub(super) const EYE: u8 = 4;
+pub(super) const NOSE: u8 = 5;
+pub(super) const JAW: u8 = 6;
+pub(super) const TAIL: u8 = 7;
+pub(super) const COLLAR: u8 = 8;
+pub(super) const BRASS: u8 = 9;
+pub(super) const LEG: u8 = 10;
+pub(super) const PAW: u8 = 14;
+pub(super) const HORN: u8 = 18;
+pub(super) const TAG: u8 = 19;
+pub(super) const GLINT: u8 = 20;
+pub(super) const HAIR: u8 = 21;
+
+pub(crate) struct Animal {
+    pub positions: Vec<f32>,
+    pub colors: Vec<f32>,
+    pub uv: Vec<f32>,
+    pub indices: Vec<u32>,
+    pub(super) breed: Breed,
+    pub(super) detail: bool,
+}
+
+pub(super) fn rgb(hex: u32) -> Color {
+    [16, 8, 0].map(|i| (((hex >> i) & 255) as f32 / 255.).powf(2.2))
+}
+
+pub(super) fn tint(a: Color, factor: f32) -> Color {
+    a.map(|v| v * factor)
+}
+
+pub(super) fn mix(a: Color, b: Color, t: f32) -> Color {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+pub(super) fn ease(a: f32, b: f32, v: f32) -> f32 {
+    let t = ((v - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+pub(super) fn spline(keys: &[[f32; 4]], t: f32) -> [f32; 4] {
+    let x = t * (keys.len() - 1) as f32;
+    let i = (x as usize).min(keys.len() - 2);
+    let u = x - i as f32;
+    let a = keys[i.saturating_sub(1)];
+    let b = keys[i];
+    let c = keys[i + 1];
+    let d = keys[(i + 2).min(keys.len() - 1)];
+    std::array::from_fn(|j| {
+        let s = (c[j] - a[j]) * 0.5;
+        let e = (d[j] - b[j]) * 0.5;
+        b[j] + u * (s + u * (3. * (c[j] - b[j]) - 2. * s - e + u * (s + e - 2. * (c[j] - b[j]))))
+    })
+}
+
+// Solve a loft section at a physical X coordinate.
+pub(super) fn section(keys: &[[f32; 4]], x: f32) -> [f32; 4] {
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..13 {
+        let mid = (lo + hi) * 0.5;
+        if spline(keys, mid)[0] < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    spline(keys, (lo + hi) * 0.5)
+}
+
+impl Animal {
+    pub fn build(breed: Breed, detail: bool) -> Self {
+        let mut mesh = Self {
+            positions: vec![],
+            colors: vec![],
+            uv: vec![],
+            indices: vec![],
+            breed,
+            detail,
+        };
+        mesh.trunk();
+        mesh.legs();
+        mesh.tail();
+        mesh.head();
+
+        mesh
+    }
+
+    pub(super) fn patch(
+        &mut self,
+        joint: u8,
+        grid: [u32; 2],
+        mut sample: impl FnMut(f32, f32) -> (Point, Color),
+    ) {
+        let [rows, cols] = if self.detail {
+            grid
+        } else {
+            grid.map(|n| n.div_ceil(2).max(3))
+        };
+        for i in 0..=rows {
+            let t = i as f32 / rows as f32;
+            for j in 0..=cols {
+                let u = j as f32 / cols as f32;
+                let (p, c) = sample(t, u);
+                let k = (self.positions.len() / 3) as u32;
+                self.positions.extend(p);
+                self.colors.extend(c);
+                self.uv.extend([joint as f32 + (u - 0.5) * 0.8, t]);
+                if i > 0 && j > 0 {
+                    let a = k - cols - 2;
+                    self.indices.extend([a, a + 1, k, k, k - 1, a]);
+                }
+            }
+        }
+    }
+
+    /// A horizontal station is [x, spine height, depth, half breadth].
+    /// For a vertical one the first two components exchange roles.
+    pub(super) fn loft(
+        &mut self,
+        joint: u8,
+        grid: [u32; 2],
+        vertical: bool,
+        rings: &[[f32; 4]],
+        mut color: impl FnMut(Point, f32, f32) -> Color,
+    ) {
+        self.patch(joint, grid, |t, u| {
+            let [a, b, h, w] = spline(rings, t);
+            let (s, c) = (TAU * u).sin_cos();
+            let p = if vertical {
+                [b - h * c, a, w * s]
+            } else {
+                [a, b - h * c, -w * s]
+            };
+            (p, color(p, t, u))
+        });
+        // The head turns independently of the neck. Round the end rings
+        // into a pole so a glance can never expose the inside of the skull.
+        for t in [0., 1.] {
+            let [a, b, h, w] = spline(rings, t);
+            self.patch(joint, [4, grid[1]], |v, u| {
+                let lat = if t == 0. { 1. - v } else { v };
+                let (reach, span) = (lat * PI * 0.5).sin_cos();
+                let (s, c) = (u * TAU).sin_cos();
+                let axial = a + (t * 2. - 1.) * reach * 0.26 * h;
+                let p = if vertical {
+                    [b - h * span * c, axial, w * span * s]
+                } else {
+                    [axial, b - h * span * c, -w * span * s]
+                };
+                (p, color(p, t, u))
+            });
+        }
+    }
+
+    pub(super) fn oval(&mut self, joint: u8, center: Point, radius: Point, hex: u32) {
+        self.angled(joint, center, radius, [0., 0.], hex);
+    }
+
+    /// Local X is the outward normal on a face. A second rotation
+    /// pitches the muzzle, the lower lid or a pad without distorting it.
+    pub(super) fn angled(
+        &mut self,
+        joint: u8,
+        center: Point,
+        radius: Point,
+        [yaw, tilt]: [f32; 2],
+        hex: u32,
+    ) {
+        let ink = rgb(hex);
+        let rings = if radius.iter().any(|&r| r > 0.055) {
+            10
+        } else {
+            6
+        };
+        let (s, c) = yaw.sin_cos();
+        let (a, b) = tilt.sin_cos();
+        self.patch(joint, [rings, 2 * rings], |t, u| {
+            let (x, r) = (PI * (t - 0.5)).sin_cos();
+            let (z, y) = (TAU * u).sin_cos();
+            let [x, y, z] = [x * radius[0], y * r * radius[1], z * r * radius[2]];
+            let along = b * x - a * y;
+            let p = [
+                center[0] + along * c - z * s,
+                center[1] + a * x + b * y,
+                center[2] + along * s + z * c,
+            ];
+            let color = if (PAW..PAW + 4).contains(&joint) {
+                tint(ink, 0.24 + 0.59 * ease(0., 0.058, p[1]))
+            } else {
+                ink
+            };
+            (p, color)
+        });
+    }
+
+    /// A swept cubic with a circular or oval section. Follow the local
+    /// tangent even when a horn doubles back on itself.
+    pub(super) fn sweep(
+        &mut self,
+        joint: u8,
+        grid: [u32; 2],
+        keys: &[[f32; 4]],
+        flat: f32,
+        mut coat: impl FnMut(f32, f32) -> (Color, f32),
+    ) {
+        self.patch(joint, grid, |t, u| {
+            let [x, y, z, r] = spline(keys, t);
+            let a = spline(keys, (t - 0.002).max(0.));
+            let b = spline(keys, (t + 0.002).min(1.));
+            let [dx, dy, dz] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let mag = dx.hypot(dy).hypot(dz).max(1e-8);
+            let h = dx.hypot(dy).max(1e-8);
+            let (s, c) = (u * TAU).sin_cos();
+            let (ink, gain) = coat(t, u);
+            let r = r.max(0.00003) * gain;
+            let w = r * flat * s;
+            let p = [
+                x - dy * r * c / h - dx * dz * w / (mag * h),
+                y + dx * r * c / h - dy * dz * w / (mag * h),
+                z + h * w / mag,
+            ];
+            let color = if (PAW..PAW + 4).contains(&joint) {
+                tint(ink, 0.24 + 0.59 * ease(0., 0.058, p[1]))
+            } else {
+                ink
+            };
+            (p, color)
+        });
+    }
+
+    pub(super) fn line(&mut self, joint: u8, keys: &[[f32; 4]], hex: u32) {
+        let c = rgb(hex);
+        self.sweep(joint, [8, 5], keys, 1., |_, _| (c, 1.));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_meshes_share_joint_order_and_fit_the_geometry_budget() {
+        for kind in [DOG, CAT, GOAT] {
+            for detail in [false, true] {
+                let model = Animal::build(Breed(kind), detail);
+                let n = model.positions.len() / 3;
+                let triangles = model.indices.len() / 3;
+                assert_eq!(model.colors.len(), n * 3);
+                assert_eq!(model.uv.len(), n * 2);
+                assert!(model
+                    .positions
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() < 1.65));
+                assert!(model.colors.iter().all(|v| v.is_finite() && *v >= 0.));
+                assert!(model.indices.iter().all(|&i| (i as usize) < n));
+                assert!(
+                    triangles < if detail { 80_000 } else { 16_000 },
+                    "pet {kind}, detail {detail}, {triangles} triangles"
+                );
+                for joint in [
+                    BODY,
+                    NECK,
+                    HEAD,
+                    EAR,
+                    EYE,
+                    NOSE,
+                    TAIL,
+                    TAG,
+                    LEG,
+                    LEG + 1,
+                    LEG + 2,
+                    LEG + 3,
+                ] {
+                    assert!(
+                        model
+                            .uv
+                            .chunks_exact(2)
+                            .any(|uv| uv[0].round() as u8 == joint),
+                        "missing joint {joint}"
+                    );
+                }
+                for id in PAW..PAW + 4 {
+                    let low = model
+                        .uv
+                        .chunks_exact(2)
+                        .zip(model.positions.chunks_exact(3))
+                        .filter(|(uv, _)| uv[0].round() as u8 == id)
+                        .map(|(_, p)| p[1])
+                        .fold(f32::MAX, f32::min);
+                    assert!(low.abs() < 0.008, "pet {kind}, foot {id} at {low}");
+                }
+            }
+        }
+    }
+}

@@ -169,6 +169,8 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			<span class="habitat-note" role="status" id="habitat-audio-status"></span>
 			<dl class="field-keys">
 				<dt>U</dt><dd>Customize your character and equip earned gear</dd>
+				<dt>4 / 5</dt><dd>Cycle companions or use their ability</dd>
+				<dt>6 / 7</dt><dd>Choose a pet or focus the camera on your dog, cat or goat</dd>
 				<dt>Space</dt><dd>Hold for a three-strike fist or sword combo</dd>
 				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). D-pad Up on a controller.</dd>
 				<dt>Q</dt><dd>Jump or hold to fly with Skyweave boxers</dd>

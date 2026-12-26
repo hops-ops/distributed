@@ -1,0 +1,259 @@
+//! Room-local feet for the three ground companions. A player can sprint
+//! around a corner faster than a follower can turn. Keep a short trail of
+//! known walkable points so the animal can take the same doorway.
+use super::*;
+use rooms::living::{MobSupport, SWIM};
+use std::collections::VecDeque;
+
+type Point = [f32; 2];
+
+pub(super) struct Field<'a> {
+    pub movement: &'a RoomMovement,
+    pub landscape: &'a landscape::Landscape,
+    pub solids: &'a Colliders,
+}
+
+pub(super) struct Trail {
+    at: Point,
+    heading: f32,
+    speed: f32,
+    size: Size,
+    support: MobSupport,
+    contact: Option<landscape::MobContact>,
+    steps: VecDeque<Point>,
+}
+
+#[derive(Clone, Copy)]
+struct Size {
+    radius: f32,
+    height: f32,
+    heel: f32,
+}
+
+impl Size {
+    fn of(kind: u8) -> Self {
+        match kind {
+            CAT => Self {
+                radius: 0.16,
+                height: 0.44,
+                heel: 0.95,
+            },
+            DOG => Self {
+                radius: 0.26,
+                height: 0.88,
+                heel: 1.21,
+            },
+            _ => Self {
+                radius: 0.28,
+                height: 0.99,
+                heel: 1.28,
+            },
+        }
+    }
+}
+
+fn distance([x, y]: Point, b: Point) -> f32 {
+    (b[0] - x).hypot(b[1] - y)
+}
+
+fn toward([x, y]: Point, to: Point, t: f32) -> Point {
+    [x + t * (to[0] - x), y + t * (to[1] - y)]
+}
+
+fn station(s: MoveState, face: f32, side: f32) -> Point {
+    let (sin, cos) = face.sin_cos();
+    [s.x + sin * side - cos * 0.36, s.y - cos * side - sin * 0.36]
+}
+
+impl Field<'_> {
+    /// Sweep in increments smaller than the smallest paw capsule. The room
+    /// bed includes stairs and ramps, whereas the ray world adds walls,
+    /// parked cars, loose stones, pillars and the sides of doorways.
+    fn walk(&self, from: Point, to: Point, size: Size) -> Point {
+        let ground = self.movement.ground();
+        let mut prev = from;
+        let mut z = floor_at(ground, from[0], from[1]);
+        let pieces = (distance(from, to) / 0.15).ceil() as u32;
+        for i in 1..=pieces {
+            let next = toward(from, to, i as f32 / pieces as f32);
+            let Some(floor) = ground.ground_at(next, GROUND_MASK) else {
+                break;
+            };
+            if floor.height - z > 0.34
+                || z - floor.height > 0.78
+                || self.solids.stops(
+                    prev,
+                    next,
+                    size.radius,
+                    [z + size.height * 0.24, z + size.height],
+                    rooms::LAYER_SOLID | rooms::STREET_SOLIDS,
+                )
+                || self.movement.tread(prev, next, size.radius) != next
+            {
+                break;
+            }
+            prev = next;
+            z = floor.height;
+        }
+        prev
+    }
+
+    fn open(&self, from: Point, to: Point, size: Size) -> bool {
+        distance(self.walk(from, to, size), to) < 0.005
+    }
+}
+
+impl Trail {
+    pub fn start(field: &Field<'_>, s: MoveState, face: f32, kind: u8) -> Self {
+        let size = Size::of(kind);
+        let home = [s.x, s.y];
+        let at = [size.heel, -size.heel]
+            .map(|side| station(s, face, side))
+            .into_iter()
+            .find(|&p| field.open(home, p, size))
+            .unwrap_or(home);
+        let mut trail = Self {
+            at,
+            heading: face,
+            size,
+            speed: 0.,
+            support: Default::default(),
+            contact: None,
+            steps: VecDeque::from([home]),
+        };
+        trail.settle(field);
+        trail
+    }
+
+    fn settle(&mut self, field: &Field<'_>) {
+        self.support = field.landscape.mob_support(
+            field.movement.ground(),
+            self.at,
+            self.size.height,
+            &mut self.contact,
+        );
+    }
+
+    pub fn pose(&self, state: MoveState, guard: u8) -> GroundPose {
+        GroundPose {
+            offset: [
+                self.at[0] - state.x,
+                self.at[1] - state.y,
+                self.support.z - state.z,
+            ],
+            yaw: self.heading,
+            speed: self.speed,
+            swimming: self.support.travel == SWIM,
+            guard,
+        }
+    }
+
+    pub fn remember(&mut self, field: &Field<'_>, s: MoveState, face: f32, kind: u8) -> bool {
+        let home = [s.x, s.y];
+        // A spawn or transfer builds a new local path. Never sweep a
+        // teleport through the room or keep an attack from the old site.
+        if distance(self.at, home) > 10. || (s.z - self.support.z).abs() > 10. {
+            *self = Self::start(field, s, face, kind);
+            return false;
+        }
+        if self.steps.back().is_none_or(|&p| distance(p, home) > 0.28) {
+            if self.steps.len() == 36 {
+                self.steps.pop_front();
+            }
+            self.steps.push_back(home);
+        }
+        true
+    }
+
+    fn advance(&mut self, field: &Field<'_>, to: Point, dt: f32) {
+        let next = field.walk(self.at, to, self.size);
+        self.speed = distance(self.at, next) / dt;
+        if self.speed > 0.045 {
+            self.heading = (next[1] - self.at[1]).atan2(next[0] - self.at[0]);
+        }
+        self.at = next;
+        self.settle(field);
+    }
+
+    pub fn follow(&mut self, field: &Field<'_>, s: MoveState, face: f32, elapsed: u16) {
+        let home = [s.x, s.y];
+        let dt = f32::from(elapsed.min(9)) * movement::DT;
+        let open = |point| field.open(self.at, point, self.size);
+        let spot = station(s, face, self.size.heel);
+        // At rest, refresh water and ice but avoid sweeping the whole
+        // formation on every tick in a room full of stationary players.
+        if distance(self.at, spot) < 0.016 {
+            self.speed = 0.;
+            self.heading = face;
+            self.settle(field);
+            return;
+        }
+        // Never choose a formation point through a wall from the player.
+        let target = if open(spot) && field.open(home, spot, self.size) {
+            spot
+        } else if open(home) {
+            // Single file through a narrow entrance.
+            let d = distance(self.at, home);
+            toward(self.at, home, (1. - 0.82 / d.max(0.01)).max(0.))
+        } else {
+            self.steps
+                .iter()
+                .rev()
+                .copied()
+                .find(|&p| open(p))
+                .unwrap_or(home)
+        };
+        let d = distance(self.at, target);
+        let max = (10.5 * self.support.pace).max(5.);
+        let speed = (6.1 * d).min(max).min(self.speed + 33. * dt);
+        let t = if d < 0.016 {
+            0.
+        } else {
+            (speed * dt / d).min(1.)
+        };
+        self.advance(field, toward(self.at, target, t), dt);
+        if self.speed < 0.12 {
+            self.heading = face;
+        }
+    }
+
+    fn contact(&self, m: &Mob) -> Point {
+        let to = [m.x, m.y];
+        let reach = tier_stats(m.tier).3 + 0.92 * self.size.height * 0.5;
+        let t = 1. - reach / distance(self.at, to).max(reach);
+        toward(self.at, to, t)
+    }
+
+    /// The owner and the pet must both have a clear approach. A ray at
+    /// biting height catches a sill that the player's eye ray could clear.
+    pub fn can_reach(&self, field: &Field<'_>, m: &Mob) -> bool {
+        let at = [
+            self.at[0],
+            self.at[1],
+            self.support.z + self.size.height * 0.73,
+        ];
+        let dir = [
+            m.x - at[0],
+            m.y - at[1],
+            m.support.z + self.size.height * 0.70 - at[2],
+        ];
+        let len = dir[0].hypot(dir[1]).hypot(dir[2]);
+        len <= 9.8
+            && dir[2].abs() < 1.1
+            && (len < 0.01
+                || field
+                    .solids
+                    .raycast(&Ray::new(at, dir, len).mask(LASER_MASK))
+                    .is_none())
+            && field.open(self.at, self.contact(m), self.size)
+    }
+
+    pub fn rush(&mut self, field: &Field<'_>, m: &Mob, before: u8, elapsed: u16) -> bool {
+        let dt = f32::from(elapsed) * movement::DT;
+        let remaining = f32::from(before - CONTACT);
+        let t = (f32::from(elapsed) / remaining).min(1.);
+        self.advance(field, toward(self.at, self.contact(m), t), dt);
+        self.heading = (m.y - self.at[1]).atan2(m.x - self.at[0]);
+        distance(self.at, self.contact(m)) < 0.02
+    }
+}

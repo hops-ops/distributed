@@ -275,7 +275,8 @@ impl RoomChunk {
                 let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
                 node.render_order = -2;
                 node.name = "Basin".into();
-                self.static_surfaces.push(clip::Surface::new(handle, &geometry));
+                self.static_surfaces
+                    .push(clip::Surface::new(handle, &geometry));
                 self.basin = Some(handle);
             }
         }

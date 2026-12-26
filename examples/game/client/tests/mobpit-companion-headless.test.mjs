@@ -5,7 +5,7 @@ import { BUTTON } from '#mobpit';
 import { createMobPitClient } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage, until } from './helpers/demo-server.mjs';
-import { hunt, startPit } from './helpers/mobpit.mjs';
+import { hunt, startPit, walkThroughDoor } from './helpers/mobpit.mjs';
 
 test('a hawk kill settles for its owner and shared progress survives a cold restart', { timeout: 120_000 }, async () => {
 	const server = await startPit();
@@ -27,7 +27,7 @@ test('a hawk kill settles for its owner and shared progress survives a cold rest
 		order(1);
 		await until(() => pit.me()?.fields.pet === 1, 5_000, 'hawk summoned');
 		order(3);
-		await until(() => pit.me()?.fields.pet_cd > 0, 5_000, 'stoop launched');
+		await until(() => (pit.me()?.fields.pet_status >> 8 & 15) > 0, 5_000, 'stoop launched');
 		await until(() => pit.profile()?.kills, 12_000, 'first kill settled');
 		assert.deepEqual([pit.profile().xp, pit.profile().kills], [10, 1]);
 		await hunt(pit, () => pit.profile().level >= 2, 60_000);
@@ -42,6 +42,37 @@ test('a hawk kill settles for its owner and shared progress survives a cold rest
 		assert.equal(pit.me().fields.pet, 1);
 	} finally {
 		pit?.client.close();
+		await server.stop();
+	}
+});
+
+test('ground attacks grant XP and the active companion keeps its cooldown through a doorway', { timeout: 90_000 }, async () => {
+	const server = await startPit();
+	const api = new DevApi({ base: server.httpUrl, storage: memoryStorage(), name: () => 'Rook' });
+	const pit = createMobPitClient({ api, roomsBase: server.roomsUrl, wake: false });
+	const order = shot => pit.client.sendInput({
+		buttons: BUTTON.bedTwo | BUTTON.noComp | BUTTON.dive | BUTTON.explore,
+		shot, mx: 0, my: 0, yaw: 0, pitch: 0, delayMs: 0
+	});
+	try {
+		await pit.client.connect('pit.0.0');
+		await until(() => pit.me()?.predicted && pit.profile(), 12_000, 'player admission');
+		order(5);
+		await until(() => pit.me()?.fields.pet === 4 && pit.me()?.fields.pet_offset, 5_000, 'cat at heel');
+		order(3);
+		await until(() => (pit.me()?.fields.pet_status >> 8 & 15) > 0, 5_000, 'pounce launched');
+		await until(() => pit.profile()?.kills, 12_000, 'pounce and follow-up landed');
+		assert.deepEqual([pit.profile().xp, pit.profile().kills], [10, 1]);
+		order(6);
+		await until(() => pit.me()?.fields.pet === 5, 5_000, 'goat at heel');
+		const cooldown = () => (pit.me()?.fields.pet_status >> 8) & 15;
+		const before = cooldown();
+		assert.ok(before > 0);
+		assert.equal((await walkThroughDoor(pit, [1, 0])).room, 'pit.1.0');
+		await until(() => pit.me()?.fields.pet === 5 && pit.me()?.fields.pet_offset, 5_000, 'companion arrived');
+		assert.ok(cooldown() > 0 && cooldown() < before);
+	} finally {
+		pit.client.close();
 		await server.stop();
 	}
 });

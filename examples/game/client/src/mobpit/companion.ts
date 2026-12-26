@@ -1,49 +1,142 @@
 import { BUTTON, type PitInput, type PlayerFields } from '#mobpit';
 import './companion.css';
 
-type Owner = Pick<PlayerFields, 'pet' | 'level' | 'petCd' | 'petFlight' | 'dead' | 'drive' | 'hp'>;
+type Owner = Pick<PlayerFields, 'pet' | 'level' | 'petStatus' | 'dead' | 'drive' | 'hp'>;
 
-/** One command per frame. Selection, ability power and contact are confirmed by the owner snapshot. */
+const species = [
+	{
+		name: 'Ember', animal: 'Hawk', attack: 'Talons', power: 'Stoop',
+		hint: 'Dive at an enemy within 8 m', trait: '+5 damage below one-third health',
+		icon: 'M1 3q6 0 11 7Q17 3 23 3l-4 5 3-1-5 5 3-1-5 4-3 6-3-6-5-4 3 1-5-5 3 1z'
+	},
+	{
+		name: 'Rime', animal: 'Owl', attack: 'Silent rush', power: 'Mend',
+		hint: 'Restore your health', trait: 'Interrupts ordinary enemies before a slam',
+		icon: 'M3 2l6 3q3-1 6 0l6-3-1 9q-2 9-8 11Q6 20 4 11zM5 9a3 3 0 1 0 6 0 3 3 0 1 0-6 0m8 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0M10 13l2 3 2-3z'
+	},
+	{
+		name: 'Bramble', animal: 'Dog', attack: 'Bite', power: 'Guard',
+		hint: 'Halve slam and falling debris damage for 4 s', trait: 'Each bite restores 3 HP',
+		icon: 'M4 2l6 4h4l6-4-1 7 2 5-4 2-2 5h-6l-2-5-4-2 2-5zM7 10l3 1v2H8zm10 0-3 1v2h2zm-8 6 3 3 3-3z'
+	},
+	{
+		name: 'Miso', animal: 'Cat', attack: 'Rake', power: 'Pounce',
+		hint: 'Leap at an enemy within 8 m', trait: '+6 damage above half health',
+		icon: 'M3 3l6 4q3-1 6 0l6-4-1 9 2 4-5 3-5 2-5-2-5-3 2-4zM6 11q0 4 4 3 0-2-4-3m12 0q0 4-4 3 0-2 4-3m-8 5 2 2 2-2z'
+	},
+	{
+		name: 'Flint', animal: 'Goat', attack: 'Headbutt', power: 'Charge',
+		hint: 'Stagger a non-boss for 1 s', trait: 'Shockwave deals 8 damage within 2 m',
+		icon: 'M2 1q0 8 6 9l-7-1q1 4 6 4l2 6 3 4 3-4 2-6q5 0 6-4l-7 1q6-1 6-9-3 6-8 6h-4Q5 7 2 1m5 10 3 1v2zm10 0-3 1v2zm-7 6 2 2 2-2z'
+	}
+];
+const paw = 'M12 10c-3 0-8 6-8 9 0 5 6 1 8 1s8 4 8-1c0-3-5-9-8-9M1 9a2 3 0 1 0 4 0 2 3 0 1 0-4 0m5-4a2.4 3.5 0 1 0 5 0 2.4 3.5 0 1 0-5 0m7 0a2.4 3.5 0 1 0 5 0 2.4 3.5 0 1 0-5 0m6 4a2 3 0 1 0 4 0 2 3 0 1 0-4 0';
+const icon = (path: string) => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="${path}"/></svg>`;
+
+// 3 was already reserved for the ability before the ground pets arrived.
+const command = (pet: number) => pet > 2 ? pet + 1 : pet;
+const CAST = 3;
+
+/** Selection, contact and cooldowns come from the authoritative player snapshot. */
 export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: () => boolean) {
 	const row = document.createElement('div');
 	row.className = 'pit-companion';
 	row.innerHTML = `
-		<button type="button" aria-keyshortcuts="4">
-			<svg viewBox="0 0 32 24" fill="currentColor" aria-hidden="true">
-				<path d="M1 2q8 1 15 9Q23 3 31 2l-5 6 4-1-6 5 3-.4-7 4-4 6-4-6-7-4 3 .4-6-5 4 1z"/>
-			</svg>
-			<span></span><kbd>4</kbd>
-		</button>
-		<button type="button" aria-keyshortcuts="5"><span></span><kbd>5</kbd></button>`;
+		<button type="button" class="pet-cycle" aria-keyshortcuts="7">${icon(species[0].icon)}<span></span><kbd>7</kbd></button>
+		<button type="button" class="pet-choose" aria-label="Choose companion" aria-controls="pit-pet-list" aria-expanded="false"
+			title="Choose a companion (9)" aria-keyshortcuts="9">${icon(paw)}<span>Pets</span></button>
+		<div id="pit-pet-list" role="group" aria-label="Companions" hidden>
+			<header>Companions <small></small></header>
+			${species.map((animal, i) => `
+				<button type="button" data-kind="${i + 1}" aria-pressed="false">
+					${icon(animal.icon)}
+					<span><b>${animal.name}</b> · ${animal.animal}
+						<span>${animal.power} · ${animal.hint}</span>
+						<small>Lv 2 · ${animal.trait}</small>
+					</span>
+				</button>`).join('')}
+			<button type="button" class="pet-camera" aria-keyshortcuts="0" aria-pressed="false" hidden><span>Focus companion</span><kbd>0</kbd></button>
+			<button type="button" data-kind="0">Recall companion</button>
+		</div>
+		<button type="button" class="pet-power" aria-keyshortcuts="8"><span></span><kbd>8</kbd></button>`;
 	parent.prepend(row);
-	const [call, power] = Array.from(row.querySelectorAll('button')) as [HTMLButtonElement, HTMLButtonElement];
+	const call = row.querySelector<HTMLButtonElement>('.pet-cycle')!;
+	const list = row.querySelector<HTMLDivElement>('#pit-pet-list')!;
+	const toggle = row.querySelector<HTMLButtonElement>('.pet-choose')!;
+	const power = row.querySelector<HTMLButtonElement>('.pet-power')!;
+	const options = [...list.querySelectorAll<HTMLButtonElement>('button[data-kind]')];
+	const camera = list.querySelector<HTMLButtonElement>('.pet-camera')!;
+	let focus = false;
+	const setFocus = (on: boolean) => {
+		focus = on;
+		camera.setAttribute('aria-pressed', String(on));
+		camera.querySelector('span')!.textContent = on ? 'Return to player' : 'Focus companion';
+	};
 	const name = call.querySelector('span')!;
 	const skill = power.querySelector('span')!;
 	let pet = 0;
 	let queued: number | undefined;
 	let retryAt = 0;
 	let attempts = 0;
-	let waiting = 0;
 	let last = '';
 	let previousLevel = 0;
-	const choose = () => {
+
+	const menu = (open: boolean) => {
+		if (open && (blocked() || toggle.disabled)) return;
+		list.hidden = !open;
+		toggle.setAttribute('aria-expanded', String(open));
+		if (open) options[pet ? pet - 1 : 0].focus({ preventScroll: true });
+		else if (list.contains(document.activeElement)) toggle.focus({ preventScroll: true });
+	};
+	const portrait = () => {
+		if (!camera.hidden && !blocked()) {
+			menu(false);
+			setFocus(!focus);
+		}
+	};
+	camera.addEventListener('click', portrait, { signal });
+	const choose = (kind: number) => {
 		if (blocked() || call.disabled) return;
-		queued = (pet + 1) % 3;
+		menu(false);
+		queued = command(kind);
 		attempts = retryAt = 0;
+	};
+	const cycle = () => {
+		const from = queued === undefined || queued === CAST ? pet : queued > CAST ? queued - 1 : queued;
+		choose((from + 1) % (species.length + 1));
 	};
 	const cast = () => {
 		if (!blocked() && pet && !power.disabled && queued === undefined) {
-			queued = 3;
+			queued = CAST;
 			retryAt = 0;
 		}
 	};
-	call.addEventListener('click', choose, { signal });
+	for (const option of options) {
+		option.addEventListener('click', () => choose(Number(option.dataset.kind)), { signal });
+	}
+	call.addEventListener('click', cycle, { signal });
 	power.addEventListener('click', cast, { signal });
+	toggle.addEventListener('click', () => menu(list.hidden), { signal });
+	document.addEventListener('pointerdown', e => {
+		if (!list.hidden && !row.contains(e.target as Node)) menu(false);
+	}, { signal });
 	window.addEventListener('keydown', (event) => {
-		if (event.repeat || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey ||
+		if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey ||
 			(event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]'))) return;
-		if (event.code === 'Digit4') choose();
-		if (event.code === 'Digit5') cast();
+		if (!list.hidden && ['ArrowDown', 'ArrowUp'].includes(event.code)) {
+			event.preventDefault();
+			const enabled = [...list.querySelectorAll<HTMLButtonElement>('button:not([hidden]):enabled')];
+			const now = enabled.indexOf(document.activeElement as HTMLButtonElement);
+			enabled[(now + (event.code === 'ArrowUp' ? -1 : 1) + enabled.length) % enabled.length]?.focus();
+			return;
+		}
+		if (event.repeat) return;
+		if (!list.hidden && ['Escape', 'KeyH', 'KeyB', 'KeyO'].includes(event.code)) menu(false);
+		if (event.code === 'Digit7') cycle();
+		if (event.code === 'Digit8') cast();
+		if (event.code === 'Digit9') menu(list.hidden);
+		if (event.code === 'Digit0') portrait();
+		if (event.code === 'Escape' && focus) setFocus(false);
 	}, { signal });
 	signal.addEventListener('abort', () => row.remove(), { once: true });
 
@@ -58,9 +151,8 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 			}
 			// A room can shed an input during startup or a doorway crossing.
 			// Repeat only absolute choices. A cast must never fire later by surprise.
-			if (shot === 3) {
+			if (shot === CAST) {
 				queued = undefined;
-				waiting = now + 1800;
 			} else if (++attempts >= 4) {
 				queued = undefined;
 			} else {
@@ -71,36 +163,49 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 				buttons: BUTTON.bedTwo | BUTTON.noComp | BUTTON.dive | (explore ? BUTTON.explore : 0)
 			};
 		},
-		show(owner: Owner) {
-			const { level, petCd, petFlight, drive, dead, hp } = owner;
-			if (owner.pet !== pet || petFlight || petCd) waiting = 0;
+		focused: () => focus,
+		show(owner: Owner, firstPerson: boolean) {
+			const { level, petStatus, drive, dead, hp } = owner;
+			const action = (petStatus >> 5) & 7;
+			const cooldown = (petStatus >> 8) & 15;
+			const guard = (petStatus >> 12) & 7;
+			const noTarget = !!(petStatus & 0x8000);
 			pet = owner.pet;
-			if (dead || queued === pet) queued = undefined;
-			const owl = pet === 2;
-			const action = (petFlight >> 5) & 7;
-			const left = waiting - performance.now();
-			const status = drive || dead ? 'Away' : action ? ['', owl ? 'Silent rush' : 'Talons', 'Stoop', 'Mending'][action] :
-				petCd ? petCd + ' s' : owl && hp >= 100 ? 'Mend · Full' :
-				left > 0 && left < 1250 ? 'No target' : owl ? 'Mend' : 'Stoop';
-			const key = [pet, level, status, petCd, !!drive, dead].join('/');
+			camera.hidden = firstPerson || pet < 3 || !!drive || dead;
+			if (camera.hidden && focus) setFocus(false);
+			if (dead || queued === command(pet)) queued = undefined;
+			if (!list.hidden && (blocked() || dead)) menu(false);
+			const who = species[pet - 1];
+			const owlFull = pet === 2 && hp >= 100;
+			const status = drive || dead ? 'Away' : guard ? 'Guard ' + guard + ' s' :
+				action === 1 ? who?.attack : action ? who?.power :
+				cooldown ? cooldown + ' s' : owlFull ? 'Mend · Full' :
+				noTarget ? 'No target' : who?.power;
+			const key = [pet, level, status, cooldown, !!drive, dead, action].join('/');
 			if (last === key) return;
 			last = key;
-			name.textContent = pet ? (owl ? 'Rime' : 'Ember') + ' · Lv ' + level : 'Call hawk';
-			const trait = owl ? 'Interrupts ordinary enemies winding up a slam' : 'Deals 5 extra damage to enemies at or below one-third health';
-			const unlock = level >= 2 ? trait : 'Level 2 · ' + trait;
-			call.title = ['Call Ember, a hawk that strikes when you attack',
-				'Ember · ' + unlock + '. Switch to Rime, a healing owl',
-				'Rime · ' + unlock + '. Recall your owl'][pet] ?? '';
-			row.classList.toggle('veteran', !!pet && level >= 2);
+			name.textContent = who ? who.name + ' · Lv ' + level : 'Call hawk';
+			call.querySelector('path')!.setAttribute('d', (who ?? species[0]).icon);
+			const next = species[pet];
+			const unlock = level >= 2 ? '' : 'Level 2 · ';
+			call.title = (who ? who.name + ' · ' + unlock + who.trait + '. ' : '') +
+				(next ? 'Call ' + next.name + ' the ' + next.animal.toLowerCase() : 'Recall companion');
+			list.querySelector('header small')!.textContent = 'Shared level ' + level;
+			for (const option of options) {
+				const kind = Number(option.dataset.kind);
+				if (kind) option.setAttribute('aria-pressed', String(kind === pet));
+				else option.disabled = !pet;
+			}
+			row.classList.toggle('veteran', level >= 2);
 			if (previousLevel && level > previousLevel && pet && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-				call.animate([{ boxShadow: '0 0 16px 3px var(--plume)' }, { boxShadow: 'none' }], 1400);
+				call.animate([{ boxShadow: '0 0 16px 3px var(--pet-tint)' }, { boxShadow: 'none' }], 1400);
 			}
 			previousLevel = level;
-			call.disabled = dead;
+			toggle.disabled = call.disabled = dead;
 			row.dataset.pet = String(pet);
-			power.hidden = !pet;
-			power.disabled = !!(drive || dead || petCd || action || (owl && hp >= 100));
-			power.title = owl ? 'Restore your health' : 'Dive at the nearest visible enemy within 8 m';
+			power.hidden = !who;
+			power.disabled = !!(drive || dead || cooldown || action || owlFull);
+			power.title = who?.hint ?? '';
 			skill.textContent = status ?? '';
 		}
 	};

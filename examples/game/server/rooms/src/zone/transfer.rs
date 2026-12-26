@@ -151,10 +151,11 @@ pub(super) fn unpack(
             from_bytes::<super::seating::Handoff>(carried)
                 .map(|row| (row.riding, row.locals, Default::default()))
         })
-        .or_else(|_| {
-            from_bytes::<super::companion::Handoff>(carried).map(|row| (row, 0, Default::default()))
+        .ok()
+        .or_else(|| {
+            super::companion::Handoff::read(carried).map(|row| (row, 0, Default::default()))
         });
-    if let Ok((ticket, locals, hands)) = riding {
+    if let Some((ticket, locals, hands)) = riding {
         let actor = ticket.actor;
         let mut transfer = from_fight(actor.fight);
         if let Some(s) = transfer.0.as_mut().filter(|s| s.drive != 0) {
