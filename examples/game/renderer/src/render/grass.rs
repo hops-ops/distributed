@@ -178,24 +178,22 @@ impl Grass {
             include_str!("grass/grow.wgsl"),
         ]
         .join("\n");
-        let kernel = ComputeKernel::new(
-            gpu.renderer(),
-            &compute,
-            &[
-                climate, &frame, scorch, &meadow, &blocks, &tracks, &stems, verge, &commands,
-            ],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
         let (ear, variants, spike_triangles) = flowers(gpu)?;
-        let shader = ShaderProgram::with_projection(
-            gpu.renderer(),
-            &[common.as_str(), include_str!("grass/draw.wgsl")].join("\n"),
-            &[climate, &frame, &stems, &variants],
-            &[],
-            include_str!("grass/project.wgsl"),
+        let draw = [common.as_str(), include_str!("grass/draw.wgsl")].join("\n");
+        let inputs = [
+            climate, &frame, scorch, &meadow, &blocks, &tracks, &stems, verge, &commands,
+        ];
+        let outputs = [climate, &frame, &stems, &variants];
+        let (kernel, shader) = futures_util::try_join!(
+            ComputeKernel::new(gpu.renderer(), &compute, &inputs),
+            ShaderProgram::with_projection(
+                gpu.renderer(),
+                &draw,
+                &outputs,
+                &[],
+                include_str!("grass/project.wgsl"),
+            ),
         )
-        .await
         .map_err(|e| e.to_string())?;
         let mut material = MeshBasicMaterial::default();
         material.properties.side = Side::Double;

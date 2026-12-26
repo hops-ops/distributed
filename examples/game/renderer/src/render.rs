@@ -79,6 +79,10 @@ use crate::terrain_mesh::visible_terrain;
 use crate::wall_layout::wall_pieces;
 use environment::Environment;
 
+/// Compile independent effects against a shared device, then attach their
+/// nodes in a fixed order. These closures live only during GPU startup.
+type Attach<T> = Box<dyn FnOnce(&mut GpuApp) -> Result<T, String>>;
+
 const EYE: f64 = 1.6;
 
 #[wasm_bindgen(start)]

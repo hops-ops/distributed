@@ -131,7 +131,7 @@ pub(super) fn geometry(
 }
 
 impl Flames {
-    pub async fn new(gpu: &mut GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
+    pub async fn prepare(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Attach<Self>, String> {
         let preset = FirePreset::Brazier;
         let fuel = FuelField::new(SEED, preset, Quality::Balanced, 1);
         let field = GpuBuffer::zeroed(gpu.renderer(), fuel.bytes.len() as u64, BufferAccess::Read)
@@ -162,26 +162,28 @@ impl Flames {
         p.force_single_pass = true;
         p.side = Side::Double;
         p.vertex_program = Some(Arc::new(program));
-        let lamps = std::array::from_fn(|_| {
-            gpu.scene_mut().insert(NodeKind::Light(Light::Point {
-                color: Color::BLACK,
-                intensity: 0.,
-                distance: RADIUS,
-                decay: 2.,
-            }))
-        });
-        Ok(Self {
-            material: Arc::new(Material::Basic(mat)),
-            source: FireSource::new(preset, SEED),
-            palette: None,
-            params,
-            fuel,
-            field,
-            next: 0.,
-            lamps,
-            emitters: Vec::with_capacity(40),
-            light_sources: Vec::with_capacity(40),
-        })
+        Ok(Box::new(move |gpu| {
+            let lamps = std::array::from_fn(|_| {
+                gpu.scene_mut().insert(NodeKind::Light(Light::Point {
+                    color: Color::BLACK,
+                    intensity: 0.,
+                    distance: RADIUS,
+                    decay: 2.,
+                }))
+            });
+            Ok(Self {
+                material: Arc::new(Material::Basic(mat)),
+                source: FireSource::new(preset, SEED),
+                palette: None,
+                params,
+                fuel,
+                field,
+                next: 0.,
+                lamps,
+                emitters: Vec::with_capacity(40),
+                light_sources: Vec::with_capacity(40),
+            })
+        }))
     }
 
     pub fn set(&mut self, preset: FirePreset, palette: Option<PaletteId>, lit: bool) {

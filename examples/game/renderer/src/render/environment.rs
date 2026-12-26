@@ -227,7 +227,14 @@ impl Environment {
         let orm = paint(maps.orm)?;
         ground.metallic_roughness_map = Some(Arc::clone(&orm));
         ground.occlusion_map = Some(orm);
-        let clouds = clouds::Clouds::new(gpu).await?;
+        let grain = gpu
+            .renderer()
+            .upload_texture(&Arc::new(clouds::atlas()?))
+            .map_err(|e| e.to_string())?;
+        let (clouds, magma) = futures_util::try_join!(
+            clouds::Clouds::new(gpu, &grain),
+            magma::Magma::new(gpu, &field),
+        )?;
         let relief = GpuBuffer::zeroed(
             gpu.renderer(),
             (horizon::COLUMNS * horizon::ROWS * 4) as u64,
@@ -242,7 +249,7 @@ impl Environment {
         let (
             cascades,
             cover,
-            magma,
+            finishes,
             foundry_fx,
             temple,
             grotto,
@@ -255,7 +262,7 @@ impl Environment {
         ) = futures_util::try_join!(
             cascade::CascadeRenderer::new(gpu, &field),
             Vegetation::new(gpu, &field, &water.shore_buffer),
-            magma::Magma::new(gpu, &field),
+            finishes::Finishes::new(gpu, &field, &magma.params),
             foundry::FoundryFx::new(gpu),
             temple::Temple::new(gpu, &field),
             grotto::Grotto::new(gpu, &field),
@@ -266,7 +273,6 @@ impl Environment {
             reef::ReefRenderer::new(gpu, &field),
             dome(gpu, &field, &clouds.atlas, &relief),
         )?;
-        let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
         let verge = GpuBuffer::zeroed(gpu.renderer(), ROAD_BYTES as u64, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
@@ -364,11 +370,20 @@ impl Environment {
         warning.properties.side = Side::Double;
         warning.properties.depth_write = false;
         warning.properties.vertex_program = Some(Arc::new(warning_program));
-        let fire = fire::Flames::new(gpu, &field).await?;
-        let rain = rain::Rain::new(gpu, &field).await?;
-        let lightning = lightning::Lightning::new(gpu, &field, &clouds.atlas).await?;
-        let tornado = storm::Tornado::new(gpu, &field).await?;
-        let underwater = underwater::Underwater::new(gpu, &field).await?;
+        let (fire, rain, lightning, tornado, underwater, looks, wood) = futures_util::try_join!(
+            fire::Flames::prepare(gpu, &field),
+            rain::Rain::prepare(gpu, &field),
+            lightning::Lightning::prepare(gpu, &field, &clouds.atlas),
+            storm::Tornado::prepare(gpu, &field, &grain),
+            underwater::Underwater::prepare(gpu, &field),
+            look::Looks::prepare(gpu, &field),
+            wood::Wood::prepare(gpu, &field),
+        )?;
+        let fire = fire(gpu)?;
+        let rain = rain(gpu)?;
+        let lightning = lightning(gpu)?;
+        let tornado = tornado(gpu)?;
+        let underwater = underwater(gpu)?;
         let surf =
             super::surf::Surf::new(gpu, &field, &water.wave_buffer, &water.shore_buffer).await?;
         let root = gpu.insert_group();
@@ -394,8 +409,8 @@ impl Environment {
             actors: HashMap::new(),
             foundry_fx,
             tracks: tracks::Tracks::default(),
-            looks: look::Looks::new(gpu, &field).await?,
-            wood: wood::Wood::new(gpu, &field).await?,
+            looks: looks(gpu)?,
+            wood: wood(gpu)?,
             temple,
             grotto,
             stones,
