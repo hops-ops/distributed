@@ -96,10 +96,12 @@ pub(crate) fn fragments(
     biome: u8,
     terrain: &RoomTerrain,
     cuts: &game_sim::mobpit::earth::Excavation,
+    footings: &roads::Footings,
 ) -> Architecture {
     let mut mesh = Architecture::default();
     let key = grid::mix(ctx.seed, 15607, ctx.x, ctx.y);
     let palette = Palette::for_region(region(biome));
+    footings.shards(&mut mesh, terrain, &palette, key);
     for (i, [x, y], depth) in cuts.posts() {
         let id = grid::hash32(key ^ (i as u32).wrapping_mul(0x85eb_ca6b));
         let roll = |salt| grid::unit(grid::hash32(id ^ salt));
