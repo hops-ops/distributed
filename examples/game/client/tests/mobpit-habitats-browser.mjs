@@ -43,12 +43,18 @@ async function checkMeadowSlam(page) {
 				face: 1, tier: 2, mine: false, dead: false, hp: 100, state, tele: 201, teleRadius: 2.38
 			}]), dt);
 		};
-		window.stageMeadowSlam = (quality, winding) => {
+		window.stageMeadowSlam = async (quality, winding) => {
 			state = winding ? 2 : 0;
 			renderer.setGrass(quality, 1.55, 0, false, 0);
-			return new Promise(resolve => requestAnimationFrame(() =>
-				requestAnimationFrame(() => resolve(renderer.grassStats()[4]))
-			));
+			// The captures are compared pixel by pixel. The camera takes some
+			// seconds to settle over the ground of the staged spot.
+			for (let from, moved = 1; moved > 0.02;) {
+				for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+				const to = renderer.project(player.rx * roomSize + player.x, player.z, player.ry * roomSize + player.y);
+				if (from) moved = Math.hypot(to[0] - from[0], to[1] - from[1]);
+				from = to;
+			}
+			return renderer.grassStats()[4];
 		};
 	}, PIT_WORLD.roomSize);
 

@@ -10,6 +10,7 @@ use game_sim::{
     arena::snap,
     mobpit::ruin::{lands, Landing, PiecesReport},
 };
+use rapier3d::parry::{query, shape::Capsule};
 use rapier3d::prelude::{
     Array2, ColliderBuilder, ColliderHandle, PhysicsWorld, Pose, RigidBodyBuilder, RigidBodyHandle,
     Rotation, Vector,
@@ -25,10 +26,12 @@ pub const LOOSE_TURN: FieldType = FieldType::quant_centered(1.01, 13);
 /// on what it breaks out (N s).
 const SWING: [f32; 2] = [38., 300.];
 const LASER: [f32; 2] = [60., 420.];
-/// How hard a player leans on a loose stone in the way (N s), and the heaviest
-/// that gives (kg).
+/// How hard a player leans on a loose stone in the way (N s), the heaviest
+/// that gives (kg), and the fastest that a light one goes, which hurts nobody
+/// (m/s).
 const SHOVE: f32 = 90.;
 const HEAVY: f32 = 150.;
+const ROLLS: f32 = 0.9 * HARMLESS;
 
 /// Steps of the physics in a tick, and their length (s).
 const STEPS: usize = 2;
@@ -52,8 +55,49 @@ const NUDGE: f32 = 0.02;
 const NUDGED: f32 = 0.999_85;
 /// What lies still gives way to a hit that would send it off this fast (m/s).
 const KNOCK: f32 = 0.5;
+/// A body that something falls on: its mass (kg), the slowest that hurts it
+/// (m/s), the push that costs it a hit point (N s), and how much of its speed
+/// what hit it keeps on the way back.
+const BODY: f32 = 80.;
+const HARMLESS: f32 = 2.;
+const HURTS: f32 = 5.;
+const SPRINGS: f32 = 0.2;
 /// The most loose things in a room. The lightest crumble beyond that.
 const MOST_LOOSE: usize = 400;
+
+/// Who can be hit by what falls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Who {
+    Player(PlayerId),
+    Mob(usize),
+}
+
+/// Somebody in the way of what falls, upright.
+pub(super) struct Body {
+    pub who: Who,
+    pub feet: V3,
+    pub radius: f32,
+    pub height: f32,
+}
+
+impl Body {
+    fn bounds(&self) -> [V3; 2] {
+        let ([x, y, z], r) = (self.feet, self.radius);
+        [[x - r, y - r, z], [x + r, y + r, z + self.height]]
+    }
+}
+
+/// Something came down on somebody.
+#[derive(Debug)]
+pub(super) struct Fall {
+    pub on: Who,
+    /// From which side. Nothing where it came from above, so that whoever
+    /// faces up to it with a raised guard has it in front of them.
+    pub from: [f32; 2],
+    pub damage: i32,
+    /// Who brought it down.
+    pub by: Killer,
+}
 
 /// Pieces that came out of the wall together.
 struct Rubble {
@@ -70,6 +114,9 @@ struct Rubble {
     jolt: f32,
     /// The box around it.
     bounds: [V3; 2],
+    /// Who brought it down, and whom it has hit since. It hits nobody twice.
+    by: Killer,
+    hit: Vec<Who>,
 }
 
 impl Rubble {
@@ -85,6 +132,8 @@ impl Rubble {
             spot: (at, turn, 0),
             jolt: 0.,
             bounds: [[0.; 3]; 2],
+            by: Killer::Nobody,
+            hit: Vec::new(),
         }
     }
 
@@ -107,6 +156,7 @@ impl Rubble {
         self.at = self.at.map(|v| snap(LOOSE_POS, v));
         self.turn = self.turn.map(|v| snap(LOOSE_TURN, v));
         (self.speed, self.spin) = ([0.; 3], [0.; 3]);
+        self.hit.clear();
     }
 }
 
@@ -265,6 +315,41 @@ impl Tumble {
         on
     }
 
+    /// A body meets somebody and glances off. From which side it came, and how
+    /// hard it pushed (N s).
+    fn meet(&mut self, id: u32, who: &Body) -> Option<([f32; 2], f32)> {
+        let body = &self.world.bodies[self.bodies[&id]];
+        let ([x, y, z], r) = (who.feet, who.radius);
+        let top = z + (who.height - r).max(r);
+        let person = Capsule::new(Vector::new(x, y, z + r), Vector::new(x, y, top), r);
+        let touch = |&own: &ColliderHandle| {
+            let block = &self.world.colliders[own];
+            let [at, still] = [block.position(), &Pose::IDENTITY];
+            query::contact(still, &person, at, block.shape(), 0.).ok()?
+        };
+        let touches = body.colliders().iter().filter_map(touch);
+        // It weighs less where it can turn away.
+        let (n, at, speed, mass) = touches
+            .map(|c| {
+                let (n, at) = (c.normal1, c.point2);
+                let mass = body.mass_properties();
+                let arm = (at - body.center_of_mass()).cross(n);
+                let gives = body.mass().recip()
+                    + arm.dot(mass.effective_world_inv_inertia * arm)
+                    + BODY.recip();
+                (n, at, -body.velocity_at_point(at).dot(n), gives.recip())
+            })
+            .max_by(|a, b| a.2.total_cmp(&b.2))?;
+        if speed < HARMLESS {
+            return None;
+        }
+        let push = mass * speed;
+        let back = n * (push * (1. + SPRINGS));
+        self.world.bodies[self.bodies[&id]].apply_impulse_at_point(back, at, true);
+        let from = if n.z.abs() > 0.7 { [0.; 2] } else { [n.x, n.y] };
+        Some((from, push))
+    }
+
     /// Where something pressed hardest on a body.
     fn pressed(&self, id: u32) -> Option<V3> {
         let body = &self.world.bodies[*self.bodies.get(&id)?];
@@ -294,6 +379,8 @@ pub(super) struct Ruin {
     pub damage: Vec<u8>,
     /// What the stones block has changed.
     changed: bool,
+    /// Who struck it last. What comes down of it is their doing.
+    by: Killer,
 }
 
 /// A ruin at rest or not, for a room that sleeps.
@@ -342,6 +429,7 @@ impl Ruin {
             tumble: None,
             damage: Vec::new(),
             changed: false,
+            by: Killer::Nobody,
         }
     }
 
@@ -454,7 +542,10 @@ impl Ruin {
             // A chunk of the wall topples. A single stone tumbles.
             let wild = if cluster.pieces.len() > 3 { 0.1 } else { 0.5 };
             let spin = std::array::from_fn(|_| (self.roll() - 0.5) * wild);
-            self.add(Rubble::new(&self.plan, cluster, speed, spin));
+            self.add(Rubble {
+                by: self.by.clone(),
+                ..Rubble::new(&self.plan, cluster, speed, spin)
+            });
         }
         self.damage = wire::pack_damage(&self.plan, &self.standing.pieces);
         if let Some(tumble) = &mut self.tumble {
@@ -465,17 +556,19 @@ impl Ruin {
 
     /// A strike lands on something solid. `force` is its damage to a body next
     /// to that of a plain blow.
-    pub fn swing(&mut self, solids: &Colliders, strike: Strike, force: f32) {
+    pub fn swing(&mut self, by: Killer, solids: &Colliders, strike: Strike, force: f32) {
         if let Some(Landing { hit, way }) = lands(solids, strike) {
+            self.by = by;
             self.hit(hit.point, way, SWING.map(|v| v * force));
         }
     }
 
     /// A laser shot ends at a point of the room.
-    pub fn shot(&mut self, from: V3, to: V3) {
+    pub fn shot(&mut self, by: Killer, from: V3, to: V3) {
         let way: V3 = std::array::from_fn(|k| to[k] - from[k]);
         let far = way.iter().map(|v| v * v).sum::<f32>().sqrt();
         if far > 1e-3 {
+            self.by = by;
             self.hit(to, way.map(|v| v / far), LASER);
         }
     }
@@ -492,11 +585,13 @@ impl Ruin {
                 let Some(hit) = solids.raycast(&ray) else {
                     continue;
                 };
-                let light = |r: &Rubble| r.moving == 0 && r.cluster.mass(&self.plan) < HEAVY;
                 // What a player runs into is a box around the stone.
                 if let Some(id) = self.lying_at(hit.point, 0.15) {
-                    if self.loose.get(&id).is_some_and(light) {
-                        self.crack(id, hit.point, 0., 0, [c * SHOVE, s * SHOVE, 0.3 * SHOVE]);
+                    let (stone, plan) = (&self.loose[&id], &self.plan);
+                    let mass = stone.cluster.mass(plan);
+                    if stone.moving == 0 && mass < HEAVY {
+                        let push = SHOVE.min(ROLLS * mass);
+                        self.crack(id, hit.point, 0., 0, [c * push, s * push, 0.3 * push]);
                     }
                 }
             }
@@ -531,6 +626,7 @@ impl Ruin {
                 way.map(|v| v * fast * near)
             });
         } else if let Some(id) = self.lying_at(at, 0.08) {
+            self.loose.entry(id).and_modify(|r| r.by = self.by.clone());
             self.crack(id, at, work, key, way.map(|v| v * push));
         }
     }
@@ -603,6 +699,8 @@ impl Ruin {
                     spot: (rubble.at, rubble.turn, 0),
                     jolt: 0.,
                     bounds: rubble.bounds,
+                    by: rubble.by.clone(),
+                    hit: rubble.hit.clone(),
                 }
             })
             .collect();
@@ -615,8 +713,9 @@ impl Ruin {
         self.changed = true;
     }
 
-    /// One tick: weight finds its way, and loose stones move.
-    pub fn advance(&mut self, floor: &Colliders) {
+    /// One tick: weight finds its way, and loose stones move. Those that come
+    /// down on somebody are what it returns.
+    pub fn advance(&mut self, floor: &Colliders, bodies: &[Body]) -> Vec<Fall> {
         if self.unsure {
             match self.load.part(&self.plan, &mut self.standing) {
                 Some(0) => self.unsure = false,
@@ -626,7 +725,7 @@ impl Ruin {
         }
         if self.loose.values().all(|r| r.moving == 0) {
             self.tumble = None;
-            return;
+            return Vec::new();
         }
         if self.tumble.is_none() {
             let mut tumble = Tumble::new(floor);
@@ -636,16 +735,18 @@ impl Ruin {
             }
             self.tumble = Some(tumble);
         }
+        let mut falls = Vec::new();
         for _ in 0..STEPS {
-            self.step();
+            self.step(bodies, &mut falls);
         }
         self.sag();
         if self.loose.len() > MOST_LOOSE {
             self.crumble();
         }
+        falls
     }
 
-    fn step(&mut self) {
+    fn step(&mut self, bodies: &[Body], falls: &mut Vec<Fall>) {
         let Some(tumble) = &mut self.tumble else {
             return;
         };
@@ -692,6 +793,28 @@ impl Ruin {
             // The turn whose numbers are close to the last ones.
             let sign = same(rubble.turn).signum();
             rubble.turn = turn.map(|v| sign * v);
+            for body in bodies {
+                let ([a, b], [c, d]) = (rubble.bounds, body.bounds());
+                let apart = (0..3).any(|k| d[k] < a[k] || b[k] < c[k]);
+                if apart || rubble.hit.contains(&body.who) {
+                    continue;
+                }
+                let Some((from, push)) = tumble.meet(id, body) else {
+                    continue;
+                };
+                rubble.hit.push(body.who);
+                let moves = &tumble.world.bodies[tumble.bodies[&id]];
+                (rubble.speed, rubble.spin) = (moves.linvel().into(), moves.angvel().into());
+                let damage = (push / HURTS) as i32;
+                if damage > 0 {
+                    falls.push(Fall {
+                        on: body.who,
+                        from,
+                        damage,
+                        by: rubble.by.clone(),
+                    });
+                }
+            }
             if work > 2. {
                 broken.push((id, work));
             } else if rubble.at[2] < -8. {
@@ -800,8 +923,14 @@ impl Ruin {
 mod tests {
     use super::*;
     use distributed_game::collide::Heightfield;
-    use distributed_game_world::masonry::{cottage::cottage, wall::wall};
-    use std::time::Instant;
+    use distributed_game::{
+        ClientId, GameInput, HostConfig, ManualClock, Role, TicketClaims, ZoneHost,
+    };
+    use distributed_game_world::masonry::{cottage::cottage, wall::wall, Cells};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
     fn floor() -> Colliders {
         // A slope along y tells whether the physics has it the right way.
@@ -817,7 +946,7 @@ mod tests {
     fn settle(ruin: &mut Ruin) -> usize {
         let floor = floor();
         for tick in 0..3000 {
-            ruin.advance(&floor);
+            ruin.advance(&floor, &[]);
             if !ruin.restless() {
                 return tick;
             }
@@ -832,7 +961,7 @@ mod tests {
     fn an_untouched_wall_does_nothing() {
         let mut ruin = ruin();
         assert!(!ruin.restless() && ruin.news().is_none());
-        ruin.advance(&floor());
+        ruin.advance(&floor(), &[]);
         assert!(ruin.tumble.is_none() && ruin.damage.is_empty() && ruin.views().count() == 0);
     }
 
@@ -863,22 +992,26 @@ mod tests {
         assert!(ruin.news().is_none());
     }
 
+    /// What a swing or a player meets of it now.
+    fn solids(ruin: &mut Ruin) -> Colliders {
+        ruin.changed = true;
+        let news = ruin.news().expect("it has just changed");
+        let mut solids = Colliders::new();
+        for (solid, base) in game_sim::mobpit::ruin::solids(
+            &ruin.plan,
+            &wire::unpack_damage(&ruin.plan, &news.damage),
+            &wire::unpack_loose(&ruin.plan, &news.loose),
+        ) {
+            solids.push_with_base(solid, base);
+        }
+        solids
+    }
+
     /// Swing at a wall for some seconds without moving.
     fn hew(ruin: &mut Ruin, swings: usize) {
         let floor = floor();
-        let mut solids = Colliders::new();
         for _ in 0..swings {
-            ruin.changed = true;
-            if let Some(news) = ruin.news() {
-                solids = Colliders::new();
-                for (solid, base) in game_sim::mobpit::ruin::solids(
-                    &ruin.plan,
-                    &wire::unpack_damage(&ruin.plan, &news.damage),
-                    &wire::unpack_loose(&ruin.plan, &news.loose),
-                ) {
-                    solids.push_with_base(solid, base);
-                }
-            }
+            let solids = solids(ruin);
             let strike = Strike {
                 at: [2., -1.1, 0.],
                 face: std::f32::consts::FRAC_PI_2,
@@ -886,9 +1019,9 @@ mod tests {
                 cut: 2,
                 sword: true,
             };
-            ruin.swing(&solids, strike, 1.);
+            ruin.swing(Killer::Nobody, &solids, strike, 1.);
             for _ in 0..12 {
-                ruin.advance(&floor);
+                ruin.advance(&floor, &[]);
             }
         }
     }
@@ -904,7 +1037,7 @@ mod tests {
             ruin.hit([3.8, -0.28, 1.8], [0., 1., 0.], LASER);
         }
         for _ in 0..20 {
-            ruin.advance(&floor());
+            ruin.advance(&floor(), &[]);
             let still = ruin.loose.values().filter(|r| r.moving == 0).count();
             assert!(still >= lying - 1, "{still} of {lying}");
         }
@@ -922,7 +1055,7 @@ mod tests {
             for y in [-0.28, -0.02, 0.12] {
                 ruin.hit([x, y, z], [0., 1., 0.], SWING);
             }
-            ruin.advance(&floor());
+            ruin.advance(&floor(), &[]);
             swings += 1;
             assert!(swings < 600, "{} left", ruin.standing.pieces.len());
         }
@@ -932,7 +1065,7 @@ mod tests {
         let floor = floor();
         while ruin.restless() && ticks < 3000 {
             let start = Instant::now();
-            ruin.advance(&floor);
+            ruin.advance(&floor, &[]);
             worst = worst.max(start.elapsed().as_secs_f64() * 1e3);
             ticks += 1;
         }
@@ -970,12 +1103,18 @@ mod tests {
 
     #[test]
     fn a_cottage_comes_down_when_its_walls_do() {
-        let ground = Heightfield::new([-20., -20.], 0.5, 81, 81, |_, _| 0.1);
-        let floor = Colliders::new().with_terrain(ground, 1);
-        for out in [
+        let floor = flat();
+        // People stand all over the room.
+        let bodies: Vec<_> = (0..12)
+            .map(|i| person(i, 1.2 * (i % 4) as f32 - 1.8, 1.1 * (i / 4) as f32 - 1.))
+            .collect();
+        for (out, hurts) in [
             // All but the back wall, and the foot of every wall.
-            (|[_, y, z]| y < 3.9 && z > 0.2 && z < 2.55) as fn(V3) -> bool,
-            |[_, _, z]| z > 0.2 && z < 1.4,
+            (
+                (|[_, y, z]| y < 3.9 && z > 0.2 && z < 2.55) as fn(V3) -> bool,
+                5,
+            ),
+            (|[_, _, z]| z > 0.2 && z < 1.4, 25),
         ] {
             let mut ruin = Ruin::new(&cottage(3, Frame::level([-3., -2., 0.])));
             let plan = ruin.plan.clone();
@@ -984,12 +1123,19 @@ mod tests {
             ruin.standing = joined(&plan, pieces.collect(), Vec::new());
             ruin.shed(|_, _| [0.; 3]);
             let mut times = Vec::new();
+            let mut cost = [0; 12];
             while ruin.restless() {
                 let start = Instant::now();
-                ruin.advance(&floor);
+                for fall in ruin.advance(&floor, &bodies) {
+                    if let Who::Mob(i) = fall.on {
+                        cost[i] += fall.damage;
+                    }
+                }
                 times.push(start.elapsed().as_secs_f64() * 1e3);
                 assert!(times.len() < 900, "it comes to rest");
             }
+            println!("it cost {cost:?}");
+            assert!(cost.iter().filter(|&&c| c >= hurts).count() > 5);
             let most = ruin.loose.values().map(|r| r.cluster.pieces.len()).max();
             // How far the roof fell.
             let (mut sum, mut count) = (0., 0.);
@@ -1010,14 +1156,19 @@ mod tests {
                 times.iter().sum::<f64>() / times.len() as f64,
                 times.iter().copied().fold(0., f64::max),
             );
-            assert!(sum / count > 0.8);
+            // It lands on what was the walls.
+            assert!(sum / count > 0.6);
         }
+    }
+
+    fn flat() -> Colliders {
+        let ground = Heightfield::new([-20., -20.], 0.5, 81, 81, |_, _| 0.1);
+        Colliders::new().with_terrain(ground, 1)
     }
 
     #[test]
     fn a_pile_under_a_roof_comes_to_rest() {
-        let ground = Heightfield::new([-20., -20.], 0.5, 81, 81, |_, _| 0.1);
-        let floor = Colliders::new().with_terrain(ground, 1);
+        let floor = flat();
         let mut ruin = Ruin::new(&cottage(3, Frame::level([-3., -2., 0.])));
         // Someone shoots the front wall to pieces.
         for shot in 0..90 {
@@ -1031,13 +1182,13 @@ mod tests {
                 ruin.hit(at, [0., 1., 0.], LASER);
             }
             for _ in 0..12 {
-                ruin.advance(&floor);
+                ruin.advance(&floor, &[]);
             }
         }
         let mut times = Vec::new();
         while ruin.restless() {
             let start = Instant::now();
-            ruin.advance(&floor);
+            ruin.advance(&floor, &[]);
             times.push(start.elapsed().as_secs_f64() * 1e3);
             if times.len() % 150 == 0 {
                 let moving = ruin.loose.values().filter(|r| r.moving > 0).count();
@@ -1055,5 +1206,208 @@ mod tests {
             times.len(),
             times.iter().sum::<f64>() / times.len().max(1) as f64
         );
+    }
+
+    /// Somebody who stands on flat ground at z 0.1.
+    fn person(i: usize, x: f32, y: f32) -> Body {
+        Body {
+            who: Who::Mob(i),
+            feet: [x, y, 0.1],
+            radius: PLAYER_BREADTH,
+            height: PLAYER_HEIGHT,
+        }
+    }
+
+    /// One stone of a wall, let go somewhere.
+    fn stone(ruin: &Ruin, seat: u16, at: V3, speed: V3) -> Rubble {
+        let cluster = joined(&ruin.plan, vec![ruin.plan.whole(seat)], Vec::new());
+        Rubble {
+            at,
+            ..Rubble::new(&ruin.plan, cluster, speed, [0.; 3])
+        }
+    }
+
+    /// Everything that comes down on `bodies` until nothing moves.
+    fn falls(ruin: &mut Ruin, floor: &Colliders, bodies: &[Body]) -> Vec<Fall> {
+        let mut falls = Vec::new();
+        while ruin.restless() {
+            falls.extend(ruin.advance(floor, bodies));
+        }
+        falls
+    }
+
+    #[test]
+    fn a_stone_on_the_head_costs_by_its_weight_and_its_fall() {
+        let (floor, head) = (flat(), 0.1 + PLAYER_HEIGHT);
+        let drop = |seat, height: f32| {
+            let mut ruin = ruin();
+            let rubble = stone(&ruin, seat, [0.05, 5., head + 0.15 + height], [0.; 3]);
+            let mass = rubble.cluster.mass(&ruin.plan);
+            ruin.add(rubble);
+            let falls = falls(&mut ruin, &floor, &[person(0, 0., 5.), person(1, 1.5, 5.)]);
+            let [fall] = &falls[..] else {
+                panic!("one stone hits one person once: {falls:?}");
+            };
+            assert_eq!((fall.on, fall.from), (Who::Mob(0), [0.; 2]));
+            let lies = ruin.loose.values().all(|r| r.at[2] < 0.6);
+            assert!(lies, "it does not stay on the head");
+            (mass, fall.damage)
+        };
+        let (light, heavy) = (drop(60, 1.), drop(120, 1.));
+        println!("from 1 m {light:?} {heavy:?}, from 2 m {:?}", drop(60, 2.));
+        assert!(heavy.0 > 1.5 * light.0 && heavy.1 > light.1 + 5);
+        assert!(drop(60, 2.).1 > light.1 + 5 && drop(60, 0.1).1 < light.1 / 2 + 1);
+        assert!((20..40).contains(&light.1));
+    }
+
+    #[test]
+    fn stones_that_lie_or_are_pushed_hurt_nobody() {
+        let floor = flat();
+        let six = Piece {
+            seat: 60,
+            cells: Cells::full(6),
+        };
+        for piece in [ruin().plan.whole(60), six] {
+            let mut ruin = ruin();
+            let cluster = joined(&ruin.plan, vec![piece], Vec::new());
+            let mut rubble = Rubble::new(&ruin.plan, cluster, [0.; 3], [0.; 3]);
+            // It lies on something at the height of a knee.
+            rubble.at = [0., 5., 0.57];
+            rubble.rest();
+            ruin.add(rubble);
+            let on = Body {
+                feet: [0., 5., 0.6],
+                ..person(0, 0., 0.)
+            };
+            let bodies = [on, person(1, 0.55, 5.), person(2, 1.1, 5.)];
+            assert!(ruin.advance(&floor, &bodies).is_empty());
+            let solids = solids(&mut ruin);
+            ruin.shove(&solids, [-0.5, 5., 0.1], 0.);
+            let speed = ruin.loose.values().next().unwrap().speed;
+            assert!(speed[0] > 0.5 && speed[0] < HARMLESS, "{speed:?}");
+            let falls = falls(&mut ruin, &floor, &bodies);
+            assert!(falls.is_empty(), "{falls:?}");
+        }
+    }
+
+    #[test]
+    fn who_hews_at_a_wall_comes_to_little_harm() {
+        let floor = floor();
+        for away in [0.5, 0.9] {
+            let mut ruin = ruin();
+            let body = [Body {
+                feet: [2., -0.3 - away, -0.05],
+                ..person(0, 0., 0.)
+            }];
+            let mut cost = 0;
+            for i in 0..60 {
+                let [x, z] = [0.1 * (i % 5) as f32, [0.75, 1.1, 1.45][i % 3]];
+                let deep = 0.1 * (i / 24) as f32;
+                ruin.hit([2. + x, -0.28 + deep, z], [0., 1., 0.], SWING);
+                for _ in 0..SWING_COOLDOWN {
+                    let falls = ruin.advance(&floor, &body);
+                    cost += falls.iter().map(|f| f.damage).sum::<i32>();
+                }
+            }
+            println!("{} loose at {away} m cost {cost}", ruin.loose.len());
+            assert!(ruin.loose.len() > 10 && cost < 25);
+        }
+    }
+
+    /// A room with one player and one mob, and a stone in the air above one
+    /// of them.
+    fn room_with_a_stone(on: impl Fn(&MobPit) -> V3, by: fn(PlayerId) -> Killer) -> Fallen {
+        let clock = ManualClock::new();
+        let zone = "pit.1.-1";
+        let config = RoomConfig::for_zone(zone, game_sim::mobpit::DEFAULT_SEED).unwrap();
+        let host = HostConfig::default();
+        let mut room = ZoneHost::<MobPit>::new(zone, host, Arc::new(clock.clone()), config);
+        let claims = TicketClaims::new("mason", zone, u64::MAX, "fall", Role::Player);
+        let client = room.join(&claims, 0, "").unwrap().client;
+        let pit = room.zone_mut();
+        let player = *pit.players.keys().next().unwrap();
+        for mob in &mut pit.mobs[1..] {
+            (mob.state, mob.respawn_at) = (MobState::Dead, u64::MAX);
+        }
+        let (x, y) = pit.player_position(player).unwrap();
+        pit.place_mob(1, x + 9., y);
+        let mob = &mut pit.mobs[0];
+        (mob.tier, mob.hp) = (1, 30);
+        // It stays where it is until the stone is there.
+        (mob.state, mob.timer) = (MobState::Windup, WINDUP_TICKS);
+        pit.refresh_mob_supports();
+        let [x, y, z] = on(pit);
+        let ruin = pit.ruin.as_mut().unwrap();
+        let rubble = stone(ruin, 120, [x, y, z + 1.], [0.; 3]);
+        ruin.add(Rubble {
+            by: by(player),
+            ..rubble
+        });
+        Fallen {
+            clock,
+            room,
+            client,
+            player,
+        }
+    }
+
+    struct Fallen {
+        clock: ManualClock,
+        room: ZoneHost<MobPit>,
+        client: ClientId,
+        player: PlayerId,
+    }
+
+    impl Fallen {
+        /// Two seconds of a held input.
+        fn wait(mut self, input: PitInput) -> ZoneHost<MobPit> {
+            for _ in 0..60 {
+                let seq = self.room.tick() as u32 + 1;
+                let input = input.to_payload();
+                self.room.push_input(self.client, seq, seq, &input);
+                self.clock.advance(Duration::from_micros(33_334));
+                self.room.advance();
+                self.room.drain_outbound();
+            }
+            self.room
+        }
+    }
+
+    #[test]
+    fn a_mob_that_a_stone_kills_counts_for_who_brought_it_down() {
+        let head = |pit: &MobPit| {
+            let m = &pit.mobs[0];
+            [m.x, m.y, m.support.z + mob_height(m.tier)]
+        };
+        for (by, kills) in [
+            (Killer::Here as fn(PlayerId) -> Killer, 1),
+            (|_| Killer::Nobody, 0),
+        ] {
+            let room = room_with_a_stone(head, by).wait(PitInput::default());
+            let pit = room.zone();
+            assert!(pit.mobs[0].state == MobState::Dead);
+            assert_eq!(pit.kills, kills);
+        }
+    }
+
+    #[test]
+    fn a_raised_guard_takes_most_of_a_stone() {
+        let head = |pit: &MobPit| {
+            let p = pit.players.values().next().unwrap();
+            [p.state.x, p.state.y, p.state.z + PLAYER_HEIGHT]
+        };
+        let hp = |buttons| {
+            let fallen = room_with_a_stone(head, |_| Killer::Nobody);
+            let player = fallen.player;
+            let input = PitInput {
+                buttons,
+                ..PitInput::default()
+            };
+            fallen.wait(input).zone().players[&player].hp
+        };
+        let guard = PitInput::AIM | PitInput::BED_ONE;
+        let (open, guarded) = (PLAYER_HP - hp(0), PLAYER_HP - hp(guard));
+        println!("{open} HP, behind a guard {guarded}");
+        assert!((20..90).contains(&open) && guarded > 0 && guarded <= open / 3);
     }
 }

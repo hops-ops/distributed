@@ -99,7 +99,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let wisp=puff_noise(c*1.7+seed)*.65+puff_noise(c*4.1+seed.yx+.3*age)*.35;
     let body=max(1.-dot(c,c),0.);
     let near=smoothstep(.25,1.1,length(s.view_position));
-    let alpha=near*smoothstep(0.,.05,age)*pow(1.-age/LASTS,1.7)*.50*body*smoothstep(.22,.80,wisp*(.45+.8*body));
+    let alpha=near*smoothstep(0.,.05,age)*pow(1.-age/LASTS,1.7)*.50*smoothstep(.08,.32,u.custom[0].y)*body*smoothstep(.22,.80,wisp*(.45+.8*body));
     let color=vec3(.80,.755,.68)*(sky+.40*sun);
     return vec4(color*alpha,alpha);
 }

@@ -651,9 +651,13 @@ impl MobPit {
         let target = trace.hits.first().map_or(trace.end, |h| h.point);
         self.landscape.laser(at, target, &self.movement);
         let hit = trace.entity();
+        let killer = Killer::Next {
+            principal: principal.clone(),
+            name: by.clone(),
+        };
         if let Some(ruin) = self.ruin.as_mut().filter(|_| hit.is_none()) {
             let last = trace.hits.len().checked_sub(2).map(|i| trace.hits[i].point);
-            ruin.shot(last.unwrap_or(start), trace.end);
+            ruin.shot(killer.clone(), last.unwrap_or(start), trace.end);
         }
         let leaves = if hit.is_none() {
             leaving_leg(start, &trace, dist, usize::from(bounces))
@@ -685,15 +689,7 @@ impl MobPit {
             hit,
         });
         if let Some(id) = hit {
-            self.hurt_mob(
-                ctx,
-                Killer::Next {
-                    principal: principal.clone(),
-                    name: by.clone(),
-                },
-                id as usize - 1,
-                RANGED_DAMAGE,
-            );
+            self.hurt_mob(ctx, killer, id as usize - 1, RANGED_DAMAGE);
             self.aggro_across(id as usize - 1, back, principal.as_str(), at, ctx.tick());
         }
         if let Some(leg) = leaves {

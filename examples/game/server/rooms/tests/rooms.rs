@@ -1590,9 +1590,9 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
         |room: &mut ZoneHost<MobPit>, me: (ClientId, _), seq: &mut u32, on: bool, buttons| {
             (0..3000)
                 .take(if buttons == 0 { 150 } else { 3000 })
-                .find(|_| {
+                .find(|step| {
                     *seq += 1;
-                    let jump = if *seq % 20 < 10 { PitInput::JUMP } else { 0 };
+                    let jump = if *step % 20 < 10 { PitInput::JUMP } else { 0 };
                     let input = PitInput {
                         my: if on { 127 } else { -127 },
                         yaw: std::f32::consts::FRAC_PI_2 * if on { 1. } else { -1. },
@@ -1620,7 +1620,6 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
     assert_eq!(cross(&mut room, mason, &mut seq, true, 0), None, "no wall");
     // What fell may fill the gap again, so it takes some work from both sides.
     let mut on = true;
-    let start = |on| if on { this_side } else { that_side };
     let clear = (1..12).find(|_| {
         let hewn = cross(&mut room, mason, &mut seq, on, PitInput::ATTACK);
         assert!(hewn.is_some(), "{:?}", ruin(&room));
@@ -1628,10 +1627,21 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
             tick(&mut room, &clock);
         }
         on = !on;
-        room.zone_mut().place_player(mason.1, x + 6., start(on));
-        cross(&mut room, mason, &mut seq, on, 0).is_some()
+        // Rubble can allow a jump in only one direction. Require both
+        // approaches with the same jump timing used after restoration.
+        for direction in [on, !on] {
+            room.zone_mut().place_player(
+                mason.1,
+                x + 6.,
+                if direction { this_side } else { that_side },
+            );
+            if cross(&mut room, mason, &mut seq, direction, 0).is_none() {
+                on = direction;
+                return false;
+            }
+        }
+        true
     });
-    println!("{clear:?} {:?}", ruin(&room));
     assert!(clear.is_some(), "{:?}", ruin(&room));
 
     let before = ruin(&room);
@@ -1639,9 +1649,20 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
     let snapshot = room.hibernate_state().expect("snapshot");
     let mut woke = host(zone, &clock);
     woke.restore(&snapshot, "");
-    assert_eq!(ruin(&woke), before, "nothing heals");
+    let restored: serde_json::Value =
+        serde_json::from_slice(&woke.hibernate_state().unwrap()).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
+    assert_eq!(
+        restored["ruin"], saved["ruin"],
+        "wall state changed on restore"
+    );
     let mason = join(&mut woke, "mason");
-    woke.zone_mut().place_player(mason.1, x + 6., start(on));
-    let through = cross(&mut woke, mason, &mut seq, on, 0);
-    assert!(through.is_some(), "it closed: {:?}", ruin(&woke));
+    for on in [true, false] {
+        woke.zone_mut()
+            .place_player(mason.1, x + 6., if on { this_side } else { that_side });
+        let mut seq = if on { 0 } else { 1000 };
+        let through = cross(&mut woke, mason, &mut seq, on, 0);
+        assert!(through.is_some(), "it closed: {:?}", ruin(&woke));
+    }
+    assert_eq!(ruin(&woke), before, "nothing heals");
 }
