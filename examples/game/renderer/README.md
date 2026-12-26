@@ -479,8 +479,9 @@ landmark and storm launches, controls, sound opt-in, worker and storage
 fallbacks, and a playable arrival after each of twelve doorway crossings
 including a delayed Welcome. It exercises a flooded WebGL 2 crossing and an
 actual WebGPU device loss, compares predicted and authoritative motion, and
-checks remount and effect reuse. `npm run test:streaming` targets arrival and
-recovery. `npm run test:webgpu-parity` runs the grid comparison and the
+checks remount and effect reuse. With the same environment, `npm run test:streaming`
+checks WebGPU arrivals and repeated handoffs. Run `npm run test:fallback`
+separately for worker caching, unavailable workers and renderer recovery. `npm run test:webgpu-parity` runs the grid comparison and the
 [Three scene example](../three_scene/). Tests use ordinary game inputs and
 real authority sessions.
 

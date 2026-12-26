@@ -113,3 +113,7 @@ its own ID and its own local host session, with optional additional
 read documents and named command actions. The preview groups live
 workflows separately from GraphQL operations and reads each scenario's
 mounted projections and database catalog in the walkthrough.
+
+## License
+
+The SDK and the UI bindings and styles it bundles are covered by the [MIT license](LICENSE).
