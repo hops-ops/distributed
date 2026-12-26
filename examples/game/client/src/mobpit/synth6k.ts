@@ -22,6 +22,7 @@ export type Synth6kTelemetry = {
 	decodedVram: number;
 	decodeMs: number;
 	bakeMs: number;
+	bakerCompression?: { bc7: boolean; astc: boolean };
 	reason?: string;
 };
 
@@ -50,12 +51,7 @@ type GpuDeviceLike = {
 };
 
 type Baked = {
-	format0: string;
-	isBC?: boolean;
-	isASTC?: boolean;
-	isCompressed?: boolean;
 	bakeMs: number;
-	residentBytes: number;
 	readMipRGBA8(which: 0 | 1): Promise<Uint8Array>;
 	readMipRawBytes(which: 0 | 1): Promise<Uint8Array>;
 	destroy(): void;
@@ -75,7 +71,15 @@ const HERO = {
 	floor: 'blueprint/pebbles.s6k'
 } as const;
 
-let last: Synth6kTelemetry = fallbackTelemetry('not started');
+let last: Synth6kTelemetry = fallbackTelemetry('waiting for materials');
+let requested = true;
+const changes = new EventTarget();
+
+function publish(next: Synth6kTelemetry): Synth6kTelemetry {
+	last = next;
+	changes.dispatchEvent(new Event('change'));
+	return next;
+}
 
 export function synth6kTelemetry(): Synth6kTelemetry {
 	return last;
@@ -111,7 +115,7 @@ async function fetchPreset(file: string, signal: AbortSignal): Promise<Uint8Arra
 	return new Uint8Array(await response.arrayBuffer());
 }
 
-async function bakeDevice(): Promise<{ device: GpuDeviceLike; owned: boolean } | undefined> {
+async function bakeDevice(): Promise<GpuDeviceLike | undefined> {
 	// Bake on a helper device. The renderer treats any uncaptured error on its
 	// own device as fatal and falls back to Babylon.
 	const gpu = (navigator as GpuNav).gpu;
@@ -122,8 +126,7 @@ async function bakeDevice(): Promise<{ device: GpuDeviceLike; owned: boolean } |
 	const requiredFeatures: string[] = [];
 	if (adapter.features.has('texture-compression-bc')) requiredFeatures.push('texture-compression-bc');
 	if (adapter.features.has('texture-compression-astc')) requiredFeatures.push('texture-compression-astc');
-	const device = await adapter.requestDevice({ requiredFeatures });
-	return { device, owned: true };
+	return adapter.requestDevice({ requiredFeatures });
 }
 
 function packHeader(side: number, format: number, bytes: number): Uint8Array {
@@ -133,7 +136,7 @@ function packHeader(side: number, format: number, bytes: number): Uint8Array {
 	view.setUint32(4, side, true);
 	view.setUint32(8, format, true);
 	view.setUint32(12, TERRAIN_LAYERS, true);
-	view.setUint32(16, 1, true);
+	view.setUint32(16, Number(requested), true);
 	return out;
 }
 
@@ -147,33 +150,28 @@ export async function installSynth6k(
 	signal: AbortSignal
 ): Promise<Synth6kTelemetry> {
 	const started = performance.now();
-	last = { ...fallbackTelemetry('baking'), reason: 'baking' };
+	if (signal.aborted) return last;
+	publish(fallbackTelemetry('baking'));
 	if (typeof navigator === 'undefined' || !(navigator as GpuNav).gpu) {
-		last = fallbackTelemetry('WebGPU unavailable');
-		return last;
+		return publish(fallbackTelemetry('WebGPU unavailable'));
 	}
 	let owned: GpuDeviceLike | undefined;
 	try {
 		const wanted = view.synth6kFormat();
-		const gpu = await bakeDevice();
-		if (!gpu) {
-			last = fallbackTelemetry('No WebGPU adapter');
-			return last;
+		owned = await bakeDevice();
+		signal.throwIfAborted();
+		if (!owned) return publish(fallbackTelemetry('No WebGPU adapter'));
+		const s6k = createGelatinSynth6k(owned as never);
+		// The renderer may have requested fewer features than the baking
+		// adapter. Always encode and report the format of the destination.
+		const bakerCompression = { bc7: s6k.supportsBC, astc: s6k.supportsASTC };
+		const uploadFormat = formatCode(wanted);
+		if ((uploadFormat === 1 && !s6k.supportsBC) || (uploadFormat === 2 && !s6k.supportsASTC)) {
+			return publish(fallbackTelemetry('Baking adapter cannot encode ' + wanted));
 		}
-		owned = gpu.device;
-		const s6k = createGelatinSynth6k(gpu.device as never);
-		const formatName = s6k.supportsBC ? 'bc7' : s6k.supportsASTC ? 'astc' : 'rgba8';
-		if (wanted !== formatName && wanted !== 'rgba8') {
-			// The renderer created its maps for the wgpu device. Bake to that
-			// format when the helper device disagrees, otherwise stay on RGBA8.
-		}
-		const format = formatCode(wanted === 'rgba8' ? 'rgba8' : wanted);
-		const bakeFormat = format === 1 ? 'bc7' : format === 2 ? 'astc' : 'rgba8';
-		const uploadFormat = wanted === 'rgba8' ? 0 : format;
-		const uploadBake = uploadFormat === 0 ? 'rgba8' : bakeFormat;
+		const uploadBake = uploadFormat === 1 ? 'bc7' : uploadFormat === 2 ? 'astc' : 'rgba8';
 		let presetBytes = 0;
 		let bakeMs = 0;
-		let decodedVram = 0;
 		const map = mapBytes(SIDE, uploadFormat);
 		const packed = packHeader(SIDE, uploadFormat, 24 + map * (TERRAIN_LAYERS * 2 + 4));
 		let offset = 24;
@@ -185,6 +183,7 @@ export async function installSynth6k(
 
 		const bakeOne = async (file: string, antiRepeat: boolean) => {
 			const bytes = await fetchPreset(file, signal);
+			signal.throwIfAborted();
 			presetBytes += bytes.byteLength;
 			decodeS6k(bytes);
 			const baked = await s6k.bakeMaterial(bytes, {
@@ -193,13 +192,16 @@ export async function installSynth6k(
 				generateMips: false,
 				antiRepeat: antiRepeat ? { enabled: true, uvRepeat: 4, seed: 11 } : null
 			}) as Baked;
-			bakeMs += baked.bakeMs;
-			decodedVram += baked.residentBytes;
-			const albedo = await readMap(baked, 0, uploadFormat);
-			const normal = await readMap(baked, 1, uploadFormat);
-			baked.destroy();
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			return { albedo, normal };
+			try {
+				signal.throwIfAborted();
+				bakeMs += baked.bakeMs;
+				const albedo = await readMap(baked, 0, uploadFormat);
+				const normal = await readMap(baked, 1, uploadFormat);
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				return { albedo, normal };
+			} finally {
+				baked.destroy();
+			}
 		};
 
 		const terrainAlb: Uint8Array[] = [];
@@ -219,22 +221,24 @@ export async function installSynth6k(
 		write(floor.normal);
 		s6k.releaseScratch();
 		s6k.dispose();
+		signal.throwIfAborted();
 		view.setSynth6k(packed);
 		const stats = JSON.parse(view.synth6kStats()) as { enabled?: boolean; uploaded?: boolean };
-		last = {
-			format: (formatName as Synth6kFormat) || 'rgba8',
+		return publish({
+			format: uploadBake,
+			bakerCompression,
 			side: SIDE,
 			enabled: Boolean(stats.enabled),
 			uploaded: Boolean(stats.uploaded),
 			presetBytes,
-			decodedVram,
+			decodedVram: packed.byteLength - 24,
 			decodeMs: Math.round((performance.now() - started) * 10) / 10,
 			bakeMs: Math.round(bakeMs * 10) / 10
-		};
-		return last;
+		});
 	} catch (error) {
-		last = fallbackTelemetry(error instanceof Error ? error.message : String(error));
-		return last;
+		// A replacement renderer owns its own status and GPU allocation.
+		if (signal.aborted) return last;
+		return publish(fallbackTelemetry(error instanceof Error ? error.message : String(error)));
 	} finally {
 		try {
 			owned?.destroy();
@@ -246,7 +250,7 @@ export async function installSynth6k(
 
 export function bindSynth6kControls(
 	panel: HTMLElement,
-	view: Synth6kTarget | undefined,
+	current: () => Synth6kTarget | undefined,
 	signal: AbortSignal
 ): void {
 	const toggle = panel.querySelector<HTMLInputElement>('[name=synth6k]');
@@ -255,20 +259,18 @@ export function bindSynth6kControls(
 	const paint = () => {
 		const t = last;
 		status.textContent = t.format === 'fallback'
-			? 'Synth-6K fallback · ' + (t.reason ?? 'procedural materials')
+			? (t.reason === 'baking' ? 'Preparing surface textures…' : 'Procedural surfaces · ' + t.reason)
 			: `${t.format} · ${(t.presetBytes / 1024).toFixed(1)} KiB presets · ${(t.decodedVram / 1048576).toFixed(2)} MiB VRAM · ${t.decodeMs} ms`;
 		toggle.checked = t.enabled;
-		toggle.disabled = !view || t.format === 'fallback';
+		toggle.disabled = !t.uploaded;
 	};
 	paint();
+	changes.addEventListener('change', paint, { signal });
 	toggle.addEventListener('input', () => {
-		if (!view) return;
-		try {
-			view.setSynth6kEnabled(toggle.checked);
-			last = { ...last, enabled: toggle.checked };
-		} catch {
-			toggle.checked = last.enabled;
-		}
-		paint();
+		const view = current();
+		if (!view || !last.uploaded) return paint();
+		view.setSynth6kEnabled(toggle.checked);
+		requested = toggle.checked;
+		publish({ ...last, enabled: requested });
 	}, { signal });
 }

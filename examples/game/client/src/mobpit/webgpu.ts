@@ -519,11 +519,17 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	credits.style.color = 'inherit';
 	hud.root.append(credits);
 	const field = habitats && !host ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds()) : undefined;
-	if (habitats && params.get('s6k') !== '0') {
+	let materialJob: AbortController | undefined;
+	function prepareMaterials(target: PitView) {
+		if (!habitats || params.get('s6k') === '0') return;
+		materialJob = new AbortController();
+		const signal = materialJob.signal;
 		requestAnimationFrame(() => {
-			requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));
+			requestAnimationFrame(() => void installSynth6k(target, signal));
 		});
 	}
+	inputEvents.signal.addEventListener('abort', () => materialJob?.abort(), { once: true });
+	prepareMaterials(view);
 	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
@@ -1276,6 +1282,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			const camera = Array.from(view.cameraState());
 			const mode = view.view(), yaw = view.aimYaw(), pitch = view.aimPitch();
 			remounting = { camera, effects: Array.from(view.effectStats()) };
+			materialJob?.abort();
 			field?.detach();
 			await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
 			try {
@@ -1293,11 +1300,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				observeRenderer();
 				avatarsReady = loadAvatars(view);
 				living?.invalidate();
-				if (habitats && params.get('s6k') !== '0') {
-					requestAnimationFrame(() => {
-						requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));
-					});
-				}
+				prepareMaterials(view);
 			} catch (error) {
 				recover(error);
 				throw error;

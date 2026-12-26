@@ -341,6 +341,12 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	}, { signal });
 	document.body.append(panel);
 	let renderer: HabitatRenderer | undefined;
+	if (params.get('s6k') === '0') {
+		panel.querySelector<HTMLInputElement>('[name=synth6k]')!.closest('label')!.remove();
+		panel.querySelector('#habitat-synth6k-status')!.remove();
+	} else {
+		bindSynth6kControls(panel, () => renderer, signal);
+	}
 	const cloudShape = cloudControls(panel.querySelector<HTMLDetailsElement>('.habitat-clouds')!, formation, params, signal, remember);
 	formation.addEventListener('change', () => cloudShape.update(renderer), { signal });
 	const region = regionControls(panel.querySelector<HTMLElement>('.region-panel')!, signal);
@@ -500,7 +506,6 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		exploring: () => explore.checked,
 		weather(live: number, view: HabitatRenderer, info?: ExpeditionInfo) {
 			if (renderer !== view) {
-				bindSynth6kControls(panel, view, signal);
 				if (!populated) {
 					populated = true;
 					const [sources, colors] = JSON.parse(view.fireCatalog()) as [string[], string[]];
