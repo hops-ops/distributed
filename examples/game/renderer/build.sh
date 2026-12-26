@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the Mob Pit WebGPU renderer into the Vite client's public folder.
-# The default `npm run check` / `vite build` do not run this: Babylon stays
-# the CI path. Rust 1.100.1 comes from rust-toolchain.toml in this directory.
+# The default `npm run check` / `vite build` do not run this. Smoke builds
+# it before the doorway tests. Rust 1.100.1 comes from rust-toolchain.toml in this directory.
 set -euo pipefail
 cd "$(dirname "$0")"
 
