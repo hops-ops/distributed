@@ -189,7 +189,7 @@ opt-in. Business packages keep their own release versions.
 ### Before the first SDK release
 
 Leave the repository variable `RELEASE_DOMAIN_SUPPORT` unset until a
-maintainer confirms the SDK license (currently `UNLICENSED`), ownership of
+maintainer confirms ownership of
 `distributed_domain_support` on crates.io and registration of
 `@hops-ops/distributed-domain-sdk` on npm. The JS client's existing trusted
 publisher only covers that package. After setup, set the variable to
