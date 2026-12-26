@@ -127,8 +127,8 @@ impl RoomMovement {
     fn road_surface(&self, v: Vehicle, speed: f32, water: living::WaterContact) -> motion::Surface {
         let bed = self.ground.ground_at([v.x, v.y], GROUND_MASK);
         let [u, w] = v.drive.axis();
-        let paved =
-            !self.layout.city.is_empty() || v.z > bed.map_or(REEF_FLOOR, |b| b.height) + STEP_UP;
+        let paved = (!self.layout.city.is_empty() && !self.excavation.disturbed(v.x, v.y))
+            || v.z > bed.map_or(REEF_FLOOR, |b| b.height) + STEP_UP;
         let level = self.dry.level([v.x, v.y], water.level);
         let ice = water.solid && v.z <= level + 0.03;
         let depth = (level - v.z).clamp(0., 1.);

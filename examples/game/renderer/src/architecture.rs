@@ -739,7 +739,7 @@ fn assemble(
         }
     }
     if layout.pattern == game_sim::mobpit::city::CITY {
-        city::build(&mut mesh, ctx, &plan.city, record_finish);
+        city::build(&mut mesh, ctx, &plan.city, &plan.cuts, record_finish);
         return (mesh, Dressing::default());
     }
     let visual_region = region(layout.biome);

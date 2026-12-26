@@ -92,6 +92,7 @@ impl MobPit {
                 );
             }
         }
+        self.hit_street(ctx, at, 3);
         let changed = self.movement.excavate(at);
         if let Some(ruin) = &mut self.ruin {
             ruin.shot(by.clone(), charge.from, at);

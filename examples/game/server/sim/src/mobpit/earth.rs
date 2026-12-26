@@ -149,6 +149,7 @@ impl Excavation {
         field: &Heightfield,
         layout: &PitRoomLayout,
         sites: &living::Sites,
+        buildings: &[city::Building],
         at: [f32; 3],
     ) -> bool {
         let [x, y, z] = at;
@@ -158,6 +159,16 @@ impl Excavation {
         {
             return false;
         }
+        // The floor under a shop remains load bearing while individual
+        // walls and doors fracture. Road fill and sidewalks can give way.
+        let supported = |a: f32, b: f32| {
+            fixed(layout, sites, a, b)
+                || buildings.iter().any(|building| {
+                    let [u, v] = building.local(a, b);
+                    u.abs() <= building.width + TERRAIN_CELL
+                        && v.abs() <= building.depth + TERRAIN_CELL
+                })
+        };
         let base = field.samples();
         let mut next = self.empty.clone();
         next.resize(POSTS, 0);
@@ -172,7 +183,7 @@ impl Excavation {
             let h = base[i];
             let [a, b] = point(i);
             let d2 = (a - x).powi(2) + (b - y).powi(2);
-            if d2 > RADIUS * RADIUS || h == HOLE || apron(i) || fixed(layout, sites, a, b) {
+            if d2 > RADIUS * RADIUS || h == HOLE || apron(i) || supported(a, b) {
                 continue;
             }
             let horizontal = d2 / (RADIUS * RADIUS);
@@ -217,7 +228,7 @@ impl Excavation {
                 let depth = required
                     .min(LAYERS)
                     .min(((base[j] - drainage::REEF_FLOOR) / LAYER) as u8);
-                if depth > next[j] && !fixed(layout, sites, a, b) {
+                if depth > next[j] && !supported(a, b) {
                     next[j] = depth;
                     queue.push_back(j);
                     changed.push_back(j);
@@ -268,6 +279,10 @@ fn fixed(layout: &PitRoomLayout, sites: &living::Sites, x: f32, y: f32) -> bool 
         || sites.smithy.is_some_and(|p| near(p, 1.6))
         || sites.garden.is_some_and(|p| p.contains(x, y))
         || sites.fall.is_some_and(|f| near(f.lip, f.width))
+        || (!layout.city.is_empty()
+            && street::FITTINGS
+                .iter()
+                .any(|&(_, a, b, r, _)| near([a, b], r)))
         || layout.obstacles.iter().any(|o| near([o.x, o.y], o.r))
         || layout.portals.iter().any(|p| near([p.x, p.y], 1.))
         || layout
@@ -374,7 +389,11 @@ impl RoomMovement {
         let Some(field) = self.original.as_ref().or_else(|| self.ground.terrain()) else {
             return false;
         };
-        let changed = self.excavation.carve(field, &self.layout, &self.sites, at);
+        let ctx = self.context;
+        let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
+        let changed = self
+            .excavation
+            .carve(field, &self.layout, &self.sites, &buildings, at);
         if changed {
             self.set_floor();
         }
@@ -401,8 +420,26 @@ impl RoomMovement {
             .original
             .get_or_insert_with(|| self.ground.terrain().expect("room floor").clone());
         self.dry = DryCuts::survey(&self.excavation, original.samples());
-        self.ground = std::mem::take(&mut self.ground)
-            .with_terrain(self.excavation.field(original), LAYER_FLOOR);
+        let bed = self.excavation.field(original);
+        let mut moved = false;
+        // Only drop wheels that were resting on the old bed. A vehicle
+        // standing on a bridge or a sheet of ice stays on that support.
+        if let Some(prior) = self.ground.terrain() {
+            for v in &mut self.parking.0 {
+                let at = [v.x, v.y];
+                if let (Some((was, _)), Some((now, _))) = (prior.height_at(at), bed.height_at(at)) {
+                    if (v.z - was).abs() < 0.025 && (now - was).abs() > 0.001 {
+                        v.z = now;
+                        moved = true;
+                    }
+                }
+            }
+        }
+        self.ground = std::mem::take(&mut self.ground).with_terrain(bed, LAYER_FLOOR);
+        if moved {
+            self.ground.truncate(self.curb);
+            self.parking.install(&mut self.ground);
+        }
     }
 }
 

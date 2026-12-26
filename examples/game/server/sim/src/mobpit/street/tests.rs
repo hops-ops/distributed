@@ -51,6 +51,39 @@ fn get_in(room: &mut RoomMovement, v: Vehicle) -> PitState {
 }
 
 #[test]
+fn a_crater_lowers_the_car_and_its_footprint_but_preserves_shop_floors() {
+    let mut room = RoomMovement::new(CENTRE);
+    let v = room
+        .parking()
+        .0
+        .iter()
+        .copied()
+        .find(|v| v.drive.id() == 121)
+        .unwrap();
+    assert!(room.excavate([v.x, v.y, v.z]));
+    let after = room
+        .parking()
+        .0
+        .iter()
+        .copied()
+        .find(|c| c.drive == v.drive)
+        .unwrap();
+    assert!(after.z < v.z - 0.3);
+    let at = [v.x, v.y];
+    assert!((room.terrain().surface(v.x, v.y).unwrap().0 - after.z).abs() < 0.001);
+    let roof = room
+        .ground
+        .ground_at(at, super::super::LAYER_PARKED)
+        .unwrap();
+    assert!((roof.height - after.z - v.drive.kind().unwrap().chassis().height).abs() < 0.001);
+    for b in crate::mobpit::city::buildings(CENTRE.seed, (CENTRE.x, CENTRE.y)) {
+        let [x, y] = b.entrance(false);
+        room.excavate([x, y, 0.]);
+        assert!(!room.cuts().disturbed(x, y));
+    }
+}
+
+#[test]
 fn a_missed_grab_still_falls_and_never_takes_a_free_vehicle() {
     let room = RoomMovement::new(CENTRE);
     let car = bays(&CENTRE)[0];

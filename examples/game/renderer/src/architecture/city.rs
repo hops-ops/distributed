@@ -499,10 +499,11 @@ pub(super) fn build(
     m: &mut Architecture,
     ctx: &PitRoomContext,
     state: &State,
+    cuts: &game_sim::mobpit::earth::Excavation,
     mut finish: impl FnMut(Range<usize>, u8),
 ) {
     let first = m.materials.len();
-    m.top(&ring([0., 0.012, 0.], 20., 20.), [0.5, 0.465, 0.415]);
+    street::pave(m, cuts);
     finish(first..m.materials.len(), STREET);
     let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
     if !state.skyline() && (ctx.x + ctx.y) % 2 == 0 {
@@ -629,6 +630,31 @@ mod tests {
             }
         }
         (mesh, tags)
+    }
+
+    #[test]
+    fn the_paving_ends_at_the_disturbed_soil() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 20,
+            y: -60,
+        };
+        let mut room = game_sim::mobpit::RoomMovement::new(ctx);
+        assert!(room.excavate([0., 0., 0.]));
+        let mut mesh = Architecture::default();
+        street::pave(&mut mesh, room.cuts());
+        for i in 0..80 {
+            for j in 0..80 {
+                let [x, y] = [i, j].map(|k| k as f32 * 0.5 - 19.75);
+                let paved = mesh.positions.chunks_exact(12).any(|q| {
+                    let contains = |a, at| {
+                        q.chunks_exact(3).any(|p| p[a] < at) && q.chunks_exact(3).any(|p| p[a] > at)
+                    };
+                    contains(0, x) && contains(2, y)
+                });
+                assert_ne!(paved, room.cuts().disturbed(x, y));
+            }
+        }
     }
 
     #[test]

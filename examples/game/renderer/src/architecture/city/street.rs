@@ -2,6 +2,33 @@
 use super::*;
 use std::f32::consts::{FRAC_PI_4, TAU};
 
+/// Draw one slab in an intact block. After a blast, merge the untouched
+/// cells on each row so the street cannot bridge an excavated triangle.
+pub(super) fn pave(m: &mut Architecture, cuts: &game_sim::mobpit::earth::Excavation) {
+    use game_sim::{arena::HALF, mobpit::TERRAIN_CELL};
+    let color = [0.5, 0.465, 0.415];
+    if cuts.is_empty() {
+        m.top(&ring([0., 0.012, 0.], HALF, HALF), color);
+        return;
+    }
+    const N: usize = (2. * HALF / TERRAIN_CELL) as usize;
+    let edge = |i: usize| i as f32 * TERRAIN_CELL - HALF;
+    for j in 0..N {
+        let y = edge(j) + 0.5 * TERRAIN_CELL;
+        let mut start = 0;
+        for i in 0..=N {
+            if i == N || cuts.disturbed(edge(i) + 0.5 * TERRAIN_CELL, y) {
+                if start < i {
+                    let radius = (edge(i) - edge(start)) * 0.5;
+                    let x = edge(start) + radius;
+                    m.top(&ring([x, 0.012, y], radius, 0.5 * TERRAIN_CELL), color);
+                }
+                start = i + 1;
+            }
+        }
+    }
+}
+
 impl Shop<'_> {
     pub(super) fn tree(&mut self, p: CitySolid, grade: u8) {
         use distributed_game_world::architecture::{Recipe, Region};
