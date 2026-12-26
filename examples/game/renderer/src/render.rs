@@ -1018,7 +1018,7 @@ impl PitRenderer {
             .inner
             .borrow_mut()
             .gpu
-            .begin_readback()
+            .begin_presented_readback()
             .map_err(|err| JsValue::from_str(&err.to_string()))?;
         pending
             .finish()
