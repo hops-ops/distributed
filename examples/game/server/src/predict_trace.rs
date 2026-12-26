@@ -447,38 +447,45 @@ fn pit_streams() -> Vec<Stream> {
     // on both sides, including when the asphalt has been torn away.
     let mut road = game_sim::mobpit::RoomMovement::new(market);
     assert!(road.excavate([0., 0., 0.]));
-    streams.push(Stream {
-        name: "Coppercross drive through a dry crater".into(),
-        told: Some(
-            PiecesReport {
-                seed: market.seed,
-                x: market.x,
-                y: market.y,
-                parking: street::Parking::default().pack(),
+    // A newly observed intact market must also replace the crater in
+    // the shared prediction, targeting and floor caches.
+    for (name, cuts) in [
+        ("Coppercross drive through a dry crater", road.cuts().pack()),
+        ("Coppercross drive after a fresh market observation", Vec::new()),
+    ] {
+        streams.push(Stream {
+            name: name.into(),
+            told: Some(
+                PiecesReport {
+                    seed: market.seed,
+                    x: market.x,
+                    y: market.y,
+                    parking: street::Parking::default().pack(),
+                    ..Default::default()
+                }
+                .encode_context(),
+            ),
+            earth: Some(
+                EarthReport {
+                    seed: market.seed,
+                    x: market.x,
+                    y: market.y,
+                    cuts,
+                }
+                .encode_context(),
+            ),
+            context: market.encode_context(),
+            start: state_bytes(&canonicalize(PitState {
+                x: -5.,
+                y: 0.,
+                vx: 8.,
+                drive: street::Drive::new(121, 0., 0.).0,
+                travel: street::WHEELS,
                 ..Default::default()
-            }
-            .encode_context(),
-        ),
-        earth: Some(
-            EarthReport {
-                seed: market.seed,
-                x: market.x,
-                y: market.y,
-                cuts: road.cuts().pack(),
-            }
-            .encode_context(),
-        ),
-        context: market.encode_context(),
-        start: state_bytes(&canonicalize(PitState {
-            x: -5.,
-            y: 0.,
-            vx: 8.,
-            drive: street::Drive::new(121, 0., 0.).0,
-            travel: street::WHEELS,
-            ..Default::default()
-        })),
-        inputs: pit_frames(vec![vec![0, 127, 0]; 35], 121),
-    });
+            })),
+            inputs: pit_frames(vec![vec![0, 127, 0]; 35], 121),
+        });
+    }
     for (name, report) in [
         ("across a flooded crater", crater()),
         (
