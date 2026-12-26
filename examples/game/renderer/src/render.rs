@@ -4059,7 +4059,7 @@ fn caves_around(ctx: &PitRoomContext) -> environment::Caves {
         .collect();
     near.sort_by_key(|(x, y)| x * x + y * y);
     let mut caves = environment::Caves::default();
-    for ((x, y), slot) in near.into_iter().zip(caves.chunks_exact_mut(2)) {
+    for ((x, y), slot) in near.into_iter().zip(caves.as_chunks_mut::<2>().0) {
         let at = |v: i32| v as f32 * ROOM_SIZE;
         slot[0] = [at(x), at(-y), 1., 0.];
         slot[1] = upland(x, y).cave().map_or([0.; 4], |cave| cave.plane);
