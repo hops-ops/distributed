@@ -25,25 +25,16 @@ const pageOptions = {
 // playable frame. Allow for that on the initial approach in each test.
 const coldStartMs = 90_000;
 
-async function observeQueue(page) {
-	if (!software) return;
-	await page.addInitScript(() => {
-		const configure = GPUCanvasContext.prototype.configure;
-		GPUCanvasContext.prototype.configure = function (config) {
-			window.arrivalQueue = config.device.queue;
-			return configure.call(this, config);
-		};
-	});
-}
-
 // A playable frame has been submitted, but SwiftShader may still be
 // compiling it. Finish those commands before starting a timed walk.
 async function warmUp(page) {
 	if (!software) return;
 	await page.evaluate(async () => {
+		const context = document.querySelector('#stage').getContext('webgpu');
+		const { queue } = context.getConfiguration().device;
 		for (let i = 0; i < 3; i++) {
 			await new Promise(requestAnimationFrame);
-			await window.arrivalQueue.onSubmittedWorkDone();
+			await queue.onSubmittedWorkDone();
 		}
 	});
 }
@@ -60,7 +51,6 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		const page = await h.browser.newPage(pageOptions);
 		const errors = [];
 		page.on('pageerror', error => errors.push(error.message));
-		await observeQueue(page);
 		await page.goto(h.url + '/mobpit/webgpu/?name=GhostBrowser&zone=pit.23.-6');
 		await page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable');
 		await assertWebGpu(page);
@@ -159,7 +149,7 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 	try {
 		const source = 'pit.23.-6';
 		const target = 'pit.24.-6';
-		const { page, errors } = await openPit(h, 'webgpu', 'ArrivalBrowser', source, {}, observeQueue, pageOptions);
+		const { page, errors } = await openPit(h, 'webgpu', 'ArrivalBrowser', source, {}, undefined, pageOptions);
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable', null, { timeout: 30_000 });
 		await assertWebGpu(page);
 		const snapshot = () => page.evaluate(() => window.mobpit.pit.arrival.snapshot());
