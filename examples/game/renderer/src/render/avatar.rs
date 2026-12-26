@@ -143,6 +143,7 @@ impl Models {
             performance: Default::default(),
             motion: Default::default(),
             travel,
+            solid: None,
             index,
             visible: false,
         })
@@ -239,6 +240,8 @@ pub(super) struct Avatar {
     mixer: AnimationMixer,
     motion: crate::locomotion::Motion,
     travel: travel::Travel,
+    /// What the last strike met, in the world.
+    solid: Option<crate::melee::Solid>,
     index: usize,
     pub visible: bool,
 }
@@ -249,6 +252,8 @@ pub(super) struct Tick<'a> {
     pub camera_distance: f64,
     pub dt: f64,
     pub reduced: bool,
+    /// What a strike that begins now will meet, in the world.
+    pub solid: Option<crate::melee::Solid>,
 }
 
 impl Avatar {
@@ -307,6 +312,7 @@ impl Avatar {
             camera_distance,
             dt,
             reduced,
+            solid,
         } = tick;
         let outfit = Outfit {
             look: entity
@@ -369,6 +375,13 @@ impl Avatar {
                 },
                 dt,
             );
+            if pose[1][2] == 0. {
+                self.solid = solid;
+            }
+            self.travel.melee.solid = self.solid.and_then(|solid| {
+                let feet = trail::origin(entity);
+                self.travel.before(solid, feet, self.motion.heading)
+            });
             self.performance.advance(
                 crate::performance::Events {
                     hp: entity.hp,

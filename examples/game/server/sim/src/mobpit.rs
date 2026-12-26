@@ -308,6 +308,13 @@ pub struct RoomMovement {
 
 impl RoomMovement {
     pub fn new(context: PitRoomContext) -> Self {
+        let mut room = Self::permanent(context);
+        room.tell(&ruin::PiecesReport::default());
+        room
+    }
+
+    /// A room without the pieces of its ruin.
+    fn permanent(context: PitRoomContext) -> Self {
         let at = (context.x, context.y);
         let ground = room_ground(context.seed, at);
         let layout = pit_room(&context);
@@ -317,7 +324,7 @@ impl RoomMovement {
         let ruin = ruin::plan(&context, &sites, |x, y| {
             Some(ground.terrain()?.height_at([x, y])?.0)
         });
-        let mut room = Self {
+        Self {
             context,
             sites,
             solids: SkiffClearance::new(context, &layout, &sites),
@@ -326,11 +333,7 @@ impl RoomMovement {
             ruin,
             open: layout.open,
             portal: portal::portal(context.seed, at),
-        };
-        if room.ruin.is_some() {
-            room.tell(&ruin::PiecesReport::default());
         }
-        room
     }
 
     /// The old wall of this room, as it was built.
@@ -350,13 +353,26 @@ impl RoomMovement {
 
     /// This room as far as a client has been told about it.
     fn told(context: PitRoomContext) -> Self {
-        let mut room = Self::new(context);
+        Self::permanent(context).with_known_pieces()
+    }
+
+    /// The pieces as this client was last told, or as they were built.
+    fn with_known_pieces(mut self) -> Self {
         TOLD.with_borrow(|report| {
-            if report.of(&context) {
-                room.tell(report);
+            if report.of(&self.context) {
+                self.tell(report);
+            } else {
+                self.tell(&ruin::PiecesReport::default());
             }
         });
-        room
+        self
+    }
+
+    /// Take the news if it is about this room.
+    fn tell_own(&mut self, report: &ruin::PiecesReport) {
+        if report.of(&self.context) {
+            self.tell(report);
+        }
     }
 
     /// The room that a player has walked on into, and their state there.
@@ -393,6 +409,15 @@ impl RoomMovement {
         add_room_solids(seed, (x, y), self.ground.clone(), self.sites)
     }
 
+    /// A room to cast rays in, as far as a client has been told about it: its
+    /// walls and obstacles are among what never changes.
+    fn aimed(context: PitRoomContext) -> Self {
+        let mut room = Self::permanent(context);
+        room.ground = room.colliders();
+        room.firm = room.ground.len();
+        room.with_known_pieces()
+    }
+
     /// Where a creature of radius `r` gets to that sets out for `to`. It never
     /// climbs, so it goes along the foot of a cliff in its way.
     pub fn tread(&self, from: [f32; 2], to: [f32; 2], r: f32) -> [f32; 2] {
@@ -403,7 +428,7 @@ impl RoomMovement {
         let free = |[x, y]: [f32; 2]| {
             // Low stones it steps over, and it ducks under high ones.
             let body = [z + 0.5, z + 1.5];
-            !self.ground.overlaps([x, y], 0.8 * r, body, LAYER_PIECE)
+            !self.ground.stops(from, [x, y], 0.8 * r, body, LAYER_PIECE)
                 && [(0., 0.), (r, 0.), (-r, 0.), (0., r), (0., -r)]
                     .into_iter()
                     .filter_map(|(dx, dy)| Some((bed([x + dx, y + dy])?, dx.abs() + dy.abs())))
@@ -465,6 +490,9 @@ impl RoomMovement {
 thread_local! {
     /// A predictor advances one local player, usually in the same room.
     static PREDICTED_ROOM: RefCell<Option<RoomMovement>> = const { RefCell::new(None) };
+    /// Aiming repeatedly at a tree or a firebreak needs the same immutable
+    /// bed, ramps and walls: the last room that somebody aimed or struck in.
+    static AIMED_ROOM: RefCell<Option<RoomMovement>> = const { RefCell::new(None) };
     /// The last news of a wall that this client got.
     static TOLD: RefCell<ruin::PiecesReport> = RefCell::default();
 }
@@ -473,16 +501,13 @@ thread_local! {
 /// take an untouched wall for granted until then.
 #[game_pure(TellPiecesFn)]
 pub fn tell_pieces(report: &ruin::PiecesReport) -> bool {
-    PREDICTED_ROOM.with_borrow_mut(|room| {
-        if let Some(room) = room.as_mut().filter(|r| report.of(&r.context)) {
-            room.tell(report);
-        }
-    });
-    LASER_ROOM.with_borrow_mut(|room| {
-        if room.as_ref().is_some_and(|(at, _)| report.of(at)) {
-            *room = None;
-        }
-    });
+    for known in [&PREDICTED_ROOM, &AIMED_ROOM] {
+        known.with_borrow_mut(|room| {
+            if let Some(room) = room {
+                room.tell_own(report);
+            }
+        });
+    }
     TOLD.set(report.clone());
     true
 }
@@ -594,27 +619,28 @@ fn skirt(s: &PitState, next: MoveState, slope: [f32; 3], off: f32) -> MoveState 
     }
 }
 
-/// How a player fits between stones: half as wide as it is among pillars, and
-/// it ducks.
+/// How a player fits between stones: not as wide as it is among pillars (m).
 const SLIM: f32 = 0.34;
-const DUCKED: f32 = 1.5;
+const TALL: f32 = 1.7;
 /// How high a player steps from stone to stone (m): a course of a wall.
 const STONE_STEP: f32 = 0.36;
 
 /// Whether a stone is in the way from one point to another, with the feet at
-/// `z`. A player whom one has caught gets out, but no deeper into it.
+/// `z`. A player whom one has caught gets out, but no deeper into it. Nobody
+/// steps up where the head would meet a stone, but for one that they leave.
 fn stones_block(stones: &Colliders, from: (f32, f32), to: (f32, f32), z: f32) -> bool {
-    let body = [z + STONE_STEP + TOUCH, z + DUCKED];
-    let hits = |(x, y), r| stones.overlaps([x, y], r, body, LAYER_PIECE);
-    let Some(r) = [SLIM, 0.02].into_iter().find(|&r| !hits(from, r)) else {
-        return false;
-    };
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let steps = ((dx * dx + dy * dy).sqrt() / 0.2).ceil().max(1.0) as u32;
-    (1..=steps).any(|i| {
-        let t = i as f32 / steps as f32;
-        hits((from.0 + dx * t, from.1 + dy * t), r)
-    })
+    // The state is on the wire's grid, so what is tested is too.
+    let at = |t: f32| [from.0 + dx * t, from.1 + dy * t].map(|v| arena::snap(POS, v));
+    let [here, there] = [at(0.0), at(1.0)];
+    let step = stones.ground_below(there, z + STONE_STEP + TOUCH, LAYER_PIECE);
+    let head = z + TALL;
+    let up = step.map_or(head, |g| head.max(g.height + TALL));
+    let body = [z + STONE_STEP + TOUCH, up];
+    // Right below a stone no way leads any closer to it.
+    (1..=steps).any(|i| stones.stops(here, at(i as f32 / steps as f32), SLIM, body, LAYER_PIECE))
+        || up > head && stones.overlaps(there, 0.001, [head, up], LAYER_PIECE)
 }
 
 /// Whether the move from `(x0, y0)` to `(x1, y1)` with feet at `z` hits
@@ -833,7 +859,7 @@ pub fn step_among(
             buf = 0;
         }
         // Sweep the head after applying lift so flight also stops under stone.
-        let head = s.z + DUCKED;
+        let head = s.z + TALL;
         let up = [head, head + vz * arena::DT];
         if vz > 0.0 && ramps.overlaps([next.x, next.y], SLIM, up, LAYER_PIECE) {
             vz = 0.0;
@@ -2434,10 +2460,19 @@ pub struct LaserHit {
     pub nz: f32,
 }
 
-thread_local! {
-    // Aiming repeatedly at a tree or a firebreak needs the same immutable
-    // bed, ramps and walls. Keep just the last room, including its seed.
-    static LASER_ROOM: RefCell<Option<(PitRoomContext, Colliders)>> = const { RefCell::new(None) };
+/// Everything in a room that stops a ray, as far as this client knows it.
+fn among_solids<T>(context: PitRoomContext, ask: impl FnOnce(&Colliders) -> T) -> T {
+    AIMED_ROOM.with_borrow_mut(|slot| {
+        if slot.as_ref().is_none_or(|room| room.context != context) {
+            *slot = Some(RoomMovement::aimed(context));
+        }
+        ask(&slot.as_ref().expect("filled above").ground)
+    })
+}
+
+/// [`ruin::lands`] as far as this client knows the room.
+pub fn strike_lands(context: PitRoomContext, strike: ruin::Strike) -> Option<ruin::Landing> {
+    among_solids(context, |solids| ruin::lands(solids, strike))
 }
 
 /// Where a laser goes through a room's walls, obstacles, ramps and floor
@@ -2450,12 +2485,7 @@ pub fn laser_path(shot: &LaserShot) -> Vec<LaserHit> {
         x: shot.room_x,
         y: shot.room_y,
     };
-    LASER_ROOM.with_borrow_mut(|slot| {
-        if slot.as_ref().is_none_or(|(key, _)| *key != room) {
-            *slot = Some((room, RoomMovement::told(room).colliders()));
-        }
-        laser_path_in(shot, &slot.as_ref().expect("filled above").1)
-    })
+    among_solids(room, |solids| laser_path_in(shot, solids))
 }
 
 fn laser_path_in(shot: &LaserShot, colliders: &Colliders) -> Vec<LaserHit> {
@@ -3049,6 +3079,33 @@ mod tests {
     }
 
     #[test]
+    fn who_steps_up_needs_room_ahead_and_above() {
+        let walk = |lintel: [f32; 2]| {
+            let mut stones = Colliders::new();
+            let step = Collider::aabb([0., -1.], [3., 1.], 0.3);
+            stones.push(step.on_layers(LAYER_PIECE));
+            let lintel = Collider::aabb([lintel[0], -1.], [lintel[1], 1.], 2.5);
+            stones.push_with_base(lintel.on_layers(LAYER_PIECE), 1.8);
+            let mut s = PitState {
+                x: -0.35,
+                ..PitState::default()
+            };
+            let input = PitInput {
+                mx: 127,
+                ..PitInput::default()
+            };
+            for _ in 0..30 {
+                s = step_among(s, input, &[], &stones, 0);
+            }
+            s.x
+        };
+        assert!(walk([0.6, 1.]) < 0.6 - SLIM + 0.01, "ahead");
+        assert!(walk([-0.6, 0.2]) < 0.01, "above");
+        // It came out below this one.
+        assert!(walk([-0.6, -0.1]) > 1., "behind");
+    }
+
+    #[test]
     fn equipped_lift_stops_below_stone_and_resumes_when_it_falls() {
         let mut level = Colliders::new();
         let lintel = Collider::aabb([-1., -1.], [1., 1.], 3.).on_layers(LAYER_PIECE);
@@ -3063,9 +3120,9 @@ mod tests {
         };
         for _ in 0..60 {
             s = step_among(s, up, &[], &level, 0);
-            assert!(s.z + DUCKED <= 2.5 + TOUCH, "{s:?}");
+            assert!(s.z + TALL <= 2.5 + TOUCH, "{s:?}");
         }
-        assert!(s.z > 0.8);
+        assert!(s.z + TALL > 2.3);
         level.truncate(0);
         for _ in 0..60 {
             s = step_among(s, up, &[], &level, 0);
