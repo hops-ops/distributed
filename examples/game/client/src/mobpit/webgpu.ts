@@ -1017,7 +1017,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		// Water contacts need the actual interval between these actor samples.
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
-		stones.refresh(view, rendered, now);
+		stones.refresh(view, rendered, now, here);
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
 		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
 		arena.update(stats, me?.dead ?? false);

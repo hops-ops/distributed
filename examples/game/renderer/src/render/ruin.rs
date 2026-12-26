@@ -26,6 +26,8 @@ pub(super) struct News {
     pub rx: i32,
     pub ry: i32,
     damage: Vec<u8>,
+    #[serde(default)]
+    pub city: Vec<u8>,
     loose: Vec<Told>,
 }
 
@@ -51,9 +53,10 @@ impl Told {
 
 impl News {
     /// What a player collides with in this room.
-    pub fn report(&self, seed: u32, plan: &Plan) -> game_sim::mobpit::ruin::PiecesReport {
+    pub fn report(&self, seed: u32, plan: Option<&Plan>) -> game_sim::mobpit::ruin::PiecesReport {
         let mut loose = Vec::new();
         for told in self.loose.iter().filter(|t| t.still) {
+            let Some(plan) = plan else { break };
             if let Some(pieces) = wire::unpack(plan, &told.pieces) {
                 let lies = Loose {
                     at: told.at,
@@ -68,6 +71,7 @@ impl News {
             x: self.rx,
             y: self.ry,
             damage: self.damage.clone(),
+            city: self.city.clone(),
             loose,
         }
     }
@@ -93,6 +97,57 @@ pub(super) enum Flies {
     Chips,
     Sparks,
     Splinters,
+}
+
+/// A single sound member can span several boxes (for instance the treads).
+/// Dust comes from the changed members, never from the initial snapshot.
+pub(super) fn city_blows(
+    ctx: &PitRoomContext,
+    before: &city::Damage,
+    after: &city::Damage,
+) -> Vec<Blow> {
+    let mut blows = Vec::new();
+    let mut seen = HashSet::new();
+    for b in city::buildings(ctx.seed, (ctx.x, ctx.y)) {
+        b.parts(|part, p| {
+            let grade = after.grade(p.member);
+            if grade <= before.grade(p.member) || !seen.insert(p.member) {
+                return;
+            }
+            let [x, y] = b.point((p.x0 + p.x1) * 0.5, (p.y0 + p.y1) * 0.5);
+            let stone = matches!(part, city::Part::Wall { .. });
+            let normal = if stone {
+                let dx = x - b.center[0];
+                let dy = y - b.center[1];
+                let d = dx.hypot(dy).max(0.1);
+                [dx / d, dy / d, 0.1]
+            } else {
+                [0., 0., 1.]
+            };
+            blows.push(Blow {
+                at: [x, y, (p.base + 1.25).min(p.top)],
+                normal,
+                size: if grade < 3 {
+                    0.37
+                } else if stone {
+                    1.9
+                } else {
+                    1.1
+                },
+                flies: if stone {
+                    Flies::Chips
+                } else {
+                    Flies::Splinters
+                },
+                after: if b.standing(after, city::level(p.member)) {
+                    0.
+                } else {
+                    p.base * 0.024
+                },
+            });
+        });
+    }
+    blows
 }
 
 struct Stone {

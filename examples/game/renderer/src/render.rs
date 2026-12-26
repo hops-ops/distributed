@@ -25,8 +25,8 @@ use distributed_game_world::botany::{self, Detail, Root, Season};
 use distributed_game_world::water::coast::Coast;
 use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::{
-    pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain, DOOR_HALF,
-    ROOM_SIZE, WALL_HEIGHT,
+    city, pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain,
+    DOOR_HALF, ROOM_SIZE, WALL_HEIGHT,
 };
 use game_sim::vesper::{Kit, SWORD};
 use serde::Deserialize;
@@ -486,6 +486,7 @@ impl PitRenderer {
                 "x": report.x,
                 "y": report.y,
                 "damage": report.damage,
+                "city": report.city,
                 "loose": report.loose,
             })
             .to_string()
@@ -1079,6 +1080,8 @@ struct RoomChunk {
     foundry: Option<foundry::Foundry>,
     reef: Option<reef::RoomReef>,
     ruin: Option<ruin::Ruin>,
+    city: crate::architecture::city::State,
+    city_grid: Option<Object3D>,
     refresh: bool,
     context: PitRoomContext,
     layout: PitRoomLayout,
@@ -1111,7 +1114,59 @@ struct RoomChunk {
     lods: Vec<LodMesh>,
 }
 
+// The plain grid renderer can batch every box of a street into one draw.
+fn grid_buildings(
+    gpu: &mut GpuApp,
+    root: Object3D,
+    layout: &PitRoomLayout,
+    damage: &city::Damage,
+    material: &Arc<Material>,
+) -> Result<Option<Object3D>, String> {
+    let mesh = crate::architecture::city::boxes(&layout.city, damage);
+    if mesh.positions.is_empty() {
+        return Ok(None);
+    }
+    let uv = vec![0.; mesh.positions.len() / 3 * 2];
+    let mut geometry = mesh_from(mesh.positions, uv, mesh.indices)?;
+    set_colors(&mut geometry, mesh.colors)?;
+    gpu.spawn_with_material(
+        root,
+        Arc::new(geometry),
+        Arc::clone(material),
+        Default::default(),
+    )
+    .map(Some)
+    .map_err(|e| e.to_string())
+}
+
 impl RoomChunk {
+    fn shelter(&self, at: Vector3) -> Option<environment::House> {
+        if self.layout.city.is_empty() {
+            return None;
+        }
+        let ctx = &self.context;
+        for b in city::buildings(ctx.seed, (ctx.x, ctx.y)) {
+            let [x, y] = b.local(at.x as f32, -at.z as f32);
+            if x.abs() >= b.width || y.abs() >= b.depth {
+                continue;
+            }
+            let ceiling = (0..=b.floors)
+                .rev()
+                .find(|&level| b.covered(&self.city.damage, level))?;
+            let height = b.floor(ceiling + 1);
+            if at.y as f32 >= height {
+                return None;
+            }
+            let [x0, y0] = b.point(-b.width, -b.depth);
+            let [x1, y1] = b.point(b.width, b.depth);
+            return Some([
+                [x0.min(x1), -y0.max(y1), x0.max(x1), -y0.min(y1)],
+                [height, 1., 0., 1.],
+            ]);
+        }
+        None
+    }
+
     fn set_drip_sites(&mut self, sites: Vec<crate::drip_sites::Leaf>) {
         if self.drip_sites != sites {
             self.drip_sites = sites;
@@ -1134,6 +1189,9 @@ impl RoomChunk {
                 authored,
             ));
         }
+        if let Some(plan) = &mut self.settlement {
+            plan.city.clone_from(&self.city);
+        }
     }
 
     // A second ring keeps the high-detail environment resident a little
@@ -1149,6 +1207,15 @@ impl RoomChunk {
         let distance = (player.x.abs() - f64::from(HALF))
             .max(0.)
             .hypot((player.z.abs() - f64::from(HALF)).max(0.));
+        if !self.layout.city.is_empty() {
+            // Keep furniture and the deep window reveals through a handoff.
+            // The outer ring needs only the street elevations and rooftops.
+            let near = distance < if self.city.near { 12. } else { 8. };
+            if self.city.near != near {
+                self.city.near = near;
+                self.refresh |= self.landscape.is_some();
+            }
+        }
         if distance > 63. || (self.refresh && !budget.busy) {
             self.refresh = false;
             self.waterfall = None;
@@ -1768,6 +1835,9 @@ impl Inner {
                     .then(|| [(a - x) as f32 * ROOM_SIZE, (y - b) as f32 * ROOM_SIZE])
             }));
         }
+        if old.is_some_and(|(s, _, _)| s != seed) {
+            self.news.clear();
+        }
         self.focus = Some((seed, x, y));
         self.news
             .retain(|(a, b), _| a.abs_diff(x) <= 3 && b.abs_diff(y) <= 3);
@@ -1846,21 +1916,44 @@ impl Inner {
         for news in news {
             let at = (news.rx, news.ry);
             if let Some(room) = self.rooms.get_mut(&at) {
-                if let Some(wall) = &mut room.ruin {
-                    let blows = wall.show(&mut self.gpu, room.root, &stones, &news)?;
-                    if let Some(env) = &mut self.environment {
-                        let ground = |x, y| sample_height(&room.terrain, x, y);
-                        let now = env.time;
-                        env.dust
-                            .raise(&mut self.gpu, room.root, &blows, now, ground)?;
+                let mut blows = if let Some(wall) = &mut room.ruin {
+                    wall.show(&mut self.gpu, room.root, &stones, &news)?
+                } else {
+                    Vec::new()
+                };
+                if !room.layout.city.is_empty() && room.city.damage.bytes() != news.city {
+                    let damage = city::Damage::read(&news.city);
+                    if self.news.contains_key(&at) {
+                        blows.extend(ruin::city_blows(&room.context, &room.city.damage, &damage));
                     }
-                    if self.focus.is_some_and(|(_, x, y)| (x, y) == at) {
-                        let report = news.report(room.context.seed, &wall.plan);
-                        if self.told != report {
-                            self.told.clone_from(&report);
-                            game_sim::mobpit::tell_pieces(&report);
-                            changed = Some(report);
+                    room.city.damage = damage;
+                    if self.environment.is_none() {
+                        if let Some(old) = room.city_grid.take() {
+                            self.gpu.dispose(old).map_err(|e| e.to_string())?;
                         }
+                        room.city_grid = grid_buildings(
+                            &mut self.gpu,
+                            room.root,
+                            &room.layout,
+                            &room.city.damage,
+                            &self.rock,
+                        )?;
+                    } else {
+                        room.refresh |= room.landscape.is_some();
+                    }
+                }
+                if let Some(env) = &mut self.environment {
+                    let ground = |x, y| sample_height(&room.terrain, x, y);
+                    env.dust
+                        .raise(&mut self.gpu, room.root, &blows, env.time, ground)?;
+                }
+                if self.focus.is_some_and(|(_, x, y)| (x, y) == at) {
+                    let report =
+                        news.report(room.context.seed, room.ruin.as_ref().map(|r| &r.plan));
+                    if self.told != report {
+                        self.told.clone_from(&report);
+                        game_sim::mobpit::tell_pieces(&report);
+                        changed = Some(report);
                     }
                 }
             }
@@ -2074,26 +2167,17 @@ impl Inner {
             node.name = "Rock cut".into();
             node.receive_shadow = self.environment.is_some();
         }
+        let city = crate::architecture::city::State {
+            damage: self
+                .news
+                .get(&(x, y))
+                .map(|news| city::Damage::read(&news.city))
+                .unwrap_or_default(),
+            near: false,
+        };
+        let mut city_grid = None;
         if self.environment.is_none() {
-            for p in &layout.city {
-                self.block(
-                    root,
-                    0x956f56,
-                    Pose {
-                        position: Vector3::new(
-                            f64::from(p.x0 + p.x1) * 0.5,
-                            f64::from(p.base + p.top) * 0.5,
-                            f64::from(p.y0 + p.y1) * 0.5,
-                        ),
-                        scale: Vector3::new(
-                            f64::from(p.x1 - p.x0),
-                            f64::from(p.top - p.base),
-                            f64::from(p.y1 - p.y0),
-                        ),
-                        ..Pose::default()
-                    },
-                )?;
-            }
+            city_grid = grid_buildings(&mut self.gpu, root, &layout, &city.damage, &self.rock)?;
             for platform in &layout.platforms {
                 let width = (platform.x1 - platform.x0) as f64;
                 let depth = (platform.y1 - platform.y0) as f64;
@@ -2142,6 +2226,8 @@ impl Inner {
             coast,
             living,
             ruin,
+            city,
+            city_grid,
             waterfall: None,
             foundry: None,
             reef: None,
@@ -3289,18 +3375,7 @@ impl Inner {
                         self.follow.z as f32,
                     ];
                     env.caves = caves_around(&room.context);
-                    // The elevated part of a city building spans its entire
-                    // shop floor. Use that same footprint for shelter and cutaway.
-                    let shop = room
-                        .layout
-                        .city
-                        .iter()
-                        .filter(|p| p.base >= 3.8)
-                        .find(|p| {
-                            (p.x0..p.x1).contains(&(self.follow.x as f32))
-                                && (p.y0..p.y1).contains(&(-self.follow.z as f32))
-                        })
-                        .map(|p| [[p.x0, -p.y1, p.x1, -p.y0], [p.base, 1., 0., 1.]]);
+                    let shop = room.shelter(self.follow);
                     env.house = shop
                         .or_else(|| {
                             self.rooms
@@ -3875,7 +3950,34 @@ impl Inner {
             .map_or(raise, |best| best.0);
         let raise = settled(self.boom_raise, raise, raise > self.boom_raise);
         let offset = if raise > 1e-3 { turned(raise) } else { offset };
-        let scale = clear(offset).max(1.3 / length).min(1.);
+        let mut scale = clear(offset).max(1.3 / length).min(1.);
+        if let Some(room) = self.focus.and_then(|(_, x, y)| self.rooms.get(&(x, y))) {
+            if room.shelter(target).is_some() {
+                // Stay under the ceiling in a shop. Very tight corners and
+                // railings are handled by the sight cutaway in masonry.wgsl.
+                scale = scale.min((3.95 / length).min(1.));
+                for p in &room.layout.city {
+                    if p.base <= target.y as f32
+                        || p.top - p.base > 0.25
+                        || !room.city.damage.stands(p.member)
+                    {
+                        continue;
+                    }
+                    if offset.y > 0. {
+                        let t = (f64::from(p.base) - target.y - 0.26) / offset.y;
+                        if t > scale {
+                            continue;
+                        }
+                        let at = target + offset * t;
+                        if (p.x0..=p.x1).contains(&(at.x as f32))
+                            && (p.y0..=p.y1).contains(&(-at.z as f32))
+                        {
+                            scale = scale.min(t.max(1.65 / length).min(1.));
+                        }
+                    }
+                }
+            }
+        }
         self.boom_raise = raise;
         self.boom_scale = settled(self.boom_scale, scale, scale < self.boom_scale);
         offset * self.boom_scale

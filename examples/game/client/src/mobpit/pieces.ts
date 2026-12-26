@@ -18,12 +18,21 @@ const STILL = 100;
 /** How often a room is told again, which may have been built anew (ms). */
 const AGAIN = 2000;
 
+/** Two bits per member. Missing bytes describe an intact building. */
+export function cityStanding(damage: Uint8Array | undefined, member: number): boolean {
+	return (((damage?.[member >> 2] ?? 0) >> ((member & 3) * 2)) & 3) !== 3;
+}
+
 export function pieces(tell: (report: PiecesReport) => void) {
 	const sent = new Map<string, { text: string; at: number }>();
 	let next = 0;
+	let focus: string | undefined;
 	return {
-		refresh(view: PiecesView, rendered: readonly RenderedEntity[], now: number) {
-			if (now < next) return;
+		refresh(view: PiecesView, rendered: readonly RenderedEntity[], now: number, here: string | undefined) {
+			// An already watched neighbour can become our prediction context.
+			const crossing = focus !== here;
+			focus = here;
+			if (now < next && !crossing) return;
 			const loose = new Map<string, unknown[]>();
 			let moving = false;
 			for (const row of rendered) {
@@ -40,18 +49,18 @@ export function pieces(tell: (report: PiecesReport) => void) {
 				if (row.stale || !isPit(row)) continue;
 				const at = parseRoom(row.zoneId);
 				if (!at) continue;
-				const damage = [...pitFields(row).ruin];
-				const text = JSON.stringify({ rx: at[0], ry: at[1], damage, loose: loose.get(row.zoneId) ?? [] });
+				const { ruin, cityDamage } = pitFields(row);
+				const text = JSON.stringify({ rx: at[0], ry: at[1], damage: [...ruin], city: [...cityDamage], loose: loose.get(row.zoneId) ?? [] });
 				const last = sent.get(row.zoneId);
-				if (last?.text === text && now - last.at < AGAIN) continue;
+				if (!(crossing && row.zoneId === here) && last?.text === text && now - last.at < AGAIN) continue;
 				sent.set(row.zoneId, { text, at: now });
 				news.push(text);
 			}
 			if (news.length === 0) return;
 			const report = view.observePieces('[' + news.join(',') + ']');
 			if (report === undefined) return;
-			const { damage, loose: lying, ...room } = JSON.parse(report);
-			tell({ ...room, damage: Uint8Array.from(damage), loose: Uint8Array.from(lying) });
+			const { damage, city, loose: lying, ...room } = JSON.parse(report);
+			tell({ ...room, damage: Uint8Array.from(damage), city: Uint8Array.from(city ?? []), loose: Uint8Array.from(lying) });
 		}
 	};
 }

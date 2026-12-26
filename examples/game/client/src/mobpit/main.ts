@@ -78,6 +78,7 @@ import {
 	type Ramp,
 	type RoomTerrain
 } from '#mobpit';
+import { cityStanding } from './pieces.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
 import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
@@ -501,7 +502,9 @@ function rampMesh(name: string, r: Ramp): Mesh {
 	return mesh;
 }
 
-type Chunk = { room: Room; node: TransformNode; grid: TransformNode; ground?: Mesh; dressing?: HabitatDressing; near?: boolean; failed?: boolean; biome: number | undefined; seed: number; lods: Lod[] };
+type CityPart = { member: number; instance: ReturnType<Mesh['createInstance']> };
+let toldCity: string | undefined;
+type Chunk = { city: CityPart[]; damage?: Uint8Array; room: Room; node: TransformNode; grid: TransformNode; ground?: Mesh; dressing?: HabitatDressing; near?: boolean; failed?: boolean; biome: number | undefined; seed: number; lods: Lod[] };
 const chunks = new Map<string, Chunk>();
 const preparation = prepareRooms(ROOM_VIEW);
 scene.onDisposeObservable.addOnce(preparation.dispose);
@@ -512,6 +515,7 @@ function createChunk(room: Room): Chunk {
 	const node = new TransformNode(`room-${key}`, scene);
 	const grid = new TransformNode(`${key}-grid`, scene);
 	grid.parent = node;
+	const city: CityPart[] = [];
 	let ground: Mesh | undefined;
 	const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
 	const at = { seed, x: room[0], y: room[1] };
@@ -553,6 +557,7 @@ function createChunk(room: Room): Chunk {
 		for (const [i, p] of layout.city.entries()) {
 			const part = add(templates.platform, `city-${i}`, (p.x0 + p.x1) / 2, (p.y0 + p.y1) / 2, (p.base + p.top) / 2);
 			part.scaling.set(p.x1 - p.x0, p.top - p.base, p.y1 - p.y0);
+			city.push({ member: p.member, instance: part });
 		}
 		// Platforms; a stepping stone (height 0) is a column from the bottom of its hole up to the floor.
 		layout.platforms.forEach((p, i) => {
@@ -624,7 +629,7 @@ function createChunk(room: Room): Chunk {
 	ramps.forEach((r, i) => {
 		rampMesh(`${key}-ramp-${i}`, r).parent = grid;
 	});
-	return { room, node, grid, ground, biome, seed, lods };
+	return { room, node, grid, ground, biome, seed, lods, city };
 }
 
 /** Keep the rooms within `ROOM_VIEW` of the origin built and placed. */
@@ -1411,7 +1416,22 @@ stage.onFrame((now, dtMs) => {
 	let culled = 0;
 	for (const entity of rendered) {
 		if (isPit(entity)) {
-			if (entity.zoneId === here) stats = pitFields(entity);
+			const fields = pitFields(entity);
+			if (entity.zoneId === here) stats = fields;
+			const chunk = chunks.get(entity.zoneId);
+			if (chunk?.city.length && !entity.stale) {
+				const city = fields.cityDamage;
+				const changed = chunk.damage?.length !== city.length || city.some((v, i) => chunk.damage![i] !== v);
+				if (changed) {
+					chunk.damage = city.slice();
+					for (const { member, instance } of chunk.city) instance.setEnabled(cityStanding(city, member));
+				}
+				if (here === entity.zoneId && (changed || toldCity !== here)) {
+					const [x, y] = chunk.room;
+					pit.pures.tellPieces({ seed: chunk.seed, x, y, damage: fields.ruin, city, loose: new Uint8Array() });
+					toldCity = here;
+				}
+			}
 			continue;
 		}
 		// Pillars are static: every room's are drawn with its chunk. An

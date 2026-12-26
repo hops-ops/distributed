@@ -11,9 +11,11 @@ import {
 	mobFields,
 	playerFields,
 	pitFields,
+	type CitySolid,
 	type Platform,
 	type Ramp
 } from '#mobpit';
+import { cityStanding } from './pieces.ts';
 import { host } from './host.ts';
 import { surveyableRoom } from './map-topography.ts';
 import { mapView } from './map-view.ts';
@@ -213,6 +215,8 @@ export function createMobPitPanels(options: {
 	type MiniDot = { wx: number; wy: number; kind: 'me' | 'player' | 'mob'; tier: number; face: number; dead: boolean };
 	const miniDots: MiniDot[] = [];
 	let miniMe: MiniDot | undefined;
+	let elevation = 0;
+	const damage = new Map<string, Uint8Array>();
 	type Box = { x0: number; y0: number; x1: number; y1: number };
 	type MiniLayout = {
 		biome: number;
@@ -220,7 +224,7 @@ export function createMobPitPanels(options: {
 		ramps: readonly Ramp[];
 		holes: readonly Box[];
 		platforms: readonly Platform[];
-		city: readonly Box[];
+		city: readonly CitySolid[];
 		open: number;
 	};
 	const roomLayouts = new Map<string, MiniLayout>();
@@ -236,7 +240,7 @@ export function createMobPitPanels(options: {
 				ramps: room.ramps,
 				holes: room.holes,
 				platforms: room.platforms,
-				city: room.city.filter(p => p.base === 0),
+				city: room.city,
 				open: room.open
 			};
 			if (roomLayouts.size > 400) roomLayouts.clear();
@@ -326,7 +330,11 @@ export function createMobPitPanels(options: {
 						ctx.fillStyle = fill;
 						ctx.fillRect(ax, ay, (b.x1 - b.x0) * s, (b.y1 - b.y0) * s);
 					};
-					for (const c of layout.city) box(c, '#f7d698');
+					const slice = zone === pit.room() ? elevation + 0.52 : 0.52;
+					const broken = damage.get(zone);
+					for (const c of layout.city) {
+						if (c.base <= slice && c.top > slice && cityStanding(broken, c.member)) box(c, '#f7d698');
+					}
 					for (const h of layout.holes) box(h, '#000000ee');
 					for (const p of layout.platforms) box(p, p.height > 0 ? '#b8a88caa' : '#8c7f6acc');
 				}
@@ -622,13 +630,16 @@ export function createMobPitPanels(options: {
 		const pending = fields?.pending ?? 0;
 		const tickMs = fields?.tickMs ?? 0;
 		miniDots.length = 0;
+		damage.clear();
 		for (const entity of rendered) {
 			if (entity.stale) continue;
 			const room = parseRoom(entity.zoneId);
 			if (room === undefined) continue;
 			const wx = room[0] * ROOM_SIZE;
 			const wy = room[1] * ROOM_SIZE;
-			if (isMob(entity)) {
+			if (isPit(entity)) {
+				damage.set(entity.zoneId, pitFields(entity).cityDamage);
+			} else if (isMob(entity)) {
 				const m = mobFields(entity);
 				miniDots.push({ wx: wx + m.x, wy: wy + m.y, kind: 'mob', tier: m.tier || 1, face: m.face, dead: false });
 			} else if (isPlayer(entity)) {
@@ -637,8 +648,10 @@ export function createMobPitPanels(options: {
 					entity.predicted ||
 					(authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);
 				const dot: MiniDot = { wx: wx + p.x, wy: wy + p.y, kind: mine ? 'me' : 'player', tier: 0, face: p.face, dead: p.dead };
-				if (mine) miniMe = dot;
-				else miniDots.push(dot);
+				if (mine) {
+					miniMe = dot;
+					elevation = p.z;
+				} else miniDots.push(dot);
 			}
 		}
 		const compact = options.compact?.() ?? false;

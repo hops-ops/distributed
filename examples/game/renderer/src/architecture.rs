@@ -560,6 +560,7 @@ fn finish_parts(
 }
 
 pub(crate) struct SettlementPlan {
+    pub(crate) city: city::State,
     recipes: Vec<Recipe>,
     pub(crate) roads: RoadNetwork,
     pub(crate) authored: bool,
@@ -621,6 +622,7 @@ pub(crate) fn settlement_plan(
         recipes = preview;
     }
     SettlementPlan {
+        city: city::State::default(),
         recipes,
         roads,
         authored: authored_style,
@@ -720,7 +722,7 @@ fn assemble(
         }
     }
     if layout.pattern == game_sim::mobpit::city::CITY {
-        city::build(&mut mesh, ctx, record_finish);
+        city::build(&mut mesh, ctx, &plan.city, record_finish);
         return (mesh, Dressing::default());
     }
     let visual_region = region(layout.biome);
