@@ -2,8 +2,11 @@
 // place where a piece was built, so it stays on it when it falls. The colour of
 // a corner holds a number of the piece, how near an edge it is, how much its
 // built face looks up or -1 inside of a house, and how fresh it broke.
+@group(1) @binding(1) var s6k_atlas:texture_2d_array<f32>;
+@group(1) @binding(2) var s6k_atlas_smp:sampler;
 var<private> face:vec3<f32>;
 var<private> rough:f32;
+var<private> s6k_wall_tilt:vec3<f32>;
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 // Oak, `q.x` along its grain: colour, and how high it stands. A trunk is made of
 // rings around its heart, and what one sees of a timber is a cut through them.
@@ -111,11 +114,30 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     rough=mix(rough,.95,moss);
     color*=1.-.38*settled.y;
     rough=mix(rough,.42,.75*settled.y);
-    let n=normalize(normalize(s.normal)+(u.view*vec4(tilt,0.)).xyz);
+    var n=normalize(normalize(s.normal)+(u.view*vec4(tilt,0.)).xyz);
+    s6k_wall_tilt=vec3(0.);
+    // Built-space UVs stay glued to a stone after it cracks or falls.
+    // Sample in uniform control flow; the enable flag only mixes.
+    let uv=built.xy*.55+built.zz*.18;
+    let alb=textureSample(s6k_atlas,s6k_atlas_smp,uv,12);
+    let nrm=textureSample(s6k_atlas,s6k_atlas_smp,uv,13);
+    let dressed=mix(s6k_srgb(alb.rgb),color,.22);
+    // The atlas supplies quarried stone. Preserve the beam grain, broken
+    // oak and pale mortar of the destructible cottage.
+    let on=select(0.,u.custom[0].x,kind==0 || kind==1);
+    color=mix(color,dressed*(.78+.22*nrm.b),.86*(1.-.35*fresh)*on);
+    rough=mix(rough,clamp(alb.a,.34,.94),.8*on);
+    s6k_wall_tilt=vec3(nrm.xy*2.-1.,0.)*on;
+    n=normalize(n+(u.view*vec4(s6k_wall_tilt,0.)).xyz*.7);
     face=stone_face(n,s.view_position,relief,1.);
     let snow=settled.x*smoothstep(.35,.80,s.local_normal.y+.12*grit);
     rough=mix(rough,.80,snow);
     return vec4(mix(color,vec3(.79,.87,.95),.94*snow),1.);
+}
+fn s6k_srgb(c:vec3<f32>)->vec3<f32>{
+    let lo=c/12.92;
+    let hi=pow((c+vec3(.055))/1.055,vec3(2.4));
+    return select(hi,lo,c<=vec3(.04045));
 }
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
