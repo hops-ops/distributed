@@ -391,6 +391,20 @@ pub(super) struct SavedRuin {
     /// The loose pieces, as [`wire::pack_loose`], the gaps in each, and
     /// whether it moves.
     loose: Vec<(String, Vec<[u16; 2]>, bool)>,
+    /// Only for the pieces marked moving, in the same order. A room can
+    /// sleep just as the ground under a pile gives way. Keep the old loose
+    /// records readable and leave settled snapshots the same size.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    motion: Vec<SavedMotion>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SavedMotion {
+    speed: V3,
+    spin: V3,
+    steps: u32,
+    spot: (V3, [f32; 4], u32),
+    jolt: f32,
 }
 
 fn hex(data: &[u8]) -> String {
@@ -437,6 +451,18 @@ impl Ruin {
         SavedRuin {
             standing: hex(&self.damage),
             parted: self.standing.parted.clone(),
+            motion: self
+                .loose
+                .values()
+                .filter(|r| r.moving > 0)
+                .map(|r| SavedMotion {
+                    speed: r.speed,
+                    spin: r.spin,
+                    steps: r.moving,
+                    spot: r.spot,
+                    jolt: r.jolt,
+                })
+                .collect(),
             loose: self
                 .loose
                 .values()
@@ -453,12 +479,25 @@ impl Ruin {
         self.damage = unhex(&saved.standing);
         let standing = wire::unpack_damage(&self.plan, &self.damage);
         self.standing = joined(&self.plan, standing, saved.parted);
+        let mut motion = saved.motion.into_iter();
         for (data, parted, moves) in saved.loose {
+            let flight = if moves { motion.next() } else { None };
             for lies in wire::unpack_loose(&self.plan, &unhex(&data)) {
                 let cluster = joined(&self.plan, lies.pieces, parted.clone());
                 let mut rubble = Rubble::new(&self.plan, cluster, [0.; 3], [0.; 3]);
                 (rubble.at, rubble.turn) = (lies.at, lies.turn);
-                rubble.moving = moves.into();
+                if let Some(m) = &flight {
+                    rubble.speed = m.speed;
+                    rubble.spin = m.spin;
+                    rubble.moving = m.steps;
+                    rubble.spot = m.spot;
+                    rubble.jolt = m.jolt;
+                } else {
+                    // Legacy snapshots know only the pose. Measure further
+                    // movement from there.
+                    rubble.moving = moves.into();
+                    rubble.spot = (lies.at, lies.turn, 0);
+                }
                 self.add(rubble);
             }
         }
@@ -1380,6 +1419,22 @@ mod tests {
         let mut pieces = ruin.loose.values();
         assert_ne!(pieces.next().unwrap().moving, 0);
         assert_eq!(pieces.next().unwrap().moving, 0);
+        for _ in 0..4 {
+            ruin.advance(&after, &[]);
+        }
+        let falling = ruin.loose.values().next().unwrap();
+        assert!(falling.speed[2] < -0.5);
+        let mut woke = Ruin::new(&ruin.plan);
+        let saved = ruin.save();
+        assert_eq!(saved.motion.len(), 1);
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        woke.restore(serde_json::from_slice(&bytes).unwrap());
+        let resumed = woke.loose.values().next().unwrap();
+        assert_eq!(resumed.speed, falling.speed);
+        assert_eq!(resumed.spin, falling.spin);
+        assert_eq!(resumed.moving, falling.moving);
+        assert_eq!(resumed.spot, falling.spot);
+        let mut ruin = woke;
         for _ in 0..450 {
             ruin.advance(&after, &[]);
             if !ruin.restless() {
