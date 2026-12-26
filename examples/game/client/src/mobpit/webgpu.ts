@@ -143,7 +143,12 @@ function showStatus(message: string): void {
 
 // WebGPU types aren't in the DOM library used by this client. The configured
 // canvas exposes the actual device that wgpu created, without requesting another.
-type RendererDevice = EventTarget & { lost: Promise<{ message: string }>; destroy(): void };
+type RendererDevice = EventTarget & {
+	adapterInfo?: { isFallbackAdapter?: boolean };
+	queue: { onSubmittedWorkDone(): Promise<void> };
+	lost: Promise<{ message: string }>;
+	destroy(): void;
+};
 type RendererContext = { getConfiguration?(): { device: RendererDevice } | null; unconfigure(): void };
 const inputEvents = new AbortController();
 let activeContext: RendererContext | undefined;
@@ -719,8 +724,16 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	let last = performance.now();
 	let lastTriangleSample = 0;
+	let pendingFrame: RendererDevice | undefined;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
+		// A software adapter can stall the main thread if we keep submitting
+		// while it is still drawing. Keep sampling controls at the network
+		// rate, but measure render time from the last frame we actually drew.
+		if (pendingFrame && pendingFrame === activeDevice) {
+			commandFrames.update(now, sendCommandFrame);
+			return;
+		}
 		const elapsedMs = Math.max(0, now - last);
 		const dt = Math.min(elapsedMs, 50) / 1000;
 		last = now;
@@ -928,6 +941,16 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		);
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
+		const device = activeDevice;
+		if (device?.adapterInfo?.isFallbackAdapter) {
+			pendingFrame = device;
+			const release = () => {
+				if (pendingFrame === device) pendingFrame = undefined;
+			};
+			// Device loss is handled by observeRenderer. A completion from an
+			// old device must leave the replacement's frame alone.
+			void device.queue.onSubmittedWorkDone().then(release, release);
+		}
 		if (arrival?.status === 'pending') {
 			pit.reportArrivalFrame({
 				attempt: arrival.id,
