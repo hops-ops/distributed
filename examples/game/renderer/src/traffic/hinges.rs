@@ -39,11 +39,15 @@ impl Opening {
         }
     }
     pub fn cottage(plan: &Plan) -> Option<Self> {
-        plan.halls.first()?;
+        // Cottage dimensions are in stone cells. Assembled plans are in mm.
+        let floor = plan.halls.first()?.from[2];
+        if floor != cottage::FLOOR * (CELL * 1e3) as i16 {
+            return None;
+        }
         let sill = plan
             .seats
             .iter()
-            .find(|s| s.at[1..] == [0, 0] && s.size[2] == cottage::FLOOR)?;
+            .find(|s| s.at[1..] == [0, 0] && s.size[2] == floor)?;
         let x = f32::from(sill.at[0]) + 0.5 * f32::from(sill.size[0]);
         let y = f32::from(sill.size[1]) * 0.5;
         let (lintel, cap) = plan
@@ -54,21 +58,18 @@ impl Opening {
                 let contains = |i: usize, p: f32| {
                     f32::from(s.at[i]) <= p && p < f32::from(s.at[i]) + f32::from(s.size[i])
                 };
-                s.frame == sill.frame
-                    && s.at[2] > cottage::FLOOR
-                    && contains(0, x)
-                    && contains(1, y)
+                s.frame == sill.frame && s.at[2] > floor && contains(0, x) && contains(1, y)
             })
             .min_by_key(|(_, s)| s.at[2])?;
         let plane = &plan.frames[usize::from(sill.frame)];
-        let at = |y: f32| plane.place([x * CELL, y, f32::from(cottage::FLOOR) * CELL]);
-        let centre = at(y * CELL);
-        let next = at(y * CELL + 1.);
+        let at = |y: f32| plane.place([x * 0.001, y, f32::from(floor) * 0.001]);
+        let centre = at(y * 0.001);
+        let next = at(y * 0.001 + 1.);
         Some(Self {
             centre,
             inward: [next[0] - centre[0], next[1] - centre[1]],
-            half: f32::from(sill.size[0]) * CELL * 0.5,
-            height: f32::from(cap.at[2] - cottage::FLOOR) * CELL,
+            half: f32::from(sill.size[0]) * 0.0005,
+            height: f32::from(cap.at[2] - floor) * 0.001,
             lintel,
         })
     }
@@ -239,7 +240,7 @@ mod tests {
         let movement = game_sim::mobpit::RoomMovement::new(ctx);
         let mut hinges = Hinges::new(&ctx, &Damage::default()).with_cottage(movement.ruin());
         let o = hinges.cottage.unwrap();
-        assert_eq!(movement.ruin().unwrap().seats[o.lintel].at[2], 31);
+        assert_eq!(movement.ruin().unwrap().seats[o.lintel].at[2], 2170);
         assert!((o.half - 0.665).abs() < 0.001 && (o.height - 2.03).abs() < 0.001);
         let [x, y, height] = o.centre;
         let visitor = Visitor {
