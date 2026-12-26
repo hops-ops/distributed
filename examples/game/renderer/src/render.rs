@@ -51,6 +51,7 @@ mod grass;
 mod grotto;
 mod growth;
 mod look;
+mod synth6k;
 use crate::habitat::focus as close_plants;
 mod life;
 mod lightning;
@@ -608,6 +609,56 @@ impl PitRenderer {
         } = &mut *inner;
         let env = environment.as_mut().ok_or("habitats not active")?;
         env.finishes.apply(gpu, rooms, tag, side, data)
+    }
+
+    /// Device texture format the Synth-6K baker must emit: bc7, astc or rgba8.
+    #[wasm_bindgen(js_name = synth6kFormat)]
+    pub fn synth6k_format(&self) -> String {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .map(|env| env.synth6k_format().to_string())
+            .unwrap_or_else(|| "rgba8".into())
+    }
+
+    /// Upload packed Synth-6K maps baked for [`Self::synth6k_format`].
+    #[wasm_bindgen(js_name = setSynth6k)]
+    pub fn set_synth6k(&self, data: &[u8]) -> Result<(), String> {
+        let mut inner = self.inner.borrow_mut();
+        let Inner {
+            gpu,
+            environment,
+            rooms,
+            ..
+        } = &mut *inner;
+        let env = environment.as_mut().ok_or("habitats not active")?;
+        env.apply_synth6k(gpu, data)?;
+        Inner::refresh_synth6k_materials(gpu, env, rooms)
+    }
+
+    #[wasm_bindgen(js_name = setSynth6kEnabled)]
+    pub fn set_synth6k_enabled(&self, on: bool) -> Result<(), String> {
+        let mut inner = self.inner.borrow_mut();
+        let Inner {
+            gpu,
+            environment,
+            rooms,
+            ..
+        } = &mut *inner;
+        let env = environment.as_mut().ok_or("habitats not active")?;
+        env.set_synth6k_enabled(on);
+        Inner::refresh_synth6k_materials(gpu, env, rooms)
+    }
+
+    #[wasm_bindgen(js_name = synth6kStats)]
+    pub fn synth6k_stats(&self) -> String {
+        self.inner
+            .borrow()
+            .environment
+            .as_ref()
+            .map(|env| env.synth6k_stats())
+            .unwrap_or_else(|| "{\"format\":\"fallback\",\"enabled\":false}".into())
     }
 
     #[wasm_bindgen(js_name = surfaceStats)]
@@ -1815,6 +1866,46 @@ impl Inner {
         }
     }
 
+    fn refresh_synth6k_materials(
+        gpu: &mut GpuApp,
+        env: &environment::Environment,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+    ) -> Result<(), String> {
+        fn walk(
+            gpu: &mut GpuApp,
+            node: Object3D,
+            ground: &Arc<Material>,
+            stones: &Arc<Material>,
+        ) -> Result<(), String> {
+            let children = gpu
+                .scene()
+                .get(node)
+                .map_err(|e| e.to_string())?
+                .children()
+                .to_vec();
+            {
+                let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+                if item.name == "Terrain" {
+                    if let NodeKind::Mesh(mesh) = &mut item.kind {
+                        mesh.materials[0] = Arc::clone(ground);
+                    }
+                } else if item.name == "Stones" {
+                    if let NodeKind::Mesh(mesh) = &mut item.kind {
+                        mesh.materials[0] = Arc::clone(stones);
+                    }
+                }
+            }
+            for child in children {
+                walk(gpu, child, ground, stones)?;
+            }
+            Ok(())
+        }
+        for room in rooms.values() {
+            walk(gpu, room.root, &env.ground, &env.stones)?;
+        }
+        Ok(())
+    }
+
     /// Show how the walls of some rooms are now. Returns what the hero
     /// collides with, where that changed.
     fn observe_pieces(
@@ -1896,6 +1987,9 @@ impl Inner {
                 .scene_mut()
                 .get_mut(ground_node)
                 .map_err(|e| e.to_string())?;
+            if self.environment.is_some() {
+                node.name = "Terrain".into();
+            }
             node.receive_shadow = self.environment.is_some();
             // Crags and the rock around a cave stand in the sun's way.
             node.cast_shadow = self.environment.is_some()

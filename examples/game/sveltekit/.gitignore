@@ -6,3 +6,4 @@ build/
 src/lib/generated/
 
 static/mobpit-renderer/
+static/synth6k/

@@ -35,6 +35,7 @@ import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
+import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
@@ -478,6 +479,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	credits.style.color = 'inherit';
 	hud.root.append(credits);
 	const field = habitats && !host ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds()) : undefined;
+	if (habitats && params.get('s6k') !== '0') {
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));
+		});
+	}
 	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
@@ -1098,6 +1104,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		rooms: panels.rooms,
 		boards: panels.boards,
 		get renderer() { return activeView; },
+		synth6k: () => synth6kTelemetry(),
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
 		async remountRenderer() {
@@ -1124,6 +1131,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				observeRenderer();
 				avatarsReady = loadAvatars(view);
 				living?.invalidate();
+				if (habitats && params.get('s6k') !== '0') {
+					requestAnimationFrame(() => {
+						requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));
+					});
+				}
 			} catch (error) {
 				recover(error);
 				throw error;
