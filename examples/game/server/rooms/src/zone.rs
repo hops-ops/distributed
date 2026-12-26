@@ -2690,6 +2690,7 @@ impl MobPit {
         }
     }
 
+    /// What got through a player's guard reaches them.
     fn hurt_player(&mut self, ctx: &mut Ctx<'_, Self>, id: PlayerId, damage: i32, sector: usize) {
         let Some(p) = self.players.get_mut(&id) else {
             return;
@@ -3746,9 +3747,12 @@ impl MobPit {
             match fall.on {
                 ruin::Who::Player(id) => {
                     if let Some(p) = self.players.get_mut(&id) {
-                        let damage = p.defend(fall.from, fall.damage).damage;
-                        let sector = game_sim::vesper::condition::Body::sector(p.face, fall.from);
-                        self.hurt_player(ctx, id, damage, sector);
+                        let hit = p.defend(fall.from, fall.damage);
+                        if hit.damage > 0 || hit.blocked || hit.parried {
+                            let sector =
+                                game_sim::vesper::condition::Body::sector(p.face, fall.from);
+                            self.hurt_player(ctx, id, hit.damage, sector);
+                        }
                     }
                 }
                 ruin::Who::Mob(i) if self.mobs[i].state != MobState::Dead => {

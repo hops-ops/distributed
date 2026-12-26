@@ -8,9 +8,7 @@ use distributed_game_three::{
     },
     wgpu,
 };
-use distributed_game_world::masonry::{
-    center, corner, moved, wire, Frame, Loose, Material::Oak, Piece, Plan, V3,
-};
+use distributed_game_world::masonry::{center, moved, wire, Frame, Hall, Loose, Piece, Plan, V3};
 
 /// How many loose stones are drawn as one.
 const BATCH: usize = 32;
@@ -240,6 +238,10 @@ struct Part {
 
 pub(super) struct Ruin {
     pub plan: Plan,
+    /// For each seat those that touch it.
+    beside: Vec<Vec<u16>>,
+    /// For each hall how much is left of what keeps it dry.
+    dry: Vec<f32>,
     pub damage: Vec<u8>,
     standing: Vec<Piece>,
     parts: Vec<Part>,
@@ -264,6 +266,7 @@ fn mesh(skin: Skin, extra: &[Extra]) -> Result<Arc<BufferGeometry>, String> {
     for (name, data, width) in [
         ("normal", skin.normals, 3),
         ("uv1", skin.uv1, 2),
+        ("uv2", skin.uv2, 2),
         ("color", skin.colors, 4),
     ]
     .into_iter()
@@ -332,6 +335,8 @@ impl Ruin {
             ground: ground.map(|b| b.map(|[x, y, _]| [x, y])).collect(),
             parts: stones::parts(&plan).into_iter().map(part).collect(),
             standing,
+            beside: plan.neighbours(),
+            dry: vec![1.; plan.halls.len()],
             plan,
             far: true,
             damage: Vec::new(),
@@ -362,25 +367,32 @@ impl Ruin {
         let far = away > if self.far { FAR - BACK } else { FAR };
         if far != self.far {
             self.far = far;
-            for part in &mut self.parts {
+            // What is dressed looks the same from there.
+            for part in self.parts.iter_mut().filter(|p| p.place.0 != u16::MAX) {
                 part.stale = true;
             }
         }
         for part in self.parts.iter_mut().filter(|p| p.stale).take(2) {
             drop_node(gpu, &mut part.node)?;
-            let skin = Skin::part(&self.plan, &self.standing, part.place, self.far);
+            let skin = Skin::part(
+                &self.plan,
+                &self.beside,
+                &self.standing,
+                part.place,
+                self.far,
+            );
             part.node = put(gpu, parent, material, skin, &[])?;
             part.stale = false;
         }
         Ok(())
     }
 
-    /// Whether it is oak that is at a point of the room.
-    pub fn oak(&self, at: V3) -> bool {
+    /// Whether it is wood that is at a point of the room.
+    pub fn wood(&self, at: V3) -> bool {
         let there = |piece: &Piece, at: V3| {
             let at = self.plan.frame(piece).find(at);
             let [lo, hi] = piece.bounds(&self.plan);
-            self.plan.seats[usize::from(piece.seat)].material == Oak
+            piece.seat(&self.plan).material.is_wood()
                 && (0..3).all(|k| (lo[k] - 0.03..hi[k] + 0.03).contains(&at[k]))
         };
         let lies = |stone: &Stone| {
@@ -412,29 +424,21 @@ impl Ruin {
         })
     }
 
-    /// The room inside and how much of its roof is left, for climate.wgsl, from
-    /// the middle of a room that lies so far away.
+    /// The hall closest to the middle of a room that lies so far away, for
+    /// climate.wgsl.
     pub fn house(&self, away: [f32; 2]) -> Option<environment::House> {
-        let ends = self
-            .plan
-            .inside?
-            .map(|c| self.plan.frames[0].place(corner(c)));
-        let x = ends.map(|p| p[0] + away[0]);
-        let z = ends.map(|p| -p[1] + away[1]);
-        let roof = |p: &&Piece| self.plan.seats[usize::from(p.seat)].is_board();
-        let boards = self.standing.iter().filter(roof);
-        let left: usize = boards.map(|p| p.cells.count()).sum();
-        let all = self.plan.seats.iter().filter(|s| s.is_board());
-        let all: usize = all.map(|s| s.volume()).sum();
-        Some([
-            [
-                x[0].min(x[1]),
-                z[0].min(z[1]),
-                x[0].max(x[1]),
-                z[0].max(z[1]),
-            ],
-            [ends[1][2], left as f32 / all.max(1) as f32, ends[0][2], 0.],
-        ])
+        let frame = &self.plan.frames[0];
+        let halls = self.plan.halls.iter().zip(&self.dry).map(|(hall, dry)| {
+            let [from, to] =
+                [hall.from, hall.to].map(|p| frame.place(p.map(|v| f32::from(v) * 1e-3)));
+            let x = [from[0] + away[0], to[0] + away[0]];
+            let z = [away[1] - from[1], away[1] - to[1]];
+            let [w, e] = [x[0].min(x[1]), x[0].max(x[1])];
+            let [n, s] = [z[0].min(z[1]), z[0].max(z[1])];
+            let far = w.max(-e).max(0.).hypot(n.max(-s).max(0.));
+            (far, [[w, n, e, s], [to[2], *dry, from[2], hall.pitch]])
+        });
+        halls.min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1)
     }
 
     /// Whether something this wide would grow into the wall as it was built.
@@ -479,6 +483,11 @@ impl Ruin {
             };
             let mut changed = differs(&before, &self.standing);
             changed.extend(differs(&self.standing, &before));
+            // What was behind them shows now.
+            let behind: Vec<_> = changed.iter().flat_map(|&s| &self.beside[s]).collect();
+            changed.extend(behind.into_iter().map(|&s| usize::from(s)));
+            changed.sort_unstable();
+            changed.dedup();
             for piece in before.iter().filter(|p| !self.standing.contains(p)) {
                 // Chipped where it stands, or out of its seat.
                 let mut lost = *piece;
@@ -494,8 +503,9 @@ impl Ruin {
                     });
                 }
             }
+            self.dry = dry(plan, &self.standing);
             for part in &mut self.parts {
-                let shows = |&seat: &usize| stones::shows_in(&plan.seats[seat], part.place);
+                let shows = |&seat: &usize| stones::shows_in(plan, &plan.seats[seat], part.place);
                 part.stale |= changed.iter().any(shows);
             }
         }
@@ -571,6 +581,26 @@ impl Ruin {
         }
         Ok(blows)
     }
+}
+
+/// For each hall how much is left of what was built above its ceiling.
+fn dry(plan: &Plan, standing: &[Piece]) -> Vec<f32> {
+    let share = |hall: &Hall| {
+        let ends =
+            [hall.from, hall.to].map(|p| plan.frames[0].place(p.map(|v| f32::from(v) * 1e-3)));
+        let above = |p: &Piece| {
+            let [lo, hi] = plan.box_of(p.seat(plan));
+            let over =
+                |k: usize| lo[k] < ends[0][k].max(ends[1][k]) && hi[k] > ends[0][k].min(ends[1][k]);
+            hi[2] > ends[1][2] && over(0) && over(1)
+        };
+        let left = standing.iter().filter(|p| above(p));
+        let left: f32 = left.map(|p| p.mass(plan)).sum();
+        let whole = (0..plan.seats.len() as u16).map(|s| plan.whole(s));
+        let all: f32 = whole.filter(above).map(|p| p.mass(plan)).sum();
+        left / all.max(1.)
+    };
+    plan.halls.iter().map(share).collect()
 }
 
 /// The most puffs of dust at a time.
@@ -697,6 +727,14 @@ pub(super) async fn material(
         include_str!("stone.wgsl"),
         include_str!("sight.wgsl"),
         include_str!("ruin/stones.wgsl"),
+        include_str!("ruin/rubble.wgsl"),
+        include_str!("ruin/ashlar.wgsl"),
+        include_str!("ruin/polished.wgsl"),
+        include_str!("ruin/brick.wgsl"),
+        include_str!("ruin/lumber.wgsl"),
+        include_str!("ruin/lining.wgsl"),
+        include_str!("ruin/roofing.wgsl"),
+        include_str!("ruin/glazing.wgsl"),
     ]
     .join("\n");
     let program = ShaderProgram::with_surface_texture_types(

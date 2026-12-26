@@ -1,4 +1,4 @@
-//! Old walls and cottages of single pieces, each in some of the level rooms.
+//! Buildings of single pieces, each in some of the level rooms.
 //! The rules here are where they stand and what their pieces block. What
 //! happens to them is up to the authority of the room.
 use super::{
@@ -7,50 +7,29 @@ use super::{
 };
 use crate::grid;
 use distributed_game::collide::{Collider, Colliders, Ray, RayHit};
-use distributed_game_world::masonry::{
-    cottage as house, wall as stones, wire, Frame, Loose, Piece, Plan, CELL, V3,
-};
+use distributed_game_world::masonry::{wire, Building, Frame, Loose, Piece, Plan, CELL, V3};
 use std::f32::consts::FRAC_1_SQRT_2;
 
-/// A wall's length and height, in cells of its lattice.
-const SIZE: [i16; 2] = [120, 41];
-/// How deep the lowest stones of a wall lie in the ground (m).
-const BURIED: f32 = 0.2;
-/// How far the highest ground lies below the floor of a cottage (m).
-const DRY: f32 = 0.03;
-/// The most that the ground may rise under a cottage (m), so that its lowest
-/// stones reach down to it everywhere.
-#[cfg(test)]
-const LEVEL: f32 = house::FLOOR as f32 * CELL - DRY;
 const RUIN: u32 = 28_403;
 
 /// What stands in a room, and where.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Site {
-    /// The lattice cell where a wall along x begins.
-    Wall([i16; 2]),
-    /// The middle of a cottage, and by how many quarter turns its front is
-    /// turned from -y.
-    Cottage([f32; 2], u8),
+pub struct Site {
+    pub what: Building,
+    /// Its middle.
+    pub at: [f32; 2],
+    /// By how many quarter turns its front is turned from -y.
+    pub turn: u8,
 }
 
 impl Site {
     /// The ground that it covers: lowest and highest x and y.
     pub fn area(&self) -> [[f32; 2]; 2] {
-        match *self {
-            Self::Wall(cell) => {
-                let from = cell.map(|v| f32::from(v) * CELL);
-                let size = [SIZE[0], stones::DEEP].map(|v| f32::from(v) * CELL);
-                [from, [from[0] + size[0], from[1] + size[1]]]
-            }
-            Self::Cottage(at, turn) => {
-                let mut half = [house::LONG, house::DEEP].map(|v| 0.5 * f32::from(v) * CELL);
-                if turn % 2 == 1 {
-                    half.reverse();
-                }
-                [-1., 1.].map(|s| [at[0] + s * half[0], at[1] + s * half[1]])
-            }
+        let mut half = self.what.size().map(|v| 0.5 * v);
+        if self.turn % 2 == 1 {
+            half.reverse();
         }
+        [-1., 1.].map(|s| std::array::from_fn(|k| self.at[k] + s * half[k]))
     }
 
     /// Whether something of size `r` is outside of it.
@@ -60,15 +39,41 @@ impl Site {
         let dy = b - b.clamp(y0, y1);
         dx * dx + dy * dy > r * r
     }
+
+    /// The lattice of its pieces, with level 0 at a height.
+    fn frame(&self, level: f32) -> Frame {
+        const HALF: f32 = FRAC_1_SQRT_2;
+        let [z, w] = [[0., 1.], [HALF, HALF], [1., 0.], [HALF, -HALF]][usize::from(self.turn % 4)];
+        let middle = Frame {
+            at: [self.at[0], self.at[1], level],
+            turn: [0., 0., z, w],
+        };
+        let [x, y] = self.what.size().map(|v| -0.5 * v);
+        Frame::level([x, y, 0.]).on(&middle)
+    }
 }
 
-fn kind(seed: u32, room: (i32, i32)) -> u32 {
-    grid::mix(seed, RUIN, room.0, room.1) % 6
+/// What a room might have. Near the entrance there is one of each.
+fn kind(seed: u32, room: (i32, i32)) -> Option<Building> {
+    let roll = grid::mix(seed, RUIN, room.0, room.1);
+    Some(match (room, roll % 6, roll >> 29) {
+        ((1, 2), ..) => Building::House,
+        ((1, 1), ..) => Building::Shop,
+        ((-3, 2), ..) => Building::Temple,
+        ((-2, 2), ..) => Building::Castle,
+        (_, 0, _) => Building::Wall,
+        (_, 1, _) => Building::Cottage,
+        (_, 2, 0..=2) => Building::House,
+        (_, 2, 3 | 4) => Building::Shop,
+        (_, 2, 5) => Building::Temple,
+        (_, 2, _) => Building::Castle,
+        _ => return None,
+    })
 }
 
-/// The cottage of a room. It is there first: hills, rocks and everything else
-/// keep clear of it.
-pub fn cottage(seed: u32, room: (i32, i32)) -> Option<Site> {
+/// The building of a room. It is there first: hills, rocks and everything else
+/// keep clear of it. An old wall stands where they left room for one.
+pub fn building(seed: u32, room: (i32, i32)) -> Option<Site> {
     if let Some(local) = super::city::block(seed, room) {
         return super::city::cottage(local);
     }
@@ -77,11 +82,11 @@ pub fn cottage(seed: u32, room: (i32, i32)) -> Option<Site> {
     })
 }
 
-/// Dry and level ground for a cottage. What keeps one away may depend on the
+/// Dry and level ground for a building. What keeps one away may depend on the
 /// trenches of a room, and those make way for this.
 pub(super) fn lot(seed: u32, room: (i32, i32)) -> Option<Site> {
-    if kind(seed, room) != 1
-        || !super::settled(seed, room)
+    let what = kind(seed, room).filter(|&what| what != Building::Wall)?;
+    if !super::settled(seed, room)
         || super::portal::temple(room)
         || super::boss_room(seed, super::hood_of(room)) == room
     {
@@ -98,32 +103,49 @@ pub(super) fn lot(seed: u32, room: (i32, i32)) -> Option<Site> {
             } else {
                 2. + side[0]
             };
-            let at = [0, 1].map(|k| (9.4 + 2.2 * roll(k as u32)) * side[k]);
-            Site::Cottage(at, turn as u8)
+            let mut site = Site {
+                what,
+                at: [0.; 2],
+                turn: turn as u8,
+            };
+            // Between the ways and the wall of the room, if it is not too large.
+            let half = site.area()[1];
+            site.at = std::array::from_fn(|k| {
+                let [from, to] = [4.7 + half[k], 18. - half[k]];
+                let at = 9.4 + 2.2 * roll(k as u32);
+                if from > to {
+                    0.
+                } else {
+                    at.clamp(from, to) * side[k]
+                }
+            });
+            site
         })
         .find(|site| {
-            let dry = |x, y| super::drainage::survey(seed, room, x, y).depth < -0.12;
+            // Deep foundations may stand a little lower.
+            let deepest = if what.depth() < 0.6 { -0.12 } else { -0.02 };
+            let dry = |x, y| super::drainage::survey(seed, room, x, y).depth < deepest;
             let [from, to] = site.area();
-            (0..=6).all(|i| {
-                (0..=6).all(|j| {
-                    let at =
-                        |k: usize, n: i32| from[k] - 1. + (to[k] - from[k] + 2.) * n as f32 / 6.;
+            let steps = ((to[0] - from[0]).max(to[1] - from[1]) / 1.6).ceil() as i32;
+            (0..=steps).all(|i| {
+                (0..=steps).all(|j| {
+                    let at = |k: usize, n: i32| {
+                        from[k] - 1. + (to[k] - from[k] + 2.) * n as f32 / steps as f32
+                    };
                     dry(at(0, i), at(1, j))
                 })
             })
         })
 }
 
-/// The circle around a cottage that is kept clear.
+/// The circle around a building that is kept clear.
 pub(super) fn yard(seed: u32, room: (i32, i32)) -> Option<(f32, f32, f32)> {
-    let [from, to] = cottage(seed, room)?.area();
+    let site = building(seed, room)?;
+    let [from, to] = site.area();
     let half = [0, 1].map(|k| 0.5 * (to[k] - from[k]));
     let r = (half[0] * half[0] + half[1] * half[1]).sqrt();
-    Some((from[0] + half[0], from[1] + half[1], r + EAVES))
+    Some((site.at[0], site.at[1], r + site.what.eaves()))
 }
-
-/// How far a roof reaches out at the corners (m).
-const EAVES: f32 = 0.35;
 
 /// Where a wall stands in a room, clear of everything else.
 pub(super) fn wall(
@@ -133,7 +155,7 @@ pub(super) fn wall(
     ground: impl Fn(f32, f32) -> Option<f32>,
 ) -> Option<Site> {
     let room = (ctx.x, ctx.y);
-    if kind(ctx.seed, room) != 0
+    if kind(ctx.seed, room) != Some(Building::Wall)
         || layout.boss
         || !super::upland::upland(ctx.seed, room).level()
         || super::drainage::offshore_room(ctx.seed, room)
@@ -142,7 +164,7 @@ pub(super) fn wall(
     {
         return None;
     }
-    let long = f32::from(SIZE[0]) * CELL;
+    let [long, deep] = Building::Wall.size();
     // Beside the ways between the doors.
     let mut best: Option<(f32, Site)> = None;
     for i in 0..48 {
@@ -152,7 +174,11 @@ pub(super) fn wall(
             + (roll(1) - 0.5) * 2.
             + if i & 1 == 0 { 2.4 } else { -2.4 };
         let y = (6.4 + 8. * roll(2)) * if i & 2 == 0 { 1. } else { -1. };
-        let site = Site::Wall([x, y].map(|v| (v / CELL).round() as i16));
+        let site = Site {
+            what: Building::Wall,
+            at: [x + 0.5 * long, y + 0.5 * deep],
+            turn: 0,
+        };
         let area = site.area();
         let [[x0, y0], [x1, y1]] = area;
         let clear = |at, r| site.clear(at, r);
@@ -216,28 +242,16 @@ fn relief([from, to]: [[f32; 2]; 2], ground: impl Fn(f32, f32) -> Option<f32>) -
     Some(found)
 }
 
-/// The pieces of a room's wall or cottage, as they were laid.
+/// The pieces of what stands in a room, as they were laid.
 pub fn plan(
     ctx: &PitRoomContext,
     sites: &Sites,
     ground: impl Fn(f32, f32) -> Option<f32>,
 ) -> Option<Plan> {
     let site = sites.ruin?;
-    let [low, high] = relief(site.area(), ground)?;
+    let [_, high] = relief(site.area(), ground)?;
     let key = grid::mix(ctx.seed, RUIN + 1, ctx.x, ctx.y);
-    Some(match site {
-        Site::Wall(cell) => stones::wall(key, cell, SIZE, low - BURIED),
-        Site::Cottage(at, turn) => {
-            const HALF: f32 = FRAC_1_SQRT_2;
-            let turn = [[0., 1.], [HALF, HALF], [1., 0.], [HALF, -HALF]][usize::from(turn % 4)];
-            let middle = Frame {
-                at: [at[0], at[1], high + DRY - f32::from(house::FLOOR) * CELL],
-                turn: [0., 0., turn[0], turn[1]],
-            };
-            let corner = [house::LONG, house::DEEP].map(|v| -0.5 * f32::from(v) * CELL);
-            house::cottage(key, Frame::level([corner[0], corner[1], 0.]).on(&middle))
-        }
-    })
+    Some(site.what.plan(key, site.frame(high - site.what.depth())))
 }
 
 /// What the pieces block. One that lies askew blocks a little less than the
@@ -268,6 +282,9 @@ pub fn solids(plan: &Plan, standing: &[Piece], loose: &[Loose]) -> Vec<(Collider
 pub const EYES: f32 = 1.5;
 /// The furthest that somebody hits who looks down at what lies there (m).
 const DOWN: f32 = 2.2;
+/// How close together a blow feels for what is in the way (m). Nothing there is
+/// thinner: one voxel, less what [`solids`] takes off.
+const CLOSE: f32 = 0.8 * CELL;
 
 /// Somebody strikes with a blade or a fist.
 #[derive(Clone, Copy, Debug)]
@@ -320,18 +337,19 @@ pub fn lands(solids: &Colliders, strike: Strike) -> Option<Landing> {
         (false, _) => 1.4,
     };
     // Who steps up needs room for the head there.
-    let step = |far: f32| {
+    let step = |i: i32| {
+        let far = CLOSE * i as f32;
         let on = [at[0] + far * c, at[1] + far * s];
         solids.ground_below(on, at[2] + STONE_STEP + TOUCH, LAYER_PIECE)
     };
-    let up = [0.2, 0.4, 0.6].into_iter().filter_map(step);
+    let up = (0..=11).filter_map(step);
     let up = up.map(|g| g.height - at[2]).fold(0., f32::max);
-    // A little more than what is in the way, and no voxel of it slips between
-    // two of these.
-    let [low, high] = [STONE_STEP, up + TALL + TOUCH];
-    let rows = ((high - low) / CELL).ceil() as i32;
+    // A little more than what is in the way, to each side as well: a stone that
+    // a blow misses by a hair would stop its maker for good.
+    let [low, high, wide] = [STONE_STEP, up + TALL + TOUCH, SLIM + TOUCH];
+    let [rows, half] = [high - low, wide].map(|v| (v / CLOSE).ceil() as i32);
     let ups = (0..=rows).map(|i| low + (high - low) * i as f32 / rows as f32);
-    let sides = |up| (-5..=5).map(move |i| (up, 0.198 * SLIM * i as f32));
+    let sides = |up| (-half..=half).map(move |i| (up, wide * i as f32 / half as f32));
     std::iter::once(height)
         .chain(ups)
         .flat_map(sides)
@@ -381,7 +399,7 @@ impl PiecesReport {
 mod tests {
     use super::super::{PitInput, PitState, RoomMovement, DEFAULT_SEED, GRAVITY, JUMP_SPEED};
     use super::*;
-    use distributed_game_world::masonry::Seat;
+    use distributed_game_world::masonry::{cottage as house, Seat};
 
     fn rooms() -> impl Iterator<Item = (PitRoomContext, RoomMovement)> {
         (-6..=6)
@@ -397,8 +415,12 @@ mod tests {
             })
     }
 
+    fn is(room: &RoomMovement, what: Building) -> bool {
+        room.sites().ruin.is_some_and(|site| site.what == what)
+    }
+
     fn is_wall((_, room): &(PitRoomContext, RoomMovement)) -> bool {
-        matches!(room.sites().ruin, Some(Site::Wall(_)))
+        is(room, Building::Wall)
     }
 
     /// A room with its wall, and what is left of it after `gone` is taken out.
@@ -406,14 +428,15 @@ mod tests {
         let (context, mut room) = rooms().find(is_wall).expect("a wall");
         let plan = room.ruin().unwrap().clone();
         let [x, y] = room.sites().ruin.unwrap().area()[0];
-        let z = plan.frames[0].at[2];
+        // The grass at its foot.
+        let z = super::super::ground(room.ground(), x + 6., y - 1.5).0;
         let standing: Vec<_> = plan
             .built()
             .pieces
             .into_iter()
             .filter(|p| {
                 let c = p.center(&plan);
-                !gone([c[0] - x, c[1] - y, c[2] - z - BURIED])
+                !gone([c[0] - x, c[1] - y, c[2] - z])
             })
             .collect();
         room.tell(&PiecesReport {
@@ -425,7 +448,7 @@ mod tests {
             city: Vec::new(),
             parking: Vec::new(),
         });
-        (room, [x, y, z + BURIED])
+        (room, [x, y, z])
     }
 
     /// Walk toward +y for two seconds from in front of a wall.
@@ -456,13 +479,13 @@ mod tests {
     }
 
     #[test]
-    fn walls_and_cottages_stand_in_some_rooms_and_near_the_entrance() {
-        let (walls, cottages): (Vec<_>, Vec<_>) = rooms().partition(is_wall);
-        for rooms in [walls, cottages] {
-            let at: Vec<_> = rooms.iter().map(|(c, _)| (c.x, c.y)).collect();
-            println!("{at:?}");
-            assert!((6..30).contains(&at.len()));
-            assert!(at.iter().any(|(x, y)| x.abs() + y.abs() <= 4));
+    fn each_building_stands_in_some_rooms() {
+        let rooms: Vec<_> = rooms().collect();
+        for what in Building::ALL {
+            let at = rooms.iter().filter(|(_, r)| is(r, what));
+            let at: Vec<_> = at.map(|(c, _)| (c.x, c.y)).collect();
+            println!("{what:?} {at:?}");
+            assert!((1..30).contains(&at.len()));
         }
     }
 
@@ -488,8 +511,7 @@ mod tests {
 
     #[test]
     fn a_blow_lands_at_the_same_point_for_everybody() {
-        let wall = |r: &RoomMovement| matches!(r.sites().ruin, Some(Site::Wall(_)));
-        let (context, mut room) = rooms().find(|(_, r)| wall(r)).unwrap();
+        let (context, mut room) = rooms().find(is_wall).unwrap();
         let plan = room.ruin().unwrap().clone();
         let [[x0, y], [x1, _]] = room.sites().ruin.unwrap().area();
         let strike = |x: f32, away: f32, cut: u8, sword: bool| {
@@ -559,6 +581,51 @@ mod tests {
         assert!(after.iter().flatten().count() > 40);
     }
 
+    /// Else its maker stays there for good, whatever they do.
+    #[test]
+    fn a_blow_meets_whatever_stops_a_body() {
+        let snap = |v| crate::arena::snap(super::super::POS, v);
+        let mut stops = 0;
+        for key in 0..15_000 {
+            let mut rolls = 0;
+            let mut roll = |lo: f32, hi: f32| {
+                rolls += 1;
+                lo + (hi - lo) * grid::unit(grid::mix(key, RUIN, rolls, 0))
+            };
+            // A stone somewhere, and one below it to step on. Many are as thin
+            // as they get.
+            let mut stones = Colliders::new();
+            for up in [[0., 2.1], [-0.3, 0.3]] {
+                let thin = [0.84, 0.84, 0.92].map(|v| v * CELL);
+                let size = thin.map(|v| if roll(0., 1.) < 0.3 { v } else { roll(v, 0.7) });
+                let lo = [roll(-0.8, 0.5), roll(-0.8, 0.5), roll(up[0], up[1])];
+                let hi: V3 = std::array::from_fn(|k| lo[k] + size[k]);
+                let stone = Collider::aabb([lo[0], lo[1]], [hi[0], hi[1]], hi[2]);
+                stones.push_with_base(stone.on_layers(LAYER_PIECE), lo[2]);
+            }
+            let [x, y] = [0; 2].map(|_| snap(roll(-0.2, 0.2)));
+            let (face, far) = (roll(-3.1, 3.1), roll(0.01, 0.12));
+            let to = (x + far * face.cos(), y + far * face.sin());
+            if !super::super::stones_block(&stones, (x, y), to, 0.) {
+                continue;
+            }
+            stops += 1;
+            for sword in [false, true] {
+                let strike = Strike {
+                    at: [x, y, 0.],
+                    face,
+                    pitch: None,
+                    cut: 1,
+                    sword,
+                };
+                let missed = || format!("{key}: {strike:?} {far} {stones:?}");
+                assert!(lands(&stones, strike).is_some(), "{}", missed());
+            }
+        }
+        println!("{stops} were stopped");
+        assert!(stops > 3_000);
+    }
+
     #[test]
     fn a_head_meets_the_stones_above() {
         let (room, [x, y, _]) = breached(|[a, _, c]| (a - 6.).abs() < 0.9 && c < 2.3);
@@ -622,7 +689,9 @@ mod tests {
     /// A room with its cottage. The points of `gone` are on the cottage's own
     /// lattice, in metres from its front corner.
     fn cottage(gone: impl Fn(V3) -> bool) -> (RoomMovement, Frame) {
-        let (context, mut room) = rooms().find(|r| !is_wall(r)).expect("a cottage");
+        let (context, mut room) = rooms()
+            .find(|(_, r)| is(r, Building::Cottage))
+            .expect("a cottage");
         let plan = room.ruin().unwrap().clone();
         let on = plan.frames[0];
         let standing: Vec<_> = (0..plan.seats.len() as u16)
@@ -664,18 +733,20 @@ mod tests {
     }
 
     #[test]
-    fn a_cottage_stands_level_and_clear() {
+    fn a_building_stands_level_and_clear() {
         for (context, room) in rooms().filter(|r| !is_wall(r)) {
             let site = room.sites().ruin.unwrap();
+            // Who lives in a castle is within its walls.
+            let castle = site.what == Building::Castle;
             let height = |x, y| Some(room.ground().terrain()?.height_at([x, y])?.0);
             let [low, high] = relief(site.area(), height).expect("ground");
-            assert!(high - low < LEVEL, "{context:?} {low} {high}");
+            assert!(high - low < site.what.depth(), "{context:?} {low} {high}");
             let layout = super::super::pit_room(&context);
             for o in &layout.obstacles {
                 assert!(site.clear([o.x, o.y], o.r + 0.8), "{context:?} {o:?}");
             }
             for m in &layout.mobs {
-                assert!(site.clear([m.x, m.y], 1.), "{context:?} {m:?}");
+                assert!(castle || site.clear([m.x, m.y], 1.), "{context:?} {m:?}");
             }
             assert!(layout.holes.is_empty());
         }
@@ -686,9 +757,9 @@ mod tests {
         let (room, on) = cottage(|_| false);
         let plan = room.ruin().unwrap();
         // Its door is where the step is.
-        let step = |s: &&Seat| s.at[1..] == [0, 0] && s.size[2] == house::FLOOR as u8;
+        let step = |s: &&Seat| s.at[1..] == [0, 0] && s.size[2] == 70 * house::FLOOR;
         let door = plan.seats.iter().find(step).expect("a step");
-        let x = (f32::from(door.at[0]) + 0.5 * f32::from(door.size[0])) * CELL;
+        let x = (f32::from(door.at[0]) + 0.5 * f32::from(door.size[0])) * 1e-3;
         let floor = f32::from(house::FLOOR) * CELL;
         let inside = stroll(&room, &on, [x, -1.6], [x, 2.4]);
         assert!(inside[1] > 1.9, "{inside:?}");

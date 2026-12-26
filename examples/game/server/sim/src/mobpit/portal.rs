@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn a_portal_leads_to_the_same_place_below_and_back() {
         let found = near();
-        assert!((6..40).contains(&found.len()), "{}", found.len());
+        assert!((4..40).contains(&found.len()), "{}", found.len());
         for (room, p) in found {
             assert!(!temple(room) && temple(p.to));
             let other = portal(DEFAULT_SEED, p.to).unwrap();

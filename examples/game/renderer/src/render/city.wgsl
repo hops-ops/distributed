@@ -145,7 +145,7 @@ fn city_wall(face:vec2<f32>,code:i32,aa:f32,stone:vec3<f32>,pigment:vec3<f32>,at
     // Close glass transmits the actual room behind it. Keep a highlight
     // along the lead and retain the curtain on either side of a sash.
     let d=length(view);
-    let clear_range=select(9.2,17.5,grade==2 || climate.house[1].w>.5);
+    let clear_range=select(9.2,17.5,grade==2 || climate.house[1].w<0.);
     if pane>.95 && frame<.12 && curtain<.46 && d<clear_range {
         discard;
     }

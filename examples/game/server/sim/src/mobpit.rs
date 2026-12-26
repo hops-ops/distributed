@@ -723,18 +723,20 @@ const STONE_STEP: f32 = 0.36;
 
 /// Whether a stone is in the way from one point to another, with the feet at
 /// `z`. A player whom one has caught gets out, but no deeper into it. Nobody
-/// steps up where the head would meet a stone.
+/// steps up where the head would meet a stone, but for one that they leave.
 fn stones_block(stones: &Colliders, from: (f32, f32), to: (f32, f32), z: f32) -> bool {
-    let body = [z + STONE_STEP + TOUCH, z + TALL];
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let steps = ((dx * dx + dy * dy).sqrt() / 0.2).ceil().max(1.0) as u32;
     // The state is on the wire's grid, so what is tested is too.
     let at = |t: f32| [from.0 + dx * t, from.1 + dy * t].map(|v| arena::snap(POS, v));
     let [here, there] = [at(0.0), at(1.0)];
     let step = stones.ground_below(there, z + STONE_STEP + TOUCH, STREET_SOLIDS);
-    let up = step.map_or(z, |g| g.height) + TALL;
+    let head = z + TALL;
+    let up = step.map_or(head, |g| head.max(g.height + TALL));
+    let body = [z + STONE_STEP + TOUCH, up];
+    // Right below a stone no way leads any closer to it.
     (1..=steps).any(|i| stones.stops(here, at(i as f32 / steps as f32), SLIM, body, STREET_SOLIDS))
-        || up > body[1] && stones.overlaps(there, SLIM, [body[1], up], STREET_SOLIDS)
+        || up > head && stones.overlaps(there, 0.001, [head, up], STREET_SOLIDS)
 }
 
 /// Whether the move from `(x0, y0)` to `(x1, y1)` with feet at `z` hits
@@ -1327,7 +1329,7 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
     if portal::temple(room) {
         return (CAVERN, jambs.chain(temple::columns()).collect());
     }
-    // The classic pillars leave no room for one, or for a cottage.
+    // The classic pillars leave no room for one, or for a building.
     let yard = ruin::yard(seed, room);
     let pattern = if (portal.is_some() || yard.is_some()) && pattern == 0 {
         5
@@ -2089,7 +2091,7 @@ fn wall_fade(x: f32, y: f32) -> f32 {
     ease((arena::HALF - x.abs().max(y.abs()) - 0.5) / 3.5)
 }
 
-/// Room `room`'s ramps, platforms and cottage as circles `(x, y, r)` the
+/// Room `room`'s ramps, platforms and building as circles `(x, y, r)` the
 /// hills ease to level round.
 fn ramp_and_platform_circles(seed: u32, room: (i32, i32)) -> Vec<(f32, f32, f32)> {
     room_ramps(seed, room)
@@ -3247,6 +3249,33 @@ mod tests {
     }
 
     #[test]
+    fn who_steps_up_needs_room_ahead_and_above() {
+        let walk = |lintel: [f32; 2]| {
+            let mut stones = Colliders::new();
+            let step = Collider::aabb([0., -1.], [3., 1.], 0.3);
+            stones.push(step.on_layers(LAYER_PIECE));
+            let lintel = Collider::aabb([lintel[0], -1.], [lintel[1], 1.], 2.5);
+            stones.push_with_base(lintel.on_layers(LAYER_PIECE), 1.8);
+            let mut s = PitState {
+                x: -0.35,
+                ..PitState::default()
+            };
+            let input = PitInput {
+                mx: 127,
+                ..PitInput::default()
+            };
+            for _ in 0..30 {
+                s = step_among(s, input, &[], &stones, 0);
+            }
+            s.x
+        };
+        assert!(walk([0.6, 1.]) < 0.6 - SLIM + 0.01, "ahead");
+        assert!(walk([-0.6, 0.2]) < 0.01, "above");
+        // It came out below this one.
+        assert!(walk([-0.6, -0.1]) > 1., "behind");
+    }
+
+    #[test]
     fn equipped_lift_stops_below_stone_and_resumes_when_it_falls() {
         let mut level = Colliders::new();
         let lintel = Collider::aabb([-1., -1.], [1., 1.], 3.).on_layers(LAYER_PIECE);
@@ -3398,6 +3427,7 @@ mod tests {
     }
 
     use super::*;
+    use distributed_game_world::masonry::Building;
 
     #[test]
     fn proximity_wake_reaches_doorways_only_two_at_most_with_hysteresis() {
@@ -3692,8 +3722,11 @@ mod tests {
                     assert!(layout.platforms.is_empty());
                     assert!(layout.obstacles.len() >= 10);
                 } else {
+                    // A castle fills its room.
+                    let castle = ruin::building(DEFAULT_SEED, (x, y))
+                        .is_some_and(|site| site.what == Building::Castle);
                     assert!(
-                        (1..=MAX_RAMPS).contains(&layout.ramps.len()),
+                        (usize::from(!castle)..=MAX_RAMPS).contains(&layout.ramps.len()),
                         "pit.{x}.{y}: {} ramps",
                         layout.ramps.len()
                     );
@@ -3805,7 +3838,12 @@ mod tests {
             for x in -8..=8 {
                 let ramps = room_ramps(DEFAULT_SEED, (x, y));
                 assert_eq!(ramps, room_ramps(DEFAULT_SEED, (x, y)));
-                if !settled(DEFAULT_SEED, (x, y)) || drainage::offshore_room(DEFAULT_SEED, (x, y)) {
+                let castle = ruin::building(DEFAULT_SEED, (x, y))
+                    .is_some_and(|site| site.what == Building::Castle);
+                if castle
+                    || !settled(DEFAULT_SEED, (x, y))
+                    || drainage::offshore_room(DEFAULT_SEED, (x, y))
+                {
                     assert!(ramps.is_empty());
                 } else {
                     assert!(!ramps.is_empty(), "room ({x}, {y}) has no ramp");

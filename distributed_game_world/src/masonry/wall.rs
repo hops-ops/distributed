@@ -4,6 +4,8 @@ use super::{roll, Frame, Material, Plan, Seat};
 
 /// Thickness of a wall, in cells. A coping reaches a cell out on both sides.
 pub const DEEP: i16 = 8;
+/// Its length and height, in cells.
+pub const SIZE: [i16; 2] = [120, 41];
 /// Shortest and longest stone of a face, in cells.
 pub(super) const STONE: [i16; 2] = [5, 9];
 
@@ -26,14 +28,10 @@ pub(super) fn course(left: i16, mut roll: impl FnMut(i16, i16) -> i16) -> i16 {
     }
 }
 
-/// Lay a wall along x from the lattice cell `[x, y]`, `long` cells and `high`
-/// cells above `floor`. The same key gives the same stones.
-pub fn wall(key: u32, [x0, y0]: [i16; 2], [long, high]: [i16; 2], floor: f32) -> Plan {
-    let mut plan = Plan {
-        frames: vec![Frame::level([0., 0., floor])],
-        seats: Vec::new(),
-        inside: None,
-    };
+/// Lay a wall along x, `long` cells and `high` cells. The same key gives the
+/// same stones.
+pub fn wall(key: u32, [long, high]: [i16; 2], on: Frame) -> Plan {
+    let mut plan = Plan::new(on);
     let mut rolls = 0;
     let mut roll = |from: i16, to: i16| {
         rolls += 1;
@@ -85,9 +83,9 @@ pub fn wall(key: u32, [x0, y0]: [i16; 2], [long, high]: [i16; 2], floor: f32) ->
             }
             if z + tall <= top(x + size / 2) {
                 let (y, deep) = if binds {
-                    (y0, DEEP)
+                    (0, DEEP)
                 } else {
-                    (y0 + face as i16 * DEEP / 2, DEEP / 2)
+                    (face as i16 * DEEP / 2, DEEP / 2)
                 };
                 let material = if granite {
                     Material::Granite
@@ -95,7 +93,7 @@ pub fn wall(key: u32, [x0, y0]: [i16; 2], [long, high]: [i16; 2], floor: f32) ->
                     Material::Sandstone
                 };
                 plan.seats
-                    .push(Seat::new([x0 + x, y, z], [size, deep, tall], material));
+                    .push(Seat::rough([x, y, z], [size, deep, tall], material));
             }
         }
         below = ends;
@@ -108,8 +106,8 @@ pub fn wall(key: u32, [x0, y0]: [i16; 2], [long, high]: [i16; 2], floor: f32) ->
             12..=16 => 8,
             _ => roll(8, 11),
         };
-        plan.seats.push(Seat::new(
-            [x0 + x, y0 - 1, high],
+        plan.seats.push(Seat::rough(
+            [x, -1, high],
             [size, DEEP + 2, 2],
             Material::Granite,
         ));

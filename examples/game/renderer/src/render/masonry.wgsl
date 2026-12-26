@@ -149,7 +149,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var occlusion_mask=sight_fog(s.view_position);
     let apron=fwidth(s.local_position.xz);
     if !paved {
-        if climate.house[1].w>.5 {
+        if climate.house[1].w<0. {
             // Only remove what's between the camera and the player. Feet,
             // rugs and lower flights must remain opaque on every storey.
             let v=s.view_position;
@@ -297,7 +297,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let settle=s.local_normal.y+.42*(drift-.5)+.18*(albedo.a-.5);
         frost*=.14+.81*smoothstep(.69,1.04,settle);
     }
-    if climate.house[1].w>.5 && up>.67 {
+    if climate.house[1].w<0. && up>.67 {
         let floor=climate.house[1].z;
         let wall=min(s.position.xz-climate.house[0].xy,climate.house[0].zw-s.position.xz);
         let edge=min(wall.x,wall.y);

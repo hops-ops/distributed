@@ -41,7 +41,11 @@ pub fn block(seed: u32, room: Room) -> Option<Room> {
 
 /// The old mason's yard occupies the southwest corner of the market.
 pub(super) fn cottage(local: Room) -> Option<ruin::Site> {
-    (local == (0, 0)).then_some(ruin::Site::Cottage([-10., -10.], 2))
+    (local == (0, 0)).then_some(ruin::Site {
+        what: distributed_game_world::masonry::Building::Cottage,
+        at: [-10., -10.],
+        turn: 2,
+    })
 }
 
 pub const CITY: u8 = 7;

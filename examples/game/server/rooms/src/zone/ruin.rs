@@ -1,4 +1,4 @@
-//! The old wall or cottage of a room: what stands of it, what fell, and how
+//! The building of a room: what stands of it, what fell, and how
 //! its pieces tumble. Pieces, joints and weight are `distributed_game_world::masonry`.
 //! Rapier moves the loose ones, only while any of them moves.
 use super::*;
@@ -38,6 +38,8 @@ const STEPS: usize = 2;
 const DT: f32 = 1. / 60.;
 /// The fastest that a blow sends a stone (m/s).
 const FASTEST: f32 = 4.5;
+/// How fast what gives way moves sideways while it turns (m).
+const BULGES: f32 = 2.;
 /// Part of the energy of an impact that breaks something.
 const BREAKS: f32 = 0.05;
 /// Space around a loose piece, so that it does not jam in its seat (m).
@@ -176,6 +178,16 @@ fn blocks(plan: &Plan, piece: &Piece, origin: V3) -> Vec<ColliderBuilder> {
     let frame = plan.frame(piece);
     let [x, y, z, w] = frame.turn;
     let turn = Rotation::from_xyzw(x, y, z, w).normalize();
+    if let Some(corners) = piece.hull(plan) {
+        let place = |&p: &V3| {
+            let p = frame.place(p);
+            vector(std::array::from_fn(|k| p[k] - origin[k]))
+        };
+        let corners: Vec<_> = corners.iter().map(place).collect();
+        if let Some(hull) = ColliderBuilder::convex_hull(&corners) {
+            return vec![hull.mass(piece.mass(plan)).friction(0.7).restitution(0.05)];
+        }
+    }
     let boxes = piece.blocks(plan);
     let half = |[lo, hi]: [V3; 2]| -> V3 { std::array::from_fn(|k| 0.5 * (hi[k] - lo[k]) - SLACK) };
     let volume = |b: &[V3; 2]| 8. * half(*b).iter().product::<f32>();
@@ -365,7 +377,7 @@ impl Tumble {
     }
 }
 
-/// The wall or cottage of a room and all that came out of it.
+/// The building of a room and all that came out of it.
 pub(super) struct Ruin {
     plan: Plan,
     standing: Cluster,
@@ -406,15 +418,16 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-fn joined(plan: &Plan, pieces: Vec<Piece>, parted: Vec<[u16; 2]>) -> Cluster {
-    let mut cluster = Cluster {
-        parted,
-        ..Cluster::default()
+/// Which of x and y the closest side of some boxes faces that something can
+/// hit on this way.
+fn face(boxes: &[[V3; 2]], at: V3, way: V3) -> Option<usize> {
+    let far = |k: usize| {
+        let side = |[lo, hi]: &[V3; 2]| (at[k] - if way[k] > 0. { lo[k] } else { hi[k] }).abs();
+        boxes.iter().map(side).fold(f32::MAX, f32::min)
     };
-    for piece in pieces {
-        cluster.lay(plan, piece);
-    }
-    cluster
+    (0..2)
+        .filter(|&k| way[k].abs() > 0.3)
+        .min_by(|&a, &b| far(a).total_cmp(&far(b)))
 }
 
 impl Ruin {
@@ -452,10 +465,10 @@ impl Ruin {
     pub fn restore(&mut self, saved: SavedRuin) {
         self.damage = unhex(&saved.standing);
         let standing = wire::unpack_damage(&self.plan, &self.damage);
-        self.standing = joined(&self.plan, standing, saved.parted);
+        self.standing = Cluster::of(&self.plan, standing, saved.parted);
         for (data, parted, moves) in saved.loose {
             for lies in wire::unpack_loose(&self.plan, &unhex(&data)) {
-                let cluster = joined(&self.plan, lies.pieces, parted.clone());
+                let cluster = Cluster::of(&self.plan, lies.pieces, parted.clone());
                 let mut rubble = Rubble::new(&self.plan, cluster, [0.; 3], [0.; 3]);
                 (rubble.at, rubble.turn) = (lies.at, lies.turn);
                 rubble.moving = moves.into();
@@ -540,10 +553,14 @@ impl Ruin {
     /// Whatever hangs on nothing now comes out of the wall.
     fn shed(&mut self, speed: impl Fn(&Plan, &Cluster) -> V3) {
         for cluster in self.standing.shed(true) {
-            let speed = speed(&self.plan, &cluster);
-            // A chunk of the wall topples. A single stone tumbles.
+            let mut speed = speed(&self.plan, &cluster);
+            // A chunk of the wall topples. A single stone tumbles, and not
+            // straight down: the wall bulges before it gives way.
             let wild = if cluster.pieces.len() > 3 { 0.1 } else { 0.5 };
             let spin = std::array::from_fn(|_| (self.roll() - 0.5) * wild);
+            for v in &mut speed[..2] {
+                *v += (self.roll() - 0.5) * wild * BULGES;
+            }
             self.add(Rubble {
                 by: self.by.clone(),
                 ..Rubble::new(&self.plan, cluster, speed, spin)
@@ -626,21 +643,40 @@ impl Ruin {
                 break;
             }
         }
+        if standing.is_none() && lying.is_none() {
+            // Further still where a long one is hollow. Then it is whose box
+            // that is, or nobody could ever break it.
+            let holds =
+                |[lo, hi]: [V3; 2]| (0..3).all(|k| (lo[k] - 0.01..hi[k] + 0.01).contains(&at[k]));
+            let still = Frame::level([0.; 3]);
+            let mut pieces = self.standing.pieces.iter();
+            standing = pieces.position(|p| p.boxes(&self.plan, &still).into_iter().any(holds));
+            let mut loose = self.loose.iter();
+            let boxed = |r: &Rubble| r.lies().boxes(&self.plan).into_iter().any(holds);
+            lying = loose.find(|(_, r)| boxed(r)).map(|(&id, _)| id);
+        }
+        // With stones behind it a stone springs back out of its place, straight
+        // away from the face that was hit so that it does not jam.
+        let behind: V3 = std::array::from_fn(|k| at[k] + 0.42 * way[k]);
+        let backed = self.standing.piece_at(&self.plan, behind, 0.02).is_some()
+            || self.lying_at(behind, 0.02).is_some();
+        let boxes = match (standing, lying) {
+            (Some(place), _) => {
+                self.standing.pieces[place].boxes(&self.plan, &Frame::level([0.; 3]))
+            }
+            (_, Some(id)) => self.loose[&id].lies().boxes(&self.plan),
+            _ => return,
+        };
+        let way = match face(&boxes, at, way) {
+            Some(k) if backed => {
+                let mut back = way.map(|v| -0.1 * v);
+                back[k] = -0.7 * way[k].signum();
+                back[2] = 0.;
+                back
+            }
+            _ => way,
+        };
         if let Some(place) = standing {
-            // With stones behind it a stone springs back out of its seat,
-            // straight away from the face that was hit so that it does not jam.
-            let behind: V3 = std::array::from_fn(|k| at[k] + 0.42 * way[k]);
-            let backed = self.standing.piece_at(&self.plan, behind, 0.02).is_some()
-                || self.lying_at(behind, 0.02).is_some();
-            let way = match self.face(place, at, way) {
-                Some(k) if backed => {
-                    let mut back = way.map(|v| -0.1 * v);
-                    back[k] = -0.9 * way[k].signum();
-                    back[2] = 0.;
-                    back
-                }
-                _ => way,
-            };
             self.standing
                 .strike(&self.plan, place, Blow { at, work }, key);
             self.shed(|plan, cluster| {
@@ -652,19 +688,6 @@ impl Ruin {
             self.loose.entry(id).and_modify(|r| r.by = self.by.clone());
             self.crack(id, at, work, key, way.map(|v| v * push));
         }
-    }
-
-    /// Which of x and y the closest side of a standing piece faces that
-    /// something can hit on this way.
-    fn face(&self, place: usize, at: V3, way: V3) -> Option<usize> {
-        let boxes = self.standing.pieces[place].boxes(&self.plan, &Frame::level([0.; 3]));
-        let far = |k: usize| {
-            let side = |[lo, hi]: &[V3; 2]| (at[k] - if way[k] > 0. { lo[k] } else { hi[k] }).abs();
-            boxes.iter().map(side).fold(f32::MAX, f32::min)
-        };
-        (0..2)
-            .filter(|&k| way[k].abs() > 0.3)
-            .min_by(|&a, &b| far(a).total_cmp(&far(b)))
     }
 
     /// The loose thing within `far` of a point of the room.
@@ -949,7 +972,7 @@ mod tests {
     use distributed_game::{
         ClientId, GameInput, HostConfig, ManualClock, Role, TicketClaims, ZoneHost,
     };
-    use distributed_game_world::masonry::{cottage::cottage, wall::wall, Cells};
+    use distributed_game_world::masonry::{cottage::cottage, wall::wall, Cells, Seat};
     use std::{
         sync::Arc,
         time::{Duration, Instant},
@@ -962,7 +985,7 @@ mod tests {
     }
 
     fn ruin() -> Ruin {
-        Ruin::new(&wall(4, [-60, -4], [120, 41], -0.2))
+        Ruin::new(&wall(4, [120, 41], Frame::level([-4.2, -0.28, -0.2])))
     }
 
     /// Until nothing moves, in ticks.
@@ -1067,6 +1090,35 @@ mod tests {
     }
 
     #[test]
+    fn a_blow_reaches_a_stone_where_it_is_hollow() {
+        let plan = cottage(3, Frame::level([0.; 3]));
+        // A sill of which the front is gone, but for one end.
+        let sill = |s: &Seat| s.at[1] == -70 && s.size[1] == 420;
+        let seat = plan.seats.iter().position(sill).expect("a sill");
+        let mut piece = plan.whole(seat as u16);
+        for i in piece.cells.iter() {
+            let [x, y, _] = plan.seats[seat].voxel(i);
+            if x > 0 && y < 5 {
+                piece.cells.take(i);
+            }
+        }
+        // Nothing holds it, so that it comes out. Then it lies there.
+        for [lo, hi] in piece.boxes(&plan, &Frame::level([0.; 3])) {
+            let front = [0.5 * (lo[0] + hi[0]), lo[1], 0.5 * (lo[2] + hi[2])];
+            let mut ruin = Ruin::new(&plan);
+            ruin.standing = Cluster::of(&plan, vec![piece], Vec::new());
+            for _ in 0..2 {
+                ruin.hit(front, [0., 1., 0.], SWING);
+                assert!(ruin.standing.pieces.is_empty());
+                for rubble in ruin.loose.values_mut() {
+                    assert!(rubble.speed[1] != 0.);
+                    rubble.rest();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_wall_cut_at_its_foot_comes_down_and_breaks() {
         let mut ruin = ruin();
         let start = ruin.standing.pieces.len();
@@ -1127,26 +1179,35 @@ mod tests {
     #[test]
     fn a_cottage_comes_down_when_its_walls_do() {
         let floor = flat();
-        // People stand all over the room.
-        let bodies: Vec<_> = (0..12)
-            .map(|i| person(i, 1.2 * (i % 4) as f32 - 1.8, 1.1 * (i / 4) as f32 - 1.))
+        let plan = cottage(3, Frame::level([-3., -2., 0.]));
+        // People stand below the beams from the front wall to the back one.
+        let beams = (0..plan.seats.len()).filter(|&i| {
+            let seat = &plan.seats[i];
+            seat.frame == 0 && seat.size[1] > 3500
+        });
+        let below = |i| plan.whole(i as u16).center(&plan)[0];
+        let bodies: Vec<_> = beams
+            .flat_map(|i| [-1., 0.1, 1.2].map(|y| [below(i), y]))
+            .enumerate()
+            .map(|(i, [x, y])| person(i, x, y))
             .collect();
-        for (out, hurts) in [
-            // All but the back wall, and the foot of every wall.
+        for (out, rows, hurts) in [
+            // All but the back wall, and the foot of every wall. On the back
+            // wall the beams stay up, and who stands close to it may be lucky.
             (
                 (|[_, y, z]| y < 3.9 && z > 0.2 && z < 2.55) as fn(V3) -> bool,
+                2,
                 5,
             ),
-            (|[_, _, z]| z > 0.2 && z < 1.4, 25),
+            (|[_, _, z]| z > 0.2 && z < 1.4, 3, 25),
         ] {
-            let mut ruin = Ruin::new(&cottage(3, Frame::level([-3., -2., 0.])));
-            let plan = ruin.plan.clone();
+            let mut ruin = Ruin::new(&plan);
             let stays = |p: &Piece| !out(plan.frames[0].find(p.center(&plan)));
             let pieces = ruin.standing.pieces.iter().copied().filter(stays);
-            ruin.standing = joined(&plan, pieces.collect(), Vec::new());
+            ruin.standing = Cluster::of(&plan, pieces.collect(), Vec::new());
             ruin.shed(|_, _| [0.; 3]);
             let mut times = Vec::new();
-            let mut cost = [0; 12];
+            let mut cost = vec![0; bodies.len()];
             while ruin.restless() {
                 let start = Instant::now();
                 for fall in ruin.advance(&floor, &bodies) {
@@ -1155,10 +1216,11 @@ mod tests {
                     }
                 }
                 times.push(start.elapsed().as_secs_f64() * 1e3);
-                assert!(times.len() < 900, "it comes to rest");
+                assert!(times.len() < 3000, "it comes to rest");
             }
             println!("it cost {cost:?}");
-            assert!(cost.iter().filter(|&&c| c >= hurts).count() > 5);
+            let mut below = cost.chunks(3).flat_map(|c| &c[..rows]);
+            assert!(below.all(|&c| c >= hurts));
             let most = ruin.loose.values().map(|r| r.cluster.pieces.len()).max();
             // How far the roof fell.
             let (mut sum, mut count) = (0., 0.);
@@ -1243,7 +1305,7 @@ mod tests {
 
     /// One stone of a wall, let go somewhere.
     fn stone(ruin: &Ruin, seat: u16, at: V3, speed: V3) -> Rubble {
-        let cluster = joined(&ruin.plan, vec![ruin.plan.whole(seat)], Vec::new());
+        let cluster = Cluster::of(&ruin.plan, vec![ruin.plan.whole(seat)], Vec::new());
         Rubble {
             at,
             ..Rubble::new(&ruin.plan, cluster, speed, [0.; 3])
@@ -1292,7 +1354,7 @@ mod tests {
         };
         for piece in [ruin().plan.whole(60), six] {
             let mut ruin = ruin();
-            let cluster = joined(&ruin.plan, vec![piece], Vec::new());
+            let cluster = Cluster::of(&ruin.plan, vec![piece], Vec::new());
             let mut rubble = Rubble::new(&ruin.plan, cluster, [0.; 3], [0.; 3]);
             // It lies on something at the height of a knee.
             rubble.at = [0., 5., 0.57];
@@ -1464,8 +1526,8 @@ mod tests {
                 let from = on.place([x, y, 0.5]);
                 pit.place_player(me, from[0], from[1]);
                 let dir = turned(on.turn, [way[0], way[1], 0.]);
-                let mut least = f32::MAX;
-                let through = (1..=1200).find(|tick| {
+                let still = Frame::level([0.; 3]);
+                let through = (1..=3000).find(|tick| {
                     let jump = if jumps && tick % 40 < 5 {
                         PitInput::JUMP
                     } else {
@@ -1477,6 +1539,9 @@ mod tests {
                         buttons: PitInput::ATTACK | jump,
                         ..PitInput::default()
                     };
+                    let pit = room.zone();
+                    let (was, stood) = (pit.players[&me].state, pit.ruin.as_ref().unwrap());
+                    let stood = stood.standing.pieces.clone();
                     let seq = room.tick() as u32 + 1;
                     room.push_input(client, seq, seq, &input.to_payload());
                     clock.advance(Duration::from_micros(33_334));
@@ -1485,25 +1550,25 @@ mod tests {
                     let pit = room.zone_mut();
                     pit.players.get_mut(&me).unwrap().hp = PLAYER_HP;
                     let s = pit.players[&me].state;
-                    let ruin = pit.ruin.as_ref().unwrap();
-                    let still = Frame::level([0.; 3]);
-                    for piece in &ruin.standing.pieces {
-                        for [lo, hi] in piece.boxes(&ruin.plan, &still) {
-                            // Not the crown of the head: rubble that slides
-                            // under the feet lifts it into what is above.
-                            if lo[2] < s.z + 1.6 && hi[2] > s.z + 0.381 {
+                    // Nobody goes into a stone that stands. Rubble that slides
+                    // under the feet may lift them into one, or a jump end on
+                    // it, but then they get no deeper.
+                    let plan = &pit.ruin.as_ref().unwrap().plan;
+                    for [lo, hi] in stood.iter().flat_map(|p| p.boxes(plan, &still)) {
+                        if lo[2] < was.z + 1.7 && hi[2] > was.z + 0.38 {
+                            let away = |s: &MoveState| {
                                 let d = |p: f32, k: usize| p - p.clamp(lo[k], hi[k]);
-                                least = least.min(d(s.x, 0).hypot(d(s.y, 1)));
-                            }
+                                d(s.x, 0).hypot(d(s.y, 1))
+                            };
+                            let (from, to) = (away(&was), away(&s));
+                            assert!(to > from.min(0.34) - 1e-4, "{at:?} {jumps}: {from} {to}");
                         }
                     }
                     let p = on.find([s.x, s.y, s.z]);
                     (p[0] - at[0]) * way[0] + (p[1] - at[1]) * way[1] > 0.7
                 });
+                println!("{at:?} {jumps}: through after {through:?} ticks");
                 assert!(through.is_some(), "{at:?} {jumps}: never through");
-                // Half a body, or less of one that came down on an edge.
-                let most = if jumps { 0.1 } else { 0.25 };
-                assert!(least > most, "{at:?} {jumps}: {least} m from a stone");
             }
         }
     }

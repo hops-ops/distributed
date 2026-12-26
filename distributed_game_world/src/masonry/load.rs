@@ -24,6 +24,8 @@ const GO: usize = 260_000;
 pub struct Load {
     /// Where to and how much a kilogram pulls (N).
     pull: V3,
+    /// Whether that is all, and nothing just fell and rocks.
+    still: bool,
     /// By seat.
     last: Vec<Six>,
     search: Option<Search>,
@@ -33,6 +35,7 @@ impl Default for Load {
     fn default() -> Self {
         Self {
             pull: [0., 0., -GRAVITY],
+            still: true,
             last: Vec::new(),
             search: None,
         }
@@ -55,8 +58,8 @@ struct Spring {
     of: [usize; 2],
     /// From the centre of each piece to the joint.
     arm: [[f64; 3]; 2],
-    /// Along each axis, then about each axis.
-    stiff: Six,
+    /// Against moving, then against turning.
+    stiff: [[[f64; 3]; 3]; 2],
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -82,19 +85,20 @@ impl Spring {
                 std::array::from_fn(|k| f64::from(joint.center[k] - c[k]))
             })
         });
-        let long = (arm[0][joint.axis] - arm[1][joint.axis]).abs().max(0.02);
-        let stiff = std::array::from_fn(|i| {
-            let part = if (i % 3 == joint.axis) == (i < 3) {
-                1.
-            } else {
-                SHEAR
-            };
-            let size = if i < 3 {
-                joint.area
-            } else {
-                joint.moment[i - 3]
-            };
-            part * f64::from(size) / long
+        let axes = joint.axes.map(|a| a.map(f64::from));
+        let apart: [f64; 3] = std::array::from_fn(|k| arm[0][k] - arm[1][k]);
+        let far = |way: [f64; 3]| (0..3).map(|k| apart[k] * way[k]).sum::<f64>();
+        let long = far(axes[0]).abs().max(0.02);
+        let area = f64::from(joint.area);
+        let [twist, u, v] = joint.moment.map(f64::from);
+        // Across the joint and along it.
+        let stiff = [[area, SHEAR * area, SHEAR * area], [SHEAR * twist, u, v]].map(|along| {
+            std::array::from_fn(|i| {
+                std::array::from_fn(|j| {
+                    let sum: f64 = (0..3).map(|k| along[k] * axes[k][i] * axes[k][j]).sum();
+                    sum / long
+                })
+            })
         });
         Self { of, arm, stiff }
     }
@@ -108,8 +112,13 @@ impl Spring {
                 std::array::from_fn(|k| if k < 3 { x[k] + turned[k] } else { x[k] })
             })
         };
-        let (a, b) = (end(0), end(1));
-        std::array::from_fn(|k| self.stiff[k] * (b[k] - a[k]))
+        let (a, b): (Six, Six) = (end(0), end(1));
+        std::array::from_fn(|i| {
+            let [part, row] = [i / 3, i % 3];
+            (0..3)
+                .map(|k| self.stiff[part][row][k] * (b[3 * part + k] - a[3 * part + k]))
+                .sum()
+        })
     }
 
     fn add(&self, pull: Six, out: &mut [Six]) {
@@ -130,21 +139,33 @@ impl Spring {
 }
 
 /// How much of what it can bear a joint is asked for. It parts above 1.
-fn strain(joint: &Joint, spring: &Spring, pull: Six) -> f64 {
-    let n = joint.axis;
+fn strain(joint: &Joint, spring: &Spring, pull: Six, still: bool) -> f64 {
     let area = f64::from(joint.area);
-    let along = |k: usize| f64::from(joint.reach[k]);
-    let away = if spring.arm[0][n] >= 0. { 1. } else { -1. };
-    let pressure = -away * pull[n] / area;
-    let (u, v) = ((n + 1) % 3, (n + 2) % 3);
+    let [_, u, v] = joint.reach.map(f64::from);
     let moment = joint.moment.map(f64::from);
-    let bent = pull[3 + u].abs() * along(v) / moment[u] + pull[3 + v].abs() * along(u) / moment[v];
-    let slide =
-        pull[u].hypot(pull[v]) / area + pull[3 + n].abs() * along(u).hypot(along(v)) / moment[n];
+    // Force and moment along its own axes.
+    let on = |part: usize, k: usize| -> f64 {
+        (0..3)
+            .map(|i| pull[3 * part + i] * f64::from(joint.axes[k][i]))
+            .sum()
+    };
+    let arm: f64 = (0..3)
+        .map(|i| spring.arm[0][i] * f64::from(joint.axes[0][i]))
+        .sum();
+    let away = if arm >= 0. { 1. } else { -1. };
+    let pressure = -away * on(0, 0) / area;
+    let bent = on(1, 1).abs() * v / moment[1] + on(1, 2).abs() * u / moment[2];
+    let slide = on(0, 1).hypot(on(0, 2)) / area + on(1, 0).abs() * u.hypot(v) / moment[0];
     let bond = joint.bond;
     let hold = f64::from(bond.cohesion) + f64::from(bond.friction) * pressure.max(0.);
-    ((bent - pressure) / f64::from(bond.tension))
-        .max((bent + pressure) / f64::from(bond.crush))
+    // Weight holds a joint shut that is cracked on one side, until it would tip
+    // over its edge. Not where it rocks.
+    let tips = if still && pressure > 0. {
+        bent / (f64::from(bond.tension) + 3. * pressure)
+    } else {
+        (bent - pressure) / f64::from(bond.tension)
+    };
+    tips.max((bent + pressure) / f64::from(bond.crush))
         .max(slide / hold)
 }
 
@@ -154,11 +175,13 @@ impl Search {
         for spring in &springs {
             for (&p, arm) in spring.of.iter().zip(spring.arm) {
                 if let Some(own) = own.get_mut(p) {
-                    let s = spring.stiff;
+                    let [s, t] = &spring.stiff;
                     for k in 0..3 {
                         let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-                        own[k] += s[k];
-                        own[3 + k] += s[3 + k] + s[j] * arm[i] * arm[i] + s[i] * arm[j] * arm[j];
+                        own[k] += s[k][k];
+                        own[3 + k] +=
+                            t[k][k] + s[j][j] * arm[i] * arm[i] + s[i][i] * arm[j] * arm[j]
+                                - 2. * s[i][j] * arm[i] * arm[j];
                     }
                 }
             }
@@ -247,7 +270,7 @@ impl Load {
         let strains = found.then(|| {
             let joints = cluster.joints.iter().zip(&search.springs);
             joints
-                .map(|(joint, spring)| strain(joint, spring, spring.pull(&search.x)))
+                .map(|(joint, spring)| strain(joint, spring, spring.pull(&search.x), self.still))
                 .collect()
         });
         self.search = Some(search);
@@ -279,20 +302,29 @@ impl Cluster {
     /// built, and so is `pull`, the force on each kilogram (N).
     pub fn lie(&mut self, plan: &Plan, on: &[(u16, V3)], pull: V3) -> bool {
         let own = self.joints.len();
-        let axis = (0..3).max_by(|&a, &b| pull[a].abs().total_cmp(&pull[b].abs()));
+        // Straight against what pulls.
+        let far = super::dot(pull, pull).sqrt().max(1e-6);
+        let up = pull.map(|v| v / far);
+        let least = (0..3).min_by(|&a, &b| up[a].abs().total_cmp(&up[b].abs()));
+        let mut side = [0.; 3];
+        side[least.unwrap_or(0)] = 1.;
+        let along = super::cross(up, side);
+        let long = super::dot(along, along).sqrt();
+        let along = along.map(|v| v / long);
         let area = 4. * CELL * CELL;
         self.joints.extend(on.iter().map(|&(piece, center)| Joint {
             of: [piece, GROUND],
             bond: &MORTAR,
-            axis: axis.unwrap_or(2),
+            axes: [up, along, super::cross(up, along)],
             center,
             area,
             moment: [area * area / 6.; 3],
-            reach: [CELL; 3],
+            reach: [0., CELL, CELL],
             left: 0.,
         }));
         let mut load = Load {
             pull,
+            still: false,
             ..Load::default()
         };
         let strains = (0..2).find_map(|_| load.strains(plan, self));

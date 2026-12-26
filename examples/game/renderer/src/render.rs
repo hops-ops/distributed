@@ -1294,7 +1294,7 @@ impl RoomChunk {
             let [x1, y1] = b.point(b.width, b.depth);
             return Some([
                 [x0.min(x1), -y0.max(y1), x0.max(x1), -y0.min(y1)],
-                [height, 1., at.y as f32 - 1.2, 1.],
+                [height, 1., at.y as f32 - 1.2, -1.],
             ]);
         }
         None
@@ -3082,7 +3082,7 @@ impl Inner {
                     .sites
                     .tree
                     .is_some_and(|t| (x - t[0]).hypot(y - t[1]) < 0.4);
-                let wood = tree || room.ruin.as_ref().is_some_and(|r| r.oak([x, y, z]));
+                let wood = tree || room.ruin.as_ref().is_some_and(|r| r.wood([x, y, z]));
                 let after = crate::melee::lands(entity.combo, sword);
                 body.motion.met = true;
                 if entity.mine {
