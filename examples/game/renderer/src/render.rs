@@ -660,6 +660,16 @@ impl PitRenderer {
         self.inner.borrow_mut().shake = Vector3::new(x, y, roll);
     }
 
+    /// How hard the blow feels that the hero just landed on something solid, or
+    /// 0 for none.
+    pub fn struck(&self) -> f64 {
+        let mut inner = self.inner.borrow_mut();
+        inner
+            .knock
+            .take_if(|(left, _)| *left <= 0.)
+            .map_or(0., |k| k.1)
+    }
+
     /// Project a game point onto the CSS canvas, using the last rendered camera.
     pub fn project(&self, x: f64, up: f64, y: f64) -> Vec<f64> {
         let inner = self.inner.borrow();
@@ -1558,6 +1568,9 @@ struct Inner {
     lod: bool,
     lod_counts: [usize; 3],
     shake: Vector3,
+    /// In how many seconds a blow of the hero lands on something solid, and how
+    /// hard it feels.
+    knock: Option<(f64, f64)>,
     effects: HashMap<String, Effect>,
     effect_pool: EffectPool,
     overlays: HashMap<(u32, u8), Arc<Material>>,
@@ -1665,6 +1678,7 @@ impl Inner {
             lod: true,
             lod_counts: [0; 3],
             shake: Vector3::ZERO,
+            knock: None,
             effects: HashMap::new(),
             effect_pool: EffectPool::default(),
             overlays: HashMap::new(),
@@ -2144,6 +2158,9 @@ impl Inner {
             env.grass.begin();
         }
         self.audio_velocity = [0.; 2];
+        if let Some((left, _)) = &mut self.knock {
+            *left -= elapsed_ms * 0.001;
+        }
         let mut seen = HashSet::new();
         for mut entity in drawn {
             if entity.mine && entity.kind == "player" {
@@ -2602,6 +2619,64 @@ impl Inner {
                 ) * tele;
             }
         }
+        // A strike that begins ends at the first solid thing in its way. It is
+        // where the authority breaks it.
+        let begins = !mob && !entity.held && animation.is_some_and(|pose| pose[1][2] == 0.);
+        let at = (entity.rx, entity.ry);
+        let room = self.rooms.get(&at).filter(|_| begins);
+        let mut solid = None;
+        if let (Some(room), Some((seed, ..))) = (room, self.focus.filter(|f| (f.1, f.2) == at)) {
+            let strike = game_sim::mobpit::ruin::Strike {
+                at: [entity.x, entity.y, entity.z],
+                face: entity.face,
+                pitch: hide.then_some(self.look_pitch as f32),
+                cut: entity.combo,
+                sword,
+            };
+            let context = PitRoomContext {
+                seed,
+                x: at.0,
+                y: at.1,
+            };
+            if let Some(landing) = game_sim::mobpit::strike_lands(context, strike) {
+                let [x, y, z] = landing.hit.point;
+                let tree = room
+                    .living
+                    .sites
+                    .tree
+                    .is_some_and(|t| (x - t[0]).hypot(y - t[1]) < 0.4);
+                let wood = tree || room.ruin.as_ref().is_some_and(|r| r.oak([x, y, z]));
+                let after = crate::melee::lands(entity.combo, sword);
+                body.motion.met = true;
+                if entity.mine {
+                    self.knock = Some((after, if sword && !wood { 0.24 } else { 0.16 }));
+                }
+                if let Some(env) = self.environment.as_mut().filter(|_| !self.clock.reduced) {
+                    let blow = ruin::Blow {
+                        at: [x, y, z],
+                        size: if wood { 0.1 } else { 0.18 },
+                        normal: landing.hit.normal,
+                        flies: match (wood, sword) {
+                            (true, _) => ruin::Flies::Splinters,
+                            (_, true) => ruin::Flies::Sparks,
+                            _ => ruin::Flies::Chips,
+                        },
+                        after: after as f32,
+                    };
+                    let ground = |x, y| sample_height(&room.terrain, x, y);
+                    let now = env.time;
+                    env.dust
+                        .raise(&mut self.gpu, room.root, &[blow], now, ground)?;
+                }
+                let world = |[x, y, z]: [f32; 3]| Vector3::new(x.into(), z.into(), -f64::from(y));
+                let corner = Vector3::new(at.0.into(), 0., -f64::from(at.1)) * f64::from(ROOM_SIZE);
+                solid = Some(crate::melee::Solid {
+                    at: corner + world([x, y, z]),
+                    normal: world(landing.hit.normal),
+                    wood,
+                });
+            }
+        }
         if let (Some(avatar), Some(pose)) = (body.avatar.as_mut().filter(|a| a.visible), animation)
         {
             let rooms = &self.rooms;
@@ -2614,6 +2689,7 @@ impl Inner {
                     camera_distance: if self.lod { eye.distance(position) } else { 0. },
                     dt: elapsed_ms.clamp(0., 100.) * 0.001,
                     reduced: self.clock.reduced,
+                    solid,
                 },
                 |dx, dy| {
                     let [x, y] = [entity.x + dx as f32, entity.y + dy as f32];

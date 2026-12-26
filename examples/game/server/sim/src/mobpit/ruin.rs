@@ -1,11 +1,13 @@
 //! Old walls and cottages of single pieces, each in some of the level rooms.
 //! The rules here are where they stand and what their pieces block. What
 //! happens to them is up to the authority of the room.
-use super::{drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE};
+use super::{
+    drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE, LAYER_SOLID,
+};
 use crate::grid;
-use distributed_game::collide::Collider;
+use distributed_game::collide::{Collider, Colliders, Ray, RayHit};
 use distributed_game_world::masonry::{
-    cottage as house, wall as stones, wire, Frame, Loose, Piece, Plan, CELL,
+    cottage as house, wall as stones, wire, Frame, Loose, Piece, Plan, CELL, V3,
 };
 use std::f32::consts::FRAC_1_SQRT_2;
 
@@ -258,6 +260,67 @@ pub fn solids(plan: &Plan, standing: &[Piece], loose: &[Loose]) -> Vec<(Collider
     out
 }
 
+/// How high the eyes of a player are (m).
+pub const EYES: f32 = 1.5;
+/// The furthest that somebody hits who looks down at what lies there (m).
+const DOWN: f32 = 2.2;
+
+/// Somebody strikes with a blade or a fist.
+#[derive(Clone, Copy, Debug)]
+pub struct Strike {
+    /// Where they stand.
+    pub at: V3,
+    pub face: f32,
+    /// How far up they look, if they aim.
+    pub pitch: Option<f32>,
+    /// Which cut of the three.
+    pub cut: u8,
+    /// With a sword, or with bare hands.
+    pub sword: bool,
+}
+
+/// Where a strike ends.
+#[derive(Clone, Copy, Debug)]
+pub struct Landing {
+    pub hit: RayHit,
+    /// Which way it came.
+    pub way: V3,
+}
+
+/// The solid thing that ends a strike. The authority breaks what is there, and
+/// everybody sees the blade stop there.
+///
+/// Each cut comes in at a height of its own, but whatever is closest between
+/// the knees and the head is in its way, so that a hole grows to the size of a
+/// body. A player who aims hits what they aim at.
+pub fn lands(solids: &Colliders, strike: Strike) -> Option<Landing> {
+    let Strike { at, face, .. } = strike;
+    // From the middle of the body to the tip or the knuckles (m).
+    let reach = if strike.sword { 1.4 } else { 0.95 };
+    let cast = |up: f32, side: f32, pitch: f32| {
+        let (s, c) = (face + side).sin_cos();
+        let way = [c * pitch.cos(), s * pitch.cos(), pitch.sin()];
+        let far = (reach / pitch.cos()).clamp(reach, DOWN);
+        let ray = Ray::new([at[0], at[1], at[2] + up], way, far).mask(LAYER_PIECE | LAYER_SOLID);
+        let hit = solids.raycast(&ray)?;
+        Some(Landing { hit, way })
+    };
+    if let Some(pitch) = strike.pitch {
+        return cast(EYES, 0., pitch);
+    }
+    let heights = match (strike.sword, strike.cut) {
+        (true, 1) => [0.75, 1.1, 1.45, 0.42],
+        (true, 2) => [1.1, 0.75, 1.45, 0.42],
+        (true, _) => [1.45, 1.1, 0.75, 0.42],
+        (false, _) => [1.4, 1.1, 0.75, 0.6],
+    };
+    heights
+        .into_iter()
+        .flat_map(|up| [0., 0.16, -0.16].map(|side| (up, side)))
+        .filter_map(|(up, side)| cast(up, side, 0.))
+        .min_by(|a, b| a.hit.distance.total_cmp(&b.hit.distance))
+}
+
 /// What of a room's wall a client has been told.
 #[derive(Debug, Clone, Default, PartialEq, distributed_game::GameRecord)]
 pub struct PiecesReport {
@@ -291,7 +354,7 @@ impl PiecesReport {
 mod tests {
     use super::super::{PitInput, PitState, RoomMovement, DEFAULT_SEED, GRAVITY, JUMP_SPEED};
     use super::*;
-    use distributed_game_world::masonry::{Seat, V3};
+    use distributed_game_world::masonry::Seat;
 
     fn rooms() -> impl Iterator<Item = (PitRoomContext, RoomMovement)> {
         (-6..=6)
@@ -392,6 +455,77 @@ mod tests {
         }
         // Beside the hole it still holds.
         assert!(walk(&room, x + along - 2.2, y - 1.5, false).y < y);
+    }
+
+    #[test]
+    fn a_blow_lands_at_the_same_point_for_everybody() {
+        let wall = |r: &RoomMovement| matches!(r.sites().ruin, Some(Site::Wall(_)));
+        let (context, mut room) = rooms().find(|(_, r)| wall(r)).unwrap();
+        let plan = room.ruin().unwrap().clone();
+        let [[x0, y], [x1, _]] = room.sites().ruin.unwrap().area();
+        let strike = |x: f32, away: f32, cut: u8, sword: bool| {
+            let at = [x, y - away, super::super::ground(room.ground(), x, y).0];
+            Strike {
+                at,
+                face: std::f32::consts::FRAC_PI_2,
+                pitch: None,
+                cut,
+                sword,
+            }
+        };
+        let middle = 0.5 * (x0 + x1);
+        let solids = room.colliders();
+        // Each cut has its height, and hands do not reach as far as a sword.
+        let height = |cut, sword| {
+            let strike = strike(middle, 0.8, cut, sword);
+            lands(&solids, strike).unwrap().hit.point[2] - strike.at[2]
+        };
+        let heights = [height(1, true), height(2, true), height(3, true)];
+        assert!(heights.windows(2).all(|w| w[1] > w[0] + 0.3), "{heights:?}");
+        assert!(height(1, false) > 1.3);
+        assert!(lands(&solids, strike(middle, 1.25, 2, true)).is_some());
+        assert!(lands(&solids, strike(middle, 1.25, 2, false)).is_none());
+
+        let whole = lands(&solids, strike(middle, 0.8, 2, true)).unwrap();
+        let gone = |p: &Piece| {
+            let c = p.center(&plan);
+            (0..3).all(|k| (c[k] - whole.hit.point[k]).abs() < 0.5)
+        };
+        let standing: Vec<_> = (0..plan.seats.len() as u16)
+            .map(|seat| plan.whole(seat))
+            .filter(|p| !gone(p))
+            .collect();
+        let report = PiecesReport {
+            seed: context.seed,
+            x: context.x,
+            y: context.y,
+            damage: wire::pack_damage(&plan, &standing),
+            loose: Vec::new(),
+        };
+        let strikes = (0..60).map(|i| {
+            let x = x0 + (x1 - x0) * i as f32 / 59.;
+            strike(x, 0.7, i % 3 + 1, i % 2 == 0)
+        });
+        let strikes: Vec<_> = strikes.collect();
+        let point = |l: Landing| (l.hit.point, l.hit.normal);
+        // A client asks once before the news, so that it has to take them in.
+        let before = super::super::strike_lands(context, strikes[30]).map(point);
+        assert_eq!(before, lands(&solids, strikes[30]).map(point));
+        room.tell(&report);
+        super::super::tell_pieces(&report);
+        let solids = room.colliders();
+        let after: Vec<_> = strikes
+            .iter()
+            .map(|s| lands(&solids, *s).map(point))
+            .collect();
+        for (strike, after) in strikes.iter().zip(&after) {
+            assert_eq!(
+                super::super::strike_lands(context, *strike).map(point),
+                *after
+            );
+        }
+        assert_ne!(after[30], before, "it goes into the hole");
+        assert!(after.iter().flatten().count() > 40);
     }
 
     #[test]

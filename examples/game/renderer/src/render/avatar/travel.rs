@@ -2,6 +2,7 @@
 //! touched here has a channel in Idle, Walk and Slash. The animation mixer
 //! supplies a fresh local transform before each pass.
 use crate::locomotion::{bend, Gait, Leg, Motion};
+use crate::melee::Solid;
 use crate::motion_bank::{Frame, NAMES};
 use crate::performance::Performance;
 use crate::pose::{Rowing, Uniforms};
@@ -51,7 +52,8 @@ impl Travel {
         };
         let offset = |id| scene.get(id).map(|n| n.position).map_err(|e| e.to_string());
         let spine = [find("spine_1")?, find("spine_2")?, find("spine_3")?];
-        let chest = offset(spine[0])? + offset(spine[1])? + offset(spine[2])?;
+        let back = [offset(spine[0])?, offset(spine[1])?, offset(spine[2])?];
+        let chest = back[0] + back[1] + back[2];
         let side = |prefix: &str, sign| -> Result<Side, String> {
             let joint = |name: &str| find(&format!("{prefix}_{name}"));
             let shoulder = joint("shoulder")?;
@@ -87,7 +89,12 @@ impl Travel {
             *id = find(name)?;
         }
         let sides = [side("left", 1.)?, side("right", -1.)?];
+        let chain = |side: &Side| -> Result<[Vector3; 5], String> {
+            let [low, middle, high] = back;
+            Ok([low, middle, high, offset(side.shoulder)?, offset(side.arm)?])
+        };
         let rig = crate::melee::Rig {
+            chain: [chain(&sides[1])?, chain(&sides[0])?],
             upper: [sides[1].upper, sides[0].upper],
             fore: [sides[1].fore, sides[0].fore],
             knuckle: offset(find("right_hand_middle_1")?)?,
@@ -113,6 +120,19 @@ impl Travel {
         self.rig.shield = outfit.kit.has(SHIELD);
         self.rig.sword = outfit.kit.has(SWORD);
         self.stature = outfit.scale();
+    }
+
+    /// What is before somebody in the world, in the frame of the rig. Nothing
+    /// that they went away from is.
+    pub(super) fn before(&self, solid: Solid, feet: Vector3, heading: f64) -> Option<Solid> {
+        let back = Quaternion::from_rotation_y(-heading - std::f64::consts::FRAC_PI_2);
+        let size = Vector3::from_array(self.stature);
+        let at = back * (solid.at - feet) / size;
+        (at.z > 0.2 && at.x.hypot(at.z) < 1.9).then_some(Solid {
+            at,
+            normal: (back * solid.normal / size).normalize(),
+            ..solid
+        })
     }
 
     pub(super) fn leg_length(&self) -> f64 {
@@ -163,6 +183,7 @@ impl Travel {
         }
         performance.react(&mut body);
         let mut hips = self.rest + body.hips * scale;
+        hips += self.rig.meet(&self.melee, &mut body, hips);
         let planted = moving.max(footwork.weight()) * performance.ground_weight();
         if planted > 0.001 {
             let (sin, cos) = motion.heading.sin_cos();
