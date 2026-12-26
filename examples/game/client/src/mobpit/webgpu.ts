@@ -29,6 +29,7 @@ import {
 	type PitInput
 } from '#mobpit';
 import { expedition } from './expedition.ts';
+import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
@@ -56,7 +57,7 @@ const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
-type PitView = HabitatRenderer & {
+type PitView = HabitatRenderer & PiecesView & {
 	observeLife(packet: string): void;
 	worldInfo(): string;
 	gardenSeeds(): string;
@@ -608,6 +609,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const signal = inputEvents.signal;
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), () => !!remounting || !!host?.paused()) : undefined;
+	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	const sampler = new InputSampler(window, () => !!host?.paused() || !!living?.browsing());
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
@@ -897,6 +899,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		// Water contacts need the actual interval between these actor samples.
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
+		stones.refresh(view, rendered, now);
 		for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
 		view.effects(
 			JSON.stringify(

@@ -80,6 +80,7 @@ for (const { name, predict } of surfaces) {
 		assert.equal(trace.kind, predict.kind);
 		let frames = 0;
 		for (const stream of trace.streams) {
+			if (stream.told) module.call('tell_pieces', fromHex(stream.told));
 			let state = fromHex(stream.start);
 			const context = fromHex(stream.context);
 			stream.inputs.forEach((input, i) => {

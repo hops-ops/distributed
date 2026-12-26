@@ -64,8 +64,8 @@ use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
     self as rooms, admissible_with_open, borough_of, hood_of, pair_shard, parse_room, pit_room,
     pit_world, room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn, PitRoomContext,
-    PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, BOSS_TIER, GROUND_MASK,
-    LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR,
+    PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, BOSS_TIER,
+    GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR, LAYER_PIECE,
 };
 use mobpit_crawler::{level_floor, KillReceipt, RecordKillInput};
 use mobpit_tiers::{BossDefeatedInput, WEATHER};
@@ -296,6 +296,9 @@ pub struct PitView {
     pub plantings: u32,
     /// Sparse fire revision, quarter-second time and current membership.
     pub fireline: String,
+    /// What stands no longer of the room's old wall
+    /// (`masonry::wire::pack_damage`).
+    pub ruin: Vec<u8>,
 }
 
 /// One authoritative four-metre patch in the room's current fireline.
@@ -304,6 +307,37 @@ pub struct PitView {
 pub struct FirePatchView {
     /// The versioned patch state, including its authoritative time.
     pub data: String,
+}
+
+/// Stones that came out of a wall together. They move as one.
+#[derive(Debug, Clone, PartialEq, Replicated)]
+#[replicated(kind = "loose", id = 6, global)]
+pub struct LooseView {
+    /// Which stones, and what is left of them (`masonry::wire::pack`).
+    pub pieces: Vec<u8>,
+    /// It lies still: it can be stood on.
+    pub still: bool,
+    /// Centre of mass, room-local.
+    #[field_type(ruin::LOOSE_POS)]
+    pub x: f32,
+    /// Centre y.
+    #[field_type(ruin::LOOSE_POS)]
+    pub y: f32,
+    /// Centre height.
+    #[field_type(ruin::LOOSE_POS)]
+    pub z: f32,
+    /// How it is turned since it stood: a quaternion.
+    #[field_type(ruin::LOOSE_TURN)]
+    pub qx: f32,
+    /// Its y.
+    #[field_type(ruin::LOOSE_TURN)]
+    pub qy: f32,
+    /// Its z.
+    #[field_type(ruin::LOOSE_TURN)]
+    pub qz: f32,
+    /// Its w.
+    #[field_type(ruin::LOOSE_TURN)]
+    pub qw: f32,
 }
 
 /// A player's durable progress (from the cell on join, after each settlement).
@@ -717,6 +751,7 @@ pub fn game_surface() -> GameSurface {
         .pure::<rooms::living::DryFuelFn>()
         .pure::<RoomsInReachFn>()
         .pure::<LaserPathFn>()
+        .pure::<TellPiecesFn>()
         .pure::<RoomTerrainFn>()
         .pure::<FloorPatchFn>()
         .constant("pit_rules", &pit_rules())
@@ -1194,6 +1229,8 @@ struct Snapshot {
     /// node crash keeps the last persisted position).
     #[serde(default)]
     parked: Vec<Parked>,
+    #[serde(default)]
+    ruin: Option<ruin::SavedRuin>,
 }
 
 /// A player's place in a room after its slot ended (closed the page, grace
@@ -1262,6 +1299,8 @@ pub struct MobPit {
     pack: ContentPack,
     /// Seeded ground, obstacles and open sides for this activation.
     movement: RoomMovement,
+    /// The room's old wall, if it has one.
+    ruin: Option<ruin::Ruin>,
     /// Players who just left through a side, for mobs to follow ([`cross`]).
     departed: Vec<cross::Departed>,
     /// Crossings started by this activation.
@@ -1284,6 +1323,8 @@ struct Swing {
     player: PlayerId,
     position: [f32; 3],
     face: f32,
+    /// Up or down, for a player who aims it.
+    pitch: Option<f32>,
 }
 
 /// A ranged shot to resolve.
@@ -1598,6 +1639,13 @@ impl MobPit {
                 } else if sx * sx + sy * sy > 20.0 * 20.0 {
                     p.face = sy.atan2(sx);
                 }
+                if let Some(ruin) = &mut self.ruin {
+                    let walks = sx.hypot(sy) > 20.0;
+                    if walks && p.state.vx.hypot(p.state.vy) < 0.3 {
+                        let at = [p.state.x, p.state.y, p.state.z];
+                        ruin.shove(ctx.colliders(), at, sy.atan2(sx));
+                    }
+                }
                 if input.fire() && p.fire_cd == 0 {
                     p.fire_cd = FIRE_COOLDOWN;
                     p.approach.provoke();
@@ -1634,6 +1682,7 @@ impl MobPit {
                         player: *id,
                         position: [p.state.x, p.state.y, p.state.z],
                         face: p.face,
+                        pitch: (input.aims() && input.pitch.is_finite()).then_some(input.pitch),
                     });
                 }
                 // Past a wall line: the neighbour takes the rest.
@@ -1765,9 +1814,13 @@ impl MobPit {
             player,
             position: [x, y, z],
             face,
+            pitch,
         } in swings
         {
             let (fx, fy) = (face.cos(), face.sin());
+            if let Some(ruin) = &mut self.ruin {
+                ruin.swing(ctx.colliders(), [x, y, z], face, pitch);
+            }
             for i in 0..self.mobs.len() {
                 let m = &mut self.mobs[i];
                 if m.state == MobState::Dead || !m.within_melee_height(z) {
@@ -1861,7 +1914,7 @@ impl MobPit {
                             .is_some_and(|m| m.state != MobState::Dead)
                     })
                 });
-                trace.stop_at(ctx.colliders(), LAYER_BARRIER);
+                trace.stop_at(ctx.colliders(), LAYER_BARRIER | LAYER_PIECE);
                 let path = trace
                     .hits
                     .iter()
@@ -1895,6 +1948,11 @@ impl MobPit {
         {
             let target = path.first().map_or(at, |p| [p.x, p.y, p.z]);
             self.landscape.laser(fire.origin, target, &self.movement);
+            if let Some(ruin) = self.ruin.as_mut().filter(|_| mob.is_none()) {
+                // It ends where it meets a stone, straight or by a bounce.
+                let last = path.len().checked_sub(2).map(|i| &path[i]);
+                ruin.shot(last.map_or(fire.origin, |p| [p.x, p.y, p.z]), at);
+            }
             if let Some(id) = mob {
                 self.hurt_mob(
                     ctx,
@@ -2263,6 +2321,7 @@ mod cross;
 mod landscape;
 #[cfg(test)]
 mod mob_support_tests;
+mod ruin;
 mod transfer;
 
 impl Zone for MobPit {
@@ -2272,7 +2331,14 @@ impl Zone for MobPit {
     type Message = PitMessage;
 
     fn schema() -> EntitySchema {
-        schema![PlayerView, MobView, PillarView, PitView, FirePatchView]
+        schema![
+            PlayerView,
+            MobView,
+            PillarView,
+            PitView,
+            FirePatchView,
+            LooseView
+        ]
     }
 
     fn entities() -> Entities<Self> {
@@ -2294,6 +2360,9 @@ impl Zone for MobPit {
                     data: row.data.clone(),
                 },
             );
+        }
+        for (id, stone) in self.ruin.iter().flat_map(ruin::Ruin::views) {
+            out.add(id, &stone);
         }
     }
 
@@ -2343,6 +2412,7 @@ impl Zone for MobPit {
             .collect();
         Self {
             room,
+            ruin: movement.ruin().map(ruin::Ruin::new),
             landscape,
             players: BTreeMap::new(),
             credits: InputCredits::new(MAX_CREDITS).with_handoff(MAX_INPUTS_PER_ADVANCE),
@@ -2545,6 +2615,10 @@ impl Zone for MobPit {
         // the shooters were shown), then the melee swings.
         self.resolve_fires(ctx);
         self.resolve_swings(ctx, swings);
+        if let Some(ruin) = &mut self.ruin {
+            ruin.advance(self.movement.ground());
+        }
+        self.settle_ruin(ctx);
         self.step_mobs(ctx);
         self.walk_through_doorways(ctx);
         self.keep_crossings(ctx);
@@ -2800,6 +2874,10 @@ impl Zone for MobPit {
         self.crossings()
             .map(Work::Crossing)
             .or_else(|| self.landscape.seam_work().map(Work::Seam))
+            .or_else(|| {
+                let falls = self.ruin.as_ref().is_some_and(ruin::Ruin::restless);
+                falls.then_some(Work::Seam("falling stones"))
+            })
     }
 
     fn hibernate(&self) -> Option<Vec<u8>> {
@@ -2807,6 +2885,7 @@ impl Zone for MobPit {
         let tick = self.tick;
         let snapshot = Snapshot {
             landscape: self.landscape.snapshot(),
+            ruin: self.ruin.as_ref().map(ruin::Ruin::save),
             kills: self.kills,
             mobs: self
                 .mobs
@@ -2848,6 +2927,10 @@ impl Zone for MobPit {
             return;
         };
         self.landscape.restore(snapshot.landscape);
+        if let (Some(ruin), Some(saved)) = (&mut self.ruin, snapshot.ruin) {
+            ruin.restore(saved);
+        }
+        self.settle_ruin(ctx);
         self.kills = snapshot.kills;
         self.restored = true;
         self.parked = snapshot.parked;
@@ -2959,6 +3042,10 @@ impl Project<PitView> for MobPit {
                 cracks_hi: (self.landscape.cracks >> 32) as u32,
                 woodland: self.landscape.woods.visible.clone(),
                 fireline: self.landscape.woods.fireline().to_owned(),
+                ruin: self
+                    .ruin
+                    .as_ref()
+                    .map_or_else(Vec::new, |r| r.damage.clone()),
                 airborne: self.landscape.airborne(),
                 workshop: self.landscape.forge.encode(),
                 pending: clamp16(self.pending.len()),
@@ -2994,6 +3081,14 @@ pub struct PitStats {
 }
 
 impl MobPit {
+    /// Let everything in the room collide with the stones as they are now.
+    fn settle_ruin(&mut self, ctx: &mut Ctx<'_, Self>) {
+        if let Some(news) = self.ruin.as_mut().and_then(ruin::Ruin::news) {
+            self.movement.tell(&news);
+            ctx.set_colliders(self.movement.colliders());
+        }
+    }
+
     fn refresh_mob_supports(&mut self) {
         for mob in self.mobs.iter_mut().filter(|m| m.state != MobState::Dead) {
             mob.refresh_support(&self.landscape, self.movement.ground());

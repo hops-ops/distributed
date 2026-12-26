@@ -33,7 +33,9 @@ use distributed_game::collide::{bounce, Trace};
 use distributed_game::lease::{Hold, LeaseTimings};
 use distributed_game::{Ctx, EntityId, Held, Lent, PlayerId, Ray, VerifiedPrincipal, ZoneSender};
 use game_sim::arena::HALF;
-use game_sim::mobpit::{parse_room, room_zone, DOOR_HALF, LASER_MASK, LAYER_BARRIER, ROOM_SIZE};
+use game_sim::mobpit::{
+    parse_room, room_zone, DOOR_HALF, LASER_MASK, LAYER_BARRIER, LAYER_PIECE, ROOM_SIZE,
+};
 
 use super::{
     dist, pack_hp, step_toward, Killer, LaserHit, Mob, MobPit, MobState, PitEvent, PitMessage,
@@ -640,10 +642,14 @@ impl MobPit {
                 })
             })
         };
-        trace.stop_at(ctx.colliders(), LAYER_BARRIER);
+        trace.stop_at(ctx.colliders(), LAYER_BARRIER | LAYER_PIECE);
         let target = trace.hits.first().map_or(trace.end, |h| h.point);
         self.landscape.laser(at, target, &self.movement);
         let hit = trace.entity();
+        if let Some(ruin) = self.ruin.as_mut().filter(|_| hit.is_none()) {
+            let last = trace.hits.len().checked_sub(2).map(|i| trace.hits[i].point);
+            ruin.shot(last.unwrap_or(start), trace.end);
+        }
         let leaves = if hit.is_none() {
             leaving_leg(start, &trace, dist, usize::from(bounces))
         } else {
