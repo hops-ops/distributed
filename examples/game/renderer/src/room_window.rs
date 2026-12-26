@@ -1,6 +1,10 @@
 //! Keep the full gameplay neighbourhood ready on a handoff. A newly
 //! exposed outer row starts two room widths from the crossing. It can be
 //! meshed incrementally without delaying the local step, camera or wake.
+use game_sim::{
+    arena::HALF,
+    mobpit::{RoomTerrain, PASSAGE, TERRAIN_CELL},
+};
 use std::collections::HashSet;
 
 type Address = (i32, i32);
@@ -8,6 +12,47 @@ type Focus = (u32, i32, i32);
 
 const RANGE: i32 = 2;
 pub(crate) const MAX_ROOMS: usize = (2 * RANGE as usize + 1).pow(2);
+
+/// Height samples can arrive before a focus change or wait here until
+/// a pending outer room is built. Keep one window at most (~774 KiB).
+/// The local renderer still builds the layout and all live room state.
+#[derive(Default)]
+pub(crate) struct TerrainCache(Vec<(Focus, RoomTerrain)>);
+
+impl TerrainCache {
+    pub fn stage(&mut self, key: Focus, heights: Vec<f32>) -> bool {
+        let edge = HALF + PASSAGE;
+        let n = (2. * edge / TERRAIN_CELL) as usize + 1;
+        if heights.len() != n * n || !heights.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        self.remember(
+            key,
+            RoomTerrain {
+                min_x: -edge,
+                min_y: -edge,
+                cell: TERRAIN_CELL,
+                nx: n as u16,
+                ny: n as u16,
+                heights,
+            },
+        );
+        true
+    }
+
+    pub fn remember(&mut self, key: Focus, ground: RoomTerrain) {
+        self.0.retain(|(k, _)| *k != key);
+        if self.0.len() == MAX_ROOMS {
+            self.0.remove(0);
+        }
+        self.0.push((key, ground));
+    }
+
+    pub fn take(&mut self, key: Focus) -> Option<RoomTerrain> {
+        let index = self.0.iter().position(|(k, _)| *k == key)?;
+        Some(self.0.remove(index).1)
+    }
+}
 
 pub(crate) struct RoomWindow {
     pub wanted: HashSet<Address>,
@@ -113,6 +158,29 @@ impl CoverRefresh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_samples_reconstruct_the_same_grid_and_never_cross_worlds() {
+        use game_sim::mobpit::{terrain, PitRoomContext};
+        let mut cache = TerrainCache::default();
+        for (seed, x, y) in [(0x0b1d5eed, 2, -7), (0x0b1d5eed, 6, 8), (3, -71, 42)] {
+            let key = (seed, x, y);
+            let ground = terrain(&PitRoomContext { seed, x, y });
+            assert!(cache.stage(key, ground.heights.clone()));
+            assert!(cache.take((seed + 1, x, y)).is_none());
+            assert!(cache.take((seed, y, x)).is_none());
+            assert_eq!(cache.take(key).unwrap(), ground);
+            assert!(cache.take(key).is_none());
+            assert!(!cache.stage(key, vec![]));
+            assert!(!cache.stage(key, vec![f32::NAN; ground.heights.len()]));
+            for i in 0..=MAX_ROOMS {
+                cache.remember((seed, i as i32, y), ground.clone());
+            }
+            assert_eq!(cache.0.len(), MAX_ROOMS);
+            assert!(cache.take((seed, 0, y)).is_none());
+            assert_eq!(cache.take((seed, MAX_ROOMS as i32, y)).unwrap(), ground);
+        }
+    }
 
     #[test]
     fn a_front_batches_understory_work_and_flushes_the_final_scar() {

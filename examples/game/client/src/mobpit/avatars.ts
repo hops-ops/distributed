@@ -14,19 +14,19 @@ export type PrepareAvatars = (bytes: Uint8Array) => Promise<Library>;
 
 export type AvatarBindings = {
 	prepareAvatars?: PrepareAvatars;
-	avatarModule?(): WebAssembly.Module;
+	rendererModule?(): WebAssembly.Module;
 	prepareExpandedAvatars?: PrepareAvatars;
 };
 
 export function avatarPreparation(glue: AvatarBindings, gluePath: string, signal: AbortSignal): PrepareAvatars | undefined {
-	const { prepareAvatars, prepareExpandedAvatars, avatarModule } = glue;
-	if (!prepareExpandedAvatars || !avatarModule || !prepareAvatars || typeof Worker === 'undefined') {
+	const { prepareAvatars, prepareExpandedAvatars, rendererModule } = glue;
+	if (!prepareExpandedAvatars || !rendererModule || !prepareAvatars || typeof Worker === 'undefined') {
 		return prepareAvatars;
 	}
 	return async bytes => {
 		let expanded: Uint8Array;
 		try {
-			const request = { gluePath, module: avatarModule(), bytes };
+			const request = { gluePath, module: rendererModule(), bytes };
 			expanded = await runAssetWorker<Uint8Array>(
 				new Worker(new URL('./avatar-worker.ts', import.meta.url), { type: 'module' }), request, signal
 			);

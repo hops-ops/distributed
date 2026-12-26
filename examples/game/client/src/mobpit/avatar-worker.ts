@@ -1,15 +1,11 @@
-type Request = { gluePath: string; module: WebAssembly.Module; bytes: Uint8Array };
+import { loadWorkerModule, type WorkerModule } from './asset-worker.ts';
 
-self.onmessage = async ({ data }: MessageEvent<Request>) => {
+self.onmessage = async ({ data }: MessageEvent<WorkerModule & { bytes: Uint8Array }>) => {
 	try {
-		// Load the same static bindings as the page. The compiled module
-		// crosses by structured clone, so initSync never fetches another Wasm.
-		const glue = await import(/* @vite-ignore */ data.gluePath);
-		glue.initSync({ module: data.module });
-		const value: Uint8Array = await glue.expandAvatarBundle(data.bytes);
+		const glue = await loadWorkerModule(data);
+		const value = await glue.expandAvatarBundle(data.bytes);
 		self.postMessage({ value }, { transfer: [value.buffer] });
 	} catch (error) {
 		self.postMessage({ error: String(error) });
 	}
 };
-export {};

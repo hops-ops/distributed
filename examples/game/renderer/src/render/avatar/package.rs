@@ -27,13 +27,6 @@ pub async fn prepare_avatars(bytes: Vec<u8>) -> Result<AvatarLibrary, JsValue> {
     prepare_expanded_avatars(expand_avatar_bundle(bytes).await?).await
 }
 
-// The short-lived decompression worker reuses the already compiled module.
-// It needs neither the renderer nor a second download of the Wasm binary.
-#[wasm_bindgen(js_name=avatarModule)]
-pub fn avatar_module() -> JsValue {
-    wasm_bindgen::module()
-}
-
 #[wasm_bindgen(js_name=expandAvatarBundle)]
 pub async fn expand_avatar_bundle(bytes: Vec<u8>) -> Result<Vec<u8>, JsValue> {
     expand(&bytes).await

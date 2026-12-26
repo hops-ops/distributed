@@ -71,7 +71,7 @@ mod water;
 mod wildfire;
 mod wood;
 use crate::habitat;
-use crate::room_window::{RoomWindow, StreamBudget};
+use crate::room_window::{RoomWindow, StreamBudget, TerrainCache};
 use crate::step::step_components;
 use crate::terrain_mesh::visible_terrain;
 use crate::wall_layout::wall_pieces;
@@ -82,6 +82,18 @@ const EYE: f64 = 1.6;
 #[wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
+}
+
+/// Asset and terrain workers instantiate the same compiled module.
+#[wasm_bindgen(js_name = rendererModule)]
+pub fn renderer_module() -> JsValue {
+    wasm_bindgen::module()
+}
+
+/// Visual preparation only. Movement and collision keep their own terrain.
+#[wasm_bindgen(js_name = terrainSamples)]
+pub fn terrain_samples(seed: u32, x: i32, y: i32) -> Vec<f32> {
+    terrain(&PitRoomContext { seed, x, y }).heights
 }
 
 /// One predicted tick. State is `x y vx vy dash cd z vz air buf held`.
@@ -190,6 +202,15 @@ impl PitRenderer {
         );
         inner.distance = radius.clamp(inner.min_orbit(), 60.0);
         inner.orbit_pending = Vector3::ZERO;
+    }
+
+    /// Stage a completed worker job without waiting for any other room.
+    #[wasm_bindgen(js_name = stageTerrain)]
+    pub fn stage_terrain(&self, seed: u32, x: i32, y: i32, heights: Vec<f32>) -> bool {
+        self.inner
+            .borrow_mut()
+            .terrain_cache
+            .stage((seed, x, y), heights)
     }
 
     /// # Errors
@@ -1646,6 +1667,7 @@ struct Inner {
     news: HashMap<(i32, i32), ruin::News>,
     told: game_sim::mobpit::ruin::PiecesReport,
     pending_rooms: Vec<(i32, i32)>,
+    terrain_cache: TerrainCache,
     bodies: HashMap<String, Body>,
     avatars: Option<Rc<avatar::Models>>,
     focus: Option<(u32, i32, i32)>,
@@ -1757,6 +1779,7 @@ impl Inner {
             told: Default::default(),
             rooms: HashMap::new(),
             pending_rooms: Vec::new(),
+            terrain_cache: TerrainCache::default(),
             bodies: HashMap::new(),
             avatars: None,
             focus: None,
@@ -1849,8 +1872,15 @@ impl Inner {
                 !wanted.contains(room) || old.is_some_and(|(previous, _, _)| seed != previous)
             })
             .collect();
+        let crossing =
+            old.is_some_and(|(s, a, b)| s == seed && a.abs_diff(x).max(b.abs_diff(y)) == 1);
         for room in stale {
             if let Some(chunk) = self.rooms.remove(&room) {
+                // A quick reversal can beat the worker to the previous edge.
+                if crossing {
+                    self.terrain_cache
+                        .remember((seed, room.0, room.1), chunk.terrain);
+                }
                 self.gpu
                     .scene_mut()
                     .dispose(chunk.root)
@@ -1968,7 +1998,10 @@ impl Inner {
     fn build_room(&mut self, seed: u32, x: i32, y: i32) -> Result<RoomChunk, String> {
         let ctx = PitRoomContext { seed, x, y };
         let layout = pit_room(&ctx);
-        let ground = terrain(&ctx);
+        let ground = self
+            .terrain_cache
+            .take((seed, x, y))
+            .unwrap_or_else(|| terrain(&ctx));
         let root = self.gpu.scene_mut().insert(NodeKind::Group);
         {
             let node = self
