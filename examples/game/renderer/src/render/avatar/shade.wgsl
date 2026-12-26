@@ -21,8 +21,28 @@ fn vesper_noise(p:vec2<f32>)->f32 {
         mix(vesper_hash(a+vec2(0.,1.)),vesper_hash(a+vec2(1.)),b.x),b.y);
 }
 
+// Band-limit the strand variation in screen space. Individual strands
+// coalesce into locks as the camera pulls back or the head turns.
+var<private> vesper_strands:f32;
+var<private> vesper_coverage:f32;
+fn vesper_fibers(uv:vec2<f32>)->f32 {
+    let u=uv.x;
+    let t=uv.y;
+    let bend=.008*sin(6.1*t+u*21.)+.0036*sin(t*13.3+u*24.)+.002*sin(t*18.1-u*15.);
+    let pitch=fwidth(u);
+    let a=vesper_noise(vec2((u+bend)*31.,2.7*t))-.5;
+    let b=vesper_noise(vec2((u+.81*bend)*101.,1.9*t))-.5;
+    let c=vesper_noise(vec2((u+1.23*bend)*247.,3.2*t))-.5;
+    return .76*a*(1.-smoothstep(.023,.055,pitch))
+          +1.18*b*(1.-smoothstep(.006,.021,pitch))
+          +.83*c*(1.-smoothstep(.0028,.009,pitch));
+}
+
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let kind=u.custom[7].x;
+    // The opaque path resets alpha after its discard test. Preserve the
+    // filtered mask for multisample coverage in the output hook.
+    vesper_coverage=base.a;
     let pigment=u.custom[6];
     var color=base.rgb;
     if kind==1. {
@@ -33,8 +53,18 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let cover=smoothstep(-5.6,4.1,s.uv2.x+breakup);
         let dye=srgb_input(pigment.rgb);
         let follicle=mix(.88,.993,strand)*mix(.84,1.,grain);
+        let mm=vec2(abs(uv.x-90.),uv.y+1470.);
         if pigment.w==6. {
-            color=mix(color,dye*(.33+.81*strand),cover*follicle);
+            // A directional shadow just underneath the short 3D bristles.
+            // The moustache sweeps outward. Jaw hairs point down the chin.
+            let upper=vesper_gauss(mm,vec2(13.,1546.),vec2(16.,7.4));
+            let under=vesper_gauss(mm,vec2(7.,1518.),vec2(13.,9.));
+            let stroked=vesper_noise(vec2((mm.x+.96*upper*(mm.y-1544.))*.98,mm.y*.23));
+            let lip=vesper_gauss(mm,vec2(3.,1533.),vec2(18.,6.4));
+            let growth=max(cover,clamp(1.09*upper+.77*under,0.,1.))*(1.-.85*lip);
+            let density=smoothstep(-1.6,6.,s.uv2.x+breakup);
+            color=mix(color,dye*(.24+.61*stroked+.36*strand),growth*max(follicle,density*.94));
+            color*=1.-.18*upper-.12*under;
         }
         let style=u.custom[8].w;
         let line=s.uv2.y+breakup*1.18;
@@ -48,17 +78,54 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         }
         let down=vesper_noise(s.uv*1160.);
         color=mix(color,dye*.47,scalp*mix(.62,1.,down));
+        let close=u.custom[7].y;
+        let cheeks=vesper_gauss(mm,vec2(39.,1576.),vec2(25.,16.));
+        let fleck=vesper_noise(uv*1.22);
+        let freckle=smoothstep(.758,.961,fleck)*cheeks;
+        let grainy=.068*(grain-.5)+.079*(fleck-.5);
+        color*=vec3(1.,1.-.049*cheeks,1.-.019*cheeks);
+        color*=vec3(1.+close*grainy)-vec3(.21,.37,.4)*freckle*close;
+        // One channel per baked crown. Shaved skin sees the entire sky.
+        if AO_MAP && style!=3. {
+            let vis=textureSample(ao_map,ao_sampler,s.uv);
+            let cut=select(select(style,1.,style==4.),3.,style==5.);
+            color*=vis[i32(cut)];
+        }
+    } else if kind==3. {
+        let p=s.uv1+s.uv2.x*vec2(.55,-.38);
+        let mottling=vesper_noise(p*67.)-.5;
+        let grain=vesper_noise(p*520.)-.5;
+        let warm=smoothstep(.235,.59,abs(s.uv1.x));
+        let joint=vesper_ridge(s.uv1.y-.54,.058)+vesper_ridge(s.uv1.y-1.24,.079)*warm;
+        color*=pow(pigment.rgb,vec3(2.1));
+        color*=vec3(1.+.07*mottling+.076*grain*u.custom[7].y)-vec3(.02,.17,.11)*joint;
     } else if kind==2. {
-        let radius=length(s.uv-vec2(.5));
-        let iris=smoothstep(.06,.08,radius)*(1.-smoothstep(.178,.207,radius));
-        color*=mix(vec3(.84),pow(pigment.rgb,vec3(2.1))*.61,iris);
+        let radial=(s.uv-vec2(.5))/.203;
+        let r=length(radial);
+        let iris=smoothstep(.31,.39,r)*(1.-smoothstep(.87,1.02,r));
+        // Use the incoming sky as a common exposure for both pupils,
+        // independent of eye orientation and specular highlights.
+        var light=vesper_luma(u.ambient.rgb);
+        for(var i=0u;i<light_count();i++) {
+            if light_type(i)==3. {light+=vesper_luma(u.light_color[i].rgb);}
+        }
+        let pupil=mix(.545,.34,smoothstep(.15,1.24,light));
+        let open=smoothstep(pupil-.042,pupil+.042,r);
+        let upper=smoothstep(-.56,.62,radial.y+.13*radial.x*radial.x);
+        let tint=mix(vec3(.79),pow(pigment.rgb,vec3(2.1))*.54,iris);
+        color*=tint*(1.-.24*upper)*mix(.042,1.,open);
     } else if pigment.w==2. || pigment.w==5. {
         let value=vesper_luma(color);
         let scale=select(49.,22.,kind==7. || kind==6.);
         let shade=clamp(value*scale,.11,2.6);
         let tint=srgb_input(pigment.rgb);
         color=tint*shade*select(1.,.73,pigment.w==5.);
-        if kind==7. || pigment.w==5. {
+        if kind==4. || kind==5. {
+            vesper_strands=vesper_fibers(s.uv)*u.custom[7].y;
+            let depth=1.-.29*(1.-smoothstep(.0,.18,s.uv.y));
+            let value=mix(shade,.62+shade*.36,.35);
+            color=tint*value*depth*exp(vesper_strands*1.06);
+        } else if kind==7. || pigment.w==5. {
             let edge=smoothstep(.12,.78,s.color.r);
             color=mix(tint*clamp(shade,.25,.78),srgb_input(u.custom[8].rgb)*.67,edge);
         }

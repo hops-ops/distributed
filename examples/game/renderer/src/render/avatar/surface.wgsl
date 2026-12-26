@@ -47,9 +47,10 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             lips=vesper_gauss(xy,vec2(0.,1533.),vec2(20.,6.5));
             let tear=vesper_gauss(xy,vec2(31.,1597.55+4.9*vesper_sq((xy.x-31.)/16.)),vec2(14.,.76));
             thin=.095+dermis.r*.71;
-            m.normal=vesper_relief(s,m.normal,(dermis.b-.5)*.0010*near);
+            let grain=vesper_noise(s.uv1*vec2(179.,245.))-.5;
+            m.normal=vesper_relief(s,m.normal,((dermis.b-.5)*.0011+.000043*grain)*near);
             m.roughness=mix(m.roughness,.20,tear*.88);
-            m.roughness=clamp(m.roughness,.235,.72);
+            m.roughness=clamp(m.roughness+.073*grain*near,.235,.72);
         } else {
             m.roughness=.55;
         }
@@ -98,19 +99,23 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let fibre=dy*dpdx(s.uv.x)-dx*dpdy(s.uv.x);
             let along=select(fibre,s.bitangent,abs(s.tangent.w)>.5 && u.custom[8].w!=4.);
             let strand=along*inverseSqrt(max(dot(along,along),1.e-20));
+            let streak=vesper_strands;
+            m.roughness=clamp(m.roughness-.093*streak,.51,.83);
             var sheen=vec3(0.);
             for(var i=0u;i<light_count();i++) {
                 if light_type(i)==0. {
                     let l=normalize((u.view*vec4(u.light_position[i].xyz,0.)).xyz);
                     let h=normalize(l+view);
-                    let a=dot(strand,h);
+                    let a=dot(strand,h)+.092*streak;
                     let visibility=smoothstep(-.19,.8,dot(m.normal,l));
-                    let lobe=exp(-36.*a*a)*(.28+.72*visibility);
+                    let primary=exp(-55.*a*a);
+                    let secondary=.36*exp(-27.*vesper_sq(a+.28));
+                    let lobe=(primary+secondary)*(.1+.90*visibility)*exp(.87*streak);
                     sheen+=u.light_color[i].rgb*lobe;
                 }
             }
             let damp=1.+1.34*vesper_film.moisture;
-            m.emissive+=sheen*(.003+.028*sqrt(color))*(.46+.54*smoothstep(0.,.24,s.uv.y))*damp;
+            m.emissive+=sheen*(.005+.042*sqrt(color))*(.42+.58*smoothstep(0.,.24,s.uv.y))*damp;
         }
         m.thickness_color=vec3(.047,.032,.015)*sqrt(color);
         m.thickness=vec4(.2,.01,.7,3.);

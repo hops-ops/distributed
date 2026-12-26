@@ -12,7 +12,7 @@ const { chromium } = require('playwright');
 const validator = require('gltf-validator');
 const { createServer } = await import(pathToFileURL(require.resolve('vite')));
 const bakers = new Map(
-	['wardrobe', 'complexion', 'fibre', 'textiles'].map((name) => [
+	['wardrobe', 'complexion', 'fibre', 'textiles', 'occlusion'].map((name) => [
 		resolve(root, name + '.mjs'),
 		new URL(name + '.mjs', import.meta.url)
 	])
@@ -176,6 +176,19 @@ try {
 		assert.equal(doc.scenes[0].extras.level, 'gameplay');
 		assert.equal(doc.scenes[0].extras.source, '8d61589a34a9d2edbaf29a36bf280421f3aab632');
 		assert.equal(doc.meshes[0].extras.targetNames.length, 14);
+		// These channels also have game-specific uses that the glTF validator
+		// cannot check. Losing one can leave a valid but incorrectly shaded rig.
+		const part = (name) => doc.meshes[doc.nodes.find((n) => n.name === name).mesh].primitives[0];
+		const face = part('Face');
+		assert.ok('TEXCOORD_2' in face.attributes);
+		assert.equal(doc.materials[face.material].occlusionTexture.strength, 0);
+		assert.equal(part('Beard').targets.length, face.targets.length);
+		for (const style of [0, 1, 2, 4, 5]) {
+			const fringe = part(`Flyaways_${style}`);
+			assert.equal(doc.materials[fringe.material].alphaMode, 'MASK');
+			assert.ok('TEXCOORD_0' in fringe.attributes);
+		}
+		assert.ok('TEXCOORD_0' in part('Scarf_Drape').attributes);
 		assert.ok(doc.nodes.some((n) => n.name === 'Blade_Metal'));
 		assert.ok(doc.scenes[0].extras.modelNotices.includes('Salvador Medina'));
 		const { info, issues } = await validator.validateBytes(new Uint8Array(bytes));

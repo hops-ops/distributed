@@ -10,8 +10,8 @@ shield is fitted to the left forearm.
 
 | File | Everyday triangles | Sentinel triangles | All meshes in file | Bytes |
 | --- | ---: | ---: | ---: | ---: |
-| `kael.glb` | 67,900 | 86,438 | 214,471 triangles | 19,451,628 |
-| `lyra.glb` | 74,808 | 82,990 | 214,488 triangles | 19,465,044 |
+| `kael.glb` | 66,856 | 85,394 | 217,103 triangles | 19,895,660 |
+| `lyra.glb` | 74,808 | 82,990 | 217,107 triangles | 19,914,068 |
 
 ## Loading in WebGPU
 
@@ -19,7 +19,7 @@ The build [packs both complete GLBs](bundle.mjs) in order into a single
 Zstandard frame, `vesper-v1.zst`. It verifies the decompressed bytes before
 publishing to the local build directories. Serve this file as binary data
 without applying a Zstandard HTTP content encoding. The browser downloads
-about 18.7 MB once per page. The ordinary GLBs remain available individually
+about 19.1 MB once per page. The ordinary GLBs remain available individually
 for asset tools and as a recovery path.
 
 The [loader](../src/render/avatar/package.rs) yields between decompression
@@ -33,13 +33,20 @@ player gets independent pose, animation and material state.
 The baker authors all added surface detail deterministically. [Complexion](complexion.mjs)
 generates a 2048² face color map, 1024² tissue, oil and fold data, a tiled
 pore normal and a 512² iris map. The [WebGPU material](../src/render/avatar/surface.wgsl)
-uses the game lights for corneal reflections and approximates light through
-thin skin. The diffuse coloring and material response remain separate.
+uses the game lights for corneal reflections, adjusts pupil size to the sky
+and approximates light through thin skin. Skin tone affects diffuse color
+separately from surface reflections.
 [Textiles](textiles.mjs) give jersey, twill and wool distinct weaves. Extra
 UVs track the rest surface while the rig moves.
 
 [Hair](fibre.mjs) combines opaque volume, masked ribbons and individual
-geometric fibers. The short beard follows the facial expressions. Close
+geometric fibers. Both WebGPU views use alpha-to-coverage on the fine
+strands with 4× multisampling. The [occlusion baker](occlusion.mjs) measures
+the sky visible around the fitted locks from 72 directions. It packs one
+crown per channel of a 512² face map. The ponytail shares the braided crown
+and the shaved style bypasses the map. Ordinary glTF viewers see zero
+occlusion strength because they cannot select a channel by style.
+The short beard follows the facial expressions. Close
 detail enters below 8 m and leaves above 10 m with game LOD enabled.
 [Secondary motion](../src/secondary.rs) solves six pinned ponytail links,
 spring motion for short styles and hems, and a [two-edge cloth panel](../src/secondary/drape.rs)

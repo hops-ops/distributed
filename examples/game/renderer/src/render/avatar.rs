@@ -102,6 +102,14 @@ impl Models {
                 let properties = Arc::make_mut(&mut m.materials[0]).properties_mut();
                 properties.vertex_program = Some(Arc::clone(&program.color));
                 properties.shadow_program.clone_from(&program.shadow);
+                // Both WebGPU views use 4x MSAA. Keep depth writes and
+                // let the mask cover individual samples along a strand.
+                if mesh.name.starts_with("Flyaways_") {
+                    properties.alpha_to_coverage = true;
+                    properties.alpha_test = 0.11;
+                } else if mesh.name == "Brows" || mesh.name.starts_with("Hairline_") {
+                    properties.alpha_to_coverage = true;
+                }
             }
         }
         let mut mixer = AnimationMixer::default();
@@ -321,7 +329,7 @@ impl Avatar {
                     "Ponytail" | "Flyaways_4" => 4.,
                     "Mohawk" | "Flyaways_5" => 5.,
                     "Face" => vesper::HAIR.read(outfit.look) as f32,
-                    "Training_shorts" => 1.,
+                    "Training_shorts" | "Brows" => 1.,
                     _ => 0.,
                 };
                 properties.vertex_uniforms[8] = [channel(16), channel(8), channel(0), style];
