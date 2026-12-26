@@ -476,6 +476,28 @@ fn pit_room_args() -> Vec<Vec<u8>> {
     args
 }
 
+/// Include every orientation and floor count in the market district as
+/// well as empty rooms, other seeds and addresses at the edge of the map.
+fn city_directory_args() -> Vec<Vec<u8>> {
+    use game_sim::mobpit::{PitRoomContext, DEFAULT_SEED};
+    let mut args = pit_room_args();
+    for x in 18..=22 {
+        for y in -62..=-58 {
+            if (x, y) != (20, -60) {
+                args.push(
+                    PitRoomContext {
+                        seed: DEFAULT_SEED,
+                        x,
+                        y,
+                    }
+                    .encode_context(),
+                );
+            }
+        }
+    }
+    args
+}
+
 /// Probe weather and orchard forecasts through clock wraps, a live dry
 /// window, offshore and snowbound rooms, and the signed address limits.
 fn weather_survey_args() -> Vec<Vec<u8>> {
@@ -666,6 +688,7 @@ pub fn traces() -> Value {
         "pures": [
             pure_trace::<game_sim::mobpit::PitRoomFn>(pit_room_args()),
             pure_trace::<game_sim::mobpit::FieldGuideFn>(pit_room_args()),
+            pure_trace::<game_sim::mobpit::city::CityDirectoryFn>(city_directory_args()),
             pure_trace::<game_sim::mobpit::StormChartFn>(weather_survey_args()),
             pure_trace::<game_sim::mobpit::living::DryFuelFn>(weather_survey_args()),
             pure_trace::<game_sim::mobpit::RoomsInReachFn>(rooms_in_reach_args()),
