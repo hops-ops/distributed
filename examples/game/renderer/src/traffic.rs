@@ -386,7 +386,8 @@ impl Ride {
         let lateral = self.turn.tan() * speed * speed / s.axles;
         let roll = match kind {
             Kind::Car | Kind::Truck => -lateral * 0.0046,
-            Kind::Skates | Kind::Skateboard => 0.,
+            Kind::Skateboard => (lateral / 9.81).atan().clamp(-0.24, 0.24),
+            Kind::Skates => (lateral / 9.81).atan().clamp(-0.31, 0.31),
             _ => (lateral / 9.81).atan() * 0.8,
         };
         self.lean += (roll - self.lean) * amount;
@@ -405,6 +406,12 @@ impl Ride {
             _ => 0.,
         };
         self.crank = (self.crank + cadence * dt * self.effort) % TAU;
+    }
+
+    /// The trucks follow the road, the deck rocks on its bushings, and
+    /// the rider moves their centre of mass farther into the same turn.
+    pub fn deck_roll(&self) -> f32 {
+        self.lean * 0.55
     }
 
     /// Movement of each boot relative to the neutral spacing. side=+1 is right.
@@ -444,6 +451,14 @@ impl Ride {
             driver_eye as u8 as f32,
             0.,
         ];
+        if matches!(kind, Kind::Skateboard | Kind::Skates) {
+            u[1][1] = 0.;
+            u[1][2] = if kind == Kind::Skateboard {
+                self.deck_roll()
+            } else {
+                0.
+            };
+        }
         if occupied && kind.enclosed() {
             u[3][..3].copy_from_slice(&cabin::wheel_centre(kind));
             u[3][3] = -self.turn * 7.4;
@@ -462,6 +477,29 @@ impl Ride {
 #[cfg(test)]
 mod motion_tests {
     use super::*;
+    #[test]
+    fn carving_leans_the_rider_but_keeps_wheels_on_the_ground() {
+        for id in [126, 127] {
+            for sign in [-1., 1.] {
+                let drive = Drive::new(id, 0., sign);
+                let mut pose = Ride::default();
+                for _ in 0..30 {
+                    pose.tick(drive, 4., 0., 1. / 60.);
+                }
+                assert!(pose.lean * sign > 0.20);
+                let apron = pose.uniform(drive, true, false);
+                assert_eq!(apron[1][1], 0.);
+                if id == 126 {
+                    assert!(apron[1][2] * sign > 0.1 && apron[1][2].abs() < pose.lean.abs());
+                } else {
+                    assert_eq!(apron[1][2], 0.);
+                    assert_eq!(apron[4][1], 0.);
+                    assert_eq!(apron[5][1], 0.);
+                }
+            }
+        }
+    }
+
     #[test]
     fn rolling_wheels_and_the_riders_knees_use_the_same_clock() {
         let mut pose = Ride::default();

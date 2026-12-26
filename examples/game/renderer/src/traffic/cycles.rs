@@ -253,6 +253,7 @@ impl Model {
     }
 
     pub(super) fn board(&mut self, paint: Enamel) {
+        self.part = 13; // Flexible deck. Both trucks keep contact with the road.
         for (h, skin) in [(0.089, paint), (0.109, BLACK)] {
             let mut prev: Option<[P; 2]> = None;
             for [x, y, w] in [
@@ -274,6 +275,7 @@ impl Model {
             let x = s * 0.245;
             self.block([x, 0.066, 0.], [0.052, 0.058, 0.117], TRIM);
             self.beam([x, 0.035, -0.102], [x, 0.035, 0.102], 0.012, SILVER);
+            self.part = if s > 0. { 11 } else { 12 };
             for t in [-1., 1.] {
                 self.tube(
                     [x, 0.034, t * 0.064],
@@ -284,6 +286,7 @@ impl Model {
                 );
                 self.tube([x, 0.034, t * 0.099], [x, 0.034, t * 0.108], 0.014, 9, TRIM);
             }
+            self.part = 13;
             self.block([s * 0.197, 0.111, 0.], [0.035, 0.005, 0.208], paint);
         }
     }
@@ -293,6 +296,7 @@ impl Model {
             let z = s * 0.119;
             self.part = if s > 0. { 4 } else { 5 };
             self.block([0., 0.077, z], [0.314, 0.052, 0.056], SILVER);
+            self.part += 10; // Rolling wheel sets on the two moving boots.
             for i in 0..4 {
                 let x = 0.085 * (i as f32 - 1.5);
                 self.tube(
@@ -304,6 +308,7 @@ impl Model {
                 );
                 self.tube([x, 0.039, z - 0.026], [x, 0.039, z + 0.026], 0.023, 8, TYRE);
             }
+            self.part -= 10;
             self.block([0., 0.103, z], [0.299, 0.026, 0.106], BLACK);
             if !riding {
                 self.block([0., 0.166, z], [0.277, 0.128, 0.12], TRIM);

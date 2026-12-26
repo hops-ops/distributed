@@ -523,13 +523,31 @@ impl Travel {
                 }
                 _ => return Ok(()),
             };
-            let [thigh, shin, ankle] = side.bind.solve(foot, 0., seat, upper);
+            // The boot on a deck follows the wood. A pushing foot and
+            // both skates are planted independently of the rider's lean.
+            let contact_roll = if board {
+                let planted = if right > 0. { 1. - effort } else { 1. };
+                Quaternion::from_rotation_z(-f64::from(ride.deck_roll()) * planted)
+            } else {
+                Quaternion::IDENTITY
+            };
+            let [thigh, shin, ankle] = if board || blades {
+                let pivot = frame(0., 0.066, 0.);
+                side.bind.solve(
+                    pivot + contact_roll * (foot - pivot),
+                    0.,
+                    roll * seat,
+                    roll * upper,
+                )
+            } else {
+                side.bind.solve(foot, 0., seat, upper)
+            };
             joint(side.leg, thigh)?;
             joint(side.knee, shin)?;
             joint(
                 side.foot,
                 if board {
-                    ankle * Quaternion::from_rotation_y(0.87)
+                    ankle * contact_roll * Quaternion::from_rotation_y(0.87)
                 } else {
                     ankle
                 },
