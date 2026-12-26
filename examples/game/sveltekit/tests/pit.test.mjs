@@ -250,22 +250,28 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			}
 		};
 		await waitForGame(page);
+		if (await page.evaluate(() => !!window.mobpit.renderer)) {
+			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
+			await page.getByRole('button', { name: 'World controls', exact: true }).click();
+			await page.locator('#habitat-controls').waitFor();
+			await page.getByRole('button', { name: 'Close world controls' }).click();
+		}
 		await page.reload();
 		await waitForGame(page);
 		// The SvelteKit player stats use the signed-in GraphQL identity.
 		await page.locator('.player-data summary').click();
 		await page.getByTestId('xp').waitFor();
 		assert.ok(Number.isFinite(Number(await page.getByTestId('xp').textContent())));
-		// Enter the production habitat view using the same session and room.
-		await page.getByRole('link', { name: 'Explore habitats' }).click();
-		await page.waitForURL(`${ORIGIN}/pit?world=habitats`);
+		// Opt into the grid using the same session and room.
+		await page.getByRole('link', { name: 'Show grid' }).click();
+		await page.waitForURL(`${ORIGIN}/pit?world=grid`);
 		await waitForGame(page);
 		assert.equal(await page.textContent('[data-testid=user]'), 'ana');
 		if (await page.evaluate(() => !!window.mobpit.renderer)) {
-			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
+			assert.equal(await page.evaluate(() => window.mobpit.renderer.habitatRooms()), 0);
 		}
 		// SwiftShader shares a GPU process across contexts. Even after
-		// closing Ana's habitat page, queued draws can stall the compositor
+		// closing Ana's page, queued draws can stall the compositor
 		// on Bob's sign-in page. Give him a fresh software renderer.
 		if (gpu?.fallback) {
 			await browser.close();
