@@ -841,6 +841,9 @@ pub const EYE_HEIGHT: f32 = game_sim::mobpit::ruin::EYES;
 pub const HIP_HEIGHT: f32 = 0.6;
 /// Furthest a shot is rewound (ms): the anti-cheat clamp.
 pub const MAX_REWIND_MS: u64 = 600;
+/// The body of a player for what falls on it: its radius and height (m).
+const PLAYER_BREADTH: f32 = 0.28;
+const PLAYER_HEIGHT: f32 = 1.8;
 /// Mob body height by tier (m): their hit capsule.
 fn mob_height(tier: u8) -> f32 {
     match tier {
@@ -1236,6 +1239,19 @@ struct Player {
     told_stale: bool,
 }
 
+impl Player {
+    /// A blow comes from `source`, seen from them. What their guard and
+    /// steel let through of it.
+    fn defend(&mut self, source: [f32; 2], damage: i32) -> melee::Contact {
+        let mut contact = self.melee.defend(self.face, source, damage);
+        contact.damage = self
+            .wardrobe
+            .kit()
+            .received(contact.damage, contact.blocked);
+        contact
+    }
+}
+
 struct PendingKill {
     principal: String,
     x: f32,
@@ -1351,13 +1367,15 @@ pub struct MobPit {
 
 /// Who killed a mob: a player in this room, or a shooter next door whose
 /// laser came through (its principal verified there).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Killer {
     Here(PlayerId),
     Next {
         principal: VerifiedPrincipal,
         name: String,
     },
+    /// A stone that fell for no one's doing.
+    Nobody,
 }
 
 /// A melee swing with the position at the exact consumed command.
@@ -1502,6 +1520,7 @@ impl MobPit {
                 (p.name.clone(), p.id.get())
             }
             Killer::Next { name, .. } => (name.clone(), 0),
+            Killer::Nobody => return,
         };
         self.kills += 1;
         // The cell command's own input: what died, never who or how much XP.
@@ -1541,6 +1560,7 @@ impl MobPit {
                 ctx.queue_fact_as(principal, fact),
                 principal.as_str().to_string(),
             ),
+            Killer::Nobody => return,
         };
         // Refused only when the killer left first or the room has no sink:
         // nothing durable to wait for.
@@ -1910,7 +1930,7 @@ impl MobPit {
             let ([x, y, z], (fy, fx)) = (strike.at, strike.face.sin_cos());
             if let Some(ruin) = &mut self.ruin {
                 let force = damage as f32 / ATTACK_DAMAGE as f32;
-                ruin.swing(ctx.colliders(), strike, force);
+                ruin.swing(Killer::Here(player), ctx.colliders(), strike, force);
             }
             for i in 0..self.mobs.len() {
                 let m = &mut self.mobs[i];
@@ -2042,7 +2062,8 @@ impl MobPit {
             if let Some(ruin) = self.ruin.as_mut().filter(|_| mob.is_none()) {
                 // It ends where it meets a stone, straight or by a bounce.
                 let last = path.len().checked_sub(2).map(|i| &path[i]);
-                ruin.shot(last.map_or(fire.origin, |p| [p.x, p.y, p.z]), at);
+                let from = last.map_or(fire.origin, |p| [p.x, p.y, p.z]);
+                ruin.shot(Killer::Here(fire.player), from, at);
             }
             if let Some(id) = mob {
                 self.hurt_mob(
@@ -2213,12 +2234,9 @@ impl MobPit {
                                     .any(|(player, z)| player == id && m.within_slam_height(*z))
                             {
                                 let p = self.players.get_mut(id).expect("living player");
-                                let hit = p.melee.defend(p.face, [m.x - x, m.y - y], damage);
+                                let hit = p.defend([m.x - x, m.y - y], damage);
                                 staggered |= hit.parried;
-                                let received = p.wardrobe.kit().received(hit.damage, hit.blocked);
-                                if received > 0 {
-                                    hits.push((*id, received));
-                                }
+                                hits.push((*id, hit.damage));
                             }
                         }
                         m.state = MobState::Recover;
@@ -2301,31 +2319,36 @@ impl MobPit {
             self.visitor_home(ctx, i);
         }
         for (id, damage) in hits {
-            let Some(p) = self.players.get_mut(&id) else {
-                continue;
-            };
-            if p.dead_until.is_some() {
-                continue;
-            }
-            p.hp -= damage;
-            if p.hp <= 0 {
-                p.hp = 0;
-                p.state.vx = 0.0;
-                p.state.vy = 0.0;
-                p.dead_until = Some(tick + PLAYER_RESPAWN_TICKS);
-                p.melee = melee::Melee::default();
-                for m in &mut self.mobs {
-                    if m.target == Some(id) {
-                        m.target = None;
-                    }
+            self.hurt_player(ctx, id, damage);
+        }
+    }
+
+    /// What got through a player's guard reaches them.
+    fn hurt_player(&mut self, ctx: &mut Ctx<'_, Self>, id: PlayerId, damage: i32) {
+        let Some(p) = self.players.get_mut(&id) else {
+            return;
+        };
+        if p.dead_until.is_some() {
+            return;
+        }
+        p.hp -= damage;
+        if p.hp <= 0 {
+            p.hp = 0;
+            p.state.vx = 0.0;
+            p.state.vy = 0.0;
+            p.dead_until = Some(self.tick + PLAYER_RESPAWN_TICKS);
+            p.melee = melee::Melee::default();
+            for m in &mut self.mobs {
+                if m.target == Some(id) {
+                    m.target = None;
                 }
-                ctx.send(
-                    id,
-                    &PitEvent::Died {
-                        respawn_ms: (PLAYER_RESPAWN_TICKS * 1000 / 30) as u32,
-                    },
-                );
             }
+            ctx.send(
+                id,
+                &PitEvent::Died {
+                    respawn_ms: (PLAYER_RESPAWN_TICKS * 1000 / 30) as u32,
+                },
+            );
         }
     }
 
@@ -2725,10 +2748,7 @@ impl Zone for MobPit {
         // the shooters were shown), then the melee swings.
         self.resolve_fires(ctx);
         self.resolve_swings(ctx, swings);
-        if let Some(ruin) = &mut self.ruin {
-            ruin.advance(self.movement.ground());
-        }
-        self.settle_ruin(ctx);
+        self.advance_ruin(ctx);
         self.step_mobs(ctx);
         self.walk_through_doorways(ctx);
         self.keep_crossings(ctx);
@@ -3218,6 +3238,45 @@ pub struct PitStats {
 }
 
 impl MobPit {
+    /// Stones and beams fall, on whoever stands there.
+    fn advance_ruin(&mut self, ctx: &mut Ctx<'_, Self>) {
+        let Some(ruin) = &mut self.ruin else {
+            return;
+        };
+        let players = self.players.iter();
+        let players = players.filter(|(_, p)| p.dead_until.is_none() && !p.leaving);
+        let players = players.map(|(&id, p)| ruin::Body {
+            who: ruin::Who::Player(id),
+            feet: [p.state.x, p.state.y, p.state.z],
+            radius: PLAYER_BREADTH,
+            height: PLAYER_HEIGHT,
+        });
+        let mobs = self.mobs.iter().enumerate();
+        let mobs = mobs.filter(|(_, m)| m.state != MobState::Dead);
+        let mobs = mobs.map(|(i, m)| ruin::Body {
+            who: ruin::Who::Mob(i),
+            feet: [m.x, m.y, m.support.z],
+            radius: tier_stats(m.tier).3,
+            height: mob_height(m.tier),
+        });
+        let bodies: Vec<_> = players.chain(mobs).collect();
+        for fall in ruin.advance(self.movement.ground(), &bodies) {
+            match fall.on {
+                ruin::Who::Player(id) => {
+                    if let Some(p) = self.players.get_mut(&id) {
+                        let damage = p.defend(fall.from, fall.damage).damage;
+                        self.hurt_player(ctx, id, damage);
+                    }
+                }
+                ruin::Who::Mob(i) if self.mobs[i].state != MobState::Dead => {
+                    self.hurt_mob(ctx, fall.by, i, fall.damage);
+                }
+                ruin::Who::Mob(_) => {}
+            }
+        }
+        self.settle_ruin(ctx);
+    }
+
     /// Let everything in the room collide with the stones as they are now.
     fn settle_ruin(&mut self, ctx: &mut Ctx<'_, Self>) {
         if let Some(news) = self.ruin.as_mut().and_then(ruin::Ruin::news) {
