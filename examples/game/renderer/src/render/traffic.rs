@@ -60,8 +60,40 @@ pub(super) async fn material(gpu: &GpuApp, field: &GpuBuffer) -> Result<Arc<Mate
     Ok(Arc::new(Material::Standard(m)))
 }
 
+// Keep the same shader, bends and damage on both sides of the door seal.
+// Transparent double-sided glass only needs one pass and casts no shadow.
+pub(super) fn glazing(paint: &Arc<Material>) -> Arc<Material> {
+    let mut glass = paint.as_ref().clone();
+    let props = glass.properties_mut();
+    props.transparent = true;
+    props.depth_write = false;
+    props.force_single_pass = true;
+    Arc::new(glass)
+}
+
+struct Shape {
+    body: Arc<BufferGeometry>,
+    windows: Option<Arc<BufferGeometry>>,
+}
+
+impl Shape {
+    fn upload(style: Style) -> Result<Self, String> {
+        let geometry = |layer: crate::traffic::Layer| -> Result<_, String> {
+            let mut mesh = mesh_from(layer.positions, layer.uv, layer.indices)?;
+            set_colors(&mut mesh, layer.colors)?;
+            Ok(Arc::new(mesh))
+        };
+        let parts = style.build();
+        Ok(Self {
+            body: geometry(parts.body)?,
+            windows: parts.windows.map(geometry).transpose()?,
+        })
+    }
+}
+
 struct Model {
     node: Object3D,
+    windows: Option<Object3D>,
     style: Style,
     pose: Ride,
     present: bool,
@@ -95,7 +127,7 @@ struct Frame {
 #[derive(Default)]
 pub(super) struct Street {
     root: Option<Object3D>,
-    shapes: HashMap<Style, Arc<BufferGeometry>>,
+    shapes: HashMap<Style, Shape>,
     models: HashMap<Key, Model>,
     suspension: HashMap<Key, Suspension>,
     pub telemetry: [f64; 32],
@@ -137,24 +169,38 @@ impl Street {
         let style = Style::new(f.drive, detail, f.cabin.mask != 0);
         if self.models.get(id).is_none_or(|m| m.style != style) {
             if let std::collections::hash_map::Entry::Vacant(entry) = self.shapes.entry(style) {
-                let parts = style.build();
-                let mut mesh = mesh_from(parts.positions, parts.uv, parts.indices)?;
-                set_colors(&mut mesh, parts.colors)?;
-                entry.insert(Arc::new(mesh));
+                entry.insert(Shape::upload(style)?);
             }
+            let shape = &self.shapes[&style];
             let root = *self.root.get_or_insert_with(|| gpu.insert_group());
             let node = gpu
                 .spawn_with_material(
                     root,
-                    Arc::clone(&self.shapes[&style]),
+                    Arc::clone(&shape.body),
                     Arc::clone(paint),
                     Default::default(),
                 )
                 .map_err(|e| e.to_string())?;
+            // Parenting the glazing to its body keeps the transforms and
+            // lifetime together through room changes and detail switches.
+            let windows = shape
+                .windows
+                .as_ref()
+                .map(|geometry| {
+                    gpu.spawn_with_material(
+                        node,
+                        Arc::clone(geometry),
+                        glazing(paint),
+                        Default::default(),
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .transpose()?;
             let old = self.models.insert(
                 id.clone(),
                 Model {
                     node,
+                    windows,
                     style,
                     pose: Ride::default(),
                     present: true,
@@ -219,6 +265,17 @@ impl Street {
                 f32::from(f.hand),
                 model.pose.speed,
             ];
+            if let Some(id) = model.windows {
+                let pose = *uniforms;
+                let pane = gpu.scene_mut().get_mut(id).map_err(|e| e.to_string())?;
+                pane.receive_shadow = true;
+                pane.visible = !(f.mine && first);
+                if let NodeKind::Mesh(window) = &mut pane.kind {
+                    Arc::make_mut(&mut window.materials[0])
+                        .properties_mut()
+                        .vertex_uniforms = pose;
+                }
+            }
         }
         Ok(())
     }

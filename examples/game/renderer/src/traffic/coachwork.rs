@@ -32,12 +32,12 @@ impl Model {
         // keep the markings attached through body pitch and roll. Both ends
         // read left to right when viewed from outside.
         let uv = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]];
-        let start = self.colors.len();
+        let start = self.body.colors.len();
         self.face(
             &uv.map(|[u, v]| [x + f * 0.014, y + (0.5 - v) * 0.11, f * (0.5 - u) * 0.447]),
             Enamel(0, 9),
         );
-        for (rgb, [u, v]) in self.colors[start..]
+        for (rgb, [u, v]) in self.body.colors[start..]
             .as_chunks_mut::<3>()
             .0
             .iter_mut()

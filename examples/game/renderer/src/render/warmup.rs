@@ -37,6 +37,7 @@ impl Environment {
             .scale
             .z = -1.;
         for (material, geometry, cast, receive) in [
+            (&traffic::glazing(&self.traffic), &surface, false, true),
             (&self.water.material, &sheet, false, false),
             (&self.wood.tree, &tree, true, true),
             (&self.cascades.rock, &surface, false, true),

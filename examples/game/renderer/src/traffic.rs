@@ -42,11 +42,17 @@ const PAINTS: [u32; 10] = [
 ];
 
 #[derive(Default)]
-pub(crate) struct Model {
+pub(crate) struct Layer {
     pub positions: Vec<f32>,
     pub colors: Vec<f32>,
     pub uv: Vec<f32>,
     pub indices: Vec<u32>,
+}
+
+#[derive(Default)]
+pub(crate) struct Model {
+    pub body: Layer,
+    pub windows: Option<Layer>,
     part: u8,
     near: bool,
 }
@@ -81,6 +87,9 @@ impl Style {
     pub fn build(self) -> Model {
         let mut m = Model {
             near: self.detail,
+            // Empty cabins use the opaque, reflected interior. Only a
+            // detailed cabin with occupants needs a second draw.
+            windows: (self.kind.enclosed() && self.detail && self.riding).then(Layer::default),
             ..Default::default()
         };
         let paint = Enamel(PAINTS[self.colour], 1);
@@ -107,15 +116,20 @@ fn a(point: Vector3) -> P {
 
 impl Model {
     fn face(&mut self, points: &[P], skin: Enamel) {
-        let base = (self.positions.len() / 3) as u32;
+        let layer = if skin.1 == GLASS.1 {
+            self.windows.as_mut().unwrap_or(&mut self.body)
+        } else {
+            &mut self.body
+        };
+        let base = (layer.positions.len() / 3) as u32;
         let tint = [16, 8, 0].map(|shift| ((skin.0 >> shift) & 255u32) as f32 / 255.);
         for &point in points {
-            self.positions.extend(point);
-            self.colors.extend(tint);
-            self.uv.extend([self.part as f32, skin.1 as f32]);
+            layer.positions.extend(point);
+            layer.colors.extend(tint);
+            layer.uv.extend([self.part as f32, skin.1 as f32]);
         }
         for j in 2..points.len() as u32 {
-            self.indices.extend([base, base + j - 1, base + j]);
+            layer.indices.extend([base, base + j - 1, base + j]);
         }
     }
 
@@ -238,16 +252,16 @@ impl Model {
             } else {
                 skin
             };
-            let first = self.positions.len();
+            let first = self.body.positions.len();
             self.join(&prev, &end, tread);
             if tread.1 == 12 {
                 // Use an unwrapped unit direction instead of a scalar
                 // angle. Interpolation then has no seam at one revolution.
-                for (rgb, p) in self.colors[first..]
+                for (rgb, p) in self.body.colors[first..]
                     .as_chunks_mut::<3>()
                     .0
                     .iter_mut()
-                    .zip(self.positions[first..].as_chunks::<3>().0)
+                    .zip(self.body.positions[first..].as_chunks::<3>().0)
                 {
                     *rgb = [
                         0.5 + 0.5 * (p[0] - x) / radius,
@@ -360,7 +374,7 @@ mod tests {
         ] {
             let mut cab = Model::default();
             cab.cabin(kind);
-            for &[x, y, _] in cab.positions.as_chunks::<3>().0 {
+            for &[x, y, _] in cab.body.positions.as_chunks::<3>().0 {
                 if y > foot[1] {
                     let h = (y - foot[1]) / (top[1] - foot[1]);
                     let glass = foot[0] + (top[0] - foot[0]) * h;
@@ -385,30 +399,46 @@ mod tests {
                     if !visited.insert(style) {
                         continue;
                     }
-                    let m = style.build();
-                    let size = style.kind.chassis();
+                    let model = style.build();
+                    let glazed = style.kind.enclosed() && detail && riding;
+                    assert_eq!(model.windows.is_some(), glazed);
+                    let triangles = (model.body.indices.len()
+                        + model.windows.as_ref().map_or(0, |w| w.indices.len()))
+                        / 3;
                     assert!(
-                        m.indices.len() / 3 < if detail { 9300 } else { 3900 },
-                        "{style:?} {}",
-                        m.indices.len() / 3
+                        triangles < if detail { 9300 } else { 3900 },
+                        "{style:?} {triangles}"
                     );
-                    assert_eq!(m.uv.len() * 3, m.positions.len() * 2);
-                    assert_eq!(m.colors.len(), m.positions.len());
-                    assert!(m
-                        .indices
-                        .iter()
-                        .all(|&i| i as usize * 3 < m.positions.len()));
                     let mut ground = f32::MAX;
-                    for &[x, y, z] in m.positions.as_chunks::<3>().0 {
-                        assert!(
-                            x.abs() <= size.half + 0.11 && z.abs() <= size.width + 0.165,
-                            "{style:?} at {x} {y} {z}"
-                        );
-                        assert!(
-                            (-0.002..size.height + 0.34).contains(&y),
-                            "{style:?} height {y}"
-                        );
-                        ground = ground.min(y);
+                    for (glass, m) in std::iter::once((false, &model.body))
+                        .chain(model.windows.as_ref().map(|w| (true, w)))
+                    {
+                        assert!(!m.indices.is_empty());
+                        if glazed {
+                            assert!(m
+                                .uv
+                                .as_chunks::<2>()
+                                .0
+                                .iter()
+                                .all(|&[_, material]| (material == f32::from(GLASS.1)) == glass));
+                        }
+                        assert_eq!(m.uv.len() * 3, m.positions.len() * 2);
+                        assert_eq!(m.colors.len(), m.positions.len());
+                        assert!(m
+                            .indices
+                            .iter()
+                            .all(|&i| i as usize * 3 < m.positions.len()));
+                        for &[x, y, z] in m.positions.as_chunks::<3>().0 {
+                            assert!(
+                                x.abs() <= size.half + 0.11 && z.abs() <= size.width + 0.165,
+                                "{style:?} at {x} {y} {z}"
+                            );
+                            assert!(
+                                (-0.002..size.height + 0.34).contains(&y),
+                                "{style:?} height {y}"
+                            );
+                            ground = ground.min(y);
+                        }
                     }
                     assert!(ground.abs() < 0.01, "{style:?} {ground}");
                 }
