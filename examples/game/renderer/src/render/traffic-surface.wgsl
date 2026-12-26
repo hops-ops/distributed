@@ -31,13 +31,17 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         panel=vec3(wheel_rotate(panel.xy-pivot,-u.custom[1].y)+pivot,panel.z);
     }
     let view=normalize(-s.view_position);
-    // The two mirrored halves of the bonnet form a continuous crown.
-    // Use its slope for highlights instead of reflecting a seam down it.
-    if finish==1 && enclosed && !truck && panel.x>.96 {
+    // Sample a continuous pressed crown across the two mirrored halves
+    // of the bonnet and boot. The roof has a shallower arch of its own.
+    if finish==1 && enclosed && !truck {
         let crown=.919-.0147*panel.x-.027*panel.x*panel.x-.051*abs(panel.z);
-        if abs(panel.y-crown)<.014 && abs(panel.z)<.806 {
-            let slope=wheel_rotate(vec2(.0147+.054*panel.x,1.),u.custom[1].y);
-            let n=vec3(slope.x,wheel_rotate(vec2(slope.y,.125*panel.z),-u.custom[1].z));
+        let deck=(panel.x>.96 || panel.x< -1.33) && abs(panel.y-crown)<.014 && abs(panel.z)<.806;
+        let cap=abs(panel.y-1.469)<.003 && abs(panel.z)<.55;
+        if deck || cap {
+            let dx=select(.0147+.054*panel.x,.074*(panel.x+.46),cap);
+            let dz=select(.125,.21,cap)*panel.z;
+            let slope=wheel_rotate(vec2(dx,1.),u.custom[1].y);
+            let n=vec3(slope.x,wheel_rotate(vec2(slope.y,dz),-u.custom[1].z));
             m.normal=normalize((u.view*u.model*vec4(n,0.)).xyz);
         }
     }

@@ -346,6 +346,35 @@ impl Model {
         self.part = 0;
     }
 
+    // At junction distance the cab and box are still clearly visible.
+    // One quad per strip keeps the door seals, locking gear and safety
+    // markings at that distance without carrying the close-up hardware.
+    fn freight_doors(&mut self, side: f32) {
+        let mut strip = |x: f32, y: f32, z: f32, h: f32, w: f32, color| {
+            let z = z * side;
+            self.face(
+                &[
+                    [x, y - h, z - w],
+                    [x, y - h, z + w],
+                    [x, y + h, z + w],
+                    [x, y + h, z - w],
+                ],
+                color,
+            );
+        };
+        strip(-2.897, 1.77, 0.017, 0.893, 0.017, RUBBER);
+        strip(-2.897, 1.77, 0.824, 0.893, 0.018, TRIM);
+        strip(-2.898, 1.003, 0.433, 0.026, 0.386, Enamel(0xd2d6cd, 2));
+        for z in [0.111, 0.375, 0.639] {
+            strip(-2.901, 1.003, z, 0.026, 0.064, Enamel(0xe33921, 14));
+        }
+        strip(-2.897, 2.611, 0.42, 0.014, 0.392, TRIM);
+        if !self.near {
+            strip(-2.908, 1.772, 0.165, 0.821, 0.028, TRIM);
+            strip(-2.913, 1.503, 0.245, 0.039, 0.125, BLACK);
+        }
+    }
+
     pub(super) fn truck(&mut self, paint: Enamel) {
         self.wheels(Kind::Truck, 0.273);
         self.block([0., 0.42, 0.], [5.534, 0.258, 1.302], TYRE);
@@ -394,6 +423,8 @@ impl Model {
             self.block([2.847, 0.721, s * 0.711], [0.081, 0.156, 0.328], HEAD);
             self.block([2.862, 0.868, s * 0.779], [0.069, 0.068, 0.169], AMBER);
             self.block([-2.917, 0.629, s * 0.67], [0.04, 0.159, 0.334], TAIL);
+            self.freight_doors(s);
+            self.block([-2.877, 2.657, s * 0.73], [0.042, 0.057, 0.162], TAIL);
             self.block(
                 [-2.931, 0.629, s * 0.551],
                 [0.027, 0.093, 0.078],
@@ -499,7 +530,6 @@ impl Model {
                 for x in [-2.755, -1.795, 0.653] {
                     self.block([x, 0.885, s * 0.978], [0.118, 0.058, 0.039], MARKER);
                 }
-                self.block([-2.877, 2.657, s * 0.73], [0.042, 0.057, 0.162], TAIL);
                 self.block([-2.909, 1.786, s * 0.822], [0.071, 1.744, 0.04], SILVER);
                 self.block([-2.926, 1.503, s * 0.245], [0.062, 0.042, 0.224], TRIM);
                 self.block([-2.937, 0.796, s * 0.659], [0.047, 0.044, 0.466], AMBER);
