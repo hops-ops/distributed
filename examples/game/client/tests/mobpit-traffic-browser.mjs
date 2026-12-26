@@ -370,7 +370,7 @@ test('a solo visitor can pull out the waiting driver and take their rear passeng
 	try {
 		const { page, errors } = await enter(h, 'EastCurb');
 		await centre(page);
-		await walk(page, 12.78, 0.52);
+		await walk(page, 15.58, 0.52);
 		const seats = mask => page.waitForFunction(mask => window.mobpit.renderer.streetPose()[18] === mask, mask);
 		await seats(9);
 		await page.keyboard.down('ShiftLeft');
@@ -386,10 +386,10 @@ test('a solo visitor can pull out the waiting driver and take their rear passeng
 		await board(page, 128, 'Car');
 		await seats(9);
 		await page.keyboard.down('KeyW');
-		await page.waitForFunction(() => window.mobpit.client.predictor.authoritative()?.x < 10.7);
+		await page.waitForFunction(() => window.mobpit.client.predictor.authoritative()?.x < 13.5);
 		await seats(9);
 		const parked = await stopAndPark(page);
-		assert.ok(parked.x < 10.7 && Math.abs(parked.y - 2.06) < 0.06);
+		assert.ok(parked.x < 13.5 && Math.abs(parked.y - 2.06) < 0.06);
 		await seats(8);
 		assert.deepEqual(errors, []);
 	} finally {

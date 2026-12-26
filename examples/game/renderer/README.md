@@ -290,12 +290,12 @@ The atlas thumbnail comes from the running demo.
 Open **M** at the market. Point or tap to identify a building or a parked
 ride. Amber marks cars and trucks. Mint marks the lighter rides. The map
 shows the live inventory in rooms you can see. On the default seed there
-are 122 rides across the district. All seven kinds start at the market.
+are 123 rides across the district. All seven kinds start at the market.
 
 | From the market crossroads | Where to look |
 |---|---|
 | North | Red car on the right beside the guild hall, inline skates on the left |
-| East | Bicycle and moped along the south curb |
+| East | Bicycle and moped on the south curb, occupied green car on the north curb |
 | South | Motorcycle on the west side, skateboard on the east side |
 | West | Delivery truck along the north curb |
 
@@ -318,6 +318,18 @@ rear bench. The driver waits for the last door to close. Passengers can
 look around and leave at a stop. They travel with the driver across room
 boundaries. To pull someone out, stand beside their door and press
 **Shift + F**. The room checks the reach, speed and landing first.
+
+To try this alone, walk east from the crossroads past the guild hall.
+The green car by the north curb has a driver and someone in the back.
+Stand by the front left door on the road side and press **Shift + F**.
+The driver steps out, recovers and walks away. Press **F** after the
+door closes. The rear passenger stays in the car while you drive,
+even if you park it in another block. Other cars and trucks have a
+mix of empty and occupied seats.
+
+Press **O** for ride timings. The overlay keeps the worst camera frame,
+draw, CPU and input acknowledgement gaps in milliseconds for your last
+ride. The GPU row shows the backing resolution and queued frames.
 
 On a standard gamepad, use **Y / Triangle** to get on or off and steer
 with the left stick. **LT + Y** pulls an occupant out. Squeeze **RT** for

@@ -334,7 +334,7 @@ pub fn bays(c: &PitRoomContext) -> Vec<Vehicle> {
         park(7, -2.89, 6.87, 0.);
         // A second sedan by the east kerb. Leave the northbound one
         // empty so the first ride is immediately available.
-        park(8, 12.93, 2.06, PI);
+        park(8, 15.73, 2.06, PI);
         return slots;
     }
     let h = grid::mix(c.seed, 804, c.x, c.y);
