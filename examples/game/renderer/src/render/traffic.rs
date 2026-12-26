@@ -16,12 +16,8 @@ pub(super) async fn material(gpu: &GpuApp, field: &GpuBuffer) -> Result<Arc<Mate
         include_str!("climate.wgsl"),
         "\n",
         include_str!("traffic.wgsl"),
-        r#"
-fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
-    // The driver's eye is behind the windscreen, looking out over the bonnet.
-    if u.custom[2].z>.5 && (s.uv.y==3. || length(s.view_position)<.32) {discard;}
-    return base;
-}"#
+        "\n",
+        include_str!("traffic-paint.wgsl")
     );
     let program = ShaderProgram::with_surface(
         gpu.renderer(),

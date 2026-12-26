@@ -28,19 +28,23 @@ impl Model {
         }
         let f = x.signum();
         self.block([x, y, 0.], [0.023, 0.134, 0.471], BLACK);
-        self.block([x + f * 0.014, y, 0.], [0.01, 0.11, 0.447], IVORY);
-        self.block(
-            [x + f * 0.021, y, 0.19],
-            [0.009, 0.107, 0.047],
-            Enamel(0x2651b4, 1),
+        // A single enamel face. Pass the reading coordinates as colours to
+        // keep the markings attached through body pitch and roll. Both ends
+        // read left to right when viewed from outside.
+        let uv = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]];
+        let start = self.colors.len();
+        self.face(
+            &uv.map(|[u, v]| [x + f * 0.014, y + (0.5 - v) * 0.11, f * (0.5 - u) * 0.447]),
+            Enamel(0, 9),
         );
-        for k in 0..7 {
-            let h = if k % 3 == 0 { 0.062 } else { 0.079 };
-            self.block(
-                [x + f * 0.022, y, 0.124 - k as f32 * 0.05],
-                [0.006, h, 0.026],
-                BLACK,
-            );
+        for (rgb, [u, v]) in self.colors[start..]
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(uv)
+        {
+            rgb[0] = u;
+            rgb[1] = v;
         }
     }
 
@@ -229,7 +233,7 @@ impl Model {
             if self.near {
                 self.beam(
                     [1., 0.873, side * 0.11],
-                    [0.925, 0.915, side * 0.604],
+                    [0.968, 0.915, side * 0.604],
                     0.012,
                     BLACK,
                 );
@@ -272,6 +276,14 @@ impl Model {
             SILVER,
         );
         if self.near {
+            // The blade rests against the glazed tailgate, clear of the
+            // shelf and below the high stop light.
+            if wagon {
+                let back = |h: f32, z| [rear + (high - rear) * h - 0.019, 0.889 + h * 0.501, z];
+                self.beam(back(0.074, -0.032), back(0.22, 0.25), 0.021, BLACK);
+                self.beam(back(0.18, 0.048), back(0.259, 0.52), 0.013, TYRE);
+                self.block(back(0.888, 0.), [0.023, 0.037, 0.338], Enamel(0x70151a, 11));
+            }
             self.beam(
                 [high + 0.237, 1.419, 0.],
                 [high + 0.06, 1.721, 0.],
@@ -372,7 +384,11 @@ impl Model {
                 self.block([-1.04, h, s * 0.953], [3.562, 0.066, 0.021], SILVER);
             }
             self.block([-1.04, 1.258, s * 0.962], [3.588, 0.17, 0.019], paint);
-            self.block([-1.04, 1.105, s * 0.961], [3.583, 0.059, 0.02], AMBER);
+            self.block(
+                [-1.04, 1.105, s * 0.961],
+                [3.583, 0.059, 0.02],
+                Enamel(0xad741d, 1),
+            );
             let z = s * 0.972;
             for t in [-0.17, 0., 0.17] {
                 for d in [-1., 1.] {
@@ -414,7 +430,7 @@ impl Model {
                     );
                 }
                 self.block(skirt(2.403, 1.116), [0.149, 0.056, 0.03], AMBER);
-                self.block([2.062, 2.223, s * 0.697], [0.223, 0.052, 0.119], AMBER);
+                self.block([2.062, 2.223, s * 0.697], [0.223, 0.052, 0.119], MARKER);
                 self.block([0.941, 1.509, s * 0.924], [0.179, 0.326, 0.041], BLACK);
                 for h in 0..5 {
                     self.block(
@@ -424,7 +440,7 @@ impl Model {
                     );
                 }
                 for x in [-2.755, -1.795, 0.653] {
-                    self.block([x, 0.885, s * 0.978], [0.118, 0.058, 0.039], AMBER);
+                    self.block([x, 0.885, s * 0.978], [0.118, 0.058, 0.039], MARKER);
                 }
                 self.block([-2.877, 2.657, s * 0.73], [0.042, 0.057, 0.162], TAIL);
                 self.block([-2.909, 1.786, s * 0.822], [0.071, 1.744, 0.04], SILVER);

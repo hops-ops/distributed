@@ -31,12 +31,14 @@ impl Model {
             [0.29, 0.183, if truck { 1.73 } else { 1.517 }],
             DASH,
         );
+        // Rake the instrument hood back below the sloping car windscreen.
+        let (lip, cap) = if truck { (0.074, 0.077) } else { (0.04, 0.011) };
         self.loft_at(
             z,
             &[
                 [a + 0.074, b - 0.093, 0.071, 0.24, 0.084],
-                [a + 0.074, b + 0.043, 0.07, 0.206, 0.048],
-                [a + 0.077, b + 0.08, 0.056, 0.166, 0.055],
+                [a + lip, b + 0.043, 0.052, 0.206, 0.048],
+                [a + cap, b + 0.08, 0.025, 0.166, 0.024],
             ],
             DASH,
         );

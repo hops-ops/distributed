@@ -28,6 +28,7 @@ const GLASS: Enamel = Enamel(0x182c3b, 3);
 const HEAD: Enamel = Enamel(0xffefd1, 4);
 const TAIL: Enamel = Enamel(0xca1b18, 5);
 const AMBER: Enamel = Enamel(0xfca023, 6);
+const MARKER: Enamel = Enamel(0xf69821, 10);
 const HIDE: Enamel = Enamel(0x693732, 0);
 const IVORY: Enamel = Enamel(0xefe6d5, 1);
 const PAINTS: [u32; 10] = [
@@ -323,6 +324,24 @@ pub(crate) fn seat(kind: Kind) -> P {
 mod tests {
     use super::*;
     #[test]
+    fn the_instrument_cluster_stays_behind_the_windscreen() {
+        for (kind, foot, top) in [
+            (Kind::Car, [0.985, 0.889], [0.274, 1.39]),
+            (Kind::Truck, [2.808, 1.284], [2.554, 2.072]),
+        ] {
+            let mut cab = Model::default();
+            cab.cabin(kind);
+            for &[x, y, _] in cab.positions.as_chunks::<3>().0 {
+                if y > foot[1] {
+                    let h = (y - foot[1]) / (top[1] - foot[1]);
+                    let glass = foot[0] + (top[0] - foot[0]) * h;
+                    assert!(x < glass, "{kind:?} dashboard at {x}, {y} beyond {glass}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_vehicle_fits_its_chassis_and_reaches_the_road() {
         for id in 121..=127 {
             for detail in [true, false] {
@@ -467,13 +486,15 @@ impl Ride {
             // right steering angles. The spare stride row holds four spins.
             [u[0][2], u[1][0]] = self.wheels.angles;
             u[5] = self.wheels.spin;
+            // Shared geometry, different plates. The sign operates the
+            // white reversing lamps without adding another uniform row.
+            u[2][3] = f32::from(drive.id()) * if self.speed < -0.12 { -1. } else { 1. };
         }
         if occupied && kind.enclosed() {
             u[3][..3].copy_from_slice(&cabin::wheel_centre(kind));
             u[3][3] = -self.turn * 7.4;
             u[4][..3].copy_from_slice(&cabin::speedometer(kind));
             u[4][3] = (self.speed.abs() / 16.).min(1.) * 4.356 - 2.178;
-            u[2][3] = f32::from(self.speed < -0.12);
         }
         if occupied && kind == Kind::Skates {
             u[4][..3].copy_from_slice(&self.stride(1.));
