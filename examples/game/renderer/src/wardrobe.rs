@@ -119,7 +119,13 @@ impl Outfit {
         let tall = matches!(feet, 2 | 6);
         // The pullover has a built-in neck liner. The other jackets
         // expose the player's own upper layer inside their lapels.
-        let top = if coat == 5 { 1 } else { kit.get(SHIRT) };
+        let top = match (coat, kit.get(SHIRT), FRAME.read(self.look)) {
+            (5, _, _) => 1,
+            // The men's base tank is full length, so use the fitted
+            // sleeveless lining under an open jacket or vest.
+            (2..=6, 0, 0) => 2,
+            (_, shirt, _) => shirt,
+        };
         let tee = !ranger && top != 0;
         let mid = matches!(feet, 3 | 5 | 7);
         let cut = kit.haircut(self.look);
@@ -261,6 +267,14 @@ impl Outfit {
         };
         let ratio =
             |shift: u32| ((target >> shift) & 255) as f32 / ((source >> shift) & 255) as f32;
+        if name.starts_with("Liner_") && !self.kit.has(SHIRT) {
+            let tank = |shift: u32| {
+                let base =
+                    ((0x2c3742_u32 >> shift) & 255) as f32 / ((COTTON[0] >> shift) & 255) as f32;
+                base * (0.26 + 0.74 * ratio(shift))
+            };
+            return [tank(16), tank(8), tank(0), 0.];
+        }
         [ratio(16), ratio(8), ratio(0), treatment]
     }
 
@@ -408,6 +422,10 @@ mod tests {
                     )
                 };
                 exactly_one(&["Body_0", "Underlayer_0"]);
+                if (2..=6).contains(&kit.get(COAT)) && kit.get(COAT) != 5 && !kit.has(SHIRT) {
+                    assert_eq!(has("Sports_top"), name == "lyra");
+                    assert_eq!(has("Liner_Top_Textile"), name == "kael");
+                }
                 if kit.get(COAT) == 1 {
                     assert!(has("Underlayer_0") && has("Tunic_Textile"));
                 } else if kit.get(COAT) == 5 {

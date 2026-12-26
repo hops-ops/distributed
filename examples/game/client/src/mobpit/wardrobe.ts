@@ -239,6 +239,25 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		op('zoom').setAttribute('aria-pressed', String(value === 1));
 		op('boots').setAttribute('aria-pressed', String(value === -1));
 	};
+	// Keep the section marker and camera controls accurate after a wheel
+	// scroll, keyboard navigation or a drag on the model.
+	const scroll = by('.vr-scroll');
+	function sections() {
+		const page = by(equipment ? '.vr-kit' : '.vr-features');
+		const top = page.querySelector('.vr-jump')!.getBoundingClientRect().bottom + 14;
+		const regions = [...page.querySelectorAll<HTMLElement>('[data-group]')];
+		const bottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 1;
+		const active = bottom ? regions.at(-1) : regions.filter(el => el.getBoundingClientRect().top <= top).at(-1);
+		for (const b of page.querySelectorAll<HTMLButtonElement>('[data-jump]'))
+			b.setAttribute('aria-current', String(b.dataset.jump === (active ?? regions[0]).dataset.group));
+	}
+	scroll.addEventListener('scroll', sections, { passive: true });
+	function orientation() {
+		for (const [opName, a] of [['front', 0], ['side', -Math.PI / 2], ['back', Math.PI]] as const) {
+			op(opName).setAttribute('aria-pressed', String(Math.cos(angle - a) > 0.999));
+		}
+	}
+
 	function show() {
 		if (!current) return;
 		panel.dataset.frame = String(read(selected.look, feature.frame));
@@ -251,8 +270,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			const range = node.querySelector('input');
 			if (range) {
 				range.value = String(value);
-				const display = field === feature.height
-					? `${catalog.heightCm?.[Number(panel.dataset.frame)]?.[value] ?? value} cm`
+				const display = field === feature.height && catalog.heightCm
+					? `${catalog.heightCm[Number(panel.dataset.frame)][value]} cm`
 					: local ? (value > 0 ? '+' : '') + value : String(value + 1);
 				range.setAttribute('aria-valuetext', display);
 				node.querySelector(local ? '[data-clear]' : 'output')!.textContent = display;
@@ -291,6 +310,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		for (const [i, tab] of tabs.entries()) tab.setAttribute('aria-pressed', String(i === +equipment));
 		by('.vr-features').hidden = equipment;
 		by('.vr-kit').hidden = !equipment;
+		orientation();
 		by('.vr-scroll').inert = saving;
 		op('fly').hidden = !worn('base');
 		if (!worn('base') && action === 5) action = 0;
@@ -316,9 +336,10 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 
 	function tab(kit: boolean) {
 		equipment = kit;
-		by('.vr-scroll').scrollTop = 0;
+		scroll.scrollTop = 0;
 		setView(0);
 		show();
+		sections();
 	}
 
 	async function mount() {
@@ -451,6 +472,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		if (event.target !== canvas) return;
 		if (event.key === 'ArrowRight') angle += 0.18;
 		if (event.key === 'ArrowLeft') angle -= 0.18;
+		orientation();
 	});
 	panel.addEventListener('keyup', event => event.stopPropagation());
 	canvas.addEventListener('pointerdown', event => {
@@ -460,7 +482,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	canvas.addEventListener('pointermove', event => {
 		if (pointer) angle = pointer.initial + (event.clientX - pointer.x) * 0.012;
 	});
-	canvas.addEventListener('lostpointercapture', () => { pointer = undefined; });
+	canvas.addEventListener('lostpointercapture', () => { pointer = undefined; orientation(); });
 	canvas.addEventListener('wheel', event => {
 		event.preventDefault();
 		setView(Number(event.deltaY < 0));
@@ -477,7 +499,6 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		if (clear) return edit(body[clear], 0);
 		if (jump) {
 			const region = by(`[data-group="${jump}"]`);
-			const scroll = by('.vr-scroll');
 			scroll.scrollTop += region.getBoundingClientRect().top - scroll.getBoundingClientRect().top - button.parentElement!.offsetHeight;
 			setView(jump === 'footwear' ? -1 : ['face','groom'].includes(jump) ? 1 : 0);
 			return;
@@ -503,11 +524,11 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			case 'cancel': cancel(); break;
 			case 'save': submit(); break;
 			case 'reset': reset(); break;
-			case 'front': setView(0); angle = 0; break;
-			case 'side': setView(0); angle = -Math.PI / 2; break;
-			case 'back': setView(0); angle = Math.PI; break;
-			case 'left': angle -= Math.PI / 4; break;
-			case 'right': angle += Math.PI / 4; break;
+			case 'front': setView(0); angle = 0; orientation(); break;
+			case 'side': setView(0); angle = -Math.PI / 2; orientation(); break;
+			case 'back': setView(0); angle = Math.PI; orientation(); break;
+			case 'left': angle -= Math.PI / 4; orientation(); break;
+			case 'right': angle += Math.PI / 4; orientation(); break;
 			case 'zoom': setView(target === 1 ? 0 : 1); break;
 			case 'boots': setView(target === -1 ? 0 : -1); break;
 			case 'strike': {

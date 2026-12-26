@@ -94,7 +94,7 @@ function exposure(ctx, face, center, crowns) {
 	return blocked.map((value, i) => 255 * (1 - (0.83 * value) / Math.max(0.001, weights[i >> 2])));
 }
 
-function tile(mesh,values,size) {
+function tile(mesh, values, size) {
 	const xy = Float32Array.from(mesh.attributes.uv.array, (x) => x * size - 0.5);
 	const pixels = new Uint8ClampedArray(4 * size * size).fill(255);
 	const mask = new Uint8Array(size * size);
@@ -125,16 +125,28 @@ export function hairOcclusion(ctx, name) {
 	const mesh = head.geometry;
 	const size = 512;
 	const pixels = new Uint8ClampedArray(16 * size * size);
-	const crowns = ['Windswept','Braided_knot','Side_part',null,'Braided_knot','Mohawk',
-		...Array.from({length:10},(_,i)=>'Groom_'+(i+6))];
-	for(let group=0;group<4;group++) {
-		const values=exposure(ctx,mesh,name==='Kael'?1.71:1.59,crowns.slice(4*group,4*group+4));
-		const map=tile(mesh,values,size);
-		for(let y=0;y<size;y++){
-			const row=(group >> 1)*size+y;
-			pixels.set(map.subarray(4*y*size,4*(y+1)*size),4*size*(2*row+(group&1)));
+	const crowns = [
+		'Windswept',
+		'Braided_knot',
+		'Side_part',
+		null,
+		'Braided_knot',
+		'Mohawk',
+		...Array.from({ length: 10 }, (_, i) => 'Groom_' + (i + 6))
+	];
+	for (let group = 0; group < 4; group++) {
+		const values = exposure(
+			ctx,
+			mesh,
+			name === 'Kael' ? 1.71 : 1.59,
+			crowns.slice(4 * group, 4 * group + 4)
+		);
+		const map = tile(mesh, values, size);
+		for (let y = 0; y < size; y++) {
+			const row = (group >> 1) * size + y;
+			pixels.set(map.subarray(4 * y * size, 4 * (y + 1) * size), 4 * size * (2 * row + (group & 1)));
 		}
 	}
-	head.material.aoMap = texture('Scalp visibility', size*2, size*2, pixels);
+	head.material.aoMap = texture('Scalp visibility', size * 2, size * 2, pixels);
 	head.material.aoMapIntensity = 0;
 }

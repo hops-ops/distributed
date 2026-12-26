@@ -157,10 +157,13 @@ export function textiles(ctx, name) {
 		if (!mesh.isSkinnedMesh) continue;
 		const name = mesh.name;
 		const athletic = /^(Training_shorts|Boxers|Sports_top)$/.test(name);
-		const tee = name === 'Crew neck T-shirt'||name.endsWith('_Knit');
+		const tee = name === 'Crew neck T-shirt' || name.endsWith('_Knit');
 		const denim = /^(Jeans|Tucked_jeans|Ankle_jeans)/.test(name);
 		const woven = /_Textile$/.test(name);
-		const added=/^(?:shirt|legs|feet|coat|neck|waist|arms|shoulders|shield|sword|glasses)_/.test(name) || name.startsWith('Trousers') || name==='Groom_12_Cuffs';
+		const added =
+			/^(?:shirt|legs|feet|coat|neck|waist|arms|shoulders|shield|sword|glasses)_/.test(name) ||
+			name.startsWith('Trousers') ||
+			name === 'Groom_12_Cuffs';
 		const panel = name === 'Scarf_Drape';
 		if (
 			!(

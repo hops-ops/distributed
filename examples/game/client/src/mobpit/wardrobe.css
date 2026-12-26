@@ -196,13 +196,13 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 .vr-range { gap: 10px; }
 .vr [data-field=height] output { min-width: 50px; text-align: end; white-space: nowrap; }
 .vr .vr-range button {
-    min-height: 27px;
-    min-width: 32px;
-    padding: 0 3px;
-    margin-right: -7px;
-    font-size: 13px;
-    font-variant-numeric: tabular-nums;
-    color: var(--gold);
+	min-height: 27px;
+	min-width: 32px;
+	padding: 0 3px;
+	margin-right: -7px;
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+	color: var(--gold);
 }
 .vr .vr-range button:hover { border-color: #ead09852; }
 .vr .vr-jump button[aria-current=true] { color: var(--gold); background:#e5c78c0e; }
@@ -297,7 +297,6 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 }
 @media (max-width: 920px) {
 	.vr-figures button, .vr-views button { font-size: 11px; }
-	.vr .vr-presets { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 	.vr-kit .vr-options button { flex-basis: 71px; }
 	.vr-jump button { font-size: 11px; padding: 0 2px; }
 	.vr-pose button { padding-inline: 6px; }

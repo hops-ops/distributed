@@ -225,18 +225,25 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					await panel.locator('canvas[data-rendered]').waitFor();
 					const body = username === 'ana' ? 'Woman' : 'Man';
 					await panel.getByRole('button', { name: 'Body · ' + body, exact: true }).click();
+					const shape = username === 'ana' ? 'Lean' : 'Broad';
+					await panel.getByRole('button', { name: shape, exact: true }).click();
+					const seat = panel.locator('[data-field=seat] input');
+					const seatSetting = username === 'ana' ? -7 : -3;
+					assert.equal(await seat.inputValue(), String(seatSetting));
 					await panel.getByRole('button', { name: 'Equipment', exact: true }).click();
 					await panel.getByRole('button', { name: 'Training', exact: true }).click();
 					await panel.getByRole('button', { name: 'Create character' }).click();
 					await panel.waitFor({ state: 'hidden' });
 					await p.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22);
-					const look = await p.evaluate(() => window.mobpit.pit.me().fields.look);
+					const { look, physique } = await p.evaluate(() => window.mobpit.pit.me().fields);
 					assert.equal(look & 1, Number(body === 'Woman'));
-					characters.set(username, look);
+					// A confirmed account retains its own shape across sign-in and room changes.
+					assert.equal((physique >>> 20) & 15, seatSetting & 15);
+					characters.set(username, { look, physique });
 				} else {
-					await p.waitForFunction(look => {
+					await p.waitForFunction(({ look, physique }) => {
 						const me = window.mobpit.pit.me()?.fields;
-						return me?.gear === 22 && me.look === look;
+						return me?.gear === 22 && me.look === look && me.physique === physique;
 					}, characters.get(username));
 					assert.equal(await panel.isVisible(), false, 'the account already has a saved character');
 				}
