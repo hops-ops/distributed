@@ -430,12 +430,12 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         face=mix(face,gravel,smoothstep(.64,1.21,section));
         let vein=sin(36.*section+2.4*streak+4.*soil);
         face*=.91+.115*vein+.12*mottling;
-        let fragments=cobbles(p+vec2(.033,-.06)*mottling,240.,.66);
+        let fragments=cobbles(p+vec2(.033,-.06)*mottling,240.,.79);
         let rock=smoothstep(.075,.305,fragments.z+.115*mottling);
-        let fleck=smoothstep(.08,.44,stones.z)*detail;
+        let fleck=smoothstep(.13,.53,stones.z)*detail;
         face=mix(face,quartz,fleck*(.34+.38*chips));
         face=mix(face,mix(vec3(.084,.055,.039),vec3(.41,.34,.22),fragments.w),rock*.88);
-        cobble=mix(cobble,vec4(fragments.xy*.74,rock,fragments.w),margin);
+        cobble=mix(cobble,vec4(fragments.xy*.51,rock,fragments.w),margin);
         let cavity=mix(1.,.72,smoothstep(.16,1.62,cut));
         // A sealed crater can be damp from rain without being a riverbed.
         let damp=mix(wet,rain_soaked,smoothstep(.0,.36,-s.uv2.y));

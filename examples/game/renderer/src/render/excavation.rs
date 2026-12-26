@@ -24,6 +24,12 @@ impl PitRenderer {
                 inner.grid.as_ref(),
                 next,
             )?;
+            // An otherwise stationary swing or warning can straddle an
+            // edited room boundary. Resurvey on its next visible frame.
+            for body in inner.bodies.values_mut() {
+                body.slam = None;
+                body.strike = Default::default();
+            }
         }
         observe(room.context, room.cuts.clone());
         Ok(true)
@@ -43,21 +49,46 @@ impl PitRenderer {
         if inner.clock.reduced {
             return Ok(());
         }
+        let level = room.stage([x, y]);
+        let submerged = level - z > 0.035;
+        let (height, size, flies) = if submerged {
+            let strength = (4.2 - (level - z) * 0.7).clamp(1., 4.);
+            env.water.impact(&room.context, x, y, z, level, strength);
+            (level, strength * 0.48, ruin::Flies::Spray)
+        } else {
+            (z, 2.18, ruin::Flies::Earth)
+        };
         let mut blows = vec![ruin::Blow {
-            at: [x, y, z + 0.1],
-            size: 1.8,
+            at: [x, y, height + 0.1],
+            size,
             normal: [0., 0., 1.],
-            flies: ruin::Flies::Earth,
+            flies,
             after: 0.,
         }];
-        for i in 0..5 {
-            let (s, c) = (i as f32 * std::f32::consts::TAU / 5.).sin_cos();
+        // Uneven jets radiate from the impact, each with its own delay
+        // and trajectory. Keep the same bounded pool as collapsing walls.
+        let key = game_sim::grid::mix(
+            room.context.seed,
+            z.to_bits(),
+            x.to_bits() as i32,
+            y.to_bits() as i32,
+        );
+        for i in 0..6u32 {
+            let roll = |n: u32| game_sim::grid::unit(game_sim::grid::hash32(key ^ (3 * i + n)));
+            let (s, c) = ((i as f32 + roll(0) * 0.48) * std::f32::consts::TAU / 6.).sin_cos();
+            let radius = size * (0.28 + 0.36 * roll(1));
+            let height = if submerged {
+                height
+            } else {
+                sample_height(&room.terrain, x + c * radius, y + s * radius)
+                    .clamp(z - 0.18, z + 0.55)
+            };
             blows.push(ruin::Blow {
-                at: [x + c * 0.83, y + s * 0.83, z],
-                size: 0.94,
+                at: [x + c * radius, y + s * radius, height],
+                size: size * (0.44 + 0.25 * roll(2)),
                 normal: [c * 0.8, s * 0.8, 0.6],
-                flies: ruin::Flies::Earth,
-                after: 0.045 + i as f32 * 0.009,
+                flies,
+                after: 0.018 + radius * 0.023,
             });
         }
         env.dust
@@ -67,7 +98,85 @@ impl PitRenderer {
     }
 }
 
+pub(super) struct Masonry {
+    pub node: Object3D,
+    pub footings: crate::architecture::Footings,
+    pub fragments: Option<Object3D>,
+}
+
 impl RoomChunk {
+    /// Update the index buffer only if a slab or a pebble lost support.
+    /// The original buildings, flames, roof survey and wind phase survive.
+    pub(super) fn refresh_supports(
+        &mut self,
+        gpu: &mut GpuApp,
+        env: &Environment,
+    ) -> Result<(), String> {
+        let (Some(batch), Some(group)) = (&mut self.structure, self.landscape) else {
+            return Ok(());
+        };
+        if let Some(reef) = &mut self.reef {
+            reef.excavate(
+                gpu,
+                &self.layout,
+                self.original.as_ref().unwrap_or(&self.terrain),
+                &self.cuts,
+            )?;
+        }
+        if let Some(trees) = &mut self.tree_cover {
+            trees.excavate(&self.cuts);
+        }
+        let node = gpu
+            .scene_mut()
+            .get_mut(batch.node)
+            .map_err(|e| e.to_string())?;
+        if let NodeKind::Mesh(mesh) = &mut node.kind {
+            if let Some(indices) = batch
+                .footings
+                .recut(mesh.geometry.get_index().unwrap_or_default(), &self.cuts)
+            {
+                let mut geometry = (*mesh.geometry).clone();
+                geometry.set_index(Some(indices));
+                mesh.geometry = Arc::new(geometry);
+            }
+        }
+        if let Some(old) = batch.fragments.take() {
+            gpu.dispose(old).map_err(|e| e.to_string())?;
+        }
+        let biome = self.layout.biome;
+        let fragments =
+            crate::architecture::fragments(&self.context, biome, &self.terrain, &self.cuts);
+        if fragments.indices.is_empty() {
+            return Ok(());
+        }
+        let tags = crate::architecture::finish_codes(&fragments, biome, &[]);
+        let uv = crate::architecture::facade_uv(&fragments);
+        let len = uv.len();
+        let mut debris = mesh_from(fragments.positions, uv, fragments.indices)?;
+        for attr in ["uv1", "uv2"] {
+            debris.set_attribute(
+                attr,
+                Attribute::F32(
+                    BufferAttribute::new(vec![0.; len], 2, false).map_err(|e| e.to_string())?,
+                ),
+            );
+        }
+        set_layer_colors(&mut debris, &fragments.colors, tags)?;
+        let handle = gpu
+            .spawn_with_material(
+                group,
+                Arc::new(debris),
+                env.finishes.rock(),
+                Default::default(),
+            )
+            .map_err(|e| e.to_string())?;
+        let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
+        node.cast_shadow = true;
+        node.receive_shadow = true;
+        batch.fragments = Some(handle);
+        Ok(())
+    }
+
     pub(super) fn stage(&self, p: [f32; 2]) -> f32 {
         self.dry
             .level(p, self.living.field.at(game_sim::mobpit::living::uv(p)))
@@ -99,15 +208,10 @@ impl RoomChunk {
             if self.surface.is_some() {
                 self.surface = Some(crate::hydrology::build_with_shore(&self.context, &bed));
             }
-            if let Some(plan) = &mut self.settlement {
-                plan.cuts.clone_from(&self.cuts);
-            }
-            // The regular streaming budget replaces paving, loose stones
-            // and undergrowth without touching the separate ruin root.
-            self.refresh = self.landscape.is_some();
-            self.placement_authored = None;
+            self.refresh_supports(gpu, env)?;
+            self.grass.excavate(&self.terrain, &self.cuts);
+            self.cover_cut = true;
             self.pending_cover = None;
-            self.grass = Default::default();
         } else if let Some(grid) = grid {
             if let Some(old) = self.basin.take() {
                 gpu.dispose(old).map_err(|e| e.to_string())?;

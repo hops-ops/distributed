@@ -29,6 +29,7 @@ pub(crate) fn crown_chart(mesh: &Mesh, uv: &mut [f32]) -> Vec<f32> {
 pub(crate) struct TreeCoverModel {
     source: Mesh,
     ranks: Vec<f32>,
+    uprooted: Vec<bool>,
 }
 
 impl TreeCoverModel {
@@ -55,7 +56,20 @@ impl TreeCoverModel {
                 foliage = leaf;
             }
         }
-        Self { source, ranks }
+        let uprooted = vec![false; source.placements.len()];
+        Self {
+            source,
+            ranks,
+            uprooted,
+        }
+    }
+
+    /// A fern has a root and no solid trunk. Keep the original geometry
+    /// for an authoritative reset, and omit all its triangles until then.
+    pub(crate) fn excavate(&mut self, cuts: &game_sim::mobpit::earth::Excavation) {
+        for (tree, gone) in self.source.placements.iter().zip(&mut self.uprooted) {
+            *gone = tree.radius == 0. && cuts.disturbed(tree.center[0], tree.center[1]);
+        }
     }
 
     pub(crate) fn empty(&self) -> bool {
@@ -68,7 +82,14 @@ impl TreeCoverModel {
         self.source
             .placements
             .iter()
-            .map(|tree| (scars.at(tree.center).char * 7.).round() as u8)
+            .zip(&self.uprooted)
+            .map(|(tree, &gone)| {
+                if gone {
+                    u8::MAX
+                } else {
+                    (scars.at(tree.center).char * 7.).round() as u8
+                }
+            })
             .collect()
     }
 
@@ -79,13 +100,24 @@ impl TreeCoverModel {
                 .placements
                 .iter()
                 .zip(revision)
-                .all(|(tree, &grade)| (scars.at(tree.center).char * 7.).round() as u8 == grade)
+                .zip(&self.uprooted)
+                .all(|((tree, &grade), &gone)| {
+                    if gone {
+                        grade == u8::MAX
+                    } else {
+                        (scars.at(tree.center).char * 7.).round() as u8 == grade
+                    }
+                })
     }
 
     pub(crate) fn mesh(&self, revision: &[u8], season: Season) -> Mesh {
         let mut colors = self.source.colors.clone();
         let mut visible = vec![true; self.source.materials.len()];
         for (tree, &grade) in self.source.placements.iter().zip(revision) {
+            if grade == u8::MAX {
+                visible[tree.vertices.clone()].fill(false);
+                continue;
+            }
             let seasonal = tree.crown == Some(Crown::Deciduous)
                 && !matches!(season, Season::Summer | Season::Peak);
             if grade == 0 && !seasonal {
@@ -156,6 +188,34 @@ mod tests {
     use crate::architecture::build_living;
     use distributed_game_world::architecture::{Recipe, Region};
     use game_sim::mobpit::{pit_room, terrain, PitRoomContext, DEFAULT_SEED};
+
+    #[test]
+    fn blasting_a_fern_keeps_the_nearby_tree_and_all_its_sprays() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 0,
+            y: 0,
+        };
+        let mut room = game_sim::mobpit::RoomMovement::new(ctx);
+        let z = room.terrain().surface(7., 0.).unwrap().0;
+        let mut source = Mesh::default();
+        Recipe::Tree.emit(&mut source, [-10., 0., 1.], 0.8, Region::Meadow, 36);
+        let permanent = source.indices.clone();
+        distributed_game_world::architecture::old_growth::fern(&mut source, [7., z, 0.], 0.9, 5);
+        let mut model = TreeCoverModel::new(source);
+        let scars = CoverScars::default();
+        let healthy = model.revision(&scars);
+        assert!(model.mesh(&healthy, Season::Summer).indices.len() > permanent.len());
+        assert!(room.excavate([7., 0., z]));
+        model.excavate(room.cuts());
+        assert!(!model.matches_revision(&scars, &healthy));
+        assert_eq!(
+            model.mesh(&model.revision(&scars), Season::Summer).indices,
+            permanent
+        );
+        model.excavate(&Default::default());
+        assert!(model.matches_revision(&scars, &healthy));
+    }
 
     #[test]
     fn seeded_trees_retain_real_wood_shadow_and_regrow_complete_sprays() {

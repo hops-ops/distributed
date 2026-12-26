@@ -37,6 +37,10 @@ mod scree;
 pub(crate) mod stones;
 pub(crate) mod strata;
 use roads::Dressing;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use roads::Footings;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use scree::fragments;
 pub(crate) mod tree_cover;
 pub(crate) mod windows;
 // Mirror the thirteen environment surface IDs for a reference building.
@@ -558,8 +562,6 @@ fn finish_parts(
 
 pub(crate) struct SettlementPlan {
     recipes: Vec<Recipe>,
-    /// Keep routes and foundations stable while individual stones lose support.
-    pub(crate) cuts: game_sim::mobpit::earth::Excavation,
     pub(crate) roads: RoadNetwork,
     pub(crate) authored: bool,
     preview_roads: bool,
@@ -620,7 +622,6 @@ pub(crate) fn settlement_plan(
         recipes = preview;
     }
     SettlementPlan {
-        cuts: Default::default(),
         recipes,
         roads,
         authored: authored_style,
@@ -723,7 +724,7 @@ fn assemble(
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
     let wood = game_sim::mobpit::wonders::wood(ctx.seed, (ctx.x, ctx.y));
     let roads = &plan.roads;
-    let dressing = roads::pave(plan, &mut mesh, terrain, &palette, seed);
+    let mut dressing = roads::pave(plan, &mut mesh, terrain, &palette, seed);
     for (i, (o, recipe)) in layout
         .obstacles
         .iter()
@@ -758,7 +759,15 @@ fn assemble(
             recipe.emit_facing(&mut mesh, origin, o.r, visual_region, key, facing);
         }
     }
-    scree::scatter(&mut mesh, ctx, layout, terrain, &upland, plan);
+    scree::scatter(
+        &mut mesh,
+        ctx,
+        layout,
+        terrain,
+        &upland,
+        plan,
+        &mut dressing.footings,
+    );
     if let Some(trees) = trees.filter(|_| wood) {
         ferns(trees, ctx, layout, terrain, plan);
     }
@@ -931,7 +940,6 @@ fn ferns(
         if roll(3) > 1.9 * (0.62 - drift)
             || crate::habitat::reserved(layout, x, y)
             || plan.roads.covers([x, y])
-            || plan.cuts.disturbed(x, y)
         {
             continue;
         }

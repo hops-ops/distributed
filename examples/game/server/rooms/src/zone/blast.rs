@@ -96,7 +96,7 @@ impl MobPit {
         if let Some(ruin) = &mut self.ruin {
             ruin.shot(by.clone(), charge.from, at);
             if changed {
-                ruin.undermine(at, by);
+                ruin.undermine(ctx.colliders(), self.movement.ground(), by);
             }
         }
         if changed {

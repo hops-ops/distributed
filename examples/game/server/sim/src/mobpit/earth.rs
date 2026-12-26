@@ -147,6 +147,7 @@ impl Excavation {
     fn carve(
         &mut self,
         field: &Heightfield,
+        ctx: PitRoomContext,
         layout: &PitRoomLayout,
         sites: &living::Sites,
         at: [f32; 3],
@@ -158,6 +159,9 @@ impl Excavation {
         {
             return false;
         }
+        let ridge = upland::upland(ctx.seed, (ctx.x, ctx.y));
+        let resistant =
+            |a, b| fixed(layout, sites, a, b) || (!ridge.level() && ridge.crag(a, b) > 0.2);
         let base = field.samples();
         let mut next = self.empty.clone();
         next.resize(POSTS, 0);
@@ -172,10 +176,14 @@ impl Excavation {
             let h = base[i];
             let [a, b] = point(i);
             let d2 = (a - x).powi(2) + (b - y).powi(2);
-            if d2 > RADIUS * RADIUS || h == HOLE || apron(i) || fixed(layout, sites, a, b) {
+            if d2 > RADIUS * RADIUS || h == HOLE || apron(i) || resistant(a, b) {
                 continue;
             }
-            let horizontal = d2 / (RADIUS * RADIUS);
+            // Adjacent columns share deposits of harder and softer soil.
+            // They form torn lobes along the rim, with fine grain per voxel.
+            let at = |p: f32| (p + arena::HALF) * (grid::CELL / ROOM_SIZE);
+            let hardness = grid::noise(ctx.seed, 25115, (ctx.x, ctx.y), (at(a), at(b)), 1);
+            let horizontal = d2 / (RADIUS * RADIUS) * (0.88 + 0.36 * hardness);
             // A slightly irregular fracture front through the full volume.
             // Compact remaining soil under gravity before relaxing the banks.
             let mut removed = 0u32;
@@ -186,7 +194,7 @@ impl Excavation {
                 }
                 let vertical = (top - LAYER * 0.5 - z) / DEPTH;
                 let grit = grid::unit(grid::hash32((i as u32) * 32 + u32::from(layer)));
-                if horizontal + vertical * vertical < 0.90 + 0.13 * grit {
+                if horizontal + vertical * vertical < 0.84 + 0.23 * grit {
                     removed |= 1 << layer;
                 }
             }
@@ -217,7 +225,7 @@ impl Excavation {
                 let depth = required
                     .min(LAYERS)
                     .min(((base[j] - drainage::REEF_FLOOR) / LAYER) as u8);
-                if depth > next[j] && !fixed(layout, sites, a, b) {
+                if depth > next[j] && !resistant(a, b) {
                     next[j] = depth;
                     queue.push_back(j);
                     changed.push_back(j);
@@ -327,6 +335,13 @@ impl DryCuts {
         Self(dry.contains(&true).then(|| dry.into()))
     }
 
+    /// Whether a particular bed vertex lies in a sealed depression.
+    pub fn sealed(&self, index: usize) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|dry| dry.get(index) == Some(&true))
+    }
+
     /// A dry and a flooded low vertex can never share a triangle. Use the
     /// same SW–NE diagonal as Heightfield::triangle_plane.
     pub fn contains(&self, [x, y]: [f32; 2]) -> bool {
@@ -374,7 +389,9 @@ impl RoomMovement {
         let Some(field) = self.original.as_ref().or_else(|| self.ground.terrain()) else {
             return false;
         };
-        let changed = self.excavation.carve(field, &self.layout, &self.sites, at);
+        let changed = self
+            .excavation
+            .carve(field, self.context, &self.layout, &self.sites, at);
         if changed {
             self.set_floor();
         }

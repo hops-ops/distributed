@@ -312,6 +312,28 @@ mod tests {
         assert_ne!(left, right);
     }
     #[test]
+    fn impact_charges_sound_once_and_stay_bounded_when_overlapping() {
+        let render = |hits| {
+            audio_init(48000, 32);
+            audio_update();
+            for i in 0..hits {
+                audio_blast(3., if i % 2 == 0 { 0.8 } else { -0.8 });
+            }
+            let mut sound = Vec::new();
+            for _ in 0..32 {
+                assert_eq!(audio_render(128), 128);
+                AUDIO.with_borrow(|g| sound.extend_from_slice(&g.left[..128]));
+            }
+            assert!(sound.iter().all(|v| v.is_finite() && v.abs() <= 1.));
+            sound
+        };
+        let silent = render(0);
+        let one = render(1);
+        assert!(one.iter().zip(&silent).any(|(a, b)| (a - b).abs() > 0.001));
+        assert_ne!(render(128), one);
+    }
+
+    #[test]
     fn repeated_and_interleaved_strike_frames_schedule_once() {
         let mut guest = Guest::empty();
         guest.init(44100, 13);
