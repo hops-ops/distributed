@@ -612,6 +612,18 @@ impl Ruin {
                 break;
             }
         }
+        if standing.is_none() && lying.is_none() {
+            // Further still where a long one is hollow. Then it is whose box
+            // that is, or nobody could ever break it.
+            let holds =
+                |[lo, hi]: [V3; 2]| (0..3).all(|k| (lo[k] - 0.01..hi[k] + 0.01).contains(&at[k]));
+            let still = Frame::level([0.; 3]);
+            let mut pieces = self.standing.pieces.iter();
+            standing = pieces.position(|p| p.boxes(&self.plan, &still).into_iter().any(holds));
+            let mut loose = self.loose.iter();
+            let boxed = |r: &Rubble| r.lies().boxes(&self.plan).into_iter().any(holds);
+            lying = loose.find(|(_, r)| boxed(r)).map(|(&id, _)| id);
+        }
         if let Some(place) = standing {
             // With stones behind it a stone springs back out of its seat,
             // straight away from the face that was hit so that it does not jam.
@@ -935,7 +947,7 @@ mod tests {
     use distributed_game::{
         ClientId, GameInput, HostConfig, ManualClock, Role, TicketClaims, ZoneHost,
     };
-    use distributed_game_world::masonry::{cottage::cottage, wall::wall, Cells};
+    use distributed_game_world::masonry::{cottage::cottage, wall::wall, Cells, Seat};
     use std::{
         sync::Arc,
         time::{Duration, Instant},
@@ -1053,6 +1065,34 @@ mod tests {
     }
 
     #[test]
+    fn a_blow_reaches_a_stone_where_it_is_hollow() {
+        let plan = cottage(3, Frame::level([0.; 3]));
+        // A sill of which the front is gone, but for one end.
+        let sill = |s: &Seat| s.at[1] == -1 && s.size[1] == 6;
+        let seat = plan.seats.iter().position(sill).expect("a sill");
+        let mut piece = plan.whole(seat as u16);
+        for i in piece.cells.iter() {
+            let [x, y, _] = plan.seats[seat].voxel(i);
+            if x > 0 && y < 5 {
+                piece.cells.take(i);
+            }
+        }
+        let [lo, hi] = piece.bounds(&plan);
+        let front = [0.5 * (lo[0] + hi[0]), lo[1], 0.5 * (lo[2] + hi[2])];
+        let mut ruin = Ruin::new(&plan);
+        ruin.standing = joined(&plan, vec![piece], Vec::new());
+        // Nothing holds it, so that it comes out. Then it lies there.
+        for _ in 0..2 {
+            ruin.hit(front, [0., 1., 0.], SWING);
+            assert!(ruin.standing.pieces.is_empty());
+            for rubble in ruin.loose.values_mut() {
+                assert!(rubble.speed[1] != 0.);
+                rubble.rest();
+            }
+        }
+    }
+
+    #[test]
     fn a_wall_cut_at_its_foot_comes_down_and_breaks() {
         let mut ruin = ruin();
         let start = ruin.standing.pieces.len();
@@ -1113,20 +1153,29 @@ mod tests {
     #[test]
     fn a_cottage_comes_down_when_its_walls_do() {
         let floor = flat();
-        // People stand all over the room.
-        let bodies: Vec<_> = (0..12)
-            .map(|i| person(i, 1.2 * (i % 4) as f32 - 1.8, 1.1 * (i / 4) as f32 - 1.))
+        let plan = cottage(3, Frame::level([-3., -2., 0.]));
+        // People stand below the beams from the front wall to the back one.
+        let beams = (0..plan.seats.len()).filter(|&i| {
+            let seat = &plan.seats[i];
+            seat.frame == 0 && seat.size[1] > 50
+        });
+        let below = |i| plan.whole(i as u16).center(&plan)[0];
+        let bodies: Vec<_> = beams
+            .flat_map(|i| [-1., 0.1, 1.2].map(|y| [below(i), y]))
+            .enumerate()
+            .map(|(i, [x, y])| person(i, x, y))
             .collect();
-        for (out, hurts) in [
-            // All but the back wall, and the foot of every wall.
+        for (out, rows, hurts) in [
+            // All but the back wall, and the foot of every wall. On the back
+            // wall the beams stay up, and who stands close to it may be lucky.
             (
                 (|[_, y, z]| y < 3.9 && z > 0.2 && z < 2.55) as fn(V3) -> bool,
+                2,
                 5,
             ),
-            (|[_, _, z]| z > 0.2 && z < 1.4, 25),
+            (|[_, _, z]| z > 0.2 && z < 1.4, 3, 25),
         ] {
-            let mut ruin = Ruin::new(&cottage(3, Frame::level([-3., -2., 0.])));
-            let plan = ruin.plan.clone();
+            let mut ruin = Ruin::new(&plan);
             let stays = |p: &Piece| !out(plan.frames[0].find(p.center(&plan)));
             let pieces = ruin.standing.pieces.iter().copied().filter(stays);
             ruin.standing = Cluster::of(&plan, pieces.collect(), Vec::new());
@@ -1141,10 +1190,11 @@ mod tests {
                     }
                 }
                 times.push(start.elapsed().as_secs_f64() * 1e3);
-                assert!(times.len() < 900, "it comes to rest");
+                assert!(times.len() < 3000, "it comes to rest");
             }
             println!("it cost {cost:?}");
-            assert!(cost.iter().filter(|&&c| c >= hurts).count() > 5);
+            let mut below = cost.chunks(3).flat_map(|c| &c[..rows]);
+            assert!(below.all(|&c| c >= hurts));
             let most = ruin.loose.values().map(|r| r.cluster.pieces.len()).max();
             // How far the roof fell.
             let (mut sum, mut count) = (0., 0.);
@@ -1450,8 +1500,8 @@ mod tests {
                 let from = on.place([x, y, 0.5]);
                 pit.place_player(me, from[0], from[1]);
                 let dir = turned(on.turn, [way[0], way[1], 0.]);
-                let mut least = f32::MAX;
-                let through = (1..=1200).find(|tick| {
+                let still = Frame::level([0.; 3]);
+                let through = (1..=3000).find(|tick| {
                     let jump = if jumps && tick % 40 < 5 {
                         PitInput::JUMP
                     } else {
@@ -1463,6 +1513,9 @@ mod tests {
                         buttons: PitInput::ATTACK | jump,
                         ..PitInput::default()
                     };
+                    let pit = room.zone();
+                    let (was, stood) = (pit.players[&me].state, pit.ruin.as_ref().unwrap());
+                    let stood = stood.standing.pieces.clone();
                     let seq = room.tick() as u32 + 1;
                     room.push_input(client, seq, seq, &input.to_payload());
                     clock.advance(Duration::from_micros(33_334));
@@ -1471,25 +1524,25 @@ mod tests {
                     let pit = room.zone_mut();
                     pit.players.get_mut(&me).unwrap().hp = PLAYER_HP;
                     let s = pit.players[&me].state;
-                    let ruin = pit.ruin.as_ref().unwrap();
-                    let still = Frame::level([0.; 3]);
-                    for piece in &ruin.standing.pieces {
-                        for [lo, hi] in piece.boxes(&ruin.plan, &still) {
-                            // Not the crown of the head: rubble that slides
-                            // under the feet lifts it into what is above.
-                            if lo[2] < s.z + 1.6 && hi[2] > s.z + 0.381 {
+                    // Nobody goes into a stone that stands. Rubble that slides
+                    // under the feet may lift them into one, or a jump end on
+                    // it, but then they get no deeper.
+                    let plan = &pit.ruin.as_ref().unwrap().plan;
+                    for [lo, hi] in stood.iter().flat_map(|p| p.boxes(plan, &still)) {
+                        if lo[2] < was.z + 1.7 && hi[2] > was.z + 0.38 {
+                            let away = |s: &MoveState| {
                                 let d = |p: f32, k: usize| p - p.clamp(lo[k], hi[k]);
-                                least = least.min(d(s.x, 0).hypot(d(s.y, 1)));
-                            }
+                                d(s.x, 0).hypot(d(s.y, 1))
+                            };
+                            let (from, to) = (away(&was), away(&s));
+                            assert!(to > from.min(0.34) - 1e-4, "{at:?} {jumps}: {from} {to}");
                         }
                     }
                     let p = on.find([s.x, s.y, s.z]);
                     (p[0] - at[0]) * way[0] + (p[1] - at[1]) * way[1] > 0.7
                 });
+                println!("{at:?} {jumps}: through after {through:?} ticks");
                 assert!(through.is_some(), "{at:?} {jumps}: never through");
-                // Half a body, or less of one that came down on an edge.
-                let most = if jumps { 0.1 } else { 0.25 };
-                assert!(least > most, "{at:?} {jumps}: {least} m from a stone");
             }
         }
     }

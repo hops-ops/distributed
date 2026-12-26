@@ -627,18 +627,20 @@ const STONE_STEP: f32 = 0.36;
 
 /// Whether a stone is in the way from one point to another, with the feet at
 /// `z`. A player whom one has caught gets out, but no deeper into it. Nobody
-/// steps up where the head would meet a stone.
+/// steps up where the head would meet a stone, but for one that they leave.
 fn stones_block(stones: &Colliders, from: (f32, f32), to: (f32, f32), z: f32) -> bool {
-    let body = [z + STONE_STEP + TOUCH, z + TALL];
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let steps = ((dx * dx + dy * dy).sqrt() / 0.2).ceil().max(1.0) as u32;
     // The state is on the wire's grid, so what is tested is too.
     let at = |t: f32| [from.0 + dx * t, from.1 + dy * t].map(|v| arena::snap(POS, v));
     let [here, there] = [at(0.0), at(1.0)];
     let step = stones.ground_below(there, z + STONE_STEP + TOUCH, LAYER_PIECE);
-    let up = step.map_or(z, |g| g.height) + TALL;
+    let head = z + TALL;
+    let up = step.map_or(head, |g| head.max(g.height + TALL));
+    let body = [z + STONE_STEP + TOUCH, up];
+    // Right below a stone no way leads any closer to it.
     (1..=steps).any(|i| stones.stops(here, at(i as f32 / steps as f32), SLIM, body, LAYER_PIECE))
-        || up > body[1] && stones.overlaps(there, SLIM, [body[1], up], LAYER_PIECE)
+        || up > head && stones.overlaps(there, 0.001, [head, up], LAYER_PIECE)
 }
 
 /// Whether the move from `(x0, y0)` to `(x1, y1)` with feet at `z` hits
@@ -3074,6 +3076,33 @@ mod tests {
                 assert_eq!(sow.sowing(), Some(((bed - 1) as usize, seed as u8)));
             }
         }
+    }
+
+    #[test]
+    fn who_steps_up_needs_room_ahead_and_above() {
+        let walk = |lintel: [f32; 2]| {
+            let mut stones = Colliders::new();
+            let step = Collider::aabb([0., -1.], [3., 1.], 0.3);
+            stones.push(step.on_layers(LAYER_PIECE));
+            let lintel = Collider::aabb([lintel[0], -1.], [lintel[1], 1.], 2.5);
+            stones.push_with_base(lintel.on_layers(LAYER_PIECE), 1.8);
+            let mut s = PitState {
+                x: -0.35,
+                ..PitState::default()
+            };
+            let input = PitInput {
+                mx: 127,
+                ..PitInput::default()
+            };
+            for _ in 0..30 {
+                s = step_among(s, input, &[], &stones, 0);
+            }
+            s.x
+        };
+        assert!(walk([0.6, 1.]) < 0.6 - SLIM + 0.01, "ahead");
+        assert!(walk([-0.6, 0.2]) < 0.01, "above");
+        // It came out below this one.
+        assert!(walk([-0.6, -0.1]) > 1., "behind");
     }
 
     #[test]
