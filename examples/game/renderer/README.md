@@ -2,7 +2,7 @@
 
 Mob Pit uses [`distributed_game_three`](../../../distributed_game_three), the shared
 `three-rs-wasm` client renderer, to render the same multiplayer world as the
-Babylon.js page. The default WebGPU and WebGL 2 routes present the grid view.
+Babylon.js page. The signed-in WebGPU route `/pit` opens Habitats. The standalone demos start on the grid.
 [Habitats](#habitats) adds the procedural landscape, climate, materials and
 living systems to that world.
 
