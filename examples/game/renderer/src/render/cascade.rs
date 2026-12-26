@@ -163,7 +163,11 @@ fn dynamic(
 
 impl CascadeRenderer {
     pub async fn new(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
-        let curtain = program(gpu, climate, include_str!("cascade/curtain.wgsl"), false).await?;
+        let (curtain, spray, ice) = futures_util::try_join!(
+            program(gpu, climate, include_str!("cascade/curtain.wgsl"), false),
+            program(gpu, climate, include_str!("cascade/spray.wgsl"), true),
+            program(gpu, climate, include_str!("cascade/ice.wgsl"), false),
+        )?;
         // Water crashing from the spring is an aerated, depth-writing
         // surface. The shallow plunge foam uses the same program but blends
         // into the surrounding water rather than masking it.
@@ -171,8 +175,6 @@ impl CascadeRenderer {
         let props = Arc::make_mut(&mut pool).properties_mut();
         props.transparent = true;
         props.depth_write = false;
-        let spray = program(gpu, climate, include_str!("cascade/spray.wgsl"), true).await?;
-        let ice = program(gpu, climate, include_str!("cascade/ice.wgsl"), false).await?;
         let mut rock = MeshStandardMaterial::default();
         let cliff = format!(
             "{}\n{}",

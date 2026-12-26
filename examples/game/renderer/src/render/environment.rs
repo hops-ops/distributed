@@ -211,7 +211,6 @@ impl Environment {
     pub async fn new(gpu: &mut GpuApp) -> Result<Self, String> {
         let field = GpuBuffer::zeroed(gpu.renderer(), FIELD_BYTES as u64, BufferAccess::Uniform)
             .map_err(|e| e.to_string())?;
-        let cascades = cascade::CascadeRenderer::new(gpu, &field).await?;
         let maps = surface::substrate(0x5eeda111);
         let mut ground = MeshStandardMaterial::default();
         ground.properties.vertex_colors = true;
@@ -236,10 +235,38 @@ impl Environment {
         )
         .map_err(|e| e.to_string())?;
         let water = water::WaterRenderer::new(gpu, &field, &clouds.atlas, &relief).await?;
-        let cover = Vegetation::new(gpu, &field, &water.shore_buffer).await?;
-        let magma = magma::Magma::new(gpu, &field).await?;
-        let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
         let synth6k = synth6k::Maps::new(gpu);
+        // Each compiler starts its own validation before yielding. Submit
+        // independent programs together so one device round trip can resolve
+        // several scopes. Keep scene mutations in their original order.
+        let (
+            cascades,
+            cover,
+            magma,
+            foundry_fx,
+            temple,
+            grotto,
+            stones,
+            dust,
+            vista,
+            star,
+            reef,
+            dome,
+        ) = futures_util::try_join!(
+            cascade::CascadeRenderer::new(gpu, &field),
+            Vegetation::new(gpu, &field, &water.shore_buffer),
+            magma::Magma::new(gpu, &field),
+            foundry::FoundryFx::new(gpu),
+            temple::Temple::new(gpu, &field),
+            grotto::Grotto::new(gpu, &field),
+            ruin::material(gpu, &field, &synth6k),
+            ruin::Dust::new(gpu, &field),
+            vista::Vista::new(gpu, &field),
+            star::StarFx::new(gpu, &field, &clouds.atlas, &relief),
+            reef::ReefRenderer::new(gpu, &field),
+            dome(gpu, &field, &clouds.atlas, &relief),
+        )?;
+        let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
         let verge = GpuBuffer::zeroed(gpu.renderer(), ROAD_BYTES as u64, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
@@ -261,41 +288,8 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         ground.properties.vertex_uniforms[0][0] = 0.;
         ground.properties.vertex_uniforms[0][1] = synth6k::SIDE as f32;
-        ground.properties.vertex_program = Some(Arc::new(
-            ShaderProgram::with_surface_texture_types(
-                gpu.renderer(),
-                &bank,
-                concat!(
-                    include_str!("cavern.wgsl"),
-                    "\n",
-                    include_str!("sediment.wgsl")
-                ),
-                include_str!("vista_near.wgsl"),
-                &[&field, &water.shore_buffer, &wildfire.scorch, &verge],
-                &[
-                    (&gravel.view, &gravel.sampler),
-                    (&finishes.pigment.view, &finishes.pigment.sampler),
-                    (&finishes.relief.view, &finishes.relief.sampler),
-                    (&synth6k.atlas.view, &synth6k.atlas.sampler),
-                ],
-                &[
-                    wgpu::TextureViewDimension::D2,
-                    wgpu::TextureViewDimension::D2Array,
-                    wgpu::TextureViewDimension::D2Array,
-                    wgpu::TextureViewDimension::D2Array,
-                ],
-                &[wgpu::TextureSampleType::Float { filterable: true }; 4],
-            )
-            .await
-            .map_err(|e| e.to_string())?,
-        ));
-        let depth = "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
+        let ground_depth = "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
             fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}";
-        ground.properties.shadow_program = Some(Arc::new(
-            ShadowProgram::new(gpu.renderer(), depth)
-                .await
-                .map_err(|e| e.to_string())?,
-        ));
         // Visible and depth passes consume the same pose attributes and
         // 16 per-draw constants. No vertex buffer is recreated for a step.
         let mut armor = MeshStandardMaterial::default();
@@ -308,41 +302,69 @@ impl Environment {
             include_str!("climate.wgsl"),
             include_str!("armor.wgsl")
         );
-        let program = ShaderProgram::with_surface(
-            gpu.renderer(),
-            &shader,
-            concat!(
-                include_str!("cavern.wgsl"),
-                "\n",
-                include_str!("armor-surface.wgsl")
-            ),
-            "fn transform_output(c:vec4<f32>)->vec4<f32>{return cave_air(c);}",
-            &[&field],
-            &[],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        armor.properties.vertex_program = Some(Arc::new(program));
         let depth =
             format!("{gait}\nfn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{{return base;}}");
-        armor.properties.shadow_program = Some(Arc::new(
-            ShadowProgram::new(gpu.renderer(), &depth)
-                .await
-                .map_err(|e| e.to_string())?,
-        ));
+        let (terrain, ground_shadow, program, armor_shadow, warning_program) =
+            futures_util::try_join!(
+                async {
+                    ShaderProgram::with_surface_texture_types(
+                        gpu.renderer(),
+                        &bank,
+                        concat!(
+                            include_str!("cavern.wgsl"),
+                            "\n",
+                            include_str!("sediment.wgsl")
+                        ),
+                        include_str!("vista_near.wgsl"),
+                        &[&field, &water.shore_buffer, &wildfire.scorch, &verge],
+                        &[
+                            (&gravel.view, &gravel.sampler),
+                            (&finishes.pigment.view, &finishes.pigment.sampler),
+                            (&finishes.relief.view, &finishes.relief.sampler),
+                            (&synth6k.atlas.view, &synth6k.atlas.sampler),
+                        ],
+                        &[
+                            wgpu::TextureViewDimension::D2,
+                            wgpu::TextureViewDimension::D2Array,
+                            wgpu::TextureViewDimension::D2Array,
+                            wgpu::TextureViewDimension::D2Array,
+                        ],
+                        &[wgpu::TextureSampleType::Float { filterable: true }; 4],
+                    )
+                    .await
+                },
+                ShadowProgram::new(gpu.renderer(), ground_depth),
+                async {
+                    ShaderProgram::with_surface(
+                        gpu.renderer(),
+                        &shader,
+                        concat!(
+                            include_str!("cavern.wgsl"),
+                            "\n",
+                            include_str!("armor-surface.wgsl")
+                        ),
+                        "fn transform_output(c:vec4<f32>)->vec4<f32>{return cave_air(c);}",
+                        &[&field],
+                        &[],
+                    )
+                    .await
+                },
+                ShadowProgram::new(gpu.renderer(), &depth),
+                ShaderProgram::new(gpu.renderer(), include_str!("warning.wgsl"), &[]),
+            )
+            .map_err(|e| e.to_string())?;
+        ground.properties.vertex_program = Some(Arc::new(terrain));
+        ground.properties.shadow_program = Some(Arc::new(ground_shadow));
+        armor.properties.vertex_program = Some(Arc::new(program));
+        armor.properties.shadow_program = Some(Arc::new(armor_shadow));
         let mut warning = MeshBasicMaterial::default();
         warning.properties.vertex_colors = true;
         warning.properties.transparent = true;
         warning.properties.force_single_pass = true;
         warning.properties.side = Side::Double;
         warning.properties.depth_write = false;
-        warning.properties.vertex_program = Some(Arc::new(
-            ShaderProgram::new(gpu.renderer(), include_str!("warning.wgsl"), &[])
-                .await
-                .map_err(|e| e.to_string())?,
-        ));
+        warning.properties.vertex_program = Some(Arc::new(warning_program));
         let fire = fire::Flames::new(gpu, &field).await?;
-        let dome = dome(gpu, &field, &clouds.atlas, &relief).await?;
         let rain = rain::Rain::new(gpu, &field).await?;
         let lightning = lightning::Lightning::new(gpu, &field, &clouds.atlas).await?;
         let tornado = storm::Tornado::new(gpu, &field).await?;
@@ -370,19 +392,19 @@ impl Environment {
         light.position = Vector3::new(-53., 58., -36.);
         Ok(Self {
             actors: HashMap::new(),
-            foundry_fx: foundry::FoundryFx::new(gpu).await?,
+            foundry_fx,
             tracks: tracks::Tracks::default(),
             looks: look::Looks::new(gpu, &field).await?,
             wood: wood::Wood::new(gpu, &field).await?,
-            temple: temple::Temple::new(gpu, &field).await?,
-            grotto: grotto::Grotto::new(gpu, &field).await?,
-            stones: ruin::material(gpu, &field, &synth6k).await?,
-            dust: ruin::Dust::new(gpu, &field).await?,
+            temple,
+            grotto,
+            stones,
+            dust,
             below: false,
-            vista: vista::Vista::new(gpu, &field).await?,
-            star: star::StarFx::new(gpu, &field, &clouds.atlas, &relief).await?,
+            vista,
+            star,
             cascades,
-            reef: reef::ReefRenderer::new(gpu, &field).await?,
+            reef,
             style: None,
             cold: 0.,
             wonder: [0.; 4],
