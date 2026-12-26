@@ -302,3 +302,35 @@ fn domain_diagnostic_context() {
         assert_eq!(package_root(path), expected);
     }
 }
+
+#[test]
+fn apply_excludes_other_writers_through_rollback() {
+    let host = make_host();
+    let first = host_plan(host.path());
+    let other = host_plan(host.path());
+    first
+        .apply(|_| {
+            assert!(other.apply(|_| Ok(())).unwrap_err().contains("cannot lock"));
+            Err("abort".into())
+        })
+        .unwrap_err();
+    other.apply(|_| Ok(())).unwrap();
+    assert!(other.preview().contains("npm install --install-links"));
+}
+
+#[test]
+fn exact_export_overrides_are_checked_even_when_only_the_wildcard_is_selected() {
+    let mut domain = resolve_domain(&Path::new(FIXTURES).join("notifications")).unwrap();
+    let original = resolve_domain(&Path::new(FIXTURES).join("notifications")).unwrap();
+    for target in [
+        serde_json::Value::Null,
+        serde_json::json!("./dist/private.graphql"),
+    ] {
+        let client = domain.client.as_mut().unwrap();
+        client
+            .targets
+            .insert("./graphql/MyNotifications.graphql".into(), target);
+        assert!(super::add::exported_document(client, "graphql/MyNotifications.graphql").is_err());
+        assert_ne!(original, domain);
+    }
+}

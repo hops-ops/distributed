@@ -58,7 +58,9 @@ the service command explicitly. Selecting a command document asserts that the au
 Use the native package commands on a trusted checkout with a prepared Cargo
 source, a locked workspace and the declared JS tools available to the staging
 directory. These commands run the package's build code. Use `package inspect`
-for read-only validation of untrusted metadata.
+for read-only validation of untrusted metadata. Pass `--verbose` to build,
+check, test, pack or preview to see native tool stderr. Treat that output
+as private because build scripts can print credentials or payloads.
 
 ```sh
 distributed package build ./notifications --out ./built
@@ -91,7 +93,7 @@ For a paired package, prepare the JS member's dependencies and the matching
 tools from the JS member, independently of the output directory. Rust-only
 packages skip this step.
 
-## `distributed add <directory>`
+## Testing and previewing a package
 
 Use `distributed package test .` from a trusted package checkout after
 installing its declared prerequisites. It runs Rust and npm tests, compiles
@@ -103,6 +105,8 @@ Run `distributed package preview .` for packages with an npm member and
 the domain SDK and esbuild installed. It serves authored component stories
 or the package's GraphQL contract at a local URL. Rust-only packages expose
 their manifest through `distributed package inspect .`.
+
+## `distributed add <directory>`
 
 Preview a local dependency from the host root. Use `--host` to point at a
 different host and `--ui` to choose its UI directory. The default selection
@@ -117,7 +121,9 @@ distributed add ../notifications --ui web --client-only --views --dry-run
 Repeat the chosen command with `--apply` in place of `--dry-run`. Pass
 `--expect <digest>` with `--apply` to require the exact reviewed edit plan.
 Existing conflicting dependencies or operations stop the edit. Reapplying a
-matching dependency leaves its manifest untouched.
+matching dependency leaves its manifest untouched. Concurrent `add --apply`
+runs lock the directories being edited through rollback. Changes by editors
+that ignore these advisory locks are detected on a best-effort basis.
 
 After applying a local client dependency, run `npm install --install-links`
 in the selected UI before generating its client. This npm option installs

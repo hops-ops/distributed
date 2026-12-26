@@ -112,11 +112,23 @@ impl Plan {
     }
 
     // Stage replacements and recoverable originals on the same filesystem.
-    // Never restore over somebody else's later edit.
+    // Lock stable directories, since rename replaces a file's inode. Editors
+    // ignoring advisory locks are detected by best-effort content checks.
     pub(super) fn apply(
         &self,
         before_replace: impl Fn(usize) -> Result<(), String>,
     ) -> Result<(), String> {
+        let directories: BTreeSet<_> = self
+            .edits
+            .iter()
+            .filter_map(|edit| edit.file.parent())
+            .collect();
+        let mut locks = Vec::new();
+        for dir in directories {
+            let lock = lock_directory(dir)
+                .map_err(|e| format!("cannot lock {} for distributed add: {e}", dir.display()))?;
+            locks.push(lock);
+        }
         let mut staged = Vec::new();
         for edit in &self.edits {
             edit.check(&edit.before)?;
@@ -158,6 +170,25 @@ impl Plan {
         }
         Ok(())
     }
+}
+
+fn lock_directory(dir: &Path) -> std::io::Result<fs::File> {
+    #[cfg(unix)]
+    let lock = fs::File::open(dir)?;
+    // Windows cannot flock a directory. Keep the lock file outside the host
+    // and leave it in place so concurrent callers always lock the same file.
+    #[cfg(not(unix))]
+    let lock = {
+        let key = Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(std::env::temp_dir().join(format!("distributed-add-{key:x}.lock")))?
+    };
+    fs2::FileExt::try_lock_exclusive(&lock)?;
+    Ok(lock)
 }
 
 fn replace(file: NamedTempFile, path: &Path) -> Result<(), String> {
@@ -503,6 +534,7 @@ pub(super) fn plan_edits(args: &AddArgs) -> Result<Plan, String> {
             plan.archive_digest = Some(verified.digest);
             archive
         } else {
+            plan.pending.push("Build the client package and run npm install --install-links in the UI before client generation");
             root.join(&client.path)
         };
         let path = format!("file:{}", relative(&ui, &source)?);

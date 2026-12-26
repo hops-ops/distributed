@@ -1,13 +1,13 @@
 //! Fill a compiled package preview with its authored Rust and GraphQL sources.
 
-use super::build::{native, Result};
+use super::build::{Native, Result};
 use super::manifest::{inside, text, Domain};
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeSet, fs, path::Path};
 use syn::punctuated::Punctuated;
 use syn::{Expr, ImplItem, Item, LitStr, Meta, Token, Type};
 
-pub(super) fn describe(root: &Path, package: &Domain) -> Result<Option<Value>> {
+pub(super) fn describe(root: &Path, package: &Domain, native: Native) -> Result<Option<Value>> {
     let rust = inside(root, &package.rust.path)?;
     let example = format!("{}_architecture", package.name.replace('-', "_"));
     if !inside(
@@ -27,7 +27,7 @@ pub(super) fn describe(root: &Path, package: &Domain) -> Result<Option<Value>> {
     if package.reference.is_some() {
         args.extend(["--features", "graphql"]);
     }
-    let output = native(&rust, "cargo", &args, "package architecture")?;
+    let output = native.capture(&rust, "cargo", &args, "package architecture")?;
     let mut architecture: Value = serde_json::from_slice(&output)?;
     let (mut aggregates, mut sagas, mut process_managers) = (Vec::new(), Vec::new(), Vec::new());
     let src = inside(root, &format!("{}/src", package.rust.path))?;

@@ -1,4 +1,4 @@
-use super::build::{native, Result};
+use super::build::{Native, Result};
 use super::manifest::{inside, text};
 use super::{architecture, resolve_domain};
 use serde_json::json;
@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
-pub(super) fn run(path: &Path) -> Result<()> {
+pub(super) fn run(path: &Path, native: Native) -> Result<()> {
     let root = path.canonicalize()?;
     let package = resolve_domain(&root)?;
     let js = match &package.client {
@@ -14,7 +14,7 @@ pub(super) fn run(path: &Path) -> Result<()> {
         None => root.clone(),
     };
     if js.join("preview/stories.mjs").is_file() {
-        native(
+        native.capture(
             &js,
             "npm",
             &["--offline", "--ignore-scripts", "run", "build"],
@@ -24,7 +24,7 @@ pub(super) fn run(path: &Path) -> Result<()> {
     let architecture = if js.join("preview/host.mjs").is_file() {
         None
     } else {
-        architecture::describe(&root, &package)?
+        architecture::describe(&root, &package, native)?
     };
     let workflow = inside(&root, "preview.json")?;
     let workflow = if workflow.is_file() {

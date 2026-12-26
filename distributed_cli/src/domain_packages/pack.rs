@@ -1,6 +1,6 @@
 //! Native archives and a deterministic, content-addressed inventory.
 use super::add::exported_document;
-use super::build::{native, sensitive, Result};
+use super::build::{sensitive, Native, Result};
 use super::manifest::{inside, text};
 use super::{Domain, Member};
 use crate::contracts::read_bounded_file;
@@ -104,14 +104,20 @@ fn verify_exports(target: &Value, files: &BTreeMap<String, String>) -> Result<()
     Ok(())
 }
 
-fn pack_client(root: &Path, dest: &Path, domain: &Domain, client: &Member) -> Result<Archive> {
+fn pack_client(
+    native: Native,
+    root: &Path,
+    dest: &Path,
+    domain: &Domain,
+    client: &Member,
+) -> Result<Archive> {
     let js = root.join(&client.path);
     let file = format!(
         "{}-{}.tgz",
         client.name.trim_start_matches('@').replace('/', "-"),
         domain.version
     );
-    native(
+    native.capture(
         &js,
         "npm",
         &[
@@ -170,6 +176,7 @@ pub(super) fn check_client_archive(
 }
 
 pub(super) fn pack_domain(
+    native: Native,
     root: &Path,
     dest: &Path,
     domain: &Domain,
@@ -178,7 +185,7 @@ pub(super) fn pack_domain(
 ) -> Result<()> {
     let rust = root.join(&domain.rust.path);
     let target = root.join("target/archive");
-    native(
+    native.capture(
         &rust,
         "cargo",
         &[
@@ -201,7 +208,7 @@ pub(super) fn pack_domain(
     }
     let mut members = vec![artifact];
     if let Some(client) = &domain.client {
-        members.push(pack_client(root, dest, domain, client)?);
+        members.push(pack_client(native, root, dest, domain, client)?);
     } else if !domain.operations.is_empty() {
         return Err("declared operations require a client package for native distribution".into());
     }

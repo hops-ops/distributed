@@ -399,3 +399,201 @@ fn package_files_require_explicit_selection() {
     }
     assert!(!host.join("generated").exists());
 }
+
+#[test]
+fn root_globs_and_installed_package_documents_check_the_operation_name() {
+    for path in ["Home.graphql", PACKAGED] {
+        let tmp = client_host();
+        let root = tmp.path();
+        client::write_document(root, "package.json", r#"{"name":"host"}"#);
+        let doc = if path == PACKAGED {
+            path
+        } else {
+            "Home*.graphql"
+        };
+        let inventory = format!(
+            r#"{{"schema_version":1,"clients":[{{"module":"$distributed","surface":"host","output":"generated","documents":["{doc}"]}}]}}"#
+        );
+        client::write_document(root, "distributed.clients.json", &inventory);
+        let args = [
+            "--client-only",
+            "--operation",
+            "MyNotifications",
+            "--dry-run",
+        ];
+        client::write_document(root, path, "query Home { home }");
+        ok(add(root, &args));
+        client::write_document(root, path, "query MyNotifications { home }");
+        let result = add(root, &args);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("already owned"));
+    }
+}
+
+#[test]
+fn command_only_package_builds_checks_and_verifies_in_tree() {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let write = |path, data: &str| client::write_document(root, path, data);
+    write(
+        "distributed.toml",
+        r#"schema_version = 1
+name = "ping"
+[rust]
+path = "rust"
+[client]
+path = "web"
+exports = ["./graphql/*.graphql"]
+[reference]
+example = "surface"
+surface = "ping"
+role = "user"
+[operations]
+Client_pingTodos = "graphql/Client_pingTodos.graphql"
+[commands]
+Client_pingTodos = "todo.ping"
+"#,
+    );
+    write("rust/Cargo.toml", "[package]\nname='ping'\nversion='1.0.0'\nedition='2021'\n[workspace]\n[features]\ngraphql=[]");
+    write("rust/src/lib.rs", "");
+    write(
+        "web/package.json",
+        r#"{
+        "name":"@studio/ping", "version":"1.0.0", "files":["dist"],
+        "exports":{"./graphql/*.graphql":"./dist/graphql/*.graphql"},
+        "scripts":{"build":"node build.mjs"}
+    }"#,
+    );
+    write(
+        "web/build.mjs",
+        r#"import { cpSync } from 'node:fs';
+        cpSync('../graphql', 'dist/graphql', {recursive: true});"#,
+    );
+    write(
+        "rust/examples/surface.rs",
+        r#"fn main() { print!("{}", include_str!("surface.json")); }"#,
+    );
+    let mutation =
+        "mutation Client_pingTodos($commandId: ID!) { pingTodos(commandId: $commandId) { ok } }";
+    write("graphql/Client_pingTodos.graphql", mutation);
+    let mut manifest: serde_json::Value = serde_json::from_str(client::ROLE_MANIFEST).unwrap();
+    manifest["surface"] = json!({"kind":"application","name":"ping","eligible_roles":["user"],"schema_roles":["user"]});
+    let status = "query Distributed_CommandStatus($commandId: ID!) { commandStatus(commandId: $commandId) { state } }";
+    manifest["capabilities"]["causal_receipts"] = json!(true);
+    manifest["protocol_operations"]["command_status"] = json!({
+        "name":"Distributed_CommandStatus", "operation":status,
+        "operation_hash":format!("sha256:{:x}", Sha256::digest(status))
+    });
+    manifest["commands"] = json!([{
+        "version":1, "name":"todo.ping", "mutation_field":"pingTodos", "grants":["user"],
+        "input":{"kind":"none"},
+        "output":{"kind":"object","definition":{"name":"PingTodosPayload","fields":[
+            {"name":"ok","type_name":"Boolean","nullable":false,"list":false,"item_nullable":false,"codec":"boolean"}]}},
+        "operation":mutation, "operation_hash":format!("sha256:{:x}",Sha256::digest(mutation)),
+        "extensions":{"version":2,"consistency":{"version":1,"kind":"succeeded"}}
+    }]);
+    write(
+        "rust/examples/surface.json",
+        &client::sealed_manifest(&manifest.to_string()),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        write("rust/check.sh", "#!/bin/sh\nexit 0\n");
+        fs::set_permissions(
+            root.join("rust/check.sh"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        write(
+            "rust/build.rs",
+            r#"fn main() { assert!(std::process::Command::new("./check.sh").status().unwrap().success()); }"#,
+        );
+    }
+    let build = root.join("compiled");
+    ok(package("build", root, &["--out", build.to_str().unwrap()]));
+    assert!(fs::read_to_string(build.join("reference/commands.ts"))
+        .unwrap()
+        .contains("todo.ping"));
+    fs::remove_dir_all(build).unwrap();
+    ok(package("check", root, &[]));
+    let release = root.join("release");
+    ok(package("pack", root, &["--out", release.to_str().unwrap()]));
+    let inventory = fs::read(release.join("inventory.json")).unwrap();
+    let digest = format!("sha256:{:x}", Sha256::digest(inventory));
+    ok(package("verify", &release, &["--expect", &digest]));
+
+    // Exercise the documented directory dependency from a separate host.
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = host_dir.path();
+    client::write_document(host, "package.json", r#"{"name":"host","private":true}"#);
+    client::write_document(host, "Home.graphql", "query Home { todos { id } }");
+    client::write_document(
+        host,
+        "distributed.clients.json",
+        r#"{"schema_version":1,"clients":[{"module":"$distributed","surface":"host","output":"generated","documents":["Home.graphql"]}]}"#,
+    );
+    let run = |dir: &Path, args: &[&str]| {
+        ok(Command::new("npm")
+            .current_dir(dir)
+            .args(["--offline", "--ignore-scripts", "--no-audit", "--no-fund"])
+            .args(args)
+            .output()
+            .unwrap())
+    };
+    run(&root.join("web"), &["run", "build"]);
+    let plan = ok(Command::new(env!("CARGO_BIN_EXE_distributed"))
+        .current_dir(host)
+        .arg("add")
+        .arg(root)
+        .args([
+            "--client-only",
+            "--operation",
+            "Client_pingTodos",
+            "--apply",
+        ])
+        .output()
+        .unwrap());
+    assert!(plan.contains("npm install --install-links"));
+    run(host, &["install", "--install-links"]);
+    manifest["surface"] = json!({"kind":"role","name":"user"});
+    client::write_document(
+        host,
+        "client-manifest.json",
+        &client::sealed_manifest(&manifest.to_string()),
+    );
+    let inventory: serde_json::Value =
+        serde_json::from_slice(&fs::read(host.join("distributed.clients.json")).unwrap()).unwrap();
+    let selected = inventory["clients"][0]["documents"][1].as_str().unwrap();
+    ok(client::generate(host, selected, &[]));
+    assert!(fs::read_to_string(host.join("generated/commands.ts"))
+        .unwrap()
+        .contains("todo.ping"));
+}
+
+#[test]
+fn native_diagnostics_require_explicit_opt_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for file in ["distributed.toml", "rust/Cargo.toml"] {
+        client::write_document(
+            root,
+            file,
+            &fs::read_to_string(fixture("discovery").join(file)).unwrap(),
+        );
+    }
+    client::write_document(
+        root,
+        "rust/src/lib.rs",
+        r#"compile_error!("private build detail");"#,
+    );
+    for args in [vec![], vec!["--verbose"]] {
+        let result = package("build", root, &args);
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("Rust member"), "{error}");
+        assert_eq!(error.contains("private build detail"), !args.is_empty());
+    }
+}

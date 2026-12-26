@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::contracts::read_bounded_file;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, PartialEq)]
 pub struct Domain {
     pub name: String,
     pub version: String,
@@ -24,7 +24,7 @@ pub struct Domain {
     pub commands: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, PartialEq)]
 pub struct Member {
     pub name: String,
     pub path: String,
@@ -48,7 +48,7 @@ struct Manifest {
     commands: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Reference {
     pub example: String,

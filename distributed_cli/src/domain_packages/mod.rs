@@ -30,6 +30,8 @@ pub enum PackageCommand {
     },
     /// Run the local stories or browse the GraphQL contract of a trusted package
     Preview {
+        #[command(flatten)]
+        native: build::Native,
         #[arg(default_value = ".")]
         path: PathBuf,
     },
@@ -60,7 +62,7 @@ impl PackageCommand {
                     package.run(build::Action::Test)?;
                 }
             }
-            Self::Preview { path } => preview::run(path)?,
+            Self::Preview { path, native } => preview::run(path, *native)?,
             Self::Pack(args) => args.run(build::Action::Pack)?,
             Self::Verify { path, expect } => pack::verify(path, expect)?,
             Self::Inspect { path } => {

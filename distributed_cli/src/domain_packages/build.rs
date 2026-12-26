@@ -21,6 +21,15 @@ pub struct PackageArgs {
     /// A new output directory. Defaults to target/domain-<action>
     #[arg(long)]
     out: Option<PathBuf>,
+    #[command(flatten)]
+    native: Native,
+}
+
+#[derive(Debug, Clone, Copy, clap::Args)]
+pub struct Native {
+    /// Show stderr from native build tools. May contain private package data.
+    #[arg(long)]
+    verbose: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,36 +59,48 @@ fn native_command(cwd: &Path, tool: &str) -> Command {
     command
 }
 
-pub(super) fn native(cwd: &Path, tool: &str, args: &[&str], stage: &str) -> Result<Vec<u8>> {
-    let mut child = native_command(cwd, tool)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("{stage}: {tool}: {e}"))?;
-    const LIMIT: u64 = 16 * 1024 * 1024;
-    let mut buf = Vec::new();
-    let output = child
-        .stdout
-        .take()
-        .expect("piped native output")
-        .take(LIMIT + 1)
-        .read_to_end(&mut buf);
-    if output.is_err() || buf.len() as u64 > LIMIT {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(format!("{stage}: could not capture bounded {tool} output").into());
+impl Native {
+    pub(super) fn capture(
+        self,
+        cwd: &Path,
+        tool: &str,
+        args: &[&str],
+        stage: &str,
+    ) -> Result<Vec<u8>> {
+        let mut child = native_command(cwd, tool)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(if self.verbose {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            })
+            .spawn()
+            .map_err(|e| format!("{stage}: {tool}: {e}"))?;
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let mut buf = Vec::new();
+        let output = child
+            .stdout
+            .take()
+            .expect("piped native output")
+            .take(LIMIT + 1)
+            .read_to_end(&mut buf);
+        if output.is_err() || buf.len() as u64 > LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{stage}: could not capture bounded {tool} output").into());
+        }
+        let status = child.wait()?;
+        if !status.success() {
+            // Native output can contain source, credentials or user payloads.
+            return Err(format!(
+                "{stage}: {tool} failed ({}). Check the offline dependencies and native manifest.",
+                status
+            )
+            .into());
+        }
+        Ok(buf)
     }
-    let status = child.wait()?;
-    if !status.success() {
-        // Native output can contain source, credentials or user payloads.
-        return Err(format!(
-            "{stage}: {tool} failed ({}). Check the offline dependencies and native manifest.",
-            status
-        )
-        .into());
-    }
-    Ok(buf)
 }
 
 fn native_test(cwd: &Path, tool: &str, args: &[&str], stage: &str) -> Result<()> {
@@ -153,13 +174,20 @@ fn stage_source(root: &Path, dest: &Path, staging: Option<&Path>) -> Result<Stri
             }
             let key = path.to_string_lossy().replace('\\', "/");
             inputs.insert(key, digest_bytes(&data));
-            fs::write(dest.join(path), data)?;
+            let staged = dest.join(path);
+            fs::write(&staged, data)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = entry.metadata()?.permissions().mode() & 0o777;
+                fs::set_permissions(staged, fs::Permissions::from_mode(mode))?;
+            }
         }
     }
     Ok(digest_bytes(&serde_json::to_vec(&inputs)?))
 }
 
-fn compile_reference(source: &Path, domain: &Domain, out: &Path) -> Result<()> {
+fn compile_reference(native: Native, source: &Path, domain: &Domain, out: &Path) -> Result<()> {
     if domain.operations.is_empty() {
         return Ok(());
     }
@@ -167,7 +195,7 @@ fn compile_reference(source: &Path, domain: &Domain, out: &Path) -> Result<()> {
         .reference
         .as_ref()
         .ok_or("operations require [reference] example, surface and role")?;
-    let data = native(
+    let data = native.capture(
         &source.join(&domain.rust.path),
         "cargo",
         &[
@@ -214,8 +242,8 @@ fn compile_reference(source: &Path, domain: &Domain, out: &Path) -> Result<()> {
     write_client_project(out, &project)
 }
 
-fn dependencies(rust: &Path, domain: &Domain) -> Result<BTreeMap<String, String>> {
-    let metadata: Value = serde_json::from_slice(&native(
+fn dependencies(native: Native, rust: &Path, domain: &Domain) -> Result<BTreeMap<String, String>> {
+    let metadata: Value = serde_json::from_slice(&native.capture(
         rust,
         "cargo",
         &[
@@ -288,10 +316,10 @@ impl PackageArgs {
             "Rust tests",
         )?;
         let reference = tempfile::tempdir()?;
-        compile_reference(&root, &package, reference.path())?;
+        compile_reference(self.native, &root, &package, reference.path())?;
         if let Some(client) = &package.client {
             let js = inside(&root, &client.path)?;
-            native(
+            self.native.capture(
                 &js,
                 "npm",
                 &["--offline", "--ignore-scripts", "run", "build"],
@@ -342,11 +370,11 @@ impl PackageArgs {
         fs::create_dir(&source)?;
         let revision = stage_source(root, &source, Some(temp.path()))?;
         let copied = resolve_domain(&source)?;
-        if serde_json::to_value(&copied)? != serde_json::to_value(domain)? {
+        if &copied != domain {
             return Err("package changed during staging".into());
         }
         let rust = source.join(&domain.rust.path);
-        let mut requirements = dependencies(&rust, domain)?;
+        let mut requirements = dependencies(self.native, &rust, domain)?;
         let product = temp.path().join("product");
         fs::create_dir(&product)?;
         let reference = temp.path().join("reference");
@@ -369,7 +397,7 @@ impl PackageArgs {
                     }
                 }
             }
-            native(
+            self.native.capture(
                 &js,
                 "npm",
                 &["--offline", "--ignore-scripts", "run", "build"],
@@ -380,7 +408,7 @@ impl PackageArgs {
             && !rust.join("Cargo.lock").exists()
             && !source.join("Cargo.lock").exists()
         {
-            native(
+            self.native.capture(
                 &rust,
                 "cargo",
                 &["generate-lockfile", "--offline"],
@@ -396,18 +424,23 @@ impl PackageArgs {
         if action == Action::Test {
             native_test(&rust, "cargo", &args, "Rust tests")?;
         } else {
-            native(&rust, "cargo", &args, "Rust member")?;
+            self.native.capture(&rust, "cargo", &args, "Rust member")?;
         }
-        compile_reference(&source, domain, &reference)?;
+        compile_reference(self.native, &source, domain, &reference)?;
         if action == Action::Test {
             if let Some(client) = &domain.client {
                 client_tests(&source.join(&client.path))?;
             }
         }
         match action {
-            Action::Pack | Action::Test => {
-                pack::pack_domain(&source, &product, domain, &revision, &requirements)?
-            }
+            Action::Pack | Action::Test => pack::pack_domain(
+                self.native,
+                &source,
+                &product,
+                domain,
+                &revision,
+                &requirements,
+            )?,
             Action::Build => {
                 if reference.exists() {
                     fs::rename(reference, product.join("reference"))?;
