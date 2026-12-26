@@ -1104,3 +1104,73 @@ fn a_player_next_door_sees_this_room_from_where_it_stands() {
     assert!(seen.len() >= near.min(1), "mobs near the wall stay visible");
     assert!(seen.len() < whole.len(), "far mobs are no longer sent");
 }
+
+#[test]
+fn room_chunk_grid_names_the_streaming_neighbourhood() {
+    let rooms = mobpit_rooms::streaming_rooms("pit.0.0", 1);
+    assert!(rooms.contains(&"pit.0.0".to_string()));
+    assert!(rooms.contains(&"pit.1.0".to_string()));
+    assert!(rooms.contains(&"pit.-1.-1".to_string()));
+    assert_eq!(rooms.len(), 9);
+    assert_eq!(
+        mobpit_rooms::room_grid()
+            .zone_id(distributed_game::world::chunk_grid::ChunkCoord::new(2, -1)),
+        "pit.2.-1"
+    );
+}
+
+#[test]
+fn a_player_crosses_a_room_boundary_during_a_content_update() {
+    let clock = ManualClock::new();
+    let issued = Issued::default();
+    let mut room = host_issuing("pit.0.0", &clock, issued.clone());
+    let (client, player) = join(&mut room, "ana");
+    tick(&mut room, &clock);
+    room.set_content_version("frostfall");
+    assert!(room.content_patched(client, "frostfall"));
+    tick(&mut room, &clock);
+
+    let mut handed = false;
+    for seq in 1..600u32 {
+        let Some(me) = room.zone().player_position(player) else {
+            break;
+        };
+        let (dx, dy) = (21.0 - me.0, 2.0 - me.1);
+        let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+        let east = PitInput {
+            mx: (dx / len * 127.0) as i8,
+            my: (dy / len * 127.0) as i8,
+            buttons: 0,
+            ..PitInput::default()
+        };
+        room.push_input(
+            client,
+            seq,
+            seq,
+            &distributed_game::GameInput::to_payload(&east),
+        );
+        let out = tick(&mut room, &clock);
+        if messages(&out)
+            .into_iter()
+            .any(|message| matches!(message, ServerMessage::Handoff { .. }))
+        {
+            handed = true;
+            break;
+        }
+    }
+    assert!(handed, "crossed while frostfall was live");
+    let request = issued.lock().expect("issued").take().expect("handoff");
+    let mut next = host("pit.1.0", &clock);
+    next.set_content_version("frostfall");
+    let claims = TicketClaims::new("ana", "pit.1.0", u64::MAX, "t2", Role::Player).with_name("ana");
+    let transfer = Transfer {
+        claims,
+        source_zone: "pit.0.0".into(),
+        issuer: "test".into(),
+        generation: 0,
+        carried: request.carried,
+        departed_at_ms: request.departed_at_ms,
+    };
+    next.join_transfer(&transfer, 0, "frostfall")
+        .expect("transfer join on the new pack");
+}

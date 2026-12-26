@@ -68,6 +68,52 @@ fn cell_migrations(
         .filter(|migration| matches!(migration.version, 1 | 2 | 4 | 8 | 11 | 15 | 16 | 22))
 }
 
+/// Only used on a cold activation that lacks a name. Both ends of the
+/// primary key must belong to one stream. Two index seeks keep recovery
+/// bounded even for a shard with years of event history. Never use a
+/// request path or a worker's private metadata tables as identity.
+pub(super) fn recover_named_stream(
+    state: &State,
+    namespace: &worker::ObjectNamespace,
+    aggregate_type: &str,
+) -> Result<StreamIdentity, RepositoryError> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        aggregate_type: String,
+        aggregate_id: String,
+    }
+
+    let streams = state
+        .storage()
+        .sql()
+        .exec(
+            "SELECT * FROM (SELECT aggregate_type, aggregate_id FROM aggregate_events
+                            ORDER BY aggregate_type, aggregate_id LIMIT 1)
+             UNION
+             SELECT * FROM (SELECT aggregate_type, aggregate_id FROM aggregate_events
+                            ORDER BY aggregate_type DESC, aggregate_id DESC LIMIT 1)",
+            None,
+        )
+        .and_then(|cursor| cursor.to_array::<Row>())
+        .map_err(|e| RepositoryError::Model(format!("read cell stream identity: {e}")))?;
+    let [stream] = streams.as_slice() else {
+        return Err(RepositoryError::Model(
+            "missing object name requires one existing stream".into(),
+        ));
+    };
+    if stream.aggregate_type != aggregate_type
+        || namespace
+            .id_from_name(&stream.aggregate_id)
+            .map_err(|e| RepositoryError::Model(format!("resolve cell identity: {e}")))?
+            != state.id()
+    {
+        return Err(RepositoryError::Model(
+            "stored stream does not match the Durable Object".into(),
+        ));
+    }
+    StreamIdentity::new(aggregate_type, &stream.aggregate_id)
+}
+
 #[derive(Clone)]
 pub(super) struct CellSqlRepository {
     connection: CellSqlConnection,
