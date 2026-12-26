@@ -16,9 +16,14 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 mod dynamics;
 mod package;
 mod patterns;
+mod template;
 mod trail;
 mod travel;
 
+use std::rc::Rc;
+use template::{Template, Wardrobe};
+
+#[derive(Clone)]
 pub(super) struct Programs {
     color: Arc<ShaderProgram>,
     shadow: Option<Arc<ShadowProgram>>,
@@ -67,13 +72,13 @@ impl Programs {
     }
 }
 
-pub(super) struct Models([AnimatedGltf; 2], [patterns::Patterns; 2]);
+pub(super) struct Models([Rc<Template>; 2]);
 
 impl Models {
     pub fn load(kael: &[u8], lyra: &[u8]) -> Result<Self, String> {
         // The color atlases use JPEG. Normal and packed data stay lossless.
         distributed_game_three::three_rs_wasm::material::install_image_codecs();
-        Ok(Self([decode(kael)?, decode(lyra)?], Default::default()))
+        Ok(Self([decode(kael)?, decode(lyra)?]))
     }
 
     pub fn spawn(
@@ -84,7 +89,6 @@ impl Models {
         shadows: bool,
         program: &Programs,
     ) -> Result<Avatar, String> {
-        let instance = self.0[index].clone().instantiate(scene).map_err(error)?;
         let mount = scene.insert(NodeKind::Group);
         scene.add(parent, mount).map_err(error)?;
         let model = scene.insert(NodeKind::Group);
@@ -92,33 +96,13 @@ impl Models {
         // +Z in the GLB maps to the bow (+X). The mount supplies the game's
         // heading and, on water, the pitch and roll of the hull.
         scene.get_mut(model).map_err(error)?.quaternion = Quaternion::from_rotation_y(FRAC_PI_2);
-        for &root in &instance.roots {
-            scene.add(model, root).map_err(error)?;
-        }
-        for &handle in &instance.meshes {
-            let mesh = scene.get_mut(handle).map_err(error)?;
-            mesh.cast_shadow = shadows;
-            mesh.receive_shadow = shadows;
-            if let NodeKind::Mesh(m) = &mut mesh.kind {
-                let properties = Arc::make_mut(&mut m.materials[0]).properties_mut();
-                properties.vertex_program = Some(Arc::clone(&program.color));
-                properties.shadow_program.clone_from(&program.shadow);
-                // Both WebGPU views use 4x MSAA. Keep depth writes and
-                // let the mask cover individual samples along a strand.
-                if mesh.name.starts_with("Flyaways_") {
-                    properties.alpha_to_coverage = true;
-                    properties.alpha_test = 0.11;
-                } else if mesh.name == "Brows" || mesh.name.starts_with("Hairline_") {
-                    properties.alpha_to_coverage = true;
-                }
-            }
-        }
+        let (wardrobe, nodes) = self.0[index].bind(scene, model, program, shadows)?;
         let mut mixer = AnimationMixer::default();
         let mut face = Clip {
             name: "Face".into(),
             tracks: Vec::new(),
         };
-        let mut clips = instance.clips;
+        let mut clips = wardrobe.clips();
         let mut grip = Vec::new();
         for name in CLIPS {
             let index = clips
@@ -157,20 +141,19 @@ impl Models {
             }
         }
         mixer.play(Arc::new(face)).map_err(error)?;
-        let travel = travel::Travel::new(scene, &instance.nodes)?;
-        let twist = crate::twist::Rig::new(scene, &instance.nodes)?;
+        let travel = travel::Travel::new(scene, &nodes)?;
+        let twist = crate::twist::Rig::new(scene, &nodes)?;
         Ok(Avatar {
             mount,
             model,
             grip,
             outfit: None,
-            patterns: self.1[index].clone(),
+            wardrobe,
             flight: 0.,
             lean: 0.,
-            meshes: instance.meshes,
             mixer,
             twist,
-            trail: trail::Trail::new(scene, model, &instance.nodes)?,
+            trail: trail::Trail::new(scene, model, &nodes)?,
             performance: Default::default(),
             motion: Default::default(),
             dynamics: dynamics::Dynamics::new(scene, model, &travel, index)?,
@@ -190,7 +173,7 @@ fn error(e: impl std::fmt::Display) -> String {
 
 // Resolve images by image index, not by the order of their buffer views.
 // Only the two bundled, self-contained GLBs are accepted.
-fn decode(bytes: &[u8]) -> Result<AnimatedGltf, String> {
+fn decode(bytes: &[u8]) -> Result<Rc<Template>, String> {
     let (asset, bin) = document(bytes)?;
     let images = images(&asset, &bin)?
         .into_iter()
@@ -241,11 +224,11 @@ fn images<'a>(asset: &gltf::Gltf, bin: &'a [u8]) -> Result<Vec<&'a [u8]>, String
         .collect()
 }
 
-fn validate(data: AnimatedGltf) -> Result<AnimatedGltf, String> {
+fn validate(data: AnimatedGltf) -> Result<Rc<Template>, String> {
     // Track validation runs at instantiation. Reject a bad pack before it
     // can interrupt a live sync or replace the existing player models.
     let mut scene = Scene::new();
-    let instance = data.clone().instantiate(&mut scene).map_err(error)?;
+    let instance = data.instantiate(&mut scene).map_err(error)?;
     travel::Travel::new(&scene, &instance.nodes)?;
     for part in [
         "Sports_top",
@@ -277,7 +260,7 @@ fn validate(data: AnimatedGltf) -> Result<AnimatedGltf, String> {
     crate::twist::Rig::new(&scene, &instance.nodes)?;
     let root = *instance.roots.first().ok_or("missing player root")?;
     trail::Trail::new(&scene, root, &instance.nodes)?;
-    Ok(data)
+    Template::new(scene, instance)
 }
 
 pub(super) struct Avatar {
@@ -285,13 +268,12 @@ pub(super) struct Avatar {
     model: Object3D,
     grip: Vec<(Object3D, Quaternion)>,
     outfit: Option<Outfit>,
-    patterns: patterns::Patterns,
+    wardrobe: Wardrobe,
     pub(super) flight: f64,
     lean: f64,
     twist: crate::twist::Rig,
     trail: trail::Trail,
     performance: crate::performance::Performance,
-    meshes: Vec<Object3D>,
     mixer: AnimationMixer,
     motion: crate::locomotion::Motion,
     travel: travel::Travel,
@@ -327,14 +309,11 @@ impl Avatar {
         root.matrix_world_needs_update = true;
         let (target, base) = outfit.skin();
         let skin = Color(Color::from_hex(target).0 / Color::from_hex(base).0);
-        for &id in &self.meshes {
+        self.wardrobe.equip(scene, outfit)?;
+        for &id in &self.wardrobe.shown {
             let node = scene.get_mut(id).map_err(error)?;
-            node.visible = outfit.visible(&node.name);
-            if !node.visible {
-                continue;
-            }
             if let NodeKind::Mesh(mesh) = &mut node.kind {
-                self.patterns.fit(
+                self.wardrobe.template.patterns.fit(
                     &node.name,
                     &mut mesh.geometry,
                     &mut node.morph_weights,
@@ -574,11 +553,8 @@ impl Avatar {
             (outfit.kit.get(vesper::NECK) == 1).then_some(clock),
         )?;
         let time = if input.enabled { clock as f32 } else { 0. };
-        for &id in &self.meshes {
+        for &id in &self.wardrobe.shown {
             let mesh = scene.get_mut(id).map_err(error)?;
-            if !mesh.visible {
-                continue;
-            }
             let count = mesh.morph_weights.len();
             if count == 14
                 || (count == 2 && matches!(mesh.name.as_str(), "Mouth" | "Beard" | "Face"))
