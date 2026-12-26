@@ -165,6 +165,7 @@ impl Passage {
 }
 /// Hand target relative to the person outside the car, in their local
 /// frame (+Z forward). Both players use the same door and transfer time.
+#[cfg(target_arch = "wasm32")]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Reach {
     pub point: [f64; 3],

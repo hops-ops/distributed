@@ -477,7 +477,6 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 		shot: player.shot,
 		combo: player.combo,
 		defense: player.defense,
-		pulling: player.pulling || undefined,
 		swing: player.swing
 	};
 }
@@ -951,10 +950,19 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const hits: { row: Drawn; drop: number }[] = [];
 		let me: Drawn | undefined;
 		let culled = 0;
+		const cabins = new Map<string, Map<number, number>>();
 		const waves = new Map<string, { depth: number; wave: number }>();
 		for (const entity of rendered) {
 			if (!isPit(entity) || entity.stale) continue;
 			const run = pitFields(entity);
+			if (run.cabins?.length) {
+				const seats = new Map<number, number>();
+				const data = new DataView(run.cabins.buffer, run.cabins.byteOffset, run.cabins.byteLength);
+				for (let i = 0; i + 6 <= data.byteLength; i += 6) {
+					seats.set(data.getUint32(i, true), data.getUint16(i + 4, true));
+				}
+				cabins.set(entity.zoneId, seats);
+			}
 			if (run.run) waves.set(entity.zoneId, { depth: run.depth, wave: run.wave });
 		}
 		for (const entity of rendered) {
@@ -967,6 +975,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			fallen.delete(row.k);
 			if (isPlayer(entity)) {
 				const player = playerFields(entity);
+				row.pulling = cabins.get(entity.zoneId)?.get(entity.id);
 				if (mine) {
 					birds.show(player);
 					field?.companion(player.pet, player.petFlight);
@@ -1117,7 +1126,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		// Water contacts need the actual interval between these actor samples.
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now, sampler.usingPad);
-		stones.refresh(view, rendered, now, here);
+		stones.refresh(view, rendered, now, here, seed);
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
 		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
 		arena.update(stats, me?.dead ?? false);

@@ -271,7 +271,7 @@ impl Inner {
         self.street.acoustic = Default::default();
         self.street.fountain = None;
         let doors = |r: &RoomChunk| {
-            !r.layout.city.is_empty() || r.ruin.as_ref().is_some_and(|r| r.plan.inside.is_some())
+            !r.layout.city.is_empty() || r.ruin.as_ref().is_some_and(|r| !r.plan.halls.is_empty())
         };
         let active = drawn.iter().any(|e| e.drive != 0)
             || self.rooms.iter().any(|(&(x, y), room)| {
@@ -584,6 +584,7 @@ impl Inner {
         }
         self.street.seats.bridge(&mut frames, rx, ry, dt);
         if let Some(e) = local.filter(|e| e.drive == 0) {
+            self.street.telemetry[31] = f64::from(e.pulling);
             if let Some(name) = self.street.seats.prompt(e, &frames, rx, ry) {
                 self.street.name = Some(name);
                 self.street.telemetry[18] = f64::from(self.street.seats.nearby);

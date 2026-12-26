@@ -4,6 +4,19 @@
 use super::*;
 use rooms::street::{Boarding, Seat, STOP};
 
+/// One sparse row per actor: entity (u32), plate and seat (u16), little endian.
+/// No new predicted state or updates per animation frame.
+pub(super) fn cabins(players: &BTreeMap<PlayerId, Player>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for p in players.values() {
+        if let Some((handle, _)) = p.pull {
+            bytes.extend(p.id.0.to_le_bytes());
+            bytes.extend(handle.to_le_bytes());
+        }
+    }
+    bytes
+}
+
 #[derive(Default)]
 pub(super) struct Cabins {
     riders: Vec<(PlayerId, MoveState)>,
@@ -291,7 +304,9 @@ mod tests {
         assert!(Boarding::read(p.dash, p.cd, p.buf).unwrap().pulled);
         let actor = &host.zone().players[&ids[4].0];
         let shown = actor.view().unwrap();
-        assert_eq!(shown.pulling, Seat::REAR_RIGHT.handle(car.drive));
+        let mut packet = actor.id.0.to_le_bytes().to_vec();
+        packet.extend(Seat::REAR_RIGHT.handle(car.drive).to_le_bytes());
+        assert_eq!(host.zone().view().unwrap().cabins, packet);
         assert_eq!(shown.swing, 0);
         for _ in 0..55 {
             step(&mut host, [0; 5], 0);

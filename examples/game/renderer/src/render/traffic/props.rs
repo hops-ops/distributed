@@ -23,8 +23,12 @@ impl Props {
         room: &RoomChunk,
         material: &Arc<Material>,
     ) -> Result<Self, String> {
-        let motion = Hinges::new(&room.context, &room.city.damage)
-            .with_cottage(room.ruin.as_ref().map(|r| &r.plan));
+        let ctx = &room.context;
+        let cottage = room.ruin.as_ref().filter(|_| {
+            game_sim::mobpit::ruin::building(ctx.seed, (ctx.x, ctx.y))
+                .is_some_and(|s| s.what == distributed_game_world::masonry::Building::Cottage)
+        });
+        let motion = Hinges::new(ctx, &room.city.damage).with_cottage(cottage.map(|r| &r.plan));
         let (m, uv) = crate::architecture::city::fixtures::batch(&motion.buildings, motion.cottage);
         let mut mesh = mesh_from(m.positions, uv, m.indices)?;
         set_colors(&mut mesh, m.colors)?;

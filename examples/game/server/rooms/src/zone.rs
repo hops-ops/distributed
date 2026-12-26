@@ -174,9 +174,6 @@ pub struct PlayerView {
     /// Swing animation frames left.
     #[correct(replace)]
     pub swing: u8,
-    /// Stopped vehicle and seat being pulled open. Independent of melee.
-    #[correct(replace)]
-    pub pulling: u16,
     /// Level (from the durable cell).
     #[correct(replace)]
     pub level: u16,
@@ -364,6 +361,8 @@ pub struct PitView {
     pub parking: Vec<u8>,
     /// Changes to the crowd's timetable and short-lived street impacts.
     pub street: Vec<u8>,
+    /// Sparse vehicle interactions by player entity. See seating::cabins.
+    pub cabins: Vec<u8>,
 }
 
 /// One authoritative four-metre patch in the room's current fireline.
@@ -3644,7 +3643,6 @@ impl Project<PlayerView> for Player {
             PlayerViewRest {
                 hp: self.hp.clamp(0, 255) as u8,
                 swing: self.swing_anim,
-                pulling: self.pull.map_or(0, |(seat, _)| seat),
                 level: self.level.min(u32::from(u16::MAX)) as u16,
                 dead: self.dead_until.is_some(),
                 shot: self.shot_anim,
@@ -3719,6 +3717,7 @@ impl Project<PitView> for MobPit {
                 city_damage: self.city_damage.bytes().to_vec(),
                 parking: self.movement.parking_bytes(),
                 street: self.street.packet(),
+                cabins: seating::cabins(&self.players),
                 ruin: self
                     .ruin
                     .as_ref()

@@ -431,7 +431,12 @@ mod tests {
             assert!(m.indices.iter().all(|&i| (i as usize) < n));
             assert!(m.indices.len() / 3 < 65000);
             for sign in [-1., 1.] {
-                assert!(m.positions.chunks_exact(3).any(|p| p[2] * sign > 0.8));
+                assert!(m
+                    .positions
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .any(|p| p[2] * sign > 0.8));
             }
         }
     }

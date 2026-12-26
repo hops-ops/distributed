@@ -352,7 +352,7 @@ test('a rear passenger crosses with the driver, steps out and pulls them from th
 			const pose = renderer.streetPose();
 			return (client.predictor.authoritative()?.dash & 192) === 192 && pose[20] && pose[17] > 0.1;
 		});
-		await rider.page.waitForFunction(() => window.mobpit.pit.me()?.fields.pulling === 121);
+		await rider.page.waitForFunction(() => window.mobpit.renderer.streetPose()[31] === 121);
 		await expectDriver(driver.page, 0);
 		await rider.page.waitForFunction(() => window.mobpit.renderer.streetPose()[21] === 121);
 		const [former, person] = await Promise.all([driver, rider].map(({ page }) =>

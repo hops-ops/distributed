@@ -39,11 +39,11 @@ impl Opening {
         }
     }
     pub fn cottage(plan: &Plan) -> Option<Self> {
-        plan.inside?;
+        plan.halls.first()?;
         let sill = plan
             .seats
             .iter()
-            .find(|s| s.at[1..] == [0, 0] && s.size[2] == cottage::FLOOR as u8)?;
+            .find(|s| s.at[1..] == [0, 0] && s.size[2] == cottage::FLOOR)?;
         let x = f32::from(sill.at[0]) + 0.5 * f32::from(sill.size[0]);
         let y = f32::from(sill.size[1]) * 0.5;
         let (lintel, cap) = plan
