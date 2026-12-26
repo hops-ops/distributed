@@ -152,7 +152,16 @@ impl Fireline {
         };
         let old = self.prior.get(&key).filter(|p| p.emission.is_none());
         let hot = scar.heat > 0.;
-        let fresh = hot && old.is_none_or(|p| p.scar.heat <= 0. || p.bed != bed);
+        // All nonfinite heights denote the same break. In particular a
+        // persistent NaN must not reset the arrival schedule each frame.
+        let fresh = hot
+            && old.is_none_or(|p| {
+                p.scar.heat <= 0.
+                    || p.bed
+                        .iter()
+                        .zip(&bed)
+                        .any(|(a, b)| a != b && (a.is_finite() || b.is_finite()))
+            });
         let mut age = [UNREACHED; SAMPLES];
         let mut residue = [0.; SAMPLES];
         if let Some(previous) = old {
