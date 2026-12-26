@@ -1,29 +1,18 @@
-# Distributed 5.0.0
+### What's changed in v5.3.2
 
-**Upgrading from v4?** Read the [migration guide](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md)
-before deploying. Keep the Rust framework, the CLI and the JavaScript client
-on the same version.
+* ci: rehearse domain SDK registration and verify the paired release (#511) (by @patrickleet)
 
-- **Commands and projections.** Typed commands use a shared command ledger.
-  Projections own read model writes. Snapshot projections use source versions
-  to ignore older inputs, and stream-ordered projections stop on an ordering
-  violation.
-- **GraphQL and TypeScript.** Run authorized queries inside an application-owned
-  SQLx transaction. The [query client](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/guides/query-client.md)
-  runs generated queries over HTTP, including during SvelteKit server rendering.
-- **Operations.** Use `distributed projections stopped`, `distributed outbox failed`
-  and `distributed dead-letters list` to investigate delivery failures. A failed
-  outbox row holds later messages in its stream until you requeue or discard it.
-- **Games and leaderboards.** `distributed_game` and `distributed_game_macros`
-  support authoritative multiplayer zones. Leaderboards have moved to
-  `distributed_leaderboard`.
+  * ci: rehearse domain SDK registration and guard the paired framework release
 
-## Before upgrading
+  Implements [[tasks/domain-release-bootstrap]]
 
-Plan a broker cutover. The v4 and v5 wire formats cannot share a broker.
-Review [storage migration 0020](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md#storage)
-before upgrading an existing database. It clears projector receipts and
-releases stopped partitions. Stream-ordered projections that cannot tolerate
-reapplying inputs need a rebuild.
+  * chore: license the domain SDK and bundled UI sources under MIT
 
-[Full comparison with v4.12.3](https://github.com/hops-ops/distributed/compare/v4.12.3...v5.0.0)
+  Implements [[tasks/domain-release-bootstrap]]
+
+  * fix(release): recognize SDK registration without a latest tag
+
+  Covers bootstrap-only metadata, empty or malformed responses and rejected identities. Implements [[tasks/domain-release-bootstrap]]
+
+
+See full diff: [v5.3.1...v5.3.2](https://github.com/hops-ops/distributed/compare/v5.3.1...v5.3.2)

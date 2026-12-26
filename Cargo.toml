@@ -4,7 +4,7 @@ exclude = ["tests/e2e-ui", "tests/celld/worker", "tests/celld/relay-worker", "te
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "5.3.2"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/patrickleet/distributed"
@@ -12,24 +12,24 @@ repository = "https://github.com/patrickleet/distributed"
 # VNext rewrites standalone version lines in this file before regenerating
 # Cargo.lock. Keep published path dependencies here so they move together.
 [workspace.dependencies.distributed]
-version = "0.1.0"
+version = "5.3.2"
 path = "."
 default-features = false
 
 [workspace.dependencies.distributed_game]
-version = "0.1.0"
+version = "5.3.2"
 path = "distributed_game"
 
 [workspace.dependencies.distributed_game_macros]
-version = "0.1.0"
+version = "5.3.2"
 path = "distributed_game_macros"
 
 [workspace.dependencies.distributed_leaderboard]
-version = "0.1.0"
+version = "5.3.2"
 path = "distributed_leaderboard"
 
 [workspace.dependencies.distributed_macros]
-version = "0.1.0"
+version = "5.3.2"
 path = "distributed_macros"
 
 [package]
