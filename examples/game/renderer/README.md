@@ -703,8 +703,10 @@ Each headless 1440×810 run waits for the player model and a playable frame,
 warms up, then reports 360 submitted frames as JSON. `cpuMs` covers the game
 callback, `renderMs` measures the Wasm render call within it, and `intervalMs`
 includes display pacing. GPU work continues asynchronously. The benchmark
-counts WebGPU calls per frame in a separate sample and reads back the final
-grass draw arguments as `indirectTriangles` after timing. Compare repeated runs on
+counts WebGPU calls and direct triangles across all passes per frame in a
+separate sample. It reads back the final grass draw arguments as
+`indirectTriangles` after timing. `oceanCompute` identifies whether the GPU
+is running the spectral ocean. Compare repeated runs on
 the same adapter, viewport and build profile. Live mobs and weather can vary.
 
 For a longer water route run `npm run test:webgpu-channel` with the same

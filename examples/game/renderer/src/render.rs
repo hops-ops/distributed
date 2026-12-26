@@ -42,6 +42,7 @@ mod fitting;
 mod raptor;
 pub(crate) use cascade::static_cliff;
 mod clouds;
+mod compute;
 #[path = "render/underwater/camera.rs"]
 mod dive_camera;
 mod environment;
