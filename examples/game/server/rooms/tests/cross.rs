@@ -13,7 +13,8 @@ use distributed_game::{
     ClientId, FactQueue, GameEvent, GameInput, HandoffRequest, HostConfig, ManualClock, Outbound,
     PlayerId, Role, TicketClaims, Viewer, Zone, ZoneHost,
 };
-use game_sim::mobpit::room_ground;
+use game_sim::mobpit::encounter::{Phase, NEAREST, RUNE_TICKS, TELEGRAPH_TICKS};
+use game_sim::mobpit::{room_ground, room_zone};
 use mobpit_rooms::{MobPit, PitEvent, PitInput, RoomConfig, DEFAULT_SEED, EYE_HEIGHT};
 
 /// A celld activation's boot epoch: microseconds since 1970 (past 2^53
@@ -296,6 +297,78 @@ fn a_chasing_mob_follows_through_a_doorway_and_is_never_in_two_rooms() {
     let t = back.expect("home again after the grace");
     eprintln!("messages stopped: home again after {t} ticks");
     assert!((60..=130).contains(&t), "back after {t} ticks");
+}
+
+/// A wave belongs to its arena. The same walk that takes a grunt of an
+/// ordinary room next door ([`follow_across`]) leaves a wave's grunt behind,
+/// where it turns on whoever still stands there.
+#[test]
+fn a_wave_mob_does_not_follow_a_fighter_out_of_its_arena() {
+    let clock = ManualClock::new();
+    let mut a = host(&room_zone(NEAREST), &clock);
+    let mut b = host(&room_zone((NEAREST.0 + 1, NEAREST.1)), &clock);
+    let own_b = b.zone().mob_positions().len();
+    let (client, ana) = join(&mut a, "ana");
+    let (_, bob) = join(&mut a, "bob");
+    for _ in 0..3 {
+        tick(&mut a, &mut b, &clock);
+    }
+    // Bob stands on the rune until the first wave is in the room, and
+    // stays in the arena, unharmed, for the rest of the test.
+    let stay = |a: &mut ZoneHost<MobPit>, x: f32| {
+        a.zone_mut().place_player(bob, x, 0.0);
+        a.zone_mut().set_player_hp(bob, 100);
+    };
+    a.zone_mut().place_player(ana, 18.5, 0.0);
+    for _ in 0..RUNE_TICKS + TELEGRAPH_TICKS + 1 {
+        stay(&mut a, 0.0);
+        tick(&mut a, &mut b, &clock);
+    }
+    let run = a.zone().run().expect("an arena");
+    assert_eq!((run.0, run.1), (Phase::Active as u8, 1));
+    // One of the wave by the east doorway, ana just ahead of it.
+    let (id, ..) = *a
+        .zone()
+        .mob_positions()
+        .iter()
+        .find(|m| m.3)
+        .expect("a wave mob");
+    a.zone_mut().place_mob(id, 15.0, 0.5);
+    for _ in 0..5 {
+        stay(&mut a, -15.0);
+        tick(&mut a, &mut b, &clock);
+    }
+    // Ana walks east through the doorway; her client would rejoin next door.
+    let mut in_b = None;
+    for seq in 1..=400u32 {
+        if a.zone().player_position(ana).is_some() {
+            a.push_input(
+                client,
+                seq,
+                a.tick() as u32,
+                &PitInput {
+                    mx: 127,
+                    ..PitInput::default()
+                }
+                .to_payload(),
+            );
+        } else if in_b.is_none() {
+            let (_, bo) = join(&mut b, "ana");
+            b.zone_mut().place_player(bo, -15.0, 0.0);
+            in_b = Some(bo);
+        }
+        stay(&mut a, -15.0);
+        tick(&mut a, &mut b, &clock);
+        pump(&mut a, &mut b);
+        assert_eq!(visitors(&b, own_b), 0, "tick {seq}: a wave mob next door");
+        assert!(
+            alive(&a, id),
+            "tick {seq}: the wave mob is still in its arena"
+        );
+    }
+    assert!(in_b.is_some(), "ana went through the doorway");
+    let run = a.zone().run().expect("an arena");
+    assert_eq!((run.0, run.1), (Phase::Active as u8, 1), "the wave goes on");
 }
 
 #[test]

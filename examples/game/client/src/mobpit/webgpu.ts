@@ -686,6 +686,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	const arena = encounterHud({
+		stack: panels.top,
 		pit,
 		signal,
 		blocked: () => paused() || !!living?.browsing(),

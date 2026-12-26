@@ -41,7 +41,7 @@ test('the end-of-run card reports what the room counted', () => {
 	assert.equal(won.won, true);
 	assert.equal(won.title, 'Arena cleared');
 	assert.deepEqual(Object.fromEntries(won.rows), {
-		'Waves cleared': `3 of ${ARENA.waves}`, Kills: '12', 'Damage dealt': '480', 'Loot collected': '2', Depth: '2'
+		Waves: `3 of ${ARENA.waves}`, Kills: '12', Damage: '480', Loot: '2', Depth: '2'
 	});
 	const lost = summary({ outcome: 2, waves: 1, depth: 0, kills: 4, damage: 90, loot: 0 });
 	assert.equal(lost.won, false);

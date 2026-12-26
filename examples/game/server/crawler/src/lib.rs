@@ -96,7 +96,7 @@ pub fn level_floor(level: u32) -> u64 {
 
 /// One player's durable progress.
 #[derive(Clone, Default, Serialize, Deserialize, distributed::Snapshot)]
-#[snapshot(version = 3)]
+#[snapshot(version = 4)]
 pub struct Crawler {
     entity: Entity,
     /// Last display name seen with a kill (cosmetic; identity is the id).
@@ -122,7 +122,6 @@ pub struct Crawler {
     pub cloth: u32,
     pub armor: u32,
     /// Items picked up, a mask over [`vesper::ITEMS`].
-    #[serde(default)]
     pub loot: u16,
 }
 
@@ -291,8 +290,11 @@ impl Crawler {
         if usize::from(input.item) >= vesper::ITEMS.len() {
             return Err(format!("unknown item {}", input.item));
         }
-        let new = self.loot >> input.item & 1 == 0;
-        if new {
+        // New to the player only if its kills had not unlocked it either.
+        // The pickup is recorded regardless: it stays the player's whatever
+        // the kill ranks unlock later.
+        let new = owned(self.kills, self.loot) >> input.item & 1 == 0;
+        if self.loot >> input.item & 1 == 0 {
             self.item_looted(principal.into(), input.item)
                 .map_err(|e| e.to_string())?;
         }
@@ -439,7 +441,7 @@ pub struct LootItemInput {
 pub struct LootReceipt {
     pub crawler: String,
     pub item: u8,
-    /// It was not owned before.
+    /// Neither a pickup nor the player's kills had given it before.
     pub new: bool,
     /// Everything looted after it.
     pub loot: u16,
@@ -645,6 +647,11 @@ mod tests {
         assert!(c.loot_item("p", LootItemInput { item: 200 }).is_err());
         assert_eq!(owned(1, 0b100), 0b101);
         assert_eq!(c.snapshot().loot, 1);
+        // What two kills already unlocked is recorded, but is not new.
+        c.kills = 2;
+        let shield = c.loot_item("p", LootItemInput { item: 1 }).unwrap();
+        assert!(!shield.new);
+        assert_eq!((shield.loot, c.loot), (0b11, 0b11));
     }
 
     #[test]

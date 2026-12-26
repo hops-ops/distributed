@@ -11,8 +11,8 @@ use mobpit_crawler::{LootItemInput, LootReceipt};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    dist, floor_at, pack_hp, Ctx, Entity, EntityId, FactOutcome, FactSettlement, Killer, Mob,
-    MobPit, MobState, PitEvent, PlayerId, Project, Replicated, GROUND_MASK, LAYER_FLOOR,
+    dist, floor_at, movement, pack_hp, Ctx, Entity, EntityId, FactOutcome, FactSettlement, Killer,
+    Mob, MobPit, MobState, PitEvent, PlayerId, Project, Replicated, GROUND_MASK, LAYER_FLOOR,
 };
 
 /// Entity ids of what lies on the floor, below the fire patches.
@@ -110,9 +110,9 @@ pub(super) struct Encounter {
     fell: (f32, f32),
     pub drops: Vec<Drop>,
     holes: Vec<Hole>,
-    /// Whether each player stood on the rune last tick. A player is only
-    /// known from its second tick, so nobody starts a run by arriving.
-    rune: BTreeMap<PlayerId, bool>,
+    /// For how many ticks each living player has stood on the rune, or
+    /// [`SPENT`].
+    rune: BTreeMap<PlayerId, u16>,
     /// Players who sent a ready frame since the last tick.
     asked: Vec<PlayerId>,
     tallies: BTreeMap<PlayerId, Tally>,
@@ -140,6 +140,10 @@ struct SavedDrop {
     serial: u32,
     wave: u8,
 }
+
+/// Stood on the rune when the run last moved on. Standing where one already
+/// stood asks for nothing: step off and on again.
+const SPENT: u16 = u16::MAX;
 
 /// A mob slot with nothing in it until the director wakes it.
 fn rest(m: &mut Mob) {
@@ -326,12 +330,16 @@ impl MobPit {
             .map(|(id, p)| (*id, p.state.x, p.state.y))
             .collect();
         let mut stepped = false;
-        let rune = &mut self.encounter.rune;
-        rune.retain(|id, _| self.players.contains_key(id));
+        let mut stood = BTreeMap::new();
         for (id, x, y) in &fighters {
-            let on = dist((*x, *y), rules::RUNE) <= rules::RUNE_RADIUS;
-            let arrived = rune.insert(*id, on) == Some(false) && on;
-            if arrived || self.encounter.asked.contains(id) {
+            let before = self.encounter.rune.get(id).copied().unwrap_or(0);
+            let ticks = if dist((*x, *y), rules::RUNE) <= rules::RUNE_RADIUS {
+                before.saturating_add(1)
+            } else {
+                0
+            };
+            stood.insert(*id, ticks);
+            if ticks == rules::RUNE_TICKS || self.encounter.asked.contains(id) {
                 stepped = true;
                 // Whoever asks for a fight is no longer just looking around.
                 if let Some(p) = self.players.get_mut(id) {
@@ -339,6 +347,8 @@ impl MobPit {
                 }
             }
         }
+        // The dead and the departed start again from nothing.
+        self.encounter.rune = stood;
         self.encounter.asked.clear();
         // The room's own mobs follow the arena's rules: the fallen stay
         // down until a wave wakes them, and nobody walks home to heal.
@@ -358,6 +368,10 @@ impl MobPit {
             stepped,
         };
         let cue = self.encounter.run.step(seen);
+        if cue.is_some() {
+            let on_it = self.encounter.rune.values_mut().filter(|t| **t > 0);
+            on_it.for_each(|ticks| *ticks = SPENT);
+        }
         if matches!(cue, Some(Cue::Announce(1))) {
             self.encounter.tallies.clear();
             self.encounter.cleared = 0;
@@ -397,7 +411,7 @@ impl MobPit {
             }
             Some(Cue::Cleared(wave)) => {
                 self.encounter.cleared = wave;
-                self.drop_loot(ctx, wave, tick);
+                self.drop_loot(ctx, wave, tick, &fighters);
                 if run.phase == Phase::Victory {
                     self.end_run(ctx, 1);
                 }
@@ -410,14 +424,37 @@ impl MobPit {
         self.take_drops(ctx, tick, &fighters);
     }
 
-    /// The cleared wave's item comes out where its last mob fell.
-    fn drop_loot(&mut self, ctx: &mut Ctx<'_, Self>, wave: u8, tick: u64) {
+    /// The cleared wave's item pops out of its last mob, away from whoever
+    /// stands nearest.
+    fn drop_loot(
+        &mut self,
+        ctx: &mut Ctx<'_, Self>,
+        wave: u8,
+        tick: u64,
+        fighters: &[(PlayerId, f32, f32)],
+    ) {
         let (seed, room) = (self.room.seed, self.room.room);
         let serial = self.encounter.run.serial;
         let item = rules::drop_item(seed, room, serial, wave);
-        let [x, y] =
-            ctx.colliders()
-                .push_out(self.encounter.fell.into(), 0.5, GROUND_MASK & !LAYER_FLOOR);
+        let fell = self.encounter.fell;
+        let away = fighters
+            .iter()
+            .map(|(_, x, y)| (fell.0 - x, fell.1 - y))
+            .min_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)))
+            .filter(|d| d.0.hypot(d.1) > 0.05)
+            .map_or((1.0, 0.0), |d| {
+                let len = d.0.hypot(d.1);
+                (d.0 / len, d.1 / len)
+            });
+        // Inside the walls, clear of the doorways.
+        let reach = movement::HALF - 2.5;
+        let landing = [
+            (fell.0 + away.0 * rules::DROP_POP).clamp(-reach, reach),
+            (fell.1 + away.1 * rules::DROP_POP).clamp(-reach, reach),
+        ];
+        let [x, y] = ctx
+            .colliders()
+            .push_out(landing, 0.5, GROUND_MASK & !LAYER_FLOOR);
         // Never into a trench: nobody could fetch it.
         let lost = self
             .encounter

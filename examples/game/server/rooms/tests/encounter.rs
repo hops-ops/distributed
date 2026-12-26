@@ -10,12 +10,12 @@ use distributed_game::{
     HostConfig, ManualClock, Outbound, PlayerId, Role, SettlementScript, TicketClaims, Viewer,
     ZoneHost, ZoneInbound,
 };
-use game_sim::mobpit::encounter::{Phase, NEAREST, TELEGRAPH_TICKS, WAVES};
+use game_sim::mobpit::encounter::{Phase, NEAREST, RUNE_TICKS, TELEGRAPH_TICKS, WAVES};
 use game_sim::mobpit::room_zone;
 use game_sim::vesper;
 use mobpit_crawler::{LootReceipt, LOOT_ITEM, SAVE_CHARACTER};
 use mobpit_rooms::{
-    encode_bot_input, MobPit, PitEvent, PitInput, PitMessage, RoomConfig, DEFAULT_SEED,
+    encode_bot_input, MobPit, PitEvent, PitInput, PitMessage, RoomConfig, WorldTiers, DEFAULT_SEED,
 };
 
 type Room = ZoneHost<MobPit>;
@@ -65,12 +65,15 @@ fn phase(room: &Room) -> (Phase, u8, u8) {
     (Phase::from_index(phase).expect("phase"), wave, alive)
 }
 
-/// Step off the rune and back on: the edge that starts or readies a run.
+/// Step off the rune, back on, and stand there: what starts or readies a
+/// run. Returns on the tick the room takes it.
 fn step_on_the_rune(room: &mut Room, clock: &ManualClock, player: PlayerId) -> Vec<PitEvent> {
     room.zone_mut().place_player(player, 6.0, 0.0);
     let mut seen = tick(room, clock);
-    room.zone_mut().place_player(player, 0.0, 0.0);
-    seen.extend(tick(room, clock));
+    for _ in 0..RUNE_TICKS {
+        room.zone_mut().place_player(player, 0.0, 0.0);
+        seen.extend(tick(room, clock));
+    }
     seen
 }
 
@@ -184,7 +187,11 @@ fn a_run_is_three_growing_waves_then_victory_with_a_drop_from_each() {
     assert_eq!(sizes, [3, 4, 5], "each wave is bigger");
     assert_eq!(phase(&room), (Phase::Victory, WAVES, 0));
 
-    // One drop a wave. The fighter may have walked over some already.
+    // One drop a wave, each a few steps from where its wave's last mob
+    // fell. The fighter may have walked over one on the way to the next.
+    for (x, y, ..) in room.zone().drops() {
+        assert!(x.abs().max(y.abs()) <= 17.5, "inside the walls: {x}, {y}");
+    }
     let picked = seen
         .iter()
         .filter(|e| matches!(e, PitEvent::Loot { status, .. } if status == "picked"))
@@ -340,6 +347,43 @@ fn a_drop_is_owned_once_its_crawler_says_so_and_can_then_be_worn() {
         .collect();
     assert_eq!(saves.len(), 1);
     assert_eq!(saves[0].input()["gear"], worn);
+
+    // The next drop is a fact of its own. Its Crawler says the item was the
+    // player's already: kept, not owned a second time.
+    let (x, y, next, _) = *room.zone().drops().first().expect("another drop");
+    room.zone_mut().place_player(who.1, x, y);
+    for _ in 0..20 {
+        tick(&mut room, &clock);
+    }
+    let more = loot_facts(&mut room);
+    assert_eq!(more.len(), 1);
+    assert_ne!(
+        more[0].key(),
+        facts[0].key(),
+        "each drop names its own fact"
+    );
+    script.push(
+        0,
+        FactSettlement {
+            key: more[0].key().into(),
+            command: LOOT_ITEM.into(),
+            outcome: FactOutcome::Committed(FactReceipt {
+                payload: serde_json::to_value(LootReceipt {
+                    crawler: "ana".into(),
+                    item: next,
+                    new: false,
+                    loot: 1 << item | 1 << next,
+                    kills: 12,
+                })
+                .unwrap(),
+                replayed: true,
+            }),
+        },
+    );
+    let seen = tick(&mut room, &clock);
+    assert!(seen.iter().any(
+        |e| matches!(e, PitEvent::Loot { item: i, status, .. } if *i == next && status == "kept")
+    ));
 }
 
 #[test]
@@ -466,6 +510,106 @@ fn a_sleeping_arena_keeps_its_depth_and_what_lies_on_its_floor() {
     );
 }
 
+/// The rune lies in the middle of the fight and of what the fight drops.
+/// Crossing it asks for nothing, and neither does standing where one
+/// already stood when the wave ended.
+#[test]
+fn the_rune_wants_a_player_to_step_on_and_stand() {
+    let clock = ManualClock::new();
+    let (mut room, _script) = arena(&clock);
+    let ana = join(&mut room, "ana");
+    let bob = join(&mut room, "bob");
+    tick(&mut room, &clock);
+    room.zone_mut().place_player(ana.1, 9.0, 9.0);
+
+    // Across it: not long enough.
+    for _ in 0..RUNE_TICKS - 1 {
+        room.zone_mut().place_player(bob.1, 0.0, 0.0);
+        tick(&mut room, &clock);
+    }
+    room.zone_mut().place_player(bob.1, 6.0, 0.0);
+    tick(&mut room, &clock);
+    assert_eq!(phase(&room), (Phase::Idle, 0, 0));
+
+    // On it and staying: a run. Bob stays there for all of the first wave.
+    step_on_the_rune(&mut room, &clock, bob.1);
+    assert_eq!(phase(&room), (Phase::Telegraph, 1, 0));
+    let stay = |room: &mut Room| {
+        room.zone_mut().place_player(bob.1, 0.0, 0.0);
+        room.zone_mut().set_player_hp(bob.1, 100);
+    };
+    for _ in 0..TELEGRAPH_TICKS {
+        stay(&mut room);
+        tick(&mut room, &clock);
+    }
+    let mut seq = 0;
+    for _ in 0..6000 {
+        if phase(&room).0 != Phase::Active {
+            break;
+        }
+        stay(&mut room);
+        let me = room.zone().player_position(ana.1).expect("ana");
+        let d = |m: &(u32, f32, f32, bool)| (m.1 - me.0).hypot(m.2 - me.1);
+        let mobs = room.zone().mob_positions();
+        let dir = mobs
+            .iter()
+            .filter(|m| m.3)
+            .min_by(|a, b| d(a).total_cmp(&d(b)))
+            .map_or([0.0, 0.0], |m| {
+                let len = d(m).max(1e-3);
+                [(m.1 - me.0) / len, (m.2 - me.1) / len]
+            });
+        seq += 1;
+        room.push_input(ana.0, seq, seq, &encode_bot_input(dir));
+        tick(&mut room, &clock);
+    }
+    assert_eq!(phase(&room), (Phase::Breather, 1, 0));
+
+    // Still standing there does not ready the next wave.
+    for _ in 0..3 * RUNE_TICKS {
+        stay(&mut room);
+        tick(&mut room, &clock);
+    }
+    assert_eq!(phase(&room), (Phase::Breather, 1, 0));
+    // Off and on again does.
+    step_on_the_rune(&mut room, &clock, bob.1);
+    assert_eq!(phase(&room), (Phase::Telegraph, 2, 0));
+}
+
+/// A borough's invasion brings the fallen of an ordinary room back after a
+/// second. An arena's mobs are its waves: they stay down, at rest and after
+/// a wave, so the wave still ends.
+#[test]
+fn an_invasion_does_not_bring_a_wave_back() {
+    let clock = ManualClock::new();
+    let (mut room, _script) = arena(&clock);
+    let who = join(&mut room, "ana");
+    tick(&mut room, &clock);
+    room.deliver(ZoneInbound::Message(PitMessage::World(WorldTiers {
+        event: "invasion".into(),
+        event_until_ms: u64::MAX,
+        ..WorldTiers::default()
+    })));
+    for _ in 0..60 {
+        tick(&mut room, &clock);
+    }
+    assert_eq!(room.zone().stats().mobs_alive, 0, "nothing wakes at rest");
+
+    let mut seq = 0;
+    step_on_the_rune(&mut room, &clock, who.1);
+    for _ in 0..TELEGRAPH_TICKS {
+        tick(&mut room, &clock);
+    }
+    assert_eq!(phase(&room), (Phase::Active, 1, 3));
+    fight(&mut room, &clock, who, &mut seq);
+    assert_eq!(phase(&room), (Phase::Breather, 1, 0));
+    for _ in 0..60 {
+        tick(&mut room, &clock);
+    }
+    assert_eq!(room.zone().stats().mobs_alive, 0, "the fallen stay down");
+    assert_eq!(phase(&room), (Phase::Breather, 1, 0));
+}
+
 #[test]
 fn a_room_that_is_not_an_arena_has_no_run() {
     let clock = ManualClock::new();
@@ -480,10 +624,7 @@ fn a_room_that_is_not_an_arena_has_no_run() {
     let (_, player) = join(&mut room, "ana");
     let mobs = room.zone().stats().mobs_alive;
     assert!(mobs > 0);
-    room.zone_mut().place_player(player, 6.0, 0.0);
-    tick(&mut room, &clock);
-    room.zone_mut().place_player(player, 0.0, 0.0);
-    tick(&mut room, &clock);
+    step_on_the_rune(&mut room, &clock, player);
     assert_eq!(room.zone().run(), None);
     assert_eq!(room.zone().stats().mobs_alive, mobs);
     assert!(room.zone().drops().is_empty());

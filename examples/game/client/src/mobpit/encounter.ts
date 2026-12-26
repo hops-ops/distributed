@@ -35,7 +35,7 @@ export function runLines(state: RunState | undefined): RunLines | undefined {
 	const seconds = Math.ceil(state.wait / 4);
 	switch (phase) {
 		case 'idle':
-			return { phase, ready: true, title: 'Arena' + deeper, detail: 'Step on the rune or press Enter to begin' };
+			return { phase, ready: true, title: 'Arena' + deeper, detail: 'Stand on the rune or press Enter to begin' };
 		case 'telegraph':
 			return { phase, ready: false, title: of + deeper, detail: 'Incoming' };
 		case 'active':
@@ -59,10 +59,10 @@ export function summary(run: RunEvent): { won: boolean; title: string; rows: [st
 		won,
 		title: won ? 'Arena cleared' : 'Wiped',
 		rows: [
-			['Waves cleared', `${run.waves} of ${ARENA.waves}`],
+			['Waves', `${run.waves} of ${ARENA.waves}`],
 			['Kills', String(run.kills)],
-			['Damage dealt', String(run.damage)],
-			['Loot collected', String(run.loot)],
+			['Damage', String(run.damage)],
+			['Loot', String(run.loot)],
 			['Depth', String(run.depth + 1)]
 		]
 	};

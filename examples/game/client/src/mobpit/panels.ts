@@ -707,5 +707,5 @@ export function createMobPitPanels(options: {
 		}
 	}
 
-	return { update, toast, boards, rooms, xpPanel, setSurvey: chart.setSurvey };
+	return { update, toast, boards, rooms, xpPanel, top: topStack, setSurvey: chart.setSurvey };
 }

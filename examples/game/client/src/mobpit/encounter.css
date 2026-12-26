@@ -21,17 +21,13 @@ body:has(.pit-rooms.chart-open) :is(.pit-run, .pit-loot, .pit-card) { display: n
 }
 
 .pit-run {
-	top: clamp(12px, 2vw, 24px);
-	left: 50%;
-	translate: -50%;
+	position: static;
 	display: grid;
 	justify-items: center;
 	gap: 1px;
 	min-width: 208px;
-	max-width: calc(100vw - 32px);
 	padding: 7px 20px 8px;
 	text-align: center;
-	pointer-events: none;
 	font-variant-numeric: tabular-nums;
 }
 .pit-run b { font-size: 15px; letter-spacing: .04em; }
@@ -79,35 +75,51 @@ body:has(.pit-rooms.chart-open) :is(.pit-run, .pit-loot, .pit-card) { display: n
 :is(.pit-loot, .pit-card) button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .pit-card button:disabled { opacity: .55; cursor: wait; }
 
+/* A strip above the loot toast: the floor stays in view, since what the
+   run dropped is still lying there. */
 .pit-card {
-	top: 50%;
-	right: clamp(16px, 6vw, 96px);
-	translate: 0 -50%;
-	width: min(292px, calc(100vw - 32px));
-	padding: 18px 20px 20px;
+	left: 50%;
+	bottom: calc(14% + 104px);
+	translate: -50%;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 10px 20px;
+	width: max-content;
+	max-width: min(680px, calc(100vw - 32px));
+	padding: 10px 46px 10px 18px;
 }
 .pit-card h2 {
-	margin: 0 28px 12px 0;
-	font: 700 21px/1.15 system-ui, sans-serif;
+	margin: 0;
+	font: 700 17px/1.15 system-ui, sans-serif;
 	letter-spacing: .02em;
 }
 .pit-card[data-outcome="victory"] { border-color: #a5ffda; }
 .pit-card[data-outcome="victory"] h2 { color: #a5ffda; }
 .pit-card[data-outcome="wipe"] h2 { color: #ff9d92; }
 .pit-card dl {
-	display: grid;
-	grid-template-columns: 1fr auto;
-	gap: 6px 16px;
-	margin: 0 0 16px;
+	display: flex;
+	gap: 16px;
+	margin: 0;
 	font-variant-numeric: tabular-nums;
 }
-.pit-card dt { font-weight: 500; color: #b9cdd0; }
-.pit-card dd { margin: 0; text-align: right; }
-.pit-card > button:not(.pit-card-close) { width: 100%; min-height: 40px; }
+/* The figure over its name. */
+.pit-card dl div { display: flex; flex-direction: column-reverse; gap: 1px; }
+.pit-card dt {
+	font: 600 10px/1.2 system-ui, sans-serif;
+	letter-spacing: .06em;
+	text-transform: uppercase;
+	color: #9fb6ba;
+	white-space: nowrap;
+}
+.pit-card dd { margin: 0; font-size: 15px; }
+.pit-card > button:not(.pit-card-close) { min-height: 36px; white-space: nowrap; }
 .pit-card .pit-card-close {
 	position: absolute;
-	top: 8px;
-	right: 8px;
+	top: 50%;
+	right: 7px;
+	translate: 0 -50%;
 	width: 32px;
 	padding: 0;
 	color: #b9cdd0;
@@ -126,10 +138,6 @@ body:has(.pit-rooms.chart-open) :is(.pit-run, .pit-loot, .pit-card) { display: n
 	.pit-card:not([hidden]) { animation: pit-card-in .32s var(--ease-out-cubic); }
 	.pit-run[data-phase="telegraph"] span { animation: pit-incoming .6s ease-in-out infinite alternate; }
 	@keyframes pit-loot-in { from { translate: -50% 14px; opacity: 0; } }
-	@keyframes pit-card-in { from { translate: 18px -50%; opacity: 0; } }
+	@keyframes pit-card-in { from { translate: -50% 14px; opacity: 0; } }
 	@keyframes pit-incoming { to { opacity: .45; } }
-}
-@media (max-width: 760px) {
-	.pit-card { top: auto; bottom: 96px; right: 16px; translate: none; }
-	.pit-run { top: 64px; }
 }

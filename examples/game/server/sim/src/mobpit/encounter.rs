@@ -12,15 +12,22 @@ pub const WAVES: u8 = 3;
 pub const TELEGRAPH_TICKS: u16 = 36;
 /// Time to breathe after a wave (8 s). The rune ends it early.
 pub const BREATHER_TICKS: u16 = 240;
-/// The rune in the middle of an arena: stepping onto it starts a run or
-/// the next wave.
+/// The rune in the middle of an arena: standing on it starts a run or the
+/// next wave.
 pub const RUNE: (f32, f32) = (0.0, 0.0);
+/// How long a player stands on the rune before it counts (0.8 s). The
+/// middle of an arena is where the fight is and where its loot falls, so
+/// walking across the rune asks for nothing.
+pub const RUNE_TICKS: u16 = 24;
 /// Radius of the rune (m).
 pub const RUNE_RADIUS: f32 = 1.6;
 /// How close a player must come to what lies on the floor (m).
 pub const PICKUP_RADIUS: f32 = 1.1;
 /// A drop flies this long before anyone can take it (0.5 s).
 pub const DROP_TICKS: u64 = 15;
+/// It lands this far from where the last mob fell, away from the nearest
+/// fighter, so that it is seen to land and has to be walked to (m).
+pub const DROP_POP: f32 = 2.6;
 /// Most drops on the floor of one room; the oldest goes first.
 pub const MAX_DROPS: usize = 8;
 /// The deepest level a run counts to.
@@ -147,7 +154,8 @@ pub struct Seen {
     pub alive: u8,
     /// Players alive in the room.
     pub fighters: u8,
-    /// A player stepped onto the rune this tick.
+    /// A player has stood on the rune long enough, or asked from where it
+    /// stands, this tick.
     pub stepped: bool,
 }
 

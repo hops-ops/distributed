@@ -5,6 +5,8 @@ import './encounter.css';
 
 type Options = {
 	pit: MobPitClient;
+	/** The page's top-centre column of banners: the run's banner joins it. */
+	stack: HTMLElement;
 	signal: AbortSignal;
 	/** Another surface owns the keyboard (a dialog, a pause). */
 	blocked: () => boolean;
@@ -18,14 +20,15 @@ const hex = (color: number) => '#' + color.toString(16).padStart(6, '0');
 
 /** The arena's banner, its loot toast and its end-of-run card. Every text
  * that did not come from this file is assigned through textContent. */
-export function encounterHud({ pit, signal, blocked, worn, equip }: Options) {
+export function encounterHud({ pit, stack, signal, blocked, worn, equip }: Options) {
 	const node = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent: HTMLElement) => {
 		const el = document.createElement(tag);
 		el.className = cls;
 		parent.append(el);
 		return el;
 	};
-	const banner = node('div', 'pit-run', document.body);
+	const banner = node('div', 'pit-run', stack);
+	stack.prepend(banner);
 	banner.setAttribute('role', 'status');
 	banner.hidden = true;
 	const title = node('b', '', banner);
@@ -39,7 +42,7 @@ export function encounterHud({ pit, signal, blocked, worn, equip }: Options) {
 	const note = node('span', '', toast);
 	const wear = node('button', '', toast);
 	wear.type = 'button';
-	wear.innerHTML = 'Equip <kbd>T</kbd>';
+	wear.innerHTML = 'Equip <kbd>J</kbd>';
 
 	const card = node('section', 'pit-card', document.body);
 	card.setAttribute('aria-label', 'Run summary');
@@ -67,7 +70,7 @@ export function encounterHud({ pit, signal, blocked, worn, equip }: Options) {
 	const quickEquip = () => {
 		if (item === undefined || wear.hidden || blocked()) return;
 		if (equip(item)) hideToast();
-		else note.textContent = 'Cannot equip right now · U opens your character';
+		else note.textContent = dead ? 'Down · press J again once you are back' : 'Cannot equip right now · U opens your character';
 	};
 	const ready = () => {
 		if (lines?.ready && !dead && !blocked()) asked = true;
@@ -87,7 +90,7 @@ export function encounterHud({ pit, signal, blocked, worn, equip }: Options) {
 		if (event.code === 'Enter' && lines?.ready) {
 			event.preventDefault();
 			ready();
-		} else if (event.code === 'KeyT' && !toast.hidden && !wear.hidden) {
+		} else if (event.code === 'KeyJ' && !toast.hidden && !wear.hidden) {
 			event.preventDefault();
 			quickEquip();
 		}
@@ -115,12 +118,14 @@ export function encounterHud({ pit, signal, blocked, worn, equip }: Options) {
 		const end = summary(event);
 		card.dataset.outcome = end.won ? 'victory' : 'wipe';
 		heading.textContent = end.title;
-		rows.replaceChildren(...end.rows.flatMap(([label, value]) => {
+		rows.replaceChildren(...end.rows.map(([label, value]) => {
+			const pair = document.createElement('div');
 			const dt = document.createElement('dt');
 			const dd = document.createElement('dd');
 			dt.textContent = label;
 			dd.textContent = value;
-			return [dt, dd];
+			pair.append(dt, dd);
+			return pair;
 		}));
 		again.innerHTML = (end.won ? 'Go deeper' : 'Run again') + ' <kbd>Enter</kbd>';
 		card.hidden = false;
@@ -144,12 +149,16 @@ export function encounterHud({ pit, signal, blocked, worn, equip }: Options) {
 				asked = false;
 				return;
 			}
-			if (banner.dataset.phase !== lines.phase) banner.dataset.phase = lines.phase;
+			// A new run is announced: the last one's card has been read. Not
+			// "while a wave is on": the summary arrives a moment before the
+			// view says the run is over.
+			if (banner.dataset.phase !== lines.phase) {
+				if (lines.phase === 'telegraph' && state?.wave === 1) card.hidden = true;
+				banner.dataset.phase = lines.phase;
+			}
 			if (title.textContent !== lines.title) title.textContent = lines.title;
 			const text = down && lines.ready ? 'Respawning…' : lines.detail;
 			if (detail.textContent !== text) detail.textContent = text;
-			// A new run is on its way: the last one's card has been read.
-			if (!lines.ready) card.hidden = true;
 			again.disabled = down;
 		},
 		/** True once after the player asked to start, ready up or run again. */
