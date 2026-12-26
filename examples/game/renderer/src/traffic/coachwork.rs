@@ -350,6 +350,7 @@ impl Model {
     // One quad per strip keeps the door seals, locking gear and safety
     // markings at that distance without carrying the close-up hardware.
     fn freight_doors(&mut self, side: f32) {
+        let near = self.near;
         let mut strip = |x: f32, y: f32, z: f32, h: f32, w: f32, color| {
             let z = z * side;
             self.face(
@@ -369,7 +370,7 @@ impl Model {
             strip(-2.901, 1.003, z, 0.026, 0.064, Enamel(0xe33921, 14));
         }
         strip(-2.897, 2.611, 0.42, 0.014, 0.392, TRIM);
-        if !self.near {
+        if !near {
             strip(-2.908, 1.772, 0.165, 0.821, 0.028, TRIM);
             strip(-2.913, 1.503, 0.245, 0.039, 0.125, BLACK);
         }
