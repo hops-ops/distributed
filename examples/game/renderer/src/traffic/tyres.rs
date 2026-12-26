@@ -1,6 +1,6 @@
-//! Short-lived rear tyre marks. Keep both contact points in world metres
-//! across a handoff and project them to the current floating origin only
-//! when packing the road shader. No extra draw calls or replicated history.
+//! Steering, wheel spin and short-lived rear tyre marks. Keep both contact
+//! points in world metres across a handoff and project them to the current
+//! floating origin when packing the road shader. No extra draw calls.
 use super::{Drive, Kind};
 use std::collections::VecDeque;
 
@@ -13,6 +13,31 @@ pub(crate) fn half_track(kind: Kind) -> f32 {
         Kind::Car => 0.772,
         Kind::Truck => 0.808,
         _ => 0.,
+    }
+}
+
+/// Both front wheel axes intersect the rear axle at the same instantaneous
+/// centre of rotation (Ackermann steering). Ordered left, right for each axle.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Wheels {
+    pub angles: [f32; 2],
+    pub spin: [f32; 4],
+}
+
+impl Wheels {
+    pub fn advance(&mut self, kind: Kind, turn: f32, step: f32, locked: bool) {
+        // The forward component of velocity measures distance at the middle
+        // of the rear axle. The outside tyre covers a longer arc. The front
+        // tyres also travel sideways as the nose swings round.
+        let tangent = turn.tan();
+        let offset = half_track(kind) * tangent / kind.chassis().axles;
+        for (i, forward) in [1. - offset, 1. + offset].into_iter().enumerate() {
+            self.angles[i] = tangent.atan2(forward);
+            self.spin[i] = (self.spin[i] + step * forward.hypot(tangent)) % super::TAU;
+            if !locked {
+                self.spin[i + 2] = (self.spin[i + 2] + step * forward) % super::TAU;
+            }
+        }
     }
 }
 

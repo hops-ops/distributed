@@ -368,6 +368,7 @@ pub(crate) struct Ride {
     pub pitch: f32,
     pub lean: f32,
     pub roll: f32,
+    wheels: tyres::Wheels,
     pub crank: f32,
     pub effort: f32,
     pub speed: f32,
@@ -393,7 +394,12 @@ impl Ride {
         };
         self.lean += (roll - self.lean) * amount;
         self.pitch += ((acceleration * 0.004).clamp(-0.036, 0.029) - self.pitch) * amount;
-        self.roll = (self.roll + speed * dt / radius(kind)) % TAU;
+        let step = speed * dt / radius(kind);
+        if kind.enclosed() {
+            self.wheels.advance(kind, self.turn, step, drive.skid());
+        } else {
+            self.roll = (self.roll + step) % TAU;
+        }
         let active = if drive.power() && speed.abs() > 0.15 {
             1.
         } else {
@@ -456,6 +462,12 @@ impl Ride {
                 0.
             };
         }
+        if kind.enclosed() {
+            // The single-track wheel and crank slots carry the left and
+            // right steering angles. The spare stride row holds four spins.
+            [u[0][2], u[1][0]] = self.wheels.angles;
+            u[5] = self.wheels.spin;
+        }
         if occupied && kind.enclosed() {
             u[3][..3].copy_from_slice(&cabin::wheel_centre(kind));
             u[3][3] = -self.turn * 7.4;
@@ -474,6 +486,39 @@ impl Ride {
 #[cfg(test)]
 mod motion_tests {
     use super::*;
+    #[test]
+    fn front_tyres_share_a_turn_centre_and_only_the_locked_axle_stops_spinning() {
+        for id in [121, 122] {
+            for turn in [-1., 1.] {
+                let drive = Drive::new(id, 0., turn);
+                let kind = drive.kind().unwrap();
+                let mut pose = Ride::default();
+                pose.tick(drive, 4., 0., 0.05);
+                let u = pose.uniform(drive, true, false);
+                let [left, right] = [u[0][2], u[1][0]];
+                let [fl, fr, rl, rr] = u[5];
+                let base = kind.chassis().axles;
+                let track = tyres::half_track(kind);
+                // Both axes meet the rear axle at the same point. The outside
+                // wheels roll farther, the inside front wheel steers farther.
+                let centre = base / pose.turn.tan();
+                assert!((base / left.tan() + track - centre).abs() < 0.0001);
+                assert!((base / right.tan() - track - centre).abs() < 0.0001);
+                assert!((left.abs() - right.abs()) * turn > 0.);
+                assert!((rr - rl) * turn > 0. && (fr - fl) * turn > 0.);
+                assert!(fl > rl && fr > rr && rl.min(rr) > 0.);
+                let slide = Drive(drive.0 | 1 << 31);
+                pose.tick(slide, 3., 0., 0.05);
+                let [a, b, c, d] = pose.uniform(slide, true, false)[5];
+                assert!(a > fl && b > fr);
+                assert_eq!([c, d], [rl, rr]);
+                pose.tick(drive, -1., 0., 0.05);
+                let [e, f, g, h] = pose.uniform(drive, true, false)[5];
+                assert!(e < a && f < b && g < c && h < d);
+            }
+        }
+    }
+
     #[test]
     fn carving_leans_the_rider_but_keeps_wheels_on_the_ground() {
         for id in [126, 127] {

@@ -3,8 +3,10 @@
 use super::*;
 
 impl Model {
-    fn wheels(&mut self, kind: Kind, r: f32, track: f32, width: f32) {
+    fn wheels(&mut self, kind: Kind, width: f32) {
         let axle = kind.chassis().axles * 0.5;
+        let track = tyres::half_track(kind);
+        let r = radius(kind);
         for end in [-1., 1.] {
             self.part = if end > 0. { 1 } else { 2 };
             for side in [-1., 1.] {
@@ -151,7 +153,7 @@ impl Model {
     }
 
     pub(super) fn car(&mut self, paint: Enamel, variant: usize) {
-        self.wheels(Kind::Car, 0.333, 0.772, 0.218);
+        self.wheels(Kind::Car, 0.218);
         self.block([0., 0.232, 0.], [4.072, 0.177, 1.255], TYRE);
         self.block([0., 0.537, 0.], [4.135, 0.41, 1.313], BLACK);
         let wagon = matches!(variant, 0 | 4 | 5 | 9);
@@ -296,7 +298,7 @@ impl Model {
     }
 
     pub(super) fn truck(&mut self, paint: Enamel) {
-        self.wheels(Kind::Truck, 0.397, 0.808, 0.273);
+        self.wheels(Kind::Truck, 0.273);
         self.block([0., 0.42, 0.], [5.534, 0.258, 1.302], TYRE);
         self.block([-1.043, 0.82, 0.], [3.604, 0.116, 1.864], TRIM);
         self.loft(

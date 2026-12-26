@@ -319,7 +319,10 @@ The fastest is the motorcycle at about 57 km/h. A collision stops the ride.
 The driver carries its ID, heading and control state across a room handoff.
 A parked vehicle belongs to the receiving block and survives room sleep.
 The GPU animates steering, wheels and cranks from the same pose that
-positions the rider's hands and feet.
+positions the rider's hands and feet. On cars and trucks, the inside
+front wheel steers more sharply and the outside wheels cover more ground.
+The tyres stay planted as the body rolls. In a handbrake slide the rear
+wheels lock and the front pair keep rolling.
 
 The street population uses the bundled open-source Vesper character
 generator and its fitted clothing. A block seed selects outfits, faces,

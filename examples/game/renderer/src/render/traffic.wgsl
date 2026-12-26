@@ -13,6 +13,17 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     var q=p;
     if code==1 || code==2 {
         let centre=vec2(select(-car.x,car.x,code==1),car.y);
+        if u.custom[2].x>.1 {
+            // A car or truck has four independent contact patches. Only the
+            // sprung body follows weight transfer under braking and cornering.
+            let right=p.z>0.;
+            let spin=select(u.custom[5].zw,u.custom[5].xy,code==1);
+            let wheel=wheel_rotate(p.xy-centre,-select(spin.x,spin.y,right))+centre;
+            if code==2 { return vec3(wheel,p.z); }
+            let pivot=vec2(car.x,sign(p.z)*u.custom[2].x);
+            let dir=wheel_rotate(vec2(wheel.x,p.z)-pivot,-select(car.z,action.x,right))+pivot;
+            return vec3(dir.x,wheel.y,dir.y);
+        }
         let wheel=wheel_rotate(p.xy-centre,-car.z)+centre;
         q=vec3(wheel,p.z);
     }
@@ -38,7 +49,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
         q=vec3(pedal,p.z);
     }
     if code==1 || code==3 {
-        let pivot=vec2(car.x,select(0.,sign(q.z)*u.custom[2].x,u.custom[2].x>.1));
+        let pivot=vec2(car.x,0.);
         let dir=wheel_rotate(q.xz-pivot,-car.w)+pivot;
         q=vec3(dir.x,q.y,dir.y);
     }
