@@ -212,11 +212,11 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			if (!(await p.locator('#webgpu-status').isHidden())) {
 				const status = await p.locator('#webgpu-status').textContent();
 				assert.match(status, /WebGPU.*failed/i);
-				// Software adapters on headless CI can expose WebGPU without the
-				// capabilities needed by the renderer. Keep authenticated ticket and
+				// Software adapters on headless CI can expose WebGPU but fail to
+				// initialize or sustain the renderer. Keep authenticated ticket and
 				// read-model coverage in that environment. GPU-required runs must render.
 				assert.ok(!requireGpu && (!gpu || gpu.fallback), `${status}; adapter: ${JSON.stringify(gpu)}; ${rendererWarnings.join(' | ')}`);
-				assert.match(rendererWarnings.at(-1) ?? '', /WebGPU mount failed|WebGPU adapter unavailable/);
+				assert.match(rendererWarnings.at(-1) ?? '', /WebGPU mount failed|WebGPU adapter unavailable|Device lost:/);
 				console.log(`WebGPU unavailable on CI adapter ${JSON.stringify(gpu)}: ${rendererWarnings.join(' | ')}`);
 				return;
 			}
