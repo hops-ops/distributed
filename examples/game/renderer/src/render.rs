@@ -1940,11 +1940,22 @@ impl Inner {
             }
         }
         if let Some((_, ox, oy)) = old {
-            self.follow += Vector3::new(
+            let offset = Vector3::new(
                 (ox - x) as f64 * ROOM_SIZE as f64,
                 0.0,
                 (y - oy) as f64 * ROOM_SIZE as f64,
             );
+            self.follow += offset;
+            // Actor sync selects rigs from the previous eye before this
+            // frame places the camera. Rebase that eye along with the
+            // target so a crossing cannot discard and reload nearby rigs.
+            if !self.snap_follow {
+                self.gpu
+                    .scene_mut()
+                    .get_mut(self.camera)
+                    .map_err(|err| err.to_string())?
+                    .position += offset;
+            }
         }
         if let Some(env) = &mut self.environment {
             env.grass.rebase(old.and_then(|(s, a, b)| {

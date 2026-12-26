@@ -86,7 +86,15 @@ test('a car crosses a live boundary and a second driver takes the parked car', {
 		await page.keyboard.down('KeyW');
 		await page.waitForFunction(() => Number(document.querySelector('.field-wheels output')?.textContent) > 8);
 		const north = 'pit.20.-59';
-		await page.waitForFunction(room => window.mobpit.pit.room() === room, north);
+		// All selected residents are within 26 m, well inside the avatar
+		// detail range even from this offset camera. Check every frame across
+		// the origin change, including the first few metres in the new block.
+		await page.waitForFunction(room => {
+			const { pit, renderer } = window.mobpit;
+			const [, , people, , , , dressed] = renderer.streetStats();
+			if (dressed !== people) throw Error(`Lost resident rigs during a handoff (${dressed}/${people})`);
+			return pit.room() === room && pit.me()?.fields.y > -17;
+		}, north);
 		const parked = await stopAndPark(page);
 		assert.ok(Math.abs(parked.x - 2.06) < 0.05 && parked.y < 0 && parked.y > -18);
 		assert.equal(await page.evaluate(() => window.mobpit.client.predictor.active), true);
