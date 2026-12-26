@@ -60,7 +60,7 @@ import {
 	type PitInput,
 	type Ramp,
 	type RoomTerrain
-} from '../generated/mobpit/index.ts';
+} from '#mobpit';
 import { DevApi } from '../shared/dev-api.ts';
 import { Hud } from '../shared/hud.ts';
 import { cameraRelative, InputSampler, PAD, toAxis } from '../shared/input.ts';

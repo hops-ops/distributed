@@ -180,8 +180,15 @@ async function transition(page, path, source, expectedReplicaRestore, assertGate
 			);
 		}
 		await waitFor(() => preparingEvents.length > 0, 'browser command gate');
-		await page.locator('#todo-title').fill(`must-not-dispatch-${Date.now()}`);
-		await page.getByRole('button', { name: /^add$/i }).click();
+		await page.waitForFunction(() => document.querySelector('fieldset.command-content')?.disabled === true);
+		assert.equal(await page.locator('#todo-title').isDisabled(), true, 'pending reload disables command input');
+		// Exercise the runtime fence even when a synthetic submission bypasses
+		// the disabled and inert UI. The normal user interaction is unavailable.
+		await page.locator('#todo-title').evaluate((input, title) => {
+			input.value = title;
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+			input.form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+		}, `must-not-dispatch-${Date.now()}`);
 		await page.getByText(/paused during a coherent application reload/i).waitFor();
 		assert.equal(mutationRequests, 0, 'reload gate must reject before GraphQL dispatch');
 		const readable = await fetch(`${apiURL}/graphql`, {

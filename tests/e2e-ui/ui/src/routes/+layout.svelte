@@ -24,6 +24,23 @@
 
 	let updateFailed = $state(false);
 	let outcomeUnknown = $state(false);
+	let commandsReady = $state(false);
+	// Anonymous sign-in forms must accept input before hydration.
+	const commandsPaused = $derived(Boolean(data.session?.user) && !commandsReady);
+	$effect(() => {
+		const lifecycle = distributedReloadLifecycle();
+		function refreshCommandReadiness() {
+			try {
+				lifecycle.assertDispatchOpen();
+				commandsReady = true;
+			} catch {
+				commandsReady = false;
+			}
+		}
+		refreshCommandReadiness();
+		const timer = window.setInterval(refreshCommandReadiness, 100);
+		return () => window.clearInterval(timer);
+	});
 	function retryUpdate() {
 		updateFailed = false;
 		distributedReloadLifecycle().retryUpdate?.();
@@ -167,10 +184,13 @@
 			{/if}
 		</aside>
 	{/if}
-	{@render children()}
+	<fieldset class="command-content" disabled={commandsPaused} inert={commandsPaused} aria-busy={commandsPaused}>
+		{@render children()}
+	</fieldset>
 </main>
 
 <style>
+	.command-content { display: contents; }
 	aside {
 		position: fixed;
 		inset: auto 1rem 1rem;
