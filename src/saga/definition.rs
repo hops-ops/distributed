@@ -191,7 +191,10 @@ pub trait SagaDefinition: Send + Sync + 'static {
     /// Inspect a successful compensation reply. Default continues unwinding.
     /// [`CompensationFollowUp::ResumeForward`] is for a decision command whose
     /// reply shows the timed-out step already applied, so later compensations
-    /// must not release what that decision committed.
+    /// must not release what that decision committed. Only the single action
+    /// that timed out may resume. Returning this for a fan-out member or an
+    /// earlier step is a definition error. This pure callback runs to decide
+    /// the transition and again when folding the recorded output on replay.
     fn on_compensation_succeeded(
         step: &str,
         member: usize,

@@ -55,6 +55,10 @@
 //!   must tolerate arriving before (or instead of) their action — the
 //!   participant records a tombstone keyed by saga id so a late action is
 //!   rejected. The worked example in `tests/services/saga_transfer` shows this.
+//! - **Confirmed after timeout**: a single timed-out action can resume via
+//!   [`CompensationFollowUp::ResumeForward`]. Its decision output is replayed.
+//!   If a later step fails, compensation attempts continue numbering from the
+//!   previous dispatch, with a fresh retry budget and distinct reply IDs.
 //! - **Compensation retries**: a failed/timed-out compensation is
 //!   re-dispatched (new attempt, new deadline) up to
 //!   [`SagaDefinition::MAX_COMPENSATION_ATTEMPTS`], then the saga is

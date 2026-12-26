@@ -155,6 +155,14 @@ enum SagaEvent<T> {
     FanOutSettled {
         step: u32,
     },
+    // Append to preserve the bitcode discriminants and payloads of older streams.
+    CompensationResolved {
+        step: u32,
+        member: Option<u32>,
+        message_id: String,
+        output: Vec<u8>,
+        resume: bool,
+    },
 }
 
 impl<T> SagaEvent<T> {
@@ -165,6 +173,7 @@ impl<T> SagaEvent<T> {
             SagaEvent::StepSucceeded { .. } => "saga.step_succeeded",
             SagaEvent::StepFailed { .. } => "saga.step_failed",
             SagaEvent::CompensationSucceeded { .. } => "saga.compensation_succeeded",
+            SagaEvent::CompensationResolved { .. } => "saga.compensation_resolved",
             SagaEvent::CompensationFailed { .. } => "saga.compensation_failed",
             SagaEvent::Completed => "saga.completed",
             SagaEvent::Compensated => "saga.compensated",
@@ -234,6 +243,9 @@ pub struct Saga<D: SagaDefinition> {
     applied_members: BTreeMap<u32, BTreeSet<u32>>,
     /// Settlement of the fan-out action currently awaited.
     fan_out: Option<SagaFanOut>,
+    /// Last attempt consumed by a recovered timeout. A later unwind gets
+    /// fresh wire IDs and a full retry budget without changing the cursor format.
+    recovered_attempts: BTreeMap<u32, u32>,
     failure: Option<SagaFailure>,
     processed: BTreeSet<String>,
     _definition: PhantomData<fn() -> D>,
@@ -249,6 +261,7 @@ impl<D: SagaDefinition> Default for Saga<D> {
             applied: Vec::new(),
             applied_members: BTreeMap::new(),
             fan_out: None,
+            recovered_attempts: BTreeMap::new(),
             failure: None,
             processed: BTreeSet::new(),
             _definition: PhantomData,
@@ -407,6 +420,12 @@ impl<D: SagaDefinition> Saga<D> {
             // A late reply/timer for a step we already moved past.
             return Ok(SagaTransition::unchanged(SagaOutcome::Ignored));
         }
+        if message.attempt > cursor.attempt
+            || (cursor.phase == SagaPhase::Compensation
+                && message.attempt <= self.recovered_attempts.get(&step).copied().unwrap_or(0))
+        {
+            return Ok(SagaTransition::unchanged(SagaOutcome::Ignored));
+        }
         let current_attempt = message.attempt == cursor.attempt;
         let mut messages = Vec::new();
         let id = message.message_id.clone();
@@ -437,30 +456,34 @@ impl<D: SagaDefinition> Saga<D> {
                 self.compensate_next(now, &mut messages)?;
             }
             (SagaPhase::Compensation, SagaSignal::Succeeded { output }) => {
-                let follow = D::steps()
-                    .get(step as usize)
-                    .map(|definition| {
-                        D::on_compensation_succeeded(
-                            definition.name,
-                            cursor.member.unwrap_or(0) as usize,
-                            &mut self.data,
-                            output,
-                        )
-                    })
-                    .unwrap_or(super::CompensationFollowUp::Continue);
-                self.record(SagaEvent::CompensationSucceeded {
+                let name = D::steps()[step as usize].name;
+                // Decide without mutating the live aggregate. The event fold
+                // owns all state changes, including the definition's data.
+                let resume = D::on_compensation_succeeded(
+                    name,
+                    cursor.member.unwrap_or(0) as usize,
+                    &mut self.data.clone(),
+                    output,
+                ) == super::CompensationFollowUp::ResumeForward;
+                if resume
+                    && (cursor.member.is_some()
+                        || !self
+                            .failure
+                            .as_ref()
+                            .is_some_and(|f| f.timed_out && f.step == name))
+                {
+                    return Err(SagaError::Definition(format!(
+                        "only the timed-out single action can resume forward, got `{name}`"
+                    )));
+                }
+                self.record(SagaEvent::CompensationResolved {
                     step,
                     member: cursor.member,
-                    message_id: id.clone(),
+                    message_id: id,
+                    output: output.clone(),
+                    resume,
                 })?;
-                if follow == super::CompensationFollowUp::ResumeForward {
-                    // The decision reply is the missing success of the timed-out
-                    // step. Record it so replay folds the same data, then continue.
-                    self.record(SagaEvent::StepSucceeded {
-                        step,
-                        message_id: format!("{id}:resumed"),
-                        output: output.clone(),
-                    })?;
+                if resume {
                     self.advance_from(step as usize + 1, now, &mut messages)?;
                 } else {
                     self.compensate_next(now, &mut messages)?;
@@ -744,7 +767,14 @@ impl<D: SagaDefinition> Saga<D> {
                 return self.dispatch(
                     index,
                     SagaPhase::Compensation,
-                    1,
+                    self.recovered_attempts
+                        .get(&index)
+                        .copied()
+                        .unwrap_or(0)
+                        .checked_add(1)
+                        .ok_or_else(|| {
+                            SagaError::Definition("compensation attempt overflow".into())
+                        })?,
                     vec![(None, command)],
                     now,
                     messages,
@@ -769,7 +799,10 @@ impl<D: SagaDefinition> Saga<D> {
             message_id,
             reason: reason.clone(),
         })?;
-        if cursor.attempt >= D::MAX_COMPENSATION_ATTEMPTS {
+        let offset = self.recovered_attempts.get(&step).copied().unwrap_or(0);
+        if cursor.attempt.saturating_sub(offset) >= D::MAX_COMPENSATION_ATTEMPTS
+            || cursor.attempt == u32::MAX
+        {
             return self.record(SagaEvent::Stuck { reason });
         }
         let name = D::steps()[step as usize].name;
@@ -875,6 +908,24 @@ impl<D: SagaDefinition> Saga<D> {
         Ok(())
     }
 
+    fn finish_compensation(&mut self, step: u32, member: Option<u32>, message_id: String) {
+        let step_done = match (member, self.applied_members.get_mut(&step)) {
+            (Some(member), Some(members)) => {
+                members.remove(&member);
+                members.is_empty()
+            }
+            _ => true,
+        };
+        if step_done {
+            self.applied_members.remove(&step);
+            if let Some(position) = self.applied.iter().rposition(|s| *s == step) {
+                self.applied.truncate(position);
+            }
+        }
+        self.processed.insert(message_id);
+        self.cursor = None;
+    }
+
     /// Pure state fold, shared by live recording and replay.
     fn apply(&mut self, event: SagaEvent<D::Data>) {
         match event {
@@ -939,26 +990,41 @@ impl<D: SagaDefinition> Saga<D> {
                 self.status = SagaStatus::Compensating;
                 self.cursor = None;
             }
+            SagaEvent::CompensationResolved {
+                step,
+                member,
+                message_id,
+                output,
+                resume,
+            } => {
+                let name = D::steps()[step as usize].name;
+                D::on_compensation_succeeded(
+                    name,
+                    member.unwrap_or(0) as usize,
+                    &mut self.data,
+                    &output,
+                );
+                if resume {
+                    // The timeout already put this step on the applied stack.
+                    // Keep it there in case a later step needs to unwind.
+                    if let Some(cursor) = &self.cursor {
+                        self.recovered_attempts.insert(step, cursor.attempt);
+                    }
+                    D::on_step_succeeded(name, 0, &mut self.data, &output);
+                    self.failure = None;
+                    self.status = SagaStatus::Running;
+                    self.processed.insert(message_id);
+                    self.cursor = None;
+                } else {
+                    self.finish_compensation(step, member, message_id);
+                }
+            }
             SagaEvent::CompensationSucceeded {
                 step,
                 member,
                 message_id,
             } => {
-                let step_done = match (member, self.applied_members.get_mut(&step)) {
-                    (Some(member), Some(members)) => {
-                        members.remove(&member);
-                        members.is_empty()
-                    }
-                    _ => true,
-                };
-                if step_done {
-                    self.applied_members.remove(&step);
-                    if let Some(position) = self.applied.iter().rposition(|s| *s == step) {
-                        self.applied.truncate(position);
-                    }
-                }
-                self.processed.insert(message_id);
-                self.cursor = None;
+                self.finish_compensation(step, member, message_id);
             }
             SagaEvent::CompensationFailed { message_id, .. } => {
                 self.processed.insert(message_id);
