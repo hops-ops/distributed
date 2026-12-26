@@ -12,6 +12,8 @@ use rooms::arms::{
     Command,
 };
 
+mod crossing;
+pub use crossing::GunLeg;
 mod hand;
 mod thrown;
 pub(super) use hand::Hands;
@@ -43,7 +45,9 @@ pub(super) struct Ordnance {
 }
 
 struct Volley {
-    player: PlayerId,
+    killer: Killer,
+    source: String,
+    hops: u8,
     by: u32,
     gun: Ballistics,
     parts: u8,
@@ -58,6 +62,8 @@ struct Volley {
 struct Round {
     number: u8,
     flight: Flight,
+    remainder: Option<f32>,
+    bounces: u8,
     distance: f32,
     pierce: Pierce,
     passed: [u32; 2],
@@ -116,13 +122,18 @@ impl Ordnance {
             cmd.lean = 0;
             origin = eye;
         }
+        // FIRE needs the whole serial. Idle and utility commands carry
+        // the cosmetic seed in their otherwise unused high bits.
+        if !input.fire() {
+            p.hands.finish = ((cmd.word >> 4) % 12) as u8;
+        }
         p.hands.hold(cmd, input.pitch, gun);
         let dir = input.aim_dir();
         if self.thrown.command(
             ctx,
             player,
             p,
-            if input.fire() { 0 } else { cmd.word },
+            if input.fire() { 0 } else { cmd.word & 15 },
             origin,
             dir,
         ) {
@@ -148,6 +159,8 @@ impl Ordnance {
                 Round {
                     number,
                     flight: Flight::launch(origin, direction, gun.speed),
+                    remainder: None,
+                    bounces: gun.bounces,
                     distance: 0.,
                     pierce: Pierce::new(gun.penetration),
                     passed: [0; 2],
@@ -155,7 +168,9 @@ impl Ordnance {
             })
             .collect();
         self.volleys.push(Volley {
-            player,
+            killer: Killer::Here(player),
+            source: String::new(),
+            hops: 0,
             by: p.id.0,
             gun,
             parts: cmd.parts,
@@ -211,6 +226,7 @@ impl MobPit {
                 let [x, y, z] = v.origin;
                 let [dx, dy, dz] = v.dir;
                 ctx.broadcast(&PitEvent::Gunfire {
+                    source: v.source.clone(),
                     by: v.by,
                     shot: v.shot,
                     slot: v.gun.slot,
@@ -242,7 +258,9 @@ impl MobPit {
         hits: &mut Vec<ArmsHit>,
     ) -> bool {
         let beam = v.gun.slot == LASER;
-        let (mut from, mut dir, mut left) = if beam {
+        let (mut from, mut dir, mut left) = if let Some(carry) = r.remainder.take() {
+            (v.origin, v.dir, carry)
+        } else if beam {
             (v.origin, v.dir, v.gun.range)
         } else {
             let [a, b] = r.flight.step();
@@ -254,6 +272,9 @@ impl MobPit {
             )
         };
         for leg in 0..=v.gun.bounces.max(2) {
+            if left <= GAP {
+                return !beam && r.distance < v.gun.range;
+            }
             let ray = Ray::new(from, dir, left).mask(LASER_MASK);
             let hit = ctx.raycast_where(v.time, &ray, |id| {
                 !r.passed.contains(&id)
@@ -263,6 +284,20 @@ impl MobPit {
                         .is_some_and(|m| m.state != MobState::Dead)
             });
             let end = hit.map_or_else(|| ray.at(left), |h| h.point);
+            if let Some(exit) = crossing::leaving(from, end) {
+                if beam && leg == 0 {
+                    self.landscape.laser(from, exit.point, &self.movement);
+                }
+                self.forward_round(ctx, v, r, &exit, left, r.bounces);
+                hits.push(ArmsHit::impact(
+                    r.number,
+                    0,
+                    Stuff::Stone,
+                    exit.point,
+                    [0.; 3],
+                ));
+                return false;
+            }
             if beam && leg == 0 {
                 self.landscape.laser(from, end, &self.movement);
             }
@@ -295,7 +330,7 @@ impl MobPit {
                 };
                 let points = f32::from(v.gun.points(r.distance, part)) * r.pierce.share();
                 event.damage = (points.round() as i32).clamp(1, mob.hp.max(1)) as u8;
-                self.hurt_mob(ctx, Killer::Here(v.player), i, i32::from(event.damage));
+                self.hurt_mob(ctx, v.killer.clone(), i, i32::from(event.damage));
                 event.down = self.mobs[i].state == MobState::Dead;
                 hits.push(event);
                 if !r.pierce.through(Some(BODY)) {
@@ -317,14 +352,15 @@ impl MobPit {
                         .is_some_and(|c| c.layers & (LAYER_BARRIER | rooms::STREET_SOLIDS) != 0),
                     _ => false,
                 };
-                if !beam || leg >= v.gun.bounces || absorbs {
+                if !beam || r.bounces == 0 || absorbs {
                     self.hit_street(ctx, end, 1);
                     if let Some(ruin) = self.ruin.as_mut() {
-                        ruin.shot(Killer::Here(v.player), from, end);
+                        ruin.shot(v.killer.clone(), from, end);
                     }
                     hits.push(event);
                     return false;
                 }
+                r.bounces -= 1;
                 event.kind = 3;
                 hits.push(event);
                 dir = reflect(dir, hit.normal);

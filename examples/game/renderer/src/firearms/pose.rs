@@ -30,6 +30,9 @@ pub struct Frame {
     pub kind: u8,
     pub reduced: bool,
     pub dry: bool,
+    pub preview: bool,
+    pub bench: [f32; 3],
+    pub flat: bool,
     pub shift: [f32; 3],
     pub turn: [f32; 3],
 }
@@ -44,6 +47,7 @@ pub struct Uniforms {
     pub glass: [f32; 4],
     pub coating: [f32; 4],
     pub finish: [f32; 4],
+    pub bench: [f32; 4],
 }
 
 pub const FOCAL: f32 = 2.2460368; // 1/tan(48°/2) as in the lab
@@ -190,20 +194,57 @@ impl Frame {
         } else {
             transforms[Part::Grenade as usize] = Mat4::ZERO;
         }
-        let palettes = [
-            ([0.23, 0.32, 0.33], [1., 0.53, 0.14]),
-            ([0.38, 0.32, 0.22], [0.99, 0.72, 0.26]),
-            ([0.20, 0.26, 0.37], [0.24, 0.87, 0.92]),
-            ([0.35, 0.16, 0.13], [1., 0.79, 0.43]),
-            ([0.26, 0.31, 0.17], [0.83, 0.95, 0.44]),
-            ([0.70, 0.72, 0.68], [0.99, 0.28, 0.09]),
-        ];
-        let (base, accent) = palettes[kit.seed as usize % palettes.len()];
+        let mut bench = [0.; 4];
+        if self.preview {
+            // Centre the whole build to the right of the workbench. The
+            // sight picture uses the same buffers, fittings and material.
+            let length = s.muzzle
+                + if pistol { 94. } else { 292. }
+                + if code(kit.parts, MUZZLE) == 1 {
+                    158.
+                } else {
+                    0.
+                };
+            // Place the camera on the grip axis then shift the projection.
+            // A lateral camera offset would enlarge one end of the stock.
+            let [panel, yaw, tilt] = self.bench;
+            let width = 1. - panel.clamp(0., 0.9);
+            let z = (length * FOCAL / (1.62 * aspect * width).min(1.74)).max(435.);
+            let at = vec3(0., 0., z);
+            let drift = if self.reduced {
+                0.
+            } else {
+                4. * (0.6 * self.time).sin()
+            };
+            let q = rotation(vec3(-77. + drift + yaw, 4., -12. + tilt));
+            let centre = vec3(0., -24., length * 0.5 - if pistol { 84. } else { 284. });
+            bench = [1. - width, 1., 0., 0.];
+            transforms.fill(Mat4::from_rotation_translation(q, at - q * centre));
+            for part in [
+                Part::Right,
+                Part::Left,
+                Part::Brass,
+                Part::Flash,
+                Part::Grenade,
+            ] {
+                transforms[part as usize] = Mat4::ZERO;
+            }
+        }
+        let (base, accent) = kit.finish();
         Uniforms {
             matrices: transforms.map(|m| m.to_cols_array_2d()),
             view: [aspect, FOCAL, self.time, self.ads],
-            light,
-            signal: [flash, self.heat, self.scope, self.blur],
+            light: if self.preview {
+                [-0.49, 0.74, -0.53, 1.53]
+            } else {
+                light
+            },
+            signal: if self.preview {
+                [0., self.heat, 0., 0.]
+            } else {
+                [flash, self.heat, self.scope, self.blur]
+            },
+            bench,
             glass: [s.sight, s.aperture, s.bore, kit.slot as f32],
             coating: [base[0], base[1], base[2], (kit.seed % 997) as f32],
             finish: [accent[0], accent[1], accent[2], self.kind as f32],

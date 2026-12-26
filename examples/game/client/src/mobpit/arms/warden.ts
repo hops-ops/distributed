@@ -670,7 +670,7 @@ export class Warden {
 // ---- the record of practice matches (ARMS-AC-011.2), on this device only ----
 
 /** Where the record is kept. Versioned: a new shape takes a new key. */
-export const LOG_KEY = 'meridian.arms.warden.v1';
+export const LOG_KEY = 'mobpit.arms.warden.v1';
 /** The most matches kept; the oldest go first. */
 export const LOG_LIMIT = 500;
 /** One practice match, from the player's side. No names, no place: tier, outcome, rounds, time and accuracy. */

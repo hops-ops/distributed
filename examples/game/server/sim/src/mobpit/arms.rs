@@ -29,6 +29,7 @@ pub struct Command {
 pub const CROUCH: u8 = 1;
 pub const PRONE: u8 = 2;
 pub const SPRINT: u8 = 3;
+pub const SLIDE: u8 = 4;
 pub const SEQUENCE: u16 = 1023;
 
 impl PitInput {
@@ -43,10 +44,16 @@ impl PitInput {
         }
         let stance = ((self.shot >> 10) & 3) as u8;
         let lean = ((self.shot >> 12) & 7) as i8;
+        let ads = code & 16 != 0;
+        let stance = if stance == CROUCH && lean == 7 && !ads {
+            SLIDE
+        } else {
+            stance
+        };
         Some(Command {
             slot,
             parts: (self.delay_ms >> 8) as u8,
-            ads: code & 16 != 0,
+            ads,
             reload: self.shot & 0x8000 != 0,
             stance,
             lean: if stance >= PRONE { 0 } else { lean.min(6) - 3 },
@@ -60,7 +67,7 @@ impl Command {
     pub fn eye(self) -> f32 {
         match self.stance {
             PRONE => 0.59,
-            CROUCH => 1.14,
+            CROUCH | SLIDE => 1.14,
             _ => super::ruin::EYES,
         }
     }
@@ -92,7 +99,7 @@ impl Command {
         };
         speed
             * match self.stance {
-                SPRINT if !self.ads => 1.,
+                SPRINT | SLIDE if !self.ads => 1.,
                 CROUCH => 0.48,
                 PRONE => 0.25,
                 _ => 0.78,
@@ -103,6 +110,24 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sliding_keeps_sprint_momentum_and_a_low_eye_without_a_lean() {
+        let input = PitInput {
+            mx: 127,
+            buttons: PitInput::AIM | 4 * PitInput::SEED_ONE,
+            shot: (1 << 10) | (7 << 12),
+            ..Default::default()
+        };
+        let slide = input.firearm().unwrap();
+        assert_eq!((slide.stance, slide.lean, slide.eye()), (SLIDE, 0, 1.14));
+        let crouch = PitInput {
+            shot: (1 << 10) | (3 << 12),
+            ..input
+        };
+        assert!(input.movement().mx > crouch.movement().mx);
+        assert!(input.movement().mx < 127);
+    }
 
     #[test]
     fn arms_never_alias_any_bed_or_the_ordinary_laser() {

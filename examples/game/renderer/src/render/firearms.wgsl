@@ -8,6 +8,7 @@ struct Frame {
     glass: vec4f,    // lens centre y, aperture, bore, slot
     coating: vec4f,  // finish, seed
     trim: vec4f,     // enamel, grenade type
+    bench: vec4f,    // workbench projection shift and studio switch
 }
 @group(0) @binding(0) var<uniform> gun: Frame;
 @group(0) @binding(1) var filtered: sampler;
@@ -30,7 +31,8 @@ struct Varying {
     let p = transform * vec4f(position.xyz,1.);
     let n = transform * vec4f(normal.xyz,0.);
     // z = 8 mm at the near plane. No foreground vertex writes world depth.
-    let clip = vec4f(p.xy * gun.view.y / vec2f(gun.view.x,1.), p.z-8., p.z);
+    var clip = vec4f(p.xy * gun.view.y / vec2f(gun.view.x,1.), p.z-8., p.z);
+    clip.x += gun.bench.x * p.z;
     return Varying(clip,position.xyz,p.xyz,n.xyz,detail,u32(normal.w),part);
 }
 
@@ -193,6 +195,16 @@ fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
             textureSampleLevel(image,filtered,uv-d,0.)+
             textureSampleLevel(image,filtered,uv+vec2f(d.x,-d.y),0.)+
             textureSampleLevel(image,filtered,uv+vec2f(-d.x,d.y),0.))/6.;
+    }
+    if gun.bench.y > .5 {
+        // A lit work surface with faint engraved squares at constant scale.
+        let p=(uv-vec2f(.5+.5*gun.bench.x,.5))*size/size.y;
+        let spot=exp(-2.85*dot(p,p));
+        let tick=abs(fract((coord.xy-.5*size)/36.+.5)-.5);
+        let line=1.-smoothstep(.002,.026,min(tick.x,tick.y));
+        let paper=vec3f(.042,.081,.107) + vec3f(.187,.238,.22)*spot;
+        let surface=paper+line*.022+(random(vec3f(floor(coord.xy),0.))-.5)*.015;
+        return vec4f(base.rgb+surface*(1.-base.a),1.);
     }
     return base;
 }

@@ -162,7 +162,7 @@ impl Melee {
 
 // Align both axes so the edge of a sword or face of a strapped shield
 // retains its roll around the arm. A direction alone leaves that ambiguous.
-fn align(a: V, b: V, aim: V, up: V) -> Q {
+pub(crate) fn align(a: V, b: V, aim: V, up: V) -> Q {
     let axis = aim.normalize();
     let swing = Q::from_rotation_arc(a.normalize(), axis);
     let plane = |v: V| (v - axis * v.dot(axis)).normalize_or(V::Y);
@@ -844,6 +844,34 @@ mod tests {
             at += turn * bone;
         }
         (at, turn * body.q[base + 3])
+    }
+
+    #[test]
+    fn both_rigs_reach_the_generated_grips() {
+        use crate::firearms::carry::Carry;
+        for name in ["kael", "lyra"] {
+            let rig = gear(name);
+            for slot in [2, 3, 4, 5, 8] {
+                for stance in 0..=3 {
+                    let arms = slot | (128 << 18) | (3 << 15) | (stance << 13) | (1 << 12);
+                    let mut carry = Carry::read(arms, 9 << 28).unwrap();
+                    carry.follow(carry, 0.01);
+                    assert_eq!(carry.kit.seed, 9);
+                    let mut hips = V::Y * 0.9652;
+                    let mut frame = Clip::Idle.sample(0.);
+                    carry.pose(&rig, &mut frame, &mut hips, V::ONE);
+                    for (i, goal) in carry.wrists().into_iter().enumerate() {
+                        let (at, q) = hand(&rig, i, &frame, hips);
+                        assert!(q.is_normalized());
+                        let error = (at - goal).length();
+                        assert!(
+                            error < 0.046,
+                            "{name} slot {slot} stance {stance} hand {i} missed by {error}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Where the blade begins in a hand, and where it ends.

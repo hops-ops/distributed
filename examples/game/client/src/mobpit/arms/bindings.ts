@@ -43,7 +43,7 @@ export const BINDINGS: readonly Binding[] = [
 	{ action: 'reload', name: 'Reload', keys: { label: 'R', codes: ['KeyR'] }, pad: { label: 'X', buttons: ['x'] } },
 	{ action: 'swap', name: 'Weapon', keys: { label: '1-6', codes: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Wheel'] }, pad: { label: 'Y', buttons: ['y', 'left', 'right'] } },
 	{ action: 'previous', name: 'Previous', keys: { label: 'G', codes: ['KeyG'] }, pad: { label: '', buttons: [] } },
-	{ action: 'melee', name: 'Melee', keys: { label: 'V', codes: ['KeyV', 'KeyF'] }, pad: { label: 'R3', buttons: ['rs'] } },
+	{ action: 'melee', name: 'Melee', keys: { label: 'V / F / MMB', codes: ['KeyV', 'KeyF', 'Mouse1'] }, pad: { label: 'R3', buttons: ['rs'] } },
 	{ action: 'crouch', name: 'Crouch · hold prone', keys: { label: 'C', codes: ['KeyC'] }, pad: { label: 'B', buttons: ['b'] } },
 	{ action: 'holster', name: 'Holster', keys: { label: 'H', codes: ['KeyH'] }, pad: { label: '↑', buttons: ['up'] } },
 	{ action: 'throw', name: 'Grenade', keys: { label: 'B hold', codes: ['KeyB'] }, pad: { label: 'LB hold', buttons: ['lb'] }, grenades: true },
