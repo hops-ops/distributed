@@ -183,6 +183,8 @@ pub struct PlayerView {
     pub look: u32,
     #[correct(replace)]
     pub gear: u32,
+    #[correct(replace)]
+    pub physique: u32,
     /// Four directional wounds, soil, soot, water and exertion.
     #[correct(replace)]
     pub condition: u32,
@@ -400,6 +402,7 @@ pub enum PitEvent {
     Wardrobe {
         look: u32,
         gear: u32,
+        physique: u32,
         revision: u32,
         rank: u8,
         status: String,
@@ -712,6 +715,7 @@ pub enum PitMessage {
         revision: u32,
         look: u32,
         gear: u32,
+        physique: u32,
         wear_version: u32,
         marked_ms: u64,
         marks: u32,
@@ -1814,8 +1818,8 @@ impl MobPit {
             while let Some(input) = self.credits.take_next(ctx, *id) {
                 let client_tick = input.client_tick;
                 let input = input.input;
-                if let Some((look, gear)) = input.wardrobe() {
-                    p.wardrobe.request(ctx, *id, look, gear);
+                if let Some(part) = input.fitting() {
+                    p.wardrobe.fit(ctx, *id, part);
                 }
                 if input.ready() {
                     self.encounter.ask(*id);
@@ -3060,6 +3064,7 @@ impl Zone for MobPit {
                 revision,
                 look,
                 gear,
+                physique,
                 wear_version,
                 marked_ms,
                 marks,
@@ -3091,6 +3096,7 @@ impl Zone for MobPit {
                         wardrobe::Character {
                             look,
                             gear,
+                            physique,
                             kills,
                             revision,
                             loot,
@@ -3405,6 +3411,7 @@ impl Project<PlayerView> for Player {
                 defense: self.melee.defense(),
                 look: self.wardrobe.current.look,
                 gear: self.wardrobe.current.gear,
+                physique: self.wardrobe.current.physique,
                 condition: self.condition.body(),
                 wear: self.condition.visible(self.wardrobe.kit()),
             },

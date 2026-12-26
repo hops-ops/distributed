@@ -1,7 +1,8 @@
 import { playerFields, type WardrobeEvent } from '#mobpit';
 import type { MobPitClient } from './client.ts';
 import {
-	choose, features, finds, itemIndex, itemName, items, presets, read, styles, unowned, wardrobeFrame,
+	choose, cutHair, features, figures, finds, fittingFrames, haircut, itemIndex, itemName, measure, presets, read,
+	requiredRank, sculpt, styles, unowned,
 	type Catalog, type Field, type Selection
 } from './outfit.ts';
 import './wardrobe.css';
@@ -9,7 +10,7 @@ import './wardrobe.css';
 export type FittingRoom = {
 	draw(
 		look: number, gear: number, angle: number, zoom: number, action: number, elapsed: number,
-		light: number, sample: number, condition: number, wear: number, equipped: number
+		light: number, sample: number, condition: number, wear: number, equipped: number, physique: number
 	): void;
 	free(): void;
 };
@@ -36,6 +37,8 @@ const lines: Record<string, string> = {
 	waist: 'M2 9h20v6H2zM9 7h6v10H9zM5 12h1M18 12h1',
 	shoulders: 'M3 16C1 10 6 4 12 4s11 6 9 12l-9 4zM3 12l9 4 9-4',
 	arms: 'M5 3h14l-2 18H7zM7 16l10-6M6 11l12-6',
+	glasses: 'M2 10l1 6 3 2h2l2-2 1-6zM13 10l1 6 2 2h2l3-2 1-6zM11 12h2M2 10l2-4M22 10l-2-4',
+	shell: 'M12 2l7 10a7.5 7.5 0 1 1-14 0zM8 14a4 4 0 0 0 4 4',
 	lock: 'M5 10h14v11H5zM8 10V7a4 4 0 118 0v3M12 14v3',
 	rotate: 'M5 9C-1 11 2 16 12 16s13-5 7-7M4 6l1 4-4 1M12 3v18',
 	shuffle: 'M3 6h4c4 0 6 12 10 12h4l-3 3M3 18h4c4 0 6-12 10-12h4l-3-3M18 9l3-3M18 15l3 3',
@@ -52,8 +55,10 @@ function icon(key: string) {
 function controls(field: Field, catalog: Catalog): string {
 	const { key, ranks } = field;
 	const slot = catalog.slots.includes(field);
+	const local = catalog.physique.includes(field);
 	const colors = catalog.colors[key];
-	const labels = slot ? items[key]!.slice(1) : styles[key];
+	const { items, hair } = catalog.collection;
+	const labels = slot ? items[key]!.slice(1) : key === 'hair' ? hair : styles[key];
 	const title = slot ? items[key]![0] : features[key];
 	const choices = colors ? colors.map(n => '#' + n.toString(16).padStart(6, '0')) : labels;
 	const tag = slot ? icon(key) : '';
@@ -63,14 +68,16 @@ function controls(field: Field, catalog: Catalog): string {
 	return `<div class="vr-field" data-field="${key}" role="group" aria-label="${title}">
 		<span>${tag}${title}</span>
 		${buttons ? `<div class="${colors ? 'vr-swatches' : 'vr-options'}">${buttons}</div>`
-			: `<div class="vr-range"><input type="range" min="0" max="${field.mask}" step="1" aria-label="${title}"><output></output></div>`}
+			: `<div class="vr-range"><input type="range" min="${local ? -8 : 0}" max="${local ? 7 : field.mask}" step="1" aria-label="${title}"><output></output></div>`}
 	</div>`;
 }
 
 export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Options) {
 	const slot = Object.fromEntries(catalog.slots.map(f => [f.key, f]));
 	const feature = Object.fromEntries(catalog.features.map(f => [f.key, f]));
-	const all = { ...slot, ...feature };
+	const body = Object.fromEntries(catalog.physique.map(f => [f.key, f]));
+	const all = { ...slot, ...feature, ...body };
+	const profiles = figures(catalog);
 	const samples = presets(catalog);
 	const effects: Record<string, string> = {
 		base: 'Hold Q to fly, even under clothing', sword: '+5 melee damage', shield: 'Full frontal block',
@@ -113,6 +120,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			</div>
 			<div class="vr-pose">
 				<button type="button" data-op="zoom">${icon('person')}Face</button>
+				<button type="button" data-op="boots">${icon('feet')}Feet</button>
 				<button type="button" data-op="strike">${icon('sword')}Strike</button>
 				<button type="button" data-op="guard">${icon('shield')}Guard</button>
 				<button type="button" data-op="fly" hidden>Fly</button>
@@ -128,19 +136,47 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			</header>
 			<div class="vr-scroll">
 				<section class="vr-features">
-					<div class="vr-rule">Physique <button type="button" data-op="randomize">${icon('shuffle')}Randomize</button></div>
-					${rows('frame','height','build','skin')}
-					<div class="vr-rule">Face</div>
+					<nav class="vr-jump" aria-label="Appearance sections">
+						<button type="button" data-jump="body">Body</button>
+						<button type="button" data-jump="shape">Proportions</button>
+						<button type="button" data-jump="face">Face</button>
+						<button type="button" data-jump="groom">Hair</button>
+					</nav>
+					<div class="vr-rule" data-group="body">Physique <button type="button" data-op="randomize">${icon('shuffle')}Randomize</button></div>
+					${rows('frame','skin','height')}
+					<div class="vr-figures">${Object.keys(profiles).map(p => `<button type="button" data-figure="${p}">${p}</button>`).join('')}</div>
+					<div class="vr-rule" data-group="shape">Proportions
+						<button type="button" data-op="neutral">Reset shape</button>
+					</div>
+					<div class="vr-views" role="group" aria-label="Check proportions">
+						<button type="button" data-op="front">Front</button>
+						<button type="button" data-op="side">Side</button>
+						<button type="button" data-op="back">Back</button>
+					</div>
+					${rows('build',...catalog.physique.map(f => f.key))}
+					<div class="vr-rule" data-group="face">Face</div>
 					${rows('face','nose','eyes')}
-					<div class="vr-rule">Hair</div>
-					${rows('hair','beard','hairColor')}
+					<div class="vr-rule" data-group="groom">Hair</div>
+					${rows('hairColor','beard','hair')}
 				</section>
 				<section class="vr-kit" hidden>
-					<div class="vr-presets">${Object.keys(samples).map(p => `<button type="button" data-preset="${p}">${p}</button>`).join('')}</div>
-					<div class="vr-rule">Clothing</div>
-					${rows('base','shirt','legs','feet','dye','trim')}
-					<div class="vr-rule">Weapons & armor</div>
-					${rows('sword','shield','coat','neck','waist','shoulders','arms')}
+					<nav class="vr-jump" aria-label="Equipment sections">
+						<button type="button" data-jump="sets">Outfits</button>
+						<button type="button" data-jump="layers">Clothes</button>
+						<button type="button" data-jump="footwear">Shoes</button>
+						<button type="button" data-jump="accessories">Extras</button>
+						<button type="button" data-jump="combat">Combat</button>
+					</nav>
+					<div class="vr-rule" data-group="sets">Outfits</div>
+					<div class="vr-presets">${Object.keys(samples).map(p => `<button type="button" data-preset="${p}">${p}${requiredRank(catalog.slots, samples[p]) ? icon('lock') : ''}</button>`).join('')}</div>
+					<div class="vr-rule" data-group="layers">Layers</div>
+					${rows('coat','shell','shirt','dye','legs','trim','base')}
+					<div class="vr-rule" data-group="footwear">Footwear</div>
+					${rows('feet')}
+					<div class="vr-rule" data-group="accessories">Accessories</div>
+					${rows('glasses','neck','waist')}
+					<div class="vr-rule" data-group="combat">Weapons & armor</div>
+					${rows('sword','shield','shoulders','arms')}
 				</section>
 			</div>
 			<footer>
@@ -162,11 +198,12 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	const fields = [...panel.querySelectorAll<HTMLElement>('[data-field]')];
 	const tabs = [op('features'), op('kit')];
 	const motion = matchMedia('(prefers-reduced-motion: reduce)');
-	let selected: Selection = { look: catalog.starters[0], gear: catalog.everyday };
+	let selected: Selection = { look: catalog.starters[0], gear: catalog.everyday, physique: 0 };
 	let current: WardrobeEvent | undefined;
 	let fitting: FittingRoom | undefined, mounting = false;
 	let target = 0, zoom = 0, angle = -0.18, action = 0, hit = 0, hitAt = 0;
 	let pointer: { x: number; initial: number } | undefined;
+	let frames: ReturnType<typeof fittingFrames> = [];
 	let saving = false, queued = false, sentAt = 0;
 	let timer = 0, toastTimer = 0, releaseTimer = 0;
 	let auto = start !== 'play';
@@ -183,27 +220,32 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	};
 	const lacking = () => unowned(catalog.slots, selected.gear, current?.owned ?? 0);
 	const locked = () => lacking().length > 0;
-	const dirty = () => selected.look !== current?.look || selected.gear !== current?.gear;
+	const dirty = () => selected.look !== current?.look || selected.gear !== current?.gear || selected.physique !== current?.physique;
 	const setView = (value: number) => {
 		target = value;
-		op('zoom').innerHTML = icon('person') + (value ? 'Full body' : 'Face');
+		op('zoom').innerHTML = icon('person') + (value === 1 ? 'Body' : 'Face');
+		op('boots').innerHTML = icon('feet') + (value === -1 ? 'Body' : 'Feet');
+		op('zoom').setAttribute('aria-pressed', String(value === 1));
+		op('boots').setAttribute('aria-pressed', String(value === -1));
 	};
 	function show() {
 		if (!current) return;
 		for (const node of fields) {
 			const field = all[node.dataset.field!];
 			const { ranks } = field;
-			const value = read(slot[field.key] ? selected.gear : selected.look, field);
+			const local = body[field.key];
+			const value = local ? measure(selected.physique, field) : field === feature.hair ? haircut(selected, field, catalog)
+				: read(slot[field.key] ? selected.gear : selected.look, field);
 			const range = node.querySelector('input');
 			if (range) {
 				range.value = String(value);
-				node.querySelector('output')!.textContent = String(value + 1);
+				node.querySelector('output')!.textContent = local ? (value > 0 ? '+' : '') + value : String(value + 1);
 			}
 			for (const b of node.querySelectorAll('button')) {
 				const choice = Number(b.dataset.value);
 				b.setAttribute('aria-pressed', String(value === choice));
 				const needed = ranks[choice] ?? 0;
-				const item = itemIndex(field.key, choice);
+				const item = itemIndex(field.key, choice, ranks);
 				const missing = item >= 0 && !((current.owned >>> item) & 1);
 				b.classList.toggle('vr-locked', missing);
 				const perk = needed && effects[field.key] ? ' · ' + effects[field.key] : '';
@@ -213,7 +255,16 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			}
 		}
 		for (const b of panel.querySelectorAll<HTMLButtonElement>('[data-preset]')) {
-			b.setAttribute('aria-pressed', String(samples[b.dataset.preset!] === selected.gear));
+			const preset = samples[b.dataset.preset!];
+			b.setAttribute('aria-pressed', String(preset === choose(selected.gear, catalog.hairBank, 0)));
+			const rank = requiredRank(catalog.slots, preset);
+			const missing = unowned(catalog.slots, preset, current.owned).length > 0;
+			b.classList.toggle('vr-locked', missing);
+			b.title = missing ? `Preview · Unlock at ${rank} kills or find the pieces in an arena` : b.dataset.preset!;
+		}
+		for (const b of panel.querySelectorAll<HTMLButtonElement>('[data-figure]')) {
+			const match = profiles[b.dataset.figure!];
+			b.setAttribute('aria-pressed', String(match.build === read(selected.look, feature.build) && match.physique === selected.physique));
 		}
 		for (const [i, tab] of tabs.entries()) tab.setAttribute('aria-pressed', String(i === +equipment));
 		by('.vr-features').hidden = equipment;
@@ -228,7 +279,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		op('cancel').disabled = saving;
 		save.innerHTML = icon('check') + (saving ? 'Saving…' : current.revision ? 'Save changes' : 'Create character');
 		const missing = lacking().map(itemName).join(', ');
-		const steel = worn('shoulders') + worn('arms') + Number(worn('feet') === 2);
+		const steel = Number(!!worn('shoulders')) + Number(!!worn('arms')) + Number(worn('feet') === 2);
 		const perks = [
 			worn('sword') && '+5 melee damage', worn('shield') && 'Full frontal block',
 			worn('base') && 'Hold Q to fly', steel && '−' + steel + ' per hit'
@@ -244,7 +295,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	function tab(kit: boolean) {
 		equipment = kit;
 		by('.vr-scroll').scrollTop = 0;
-		if (equipment) setView(0);
+		setView(0);
 		show();
 	}
 
@@ -272,7 +323,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		if (document.pointerLockElement) document.exitPointerLock();
 		launcher.removeAttribute('data-new');
 		notice.hidden = true;
-		selected = { look: current.look, gear: current.gear };
+		selected = { look: current.look, gear: current.gear, physique: current.physique };
 		name.textContent = '';
 		feedback = '';
 		angle = -0.18;
@@ -286,7 +337,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	}
 
 	function reset() {
-		if (current) selected = { look: current.look, gear: current.gear };
+		if (current) selected = { look: current.look, gear: current.gear, physique: current.physique };
 		feedback = '';
 		show();
 	}
@@ -298,12 +349,21 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			// Carry over deliberate edits. Untouched hair follows the new preset.
 			const old = catalog.starters[read(selected.look, field)];
 			for (const part of [feature.hair, feature.beard]) {
+				if (part === feature.hair && read(selected.gear, catalog.hairBank)) continue;
 				if (read(selected.look, part) === read(old, part))
 					selected.look = choose(selected.look, part, read(catalog.starters[value], part));
 			}
 		}
-		selected[key] = choose(selected[key], field, value);
+		if (body[field.key]) selected.physique = sculpt(selected.physique, field, value);
+		else if (field === feature.hair) selected = cutHair(selected, field, catalog, value);
+		else selected[key] = choose(selected[key], field, value);
+		if (body[field.key] || field === feature.build || field === feature.height) setView(0);
+		else if (field === slot.feet) setView(-1);
+		else if (field === feature.hair || field === slot.glasses) setView(1);
+		else if (key === 'gear' && field !== slot.neck) setView(0);
 		feedback = '';
+		if (field === slot.shell && worn('coat') < 2) feedback = 'Choose a jacket, hoodie or vest to see the outer dye.';
+		if (field === slot.shirt && worn('coat') && worn('coat') !== 6) feedback = 'Your top is under the jacket. Take it off to see the top.';
 		show();
 	}
 
@@ -324,6 +384,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			show();
 			return false;
 		}
+		frames = [];
 		saving = queued = true;
 		feedback = '';
 		timer = window.setTimeout(() => {
@@ -388,12 +449,27 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	panel.addEventListener('click', event => {
 		const button = event.target instanceof Element ? event.target.closest('button') : null;
 		if (!button || button.disabled) return;
-		const { value, preset, op } = button.dataset;
-		if (value !== undefined) {
+		const { value, preset, op, jump, figure } = button.dataset;
+		if (jump) {
+			const region = by(`[data-group="${jump}"]`);
+			const scroll = by('.vr-scroll');
+			scroll.scrollTop += region.getBoundingClientRect().top - scroll.getBoundingClientRect().top - button.parentElement!.offsetHeight;
+			setView(jump === 'footwear' ? -1 : ['face','groom'].includes(jump) ? 1 : 0);
+			return;
+		}
+		if ((figure || op === 'neutral') && !saving) {
+			const profile = profiles[figure || 'Default'];
+			selected.look = choose(selected.look, feature.build, profile.build);
+			selected.physique = profile.physique;
+			feedback = '';
+			setView(0);
+			show();
+		} else if (value !== undefined) {
 			const key = button.closest<HTMLElement>('[data-field]')!.dataset.field!;
 			edit(all[key], Number(value));
 		} else if (preset && !saving) {
-			selected.gear = samples[preset];
+			selected.gear = choose(samples[preset], catalog.hairBank, read(selected.gear, catalog.hairBank));
+			setView(0);
 			feedback = '';
 			show();
 		} else switch (op) {
@@ -402,9 +478,13 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			case 'cancel': cancel(); break;
 			case 'save': submit(); break;
 			case 'reset': reset(); break;
+			case 'front': setView(0); angle = 0; break;
+			case 'side': setView(0); angle = -Math.PI / 2; break;
+			case 'back': setView(0); angle = Math.PI; break;
 			case 'left': angle -= Math.PI / 4; break;
 			case 'right': angle += Math.PI / 4; break;
-			case 'zoom': setView(target ? 0 : 1); break;
+			case 'zoom': setView(target === 1 ? 0 : 1); break;
+			case 'boots': setView(target === -1 ? 0 : -1); break;
 			case 'strike': {
 				setView(0);
 				hit = performance.now() - hitAt < 950 ? hit % 3 + 1 : 1;
@@ -422,6 +502,9 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 				break;
 			}
 			case 'randomize':
+				selected.physique = catalog.physique.reduce((word, f) =>
+					sculpt(word, f, Math.floor(Math.random() * 13) - 6), 0);
+				selected.gear = choose(selected.gear, catalog.hairBank, Math.floor(Math.random() * 2));
 				selected.look = catalog.features.reduce((word, f) =>
 					choose(word, f, Math.floor(Math.random() * (f.ranks.length || f.mask + 1))), 0);
 				if (read(selected.look, feature.frame)) selected.look = choose(selected.look, feature.beard, 0);
@@ -478,17 +561,21 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		 * arena's Quick Equip). False when it cannot be asked for now. */
 		equip(gear: number, done: string): boolean {
 			if (!current || saving || panel.open || blocked()) return false;
-			selected = { look: current.look, gear };
+			selected = { look: current.look, gear, physique: current.physique };
 			show();
 			if (!submit()) return false;
 			equipped = done;
 			return true;
 		},
 		take(now: number) {
-			if (!saving || (!queued && now - sentAt < 1300)) return;
-			queued = false;
-			sentAt = now;
-			return wardrobeFrame(selected, true);
+			if (!saving) return;
+			if (!frames.length) {
+				if (!queued && now - sentAt < 1300) return;
+				queued = false;
+				sentAt = now;
+				frames = fittingFrames(selected, true);
+			}
+			return frames.shift();
 		},
 		draw(elapsed: number) {
 			// A session menu or a renderer recovery can overlap the first
@@ -507,7 +594,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 				fitting.draw(
 					selected.look, selected.gear, angle, zoom, action, elapsed,
 					Number(light.value), Number(sample.value),
-					live?.condition ?? 0, live?.wear ?? 0, live?.gear ?? 0
+					live?.condition ?? 0, live?.wear ?? 0, live?.gear ?? 0, selected.physique
 				);
 				if (action >= 1 && action <= 3) action = 0;
 				loading.hidden = true;

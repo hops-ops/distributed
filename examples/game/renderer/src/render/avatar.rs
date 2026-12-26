@@ -15,6 +15,7 @@ use game_sim::{
 use std::f64::consts::{FRAC_PI_2, TAU};
 mod dynamics;
 mod package;
+mod patterns;
 mod trail;
 mod travel;
 
@@ -66,13 +67,13 @@ impl Programs {
     }
 }
 
-pub(super) struct Models([AnimatedGltf; 2]);
+pub(super) struct Models([AnimatedGltf; 2], [patterns::Patterns; 2]);
 
 impl Models {
     pub fn load(kael: &[u8], lyra: &[u8]) -> Result<Self, String> {
         // The color atlases use JPEG. Normal and packed data stay lossless.
         distributed_game_three::three_rs_wasm::material::install_image_codecs();
-        Ok(Self([decode(kael)?, decode(lyra)?]))
+        Ok(Self([decode(kael)?, decode(lyra)?], Default::default()))
     }
 
     pub fn spawn(
@@ -163,6 +164,7 @@ impl Models {
             model,
             grip,
             outfit: None,
+            patterns: self.1[index].clone(),
             flight: 0.,
             lean: 0.,
             meshes: instance.meshes,
@@ -275,6 +277,7 @@ pub(super) struct Avatar {
     model: Object3D,
     grip: Vec<(Object3D, Quaternion)>,
     outfit: Option<Outfit>,
+    patterns: patterns::Patterns,
     pub(super) flight: f64,
     lean: f64,
     twist: crate::twist::Rig,
@@ -319,13 +322,23 @@ impl Avatar {
         for &id in &self.meshes {
             let node = scene.get_mut(id).map_err(error)?;
             node.visible = outfit.visible(&node.name);
+            if !node.visible {
+                continue;
+            }
             if let NodeKind::Mesh(mesh) = &mut node.kind {
+                self.patterns.fit(
+                    &node.name,
+                    &mut mesh.geometry,
+                    &mut node.morph_weights,
+                    self.index,
+                    outfit.physique,
+                )?;
                 let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
                 if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
                     properties.color = skin;
                 }
                 properties.vertex_uniforms[6] = outfit.pigment(&node.name);
-                properties.vertex_uniforms[7][0] = crate::wardrobe::surface(&node.name);
+                properties.vertex_uniforms[7][0] = outfit.fabric(&node.name);
                 properties.vertex_uniforms[7][1] = f32::from(outfit.close);
                 let channel = |shift: u32| ((target >> shift) & 255) as f32 / 255.;
                 let style = match node.name.as_str() {
@@ -333,7 +346,14 @@ impl Avatar {
                     "Side_part" | "Flyaways_2" => 2.,
                     "Ponytail" | "Flyaways_4" => 4.,
                     "Mohawk" | "Flyaways_5" => 5.,
-                    "Face" => vesper::HAIR.read(outfit.look) as f32,
+                    "Face" | "Roots" => outfit.kit.haircut(outfit.look) as f32,
+                    n if n.starts_with("Groom_") || n.starts_with("Flyaways_") => {
+                        outfit.kit.haircut(outfit.look) as f32
+                    }
+                    n if n.starts_with("Trousers") || n.starts_with("legs_") => {
+                        outfit.kit.get(vesper::LEGS) as f32
+                    }
+                    n if n.starts_with("coat_") => outfit.kit.get(vesper::COAT) as f32,
                     "Training_shorts" | "Brows" => 1.,
                     _ => 0.,
                 };
@@ -385,6 +405,7 @@ impl Avatar {
                 .look
                 .unwrap_or_else(|| vesper::starter(if self.index == 0 { "Kael" } else { "Lyra" })),
             kit: Kit(entity.gear.unwrap_or(vesper::EVERYDAY)),
+            physique: entity.physique,
             close: camera_distance
                 < if self.outfit.is_some_and(|o| o.close) {
                     10.
@@ -528,7 +549,7 @@ impl Avatar {
             ),
             wind: wind * gust,
             impact: super::Vector3::new(0.81 * side, 0.1, 0.59 * forward),
-            style: vesper::HAIR.read(outfit.look),
+            style: outfit.kit.haircut(outfit.look),
             enabled: !reduced && outfit.close,
             held: entity.held,
             wet: wet.into(),
@@ -540,7 +561,7 @@ impl Avatar {
             input,
             pose[3][0],
             dt,
-            outfit.kit.has(vesper::NECK).then_some(clock),
+            (outfit.kit.get(vesper::NECK) == 1).then_some(clock),
         )?;
         let time = if input.enabled { clock as f32 } else { 0. };
         for &id in &self.meshes {
@@ -549,7 +570,9 @@ impl Avatar {
                 continue;
             }
             let count = mesh.morph_weights.len();
-            if count == 14 || count == 2 {
+            if count == 14
+                || (count == 2 && matches!(mesh.name.as_str(), "Mouth" | "Beard" | "Face"))
+            {
                 mesh.morph_weights[count - 2] = outfit.amount(vesper::FACE);
                 mesh.morph_weights[count - 1] = outfit.amount(vesper::NOSE);
             }

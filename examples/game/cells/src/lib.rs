@@ -273,7 +273,7 @@ async fn read_crawler(cell: &AggregateCell<Crawler>) -> std::result::Result<Valu
     Ok(json!({
         "state": state.map(|c| json!({
             "name": c.name, "xp": c.xp, "kills": c.kills, "level": c.level,
-            "revision": c.revision, "look": c.look, "gear": c.gear,
+            "revision": c.revision, "look": c.look, "gear": c.gear, "physique": c.physique,
             "marked_ms":c.marked_ms, "marks":c.marks, "cloth":c.cloth, "armor":c.armor, "pieces": c.pieces,
             "wear_version":c.wear_version,
             "version": c.version(),

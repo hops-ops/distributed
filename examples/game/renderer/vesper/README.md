@@ -2,16 +2,16 @@
 
 These self-contained gameplay models use metres, +Y up, +Z forward and a
 ground plane at Y = 0. Each GLB has one 88-joint skin, 15 attachment nodes,
-12 animated facial controls and two additive rest-shape controls. All seven
-scenes share the rig. A GLB viewer opens Everyday. Other example scenes are
-Training, Ponytail, Mohawk, Foundation, Trail and Sentinel. Each file embeds `Idle`, `Walk`,
+12 animated facial controls and two additive rest-shape controls. All 24 scenes
+share the rig. A GLB viewer opens Everyday. Other examples include
+Training, Sentinel, Rider and Vanguard. Each file embeds `Idle`, `Walk`,
 `Combo`, `Flight` and `Slash`. The sword follows the right hand and the
 shield is fitted to the left forearm.
 
 | File | Everyday triangles | Sentinel triangles | All meshes in file | Bytes |
 | --- | ---: | ---: | ---: | ---: |
-| `kael.glb` | 66,856 | 85,394 | 217,103 triangles | 19,895,660 |
-| `lyra.glb` | 74,808 | 82,990 | 217,107 triangles | 19,914,068 |
+| `kael.glb` | 66,856 | 85,394 | 502,961 triangles | 33,004,404 |
+| `lyra.glb` | 74,808 | 82,990 | 508,088 triangles | 33,583,584 |
 
 ## Loading in WebGPU
 
@@ -19,7 +19,7 @@ The build [packs both complete GLBs](bundle.mjs) in order into a single
 Zstandard frame, `vesper-v1.zst`. It verifies the decompressed bytes before
 publishing to the local build directories. Serve this file as binary data
 without applying a Zstandard HTTP content encoding. The browser downloads
-about 19.1 MB once per page. The ordinary GLBs remain available individually
+about 34.3 MB once per page. The ordinary GLBs remain available individually
 for asset tools and as a recovery path.
 
 The [loader](../src/render/avatar/package.rs) yields between decompression
@@ -100,30 +100,32 @@ Swimming, diving and rowing retain their own movement rules.
 ## Data and layering
 
 - The [portable Rust catalog](../../server/vesper/src/lib.rs) defines the
-  v1 bit layout. A `u32` look holds body, height, build, skin, jaw, nose,
-  eyes, haircut, facial hair, hair color and two clothing dyes. A `u16`
-  outfit holds eleven slots with 4,608 valid combinations per body after
-  all unlocks. The renderer exports these descriptors to the editor. Keep
-  choice indices stable when extending the catalog. The low two haircut
-  bits are unchanged. The high haircut bit uses bit 31 of the look word,
-  enabling Ponytail and Mohawk. Codes 6 and 7 remain invalid. Preserve
-  all 32 bits as an unsigned word in JavaScript.
+  fields exported to the editor. The original `u32` look keeps its bit
+  layout. The `u32` outfit now has thirteen slots. Bit 13 selects a
+  second bank of haircuts, giving sixteen styles in all. An additional
+  `u32` holds eight signed four-bit body adjustments. Zero preserves the
+  rest shape of older saves. Keep choice indices stable across catalog
+  changes and preserve all 32 bits of each word in JavaScript.
 - [The baker](wardrobe.mjs) fits pieces on a common rest shape and
   splits the body and tunic lining at triangle boundaries. Region masks
   let opaque layers hide covered triangles without changing the equipped
   items. The sports top and shorts-style underwear provide base coverage.
   Jeans have a tucked variant for steel boots. Height and build scale the
   rig and all clothing together. Reach and collision stay identical.
-- [The input codec](../../server/sim/src/mobpit.rs) uses an exclusive
-  16-byte input frame with `BED_TWO | NO_COMP`, optional `EXPLORE`, and
-  zero seed. Two nonnegative 7-bit axes carry gear. The shot and delay
-  words carry the low and high halves of look. Both prediction and the
-  authority strip the edit payload before movement, combat and gardening.
+- [The input codec](../../server/sim/src/mobpit.rs) carries a full
+  fitting in two consecutive 16-byte frames. The first sends look and
+  gear, the second a matching tag and the body adjustments. Both use
+  `BED_ONE | BED_TWO | NO_COMP | DIVE` with optional `EXPLORE`. The
+  second adds `AIM`. Reserving `DIVE` keeps even a zero-valued fitting
+  separate from arena readiness. An older, single-frame clothes change
+  uses `BED_TWO | NO_COMP` and leaves body adjustments untouched.
+  Prediction and authority strip the payload before any gameplay action.
 - [The room](../../server/rooms/src/zone/wardrobe.rs) and [the player
   cell](../../server/crawler/src/lib.rs) each check earned choices.
   `crawler.save_character` uses the ticket principal and a character
   revision independent of XP. A successful change stores a private
-  `crawler.character_saved` event. The owner receives rank and revision.
+  `crawler.figure_saved` event. Older `crawler.character_saved` events
+  still replay. The owner receives rank and revision.
   Peers receive the confirmed appearance and visible equipment. A door
   ticket can carry a pending edit across rooms. A retry against the old
   revision returns the latest choices. Rebuilding scores reads kill

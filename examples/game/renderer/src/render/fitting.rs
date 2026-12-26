@@ -216,6 +216,7 @@ impl FittingRoom {
         condition: u32,
         wear: u32,
         equipped: u32,
+        physique: u32,
     ) -> Result<(), JsValue> {
         if !vesper::allowed(look, gear, u16::MAX) || !angle.is_finite() || !zoom.is_finite() {
             return Err(js("Invalid fitting"));
@@ -226,6 +227,7 @@ impl FittingRoom {
         let stage = Outfit {
             look,
             kit: Kit(gear),
+            physique,
             stowed: false,
             close: true,
         };
@@ -244,6 +246,7 @@ impl FittingRoom {
             mine: true,
             look: Some(look),
             gear: Some(gear),
+            physique,
             combo: if swing > 0 { action } else { 0 },
             defense: u8::from(action == 4),
             swing,
@@ -306,6 +309,7 @@ impl FittingRoom {
                 |_, _| Some(0.),
             )
             .map_err(js)?;
+        let footwear = (-zoom).clamp(0., 1.);
         let zoom = zoom.clamp(0., 1.);
         let height = [1.82, 1.70][index] * stage.scale()[1];
         // Include the swept blade and a guard's outstretched elbow in
@@ -332,18 +336,21 @@ impl FittingRoom {
                 .vertex_uniforms[0] = [sky.into(), lift as f32, angle as f32, 0.];
         }
         let focus = height
-            * (0.475
+            * (0.475 - 0.39 * footwear
                 + 0.442 * zoom
                 + 0.077 * self.raised * (1. - zoom)
                 + lift * (0.063 + 0.046 * zoom));
         let width = if armed { 0.93 } else { 0.45 };
         let full_body = (4.62 + 0.91 * self.raised) * (width / aspect.max(0.1)).max(1.);
-        let portrait = if vesper::HAIR.read(look) == 5 {
-            1.1
-        } else {
-            0.98
+        let portrait = match stage.kit.haircut(look) {
+            7 | 14 => 1.19,
+            5 | 8 | 9 | 11 | 12 | 15 => 1.10,
+            _ => 0.98,
         };
-        let distance = (full_body * (1. - zoom) + portrait * zoom) * height / 1.8;
+        let boots = 1.09 * (1.04 / aspect.max(0.1)).max(1.);
+        let distance = (full_body * (1. - zoom - footwear) + portrait * zoom + boots * footwear)
+            * height
+            / 1.8;
         // A strike or recoil can move the head well outside a portrait
         // crop. Follow sustained motion and leave small idle gestures alone.
         let head = self.actors[index].focus(scene).map_err(js)?;
@@ -353,7 +360,7 @@ impl FittingRoom {
         let offset = self.tracking * zoom.powi(3);
         scene.get_mut(camera).map_err(js)?.position = Vector3::new(
             offset.x,
-            focus + offset.y + 0.20 - 0.16 * zoom,
+            focus + offset.y + 0.20 - 0.16 * zoom + 0.14 * footwear,
             distance + offset.z.max(0.),
         );
         scene

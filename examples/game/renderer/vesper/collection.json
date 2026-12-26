@@ -1,0 +1,40 @@
+{
+	"hair": ["Swept","Braided","Bob","Shaved","Ponytail","Mohawk","Fade","Afro","Quiff","Curls","Fringe","Twin tails","Locs","Plaits","Space buns","Spikes"],
+	"items": {
+		"sword": ["Main hand","Fists","Longsword","Saber","Battle axe","War hammer","Mace"],
+		"shield": ["Off hand","Free","Round shield","Kite shield","Buckler"],
+		"base": ["Base layer","Boxers","Skyweave boxers"],
+		"shirt": ["Top","Sport top","T-shirt","Tank","Thermal","Polo","Emblem tee"],
+		"legs": ["Legs","Base","Shorts","Jeans","Leather pants","Cargo pants","Joggers","Board shorts"],
+		"feet": ["Footwear","Barefoot","Sneakers","Steel boots","High-tops","Skate shoes","Work boots","Moto boots","Hikers"],
+		"coat": ["Outerwear","Off","Ranger tunic","Biker jacket","Bomber","Denim jacket","Hoodie","Leather vest"],
+		"neck": ["Neck","Off","Crimson cowl","Pendant","Gaiter"],
+		"waist": ["Waist","Off","Utility belt","Studded belt","Pouches"],
+		"shoulders": ["Shoulders","Off","Steel harness","Gladiator","Plated pads"],
+		"arms": ["Forearms","Off","Steel bracers","Hide wraps","Wrist guard"],
+		"glasses": ["Eyewear","Off","Aviators","Round frames","Visor"],
+		"shell": ["Outer dye"]
+	},
+	"sets": [
+		["Everyday",0,{"shirt":1,"legs":2,"feet":1}],
+		["Training",2,{"shirt":1,"legs":1,"feet":1}],
+		["Base layers",1,{}],
+		["Rider",8,{"shirt":1,"legs":3,"feet":6,"coat":2,"waist":2,"glasses":1}],
+		["Varsity",7,{"shirt":5,"legs":2,"feet":3,"coat":3,"shell":2}],
+		["Skater",9,{"shirt":5,"legs":1,"feet":4,"glasses":2}],
+		["Trailhead",13,{"shirt":3,"legs":4,"feet":7,"coat":4,"shell":1,"waist":3}],
+		["Street",12,{"shirt":1,"legs":5,"feet":3,"coat":5,"shell":3}],
+		["Lifeguard",11,{"shirt":2,"legs":6,"feet":1,"glasses":1,"neck":2}],
+		["Courtside",6,{"shirt":4,"legs":1,"feet":4}],
+		["Mechanic",14,{"shirt":3,"legs":4,"feet":5}],
+		["Roadie",10,{"shirt":5,"legs":3,"feet":6,"coat":6,"shell":4,"neck":2,"waist":2}],
+		["Runner",4,{"shirt":2,"legs":5,"feet":1,"arms":0}],
+		["After hours",8,{"shirt":4,"legs":3,"feet":4,"neck":2,"glasses":2}],
+		["Workshop",3,{"shirt":3,"coat":6,"feet":5,"legs":2,"shell":7}],
+		["Ranger",1,{"shirt":1,"feet":2,"coat":1,"shoulders":1,"arms":1,"waist":1,"neck":1,"sword":1,"shield":1,"base":1}],
+		["Corsair",4,{"shirt":4,"legs":3,"feet":5,"coat":6,"waist":3,"arms":2,"shoulders":2,"sword":2,"shield":3,"shell":7}],
+		["Raider",5,{"shirt":2,"legs":4,"feet":6,"neck":3,"sword":3,"shield":2,"arms":2,"waist":2}],
+		["Vanguard",15,{"shirt":3,"legs":5,"feet":2,"coat":2,"shell":5,"glasses":3,"shoulders":3,"arms":3,"sword":4,"shield":2,"base":1}],
+		["Warden",3,{"shirt":4,"legs":3,"feet":7,"coat":4,"shell":6,"neck":3,"shoulders":2,"arms":3,"sword":5,"shield":3,"waist":1}]
+	]
+}

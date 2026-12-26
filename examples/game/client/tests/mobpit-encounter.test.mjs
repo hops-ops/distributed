@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ARENA, BUTTON, RUN_PHASES } from '#mobpit';
 import { rarity, readyFrame, runLines, summary } from '../src/mobpit/encounter.ts';
-import { choose, itemIndex, itemName, read, unowned, wardrobeFrame, wearing } from '../src/mobpit/outfit.ts';
+import { choose, fittingFrames, itemIndex, itemName, read, unowned, wardrobeFrame, wearing } from '../src/mobpit/outfit.ts';
 
 // The wardrobe slots as the renderer's catalog lays them out. Only the keys
 // and the choice counts matter here.
@@ -33,7 +33,10 @@ test('a ready frame is its own exclusive command', () => {
 	assert.equal(frame.buttons, BUTTON.bedOne | BUTTON.bedTwo | BUTTON.noComp);
 	assert.equal(readyFrame(true).buttons, frame.buttons | BUTTON.explore);
 	assert.deepEqual([frame.mx, frame.my, frame.shot, frame.delayMs], [0, 0, 0, 0]);
-	assert.notEqual(frame.buttons & ~BUTTON.explore, wardrobeFrame({ look: 0, gear: 0 }, false).buttons);
+	const blank = { look: 0, gear: 0, physique: 0 };
+	for (const command of [wardrobeFrame(blank, false), ...fittingFrames(blank, false)]) {
+		assert.notEqual(frame.buttons, command.buttons);
+	}
 });
 
 test('the end-of-run card reports what the room counted', () => {

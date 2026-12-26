@@ -1,6 +1,7 @@
 // Regenerate the bundled models using the external Vesper studio's dependencies.
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -11,8 +12,9 @@ const require = createRequire(resolve(root, 'package.json'));
 const { chromium } = require('playwright');
 const validator = require('gltf-validator');
 const { createServer } = await import(pathToFileURL(require.resolve('vite')));
+const collection = JSON.parse(await readFile(new URL('collection.json',import.meta.url)));
 const bakers = new Map(
-	['wardrobe', 'complexion', 'fibre', 'textiles', 'occlusion'].map((name) => [
+	['wardrobe', 'complexion', 'fibre', 'textiles', 'occlusion', 'haircuts', 'patterns', 'proportions', 'streetwear', 'footwear', 'equipment'].map((name) => [
 		resolve(root, name + '.mjs'),
 		new URL(name + '.mjs', import.meta.url)
 	])
@@ -22,6 +24,14 @@ const server = await createServer({
 	plugins: [
 		{
 			name: 'vesper-wardrobe',
+			// Expose the studio's rest-pose measuring and construction helpers
+			// to the offline fitters without editing the studio checkout.
+			transform(code,id){
+				if(id===resolve(root,'src/wardrobe.js'))return code+'\nexport { draft, tailor };';
+				if(id===resolve(root,'src/tee.js'))return code+'\nexport { drape, waistline, bindings };';
+				if(id===resolve(root,'src/denim.js'))return code+'\nexport { sections, last };';
+				if(id===resolve(root,'src/arms.js'))return code+'\nexport { forge };';
+			},
 			resolveId(id) {
 				const path = resolve(root, id.replace(/^\//, ''));
 				if (bakers.has(path)) return path;
@@ -36,78 +46,113 @@ const server = await createServer({
 });
 const browser = await chromium.launch({ headless: true });
 
-// Canvas encoders finish asynchronously. Repack the trailing image views
-// in material order, keeping one copy of identical encoded texture data.
-function packImages(doc, chunk) {
-	const first = doc.bufferViews.length - doc.images.length;
-	const views = doc.bufferViews.slice(first);
-	const offset = views[0].byteOffset;
-	const binary = chunk.subarray(8);
-	const images = [];
-	assert.ok(doc.accessors.every((item) => item.bufferView < first));
-	assert.equal(new Set(doc.images.map((i) => i.bufferView)).size, views.length);
-	doc.bufferViews.length = first;
-	let size = offset;
-	for (const image of doc.images) {
-		const view = views[image.bufferView - first];
-		assert.ok(view && view.byteOffset >= offset && view.byteLength % 4 === 0);
-		const data = binary.subarray(view.byteOffset, view.byteOffset + view.byteLength);
-		const existing = images.findIndex((bytes) => bytes.equals(data));
-		if (existing >= 0) {
-			image.bufferView = first + existing;
-			continue;
+// Image encoders finish asynchronously. Always visit embedded images in
+// material order. Share identical buffer views, including the rigid weights,
+// seam UVs and topology reused by multiple garments, without quantizing paths.
+function packImages(doc,chunk){
+	const views=doc.bufferViews;
+	const binary=chunk.subarray(8);
+	const entries=new Map(),output=[],buffers=[];
+	const remap=new Map();
+	let size=0;
+	function use(index) {
+		if(remap.has(index))return remap.get(index);
+		const view=views[index];
+		const start=view.byteOffset??0;
+		const data=binary.subarray(start,start+view.byteLength);
+		assert.equal(data.length,view.byteLength);
+		const key=[view.target,view.byteStride,createHash('sha256').update(data).digest('hex')].join('/');
+		if(!entries.has(key)){
+			entries.set(key,output.length);
+			output.push({...view,byteOffset:size});
+			size+=data.length;
+			buffers.push(data);
+			if(size%4){const pad=4-size%4;buffers.push(Buffer.alloc(pad));size+=pad;}
 		}
-		image.bufferView = doc.bufferViews.length;
-		doc.bufferViews.push({ ...view, byteOffset: size });
-		images.push(data);
-		size += data.byteLength;
+		const id=entries.get(key);
+		remap.set(index,id);
+		return id;
 	}
-	doc.buffers[0].byteLength = size;
-	const header = Buffer.from(chunk.subarray(0, 8));
+	for(const accessor of doc.accessors) {
+		assert.equal(accessor.sparse,undefined);
+		accessor.bufferView=use(accessor.bufferView);
+	}
+	for(const image of doc.images)image.bufferView=use(image.bufferView);
+	assert.equal(remap.size,views.length);
+	doc.bufferViews=output;
+	doc.buffers[0].byteLength=size;
+	const header=Buffer.from(chunk.subarray(0,8));
 	header.writeUInt32LE(size);
-	return Buffer.concat([header, binary.subarray(0, offset), ...images]);
+	return Buffer.concat([header,...buffers]);
+}
+// The portable scenes mirror Outfit::visible. All variants share the rig,
+// clips and buffers. No game code is required to select a look in a GLB viewer.
+function matches(s, name, label, hair, gear) {
+	const { shirt=0, legs=0, feet=0, coat=0 }=gear;
+	const ranger=coat===1, sleeve=coat>=2 && coat<=5, tall=feet===2||feet===6;
+	const top=ranger ? -1 : coat===5 ? 1 : shirt;
+	const tee=top>0,mid=[3,5,7].includes(feet);
+	const coverage=Number(tee||top===2) | ([1,6].includes(legs)?2:legs?4:0) | (tall?16:feet?8:0);
+	const [slot,id]=s.split('_');
+	if(['Face','Mouth','Eyes','Brows','Brow_strands','Lash'].includes(s))return true;
+	if(s==='Beard')return name==='Kael'||label==='Trail';
+	if(slot==='Body'||slot==='Underlayer')return (slot==='Underlayer')===ranger && (Number(id)&coverage)===0;
+	if(slot==='Groom'||slot==='Flyaways'||slot==='Hairline')return hair===Number(id)||hair===4&&id==='1';
+	if(s==='Roots')return hair>=6;
+	if(s==='Windswept')return hair===0;
+	if(s==='Plait_cuff'||s==='Braided_knot')return hair===1||hair===4;
+	if(s==='Side_part')return hair===2;
+	if(s==='Ponytail')return hair===4;
+	if(s==='Mohawk')return hair===5;
+	if(s==='Toes')return !ranger&&!feet;
+	if(s==='Sports_top')return top===0;
+	if(s==='Crew neck T-shirt')return tee && !coat && ![2,3].includes(top);
+	if(s==='Thermal_Knit')return top===3 && coat===6;
+	if(s.endsWith('_Knit'))return !coat && Number(id)===top;
+	if(slot==='Liner')return tee && coat>=2 && coat!==5;
+	if(slot==='VestSleeve')return tee && ![2,3].includes(top)&& coat===6;
+	if(s==='Boxers')return !ranger&&!legs;
+	if(s==='Training_shorts')return legs===1||legs===6;
+	if(s==='Tucked_jeans')return legs===2&&tall;
+	if(s==='Ankle_jeans')return legs===2&&mid;
+	if(s.startsWith('Jeans'))return legs===2&&!tall&&!mid;
+	if(slot==='Trousers')return legs>=3&&legs<=5 && s.includes('_tucked')===tall && s.includes('_ankle')===mid;
+	if(s.startsWith('Sneakers'))return feet===1;
+	const legacy={Tunic:'coat',Blade:'sword',Shield:'shield',Scarf:'neck',Belt:'waist',Harness:'shoulders',Pauldron:'shoulders',Vambraces:'arms'};
+	if(legacy[slot])return gear[legacy[slot]]===1;
+	if(slot==='Greaves'||slot==='Boots')return feet===2;
+	if(slot==='shirt' && (ranger||coat===5||sleeve&&s.includes('_Sleeve')||coat&&s.includes('_Front')))return false;
+	if(s.includes('_Hem') && (tall||mid))return false;
+	return gear[slot]===Number(id);
 }
 
-// Each glTF scene is a complete, wearable example. They reference the same
-// nodes. A normal GLB viewer opens Everyday. The game imports their union.
 function outfitScenes(bytes, name) {
 	const end = 20 + bytes.readUInt32LE(12);
 	const doc = JSON.parse(bytes.subarray(20, end));
 	const original = doc.scenes[0];
-	const everyday = Number(name === 'Lyra');
-	const scene = (label, hair, coverage, parts, coat = false) => ({
-		name: label,
-		nodes: original.nodes.filter((index) => {
-			const n = doc.nodes[index];
-			if (n.mesh === undefined) return true;
-			const s = n.name;
-			if (['Face', 'Mouth', 'Eyes', 'Brows', 'Lash', 'Brow_strands'].includes(s)) return true;
-			if (s === 'Beard') return name === 'Kael' || label === 'Trail';
-			const scalp = hair === 4 ? 1 : hair;
-			if (s.startsWith('Hairline_')) return s === 'Hairline_' + scalp;
-			if (s.startsWith('Flyaways_')) return s === 'Flyaways_' + hair || s === 'Flyaways_' + scalp;
-			if (s === ['Windswept', 'Braided_knot', 'Side_part'][scalp] || (scalp === 1 && s === 'Plait_cuff'))
-				return true;
-			if (s.startsWith(coat ? 'Underlayer_' : 'Body_')) return !(Number(s.split('_')[1]) & coverage);
-			return parts.test(s);
+	const scene = (label,hair,gear) => ({
+		name:label,extras:{fitting:{gear,hair,beard:name==="Kael"||label==="Trail"}},
+		nodes:original.nodes.filter(index=>{
+			const n=doc.nodes[index];
+			return n.mesh===undefined||matches(n.name,name,label,hair,gear);
 		})
 	});
-	doc.scenes = [
-		{ ...scene('Everyday', everyday, 1 | 4 | 8, /^(Crew neck|Jeans|Sneakers)/), extras: original.extras },
-		scene('Training', 2, 2 | 8, /^(Sports_top|Training_shorts|Sneakers)/),
-		scene('Ponytail', 4, 1 | 2 | 8, /^(Ponytail|Crew neck|Training_shorts|Sneakers)/),
-		scene('Mohawk', 5, 1 | 4 | 8, /^(Mohawk|Crew neck|Jeans|Sneakers)/),
-		scene('Foundation', 1, 0, /^(Sports_top|Boxers|Toes)/),
-		scene('Trail', 0, 0, /^(Tunic_|Scarf_|Belt_)/, true),
-		scene(
-			'Sentinel',
-			1,
-			4 | 16,
-			/^(Tunic_|Harness_|Belt_|Scarf_|Vambraces_|Greaves_|Boots_|Pauldron_|Blade_|Shield_|Tucked_jeans)/,
-			true
-		)
+	const sets=collection.sets;
+	doc.scenes=[
+		scene('Everyday',Number(name==='Lyra'),sets[0][2]),
+		scene('Training',2,{legs:1,feet:1}),
+		scene('Ponytail',4,sets[1][2]),
+		scene('Mohawk',5,sets[0][2]),
+		scene('Foundation',1,{}),
+		scene('Trail',0,{coat:1,neck:1,waist:1}),
+		scene('Sentinel',1,{...sets.find(([label])=>label==='Ranger')[2],legs:2}),
+
+		...sets.slice(3).map(args=>scene(...args)),
 	];
-	assert.deepEqual(new Set(doc.scenes.flatMap((s) => s.nodes)), new Set(original.nodes));
+	Object.assign(doc.scenes[0].extras,original.extras);
+	const used=new Set(doc.scenes.flatMap(s=>s.nodes));
+	const missing=original.nodes.filter(i=>!used.has(i)).map(i=>doc.nodes[i].name);
+	assert.deepEqual(missing,[],'Unreachable pieces: '+missing.join(', '));
 	const tail = packImages(doc, bytes.subarray(end));
 	const json = Buffer.from(JSON.stringify(doc));
 	const length = (json.length + 3) & ~3;
@@ -143,7 +188,7 @@ try {
 				geometry.setAttribute(
 					'color',
 					new Attribute(
-						Uint8Array.from(color.array, (x) => Math.round(x * 255)),
+						Uint8Array.from(color.array, (x) => Math.max(0, Math.min(255, Math.round(x * 255)))),
 						3,
 						true
 					)
@@ -156,7 +201,8 @@ try {
 				}
 				const joints = Uint8Array.from(skinIndex.array, (id, i) => (weights[i] ? id : 0));
 				geometry.setAttribute('skinIndex', new Attribute(joints, 4));
-				geometry.setAttribute('skinWeight', new Attribute(weights, 4, true));
+				const packed = weights.every(w=>w===0||w===65535)?Uint8Array.from(weights,w=>w?255:0):weights;
+				geometry.setAttribute('skinWeight', new Attribute(packed, 4, true));
 			}
 			const bytes = await exportGLB(ctx);
 			ctx.dispose();
@@ -183,7 +229,8 @@ try {
 		assert.ok('TEXCOORD_2' in face.attributes);
 		assert.equal(doc.materials[face.material].occlusionTexture.strength, 0);
 		assert.equal(part('Beard').targets.length, face.targets.length);
-		for (const style of [0, 1, 2, 4, 5]) {
+		for (const style of collection.hair.keys()) {
+			if (style === 3) continue;
 			const fringe = part(`Flyaways_${style}`);
 			assert.equal(doc.materials[fringe.material].alphaMode, 'MASK');
 			assert.ok('TEXCOORD_0' in fringe.attributes);

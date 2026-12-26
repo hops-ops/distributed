@@ -106,6 +106,15 @@ pub struct PitInput {
     pub delay_ms: u16,
 }
 
+/// A legacy fitting is complete on its own. A full fitting uses two
+/// consecutive stationary inputs. It is committed once or not at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fitting {
+    Clothes { look: u32, gear: u32 },
+    Begin { look: u32, gear: u32 },
+    Finish { tag: u32, physique: u32 },
+}
+
 impl PitInput {
     /// One exclusive command inside the existing 16-byte frame. No movement,
     /// shot, aim, guard, interaction or planting can share it. Two positive
@@ -113,10 +122,34 @@ impl PitInput {
     /// use the otherwise idle aim channels. The fractions survive the
     /// 16-bit wire quantizer with ample margin. Old frames send zeros.
     pub fn wardrobe(self) -> Option<(u32, u32)> {
-        if self.buttons & !Self::EXPLORE != Self::BED_TWO | Self::NO_COMP
-            || self.mx < 0
-            || self.my < 0
-        {
+        if self.buttons & !Self::EXPLORE != Self::BED_TWO | Self::NO_COMP {
+            return None;
+        }
+        self.fitting_words()
+    }
+
+    pub fn fitting(self) -> Option<Fitting> {
+        let mask = self.buttons & !Self::EXPLORE;
+        // Both beds and NO_COMP without DIVE are already arena readiness.
+        // Reserve DIVE in both halves of a fitting, even for all-zero gear.
+        let start = Self::BED_TWO | Self::BED_ONE | Self::NO_COMP | Self::DIVE;
+        if mask == start || mask == start | Self::AIM {
+            let (a, b) = self.fitting_words()?;
+            return Some(if mask == start {
+                Fitting::Begin { look: a, gear: b }
+            } else {
+                Fitting::Finish {
+                    tag: a,
+                    physique: b,
+                }
+            });
+        }
+        self.wardrobe()
+            .map(|(look, gear)| Fitting::Clothes { look, gear })
+    }
+
+    fn fitting_words(self) -> Option<(u32, u32)> {
+        if self.mx < 0 || self.my < 0 {
             return None;
         }
         fn channel(value: f32) -> Option<u32> {
@@ -141,7 +174,7 @@ impl PitInput {
 
     /// Strip the fitting payload before any movement or game action reads it.
     pub fn controls(self) -> Self {
-        if self.wardrobe().is_some() || self.ready() {
+        if self.fitting().is_some() || self.ready() {
             Self {
                 buttons: self.buttons & Self::EXPLORE,
                 ..Self::default()
@@ -3200,6 +3233,20 @@ mod tests {
         };
         let decoded = PitInput::from_payload(&ready.to_payload()).unwrap();
         assert!(decoded.ready());
+        let both = PitInput {
+            mx: 0,
+            my: 0,
+            ..decoded
+        };
+        assert!(both.ready() && both.fitting().is_none());
+        for phase in [0, PitInput::AIM] {
+            let part = PitInput {
+                buttons: both.buttons | PitInput::DIVE | phase,
+                ..both
+            };
+            assert!(!part.ready() && part.fitting().is_some());
+            assert_eq!(part.controls().buttons, PitInput::EXPLORE);
+        }
         assert!(!decoded.guard() && decoded.wardrobe().is_none() && decoded.sowing().is_none());
         assert_eq!(decoded.controls().buttons, PitInput::EXPLORE);
         assert_eq!(

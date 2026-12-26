@@ -87,9 +87,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         color*=vec3(1.+close*grainy)-vec3(.21,.37,.4)*freckle*close;
         // One channel per baked crown. Shaved skin sees the entire sky.
         if AO_MAP && style!=3. {
-            let vis=textureSample(ao_map,ao_sampler,s.uv);
-            let cut=select(select(style,1.,style==4.),3.,style==5.);
-            color*=vis[i32(cut)];
+            let group=i32(style)>>2u;
+            let tile=vec2(f32(group&1),f32(group>>1u));
+            let vis=textureSample(ao_map,ao_sampler,(s.uv+tile)*.5);
+            color*=vis[i32(style)&3];
         }
     } else if kind==3. {
         let p=s.uv1+s.uv2.x*vec2(.55,-.38);

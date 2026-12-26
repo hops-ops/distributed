@@ -18,17 +18,25 @@ const ACCENT: [u32; 8] = [
     0x394d68, 0x2e2d33, 0x725746, 0x455e46, 0x65547b, 0x326b70, 0x8f5150, 0x74849c,
 ];
 
+const SHELL_COLORS: [u32; 8] = [
+    0x292930, 0x44618a, 0x9b3332, 0x2c5952, 0xb7814e, 0x594271, 0xded8c7, 0x693827,
+];
+
 pub fn catalog() -> String {
+    let collection: serde_json::Value =
+        serde_json::from_str(include_str!("../vesper/collection.json")).expect("Vesper catalog");
     serde_json::json!({
-        "version":1, "features": FEATURES, "slots": &SLOTS[..11], "everyday": EVERYDAY,
+        "version":2, "features": FEATURES, "slots": SLOTS, "everyday": EVERYDAY,
+        "hairBank": HAIR_BANK, "physique":PHYSIQUE, "collection": collection,
         "starters":[starter("Kael"), starter("Lyra")],
-        "colors": { "skin": SKINS, "hairColor": HAIR_COLORS, "eyes": IRIS, "dye": COTTON, "trim": ACCENT }
+        "colors": { "skin": SKINS, "hairColor": HAIR_COLORS, "eyes": IRIS, "dye": COTTON, "trim": ACCENT, "shell": SHELL_COLORS }
     }).to_string()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Outfit {
     pub look: u32,
+    pub physique: u32,
     pub kit: Kit,
     pub stowed: bool,
     pub close: bool,
@@ -42,17 +50,20 @@ pub fn surface(name: &str) -> f32 {
         "Eyes" => 2.,
         "Toes" => 3.,
         _ if name.starts_with("Body_") => 3.,
+        _ if name.starts_with("Groom_") || name == "Roots" => 4.,
         "Windswept" | "Side_part" | "Braided_knot" | "Mohawk" | "Ponytail" => 4.,
         _ if name.starts_with("Flyaways_") => 5.,
         "Beard" | "Brow_strands" | "Brows" | "Beard_strands" => 6.,
         _ if name.starts_with("Hairline_") => 7.,
         "Crew neck T-shirt" => 8.,
-        "Tucked_jeans" => 9.,
+        _ if name.ends_with("_Knit") => 8.,
+        "Tucked_jeans" | "Ankle_jeans" => 9.,
         _ if name.starts_with("Jeans") => 9.,
         "Scarf_Textile" => 10.,
         "Scarf_Drape" => 14.,
         "Tunic_Textile" | "Sports_top" | "Boxers" | "Training_shorts" => 11.,
         _ if name.starts_with("Underlayer_") => 15.,
+        _ if name.ends_with("_Textile") => 11.,
         _ if name.ends_with("_Leather") || name.starts_with("Sneakers") => 12.,
         _ if name.ends_with("_Steel") || name.ends_with("_Metal") || name.ends_with("_Bronze") => {
             13.
@@ -67,67 +78,118 @@ impl Outfit {
     pub fn wear_slot(self, name: &str) -> Option<usize> {
         use game_sim::vesper::condition::*;
         match name.split(['_', ' ']).next()? {
-            "Crew" | "Sports" | "Tunic" => Some(TOP),
-            "Jeans" | "Tucked" | "Training" | "Boxers" => Some(BOTTOM),
-            "Sneakers" | "Greaves" | "Boots" => Some(SHOES),
-            "Scarf" => Some(COWL),
-            "Belt" => Some(BELT),
-            "Pauldron" | "Harness" => Some(HARNESS),
-            "Vambraces" => Some(BRACERS),
-            "Blade" if !self.kit.has(SHIELD) => Some(HANDS),
-            "Shield" => Some(HANDS),
+            "Thermal" | "Liner" | "VestSleeve" | "shirt" | "coat" | "Crew" | "Sports" | "Tunic" => {
+                Some(TOP)
+            }
+            "Ankle" | "legs" | "Trousers" | "Jeans" | "Tucked" | "Training" | "Boxers" => {
+                Some(BOTTOM)
+            }
+            "feet" | "Sneakers" | "Greaves" | "Boots" => Some(SHOES),
+            "neck" | "Scarf" => Some(COWL),
+            "waist" | "Belt" => Some(BELT),
+            "shoulders" | "Pauldron" | "Harness" => Some(HARNESS),
+            "arms" | "Vambraces" => Some(BRACERS),
+            "sword" | "Blade" if !self.kit.has(SHIELD) => Some(HANDS),
+            "shield" | "Shield" => Some(HANDS),
             _ => None,
         }
     }
 
     pub fn visible(self, name: &str) -> bool {
         let kit = self.kit;
-        let coat = kit.has(COAT);
-        let legs = kit.get(LEGS).min(2);
+        let coat = kit.get(COAT);
+        let ranger = coat == 1;
+        let legs = kit.get(LEGS);
         let feet = kit.get(FEET);
-        let tee = kit.has(SHIRT) && !coat;
-        let cut = HAIR.read(self.look);
-        // Each bit on a region identifies a fitted garment that can
-        // occlude every vertex of every triangle in that part.
-        if let Some((prefix @ ("Body" | "Underlayer"), mask)) = name.split_once('_') {
-            let hidden =
-                u8::from(tee) | [0, 2, 4][legs.min(2) as usize] | [0, 8, 16][feet.min(2) as usize];
-            return (prefix == "Underlayer") == coat
-                && mask.parse::<u8>().is_ok_and(|bits| bits & hidden == 0);
-        }
-        match name {
+        let tall = matches!(feet, 2 | 6);
+        // The pullover has a built-in neck liner. The other jackets
+        // expose the player's own upper layer inside their lapels.
+        let top = if coat == 5 { 1 } else { kit.get(SHIRT) };
+        let tee = !ranger && top != 0;
+        let mid = matches!(feet, 3 | 5 | 7);
+        let cut = kit.haircut(self.look);
+        let mut parts = name.split('_');
+        let key = parts.next().unwrap_or_default();
+        let id = parts.next().and_then(|s| s.parse::<u32>().ok());
+        match key {
+            "Body" | "Underlayer" => {
+                let hidden = u32::from(!ranger && top != 0)
+                    | match legs {
+                        0 => 0,
+                        1 | 6 => 2,
+                        _ => 4,
+                    }
+                    | match feet {
+                        0 => 0,
+                        2 | 6 => 16,
+                        _ => 8,
+                    };
+                (key == "Underlayer") == ranger && id.is_some_and(|mask| mask & hidden == 0)
+            }
             "Face" | "Eyes" | "Mouth" | "Brows" => true,
-            "Lash" | "Brow_strands" => self.close,
-            "Flyaways_0" => self.close && cut == 0,
-            "Flyaways_1" => self.close && matches!(cut, 1 | 4),
-            "Flyaways_2" => self.close && cut == 2,
-            "Flyaways_4" => self.close && cut == 4,
-            "Flyaways_5" => self.close && cut == 5,
-            "Toes" => !coat && feet == 0,
+            "Lash" | "Brow" => self.close,
+            "Flyaways" | "Hairline" | "Groom" => {
+                (key != "Flyaways" || self.close)
+                    && (id == Some(cut) || (cut == 4 && id == Some(1)))
+            }
+            "Roots" => cut >= 6,
+            "Toes" => !ranger && feet == 0,
             "Beard" => self.close && BEARD.read(self.look) == 1,
-            "Windswept" | "Hairline_0" => cut == 0,
-            "Braided_knot" | "Hairline_1" | "Plait_cuff" => matches!(cut, 1 | 4),
-            "Side_part" | "Hairline_2" => cut == 2,
+            "Windswept" => cut == 0,
+            "Braided" | "Plait" => matches!(cut, 1 | 4),
+            "Side" => cut == 2,
             "Ponytail" => cut == 4,
             "Mohawk" => cut == 5,
-            "Boxers" => !coat && legs == 0,
-            "Sports_top" => !coat && !tee,
-            "Crew neck T-shirt" => tee,
-            "Training_shorts" => legs == 1,
-            "Tucked_jeans" => legs == 2 && feet == 2,
-            _ if name.starts_with("Jeans") => legs == 2 && feet != 2,
+            "Boxers" => !ranger && legs == 0,
+            "Sports" => !ranger && top == 0,
+            "Crew neck T-shirt" => tee && !matches!(top, 2 | 3) && coat == 0,
+            "Thermal" => top == 3 && coat == 6,
+            "shirt" if name.ends_with("_Knit") => coat == 0 && id == Some(top),
+            "Liner" => tee && coat >= 2 && coat != 5,
+            "VestSleeve" => tee && !matches!(top, 2 | 3) && coat == 6,
+            "Training" => matches!(legs, 1 | 6),
+            "Tucked" => legs == 2 && tall,
+            "Trousers" => {
+                (3..=5).contains(&legs)
+                    && name.contains("_tucked") == tall
+                    && name.contains("_ankle") == mid
+            }
+            _ if name.starts_with("Jeans") => legs == 2 && !tall && !mid,
+            "Ankle" => legs == 2 && mid,
             _ if name.starts_with("Sneakers") => feet == 1,
-            _ => match name.split_once('_').map(|v| v.0) {
-                Some("Blade") => kit.has(SWORD) && !self.stowed,
-                Some("Shield") => kit.has(SHIELD) && !self.stowed,
-                Some("Tunic") => coat,
-                Some("Greaves" | "Boots") => feet == 2,
-                Some("Scarf") => kit.has(NECK),
-                Some("Vambraces") => kit.has(ARMS),
-                Some("Belt") => kit.has(WAIST),
-                Some("Pauldron" | "Harness") => kit.has(SHOULDERS),
-                _ => false,
-            },
+            "Blade" => kit.get(SWORD) == 1 && !self.stowed,
+            "Shield" => kit.get(SHIELD) == 1 && !self.stowed,
+            "Tunic" => ranger,
+            "Greaves" | "Boots" => feet == 2,
+            "Scarf" => kit.get(NECK) == 1,
+            "Vambraces" => kit.get(ARMS) == 1,
+            "Belt" => kit.get(WAIST) == 1,
+            "Pauldron" | "Harness" => kit.get(SHOULDERS) == 1,
+            "sword" | "shield" if self.stowed => false,
+            "shirt"
+                if ranger
+                    || coat == 5
+                    || (coat != 0 && name.contains("_Front"))
+                    || ((2..=5).contains(&coat) && name.contains("_Sleeve")) =>
+            {
+                false
+            }
+            "legs" if (tall || mid) && name.contains("_Hem") => false,
+            _ => id.is_some_and(|index| {
+                index > 0 && SLOTS.iter().any(|s| s.key == key && kit.get(*s) == index)
+            }),
+        }
+    }
+
+    pub fn fabric(self, name: &str) -> f32 {
+        if name.starts_with("Trousers") {
+            if self.kit.get(LEGS) == 3 {
+                12.
+            } else {
+                9.
+            }
+        } else {
+            surface(name)
         }
     }
 
@@ -151,10 +213,35 @@ impl Outfit {
             _ if (4.0..=7.0).contains(&surface(name)) => {
                 (color(HAIR_COLOR, HAIR_COLORS), 0xffffff, 2.)
             }
+            _ if name.contains("_Shell_") => {
+                (SHELL_COLORS[self.kit.get(SHELL) as usize], 0x888888, 0.)
+            }
+            _ if name.contains("_Top_") || name.ends_with("_Knit") => {
+                (color(DYE, COTTON), COTTON[0], 0.)
+            }
+            _ if name.starts_with("Trousers") || name.contains("_Bottom_") => {
+                let base = match self.kit.get(LEGS) {
+                    3 => 0x29282e,
+                    4 => 0x68644b,
+                    5 => 0x545762,
+                    _ => ACCENT[0],
+                };
+                (
+                    if TRIM.read(self.look) == 0 {
+                        base
+                    } else {
+                        color(TRIM, ACCENT)
+                    },
+                    0x888888,
+                    0.,
+                )
+            }
             "Crew neck T-shirt" => (color(DYE, COTTON), COTTON[0], 0.),
             "Tunic_Textile" | "Sports_top" => (color(DYE, COTTON), COTTON[0], 3.),
             "Boxers" if self.kit.flight() => (0x498aaf, 0x293a54, 4.),
-            "Training_shorts" | "Tucked_jeans" | "Boxers" => (color(TRIM, ACCENT), ACCENT[0], 0.),
+            "Training_shorts" | "Tucked_jeans" | "Ankle_jeans" | "Boxers" => {
+                (color(TRIM, ACCENT), ACCENT[0], 0.)
+            }
             _ if name.starts_with("Jeans") => (color(TRIM, ACCENT), ACCENT[0], 0.),
             _ => return [1., 1., 1., 0.],
         };
@@ -197,6 +284,7 @@ mod tests {
             let outfit = Outfit {
                 look,
                 kit: Kit(EVERYDAY),
+                physique: 0,
                 stowed: false,
                 close: true,
             };
@@ -213,10 +301,35 @@ mod tests {
                     "{name}: {part}"
                 );
                 assert!(outfit.pigment(part).iter().all(|x| x.is_finite()));
+                assert!(outfit.fabric(part).is_finite());
                 if (8.0..=14.0).contains(&surface(part)) {
-                    assert!(outfit.wear_slot(part).is_some(), "{part}");
+                    // Eyewear is cosmetic. Its metal and lenses share the
+                    // material shader, but have no condition on the peer.
+                    assert_eq!(
+                        outfit.wear_slot(part).is_some(),
+                        !part.starts_with("glasses_"),
+                        "{part}"
+                    );
                 }
                 names.push(part);
+            }
+            // The original 13-bit kit sweep below cannot reach these
+            // extended choices. Check each against the actual draw nodes.
+            for field in [SWORD, SHIELD, NECK, WAIST, SHOULDERS, ARMS, GLASSES] {
+                let first = if field.key == GLASSES.key { 1 } else { 2 };
+                for choice in first..field.ranks.len() {
+                    let fitted = Outfit {
+                        kit: Kit(field.set(EVERYDAY, choice as u32)),
+                        ..outfit
+                    };
+                    let prefix = format!("{}_{choice}_", field.key);
+                    assert!(
+                        names
+                            .iter()
+                            .any(|part| part.starts_with(&prefix) && fitted.visible(part)),
+                        "{name} has no visible {prefix} mesh"
+                    );
+                }
             }
             for gear in 0..8192 {
                 if !allowed(look, gear, u16::MAX) {
@@ -235,7 +348,11 @@ mod tests {
                         || has("Underlayer_0")
                         || has("Training_shorts")
                         || has("Tucked_jeans")
+                        || has("Ankle_jeans")
                         || has("Jeans · indigo")
+                        || names
+                            .iter()
+                            .any(|part| part.starts_with("Trousers_") && fitted.visible(part))
                 );
                 assert_ne!(has("Body_0"), has("Underlayer_0"));
                 assert_eq!(has("Blade_Metal"), kit.has(SWORD));

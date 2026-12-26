@@ -117,6 +117,8 @@ mod motion_bank;
 #[cfg(any(target_arch = "wasm32", test))]
 mod performance;
 #[cfg(any(target_arch = "wasm32", test))]
+mod physique;
+#[cfg(any(target_arch = "wasm32", test))]
 mod pose;
 #[cfg(any(target_arch = "wasm32", test))]
 mod raider;

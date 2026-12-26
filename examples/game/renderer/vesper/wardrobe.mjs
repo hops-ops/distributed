@@ -1,11 +1,20 @@
 // Runs inside the Vesper studio. Garments fitted on the same rest shape can
 // share one skeleton, expression bank and animation bank. Keep the studio
 // independent of Mob Pit's item ownership, UI and combat conventions.
+import * as T from 'three';
+import { cutGarment,drape,waistline,bindings } from '/src/tee.js';
+import { clamp } from '/complexion.mjs';
 import { createAvatar, baseLayer, everyday, ranger, starters } from '/src/character.js';
 import { shape, nearestIndex } from '/src/model.js';
 import { complexion } from '/complexion.mjs';
 import { hairOcclusion } from '/occlusion.mjs';
 import { hairMaterials, hairDensity, loosen, trimBeard, styles } from '/fibre.mjs';
+import { fitRest } from '/proportions.mjs';
+import { patternBook } from '/patterns.mjs';
+import { equipment } from '/equipment.mjs';
+import { footwear } from '/footwear.mjs';
+import { streetwear } from '/streetwear.mjs';
+import { haircuts } from '/haircuts.mjs';
 import { textiles } from '/textiles.mjs';
 import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
 export { BufferAttribute as Attribute } from 'three';
@@ -176,6 +185,99 @@ function groom(ctx, style, index) {
 // back to the neutral template so the coverage borders follow physique.
 // Split at *triangle* boundaries after simplification. Adjacent parts retain
 // identical normals and weights and cannot open a crack during animation.
+// Sample and skin alternate cuts directly on the body. Keeping the
+// shoulder-to-cuff topology continuous prevents gaps during a punch.
+function jerseys(ctx) {
+	for(const id of [2,3]){
+		const tank=id===2;
+		const stencil=({x,y,z})=>{
+			const side=Math.abs(x);
+			const hem=y-(tank?.925:.929)+.006*Math.cos(x*17+z*3);
+			const cuff=tank?Math.min(.236-side,Math.max(.149-side+.005*Math.cos(y*26),1.184-y))
+				:Math.max(.23-side,.38-.70*side+.714*(y-1.04));
+			const front=Math.max(0,Math.min(1,(z+.02)/.1));
+			const collar=Math.hypot(x,(1.476-y)*(1.58-(tank?.82:.39)*front))-(tank?.105:.084);
+			const d=Math.min(cuff,hem,collar,1.476-y);
+			return {d,edge:d===hem?'hem':d===cuff?'cuff':'collar'};
+		};
+		const {nodes,faces,rims}=cutGarment(ctx,stencil,(x,y)=>y>=.83&&y<=1.51&&Math.abs(x)<(tank?.38:.68),false);
+		// The studio drape pass estimates the hip section from a short
+		// sleeve pattern. Keep long sleeves out of that measurement.
+		const armHeights=new Map();
+		for(const n of nodes)if(Math.abs(n.p.x)>.277&&n.p.y<1.145){
+			armHeights.set(n,n.p.y);
+			n.p.y=1.152;
+		}
+		drape(nodes,faces);
+		for(const [n,h] of armHeights)n.p.y=h;
+		const hips=nodes.filter(v=>Math.abs(v.p.x)<.254);
+		const jeans=ctx.group.children.find(o=>o.name.startsWith('Jeans'));
+		waistline({...ctx,group:{children:[jeans]}},hips);
+		bindings(nodes,faces,rims);
+		const g=new T.BufferGeometry();
+		const p=[],colors=[],joints=[],weights=[];
+		for(const v of nodes){
+			const {x,y,z}=v.q;
+			p.push(x,y,z);
+			const tint=tank?Math.abs(v.p.x)>.126&&v.p.y<1.214&&Math.abs(z)<.04:
+				Math.abs(v.p.x)>.45&&v.p.y<1.119;
+			const shade=v.shade*(tint?.38:1);
+			colors.push(shade,shade,shade);
+			const skin=[...v.weights.entries()].sort((a,b)=>b[1]-a[1]).slice(0,4);
+			const total=skin.reduce((sum,[,w])=>sum+w,0);
+			for(let i=0;i<4;i++){
+				joints.push(skin[i]?.[0]??0);
+				weights.push((skin[i]?.[1]??0)/total);
+			}
+		}
+		g.setIndex(faces.flat());
+		g.setAttribute('position',new T.Float32BufferAttribute(p,3));
+		g.setAttribute('color',new T.Float32BufferAttribute(colors,3));
+		g.setAttribute('skinIndex',new T.Uint16BufferAttribute(joints,4));
+		g.setAttribute('skinWeight',new T.Float32BufferAttribute(weights,4));
+		g.computeVertexNormals();
+		const {position,normal}=g.attributes;
+		const [reduced]=MeshoptSimplifier.simplifyWithAttributes(g.index.array,position.array,3,normal.array,3,
+			[.014,.014,.014],null,3*Math.round(g.index.count*.27/3),.014,['RegularizeLight']);
+		const tee=ctx.group.getObjectByName('Crew neck T-shirt');
+		const shirt=new T.Mesh(subset(g,reduced),tee.material);
+		shirt.name='shirt_'+id+'_Knit';
+		ctx.bind(shirt);
+		if(!tank){
+			const sleeve=[];
+			for(let j=0;j<reduced.length;j+=3){
+				const tri=reduced.subarray(j,j+3);
+				if(tri.some(i=>Math.abs(position.getX(i))>.172))sleeve.push(...tri);
+			}
+			const exposed=new T.Mesh(subset(g,sleeve),tee.material);
+			exposed.name='Thermal_Knit';
+			ctx.bind(exposed);
+		}
+	}
+}
+
+// The middle hem clears ankle-height boot leather but still overlaps
+// the opening on a running stride. Preserve the original skin weights.
+function bootCut(ctx,source,name) {
+	const mesh=ctx.group.getObjectByName(source);
+	const g=mesh.geometry.clone();
+	const {position:p}=g.attributes;
+	for(let i=0;i<p.count;i++){
+		const x=p.getX(i), y=p.getY(i);
+		const foot=ctx.joints[(x<0?'right_':'left_')+'foot'];
+		const knee=ctx.joints[(x<0?'right_':'left_')+'knee'];
+		const h=foot.y/.079;
+		if(y>.279*h)continue;
+		const u=clamp((.264*h-y)/(.113*h));
+		const weight=.49*u*u*(3-2*u);
+		const at=foot.clone().lerp(knee,(y-foot.y)/(knee.y-foot.y));
+		p.setXYZ(i,x+weight*(at.x-x),Math.max(y,.117*h),p.getZ(i)+weight*(at.z-p.getZ(i)));
+	}
+	const part=new T.Mesh(g,mesh.material);
+	part.name=name;
+	ctx.bind(part);
+}
+
 function regions(ctx, mesh) {
 	const key = (a, i) => [0, 1, 2].map((k) => Math.fround(a[3 * i + k])).join(',');
 	const source = new Map();
@@ -309,8 +411,18 @@ export function assemble(data, name) {
 	sculpt(ctx);
 	complexion(ctx, name);
 	styles(ctx, name);
+	haircuts(ctx,name);
 	hairOcclusion(ctx, name);
+	const book = patternBook(ctx);
+	streetwear(book);
+	footwear(book);
+	equipment(book);
+	book.finish();
+	jerseys(ctx);
+	bootCut(ctx,'Jeans · indigo','Ankle_jeans');
+	bootCut(ctx,'Trousers_Leather','Trousers_ankle_Leather');
 	textiles(ctx, name);
+	fitRest(ctx,name);
 	// Scene zero is the portable, fully dressed starting character.
 	Object.assign(ctx.options, everyday, {
 		hairStyle: starters[name].hairStyle,

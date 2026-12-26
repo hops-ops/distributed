@@ -4382,6 +4382,8 @@ struct Drawn {
     #[serde(default)]
     raider: Option<u32>,
     #[serde(default)]
+    physique: u32,
+    #[serde(default)]
     condition: u32,
     #[serde(default)]
     wear: u32,

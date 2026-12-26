@@ -96,7 +96,7 @@ pub fn level_floor(level: u32) -> u64 {
 
 /// One player's durable progress.
 #[derive(Clone, Default, Serialize, Deserialize, distributed::Snapshot)]
-#[snapshot(version = 4)]
+#[snapshot(version = 5)]
 pub struct Crawler {
     entity: Entity,
     /// Last display name seen with a kill (cosmetic; identity is the id).
@@ -113,6 +113,7 @@ pub struct Crawler {
     pub look: u32,
     /// Equipped items, including any hidden layers.
     pub gear: u32,
+    pub physique: u32,
     /// Independent logical clock carried by the signed room ticket.
     pub wear_version: u32,
     /// Last room observation, body marks and wear by closet item. A cold
@@ -296,20 +297,30 @@ impl Crawler {
             return Err("unavailable equipment or appearance".into());
         }
         if self.revision == input.revision
-            && (self.revision == 0 || self.gear != input.gear || self.look != input.look)
+            && (self.revision == 0
+                || self.gear != input.gear
+                || self.look != input.look
+                || self.physique != input.physique)
         {
             let revision = self
                 .revision
                 .checked_add(1)
                 .ok_or("character revision exhausted")?;
-            self.loadout_saved(principal.into(), revision, input.look, input.gear)
-                .map_err(|e| e.to_string())?;
+            self.figure_saved(
+                principal.into(),
+                revision,
+                input.look,
+                input.gear,
+                input.physique,
+            )
+            .map_err(|e| e.to_string())?;
         }
         Ok(CharacterReceipt {
             crawler: principal.into(),
             revision: self.revision,
             look: self.look,
             gear: self.gear,
+            physique: self.physique,
             kills: self.kills,
             loot: self.loot,
         })
@@ -365,6 +376,12 @@ impl Crawler {
     #[event("crawler.loadout_saved", version = 1)]
     fn loadout_saved(&mut self, id: String, revision: u32, look: u32, gear: u32) {
         self.apply_loadout(id, revision, look, gear);
+    }
+
+    #[event("crawler.figure_saved", version = 1)]
+    fn figure_saved(&mut self, id: String, revision: u32, look: u32, gear: u32, physique: u32) {
+        self.apply_loadout(id, revision, look, gear);
+        self.physique = physique;
     }
 
     fn apply_loadout(&mut self, id: String, revision: u32, look: u32, gear: u32) {
@@ -461,6 +478,7 @@ pub struct SaveCharacterInput {
     pub revision: u32,
     pub look: u32,
     pub gear: u32,
+    pub physique: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandOutput)]
@@ -469,6 +487,7 @@ pub struct CharacterReceipt {
     pub revision: u32,
     pub look: u32,
     pub gear: u32,
+    pub physique: u32,
     pub kills: u32,
     pub loot: u16,
 }
@@ -606,10 +625,14 @@ mod tests {
                     revision: 1,
                     look: old,
                     gear,
+                    physique: 0x80808080,
                 },
             )
             .unwrap();
-        assert_eq!((saved.revision, saved.gear), (2, gear));
+        assert_eq!(
+            (saved.revision, saved.gear, saved.physique),
+            (2, gear, 0x80808080)
+        );
         assert_eq!(vesper::Kit(saved.gear).haircut(old), 8);
         let record = SaveConditionInput {
             wear_version: 2,
@@ -713,6 +736,7 @@ mod tests {
             revision: 0,
             look: vesper::starter("Lyra"),
             gear: vesper::EVERYDAY,
+            physique: 0,
         };
         let first = c.save_character("p", request.clone()).unwrap();
         assert_eq!((first.revision, c.kills, c.level, c.xp), (1, 0, 1, 0));
@@ -748,6 +772,7 @@ mod tests {
             revision: 0,
             look: vesper::starter("Kael"),
             gear: sword,
+            physique: 0,
         };
         assert!(c.save_character("p", request.clone()).is_err());
         let first = c.loot_item("p", LootItemInput { item: 0 }).unwrap();

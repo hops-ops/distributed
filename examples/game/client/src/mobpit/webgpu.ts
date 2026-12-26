@@ -343,6 +343,7 @@ type Drawn = {
 	gear?: number;
 	/** A mob that is a person: the seed of its look and kit. */
 	raider?: number;
+	physique?: number;
 	condition?: number;
 	wear?: number;
 	rx: number;
@@ -418,6 +419,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 		avatar: player.look === undefined ? avatarIndex(player.name) : player.look & 1,
 		look: player.look,
 		gear: player.gear,
+		physique: player.physique,
 		condition: player.condition || undefined,
 		wear: player.wear || undefined,
 		rx: room[0],

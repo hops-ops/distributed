@@ -144,9 +144,14 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	background: #071215a6; border-radius: 5px;
 }
 .vr-options button, .vr-presets button { flex: 1; font-size: 12px; min-height: 29px; padding-inline: 5px; }
-[data-field="hair"] .vr-options { display: grid; grid-template-columns: repeat(3, 1fr); }
-.vr-options svg { display: none; }
-.vr-options button.vr-locked svg { display: block; height: 12px; width: 12px; }
+[data-field="hair"] .vr-options, .vr-presets {
+	display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 4px;
+}
+[data-field="hair"] { grid-template-columns: 1fr; margin-top: 9px; }
+.vr-kit .vr-options { flex-wrap: wrap; }
+.vr-kit .vr-options button { flex: 1 0 76px; }
+.vr-options svg, .vr-presets svg { display: none; }
+.vr button.vr-locked svg { display: block; height: 12px; width: 12px; flex-shrink: 0; }
 .vr-swatches, .vr-range { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
 .vr-swatches button {
 	display: block; border-radius: 50%; min-height: 0; padding: 0; position: relative;
@@ -166,9 +171,25 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	box-shadow: 0 0 0 1px var(--gold); transform: rotate(45deg);
 }
 .vr-range input::-moz-range-thumb { background: var(--gold); border: 2px solid #132226; transform: rotate(45deg); }
-.vr-kit { padding-top: 16px; }
-.vr-kit .vr-field { min-height: 39px; }
-.vr-kit .vr-rule { height: 33px; }
+.vr-jump {
+	display: flex; gap: 2px; justify-content: space-between; position: sticky; top: 0; z-index: 2;
+	background: #101e22; border-bottom: 1px solid var(--edge); padding: 6px 0;
+}
+.vr-scroll { scroll-padding-top: 50px; }
+.vr-figures, .vr-views {
+	display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 4px;
+	background: #091518; padding: 3px; border-radius: 5px; margin: 8px 0;
+}
+.vr-views { grid-template-columns: repeat(3,1fr); margin-top: 0; }
+.vr-figures button, .vr-views button { font-size: 12px; min-height: 31px; padding-inline: 1px; }
+.vr-views button { color: #b9d6ce; }
+.vr-range input[min="-8"] {
+	background: linear-gradient(#af9463,#af9463) 53.33% 50%/1px 10px no-repeat,
+		linear-gradient(#687472,#687472) center/100% 2px no-repeat;
+}
+.vr-jump button { font-size: 12px; padding: 0 4px; min-height: 30px; border-color: transparent; }
+.vr-kit .vr-field { min-height: 39px; margin-bottom: 5px; }
+.vr-kit .vr-rule { height: 33px; margin: 12px 0 5px; }
 .vr footer { align-items: stretch; flex-direction: column; gap: 10px; border-top: 1px solid var(--edge); padding-block: 14px 18px; background: #0711157a; }
 .vr footer div { display: flex; justify-content: space-between; gap: 12px; }
 .vr-status { margin: 0; min-height: 17px; font-size: 12px; color: #9ccbc3; }
@@ -210,6 +231,7 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	.vr footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 	.vr-presets button, .vr-options button { font-size: 11px; }
 	.vr-field > span svg { display: none; }
+	.vr-pose button svg { display: none; }
 }
 @media (max-height: 540px) {
 	.vr-studio { top: 9px; right: 9px; gap: 4px; }
@@ -226,4 +248,15 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	.vr-pose button svg, .vr-rotate, .vr-identity h2 { display: none; }
 	.vr-pose button { padding-inline: 4px; min-height: 26px; }
 	.vr-tabs button, .vr-tabs button[aria-pressed=true] { min-height: 43px; }
+}
+@media (max-width: 920px) {
+	.vr-figures button, .vr-views button { font-size: 11px; }
+	.vr-presets { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+	.vr-kit .vr-options button { flex-basis: 71px; }
+	.vr-jump button { font-size: 11px; padding: 0 2px; }
+	.vr-pose button { padding-inline: 6px; }
+}
+@media (max-width: 360px) {
+	.vr-jump button { font-size: 10px; }
+	.vr-kit .vr-field { grid-template-columns: 1fr; gap: 5px; margin-bottom: 10px; }
 }
