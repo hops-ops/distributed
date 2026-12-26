@@ -1,4 +1,5 @@
 /** Browser-only renderer checks share the real Mob Pit test services and a Vite proxy. */
+import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +29,12 @@ export async function startBrowserPit() {
 		}
 		await vite.listen();
 		const args = ['--enable-unsafe-webgpu'];
-		if (process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1') args.push('--use-gl=angle', '--use-angle=swiftshader');
+		if (process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1') {
+			// Match the signed-in host's headless Chromium configuration.
+			args.push('--use-angle=swiftshader', '--enable-unsafe-swiftshader');
+			if (process.platform === 'linux') args.push('--enable-features=Vulkan', '--disable-vulkan-surface');
+			else args.push('--use-gl=angle');
+		}
 		browser = await chromium.launch({
 			channel: 'chromium',
 			executablePath: process.env.MOBPIT_CHROMIUM,
@@ -83,4 +89,26 @@ export async function openPit(harness, renderer, name, zone, params = {}) {
 		throw new Error(`Requested ${renderer} renderer did not start`);
 	}
 	return { page, errors };
+}
+
+export async function alignWithDoorway(page) {
+	const y = () => page.evaluate(() => window.mobpit.pit.me().fields.y);
+	// The two rooms share a clear east-west lane along y=0.
+	// A fixed key pulse can fall entirely between frames on a software GPU.
+	// Hold until the player reaches or crosses the centre, then let braking settle.
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const start = await y();
+		if (Math.abs(start) <= 0.55) break;
+		const key = start > 0 ? 'KeyS' : 'KeyW';
+		await page.keyboard.down(key);
+		try {
+			await page.waitForFunction(sign => sign * window.mobpit.pit.me().fields.y <= 0.55,
+				Math.sign(start), { timeout: 10_000 });
+		} finally {
+			await page.keyboard.up(key);
+		}
+		await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+	}
+	const offset = await y();
+	assert.ok(Math.abs(offset) <= 1.5, `aligned with clear lane, y=${offset}`);
 }
