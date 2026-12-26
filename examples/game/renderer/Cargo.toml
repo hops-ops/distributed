@@ -36,9 +36,14 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 distributed_game_world = { path = "../../../distributed_game_world" }
 distributed_game_three = { path = "../../../distributed_game_three" }
 gltf = { version = "1.4", default-features = false }
+ruzstd = { version = "0.7.3", default-features = false, features = ["std"] }
+js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["HtmlCanvasElement", "PointerEvent", "WheelEvent"] }
+web-sys = { version = "0.3", features = [
+    "HtmlCanvasElement", "PointerEvent", "WheelEvent", "Blob", "ImageBitmap",
+    "Window", "ImageBitmapOptions", "ColorSpaceConversion", "PremultiplyAlpha"
+] }
 console_error_panic_hook = "0.1"
 
 # Keep the wasm link from running whole-crate LTO. three-rs-wasm is large.

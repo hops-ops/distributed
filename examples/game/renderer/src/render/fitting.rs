@@ -21,10 +21,14 @@ fn js(e: impl std::fmt::Display) -> JsValue {
 pub struct FittingRoom {
     gpu: GpuApp,
     turntable: Object3D,
+    rim: Object3D,
+    cyclorama: Object3D,
+    lighting: u8,
     actors: [avatar::Avatar; 2],
     clocks: [pose::Motion; 2],
     reduced: bool,
     raised: f64,
+    tracking: Vector3,
     attack_hold: f64,
 }
 
@@ -84,7 +88,7 @@ impl PitRenderer {
         let mut paint = MeshBasicMaterial::default();
         paint.properties.side = Side::Double;
         paint.properties.vertex_program = Some(Arc::new(stage));
-        scene.insert(NodeKind::Mesh(Mesh::new(
+        let cyclorama = scene.insert(NodeKind::Mesh(Mesh::new(
             Arc::new(geometry),
             Arc::new(Material::Basic(paint)),
         )));
@@ -98,19 +102,107 @@ impl PitRenderer {
         Ok(FittingRoom {
             gpu,
             turntable,
+            rim,
+            cyclorama,
+            lighting: 0,
             actors,
             clocks: std::array::from_fn(|_| pose::Motion::new("fitting", 100.)),
             reduced,
             raised: 0.,
+            tracking: Vector3::ZERO,
             attack_hold: 0.,
         })
     }
+}
+
+impl FittingRoom {
+    fn light(&mut self, preset: u8) -> Result<(), JsValue> {
+        if preset == self.lighting {
+            return Ok(());
+        }
+        let (key, fill, edge) = match preset {
+            1 => (
+                (0xffbc83, 3.52, Vector3::new(4., 1.7, 2.17)),
+                (0x94bafd, 0xdf8664, 1.26),
+                (0xff9955, 4.32, Vector3::new(-2.8, 2.6, -3.)),
+            ),
+            2 => (
+                (0xb1cfff, 1.95, Vector3::new(-3.6, 3.6, 2.76)),
+                (0x8aafff, 0x806882, 0.88),
+                (0xff9d5a, 3.49, Vector3::new(3.4, 1.88, -2.1)),
+            ),
+            _ => (
+                (0xffecd8, 2.45, Vector3::new(-3., 4., 4.)),
+                (0xb7d9ff, 0xa98475, 1.40),
+                (0xb0e1ff, 3.35, Vector3::new(2.7, 3., -3.)),
+            ),
+        };
+        let sun = self.gpu.sun_node();
+        let hemi = self.gpu.hemi_node();
+        let scene = self.gpu.scene_mut();
+        for (id, (hex, power, pos)) in [(sun, key), (self.rim, edge)] {
+            let node = scene.get_mut(id).map_err(js)?;
+            node.position = pos;
+            if let NodeKind::Light(Light::Directional {
+                color, intensity, ..
+            }) = &mut node.kind
+            {
+                *color = Color::from_hex(hex);
+                *intensity = power;
+            }
+        }
+        if let NodeKind::Light(Light::Hemisphere {
+            sky,
+            ground,
+            intensity,
+            ..
+        }) = &mut scene.get_mut(hemi).map_err(js)?.kind
+        {
+            *sky = Color::from_hex(fill.0);
+            *ground = Color::from_hex(fill.1);
+            *intensity = fill.2;
+        }
+        self.lighting = preset;
+        Ok(())
+    }
+}
+
+/// Studio samples never enter a gameplay command or the local save.
+fn preview(demo: u8, condition: u32, wear: u32, equipped: Kit, selected: Kit) -> (u32, u32) {
+    use vesper::condition::*;
+    let mut body = Body::default();
+    let mut items = Closet::default();
+    match demo {
+        1 => body.put(WATER, 15),
+        2 => {
+            body.put(0, 15);
+            body.put(1, 8);
+            body.put(SOIL, 8);
+            body.put(SWEAT, 13);
+            items.mark(selected, &[TOP, BOTTOM, HANDS, HARNESS, BRACERS], LEFT);
+            items.mark(selected, &[COWL, BELT, HANDS], RIGHT);
+            items.mark(selected, &[TOP, BOTTOM, SHOES], MUD);
+        }
+        3 => {
+            body.put(SOOT, 14);
+            body.put(SWEAT, 10);
+            items.mark(
+                selected,
+                &[TOP, BOTTOM, SHOES, COWL, BELT, HARNESS, BRACERS],
+                CHAR,
+            );
+        }
+        4 => {}
+        _ => return (condition, Closet::preview(wear, equipped, selected)),
+    }
+    (body.0, items.project(selected))
 }
 
 #[wasm_bindgen]
 impl FittingRoom {
     /// The same slots and actions as a live player. Previewing a locked item
     /// never causes a network command, and grants no movement or damage.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         look: u32,
@@ -119,12 +211,18 @@ impl FittingRoom {
         zoom: f64,
         action: u8,
         elapsed_ms: f64,
+        sky: u8,
+        demo: u8,
+        condition: u32,
+        wear: u32,
+        equipped: u16,
     ) -> Result<(), JsValue> {
         if !vesper::allowed(look, gear, vesper::MAX_RANK) || !angle.is_finite() || !zoom.is_finite()
         {
             return Err(js("Invalid fitting"));
         }
         let dt = elapsed_ms.clamp(0., 66.);
+        self.light(sky)?;
         let index = vesper::FRAME.read(look) as usize;
         let stage = Outfit {
             look,
@@ -134,9 +232,16 @@ impl FittingRoom {
         };
         let hovering = action == 5 && stage.kit.flight();
         let swing = u8::from((1..=3).contains(&action));
+        let (condition, wear) = preview(demo, condition, wear, Kit(equipped), stage.kit);
         let entity = Drawn {
             face: -std::f32::consts::FRAC_PI_2,
-            hp: 100.,
+            hp: if demo == 2 && !self.reduced {
+                82.
+            } else {
+                100.
+            },
+            condition,
+            wear,
             mine: true,
             look: Some(look),
             gear: Some(gear),
@@ -178,7 +283,7 @@ impl FittingRoom {
                 airborne: hovering,
                 dead: false,
                 held: false,
-                hp: 100.,
+                hp: entity.hp as f32,
                 travel: entity.travel,
                 water: -10.,
                 rowing_speed: 0.,
@@ -194,6 +299,7 @@ impl FittingRoom {
                     entity: &entity,
                     distance: 0.,
                     camera_distance: 0.,
+                    wind: Vector3::new(1.95, 0., -0.82) * if demo == 1 { 2.37 } else { 1. },
                     dt: dt / 1000.,
                     reduced: self.reduced,
                 },
@@ -220,18 +326,38 @@ impl FittingRoom {
         // Track the blended lift, including the return to the floor. At
         // portrait distance the camera needs the full change in eye height.
         let lift = self.actors[index].flight;
+        if let NodeKind::Mesh(mesh) = &mut scene.get_mut(self.cyclorama).map_err(js)?.kind {
+            Arc::make_mut(&mut mesh.materials[0])
+                .properties_mut()
+                .vertex_uniforms[0] = [sky.into(), lift as f32, angle as f32, 0.];
+        }
         let focus = height
             * (0.475
-                + 0.414 * zoom
+                + 0.442 * zoom
                 + 0.077 * self.raised * (1. - zoom)
                 + lift * (0.063 + 0.046 * zoom));
         let width = if armed { 0.93 } else { 0.45 };
         let full_body = (4.62 + 0.91 * self.raised) * (width / aspect.max(0.1)).max(1.);
-        let distance = (full_body * (1. - zoom) + 1.23 * zoom) * height / 1.8;
-        scene.get_mut(camera).map_err(js)?.position =
-            Vector3::new(0., focus + 0.20 - 0.16 * zoom, distance);
+        let portrait = if vesper::HAIR.read(look) == 5 {
+            1.1
+        } else {
+            0.98
+        };
+        let distance = (full_body * (1. - zoom) + portrait * zoom) * height / 1.8;
+        // A strike or recoil can move the head well outside a portrait
+        // crop. Follow sustained motion and leave small idle gestures alone.
+        let head = self.actors[index].focus(scene).map_err(js)?;
+        let center = Vector3::new(0., height * (0.917 + lift * 0.109), 0.);
+        let target = (head - center).map(|v| v.signum() * (v.abs() - 0.018).max(0.));
+        self.tracking = self.tracking.lerp(target, ease);
+        let offset = self.tracking * zoom.powi(3);
+        scene.get_mut(camera).map_err(js)?.position = Vector3::new(
+            offset.x,
+            focus + offset.y + 0.20 - 0.16 * zoom,
+            distance + offset.z.max(0.),
+        );
         scene
-            .look_at(camera, Vector3::new(0., focus, 0.))
+            .look_at(camera, Vector3::new(offset.x, focus + offset.y, 0.))
             .map_err(js)?;
         self.gpu.present().map_err(js)
     }

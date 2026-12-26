@@ -107,6 +107,18 @@ pub struct PitRenderer {
     listeners: Option<CanvasListeners>,
 }
 
+impl PitRenderer {
+    fn install_avatars(&self, models: Rc<avatar::Models>) {
+        let mut inner = self.inner.borrow_mut();
+        inner.avatars = Some(models);
+        for body in inner.bodies.values_mut() {
+            if body.avatar.is_some() {
+                body.appearance.clear();
+            }
+        }
+    }
+}
+
 #[wasm_bindgen]
 impl PitRenderer {
     /// Open a WebGPU device on `canvas` and an empty scene. Fails when the
@@ -138,13 +150,7 @@ impl PitRenderer {
     #[wasm_bindgen(js_name = setAvatars)]
     pub fn set_avatars(&self, kael: &[u8], lyra: &[u8]) -> Result<(), JsValue> {
         let models = avatar::Models::load(kael, lyra).map_err(|e| JsValue::from_str(&e))?;
-        let mut inner = self.inner.borrow_mut();
-        inner.avatars = Some(models);
-        for body in inner.bodies.values_mut() {
-            if body.avatar.is_some() {
-                body.appearance.clear();
-            }
-        }
+        self.install_avatars(Rc::new(models));
         Ok(())
     }
 
@@ -1571,7 +1577,7 @@ struct Inner {
     told: game_sim::mobpit::ruin::PiecesReport,
     pending_rooms: Vec<(i32, i32)>,
     bodies: HashMap<String, Body>,
-    avatars: Option<avatar::Models>,
+    avatars: Option<Rc<avatar::Models>>,
     focus: Option<(u32, i32, i32)>,
     follow: Vector3,
     snap_follow: bool,
@@ -2612,6 +2618,10 @@ impl Inner {
                     entity: &entity,
                     distance: body.motion.distance,
                     camera_distance: if self.lod { eye.distance(position) } else { 0. },
+                    wind: self.environment.as_ref().map_or(Vector3::ZERO, |env| {
+                        let breeze = env.cycle.weather.wind();
+                        Vector3::new(breeze.x, 0., -breeze.y) * 0.57
+                    }),
                     dt: elapsed_ms.clamp(0., 100.) * 0.001,
                     reduced: self.clock.reduced,
                 },
@@ -3126,9 +3136,13 @@ impl Inner {
             self.rooms.insert((rx, ry), chunk);
         }
         let stones = self.stones();
+        let place = |gpu: &GpuApp, node| gpu.scene().get(node).map(|n| n.position);
+        let eye = place(&self.gpu, self.camera).map_err(|e| e.to_string())?;
         for room in self.rooms.values_mut() {
             if let Some(wall) = &mut room.ruin {
-                wall.mend(&mut self.gpu, room.root, &stones)?;
+                let mut eye = eye - place(&self.gpu, room.root).map_err(|e| e.to_string())?;
+                eye.z = -eye.z;
+                wall.mend(&mut self.gpu, room.root, &stones, eye)?;
             }
         }
         self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32)?;
@@ -3180,6 +3194,19 @@ impl Inner {
                         self.follow.z as f32,
                     ];
                     env.caves = caves_around(&room.context);
+                    env.house = self
+                        .rooms
+                        .iter()
+                        .filter_map(|(&(x, y), room)| {
+                            let away = [x - origin.1, origin.2 - y].map(|v| v as f32 * ROOM_SIZE);
+                            room.ruin.as_ref()?.house(away)
+                        })
+                        .min_by_key(|[[x0, z0, x1, z1], _]| {
+                            let x = 0.5 * f64::from(x0 + x1) - self.follow.x;
+                            let z = 0.5 * f64::from(z0 + z1) - self.follow.z;
+                            x.hypot(z) as u32
+                        })
+                        .unwrap_or_default();
                     env.wood.follow(&mut self.gpu, &room.context)?;
                     env.vista.follow(&mut self.gpu, &room.context)?;
                     env.looks.advance(
@@ -4043,6 +4070,10 @@ struct Drawn {
     look: Option<u32>,
     #[serde(default)]
     gear: Option<u16>,
+    #[serde(default)]
+    condition: u32,
+    #[serde(default)]
+    wear: u32,
     rx: i32,
     ry: i32,
     x: f32,

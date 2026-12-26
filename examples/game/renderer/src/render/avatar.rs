@@ -6,7 +6,6 @@ use distributed_game_three::three_rs_wasm::{
     animation::{AnimationMixer, Clip, LoopMode, Property},
     gltf::{import_animated, AnimatedGltf},
     scene::Scene,
-    shader::DEFAULT_HOOKS,
     shadow::ShadowProgram,
 };
 use game_sim::{
@@ -14,6 +13,8 @@ use game_sim::{
     vesper::{self, Kit, SWORD},
 };
 use std::f64::consts::{FRAC_PI_2, TAU};
+mod dynamics;
+mod package;
 mod trail;
 mod travel;
 
@@ -24,17 +25,36 @@ pub(super) struct Programs {
 
 impl Programs {
     pub async fn new(gpu: &super::GpuApp, habitats: bool) -> Result<Self, String> {
-        let color = gpu
-            .compile_output_shader(include_str!("avatar/output.wgsl"))
-            .await
-            .map_err(error)?;
-        // Only the display transfer is custom. The depth pass must preserve
-        // the same built-in GPU skinning and morph evaluation.
+        let color = ShaderProgram::with_surface(
+            gpu.renderer(),
+            concat!(
+                include_str!("avatar/deform.wgsl"),
+                "\n",
+                include_str!("avatar/shade.wgsl"),
+                "\n",
+                include_str!("avatar/cloth.wgsl"),
+                "\n",
+                include_str!("avatar/condition.wgsl")
+            ),
+            include_str!("avatar/surface.wgsl"),
+            include_str!("avatar/output.wgsl"),
+            &[],
+            &[],
+        )
+        .await
+        .map_err(error)?;
+        // The depth and color passes must agree on the final silhouette.
         let shadow = if habitats {
             Some(Arc::new(
-                ShadowProgram::new(gpu.renderer(), DEFAULT_HOOKS)
-                    .await
-                    .map_err(error)?,
+                ShadowProgram::new(
+                    gpu.renderer(),
+                    concat!(
+                        include_str!("avatar/deform.wgsl"),
+                        "\nfn shade(surface:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}"
+                    ),
+                )
+                .await
+                .map_err(error)?,
             ))
         } else {
             None
@@ -46,11 +66,12 @@ impl Programs {
     }
 }
 
-#[derive(Clone)]
 pub(super) struct Models([AnimatedGltf; 2]);
 
 impl Models {
     pub fn load(kael: &[u8], lyra: &[u8]) -> Result<Self, String> {
+        // The color atlases use JPEG. Normal and packed data stay lossless.
+        distributed_game_three::three_rs_wasm::material::install_image_codecs();
         Ok(Self([decode(kael)?, decode(lyra)?]))
     }
 
@@ -142,6 +163,7 @@ impl Models {
             trail: trail::Trail::new(scene, model, &instance.nodes)?,
             performance: Default::default(),
             motion: Default::default(),
+            dynamics: dynamics::Dynamics::new(scene, model, &travel, index)?,
             travel,
             index,
             visible: false,
@@ -158,6 +180,15 @@ fn error(e: impl std::fmt::Display) -> String {
 // Resolve images by image index, not by the order of their buffer views.
 // Only the two bundled, self-contained GLBs are accepted.
 fn decode(bytes: &[u8]) -> Result<AnimatedGltf, String> {
+    let (asset, bin) = document(bytes)?;
+    let images = images(&asset, &bin)?
+        .into_iter()
+        .map(<[u8]>::to_vec)
+        .collect::<Vec<_>>();
+    validate(import_animated(&asset, &[bin], &images).map_err(error)?)
+}
+
+fn document(bytes: &[u8]) -> Result<(gltf::Gltf, Vec<u8>), String> {
     let mut asset = gltf::Gltf::from_slice(bytes).map_err(error)?;
     let bin = asset.blob.take().ok_or("missing avatar BIN chunk")?;
     // Portable GLBs default to an everyday outfit. Traverse the union of
@@ -183,18 +214,23 @@ fn decode(bytes: &[u8]) -> Result<AnimatedGltf, String> {
     {
         return Err("invalid Vesper avatar rig or animation set".into());
     }
-    let images = asset
+    Ok((asset, bin))
+}
+
+fn images<'a>(asset: &gltf::Gltf, bin: &'a [u8]) -> Result<Vec<&'a [u8]>, String> {
+    asset
         .images()
         .map(|image| {
             let gltf::image::Source::View { view, .. } = image.source() else {
-                return Err("external avatar texture");
+                return Err("external avatar texture".to_string());
             };
-            bin.get(view.offset()..view.offset() + view.length())
-                .map(<[u8]>::to_vec)
-                .ok_or("invalid avatar texture view")
+            bin.get(view.offset()..view.offset().saturating_add(view.length()))
+                .ok_or_else(|| "invalid avatar texture view".to_string())
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let data = import_animated(&asset, &[bin], &images).map_err(error)?;
+        .collect()
+}
+
+fn validate(data: AnimatedGltf) -> Result<AnimatedGltf, String> {
     // Track validation runs at instantiation. Reject a bad pack before it
     // can interrupt a live sync or replace the existing player models.
     let mut scene = Scene::new();
@@ -239,6 +275,7 @@ pub(super) struct Avatar {
     mixer: AnimationMixer,
     motion: crate::locomotion::Motion,
     travel: travel::Travel,
+    dynamics: dynamics::Dynamics,
     index: usize,
     pub visible: bool,
 }
@@ -249,9 +286,14 @@ pub(super) struct Tick<'a> {
     pub camera_distance: f64,
     pub dt: f64,
     pub reduced: bool,
+    pub wind: super::Vector3,
 }
 
 impl Avatar {
+    pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {
+        self.dynamics.focus(scene)
+    }
+
     fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
         if self.outfit == Some(outfit) {
             return Ok(());
@@ -270,6 +312,21 @@ impl Avatar {
                     properties.color = skin;
                 }
                 properties.vertex_uniforms[6] = outfit.pigment(&node.name);
+                properties.vertex_uniforms[7][0] = crate::wardrobe::surface(&node.name);
+                properties.vertex_uniforms[7][1] = f32::from(outfit.close);
+                let channel = |shift: u32| ((target >> shift) & 255) as f32 / 255.;
+                let style = match node.name.as_str() {
+                    "Braided_knot" | "Flyaways_1" => 1.,
+                    "Side_part" | "Flyaways_2" => 2.,
+                    "Ponytail" | "Flyaways_4" => 4.,
+                    "Mohawk" | "Flyaways_5" => 5.,
+                    "Face" => vesper::HAIR.read(outfit.look) as f32,
+                    "Training_shorts" => 1.,
+                    _ => 0.,
+                };
+                properties.vertex_uniforms[8] = [channel(16), channel(8), channel(0), style];
+                properties.vertex_uniforms[9][3] =
+                    outfit.wear_slot(&node.name).map_or(-1., |slot| slot as f32);
             }
         }
         self.travel.equip(outfit);
@@ -307,6 +364,7 @@ impl Avatar {
             camera_distance,
             dt,
             reduced,
+            wind,
         } = tick;
         let outfit = Outfit {
             look: entity
@@ -424,6 +482,46 @@ impl Avatar {
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
         self.trail
             .update(scene, entity, &self.motion, &self.travel.melee, reduced)?;
+        use vesper::condition::{Body, SOIL, SOOT, SWEAT, WATER};
+        let body = Body(entity.condition);
+        let bruises: [f32; 4] = std::array::from_fn(|i| body.strength(i));
+        let side = if bruises[0].max(bruises[2]) > bruises[1].max(bruises[3]) {
+            -1.
+        } else {
+            1.
+        };
+        let forward = if bruises[0].max(bruises[1]) >= bruises[2].max(bruises[3]) {
+            -1.
+        } else {
+            1.
+        };
+        let wet = body
+            .strength(WATER)
+            .max(((pose[2][3] - 0.97) / 0.58).clamp(0., 1.));
+        let gust = 0.76 + 0.16 * (2.13 * clock + phase).sin() + 0.09 * (5.71 * clock + phase).sin();
+        let input = crate::secondary::Drivers {
+            velocity: super::Vector3::new(
+                entity.vx.into(),
+                entity.vz.into(),
+                -f64::from(entity.vy),
+            ),
+            wind: wind * gust,
+            impact: super::Vector3::new(0.81 * side, 0.1, 0.59 * forward),
+            style: vesper::HAIR.read(outfit.look),
+            enabled: !reduced && outfit.close,
+            held: entity.held,
+            wet: wet.into(),
+            ..Default::default()
+        };
+        let shape = self.dynamics.update(
+            scene,
+            self.model,
+            input,
+            pose[3][0],
+            dt,
+            outfit.kit.has(vesper::NECK).then_some(clock),
+        )?;
+        let time = if input.enabled { clock as f32 } else { 0. };
         for &id in &self.meshes {
             let mesh = scene.get_mut(id).map_err(error)?;
             if !mesh.visible {
@@ -454,6 +552,21 @@ impl Avatar {
             }
             if let NodeKind::Mesh(m) = &mut mesh.kind {
                 super::apply_pose(m, pose);
+                let u = &mut Arc::make_mut(&mut m.materials[0])
+                    .properties_mut()
+                    .vertex_uniforms;
+                u[7][2] = wet;
+                u[7][3] = body.strength(SWEAT);
+                u[1] = bruises;
+                u[9][0] = body.strength(SOIL);
+                u[9][1] = body.strength(SOOT);
+                let piece = u[9][3];
+                u[9][2] = if piece < 0. {
+                    0.
+                } else {
+                    ((entity.wear >> (4 * piece as u32)) & 15) as f32
+                };
+                dynamics::uniforms(&shape, u, time);
             }
         }
         Ok(())

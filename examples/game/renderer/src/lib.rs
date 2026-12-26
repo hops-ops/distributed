@@ -122,6 +122,8 @@ mod pose;
 #[path = "render/reef/model.rs"]
 mod reef_model;
 #[cfg(any(target_arch = "wasm32", test))]
+mod secondary;
+#[cfg(any(target_arch = "wasm32", test))]
 mod sky_model;
 #[cfg(any(target_arch = "wasm32", test))]
 mod twist;

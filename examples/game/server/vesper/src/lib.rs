@@ -5,11 +5,17 @@
 
 use serde::Serialize;
 
+pub mod condition;
+
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Field {
     pub key: &'static str,
     pub shift: u8,
     pub mask: u32,
+    /// Optional high bit outside the original contiguous field. Existing
+    /// character records keep their indices and their exact wire format.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high: Option<u8>,
     /// Rank needed per choice. Appearance choices are always free.
     pub ranks: &'static [u8],
 }
@@ -20,22 +26,42 @@ impl Field {
             key,
             shift,
             mask,
+            high: None,
             ranks,
         }
     }
 
     pub const fn read(self, word: u32) -> u32 {
-        (word >> self.shift) & self.mask
+        let low = (word >> self.shift) & self.mask;
+        match self.high {
+            Some(bit) => low + ((word >> bit) & 1) * (self.mask + 1),
+            None => low,
+        }
+    }
+
+    const fn bits(self) -> u32 {
+        let low = self.mask << self.shift;
+        match self.high {
+            Some(bit) => low | (1 << bit),
+            None => low,
+        }
     }
 
     pub const fn set(self, word: u32, choice: u32) -> u32 {
-        assert!(choice <= self.mask);
-        (word & !(self.mask << self.shift)) | (choice << self.shift)
+        assert!(choice <= self.read(u32::MAX));
+        let low = (word & !self.bits()) | ((choice & self.mask) << self.shift);
+        match self.high {
+            Some(bit) if choice > self.mask => low | (1 << bit),
+            _ => low,
+        }
     }
 }
 
 pub const FRAME: Field = Field::new("frame", 0, 1, &[]);
-pub const HAIR: Field = Field::new("hair", 1, 3, &[]);
+pub const HAIR: Field = Field {
+    high: Some(31),
+    ..Field::new("hair", 1, 3, &[0; 6])
+};
 pub const BEARD: Field = Field::new("beard", 3, 1, &[]);
 pub const SKIN: Field = Field::new("skin", 4, 7, &[]);
 pub const HAIR_COLOR: Field = Field::new("hairColor", 7, 7, &[]);
@@ -101,7 +127,7 @@ pub fn allowed(look: u32, gear: u16, rank: u8) -> bool {
     let within = |fields: &[Field], word: u32| {
         let mut remaining = word;
         for field in fields {
-            remaining &= !(field.mask << field.shift);
+            remaining &= !field.bits();
             if !field.ranks.is_empty()
                 && !field
                     .ranks
@@ -158,10 +184,10 @@ mod tests {
         for fields in [FEATURES, SLOTS] {
             let mut used = 0;
             for field in fields {
-                let bits = field.mask << field.shift;
+                let bits = field.bits();
                 assert_eq!(used & bits, 0, "{}", field.key);
                 used |= bits;
-                for value in 0..=field.mask {
+                for value in 0..=field.read(u32::MAX) {
                     let word = field.set(u32::MAX, value);
                     assert_eq!(field.read(word), value);
                     assert_eq!(word | bits, u32::MAX);
@@ -188,7 +214,13 @@ mod tests {
             }
         }
         assert_eq!(counts, [12, 24, 48, 96, 768, 4608]);
-        assert!(!allowed(1 << 31, 0, MAX_RANK));
+        let old = starter("Lyra");
+        for cut in 0..8 {
+            let styled = HAIR.set(old, cut);
+            assert_eq!(allowed(styled, EVERYDAY, 0), cut < 6);
+            assert_eq!(styled >> 31, cut >> 2);
+            assert_eq!(HAIR.set(styled, HAIR.read(old)), old);
+        }
     }
 
     #[test]

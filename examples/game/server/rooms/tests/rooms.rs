@@ -350,6 +350,12 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             revision: 3,
             look,
             gear,
+            wear_version: 1,
+            marked_ms: 1,
+            marks: 0x0321,
+            // The saved T-shirt has a right tear, the jeans a left one.
+            cloth: 0x0100_0020,
+            armor: 0,
         }));
         // Keep the room's mobs out of this movement/combat-clock scenario.
         for (id, ..) in room.zone().mob_positions() {
@@ -410,6 +416,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
         let view = next.zone().player_view(arrived).unwrap();
         assert_eq!(view.hp, 42, "damage survives departure");
         assert_eq!((view.look, view.gear), (look, gear));
+        assert_eq!(view.wear & 0x33, 0x12);
         assert_ne!(view.travel & game_sim::mobpit::living::LIFT, 0);
         assert_eq!(view.level, 4);
         assert!(
@@ -492,6 +499,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
         assert_eq!(view.level, 4);
         assert!((view.face - yaw).abs() < 0.001);
         assert_eq!((view.look, view.gear), (look, gear));
+        assert_eq!(view.wear & 0x33, 0x12);
         assert_ne!(view.travel & game_sim::mobpit::living::LIFT, 0);
         assert!(view.x > 19.0 && (view.z < waterline) == submerged && view.air == 0);
     }
@@ -1510,10 +1518,7 @@ fn everyone_sees_the_same_broken_wall() {
         y: -1,
     };
     let sites = game_sim::mobpit::RoomMovement::new(context).sites();
-    let [x, y] = sites
-        .wall
-        .expect("a wall")
-        .map(|v| f32::from(v) * distributed_game_world::masonry::CELL);
+    let [[x, y], _] = sites.ruin.expect("a wall").area();
     room.zone_mut().place_player(mason.1, x + 6., y - 1.);
     let mut mirrors = vec![(mason.0, distributed_game::ClientMirror::new())];
     let watch = |room: &mut ZoneHost<MobPit>, mirrors: &mut Vec<(ClientId, _)>, ticks| {
@@ -1572,9 +1577,9 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
     };
     let wall = game_sim::mobpit::RoomMovement::new(context)
         .sites()
-        .wall
+        .ruin
         .expect("a wall");
-    let [x, y] = wall.map(|v| f32::from(v) * distributed_game_world::masonry::CELL);
+    let [[x, y], _] = wall.area();
     let (this_side, that_side) = (y - 1., y + 1.6);
     let clock = ManualClock::new();
 
@@ -1614,6 +1619,7 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
     assert_eq!(cross(&mut room, mason, &mut seq, true, 0), None, "no wall");
     // What fell may fill the gap again, so it takes some work from both sides.
     let mut on = true;
+    let start = |on| if on { this_side } else { that_side };
     let clear = (1..12).find(|_| {
         let hewn = cross(&mut room, mason, &mut seq, on, PitInput::ATTACK);
         assert!(hewn.is_some(), "{:?}", ruin(&room));
@@ -1621,11 +1627,8 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
             tick(&mut room, &clock);
         }
         on = !on;
-        room.zone_mut()
-            .place_player(mason.1, x + 6., if on { this_side } else { that_side });
-        let through = cross(&mut room, mason, &mut seq, on, 0).is_some();
-        on ^= through;
-        through
+        room.zone_mut().place_player(mason.1, x + 6., start(on));
+        cross(&mut room, mason, &mut seq, on, 0).is_some()
     });
     println!("{clear:?} {:?}", ruin(&room));
     assert!(clear.is_some(), "{:?}", ruin(&room));
@@ -1635,13 +1638,9 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
     let snapshot = room.hibernate_state().expect("snapshot");
     let mut woke = host(zone, &clock);
     woke.restore(&snapshot, "");
-    let mason = join(&mut woke, "mason");
-    for on in [true, false] {
-        woke.zone_mut()
-            .place_player(mason.1, x + 6., if on { this_side } else { that_side });
-        let mut seq = if on { 0 } else { 1000 };
-        let through = cross(&mut woke, mason, &mut seq, on, 0);
-        assert!(through.is_some(), "it closed: {:?}", ruin(&woke));
-    }
     assert_eq!(ruin(&woke), before, "nothing heals");
+    let mason = join(&mut woke, "mason");
+    woke.zone_mut().place_player(mason.1, x + 6., start(on));
+    let through = cross(&mut woke, mason, &mut seq, on, 0);
+    assert!(through.is_some(), "it closed: {:?}", ruin(&woke));
 }

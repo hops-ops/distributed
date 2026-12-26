@@ -66,11 +66,24 @@ type Transfer = (
     Melee,
 );
 
-pub(super) fn unpack(carried: &[u8]) -> (Transfer, Option<super::wardrobe::Ticket>) {
-    if let Ok(ticket) = from_bytes::<super::CharacterHandoff>(carried) {
-        return (from_fight(ticket.fight), Some(ticket.wardrobe));
+pub(super) fn unpack(
+    carried: &[u8],
+) -> (
+    Transfer,
+    Option<super::wardrobe::Ticket>,
+    Option<super::condition::Ticket>,
+) {
+    if let Ok(ticket) = from_bytes::<super::ConditionHandoff>(carried) {
+        return (
+            from_fight(ticket.actor.fight),
+            Some(ticket.actor.wardrobe),
+            Some(ticket.condition),
+        );
     }
-    (decode(carried), None)
+    if let Ok(ticket) = from_bytes::<super::CharacterHandoff>(carried) {
+        return (from_fight(ticket.fight), Some(ticket.wardrobe), None);
+    }
+    (decode(carried), None, None)
 }
 
 fn from_fight(MeleeHandoff { seam: p, melee }: MeleeHandoff) -> Transfer {

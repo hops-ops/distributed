@@ -28,7 +28,7 @@ import {
 	playerFields,
 	type PitInput
 } from '#mobpit';
-import { avatarIndex, avatarLoader } from './avatars.ts';
+import { avatarIndex, avatarLoader, type PrepareAvatars } from './avatars.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { read, type Catalog } from './outfit.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
@@ -106,6 +106,7 @@ type PitView = HabitatRenderer & PiecesView & {
 
 type RendererGlue = {
 	default: () => Promise<unknown>;
+	prepareAvatars?: PrepareAvatars;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
 	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean): Promise<PitView> };
 };
@@ -333,6 +334,8 @@ type Drawn = {
 	avatar?: number;
 	look?: number;
 	gear?: number;
+	condition?: number;
+	wear?: number;
 	rx: number;
 	ry: number;
 	x: number;
@@ -394,6 +397,8 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		avatar: player.look === undefined ? avatarIndex(player.name) : player.look & 1,
 		look: player.look,
 		gear: player.gear,
+		condition: player.condition || undefined,
+		wear: player.wear || undefined,
 		rx: room[0],
 		ry: room[1],
 		x: player.x,
@@ -431,7 +436,7 @@ void loadRenderer()
 
 function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: RendererGlue): void {
 	let view = initial;
-	const loadAvatars = avatarLoader(inputEvents.signal, () => activeView);
+	const loadAvatars = avatarLoader(inputEvents.signal, () => activeView, glue.prepareAvatars);
 	let avatarsReady = loadAvatars(view);
 	let remounting: { camera: number[]; effects: number[] } | undefined;
 	let predictionClient: MobPitClient | undefined;

@@ -1,10 +1,11 @@
 // Takes the light of the sky back out of a surface that lies underground, and
-// most of it under the crowns of an old wood. The lamps still reach it, and the
-// sun is up to the shadow of the roof or the leaves.
+// most of it under the crowns of an old wood or in a house. The lamps still
+// reach it, and the sun is up to the shadow of the roof or the leaves.
 fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     var result=input;
     let cave=underground(s.position);
-    let deep=max(cave,.30*wooded(s.position));
+    let house=.42*indoors(s.position);
+    let deep=max(cave,max(house,.30*wooded(s.position)));
     if deep<=0. {return result;}
     var sky=u.ambient.xyz;
     for(var i=0u;i<light_count();i++) {
@@ -14,8 +15,10 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
         }
     }
     // Light that the crystals and the lamps throw from wall to wall, or that
-    // has come through leaves.
-    let bounce=select(mix(vec3(.150,.240,.380),vec3(.230,.290,.140),climate.sun.w),vec3(.15,.21,.29),cave>0.);
+    // has come through leaves, a door or a window.
+    var bounce=mix(vec3(.150,.240,.380),vec3(.230,.290,.140),climate.sun.w);
+    if house>0. {bounce=mix(vec3(.060,.075,.110),vec3(.230,.195,.150),climate.sun.w);}
+    if cave>0. {bounce=vec3(.15,.21,.29);}
     result.emissive+=deep*fragment_diffuse.rgb*(bounce-(1.-keep)*(1.-result.metalness)*sky*.31830989);
     return result;
 }

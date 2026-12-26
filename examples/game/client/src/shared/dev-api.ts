@@ -58,6 +58,7 @@ export class DevApi {
 	readonly #storage: Pick<Storage, 'getItem' | 'setItem'> | undefined;
 	readonly #key: string;
 	#guest: string | undefined;
+	#firstTicket: Promise<DevTicket> | undefined;
 	/** Last ticket response (principal and display name in effect). */
 	last: DevTicket | undefined;
 
@@ -85,6 +86,21 @@ export class DevApi {
 
 	/** Mint a single-use admission ticket for `zone`. */
 	async ticket(zone: string, role: 'player' | 'observer' = 'player'): Promise<DevTicket> {
+		// A slow first join can overlap all eight neighbour watches. Only
+		// one request may create the guest, or the last observer response
+		// can replace the player's identity in storage. Each room still
+		// needs its own single-use ticket.
+		if (this.#firstTicket) await this.#firstTicket;
+		if (this.#guest) return this.#mint(zone, role);
+		this.#firstTicket = this.#mint(zone, role);
+		try {
+			return await this.#firstTicket;
+		} finally {
+			this.#firstTicket = undefined;
+		}
+	}
+
+	async #mint(zone: string, role: 'player' | 'observer'): Promise<DevTicket> {
 		const response = await this.#json('/dev/ticket', {
 			zone,
 			role,

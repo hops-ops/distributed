@@ -1,7 +1,7 @@
 import { BUTTON, type PitInput } from '#mobpit';
 
 export type Selection = { look: number; gear: number };
-export type Field = { key: string; shift: number; mask: number; ranks: readonly number[] };
+export type Field = { key: string; shift: number; mask: number; high?: number; ranks: readonly number[] };
 export type Catalog = {
 	version: number;
 	features: Field[];
@@ -12,13 +12,17 @@ export type Catalog = {
 };
 
 export function read(word: number, field: Field): number {
-	return (word >>> field.shift) & field.mask;
+	const low = (word >>> field.shift) & field.mask;
+	return field.high === undefined ? low : low + ((word >>> field.high) & 1) * (field.mask + 1);
 }
 
 export function choose(word: number, field: Field, value: number): number {
 	const max = field.ranks.length ? field.ranks.length - 1 : field.mask;
 	if (!Number.isInteger(value) || value < 0 || value > max) throw new RangeError(field.key);
-	return ((word & ~(field.mask << field.shift)) | (value << field.shift)) >>> 0;
+	if (field.high !== undefined) {
+		word = (word & ~(1 << field.high)) | (Number(value > field.mask) << field.high);
+	}
+	return ((word & ~(field.mask << field.shift)) | ((value & field.mask) << field.shift)) >>> 0;
 }
 
 export function requiredRank(slots: Field[], gear: number): number {
@@ -40,7 +44,7 @@ export const features: Record<string, string> = {
 	height: 'Height', build: 'Build', face: 'Jaw', nose: 'Nose', dye: 'Shirt dye', trim: 'Legwear dye'
 };
 export const styles: Record<string, string[]> = {
-	frame: ['Man', 'Woman'], hair: ['Swept', 'Braided', 'Bob', 'Shaved'], beard: ['Off', 'On']
+	frame: ['Man', 'Woman'], hair: ['Swept', 'Braided', 'Bob', 'Shaved', 'Ponytail', 'Mohawk'], beard: ['Off', 'On']
 };
 export const items: Record<string, string[]> = {
 	sword: ['Main hand', 'Fists', 'Longsword'],
