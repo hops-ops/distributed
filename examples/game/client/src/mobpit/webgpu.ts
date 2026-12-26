@@ -332,6 +332,8 @@ type Drawn = {
 	avatar?: number;
 	look?: number;
 	gear?: number;
+	condition?: number;
+	wear?: number;
 	rx: number;
 	ry: number;
 	x: number;
@@ -393,6 +395,8 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		avatar: player.look === undefined ? avatarIndex(player.name) : player.look & 1,
 		look: player.look,
 		gear: player.gear,
+		condition: player.condition || undefined,
+		wear: player.wear || undefined,
 		rx: room[0],
 		ry: room[1],
 		x: player.x,

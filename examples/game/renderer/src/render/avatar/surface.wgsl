@@ -10,6 +10,24 @@ fn vesper_relief(s:VertexOut,n:vec3<f32>,height:f32)->vec3<f32> {
     return normalize(n-gradient*sign(det)/max(1.e-11,abs(det)));
 }
 
+// The local sky and ground are already animated by the room clock and
+// weather. Broaden the horizon reflection as the surface gets rougher.
+fn vesper_horizon(ray:vec3<f32>,rough:f32)->vec3<f32> {
+    let world=(transpose(u.view)*vec4(ray,0.)).xyz;
+    let width=.09+.71*rough;
+    let sky=smoothstep(-width,width,world.y-.053);
+    let band=exp(-vesper_sq((world.y-.14)/width));
+    var light=u.ambient.rgb;
+    for(var i=0u;i<light_count();i++) {
+        if light_type(i)==3. {
+            let ground=u.light_params[i].rgb*vec3(.51,.47,.42);
+            let air=u.light_color[i].rgb*(1.23-.45*max(world.y,0.));
+            light+=mix(ground,air,sky)+band*air*.37;
+        }
+    }
+    return light*.31831;
+}
+
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
     let kind=u.custom[7].x;
@@ -91,7 +109,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
                     sheen+=u.light_color[i].rgb*lobe;
                 }
             }
-            m.emissive+=sheen*(.003+.028*sqrt(color))*(.46+.54*smoothstep(0.,.24,s.uv.y));
+            let damp=1.+1.34*vesper_film.moisture;
+            m.emissive+=sheen*(.003+.028*sqrt(color))*(.46+.54*smoothstep(0.,.24,s.uv.y))*damp;
         }
         m.thickness_color=vec3(.047,.032,.015)*sqrt(color);
         m.thickness=vec4(.2,.01,.7,3.);
@@ -109,6 +128,21 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.thickness_color=.18*color;
             m.thickness=vec4(.27,.018,.78,2.7);
             m.thickness_scale=.77;
+        }
+    }
+    if kind==1. || kind==3. || (kind>=8. && kind<=14.) {
+        m.normal=vesper_relief(s,m.normal,vesper_film.height*near);
+    }
+    if kind>=1. && kind<=14. {
+        m.roughness=clamp(m.roughness+vesper_film.rough,.136,.98);
+        m.metalness*=1.-vesper_film.occlusion;
+        let coat=vesper_film.moisture;
+        if kind==13. || coat>0. {
+            let incident=vesper_horizon(reflect(-view,m.normal),m.roughness);
+            let edge=pow(fres,4.);
+            let f0=mix(vec3(.023*coat),color*.66,m.metalness);
+            let reflectance=mix(f0,vec3(.44),edge);
+            m.emissive+=incident*reflectance*(1.-.71*m.roughness)*max(coat,m.metalness);
         }
     }
     return m;

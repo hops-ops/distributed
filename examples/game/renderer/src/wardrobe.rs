@@ -62,6 +62,24 @@ pub fn surface(name: &str) -> f32 {
 }
 
 impl Outfit {
+    /// The peer word contains only fitted pieces, grouped by attachment.
+    /// The weapon hand reports wear on the shield first when both are held.
+    pub fn wear_slot(self, name: &str) -> Option<usize> {
+        use game_sim::vesper::condition::*;
+        match name.split(['_', ' ']).next()? {
+            "Crew" | "Sports" | "Tunic" => Some(TOP),
+            "Jeans" | "Tucked" | "Training" | "Boxers" => Some(BOTTOM),
+            "Sneakers" | "Greaves" | "Boots" => Some(SHOES),
+            "Scarf" => Some(COWL),
+            "Belt" => Some(BELT),
+            "Pauldron" | "Harness" => Some(HARNESS),
+            "Vambraces" => Some(BRACERS),
+            "Blade" if !self.kit.has(SHIELD) => Some(HANDS),
+            "Shield" => Some(HANDS),
+            _ => None,
+        }
+    }
+
     pub fn visible(self, name: &str) -> bool {
         let kit = self.kit;
         let coat = kit.has(COAT);
@@ -195,6 +213,9 @@ mod tests {
                     "{name}: {part}"
                 );
                 assert!(outfit.pigment(part).iter().all(|x| x.is_finite()));
+                if (8.0..=14.0).contains(&surface(part)) {
+                    assert!(outfit.wear_slot(part).is_some(), "{part}");
+                }
                 names.push(part);
             }
             for gear in 0..8192 {

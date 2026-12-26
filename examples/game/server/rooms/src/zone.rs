@@ -181,6 +181,12 @@ pub struct PlayerView {
     pub look: u32,
     #[correct(replace)]
     pub gear: u16,
+    /// Four directional wounds, soil, soot, water and exertion.
+    #[correct(replace)]
+    pub condition: u32,
+    /// Only the currently visible garments and equipment.
+    #[correct(replace)]
+    pub wear: u32,
 }
 
 /// A mob (dead mobs are not replicated).
@@ -604,6 +610,11 @@ pub enum PitMessage {
         revision: u32,
         look: u32,
         gear: u16,
+        wear_version: u32,
+        marked_ms: u64,
+        marks: u32,
+        cloth: u32,
+        armor: u32,
     },
     /// The tiers above the room, read from their cells (off the tick).
     #[game_event(id = 2)]
@@ -1153,6 +1164,12 @@ struct CharacterHandoff {
     wardrobe: wardrobe::Ticket,
 }
 
+#[derive(GameRecord)]
+struct ConditionHandoff {
+    actor: CharacterHandoff,
+    condition: condition::Ticket,
+}
+
 /// Only the player can request quiet exploration. An accepted attack
 /// overrides it for five seconds, even across a room change.
 const ALERT_TICKS: u8 = 150;
@@ -1186,6 +1203,7 @@ struct Player {
     swing_anim: u8,
     melee: melee::Melee,
     wardrobe: wardrobe::Wardrobe,
+    condition: condition::Condition,
     dead_until: Option<u64>,
     level: u32,
     regen: u8,
@@ -1586,6 +1604,7 @@ impl MobPit {
                 if tick >= until {
                     p.state = spawn_state(*id, self.movement.ground());
                     p.hp = PLAYER_HP;
+                    p.condition.revive(ctx.unix_ms());
                     p.dead_until = None;
                     p.approach.alert = 0;
                 }
@@ -1610,6 +1629,13 @@ impl MobPit {
                 p.state.ambient = self.landscape.ambient(p.state);
                 let before = p.state;
                 p.state = self.movement.step(p.state, input);
+                if before.dash == 0
+                    && p.state.dash > 0
+                    && before.air == 0
+                    && before.travel & rooms::living::MODE == rooms::living::FOOT
+                {
+                    p.condition.roll(ctx.unix_ms(), p.wardrobe.kit());
+                }
                 p.melee.command(
                     input,
                     before,
@@ -1703,7 +1729,18 @@ impl MobPit {
                 p.hp += 1;
             }
             if tick.is_multiple_of(15) {
-                p.hp -= self.landscape.harm(p.state);
+                let (damage, burning, rain) = self.landscape.exposure(p.state);
+                p.hp -= damage;
+                let mode = p.state.travel & rooms::living::MODE;
+                let water = matches!(mode, rooms::living::SWIM | rooms::living::DIVE);
+                let active = p.swing_anim != 0 || p.state.vx.hypot(p.state.vy) > 2.3;
+                let kit = p.wardrobe.kit();
+                p.condition.climate(ctx.unix_ms(), kit, water, rain, active);
+                if burning {
+                    p.condition.scorch(ctx.unix_ms(), kit);
+                } else if damage > 0 {
+                    p.condition.roll(ctx.unix_ms(), kit);
+                }
             }
             if p.hp <= 0
                 || p.state.z <= FALL_DEATH
@@ -1780,15 +1817,18 @@ impl MobPit {
                     ctx.handoff(
                         player,
                         &target,
-                        &CharacterHandoff {
-                            fight: MeleeHandoff {
-                                seam: SeamHandoff {
-                                    player: carried,
-                                    fractures,
+                        &ConditionHandoff {
+                            condition: p.condition.ticket(),
+                            actor: CharacterHandoff {
+                                fight: MeleeHandoff {
+                                    seam: SeamHandoff {
+                                        player: carried,
+                                        fractures,
+                                    },
+                                    melee: p.melee,
                                 },
-                                melee: p.melee,
+                                wardrobe,
                             },
-                            wardrobe,
                         },
                     )
                     .is_ok()
@@ -2050,7 +2090,7 @@ impl MobPit {
         } else {
             Vec::new()
         };
-        let mut hits: Vec<(PlayerId, i32)> = Vec::new();
+        let mut hits: Vec<(PlayerId, i32, usize)> = Vec::new();
         let difficulty = self.world.hood_tier;
         let boss_down = self.world.boss_down;
         // The borough's world event: an invasion (mobs aggro from twice as
@@ -2150,11 +2190,14 @@ impl MobPit {
                                     .any(|(player, z)| player == id && m.within_slam_height(*z))
                             {
                                 let p = self.players.get_mut(id).expect("living player");
-                                let hit = p.melee.defend(p.face, [m.x - x, m.y - y], damage);
+                                let source = [m.x - x, m.y - y];
+                                let hit = p.melee.defend(p.face, source, damage);
                                 staggered |= hit.parried;
                                 let received = p.wardrobe.kit().received(hit.damage, hit.blocked);
-                                if received > 0 {
-                                    hits.push((*id, received));
+                                if received > 0 || hit.blocked || hit.parried {
+                                    let sector =
+                                        game_sim::vesper::condition::Body::sector(p.face, source);
+                                    hits.push((*id, received, sector));
                                 }
                             }
                         }
@@ -2237,13 +2280,15 @@ impl MobPit {
         for i in home_now {
             self.visitor_home(ctx, i);
         }
-        for (id, damage) in hits {
+        for (id, damage, sector) in hits {
             let Some(p) = self.players.get_mut(&id) else {
                 continue;
             };
             if p.dead_until.is_some() {
                 continue;
             }
+            p.condition
+                .strike(ctx.unix_ms(), p.wardrobe.kit(), sector, damage);
             p.hp -= damage;
             if p.hp <= 0 {
                 p.hp = 0;
@@ -2309,6 +2354,7 @@ impl MobPit {
                 id: entity,
                 principal,
                 wardrobe: wardrobe::Wardrobe::new(&name),
+                condition: condition::Condition::default(),
                 name,
                 state,
                 hp: combat.hp,
@@ -2356,6 +2402,7 @@ impl MobPit {
     }
 }
 
+mod condition;
 mod cross;
 mod landscape;
 mod melee;
@@ -2526,7 +2573,7 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let ((state, credits, combat, approach, fractures, melee), ticket) =
+        let ((state, credits, combat, approach, fractures, melee), ticket, condition) =
             transfer::unpack(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
@@ -2571,6 +2618,9 @@ impl Zone for MobPit {
             p.melee = melee;
             if let Some(ticket) = ticket {
                 p.wardrobe.arrive(ctx, player, ticket);
+            }
+            if let Some(condition) = condition {
+                p.condition.arrive(condition, ctx.unix_ms());
             }
             p.wardrobe.movement(&mut p.state);
         }
@@ -2651,6 +2701,11 @@ impl Zone for MobPit {
         self.resolve_fires(ctx);
         self.resolve_swings(ctx, swings);
         self.step_mobs(ctx);
+        for (id, p) in &mut self.players {
+            if !p.leaving {
+                p.condition.flush(ctx, *id);
+            }
+        }
         self.walk_through_doorways(ctx);
         self.keep_crossings(ctx);
         self.landscape.publish_fire_seams(ctx);
@@ -2732,12 +2787,27 @@ impl Zone for MobPit {
                 revision,
                 look,
                 gear,
+                wear_version,
+                marked_ms,
+                marks,
+                cloth,
+                armor,
             } => {
                 let Some(id) = self.player_by_principal(&principal) else {
                     return;
                 };
                 if let Some(p) = self.players.get_mut(&id) {
                     p.level = p.level.max(level);
+                    p.condition.load(
+                        condition::Record {
+                            wear_version,
+                            marked_ms,
+                            marks,
+                            cloth,
+                            armor,
+                        },
+                        ctx.unix_ms(),
+                    );
                     let stale = kills < p.wardrobe.current.kills;
                     p.wardrobe.load(
                         ctx,
@@ -2813,6 +2883,10 @@ impl Zone for MobPit {
     }
 
     fn on_fact_settled(&mut self, ctx: &mut Ctx<'_, Self>, settlement: FactSettlement) {
+        if settlement.is::<mobpit_crawler::SaveConditionInput>() {
+            self.settle_condition(ctx, settlement);
+            return;
+        }
         if settlement.is::<mobpit_crawler::SaveCharacterInput>() {
             self.settle_character(ctx, settlement);
             return;
@@ -3034,6 +3108,8 @@ impl Project<PlayerView> for Player {
                 defense: self.melee.defense(),
                 look: self.wardrobe.current.look,
                 gear: self.wardrobe.current.gear,
+                condition: self.condition.body(),
+                wear: self.condition.visible(self.wardrobe.kit()),
             },
         ))
     }

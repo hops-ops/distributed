@@ -7,7 +7,10 @@ import {
 import './wardrobe.css';
 
 export type FittingRoom = {
-	draw(look: number, gear: number, angle: number, zoom: number, action: number, elapsed: number): void;
+	draw(
+		look: number, gear: number, angle: number, zoom: number, action: number, elapsed: number,
+		light: number, sample: number, condition: number, wear: number, equipped: number
+	): void;
 	free(): void;
 };
 
@@ -48,7 +51,7 @@ function icon(key: string) {
 // Player names and network messages are always assigned through textContent.
 function controls(field: Field, catalog: Catalog): string {
 	const { key, ranks } = field;
-	const slot = ranks.length > 0;
+	const slot = catalog.slots.includes(field);
 	const colors = catalog.colors[key];
 	const labels = slot ? items[key]!.slice(1) : styles[key];
 	const title = slot ? items[key]![0] : features[key];
@@ -94,6 +97,20 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			<div class="vr-identity"><small>Mob Pit</small><h2></h2></div>
 			<div class="vr-rotate"><button type="button" data-op="left" aria-label="Rotate left">‹</button>
 				<span>${icon('rotate')} Drag to turn</span><button type="button" data-op="right" aria-label="Rotate right">›</button></div>
+			<div class="vr-studio" role="group" aria-label="Preview only">
+				<select aria-label="Preview lighting" name="light" title="Preview lighting">
+					<option value="0">Studio</option>
+					<option value="1">Sunset</option>
+					<option value="2">Moonlight</option>
+				</select>
+				<select aria-label="Preview condition" name="sample" title="Preview only. Your actual condition is saved during play.">
+					<option value="0">As worn</option>
+					<option value="4">Clean</option>
+					<option value="1">Rain</option>
+					<option value="2">Battle wear</option>
+					<option value="3">Ash</option>
+				</select>
+			</div>
 			<div class="vr-pose">
 				<button type="button" data-op="zoom">${icon('person')}Face</button>
 				<button type="button" data-op="strike">${icon('sword')}Strike</button>
@@ -136,6 +153,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	const by = <T extends HTMLElement>(query: string) => panel.querySelector<T>(query)!;
 	const op = (key: string) => by<HTMLButtonElement>(`[data-op="${key}"]`);
 	const canvas = by<HTMLCanvasElement>('canvas');
+	const light = by<HTMLSelectElement>('[name="light"]');
+	const sample = by<HTMLSelectElement>('[name="sample"]');
 	const name = by('h2');
 	const status = by('.vr-status');
 	const loading = by('.vr-loading');
@@ -171,7 +190,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		for (const node of fields) {
 			const field = all[node.dataset.field!];
 			const { ranks } = field;
-			const value = read(ranks.length ? selected.gear : selected.look, field);
+			const value = read(slot[field.key] ? selected.gear : selected.look, field);
 			const range = node.querySelector('input');
 			if (range) {
 				range.value = String(value);
@@ -253,6 +272,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		feedback = '';
 		angle = -0.18;
 		zoom = action = hit = 0;
+		sample.value = light.value = '0';
 		setView(0);
 		panel.showModal();
 		tab(kit);
@@ -268,7 +288,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 
 	function edit(field: Field, value: number) {
 		if (saving) return;
-		const key = field.ranks.length ? 'gear' : 'look';
+		const key = slot[field.key] ? 'gear' : 'look';
 		if (field === feature.frame) {
 			// Carry over deliberate edits. Untouched hair follows the new preset.
 			const old = catalog.starters[read(selected.look, field)];
@@ -458,7 +478,13 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			if (!fitting) return;
 			zoom = motion.matches ? target : zoom + (target - zoom) * (1 - Math.exp(-0.016 * elapsed));
 			try {
-				fitting.draw(selected.look, selected.gear, angle, zoom, action, elapsed);
+				const me = pit.me();
+				const live = me && playerFields(me);
+				fitting.draw(
+					selected.look, selected.gear, angle, zoom, action, elapsed,
+					Number(light.value), Number(sample.value),
+					live?.condition ?? 0, live?.wear ?? 0, live?.gear ?? 0
+				);
 				if (action >= 1 && action <= 3) action = 0;
 				loading.hidden = true;
 				canvas.dataset.rendered = 'true';

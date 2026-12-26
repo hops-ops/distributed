@@ -15,8 +15,21 @@ async function expectSelection(page, { look, gear }) {
 test('WebGPU fitting stays private, rejects locked equipment and replicates the saved character', { timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
+		// Hold the first ticket past the neighbour watch refresh. A fresh
+		// guest must still own the same character after the page reloads.
+		let newGuests = 0;
+		const slowJoin = async page => {
+			page.on('request', r => {
+				if (r.url().endsWith('/dev/ticket') && !r.postDataJSON().guest) newGuests++;
+			});
+			await page.route('**/dev/ticket', async route => {
+				const response = await route.fetch();
+				await page.waitForTimeout(1150);
+				await route.fulfill({ response });
+			}, { times: 1 });
+		};
 		const [{ page, errors }, peer] = await Promise.all([
-			openPit(h, 'webgpu', 'Kael', 'pit.0.0', { creator: 1, world: 'habitats', camera: 'close' }),
+			openPit(h, 'webgpu', 'Kael', 'pit.0.0', { creator: 1, world: 'habitats', camera: 'close' }, slowJoin),
 			openPit(h, 'webgpu', 'Lyra', 'pit.0.0')
 		]);
 		const panel = page.locator('dialog.vr');
@@ -28,6 +41,19 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		const preset = presets(catalog);
 		const initial = { look: catalog.starters[0], gear: preset.Everyday };
 		await expectSelection(peer.page, initial);
+		const light = panel.getByLabel('Preview lighting');
+		const sample = panel.getByLabel('Preview condition');
+		await light.selectOption('2');
+		await sample.selectOption('1');
+		await op('zoom').click();
+		await sample.selectOption('2');
+		await light.selectOption('1');
+		await expectSelection(peer.page, initial);
+		const worn = await peer.page.evaluate(() =>
+			window.mobpit.client.render().find(e => e.kind === 1 && e.fields.name === 'Kael').fields);
+		assert.equal(worn.wear, 0);
+		assert.equal(worn.condition & 0xffff, 0);
+		await op('zoom').click();
 		const field = key => catalog.features.find(f => f.key === key);
 		const look = choose(choose(choose(initial.look, field('frame'), 1), field('beard'), 0), field('hair'), 4);
 		const edited = { look: choose(look, field('nose'), 7), gear: preset.Training };
@@ -63,6 +89,8 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		}, edited);
 
 		await page.keyboard.press('KeyU');
+		assert.equal(await light.inputValue(), '0');
+		assert.equal(await sample.inputValue(), '0');
 		await panel.locator('[data-preset=Everyday]').click();
 		await page.keyboard.press('Escape');
 		await panel.waitFor({ state: 'hidden' });
@@ -71,6 +99,7 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		await page.reload();
 		await panel.locator('canvas[data-rendered]').waitFor();
 		assert.equal(await page.evaluate(() => window.mobpit.api.last.principal), principal);
+		assert.equal(newGuests, 1);
 		assert.equal(await panel.locator('[data-field=hair] [aria-pressed=true]').textContent(), 'Ponytail');
 		assert.equal(await panel.locator('[data-field=nose] input').inputValue(), '7');
 		await op('kit').click();

@@ -70,5 +70,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         vesper_weave=vesper_cloth(s,kind);
         color*=vesper_weave.albedo;
     }
-    return vec4(color,base.a);
+    vesper_film=vesper_exposure(s,color,kind);
+    return vec4(vesper_film.color,base.a);
 }

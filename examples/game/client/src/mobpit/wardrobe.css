@@ -102,6 +102,16 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 .vr-rotate { top: 19px; inset-inline: auto 12px; gap: 2px; color: #bccecc; font-size: 11px; }
 .vr-rotate span { display: flex; align-items: center; gap: 6px; }
 .vr-rotate button { font: 22px Georgia,serif; width: 32px; }
+.vr-studio {
+	position: absolute; top: 62px; right: var(--gutter); display: grid;
+	z-index: 1; gap: 6px;
+}
+.vr-studio select {
+	color-scheme: dark; color: var(--paper); cursor: pointer;
+	font: 600 12px system-ui, sans-serif; padding: 5px 6px; min-height: 32px;
+	background-color: #0d1b20d6; border: 1px solid #9fb9ba52; border-radius: 4px;
+}
+.vr-studio select:hover { border-color: #c1a36d; }
 .vr-pose { bottom: 3%; }
 .vr-pose button { background: #0d1b20be; border-color: #9fb9ba52; color: #eee8d9; min-height: 36px; padding: 0 14px; }
 .vr-pose button:hover:enabled { background: #203136; }
@@ -179,6 +189,8 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	.vr footer button { min-height: 36px; }
 }
 @media (max-width: 1000px) {
+	.vr-studio { top: 14px; right: 12px; }
+	.vr-studio select { font-size: 11px; padding: 4px; }
 	.vr[open] { grid-template-columns: 43% 1fr; }
 	.vr-field > span { gap: 5px; font-size: 12px; }
 	.vr-field { grid-template-columns: 26% 1fr; gap: 4px; }
@@ -200,6 +212,8 @@ body:has(.pit-rooms.chart-open) .vr-launch { display: none; }
 	.vr-field > span svg { display: none; }
 }
 @media (max-height: 540px) {
+	.vr-studio { top: 9px; right: 9px; gap: 4px; }
+	.vr-studio select { min-height: 26px; padding: 2px; }
 	.vr-identity h2, .vr-rotate { display: none; }
 	.vr-identity { top: 12px; }
 }

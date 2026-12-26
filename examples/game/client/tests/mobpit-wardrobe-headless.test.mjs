@@ -89,3 +89,53 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 		await server.stop();
 	}
 });
+
+test('a dodge marks the worn pieces for peers and for the same account after a restart', { timeout: 90_000 }, async () => {
+	const server = await startPit();
+	const clients = [];
+	const storage = memoryStorage();
+	try {
+		async function enter(name, store) {
+			const api = new DevApi({ base: server.httpUrl, storage: store, name: () => name });
+			const pit = createMobPitClient({ api, roomsBase: server.roomsUrl, wake: false });
+			clients.push(pit.client);
+			let equipped;
+			pit.on('wardrobe', e => { equipped = e; });
+			await pit.client.connect('pit.0.0');
+			await until(() => equipped && pit.profile() && pit.me()?.predicted, 12_000, 'loaded character');
+			return pit;
+		}
+		const owner = await enter('Kael', storage);
+		const peer = await enter('Lyra', memoryStorage());
+		const observed = () => peer.client.render().find(e => e.kind === 1 && e.fields.name === 'Kael')?.fields;
+		await until(() => observed()?.gear === everyday, 8_000, 'peer wearing everyday outfit');
+		assert.equal(observed().wear, 0);
+		for (let n = 0; n < 6; n++) {
+			owner.client.sendInput({ mx: 127, my: 0, buttons: BUTTON.dash | BUTTON.explore });
+			await sleep(34);
+		}
+		const muddy = 0x444; // shirt, jeans, sneakers
+		await until(() => (observed()?.wear & muddy) === muddy, 6_000, 'ground contact on peer');
+		assert.equal((observed().condition >>> 16) & 15, 11);
+		assert.equal(peer.me().fields.wear, 0);
+		// Only the leg slot changes. Neither the shirt nor the shoes should reset.
+		const shorts = 22;
+		owner.client.sendInput(wardrobeFrame({ look, gear: shorts }, true));
+		await until(() => observed()?.gear === shorts, 8_000, 'change to clean shorts');
+		assert.equal(observed().wear & muddy, 0x404);
+		owner.client.close();
+		peer.client.close();
+		await server.restartCelld();
+		await server.restart();
+		const back = await enter('Kael', storage);
+		await until(() => back.me()?.fields.gear === shorts && (back.me()?.fields.wear & muddy) === 0x404,
+			10_000, 'mud on the reloaded shirt and shoes');
+		back.client.sendInput(wardrobeFrame({ look, gear: everyday }, true));
+		await until(() => back.me()?.fields.gear === everyday, 8_000, 'return to jeans');
+		assert.equal(back.me().fields.wear & muddy, muddy, 'jeans retained their own condition');
+		assert.equal(back.profile().kills, 0);
+	} finally {
+		for (const client of clients) client.close();
+		await server.stop();
+	}
+});

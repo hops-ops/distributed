@@ -89,7 +89,9 @@ sneakers. Press **U** or click **Character** to change the body, face, hair,
 colors and eleven equipment slots. See the [character creator](vesper/README.md#character-creator)
 for progression and the save protocol. Names seed only the first preset.
 The account's Crawler cell owns saved choices. The room replicates the
-confirmed appearance and outfit to other players.
+confirmed appearance, outfit and visible wear to other players. Open
+**Face** and try the lighting and condition menus to preview the same
+[skin, fabric and damage effects](vesper/README.md#condition-during-play).
 
 [Avatar playback](src/render/avatar.rs) shares geometry and textures. Each
 player gets a separate skeleton, face tracks and mixer. A shared

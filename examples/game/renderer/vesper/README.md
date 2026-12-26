@@ -52,6 +52,13 @@ the draft. The private stage uses the same GPU skinning, materials, facial
 animation and equipment rules as the world. Other players see a change
 only after its save is confirmed. The world keeps running during a fitting.
 
+Use the two menus above the character to inspect a fit in **Studio**,
+**Sunset** or **Moonlight**. **As worn** shows the live body and the
+condition of pieces still equipped. A replacement appears clean until the
+room confirms it. **Clean**, **Rain**, **Battle wear** and **Ash** show
+temporary samples. Closing the dialog resets the menus. These samples
+cannot change saved wear, health, rewards or the room's weather.
+
 | Settled kills | New items | Effect while equipped |
 | ---: | --- | --- |
 | 0 | Boxers, sport top, T-shirt, shorts, jeans, sneakers | Fists and basic guard |
@@ -95,10 +102,35 @@ Swimming, diving and rowing retain their own movement rules.
   `crawler.save_character` uses the ticket principal and a character
   revision independent of XP. A successful change stores a private
   `crawler.character_saved` event. The owner receives rank and revision.
-  Peers receive only the confirmed appearance and equipment. A door
+  Peers receive the confirmed appearance and visible equipment. A door
   ticket can carry a pending edit across rooms. A retry against the old
   revision returns the latest choices. Rebuilding scores reads kill
   events only.
+
+## Condition during play
+
+- **E** plus a direction on the ground marks the exposed clothes and
+  shoes. A hit leaves a bruise on the side facing the attacker. The
+  strength controls discoloration and the visibility of cuts. A full
+  shield block can scuff the shield while protecting the wearer.
+- Exertion adds perspiration. Water and rainfall darken fabric, change
+  skin reflections and damp hair movement. A swim or sustained heavy
+  rain washes off soil and soot on the body and mud on exposed items.
+  Stored clothes keep their own dirt. Fire can leave a lasting scorch.
+- Bruises and skin soot fade one grade per 30 seconds, including offline.
+  Respawning clears the injuries. Tears, scratches and scorch marks stay
+  on each item for now. Wear has no effect on protection or abilities.
+- [The room](../../server/rooms/src/zone/condition.rs) sends a body word
+  and a visible wear word with each player's state. These two unsigned
+  32-bit fields have their own [packing rules](../../server/vesper/src/condition.rs).
+  Room handoffs carry pending changes and transient moisture. The private
+  `crawler.save_condition` command persists only changes to dry condition,
+  independently of wardrobe revision and XP. A delayed receipt can add a
+  permanent tear without undoing a wash. Unworn inventory stays private.
+- [Surface shading](../src/render/avatar/condition.wgsl) uses fixed rest
+  coordinates for damage, pigment, relief and gloss. Marks indicate
+  direction and severity with predefined patterns. They do not locate
+  individual contact triangles or cut holes through the mesh.
 
 ## Movement in Mob Pit
 

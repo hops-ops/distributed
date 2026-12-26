@@ -28,6 +28,12 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
         let limit=.15+vesper_luma(fragment_diffuse.rgb)*1.9;
         linear=linear/(1.+max(0.,vesper_luma(linear)-limit)/limit);
     }
+    // Compress overbright reflections with a continuous shoulder. Scaling
+    // all channels together keeps cheek and lip colors in direct noon sun.
+    let peak=max(linear.r,max(linear.g,linear.b));
+    if peak>.64 {
+        linear*=(1.-.36/(1.+(peak-.64)/.36))/peak;
+    }
     let base=srgb_output(max(linear,vec3(0.)));
     let pigment=u.custom[6];
     var color=base;

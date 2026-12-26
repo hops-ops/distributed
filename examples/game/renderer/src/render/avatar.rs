@@ -31,7 +31,9 @@ impl Programs {
                 "\n",
                 include_str!("avatar/shade.wgsl"),
                 "\n",
-                include_str!("avatar/cloth.wgsl")
+                include_str!("avatar/cloth.wgsl"),
+                "\n",
+                include_str!("avatar/condition.wgsl")
             ),
             include_str!("avatar/surface.wgsl"),
             include_str!("avatar/output.wgsl"),
@@ -274,6 +276,10 @@ pub(super) struct Tick<'a> {
 }
 
 impl Avatar {
+    pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {
+        self.dynamics.focus(scene)
+    }
+
     fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
         if self.outfit == Some(outfit) {
             return Ok(());
@@ -305,6 +311,8 @@ impl Avatar {
                     _ => 0.,
                 };
                 properties.vertex_uniforms[8] = [channel(16), channel(8), channel(0), style];
+                properties.vertex_uniforms[9][3] =
+                    outfit.wear_slot(&node.name).map_or(-1., |slot| slot as f32);
             }
         }
         self.travel.equip(outfit);
@@ -460,7 +468,22 @@ impl Avatar {
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
         self.trail
             .update(scene, entity, &self.motion, &self.travel.melee, reduced)?;
-        let wet = (pose[2][3] / 1.55).clamp(0., 1.);
+        use vesper::condition::{Body, SOIL, SOOT, SWEAT, WATER};
+        let body = Body(entity.condition);
+        let bruises: [f32; 4] = std::array::from_fn(|i| body.strength(i));
+        let side = if bruises[0].max(bruises[2]) > bruises[1].max(bruises[3]) {
+            -1.
+        } else {
+            1.
+        };
+        let forward = if bruises[0].max(bruises[1]) >= bruises[2].max(bruises[3]) {
+            -1.
+        } else {
+            1.
+        };
+        let wet = body
+            .strength(WATER)
+            .max(((pose[2][3] - 0.97) / 0.58).clamp(0., 1.));
         let gust = 0.76 + 0.16 * (2.13 * clock + phase).sin() + 0.09 * (5.71 * clock + phase).sin();
         let input = crate::secondary::Drivers {
             velocity: super::Vector3::new(
@@ -469,7 +492,7 @@ impl Avatar {
                 -f64::from(entity.vy),
             ),
             wind: wind * gust,
-            impact: super::Vector3::new(0.81, 0.1, -0.59),
+            impact: super::Vector3::new(0.81 * side, 0.1, 0.59 * forward),
             style: vesper::HAIR.read(outfit.look),
             enabled: !reduced && outfit.close,
             held: entity.held,
@@ -519,6 +542,16 @@ impl Avatar {
                     .properties_mut()
                     .vertex_uniforms;
                 u[7][2] = wet;
+                u[7][3] = body.strength(SWEAT);
+                u[1] = bruises;
+                u[9][0] = body.strength(SOIL);
+                u[9][1] = body.strength(SOOT);
+                let piece = u[9][3];
+                u[9][2] = if piece < 0. {
+                    0.
+                } else {
+                    ((entity.wear >> (4 * piece as u32)) & 15) as f32
+                };
                 dynamics::uniforms(&shape, u, time);
             }
         }

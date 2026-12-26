@@ -355,6 +355,11 @@ mod tests {
                 revision: 1,
                 look: vesper::starter("Lyra"),
                 gear,
+                wear_version: 0,
+                marked_ms: 0,
+                marks: 0,
+                cloth: 0,
+                armor: 0,
             }));
             fight
         };
@@ -378,6 +383,14 @@ mod tests {
             let view = fight.tick(guard);
             assert_eq!(view.hp, (PLAYER_HP - loss) as u8);
             assert_eq!(view.defense == BLOCKED, loss == 0);
+            assert_eq!(view.condition & 0xffff == 0, loss == 0);
+            if loss == 0 {
+                assert_ne!(view.wear >> 28, 0, "shield took the impact");
+                assert_eq!(view.wear & 15, 0, "T-shirt was protected");
+            } else {
+                assert_ne!(view.condition & 0xff00, 0, "blow from behind");
+                assert_ne!(view.wear & 15, 0, "outer cloth was struck");
+            }
         }
     }
 
@@ -408,6 +421,11 @@ mod tests {
                 "{input:?} timer {timer}"
             );
             assert_eq!(player.defense, result, "{input:?} timer {timer}");
+            assert_eq!(
+                player.condition & 0xffff == 0,
+                loss == 0,
+                "only HP loss leaves bruises"
+            );
             let stagger = if result == PARRIED { STAGGER_TICKS } else { 0 };
             assert_eq!(fight.room.zone().mobs[0].timer, RECOVER_TICKS + stagger);
         }

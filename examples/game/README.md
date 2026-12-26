@@ -559,7 +559,10 @@ Start in a T-shirt, jeans and sneakers. The first five committed kills unlock
 a sword, shield, Skyweave boxers, Ranger clothing and steel armor in order.
 Try any item in the private fitting room. Save an unlocked outfit to wear it
 in the shared world. With Skyweave equipped under any clothing, hold **Q**
-to fly and release it to land.
+to fly and release it to land. The two preview menus let you inspect
+the same outfit under different lights, in rain or after combat.
+[Wear](renderer/vesper/README.md#condition-during-play) travels with each
+garment. Swimming cleans the mud from what you have on.
 
 In [WebGPU melee combat](renderer/README.md#melee-combat), hold **Space**
 to chain three strikes. Face the attacker with the camera and hold **Shift**

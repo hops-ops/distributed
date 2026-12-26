@@ -5,6 +5,8 @@
 
 use serde::Serialize;
 
+pub mod condition;
+
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Field {
     pub key: &'static str,

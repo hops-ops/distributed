@@ -350,6 +350,12 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             revision: 3,
             look,
             gear,
+            wear_version: 1,
+            marked_ms: 1,
+            marks: 0x0321,
+            // The saved T-shirt has a right tear, the jeans a left one.
+            cloth: 0x0100_0020,
+            armor: 0,
         }));
         // Keep the room's mobs out of this movement/combat-clock scenario.
         for (id, ..) in room.zone().mob_positions() {
@@ -410,6 +416,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
         let view = next.zone().player_view(arrived).unwrap();
         assert_eq!(view.hp, 42, "damage survives departure");
         assert_eq!((view.look, view.gear), (look, gear));
+        assert_eq!(view.wear & 0x33, 0x12);
         assert_ne!(view.travel & game_sim::mobpit::living::LIFT, 0);
         assert_eq!(view.level, 4);
         assert!(
@@ -492,6 +499,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
         assert_eq!(view.level, 4);
         assert!((view.face - yaw).abs() < 0.001);
         assert_eq!((view.look, view.gear), (look, gear));
+        assert_eq!(view.wear & 0x33, 0x12);
         assert_ne!(view.travel & game_sim::mobpit::living::LIFT, 0);
         assert!(view.x > 19.0 && (view.z < waterline) == submerged && view.air == 0);
     }

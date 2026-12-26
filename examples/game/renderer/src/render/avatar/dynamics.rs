@@ -38,6 +38,7 @@ pub(super) struct Dynamics {
     head: Object3D,
     neck: Object3D,
     tie: Vector3,
+    portrait: Vector3,
     chest: Object3D,
     seam: Vector3,
     scarf: Drape,
@@ -55,6 +56,7 @@ impl Dynamics {
         let (p, q) = anchor(scene, travel.head, Some(model), Vector3::ZERO)?;
         let crown = [1.82, 1.70][index];
         let tie = q.inverse() * (Vector3::new(0., crown + 0.017, -0.061) - p);
+        let portrait = q.inverse() * (Vector3::new(0., crown - 0.112, 0.037) - p);
         let chest = travel.spine[2];
         let (p, q) = anchor(scene, chest, Some(model), Vector3::ZERO)?;
         let shoulder = [
@@ -65,12 +67,17 @@ impl Dynamics {
             head: travel.head,
             neck: travel.neck,
             tie,
+            portrait,
             chest,
             seam: q.inverse() * (shoulder - p),
             scarf: Default::default(),
             previous_flash: 0.,
             solver: Secondary::default(),
         })
+    }
+
+    pub fn focus(&self, scene: &Scene) -> Result<Vector3, String> {
+        Ok(anchor(scene, self.head, None, self.portrait)?.0)
     }
 
     pub fn update(
