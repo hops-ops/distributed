@@ -5,6 +5,7 @@ import { createServer } from 'vite';
 import { fileURLToPath } from 'node:url';
 import { freePort } from './celld.mjs';
 import { startPit } from './mobpit.mjs';
+import { webGpuArgs } from './webgpu-launch.mjs';
 
 const CLIENT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -28,19 +29,15 @@ export async function startBrowserPit() {
 			}
 		}
 		await vite.listen();
-		const args = ['--enable-unsafe-webgpu'];
-		if (process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1') {
-			// Match the signed-in host's headless Chromium configuration.
-			args.push('--use-angle=swiftshader', '--enable-unsafe-swiftshader');
-			if (process.platform === 'linux') args.push('--enable-features=Vulkan', '--disable-vulkan-surface');
-			else args.push('--use-gl=angle');
-		}
 		browser = await chromium.launch({
 			channel: 'chromium',
 			executablePath: process.env.MOBPIT_CHROMIUM,
 			headless: true,
-			args
+			args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
 		});
+		browser.on('context', context => context.on('console', message => {
+			if (message.text().includes('Mob Pit WebGPU renderer failed')) console.warn(message.text());
+		}));
 		const url = `http://127.0.0.1:${port}`;
 		return {
 			server,
@@ -64,6 +61,50 @@ export async function startBrowserPit() {
 		await server.stop();
 		throw error;
 	}
+}
+
+// Hold the target's Welcome and subsequent messages in order. Playwright's
+// routeWebSocket also wraps unrelated observers. A fast handoff can close one
+// before the relay opens it, then the relay delivers into a closed socket.
+// Keep native sockets and intercept only the chosen room's incoming events.
+function holdRoomMessages({ zone, ms, nextOnly }) {
+	window.WebSocket = new Proxy(window.WebSocket, {
+		construct(NativeSocket, args, newTarget) {
+			const socket = Reflect.construct(NativeSocket, args, newTarget);
+			if (new URL(socket.url).pathname !== `/zones/${zone}`) return socket;
+			if (nextOnly) window.WebSocket = NativeSocket;
+
+			const inbox = [];
+			let timer;
+			function detach() {
+				clearTimeout(timer);
+				socket.removeEventListener('message', hold);
+				socket.removeEventListener('close', detach);
+			}
+			function release() {
+				detach();
+				for (const frame of inbox) {
+					// A handler may retire the session during the flush.
+					if (socket.readyState !== NativeSocket.OPEN) break;
+					socket.dispatchEvent(new MessageEvent('message', frame));
+				}
+			}
+			function hold(event) {
+				event.stopImmediatePropagation();
+				inbox.push({ data: event.data, origin: event.origin });
+				if (inbox.length === 1) timer = setTimeout(release, ms);
+			}
+			socket.addEventListener('message', hold);
+			socket.addEventListener('close', detach);
+			return socket;
+		}
+	});
+}
+
+export async function delayRoomAdmission(page, zone, ms, { nextOnly = false } = {}) {
+	const options = { zone, ms, nextOnly };
+	if (nextOnly) await page.evaluate(holdRoomMessages, options);
+	else await page.addInitScript(holdRoomMessages, options);
 }
 
 /** Separate contexts are separate players, even when both renderer pages use localhost. */
