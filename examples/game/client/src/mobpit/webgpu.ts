@@ -35,7 +35,7 @@ import {
 	playerFields,
 	type PitInput
 } from '#mobpit';
-import { avatarIndex, avatarLoader, type PrepareAvatars } from './avatars.ts';
+import { avatarIndex, avatarLoader, avatarPreparation, type AvatarBindings } from './avatars.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { itemName, read, wearing, type Catalog } from './outfit.ts';
 import { rarity, readyFrame } from './encounter.ts';
@@ -122,9 +122,8 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	readback(): Promise<Uint8Array>;
 };
 
-type RendererGlue = {
+type RendererGlue = AvatarBindings & {
 	default: () => Promise<unknown>;
-	prepareAvatars?: PrepareAvatars;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
 	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean): Promise<PitView> };
 };
@@ -166,18 +165,10 @@ function showStatus(message: string): void {
 	status.textContent = message;
 }
 
-// WebGPU types aren't in the DOM library used by this client. The configured
-// canvas exposes the actual device that wgpu created, without requesting another.
-type RendererDevice = EventTarget & {
-	adapterInfo?: { isFallbackAdapter?: boolean };
-	queue: { onSubmittedWorkDone(): Promise<void> };
-	lost: Promise<{ message: string }>;
-	destroy(): void;
-};
-type RendererContext = { getConfiguration?(): { device: RendererDevice } | null; unconfigure(): void };
+// The canvas exposes the device that wgpu configured for this view.
 const inputEvents = new AbortController();
-let activeContext: RendererContext | undefined;
-let activeDevice: RendererDevice | undefined;
+let activeContext: GPUCanvasContext | undefined;
+let activeDevice: GPUDevice | undefined;
 let activeView: PitView | undefined;
 let activePit: MobPitClient | undefined;
 let activeSampler: InputSampler | undefined;
@@ -252,7 +243,7 @@ function recover(error: unknown): void {
 }
 
 function observeRenderer(): void {
-	activeContext = (canvas.getContext('webgpu') as RendererContext | null) ?? undefined;
+	activeContext = canvas.getContext('webgpu') ?? undefined;
 	activeDevice = activeContext?.getConfiguration?.()?.device;
 	if (activeDevice !== undefined) {
 		// The loss promise can settle even when render() continues returning.
@@ -291,22 +282,22 @@ function visible(view: PitView, x: number, up: number, y: number, radius: number
 	return projects(x, y) || projects(x + radius, y) || projects(x - radius, y) || projects(x, y + radius) || projects(x, y - radius);
 }
 
-async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; view: PitView; glue: RendererGlue }> {
-	// Vite rewrites `import()` and then refuses to transform a file under
-	// `public/` (`?import` → 500). A runtime import fetches the static file,
-	// and tsc never resolves the gitignored wasm package.
-	const gluePath = GLUE_PATH;
+async function loadRenderer() {
+	// Vite appends ?import to relative paths, but the generated bindings
+	// live in public/. Use their absolute URL on the page and in workers.
+	const gluePath = new URL(GLUE_PATH, location.origin).href;
 	let glue: RendererGlue;
 	try {
-		const importGlue = new Function('url', 'return import(url)') as (url: string) => Promise<RendererGlue>;
-		glue = await importGlue(gluePath);
+		glue = await import(/* @vite-ignore */ gluePath);
 		await glue.default();
 	} catch (error) {
 		throw new Error(`WebGPU renderer failed to load: ${String(error)}`);
 	}
 	try {
+		const prepare = avatarPreparation(glue, gluePath, inputEvents.signal);
+		const loadAvatars = avatarLoader(inputEvents.signal, () => activeView, prepare);
 		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
-		return { step: glue.pitStepFields, view, glue };
+		return { step: glue.pitStepFields, view, glue, loadAvatars };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
 		try {
@@ -512,17 +503,16 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 const { api, pitApi, connection, hudOptions, join } = pitSession(name);
 
 void loadRenderer()
-	.then(({ step, view, glue }) => {
+	.then(({ step, view, glue, loadAvatars }) => {
 		activeView = view;
 		observeRenderer();
 		if (stopped) releaseRenderer();
-		else start(step, view, glue);
+		else start(step, view, glue, loadAvatars);
 	})
 	.catch(recover);
 
-function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: RendererGlue): void {
+function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: RendererGlue, loadAvatars: ReturnType<typeof avatarLoader>): void {
 	let view = initial;
-	const loadAvatars = avatarLoader(inputEvents.signal, () => activeView, glue.prepareAvatars);
 	let avatarsReady = loadAvatars(view);
 	let remounting: { camera: number[]; effects: number[] } | undefined;
 	let predictionClient: MobPitClient | undefined;

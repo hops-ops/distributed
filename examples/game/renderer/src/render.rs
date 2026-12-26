@@ -59,6 +59,7 @@ use crate::habitat::focus as close_plants;
 mod life;
 mod lightning;
 mod magma;
+mod props;
 mod rain;
 mod reef;
 mod ruin;
@@ -1281,7 +1282,7 @@ struct RoomChunk {
     cover: Option<Object3D>,
     root: Object3D,
     terrain: RoomTerrain,
-    lods: Vec<LodMesh>,
+    lods: Vec<props::Prop>,
 }
 
 // The plain grid renderer can batch every box of a street into one draw.
@@ -1847,12 +1848,6 @@ impl RoomChunk {
     }
 }
 
-struct LodMesh {
-    node: Object3D,
-    levels: [Arc<BufferGeometry>; 3],
-    level: usize,
-}
-
 fn apply_pose(mesh: &mut Mesh, pose: &crate::pose::Uniforms) {
     let uniforms = &mut Arc::make_mut(&mut mesh.materials[0])
         .properties_mut()
@@ -1911,10 +1906,8 @@ struct Inner {
     // The four open sides determine all the wall and post positions.
     grid_walls: HashMap<u8, Arc<BufferGeometry>>,
     sphere_geom: Arc<BufferGeometry>,
-    boulders: [Arc<BufferGeometry>; 3],
+    grid_props: Option<props::Batches>,
     capsule_geom: Arc<BufferGeometry>,
-    columns: [Arc<BufferGeometry>; 3],
-    trees: [Arc<BufferGeometry>; 3],
     grid: Option<water::Grid>,
     environment: Option<Environment>,
     sky: Sky,
@@ -2009,8 +2002,6 @@ impl Inner {
         let sphere_geom = sphere_geometry(12)?;
 
         let capsule_geom = Arc::new(capsule()?);
-        let columns = round_levels(0.5, 0.5, 2.4)?;
-        let trees = round_levels(0.8, 0.0, 3.2)?;
         let (grid, environment) = if habitats {
             (None, Some(Environment::new(&mut gpu).await?))
         } else {
@@ -2018,21 +2009,15 @@ impl Inner {
         };
         let interest_geom = Arc::new(ring(0.998, 1.0, 96)?);
         let mob_round = [round_levels(0.8, 0.0, 2.0)?, round_levels(1.2, 0.48, 2.8)?];
-        Ok(Self {
+        let mut inner = Self {
             gpu,
             camera,
             view_projection: None,
             box_geom,
             grid_walls: HashMap::new(),
             sphere_geom,
-            boulders: [
-                sphere_geometry(16)?,
-                sphere_geometry(8)?,
-                sphere_geometry(4)?,
-            ],
+            grid_props: None,
             capsule_geom,
-            columns,
-            trees,
             grid,
             environment,
             sky: Sky::default(),
@@ -2088,7 +2073,11 @@ impl Inner {
             look_pitch: 0.0,
             dragging: None,
             frames: 0,
-        })
+        };
+        if !habitats {
+            inner.grid_props = Some(props::Batches::new(&mut inner)?);
+        }
+        Ok(inner)
     }
 
     fn world(&self, x: f64, up: f64, y: f64) -> Vector3 {
@@ -2451,16 +2440,14 @@ impl Inner {
             for obstacle in &layout.obstacles {
                 let base = sample_height(&ground, obstacle.x, obstacle.y) as f64;
                 let r = obstacle.r as f64;
-                let (levels, color, height, scale) = match obstacle.look {
+                let (shape, height, scale) = match obstacle.look {
                     1 => (
-                        &self.boulders,
-                        0x6e6a62,
+                        props::Shape::Boulder,
                         r * 0.55,
                         Vector3::new(r * 2.0, r * 1.3, r * 2.0),
                     ),
                     2 => (
-                        &self.trees,
-                        0x2f6b3a,
+                        props::Shape::Tree,
                         1.6,
                         Vector3::new(r * 1.25, 1.0, r * 1.25),
                     ),
@@ -2481,28 +2468,15 @@ impl Inner {
                         continue;
                     }
                     _ => (
-                        &self.columns,
-                        0x5d5566,
+                        props::Shape::Column,
                         1.2,
                         Vector3::new(r * 2.0, 1.0, r * 2.0),
                     ),
                 };
-                let levels = levels.clone();
-                let material = self.material(color);
-                let position = Vector3::new(obstacle.x as f64, base + height, obstacle.y as f64);
-                let node = self.spawn_material(
-                    root,
-                    Arc::clone(&levels[0]),
-                    material,
-                    Pose {
-                        position,
-                        scale,
-                        ..Pose::default()
-                    },
-                )?;
-                lods.push(LodMesh {
-                    node,
-                    levels,
+                lods.push(props::Prop {
+                    shape,
+                    local: Vector3::new(obstacle.x as f64, base + height, -f64::from(obstacle.y)),
+                    scale,
                     level: 0,
                 });
             }
@@ -4088,14 +4062,14 @@ impl Inner {
                 && self.rooms.values().all(|room| room.landscape.is_none()),
             busy: false,
         };
-        for room in self.rooms.values_mut() {
-            let root = self
-                .gpu
-                .scene_mut()
-                .get(room.root)
-                .map_err(|err| err.to_string())?
-                .position;
-            if let Some(env) = &mut self.environment {
+        if let Some(env) = &mut self.environment {
+            for room in self.rooms.values_mut() {
+                let root = self
+                    .gpu
+                    .scene_mut()
+                    .get(room.root)
+                    .map_err(|err| err.to_string())?
+                    .position;
                 room.living.tick(&room.context, &self.clock);
                 room.update_landscape(&mut self.gpu, env, self.follow - root, &mut budget)?;
                 if room.surface.is_some() {
@@ -4154,25 +4128,6 @@ impl Inner {
                 let season = env.cycle.plant_season();
                 room.update_cover(&mut self.gpu, &env.cover, eye - root, season, &mut budget)?;
             }
-            for prop in &mut room.lods {
-                let node = self
-                    .gpu
-                    .scene_mut()
-                    .get_mut(prop.node)
-                    .map_err(|err| err.to_string())?;
-                let position =
-                    root + Vector3::new(node.position.x, node.position.y, -node.position.z);
-                let level = lod_level(prop.level, eye.distance(position), self.lod);
-                self.lod_counts[level] += 1;
-                if level != prop.level {
-                    prop.level = level;
-                    if let NodeKind::Mesh(mesh) = &mut node.kind {
-                        mesh.geometry = Arc::clone(&prop.levels[level]);
-                    }
-                }
-            }
-        }
-        if let Some(env) = &mut self.environment {
             // Give resident rooms priority over distant foundation surveys.
             // Only the active room can request an authored preview.
             if !budget.busy && !budget.cold {
@@ -4228,6 +4183,13 @@ impl Inner {
                 &mut self.rooms,
                 self.clock.seconds,
                 self.clock.reduced,
+            )?;
+        } else if let Some(props) = &mut self.grid_props {
+            props.update(
+                &mut self.gpu,
+                &mut self.rooms,
+                self.lod,
+                &mut self.lod_counts,
             )?;
         }
         for body in self.bodies.values() {

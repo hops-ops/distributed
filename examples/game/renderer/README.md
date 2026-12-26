@@ -89,7 +89,10 @@ resident through the handoff. See [room_window.rs](src/room_window.rs).
 ### Vesper players
 
 The WebGPU client loads [two gameplay GLBs](vesper/README.md) in a shared
-Zstandard download from `/mobpit-renderer/vesper/`. Run `./build.sh` with
+Zstandard download from `/mobpit-renderer/vesper/`. A short-lived worker
+uses the already compiled renderer module to expand the bundle during GPU
+startup. If the browser blocks the worker, the page expands it in small
+steps. A renderer remount reuses the imported models. Run `./build.sh` with
 the client's Node version (22.18 or newer) to bundle the models and copy
 them and the notices to both browser hosts. New characters wear a T-shirt, jeans and
 sneakers. Press **U** or click **Character** to change the body, face, hair,
@@ -454,7 +457,13 @@ upload. Once `uploaded` is true, compare the surfaces using **B → Land →
 Synth-6K PBR maps**. The switch keeps your choice if WebGPU restarts.
 `format` reports the renderer’s atlas format. `bakerCompression` lists
 the compression formats available to the device that baked the maps.
-Add `&s6k=0` to skip the bake entirely. The plain grid route omits both layers.
+On a cache hit the worker skips baking, so only the upload format applies.
+The baker keeps one atlas in IndexedDB
+(up to 16 MiB plus metadata), keyed by preset contents, format and bake
+revision. When `cached` is true, the worker skipped GPU baking. The demo can
+still generate the maps with storage disabled. Add `&s6k=0` to
+the meadow URL to compare the underlying procedural materials without
+changing the grass setting. The plain grid route omits both layers.
 
 Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
 with the margins of the water. Exposed leaves bleach from the tips. Cured

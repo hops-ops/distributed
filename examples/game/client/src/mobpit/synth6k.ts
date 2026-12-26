@@ -4,14 +4,8 @@
  * match the renderer device, then releases compute scratch. WebGL2 / missing
  * WebGPU leaves the procedural materials untouched.
  */
-import {
-	createGelatinSynth6k, decodeS6k, type S6kBakedMaterial
-} from '../../vendor/synth-6k/src/gelatin-synth6k.js';
-
-const ROOT = '/synth6k/presets/';
-const SIDE = 512;
-const TERRAIN_LAYERS = 6;
-const MAGIC = [0x53, 0x36, 0x4b, 0x31]; // S6K1
+import { runAssetWorker } from './asset-worker.ts';
+import type { Atlas } from './synth6k-bake.ts';
 
 export type Synth6kFormat = 'bc7' | 'astc' | 'rgba8' | 'fallback';
 
@@ -25,6 +19,7 @@ export type Synth6kTelemetry = {
 	decodeMs: number;
 	bakeMs: number;
 	bakerCompression?: { bc7: boolean; astc: boolean };
+	cached: boolean;
 	reason?: string;
 };
 
@@ -34,20 +29,6 @@ export type Synth6kTarget = {
 	setSynth6kEnabled(on: boolean): void;
 	synth6kStats(): string;
 };
-
-const TERRAIN: { layer: number; file: string }[] = [
-	{ layer: 0, file: 'ultra/grass_turf.s6k' },
-	{ layer: 1, file: 'classic/sand_dry.s6k' },
-	{ layer: 2, file: 'classic/cracked_mud.s6k' },
-	{ layer: 3, file: 'classic/moss_rock.s6k' },
-	{ layer: 4, file: 'classic/basalt_rock.s6k' },
-	{ layer: 5, file: 'classic/snow.s6k' }
-];
-
-const HERO = {
-	wall: 'ntc/pebbles.s6k',
-	floor: 'blueprint/pebbles.s6k'
-} as const;
 
 let last: Synth6kTelemetry = fallbackTelemetry('waiting for materials');
 let requested = true;
@@ -66,164 +47,70 @@ export function synth6kTelemetry(): Synth6kTelemetry {
 function fallbackTelemetry(reason: string): Synth6kTelemetry {
 	return {
 		format: 'fallback',
-		side: SIDE,
+		side: 512,
 		enabled: false,
 		uploaded: false,
 		presetBytes: 0,
 		decodedVram: 0,
 		decodeMs: 0,
 		bakeMs: 0,
+		cached: false,
 		reason
 	};
 }
 
-function formatCode(format: string): number {
-	if (format === 'bc7' || format.startsWith('bc7')) return 1;
-	if (format === 'astc' || format.startsWith('astc')) return 2;
-	return 0;
+async function loadAtlas(format: string, signal: AbortSignal): Promise<Atlas | { reason: string }> {
+	try {
+		return await runAssetWorker<Atlas | { reason: string }>(
+			new Worker(new URL('./synth6k-worker.ts', import.meta.url), { type: 'module' }), format, signal
+		);
+	} catch {
+		// Some browsers expose WebGPU only on the page.
+		signal.throwIfAborted();
+		const { prepareAtlas } = await import('./synth6k-bake.ts');
+		return prepareAtlas(format, signal);
+	}
 }
 
-function mapBytes(side: number, format: number): number {
-	return format === 0 ? side * side * 4 : (side / 4) * (side / 4) * 16;
-}
-
-async function fetchPreset(file: string, signal: AbortSignal): Promise<Uint8Array> {
-	const response = await fetch(ROOT + file, { signal });
-	if (!response.ok) throw new Error('Missing Synth-6K preset ' + file);
-	return new Uint8Array(await response.arrayBuffer());
-}
-
-async function bakeDevice(): Promise<GPUDevice | undefined> {
-	// Bake on a helper device. The renderer treats any uncaptured error on its
-	// own device as fatal and falls back to Babylon.
-	const gpu = navigator.gpu;
-	if (!gpu) return undefined;
-	const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' })
-		?? await gpu.requestAdapter();
-	if (!adapter) return undefined;
-	const requiredFeatures: GPUFeatureName[] = [];
-	if (adapter.features.has('texture-compression-bc')) requiredFeatures.push('texture-compression-bc');
-	if (adapter.features.has('texture-compression-astc')) requiredFeatures.push('texture-compression-astc');
-	return adapter.requestDevice({ requiredFeatures });
-}
-
-function packHeader(side: number, format: number, bytes: number): Uint8Array {
-	const out = new Uint8Array(bytes);
-	out.set(MAGIC, 0);
-	const view = new DataView(out.buffer);
-	view.setUint32(4, side, true);
-	view.setUint32(8, format, true);
-	view.setUint32(12, TERRAIN_LAYERS, true);
-	view.setUint32(16, Number(requested), true);
-	return out;
-}
-
-async function readMap(baked: S6kBakedMaterial, which: 0 | 1, format: number): Promise<Uint8Array> {
-	if (format === 0) return baked.readMipRGBA8(which);
-	return baked.readMipRawBytes(which);
-}
-
+let generation = 0;
 export async function installSynth6k(
 	view: Synth6kTarget,
 	signal: AbortSignal
 ): Promise<Synth6kTelemetry> {
-	const started = performance.now();
 	if (signal.aborted) return last;
+	const current = ++generation;
+	const started = performance.now();
 	publish(fallbackTelemetry('baking'));
 	if (typeof navigator === 'undefined' || !navigator.gpu) {
 		return publish(fallbackTelemetry('WebGPU unavailable'));
 	}
-	let owned: GPUDevice | undefined;
 	try {
-		const wanted = view.synth6kFormat();
-		owned = await bakeDevice();
 		signal.throwIfAborted();
-		if (!owned) return publish(fallbackTelemetry('No WebGPU adapter'));
-		const s6k = createGelatinSynth6k(owned);
-		// The renderer may have requested fewer features than the baking
-		// adapter. Always encode and report the format of the destination.
-		const bakerCompression = { bc7: s6k.supportsBC, astc: s6k.supportsASTC };
-		const uploadFormat = formatCode(wanted);
-		if ((uploadFormat === 1 && !s6k.supportsBC) || (uploadFormat === 2 && !s6k.supportsASTC)) {
-			return publish(fallbackTelemetry('Baking adapter cannot encode ' + wanted));
+		const result = await loadAtlas(view.synth6kFormat(), signal);
+		if (current !== generation || signal.aborted) return last;
+		if ('reason' in result) {
+			return publish(fallbackTelemetry(result.reason));
 		}
-		const uploadBake = uploadFormat === 1 ? 'bc7' : uploadFormat === 2 ? 'astc' : 'rgba8';
-		let presetBytes = 0;
-		let bakeMs = 0;
-		const map = mapBytes(SIDE, uploadFormat);
-		const packed = packHeader(SIDE, uploadFormat, 24 + map * (TERRAIN_LAYERS * 2 + 4));
-		let offset = 24;
-		const write = (bytes: Uint8Array) => {
-			if (bytes.length !== map) throw new Error('Synth-6K map size mismatch');
-			packed.set(bytes, offset);
-			offset += map;
-		};
-
-		const bakeOne = async (file: string, antiRepeat: boolean) => {
-			const bytes = await fetchPreset(file, signal);
-			signal.throwIfAborted();
-			presetBytes += bytes.byteLength;
-			decodeS6k(bytes);
-			const baked = await s6k.bakeMaterial(bytes, {
-				size: SIDE,
-				format: uploadBake,
-				generateMips: false,
-				antiRepeat: antiRepeat ? { uvRepeat: 4, seed: 11 } : null
-			});
-			try {
-				signal.throwIfAborted();
-				bakeMs += baked.bakeMs;
-				const albedo = await readMap(baked, 0, uploadFormat);
-				const normal = await readMap(baked, 1, uploadFormat);
-				await new Promise((resolve) => setTimeout(resolve, 0));
-				return { albedo, normal };
-			} finally {
-				baked.destroy();
-			}
-		};
-
-		const terrainAlb: Uint8Array[] = [];
-		const terrainNrm: Uint8Array[] = [];
-		for (const slot of TERRAIN) {
-			const maps = await bakeOne(slot.file, false);
-			terrainAlb[slot.layer] = maps.albedo;
-			terrainNrm[slot.layer] = maps.normal;
-		}
-		for (const layer of terrainAlb) write(layer);
-		for (const layer of terrainNrm) write(layer);
-		const wall = await bakeOne(HERO.wall, true);
-		write(wall.albedo);
-		write(wall.normal);
-		const floor = await bakeOne(HERO.floor, true);
-		write(floor.albedo);
-		write(floor.normal);
-		s6k.releaseScratch();
-		s6k.dispose();
-		signal.throwIfAborted();
+		const { packed, format, presetBytes, bakeMs, cached } = result;
+		// The worker transfers an owned copy. Keep user preferences out
+		// of the shared cache and restore them before the first upload.
+		new DataView(packed.buffer, packed.byteOffset, packed.byteLength).setUint32(16, Number(requested), true);
 		view.setSynth6k(packed);
-		const stats = JSON.parse(view.synth6kStats()) as { enabled?: boolean; uploaded?: boolean };
+		const stats = JSON.parse(view.synth6kStats()) as { enabled?: boolean; uploaded?: boolean; side: number; vram: number };
 		return publish({
-			format: uploadBake,
-			bakerCompression,
-			side: SIDE,
+			format, side: stats.side, presetBytes, bakeMs, cached,
+			bakerCompression: result.bakerCompression,
 			enabled: Boolean(stats.enabled),
 			uploaded: Boolean(stats.uploaded),
-			presetBytes,
-			decodedVram: packed.byteLength - 24,
-			decodeMs: Math.round((performance.now() - started) * 10) / 10,
-			bakeMs: Math.round(bakeMs * 10) / 10
+			decodedVram: stats.vram,
+			decodeMs: Math.round((performance.now() - started) * 10) / 10
 		});
 	} catch (error) {
-		// A replacement renderer owns its own status and GPU allocation.
-		if (signal.aborted) return last;
-		return publish(fallbackTelemetry(error instanceof Error ? error.message : String(error)));
-	} finally {
-		try {
-			owned?.destroy();
-		} catch {
-			/* device already lost */
+		if (current === generation && !signal.aborted) {
+			return publish(fallbackTelemetry(error instanceof Error ? error.message : String(error)));
 		}
 	}
+	return last;
 }
 
 export function bindSynth6kControls(

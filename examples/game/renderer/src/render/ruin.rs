@@ -358,15 +358,16 @@ impl Ruin {
         material: &Arc<Material>,
         eye: Vector3,
     ) -> Result<(), String> {
-        let out = |[lo, hi]: &[[f32; 2]; 2]| {
-            let [x, z] = [(0, eye.x), (1, eye.z)].map(|(k, v)| {
-                let (lo, hi) = (f64::from(lo[k]), f64::from(hi[k]));
-                (lo - v).max(v - hi).max(0.)
+        let range = if self.far { FAR - BACK } else { FAR };
+        let planar = range * range - eye.y * eye.y;
+        let far = planar < 0.
+            || !self.ground.iter().any(|[lo, hi]| {
+                let [x, z] = [(0, eye.x), (1, eye.z)].map(|(k, v)| {
+                    let (lo, hi) = (f64::from(lo[k]), f64::from(hi[k]));
+                    (lo - v).max(v - hi).max(0.)
+                });
+                x * x + z * z <= planar
             });
-            x.hypot(z).hypot(eye.y)
-        };
-        let away = self.ground.iter().map(out).fold(f64::MAX, f64::min);
-        let far = away > if self.far { FAR - BACK } else { FAR };
         if far != self.far {
             self.far = far;
             // What is dressed looks the same from there.

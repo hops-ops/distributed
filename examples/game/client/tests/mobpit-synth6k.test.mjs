@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { decodeS6k } from '../vendor/synth-6k/src/s6k-codec.js';
+import { atlasLayout } from '../src/mobpit/synth6k-bake.ts';
 import { installSynth6k, synth6kTelemetry } from '../src/mobpit/synth6k.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -64,19 +65,23 @@ test('installSynth6k falls back when WebGPU is missing', async () => {
 	Object.defineProperty(globalThis, 'navigator', { value: previous, configurable: true });
 });
 
-test('material binding pack header matches the renderer layout', () => {
-	const side = 512;
-	const format = 1;
-	const map = (side / 4) * (side / 4) * 16;
-	const bytes = 24 + map * (6 * 2 + 4);
-	const pack = new Uint8Array(bytes);
-	pack.set([0x53, 0x36, 0x4b, 0x31], 0);
-	const view = new DataView(pack.buffer);
-	view.setUint32(4, side, true);
-	view.setUint32(8, format, true);
-	view.setUint32(12, 6, true);
-	view.setUint32(16, 1, true);
-	assert.equal(String.fromCharCode(...pack.slice(0, 4)), 'S6K1');
-	assert.equal(view.getUint32(12, true), 6);
-	assert.equal(pack.byteLength, bytes);
+test('the baker writes each map into its layer with aligned rows and a checked pack header', () => {
+	for (const [format, code, bytes] of [['rgba8', 0, 512 * 512 * 4], ['bc7', 1, 128 * 128 * 16], ['astc', 2, 128 * 128 * 16]]) {
+		const { header, size, bytesPerRow, offset, valid } = atlasLayout(format);
+		assert.equal(String.fromCharCode(...header.slice(0, 4)), 'S6K1');
+		assert.equal(header.length, 24);
+		const view = new DataView(header.buffer);
+		assert.deepEqual([4, 8, 12, 16, 20].map(i => view.getUint32(i, true)), [512, code, 6, 1, 0]);
+		assert.equal(size, 16 * bytes);
+		assert.equal(bytesPerRow % 256, 0);
+		assert.equal(bytesPerRow * (code ? 128 : 512), bytes);
+		const layers = Array.from({ length: 8 }, (_, i) => [offset(i, false) / bytes, offset(i, true) / bytes]);
+		assert.deepEqual(layers, [[0, 6], [1, 7], [2, 8], [3, 9], [4, 10], [5, 11], [12, 13], [14, 15]]);
+		const pack = new Uint8Array(header.length + size);
+		pack.set(header);
+		assert.ok(valid(pack));
+		assert.ok(!valid(pack.subarray(0, pack.length - 1)));
+		pack[8] ^= 1;
+		assert.ok(!valid(pack));
+	}
 });
