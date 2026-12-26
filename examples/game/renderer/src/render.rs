@@ -106,6 +106,18 @@ pub struct PitRenderer {
     listeners: Option<CanvasListeners>,
 }
 
+impl PitRenderer {
+    fn install_avatars(&self, models: Rc<avatar::Models>) {
+        let mut inner = self.inner.borrow_mut();
+        inner.avatars = Some(models);
+        for body in inner.bodies.values_mut() {
+            if body.avatar.is_some() {
+                body.appearance.clear();
+            }
+        }
+    }
+}
+
 #[wasm_bindgen]
 impl PitRenderer {
     /// Open a WebGPU device on `canvas` and an empty scene. Fails when the
@@ -137,13 +149,7 @@ impl PitRenderer {
     #[wasm_bindgen(js_name = setAvatars)]
     pub fn set_avatars(&self, kael: &[u8], lyra: &[u8]) -> Result<(), JsValue> {
         let models = avatar::Models::load(kael, lyra).map_err(|e| JsValue::from_str(&e))?;
-        let mut inner = self.inner.borrow_mut();
-        inner.avatars = Some(models);
-        for body in inner.bodies.values_mut() {
-            if body.avatar.is_some() {
-                body.appearance.clear();
-            }
-        }
+        self.install_avatars(Rc::new(models));
         Ok(())
     }
 
@@ -1544,7 +1550,7 @@ struct Inner {
     rooms: HashMap<(i32, i32), RoomChunk>,
     pending_rooms: Vec<(i32, i32)>,
     bodies: HashMap<String, Body>,
-    avatars: Option<avatar::Models>,
+    avatars: Option<Rc<avatar::Models>>,
     focus: Option<(u32, i32, i32)>,
     follow: Vector3,
     snap_follow: bool,

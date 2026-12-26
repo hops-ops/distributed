@@ -6,29 +6,53 @@ export function avatarIndex(name: string): number {
 	return hash & 1;
 }
 
-/** Cache successful downloads for the document. Retry a failed pair on demand. */
 type AvatarTarget = { setAvatars(kael: Uint8Array, lyra: Uint8Array): void };
+type Library = { install(target: AvatarTarget): void; free(): void };
+export type PrepareAvatars = (bytes: Uint8Array) => Promise<Library>;
 
 async function model(name: string, signal: AbortSignal): Promise<Uint8Array> {
-	const path = '/mobpit-renderer/vesper/' + name + '.glb';
+	const path = '/mobpit-renderer/vesper/' + name;
 	const response = await fetch(path, { signal });
 	if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`);
 	return new Uint8Array(await response.arrayBuffer());
 }
 
-export function avatarLoader(signal: AbortSignal, active: () => AvatarTarget | undefined) {
-	let models: Promise<[Uint8Array, Uint8Array]> | undefined;
-	return async (view: AvatarTarget) => {
+async function load(signal: AbortSignal, prepare?: PrepareAvatars): Promise<Library> {
+	if (prepare) {
 		try {
-			models ??= Promise.all([model('kael', signal), model('lyra', signal)]);
-			const [kael, lyra] = await models;
+			const bytes = await model('vesper-v1.zst', signal);
+			signal.throwIfAborted();
+			return await prepare(bytes);
+		} catch (error) {
+			signal.throwIfAborted();
+			console.warn('Vesper bundle unavailable. Loading the individual models.', error);
+		}
+	}
+	const [kael, lyra] = await Promise.all([model('kael.glb', signal), model('lyra.glb', signal)]);
+	return { install: target => target.setAvatars(kael, lyra), free() {} };
+}
+
+/** Reuse imported models on renderer recovery. The document owns the
+ * library and each live renderer holds its own reference to the same data. */
+export function avatarLoader(signal: AbortSignal, active: () => AvatarTarget | undefined, prepare?: PrepareAvatars) {
+	let models: Promise<Library> | undefined;
+	const release = () => {
+		void models?.then(library => library.free(), () => {});
+		models = undefined;
+	};
+	signal.addEventListener('abort', release, { once: true });
+	return async (view: AvatarTarget) => {
+		if (signal.aborted) return false;
+		const pending = models ??= load(signal, prepare);
+		try {
+			const library = await pending;
 			// A remount can free this wasm object while the downloads are pending.
-			if (signal.aborted || active() !== view) return false;
-			view.setAvatars(kael, lyra);
+			if (signal.aborted || active() !== view || pending !== models) return false;
+			library.install(view);
 			return true;
 		} catch (error) {
-			if (!signal.aborted && active() === view) {
-				models = undefined;
+			if (!signal.aborted && active() === view && pending === models) {
+				release();
 				console.warn('Mob Pit could not load Vesper avatars. Keeping procedural players.', error);
 			}
 			return false;

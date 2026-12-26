@@ -13,6 +13,21 @@ shield is fitted to the left forearm.
 | `kael.glb` | 67,900 | 86,438 | 214,471 triangles | 19,451,628 |
 | `lyra.glb` | 74,808 | 82,990 | 214,488 triangles | 19,465,044 |
 
+## Loading in WebGPU
+
+The build [packs both complete GLBs](bundle.mjs) in order into a single
+Zstandard frame, `vesper-v1.zst`. It verifies the decompressed bytes before
+publishing to the local build directories. Serve this file as binary data
+without applying a Zstandard HTTP content encoding. The browser downloads
+about 18.7 MB once per page. The ordinary GLBs remain available individually
+for asset tools and as a recovery path.
+
+The [loader](../src/render/avatar/package.rs) yields between decompression
+steps, checks the GLB lengths and decodes distinct images through the
+browser without premultiplication or color conversion. A page keeps one
+device-independent library through renderer replacement. Each mounted
+player gets independent pose, animation and material state.
+
 ## Materials and secondary motion
 
 The baker authors all added surface detail deterministically. [Complexion](complexion.mjs)

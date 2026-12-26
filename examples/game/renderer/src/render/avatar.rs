@@ -14,6 +14,7 @@ use game_sim::{
 };
 use std::f64::consts::{FRAC_PI_2, TAU};
 mod dynamics;
+mod package;
 mod trail;
 mod travel;
 
@@ -65,7 +66,6 @@ impl Programs {
     }
 }
 
-#[derive(Clone)]
 pub(super) struct Models([AnimatedGltf; 2]);
 
 impl Models {
@@ -180,6 +180,15 @@ fn error(e: impl std::fmt::Display) -> String {
 // Resolve images by image index, not by the order of their buffer views.
 // Only the two bundled, self-contained GLBs are accepted.
 fn decode(bytes: &[u8]) -> Result<AnimatedGltf, String> {
+    let (asset, bin) = document(bytes)?;
+    let images = images(&asset, &bin)?
+        .into_iter()
+        .map(<[u8]>::to_vec)
+        .collect::<Vec<_>>();
+    validate(import_animated(&asset, &[bin], &images).map_err(error)?)
+}
+
+fn document(bytes: &[u8]) -> Result<(gltf::Gltf, Vec<u8>), String> {
     let mut asset = gltf::Gltf::from_slice(bytes).map_err(error)?;
     let bin = asset.blob.take().ok_or("missing avatar BIN chunk")?;
     // Portable GLBs default to an everyday outfit. Traverse the union of
@@ -205,18 +214,23 @@ fn decode(bytes: &[u8]) -> Result<AnimatedGltf, String> {
     {
         return Err("invalid Vesper avatar rig or animation set".into());
     }
-    let images = asset
+    Ok((asset, bin))
+}
+
+fn images<'a>(asset: &gltf::Gltf, bin: &'a [u8]) -> Result<Vec<&'a [u8]>, String> {
+    asset
         .images()
         .map(|image| {
             let gltf::image::Source::View { view, .. } = image.source() else {
-                return Err("external avatar texture");
+                return Err("external avatar texture".to_string());
             };
-            bin.get(view.offset()..view.offset() + view.length())
-                .map(<[u8]>::to_vec)
-                .ok_or("invalid avatar texture view")
+            bin.get(view.offset()..view.offset().saturating_add(view.length()))
+                .ok_or_else(|| "invalid avatar texture view".to_string())
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let data = import_animated(&asset, &[bin], &images).map_err(error)?;
+        .collect()
+}
+
+fn validate(data: AnimatedGltf) -> Result<AnimatedGltf, String> {
     // Track validation runs at instantiation. Reject a bad pack before it
     // can interrupt a live sync or replace the existing player models.
     let mut scene = Scene::new();

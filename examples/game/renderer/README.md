@@ -82,9 +82,10 @@ resident through the handoff. See [room_window.rs](src/room_window.rs).
 
 ### Vesper players
 
-The WebGPU client loads [two gameplay GLBs](vesper/README.md) asynchronously
-from `/mobpit-renderer/vesper/`. Run `./build.sh` to copy the models and their
-notices to both browser hosts. New characters wear a T-shirt, jeans and
+The WebGPU client loads [two gameplay GLBs](vesper/README.md) in a shared
+Zstandard download from `/mobpit-renderer/vesper/`. Run `./build.sh` with
+the client's Node version (22.18 or newer) to bundle the models and copy
+them and the notices to both browser hosts. New characters wear a T-shirt, jeans and
 sneakers. Press **U** or click **Character** to change the body, face, hair,
 colors and eleven equipment slots. See the [character creator](vesper/README.md#character-creator)
 for progression and the save protocol. Names seed only the first preset.
