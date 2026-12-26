@@ -19,7 +19,9 @@ case "${RELEASE_DOMAINS:-}" in
 esac
 for name in $(jq -r '.[]' <<< "$packages"); do
   package="@hops-ops/$name"
-  registered=$(npm view "$package" name --registry=https://registry.npmjs.org) || {
+  # Registration may have only a bootstrap tag. A bare npm view resolves latest.
+  registered=$(curl -fsS --max-time 30 --retry 2 "https://registry.npmjs.org/@hops-ops%2F$name" |
+    jq -er 'select(.versions | type == "object" and length > 0) | .name | strings') || {
     echo "Unable to verify $package on npm. Check registration before tagging." >&2
     exit 1
   }
