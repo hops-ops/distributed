@@ -1202,6 +1202,7 @@ fn grow_foundations(
             && fits(o.x, o.y, radius, keep, others)
             && clear_of_holes(o.x, o.y, radius, holes)
     };
+    let upland = upland::upland(seed, room);
     let dry = |o: Obstacle, r: f32| {
         let mut lo = f32::INFINITY;
         let mut hi = f32::NEG_INFINITY;
@@ -1214,6 +1215,9 @@ fn grow_foundations(
         );
         for (x, y) in probes {
             if x.abs().max(y.abs()) >= arena::HALF
+                // A hillside dwelling needs room to level its entire pad
+                // before the terrace fades into the shared doorway strip.
+                || (upland.at(o.x, o.y) > 0. && x.abs().max(y.abs()) > arena::HALF - PASSAGE - 2.5)
                 || drainage::survey(seed, room, x, y).depth > -0.075
             {
                 return false;
@@ -2148,15 +2152,22 @@ fn add_room_solids(
             ground.push(Collider::cylinder(p, r, h + rise).on_layers(LAYER_SOLID));
         }
     }
-    let mut colliders = room_obstacles(seed, room)
+    // Use the same triangulated ground as movement and rendering. On flat
+    // rooms and across missing samples, keep the original footing level.
+    let mut colliders = ground;
+    for (o, footing) in room_obstacles(seed, room)
         .1
         .iter()
         .zip(obstacle_levels(seed, room))
-        .map(|(o, level)| {
-            // From the floor up to its full height above its ground.
-            Collider::cylinder([o.x, o.y], o.r, level + OBSTACLE_HEIGHT).on_layers(LAYER_SOLID)
-        })
-        .fold(ground, Colliders::with);
+    {
+        let center = [o.x, o.y];
+        let level = colliders
+            .terrain()
+            .and_then(|t| t.height_at(center))
+            .map_or(footing, |(h, _)| h);
+        colliders
+            .push(Collider::cylinder(center, o.r, level + OBSTACLE_HEIGHT).on_layers(LAYER_SOLID));
+    }
     for hole in room_holes(seed, room) {
         colliders.push(
             Collider::aabb([hole.x0, hole.y0], [hole.x1, hole.y1], 0.0).on_layers(LAYER_HOLE),
