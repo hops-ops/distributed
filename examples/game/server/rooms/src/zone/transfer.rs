@@ -6,6 +6,7 @@ use super::{
     PlayerCombat, PlayerHandoff, SeamHandoff,
 };
 use distributed_game::codec::from_bytes;
+use game_sim::mobpit::{living, street};
 
 #[derive(Clone, Copy, Default, GameRecord)]
 struct LegacyState {
@@ -38,6 +39,62 @@ impl From<LegacyState> for MoveState {
             ..Default::default()
         }
     }
+}
+
+/// Keep every enclosing ticket on its original wire layout. The receiving
+/// room always samples its own water on admission, so the context word can
+/// carry the signed vehicle state on roads without shifting input credits,
+/// combat, wardrobe, fractures or condition by a byte.
+#[derive(Clone, Copy, Default, GameRecord)]
+pub(super) struct Motion {
+    body: LegacyState,
+    context: u32,
+    travel: u8,
+}
+
+impl From<MoveState> for Motion {
+    fn from(s: MoveState) -> Self {
+        Self {
+            body: LegacyState {
+                x: s.x,
+                y: s.y,
+                vx: s.vx,
+                vy: s.vy,
+                dash: s.dash,
+                cd: s.cd,
+                z: s.z,
+                vz: s.vz,
+                air: s.air,
+                buf: s.buf,
+                held: s.held,
+            },
+            context: if s.travel & living::MODE == street::WHEELS {
+                s.drive
+            } else {
+                s.ambient
+            },
+            travel: s.travel,
+        }
+    }
+}
+
+impl From<Motion> for MoveState {
+    fn from(m: Motion) -> Self {
+        let driving = m.travel & living::MODE == street::WHEELS;
+        Self {
+            ambient: if driving { 0 } else { m.context },
+            drive: if driving { m.context } else { 0 },
+            travel: m.travel,
+            ..m.body.into()
+        }
+    }
+}
+
+// Bare motion records with an explicit drive field have no combat suffix.
+#[derive(GameRecord)]
+struct MotionWithCredits {
+    state: MoveState,
+    credits: InputCreditState,
 }
 
 #[derive(GameRecord)]
@@ -88,7 +145,7 @@ pub(super) fn unpack(
 
 fn from_fight(MeleeHandoff { seam: p, melee }: MeleeHandoff) -> Transfer {
     (
-        Some(p.player.doorway.state),
+        Some(p.player.doorway.state.into()),
         Some(p.player.doorway.credits),
         Some(p.player.combat.validated()),
         Approach {
@@ -111,7 +168,7 @@ fn decode(carried: &[u8]) -> Transfer {
     }
     if let Ok(p) = from_bytes::<PlayerHandoff>(carried) {
         return (
-            Some(p.doorway.state),
+            Some(p.doorway.state.into()),
             Some(p.doorway.credits),
             Some(p.combat.validated()),
             Approach {
@@ -124,7 +181,7 @@ fn decode(carried: &[u8]) -> Transfer {
     }
     if let Ok(p) = from_bytes::<PriorPlayer>(carried) {
         return (
-            Some(p.doorway.state),
+            Some(p.doorway.state.into()),
             Some(p.doorway.credits),
             Some(p.combat.validated()),
             Approach::default(),
@@ -142,37 +199,35 @@ fn decode(carried: &[u8]) -> Transfer {
             Melee::default(),
         );
     }
+    let bare = |state, credits| {
+        (
+            state,
+            credits,
+            None,
+            Approach::default(),
+            Vec::new(),
+            Melee::default(),
+        )
+    };
     if let Ok(p) = from_bytes::<Doorway>(carried) {
-        return (
-            Some(p.state),
-            Some(p.credits),
-            None,
-            Approach::default(),
-            Vec::new(),
-            Melee::default(),
-        );
+        return bare(Some(p.state.into()), Some(p.credits));
     }
-    if let Ok(p) = from_bytes::<LegacyDoor>(carried) {
-        return (
-            Some(p.state.into()),
-            Some(p.credits),
-            None,
-            Approach::default(),
-            Vec::new(),
-            Melee::default(),
-        );
+    if let Ok(p) = from_bytes::<MotionWithCredits>(carried) {
+        return bare(Some(p.state), Some(p.credits));
     }
-    let state = from_bytes::<MoveState>(carried)
-        .ok()
+    // A bare modern state and a pre-water doorway can both end in
+    // three small integers. A water sample exceeding the credit ceiling
+    // cannot be an old balance. Preserve legacy pacing in ambiguous cases.
+    let raw = from_bytes::<MoveState>(carried).ok();
+    if raw.is_none_or(|s| s.ambient <= super::MAX_CREDITS) {
+        if let Ok(p) = from_bytes::<LegacyDoor>(carried) {
+            return bare(Some(p.state.into()), Some(p.credits));
+        }
+    }
+    let state = raw
+        .or_else(|| from_bytes::<Motion>(carried).ok().map(Into::into))
         .or_else(|| from_bytes::<LegacyState>(carried).ok().map(Into::into));
-    (
-        state,
-        None,
-        None,
-        Approach::default(),
-        Vec::new(),
-        Melee::default(),
-    )
+    bare(state, None)
 }
 
 #[cfg(test)]
@@ -192,7 +247,7 @@ mod tests {
         }
         let payload = PlayerHandoff {
             doorway: Doorway {
-                state: MoveState::default(),
+                state: Motion::default(),
                 credits: InputCredits::new(4).snapshot(PlayerId(1)),
             },
             combat: PlayerCombat::fresh(34, 0.3),
@@ -205,6 +260,52 @@ mod tests {
         }
         assert!(!arrived.attracts());
         assert!(Approach::default().attracts());
+    }
+
+    #[test]
+    fn roads_and_water_keep_the_pre_vehicle_doorway_layout() {
+        #[derive(GameRecord)]
+        struct PreviousDoor {
+            motion: LegacyState,
+            ambient: u32,
+            travel: u8,
+            credits: InputCreditState,
+        }
+        let credits = InputCredits::new(super::super::MAX_CREDITS).snapshot(PlayerId(1));
+        let car = street::Drive::new(121, 0.71, -0.48).0 | 1 << 31;
+        for (travel, context) in [
+            (living::BOAT, 133171766),
+            (living::ICE | living::LIFT, 1746),
+            (living::FOOT, 0),
+            (street::WHEELS | living::USING, car),
+        ] {
+            let motion = LegacyState {
+                x: 1.8,
+                y: -19.2,
+                vy: 4.4,
+                ..Default::default()
+            };
+            let previous = PreviousDoor {
+                motion,
+                ambient: context,
+                travel,
+                credits,
+            };
+            let state = MoveState {
+                travel,
+                ambient: if context == car { 0 } else { context },
+                drive: if context == car { car } else { 0 },
+                ..motion.into()
+            };
+            let packet = to_bytes(&Doorway {
+                state: state.into(),
+                credits,
+            });
+            assert_eq!(packet, to_bytes(&previous));
+            let (arrival, budget, ..) = decode(&packet);
+            assert_eq!(arrival, Some(state));
+            assert_eq!(budget, Some(credits));
+        }
     }
 
     #[test]
@@ -233,7 +334,7 @@ mod tests {
     fn seam_doorway_carries_only_when_present_and_decodes_legacy() {
         let player = PlayerHandoff {
             doorway: Doorway {
-                state: MoveState::default(),
+                state: Motion::default(),
                 credits: InputCredits::new(4).snapshot(PlayerId(1)),
             },
             combat: PlayerCombat::fresh(40, 0.4),

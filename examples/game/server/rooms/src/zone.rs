@@ -1255,7 +1255,7 @@ impl Mob {
 /// The previous doorway record is still accepted from in-flight tickets.
 #[derive(GameRecord)]
 struct Doorway {
-    state: MoveState,
+    state: transfer::Motion,
     credits: InputCreditState,
 }
 
@@ -2075,7 +2075,7 @@ impl MobPit {
             // neighbour's frame (a jump carries on).
             let carried = PlayerHandoff {
                 doorway: Doorway {
-                    state,
+                    state: state.into(),
                     credits: self.credits.snapshot(player),
                 },
                 combat: PlayerCombat::carried(p),
