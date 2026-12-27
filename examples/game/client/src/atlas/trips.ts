@@ -87,9 +87,9 @@ export const trips: Stop[] = [
 		photo: 'kestrel',
 		action: 'Fly the islands',
 		guide:
-			'Walk to the marked side of the helicopter or plane. Stop and hold [F] at the door. Once seated, press [R] to start. Press [V] to look out through the windshield.',
+			'Walk to the pilot door and hold [F] to climb in. Press [V] before boarding to see it in first person. Once seated, press [R] to start.',
 		tips:
-			'In the helicopter, wait for the rotor to spin up and hold [Space] to lift. In the plane, hold [W] to accelerate down the runway and raise the nose with [Space] at 34 kt. Press [M] to cycle landing sites.',
+			'After the rotor spins up, hold [Space] to lift off. In the plane, hold [W] for power and raise the nose with [Space] at 34 kt. Press [M] to pick a landing site. Stop and hold [F] to get out.',
 		href: '/mobpit/webgpu/?world=habitats&zone=pit.428.-106'
 	},
 	{
