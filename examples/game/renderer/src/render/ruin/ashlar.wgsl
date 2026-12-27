@@ -1,8 +1,11 @@
 // How feldspar, quartz and black mica change its colour, a few millimetres each.
 fn granite(c:Cut,q:vec3<f32>)->f32{
-    let salt=detail(c,q.yzx,.0042);
-    let pepper=detail(c,q.zxy,.0030);
-    return (.78+.44*smoothstep(.25,.75,.6*salt.x+.4*pepper.y))*(1.-.50*smoothstep(.62,.80,pepper.x))*(.90+.20*salt.y);
+    let large=detail(c,q.yzx,.0115);
+    let middle=detail(c,q.zxy,.0050);
+    let small=detail(c,q,.0023);
+    let crowd=grains(q,.048).x;
+    let mica=smoothstep(.60,.78,.7*small.x+.3*middle.x+.35*(crowd-.5));
+    return (.86+.22*smoothstep(.42,.70,large.x)+.16*(middle.y-.5)+.14*(small.y-.5))*(1.-.36*mica);
 }
 // Big stones that masons squared: sandstone, granite and limestone. Each came
 // from another bed, was dressed by another hand, and has weathered since.
@@ -26,8 +29,12 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     if kind==0 {color=mix(color,vec3(.380,.270,.200),.7*step(.88,r.y));}
     if kind==1 {color=mix(vec3(.300,.265,.225),vec3(.330,.325,.315),r.x);}
     if kind==3 {color=mix(vec3(.440,.405,.330),vec3(.520,.505,.455),r.x);}
-    color*=mix(.74,1.20,r.w);
-    var core=color*1.25;
+    var core=color*1.15;
+    // One bed is paler than the next, and whole stretches of a wall weathered
+    // alike.
+    let zone=grains(c.place,3.4);
+    color*=mix(.64,1.26,r.w)*(.76+.48*smoothstep(.25,.75,zone.x));
+    color=mix(color,vec3(dot(color,vec3(.3,.6,.1)))*vec3(1.05,1.,.92),.75*step(.62,fract(c.tone*71.3+.3*zone.y)));
     var relief=0.;
     if kind==1 {
         let mixed=granite(c,q);

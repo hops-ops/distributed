@@ -140,8 +140,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let q=vec3(s.uv,s.uv1.x);
     let on=select(select(q.xy,q.xz,side==1),q.yz,side==0);
     // How the place on the face changes with the place in the view.
-    let out=normalize(s.normal);
     let dx=dpdx(v); let dy=dpdy(v);
+    var out=normalize(s.normal);
+    if code<2 {
+        // A rough stone was split, so it has flat sides. Where it broke, they
+        // would show the cells that it is made of.
+        let flat_=normalize(cross(dx,dy));
+        out=normalize(mix(flat_*sign(dot(flat_,out)),out,.15+.85*smoothstep(0.,.3,s.color.a)));
+    }
     let r=cross(dy,out); let t=cross(out,dx);
     let turn=select(-1.,1.,dot(dx,r)>0.);
     let ox=dpdx(on); let oy=dpdy(on);
@@ -185,14 +191,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let settled=deposition(s.position);
     let foot=exp(-1.5*high)*step(.9,bed);
     let corner=select(s.color.g,0.,dressed);
-    let moss=smoothstep(.56,.74,.62*damp+.22*foot+.26*up+.16*grit+.10*corner)*(1.-fresh)*(1.-inside)*bed;
+    let moss=smoothstep(.56,.74,.64*damp+.24*foot+.13*up+.16*grit+.10*corner)*(1.-fresh)*(1.-inside)*bed;
     color=mix(color,mix(vec3(.060,.085,.022),vec3(.165,.215,.062),stone_noise(built,1500.)),.82*moss);
     relief+=.012*moss*close;
     rough=mix(rough,.95,moss);
     metal*=1.-moss;
     color*=1.-.38*settled.y;
     rough=mix(rough,.42,.75*settled.y);
-    let n=normalize(normalize(s.normal)+(u.view*vec4(look.tilt,0.)).xyz);
+    let n=normalize(out+(u.view*vec4(look.tilt,0.)).xyz);
     let lean=turn*(dpdxFine(relief)*r+dpdyFine(relief)*t)/max(abs(dot(dx,r)),1.e-12);
     face=normalize(n-lean*min(1.,1.6/max(length(lean),1.e-6)));
     let snow=settled.x*smoothstep(.35,.80,s.local_normal.y+.12*grit);
@@ -226,11 +232,21 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let room=vec3(.11,.095,.075)*day+.55*window*climate.haze.rgb;
     return much*mix(around,room,indoors(s.position));
 }
-// Where rain runs down a wall: 1 on the streaks that it blackened.
+// Where water runs down a wall, soot sticks: few streaks, none like the next.
+// Each begins somewhere in its storey, under a ledge or a leak, and thins out
+// further down.
 fn soot(c:Cut)->f32{
-    let wide=grains(c.place*vec3(1.,.55,1.),1.9);
-    let run=grains(c.place*vec3(1.,.07,1.)+vec3(0.,.02*wide.y,0.),.13);
-    return smoothstep(.50,.78,.55*wide.x+.45*run.x)*(1.-c.inside);
+    let bend=grains(c.place,.55);
+    let along=(c.place.x+c.place.z+.11*(bend.x-.5))/2.1;
+    let up=c.high/3.1;
+    let r=roll(vec3(floor(along),floor(up),7.));
+    let more=roll(vec3(floor(along),floor(up),11.));
+    let down=1.-fract(up)-.45*r.y;
+    let wide=mix(.05,.36,r.z*r.z)*(.45+1.1*bend.y)*(.5+.5*min(down*3.,1.));
+    let far=abs(fract(along)-.2-.6*r.x)*2.1;
+    let run=step(.45,more.x)*smoothstep(0.,.14,down)*(1.-smoothstep(.25+.3*more.y,.98-.45*r.y,down))*(1.-smoothstep(.1,1.,far/wide+.5*(grains(c.place*vec3(1.,.25,1.),.05).x-.5)));
+    let stain=smoothstep(.55,.85,grains(c.place*vec3(1.,.8,1.),2.7).x);
+    return max(.48*run,.50*stain)*(1.-c.inside);
 }
 // Crusts of lichen: discs that each grew around the place where it began, and
 // where many met, ragged patches. The last number is how much they cover.
@@ -247,7 +263,7 @@ fn lichen(c:Cut,q:vec3<f32>,much:f32)->vec4<f32>{
     let grown=smoothstep(-.03,.05,field.x+ragged-1.05+.75*much);
     var color=mix(vec3(.330,.340,.290),vec3(.560,.560,.510),.5*field.y+.5*torn.z);
     color=mix(color,vec3(.360,.325,.120),step(.82,spot.z)*disc);
-    color=mix(color,vec3(.150,.150,.138),step(spot.z,.12)*disc);
-    let there=max(disc*.85,.75*grown)*(.55+.45*dust.z);
+    // Stone shows through between its crumbs.
+    let there=max(disc*.80,.70*grown)*smoothstep(.22,.62,.6*dust.z+.4*torn.y);
     return vec4(color*(.78+.44*dust.y),there*(1.-c.inside)*(1.-c.fresh));
 }

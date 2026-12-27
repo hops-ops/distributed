@@ -53,12 +53,12 @@ fn brick(c:Cut,kind:i32)->Finish{
 
     // Salt that came out white, soot, and lichen.
     color=mix(color,vec3(.560,.535,.490),.42*smoothstep(.50,.80,wall.z*.7+.3*lump.x)*(.4+.6*grit.z)*old*(1.-c.inside));
-    color*=1.-.55*soot(c)*(.6+.4*dent.y)*old;
+    color*=(1.-.55*soot(c)*(.6+.4*dent.y)*old)*(.84+.32*smoothstep(.25,.75,grains(c.place,3.1).x));
     let grown=lichen(c,q,.55*smoothstep(.50,.75,.7*wall.y+.3*r.y+.2*c.up));
     color=mix(color,grown.rgb,grown.a);
 
     // Inside it is lighter, and full of grit.
-    let core=mix(vec3(.470,.270,.180),vec3(.540,.345,.240),dent.x)*(.75+.35*sand.x+.25*grit.x);
+    let core=mix(vec3(.420,.285,.215),vec3(.500,.365,.285),dent.x)*(.70+.40*sand.x+.25*grit.x);
     color=mix(color,core,.92*c.fresh);
     relief+=c.fresh*(.007*lump.x+.004*dent.x+.0015*grit.x);
     return Finish(color,relief,(r.xyz-.5)*.07*old,rough,0.);
