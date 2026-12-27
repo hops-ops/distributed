@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { chromium } from 'playwright';
+import { AIRFIELD_ZONE, KIND } from '../src/lib/generated/mobpit/index.ts';
 
 import { webGpuArgs } from '../../client/tests/helpers/webgpu-launch.mjs';
 import { startCelld } from '../../client/tests/helpers/celld.mjs';
@@ -222,7 +223,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await control.press('Enter', { timeout: ready.timeout });
 		};
 		const characters = new Map();
-		const waitForGame = async (p, expectBabylon = false) => {
+		const waitForGame = async (p, expectBabylon = false, room = 'pit.0.0') => {
 			const report = (step) => (error) => {
 				throw new Error(`${step} at ${p.url()}: ${[...rendererWarnings, ...errors].join(' | ')}`, { cause: error });
 			};
@@ -233,7 +234,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			const backend = await p.evaluate(() => window.mobpit.renderer?.info() ?? 'babylon');
 			if (expectBabylon) assert.equal(backend, 'babylon');
 			else if (requireGpu || (gpu && !gpu.fallback)) assert.match(backend, /three-rs-wasm.*WebGPU/i);
-			assert.equal(await p.evaluate(() => window.mobpit.pit.room()), 'pit.0.0');
+			assert.equal(await p.evaluate(() => window.mobpit.pit.room()), room);
 			assert.equal(await p.evaluate(() => window.mobpit.api.last), undefined, 'no guest ticket');
 			if (backend !== 'babylon') {
 				const username = await p.textContent('[data-testid=user]');
@@ -301,16 +302,39 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			// Restored from the account on a new page without a guest identity.
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
 			await page.locator('.pit-companion[data-pet="3"][data-appearance="11"]').waitFor();
-			await page.keyboard.press('Digit4');
-			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4, null, tick);
-			await page.keyboard.press('Digit6');
-			await activate(page.getByRole('button', { name: 'Recall companion' }));
-			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 0, null, tick);
 		}
 		// The SvelteKit player stats use the signed-in GraphQL identity.
 		await activate(page.locator('.player-data summary'));
 		await page.getByTestId('xp').waitFor();
 		assert.ok(Number.isFinite(Number(await page.getByTestId('xp').textContent())));
+		if (await page.evaluate(() => !!window.mobpit.renderer)) {
+			// Enter the airfield in the same account, on foot, and leave
+			// through its HUD. The signed character must travel both ways.
+			await activate(page.getByRole('link', { name: 'Fly at Kestrel Sound' }));
+			await page.waitForURL(`${ORIGIN}/pit?airfield=1`);
+			await waitForGame(page, false, AIRFIELD_ZONE);
+			await page.waitForFunction(kind => {
+				const { pit, client, renderer } = window.mobpit;
+				return pit.arrival.snapshot()?.status === 'playable' && renderer.avatarStats()[0] > 0 &&
+					client.render().filter(e => e.kind === kind).length === 4;
+			}, KIND.aircraft, { ...tick, timeout: 90_000 });
+			assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.motor & 15), 0);
+			assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.pet), 0, 'Bramble waits at home');
+			assert.equal(await page.locator('.pit-companion').isVisible(), false);
+			assert.equal(await page.textContent('[data-testid=user]'), 'ana');
+			await activate(page.getByRole('link', { name: /Leave field/ }));
+			await page.waitForURL(`${ORIGIN}/pit?airfield=0`);
+			await waitForGame(page);
+			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0, null, ready);
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
+			await page.locator('.pit-companion[data-pet="3"][data-appearance="11"]').waitFor();
+			await page.keyboard.press('Digit4');
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4, null, tick);
+			await page.keyboard.press('Digit6');
+			await activate(page.getByRole('button', { name: 'Recall companion' }));
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 0, null, tick);
+			await activate(page.locator('.player-data summary'));
+		}
 		// Opt into the grid using the same session and room.
 		await activate(page.getByRole('link', { name: 'Show grid' }));
 		await page.waitForURL(`${ORIGIN}/pit?world=grid`);

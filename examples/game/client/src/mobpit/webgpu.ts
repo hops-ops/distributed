@@ -14,7 +14,11 @@
  */
 import { InputPacer, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
+import { flightControls } from './flight/controls.ts';
+import { flightState, instrumentState, needsDoorConfirmation, stands, unpackPilot, words, type FlightGlue } from './flight/state.ts';
+import { flightDisplay, flightArrival } from './flight/display.ts';
 import {
+	AIRFIELD_ZONE, aircraftFields, isAircraft,
 	BUTTON,
 	PATTERNS,
 	PIT_WORLD,
@@ -110,18 +114,19 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	readback(): Promise<Uint8Array>;
 };
 
-type RendererGlue = {
+type RendererGlue = FlightGlue & {
 	default: () => Promise<unknown>;
 	prepareAvatars?: PrepareAvatars;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
-	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean): Promise<PitView> };
+	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean, airfield?: boolean): Promise<PitView> };
 };
 
 const params = new URLSearchParams(location.search);
 const forcedZone = host?.zone ?? params.get('zone') ?? undefined;
-const habitats = host?.habitats ?? (params.get('world') === 'habitats');
+const airfield = forcedZone === AIRFIELD_ZONE;
+const habitats = !airfield && (host?.habitats ?? (params.get('world') === 'habitats'));
 const closeOrbit = habitats && params.get('camera') === 'close';
-let initialYaw = host ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
+let initialYaw = host || airfield ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
 const storedName = (() => {
 	try {
 		return localStorage.getItem('game-demos.name') ?? undefined;
@@ -172,6 +177,7 @@ function softwareRenderer(device: RendererDevice | undefined) {
 }
 
 const inputEvents = new AbortController();
+const approach = airfield ? flightArrival(inputEvents.signal) : undefined;
 let activeContext: RendererContext | undefined;
 let activeDevice: RendererDevice | undefined;
 let activeView: PitView | undefined;
@@ -220,6 +226,13 @@ export function stop(): void {
 
 function recover(error: unknown): void {
 	if (stopped) return;
+	if (airfield) {
+		console.error('Mob Pit airfield renderer failed', error);
+		stop();
+		showStatus('Kestrel Sound requires WebGPU. Reload to reconnect.');
+		host?.fail(String(error));
+		return;
+	}
 	const zone = activePit?.room() ?? forcedZone;
 	// Replace the failed renderer's history entry. Transfer only the demo's
 	// public selection parameters; the same-origin page reads the guest token
@@ -293,7 +306,7 @@ async function loadRenderer(): Promise<{ step: RendererGlue['pitStepFields']; vi
 		throw new Error(`WebGPU renderer failed to load: ${String(error)}`);
 	}
 	try {
-		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
+		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, airfield);
 		return { step: glue.pitStepFields, view, glue };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
@@ -349,7 +362,10 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 
 type Drawn = {
 	k: string;
-	kind: 'player' | 'mob' | 'ghost';
+	kind: 'player' | 'mob' | 'ghost' | 'aircraft';
+	slot?: number;
+	flight?: number[];
+	destination?: number[];
 	avatar?: number;
 	look?: number;
 	gear?: number;
@@ -394,6 +410,11 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 	if (entity.stale || isPit(entity) || isPillar(entity)) return undefined;
 	const room = parseRoom(entity.zoneId);
 	if (room === undefined) return undefined;
+	if (airfield && isAircraft(entity)) {
+		const a = aircraftFields(entity);
+		return { k: entity.key, kind: 'aircraft', slot: a.slot, rx: room[0], ry: room[1],
+			x: a.x, y: a.y, z: a.z, face: a.heading, tier: 0, mine: false, dead: false, hp: 1 };
+	}
 	if (isMob(entity)) {
 		const mob = mobFields(entity);
 		return {
@@ -420,6 +441,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 	return {
 		k: entity.key,
 		kind: 'player',
+		flight: airfield ? words(entity.fields) : undefined,
 		avatar: player.look === undefined ? avatarIndex(player.name) : player.look & 1,
 		look: player.look,
 		gear: player.gear,
@@ -470,7 +492,13 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	let view = initial;
 	const loadAvatars = avatarLoader(inputEvents.signal, () => activeView, glue.prepareAvatars);
 	let avatarsReady = loadAvatars(view);
+	let crewReady = !airfield;
+	if (approach) {
+		approach.joining();
+		void avatarsReady.then(() => { crewReady = true; });
+	}
 	let remounting: { camera: number[]; effects: number[] } | undefined;
+	let reports: Float64Array = new Float64Array();
 	let predictionClient: MobPitClient | undefined;
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
 		// `pit` is still unset while createMobPitClient runs. Until hello and
@@ -482,6 +510,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const room = parseRoom(predictionClient.room() ?? '');
 		if (hello === undefined || room === undefined) return {};
 		try {
+			if (airfield) {
+				const next = glue.flightStepFields(flightState(packState(state), state), packInput(input), reports, hello.seed);
+				if (needsDoorConfirmation(Number(state.motor ?? 0), next[next.length - 4]!)) return {};
+				return { ...unpackStep(next), ...unpackPilot(next) };
+			}
 			return unpackStep(step(packState(state), packInput(input), hello.seed, room[0], room[1]));
 		} catch (error) {
 			// Prediction can also be called during socket event delivery. Let it
@@ -493,7 +526,15 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const pit = createMobPitClient({
 		...connection,
 		pinContent,
-		wake: wakeInitial,
+		wake: !airfield && wakeInitial,
+		neighbours: !airfield,
+		// Boarding changes the reference point from the pilot's shoes to
+		// the aircraft origin. The rig animates that change in both directions.
+		// Easing the same correction again would slide the entire parked
+		// aircraft across the apron. Ordinary tick interpolation stays on.
+		...(airfield ? { corrections: { player: {
+			x: { mode: 'snap' as const }, y: { mode: 'snap' as const }, z: { mode: 'snap' as const }
+		} } } : {}),
 		predict
 	});
 	predictionClient = pit;
@@ -502,7 +543,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host ? undefined : 'WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · 6 choose a pet, 4 cycle, 5 ability, 7 close camera, 8 coat · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. D-pad left/right cycle pets, up uses the ability and down toggles the close camera.',
+		hint: host || airfield ? undefined : 'WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · 6 choose a pet, 4 cycle, 5 ability, 7 close camera, 8 coat · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. D-pad left/right cycle pets, up uses the ability and down toggles the close camera.',
 		client,
 		...hudOptions
 	});
@@ -514,7 +555,14 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	credits.rel = 'noopener';
 	credits.style.color = 'inherit';
 	hud.root.append(credits);
-	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds()) : undefined;
+	if (!host && !airfield && !habitats) {
+		const strip = document.createElement('a');
+		strip.className = 'ks-link';
+		strip.href = `/mobpit/webgpu/?world=habitats&zone=${AIRFIELD_ZONE}`;
+		strip.textContent = 'Fly at Kestrel Sound ↗';
+		hud.root.prepend(strip);
+	}
+	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds(), !!host) : undefined;
 	function installMaterials(target: PitView) {
 		const choice = params.get('s6k');
 		if (!habitats || choice === '0') return;
@@ -523,7 +571,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		}));
 	}
 	installMaterials(view);
-	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
+	let debug = host ? params.has('debug') : habitats || airfield ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
 		debug = on;
@@ -531,7 +579,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	}, 'o');
 	hud.toggle('Client prediction', true, (on) => client.setPredictionEnabled(on), 'p');
 	hud.toggle(
-		'First-person view (click to look, R / click / RT fires)',
+		airfield ? 'Cockpit or first person' : 'First-person view (click to look, R / click / RT fires)',
 		false,
 		(on) =>
 			rendererAction(() => {
@@ -543,7 +591,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	);
 	let compensated = true;
 	hud.toggle('Lag compensation (ranged)', true, (on) => (compensated = on), 'c', PAD.view);
-	let ghostOn = !habitats;
+	let ghostOn = !habitats && !airfield;
 	hud.toggle('Server ghost', ghostOn, (on) => (ghostOn = on), 'g');
 	let cullOn = true;
 	hud.toggle('Skip off-screen entities', true, (on) => (cullOn = on), 'k');
@@ -722,18 +770,20 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				submitted: () => device.queue.onSubmittedWorkDone()
 			};
 		},
-		blocked: () => !!remounting || !!host?.paused(),
+		blocked: () => !!remounting || !!host?.paused() || (airfield && !!(Number((client.predicted() ?? pit.me()?.fields)?.motor) & 15)),
 		// Named demo links go straight to play. Account creation and the
 		// normal standalone entry offer a first-time creator.
-		start: params.get('creator') === '1' ? 'open' : !host && params.has('name') ? 'play' : 'create'
+		start: params.get('creator') === '1' ? 'open' : airfield || (!host && params.has('name')) ? 'play' : 'create'
 	});
 	const paused = () => !!remounting || !!host?.paused() || character.open();
+	const controls = airfield ? flightControls(signal, paused) : undefined;
+	const flight = airfield ? flightDisplay(canvas, signal, !!host) : undefined;
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const ground = earthUpdates(report => pit.pures.loaded() && pit.pures.tellEarth(report));
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	let priorOrbit: Float64Array | undefined;
 	const companions = companionHud(panels.xpPanel, signal,
-		() => paused() || !!living?.browsing(), () => client.authority?.connection.canSendInput() ?? false);
+		() => airfield || paused() || !!living?.browsing(), () => client.authority?.connection.canSendInput() ?? false);
 	const sampler = new InputSampler(window, () => paused() || !!living?.browsing() || companions.open(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
@@ -791,6 +841,13 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		{ signal }
 	);
 
+	const enterAirfield = () => {
+		const destination = new URL(location.href);
+		if (host) destination.searchParams.set('airfield', '1');
+		else destination.searchParams.set('zone', AIRFIELD_ZONE);
+		location.replace(destination);
+	};
+
 	let lastOrdinaryInput = -Infinity;
 	const sendCommandFrame = (): void => {
 		const sample = sampler.sample();
@@ -801,7 +858,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		if (down && !padChargeHeld && document.hasFocus()) chargeQueued = true;
 		padChargeHeld = down;
 		const move = cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
-		const body = playerFields({ fields: client.predicted() ?? {} });
+		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
 		let input: PitInput = {
 			mx: toAxis(move.x),
 			my: toAxis(move.y),
@@ -818,6 +875,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			pit.noteArrivalInput(client.sendInput(character.take(now) ?? {
 				mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
 			}));
+			return;
+		}
+		if (controls) {
+			chargeQueued = fireQueued = false;
+			pit.noteArrivalInput(client.sendInput(controls.command(sample, move, body.motor)));
 			return;
 		}
 		// A companion order owns its input frame, like a fitting.
@@ -905,6 +967,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		}
 		commandFrames.update(now, sendCommandFrame);
 		const here = pit.room();
+		if (!airfield && here === AIRFIELD_ZONE) return enterAirfield();
 		const hello = pit.hello();
 		// Establish the first camera origin at the actual destination. Rebasing
 		// from a speculative (0, 0) would start a distant spawn outside the view.
@@ -935,6 +998,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const rendered = withoutHomeCopies(client.render());
 		ground(view, seed, here, rendered);
 		const authority = client.authority;
+		if (airfield) reports = stands(rendered, hello && `${here}:${hello.entity}`);
 		const drawn: Drawn[] = [];
 		const seen = new Set<string>();
 		const names = new Map<string, string>();
@@ -994,7 +1058,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			// Test several points around the body so it remains visible at the viewport edge.
 			const radius = row.kind === 'mob' ? (row.teleRadius ?? 3) : 3;
 			if (
-				cullOn &&
+				!airfield && cullOn &&
 				!mine &&
 				view.project(x, displayed.z + 1, y).length === 0 &&
 				[
@@ -1094,7 +1158,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			if (priorOrbit && !first) view.setCamera(priorOrbit[0], priorOrbit[1], priorOrbit[2]);
 			priorOrbit = undefined;
 		}
-		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y, dt * 1000);
+		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x,
+			me.z + (airfield && first ? 1.62 : 1.2), me.ry * ROOM_SIZE + me.y, dt * 1000);
 		trauma.add(view.struck());
 		const shake = trauma.update(dt);
 		if (reduceMotion.matches) view.shake(0, 0, 0);
@@ -1103,6 +1168,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const renderStart = performance.now();
 		// Movement follows the network clock even when a frame takes over 50 ms.
 		// Water contacts need the actual interval between these actor samples.
+		if (flight && me) me.destination = flight.destination();
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
 		stones.refresh(view, rendered, now);
@@ -1118,7 +1184,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		);
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
-		if (device && software) {
+		if (device && (airfield || software)) {
 			pendingFrame = device;
 			const release = () => {
 				if (pendingFrame === device) pendingFrame = undefined;
@@ -1130,7 +1196,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		if (arrival?.status === 'pending') {
 			pit.reportArrivalFrame({
 				attempt: arrival.id,
-				sceneReady: lastRoom === here && lastSeed === seed && roomLayout !== undefined && view.triangles() > 0,
+				sceneReady: crewReady && lastRoom === here && lastSeed === seed && roomLayout !== undefined && view.triangles() > 0,
 				// First person uses this body as the camera. In orbit, require
 				// its chest to project through the camera that just rendered.
 				playerRendered: me !== undefined && me.k === `${here}:${hello?.entity}` &&
@@ -1138,6 +1204,25 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			});
 		}
 		const renderTime = performance.now() - renderStart;
+		if (flight && controls) {
+			const state = client.predicted() ?? pit.me()?.fields;
+			if (!paused()) hud.frame({ entities: rendered.length });
+			flight.visible(!paused());
+			flight.sound(view);
+			if (state && at && me && crewReady) {
+				approach?.show();
+				const info = glue.flightInstruments(flightState(packState(state), state), reports, seed);
+				flight.update(instrumentState(state, info), controls.pad(), first, view.forwardX(), view.forwardY(),
+					(x, y, up) => view.project(at[0] * ROOM_SIZE + x, up, at[1] * ROOM_SIZE + y));
+			}
+			hud.root.hidden = !debug;
+			if (debug) {
+				hud.row('Renderer', view.info());
+				hud.row('Corrections', `${corrections} (last ${lastCorrection.toFixed(3)} m)`);
+				hud.row('First playable frame', pit.arrivalStatus());
+			}
+			return;
+		}
 		activeLabels.clear();
 		for (const row of drawn) {
 			if (row.kind !== 'player' || (row.mine && first)) continue;
@@ -1249,7 +1334,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		rendererAction(() => drawFrame(now));
 		if (stopped) return;
 		const drawing = pendingFrame && pendingFrame === activeDevice;
-		if (!document.hidden && (drawing || (character.usingAdapter() && softwareRenderer(activeDevice)))) {
+		if (!document.hidden && softwareRenderer(activeDevice) && (drawing || character.usingAdapter())) {
 			inputTimer = window.setTimeout(() => frame(performance.now()), commandFrames.intervalMs);
 		} else {
 			animationFrame = requestAnimationFrame(frame);
@@ -1281,7 +1366,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				if (stopped) return;
 				view.dispose();
 				releaseRenderer();
-				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
+				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, airfield);
 				activeView = view;
 				if (stopped) { releaseRenderer(); return; }
 				view.setCamera(camera[0], camera[1], camera[2]);
@@ -1322,10 +1407,17 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	void (async () => {
 		const zone = await join(pit, forcedZone);
 		if (stopped) return;
+		if (!airfield && zone === AIRFIELD_ZONE) {
+			return enterAirfield();
+		}
 		await pit.connectForArrival(zone);
 		if (!stopped) hud.row('Status', 'connected');
 	})().catch((error: unknown) => {
 		if (!stopped) hud.row('Status', `failed: ${String(error)}`);
+		if (!stopped && airfield) {
+			approach?.remove();
+			showStatus(`Unable to join Kestrel Sound. ${String(error)}`);
+		}
 		if (!stopped) host?.fail(String(error));
 	});
 }

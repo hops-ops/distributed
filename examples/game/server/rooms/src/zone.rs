@@ -60,6 +60,7 @@ use distributed_game::{
     View, WorldView, Zone, ZoneSender,
 };
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
+use game_sim::mobpit::airfield as flight;
 use game_sim::mobpit::ruin::Strike;
 use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
@@ -89,22 +90,22 @@ pub struct PlayerView {
     /// Position x (room-local; past ±HALF in a doorway passage). A
     /// misprediction eases out over 150 ms; a jump over 2 m (a respawn) is
     /// a cut, never a slide.
-    #[field_type(rooms::POS)]
+    #[field_type(flight::POSITION)]
     #[correct(ease = 150, snap_above = 2.0)]
     #[from(state.x)]
     pub x: f32,
     /// Position y.
-    #[field_type(rooms::POS)]
+    #[field_type(flight::POSITION)]
     #[correct(ease = 150, snap_above = 2.0)]
     #[from(state.y)]
     pub y: f32,
     /// Velocity x.
-    #[field_type(movement::VEL)]
+    #[field_type(flight::VELOCITY)]
     #[correct(snap)]
     #[from(state.vx)]
     pub vx: f32,
     /// Velocity y.
-    #[field_type(movement::VEL)]
+    #[field_type(flight::VELOCITY)]
     #[correct(snap)]
     #[from(state.vy)]
     pub vy: f32,
@@ -117,12 +118,12 @@ pub struct PlayerView {
     #[from(state.cd)]
     pub cd: u8,
     /// Height above the floor (a jump).
-    #[field_type(rooms::HEIGHT)]
+    #[field_type(flight::ELEVATION)]
     #[correct(ease = 100)]
     #[from(state.z)]
     pub z: f32,
     /// Vertical velocity.
-    #[field_type(movement::VEL)]
+    #[field_type(flight::VELOCITY)]
     #[correct(snap)]
     #[from(state.vz)]
     pub vz: f32,
@@ -201,6 +202,13 @@ pub struct PlayerView {
     /// Dive target or position relative to the owner. See companion::GroundPose.
     #[correct(replace)]
     pub pet_offset: u32,
+    /// Airfield controls, only nonzero on the islands.
+    #[correct(snap)]
+    pub motor: u32,
+    /// Attitude, course and boarding as three little-endian words while flying.
+    /// Keeping these together leaves room for all 32 change bits.
+    #[correct(snap)]
+    pub instruments: Vec<u8>,
 }
 
 /// A mob (dead mobs are not replicated).
@@ -844,6 +852,7 @@ pub fn game_surface() -> GameSurface {
             &game_sim::mobpit::PATTERNS.map(String::from).to_vec(),
         )
         .constant("pit_world", &pit_world())
+        .constant("airfield_zone", &room_zone(flight::ROOM))
         .constant("content_packs", &content_packs())
         .constant("gate_room", &GATE_ROOM.to_string())
 }
@@ -1283,6 +1292,7 @@ struct Player {
     principal: String,
     name: String,
     state: MoveState,
+    pilot: flight::Pilot,
     hp: i32,
     face: f32,
     swing_cd: u8,
@@ -1343,6 +1353,8 @@ impl RoomConfig {
 /// What a room keeps while it hibernates (and in every periodic persist).
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Snapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stands: Vec<airfield::AircraftView>,
     #[serde(default)]
     landscape: landscape::Saved,
     kills: u32,
@@ -1391,6 +1403,7 @@ struct SavedMob {
 
 /// The Mob Pit room zone.
 pub struct MobPit {
+    fleet: Option<airfield::Fleet>,
     landscape: landscape::Landscape,
     room: RoomConfig,
     players: BTreeMap<PlayerId, Player>,
@@ -1528,15 +1541,17 @@ impl MobPit {
 
     /// Where `player` stands now, unless it is dead or handed off.
     fn parked_of(player: &Player) -> Option<Parked> {
-        (player.dead_until.is_none() && !player.leaving && !player.principal.is_empty()).then(
-            || Parked {
+        (player.dead_until.is_none()
+            && !player.leaving
+            && !player.principal.is_empty()
+            && player.pilot.slot == 0)
+            .then(|| Parked {
                 principal: player.principal.clone(),
                 x: player.state.x,
                 y: player.state.y,
                 face: player.face,
                 hp: player.hp,
-            },
-        )
+            })
     }
 
     /// Remember `parked` (replacing the principal's older entry).
@@ -1553,6 +1568,14 @@ impl MobPit {
     fn unpark(&mut self, principal: &str) -> Option<(MoveState, i32, f32)> {
         let index = self.parked.iter().position(|p| p.principal == principal)?;
         let parked = self.parked.remove(index);
+        if let Some(fleet) = &self.fleet {
+            let state = fleet.resume(self.room.seed, &parked)?;
+            return parked.face.is_finite().then_some((
+                state,
+                parked.hp.clamp(1, PLAYER_HP),
+                parked.face,
+            ));
+        }
         let state = MoveState {
             x: parked.x,
             y: parked.y,
@@ -1694,12 +1717,21 @@ impl MobPit {
         ctx.broadcast(&PitEvent::World(self.world.clone()));
     }
 
+    fn interest_radius(&self) -> f32 {
+        if self.fleet.is_some() {
+            airfield::RADIUS
+        } else {
+            VIEW_RADIUS
+        }
+    }
+
     fn step_players(&mut self, ctx: &mut Ctx<'_, Self>) -> (Vec<Swing>, Vec<blast::Charge>) {
         let mut charges = Vec::new();
         let tick = ctx.tick();
         let mut swings = Vec::new();
         let mut fires = Vec::new();
         let mut fallen: Vec<PlayerId> = Vec::new();
+        let radius = self.interest_radius();
         let blessing = self.world.event == "blessing";
         // InputCredits accounts for dropped ticks. Cooldowns use the same
         // elapsed time so a shot or swing after a stall is still answered.
@@ -1731,6 +1763,10 @@ impl MobPit {
                 let input = input.input;
                 if let Some(part) = input.fitting() {
                     p.wardrobe.fit(ctx, *id, part);
+                }
+                if let Some(fleet) = &mut self.fleet {
+                    fleet.command(self.room.seed, p, input.controls());
+                    continue;
                 }
                 if let Some(order) = input.companion() {
                     p.pet.order(order);
@@ -1848,6 +1884,10 @@ impl MobPit {
                 if self.movement.onward(p.state).is_some() {
                     break;
                 }
+            }
+            if self.fleet.is_some() {
+                ctx.set_view(*id, View::new(p.state.x, p.state.y, radius));
+                continue;
             }
             p.regen = p.regen.wrapping_add(1);
             // A blessing (the borough's world event) heals five times as fast.
@@ -2522,6 +2562,7 @@ impl MobPit {
                 condition: condition::Condition::default(),
                 name,
                 state,
+                pilot: flight::Pilot::default(),
                 hp: combat.hp,
                 face: combat.face,
                 swing_cd: combat.swing_cd,
@@ -2546,7 +2587,7 @@ impl MobPit {
             return;
         };
         let (entity, state) = (p.id, p.state);
-        ctx.set_view(player, View::new(state.x, state.y, VIEW_RADIUS));
+        ctx.set_view(player, View::new(state.x, state.y, self.interest_radius()));
         ctx.send(
             player,
             &PitEvent::Hello {
@@ -2559,7 +2600,7 @@ impl MobPit {
                 seed: self.room.seed,
                 restored: self.restored,
                 room_kills: self.kills,
-                view_radius: VIEW_RADIUS,
+                view_radius: self.interest_radius(),
             },
         );
         ctx.send(player, &PitEvent::World(self.world.clone()));
@@ -2567,6 +2608,7 @@ impl MobPit {
     }
 }
 
+mod airfield;
 mod blast;
 mod companion;
 mod condition;
@@ -2592,7 +2634,8 @@ impl Zone for MobPit {
             PillarView,
             PitView,
             FirePatchView,
-            LooseView
+            LooseView,
+            airfield::AircraftView
         ]
     }
 
@@ -2605,6 +2648,10 @@ impl Zone for MobPit {
     }
 
     fn replicate(&self, out: &mut WorldView) {
+        if let Some(fleet) = &self.fleet {
+            fleet.replicate(out);
+            return;
+        }
         // Independent entities let the normal delta stream send only
         // changed cells and produce explicit removals. New
         // viewers receive all currently projected cells in their baseline.
@@ -2667,6 +2714,7 @@ impl Zone for MobPit {
             .collect();
         Self {
             room,
+            fleet: (room.room == flight::ROOM).then(airfield::Fleet::default),
             ruin: movement.ruin().map(ruin::Ruin::new),
             landscape,
             players: BTreeMap::new(),
@@ -2712,9 +2760,20 @@ impl Zone for MobPit {
             .player(player)
             .map(|p| p.principal.clone())
             .unwrap_or_default();
-        let (state, hp, face) = self
-            .unpark(&principal)
-            .unwrap_or_else(|| (spawn_state(player, self.movement.ground()), PLAYER_HP, 0.0));
+        let (state, hp, face) = self.unpark(&principal).unwrap_or_else(|| {
+            if let Some(fleet) = &mut self.fleet {
+                if self.players.is_empty() {
+                    fleet.prepare_apron();
+                }
+                (
+                    flight::spawn(player.0),
+                    PLAYER_HP,
+                    std::f32::consts::FRAC_PI_2,
+                )
+            } else {
+                (spawn_state(player, self.movement.ground()), PLAYER_HP, 0.0)
+            }
+        });
         self.admit(ctx, player, state, PlayerCombat::fresh(hp, face));
     }
 
@@ -2782,10 +2841,17 @@ impl Zone for MobPit {
         // Admission can trail departure by several water updates. Keep
         // the signed motion and travel mode but start prediction with
         // this room's live stage, current and support under the hull.
-        at.ambient = self.landscape.ambient(at);
+        if self.fleet.is_some() {
+            at = flight::spawn(player.0);
+        } else {
+            at.ambient = self.landscape.ambient(at);
+        }
         // A reconnect-grace slot can still exist after a doorway bounce.
         // The new signed payload owns combat state, including when returning.
         let previous = self.players.remove(&player);
+        if let (Some(fleet), Some(p)) = (&mut self.fleet, &previous) {
+            fleet.release(p);
+        }
         let combat = combat
             .unwrap_or_else(|| PlayerCombat::fresh(previous.map_or(PLAYER_HP, |p| p.hp), 0.0));
         if let Some(principal) = ctx.player(player).map(|p| p.principal.clone()) {
@@ -2795,7 +2861,9 @@ impl Zone for MobPit {
         self.admit(ctx, player, at, combat);
         if let Some(p) = self.players.get_mut(&player) {
             p.approach = approach;
-            p.pet.bond = bond;
+            if self.fleet.is_none() {
+                p.pet.bond = bond;
+            }
             p.melee = melee;
             if let Some(ticket) = ticket {
                 p.wardrobe.arrive(ctx, player, ticket);
@@ -2810,6 +2878,9 @@ impl Zone for MobPit {
     fn on_leave(&mut self, _ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
         self.credits.remove(player);
         let left = self.players.remove(&player);
+        if let (Some(fleet), Some(p)) = (&mut self.fleet, &left) {
+            fleet.release(p);
+        }
         // Its place is kept unless it moved on (a doorway) or is rejoining.
         if !matches!(reason, LeaveReason::Handoff | LeaveReason::Rejoined) {
             if let Some(parked) = left.as_ref().and_then(Self::parked_of) {
@@ -2859,7 +2930,7 @@ impl Zone for MobPit {
     }
 
     fn view_radius(&self) -> Option<f32> {
-        Some(VIEW_RADIUS)
+        Some(self.interest_radius())
     }
 
     fn decode_input(&self, _player: PlayerId, payload: &[u8]) -> Option<PitInput> {
@@ -2872,6 +2943,13 @@ impl Zone for MobPit {
             self.report_awake(ctx);
         }
         self.measure_tick(ctx.now());
+        if self.fleet.is_some() {
+            self.step_players(ctx);
+            for (id, p) in &mut self.players {
+                p.condition.flush(ctx, *id);
+            }
+            return;
+        }
         self.landscape.advance(ctx);
         let (swings, charges) = self.step_players(ctx);
         // A tide update or a player's fracture may change support before
@@ -2989,12 +3067,16 @@ impl Zone for MobPit {
                 };
                 if let Some(p) = self.players.get_mut(&id) {
                     p.level = p.level.max(level);
-                    p.pet.load(
-                        companion,
-                        companion_stamp,
-                        companion_ready_ms,
-                        ctx.unix_ms(),
-                    );
+                    // The flight room uses island coordinates and has no
+                    // combat floor. Keep the account's selection for home.
+                    if self.fleet.is_none() {
+                        p.pet.load(
+                            companion,
+                            companion_stamp,
+                            companion_ready_ms,
+                            ctx.unix_ms(),
+                        );
+                    }
                     p.condition.load(
                         condition::Record {
                             wear_version,
@@ -3214,6 +3296,11 @@ impl Zone for MobPit {
         // Called between ticks; timers are relative to the last tick.
         let tick = self.tick;
         let snapshot = Snapshot {
+            stands: self
+                .fleet
+                .as_ref()
+                .map(|fleet| fleet.save(&self.players))
+                .unwrap_or_default(),
             landscape: self.landscape.snapshot(),
             earth: self.earth.clone(),
             ruin: self.ruin.as_ref().map(ruin::Ruin::save),
@@ -3257,6 +3344,9 @@ impl Zone for MobPit {
         let Ok(snapshot) = serde_json::from_slice::<Snapshot>(state) else {
             return;
         };
+        if let Some(fleet) = &mut self.fleet {
+            fleet.restore(self.room.seed, snapshot.stands);
+        }
         self.landscape.restore(snapshot.landscape);
         if let Some(cuts) = rooms::earth::Excavation::unpack(&snapshot.earth) {
             self.movement.set_cuts(cuts);
@@ -3314,9 +3404,19 @@ impl Entity for Player {
 impl Project<PlayerView> for Player {
     fn view(&self) -> Option<PlayerView> {
         let (pet_status, pet_offset) = self.pet.pose(self.state);
+        let [motor, attitude, course, boarding] = self.pilot.words();
         Some(PlayerView::project(
             self,
             PlayerViewRest {
+                motor,
+                instruments: if [attitude, course, boarding] == [0; 3] {
+                    Vec::new()
+                } else {
+                    [attitude, course, boarding]
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes)
+                        .collect()
+                },
                 hp: self.hp.clamp(0, 255) as u8,
                 swing: self.swing_anim,
                 level: self.level.min(u32::from(u16::MAX)) as u16,

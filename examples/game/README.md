@@ -80,6 +80,17 @@ and built separately for the browser). The [Babylon adapter](../../distributed_g
 and the [Three adapter](../../distributed_game_three/) provide the rendering
 code. Both pages use the same room client, HUD and weather palette.
 
+**Flying at Kestrel Sound** requires WebGPU. Build the renderer with
+`(cd examples/game/renderer && ./build.sh)`, then run
+`examples/game/run.sh mobpit`. Open **Airfield** on the [world atlas](http://localhost:5173/)
+or [go directly to Kestrel Sound](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.428.-106).
+Walk to a pilot door and hold **F** or controller **Y** to climb in.
+Start with **R** or **X**. For the K-61 helicopter raise collective with
+**Space** or **RT**. For the NX 42 plane first accelerate along the runway
+with **W** or left stick up. At 34 kt ease the nose up with **Space** or
+**RT**. **V** or **R3** switches between chase and cockpit.
+See the [controls, landing circuit and simulation notes](renderer/README.md#kestrel-sound).
+
 [Habitats](renderer/README.md#habitats) uses the same live world
 with procedural vegetation, architecture, materials, atmosphere, fire and
 water. Both the grid and habitat views use the surveyed bed for movement
@@ -609,8 +620,9 @@ Your choice and the cooldown persist with your character.
 
 Birds settle on your shoulder when you stop. Ground animals follow on foot,
 paddle through deep water and rest or graze when you linger. Companions
-wait while you respawn. Other WebGPU players see the same
-companion. Enable **Sound** in Habitats to hear calls and attacks. The
+wait while you respawn or visit Kestrel Sound. Your saved companion
+rejoins you when you leave the airfield. Other WebGPU players see the
+same companion. Enable **Sound** in Habitats to hear calls and attacks. The
 Babylon page has no companion controls or models.
 
 **Jumping** is part of the predicted step: Mob Pit's state is the Arena

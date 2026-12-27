@@ -21,6 +21,7 @@
 
 use std::cell::RefCell;
 
+pub mod airfield;
 pub mod companion;
 pub mod drainage;
 pub mod earth;
@@ -444,6 +445,9 @@ impl RoomMovement {
     /// The room that a player has walked on into, and their state there.
     pub fn onward(&self, s: PitState) -> Option<((i32, i32), PitState)> {
         let PitRoomContext { seed, x, y } = self.context;
+        if (x, y) == airfield::ROOM {
+            return None;
+        }
         if let Some(step) = crossing(s.x, s.y) {
             return Some(((x + step.0, y + step.1), into_neighbour(step, s)));
         }
@@ -2754,6 +2758,25 @@ pub fn boss_distance(seed: u32, room: (i32, i32)) -> u8 {
 pub fn pit_room(room: &PitRoomContext) -> PitRoomLayout {
     let at = (room.x, room.y);
     let biome = grid::biome(room.seed, at, (grid::CELL / 2.0, grid::CELL / 2.0));
+    if at == airfield::ROOM {
+        let (hood_x, hood_y) = hood_of(at);
+        return PitRoomLayout {
+            biome,
+            danger: 1,
+            mobs: vec![],
+            boss: false,
+            hood_x,
+            hood_y,
+            boss_distance: BOSS_DISTANCE_MAX,
+            pattern: 0,
+            obstacles: vec![],
+            ramps: vec![],
+            holes: vec![],
+            platforms: vec![],
+            open: 0,
+            portals: vec![],
+        };
+    }
     let distance = room.x.unsigned_abs().saturating_add(room.y.unsigned_abs());
     let danger = (1 + distance / 3).min(3) as u8;
     let mut mobs = mob_slots(room.seed, at);
