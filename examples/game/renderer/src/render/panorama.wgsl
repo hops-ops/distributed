@@ -75,13 +75,16 @@ fn cloudy(ray:vec3<f32>,behind:vec3<f32>)->vec3<f32> {
     let beam=climate.solar.rgb*smoothstep(-.075,.09,sun.y)*(1.-.6*storm)*(1.-.6*climate.field.z);
     let edge=field.b*(.9*pow(mu,9.)+2.4*pow(mu,90.));
     var light=beam*(2.5*field.r*(1.+.35*pow(mu,5.))+edge);
+    // A closed deck is lit from above: much gets through where it is thin and
+    // high, little where it is thick and hangs low.
     light+=climate.gain.w*mix(vec3(.55,.80,1.55),mix(vec3(.92,.98,1.08),vec3(.80,.96,1.16),storm),climate.sun.w)
-        *mix(.42+.62*field.g,.16+field.g,smoothstep(.6,.9,climate.air.x))*(1.-.35*storm);
+        *mix(.42+.62*field.g,.13+1.75*field.g*field.g+2.2*field.r*field.r,smoothstep(.6,.9,climate.air.x))*(1.-.25*storm);
     light+=vec3(.030,.042,.066)*climate.optics.w*(.3+field.r+field.g+4.*pow(max(0.,dot(ray,climate.moon.xyz)),21.)*field.b);
     let lamp=max(0.,dot(ray,climate.strike.xyz));
     light+=vec3(.64,.79,1.)*climate.optics.x*(.21+1.83*pow(lamp,16.));
-    // The far ones stand behind as much air as the mountains.
+    // The far ones stand behind as much air as the mountains, those overhead
+    // above most of the rain.
     let away=1./(ray.y+.012);
-    let through=exp(-away*(vec3(.034,.043,.056)+.3*murk()*(1.+.02*away*away)));
+    let through=exp(-away*(vec3(.034,.043,.056)+.1*murk()*(1.+.09*away*away)));
     return mix(behind,light*through+horizon(ray)*(1.-through),field.a);
 }

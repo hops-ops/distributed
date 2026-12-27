@@ -216,7 +216,7 @@ pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
             &[
                 (foot, wide - 0.010),
                 (foot + 0.012, wide),
-                (foot + 0.318, wide - 0.022),
+                (foot + 0.32, wide - 0.022),
                 (foot + 0.33, wide - 0.032),
             ],
             stones,
