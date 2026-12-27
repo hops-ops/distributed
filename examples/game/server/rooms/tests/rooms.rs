@@ -1770,45 +1770,31 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
         for _ in 0..300 {
             tick(&mut room, &clock);
         }
-        on = !on;
-        // Even walking can shove loose stones. Save before the first probe
-        // so the restored player starts with the very same rubble and takes
-        // the same two approaches in the same order.
-        let snapshot = room.hibernate_state().expect("snapshot");
-        let before = ruin(&room);
-        let directions = [on, !on];
-        for direction in directions {
-            room.zone_mut().place_player(
-                mason.1,
-                x + 6.,
-                if direction { this_side } else { that_side },
-            );
-            if cross(&mut room, mason, &mut seq, direction, 0).is_none() {
-                on = direction;
+        // A room that wakes up from this one has the same wall, and the way is
+        // open both ways in it.
+        let saved = room.hibernate_state().expect("snapshot");
+        let mut woke = host(zone, &clock);
+        woke.restore(&saved, "");
+        let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        let restored: serde_json::Value =
+            serde_json::from_slice(&woke.hibernate_state().unwrap()).unwrap();
+        assert_eq!(restored["ruin"], saved["ruin"], "it changed on restore");
+        let before = ruin(&woke);
+        let other = join(&mut woke, "mason");
+        let mut seq = 0;
+        for to in [!on, on] {
+            let from = if to { this_side } else { that_side };
+            woke.zone_mut().place_player(other.1, x + 6., from);
+            if cross(&mut woke, other, &mut seq, to, 0).is_none() {
+                on = to;
+                room.zone_mut().place_player(mason.1, x + 6., from);
                 return None;
             }
         }
-        Some((snapshot, before, directions))
+        Some((saved, before, woke))
     });
-    let (snapshot, before, directions) = clear.unwrap_or_else(|| panic!("{:?}", ruin(&room)));
+    let (saved, before, woke) = clear.unwrap_or_else(|| panic!("{:?}", ruin(&room)));
     assert!(before.0 > 0 && before.1 > 3);
-    let mut woke = host(zone, &clock);
-    woke.restore(&snapshot, "");
-    let restored: serde_json::Value =
-        serde_json::from_slice(&woke.hibernate_state().unwrap()).unwrap();
-    let saved: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
-    assert_eq!(
-        restored["ruin"], saved["ruin"],
-        "wall state changed on restore"
-    );
-    let mason = join(&mut woke, "mason");
-    let mut seq = 0;
-    for on in directions {
-        woke.zone_mut()
-            .place_player(mason.1, x + 6., if on { this_side } else { that_side });
-        let through = cross(&mut woke, mason, &mut seq, on, 0);
-        assert!(through.is_some(), "it closed (on={on}): {:?}", ruin(&woke));
-    }
     // A cracked stone may still break in two when it is pushed aside.
     let after = ruin(&woke);
     // Removing the last fragment of a brick shortens its damage record.

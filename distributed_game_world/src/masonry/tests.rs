@@ -532,7 +532,7 @@ fn a_stud_stands_nailed_on_its_plate() {
     }
     let mut pieces = all.pieces.clone();
     pieces[1] = worn;
-    let less = Cluster::of(&plan, pieces, Vec::new());
+    let less = Cluster::of(&plan, pieces, BTreeSet::new());
     let foot = less.joints.iter().find(|j| j.of == [1, 0]).unwrap();
     assert!((foot.area * 1e6 - 19. * 140.).abs() < 1.);
 }
@@ -569,7 +569,7 @@ fn an_arch_of_wedges_carries_itself() {
     assert!(worst < 0.85, "{worst}");
     // Without its keystone it falls.
     all.pieces.remove(n / 2);
-    let mut all = Cluster::of(&plan, all.pieces, Vec::new());
+    let mut all = Cluster::of(&plan, all.pieces, BTreeSet::new());
     assert!(fall(&plan, &mut all) > n / 2);
 }
 
@@ -656,7 +656,7 @@ fn a_column_without_a_drum_comes_down_drum_by_drum() {
     assert_eq!(column.len(), 8);
     let mut all = plan.built();
     let pieces = all.pieces.iter().filter(|p| p.seat != column[2]);
-    all = Cluster::of(&plan, pieces.copied().collect(), Vec::new());
+    all = Cluster::of(&plan, pieces.copied().collect(), BTreeSet::new());
     // Five drums and both parts of the capital hang from the beam now. They fall
     // before anybody knows what carries how much.
     let single = |c: &Cluster| {
