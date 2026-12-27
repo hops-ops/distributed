@@ -120,8 +120,9 @@ struct Fleck {
     // Where on it, along its midrib and across.
     at:vec2<f32>,
 }
-// Each is as wide as `size` to both ends, pointed if it is slim.
-fn fleck(p:vec2<f32>,size:f32,slim:f32,lobes:f32)->Fleck{
+// Each is as wide as `size` to both ends, pointed if it is slim, and turned any way
+// by its share of `loose`.
+fn fleck(p:vec2<f32>,size:f32,slim:f32,lobes:f32,loose:f32)->Fleck{
     let corner=floor(p-.5);
     var top=Fleck(-1.,0.,p,vec2(0.));
     for(var k=0;k<4;k++){
@@ -129,7 +130,8 @@ fn fleck(p:vec2<f32>,size:f32,slim:f32,lobes:f32)->Fleck{
         let key=leaf_hash(cell);
         let place=vec2(fract(key*57.3),fract(key*131.7));
         let middle=cell+.5+.8*(place-.5);
-        let way=vec2(cos(key*39.),sin(key*39.));
+        let turn=(key-.5)*39.*loose;
+        let way=vec2(cos(turn),sin(turn));
         let d=p-middle;
         let q=vec2(dot(d,way),d.x*way.y-d.y*way.x);
         let long=size*(.8+.4*place.x);
@@ -150,9 +152,9 @@ fn strewn(uv:vec2<f32>,fine:f32,habit:vec4<f32>,conifer:bool)->Twig{
     // Those of a conifer lie along its shoots.
     let lean=select(0.,.72*sign(at.x),conifer);
     let cell=habit.x*exp2(ceil(log2(max(fine*1.5/habit.x,1.))));
-    let leaf=fleck((vec2(at.x,at.y-lean*at.x)+shift)/cell,.68,habit.y,habit.z);
+    let leaf=fleck((vec2(at.x,at.y-lean*at.x)+shift)/cell,select(.68,.95,conifer),habit.y,habit.z,select(1.,.03,conifer));
     // A leaf is there if its tuft is.
-    let tuft=fleck(leaf.middle*cell/TUFT,.60,1.,0.);
+    let tuft=fleck(leaf.middle*cell/TUFT,select(.60,.72,conifer),1.,0.,1.);
     let middle=tuft.middle*TUFT-shift;
     let along=middle.y+lean*middle.x;
     let wide=select(max(shoot_length(along,1.15,.78),.35),shoot_length(along,1.05,.60),conifer);
@@ -190,5 +192,5 @@ fn spray(uv:vec2<f32>,fine:f32)->Twig{
     if bare(kind) {return Twig(twigs(vec2(uv.x-8.*number,uv.y),key,habit.w),1.,.5,0.);}
     if kind<6 {return strewn(uv,fine,habit,false);}
     if fine<.034 {return needled(uv.x-8.*number,uv.y,key,habit,fine);}
-    return strewn(uv,fine,vec4(.09,2.2,0.,0.),true);
+    return strewn(uv,fine,vec4(.10,2.7,0.,0.),true);
 }
