@@ -2594,6 +2594,7 @@ impl Inner {
         }
 
         let open = layout.open;
+        let wall_color = scale_hex(biome, 0.55);
         if !training && self.environment.is_none() {
             let walls = match self.grid_walls.entry(open) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
@@ -2602,7 +2603,7 @@ impl Inner {
                 }
             };
             let geometry = Arc::clone(walls);
-            self.spawn(root, geometry, scale_hex(biome, 0.55), Pose::default())?;
+            self.spawn(root, geometry, wall_color, Pose::default())?;
         }
         let sealed = yard::sealed((x, y));
         if !training && sealed != 0 {
