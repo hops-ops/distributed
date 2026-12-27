@@ -27,7 +27,7 @@ const JAGGED: f32 = 1.4;
 const UNEVEN: f32 = 0.35;
 /// About how wide a plate of old plaster is (m), and the work that takes it off
 /// its laths (J/m²).
-const PLATE: f32 = 0.3;
+const PLATE: f32 = 0.24;
 const LOOSE: f32 = 100.;
 /// Work that surely cracks a sheet (J), and voxels that are too few for that.
 const CRACKS: f32 = 150.;

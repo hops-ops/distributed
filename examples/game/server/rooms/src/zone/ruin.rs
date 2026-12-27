@@ -60,6 +60,8 @@ const SHAPES: usize = 60;
 const FASTEST: f32 = 4.5;
 /// How fast what gives way moves sideways while it turns (m).
 const BULGES: f32 = 2.;
+/// How fast plaster comes off its wall (m/s).
+const SWELLS: f32 = 0.6;
 /// Part of the energy of an impact that breaks something.
 const BREAKS: f32 = 0.05;
 /// Space around a loose piece, so that it does not jam in its seat (m).
@@ -706,6 +708,25 @@ impl Ruin {
         game_sim::grid::unit(game_sim::grid::hash32(self.next ^ 0x7e57_ab1e))
     }
 
+    /// The way that plaster comes off what stands behind it, if it is some.
+    fn off_the_wall(&self, cluster: &Cluster) -> V3 {
+        let piece = &cluster.pieces[0];
+        let seat = piece.seat(&self.plan);
+        if seat.breaks() != Breaks::Flakes {
+            return [0.; 3];
+        }
+        let thin = (0..3).min_by_key(|&k| seat.size[k]);
+        let across = std::array::from_fn(|k| f32::from(Some(k) == thin));
+        let way = turned(self.plan.frame(piece).turn, across);
+        let at = piece.center(&self.plan);
+        let backed = |way: &V3| {
+            let behind = std::array::from_fn(|k| at[k] - 0.03 * way[k]);
+            self.standing.piece_at(&self.plan, behind, 0.02).is_some()
+        };
+        let ways = [way, way.map(|v| -v)];
+        ways.into_iter().find(backed).unwrap_or_default()
+    }
+
     /// Whatever hangs on nothing now comes out of the wall.
     fn shed(&mut self, speed: impl Fn(&Plan, &Cluster) -> V3) {
         let fell = self.standing.shed(true).into_iter();
@@ -719,6 +740,11 @@ impl Ruin {
             for v in &mut speed[..2] {
                 *v += (self.roll() - 0.5) * wild * BULGES;
             }
+            // Plaster comes off its wall whatever hit it, or it would stand on edge
+            // in its hole.
+            let off = self.off_the_wall(&cluster);
+            let lacks = (SWELLS - (0..3).map(|k| speed[k] * off[k]).sum::<f32>()).max(0.);
+            speed = std::array::from_fn(|k| speed[k] + lacks * off[k]);
             self.add(Rubble {
                 by: self.by.clone(),
                 ..Rubble::new(&self.plan, cluster, speed, spin)
@@ -1653,7 +1679,41 @@ mod tests {
         });
         let wide: Vec<f32> = wide.collect();
         println!("{wide:.2?}");
-        assert!(wide.len() > 5 && wide.iter().all(|&w| w < 0.65));
+        assert!(wide.len() > 5 && wide.iter().all(|&w| w < 0.45));
+    }
+
+    /// Plates that only dropped would stand on edge on the battens behind them.
+    #[test]
+    fn plaster_falls_away_from_its_wall() {
+        let plan = Building::Shop.plan(5, Frame::level([0.; 3]));
+        let plaster = |p: &Piece| p.seat(&plan).breaks() == Breaks::Flakes;
+        // The two sheets of a wall with nothing in front of it.
+        let sheets = plan.built().pieces.into_iter().filter(|p| {
+            let [lo, hi] = p.bounds(&plan);
+            plaster(p) && lo[0] < 0.3 && hi[1] - lo[1] > 0.7 && hi[2] - lo[2] > 1.5
+        });
+        let (mut plates, mut hang) = (0, 0);
+        for sheet in sheets {
+            let mut ruin = Ruin::new(&plan);
+            settle(&mut ruin);
+            let [x, y, z] = sheet.center(&plan);
+            for [along, up] in [[-0.2, 0.3], [0.1, 0.1], [0., -0.3], [0.3, 0.4], [0.2, -0.2]] {
+                ruin.hit([x + 0.005, y + along, z + up], [-1., 0., 0.], LASER);
+                (0..20).for_each(|_| drop(ruin.advance(&flat(), &[])));
+            }
+            settle(&mut ruin);
+            for plate in ruin
+                .loose
+                .values()
+                .filter(|r| plaster(&r.cluster.pieces[0]))
+            {
+                let off = plate.at[0] - plate.center[0];
+                plates += 1;
+                hang += usize::from(off.abs() < 0.03 && plate.at[2] > 0.5);
+            }
+        }
+        println!("{hang} of {plates}");
+        assert!(plates > 40 && hang * 10 < plates, "{hang} of {plates}");
     }
 
     /// A room that just woke knows nothing of its balance yet.
