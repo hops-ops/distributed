@@ -82,7 +82,7 @@ pub(super) enum Bond {
 }
 
 /// From one course of ties to the next.
-pub(super) const TIES: i16 = 6;
+pub(super) const TIES: i16 = 8;
 
 impl Bond {
     /// Whether a brick ends so many quarters along a course. Courses with an
