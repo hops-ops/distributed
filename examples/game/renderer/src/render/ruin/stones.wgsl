@@ -257,8 +257,10 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let around=mix(vec3(.10,.11,.06)*day,sky,smoothstep(-.05,.10,ray.y));
     let inside=indoors(s.position);
     if inside<=0. {return much*around;}
-    // White walls that have as much light as this place.
-    let walls=.24*room_light(s.position,vec3(0.,1.,0.),outdoors(.6));
+    // White walls, and a ceiling that is bright over a lamp.
+    let far=ends(s.position,ray);
+    let long=min(far.x,min(far.y,far.z));
+    let walls=.24*room_light(s.position+.97*long*ray,-sign(ray)*step(far,vec3(long)),outdoors(.6));
     return much*mix(around,hall(s.position,ray,walls),inside);
 }
 // Where water runs down a wall, soot sticks: few streaks, none like the next.

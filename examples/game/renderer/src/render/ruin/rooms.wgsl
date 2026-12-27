@@ -32,13 +32,21 @@ fn wall_open(side:i32,on:vec2<f32>)->f32{
     }
     return open;
 }
+// How far a ray goes in a hall before it is at a wall in x, at the ceiling or the
+// floor in y, and at a wall in z.
+fn ends(at:vec3<f32>,ray:vec3<f32>)->vec3<f32>{
+    let lo=vec3(climate.house[0].x,climate.house[1].z,climate.house[0].y);
+    let hi=vec3(climate.house[0].z,climate.house[1].x,climate.house[0].w);
+    let way=select(ray,vec3(1.e-4),abs(ray)<vec3(1.e-4));
+    return (mix(lo,hi,step(vec3(0.),way))-at)/way;
+}
 // What a ray meets in a hall: its walls, its ceiling or its floor, which are this
 // bright, or what is outside of a window, a door or a hole.
 fn hall(at:vec3<f32>,ray:vec3<f32>,walls:vec3<f32>)->vec3<f32>{
     let lo=vec3(climate.house[0].x,climate.house[1].z,climate.house[0].y);
     let hi=vec3(climate.house[0].z,climate.house[1].x,climate.house[0].w);
     let way=select(ray,vec3(1.e-4),abs(ray)<vec3(1.e-4));
-    let far=(mix(lo,hi,step(vec3(0.),way))-at)/way;
+    let far=ends(at,ray);
     if far.y<min(far.x,far.z) {return walls*select(vec3(.45,.30,.18),vec3(1.),way.y>0.);}
     let there=(at+way*min(far.x,far.z)-lo)/(hi-lo);
     let west=far.x<far.z;
