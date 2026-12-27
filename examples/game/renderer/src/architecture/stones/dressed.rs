@@ -50,10 +50,7 @@ impl<'a> Dress<'a> {
         let size = self.seat.size.map(|v| 0.5e-3 * f32::from(v));
         let half = |k: usize| match self.seat.form {
             Form::Round { .. } if k < 2 => FAR,
-            Form::Wedge(foot) if k == 0 => {
-                let up = voxels[2] / f32::from(self.seat.grid[2]);
-                size[0] * (foot + (1. - foot) * up)
-            }
+            form if k == 0 => size[0] * form.across(voxels[2] / f32::from(self.seat.grid[2])),
             _ => size[k],
         };
         let mut others = self.order.into_iter().filter(|&k| k != axis);
@@ -164,6 +161,7 @@ impl Skin {
                     .map(|i| all * f32::from(i) / f32::from(SIDES))
                     .collect(),
                 Form::Round { profile, .. } => profile.iter().map(|p| all * p[0]).collect(),
+                Form::Point(from) if k == 2 => vec![0., all * from, all],
                 _ => vec![0., all],
             }
         };

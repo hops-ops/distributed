@@ -9,6 +9,9 @@ pub enum Form {
     Block,
     /// A stone of an arch: at its foot it is this part of its width along x.
     Wedge(f32),
+    /// A picket: from this part of its height on it narrows along x to a blunt
+    /// point.
+    Point(f32),
     /// Round about z, like a drum of a column, a capital or a chimney pot.
     Round {
         /// Its radius at some heights, from 0 to 1 both, the lowest first.
@@ -22,6 +25,16 @@ pub enum Form {
 pub static DRUM: [[f32; 2]; 2] = [[0., 1.], [1., 1.]];
 
 impl Form {
+    /// How wide something with straight sides is along x at a height.
+    pub fn across(&self, z: f32) -> f32 {
+        const BLUNT: f32 = 0.1;
+        match *self {
+            Self::Wedge(foot) => foot + (1. - foot) * z,
+            Self::Point(from) => 1. - (1. - BLUNT) * ((z - from) / (1. - from)).max(0.),
+            _ => 1.,
+        }
+    }
+
     /// How wide something round is at a height.
     fn wide(profile: &[[f32; 2]], z: f32) -> f32 {
         let above = profile.iter().position(|p| p[0] >= z);
@@ -38,7 +51,7 @@ impl Form {
     pub fn bend(&self, [x, y, z]: V3) -> V3 {
         match *self {
             Self::Block => [x, y, z],
-            Self::Wedge(foot) => [0.5 + (x - 0.5) * (foot + (1. - foot) * z), y, z],
+            Self::Wedge(_) | Self::Point(_) => [0.5 + (x - 0.5) * self.across(z), y, z],
             Self::Round { profile, .. } => {
                 // The square becomes a disc, its rim the circle.
                 let r = 0.5 * Self::wide(profile, z);
@@ -56,7 +69,7 @@ impl Form {
     pub fn unbend(&self, [x, y, z]: V3) -> V3 {
         match *self {
             Self::Block => [x, y, z],
-            Self::Wedge(foot) => [0.5 + (x - 0.5) / (foot + (1. - foot) * z).max(1e-3), y, z],
+            Self::Wedge(_) | Self::Point(_) => [0.5 + (x - 0.5) / self.across(z).max(1e-3), y, z],
             Self::Round { profile, .. } => {
                 let r = 0.5 * Self::wide(profile, z).max(1e-3);
                 let (x, y) = ((x - 0.5) / r, (y - 0.5) / r);
@@ -80,6 +93,7 @@ impl Form {
         match *self {
             Self::Block => 1.,
             Self::Wedge(foot) => 0.5 * (1. + foot),
+            Self::Point(from) => from + 0.5 * (1. - from) * (1. + self.across(1.)),
             Self::Round { profile, .. } => {
                 let round = |i: i32| Self::wide(profile, (i as f32 + 0.5) / 16.).powi(2);
                 std::f32::consts::FRAC_PI_4 * (0..16).map(round).sum::<f32>() / 16.
