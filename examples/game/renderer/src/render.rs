@@ -4407,7 +4407,15 @@ impl Inner {
             }
         }
         let warmup = if let Some(env) = &mut self.environment {
-            if !env.road_prepared && self.rooms.values().any(|r| !r.layout.city.is_empty()) {
+            // A car parked outside the district may be the next visit's
+            // starting point. Prepare the route there as well as in town.
+            if !env.road_prepared
+                && (self.street.current.id() != 0
+                    || self
+                        .rooms
+                        .values()
+                        .any(|r| !r.layout.city.is_empty() || !r.parking.0.is_empty()))
+            {
                 Some(env.prepare_road(&mut self.gpu, &self.avatar_program)?)
             } else {
                 None
