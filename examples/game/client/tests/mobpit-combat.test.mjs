@@ -84,6 +84,37 @@ test('standard pad can take a ride, steer and meter either pedal without guard o
 	assert.equal(sampler.sample('drive').y, 0);
 });
 
+test('what is tapped while commands wait for the room is sent once, and never after a pause', t => {
+	const pad = { mapping: 'standard', connected: true, axes: [0, 0], buttons: [] };
+	Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] });
+	t.after(() => { delete navigator.getGamepads; });
+	for (const bindings of ['standard', 'melee']) {
+		const target = new EventTarget();
+		let paused = false;
+		const sampler = new InputSampler(target, () => paused, bindings);
+		const tap = () => {
+			keys(target, 'KeyQ');
+			pad.buttons[2] = pad.buttons[7] = { pressed: true, value: 1 };
+			sampler.keep();
+			keys(target, 'KeyQ', 'keyup');
+			pad.buttons = [];
+			sampler.keep();
+		};
+		tap();
+		const { jump, action, fire, alt, kept } = sampler.sample();
+		assert.deepEqual([jump, action, fire, alt, [...kept]], [true, true, true, false, [2, 7]], bindings);
+		const next = sampler.sample();
+		assert.deepEqual([next.jump, next.action, next.fire, next.kept.size], [false, false, false, 0], bindings);
+		tap();
+		paused = true;
+		sampler.keep();
+		paused = false;
+		const resumed = sampler.sample();
+		assert.deepEqual([resumed.jump, resumed.action, resumed.fire], [false, false, false], bindings);
+		sampler.dispose();
+	}
+});
+
 test('dodge uses camera aim through the last movement frame, preserving travel and exploration', () => {
 	const target = new EventTarget();
 	const sampler = new InputSampler(target, undefined, 'melee');

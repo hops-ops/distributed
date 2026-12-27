@@ -1028,7 +1028,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const sendCommandFrame = (tickMs: number): void => {
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
 		riding = !!body.drive;
-		if (waitsForRoom(body, client.pendingInputCount)) return;
+		if (waitsForRoom(body, pit.room(), client.pendingInputCount)) return sampler.keep();
 		if (!riding) drivePacing.reset();
 		if (riding && arms.active) arms.stow();
 		const sample = sampler.sample(body.drive ? 'drive' : 'move');

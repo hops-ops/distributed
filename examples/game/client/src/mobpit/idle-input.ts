@@ -1,5 +1,5 @@
 import type { PendingInput } from '@hops-ops/distributed/game';
-import { BUTTON, PIT_RULES, PIT_WORLD, type PitInput, type PlayerFields } from '#mobpit';
+import { AIRFIELD_ZONE, BUTTON, PIT_RULES, PIT_WORLD, type PitInput, type PlayerFields } from '#mobpit';
 
 type Motion = Pick<PlayerFields,
 	'vx' | 'vy' | 'vz' | 'dash' | 'cd' | 'air' | 'held' | 'buf' | 'travel' | 'dead'>;
@@ -23,10 +23,14 @@ const PASSAGE_END = PIT_WORLD.roomSize / 2 + PIT_WORLD.passage;
  * A room hands a player over inside the passage. One who is stopped at its
  * end is in the next room already, and what is sent from there runs behind
  * the doorway as real steps. A car is predicted along the road behind the
- * doorway and does not stop. */
-export function waitsForRoom({ x, y, vx, vy }: Pick<PlayerFields, 'x' | 'y' | 'vx' | 'vy'>, unanswered: number): boolean {
+ * doorway and does not stop. The airfield is larger than a room and has no
+ * doorways. */
+export function waitsForRoom(
+	{ x, y, vx, vy }: Pick<PlayerFields, 'x' | 'y' | 'vx' | 'vy'>, room: string | undefined, unanswered: number
+): boolean {
 	const stopped = (at: number, speed: number) => Math.abs(at) > PASSAGE_END - 0.01 && speed === 0;
-	return unanswered >= PIT_RULES.inputCapacity || unanswered > 0 && (stopped(x, vx) || stopped(y, vy));
+	return unanswered >= PIT_RULES.inputCapacity ||
+		unanswered > 0 && room !== AIRFIELD_ZONE && (stopped(x, vx) || stopped(y, vy));
 }
 
 /** Only collapse repeats. Always send a release, a change in exploration

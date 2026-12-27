@@ -327,9 +327,7 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 						g.setCamera(-Math.PI / 2, 1.13, 10.8);
 						aligned = true;
 					}
-					// The bed rises out of the water 6 m past the finish. A player
-					// who still waits for the second room there walks on to it.
-					if (y > size / 2 - 2 && y < 2 * size - 14) {
+					if (y > size / 2 - 2) {
 						const frame = g.renderer.soundFrame();
 						window.passage.push({ at: performance.now(), room, y, z: p.z, mode: p.travel & 7, air: p.air, waiting: !g.client.predictor.active, step: frame[40], depth: frame[42], map: reading.textContent });
 					}
@@ -347,10 +345,15 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 		} finally {
 			await page.keyboard.up('KeyW');
 		}
-		const { passage, arrivals } = await page.evaluate(() => {
+		// The page records one more frame, so a leap that ends the wait is seen.
+		const { frames, arrivals } = await page.evaluate(() => new Promise(done => {
 			window.crossed = true;
-			return { passage: window.passage, arrivals: window.arrivals };
-		});
+			requestAnimationFrame(() => done({ frames: window.passage, arrivals: window.arrivals }));
+		}));
+		assert.ok(frames.at(-1).y > 2 * PIT_WORLD.roomSize - 17, 'the landing is recorded');
+		// The bed rises out of the water 6 m past the finish. A player who
+		// still waits for the second room there walks on to it.
+		const passage = frames.filter(row => row.y < 2 * PIT_WORLD.roomSize - 14);
 		assert.deepEqual(arrivals.map(a => [a.to, a.outcome]), [[route[1], 'complete'], [route[2], 'complete']]);
 		assert.ok(arrivals[0].welcomeMs >= 840, `first flooded gate took ${arrivals[0].welcomeMs} ms`);
 		assert.ok(arrivals[0].replayedInputs > 0, 'replayed commands sampled while crossing');
@@ -369,11 +372,11 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 			assert.ok(Math.abs(last.z - first.z) < 0.16, 'authority change preserves bed elevation');
 		}
 		// However long a room or a frame takes, the player only runs on or waits.
-		for (let i = 1; i < passage.length; i++) {
-			const moved = passage[i].y - passage[i - 1].y;
-			const seconds = (passage[i].at - passage[i - 1].at) / 1000;
+		for (let i = 1; i < frames.length; i++) {
+			const moved = frames[i].y - frames[i - 1].y;
+			const seconds = (frames[i].at - frames[i - 1].at) / 1000;
 			assert.ok(moved > -0.3 && moved < 1 + 10 * seconds,
-				`moved ${moved.toFixed(2)} m in ${seconds.toFixed(2)} s at ${passage[i].y.toFixed(1)} m`);
+				`moved ${moved.toFixed(2)} m in ${seconds.toFixed(2)} s at ${frames[i].y.toFixed(1)} m`);
 		}
 		const dry = passage.find(row => row.z >= PIT_WORLD.waterLevel || row.air !== 0 || row.mode !== 0);
 		assert.equal(dry, undefined, 'no dry sill or airborne frame along the flooded passage');

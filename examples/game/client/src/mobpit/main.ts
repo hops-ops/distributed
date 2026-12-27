@@ -1127,7 +1127,7 @@ window.addEventListener('pointerup', (e) => {
 });
 
 function sendCommandFrame(): void {
-	if (waitsForRoom(playerFields({ fields: client.predicted() ?? {} }), client.pendingInputCount)) return;
+	if (waitsForRoom(playerFields({ fields: client.predicted() ?? {} }), pit.room(), client.pendingInputCount)) return sampler.keep();
 	const s = sampler.sample();
 	// RT held fires at the fire cooldown.
 	if (s.fire) fireQueued = true;

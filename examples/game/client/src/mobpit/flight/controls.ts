@@ -34,7 +34,7 @@ export function flightControls(signal: AbortSignal, blocked: () => boolean) {
 			const gamepad = activeGamepad();
 			const pad = gamepad?.mapping === 'standard' ? gamepad : undefined;
 			if (pad?.buttons.some(b => b.pressed) || pad?.axes.some(v => Math.abs(v) > .18)) controller = true;
-			const held = (i: number) => !!pad?.buttons[i]?.pressed;
+			const held = (i: number) => !!pad?.buttons[i]?.pressed || sample.kept.has(i);
 			const trigger = (i: number) => {
 				const amount = pad?.buttons[i]?.value ?? 0;
 				return amount < .045 ? 0 : amount;
