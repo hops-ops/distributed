@@ -984,6 +984,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		location.replace(destination);
 	};
 
+	const exploreIdle: PitInput = {
+		mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
+	};
 	const drivePacing = new DrivePacing(PIT_RULES.inputCapacity);
 	const sendCommandFrame = (tickMs: number): void => {
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
@@ -1014,9 +1017,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		if (character.open()) {
 			chargeQueued = fireQueued = false;
 			clickFrom = undefined;
-			pit.noteArrivalInput(client.sendInput(fitting ?? {
-				mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
-			}));
+			pit.noteArrivalInput(client.sendInput(fitting ?? exploreIdle));
 			return;
 		}
 		if (controls) {
@@ -1701,7 +1702,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			return enterAirfield();
 		}
 		await pit.connectForArrival(zone);
-		if (!stopped) hud.row('Status', 'connected');
+		if (stopped) return;
+		// Mobs start targeting on join. Apply quiet exploration before the
+		// first animation callback, which may wait on terrain or GPU work.
+		// A real sampled command still has to confirm the controls are ready.
+		if (field?.exploring()) client.sendInput(exploreIdle);
+		hud.row('Status', 'connected');
 	})().catch((error: unknown) => {
 		if (!stopped) hud.row('Status', `failed: ${String(error)}`);
 		if (!stopped && airfield) {

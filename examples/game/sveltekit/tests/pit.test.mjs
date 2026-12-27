@@ -414,8 +414,20 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 			await bob.keyboard.press('KeyL');
 			await activate(bob.locator('nav [data-act=travel]'));
+			// Reproduce a slow first draw without a wall-clock sleep. The field
+			// must send its exploration preference before rendering resumes.
+			await bob.addInitScript(() => {
+				const raf = window.requestAnimationFrame.bind(window);
+				window.requestAnimationFrame = callback => raf(function frame(time) {
+					const game = window.mobpit;
+					if (game?.renderer && !game.client.authority?.connection.lastSeq) raf(frame);
+					else callback(time);
+				});
+			});
 			await activate(bob.locator('[data-place=field]'));
 			await bob.waitForURL(`${ORIGIN}/pit?name=guest&fps=1`);
+			await bob.waitForFunction(() => window.mobpit?.client.authority?.connection.lastSeq > 0,
+				null, { polling: 50, timeout: ready.timeout });
 			await waitForGame(bob);
 			await checkBob();
 		}
