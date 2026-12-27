@@ -35,7 +35,7 @@ pub(super) struct Bank {
     durations: [f64; ACTIONS],
     timelines: Vec<Timeline>,
     bindings: Vec<Binding>,
-    grip: Vec<(Object3D, Quaternion)>,
+    grip: Vec<(Object3D, Option<Object3D>, Quaternion)>,
 }
 
 impl Bank {
@@ -53,6 +53,15 @@ impl Bank {
                 .position(|c| c.name == name)
                 .ok_or("missing player animation")?;
             let clip = Arc::unwrap_or_clone(clips.swap_remove(i));
+            let mut left = HashMap::new();
+            if name == "Slash" {
+                for track in &clip.tracks {
+                    let node = scene.get(track.target).map_err(error)?;
+                    if let Some(finger) = node.name.strip_prefix("left_hand_") {
+                        left.insert(finger, track.target);
+                    }
+                }
+            }
             for track in clip.tracks {
                 let target = track.target;
                 let property = track.property;
@@ -71,6 +80,7 @@ impl Bank {
                     // Keep fingers curled around the same hilt in every action.
                     bank.grip.push((
                         target,
+                        left.get(&node.name["right_hand_".len()..]).copied(),
                         Quaternion::from_slice(&track.sample(0.).map_err(error)?),
                     ));
                 }
@@ -138,7 +148,11 @@ impl Bank {
             }),
             cursors: vec![Cursor::default(); self.timelines.len()],
             targets: self.bindings.iter().map(|b| nodes[&b.target]).collect(),
-            grip: self.grip.iter().map(|&(id, q)| (nodes[&id], q)).collect(),
+            grip: self
+                .grip
+                .iter()
+                .map(|&(id, mirror, q)| (nodes[&id], mirror.map(|m| nodes[&m]), q))
+                .collect(),
             sample: vec![0.; width],
             result: vec![0.; width],
         }
@@ -155,13 +169,19 @@ pub(super) struct Mixer {
     pub actions: [Action; ACTIONS],
     cursors: Vec<Cursor>,
     targets: Vec<Object3D>,
-    grip: Vec<(Object3D, Quaternion)>,
+    grip: Vec<(Object3D, Option<Object3D>, Quaternion)>,
     sample: Vec<f64>,
     result: Vec<f64>,
 }
 
 impl Mixer {
-    pub fn update(&mut self, bank: &Bank, scene: &mut Scene, armed: bool) -> Result<(), String> {
+    pub fn update(
+        &mut self,
+        bank: &Bank,
+        scene: &mut Scene,
+        armed: bool,
+        hold: Option<f64>,
+    ) -> Result<(), String> {
         for (i, action) in self.actions.iter_mut().enumerate() {
             if !action.time.is_finite() || !action.weight.is_finite() || action.weight < 0. {
                 return Err("invalid Vesper animation action".into());
@@ -239,11 +259,17 @@ impl Mixer {
             node.matrix_auto_update = true;
             node.matrix_world_needs_update = true;
         }
-        if armed {
-            for &(id, rot) in &self.grip {
+        if armed || hold.is_some() {
+            for &(id, mirror, rot) in &self.grip {
                 let node = scene.get_mut(id).map_err(error)?;
-                node.quaternion = rot;
+                node.quaternion = hold.map_or(rot, |t| node.quaternion.slerp(rot, t));
                 node.matrix_world_needs_update = true;
+                if let (Some(hand), Some(amount)) = (mirror, hold) {
+                    let other = scene.get_mut(hand).map_err(error)?;
+                    let pose = Quaternion::from_xyzw(rot.x, -rot.y, -rot.z, rot.w);
+                    other.quaternion = other.quaternion.slerp(pose, amount);
+                    other.matrix_world_needs_update = true;
+                }
             }
         }
         Ok(())

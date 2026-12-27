@@ -26,6 +26,12 @@ fn vesper_scarf(row:i32,edge:f32)->vec3<f32> {
 }
 fn deform(position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let kind=u.custom[7].x;
+    // In the eye camera keep the shoulder harness and collar aft of
+    // the eyepoint, without moving the animated wrists or lower body.
+    if u.custom[3].w>0. {
+        let chest=smoothstep(1.02,1.38,position.y)*(1.-smoothstep(.184,.356,position.z));
+        return position-vec3(0.,.027,.161)*chest;
+    }
     if kind==14. {
         let at=clamp(uv.y,0.,1.)*3.;
         let i=i32(min(2.,floor(at)));

@@ -1,0 +1,249 @@
+//! The same stations define the outside skin, windows, door cuts and seals.
+//! Openings are omissions in the shell. They remain clear from the cockpit.
+use super::*;
+
+type Station = [f64; 4]; // longitudinal position, keel, crown, half beam
+
+const ROTOR: &[Station] = &[
+    [-2.96, 1.26, 1.77, 0.30],
+    [-2.30, 0.85, 2.02, 0.65],
+    [-1.75, 0.58, 2.22, 0.87],
+    [-1.4, 0.51, 2.30, 0.98],
+    [-0.89, 0.48, 2.37, 1.04],
+    [-0.26, 0.46, 2.39, 1.05],
+    [-0.10, 0.46, 2.38, 1.055],
+    [0.54, 0.46, 2.36, 1.05],
+    [1.24, 0.47, 2.28, 0.99],
+    [1.56, 0.48, 2.18, 0.92],
+    [1.92, 0.51, 1.98, 0.807],
+    [2.22, 0.59, 1.68, 0.644],
+    [2.43, 0.71, 1.36, 0.43],
+    [2.50, 0.81, 1.19, 0.29],
+    [2.54, 0.94, 1.06, 0.092],
+    [2.55, 0.99, 1.01, 0.014],
+];
+const WING: &[Station] = &[
+    [-4.62, 1.33, 1.48, 0.045],
+    [-4.05, 1.245, 1.55, 0.13],
+    [-3.0, 1.06, 1.68, 0.254],
+    [-2.0, 0.85, 1.90, 0.39],
+    [-1.49, 0.75, 2.04, 0.48],
+    [-1.25, 0.705, 2.10, 0.54],
+    [-0.62, 0.62, 2.19, 0.645],
+    [-0.50, 0.61, 2.20, 0.663],
+    [0.13, 0.605, 2.21, 0.717],
+    [0.85, 0.62, 2.135, 0.67],
+    [1.06, 0.66, 1.94, 0.642],
+    [1.39, 0.766, 1.61, 0.60],
+    [1.56, 0.82, 1.58, 0.585],
+    [2.06, 0.865, 1.568, 0.535],
+    [2.33, 0.923, 1.53, 0.466],
+    [2.41, 1.096, 1.507, 0.336],
+    [2.435, 1.17, 1.478, 0.185],
+];
+
+/// Cubic Hermite interpolation with derivatives in metres. Unequal station
+/// spacing preserves curvature across the sloped windscreen and the cowl.
+fn section(rows: &[Station], x: f64) -> Station {
+    let i = rows.partition_point(|s| s[0] < x).clamp(1, rows.len() - 1);
+    let [a, b, c, d] = [
+        rows[i.saturating_sub(2)],
+        rows[i - 1],
+        rows[i],
+        rows[(i + 1).min(rows.len() - 1)],
+    ];
+    let width = c[0] - b[0];
+    let t = ((x - b[0]) / width).clamp(0., 1.);
+    let w = t * t * (3. - 2. * t);
+    std::array::from_fn(|k| {
+        let before = (c[k] - a[k]) * width / (c[0] - a[0]);
+        let after = (d[k] - b[k]) * width / (d[0] - b[0]);
+        (1. - w) * b[k] + w * c[k] + t * (1. - t) * ((1. - t) * before - t * after)
+    })
+}
+
+fn ring([x, lo, hi, r]: Station, t: f64, square: f64) -> V {
+    let (s, c) = t.sin_cos();
+    // A rounded rectangle that becomes elliptical towards the spinner.
+    let shoulder = 1. + square * c * c;
+    v(
+        x,
+        (lo + hi) * 0.5 + (hi - lo) * 0.5 * c * (1. + square * s * s),
+        r * s * shoulder,
+    )
+}
+
+pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: &mut Surface) {
+    let heli = kind == Kind::Helicopter;
+    let (rows, back, front, rear, split, windshield) = if heli {
+        (ROTOR, -0.10, 1.24, -1.4, -0.26, 2.43)
+    } else {
+        (WING, -0.50, 0.85, -1.49, -0.62, 1.39)
+    };
+    let ease = |x: f64| {
+        if heli {
+            0.21 * (1. - (x - 1.24).max(0.) / 1.3)
+        } else {
+            0.39 * (1. - (x - 0.85).max(0.) / 2.1)
+        }
+    };
+    let at = |x: f64, t: f64| ring(section(rows, x), t, ease(x));
+    let normal = |x: f64, t: f64| {
+        let side = at(x, t + 0.001) - at(x, t - 0.001);
+        let axis = at(x + 0.001, t) - at(x - 0.001, t);
+        side.cross(axis).normalize_or(V::Y)
+    };
+    let mut door = Surface::default();
+    let mut panel = Surface::default();
+    let shell = if heli { BODY } else { ENAMEL };
+    if !heli {
+        // The glare shield ends exactly on the curved seal at the base
+        // of the windscreen. Close the engine bay from the cabin side.
+        let sill = |i: i32| at(windshield, 1.53 * (i as f64 / 24. - 1.));
+        let shelf = |p: V| v(0.934, 1.462 - 0.43 * p.z * p.z, p.z * 1.06);
+        for i in 0..48 {
+            let (a, b) = (sill(i), sill(i + 1));
+            let (c, d) = (shelf(b), shelf(a));
+            hull.panel([a, b, c, d], RUBBER);
+            hull.panel(
+                [a, a - V::Y * (a.y - 1.12), b - V::Y * (b.y - 1.12), b],
+                SEAL,
+            );
+            hull.panel([d, c, c - V::Y * 0.221, d - V::Y * 0.221], RUBBER);
+        }
+    }
+    // Traces follow the curved glass and the true edge of the hinged door.
+    let outline = |m: &mut Surface, a: f64, b: f64, c: f64, d: f64, r: f64, paint: Paint| {
+        let inset = |x, t| at(x, t) + normal(x, t) * 0.006;
+        for x in [a, b] {
+            let points: Vec<_> = (0..=22)
+                .map(|i| inset(x, c + (d - c) * i as f64 / 22.))
+                .collect();
+            m.line(&points, r, paint);
+        }
+        for t in [c, d] {
+            let points: Vec<_> = (0..=18)
+                .map(|i| inset(a + (b - a) * i as f64 / 18., t))
+                .collect();
+            m.line(&points, r, paint);
+        }
+    };
+    let splits = [0., 0.40, 0.63, 1.53, 1.69, 2.21, 2.45, PI];
+    let mut x_samples = Vec::new();
+    for row in rows.windows(2) {
+        let count = ((row[1][0] - row[0][0]) * 10.).ceil() as usize;
+        for k in 0..count {
+            x_samples.push(row[0][0] + (row[1][0] - row[0][0]) * k as f64 / count as f64);
+        }
+    }
+    x_samples.push(rows.last().unwrap()[0]);
+    for side in [-1., 1.] {
+        for row in x_samples.windows(2) {
+            let x = (row[0] + row[1]) * 0.5;
+            let front_glass = x >= front && x < windshield;
+            for (band, pair) in splits.windows(2).enumerate() {
+                let starboard = x >= back && x < front && side > 0. && (1..=5).contains(&band);
+                let main = x >= back && x < front && band == 2;
+                let quarter = x >= rear && x < split && band == 2;
+                let screen = front_glass && (band < 3 || (heli && band < 4));
+                let clear = main || quarter || screen;
+                let dest = match (starboard, clear) {
+                    (true, true) => &mut panel,
+                    (true, false) => &mut door,
+                    (false, true) => &mut *glass,
+                    (false, false) => &mut *hull,
+                };
+                let paint = if clear {
+                    GLASS
+                } else if band >= 6 {
+                    INK
+                } else if heli && band == 3 && x < front {
+                    PAINT
+                } else {
+                    shell
+                };
+                let edges = ((pair[1] - pair[0]) * 9.).ceil() as usize;
+                for edge in 0..edges {
+                    let angle =
+                        |k| side * (pair[0] + (pair[1] - pair[0]) * k as f64 / edges as f64);
+                    let [a, b] = [angle(edge), angle(edge + 1)];
+                    let ids = [(row[0], a), (row[0], b), (row[1], b), (row[1], a)].map(|(x, t)| {
+                        dest.point(at(x, t), normal(x, t), paint, [x as f32, t as f32])
+                    });
+                    dest.join(ids, side < 0.);
+                }
+            }
+        }
+        let target = if side > 0. { &mut door } else { &mut *hull };
+        outline(target, back, front, side * 0.40, side * 2.45, 0.013, SEAL);
+        outline(target, back, front, side * 0.63, side * 1.53, 0.038, SEAL);
+        outline(target, back, front, side * 0.63, side * 1.53, 0.026, INK);
+        let grip = at(back + 0.235, side * 1.815) + V::Z * (side * 0.043);
+        target.block(grip, v(0.21, 0.045, 0.047), DARK);
+        target.pipe(
+            grip - V::X * 0.089 + V::Z * (side * 0.03),
+            grip + V::X * 0.089 + V::Z * (side * 0.03),
+            0.018,
+            ALLOY,
+        );
+        for h in [1.1, 2.02] {
+            let pin = at(front, side * h) + V::Z * (side * 0.024);
+            target.cylinder(pin - V::Y * 0.059, pin + V::Y * 0.059, 0.024, 10, DARK);
+        }
+        outline(hull, rear, split, side * 0.63, side * 1.53, 0.033, SEAL);
+        outline(
+            hull,
+            front,
+            windshield,
+            0.,
+            side * if heli { 1.69 } else { 1.53 },
+            if heli { 0.027 } else { 0.017 },
+            INK,
+        );
+        if heli {
+            outline(
+                hull,
+                rear - 0.09,
+                split + 0.05,
+                side * 0.46,
+                side * 2.46,
+                0.008,
+                SEAL,
+            );
+            hull.line(
+                &[at(rear, side * 0.49), at(split, side * 0.49)],
+                0.023,
+                ALLOY,
+            );
+        }
+        // Sliding side sash and narrow contrasting sill.
+        let target = if side > 0. { &mut door } else { &mut *hull };
+        let x = front - 0.205;
+        target.line(
+            &(0..=9)
+                .map(|i| at(x, side * (0.63 + 0.1 * i as f64)))
+                .collect::<Vec<_>>(),
+            0.014,
+            INK,
+        );
+        if !heli {
+            continue;
+        }
+        for (left, right) in [(rear, back), (back, front)] {
+            let mat = if side > 0. && left == back {
+                &mut door
+            } else {
+                &mut *hull
+            };
+            let p: Vec<_> = (0..=16)
+                .map(|i| {
+                    let a = left + (right - left) * (i as f64 / 16.);
+                    at(a, side * 1.745) + normal(a, side * 1.745) * 0.005
+                })
+                .collect();
+            mat.line(&p, 0.009, INK);
+        }
+    }
+    frame.add(Part::Door, door);
+    frame.add(Part::DoorGlass, panel);
+}

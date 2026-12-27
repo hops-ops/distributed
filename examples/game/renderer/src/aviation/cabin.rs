@@ -1,0 +1,228 @@
+//! Seat rails, instrument binnacles, avionics, pedals, cyclic or yoke.
+//! Instrument faces carry their own coordinates so the GPU can drive them
+//! directly from the pilot packet, without a canvas or per-frame textures.
+use super::*;
+
+pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
+    let heli = kind == Kind::Helicopter;
+    let seat = seat(kind);
+    let (floor, width) = if heli { (0.62, 0.765) } else { (0.702, 0.535) };
+    let mut m = Surface::default();
+    let mut stick = Surface::default();
+    let mut start = seat;
+    let rows = if heli { 2 } else { 1 };
+    m.block(
+        v(0.17, floor, 0.),
+        v(if heli { 2.86 } else { 1.96 }, 0.10, width * 1.93),
+        RUBBER,
+    );
+    for _ in 0..rows {
+        for side in [-1., 1.] {
+            let s = v(start.x, start.y, start.z * side);
+            m.block(s + v(-0.068, -0.252, 0.), v(0.39, 0.20, 0.37), DARK);
+            for z in [-0.17, 0.17] {
+                m.pipe(
+                    s + v(-0.29, -0.185, z),
+                    s + v(0.27, -0.185, z),
+                    0.025,
+                    ALLOY,
+                );
+            }
+            m.oval(
+                s + v(0.032, -0.096, 0.),
+                v(0.295, 0.102, 0.245),
+                16,
+                LEATHER,
+            );
+            m.oriented(
+                s + v(-0.182, 0.16, 0.),
+                [v(0.118, 0.018, 0.), v(-0.09, 0.53, 0.), v(0., 0., 0.46)],
+                LEATHER,
+            );
+            for z in [-0.18, 0.18] {
+                m.oval(s + v(-0.125, 0.19, z), v(0.092, 0.252, 0.065), 12, LEATHER);
+                m.line(
+                    &[
+                        s + v(-0.16, 0.427, z),
+                        s + v(-0.072, 0.31, z),
+                        s + v(-0.09, -0.03, z * 1.21),
+                    ],
+                    0.022,
+                    RUBBER,
+                );
+                m.block(s + v(-0.09, -0.014, z * 1.26), v(0.055, 0.055, 0.05), RED);
+                m.pipe(
+                    s + v(-0.21, 0.36, z * 0.5),
+                    s + v(-0.21, 0.51, z * 0.5),
+                    0.013,
+                    ALLOY,
+                );
+            }
+            m.oval(s + v(-0.221, 0.55, 0.), v(0.105, 0.146, 0.185), 14, LEATHER);
+        }
+        start.x -= 1.1;
+    }
+    let dash = if heli {
+        v(1.195, 1.218, 0.)
+    } else {
+        v(0.775, 1.242, 0.)
+    };
+    let w = if heli { 0.74 } else { 0.576 };
+    m.block(dash + v(0.116, -0.055, 0.), v(0.24, 0.505, 2. * w), RUBBER);
+    m.block(
+        dash + v(0.104, 0.209, 0.),
+        v(0.29, 0.037, 2. * w + 0.02),
+        SEAL,
+    );
+    m.oval(dash + v(0.079, 0.213, 0.), v(0.123, 0.041, w), 24, RUBBER);
+    for i in 0..6 {
+        let offset = v(
+            -0.015,
+            0.078 - (i / 3) as f64 * 0.159,
+            seat.z + ((i % 3) as f64 - 1.) * 0.161,
+        );
+        let center = dash + offset;
+        m.cylinder(
+            center + V::X * 0.018,
+            center - V::X * 0.012,
+            0.078,
+            32,
+            DARK,
+        );
+        m.disc(
+            center - V::X * 0.013,
+            -V::X,
+            0.067,
+            32,
+            Paint(0x15191a, DIAL + i as f32),
+        );
+        for j in 0..4 {
+            let (s, c) = (FRAC_PI_2 * j as f64 + PI * 0.25).sin_cos();
+            let q = center + v(-0.015, 0.074 * c, 0.074 * s);
+            m.disc(q, -V::X, 0.0037, 6, ALLOY);
+        }
+    }
+    // Central moving map with a dark rubber glare hood and pushbuttons.
+    let nav = dash + v(-0.037, 0.016, -0.135);
+    m.block(nav, v(0.077, 0.318, 0.421), SEAL);
+    let p = nav - v(0.041, 0., 0.);
+    let u = V::Z * 0.182;
+    let a = V::Y * 0.126;
+    m.panel([p - u - a, p + u - a, p + u + a, p - u + a], LCD);
+    for i in 0..8 {
+        let z = i as f64 * 0.041 - 0.143;
+        m.block(p + v(-0.002, -0.144, z), v(0.01, 0.013, 0.027), DARK);
+    }
+    for i in 0..11 {
+        let z = (i as f64 - 5.) * 0.06 + 0.088;
+        let base = dash + v(-0.008, -0.22, z);
+        m.cylinder(base, base - V::X * 0.016, 0.015, 8, ALLOY);
+        m.pipe(
+            base,
+            base + v(-0.04, if i % 3 == 0 { -0.015 } else { 0.018 }, 0.),
+            0.005,
+            ALLOY,
+        );
+        m.block(
+            base + V::Y * 0.026,
+            v(0.013, 0.007, 0.016),
+            if i < 2 { CAUTION } else { GREEN },
+        );
+    }
+    for side in [-1., 1.] {
+        let window = if heli { 0.91 } else { 0.61 };
+        let rail = v(
+            seat.x,
+            if heli { 2.15 } else { 2.015 },
+            side * window * 0.83,
+        );
+        m.line(
+            &[
+                rail - v(0.22, 0., 0.),
+                rail - v(0.17, 0.048, 0.),
+                rail + v(0.13, -0.048, 0.),
+                rail + v(0.17, 0., 0.),
+            ],
+            0.016,
+            RUBBER,
+        );
+        for dz in [-0.10, 0.10] {
+            let p = v(dash.x + 0.11, floor + 0.16, side * seat.z + dz);
+            m.oriented(
+                p,
+                [v(0.027, 0., 0.), v(0.064, 0.143, 0.), v(0., 0., 0.123)],
+                DARK,
+            );
+            m.pipe(p, p - v(0.10, 0.12, 0.), 0.018, ALLOY);
+        }
+    }
+    m.block(
+        v(dash.x - 0.34, floor + 0.13, 0.),
+        v(0.70, 0.31, 0.16),
+        DARK,
+    );
+    for i in 0..4 {
+        let p = v(dash.x - 0.38, floor + 0.29, i as f64 * 0.028 - 0.046);
+        m.pipe(p, p + v(-0.02, 0.12, 0.), 0.008, ALLOY);
+        m.block(
+            p + v(-0.02, 0.12, 0.),
+            v(0.054, 0.035, 0.026),
+            [RED, RUBBER, CAUTION, SEAL][i],
+        );
+    }
+    let base = pivot(kind, Part::Stick);
+    let grip = seat + v(0.4, 0.204, 0.);
+    if heli {
+        stick.line(
+            &[base, base + v(0.046, 0.28, 0.), grip - v(0., 0.07, 0.)],
+            0.021,
+            DARK,
+        );
+        stick.cylinder(
+            grip - v(0., 0.085, 0.),
+            grip + v(0.016, 0.065, 0.),
+            0.035,
+            12,
+            RUBBER,
+        );
+        stick.oval(grip + v(0.008, 0.061, 0.), v(0.056, 0.04, 0.05), 12, SEAL);
+        stick.oval(grip + v(-0.032, 0.079, 0.02), V::splat(0.014), 8, RED);
+        let pin = pivot(kind, Part::Collective);
+        let lever = collective();
+        m.block(pin - v(0., 0.066, 0.), v(0.134, 0.167, 0.072), DARK);
+        m.cylinder(pin - V::Z * 0.052, pin + V::Z * 0.052, 0.049, 12, ALLOY);
+        let mut handle = Surface::default();
+        handle.pipe(pin, lever - V::X * 0.08, 0.023, DARK);
+        handle.cylinder(lever - V::X * 0.111, lever + V::X * 0.087, 0.032, 12, SEAL);
+        for i in 0..8 {
+            let band = lever + V::X * (-0.096 + 0.024 * i as f64);
+            handle.cylinder(band, band + V::X * 0.004, 0.033, 12, RUBBER);
+        }
+        handle.block(lever + V::X * 0.113, v(0.083, 0.095, 0.063), DARK);
+        handle.cylinder(
+            lever + v(0.104, 0.047, 0.),
+            lever + v(0.104, 0.056, 0.),
+            0.014,
+            8,
+            CAUTION,
+        );
+        frame.add(Part::Collective, handle);
+    } else {
+        stick.pipe(grip, grip + V::X * 0.32, 0.021, ALLOY);
+        for side in [-1., 1.] {
+            stick.line(
+                &[
+                    grip,
+                    grip + v(0., -0.07, side * 0.13),
+                    grip + v(-0.03, -0.055, side * 0.17),
+                    grip + v(-0.046, 0.062, side * 0.17),
+                ],
+                0.022,
+                RUBBER,
+            );
+        }
+        stick.block(grip, v(0.073, 0.064, 0.105), DARK);
+    }
+    frame.add(Part::Interior, m);
+    frame.add(Part::Stick, stick);
+}

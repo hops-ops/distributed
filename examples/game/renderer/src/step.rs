@@ -1,6 +1,9 @@
 //! [`game_sim::mobpit::pit_step`] as a flat numeric call the browser can make
 //! without the `dg_predict_*` scratch buffer.
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod airfield;
+
 use game_sim::mobpit::{pit_step, PitInput, PitRoomContext, PitState};
 
 /// Numbers in a predicted state: `x y vx vy dash cd z vz air buf held ambient travel drive dents`.

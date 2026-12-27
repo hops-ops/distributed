@@ -49,7 +49,7 @@ type Actor = {
 	rx: number;
 	ry: number;
 	tier: number;
-	kind: 'player' | 'mob' | 'ghost' | 'resident';
+	kind: 'player' | 'mob' | 'ghost' | 'resident' | 'aircraft';
 	drive?: number;
 	mine: boolean;
 	dead: boolean;

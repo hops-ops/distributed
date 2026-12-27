@@ -1,0 +1,132 @@
+.ks-link { display: block; width: fit-content; color: #ffca70; font-weight: 600; margin-bottom: 8px; text-decoration: none; }
+.ks-link:is(:hover,:focus-visible) { text-decoration: underline; }
+body.ks-field :is(.pit-xp, .pit-facts, .pit-top, .pit-rooms, .pit-crosshair, .vr-launch, .labels) { display: none; }
+body.ks-field .webgpu-hud[hidden], .ks [hidden], .ks[hidden], .ks.ks-clean > * { display: none; }
+body.ks-field .webgpu-hud { z-index: 24; }
+.ks {
+	--sun: #ffca70;
+	--ink: #0c171c;
+	--gap: clamp(19px, 3vw, 52px);
+	position: fixed;
+	z-index: 3;
+	inset: 0;
+	pointer-events: none;
+	overflow: hidden;
+	color: #f9f7ed;
+	font: 500 14px/1.2 "Helvetica Neue", Arial, sans-serif;
+	font-variant-numeric: tabular-nums;
+	text-shadow: 0 1px 4px #06141aca, 0 0 22px #04111470;
+	background: linear-gradient(180deg, #0b1a2366, transparent 18%, transparent 75%, #06131880);
+}
+.ks.ks-clean { background: none; }
+.ks.ks-clean nav { display: flex; opacity: 0; }
+.ks.ks-clean nav:is(:hover,:focus-within) { opacity: 1; }
+.ks.ks-clean nav > :not(.ks-guide), .ks .ks-volume[aria-pressed=true] .ks-silent, .ks .ks-volume[aria-pressed=false] .ks-waves { display: none; }
+.ks-volume svg { filter: drop-shadow(0 1px 3px #0912199a); }
+.ks header, .ks nav, .ks-controls, .ks-prompt, .ks-nav, .ks-data, .ks-engine, .ks-marker { display: flex; align-items: center; }
+.ks header, .ks nav, .ks-controls, .ks-prompt, .ks-nav, .ks-instruments, .ks-compass, .ks-marker { position: absolute; }
+.ks header, .ks nav { top: var(--gap); gap: 14px; }
+.ks header, .ks-instruments { left: var(--gap); }
+.ks-emblem { width: 45px; color: var(--sun); filter: drop-shadow(0 1px 5px #0410157a); }
+.ks header strong { font-size: 23px; letter-spacing: -.045em; font-weight: 620; }
+.ks small, .ks-name, .ks-engine, .ks-compass { font: 600 10px/1.3 "SFMono-Regular", Menlo, monospace; letter-spacing: .13em; text-transform: uppercase; }
+.ks small { display: block; margin-bottom: 2px; opacity: .93; }
+.ks nav { gap: 22px; right: var(--gap); }
+.ks nav a, .ks nav button {
+	background: none; border: 0; font: inherit; color: inherit; text-decoration: none;
+	cursor: pointer; pointer-events: auto; text-shadow: inherit; display: flex; align-items: center;
+	padding: 4px; gap: 8px; font-size: 13px; font-weight: 550;
+}
+.ks nav :is(a,button):hover { color: var(--sun); }
+.ks nav span { font-size: 18px; }
+.ks kbd { font: 600 11px/1.4 "SFMono-Regular", Menlo, monospace; border: 1px solid #f1f0df95; border-radius: 4px; padding: 2px 5px; white-space: nowrap; min-width: 10px; text-align: center; box-shadow: 0 1px 3px #0002; background: #1421284d; }
+.ks-arrival {
+	position: fixed;
+	inset: 0;
+	z-index: 28;
+	display: grid;
+	align-items: end;
+	padding: 8vh 6vw;
+	background: linear-gradient(24deg, #051218f5, #071924a1 28%, #0b223a11 65%), #162836 url('../../atlas/kestrel.webp') center/cover;
+	color: #fffcf3;
+	pointer-events: none;
+	transition: opacity .43s ease-out;
+	font-family: 'Helvetica Neue', Arial, sans-serif;
+	text-shadow: 0 2px 6px #10222b55;
+}
+.ks-arrival.ks-arrived { opacity: 0; }
+.ks-arrival h1 { margin: 8px 0 21px; font-size: clamp(36px, 5.2vw, 78px); line-height: 1.1; letter-spacing: -.056em; font-weight: 620; color: inherit; }
+.ks-arrival small { font: 600 12px/1.2 'SFMono-Regular', Menlo, monospace; letter-spacing: .14em; text-transform: uppercase; color: #ffca70; }
+.ks-arrival span { font-size: 15px; display: flex; align-items: center; gap: 10px; }
+.ks-arrival span::before { content: ''; width: 9px; height: 9px; transform: rotate(45deg); border: 2px solid #ffca70; }
+@media (prefers-reduced-motion: no-preference) {
+	.ks-arrival span::before { animation: ks-beacon 1.45s infinite ease-in-out; }
+	@keyframes ks-beacon { 50% { opacity: .4; transform: rotate(135deg); background: #ffca70; } }
+}
+.ks-controls { right: var(--gap); bottom: var(--gap); gap: 18px; flex-wrap: wrap; justify-content: flex-end; }
+.ks-controls span { display: flex; gap: 7px; font-size: 13px; align-items: center; }
+.ks-prompt {
+	--key: var(--sun);
+	bottom: var(--gap); left: var(--gap);
+	padding: 12px 17px 12px 12px;
+	gap: 11px; font-size: 15px; font-weight: 550;
+	background: linear-gradient(110deg, #091920eb, #102128c9);
+	border-left: 3px solid var(--key); border-radius: 1px; box-shadow: 0 4px 15px #080f1318;
+}
+.ks-prompt.ks-alert { --key: #ff895f; }
+.ks-prompt kbd { background: var(--key); border-color: transparent; color: var(--ink); font-size: 12px; padding: 3px 7px; text-shadow: none; }
+.ks-prompt i { transform-origin: left; background: var(--key); height: 3px; width: 100%; position: absolute; bottom: 0; left: 0; }
+.ks-marker { flex-direction: column-reverse; gap: 11px; top: 0; left: 0; text-shadow: 0 1px 3px #080d0f; }
+.ks-marker i { width: 9px; height: 9px; border: 2px solid var(--sun); background: #12212b88; transform: rotate(45deg); box-shadow: 0 1px 6px #0d1e24bb; }
+.ks-marker span { padding: 4px 8px; background: #0a191fbb; border-radius: 2px; font: 600 11px/1.3 "SFMono-Regular", Menlo, monospace; letter-spacing: .025em; white-space: pre; }
+.ks-flying .ks-prompt { bottom: calc(var(--gap) + 64px); left: 50%; transform: translateX(-50%); }
+.ks-flying .ks-controls { font-size: 12px; gap: 13px; max-width: calc(100% - 385px); row-gap: 10px; }
+.ks-flying .ks-controls span { font-size: 12px; }
+.ks-instruments { bottom: var(--gap); width: 268px; }
+.ks-name { color: var(--sun); font-size: 11px; padding: 0 0 8px; border-bottom: 1px solid #fff7; }
+.ks-data { padding: 11px 0; font: 600 10px/1 Menlo, monospace; justify-content: space-between; }
+.ks-data b { font: 500 29px/1 "Helvetica Neue", Arial, sans-serif; letter-spacing: -.04em; }
+.ks-engine { gap: 8px; }
+.ks-engine b { min-width: 4ch; text-align: right; }
+.ks-engine i { height: 5px; flex: 1; background: linear-gradient(90deg, var(--sun) var(--fill), #ffffff42 var(--fill)); mask-image: repeating-linear-gradient(90deg,black 0 6px, transparent 6px 8px); }
+.ks-nav { left: 50%; transform: translateX(-50%); top: calc(var(--gap) + 55px); font-size: 12px; font-weight: 600; white-space: pre; gap: 7px; }
+.ks-nav i { color: var(--sun); font-size: 15px; font-style: normal; }
+.ks-compass { top: var(--gap); height: 46px; left: 50%; transform: translateX(-50%); width: min(35vw, 430px); text-align: center; overflow: hidden; mask-image: linear-gradient(90deg, transparent, #000 13% 87%, transparent); }
+.ks-tape { position: absolute; left: 50%; top: 7px; }
+.ks-tape i { position: absolute; transform: translateX(-50%); top: 0; padding-top: 12px; font-style: normal; }
+.ks-tape i::before { position: absolute; top: 0; left: 50%; width: 1px; background: currentColor; height: 8px; content: ""; }
+.ks-tape i:empty::before { height: 4px; opacity: .73; }
+.ks-compass b { display: inline-block; position: relative; z-index: 1; padding: 8px; border-top: 2px solid var(--sun); font-size: 15px; letter-spacing: .06em; background: #14242ced; color: var(--sun); }
+.ks-cockpit .ks-instruments { width: 224px; bottom: auto; top: calc(var(--gap) + 72px); }
+.ks-cockpit .ks-data b { font-size: 21px; }
+.ks-cockpit .ks-controls { max-width: calc(100% - var(--gap) * 2); }
+.ks-cockpit .ks-prompt { bottom: auto; top: calc(var(--gap) + 94px); }
+@media (max-width: 980px) {
+	.ks-flying .ks-controls { max-width: 45%; }
+	.ks-flying .ks-prompt { bottom: 185px; }
+	.ks-compass { width: 27vw; }
+	.ks header strong { font-size: 19px; }
+	.ks-controls { gap: 9px; }
+}
+@media (max-width: 700px) {
+	.ks-emblem, .ks nav .ks-guide, .ks-flying header { display: none; }
+	.ks-compass { width: 60vw; }
+	.ks-controls { bottom: 12px; left: var(--gap); }
+	.ks-flying .ks-controls { max-width: none; }
+	.ks .ks-prompt { bottom: 86px; font-size: 13px; white-space: nowrap; }
+	.ks-instruments, .ks-cockpit .ks-instruments { top: auto; bottom: 125px; width: 182px; }
+	.ks-data b, .ks-cockpit .ks-data b { font-size: 16px; }
+	.ks-data { padding: 6px 0; }
+}
+@media (max-height: 530px) { .ks-flying .ks-controls, .ks-flying header { display:none; } .ks-flying .ks-prompt { bottom: 16px; top: auto; } }
+.ks-localizer {
+	position: absolute; left: 50%; transform: translateX(-50%); top: calc(var(--gap) + 78px);
+	background: repeating-linear-gradient(90deg, #ffffffe0 0 2px, transparent 2px 17px) center / 138px 3px no-repeat;
+	width: 138px; height: 14px; filter: drop-shadow(0 1px 2px #081a23);
+}
+.ks-localizer i, .ks-localizer b { position: absolute; left: 50%; top: 0; height: 14px; }
+.ks-localizer i { width: 8px; border-inline: 1px solid #fff; margin-left: -5px; }
+.ks-localizer b { width: 4px; margin-left: -2px; background: var(--sun); }
+.ks-aligned b { background: #91f5c9; }
+.ks-cockpit .ks-prompt { top: calc(var(--gap) + 106px); }
+@media (max-height: 530px) { .ks-cockpit .ks-prompt { top: auto; } }

@@ -31,7 +31,7 @@ function createIndex() {
 }
 
 function directions(text: string) {
-	return text.split(/\[([A-Z])\]/).map((str, i) => {
+	return text.split(/\[([A-Z]|Space)\]/).map((str, i) => {
 		if (i % 2 === 0) return str;
 		const key = document.createElement('kbd');
 		key.textContent = str;

@@ -81,6 +81,18 @@ export const trips: Stop[] = [
 		href: '/mobpit/webgpu/?world=habitats&zone=pit.-16.29&weather=clear&hour=15.8&find=deep'
 	},
 	{
+		key: 'airfield',
+		title: 'Kestrel Sound',
+		section: 'Flight',
+		photo: 'kestrel',
+		action: 'Fly the islands',
+		guide:
+			'Walk to the marked side of the helicopter or plane. Stop and hold [F] at the door. Once seated, press [R] to start. Press [V] to look out through the windshield.',
+		tips:
+			'In the helicopter, wait for the rotor to spin up and hold [Space] to lift. In the plane, hold [W] to accelerate down the runway and raise the nose with [Space] at 34 kt. Press [M] to cycle landing sites.',
+		href: '/mobpit/webgpu/?world=habitats&zone=pit.428.-106'
+	},
+	{
 		key: 'meadow',
 		title: 'Wildflower Meadow',
 		section: 'Growth',

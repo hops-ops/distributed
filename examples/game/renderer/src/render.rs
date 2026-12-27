@@ -52,6 +52,7 @@ mod excavation;
 mod finishes;
 mod fire;
 mod firearms;
+mod flight;
 mod foreground;
 mod foundry;
 mod grass;
@@ -129,6 +130,29 @@ pub fn pit_step_fields(
         .map_err(|err| JsValue::from_str(&err.to_string()))
 }
 
+/// Predict a fixed command against the last known physical airframes.
+///
+/// # Errors
+/// Rejects a malformed state, stand report or input.
+#[wasm_bindgen(js_name = flightStepFields)]
+pub fn flight_step_fields(
+    state: &[f64],
+    input: &[f64],
+    reports: &[f64],
+    seed: u32,
+) -> Result<Vec<f64>, JsValue> {
+    crate::step::airfield::predict(state, input, reports, seed).map_err(JsValue::from_str)
+}
+
+/// Read the door, height and return-to-field indicators from the simulation.
+///
+/// # Errors
+/// Rejects a malformed state or stand report.
+#[wasm_bindgen(js_name = flightInstruments)]
+pub fn flight_instruments(state: &[f64], reports: &[f64], seed: u32) -> Result<Vec<f64>, JsValue> {
+    crate::step::airfield::instruments(state, reports, seed).map_err(JsValue::from_str)
+}
+
 #[wasm_bindgen]
 pub struct PitRenderer {
     inner: Rc<RefCell<Inner>>,
@@ -159,10 +183,16 @@ impl PitRenderer {
         canvas: HtmlCanvasElement,
         habitats: bool,
         training: Option<u8>,
+        airfield: Option<bool>,
     ) -> Result<PitRenderer, JsValue> {
-        let inner = Inner::mount(canvas.clone(), habitats, training.unwrap_or(0))
-            .await
-            .map_err(|err| JsValue::from_str(&err))?;
+        let inner = Inner::mount(
+            canvas.clone(),
+            habitats,
+            training.unwrap_or(0),
+            airfield.unwrap_or(false),
+        )
+        .await
+        .map_err(|err| JsValue::from_str(&err))?;
         let inner = Rc::new(RefCell::new(inner));
         let listeners = listen(&canvas, &inner)?;
         Ok(Self {
@@ -800,13 +830,16 @@ impl PitRenderer {
     #[wasm_bindgen(js_name = soundFrame)]
     pub fn sound_frame(&self) -> Vec<f32> {
         let inner = self.inner.borrow();
-        let Some(env) = &inner.environment else {
-            return vec![0.; crate::audio_layout::FRAME_LEN];
-        };
         let Ok(camera) = inner.gpu.scene().get(inner.camera) else {
             return vec![0.; crate::audio_layout::FRAME_LEN];
         };
         let right = camera.quaternion * Vector3::new(1., 0., 0.);
+        if let Some(field) = &inner.airfield {
+            return field.sound(camera.position, right, inner.first_person);
+        }
+        let Some(env) = &inner.environment else {
+            return vec![0.; crate::audio_layout::FRAME_LEN];
+        };
         let mut frame = env.sound_frame(inner.follow, right);
         audio::append_water(&inner, env, camera.position, right, &mut frame);
         inner.street.audio(right, &mut frame);
@@ -2004,6 +2037,7 @@ struct Inner {
     capsule_geom: Arc<BufferGeometry>,
     grid: Option<water::Grid>,
     environment: Option<Environment>,
+    airfield: Option<flight::World>,
     sky: Sky,
     rock: Arc<Material>,
     training: Option<Arc<Material>>,
@@ -2057,6 +2091,7 @@ impl Inner {
         canvas: HtmlCanvasElement,
         habitats: bool,
         practice: u8,
+        airfield: bool,
     ) -> Result<Self, String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
@@ -2079,7 +2114,7 @@ impl Inner {
         let (flock, herd, avatar_program, fog_program) = futures_util::try_join!(
             raptor::Flock::new(&gpu, habitats),
             quadruped::Herd::new(&gpu, habitats),
-            avatar::Programs::new(&gpu, habitats),
+            avatar::Programs::new(&gpu, habitats || airfield),
             async {
                 gpu.compile_output_shader(RADIAL_FOG)
                     .await
@@ -2135,7 +2170,14 @@ impl Inner {
         let sphere_geom = sphere_geometry(12)?;
 
         let capsule_geom = Arc::new(capsule()?);
-        let (grid, environment) = if habitats {
+        let field = if airfield {
+            Some(flight::World::new(&mut gpu).await?)
+        } else {
+            None
+        };
+        let (grid, environment) = if airfield {
+            (None, None)
+        } else if habitats {
             (None, Some(Environment::new(&mut gpu).await?))
         } else {
             (Some(water::Grid::new(&gpu).await?), None)
@@ -2153,6 +2195,7 @@ impl Inner {
             capsule_geom,
             grid,
             environment,
+            airfield: field,
             sky: Sky::default(),
             rock: Arc::new(Material::Phong(rock)),
             training,
@@ -2194,15 +2237,23 @@ impl Inner {
             avatars: None,
             focus: None,
             follow: Vector3::ZERO,
-            snap_follow: habitats,
+            snap_follow: habitats || airfield,
             // Camera sits south of the player, looking toward +game y.
             orbit_yaw: 0.0,
-            orbit_pitch: if habitats {
+            orbit_pitch: if airfield {
+                0.151
+            } else if habitats {
                 0.285
             } else {
                 std::f64::consts::FRAC_PI_2 - 0.95
             },
-            distance: if habitats { 12.8 } else { 20.0 },
+            distance: if airfield {
+                6.96
+            } else if habitats {
+                12.8
+            } else {
+                20.0
+            },
             orbit_pending: Vector3::ZERO,
             first_person: false,
             arms: Default::default(),
@@ -2229,6 +2280,11 @@ impl Inner {
 
     fn set_focus(&mut self, seed: u32, x: i32, y: i32) -> Result<(), String> {
         if self.focus == Some((seed, x, y)) {
+            return Ok(());
+        }
+        if let Some(field) = &mut self.airfield {
+            field.build(&mut self.gpu, seed)?;
+            self.focus = Some((seed, x, y));
             return Ok(());
         }
         let old = self.focus;
@@ -2855,6 +2911,9 @@ impl Inner {
         let mut drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
         self.street_frame(&mut drawn, elapsed_ms)?;
         self.pet_camera = None;
+        if let Some(field) = &mut self.airfield {
+            field.sync(&mut drawn, elapsed_ms);
+        }
         self.vessels.clear();
         if let Some(env) = &mut self.environment {
             env.water.begin_contacts(elapsed_ms);
@@ -3003,7 +3062,7 @@ impl Inner {
                     ..Pose::default()
                 },
             )?;
-            let (nose, blade, swing) = if person && !ghost {
+            let (nose, blade, swing) = if person && !ghost && self.airfield.is_none() {
                 let mat = self.material(0xe8eef7);
                 let nose = if detailed {
                     None
@@ -3067,7 +3126,7 @@ impl Inner {
             } else {
                 None
             };
-            let bar = if ghost || entity.kind == ActorKind::Resident {
+            let bar = if ghost || self.airfield.is_some() || entity.kind == ActorKind::Resident {
                 None
             } else {
                 let group = self.gpu.scene_mut().insert(NodeKind::Group);
@@ -3094,7 +3153,7 @@ impl Inner {
                 )?;
                 Some((group, fill))
             };
-            let ring = if entity.mine && !ghost {
+            let ring = if entity.mine && !ghost && self.airfield.is_none() {
                 let ring_mat = self.overlay_material(0x6cc4ff, opacity_step(0.65));
                 Some(self.spawn_material(
                     root,
@@ -3152,7 +3211,7 @@ impl Inner {
             .ok_or_else(|| format!("missing body {}", entity.k))?;
         let driving = game_sim::mobpit::street::Drive(entity.drive).kind();
         body.seen = true;
-        let hide = entity.mine && self.first_person;
+        let hide = entity.mine && self.first_person && entity.pilot.is_none();
         if mob && person {
             let shown = body.raider.drive(
                 crate::raider::Seen {
@@ -3195,7 +3254,7 @@ impl Inner {
                     self.gpu.scene_mut(),
                     body.root,
                     model,
-                    detailed,
+                    detailed || self.airfield.is_some(),
                     &self.avatar_program,
                 )?);
             }
@@ -3276,7 +3335,8 @@ impl Inner {
             .map_err(|err| err.to_string())?;
         mesh.cast_shadow = detailed;
         mesh.receive_shadow = detailed;
-        mesh.visible = !hide && !skinned && !driving.is_some_and(|d| d.enclosed());
+        mesh.visible =
+            !hide && !skinned && entity.pilot.is_none() && !driving.is_some_and(|d| d.enclosed());
         mesh.quaternion = rotation;
         let animation = if detailed || player {
             let mut pose = body.motion.sample(
@@ -3309,7 +3369,12 @@ impl Inner {
             );
             // A negative diameter enables an eye cutaway for other actors.
             // In first person a nearby enemy is the target, never an obstacle.
-            if !entity.mine && (!mob || !self.first_person) {
+            if entity.mine && self.first_person && entity.pilot.is_some_and(|s| s.progress >= 0.978)
+            {
+                // The pilot's own hands and lap remain visible. Only cut the
+                // skin around the eyes in the colour pass, preserving shadows.
+                pose[3][3] = 0.16;
+            } else if !entity.mine && (!mob || !self.first_person) {
                 pose[3][3] = if creature {
                     -2. * mob_radius(entity.tier) as f32
                 } else {
@@ -4002,6 +4067,9 @@ impl Inner {
         self.diving += (diving - self.diving) * (1. - (-dt_ms / 165.).exp());
         self.advance_orbit(dt_ms);
         self.resize()?;
+        if self.airfield.is_some() {
+            return self.draw_airfield(dt_ms);
+        }
         self.place_camera(dt_ms)?;
         // Sample the player first. Limit the new outer row to one terrain
         // mesh and its GPU uploads per frame, even at a diagonal crossing.
@@ -4809,7 +4877,7 @@ impl Inner {
     // Keep the arena's shared orbit limits. In Habitats let the player
     // move down to the height of the canopy while retaining the full avatar.
     fn min_orbit(&self) -> f64 {
-        if self.environment.is_some() {
+        if self.environment.is_some() || self.airfield.is_some() {
             2.85
         } else {
             6.0
@@ -5042,6 +5110,12 @@ enum ActorKind {
 
 #[derive(Default, Deserialize)]
 struct Drawn {
+    #[serde(default)]
+    flight: [u32; 4],
+    #[serde(default)]
+    slot: u8,
+    #[serde(skip)]
+    pilot: Option<flight::Ride>,
     k: String,
     kind: ActorKind,
     #[serde(default)]

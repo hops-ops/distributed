@@ -1,7 +1,7 @@
 /** Real authority and two renderers, with only one player opting into habitats. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
+import { AIRFIELD_ZONE, PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 async function prepareField(page) {
@@ -100,6 +100,7 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 		const cards = page.locator('main a');
 		const zones = await cards.evaluateAll(links => links.map(link => new URL(link.href).searchParams.get('zone')));
 		assert.equal(zones.length, 38);
+		assert.ok(zones.includes(AIRFIELD_ZONE));
 		assert.equal(new Set(zones).size, zones.length);
 		for (const landmark of ['storm', 'smithy', 'fall', 'garden', 'tree', 'vent', 'deep', 'home']) {
 			assert.equal(await cards.evaluateAll((links, site) =>
@@ -112,12 +113,12 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 		for (const [index, zone] of zones.entries()) {
 			assert.match(zone, /^pit\.-?\d+\.-?\d+$/);
 			await cards.nth(index).click();
-			await page.waitForFunction(expected => {
+			await page.waitForFunction(([expected, airfield]) => {
 				const game = window.mobpit;
 				return game?.pit?.room() === expected && game.pit.arrival.snapshot()?.status === 'playable'
-					&& (expected === 'pit.20.-60' ? game.renderer?.landscapeStats()[0] > 0 : game.renderer?.habitatRooms?.() > 0)
+					&& (airfield ? document.querySelector('.ks[data-slot="0"]') : expected === 'pit.20.-60' ? game.renderer?.landscapeStats()[0] > 0 : game.renderer?.habitatRooms?.() > 0)
 					&& game.renderer.triangles() > 0;
-			}, zone, { timeout: 20_000 });
+			}, [zone, zone === AIRFIELD_ZONE], { timeout: 20_000 });
 			assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
 			if (zone === 'pit.2.-7') {
 				const [radius, tris, clipped] = await page.evaluate(() => {

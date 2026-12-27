@@ -16,7 +16,7 @@ use distributed_game_world::water::{
     shore::FoamControls,
     spectral::{geometry_grid_height, Cell, GeometryFrame, Ocean, SeaState, Spectrum, CELLS},
 };
-use fft::GpuOcean;
+pub(super) use fft::GpuOcean;
 use splash::Spray;
 
 use crate::hydrology::shore::{ShoreAtlas, PHASE_PERIOD};

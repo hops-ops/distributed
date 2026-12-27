@@ -385,7 +385,8 @@ impl Avatar {
                 } else {
                     8.
                 },
-            stowed: entity.drive != 0
+            stowed: entity.pilot.is_some()
+                || entity.drive != 0
                 || entity.reach.is_some()
                 || (pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5),
         };
@@ -413,7 +414,9 @@ impl Avatar {
             dt,
             length,
         );
-        scene.get_mut(self.mount).map_err(error)?.quaternion =
+        let mount = scene.get_mut(self.mount).map_err(error)?;
+        mount.position = super::Vector3::ZERO;
+        mount.quaternion =
             Quaternion::from_rotation_y(if entity.drive != 0 || entity.reach.is_some() {
                 f64::from(entity.face)
             } else {
@@ -479,8 +482,14 @@ impl Avatar {
             .punch_time(self.motion.attack_time.unwrap_or(0.));
         combo.weight = if armed { 0. } else { attack };
         let flying = flight.weight;
-        self.mixer
-            .update(&self.wardrobe.template.playback, scene, armed || self.travel.firearm.is_some())?;
+        self.mixer.update(
+            &self.wardrobe.template.playback,
+            scene,
+            armed || self.travel.firearm.is_some(),
+            entity
+                .pilot
+                .map(|s| super::flight::ramp(0.09, 0.26, s.progress)),
+        )?;
         self.twist.decode(scene)?;
         self.travel.animate(
             scene,
@@ -490,7 +499,10 @@ impl Avatar {
             flying,
             surface,
         )?;
-        if let Some(kind) = game_sim::mobpit::street::Drive(entity.drive).kind() {
+        if let Some(ride) = entity.pilot {
+            self.travel
+                .board_aircraft(scene, self.mount, ride, self.motion.heading)?;
+        } else if let Some(kind) = game_sim::mobpit::street::Drive(entity.drive).kind() {
             if !kind.enclosed() {
                 self.travel.ride(scene, kind, entity.ride)?;
             }

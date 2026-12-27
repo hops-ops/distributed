@@ -26,6 +26,8 @@ struct Side {
     socket: Vector3,
     upper: Vector3,
     fore: Vector3,
+    knuckle: Vector3,
+    edge: Vector3,
 }
 
 pub(super) struct Travel {
@@ -87,6 +89,8 @@ impl Travel {
                 socket: chest + offset(shoulder)? + offset(arm)?,
                 upper: offset(elbow)?,
                 fore: offset(hand)?,
+                knuckle: offset(joint("hand_middle_1")?)?,
+                edge: offset(joint("hand_index_1")?)? - offset(joint("hand_pinky_1")?)?,
             })
         };
         let hips = find("hips")?;
@@ -311,6 +315,150 @@ impl Travel {
                 parent = original;
                 previous = angle;
             }
+        }
+        Ok(())
+    }
+
+    /// Replace the walking pose gradually. The feet rise in sequence, the head
+    /// clears the sill and the elbows solve against the handle, rail and stick.
+    pub(super) fn board_aircraft(
+        &self,
+        scene: &mut Scene,
+        mount: Object3D,
+        ride: super::super::flight::Ride,
+        heading: f64,
+    ) -> Result<(), String> {
+        use super::super::flight::ramp;
+        use crate::aviation::{pivot, seat, Part};
+        use game_sim::mobpit::airfield::Kind;
+        use Quaternion as Q;
+        use Vector3 as V;
+        let t = ride.progress;
+        let climb = ride.climb();
+        let duck = ramp(0.24, 0.40, t) * (1. - ramp(0.59, 0.82, t));
+        let turning = ramp(0., 0.17, t);
+        let local = Q::from_rotation_y(ride.seating_yaw());
+        let waist = self.rest.y * self.stature[1];
+        let at = ride.hips(waist) - 0.066 * duck * V::Y;
+        let root = scene.get_mut(mount).map_err(super::error)?;
+        root.position = ride.rotation * (at - waist * V::Y);
+        root.quaternion = Q::from_rotation_y(heading).slerp(ride.rotation * local, turning);
+        root.matrix_world_needs_update = true;
+        let hips = scene.get_mut(self.hips).map_err(super::error)?;
+        hips.position = hips.position.lerp(self.rest, turning);
+        hips.matrix_world_needs_update = true;
+        let mut blend = |id, target: Q, amount: f64| -> Result<(), String> {
+            let joint = scene.get_mut(id).map_err(super::error)?;
+            joint.quaternion = joint.quaternion.slerp(target, amount);
+            joint.matrix_world_needs_update = true;
+            Ok(())
+        };
+        let pitch = f64::from(ride.pilot.pitch);
+        let bank = f64::from(ride.pilot.bank);
+        let lean = 0.39 * duck + 0.035 * climb;
+        blend(self.hips, Q::IDENTITY, turning)?;
+        for id in self.spine {
+            blend(
+                id,
+                Q::from_rotation_x(lean / 3.) * Q::from_rotation_z(-0.034 * bank),
+                turning,
+            )?;
+        }
+        blend(self.neck, Q::from_rotation_x(-0.28 * duck), turning)?;
+        blend(
+            self.head,
+            Q::from_rotation_x(0.22 * pitch) * Q::from_rotation_y(-0.24 * bank),
+            turning,
+        )?;
+        let heli = ride.kind() == Kind::Helicopter;
+        let pivot = pivot(ride.kind(), Part::Stick);
+        let stick = Q::from_rotation_z(pitch * 0.76) * Q::from_rotation_x(bank * 0.42);
+        let center = seat(ride.kind());
+        for side in &self.sides {
+            let s = side.sign;
+            let flex = ramp(0.215 - 0.061 * s, 0.463 - 0.082 * s, t);
+            let hip = flex * (1.90 - 0.29 * climb);
+            let knee = flex * (1.84 - 0.52 * climb);
+            blend(
+                side.leg,
+                Q::from_rotation_z(s * 0.105 * flex) * Q::from_rotation_x(-hip),
+                turning,
+            )?;
+            blend(side.knee, Q::from_rotation_x(knee), turning)?;
+            blend(
+                side.foot,
+                Q::from_rotation_x(hip - knee - 0.18 * flex),
+                turning,
+            )?;
+
+            let latch = V::new(
+                if heli { 0.14 } else { -0.26 },
+                1.23,
+                if heli { 1.06 } else { 0.705 },
+            );
+            let hinge = crate::aviation::hinge(ride.kind());
+            let grip = hinge + Q::from_rotation_y(ride.door() * 1.22) * (latch - hinge);
+            let rail = V::new(
+                center.x - 0.058,
+                if heli { 2.102 } else { 1.967 },
+                if heli { 0.755 } else { 0.506 },
+            );
+            let panel = if heli && s > 0. {
+                let pin = crate::aviation::pivot(ride.kind(), Part::Collective);
+                pin + Q::from_rotation_z(crate::aviation::lever_angle(ride.pilot.power))
+                    * (crate::aviation::collective() - pin)
+            } else {
+                pivot
+                    + stick
+                        * (center
+                            + V::new(
+                                if heli { 0.4 } else { 0.36 },
+                                0.208,
+                                if heli { 0. } else { -s * 0.17 },
+                            )
+                            - pivot)
+            };
+            let hold = if s < 0. {
+                grip.lerp(panel, ramp(0.66, 0.91, t))
+            } else {
+                rail.lerp(panel, ramp(0.39, 0.74, t))
+            };
+            let hand = local.inverse() * (hold - at);
+            let desired = V::new(-hand.z, hand.y, hand.x) / V::from_array(self.stature);
+            // Aim the palm along the grip and twist until the index finger
+            // is above the little finger. Solve to the wrist rather than
+            // extending the forearm through the control column.
+            let power = heli && s > 0.;
+            let palm = if power {
+                V::new(-0.39, -0.74, 0.57)
+            } else {
+                V::new(-s * 0.48, 0.18, 0.86)
+            };
+            let direction = palm.normalize();
+            let thumb = if power { V::Z } else { V::Y };
+            let aim = Q::from_rotation_arc(side.knuckle.normalize(), direction);
+            let across = aim * side.edge;
+            let roll = (direction.dot(across.cross(thumb)))
+                .atan2(across.dot(thumb) - direction.dot(across) * direction.dot(thumb));
+            let grasp = Q::from_axis_angle(direction, roll) * aim;
+            let shoulder = Q::from_rotation_x(-lean) * desired - side.socket;
+            let clutch = ramp(0.40, 0.83, t);
+            let station = grasp * side.knuckle + V::X * (-s * 0.022);
+            let wrist = shoulder - (shoulder.normalize_or(V::Z) * 0.081).lerp(station, clutch);
+            let (upper, fore) = bend(
+                side.upper.length(),
+                side.fore.length(),
+                wrist,
+                V::new(s * 0.71, -1., -0.1),
+            );
+            let arm = Q::from_rotation_arc(side.upper.normalize(), upper);
+            let elbow = Q::from_rotation_arc(side.fore.normalize(), fore);
+            let reach = ramp(0., if s < 0. { 0.114 } else { 0.325 }, t);
+            blend(side.shoulder, Q::IDENTITY, reach)?;
+            blend(side.arm, arm, reach)?;
+            blend(side.elbow, arm.inverse() * elbow, reach)?;
+            let wrist = Q::from_rotation_y(s * 0.14).slerp(elbow.inverse() * grasp, clutch);
+            blend(side.hand, wrist, reach)?;
         }
         Ok(())
     }

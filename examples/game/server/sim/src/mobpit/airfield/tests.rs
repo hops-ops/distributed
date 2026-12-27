@@ -1,0 +1,472 @@
+use super::*;
+use crate::mobpit::DEFAULT_SEED as SEED;
+
+fn keys(buttons: u16) -> PitInput {
+    PitInput {
+        buttons,
+        ..Default::default()
+    }
+}
+const IDLE: PitInput = PitInput {
+    mx: 0,
+    my: 0,
+    buttons: 0,
+    yaw: 0.,
+    pitch: 0.,
+    shot: 0,
+    delay_ms: 0,
+};
+const UP: PitInput = PitInput { pitch: 1., ..IDLE };
+const DOWN: PitInput = PitInput { pitch: -1., ..IDLE };
+const GO: PitInput = PitInput { my: 127, ..IDLE };
+
+struct Test {
+    s: PitState,
+    p: Pilot,
+    fleet: [Stand; COUNT],
+}
+
+impl Test {
+    fn new() -> Self {
+        Self {
+            s: spawn(1),
+            p: Pilot::default(),
+            fleet: HOME,
+        }
+    }
+    fn advance(&mut self, n: usize, input: PitInput) {
+        for _ in 0..n {
+            let event = step(SEED, &self.fleet, &mut self.s, &mut self.p, input);
+            if let Some(Change::Park(v)) = event {
+                self.fleet[(v.slot - 1) as usize] = v;
+            }
+            if let Some(v) = self.p.vehicle(self.s) {
+                self.fleet[(v.slot - 1) as usize] = v;
+            }
+            assert_eq!(self.p, Pilot::read(self.p.words()));
+            assert_eq!(self.s, snap(self.s));
+        }
+    }
+    fn board(slot: u8) -> Self {
+        let mut t = Self::new();
+        let [x, y] = HOME[(slot - 1) as usize].step();
+        t.s = PitState {
+            x,
+            y,
+            ..Default::default()
+        };
+        t.advance(HOLD.into(), keys(PitInput::INTERACT));
+        assert_eq!(t.p.phase, Phase::Boarding, "slot {slot}");
+        assert_eq!(t.p.slot, slot);
+        t.advance(BOARD.into(), GO);
+        assert_eq!(t.p.phase, Phase::Cold);
+        assert_eq!(speed(t.s), 0.);
+        t.advance(1, keys(PitInput::ATTACK));
+        assert_eq!(t.p.phase, Phase::Running);
+        t
+    }
+}
+
+#[test]
+fn one_hold_cannot_open_the_door_twice() {
+    let hold = keys(PitInput::INTERACT);
+    let mut t = Test::new();
+    let [x, y] = HOME[0].step();
+    t.s = PitState {
+        x,
+        y,
+        ..Default::default()
+    };
+    t.advance(184, hold);
+    assert_eq!(t.p.phase, Phase::Cold);
+    t.advance(1, IDLE);
+    t.advance(178, hold);
+    assert_eq!(t.p, Pilot::default());
+    assert!(!t.fleet[0].occupied);
+    t.advance(1, IDLE);
+    t.advance(HOLD.into(), hold);
+    assert_eq!(t.p.phase, Phase::Boarding);
+}
+
+#[test]
+fn only_a_continuous_hold_beside_the_cabin_claims_a_seat() {
+    let mut t = Test::new();
+    let hold = keys(PitInput::INTERACT);
+    t.advance(100, hold);
+    assert_eq!(t.p, Pilot::default());
+    for v in HOME {
+        let [x, y] = v.local(0., -1.5);
+        t.s = PitState {
+            x,
+            y,
+            ..Default::default()
+        };
+        t.advance(20, hold);
+        assert_eq!(t.p, Pilot::default());
+        let [x, y] = v.step();
+        t.s = PitState {
+            x,
+            y,
+            ..Default::default()
+        };
+        t.advance((HOLD - 1).into(), hold);
+        t.advance(1, IDLE);
+        t.advance(3, hold);
+        assert_eq!(t.p.phase, Phase::Walk);
+        t.fleet[usize::from(v.slot - 1)].occupied = true;
+        t.advance(30, hold);
+        assert_eq!(t.p, Pilot::default());
+    }
+}
+
+#[test]
+fn both_front_doors_can_be_reached_from_every_spawn_without_walking_through_a_hull() {
+    for id in 0..3 {
+        for (slot, mx) in [(1, -90), (2, 90)] {
+            let mut t = Test::new();
+            t.s = spawn(id);
+            t.advance(72, PitInput { mx, my: 90, ..IDLE });
+            t.advance(4, IDLE);
+            assert_eq!(
+                nearby(t.s, &HOME).map(|v| v.slot),
+                Some(slot),
+                "{id} {slot} {:?}",
+                t.s
+            );
+            t.advance(30, GO);
+            assert!(t.s.y < -0.4);
+        }
+    }
+}
+
+#[test]
+fn helicopter_spools_climbs_hovers_banks_then_parks_where_it_landed() {
+    let mut t = Test::board(1);
+    t.advance(54, UP);
+    assert!(t.s.grounded());
+    t.advance(88, UP);
+    assert!(t.s.z > 12.);
+    t.advance(60, IDLE);
+    assert!(t.s.vz.abs() < 0.1);
+    let z = t.s.z;
+    t.advance(45, keys(PitInput::INTERACT));
+    assert!((t.s.z - z).abs() < 0.05 && t.p.phase == Phase::Running);
+    t.advance(42, GO);
+    assert!(speed(t.s) > 5. && t.p.pitch < -0.2);
+    t.advance(160, IDLE);
+    assert!(speed(t.s) < 0.25, "{:?}", t.s);
+    t.advance(260, DOWN);
+    assert!(
+        t.s.grounded() && t.p.phase == Phase::Running,
+        "{:?} {:?}",
+        t.s,
+        t.p
+    );
+    let stop = t.s;
+    t.advance(138, keys(PitInput::INTERACT));
+    assert_eq!(t.p.phase, Phase::Walk);
+    let stand = t.fleet[0];
+    assert_eq!((stop.x, stop.y), (stand.x, stand.y));
+    assert!(!stand.occupied);
+    t.advance(1, IDLE);
+    t.advance(12, keys(PitInput::INTERACT));
+    assert_eq!(t.p.phase, Phase::Boarding);
+}
+
+#[test]
+fn plane_needs_airspeed_to_rotate_and_can_flare_brake_and_shut_down() {
+    let mut t = Test::board(2);
+    t.advance(90, UP);
+    assert_eq!(speed(t.s), 0.);
+    t.advance(85, GO);
+    assert!(t.s.grounded() && speed(t.s) > 4.);
+    t.advance(48, PitInput { pitch: 1., ..GO });
+    assert!(t.s.z > 1. && t.s.x > 25., "{:?} {:?}", t.s, t.p);
+    t.advance(20, PitInput { my: -127, ..IDLE });
+    t.advance(11, PitInput { my: -127, ..DOWN });
+    assert!(t.s.vz < 0.);
+    for _ in 0..160 {
+        if t.s.z < 1.6 {
+            break;
+        }
+        t.advance(
+            1,
+            PitInput {
+                pitch: -0.22,
+                my: -127,
+                ..IDLE
+            },
+        );
+    }
+    assert!(
+        (0. ..1.6).contains(&t.s.z) && !t.s.grounded(),
+        "flare point {:?}",
+        t.s
+    );
+    for _ in 0..170 {
+        if t.s.grounded() {
+            break;
+        }
+        t.advance(
+            1,
+            PitInput {
+                pitch: -0.065,
+                my: -127,
+                ..IDLE
+            },
+        );
+    }
+    assert!(
+        t.s.grounded() && t.p.phase == Phase::Running,
+        "{:?} {:?}",
+        t.s,
+        t.p
+    );
+    t.advance(175, PitInput { my: -127, ..IDLE });
+    assert!(speed(t.s) < 0.01);
+    assert!((40. ..432.).contains(&t.s.x));
+    t.advance(130, keys(PitInput::INTERACT));
+    assert_eq!(t.p.phase, Phase::Walk);
+}
+
+#[test]
+fn bank_turns_the_plane_and_stall_lowers_the_nose() {
+    let mut t = Test::board(2);
+    t.advance(205, PitInput { pitch: 1., ..GO });
+    assert!(t.s.z > 16.);
+    t.advance(51, PitInput { mx: 127, ..IDLE });
+    assert!(t.p.bank > 0.7 && t.p.yaw < -0.3);
+    t.s.z = 180.;
+    t.s.vx = 8.;
+    t.s.vy = 0.;
+    t.p.power = 0;
+    t.advance(11, UP);
+    assert!(t.s.vz < 0. && t.p.pitch < 0.);
+}
+
+#[test]
+fn an_impact_returns_the_pilot_on_foot() {
+    let mut t = Test::board(3);
+    t.s.z = 1.0;
+    t.s.vz = -12.;
+    t.s.air = 1;
+    t.advance(4, IDLE);
+    assert_eq!(t.p.phase, Phase::Wreck);
+    t.advance(RESCUE.into(), IDLE);
+    assert_eq!(t.p.phase, Phase::Walk);
+    assert_eq!(t.s, spawn(3));
+}
+
+#[test]
+fn ordinary_positions_keep_their_exact_wire_precision() {
+    for (old, new) in [
+        (super::super::POS, POSITION),
+        (arena::VEL, VELOCITY),
+        (super::super::HEIGHT, ELEVATION),
+    ] {
+        for i in -10000..10000 {
+            let v = arena::snap(old, i as f32 * 0.003221);
+            assert_eq!(v, arena::snap(new, v));
+        }
+    }
+}
+
+#[test]
+fn heading_error_stays_below_one_wire_step() {
+    for i in -31416..=31416 {
+        let a = i as f32 / 10000.;
+        let (s, c) = direction(a);
+        assert!((s - a.sin()).abs() + (c - a.cos()).abs() < 0.00001);
+    }
+}
+
+#[test]
+fn keyboard_climb_and_reduced_power_descent_fit_the_strip() {
+    for altitude in [3., 8., 12., 18.] {
+        let mut t = Test::board(2);
+        for _ in 0..250 {
+            t.advance(1, PitInput { pitch: 1., ..GO });
+            if t.s.z >= altitude {
+                break;
+            }
+        }
+        assert!(t.s.z >= altitude);
+        let start = t.s;
+        let mut touchdown = None;
+        for _ in 0..550 {
+            t.advance(1, PitInput { my: -127, ..DOWN });
+            assert_eq!(
+                t.p.phase,
+                Phase::Running,
+                "from {start:?} to {:?} {:?}",
+                t.s,
+                t.p
+            );
+            if t.s.grounded() {
+                touchdown.get_or_insert(t.s);
+                if speed(t.s) < 0.05 {
+                    break;
+                }
+            }
+        }
+        assert!(
+            touchdown.is_some_and(|at| at.x > start.x && at.x < t.s.x),
+            "expected rollout between {start:?} and {:?}",
+            t.s
+        );
+        assert!(t.s.grounded() && speed(t.s) < 0.05 && t.s.x < 432.);
+    }
+}
+
+#[test]
+fn neutral_controls_hold_altitude_after_climb_or_descent() {
+    for slot in [1, 2] {
+        for climb in [-9., 9.] {
+            let mut t = Test::board(slot);
+            t.s.z = 200.;
+            t.s.vz = climb;
+            t.s.air = 1;
+            t.s.vx = if slot == 1 { 0. } else { 45. };
+            t.p.rpm = FULL;
+            t.p.power = FULL;
+            t.advance(160, IDLE);
+            assert_eq!(t.s.vz, 0., "{slot} {climb} {:?}", t.s);
+            let height = t.s.z;
+            t.advance(270, IDLE);
+            assert_eq!(height, t.s.z);
+        }
+    }
+}
+
+#[test]
+fn a_straight_departure_rolls_back_inland_before_the_edge() {
+    for (slot, speed_out) in [(1, 27.), (2, 56.), (2, 74.)] {
+        let mut t = Test::board(slot);
+        t.s = PitState {
+            x: TURN_BACK - 2.,
+            z: 250.,
+            vx: speed_out,
+            air: 1,
+            ..Default::default()
+        };
+        t.p.yaw = 0.;
+        t.p.power = FULL;
+        t.p.rpm = FULL;
+        let mut turned = false;
+        for _ in 0..330 {
+            t.advance(1, GO);
+            assert_eq!(t.p.phase, Phase::Running, "{:?}", t.s);
+            assert!(t.s.x < LIMIT);
+            if t.s.x < TURN_BACK - 20. && t.s.vx < 0. {
+                turned = true;
+                break;
+            }
+        }
+        assert!(turned, "{slot}: {:?} {:?}", t.s, t.p);
+    }
+}
+
+#[test]
+fn a_pilot_can_cross_the_channel_land_and_walk_away() {
+    let mut t = Test::board(2);
+    for _ in 0..360 {
+        if t.s.z >= 52. {
+            break;
+        }
+        t.advance(1, PitInput { pitch: 1., ..GO });
+    }
+    for _ in 0..1500 {
+        if t.s.x >= 1900. {
+            break;
+        }
+        t.advance(1, IDLE);
+    }
+    assert!(t.s.x >= 1900. && t.s.z >= 52., "{:?}", t.s);
+    let mut touchdown = None;
+    for _ in 0..680 {
+        let elevator = if t.s.x < 2020. { 0. } else { -1. };
+        t.advance(
+            1,
+            PitInput {
+                pitch: elevator,
+                my: -127,
+                ..IDLE
+            },
+        );
+        assert_eq!(t.p.phase, Phase::Running, "{:?} {:?}", t.s, t.p);
+        if t.s.grounded() {
+            touchdown.get_or_insert(t.s);
+            if speed(t.s) < 0.1 {
+                break;
+            }
+        }
+    }
+    let wheels = touchdown.expect("wheels on the new deck");
+    assert!(
+        wheels.x >= islands::EAST[0] && t.s.x < islands::EAST[2],
+        "{wheels:?} {:?}",
+        t.s
+    );
+    assert_eq!(t.s.z, islands::EAST_HEIGHT);
+    t.advance(135, keys(PitInput::INTERACT));
+    assert_eq!(t.p, Pilot::default());
+    assert_eq!(nearby(t.s, &t.fleet).unwrap().slot, 2);
+    t.advance(48, DOWN_WALK);
+    assert!(t.s.y < -4. && t.s.z == islands::EAST_HEIGHT);
+}
+
+const DOWN_WALK: PitInput = PitInput { my: -127, ..IDLE };
+
+#[test]
+fn grid_transitions_and_landing_sites_match_the_same_terrain() {
+    for seed in [0, SEED, u32::MAX] {
+        for i in -islands::OUTER + 1..islands::OUTER {
+            let x = islands::axis(i);
+            for y in [-2214., -28. * 6., 11. * 6., 1818.] {
+                assert_eq!(islands::post(seed, x, y), islands::terrain(seed, x, y));
+            }
+        }
+        for rect in [islands::STRIP, islands::NORTH, islands::EAST] {
+            let [l, b, r, t] = rect;
+            let elevation = islands::terrain(seed, l, b);
+            for x in [l, (l + r) * 0.5, r] {
+                for y in [b, (b + t) * 0.5, t] {
+                    assert!((islands::terrain(seed, x, y) - elevation).abs() < 0.001);
+                }
+            }
+        }
+        for [x, y, z] in [islands::LIGHTHOUSE, islands::RIDGE] {
+            assert_eq!(islands::terrain(seed, x, y), z);
+            assert!(!islands::solid(seed, x, y, z, 5.));
+        }
+    }
+}
+
+#[test]
+fn encoded_flight_commands_match_prediction_including_neutral_trim() {
+    use distributed_game::GameInput;
+    for slot in [1, 2] {
+        let mut local = Test::board(slot);
+        let mut room = Test::board(slot);
+        for tick in 0..612 {
+            let input = match (slot, tick) {
+                (1, 0..=181) => UP,
+                (2, 0..=239) => PitInput { pitch: 1., ..GO },
+                (_, 300..=312) => PitInput {
+                    pitch: -0.6713,
+                    yaw: 0.3145,
+                    ..IDLE
+                },
+                _ => IDLE,
+            };
+            let decoded = PitInput::from_payload(&input.to_payload()).unwrap();
+            local.advance(1, input);
+            room.advance(1, decoded);
+            assert_eq!(
+                (local.s, local.p),
+                (room.s, room.p),
+                "{slot} at {tick} {decoded:?}"
+            );
+        }
+    }
+}
