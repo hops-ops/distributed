@@ -541,7 +541,7 @@ impl Works {
                 self.put([[along[0], y[0], z], [along[1], y[1], z + 25]], Pine)
                     .paint = WHITE;
                 if i < 5 {
-                    let jars = (k + i as usize) % 2 == 0;
+                    let jars = (k + i as usize).is_multiple_of(2);
                     self.goods(along, [behind - 150, z + 25], jars);
                 }
             }
