@@ -835,6 +835,7 @@ impl Cluster {
         let area = 4. * CELL * CELL;
         self.joints.extend(on.iter().map(|&(piece, center)| Joint {
             of: [piece, GROUND],
+            lies: None,
             bond: &MORTAR,
             axes: [up, along, super::cross(up, along)],
             center,

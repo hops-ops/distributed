@@ -30,6 +30,8 @@ const LEDGE: i16 = 100;
 /// The highest ground, and the floor.
 const GRASS: i16 = 400;
 const FLOOR: i16 = GRASS + 3 * RISE;
+/// Top of what is paved beside it, clear of the ground.
+const PAVING: i16 = GRASS + 60;
 /// The feet of the entablature, its frieze and its cornice.
 const BEAM: i16 = FLOOR + HIGH;
 const FRIEZE: i16 = BEAM + 560;
@@ -360,7 +362,11 @@ pub fn temple(key: u32, on: Frame) -> Plan {
     entablature(&mut site);
     room(&mut site);
     base(&mut site);
+    // Whatever has a frame of its own comes after the roof, which has the first.
     roof(&mut site);
+    for i in [2, FRONT - 3] {
+        ionic(&mut site, [along(i), along(1)]);
+    }
     fallen(&mut site);
     site.plan
 }
@@ -613,14 +619,116 @@ fn room(site: &mut Site) {
             _ => {}
         }
     }
-    for i in [2, FRONT - 3] {
-        site.column([along(i), along(1)], FLOOR);
-    }
     site.plan.halls.push(Hall {
         from: [x0 + WALL, DOOR + WALL / 2, FLOOR],
         to: [x1 - WALL, y1 - WALL, top],
         pitch: PITCH,
     });
+}
+
+/// The foot of a slender column: two rolls and a hollow between them.
+static BASE: [[f32; 2]; 16] = [
+    [0., 0.95],
+    [0.06, 0.985],
+    [0.15, 1.],
+    [0.24, 0.985],
+    [0.33, 0.93],
+    [0.35, 0.87],
+    [0.39, 0.87],
+    [0.46, 0.80],
+    [0.55, 0.785],
+    [0.62, 0.81],
+    [0.65, 0.81],
+    [0.67, 0.85],
+    [0.76, 0.875],
+    [0.86, 0.85],
+    [0.90, 0.76],
+    [1., 0.74],
+];
+/// Leaves of stone below the scrolls of a capital.
+static LEAVES: [[f32; 2]; 6] = [
+    [0., 0.925],
+    [0.15, 0.925],
+    [0.20, 0.955],
+    [0.55, 0.985],
+    [0.85, 1.],
+    [1., 0.98],
+];
+/// A scroll from its front to its back: rings around an eye at both ends, and a
+/// waist that leaves room for the leaves.
+static SCROLL: [[f32; 2]; 27] = [
+    [0., 0.20],
+    [0.012, 0.24],
+    [0.024, 0.24],
+    [0.025, 0.46],
+    [0.036, 0.50],
+    [0.048, 0.50],
+    [0.049, 0.74],
+    [0.060, 0.78],
+    [0.072, 0.78],
+    [0.073, 0.98],
+    [0.085, 1.],
+    [0.25, 0.98],
+    [0.38, 0.82],
+    [0.50, 0.76],
+    [0.62, 0.82],
+    [0.75, 0.98],
+    [0.915, 1.],
+    [0.927, 0.98],
+    [0.928, 0.78],
+    [0.940, 0.78],
+    [0.951, 0.74],
+    [0.952, 0.50],
+    [0.964, 0.50],
+    [0.975, 0.46],
+    [0.976, 0.24],
+    [0.988, 0.24],
+    [1., 0.20],
+];
+
+/// A slender column in the porch: nine times as high as it is wide, with a
+/// capital of two scrolls.
+fn ionic(site: &mut Site, [x, y]: [i16; 2]) {
+    const THIN: i16 = 500;
+    let round = |profile, flutes| Form::Round { profile, flutes };
+    let mut from = FLOOR;
+    let mut put = |site: &mut Site, [wide, deep, high]: [i16; 3], form| {
+        let at = [x - wide / 2, y - deep / 2, from];
+        site.add(Seat::new(at, [wide, deep, high], Marble).form(form), 0.);
+        from += high;
+    };
+    put(site, [690, 690, 250], round(&BASE, 0));
+    const PARTS: usize = 6;
+    static PART: [[[f32; 2]; 2]; PARTS] = [
+        [[0., 1.], [1., 0.985]],
+        [[0., 1.], [1., 0.982]],
+        [[0., 1.], [1., 0.978]],
+        [[0., 1.], [1., 0.974]],
+        [[0., 1.], [1., 0.968]],
+        [[0., 1.], [1., 0.962]],
+    ];
+    let mut wide = f32::from(THIN);
+    for (i, part) in PART.iter().enumerate() {
+        let level = |i: usize| (3845 * i / PARTS) as i16;
+        let even = (0.5 * wide).round() as i16 * 2;
+        put(site, [even, even, level(i + 1) - level(i)], round(part, 24));
+        wide *= part[1][1];
+    }
+    put(site, [450, 450, 80], round(&LEAVES, 0));
+    put(site, [390, 500, 170], Form::Block);
+    put(site, [400, 560, 55], Form::Block);
+    // The scrolls hang at the sides of the block, let into it a little. Nothing
+    // lies on them.
+    for side in [-1., 1.] {
+        let seat = Seat::new([-115, -115, 0], [230, 230, 500], Marble);
+        let at = [
+            f32::from(x) + side * 290.,
+            f32::from(y - 250),
+            f32::from(BEAM - 55 - 10 - 115),
+        ];
+        let turn = [0., std::f32::consts::FRAC_PI_2, 0.];
+        site.lie(seat.form(round(&SCROLL, 0)), at, turn);
+    }
 }
 
 /// The base in the room. The god that stood on it was carried off long ago, and
@@ -653,10 +761,10 @@ fn fallen(site: &mut Site) {
     let edge = LONG[0] + STEPS;
     for [a, b] in cuts([-STEPS, LONG[1] + STEPS], 0, STEP + BARS) {
         for [x, to] in [[edge, edge + 1400], [edge + 1400, edge + PAVED]] {
-            site.block([[x, a, 0], [to, b, GRASS]], Limestone);
+            site.block([[x, a, 0], [to, b, PAVING]], Limestone);
         }
     }
-    let ground = f32::from(GRASS);
+    let ground = f32::from(PAVING);
     let mut at = [f32::from(edge) + 700., f32::from(LOST) + 260.];
     let mut turn = -0.2;
     let (drums, top): (Vec<_>, Vec<_>) = column().skip(1).partition(|(_, at)| {
@@ -816,7 +924,7 @@ fn roof(site: &mut Site) {
     let props = [DOOR, along(FLANK / 2 + 1)];
     let mut from = GABLE;
     for to in props.into_iter().chain([LONG[1] - GABLE]) {
-        for x in [[middle - 160, middle], [middle, middle + 160]] {
+        for x in [[middle - 190, middle], [middle, middle + 190]] {
             site.under([x, [from, to]], ridge, FOOT, Oak);
         }
         from = to;
@@ -825,8 +933,8 @@ fn roof(site: &mut Site) {
     let next = [GABLE + 125, LONG[1] - GABLE - 125].map(|y| (y, ROOF));
     for (y, foot) in props.map(|y| (y, stands)).into_iter().chain(next) {
         let ends = [
-            [middle - 155, y - 125, foot],
-            [middle + 155, y + 125, ridge],
+            [middle - 185, y - 125, foot],
+            [middle + 185, y + 125, ridge],
         ];
         site.block(ends, Oak);
     }

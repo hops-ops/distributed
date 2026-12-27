@@ -207,6 +207,12 @@ pub static WEDGED: Bond = Bond {
 pub static BOLTS: Bond = bond(900e3, 900e3, 0.3, 20e6, 2500.);
 
 impl Bond {
+    /// Whether one piece could hang from the other by it. A dry stone only bears
+    /// what lies on it.
+    pub fn lifts(&self) -> bool {
+        *self != DRY && *self != DOWELS
+    }
+
     /// Between two pieces that touch: one lies on the other, or not. Nothing
     /// holds timbers that only lie side by side.
     pub(super) fn between(
@@ -252,7 +258,7 @@ impl Bond {
         } else if a.material.is_wood() || b.material.is_wood() {
             &NOTCH
         } else if both(|m| m == Marble) {
-            if a.form.is_round() || b.form.is_round() {
+            if on_top && (a.form.is_round() || b.form.is_round()) {
                 &DRY
             } else if on_top {
                 &DOWELS

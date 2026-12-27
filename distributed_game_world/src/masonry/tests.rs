@@ -589,21 +589,22 @@ fn a_column_without_a_drum_comes_down_drum_by_drum() {
     let mut all = plan.built();
     let pieces = all.pieces.iter().filter(|p| p.seat != column[2]);
     all = Cluster::of(&plan, pieces.copied().collect(), Vec::new());
+    // Five drums and both parts of the capital hang from the beam now. They fall
+    // before anybody knows what carries how much.
+    let single = |c: &Cluster| {
+        assert_eq!(c.pieces.len(), 1);
+        c.pieces[0].seat
+    };
+    let fell: Vec<u16> = all.shed(true).iter().map(single).collect();
+    assert_eq!(fell.len(), 7);
+    assert!(column[3..].iter().all(|seat| fell.contains(seat)));
     let mut load = Load::default();
-    let mut loose = all.shed(true);
     let settled = (0..3000).any(|_| {
         let parted = load.part(&plan, &mut all);
-        loose.extend(all.shed(true));
+        all.shed(true);
         parted == Some(0)
     });
     assert!(settled, "it never comes to rest");
-    // None of the drums above hangs from the beams, and each is by itself.
-    for seat in &column[3..] {
-        let with = loose
-            .iter()
-            .find(|c| c.pieces.iter().any(|p| p.seat == *seat));
-        assert_eq!(with.map(|c| c.pieces.len()), Some(1), "{seat}");
-    }
     // The two below stay, and so does most of the temple.
     let stands = |seat: &u16| all.pieces.iter().any(|p| p.seat == *seat);
     assert!(column[..2].iter().all(stands));

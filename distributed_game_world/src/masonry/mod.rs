@@ -527,10 +527,41 @@ impl Cluster {
         }
     }
 
+    /// Part what stands from all that lost what it lay on. No weight has to be
+    /// known for that.
+    fn drop_hanging(&mut self) {
+        let ground = self.pieces.len();
+        let mut holds = vec![Vec::new(); ground + 1];
+        for joint in &self.joints {
+            let of = joint.of.map(|p| usize::from(p).min(ground));
+            for (i, other) in [(0, 1), (1, 0)] {
+                if joint.lies != Some(i) {
+                    holds[of[i]].push(of[other]);
+                }
+            }
+        }
+        let mut held = vec![false; ground + 1];
+        let mut next = vec![ground];
+        while let Some(piece) = next.pop() {
+            if !std::mem::replace(&mut held[piece], true) {
+                next.append(&mut holds[piece]);
+            }
+        }
+        for i in (0..self.joints.len()).rev() {
+            let [a, b] = self.joints[i].of.map(|p| held[usize::from(p).min(ground)]);
+            if a != b {
+                self.part(i);
+            }
+        }
+    }
+
     /// Take what no joint holds any more out of this cluster: each part that
     /// hangs together by itself. A cluster that `stands` keeps all that is
     /// joined to the ground, any other one its first part.
     pub fn shed(&mut self, stands: bool) -> Vec<Cluster> {
+        if stands {
+            self.drop_hanging();
+        }
         let n = self.pieces.len();
         // The lowest place that each piece is joined to.
         let mut root: Vec<usize> = (0..=n).collect();

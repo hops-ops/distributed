@@ -8,6 +8,8 @@ pub struct Joint {
     /// Places in [`Cluster::pieces`](super::Cluster::pieces). The second one may
     /// be [`GROUND`].
     pub of: [u16; 2],
+    /// Which of the two only lies on the other, and cannot hold it up.
+    pub lies: Option<usize>,
     pub bond: &'static Bond,
     /// Straight across it, then along it both ways.
     pub axes: [V3; 3],
@@ -83,7 +85,11 @@ pub(super) fn between(plan: &Plan, of: [&Piece; 2], places: [u16; 2]) -> Option<
         joint.axes[0][2].abs() > 0.7,
         oak && same && dot(a, joint.axes[0]).abs() < 0.7,
     )?;
-    Some(joint.with(places, bond))
+    let [a, b] = of.map(|p| p.center(plan)[2]);
+    Some(Joint {
+        lies: (!bond.lifts()).then_some(usize::from(a < b)),
+        ..joint.with(places, bond)
+    })
 }
 
 /// The joint of a piece with the ground under level 0 of the first lattice.
@@ -302,6 +308,7 @@ fn joint(plan: &Plan, piece: &Piece, faces: &Faces) -> Option<Joint> {
     }
     Some(Joint {
         of: [0, 0],
+        lies: None,
         bond: &MORTAR,
         axes: axes.map(|v| turned(frame.turn, v)),
         center: frame.place(middle),
