@@ -74,6 +74,7 @@ mod rain;
 mod reef;
 mod ruin;
 mod seabed;
+mod shade;
 mod star;
 mod surf;
 mod temple;
@@ -4547,6 +4548,7 @@ impl Inner {
             if env.below {
                 temple::Temple::light(&mut self.gpu)?;
             }
+            env.shade.follow(&mut self.gpu, &camera)?;
             // Use this frame's final light direction, including the temple
             // and the night key. Leave moving debris to three-rs.
             let sun = camera.sun(&self.gpu)?;

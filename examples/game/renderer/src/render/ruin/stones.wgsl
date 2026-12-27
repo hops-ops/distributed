@@ -118,14 +118,14 @@ fn mortar(c:Cut,wide:f32,deep:f32,worn:f32)->Bed{
     let down=1.-smoothstep(-1.5,1.5,(here-wide)/c.pixel);
     return Bed(fill,here-wide,-deep*down*fine(c,3.*wide)-.35*worn*round*round*fine(c,worn));
 }
-fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
-    if light_type(i)!=0. {return color;}
-    if ditch.fill<=0. {return dazzle*color;}
-    let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz*frame;
+// How much of the sun gets past the edges of its pieces into a joint.
+fn into_joint()->f32{
+    if ditch.fill<=0. {return 1.;}
+    let l=(u.view*vec4(sun_ray(),0.)).xyz*frame;
     let at=ditch.on+l.xy/max(l.z,.08)*ditch.deep;
     let edge=rim(ditch.half,at,ditch.worn)-ditch.wide;
     let soft=.0012+.5*ditch.pixel;
-    return dazzle*color*(1.-ditch.fill*smoothstep(-soft,soft,edge));
+    return 1.-ditch.fill*smoothstep(-soft,soft,edge);
 }
 fn finish(c:Cut,material:i32)->Finish{
     switch material {
@@ -249,6 +249,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let up=dot(result.normal,(u.view*vec4(0.,1.,0.,0.)).xyz)*.5+.5;
     let sky=fragment_diffuse.rgb*(1.-metal)*.31830989*outdoors(up);
     result=without_sky(s,result,.6);
+    dazzle*=into_joint();
     // Less of it gets into a joint that is deep for its width.
     let pit=ditch.fill*ditch.deep/max(ditch.deep+4.*ditch.wide,1.e-5);
     result.emissive-=.85*max(hollow,pit)*(sky+result.emissive-input.emissive);
