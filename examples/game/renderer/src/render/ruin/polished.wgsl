@@ -27,12 +27,12 @@ fn polished(c:Cut,kind:i32)->Finish{
 
     // Rust, soot and clean runs, one beside the other.
     let run=grains(c.place*vec3(1.,.06,1.),.045);
-    let dirt=smoothstep(.46,.76,.6*grains(c.place*vec3(1.,.55,1.),1.9).x+.4*run.z)*out*(1.-c.up);
+    let dirt=smoothstep(.50,.84,.6*grains(c.place*vec3(1.,.55,1.),1.9).x+.4*run.z)*out*(1.-c.up);
     color=mix(color,color*vec3(.95,.87,.74),.7*out*smoothstep(.45,.80,.6*broad.y+.4*run.y));
     // Where no rain gets, soot and gypsum grew to a crust, and it flakes off.
     let flaked=smoothstep(.46,.60,.50*run.x+.20*lump.z+.18*dent.x+.12*sugar.y);
     color=mix(color,color*vec3(.80,.69,.55),.55*flaked*smoothstep(.45,.75,broad.z)*out*old);
-    color=mix(color,vec3(.150,.132,.110),.85*flaked*smoothstep(.35,.95,dirt)*(.55+.45*dent.y)*old);
+    color=mix(color,vec3(.150,.132,.110),.75*flaked*smoothstep(.35,.95,dirt)*(.55+.45*dent.y)*old);
     // It lets a little light through, most of it at an edge.
     color*=1.+.10*(1.-smoothstep(0.,.03,joint.edge))*old;
 
