@@ -469,14 +469,11 @@ impl Works {
     /// middle. All along the wall it would carry it where it settles.
     fn plaster(&mut self) {
         for on in WALLS {
-            let end = if on.turn % 2 == 0 {
-                THICK
-            } else {
-                THICK + PLASTER
-            };
-            let reach = [end, on.long - end];
             let mut row = |deep: Span, up: Span, long: i16, what: Material| {
                 let hidden = deep[1] == SHEETS[0];
+                // In a corner it ends at what lines the other wall.
+                let end = THICK + deep[1] * (on.turn % 2) as i16;
+                let reach = [end, on.long - end];
                 let deep = deep.map(|v| THICK + v);
                 // Timbers in the wall stay bare.
                 for [a, b] in self.gaps(on, reach, [THICK - 4, deep[1]], up) {
