@@ -199,6 +199,8 @@ pub fn wall_pieces(open: u8) -> Vec<WallPiece> {
 
 /// Length of the blades of a lawn (m).
 const LAWN: f32 = 0.14;
+/// How far around the fence it is mown as well (m).
+const MOWN: f32 = 1.2;
 const MARGIN: f32 = 0.36;
 const FEATHER: f32 = 0.48;
 const REACH: f32 = MARGIN + FEATHER;
@@ -315,7 +317,8 @@ impl<'a> Clearings<'a> {
             lawn: sites
                 .ruin
                 .filter(|site| site.what == Building::House)
-                .map(|site| site.area()),
+                .map(|site| site.area())
+                .map(|[min, max]| [min.map(|v| v - MOWN), max.map(|v| v + MOWN)]),
         }
     }
 
