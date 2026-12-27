@@ -40,10 +40,34 @@ impl Environment {
             .map_err(|e| e.to_string())?
             .scale
             .z = -1.;
+        let mut prepare = |material: &Arc<Material>,
+                           geometry: &Arc<BufferGeometry>,
+                           cast,
+                           receive,
+                           scale_z|
+         -> Result<(), String> {
+            let mesh = gpu
+                .spawn_with_material(
+                    root,
+                    Arc::clone(geometry),
+                    Arc::clone(material),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            let node = gpu.scene_mut().get_mut(mesh).map_err(|e| e.to_string())?;
+            node.frustum_culled = false;
+            node.cast_shadow = cast;
+            node.receive_shadow = receive;
+            node.scale.z = scale_z;
+            Ok(())
+        };
+        // Mirrored and ordinary Vesper accessories use different front
+        // faces, even when double sided. Either can arrive mid-drive.
+        let accessory = avatar.accessory();
+        for scale_z in [1., -1.] {
+            prepare(&accessory, &tree, true, true, scale_z)?;
+        }
         for (material, geometry, cast, receive) in [
-            // A new pedestrian can introduce Vesper accessories mid-drive.
-            // They use the same three UV sets and vertex colours as trees.
-            (&avatar.accessory(), &tree, true, true),
             (&traffic::glazing(&self.traffic), &surface, false, true),
             (&self.water.material, &sheet, false, false),
             (&self.wood.tree, &tree, true, true),
@@ -58,18 +82,7 @@ impl Environment {
             (&self.fire.material, &plant, false, false),
             (&self.cover.material, &plant, false, true),
         ] {
-            let mesh = gpu
-                .spawn_with_material(
-                    root,
-                    Arc::clone(geometry),
-                    Arc::clone(material),
-                    Default::default(),
-                )
-                .map_err(|e| e.to_string())?;
-            let node = gpu.scene_mut().get_mut(mesh).map_err(|e| e.to_string())?;
-            node.frustum_culled = false;
-            node.cast_shadow = cast;
-            node.receive_shadow = receive;
+            prepare(material, geometry, cast, receive, 1.)?;
         }
         // Mist, grass, surf and tyre spray already have meshes, hidden
         // until their first use on a drive. Reuse their live

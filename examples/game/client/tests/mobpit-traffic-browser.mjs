@@ -279,10 +279,15 @@ function observeRoadMaterials() {
 	};
 	device.createRenderPipeline = function (descriptor) {
 		const pipeline = build.call(this, descriptor);
-		const material = modules.get(descriptor.fragment?.module);
+		// Droplet deformation only appears in the vertex module. Dust
+		// shares the forest lighting helper in its fragment module.
+		let material = modules.get(descriptor.vertex?.module) ?? modules.get(descriptor.fragment?.module);
 		// Untextured Vesper accessories have normal, UV, colour, UV1 and UV2
 		// attributes. Track only this layout, not every face and hairstyle.
-		if (material === 'vesper_fibers' && descriptor.vertex.entryPoint !== 'vs_main_206') return pipeline;
+		if (material === 'vesper_fibers') {
+			if (descriptor.vertex.entryPoint !== 'vs_main_206') return pipeline;
+			material += '/' + (descriptor.primitive?.frontFace ?? 'ccw');
+		}
 		if (material) pipelines.set(pipeline, material);
 		return pipeline;
 	};
@@ -303,7 +308,8 @@ test('the market car drives over the city limit, locks its wheels, parks on the 
 		await board(page, 121, 'Car');
 		const prepared = await page.evaluate(() => window.roadDraws);
 		assert.deepEqual([...new Set(prepared)].sort(),
-			['fall_hash', 'frond', 'plant_flex', 'puff_age', 'sea_runup', 'splash_up', 'sunbeam', 'surf_hash', 'tyre_slot', 'vesper_fibers']);
+			['fall_hash', 'frond', 'plant_flex', 'puff_age', 'sea_runup', 'splash_up', 'sunbeam', 'surf_hash', 'tyre_slot',
+				'vesper_fibers/ccw', 'vesper_fibers/cw']);
 		await page.keyboard.down('KeyW');
 		await page.waitForFunction(() => {
 			const { pit, renderer } = window.mobpit;
