@@ -8,7 +8,9 @@ use distributed_game_three::{
     },
     wgpu,
 };
-use distributed_game_world::masonry::{center, moved, wire, Frame, Hall, Loose, Piece, Plan, V3};
+use distributed_game_world::masonry::{
+    center, daylight::Daylight, moved, wire, Frame, Hall, Loose, Piece, Plan, V3,
+};
 
 /// How many loose stones are drawn as one.
 const BATCH: usize = 32;
@@ -184,6 +186,8 @@ pub(super) struct Ruin {
     beside: Vec<Vec<u16>>,
     /// For each hall how much is left of what keeps it dry.
     dry: Vec<f32>,
+    /// The light in each, and whether it may have changed.
+    light: Vec<(Option<Daylight>, bool)>,
     pub damage: Vec<u8>,
     standing: Vec<Piece>,
     parts: Vec<Part>,
@@ -273,6 +277,7 @@ impl Ruin {
             standing,
             beside: plan.neighbours(),
             dry: vec![1.; plan.halls.len()],
+            light: vec![(None, true); plan.halls.len()],
             plan,
             far: true,
             damage: Vec::new(),
@@ -361,11 +366,12 @@ impl Ruin {
         })
     }
 
-    /// The hall closest to the middle of a room that lies so far away, for
-    /// climate.wgsl.
-    pub fn house(&self, away: [f32; 2]) -> Option<environment::House> {
+    /// The hall closest to the middle of a room that lies so far away, and its
+    /// walls for climate.wgsl.
+    pub fn hall(&self, away: [f32; 2]) -> Option<(usize, [[f32; 4]; 2])> {
         let frame = &self.plan.frames[0];
-        let halls = self.plan.halls.iter().zip(&self.dry).map(|(hall, dry)| {
+        let halls = self.plan.halls.iter().zip(&self.dry).enumerate();
+        let halls = halls.map(|(i, (hall, dry))| {
             let [from, to] =
                 [hall.from, hall.to].map(|p| frame.place(p.map(|v| f32::from(v) * 1e-3)));
             let x = [from[0] + away[0], to[0] + away[0]];
@@ -373,9 +379,26 @@ impl Ruin {
             let [w, e] = [x[0].min(x[1]), x[0].max(x[1])];
             let [n, s] = [z[0].min(z[1]), z[0].max(z[1])];
             let far = w.max(-e).max(0.).hypot(n.max(-s).max(0.));
-            (far, [[w, n, e, s], [to[2], *dry, from[2], hall.pitch]])
+            (far, (i, [[w, n, e, s], [to[2], *dry, from[2], hall.pitch]]))
         });
         halls.min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1)
+    }
+
+    /// The light in a hall, to an eye that is used to it: as bright on the whole
+    /// as the light outside, and its dark corners not as dark as they are.
+    pub fn daylight(&mut self, hall: usize) -> impl Iterator<Item = [f32; 4]> + '_ {
+        let (light, stale) = &mut self.light[hall];
+        if std::mem::take(stale) {
+            let hall = &self.plan.halls[hall];
+            *light = Some(Daylight::of(&self.plan, &self.standing, hall, light.take()));
+        }
+        let all = light.iter().flat_map(|l| &l.light);
+        let mean = all.clone().map(|l| l[0]).sum::<f32>() / all.clone().count() as f32;
+        let mean = mean.max(0.008);
+        all.map(move |l| {
+            let seen = 1.35 / mean * (l[0] / mean).max(0.05).powf(-0.3);
+            l.map(|v| v * seen)
+        })
     }
 
     /// Whether something this wide would grow into the wall as it was built.
@@ -441,6 +464,7 @@ impl Ruin {
                 }
             }
             self.dry = dry(plan, &self.standing);
+            self.light.iter_mut().for_each(|l| l.1 = true);
             for part in &mut self.parts {
                 let shows = |&seat: &usize| stones::shows_in(plan, &plan.seats[seat], part.place);
                 part.stale |= changed.iter().any(shows);

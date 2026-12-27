@@ -12,6 +12,7 @@ mod building;
 mod castle;
 mod contact;
 pub mod cottage;
+pub mod daylight;
 mod house;
 mod load;
 mod material;
