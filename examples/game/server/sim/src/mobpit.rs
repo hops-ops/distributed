@@ -341,6 +341,9 @@ pub struct RoomMovement {
     /// How many of the ground's colliders never change. The stones of the
     /// ruin come after them.
     firm: usize,
+    /// How many there are with what stands of the ruin, and of which damage
+    /// that is.
+    stood: (usize, Option<Vec<u8>>),
     ruin: Option<Plan>,
     open: u8,
     portal: Option<portal::Portal>,
@@ -369,6 +372,7 @@ impl RoomMovement {
             sites,
             solids: SkiffClearance::new(context, &layout, &sites),
             firm: ground.len(),
+            stood: (0, None),
             ground,
             ruin,
             open: layout.open,
@@ -384,8 +388,16 @@ impl RoomMovement {
     /// Take the stones of the wall as they are now.
     pub fn tell(&mut self, report: &ruin::PiecesReport) {
         if let Some(plan) = &self.ruin {
-            self.ground.truncate(self.firm);
-            for (solid, base) in report.solids(plan) {
+            // What lies around changes far more often than what stands.
+            if self.stood.1.as_ref() != Some(&report.damage) {
+                self.ground.truncate(self.firm);
+                for (solid, base) in report.standing(plan) {
+                    self.ground.push_with_base(solid, base);
+                }
+                self.stood = (self.ground.len(), Some(report.damage.clone()));
+            }
+            self.ground.truncate(self.stood.0);
+            for (solid, base) in report.lying(plan) {
                 self.ground.push_with_base(solid, base);
             }
         }

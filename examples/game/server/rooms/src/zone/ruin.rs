@@ -17,7 +17,7 @@ use game_sim::{
 use rapier3d::parry::{query, shape::Capsule};
 use rapier3d::prelude::{
     Array2, ColliderBuilder, ColliderHandle, PhysicsWorld, Pose, RigidBodyBuilder, RigidBodyHandle,
-    Rotation, Vector,
+    RigidBodyType, Rotation, Vector,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,6 +43,8 @@ const LEAN: f32 = 6.;
 /// Steps of the physics in a tick, and their length (s).
 const STEPS: usize = 2;
 const DT: f32 = 1. / 60.;
+/// How many shapes a room at rest makes in a tick, for what may fall later.
+const SHAPES: usize = 60;
 /// The fastest that a blow sends a stone (m/s).
 const FASTEST: f32 = 4.5;
 /// How fast what gives way moves sideways while it turns (m).
@@ -175,6 +177,8 @@ impl Rubble {
 struct Tumble {
     world: PhysicsWorld,
     standing: BTreeMap<Firm, Vec<ColliderHandle>>,
+    /// Whether all that stands is there.
+    ready: bool,
     bodies: BTreeMap<u32, RigidBodyHandle>,
 }
 
@@ -287,13 +291,14 @@ impl Tumble {
         Self {
             world,
             standing: BTreeMap::new(),
+            ready: false,
             bodies: BTreeMap::new(),
         }
     }
 
-    /// Take out what stands no longer and put in what is new. Wool holds
-    /// nothing up.
-    fn stand(&mut self, plan: &Plan, pieces: &[Piece]) {
+    /// Take out what stands no longer and put in what is new, but not more than
+    /// `most` of it at once. Wool holds nothing up.
+    fn stand(&mut self, plan: &Plan, pieces: &[Piece], most: usize) {
         let world = &mut self.world;
         let holds = |p: &&Piece| p.seat(plan).material != Material::Glasswool;
         let now = Firm::of(plan, pieces.iter().filter(holds));
@@ -307,32 +312,40 @@ impl Tumble {
             }
             stays
         });
-        for firm in now {
-            self.standing.entry(firm).or_insert_with(|| {
-                let put = |b| world.insert_collider(b, None);
-                shapes(plan, &firm, [0.; 3]).into_iter().map(put).collect()
-            });
+        let mut new = now.into_iter().filter(|f| !self.standing.contains_key(f));
+        let some: Vec<_> = new.by_ref().take(most).collect();
+        self.ready = new.next().is_none();
+        for firm in some {
+            let put = |b| world.insert_collider(b, None);
+            let handles = shapes(plan, &firm, [0.; 3]).into_iter().map(put).collect();
+            self.standing.insert(firm, handles);
         }
     }
 
     /// What lies still is firm ground for all that moves.
     fn put(&mut self, plan: &Plan, id: u32, rubble: &Rubble) {
-        self.remove(id);
-        let [x, y, z, w] = rubble.turn;
-        let body = if rubble.moving > 0 {
-            RigidBodyBuilder::dynamic()
+        let kind = if rubble.moving > 0 {
+            RigidBodyType::Dynamic
         } else {
-            RigidBodyBuilder::fixed()
+            RigidBodyType::Fixed
         };
+        let [x, y, z, w] = rubble.turn;
+        let turn = Rotation::from_xyzw(x, y, z, w).normalize();
+        let pose = Pose::from_parts(vector(rubble.at), turn);
+        if let Some(&body) = self.bodies.get(&id) {
+            // To make its shapes again takes far longer.
+            let body = &mut self.world.bodies[body];
+            body.set_body_type(kind, true);
+            body.set_position(pose, true);
+            return;
+        }
         let body = self.world.insert_body(
-            body.pose(Pose::from_parts(
-                vector(rubble.at),
-                Rotation::from_xyzw(x, y, z, w).normalize(),
-            ))
-            .linvel(vector(rubble.speed))
-            .angvel(vector(rubble.spin))
-            .linear_damping(drag(plan, &rubble.cluster))
-            .angular_damping(0.5),
+            RigidBodyBuilder::new(kind)
+                .pose(pose)
+                .linvel(vector(rubble.speed))
+                .angvel(vector(rubble.spin))
+                .linear_damping(drag(plan, &rubble.cluster))
+                .angular_damping(0.5),
         );
         let origin = center(plan, &rubble.cluster.pieces);
         for firm in Firm::of(plan, &rubble.cluster.pieces) {
@@ -421,6 +434,8 @@ pub(super) struct Ruin {
     plan: Plan,
     standing: Cluster,
     load: Load,
+    /// Whether its joints know what they carry.
+    settled: bool,
     loose: BTreeMap<u32, Rubble>,
     next: u32,
     /// Whether what stands has its turn to be looked at, or what moves.
@@ -477,6 +492,7 @@ impl Ruin {
             standing: plan.built(),
             plan: plan.clone(),
             load: Load::default(),
+            settled: false,
             loose: BTreeMap::new(),
             next: 0,
             turn: false,
@@ -611,7 +627,7 @@ impl Ruin {
         if damage != self.damage {
             (self.damage, self.changed) = (damage, true);
             if let Some(tumble) = &mut self.tumble {
-                tumble.stand(&self.plan, &self.standing.pieces);
+                tumble.stand(&self.plan, &self.standing.pieces, usize::MAX);
             }
         }
     }
@@ -809,23 +825,34 @@ impl Ruin {
     pub fn advance(&mut self, floor: &Colliders, bodies: &[Body]) -> Vec<Fall> {
         let still = self.loose.values().all(|r| r.moving == 0);
         self.turn ^= true;
-        if !self.standing.shaken.is_empty() && (still || self.turn) {
-            let broken = self.load.part(&self.plan, &mut self.standing);
-            if broken.is_some_and(|n| n > 0) {
-                self.shed(|_, _| [0.; 3]);
+        if still || self.turn {
+            if !self.standing.shaken.is_empty() {
+                let broken = self.load.part(&self.plan, &mut self.standing);
+                if broken.is_some_and(|n| n > 0) {
+                    self.shed(|_, _| [0.; 3]);
+                }
+            } else if !self.settled {
+                self.settled = self.load.settle(&self.plan, &mut self.standing);
             }
         }
-        if self.loose.values().all(|r| r.moving == 0) {
-            self.tumble = None;
+        let still = self.loose.values().all(|r| r.moving == 0);
+        if still && !self.settled {
             return Vec::new();
         }
-        if self.tumble.is_none() {
-            let mut tumble = Tumble::new(floor);
-            tumble.stand(&self.plan, &self.standing.pieces);
+        let new = self.tumble.is_none();
+        let tumble = self.tumble.get_or_insert_with(|| Tumble::new(floor));
+        if !tumble.ready {
+            // Little by little, so that nobody waits when something falls.
+            let most = if still { SHAPES } else { usize::MAX };
+            tumble.stand(&self.plan, &self.standing.pieces, most);
+        }
+        if new {
             for (&id, rubble) in &self.loose {
                 tumble.put(&self.plan, id, rubble);
             }
-            self.tumble = Some(tumble);
+        }
+        if still {
+            return Vec::new();
         }
         let mut falls = Vec::new();
         for _ in 0..STEPS {
@@ -1057,8 +1084,11 @@ mod tests {
     fn an_untouched_wall_does_nothing() {
         let mut ruin = ruin();
         assert!(!ruin.restless() && ruin.news().is_none());
+        let joints = ruin.standing.joints.len();
         ruin.advance(&floor(), &[]);
-        assert!(ruin.tumble.is_none() && ruin.damage.is_empty() && ruin.views().count() == 0);
+        assert!(!ruin.restless() && ruin.damage.is_empty() && ruin.views().count() == 0);
+        // It has only learnt what its joints carry.
+        assert!(ruin.settled && ruin.standing.joints.len() == joints);
     }
 
     #[test]
