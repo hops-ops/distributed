@@ -174,6 +174,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<dt>8</dt><dd>Change your dog, cat or goat’s coat</dd>
 				<dt>D-pad</dt><dd>Left and right cycle pets, up uses their ability, down toggles the close camera</dd>
 				<dt>Space</dt><dd>Hold for a three-strike fist or sword combo</dd>
+				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). On a controller, click the left stick (L3).</dd>
 				<dt>Q</dt><dd>Jump or hold to fly with Skyweave boxers</dd>
 				<dt>Shift</dt><dd>Face your attacker and hold to block. Press just before impact to parry.</dd>
 				<dt>E</dt><dd>Dodge in the direction you move or break thin ice</dd>
@@ -492,6 +493,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		document.body.classList.remove('habitat-play', 'habitat-hidden');
 	}, { once: true });
 	return {
+		blast(distance: number, pan: number) { sound.blast(distance, pan); },
 		detach() {
 			library.detach();
 			region.detach();

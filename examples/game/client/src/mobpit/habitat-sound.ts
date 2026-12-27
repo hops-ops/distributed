@@ -122,6 +122,12 @@ export class HabitatSound {
 		if (context && context.state !== 'closed') void context.close().catch(() => {});
 	}
 
+	blast(distance: number, pan: number): void {
+		if (this.ready && this.context?.state === 'running' && !document.hidden && distance < 48) {
+			this.node?.port.postMessage({ type: 'blast', distance, pan });
+		}
+	}
+
 	volume(value: number): void {
 		this.outputVolume = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
 		this.setOutputVolume();

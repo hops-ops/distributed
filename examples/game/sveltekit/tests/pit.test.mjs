@@ -217,7 +217,9 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			if (!gpu?.fallback) return control.click();
 			await control.waitFor();
 			assert.ok(await control.isEnabled());
-			await control.press('Enter');
+			// Pressing a link waits for the navigation to commit. That wait
+			// uses the action timeout, even with a page navigation timeout.
+			await control.press('Enter', { timeout: ready.timeout });
 		};
 		const characters = new Map();
 		const waitForGame = async (p, expectBabylon = false) => {
@@ -250,7 +252,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					await activate(panel.getByRole('button', { name: 'Equipment', exact: true }));
 					await activate(panel.getByRole('button', { name: 'Training', exact: true }));
 					await activate(panel.getByRole('button', { name: 'Create character' }));
-					await panel.waitFor({ state: 'hidden', timeout: ready.timeout }).catch(report('Character did not save'));
+					await panel.waitFor({ state: 'hidden', timeout: ready.timeout }).catch(report('Character save did not finish'));
 					await p.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22, null, tick);
 					const { look, physique } = await p.evaluate(() => window.mobpit.pit.me().fields);
 					assert.equal(look & 1, Number(body === 'Woman'));
@@ -267,9 +269,11 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			}
 			await p.waitForFunction(() => {
 				const game = window.mobpit;
-				return game?.pit.hello() && game.pit.me()?.predicted &&
-					(game.renderer ? game.renderer.triangles() > 0 && game.pit.arrival.snapshot()?.status === 'playable'
-						: game.scene?.getActiveIndices() > 0);
+				if (!game?.pit.hello() || !game.pit.me()?.predicted) return false;
+				// Meshes can exist before the newly selected habitat is on screen.
+				if (game.renderer) return game.pit.arrival.snapshot()?.status === 'playable' &&
+					game.renderer.triangles() > 0;
+				return game.scene?.getActiveIndices() > 0;
 			}, null, ready).catch(report('World did not render'));
 		};
 		await waitForGame(page);
@@ -279,16 +283,20 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await activate(page.getByRole('button', { name: 'World controls', exact: true }));
 			await page.locator('#habitat-controls').waitFor();
 			await activate(page.getByRole('button', { name: 'Close world controls' }));
-			await page.keyboard.press('Digit6');
+			await page.locator('#habitat-controls').waitFor({ state: 'hidden' });
+			await activate(page.getByRole('button', { name: 'Choose companion' }));
 			await activate(page.getByRole('button', { name: /Bramble · Dog/ }));
 			await page.locator('.pit-companion[data-pet="3"]').waitFor();
 			await page.keyboard.press('Digit8');
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
 		}
-		// Navigation can commit before the GPU finishes presenting the old
-		// page. Verify the new player's identity, pose and playable frame below.
+		// A new document can commit while the software compositor is
+		// still presenting the old habitat. Require a fresh document, the
+		// saved character and rendered geometry before using the HUD.
+		const originalPage = await page.evaluate(() => performance.timeOrigin);
 		await page.reload({ waitUntil: 'commit' });
 		await waitForGame(page);
+		assert.notEqual(await page.evaluate(() => performance.timeOrigin), originalPage);
 		if (companion) {
 			// Restored from the account on a new page without a guest identity.
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);

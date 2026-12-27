@@ -159,7 +159,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let height=s.position.y-climate.ground.w-water_stage(s.uv1).x;
     let shore=riparian_at(s,height);
     let settled=deposition(s.position);
-    let wet=max(max(shore_atmospheric_wetness(s.uv1),settled.y*.84),max(bank.x*.94,shore*.52));
+    let rain_soaked=max(shore_atmospheric_wetness(s.uv1),settled.y*.84);
+    let wet=max(rain_soaked,max(bank.x*.94,shore*.52));
     // Exposed shelves lose their thin coat first, leaving wind-carved
     // drifts in the lee. The wet line follows the current pool elevation.
     let lee=smoothstep(.51,.97,s.local_normal.y+.13*dot(s.local_normal.xz,vec2(.87,-.49)));
@@ -214,7 +215,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // Only the green fraction of the surveyed soil can turn to thatch.
     let turf=smoothstep(.012,.114,s.color.g-.81*s.color.r)*smoothstep(.10,.34,height);
     if turf>0. {
-        let canopy=grass_canopy(s.uv1/32.,s.uv2,height,settled.y,climate.grass,.5);
+        let canopy=grass_canopy(s.uv1/32.,max(s.uv2,vec2(0.)),height,settled.y,climate.grass,.5);
         let straw=mix(canopy.cured,1.,grass_straw_tint(grass_bleaching(canopy,.5)));
         let dry=mix(straw,1.,canopy.litter);
         let light=dot(inland,vec3(.24,.68,.08));
@@ -431,6 +432,38 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     s6k_rough=mix(.78,clamp(alb.a,.28,.96),s6k_on);
     s6k_ao=mix(1.,clamp(nrm.b,.35,1.),s6k_on);
     shaded*=mix(1.,s6k_ao,.55);
+    // The second UV stores negative cut depth in place of living straw.
+    // Draw fractured turf, a humus seam, iron-rich subsoil and coarse till
+    // in section. Keep the bands on the old surface, even on hillsides.
+    let cut=max(0.,-s.uv2.x);
+    if cut>0. {
+        let chips=clamp((fine-.81)*5.+.36*mottling,0.,1.);
+        let section=cut+.063*mottling+.11*(grain-.84);
+        let margin=smoothstep(.0,.082,cut+.036*(chips-.48));
+        let dark=vec3(.094,.045,.021)*(.72+.43*grain);
+        let clay=mix(vec3(.218,.097,.043),vec3(.424,.225,.103),.46+.36*mottling);
+        let gravel=mix(vec3(.182,.127,.091),quartz,.11+.33*chips);
+        var face=mix(dark,clay,smoothstep(.095,.235,section));
+        face=mix(face,gravel,smoothstep(.64,1.21,section));
+        let vein=sin(36.*section+2.4*streak+4.*soil);
+        face*=.91+.115*vein+.12*mottling;
+        let fragments=cobbles(p+vec2(.033,-.06)*mottling,240.,.79);
+        let rock=smoothstep(.075,.305,fragments.z+.115*mottling);
+        let fleck=smoothstep(.13,.53,stones.z)*detail;
+        face=mix(face,quartz,fleck*(.34+.38*chips));
+        face=mix(face,mix(vec3(.084,.055,.039),vec3(.41,.34,.22),fragments.w),rock*.88);
+        cobble=mix(cobble,vec4(fragments.xy*.51,rock,fragments.w),margin);
+        let cavity=mix(1.,.72,smoothstep(.16,1.62,cut));
+        // A sealed crater can be damp from rain without being a riverbed.
+        let damp=mix(wet,rain_soaked,smoothstep(.0,.36,-s.uv2.y));
+        shaded=mix(shaded,face*relief*cavity*(1.-.33*damp),margin);
+        s6k_tilt*=1.-margin;
+        s6k_rough=mix(s6k_rough,.91-.31*damp,margin);
+        soil_weather=mix(soil_weather,vec2(0.,damp),margin);
+        road_surface*=1.-margin;
+        cinders*=1.-margin;
+        outcrop.y*=1.-margin;
+    }
     return vec4(shaded*paw_shade(s.position),1.);
 }
 fn moss_hint(s:VertexOut)->bool{

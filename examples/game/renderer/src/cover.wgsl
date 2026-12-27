@@ -6,11 +6,12 @@ struct VegetationMotion {
     substitutions: array<vec4<u32>,64>,
 }
 @group(1) @binding(1) var<uniform> breeze: VegetationMotion;
-@group(1) @binding(3) var organ_maps:texture_2d_array<f32>;
-@group(1) @binding(4) var organ_sampler:sampler;
+@group(1) @binding(3) var<storage,read> uprooted:array<u32>;
+@group(1) @binding(4) var organ_maps:texture_2d_array<f32>;
+@group(1) @binding(5) var organ_sampler:sampler;
 var<private> tissue:vec4<f32>;
 var<private> vein_relief:f32;
-// Constant per face. A nonzero upper ID belongs to a replaceable root.
+// Each face of a rooted plant has the same upper ID. Zero is untracked.
 fn plant_tag(s:VertexOut)->u32 {return u32(round(s.color.a))-1u;}
 fn organ_id(s:VertexOut)->i32 {return i32(plant_tag(s)&7u);}
 
@@ -60,8 +61,12 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let detail=1.-smoothstep(4.,18.,distance);
     tissue=textureSample(organ_maps,organ_sampler,clamp(s.uv1,vec2(0.),vec2(1.)),id);
     let plant=plant_tag(s)>>3u;
-    if plant!=0u && breeze.substitutions[(plant>>2u)&63u][plant&3u]==plant {
-        discard;
+    if plant!=0u {
+        // One bit per rooted plant or strip of furrow. The low two bits
+        // select the room column in the close-up substitution table.
+        let bit=plant>>2u;
+        if (uprooted[bit>>5u] & (1u<<(bit&31u)))!=0u ||
+           breeze.substitutions[bit&63u][plant&3u]==plant {discard;}
     }
     let flex=plant_flex(s.uv);
     if s.uv.y<=-8. && shore_sample(floating_chart(s.local_position,s.uv.x)).w>.5 {

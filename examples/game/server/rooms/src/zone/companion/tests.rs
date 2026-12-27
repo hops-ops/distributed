@@ -534,6 +534,48 @@ fn a_fast_owner_rounds_a_wall_and_the_pet_uses_the_gap() {
 }
 
 #[test]
+fn a_stationary_dog_uses_the_new_floor_when_another_player_digs_under_its_paws() {
+    let mut h = Hunt::new(1);
+    let claims = TicketClaims::new("miner", "pit.0.0", u64::MAX, "dig", Role::Player);
+    let miner = h.room.join(&claims, 0, "").unwrap();
+    let distributed_game::Viewer::Player(id) = miner.viewer else {
+        panic!("miner was not admitted as a player");
+    };
+    // The dog stands over the charge target. No change of position can
+    // invalidate its cached ground sample during this tick.
+    let pit = h.room.zone_mut();
+    pit.place_player(id, 7., -5.);
+    pit.place_player(h.player, 7.36, 1.21);
+    pit.players.get_mut(&h.player).unwrap().face = 0.;
+    let at = |view: PlayerView| {
+        let [dx, dy, dz] = GroundPose::unpack(view.pet_status, view.pet_offset).offset;
+        ([view.x + dx, view.y + dy], view.z + dz)
+    };
+    let (paws, before) = at(h.tick(order(4)));
+    let charge = PitInput {
+        buttons: PitInput::FIRE | PitInput::BED_TWO,
+        yaw: std::f32::consts::FRAC_PI_2,
+        ..Default::default()
+    };
+    h.room.push_input(miner.client, 1, 1, &charge.to_payload());
+    let (now, after) = at(h.tick(PitInput {
+        buttons: PitInput::EXPLORE,
+        ..Default::default()
+    }));
+    assert_eq!(now, paws);
+    let pit = h.room.zone();
+    let expected = pit
+        .landscape
+        .mob_support(pit.movement.ground(), paws, 0.88, &mut None);
+    assert!(expected.z < before - 0.2, "missed the dog at {paws:?}");
+    assert!(
+        (after - expected.z).abs() <= 0.011,
+        "feet at {after}, new support at {}",
+        expected.z
+    );
+}
+
+#[test]
 fn each_companion_paddles_at_its_own_waterline_while_the_owner_dives() {
     let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
     let zone = "pit.6.8";

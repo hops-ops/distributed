@@ -596,7 +596,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	return {
 		open: () => panel.open,
 		usingAdapter: () => panel.open || !!busy,
-		awaitingProfile: () => auto && (!current || !pit.me()),
+		awaitingProfile: () => auto,
 		take(now: number) {
 			if (!saving) return;
 			if (!frames.length) {
