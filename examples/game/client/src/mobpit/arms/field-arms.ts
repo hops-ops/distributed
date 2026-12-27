@@ -31,6 +31,7 @@ import { destination, trainingZone, visit } from './yard-site.ts';
 import { Walkthrough, type Where } from './walkthrough.ts';
 
 type View = {
+	streetRide(): string | undefined;
 	setRange(tick: number, fallen: number): void;
 	view(): string;
 	setView(view: string): void;
@@ -314,6 +315,7 @@ export function fieldArms(o: Options) {
 		equip,
 		stow,
 		paused: busy,
+	rideNearby: () => !!o.view().streetRide(),
 		modal: () => hud.modal,
 		current: () => id,
 		primary: () => kit.primary,

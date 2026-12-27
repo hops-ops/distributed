@@ -14,6 +14,7 @@ type Options = {
 	signal: AbortSignal;
 	options(): Readonly<ArmsOptions>;
 	paused(): boolean;
+	rideNearby(): boolean;
 	modal(): boolean;
 	current(): GunId | undefined;
 	primary(): GunId;
@@ -250,7 +251,8 @@ export function controls(o: Options) {
 					(document.querySelector('.fp-panel[open] [data-act="close"]') as HTMLButtonElement | null)?.click();
 				return;
 			}
-			if (pressed(3)) cycle(1);
+			// Y is the boarding button when the player is beside a ride.
+			if (pressed(3) && (o.current() || !o.rideNearby())) cycle(1);
 			if (!o.current()) return;
 			const x = pad.axes[2] ?? 0,
 				y = pad.axes[3] ?? 0;
