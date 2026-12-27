@@ -96,7 +96,7 @@ fn grow(id:u32, batch:u32) -> Blade {
         let support=mix(mix(corners.x,corners.y,f.x),mix(corners.z,corners.w,f.x),f.y);
         traits/=mix(1.,max(.27,support),shoulder);
     }
-    var growth = traits.x * smoothstep(.018,.17,ground-water);
+    var growth = traits.x * smoothstep(.018,.075,ground-water);
     let warnings = select(0u,turf.warning_count,(batch & 1u)!=0u);
     for (var n=0u;n<warnings;n++) {
         let disc=turf.warnings[n];
