@@ -343,6 +343,8 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await bob.waitForFunction(() => window.mobpit?.firearms?.().training.place === 'range' &&
 				window.mobpit?.renderer?.firearmStats()[3] > 1, null, { timeout: 90_000 });
 			assert.equal(await bob.evaluate(() => window.mobpit.pit.room()), RANGE_ZONE);
+			assert.equal(await bob.evaluate(() => window.mobpit.renderer.habitatRooms()), 0);
+			const primary = await bob.evaluate(() => window.mobpit.firearms().weapon);
 			assert.equal(await bob.evaluate(() => window.mobpit.api.last), undefined);
 			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 			await bob.keyboard.press('KeyL');
@@ -351,6 +353,12 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await bob.waitForURL(`${ORIGIN}/pit?name=guest&fps=1`);
 			await waitForGame(bob);
 			await checkBob();
+			await bob.waitForFunction((weapon) => {
+				const { renderer, firearms } = window.mobpit;
+				const arm = firearms();
+				return renderer.habitatRooms() > 0 && renderer.firearmStats()[3] > 1 &&
+					arm.training.place === 'field' && arm.weapon === weapon && (arm.arms & 15) !== 0;
+			}, primary, { timeout: 90_000 });
 		}
 		assert.deepEqual(errors, []);
 

@@ -391,7 +391,12 @@ impl Shape {
         self.grip(17., 0., Grip);
         self.block(Alloy, [0., 28., 115.], [48., 75., 342.], 10.);
         self.block(Paint, [0., 30., -42.], [61., 85., 74.], 12.);
-        self.stamp(30.5, 24., -42., 46.);
+        if !self.coarse {
+            for sign in [-1., 1.] {
+                self.block(Alloy, [sign * 30.5, 24., -42.], [1.8, 16., 50.], 0.8);
+            }
+            self.stamp(31.4, 24., -42., 46.);
+        }
         self.block(Dark, [0., 32., -79.], [48., 55., 5.], 2.);
         for i in 0..5 {
             self.block(

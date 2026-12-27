@@ -299,6 +299,11 @@ fn soften(tex: texture_2d<f32>, uv: vec2f, centre: vec4f, d: vec2f) -> vec4f {
         let paper=vec3f(.042,.081,.107) + vec3f(.187,.238,.22)*spot;
         let pad = (p/max(.01,gun.bench.w)-vec2f(.03,.165))*vec2f(5.7,41.);
         let surface=paper*(1.-.43*exp(-dot(pad,pad)))+line*.022+(random(vec3f(floor(coord.xy),0.))-.5)*.015;
+        // Keep a zoomed model inside the inspection area, even past the
+        // margins of the floating panel. In portrait the panel is below it.
+        if uv.x < gun.bench.x || uv.y > 1.-gun.bench.z {
+            return vec4f(surface,1.);
+        }
         return vec4f(base.rgb+surface*(1.-base.a),1.);
     }
     let radius = gun.focus.w*size.y;

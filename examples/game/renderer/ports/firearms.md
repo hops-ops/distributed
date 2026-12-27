@@ -135,8 +135,8 @@ cargo test --manifest-path server/Cargo.toml -p mobpit_rooms --lib
 
 The WebGPU page exposes `window.mobpit.firearms()` for weapon, practice
 and audio diagnostics. `window.mobpit.renderer.firearmStats()` returns
-the slot, triangle count, builds, frames, scope passes, visible peer
-weapons and cached builds.
+the slot, triangle count, number of cached local weapons, frames, scope
+passes, visible peer weapons and number of cached peer meshes.
 
 Use `window.mobpit.firearmTiming()` to inspect the timing counters. The
 [fixed buffers](../../client/src/mobpit/arms/perf.ts) keep 4,096 frame

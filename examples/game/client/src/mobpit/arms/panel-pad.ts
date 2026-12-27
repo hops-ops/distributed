@@ -28,7 +28,7 @@ function rows(page: HTMLElement): Control[][] {
 }
 
 export function panelPad(panel: HTMLDialogElement, page: HTMLElement, viewer: ReturnType<typeof inspection>) {
-	let next = 0;
+	let repeat = 0;
 	const focus = (c?: Control) => {
 		if (!c) return;
 		panel.dataset.pad = '';
@@ -66,11 +66,13 @@ export function panelPad(panel: HTMLDialogElement, page: HTMLElement, viewer: Re
 
 		const dx = Number(down(15)) - Number(down(14)),
 			dy = Number(down(13)) - Number(down(12));
-		const now = performance.now(),
-			edge = [12, 13, 14, 15].some(pressed);
+		// Use the same bounded frame delta as the sticks. A pause while a
+		// model uploads must not turn a single press into another edit.
+		repeat -= dt;
+		const edge = [12, 13, 14, 15].some(pressed);
 		const first = pressed(8) || pressed(9);
-		if (!first && !pressed(0) && !(edge || ((dx || dy) && now >= next))) return;
-		next = now + (edge ? 390 : 100);
+		if (!first && !pressed(0) && !(edge || ((dx || dy) && repeat <= 0))) return;
+		repeat = edge ? 0.39 : 0.1;
 		const list = rows(page);
 		if (!list.length) return;
 		const active = document.activeElement as Control;
