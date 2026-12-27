@@ -34,7 +34,7 @@ fn letters(c:Cut,at:vec2<f32>,high:f32,long:f32,line:f32)->f32{
 // White glass around a lamp. It scatters what falls on it, so it has no dark side.
 fn opal(c:Cut)->Finish{
     let on=evening();
-    shine=mix(vec3(.16,.158,.150)*climate.sun.w,vec3(4.,3.1,1.9)*(.45+.55*c.eye.z),on);
+    shines=mix(vec3(.16,.158,.150)*climate.sun.w,vec3(4.,3.1,1.9)*(.45+.55*c.eye.z),on);
     return Finish(vec3(.640,.630,.600)*(1.-.8*on),0.,vec3(0.),.08,0.);
 }
 fn ceramic(c:Cut)->Finish{

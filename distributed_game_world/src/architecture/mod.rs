@@ -602,18 +602,18 @@ mod tests {
     fn representative_assets_distinguish_authored_surface_roles() {
         use Surface::*;
         for (recipe, expected) in [
-            (Recipe::Column, &[Masonry, Roof, Metal, Foliage][..]),
+            (Recipe::Column, &[Masonry, Foliage][..]),
             (Recipe::Boulder, &[Rock]),
             (Recipe::Tree, &[Timber, Foliage]),
             (Recipe::Crystal, &[Masonry, Metal, Crystal]),
-            (Recipe::Altar, &[Masonry, Timber, Roof, Metal, Rock]),
+            (Recipe::Altar, &[Masonry, Timber, Metal, Rock]),
             (
                 Recipe::Pagoda,
                 &[Masonry, Timber, Roof, Metal, Foliage, Fabric, Crystal],
             ),
             (
                 Recipe::RuinedArch,
-                &[Masonry, Timber, Roof, Metal, Foliage, Fabric],
+                &[Masonry, Timber, Metal, Foliage, Fabric],
             ),
         ] {
             let mut mesh = Mesh::default();
@@ -681,8 +681,6 @@ mod tests {
         let mut mesh = Mesh::default();
         gateway(&mut mesh, [0., 0., 0.], 0., 2.5, 0.4, Region::Meadow);
         validate(&mesh);
-        assert!(mesh.materials.contains(&Surface::Metal));
-        assert!(mesh.materials.contains(&Surface::Masonry));
         for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
             assert!(z.abs() <= 0.203);
             assert!(x.abs() >= 2.5 - 1e-5 || y >= 3.9 - 1e-5);

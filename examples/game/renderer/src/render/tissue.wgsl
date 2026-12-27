@@ -3,6 +3,7 @@
 // A cut leaf: the sun and the sky shine through it, and it has a little wax.
 fn leaf_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
+    result.shadow_position=vec3(1.e6);
     let side=select(-1.,1.,dot(s.normal,input.normal)>=0.);
     result.normal=leaf_normal*side;
     result.metalness=0.;
@@ -15,6 +16,7 @@ fn leaf_surface(s:VertexOut,input:LitSurface)->LitSurface{
 }
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
+    result.shadow_position=vec3(1.e6);
     let id=organ_id(s);
     if carved {return leaf_surface(s,input);}
     let leaf=id==0 || id==7;

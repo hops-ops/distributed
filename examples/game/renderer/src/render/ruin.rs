@@ -368,7 +368,7 @@ fn mesh(skin: Skin, extra: &[Extra]) -> Result<Arc<BufferGeometry>, String> {
     Ok(Arc::new(mesh))
 }
 
-fn put(
+pub(super) fn put(
     gpu: &mut GpuApp,
     parent: Object3D,
     looks: &Looks,
@@ -927,6 +927,7 @@ pub(super) async fn looks(
         include_str!("sight.wgsl"),
         include_str!("ruin/cut.wgsl"),
         include_str!("ruin/rooms.wgsl"),
+        include_str!("sunlight.wgsl"),
         include_str!("ruin/stones.wgsl"),
         include_str!("ruin/rubble.wgsl"),
         include_str!("ruin/ashlar.wgsl"),
@@ -936,6 +937,8 @@ pub(super) async fn looks(
         include_str!("ruin/lining.wgsl"),
         include_str!("ruin/roofing.wgsl"),
         include_str!("ruin/iron.wgsl"),
+        include_str!("ruin/laid.wgsl"),
+        include_str!("ruin/street.wgsl"),
         include_str!("ruin/goods.wgsl"),
     ]
     .join("\n");
@@ -960,6 +963,8 @@ pub(super) async fn looks(
     mat.properties.vertex_colors = true;
     mat.properties.vertex_program = Some(Arc::new(program));
     mat.properties.shadow_program = Some(Arc::new(shadow));
+    // Behind the back of a stone, light would get in along the floor.
+    mat.properties.shadow_side = Some(Side::Front);
 
     let source = [
         include_str!("climate.wgsl"),

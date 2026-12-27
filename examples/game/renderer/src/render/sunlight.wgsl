@@ -1,20 +1,78 @@
-// Whether the sun reaches a place.
-fn sunlit(at:vec3<f32>)->f32{
-    var lit=1.;
-    if RECEIVE_SHADOW {
-        for(var i=0u;i<light_count();i++){
-            if u.shadow_params[i].x>0. {lit*=shadow_visibility(i,at,vec3(0.));}
-        }
+// The sun, or the moon at night, throws its shadows through two maps: the first of
+// all that is around, the second of what is close to the eye (shade.rs).
+
+// Half of how wide the sun is, for each metre to what stands in its way.
+const SUN:f32=.0047;
+// How much of it is seen from a place through one of the maps. `n` is the way out
+// of the surface there.
+fn seen(map:i32,at:vec3<f32>,n:vec3<f32>)->f32{
+    let m=u.shadow_matrices[map];
+    let q=(m*vec4(at,1.)).xyz;
+    if any(abs(q.xy)>vec2(1.)) || q.z>1. {return 1.;}
+    let right=vec3(m[0].x,m[1].x,m[2].x);
+    let up=vec3(m[0].y,m[1].y,m[2].y);
+    let down=vec3(m[0].z,m[1].z,m[2].z);
+    let deep=length(down);
+    let facing=-dot(n,down)/deep;
+    if facing<=0. {return 0.;}
+    let wide=length(right);
+    let size=f32(textureDimensions(shadow_atlas).x);
+    // Of the map, for each metre.
+    let scale=.5*wide;
+    let texel=1./(size*scale);
+    let uv=q.xy*vec2(.5,-.5)+.5;
+    // The surface itself goes up and down across a texel and across the light
+    // that is gathered: compare with where it is.
+    let slope=vec2(dot(n,right),-dot(n,up))/(wide*max(facing,.12));
+    let here=q.z-deep*texel*(.5+abs(slope.x)+abs(slope.y));
+    let turn=6.2831853*fract(52.9829189*fract(dot(noise_coordinate(),vec2(.06711056,.00583715))));
+    // How far away is what stands in its way?
+    let reach=max(.08,2.*texel);
+    var way=vec2(cos(turn),sin(turn));
+    var gap=0.;
+    var hits=0.;
+    for(var k=0;k<12;k++){
+        way=mat2x2(-.7373688,.6754902,-.6754902,-.7373688)*way;
+        let o=way*reach*pow((f32(k)+.5)/12.,.7);
+        let there=here+deep*dot(o,slope);
+        let stands=textureLoad(shadow_atlas,vec2<i32>((uv+o*scale)*size),map,0);
+        if stands<there {gap+=there-stands; hits+=1.;}
     }
+    if hits==0. {return 1.;}
+    // Narrower than the search, or a pixel here and there finds nothing of an edge
+    // that is there, or nothing but it.
+    let soft=clamp(SUN*gap/(hits*deep),.8*texel,.75*reach);
+    if hits==12. && soft<.5*reach {return 0.;}
+    // A wide edge shows its grain.
+    let taps=select(16.,24.,soft>1.5*texel);
+    var lit=0.;
+    for(var k=0.;k<taps;k+=1.){
+        way=mat2x2(-.7373688,.6754902,-.6754902,-.7373688)*way;
+        let o=way*soft*sqrt((k+.5)/taps);
+        lit+=textureSampleCompareLevel(shadow_atlas,shadow_sampler,uv+o*scale,map,here+deep*dot(o,slope));
+    }
+    return lit/taps;
+}
+fn sunlit(at:vec3<f32>,n:vec3<f32>)->f32{
+    if !RECEIVE_SHADOW {return 1.;}
+    let q=abs((u.shadow_matrices[1]*vec4(at,1.)).xy);
+    // The airfield has only the first.
+    let far=select(smoothstep(.85,.97,max(q.x,q.y)),1.,textureNumLayers(shadow_atlas)<2u);
+    var lit=0.;
+    if far<1. {lit+=(1.-far)*seen(1,at,n);}
+    if far>0. {lit+=far*seen(0,at,n);}
     return lit;
 }
-// The light that comes through a leaf with this normal from the other side. Against
-// the sun it is brightest. The sky shines through whichever way the leaf hangs.
-fn through_leaf(at:vec3<f32>,n:vec3<f32>)->vec3<f32>{
-    let sun=climate.sun.xyz;
-    let toward=max(dot(normalize(at-u.camera.xyz),sun),0.);
-    let through=max(0.,-dot(n,sun))*(.40+.55*toward*toward*toward);
-    var beam=vec3(0.);
-    if through>.02 {beam=climate.solar.rgb*climate.solar.w*through*sunlit(at);}
-    return beam+mix(vec3(.022,.048,.094),vec3(.56,.62,.48),climate.sun.w);
+// The way to the sun, or to the moon.
+fn sun_ray()->vec3<f32>{
+    let m=u.shadow_matrices[0];
+    return -normalize(vec3(m[0].z,m[1].z,m[2].z));
+}
+// How much brighter the sun is on a surface to an eye that is used to a room.
+var<private> dazzle:f32=1.;
+fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
+    if light_type(i)!=0. || all(color<=vec3(0.)) {return color;}
+    if u.shadow_params[i].x==0. {return dazzle*color;}
+    let out=normalize((vec4(s.normal,0.)*u.view).xyz)*select(-1.,1.,fragment_front);
+    return dazzle*sunlit(s.position,out)*color;
 }

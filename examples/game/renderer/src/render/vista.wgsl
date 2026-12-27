@@ -31,7 +31,7 @@ fn vista(p:vec2<f32>,kind:vec2<f32>,rise:f32,n:vec3<f32>,away:f32,ray:vec3<f32>)
     let pasture=mix(mix(vec3(.105,.170,.068),vec3(.155,.205,.085),grain),vec3(.36,.29,.13),.75*cured);
     let wood=mix(vec3(.040,.085,.052),vec3(.062,.112,.058),grain);
     let grown=mix(pasture,wood,smoothstep(.46,.62,broad));
-    let rock=stone_bed(vec3(p.x-20.,rise,p.y-20.),kind).rgb*(.72+.5*grain);
+    let rock=stone_bed(vec3(p.x-20.,rise,p.y-20.),kind,1.-smoothstep(.25,.65,n.y)).rgb*(.72+.5*grain);
     let cover=max(summit_snow(p,rise,n.y),clamp(climate.ground.x*1.4,0.,1.)*smoothstep(.70,.86,n.y+.14*(grain-.5)));
     let base=mix(mix(grown,rock,bare),vec3(.80,.86,.93),cover);
     let face=normalize(n+vec3(grain-.5,0.,broad-.5)*.5*bare);

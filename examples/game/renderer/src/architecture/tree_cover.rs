@@ -2,26 +2,38 @@
 //! Individual foliage sprays are retained in stable seed order as scars heal.
 use crate::habitat::CoverScars;
 use distributed_game_world::{
-    architecture::{trees::SHEET, Mesh, Surface},
+    architecture::{
+        blend,
+        trees::{Plant, COLUMNS, SHEET},
+        Mesh, Surface,
+    },
     botany::Season,
 };
 
-/// Where the crown of each vertex is: the height of its middle and how much wider
-/// than high it is, and its axis in the room.
+/// The point that the leaves around each vertex turn away from, which gives a
+/// crown its billows in the sun: between the foot of the spray, where the others
+/// of its tuft begin too, and the middle of the crown. First its height and how
+/// much of the crown lies above the vertex, then its place in the room.
 pub(crate) fn crown_charts(mesh: &Mesh) -> [Vec<f32>; 2] {
-    let mut charts = [(); 2].map(|()| Vec::with_capacity(2 * mesh.materials.len()));
+    let mut charts = [(); 2].map(|()| vec![0.; 2 * mesh.materials.len()]);
+    let at = |i: usize| [0, 1, 2].map(|k| mesh.positions[3 * i + k]);
     for tree in &mesh.placements {
-        let (mut low, mut high, mut reach) = (f32::MAX, f32::MIN, 0_f32);
-        for i in tree.vertices.clone() {
-            if mesh.materials[i] == Surface::Foliage {
-                let [x, y, z] = [0, 1, 2].map(|k| mesh.positions[3 * i + k]);
-                (low, high) = (low.min(y), high.max(y));
-                reach = reach.max((x - tree.center[0]).hypot(z - tree.center[1]));
+        let leaves = || {
+            let all = tree.vertices.clone();
+            all.filter(|&i| mesh.materials[i] == Surface::Foliage)
+        };
+        let (low, high) = leaves().fold((f32::MAX, f32::MIN), |(low, high), i| {
+            (low.min(at(i)[1]), high.max(at(i)[1]))
+        });
+        let middle = [tree.center[0], 0.5 * (low + high), tree.center[1]];
+        let mut root = middle;
+        for (n, i) in leaves().enumerate() {
+            if n % SHEET == 0 {
+                root = blend(at(i + COLUMNS / 2), middle, 0.3);
             }
-        }
-        for _ in tree.vertices.clone() {
-            charts[0].extend([0.5 * (low + high), 2. * reach / (high - low).max(0.1)]);
-            charts[1].extend(tree.center);
+            let over = (high - at(i)[1]) / (high - low).max(0.1);
+            charts[0][2 * i..2 * i + 2].copy_from_slice(&[root[1], over]);
+            charts[1][2 * i..2 * i + 2].copy_from_slice(&[root[0], root[2]]);
         }
     }
     charts
@@ -126,6 +138,11 @@ impl TreeCoverModel {
                 (true, Season::Winter) => 0.0,
                 _ => 1.0,
             };
+            let gold = if tree.plant == Some(Plant::Birch) {
+                0.80
+            } else {
+                0.46
+            };
             let char = f32::from(grade.min(7)) / 7.;
             let foliage = retained * (1. - char).powf(1.16);
             let soot = char.powf(0.85) * 0.90;
@@ -136,15 +153,15 @@ impl TreeCoverModel {
                     if seasonal && visible[i] {
                         let pigment = &mut colors[i * 3..i * 3 + 3];
                         let [r, g, b] = [pigment[0], pigment[1], pigment[2]];
-                        // Warmer base colour in early autumn, with ochre
-                        // through russet variation between whole sprays.
+                        // Autumn runs from ochre to russet, a spray at a time.
+                        // Birches turn yellow only.
                         let tone = match season {
                             Season::Autumn => [
                                 (g * 1.08 + r * 0.25).min(1.),
-                                g * (0.46 + 0.50 * rank),
+                                g * (gold + (0.96 - gold) * rank),
                                 b * 0.62,
                             ],
-                            Season::Spring => [r * 0.8 + 0.18 * g, (g * 1.14).min(1.), b * 0.89],
+                            Season::Spring => [r * 0.92 + 0.14 * g, (g * 1.05).min(1.), b * 0.80],
                             _ => [r, g, b],
                         };
                         pigment.copy_from_slice(&tone);
@@ -281,9 +298,11 @@ mod tests {
         let [crown, axis] = crown_charts(&source);
         for tree in &source.placements {
             for i in tree.vertices.clone() {
-                let [middle, wide] = [crown[2 * i], crown[2 * i + 1]];
-                assert!(middle > tree.elevation + 3. && (0.1..4.).contains(&wide));
-                assert_eq!(axis[2 * i..2 * i + 2], tree.center);
+                if source.materials[i] == Surface::Foliage {
+                    let [x, y, z] = [axis[2 * i], crown[2 * i], axis[2 * i + 1]];
+                    assert!(y > tree.elevation + 1.9 && (0. ..=1.).contains(&crown[2 * i + 1]));
+                    assert!((x - tree.center[0]).hypot(z - tree.center[1]) < 4.);
+                }
             }
         }
         let trees = TreeCoverModel::new(source);

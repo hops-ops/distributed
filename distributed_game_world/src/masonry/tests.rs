@@ -532,7 +532,7 @@ fn a_stud_stands_nailed_on_its_plate() {
     }
     let mut pieces = all.pieces.clone();
     pieces[1] = worn;
-    let less = Cluster::of(&plan, pieces, Vec::new());
+    let less = Cluster::of(&plan, pieces, BTreeSet::new());
     let foot = less.joints.iter().find(|j| j.of == [1, 0]).unwrap();
     assert!((foot.area * 1e6 - 19. * 140.).abs() < 1.);
 }
@@ -569,7 +569,7 @@ fn an_arch_of_wedges_carries_itself() {
     assert!(worst < 0.85, "{worst}");
     // Without its keystone it falls.
     all.pieces.remove(n / 2);
-    let mut all = Cluster::of(&plan, all.pieces, Vec::new());
+    let mut all = Cluster::of(&plan, all.pieces, BTreeSet::new());
     assert!(fall(&plan, &mut all) > n / 2);
 }
 
@@ -656,7 +656,7 @@ fn a_column_without_a_drum_comes_down_drum_by_drum() {
     assert_eq!(column.len(), 8);
     let mut all = plan.built();
     let pieces = all.pieces.iter().filter(|p| p.seat != column[2]);
-    all = Cluster::of(&plan, pieces.copied().collect(), Vec::new());
+    all = Cluster::of(&plan, pieces.copied().collect(), BTreeSet::new());
     // Five drums and both parts of the capital hang from the beam now. They fall
     // before anybody knows what carries how much.
     let single = |c: &Cluster| {
@@ -781,4 +781,26 @@ fn a_charge_breaks_panes_where_stones_stand() {
     assert!(left < joints);
     // Nothing holds on to anything.
     assert_eq!(after(0.3).0, 0);
+}
+
+/// Grass grows up to its walls, but not through its yard.
+#[test]
+fn the_castle_stands_where_nothing_grows() {
+    let covers = Building::Castle.covers();
+    let plan = Building::Castle.plan(7, Frame::level([0.; 3]));
+    for seat in &plan.seats {
+        let [lo, hi] = plan.box_of(seat);
+        let [x, y] = [0, 1].map(|k| 0.5 * (lo[k] + hi[k]));
+        // Only its foundations, and not the heap outside of the breach, which
+        // lies in the grass.
+        if lo[2] > 0.5 * Building::Castle.depth() || x > castle::SIZE[0] - 1.9 {
+            continue;
+        }
+        assert!(
+            covers
+                .iter()
+                .any(|[from, to]| from[0] <= x && x <= to[0] && from[1] <= y && y <= to[1]),
+            "{x} {y}"
+        );
+    }
 }

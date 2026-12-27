@@ -9,7 +9,8 @@ fn granite(c:Cut,q:vec3<f32>)->f32{
 }
 // Big stones that masons squared: sandstone, granite and limestone. Each came
 // from another bed, was dressed by another hand, and has weathered since. Paint 1
-// is a finer limestone, for what is carved: jambs, arches and copings.
+// is a finer limestone, for what is carved: jambs, arches and copings. Paint 3 was
+// sawn for a house in a town, with sharp edges and thin joints.
 fn ashlar(c:Cut,kind:i32)->Finish{
     let q=c.own;
     let old=1.-c.fresh;
@@ -20,7 +21,8 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     let sand=grains(q,.0026);
     let grit=detail(c,q.yxz,.0062);
     let sharp=fine(c,.0032);
-    let carved=kind==3 && c.paint==1;
+    let sawn=kind==3 && c.paint==3;
+    let carved=sawn||(kind==3 && c.paint==1);
     // Feet wear a floor smooth where people walk. Elsewhere it keeps its dirt.
     let floor_=c.inside*smoothstep(.7,.9,c.up);
     let path=grains(c.place,1.1);
@@ -28,9 +30,10 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     let coarse=select(1.,.35,carved)*(1.-.55*trodden);
 
     // Corners and edges have flaked off, on some much more than on others.
-    let flake=smoothstep(.58,.80,lump.x)*.020*r.z;
-    let worn=mix(.008,.042,r.x*r.x)*mix(1.,.25+.9*lump.y,floor_);
-    let joint=mortar(c,.0028+.0060*r.y*lump.z+.0040*(dent.x-.5)*fine(c,.012)+flake,.020,worn);
+    let sharper=select(1.,.22,sawn);
+    let flake=smoothstep(.58,.80,lump.x)*.020*r.z*sharper;
+    let worn=mix(.008,.042,r.x*r.x)*sharper*mix(1.,.25+.9*lump.y,floor_);
+    let joint=mortar(c,.0028+.0060*r.y*lump.z*sharper+.0040*(dent.x-.5)*fine(c,.012)+flake,.020,worn);
 
     var color=mix(vec3(.420,.345,.245),vec3(.440,.385,.300),r.x);
     if kind==0 {color=mix(color,vec3(.380,.270,.200),.7*step(.88,r.y));}
@@ -95,9 +98,16 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     let dirt=soot(c);
     let crust=mix(vec3(.105,.100,.088),vec3(.200,.195,.170),lump.y);
     color=mix(color,color*.35+.55*crust,.78*dirt*(.55+.45*dent.y)*old);
-    let grown=lichen(c,q,.12+.70*smoothstep(.36,.72,.6*broad.y+.4*r.y+.30*c.up));
+    // High up, algae hang down black where the rain does.
+    let hangs=curtain(c)*old;
+    color=mix(color,crust*(.42+.50*dent.y),.80*hangs*(.60+.40*lump.x));
+    let much=.12+.70*smoothstep(.36,.72,.6*broad.y+.4*r.y+.30*c.up);
+    let grown=lichen(c,q,much);
     color=mix(color,grown.rgb,grown.a);
-    relief+=.0009*grown.a;
+    // Old crusts of it are as large as a hand.
+    let crusts=lichen(c,.45*q.zxy,.55*much+.22*hangs);
+    color=mix(color,1.10*crusts.rgb,.75*crusts.a);
+    relief+=.0009*max(grown.a,crusts.a);
     // It creeps in from some joints, a finger or a hand wide, and not from others.
     let creeps=.10*smoothstep(.42,.75,path.y+.35*(broad.y-.5));
     let grime=floor_*(1.-smoothstep(0.,max(creeps,1.e-4),joint.edge+.05*(lump.x-.4)));
@@ -106,11 +116,13 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     // Thin joints of lime, washed out here and there, or packed with dust.
     let lime=mix(vec3(.120,.110,.092),vec3(.440,.410,.345),smoothstep(.38,.70,broad.z+.3*(dent.x-.5)));
     color=mix(color,lime*(.75+.5*sand.y),joint.fill*old);
-    relief+=joint.relief*old*(1.-.75*floor_*smoothstep(.40,.65,path.z+.4*(broad.x-.5)));
+    relief=relief*(1.-joint.fill)+joint.relief*old*(1.-.75*floor_*smoothstep(.40,.65,path.z+.4*(broad.x-.5)));
 
     // A break is clean, and lighter than what stood in the weather.
     core*=(.78+.44*sand.x)*(.85+.30*dent.x);
     color=mix(color,core,.92*c.fresh);
     relief+=c.fresh*(.016*lump.x+.006*dent.x+.001*sand.y);
-    return Finish(color,relief,vec3(0.),mix(.92,.88,f32(kind==1))-.46*trodden*(1.-joint.fill)*(1.-grime),0.);
+    // None was set quite like the next, so each has a light of its own.
+    let tilt=(r.xyz-.5)*mix(.16,.05,max(f32(carved),floor_));
+    return Finish(color,relief,tilt,mix(.92,.88,f32(kind==1))-.46*trodden*(1.-joint.fill)*(1.-grime),0.);
 }
