@@ -406,12 +406,21 @@ impl Works {
         let count = 10;
         let level = |row: i16| (up[1] - up[0]) / CELLS * row / count;
         let mut below = Vec::new();
+        let mut last = fallen([up[0]; 2], [0; 2]);
         for row in 0..count {
             let (z, tall) = (level(row), level(row + 1) - level(row));
             let low = up[0] + z * CELLS;
             // No row reaches far over the one below.
             let ragged = [0; 2].map(|_| self.roll(-50, 200));
             let gone = fallen([low, low + tall * CELLS], ragged).map(snap);
+            // A loose stone or two lie where a row ends well short of the last.
+            for (a, b) in [(gone[0], last[0]), (last[1], gone[1])] {
+                if b - a > 380 {
+                    let deep = self.roll(CORE[0] + 150, CORE[1] - 150);
+                    self.clod([LONG - deep, a / 2 + b / 2, low]);
+                }
+            }
+            last = gone;
             let (left, right) = ([whole[0], gone[0]], [gone[1], whole[1]]);
             let mut ends = Vec::new();
             for part in [left, right] {

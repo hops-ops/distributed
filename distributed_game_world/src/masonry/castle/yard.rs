@@ -51,29 +51,47 @@ impl Works {
     fn heap(&mut self, [x, y]: [i16; 2], sign: i16, wide: i16) {
         let [middle, near] = [y, x + sign * (CELLS + 20)].map(|v| v / CELLS);
         let mut below = Vec::new();
+        let (mut rims, mut blocks) = (Vec::new(), Vec::new());
         for layer in 0..4 {
             let reach = wide / CELLS - layer * 6;
             if reach < 8 {
                 break;
             }
+            let top = (LOW + (layer + 1) * TALL) * CELLS;
             let mut ends = Vec::new();
             for row in 0..reach / ROW {
                 let far = f32::from(reach * reach - row * row * ROW * ROW).sqrt() as i16;
                 let from = near + sign * row * ROW + if sign < 0 { -ROW } else { 0 };
                 // Some at its rim rolled away.
-                let gone = [0, 1].map(|_| if layer > 0 { self.roll(0, 6) } else { 0 });
+                let gone = [0, 1].map(|_| if layer > 0 { self.roll(0, 3) } else { 0 });
                 let along = [middle - far + gone[0], middle + far - gone[1]];
                 ends.extend(self.rough(from, along, layer, &below));
             }
             below = ends;
+            rims.push([reach, top]);
             // Blocks of the faces lie on top of it. Two of them have room only on
             // a large one.
             let side = reach * CELLS / 3;
             let ends: &[i16] = if side > 400 { &[-1, 1] } else { &[1] };
             for end in ends.iter().filter(|_| layer > 0) {
                 let along = end * self.roll(side * 2 / 3, side);
-                let top = (LOW + (layer + 1) * TALL) * CELLS;
+                blocks.push([x + sign * side, y + along]);
                 self.fallen([x + sign * side, y + along, top]);
+            }
+        }
+        // Single stones lie on the rim of each layer, clear of the blocks, which
+        // are too heavy for them.
+        for [reach, top] in rims {
+            let (count, far) = (reach / 7, f32::from(reach * CELLS - 210));
+            for i in 0..count {
+                let turn = (f32::from(i) + 0.2 + 0.6 * self.chance()) / f32::from(count) * PI;
+                let [out, along] = [turn.sin(), turn.cos()].map(|v| (far * v) as i16);
+                let out = out.min(reach / ROW * ROW * CELLS - 210);
+                let at = [x + sign * (out + 90), y + along];
+                let off = |b: &[i16; 2]| f32::from(b[0] - at[0]).hypot(f32::from(b[1] - at[1]));
+                if blocks.iter().all(|b| off(b) > 850.) {
+                    self.clod([at[0], at[1], top]);
+                }
             }
         }
     }
@@ -102,7 +120,7 @@ impl Works {
                 self.put(Seat::new(at, size, STONE));
             }
         }
-        let stones = self.bond([from * CELLS, to * CELLS], [380, 700], below);
+        let stones = self.bond([from * CELLS, to * CELLS], [480, 840], below);
         for along in &stones {
             let [a, b] = along.map(|v| v / CELLS);
             if b - a > 2 {
@@ -144,10 +162,23 @@ impl Works {
         }
     }
 
-    /// A block of a wall that lies askew, and has sunk a little into what is at
-    /// a level below it.
-    fn fallen(&mut self, [x, y, z]: V3I) {
+    /// A block that fell out of a face of the wall.
+    fn fallen(&mut self, at: V3I) {
         let size = [[620, 1050], [520, 620], [400, 480]].map(|[a, b]| self.roll(a, b));
+        self.askew(at, size[2], Seat::new(size.map(|v| -v / 2), size, STONE));
+    }
+
+    /// A stone that fell out of its core.
+    pub(super) fn clod(&mut self, at: V3I) {
+        let size = [[3, 4], [4, 6], [3, 4]].map(|[a, b]| self.roll(a, b));
+        let of = self.fieldstone();
+        let seat = Seat::rough(size.map(|v| -v / 2), size, of);
+        self.askew(at, size[2] * CELLS, seat);
+    }
+
+    /// Lay a stone that has its middle at the origin askew, sunk a little into
+    /// what is at a level below it.
+    fn askew(&mut self, [x, y, z]: V3I, high: i16, seat: Seat) {
         let lean = [0.7, 0.7, PI].map(|most| most * (self.chance() - 0.5));
         let [a, b, c] = lean.map(|v| (0.5 * v).sin_cos());
         let about = |axis: usize, (s, c): (f32, f32)| {
@@ -156,12 +187,12 @@ impl Works {
             Frame { at: [0.; 3], turn }
         };
         let turned = about(0, a).on(&about(1, b)).on(&about(2, c));
-        let up = z + size[2] / 2 - 120;
+        let up = z + high / 4;
         let frame = self.frame(Frame {
             at: [x, y, up].map(|v| f32::from(v) * 1e-3),
             ..turned
         });
-        self.put(Seat::new(size.map(|v| -v / 2), size, STONE).on(frame));
+        self.put(seat.on(frame));
     }
 
     /// A ring of stones with a windlass over it, and boards on a part of it.

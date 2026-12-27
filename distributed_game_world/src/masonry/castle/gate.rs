@@ -139,7 +139,7 @@ impl Works {
     }
 
     /// Two leaves of oak that stand open against the wall on the side of the yard,
-    /// on straps of iron, and beside each a torch in its bracket.
+    /// on straps of iron.
     fn doors(&mut self, middle: i16, half: i16) {
         let wall = BACK[1];
         let mut add = |sign: i16, [a, b]: Span, v: Span, z: Span, of| {
