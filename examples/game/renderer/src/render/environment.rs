@@ -27,7 +27,10 @@ use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_S
 pub(super) type Caves = [[f32; 4]; 8];
 /// The house closest to the hero and the light in it, as climate.wgsl reads them.
 pub(super) type House = [[f32; 4]; HOUSE];
-const HOUSE: usize = 2 + 2 * daylight::ALL + daylight::GLOW * daylight::GLOW / 4;
+const HOUSE: usize = 2
+    + 2 * daylight::ALL
+    + daylight::GLOW * daylight::GLOW / 4
+    + daylight::WALLS[0] * daylight::WALLS[1];
 
 mod deposits;
 mod storm;

@@ -18,11 +18,32 @@ fn opened(s:VertexOut)->f32{
     let floor=indoors(s.position)*(1.-smoothstep(.02,.10,s.position.y-climate.house[1].z));
     return max(room,sight_mask(vec2(0.),0.,v))*(1.-step(.01,floor));
 }
-// What a ray meets in a hall: its walls, bright where they have windows.
-fn hall(at:vec3<f32>,ray:vec3<f32>,day:f32)->vec3<f32>{
-    let walls=mix(climate.house[0].xy,climate.house[0].zw,step(vec2(0.),ray.xz))-at.xz;
-    let far=walls/select(ray.xz,vec2(1.e-4),abs(ray.xz)<vec2(1.e-4));
-    let high=at.y+ray.y*min(far.x,far.y)-climate.house[1].z;
-    let window=smoothstep(.7,1.1,high)*(1.-smoothstep(1.9,2.3,high));
-    return vec3(.11,.095,.075)*day+.55*window*climate.haze.rgb;
+// How open a wall is there: 0 west, 1 east, 2 south, 3 north. `on` goes from its
+// west or south end to the other, and from the floor to the eaves.
+fn wall_open(side:i32,on:vec2<f32>)->f32{
+    let q=clamp(on*vec2(48.,12.)-.5,vec2(0.),vec2(46.999,10.999));
+    let i=vec2<i32>(q); let f=q-floor(q);
+    var open=0.;
+    for(var k=0;k<4;k++){
+        let c=vec2(k&1,k>>1u);
+        let at=i.x+c.x+48*(i.y+c.y+12*side);
+        let w=select(1.-f,f,c==vec2(1));
+        open+=w.x*w.y*climate.light[1144+at/4][at%4];
+    }
+    return open;
+}
+// What a ray meets in a hall: its walls, its ceiling or its floor, which are this
+// bright, or what is outside of a window, a door or a hole.
+fn hall(at:vec3<f32>,ray:vec3<f32>,walls:vec3<f32>)->vec3<f32>{
+    let lo=vec3(climate.house[0].x,climate.house[1].z,climate.house[0].y);
+    let hi=vec3(climate.house[0].z,climate.house[1].x,climate.house[0].w);
+    let way=select(ray,vec3(1.e-4),abs(ray)<vec3(1.e-4));
+    let far=(mix(lo,hi,step(vec3(0.),way))-at)/way;
+    if far.y<min(far.x,far.z) {return walls*select(vec3(.45,.30,.18),vec3(1.),way.y>0.);}
+    let there=(at+way*min(far.x,far.z)-lo)/(hi-lo);
+    let west=far.x<far.z;
+    let side=select(select(3,2,way.z>0.),select(0,1,way.x>0.),west);
+    let open=smoothstep(.15,.65,wall_open(side,vec2(select(there.x,1.-there.z,west),there.y)));
+    let outside=climate.haze.rgb*mix(vec3(.40,.47,.30),vec3(1.7),smoothstep(-.02,.16,way.y));
+    return mix(walls,outside,open);
 }

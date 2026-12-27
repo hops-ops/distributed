@@ -12,10 +12,16 @@ pub const ALL: usize = PLACES[0] * PLACES[1] * PLACES[2];
 pub const GLOW: usize = 24;
 const AROUND: f32 = 4.;
 
+/// At how many places along a wall and up it is known how open it is.
+pub const WALLS: [usize; 2] = [48, 12];
+
 /// Edge of a cell of what keeps light out (m), and how thick a wall and all
 /// that hangs on it may be.
 const CELL: f32 = 0.125;
 const WALL: f32 = 0.8;
+
+/// How far apart one looks for places where light comes in (m).
+const STEP: f32 = 2. * CELL;
 
 /// The most places at which light is taken to come in.
 const OPENINGS: usize = 128;
@@ -37,6 +43,9 @@ pub struct Daylight {
     /// How much light of the lamps falls out through the openings, at places on
     /// the ground, the first ones along x.
     pub glow: Vec<f32>,
+    /// How open the walls in the west, east, south and north are, for what mirrors
+    /// their windows: at places along x or y, and then upward.
+    pub walls: Vec<f32>,
 }
 
 /// Where light gets in: its middle, which way is out, and how large it is.
@@ -88,6 +97,20 @@ impl Dark {
                 }
             }
         }
+    }
+
+    /// How much light gets through a wall around a place in it, `out` along k.
+    fn through(&self, at: V3, k: usize, out: f32) -> f32 {
+        let mut way = [0.; 3];
+        way[k] = out;
+        // It may lie on the edge between cells: look at those around it.
+        let beside = |corner: u8| {
+            let mut from = at;
+            from[(k + 1) % 3] += (0.5 * f32::from(corner & 1) - 0.25) * STEP;
+            from[(k + 2) % 3] += (0.5 * f32::from(corner >> 1) - 0.25) * STEP;
+            self.follow(from, way).0
+        };
+        0.25 * (0..4).map(beside).sum::<f32>()
     }
 
     /// Follow a ray for all of `way` as long as light is left, and tell how much
@@ -290,8 +313,19 @@ impl Daylight {
             };
             panes.iter().map(falls).sum()
         });
+        let walls = (0..4 * WALLS[0] * WALLS[1]).map(|i| {
+            let (side, i) = (i / (WALLS[0] * WALLS[1]), i % (WALLS[0] * WALLS[1]));
+            let (k, on) = (side / 2, [i % WALLS[0], i / WALLS[0]]);
+            let (from, out) = if side % 2 == 0 { (lo, -1.) } else { (hi, 1.) };
+            let mut at = from;
+            for (j, on, all) in [(1 - k, on[0], WALLS[0]), (2, on[1], WALLS[1])] {
+                at[j] = lo[j] + size[j] * (on as f32 + 0.5) / all as f32;
+            }
+            dark.through(at, k, out * WALL)
+        });
         Self {
             glow: glow.collect(),
+            walls: walls.collect(),
             openings,
             lamps,
             light,
@@ -334,7 +368,6 @@ fn around(count: usize) -> impl Iterator<Item = V3> {
 
 /// Where light gets in through the walls and the roof of a hall.
 fn openings(dark: &Dark, [lo, hi]: [V3; 2], gable: f32) -> Vec<Opening> {
-    const STEP: f32 = 2. * CELL;
     let mut all = Vec::new();
     for (k, out) in [(0, -1.), (0, 1.), (1, -1.), (1, 1.), (2, 1.)] {
         let [i, j] = [(k + 1) % 3, (k + 2) % 3];
@@ -345,16 +378,8 @@ fn openings(dark: &Dark, [lo, hi]: [V3; 2], gable: f32) -> Vec<Opening> {
             let mut at = [if out > 0. { hi[k] } else { lo[k] }; 3];
             at[i] = lo[i] + (hi[i] - lo[i]) * ((s % n as usize) as f32 + 0.5) / n;
             at[j] = lo[j] + (hi[j] - lo[j]) * ((s / n as usize) as f32 + 0.5) / m;
-            let mut way = [0.; 3];
-            way[k] = out * if k == 2 { gable + WALL } else { WALL };
-            // Each lies on the edge between cells: look at those around it.
-            let mut open = 0.;
-            for corner in 0..4 {
-                let mut from = at;
-                from[i] += (0.5 * f32::from(corner as u8 & 1) - 0.25) * STEP;
-                from[j] += (0.5 * f32::from(corner as u8 >> 1) - 0.25) * STEP;
-                open += 0.25 * dark.follow(from, way).0;
-            }
+            let thick = if k == 2 { gable + WALL } else { WALL };
+            let open = dark.through(at, k, out * thick);
             if open > 0.05 {
                 let mut normal = [0.; 3];
                 normal[k] = out;
@@ -420,6 +445,23 @@ mod tests {
         // Its windows are bright on the ground around it.
         assert!(lamp.glow.iter().any(|&v| v > 0.01));
         assert!(dark.glow.iter().all(|&v| v == 0.));
+    }
+
+    #[test]
+    fn a_hole_is_mirrored_in_the_wall_that_has_it() {
+        let open = |light: Daylight| -> Vec<f32> {
+            let sides = light.walls.chunks(WALLS[0] * WALLS[1]);
+            sides
+                .map(|s| s.iter().sum::<f32>() / s.len() as f32)
+                .collect()
+        };
+        let [before, after] = [open(within(|_| true)), open(within(|_| false))];
+        assert!(before[0] < 0.2 && after[0] > 0.8, "{before:?} {after:?}");
+        // The others have a door and windows, and kept them.
+        for side in 1..4 {
+            assert!((after[side] - before[side]).abs() < 0.01, "{side}");
+            assert!((0.05..0.5).contains(&before[side]), "{before:?}");
+        }
     }
 
     #[test]

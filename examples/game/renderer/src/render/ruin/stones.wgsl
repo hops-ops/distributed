@@ -242,8 +242,8 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     // The moon is brighter here than a real one, and would glare on a floor.
     result.roughness=max(rough,.55*(1.-climate.sun.w));
     result=without_sky(s,result,.6);
-    let gloss=clamp(1.-rough/.45,0.,1.);
-    if gloss>0. {result.emissive+=gloss*gloss*mirrored(s,result.normal);}
+    let gloss=1.-smoothstep(.15,.45,rough);
+    if gloss>0. {result.emissive+=gloss*mirrored(s,result.normal);}
     return result;
 }
 // What a polished face shows of the sky, or of a room and its bright windows.
@@ -255,8 +255,11 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let day=.06+.94*climate.sun.w;
     let sky=mix(climate.haze.rgb,vec3(.20,.34,.62)*day,smoothstep(0.,.6,ray.y));
     let around=mix(vec3(.10,.11,.06)*day,sky,smoothstep(-.05,.10,ray.y));
-    let room=hall(s.position,ray,day);
-    return much*mix(around,room,indoors(s.position));
+    let inside=indoors(s.position);
+    if inside<=0. {return much*around;}
+    // White walls that have as much light as this place.
+    let walls=.24*room_light(s.position,vec3(0.,1.,0.),outdoors(.6));
+    return much*mix(around,hall(s.position,ray,walls),inside);
 }
 // Where water runs down a wall, soot sticks: few streaks, none like the next.
 // Each begins somewhere in its storey, under a ledge or a leak, and thins out

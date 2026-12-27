@@ -33,6 +33,15 @@ fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
     if on>0. {light+=on*pow(falls(p,n,500),.8)*LAMP;}
     return light;
 }
+// What the sky and the ground outside throw on a face, all of the sky if it looks
+// straight up (1).
+fn outdoors(up:f32)->vec3<f32> {
+    var light=u.ambient.xyz;
+    for(var i=0u;i<light_count();i++) {
+        if light_type(i)==3. {light+=mix(u.light_params[i].xyz,u.light_color[i].xyz,up);}
+    }
+    return light;
+}
 // Takes the light of the sky back out of a surface that lies underground, and
 // some of it under the crowns of an old wood. In a house the light of the room
 // takes its place. The lamps still reach it, and the sun is up to the shadow of
@@ -47,16 +56,10 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     let deep=max(cave,.30*wooded(s.position));
     result.emissive+=(1.-house)*fragment_diffuse.rgb*lamplight(s.position);
     if max(deep,house)<=0. {return result;}
-    var sky=u.ambient.xyz; var room=sky;
-    for(var i=0u;i<light_count();i++) {
-        if light_type(i)==3. {
-            sky+=mix(u.light_params[i].xyz,u.light_color[i].xyz,n.y*.5+.5);
-            room+=mix(u.light_params[i].xyz,u.light_color[i].xyz,.6);
-        }
-    }
+    let sky=outdoors(n.y*.5+.5);
     let color=fragment_diffuse.rgb*(1.-result.metalness)*.31830989;
     if house>0. {
-        result.emissive+=house*color*(room_light(s.position,n,room)-sky);
+        result.emissive+=house*color*(room_light(s.position,n,outdoors(.6))-sky);
         return result;
     }
     // Light that the crystals and the lamps throw from wall to wall, or that

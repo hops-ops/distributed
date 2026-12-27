@@ -216,8 +216,8 @@ fn lumber(c:Cut,kind:i32)->Finish{
         case 4: {
             // Oiled, and walked on.
             let k=fract(c.tone*5.3);
-            var board=mix(vec3(.385,.215,.102),vec3(.600,.385,.200),k);
-            board*=.90+.20*fract(c.tone*23.7);
+            var board=mix(vec3(.400,.232,.112),vec3(.500,.312,.162),k);
+            board*=.93+.14*fract(c.tone*23.7);
             board*=mix(1.,.62,.80*g.late)*(1.+.30*(g.streak.x-.5)+.22*(g.fibre.x-.5));
             board=mix(board,board*vec3(.42,.34,.28)*(.8+.5*fract(g.core*3.)),g.knot);
             let worn=smoothstep(.45,.75,g.streak.z);
