@@ -2,7 +2,7 @@
 fn rubble(c:Cut,kind:i32)->Finish{
     let old=1.-c.fresh;
     if kind==3 {
-        let wood=oak(c.own,c.tone,c.fresh,c.away);
+        let wood=oak(c);
         return Finish(wood.rgb*(1.-.22*smoothstep(.049,.018,c.edge)*old),wood.a,vec3(0.),.84,0.);
     }
     if kind==2 {return pointing(c);}
@@ -40,8 +40,8 @@ fn rubble(c:Cut,kind:i32)->Finish{
     }
     // The hammer took off one flake after the other, and each left a flat scar.
     let flake=strewn((q+.030*(dent-.5))*vec3(.7,1.,.7),.055);
-    let tilt=(flake.yzw-.5)*mix(.35,1.1,r.w);
-    color*=(.84+.32*lump.y)*(.88+.24*flake.y);
+    let tilt=(flake.yzw-.5)*mix(.12,.45,r.w);
+    color*=(.84+.32*lump.y)*(.95+.10*flake.y);
     color*=1.+.30*(dent.y-.5)+.44*(grit.y-.5)+.40*(sand.y-.5);
     // Rain left a pale crust on some.
     let crust=smoothstep(.52,.74,.5*lump.x+.3*dent.z+.2*grit.z+.10*(r.z-.5));
