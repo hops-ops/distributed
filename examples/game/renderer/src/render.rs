@@ -1341,6 +1341,7 @@ impl Vegetation {
             water::SHORE_SHADER.replace("@binding(1)", "@binding(2)"),
             include_str!("render/stone.wgsl"),
             include_str!("render/leaf.wgsl"),
+            include_str!("render/pond_plants.wgsl"),
             include_str!("render/sunlight.wgsl"),
             include_str!("render/leaflight.wgsl"),
             include_str!("cover.wgsl")
