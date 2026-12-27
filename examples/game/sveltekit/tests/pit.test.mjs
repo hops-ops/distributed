@@ -166,6 +166,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				viewport: { width: 800, height: 540 }, deviceScaleFactor: 0.25
 			} : {});
 			const p = await context.newPage();
+			if (gpu?.fallback) p.setDefaultNavigationTimeout(90_000);
 			p.on('pageerror', (error) => errors.push(`${username} pageerror: ${error.message}`));
 			p.on('console', (message) => {
 				if (message.type() === 'warning' && /Mob Pit WebGPU renderer failed|Fitting room (unavailable|draw failed)/.test(message.text())) {
@@ -250,7 +251,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					await activate(panel.getByRole('button', { name: 'Equipment', exact: true }));
 					await activate(panel.getByRole('button', { name: 'Training', exact: true }));
 					await activate(panel.getByRole('button', { name: 'Create character' }));
-					await panel.waitFor({ state: 'hidden' });
+					await panel.waitFor({ state: 'hidden', timeout: ready.timeout }).catch(report('Character save did not finish'));
 					await p.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22, null, tick);
 					const { look, physique } = await p.evaluate(() => window.mobpit.pit.me().fields);
 					assert.equal(look & 1, Number(body === 'Woman'));
@@ -278,8 +279,13 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await page.locator('#habitat-controls').waitFor();
 			await activate(page.getByRole('button', { name: 'Close world controls' }));
 		}
-		await page.reload();
+		// A new document can commit while the software compositor is
+		// still presenting the old habitat. Require a fresh document, the
+		// saved character and rendered geometry before using the HUD.
+		const originalPage = await page.evaluate(() => performance.timeOrigin);
+		await page.reload({ waitUntil: 'commit' });
 		await waitForGame(page);
+		assert.notEqual(await page.evaluate(() => performance.timeOrigin), originalPage);
 		// The SvelteKit player stats use the signed-in GraphQL identity.
 		await activate(page.locator('.player-data summary'));
 		await page.getByTestId('xp').waitFor();
