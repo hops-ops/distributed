@@ -175,11 +175,43 @@ test('pet orders and the character preview still work while the world frame is p
 		await page.locator('.pit-companion[data-pet="3"]').waitFor();
 		await page.keyboard.press('Digit8');
 		await page.locator('.pit-companion[data-appearance="11"]').waitFor();
+		// The portrait has a second device. Let its real draw begin, then
+		// keep the final notification pending after the dialog closes.
+		await page.evaluate(() => {
+			const preview = document.querySelector('dialog.vr canvas').getContext('webgpu');
+			const configured = preview.getConfiguration.bind(preview);
+			preview.getConfiguration = () => {
+				const config = configured();
+				if (config) {
+					preview.getConfiguration = configured;
+					const { device } = config;
+					Object.defineProperty(device, 'adapterInfo', { value: { architecture: 'swiftshader' } });
+					const submitted = device.queue.onSubmittedWorkDone.bind(device.queue);
+					device.queue.onSubmittedWorkDone = () => {
+						device.queue.onSubmittedWorkDone = submitted;
+						const draw = submitted();
+						return new Promise(resolve => { window.resumePortrait = () => resolve(draw); });
+					};
+				}
+				return config;
+			};
+		});
 		await page.keyboard.press('KeyU');
 		await page.locator('dialog.vr canvas[data-rendered]').waitFor();
+		await page.waitForFunction(() => !!window.resumePortrait);
 		await page.keyboard.press('Escape');
-		await page.evaluate(() => window.resumeTerrain());
+		await page.locator('dialog.vr').waitFor({ state: 'hidden' });
 		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11);
+		const frame = await page.evaluate(() => {
+			window.resumeTerrain();
+			return window.mobpit.renderer.info();
+		});
+		await page.keyboard.press('Digit4');
+		await page.locator('.pit-companion[data-pet="4"]').waitFor();
+		assert.equal(await page.evaluate(() => window.mobpit.renderer.info()), frame);
+		await page.evaluate(() => window.resumePortrait());
+		await page.waitForFunction(previous => window.mobpit.renderer.info() !== previous, frame);
+		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4);
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

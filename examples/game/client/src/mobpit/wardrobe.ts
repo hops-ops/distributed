@@ -213,7 +213,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	let selected: Selection = { look: catalog.starters[0], gear: catalog.everyday, physique: 0 };
 	let current: WardrobeEvent | undefined;
 	let fitting: FittingRoom | undefined, mounting = false;
-	let busy: FittingRoom | undefined;
+	let busy: Promise<void> | undefined;
 	let lastDraw = 0;
 	let target = 0, zoom = 0, angle = -0.18, action = 0, hit = 0, hitAt = 0;
 	let pointer: { x: number; initial: number } | undefined;
@@ -416,7 +416,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 
 	function release() {
 		fitting?.free();
-		fitting = busy = undefined;
+		// Releasing the stage does not cancel work already sent to its device.
+		fitting = undefined;
 		delete canvas.dataset.rendered;
 	}
 
@@ -594,6 +595,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	}, { once: true });
 	return {
 		open: () => panel.open,
+		usingAdapter: () => panel.open || !!busy,
 		awaitingProfile: () => auto && (!current || !pit.me()),
 		take(now: number) {
 			if (!saving) return;
@@ -627,9 +629,9 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 					live?.condition ?? 0, live?.wear ?? 0, live?.gear ?? 0, selected.physique
 				);
 				if (fitting.submitted) {
-					const stage = busy = fitting;
-					const done = () => { if (busy === stage) busy = undefined; };
-					void fitting.submitted().then(done, done);
+					const submission = busy = fitting.submitted();
+					const done = () => { if (busy === submission) busy = undefined; };
+					void submission.then(done, done);
 				}
 				if (action >= 1 && action <= 3) action = 0;
 				loading.hidden = true;

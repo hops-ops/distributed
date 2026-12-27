@@ -165,6 +165,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				viewport: { width: 800, height: 540 }, deviceScaleFactor: 0.25
 			} : {});
 			const p = await context.newPage();
+			if (gpu?.fallback) p.setDefaultNavigationTimeout(90_000);
 			p.on('pageerror', (error) => errors.push(`${username} pageerror: ${error.message}`));
 			p.on('console', (message) => {
 				if (message.type() === 'warning' && /Mob Pit WebGPU renderer failed|Fitting room (unavailable|draw failed)/.test(message.text())) {
@@ -249,7 +250,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					await activate(panel.getByRole('button', { name: 'Equipment', exact: true }));
 					await activate(panel.getByRole('button', { name: 'Training', exact: true }));
 					await activate(panel.getByRole('button', { name: 'Create character' }));
-					await panel.waitFor({ state: 'hidden' });
+					await panel.waitFor({ state: 'hidden', timeout: ready.timeout }).catch(report('Character did not save'));
 					await p.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22, null, tick);
 					const { look, physique } = await p.evaluate(() => window.mobpit.pit.me().fields);
 					assert.equal(look & 1, Number(body === 'Woman'));
@@ -267,13 +268,14 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await p.waitForFunction(() => {
 				const game = window.mobpit;
 				return game?.pit.hello() && game.pit.me()?.predicted &&
-					(game.renderer?.triangles() > 0 || game.scene?.getActiveIndices() > 0);
+					(game.renderer ? game.renderer.triangles() > 0 && game.pit.arrival.snapshot()?.status === 'playable'
+						: game.scene?.getActiveIndices() > 0);
 			}, null, ready).catch(report('World did not render'));
 		};
 		await waitForGame(page);
 		const companion = await page.evaluate(() => !!window.mobpit.renderer);
 		if (companion) {
-			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0, null, tick);
+			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0, null, ready);
 			await activate(page.getByRole('button', { name: 'World controls', exact: true }));
 			await page.locator('#habitat-controls').waitFor();
 			await activate(page.getByRole('button', { name: 'Close world controls' }));
@@ -283,7 +285,9 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await page.keyboard.press('Digit8');
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
 		}
-		await page.reload();
+		// Navigation can commit before the GPU finishes presenting the old
+		// page. Verify the new player's identity, pose and playable frame below.
+		await page.reload({ waitUntil: 'commit' });
 		await waitForGame(page);
 		if (companion) {
 			// Restored from the account on a new page without a guest identity.

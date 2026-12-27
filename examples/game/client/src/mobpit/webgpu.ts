@@ -829,12 +829,13 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		if (remounting) return;
 		character.draw(now);
 		if (softwareRenderer(activeDevice)) {
-			// The world and preview share one software adapter. Leave it to
-			// the creator until the player saves or dismisses the dialog.
+			// A Chrome software adapter can block inside the first terrain
+			// submission while the last portrait is still in flight. Even
+			// after the dialog closes, keep sampling input until it finishes.
 			if (firstPlayer === undefined && pit.me()) firstPlayer = now;
 			const waiting = character.awaitingProfile() &&
 				(firstPlayer === undefined || now - firstPlayer < 5000);
-			if (waiting || character.open() || pendingFrame === activeDevice) {
+			if (waiting || character.usingAdapter() || pendingFrame === activeDevice) {
 				// Acknowledgements and actions can arrive between world draws.
 				const owner = pit.me();
 				if (owner) companions.show(playerFields(owner), view.view() === 'first');
@@ -1199,7 +1200,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		rendererAction(() => drawFrame(now));
 		if (stopped) return;
 		const drawing = pendingFrame && pendingFrame === activeDevice;
-		if (!document.hidden && (drawing || (character.open() && softwareRenderer(activeDevice)))) {
+		if (!document.hidden && (drawing || (character.usingAdapter() && softwareRenderer(activeDevice)))) {
 			inputTimer = window.setTimeout(() => frame(performance.now()), 1000 / 30);
 		} else {
 			animationFrame = requestAnimationFrame(frame);
