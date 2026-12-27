@@ -602,7 +602,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	return {
 		open: () => panel.open,
 		// The first profile decides whether to show the creator.
-		awaitingProfile: () => auto && (!current || !pit.me()),
+		awaitingProfile: () => auto,
 		take(now: number) {
 			if (!saving) return;
 			if (!frames.length) {

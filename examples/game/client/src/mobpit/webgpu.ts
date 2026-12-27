@@ -493,11 +493,14 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	credits.style.color = 'inherit';
 	hud.root.append(credits);
 	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds()) : undefined;
-	if (habitats && params.get('s6k') !== '0') {
-		requestAnimationFrame(() => {
-			requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));
-		});
+	function installMaterials(target: PitView) {
+		const choice = params.get('s6k');
+		if (!habitats || choice === '0') return;
+		requestAnimationFrame(() => requestAnimationFrame(() => {
+			if (!stopped && target === activeView) void installSynth6k(target, inputEvents.signal, choice === '1');
+		}));
 	}
+	installMaterials(view);
 	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
@@ -814,6 +817,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	let lastTriangleSample = 0;
 	let pendingFrame: RendererDevice | undefined;
 	let firstPlayer: number | undefined;
+	let previewVisible = false;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
 		// The private fitting room has its own canvas and device. A slow
@@ -825,11 +829,15 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		// can stall animation callbacks, so keep that queue clear until the
 		// creator closes. Still sample commands and send fittings as usual.
 		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
-		// A profile normally arrives with the player. A missing profile
-		// must not prevent play indefinitely.
+		// The character read is asynchronous. Leave time for a cold cell
+		// to wake, but still allow play if the read never arrives.
 		const waitingForProfile = software && character.awaitingProfile() &&
-			(firstPlayer === undefined || now - firstPlayer < 5000);
-		if ((pendingFrame && pendingFrame === device) || waitingForProfile || (software && character.open())) {
+			(firstPlayer === undefined || now - firstPlayer < 30_000);
+		// Present the save confirmation before starting the first terrain
+		// pass. On a CPU adapter that pass can block the browser's UI.
+		const closingPreview = previewVisible && !character.open();
+		previewVisible = !!software && character.open();
+		if ((pendingFrame && pendingFrame === device) || waitingForProfile || previewVisible || closingPreview) {
 			commandFrames.update(now, sendCommandFrame);
 			return;
 		}
@@ -1167,9 +1175,19 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		hud.row('Renderer', view.info());
 		hud.row('View', view.view());
 	};
+	// Chromium may withhold animation callbacks while presenting a slow
+	// software frame. Keep the input clock running until the queue drains.
+	let inputTimer = 0;
+	signal.addEventListener('abort', () => clearTimeout(inputTimer), { once: true });
 	const frame = (now: number): void => {
 		rendererAction(() => drawFrame(now));
-		if (!stopped) animationFrame = requestAnimationFrame(frame);
+		if (stopped) return;
+		const drawing = pendingFrame && pendingFrame === activeDevice;
+		if (!document.hidden && activeDevice?.adapterInfo?.isFallbackAdapter && (drawing || character.open())) {
+			inputTimer = window.setTimeout(() => frame(performance.now()), commandFrames.intervalMs);
+		} else {
+			animationFrame = requestAnimationFrame(frame);
+		}
 	};
 	animationFrame = requestAnimationFrame(frame);
 
@@ -1208,11 +1226,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				observeRenderer();
 				avatarsReady = loadAvatars(view);
 				living?.invalidate();
-				if (habitats && params.get('s6k') !== '0') {
-					requestAnimationFrame(() => {
-						requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));
-					});
-				}
+				installMaterials(view);
 			} catch (error) {
 				recover(error);
 				throw error;
