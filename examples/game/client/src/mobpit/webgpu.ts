@@ -156,12 +156,20 @@ function showStatus(message: string): void {
 // WebGPU types aren't in the DOM library used by this client. The configured
 // canvas exposes the actual device that wgpu created, without requesting another.
 type RendererDevice = EventTarget & {
-	adapterInfo?: { isFallbackAdapter?: boolean };
+	adapterInfo?: { isFallbackAdapter?: boolean; vendor?: string; architecture?: string; description?: string };
 	queue: { onSubmittedWorkDone(): Promise<void> };
 	lost: Promise<{ message: string }>;
 	destroy(): void;
 };
 type RendererContext = { getConfiguration?(): { device: RendererDevice } | null; unconfigure(): void };
+// Some Chromium builds report a software implementation by name only.
+function softwareRenderer(device: RendererDevice | undefined) {
+	const info = device?.adapterInfo;
+	return !!info && (info.isFallbackAdapter || /swiftshader|llvmpipe|software/i.test(
+		[info.vendor, info.architecture, info.description].join(' ')
+	));
+}
+
 const inputEvents = new AbortController();
 let activeContext: RendererContext | undefined;
 let activeDevice: RendererDevice | undefined;
@@ -689,7 +697,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			const stage = await view.fittingRoom(canvas, reduceMotion.matches);
 			const ctx = canvas.getContext('webgpu') as RendererContext | null;
 			const device = ctx?.getConfiguration?.()?.device;
-			if (!device?.adapterInfo?.isFallbackAdapter) return stage;
+			if (!device || !softwareRenderer(device)) return stage;
 			return {
 				draw: stage.draw.bind(stage),
 				free: () => stage.free(),
@@ -819,17 +827,14 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const drawFrame = (now: number): void => {
 		companions.pollPad();
 		if (remounting) return;
-		// A cold terrain frame can take longer than character creation on
-		// SwiftShader. Give the preview its own frame before starting terrain.
-		const software = !!activeDevice?.adapterInfo?.isFallbackAdapter;
-		const preparing = software && character.preparing();
 		character.draw(now);
-		if (software) {
+		if (softwareRenderer(activeDevice)) {
+			// The world and preview share one software adapter. Leave it to
+			// the creator until the player saves or dismisses the dialog.
 			if (firstPlayer === undefined && pit.me()) firstPlayer = now;
-			const waiting = firstPlayer === undefined ||
-				(preparing && (character.open() || now - firstPlayer < 5000));
-			const covered = character.open() && pit.arrival.snapshot()?.status === 'playable';
-			if (waiting || covered || pendingFrame === activeDevice) {
+			const waiting = character.awaitingProfile() &&
+				(firstPlayer === undefined || now - firstPlayer < 5000);
+			if (waiting || character.open() || pendingFrame === activeDevice) {
 				// Acknowledgements and actions can arrive between world draws.
 				const owner = pit.me();
 				if (owner) companions.show(playerFields(owner), view.view() === 'first');
@@ -1063,7 +1068,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
 		const device = activeDevice;
-		if (device?.adapterInfo?.isFallbackAdapter) {
+		if (device && softwareRenderer(device)) {
 			pendingFrame = device;
 			const release = () => {
 				if (pendingFrame === device) pendingFrame = undefined;
@@ -1193,7 +1198,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const frame = (now: number): void => {
 		rendererAction(() => drawFrame(now));
 		if (stopped) return;
-		if (!document.hidden && pendingFrame && pendingFrame === activeDevice) {
+		const drawing = pendingFrame && pendingFrame === activeDevice;
+		if (!document.hidden && (drawing || (character.open() && softwareRenderer(activeDevice)))) {
 			inputTimer = window.setTimeout(() => frame(performance.now()), 1000 / 30);
 		} else {
 			animationFrame = requestAnimationFrame(frame);

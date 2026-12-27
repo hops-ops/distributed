@@ -594,8 +594,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	}, { once: true });
 	return {
 		open: () => panel.open,
-		// A failed preview must leave the world and the controls available.
-		preparing: () => auto || (panel.open && (mounting || (!!fitting && !lastDraw))),
+		awaitingProfile: () => auto && (!current || !pit.me()),
 		take(now: number) {
 			if (!saving) return;
 			if (!frames.length) {
