@@ -432,6 +432,61 @@ fn a_wall_between_pet_and_target_stops_a_charge_and_the_splash() {
 }
 
 #[test]
+fn a_follower_steps_out_of_the_owners_feet_and_does_not_cut_through_a_turn() {
+    use distributed_game::collide::Collider;
+    let h = Hunt::new(1);
+    let room = h.room.zone();
+    let mut hall = Colliders::new();
+    // The rolling floor dips below zero, low enough for a cat to slip
+    // underneath a wall built at sea level.
+    for y in [3.60, 5.08] {
+        hall.push_with_base(Collider::aabb([1., y], [8., y + 0.32], 3.), -2.);
+    }
+    let empty = Colliders::new();
+    let field = Field {
+        movement: &room.movement,
+        landscape: &room.landscape,
+        solids: &empty,
+    };
+    let passage = Field {
+        solids: &hall,
+        ..field
+    };
+    for kind in [DOG, CAT, GOAT] {
+        let mut owner = MoveState {
+            x: 4.5,
+            y: 4.5,
+            ..Default::default()
+        };
+        // Both flanks are blocked. A clear spot behind the owner is preferable
+        // to planting all four feet inside the player's boots.
+        let mut pet = Trail::start(&passage, owner, 0., kind);
+        for _ in 0..25 {
+            pet.follow(&passage, owner, 0., 1);
+        }
+        let [dx, dy, _] = pet.pose(owner, 0).offset;
+        assert!(
+            dx < -0.8 && dy.abs() < 0.1,
+            "pet {kind} in passage: {dx}, {dy}"
+        );
+        // The owner backs onto the animal. It should make room again.
+        owner.x += dx;
+        for _ in 0..30 {
+            pet.follow(&passage, owner, 0., 1);
+        }
+        assert!(pet.pose(owner, 0).offset[0] < -0.8);
+        // Turning in place swaps the local notion of left and right.
+        // Take the closer side instead of running through the player.
+        let mut pet = Trail::start(&field, owner, 0., kind);
+        for _ in 0..30 {
+            pet.follow(&field, owner, std::f32::consts::PI, 1);
+            let [dx, dy, _] = pet.pose(owner, 0).offset;
+            assert!(dx.hypot(dy) > 0.78, "pet {kind} cut across the owner");
+        }
+    }
+}
+
+#[test]
 fn a_fast_owner_rounds_a_wall_and_the_pet_uses_the_gap() {
     use distributed_game::collide::Collider;
     let h = Hunt::new(1);
