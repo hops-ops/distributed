@@ -1090,11 +1090,12 @@ impl Ruin {
             let at = built.place(rubble.center);
             let same = |other: [f32; 4]| turn.iter().zip(other).map(|(a, b)| a * b).sum::<f32>();
             // The longer it has been at it, or all of them wake each other, the more
-            // it takes to get anywhere.
+            // it takes to get anywhere. A pebble that is jammed may turn on its spot
+            // for good.
             let much = 1. + (rubble.moving.max(self.calm) / TREMBLES).min(9) as f32;
             let left = |from: V3, turned| {
                 let far = (0..3).map(|k| (at[k] - from[k]).powi(2)).sum::<f32>();
-                far > (much * NUDGE).powi(2) || same(turned).abs() < 1. - much * much * TILT
+                far > (much * NUDGE).powi(2) || much < 2. && same(turned).abs() < 1. - TILT
             };
             rubble.moving += 1;
             let speed: V3 = body.linvel().into();
