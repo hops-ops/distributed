@@ -394,8 +394,10 @@ impl Ruin {
 
     // Moving stones have joints and can leave the bounds of their original
     // wall. Only standing sections have stable room-space strip bounds.
+    // Light goes through glass, so that it is not among them.
     pub fn surfaces(&self) -> impl Iterator<Item = &clip::Surface> {
-        self.parts.iter().filter_map(|p| p.surface.as_ref())
+        let solid = self.parts.iter().filter(|p| p.places[0].0 != CLEAR);
+        solid.filter_map(|p| p.surface.as_ref())
     }
 
     /// Draw some of what stands anew where it changed, or where the `eye`, in the
@@ -433,7 +435,7 @@ impl Ruin {
             for &place in &part.places {
                 skin.add_part(&self.plan, &self.beside, &self.standing, place, self.far);
             }
-            let clear = part.places.iter().all(|p| p.0 == CLEAR);
+            let clear = part.places[0].0 == CLEAR;
             part.surface = put(gpu, parent, looks, clear, skin, &[])?
                 .map(|node| clip::Surface::mounted(gpu, node))
                 .transpose()?;
