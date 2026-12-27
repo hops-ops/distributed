@@ -247,6 +247,58 @@ mod tests {
     }
 
     #[test]
+    fn blades_stand_closer_where_the_lawn_of_a_house_is() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 1,
+            y: 2,
+        };
+        let bed = terrain(&ctx);
+        let layout = pit_room(&ctx);
+        let sites = Sites::new(&ctx, &layout, &bed);
+        let settlement = crate::architecture::settlement_plan(&ctx, &layout, &bed, &sites, false);
+        let fields = FieldPlan::survey(&ctx, &layout, &bed, &sites, &settlement.roads, None);
+        let coast = drainage::coast(ctx.seed, (ctx.x, ctx.y));
+        let survey = Survey::new(&ctx, &layout, &bed, &settlement, &sites, &fields, &coast);
+        let [min, max] = survey.lawn.expect("a house stands here");
+        for tile in &survey.tiles {
+            let index = usize::from(tile.index);
+            let middle = [index % TILES, index / TILES].map(|v| (v as f32 + 0.5) * WIDTH - HALF);
+            let apart = (0..2).map(|k| (min[k] - middle[k]).max(middle[k] - max[k]));
+            assert_eq!(tile.lawn, apart.fold(f32::MIN, f32::max) < WIDTH / 2.);
+        }
+        assert!(survey.tiles.iter().any(|tile| tile.lawn));
+        assert!(survey.tiles.iter().any(|tile| !tile.lawn));
+    }
+
+    /// Worn earth lies where something stands: no blade grows there, and what
+    /// lies in the open is no part of it.
+    #[test]
+    fn the_ground_is_worn_only_where_no_grass_grows() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -1,
+            y: 2,
+        };
+        let bed = terrain(&ctx);
+        let layout = pit_room(&ctx);
+        let sites = Sites::new(&ctx, &layout, &bed);
+        let settlement = crate::architecture::settlement_plan(&ctx, &layout, &bed, &sites, false);
+        let clear = Clearings::new(&layout, &settlement.roads, &sites);
+        let garden = sites.garden.expect("a garden");
+        assert!(clear.taken(garden.center));
+        let side = 2 * HALF as usize;
+        let open = (0..side * side)
+            .map(|i| [i % side, i / side].map(|v| v as f32 + 0.5 - HALF))
+            .filter(|&p| {
+                let cover = clear.cover(p, |_| false);
+                assert!(!clear.taken(p) || cover == 0., "{p:?}");
+                cover == 1.
+            });
+        assert!(open.count() > 100);
+    }
+
+    #[test]
     fn surveyed_blades_follow_land_around_paving_holes_and_rivers() {
         for (x, y) in [(2, -7), (-9, 3), (4, -4), (6, 8), (10, -7)] {
             let ctx = PitRoomContext {

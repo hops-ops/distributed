@@ -82,6 +82,7 @@ impl Building {
             // The old wall stands in the grass.
             Self::Wall => Vec::new(),
             Self::House => house::COVERS.to_vec(),
+            Self::Castle => castle::covers(),
             _ => vec![[[0.; 2], self.size()]],
         }
     }

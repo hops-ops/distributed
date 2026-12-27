@@ -31,7 +31,9 @@ pub(super) struct Foundry {
     plume: Object3D,
     sparks: Vec<Object3D>,
     smoke: Vec<Object3D>,
-    lamp: Object3D,
+    root: Object3D,
+    /// The light of the fire that burns brightest.
+    pub(super) lamp: fire::Beacon,
     thermal: Vec<Arc<Material>>,
     seed: u32,
     stage: u8,
@@ -415,13 +417,6 @@ impl Foundry {
                 3,
             )?);
         }
-        let lamp = gpu.scene_mut().insert(NodeKind::Light(Light::Point {
-            color: palette(0xffa33c),
-            intensity: 0.,
-            distance: 3.5,
-            decay: 2.,
-        }));
-        gpu.scene_mut().add(root, lamp).map_err(|e| e.to_string())?;
         let mut foundry = Self {
             foundation,
             crucible,
@@ -437,7 +432,12 @@ impl Foundry {
             plume,
             sparks,
             smoke,
-            lamp,
+            root,
+            lamp: fire::Beacon {
+                at: [0.; 3],
+                tint: Color::BLACK,
+                power: 0.,
+            },
             thermal,
             seed,
             stage: u8::MAX,
@@ -753,35 +753,30 @@ impl Foundry {
             )?;
         }
 
-        let lamp = gpu
-            .scene_mut()
-            .get_mut(self.lamp)
-            .map_err(|e| e.to_string())?;
-        let (position, color, intensity) = if launching {
-            (rocket, palette(0xffa74e), if t < 3.5 { 4. } else { 0. })
+        let (position, tint, power) = if launching {
+            (rocket, palette(0xffa74e), if t < 3.5 { 0.4 } else { 0. })
         } else if welding_active {
-            (contact, palette(0xb9e9ff), 1.6 * flicker)
+            (contact, palette(0xb9e9ff), 0.16 * flicker)
         } else if flowing {
             (
                 stream_end,
                 palette(0xffba56),
-                (0.4 + cast.flow * 1.8) * flicker,
+                (0.04 + cast.flow * 0.18) * flicker,
             )
         } else {
             (
                 vector(FURNACE_MOUTH),
                 palette(0xff9b36),
-                if active { 0.36 + 1.8 * self.heat } else { 0. },
+                if active { 0.036 + 0.18 * self.heat } else { 0. },
             )
         };
-        lamp.position = position;
-        lamp.visible = intensity > 0.;
-        lamp.kind = NodeKind::Light(Light::Point {
-            color,
-            intensity,
-            distance: 4.4,
-            decay: 2.,
-        });
+        let root = gpu.scene().get(self.root).map_err(|e| e.to_string())?;
+        let at = root.position + root.quaternion * position;
+        self.lamp = fire::Beacon {
+            at: at.as_vec3().to_array(),
+            tint,
+            power,
+        };
         Ok(())
     }
 }

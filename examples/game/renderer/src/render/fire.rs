@@ -295,12 +295,15 @@ impl Flames {
         self.light_sources.extend_from_slice(&wildfire.lights);
         let power = (state.light * 0.75 + state.power * 0.7) * self.fuel.radiance;
         for room in rooms.values() {
+            let forge = room.foundry.as_ref().map(|foundry| &foundry.lamp);
+            let forge = forge.filter(|lamp| lamp.power > 0.);
             let root = gpu
                 .scene()
                 .get(room.root)
                 .map_err(|e| e.to_string())?
                 .position;
-            for (i, beacon) in room.beacons.iter().chain(&room.city_lights).enumerate() {
+            let steady = room.beacons.iter().chain(&room.city_lights).chain(forge);
+            for (i, beacon) in steady.enumerate() {
                 let [x, up, z] = beacon.at.map(f64::from);
                 let at = root + Vector3::new(x, up, -z);
                 self.light_sources.push(Emitter {

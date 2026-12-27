@@ -8,6 +8,7 @@ use distributed_game_three::wgpu;
 use distributed_game_world::architecture::Surface;
 use distributed_game_world::masonry::daylight;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
+use game_sim::mobpit::meadow::Clearings;
 
 const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<crate::region::Swatches>()
@@ -90,6 +91,7 @@ pub(super) struct Environment {
     verge_seed: u32,
     verge_generation: u32,
     deposits: deposits::Deposits,
+    pub shade: shade::Shade,
     sky: Object3D,
     mountains: mountains::Mountains,
     pub rain: rain::Rain,
@@ -276,7 +278,7 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
         let bank = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             distributed_game_world::grass::CANOPY,
             water::SHORE_SHADER,
@@ -284,6 +286,7 @@ impl Environment {
             include_str!("grass/verge.wgsl"),
             include_str!("stone.wgsl"),
             include_str!("soil.wgsl"),
+            include_str!("sunlight.wgsl"),
             include_str!("vista.wgsl")
         );
         let gravel = gpu
@@ -302,8 +305,9 @@ impl Environment {
         armor.properties.side = Side::Double;
         let gait = include_str!("gait.wgsl");
         let shader = format!(
-            "{}\n{gait}\n{}",
+            "{}\n{}\n{gait}\n{}",
             include_str!("climate.wgsl"),
+            include_str!("sunlight.wgsl"),
             include_str!("armor.wgsl")
         );
         let depth =
@@ -403,6 +407,7 @@ impl Environment {
         light.shadow.radius = 1.6;
         light.shadow.far = 160.;
         light.position = Vector3::new(-53., 58., -36.);
+        let shade = shade::Shade::new(gpu)?;
         Ok(Self {
             actors: HashMap::new(),
             foundry_fx,
@@ -459,6 +464,7 @@ impl Environment {
             magma,
             finishes,
             synth6k,
+            shade,
             hearth: Hearth::default(),
             weather: 3,
             air: Atmosphere::default(),
@@ -823,8 +829,9 @@ impl Environment {
         let slot = address.slot();
         if self.verge_rooms[slot] != Some(address) {
             let trodden = crate::habitat::trodden(ctx);
+            let clear = Clearings::new(&room.layout, &plan.roads, &room.living.sites);
             let page = verge_page(address, self.verge_generation, |point| {
-                plan.roads.covers(point) || trodden(point)
+                plan.roads.covers(point) || trodden(point) || clear.taken(point)
             });
             let bytes = if page[ROAD_HEADER - 4..ROAD_HEADER] == [0; 4] {
                 &page[..ROAD_HEADER]

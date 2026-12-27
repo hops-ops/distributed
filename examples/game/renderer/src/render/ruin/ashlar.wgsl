@@ -91,9 +91,16 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     let dirt=soot(c);
     let crust=mix(vec3(.105,.100,.088),vec3(.200,.195,.170),lump.y);
     color=mix(color,color*.35+.55*crust,.78*dirt*(.55+.45*dent.y)*old);
-    let grown=lichen(c,q,.12+.70*smoothstep(.36,.72,.6*broad.y+.4*r.y+.30*c.up));
+    // High up, algae hang down black where the rain does.
+    let hangs=curtain(c)*old;
+    color=mix(color,crust*(.42+.50*dent.y),.80*hangs*(.60+.40*lump.x));
+    let much=.12+.70*smoothstep(.36,.72,.6*broad.y+.4*r.y+.30*c.up);
+    let grown=lichen(c,q,much);
     color=mix(color,grown.rgb,grown.a);
-    relief+=.0009*grown.a;
+    // Old crusts of it are as large as a hand.
+    let crusts=lichen(c,.45*q.zxy,.55*much+.22*hangs);
+    color=mix(color,1.10*crusts.rgb,.75*crusts.a);
+    relief+=.0009*max(grown.a,crusts.a);
 
     // Thin joints of lime, washed out here and there.
     let lime=mix(vec3(.120,.110,.092),vec3(.440,.410,.345),smoothstep(.38,.70,broad.z+.3*(dent.x-.5)));
@@ -104,5 +111,6 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     core*=(.78+.44*sand.x)*(.85+.30*dent.x);
     color=mix(color,core,.92*c.fresh);
     relief+=c.fresh*(.016*lump.x+.006*dent.x+.001*sand.y);
-    return Finish(color,relief,vec3(0.),mix(.92,.88,f32(kind==1)),0.);
+    // None was set quite like the next, so each has a light of its own.
+    return Finish(color,relief,(r.xyz-.5)*mix(.16,.05,f32(carved)),mix(.92,.88,f32(kind==1)),0.);
 }

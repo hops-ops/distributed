@@ -204,9 +204,6 @@ fn sward(p:vec2<f32>)->f32{
     }
     return top;
 }
-fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
-    return select(screened(i,indoors(s.position))*color,dazzle*color,light_type(i)==0.);
-}
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let p=s.uv1*40.;
     let pixel=max(length(dpdx(p)),length(dpdy(p)));

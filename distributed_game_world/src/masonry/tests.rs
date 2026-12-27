@@ -731,3 +731,25 @@ fn a_charge_breaks_panes_where_stones_stand() {
     // Nothing holds on to anything.
     assert_eq!(after(0.3).0, 0);
 }
+
+/// Grass grows up to its walls, but not through its yard.
+#[test]
+fn the_castle_stands_where_nothing_grows() {
+    let covers = Building::Castle.covers();
+    let plan = Building::Castle.plan(7, Frame::level([0.; 3]));
+    for seat in &plan.seats {
+        let [lo, hi] = plan.box_of(seat);
+        let [x, y] = [0, 1].map(|k| 0.5 * (lo[k] + hi[k]));
+        // Only its foundations, and not the heap outside of the breach, which
+        // lies in the grass.
+        if lo[2] > 0.5 * Building::Castle.depth() || x > castle::SIZE[0] - 1.9 {
+            continue;
+        }
+        assert!(
+            covers
+                .iter()
+                .any(|[from, to]| from[0] <= x && x <= to[0] && from[1] <= y && y <= to[1]),
+            "{x} {y}"
+        );
+    }
+}
