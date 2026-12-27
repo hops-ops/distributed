@@ -738,6 +738,18 @@ mod tests {
     }
 
     #[test]
+    fn crops_go_where_something_buries_them() {
+        let (.., mut plan) = fixture(3, 4, Some("rootBed"));
+        let count = |plan: &FieldPlan| plan.parcels.iter().map(|p| p.roots.len()).sum::<usize>();
+        let all = count(&plan);
+        let middle = plan.parcels[0].center[0];
+        let free = |r: &Root| r.position[0] > middle;
+        plan.retain(free);
+        assert!((1..all).contains(&count(&plan)));
+        assert!(plan.parcels.iter().flat_map(|p| &p.roots).all(free));
+    }
+
+    #[test]
     fn real_room_parcels_preserve_terrain_routes_sites_and_seasonal_budget() {
         for (x, y, id) in [
             (3, 4, "rootBed"),
