@@ -59,6 +59,25 @@ fn stucco(c:Cut)->Finish{
     }
     return look;
 }
+// Iron that is painted black every ten years. It rusts first where two pieces
+// meet and rain stands, in pinholes that run out below.
+fn railing(c:Cut)->Finish{
+    let q=c.own;
+    let slow=grains(q,.31);
+    let brush=detail(c,q*vec3(.15,1.,1.),.0028);
+    let hole=strewn(q,.021);
+    let rim=exp(-max(c.edge,0.)/.0030);
+    let weak=.5*slow.x+.3*slow.y+.10*rim+.10*(1.-c.inside);
+    let near=fine(c,.006);
+    let pin=(1.-smoothstep(.3,1.,hole.x/(.0045*hole.y+.0004)))*smoothstep(.46,.62,weak)*near;
+    let run=detail(c,vec3(q.x*.10,q.yz),.0032).x;
+    let rust=clamp(pin+.55*smoothstep(.62,.78,weak+.16*(run-.5)),0.,1.);
+    var color=vec3(.020,.021,.023)*(.85+.30*brush.x)+vec3(.012)*smoothstep(.4,.8,slow.z);
+    color=mix(color,mix(vec3(.060,.029,.017),vec3(.150,.066,.030),run),.75*rust);
+    color=mix(color,vec3(.330,.330,.335),.8*c.fresh);
+    let relief=.00014*brush.y*near-.0005*pin+.0004*slow.y*near+eased(c,.0016);
+    return Finish(color,relief,vec3(0.),mix(.36+.14*slow.x,.9,rust),0.);
+}
 // Copper turns brown, and green where rain runs. Brass (1) has been gilded.
 fn copper(c:Cut)->Finish{
     let q=c.own;
@@ -77,15 +96,9 @@ fn copper(c:Cut)->Finish{
     let color=mix(brown,patina,green)*(1.-.25*soot(c));
     return Finish(color,.0012*spot.x*fine(c,.02)+.0002*dust.y,vec3(0.),mix(.45,.86,green),.75*(1.-green));
 }
-// Cloth that hangs in folds: how much a place on it stands out (0 to 1).
+// The dyes of `woven`, and how much a place on cloth in folds stands out (0 to 1).
 const DYES=array<vec3<f32>,3>(vec3(.335,.058,.044),vec3(.640,.560,.425),vec3(.060,.088,.165));
 fn fold(x:f32,own:f32)->f32{return .5+.5*cos(x*88.+1.6*sin(x*23.+own*40.));}
-fn drapery(c:Cut)->Finish{
-    let out=fold(select(c.on.y,c.on.x,c.rise.y>.5),c.tone);
-    let thread=detail(c,c.own,.0016);
-    let color=DYES[min(c.paint&3,2)]*(.38+.62*out)*(.86+.28*thread.x);
-    return Finish(color,.016*out*fine(c,.03)+.0002*thread.y,vec3(0.),.96,0.);
-}
 // A window with its frame, its bars and its panes, and what one sees of the room
 // behind it: `q.z` is how far its arch rises.
 fn window(c:Cut)->Finish{
@@ -142,7 +155,14 @@ fn window(c:Cut)->Finish{
     var inside=paper*day;
     let lit=evening()*home;
     let lamp=hit-vec3(0.,2.1,1.7);
-    var light=paper*LAMP*.55/(.35+dot(lamp,lamp));
+    // Each room has a light of its own: a bright one, or a small one in a corner.
+    let burns=mix(vec3(1.05,.70,.40),vec3(.98,.88,.72),key.z)*(.55+1.5*key.x*key.x);
+    var light=paper*burns*2.1/(.30+dot(lamp,lamp));
+    // Its shade, and the ceiling over it.
+    let shade=vec3(0.,2.0,1.7)-start;
+    let off=shade-way*max(dot(shade,way)/dot(way,way),0.);
+    let bulb=(1.-smoothstep(.13,.16+c.pixel,length(off*vec3(1.,1.4,1.))))*step(shade.z/way.z,far);
+    light=mix(light,burns*2.6,bulb);
     // Curtains, drawn back more or less, as `curtains` there.
     let hangs=on.x+aside.x*7.;
     let open=half.x*(.25+.75*fract(own*7.));
@@ -150,7 +170,7 @@ fn window(c:Cut)->Finish{
     let drawn=f32(!shop && half.x<.8)*clamp((abs(hangs)-open)/c.pixel+.5,0.,1.);
     let cloth=DYES[min(i32(own*3.),2)];
     inside=mix(inside,cloth*(.12+.18*folds),drawn);
-    light=mix(light,cloth*LAMP*.18*(.5+.5*folds),drawn);
+    light=mix(light,cloth*burns*.62*(.45+.55*folds),drawn);
     // The bars throw a shadow on what is right behind them, and dirt lies in the
     // corners of the panes.
     let gap=min(min(to.x-post.x,to.y-post.y),edge-.055);

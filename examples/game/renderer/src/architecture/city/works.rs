@@ -29,7 +29,8 @@ pub(super) mod of {
     pub const BOARD: Of = Of::new(Pine, 4);
     pub const STONE: Of = Of::new(Limestone, 3);
     pub const GRANITE: Of = Of::new(Granite, 0);
-    pub const IRON: Of = Of::new(Iron, 0);
+    /// Cast iron under black paint.
+    pub const IRON: Of = Of::new(Iron, 3);
     pub const PLASTER: Of = Of::new(Plasterboard, 1);
     pub const BRICK: Of = Of::new(Brick, 0);
     pub const SLATE: Of = Of::new(Slate, 0);
@@ -38,6 +39,10 @@ pub(super) mod of {
     pub const PANE: Of = Of::new(Glass, 2);
     /// White glass before a flame.
     pub const LAMP: Of = Of::new(Glass, 1);
+    /// Paper over hoops, with a flame in it.
+    pub const PAPER: Of = Of::new(Glass, 3);
+    /// How a lamp lights the air around it.
+    pub const GLOW: Of = Of::new(Glass, 4);
     /// Bricks and lime, as a wall is inside.
     pub const CORE: Of = Of::new(Concrete, 1);
     pub const BRICKWORK: Of = Of(17, 0);
@@ -54,11 +59,6 @@ pub(super) mod of {
     /// Red, undyed or blue, from 1 on.
     pub const fn cloth(paint: u8) -> Of {
         Of::new(Glasswool, paint)
-    }
-
-    /// The same dyes, from 0 on, in folds.
-    pub const fn curtain(dye: u8) -> Of {
-        Of(23, dye)
     }
 
     pub const fn painted(paint: u8) -> Of {
@@ -84,13 +84,28 @@ pub(super) const fn worse(grade: u8) -> u8 {
     grade << 4
 }
 
+/// Where the places on a card that turns to the eye begin, far off any pane.
+const CARD: f32 = 1000.;
 /// A half extent that no edge of a face comes near.
 const FAR: f32 = 50.;
+
+/// What shines into a street in the evening: a lamp, or a window of a lit room.
+#[derive(Clone, Copy)]
+pub(crate) struct Lamp {
+    pub at: Point,
+    /// Away from the wall that it is on, or nowhere if light gets out all around.
+    pub out: [f32; 2],
+    /// Half of its width and of its height.
+    pub half: [f32; 2],
+    /// How much light it sends out, 1 for a square metre of white wall by day.
+    pub power: f32,
+}
 
 #[derive(Default)]
 pub(crate) struct Works {
     pub solid: Skin,
     pub panes: Skin,
+    pub lamps: Vec<Lamp>,
     /// Between the walls of the house that is built now: x, y, x, y, and where
     /// its roof is.
     pub(super) hall: [f32; 5],
@@ -138,6 +153,16 @@ impl Works {
         let [x0, z0, x1, z1, top] = self.hall;
         let inside = (x0..x1).contains(&x) && (z0..z1).contains(&z) && (0. ..top).contains(&y);
         inside.then(|| if self.is_lit(y) { -2. } else { -1. })
+    }
+
+    /// A flame behind glass or paper, and the air that it lights this far around.
+    /// All corners of that card lie in the lamp: `glazing.wgsl` turns it to the eye.
+    pub(super) fn flame(&mut self, lamp: Lamp, wide: f32) {
+        let card = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]]
+            .map(|[u, v]| (lamp.at, [CARD + u * wide, CARD + v * wide, 0.]));
+        let own = tone(lamp.at);
+        self.face(of::GLOW, &card, [0., 1., 0.], (2, [wide; 2]), (own, 0.));
+        self.lamps.push(lamp);
     }
 
     /// A flat face with its corners in order. `across` is which side of its piece

@@ -84,6 +84,20 @@ impl Shop<'_> {
     /// An iron lantern with glass around its flame.
     pub(super) fn lantern(&mut self, [x, y, z]: Point, k: f32) {
         self.block([x, y, z], [0.2 * k, 0.28 * k, 0.2 * k], of::LAMP);
+        let hood = [
+            [0., 0.185],
+            [0.02, 0.185],
+            [0.12, 0.07],
+            [0.17, 0.07],
+            [0.2, 0.02],
+        ]
+        .map(|[h, r]| [h * k, r * k]);
+        let top = [x, y + 0.28 * k, z];
+        if !self.state.near() {
+            self.turn(top, &[hood[0], hood[4]], 4, of::IRON);
+            return;
+        }
+        self.turn(top, &hood, 6, of::IRON);
         self.block(
             [x, y - 0.03 * k, z],
             [0.25 * k, 0.03 * k, 0.25 * k],
@@ -93,19 +107,6 @@ impl Shop<'_> {
             let at = [x + 0.106 * k * u, y, z + 0.106 * k * v];
             self.block(at, [0.02 * k, 0.28 * k, 0.02 * k], of::IRON);
         }
-        let hood = [
-            [0., 0.185],
-            [0.02, 0.185],
-            [0.12, 0.07],
-            [0.17, 0.07],
-            [0.2, 0.02],
-        ];
-        self.turn(
-            [x, y + 0.28 * k, z],
-            &hood.map(|[h, r]| [h * k, r * k]),
-            8,
-            of::IRON,
-        );
     }
 
     /// The stretch of a downpipe on one storey, a hand before the wall.

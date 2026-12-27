@@ -1,7 +1,10 @@
 //! Street-side joinery, roof silhouettes and the wreckage of a fallen bay.
 use super::*;
 use distributed_game_world::architecture::trees::{self, Plant};
-use std::f32::consts::{FRAC_PI_4, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+
+/// The light of a flame behind glass.
+const FLAME: f32 = 4.;
 
 /// Draw one slab in an intact block. After a blast, merge the untouched
 /// cells on each row so the street cannot bridge an excavated triangle.
@@ -95,47 +98,60 @@ impl Shop<'_> {
     }
 
     pub(super) fn door(&mut self, front: bool, z: f32, top: f32, hall: bool) {
-        let of = if hall {
-            of::ASHLAR
+        let [of, cap] = if hall {
+            [of::ASHLAR, of::STONE]
         } else {
-            of::painted(self.paint)
+            [of::painted(self.paint); 2]
         };
         for side in [-1., 1.] {
             let u = side * (DOOR + 0.082);
             self.block([u, 0., z + 0.08], [0.177, 2.7, 0.52], of);
             self.block([u, 0., z + 0.06], [0.25, 0.32, 0.59], of::GRANITE);
-            self.block([u, 2.36, z + 0.057], [0.27, 0.21, 0.59], of::BOARD);
-            if self.state.near() {
+            self.block([u, 2.36, z + 0.057], [0.27, 0.21, 0.59], cap);
+            if !self.state.skyline() {
                 self.lantern([u, 1.82, z - 0.267], 0.87);
+                let lamp = self.lamp([u, 1.94, z - 0.267], [0.09, 0.12], FLAME);
+                self.works.flame(lamp, 1.1);
+            }
+            if self.state.near() {
                 self.lantern([u, 1.83, z + 0.43], 0.79);
             }
         }
         self.block([0., 2.57, z + 0.04], [2. * DOOR + 0.55, 0.21, 0.62], of);
-        self.block(
-            [0., 2.775, z - 0.073],
-            [2. * DOOR + 0.71, 0.066, 0.46],
-            of::BOARD,
-        );
+        self.block([0., 2.775, z - 0.073], [2. * DOOR + 0.71, 0.066, 0.46], cap);
         if !front {
             return;
         }
         if hall {
             let h = (top + 2.78) * 0.5;
-            self.block([0., h - 0.945, z], [1.96, 1.89, 0.26], of::COPPER);
-            // A brass compass over the hall doors, repeated in the runner.
-            let at = |r: f32, t: f32| [r * t.cos(), h + r * t.sin(), z - 0.145];
+            // A gilt compass on a painted board, repeated in the runner. Each of its
+            // points has a ridge.
+            let paint = of::painted(3);
+            self.block([0., h - 0.945, z], [1.96, 1.89, 0.2], paint);
+            for (wide, out, of) in [(0.1, 0.32, paint), (0.024, 0.23, of::BRASS)] {
+                let (half, low) = (0.98 - 0.5 * wide, h - 0.945);
+                let half = if of == paint { half } else { 0.88 };
+                for sign in [-1., 1.] {
+                    self.block([sign * half, low, z], [wide, 1.89, out], of);
+                    let rail = h + sign * (half - 0.035) - 0.5 * wide;
+                    self.block([0., rail, z], [2. * half, wide, out], of);
+                }
+            }
             for i in 0..8 {
-                let a = i as f32 * FRAC_PI_4;
-                self.panel(
-                    [
-                        at(0., a),
-                        at(0.28, a + 0.393),
-                        at(if i % 2 == 0 { 0.87 } else { 0.58 }, a),
-                        at(0.28, a - 0.393),
-                    ],
-                    GOLD,
-                    Surface::Crystal,
-                );
+                let ridge = i as f32 * FRAC_PI_4;
+                let long = if i % 2 == 0 { 0.74 } else { 0.47 };
+                for side in [-1., 1.] {
+                    let valley = ridge + side * 0.5 * FRAC_PI_4;
+                    let ends = [(0., 0., 0.17), (long, ridge, 0.104), (0.2, valley, 0.104)];
+                    let corners = ends.map(|(r, t, out): (f32, f32, f32)| {
+                        let q = [r * t.cos(), r * t.sin(), 0.];
+                        (self.point([q[0], h + q[1], z - out]), q)
+                    });
+                    let (s, c) = (ridge + side * FRAC_PI_2).sin_cos();
+                    let normal = self.way([0.54 * c, 0.54 * s, -0.84]);
+                    self.works
+                        .face(of::BRASS, &corners, normal, (2, [50.; 2]), (self.tone, 0.));
+                }
             }
         } else {
             // A swinging double-sided trade sign with two short chains.
@@ -209,36 +225,54 @@ impl Shop<'_> {
             [length + 0.05, 0.051, 0.263],
             of::BOARD,
         );
-        for i in 0..19 {
-            let key = grid::hash32(self.b.key ^ i);
-            let u = x + length * (grid::unit(key) - 0.5);
-            let t = i as f32 * 2.4;
-            let y = h + 0.03 + 0.26 * grid::unit(grid::hash32(key));
-            let v = z - 0.15;
-            let tip = [u + 0.132 * t.sin(), y, v - 0.143 * t.cos()];
-            self.panel(
-                [
-                    [u - 0.06, h, v],
-                    [u - 0.079, (h + y) * 0.5, v - 0.07],
-                    tip,
-                    [u + 0.04, h, v],
-                ],
-                tint([0.143, 0.253, 0.052], 0.45 + grid::unit(key)),
-                Surface::Foliage,
-            );
-            if i % 3 == 0 {
-                self.m.lathe_as(
-                    self.point(tip),
-                    &[
-                        (-0.042, 0.029, self.dye),
-                        (0.023, 0.073, self.dye),
-                        (0.059, 0.032, GOLD),
-                    ],
-                    5,
-                    0.,
-                    0.,
-                    Surface::Fabric,
-                );
+        // Geraniums: round leaves with a notch where their stalk is, and over them
+        // heads of small flowers.
+        let mut key = self.b.key;
+        let mut draw = || {
+            key = grid::hash32(key.wrapping_add(1));
+            grid::unit(key)
+        };
+        let blossoms = [[0.56, 0.016, 0.022], [0.62, 0.11, 0.24], [0.66, 0.60, 0.55]];
+        let blossom = blossoms[self.b.key as usize % 3];
+        let v = z - 0.15;
+        let earth = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]]
+            .map(|[i, j]| [x + 0.49 * length * i, h + 0.013, v + 0.1 * j]);
+        self.panel(earth, [0.030, 0.021, 0.014], Surface::Rock);
+        // Each plant is a cushion of leaves.
+        let plants = (length / 0.2) as u32;
+        for i in 0..plants * 17 {
+            let head = i % 17 < 2;
+            let plant = x + length * ((i / 17) as f32 + 0.5 - 0.5 * plants as f32) / plants as f32;
+            let (s, c) = (TAU * draw()).sin_cos();
+            let out = if head { 0.5 } else { 1. } * draw().sqrt();
+            let up = 0.05 + 0.15 * (1. - out * out).sqrt() + if head { 0.09 } else { 0. };
+            let u = plant + 0.14 * out * s;
+            let at = [u, h + up * (0.75 + 0.5 * draw()), v - 0.15 * out * c];
+            if !head {
+                let green = tint([0.085, 0.185, 0.045], 0.45 + 0.75 * up / 0.2 + 0.3 * draw());
+                let way = [1.1 * out * s, 1., -1.1 * out * c - 0.25];
+                let disc = round(at, way, 0.030 + 0.020 * draw(), 0.35);
+                self.panel(disc, green, Surface::Foliage);
+                continue;
+            }
+            let turn = TAU * draw();
+            let foot = [u, h, v];
+            let wide = |p: Point, k: f32| [p[0] + k, p[1], p[2]];
+            let stalk = [
+                wide(foot, -0.003),
+                wide(at, -0.003),
+                wide(at, 0.003),
+                wide(foot, 0.003),
+            ];
+            self.panel(stalk, [0.12, 0.17, 0.06], Surface::Foliage);
+            for k in 0..8 {
+                let high = 1. - 1.3 * (k as f32 + 0.5) / 8.;
+                let (s, c) = (k as f32 * 2.4 + turn).sin_cos();
+                let level = (1. - high * high).sqrt();
+                let way = [level * s, high, level * c];
+                let at = std::array::from_fn(|k| at[k] + 0.036 * way[k]);
+                let dye = tint(blossom, 0.75 + 0.5 * draw());
+                self.panel(round(at, way, 0.025, 0.7), dye, Surface::Fabric);
             }
         }
     }
@@ -519,9 +553,43 @@ impl Shop<'_> {
     }
 }
 
+/// A leaf or a flower that looks along `way`. Its first corner is this much of its
+/// radius from its middle.
+fn round(at: Point, way: Point, r: f32, notch: f32) -> [Point; 7] {
+    let long = way.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let [x, y, z] = way.map(|v| v / long);
+    // Two ways across it, with no case where one is missing.
+    let k = 1. / (1. + y.abs());
+    let sign = y.signum();
+    let (a, b) = (
+        [1. - x * x * k, -sign * x, -x * z * k],
+        [-x * z * k, -sign * z, 1. - z * z * k],
+    );
+    std::array::from_fn(|i| {
+        let (s, c) = (i as f32 * TAU / 7.).sin_cos();
+        let r = if i == 0 { r * notch } else { r };
+        std::array::from_fn(|k| at[k] + r * (c * a[k] + s * b[k]))
+    })
+}
+
+/// Where the lamps of the street are that still stand.
+pub(crate) fn lights(damage: &Damage) -> impl Iterator<Item = Point> + '_ {
+    use game_sim::mobpit::street::{Fitting, FITTINGS};
+    let still = |&(i, (kind, ..)): &(usize, (Fitting, f32, f32, f32, f32))| {
+        matches!(kind, Fitting::Light) && damage.fallen(i).is_none()
+    };
+    let fittings = FITTINGS.into_iter().enumerate().filter(still);
+    fittings.map(|(_, (_, x, z, ..))| [x - 0.87 * x.signum(), 3.27, z])
+}
+
 /// Suspend lamps and festival bunting between opposite street fronts.
 /// Find the actual walls, since some lots face a perpendicular street.
-pub(super) fn garlands(m: &mut Architecture, buildings: &[Building], damage: &Damage) {
+pub(super) fn garlands(
+    m: &mut Architecture,
+    works: &mut Works,
+    buildings: &[Building],
+    state: &State,
+) {
     for cross in [false, true] {
         for lane in [-8., 8.] {
             let axes = |[x, z]: [f32; 2]| if cross { [z, x] } else { [x, z] };
@@ -549,7 +617,7 @@ pub(super) fn garlands(m: &mut Architecture, buildings: &[Building], damage: &Da
                 [x, 5.9 - 5.6 * t * (1. - t), z]
             };
             // A cable loosens only when one of its attachment points goes.
-            if !damage.bytes().is_empty()
+            if !state.damage.bytes().is_empty()
                 && [0., 1.].iter().any(|&t| {
                     let [x, y, z] = point(t);
                     !buildings.iter().any(|&b| {
@@ -566,7 +634,7 @@ pub(super) fn garlands(m: &mut Architecture, buildings: &[Building], damage: &Da
                                 && u <= p.x1 + 0.01
                                 && v >= p.y0 - 0.01
                                 && v <= p.y1 + 0.01
-                                && damage.stands(p.member)
+                                && state.damage.stands(p.member)
                             {
                                 anchored = true;
                             }
@@ -583,19 +651,26 @@ pub(super) fn garlands(m: &mut Architecture, buildings: &[Building], damage: &Da
                 let q = point(t + 0.0625);
                 m.limb_as(p, q, [0.024; 2], INK, 4, Surface::Timber);
                 if i % 4 == 2 {
-                    m.lathe_as(
-                        p,
-                        &[
-                            (-0.52, 0.08, GOLD),
-                            (-0.4, 0.17, LAMP),
-                            (-0.16, 0.17, LAMP),
-                            (0., 0.048, GOLD),
-                        ],
-                        6,
-                        0.,
-                        0.,
-                        Surface::Crystal,
-                    );
+                    // A paper lantern: hoops of bamboo between two rings.
+                    let [x, h, z] = p;
+                    let (rows, sides) = if state.near() { (8, 14) } else { (4, 6) };
+                    let ball = |k| {
+                        let t = k as f32 / rows as f32;
+                        [0.36 * t, 0.07 + 0.13 * (4. * t * (1. - t)).sqrt()]
+                    };
+                    let ball: Vec<_> = (0..=rows).map(ball).collect();
+                    works.turned([x, h - 0.46, z], &ball, sides, of::PAPER);
+                    let rings = if state.near() { 2 } else { 0 };
+                    for low in [h - 0.485, h - 0.105].into_iter().take(rings) {
+                        works.turned([x, low, z], &[[0., 0.075], [0.03, 0.075]], 6, of::IRON);
+                    }
+                    let lamp = Lamp {
+                        at: [x, h - 0.28, z],
+                        out: [0.; 2],
+                        half: [0.18, 0.17],
+                        power: 2. * FLAME,
+                    };
+                    works.flame(lamp, 1.5);
                 } else {
                     let mut low = point(t + 0.028);
                     low[1] -= 0.42;

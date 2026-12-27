@@ -71,8 +71,8 @@ fn across(ray:vec3<f32>)->vec3<f32>{
     let top=.42+.35*house.x;
     let day=.06+.55*climate.sun.w;
     let wall=mix(vec3(.260,.170,.125),vec3(.400,.350,.270),house.y)*day;
-    let holes=smoothstep(.28,.34,abs(fract(turn*4.)-.5))*smoothstep(.22,.30,abs(fract(up*7.)-.5));
-    let front=mix(wall*.35,wall,max(holes,step(up,.02)));
+    let holes=max(smoothstep(.16,.24,abs(fract(turn*3.)-.5)),smoothstep(.20,.30,abs(fract(up*5.)-.5)));
+    let front=mix(wall*.55,wall,max(holes,step(up,.02)));
     let ground=vec3(.200,.195,.185)*day;
     let below=mix(ground,front,smoothstep(-.02,.0,up));
     return mix(below,overhead(ray),smoothstep(top-.01,top+.01,up));

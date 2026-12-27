@@ -400,15 +400,31 @@ impl Shop<'_> {
     /// same.
     fn curtains(&mut self, hole: Opening, z: f32) {
         let own = self.hangs(hole);
-        let wide = hole.half * (0.75 - 0.75 * (own * 7.).fract());
+        let wide = hole.half * (1. - self.open(hole));
         let size = [wide, hole.spring - hole.sill - 0.03, 0.035];
         for sign in [-1., 1.] {
             let u = hole.x + sign * (hole.half - 0.5 * wide);
             self.block(
                 [u, hole.sill + 0.02, z],
                 size,
-                of::curtain((own * 3.) as u8),
+                of::cloth(1 + (own * 3.) as u8),
             );
+        }
+    }
+
+    /// How far its curtains are drawn back.
+    fn open(&self, hole: Opening) -> f32 {
+        0.25 + 0.75 * (self.hangs(hole) * 7.).fract()
+    }
+
+    /// Something in this front that shines.
+    pub(super) fn lamp(&self, at: Point, half: [f32; 2], power: f32) -> Lamp {
+        let [x, _, z] = self.way([0., 0., -1.]);
+        Lamp {
+            at: self.point(at),
+            out: [x, z],
+            half,
+            power,
         }
     }
 
@@ -533,7 +549,20 @@ impl Shop<'_> {
         }
         let back = z + WALL;
         self.ends(p, [a, b], front);
-        let Some((hole, look)) = self.opening(kind, [a, b], p) else {
+        let found = self.opening(kind, [a, b], p);
+        if let Some((hole, _)) = found.filter(|(h, _)| self.works.is_lit(h.sill)) {
+            // Cloth lets a third of the light through.
+            let open = if kind == Bay::Window {
+                self.open(hole)
+            } else {
+                1.
+            };
+            let half = [hole.half, 0.5 * (hole.spring + hole.rise - hole.sill)];
+            let power = 4. * half[0] * half[1] * (0.33 + 0.67 * open);
+            let lamp = self.lamp([hole.x, hole.sill + half[1], z], half, power);
+            self.works.lamps.push(lamp);
+        }
+        let Some((hole, look)) = found else {
             let shape = [[a, p.base], [b, p.base], [b, p.top], [a, p.top]];
             self.lay(&shape, front, (z, true), face);
             if near {

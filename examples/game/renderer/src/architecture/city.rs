@@ -13,8 +13,9 @@ mod street;
 mod works;
 
 use facade::Style;
-pub(crate) use works::Works;
+pub(crate) use street::lights;
 use works::{of, Of};
+pub(crate) use works::{Lamp, Works};
 
 #[derive(Clone, Default)]
 pub(crate) struct State {
@@ -289,7 +290,18 @@ pub(super) fn build(
     finish(first..m.materials.len(), STREET);
     let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
     if !state.skyline() && (ctx.x + ctx.y) % 2 == 0 {
-        street::garlands(m, &buildings, &state.damage);
+        street::garlands(m, &mut works, &buildings, state);
+    }
+    if !buildings.is_empty() {
+        for at in lights(&state.damage) {
+            let lamp = Lamp {
+                at,
+                out: [0.; 2],
+                half: [0.16, 0.09],
+                power: 45.,
+            };
+            works.flame(lamp, 1.9);
+        }
     }
     for b in buildings {
         let dye = match b.trade {
@@ -311,8 +323,12 @@ pub(super) fn build(
         let [w, d] = if b.turn % 2 == 1 { [d, w] } else { [w, d] };
         let [w, d] = [w, d].map(|v| v - 0.16);
         works.hall = [x - w, z - d, x + w, z + d, b.roof()];
-        // Shops, and about half of the flats over them.
-        works.lit = 1 | grid::hash32(b.key ^ 5);
+        // The hall, shops, and most of the flats over them.
+        works.lit = if b.trade == Trade::Hall {
+            !0
+        } else {
+            1 | grid::hash32(b.key ^ 5) | grid::hash32(b.key ^ 6)
+        };
         Shop {
             m,
             trees,
@@ -531,7 +547,7 @@ mod tests {
                 };
                 assert!(triangles < budget);
                 assert_eq!(tags.contains(&(BAYS + STOCK)), near);
-                assert_eq!(works.panes.indices.is_empty(), !near);
+                assert!(!works.lamps.is_empty());
             }
         }
     }

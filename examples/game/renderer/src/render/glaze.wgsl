@@ -71,6 +71,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     if film.x>0. {
         let much=.02+.98*pow(1.-clamp(dot(view,world_n),0.,1.),5.);
         result.emissive=mix(result.emissive,much*overhead(R),mix(.35*film.x,1.,film.y));
+        result.emissive+=much*mix(film.x,1.,film.y)*gleam(s.position,R,mix(.24,.05,film.y));
     }
     if id==10 || id==7 {
         let sun=pow(max(0.,dot(R,climate.sun.xyz)),24.);

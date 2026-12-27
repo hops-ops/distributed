@@ -144,7 +144,6 @@ fn finish(c:Cut,material:i32)->Finish{
         case 20: {return copper(c);}
         case 21: {return roof(c);}
         case 22: {return window(c);}
-        case 23: {return drapery(c);}
         default: {return iron(c);}
     }
 }
@@ -262,15 +261,18 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     // All light but that of the sun and of lamps close by.
     let up=dot(result.normal,(u.view*vec4(0.,1.,0.,0.)).xyz)*.5+.5;
     let sky=fragment_diffuse.rgb*(1.-metal)*.31830989*outdoors(up);
+    roofed=smoothstep(.6,1.,-s.color.b);
     result=without_sky(s,result,.6);
     // Little of the day gets into a room, and the eye is used to the street as
     // long as one stands there.
-    let left=smoothstep(.6,1.,-s.color.b)*(1.-indoors(s.position));
+    let left=roofed*(1.-indoors(s.position));
     result.emissive-=.80*left*sky;
     // A lamp under each ceiling, where somebody is home.
     if s.color.b<-1.5 {
-        let high=fract(s.color.g/3.12)*3.12-2.3;
-        result.emissive+=left*evening()*fragment_diffuse.rgb*(1.-metal)*LAMP*(.07+.20*exp(-1.2*abs(high)));
+        // Each corner of a floor has a light of its own.
+        let own=grains(vec3(s.position.xz,floor(s.color.g/3.12)*7.),3.4);
+        let burns=mix(vec3(1.05,.70,.40),vec3(.98,.88,.72),smoothstep(.3,.7,own.y))*(.35+1.5*smoothstep(.25,.75,own.x));
+        result.emissive+=left*evening()*fragment_diffuse.rgb*(1.-metal)*burns*(.42+.45*exp(-abs(fract(s.color.g/3.12)*3.12-2.1)));
     }
     dazzle*=into_joint();
     // Less of it gets into a joint that is deep for its width.
@@ -278,6 +280,13 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     result.emissive-=.85*max(hollow,pit)*(sky+result.emissive-input.emissive);
     let gloss=1.-smoothstep(.15,.45,rough);
     if gloss>0. {result.emissive+=gloss*mirrored(s,result.normal);}
+    // Bare metal has no colour but that of the street that it mirrors.
+    if metal*(1.-roofed)*climate.lamps[0].x>0. {
+        let eye=normalize(s.position-u.camera.xyz);
+        let ray=reflect(eye,normalize((vec4(result.normal,0.)*u.view).xyz));
+        let round=mix(across(ray),mix(across(vec3(ray.x,.05,ray.z)),overhead(vec3(ray.x,.8,ray.z)),smoothstep(-.8,.9,ray.y)),smoothstep(.1,.6,rough));
+        result.emissive+=metal*(1.-roofed)*fragment_diffuse.rgb*(round+gleam(s.position,ray,max(rough,.3)));
+    }
     result.emissive+=shines;
     return result;
 }

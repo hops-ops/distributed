@@ -73,6 +73,59 @@ fn outdoors(up:f32)->vec3<f32> {
     }
     return light;
 }
+// 1 for a face in a room, which the street does not light.
+var<private> roofed=0.;
+// No two lamps burn alike, and neither do two rooms. Whole turns for the 40 m of a
+// room: a lamp keeps its colour when the scene moves on to the next one.
+fn flame_color(at:vec3<f32>)->vec3<f32> {
+    return mix(vec3(1.,.50,.19),vec3(1.,.76,.48),fract(at.x*1.7+at.y*3.3+at.z*2.3));
+}
+// What the lamps and lit windows of a town throw on a face that looks along `n`.
+fn streetlight(p:vec3<f32>,n:vec3<f32>)->vec3<f32> {
+    let on=evening();
+    if on<=0. {return vec3(0.);}
+    var sum=vec3(0.);
+    for(var i=0;i<i32(climate.lamps[0].x);i++) {
+        let lamp=climate.lamps[1+2*i];
+        let to=lamp.xyz-p; let far=dot(to,to);
+        if far>256. || dot(n,to)< -.09*sqrt(far) {continue;}
+        let side=climate.lamps[2+2*i];
+        let ray=to/sqrt(far);
+        let out=dot(-ray.xz,side.xy);
+        // A flame shines all around as far as the wall lets it, a window ahead, and
+        // a flat lamp has a hood over it.
+        let size=4.*side.z*side.w;
+        var much=select(max(out,0.),smoothstep(-.12,.05,out),size<.2);
+        if side.w<.1 {much=smoothstep(-.05,.45,ray.y);}
+        let edge=1.-far/256.;
+        sum+=flame_color(lamp.xyz)*lamp.w*much*edge*edge*max(.92*dot(n,ray)+.08,0.)/(far+.3+size);
+    }
+    return on*sum*.31830989;
+}
+// What a wet street shows of them, where the eye's ray goes off along `ray`. Each
+// ripple leans a little, which draws a light out toward the eye.
+fn gleam(p:vec3<f32>,ray:vec3<f32>,rough:f32)->vec3<f32> {
+    let on=evening();
+    if on<=0. {return vec3(0.);}
+    let across=normalize(vec3(ray.z,1.e-5,-ray.x));
+    var sum=vec3(0.);
+    for(var i=0;i<i32(climate.lamps[0].x);i++) {
+        let lamp=climate.lamps[1+2*i];
+        let to=lamp.xyz-p; let far=dot(to,ray);
+        let miss=to-ray*far;
+        let most=2.+2.5*far*rough;
+        if far<=0. || dot(miss,miss)>most*most {continue;}
+        let side=climate.lamps[2+2*i];
+        let x=dot(miss,across); let y=length(miss-across*x);
+        let blur=far*rough*vec2(.10+.6*ray.y,1.);
+        let turned=select(1.,abs(side.x*across.z-side.y*across.x),any(side.xy!=vec2(0.)));
+        let half=vec2(side.z*max(turned,.1),side.w);
+        let wide=half*half+blur*blur;
+        let front=smoothstep(-.12,.05,dot(-ray.xz,side.xy));
+        sum+=flame_color(lamp.xyz)*lamp.w*front*exp(-(x*x/wide.x+y*y/wide.y))/(3.14159265*sqrt(wide.x*wide.y));
+    }
+    return on*sum;
+}
 // Takes the light of the sky back out of a surface that lies underground, and
 // some of it under the crowns of an old wood. In a house the light of the room
 // takes its place. The lamps still reach it, and the sun is up to the shadow of
@@ -87,7 +140,7 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     let n=transpose(mat3x3(u.view[0].xyz,u.view[1].xyz,u.view[2].xyz))*result.normal;
     let house=indoors(s.position+.12*n);
     let deep=max(cave,.30*wooded(s.position));
-    result.emissive+=(1.-house)*fragment_diffuse.rgb*lamplight(s.position);
+    result.emissive+=(1.-house)*fragment_diffuse.rgb*(lamplight(s.position)+(1.-roofed)*streetlight(s.position,n));
     if max(deep,house)<=0. {return result;}
     let sky=outdoors(n.y*.5+.5);
     let color=fragment_diffuse.rgb*(1.-result.metalness)*.31830989;
