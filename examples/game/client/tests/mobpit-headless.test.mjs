@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { isMob, isPit, pitFields } from '../src/generated/mobpit/index.ts';
+import { KIND, isAircraft, isMob, isPit, isRider, pitFields } from '../src/generated/mobpit/index.ts';
 import { createMobPitClient, MobPitApi } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { eventually, memoryStorage, until } from './helpers/demo-server.mjs';
@@ -52,7 +52,7 @@ test('rooms on celld: kills settle, doorways hand over, left rooms sleep and res
 		const pit = createMobPitClient({ api, roomsBase: server.roomsUrl, wake: false });
 		clients.push(pit.client);
 		const welcome = await pit.connectForArrival('pit.0.0');
-		assert.deepEqual(welcome.schema.kinds.map((k) => k.name), ['player', 'mob', 'pillar', 'pit', 'firePatch', 'loose', 'loot']);
+		assert.deepEqual(welcome.schema.kinds.map(({ name, id }) => [name, id]), Object.entries(KIND));
 		const hello = await pit.ready;
 		const initial = pit.arrival.snapshot();
 		assert.equal(initial.kind, 'initial');
@@ -65,6 +65,10 @@ test('rooms on celld: kills settle, doorways hand over, left rooms sleep and res
 		const layout = pit.pures.pitRoom({ seed: hello.seed, x: 0, y: 0 });
 		const mobsHere = () => pit.client.render().filter((e) => isMob(e) && e.zoneId === 'pit.0.0' && !e.stale).length;
 		await until(() => mobsHere() === layout.mobs.length, 5_000, 'mobs of the generated layout');
+
+		// The schema includes vehicles in every room, but the starting
+		// area has neither city passengers nor airfield stands.
+		assert.equal(pit.client.render().some(e => isRider(e) || isAircraft(e)), false);
 
 		// A kill settles in the Crawler cell.
 		const saved = [];
