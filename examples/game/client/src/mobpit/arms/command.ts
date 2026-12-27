@@ -16,6 +16,7 @@ export type Action = {
 	id: GunId;
 	parts: number;
 	seed: number;
+	smoke?: 0 | 1 | 2;
 	ads: boolean;
 	sprint: boolean;
 	stance: number;
@@ -36,7 +37,9 @@ export function armed(input: PitInput, a: Action): PitInput {
 	// Seven is unused by the seven signed lean steps. During a slide the player cannot lean.
 	const lean = a.sliding ? 7 : Math.round(Math.max(-1, Math.min(1, a.lean)) * 3) + 3;
 	// The peer mesh uses a compact seed with the same six finishes.
-	const sequence = a.shot ? serial(a.shot.id) : a.gear | ((a.seed % 12) << 4);
+	// Code zero keeps the default split for existing profiles.
+	const pouch = a.smoke === 0 ? 1 : a.smoke === 2 ? 2 : 0;
+	const sequence = a.shot ? serial(a.shot.id) : a.gear | ((a.seed % 12) << 4) | (pouch << 8);
 	// Only the centre of the shotgun pattern goes over the wire. The room
 	// sweeps each pellet using the serial as the pattern seed.
 	const offset = a.shot?.pellets.length === 1 ? a.shot.pellets[0] : undefined;

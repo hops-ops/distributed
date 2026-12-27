@@ -10,6 +10,7 @@ import { codeAt, fitted } from './attachments.ts';
 import { armed, DEG, grenadeWord, height, inventory, ORDER, wrap } from './command.ts';
 import { controls } from './controls.ts';
 import { direction, feedback, scene, type Effect } from './feedback.ts';
+import { Emphasis } from './emphasis.ts';
 import { Focus, focusWanted } from './focus.ts';
 import { Gunplay, SWAY, type Intent } from './gunplay.ts';
 import { ease, flourishPose, PULLED, smooth, wallTarget } from './hands.ts';
@@ -108,6 +109,7 @@ export function fieldArms(o: Options) {
 		settings = armsSettings(),
 		walk = new Walkthrough(storage());
 	const close = new CloseStrike();
+	const emphasis = new Emphasis();
 	let latched = false;
 	const stanceKeys = new StanceKeys(),
 		motion = new ViewMotion(),
@@ -149,6 +151,7 @@ export function fieldArms(o: Options) {
 		rest = 0,
 		vector = [0, 0],
 		throws = 0,
+		released = -Infinity,
 		pin = 0,
 		smoke = false;
 	let counts = inventory((2 << 24) | (1 << 26)),
@@ -173,6 +176,7 @@ export function fieldArms(o: Options) {
 	const busy = () => o.paused() || document.hidden;
 	const soundOn = () => !mute && volume > 0;
 	const options = () => settings.values;
+	const reduceFlashes = () => o.reduced() || options().reduceFlashes;
 	const shake = () => o.reduced() || options().viewMotion !== 'full';
 	const activate = () => {
 		if (!soundOn() || sound.running || busy() || navigator.userActivation?.hasBeenActive === false) return;
@@ -190,6 +194,7 @@ export function fieldArms(o: Options) {
 		signal,
 		sound,
 		effect: o.effect,
+		reduceFlashes,
 		hit(damage, head, down) {
 			if (!id) return;
 			hud.hit(damage, head, down);
@@ -212,6 +217,7 @@ export function fieldArms(o: Options) {
 		focus.reset();
 		lean = 0;
 		slide = rest = pin = 0;
+		released = -Infinity;
 		heldPin = false;
 		close.cancel();
 		latched = false;
@@ -240,6 +246,7 @@ export function fieldArms(o: Options) {
 	function stow() {
 		if (!id) return;
 		practice.leave();
+		emphasis.reset();
 		reset();
 		id = undefined;
 		rumble.stop(activeGamepad());
@@ -321,6 +328,7 @@ export function fieldArms(o: Options) {
 		store: storage(),
 		seed: () => seed,
 		sound: () => cue('call'),
+		winningHit: () => emphasis.start(options().viewMotion, reduceFlashes()),
 		note: hud.note
 	});
 	const input = controls({
@@ -336,6 +344,7 @@ export function fieldArms(o: Options) {
 		primary: () => kit.primary,
 		previous: () => equip(id === kit.primary ? kit.sidearm : id === kit.sidearm ? kit.primary : previous),
 		panel: hud.open,
+		navigate: hud.navigate,
 		skip: () => walk.skip(),
 		gesture: activate,
 		note: hud.note,
@@ -362,6 +371,7 @@ export function fieldArms(o: Options) {
 		{ signal }
 	);
 	const unwatch = settings.subscribe((values) => {
+		if (values.reduceFlashes || values.viewMotion === 'off') emphasis.reset();
 		if (!values.rumble) rumble.stop(activeGamepad());
 	});
 	signal.addEventListener(
@@ -387,6 +397,7 @@ export function fieldArms(o: Options) {
 		if (!id) {
 			if (!practice.pending) return base;
 			return armed(base, {
+				smoke: kit.smoke,
 				id: kit.primary,
 				parts: kit.parts[kit.primary] ?? 0,
 				seed,
@@ -420,6 +431,7 @@ export function fieldArms(o: Options) {
 					? idle
 					: { ...base, buttons: base.buttons & (BUTTON.jump | BUTTON.dive | BUTTON.interact | BUTTON.explore) };
 			return armed(idle, {
+				smoke: kit.smoke,
 				id,
 				seed,
 				parts: kit.parts[id] ?? 0,
@@ -473,10 +485,15 @@ export function fieldArms(o: Options) {
 		}
 		const a = stanceCode();
 		if (keys.kind && !pin) {
-			smoke = !smoke;
-			hud.note(KIND_NAMES[smoke ? SMOKE : kit.grenade], 750);
+			if (smoke ? counts.grenades : counts.smoke) {
+				smoke = !smoke;
+				hud.note(KIND_NAMES[smoke ? SMOKE : kit.grenade], 750);
+			} else hud.note(smoke ? 'No grenades left' : 'No smoke left', 850);
 		}
-		if (!pin) kind = smoke ? SMOKE : kit.grenade;
+		if (!pin) {
+			if (smoke && !kit.smoke && !counts.smoke) smoke = false;
+			kind = smoke ? SMOKE : kit.grenade;
+		}
 		const count = kind === SMOKE ? counts.smoke : counts.grenades;
 		if (keys.grenade && !heldPin && !pin) {
 			if (count > 0) {
@@ -493,6 +510,7 @@ export function fieldArms(o: Options) {
 			if (!hold) {
 				pin = 0;
 				throws++;
+				released = time;
 				cue('throw');
 			}
 		}
@@ -591,6 +609,7 @@ export function fieldArms(o: Options) {
 			where()
 		);
 		return armed(base, {
+			smoke: kit.smoke,
 			id,
 			seed,
 			parts: kit.parts[id] ?? 0,
@@ -699,7 +718,7 @@ export function fieldArms(o: Options) {
 		sound.listener(hp > 0 && hp < 30 ? 1 : 0, Math.round(fx.suppression.level * 50) / 50, soundOn() ? volume : 0);
 	}
 
-	function frame(now: number, dt: number, me: Actor | undefined, rows: Actor[]) {
+	function frame(now: number, dt: number, me: Actor | undefined, rows: Actor[], elapsed: number) {
 		observe(now, dt, me, rows);
 		const camera = view();
 		const blocked = busy() || !!me?.dead || !me || !grounded(me.travel ?? 0);
@@ -709,14 +728,16 @@ export function fieldArms(o: Options) {
 				camera.setFirearm('');
 				sceneActive = false;
 			}
-			return;
+			emphasis.reset();
+			return 0;
 		}
 		if (camera.view() !== 'first') camera.setView('first');
 		const opts = options();
 		const g = play.gunOf(play.weapon);
 		const ads = smooth(play.ads);
 		motion.mode = opts.viewMotion;
-		const move = motion.step({ dt, travel, speed, strafe, sprint, air, vertical, lean });
+		const shown = emphasis.step(elapsed);
+		const move = motion.step({ dt: Math.min(dt, shown), travel, speed, strafe, sprint, air, vertical, lean });
 		const kick = play.viewKick(dt);
 		const sway = play.sway;
 		if (!hud.modal)
@@ -731,7 +752,7 @@ export function fieldArms(o: Options) {
 		const fov = lens && g.optic ? surroundFov(hipFov, ads, g.optic) : aimed;
 		const flat = !!g.scope && !lens && ads > 0.92;
 		const focusAt = focus.step({ dt, aimed: ads, reloading: !!play.reload, scope });
-		const blur = focusWanted(opts, { flashes: o.reduced(), motion: opts.viewMotion !== 'full' })
+		const blur = focusWanted(opts, { flashes: reduceFlashes(), motion: opts.viewMotion !== 'full' })
 			? Math.max(focusAt.sights, focusAt.reload * 0.42)
 			: 0;
 		const { dp, dr } = flourishPose(play.flourish, play.weapon);
@@ -770,14 +791,17 @@ export function fieldArms(o: Options) {
 			lean: lean * LEAN_REACH,
 			height: height(stanceCode()),
 			roll: move.roll * DEG,
+			release: pin ? 0 : Math.min(1, (play.time - released) / 0.32),
 			throwable: pin ? Math.min(1, (play.time - pin + 0.05) * 5) : 0,
 			kind,
 			reduced: shake(),
+			noFlash: reduceFlashes(),
 			dry: !play.mag,
 			shift,
 			turn,
 			preview: hud.preview,
-			bench: hud.preview ? hud.bench : undefined
+			bench: hud.preview ? hud.bench : undefined,
+			inspection: hud.preview ? hud.inspection : undefined
 		};
 		camera.setFirearm(JSON.stringify({ ...frame, flat }));
 		sceneActive = true;
@@ -829,6 +853,7 @@ export function fieldArms(o: Options) {
 			device: input.device,
 			card: walk.card(where(), input.device)
 		});
+		return (elapsed - shown) * 1000;
 	}
 	return {
 		peer: practice.peer,
@@ -897,9 +922,11 @@ export function fieldArms(o: Options) {
 				reloading: play.reloading,
 				inspect: play.flourish?.kind,
 				modal: hud.modal,
+				inspection: hud.preview ? hud.inspection : undefined,
 				weapon: play.weapon,
 				audio: sound.running,
 				cues: sound.cueCount,
+				emphases: emphasis.count,
 				arms: lastActor?.arms,
 				ammo: lastActor?.ammo,
 				grenades: counts.grenades,

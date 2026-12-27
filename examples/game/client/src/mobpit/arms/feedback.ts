@@ -1,7 +1,7 @@
 import { PIT_WORLD, type ArmsHit, type GunfireEvent } from '#mobpit';
 import { parseRoom, ROOM_SIZE, type MobPitClient, type Vec3 } from '../client.ts';
 import type { HabitatSound, SoundCue } from '../habitat-sound.ts';
-import { distance } from './flight.ts';
+import { distance, STEP } from './flight.ts';
 import { IMPACT, materialOf } from './materials.ts';
 import { Grenades, BOUNCE, REST, STUCK, THROW, SMOKE, POUCH, bearingTo } from './thrown.ts';
 import { Clouds, drawn } from './smoke.ts';
@@ -33,6 +33,7 @@ export type FeedbackOptions = {
 	sound: HabitatSound;
 	signal: AbortSignal;
 	effect: Effect;
+	reduceFlashes(): boolean;
 	hit(damage: number, head: boolean, down: boolean): void;
 	knock(strength: number, angle: number): void;
 	hurt(bearing: number): void;
@@ -57,7 +58,7 @@ export const direction = (yaw: number, pitch: number): Vec3 => [
 ];
 export const offset = (a: Vec3, d: Vec3, t: number): Vec3 => [a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t];
 
-export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: FeedbackOptions) {
+export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, knock, hurt }: FeedbackOptions) {
 	const suppression = new Suppression();
 	const grenades = new Map<string, Grenades>();
 	const clouds = new Clouds((c, p) => [p.x - c.base[0], p.z - c.base[1], p.y]);
@@ -71,6 +72,7 @@ export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: Feedb
 	const active = new Map<string, number>();
 	const warnings: Warning[] = [];
 	let present = (_entity: number) => true;
+	let feels = (_entity: number) => ({ crack: true, suppress: true });
 	function clearRound() {
 		grenades.clear();
 		warnings.length = 0;
@@ -115,7 +117,7 @@ export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: Feedb
 		sound.cue(name, { kind, level, pan, metres, enclosure, blocked, rear });
 	}
 
-	function contacts(zone: string, hits: readonly ArmsHit[], mine: boolean, origin?: Vec3) {
+	function contacts(zone: string, hits: readonly ArmsHit[], mine: boolean, origin?: Vec3, suppress = true) {
 		// One compass arc per volley, including multi-pellet impacts. Use
 		// the shooter's origin instead of the point on our own capsule.
 		if (origin && hits.some((h) => h.kind === 5 && h.damage > 0 && own(zone, h.target))) {
@@ -146,7 +148,7 @@ export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: Feedb
 			const c = bounce ? 0x59eeff : colour(look.sparks.count ? look.sparks.colour : look.chips.colour);
 			effect([p], c, 1, 500, undefined, normal, {
 				kind: 'fragments',
-				sparks: look.sparks.count,
+				sparks: reduceFlashes() ? 0 : look.sparks.count,
 				chips: look.chips.count,
 				dust: colour(look.chips.colour),
 				speed: look.sparks.power,
@@ -164,8 +166,9 @@ export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: Feedb
 				down ||= h.down;
 			}
 		}
-		if (!mine) suppression.round({ strike: near });
-		else if (damage) {
+		if (!mine) {
+			if (suppress) suppression.round({ strike: near });
+		} else if (damage) {
 			stats.damage += damage;
 			if (down) stats.down++;
 			hit(damage, head, down);
@@ -177,12 +180,16 @@ export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: Feedb
 		const start = xyz(zone, g);
 		const dir: Vec3 = [g.dx, g.dy, g.dz];
 		const laser = g.slot === 8;
+		const response = feels(g.by);
 		if (g.step === 0) {
 			if (mine) stats.accepted++;
 			else {
 				stats.received++;
 				placed('shot', start, g.slot | (((g.parts >>> 2) & 3) << 8));
-				effect([offset(start, dir, 0.69)], laser ? 0x62ecff : 0xffbb62, 0.143, 64, undefined, undefined, { kind: 'flash' });
+				if (!reduceFlashes() && ((g.parts >>> 2) & 3) !== 1)
+					effect([offset(start, dir, 0.69)], laser ? 0x62ecff : 0xffbb62, 0.143, 64, undefined, undefined, {
+						kind: 'flash'
+					});
 			}
 		}
 		const traces = new Map<number, Vec3[]>();
@@ -193,10 +200,10 @@ export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: Feedb
 				: start;
 			const points = traces.get(h.round) ?? [from];
 			const end = xyz(zone, h);
-			if (!mine && points.length === 1 && h.round === 0 && !active.has(key)) {
+			if (!mine && response.crack && points.length === 1 && h.round === 0 && !active.has(key)) {
 				const pass = passBy(scene(start), scene(dir), scene(end), scene(ear));
 				if (pass && pass.miss < 3) {
-					suppression.round({ pass: pass.miss });
+					if (response.suppress) suppression.round({ pass: pass.miss });
 					placed('whiz', offset(start, dir, pass.along), 0, 0.85);
 					active.set(key, clock() + 1);
 				}
@@ -206,13 +213,13 @@ export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: Feedb
 		}
 		for (const [i, points] of traces) {
 			if (laser) {
-				effect(points, 0x2fbded, 0.024, 160);
-				effect(points, 0xbfffff, 0.009, 90);
+				effect(points, 0x2fbded, 0.024, 525);
+				if (!reduceFlashes()) effect(points, 0xbfffff, 0.009, 135);
 			} else if (i < 3 && (!mine || g.slot !== 4 || g.shot % 3 === 1)) {
 				effect(points, 0xffda88, 0.006, 64);
 			}
 		}
-		contacts(zone, g.hits, mine, start);
+		contacts(zone, g.hits, mine, start, response.suppress);
 	}
 
 	pit.on('gunfire', (g, zone) => {
@@ -222,7 +229,7 @@ export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: Feedb
 		if (!r.hit.damage || !present(r.by)) return;
 		const mine = own(zone, r.by);
 		placed('bashHit', xyz(zone, r.hit), 0, 0.88);
-		contacts(zone, [r.hit], mine, xyz(zone, r));
+		contacts(zone, [r.hit], mine, xyz(zone, r), feels(r.by).suppress);
 	});
 	pit.on('thrown', (report, zone) => {
 		if (!present(report.by)) return;
@@ -243,8 +250,9 @@ export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: Feedb
 	});
 
 	return {
-		audience(visible: (entity: number) => boolean) {
+		audience(visible: typeof present, response: typeof feels) {
 			present = visible;
+			feels = response;
 		},
 		clearRound,
 		warnings,
@@ -267,9 +275,10 @@ export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: Feedb
 			enabled = listen;
 			const now = clock();
 			if (now > checkAt && listen) {
-				const roof = trace(ear, [0, 0, 1], 10);
-				const left = trace(ear, [-Math.sin(yaw), Math.cos(yaw), 0], 9);
-				const right = trace(ear, [Math.sin(yaw), -Math.cos(yaw), 0], 9);
+				const roof = trace(ear, [0, 0, 1], 24);
+				const left = trace(ear, [-Math.sin(yaw), Math.cos(yaw), 0], 24);
+				const right = trace(ear, [Math.sin(yaw), -Math.cos(yaw), 0], 24);
+				sound.space(left, right, roof);
 				const wall = (metres: number) => 1 - Math.min(metres, 9) / 9;
 				enclosure = (roof < 10 ? 0.64 : 0.04) + (wall(left) + wall(right)) * 0.18;
 				checkAt = now + 0.28;
@@ -285,20 +294,20 @@ export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: Feedb
 					const p: Vec3 = [g.burst.at[0] + x, g.burst.at[1] + y, g.burst.at[2]];
 					placed(g.kind === SMOKE ? 'hiss' : 'blast', p);
 					if (g.kind !== SMOKE) {
-						const d = distance(p, ear);
+						const d = feels(g.by).suppress ? distance(p, ear) : Infinity;
 						if (d < 15) suppression.round({ strike: d });
 						if (d < 10) knock(1.5 * (1 - d / 10), yaw - Math.atan2(p[1] - ear[1], p[0] - ear[0]));
-						effect([p], 0xffc363, 1.56, 730, undefined, undefined, { kind: 'blast' });
+						if (!reduceFlashes()) effect([p], 0xffc363, 1.56, 730, undefined, undefined, { kind: 'blast' });
 						effect([p], 0xffae46, 1, 500, undefined, [0, 0, 1], {
 							kind: 'fragments',
-							sparks: 12,
+							sparks: reduceFlashes() ? 0 : 12,
 							chips: 12,
 							speed: [6, 13],
 							gravity: -9.8,
 							dust: 0x635145
 						});
 					}
-					contacts(zone, g.burst.hits, own(zone, g.by), p);
+					contacts(zone, g.burst.hits, own(zone, g.by), p, feels(g.by).suppress);
 				}
 				for (const g of track.live.values()) {
 					if (now - g.pinned > 18) {
@@ -309,14 +318,29 @@ export function feedback({ pit, sound, signal, effect, hit, knock, hurt }: Feedb
 					const carrier = g.hand ? feet.get(zone + ':' + g.by) : undefined;
 					const p = carrier ?? track.at(g, now, (id) => feet.get(zone + ':' + id));
 					const world: Vec3 = [p[0] + x, p[1] + y, p[2]];
-					if (g.kind !== SMOKE) {
+					if (g.kind !== SMOKE && feels(g.by).suppress) {
 						const warning = bearingTo(scene(ear), scene(world));
 						if (warning.distance <= POUCH.marker) warnings.push(warning);
 					}
 					if (g.hand) continue;
-					effect([world], g.kind === SMOKE ? 0xc9ebdb : 0xf97242, 0.088, 50, 'grenade:' + zone + ':' + g.key, undefined, {
-						kind: 'canister'
-					});
+					// Release from the hand prop before drawing the world
+					// mesh. The track deliberately trails authority by 100 ms.
+					const step = track.stepAt(g, now);
+					if (own(zone, g.by) && step < 0.8) continue;
+					const rest = g.legs.at(-1);
+					const age = STEP * (rest?.held ? Math.min(step, rest.step) : step);
+					effect(
+						[world],
+						g.kind === SMOKE ? 0x9eabae : g.kind === 1 ? 0xc4482b : 0x5e6a3c,
+						0.05,
+						50,
+						'grenade:' + zone + ':' + g.key,
+						undefined,
+						{
+							kind: 'canister',
+							age
+						}
+					);
 				}
 				if (!track.live.size) grenades.delete(zone);
 			}

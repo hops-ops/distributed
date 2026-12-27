@@ -1031,8 +1031,16 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
 		stones.refresh(view, rendered, now);
-		arms.frame(now, dt, me, audible);
-		for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
+		const slow = arms.frame(now, dt, me, audible, elapsedMs / 1000);
+		for (const [key, value] of effects) {
+			// Let the round-winning impact linger locally. Keep canisters
+			// and smoke on the same clock as their gameplay effects.
+			if (slow > 0 && (value.points.length > 1 || value.look?.kind === 'fragments' || value.look?.kind === 'mark')) {
+				value.born += slow;
+				value.until += slow;
+			}
+			if (now >= value.until) effects.delete(key);
+		}
 		view.effects(
 			JSON.stringify(
 				[...effects].map(([id, value]) => ({

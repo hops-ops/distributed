@@ -311,6 +311,12 @@ impl Shape {
                 );
             }
         }
+        self.canister(true);
+        self.throw_hand();
+    }
+
+    /// A single body for the held prop and the shared world projectile.
+    pub(crate) fn canister(&mut self, pinned: bool) {
         self.part = Part::Grenade;
         self.loft(
             Paint,
@@ -325,12 +331,21 @@ impl Shape {
             1.,
             24,
         );
-        for i in 0..4 {
-            self.block(Grip, [0., -28. + 14. * i as f32, 0.], [58., 3., 58.], 1.3);
-        }
+        self.rotate([0.; 3], Quat::from_rotation_x(-FRAC_PI_2), |s| {
+            for i in 0..4 {
+                let y = -29. + 13. * i as f32;
+                let r = 33.7 + i as f32 * 0.52;
+                s.barrel(Grip, 0., y, y + 2.3, r);
+            }
+            s.barrel(Stripe, 0., 19., 22., 33.);
+            s.barrel(Steel, 0., 31., 37., 20.);
+        });
         self.block(Brass, [0., 43., 0.], [30., 20., 24.], 4.);
-        self.block(Steel, [13., 53., 0.], [56., 5., 17.], 2.);
-        self.block(Steel, [39., 22., 0.], [6., 64., 16.], 2.);
-        self.ring(Silver, 59., -15., 12., 14., 3.);
+        if pinned {
+            self.block(Steel, [13., 53., 0.], [56., 5., 17.], 2.);
+            self.block(Steel, [39., 22., 0.], [6., 64., 16.], 2.);
+            self.lathe(Grip, -8., 45., &[[-15., 4.], [-9., 4.]], 12);
+            self.ring(Silver, 58., -15., 11.75, 14.25, 3.);
+        }
     }
 }

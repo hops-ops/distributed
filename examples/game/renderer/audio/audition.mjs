@@ -16,6 +16,18 @@ bus.audio_init(rate, 0xc0ffee);
 const take = [];
 const cue = (time, name, kind = 0, pan = 0, metres = 0, room = 0.42, wall = false) =>
 	take.push({ time, name, kind, pan, metres, room, wall });
+// A firing bay, open ground, the covered rifle station and a hard wall
+// off the player's right shoulder. Zero is an open side.
+for (const [time, left, right, roof] of [
+	[0, 1.6, 3.7, 1.8],
+	[2.75, 0, 19, 0],
+	[3.87, 5.5, 9, 1.65],
+	[5.8, 0, 3.3, 0],
+	[9.3, 18, 14, 0],
+	[16, 2.5, 6, 3]
+]) {
+	take.push({ time, walls: [left, right, roof] });
+}
 cue(0.08, 'equip');
 cue(0.2, 'shoulder', 1);
 cue(0.45, 'shot', 2);
@@ -77,7 +89,8 @@ while (pos < frames) {
 	const next = take.length ? Math.round(take[0].time * rate) : frames;
 	if (pos === next) {
 		const c = take.shift();
-		bus.audio_cue(CUE[c.name], c.kind, 1, c.pan, c.metres, c.room, Number(c.wall), 0);
+		if (c.walls) bus.audio_space(...c.walls);
+		else bus.audio_cue(CUE[c.name], c.kind, 1, c.pan, c.metres, c.room, Number(c.wall), 0);
 		continue;
 	}
 	const size = bus.audio_render(Math.min(128, next - pos));

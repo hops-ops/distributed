@@ -1,6 +1,7 @@
 import { activeGamepad } from '../../shared/input.ts';
 import { BINDINGS, type Device } from './bindings.ts';
 import { type ArmsOptions } from './arms-settings.ts';
+import type { PanelFrame } from './panel-pad.ts';
 import { ORDER, wrap } from './command.ts';
 import { Latch, lockPointer, mouseTurn } from './look.ts';
 import { follow, followShare, nudge, Ramp, seenFor, slowdown, spend, stickTurn, type Sought } from './pad-aim.ts';
@@ -21,6 +22,7 @@ type Options = {
 	stow(): void;
 	previous(): void;
 	panel(tab: 'bench' | 'controls'): void;
+	navigate(frame: PanelFrame): void;
 	skip(): void;
 	aim(): { yaw: number; pitch: number; ads: number; focal: number };
 	turn(yaw: number, pitch: number): void;
@@ -53,6 +55,7 @@ export function controls(o: Options) {
 		turned = 0,
 		lastWheel = -Infinity;
 	let lastPad = 0,
+		suppressed = 0,
 		padThrow = -Infinity,
 		drag = false;
 	let followed: { key: string; yaw: number; pitch: number } | undefined;
@@ -83,7 +86,12 @@ export function controls(o: Options) {
 		if (e.altKey || e.ctrlKey || e.metaKey) return;
 		if (!down) take(e.code, false);
 		if (o.modal()) {
-			if (e.target instanceof Element && e.target.closest('.fp-inspect') && e.code.startsWith('Arrow')) return;
+			if (
+				e.target instanceof Element &&
+				e.target.closest('.fp-inspect') &&
+				(e.code.startsWith('Arrow') || ['Home', '+', '=', '-'].includes(e.key))
+			)
+				return;
 			// Stop the legacy view and movement handlers while editing an option.
 			e.stopImmediatePropagation();
 			if (down && !e.repeat && !textField(e.target)) {
@@ -232,63 +240,66 @@ export function controls(o: Options) {
 		pad(dt: number, eye: Point, targets: Sought[]) {
 			const pad = activeGamepad();
 			if (!pad || pad.mapping !== 'standard' || blurred || document.hidden) {
-				if (lastPad) {
+				if (lastPad || suppressed) {
 					for (const key of keys) if (key.startsWith('Pad')) keys.delete(key);
+					for (const key of taps) if (key.startsWith('Pad')) taps.delete(key);
+					suppressed = 0;
 					padThrow = -Infinity;
 					lastPad = 0;
 				}
 				return;
 			}
-			const bits = pad.buttons.reduce((n, b, i) => (b.pressed || b.value > 0.48 ? n | (1 << i) : n), 0);
+			const raw = pad.buttons.reduce((n, b, i) => (b.pressed || b.value > 0.48 ? n | (1 << i) : n), 0);
+			suppressed &= raw;
+			const bits = raw & ~suppressed;
 			const edge = bits & ~lastPad;
 			lastPad = bits;
 			const pressed = (i: number) => (edge & (1 << i)) !== 0;
 			const down = (i: number) => (bits & (1 << i)) !== 0;
 			if (o.paused()) return;
-			if (o.modal()) {
-				if (pressed(1) || pressed(9))
-					(document.querySelector('.fp-panel[open] [data-act="close"]') as HTMLButtonElement | null)?.click();
-				return;
-			}
-			if (pressed(3)) cycle(1);
-			if (!o.current()) return;
 			const x = pad.axes[2] ?? 0,
 				y = pad.axes[3] ?? 0;
+			if (edge || Math.hypot(x, y) > 0.18)
+				device = /DualShock|DualSense|PlayStation|054c/i.test(pad.id) ? 'playstation' : 'xbox';
+			if (edge) o.gesture();
+			if (!o.modal() && pressed(3)) cycle(1);
+			if (!o.current()) return;
+			if (o.modal() || pressed(8) || pressed(9)) {
+				if (pressed(8) || pressed(9)) o.panel(pressed(8) ? 'bench' : 'controls');
+				if (o.modal()) o.navigate({ dt, pressed, down, x, y, lx: pad.axes[0] ?? 0, ly: pad.axes[1] ?? 0 });
+				if (!o.modal()) suppressed |= raw;
+				return;
+			}
 			const opts = o.options(),
 				a = o.aim();
 			const turn = stickTurn(x, y, opts, ramp.step(x, dt), a.ads, a.focal);
-			if (edge || turn.deflection > 0)
-				device = /DualShock|DualSense|PlayStation|054c/i.test(pad.id) ? 'playstation' : 'xbox';
 			if (pressed(12)) {
 				o.stow();
 				return;
 			}
-			if (pressed(9)) {
-				o.panel('controls');
-				return;
-			}
-			if (!down(6) && (pressed(14) || pressed(15))) cycle(pressed(14) ? -1 : 1);
+			const sighted = down(6) || a.ads > 0.5;
+			if (!sighted && (pressed(14) || pressed(15))) cycle(pressed(14) ? -1 : 1);
 			const now = performance.now();
 			if (pressed(4)) padThrow = now;
+			if (pressed(13) && o.training('KeyJ', down(4), true)) padThrow = -Infinity;
 			if (!down(4) && Number.isFinite(padThrow)) {
 				if (now - padThrow < 175) taps.add('KeyK');
 				padThrow = -Infinity;
 			}
-			take('PadB', down(4) && now - padThrow >= 175);
+			take('PadB', down(4) && Number.isFinite(padThrow) && now - padThrow >= 175);
 			for (const [i, name] of [
 				[0, 'Space'],
 				[1, 'KeyC'],
 				[2, 'KeyR'],
-				[5, 'KeyM'],
+				[5, 'KeyT'],
 				[6, 'Mouse2'],
 				[7, 'Mouse0'],
 				[10, 'ShiftLeft'],
 				[11, 'KeyV'],
-				[13, 'KeyT'],
 				[14, 'KeyQ'],
 				[15, 'KeyE']
 			] as const)
-				take('Pad' + name, down(i) && (i < 14 || down(6)));
+				take('Pad' + name, down(i) && (i < 14 || sighted));
 			if (device === 'keyboard') return;
 			const seen =
 				(opts.assist || opts.nudge) && (turn.deflection || down(6) || a.ads)

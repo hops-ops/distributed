@@ -38,6 +38,7 @@ pub(super) struct Particles {
     program: Arc<ShaderProgram>,
     pub fragments: Arc<BufferGeometry>,
     pub volume: Arc<BufferGeometry>,
+    pub canister: Arc<BufferGeometry>,
 }
 
 impl Particles {
@@ -49,6 +50,7 @@ impl Particles {
             program: Arc::new(shader),
             fragments: Arc::new(fragments()?),
             volume: sphere_geometry(32)?,
+            canister: Arc::new(canister()?),
         })
     }
 
@@ -58,8 +60,8 @@ impl Particles {
         p.vertex_program = Some(self.program.clone());
         p.side = Side::Double;
         p.fog = false;
-        p.transparent = true;
-        p.depth_write = false;
+        p.transparent = look.kind != Kind::Canister;
+        p.depth_write = !p.transparent;
         p.color = palette(row.color);
         // Salt each birth, without hashing frame time in the shader.
         let seed = row
@@ -95,6 +97,10 @@ impl Look {
     ) {
         if self.kind == Kind::Cloud {
             node.scale = Vector3::splat(radius * 2.0);
+        } else if self.kind == Kind::Canister {
+            let age = f64::from(self.age);
+            node.quaternion =
+                Quaternion::from_rotation_z(age * 6.) * Quaternion::from_rotation_x(age * 15.);
         }
         if let NodeKind::Mesh(mesh) = &mut node.kind {
             Arc::make_mut(&mut mesh.materials[0])
@@ -102,6 +108,20 @@ impl Look {
                 .vertex_uniforms[0][1] = self.age;
         }
     }
+}
+
+// Convert the hand prop once. Its local millimetres become metres
+// under the instance scale, with the finish id in the first UV channel.
+fn canister() -> Result<BufferGeometry, String> {
+    let mut shape = crate::firearms::Shape::new(0, true);
+    shape.canister(false);
+    let mut xyz = Vec::with_capacity(shape.vertices.len() * 3);
+    let mut uv = Vec::with_capacity(shape.vertices.len() * 2);
+    for v in shape.vertices {
+        xyz.extend(v.position.map(|n| n * 0.01));
+        uv.extend([v.finish, v.detail[0]]);
+    }
+    mesh_from(xyz, uv, shape.indices)
 }
 
 // Each four-faced dart travels on its own arc, along the collision

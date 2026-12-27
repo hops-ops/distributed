@@ -281,6 +281,16 @@ pub extern "C" fn audio_cue(
     });
 }
 
+/// Distance to the listener's side walls and roof in metres. Zero means open.
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_space(left: f32, right: f32, roof: f32) {
+    AUDIO.with(|guest| {
+        if let Some(bus) = &mut guest.borrow_mut().arms {
+            bus.space([left, right, roof]);
+        }
+    });
+}
+
 /// Listener health, nearby rounds and the field effects level.
 #[unsafe(no_mangle)]
 pub extern "C" fn audio_listener(injured: f32, suppressed: f32, volume: f32) {

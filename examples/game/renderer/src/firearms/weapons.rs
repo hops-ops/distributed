@@ -47,6 +47,7 @@ impl Shape {
         self.block(Alloy, [0., 21., 280.], [29., 8., 300.], 3.);
         if !self.coarse {
             self.carbine_details(n, spacing);
+            self.stamp(18.5, 41., -4., 37.);
         }
         self.block(Stripe, [0., 40., 430.], [42., 43., 7.], 3.);
         self.barrel(Steel, 40., -265., -44., 15.);
@@ -218,6 +219,7 @@ impl Shape {
             self.block(Steel, [s * 9., 45., -36.], [10., 11., 13.], 1.2);
             self.lathe(Lamp, s * 8.7, 47., &[[-43., 1.45], [-42., 1.45]], 12);
         }
+        self.stamp(16.3, 28., 50., 32.);
         self.block(Alloy, [0., 41., -36.], [23., 4., 12.], 1.);
         self.block(Steel, [0., 44., 147.], [5., 8., 11.], 1.);
         self.lathe(Ruby, 0., 46., &[[140., 1.6], [142., 1.6]], 12);
@@ -283,6 +285,7 @@ impl Shape {
             ],
             32,
         );
+        self.stamp(27.5, 31., -177., 52.);
         self.pins(23., &[[1., 56.], [1., 136.], [10., 237.]]);
         self.part = Part::Action;
         self.barrel(Silver, 40., -72., 31., 14.);
@@ -317,6 +320,7 @@ impl Shape {
         );
         self.block(Leather, [0., -34., -311.], [45., 126., 17.], 8.);
         self.block(Steel, [0., 12., 70.], [43., 78., 192.], 10.);
+        self.stamp(21.5, -10., 79., 67.);
         self.block(Paint, [0., 35., 77.], [45., 26., 126.], 6.);
         for sign in [-1., 1.] {
             self.block(Grip, [sign * 22., 28., 77.], [3., 19., 70.], 1.);
@@ -387,6 +391,7 @@ impl Shape {
         self.grip(17., 0., Grip);
         self.block(Alloy, [0., 28., 115.], [48., 75., 342.], 10.);
         self.block(Paint, [0., 30., -42.], [61., 85., 74.], 12.);
+        self.stamp(30.5, 24., -42., 46.);
         self.block(Dark, [0., 32., -79.], [48., 55., 5.], 2.);
         for i in 0..5 {
             self.block(

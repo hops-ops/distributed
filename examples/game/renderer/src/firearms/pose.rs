@@ -1,4 +1,4 @@
-//! The ten part matrices for one draw. Positions are millimetres in the
+//! The part matrices for one draw. Positions are millimetres in the
 //! common frame. A moving part and the hand operating it share a transform.
 use super::*;
 use glam::{vec3, Mat4};
@@ -31,11 +31,14 @@ pub struct Frame {
     pub height: f32,
     pub roll: f32,
     pub throwable: f32,
+    pub release: f32,
     pub kind: u8,
     pub reduced: bool,
+    pub no_flash: bool,
     pub dry: bool,
     pub preview: bool,
     pub bench: [f32; 3],
+    pub inspection: [f32; 3],
     pub flat: bool,
     pub shift: [f32; 3],
     pub turn: [f32; 3],
@@ -44,7 +47,7 @@ pub struct Frame {
 #[repr(C)]
 #[derive(bytemuck::Pod, bytemuck::Zeroable, Clone, Copy)]
 pub struct Uniforms {
-    matrices: [[[f32; 4]; 4]; 10],
+    matrices: [[[f32; 4]; 4]; Part::COUNT],
     pub view: [f32; 4],
     pub light: [f32; 4],
     pub signal: [f32; 4],
@@ -52,6 +55,7 @@ pub struct Uniforms {
     pub coating: [f32; 4],
     pub finish: [f32; 4],
     pub bench: [f32; 4],
+    pub inspection: [f32; 4],
 }
 
 pub const FOCAL: f32 = 2.2460368; // 1/tan(48°/2) as in the lab
@@ -113,11 +117,16 @@ impl Frame {
         a.z += recoil[2] * kick;
         p += Vec3::from(self.shift);
         a += Vec3::from(self.turn);
-        let armed = self.throwable;
+        let releasing = self.release > 0. && self.release < 1.;
+        let armed = if releasing {
+            1. - smooth(0.38, 1., self.release)
+        } else {
+            self.throwable
+        };
         p += vec3(42., -276., 16.) * armed;
         a += vec3(16., -32., 24.) * armed;
         let model = Mat4::from_rotation_translation(rotation(a), p);
-        let mut transforms = [model; 10];
+        let mut transforms = [model; Part::COUNT];
         let rack = if !self.empty_reload {
             0.
         } else if self.loading == 3 {
@@ -224,7 +233,7 @@ impl Frame {
             Mat4::ZERO
         };
         transforms[Part::Brass as usize] *= case;
-        let flash = if self.reduced || code(kit.parts, MUZZLE) == 1 {
+        let flash = if self.reduced || self.no_flash || code(kit.parts, MUZZLE) == 1 {
             0.
         } else {
             1. - smooth(0.012, 0.068, age)
@@ -232,14 +241,35 @@ impl Frame {
         if flash <= 0. {
             transforms[Part::Flash as usize] = Mat4::ZERO;
         }
+        let t = self.release;
+        let mut hand = Mat4::ZERO;
+        let mut body = Mat4::ZERO;
         if armed > 0. {
-            let at = vec3(-109., -322. + 242. * armed, 353.);
-            transforms[Part::Grenade as usize] =
-                Mat4::from_rotation_translation(Quat::from_rotation_z(0.32), at);
-            transforms[Part::Left as usize] = Mat4::from_translation(at - vec3(0., 0., s.support));
-        } else {
-            transforms[Part::Grenade as usize] = Mat4::ZERO;
+            // Throw from the shoulder, then let the open glove follow
+            // through and drop out of the bottom of the picture.
+            let reach = if releasing { smooth(0., 0.48, t) } else { 0. };
+            let drop = if releasing { smooth(0.3, 0.84, t) } else { 0. };
+            let amount = if self.reduced { 0.36 } else { 1. };
+            let at = vec3(-107., -312. + 241. * armed, 355.)
+                + vec3(83., 98., 195.) * reach * amount
+                - Vec3::Y * drop * 327.;
+            let angle = Quat::from_rotation_z(0.21 - 0.5 * reach)
+                * Quat::from_rotation_x(0.18 + 0.89 * reach);
+            hand = Mat4::from_rotation_translation(angle, at);
+            if !releasing || t < 0.21 {
+                body = hand;
+            }
+            if !releasing || t < 0.72 {
+                transforms[Part::Left as usize] = Mat4::ZERO;
+            }
         }
+        let uncurl = if releasing { smooth(0.11, 0.42, t) } else { 0. };
+        transforms[Part::Grenade as usize] = body;
+        transforms[Part::Palm as usize] = hand;
+        transforms[Part::Fingers as usize] =
+            hand * pivot(vec3(-45., 0., 1.), Quat::from_rotation_y(-0.9 * uncurl));
+        transforms[Part::Thumb as usize] =
+            hand * pivot(vec3(-46., -12., -27.), Quat::from_rotation_y(0.66 * uncurl));
         let mut bench = [0.; 4];
         if self.preview {
             // Centre the build beside the workbench or above it on narrow screens. The
@@ -282,6 +312,9 @@ impl Frame {
                 Part::Brass,
                 Part::Flash,
                 Part::Grenade,
+                Part::Palm,
+                Part::Fingers,
+                Part::Thumb,
             ] {
                 transforms[part as usize] = Mat4::ZERO;
             }
@@ -301,6 +334,12 @@ impl Frame {
                 [flash, self.heat, self.scope, self.blur]
             },
             bench,
+            inspection: if self.preview {
+                let [x, y, zoom] = self.inspection;
+                [x, y, zoom.clamp(1., 4.), 0.]
+            } else {
+                [0., 0., 1., 0.]
+            },
             glass: [s.sight, s.aperture, s.bore, kit.slot as f32],
             coating: [base[0], base[1], base[2], (kit.seed % 997) as f32],
             finish: [accent[0], accent[1], accent[2], self.kind as f32],

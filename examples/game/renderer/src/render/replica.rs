@@ -46,7 +46,7 @@ impl Rack {
             };
             colors.extend(albedo.map(|c| c * c * (1. + v.detail[0] * 0.35)));
         }
-        for triangle in shape.indices.chunks_exact_mut(3) {
+        for triangle in shape.indices.as_chunks_mut::<3>().0 {
             triangle.swap(1, 2);
         }
         let uv = vec![0.; positions.len() / 3 * 2];

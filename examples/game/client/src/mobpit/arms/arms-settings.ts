@@ -52,6 +52,7 @@ export type ArmsOptions = {
 	rumble: boolean;
 	// View (ARMS-REQ-007, ARMS-REQ-019, ARMS-REQ-021).
 	viewMotion: ViewMotion;
+	reduceFlashes: boolean;
 	depthOfField: boolean;
 	/** A scope draws the magnified world in its optic; off, the flat overlay. */
 	renderedOptic: boolean;
@@ -98,6 +99,7 @@ export const FIELDS: { readonly [K in OptionKey]: FieldOf<ArmsOptions[K]> } = {
 	nudge: { kind: 'switch', group: 'stick', label: 'Nudge toward a target on aim', value: false },
 	rumble: { kind: 'switch', group: 'stick', label: 'Rumble', value: true },
 	viewMotion: { kind: 'choice', group: 'view', label: 'View motion', choices: ['off', 'reduced', 'full'], names: { off: 'Off', reduced: 'Reduced', full: 'Full' }, value: 'full' },
+	reduceFlashes: { kind: 'switch', group: 'view', label: 'Reduce impact flashes', value: false },
 	depthOfField: { kind: 'switch', group: 'view', label: 'Soften the weapon behind sights', value: true },
 	renderedOptic: { kind: 'switch', group: 'view', label: 'See through the scope', value: true },
 	reticleShape: { kind: 'choice', group: 'reticle', label: 'Reticle', choices: ['cross', 'dot', 'both'], names: { cross: 'Cross', dot: 'Dot', both: 'Both' }, value: 'both' },
@@ -128,6 +130,7 @@ export function defaults(reducedMotion = false): ArmsOptions {
 	if (reducedMotion) {
 		out.viewMotion = 'reduced';
 		out.depthOfField = false;
+		out.reduceFlashes = true;
 	}
 	return out as ArmsOptions;
 }

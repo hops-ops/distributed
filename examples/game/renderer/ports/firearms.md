@@ -26,16 +26,17 @@ are local to the browser. Blocked storage falls back to the current session.
 
 - [Shape](../src/firearms/shape.rs) sweeps sections, rounds edges and
   generates vertex normals. [Weapons](../src/firearms/weapons.rs) describe
-  the five receivers in millimetres, right, up and forward. The low six
-  remainders select a palette. The quotient varies cage spacing, slide
+  the five receivers in millimetres, right, up and forward. The seed
+  modulo six selects a palette. The quotient varies cage spacing, slide
   grooves, cheek pads, pump furniture and energy coils. Paint and wear use
   the seed in local coordinates. [Sockets](../src/firearms.rs) anchor
   optics, muzzle effects, foregrips and hands independently of those cuts.
 - The [foreground pass](../src/render/firearms.rs) owns its depth buffer
   and reuses the indexed build while the trigger, action, magazine, hands
   and cases move. The [shader](../src/render/firearms.wgsl) shades metal,
-  wood, rubber, cloth, enamel, luminous coils and glass. In the rendered
-  scope the lens samples a second view of the scene. The flat scope option
+  wood, rubber, cloth, enamel, luminous coils and glass. A procedural
+  stencil prints the seed. Paired depth samples shade contact points
+  where parts meet. In the rendered scope the lens samples a second view of the scene. The flat scope option
   saves that scene pass. Other players use a cached, lower-detail build
   with the same fittings and one of twelve compact finish codes.
 - [Practice geometry](../src/training.rs) and the room use shared
@@ -53,7 +54,7 @@ are local to the browser. Blocked storage falls back to the current session.
 [Rust decoder](../../server/sim/src/mobpit/arms.rs) share the existing
 16-byte input. An armed input uses the aim flag and a weapon slot in the
 seed bits with no bed action. A shot carries a serial. Between shots the
-same bits carry equipment actions and the peer finish. The room owns
+same bits carry equipment actions, the peer finish and the pouch mix. The room owns
 ammunition, draw and reload timing, cooldowns, heat, grenade fuses,
 damage and scoring. The client authors aim, including recoil and spread,
 and the room generates the shotgun pattern. A confirmed hit drives the
@@ -73,8 +74,11 @@ below when changing a table or adding a socket.
 The [sound engine](../audio/src/arms.rs) is part of the existing import-free
 Wasm audio guest. Each [cue](../audio/src/arms/cues.rs) schedules filtered
 noise, oscillators, pitch sweeps and envelopes in sample time. Up to 96
-voices share a stereo room tail. Distant reports lose high frequencies,
-walls attenuate them and a suppressor shortens their reach. A plate's ring
+voices share a stereo room tail. [Early reflections](../audio/src/arms/returns.rs)
+use distances to walls on either side of the listener and the ceiling.
+The engine crossfades these paths as the listener moves. Distant reports
+lose high frequencies, walls attenuate them and a suppressor shortens
+their reach. A plate's ring
 travels back from its position at 343 m/s. Listener cues stay clear as
 incoming rounds and low health muffle the world. An AudioWorklet runs the
 mix independently of frame rate. No recording, music or network sound

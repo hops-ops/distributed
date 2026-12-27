@@ -1927,13 +1927,9 @@ impl MobPit {
                         ruin.shove(ctx.colliders(), at, sy.atan2(sx));
                     }
                 }
-                if let Some(command) = input.firearm() {
-                    // A rejected firearm input must never become a free bow shot.
-                    self.ordnance
-                        .command(ctx, *id, p, input, client_tick, command, &self.practice);
-                } else {
-                    p.hands.stow();
-                }
+                self.ordnance
+                    .command(ctx, *id, p, input, client_tick, &self.practice);
+                // A rejected firearm input must never become a free bow shot.
                 if !held && input.firearm().is_none() && input.fire() && p.fire_cd == 0 {
                     p.fire_cd = FIRE_COOLDOWN;
                     p.approach.provoke();

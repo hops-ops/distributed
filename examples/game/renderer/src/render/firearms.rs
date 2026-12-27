@@ -40,24 +40,32 @@ fn bindings(
     uniform: &wgpu::Buffer,
     sampler: &wgpu::Sampler,
     view: &wgpu::TextureView,
+    depth: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
+    let mut entries = vec![
+        wgpu::BindGroupEntry {
+            binding: 0,
+            resource: uniform.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 1,
+            resource: wgpu::BindingResource::Sampler(sampler),
+        },
+        wgpu::BindGroupEntry {
+            binding: 2,
+            resource: wgpu::BindingResource::TextureView(view),
+        },
+    ];
+    if let Some(depth) = depth {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 3,
+            resource: wgpu::BindingResource::TextureView(depth),
+        });
+    }
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("field arms"),
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(view),
-            },
-        ],
+        entries: &entries,
     })
 }
 
@@ -133,7 +141,7 @@ impl Pass {
                     encode_srgb: false,
                     resolve_depth_buffer: false,
                     store_multisampled_color_buffer: false,
-                    store_multisampled_depth_buffer: false,
+                    store_multisampled_depth_buffer: samples == 4,
                     ..Default::default()
                 },
             )
@@ -159,8 +167,15 @@ impl Pass {
         });
         let weapon = pipeline(device, &shader, format, true, view.depth_format());
         let overlay = pipeline(device, &shader, format, false, None);
-        let paint = bindings(device, &weapon, &uniforms, &sampler, &lens.view);
-        let composite = bindings(device, &overlay, &uniforms, &sampler, &view.view);
+        let paint = bindings(device, &weapon, &uniforms, &sampler, &lens.view, None);
+        let composite = bindings(
+            device,
+            &overlay,
+            &uniforms,
+            &sampler,
+            &view.view,
+            view.depth_view.as_ref(),
+        );
         Ok(Self {
             weapon,
             overlay,
@@ -231,6 +246,7 @@ impl Pass {
                 &self.uniforms,
                 &self.sampler,
                 &self.lens.view,
+                None,
             );
         }
         let NodeKind::Camera(Camera::Perspective(cam)) = &mut gpu
@@ -280,7 +296,7 @@ impl Pass {
                         view,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Clear(1.),
-                            store: wgpu::StoreOp::Discard,
+                            store: wgpu::StoreOp::Store,
                         }),
                         stencil_ops: None,
                     }
@@ -353,6 +369,7 @@ impl Arms {
                 &pass.uniforms,
                 &pass.sampler,
                 &pass.view.view,
+                pass.view.depth_view.as_ref(),
             );
         }
         let index = pass.prepare(gpu, kit);

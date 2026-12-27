@@ -27,18 +27,61 @@
 	font-size: clamp(16px, 1.5vw, 22px);
 	letter-spacing: -0.02em;
 }
-.fp-training p,
-.fp-standings {
+.fp-training p {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 	line-height: 1.62;
 	margin: 0 0 8px;
 }
+.fp-training:has(.fp-standings:not([hidden])) {
+	width: min(465px, 94vw);
+	max-width: none;
+	background: #081619e8;
+}
 .fp-standings {
-	font-family: ui-monospace, monospace;
-	font-size: 12px;
-	line-height: 1.5;
+	margin: 12px 0;
+	width: 100%;
+	border-collapse: collapse;
+	font:
+		600 clamp(10px, 1.6vw, 12px)/1.6 ui-monospace,
+		monospace;
+	text-align: right;
+}
+.fp-standings th {
+	font:
+		700 10px/1.8 system-ui,
+		sans-serif;
+	color: var(--fine);
+	text-transform: uppercase;
+}
+.fp-standings :is(td, th) {
+	padding: 3px;
+	border-top: 1px solid var(--rail);
+}
+.fp-standings :is(td, th):first-child {
+	text-align: left;
+	white-space: nowrap;
+	max-width: clamp(60px, 24vw, 160px);
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.fp-standings td:last-child {
+	color: var(--gold);
+}
+.fp-standings tr.self {
 	color: var(--mint);
+	background: #64dbcb14;
+}
+@media (max-width: 380px) {
+	.fp-standings :is(td, th):nth-child(2) {
+		display: none;
+	}
+}
+@media (max-height: 615px) {
+	.fp-standings :is(td, th) {
+		padding-block: 0;
+		line-height: 1.35;
+	}
 }
 .fp-training small {
 	font-size: 10px;

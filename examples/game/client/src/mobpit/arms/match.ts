@@ -1,3 +1,5 @@
+import type { FireHit } from './recap.ts';
+
 // A match at Fathom Yard as the room tells it (ARMS-REQ-020): one on one, two
 // teams, or every fighter for themselves, up to the room's limit. No rendering or
 // no DOM: the yard draws it, the world asks who is on whose side, and the tests
@@ -145,4 +147,43 @@ export function standings(mode: number, fighters: readonly Fighter[], score: Arr
 		if (mode === FREE && a.rounds !== b.rounds) return b.rounds - a.rounds;
 		return mode === FREE && a.health !== b.health ? b.health - a.health : a.index - b.index;
 	});
+}
+
+// Keep the last 32 volleys. Projectiles have at most 32 steps of life,
+// so earlier serials can safely be reused when the shot counter wraps.
+export class Tally {
+	shots = 0;
+	hits = 0;
+	heads = 0;
+	damage = 0;
+	readonly #landed = new Map<number, number>();
+
+	fired(serial: number, pellets: number) {
+		if (this.#landed.has(serial)) return;
+		if (this.#landed.size === 32) this.#landed.delete(this.#landed.keys().next().value!);
+		this.#landed.set(serial, 0);
+		this.shots += pellets;
+	}
+
+	landed(serial: number, pellet: number) {
+		return !!((this.#landed.get(serial) ?? 0) & (1 << pellet));
+	}
+
+	/** Count a pellet once for accuracy even if it passes through a second
+	 * opponent on a later tick. Bash and blast still contribute damage. */
+	wound(hit: Pick<FireHit, 'kind' | 'damage' | 'zone'>, serial?: number, pellet = 0) {
+		if (hit.kind !== 5 || hit.damage <= 0) return;
+		this.damage += hit.damage;
+		if (serial === undefined) return;
+		if (hit.zone === 1) this.heads++;
+		const landed = this.#landed.get(serial);
+		if (landed !== undefined && !(landed & (1 << pellet))) {
+			this.#landed.set(serial, landed | (1 << pellet));
+			this.hits++;
+		}
+	}
+
+	get accuracy() {
+		return this.shots ? Math.round((100 * this.hits) / this.shots) + '%' : '—';
+	}
 }

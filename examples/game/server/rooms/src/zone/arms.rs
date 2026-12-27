@@ -99,9 +99,12 @@ impl Ordnance {
         p: &mut Player,
         input: PitInput,
         client_tick: u32,
-        mut cmd: Command,
         practice: &Practice,
     ) {
+        let Some(mut cmd) = input.firearm() else {
+            p.hands.stow();
+            return;
+        };
         if !input.yaw.is_finite()
             || !input.pitch.is_finite()
             || !matches!(
@@ -128,9 +131,9 @@ impl Ordnance {
             origin = eye;
         }
         // FIRE needs the whole serial. Idle and utility commands carry
-        // the cosmetic seed in their otherwise unused high bits.
+        // the cosmetic seed and pouch selection alongside the action.
         if !input.fire() {
-            p.hands.finish = ((cmd.word >> 4) % 12) as u8;
+            p.hands.configure(cmd.word);
         }
         p.hands.hold(cmd, input.pitch, gun);
         if practice.holding(player) {
@@ -142,8 +145,7 @@ impl Ordnance {
             player,
             p,
             if input.fire() { 0 } else { cmd.word & 15 },
-            origin,
-            dir,
+            Ray::new(origin, dir, 1.),
             practice.round(player),
         ) {
             return;

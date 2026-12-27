@@ -1,7 +1,7 @@
 // The foreground has independent depth and optics on the world's device.
 // GPU inputs use the lab's grip origin and millimetres (right, up, forward).
 struct Frame {
-    parts: array<mat4x4f, 10>,
+    parts: array<mat4x4f, 13>,
     view: vec4f,     // aspect, focal length, seconds, sights
     light: vec4f,    // dominant direction in camera space, sky strength
     signal: vec4f,   // flash, heat, magnified view opacity, focus blur
@@ -9,10 +9,12 @@ struct Frame {
     coating: vec4f,  // finish, seed
     trim: vec4f,     // enamel, grenade type
     bench: vec4f,    // workbench projection shift and studio switch
+    inspection: vec4f, // pan (clip coordinates) and magnification
 }
 @group(0) @binding(0) var<uniform> gun: Frame;
 @group(0) @binding(1) var filtered: sampler;
 @group(0) @binding(2) var image: texture_2d<f32>;
+@group(0) @binding(3) var depth: texture_depth_multisampled_2d;
 
 struct Varying {
     @builtin(position) clip: vec4f,
@@ -32,8 +34,8 @@ struct Varying {
     let n = transform * vec4f(normal.xyz,0.);
     // z = 8 mm at the near plane. No foreground vertex writes world depth.
     var clip = vec4f(p.xy * gun.view.y / vec2f(gun.view.x,1.), p.z-8., p.z);
-    clip.x += gun.bench.x * p.z;
-    clip.y += gun.bench.z * p.z;
+    clip.x = clip.x*gun.inspection.z + (gun.bench.x+gun.inspection.x)*p.z;
+    clip.y = clip.y*gun.inspection.z + (gun.bench.z+gun.inspection.y)*p.z;
     return Varying(clip,position.xyz,p.xyz,n.xyz,detail,u32(normal.w),part);
 }
 
@@ -87,12 +89,32 @@ fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
     return mix(glass,(etched+dotLight)*rim,gun.signal.z);
 }
 
+// A cut stencil of seven strokes. The two banks of five digits reproduce
+// the entire build seed, even for values that a single float would round.
+fn stamp(uv: vec2f, filterSize: f32) -> vec4f {
+    let digits = array<u32,10>(63,6,91,79,102,109,125,7,127,111);
+    let i = min(9u,u32(uv.x*.5));
+    let p = (uv-vec2f(f32(i)*2.+.5,.5))*vec2f(3.,5.);
+    let bits = digits[i];
+    let middle = abs(p.y)<1.;
+    let h = select(select(3u,0u,p.y>0.),6u,middle);
+    let v = select(select(4u,5u,p.y>0.),select(2u,1u,p.y>0.),p.x>0.);
+    let a = length(vec2f(max(0.,abs(p.x)-.77),abs(p.y)-select(2.,0.,middle)));
+    let b = length(vec2f(abs(p.x)-1.,max(0.,abs(abs(p.y)-1.)-.73)));
+    let d = min(select(9.,a,(bits & (1u<<h))!=0u),select(9.,b,(bits & (1u<<v))!=0u));
+    let aa = clamp(filterSize*.45,.05,.74);
+    let ink = (1.-smoothstep(.21-aa,.21+aa,d))*(1.-smoothstep(1.7,4.,filterSize));
+    return vec4f(.97,.89,.71,ink*.9);
+}
+
 @fragment fn surface(s: Varying) -> @location(0) vec4f {
     var n = normalize(s.n);
     let v = normalize(-s.pos);
     let id = s.kind;
     let p = s.local;
     let pixel = max(.001,length(fwidth(p)));
+    let inkPixel = length(fwidth(s.detail)*vec2f(3.,5.));
+    if id==20u { return stamp(s.detail, inkPixel); }
     if id==14u { return vec4f(optic(s,n,v),1.); }
     if id==11u {
         // Anti-reflection film. A tiny reflection across the corner of the
@@ -206,6 +228,37 @@ fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
     return vec4f(vec2f(f32((i<<1u)&2u),f32(i&2u))*2.-1.,0.,1.);
 }
 
+// Reconstruct camera-space millimetres from the weapon's own depth.
+fn mm(q: vec2i) -> f32 {
+    let limit = vec2i(textureDimensions(depth))-vec2i(1);
+    let sample = clamp(q,vec2i(0),limit);
+    return 8./max(1.e-5,1.-textureLoad(depth,sample,0));
+}
+
+// Opposite horizon samples cancel on a plane. Only a closer surface
+// within a few millimetres of the contact can shade a joint. This keeps
+// a distant glove or the sky outside an optic from darkening the rim.
+fn horizon(q: vec2i, z: f32, radius: f32) -> f32 {
+    let d = z-mm(q);
+    let fall = 1.-smoothstep(2.*radius,5.*radius,abs(d));
+    return fall*d*inverseSqrt(d*d+radius*radius);
+}
+
+fn contact(q: vec2i, screenHeight: f32) -> f32 {
+    let z = mm(q);
+    let pixel = (2.*z)/(gun.view.y*screenHeight*gun.inspection.z);
+    let span = clamp(9./pixel,2.,15.);
+    let offsets = array<vec2f,4>(vec2f(.45,0.),vec2f(0.,.45),vec2f(.7,.7),vec2f(-.7,.7));
+    var shade = 0.;
+    for (var i = 0; i < 4; i++) {
+        let off = vec2i(round(span*offsets[i]));
+        let r = max(.1,pixel*length(vec2f(off)));
+        let arc = horizon(q+off,z,r)+horizon(q-off,z,r);
+        shade += max(0.,arc-.06);
+    }
+    return 1.-min(.42,.095*shade);
+}
+
 @fragment fn foreground(@builtin(position) coord:vec4f) -> @location(0) vec4f {
     let size=vec2f(textureDimensions(image));
     let uv=coord.xy/size;
@@ -217,6 +270,9 @@ fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
             textureSampleLevel(image,filtered,uv-d,0.)+
             textureSampleLevel(image,filtered,uv+vec2f(d.x,-d.y),0.)+
             textureSampleLevel(image,filtered,uv+vec2f(-d.x,d.y),0.))/6.;
+    }
+    if base.a > .98 {
+        base = vec4f(base.rgb*contact(vec2i(coord.xy),size.y),base.a);
     }
     if gun.bench.y > .5 {
         // A lit work surface with faint engraved squares at constant scale.

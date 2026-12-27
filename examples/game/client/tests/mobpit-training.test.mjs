@@ -65,16 +65,23 @@ test('practice is opt-in and a roster request cannot be misread as a pellet or a
 		assert.equal(trainingZone(new URLSearchParams(query)), zone);
 		assert.equal(destination(zone), kind);
 	}
-	for (const wish of Object.values(WISH)) {
-		const frame = armed(
-			{ mx: 0, my: 0, yaw: 0, pitch: 0, buttons: 0, shot: 0, delayMs: 0 },
-			{ id: 'rifle', seed: 123, gear: 10 + wish, parts: 0, stance: 0, lean: 0, delay: 0 }
-		);
-		assert.equal(frame.buttons & BUTTON.fire, 0);
-		assert.equal(frame.shot & 15, 10 + wish);
-		assert.equal((frame.shot >> 4) & 15, 3);
-		assert.ok((frame.shot & 15) > 9);
-	}
+	for (const wish of Object.values(WISH))
+		for (const [smoke, pouch] of [
+			[0, 1],
+			[1, 0],
+			[2, 2],
+			[undefined, 0]
+		]) {
+			const frame = armed(
+				{ mx: 0, my: 0, yaw: 0, pitch: 0, buttons: 0, shot: 0, delayMs: 0 },
+				{ id: 'rifle', seed: 123, smoke, gear: 10 + wish, parts: 0, stance: 0, lean: 0, delay: 0 }
+			);
+			assert.equal(frame.buttons & BUTTON.fire, 0);
+			assert.equal(frame.shot & 15, 10 + wish);
+			assert.equal((frame.shot >> 4) & 15, 3);
+			assert.equal((frame.shot >> 8) & 3, pouch);
+			assert.ok((frame.shot & 15) > 9);
+		}
 });
 
 test('practice cannot watch the world or wake its neighbours in either direction', () => {

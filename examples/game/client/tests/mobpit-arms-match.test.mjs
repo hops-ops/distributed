@@ -5,6 +5,7 @@ import test from 'node:test';
 
 import {
 	DUEL,
+	Tally,
 	FREE,
 	FULL,
 	TEAMS,
@@ -243,4 +244,24 @@ test('the winning hit is the down that leaves no other side standing', () => {
 test('a refused ask says why', () => {
 	assert.match(refusal(FULL, 8), /full: 8 fighters/);
 	assert.match(refusal(UNDER_WAY, 8), /under way/);
+});
+
+test('the match card counts pellet accuracy once across delayed hits, armour, penetration and serial reuse', () => {
+	const t = new Tally();
+	const body = { kind: 5, damage: 17, zone: 2 };
+	assert.equal(t.accuracy, '—');
+	t.fired(1023, 8);
+	t.fired(1023, 8);
+	t.wound(body, 1023, 4);
+	t.wound({ ...body, damage: 0 }, 1023, 5);
+	t.wound({ ...body, kind: 1 }, 1023, 6);
+	t.wound({ ...body, zone: 1 }, 1023, 7);
+	t.fired(1, 1);
+	t.wound(body, 1023, 4);
+	t.wound(body);
+	assert.deepEqual([t.shots, t.hits, t.accuracy, t.heads, t.damage], [9, 2, '22%', 1, 68]);
+	for (let i = 2; i <= 32; i++) t.fired(i, 1);
+	t.fired(1023, 1);
+	t.wound(body, 1023);
+	assert.deepEqual([t.shots, t.hits, t.damage], [41, 3, 85]);
 });

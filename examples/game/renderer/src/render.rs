@@ -3441,6 +3441,14 @@ impl Inner {
             {
                 Arc::clone(&self.particles.volume)
             }
+            EffectKind::Marker
+                if row
+                    .look
+                    .as_ref()
+                    .is_some_and(|l| l.kind == particles::Kind::Canister) =>
+            {
+                Arc::clone(&self.particles.canister)
+            }
             EffectKind::Marker => Arc::clone(&self.sphere_geom),
         };
         let mut poses = Vec::new();

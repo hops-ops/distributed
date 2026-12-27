@@ -35,10 +35,28 @@ struct Live {
 }
 
 struct Smoke {
+    player: PlayerId,
+    bout: Option<u64>,
     by: u32,
     id: u16,
     burst: Point,
     born: u64,
+}
+
+/// Pouches share a bounded room pool. A third cloud from one player
+/// displaces that player's oldest, even when the room also reached its cap.
+fn evict_cloud(clouds: &[Smoke], owner: PlayerId) -> Option<usize> {
+    let mut mine = clouds
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.player == owner)
+        .map(|(i, _)| i);
+    if let Some(first) = mine.next() {
+        if 1 + mine.count() >= CLOUD.per_fighter {
+            return Some(first);
+        }
+    }
+    (clouds.len() >= CLOUD.per_room).then_some(0)
 }
 
 fn millis(tick: u64, start: u64) -> u64 {
@@ -94,10 +112,12 @@ impl Pouch {
         player: PlayerId,
         p: &mut Player,
         action: u16,
-        eye: Point,
-        dir: Point,
+        aim: Ray,
         bout: Option<u64>,
     ) -> bool {
+        let Ray {
+            origin: eye, dir, ..
+        } = aim;
         let tick = ctx.tick();
         let mut held = self
             .live
@@ -165,7 +185,7 @@ impl Pouch {
         let tick = ctx.tick();
         let clouds = &mut self.clouds;
         clouds.retain(|c| {
-            if millis(tick, c.born) < CLOUD.life_ms() {
+            if c.bout == room.practice.round(c.player) && millis(tick, c.born) < CLOUD.life_ms() {
                 return true;
             }
             ctx.broadcast(&c.report(tick, 1));
@@ -179,6 +199,7 @@ impl Pouch {
             if a.holding
                 && (tick.saturating_sub(a.updated) > 6
                     || millis(tick, a.pinned) > 8000
+                    || room.practice.holding(a.player)
                     || room
                         .players
                         .get(&a.player)
@@ -188,29 +209,26 @@ impl Pouch {
             }
             if !a.holding {
                 if a.on != 0 {
-                    if let Some(m) = room
-                        .mobs
-                        .get(a.on as usize - 1)
-                        .filter(|m| m.state != MobState::Dead)
-                    {
-                        a.flight.at = along([m.x, m.y, m.support.z], a.flight.velocity, 1.);
+                    if let Some(feet) = a.attached_feet(room) {
+                        a.flight.at = along(feet, a.flight.velocity, 1.);
                     } else {
                         a.on = 0;
                         a.flight.velocity = [0.; 3];
                         ctx.broadcast(&a.event(REST, Vec::new()));
                     }
                 }
-                if !a.resting {
-                    if u64::from(a.step) * 1000 >= a.g.flight_ms * 30
+                if !a.resting
+                    && (u64::from(a.step) * 1000 >= a.g.flight_ms * 30
                         || a.flight.at[0].abs() > movement::HALF
-                        || a.flight.at[1].abs() > movement::HALF
-                    {
-                        ctx.broadcast(&a.event(GONE, Vec::new()));
-                        return false;
-                    }
-                    a.advance(room, ctx);
+                        || a.flight.at[1].abs() > movement::HALF)
+                {
+                    ctx.broadcast(&a.event(GONE, Vec::new()));
+                    return false;
                 }
                 a.step += 1;
+                if !a.resting {
+                    a.advance(room, ctx);
+                }
             }
             if !a
                 .lit
@@ -219,11 +237,13 @@ impl Pouch {
                 return true;
             }
             let hits = if a.g.smoke() {
-                if clouds.len() >= CLOUD.per_room {
-                    let oldest = clouds.remove(0);
+                if let Some(index) = evict_cloud(clouds, a.player) {
+                    let oldest = clouds.remove(index);
                     ctx.broadcast(&oldest.report(tick, 1));
                 }
                 let cloud = Smoke {
+                    player: a.player,
+                    bout: a.bout,
                     by: a.by,
                     id: a.id,
                     burst: a.flight.at,
@@ -268,6 +288,19 @@ impl Live {
         ctx.broadcast(&self.event(THROW, Vec::new()));
     }
 
+    fn attached_feet(&self, room: &MobPit) -> Option<Point> {
+        if self.bout.is_some() {
+            return room.players.iter().find_map(|(&id, p)| {
+                (p.id.0 == self.on && !p.leaving && !room.practice.holding(id))
+                    .then_some([p.state.x, p.state.y, p.state.z])
+            });
+        }
+        room.mobs
+            .get(self.on as usize - 1)
+            .filter(|m| m.state != MobState::Dead)
+            .map(|m| [m.x, m.y, m.support.z])
+    }
+
     fn advance(&mut self, room: &MobPit, ctx: &mut Ctx<'_, MobPit>) {
         let [a, b] = self.flight.step();
         let diff = delta(b, a);
@@ -278,6 +311,27 @@ impl Live {
                 .get(id.saturating_sub(1) as usize)
                 .is_some_and(|m| m.state != MobState::Dead)
         });
+        if self.g.sticks && self.bout.is_some() {
+            if let Some(duel) = &room.practice.duel {
+                // A thrown object meets bodies at the current tick, without
+                // hitscan rewind. A wall clips the search before any capsule.
+                let targets = room
+                    .players
+                    .iter()
+                    .filter(|(id, _)| **id != self.player && duel.blasted(self.player, **id))
+                    .map(|(&id, p)| practice::Body::of(id, p));
+                let limit = hit.as_ref().map_or(ray.max_dist, |h| h.distance);
+                if let Some((body, at)) = stick_to(&ray, limit, targets) {
+                    self.resting = true;
+                    self.lit = Some(ctx.tick());
+                    self.on = body.entity;
+                    self.flight.at = at;
+                    self.flight.velocity = delta(at, body.feet);
+                    ctx.broadcast(&self.event(STUCK, Vec::new()));
+                    return;
+                }
+            }
+        }
         let Some(hit) = hit else {
             return;
         };
@@ -305,9 +359,7 @@ impl Live {
             }
         };
         // This leg starts at the end of the step just flown.
-        self.step += 1;
         ctx.broadcast(&self.event(what, Vec::new()));
-        self.step -= 1;
     }
 
     fn blast(&self, room: &mut MobPit, ctx: &mut Ctx<'_, MobPit>) -> Vec<ArmsHit> {
@@ -384,5 +436,67 @@ impl Live {
             hits.push(hit);
         }
         hits
+    }
+}
+
+/// Find the first exposed fighter on one chord of the arc.
+fn stick_to(
+    ray: &Ray,
+    mut limit: f32,
+    bodies: impl Iterator<Item = practice::Body>,
+) -> Option<(practice::Body, Point)> {
+    let mut first = None;
+    for body in bodies {
+        if let Some(strike) = body
+            .pose
+            .shape()
+            .meet(body.feet, ray.origin, ray.dir, limit)
+        {
+            limit = strike.t;
+            first = Some((body, ray.at(limit)));
+        }
+    }
+    first
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sticky_holds_the_nearest_body_but_cover_wins() {
+        let ray = Ray::new([0., 0., 1.2], [1., 0., 0.], 10.);
+        let body = |i| practice::Body {
+            player: PlayerId(i),
+            entity: 1000 + i,
+            feet: [i as f32, 0., 0.],
+            pose: rooms::arms::regions::Pose::of(0, 0.),
+        };
+        for ids in [[6, 3], [3, 6]] {
+            let bodies = ids.map(body);
+            assert!(stick_to(&ray, 2., bodies.into_iter()).is_none());
+            let (target, hit) = stick_to(&ray, 10., bodies.into_iter()).unwrap();
+            assert_eq!(target.entity, 1003);
+            let moved = along([4., 0., 0.], delta(hit, target.feet), 1.);
+            assert!((moved[0] - hit[0] - 1.).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn smoke_limits_displace_the_correct_oldest_cloud() {
+        let cloud = |i| Smoke {
+            player: PlayerId(i),
+            bout: None,
+            by: i + 1,
+            id: 1,
+            born: 0,
+            burst: [0.; 3],
+        };
+        let mut all = vec![cloud(0), cloud(1), cloud(1)];
+        assert_eq!(evict_cloud(&all, PlayerId(0)), None);
+        assert_eq!(evict_cloud(&all, PlayerId(1)), Some(1));
+        all.extend((3..CLOUD.per_room as u32).map(cloud));
+        assert_eq!(evict_cloud(&all, PlayerId(4)), Some(0));
+        assert_eq!(evict_cloud(&all, PlayerId(1)), Some(1));
     }
 }

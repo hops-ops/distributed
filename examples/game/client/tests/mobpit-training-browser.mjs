@@ -112,6 +112,22 @@ test('the generated range scores live fire at 10 and 100 metres and groups wall 
 		await page.keyboard.press('KeyY');
 		await page.waitForFunction(() => window.mobpit.firearms().training.marks === 0);
 		assert.equal((await info(page)).training.hits, 0);
+		const pouch = async (n) => {
+			await page.keyboard.press('KeyL');
+			await page.locator('[data-kit="smoke"]').selectOption(String(n));
+			await page.keyboard.press('Escape');
+		};
+		await pouch(2);
+		await page.waitForFunction(() => window.mobpit.firearms().smoke === 2);
+		assert.equal((await info(page)).grenades, 1);
+		await page.keyboard.down('KeyB');
+		await page.locator('.fp-fuse').waitFor({ state: 'visible' });
+		await page.keyboard.up('KeyB');
+		await page.waitForFunction(() => window.mobpit.firearms().grenades === 0);
+		await pouch(0);
+		await page.keyboard.press('KeyJ');
+		await page.waitForFunction(() => window.mobpit.firearms().grenades === 3);
+		assert.equal((await info(page)).smoke, 0);
 		assert.deepEqual(errors, []);
 	} finally {
 		await server.stop();
@@ -174,9 +190,22 @@ test(
 			assert.equal(recap.taken, 100);
 			assert.ok(recap.distance > 29 && recap.distance < 32);
 			assert.deepEqual((await info(a)).training.score, [1, 0]);
+			assert.equal((await info(a)).emphases, 1);
+			assert.equal((await info(b)).emphases, 0);
 			await a.keyboard.press('KeyJ');
 			await b.waitForFunction((over) => window.mobpit.firearms().training.phase === over, OVER);
 			assert.deepEqual((await info(b)).training.score, [1, 3]);
+			await b.locator('.fp-standings').waitFor({ state: 'visible' });
+			const score = await b.locator('.fp-standings tbody tr').filter({ hasText: 'Scout' }).locator('td').allTextContents();
+			assert.equal(score[4], '100');
+			assert.ok(parseInt(score[2]) > 0 && parseInt(score[2]) <= 100);
+			for (const p of [a, b]) await p.keyboard.press('KeyJ');
+			for (const p of [a, b]) {
+				await p.waitForFunction((live) => window.mobpit.firearms().training.phase === live, LIVE);
+				const { training } = await info(p);
+				assert.deepEqual(training.score, [0, 0]);
+				assert.deepEqual(training.results, {});
+			}
 			assert.deepEqual([...scout.errors, ...hunter.errors], []);
 		} finally {
 			await server.stop();

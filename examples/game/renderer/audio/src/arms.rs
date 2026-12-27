@@ -9,6 +9,7 @@ use super::{bounded, MAX_FRAMES};
 use std::f32::consts::TAU;
 
 mod cues;
+mod returns;
 #[cfg(test)]
 mod tests;
 use cues::Paint;
@@ -156,6 +157,7 @@ pub(super) struct Mixer {
     // buffer, including carry between AudioWorklet quanta.
     delayed: Vec<Stereo>,
     room: Room,
+    returns: returns::Returns,
     tail: usize,
     low: Stereo,
     shelf: f32,
@@ -192,6 +194,7 @@ impl Mixer {
             work: vec![Mix::default(); MAX_FRAMES],
             delayed: vec![[0.; 2]; MAX_FRAMES + MAX_DELAY],
             room: Room::new(rate),
+            returns: returns::Returns::new(rate),
             tail: 0,
             low: [0.; 2],
             shelf: 1.,
@@ -210,6 +213,10 @@ impl Mixer {
         let db = (-10. * bounded(injured, 0., 1.) - 6. * bounded(suppressed, 0., 1.)).max(-12.);
         self.target = 10_f32.powf(db / 20.);
         self.volume = bounded(volume, 0., 1.);
+    }
+
+    pub fn space(&mut self, distances: [f32; 3]) {
+        self.returns.probe(distances, self.tail == 0);
     }
 
     pub fn cue(&mut self, c: Cue) {
@@ -319,13 +326,15 @@ impl Mixer {
             v.remaining > 0
         });
         for (n, ((mix, l), r)) in work.iter().zip(left).zip(right).enumerate() {
+            let direct = [mix.direct[0] + delayed[n][0], mix.direct[1] + delayed[n][1]];
+            let early = self.returns.step(direct);
             let wet = self.room.step(mix.room);
             self.shelf += (self.target - self.shelf) * self.glide;
             self.level += (self.volume - self.level) * self.glide;
             self.duck += (self.send - self.duck) * self.glide.min(1.) * 7.;
             self.send *= self.restore;
             for (i, out) in [l, r].into_iter().enumerate() {
-                let sample = mix.direct[i] + delayed[n][i] + wet[i];
+                let sample = direct[i] + early[i] + wet[i];
                 self.low[i] += (sample - self.low[i]) * self.cut;
                 let voice = self.low[i] + (sample - self.low[i]) * self.shelf;
                 let input =

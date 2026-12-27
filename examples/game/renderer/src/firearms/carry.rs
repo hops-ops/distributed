@@ -100,11 +100,11 @@ impl Carry {
         hips.z -= self.crawl * 0.08 + self.crouch * 0.105;
         frame.q[0] = Q::from_rotation_x(self.crawl * 1.4) * frame.q[0].slerp(Q::IDENTITY, 0.65);
         let bend_spine = 0.11 + 0.135 * self.crouch - self.crawl * 0.45 - self.pitch * 0.36;
-        for i in 1..=3 {
-            frame.q[i] = Q::from_rotation_z(self.lean * 0.21)
+        for joint in &mut frame.q[1..=3] {
+            *joint = Q::from_rotation_z(self.lean * 0.21)
                 * Q::from_rotation_y(-0.075)
                 * Q::from_rotation_x(bend_spine / 3.)
-                * frame.q[i].slerp(Q::IDENTITY, 0.84);
+                * joint.slerp(Q::IDENTITY, 0.84);
         }
         let head = Q::from_rotation_y(0.115)
             * Q::from_rotation_x(-0.55 * (bend_spine + self.crawl * 1.40 + self.pitch * 0.82));

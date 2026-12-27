@@ -71,7 +71,7 @@ impl Cloud {
     /// (1 − (1 − k)²), to `radius` at `grow_ms`; nothing before the burst or
     /// from the end of its life.
     pub fn drawn(&self, age_ms: f32) -> f32 {
-        if !(age_ms >= 0.) || age_ms >= self.life_ms() as f32 {
+        if !(0.0..self.life_ms() as f32).contains(&age_ms) {
             return 0.;
         }
         let k = (age_ms / self.grow_ms as f32).min(1.);
@@ -91,7 +91,7 @@ impl Cloud {
     /// Whether a cloud centred at `centre`, `age_ms` old, hides `to` from `from` (both ways alike).
     pub fn blocks(&self, centre: [f32; 3], age_ms: f32, from: [f32; 3], to: [f32; 3]) -> bool {
         let r = self.blocking(age_ms);
-        if !(r > 0.) {
+        if r <= 0. {
             return false;
         }
         let r2 = r * r;

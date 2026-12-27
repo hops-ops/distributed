@@ -91,7 +91,7 @@ fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
         // The cloud is centred a metre above the burst. Fade the thin
         // outer skirt where the front of the proxy meets the floor.
         let skirt=smoothstep(-1.04,-.51,p.y*size+.11*(fine-.5));
-        alpha*=max(skirt,1.-smoothstep(core,core+.035,r));
+        alpha*=skirt;
     }
     if !cloud {
         let fire=clamp(flame/max(.03,density),0.,1.);
@@ -121,12 +121,17 @@ fn shade(s:VertexOut,base:vec4f)->vec4f{
         return vec4f(select(chip,spark,hot),1.-smoothstep(.07,life,age));
     }
     if fx.x==7. {
-        let radial=normalize(s.local_position);
-        let band=step(.41,abs(radial.y));
-        let light=.53+.42*radial.y+.14*radial.z;
-        let rib=step(.4,fract(radial.y*7.));
-        let c=mix(vec3f(.091,.122,.127)*(.4+.6*rib),base.rgb,band);
-        return vec4f(c*light,1.);
+        let n=normalize((u.model*vec4f(s.local_normal,0.)).xyz);
+        let light=.47+.55*max(0.,dot(n,normalize(vec3f(-.38,.85,.24))));
+        var c=base.rgb;
+        switch u32(round(s.uv.x)) {
+            case 1u:{c=vec3f(.29,.32,.36);}
+            case 2u:{c=vec3f(.076,.083,.074);}
+            case 4u:{c=vec3f(.68,.49,.23);}
+            case 7u:{c=vec3f(1.,.71,.2);}
+            default:{}
+        }
+        return vec4f(c*light+.07*s.uv.y,1.);
     }
     let r=length(s.local_position.xz);
     if fx.x==5. {

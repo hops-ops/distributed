@@ -62,6 +62,7 @@ body.fp-active.habitat-play::before {
 	margin: 0;
 	accent-color: var(--mint);
 }
+.fp-panel[data-pad] :is(button, select, input):focus,
 .fp :is(button, select, input):focus-visible {
 	outline: 2px solid var(--gold);
 	outline-offset: 2px;
@@ -343,6 +344,29 @@ body:has(.vr[open], .pit-rooms.chart-open) .fp-launch,
 	max-width: 76vw;
 	white-space: pre-wrap;
 }
+.fp-fuse {
+	position: absolute;
+	top: calc(50% + 34px);
+	left: 50%;
+	width: 78px;
+	transform: translateX(-50%);
+	text-align: center;
+	font:
+		700 14px/1.6 ui-monospace,
+		monospace;
+	color: var(--gold);
+	text-shadow: 0 1px 3px black;
+}
+.fp-fuse.urgent {
+	color: #ff815d;
+}
+.fp-fuse i {
+	display: block;
+	height: 4px;
+	border-radius: 2px;
+	box-shadow: 0 0 0 1px #10141496;
+	background: linear-gradient(to right, currentColor var(--time), #071112b0 var(--time));
+}
 .fp-reticle,
 .fp-hit {
 	position: absolute;
@@ -446,6 +470,20 @@ body:has(.fp-panel[open]) .labels {
 }
 .fp-inspect:active {
 	cursor: grabbing;
+}
+.fp-inspect[data-zoom]:not([data-zoom='1.0'])::before {
+	content: attr(data-zoom) '×     Shift + drag to pan';
+	position: absolute;
+	top: 26px;
+	color: var(--mint);
+	font:
+		600 11px ui-monospace,
+		monospace;
+	text-shadow: 0 1px 2px black;
+}
+.fp-inspect :is(small, span) {
+	text-shadow: 0 1px 3px black;
+	text-align: center;
 }
 .fp-inspect b {
 	color: var(--gold);
@@ -695,6 +733,9 @@ body:has(.fp-panel[open]) .labels {
 .fp-page em {
 	color: var(--gold);
 	font-style: normal;
+}
+.fp-page :is(input, select, button) {
+	scroll-margin-block: 20px;
 }
 .fp-page label {
 	display: flex;

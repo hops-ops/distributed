@@ -139,19 +139,31 @@ capture the mouse and enable sound. Drag to look if capture is unavailable.
 | **T** · **L** · **I** | Inspect, open Loadout and Travel, adjust controls and effects volume |
 
 Choose a gun in **Loadout** and drag its preview or use the arrow keys to
-rotate it. Double-click to reset. **Shuffle** generates a build. Record its
-seed to reproduce it. Choose a finish and up to three compatible fittings.
-**Test sound** auditions the fitted gun locally without spending a round.
-**Controls** also has a walkthrough, controller bindings, aim assistance,
-reticle, motion and scope options.
+rotate it. Zoom with the wheel, a pinch or **+** / **−**. Hold **Shift**
+while dragging or pressing the arrows to pan. Double-click or press **Home**
+to reset. **Shuffle** generates a build. Record its seed to reproduce it.
+Choose a finish and up to three compatible fittings. The three grenade
+pockets can carry up to two smoke canisters. Changes to a partially spent
+pouch take effect on refill. **Test sound** auditions the fitted gun locally
+without spending a round. **Controls** has a walkthrough, controller
+bindings, aim assistance, reticle, flash reduction, motion and scope options.
+
+With a standard gamepad, press **View** / **Share** for Loadout. Use the
+bumpers to switch tabs, the D-pad to move between controls, **A** to
+select, **X** to audition and **B** to return. In the preview, rotate with
+the right stick, pan with the left, zoom with the triggers and click the
+right stick to reset. In play, tap the left bumper to change grenades or
+hold it to throw. Press D-pad down for the **J** action or hold the left
+bumper and press down to start Warden practice.
 
 Under **Travel**, the range has moving and stationary steel at 10, 25, 50
 and 100 m and a recoil board to the left. **J** replenishes ammunition and
 **Y** resets your score. At the yard, press **J** for a duel, **N** for
 teams, **U** for free-for-all or **Shift + J** for private Warden practice.
-**Y** changes its tier. Hold **Tab** for standings. A match is first to
-three rounds. **J** leaves a live match. Choose **Mob Pit** under Travel
-to return to your last field room.
+**Y** changes the Warden's tier. Hold **Tab** for standings, damage and
+accuracy. A match is first to three rounds. Press **J** during play to
+concede or at the results screen to request a rematch. Choose **Mob Pit**
+under Travel to return to your last field room.
 
 For reproducible starts add `?fps=1`, `?weapon=rifle` or
 `?fps=1&walkthrough=1` to the WebGPU URL. Supported weapon names are

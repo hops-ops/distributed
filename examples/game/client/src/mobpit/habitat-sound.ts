@@ -19,6 +19,7 @@ type Pending = { time: number; name: SoundCue; options: Placement };
 export class HabitatSound {
 	private queue: Pending[] = [];
 	private events = 0;
+	private walls = { left: 0, right: 0, roof: 0 };
 	private listenerState = { wounded: 0, suppressed: 0, volume: 1 };
 	private signal: AbortSignal;
 	private context?: AudioContext;
@@ -106,6 +107,7 @@ export class HabitatSound {
 		await ready;
 		if (signal.aborted) return;
 		this.ready = true;
+		this.node?.port.postMessage({ type: 'space', ...this.walls });
 		this.node?.port.postMessage({ type: 'listener', ...this.listenerState });
 		const now = performance.now();
 		for (const cue of this.queue.splice(0)) {
@@ -156,6 +158,15 @@ export class HabitatSound {
 		const { kind = 0, level = 1, pan = 0, metres = 0, enclosure = 0, blocked = false, rear = 0 } = options;
 		this.node.port.postMessage({ type: 'cue', id: CUE[name], kind, level, pan, metres, enclosure, blocked, rear });
 		this.events++;
+	}
+
+	space(left: number, right: number, roof: number): void {
+		const m = (range: number) => Number.isFinite(range) ? Math.round(range * 10) / 10 : 0;
+		const next = { left: m(left), right: m(right), roof: m(roof) };
+		const last = this.walls;
+		if (next.left === last.left && next.right === last.right && next.roof === last.roof) return;
+		this.walls = next;
+		if (this.ready) this.node?.port.postMessage({ type: 'space', ...next });
 	}
 
 	listener(wounded: number, suppressed: number, volume: number): void {

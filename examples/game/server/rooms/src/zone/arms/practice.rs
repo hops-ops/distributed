@@ -112,7 +112,7 @@ impl Practice {
     pub fn record(&mut self, ctx: &mut Ctx<'_, MobPit>, players: &BTreeMap<PlayerId, Player>) {
         if let Some(lane) = &mut self.lane {
             lane.advance(ctx.tick());
-            if std::mem::take(&mut lane.dirty) || ctx.tick() % 6 == 0 {
+            if std::mem::take(&mut lane.dirty) || ctx.tick().is_multiple_of(6) {
                 ctx.broadcast(&lane.state(ctx.tick()));
             }
         }

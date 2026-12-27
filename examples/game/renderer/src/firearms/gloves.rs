@@ -88,6 +88,44 @@ impl Shape {
         self.link(Cloth, between(0.44), between(0.52), r * 0.88, r * 0.88);
     }
 
+    /// A cupped grip independent of the active firearm's fore-end. On
+    /// release the fingers and thumb swing away around opposing pivots.
+    pub(super) fn throw_hand(&mut self) {
+        self.part = Part::Palm;
+        self.sleeve([-51., -39., -39.], -1.);
+        self.link(Leather, [-53., -29., -32.], [-50., -5., -6.], 29., 25.);
+        self.link(Leather, [-47., -28., -3.], [-45., 11., -1.], 20., 17.);
+        self.link(Grip, [-60., -24., -19.], [-60., 10., -9.], 13., 14.);
+        self.part = Part::Fingers;
+        for i in 0..4 {
+            let y = 16. - i as f32 * 17.;
+            let (tip, w) = [(23., 9.2), (28., 9.6), (21., 9.2), (11., 8.4)][i];
+            self.finger(
+                [
+                    [-48., y, 0.],
+                    [-36., y, 31.],
+                    [-6., y, 45.],
+                    [tip, y - 1., 34.],
+                ],
+                w,
+            );
+            let pad = [-51., y, 14.];
+            self.rotate(pad, Quat::from_rotation_y(-0.34), |m| {
+                m.block(Grip, pad, [15., 15., 19.], 5.)
+            });
+        }
+        self.part = Part::Thumb;
+        self.finger(
+            [
+                [-46., -12., -27.],
+                [-34., 8., -35.],
+                [-12., 15., -42.],
+                [10., 16., -37.],
+            ],
+            11.,
+        );
+    }
+
     pub(super) fn hands(&mut self, kit: Kit, s: Sockets) {
         let dy = match kit.slot {
             3 => -17.,
