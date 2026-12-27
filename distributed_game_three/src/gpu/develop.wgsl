@@ -36,8 +36,9 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
         }
     }
     let open=sum/weight;
-    // What is bright lights its own corners (Jimenez et al. 2016).
-    let bright=min(color.rgb,vec3(.9));
+    // What is pale lights its own corners (Jimenez et al. 2016). In good light a
+    // surface looks brighter than it is.
+    let bright=.6*min(color.rgb,vec3(1.));
     let lit=max(vec3(open),((open*(2.0404*bright-.3324)-4.7951*bright+.6417)*open+2.7552*bright+.6903)*open);
     // The sun reaches into a corner. Only the light from all around does not.
     let sunny=smoothstep(.9,2.,max(color.r,max(color.g,color.b)));
