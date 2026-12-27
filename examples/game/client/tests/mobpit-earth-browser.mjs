@@ -55,6 +55,14 @@ async function join(h, name) {
 	return tab;
 }
 
+async function holdButton(page, button) {
+	await page.evaluate(index => {
+		const pad = { id: 'test', index: 0, mapping: 'standard', connected: true,
+			axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === index, value: +(i === index) })) };
+		Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true });
+	}, button);
+}
+
 async function checkCharges(page, expected) {
 	const current = await page.evaluate(() => window.earth.sent.frames);
 	await page.waitForFunction(start => window.earth.sent.frames >= start + 16, current);
@@ -76,6 +84,7 @@ test('orbit and first-person charges cut the same road for both players', { time
 		await page.keyboard.press('KeyZ');
 		await page.keyboard.press('KeyM');
 		await page.waitForSelector('.pit-rooms.chart-open', { state: 'detached' });
+		await holdButton(page, 12); // D-pad Up is free for companion orders.
 		await checkCharges(page, 0);
 		assert.deepEqual(await page.evaluate(() => window.earth.shots), []);
 		await page.keyboard.down('KeyZ');
@@ -101,7 +110,7 @@ test('orbit and first-person charges cut the same road for both players', { time
 		assert.deepEqual(await late.page.evaluate(() => window.earth.report()), report);
 		assert.deepEqual(await late.page.evaluate(() => window.earth.shots), []);
 		assert.equal(await late.page.evaluate(() => window.earth.chartDepth()), lost);
-		// Aim down at the player's feet using the controller. Leave D-pad Up held
+		// Aim down at the player's feet using the controller. Leave L3 held
 		// for longer than cooldown and check the live observer also updates.
 		await late.page.bringToFront();
 		await late.page.keyboard.press('KeyV');
@@ -110,11 +119,9 @@ test('orbit and first-person charges cut the same road for both players', { time
 			const { renderer, pit } = window.mobpit;
 			renderer.look(0, 1.15 / 0.0025);
 			const { x, y } = pit.me().fields;
-			const pad = { id: 'test', index: 0, mapping: 'standard', connected: true,
-				axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === 12, value: +(i === 12) })) };
-			Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true });
 			return { x, y };
 		});
+		await holdButton(late.page, 10);
 		await late.page.waitForFunction(n => window.earth.shots.length && window.earth.report().length > n, report.length);
 		const update = await late.page.evaluate(() => window.earth.report());
 		await page.waitForFunction(n => window.earth.shots.length > 1 && window.earth.report().length === n, update.length);
