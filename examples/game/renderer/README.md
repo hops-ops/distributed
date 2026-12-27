@@ -619,7 +619,10 @@ The baker keeps one atlas in IndexedDB
 revision. When `cached` is true, the worker skipped GPU baking. The demo can
 still generate the maps with storage disabled. Add `&s6k=0` to
 the meadow URL to compare the underlying procedural materials without
-changing the grass setting. The plain grid route omits both layers.
+changing the grass setting. Software WebGPU uses procedural surfaces by
+default to leave CPU time for the world and the character preview.
+Use `&s6k=1` to opt into the texture bake on those devices.
+The plain grid route omits both layers.
 
 Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
 with the margins of the water. Exposed leaves bleach from the tips. Cured

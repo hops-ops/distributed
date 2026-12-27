@@ -252,8 +252,9 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					await activate(panel.getByRole('button', { name: 'Equipment', exact: true }));
 					await activate(panel.getByRole('button', { name: 'Training', exact: true }));
 					await activate(panel.getByRole('button', { name: 'Create character' }));
-					await panel.waitFor({ state: 'hidden' });
-					await p.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22, null, tick);
+					await panel.waitFor({ state: 'hidden', timeout: ready.timeout })
+						.catch(report('Character save did not finish'));
+					await p.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22, null, ready);
 					const { look, physique } = await p.evaluate(() => window.mobpit.pit.me().fields);
 					assert.equal(look & 1, Number(body === 'Woman'));
 					// A confirmed account retains its own shape across sign-in and room changes.
@@ -288,7 +289,9 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		}
 		// Navigation can commit before a slow adapter lets the load event
 		// fire. Require the new account state and a rendered scene below.
+		const previous = await page.evaluate(() => performance.timeOrigin);
 		await page.reload({ waitUntil: 'commit' });
+		await page.waitForFunction(old => performance.timeOrigin !== old, previous, ready);
 		await waitForGame(page);
 		if (companion) {
 			// Restored from the account on a new page without a guest identity.

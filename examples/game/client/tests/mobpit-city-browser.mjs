@@ -91,7 +91,7 @@ test('Coppercross shares a new entrance, upstairs route and collapse with a late
 test('the market material switch follows the GPU upload and survives a renderer replacement', { timeout: 90_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await enter(h, 'Stonework');
+		const { page, errors } = await enter(h, 'Stonework', market, undefined, { s6k: '1' });
 		const toggle = page.locator('input[name=synth6k]');
 		const uploaded = enabled => page.waitForFunction(enabled => {
 			const { renderer, synth6k } = window.mobpit;

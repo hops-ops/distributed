@@ -49,6 +49,14 @@ test('Synth-6K runtime sources stay free of node: imports', async () => {
 	}
 });
 
+test('a software adapter can keep procedural surfaces without starting a texture worker', async () => {
+	const view = { synth6kFormat() { assert.fail('unexpected texture request'); } };
+	const result = await installSynth6k(view, new AbortController().signal, false);
+	assert.equal(result.reason, 'Software adapter');
+	assert.equal(result.uploaded, false);
+	assert.equal(synth6kTelemetry().enabled, false);
+});
+
 test('installSynth6k falls back when WebGPU is missing', async () => {
 	const previous = globalThis.navigator;
 	Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true });

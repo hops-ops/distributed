@@ -644,11 +644,15 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds(), !!host) : undefined;
 	let materialJob: AbortController | undefined;
 	function prepareMaterials(target: PitView) {
-		if (!habitats || params.get('s6k') === '0') return;
+		const choice = params.get('s6k');
+		if (!habitats || choice === '0') return;
+		// The world and portrait already share the CPU on a software adapter.
+		// Keep the extra texture bake off that queue unless requested.
+		const bake = choice === '1' || !softwareAdapter(activeDevice);
 		materialJob = new AbortController();
 		const signal = materialJob.signal;
 		requestAnimationFrame(() => {
-			requestAnimationFrame(() => void installSynth6k(target, signal));
+			requestAnimationFrame(() => void installSynth6k(target, signal, bake));
 		});
 	}
 	inputEvents.signal.addEventListener('abort', () => materialJob?.abort(), { once: true });
@@ -1067,6 +1071,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const names = new Map<string, string>();
 	const hits: { row: Drawn; drop: number }[] = [];
 	let firstPlayer: number | undefined;
+	let previewVisible = false;
 	const drawFrame = (now: number): void => {
 		const pad = activeGamepad();
 		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() || companions.open() ||
@@ -1081,12 +1086,16 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		character.draw(now);
 		const software = softwareAdapter(activeDevice);
 		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
-		// Give a missing profile five seconds after joining before drawing
-		// anyway. Keep sending edits and accepting orders during a long frame.
-		const preview = software && (character.open() || (character.awaitingProfile() &&
-			(firstPlayer === undefined || now - firstPlayer < 5000)));
+		// A cold room may take time to deliver the account. Allow play
+		// even if the profile never arrives.
+		const waitingForProfile = software && character.awaitingProfile() &&
+			(firstPlayer === undefined || now - firstPlayer < 30_000);
+		// The studio timer may still be driving this tick. Yield back to
+		// the browser to present the save before submitting the landscape.
+		const closingPreview = previewVisible && !character.open();
+		previewVisible = software && character.open();
 		commandFrames.update(now, sendCommandFrame);
-		if (preview || !pacing.canRender(activeDevice)) {
+		if (waitingForProfile || previewVisible || closingPreview || !pacing.canRender(activeDevice)) {
 			const owner = pit.me();
 			if (owner) companions.show(playerFields(owner), view.view() === 'first');
 			return;

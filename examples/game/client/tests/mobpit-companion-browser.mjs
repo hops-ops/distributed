@@ -189,8 +189,23 @@ test('pet orders and the character preview still work while the world frame is p
 		await page.locator('.pit-companion[data-appearance="11"]').waitFor();
 		await page.keyboard.press('KeyU');
 		await page.locator('dialog.vr canvas[data-rendered]').waitFor();
-		await page.keyboard.press('Escape');
-		await page.evaluate(() => window.resumeTerrain());
+		// A software compositor can also withhold animation callbacks.
+		// Save through the same keys and room messages as a real player.
+		await page.evaluate(() => {
+			const raf = window.requestAnimationFrame;
+			window.requestAnimationFrame = () => 0;
+			window.resumeAnimation = () => { window.requestAnimationFrame = raf; };
+		});
+		const panel = page.getByRole('dialog', { name: 'Your character' });
+		await panel.getByRole('button', { name: 'Equipment', exact: true }).press('Enter');
+		await panel.getByRole('button', { name: 'Training', exact: true }).press('Enter');
+		await panel.locator('[data-op=save]').press('Enter');
+		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22 &&
+			!document.querySelector('dialog.vr[open]'), null, { polling: 50, timeout: 9000 });
+		await page.evaluate(() => {
+			window.resumeAnimation();
+			window.resumeTerrain();
+		});
 		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11);
 		assert.deepEqual(errors, []);
 	} finally {
