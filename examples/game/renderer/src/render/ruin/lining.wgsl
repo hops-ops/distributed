@@ -88,13 +88,17 @@ fn wool(c:Cut)->Finish{
     return Finish(color,relief*mix(.4,1.,fine(c,.01))+eased(c,.014),vec3(0.),1.,0.);
 }
 // A flat rug: each thread goes over one and under the next, and the rows are
-// beaten close together. A curtain of the same hangs in round folds, no two alike.
+// beaten close together. A curtain of the same hangs in round folds, no two alike,
+// and over a cushion it is full in the middle and drawn in at its seams.
 fn woven(c:Cut)->Finish{
     let q=c.own;
     let hangs=smoothstep(.7,.9,abs(c.rise.x));
     let sway=grains(vec3(q.x*.5,c.tone*31.,2.),.35)-.5;
     let fold=clamp(c.on.y/c.half.y+.7*sway.x,-1.,1.);
     let swell=sqrt(max(1.-fold*fold,.03));
+    let to=pow(min(abs(c.on)/c.half,vec2(1.)),vec2(4.));
+    let full=(1.-to.x)*(1.-to.y);
+    let stuffed=(1.-hangs)*(1.-smoothstep(.5,.9,c.up));
     let slow=grains(q*vec3(.35,1.,1.),.060);
     let bent=.0012*(grains(q,.022).xy-.5);
     let at=(q.xy+bent)/vec2(.0062,.0034);
@@ -110,6 +114,6 @@ fn woven(c:Cut)->Finish{
     color*=mix(.82,.50+.55*high,near)*(.90+.20*hair.x);
     // Where people walk it is rubbed pale and dusty.
     color=mix(color,color*.75+vec3(.050,.045,.038),.3*smoothstep(.45,.75,slow.y));
-    color*=mix(1.,.45+.55*swell,hangs);
-    return Finish(color,(.0009*high+.0002*hair.y)*near+.020*swell*hangs,vec3(0.),.97,0.);
+    color*=mix(1.,.45+.55*swell,hangs)*mix(1.,.62+.38*sqrt(full),stuffed);
+    return Finish(color,(.0009*high+.0002*hair.y)*near+.020*swell*hangs+(.045*full+.012*slow.z)*stuffed,vec3(0.),.97,0.);
 }
