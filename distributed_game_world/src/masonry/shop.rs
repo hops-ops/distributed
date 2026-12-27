@@ -27,7 +27,8 @@ const DEEP: i16 = 80 * QUARTER;
 /// Length and depth (m).
 pub const SIZE: [f32; 2] = [LONG as f32 * 1e-3, DEEP as f32 * 1e-3];
 pub const EAVES: f32 = 0.2;
-pub const DEPTH: f32 = BASE as f32 * 1e-3;
+/// The ground lies a step below the walls.
+pub const DEPTH: f32 = (BASE - 80) as f32 * 1e-3;
 
 /// The walls stand on stone, down to here below the ground and up to so many
 /// courses.
@@ -40,6 +41,7 @@ const UPPER: i16 = JOISTS + 2 * COURSE + 25;
 /// floor.
 const BEAM: i16 = 32 * COURSE;
 const JOISTS: i16 = BEAM + LINTEL;
+const GIRDER: i16 = JOISTS - 3 * COURSE;
 /// A band of stone, then sills and heads of the upper windows.
 const BAND: i16 = 38 * COURSE;
 const SILL: i16 = 43 * COURSE;
@@ -106,7 +108,9 @@ const GOING: i16 = 205;
 
 /// Paint on wood.
 const WHITE: u8 = 1;
+const RED: u8 = 2;
 const BLUE: u8 = 3;
+const OILED: u8 = 4;
 
 pub fn shop(key: u32, on: Frame) -> Plan {
     let mut works = Works::new(on);
@@ -129,6 +133,7 @@ pub fn shop(key: u32, on: Frame) -> Plan {
     works.masonry();
     works.floors(key);
     works.roof();
+    works.gutters();
     works.fittings();
     let mut plan = works.plan;
     // From the plaster of one wall to that of the other.
@@ -163,7 +168,7 @@ impl Works {
         let [well, _] = WELL;
         let up = [JOISTS, JOISTS + 2 * COURSE];
         let mut joist = |x: i16, [from, to]: Span| {
-            self.timber([[x, from, up[0]], [x + QUARTER, to, up[1]]], Pine);
+            self.timber([[x, from, up[0]], [x + QUARTER, to, up[1]]], Oak);
         };
         let walls = [HALF, DEEP - HALF];
         for i in 0..8 {
@@ -180,10 +185,10 @@ impl Works {
         }
         for y in ends {
             let space = [[well[0], y, up[0]], [LONG - HALF, y + QUARTER, up[1]]];
-            self.timber(space, Pine);
+            self.timber(space, Oak);
         }
         let y = 24 * QUARTER;
-        let girder = [[HALF, y, JOISTS - 3 * COURSE], [well[0], y + THICK, JOISTS]];
+        let girder = [[HALF, y, GIRDER], [well[0], y + THICK, JOISTS]];
         self.timber(girder, Oak);
         for x in [1700, well[0] - HALF] {
             self.column([x, y + HALF], 90, [FLOOR, girder[0][2]]);
@@ -274,9 +279,13 @@ impl Works {
         // From where the gable is lower than the stack on, that has a back.
         let out = roof::level(STACK[0][1]) / COURSE + 1;
         let [lo, hi] = STACK;
-        let inner = [[THICK, lo[1], lo[2]], hi];
         for course in lo[2] / COURSE..out {
-            self.ring(inner, course, true);
+            // The gable is only half as thick as the wall below.
+            let x = if course * COURSE < TOP { THICK } else { HALF };
+            let up = [0, 1].map(|i| (course + i) * COURSE);
+            let space = [[x, lo[1], up[0]], [hi[0], hi[1], up[1]]];
+            self.ring(space, course, true);
+            self.keep(space);
         }
         for course in out..hi[2] / COURSE {
             let below = hi[2] / COURSE - course;
@@ -288,7 +297,6 @@ impl Works {
             }
             self.ring([lo, hi], course, false);
         }
-        self.keep([inner[0], [hi[0], hi[1], out * COURSE]]);
         self.keep([[lo[0], lo[1], out * COURSE], hi]);
         self.put(
             [[lo[0], lo[1], hi[2]], [hi[0], hi[1], hi[2] + 60]],
@@ -354,7 +362,7 @@ impl Works {
                 [HALF, on.long - HALF]
             };
             let up = [BAND, BAND + COURSE];
-            self.blocks(on, reach, [-OUT, HALF], up, [560, 280], Concrete);
+            self.blocks(on, reach, [-OUT, HALF], up, [560, 280], Limestone);
         }
         // Under the eaves bricks step out, the first ones like teeth.
         for on in [FRONT, BACK] {
@@ -369,30 +377,22 @@ impl Works {
                 self.blocks(on, [0, LONG], [-out, HALF], up, [THICK, HALF * i], Brick);
             }
         }
-        // Nobody sees the inner half of a wall. Blocks do for it, between the
+        // The inner half of a wall hides behind plaster. Rough blocks do for it, between the
         // courses of bricks that tie both halves together. They also end where
         // timbers and openings do.
         const ENDS: [i16; 6] = [BEAM, JOISTS, SILL, HEAD, HEAD + LINTEL, TOP];
         for on in WALLS {
-            let side = i16::from(on.turn % 2);
-            let top = if side == 1 {
-                roof::level(DEEP / 2)
-            } else {
-                TOP
-            } / COURSE;
             let mut from = PLINTH;
-            for course in PLINTH..=top {
-                let ties = (course + side) % TIES == 1;
-                let gable = course * COURSE > TOP && course % 2 == 0;
-                if !ties && !gable && course < top && !ENDS.contains(&(course * COURSE)) {
+            for course in PLINTH..=TOP / COURSE {
+                let ties = (course + i16::from(on.turn % 2)) % TIES == 1;
+                if !ties && !ENDS.contains(&(course * COURSE)) {
                     continue;
                 }
                 let up = [from * COURSE, course * COURSE];
-                let inset = roof::over(up[1]).max(THICK);
-                if up[0] < up[1] && inset + THICK < on.long / 2 {
-                    for gap in self.gaps(on, [inset, on.long - inset], [HALF, THICK], up) {
+                if up[0] < up[1] {
+                    for gap in self.gaps(on, [THICK, on.long - THICK], [HALF, THICK], up) {
                         let step = [2 * THICK, THICK * (from / TIES % 2)];
-                        self.blocks(on, gap, [HALF, THICK], up, step, Concrete);
+                        self.blocks(on, gap, [HALF, THICK], up, step, Limestone);
                     }
                 }
                 from = course + i16::from(ties);
@@ -409,13 +409,14 @@ impl Works {
                 };
                 self.course(on, reach, course);
             }
+            // Gables carry no more than the roof, and are half as thick.
             if on.turn % 2 == 1 {
                 for course in TOP / COURSE.. {
                     let from = roof::over((course + 1) * COURSE).max(0);
                     if from + HALF > on.long / 2 {
                         break;
                     }
-                    self.course(on, [[from, on.long - from]; 2], course);
+                    self.leaf(on, [from, on.long - from], course);
                 }
             }
         }
@@ -437,21 +438,22 @@ impl Works {
                 // Timbers in the wall stay bare.
                 for gap in self.gaps(on, reach, [THICK - 4, deep[1]], up) {
                     for ends in cuts(gap, long, 0).windows(2) {
-                        let space = on.space([ends[0] + 2, ends[1] - 2], deep, up);
+                        let space = on.space([ends[0], ends[1]], deep, up);
                         self.lay(space, what).paint = WHITE;
                     }
                 }
             };
             for [from, to] in [
-                [FLOOR + 150, BEAM],
-                [BEAM, JOISTS],
+                [FLOOR + 150, GIRDER],
+                [GIRDER, JOISTS],
                 [UPPER + 150, SILL],
                 [SILL, HEAD],
-                [HEAD, TOP],
+                [HEAD, HEAD + LINTEL],
+                [HEAD + LINTEL, TOP],
             ] {
-                let (up, middle) = ([from + 2, to - 2], (from + to) / 2);
+                let middle = (from + to) / 2;
                 row([0, SHEETS[0]], [middle - 40, middle + 40], 1200, Pine);
-                row(SHEETS, up, 1200, Plasterboard);
+                row(SHEETS, [from, to], 1200, Plasterboard);
             }
             for floor in [FLOOR, UPPER] {
                 row([0, PLASTER], [floor + 4, floor + 150], 1200, Pine);
@@ -509,7 +511,8 @@ impl Works {
                     .into_iter()
                     .filter(|v| v[1] - v[0] > 100)
                 {
-                    self.lay([[a, near, UPPER - 29], [b, far, UPPER]], Pine);
+                    self.lay([[a, near, UPPER - 29], [b, far, UPPER]], Pine)
+                        .paint = OILED;
                 }
             }
         }
