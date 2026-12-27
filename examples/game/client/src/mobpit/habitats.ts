@@ -169,6 +169,11 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			<span class="habitat-note" role="status" id="habitat-audio-status"></span>
 			<dl class="field-keys">
 				<dt>U</dt><dd>Customize your character and equip earned gear</dd>
+				<dt>1–5 / H</dt><dd>Draw or holster a firearm. While armed, use L for your loadout or I for controls.</dd>
+				<dt>9 / 0</dt><dd>With your weapon holstered, cycle companions or use their ability</dd>
+				<dt>6 / 7</dt><dd>Choose a pet or focus the camera on your dog, cat or goat</dd>
+				<dt>8</dt><dd>Change your dog, cat or goat’s coat</dd>
+				<dt>D-pad</dt><dd>Left and right cycle pets, up uses their ability, down toggles the close camera</dd>
 				<dt>Space</dt><dd>Hold for a three-strike fist or sword combo</dd>
 				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). On a controller, click the left stick (L3).</dd>
 				<dt>Q</dt><dd>Jump or hold to fly with Skyweave boxers</dd>
@@ -351,9 +356,13 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 
 	function show(on: boolean) {
 		if (on && document.pointerLockElement) document.exitPointerLock();
+		// Until the next paint a hidden control can still receive keydown.
+		// Return focus before the panel can swallow the next game shortcut.
+		const returnFocus = !on && panel.contains(document.activeElement);
 		panel.hidden = !on;
 		compass.setAttribute('aria-expanded', String(on));
-		compass.blur();
+		if (returnFocus) compass.focus({ preventScroll: true });
+		else compass.blur();
 	}
 	function hide(value: boolean) {
 		hidden = value;
@@ -502,6 +511,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		},
 		room: heading.room,
 		flight: heading.flight,
+		companion: (kind: number, flight: number) => sound.companion(kind, flight),
 		exploring: () => explore.checked,
 		weather(live: number, view: HabitatRenderer, info?: ExpeditionInfo) {
 			if (renderer !== view) {

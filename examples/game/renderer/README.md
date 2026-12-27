@@ -143,6 +143,37 @@ with the same environment. `window.mobpit.renderer.avatarStats()` reports
 active rig counts in the order total, Kael, Lyra, moving, attacking, jumping,
 dashing, firing, each of the three combo stages and guarding.
 
+### Companions
+
+[The play guide](../README.md) lists every companion and ability. The
+[room](../server/rooms/src/zone/companion.rs) drives target selection,
+movement, recovery and damage. The [shared pose](../server/sim/src/mobpit/companion.rs)
+packs the action clock, cooldown and guard timers together with a ground
+animal's heading, speed, swim state and position relative to the owner.
+Birds use the position word for the endpoint of the current dive.
+
+The low three bits of `PlayerView.pet` identify the species. The remaining
+bits identify its visible coat. Only the active animal's coat travels in
+snapshots. [The private roster](../server/crawler/src/companions.rs)
+stores all three coat choices as base-three digits in the same save byte
+as the active species. Switching, recalling and crossing a doorway preserve
+each animal's look. In the pet menu, choose a swatch or press **8** to cycle
+the current animal's coat.
+
+[Quadrupeds](src/quadruped.rs) use original, species-specific lofts and
+rest skeletons. Each frame the stride solver fits four feet to the terrain.
+The colour and shadow passes use the same joints. Players share two mesh
+resolutions per species. Only the near mesh carries individual guard hairs.
+The environment uses the animal's location for wakes, grass, contact shadows
+and footprints. In third person, **7** moves the orbit to the animal and
+**Escape** restores the player's camera.
+
+[Companion audio](audio/src/companion.rs) combines synthesized wings,
+impacts and bells with four original animal calls generated using OpenAI
+Sound. The [trimmed calls](audio/clips/) are 24 kHz, 16-bit mono PCM.
+The Habitats audio worklet decodes them from the Wasm module, so the
+browser needs no additional fetch or audio permission beyond enabling Sound.
+
 ### Melee combat
 
 Hold **Space** to jab, cross and uppercut. Equipping a longsword changes
@@ -252,6 +283,9 @@ a steep or fast impact returns the pilot to the apron on foot.
 - [Fleet ownership](../server/rooms/src/zone/airfield.rs) transfers between
   a parked room entity and its pilot. A player's four additional state
   words encode engine and phase, attitude, course and approach to the door.
+  To fit the 32-field player update mask alongside companions, the room
+  sends the engine word in `motor` and the last three as little-endian
+  bytes in `instruments`. An empty byte string means all three are zero.
   The client predicts flight and the interaction meter. A room snapshot
   confirms ownership changes and shutdown. Parked positions survive room
   sleep. A reconnect within grace keeps the existing seat.

@@ -51,6 +51,7 @@ impl MobPit {
             mob.contact = None;
         }
         self.refresh_mob_supports();
+        self.refresh_companion_supports(ctx.colliders());
     }
 
     pub(super) fn detonate(&mut self, ctx: &mut Ctx<'_, Self>, charge: Charge) {

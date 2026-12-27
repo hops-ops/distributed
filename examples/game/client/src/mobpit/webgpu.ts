@@ -36,7 +36,11 @@ import { avatarIndex, avatarLoader, avatarPreparation, type AvatarBindings } fro
 import { prepareTerrain } from './terrain-preparation.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { read, type Catalog } from './outfit.ts';
+import { softwareRenderer } from './webgpu-device.ts';
+import { companionHud } from './companion.ts';
+import { petCoat, petKind } from './companion-input.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
+import { canSkipIdle } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
@@ -386,6 +390,12 @@ type Drawn = {
 	avatar?: number;
 	look?: number;
 	gear?: number;
+	pet?: number;
+	pet_coat?: number;
+	pet_status?: number;
+	pet_offset?: number;
+	pet_focus?: boolean;
+	pet_level?: number;
 	physique?: number;
 	condition?: number;
 	wear?: number;
@@ -458,10 +468,15 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		avatar: player.look === undefined ? avatarIndex(player.name) : player.look & 1,
 		look: player.look,
 		gear: player.gear,
+		pet: petKind(player.pet) || undefined,
+		pet_coat: petCoat(player.pet) || undefined,
+		pet_status: player.petStatus || undefined,
+		pet_offset: player.petOffset || undefined,
+		pet_level: player.pet ? player.level : undefined,
 		physique: player.physique,
 		condition: player.condition || undefined,
 		wear: player.wear || undefined,
-		...weaponState(player.weapon),
+		...weaponState(player.instruments),
 		rx: room[0],
 		ry: room[1],
 		x: player.x,
@@ -525,7 +540,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			packFrame(stepFrame, state, input);
 			if (airfield) {
 				const next = glue.flightStepFields(flightState(motion, state), packedInput, reports, hello.seed);
-				if (needsDoorConfirmation(Number(state.motor ?? 0), next[13]!)) return {};
+				if (needsDoorConfirmation(Number(state.motor ?? 0), next[next.length - 4]!)) return {};
 				return { ...unpackStep(next), ...unpackPilot(next) };
 			}
 			if (predictedRoom?.zone !== zone || predictedRoom.seed !== hello.seed) {
@@ -574,7 +589,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host || airfield ? undefined : '1–5 draw firearm · H holster · L loadout · I controls · WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation.',
+		hint: host || airfield ? undefined : '1–5 draw firearm · H holster · L loadout · I controls · WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · While holstered, 6 choose a pet, 9 cycle, 0 ability, 7 close camera, 8 coat · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. D-pad left/right cycle pets, up uses the ability and down toggles the close camera.',
 		client,
 		...hudOptions
 	});
@@ -806,14 +821,17 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const ground = earthUpdates(report => pit.pures.loaded() && pit.pures.tellEarth(report));
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
+	let priorOrbit: Float64Array | undefined;
+	const companions = companionHud(panels.xpPanel, signal,
+		(): boolean => airfield || training || paused() || arms.active || arms.pending || arms.modal || !!living?.browsing(), () => client.authority?.connection.canSendInput() ?? false);
 	const arms = fieldArms({
 		pit, canvas, signal, params: airfield ? new URLSearchParams() : params,
 		travel: !airfield && (!host || !!host.training), view: () => view, effect,
 		sound: field?.sound ?? new HabitatSound(signal),
-		audio: field?.audio, paused: () => airfield || paused() || !!living?.browsing(),
+		audio: field?.audio, paused: (): boolean => airfield || paused() || companions.open() || !!living?.browsing(),
 		reduced: () => reduceMotion.matches
 	});
-	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing(), 'melee');
+	const sampler = new InputSampler(window, () => paused() || companions.open() || arms.modal || !!living?.browsing(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
@@ -824,7 +842,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	window.addEventListener(
 		'keydown',
 		(event) => {
-			if (arms.active || arms.pending || paused() || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
+			if (arms.active || arms.pending || companions.open() || paused() || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
 				event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
 			if (event.code === 'KeyR') fireQueued = true;
@@ -877,6 +895,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		location.replace(destination);
 	};
 
+	let lastOrdinaryInput = -Infinity;
 	const sendCommandFrame = (): void => {
 		const sample = sampler.sample();
 		const travel = living?.sample();
@@ -916,7 +935,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			pit.noteArrivalInput(client.sendInput(arms.step(input, body)));
 			return;
 		}
-		if (paused() || travel?.sowing || living?.browsing()) chargeQueued = fireQueued = false;
+		// A companion order owns its input frame, like a fitting.
+		const order = companions.take(!!field?.exploring());
+		if (order !== undefined) {
+			chargeQueued = fireQueued = false;
+			pit.noteArrivalInput(client.sendInput(order));
+			return;
+		}
+		if (paused() || travel?.sowing || living?.browsing() || companions.open()) chargeQueued = fireQueued = false;
 		const ready = now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30;
 		if (chargeQueued && (travel?.interact || document.querySelector('.pit-rooms.chart-open'))) chargeQueued = false;
 		if (chargeQueued && ready) {
@@ -935,7 +961,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			}
 		}
 		chargeQueued = fireQueued = false;
-		pit.noteArrivalInput(client.sendInput(input));
+		if (canSkipIdle(body, input, client.predictor?.pending, now - lastOrdinaryInput) &&
+			client.authority?.connection.canSendInput()) return;
+		const seq = client.sendInput(input);
+		if (seq !== undefined) lastOrdinaryInput = now;
+		pit.noteArrivalInput(seq);
 	};
 
 	const crosshair = document.createElement('div');
@@ -950,7 +980,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let inputTimer = 0;
 	const watchSoftwareInput = () => {
 		clearInterval(inputTimer);
-		if (!activeDevice?.adapterInfo?.isFallbackAdapter) return;
+		if (!softwareRenderer(activeDevice)) return;
 		const pumpInput = () => commandFrames.update(performance.now(), sendCommandFrame);
 		inputTimer = window.setInterval(() => {
 			if (!remounting && !document.hidden) rendererAction(pumpInput);
@@ -970,11 +1000,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let firstPlayer: number | undefined;
 	let previewActive = false;
 	const drawFrame = (frameTime: number): void => {
+		companions.pollPad();
 		if (remounting) return;
 		// The private fitting room has its own canvas and device. A slow
 		// world submission must never block opening or drawing the preview.
 		const device = activeDevice;
-		const software = device?.adapterInfo?.isFallbackAdapter;
+		const software = softwareRenderer(device);
 		// A queued animation timestamp can predate the last timer tick.
 		const now = software ? performance.now() : frameTime;
 		character.draw(now);
@@ -994,6 +1025,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		const covered = character.open() && pit.arrival.snapshot()?.status === 'playable';
 		if ((pendingFrame && pendingFrame === device) || waitingForProfile || previewActive ||
 			closingPreview || (covered && now - last < 100)) {
+			// Acknowledgements and actions can arrive between world draws.
+			const owner = pit.me();
+			if (owner) companions.show(playerFields(owner), view.view() === 'first');
 			commandFrames.update(now, sendCommandFrame);
 			return;
 		}
@@ -1072,6 +1106,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			seen.add(row.k);
 			if (isPlayer(entity)) {
 				const player = playerFields(entity);
+				if (mine) {
+					companions.show(player, view.view() === 'first');
+					field?.companion(petKind(player.pet), player.petStatus);
+				}
 				names.set(row.k, row.tie === 'mate' ? `◆ ${player.name} · ${row.hp} HP` : `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
 			}
 			const previous = health.get(row.k);
@@ -1195,6 +1233,17 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		if (me !== undefined && initialYaw) {
 			view.setCamera(initialYaw(me.x, me.y), closeOrbit ? 1.32 : 1.13, closeOrbit ? 3.25 : 10.8);
 			initialYaw = undefined;
+		}
+		if (me && companions.focused() && !first) {
+			me.pet_focus = true;
+			if (!priorOrbit) {
+				priorOrbit = view.cameraState();
+				view.setCamera(me.face - 0.9, me.pet === 4 ? 1.24 : 1.385, habitats ? 3.05 : 6.5);
+			}
+		} else {
+			if (me) me.pet_focus = undefined;
+			if (priorOrbit && !first) view.setCamera(priorOrbit[0], priorOrbit[1], priorOrbit[2]);
+			priorOrbit = undefined;
 		}
 		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x,
 			me.z + (airfield && first ? 1.62 : 1.2), me.ry * ROOM_SIZE + me.y, dt * 1000);

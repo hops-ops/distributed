@@ -13,7 +13,7 @@ pub(super) struct Guides {
     panel: [Vector3; 6],
 }
 
-fn anchor(
+pub(super) fn anchor(
     scene: &Scene,
     start: Object3D,
     stop: Option<Object3D>,

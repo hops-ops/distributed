@@ -78,41 +78,54 @@ pub(super) fn unpack(
     Transfer,
     Option<super::wardrobe::Ticket>,
     Option<super::condition::Ticket>,
+    super::companion::Bond,
     super::arms::Hands,
 ) {
-    if let Ok(ticket) = from_bytes::<super::ArmedHandoff>(carried) {
+    let equipped = from_bytes::<super::ArmedHandoff>(carried)
+        .ok()
+        .map(|t| (t.actor, t.hands.checked()))
+        .or_else(|| super::companion::Handoff::read(carried).map(|t| (t, Default::default())));
+    if let Some((ticket, hands)) = equipped {
+        let actor = ticket.actor;
         return (
-            from_fight(ticket.fight),
-            ticket.wardrobe,
-            Some(ticket.condition),
-            ticket.hands.checked(),
+            from_fight(actor.fight),
+            actor.wardrobe,
+            Some(actor.condition),
+            ticket.bond.validated(),
+            hands,
         );
     }
+    let (transfer, outfit, condition) = unpack_legacy(carried);
+    (
+        transfer,
+        outfit,
+        condition,
+        Default::default(),
+        Default::default(),
+    )
+}
+
+fn unpack_legacy(
+    carried: &[u8],
+) -> (
+    Transfer,
+    Option<super::wardrobe::Ticket>,
+    Option<super::condition::Ticket>,
+) {
     if let Ok(ticket) = from_bytes::<super::ConditionHandoff>(carried) {
         return (
             from_fight(ticket.actor.fight),
             Some(ticket.actor.wardrobe),
             Some(ticket.condition),
-            Default::default(),
         );
     }
     if let Ok(ticket) = from_bytes::<super::CharacterHandoff>(carried) {
-        return (
-            from_fight(ticket.fight),
-            Some(ticket.wardrobe),
-            None,
-            Default::default(),
-        );
+        return (from_fight(ticket.fight), Some(ticket.wardrobe), None);
     }
     if let Ok(ticket) = from_bytes::<LegacyCharacterHandoff>(carried) {
-        return (
-            from_fight(ticket.fight),
-            Some(ticket.wardrobe.into()),
-            None,
-            Default::default(),
-        );
+        return (from_fight(ticket.fight), Some(ticket.wardrobe.into()), None);
     }
-    (decode(carried), None, None, Default::default())
+    (decode(carried), None, None)
 }
 
 fn from_fight(MeleeHandoff { seam: p, melee }: MeleeHandoff) -> Transfer {
@@ -262,7 +275,7 @@ mod tests {
         // Original wire suffix, all single-byte values. Current look, gear,
         // revision, kills, then the pending flag and requested look and gear.
         bytes.extend([3, 22, 7, 4, 1, 5, 9]);
-        let ((position, credits, combat, _, _, carried), outfit, wear, _) = unpack(&bytes);
+        let ((position, credits, combat, _, _, carried), outfit, wear, _, _) = unpack(&bytes);
         assert_eq!(position, Some(state));
         assert!(credits.is_some());
         assert_eq!(combat.unwrap().hp, 29);

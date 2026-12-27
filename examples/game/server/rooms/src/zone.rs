@@ -192,19 +192,24 @@ pub struct PlayerView {
     /// Only the currently visible garments and equipment.
     #[correct(replace)]
     pub wear: u32,
+    /// Low three bits select recall, hawk, owl, dog, cat or goat.
+    /// Upper bits select the active animal's coat only.
+    #[correct(replace)]
+    pub pet: u8,
+    /// Action and ticks, cooldown and guard seconds, heading and locomotion.
+    #[correct(replace)]
+    pub pet_status: u32,
+    /// Dive target or position relative to the owner. See companion::GroundPose.
+    #[correct(replace)]
+    pub pet_offset: u32,
     /// Airfield controls, only nonzero on the islands.
     #[correct(snap)]
     pub motor: u32,
+    /// Pilots and shooters never use their instruments together. Length tags
+    /// the little-endian words: 12 bytes for attitude, course and boarding,
+    /// 8 for weapon pose and ammunition, or empty when neither is active.
     #[correct(snap)]
-    pub attitude: u32,
-    #[correct(snap)]
-    pub course: u32,
-    #[correct(snap)]
-    pub boarding: u32,
-    /// Two little-endian words (pose and ammunition) or empty when holstered.
-    /// Keep both in one update so a swap never shows the previous magazine.
-    #[correct(replace)]
-    pub weapon: Vec<u8>,
+    pub instruments: Vec<u8>,
 }
 
 /// A mob (dead mobs are not replicated).
@@ -811,6 +816,9 @@ pub enum PitMessage {
         look: u32,
         gear: u32,
         physique: u32,
+        companion: u8,
+        companion_stamp: u64,
+        companion_ready_ms: u64,
         wear_version: u32,
         marked_ms: u64,
         marks: u32,
@@ -1380,9 +1388,7 @@ struct ConditionHandoff {
 
 #[derive(GameRecord)]
 struct ArmedHandoff {
-    fight: MeleeHandoff,
-    wardrobe: Option<wardrobe::Ticket>,
-    condition: condition::Ticket,
+    actor: companion::Handoff,
     hands: arms::Hands,
 }
 
@@ -1424,6 +1430,7 @@ struct Player {
     // Local to this visit. A yard choice never follows a doorway.
     match_kit: arms::Loadout,
     stride: arms::Stride,
+    pet: companion::Companion,
     condition: condition::Condition,
     dead_until: Option<u64>,
     level: u32,
@@ -1468,6 +1475,12 @@ pub struct RoomConfig {
 }
 
 impl RoomConfig {
+    // Keep the account's companion at home during flights and practice.
+    // In particular, a pet must not heal or guard one side of a duel.
+    fn allows_companions(self) -> bool {
+        self.room != flight::ROOM && !rooms::arms::yard::practice(self.room)
+    }
+
     /// The room of zone `pit.<x>.<y>` in world `seed`.
     pub fn for_zone(zone_id: &str, seed: u32) -> Option<Self> {
         parse_room(zone_id).map(|room| Self { room, seed })
@@ -1904,11 +1917,14 @@ impl MobPit {
                 if let Some(part) = input.fitting() {
                     p.wardrobe.fit(ctx, *id, part);
                 }
-                let input = input.controls();
                 if let Some(fleet) = &mut self.fleet {
-                    fleet.command(self.room.seed, p, input);
+                    fleet.command(self.room.seed, p, input.controls());
                     continue;
                 }
+                if let Some(order) = input.companion().filter(|_| self.room.allows_companions()) {
+                    p.pet.order(order);
+                }
+                let input = input.controls();
                 self.practice.request(*id, p, input);
                 // An invalid loadout must not buy a faster movement mode, a
                 // bow shot or a melee action before the trigger is checked.
@@ -2140,24 +2156,36 @@ impl MobPit {
             }
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
-                if p.hands != arms::Hands::default() {
-                    ctx.handoff(
-                        player,
-                        &target,
-                        &ArmedHandoff {
-                            fight: MeleeHandoff {
-                                seam: SeamHandoff {
-                                    player: carried,
-                                    fractures,
-                                },
-                                melee: p.melee,
+                if p.hands != arms::Hands::default() || p.pet.bond != companion::Bond::default() {
+                    let actor = companion::Actor {
+                        fight: MeleeHandoff {
+                            seam: SeamHandoff {
+                                player: carried,
+                                fractures,
                             },
-                            wardrobe: p.wardrobe.ticket(),
-                            condition: p.condition.ticket(),
-                            hands: p.hands,
+                            melee: p.melee,
                         },
-                    )
-                    .is_ok()
+                        wardrobe: p.wardrobe.ticket(),
+                        condition: p.condition.ticket(),
+                        reserved: 0,
+                    };
+                    let ticket = companion::Handoff {
+                        actor,
+                        bond: p.pet.bond,
+                    };
+                    if p.hands == arms::Hands::default() {
+                        ctx.handoff(player, &target, &ticket).is_ok()
+                    } else {
+                        ctx.handoff(
+                            player,
+                            &target,
+                            &ArmedHandoff {
+                                actor: ticket,
+                                hands: p.hands,
+                            },
+                        )
+                        .is_ok()
+                    }
                 } else if let Some(wardrobe) = p.wardrobe.ticket() {
                     ctx.handoff(
                         player,
@@ -2675,6 +2703,7 @@ impl MobPit {
         if p.dead_until.is_some() {
             return;
         }
+        let damage = p.pet.guarded_damage(damage);
         p.condition
             .strike(ctx.unix_ms(), p.wardrobe.kit(), sector, damage);
         p.hp -= damage;
@@ -2744,6 +2773,7 @@ impl MobPit {
                 hands: arms::Hands::default(),
                 match_kit: arms::Loadout::default(),
                 stride: arms::Stride::default(),
+                pet: Default::default(),
                 condition: condition::Condition::default(),
                 name,
                 state,
@@ -2801,6 +2831,7 @@ mod arms;
 pub use arms::duel::MatchFighter;
 pub use arms::GunLeg;
 mod blast;
+mod companion;
 mod condition;
 mod cross;
 mod landscape;
@@ -3009,7 +3040,7 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let ((state, credits, combat, approach, fractures, melee), ticket, condition, hands) =
+        let ((state, credits, combat, approach, fractures, melee), ticket, condition, bond, hands) =
             transfer::unpack(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
@@ -3058,6 +3089,9 @@ impl Zone for MobPit {
         self.admit(ctx, player, at, combat);
         if let Some(p) = self.players.get_mut(&player) {
             p.approach = approach;
+            if self.room.allows_companions() {
+                p.pet.bond = bond;
+            }
             p.melee = melee;
             p.hands = hands;
             if let Some(ticket) = ticket {
@@ -3163,6 +3197,9 @@ impl Zone for MobPit {
             self.detonate(ctx, charge);
         }
         self.resolve_swings(ctx, swings);
+        if self.room.allows_companions() {
+            self.step_companions(ctx);
+        }
         self.advance_ruin(ctx);
         self.step_mobs(ctx);
         for (id, p) in &mut self.players {
@@ -3257,6 +3294,9 @@ impl Zone for MobPit {
                 look,
                 gear,
                 physique,
+                companion,
+                companion_stamp,
+                companion_ready_ms,
                 wear_version,
                 marked_ms,
                 marks,
@@ -3269,6 +3309,14 @@ impl Zone for MobPit {
                 };
                 if let Some(p) = self.players.get_mut(&id) {
                     p.level = p.level.max(level);
+                    if self.room.allows_companions() {
+                        p.pet.load(
+                            companion,
+                            companion_stamp,
+                            companion_ready_ms,
+                            ctx.unix_ms(),
+                        );
+                    }
                     p.condition.load(
                         condition::Record {
                             wear_version,
@@ -3357,6 +3405,9 @@ impl Zone for MobPit {
     }
 
     fn on_fact_settled(&mut self, ctx: &mut Ctx<'_, Self>, settlement: FactSettlement) {
+        if settlement.is::<mobpit_crawler::SaveCompanionInput>() {
+            return;
+        }
         if settlement.is::<mobpit_crawler::SaveConditionInput>() {
             self.settle_condition(ctx, settlement);
             return;
@@ -3593,14 +3644,22 @@ impl Entity for Player {
 
 impl Project<PlayerView> for Player {
     fn view(&self) -> Option<PlayerView> {
+        let (pet_status, pet_offset) = self.pet.pose(self.state);
         let [motor, attitude, course, boarding] = self.pilot.words();
         Some(PlayerView::project(
             self,
             PlayerViewRest {
                 motor,
-                attitude,
-                course,
-                boarding,
+                instruments: if [attitude, course, boarding] != [0; 3] {
+                    [attitude, course, boarding]
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes)
+                        .collect()
+                } else if motor == 0 && self.dead_until.is_none() {
+                    self.hands.weapon()
+                } else {
+                    Vec::new()
+                },
                 hp: self.hp.clamp(0, 255) as u8,
                 swing: self.swing_anim,
                 level: self.level.min(u32::from(u16::MAX)) as u16,
@@ -3613,11 +3672,9 @@ impl Project<PlayerView> for Player {
                 physique: self.wardrobe.current.physique,
                 condition: self.condition.body(),
                 wear: self.condition.visible(self.wardrobe.kit()),
-                weapon: if self.dead_until.is_some() {
-                    Vec::new()
-                } else {
-                    self.hands.weapon()
-                },
+                pet: self.pet.bond.visible(),
+                pet_status,
+                pet_offset,
             },
         ))
     }
