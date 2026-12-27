@@ -326,9 +326,10 @@ thread_local! {
 /// What a socket carries across object hibernation.
 #[derive(Serialize, Deserialize)]
 enum Attachment {
-    /// Accepted, no Hello yet: it must arrive before `deadline_ms`
-    /// (`Date.now()` ms).
-    Pending { deadline_ms: f64 },
+    /// Accepted, no Hello yet.
+    Pending,
+    /// The Hello is being answered, which may first have to wake the zone.
+    Greeted,
     /// Admitted by `activation` as `client`.
     Joined { client: u32, activation: String },
 }
@@ -823,9 +824,9 @@ impl<Z: CelldZone> ZoneObject<Z> {
         if self.inner.borrow().options.is_none() {
             return Response::error("zone host is not configured", 503);
         }
-        // Not woken here: only a player's Hello wakes a sleeping zone. The
-        // Hello must come in time: a timer closes a silent socket, and a
-        // late Hello (the timer died with a hibernation) is refused.
+        // Not woken here: only a player's Hello wakes a sleeping zone. A
+        // timer closes a silent socket. That is no Error: the client may
+        // only be slow, or this isolate, and is free to try again.
         let pair = WebSocketPair::new()?;
         self.state.accept_web_socket(&pair.server);
         let timeout = self
@@ -835,14 +836,13 @@ impl<Z: CelldZone> ZoneObject<Z> {
             .as_ref()
             .expect("configured")
             .hello_timeout;
-        pair.server.serialize_attachment(Attachment::Pending {
-            deadline_ms: now_ms() + timeout.as_secs_f64() * 1000.0,
-        })?;
+        pair.server.serialize_attachment(Attachment::Pending)?;
         let ws = pair.server.clone();
         wasm_bindgen_futures::spawn_local(async move {
             sleep(timeout).await;
-            if let Ok(Some(Attachment::Pending { .. })) = ws.deserialize_attachment() {
-                reject(&ws, error::BAD_MESSAGE, "no Hello in time");
+            if let Ok(Some(Attachment::Pending)) = ws.deserialize_attachment() {
+                // celld refuses to send 1008.
+                let _ = ws.close(Some(1000), Some("no Hello in time"));
             }
         });
         Response::from_websocket(pair.client)
@@ -871,10 +871,12 @@ impl<Z: CelldZone> ZoneObject<Z> {
                 let _ = ws.close(Some(CLOSE_RESTARTED), Some("zone restarted; rejoin"));
                 return Ok(());
             }
-            Some(Attachment::Pending { deadline_ms }) if now_ms() <= deadline_ms => None,
-            // Too late for a Hello (or a socket from before deadlines).
-            Some(Attachment::Pending { .. }) | None => {
-                reject(&ws, error::BAD_MESSAGE, "no Hello in time");
+            Some(Attachment::Pending) => {
+                ws.serialize_attachment(Attachment::Greeted)?;
+                None
+            }
+            Some(Attachment::Greeted) | None => {
+                reject(&ws, error::BAD_MESSAGE, "unexpected message");
                 return Ok(());
             }
         };

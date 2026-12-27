@@ -19,15 +19,17 @@ const GRAVITY: f32 = 9.81;
 const SHEAR: f64 = 0.4;
 /// Where the search for the balance ends, as a part of the weight.
 const CLOSE: f64 = 1e-3;
+/// What is kept for later is this much closer, or a change far away would already
+/// be too much.
+const CLOSER: f64 = 0.3;
 /// From this strain on something loose breaks, whatever the rest carries.
 const FAR: f64 = 4.;
 /// How many joints the search for the balance looks at in one go. It takes
 /// about as long for a cottage as for a wall.
 const GO: usize = 120_000;
-/// Pieces are looked at in groups, of at least this size (m) and no more than so
-/// many. From some hundred pieces on a group far from any change is one block.
+/// From some hundred pieces on those of a cube of this size (m) are one block, if
+/// they hang together and are far from any change.
 const GROUP: f32 = 1.2;
-const GROUPS: usize = 40;
 const MANY: usize = 500;
 /// What is not this many times as long as it is thick does not bend.
 const SLENDER: i16 = 4;
@@ -69,9 +71,6 @@ struct Bodies {
     center: Vec<V3>,
     mass: Vec<f32>,
     count: Vec<u32>,
-    /// By body, its group.
-    group: Vec<usize>,
-    groups: usize,
 }
 
 impl Bodies {
@@ -79,20 +78,6 @@ impl Bodies {
     fn new(plan: &Plan, cluster: &Cluster, near: &[V3]) -> Self {
         let at: Vec<V3> = cluster.pieces.iter().map(|p| p.center(plan)).collect();
         let n = at.len();
-        let mut size = GROUP;
-        let (cells, groups) = loop {
-            let cell = |p: &V3| p.map(|v| (v / size).floor() as i32);
-            let cells: Vec<_> = at.iter().map(cell).collect();
-            let mut groups = HashMap::new();
-            for cell in &cells {
-                let next = groups.len();
-                groups.entry(*cell).or_insert(next);
-            }
-            if groups.len() <= GROUPS {
-                break (cells, groups);
-            }
-            size *= 1.2;
-        };
         let mut root: Vec<usize> = (0..n).collect();
         if !near.is_empty() && n > MANY {
             let close = |p: &V3| {
@@ -100,6 +85,7 @@ impl Bodies {
                 near.iter().any(far)
             };
             let joints = || cluster.joints.iter().map(|j| (j, j.of.map(usize::from)));
+            let cell = |p: usize| at[p].map(|v| (v / GROUP).floor() as i32);
             let mut single: Vec<_> = at.iter().map(close).collect();
             // A long piece may end there and have its middle elsewhere.
             for (joint, [a, b]) in joints() {
@@ -108,7 +94,7 @@ impl Bodies {
                 }
             }
             for (_, [a, b]) in joints() {
-                if b < n && cells[a] == cells[b] && !single[a] && !single[b] {
+                if b < n && cell(a) == cell(b) && !single[a] && !single[b] {
                     let [a, b] = [a, b].map(|p| find(&mut root, p));
                     root[a.max(b)] = a.min(b);
                 }
@@ -119,8 +105,6 @@ impl Bodies {
             center: Vec::new(),
             mass: Vec::new(),
             count: Vec::new(),
-            group: Vec::new(),
-            groups: groups.len(),
             at: Vec::new(),
         };
         // The root of a block is its first piece.
@@ -130,7 +114,6 @@ impl Bodies {
                 all.center.push([0.; 3]);
                 all.mass.push(0.);
                 all.count.push(0);
-                all.group.push(groups[&cells[i]]);
                 all.mass.len() - 1
             } else {
                 all.of[first]
@@ -151,125 +134,129 @@ impl Bodies {
     }
 }
 
-/// How whole groups move, each as if it were one stone. Weight that has far to go
-/// would take the search a step for each piece on its way.
-struct Coarse {
-    /// From the middle of its group to each body.
+/// Sets of bodies that hang together the most, and how each gives way as if all
+/// others stood still. The first are the bodies, each in a set of its own. Every
+/// next one joins each set to the one that holds it the most.
+struct Level {
+    /// The set of each one below, and how far from the middle of that it is.
+    of: Vec<usize>,
     arm: Vec<Three>,
-    /// Lower half of the stiffness between groups, as the square of this.
-    root: Vec<f64>,
-    n: usize,
+    own: Vec<[Six; 6]>,
 }
 
-impl Coarse {
-    fn new(cluster: &Cluster, bodies: &Bodies, springs: &[Spring]) -> Self {
-        let mut middle = vec![[0.; 4]; bodies.groups];
-        for (&group, at) in bodies.group.iter().zip(&bodies.center) {
-            for (sum, v) in middle[group].iter_mut().zip([at[0], at[1], at[2], 1.]) {
-                *sum += v;
-            }
-        }
-        let middle: Vec<V3> = middle
-            .iter()
-            .map(|&[x, y, z, n]| [x, y, z].map(|v| v / n))
-            .collect();
-        let arm = bodies.group.iter().zip(&bodies.center);
-        let arm = arm.map(|(&g, at)| std::array::from_fn(|k| f64::from(at[k] - middle[g][k])));
-        let n = 6 * bodies.groups;
-        let mut root = vec![0.; n * n];
-        for spring in springs {
-            let of = spring
-                .of
-                .map(|b| bodies.group.get(b).copied().unwrap_or(usize::MAX));
-            if of[0] == of[1] {
-                continue;
-            }
-            let joint = &cluster.joints[spring.joint];
-            // The same one, held by the groups.
-            let spring = Spring {
-                of: [0, 1],
-                arm: arms(joint, of, &middle),
-                ..*spring
-            };
-            for (i, &from) in of.iter().enumerate().filter(|(_, &g)| g < bodies.groups) {
-                for k in 0..6 {
-                    let (mut x, mut out) = ([[0.; 6]; 2], [[0.; 6]; 2]);
-                    x[i][k] = 1.;
-                    spring.add(spring.pull(&x), &mut out);
-                    for (&to, out) in of.iter().zip(&out).filter(|(&g, _)| g < bodies.groups) {
-                        for (j, v) in out.iter().enumerate() {
-                            root[(6 * to + j) * n + 6 * from + k] += v;
-                        }
+impl Level {
+    /// All of them, until nothing is left to join.
+    fn all(cluster: &Cluster, bodies: &Bodies, springs: &[Spring]) -> Vec<Self> {
+        let mut center = bodies.center.clone();
+        let mut springs = springs.to_vec();
+        let mut levels = vec![Self {
+            of: Vec::new(),
+            arm: Vec::new(),
+            own: alone(&springs, center.len()),
+        }];
+        loop {
+            let n = center.len();
+            let mut most = vec![(0., n); n];
+            for spring in springs.iter().filter(|s| s.of.iter().all(|&b| b < n)) {
+                let [a, b] = spring.of;
+                for (a, b) in [(a, b), (b, a)] {
+                    if spring.push > most[a].0 {
+                        most[a] = (spring.push, b);
                     }
                 }
             }
-        }
-        for i in 0..n {
-            for j in 0..=i {
-                let (above, row) = root.split_at_mut(i * n);
-                let other = if j < i {
-                    &above[j * n..j * n + j]
-                } else {
-                    &row[..j]
-                };
-                let sum: f64 = other.iter().zip(&row[..j]).map(|(a, b)| a * b).sum();
-                row[j] = if j < i {
-                    (row[j] - sum) * above[j * n + j]
-                } else {
-                    // One over it. What nothing holds does not move.
-                    let left = row[i] - sum;
-                    if left > 1e-9 * row[i] {
-                        left.sqrt().recip()
-                    } else {
-                        0.
-                    }
-                };
+            let mut root: Vec<usize> = (0..n).collect();
+            for (a, &(_, b)) in most.iter().enumerate().filter(|(_, m)| m.1 < n) {
+                let [a, b] = [a, b].map(|p| find(&mut root, p));
+                root[a.max(b)] = a.min(b);
             }
-        }
-        Self {
-            arm: arm.collect(),
-            root,
-            n,
+            // The middle of a set is that of its first one.
+            let (mut of, mut above) = (Vec::with_capacity(n), Vec::new());
+            for (i, at) in center.iter().enumerate() {
+                let first = find(&mut root, i);
+                if first == i {
+                    above.push(*at);
+                    of.push(above.len() - 1);
+                } else {
+                    of.push(of[first]);
+                }
+            }
+            if above.len() == n {
+                return levels;
+            }
+            for spring in &mut springs {
+                spring.of = spring.of.map(|b| of.get(b).copied().unwrap_or(usize::MAX));
+                spring.arm = arms(&cluster.joints[spring.joint], spring.of, &above);
+            }
+            springs.retain(|s| s.of[0] != s.of[1]);
+            let arm = of.iter().zip(&center);
+            let arm = arm.map(|(&g, at)| std::array::from_fn(|k| f64::from(at[k] - above[g][k])));
+            levels.push(Self {
+                arm: arm.collect(),
+                of,
+                own: alone(&springs, above.len()),
+            });
+            center = above;
         }
     }
 
-    /// Add how the groups would move under these forces.
-    fn add(&self, group: &[usize], rest: &[Six], out: &mut [Six]) {
-        let n = self.n;
-        let mut x = vec![0.; n];
-        for ((&g, arm), rest) in group.iter().zip(&self.arm).zip(rest) {
-            let [force, moment] = halves(*rest);
-            let turn = cross(*arm, force);
-            for k in 0..3 {
-                x[6 * g + k] += force[k];
-                x[6 * g + 3 + k] += moment[k] + turn[k];
+    /// Add how each set would move alone under these forces, and all above it.
+    fn add(levels: &[Self], rest: &[Six], out: &mut [Six]) {
+        for ((out, own), rest) in out.iter_mut().zip(&levels[0].own).zip(rest) {
+            for k in 0..6 {
+                out[k] += (0..6).map(|i| own[k][i] * rest[i]).sum::<f64>();
             }
         }
-        for i in 0..n {
-            let row = &self.root[i * n..i * n + i];
-            let sum: f64 = row.iter().zip(&x).map(|(a, b)| a * b).sum();
-            x[i] = (x[i] - sum) * self.root[i * n + i];
-        }
-        for i in (0..n).rev() {
-            x[i] *= self.root[i * n + i];
-            let (now, row) = (x[i], &self.root[i * n..i * n + i]);
-            for (x, a) in x.iter_mut().zip(row) {
-                *x -= a * now;
-            }
-        }
-        for ((&g, arm), out) in group.iter().zip(&self.arm).zip(out) {
-            let [moved, turn] = halves(std::array::from_fn(|k| x[6 * g + k]));
-            let turned = cross(turn, *arm);
-            for k in 0..3 {
-                out[k] += moved[k] + turned[k];
-                out[3 + k] += turn[k];
-            }
+        if let Some(above) = levels.get(1) {
+            let mut sum = vec![[0.; 6]; above.own.len()];
+            gather(&above.of, &above.arm, rest, &mut sum);
+            let mut moved = vec![[0.; 6]; sum.len()];
+            Self::add(&levels[1..], &sum, &mut moved);
+            spread(&above.of, &above.arm, &moved, out);
         }
     }
 }
 
-/// Conjugate gradients, led by the stiffness of each body alone and by how whole
-/// groups move.
+/// How each of some bodies gives way as if everything else stood still.
+fn alone(springs: &[Spring], bodies: usize) -> Vec<[Six; 6]> {
+    let mut own = vec![[[0.; 6]; 6]; bodies];
+    for spring in springs {
+        for (&body, arm) in spring.of.iter().zip(spring.arm) {
+            if let Some(own) = own.get_mut(body) {
+                spring.hold(arm, own);
+            }
+        }
+    }
+    own.into_iter().map(inverse).collect()
+}
+
+/// Forces on some things, felt by the sets that they are in.
+fn gather(of: &[usize], arm: &[Three], rest: &[Six], out: &mut [Six]) {
+    for ((&g, arm), rest) in of.iter().zip(arm).zip(rest) {
+        let [force, moment] = halves(*rest);
+        let turn = cross(*arm, force);
+        for k in 0..3 {
+            out[g][k] += force[k];
+            out[g][3 + k] += moment[k] + turn[k];
+        }
+    }
+}
+
+/// How things move with the sets that they are in.
+fn spread(of: &[usize], arm: &[Three], moved: &[Six], out: &mut [Six]) {
+    for ((&g, arm), out) in of.iter().zip(arm).zip(out) {
+        let [moved, turn] = halves(moved[g]);
+        let turned = cross(turn, *arm);
+        for k in 0..3 {
+            out[k] += moved[k] + turned[k];
+            out[3 + k] += turn[k];
+        }
+    }
+}
+
+/// Conjugate gradients, led by how each body gives way alone, and larger and
+/// larger sets of them. Without those, weight that has far to go would take a step
+/// for each piece on its way.
 struct Search {
     /// What it is for.
     pieces: Vec<Piece>,
@@ -277,9 +264,7 @@ struct Search {
     near: Vec<V3>,
     bodies: Bodies,
     springs: Vec<Spring>,
-    /// For each body how it gives way alone.
-    own: Vec<[Six; 6]>,
-    coarse: Coarse,
+    levels: Vec<Level>,
     /// How the bodies moved since it began, and what is out of balance.
     x: Vec<Six>,
     rest: Vec<Six>,
@@ -400,6 +385,25 @@ impl Spring {
                 along(self.turn[k - 3], turn)
             }
         })
+    }
+
+    /// Add what a body feels at the end of this arm when it moves along each axis,
+    /// and when it turns about each.
+    fn hold(&self, arm: Three, own: &mut [Six; 6]) {
+        for k in 0..3 {
+            let unit: Three = std::array::from_fn(|i| f64::from(i == k));
+            let turns = [[0.; 3], self.turn[k]];
+            for (i, moved) in [unit, cross(unit, arm)].into_iter().enumerate() {
+                let more = (self.push - self.slide) * along(moved, self.across);
+                let force = std::array::from_fn(|k| self.slide * moved[k] + more * self.across[k]);
+                let turn = cross(arm, force);
+                let out = &mut own[3 * i + k];
+                for k in 0..3 {
+                    out[k] += force[k];
+                    out[3 + k] += turn[k] + turns[i][k];
+                }
+            }
+        }
     }
 
     fn add(&self, pull: Six, out: &mut [Six]) {
@@ -552,24 +556,6 @@ impl Search {
         for spring in &springs {
             spring.add(spring.force.map(|v| -v), &mut rest);
         }
-        let mut own = vec![[[0.; 6]; 6]; rest.len()];
-        for spring in &springs {
-            for (i, &body) in spring.of.iter().enumerate() {
-                let Some(own) = own.get_mut(body) else {
-                    continue;
-                };
-                // As if everything else stood still.
-                let alone = Spring {
-                    of: [0, 1].map(|k| if k == i { 0 } else { usize::MAX }),
-                    ..*spring
-                };
-                for (k, own) in own.iter_mut().enumerate() {
-                    let mut unit = [[0.; 6]];
-                    unit[0][k] = 1.;
-                    alone.add(alone.pull(&unit), std::slice::from_mut(own));
-                }
-            }
-        }
         let weight: f64 = cluster
             .pieces
             .iter()
@@ -579,10 +565,9 @@ impl Search {
             pieces: cluster.pieces.clone(),
             joints: cluster.joints.iter().map(|j| j.of).collect(),
             near: near.to_vec(),
-            coarse: Coarse::new(cluster, &bodies, &springs),
+            levels: Level::all(cluster, &bodies, &springs),
             bodies,
             springs,
-            own: own.into_iter().map(inverse).collect(),
             x: vec![[0.; 6]; rest.len()],
             rest,
             way: Vec::new(),
@@ -603,20 +588,15 @@ impl Search {
 
     /// About where what is out of balance would move everything.
     fn led(&self) -> Vec<Six> {
-        let one = |(r, own): (&Six, &[Six; 6])| -> Six {
-            std::array::from_fn(|k| (0..6).map(|i| own[k][i] * r[i]).sum())
-        };
-        let mut out: Vec<_> = self.rest.iter().zip(&self.own).map(one).collect();
-        self.coarse.add(&self.bodies.group, &self.rest, &mut out);
+        let mut out = vec![[0.; 6]; self.rest.len()];
+        Level::add(&self.levels, &self.rest, &mut out);
         out
     }
 
-    /// Search on, and look at so many joints.
-    fn go(&mut self, joints: usize) {
-        // The groups take as long as some more joints.
-        let one = self.springs.len() + self.coarse.root.len() / 48;
-        for _ in 0..joints / one.max(400) {
-            if self.left() <= 1. {
+    /// Search on until so little is left, and look at so many joints at most.
+    fn go(&mut self, joints: usize, close: f64) {
+        for _ in 0..joints / self.springs.len().max(400) {
+            if self.left() <= close {
                 return;
             }
             let mut held = vec![[0.; 6]; self.way.len()];
@@ -665,8 +645,13 @@ impl Search {
         let slim = |piece: &Piece| {
             let seat = piece.seat(plan);
             let least = seat.size.into_iter().min().unwrap_or(1);
-            seat.size[seat.long()] >= SLENDER * least
-                && seat.material.traits().breaks != Breaks::Tears
+            // A thin board gives, and leaves the weight to what it is nailed to.
+            let gives = match seat.material.traits().breaks {
+                Breaks::Tears => true,
+                Breaks::Splinters | Breaks::Crumbles => seat.is_board(),
+                Breaks::Chunks | Breaks::Shatters => false,
+            };
+            !gives && seat.size[seat.long()] >= SLENDER * least
         };
         // What holds each piece that may bend.
         let mut holds: HashMap<usize, Vec<Hold>> = HashMap::new();
@@ -718,9 +703,9 @@ impl Search {
 }
 
 impl Load {
-    /// Search on for the balance of a cluster, with single pieces near some
-    /// places, or everywhere if there are none.
-    fn search(&mut self, plan: &Plan, cluster: &Cluster, near: &[V3]) -> &Search {
+    /// Search on for the balance of a cluster, until so little is left of it, with
+    /// single pieces near some places, or everywhere if there are none.
+    fn search(&mut self, plan: &Plan, cluster: &Cluster, near: &[V3], close: f64) -> &Search {
         // As long as nothing changed, the search goes on.
         let same = self.search.take().filter(|s| s.is_for(cluster, near));
         // To begin a new one takes as long as a few rounds of it.
@@ -729,7 +714,7 @@ impl Load {
             .map_or(GO.saturating_sub(5 * cluster.joints.len()), |_| GO);
         let search = same.unwrap_or_else(|| Search::new(plan, cluster, near, self.pull));
         let search = self.search.insert(search);
-        search.go(left);
+        search.go(left, close);
         search
     }
 
@@ -737,16 +722,16 @@ impl Load {
     /// it is found. Its joints keep it, so that a blow only changes what is near.
     /// Nothing breaks.
     pub fn settle(&mut self, plan: &Plan, cluster: &mut Cluster) -> bool {
-        let search = self.search(plan, cluster, &[]);
+        let search = self.search(plan, cluster, &[], CLOSER);
         search.tell(&mut cluster.joints);
-        search.left() <= 1.
+        search.left() <= CLOSER
     }
 
     /// How much of what it can bear each joint of a standing cluster carries.
     /// Nothing as long as the balance is not found: then ask again.
     pub fn strains(&mut self, plan: &Plan, cluster: &Cluster) -> Option<Vec<f64>> {
         let (pull, still) = (self.pull, self.still);
-        let search = self.search(plan, cluster, &[]);
+        let search = self.search(plan, cluster, &[], 1.);
         (search.left() <= 1.).then(|| {
             let mut cluster = cluster.clone();
             search.tell(&mut cluster.joints);
@@ -762,7 +747,7 @@ impl Load {
     /// found.
     pub fn part(&mut self, plan: &Plan, cluster: &mut Cluster) -> Option<usize> {
         let (pull, still) = (self.pull, self.still);
-        let search = self.search(plan, cluster, &cluster.shaken);
+        let search = self.search(plan, cluster, &cluster.shaken, 1.);
         search.tell(&mut cluster.joints);
         // Until then, what seems too much may be nothing.
         if search.left() > 1. {
@@ -855,7 +840,7 @@ impl Cluster {
         }));
         let near: Vec<_> = on.iter().map(|p| p.1).collect();
         let mut search = Search::new(plan, self, &near, pull);
-        search.go(GO);
+        search.go(GO, 1.);
         search.tell(&mut self.joints);
         let mut strains = search.strains(plan, self, pull, false);
         self.joints.truncate(own);
@@ -867,6 +852,7 @@ impl Cluster {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Building, Frame};
     use super::*;
 
     #[test]
@@ -890,5 +876,30 @@ mod tests {
         let [a, b] = held;
         assert_eq!(a, [2., 21., -6., 24., -20., 10.]);
         assert_eq!(b, [-2., -21., 6., 12., 34., 51.]);
+    }
+
+    /// Something small weighs next to nothing beside a whole building. The search
+    /// must not end before it has found that too.
+    #[test]
+    fn the_search_ends_at_the_balance() {
+        for what in Building::ALL {
+            let plan = what.plan(5, Frame::level([0.; 3]));
+            let mut all = plan.built();
+            let load = Load::default();
+            let mut search = Search::new(&plan, &all, &[], load.pull);
+            let [found, exact] = [1., 1e-3].map(|close| {
+                while search.left() > close {
+                    search.go(GO, close);
+                }
+                search.tell(&mut all.joints);
+                search.strains(&plan, &all, load.pull, load.still)
+            });
+            let joints = found.joints.iter().zip(&exact.joints);
+            let off = joints.map(|(a, b)| (a.1 - b.1).abs()).fold(0., f64::max);
+            assert!(off < 0.05, "{what:?}: {off}");
+            // And no beam or slab of it snaps when somebody knocks at it.
+            let bent = exact.pieces.iter().map(|p| p.1).fold(0., f64::max);
+            assert!(bent < 0.95, "{what:?}: {bent}");
+        }
     }
 }

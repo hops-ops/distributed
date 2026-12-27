@@ -30,11 +30,15 @@ pub const LOOSE_TURN: FieldType = FieldType::quant_centered(1.01, 13);
 /// on what it breaks out (N s).
 const SWING: [f32; 2] = [38., 300.];
 const LASER: [f32; 2] = [60., 420.];
+/// The same for a charge, one metre away: its work is on a square metre.
+const CHARGE: [f32; 2] = [90., 500.];
+/// How far a charge throws what lies loose (m).
+const THROWS: f32 = 3.;
 /// How hard a player leans on a loose stone in the way (N s), the heaviest
 /// that gives (kg), and the fastest that a light one goes, which hurts nobody
 /// (m/s).
 const SHOVE: f32 = 90.;
-const HEAVY: f32 = 150.;
+const HEAVY: f32 = 250.;
 const ROLLS: f32 = 0.9 * HARMLESS;
 
 /// Work with which they lean on a torn sheet or a cracked pane (J).
@@ -743,6 +747,39 @@ impl Ruin {
         }
     }
 
+    /// A charge goes off at a point of the room.
+    pub(super) fn blast(&mut self, by: Killer, at: V3) {
+        self.by = by;
+        let key = (self.roll() * 1e9) as u32;
+        let [work, push] = CHARGE;
+        // Away from it, and up.
+        let thrown = |p: V3| -> V3 {
+            let off = [p[0] - at[0], p[1] - at[1], (p[2] - at[2]).max(0.) + 0.3];
+            let far = off.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.3);
+            off.map(|v| push * v / far.powi(3))
+        };
+        let [lo, hi] = grown([at; 2], THROWS);
+        let near = |r: &Rubble| (0..3).all(|k| (lo[k]..hi[k]).contains(&r.at[k]));
+        let lying = self.loose.iter().filter(|(_, r)| near(r));
+        for id in lying.map(|(&id, _)| id).collect::<Vec<_>>() {
+            let mut rubble = self.loose.remove(&id).expect("it is loose");
+            let blow = Blow {
+                at: rubble.moved(&self.plan).find(at),
+                work,
+            };
+            rubble.by = self.by.clone();
+            let origin = center(&self.plan, &rubble.cluster.pieces);
+            rubble.cluster.blast(&self.plan, blow, key);
+            let push = thrown(rubble.at);
+            self.scatter(id, rubble, origin, push);
+        }
+        self.standing.blast(&self.plan, Blow { at, work }, key);
+        self.shed(|plan, cluster| {
+            let mass = cluster.mass(plan);
+            thrown(center(plan, &cluster.pieces)).map(|v| (v / mass).clamp(-FASTEST, FASTEST))
+        });
+    }
+
     /// A player walks against something. A loose stone gives, if it is not too
     /// heavy, so that rubble does not close a way that was hewn.
     pub fn shove(&mut self, solids: &Colliders, at: V3, face: f32) {
@@ -1181,6 +1218,36 @@ mod tests {
         assert!(!ruin.restless() && ruin.damage.is_empty() && ruin.views().count() == 0);
         // It has only learnt what its joints carry.
         assert!(ruin.settled && ruin.standing.joints.len() == joints);
+    }
+
+    #[test]
+    fn a_charge_opens_a_wall_and_throws_it_apart() {
+        let mut ruin = ruin();
+        let whole = |ruin: &Ruin, far: std::ops::Range<f32>| {
+            let there = |p: &&Piece| far.contains(&(p.center(&ruin.plan)[0] - 1.5).abs());
+            let all = ruin.standing.pieces.iter().filter(there);
+            all.filter(|p| **p == ruin.plan.whole(p.seat)).count()
+        };
+        let (near, far) = (whole(&ruin, 0. ..0.5), whole(&ruin, 2.5..9.));
+        ruin.blast(Killer::Nobody, [1.5, -0.6, 0.1]);
+        // Nobody stood on the side that it went off on.
+        assert!(ruin.loose.len() > 10 && ruin.loose.values().all(|r| r.speed[1] > -1.));
+        assert!(ruin.loose.values().any(|r| r.speed[1] > 2.));
+        settle(&mut ruin);
+        assert!(whole(&ruin, 0. ..0.5) < near / 2, "{near}");
+        assert!(whole(&ruin, 2.5..9.) > far * 9 / 10, "{far}");
+        // Another one throws what lies there.
+        let before: Vec<_> = ruin.loose.values().map(|r| r.at).collect();
+        ruin.blast(Killer::Nobody, [1.5, 0.2, 0.1]);
+        assert!(ruin.loose.values().filter(|r| r.moving > 0).count() > 5);
+        settle(&mut ruin);
+        assert!(
+            ruin.loose
+                .values()
+                .filter(|r| !before.contains(&r.at))
+                .count()
+                > 5
+        );
     }
 
     #[test]

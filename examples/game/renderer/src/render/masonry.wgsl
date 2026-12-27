@@ -10,6 +10,9 @@
 var<private> craft_detail:vec4<f32>;
 var<private> craft_normal:vec3<f32>;
 var<private> window_pixel:f32;
+// How wet paving is, and how much water stands on it.
+var<private> film:vec2<f32>;
+var<private> film_tilt:vec2<f32>;
 
 const PAVEMENT:i32=32;
 const GROWTH:i32=64;
@@ -299,6 +302,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let corner=exp(-2.45*abs(edge-.22))*step(0.,edge);
         masonry*=1.-.52*contact-.39*corner;
     }
-    let rain=deposits.y*(.09+.19*up);
-    return vec4(mix(masonry*(1.-rain),vec3(.79,.89,.99)*(.8+.4*albedo.a),frost)*(1.-road_light.w)*paw_shade(s.position),1.);
+    let rain=deposits.y*select(.09+.19*up,.20+.32*up,paved);
+    if paved && deposits.y>0. {
+        film=deposits.y*up*vec2(1.,smoothstep(.54,.66,magma_noise(paver_p*1.1)+.12*(crust-.5)));
+        film_tilt=dripped(s.position.xz,max(length(dx),length(dy)));
+    }
+    return vec4(mix(masonry*(1.-rain),SNOW*(.8+.2*albedo.a),frost)*(1.-road_light.w)*paw_shade(s.position),1.);
 }

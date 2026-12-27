@@ -70,6 +70,8 @@ pub enum LeafShape {
     Round = 11,
     /// Box and privet: a twig with small leaves in pairs, close together.
     Twig = 12,
+    /// No leaf, but the dark body of a clipped hedge behind them.
+    Body = 13,
 }
 
 /// Double-sided triangle geometry, with world-local metre positions. The
@@ -1415,6 +1417,7 @@ impl Painter<'_> {
         if self.root.state.growth < 0.18 {
             return;
         }
+        let winter = self.root.state.season == Season::Winter;
         let bloom = self.root.state.bloom(0.5);
         let seeded = self.root.state.seed_head();
         let stalks = match recipe {
@@ -1467,7 +1470,7 @@ impl Painter<'_> {
                     );
                 }
             }
-            if bloom < 0.08 && seeded > 0.15 {
+            if bloom < 0.08 && (seeded > 0.15 || winter) {
                 if recipe == Recipe::Dandelion {
                     let n = self.count([3, 5, 6, 12, 20]);
                     self.sphere(top, [0.055; 3], pigment(0xb5a58c), Organ::Head);

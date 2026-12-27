@@ -2,8 +2,6 @@
 // (`Cut`), and the file of its material how that looks (`Finish`). Then rain,
 // moss and snow lie on all of them alike. A pattern belongs to the piece, so it
 // stays on it when it falls.
-@group(1) @binding(1) var s6k_atlas:texture_2d_array<f32>;
-@group(1) @binding(2) var s6k_atlas_smp:sampler;
 struct Cut {
     // Where on the piece, from its middle: along its longest, its second and
     // its thinnest side (m).
@@ -120,14 +118,14 @@ fn mortar(c:Cut,wide:f32,deep:f32,worn:f32)->Bed{
     let down=1.-smoothstep(-1.5,1.5,(here-wide)/c.pixel);
     return Bed(fill,here-wide,-deep*down*fine(c,3.*wide)-.35*worn*round*round*fine(c,worn));
 }
-fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
-    if light_type(i)!=0. {return color;}
-    if ditch.fill<=0. {return dazzle*color;}
-    let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz*frame;
+// How much of the sun gets past the edges of its pieces into a joint.
+fn into_joint()->f32{
+    if ditch.fill<=0. {return 1.;}
+    let l=(u.view*vec4(sun_ray(),0.)).xyz*frame;
     let at=ditch.on+l.xy/max(l.z,.08)*ditch.deep;
     let edge=rim(ditch.half,at,ditch.worn)-ditch.wide;
     let soft=.0012+.5*ditch.pixel;
-    return dazzle*color*(1.-ditch.fill*smoothstep(-soft,soft,edge));
+    return 1.-ditch.fill*smoothstep(-soft,soft,edge);
 }
 fn finish(c:Cut,material:i32)->Finish{
     switch material {
@@ -230,16 +228,20 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         rough=mix(rough,.95,moss);
         metal*=1.-moss;
     }
-    color*=1.-.38*settled.y;
-    rough=mix(rough,.42,.75*settled.y);
-    let n=normalize(out+(u.view*vec4(look.tilt,0.)).xyz);
+    let rain=rained(cut,outward.y,settled.y);
+    let drinks=rain.x*(1.-metal)*smoothstep(.25,.70,rough);
+    color=max(mix(vec3(dot(color,vec3(.2126,.7152,.0722))),color,1.+.35*drinks),vec3(0.))*(1.-.52*drinks);
+    rough=mix(mix(rough,.36,.8*rain.x),.07,rain.y);
+    relief*=1.-.85*rain.y;
+    let drops=dripped(s.position.xz,pixel);
+    let n=normalize(out+(u.view*vec4(mix(look.tilt,vec3(drops.x,0.,drops.y),rain.y),0.)).xyz);
     let lean=turn*(dpdxFine(relief)*r+dpdyFine(relief)*t)/max(abs(dot(dx,r)),1.e-12);
     face=normalize(n-lean*min(1.,1.6/max(length(lean),1.e-6)));
     // It hangs over the thin lower edges of shingles and slates.
     let lip=select(0.,1.-smoothstep(.004,.008,dot(s.uv2,abs(climbs))),dressed && outward.y>-.8);
     let snow=settled.x*smoothstep(.35,.80,outward.y+.12*grit+1.4*lip);
     rough=mix(rough,.80,snow);
-    return vec4(mix(color,vec3(.79,.87,.95),.94*snow),1.);
+    return vec4(mix(color,SNOW,.94*snow),1.);
 }
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
@@ -251,6 +253,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let up=dot(result.normal,(u.view*vec4(0.,1.,0.,0.)).xyz)*.5+.5;
     let sky=fragment_diffuse.rgb*(1.-metal)*.31830989*outdoors(up);
     result=without_sky(s,result,.6);
+    dazzle*=into_joint();
     // Less of it gets into a joint that is deep for its width.
     let pit=ditch.fill*ditch.deep/max(ditch.deep+4.*ditch.wide,1.e-5);
     result.emissive-=.85*max(hollow,pit)*(sky+result.emissive-input.emissive);
@@ -264,9 +267,7 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let n=normalize((vec4(normal,0.)*u.view).xyz);
     let ray=reflect(eye,n);
     let much=.04+.96*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
-    let day=.06+.94*climate.sun.w;
-    let sky=mix(climate.haze.rgb,vec3(.20,.34,.62)*day,smoothstep(0.,.6,ray.y));
-    let around=mix(vec3(.10,.11,.06)*day,sky,smoothstep(-.05,.10,ray.y));
+    let around=overhead(ray);
     let inside=indoors(s.position);
     if inside<=0. {return much*around;}
     // White walls, and a ceiling that is bright over a lamp.
@@ -274,6 +275,16 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let long=min(far.x,min(far.y,far.z));
     let walls=.24*room_light(s.position+.97*long*ray,-sign(ray)*step(far,vec3(long)),outdoors(.6));
     return much*mix(around,hall(s.position,ray,walls),inside);
+}
+// How wet rain makes a face that looks this far up, and how much water stands on
+// it. It runs down a wall in streaks, and splashes up at its foot.
+fn rained(c:Cut,up:f32,wet:f32)->vec2<f32>{
+    if wet<=0. {return vec2(0.);}
+    let bend=grains(c.place,.7);
+    let runs=grains(vec3(c.place.x+c.place.z,.07*c.place.y,c.place.x-c.place.z)+.05*bend,.19).x;
+    let wall=.30+.70*smoothstep(.36,.66,.5*runs+.5*bend.y+.35*exp(-2.5*c.high));
+    let level=smoothstep(.55,.90,up);
+    return wet*vec2(mix(wall*smoothstep(-.7,-.1,up),1.,level),smoothstep(.985,.998,up)*smoothstep(.46,.58,bend.x));
 }
 // Where water runs down a wall, soot sticks: few streaks, none like the next.
 // Each begins somewhere in its storey, under a ledge or a leak, and thins out

@@ -426,7 +426,8 @@ pub fn hedge_mesh(
         mesh.point(
             p,
             shade(green, light),
-            0.,
+            // How far below its top, where snow lies.
+            height * (1. - t),
             0.018 * height * t,
             Organ::Leaf,
             leaf,
@@ -458,6 +459,9 @@ pub fn hedge_mesh(
             let [a, b, c] = [first, i, i + 1].map(|i| corner(levels, i));
             mesh.tri(a, b, c);
         }
+    }
+    for uv in mesh.texcoords.as_chunks_mut::<2>().0 {
+        uv[1] += 2. * LeafShape::Body as u8 as f32;
     }
     let long: f32 = row.windows(2).map(|p| len(sub(p[1], p[0]))).sum();
     let sides = (2. * long + 0.5 * TAU * width) * height;

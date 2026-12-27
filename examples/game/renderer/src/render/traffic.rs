@@ -26,6 +26,8 @@ pub(super) async fn material(gpu: &GpuApp, field: &GpuBuffer) -> Result<Arc<Mate
         "\n",
         include_str!("sight.wgsl"),
         "\n",
+        include_str!("sunlight.wgsl"),
+        "\n",
         include_str!("traffic.wgsl"),
         "\n",
         include_str!("traffic-paint.wgsl")

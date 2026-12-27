@@ -110,7 +110,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         snow*=smoothstep(.62,.95,.7*stone_noise(q,60.)+.7*stone_noise(q,260.))*select(.2,1.,fragment_front);
     }
     blade*=1.-snow;
-    return vec4(mix(color,vec3(.79,.87,.95),snow*.9),cover);
+    return vec4(mix(color,SNOW,snow*.9),cover);
 }
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;

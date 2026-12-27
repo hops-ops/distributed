@@ -202,9 +202,17 @@ pub fn wall_pieces(open: u8) -> Vec<WallPiece> {
 }
 
 /// Length of the blades of a lawn (m).
-const LAWN: f32 = 0.14;
+pub const LAWN: f32 = 0.06;
 /// How far around the fence it is mown as well (m).
 const MOWN: f32 = 1.2;
+
+/// Lowest and highest x and y of the lawn around a house.
+pub fn lawn(site: super::ruin::Site) -> Option<[[f32; 2]; 2]> {
+    let [min, max] = site.area();
+    let mown = [min.map(|v| v - MOWN), max.map(|v| v + MOWN)];
+    (site.what == Building::House).then_some(mown)
+}
+
 const MARGIN: f32 = 0.36;
 const FEATHER: f32 = 0.48;
 const REACH: f32 = MARGIN + FEATHER;
@@ -248,8 +256,9 @@ impl Footprint {
 pub struct Clearings<'a> {
     paving: &'a RoadNetwork,
     footprints: Vec<Footprint>,
-    /// Lowest and highest x and y of what is mown.
-    lawn: Option<[[f32; 2]; 2]>,
+    building: Vec<Footprint>,
+    /// What is mown.
+    pub lawn: Option<[[f32; 2]; 2]>,
 }
 
 impl<'a> Clearings<'a> {
@@ -310,26 +319,30 @@ impl<'a> Clearings<'a> {
 
         // It grows up to the walls.
         let covers = sites.ruin.into_iter().flat_map(|site| site.covers());
-        footprints.extend(covers.map(|[min, max]| Footprint::Rect {
+        let building = covers.map(|[min, max]| Footprint::Rect {
             min: min.map(|v| v + MARGIN + EXTRA),
             max: max.map(|v| v - MARGIN - EXTRA),
-        }));
+        });
 
         Self {
             paving,
             footprints,
-            lawn: sites
-                .ruin
-                .filter(|site| site.what == Building::House)
-                .map(|site| site.area())
-                .map(|[min, max]| [min.map(|v| v - MOWN), max.map(|v| v + MOWN)]),
+            building: building.collect(),
+            lawn: sites.ruin.and_then(lawn),
         }
     }
 
+    /// Whether something other than a building takes up the square of paving
+    /// around a place. The ground beside it is worn.
+    pub fn taken(&self, p: [f32; 2]) -> bool {
+        let mut all = self.footprints.iter();
+        all.any(|footprint| footprint.distance(p) < 0.5 * TILE)
+    }
+
     /// What is left of a stand where someone keeps it short.
-    pub fn mow(&self, [x, y]: [f32; 2], stand: Stand) -> Stand {
+    pub fn mow(&self, p: [f32; 2], stand: Stand) -> Stand {
         match self.lawn {
-            Some([[x0, y0], [x1, y1]]) if x0 < x && x < x1 && y0 < y && y < y1 => Stand {
+            Some([min, max]) if (0..2).all(|k| min[k] < p[k] && p[k] < max[k]) => Stand {
                 length: stand.length.min(LAWN),
                 straw: 0.4 * stand.straw,
                 ..stand
@@ -343,7 +356,7 @@ impl<'a> Clearings<'a> {
             return 0.;
         }
         let mut distance = REACH;
-        for footprint in &self.footprints {
+        for footprint in self.footprints.iter().chain(&self.building) {
             distance = distance.min(footprint.distance(p) - EXTRA);
             if distance <= MARGIN {
                 return 0.;
