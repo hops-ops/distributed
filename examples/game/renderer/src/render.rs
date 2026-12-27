@@ -2488,11 +2488,15 @@ impl Inner {
     fn road_ahead(&mut self, target: PitRoomContext) -> Option<&game_sim::mobpit::RoomMovement> {
         let key = (target.x, target.y);
         let room = self.rooms.get(&key).filter(|r| r.context == target)?;
-        let news = self.news.get(&key)?;
         if self.ahead.as_ref().is_none_or(|(ctx, _)| *ctx != target) {
+            // A displayed street can precede its first observer packet.
+            // Use the seeded walls and bays already visible there. The
+            // first report updates this same road in observe_pieces.
             let mut road = game_sim::mobpit::RoomMovement::new(target);
             road.set_cuts(room.cuts.clone());
-            road.tell(&news.report(target.seed, road.ruin()));
+            if let Some(news) = self.news.get(&key) {
+                road.tell(&news.report(target.seed, road.ruin()));
+            }
             self.ahead = Some((target, road));
         }
         let (_, road) = self.ahead.as_mut()?;
