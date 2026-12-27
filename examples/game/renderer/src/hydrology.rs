@@ -6,7 +6,7 @@ use distributed_game_world::water::WaterSample;
 use game_sim::{
     arena::HALF,
     mobpit::{
-        drainage::{survey, BASIN},
+        drainage::{survey, survey_square, BASIN},
         PitRoomContext, RoomTerrain, ROOM_SIZE,
     },
 };
@@ -187,6 +187,17 @@ fn build_inner(ctx: &PitRoomContext, terrain: &RoomTerrain, limit: f32) -> Water
     let (x0, x1) = bounds(terrain.min_x, nx);
     let (y0, y1) = bounds(terrain.min_y, ny);
     let width = x1 - x0 + 1;
+    // Square heightfields and the separate shore simulation use the same
+    // regional noise as the simulation's point queries. Keep irregular fields
+    // on the point path and the depth-only Grid view free of survey work.
+    let axis = (limit < 0. && x0 == y0 && x1 == y1 && terrain.min_x == terrain.min_y).then(|| {
+        (x0..=x1)
+            .map(|i| terrain.min_x + i as f32 * terrain.cell)
+            .collect::<Vec<_>>()
+    });
+    let grid = axis
+        .as_deref()
+        .map(|axis| survey_square(ctx.seed, (ctx.x, ctx.y), axis));
     let mut samples = Vec::with_capacity(width * (y1 - y0 + 1));
     for row in y0..=y1 {
         for col in x0..=x1 {
@@ -195,7 +206,9 @@ fn build_inner(ctx: &PitRoomContext, terrain: &RoomTerrain, limit: f32) -> Water
             let ground = terrain.heights[row * nx + col];
             // The grid view only shades the column depth. Skip regional
             // current and exposure noise for the entire 5x5 room window.
-            let mut water = if limit < 0. {
+            let mut water = if let Some(grid) = &grid {
+                grid(col - x0, row - y0)
+            } else if limit < 0. {
                 hydrology(ctx, x, y)
             } else {
                 WaterSample {
@@ -263,11 +276,13 @@ pub(crate) fn shore_field(
 ) -> (Vec<f32>, Vec<f32>) {
     let mut bed = Vec::with_capacity(size * size);
     let mut current = Vec::with_capacity(size * size);
-    for iy in 0..size {
-        for ix in 0..size {
-            let x = (ix as f32 + 0.5) * ROOM_SIZE / size as f32 - HALF;
-            let y = (iy as f32 + 0.5) * ROOM_SIZE / size as f32 - HALF;
-            let sample = hydrology(ctx, x, y);
+    let axis: Vec<_> = (0..size)
+        .map(|i| (i as f32 + 0.5) * ROOM_SIZE / size as f32 - HALF)
+        .collect();
+    let grid = survey_square(ctx.seed, (ctx.x, ctx.y), &axis);
+    for (iy, &y) in axis.iter().enumerate() {
+        for (ix, &x) in axis.iter().enumerate() {
+            let sample = grid(ix, iy);
             let h = terrain.surface(x, y).map_or(3., |(height, _)| height);
             let depth = water_depth(h);
             bed.push(-depth);
