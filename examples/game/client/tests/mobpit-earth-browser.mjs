@@ -76,7 +76,7 @@ test('orbit and first-person charges cut the same road for both players', { time
 		const { page } = first;
 		const before = await page.evaluate(() => window.earth.ground());
 		assert.deepEqual(await page.evaluate(() => window.earth.report()), []);
-		// Weather, chart and editor shortcuts must never fire the weapon.
+		// Weather, chart, pet and editor shortcuts must never fire the weapon.
 		await page.keyboard.press('KeyT');
 		await page.keyboard.press('Control+KeyZ');
 		await page.keyboard.press('KeyM');
@@ -84,6 +84,11 @@ test('orbit and first-person charges cut the same road for both players', { time
 		await page.keyboard.press('KeyZ');
 		await page.keyboard.press('KeyM');
 		await page.waitForSelector('.pit-rooms.chart-open', { state: 'detached' });
+		await page.keyboard.press('Digit6');
+		await page.locator('#pit-pet-list').waitFor();
+		await page.keyboard.press('KeyZ');
+		await page.keyboard.press('Escape');
+		await page.locator('#pit-pet-list').waitFor({ state: 'hidden' });
 		await holdButton(page, 12); // D-pad Up is free for companion orders.
 		await checkCharges(page, 0);
 		assert.deepEqual(await page.evaluate(() => window.earth.shots), []);

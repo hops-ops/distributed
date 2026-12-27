@@ -14,6 +14,7 @@ const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + tracks::PRINTS * 16
     + size_of::<Caves>()
     + size_of::<House>()
+    + size_of::<quadruped::Contacts>()
     + size_of::<[f32; 4]>()
     + deposits::SIZE;
 
@@ -50,6 +51,7 @@ pub(super) struct Environment {
     pub wonder: [f32; 4],
     pub caves: Caves,
     pub house: House,
+    pub companions: quadruped::Contacts,
     pub fire: fire::Flames,
     pub wildfire: wildfire::Wildfire,
     pub magma: magma::Magma,
@@ -425,6 +427,7 @@ impl Environment {
             wonder: [0.; 4],
             caves: Default::default(),
             house: Default::default(),
+            companions: quadruped::EMPTY,
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
@@ -652,6 +655,7 @@ impl Environment {
             .chain(self.caves)
             .chain(self.house)
             .chain([self.wood.near])
+            .chain(self.companions.into_iter().flatten())
             .flatten();
         for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
             dst.copy_from_slice(&v.to_le_bytes());

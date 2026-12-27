@@ -22,6 +22,7 @@
 use std::cell::RefCell;
 
 pub mod airfield;
+pub mod companion;
 pub mod drainage;
 pub mod earth;
 mod field_guide;
@@ -164,9 +165,16 @@ impl PitInput {
         ))
     }
 
-    /// Strip the fitting payload before any movement or game action reads it.
+    /// Exclusive companion order. The shot word selects recall, hawk,
+    /// owl, ability, dog, cat or goat. Never accept a target or power from the client.
+    pub fn companion(self) -> Option<u16> {
+        (self.buttons & !Self::EXPLORE == Self::BED_TWO | Self::NO_COMP | Self::DIVE)
+            .then_some(self.shot)
+    }
+
+    /// Strip fitting and companion payloads before any movement or game action reads it.
     pub fn controls(self) -> Self {
-        if self.fitting().is_some() {
+        if self.fitting().is_some() || self.companion().is_some() {
             Self {
                 buttons: self.buttons & Self::EXPLORE,
                 ..Self::default()

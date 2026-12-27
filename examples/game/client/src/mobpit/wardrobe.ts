@@ -1,3 +1,4 @@
+import { softwareRenderer } from './webgpu-device.ts';
 import { playerFields, type WardrobeEvent } from '#mobpit';
 import type { MobPitClient } from './client.ts';
 import {
@@ -349,7 +350,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			else {
 				fitting = room;
 				const device = canvas.getContext('webgpu')?.getConfiguration?.()?.device;
-				previewQueue = device?.adapterInfo?.isFallbackAdapter ? device.queue : undefined;
+				previewQueue = softwareRenderer(device) ? device?.queue : undefined;
 			}
 		} catch (error) {
 			loading.textContent = 'Preview unavailable. Reopen to retry.';

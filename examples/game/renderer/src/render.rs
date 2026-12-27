@@ -39,6 +39,8 @@ mod avatar;
 mod cascade;
 mod clip;
 mod fitting;
+mod quadruped;
+mod raptor;
 pub(crate) use cascade::static_cliff;
 mod clouds;
 mod compute;
@@ -1708,6 +1710,8 @@ struct Appearance {
 }
 
 struct Body {
+    bird: Option<raptor::Bird>,
+    walker: Option<quadruped::Walker>,
     avatar: Option<avatar::Avatar>,
     root: Object3D,
     mesh: Object3D,
@@ -1768,6 +1772,9 @@ struct Inner {
     rock: Arc<Material>,
     fog_program: Arc<ShaderProgram>,
     avatar_program: avatar::Programs,
+    flock: raptor::Flock,
+    herd: quadruped::Herd,
+    pet_camera: Option<(Vector3, f64)>,
     tint: u32,
     interest_geom: Arc<BufferGeometry>,
     mob_round: [[Arc<BufferGeometry>; 3]; 2],
@@ -1830,13 +1837,17 @@ impl Inner {
         let mut gpu = GpuApp::mount(canvas, config)
             .await
             .map_err(|err| err.to_string())?;
-        let (avatar_program, fog_program) =
-            futures_util::try_join!(avatar::Programs::new(&gpu, habitats || airfield), async {
+        let (flock, herd, avatar_program, fog_program) = futures_util::try_join!(
+            raptor::Flock::new(&gpu, habitats),
+            quadruped::Herd::new(&gpu, habitats),
+            avatar::Programs::new(&gpu, habitats || airfield),
+            async {
                 gpu.compile_output_shader(RADIAL_FOG)
                     .await
                     .map(Arc::new)
                     .map_err(|e| e.to_string())
-            },)?;
+            },
+        )?;
         let mut rock = MeshPhongMaterial::default();
         rock.properties.vertex_colors = true;
         rock.properties.vertex_program = Some(Arc::clone(&fog_program));
@@ -1886,6 +1897,9 @@ impl Inner {
             rock: Arc::new(Material::Phong(rock)),
             fog_program,
             avatar_program,
+            flock,
+            herd,
+            pet_camera: None,
             tint: 0,
             interest_geom,
             mob_round,
@@ -2452,10 +2466,12 @@ impl Inner {
                 self.face_pilot_door(yaw);
             }
         }
+        self.pet_camera = None;
         self.vessels.clear();
         if let Some(env) = &mut self.environment {
             env.water.begin_contacts(elapsed_ms);
             env.grass.begin();
+            env.companions = quadruped::EMPTY;
         }
         self.audio_velocity = [0.; 2];
         if let Some((left, _)) = &mut self.knock {
@@ -2691,6 +2707,8 @@ impl Inner {
                 entity.k.clone(),
                 Body {
                     avatar: None,
+                    bird: None,
+                    walker: None,
                     root,
                     mesh,
                     nose,
@@ -3015,6 +3033,41 @@ impl Inner {
                     (offset.abs() < 0.26).then_some(offset)
                 },
             )?;
+        }
+        self.flock
+            .sync(&mut self.gpu, body, &entity, near && !ghost, dt_ms * 0.001)?;
+        self.herd.sync(
+            &mut self.gpu,
+            body,
+            &entity,
+            quadruped::Frame {
+                rooms: &self.rooms,
+                distance: eye.distance(position),
+                visible: near && !ghost,
+                dt: dt_ms * 0.001,
+                reduced: self.clock.reduced,
+            },
+        )?;
+        if let Some(walker) = &body.walker {
+            let portrait = entity.mine && entity.pet_focus && !self.first_person;
+            if portrait {
+                self.pet_camera = Some(walker.portrait(position));
+            }
+            if let Some(env) = &mut self.environment {
+                let (pet, at) = walker.contact(&entity, position);
+                if let Some(room) = self.rooms.get(&(pet.rx, pet.ry)) {
+                    if !pet.airborne {
+                        env.water.actor(room, &pet, pet.z, at.distance(self.follow));
+                        if pet.travel == game_sim::mobpit::living::FOOT {
+                            walker.shade(&mut env.companions, at, at.distance(eye), portrait);
+                            env.grass.actor(&pet, at, room);
+                            if env.air.frost > 0.05 || tracks::loose(room, &pet) {
+                                env.tracks.actor(&pet, room);
+                            }
+                        }
+                    }
+                }
+            }
         }
         let face = entity.face as f64;
         if let Some(nose) = body.nose {
@@ -4022,7 +4075,9 @@ impl Inner {
         let under = matches!(self.ground(self.follow.x, self.follow.z), Some((_, Some(roof))) if roof > self.follow.y);
         let step = 1. - (-dt_ms / 700.).exp();
         self.roofed += (f64::from(under) - self.roofed) * step;
-        let target = if self.first_person {
+        let target = if let Some((center, _)) = self.pet_camera {
+            center
+        } else if self.first_person {
             self.follow
         } else {
             let height = if self.environment.is_some() {
@@ -4060,6 +4115,9 @@ impl Inner {
             // angle before shortening the boom or rising above the water.
             let distance = self.distance + (self.distance.min(8.5) - self.distance) * self.roofed;
             let distance = distance + (distance.min(4.4) - distance) * self.diving;
+            let distance = self.pet_camera.map_or(distance, |(_, scale)| {
+                distance * scale * 1.72 / self.min_orbit()
+            });
             let level = self.orbit_pitch - 0.24 * self.roofed;
             let pitch = level + (0.25 - level) * self.diving;
             let horizontal = distance * pitch.cos();
@@ -4137,13 +4195,14 @@ impl Inner {
         };
         let flat = offset.x.hypot(offset.z);
         let length = offset.length();
+        let clearance = if self.pet_camera.is_some() { 0.2 } else { 0.7 };
         let mut slope = f64::NEG_INFINITY;
         for i in 1..=SAMPLES {
             let t = f64::from(i) / f64::from(SAMPLES);
             if let Some((ground, None)) =
                 self.ground(target.x + offset.x * t, target.z + offset.z * t)
             {
-                slope = slope.max((ground + 0.7 - target.y) / (flat * t).max(1.));
+                slope = slope.max((ground + clearance - target.y) / (flat * t).max(1.));
             }
         }
         let pitch = offset.y.atan2(flat);
@@ -4488,6 +4547,7 @@ impl EffectRow {
 #[serde(rename_all = "lowercase")]
 enum ActorKind {
     Player,
+    Companion,
     Mob,
     Ghost,
     Aircraft,
@@ -4510,6 +4570,18 @@ struct Drawn {
     kind: ActorKind,
     #[serde(default)]
     avatar: u8,
+    #[serde(default)]
+    pet: u8,
+    #[serde(default)]
+    pet_coat: u8,
+    #[serde(default)]
+    pet_status: u32,
+    #[serde(default)]
+    pet_offset: u32,
+    #[serde(default)]
+    pet_focus: bool,
+    #[serde(default)]
+    pet_level: u16,
     #[serde(default)]
     look: Option<u32>,
     #[serde(default)]
