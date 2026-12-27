@@ -162,7 +162,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         }
     }
     if dither<occlusion_mask {discard;}
-    let deposits=deposition(s.position);
+    var deposits=deposition(s.position);
     let weight=select(select(.58,.31,id==5 || id==8),.39,id==7 || id==10);
     let patina=mix(vec3(.84),albedo.rgb*2.23,weight);
     let wear=mix(.82,1.16,albedo.a)*mix(.58,1.,craft_detail.a);
@@ -266,8 +266,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             } else {
                 masonry=city_stock(s.uv,s.color.rgb,window_pixel)*(1.-.25*f32(code>>3));
             }
-            // Rugs and shelves are in rooms, and those are dark until one is there.
+            // Rugs and shelves are in rooms. Those are dark until one is there, and
+            // it never snows in them.
             if code<=24 {
+                deposits=vec2(0.);
                 let left=1.-indoors(s.position);
                 growth_light+=left*evening()*masonry*LAMP*.12;
                 masonry*=1.-.7*left;
