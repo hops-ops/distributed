@@ -181,7 +181,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<dt>H</dt><dd>Hide the interface</dd>
 			</dl>
 		</section>
-		<footer><a href="/">← World atlas</a><button type="button">Reset</button></footer>`;
+		<footer><a href="/">← Home</a><button type="button">Reset</button></footer>`;
 	const tabs = [...panel.querySelectorAll<HTMLButtonElement>('[role=tab]')];
 	const sections = tabs.map(tab => panel.querySelector<HTMLElement>('#' + tab.getAttribute('aria-controls'))!);
 	function selectSection(index: number) {

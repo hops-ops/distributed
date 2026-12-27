@@ -10,7 +10,7 @@
  import Leaderboard from '$lib/pit/Leaderboard.svelte';
 
  let { data } = $props();
- const habitats = $derived(page.url.searchParams.get('world') === 'habitats');
+ const habitats = $derived(page.url.searchParams.get('world') !== 'grid');
  let webgpu = $state(false);
  let statsOpen = $state(false);
  let failure = $state('');
@@ -27,6 +27,7 @@
   let renderer: { stop(): void } | undefined;
   let disposed = false;
   setPitHost({
+   habitats,
    paused: () => statsOpen,
    fail: message => { failure = message; },
    zone: data.zone,
@@ -64,7 +65,7 @@
 
 <details class="player-data" bind:open={statsOpen}>
  <summary>Player stats</summary>
- <a href={habitats ? '/pit' : '/pit?world=habitats'} data-sveltekit-reload>
+ <a href={habitats ? '/pit?world=grid' : '/pit'} data-sveltekit-reload>
   {habitats ? 'Show grid' : 'Explore habitats'}
  </a>
  {#if webgpu}
@@ -77,6 +78,10 @@
 
 <style>
  .player-data { position: fixed; bottom: 12px; right: 12px; z-index: 10; padding: 8px 12px; background: var(--panel); border-radius: 6px; }
+ :global(.habitat-hidden) .player-data:not([open]) { display: none; }
+ @media (min-width: 1121px) {
+  :global(.habitat-play) .player-data { bottom: 64px; right: 30px; }
+ }
  :global(body.fp-active) .player-data { bottom: auto; top: 12px; }
  .player-data[open] { max-height: calc(100dvh - 24px); overflow: auto; }
  .player-data p { max-width: 32ch; }

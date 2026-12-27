@@ -125,7 +125,7 @@ const params = new URLSearchParams(location.search);
 const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? undefined;
 const practiceIndex = { field: 0, yard: 1, range: 2 }[destination(forcedZone)];
 const training = practiceIndex !== 0;
-const habitats = !training && params.get('world') === 'habitats';
+const habitats = !training && (host?.habitats ?? (params.get('world') === 'habitats'));
 const closeOrbit = habitats && params.get('camera') === 'close';
 let initialYaw = host || training ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
 const storedName = (() => {
@@ -223,7 +223,7 @@ function recover(error: unknown): void {
 	// public selection parameters; the same-origin page reads the guest token
 	// from its existing browser storage, just as it does on a normal reload.
 	const fallback = new URL(host ? '/pit?renderer=babylon' : '/mobpit/', location.origin);
-	if (habitats) fallback.searchParams.set('world', 'habitats');
+	if (params.get('world') === 'habitats') fallback.searchParams.set('world', 'habitats');
 	if (!host) {
 		for (const key of ['name', 'player']) {
 			const value = params.get(key);
@@ -506,7 +506,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	credits.rel = 'noopener';
 	credits.style.color = 'inherit';
 	hud.root.append(credits);
-	const field = habitats && !host ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds()) : undefined;
+	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds()) : undefined;
 	if (habitats && params.get('s6k') !== '0') {
 		requestAnimationFrame(() => {
 			requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));

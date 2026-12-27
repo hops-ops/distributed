@@ -186,7 +186,7 @@ The signed-in SvelteKit host uses the same adapters. Open
 host returns to that route with the existing session. The server selects
 the starting room and issues tickets for both renderers.
 
-Open `/pit?world=habitats` after signing in for the living terrain. The server still selects the starting room.
+After sign-in, `/pit` opens the living terrain on WebGPU. Press **B** for world controls, **M** for the map and **U** for equipment. The server selects the starting room. For the grid, choose **Show grid** in Player stats or open `/pit?world=grid`.
 
 **WebGPU room streaming.** Run `examples/game/run.sh test-streaming`
 from the repository root with the [renderer prerequisites](renderer/README.md)

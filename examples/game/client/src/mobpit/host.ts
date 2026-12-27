@@ -5,6 +5,7 @@ import { DevApi } from '../shared/dev-api.ts';
 import { DEFAULT_ZONE, MobPitApi, type MobPitClient } from './client.ts';
 
 export interface PitHost {
+	habitats: boolean;
 	zone: string;
 	/** This host admits the two named practice destinations. */
 	training?: boolean;
