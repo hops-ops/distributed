@@ -30,7 +30,7 @@ fn ceramic(c:Cut)->Finish{
     let bare=mix(vec3(.420,.215,.125),vec3(.600,.410,.270),.6*fract(c.tone*5.3)+.4*slow.y)*(.86+.28*grit.x);
     if c.face==4 {
         // Tea, or soil.
-        if c.paint/8==1 {return Finish(vec3(.075,.030,.012),0.,vec3(0.),.05,0.);}
+        if c.paint/8==1 {return Finish(vec3(.165,.062,.018),0.,vec3(0.),.05,0.);}
         let crumb=strewn(q,.0085);
         return Finish(vec3(.060,.042,.030)*(.5+1.1*crumb.y),.004*crumb.y*fine(c,.008),vec3(0.),.96,0.);
     }
@@ -62,7 +62,7 @@ fn bright(c:Cut)->Finish{
     var color=vec3(.480,.478,.470);
     var rub=.32;
     if c.paint==4 {color=vec3(.870,.875,.880); rub=.04+.03*hand.x;}
-    if c.paint==5 {color=vec3(.760,.560,.270); rub=.20+.03*hand.x;}
+    if c.paint==5 {color=vec3(.690,.545,.300); rub=.20+.03*hand.x;}
     if c.paint==6 {color=vec3(.790,.430,.280); rub=.18+.03*hand.x;}
     let brushed=step(f32(c.paint),3.5);
     color*=1.-.14*brushed*(lines.x-.5)*near;
@@ -71,7 +71,19 @@ fn bright(c:Cut)->Finish{
     let dull=old*(.35*hand.y+.65*(1.-smoothstep(.0,.012,c.edge+.006*(hand.z-.5))));
     color=mix(color,color*vec3(.52,.44,.36),.55*dull);
     color*=1.-.55*(1.-smoothstep(.0,.0012,c.edge))*fine(c,.002);
-    return Finish(color,.00003*brushed*lines.y*near+eased(c,.0016),vec3(0.),rub+.3*c.fresh,1.);
+    var high=0.;
+    if c.paint==5 && min(c.half.x,c.half.y)>.05 && c.half.x<9. {
+        // Cast with scrolls in a frame, as old tills are, and black in its depths.
+        let in_=c.edge;
+        let place=(c.on+c.half)/.052;
+        let to=fract(place)-.5;
+        let way=1.-2.*f32((i32(floor(place.x))+i32(floor(place.y)))&1);
+        let scroll=.5+.5*sin(34.*length(to)+way*2.*atan2(to.y,to.x));
+        high=mix(1.,smoothstep(.25,.65,scroll),step(.026,in_));
+        high*=1.-(1.-smoothstep(.0016,.0030,abs(in_-.021)));
+        color*=mix(1.,mix(.34,1.06,high),fine(c,.006));
+    }
+    return Finish(color,.0016*high*fine(c,.004)+.00003*brushed*lines.y*near+eased(c,.0016),vec3(0.),rub+.3*c.fresh,1.);
 }
 // The face of a clock, at ten past ten, behind its rim.
 fn dial(c:Cut)->Finish{
@@ -254,6 +266,15 @@ fn paper(c:Cut)->Finish{
             let dust=mix(.6,smoothstep(.25,.6,hair.x),fine(c,.0016));
             let board=vec3(.026,.030,.029)+.045*smoothstep(.35,.8,smudge.x)*(.6+.4*smudge.y);
             return Finish(mix(board,vec3(.700,.690,.650),ink*dust),0.,vec3(0.),.88,0.);
+        }
+        case 5: {
+            // Yellow, or white, with a few lines by hand.
+            let at=stands(c);
+            let high=dot(abs(c.rise.xy),c.half); let wide=dot(1.-abs(c.rise.xy),c.half);
+            var ink=0.;
+            for(var i=0;i<4;i++) {ink=max(ink,letters(c,at-vec2(0.,(.55-.34*f32(i))*high),.20*high,1.5*wide,f32(i)));}
+            let sheet=select(vec3(.720,.710,.670),vec3(.720,.590,.160),k.x<.5)*(.95+.08*slow.x);
+            return Finish(mix(sheet,vec3(.060,.070,.160),.7*ink),0.,vec3(0.),.85,0.);
         }
         case 0: {
             // Kraft paper, creased by whoever carried it.

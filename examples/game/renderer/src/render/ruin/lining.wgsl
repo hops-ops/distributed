@@ -127,6 +127,11 @@ fn woven(c:Cut)->Finish{
     let full=(1.-to.x)*(1.-to.y);
     var stuffed=(1.-hangs)*(1.-smoothstep(.5,.9,c.up));
     let slow=grains(q*vec3(.35,1.,1.),.060);
+    // Creases, where somebody sat, or as it was thrown there: narrow, and most of
+    // the cloth is smooth.
+    let bend=grains(q,.21);
+    let valley=abs(grains(vec3(q.xy+.07*(bend.xy-.5),q.z)*vec3(.22,1.,1.),.085).x-.5);
+    let creased=(1.-smoothstep(.0,.085,valley))*smoothstep(.42,.66,bend.z);
     let bent=.0012*(grains(q,.022).xy-.5);
     let at=(q.xy+bent)/vec2(.0062,.0034);
     let row=floor(at.y);
@@ -174,13 +179,17 @@ fn woven(c:Cut)->Finish{
     let pillow=c.paint==10 && c.half.y>.15;
     if pillow {stuffed=1.;}
     if c.paint==10 {color=vec3(.690,.675,.630);}
+    // Rugs lie flat.
+    let rumpled=(1.-hangs)*select(1.,0.,c.paint==8 || c.paint==9 || c.half.y<.02);
     if c.paint==11 {
         // Coarse sackcloth, in the folds that its weight gives it.
         let thread=sin(vec2(c.own.x+c.own.y,c.own.z)*vec2(1300.));
         let weave=mix(.5,.25*(thread.x*thread.y+1.)+.25*hair.x,fine(c,.0048));
         let sag=grains(vec3(c.own.xy,.30*c.own.z),.075);
         if c.face==4 {return food(tea(c));}
-        return Finish(mix(vec3(.245,.175,.098),vec3(.500,.390,.245),.55*weave+.45*sag.x)*(.85+.25*slow.x),.030*sag.x+.010*sag.y+.0009*weave*fine(c,.0048),vec3(0.),1.,0.);
+        let print=letters(c,stands(c)-vec2(0.,-.02),.060,.21,1.)*step(.25,hair.z);
+        let jute=mix(vec3(.300,.225,.135),vec3(.560,.450,.300),.55*weave+.45*sag.x)*(.85+.25*slow.x);
+        return Finish(mix(jute,vec3(.045,.040,.038),.75*print),.030*sag.x+.010*sag.y+.0009*weave*fine(c,.0048),vec3(0.),1.,0.);
     }
     if c.paint==12 {
         // Squares of old cloth, sewn together and quilted along their seams.
@@ -208,8 +217,9 @@ fn woven(c:Cut)->Finish{
     color*=mix(.82,.50+.55*high,near)*(.90+.20*hair.x);
     // Where people walk it is rubbed pale and dusty.
     color=mix(color,color*.75+vec3(.050,.045,.038),.3*smoothstep(.45,.75,slow.y));
+    color*=1.-.13*rumpled*creased;
     color*=mix(1.,.45+.55*swell,hangs)*mix(1.,.62+.38*sqrt(full),stuffed);
-    return Finish(color,(.0009*high+.0002*hair.y)*near+.020*swell*hangs+(.045*full+.012*slow.z)*stuffed,vec3(0.),.97,0.);
+    return Finish(color,(.0009*high+.0002*hair.y)*near+.020*swell*hangs+(.045*full+.012*slow.z)*stuffed-.007*creased*rumpled,vec3(0.),.97,0.);
 }
 // Boots that somebody walks in: greased, creased where they bend, and pale at the
 // toes.

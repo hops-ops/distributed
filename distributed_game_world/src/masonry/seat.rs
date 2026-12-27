@@ -319,8 +319,8 @@ impl Seat {
     pub fn is_loose(&self) -> bool {
         match self.material {
             Material::Ceramic | Material::Tin | Material::Food => true,
-            // A picture and a board hang on their wall.
-            Material::Paper => ![goods::PRINT, goods::CHALK].contains(&self.paint),
+            // A picture and a board hang on their wall, and a note sticks to a door.
+            Material::Paper => ![goods::PRINT, goods::CHALK, goods::NOTE].contains(&self.paint),
             // A bottle, but neither a pane nor a lamp.
             Material::Glass => self.form.is_round() && self.paint != LIT,
             // A bread board, a spoon, a log.

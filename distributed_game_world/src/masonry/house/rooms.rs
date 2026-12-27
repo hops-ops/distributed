@@ -377,6 +377,8 @@ impl Kitchen<'_> {
             let z = if z == foot { top - 40 - long } else { z + 40 };
             self.bar([a + 45, FACE + deep - 10 + thin, z], [20, long]);
         }
+        let door = [a + 330, FACE + deep - 10 + thin, LEVEL + 1500];
+        goods::notes(self.plan, self.wall.spot(door, 0));
         self.upper(FRIDGE, [high + 60, UPPER[1]], 2);
     }
 }
