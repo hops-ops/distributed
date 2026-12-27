@@ -376,7 +376,7 @@ impl Environment {
             wood: wood::Wood::new(gpu, &field).await?,
             temple: temple::Temple::new(gpu, &field).await?,
             grotto: grotto::Grotto::new(gpu, &field).await?,
-            stones: ruin::material(gpu, &field, &synth6k).await?,
+            stones: ruin::material(gpu, &field).await?,
             dust: ruin::Dust::new(gpu, &field).await?,
             below: false,
             vista: vista::Vista::new(gpu, &field).await?,
@@ -917,6 +917,5 @@ impl Environment {
 
     fn stamp_synth6k(&mut self) {
         self.synth6k.stamp(Arc::make_mut(&mut self.ground));
-        self.synth6k.stamp(Arc::make_mut(&mut self.stones));
     }
 }

@@ -1,74 +1,75 @@
 // What was laid by eye: rough stones, the mortar between them, and old timber.
-// A corner carries how near an edge it is.
-fn rubble(built:vec3<f32>,kind:i32,near_edge:f32,tone:f32,up:f32,fresh:f32,away:f32,grit:f32,damp:f32)->Finish{
-    let close=1.-smoothstep(12.,34.,away);
-    var rough=.9;
-    var tilt=vec3(0.);
-    var color=vec3(0.);
-    var relief=0.;
-    if kind==2 {
-        // Lime with coarse sand in it, washed out here and there.
-        let sand=stone_noise(built,2300.);
-        color=mix(vec3(.330,.300,.255),vec3(.500,.465,.400),.45*damp+.35*sand+.20*tone);
-        color*=.80+.40*sand*close;
-        relief=.010*grit+.006*sand*close;
-        rough=.96;
-    } else if kind==3 {
-        let wood=oak(built,tone,fresh,away);
-        color=wood.rgb*(1.-.22*smoothstep(.30,.75,near_edge*2.)*(1.-fresh));
-        relief=wood.a;
-        rough=.84;
+fn rubble(c:Cut,kind:i32)->Finish{
+    let old=1.-c.fresh;
+    if kind==3 {
+        let wood=oak(c.own,c.tone,c.fresh,c.away);
+        return Finish(wood.rgb*(1.-.22*smoothstep(.049,.018,c.edge)*old),wood.a,vec3(0.),.84,0.);
+    }
+    if kind==2 {return pointing(c);}
+    // Every stone came from another part of the quarry.
+    let r=fract(c.tone*vec4(5.1,9.7,13.3,3.7));
+    let q=c.own+vec3(c.tone*17.,r.y*9.,r.w*23.);
+    let lump=grains(q,.075);
+    let dent=detail(c,q.yzx,.021);
+    let grit=detail(c,q.zxy,.0065);
+    let sand=detail(c,q.yxz,.0021);
+    var color:vec3<f32>;
+    var core:vec3<f32>;
+    var relief=.0110*lump.x+.0060*dent.x+.0030*grit.x+.0008*sand.x;
+    if kind==1 {
+        // From buff to a warm grey, and now and then a red one.
+        color=mix(vec3(.410,.360,.285),vec3(.530,.500,.430),r.x);
+        color=mix(color,vec3(.385,.380,.360),step(.55,r.y));
+        color=mix(color,vec3(.360,.300,.268),step(.92,r.z));
+        core=mix(vec3(.590,.480,.340),vec3(.640,.560,.440),r.x);
+        // Few still show the layers that they were laid down in.
+        let bed=detail(c,vec3(q.x*.20,q.y+.030*lump.y,q.z*.20),.024);
+        color*=1.+.22*(bed.x-.5)*step(.90,r.w)+.10*(bed.y-.5);
+        let hole=pocks(c,q,.030,.7*smoothstep(.45,.75,lump.z))*old;
+        color*=1.-min(.45,110.*hole);
+        relief-=hole;
     } else {
-        // Every stone came from another part of the quarry. A mason picks
-        // granite with a fine grain.
-        let fine=select(2.1,1.3,kind==1);
-        let q=built*fine+vec3(tone*17.,fract(tone*7.3)*9.,fract(tone*3.7)*23.);
-        let rock=bedrock(q,vec2(f32(kind),0.),vec3(0.,up*.8,0.),away*fine,0.);
-        var own=vec3(.46,.44,.42)*mix(.80,1.22,fract(tone*5.1));
-        if kind==1 {
-            // From honey over buff to a warm grey, and now and then a red one.
-            own=mix(vec3(.560,.430,.285),vec3(.600,.525,.410),fract(tone*5.1));
-            own=mix(own,vec3(.450,.415,.365),step(.72,fract(tone*9.7)));
-            own=mix(own,vec3(.505,.345,.255),step(.88,fract(tone*13.3)));
-        }
-        let grey=dot(rock.color,vec3(.2126,.7152,.0722));
-        color=mix(own*(.42+1.25*grey),rock.color,select(.38,.22,kind==1));
-        relief=rock.relief*.32;
-        rough=rock.rough;
-        tilt=rock.tilt*.35*close;
-        // Marks of the chisel, slanting the way the mason stood. Weather has
-        // taken most of them.
-        let lean=mix(-1.,1.,step(.5,fract(tone*11.7)));
-        let along=built.x+built.z+lean*(.5+tone)*built.y+.030*stone_noise(built,260.);
-        let near=1.-smoothstep(3.,8.,away);
-        let left=smoothstep(.46,.70,stone_noise(built+tone*5.,150.))*step(.45,fract(tone*2.9));
-        relief+=.0022*(abs(fract(along*21.)-.5)*2.)*near*(1.-fresh)*left;
-        // Its edges have worn round, and dirt sits along the joints.
-        let edge=near_edge*2.;
-        relief-=.016*smoothstep(.35,1.,edge+.25*(stone_noise(built,700.)-.5))*(1.-fresh);
-        color*=1.-.30*smoothstep(.45,1.05,edge)*(1.-fresh);
-        // The inside of a stone is clean, and glitters where grains broke.
-        let grain=stone_noise(built,1300.);
-        let inside=select(vec3(.560,.545,.530),vec3(.640,.480,.335),kind==1)*(.74+.44*grain+.16*tone);
-        color=mix(color,inside,.85*fresh);
-        relief+=fresh*(.020*stone_noise(built,420.)+.010*grain)*close;
-        rough=mix(rough,.90,fresh);
+        // Grey, some of it blue or brown.
+        color=mix(vec3(.270,.282,.290),vec3(.510,.510,.495),r.x);
+        color=mix(color,vec3(.315,.292,.290),step(.80,r.y));
+        color=mix(color,vec3(.420,.380,.315),step(.88,r.z));
+        core=mix(vec3(.420,.415,.405),vec3(.540,.525,.495),r.x);
+        let mixed=granite(c,q);
+        color*=mixed;
+        core*=mixed;
     }
-    if kind!=3 {
-        // The maps have one level, and stay on a stone after it cracks or falls.
-        let uv=built.xy*.55+built.zz*.18;
-        let map=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,12,0.);
-        let bump=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,13,0.);
-        let dressed=mix(s6k_srgb(map.rgb),color,.22);
-        let on=u.custom[0].x;
-        color=mix(color,dressed*(.78+.22*bump.b),.86*(1.-.35*fresh)*on);
-        rough=mix(rough,clamp(map.a,.34,.94),.8*on);
-        tilt+=vec3(bump.xy*2.-1.,0.)*.7*on;
-    }
-    return Finish(color,relief,tilt,rough,0.);
+    // The hammer took off one flake after the other, and each left a flat scar.
+    let flake=strewn((q+.030*(dent-.5))*vec3(.7,1.,.7),.055);
+    let tilt=(flake.yzw-.5)*mix(.35,1.1,r.w);
+    color*=(.84+.32*lump.y)*(.88+.24*flake.y);
+    color*=1.+.30*(dent.y-.5)+.44*(grit.y-.5)+.40*(sand.y-.5);
+    // Rain left a pale crust on some.
+    let crust=smoothstep(.52,.74,.5*lump.x+.3*dent.z+.2*grit.z+.10*(r.z-.5));
+    color=mix(color,vec3(.500,.490,.450)*(.80+.40*sand.z),.60*crust*smoothstep(.45,.9,r.y)*old);
+    color*=1.-.45*soot(c)*(.6+.4*dent.y)*old;
+    let grown=lichen(c,q,.70*smoothstep(.55,1.,r.z)+.25*c.up);
+    color=mix(color,grown.rgb,grown.a);
+    // The inside of a stone is clean.
+    color=mix(color,core*(.80+.25*grit.x+.25*sand.x),.90*c.fresh);
+    relief+=c.fresh*(.012*lump.y+.010*dent.y+.004*grit.y);
+    return Finish(color,relief,tilt,.92,0.);
 }
-fn s6k_srgb(c:vec3<f32>)->vec3<f32>{
-    let lo=c/12.92;
-    let hi=pow((c+vec3(.055))/1.055,vec3(2.4));
-    return select(hi,lo,c<=vec3(.04045));
+// Lime with coarse sand, washed out here and there. The mason pushed splinters
+// of stone into it where the gap was wide.
+fn pointing(c:Cut)->Finish{
+    let q=c.own;
+    let lump=grains(q,.060);
+    let dent=detail(c,q.yzx,.014);
+    let grit=detail(c,q.zxy,.0045);
+    let sand=detail(c,q.yxz,.0017);
+    var color=mix(vec3(.215,.205,.185),vec3(.345,.330,.300),.6*lump.x+.4*dent.x);
+    color*=1.+.50*(grit.x-.5)+.60*(sand.x-.5);
+    let hollow=smoothstep(.55,.80,.6*lump.y+.4*dent.y);
+    color*=1.-.45*hollow;
+    let chip=strewn((q+.010*(dent-.5))*vec3(.45,1.,.45),.040);
+    let there=step(.50,chip.w)*(1.-smoothstep(.0125,.0145,chip.x+.004*(grit.y-.5)));
+    color=mix(color,mix(vec3(.250,.245,.235),vec3(.440,.425,.385),chip.y)*(.7+.6*grit.z),there);
+    color*=1.-.45*soot(c)*(1.-c.fresh);
+    let relief=.006*lump.x+.0035*dent.x+.0012*grit.x+.0006*sand.x+.009*there-.006*hollow;
+    return Finish(color,relief,(chip.yzw-.5)*.8*there,.96,0.);
 }
