@@ -73,10 +73,6 @@ pub const ZONE_HEADER: &str = "x-celld-zone";
 /// ([`crate::zone_message`]): `POST /{zone}/__zone`, internal secret only.
 pub const ZONE_MESSAGE_ROUTE: &str = "__zone";
 
-/// Close code for sockets of an earlier activation (the room restarted or
-/// moved): the client rejoins with a fresh ticket.
-pub const CLOSE_RESTARTED: u16 = 1012;
-
 /// Object settings, from the worker's vars and secrets.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObjectOptions {

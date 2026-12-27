@@ -63,11 +63,21 @@ export const GameKickCode = Object.freeze({
 });
 
 /**
- * WebSocket close code of a zone that restarted or moved (a celld zone
- * object woke up again, its node stopped or crashed): the reconnect token is
- * void, the client rejoins at once with a fresh ticket.
+ * WebSocket close codes with a meaning of ours. 4000-4999 are left to
+ * applications; browsers and celld send only 1000 and 3000-4999 (any other
+ * code fails, and the socket stays open).
  */
-export const GAME_CLOSE_RESTARTED = 1012;
+export const GameCloseCode = Object.freeze({
+	/** The client starts over on a new connection. */
+	DROPPED: 4000,
+	/** The zone refuses this client; the Error or Kick before it says why. */
+	REFUSED: 4008,
+	/**
+	 * The zone restarted, moved or fell asleep and forgot its sessions: rejoin
+	 * at once with a fresh ticket.
+	 */
+	RESTARTED: 4012
+});
 
 /** Error codes. */
 export const GameErrorCode = Object.freeze({

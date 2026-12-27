@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-	GAME_CLOSE_RESTARTED,
 	GAME_PROTOCOL_VERSION,
 	GameClient,
+	GameCloseCode,
 	GameConnection,
 	GameErrorCode,
 	GameKickCode
@@ -28,12 +28,12 @@ function scriptedServer(network, { graceTokens = true, closeOnError = true } = {
 			if (message.reconnectToken !== '') {
 				if (!graceTokens || !tokens.delete(message.reconnectToken)) {
 					conn.send({ type: 'Error', code: GameErrorCode.RECONNECT_FAILED, message: 'expired' });
-					if (closeOnError) conn.close(1008);
+					if (closeOnError) conn.close(GameCloseCode.REFUSED);
 					return;
 				}
 			} else if (!message.ticket.startsWith(`t:${conn.zoneId}`) && !message.ticket.startsWith('transfer:')) {
 				conn.send({ type: 'Error', code: GameErrorCode.UNAUTHORIZED, message: 'bad ticket' });
-				if (closeOnError) conn.close(1008);
+				if (closeOnError) conn.close(GameCloseCode.REFUSED);
 				return;
 			}
 			issued += 1;
@@ -192,7 +192,7 @@ test('a protocol VERSION_MISMATCH fails the join like any other refusal', async 
 	network.onMessage = (conn, m) => {
 		if (m.type === 'Hello') {
 			conn.send({ type: 'Error', code: GameErrorCode.VERSION_MISMATCH, message: 'protocol 2 != 3' });
-			conn.close(1008);
+			conn.close(GameCloseCode.REFUSED);
 		}
 	};
 	const { conn, tickets } = connection(network, scheduler);
@@ -217,7 +217,7 @@ test('a content VERSION_MISMATCH asks for a reload', async () => {
 	network.onMessage = (conn, m) => {
 		if (m.type === 'Hello') {
 			conn.send({ type: 'Error', code: GameErrorCode.VERSION_MISMATCH, message: 'content version c1 != c2: reload' });
-			conn.close(1008);
+			conn.close(GameCloseCode.REFUSED);
 		}
 	};
 	const { conn } = connection(network, scheduler, { url: 'ws://new.test/zones/z1' });
@@ -454,23 +454,26 @@ test('a refused Hello ends the attempt even when the server never closes the soc
 	assert.equal(refused.state, 'closed');
 });
 
-test('a zone that restarted (close 1012) is rejoined at once with a fresh ticket', async () => {
-	const network = new FakeNetwork();
-	const scheduler = new FakeScheduler();
-	scriptedServer(network);
-	const { conn, tickets } = connection(network, scheduler, {
-		reconnect: { graceMs: 15_000, maxAttempts: 100, backoffMs: () => 1000 }
-	});
-	await conn.connect();
-	assert.equal(conn.reconnectToken, 'rt-1');
-	network.last().close(GAME_CLOSE_RESTARTED);
-	await scheduler.advance(10);
-	const hello = network.last().lastHello;
-	assert.equal(hello.reconnectToken, '', 'the old session is gone: no token');
-	assert.equal(hello.ticket, 't:z1:2');
-	assert.deepEqual(tickets.at(-1), { zoneId: 'z1', role: 'player', reason: 'rejoin' });
-	assert.equal(conn.state, 'open');
-	conn.close();
+test('a zone that restarted is rejoined at once with a fresh ticket', async () => {
+	// Said by the zone, or by celld itself (1012).
+	for (const code of [GameCloseCode.RESTARTED, 1012]) {
+		const network = new FakeNetwork();
+		const scheduler = new FakeScheduler();
+		scriptedServer(network);
+		const { conn, tickets } = connection(network, scheduler, {
+			reconnect: { graceMs: 15_000, maxAttempts: 100, backoffMs: () => 1000 }
+		});
+		await conn.connect();
+		assert.equal(conn.reconnectToken, 'rt-1');
+		network.last().close(code);
+		await scheduler.advance(10);
+		const hello = network.last().lastHello;
+		assert.equal(hello.reconnectToken, '', `${code}: the old session is gone, no token`);
+		assert.equal(hello.ticket, 't:z1:2');
+		assert.deepEqual(tickets.at(-1), { zoneId: 'z1', role: 'player', reason: 'rejoin' });
+		assert.equal(conn.state, 'open');
+		conn.close();
+	}
 });
 
 test('kick and handshake rejection close without reconnecting', async () => {

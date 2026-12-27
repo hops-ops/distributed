@@ -30,19 +30,23 @@ pub(super) async fn reject(mut socket: WebSocket, code: u32, message: impl Into<
     let _ = socket
         .send(Message::Binary(error_frame(code, message).into()))
         .await;
-    close(socket).await;
+    close(socket, close::REFUSED).await;
 }
 
 /// How long a closing connection keeps reading for the client's Close.
 const CLOSE_LINGER: Duration = Duration::from_secs(2);
 
-/// Close so the frames sent before arrive: send Close, then read and
-/// discard until the client answers (or hangs up, or [`CLOSE_LINGER`]
-/// passes). A socket dropped with client frames still unread is reset
-/// (TCP RST), and the client may lose what it had not read yet, such as
-/// the Kick or Error saying why.
-pub(super) async fn close(mut socket: WebSocket) {
-    if socket.send(Message::Close(None)).await.is_err() {
+/// Close so the frames sent before arrive: send Close (code 1000 or one of
+/// [`crate::protocol::close`]), then read and discard until the client
+/// answers (or hangs up, or [`CLOSE_LINGER`] passes). A socket dropped with
+/// client frames still unread is reset (TCP RST), and the client may lose
+/// what it had not read yet, such as the Kick or Error saying why.
+pub(super) async fn close(mut socket: WebSocket, code: u16) {
+    let frame = CloseFrame {
+        code,
+        reason: "".into(),
+    };
+    if socket.send(Message::Close(Some(frame))).await.is_err() {
         return;
     }
     let drain = async { while let Some(Ok(_)) = socket.recv().await {} };
@@ -81,7 +85,8 @@ where
             _ => return reject(socket, error::BAD_MESSAGE, "expected Hello").await,
         },
         Ok(Some(Ok(_))) => return reject(socket, error::BAD_MESSAGE, "binary frames only").await,
-        _ => return,
+        // Silent, or gone. No Error: the client may only be slow.
+        _ => return close(socket, 1000).await,
     };
     let now = unix_now();
     let admitted = match admit(&cfg.admission, &hello, &zone_id, now) {
@@ -101,7 +106,7 @@ where
         .encode(&())
         .expect("redirect encodes");
         let _ = socket.send(Message::Binary(redirect.into())).await;
-        return close(socket).await;
+        return close(socket, 1000).await;
     }
     // A transfer is single use at its issuer: an arrival reserves it there
     // (settled once the zone answered), a refused one returning to its
@@ -231,6 +236,7 @@ where
     };
     let mut gate = InputGate::new(&cfg.admission, Duration::ZERO);
     let mut graceful = false;
+    let mut code = 1000;
     let mut notify_zone = true;
     'session: loop {
         // Flush due delayed items.
@@ -288,6 +294,7 @@ where
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                     Some(Ok(Message::Text(_))) => {
                         let _ = socket.send(Message::Binary(error_frame(error::BAD_MESSAGE, "binary frames only").into())).await;
+                        code = close::REFUSED;
                         break;
                     }
                     _ => break,
@@ -308,6 +315,7 @@ where
                         Gate::Kick => {
                             let kick = ServerMessage::Kick { code: kick::RATE_LIMITED, message: "message flood".into() };
                             let _ = socket.send(Message::Binary(kick.encode(&()).expect("kick").into())).await;
+                            code = close::REFUSED;
                             break;
                         }
                     }
@@ -345,7 +353,7 @@ where
     if notify_zone {
         let _ = zone.send(ZoneCmd::Disconnect { client, graceful }).await;
     }
-    close(socket).await;
+    close(socket, code).await;
 }
 
 /// Ok(false) when the connection should end.

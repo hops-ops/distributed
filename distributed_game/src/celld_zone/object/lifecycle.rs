@@ -150,7 +150,7 @@ impl<Z: CelldZone> ZoneObject<Z> {
             // Watchers of a sleeping zone are let go (they may come back
             // and are told it is asleep).
             for (_, ws) in inner.sockets.drain() {
-                let _ = ws.close(Some(1000), Some("zone asleep"));
+                close_socket(&ws, 1000, "zone asleep");
             }
             inner.out_lines.clear();
             inner.in_lines.clear();

@@ -8,11 +8,12 @@
     "bindings": [
       { "name": "TALLY_ROOM", "class_name": "TallyRoom" },
       { "name": "TALLY", "class_name": "TallyCell" },
-      { "name": "ZONE_ACTIVITY", "class_name": "ZoneActivityObject" }
+      { "name": "ZONE_ACTIVITY", "class_name": "ZoneActivityObject" },
+      { "name": "CONTENT_ROLLOUT", "class_name": "SlowContent" }
     ]
   },
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["TallyRoom", "TallyCell", "ZoneActivityObject"] }
+    { "tag": "v1", "new_sqlite_classes": ["TallyRoom", "TallyCell", "ZoneActivityObject", "SlowContent"] }
   ],
   // The zone-activity cell publishes `zone.activity_changed` to this Queue
   // (no consumer here; the tests read the cell).
