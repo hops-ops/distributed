@@ -1,4 +1,5 @@
 import { playerFields, type WardrobeEvent } from '#mobpit';
+import { rendererContext, type RendererDevice } from './webgpu-device.ts';
 import type { MobPitClient } from './client.ts';
 import {
 	choose, cutHair, features, figures, finds, fittingFrames, haircut, measure, presets, read, requiredRank, sculpt, styles,
@@ -211,6 +212,9 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	let selected: Selection = { look: catalog.starters[0], gear: catalog.everyday, physique: 0 };
 	let current: WardrobeEvent | undefined;
 	let fitting: FittingRoom | undefined, mounting = false;
+	let previewQueue: RendererDevice['queue'] | undefined;
+	let pendingPreview: FittingRoom | undefined;
+	let lastDraw = 0;
 	let target = 0, zoom = 0, angle = -0.18, action = 0, hit = 0, hitAt = 0;
 	let pointer: { x: number; initial: number } | undefined;
 	let frames: ReturnType<typeof fittingFrames> = [];
@@ -343,7 +347,11 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		try {
 			const room = await preview(canvas);
 			if (signal.aborted) room.free();
-			else fitting = room;
+			else {
+				fitting = room;
+				const device = rendererContext(canvas)?.getConfiguration?.()?.device;
+				previewQueue = device?.adapterInfo?.isFallbackAdapter ? device.queue : undefined;
+			}
 		} catch (error) {
 			loading.textContent = 'Preview unavailable. Reopen to retry.';
 			console.warn('Fitting room unavailable', error);
@@ -361,6 +369,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		notice.hidden = true;
 		selected = { look: current.look, gear: current.gear, physique: current.physique };
 		name.textContent = '';
+		lastDraw = 0;
 		feedback = '';
 		angle = -0.18;
 		zoom = action = hit = 0;
@@ -412,6 +421,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	function release() {
 		fitting?.free();
 		fitting = undefined;
+		previewQueue = undefined;
+		pendingPreview = undefined;
 		delete canvas.dataset.rendered;
 	}
 
@@ -589,6 +600,10 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	}, { once: true });
 	return {
 		open: () => panel.open,
+		// The first profile decides whether the creator opens automatically.
+		// Once open, let its first draw finish before filling a software GPU
+		// with terrain. A failed preview must still let the game draw.
+		preparing: () => auto || (panel.open && (mounting || (!!fitting && !lastDraw))),
 		take(now: number) {
 			if (!saving) return;
 			if (!frames.length) {
@@ -599,7 +614,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			}
 			return frames.shift();
 		},
-		draw(elapsed: number) {
+		draw(now: number) {
 			// A session menu or a renderer recovery can overlap the first
 			// profile read. Wait until both input and the player are ready.
 			if (auto && current && pit.me()) open(false);
@@ -608,7 +623,9 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 				const me = pit.me();
 				if (me) name.title = name.textContent = playerFields(me).name;
 			}
-			if (!fitting) return;
+			if (!fitting || pendingPreview) return;
+			const elapsed = lastDraw ? now - lastDraw : 0;
+			lastDraw = now;
 			zoom = motion.matches ? target : zoom + (target - zoom) * (1 - Math.exp(-0.016 * elapsed));
 			try {
 				const me = pit.me();
@@ -618,9 +635,18 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 					Number(light.value), Number(sample.value),
 					live?.condition ?? 0, live?.wear ?? 0, live?.gear ?? 0, selected.physique
 				);
+				// The private stage owns a separate device. Bound its software
+				// queue independently, including across closing and reopening.
+				if (previewQueue) {
+					const room = pendingPreview = fitting;
+					const done = () => {
+						if (pendingPreview === room) pendingPreview = undefined;
+					};
+					void previewQueue.onSubmittedWorkDone().then(done, done);
+				}
 				if (action >= 1 && action <= 3) action = 0;
 				loading.hidden = true;
-				canvas.dataset.rendered = 'true';
+				if (!canvas.dataset.rendered) canvas.dataset.rendered = 'true';
 			} catch (error) {
 				release();
 				loading.hidden = false;

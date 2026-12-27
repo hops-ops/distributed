@@ -29,6 +29,7 @@ import {
 	type PitInput
 } from '#mobpit';
 import { avatarIndex, avatarLoader, type PrepareAvatars } from './avatars.ts';
+import { rendererContext, type RendererDevice, type RendererContext } from './webgpu-device.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { read, type Catalog } from './outfit.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
@@ -160,15 +161,6 @@ function showStatus(message: string): void {
 	status.textContent = message;
 }
 
-// WebGPU types aren't in the DOM library used by this client. The configured
-// canvas exposes the actual device that wgpu created, without requesting another.
-type RendererDevice = EventTarget & {
-	adapterInfo?: { isFallbackAdapter?: boolean };
-	queue: { onSubmittedWorkDone(): Promise<void> };
-	lost: Promise<{ message: string }>;
-	destroy(): void;
-};
-type RendererContext = { getConfiguration?(): { device: RendererDevice } | null; unconfigure(): void };
 const inputEvents = new AbortController();
 let activeContext: RendererContext | undefined;
 let activeDevice: RendererDevice | undefined;
@@ -246,7 +238,7 @@ function recover(error: unknown): void {
 }
 
 function observeRenderer(): void {
-	activeContext = (canvas.getContext('webgpu') as RendererContext | null) ?? undefined;
+	activeContext = rendererContext(canvas);
 	activeDevice = activeContext?.getConfiguration?.()?.device;
 	if (activeDevice !== undefined) {
 		// The loss promise can settle even when render() continues returning.
@@ -805,12 +797,26 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	let last = performance.now();
 	let lastTriangleSample = 0;
 	let pendingFrame: RendererDevice | undefined;
+	let firstPlayer: number | undefined;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
-		// A software adapter can stall the main thread if we keep submitting
-		// while it is still drawing. Keep sampling controls at the network
-		// rate, but measure render time from the last frame we actually drew.
-		if (pendingFrame && pendingFrame === activeDevice) {
+		// The private fitting room has its own canvas and device. A slow
+		// world submission must never block opening or drawing the preview.
+		const device = activeDevice;
+		const software = device?.adapterInfo?.isFallbackAdapter;
+		const preparing = software && character.preparing();
+		character.draw(now);
+		// The two devices still share a software adapter. Wait for the
+		// local player before compiling a world frame. If its profile is
+		// missing, stop reserving the adapter for the creator after 5 s.
+		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
+		const waitForPreview = software && (firstPlayer === undefined ||
+			(preparing && (character.open() || now - firstPlayer < 5000)));
+		// Only blurred edges of the world are visible behind the dialog.
+		// Keep sampling controls and sending edits at the network rate.
+		const covered = character.open() && pit.arrival.snapshot()?.status === 'playable';
+		if ((pendingFrame && pendingFrame === device) || waitForPreview ||
+			(covered && (software || now - last < 100))) {
 			commandFrames.update(now, sendCommandFrame);
 			return;
 		}
@@ -1061,8 +1067,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		arms.perf.armed = arms.active;
 		if (arms.active && view.firearmFlash()) arms.perf.drawn();
 		arms.perf.end(performance.now());
-		const device = activeDevice;
-		if (device?.adapterInfo?.isFallbackAdapter) {
+		if (device && software) {
 			pendingFrame = device;
 			const release = () => {
 				if (pendingFrame === device) pendingFrame = undefined;
@@ -1125,7 +1130,6 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			}
 		crosshair.style.display = first && !arms.active ? '' : 'none';
 		if (!character.open()) hud.frame({ entities: rendered.length });
-		character.draw(elapsedMs);
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
 		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
 		hud.row('You', host ? host.name : api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);
