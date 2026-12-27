@@ -191,54 +191,36 @@ impl Shop<'_> {
         }
     }
 
+    /// An awning of strips sewn together, with a valance that hangs from its bar.
     pub(super) fn canopy(&mut self, a: f32, b: f32, z: f32) {
-        let n = ((b - a) * 3.45).round() as i32;
-        let x = |i: i32| a + 0.036 + (b - a - 0.072) * (i as f32 / n as f32);
+        let count = ((b - a) / 0.22).round();
+        let strip = (b - a - 0.07) / count;
         let front = z - 1.053;
-        for i in 0..n {
-            let (l, r) = (x(i), x(i + 1));
-            let c = if i % 2 == 0 {
-                self.dye
-            } else {
-                [0.889, 0.758, 0.536]
-            };
-            self.panel(
-                [
-                    [l, 2.863, z],
-                    [r, 2.863, z],
-                    [r, 2.427, front],
-                    [l, 2.427, front],
-                ],
-                c,
-                Surface::Fabric,
-            );
-            self.panel(
-                [
-                    [l, 2.312, front],
-                    [l, 2.427, front],
-                    [r, 2.427, front],
-                    [r, 2.312, front],
-                    [(l + r) * 0.5, 2.252, front],
-                ],
-                c,
-                Surface::Fabric,
-            );
-            if self.state.near() {
-                self.panel(
-                    [
-                        [l, 2.421, front],
-                        [r, 2.421, front],
-                        [r, 2.857, z],
-                        [l, 2.857, z],
-                    ],
-                    tint(c, 0.6),
-                    Surface::Fabric,
-                );
+        let slope = [[2.863, z], [2.427, front]];
+        for i in 0..count as u8 {
+            let l = a + 0.035 + strip * f32::from(i);
+            let r = l + strip;
+            let of = of::cloth(if i % 2 == 0 { self.stripe } else { 2 });
+            let hem = [[2.427, front], [2.29, front]];
+            for ([[h, v], [low, w]], normal) in [(slope, [0., 0.92, -0.39]), (hem, [0., 0., -1.])] {
+                let corners = [[l, h, v], [r, h, v], [r, low, w], [l, low, w]];
+                let shape = corners.map(|[u, h, v]| (self.point([u, h, v]), [u, h + v - z, 0.]));
+                for side in [1., -1.] {
+                    let normal = self.way(normal.map(|n: f32| n * side));
+                    self.works
+                        .face(of, &shape, normal, (2, [50.; 2]), (self.tone, 0.));
+                }
             }
         }
         if self.state.near() {
-            for u in [x(0), x(n)] {
-                self.beam([u, 2.073, z], [u, 2.414, front], 0.035, of::IRON);
+            self.bar(
+                [[a, 2.42], [b, 2.42]],
+                0.03,
+                [front - 0.002, front + 0.03],
+                of::IRON,
+            );
+            for u in [a + 0.05, b - 0.05] {
+                self.beam([u, 2.073, z], [u, 2.414, front], 0.03, of::IRON);
             }
         }
     }
@@ -291,11 +273,24 @@ impl Shop<'_> {
     pub(super) fn crown(&mut self) {
         let b = self.b;
         let (w, d, h) = (b.width, b.depth, b.roof());
-        self.block(
-            [0., h - 0.06, 0.],
-            [2. * w + 0.43, 0.15, 2. * d + 0.43],
-            of::IRON,
-        );
+        // The eaves, with a gutter all around them.
+        let eaves = [2. * w + 0.34, 0.13, 2. * d + 0.34];
+        self.block([0., h - 0.06, 0.], eaves, of::painted(self.paint));
+        let sides = if self.state.skyline() { 0 } else { 4 };
+        for side in 0..sides {
+            self.turned(side, |s| {
+                let [long, z] = if side % 2 == 0 { [w, d] } else { [d, w] };
+                for (y, deep) in [(-0.035, 0.1), (0.055, 0.13)] {
+                    let high = if deep > 0.12 { 0.022 } else { 0.09 };
+                    let v = -z - 0.17 - 0.5 * deep;
+                    s.mount(
+                        [0., h + y, v],
+                        [2. * (long + 0.17 + deep), high, deep],
+                        of::IRON,
+                    );
+                }
+            });
+        }
         if b.trade == Trade::Hall {
             for (r, y, of) in [
                 (4., 0.09, of::COPPER),
@@ -403,7 +398,11 @@ impl Shop<'_> {
         } else {
             (1.26 * w, false)
         };
-        let caps = (long / 0.34).round();
+        let caps = if self.state.skyline() {
+            1.
+        } else {
+            (long / 0.34).round()
+        };
         for i in 0..caps as i32 {
             let at = long * ((i as f32 + 0.5) / caps - 0.5);
             let (p, size) = if half {

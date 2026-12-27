@@ -60,9 +60,9 @@ fn aisle(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
     let low=exp(-3.*max(p-lo,vec3(0.)))*(1.-n);
     let high=exp(-3.*max(hi-p,vec3(0.)))*(1.+n);
     let open=(1.-.30*low)*(1.-.30*high);
-    let day=open.x*open.y*open.z*(1.5+.18*n.y);
+    let day=open.x*open.y*open.z*(.70+.14*n.y);
     let far=p.xz-.5*(ground.xy+ground.zw);
-    return vec3(1.08,1.,.90)*day*outside+vec3(2.26,1.22,.60)*(.32+.68*exp(-.068*dot(far,far)));
+    return vec3(1.08,1.,.90)*day*outside+vec3(.92,.62,.36)*(.32+.68*exp(-.068*dot(far,far)));
 }
 // What the sky and the ground outside throw on a face, all of the sky if it looks
 // straight up (1).

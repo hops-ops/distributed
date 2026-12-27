@@ -48,6 +48,24 @@ fn worn_paint(p:vec3<f32>,base:vec3<f32>,wear:f32)->vec3<f32> {
     let scuff=mix(base,vec3(.155,.143,.137),.56*chipped);
     return mix(scuff,vec3(.68,.65,.59),min(.78,scrape));
 }
+// What stands in a street in all weathers: its paint, and how much of it has worn
+// off the wood or the iron.
+fn weathered(s:VertexOut,coat:vec3<f32>,iron:bool)->vec4<f32>{
+    let p=s.local_position;
+    let near=1.-smoothstep(4.,14.,length(s.view_position));
+    let blot=grains(p,.17);
+    let run=grains(p*vec3(1.,.14,1.),.020);
+    let grit=mix(vec3(.5),grains(p*vec3(1.,select(.10,1.,iron),1.),.0048),near);
+    let foot=exp(-p.y/.16);
+    let thin=.36*blot.x+.30*run.x+.22*grit.x+.10*foot;
+    let bare=smoothstep(select(.62,.60,iron),select(.65,.68,iron),thin);
+    let under=select(vec3(.250,.215,.170)*(.6+.8*grit.y),mix(vec3(.120,.052,.026),vec3(.235,.100,.040),grit.y),iron);
+    var color=coat*(.80+.26*blot.y+.16*run.y)*(.90+.20*grit.x);
+    color=mix(color,under,bare*select(.85,.70,iron));
+    // Rust runs down from there, and the street throws dirt up.
+    color=mix(color,vec3(.105,.090,.065),.6*foot*(.4+.8*blot.z));
+    return vec4(color,bare);
+}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if s.uv.x>=128. {
         let pivot=fract(s.uv/64.)*64.-32.;
@@ -55,13 +73,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let mask=sight_mask(pivot,radius,s.view_position);
         if fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))))<mask {discard;}
         let finish=u32(s.uv.y/64.);
-        var c=base.rgb;
-        if finish==2u {
-            let p=s.local_position;
-            let wood=sin((p.x+p.z)*94.+sin(p.y*4.78+p.z*8.));
-            c*=.946+.033*wood+.021*sin(wood*14.+p.y*11.);
-        }
-        return vec4(c,base.a);
+        if finish==2u || finish==4u {return vec4(weathered(s,base.rgb,finish==4u).rgb,base.a);}
+        return base;
     }
     // The driver's eye is behind the windscreen, looking out over the bonnet.
     let finish=i32(round(s.uv.y));

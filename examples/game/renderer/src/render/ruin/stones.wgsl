@@ -144,6 +144,7 @@ fn finish(c:Cut,material:i32)->Finish{
         case 20: {return copper(c);}
         case 21: {return roof(c);}
         case 22: {return window(c);}
+        case 23: {return drapery(c);}
         default: {return iron(c);}
     }
 }
@@ -264,7 +265,13 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     result=without_sky(s,result,.6);
     // Little of the day gets into a room, and the eye is used to the street as
     // long as one stands there.
-    result.emissive-=.80*smoothstep(.6,1.,-s.color.b)*(1.-indoors(s.position))*sky;
+    let left=smoothstep(.6,1.,-s.color.b)*(1.-indoors(s.position));
+    result.emissive-=.80*left*sky;
+    // A lamp under each ceiling, where somebody is home.
+    if s.color.b<-1.5 {
+        let high=fract(s.color.g/3.12)*3.12-2.3;
+        result.emissive+=left*evening()*fragment_diffuse.rgb*(1.-metal)*LAMP*(.07+.20*exp(-1.2*abs(high)));
+    }
     dazzle*=into_joint();
     // Less of it gets into a joint that is deep for its width.
     let pit=ditch.fill*ditch.deep/max(ditch.deep+4.*ditch.wide,1.e-5);
@@ -279,9 +286,10 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let eye=normalize((vec4(s.view_position,0.)*u.view).xyz);
     let n=normalize((vec4(normal,0.)*u.view).xyz);
     let ray=reflect(eye,n);
-    let much=.04+.96*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
-    var around=overhead(ray);
-    if town>0. {around=across(ray);}
+    let facing=clamp(-dot(eye,n),0.,1.);
+    if town>0. {return sheen(facing,2.4)*across(ray);}
+    let much=.04+.96*pow(1.-facing,5.);
+    let around=overhead(ray);
     let inside=indoors(s.position);
     if inside<=0. {return much*around;}
     // White walls, and a ceiling that is bright over a lamp.

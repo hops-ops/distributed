@@ -83,6 +83,24 @@ fn clay(tone:f32)->vec3<f32>{
     let k=fract(tone*7.3);
     return select(select(vec3(1.10,1.02,.96),vec3(1.30,1.50,1.30),k>.70),vec3(1.32,.90,.76),k<.45);
 }
+// A wall that was hit parts along cracks. Which side of one a place is on (-.5 to
+// .5), 0 on it.
+fn hit(c:Cut)->f32{return f32((c.paint>>4)&3);}
+fn parted(p:vec2<f32>,tone:f32)->f32{
+    return .75*grains(vec3(p,tone*43.),1.5).x+.25*grains(vec3(p,tone*43.+9.),.31).x-.5;
+}
+// How open the joint around a piece is: a crack runs where the next one lies on
+// its other side, so it steps from joint to joint.
+fn gaping(wall:Cut,one:Cut)->f32{
+    let at=one.q.xy; let middle=wall.on-at;
+    let gap=one.half-abs(at);
+    let above=gap.y<gap.x;
+    let here=select(middle,vec2(wall.on.x,middle.y),above);
+    let next=here+select(vec2(sign(at.x)*(one.half.x+.08),0.),vec2(0.,sign(at.y)*2.*one.half.y),above);
+    if parted(here,wall.tone)*parted(next,wall.tone)>0. {return 0.;}
+    let wide=(.002+.005*hit(wall))*(.4+1.2*grains(vec3(wall.on,3.),.12).x);
+    return covers(wall,min(gap.x,gap.y),wide);
+}
 fn masonry(surface:Cut)->Finish{
     var c=surface;
     var stone=(c.paint&12)!=0;
@@ -145,6 +163,15 @@ fn masonry(surface:Cut)->Finish{
         }
     }
     one.paint=select(fired+select(2,4,c.high<.45),i32(!sawn(c.paint)),stone);
+    var open=0.; var gone=0.; var loose=0.;
+    let lot=roll(one.own*7.);
+    if hit(c)>0. && bond<FAN {
+        open=gaping(c,one);
+        // Pieces beside a crack have split, or fallen out.
+        loose=hit(c)*(1.-smoothstep(.01,.10,abs(parted(c.on-one.q.xy,c.tone))));
+        gone=step(lot.x,.13*loose);
+        one.fresh=max(one.fresh,step(lot.y,.30*loose)*smoothstep(.42,.50,grains(one.own,.07).x));
+    }
     var look:Finish;
     if stone {
         look=ashlar(one,select(3,1,sawn(c.paint)));
@@ -152,7 +179,30 @@ fn masonry(surface:Cut)->Finish{
         look=brick(one,5);
         look.color*=mix(clay(surface.tone),vec3(1.),ditch.fill);
     }
+    if loose+open>0. {
+        look.tilt+=(frame*vec3(.09*loose*(lot.yz-.5),0.));
+        // What lies behind it: old lime in the shade of the piece above.
+        let behind=vec3(.200,.170,.135)*(.5+grains(one.own,.02).x)*(.10+.75*smoothstep(.0,.05,one.half.y-one.q.y));
+        look.color=mix(mix(look.color,behind,gone),vec3(.014,.012,.010),.94*open);
+        look.relief-=.030*max(gone,open)*fine(c,.03);
+    }
     look.color=mix(far.color,look.color,share);
+    return look;
+}
+// Thin strips of split wood, nailed to the posts of a frame to hold render.
+fn lathing(c:Cut)->Finish{
+    let high=.036;
+    let place=c.on+c.half;
+    let row=floor(place.y/high);
+    let x=part(place.x,2.*c.half.x,1.2,row,.3);
+    let at=vec2(place.x-x.x,place.y-(row+.5)*high);
+    var one=single(c,at,vec2(x.y,.0135),vec3(x.z,row,8.));
+    one.paint=0;
+    let lime=vec3(.430,.395,.325)*(.35+.5*grains(one.own,.012).x);
+    let lath=covers(c,abs(at.y),.0135)*step(.10+.10*hit(c),roll(vec3(x.z,row,2.)).x);
+    var look=lumber(one,8);
+    look.color=mix(lime*.45,look.color*.8,lath);
+    look.relief=mix(-.008,look.relief,lath)*fine(c,.02);
     return look;
 }
 // A floor or a panel of boards.

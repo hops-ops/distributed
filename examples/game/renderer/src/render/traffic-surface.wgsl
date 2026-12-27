@@ -3,20 +3,21 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     if s.uv.x>=128. {
         let finish=u32(s.uv.y/64.);
         let sky=clamp(climate.sun.w,.0,1.);
-        m.metalness=select(.045,.63,finish==4u);
-        m.roughness=select(.76,.32,finish==4u);
-        m.emissive=.035*s.color.rgb;
+        m.metalness=0.;
+        m.roughness=select(.76,mix(.42,.9,weathered(s,s.color.rgb,true).a),finish==4u);
+        m.emissive=vec3(0.);
         if finish==7u && fixture_angle(s.uv)==0. {
             m.emissive+=vec3(1.,.72,.38)*(.18+1.7*(1.-sky));
         }
         if finish==3u {
+            // A pane: the street in it, and a lit room behind its curtain.
             let v=normalize(-s.view_position);
-            let fresnel=pow(1.-abs(clamp(dot(v,m.normal),-1.,1.)),3.);
+            let facing=abs(dot(v,m.normal));
             let ray=normalize((transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz);
-            let highlight=smoothstep(.13,.44,ray.y);
-            let warm=vec3(.51,.283,.119)*(1.-.51*sky);
-            m.emissive=mix(warm,vec3(.3,.45,.58)*sky,clamp(.39+.6*highlight+.38*fresnel,0.,1.));
-            m.roughness=.17;
+            let film=grains(s.local_position,.05).x;
+            m.emissive=across(ray)*sheen(facing,2.4)+vec3(.030,.026,.020)*(.5+film)*sky;
+            m.emissive+=evening()*vec3(.70,.40,.17)*(.55+.45*film);
+            m.roughness=.10;
         }
         return m;
     }

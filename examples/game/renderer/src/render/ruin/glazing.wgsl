@@ -41,10 +41,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if side==3 {lean=1.4*(torn.xy-.5);}
     let n=normalize(flat_+a*lean.x+b*lean.y);
     let facing=clamp(-dot(eye,n),.02,1.);
-    let once=.04+.96*pow(1.-facing,5.);
-    // Both of its faces mirror, and more than they would, since the picture has
-    // no light brighter than white.
-    let much=1.35*2.*once/(1.+once);
+    let town=(i32(round(s.uv1.y))%8192)/32==2;
+    let much=sheen(facing,select(1.35,2.4,town));
     let ray=reflect(eye,n);
 
     let day=climate.sun.w;
@@ -54,7 +52,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let sun=climate.solar.rgb*climate.solar.w*beam;
     let sky=mix(vec3(.030,.038,.056),vec3(.52,.56,.62),day)*(1.-.45*here);
     var mirror=vec3(0.);
-    if here<1. {mirror=mirrored(ray,day);}
+    if town {mirror=across(ray);} else if here<1. {mirror=mirrored(ray,day);}
     if here>0. {mirror=mix(mirror,hall(s.position,ray,vec3(.24,.22,.19)*day),here);}
     var color=mirror*much;
     // The eye is used to the light outside, so a room looks darker from there.
@@ -83,7 +81,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Only the closest house has light of its own in its rooms. In the others one
     // sees no more than that somebody is home.
     let home=abs(s.position.xz-.5*(climate.house[0].xy+climate.house[0].zw))-.5*abs(climate.house[0].zw-climate.house[0].xy);
-    let away_=evening()*smoothstep(.3,.6,max(home.x,home.y))*step(1.5,f32(side))*step(f32(side),2.5);
+    // In a town their lamps are on.
+    let away_=f32(!town)*evening()*smoothstep(.3,.6,max(home.x,home.y))*step(1.5,f32(side))*step(f32(side),2.5);
     if away_>0. {
         let lamp=grains(s.position,2.6).x;
         let things=grains(s.position*vec3(1.,.7,1.),.34).x;

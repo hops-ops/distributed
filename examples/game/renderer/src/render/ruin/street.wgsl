@@ -5,7 +5,10 @@
 // takes it off again, soot sticks to it, and where it got damp behind it falls
 // off the bricks.
 fn stucco(c:Cut)->Finish{
-    if cornered(c) {return masonry(c);}
+    // What it was laid on: bricks, or laths between the posts of a frame.
+    var under=c;
+    under.paint=c.paint&112;
+    if cornered(c) {return masonry(under);}
     const WASH=array<vec3<f32>,6>(vec3(.540,.385,.195),vec3(.610,.545,.420),vec3(.350,.385,.290),
         vec3(.340,.375,.375),vec3(.640,.490,.250),vec3(.520,.300,.200));
     let q=c.own;
@@ -24,7 +27,13 @@ fn stucco(c:Cut)->Finish{
     // It shrank, and has cracked since.
     let bent=q+.05*(hand-.5)+.012*(dent-.5);
     let line=abs(grains(bent,.62).x-.5);
-    let split=(1.-smoothstep(.0006,.0030+.8*c.pixel,line))*smoothstep(.45,.62,cloud.y)*fine(c,.006);
+    var split=(1.-smoothstep(.0006,.0030+.8*c.pixel,line))*smoothstep(.45,.62,cloud.y)*fine(c,.006);
+    var shaken=0.;
+    if hit(c)>0. {
+        let far=abs(parted(c.on+.02*(hand.xy-.5),c.tone));
+        shaken=hit(c)*(1.-smoothstep(0.,.13,far));
+        split=max(split,1.-smoothstep(.0,.0022*hit(c)+.7*c.pixel,far));
+    }
     color*=1.-.62*split;
     relief-=.0020*split;
     // Streaks of soot, and mud that rain threw up.
@@ -32,15 +41,14 @@ fn stucco(c:Cut)->Finish{
     color=mix(color,vec3(.160,.135,.100),out*.70*foot*(.35+.9*cloud.x));
     var look=Finish(color,relief,vec3(0.),.94,0.);
     // Where it is gone.
-    let weak=.58*grains(q,.92).x+.26*grains(q.yzx,.21).x+.10*hand.z+.06*dent.x+.10*foot+.06*f32((c.paint>>4)&3);
+    let weak=.58*grains(q,.92).x+.26*grains(q.yzx,.21).x+.10*hand.z+.06*dent.x+.10*foot+.075*shaken+.02*hit(c);
     let edge=weak-mix(.735,.665,fract(c.tone*5.1));
     let gone=smoothstep(-.0015,.0015+.05*c.pixel,edge)*out;
     // Its rim shows clean lime.
     look.color=mix(look.color,vec3(.560,.525,.450)*(.8+.4*sand.y),.55*smoothstep(-.016,-.002,edge)*fine(c,.012)*out);
     if gone>0. {
-        var under=c;
-        under.paint=c.paint&48;
-        let wall=masonry(under);
+        var wall:Finish;
+        if (c.paint&8)!=0 {wall=lathing(under);} else {wall=masonry(under);}
         // The coat keeps the light off the bricks right below it.
         let above=.58*grains(q+vec3(0.,.018,0.),.92).x+.26*grains(q.yzx+vec3(.018,0.,0.),.21).x;
         let shade=smoothstep(.0,.020,.58*grains(q,.92).x+.26*grains(q.yzx,.21).x-above)*(1.-smoothstep(.004,.022,edge));
@@ -63,11 +71,20 @@ fn copper(c:Cut)->Finish{
         return Finish(color,.0006*spot.z*fine(c,.02),vec3(0.),mix(.30,.62,worn),mix(.92,.55,worn));
     }
     let runs=grains(vec3(c.place.x+c.place.z,.10*c.place.y,c.place.x-c.place.z),.13).x;
-    let green=smoothstep(.26,.52,.40*slow.x+.35*runs+.25*spot.x+.10*c.up);
+    let green=smoothstep(.20,.46,.40*slow.x+.35*runs+.25*spot.x+.10*c.up);
     let brown=mix(vec3(.150,.080,.050),vec3(.090,.060,.048),spot.y);
     let patina=mix(vec3(.150,.300,.245),vec3(.290,.455,.385),.6*spot.z+.4*dust.x);
-    let color=mix(brown,patina,green)*(1.-.45*soot(c));
+    let color=mix(brown,patina,green)*(1.-.25*soot(c));
     return Finish(color,.0012*spot.x*fine(c,.02)+.0002*dust.y,vec3(0.),mix(.45,.86,green),.75*(1.-green));
+}
+// Cloth that hangs in folds: how much a place on it stands out (0 to 1).
+const DYES=array<vec3<f32>,3>(vec3(.335,.058,.044),vec3(.640,.560,.425),vec3(.060,.088,.165));
+fn fold(x:f32,own:f32)->f32{return .5+.5*cos(x*88.+1.6*sin(x*23.+own*40.));}
+fn drapery(c:Cut)->Finish{
+    let out=fold(select(c.on.y,c.on.x,c.rise.y>.5),c.tone);
+    let thread=detail(c,c.own,.0016);
+    let color=DYES[min(c.paint&3,2)]*(.38+.62*out)*(.86+.28*thread.x);
+    return Finish(color,.016*out*fine(c,.03)+.0002*thread.y,vec3(0.),.96,0.);
 }
 // A window with its frame, its bars and its panes, and what one sees of the room
 // behind it: `q.z` is how far its arch rises.
@@ -76,7 +93,10 @@ fn window(c:Cut)->Finish{
     let count=vec2(f32((c.paint>>2)&3),f32((c.paint>>4)&7))+1.;
     let shop=(c.paint&128)!=0;
     let on=c.on; let half=c.half;
-    let key=roll(vec3(floor(c.tone*991.),3.,8.));
+    // `hangs` in city/facade.rs, and whether somebody is home.
+    let own=fract(2.*c.tone);
+    let home=step(c.tone,.4999);
+    let key=roll(vec3(floor(own*991.),3.,8.));
     var edge=min(half.x-abs(on.x),on.y+half.y);
     if rise>0. {
         let r=(half.x*half.x+rise*rise)/(2.*rise);
@@ -120,18 +140,17 @@ fn window(c:Cut)->Finish{
     // By day only what is close to the window is bright.
     let day=.055+.30*exp(-1.3*hit.z);
     var inside=paper*day;
-    let lit=evening()*step(.42,fract(key.x*7.1+key.y*3.3)+select(0.,1.,shop));
+    let lit=evening()*home;
     let lamp=hit-vec3(0.,2.1,1.7);
     var light=paper*LAMP*.55/(.35+dot(lamp,lamp));
-    // Curtains, drawn back more or less, and here and there a blind.
-    let hangs=on+aside*2.6;
-    let open=half.x*mix(.25,1.05,key.y);
-    let folds=.5+.5*sin(hangs.x*75.+9.*key.x+2.*sin(hangs.x*21.));
-    let blind=half.y*(1.-1.5*max(key.z-.45,0.));
-    let drawn=f32(!shop && rise<.5)*max(smoothstep(open-.02,open+.01,abs(hangs.x)+.02*sin(3.*hangs.y)),step(blind,hangs.y));
-    let cloth=mix(vec3(.560,.520,.440),mix(vec3(.330,.120,.090),vec3(.200,.250,.230),key.x),step(.66,key.y));
-    inside=mix(inside,cloth*(.34+.30*folds),drawn);
-    light=mix(light,cloth*LAMP*.20*(.6+.4*folds),drawn);
+    // Curtains, drawn back more or less, as `curtains` there.
+    let hangs=on.x+aside.x*7.;
+    let open=half.x*(.25+.75*fract(own*7.));
+    let folds=fold(hangs,own);
+    let drawn=f32(!shop && half.x<.8)*clamp((abs(hangs)-open)/c.pixel+.5,0.,1.);
+    let cloth=DYES[min(i32(own*3.),2)];
+    inside=mix(inside,cloth*(.12+.18*folds),drawn);
+    light=mix(light,cloth*LAMP*.18*(.5+.5*folds),drawn);
     // The bars throw a shadow on what is right behind them, and dirt lies in the
     // corners of the panes.
     let gap=min(min(to.x-post.x,to.y-post.y),edge-.055);
@@ -147,20 +166,4 @@ fn window(c:Cut)->Finish{
     look.tilt=(vec4(frame*vec3(lean,0.),0.)*u.view).xyz;
     town=1.;
     return look;
-}
-// What a window mirrors in a street: the houses on its other side, and the sky
-// over their roofs.
-fn across(ray:vec3<f32>)->vec3<f32>{
-    let flat_=max(length(ray.xz),1.e-4);
-    let turn=atan2(ray.x,ray.z)*5.;
-    let house=roll(vec3(floor(turn),1.,2.));
-    let up=ray.y/flat_;
-    let top=.42+.35*house.x;
-    let day=.06+.55*climate.sun.w;
-    let wall=mix(vec3(.260,.170,.125),vec3(.400,.350,.270),house.y)*day;
-    let holes=smoothstep(.28,.34,abs(fract(turn*4.)-.5))*smoothstep(.22,.30,abs(fract(up*7.)-.5));
-    let front=mix(wall*.35,wall,max(holes,step(up,.02)));
-    let ground=vec3(.200,.195,.185)*day;
-    let below=mix(ground,front,smoothstep(-.02,.0,up));
-    return mix(below,overhead(ray),smoothstep(top-.01,top+.01,up));
 }

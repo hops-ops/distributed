@@ -4,9 +4,13 @@ use super::*;
 use game_sim::mobpit::street::{Fitting, FITTINGS};
 use std::f32::consts::{FRAC_PI_4, FRAC_PI_8};
 
+/// Enamel of street signs.
+const GREEN: Color = [0.020, 0.095, 0.060];
 const BRASS: Color = [0.91, 0.68, 0.31];
 const CREAM: Color = [0.98, 0.922, 0.801];
-const RED: Color = [0.805, 0.045, 0.024];
+const RED: Color = [0.42, 0.022, 0.016];
+/// A pole that has stood in the weather for forty years.
+const TARRED: Color = [0.165, 0.130, 0.098];
 
 pub(crate) fn batch(
     buildings: &[Building],
@@ -34,16 +38,16 @@ pub(crate) fn batch(
                     &[
                         (0., r * 1.13, INK),
                         (0.45, r * 1.08, INK),
-                        (0.49, r, OAK),
-                        (h - 0.15, r * 0.70, WOOD),
-                        (h, r * 0.67, OAK),
+                        (0.49, r, TARRED),
+                        (h - 0.15, r * 0.70, TARRED),
+                        (h, r * 0.67, TARRED),
                     ],
                     n,
                     0.,
                     0.,
                     wood,
                 );
-                slab(&mut m, [x, h - 0.62, z], [1.95, 0.135, 0.126], OAK, wood);
+                slab(&mut m, [x, h - 0.62, z], [1.95, 0.135, 0.126], TARRED, wood);
                 for k in [-1., 1.] {
                     m.limb_as(
                         [x, h - 1.45, z],
@@ -147,7 +151,7 @@ pub(crate) fn batch(
                         metal,
                     );
                     let a = x + 0.31 * toward;
-                    slab(&mut m, [a, 2.88, z], [0.76, 0.23, 0.043], COPPER, metal);
+                    slab(&mut m, [a, 2.88, z], [0.76, 0.23, 0.043], GREEN, metal);
                     for y in [2.89, 3.079] {
                         slab(&mut m, [a, y, z], [0.72, 0.018, 0.054], CREAM, metal);
                     }
@@ -454,13 +458,13 @@ fn leaf(m: &mut Architecture, b: Building, rear: bool, left: bool) -> [f32; 2] {
     let wood = Surface::Timber;
     let first = m.positions.len();
     let dye = if rear {
-        WOOD
+        [0.125, 0.074, 0.040]
     } else {
         match b.trade {
-            Trade::Hall => [0.43, 0.121, 0.055],
-            Trade::Inn => [0.185, 0.29, 0.217],
-            Trade::Cloth => [0.24, 0.14, 0.196],
-            Trade::Books => [0.087, 0.231, 0.29],
+            Trade::Hall => [0.150, 0.027, 0.020],
+            Trade::Inn => [0.034, 0.075, 0.050],
+            Trade::Cloth => [0.095, 0.035, 0.055],
+            Trade::Books => [0.030, 0.070, 0.115],
         }
     };
     let x = side * 0.55;

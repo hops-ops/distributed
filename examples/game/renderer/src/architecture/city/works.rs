@@ -34,7 +34,10 @@ pub(super) mod of {
     pub const BRICK: Of = Of::new(Brick, 0);
     pub const SLATE: Of = Of::new(Slate, 0);
     pub const TILE: Of = Of::new(Tile, 0);
-    pub const PANE: Of = Of::new(Glass, 0);
+    /// A pane that has a street before it.
+    pub const PANE: Of = Of::new(Glass, 2);
+    /// White glass before a flame.
+    pub const LAMP: Of = Of::new(Glass, 1);
     /// Bricks and lime, as a wall is inside.
     pub const CORE: Of = Of::new(Concrete, 1);
     pub const BRICKWORK: Of = Of(17, 0);
@@ -47,6 +50,16 @@ pub(super) mod of {
     pub const SLATES: Of = Of(21, 0);
     pub const TILES: Of = Of(21, 1);
     pub const WINDOW: Of = Of(22, 0);
+
+    /// Red, undyed or blue, from 1 on.
+    pub const fn cloth(paint: u8) -> Of {
+        Of::new(Glasswool, paint)
+    }
+
+    /// The same dyes, from 0 on, in folds.
+    pub const fn curtain(dye: u8) -> Of {
+        Of(23, dye)
+    }
 
     pub const fn painted(paint: u8) -> Of {
         Of::new(Pine, paint)
@@ -64,6 +77,8 @@ pub(super) const FAN: u8 = 2;
 pub(super) const FLAT: u8 = 3;
 /// Dressed stones at the corners of a house.
 pub(super) const QUOINS: u8 = 64;
+/// Render on laths, not on bricks.
+pub(super) const LATHS: u8 = 8;
 /// How bad it is damaged, from 0 to 2.
 pub(super) const fn worse(grade: u8) -> u8 {
     grade << 4
@@ -79,6 +94,8 @@ pub(crate) struct Works {
     /// Between the walls of the house that is built now: x, y, x, y, and where
     /// its roof is.
     pub(super) hall: [f32; 5],
+    /// Where somebody has a light on in the evening, a bit for each floor.
+    pub(super) lit: u32,
 }
 
 /// A corner of a face: where it is, and where on its piece.
@@ -111,9 +128,16 @@ pub(super) fn tone([x, y, z]: Point) -> f32 {
 }
 
 impl Works {
-    fn inside(&self, [x, y, z]: Point) -> bool {
+    pub(super) fn is_lit(&self, height: f32) -> bool {
+        self.lit >> (height / city::STOREY) as u32 & 1 == 1
+    }
+
+    /// What the shader calls a room that a place is in: -1, or -2 where it is lit
+    /// in the evening.
+    fn room(&self, [x, y, z]: Point) -> Option<f32> {
         let [x0, z0, x1, z1, top] = self.hall;
-        (x0..x1).contains(&x) && (z0..z1).contains(&z) && (0. ..top).contains(&y)
+        let inside = (x0..x1).contains(&x) && (z0..z1).contains(&z) && (0. ..top).contains(&y);
+        inside.then(|| if self.is_lit(y) { -2. } else { -1. })
     }
 
     /// A flat face with its corners in order. `across` is which side of its piece
@@ -141,7 +165,7 @@ impl Works {
         let normal = normals[0];
         let share = 1. / corners.len() as f32;
         let middle = corners.iter().fold([0.; 3], |m, c| add(m, c.0, share));
-        let inside = self.inside(add(middle, normal, 0.09));
+        let room = self.room(add(middle, normal, 0.09));
         let skin = if of.0 == of::PANE.0 {
             &mut self.panes
         } else {
@@ -155,7 +179,7 @@ impl Works {
             skin.uv.extend([q[0], q[1]]);
             skin.uv1.extend([q[2], code]);
             skin.uv2.extend(half);
-            let up = if inside { -1. } else { n[1].max(0.) };
+            let up = room.unwrap_or(n[1].max(0.));
             skin.colors.extend([tone, p[1], up, fresh]);
         }
         // Two corners may lie in one place, so look at all of it.

@@ -8,6 +8,7 @@ use std::ops::Range;
 mod facade;
 mod fittings;
 pub(crate) mod fixtures;
+mod signs;
 mod street;
 mod works;
 
@@ -138,6 +139,9 @@ struct Shop<'a> {
     paint: u8,
     quoins: bool,
     shutters: bool,
+    awning: bool,
+    /// The dye of its awning.
+    stripe: u8,
     finish: &'a mut dyn FnMut(Range<usize>, u8),
 }
 
@@ -305,6 +309,8 @@ pub(super) fn build(
         let [w, d] = if b.turn % 2 == 1 { [d, w] } else { [w, d] };
         let [w, d] = [w, d].map(|v| v - 0.16);
         works.hall = [x - w, z - d, x + w, z + d, b.roof()];
+        // Shops, and about half of the flats over them.
+        works.lit = 1 | grid::hash32(b.key ^ 5);
         Shop {
             m,
             works: &mut works,
@@ -317,6 +323,8 @@ pub(super) fn build(
             paint: [6, 3, 7, 8, 2, 9][(b.key >> 8) as usize % 6],
             quoins: matches!(style, Style::Brick | Style::Render) && b.key & 16 != 0,
             shutters: b.key % 3 == 1,
+            awning: b.key % 5 < 2,
+            stripe: 1 + 2 * (b.key % 2) as u8,
             finish: &mut finish,
         }
         .assemble();
@@ -514,7 +522,7 @@ mod tests {
                 let triangles = m.indices.len() / 3 + count(&works.solid) + count(&works.panes);
                 eprintln!("room {x}/{y}, {detail:?}: {triangles} triangles");
                 let budget = match detail {
-                    Distance::Interior => 120_000,
+                    Distance::Interior => 140_000,
                     Distance::Street => 30_000,
                     Distance::Skyline => 8_000,
                 };
@@ -568,6 +576,8 @@ mod tests {
             paint: 6,
             quoins: false,
             shutters: false,
+            awning: false,
+            stripe: 1,
             finish: &mut |_, _| {},
         }
         .rubble([0., b.floor(2), 0.], b.width * 1.86, b.key, None);
