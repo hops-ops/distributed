@@ -21,13 +21,19 @@ fn falls(p:vec3<f32>,n:vec3<f32>,first:i32)->f32 {
     let sharp=1.+2.*one;
     return light.x*(even+(1.-even)*(sharp+1.)*pow(max(.5+.5*toward,0.),sharp));
 }
+// How far the eye is used to the light in the house.
+fn used_to()->f32 {
+    let eye=-(vec4(u.view[3].xyz,0.)*u.view).xyz;
+    let hero=vec3(climate.wonder.z,climate.house[1].x-1.,climate.wonder.w);
+    return max(indoors(eye),indoors(hero));
+}
+// How much brighter the sun is on a surface to an eye that is used to a room.
+var<private> dazzle:f32=1.;
 // All light in a house, from this much outside. An eye in there is used to it, and
 // sees more in the corners than a picture would. From outside it is dark by day,
 // and where lamps are on the night is darker than it was.
 fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
-    let eye=-(vec4(u.view[3].xyz,0.)*u.view).xyz;
-    let hero=vec3(climate.wonder.z,climate.house[1].x-1.,climate.wonder.w);
-    let used=max(indoors(eye),indoors(hero));
+    let used=used_to();
     let on=evening();
     // Clouds spread the light of the sun over the ground outside. Less of that comes
     // in, and least of all from under a storm.
@@ -64,6 +70,7 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     let sky=outdoors(n.y*.5+.5);
     let color=fragment_diffuse.rgb*(1.-result.metalness)*.31830989;
     if house>0. {
+        dazzle=mix(1.,2.6,house*used_to()*climate.sun.w);
         result.emissive+=house*color*(room_light(s.position,n,outdoors(.6))-sky);
         return result;
     }

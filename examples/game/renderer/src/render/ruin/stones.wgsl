@@ -116,12 +116,13 @@ fn mortar(c:Cut,wide:f32,deep:f32,worn:f32)->Bed{
     return Bed(fill,here-wide,-deep*down*fine(c,3.*wide)-.35*worn*round*round*fine(c,worn));
 }
 fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
-    if ditch.fill<=0. || light_type(i)!=0. {return color;}
+    if light_type(i)!=0. {return color;}
+    if ditch.fill<=0. {return dazzle*color;}
     let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz*frame;
     let at=ditch.on+l.xy/max(l.z,.08)*ditch.deep;
     let edge=rim(ditch.half,at,ditch.worn)-ditch.wide;
     let soft=.0012+.5*ditch.pixel;
-    return color*(1.-ditch.fill*smoothstep(-soft,soft,edge));
+    return dazzle*color*(1.-ditch.fill*smoothstep(-soft,soft,edge));
 }
 fn finish(c:Cut,material:i32)->Finish{
     switch material {
