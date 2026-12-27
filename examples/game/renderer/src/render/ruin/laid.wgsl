@@ -176,7 +176,8 @@ fn masonry(surface:Cut)->Finish{
             loose=hit(c)*(1.-smoothstep(.01,.10,abs(parted(c.on-one.q.xy,c.tone))));
         }
         loose=max(loose,.9*c.fresh);
-        gone=step(lot.x,.09*loose);
+        // Blocks are too heavy for that, and only break.
+        gone=step(lot.x,.09*loose)*f32(!stone);
         one.fresh=max(one.fresh,step(lot.y,.30*loose)*smoothstep(.42,.50,grains(one.own,.07).x));
     }
     var look:Finish;

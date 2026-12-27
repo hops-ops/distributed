@@ -100,13 +100,14 @@ impl Shop<'_> {
         let front = self.front(side);
         let near = self.state.near();
         let frame = self.style == Style::Timbered && level > 0;
-        // How high a row is, and what both leaves of the wall are.
-        let (high, thick, of) = if frame {
-            (0.072, 0.03, of::WOOD)
+        // How high a row is, how much longer than the last one it may be, and what
+        // both leaves of the wall are.
+        let (high, step, thick, of) = if frame {
+            (0.072, 0.3, 0.03, of::WOOD)
         } else if self.b.trade == Trade::Hall {
-            (0.312, 0.5 * WALL, of::STONE)
+            (0.312, 0.4, 0.5 * WALL, of::STONE)
         } else {
-            (COURSE, 0.5 * WALL, of::BRICK)
+            (COURSE, 0.1125, 0.5 * WALL, of::BRICK)
         };
         let mut draw = dice(self.b.key ^ u32::from(p.member));
         let (x, half) = (0.5 * (a + b), 0.5 * (b - a));
@@ -126,7 +127,6 @@ impl Shop<'_> {
                     // The next row stands on this one, so it reaches little farther.
                     let lean = if free && !low { 1.8 } else { 1. };
                     let most = if free { half } else { half - CLEAR };
-                    let step = if frame { 0.3 } else { 0.1125 };
                     reach = (reach + step * (lean * draw() - 0.5 * lean.min(1.))).clamp(0.03, most);
                     if low {
                         reach = half * (1. - (h - floor) / STEP * draw());
