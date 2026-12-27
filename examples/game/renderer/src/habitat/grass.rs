@@ -199,7 +199,9 @@ mod tests {
         let position = |i: usize| [i % SIDE, i / SIDE].map(|n| n as f32 * TERRAIN_CELL - HALF);
         let mut room = game_sim::mobpit::RoomMovement::new(ctx);
         let (i, root) = before
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .enumerate()
             .find(|(i, p)| p[4] > 100 && position(*i).iter().all(|v| v.abs() < 15.))
             .unwrap();
@@ -210,8 +212,10 @@ mod tests {
         let after = page.upload.take().unwrap();
         let mut scraped = 0;
         for (i, (a, b)) in before
-            .chunks_exact(8)
-            .zip(after.chunks_exact(8))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(after.as_chunks::<8>().0)
             .enumerate()
         {
             let [x, y] = position(i);
