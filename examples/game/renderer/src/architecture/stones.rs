@@ -966,21 +966,60 @@ mod tests {
         let sides = draw(&flat).indices.len() / 6;
         println!("{} pieces, {sides} sides", flat.len());
         assert!(sides < 3 * flat.len());
-        // Those behind one that is gone show.
-        let (first, rest) = pieces.split_last().unwrap();
-        assert!(!beside[usize::from(first.seat)].is_empty());
-        assert!(draw(rest).indices.len() > all.indices.len());
-        // Whoever looks from outside sees no hole: it still is closed around.
-        let mut seen: V3 = [0.; 3];
-        for t in all.indices.as_chunks::<3>().0 {
-            let p = all.positions.as_chunks::<3>().0;
-            let [a, b, c] = t.map(|i| p[i as usize]);
-            for (k, seen) in seen.iter_mut().enumerate() {
-                let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-                *seen += (b[i] - a[i]) * (c[j] - a[j]) - (b[j] - a[j]) * (c[i] - a[i]);
+        // Those behind one that is gone show. It is one deep in a wall, which hid
+        // more than it showed.
+        let around = |i: &usize| beside[usize::from(pieces[*i].seat)].len();
+        let mut rest = pieces.clone();
+        rest.remove((0..pieces.len()).max_by_key(around).unwrap());
+        assert!(draw(&rest).indices.len() > all.indices.len());
+        // Whoever looks from outside sees no hole: a look ends where it would if
+        // every side were there. Only through a joint 2 mm wide it may not, and
+        // so the next look is 5 mm beside it.
+        let whole = Skin::cluster(&plan, &pieces);
+        for axis in 0..3 {
+            let [first, beside] = [0.137, 0.237].map(|shift| {
+                let [should, is] = [&whole, &all].map(|skin| looks(skin, axis, shift));
+                assert!(should.len() > 9000, "{}", should.len());
+                let same = |a: &[f32; 2], b: &[f32; 2]| (0..2).all(|k| (a[k] - b[k]).abs() < 1e-3);
+                let mut holes = should;
+                holes.retain(|at, ends| !is.get(at).is_some_and(|is| same(is, ends)));
+                holes
+            });
+            let hole = first.iter().find(|(at, _)| beside.contains_key(*at));
+            assert!(hole.is_none(), "{axis} {hole:?}");
+        }
+    }
+
+    /// Where looks along an axis, 5 cm apart, first meet a surface from either
+    /// end.
+    fn looks(skin: &Skin, axis: usize, shift: f32) -> HashMap<[i32; 2], [f32; 2]> {
+        const APART: f32 = 0.05;
+        let p = skin.positions.as_chunks::<3>().0;
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let mut ends = HashMap::new();
+        for t in skin.indices.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|i| {
+                let p = p[i as usize];
+                [p[u] / APART + shift, p[v] / APART + shift, p[axis]]
+            });
+            let twice =
+                |a: V3, b: V3, c: V3| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            let all = twice(a, b, c);
+            let span = |k: usize| {
+                let [lo, hi] = [a[k].min(b[k]).min(c[k]), a[k].max(b[k]).max(c[k])];
+                lo.ceil() as i32..=hi.floor() as i32
+            };
+            for (i, j) in span(0).flat_map(|i| span(1).map(move |j| (i, j))) {
+                let at = [i as f32, j as f32, 0.];
+                let share = [twice(at, b, c), twice(at, c, a), twice(at, a, b)].map(|v| v / all);
+                if share.iter().all(|&v| v >= 0.) {
+                    let far = share[0] * a[2] + share[1] * b[2] + share[2] * c[2];
+                    let [lo, hi] = ends.entry([i, j]).or_insert([far; 2]);
+                    (*lo, *hi) = (lo.min(far), hi.max(far));
+                }
             }
         }
-        assert!(seen.iter().all(|v| v.abs() < 1.), "{seen:?}");
+        ends
     }
 
     fn house() -> Plan {
