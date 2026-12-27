@@ -8,7 +8,7 @@ const SHORE_HEADERS:u32=1032u;
 const SHORE_TILES:u32=5393u;
 const SHORE_HEADER_WORDS:u32=89u;
 fn shore_slot(cell:vec2<i32>)->i32 {
-    let room=((cell%32)+32)%32;
+    let room=cell&vec2(31);
     return i32(shore_data[u32(room.x+room.y*32)])-1;
 }
 fn shore_cell(pixel:vec2<i32>)->vec4<f32>{
@@ -23,6 +23,18 @@ fn shore_sample(uv:vec2<f32>)->vec4<f32>{
     let p=uv*40.-.5;
     let i=vec2<i32>(floor(p));
     let f=fract(p);
+    // The four neighbours share an atlas slot except on a room seam.
+    let signed=i%1280;
+    let wrapped=select(signed,signed+vec2(1280),signed<vec2(0));
+    let local=wrapped%40;
+    if all(local<vec2(39)) {
+        let slot=shore_slot(wrapped/40);
+        if slot<0 {return vec4(0.);}
+        let n=SHORE_TILES+u32(slot*1600+local.y*40+local.x);
+        let a=mix(unpack4x8unorm(shore_data[n]),unpack4x8unorm(shore_data[n+1u]),f.x);
+        let b=mix(unpack4x8unorm(shore_data[n+40u]),unpack4x8unorm(shore_data[n+41u]),f.x);
+        return mix(a,b,f.y)*vec4(1.,1.,.125,1.);
+    }
     return mix(mix(shore_cell(i),shore_cell(i+vec2(1,0)),f.x),
                mix(shore_cell(i+vec2(0,1)),shore_cell(i+vec2(1,1)),f.x),f.y);
 }
