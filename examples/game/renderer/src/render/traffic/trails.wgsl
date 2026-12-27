@@ -1,7 +1,8 @@
 // One control pair per tyre pulse. The camera moves in a floating
 // origin, so the supplied centre is adjusted at room boundaries.
+fn tyre_slot(index:f32)->u32 {return 2u*min(7u,u32(round(index)));}
 fn deform(anchor:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
-    let i=2u*min(7u,u32(round(anchor.x)));
+    let i=tyre_slot(anchor.x);
     let origin=u.custom[i];
     let settings=u.custom[i+1u];
     let strength=settings.z;
@@ -61,7 +62,7 @@ fn deform(anchor:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     return centre+size*(uv.x*right+(2.*uv.y-1.)*stretch*vertical);
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
-    let i=2u*min(7u,u32(round(s.color.r)));
+    let i=tyre_slot(s.color.r);
     let info=u.custom[i+1u];
     let k=s.color.b;
     let kind=u32(info.w);

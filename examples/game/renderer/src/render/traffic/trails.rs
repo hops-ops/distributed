@@ -28,7 +28,7 @@ struct Pulse {
 }
 
 pub(in crate::render) struct Trails {
-    draws: [Object3D; 2],
+    pub(in crate::render) draws: [Object3D; 2],
     recent: VecDeque<Pulse>,
     next: f32,
     seed: u32,

@@ -43,6 +43,7 @@ impl Environment {
             (&self.cascades.rock, &surface, false, true),
             (&self.cascades.curtain, &surface, false, false),
             (&self.cascades.pool, &surface, false, false),
+            (&self.dust.material, &card, false, false),
             (&self.cascades.spray, &card, false, false),
             (&self.cascades.ice, &surface, false, false),
             (&self.finishes.rock(), &surface, false, true),
@@ -63,15 +64,18 @@ impl Environment {
             node.cast_shadow = cast;
             node.receive_shadow = receive;
         }
-        // World-space mist, grass and surf already have meshes, hidden
-        // until the first forest or coastline appears. Reuse their live
+        // Mist, grass, surf and tyre spray already have meshes, hidden
+        // until their first use on a drive. Reuse their live
         // bindings without changing visibility or drawing a whole batch.
         for (id, geometry) in self
             .wood
             .air
             .iter()
             .map(|&id| (id, &card))
-            .chain(std::iter::once((self.water.spray_node(), &card)))
+            .chain([
+                (self.water.spray_node(), &card),
+                (self.trails.draws[0], &card),
+            ])
             .chain(self.surf.batches().map(|id| (id, &sheet)))
             .chain(self.grass.batches.first().map(|&id| (id, &sheet)))
         {

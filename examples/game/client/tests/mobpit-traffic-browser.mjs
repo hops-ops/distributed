@@ -273,7 +273,7 @@ function observeRoadMaterials() {
 	const compile = device.createShaderModule, build = device.createRenderPipeline, bind = pass.setPipeline;
 	device.createShaderModule = function (descriptor) {
 		const module = compile.call(this, descriptor);
-		const match = descriptor.code.match(/fn (sea_runup|plant_flex|sunbeam|splash_up|surf_hash|frond|fall_hash)\(/);
+		const match = descriptor.code.match(/fn (sea_runup|plant_flex|sunbeam|splash_up|surf_hash|frond|fall_hash|puff_age|tyre_slot)\(/);
 		if (match) modules.set(module, match[1]);
 		return module;
 	};
@@ -300,7 +300,7 @@ test('the market car drives over the city limit, locks its wheels, parks on the 
 		await board(page, 121, 'Car');
 		const prepared = await page.evaluate(() => window.roadDraws);
 		assert.deepEqual([...new Set(prepared)].sort(),
-			['fall_hash', 'frond', 'plant_flex', 'sea_runup', 'splash_up', 'sunbeam', 'surf_hash']);
+			['fall_hash', 'frond', 'plant_flex', 'puff_age', 'sea_runup', 'splash_up', 'sunbeam', 'surf_hash', 'tyre_slot']);
 		await page.keyboard.down('KeyW');
 		await page.waitForFunction(() => {
 			const { pit, renderer } = window.mobpit;

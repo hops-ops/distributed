@@ -611,7 +611,7 @@ const PUFFS: usize = 28;
 
 /// Dust and chips. A few puffs take turns, in whichever room stone breaks.
 pub(super) struct Dust {
-    material: Arc<Material>,
+    pub(super) material: Arc<Material>,
     cards: Arc<BufferGeometry>,
     /// Oldest first, with when they are gone.
     puffs: std::collections::VecDeque<(Object3D, f32)>,
