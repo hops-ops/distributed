@@ -875,7 +875,9 @@ mod tests {
                     let share = is / should;
                     // Its grooves take 15 % of a thin row of pegs.
                     let bars = matches!(plan.seats[usize::from(seat)].form, Form::Bars(_));
-                    let least = [0.9, 0.5, 0.4][round] - if bars { 0.1 } else { 0. };
+                    // A ruin was built with stones that had broken long ago.
+                    let broken = round.max(usize::from(2 * piece.cells.count() < it.volume()));
+                    let least = [0.9, 0.5, 0.4][broken] - if bars { 0.1 } else { 0. };
                     assert!(
                         (least..1.06).contains(&share),
                         "{what:?} {seat} {round}: {share}"

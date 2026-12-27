@@ -427,7 +427,7 @@ impl FieldPlan {
     }
 
     /// Keep only some of the crops.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn retain(&mut self, keep: impl Fn(&Root) -> bool) {
         for parcel in &mut self.parcels {
             parcel.roots.retain(&keep);
