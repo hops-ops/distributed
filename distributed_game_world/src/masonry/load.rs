@@ -647,9 +647,9 @@ impl Search {
             let seat = piece.seat(plan);
             let least = seat.size.into_iter().min().unwrap_or(1);
             // A thin board gives, and leaves the weight to what it is nailed to.
-            let gives = match seat.material.traits().breaks {
+            let gives = match seat.breaks() {
                 Breaks::Tears => true,
-                Breaks::Splinters | Breaks::Crumbles => seat.is_board(),
+                Breaks::Splinters | Breaks::Crumbles | Breaks::Flakes => seat.is_board(),
                 Breaks::Chunks | Breaks::Shatters => false,
             };
             !gives && seat.size[seat.long()] >= SLENDER * least
