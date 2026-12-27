@@ -5,7 +5,7 @@
 //! With its share of the mortar it is as long as two are wide, and every wall,
 //! opening and level is a number of quarters and courses, so that a mason cuts
 //! hardly any.
-use super::{Form, Frame, Hall, Material, Plan, Seat};
+use super::{material::POTTERY, Form, Frame, Hall, Material, Plan, Seat};
 
 mod joinery;
 mod roof;
@@ -349,7 +349,9 @@ impl Works {
         for y in [15, 45].map(|v| lo[1] + (hi[1] - lo[1]) / 60 * v) {
             let at = [x - 130, y - 130, hi[2] + 60];
             let space = [at, [x + 130, y + 130, hi[2] + 560]];
-            self.put(space, Tile).form = Form::Round {
+            let pot = self.put(space, Tile);
+            pot.paint = POTTERY;
+            pot.form = Form::Round {
                 profile: &POT,
                 flutes: 0,
             };

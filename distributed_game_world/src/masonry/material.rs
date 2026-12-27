@@ -67,6 +67,8 @@ pub struct Traits {
 
 /// The paint of glass that shines in the evening.
 pub const LIT: u8 = 1;
+/// The paint of a round piece of clay that is hollow and open at its top, like a cup.
+pub const POTTERY: u8 = 1;
 
 impl Material {
     pub const ALL: [Self; 17] = [

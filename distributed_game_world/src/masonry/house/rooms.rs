@@ -1,6 +1,9 @@
 //! What is within: plasterboard, floors, a kitchen, and some furniture.
 use super::*;
-use crate::masonry::{material::LIT, Form};
+use crate::masonry::{
+    material::{LIT, POTTERY},
+    Form,
+};
 use Material::{Glass, Glasswool, Iron, Tile, Worktop};
 
 /// Faces of the plasterboard on an outer wall and beyond the inner one, as
@@ -389,7 +392,7 @@ pub fn kitchen(wall: &Wall) -> Vec<Seat> {
     for (i, [wide, tall]) in [[150, 210], [125, 170], [105, 130]].into_iter().enumerate() {
         let at = [RANGE[0] - 190 - 170 * i as i16, FACE + 90, COUNTER + SLAB];
         let jar = wall.seat(at, [wide, wide, tall], Tile);
-        all.seats.push(jar.form(chimney::POT));
+        all.seats.push(jar.form(chimney::POT).paint(POTTERY));
     }
     all.seats
 }
@@ -413,7 +416,7 @@ pub fn island(right: &Wall) -> Vec<Seat> {
     let slab = [LONG + 60, 45 + BASES + FRONT + 40, SLAB];
     all.add([-30, FACE - 45, COUNTER], slab, Worktop);
     let bowl = wall.seat([850, FACE + 180, COUNTER + SLAB], [300, 300, 95], Tile);
-    all.seats.push(bowl.form(chimney::BOWL));
+    all.seats.push(bowl.form(chimney::BOWL).paint(POTTERY));
     all.seats
 }
 
@@ -518,7 +521,7 @@ pub fn furniture(key: u32, front: &Wall, inner: &Wall) -> Vec<Seat> {
         ([430, 600], [85, 100]),
     ] {
         let seat = front.seat([at[0] + a, at[1] + d, on], [wide, wide, high], Tile);
-        out.push(seat.form(chimney::BOWL));
+        out.push(seat.form(chimney::BOWL).paint(POTTERY));
     }
     for ([a, z], [wide, high], [frame, paint]) in [
         ([2130, 1330], [420, 540], [0, BLUE]),

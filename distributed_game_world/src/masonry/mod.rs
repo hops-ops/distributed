@@ -25,7 +25,7 @@ pub mod wire;
 pub use building::Building;
 pub use contact::Joint;
 pub use load::Load;
-pub use material::{Bond, Breaks, Material, Traits, MORTAR};
+pub use material::{Bond, Breaks, Material, Traits, MORTAR, POTTERY};
 pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
 pub use strike::Blow;
 

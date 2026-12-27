@@ -1,7 +1,10 @@
 // Slates, fired tiles and shingles of asphalt. Moss starts at their lower edges,
 // where water hangs.
-fn roofing(c:Cut,kind:i32)->Finish{
-    if kind==15 {return shingle(c);}
+fn roofing(cut:Cut,kind:i32)->Finish{
+    if kind==15 {return shingle(cut);}
+    var c=cut;
+    var mouth=vec4(0.,0.,0.,1.);
+    if kind==14 && c.paint==1 && max(c.half.x,c.half.y)<1. {mouth=look_into(&c);}
     let q=c.own;
     let slow=grains(q,.10);
     let spot=detail(c,q,.021);
@@ -44,7 +47,43 @@ fn roofing(c:Cut,kind:i32)->Finish{
     look.color=mix(look.color,vec3(.055,.052,.046),select(.26,.45,kind==14)*out*smoothstep(.42,.76,.6*slow.z+.5*spot.z));
     let crust=lichen(c,q,.16*smoothstep(.35,.75,slow.x));
     look.color=mix(look.color,crust.rgb,.60*crust.a*fine(c,.02));
-    return weathered(c,look,slow,spot,grit);
+    look=weathered(c,look,slow,spot,grit);
+    look.color*=mouth.w;
+    look.tilt+=mouth.xyz;
+    return look;
+}
+// The mouth of a cup, a bowl or a pot is a flat face. What shows there is where
+// the eye meets the inside behind it: that place, how it leans, and how much
+// light gets down to it. A narrow one has a straight wall, a wide one is round.
+fn look_into(c:ptr<function,Cut>)->vec4<f32>{
+    let rim=(*c).half.x;
+    let on=(*c).on; let eye=(*c).eye;
+    (*c).half=vec2(50.);
+    (*c).edge=rim-length(on);
+    let wide=rim-max(.0040,.075*rim);
+    if length(on)>wide || (*c).fresh>.01 || eye.z<.01 {return vec4(0.,0.,0.,1.);}
+    let high=2.*abs((*c).q[(*c).face]);
+    let deep=.88*high;
+    let share=dot(on,on)/(wide*wide)-1.;
+    let turn=dot(on,-eye.xy)/(wide*wide);
+    let flat_=dot(eye.xy,eye.xy)/(wide*wide);
+    var far:f32; var n:vec3<f32>; var light:f32;
+    if high>1.1*rim {
+        far=(sqrt(max(turn*turn-flat_*share,0.))-turn)/max(flat_,1.e-6);
+        let foot=deep/eye.z;
+        n=select(vec3((eye.xy*far-on)/wide,.05),vec3(0.,0.,1.),foot<far);
+        far=min(far,foot);
+        light=.95*exp(-.75*far*eye.z/wide);
+    } else {
+        let b=eye.z+2.*deep*turn;
+        far=-2.*deep*share/(b+sqrt(max(b*b-4.*deep*deep*flat_*share,0.)));
+        n=vec3((eye.xy*far-on)*2.*deep/(wide*wide),1.);
+        light=1.-.45*far*eye.z/deep;
+    }
+    (*c).own+=vec3(-eye.xy*far,eye.z*far);
+    (*c).edge=50.;
+    let leans=frame*normalize(n)-frame[2];
+    return vec4((vec4(leans,0.)*u.view).xyz,light);
 }
 // Moss at the lower edge and in the joints, and a fresh break.
 fn weathered(c:Cut,dry:Finish,slow:vec3<f32>,spot:vec3<f32>,grit:vec3<f32>)->Finish{

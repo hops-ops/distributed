@@ -102,9 +102,9 @@ fn woven(c:Cut)->Finish{
     let hair=detail(c,q*vec3(.3,1.,1.),.0008);
     var color=select(select(vec3(.060,.088,.165),vec3(.640,.560,.425),c.paint==2),vec3(.335,.058,.044),c.paint==1);
     // No two hanks took the dye alike.
-    color*=.86+.20*roll(vec3(row,c.tone*91.,1.)).x*near+.22*slow.x;
+    color*=.86+.20*roll(vec3(row,c.tone*91.,1.)).x*near+.12*slow.x;
     color*=mix(.82,.50+.55*high,near)*(.90+.20*hair.x);
     // Where people walk it is rubbed pale and dusty.
-    color=mix(color,color*.75+vec3(.050,.045,.038),.6*smoothstep(.45,.75,slow.y));
+    color=mix(color,color*.75+vec3(.050,.045,.038),.3*smoothstep(.45,.75,slow.y));
     return Finish(color,(.0009*high+.0002*hair.y)*near,vec3(0.),.97,0.);
 }

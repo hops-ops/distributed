@@ -4,7 +4,7 @@
 //! pulled to where matter is left, so that no cube is seen.
 use super::{cell_key, unit, Skin};
 use distributed_game_world::masonry::{
-    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, FLUTE, V3,
+    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, FLUTE, POTTERY, V3,
 };
 use game_sim::grid::hash32;
 use std::collections::HashMap;
@@ -196,10 +196,17 @@ impl<'a> Dress<'a> {
     }
 
     /// Half of what a face across `axis` measures at a height, in the order of
-    /// its other two axes. Something round has no edge around it.
+    /// its other two axes. Something round has no edge around it, but one can
+    /// look into a pot, as far as its mouth is wide.
     fn half(&self, axis: usize, voxels: V3) -> [f32; 2] {
         let size = self.seat.size.map(|v| 0.5e-3 * f32::from(v));
         let half = |k: usize| match self.seat.form {
+            Form::Round { profile, .. }
+                if (axis, self.seat.material, self.seat.paint) == (2, Material::Tile, POTTERY)
+                    && voxels[2] > 0. =>
+            {
+                size[k] * profile.last().map_or(1., |p| p[1])
+            }
             Form::Round { .. } if k < 2 => FAR,
             // The edges of its beds are bent.
             Form::Arc { .. } if k == 2 => FAR,

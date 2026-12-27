@@ -1,6 +1,6 @@
 //! A chimney of bricks, and the stove that heats the house.
 use super::*;
-use crate::masonry::{Form, DRUM};
+use crate::masonry::{material::POTTERY, Form, DRUM};
 use Material::{Brick, Glass, Iron, Slate, Tile};
 
 /// A brick with half of the mortar around it (mm).
@@ -90,7 +90,7 @@ pub fn chimney(front: &Wall) -> Vec<Seat> {
         [wide, wide, 330],
         Tile,
     );
-    out.push(pot.form(POT));
+    out.push(pot.form(POT).paint(POTTERY));
     out
 }
 
