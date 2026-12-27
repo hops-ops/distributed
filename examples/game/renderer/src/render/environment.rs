@@ -772,8 +772,9 @@ impl Environment {
         };
         let slot = address.slot();
         if self.verge_rooms[slot] != Some(address) {
+            let trodden = crate::habitat::trodden(ctx);
             let page = verge_page(address, self.verge_generation, |point| {
-                plan.roads.covers(point)
+                plan.roads.covers(point) || trodden(point)
             });
             let bytes = if page[ROAD_HEADER - 4..ROAD_HEADER] == [0; 4] {
                 &page[..ROAD_HEADER]
