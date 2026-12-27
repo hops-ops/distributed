@@ -21,12 +21,8 @@ fn error(e: impl ToString) -> String {
     e.to_string()
 }
 
-/// The same eased progress curve drives the hinges, the skin and the camera.
-/// Reversing it on exit keeps the foot planted on the last frame.
-pub(super) fn ramp(start: f64, end: f64, t: f64) -> f64 {
-    let f = ((t - start) / (end - start)).clamp(0., 1.);
-    f * f * (3. - 2. * f)
-}
+// The same progress curve drives the hinges, the pilot rig and the camera.
+pub(super) use aviation::ramp;
 
 #[derive(Clone, Copy)]
 pub(super) struct Ride {
@@ -463,7 +459,7 @@ impl World {
             self.own = local;
         }
         for (v, s) in self.fleet.iter_mut().zip(samples) {
-            v.follow(s, ms);
+            v.follow(s, ms, self.seed);
         }
         for e in entities {
             let p = Pilot::read(e.flight);
@@ -504,11 +500,7 @@ impl World {
             let p = pose.pilot;
             let delta = pose.at - eye;
             let ray = delta.normalize_or_zero();
-            let altitude = pose.at.y
-                - f64::from(
-                    islands::terrain(self.seed, pose.at.x as f32, -pose.at.z as f32)
-                        .max(islands::SEA),
-                );
+            let altitude = pose.at.y - f64::from(pose.deck);
             let index = ENGINE_START + id * ENGINE_WIDTH;
             values[index..index + ENGINE_WIDTH].copy_from_slice(&[
                 pose.rpm() as f32,
@@ -575,7 +567,7 @@ impl World {
             .iter_mut()
             .zip(words[HEADER..].as_chunks_mut::<16>().0)
         {
-            v.animate(gpu, eye, self.seed, dt, info)?;
+            v.animate(gpu, eye, dt, info)?;
         }
         let bytes = words.map(f32::to_le_bytes);
         self.frame

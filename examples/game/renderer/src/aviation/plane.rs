@@ -27,6 +27,8 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
     );
     let mut flaps = Surface::default();
     let mut main_gear = Surface::default();
+    let mut legs = Surface::default();
+    let mut fork = Surface::default();
     for side in [-1., 1.] {
         let strip = |mesh: &mut Surface, a: f64, b: f64, paint: Paint| {
             let section = |r| {
@@ -201,8 +203,8 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
             );
         }
         let front = v(-0.48, 0.78, side * 0.36);
-        let main = v(-0.53, 0.328, side * 1.139);
-        m.oriented(
+        let main = pivot(kind, Part::MainGear) + V::Z * side * gear::TRACK;
+        legs.oriented(
             (front + main) * 0.5,
             [
                 V::X * 0.166,
@@ -211,14 +213,14 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
             ],
             KEEL,
         );
-        m.pipe(v(-0.04, 0.904, 0.51 * side), main, 0.046, ALLOY);
+        legs.pipe(v(-0.04, 0.904, 0.51 * side), main, 0.046, ALLOY);
         wheel(&mut main_gear, main, 0.322);
     }
     // Oleo nose strut, torque links and fork.
-    m.cylinder(v(1.78, 0.389, 0.), v(1.737, 0.928, 0.), 0.053, 14, ALLOY);
+    fork.cylinder(v(1.78, 0.389, 0.), v(1.737, 0.884, 0.), 0.053, 14, ALLOY);
     m.cylinder(v(1.76, 0.597, 0.), v(1.74, 0.991, 0.), 0.082, 14, PAINT);
     for side in [-1., 1.] {
-        m.pipe(
+        fork.pipe(
             v(1.78, 0.557, 0.),
             v(1.72, 0.254, side * 0.104),
             0.034,
@@ -227,6 +229,8 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
     }
     let mut nose = Surface::default();
     wheel(&mut nose, pivot(kind, Part::NoseWheel), 0.255);
+    frame.add(Part::NoseFork, fork);
+    frame.add(Part::MainLegs, legs);
     frame.add(Part::NoseWheel, nose);
     frame.add(Part::MainGear, main_gear);
     frame.add(Part::Flaps, flaps);

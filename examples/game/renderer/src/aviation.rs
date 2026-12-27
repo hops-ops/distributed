@@ -12,11 +12,17 @@ mod apron;
 pub mod boarding;
 mod cabin;
 mod fuselage;
+pub mod gear;
 mod helicopter;
 mod lights;
 pub mod mesh;
 mod plane;
 pub mod scenery;
+
+pub(crate) fn ramp(a: f64, b: f64, t: f64) -> f64 {
+    let u = ((t - a) / (b - a)).clamp(0., 1.);
+    u * u * (3. - 2. * u)
+}
 
 fn v(x: f64, y: f64, z: f64) -> V {
     V::new(x, y, z)
@@ -34,6 +40,8 @@ pub enum Part {
     Disc,
     TailDisc,
     MainGear,
+    MainLegs,
+    NoseFork,
     NoseWheel,
     Flaps,
     PortAileron,
@@ -107,8 +115,9 @@ pub fn pivot(kind: Kind, part: Part) -> V {
         (Kind::Plane, Part::Rotor | Part::Disc) => v(2.49, 1.33, 0.),
         (_, Part::Elevator) => v(-4.31, 1.42, 0.),
         (_, Part::Rudder) => v(-4.53, 1.42, 0.),
-        (_, Part::MainGear) => v(-0.53, 0.328, 0.),
-        (_, Part::NoseWheel) => v(1.72, 0.259, 0.),
+        (_, Part::MainGear) => v(gear::MAIN[0], gear::MAIN[1], 0.),
+        (_, Part::MainLegs) => v(0., gear::MOUNT, 0.),
+        (_, Part::NoseWheel | Part::NoseFork) => v(gear::NOSE[0], gear::NOSE[1], 0.),
         (_, Part::Flaps) => v(-0.55, 2.255, 0.),
         (_, Part::PortAileron | Part::StarboardAileron) => v(-0.55, 2.285, 0.),
         (Kind::Helicopter, Part::Collective) => seat(kind) + v(-0.16, -0.204, -0.305),
@@ -229,6 +238,8 @@ mod tests {
                 Kind::Plane => &[
                     Part::NoseWheel,
                     Part::MainGear,
+                    Part::MainLegs,
+                    Part::NoseFork,
                     Part::Flaps,
                     Part::PortAileron,
                     Part::StarboardAileron,

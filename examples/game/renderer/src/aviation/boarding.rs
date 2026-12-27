@@ -1,7 +1,7 @@
 //! The exterior handle, foot rail, inside pull and rudder pedals are real
 //! points on the aircraft. Both Vesper rigs solve to them in metres. The
 //! animation plays in reverse on departure, including the step to ground.
-use super::{hinge, seat, v, Kind, V};
+use super::{hinge, ramp, seat, v, Kind, V};
 
 /// The selector springs back to RUN once the starter has caught. Use
 /// replicated shaft speed so observers see the same sequence, including a
@@ -34,11 +34,6 @@ impl Ignition {
             angle: self.angle + (other.angle - self.angle) * t,
         }
     }
-}
-
-fn ramp(a: f64, b: f64, t: f64) -> f64 {
-    let u = ((t - a) / (b - a)).clamp(0., 1.);
-    u * u * (3. - 2. * u)
 }
 
 fn arch(t: f64) -> f64 {

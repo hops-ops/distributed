@@ -159,8 +159,9 @@ are parked west of the pads. Walk to the marked step beside the right-hand
 door and stand still. Hold the indicated button until the door opens. Your
 character pulls it open, climbs onto the skid or step and settles into the
 seat. Switch to first person on foot before boarding to see the step and
-inside pull from the pilot's point of view. An occupied seat stays with its
-pilot until they land and get out.
+inside pull from the pilot's point of view. Start the engine to turn the
+rotary switch below the map. The pilot releases it as the engine catches.
+An occupied seat stays with its pilot until they land and get out.
 
 | Action | Keyboard and mouse | Standard gamepad |
 |---|---|---|
@@ -207,7 +208,8 @@ The low-speed flare assist eases the nose up close to the deck. Hold
 the brake through rollout, wait for a full stop and hold the door
 button to shut down. If water, a steep drop or another aircraft blocks
 the step, the pilot keeps the engine running. Move to a clear spot
-and try again. The aircraft remains where you left it, available to another pilot.
+and try again. The aircraft remains where you left it, available to
+another pilot.
 The shorter North Strip runs north–south. A stall costs height and
 a steep or fast impact returns the pilot to the apron on foot.
 
@@ -227,16 +229,20 @@ a steep or fast impact returns the pilot to the apron on foot.
   door and glazing, controls, flight decks and airport. Rigid parts share
   indexed geometry between tail numbers. The player uses Mob Pit's existing
   Vesper wardrobe and skeleton, with the grip, reach and climb solved against
-  the same hinges and pivots. There are no imported aircraft or scenery assets.
+  the same hinges and pivots. A [strut model](src/aviation/gear.rs) takes
+  the measured sink rate at touchdown and fits the rolling tyres, fork,
+  legs, pilot and camera to the runway. The aircraft and scenery use no
+  imported assets.
 - [WebGPU](src/render/flight.rs) handles the cockpit gauges and moving map,
   livery, runway markings, atmosphere, ground materials, forest instances,
-  canopy shadows, approach lighting, rotor exposure, downwash and FFT sea.
+  canopy shadows, runway lights, headlamp spill, rotor exposure and shadow,
+  tyre smoke, downwash and FFT sea.
   One indexed 8 × 8 tile repeats over the land. The vertex shader reads
   each instance's grid coordinates, height and slope. A [compute pass](src/render/flight/horizon.wgsl)
   traces the sun and sky visibility and computes normals once per field.
   The ground, grass, trees and aircraft share that shading. A compact
-  uniform block supplies the
-  moving aircraft transforms and instruments. The [Wasm worklet](audio/src/flight.rs)
+  uniform block supplies the moving aircraft transforms and instruments.
+  The [Wasm worklet](audio/src/flight.rs)
   synthesizes engine, airflow and mechanical sounds from those same aircraft.
 - The [browser scenario](../client/tests/mobpit-flight-browser.mjs) drives
   a keyboard and an emulated standard controller through real room inputs.
