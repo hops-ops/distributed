@@ -1,14 +1,4 @@
 fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32>{return p*1200.;}
-fn sky_rand(p:vec2<f32>)->f32 {
-    var a=fract(p.xyx*vec3(.1031,.1030,.0973));
-    a+=dot(a,a.yzx+33.33);
-    return fract((a.x+a.y)*a.z);
-}
-fn sky_noise(p:vec2<f32>)->f32 {
-    let i=floor(p); let f=fract(p); let h=f*f*(3.-2.*f);
-    return mix(mix(sky_rand(i),sky_rand(i+vec2(1.,0.)),h.x),
-               mix(sky_rand(i+vec2(0.,1.)),sky_rand(i+vec2(1.)),h.x),h.y);
-}
 fn billow(p:vec2<f32>)->f32 {
     let q=mat2x2<f32>(1.64,1.27,-1.27,1.64);
     let b=q*p;
@@ -57,13 +47,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let bands=(arc+vec3(.012,0.,-.012))*vec3(85.,92.,84.);
     light+=climate.optics.y*day*exp(-bands*bands)*.28;
     light=ranges(r,light);
-    if r.y<.010 {
-        // The plain from the last room to the woods, with paler and darker meadows.
-        let away=r.xz/max(-r.y,.003);
-        let meadow=billow(away*.10)-.45+.5*(billow(away*.031+7.)-.45);
-        let plain=linear(far_land(r))*(1.+.9*meadow*smoothstep(-.004,-.010,r.y));
-        light=mix(plain,light,smoothstep(0.,.010,r.y));
-    }
+    light=mix(linear(far_land(r)),light,smoothstep(0.,.010,r.y));
     // Not even the finest steps of the screen may show in it.
     let grain=(sky_rand(s.clip.xy)+sky_rand(s.clip.yx+17.)-1.)/255.;
     return vec4(shown(max(light,vec3(0.)))+grain,1.);

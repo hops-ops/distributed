@@ -24,7 +24,9 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         let side=cross(view,axis);
         var right=camera_right();
         if length(side)>0.001 { right=normalize(side); }
-        let width=drop.shape.y*mix(0.28,1.,smoothstep(0.,0.74,uv.y));
+        // Wide enough to be seen from afar, and no bar close to the eye.
+        let widest=min(drop.shape.y,.0012+.0016*length(u.camera.xyz-anchor));
+        let width=widest*mix(0.28,1.,smoothstep(0.,0.74,uv.y));
         return anchor-axis*drop.shape.x*(1.-uv.y)+right*x*width;
     }
     if kind>1.5 && kind<3.5 {
@@ -64,7 +66,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         opacity*=profile*fade*(.36+.32*tip);
         color=mix(tint*.75,bright,tip);
         if kind>4.5 {opacity*=1.18;color=mix(color,vec3(.88,.96,1.),tip*.44);}
-        opacity*=smoothstep(.24,.88,distance)*(1.-smoothstep(18.,28.,distance));
+        // The closer, the faster it crosses the view, and the less one sees.
+        opacity*=smoothstep(.24,.88,distance)*min(1.,.08+.15*distance)*(1.-smoothstep(18.,28.,distance));
     } else if kind<1.5 {
         // Snow has a feathered scattering edge and a small crystalline core.
         // Three crossing spokes fade continuously into a soft flake rather

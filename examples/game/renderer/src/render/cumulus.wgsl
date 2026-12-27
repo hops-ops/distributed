@@ -193,20 +193,27 @@ fn density(p:vec3<f32>,h:f32,fine:bool)->f32 {
     }
     return smoothstep(0.,.11,mass)*smoothstep(-.02,.035,low);
 }
-// Ice far above, drawn out by the wind.
+// Ice far above, drawn out into fibres. `lean` is where the wind blows there.
+fn fibres(at:vec2<f32>,lean:f32,slice:f32)->f32 {
+    let region=grain(vec3(at.yx,slice))-.5;
+    let bend=grain(vec3(at,slice+.46))-.5;
+    let curl=grain(vec3(3.*at,slice+.21))-.5;
+    // Whole numbers of cycles, as the place in them is wrapped: `lean` is a
+    // multiple of a fifth, and these are multiples of five.
+    let across=at.y+lean*at.x+.045*bend.y+.009*curl.y;
+    let streak=grain(vec3(at.x,5.*across,slice+.12))-.5;
+    let fibre=grain(vec3(2.*at.x,15.*across,slice+.33))-.5;
+    let hair=grain(vec3(4.*at.x,35.*across,slice+.71))-.5;
+    let much=smoothstep(.04,.55,region.y+.5*region.x+.4*curl.x);
+    let thread=smoothstep(-.25,.70,.70*streak.x+.60*fibre.x+.40*hair.x+.45*bend.x);
+    return much*mix(.16*much,1.,thread);
+}
+// Two heights of it, each with a wind of its own.
 fn cirrus(ray:vec3<f32>)->f32 {
     let p=ray*range(ray.y,2600.-sky.observer.x);
-    // Whole numbers of cycles, as the place in them is wrapped.
     let at=p.xz*sky.drift[5].w+sky.drift[5].xz;
-    let region=grain(vec3(at.yx,.31))-.5;
-    let bend=grain(vec3(at,.77))-.5;
-    let across=at.y+.09*bend.y;
-    let streak=grain(vec3(at.x,5.*across,.12))-.5;
-    let fibre=grain(vec3(3.*at.x,19.*across,.45))-.5;
-    let hair=grain(vec3(5.*at.x,37.*across,.83))-.5;
-    let much=smoothstep(-.02,.50,region.y+.5*region.x+.4*bend.x);
-    let thin=smoothstep(-.36,.62,streak.x+.45*fibre.x+.30*hair.x+.4*bend.x);
-    return much*thin*thin*smoothstep(.02,.2,ray.y)*.75;
+    let clear=(1.-fibres(at,.4,.31))*(1.-.7*fibres(at+.37,-.2,.83));
+    return (1.-clear)*smoothstep(.02,.2,ray.y)*.75;
 }
 
 // Low, world-anchored shelf, turbulent updrafts and shower curtains.
