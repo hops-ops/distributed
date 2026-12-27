@@ -88,7 +88,7 @@ impl Spring {
         let axes = joint.axes.map(|a| a.map(f64::from));
         let apart: [f64; 3] = std::array::from_fn(|k| arm[0][k] - arm[1][k]);
         let far = |way: [f64; 3]| (0..3).map(|k| apart[k] * way[k]).sum::<f64>();
-        let long = far(axes[0]).abs().max(0.02);
+        let long = far(axes[0]).abs().max(0.02) / f64::from(joint.bond.stiff);
         let area = f64::from(joint.area);
         let [twist, u, v] = joint.moment.map(f64::from);
         // Across the joint and along it.

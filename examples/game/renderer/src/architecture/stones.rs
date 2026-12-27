@@ -105,6 +105,9 @@ const BAY: f32 = 3.;
 /// Which lattice, and which part of it. What is dressed has none, but has a
 /// height.
 pub(crate) type Place = (u16, i32, i32, i32);
+const DRESSED: u16 = u16::MAX;
+/// Glass is dressed too, but drawn after all that one sees through it.
+pub(crate) const CLEAR: u16 = u16::MAX - 1;
 
 /// The part that a piece is drawn in.
 pub(crate) fn part_of(plan: &Plan, seat: &Seat) -> Place {
@@ -114,7 +117,11 @@ pub(crate) fn part_of(plan: &Plan, seat: &Seat) -> Place {
     }
     let [lo, hi] = plan.box_of(seat);
     let [x, y, z] = [0, 1, 2].map(|k| (0.5 * (lo[k] + hi[k]) / BAY).floor() as i32);
-    (u16::MAX, x, y, z)
+    let first = match seat.material {
+        Material::Glass => CLEAR,
+        _ => DRESSED,
+    };
+    (first, x, y, z)
 }
 
 /// All parts of something, with those that have only mortar in them.
@@ -647,7 +654,7 @@ impl Skin {
         let seat = |p: &Piece| p.seat(plan);
         let is_whole = |p: &Piece| p.cells.count() == seat(p).volume();
         let own = pieces.iter().filter(|p| part_of(plan, seat(p)) == place);
-        if place.0 == u16::MAX {
+        if place.0 >= CLEAR {
             let mut whole = vec![false; plan.seats.len()];
             for piece in pieces.iter().filter(|p| is_whole(p)) {
                 whole[usize::from(piece.seat)] = true;

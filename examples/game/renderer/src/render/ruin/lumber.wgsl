@@ -1,5 +1,62 @@
-// Oak, `q.x` along its grain: colour, and how high it stands. A trunk is made of
-// rings around its heart, and what one sees of a timber is a cut through them.
+// Wood. A trunk is made of rings around its heart, and what one sees of a board
+// is a cut through them: lines where it goes across them, arches where it only
+// just touches one, and arcs on its ends. A branch is a knot, and the rings go
+// around it.
+struct Grain {
+    // 1 in the dark wood of late summer.
+    late:f32,
+    // 1 in a knot, and how far from its middle, in parts of its size.
+    knot:f32,
+    core:f32,
+    // Around the knot the wood is darker.
+    halo:f32,
+    // Fibres, fine and coarse, and slow changes along the board.
+    fibre:vec3<f32>,
+    streak:vec3<f32>,
+};
+// `q.x` runs along the grain. `heart` is where the middle of the trunk was, and
+// `years` how many rings there are to a metre.
+fn grain(c:Cut,q:vec3<f32>,heart:vec2<f32>,years:f32)->Grain{
+    var g:Grain;
+    let sway=grains(vec3(q.x*.55+c.tone*40.,c.tone*17.,3.),1.)-.5;
+    let pith=q.yz-heart-vec2(.050,.034)*sway.xy;
+    var r=length(pith)+.008*q.x*(c.tone-.5);
+    let wide=grains(vec3(c.own.x*.22,c.own.yz),.034);
+    r+=.0060*(wide.x-.5);
+    // The one branch that may have grown out of this stretch of the trunk.
+    let i=floor(q.x/.58+c.tone*9.);
+    let k=roll(vec3(i,c.tone*997.,7.));
+    let size=.005+.011*k.y*k.y+.002*wide.y;
+    let through=vec2((k.z-.5)*.13,0.);
+    let out=normalize(vec3(.30,through-heart));
+    let at=vec3(q.x-(i+.3+.4*k.y-c.tone*9.)*.58+.30*length(through-heart),q.yz-heart);
+    // Joiners and floorers leave out the boards with knots.
+    let far=select(9.,length(at-out*dot(at,out))/size,k.x<select(.40,.07,c.paint>3));
+    r+=1.5*size*exp(-.22*far*far);
+    g.knot=1.-smoothstep(.92,1.06,far);
+    g.core=far;
+    g.halo=exp(-.30*far*far)*(1.-g.knot);
+    // How fast the rings go by on this face.
+    let away=max(length(pith),1.e-4);
+    let lean=select(select(1.,abs(pith.x)/away,c.face==2),abs(pith.y)/away,c.face==1);
+    let blur=c.pixel*years*max(lean,.12);
+    let year=r*years;
+    let ring=fract(year);
+    let strong=.55+.45*roll(vec3(floor(year),c.tone*31.,5.)).x;
+    let sharp=max(.07,.8*blur);
+    g.late=mix(.36,smoothstep(.22,.88,ring)*(1.-smoothstep(1.-sharp,1.,ring))*strong,1.-smoothstep(.30,.75,blur));
+    g.fibre=detail(c,vec3(c.own.x*.030,c.own.yz),.0014);
+    g.streak=grains(vec3(c.own.x*.045,c.own.yz),.0065);
+    return g;
+}
+fn heartwood(tone:f32,far:f32)->vec2<f32>{return (vec2(fract(tone*31.7),fract(tone*17.3))-.5)*far;}
+// A saw leaves an edge that hurts, so a planer takes it off (m).
+fn eased(c:Cut,r:f32)->f32{
+    let e=clamp(1.-c.edge/r,0.,1.);
+    return -r*(1.-sqrt(1.-.94*e*e))*fine(c,1.6*r);
+}
+// Oak, for old timbers as well: `q.x` along its grain. Colour, and how high it
+// stands.
 fn oak(q:vec3<f32>,tone:f32,fresh:f32,away:f32)->vec4<f32>{
     let near=1.-smoothstep(2.5,7.,away);
     let mid=1.-smoothstep(9.,26.,away);
@@ -26,35 +83,197 @@ fn oak(q:vec3<f32>,tone:f32,fresh:f32,away:f32)->vec4<f32>{
     let relief=(.0022*late+.0016*fibre)*near-.007*check*mid+.010*fresh*stone_noise(vec3(q.x*.12,q.yz),2400.)*mid;
     return vec4(color,relief);
 }
-// Sawn pine and plywood, and oak that was sawn. `q.x` runs along the grain.
+// Pine as it comes from the mill: pale where it grew in spring, orange where it
+// grew in late summer.
+fn pine(c:Cut,g:Grain)->vec4<f32>{
+    let kind=fract(c.tone*5.3);
+    var early=mix(vec3(.610,.475,.300),vec3(.580,.400,.262),kind*kind);
+    early*=.90+.16*fract(c.tone*11.9);
+    let late=mix(vec3(.450,.275,.130),vec3(.410,.220,.118),kind);
+    var color=mix(early,late,.78*g.late);
+    color*=1.+.16*(g.streak.x-.5)+.13*(g.fibre.x-.5);
+    // Resin that ran along some fibres.
+    color=mix(color,vec3(.470,.235,.080),.30*smoothstep(.72,.86,g.streak.y));
+    color=mix(color,vec3(.500,.240,.085),.55*g.halo);
+    var relief=(.00022*g.late+.00018*g.fibre.y)*fine(c,.004);
+    // A branch has rings of its own, and dead bark around it.
+    let rings=.5+.5*sin(g.core*19.+3.*g.streak.z);
+    var knot=mix(vec3(.330,.150,.055),vec3(.200,.080,.030),rings);
+    knot=mix(knot,vec3(.110,.055,.028),smoothstep(.70,.98,g.core)*step(.35,fract(c.tone*7.7)));
+    knot*=1.-.6*(1.-smoothstep(.0,.22,g.core));
+    color=mix(color,knot,g.knot);
+    relief+=.0005*g.knot*fine(c,.01);
+    if c.face==0 {
+        // Its end: the saw tore the fibres, and it split where it dried.
+        let turn=atan2(c.q.z-.5,c.q.y+.3);
+        let split=smoothstep(.80,.88,grains(vec3(turn*9.,c.tone*30.,length(c.q.yz)*4.),.35).x)*fine(c,.003);
+        color*=.86-.50*split;
+        relief+=.0005*g.streak.x-.002*split;
+    }
+    return vec4(color,relief);
+}
+// The letters of two grade stamps, three dots wide and five high, a bit to a dot
+// from the top left on: "S-P-F 2" over "S-DRY T" for a stud, and "APA CDX" over
+// "19/32" for a sheet.
+const LETTERS=array<u32,28>(31183u,448u,5103u,448u,4815u,0u,29671u,31183u,448u,15211u,23279u,9389u,0u,9367u,
+    23530u,5103u,23530u,0u,25166u,15211u,23213u,0u,29850u,31215u,4772u,31207u,29671u,0u);
+fn stamp(at:vec2<f32>,cell:f32,sheet:bool)->f32{
+    let p=at/cell;
+    let i=floor(p/vec2(4.,7.));
+    let w=floor(p-i*vec2(4.,7.));
+    if i.x<0. || i.x>6. || i.y<0. || i.y>1. || w.x>2. || w.y>4. {return 0.;}
+    let which=u32(i.x+7.*i.y)+select(0u,14u,sheet);
+    return f32((LETTERS[which]>>u32(w.x+3.*w.y))&1u);
+}
+// What carpenters and mills leave on a board that nobody will see.
+fn marks(c:Cut,sheet:bool)->f32{
+    if c.face!=2 || c.half.x<.4 {return 0.;}
+    let r=roll(vec3(c.tone*991.,3.,c.tone*313.));
+    let worn=.35+.65*smoothstep(.35,.6,stone_noise(c.own,9000.));
+    // It reads the right way round on every face.
+    let way=vec2(sign(determinant(frame)),-1.)*sign(r.y-.5);
+    let print=stamp((c.on-vec2((r.x-.5)*c.half.x,-.018))*way,select(.0024,.0046,sheet),sheet)*step(.35,r.z)*fine(c,.004);
+    let line=(1.-smoothstep(.0004,.0004+c.pixel,abs(c.on.x-(r.y-.5)*1.4*c.half.x-.02*c.on.y)))*fine(c,.0016);
+    return max(.62*print*worn,.45*line*worn);
+}
+// Heads of nails in rows `gap` apart, from the ends on: how much of one, and
+// how far below one (m), or a lot.
+fn nails(c:Cut,gap:f32,high:f32,size:f32)->vec2<f32>{
+    let x=c.on.x+c.half.x-.022;
+    let last=2.*c.half.x-.044;
+    let to=min(abs(x-gap*round(x/gap)),abs(x-last));
+    let up=c.low-high;
+    let head=1.-smoothstep(size-.5*c.pixel,size+.5*c.pixel+.0004,length(vec2(to,up)));
+    let run=(1.-smoothstep(.002,.005,to))*step(up,0.);
+    return vec2(head*fine(c,1.6*size),run*exp(up*9.)*fine(c,.008));
+}
+// A coat of paint on a board. Rain and hands wear it off where it stands out.
+fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
+    var coat=vec3(.755,.745,.700);
+    if c.paint==2 {coat=mix(vec3(.275,.055,.046),vec3(.345,.076,.063),fract(c.tone*5.3));}
+    if c.paint==3 {coat=vec3(.082,.128,.168);}
+    let out=1.-c.inside;
+    let brush=detail(c,vec3(c.own.x*.02,c.own.yz),.0026);
+    let blot=grains(vec3(c.own.x*.35,c.own.yz),.090);
+    // Sun and rain take the colour out of it, and soot settles.
+    var color=coat*(.93+.14*brush.x)*(1.+.22*(blot.x-.5));
+    color=mix(color,color*.80+vec3(.045),out*.55*smoothstep(.45,.80,blot.y));
+    color*=1.-.10*g.late*fine(c,.005);
+    let rim=1.-smoothstep(.001,.007,c.edge);
+    let foot=exp(-max(c.low,0.)/.010);
+    let flake=grains(vec3(c.own.x*.25,c.own.yz),.011);
+    // It comes off where a board has stayed wet, not everywhere.
+    let weak=smoothstep(.50,.78,grains(c.own*vec3(.5,1.,1.),.30).y)*out;
+    let thin=.27*flake.x+.17*flake.y+.33*blot.z+.13*g.fibre.x+.10*g.late+out*.16*foot+.05*rim+.12*weak-.012;
+    let bare=smoothstep(.735,.760,thin)*fine(c,.03);
+    // Bare wood outside turns grey.
+    let grey=vec3(.370,.335,.285)*(.72+.56*g.fibre.x)*(1.-.30*g.late);
+    color=mix(color,mix(wood.rgb*.85,grey,.80*out),bare);
+    var relief=.00016*brush.y*fine(c,.003)+.4*wood.a-.0004*bare*fine(c,.01);
+    if out>.5 {
+        color*=1.-.22*foot;
+        // Rain throws earth up at the foot of a wall.
+        color=mix(color,vec3(.105,.090,.062),.55*exp(-c.high/.16)*(.4+.8*blot.x));
+        if c.paint==2 && c.face==2 {
+            // The lap above keeps the light off, and dirt gathers below it.
+            color*=1.-.20*smoothstep(.070,.110,c.low)-.55*smoothstep(.094,.112,c.low);
+            let nail=nails(c,.4064,.028,.0036);
+            color=mix(color,color*.72,nail.x);
+            relief+=.0007*nail.x;
+            color=mix(color,vec3(.120,.040,.018),.35*nail.y*step(.4,roll(vec3(floor(c.on.x*2.46),c.tone*99.,1.)).x));
+        }
+    }
+    return Finish(color,relief,vec3(0.),mix(mix(.34,.60,out*(.4+blot.y)),.80,bare),0.);
+}
+// Sawn lumber, plywood and squared oak.
 fn lumber(c:Cut,kind:i32)->Finish{
     if kind==2 {
         let wood=oak(c.own,c.tone,c.fresh,c.away);
         let seam=joint(c,.0015);
         return Finish(wood.rgb*(1.-.5*seam),wood.a-.002*seam,vec3(0.),.80,0.);
     }
-    let q=c.own;
-    let near=fine(c,.012);
-    let sway=vec2(stone_noise(vec3(q.x*.35,c.tone*40.,3.),60.),stone_noise(vec3(q.x*.35,9.,c.tone*40.),60.))-.5;
-    let heart=vec2(fract(c.tone*31.7)-.5,fract(c.tone*17.3)-.5)*.22;
-    var r=length(c.q.yz-heart-.04*sway);
-    if kind==9 {r=.4*q.y+.10*stone_noise(vec3(q.x*.25,q.y,3.),130.);}
-    let ring=fract(r*select(150.,70.,kind==9));
-    let late=smoothstep(.40,.92,ring)*(1.-smoothstep(.92,1.,ring));
-    let fibre=stone_noise(vec3(q.x*.03,q.yz),5200.);
-    var color=mix(vec3(.640,.450,.255),vec3(.720,.545,.335),fract(c.tone*5.3));
-    if kind==9 {color=mix(vec3(.560,.390,.215),vec3(.640,.470,.280),fract(c.tone*5.3));}
-    color*=1.-.26*late*near;
-    color*=.90+.16*fibre*near;
-    let knot=stone_noise(vec3(q.x*.5,q.yz)+c.tone*9.,300.);
-    color=mix(color,vec3(.300,.150,.070),.8*smoothstep(.84,.90,knot));
-    // The plies along its edges.
-    if kind==9 && c.face!=2 {color*=mix(1.,.62,step(.5,fract(c.q.z/.0052))*fine(c,.005));}
-    let seam=joint(c,.0012);
-    color*=1.-.55*seam;
-    color=mix(color,vec3(.760,.590,.370)*(.80+.34*fibre),.8*c.fresh);
-    // Outside it turns grey.
-    color=mix(color,vec3(.420,.390,.350)*(.8+.3*fibre),.45*(1.-c.inside)*(1.-c.fresh));
-    let relief=(.0006*late+.0005*fibre)*near-.002*seam+.008*c.fresh*stone_noise(vec3(q.x*.12,q.yz),2400.);
-    return Finish(color,relief,vec3(0.),.74,0.);
+    var look:Finish;
+    let g=grain(c,c.q,heartwood(c.tone,.20),select(240.,190.,c.paint==4));
+    var wood=pine(c,g);
+    if kind==9 {wood=veneer(c,g);}
+    look=Finish(wood.rgb,wood.a,vec3(0.),.72,0.);
+    switch c.paint {
+        case 0: {
+            look.color*=1.-.85*marks(c,kind==9);
+            if kind==9 && c.face==2 {
+                let nail=nails(c,.1524,.010,.0035);
+                look.color=mix(look.color,vec3(.20,.19,.18),.8*nail.x);
+            }
+        }
+        case 1,2,3: {look=painted(c,wood,g);}
+        case 4: {
+            // Oiled, and walked on.
+            let k=fract(c.tone*5.3);
+            var board=mix(vec3(.385,.215,.102),vec3(.600,.385,.200),k);
+            board*=.90+.20*fract(c.tone*23.7);
+            board*=mix(1.,.62,.80*g.late)*(1.+.30*(g.streak.x-.5)+.22*(g.fibre.x-.5));
+            board=mix(board,board*vec3(.42,.34,.28)*(.8+.5*fract(g.core*3.)),g.knot);
+            let worn=smoothstep(.45,.75,g.streak.z);
+            let scratch=smoothstep(.80,.86,grains(vec3(c.own.x*.10+c.own.y*.02,c.own.yz),.0016).z)*fine(c,.002);
+            board=mix(board,board*1.10+.012,.5*worn+.5*scratch);
+            look=Finish(board,.4*wood.a-.00005*scratch,vec3(0.),.20+.16*worn+.05*g.fibre.x,0.);
+        }
+        default: {
+            // Stained like cherry, and waxed.
+            var board=mix(vec3(.265,.092,.036),vec3(.345,.140,.060),fract(c.tone*5.3));
+            board*=mix(1.10,.68,.85*g.late)*(1.+.40*(g.streak.x-.5)+.30*(g.fibre.x-.5));
+            board=mix(board,board*.35,g.knot);
+            let worn=(1.-smoothstep(.0008,.0045,c.edge+.004*(g.streak.y-.4)))*fine(c,.004);
+            board=mix(board,vec3(.420,.230,.120),.50*worn);
+            look=Finish(board,.3*wood.a,vec3(0.),.18+.14*g.streak.z+.2*worn,0.);
+        }
+    }
+    // Boards never meet without a line of shade.
+    let seam=joint(c,select(.0007,.0012,c.paint==4));
+    look.color*=1.-select(.45,.65,c.paint==4)*seam;
+    look.relief+=eased(c,select(.0026,.0012,kind==9 || c.paint==4));
+    // Where it broke the fibres stand out, pale and of many lengths.
+    if c.fresh>.01 {
+        let torn=grains(vec3(c.own.x*.07,c.own.yz),.0052);
+        let pale=mix(vec3(.420,.255,.120),vec3(.760,.590,.385),smoothstep(.15,.85,torn.x))*(.88+.24*g.fibre.x);
+        look.color=mix(look.color,pale,.92*c.fresh);
+        look.relief+=.0055*c.fresh*torn.x*fine(c,.012);
+        look.rough=mix(look.rough,.88,c.fresh);
+    }
+    return look;
+}
+// Plywood: a sheet peeled off a turning trunk follows one ring for long, so its
+// grain wanders in wide flames. On an edge one sees the sheets that cross.
+fn veneer(c:Cut,g:Grain)->vec4<f32>{
+    let k=fract(c.tone*5.3);
+    if c.face!=2 && c.fresh<.5 {
+        let ply=c.q.z/.0024+.5;
+        let across=step(.5,fract(.5*floor(ply)));
+        let glue=1.-smoothstep(.0,.16,min(fract(ply),1.-fract(ply)));
+        var edge=mix(vec3(.600,.420,.240),vec3(.330,.200,.105),across)*(.80+.40*g.fibre.x);
+        edge*=1.-.55*glue;
+        return vec4(mix(vec3(.440,.295,.160),edge,fine(c,.0030)),.0003*g.fibre.y*across*fine(c,.003));
+    }
+    let slow=grains(vec3(c.own.x*.24,c.own.y,c.tone*9.),.15);
+    let mid=grains(vec3(c.own.x*.16,c.own.y,c.tone*9.+3.),.040);
+    let year=slow.x*12.+mid.x*1.6+4.*c.q.y;
+    let ring=fract(year);
+    let late=smoothstep(.10,.90,ring)*(1.-smoothstep(.90,1.,ring))*(.5+.5*roll(vec3(floor(year),k*31.,2.)).x);
+    var color=mix(vec3(.640,.440,.245),vec3(.690,.515,.320),k);
+    color=mix(color,vec3(.450,.245,.110),.55*late);
+    color*=1.+.18*(g.streak.x-.5)+.20*(g.fibre.x-.5);
+    color*=.94+.12*slow.y;
+    // Lathe checks: short splits along the grain.
+    let check=smoothstep(.80,.90,grains(vec3(c.own.x*.06,c.own.yz),.0022).y)*fine(c,.0014);
+    color*=1.-.30*check;
+    // Where a knot fell out, the mill set a boat of sound wood in.
+    let cell=floor(c.own.xy/vec2(.62,.41));
+    let r=roll(vec3(cell,c.tone*77.));
+    let to=(c.own.xy/vec2(.62,.41)-cell-.25-.5*r.xy)*vec2(.62,.41);
+    let boat=abs(to.y)-.021*(1.-pow(min(abs(to.x)/.052,1.),2.));
+    if r.z<.42 {
+        color=mix(color,vec3(.660,.480,.290)*(.86+.28*g.fibre.y),1.-smoothstep(-.0005,.0005+c.pixel,boat));
+        color*=1.-.55*(1.-smoothstep(.0004,.0010+c.pixel,abs(boat)))*step(abs(to.x),.053)*fine(c,.004);
+    }
+    return vec4(color,(.00025*late+.0002*g.fibre.y)*fine(c,.004)-.0004*check);
 }

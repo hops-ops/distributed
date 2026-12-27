@@ -59,7 +59,7 @@ pub(super) struct Environment {
     pub wood: wood::Wood,
     pub temple: temple::Temple,
     pub grotto: grotto::Grotto,
-    pub stones: Arc<Material>,
+    pub stones: ruin::Looks,
     pub dust: ruin::Dust,
     /// Whether the hero is down in the temple, out of the weather.
     pub below: bool,
@@ -376,7 +376,7 @@ impl Environment {
             wood: wood::Wood::new(gpu, &field).await?,
             temple: temple::Temple::new(gpu, &field).await?,
             grotto: grotto::Grotto::new(gpu, &field).await?,
-            stones: ruin::material(gpu, &field).await?,
+            stones: ruin::looks(gpu, &field, &clouds.atlas, &relief).await?,
             dust: ruin::Dust::new(gpu, &field).await?,
             below: false,
             vista: vista::Vista::new(gpu, &field).await?,

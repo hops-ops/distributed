@@ -217,6 +217,11 @@ impl Seat {
         [self.at, std::array::from_fn(|k| self.at[k] + self.size[k])]
     }
 
+    /// Whether it was laid by eye, like what [`Seat::rough`] makes.
+    pub(super) fn is_rough(&self) -> bool {
+        self.cell().iter().all(|v| (v - CELL).abs() < 1e-4)
+    }
+
     /// One voxel thin.
     pub fn is_board(&self) -> bool {
         self.grid.contains(&1)

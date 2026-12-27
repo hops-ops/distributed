@@ -1,20 +1,110 @@
-// What is on and in the walls of a house: plasterboard and glass wool.
+// What is on and in the walls of a house, plasterboard and glass wool, and the
+// sheep's wool on its floor.
 fn lining(c:Cut,kind:i32)->Finish{
+    if kind==11 && c.paint>0 {return woven(c);}
+    if kind==11 {return wool(c);}
     let q=c.own;
-    if kind==11 {
-        let fluff=stone_noise(q,900.);
-        let hair=stone_noise(vec3(q.x*.3,q.yz),3800.);
-        let color=mix(vec3(.780,.440,.480),vec3(.900,.640,.640),.6*fluff+.4*hair);
-        return Finish(color*(.75+.35*fluff),.022*fluff+.004*hair,vec3(0.),1.,0.);
+    let slow=grains(q,.45);
+    var fuzz=vec3(.5);
+    var look:Finish;
+    if c.paint>0 && c.inside>.5 {
+        // Paint from a roller: it stands in small round lumps.
+        let nap=detail(c,q,.0046);
+        look.color=select(vec3(.375,.440,.325),vec3(.770,.735,.650),c.paint==1);
+        look.color*=.975+.05*slow.x+.035*(nap.x-.5);
+        // Shoes, chairs and hands.
+        if c.high<1.4 {
+            let scuff=smoothstep(.66,.80,grains(q,.075).x)*(1.-smoothstep(.55,.95,c.high));
+            look.color*=1.-.07*scuff;
+        }
+        look.relief=.00028*nap.x*nap.y*2.;
+        look.rough=.66;
+    } else {
+        fuzz=detail(c,q,.0019);
+        look=Finish(vec3(.770,.735,.650)*(.97+.05*slow.x+.03*(fuzz.x-.5)),.00005*fuzz.y,vec3(0.),.90,0.);
     }
-    let paper=stone_noise(q,3000.);
-    var color=vec3(.780,.765,.730)*(.97+.05*paper);
-    // Tape and filler over the joints.
-    let tape=1.-smoothstep(.055,.075,c.edge);
-    color=mix(color,vec3(.830,.820,.790),.5*tape);
-    // Bare gypsum with torn paper at its rim.
-    let chalk=stone_noise(q,1700.);
-    color=mix(color,vec3(.860,.850,.830)*(.86+.18*chalk),c.fresh);
-    let relief=.0002*paper+c.fresh*(.006*chalk+.004*stone_noise(q,600.));
-    return Finish(color,relief,vec3(0.),mix(.88,.98,c.fresh),0.);
+    if c.paint>0 && c.inside<=.5 {
+        // The paper on its back is made of old ones.
+        look.color=vec3(.420,.360,.280)*(.94+.12*fuzz.x+.08*(slow.y-.5));
+    } else if c.paint==0 && c.face==2 {
+        // Filler over the tape on its joints and over the screws, drawn out
+        // thin with a broad knife and sanded.
+        let drawn=grains(vec3(q.x*.30,q.yz),.022);
+        let tape=1.-smoothstep(.048,.080,c.edge+.020*(drawn.x-.5));
+        let steps=max(round(2.*c.half/vec2(.300,.400)),vec2(1.));
+        let gap=2.*c.half/steps;
+        let at=c.on+c.half;
+        let k=round(at/gap);
+        let r=roll(vec3(k,c.tone*97.));
+        let to=(at-k*gap+.014*(r.xy-.5))*mix(vec2(.80,1.1),vec2(1.1,.80),step(.5,r.z));
+        let dab=1.-smoothstep(.016,.031,length(to)+.010*(drawn.y-.5));
+        let inner=step(.5,min(k.x,steps.x-k.x))*step(.5,min(k.y,steps.y-k.y));
+        let filler=max(tape*(.72+.28*drawn.z),dab*inner);
+        look.color=mix(look.color,vec3(.815,.805,.780)*(.97+.05*drawn.y),.85*filler);
+        look.relief+=(.0006*filler+.00012*filler*drawn.z)*fine(c,.012);
+        look.rough=mix(.90,.82,filler);
+    }
+    if c.face<2 {
+        // The paper is folded over its long sides, and the short ones are cut.
+        look.color=mix(look.color,vec3(.700,.695,.680)*(.86+.24*fuzz.x),select(.25,.95,c.face==0));
+    }
+    if c.fresh<=.01 {return look;}
+    // Within it is gypsum. The paper tears farther than that breaks.
+    let chalk=grains(q,.011);
+    let torn=smoothstep(.10,.30,c.fresh+.18*(chalk.z-.5))*(1.-smoothstep(.45,.75,c.fresh));
+    var gypsum=vec3(.690,.685,.670)*(.82+.30*chalk.x);
+    gypsum*=1.-.35*smoothstep(.62,.80,chalk.y);
+    look.color=mix(look.color,gypsum,smoothstep(.30,.62,c.fresh));
+    look.color=mix(look.color,vec3(.470,.400,.310)*(.80+.40*fuzz.z),.75*torn);
+    look.relief+=c.fresh*(.0075*chalk.x+.0012*fuzz.x)*fine(c,.012);
+    look.rough=mix(look.rough,.97,c.fresh);
+    return look;
+}
+// Threads of glass that were blown on a belt in layers, and hold air. They lie in
+// long soft waves. Light goes far into it, so it has no hard shadows.
+fn wool(c:Cut)->Finish{
+    let q=c.own;
+    let slow=grains(q,.11);
+    let p=q+.040*(slow-.5);
+    let wave=grains(p*vec3(.34,1.,1.),.030);
+    let fold=grains(p*vec3(.40,1.,1.)+.016*(wave.yzx-.5),.0095);
+    let fluff=detail(c,p*vec3(.60,1.,1.)+.006*(fold.zxy-.5),.0034);
+    let hair=detail(c,p*vec3(.06,1.,1.)+.006*(fold-.5),.0014);
+    let across=detail(c,p.yxz*vec3(.07,1.,1.)+.02*(wave-.5),.0015);
+    // Loose threads stand out at its rim.
+    let ragged=.0045*wave.y+.0060*hair.x*across.y*2.;
+    if c.edge<ragged*fine(c,.004) {discard;}
+    let high=.36*wave.x+.26*fold.x+.20*fluff.x+.10*hair.x+.08*across.x;
+    var color=mix(vec3(.720,.360,.365),vec3(.900,.600,.560),smoothstep(.24,.72,high));
+    // Threads that came loose are nearly white, and the binder is brown.
+    color=mix(color,vec3(.900,.740,.690),.45*smoothstep(.58,.80,.4*hair.y+.3*across.z+.3*fluff.y));
+    color=mix(color,vec3(.680,.430,.300),.16*smoothstep(.60,.80,slow.y));
+    // One sees its layers from the side.
+    if c.face!=2 {
+        let layer=grains(vec3(q.xy*.12,q.z+.010*slow.x),.0060);
+        color*=.62+.66*layer.x;
+    }
+    let relief=.0046*wave.x+.0020*fold.x+.0007*fluff.x+.0004*(hair.x+across.x);
+    return Finish(color,relief*mix(.4,1.,fine(c,.01)),vec3(0.),1.,0.);
+}
+// A flat rug: each thread goes over one and under the next, and the rows are
+// beaten close together.
+fn woven(c:Cut)->Finish{
+    let q=c.own;
+    let slow=grains(q*vec3(.35,1.,1.),.060);
+    let bent=.0012*(grains(q,.022).xy-.5);
+    let at=(q.xy+bent)/vec2(.0062,.0034);
+    let row=floor(at.y);
+    let over=sin(3.14159*(at.x+row));
+    let round_=sqrt(max(1.-pow(2.*fract(at.y)-1.,2.),0.));
+    let near=fine(c,.0034);
+    let high=round_*(.55+.45*over*over);
+    let hair=detail(c,q*vec3(.3,1.,1.),.0008);
+    var color=select(select(vec3(.060,.088,.165),vec3(.640,.560,.425),c.paint==2),vec3(.335,.058,.044),c.paint==1);
+    // No two hanks took the dye alike.
+    color*=.86+.20*roll(vec3(row,c.tone*91.,1.)).x*near+.22*slow.x;
+    color*=mix(.82,.50+.55*high,near)*(.90+.20*hair.x);
+    // Where people walk it is rubbed pale and dusty.
+    color=mix(color,color*.75+vec3(.050,.045,.038),.6*smoothstep(.45,.75,slow.y));
+    return Finish(color,(.0009*high+.0002*hair.y)*near,vec3(0.),.97,0.);
 }

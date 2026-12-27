@@ -37,6 +37,8 @@ struct Cut {
     place:vec3<f32>,
     // Its height in the building, for what was laid down level (m).
     level:f32,
+    // And over the lower edge of this face, if it has one (m).
+    low:f32,
 };
 struct Finish {
     color:vec3<f32>,
@@ -125,7 +127,7 @@ fn finish(c:Cut,material:i32)->Finish{
         case 5,6: {return brick(c,material);}
         case 10,11: {return lining(c,material);}
         case 13,14,15: {return roofing(c,material);}
-        default: {return glazing(c,material);}
+        default: {return iron(c);}
     }
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
@@ -152,12 +154,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let turn=select(-1.,1.,dot(dx,r)>0.);
     let ox=dpdx(on); let oy=dpdy(on);
     frame=mat3x3(normalize(turn*(r*ox.x+t*oy.x)+vec3(1.e-12)),normalize(turn*(r*ox.y+t*oy.y)+vec3(0.,1.e-12,0.)),out);
-    // Whoever is in the house sees its room, and not only a hole in its roof.
-    let hero=indoors(vec3(climate.wonder.z,climate.house[1].x-1.,climate.wonder.w));
-    let room=hero*(1.-smoothstep(2.7,3.4,length(v.xy)))*smoothstep(.2,1.1,climate.edge.z+v.z)*step(.25,climate.edge.z);
-    // What one stands on stays.
-    let floor=indoors(s.position)*(1.-smoothstep(.02,.10,s.position.y-climate.house[1].z));
-    if dither<max(room,sight_mask(vec2(0.),0.,v))*(1.-step(.01,floor)) {discard;}
+    let climbs=uphill(on,s.color.g);
+    if dither<opened(s) {discard;}
 
     let tone=s.color.r; let up=max(s.color.b,0.);
     let inside=1.-smoothstep(-.6,0.,s.color.b);
@@ -174,11 +172,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // On a rough piece a corner carries how near an edge it is.
     let gap=select(vec2(.07-.14*s.color.g),s.uv2-abs(on),dressed);
     let level=select(s.uv.y,s.color.g,dressed);
-    let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,s.position,level);
+    let steep=length(climbs);
+    let low=select((dot(on,climbs)+dot(s.uv2,abs(climbs)))/max(steep,.1),50.,steep<.1);
+    let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,s.position,level,low);
     if dressed {
         let material=code%32;
         look=finish(cut,material);
-        bed=select(.35,1.,material==0||material==1||material==3||material==5||material==6);
+        // No cushions grow on boards, and roofs have moss of their own.
+        bed=select(select(.35,0.,material>=8),1.,material==0||material==1||material==3||material==5||material==6);
     } else {
         look=rubble(cut,code);
         bed=select(1.,.8,code==3);
@@ -202,7 +203,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let n=normalize(out+(u.view*vec4(look.tilt,0.)).xyz);
     let lean=turn*(dpdxFine(relief)*r+dpdyFine(relief)*t)/max(abs(dot(dx,r)),1.e-12);
     face=normalize(n-lean*min(1.,1.6/max(length(lean),1.e-6)));
-    let snow=settled.x*smoothstep(.35,.80,outward.y+.12*grit);
+    // It hangs over the thin lower edges of shingles and slates.
+    let lip=select(0.,1.-smoothstep(.004,.008,dot(s.uv2,abs(climbs))),dressed && outward.y>-.8);
+    let snow=settled.x*smoothstep(.35,.80,outward.y+.12*grit+1.4*lip);
     rough=mix(rough,.80,snow);
     return vec4(mix(color,vec3(.79,.87,.95),.94*snow),1.);
 }
@@ -225,12 +228,7 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let day=.06+.94*climate.sun.w;
     let sky=mix(climate.haze.rgb,vec3(.20,.34,.62)*day,smoothstep(0.,.6,ray.y));
     let around=mix(vec3(.10,.11,.06)*day,sky,smoothstep(-.05,.10,ray.y));
-    // Where the ray meets the walls of the house.
-    let walls=mix(climate.house[0].xy,climate.house[0].zw,step(vec2(0.),ray.xz))-s.position.xz;
-    let far=walls/select(ray.xz,vec2(1.e-4),abs(ray.xz)<vec2(1.e-4));
-    let high=s.position.y+ray.y*min(far.x,far.y)-climate.house[1].z;
-    let window=smoothstep(.7,1.1,high)*(1.-smoothstep(1.9,2.3,high));
-    let room=vec3(.11,.095,.075)*day+.55*window*climate.haze.rgb;
+    let room=hall(s.position,ray,day);
     return much*mix(around,room,indoors(s.position));
 }
 // Where water runs down a wall, soot sticks: few streaks, none like the next.
