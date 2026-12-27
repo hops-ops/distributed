@@ -327,8 +327,9 @@ fn a_cottage_carries_itself() {
 
 #[test]
 fn a_roof_falls_when_nothing_carries_it() {
-    let of = |plan: &Plan, all: &Cluster, frame| {
-        let on = |p: &&Piece| plan.seats[usize::from(p.seat)].frame == frame;
+    let of = |plan: &Plan, all: &Cluster| {
+        let on =
+            |p: &&Piece| (1..cottage::LATTICES).contains(&plan.seats[usize::from(p.seat)].frame);
         all.pieces.iter().filter(on).count()
     };
     for plan in cottages().take(8) {
@@ -337,9 +338,9 @@ fn a_roof_falls_when_nothing_carries_it() {
             let on = plan.frames[0];
             cut(&plan, &mut all, |c| out(on.find(c)));
             let fell = fall(&plan, &mut all);
-            (fell, of(&plan, &all, 1))
+            (fell, of(&plan, &all))
         };
-        let roof = of(&plan, &plan.built(), 1);
+        let roof = of(&plan, &plan.built());
         let door = without(|[x, y, z]| y > 3.9 && z < 2. && (1.6..2.6).contains(&x));
         assert!(door.0 < 6 && door.1 == roof, "a doorway stands: {door:?}");
         let walls = without(|[_, y, z]| !(0.4..3.9).contains(&y) && z < 2.7);
@@ -559,6 +560,9 @@ fn every_building_fits_and_stands() {
                 "{what:?}: {seat:?}"
             );
         }
+        // What one mesh of flames can draw.
+        let fires = plan.fires(&plan.seats).len();
+        assert!(fires <= 16, "{what:?}: {fires} fires");
         let mut all = plan.built();
         let (pieces, joints) = (all.pieces.len(), all.joints.len());
         let built = begin.elapsed();

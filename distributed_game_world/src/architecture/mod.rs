@@ -210,6 +210,9 @@ pub enum Surface {
     Paving = 9,
     /// Glazed inlays set into the paving.
     PavingInlay = 10,
+    /// Old bare boards. Their colour tells how each differs from the others,
+    /// how far its grain leans (0 upright, 1 level), and where its middle is.
+    Boards = 11,
 }
 
 #[derive(Default)]

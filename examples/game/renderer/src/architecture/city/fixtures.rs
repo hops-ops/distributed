@@ -2,9 +2,8 @@
 //! vertex for both colour and depth, including both leaves of a door.
 use super::*;
 use game_sim::mobpit::street::{Fitting, FITTINGS};
-use std::f32::consts::{FRAC_PI_4, FRAC_PI_8};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_8, TAU};
 
-const BRASS: Color = [0.91, 0.68, 0.31];
 const CREAM: Color = [0.98, 0.922, 0.801];
 const RED: Color = [0.805, 0.045, 0.024];
 
@@ -327,7 +326,7 @@ pub(crate) fn batch(
                 );
                 if near {
                     for i in 0..14 {
-                        let (u, v) = (std::f32::consts::TAU * i as f32 / 14.).sin_cos();
+                        let (u, v) = (TAU * i as f32 / 14.).sin_cos();
                         let p = |h| [x + u * r, h, z + v * r];
                         m.limb_as(p(0.081), p(0.649), [0.014; 2], INK, 4, metal);
                     }
@@ -358,76 +357,119 @@ pub(crate) fn batch(
     (m, uv)
 }
 
-/// A ledged and braced oak door for the stone cottage. The same local
-/// basis places an angled rural cottage and the market's rear yard.
+/// A ledged and braced door for the stone cottage, of boards that the weather
+/// got at. The same local basis places an angled rural cottage and the
+/// market's rear yard.
 fn cottage_leaf(m: &mut Architecture, door: crate::traffic::hinges::Opening) -> [f32; 2] {
     let start = m.positions.len();
     let [x, y, z] = door.centre;
     let [nx, ny] = door.inward;
     let width = door.half * 2. - 0.048;
     let height = door.height - 0.06;
-    let timber = Surface::Timber;
+    let old = Surface::Boards;
     let iron = Surface::Metal;
-    for i in 0..7 {
-        let centre = (i as f32 - 3.) * width / 7.;
+    // How far up the ledges are.
+    let ledges = [0.24, height * 0.5, height - 0.29];
+    // No two boards came as wide as each other, or stayed as flat.
+    let boards = [0.17, 0.23, 0.18, 0.24, 0.18];
+    let mut from = -0.5;
+    for (i, part) in boards.into_iter().enumerate() {
+        let centre = (from + 0.5 * part) * width;
+        from += part;
+        let tone = (0.13 + 0.37 * i as f32) % 1.;
+        let foot = 0.018 + 0.016 * tone;
         slab(
             m,
-            [centre, 0.025, 0.],
-            [width / 7. - 0.005, height, 0.065],
-            tint(WOOD, 0.83 + 0.043 * ((i * 3) % 5) as f32),
-            timber,
+            [centre, foot, 0.005 * (tone - 0.5)],
+            [part * width - 0.006, height - foot, 0.030],
+            [tone, 0., centre + 0.5 * width],
+            old,
+        );
+        // The smith's nails went through and were bent over inside.
+        for h in ledges {
+            for side in [-1., 1.] {
+                let at = [centre + side * 0.27 * part * width, h + 0.055 + 0.02 * side];
+                let out = |far: f32| [at[0], at[1], -far];
+                m.limb_as(out(0.012), out(0.023), [0.010, 0.005], INK, 6, iron);
+            }
+        }
+    }
+    for (i, h) in ledges.into_iter().enumerate() {
+        slab(
+            m,
+            [0., h, 0.032],
+            [width - 0.05, 0.115, 0.032],
+            [0.21 + 0.3 * i as f32, 1., 0.],
+            old,
         );
     }
-    for h in [0.29, height - 0.23] {
-        slab(
-            m,
-            [0., h, 0.053],
-            [width - 0.033, 0.111, 0.055],
-            tint(WOOD, 0.72),
-            timber,
-        );
-        slab(
-            m,
-            [-width * 0.317, h + 0.031, -0.043],
-            [width * 0.41, 0.049, 0.032],
-            INK,
-            iron,
-        );
-        for i in 0..3 {
+    // Braces rise from the hinges, so that the free side cannot sink.
+    for [low, high] in [[ledges[0], ledges[1]], [ledges[1], ledges[2]]] {
+        let ends = [[-0.40 * width, low + 0.115], [0.36 * width, high]];
+        let [a, b] = [0.016, 0.048].map(|d| {
+            let [[u0, v0], [u1, v1]] = ends;
+            [[u0, v0], [u0 + 0.12, v0], [u1 + 0.12, v1], [u1, v1]].map(|[u, v]| [u, v, d])
+        });
+        let lean = (0.76 * width).atan2(high - low - 0.115) / FRAC_PI_2;
+        let tone = [0.37 + 0.2 * low, lean, 0.];
+        m.join_as(&a, &b, tone, old);
+        m.face_as(&b, tone, old);
+    }
+    // Long straps from the hinges, with a round end.
+    for h in [ledges[0], ledges[2]] {
+        let [a, b] = [-0.50, 0.24].map(|part| part * width);
+        let up = h + 0.055;
+        for (from, to, tall) in [(a, a + 0.42 * (b - a), 0.050), (a, b, 0.036)] {
             slab(
                 m,
-                [-width * (0.43 - 0.133 * i as f32), h + 0.043, -0.064],
-                [0.026; 3],
-                BRASS,
+                [(from + to) * 0.5, up - 0.5 * tall, -0.019],
+                [to - from, tall, 0.007],
+                INK,
                 iron,
             );
         }
-    }
-    m.limb_as(
-        [-0.43 * width, 0.38, 0.049],
-        [0.42 * width, height - 0.24, 0.049],
-        [0.061; 2],
-        tint(WOOD, 0.81),
-        4,
-        timber,
-    );
-    for sign in [-1., 1.] {
-        slab(
-            m,
-            [0.38 * width, 0.881, sign * 0.04],
-            [0.083, 0.185, 0.021],
-            INK,
-            iron,
-        );
+        let disc = |d: f32| [b, up, -d];
+        m.limb_as(disc(0.015), disc(0.023), [0.034, 0.031], INK, 12, iron);
+        let pin = a - 0.012;
         m.limb_as(
-            [0.38 * width, 0.999, 0.052 * sign],
-            [0.38 * width, 0.999, 0.119 * sign],
-            [0.045; 2],
-            BRASS,
+            [pin, up - 0.05, -0.02],
+            [pin, up + 0.05, -0.02],
+            [0.013; 2],
+            INK,
             8,
             iron,
         );
     }
+    // A forged ring hangs on either side and lifts the latch.
+    let hub = [0.38 * width, 0.99];
+    for sign in [-1., 1.] {
+        let at = |u: f32, v: f32, d: f32| [hub[0] + u, hub[1] + v, sign * d];
+        m.limb_as(
+            at(0., 0., 0.012),
+            at(0., 0., 0.021),
+            [0.036, 0.033],
+            INK,
+            14,
+            iron,
+        );
+        m.limb_as(
+            at(0., 0., 0.020),
+            at(0., 0., 0.043),
+            [0.011, 0.009],
+            INK,
+            8,
+            iron,
+        );
+        let ring = |i: usize| {
+            let (s, c) = (TAU * i as f32 / 16.).sin_cos();
+            at(0.043 * s, -0.043 - 0.043 * c, 0.034)
+        };
+        for i in 0..16 {
+            m.limb_as(ring(i), ring(i + 1), [0.0062; 2], INK, 6, iron);
+        }
+    }
+    let bar = [hub[0] + 0.03, hub[1] + 0.03, 0.020];
+    slab(m, bar, [0.24, 0.028, 0.010], INK, iron);
     let point = |a: f32, b: f32| [x + a * ny + b * nx, y - a * nx + b * ny];
     for p in m.positions[start..].as_chunks_mut::<3>().0 {
         [p[0], p[2]] = point(p[0], p[2]);

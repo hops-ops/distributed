@@ -77,12 +77,29 @@ fn oak(c:Cut)->vec4<f32>{
     // Rain and sun turn it grey.
     let grey=mix(vec3(.215,.195,.170),vec3(.345,.320,.285),fract(tone*9.1));
     let worn=clamp(.34+.55*streak+.35*(fract(tone*3.9)-.5),0.,1.);
-    var color=mix(warm,grey,worn*mix(.82,.30,c.inside))*(1.-.25*c.inside);
+    var color=mix(warm,grey,mix(.55+.45*worn,.30*worn,c.inside))*(1.-.25*c.inside);
+    // What looks at the sky turns to silver in a few years. It stays wet longest at
+    // its lower end and below the next board, so it is dark there, and moss grows
+    // where the sun does not dry it.
+    let sky=smoothstep(.25,.6,c.up)*(1.-c.inside)*(1.-c.fresh);
+    var moss=0.;
+    if sky>0. {
+        let slow=grains(vec3(q.x*.35,q.yz),.16);
+        let silver=mix(vec3(.265,.258,.240),vec3(.455,.440,.408),clamp(.7*fract(tone*9.1)+.25*slow.x,0.,1.));
+        color=mix(color,silver*(.80+.30*streak),(.80+.20*slow.y)*sky);
+        let lap=exp(-max(2.*min(c.half.x,c.half.y)-c.low,0.)/.022);
+        let wet=max(lap,exp(-c.low/.040))*(1.-smoothstep(.93,.99,c.up));
+        color*=1.-(.30+.35*slow.z)*wet*sky;
+        let shade=smoothstep(-.35,.45,-(vec4(frame[2],0.)*u.view).z);
+        let tuft=grains(q,.028);
+        moss=smoothstep(.62,.80,.50*slow.y+.30*tuft.x+.34*wet+.22*shade-.10)*mix(.25,1.,shade)*sky;
+    }
     color=mix(color,vec3(.560,.385,.215)*(.82+.30*fibre),.88*c.fresh);
-    color*=1.-.30*late*mix(.25,1.,near)*mid;
+    color*=1.-.30*late*mix(.25,1.,near)*mid*(1.-.7*sky);
     color*=.80+.24*fibre+.26*streak;
     color*=1.-.72*check;
-    let relief=(.0022*late+.0016*fibre)*near-.007*check+.010*c.fresh*stone_noise(vec3(q.x*.12,q.yz),2400.)*mid;
+    color=mix(color,mix(vec3(.050,.070,.020),vec3(.150,.185,.062),fibre*streak*2.),.88*moss);
+    let relief=(.0022*late*(1.-.7*sky)+.0016*fibre)*near-.007*check+.010*c.fresh*stone_noise(vec3(q.x*.12,q.yz),2400.)*mid+.006*moss*fine(c,.02);
     return vec4(color,relief);
 }
 // Pine as it comes from the mill: pale where it grew in spring, orange where it
@@ -232,7 +249,8 @@ fn lumber(c:Cut,kind:i32)->Finish{
             // Stained like cherry and waxed, or brown and dull from age.
             let old=f32(c.paint==10);
             var board=mix(vec3(.265,.092,.036),vec3(.345,.140,.060),fract(c.tone*5.3));
-            board=mix(board,vec3(.135,.075,.050)*(.8+.5*fract(c.tone*5.3)),old);
+            let dull=mix(vec3(.330,.268,.190),vec3(.135,.075,.050),c.inside);
+            board=mix(board,dull*(.62+.70*fract(c.tone*5.3)),old);
             board*=mix(1.10,.68,.85*g.late)*(1.+.40*(g.streak.x-.5)+.30*(g.fibre.x-.5));
             board=mix(board,board*.35,g.knot);
             let worn=(1.-smoothstep(.0008,.0045,c.edge+.004*(g.streak.y-.4)))*fine(c,.004);

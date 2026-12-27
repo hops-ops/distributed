@@ -2,6 +2,12 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
     if s.uv.x>=128. {
         let finish=u32(s.uv.y/64.);
+        if finish==11u {
+            m.metalness=0.;
+            m.roughness=.86;
+            m.normal=normalize(m.normal+(u.view*vec4(carved,0.)).xyz);
+            return without_sky(s,m,.48);
+        }
         let sky=clamp(climate.sun.w,.0,1.);
         m.metalness=select(.045,.63,finish==4u);
         m.roughness=select(.76,.32,finish==4u);

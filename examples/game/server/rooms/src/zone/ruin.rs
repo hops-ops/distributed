@@ -1178,7 +1178,11 @@ mod tests {
     use distributed_game::{
         ClientId, GameInput, HostConfig, ManualClock, Role, TicketClaims, ZoneHost,
     };
-    use distributed_game_world::masonry::{cottage::cottage, wall::wall, Cells, Seat};
+    use distributed_game_world::masonry::{
+        cottage::{cottage, LATTICES},
+        wall::wall,
+        Cells, Seat,
+    };
     use std::{
         sync::Arc,
         time::{Duration, Instant},
@@ -1924,7 +1928,7 @@ mod tests {
                 let ruin = pit.ruin.as_mut().unwrap();
                 let plan = ruin.plan.clone();
                 let whole = std::mem::take(&mut ruin.standing.pieces);
-                let of_it = |p: &Piece| plan.seats[usize::from(p.seat)].frame < 2;
+                let of_it = |p: &Piece| plan.seats[usize::from(p.seat)].frame < LATTICES;
                 let (stay, gone): (Vec<_>, Vec<_>) = whole.into_iter().partition(of_it);
                 ruin.standing = Cluster::of(&plan, stay, Vec::new());
                 ruin.standing.shaken = gone.iter().map(|p| p.center(&plan)).collect();

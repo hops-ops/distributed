@@ -447,7 +447,7 @@ mod tests {
         let end = f32::from(cottage::LONG - cottage::THICK) * super::super::CELL - 0.01;
         let mut left = Vec::new();
         for s in 0..plan.seats.len() {
-            if plan.seats[s].frame > 1 {
+            if plan.seats[s].frame >= cottage::LATTICES {
                 continue;
             }
             let inner = plan.box_of(&plan.seats[s])[0][0] <= end;

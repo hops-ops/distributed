@@ -47,7 +47,8 @@ pub fn chimney(plan: &mut Plan, roll: &mut impl FnMut(i16, i16) -> i16) {
         if z < HEAD {
             // Two piers of the largest stones.
             for y in [[BREAST[0], OPEN[0]], [OPEN[1], BREAST[1]]] {
-                if odd {
+                // One stone spreads what the beam brings.
+                if odd || up[1] == HEAD {
                     lay([[near, face], y, up], of(6));
                 } else {
                     let part = near + 3;

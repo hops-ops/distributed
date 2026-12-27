@@ -931,7 +931,7 @@ pub(crate) fn finish_codes(
         .map(|surface| match surface {
             Surface::Masonry => biome.min(3),
             Surface::Rock => 4,
-            Surface::Timber => 5,
+            Surface::Timber | Surface::Boards => 5,
             Surface::Roof => 6,
             Surface::Metal => 7,
             Surface::Foliage => 8,

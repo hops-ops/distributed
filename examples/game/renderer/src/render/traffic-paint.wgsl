@@ -48,6 +48,47 @@ fn worn_paint(p:vec3<f32>,base:vec3<f32>,wear:f32)->vec3<f32> {
     let scuff=mix(base,vec3(.155,.143,.137),.56*chipped);
     return mix(scuff,vec3(.68,.65,.59),min(.78,scrape));
 }
+// How the boards of an old door lean, for the light.
+var<private> carved:vec3<f32>;
+// An old board, and how far it stands out (m). `d` is how far it is from the hinge
+// and how high, `outside` how much the weather gets at it, and `near` how much of
+// its grain one sees.
+fn old_board(d:vec2<f32>,c:vec3<f32>,outside:f32,near:f32)->vec4<f32>{
+    let lean=c.g*1.5707963;
+    let run=vec2(sin(lean),cos(lean));
+    let along=dot(d,run);
+    let x=dot(d,vec2(run.y,-run.x))-c.b;
+    let tone=vec3(fract(c.r*5.3),fract(c.r*9.1),fract(c.r*17.7));
+    // One branch at most to each stretch of it, and the grain goes around that.
+    let i=floor(along/.52+9.*c.r);
+    let r=roll(vec3(i,997.*c.r,7.));
+    let size=.007+.013*r.z*r.z;
+    let to=vec2(along-(i+.25+.5*r.x-9.*c.r)*.52,x-(r.y-.5)*.13);
+    let far=length(to*vec2(.7,1.))/size;
+    let knot=1.-smoothstep(.85,1.1,far);
+    let slow=grains(vec3(along*.30,x,c.r*40.),.09);
+    let heart=vec2(x-(tone.y-.5)*.20,.035+.05*tone.z);
+    let rings=(length(heart)+.030*(slow.x-.5)+1.6*size*exp(-.22*far*far))*130.;
+    let late=smoothstep(.25,.85,fract(rings))*(1.-smoothstep(.88,1.,fract(rings)));
+    let fibre=mix(vec3(.5),grains(vec3(along*.030,x,c.r*9.),.0017),near);
+    let streak=grains(vec3(along*.055,x,c.r*23.),.010);
+    let split=smoothstep(.80,.88,grains(vec3(along*.035,x,c.r*31.),.011).y)*smoothstep(.45,.65,slow.y);
+    // Brown where it stays dry. Sun and rain wash that out and leave silver.
+    let brown=mix(vec3(.165,.098,.054),vec3(.270,.172,.098),tone.x);
+    let silver=mix(vec3(.270,.258,.235),vec3(.440,.420,.385),.5*tone.y+.5*streak.z);
+    let washed=outside*clamp(.95-.60*smoothstep(1.45,2.15,d.y)+.5*(slow.z-.5),0.,1.);
+    var color=mix(brown,silver,washed)*(.66+.36*streak.x+.32*fibre.x)*(1.-.34*late*mix(.5,1.,near));
+    color=mix(color,color*(.45+.4*fract(2.5*far)),knot);
+    // Pale and smooth around the ring, where hands were, and dirty with what the
+    // rain threw up at its foot.
+    let hand=exp(-dot((d-vec2(1.12,1.10))*vec2(1.,.62),(d-vec2(1.12,1.10))*vec2(1.,.62))/.030);
+    color=mix(color,vec3(.520,.400,.270)*(.80+.40*streak.x)*(1.-.25*late),.85*hand*(1.-knot));
+    let foot=exp(-max(d.y-.15,0.)/.17)*(.55+.9*slow.x);
+    color=mix(color,vec3(.085,.080,.062)*(.7+.6*fibre.y),clamp(.85*foot,0.,.9)*mix(.45,1.,outside));
+    color*=1.-.80*split;
+    let worn=1.-.8*hand;
+    return vec4(color,worn*(.0011*late+.0007*fibre.x*near+.0010*knot)-.0030*split);
+}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if s.uv.x>=128. {
         let pivot=fract(s.uv/64.)*64.-32.;
@@ -55,6 +96,21 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let mask=sight_mask(pivot,radius,s.view_position);
         if fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))))<mask {discard;}
         let finish=u32(s.uv.y/64.);
+        if finish==11u {
+            let to=s.local_position.xz-pivot;
+            let far=length(to);
+            let d=vec2(far,s.position.y-climate.ground.w);
+            let out=normalize((vec4(s.normal,0.)*u.view).xyz)*select(-1.,1.,fragment_front);
+            let outside=1.-indoors(s.position+.15*out);
+            let away=length(s.view_position);
+            let near=1.-smoothstep(2.5,7.,away);
+            let step=max(.0006,.0012*away);
+            let here=old_board(d,s.color.rgb,outside,near);
+            let over=old_board(d+vec2(step,0.),s.color.rgb,outside,near).a-here.a;
+            let up=old_board(d+vec2(0.,step),s.color.rgb,outside,near).a-here.a;
+            carved=-(vec3(to.x,0.,to.y)/far*over+vec3(0.,up,0.))/step;
+            return vec4(here.rgb,base.a);
+        }
         var c=base.rgb;
         if finish==2u {
             let p=s.local_position;
