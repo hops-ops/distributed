@@ -193,6 +193,8 @@ pub fn house(key: u32, on: Frame) -> Plan {
         }
     }
     seats.extend(joinery::blind(back, &openings[2][1]));
+    seats.extend(joinery::curtains(front, &openings[0][0]));
+    seats.extend(joinery::curtains(left, &openings[3][0]));
     rooms::bare(left, seats);
     seats.extend(rooms::pipes(left));
     seats.extend(carpentry::inner(inner, doorway));
@@ -205,6 +207,8 @@ pub fn house(key: u32, on: Frame) -> Plan {
     seats.extend(rooms::island(right));
     seats.extend(rooms::lamps(front));
     seats.extend(rooms::furniture(key, front, inner));
+    seats.extend(rooms::sofa(back, LONG - 3300));
+    seats.extend(rooms::sockets(front, right, back, inner));
     seats.extend(rooms::supplies(front));
     seats.extend(chimney::chimney(front));
     seats.extend(chimney::stove(front));

@@ -1,5 +1,6 @@
 //! What is within: plasterboard, floors, a kitchen, and some furniture.
 use super::*;
+use crate::masonry::Form;
 use Material::{Glass, Glasswool, Iron, Tile, Worktop};
 
 /// Faces of the plasterboard on an outer wall and beyond the inner one, as
@@ -15,6 +16,13 @@ const FRIDGE: [i16; 2] = [500, 1250];
 /// other side of the corner only the lower sheet hangs, as far as a stud.
 const OPEN: i16 = FACE + SHEET[0];
 const HALF: i16 = 18 * SHEET[1] / 3;
+
+static STUFFED: [[f32; 2]; 4] = [[0., 0.82], [0.2, 0.98], [0.75, 1.], [1., 0.8]];
+/// A cushion that stands on its edge.
+const SOFT: Form = Form::Round {
+    profile: &STUFFED,
+    flutes: 0,
+};
 
 /// The room at the left of the inner wall, and the one at its right, along the
 /// front, from one face to the other.
@@ -441,26 +449,26 @@ pub fn furniture(key: u32, front: &Wall, inner: &Wall) -> Vec<Seat> {
     let (at, [long, deep, tall]) = ([700, 1050], [1700, 850, 715]);
     for a in [at[0] + 80, at[0] + long - 150] {
         for d in [at[1] + 80, at[1] + deep - 150] {
-            add([a, d, 0], [70, 70, tall], STAIN);
+            add([a, d, 0], [70, 70, tall], WHITE);
         }
         add(
             [a + 25, at[1] + 150, tall - 90],
             [20, deep - 300, 90],
-            STAIN,
+            WHITE,
         );
     }
     for d in [at[1] + 105, at[1] + deep - 125] {
-        add([at[0] + 150, d, tall - 90], [long - 300, 20, 90], STAIN);
+        add([at[0] + 150, d, tall - 90], [long - 300, 20, 90], WHITE);
     }
     for [d, wide] in carpentry::parts([at[1], at[1] + deep], 5) {
-        add([at[0], d, tall], [long, wide, 30], STAIN);
+        add([at[0], d, tall], [long, wide, 30], FLOOR);
     }
     for d in [at[1] - 330, at[1] + deep + 50] {
         for a in [at[0] + 200, at[0] + long - 235] {
-            add([a, d + 20, 0], [35, 240, 415], STAIN);
+            add([a, d + 20, 0], [35, 240, 415], WHITE);
         }
-        add([at[0] + 235, d + 120, 200], [long - 470, 30, 90], STAIN);
-        add([at[0], d, 415], [long, 280, 35], STAIN);
+        add([at[0] + 235, d + 120, 200], [long - 470, 30, 90], WHITE);
+        add([at[0], d, 415], [long, 280, 35], FLOOR);
     }
     // They leave a way from the front door to the far corner.
     for d in [chimney::HEARTH[0] + 100, chimney::HEARTH[1] - 130] {
@@ -491,7 +499,7 @@ pub fn furniture(key: u32, front: &Wall, inner: &Wall) -> Vec<Seat> {
         add(at, [400, 92, 92], 0);
     }
     for (i, [a, long]) in carpentry::parts([2350, 3950], 13).enumerate() {
-        let strip = front.seat([a, 4250, LEVEL], [long, 1100, 12], Glasswool);
+        let strip = front.seat([a, 4090, LEVEL], [long, 950, 12], Glasswool);
         out.push(strip.paint(WOVEN[[0, 1, 0, 2][i % 4]]));
     }
     let on = LEVEL + tall + 30;
@@ -503,9 +511,9 @@ pub fn furniture(key: u32, front: &Wall, inner: &Wall) -> Vec<Seat> {
         let seat = front.seat([at[0] + a, at[1] + d, on], [wide, wide, high], Tile);
         out.push(seat.form(chimney::BOWL));
     }
-    for ([a, z], [wide, high], paint) in [
-        ([2130, 1330], [420, 540], BLUE),
-        ([2640, 1450], [330, 420], RED),
+    for ([a, z], [wide, high], [frame, paint]) in [
+        ([2130, 1330], [420, 540], [0, BLUE]),
+        ([2640, 1450], [330, 420], [STAIN, RED]),
     ] {
         let d = FOUR + THIN;
         let mut add = |[x, y]: [i16; 2], [long, tall]: [i16; 2], [on, thick]: [i16; 2], paint| {
@@ -514,11 +522,11 @@ pub fn furniture(key: u32, front: &Wall, inner: &Wall) -> Vec<Seat> {
         };
         const EDGE: i16 = 35;
         for x in [0, wide - EDGE] {
-            add([x, 0], [EDGE, high], [0, 22], STAIN);
+            add([x, 0], [EDGE, high], [0, 22], frame);
         }
         let within = [wide - 2 * EDGE, high - 2 * EDGE];
         for y in [0, high - EDGE] {
-            add([EDGE, y], [within[0], EDGE], [0, 22], STAIN);
+            add([EDGE, y], [within[0], EDGE], [0, 22], frame);
         }
         add([EDGE, EDGE], within, [0, 6], WHITE);
         let inner = within.map(|v| v - 110);
@@ -531,18 +539,18 @@ pub fn furniture(key: u32, front: &Wall, inner: &Wall) -> Vec<Seat> {
             );
         }
     }
-    // Shelves of oiled boards against the inner wall, behind its skirting.
+    // Shelves of bare boards against the inner wall, behind its skirting.
     let (face, a, wide, deep) = (FOUR + THIN + CASING + 3, 4650, 1000, 280);
     let mut add = |[x, d, z]: [i16; 3], size, material, paint| {
         let at = [a + x, face + d, LEVEL + z];
         out.push(inner.seat(at, size, material).paint(paint));
     };
     for x in [0, wide - 25] {
-        add([x, 0, 0], [25, deep, 1900], Pine, FLOOR);
+        add([x, 0, 0], [25, deep, 1900], Pine, 0);
     }
     let levels = [60, 420, 780, 1140, 1500, 1875];
     for z in levels {
-        add([25, 0, z], [wide - 50, deep, 25], Pine, FLOOR);
+        add([25, 0, z], [wide - 50, deep, 25], Pine, 0);
     }
     let mut rolls = 0;
     let mut roll = |from: i16, to: i16| {
@@ -561,6 +569,92 @@ pub fn furniture(key: u32, front: &Wall, inner: &Wall) -> Vec<Seat> {
             x += size[0];
         }
     }
+    out
+}
+
+/// A sofa below a window: covers of wool on a frame of wood, and cushions.
+pub fn sofa(wall: &Wall, middle: i16) -> Vec<Seat> {
+    const WIDE: i16 = 1900;
+    const DEEP: i16 = 880;
+    const ARM: i16 = 190;
+    const BACK: i16 = 210;
+    /// Tops of its feet, of its frame, of the seat, of the arms and of the back.
+    const UP: [i16; 5] = [60, 149, 440, 620, 725];
+    let (a, d) = (middle - WIDE / 2, FACE + CASING + 6);
+    let mut out = Vec::new();
+    for x in [60, WIDE - 130] {
+        for y in [60, DEEP - 130] {
+            let at = [a + x, d + y, LEVEL];
+            out.push(wall.seat(at, [70, 70, UP[0]], Pine).paint(STAIN));
+        }
+    }
+    let frame = [[60, WIDE - 120, 60], [60, WIDE - 120, DEEP - 60 - TWO]];
+    for [x, long, y] in frame {
+        let at = [a + x, d + y, LEVEL + UP[0]];
+        out.push(wall.seat(at, [long, TWO, UP[1] - UP[0]], Pine).paint(STAIN));
+    }
+    let mut cover = |[x, y, z]: [i16; 3], size, paint: usize, form| {
+        let seat = wall.seat([a + x, d + y, LEVEL + z], size, Glasswool);
+        out.push(seat.paint(WOVEN[paint]).form(form));
+    };
+    let (within, half) = (WIDE - 2 * ARM, WIDE / 2 - ARM);
+    for x in [0, WIDE - ARM] {
+        cover(
+            [x, 0, UP[1]],
+            [ARM, DEEP, UP[3] - UP[1]],
+            1,
+            Form::Wedge(0.86),
+        );
+    }
+    cover(
+        [ARM, 0, UP[1]],
+        [within, BACK, UP[4] - UP[1]],
+        1,
+        Form::Block,
+    );
+    let base = [within, DEEP - BACK - 25, 140];
+    cover([ARM, BACK, UP[1]], base, 1, Form::Block);
+    for x in [ARM, WIDE / 2] {
+        let foot = UP[1] + base[2];
+        let seat = [half - 5, DEEP - BACK, UP[2] - foot];
+        cover([x + 2, BACK, foot], seat, 1, Form::Block);
+        cover([x + 10, BACK, UP[2]], [half - 20, 190, 400], 1, SOFT);
+    }
+    for (x, paint) in [(ARM + 15, 2), (WIDE - ARM - 435, 0)] {
+        cover([x, BACK + 192, UP[2]], [420, 150, 360], paint, SOFT);
+    }
+    out
+}
+
+/// Sockets above the skirting and over the counter, and switches at the doors.
+pub fn sockets(front: &Wall, right: &Wall, back: &Wall, inner: &Wall) -> Vec<Seat> {
+    const PLATE: [i16; 3] = [72, 5, 116];
+    let mut out = Vec::new();
+    let mut plate = |wall: &Wall, [a, d, z]: [i16; 3], sign: i16, parts: &[[i16; 4]]| {
+        // On the far side of a wall it goes out from its face.
+        let from = |on: i16, thick: i16| if sign > 0 { d + on } else { d - on - thick };
+        let at = [a, from(0, PLATE[1]), LEVEL + z];
+        out.push(wall.seat(at, PLATE, Iron).paint(ENAMEL));
+        for &[x, y, wide, tall] in parts {
+            let (thick, paint) = if tall > wide {
+                (12, ENAMEL)
+            } else {
+                (2, CLEAN)
+            };
+            let at = [a + x, from(PLATE[1], thick), LEVEL + z + y];
+            out.push(wall.seat(at, [wide, thick, tall], Iron).paint(paint));
+        }
+    };
+    let (two, toggle) = ([[21, 22, 30, 24], [21, 70, 30, 24]], [[30, 46, 12, 24]]);
+    let (living, granite) = (FOUR + THIN, FACE + SPLASH);
+    let over = COUNTER + SLAB - LEVEL + 170;
+    plate(front, [4350, FACE, 300], 1, &two);
+    plate(back, [LONG - 1500, FACE, 300], 1, &two);
+    plate(inner, [2450, living, 300], 1, &two);
+    plate(right, [RANGE[1] + 130, granite, over], 1, &two);
+    plate(right, [UNITS[0] + 130, granite, over], 1, &two);
+    plate(front, [4150, FACE, 1120], 1, &toggle);
+    plate(inner, [2060, -THIN, 1120], -1, &toggle);
     out
 }
 
