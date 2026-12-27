@@ -53,6 +53,11 @@ fn rafter(i: i16) -> i16 {
     from.clamp(beside, LONG - beside - WIDE)
 }
 
+/// The middle of a tie, and how high its underside lies.
+pub(super) fn tie(i: i16) -> [i16; 2] {
+    [rafter(i) + WIDE + TIE / 2, FOOT[1]]
+}
+
 /// Where the battens of a row end, on a rafter each. In one length they would
 /// break where the rafters settle.
 fn lengths(row: i16) -> [i16; 5] {

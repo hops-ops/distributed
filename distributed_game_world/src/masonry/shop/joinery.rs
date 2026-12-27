@@ -1,12 +1,14 @@
 //! What a joiner makes: the front of the shop, windows, doors, the stairs, and
 //! what a shop needs within.
+use super::roof::tie;
 use super::works::{leans, Face, Sash, Span, Works};
 use super::{
-    cuts, Concrete, Form, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard, Tile, ARCH,
-    BACK, BASE, BEAM, BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOIST, JOISTS, LINEN, LINTEL,
-    LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RED, RISE, SILL, STEPS, THICK, UPPER, WELL, WHITE,
+    cuts, joist_at, Concrete, Form, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard,
+    Tile, ARCH, BACK, BASE, BEAM, BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOIST, JOISTS,
+    LINEN, LINTEL, LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RED, RISE, SILL, STEPS, THICK,
+    UPPER, WELL, WHITE,
 };
-use crate::masonry::Frame;
+use crate::masonry::{material::LIT, Frame, DRUM};
 
 /// Clear height of the doors.
 const DOOR: i16 = 2100;
@@ -546,6 +548,33 @@ impl Works {
         }
         for z in [z, h - THIN] {
             self.put([[x + THIN, near, z], [w - THIN, far, z + THIN]], Pine);
+        }
+    }
+
+    /// Globes of milk glass on rods: over the counter, behind the window so that
+    /// the street sees it, and upstairs.
+    pub fn lamps(&mut self) {
+        static GLOBE: [[f32; 2]; 9] = [
+            [0., 0.4],
+            [0.05, 0.62],
+            [0.15, 0.85],
+            [0.3, 0.97],
+            [0.5, 1.],
+            [0.7, 0.96],
+            [0.85, 0.81],
+            [0.95, 0.6],
+            [1., 0.5],
+        ];
+        let joist = |i| [joist_at(i) + JOIST / 2, JOISTS];
+        for ([x, top], y, foot) in [
+            (joist(2), 3620, FLOOR + 1600),
+            (joist(1), 380, FLOOR + 1450),
+            (tie(3), 900, UPPER + 1900),
+        ] {
+            let neck = foot + 180;
+            self.round([x, y], 90, [foot, neck], Glass, &GLOBE).paint = LIT;
+            self.round([x, y], 45, [neck, neck + 25], Iron, &DRUM);
+            self.round([x, y], 10, [neck + 25, top], Iron, &DRUM);
         }
     }
 
