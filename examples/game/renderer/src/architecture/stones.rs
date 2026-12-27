@@ -743,9 +743,7 @@ mod tests {
             .0
             .iter()
             .map(|t| {
-                // From a point of its own: from afar a sliver is lost in rounding.
-                let [a, b, c] =
-                    t.map(|i| std::array::from_fn::<f32, 3, _>(|k| p[i as usize][k] - p[0][k]));
+                let [a, b, c] = t.map(|i| p[i as usize]);
                 a[0] * (b[1] * c[2] - b[2] * c[1])
                     + a[1] * (b[2] * c[0] - b[0] * c[2])
                     + a[2] * (b[0] * c[1] - b[1] * c[0])
