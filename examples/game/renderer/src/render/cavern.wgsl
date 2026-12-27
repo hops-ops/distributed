@@ -75,6 +75,12 @@ fn outdoors(up:f32)->vec3<f32> {
     }
     return light;
 }
+// No light of a lamp gets through the walls of a house: how much of it stays for
+// what is this far in the house.
+fn screened(i:u32,inside:f32)->f32 {
+    if light_type(i)!=1. {return 1.;}
+    return 1.-abs(inside-indoors(u.light_position[i].xyz));
+}
 // Takes the light of the sky back out of a surface that lies underground, and
 // some of it under the crowns of an old wood. In a house the light of the room
 // takes its place. The lamps still reach it, and the sun is up to the shadow of

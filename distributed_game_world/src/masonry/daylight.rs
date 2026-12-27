@@ -204,6 +204,13 @@ impl Daylight {
             (0..3).all(|k| a[k] < to[k] && b[k] > from[k])
         };
         let mut lamps = Vec::new();
+        for (at, _) in plan.fires(standing.iter().map(|p| p.seat(plan))) {
+            // Of its flames, clear of the logs.
+            let at = [at[0], at[1], at[2] + 0.2];
+            if (0..3).all(|k| (from[k]..to[k]).contains(&at[k])) {
+                lamps.push(at);
+            }
+        }
         for piece in standing.iter().filter(near) {
             let seat = piece.seat(plan);
             if seat.material != Material::Glass {
@@ -240,7 +247,7 @@ impl Daylight {
         for &lamp in &lamps {
             for (light, place) in evening.iter_mut().zip(&places) {
                 let way: V3 = std::array::from_fn(|k| place[k] - lamp[k]);
-                let far = way.iter().map(|v| v * v).sum::<f32>().max(0.04);
+                let far = way.iter().map(|v| v * v).sum::<f32>().max(0.3);
                 let sees = LAMP / far * dark.follow(lamp, way).0;
                 add(light, sees, way.map(|v| -v / far.sqrt()));
             }
@@ -433,14 +440,17 @@ mod tests {
         light.light[..ALL].iter().map(|l| l[0]).sum::<f32>() / ALL as f32
     }
 
-    /// The light in a cottage. `stays` may change the stones of one end, and
-    /// tells which of them are there.
+    /// The light in an empty cottage. `stays` may change the stones of the end
+    /// without a chimney, and tells which of them are there.
     fn within(stays: impl Fn(&mut Seat) -> bool) -> Daylight {
         let mut plan = Building::Cottage.plan(5, Frame::level([0.; 3]));
-        let end = f32::from(cottage::THICK) * super::super::CELL + 0.01;
+        let end = f32::from(cottage::LONG - cottage::THICK) * super::super::CELL - 0.01;
         let mut left = Vec::new();
         for s in 0..plan.seats.len() {
-            let inner = plan.box_of(&plan.seats[s])[1][0] >= end;
+            if plan.seats[s].frame > 1 {
+                continue;
+            }
+            let inner = plan.box_of(&plan.seats[s])[0][0] <= end;
             if inner || stays(&mut plan.seats[s]) {
                 left.push(plan.whole(s as u16));
             }
@@ -457,9 +467,9 @@ mod tests {
         assert!(mean(&after) > 1.5 * mean(&before));
         // Most of it is beside the hole, on what looks that way.
         let row = PLACES[0] * (PLACES[1] / 2 + PLACES[1] * (PLACES[2] / 2));
-        let [near, far] = [row, row + PLACES[0] - 1].map(|i| after.light[i]);
+        let [far, near] = [row, row + PLACES[0] - 1].map(|i| after.light[i]);
         assert!(near[0] > 1.5 * far[0], "{near:?} {far:?}");
-        let [out, back] = [-1., 1.].map(|x| falls(&near, [x, 0., 0.]));
+        let [out, back] = [1., -1.].map(|x| falls(&near, [x, 0., 0.]));
         assert!(out > 3. * back, "{out} {back}");
     }
 
@@ -487,9 +497,9 @@ mod tests {
                 .collect()
         };
         let [before, after] = [open(within(|_| true)), open(within(|_| false))];
-        assert!(before[0] < 0.2 && after[0] > 0.8, "{before:?} {after:?}");
+        assert!(before[1] < 0.2 && after[1] > 0.8, "{before:?} {after:?}");
         // The others have a door and windows, and kept them.
-        for side in 1..4 {
+        for side in [0, 2, 3] {
             assert!((after[side] - before[side]).abs() < 0.01, "{side}");
             assert!((0.05..0.5).contains(&before[side]), "{before:?}");
         }
@@ -511,8 +521,8 @@ mod tests {
             .apart
             .iter()
             .all(|&v| v == OPEN || (0. ..=1.).contains(&v)));
-        // A cottage is one room.
-        assert_eq!(walls(&within(|_| true)), 0);
+        // A cottage is one room, with a chimney in it.
+        assert!(walls(&within(|_| true)) < 4);
         plan.seats
             .iter_mut()
             .for_each(|s| s.material = Material::Glass);

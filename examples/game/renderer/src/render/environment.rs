@@ -929,28 +929,8 @@ impl Environment {
         let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
         node.cast_shadow = true;
         node.receive_shadow = true;
-        let flames = if !structures.hearths.is_empty() {
-            let geom = fire::geometry(ctx, &structures.hearths)?;
-            let fire = gpu
-                .spawn_with_material(
-                    root,
-                    Arc::new(geom),
-                    Arc::clone(&self.fire.material),
-                    Default::default(),
-                )
-                .map_err(|e| e.to_string())?;
-            let node = gpu.scene_mut().get_mut(fire).map_err(|e| e.to_string())?;
-            node.render_order = 3;
-            node.frustum_culled = false;
-            Some(fire)
-        } else {
-            None
-        };
         Ok((
-            fire::Hearths {
-                bowls: structures.hearths,
-                flames,
-            },
+            fire::Hearths::kindled(gpu, root, ctx, structures.hearths, &self.fire.material)?,
             excavation::Masonry {
                 surface: clip::Surface::mounted(gpu, handle)?,
                 footings,

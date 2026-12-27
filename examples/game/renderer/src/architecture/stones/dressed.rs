@@ -4,7 +4,7 @@
 //! pulled to where matter is left, so that no cube is seen.
 use super::{cell_key, unit, Skin};
 use distributed_game_world::masonry::{
-    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, FLUTE, POTTERY, V3,
+    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, FLUTE, V3,
 };
 use game_sim::grid::hash32;
 use std::collections::HashMap;
@@ -115,7 +115,7 @@ impl Run {
                 })
             }
             // Its beds are bent, and what is between them is not.
-            Form::Arc { half, .. } => {
+            Form::Arc { half, .. } | Form::Stave { half, .. } => {
                 let bed = Self {
                     strips: (half / BEND).ceil().max(1.) as u8,
                     ..Self::PLAIN
@@ -184,7 +184,9 @@ impl<'a> Dress<'a> {
             frame: plan.frame(piece),
             runs: Run::of(seat),
             rows: match seat.form {
-                Form::Round { profile, .. } => profile.iter().map(|p| high * p[0]).collect(),
+                Form::Round { profile, .. } | Form::Stave { profile, .. } => {
+                    profile.iter().map(|p| high * p[0]).collect()
+                }
                 Form::Point(from) => vec![0., high * from, high],
                 _ => vec![0., high],
             },
@@ -201,10 +203,7 @@ impl<'a> Dress<'a> {
     fn half(&self, axis: usize, voxels: V3) -> [f32; 2] {
         let size = self.seat.size.map(|v| 0.5e-3 * f32::from(v));
         let half = |k: usize| match self.seat.form {
-            Form::Round { profile, .. }
-                if (axis, self.seat.material, self.seat.paint) == (2, Material::Tile, POTTERY)
-                    && voxels[2] > 0. =>
-            {
+            Form::Round { profile, .. } if axis == 2 && self.seat.is_hollow() && voxels[2] > 0. => {
                 size[k] * profile.last().map_or(1., |p| p[1])
             }
             Form::Round { .. } if k < 2 => FAR,
@@ -213,6 +212,11 @@ impl<'a> Dress<'a> {
             Form::Arc { inner, .. } if k == 0 => {
                 let up = voxels[2] / f32::from(self.seat.grid[2]);
                 size[0] * (inner + (1. - inner) * up)
+            }
+            Form::Stave { .. } if k == 1 => FAR,
+            Form::Stave { inner, profile, .. } if k == 0 => {
+                let out = if voxels[1] > 0. { 1. } else { inner };
+                size[0] * out * Form::wide(profile, voxels[2] / f32::from(self.seat.grid[2]))
             }
             form if k == 0 => size[0] * form.across(voxels[2] / f32::from(self.seat.grid[2])),
             _ => size[k],
@@ -338,7 +342,14 @@ impl<'a> Dress<'a> {
             [sin * x / far, sin * y / far, cos]
         } else {
             let at = |z: f32| self.surface(axis, side, run, t, z);
-            let (p, q) = (at(self.rows[row]), at(self.rows[row + 1]));
+            // The bend of a stave is smooth.
+            let next = |row: usize| self.rows[row.min(self.rows.len() - 1)];
+            let (low, top) = match self.seat.form {
+                Form::Stave { .. } if up <= self.rows[row] => (next(row.max(1) - 1), next(row + 1)),
+                Form::Stave { .. } if up >= self.rows[row + 1] => (next(row), next(row + 2)),
+                _ => (next(row), next(row + 1)),
+            };
+            let (p, q) = (at(low), at(top));
             std::array::from_fn(|k| q[k] - p[k])
         };
         let sign = if (axis == 0) == (side == 1) { 1. } else { -1. };
@@ -416,7 +427,7 @@ impl Dress<'_> {
 
     /// The lower or upper side of a whole piece, in parts that are flat.
     fn flats(&self, side: [Corner; 4]) -> Vec<[Corner; 4]> {
-        let Form::Arc { .. } = self.seat.form else {
+        let (Form::Arc { .. } | Form::Stave { .. }) = self.seat.form else {
             return vec![side];
         };
         let wide = f32::from(self.seat.grid[0]);
@@ -442,12 +453,7 @@ fn within(plan: &Plan, piece: &Piece, at: V3, out: V3) -> bool {
     let out = turned(frame.turn, out);
     let p = frame.place(at);
     let p = plan.frames[0].find(std::array::from_fn(|k| p[k] + 0.09 * out[k]));
-    plan.halls.iter().any(|hall| {
-        let [from, to] = [hall.from, hall.to].map(|v| v.map(|v| f32::from(v) * 1e-3));
-        let wide = (0..2).all(|k| (from[k]..to[k]).contains(&p[k]));
-        let rise = hall.pitch * 0.5 * (to[0] - from[0]).min(to[1] - from[1]);
-        wide && (from[2] - 0.1..to[2] + rise).contains(&p[2])
-    })
+    plan.halls.iter().any(|hall| hall.holds(p))
 }
 
 fn cross(u: V3, v: V3) -> V3 {

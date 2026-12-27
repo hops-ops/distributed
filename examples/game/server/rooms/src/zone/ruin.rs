@@ -1920,6 +1920,14 @@ mod tests {
                 let me = *pit.players.keys().next().unwrap();
                 let on = pit.movement.ruin().unwrap().frames[0];
                 let [x, y] = [0, 1].map(|k| at[k] - 1.2 * way[k]);
+                // Nothing but the cottage itself: shelves behind a wall are one more.
+                let ruin = pit.ruin.as_mut().unwrap();
+                let plan = ruin.plan.clone();
+                let whole = std::mem::take(&mut ruin.standing.pieces);
+                let of_it = |p: &Piece| plan.seats[usize::from(p.seat)].frame < 2;
+                let (stay, gone): (Vec<_>, Vec<_>) = whole.into_iter().partition(of_it);
+                ruin.standing = Cluster::of(&plan, stay, Vec::new());
+                ruin.standing.shaken = gone.iter().map(|p| p.center(&plan)).collect();
                 let from = on.place([x, y, 0.5]);
                 pit.place_player(me, from[0], from[1]);
                 let dir = turned(on.turn, [way[0], way[1], 0.]);

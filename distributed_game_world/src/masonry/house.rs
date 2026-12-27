@@ -7,8 +7,8 @@
 //! to length around openings, and nailed.
 use super::{Frame, Hall, Material, Plan, Seat, V3};
 
-mod carpentry;
-mod chimney;
+pub(super) mod carpentry;
+pub(super) mod chimney;
 mod cladding;
 mod joinery;
 mod porch;

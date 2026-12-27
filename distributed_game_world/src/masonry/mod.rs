@@ -13,6 +13,7 @@ mod castle;
 mod contact;
 pub mod cottage;
 pub mod daylight;
+mod furniture;
 mod house;
 mod load;
 mod material;
@@ -25,7 +26,7 @@ pub mod wire;
 pub use building::Building;
 pub use contact::Joint;
 pub use load::Load;
-pub use material::{Bond, Breaks, Material, Traits, MORTAR, POTTERY};
+pub use material::{Bond, Breaks, Material, Traits, BARK, BURNING, CAST, MORTAR, POTTERY};
 pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
 pub use strike::Blow;
 
@@ -114,6 +115,17 @@ pub struct Hall {
     pub pitch: f32,
 }
 
+impl Hall {
+    /// Whether a place is in it (m).
+    pub fn holds(&self, p: V3) -> bool {
+        let [from, to] = [self.from, self.to].map(|v| v.map(|v| f32::from(v) * 1e-3));
+        let within = |k: usize| (p[k] - from[k]).min(to[k] - p[k]);
+        let k = usize::from(to[0] - from[0] > to[1] - from[1]);
+        let rise = self.pitch * within(k);
+        within(0) > 0. && within(1) > 0. && (from[2] - 0.1..to[2] + rise).contains(&p[2])
+    }
+}
+
 impl Plan {
     /// One with nothing on it yet.
     pub fn new(on: Frame) -> Self {
@@ -153,6 +165,29 @@ impl Plan {
             there.dedup();
             there.iter().for_each(|&other| met(me as u16, other));
         }
+    }
+
+    /// Where some of its seats burn: the middle of each fire, and how far it
+    /// reaches. Logs that lie together are one.
+    pub fn fires<'a>(&self, seats: impl IntoIterator<Item = &'a Seat>) -> Vec<(V3, f32)> {
+        let mut fires: Vec<[V3; 2]> = Vec::new();
+        let burns = |s: &&Seat| (s.material, s.paint) == (Material::Pine, BURNING);
+        for seat in seats.into_iter().filter(burns) {
+            let [lo, hi] = self.box_of(seat);
+            let near = |[a, b]: &&mut [V3; 2]| (0..3).all(|k| a[k] <= hi[k] && b[k] >= lo[k]);
+            match fires.iter_mut().find(near) {
+                Some([a, b]) => {
+                    *a = std::array::from_fn(|k| a[k].min(lo[k]));
+                    *b = std::array::from_fn(|k| b[k].max(hi[k]));
+                }
+                None => fires.push([lo, hi]),
+            }
+        }
+        let middle = |[a, b]: [V3; 2]| {
+            let wide = 0.25 * (b[0] - a[0] + b[1] - a[1]);
+            (std::array::from_fn(|k| 0.5 * (a[k] + b[k])), wide)
+        };
+        fires.into_iter().map(middle).collect()
     }
 
     /// For each seat all those that touch it.

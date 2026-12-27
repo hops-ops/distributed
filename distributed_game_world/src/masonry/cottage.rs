@@ -8,6 +8,9 @@ use super::{
 };
 use std::f32::consts::SQRT_2;
 
+mod goods;
+mod hearth;
+
 /// Outer length and depth, in cells.
 pub const LONG: i16 = 92;
 pub const DEEP: i16 = 62;
@@ -72,7 +75,7 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
     let openings = [
         open(0, [16, 24], 19, 0),
         open(0, [54, 64], 12, sill),
-        open(1, [30, 50], 12, sill),
+        open(1, [30, 44], 12, sill),
         open(3, [22, 28], 12, sill),
     ];
 
@@ -82,7 +85,7 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
         let [_, u, w] = roof.find(at).map(|v| v / CELL);
         let ridge = f32::from(SLOPE);
         let plate = z < top + 2 && !(4..DEEP - 4).contains(&y);
-        let beam = (2..LONG - 2).contains(&x) && u > ridge - 2.4 && w > -2.4;
+        let beam = (hearth::STACK[0][1]..LONG - 2).contains(&x) && u > ridge - 2.4 && w > -2.4;
         w < -0.4 && u < ridge - 0.4 && !plate && !beam
     };
     // The cell of a voxel.
@@ -243,8 +246,9 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
         oak(1, [x, -7, 0], [2, SLOPE + 7, 2]);
         oak(1, [x, SLOPE, -SLOPE - 6], [2, 2, SLOPE + 8]);
     }
-    for x in [2, LONG / 2] {
-        oak(1, [x, SLOPE - 2, -2], [LONG / 2 - 2, 2, 2]);
+    // The beam begins at the chimney.
+    for [from, to] in [[hearth::STACK[0][1], LONG / 2], [LONG / 2, LONG - 2]] {
+        oak(1, [from, SLOPE - 2, -2], [to - from, 2, 2]);
     }
     // Boards from the eaves up. Those of the back cover the ends at the ridge.
     let mut joints: &[i16] = &[];
@@ -256,17 +260,27 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
                 break any;
             }
         };
-        let mut from = -EAVES[0];
-        for &to in joints.iter().chain(&[LONG + EAVES[0]]) {
+        // The chimney goes through the last two of each slope.
+        let [left, right] = hearth::STACK[0];
+        let (first, from) = if row % 13 > 10 {
+            (Some([-EAVES[0], left]), right)
+        } else {
+            (None, -EAVES[0])
+        };
+        let ends = joints.iter().copied().chain([LONG + EAVES[0]]);
+        let rest = ends.scan(from, |from, to| Some([std::mem::replace(from, to), to]));
+        for [from, to] in first.into_iter().chain(rest) {
             let up = row % 13 * 4;
             if row < 13 {
                 oak(1, [from, up - 8, 2], [to - from, 4, 1]);
             } else {
                 oak(1, [from, SLOPE + 2, up - SLOPE - 7], [to - from, 1, 4]);
             }
-            from = to;
         }
     }
+    hearth::chimney(&mut plan, &mut roll);
+    hearth::fire(&mut plan);
+    goods::goods(&mut plan);
     plan
 }
 

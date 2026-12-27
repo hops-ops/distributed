@@ -336,6 +336,9 @@ pub(super) struct Ruin {
     pub heaps: u32,
     loose: BTreeMap<u32, Stone>,
     batches: Vec<Batch>,
+    /// What burns, and whether that may have changed.
+    pub hearths: fire::Hearths,
+    lit: bool,
     /// Whether any news came yet. What broke before that raises no dust.
     told: bool,
 }
@@ -448,6 +451,8 @@ impl Ruin {
             heaps: 0,
             loose: BTreeMap::new(),
             batches: Vec::new(),
+            hearths: fire::Hearths::default(),
+            lit: false,
             told: false,
         }
     }
@@ -500,6 +505,7 @@ impl Ruin {
             for &place in &part.places {
                 skin.add_part(&self.plan, &self.beside, &self.standing, place, self.far);
             }
+            skin.blacken(&self.plan);
             let clear = part.places[0].0 == CLEAR;
             part.surface = put(gpu, parent, looks, clear, skin, &[])?
                 .map(|node| clip::Surface::mounted(gpu, node))
@@ -507,6 +513,39 @@ impl Ruin {
             part.stale = false;
         }
         Ok(())
+    }
+
+    /// Draw the flames anew if some of what burns is gone.
+    pub fn kindle(
+        &mut self,
+        gpu: &mut GpuApp,
+        parent: Object3D,
+        ctx: &PitRoomContext,
+        flames: &Arc<Material>,
+    ) -> Result<(), String> {
+        if std::mem::replace(&mut self.lit, true) {
+            return Ok(());
+        }
+        let seats = self.standing.iter().map(|p| p.seat(&self.plan));
+        let fires = self.plan.fires(seats).into_iter();
+        let bowls = fires.map(|([x, y, z], radius)| FireBowl {
+            origin: [x, z, y],
+            radius,
+        });
+        let bowls: Vec<_> = bowls.collect();
+        if self.hearths.bowls != bowls {
+            if let Some(old) = self.hearths.flames.take() {
+                gpu.dispose(old).map_err(|e| e.to_string())?;
+            }
+            self.hearths = fire::Hearths::kindled(gpu, parent, ctx, bowls, flames)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a place in the room is in one of the halls.
+    pub fn shelters(&self, at: V3) -> bool {
+        let at = self.plan.frames[0].find(at);
+        self.plan.halls.iter().any(|hall| hall.holds(at))
     }
 
     /// What is at a point of the room.
@@ -671,6 +710,7 @@ impl Ruin {
             changed.extend(behind.map(|&s| usize::from(s)));
             self.dry = dry(plan, &self.standing);
             self.light.iter_mut().for_each(|l| l.1 = true);
+            self.lit = false;
             for part in &mut self.parts {
                 let shows = |&seat: &usize| {
                     part.places

@@ -14,6 +14,12 @@ pub(crate) struct Sample {
 }
 
 impl Sample {
+    pub const CALM: Self = Self {
+        rain: 0.,
+        snow: 0.,
+        advection: [0.; 2],
+    };
+
     pub fn strength(self) -> f32 {
         1. - self.rain * 0.44 - self.snow * 0.19
     }

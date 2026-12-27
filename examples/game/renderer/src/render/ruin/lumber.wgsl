@@ -77,7 +77,7 @@ fn oak(c:Cut)->vec4<f32>{
     // Rain and sun turn it grey.
     let grey=mix(vec3(.215,.195,.170),vec3(.345,.320,.285),fract(tone*9.1));
     let worn=clamp(.34+.55*streak+.35*(fract(tone*3.9)-.5),0.,1.);
-    var color=mix(warm,grey,worn*.82);
+    var color=mix(warm,grey,worn*mix(.82,.30,c.inside))*(1.-.25*c.inside);
     color=mix(color,vec3(.560,.385,.215)*(.82+.30*fibre),.88*c.fresh);
     color*=1.-.30*late*mix(.25,1.,near)*mid;
     color*=.80+.24*fibre+.26*streak;
@@ -201,6 +201,8 @@ fn lumber(c:Cut,kind:i32)->Finish{
         let seam=joint(c,.0015);
         return Finish(wood.rgb*(1.-.5*seam),wood.a-.002*seam,vec3(0.),.80,0.);
     }
+    if c.paint==8 {return firewood(c);}
+    if c.paint==9 {return charred(c);}
     let g=grain(c,c.q,heartwood(c.tone,.20),select(240.,190.,c.paint==4));
     var wood=pine(c,g);
     if kind==9 {wood=veneer(c,g);}
@@ -227,13 +229,15 @@ fn lumber(c:Cut,kind:i32)->Finish{
             look=Finish(board,.4*wood.a-.00005*scratch,vec3(0.),.20+.16*worn+.05*g.fibre.x,0.);
         }
         default: {
-            // Stained like cherry, and waxed.
+            // Stained like cherry and waxed, or brown and dull from age.
+            let old=f32(c.paint==10);
             var board=mix(vec3(.265,.092,.036),vec3(.345,.140,.060),fract(c.tone*5.3));
+            board=mix(board,vec3(.135,.075,.050)*(.8+.5*fract(c.tone*5.3)),old);
             board*=mix(1.10,.68,.85*g.late)*(1.+.40*(g.streak.x-.5)+.30*(g.fibre.x-.5));
             board=mix(board,board*.35,g.knot);
             let worn=(1.-smoothstep(.0008,.0045,c.edge+.004*(g.streak.y-.4)))*fine(c,.004);
             board=mix(board,vec3(.420,.230,.120),.50*worn);
-            look=Finish(board,.3*wood.a,vec3(0.),.18+.14*g.streak.z+.2*worn,0.);
+            look=Finish(board,.3*wood.a,vec3(0.),.18+.14*g.streak.z+.2*worn+.4*old,0.);
         }
     }
     // Boards never meet without a line of shade.
@@ -249,6 +253,48 @@ fn lumber(c:Cut,kind:i32)->Finish{
         look.rough=mix(look.rough,.88,c.fresh);
     }
     return look;
+}
+// A log in its bark: plates between deep furrows. Some were split, and show pale
+// wood on one side. Its ends turned grey and cracked from the heart out.
+fn firewood(c:Cut)->Finish{
+    let q=c.own;
+    let g=grain(c,c.q,vec2(0.),330.);
+    let wood=pine(c,g);
+    let far=length(c.q.yz);
+    let turn=atan2(c.q.z,c.q.y);
+    let slow=grains(q,.055);
+    if c.face==0 {
+        let crack=smoothstep(.70,.80,grains(vec3(turn*5.,c.tone*30.,far*5.),.62).x)*fine(c,.004);
+        var end=mix(wood.rgb,vec3(.330,.270,.200),fract(c.tone*7.3)*(.5+.6*slow.x))*(1.-.75*crack);
+        end*=mix(.45,1.,smoothstep(.0,.006,c.edge))*(.75+.45*slow.y);
+        return Finish(end,wood.a-.003*crack,vec3(0.),.9,0.);
+    }
+    let plate=grains(vec3(q.x*.30,q.yz)+.004*(slow-.5),.016);
+    let flake=detail(c,vec3(q.x*.5,q.yz),.0052);
+    let high=smoothstep(.30,.62,.75*plate.x+.25*flake.x);
+    var color=mix(vec3(.038,.028,.021),mix(vec3(.170,.128,.094),vec3(.215,.196,.168),slow.y),high);
+    color*=.75+.5*flake.y;
+    let side=abs(fract((turn+c.tone*40.)/6.2832)-.5)*2.;
+    let bare=smoothstep(.0,.03,side-.70-.05*(plate.y-.5))*step(.45,fract(c.tone*13.7));
+    let split=mix(wood.rgb,vec3(.400,.310,.210),.4)*(.75+.35*slow.x+.25*g.fibre.x);
+    color=mix(color,split,bare);
+    color=mix(color,wood.rgb*1.05,.9*c.fresh);
+    let relief=mix(.0070*high+.0012*flake.x,.0020*g.fibre.x,bare)*fine(c,.010);
+    return Finish(color,relief,vec3(0.),.95,0.);
+}
+// A log in a fire: coal that cracked in squares, red in the cracks, with ash on it.
+fn charred(c:Cut)->Finish{
+    let q=c.own;
+    let cell=strewn(vec3(q.x*.7,q.yz),.024);
+    let grit=detail(c,q,.0040);
+    let slow=grains(q,.070);
+    let crack=smoothstep(.40,.62,cell.x/.024);
+    var color=vec3(.016,.014,.013)*(.6+.8*grit.x);
+    let ash=smoothstep(.42,.72,.55*slow.y+.45*c.up+.25*(grit.y-.5))*(1.-crack);
+    color=mix(color,vec3(.300,.285,.265)*(.7+.5*grit.z),.75*ash);
+    let hot=smoothstep(.36,.62,slow.x+.18*crack-.25*c.up);
+    embers=mix(vec3(1.10,.12,.010),vec3(3.40,.95,.12),hot*cell.y)*hot*(.12+.88*crack)*(1.-ash);
+    return Finish(color,.0040*(1.-crack)*fine(c,.010),vec3(0.),.95,0.);
 }
 // Plywood: a sheet peeled off a turning trunk follows one ring for long, so its
 // grain wanders in wide flames. On an edge one sees the sheets that cross.

@@ -983,8 +983,9 @@ mod tests {
 
     #[test]
     fn a_way_out_can_be_hewn_through_a_cottage() {
+        // With what stood in front of it.
         let (room, on) = home(Building::Cottage, |[x, y, z]| {
-            y > 3.9 && (x - 2.).abs() < 0.8 && z < 1.9 && z > 0.
+            y > 3.4 && (x - 2.).abs() < 0.8 && z < 1.9 && z > 0.
         });
         let out = stroll(&room, &on, [2., 2.4, 0.5], [2., 6.4]);
         assert!(out[1] > 5.4, "{out:?}");

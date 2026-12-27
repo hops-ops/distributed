@@ -1,5 +1,5 @@
 fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
-    return select(color,dazzle*color,light_type(i)==0.);
+    return select(screened(i,indoors(s.position))*color,dazzle*color,light_type(i)==0.);
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if u.custom[3].w < -0.5 {

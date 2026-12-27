@@ -60,6 +60,31 @@ pub(super) struct Hearths {
     pub flames: Option<Object3D>,
 }
 
+impl Hearths {
+    pub fn kindled(
+        gpu: &mut GpuApp,
+        parent: Object3D,
+        ctx: &PitRoomContext,
+        bowls: Vec<FireBowl>,
+        material: &Arc<Material>,
+    ) -> Result<Self, String> {
+        if bowls.is_empty() {
+            return Ok(Self::default());
+        }
+        let geom = Arc::new(geometry(ctx, &bowls)?);
+        let fire = gpu
+            .spawn_with_material(parent, geom, Arc::clone(material), Default::default())
+            .map_err(|e| e.to_string())?;
+        let node = gpu.scene_mut().get_mut(fire).map_err(|e| e.to_string())?;
+        node.render_order = 3;
+        node.frustum_culled = false;
+        Ok(Self {
+            bowls,
+            flames: Some(fire),
+        })
+    }
+}
+
 pub(super) struct Flames {
     pub material: Arc<Material>,
     pub source: FireSource,
@@ -77,10 +102,7 @@ fn key(ctx: &PitRoomContext, index: usize) -> u32 {
     game_sim::grid::mix(ctx.seed, 3601 + index as u32, ctx.x, ctx.y)
 }
 
-pub(super) fn geometry(
-    ctx: &PitRoomContext,
-    hearths: &[FireBowl],
-) -> Result<BufferGeometry, String> {
+fn geometry(ctx: &PitRoomContext, hearths: &[FireBowl]) -> Result<BufferGeometry, String> {
     if hearths.len() > 16 {
         return Err("fire batch exceeds material weather slots".into());
     }
@@ -227,7 +249,11 @@ impl Flames {
         // The fuel volume is sampled only by resident hearth meshes.
         // It is a function of absolute time, so it can resume at the
         // current instant. The source clock, beacons and wildfire still run.
-        if rooms.values().any(|room| room.hearths.flames.is_some()) {
+        if rooms
+            .values()
+            .flat_map(RoomChunk::fires)
+            .any(|(_, h)| h.flames.is_some())
+        {
             if t >= self.next {
                 self.fuel.update(t * profile.speed);
                 self.field
@@ -269,9 +295,6 @@ impl Flames {
         self.light_sources.extend_from_slice(&wildfire.lights);
         let power = (state.light * 0.75 + state.power * 0.7) * self.fuel.radiance;
         for room in rooms.values() {
-            if room.beacons.is_empty() && room.hearths.flames.is_none() {
-                continue;
-            }
             let root = gpu
                 .scene()
                 .get(room.root)
@@ -290,55 +313,63 @@ impl Flames {
                     tint: Some(beacon.tint),
                 });
             }
-            let Some(handle) = room.hearths.flames else {
-                continue;
-            };
-            let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
-            let NodeKind::Mesh(mesh) = &mut node.kind else {
-                continue;
-            };
-            let slots = &mut Arc::make_mut(&mut mesh.materials[0])
-                .properties_mut()
-                .vertex_uniforms;
-            for (
-                slot,
-                &FireBowl {
-                    origin: [x, up, z],
-                    radius,
-                },
-            ) in room.hearths.bowls.iter().enumerate()
-            {
-                let sample = exposure.at(&room.context, [x, z]);
-                let [wx, wz] = sample.advection;
-                let strength = sample.strength();
-                slots[slot] = [wx, wz, strength, sample.rain];
-                let at = root
-                    + Vector3::new(
-                        f64::from(x),
-                        f64::from(up + radius * 0.83 + 0.04),
-                        -f64::from(z),
-                    );
-                let distance = at.distance(listener);
-                if distance > 23. {
+            for (ruin, hearths) in room.fires() {
+                let Some(handle) = hearths.flames else {
                     continue;
-                }
-                let id = key(&room.context, slot);
-                let phase = game_sim::grid::unit(variation(id)) as f64 * 7.1;
-                let flicker =
-                    1. + 0.08 * (t * 11.3 + phase).sin() + 0.065 * (t * 17.6 + phase * 3.).cos();
-                let emitter = Emitter {
-                    id,
-                    at,
-                    distance,
-                    intensity: power
-                        * flicker
-                        * f64::from(strength * (radius * 1.6).clamp(0.3, 1.2)),
-                    wind: (wx.hypot(wz) / (14. * 0.082 * 0.45)).min(1.),
-                    drive: None,
-                    tint: None,
                 };
-                self.emitters.push(emitter);
-                self.light_sources.push(emitter);
+                let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
+                let NodeKind::Mesh(mesh) = &mut node.kind else {
+                    continue;
+                };
+                let slots = &mut Arc::make_mut(&mut mesh.materials[0])
+                    .properties_mut()
+                    .vertex_uniforms;
+                for (
+                    slot,
+                    &FireBowl {
+                        origin: [x, up, z],
+                        radius,
+                    },
+                ) in hearths.bowls.iter().enumerate()
+                {
+                    // No wind blows and no rain falls on one in a room.
+                    let sample = if ruin.is_some_and(|r| r.shelters([x, z, up])) {
+                        crate::exposure::Sample::CALM
+                    } else {
+                        exposure.at(&room.context, [x, z])
+                    };
+                    let [wx, wz] = sample.advection;
+                    let strength = sample.strength();
+                    slots[slot] = [wx, wz, strength, sample.rain];
+                    let at = root
+                        + Vector3::new(
+                            f64::from(x),
+                            f64::from(up + radius * 0.83 + 0.04),
+                            -f64::from(z),
+                        );
+                    let distance = at.distance(listener);
+                    if distance > 23. {
+                        continue;
+                    }
+                    let id = key(&room.context, slot + if ruin.is_some() { 64 } else { 0 });
+                    let phase = game_sim::grid::unit(variation(id)) as f64 * 7.1;
+                    let flicker = 1.
+                        + 0.08 * (t * 11.3 + phase).sin()
+                        + 0.065 * (t * 17.6 + phase * 3.).cos();
+                    let emitter = Emitter {
+                        id,
+                        at,
+                        distance,
+                        intensity: power
+                            * flicker
+                            * f64::from(strength * (radius * 1.6).clamp(0.3, 1.2)),
+                        wind: (wx.hypot(wz) / (14. * 0.082 * 0.45)).min(1.),
+                        drive: None,
+                        tint: None,
+                    };
+                    self.emitters.push(emitter);
+                    self.light_sources.push(emitter);
+                }
             }
         }
         self.emitters

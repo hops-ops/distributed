@@ -60,6 +60,8 @@ var<private> metal:f32;
 // How deep it lies between what stands out around it, out of the light of the
 // sky (0 to 1).
 var<private> hollow:f32=0.;
+// What it sheds of its own.
+var<private> embers:vec3<f32>=vec3(0.);
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 // 1 within `wide` of the edge of a face, and less where that is finer than a
 // pixel.
@@ -119,6 +121,14 @@ fn mortar(c:Cut,wide:f32,deep:f32,worn:f32)->Bed{
     return Bed(fill,here-wide,-deep*down*fine(c,3.*wide)-.35*worn*round*round*fine(c,worn));
 }
 fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
+    if light_type(i)==1. {
+        // Flames are no point, and do not shine on what faces away from them,
+        // however rough it is.
+        let to=(u.view*vec4(u.light_position[i].xyz,1.)).xyz-s.view_position;
+        let near=dot(to,to);
+        let facing=smoothstep(-.05,.15,dot(frame[2],to)/sqrt(near));
+        return screened(i,1.-smoothstep(-.6,0.,s.color.b))*facing*near/(near+.25)*color;
+    }
     if light_type(i)!=0. {return color;}
     if ditch.fill<=0. {return dazzle*color;}
     let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz*frame;
@@ -199,6 +209,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var relief=look.relief;
     rough=look.rough;
     metal=look.metal;
+    let smoke=max(-s.color.b-1.,0.)*(1.-fresh);
+    if smoke>0. {
+        let black=smoothstep(.10,.80,smoke+.30*(stone_noise(built,7.)-.5)+.25*(stone_noise(built,45.)-.5));
+        color=mix(color,vec3(.017,.015,.013)*(.6+.8*grit),.92*black);
+        rough=mix(rough,.97,black);
+        metal*=1.-black;
+    }
     // What fell is dusty, and has earth on it, most where it lies on the ground
     // and below.
     let fell=smoothstep(.04,.25,abs(s.position.y-level));
@@ -242,6 +259,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
     result.metalness=metal;
+    result.emissive+=embers;
     result.normal=face*select(-1.,1.,dot(s.normal,input.normal)>=0.);
     // The moon is brighter here than a real one, and would glare on a floor.
     result.roughness=max(rough,.55*(1.-climate.sun.w));

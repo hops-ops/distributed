@@ -1,8 +1,11 @@
 // Iron from the forge: the hammer left flats all over it, and scale as dark as
 // slate. Rust begins where rain stands.
-fn iron(c:Cut)->Finish{
+fn iron(cut:Cut)->Finish{
+    var c=cut;
+    if c.paint==1 || c.paint==2 {return enamel(c);}
+    var mouth=vec4(0.,0.,0.,1.);
+    if c.paint==3 {mouth=look_into(&c);}
     let q=c.own;
-    if c.paint>0 {return enamel(c);}
     let blow=strewn(q,.017);
     let slow=grains(q,.060);
     let pit=mix(vec3(.5),grains(q,.0030),fine(c,.004));
@@ -15,7 +18,7 @@ fn iron(c:Cut)->Finish{
     color=mix(color,vec3(.200,.200,.205),.6*rub);
     color=mix(color,vec3(.330,.330,.335),.8*c.fresh);
     let relief=(.0009*blow.x/.017)*fine(c,.012)+.0004*rust*pit.z*fine(c,.004)+eased(c,.0022);
-    return Finish(color,relief,vec3(0.),mix(.44+.12*pit.y,.93,rust),.35*(1.-rust));
+    return Finish(color*mouth.w,relief,mouth.xyz,mix(.44+.12*pit.y,.93,rust),.35*(1.-rust));
 }
 // Enamel on the steel of a stove (black) or a fridge (white), with the wipes of
 // a cloth on it.

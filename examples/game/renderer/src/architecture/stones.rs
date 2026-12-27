@@ -527,9 +527,13 @@ impl Skin {
         self.uv.extend([a, b]);
         self.uv1.extend([c, look.kind]);
         self.uv2.extend([0.; 2]);
+        // The faces of its walls are in it as well.
         let within = |hall: &Hall| {
-            let cell = |v: i16| i32::from(v.div_euclid(MM));
-            (0..2).all(|k| (cell(hall.from[k])..=cell(hall.to[k])).contains(&corner[k]))
+            let near = |k: usize| f32::from(hall.from[k] + hall.to[k]) * 5e-4 - at[k];
+            hall.holds(std::array::from_fn(|k| match k {
+                2 => at[k],
+                _ => at[k] + near(k).signum() * near(k).abs().min(0.05),
+            }))
         };
         let inside = look.halls.iter().any(within);
         let up = if inside { -1. } else { 0. };
@@ -636,6 +640,24 @@ impl Skin {
         }
     }
 
+    /// Soot of the fires on all that is in a room, for the shader: so much less
+    /// than -1.
+    pub fn blacken(&mut self, plan: &Plan) {
+        let fires = plan.fires(&plan.seats);
+        let corners = self.positions.as_chunks::<3>().0.iter();
+        for (&[x, up, y], color) in corners.zip(self.colors.as_chunks_mut::<4>().0) {
+            let soot = |&([a, b, c], reach): &(V3, f32)| {
+                let high = up - c;
+                let far = (x - a).hypot(y - b) - reach;
+                let part = 1.6 - 1.1 * far / (0.3 + 0.4 * high.max(0.));
+                part.clamp(0., 1.) * (1.4 - 0.8 * high).clamp(0., 1.)
+            };
+            if color[2] == -1. {
+                color[2] -= fires.iter().map(soot).fold(0., f32::max);
+            }
+        }
+    }
+
     /// Pieces that hold together, where they were built.
     pub fn cluster(plan: &Plan, pieces: &[Piece]) -> Self {
         let mut skin = Self::default();
@@ -652,6 +674,7 @@ impl Skin {
             let look = Look::mortar(plan);
             skin.wrap(plan.frame(first), &cells, &look, |_, _, _| true);
         }
+        skin.blacken(plan);
         skin
     }
 
@@ -906,8 +929,10 @@ mod tests {
                 for round in 0..3 {
                     let skin = Skin::cluster(&plan, &[piece]);
                     let is = volume(&skin);
-                    // Some stones of a vault are built with a corner cut off.
-                    let should = if piece.cells.count() == it.volume() {
+                    // Some stones of a vault are built with a corner cut off, and
+                    // a pot weighs less than its outline.
+                    let whole = piece.cells.count() == it.volume() && !it.is_hollow();
+                    let should = if whole {
                         piece.mass(&plan) / it.material.traits().density
                     } else {
                         piece.cells.iter().map(holds).sum()
@@ -1195,8 +1220,9 @@ mod tests {
         for plan in [plan(), house()] {
             let mut pieces: Vec<Piece> = plan.built().pieces;
             let beside = plan.neighbours();
-            // Whoever is next to a hole looks into it.
-            pieces.retain(|p| p.seat % 23 != 5);
+            // Whoever is next to a hole looks into it. What stands on the mortar
+            // has hidden sides near it.
+            pieces.retain(|p| p.seat % 23 != 5 && rough(p.seat(&plan)));
             let all = Skin::cluster(&plan, &pieces);
             let mut sum = Skin::default();
             for place in parts(&plan) {
@@ -1248,7 +1274,7 @@ mod tests {
         for plan in [plan(), house()] {
             let mut pieces: Vec<Piece> = plan.built().pieces;
             let beside = plan.neighbours();
-            pieces.retain(|p| p.seat % 23 != 5);
+            pieces.retain(|p| p.seat % 23 != 5 && rough(p.seat(&plan)));
             // A broken one keeps its shape.
             pieces[7].cells.take(0);
             let [near, far] = [false, true].map(|far| {

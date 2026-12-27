@@ -42,6 +42,13 @@ fn roofing(cut:Cut,kind:i32)->Finish{
         if c.face==2 && c.half.y<1. {look.relief-=.055*c.on.y*c.on.y;}
         look.rough=.88;
         look.relief+=eased(c,.004);
+        if c.paint==1 && k.y>.4 {
+            // It was dipped into a cream glaze, and held by its foot.
+            let dipped=smoothstep(.012,.016,c.low+.010*(slow.y-.5)+.004*(spot.x-.5));
+            let glaze=mix(vec3(.520,.420,.270),vec3(.640,.570,.430),k.z)*(.86+.22*slow.z+.08*spot.y);
+            look.color=mix(look.color,glaze,.94*dipped);
+            look.rough=mix(look.rough,.24,dipped);
+        }
     }
     // Years of rain: soot, and crusts that grow in rings.
     look.color=mix(look.color,vec3(.055,.052,.046),select(.26,.45,kind==14)*out*smoothstep(.42,.76,.6*slow.z+.5*spot.z));

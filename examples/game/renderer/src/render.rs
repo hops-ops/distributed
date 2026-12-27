@@ -1608,6 +1608,13 @@ impl RoomChunk {
         self.refresh_city_lights();
         Ok(())
     }
+    /// What burns in its bowls and in what is built of pieces.
+    fn fires(&self) -> impl Iterator<Item = (Option<&ruin::Ruin>, &fire::Hearths)> {
+        let ruin = self.ruin.as_ref();
+        [(None, &self.hearths)]
+            .into_iter()
+            .chain(ruin.map(|r| (ruin, &r.hearths)))
+    }
     fn refresh_city_lights(&mut self) {
         self.city_lights.clear();
         if self.city.near() {
@@ -4305,6 +4312,10 @@ impl Inner {
                 let mut eye = eye - root;
                 eye.z = -eye.z;
                 wall.mend(&mut self.gpu, room.root, &stones, eye)?;
+                if let Some(env) = &self.environment {
+                    let flames = &env.fire.material;
+                    wall.kindle(&mut self.gpu, room.root, &room.context, flames)?;
+                }
             }
         }
         self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32, &camera)?;
