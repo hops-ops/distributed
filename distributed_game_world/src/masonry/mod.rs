@@ -590,11 +590,24 @@ impl Cluster {
 
     /// Remember that a joint is gone.
     fn part(&mut self, joint: usize) {
-        let Joint { of, center, .. } = self.joints.swap_remove(joint);
-        self.shake(center);
-        let [a, b] = of;
+        let joint = self.joints.swap_remove(joint);
+        self.shake(joint.center);
+        self.parted.insert(self.seats(&joint));
+    }
+
+    fn seats(&self, joint: &Joint) -> [u16; 2] {
         let seat = |p: u16| self.pieces.get(usize::from(p)).map_or(GROUND, |p| p.seat);
-        self.parted.insert(pair(seat(a), seat(b)));
+        pair(seat(joint.of[0]), seat(joint.of[1]))
+    }
+
+    /// What to tell [`Self::of`] to get the same again. Half a stone may still
+    /// hold where the other half has parted, and must not lose its hold.
+    pub fn gaps(&self) -> BTreeSet<[u16; 2]> {
+        let mut gaps = self.parted.clone();
+        for joint in &self.joints {
+            gaps.remove(&self.seats(joint));
+        }
+        gaps
     }
 
     /// Part what stands from all that lost what it lay on. No weight has to be

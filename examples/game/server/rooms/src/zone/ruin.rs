@@ -587,7 +587,7 @@ impl Ruin {
     pub fn save(&self) -> SavedRuin {
         SavedRuin {
             standing: hex(&self.damage),
-            parted: self.standing.parted.clone(),
+            parted: self.standing.gaps(),
             shaken: self.standing.shaken.clone(),
             motion: self
                 .loose
@@ -607,7 +607,7 @@ impl Ruin {
                 .map(|r| {
                     let mut data = Vec::new();
                     wire::pack_loose(&self.plan, &r.lies(), &mut data);
-                    (hex(&data), r.cluster.parted.clone(), r.moving > 0)
+                    (hex(&data), r.cluster.gaps(), r.moving > 0)
                 })
                 .collect(),
         }
@@ -1539,6 +1539,24 @@ mod tests {
         settle(&mut again);
         assert_eq!(again.damage, ruin.damage, "nothing more fell");
         assert_eq!(lies(&again), lies(&ruin), "and nothing stirred");
+    }
+
+    /// Its other half came off, and that parted the two seats.
+    #[test]
+    fn half_a_stone_still_holds_after_a_snapshot() {
+        let mut ruin = ruin();
+        let above = |p: &Piece| p.center(&ruin.plan)[2] > 1.;
+        let joints = &ruin.standing.joints;
+        let of = joints.iter().find_map(|j| {
+            let [a, b] = j.of.map(|p| ruin.standing.pieces.get(usize::from(p)));
+            a.zip(b).filter(|(a, _)| above(a))
+        });
+        let [a, b] = of.map(|(a, b)| [a, b].map(|p| p.seat)).expect("two stones");
+        let held = joints.len();
+        ruin.standing.parted.insert([a.min(b), a.max(b)]);
+        let mut again = self::ruin();
+        again.restore(ruin.save());
+        assert_eq!(again.standing.joints.len(), held);
     }
 
     #[test]
