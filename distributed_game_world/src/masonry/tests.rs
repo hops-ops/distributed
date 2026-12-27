@@ -371,6 +371,8 @@ fn what_is_bent_can_be_bent_back() {
     let forms = [
         Form::Block,
         Form::Wedge(0.8),
+        Form::Slope([1., 0.4]),
+        Form::Bars(3),
         Form::Round {
             profile: &DRUM,
             flutes: 20,
@@ -512,4 +514,53 @@ fn every_building_fits_and_stands() {
         );
         assert!(worst < 0.95, "{what:?}: {worst}");
     }
+}
+
+/// The drums of a column in the middle of the left flank of a temple, the lowest
+/// first.
+fn drums(plan: &Plan) -> Vec<u16> {
+    let fluted = |s: &Seat| s.frame == 0 && matches!(s.form, Form::Round { flutes: 20, .. });
+    let on = |k: usize, seat: &Seat| 2 * seat.at[k] + seat.size[k];
+    let all = (0..plan.seats.len() as u16).filter(|&i| fluted(&plan.seats[usize::from(i)]));
+    let all: Vec<_> = all.collect();
+    let of = |i: &u16| &plan.seats[usize::from(*i)];
+    let left = all.iter().map(|i| on(0, of(i))).min().unwrap();
+    let mut row: Vec<_> = all.iter().map(|i| on(1, of(i))).collect();
+    row.sort_unstable();
+    let middle = row[row.len() / 2];
+    let mine = |i: &&u16| on(0, of(i)) == left && on(1, of(i)) == middle;
+    let mut out: Vec<_> = all.iter().filter(mine).copied().collect();
+    out.sort_by_key(|i| of(i).at[2]);
+    out
+}
+
+#[test]
+fn a_column_without_a_drum_comes_down_drum_by_drum() {
+    let plan = Building::Temple.plan(5, Frame::level([0.; 3]));
+    let column = drums(&plan);
+    assert_eq!(column.len(), 8);
+    let mut all = plan.built();
+    let pieces = all.pieces.iter().filter(|p| p.seat != column[2]);
+    all = Cluster::of(&plan, pieces.copied().collect(), Vec::new());
+    let mut load = Load::default();
+    let mut loose = all.shed(true);
+    let settled = (0..3000).any(|_| {
+        let parted = load.part(&plan, &mut all);
+        loose.extend(all.shed(true));
+        parted == Some(0)
+    });
+    assert!(settled, "it never comes to rest");
+    // None of the drums above hangs from the beams, and each is by itself.
+    for seat in &column[3..] {
+        let with = loose
+            .iter()
+            .find(|c| c.pieces.iter().any(|p| p.seat == *seat));
+        assert_eq!(with.map(|c| c.pieces.len()), Some(1), "{seat}");
+    }
+    // The two below stay, and so does most of the temple.
+    let stands = |seat: &u16| all.pieces.iter().any(|p| p.seat == *seat);
+    assert!(column[..2].iter().all(stands));
+    let left = all.pieces.len() as f32 / plan.seats.len() as f32;
+    println!("{:.0}% stand", 100. * left);
+    assert!(left > 0.7, "{left}");
 }
