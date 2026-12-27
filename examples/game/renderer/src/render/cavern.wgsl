@@ -9,7 +9,7 @@ fn room_light(p:vec3<f32>,n:vec3<f32>)->f32 {
     let i=vec3<i32>(q); let f=q-vec3<f32>(i);
     var light=vec4(0.);
     for(var k=0;k<8;k++) {
-        let c=vec3(k&1,k>>1&1,k>>2);
+        let c=vec3(k&1,(k>>1u)&1,k>>2u);
         let w=select(1.-f,f,c==vec3(1));
         let at=i+c;
         light+=w.x*w.y*w.z*climate.daylight[at.x+10*(at.y+10*at.z)];

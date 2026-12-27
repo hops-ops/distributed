@@ -267,9 +267,11 @@ pub(crate) fn plants_with_garden(
     // Reserve enough water for a floating organ at the lowest live stage.
     // A pad on an intermittently dry bank cannot remain afloat.
     stand.retain(|root| !root.species.info().floating() || root.water_depth >= 0.06);
-    // Butterbur wants a stream bank. Its broad leaves cannot lie on a slope.
+    // Butterbur wants a stream bank: it would cover a whole meadow. Its broad
+    // leaves cannot lie on a slope.
     stand.retain(|root| {
-        root.species != Species::Butterbur || root.slope[0].hypot(root.slope[1]) < 0.3
+        root.species != Species::Butterbur
+            || root.water_depth > -0.35 && root.slope[0].hypot(root.slope[1]) < 0.3
     });
     for root in &mut stand {
         let info = root.species.info();
