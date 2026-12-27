@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { chromium } from 'playwright';
+import { AIRFIELD_ZONE, KIND } from '../src/lib/generated/mobpit/index.ts';
 
 import { webGpuArgs } from '../../client/tests/helpers/webgpu-launch.mjs';
 import { startCelld } from '../../client/tests/helpers/celld.mjs';
@@ -204,7 +205,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		assert.equal((await ticket({ zone: 'pit.0.0' }, 'http://evil.example')).status, 403);
 
 		const characters = new Map();
-		const waitForGame = async (p, expectBabylon = false) => {
+		const waitForGame = async (p, expectBabylon = false, room = 'pit.0.0') => {
 			await p.waitForFunction(() => {
 				const game = window.mobpit;
 				return game?.pit.hello() && game.pit.me()?.predicted &&
@@ -215,7 +216,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			const backend = await p.evaluate(() => window.mobpit.renderer?.info() ?? 'babylon');
 			if (expectBabylon) assert.equal(backend, 'babylon');
 			else if (requireGpu || (gpu && !gpu.fallback)) assert.match(backend, /three-rs-wasm.*WebGPU/i);
-			assert.equal(await p.evaluate(() => window.mobpit.pit.room()), 'pit.0.0');
+			assert.equal(await p.evaluate(() => window.mobpit.pit.room()), room);
 			assert.equal(await p.evaluate(() => window.mobpit.api.last), undefined, 'no guest ticket');
 			if (backend !== 'babylon') {
 				const username = await p.textContent('[data-testid=user]');
@@ -262,6 +263,25 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		await page.locator('.player-data summary').click();
 		await page.getByTestId('xp').waitFor();
 		assert.ok(Number.isFinite(Number(await page.getByTestId('xp').textContent())));
+		if (await page.evaluate(() => !!window.mobpit.renderer)) {
+			// Enter the airfield in the same account, on foot, and leave
+			// through its HUD. The signed character must travel both ways.
+			await page.getByRole('link', { name: 'Fly at Kestrel Sound' }).click();
+			await page.waitForURL(`${ORIGIN}/pit?airfield=1`);
+			await waitForGame(page, false, AIRFIELD_ZONE);
+			await page.waitForFunction(kind => {
+				const { pit, client, renderer } = window.mobpit;
+				return pit.arrival.snapshot()?.status === 'playable' && renderer.avatarStats()[0] > 0 &&
+					client.render().filter(e => e.kind === kind).length === 4;
+			}, KIND.aircraft, { timeout: 90_000 });
+			assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.motor & 15), 0);
+			assert.equal(await page.textContent('[data-testid=user]'), 'ana');
+			await page.getByRole('link', { name: /Leave field/ }).click();
+			await page.waitForURL(`${ORIGIN}/pit?airfield=0`);
+			await waitForGame(page);
+			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
+			await page.locator('.player-data summary').click();
+		}
 		// Opt into the grid using the same session and room.
 		await page.getByRole('link', { name: 'Show grid' }).click();
 		await page.waitForURL(`${ORIGIN}/pit?world=grid`);
