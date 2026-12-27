@@ -1,6 +1,6 @@
 //! Where pieces touch, and the joints there.
 use super::Material::Oak;
-use super::{cross, dot, turned, Bond, Form, Piece, Plan, Seat, GROUND, MORTAR, NEAR, V3};
+use super::{cross, dot, turned, Bond, Piece, Plan, Seat, GROUND, MORTAR, NEAR, V3};
 
 /// What is between two pieces that touch, or below one on the ground.
 #[derive(Clone, Copy, Debug)]
@@ -51,7 +51,7 @@ pub(super) fn between(plan: &Plan, of: [&Piece; 2], places: [u16; 2]) -> Option<
         return None;
     }
     let same = seats[0].frame == seats[1].frame;
-    let joint = if same && seats.iter().all(|s| s.form == Form::Block) {
+    let joint = if same && seats.iter().all(|s| s.form.is_box()) {
         flush(of, seats).and_then(|faces| joint(plan, of[0], &faces))
     } else {
         // Always from the same side, so that it is the same joint whichever of
@@ -78,6 +78,7 @@ pub(super) fn between(plan: &Plan, of: [&Piece; 2], places: [u16; 2]) -> Option<
     let bond = Bond::between(
         seats[0],
         seats[1],
+        joint.axes[0][2].abs() > 0.7,
         oak && same && dot(a, joint.axes[0]).abs() < 0.7,
     )?;
     Some(joint.with(places, bond))
@@ -225,7 +226,7 @@ fn feel(plan: &Plan, piece: &Piece, behind: [f32; 2], there: impl Fn(V3) -> bool
                     let p = seat.point(on);
                     // Straight out of it, whichever way that is once it is bent.
                     on[axis] += 0.02 * (2. * f32::from(side) - 1.);
-                    let out = if seat.form == Form::Block {
+                    let out = if seat.form.is_box() {
                         let mut out = [0.; 3];
                         out[axis] = 2. * f32::from(side) - 1.;
                         out

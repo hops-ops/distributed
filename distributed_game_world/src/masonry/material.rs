@@ -172,7 +172,13 @@ const fn bond(tension: f32, cohesion: f32, friction: f32, crush: f32, toughness:
 pub static MORTAR: Bond = bond(22e3, 32e3, 0.6, 1.4e6, 26.);
 /// What younger brickwork is laid in.
 pub static CEMENT: Bond = bond(60e3, 90e3, 0.7, 6e6, 34.);
-/// Blocks set dry, with iron cramps let into both.
+/// Drums set on each other without mortar. Their weight holds them.
+pub static DRY: Bond = bond(3e3, 6e3, 0.65, 12e6, 10.);
+/// Blocks set dry on each other, with iron dowels between them. Those keep them
+/// from sliding: nothing but its weight keeps a block from being lifted, and a
+/// beam does not hang from what lies on it.
+pub static DOWELS: Bond = bond(12e3, 120e3, 0.7, 12e6, 60.);
+/// Blocks set dry beside each other, with iron cramps let into both.
 pub static CRAMPS: Bond = bond(45e3, 120e3, 0.7, 12e6, 60.);
 /// Oak pegs through two timbers. They hold alike in every direction.
 pub static PEGS: Bond = bond(420e3, 420e3, 0.3, 6e6, 900.);
@@ -199,9 +205,14 @@ pub static WEDGED: Bond = Bond {
 pub static BOLTS: Bond = bond(900e3, 900e3, 0.3, 20e6, 2500.);
 
 impl Bond {
-    /// Between two pieces that touch. Nothing holds some that only lie side by
-    /// side.
-    pub(super) fn between(a: &Seat, b: &Seat, side_by_side: bool) -> Option<&'static Self> {
+    /// Between two pieces that touch: one lies on the other, or not. Nothing
+    /// holds timbers that only lie side by side.
+    pub(super) fn between(
+        a: &Seat,
+        b: &Seat,
+        on_top: bool,
+        side_by_side: bool,
+    ) -> Option<&'static Self> {
         use Material::*;
         let any = |m: Material| a.material == m || b.material == m;
         let both = |is: fn(Material) -> bool| is(a.material) && is(b.material);
@@ -212,6 +223,9 @@ impl Bond {
             &PUTTY
         } else if any(Iron) {
             &BOLTS
+        } else if both(|m| m == Tile) && on_top {
+            // One that covers the joint between two others.
+            &HOOK
         } else if both(roofing) {
             return None;
         } else if roofing(a.material) || roofing(b.material) {
@@ -236,7 +250,13 @@ impl Bond {
         } else if a.material.is_wood() || b.material.is_wood() {
             &NOTCH
         } else if both(|m| m == Marble) {
-            &CRAMPS
+            if a.form.is_round() || b.form.is_round() {
+                &DRY
+            } else if on_top {
+                &DOWELS
+            } else {
+                &CRAMPS
+            }
         } else if both(|m| matches!(m, Brick | Concrete)) {
             &CEMENT
         } else {

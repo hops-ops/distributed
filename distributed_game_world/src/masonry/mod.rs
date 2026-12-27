@@ -25,7 +25,7 @@ pub use building::Building;
 pub use contact::Joint;
 pub use load::Load;
 pub use material::{Bond, Breaks, Material, Traits, MORTAR};
-pub use seat::{Cells, Form, Seat, DRUM};
+pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
 pub use strike::Blow;
 
 pub type V3 = [f32; 3];
@@ -295,7 +295,7 @@ impl Piece {
     /// and so no box is like it.
     pub fn hull(&self, plan: &Plan) -> Option<Vec<V3>> {
         let seat = self.seat(plan);
-        if seat.form == Form::Block {
+        if seat.form.is_box() {
             return None;
         }
         let mut corners = HashSet::new();
@@ -365,7 +365,7 @@ fn around(seat: &Seat, [lo, hi]: [[u8; 3]; 2]) -> [V3; 2] {
             f32::from(lo[k]) + f32::from(hi[k] - lo[k]) * part
         })
     };
-    if seat.form == Form::Block {
+    if seat.form.is_box() {
         return [seat.point(at(0)), seat.point(at(26))];
     }
     // What is bent reaches as far as its corners or the middles of its sides.
@@ -501,7 +501,14 @@ impl Cluster {
         let has = |s: u16| s == GROUND || self.pieces.iter().any(|p| p.seat == s);
         parted.retain(|p| p.iter().all(|&s| has(s)));
         self.parted = parted;
-        shed
+        // What only lay on each other falls apart, like the drums of a column.
+        let mut apart = Vec::new();
+        for mut part in shed {
+            part.joints.retain(|j| *j.bond != material::DRY);
+            apart.extend(part.shed(false));
+            apart.push(part);
+        }
+        apart
     }
 
     pub fn mass(&self, plan: &Plan) -> f32 {
