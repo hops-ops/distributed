@@ -16,9 +16,12 @@ fn rubble(c:Cut,kind:i32)->Finish{
     var color:vec3<f32>;
     var core:vec3<f32>;
     var relief=.0110*lump.x+.0060*dent.x+.0030*grit.x+.0008*sand.x;
+    let below=1.-smoothstep(.25,.62,.30*lump.x+.40*dent.x+.30*grit.x);
+    let side=1.-smoothstep(-.004,.034,c.edge+.030*(dent.x-.5)+.012*(grit.x-.5));
+    hollow=max(.50*below,.90*side*side)*old;
     if kind==1 {
         // From buff to a warm grey, and now and then a red one.
-        color=mix(vec3(.385,.355,.302),vec3(.505,.485,.435),r.x);
+        color=mix(vec3(.300,.270,.220),vec3(.640,.605,.535),r.x);
         color=mix(color,vec3(.340,.350,.352)*(.8+.5*r.x),step(.70,r.y));
         color=mix(color,vec3(.360,.300,.268),step(.92,r.z));
         core=mix(vec3(.560,.480,.365),vec3(.620,.560,.460),r.x);
@@ -30,9 +33,9 @@ fn rubble(c:Cut,kind:i32)->Finish{
         relief-=hole;
     } else {
         // Grey, some of it blue or brown.
-        color=mix(vec3(.270,.282,.290),vec3(.510,.510,.495),r.x);
+        color=mix(vec3(.210,.210,.205),vec3(.660,.645,.605),r.x);
         color=mix(color,vec3(.315,.292,.290),step(.80,r.y));
-        color=mix(color,vec3(.420,.380,.315),step(.88,r.z));
+        color=mix(color,vec3(.420,.370,.290)*(.6+.7*r.x),step(.70,r.z));
         core=mix(vec3(.420,.415,.405),vec3(.540,.525,.495),r.x);
         let mixed=granite(c,q);
         color*=mixed;
@@ -64,12 +67,13 @@ fn pointing(c:Cut)->Finish{
     let sand=detail(c,q.yxz,.0017);
     var color=mix(vec3(.330,.322,.300),vec3(.480,.468,.435),.6*lump.x+.4*dent.x);
     color*=1.+.50*(grit.x-.5)+.60*(sand.x-.5);
-    let hollow=smoothstep(.55,.80,.6*lump.y+.4*dent.y);
-    color*=1.-.45*hollow;
+    let washed=smoothstep(.55,.80,.6*lump.y+.4*dent.y);
+    color*=1.-.45*washed;
+    hollow=(.30+.50*washed)*(1.-c.fresh);
     let chip=strewn((q+.010*(dent-.5))*vec3(.26,1.,.26),.030);
     let there=step(.66,chip.w)*(1.-smoothstep(.0085,.0105,chip.x+.004*(grit.y-.5)));
     color=mix(color,mix(vec3(.300,.300,.295),vec3(.500,.480,.430),chip.y)*(.8+.4*grit.z),there);
     color*=1.-.45*soot(c)*(1.-c.fresh);
-    let relief=.006*lump.x+.0035*dent.x+.0012*grit.x+.0006*sand.x+.0030*there-.006*hollow;
+    let relief=.006*lump.x+.0035*dent.x+.0012*grit.x+.0006*sand.x+.0030*there-.006*washed;
     return Finish(color,relief,(chip.yzw-.5)*.35*there,.96,0.);
 }

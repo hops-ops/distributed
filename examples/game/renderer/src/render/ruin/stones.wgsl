@@ -57,6 +57,9 @@ var<private> face:vec3<f32>;
 var<private> frame:mat3x3<f32>;
 var<private> rough:f32;
 var<private> metal:f32;
+// How deep it lies between what stands out around it, out of the light of the
+// sky (0 to 1).
+var<private> hollow:f32=0.;
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 // 1 within `wide` of the edge of a face, and less where that is finer than a
 // pixel.
@@ -242,7 +245,13 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     result.normal=face*select(-1.,1.,dot(s.normal,input.normal)>=0.);
     // The moon is brighter here than a real one, and would glare on a floor.
     result.roughness=max(rough,.55*(1.-climate.sun.w));
+    // All light but that of the sun and of lamps close by.
+    let up=dot(result.normal,(u.view*vec4(0.,1.,0.,0.)).xyz)*.5+.5;
+    let sky=fragment_diffuse.rgb*(1.-metal)*.31830989*outdoors(up);
     result=without_sky(s,result,.6);
+    // Less of it gets into a joint that is deep for its width.
+    let pit=ditch.fill*ditch.deep/max(ditch.deep+4.*ditch.wide,1.e-5);
+    result.emissive-=.85*max(hollow,pit)*(sky+result.emissive-input.emissive);
     let gloss=1.-smoothstep(.15,.45,rough);
     if gloss>0. {result.emissive+=gloss*mirrored(s,result.normal);}
     return result;
