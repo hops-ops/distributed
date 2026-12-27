@@ -37,8 +37,6 @@ fn used_to()->f32 {
     let hero=vec3(climate.wonder.z,climate.house[1].x-1.,climate.wonder.w);
     return max(indoors(eye),indoors(hero));
 }
-// How much brighter the sun is on a surface to an eye that is used to a room.
-var<private> dazzle:f32=1.;
 // All light in a house, from this much outside. An eye in there is used to it, and
 // sees more in the corners than a picture would. From outside it is dark by day,
 // and where lamps are on the night is darker than it was.
@@ -81,6 +79,8 @@ fn outdoors(up:f32)->vec3<f32> {
 // the roof or the leaves.
 fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     var result=input;
+    // Off both maps: `transform_light_color` takes care of the shadows.
+    result.shadow_position=vec3(1.e6);
     let cave=underground(s.position);
     // The top of a roof is not in the room below: what counts is the air that a
     // surface looks into.

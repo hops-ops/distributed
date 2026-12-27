@@ -68,11 +68,12 @@ impl Finishes {
             .map_err(|e| e.to_string())?;
         let growth = growth::Growth::new(gpu).await?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\nconst LAVA_LEVEL:f32={};\n{}",
+            "{}\n{}\n{}\n{}\n{}\nconst LAVA_LEVEL:f32={};\n{}",
             include_str!("climate.wgsl"),
             include_str!("stone.wgsl"),
             include_str!("magma-state.wgsl"),
             include_str!("sight.wgsl"),
+            include_str!("sunlight.wgsl"),
             crate::fissure::LAVA_LEVEL,
             concat!(
                 include_str!("city-window.wgsl"),

@@ -923,6 +923,7 @@ pub(super) async fn looks(
         include_str!("sight.wgsl"),
         include_str!("ruin/cut.wgsl"),
         include_str!("ruin/rooms.wgsl"),
+        include_str!("sunlight.wgsl"),
         include_str!("ruin/stones.wgsl"),
         include_str!("ruin/rubble.wgsl"),
         include_str!("ruin/ashlar.wgsl"),
@@ -958,6 +959,8 @@ pub(super) async fn looks(
     mat.properties.vertex_uniforms[0][0] = 0.;
     mat.properties.vertex_program = Some(Arc::new(program));
     mat.properties.shadow_program = Some(Arc::new(shadow));
+    // Behind the back of a stone, light would get in along the floor.
+    mat.properties.shadow_side = Some(Side::Front);
 
     let source = [
         include_str!("climate.wgsl"),
