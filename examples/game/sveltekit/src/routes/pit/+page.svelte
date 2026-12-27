@@ -55,7 +55,13 @@
  });
 </script>
 
-<svelte:head><title>Mob Pit</title></svelte:head>
+<svelte:head>
+ <title>Mob Pit</title>
+ {#if webgpu}
+  <link rel="preload" as="fetch" type="application/wasm" crossorigin="anonymous" href="/mobpit-renderer/mobpit_renderer_bg.wasm" />
+  <link rel="modulepreload" href="/mobpit-renderer/mobpit_renderer.js" />
+ {/if}
+</svelte:head>
 
 <div class="stage"><canvas id="stage"></canvas></div>
 <p id="webgpu-status" class="webgpu-status" hidden></p>
