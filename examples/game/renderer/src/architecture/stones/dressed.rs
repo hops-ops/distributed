@@ -15,6 +15,8 @@ const PULL: f32 = 0.45;
 const STRAY: f32 = 0.26;
 /// Sides of a round piece, for each side of its box.
 const SIDES: u8 = 8;
+/// Half of the angle that a flat part of a bent face spans at most.
+const BEND: f32 = 0.055;
 
 /// What a corner of a piece looks like, for `Skin`.
 struct Dress<'a> {
@@ -50,6 +52,12 @@ impl<'a> Dress<'a> {
         let size = self.seat.size.map(|v| 0.5e-3 * f32::from(v));
         let half = |k: usize| match self.seat.form {
             Form::Round { .. } if k < 2 => FAR,
+            // The edges of its beds are bent.
+            Form::Arc { .. } if k == 2 => FAR,
+            Form::Arc { inner, .. } if k == 0 => {
+                let up = voxels[2] / f32::from(self.seat.grid[2]);
+                size[0] * (inner + (1. - inner) * up)
+            }
             Form::Wedge(foot) if k == 0 => {
                 let up = voxels[2] / f32::from(self.seat.grid[2]);
                 size[0] * (foot + (1. - foot) * up)
@@ -163,6 +171,10 @@ impl Skin {
                     .map(|i| all * f32::from(i) / f32::from(SIDES))
                     .collect(),
                 Form::Round { profile, .. } => profile.iter().map(|p| all * p[0]).collect(),
+                Form::Arc { half, .. } if k == 0 => {
+                    let parts = (half / BEND).ceil().max(1.);
+                    (0..=parts as u8).map(|i| all * f32::from(i) / parts).collect()
+                }
                 _ => vec![0., all],
             }
         };

@@ -371,6 +371,11 @@ fn what_is_bent_can_be_bent_back() {
     let forms = [
         Form::Block,
         Form::Wedge(0.8),
+        Form::Arc {
+            half: 0.3,
+            inner: 0.6,
+            lean: 0.1,
+        },
         Form::Round {
             profile: &DRUM,
             flutes: 20,
