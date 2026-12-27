@@ -78,6 +78,7 @@ fn concrete(c:Cut)->Finish{
     let grain=grains(vec3(q.x*.05,q.y*.05,0.)+vec3(0.,0.,c.high),.004);
     color*=.88+.24*plank.x+.12*(grain.x-.5)*fine(c,.006);
     let fin=covers(c,gap,.0018)*old*step(.4,plank.y);
+    color*=1.-.22*fin;
     // Bubbles rose along the form.
     let hole=pocks(c,q,.040,.8)*old;
     color*=1.+.22*(sand.x-.5)*fine(c,.003)+.20*(dent.x-.5)*fine(c,.02);
@@ -90,7 +91,7 @@ fn concrete(c:Cut)->Finish{
     color=mix(color,color*vec3(1.02,.76,.52),.70*smoothstep(.60,.78,.5*run.z+.5*far.z)*old);
     let seam=joint(c,.0025)*old;
     color*=1.-.55*seam;
-    var relief=.0014*lump.y+.0007*dent.y*fine(c,.02)+.0004*grain.x*fine(c,.006)+.0002*sand.x*fine(c,.003)+.0013*fin-hole-.004*seam;
+    var relief=.0014*lump.y+.0007*dent.y*fine(c,.02)+.0004*grain.x*fine(c,.006)+.0002*sand.x*fine(c,.003)+.0013*fin*fine(c,.003)-hole-.004*seam;
     // Gravel shows where it broke.
     if c.fresh>0. {
         let stone=strewn(q,.021);
