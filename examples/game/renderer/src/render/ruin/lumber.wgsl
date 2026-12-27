@@ -57,11 +57,12 @@ fn eased(c:Cut,r:f32)->f32{
     let e=clamp(1.-c.edge/r,0.,1.);
     return -r*(1.-sqrt(1.-.94*e*e))*fine(c,1.6*r);
 }
-// Oak, for old timbers as well: `q.x` along its grain. Colour, and how high it
-// stands.
-fn oak(q:vec3<f32>,tone:f32,fresh:f32,away:f32)->vec4<f32>{
-    let near=1.-smoothstep(2.5,7.,away);
-    let mid=1.-smoothstep(9.,26.,away);
+// Oak, for old timbers as well: its colour, and how high it stands. Rings,
+// checks and fibres each leave before they are finer than a pixel.
+fn oak(c:Cut)->vec4<f32>{
+    let q=c.own; let tone=c.tone;
+    let near=fine(c,.0055);
+    let mid=fine(c,.013);
     // Each came out of another part of its trunk.
     let heart=vec2(fract(tone*31.7)-.5,fract(tone*17.3)-.5)*.34;
     let sway=vec2(stone_noise(vec3(q.x*.45,tone*40.,3.),60.),stone_noise(vec3(q.x*.45,9.,tone*40.),60.))-.5;
@@ -69,20 +70,19 @@ fn oak(q:vec3<f32>,tone:f32,fresh:f32,away:f32)->vec4<f32>{
     let ring=fract(r*62.);
     let late=smoothstep(.45,.95,ring)*(1.-smoothstep(.95,1.,ring));
     // Fibres and the checks that opened when it dried.
-    let line=vec3(q.x*.030,q.yz);
-    let fibre=stone_noise(line+tone*3.,5200.);
-    let streak=stone_noise(vec3(q.x*.10,q.yz)+tone*5.,900.);
-    let check=smoothstep(.77,.90,stone_noise(vec3(q.x*.050,q.yz)+tone*11.,1500.))*(1.-fresh);
+    let fibre=mix(.5,stone_noise(vec3(q.x*.030,q.yz)+tone*3.,5200.),near);
+    let streak=mix(.5,stone_noise(vec3(q.x*.10,q.yz)+tone*5.,900.),fine(c,.040));
+    let check=smoothstep(.77,.90,stone_noise(vec3(q.x*.050,q.yz)+tone*11.,1500.))*(1.-c.fresh)*mid;
     let warm=mix(vec3(.245,.150,.082),vec3(.360,.235,.130),fract(tone*5.3));
     // Rain and sun turn it grey.
     let grey=mix(vec3(.215,.195,.170),vec3(.345,.320,.285),fract(tone*9.1));
     let worn=clamp(.34+.55*streak+.35*(fract(tone*3.9)-.5),0.,1.);
     var color=mix(warm,grey,worn*.82);
-    color=mix(color,vec3(.560,.385,.215)*(.82+.30*fibre),.88*fresh);
+    color=mix(color,vec3(.560,.385,.215)*(.82+.30*fibre),.88*c.fresh);
     color*=1.-.30*late*mix(.25,1.,near)*mid;
-    color*=.80+.24*fibre*near+.26*streak;
-    color*=1.-.72*check*mid;
-    let relief=(.0022*late+.0016*fibre)*near-.007*check*mid+.010*fresh*stone_noise(vec3(q.x*.12,q.yz),2400.)*mid;
+    color*=.80+.24*fibre+.26*streak;
+    color*=1.-.72*check;
+    let relief=(.0022*late+.0016*fibre)*near-.007*check+.010*c.fresh*stone_noise(vec3(q.x*.12,q.yz),2400.)*mid;
     return vec4(color,relief);
 }
 // Pine as it comes from the mill: pale where it grew in spring, orange where it
@@ -196,7 +196,7 @@ fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
 // Sawn lumber, plywood and squared oak.
 fn lumber(c:Cut,kind:i32)->Finish{
     if kind==2 {
-        let wood=oak(c.own,c.tone,c.fresh,c.away);
+        let wood=oak(c);
         let seam=joint(c,.0015);
         return Finish(wood.rgb*(1.-.5*seam),wood.a-.002*seam,vec3(0.),.80,0.);
     }
