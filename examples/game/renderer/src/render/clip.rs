@@ -2,6 +2,8 @@
 //! buffer or splitting draws. The shadow map keeps its own light frustum.
 use super::*;
 use distributed_game_three::three_rs_wasm::{geometry::DrawRange, math::Box3};
+mod shadow;
+pub(super) use shadow::Sun;
 
 pub(super) struct View {
     pub eye: Vector3,
@@ -10,6 +12,20 @@ pub(super) struct View {
 }
 
 impl View {
+    pub fn sun(&self, gpu: &GpuApp) -> Result<Sun, String> {
+        let node = gpu.scene().get(gpu.sun_node()).map_err(|e| e.to_string())?;
+        let NodeKind::Light(Light::Directional { target, .. }) = &node.kind else {
+            return Err("expected the directional sun".into());
+        };
+        Ok(Sun::new(
+            self.frustum.planes.map(|p| (p.normal, p.constant)),
+            node.position,
+            *target,
+            node.up,
+            node.shadow.extent,
+        ))
+    }
+
     // The orbit camera is a scene root. Sample after placing it, including
     // any shake, since matrix_world still describes the preceding frame.
     pub fn new(gpu: &GpuApp) -> Result<Self, String> {
@@ -53,6 +69,12 @@ impl Surface {
 
     pub fn new(node: Object3D, geometry: &BufferGeometry) -> Self {
         Self::padded(node, geometry, Vector3::ZERO, |y| y)
+    }
+
+    pub fn canopy(node: Object3D, geometry: &BufferGeometry) -> Self {
+        // canopy.wgsl caps leverage at 1.25, gust at 1.13 and flutter
+        // at .175. The bend uniform approaches .76 at extreme winds.
+        Self::padded(node, geometry, Vector3::new(1.5, 0.33, 1.5), |y| y)
     }
 
     pub fn water(node: Object3D, geometry: &BufferGeometry, waves: f64) -> Self {
@@ -131,6 +153,16 @@ impl Surface {
 
     pub fn trim(&self, gpu: &mut GpuApp, frustum: &Frustum, root: Vector3) -> Result<(), String> {
         self.trim_moving(gpu, frustum, root, Vector3::ZERO)
+    }
+
+    pub fn shadow(&self, gpu: &mut GpuApp, sun: &Sun, root: Vector3) -> Result<(), String> {
+        let reaches = |b: &Box3| sun.reaches_view(root + b.min, root + b.max);
+        let casts = reaches(&self.bounds) && self.strips.iter().any(reaches);
+        gpu.scene_mut()
+            .get_mut(self.node)
+            .map_err(|e| e.to_string())?
+            .cast_shadow = casts;
+        Ok(())
     }
 
     pub fn trim_moving(

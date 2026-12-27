@@ -35,6 +35,7 @@ export class TerrainMap {
 	private burns: Burn[] = [];
 	private fingerprint = '';
 	private revision = 0;
+	private rasters = 0;
 	private worker?: Worker;
 	private queue: PitRoomContext[] = [];
 	private pending?: MapWork;
@@ -148,6 +149,9 @@ export class TerrainMap {
 		}
 	}
 	get surveyVersion() { return this.revision; }
+	/** A survey can switch a room back to its base chart immediately.
+	 * A worker can finish painting the new water or terrain later. */
+	get rasterVersion() { return this.revision + this.rasters; }
 	get liveSites(): readonly Landmark[] { return this.sites; }
 	get liveBurns(): readonly Burn[] { return this.burns; }
 	get hasSurvey() { return this.live.size > 0; }
@@ -284,6 +288,7 @@ export class TerrainMap {
 			const ctx = canvas.getContext('2d');
 			if (ctx) {
 				ctx.putImageData(new ImageData(reply.pixels, MAP_TILE_SIZE, MAP_TILE_SIZE), 0, 0);
+				this.rasters++;
 				if (reply.kind === 'base') {
 					this.tiles.set(key, { canvas, bed: reply.bed, biome: reply.biome, name: reply.name, guide: reply.guide });
 					while (this.tiles.size > MAX_TILES) this.tiles.delete(this.tiles.keys().next().value!);

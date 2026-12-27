@@ -160,6 +160,7 @@ export function createMobPitPanels(options: {
 	const roomsField = (k: string) => roomsPanel.querySelector(`[data-k="${k}"]`) as HTMLElement;
 	const toasts = div('pit-toasts', topStack);
 	const rooms = new Map<string, RoomStatus>();
+	let roomRevision = 0;
 	let roomInfo: RoomInfo | undefined;
 	/** Recent room info samples (one activation), for the dropped-tick rate. */
 	const tickSamples: { at: number; activation: string; dropped: number }[] = [];
@@ -179,6 +180,7 @@ export function createMobPitPanels(options: {
 				const { rooms: rows } = await pitApi.rooms();
 				for (const row of rows) {
 					const before = rooms.get(row.zone);
+					if (!before || before.status !== row.status || before.players !== row.players || before.node !== row.node) roomRevision++;
 					if (before !== undefined && before.status !== row.status) {
 						if (row.status === 'active' && row.restored && row.activations > before.activations) {
 							toast(`${row.zone} woke up from hibernation — its mobs are back`);
@@ -218,7 +220,11 @@ export function createMobPitPanels(options: {
 	async function pollTiers(): Promise<void> {
 		for (;;) {
 			const here = pit.room();
-			if (here !== undefined) tiers = await pitApi.tiers(here).catch(() => tiers);
+			if (here !== undefined) {
+				const next = await pitApi.tiers(here).catch(() => tiers);
+				if (tiers !== next) roomRevision++;
+				tiers = next;
+			}
 			await new Promise((r) => setTimeout(r, 2000));
 		}
 	}
@@ -229,6 +235,13 @@ export function createMobPitPanels(options: {
 	const miniDots: MiniDot[] = [];
 	let miniMe: MiniDot | undefined;
 	const damage = new Map<string, Uint8Array>();
+	const parked = new Map<string, Uint8Array>();
+	// Perspective and map markers are live. Only invalidate the stationary
+	// background when the wall damage or parked vehicles actually change.
+	function changed(before: Uint8Array | undefined, now: Uint8Array) {
+		return before === undefined || (before !== now &&
+			(before.length !== now.length || before.some((byte, i) => byte !== now[i])));
+	}
 	type Box = { x0: number; y0: number; x1: number; y1: number };
 	type MiniLayout = {
 		biome: number;
@@ -263,6 +276,11 @@ export function createMobPitPanels(options: {
 		return layout;
 	}
 	const mod = (n: number, m: number) => ((n % m) + m) % m;
+
+	const backdrop = document.createElement('canvas');
+	let previousX: number | undefined, previousY: number | undefined;
+	let painted = '';
+	backdrop.addEventListener('contextrestored', () => { painted = ''; });
 
 	/**
 	 * The minimap: a top-down map that follows you every frame. Rooms show their
@@ -307,6 +325,77 @@ export function createMobPitPanels(options: {
 			chart.read(ctx, seed, wx, wy, width, roomLayout);
 			return;
 		}
+		// While travelling draw directly at the exact fractional centre. Once
+		// stationary, reuse the room layer under live dots, sites and readings.
+		const stationary = cx === previousX && cy === previousY;
+		previousX = cx;
+		previousY = cy;
+		const layer = stationary ? backdrop.getContext('2d') : null;
+		if (layer) {
+			let key = [seed, here[0], here[1], width, density, miniSpanM, elevation, roomRevision,
+				chart.tiles.rasterVersion, pit.pures.loaded(), debug()].join(':');
+			for (const zone of pit.near()) key += '+near:' + zone;
+			for (const [zone, state] of pit.neighbours()) if (state === 'watching') key += '+watch:' + zone;
+			if (key !== painted) {
+				if (backdrop.width !== roomsMap.width) backdrop.width = roomsMap.width;
+				if (backdrop.height !== roomsMap.height) backdrop.height = roomsMap.height;
+				layer.setTransform(density, 0, 0, density, 0, 0);
+				drawTerrain(layer, here, seed, cx, cy, toMap);
+				painted = key;
+			}
+			ctx.drawImage(backdrop, 0, 0, width, height);
+		} else {
+			painted = '';
+			drawTerrain(ctx, here, seed, cx, cy, toMap);
+		}
+		// Your interest ring.
+		const viewRadius = pit.hello()?.viewRadius;
+		if (miniMe !== undefined && viewRadius !== undefined) {
+			ctx.strokeStyle = '#ffffff22';
+			ctx.lineWidth = 1;
+			ctx.beginPath();
+			ctx.arc(width / 2, height / 2, viewRadius * s, 0, Math.PI * 2);
+			ctx.stroke();
+		}
+		chart.drawSites(ctx, toMap, width);
+		drawMarkers(ctx, toMap, width);
+		ctx.save();
+		ctx.textAlign = 'center';
+		ctx.font = 'bold 13px system-ui, sans-serif';
+		ctx.strokeStyle = '#14262c';
+		ctx.lineWidth = 3;
+		ctx.fillStyle = '#fff0c6';
+		ctx.strokeText('N', width / 2, 17);
+		ctx.fillText('N', width / 2, 17);
+		const metres = Math.max(10, Math.round(miniSpanM / 6 / 10) * 10);
+		const barX = width / 2 - metres * s / 2;
+		const barY = height - 18;
+		ctx.strokeText(`${metres} m`, width / 2, barY - 5);
+		ctx.fillText(`${metres} m`, width / 2, barY - 5);
+		const bar = () => {
+			ctx.beginPath();
+			ctx.moveTo(barX, barY - 2);
+			ctx.lineTo(barX, barY);
+			ctx.lineTo(barX + metres * s, barY);
+			ctx.lineTo(barX + metres * s, barY - 2);
+			ctx.stroke();
+		};
+		bar();
+		ctx.strokeStyle = '#fff0c6';
+		ctx.lineWidth = 1.25;
+		bar();
+		ctx.restore();
+		chart.read(ctx, seed, cx, cy, width, roomLayout);
+	}
+
+	type ToMap = (wx: number, wy: number) => [number, number];
+	function drawTerrain(ctx: CanvasRenderingContext2D, here: [number, number], seed: number, cx: number, cy: number, toMap: ToMap): void {
+		const width = chart.width, height = width;
+		const miniSpanM = chart.span;
+		const elevation = miniMe?.z ?? 0;
+		const s = width / miniSpanM;
+		ctx.fillStyle = '#0b0d12';
+		ctx.fillRect(0, 0, width, height);
 		let surveyed = 0;
 		let visible = 0;
 		const reach = Math.ceil(miniSpanM / ROOM_SIZE / 2) + 1;
@@ -462,44 +551,8 @@ export function createMobPitPanels(options: {
 				ctx.stroke();
 			}
 		}
-		// Your interest ring.
-		const viewRadius = pit.hello()?.viewRadius;
-		if (miniMe !== undefined && viewRadius !== undefined) {
-			ctx.strokeStyle = '#ffffff22';
-			ctx.lineWidth = 1;
-			ctx.beginPath();
-			ctx.arc(width / 2, height / 2, viewRadius * s, 0, Math.PI * 2);
-			ctx.stroke();
-		}
-		chart.drawSites(ctx, toMap, width);
-		drawMarkers(ctx, toMap, width);
 		const progress = `${surveyed}/${visible}`;
 		if (roomsMap.dataset.surveyed !== progress) roomsMap.dataset.surveyed = progress;
-		ctx.save();
-		ctx.textAlign = 'center';
-		ctx.font = 'bold 13px system-ui, sans-serif';
-		ctx.strokeStyle = '#14262c';
-		ctx.lineWidth = 3;
-		ctx.fillStyle = '#fff0c6';
-		const metres = Math.max(10, Math.round(miniSpanM / 6 / 10) * 10);
-		const barX = width / 2 - metres * s / 2;
-		const barY = height - 18;
-		ctx.strokeText(`${metres} m`, width / 2, barY - 5);
-		ctx.fillText(`${metres} m`, width / 2, barY - 5);
-		const bar = () => {
-			ctx.beginPath();
-			ctx.moveTo(barX, barY - 2);
-			ctx.lineTo(barX, barY);
-			ctx.lineTo(barX + metres * s, barY);
-			ctx.lineTo(barX + metres * s, barY - 2);
-			ctx.stroke();
-		};
-		bar();
-		ctx.strokeStyle = '#fff0c6';
-		ctx.lineWidth = 1.25;
-		bar();
-		ctx.restore();
-		chart.read(ctx, seed, cx, cy, width, roomLayout);
 	}
 
 	function drawMarkers(ctx: CanvasRenderingContext2D, toMap: (wx: number, wy: number) => [number, number],
@@ -683,8 +736,7 @@ export function createMobPitPanels(options: {
 		const pending = fields?.pending ?? 0;
 		const tickMs = fields?.tickMs ?? 0;
 		miniDots.length = 0;
-		damage.clear();
-		parking.clear();
+		const unseen = new Set(damage.keys());
 		for (const entity of rendered) {
 			if (entity.stale) continue;
 			const room = parseRoom(entity.zoneId);
@@ -693,8 +745,18 @@ export function createMobPitPanels(options: {
 			const wy = room[1] * ROOM_SIZE;
 			if (isPit(entity)) {
 				const roomState = pitFields(entity);
-				damage.set(entity.zoneId, roomState.cityDamage);
-				if (roomState.parking.length) parking.set(entity.zoneId, parkedRides(roomState.parking));
+				const zone = entity.zoneId;
+				unseen.delete(zone);
+				if (changed(damage.get(zone), roomState.cityDamage)) {
+					damage.set(zone, roomState.cityDamage);
+					roomRevision++;
+				}
+				if (changed(parked.get(zone), roomState.parking)) {
+					parked.set(zone, roomState.parking);
+					if (roomState.parking.length) parking.set(zone, parkedRides(roomState.parking));
+					else parking.delete(zone);
+					roomRevision++;
+				}
 			} else if (isMob(entity)) {
 				const m = mobFields(entity);
 				miniDots.push({ wx: wx + m.x, wy: wy + m.y, z: m.z, kind: 'mob', tier: m.tier || 1, face: m.face, dead: false });
@@ -708,6 +770,12 @@ export function createMobPitPanels(options: {
 				if (mine) miniMe = dot;
 				else miniDots.push(dot);
 			}
+		}
+		for (const zone of unseen) {
+			damage.delete(zone);
+			parked.delete(zone);
+			parking.delete(zone);
+			roomRevision++;
 		}
 		const compact = options.compact?.() ?? false;
 		hpRow.style.display = (first || compact) && me !== undefined ? '' : 'none';

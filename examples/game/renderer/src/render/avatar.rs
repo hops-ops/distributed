@@ -15,6 +15,7 @@ use std::{
     f64::consts::{FRAC_PI_2, TAU},
     rc::Rc,
 };
+mod bundle;
 mod dynamics;
 mod keys;
 mod package;
@@ -90,7 +91,7 @@ impl Programs {
 pub(super) struct Models([Rc<Template>; 2]);
 
 impl Models {
-    pub fn load(kael: &[u8], lyra: &[u8]) -> Result<Self, String> {
+    pub fn load(kael: Vec<u8>, lyra: Vec<u8>) -> Result<Self, String> {
         // The color atlases use JPEG. Normal and packed data stay lossless.
         distributed_game_three::three_rs_wasm::material::install_image_codecs();
         Ok(Self([decode(kael)?, decode(lyra)?]))
@@ -144,42 +145,25 @@ fn error(e: impl std::fmt::Display) -> String {
 
 // Resolve images by image index, not by the order of their buffer views.
 // Only the two bundled, self-contained GLBs are accepted.
-fn decode(bytes: &[u8]) -> Result<Rc<Template>, String> {
-    let (asset, bin) = document(bytes)?;
-    let images = images(&asset, &bin)?
+fn decode(bytes: Vec<u8>) -> Result<Rc<Template>, String> {
+    let asset = document(&bytes, 0..bytes.len())?;
+    let images = images(&asset, &bytes)?
         .into_iter()
         .map(<[u8]>::to_vec)
         .collect::<Vec<_>>();
-    validate(import_animated(&asset, &[bin], &images).map_err(error)?)
+    validate(import_animated(&asset, &[bytes], &images).map_err(error)?)
 }
 
-fn document(bytes: &[u8]) -> Result<(gltf::Gltf, Vec<u8>), String> {
-    let mut asset = gltf::Gltf::from_slice(bytes).map_err(error)?;
-    let bin = asset.blob.take().ok_or("missing avatar BIN chunk")?;
-    // Portable GLBs default to an everyday outfit. Traverse the union of
-    // scene roots once so all fitted options share a single armature.
-    let mut doc = asset.document.into_json();
-    let mut roots = doc
-        .scenes
-        .iter()
-        .flat_map(|s| s.nodes.iter().copied())
-        .collect::<Vec<_>>();
-    roots.sort_unstable_by_key(|node| node.value());
-    roots.dedup_by_key(|node| node.value());
-    doc.scenes
-        .first_mut()
-        .ok_or("missing wardrobe scenes")?
-        .nodes = roots;
-    asset.document = gltf::Document::from_json(doc).map_err(error)?;
-    if asset.buffers().len() != 1
-        || asset.skins().len() != 1
+fn document(bytes: &[u8], range: std::ops::Range<usize>) -> Result<gltf::Gltf, String> {
+    let asset = bundle::model(bytes, range)?;
+    if asset.skins().len() != 1
         || !CLIPS
             .iter()
             .all(|name| asset.animations().any(|a| a.name() == Some(*name)))
     {
         return Err("invalid Vesper avatar rig or animation set".into());
     }
-    Ok((asset, bin))
+    Ok(asset)
 }
 
 fn images<'a>(asset: &gltf::Gltf, bin: &'a [u8]) -> Result<Vec<&'a [u8]>, String> {

@@ -198,8 +198,8 @@ const PAD_NAME: Record<number, string> = { 8: 'View', 9: 'Menu', 10: 'L3', 11: '
 export const padButtonName = (index: number): string => PAD_NAME[index] ?? `pad ${index}`;
 
 /** Is button `index` of the active pad down? */
-export function padPressed(index: number): boolean {
-	return activeGamepad()?.buttons[index]?.pressed === true;
+export function padPressed(index: number, pad = activeGamepad()): boolean {
+	return pad?.buttons[index]?.pressed === true;
 }
 
 /** One-line description of the active pad for HUD diagnostics. */

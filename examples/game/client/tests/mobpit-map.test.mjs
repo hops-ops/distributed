@@ -338,6 +338,7 @@ test('fire anchors follow room origins, cool to scars and never rerasterize the 
 		const apply = burns => map.setSurvey(parseRoomSurveys(JSON.stringify([{ ...tile, burns }])));
 		apply([[[19, -5], 7, 2], [[21, 0], 3, 3], [[1, 2], -1, 6], [[2, 4], 8, 1], null]);
 		const revision = map.surveyVersion;
+		const raster = map.rasterVersion;
 		const x = 19 - 2 * PIT_WORLD.roomSize, y = 3 * PIT_WORLD.roomSize - 5;
 		assert.deepEqual(map.liveBurns, [{ x, y, heat: 7, char: 2 }]);
 		apply([[[19, -5], 0, 5]]);
@@ -345,6 +346,7 @@ test('fire anchors follow room origins, cool to scars and never rerasterize the 
 		apply([]);
 		assert.deepEqual(map.liveBurns, []);
 		assert.equal(map.surveyVersion, revision);
+		assert.equal(map.rasterVersion, raster);
 		apply(Array(101).fill([[1, 1], 5, 6]));
 		assert.equal(map.liveBurns.length, 0);
 		apply([[[19, -5], 6, 4]]);
@@ -363,10 +365,13 @@ test('resident snapshots update water readings without terrain and reset across 
 		assert.deepEqual(map.waterAt(seed,-size,-size), { level:-0.2,ice:true,live:true });
 		assert.deepEqual(map.waterAt(seed,-2*size,-size), { level:PIT_WORLD.waterLevel,ice:false,live:false });
 		const revision = map.surveyVersion;
+		const raster = map.rasterVersion;
 		map.setSurvey([frozen]);
 		assert.equal(map.surveyVersion,revision);
+		assert.equal(map.rasterVersion,raster);
 		map.setSurvey([{ ...frozen, levels:[-0.3,-0.3,-0.3,-0.3] }]);
 		assert.equal(map.surveyVersion,revision+1);
+		assert.equal(map.rasterVersion,raster+1);
 		assert.equal(map.waterAt(seed,-size,-size).level,-0.3);
 		map.prepare(seed+1,-size,-size,size);
 		assert.equal(map.hasSurvey,false);

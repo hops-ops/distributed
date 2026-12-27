@@ -235,7 +235,7 @@ impl Batch {
 
 /// Some of what stands.
 struct Part {
-    place: stones::Place,
+    places: Vec<stones::Place>,
     surface: Option<clip::Surface>,
     stale: bool,
 }
@@ -315,8 +315,11 @@ impl Ruin {
     }
 
     pub fn new(plan: Plan) -> Self {
-        let part = |place| Part {
-            place,
+        // Two lattice sections fit the repair budget of one frame. Keep
+        // their independent mortar masks but upload their faces together.
+        let places: Vec<_> = stones::parts(&plan).into_iter().collect();
+        let part = |places: &[stones::Place]| Part {
+            places: places.to_vec(),
             surface: None,
             stale: true,
         };
@@ -330,7 +333,7 @@ impl Ruin {
         let ground = ground.flat_map(|p| p.boxes(&plan, &still));
         Self {
             ground: ground.map(|b| b.map(|[x, y, _]| [x, y])).collect(),
-            parts: stones::parts(&plan).into_iter().map(part).collect(),
+            parts: places.chunks(2).map(part).collect(),
             standing,
             beside: plan.neighbours(),
             dry: vec![1.; plan.halls.len()],
@@ -376,17 +379,14 @@ impl Ruin {
                 part.stale = true;
             }
         }
-        for part in self.parts.iter_mut().filter(|p| p.stale).take(2) {
+        if let Some(part) = self.parts.iter_mut().find(|p| p.stale) {
             if let Some(old) = part.surface.take() {
                 gpu.dispose(old.node).map_err(|e| e.to_string())?;
             }
-            let skin = Skin::part(
-                &self.plan,
-                &self.beside,
-                &self.standing,
-                part.place,
-                self.far,
-            );
+            let mut skin = Skin::default();
+            for &place in &part.places {
+                skin.add_part(&self.plan, &self.beside, &self.standing, place, self.far);
+            }
             part.surface = put(gpu, parent, material, skin, &[])?
                 .map(|node| clip::Surface::mounted(gpu, node))
                 .transpose()?;
@@ -513,7 +513,11 @@ impl Ruin {
             }
             self.dry = dry(plan, &self.standing);
             for part in &mut self.parts {
-                let shows = |&seat: &usize| stones::shows_in(plan, &plan.seats[seat], part.place);
+                let shows = |&seat: &usize| {
+                    part.places
+                        .iter()
+                        .any(|&place| stones::shows_in(plan, &plan.seats[seat], place))
+                };
                 part.stale |= changed.iter().any(shows);
             }
         }
