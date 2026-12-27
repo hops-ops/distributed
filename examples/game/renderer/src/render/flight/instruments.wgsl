@@ -132,21 +132,35 @@ fn flightDial(p:vec2<f32>,k:i32,st:AirframeState)->vec3<f32>{
 
 // Heading-up display with chart contours, a 750 m range ring, actual
 // runway geometry, the peak pad and a rotating north index.
-fn navigation(v:vec2<f32>,st:AirframeState)->vec3<f32>{
+fn navigation(v:vec2<f32>,st:AirframeState,own:bool)->vec3<f32>{
     if st.rotor.z<3. || st.rotor.z>=5. {return vec3(.057,.086,.097);}
     let p=v*vec2(1.45,1.);
-    let north=turn2(p,st.site.w-1.5707963)*945.+st.site.xz*vec2(1.,-1.);
-    let grid=stripe(repeatLine(north.x/250.),.009,.02)+stripe(repeatLine(north.y/250.),.009,.02);
+    let heading=st.site.w-1.5707963;
+    let xy=st.site.xz*vec2(1.,-1.);
+    let course=flight.waypoint.xy-xy;
+    let range=length(course);
+    let halfStrip=abs(flight.waypoint.w);
+    let pad=halfStrip<1.;
+    // Ease down to a 64 m wide plan view for the final hover. The runway
+    // view keeps both thresholds and a little of the approach in frame.
+    let zoom=select(halfStrip*1.40,22.,pad);
+    let scale=select(945.,clamp(1.36*range+zoom*.6,zoom,1790.),own);
+    let north=turn2(p,heading)*scale+xy;
+    let gridM=select(250.,25.,scale<190.);
+    let grid=stripe(repeatLine(north.x/gridM),.009,.02)+stripe(repeatLine(north.y/gridM),.009,.02);
     let h=chartHeight(north);
     let water=mix(vec3(.01,.087,.157),vec3(.051,.259,.341),smoothstep(-60.,-4.,h));
     let land=mix(vec3(.126,.316,.241),vec3(.603,.46,.28),smoothstep(30.,200.,h));
     let contour=stripe(repeatLine(h/50.),.055,.11)*smoothstep(23.,85.,h);
     var rgb=mix(water,land-contour*.076,smoothstep(-6.,-2.,h))+.037*grid;
-    let home=stripe(north.x-216.,211.,8.)*stripe(north.y,17.,7.);
-    let remote=stripe(north.x-603.,17.,7.)*stripe(north.y-510.,176.,8.);
-    let ridge=stripe(length(north-vec2(-594.,546.))-33.,10.,9.);
-    let east=stripe(north.x-2340.,265.,9.)*stripe(north.y,17.,7.);
-    let point=stripe(length(north-vec2(-2178.,-1278.))-33.,10.,9.);
+    let pen=max(.48,scale*.009);
+    let width=max(10.,scale*.018);
+    let home=stripe(north.x-216.,216.,pen)*stripe(north.y,width,pen);
+    let remote=stripe(north.x-603.,width,pen)*stripe(north.y-510.,174.,pen);
+    let ringM=max(6.,scale*.034);
+    let ridge=stripe(length(north-vec2(-594.,546.))-ringM,pen,pen);
+    let east=stripe(north.x-2340.,270.,pen)*stripe(north.y,width,pen);
+    let point=stripe(length(north-vec2(-2178.,-1278.))-ringM,pen,pen);
     let wing=stripe(p.y,.017,.01)*stripe(p.x,.114,.011);
     let fuselage=stripe(p.x,.017,.011)*stripe(p.y,.116,.009);
     let tail=stripe(p.y+.082,.014,.01)*stripe(p.x,.053,.011);
@@ -155,5 +169,36 @@ fn navigation(v:vec2<f32>,st:AirframeState)->vec3<f32>{
     let marker=glyph((poles-vec2(0.,.881))/.092,NORTH_LETTER,.044);
     rgb=mix(rgb,vec3(.213,.924,.794),max(max(max(max(home,remote),ridge),max(east,point)),max(ring,marker)));
     rgb+=vec3(.851,.843,.664)*digital((p-vec2(0.,.921)),bearing(st)*360./TAU_F,3.,.098);
-    return mix(rgb,vec3(1.,.746,.164),max(max(wing,fuselage),tail));
+    if own {
+        // Heading-up course line and ground track are independent. Near
+        // a helipad the cyan pip shows where neutral cyclic would stop us.
+        let delta=turn2(course,-heading);
+        let dir=delta/max(range,.001);
+        let bullseye=dir*min(range/scale,.77);
+        let along=dot(p,dir);
+        let line=stripe(dot(p,vec2(-dir.y,dir.x)),.009,.009)
+            *step(.13,along)*step(along,length(bullseye))*stripe(repeatLine(along*8.),.31,.03);
+        let aim=stripe(length(p-bullseye)-.083,.019,.012);
+        rgb=mix(rgb,vec3(1.,.655,.185),max(line,aim));
+        if !pad {
+            let axis=select(vec2(1.,0.),vec2(0.,1.),flight.waypoint.w<0.);
+            let offset=north-flight.waypoint.xy;
+            let edge=abs(dot(offset,axis))-halfStrip;
+            let lateral=dot(offset,axis.yx);
+            let guide=stripe(lateral,pen,pen)*stripe(edge-180.,180.,pen)
+                *stripe(repeatLine(edge/49.),.31,.04);
+            rgb=mix(rgb,vec3(.86,1.,.93),guide);
+        }
+        let speed=length(flight.track.xy);
+        let seconds=select(4.,.63+speed*(.054-.000655*speed),pad);
+        let drift=turn2(flight.track.xy,-heading)*seconds/scale;
+        let stem=clamp(dot(p,drift)/max(dot(drift,drift),.0001),0.,1.);
+        let trail=stripe(length(p-stem*drift),.013,.008);
+        let tip=stripe(length(p-drift),.046,.012);
+        rgb=mix(rgb,vec3(.44,.926,1.),max(tip,trail)*smoothstep(.08,.14,length(drift)));
+        let readout=digital(p-vec2(1.17,.862),range,4.,.138);
+        let belowSite=st.site.y<flight.waypoint.z-1.;
+        rgb=mix(rgb,select(vec3(1.,.83,.42),vec3(1.,.38,.18),belowSite),readout);
+    }
+    return mix(rgb,vec3(1.,.967,.843),max(max(wing,fuselage),tail));
 }

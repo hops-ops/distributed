@@ -62,6 +62,7 @@ function signed(word: number): number { return (word << 16) >> 16; }
 export function instrumentState(f: EntityFields, info: Float64Array) {
 	const [motor, attitude, course] = words(f);
 	const z = Number(f.z ?? 0);
+	const vx = Number(f.vx ?? 0), vy = Number(f.vy ?? 0);
 	const yaw = signed(course) / 10000;
 	return {
 		slot: motor & 15, phase: (motor >>> 4) & 15, ticks: (motor >>> 8) & 255,
@@ -69,7 +70,7 @@ export function instrumentState(f: EntityFields, info: Float64Array) {
 		pitch: signed(attitude) / 16384, bank: (attitude >> 16) / 16384,
 		x: Number(f.x ?? 0), y: Number(f.y ?? 0), z, yaw,
 		heading: ((Math.round(90 - yaw * 180 / Math.PI) % 360) + 360) % 360,
-		speed: Math.hypot(Number(f.vx ?? 0), Number(f.vy ?? 0)),
+		vx, vy, speed: Math.hypot(vx, vy),
 		climb: Number(f.vz ?? 0), height: Math.max(0, z - info[1]), air: !!f.air,
 		door: info[0], boundary: !!info[2], closest: info[3], distance: info[4], bearing: info[5],
 		anchors: info.subarray(6)

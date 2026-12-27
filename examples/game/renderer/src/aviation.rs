@@ -9,6 +9,7 @@ use mesh::*;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 mod apron;
+pub mod boarding;
 mod cabin;
 mod fuselage;
 mod helicopter;
@@ -31,6 +32,9 @@ pub enum Part {
     RotorHead,
     Disc,
     TailDisc,
+    MainGear,
+    NoseWheel,
+    Flaps,
     PortAileron,
     StarboardAileron,
     Elevator,
@@ -101,6 +105,9 @@ pub fn pivot(kind: Kind, part: Part) -> V {
         (Kind::Plane, Part::Rotor | Part::Disc) => v(2.49, 1.33, 0.),
         (_, Part::Elevator) => v(-4.31, 1.42, 0.),
         (_, Part::Rudder) => v(-4.53, 1.42, 0.),
+        (_, Part::MainGear) => v(-0.53, 0.328, 0.),
+        (_, Part::NoseWheel) => v(1.72, 0.259, 0.),
+        (_, Part::Flaps) => v(-0.55, 2.255, 0.),
         (_, Part::PortAileron | Part::StarboardAileron) => v(-0.55, 2.285, 0.),
         (Kind::Helicopter, Part::Collective) => seat(kind) + v(-0.16, -0.204, -0.305),
         (_, Part::Stick) => seat(kind) + v(0.41, -0.35, 0.),
@@ -116,6 +123,13 @@ pub fn collective() -> V {
 
 pub fn lever_angle(power: u8) -> f64 {
     -0.125 + 0.44 * f64::from(power) / f64::from(game_sim::mobpit::airfield::FULL)
+}
+
+/// Limit the visible advance when a batch of delayed room snapshots crosses
+/// the moment the pilot steps aboard. Ordinary 30 Hz updates track the room
+/// directly. Even a long frame cannot skip the open door and climb.
+pub fn entry_progress(old: f64, target: f64, ms: f64) -> f64 {
+    target.clamp(old, old + ms.clamp(0., 118.) * 0.00079)
 }
 
 /// Thin airfoil with distinct rounded leading edge and trailing edge.
@@ -207,6 +221,50 @@ mod tests {
                 assert!(frame.sections.iter().any(|(node, _)| *node == id));
             }
             assert!(eye(kind).y > seat(kind).y);
+            let parts: &[Part] = match kind {
+                Kind::Plane => &[
+                    Part::NoseWheel,
+                    Part::MainGear,
+                    Part::Flaps,
+                    Part::PortAileron,
+                    Part::StarboardAileron,
+                ],
+                Kind::Helicopter => &[Part::Collective, Part::TailDisc, Part::RotorHead],
+            };
+            for &part in parts {
+                assert!(
+                    frame.sections.iter().any(|(node, _)| *node == part),
+                    "{part:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_seat_report_still_animates_every_stage_of_entry() {
+        let mut t = entry_progress(0., 1., 2800.);
+        assert!(t < 0.115);
+        let mut at_step = false;
+        let mut on_skid = false;
+        for _ in 0..50 {
+            t = entry_progress(t, 1., 33.);
+            at_step |= (0.23..0.33).contains(&t);
+            on_skid |= (0.44..0.59).contains(&t);
+        }
+        assert!(at_step && on_skid && t == 1.);
+        assert_eq!(entry_progress(0.44, 0.35, 16.), 0.44);
+    }
+
+    #[test]
+    fn lifting_collective_keeps_the_grip_in_the_cabin() {
+        let pivot = pivot(Kind::Helicopter, Part::Collective);
+        let lever = collective() - pivot;
+        let mut last = pivot.y;
+        for power in 0..=game_sim::mobpit::airfield::FULL {
+            let (s, c) = lever_angle(power).sin_cos();
+            let y = pivot.y + c * lever.y + s * lever.x;
+            assert!(y > last && y < eye(Kind::Helicopter).y - 0.4);
+            last = y;
         }
     }
 
@@ -214,6 +272,9 @@ mod tests {
     fn island_mesh_and_airport_fit_the_gpu_batches() {
         let coast = scenery::coast(DEFAULT_SEED);
         validate(&coast);
+        assert_eq!(coast.coords.len(), scenery::CHART_SAMPLES * 2);
+        validate(&scenery::water());
+        validate(&scenery::tuft());
         validate(&scenery::airport());
         validate(&scenery::fir());
         assert!(scenery::trees(DEFAULT_SEED).len() > 1200);

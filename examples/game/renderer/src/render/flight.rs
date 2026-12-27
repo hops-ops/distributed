@@ -38,37 +38,16 @@ impl Ride {
     pub fn kind(self) -> Kind {
         kind(self.pilot.slot)
     }
-    pub fn step(self) -> V {
-        let [x, z] = self.kind().door();
-        V::new(f64::from(x), 0., f64::from(z))
+    pub fn path(self) -> aviation::boarding::Climb {
+        let [x, y] = self.pilot.approach;
+        aviation::boarding::Climb {
+            kind: self.kind(),
+            t: self.progress,
+            from: self.rotation.inverse() * V::new(f64::from(x), 0., -f64::from(y)),
+        }
     }
     pub fn door(self) -> f64 {
-        ramp(0.115, 0.34, self.progress) * (1. - ramp(0.74, 0.968, self.progress))
-    }
-    pub fn climb(self) -> f64 {
-        ramp(0.33, 0.78, self.progress)
-    }
-    /// In local metres. Step aft of the opening door, raise onto the skid,
-    /// pass under the lintel, turn and lower into the pilot's seat.
-    pub fn hips(self, standing: f64) -> V {
-        let t = self.progress;
-        let [x, y] = self.pilot.approach;
-        let origin = self.rotation.inverse() * V::new(f64::from(x), 0., -f64::from(y));
-        let waist = V::Y * standing;
-        let step = self.step()
-            - V::X
-                * if self.kind() == Kind::Helicopter {
-                    0.53
-                } else {
-                    0.225
-                };
-        let up = ramp(0.26, 0.455, t) * (1. - ramp(0.48, 0.73, t));
-        let standing_at = origin.lerp(step, ramp(0., 0.245, t)) + waist;
-        let seat = aviation::seat(self.kind());
-        standing_at.lerp(seat, self.climb()) + V::Y * up * 0.215
-    }
-    pub fn seating_yaw(self) -> f64 {
-        (FRAC_PI_2 - 0.07) * (1. - ramp(0.39, 0.74, self.progress))
+        self.path().door()
     }
 }
 
@@ -154,7 +133,8 @@ fn spawn(
 }
 
 // Four vec4s per tail number, consecutive to permit one upload.
-const WORDS: usize = 4 + 16 * COUNT;
+const HEADER: usize = 12;
+const WORDS: usize = HEADER + 16 * COUNT;
 // The island mask is sparse. Keep capacity bounded even when the
 // generated forest occupies a much larger rectangle of open sea.
 const TREES: usize = 131_072;
@@ -173,6 +153,7 @@ pub(super) struct World {
     sky: Object3D,
     fleet: Vec<Aircraft>,
     own: Option<usize>,
+    destination: Option<[f32; 4]>,
     walker: V,
     time: f64,
     rig: camera::Rig,
@@ -345,6 +326,7 @@ impl World {
             sky,
             fleet,
             own: None,
+            destination: None,
             walker: V::ZERO,
             time: 0.,
             rig: Default::default(),
@@ -410,6 +392,7 @@ impl World {
                 let id = usize::from(sample.pilot.slot) - 1;
                 if entity.mine {
                     local = Some(id);
+                    self.destination = entity.destination;
                 }
                 if samples[id].is_none() || entity.mine || (sample.occupied() && local != Some(id))
                 {
@@ -505,10 +488,25 @@ impl World {
             self.own.map_or(0., |i| (i + 1) as f32),
             f32::from(cockpit),
         ]);
+        if let Some(id) = self.own {
+            let pose = self.fleet[id].pose;
+            let waypoint = self.destination.unwrap_or_else(|| {
+                if pose.ride().kind() == Kind::Helicopter {
+                    let [x, y, z] = islands::RIDGE;
+                    [x, y, z, 0.]
+                } else {
+                    let [lo, _, hi, _] = islands::EAST;
+                    [(lo + hi) * 0.5, 0., islands::EAST_HEIGHT, (hi - lo) * 0.5]
+                }
+            });
+            words[4..8].copy_from_slice(&waypoint);
+            words[8] = pose.velocity.x as f32;
+            words[9] = -pose.velocity.z as f32;
+        }
         for (v, info) in self
             .fleet
             .iter_mut()
-            .zip(words[4..].as_chunks_mut::<16>().0)
+            .zip(words[HEADER..].as_chunks_mut::<16>().0)
         {
             v.animate(gpu, eye, self.seed, dt, info)?;
         }

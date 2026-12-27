@@ -118,12 +118,11 @@ impl Rig {
             };
             self.acceleration = self.acceleration.lerp(acceleration, 1. - (-dt * 4.5).exp());
             let board_at = craft.at + ride.rotation * V::new(0.18, 1.21, 0.79);
-            let offset = if ride.kind() == Kind::Helicopter {
-                -2.55
-            } else {
-                -0.72
-            };
-            let board_eye = craft.at + ride.rotation * V::new(offset, 2.04, 4.35);
+            // Stay aft of the helicopter door, and ahead of the plane's
+            // starboard wing strut so the step, rail and pilot stay in view.
+            let offset = if rotor { -2.55 } else { 0.41 };
+            let board_eye = craft.at + ride.rotation * V::new(offset, 1.92, 4.35);
+            let board_pitch = if rotor { 0.17 } else { 0.105 };
             if v.first && t >= 0.978 {
                 cockpit = true;
                 fov = 83.;
@@ -175,7 +174,7 @@ impl Rig {
                     let eye = orbit(
                         center,
                         yaw,
-                        0.17 + (p - 0.17) * amount,
+                        board_pitch + (p - board_pitch) * amount,
                         a.length() + (r - a.length()) * amount,
                     );
                     target = center + V::Y * 0.67 * amount;

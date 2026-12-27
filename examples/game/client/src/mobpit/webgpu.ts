@@ -393,6 +393,7 @@ type Drawn = {
 	kind: 'player' | 'mob' | 'ghost' | 'resident' | 'aircraft';
 	slot?: number;
 	flight?: number[];
+	destination?: number[];
 	avatar?: number;
 	look?: number;
 	gear?: number;
@@ -1321,6 +1322,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		// Water contacts need the actual interval between these actor samples.
 		const warden = arms.updatePractice(now, dt, me);
 		if (warden && !arms.hiddenBySmoke(warden)) drawn.push(warden);
+		if (flight && me) me.destination = flight.destination();
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		arms.frame(now, dt, me, audible);
 		living?.refresh(view, rendered, me, now, sampler.usingPad);

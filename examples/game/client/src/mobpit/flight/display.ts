@@ -1,7 +1,7 @@
 import { HabitatSound } from '../habitat-sound.ts';
 import type { Instruments } from './state.ts';
 import { padPressed } from '../../shared/input.ts';
-import { approachHint, course, stations, type Course } from './navigation.ts';
+import { approachHint, course, hoverCue, nextDestination, waypoints, type Course } from './navigation.ts';
 import './flight.css';
 
 const typeName = (slot: number) => slot % 2 ? 'K-61' : 'NX 42';
@@ -33,7 +33,9 @@ function guidance(s: Instruments, pad: boolean, route: Course | undefined): [str
 	if ((heli && s.rpm < .88) || (!heli && s.rpm < .22)) return ['', heli ? 'Rotors spooling up' : 'Engine starting'];
 	if (s.air) {
 		if (!heli && s.speed < 14.8) return [pad ? 'L ↑' : 'W', 'Stall   ·   Add power and level off'];
-		if (s.height < 8 && s.climb < -5.1) return [lift, heli ? 'Arrest descent' : 'Flare'];
+		// The collective governor is already reducing the normal descent
+		// rate below ten metres. Warn only if that reduction is late.
+		if (s.height < (heli ? 3.5 : 8) && s.climb < -5.1) return [lift, heli ? 'Arrest descent' : 'Flare'];
 		const approach = route && approachHint(s, route, pad);
 		if (approach) return approach;
 		if (!heli && s.height < 28 && s.climb < -0.6 && s.speed < 43) {
@@ -125,6 +127,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 		<div class="ks-compass" hidden><div class="ks-tape"></div><b></b></div>
 		<div class="ks-nav" hidden><i>▲</i><span></span></div>
 		<div class="ks-localizer" hidden><i></i><b></b></div>
+		<div class="ks-hover" hidden aria-label="Hover position"><i></i><b></b><em></em></div>
 		<div class="ks-instruments" hidden>
 			<div class="ks-name"></div>
 			<div class="ks-data">
@@ -150,6 +153,10 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	const navTitle = el('.ks-nav span');
 	const localizer = el('.ks-localizer');
 	const deviation = el('.ks-localizer b');
+	const hover = el('.ks-hover');
+	const aim = el('.ks-hover i');
+	const drift = el('.ks-hover b');
+	const trend = el('.ks-hover em');
 	const controls = el('.ks-controls');
 	const name = el('.ks-name');
 	const gauges = el('.ks-instruments');
@@ -223,7 +230,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	const cycle = () => {
 		if (!lastSlot) return;
 		selected = true;
-		next = (next + 1) % stations.length;
+		next = nextDestination(next, lastSlot);
 	};
 	guide.addEventListener('click', () => { toggle(); guide.blur(); }, { signal });
 	window.addEventListener('keydown', (event) => {
@@ -232,6 +239,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 		if (event.code === 'KeyM') cycle();
 	}, { signal });
 	return {
+		destination() { return waypoints[next]; },
 		visible(visible: boolean) {
 			if (root.hidden === visible) {
 				root.hidden = !visible;
@@ -266,7 +274,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			put(button, key);
 			put(hint, text);
 			progress.style.transform = `scaleX(${s.phase === 0 || s.phase === 2 || s.phase === 3 ? Math.min(1, s.ticks / 12) : 0})`;
-			prompt.classList.toggle('ks-alert', s.phase === 6 || s.boundary || text.startsWith('Stall') || text === 'Flare');
+			prompt.classList.toggle('ks-alert', s.phase === 6 || s.boundary || text.startsWith('Stall') || text === 'Flare' || text === 'Arrest descent');
 			const keyset = [s.slot, s.phase, s.air, s.speed < .42, pad].join('-');
 			if (listing !== keyset) {
 				listing = keyset;
@@ -283,6 +291,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			gauges.hidden = compass.hidden = !flying;
 			nav.hidden = true;
 			localizer.hidden = !route?.runway;
+			hover.hidden = true;
 			if (flying) {
 				put(name, `${typeName(s.slot)}   /   ${machine(s.slot)}`);
 				put(speed, String(Math.round(s.speed * 1.94384)));
@@ -303,6 +312,15 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 						put(navTitle, `${site.name}   /   RWY ${end}   ·   ${label}`);
 						deviation.style.transform = `translateX(${Math.max(-59, Math.min(59, cross * 3.8))}px)`;
 						localizer.classList.toggle('ks-aligned', Math.abs(cross) < 3.5);
+					} else if (heli && s.air && distance < 96) {
+						const { pad: target, stop, settled } = hoverCue(s, route);
+						hover.hidden = false;
+						hover.classList.toggle('ks-settled', settled);
+						aim.style.transform = `translate(${29*target.x}px,${29*target.y}px)`;
+						drift.style.transform = `translate(${29*stop.x}px,${29*stop.y}px)`;
+						trend.style.transform = `rotate(${Math.atan2(stop.y, stop.x)}rad) scaleX(${Math.hypot(stop.x, stop.y)})`;
+						const above = route.height >= 0 ? 'above' : 'below';
+						put(navTitle, `${site.name}   ·   ${Math.round(distance)} m   /   ${Math.round(Math.abs(route.height))} m ${above}`);
 					} else {
 						put(navTitle, `${site.name}   /   ${site.strip}    ·    ${Math.round(distance)} m`);
 					}

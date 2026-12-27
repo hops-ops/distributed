@@ -16,6 +16,13 @@ const phase = (page, value) => page.waitForFunction(code => {
 	const c = window.mobpit.client;
 	return (c.predictor?.authoritative()?.motor & 255) === code && (c.predicted().motor & 255) === code;
 }, value);
+// When a process is briefly starved, a snapshot can arrive after the
+// whole animation. Check ownership in both states, then wait for the
+// cold cockpit before sending any power command.
+const claimed = (page, slot) => page.waitForFunction(slot => {
+	const c = window.mobpit.client;
+	return [c.predictor.authoritative(), c.predicted()].every(s => (s?.motor & 15) === slot);
+}, slot);
 const hold = async (page, key, condition) => {
 	await page.keyboard.down(key);
 	try { await condition(); } finally { await page.keyboard.up(key); }
@@ -38,6 +45,32 @@ async function installPad(page) {
 }
 const stick = (page, x = 0, y = 0, button = -1) => page.evaluate(args => window.flyPad(...args), [x,y,button]);
 
+// Aim at the step in two legs, leaving room to pass the skids. A slow
+// compositor can keep a key depressed for several more simulation ticks
+// after crossing the target. Walk back if necessary and let the room settle.
+async function walkTo(page, axis, goal, pad = false) {
+	const horizontal = axis === 'x';
+	for (let leg = 0; leg < 5; leg++) {
+		const delta = goal - await page.evaluate(axis => window.mobpit.client.predicted()[axis], axis);
+		if (Math.abs(delta) <= .61) return;
+		const dir = Math.sign(delta);
+		const key = horizontal ? (dir > 0 ? 'd' : 'a') : (dir > 0 ? 'w' : 's');
+		const reached = () => page.waitForFunction(({ axis, goal, dir }) =>
+			(goal - window.mobpit.client.predicted()[axis]) * dir < .46, { axis, goal, dir });
+		if (pad) {
+			const amount = dir * Math.min(1, Math.abs(delta) * .45);
+			await stick(page, horizontal ? amount : 0, horizontal ? 0 : amount);
+			try { await reached(); } finally { await stick(page); }
+		} else await hold(page, key, reached);
+		await page.waitForFunction(axis => {
+			const c = window.mobpit.client;
+			const a = c.predictor.authoritative(), b = c.predicted();
+			return a && Math.abs(a[axis] - b[axis]) < .07 && !a['v' + axis] && !b['v' + axis];
+		}, axis);
+	}
+	assert.fail(`Could not walk to ${axis}=${goal}`);
+}
+
 test('an unoccupied aircraft only accepts a pilot beside its door and returns to the world after landing',
 	{ timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
@@ -49,11 +82,8 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		await page.waitForTimeout(900);
 		await phase(page, 0);
 		assert.equal(await page.evaluate(() => window.mobpit.client.predicted().y), -10);
-		await stick(page, -1, 0);
-		await page.waitForFunction(() => window.mobpit.client.predicted().x < -8.44);
-		await stick(page, 0, 1);
-		await page.waitForFunction(() => window.mobpit.client.predicted().y > -2.21);
-		await stick(page);
+		await walkTo(page, 'x', -8.77, true);
+		await walkTo(page, 'y', -1.74, true);
 		await page.locator('.ks-prompt').getByText(/Hold to board.*K-61/).waitFor();
 		await stick(page, 0, 0, 3);
 		await phase(page, 0x11);
@@ -86,10 +116,10 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		// Hand over the same parked tail number. The original pilot,
 		// still beside the door, cannot take it back from the new pilot.
 		const second = peer.page;
-		await hold(second, 'a', () => second.waitForFunction(() => window.mobpit.client.predicted().x < -8.44));
-		await hold(second, 'w', () => second.waitForFunction(() => window.mobpit.client.predicted().y > -2.21));
+		await walkTo(second, 'x', -8.77);
+		await walkTo(second, 'y', -1.74);
 		await second.locator('.ks-prompt').getByText(/Hold to board.*K-61/).waitFor();
-		await hold(second, 'f', () => phase(second, 0x11));
+		await hold(second, 'f', () => claimed(second, 1));
 		await phase(second, 0x21);
 		await page.getByText('Pilot seat occupied').waitFor();
 		await stick(page, 0, 0, 3);
@@ -102,11 +132,11 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		const plane = page;
 		await plane.keyboard.press('v');
 		await plane.waitForFunction(() => window.mobpit.renderer.view() === 'third');
-		await hold(plane, 's', () => plane.waitForFunction(() => window.mobpit.client.predicted().y < -9.9));
-		await hold(plane, 'd', () => plane.waitForFunction(() => window.mobpit.client.predicted().x > 8.49));
-		await hold(plane, 'w', () => plane.waitForFunction(() => window.mobpit.client.predicted().y > -2.05));
+		await walkTo(plane, 'y', -10);
+		await walkTo(plane, 'x', 8.71);
+		await walkTo(plane, 'y', -1.58);
 		await plane.locator('.ks-prompt').getByText(/Hold to board.*NX 42/).waitFor();
-		await hold(plane, 'f', () => phase(plane, 0x12));
+		await hold(plane, 'f', () => claimed(plane, 2));
 		await phase(plane, 0x22);
 		await plane.keyboard.press('r');
 		await phase(plane, 0x32);

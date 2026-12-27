@@ -11,24 +11,72 @@ fn reflectSky(d:vec3<f32>)->vec3<f32>{
     let sky=mirroredSky(u.camera.xyz,d);
     return mix(sea,sky,smoothstep(-.13,.068,d.y));
 }
+// Sweep a blade's real chord over the shutter interval in rotor space.
+// Vary the leading edge, white band and painted tip separately. Phase is
+// measured against the rotating cuffs, including during spool-down.
 fn rotorExposure(s:VertexOut,st:AirframeState,heli:bool)->vec4<f32>{
     let tail=heli && s.local_position.y<2.86;
+    let main=heli && !tail;
     let q=s.uv1;
     let r=length(q);
     let rate=select(1.,5.,tail);
-    let blades=select(3.,4.,heli);
-    let theta=atan2(q.y,q.x+.0001)+rate*st.rotor.x;
-    let line=repeatLine(theta*blades/TAU_F);
-    let near=1.-smoothstep(.05,.245,line);
-    let streak=1.-smoothstep(.0,.47,line);
-    let turbine=heli && !tail;
-    let rimBand=smoothstep(.84,.974,r);
-    let edge=stripe(r-.953,.011,.012)+stripe(r-.882,.009,.015);
-    let up=smoothstep(.022,.18,r);
-    let opacity=up*(.037+.086*streak+.151*near+.207*edge+.132*(1.-r)+rimBand*.016);
-    let inner=select(vec3(.088,.114,.132),vec3(.041,.059,.067),turbine);
-    let rgb=mix(inner,vec3(.90,.686,.28),edge*(.72+.28*streak));
-    return vec4(rgb,opacity*select(.82,1.,heli));
+    let blades=select(3.,4.,main);
+    let clock=select(.56-1.570796,select(-.4,3.141593,tail),heli);
+    let angle=atan2(q.y,q.x+.00001)-rate*st.rotor.x-clock;
+    let line=repeatLine((angle-.06*smoothstep(.94,1.,r))*blades/TAU_F)*TAU_F/blades;
+    let chord=select(select(.057,.081,tail),.027,main)/max(r,.156);
+    let blur=select(.69,.233,main)*st.engine.z+.006;
+    let span=clamp(min(chord,blur)*2.,.006,1.5);
+    let streak=1.-smoothstep(abs(blur-chord),abs(blur-chord)+span,line);
+    let near=1.-smoothstep(0.,chord+.18*blur,line);
+    let trailing=1.-smoothstep(.0,.58,line);
+    let grazing=1.-abs(dot(flightNormal(s),normalize(u.camera.xyz-s.position)));
+    let tip=smoothstep(select(.912,.953,main),select(.925,.963,main),r);
+    let band=stripe(r-select(select(.829,.873,tail),.877,main),select(.021,.011,main),.009);
+    let rim=stripe(r-.990,.005,.009);
+    let mask=smoothstep(select(.109,.138,main),select(.146,.147,main),r);
+    let edge=.151*tip+.092*band+.121*rim;
+    let solid=select(.172,.294,main);
+    let exposure=mix(solid,.73,clamp(.45*chord/blur,0.,1.));
+    let shutter=.037+streak*exposure+near*.121+trailing*.087+.135*(1.-r);
+    let opacity=mask*(shutter+edge)*(.94+.26*grazing);
+    let n=flightNormal(s);
+    let glint=clamp(dot(normalize(u.camera.xyz-s.position),reflect(-SUN,n)),0.,1.);
+    let ink=mix(vec3(.035,.059,.078),vec3(.205,.267,.323),.22+.51*grazing);
+    let flash=GOLD*(pow(glint,83.)+.126*near*streak);
+    let color=mix(ink,vec3(.934,.949,.874),band*.873);
+    let gold=mix(color,select(vec3(.98,.363,.105),vec3(1.,.69,.108),!tail),tip*.911);
+    let cabin=flight.clock.w>.5 && flight.clock.z==u.custom[0].x;
+    return vec4(gold+flash,clamp(opacity*select(1.,.469,cabin),0.,.948));
+}
+
+fn annunciator(uv:vec2<f32>,st:AirframeState)->vec3<f32>{
+    let face=uv*vec2(1.5,1.);
+    let col=i32(floor(face.x+1.5));
+    let x=fract(face.x+.5)-.5;
+    let y=fract(face.y)-.5;
+    let cell=max(abs(x),abs(y));
+    let border=stripe(cell,.442,.038);
+    let on=st.rotor.z==3.;
+    let warning=st.engine.z<.674 || st.engine.w>.91;
+    let lit=select(select(st.engine.z<.26,warning,col==2),st.engine.z>.41,uv.y>0.);
+    let tint=select(vec3(.99,.507,.061),vec3(.22,.856,.625),uv.y>0.);
+    let power=select(.067,.977,lit && on);
+    let rain=stripe(abs(y)-.153,.042,.03)*stripe(x,.28,.035);
+    let pip=stripe(x,.091,.02)*stripe(y,.15,.04);
+    let rgb=tint*(.925+.216*max(pip,rain))*power;
+    return mix(vec3(.044,.054,.061),rgb,border);
+}
+
+fn wheelRubber(q:vec2<f32>,aa:f32)->vec3<f32>{
+    let side=abs(q.x);
+    let contact=1.-smoothstep(.197,.268,side);
+    let lip=stripe(side-.265,.012,aa);
+    let split=stripe(repeatLine(q.x*7.42),.074,aa*6.4);
+    let lettering=stripe(repeatLine(q.y*87.),.17,aa*8.1)*stripe(side-.322,.006,aa);
+    let grains=value2(q*vec2(122.,560.));
+    let grooves=split*.74*contact+.395*lip;
+    return vec3(.126,.138,.145)*(.785+.364*contact+.13*grains-grooves+.178*lettering);
 }
 
 // Thin metal joints with screw heads across each side of the overlap.
@@ -65,8 +113,26 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let blaze=select(vec3(.921,.316,.072),vec3(.896,.616,.091),alt);
     var rgb=s.color.rgb;
     if tag==16{return rotorExposure(s,st,heli);}
-    if tag==19{return vec4(navigation(s.uv1,st),1.);}
-    if tag>=20 && tag<26{return vec4(flightDial(-s.uv1,tag-20,st),1.);}
+    if tag==19 || (tag>=20 && tag<26) || tag==38 {
+        var panel=vec3(0.);
+        if tag==19 {panel=navigation(s.uv1,st,f32(tail)==flight.clock.z);}
+        else if tag==38 {panel=annunciator(s.uv1,st);}
+        else {
+            panel=flightDial(-s.uv1,tag-20,st);
+            let radial=length(s.uv1);
+            panel*=1.-.47*smoothstep(.81,1.,radial);
+            panel+=vec3(.114,.136,.145)*stripe(radial-.963,.018,.018);
+        }
+        let glint=stripe(s.uv1.x-.51*s.uv1.y-.527,.073,.321);
+        let lens=reflection*vec3(.087,.12,.164)*(.391+fresnel+glint*.532);
+        return vec4(panel+lens,1.);
+    }
+    if tag==37 {
+        let q=vec2(abs(s.uv1.x),-s.uv1.y);
+        let vee=stripe(q.y-1.42*q.x+.386,.113,.042)*step(q.x,.51);
+        let bars=stripe(abs(q.y-.181)-.121,.069,.025)*stripe(q.x-.528,.301,.039);
+        return vec4(mix(vec3(.086,.149,.202),vec3(.994,.713,.236),max(vee,bars)),1.);
+    }
     if tag==8 {
         let inside=flight.clock.z==f32(tail) && flight.clock.w>0.;
         let gradient=smoothstep(.91,2.2,local.y);
@@ -87,13 +153,44 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         return vec4(veil(rgb*(.89+.29*dotSun*shadow+.324*tape),p),1.);
     }
     if tag>=12 && tag<=15 {
-        let light=select(.43,1.16,tail==0u || st.engine.z>.015);
+        let powered=tail==0u || st.engine.z>.015;
+        let light=select(.33+.43*dotSun*shadow,1.16,powered);
         let pulse=pow(max(0.,cos(flight.clock.x*5.2+f32(tail))),22.);
         let beacon=select(1.,.34+1.54*pulse,tag==15);
-        return vec4(veil(rgb*light*beacon+rgb*.34,p),1.);
+        let lens=reflection*(fresnel*.57+pow(glint,48.)*.716);
+        let core=select(.0, .24, powered);
+        return vec4(veil(rgb*(light*beacon+core)+lens,p),1.);
     }
     var gloss=.038;
     var smoothness=68.;
+    if tag==35 {
+        let stitch=repeatLine(local.x*102.);
+        let shut=stripe(repeatLine(local.x*3.42),.018,aa*2.);
+        let cloth=(spark(floor((local.xy+local.z)*517.))-.5)*.066;
+        let lint=value2(local.xy*vec2(8.61,16.3))-.5;
+        let seam=stripe(local.y-1.186,.012,aa);
+        let french=stripe(abs(local.y-1.186)-.009,.0016,aa)*stripe(stitch,.38,.089);
+        let hide=mix(vec3(.302,.35,.363),vec3(.125,.156,.181),smoothstep(1.143,1.211,local.y));
+        rgb=hide*(1.-.39*seam-.095*shut)+.255*french+cloth+lint*.022;
+        gloss=.017;
+    }
+    if tag==36 {
+        let fine=spark(floor(local.yz*741.));
+        let etched=repeatLine((local.z-.088)/.06);
+        let label=stripe(abs(local.y-select(1.218,1.242,!heli)+.174),.004,aa)
+            *stripe(etched,.247,aa*8.)*(.58+.42*stripe(repeatLine(local.z*371.),.34,.1));
+        let grain=vec3(.192,.236,.265)*(.882+.133*fine);
+        let socket=1.-smoothstep(.014,.071,abs(local.y-1.007));
+        let worn=smoothstep(.462,.872,value2(local.yz*13.81));
+        rgb=grain*(1.-.126*socket+.06*worn)+label*.462;
+        gloss=.057;
+        smoothness=37.;
+    }
+    if tag==39 {
+        rgb=wheelRubber(s.uv1,aa);
+        gloss=.021;
+        smoothness=23.;
+    }
     if tag==30 {
         let horizontal=select(p.x,p.z,abs(n.x)>.6);
         let side=select(horizontal,p.z,abs(n.y)>.71);
@@ -151,6 +248,22 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let slash=local.x+local.y*.456+1.41;
             rgb=mix(rgb,vec3(.955,.923,.819),stripe(slash,.132,aa)+stripe(slash+.229,.026,aa));
             rgb=mix(rgb,cobalt,stripe(slash-.225,.055,aa));
+        }
+        if !heli && abs(local.z)>.71 && local.y>2.1 {
+            // Spanwise inspection plates, overlapping leading edge skin,
+            // rib seams and access screws catch the light across the wing.
+            let span=abs(local.z);
+            let spanFace=smoothstep(.54,.9,abs(n.y));
+            let edge=.796-.0733*max(0.,span-2.12);
+            let rib=repeatLine((span-.19)*1.58)*.6329;
+            let seam=stripe(rib,.004,aa);
+            let lap=stripe(local.x-edge,.005,aa);
+            let pad=length(vec2((local.x-.242),repeatLine((span-.174)*.582)*1.718));
+            let access=stripe(pad-.093,.004,aa);
+            let patchwork=(.131*seam+.238*lap+.312*access)*(1.-smoothstep(.008,.049,aa));
+            rgb*=1.-spanFace*(patchwork+.033*smoothstep(edge-.015,edge+.014,local.x));
+            rgb*=.994+.035*(spark(floor(local.xz*vec2(1.684,1.58)))-.47);
+            gloss+=.019;
         }
         let joints=skinDetail(local,s.local_normal,aa);
         rgb*=1.-joints;
