@@ -1,6 +1,6 @@
 //! What bricklayers and joiners need: walls seen from their front, bricks that
 //! are laid around whatever is there already, arches, and frames with panes.
-use super::{CORNICE, COURSE, HALF, LONG, PLINTH, QUARTER, THICK, TOP};
+use super::{CORNICE, COURSE, HALF, PLINTH, QUARTER, THICK};
 use crate::masonry::{roll, Form, Frame, Material, Plan, Seat};
 use Material::{Brick, Glass, Limestone};
 
