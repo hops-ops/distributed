@@ -1,0 +1,32 @@
+# One Mob Pit preview. Argo CD's ApplicationSet `mobpit-previews` (in
+# hops-ops/distributed-prod-env) installs this chart from main once per pull
+# request labelled `preview:mobpit`, into the namespace `mobpit-pr-<number>`,
+# and sets `number` and `image.tag`.
+
+# The pull request's number.
+number: ""
+
+image:
+  repository: ghcr.io/hops-ops/mobpit-preview
+  # `sha-<head commit>`, pushed by .github/workflows/preview-mobpit.yaml.
+  tag: ""
+
+# The page is https://mobpit-pr-<number>.<domain>.
+domain: distributed.ops.com.ai
+
+# Previews are not reachable directly: every host routes to the sign-in router
+# (hops-ops/distributed-prod-env, infrastructure/mobpit-preview.yaml), which
+# lets signed-in people through to the preview's Service.
+router:
+  namespace: mobpit-preview
+  service: router
+  port: 8080
+
+gateway:
+  name: platform
+  namespace: istio-ingress
+
+# celld, the gateway and Vite share these.
+resources:
+  requests: {cpu: 500m, memory: 1536Mi}
+  limits: {cpu: "2", memory: 4Gi}
