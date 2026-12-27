@@ -3698,6 +3698,7 @@ impl Inner {
                     waterfall.advance(
                         &mut self.gpu,
                         &room.terrain,
+                        &room.dry,
                         self.clock.seconds,
                         life.field,
                         life.cracks,

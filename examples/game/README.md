@@ -619,7 +619,9 @@ To open a river channel, enter [Wildflower Meadow](http://localhost:5173/mobpit/
 in a fresh room. Fire once beside the blue tower. Stay in place and turn
 about 60° right. Fire into the strip of land between the crater and the
 river. Both cuts fill from the river. Wade in and the player starts
-swimming where the pool gets deep.
+swimming where the pool gets deep. In cold rooms a blast breaks nearby
+ice. Water rushing into a newly opened channel stays open for 44 seconds
+before it can freeze. A dry crater stays free of ice.
 
 The room [excavates the voxels](server/sim/src/mobpit/earth.rs) and sends
 the settled depths to players and observers. Their movement, laser sights

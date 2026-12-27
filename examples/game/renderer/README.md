@@ -246,6 +246,9 @@ Bedrock, crags, caverns, temple floors, foundations and the two-metre
 overlap at each room edge stay solid. The room replicates runs of missing
 layers. The renderer rebuilds the bed, clips paving and vegetation, and
 surveys the new shoreline. Dust, clods and spray play only on live hits.
+Floating ice is clipped to the same shoreline. A charge can break the
+ice above it even at bedrock. In freezing weather the newly flooded
+part of a cut uses the same 44-second thaw as a broken ice plate.
 The plant shader checks a 2 KiB visibility mask for the room so each
 uprooted plant disappears as a whole. An intact room keeps the same
 placement and wind phase. The chart samples the edited triangles and

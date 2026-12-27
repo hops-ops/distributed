@@ -1741,14 +1741,7 @@ impl MobPit {
                     p.swing_anim == 0 && p.shot_anim == 0,
                 );
                 let feedback = if self.landscape.tread(p.state, input) {
-                    let notices = self.landscape.fracture_notices(p.state);
-                    if let Some((_, notice)) = notices.first() {
-                        let own = ctx.zone_id().to_string();
-                        self.landscape.send_seam(ctx, own, notice.clone());
-                    }
-                    for (to, notice) in notices {
-                        self.landscape.send_seam(ctx, to, notice);
-                    }
+                    self.landscape.publish_fracture(ctx, [p.state.x, p.state.y]);
                     Some("Ice fractured")
                 } else if let Some((plot, seed)) = input.sowing() {
                     Some(if p.hp > 0 {

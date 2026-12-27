@@ -240,6 +240,9 @@ impl RoomChunk {
             water::set_ground_phase(&mut floor, &self.context)?;
             let bed = self.dry.water_bed(&self.terrain);
             env.water.shore.recut(&self.context, &bed);
+            if let Some(cascade) = &mut self.waterfall {
+                cascade.recut();
+            }
             if let Some(sheet) = &mut self.surface {
                 let updated = crate::hydrology::build_with_shore(&self.context, &bed);
                 if *sheet != updated {

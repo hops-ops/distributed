@@ -102,7 +102,12 @@ impl MobPit {
     /// testing damage against pre-blast cover. The weapon owns its own
     /// transient report, so a grenade can reuse this without a second hit.
     pub(super) fn excavate_ground(&mut self, ctx: &mut Ctx<'_, Self>, at: [f32; 3], by: Killer) {
-        if !self.movement.excavate(at) {
+        let dug = self.movement.excavate(at);
+        let cracked = self.landscape.shatter(ctx, at, &self.movement);
+        if !dug {
+            if cracked {
+                self.refresh_mob_supports();
+            }
             return;
         }
         if let Some(ruin) = &mut self.ruin {
