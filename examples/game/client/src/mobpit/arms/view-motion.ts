@@ -1,8 +1,7 @@
-// The first-person view's own weight (ARMS-REQ-007): a kick on each shot, a
+// The first-person view's own weight: a kick on each shot, a
 // dip on landing scaled by the fall, a bob on the stride, a roll into a
 // strafe, a widening at a sprint, a knock away from whoever struck the body,
-// the weapon lagging a jump and the roll of a lean. Plain arithmetic with no Babylon or DOM
-// import at load, so node:test can load it.
+// the weapon lagging a jump and the roll of a lean.
 //
 // The offset is cosmetic. FieldArms applies it to the camera after the aim
 // for the frame has been read, so it never changes where a round goes or what
@@ -52,7 +51,7 @@ export type ViewFrame = {
 	air: boolean;
 	/** Vertical speed, m/s, up positive. */
 	vertical: number;
-	/** Leaning out of cover (ARMS-REQ-017), -1 full left to 1 full right: the view rolls toward it (lean.ts `leanRoll`). */
+	/** Leaning out of cover, -1 full left to 1 full right: the view rolls toward it (lean.ts `leanRoll`). */
 	lean?: number;
 };
 

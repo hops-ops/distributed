@@ -187,6 +187,11 @@ pouch take effect on refill. **Test sound** auditions the fitted gun locally
 without spending a round. **Controls** has a walkthrough, controller
 bindings, aim assistance, reticle, flash reduction, motion and scope options.
 
+In the field, fragmentation and sticky grenades cut into loose soil after the
+room resolves damage against cover. Smoke leaves the ground intact. The
+range and yard keep fixed floors for repeatable practice. Holster with **H**
+to use the field's **Z** or left-stick impact charge.
+
 With a standard gamepad, press **View** / **Share** for Loadout. Use the
 bumpers to switch tabs, the D-pad to move between controls, **A** to
 select, **X** to audition and **B** to return. In the preview, rotate with

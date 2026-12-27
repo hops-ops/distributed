@@ -411,10 +411,12 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		// Signed-in practice visits keep the session, ignore guest zone
 		// overrides and resume the field on leaving the range.
 		if (await bob.evaluate(() => !!window.mobpit.renderer)) {
-			await bob.goto(`${ORIGIN}/pit?range=1&zone=pit.9.9&name=guest`);
+			await bob.goto(`${ORIGIN}/pit?range=1&zone=pit.9.9&name=guest`, { waitUntil: 'commit' });
 			await bob.waitForFunction(() => window.mobpit?.firearms?.().training.place === 'range' &&
 				window.mobpit?.renderer?.firearmStats()[3] > 1, null, { ...tick, timeout: 90_000 });
 			assert.equal(await bob.evaluate(() => window.mobpit.pit.room()), RANGE_ZONE);
+			assert.equal(await bob.evaluate(() => window.mobpit.renderer.habitatRooms()), 0);
+			const primary = await bob.evaluate(() => window.mobpit.firearms().weapon);
 			assert.equal(await bob.evaluate(() => window.mobpit.api.last), undefined);
 			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 			await bob.keyboard.press('KeyL');
@@ -430,11 +432,17 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				});
 			});
 			await activate(bob.locator('[data-place=field]'));
-			await bob.waitForURL(`${ORIGIN}/pit?name=guest&fps=1`);
+			await bob.waitForURL(`${ORIGIN}/pit?name=guest&fps=1`, { waitUntil: 'commit' });
 			await bob.waitForFunction(() => window.mobpit?.client.authority?.connection.lastSeq > 0,
 				null, { polling: 50, timeout: ready.timeout });
 			await waitForGame(bob);
 			await checkBob();
+			await bob.waitForFunction((weapon) => {
+				const { renderer, firearms } = window.mobpit;
+				const arm = firearms();
+				return renderer.habitatRooms() > 0 && renderer.firearmStats()[3] > 1 &&
+					arm.training.place === 'field' && arm.weapon === weapon && (arm.arms & 15) !== 0;
+			}, primary, { ...tick, timeout: 90_000 });
 		}
 		assert.deepEqual(errors, []);
 

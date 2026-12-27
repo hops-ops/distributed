@@ -48,7 +48,9 @@ impl Paint<'_> {
         } else {
             (0., 1.)
         };
-        let noise = self.mix.seed;
+        // Starting a noise stream directly from the pitch generator would
+        // replay the previous layer's noise just a few samples later.
+        let noise = self.mix.seed.rotate_left(13).wrapping_mul(0x9e37_79b9);
         self.mix.add(Voice {
             wait: per(self.delay + t),
             remaining: per(attack + hold + decay),
@@ -95,18 +97,21 @@ impl Paint<'_> {
         random(&mut self.mix.seed) * range
     }
 
-    fn report(&mut self, slot: u32, muzzle: u32) {
+    fn report(&mut self, kind: u32) {
+        let slot = kind & 255;
+        let muzzle = (kind >> 8) & 3;
         let (crack, body, cutoff, thump, boom, gain) = match slot {
             2 => (0.05, 0.16, 1500., 95., 0.55, 0.80),
             3 => (0.09, 0.32, 1100., 62., 0.95, 1.),
             4 => (0.04, 0.14, 1300., 80., 0.60, 0.75),
             5 => (0.07, 0.36, 800., 52., 1.1, 1.),
-            8 => return self.lance(),
+            8 => return self.lance(((kind >> 10) & 15) as f32 / 15.),
             _ => return,
         };
         let muted = muzzle == 1;
         let held = self.level;
         self.level *= gain
+            * (1. + self.drift(0.06))
             * match muzzle {
                 1 => 0.3,
                 2 => 1.4,
@@ -125,7 +130,7 @@ impl Paint<'_> {
             0.,
             0.54,
         );
-        self.thud(0.001, cutoff, 1.86, body);
+        self.thud(0.001, if muted { 590. } else { cutoff }, 1.75, body);
         self.knock(
             0.002,
             if muted { 910. } else { 1760. },
@@ -135,10 +140,10 @@ impl Paint<'_> {
         );
         self.tone(
             0.001,
-            thump * 2.2,
-            thump * 0.5,
-            boom * 0.75,
-            0.16 + boom * 0.12,
+            thump * 1.84,
+            thump * 0.28,
+            boom * 0.58,
+            0.155 + boom * 0.11,
         );
         self.voice(
             0.006,
@@ -153,9 +158,78 @@ impl Paint<'_> {
             0.9,
         );
         self.knock(0.009, cutoff * 0.41, 2.1, 0.78, body * 0.8);
+        // A short pressure front, then the air rushing out of the barrel.
+        // Separate the pistol slide's quick slap from the carbine's dry,
+        // double-edged crack and the longer wash of the two long guns.
+        if muted {
+            self.voice(0.004, Low, 620., 1., 1.1, 0.005, 0.011, 0.13, -0.13, 0.4);
+            self.knock(0.016, 890., 4.8, 0.47, 0.12);
+        } else {
+            let (bite, follow, width, length) = match slot {
+                2 => (2760., 0.012, 0.26, 0.17),
+                3 => (3650., 0.019, 0.62, 0.43),
+                4 => (4480., 0.006, 0.43, 0.205),
+                _ => (1910., 0.027, 0.71, 0.46),
+            };
+            let late = follow * (1. + self.drift(0.11));
+            self.voice(0., Band, bite, 0.62, 1.04, 0.0001, 0.0017, 0.038, 0., 0.85);
+            self.voice(
+                late,
+                Band,
+                bite * 0.57,
+                0.74,
+                0.53,
+                0.0007,
+                0.001,
+                0.087,
+                0.10,
+                0.93,
+            );
+            for side in [-width, width] {
+                let start = 0.008 + self.drift(0.004);
+                self.voice(
+                    start,
+                    Low,
+                    cutoff * 0.89,
+                    0.68,
+                    1.36,
+                    0.005,
+                    0.006,
+                    length,
+                    side,
+                    0.95,
+                );
+            }
+            // Distant, diffuse returns outlive the close slap. Keeping them
+            // dark leaves the next trigger, the action and nearby steps clear.
+            let tail = length + 0.28 + (1. - self.room) * 0.25;
+            for side in [-0.76, 0.64] {
+                let t = (0.095 + self.drift(0.039)) * (1. - 0.57 * self.room);
+                let hz = if side < 0. { 470. } else { 720. };
+                self.voice(t, Band, hz, 0.68, 0.56 * boom, 0.011, 0., tail, side, 0.9);
+            }
+        }
+        if slot == 3 && !muted {
+            let t = 0.146 + self.drift(0.022);
+            self.voice(t, Band, 1470., 0.68, 0.47, 0.001, 0.002, 0.18, -0.57, 0.91);
+            self.voice(
+                t + 0.007,
+                Low,
+                650.,
+                0.84,
+                0.91,
+                0.004,
+                0.008,
+                0.34,
+                -0.23,
+                0.96,
+            );
+        }
         if slot == 5 {
             self.voice(0.010, High, 1700., 0.8, 0.38, 0.0008, 0., 0.074, -0.16, 0.7);
-            self.thud(0.022, 520., 1.95, 0.26);
+            self.thud(0.022, 520., 2.18, 0.33);
+            self.voice(0.019, Low, 235., 1.36, 2.65, 0.012, 0.022, 0.51, -0.16, 1.);
+            self.voice(0.031, Sine(34.), 86., 1., 0.38, 0.009, 0., 0.39, 0., 0.57);
         }
         // Reflections from the near wall or open terrain. The early
         // arrivals are close together indoors. Outdoors the tail spreads.
@@ -188,6 +262,12 @@ impl Paint<'_> {
             );
         }
         self.level = held;
+        if slot == 2 {
+            self.knock(0.053, 1710., 2.8, 0.48, 0.07);
+            self.click(0.065, 2750., 0.18);
+        } else if slot == 4 {
+            self.knock(0.045, 940., 4.5, 0.48, 0.073);
+        }
         self.click(
             if slot == 3 { 0.07 } else { 0.032 },
             if slot == 2 { 4300. } else { 3420. },
@@ -195,10 +275,15 @@ impl Paint<'_> {
         );
         if slot == 3 || slot == 5 {
             let t = if slot == 5 { 0.19 } else { 0.29 };
-            self.knock(t, 1400., 2.4, 0.35, 0.12);
-            self.click(t + 0.028, 2200., 0.20);
-            self.thud(t + 0.148, 950., 0.4, 0.08);
-            self.click(t + 0.17, 2900., 0.23);
+            // Opposed strokes of the pump or bolt. The latch strikes
+            // at the end of each, after the rail has scraped past.
+            let travel = if slot == 5 { 0.14 } else { 0.10 };
+            self.slide(t, 0.95, 0.34);
+            self.knock(t + 0.047, 1210., 2.4, 0.44, 0.12);
+            self.click(t + 0.051, 2200., 0.24);
+            self.slide(t + travel, 1.26, 0.29);
+            self.thud(t + travel + 0.048, 950., 0.66, 0.13);
+            self.click(t + travel + 0.056, 2900., 0.29);
         }
         let t = if slot == 5 {
             0.8
@@ -236,27 +321,119 @@ impl Paint<'_> {
         }
     }
 
-    fn lance(&mut self) {
-        self.mix.send = 0.28;
-        self.voice(0., High, 5200., 0.8, 0.52, 0.0004, 0., 0.053, 0., 0.75);
-        self.tone(0., 2400., 520., 0.34, 0.18);
-        self.tone(0.002, 5200., 1800., 0.13, 0.094);
-        self.tone(0.014, 180., 70., 0.53, 0.22);
+    fn slide(&mut self, t: f32, pitch: f32, amp: f32) {
+        self.voice(
+            t,
+            Band,
+            1620. * pitch,
+            1.35,
+            amp,
+            0.008,
+            0.013,
+            0.069,
+            -0.15,
+            0.38,
+        );
+        self.voice(
+            t + 0.009,
+            Band,
+            3670. * pitch,
+            2.3,
+            amp * 0.65,
+            0.013,
+            0.012,
+            0.062,
+            0.19,
+            0.42,
+        );
+        self.knock(t + 0.023, 850. * pitch, 3., amp * 0.85, 0.061);
+    }
+
+    fn lance(&mut self, heat: f32) {
+        // The capacitor snaps, then the field collapses. The coils
+        // break up more audibly as the cell approaches its vent.
+        self.mix.send = self.mix.send.max(0.36 * self.level.min(1.));
+        self.voice(0., High, 3900., 0.75, 0.77, 0.0003, 0.002, 0.060, 0., 0.85);
+        self.knock(0.001, 1780., 0.85, 0.63, 0.105);
+        self.tone(0., 2310. + 220. * heat, 370., 0.35, 0.176);
+        // Opposite detunings leave a shivering edge after the impulse.
+        // Open the interval with heat while the bass stays put.
+        let split = 9. + 36. * heat;
+        for side in [-1., 1.] {
+            self.voice(
+                0.013,
+                Sine(420.),
+                1420. + side * split,
+                1.,
+                0.14,
+                0.006,
+                0.009,
+                0.265,
+                0.56 * side,
+                0.86,
+            );
+        }
+        self.tone(0.002, 4750., 1420., 0.14, 0.09);
+        self.tone(0.005, 154., 44., 0.57, 0.29);
+        self.voice(0.009, Low, 460., 1.1, 1.45, 0.007, 0.007, 0.30, 0., 0.8);
+        for i in 0..5 {
+            let side = self.drift(0.7);
+            let at = 0.018 + 0.014 * i as f32 + self.drift(0.005);
+            let hz = 4120. + self.drift(1620.);
+            self.voice(
+                at,
+                Band,
+                hz,
+                1.4,
+                (0.31 - i as f32 * 0.047) * (0.8 + heat),
+                0.0002,
+                0.,
+                0.031,
+                side,
+                0.88,
+            );
+        }
         for side in [-0.58, 0.58] {
             self.voice(
                 0.019,
-                Sine(370.),
-                1260. + side * 21.,
+                Sine(220.),
+                735. + side * 23.,
                 1.,
-                0.09,
+                0.076,
                 0.006,
                 0.,
-                0.37,
+                0.49,
                 side,
                 0.92,
             );
         }
-        self.thud(0.003, 720., 0.93, 0.17);
+        for side in [-0.75, 0.75] {
+            self.voice(
+                0.048,
+                Band,
+                510. + 120. * side,
+                1.2,
+                0.66,
+                0.018,
+                0.,
+                0.74,
+                side,
+                0.97,
+            );
+            self.voice(
+                0.075,
+                Band,
+                2320. + 630. * side,
+                0.73,
+                0.09 + 0.13 * heat,
+                0.022,
+                0.,
+                0.47,
+                side,
+                0.79,
+            );
+        }
+        self.thud(0.003, 700., 0.82, 0.178);
     }
 
     fn impact(&mut self, material: u32) {
@@ -408,7 +585,7 @@ impl Paint<'_> {
 
     pub fn play(&mut self, id: u32, kind: u32) {
         match id {
-            1 => self.report(kind & 255, kind >> 8),
+            1 => self.report(kind),
             2 => self.click(0., 2600., 0.22),
             3 => {
                 self.knock(0., 700., 1.4, 0.28, 0.17);
@@ -420,18 +597,23 @@ impl Paint<'_> {
             }
             5 => {
                 self.click(0., 2200., 0.22);
+                self.slide(0.021, 0.86, 0.22);
+                self.thud(0.086, 560., 0.4, 0.13);
                 self.knock(0.05, 900., 3., 0.32, 0.1);
             }
             6 => {
-                self.thud(0., 440., 0.43, 0.13);
+                self.slide(0., 0.94, 0.29);
+                self.thud(0.05, 440., 0.74, 0.16);
                 self.click(0., 1900., 0.29);
                 self.click(0.06, 3400., 0.22);
             }
             7 => {
+                self.slide(0., 0.81, 0.16);
                 self.knock(0., 1200., 3., 0.38, 0.078);
                 self.click(0.05, 2400., 0.16);
             }
             8 => {
+                self.slide(0.013, 1.16, 0.25);
                 self.click(0., 2600., 0.25);
                 self.knock(0.025, 810., 2., 0.31, 0.09);
                 self.click(0.09, 3900., 0.28);

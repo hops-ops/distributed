@@ -112,7 +112,7 @@ pub struct Capsule {
     pub radius: f32,
 }
 
-/// How far a full lean carries the eye (ARMS-REQ-017), metres: the straight
+/// How far a full lean carries the eye, metres: the straight
 /// line from where the head stood upright to where it leans.
 pub const LEAN_REACH: f32 = 0.45;
 /// The capsules a lean carries: the head, the torso and both arms. The legs stay.
@@ -127,7 +127,7 @@ pub struct Pose {
     /// The movement height of the body's mount (`traversal::body_height`).
     pub height: f32,
     pub facing: f32,
-    /// Leaning out of cover (ARMS-REQ-017): -1 full left to 1 full right of
+    /// Leaning out of cover: -1 full left to 1 full right of
     /// the facing, 0 upright. The upper body turns about the torso's lower end
     /// so the head's centre moves `LEAN_REACH` times this, in a straight line.
     /// A prone body does not lean.
@@ -268,7 +268,7 @@ impl Strike {
     pub fn part(&self) -> Part {
         CAPSULES[self.capsule]
     }
-    /// The trauma region (`specs/combat/trauma`) under the strike.
+    /// The trauma region under the strike.
     pub fn region(&self) -> Region {
         use Region::*;
         let f = self.along;
@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn the_shared_near_cases_answer_alike() {
         // [stance, height cm, facing mrad, origin mm (3), direction ‰ (3), nearest capsule, angle µrad]: rays
-        // that pass on or near a body, answered by `regions.ts::nearShape` in `field-arms.test.mjs` too.
+        // that pass on or near a body, answered by `regions.ts::nearShape` in `mobpit-armory.test.mjs` too.
         const CASES: &[[i32; 11]] =
             &include!("../../../../../client/tests/regions-near-cases.json");
         for (i, row) in CASES.iter().enumerate() {
@@ -765,7 +765,7 @@ mod tests {
     #[test]
     fn the_shared_lean_cases_answer_alike() {
         // [stance, height cm, facing mrad, lean ‰, origin mm (3), direction ‰ (3), capsule or -1, distance mm,
-        // lean offset mm (3)], made and answered by `regions.ts` in `field-arms.test.mjs` too.
+        // lean offset mm (3)], made and answered by `regions.ts` in `mobpit-armory.test.mjs` too.
         const CASES: &[[i32; 15]] =
             &include!("../../../../../client/tests/regions-lean-cases.json");
         for (i, row) in CASES.iter().enumerate() {

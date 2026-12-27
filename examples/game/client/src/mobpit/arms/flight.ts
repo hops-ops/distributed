@@ -1,10 +1,10 @@
-// Rounds in flight (ARMS-REQ-016), as the room steps them (server/sim/src/ballistics.rs). A round leaves at
+// Rounds in flight, as the room steps them (server/sim/src/mobpit/arms/ballistics.rs). A round leaves at
 // its weapon's muzzle speed along the line it was sent and falls from there: no drag, 9.81 m/s², stepped
 // at the room's tick of 1/30 s by semi-implicit Euler (velocity first, then position). Each step is a
 // straight chord, swept whole against what it may meet, never sampled at its ends.
 //
 // The step is the room's own: client/tests/flight-cases.json holds paths the room traced, and this
-// module must trace them within 5 cm (field-arms.test.mjs). Frame-free: vectors are [x, y, z] and `up`
+// module must trace them within 5 cm (mobpit-armory.test.mjs). Frame-free: vectors are [x, y, z] and `up`
 // names the axis gravity pulls against (2 in the room's frame, 1 in the scene's).
 
 export type V3 = [number, number, number];

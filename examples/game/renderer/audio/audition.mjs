@@ -2,6 +2,7 @@
 // After renderer/build.sh, run node renderer/audio/audition.mjs /tmp/mobpit.wav.
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { Harbour } from '../../client/src/mobpit/arms/harbour.ts';
 import { CUE } from '../../client/src/mobpit/habitat-sound.ts';
 
 const file = process.argv[2];
@@ -14,6 +15,10 @@ const bus = instance.exports;
 const rate = 48000;
 bus.audio_init(rate, 0xc0ffee);
 const take = [];
+const harbour = new Harbour();
+// Preview the same wind and surf as the training grounds. Walk out of
+// the covered bay after the second burst, looking towards the quay.
+for (let time = 0; time < 21; time += 0.125) take.push({ time, air: true });
 const cue = (time, name, kind = 0, pan = 0, metres = 0, room = 0.42, wall = false) =>
 	take.push({ time, name, kind, pan, metres, room, wall });
 // A firing bay, open ground, the covered rifle station and a hard wall
@@ -57,7 +62,7 @@ cue(9.51, 'pin');
 cue(9.8, 'throw');
 cue(10.17, 'clink', 0, -0.29);
 cue(10.82, 'blast', 0, -0.24, 9, 0.55);
-for (let i = 0; i < 5; i++) cue(12.4 + i * 0.4, 'shot', 8);
+for (let i = 0; i < 5; i++) cue(12.4 + i * 0.4, 'shot', 8 | (Math.round(Math.min(1, (i + 1) * 0.24) * 15) << 10));
 cue(14, 'vent');
 cue(15.7, 'cooled');
 
@@ -89,7 +94,12 @@ while (pos < frames) {
 	const next = take.length ? Math.round(take[0].time * rate) : frames;
 	if (pos === next) {
 		const c = take.shift();
-		if (c.walls) bus.audio_space(...c.walls);
+		if (c.air) {
+			const open = Math.min(1, Math.max(0, c.time - 8.2));
+			const frame = harbour.listen(c.time, open * Math.PI * 0.45, 0.68 - open * 0.57, 1).soundFrame();
+			new Float32Array(bus.memory.buffer, bus.audio_frame_ptr(), frame.length).set(frame);
+			bus.audio_update();
+		} else if (c.walls) bus.audio_space(...c.walls);
 		else bus.audio_cue(CUE[c.name], c.kind, 1, c.pan, c.metres, c.room, Number(c.wall), 0);
 		continue;
 	}

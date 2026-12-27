@@ -8,6 +8,9 @@ use game_sim::mobpit::arms::{
     CROUCH, SEQUENCE, SLIDE, SPRINT,
 };
 
+// Allow the same one-tick rounding on the first interval and every
+// subsequent one. A player cannot accumulate a burst while idle.
+const READY_MARGIN: i16 = -99;
 const POUCH_SIZE: u8 = POUCH.stock + POUCH.smoke;
 
 #[derive(Clone, Copy, Debug, GameRecord, PartialEq)]
@@ -39,7 +42,7 @@ impl Default for Hands {
             magazines: u32::from_le_bytes(MAGAZINES),
             reserves: u32::from_le_bytes(STOCK),
             ready: 0,
-            due: 0,
+            due: READY_MARGIN,
             reload: 0,
             last: 0,
             flash: 0,
@@ -104,14 +107,17 @@ impl Hands {
         self.reserves = u32::from_le_bytes(r);
     }
 
+    /// A new page starts numbering its shots from one, even when taking
+    /// over a body still in the room. All cooldowns belong to the body.
+    pub fn new_session(&mut self) {
+        self.last = 0;
+    }
+
     pub fn advance(&mut self, ticks: u8) {
         let time = u16::from(ticks) * 100;
         self.ready = self.ready.saturating_sub(time);
         self.flash = self.flash.saturating_sub(ticks);
-        // A single tick of slack for input jitter. Idle time cannot bank a burst.
-        if self.last != 0 {
-            self.due = self.due.saturating_sub(time as i16).max(-99);
-        }
+        self.due = self.due.saturating_sub(time as i16).max(READY_MARGIN);
         if self.vent > 0 {
             self.vent = self.vent.saturating_sub(time);
             self.heat = (u32::from(self.vent) * 3000 / 5100) as u16;
@@ -293,15 +299,22 @@ impl Hands {
             }
             self.set(cmd.slot, mag - 1, reserve);
         }
-        // Allow the very first interval the same one-tick rounding as
-        // subsequent intervals. Credits may bunch two inputs at one tick.
-        if self.last == 0 {
-            self.due = -99;
-        }
         self.last = cmd.word;
         self.flash = 3;
         self.due += duration(gun.interval_ms) as i16;
         true
+    }
+
+    /// A holstered player never allocates a weapon payload.
+    pub fn weapon(self) -> Vec<u8> {
+        let pose = self.visible();
+        if pose == 0 {
+            return Vec::new();
+        }
+        let mut bytes = Vec::with_capacity(8);
+        bytes.extend_from_slice(&pose.to_le_bytes());
+        bytes.extend_from_slice(&self.ammo().to_le_bytes());
+        bytes
     }
 
     pub fn visible(self) -> u32 {
@@ -342,6 +355,46 @@ mod tests {
         assert!(!h.trigger(c, g));
         h.advance(30);
         (c, g)
+    }
+
+    #[test]
+    fn the_pose_and_magazine_arrive_together_and_clear_on_stow() {
+        let mut hands = Hands::default();
+        assert!(hands.weapon().is_empty());
+        let (cmd, gun) = equip(&mut hands, 2, 0);
+        assert!(hands.trigger(cmd, gun));
+        let bytes = hands.weapon();
+        assert_eq!(&bytes[..4], &hands.visible().to_le_bytes());
+        assert_eq!(&bytes[4..], &hands.ammo().to_le_bytes());
+        hands.stow();
+        assert!(hands.weapon().is_empty());
+    }
+
+    #[test]
+    fn a_fresh_page_can_fire_from_one_without_resetting_cadence_or_inventory() {
+        for slot in [4, LASER] {
+            let mut hands = Hands::default();
+            let (first, gun) = equip(&mut hands, slot, 0);
+            assert!(hands.trigger(Command { word: 42, ..first }, gun));
+            let mut uninterrupted = hands;
+            hands.new_session();
+            assert_eq!(hands.ammo(), uninterrupted.ammo());
+            assert!(!hands.trigger(first, gun));
+            let next = Command { word: 43, ..first };
+            for _ in 0..30 {
+                uninterrupted.advance(1);
+                hands.advance(1);
+                let ready = uninterrupted.trigger(next, gun);
+                assert_eq!(hands.trigger(first, gun), ready);
+                assert_eq!(hands.ammo(), uninterrupted.ammo());
+                if ready {
+                    break;
+                }
+            }
+            assert_eq!(hands.last, 1);
+            hands.advance(30);
+            assert!(!hands.trigger(first, gun), "replayed first shot");
+        }
     }
 
     #[test]

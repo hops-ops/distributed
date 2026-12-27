@@ -1,4 +1,5 @@
 /** Local world controls exercise the live WASM renderer and the actual audio guest. */
+import { audioProbe } from './helpers/audio-probe.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
@@ -66,41 +67,6 @@ async function cloudSliders(page, values) {
 async function finishApplied(page, id) {
 	await page.waitForFunction(next => document.querySelector('#habitat-controls [name=finish]')?.dataset.applied === next, id);
 	assert.equal(await control(page, 'finish').inputValue(), id);
-}
-
-async function audioProbe(page) {
-	await page.evaluate(() => {
-		const NativeContext = window.AudioContext;
-		window.habitatAudio = [];
-		// Tap the real post-volume audio signal through a silent parallel
-		// analyser. The application still constructs its real worklet and
-		// connects the original output normally.
-		window.AudioContext = class extends NativeContext {
-			constructor(...args) {
-				super(...args);
-				this.probe = { context: this };
-				window.habitatAudio.push(this.probe);
-			}
-			createGain() {
-				const gain = super.createGain();
-				const analyser = super.createAnalyser();
-				analyser.fftSize = 1024;
-				const sink = super.createGain();
-				sink.gain.value = 0;
-				gain.connect(analyser);
-				analyser.connect(sink).connect(this.destination);
-				this.probe.analyser = analyser;
-				this.probe.samples = new Float32Array(analyser.fftSize);
-				return gain;
-			}
-		};
-		window.habitatAudioRms = () => {
-			const probe = window.habitatAudio.at(-1);
-			if (!probe?.analyser) return 0;
-			probe.analyser.getFloatTimeDomainData(probe.samples);
-			return Math.sqrt(probe.samples.reduce((sum, sample) => sum + sample ** 2, 0) / probe.samples.length);
-		};
-	});
 }
 
 async function audioRunning(page, contexts) {
@@ -358,7 +324,7 @@ test('environmental audio is opt-in, responds to volume and survives a renderer 
 		assert.equal(await control(page, 'flashes').isChecked(), false);
 		const initial = await page.evaluate(() => performance.getEntriesByType('resource').map(entry => entry.name));
 		assert.equal(initial.some(url => /\/(mobpit_audio\.wasm|sound-worklet\.js)$/.test(url)), false, 'audio resources loaded without opt-in');
-		await audioProbe(page);
+		await page.evaluate(audioProbe);
 		await rendererCalls(page);
 		await panel(page).getByRole('tab', { name: 'Play & sound' }).click();
 		await control(page, 'sound').check();

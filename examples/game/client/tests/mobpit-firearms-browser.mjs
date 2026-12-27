@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { audioProbe } from './helpers/audio-probe.mjs';
 import { CUE } from '../src/mobpit/habitat-sound.ts';
 
 const stats = (page) =>
@@ -13,18 +14,21 @@ const stats = (page) =>
 		zone: window.mobpit.pit.room(),
 		peers: window.mobpit.pit.client
 			.render()
-			.filter((e) => e.fields.name)
-			.map((e) => [e.fields.name, e.fields.arms, e.zoneId, e.stale])
+			.filter((e) => e.fields.name || e.fields.weapon)
+			.map((e) => [e.zoneId, e.fields.owner ?? e.id, e.fields.name, Array.from(e.fields.weapon ?? []), e.stale])
 	}));
-const listen = (page) => {
+const listen = async (page) => {
+	await page.addInitScript(audioProbe, 32768);
 	page.on('pageerror', (e) => console.error(e.message));
 	return page.addInitScript(() => {
 		window.cues = [];
 		window.spaces = [];
+		window.coast = [];
 		const post = MessagePort.prototype.postMessage;
 		MessagePort.prototype.postMessage = function (data, ...rest) {
 			if (data?.type === 'cue') window.cues.push(data);
 			if (data?.type === 'space') window.spaces.push(data);
+			if (data?.type === 'frame') window.coast = [data.values[1], data.values[51]];
 			return post.call(this, data, ...rest);
 		};
 	});
@@ -56,10 +60,11 @@ test(
 	async () => {
 		const server = await startBrowserPit();
 		try {
-			const open = (name) =>
-				openPit(server, 'webgpu', name, 'pit.0.0', { world: 'grid', explore: '1', debug: '0', s6k: '0' }, listen);
-			const scout = await open('Scout'),
-				hunter = await open('Hunter');
+			// Only Habitats draws the held weapon into the sun's shadow map.
+			const open = (name, world) =>
+				openPit(server, 'webgpu', name, 'pit.0.0', { world, explore: '1', debug: '0', s6k: '0' }, listen);
+			const scout = await open('Scout', 'habitats'),
+				hunter = await open('Hunter', 'grid');
 			const a = hunter.page,
 				b = scout.page;
 			const key = (code) => a.keyboard.press(code);
@@ -141,7 +146,10 @@ test(
 				() => document.pointerLockElement || document.querySelector('.fp-interact')?.textContent.includes('Drag')
 			);
 			await a.mouse.down({ button: 'right' });
-			await a.waitForFunction(() => window.mobpit.firearms().ads > 0.99 && window.mobpit.renderer.firearmStats()[4] > 0);
+			await a.waitForFunction(() => {
+				const s = window.mobpit.firearms();
+				return s.ads > 0.99 && s.arms & (1 << 12) && window.mobpit.renderer.firearmStats()[4] > 0;
+			});
 			const state = await stats(a);
 			assert.equal(state.gpu[0], 4);
 			assert.ok(state.gpu[1] > 1000 && state.gpu[2] === 1);
@@ -168,11 +176,21 @@ test(
 				if ((await stats(a)).damage) break;
 			}
 			await a.mouse.up({ button: 'right' });
+			// The room can deliver several shot events before the next player
+			// snapshot. Wait for it to acknowledge lowering the sights. That
+			// snapshot must include every shot in the burst and its last kick.
+			await a.waitForFunction(() => {
+				const s = window.mobpit.firearms();
+				return s.ads < 0.01 && (s.arms & 15) === 4 && !(s.arms & ((1 << 12) | (3 << 26)));
+			});
 			const result = await stats(a);
 			assert.ok(result.accepted > 0 && result.damage > 0, JSON.stringify(result));
 			await b.waitForFunction((n) => window.mobpit.firearms().received >= n, result.accepted);
 			const local = await cues(a, 'shot'),
 				remote = await cues(b, 'shot');
+			const timing = await a.evaluate(() => window.mobpit.firearmTiming());
+			assert.ok(timing.frames.count > 0 && timing.first.shot >= 0, JSON.stringify(timing));
+			assert.ok(timing.inputToShot.count > 0 && timing.inputToShot.median >= 0, JSON.stringify(timing));
 			assert.equal(local.length, result.shot, 'one local report per trigger cycle, even with an echo from the room');
 			assert.equal(remote.length, result.accepted, 'one peer report per confirmed shot');
 			assert.ok(local.every((c) => c.metres === 0 && c.pan === 0));
@@ -180,7 +198,7 @@ test(
 				remote.some((c) => c.metres > 0 && c.pan > 0.75),
 				JSON.stringify(remote)
 			);
-			assert.equal(30 - (result.ammo & 255), result.accepted);
+			assert.equal(30 - (result.ammo & 255), result.accepted, JSON.stringify(result));
 			await key('KeyR');
 			await a.waitForFunction(() => window.mobpit.firearms().reloading > 0);
 			await a.waitForFunction(() => window.mobpit.firearms().mag === 30 && (window.mobpit.firearms().ammo & 255) === 30);
@@ -220,14 +238,17 @@ test(
 	}
 );
 
-// The browser exposes one standard controller. Keep every press and release
-// visible to the game for two rendered frames, even under a slow GPU.
+// Size a tap in rendered frames, independent of round trip latency to the
+// test driver. The third frame delivers the release to the actual sampler.
 async function pressPad(page, ...keys) {
-	for (const held of [keys, []]) {
-		const before = await page.evaluate((held) => {
-			Object.defineProperty(navigator, 'getGamepads', {
-				configurable: true,
-				value: () => [
+	const before = await page.evaluate((keys) => {
+		const frame = () => window.mobpit.renderer.firearmStats()[3];
+		const start = frame();
+		Object.defineProperty(navigator, 'getGamepads', {
+			configurable: true,
+			value: () => {
+				const held = frame() < start + 2 ? keys : [];
+				return [
 					{
 						connected: true,
 						mapping: 'standard',
@@ -236,65 +257,77 @@ async function pressPad(page, ...keys) {
 						axes: [0, 0, 0, 0],
 						buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: held.includes(i), value: +held.includes(i) }))
 					}
-				]
-			});
-			return window.mobpit.renderer.firearmStats()[3];
-		}, held);
-		await page.waitForFunction((before) => window.mobpit.renderer.firearmStats()[3] >= before + 2, before);
-	}
+				];
+			}
+		});
+		return start;
+	}, keys);
+	await page.waitForFunction((before) => window.mobpit.renderer.firearmStats()[3] >= before + 3, before);
 }
 
-test('a standard gamepad can fit, audition and take a weapon to practice without firing', { timeout: 150000 }, async () => {
-	const server = await startBrowserPit();
-	try {
-		const { page, errors } = await openPit(
-			server,
-			'webgpu',
-			'Bench',
-			'pit.0.0',
-			{ yard: '1', debug: '0', s6k: '0', world: 'grid' },
-			listen
-		);
-		await page.waitForFunction(() => window.mobpit.renderer.firearmStats()[3] > 2);
-		await page.keyboard.press('KeyJ');
-		await page.waitForFunction(() => window.mobpit.firearms().training.fighters.length === 1);
-		await pressPad(page, 13);
-		await page.waitForFunction(() => window.mobpit.firearms().training.fighters.length === 0);
-		await page.waitForFunction(() => window.spaces.some((s) => s.left > 0 && s.right > 0));
-		await pressPad(page, 8);
-		assert.equal(await page.locator('.fp-panel[open]').getAttribute('data-tab'), 'bench');
-		await pressPad(page, 15);
-		await pressPad(page, 0);
-		assert.equal((await stats(page)).id, 'rifle');
-		await pressPad(page, 13);
-		await pressPad(page, 13);
-		await pressPad(page, 15);
-		await pressPad(page, 0);
-		assert.equal((await stats(page)).seed, 1);
-		await pressPad(page, 7);
-		assert.ok((await stats(page)).inspection[2] > 1);
-		await pressPad(page, 11);
-		assert.equal((await stats(page)).inspection[2], 1);
-		await pressPad(page, 2);
-		assert.equal((await cues(page, 'shot')).at(-1)?.kind, 3);
-		assert.equal((await stats(page)).shot, 0);
-		await pressPad(page, 5);
-		assert.equal(await page.locator('.fp-panel').getAttribute('data-tab'), 'travel');
-		await pressPad(page, 5);
-		assert.equal(await page.locator('.fp-panel').getAttribute('data-tab'), 'controls');
-		const volume = page.locator('[data-volume]');
-		const before = Number(await volume.inputValue());
-		await pressPad(page, 14);
-		assert.equal(Number(await volume.inputValue()), before - 1);
-		await pressPad(page, 1);
-		assert.equal((await stats(page)).modal, false);
-		assert.equal((await stats(page)).stance, 0);
-		await pressPad(page, 4, 13);
-		await page.waitForFunction(() => !!window.mobpit.firearms().training.warden);
-		assert.equal((await stats(page)).grenades, 2);
-		assert.equal((await stats(page)).smoke, 1);
-		assert.deepEqual(errors, []);
-	} finally {
-		await server.stop();
+test(
+	'a standard gamepad can fit, audition and take a weapon to practice without firing',
+	{ timeout: 240_000 },
+	async () => {
+		const server = await startBrowserPit();
+		try {
+			const { page, errors } = await openPit(
+				server,
+				'webgpu',
+				'Bench',
+				'pit.0.0',
+				{ yard: '1', debug: '0', s6k: '0', world: 'grid' },
+				listen
+			);
+			await page.waitForFunction(() => window.mobpit.renderer.firearmStats()[3] > 2);
+			await page.keyboard.press('KeyJ');
+			await page.waitForFunction(() => window.mobpit.firearms().training.fighters.length === 1);
+			await pressPad(page, 13);
+			await page.waitForFunction(() => window.mobpit.firearms().training.fighters.length === 0);
+			await page.waitForFunction(() => window.spaces.some((s) => s.left > 0 && s.right > 0));
+			await page.waitForFunction(() => window.coast[0] > 0 && window.coast[1] > 0);
+			await pressPad(page, 8);
+			await page.waitForFunction(() => window.coast[0] === 0 && window.coast[1] === 0);
+			assert.equal(await page.locator('.fp-panel[open]').getAttribute('data-tab'), 'bench');
+			await pressPad(page, 15);
+			await pressPad(page, 0);
+			assert.equal((await stats(page)).id, 'rifle');
+			await pressPad(page, 13);
+			await pressPad(page, 13);
+			await pressPad(page, 15);
+			await pressPad(page, 0);
+			assert.equal((await stats(page)).seed, 1);
+			await pressPad(page, 7);
+			assert.ok((await stats(page)).inspection[2] > 1);
+			await pressPad(page, 11);
+			assert.equal((await stats(page)).inspection[2], 1);
+			// Wait out the mechanical sounds, then measure the actual post-gain
+			// worklet output of the Fathom from the default listening position.
+			await page.waitForFunction(() => window.habitatAudioRms() < 0.002, null, { polling: 40 });
+			await Promise.all([
+				page.waitForFunction(() => window.habitatAudioRms() > 0.005, null, { polling: 20 }),
+				pressPad(page, 2)
+			]);
+			assert.equal((await cues(page, 'shot')).at(-1)?.kind, 3);
+			assert.equal((await stats(page)).shot, 0);
+			await pressPad(page, 5);
+			assert.equal(await page.locator('.fp-panel').getAttribute('data-tab'), 'travel');
+			await pressPad(page, 5);
+			assert.equal(await page.locator('.fp-panel').getAttribute('data-tab'), 'controls');
+			const volume = page.locator('[data-volume]');
+			const before = Number(await volume.inputValue());
+			await pressPad(page, 14);
+			assert.equal(Number(await volume.inputValue()), before - 1);
+			await pressPad(page, 1);
+			assert.equal((await stats(page)).modal, false);
+			assert.equal((await stats(page)).stance, 0);
+			await pressPad(page, 4, 13);
+			await page.waitForFunction(() => !!window.mobpit.firearms().training.warden);
+			assert.equal((await stats(page)).grenades, 2);
+			assert.equal((await stats(page)).smoke, 1);
+			assert.deepEqual(errors, []);
+		} finally {
+			await server.stop();
+		}
 	}
-});
+);

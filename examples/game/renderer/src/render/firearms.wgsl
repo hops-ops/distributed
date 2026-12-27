@@ -10,11 +10,13 @@ struct Frame {
     trim: vec4f,     // enamel, grenade type
     bench: vec4f,    // workbench projection shift and studio switch
     inspection: vec4f, // pan (clip coordinates) and magnification
+    focus: vec4f, // actual sight depth (mm), soft and sharp fractions, world radius
 }
 @group(0) @binding(0) var<uniform> gun: Frame;
 @group(0) @binding(1) var filtered: sampler;
 @group(0) @binding(2) var image: texture_2d<f32>;
 @group(0) @binding(3) var depth: texture_depth_multisampled_2d;
+@group(0) @binding(4) var world: texture_2d<f32>;
 
 struct Varying {
     @builtin(position) clip: vec4f,
@@ -259,17 +261,31 @@ fn contact(q: vec2i, screenHeight: f32) -> f32 {
     return 1.-min(.42,.095*shade);
 }
 
+// One centre sample and two rotated, four-point rings. The foreground
+// is premultiplied so taps over empty space do not add a dark fringe.
+fn soften(tex: texture_2d<f32>, uv: vec2f, centre: vec4f, d: vec2f) -> vec4f {
+    let x = vec2f(d.x,0.);
+    let y = vec2f(0.,d.y);
+    let q = vec2f(d.x,-d.y)*.46;
+    let z = d*.46;
+    return (centre*2. + textureSampleLevel(tex,filtered,uv+x,0.) +
+        textureSampleLevel(tex,filtered,uv-x,0.) + textureSampleLevel(tex,filtered,uv+y,0.) +
+        textureSampleLevel(tex,filtered,uv-y,0.) + textureSampleLevel(tex,filtered,uv+q,0.) +
+        textureSampleLevel(tex,filtered,uv-q,0.) + textureSampleLevel(tex,filtered,uv+z,0.) +
+        textureSampleLevel(tex,filtered,uv-z,0.))*.1;
+}
+
 @fragment fn foreground(@builtin(position) coord:vec4f) -> @location(0) vec4f {
     let size=vec2f(textureDimensions(image));
     let uv=coord.xy/size;
     var base=textureSampleLevel(image,filtered,uv,0.);
-    if gun.signal.w>.001 && base.a>.01 {
-        let defocus=gun.signal.w*smoothstep(.08,.46,length(uv-.5));
-        let d=vec2f(defocus*2.5)/size;
-        base=(base*2.+textureSampleLevel(image,filtered,uv+d,0.)+
-            textureSampleLevel(image,filtered,uv-d,0.)+
-            textureSampleLevel(image,filtered,uv+vec2f(d.x,-d.y),0.)+
-            textureSampleLevel(image,filtered,uv+vec2f(-d.x,d.y),0.))/6.;
+    if gun.signal.w>0. && base.a>.01 {
+        let ratio = mm(vec2i(coord.xy))/gun.focus.x;
+        let near = 1.-smoothstep(gun.focus.y,gun.focus.z,ratio);
+        let radius = gun.signal.w*size.y*near;
+        if radius >= .5 {
+            base = soften(image,uv,base,vec2f(radius)/size);
+        }
     }
     if base.a > .98 {
         base = vec4f(base.rgb*contact(vec2i(coord.xy),size.y),base.a);
@@ -283,7 +299,17 @@ fn contact(q: vec2i, screenHeight: f32) -> f32 {
         let paper=vec3f(.042,.081,.107) + vec3f(.187,.238,.22)*spot;
         let pad = (p/max(.01,gun.bench.w)-vec2f(.03,.165))*vec2f(5.7,41.);
         let surface=paper*(1.-.43*exp(-dot(pad,pad)))+line*.022+(random(vec3f(floor(coord.xy),0.))-.5)*.015;
+        // Keep a zoomed model inside the inspection area, even past the
+        // margins of the floating panel. In portrait the panel is below it.
+        if uv.x < gun.bench.x || uv.y > 1.-gun.bench.z {
+            return vec4f(surface,1.);
+        }
         return vec4f(base.rgb+surface*(1.-base.a),1.);
+    }
+    let radius = gun.focus.w*size.y;
+    if radius >= .5 && base.a < 1. {
+        let far = soften(world,uv,textureSampleLevel(world,filtered,uv,0.),vec2f(radius)/size);
+        return vec4f(base.rgb+far.rgb*(1.-base.a),1.);
     }
     return base;
 }

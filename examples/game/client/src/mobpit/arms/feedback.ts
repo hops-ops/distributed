@@ -35,6 +35,7 @@ export type FeedbackOptions = {
 	effect: Effect;
 	reduceFlashes(): boolean;
 	hit(damage: number, head: boolean, down: boolean): void;
+	blast(): void;
 	knock(strength: number, angle: number): void;
 	hurt(bearing: number): void;
 };
@@ -58,7 +59,7 @@ export const direction = (yaw: number, pitch: number): Vec3 => [
 ];
 export const offset = (a: Vec3, d: Vec3, t: number): Vec3 => [a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t];
 
-export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, knock, hurt }: FeedbackOptions) {
+export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast, knock, hurt }: FeedbackOptions) {
 	const suppression = new Suppression();
 	const grenades = new Map<string, Grenades>();
 	const clouds = new Clouds((c, p) => [p.x - c.base[0], p.z - c.base[1], p.y]);
@@ -291,6 +292,7 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, knock
 				for (const g of track.due(now)) {
 					if (!g.burst || !present(g.by)) continue;
 					stats.bursts++;
+					if (g.kind !== SMOKE) blast();
 					const p: Vec3 = [g.burst.at[0] + x, g.burst.at[1] + y, g.burst.at[2]];
 					placed(g.kind === SMOKE ? 'hiss' : 'blast', p);
 					if (g.kind !== SMOKE) {

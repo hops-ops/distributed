@@ -325,8 +325,8 @@ pub struct PillarView {
 #[replicated(kind = "hands", id = 9, global)]
 pub struct HandsView {
     pub owner: u32,
-    pub arms: u32,
-    pub ammo: u32,
+    /// Publish pose and ammunition together, even on a weapon swap.
+    pub weapon: Vec<u8>,
 }
 
 /// Room numbers for the HUD (global), projected from the zone itself.
@@ -1585,6 +1585,7 @@ struct Player {
     hands: arms::Hands,
     // Local to this visit. A yard choice never follows a doorway.
     match_kit: arms::Loadout,
+    stride: arms::Stride,
     condition: condition::Condition,
     dead_until: Option<u64>,
     level: u32,
@@ -2116,6 +2117,16 @@ impl MobPit {
                 }
                 let input = input.controls();
                 self.practice.request(*id, p, input);
+                // An invalid loadout must not buy a faster movement mode, a
+                // bow shot or a melee action before the trigger is checked.
+                if self.practice.competing(*id)
+                    && !input
+                        .firearm()
+                        .is_some_and(|cmd| p.match_kit.permits(cmd, input.fire()))
+                {
+                    continue;
+                }
+                let input = p.stride.judge(&p.state, input);
                 let held = self.practice.holding(*id);
                 p.wardrobe.movement(&mut p.state);
                 p.approach.exploring = input.buttons & PitInput::EXPLORE != 0;
@@ -2816,7 +2827,6 @@ impl MobPit {
             let m = &self.mobs[i];
             let eye = [m.x, m.y, m.support.z + mob_height(m.tier) * 0.8];
             let visible = |id: &PlayerId| {
-                // A wave can retain a target for a tick after a handoff.
                 self.players.get(id).is_some_and(|p| {
                     !self.ordnance.obscured(
                         tick,
@@ -2826,8 +2836,10 @@ impl MobPit {
                 })
             };
             let target_pos = |t: Option<PlayerId>| {
-                t.filter(visible)
-                    .and_then(|t| living.iter().find(|(id, _, _)| *id == t))
+                // A chase can outlive the target's handoff. Only test
+                // smoke against bodies still active in this room.
+                t.and_then(|t| living.iter().find(|(id, _, _)| *id == t))
+                    .filter(|(id, _, _)| visible(id))
                     .map(|(_, x, y)| (*x, *y))
             };
             let m = &mut self.mobs[i];
@@ -3082,6 +3094,7 @@ impl MobPit {
                 pet: Default::default(),
                 hands: arms::Hands::default(),
                 match_kit: arms::Loadout::default(),
+                stride: arms::Stride::default(),
                 condition: condition::Condition::default(),
                 name,
                 state,
@@ -3208,8 +3221,7 @@ impl Zone for MobPit {
                     0x20000 + p.id.0,
                     &HandsView {
                         owner: p.id.0,
-                        arms: p.hands.visible(),
-                        ammo: p.hands.ammo(),
+                        weapon: p.hands.weapon(),
                     },
                 );
             }
@@ -3359,6 +3371,7 @@ impl Zone for MobPit {
                     p.name = name;
                 }
                 p.swing_anim = 0;
+                p.hands.new_session();
                 self.greet(ctx, player);
             }
             _ => {

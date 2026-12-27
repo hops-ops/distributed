@@ -1,4 +1,4 @@
-// Crouch and prone with a firearm drawn (ARMS-REQ-022, ARMS-REQ-005's hold or toggle), one machine for C and a pad's B.
+// Crouch and prone with a firearm drawn, one machine for C and a pad's B.
 //
 // Toggle (the default): a tap switches standing and crouched (from prone, to crouched); held `MOVES.proneHold` it goes
 // prone (from prone, stands). The press is decided on release or at the hold, so a hold never passes through a crouch.

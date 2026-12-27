@@ -1,4 +1,4 @@
-// The card after a fall (ARMS-REQ-008): who brought the traveller down, with
+// The card after a fall: who brought the traveller down, with
 // what, from where and how far, and the damage each way in that life. Tallied
 // here from the room's own gunfire events (PitEvent::Gunfire), so it asks the
 // room nothing new; a practice round against the Warden feeds his volleys in
@@ -6,12 +6,12 @@
 // The scoreboard and the end-of-match summary are the match's (yard.ts).
 import { SLOT_IDS, isGun, gun } from './loadouts.ts';
 
-/** A body struck, as `ArmsHit` reports it (wire.ts `WireHit`): only these fields are read. */
+/** A body struck, as `ArmsHit` reports it: only these fields are read. */
 export type FireHit = { kind: number; target: number; damage: number; down: boolean; zone: number };
 /** One volley as the room reports it: shooter entity, weapon slot, where it left from (room metres: x east, y north, z up) and what it did. */
 export type Fire = { by: number; slot: number; x: number; y: number; z: number; hits: readonly FireHit[]; weapon?: string };
 
-/** `ArmsHit::kind` for another player (wire.ts `PLAYER`). */
+/** `ArmsHit::kind` for another player. */
 const PLAYER = 5;
 
 export type Card = {
@@ -84,7 +84,7 @@ export class Recap {
 			dz = fire.z - at.z;
 		const t = this.#taken.get(fire.by)!;
 		this.card = {
-			// A grenade's burst names the grenade (ARMS-REQ-014), from where it burst; a blast has no head.
+			// A grenade's burst names the grenade, from where it burst; a blast has no head.
 			by: fire.by,
 			name: name(fire.by) ?? 'Someone',
 			id,

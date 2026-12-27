@@ -1,9 +1,9 @@
-// Attachments (ARMS-REQ-018): the parts a firearm may carry for a match, what
+// Attachments: the parts a firearm may carry for a match, what
 // each gives and what it costs. The numbers are the rows of the weapon table
 // headed 100 and up (ballistics.json), read here and by the room
 // (server/sim/src/mobpit/arms/loadouts.rs `Attachment`, `fitted`, `Ballistics::with`), so a
 // part means the same on both sides; client/tests/attachment-cases.json holds
-// answers both must give alike. No Babylon or DOM import: node tests load it.
+// answers both must give alike.
 //
 // A row: `100 + place × 10 + code`, the firearms that take it (a bit per room
 // slot), then per cent of the weapon's own (100 unchanged) unless said:

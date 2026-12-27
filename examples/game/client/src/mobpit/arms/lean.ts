@@ -1,11 +1,10 @@
-// Leaning out of cover (ARMS-REQ-017): the arithmetic of it, shared by the
+// Leaning out of cover: the arithmetic of it, shared by the
 // view, the shot and the checks. Q and E (or the D-pad's left and right behind
 // the sights) lean while a firearm is drawn. The eye and the round's origin
 // move sideways as the room's capsules carry the head (regions.ts `leanOffset`,
 // at most `LEAN_REACH`, 0.45 m); that is gameplay and ignores the view-motion
 // setting. The view rolls with it by up to `ROLL` degrees, which is view
-// motion: halved at reduced, none at off. No Babylon or DOM import, so
-// node:test can load it.
+// motion: halved at reduced, none at off.
 
 import type { ViewMotion as ViewMode } from './arms-settings.ts';
 import { LEAN_REACH, leanOffset, type Pose } from './regions.ts';

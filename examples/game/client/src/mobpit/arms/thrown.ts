@@ -1,4 +1,4 @@
-// Grenades as this client sees them (ARMS-REQ-014). The room owns every
+// Grenades as this client sees them. The room owns every
 // grenade: it says when a pin is pulled, when one is thrown, each time it
 // leaves a surface, where it sticks or rests and when it bursts, with whom it
 // wounded (PitEvent::Thrown, server/rooms/src/zone/arms/thrown.rs). Between
@@ -8,16 +8,16 @@
 // drawn; a late report snaps the drawing onto the path.
 //
 // The numbers are the room's table (grenades.json) and the rules mirror
-// server/sim/src/grenades.rs; client/tests/grenade-cases.json holds the
-// room's answers this module must give (field-arms.test.mjs). Frame: the
+// server/sim/src/mobpit/arms/grenades.rs; client/tests/grenade-cases.json holds the
+// room's answers this module must give (mobpit-armory.test.mjs). Frame: the
 // room's, x east, y north, z up, unless a name says scene.
 import TABLE from './grenades.json' with { type: 'json' };
 import { Flight, STEP, type V3 } from './flight.ts';
 import { CAPSULES, type Part, type Shape } from './regions.ts';
-import type { WireHit } from './wire.ts';
+import type { ArmsHit } from '#mobpit';
 
 export type Kind = 0 | 1 | 2;
-/** The smoke canister (ARMS-REQ-015) is thrown as a grenade is; it lays a cloud where it bursts (smoke.ts). */
+/** The smoke canister is thrown as a grenade is; it lays a cloud where it bursts (smoke.ts). */
 export const FRAG: Kind = 0, STICKY: Kind = 1, SMOKE: Kind = 2;
 export const KINDS: readonly Kind[] = [FRAG, STICKY, SMOKE];
 export const KIND_NAMES: Record<Kind, string> = { 0: 'Fragmentation grenade', 1: 'Sticky grenade', 2: 'Smoke canister' };
@@ -109,7 +109,7 @@ export const PIN = 0, THROW = 1, BOUNCE = 2, STUCK = 3, REST = 4, BURST = 5, GON
 export type Report = {
 	by: number; grenade: number; what: number; kind: number; step: number;
 	x: number; y: number; z: number; vx: number; vy: number; vz: number; on: number;
-	hits: readonly WireHit[];
+	hits: readonly ArmsHit[];
 };
 
 /** One leg of a grenade's path: from `step` (room steps since the throw), at `at` with `velocity`; still when `held`. */

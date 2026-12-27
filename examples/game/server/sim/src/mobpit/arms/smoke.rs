@@ -1,4 +1,4 @@
-//! Smoke (ARMS-REQ-015): the one shape of a smoke cloud, which the room and
+//! Smoke: the one shape of a smoke cloud, which the room and
 //! every client place alike. The numbers are the cloud's row of
 //! `client/src/mobpit/arms/grenades.json` (the row headed 101), read here and
 //! by `client/src/mobpit/arms/smoke.ts`; `client/tests/smoke-cases.json` holds
@@ -173,7 +173,7 @@ mod tests {
         assert!(CLOUD.blocks(c, full, [0., 0., 1.], [1.1, 0., 1.]));
     }
 
-    /// The answers the client's mirror must give (`smoke.ts`, `client/tests/smoke.test.mjs`): the drawn and
+    /// The answers the client's mirror must give (`smoke.ts`, `client/tests/mobpit-smoke.test.mjs`): the drawn and
     /// blocking radius by age, and segments blocked or not at several ages, from outside and from inside.
     /// `SMOKE_CASES=write` rewrites the file after a deliberate change to the rules.
     #[test]

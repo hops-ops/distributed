@@ -1,7 +1,7 @@
-//! What a surface is made of, as a round meets it (ARMS-REQ-008). The room
+//! What a surface is made of, as a round meets it. The room
 //! reports it with every hit so each client marks, bursts and sounds it
 //! alike. A collider carries its tag in its user data; anything untagged
-//! reads as stone. Flight (ARMS-REQ-016) adds a thickness to the same tag.
+//! reads as stone. Flight adds a thickness to the same tag.
 
 /// The six things a round can strike, as the reported byte.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -38,7 +38,7 @@ impl Stuff {
 /// A tagged surface. Small and `Copy` so a collider can carry it.
 /// `thickness`: the millimetres of `stuff` a round crosses passing through the
 /// piece (a crate's two boards, a sheet's skin), or 0 for a piece no round
-/// passes (solid, or too thick): ARMS-REQ-016, `ballistics::cost`.
+/// passes (solid, or too thick): `ballistics::cost`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Surface {
     pub stuff: Stuff,

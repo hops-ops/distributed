@@ -1,21 +1,7 @@
-// Focus the eye behind the sights (ARMS-REQ-019): what decides whether the
-// depth-of-field pass exists and how strongly it softens, as plain arithmetic.
-// No Babylon or DOM import, so node:test can load it; the pass itself is
-// focus-pass.ts.
-//
-// Where the blur applies, and why. The weapon in the hands is drawn in its own
-// rendering group after the world's depth is cleared, four times its size and
-// squeezed along the view axis so it projects through a narrower lens
-// (viewmodel.ts `VIEW_FOV`, field-arms.ts `VIEW_SCALE`). A depth of field run
-// over the scene's depth would therefore see the weapon at no true distance at
-// all, and one run over the world would soften the very thing being aimed at.
-// So the pass is confined by a depth map of the weapon layer alone: a pixel the
-// weapon covers softens by how much nearer the eye it is than the sight
-// (`nearness`), so the rear of the receiver, the stock and the hands soften and
-// the sight and what lies beyond it do not; a pixel of the world is copied
-// untouched, unless a reload has drawn the eye to the hands, when the distance
-// softens slightly and the weapon stays sharp. The target at the reticle is
-// therefore the same pixels with the effect on as off.
+// The foreground has its own depth buffer. The WGSL composite compares
+// each sample with the socket's transformed depth. This keeps the lens
+// sharp while the receiver and hands near the eye soften. Reloads briefly
+// shift focus to the weapon using a copy of the resolved world colour.
 
 /** What the player and the system have asked to be calmer. */
 export type Reduced = {
@@ -26,12 +12,8 @@ export type Reduced = {
 };
 
 /**
- * Whether the pass may exist at all: the `depthOfField` option is on and no
- * reduced effects are asked for. Reduced effects are what the rest of the
- * world calms for (main.ts `calmCamera`, the flight wake): "Reduce impact
- * flashes" or the system's reduced motion. Either removes the pass, even when
- * the option was chosen on. False means no render target, post-process or
- * shader is in the pipeline, not a pass at zero strength.
+ * Reduced flashes and motion both disable softening. A zero radius skips
+ * the texture taps and avoids the extra scene copy during a reload.
  */
 export function focusWanted(options: { readonly depthOfField: boolean }, reduced: Reduced): boolean {
 	return options.depthOfField === true && !reduced.flashes && !reduced.motion;

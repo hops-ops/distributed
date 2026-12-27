@@ -29,7 +29,7 @@ type Options = {
 	aim(): { yaw: number; pitch: number; ads: number; focal: number };
 	turn(yaw: number, pitch: number): void;
 	gesture(): void;
-	note(text: string): void;
+	press(at: number): void;
 };
 const codes = new Set([
 	...BINDINGS.flatMap((b) => (b.action === 'move' ? [] : b.keys.codes)),
@@ -179,13 +179,13 @@ export function controls(o: Options) {
 			device = 'keyboard';
 			if (!drag && document.pointerLockElement !== canvas) {
 				void lockPointer(canvas, true).then((grant) => {
-					if (grant === 'refused' && !signal.aborted) {
-						drag = true;
-						o.note('Mouse capture unavailable. Drag to look.');
-					}
+					// The persistent mouse prompt explains drag mode. Keep the
+					// centre of the optic clear when capture is unavailable.
+					if (grant === 'refused' && !signal.aborted) drag = true;
 				});
 				return;
 			}
+			if (e.button === 0) o.press(e.timeStamp);
 			take('Mouse' + e.button, true);
 		},
 		capture
@@ -281,6 +281,7 @@ export function controls(o: Options) {
 				o.stow();
 				return;
 			}
+			if (pressed(7)) o.press(pad.timestamp || performance.now());
 			const sighted = down(6) || a.ads > 0.5;
 			if (!sighted && (pressed(14) || pressed(15))) cycle(pressed(14) ? -1 : 1);
 			const now = performance.now();

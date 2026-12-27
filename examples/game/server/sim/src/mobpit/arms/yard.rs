@@ -36,16 +36,16 @@ pub const BERM: u8 = 4;
 pub const MIRROR: u8 = 5;
 /// A painted mark. Nothing stands on it and nothing is stopped by it.
 pub const MARK: u8 = 6;
-/// A bank of earth on Fathom Range (ARMS-REQ-025): the backstop and the side banks.
+/// A bank of earth on Fathom Range: the backstop and the side banks.
 pub const BANK: u8 = 7;
 /// The range's recoil wall: a timber board too thick for any round.
 pub const BOARD: u8 = 8;
 
-/// What each kind of piece is made of, as a round meets it (ARMS-REQ-008): the
+/// What each kind of piece is made of, as a round meets it: the
 /// poured walls and berms are concrete, containers and baffles steel, crates
 /// timber and the plates polished steel. The floor is the graded land: earth.
 /// The range's banks are earth and its recoil wall solid timber.
-/// And what a round crosses passing through it (ARMS-REQ-016): a crate is two
+/// And what a round crosses passing through it: a crate is two
 /// 25 mm boards round an empty middle, so rounds pass it; every other piece is
 /// solid to a round. The containers are loaded behind their skin, the baffles
 /// and plates are thick steel, and concrete and earth stop every round.
@@ -107,7 +107,7 @@ pub struct Block {
     pub kind: u8,
     /// What it is made of: the byte a hit on it reports (`surface::Stuff`).
     pub material: u8,
-    /// Millimetres of it a round crosses passing through, 0 for a piece no round passes (ARMS-REQ-016).
+    /// Millimetres of it a round crosses passing through, 0 for a piece no round passes.
     pub thickness: u16,
 }
 
@@ -215,7 +215,7 @@ pub fn start(side: usize) -> ([f32; 3], f32) {
 /// A team's starts, in decimetres from its end's mark (`start`), the west
 /// team's way round; the east team's are the same turned through the centre.
 /// Close enough together that every line from one end to the other crosses
-/// the central container, so neither end sees the other (ARMS-REQ-020).
+/// the central container, so neither end sees the other.
 const TEAM: [[i16; 2]; 8] = [
     [0, 0],
     [0, 24],

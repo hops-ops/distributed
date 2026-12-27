@@ -1,11 +1,11 @@
-//! Grenades (ARMS-REQ-014): the numbers the room and every client share, and
+//! Grenades: the numbers the room and every client share, and
 //! the rules both apply. The table is `client/src/mobpit/arms/grenades.json`,
 //! read here and by `client/src/mobpit/arms/thrown.ts`;
 //! `client/tests/grenade-cases.json` holds answers both sides must give alike.
 //! A grenade's arc is flown with `ballistics::Flight`, the one gravity step:
 //! nothing here integrates.
 //!
-//! The rules, all starting values the owner may change by amending the spec:
+//! The room simulates the fuse and resolves damage against cover.
 //!
 //! - **Leaving a surface.** The part of the velocity along the surface's
 //!   normal is turned back and kept by the restitution; the part along the
@@ -20,7 +20,7 @@
 use crate::mobpit::arms::regions::{Capsule, Part, Shape, CAPSULES};
 
 /// Rows: the fragmentation grenade, the sticky grenade and the smoke
-/// canister (ARMS-REQ-015), then the pouch (100) and the smoke cloud (101,
+/// canister, then the pouch (100) and the smoke cloud (101,
 /// read by `smoke.rs`). A grenade's row: kind, fuse (ms), the fuse runs from
 /// (0 the pin, 1 the moment it stops: sticks, or comes to rest), overhand
 /// and lobbed speed (cm/s), restitution and the
@@ -39,7 +39,7 @@ const GRENADES: usize = 3;
 
 pub const FRAG: u8 = 0;
 pub const STICKY: u8 = 1;
-/// The smoke canister (ARMS-REQ-015): thrown like a grenade, it lays a cloud where it bursts (`smoke.rs`).
+/// The smoke canister: thrown like a grenade, it lays a cloud where it bursts (`smoke.rs`).
 pub const SMOKE: u8 = 2;
 /// A floor, for coming to rest: a normal at least this much up.
 pub const FLOOR: f32 = 0.6;
@@ -131,7 +131,7 @@ impl Grenade {
 pub struct Pouch {
     /// Grenades a round, fragmentation and sticky together.
     pub stock: u8,
-    /// Smoke canisters a round, apart from the grenades (ARMS-REQ-018 names them apart).
+    /// Smoke canisters a round, apart from the grenades.
     pub smoke: u8,
     /// Live grenades one fighter may have at once: in the hand, flying, stuck or at rest.
     pub live: usize,
@@ -273,7 +273,7 @@ mod tests {
         assert!(frag.bounce([-0.5, 0., 0.], [1., 0., 0.]).is_some());
     }
 
-    /// The answers the client's mirror must give (`thrown.ts`, `field-arms.test.mjs`):
+    /// The answers the client's mirror must give (`thrown.ts`, `mobpit-armory.test.mjs`):
     /// the blast's falloff, bounces and what a blast reaches of a body in the open
     /// and behind a low wall. `GRENADE_CASES=write` rewrites the file after a
     /// deliberate change to the rules.

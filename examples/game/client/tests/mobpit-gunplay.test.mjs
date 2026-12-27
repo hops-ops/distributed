@@ -4,7 +4,17 @@ import test from 'node:test';
 import { Gunplay, SWAY } from '../src/mobpit/arms/gunplay.ts';
 import { GUN_IDS, gun } from '../src/mobpit/arms/loadouts.ts';
 
-const idle = { fire: false, ads: false, reload: false, melee: false, sprint: false, speed: 0, airborne: false, low: false, blocked: false };
+const idle = {
+	fire: false,
+	ads: false,
+	reload: false,
+	melee: false,
+	sprint: false,
+	speed: 0,
+	airborne: false,
+	low: false,
+	blocked: false
+};
 
 /** A weapon drawn and raised at `rate` frames a second. */
 function drawn(id, rate) {
@@ -17,7 +27,8 @@ function drawn(id, rate) {
 /** Hold the trigger for `seconds` at `rate` frames a second and count what leaves. */
 function hold(play, rate, seconds, extra = {}) {
 	let shots = 0;
-	for (let i = 0; i < Math.round(seconds * rate); i++) shots += play.step(1 / rate, { ...idle, fire: true, ...extra }).shots.length;
+	for (let i = 0; i < Math.round(seconds * rate); i++)
+		shots += play.step(1 / rate, { ...idle, fire: true, ...extra }).shots.length;
 	return shots;
 }
 
@@ -31,6 +42,14 @@ test('a held trigger fires the same rounds in two seconds at 30 and 120 frames a
 			assert.equal(slow, Math.min(g.magazine, Math.floor(2 / g.interval + 1e-9) + 1), id + ' cadence');
 		} else if (!g.automatic) assert.equal(slow, 1, id + ' fires once a pull');
 	}
+});
+
+test('an uninterrupted burst keeps increasing shot ids across the old 16-bit wrap', () => {
+	const play = drawn('assault', 60);
+	play.shotId = 65534;
+	const ids = [];
+	for (let i = 0; i < 12; i++) ids.push(...play.step(1 / 60, { ...idle, fire: true }).shots.map((s) => s.id));
+	assert.deepEqual(ids, [65535, 65536, 65537]);
 });
 
 test('pulls as fast as a frame allows never outrun a weapon at either rate', () => {
@@ -50,7 +69,7 @@ test('pulls as fast as a frame allows never outrun a weapon at either rate', () 
 /** Fire `n` rounds, then start a reload and step until `until` says stop. */
 function reloadUntil(id, n, until, rate = 60) {
 	const play = drawn(id, rate);
-	for (let fired = 0; fired < n;) {
+	for (let fired = 0; fired < n; ) {
 		fired += play.step(1 / rate, { ...idle, fire: true }).shots.length;
 		fired += play.step(1 / rate, idle).shots.length;
 	}
@@ -112,9 +131,15 @@ const wander = (path) => Math.sqrt(path.reduce((s, p) => s + p.x * p.x + p.y * p
 test('the scoped rifle sways most moving, then standing, crouched and least prone', () => {
 	const stances = { moving: { speed: 0.5 }, standing: {}, crouched: { low: true }, prone: { low: true, prone: true } };
 	const sway = Object.fromEntries(Object.entries(stances).map(([name, extra]) => [name, wander(scoped(extra, 8).path)]));
-	assert.ok(sway.moving > sway.standing && sway.standing > sway.crouched && sway.crouched > sway.prone && sway.prone > 0, JSON.stringify(sway));
+	assert.ok(
+		sway.moving > sway.standing && sway.standing > sway.crouched && sway.crouched > sway.prone && sway.prone > 0,
+		JSON.stringify(sway)
+	);
 	// Plainly so: each at least a quarter more than the next.
-	assert.ok(sway.moving > 1.25 * sway.standing && sway.standing > 1.25 * sway.crouched && sway.crouched > 1.25 * sway.prone, JSON.stringify(sway));
+	assert.ok(
+		sway.moving > 1.25 * sway.standing && sway.standing > 1.25 * sway.crouched && sway.crouched > 1.25 * sway.prone,
+		JSON.stringify(sway)
+	);
 	// The same line at the same moment, at 30 and 120 frames a second.
 	const [slow, fast] = [30, 120].map((rate) => {
 		const play = new Gunplay();
@@ -122,7 +147,10 @@ test('the scoped rifle sways most moving, then standing, crouched and least pron
 		for (let i = 0; i < 5 * rate; i++) play.step(1 / rate, { ...idle, ads: true });
 		return play.sway;
 	});
-	assert.ok(Math.abs(slow.x - fast.x) < 0.005 && Math.abs(slow.y - fast.y) < 0.005, `${slow.x},${slow.y} against ${fast.x},${fast.y}`);
+	assert.ok(
+		Math.abs(slow.x - fast.x) < 0.005 && Math.abs(slow.y - fast.y) < 0.005,
+		`${slow.x},${slow.y} against ${fast.x},${fast.y}`
+	);
 	assert.ok(Math.hypot(slow.x, slow.y) > 0.05, 'it is a wandering line');
 	// Only on the scope: the hip and an open sight do not sway.
 	assert.equal(wander(scoped({ ads: false }, 2).path), 0);
@@ -134,13 +162,19 @@ test('a held breath steadies the scope for four seconds at most, then leaves it 
 	// Held from the first frame and never let go.
 	const { play, path } = scoped({}, 12, { breath: () => true });
 	const ended = path.find((p) => !p.holding);
-	assert.ok(ended.t <= 4 + 1e-9 && ended.t >= 4 - 1 / 60 - 1e-9, "no more than four seconds: the breath gave out at " + ended.t);
+	assert.ok(
+		ended.t <= 4 + 1e-9 && ended.t >= 4 - 1 / 60 - 1e-9,
+		'no more than four seconds: the breath gave out at ' + ended.t
+	);
 	const steady = wander(path.filter((p) => p.t > 1 && p.t < 3.9));
 	assert.ok(steady < 0.3 * rest, `held ${steady} against rest ${rest}`);
 	// Gasping: worse than rest while the lungs refill, and holding again does nothing until they have.
 	const winded = wander(path.filter((p) => p.t > 4.5 && p.t < 7));
 	assert.ok(winded > 1.3 * rest, `recovering ${winded} against rest ${rest}`);
-	assert.ok(path.every((p) => p.t < SWAY.hold || p.t > SWAY.hold + SWAY.refill - 0.05 || !p.holding), 'no second breath while gasping');
+	assert.ok(
+		path.every((p) => p.t < SWAY.hold || p.t > SWAY.hold + SWAY.refill - 0.05 || !p.holding),
+		'no second breath while gasping'
+	);
 	// Let go, the lungs fill again and the scope returns to rest.
 	const after = scoped({}, 12, { play }).path;
 	assert.ok(Math.abs(wander(after.filter((p) => p.t > 6)) - rest) < 0.15 * rest, 'back to rest');
@@ -154,8 +188,10 @@ test('a held breath steadies the scope for four seconds at most, then leaves it 
 
 /** The view's climb over one held burst of `rounds` rounds, degrees up. */
 function climb(id, rounds, extra = {}) {
-	const rate = 120, play = drawn(id, rate);
-	let up = 0, fired = 0;
+	const rate = 120,
+		play = drawn(id, rate);
+	let up = 0,
+		fired = 0;
 	for (let i = 0; i < 4 * rate && fired < rounds; i++) {
 		fired += play.step(1 / rate, { ...idle, fire: true, ...extra }).shots.length;
 		up += play.viewKick(1 / rate).up;
@@ -168,14 +204,18 @@ function climb(id, rounds, extra = {}) {
 test('mounted_climb_is_half: mounted, the recoil climb over the same burst is half the unmounted climb', () => {
 	for (const id of GUN_IDS.filter((id) => gun(id).automatic)) {
 		const n = Math.min(12, gun(id).heat ? 6 : gun(id).magazine);
-		const free = climb(id, n), mounted = climb(id, n, { mounted: true });
+		const free = climb(id, n),
+			mounted = climb(id, n, { mounted: true });
 		assert.equal(mounted.fired, free.fired, id);
 		assert.ok(free.up > 0, id);
 		assert.ok(Math.abs(mounted.up / free.up - 0.5) < 0.02, `${id}: ${mounted.up} against ${free.up}`);
 	}
 	// Mounted, the scope's sway is most of the way gone.
 	const sway = (extra) => {
-		const play = drawn(GUN_IDS.find((id) => gun(id).scope), 60);
+		const play = drawn(
+			GUN_IDS.find((id) => gun(id).scope),
+			60
+		);
 		let most = 0;
 		for (let i = 0; i < 300; i++) {
 			play.step(1 / 60, { ...idle, ads: true, ...extra });
@@ -183,13 +223,16 @@ test('mounted_climb_is_half: mounted, the recoil climb over the same burst is ha
 		}
 		return most;
 	};
-	const free = sway({}), mounted = sway({ mounted: true });
+	const free = sway({}),
+		mounted = sway({ mounted: true });
 	assert.ok(free > 0 && mounted <= free * 0.2, `${mounted} against ${free}`);
 });
 
 test('landing_costs_accuracy_for_a_quarter_second', () => {
 	for (const id of GUN_IDS) {
-		const play = drawn(id, 60), still = play.cone(idle), air = gun(id).spread.air;
+		const play = drawn(id, 60),
+			still = play.cone(idle),
+			air = gun(id).spread.air;
 		play.step(1 / 60, { ...idle, landed: true });
 		const at = (s) => {
 			while (play.time - play.lastShot < 0 || s > 0) {
@@ -218,7 +261,8 @@ test('crouch taps and holds reach both stances in either mode, and a hold to pro
 	// Play a key script at 60 frames a second: [press, release] times in seconds. Returns every stance seen.
 	const play = (mode, presses, until = 3) => {
 		const keys = new StanceKeys();
-		let stance, i = 0;
+		let stance,
+			i = 0;
 		const seen = [undefined];
 		for (let t = 1; t <= until * 60; t++) {
 			const now = 10 + t / 60;
@@ -237,7 +281,14 @@ test('crouch taps and holds reach both stances in either mode, and a hold to pro
 	assert.deepEqual(play('toggle', [tap(0.1), tap(0.6)]), [undefined, 'sneak', undefined]);
 	assert.deepEqual(play('toggle', [[0.1, 0.8]]), [undefined, 'crawl'], 'no crouch on the way down');
 	assert.deepEqual(play('toggle', [[0.1, 0.8], tap(1.2)]), [undefined, 'crawl', 'sneak']);
-	assert.deepEqual(play('toggle', [[0.1, 0.8], [1.2, 2]]), [undefined, 'crawl', undefined], 'held from prone stands');
+	assert.deepEqual(
+		play('toggle', [
+			[0.1, 0.8],
+			[1.2, 2]
+		]),
+		[undefined, 'crawl', undefined],
+		'held from prone stands'
+	);
 	// The hold is decided at its time, not before.
 	const held = new StanceKeys();
 	let s = held.press(0, 'toggle', undefined);
@@ -249,7 +300,14 @@ test('crouch taps and holds reach both stances in either mode, and a hold to pro
 	assert.deepEqual(play('hold', [[0.1, 0.9]]), [undefined, 'sneak', undefined]);
 	// (Let go between the two presses, it stands for that moment, as the key says.)
 	assert.deepEqual(play('hold', [tap(0.1), tap(0.35)]), [undefined, 'sneak', undefined, 'crawl'], 'a double tap');
-	assert.deepEqual(play('hold', [tap(0.1), tap(0.35), [1.5, 2]]), [undefined, 'sneak', undefined, 'crawl', 'sneak', undefined]);
+	assert.deepEqual(play('hold', [tap(0.1), tap(0.35), [1.5, 2]]), [
+		undefined,
+		'sneak',
+		undefined,
+		'crawl',
+		'sneak',
+		undefined
+	]);
 	// Faster than the rest: the last ask waits and is taken, nothing in between flickers.
 	assert.deepEqual(play('toggle', [tap(0.1), tap(0.22)]), [undefined, 'sneak', undefined]);
 });
@@ -261,7 +319,8 @@ test('at the recoil wall a burst leaves along the same lines at any frame rate, 
 		const play = drawn('assault', rate);
 		play.step(1 / rate, { ...idle, ads: false });
 		const lines = [];
-		let up = 0, side = 0;
+		let up = 0,
+			side = 0;
 		// A hitch every seventh frame at the lower rate: two rounds may leave in one frame.
 		for (let i = 0; lines.length < 8 && i < 400; i++) {
 			const dt = rate === 24 && i % 7 === 3 ? 0.2 : 1 / rate;

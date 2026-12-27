@@ -1,4 +1,4 @@
-// The firearms walkthrough (ARMS-REQ-025): eight steps, look, move, aim,
+// The firearms walkthrough: eight steps, look, move, aim,
 // fire, reload, swap, throw and lean, each done by doing it. It runs the first
 // time a traveller stands on Fathom Range or in Fathom Yard outside a match,
 // once per device, and never again once finished or skipped.

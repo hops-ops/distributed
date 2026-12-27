@@ -1,9 +1,5 @@
-// What a round struck, and how each kind of stuff answers it (ARMS-REQ-008).
-// The room names the stuff with every hit (`ArmsHit::material`,
-// server/sim/src/surface.rs); the shooter's own rounds are marked at once from
-// what this client's cast met, with the yard's pieces tagged from the room's
-// own table. No Babylon or DOM here: the look and the cue are numbers that
-// effects.ts and gun-audio.ts draw and play, and that checks can compare.
+// The room sends ArmsHit.material on each contact. feedback.ts maps it to
+// a particle and a cue. The guest renders that cue in arms/cues.rs.
 
 /** The reported byte's order: 0 stone, 1 metal, 2 wood, 3 earth, 4 water, 5 flesh. */
 export const MATERIALS = ['stone', 'metal', 'wood', 'earth', 'water', 'flesh'] as const;
@@ -71,5 +67,5 @@ export const IMPACT: Record<Material, ImpactLook> = {
 	}
 };
 
-/** The cue each stuff plays where it was struck (gun-audio.ts `impact`), placed `kind: 'impact'`. */
+/** The cue each stuff plays where it was struck (renderer/audio/src/arms.rs `impact`), placed `kind: 'impact'`. */
 export const IMPACT_CUE = 'impact';

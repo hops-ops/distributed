@@ -70,6 +70,13 @@ export function enlist(input: PitInput, kit: Kit, gear: number): PitInput {
 	};
 }
 
+/** A single player update carries both words. A stowed weapon has no bytes. */
+export function weaponState(bytes: Uint8Array): { arms?: number; ammo?: number } {
+	if (bytes.byteLength !== 8) return {};
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	return { arms: view.getUint32(0, true), ammo: view.getUint32(4, true) };
+}
+
 export function inventory(word: number) {
 	return {
 		mag: word & 255,

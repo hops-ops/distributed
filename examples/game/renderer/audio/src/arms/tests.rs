@@ -55,6 +55,45 @@ fn reports_have_transients_bodies_space_and_independent_timelines() {
 }
 
 #[test]
+fn shots_vary_in_a_burst_and_the_lance_breaks_up_with_heat() {
+    let mut mixer = Mixer::new(48000, 1234);
+    let mut attack = || {
+        let mut l = [0.; 512];
+        let mut r = l;
+        mixer.cue(Cue {
+            id: 1,
+            kind: 4,
+            gain: 1.,
+            pan: 0.,
+            metres: 0.,
+            enclosure: 0.,
+            blocked: false,
+            rear: 0.,
+        });
+        mixer.render(&mut l, &mut r);
+        // Compare the direct attacks with no previous shot leaking in.
+        mixer.voices.clear();
+        l
+    };
+    let first = attack();
+    let next = attack();
+    let high = |s: &[f32]| s.windows(2).map(|p| p[1] - p[0]).collect::<Vec<_>>();
+    let a = high(&first);
+    let b = high(&next);
+    // Moving the start of a repeated noise sample would still correlate
+    // strongly at short lags.
+    for skip in 0..64 {
+        let pairs = a.iter().zip(b.iter().skip(skip));
+        let cross = pairs.map(|(a, b)| a * b).sum::<f32>() / a.len() as f32;
+        assert!(cross.abs() < 0.5 * (power(&a) * power(&b)).sqrt());
+    }
+    let cold = run(48000, 128, 8, 0., 0., false).0;
+    let hot = run(48000, 128, 8 | (15 << 10), 0., 0., false).0;
+    let edge = |s: &[f32]| power(&high(&s[2400..4800]));
+    assert!(edge(&hot) > edge(&cold) * 1.4);
+}
+
+#[test]
 fn reports_have_direction_and_distance_and_cover_takes_the_top_off() {
     let (l, r) = run(48000, 128, 4, 0.8, 0., false);
     let (far, other) = run(48000, 128, 4, 0.8, 50., false);

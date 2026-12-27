@@ -27,6 +27,9 @@ pub struct Frame {
     pub scope: f32,
     pub zoom: f32,
     pub blur: f32,
+    /// Near/far thresholds relative to the aiming point, and the
+    /// reload blur radius as a fraction of screen height.
+    pub focus: [f32; 3],
     pub lean: f32,
     pub height: f32,
     pub roll: f32,
@@ -56,6 +59,7 @@ pub struct Uniforms {
     pub finish: [f32; 4],
     pub bench: [f32; 4],
     pub inspection: [f32; 4],
+    pub focus: [f32; 4],
 }
 
 pub const FOCAL: f32 = 2.2460368; // 1/tan(48°/2) as in the lab
@@ -340,6 +344,12 @@ impl Frame {
             } else {
                 [0., 0., 1., 0.]
             },
+            focus: [
+                model.transform_point3(vec3(0., s.sight, s.lens)).z.max(8.),
+                self.focus[0],
+                self.focus[1],
+                if self.preview { 0. } else { self.focus[2] },
+            ],
             glass: [s.sight, s.aperture, s.bore, kit.slot as f32],
             coating: [base[0], base[1], base[2], (kit.seed % 997) as f32],
             finish: [accent[0], accent[1], accent[2], self.kind as f32],
@@ -392,7 +402,9 @@ mod tests {
             };
             let kit = frame.kit().unwrap();
             let s = kit.sockets();
-            let m = Mat4::from_cols_array_2d(&frame.uniforms(kit, 1.6, [0.; 4]).matrices[0]);
+            let uniforms = frame.uniforms(kit, 1.6, [0.; 4]);
+            assert!((uniforms.focus[0] - s.relief).abs() < 0.01);
+            let m = Mat4::from_cols_array_2d(&uniforms.matrices[0]);
             let eye = m.transform_point3(vec3(0., s.sight, s.lens));
             assert!(
                 eye.distance(Vec3::Z * s.relief) < 0.01,

@@ -65,9 +65,9 @@ export type Gun = {
 	adsTime: number;
 	zoom: number;
 	scope?: boolean;
-	/** A scope drawn through: the eyepiece on the model and the view around it (optic.ts, ARMS-REQ-021). The lens magnifies by `zoom`. */
+	/** A scope drawn through: the eyepiece on the model and the view around it (optic.ts). The lens magnifies by `zoom`. */
 	optic?: Optic;
-	/** Seconds before a shot after sprinting, to raise the weapon, and to lower it before another rises (ARMS-REQ-021). */
+	/** Seconds before a shot after sprinting, to raise the weapon, and to lower it before another rises. */
 	sprintOut: number;
 	draw: number;
 	putAway: number;
@@ -79,12 +79,12 @@ export type Gun = {
 	bounces?: number;
 	/** One tracer per this many rounds. */
 	tracer: number;
-	/** Metres a second a round leaves at, 0 for a beam (judged at once), and the millimetres of timber it can pass through (ARMS-REQ-016, flight.ts). */
+	/** Metres a second a round leaves at, 0 for a beam (judged at once), and the millimetres of timber it can pass through (flight.ts). */
 	speed: number;
 	penetration: number;
 	/** With the sights up, metres the eye sits behind the sight, when a fitted optic sets it (viewmodel.ts `ads.eye` otherwise). */
 	adsEye?: number;
-	/** The parts fitted (ARMS-REQ-018, attachments.ts): the room's parts byte, 0 or absent for none. */
+	/** The parts fitted (attachments.ts): the room's parts byte, 0 or absent for none. */
 	parts?: number;
 	/** What a muzzle part does to the report and the flash: shares of the weapon's own level, how far it carries and the flash's size (0 hidden). Absent: all 1. */
 	report?: { level: number; carry: number; flash: number };

@@ -1,9 +1,9 @@
-// Feeling incoming fire (ARMS-REQ-023). A round that passes close, or strikes
+// Feeling incoming fire. A round that passes close, or strikes
 // close, builds suppression on the screen of the one it nearly hit: the edges
 // of the view darken, the firearm mix dulls and a scope sways more, all gone
 // within 1.5 seconds of the last round. Presentation on this client only: it is
 // never sent to the room, never changes where a round goes outside a scope, and
-// never changes how a round is judged. No Babylon and no DOM, so node tests run it.
+// never changes how a round is judged.
 import type { ViewMotion as ViewMotionMode } from './arms-settings.ts';
 
 type Point = { x: number; y: number; z: number };
@@ -15,7 +15,7 @@ type Point = { x: number; y: number; z: number };
  * - `rise`: what one round at full weight adds; a level never exceeds `most`, so sustained fire saturates.
  * - `hold` then `fade`: the level stands for `hold` after the last round, then eases to nothing by `fade` after it.
  * - `darken`: the edges' darkest at full suppression (0 to 1, the opacity of the edge layer); halved at reduced view motion, none at off.
- * - `shelf`: the firearm mix's high shelf at full suppression, dB (gun-audio.ts: added to the wounded shelf, never below its floor).
+ * - `shelf`: the firearm mix's high shelf at full suppression, dB (renderer/audio/src/arms.rs: added to the wounded shelf, never below its floor).
  * - `sway`: a scope's sway at full suppression is `1 + sway` times its own (gunplay.ts `Intent.suppressed`).
  */
 export const SUPPRESSION = {
@@ -45,7 +45,7 @@ export function passBy(from: Point, aim: Point, end: Point, ear: Point): Pass | 
 }
 
 /**
- * The same measurement along a round's flown path (ARMS-REQ-016): its nearest pass by the ears over every step of it,
+ * The same measurement along a round's flown path: its nearest pass by the ears over every step of it,
  * how far along the path that is and the time the round gets there. `path` and `times` as flight.ts traces them.
  */
 export function passAlong(path: readonly (readonly number[])[], times: readonly number[], ear: Point): (Pass & { time: number }) | undefined {

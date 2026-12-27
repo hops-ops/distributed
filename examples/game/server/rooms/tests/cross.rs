@@ -258,6 +258,53 @@ fn follow_across(
 }
 
 #[test]
+fn a_chaser_out_of_reach_loses_the_departed_player_while_the_room_stays_live() {
+    let clock = ManualClock::new();
+    let mut a = host("pit.0.0", &clock);
+    let mut b = host("pit.1.0", &clock);
+    let (client, ana) = join(&mut a, "ana");
+    let (_, bo) = join(&mut a, "bo");
+    let (id, _) = a.zone().mob_tiers().into_iter().find(|t| t.1 == 1).unwrap();
+    let chaser_x = |a: &ZoneHost<MobPit>| {
+        a.zone()
+            .mob_positions()
+            .into_iter()
+            .find(|m| m.0 == id)
+            .unwrap()
+            .1
+    };
+    a.zone_mut().place_player(bo, -15., 0.);
+    a.zone_mut().place_player(ana, 11., 0.);
+    a.zone_mut().place_mob(id, 6., 0.);
+    for _ in 0..5 {
+        tick(&mut a, &mut b, &clock);
+    }
+    assert!(chaser_x(&a) > 6., "the grunt is pursuing Ana");
+    // Ana gets to the gate with the grunt too far behind to follow.
+    // Its target ID survives the handoff until the next chase decision.
+    a.zone_mut().place_player(ana, 19., 0.);
+    for seq in 1..=30 {
+        if a.zone().player_position(ana).is_some() {
+            a.push_input(
+                client,
+                seq,
+                a.tick() as u32,
+                &PitInput {
+                    mx: 127,
+                    ..PitInput::default()
+                }
+                .to_payload(),
+            );
+        }
+        tick(&mut a, &mut b, &clock);
+        pump(&mut a, &mut b);
+    }
+    assert!(a.zone().player_position(ana).is_none());
+    assert!(a.zone().player_position(bo).is_some());
+    assert!(alive(&a, id) && chaser_x(&a) < 9., "the grunt stayed home");
+}
+
+#[test]
 fn a_chasing_mob_follows_through_a_doorway_and_is_never_in_two_rooms() {
     let clock = ManualClock::new();
     let mut a = host("pit.0.0", &clock);

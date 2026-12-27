@@ -1239,6 +1239,12 @@ impl PitRenderer {
         }
     }
 
+    /// Whether the last foreground pass submitted a muzzle flash.
+    #[wasm_bindgen(js_name = firearmFlash)]
+    pub fn firearm_flash(&self) -> bool {
+        self.inner.borrow().arms.flashed
+    }
+
     /// Slot, triangles, resident builds, foreground draws, lens draws,
     /// held world meshes and resident world builds.
     #[wasm_bindgen(js_name = firearmStats)]
@@ -2204,7 +2210,11 @@ impl Inner {
         )?;
         let mut rock = MeshPhongMaterial::default();
         rock.properties.vertex_colors = true;
-        rock.properties.vertex_program = Some(Arc::clone(&fog_program));
+        // The grid needs radial fog. In Habitats, replicas use the standard
+        // Phong depth pass so a held weapon can cast and receive shadows.
+        if !habitats {
+            rock.properties.vertex_program = Some(Arc::clone(&fog_program));
+        }
         rock.specular = Color::BLACK;
         let training = if matches!(practice, 1 | 2) {
             let room = if practice == 1 {
@@ -2788,7 +2798,7 @@ impl Inner {
                 // into a separate practice site, including over the water.
                 self.block(
                     root,
-                    wall_color,
+                    scale_hex(biome, 0.55),
                     Pose {
                         position: Vector3::new(
                             f64::from(dx) * edge,
@@ -4576,7 +4586,7 @@ impl Inner {
             && self.street.current.id() == 0
         {
             self.arms
-                .present(&mut self.gpu, self.camera, sky.light, self.roofed)
+                .present(&mut self.gpu, self.camera, sky.light, self.roofed, output)
         } else {
             self.gpu
                 .present_resized(output)

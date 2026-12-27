@@ -485,6 +485,12 @@ body:has(.fp-panel[open]) .labels {
 	text-shadow: 0 1px 3px black;
 	text-align: center;
 }
+.fp-inspect[data-zoom]:not([data-zoom='1.0']) :is(small, span),
+.fp-inspect[data-zoom]:not([data-zoom='1.0'])::before {
+	background: #07171ee0;
+	padding: 3px 9px;
+	border-radius: 4px;
+}
 .fp-inspect b {
 	color: var(--gold);
 	margin-inline: 5px;
@@ -751,7 +757,9 @@ body:has(.fp-panel[open]) .labels {
 	align-items: center;
 }
 .fp-page input[type='number'] {
-	width: 116px;
+	width: 134px;
+	min-width: 0;
+	font-variant-numeric: tabular-nums;
 	cursor: text;
 }
 .fp-page input[type='range'] {

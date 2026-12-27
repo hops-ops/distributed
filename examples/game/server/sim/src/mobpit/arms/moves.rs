@@ -1,10 +1,6 @@
-//! Armed movement (ARMS-REQ-022): the numbers the room and every client share.
+//! Armed movement: the numbers the room and every client share.
 //! The table is `client/src/mobpit/arms/moves.json`, read here and by
-//! `client/src/mobpit/arms/moves.ts`. All of them are starting values the owner
-//! may change by amending the spec; the spec fixes the slide (about 0.7 s), the
-//! landing cost (a quarter of a second), the mount's reach (0.5 m), its halved
-//! recoil, the lunge's carry (2 m) and the body it may close on (inside 3 m).
-//! The rest were chosen with the task (`tasks/arms-1-movement`).
+//! `client/src/mobpit/arms/moves.ts`. Both consume the same 30 Hz steps.
 //!
 //! In order: crouch held this long goes prone (ms) · a second press within this
 //! long of a hold-mode tap goes prone (ms) · a stance is held at least this long

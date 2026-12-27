@@ -24,15 +24,13 @@ export const load = async (event) => {
 	}
 	// The client starts on the world's live content (its packs are built in).
 	const content = await liveContent();
-	// Only the dedicated, public field and the entrance are selectable.
+	// Select only named practice destinations, the airfield or the entrance.
 	// Arbitrary zone parameters still cannot replace the authenticated join.
 	const airfield = event.url.searchParams.get('airfield');
-	const zone = airfield === '1' ? AIRFIELD_ZONE
-		: airfield === '0' && joined.zone === AIRFIELD_ZONE ? ENTRANCE : joined.zone;
+	const zone = trainingZone(event.url.searchParams) ?? (airfield === '1' ? AIRFIELD_ZONE
+		: airfield === '0' && joined.zone === AIRFIELD_ZONE ? ENTRANCE : joined.zone);
 	return {
-		// Accept only the two named training destinations. A raw zone
-		// parameter is never used for signed-in admission.
-		zone: trainingZone(event.url.searchParams) ?? zone,
+		zone,
 		contentVersion: content?.version ?? '',
 		roomsUrls: roomsUrls(),
 		principal: joined.principal,

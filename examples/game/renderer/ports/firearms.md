@@ -36,13 +36,21 @@ are local to the browser. Blocked storage falls back to the current session.
   and cases move. The [shader](../src/render/firearms.wgsl) shades metal,
   wood, rubber, cloth, enamel, luminous coils and glass. A procedural
   stencil prints the seed. Paired depth samples shade contact points
-  where parts meet. In the rendered scope the lens samples a second view of the scene. The flat scope option
+  where parts meet. To focus, the composite reconstructs depth in millimetres
+  and measures it relative to the current sight. While reloading it can
+  instead soften a copy of the world behind the hands. Reduced motion or
+  reduced flashes disable both effects. In the rendered scope the lens
+  samples a second view of the scene. The flat scope option
   saves that scene pass. Other players use a cached, lower-detail build
   with the same fittings and one of twelve compact finish codes.
 - [Practice geometry](../src/training.rs) and the room use shared
   dimensions. The server tracks the moving targets, rewind, hit regions,
   player matches and score. The Warden runs locally, uses the yard's cover
-  and keeps a local scorecard. Training does not award exploration XP.
+  and keeps a local scorecard. The [harbour](../src/training/harbour.rs)
+  is part of the same mesh as the lane. The [steel plates](../src/render/training.wgsl)
+  reflect the sun, sky, ground and static obstacles using the collision
+  bounds. They never expose the position of another player behind cover.
+  Training does not award exploration XP.
   The presence cell remembers the last field room across practice visits.
 - [Particles](../src/render/particles.wgsl) use pooled scene meshes. The
   same smoke and impacts are visible through the scope. Smoke blocks
@@ -62,11 +70,28 @@ checks both weapons before accepting either. Its match update echoes the
 accepted kit so a last-second edit cannot give a player a different weapon
 from the one the room will fire.
 
-The room owns ammunition, draw and reload timing, cooldowns, heat, grenade fuses,
-damage and scoring. The client authors aim, including recoil and spread,
+The player snapshot uses all 32 change bits. A visible weapon travels
+in a separate `HandsView` for the same room and player. Its `weapon` field
+contains two little-endian 32-bit words, pose followed by ammunition.
+Changing weapons updates both together. Holstering, driving or dying
+removes the hands from the snapshot. Pilot instruments stay on the player.
+
+The room owns ammunition, draw and reload timing, cooldowns, heat,
+grenade fuses, damage and scoring. The client authors aim, including recoil and spread,
 and the room generates the shotgun pattern. A confirmed hit drives the
 marker and feedback. Shot sounds play immediately for the shooter and
 on confirmation for other listeners.
+
+The [stride check](../../server/rooms/src/zone/arms/stride.rs) counts
+funded movement inputs. It limits how quickly a player can change
+stance, checks slide entry speed and bounds the slide against the same
+curve the client uses. Both sides normalize movement before applying
+the stance penalty.
+
+The client wraps the shot number once, when encoding the 10-bit serial.
+A new ticket for the same body starts a fresh sequence. Token reconnects
+and doorway transfers keep the sequence. Neither path refills magazines
+or clears the room's cadence and heat checks.
 
 The room frame is metres east, north and up. Room origins are 40 m apart.
 [Room combat](../../server/rooms/src/zone/arms.rs) carries a round's
@@ -81,15 +106,24 @@ below when changing a table or adding a socket.
 The [sound engine](../audio/src/arms.rs) is part of the existing import-free
 Wasm audio guest. Each [cue](../audio/src/arms/cues.rs) schedules filtered
 noise, oscillators, pitch sweeps and envelopes in sample time. Up to 96
-voices share a stereo room tail. [Early reflections](../audio/src/arms/returns.rs)
+voices share a stereo room tail. Each report uses independent noise
+streams, with a short pressure front and two stages of reflections.
+The Striker slide and carbine action have distinct timings. The
+Breakwater pump and Fathom bolt each have two sliding strokes. The Lance
+splits its oscillators further apart as its heat gauge fills.
+
+[Early reflections](../audio/src/arms/returns.rs)
 use distances to walls on either side of the listener and the ceiling.
 The engine crossfades these paths as the listener moves. Distant reports
 lose high frequencies, walls attenuate them and a suppressor shortens
 their reach. A plate's ring
 travels back from its position at 343 m/s. Listener cues stay clear as
-incoming rounds and low health muffle the world. An AudioWorklet runs the
-mix independently of frame rate. No recording, music or network sound
-service is required.
+incoming rounds and low health muffle the world. At the training grounds
+[wind and breaking water](../../client/src/mobpit/arms/harbour.ts) use the
+existing habitat soundscape. The shore holds its bearing as you turn. The
+workbench fades it out so you can audition the fittings. An AudioWorklet
+runs the mix independently of frame rate. No recording, music or network
+sound service is required.
 
 From `examples/game` after `./renderer/build.sh`, render a 21-second
 stereo audition through the actual guest. Use a new filename each time.
@@ -118,5 +152,14 @@ cargo test --manifest-path server/Cargo.toml -p mobpit_rooms --lib
 
 The WebGPU page exposes `window.mobpit.firearms()` for weapon, practice
 and audio diagnostics. `window.mobpit.renderer.firearmStats()` returns
-the slot, triangle count, builds, frames, scope passes, visible peer
-weapons and cached builds.
+the slot, triangle count, number of cached local weapons, frames, scope
+passes, visible peer weapons and number of cached peer meshes.
+
+Use `window.mobpit.firearmTiming()` to inspect the timing counters. The
+[fixed buffers](../../client/src/mobpit/arms/perf.ts) keep 4,096 frame
+intervals and up to 256 input timings. Values are in milliseconds. The
+trigger-to-shot measurement ends when the client generates its command.
+Trigger-to-flash uses the next frame after WebGPU submission as an
+estimate of presentation. A suppressed shot, hidden scope view or reduced
+flashes can leave a shot without a flash. Pass `true` to return the latest
+window and clear its samples. The times for first use stay available.
