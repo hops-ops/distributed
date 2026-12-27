@@ -84,7 +84,7 @@ const software = page => page.addInitScript(() => {
 	};
 	const configure = GPUCanvasContext.prototype.configure;
 	GPUCanvasContext.prototype.configure = function (config) {
-		if (this.canvas.id === 'stage' && !config.device.adapterInfo.isFallbackAdapter) {
+		if (!config.device.adapterInfo.isFallbackAdapter) {
 			Object.defineProperty(config.device, 'adapterInfo', { value: { isFallbackAdapter: true } });
 		}
 		return configure.call(this, config);
@@ -132,12 +132,20 @@ test('the fitting room draws and saves while the world is waiting for its GPU qu
 test('a software adapter draws the creator first and starts terrain after saving', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		// Exercise software scheduling on a real WebGPU canvas even in
-		// hardware browser runs. Leave the preview and both queues intact.
+		// Exercise software scheduling on real WebGPU canvases even in
+		// hardware browser runs. Delay only the portrait completion signal.
 		const { page, errors } = await openPit(h, 'webgpu', 'Creator', 'pit.0.0',
 			{ creator: 1, world: 'habitats' }, software);
 		const panel = page.locator('dialog.vr');
 		await panel.locator('canvas[data-rendered]').waitFor();
+		await panel.locator('canvas').evaluate(canvas => {
+			const { queue } = canvas.getContext('webgpu').getConfiguration().device;
+			const done = queue.onSubmittedWorkDone.bind(queue);
+			queue.onSubmittedWorkDone = () => done().then(() => new Promise(resolve => {
+				window.finishPortrait = resolve;
+			}));
+		});
+		await page.waitForFunction(() => !!window.finishPortrait);
 		await panel.getByRole('button', { name: 'Lean', exact: true }).click();
 		assert.equal(await page.evaluate(() => window.mobpit.renderer.triangles()), 0);
 		// A software compositor can stop delivering animation callbacks
@@ -150,6 +158,10 @@ test('a software adapter draws the creator first and starts terrain after saving
 		await page.waitForFunction(() => !document.querySelector('dialog.vr').open, null,
 			{ polling: 50, timeout: 10_000 });
 		await page.evaluate(() => window.resumeFrames());
+		await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() =>
+			requestAnimationFrame(() => requestAnimationFrame(resolve)))));
+		assert.equal(await page.evaluate(() => window.mobpit.renderer.triangles()), 0);
+		await page.evaluate(() => window.finishPortrait());
 		await page.waitForFunction(() => window.mobpit.renderer.triangles() > 0 &&
 			window.mobpit.pit.arrival.snapshot()?.status === 'playable');
 		assert.deepEqual(errors, []);

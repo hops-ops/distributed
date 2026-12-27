@@ -212,7 +212,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	let current: WardrobeEvent | undefined;
 	let fitting: FittingRoom | undefined, mounting = false;
 	let previewQueue: GPUQueue | undefined;
-	let pendingPreview: FittingRoom | undefined;
+	let pendingPreview: Promise<void> | undefined;
 	let lastDraw = 0;
 	let target = 0, zoom = 0, angle = -0.18, action = 0, hit = 0, hitAt = 0;
 	let pointer: { x: number; initial: number } | undefined;
@@ -421,7 +421,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		fitting?.free();
 		fitting = undefined;
 		previewQueue = undefined;
-		pendingPreview = undefined;
+		// Releasing the stage cannot cancel its last submitted commands.
 		delete canvas.dataset.rendered;
 	}
 
@@ -599,6 +599,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	}, { once: true });
 	return {
 		open: () => panel.open,
+		usingAdapter: () => panel.open || pendingPreview !== undefined,
 		// The first profile decides whether the creator opens automatically.
 		awaitingProfile: () => auto,
 		take(now: number) {
@@ -635,11 +636,11 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 				// The private stage owns a separate device. Bound its software
 				// queue independently, including across closing and reopening.
 				if (previewQueue) {
-					const room = pendingPreview = fitting;
+					const draw = pendingPreview = previewQueue.onSubmittedWorkDone();
 					const done = () => {
-						if (pendingPreview === room) pendingPreview = undefined;
+						if (pendingPreview === draw) pendingPreview = undefined;
 					};
-					void previewQueue.onSubmittedWorkDone().then(done, done);
+					void draw.then(done, done);
 				}
 				if (action >= 1 && action <= 3) action = 0;
 				loading.hidden = true;

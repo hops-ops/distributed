@@ -873,7 +873,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const hits: { row: Drawn; drop: number }[] = [];
 	let pendingFrame: GPUDevice | undefined;
 	let firstPlayer: number | undefined;
-	let previewVisible = false;
+	let previewActive = false;
 	const drawFrame = (frameTime: number): void => {
 		if (remounting) return;
 		// The private fitting room has its own canvas and device. A slow
@@ -891,10 +891,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		// never arrives. Give the save confirmation a frame to paint.
 		const waitingForProfile = software && (firstPlayer === undefined ||
 			(character.awaitingProfile() && now - firstPlayer < 30_000));
-		const closingPreview = previewVisible && !character.open();
-		previewVisible = !!software && character.open();
+		// Uploading terrain while the last portrait is still running can
+		// block the main thread in writeBuffer, even after a successful save.
+		const usingAdapter = !!software && character.usingAdapter();
+		const closingPreview = previewActive && !usingAdapter;
+		previewActive = usingAdapter;
 		const covered = character.open() && pit.arrival.snapshot()?.status === 'playable';
-		if ((pendingFrame && pendingFrame === device) || waitingForProfile || previewVisible ||
+		if ((pendingFrame && pendingFrame === device) || waitingForProfile || previewActive ||
 			closingPreview || (covered && now - last < 100)) {
 			commandFrames.update(now, sendCommandFrame);
 			return;
