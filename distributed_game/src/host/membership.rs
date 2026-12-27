@@ -388,13 +388,14 @@ impl<Z: Zone> ZoneHost<Z> {
         let Some(Viewer::Player(player)) = self.viewer_of(client) else {
             return PushOutcome::UnknownClient;
         };
-        if self.frozen {
-            self.core.dropped_frozen += 1;
-            return PushOutcome::Rejected;
-        }
-        let Some(slot) = self.core.players.get(&player) else {
+        let Some(slot) = self.core.players.get_mut(&player) else {
             return PushOutcome::UnknownClient;
         };
+        if self.frozen {
+            self.core.dropped_frozen += 1;
+            slot.inputs.discard(seq);
+            return PushOutcome::Rejected;
+        }
         if let Some(outcome) = slot.inputs.precheck(seq) {
             return outcome;
         }
@@ -403,6 +404,7 @@ impl<Z: Zone> ZoneHost<Z> {
             .decode_input(player, payload)
             .and_then(|input| self.zone.sanitize_input(player, input))
         else {
+            slot.inputs.discard(seq);
             return PushOutcome::Rejected;
         };
         self.wake();

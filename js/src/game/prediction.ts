@@ -44,8 +44,6 @@ export type PredictorOptions<TInput> = Readonly<{
 	corrections?: CorrectionPolicies;
 	/** Policy for fields not listed. Default `{ mode: 'ease', durationMs: 100 }`. */
 	defaultCorrection?: CorrectionPolicy;
-	/** Inputs kept unacknowledged before the oldest is dropped. Default 256. */
-	maxPending?: number;
 	/**
 	 * Round every predicted step through the field's wire quantization.
 	 * Enable only when the server simulation itself canonicalizes state each
@@ -257,8 +255,6 @@ export class Predictor<TInput> {
 	 */
 	record(seq: number, input: TInput, dtMs: number, now?: number): void {
 		this.#pending.push({ seq, input, dtMs });
-		const max = this.#options.maxPending ?? 256;
-		if (this.#pending.length > max) this.#pending.splice(0, this.#pending.length - max);
 		this.advance(input, dtMs, now);
 	}
 

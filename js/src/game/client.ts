@@ -98,12 +98,13 @@ export type GamePredictionOptions<TInput> = PredictorOptions<TInput> &
 		 */
 		handoffPose?: 'drawn' | 'predicted' | 'interpolated';
 		/**
-		 * An explicit maxPending also bounds the unacknowledged commands
-		 * carried to a new authority. When full, prefer to discard the
-		 * first redundant frame of held input, keeping individual actions.
-		 * Falls back to dropping the oldest, as the host input queue does.
+		 * Unacknowledged inputs the client runs ahead of the room, also
+		 * across a handoff (default 256). At the limit `sendInput` does
+		 * nothing, so the entity stands still until the room catches up.
+		 * Set it to the host's input capacity: the room drops what is over
+		 * that, and the entity would be thrown back by as much.
 		 */
-		canCoalesceHandoffInputs?: (older: TInput, newer: TInput) => boolean;
+		maxPending?: number;
 		/**
 		 * Draw each predicted step as motion over its input interval
 		 * (fixed-timestep interpolation; default true). The controlled
@@ -438,12 +439,14 @@ export class GameClient<TInput = unknown> {
 
 	/**
 	 * Send an input on the authoritative connection and apply it to the
-	 * prediction. Returns the sequence number, or undefined if not sent.
+	 * prediction. Returns the sequence number, or undefined if not sent
+	 * (yet: a handoff keeps it for the target) or at `maxPending`.
 	 */
 	sendInput(input: TInput, dtMs?: number): number | undefined {
 		const authority = this.#authority;
 		const prediction = this.#options.prediction;
 		if (authority === undefined || prediction === undefined) return undefined;
+		if (this.pendingInputCount >= (prediction.maxPending ?? 256)) return undefined;
 		const connection = authority.connection;
 		const tickRate = connection.welcome?.tickRate || 30;
 		const dt = dtMs ?? this.#options.inputDtMs ?? 1000 / tickRate;
@@ -456,16 +459,7 @@ export class GameClient<TInput = unknown> {
 				carry.pose = { ...carry.pose, fields };
 			}
 			if (!connection.canSendInput()) {
-				const queue = carry.unsent;
-				queue.push({ input, dtMs: dt });
-				const limit = prediction.maxPending;
-				if (limit !== undefined && queue.length > limit) {
-					const redundant = prediction.canCoalesceHandoffInputs;
-					const index = redundant
-						? queue.findIndex(({ input }, i) => i + 1 < queue.length && redundant(input, queue[i + 1]!.input))
-						: 0;
-					queue.splice(Math.max(0, index), 1);
-				}
+				carry.unsent.push({ input, dtMs: dt });
 				return undefined;
 			}
 		}

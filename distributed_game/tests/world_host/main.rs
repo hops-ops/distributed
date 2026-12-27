@@ -257,7 +257,7 @@ fn freeze_waits_for_readiness_and_counts_dropped_inputs() {
     clock.advance(Duration::from_millis(100));
     h.advance();
     assert_eq!(h.freeze_state(), FreezeState::Frozen);
-    let out = h.drain_outbound();
+    let mut out = h.drain_outbound();
     assert!(messages(&out, joined.client).contains(&ServerMessage::Freeze(notice)));
     let before = h.tick();
     h.push_input(joined.client, 1, 0, &[CMD_COUNT]);
@@ -274,7 +274,18 @@ fn freeze_waits_for_readiness_and_counts_dropped_inputs() {
     };
     h.cancel_freeze(resume.clone());
     assert_eq!(h.freeze_state(), FreezeState::Running);
-    assert!(messages(&h.drain_outbound(), joined.client).contains(&ServerMessage::Resume(resume)));
+    clock.advance(Duration::from_millis(100));
+    h.advance();
+    out.extend(h.drain_outbound());
+    assert!(messages(&out, joined.client).contains(&ServerMessage::Resume(resume)));
+    // A client at its input limit sends nothing more until it gets an ack.
+    let mut mirror = ClientMirror::new();
+    for sent in &out {
+        if let Outbound::Frame { frame, .. } = sent {
+            mirror.apply(frame).unwrap();
+        }
+    }
+    assert_eq!(mirror.ack_seq, 2, "inputs dropped while frozen are acked");
 }
 
 #[test]

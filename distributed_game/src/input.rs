@@ -130,6 +130,14 @@ impl<I> InputBuffer<I> {
         PushOutcome::Accepted
     }
 
+    /// Acknowledge an input that will never run, so a client at its input
+    /// limit does not wait for it. With inputs queued, their own ack comes.
+    pub(crate) fn discard(&mut self, seq: u32) {
+        if self.queue.is_empty() {
+            self.last_processed = self.last_processed.max(seq);
+        }
+    }
+
     /// The one-command path used by paced loops, without allocating a Vec.
     pub(crate) fn take_next(&mut self) -> Option<SequencedInput<I>> {
         let input = self.queue.pop_front()?;
@@ -482,6 +490,18 @@ mod tests {
         assert_eq!(taken[0].input, 5);
         assert_eq!(buf.last_processed(), 5);
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn a_discarded_input_is_acked_but_never_ahead_of_a_queued_one() {
+        let mut buf = InputBuffer::new(8);
+        buf.push(1, 0, ());
+        buf.discard(2);
+        assert_eq!(buf.last_processed(), 0, "input 1 still has to run");
+        buf.take(ConsumePolicy::Next);
+        buf.discard(3);
+        assert_eq!(buf.last_processed(), 3);
+        assert_eq!(buf.push(3, 0, ()), PushOutcome::Stale);
     }
 
     #[test]
