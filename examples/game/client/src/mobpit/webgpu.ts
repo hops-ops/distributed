@@ -1066,6 +1066,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const seen = new Set<string>();
 	const names = new Map<string, string>();
 	const hits: { row: Drawn; drop: number }[] = [];
+	let firstPlayer: number | undefined;
 	const drawFrame = (now: number): void => {
 		const pad = activeGamepad();
 		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() || companions.open() ||
@@ -1075,8 +1076,21 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
 		if (remounting) return;
 		if (!document.hidden) rideTimings.begin(performance.now(), client.predictor?.lastAck);
+		// The fitting room has its own canvas and GPU queue. A cold terrain
+		// frame on a software adapter can block the first preview for a minute.
+		character.draw(now);
+		const software = activeDevice?.adapterInfo?.isFallbackAdapter;
+		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
+		// Give a missing profile five seconds after joining before drawing
+		// anyway. Keep sending edits and accepting orders during a long frame.
+		const preview = software && (character.open() || (character.awaitingProfile() &&
+			(firstPlayer === undefined || now - firstPlayer < 5000)));
 		commandFrames.update(now, sendCommandFrame);
-		if (!pacing.canRender(activeDevice)) return;
+		if (preview || !pacing.canRender(activeDevice)) {
+			const owner = pit.me();
+			if (owner) companions.show(playerFields(owner), view.view() === 'first');
+			return;
+		}
 		if (habitats && pixels !== pacing.pixels) {
 			pixels = pacing.pixels;
 			view.setFramePixels(pixels);
@@ -1508,7 +1522,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			}
 		crosshair.style.display = first && !arms.active ? '' : 'none';
 		if (!character.open()) hud.frame({ entities: rendered.length });
-		character.draw(elapsedMs);
 		panels.update(now, rendered, me, first);
 		showCombat(me, !!read(me?.gear ?? catalog.everyday, sword));
 		field?.flight(!!read(me?.gear ?? catalog.everyday, baseLayer));
@@ -1577,9 +1590,18 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		hud.row('First playable frame', pit.arrivalStatus());
 		hud.row('Renderer', view.info());
 	};
+	// Chromium may withhold animation callbacks while presenting a slow
+	// software frame. Keep polling input until that submission completes.
+	let inputTimer = 0;
+	signal.addEventListener('abort', () => clearTimeout(inputTimer), { once: true });
 	const frame = (now: number): void => {
 		rendererAction(() => drawFrame(now));
-		if (!stopped) animationFrame = requestAnimationFrame(frame);
+		if (stopped) return;
+		if (!remounting && !document.hidden && pacing.softwareBusy) {
+			inputTimer = window.setTimeout(() => frame(performance.now()), 1000 / 30);
+		} else {
+			animationFrame = requestAnimationFrame(frame);
+		}
 	};
 	animationFrame = requestAnimationFrame(frame);
 

@@ -19,6 +19,7 @@ test('hardware can overlap two frames, software one, and old completions cannot 
 		pacing.submitted();
 	}
 	assert.equal(pacing.canRender(gpu.device), false);
+	assert.equal(pacing.softwareBusy, false);
 	gpu.jobs[0].done();
 	await Promise.resolve();
 	assert.ok(pacing.canRender(gpu.device));
@@ -28,10 +29,12 @@ test('hardware can overlap two frames, software one, and old completions cannot 
 	gpu.jobs[1].done();
 	await Promise.resolve();
 	assert.equal(pacing.canRender(next.device), false);
+	assert.equal(pacing.softwareBusy, true);
 	next.jobs[0].lost();
 	await Promise.resolve();
 	assert.ok(pacing.canRender(next.device));
 	assert.equal(pacing.stats().inFlight, 0);
+	assert.equal(pacing.softwareBusy, false);
 });
 
 test('a single missed frame leaves the resolution alone, sustained pressure lowers it and spare capacity recovers', async t => {

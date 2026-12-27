@@ -40,6 +40,10 @@ export class FramePacing {
 		return false;
 	}
 
+	get softwareBusy(): boolean {
+		return this.outstanding > 0 && !!this.device?.adapterInfo?.isFallbackAdapter;
+	}
+
 	get pixels(): number { return PIXELS[this.level]; }
 
 	submitted(now = performance.now(), completed?: (start: number, elapsed: number) => void): void {
