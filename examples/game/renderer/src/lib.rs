@@ -22,6 +22,9 @@ mod step;
 mod training;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod aviation;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod room_window;
 
 #[cfg(any(target_arch = "wasm32", test))]

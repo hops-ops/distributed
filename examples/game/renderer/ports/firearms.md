@@ -70,6 +70,11 @@ checks both weapons before accepting either. Its match update echoes the
 accepted kit so a last-second edit cannot give a player a different weapon
 from the one the room will fire.
 
+The player snapshot keeps the airfield's four pilot fields. The remaining
+update bit carries one `weapon` field. An empty value means holstered.
+When drawn it contains two little-endian 32-bit words, pose followed by
+ammunition. Changing weapons updates both words together.
+
 The room owns ammunition, draw and reload timing, cooldowns, heat,
 grenade fuses, damage and scoring. The client authors aim, including recoil and spread,
 and the room generates the shotgun pattern. A confirmed hit drives the

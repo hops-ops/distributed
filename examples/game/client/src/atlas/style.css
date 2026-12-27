@@ -193,8 +193,12 @@ footer > span { margin-right: auto; }
 @media (max-width: 355px) {
 	nav { grid-template-columns: 1fr; }
 }
-@media (max-width: 439px) {
+@media (max-width: 540px) {
+	header .links { gap: 12px; }
+	header .links span { display: none; }
 	header:has(.gpu) .brand span { display: none; }
+}
+@media (max-width: 439px) {
 	.atlas-actions { display: grid; }
 	.atlas-open, .enter { width: 100%; justify-content: center; }
 }

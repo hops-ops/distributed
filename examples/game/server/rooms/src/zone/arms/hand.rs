@@ -305,6 +305,18 @@ impl Hands {
         true
     }
 
+    /// A holstered player never allocates a weapon payload.
+    pub fn weapon(self) -> Vec<u8> {
+        let pose = self.visible();
+        if pose == 0 {
+            return Vec::new();
+        }
+        let mut bytes = Vec::with_capacity(8);
+        bytes.extend_from_slice(&pose.to_le_bytes());
+        bytes.extend_from_slice(&self.ammo().to_le_bytes());
+        bytes
+    }
+
     pub fn visible(self) -> u32 {
         if self.slot == 0 {
             return 0;
@@ -343,6 +355,19 @@ mod tests {
         assert!(!h.trigger(c, g));
         h.advance(30);
         (c, g)
+    }
+
+    #[test]
+    fn the_pose_and_magazine_arrive_together_and_clear_on_stow() {
+        let mut hands = Hands::default();
+        assert!(hands.weapon().is_empty());
+        let (cmd, gun) = equip(&mut hands, 2, 0);
+        assert!(hands.trigger(cmd, gun));
+        let bytes = hands.weapon();
+        assert_eq!(&bytes[..4], &hands.visible().to_le_bytes());
+        assert_eq!(&bytes[4..], &hands.ammo().to_le_bytes());
+        hands.stow();
+        assert!(hands.weapon().is_empty());
     }
 
     #[test]

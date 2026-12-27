@@ -4,11 +4,18 @@ import test from 'node:test';
 import table from '../src/mobpit/arms/ballistics.json' with { type: 'json' };
 import { LOADOUTS, SLOT_IDS, damageAt, isGun, loadoutAt } from '../src/mobpit/arms/loadouts.ts';
 
-import { armed, grenadeWord, inventory, ORDER } from '../src/mobpit/arms/command.ts';
+import { armed, grenadeWord, inventory, ORDER, weaponState } from '../src/mobpit/arms/command.ts';
 import { encodeInput, decodeInput, BUTTON } from '../src/generated/mobpit/input.ts';
 import { readFileSync } from 'node:fs';
 
 const rows = table.filter((r) => r[0] < 100);
+
+test('weapon pose and magazine share one little-endian update, including at nonzero offsets', () => {
+	const packet = Uint8Array.of(99, 0x43, 0x21, 0x0c, 0x40, 30, 90, 0, 0xa6, 88);
+	assert.deepEqual(weaponState(packet.subarray(1, 9)), { arms: 0x400c2143, ammo: 0xa6005a1e });
+	assert.deepEqual(weaponState(new Uint8Array()), {});
+	assert.deepEqual(weaponState(packet.subarray(1, 5)), {});
+});
 
 test('the room and the view model fire the same weapons', () => {
 	// server/sim/src/mobpit/arms/loadouts.rs includes this table. The client predicts with LOADOUTS.

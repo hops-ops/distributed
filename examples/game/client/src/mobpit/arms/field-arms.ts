@@ -52,7 +52,7 @@ type Actor = {
 	rx: number;
 	ry: number;
 	tier: number;
-	kind: 'player' | 'mob' | 'ghost';
+	kind: 'player' | 'mob' | 'ghost' | 'aircraft';
 	mine: boolean;
 	dead: boolean;
 	hp: number;
@@ -707,7 +707,7 @@ export function fieldArms(o: Options) {
 		];
 		const audio = soundOn() && sound.running;
 		for (const row of rows) {
-			if (row.dead || row.kind === 'ghost') continue;
+			if (row.dead || row.kind === 'ghost' || row.kind === 'aircraft') continue;
 			const at: Vec3 = [row.x + row.rx * ROOM_SIZE, row.y + row.ry * ROOM_SIZE, row.z];
 			feet.set(row.k, [row.x, row.y, row.z]);
 			if (id && row.kind === 'mob')

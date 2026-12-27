@@ -402,6 +402,8 @@ export type MobPitClientOptions = Readonly<{
 	pinContent?: boolean;
 	/** The world's live version, for a reload no room named (default ''). */
 	liveVersion?: () => Promise<string>;
+	/** Override the generated correction policies for a particular scene. */
+	corrections?: pit.MobpitPredictionOptions['corrections'];
 	/**
 	 * Replace the scratch-buffer `pit_step`. The generated client skips loading
 	 * that module when this is set (`predict` on the generated options). Zone
@@ -446,6 +448,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 				return pitHandoffFrame(fields, from, to, portal?.rise);
 			},
 			handoffPose: 'interpolated',
+			...(options.corrections === undefined ? {} : { corrections: options.corrections }),
 			...(options.predict === undefined ? {} : { predict: options.predict })
 		}
 	});

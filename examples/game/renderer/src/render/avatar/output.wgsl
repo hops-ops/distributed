@@ -13,6 +13,11 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
         if axial>=.99999 || haze>=1. {return vec4(u.fog_color.rgb,value.a);}
         linear=(linear-u.fog_color.rgb*axial)/(1.-axial);
     }
+    // Positive cutaway distances belong to the local pilot.
+    if u.custom[3].w>0. {
+        let material=u.custom[7].x;
+        if material<3. || material==10. || material==14. || (material>=4. && material<=7.) || length(p)<u.custom[3].w {discard;}
+    }
     // A peer crossing the camera must not block the controlled player.
     if u.custom[3].w<0. {
         let coverage=smoothstep(.19,.68,length(p));

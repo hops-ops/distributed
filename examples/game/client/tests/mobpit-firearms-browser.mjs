@@ -15,7 +15,7 @@ const stats = (page) =>
 		peers: window.mobpit.pit.client
 			.render()
 			.filter((e) => e.fields.name)
-			.map((e) => [e.fields.name, e.fields.arms, e.zoneId, e.stale])
+			.map((e) => [e.fields.name, Array.from(e.fields.weapon ?? []), e.zoneId, e.stale])
 	}));
 const listen = async (page) => {
 	await page.addInitScript(audioProbe, 32768);
