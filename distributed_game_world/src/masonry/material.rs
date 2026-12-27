@@ -2,7 +2,7 @@
 //! blow or a weight in the game meets. They keep the order of the real ones.
 use super::Seat;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Material {
     /// Soft and quick to dress: most of an old wall.
@@ -103,7 +103,7 @@ impl Material {
         match self {
             Self::Sandstone => row!(2250., 110., 1., 5e6, Chunks, [70, 70]),
             Self::Granite => row!(2650., 280., 1., 14e6, Chunks, [70, 70]),
-            Self::Oak => row!(720., 110., 20., 60e6, Splinters, [70, 70]),
+            Self::Oak => row!(720., 150., 20., 60e6, Splinters, [70, 70]),
             Self::Limestone => row!(2350., 130., 1., 7e6, Chunks, [90, 90]),
             Self::Marble => row!(2700., 170., 1., 11e6, Chunks, [90, 90]),
             Self::Brick => row!(1900., 70., 1., 4e6, Chunks, [37, 37]),

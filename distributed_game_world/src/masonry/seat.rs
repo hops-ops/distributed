@@ -299,7 +299,7 @@ impl Seat {
 }
 
 /// A set of voxels of one seat.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cells(pub(super) [u64; MOST / 64]);
 
 impl Cells {
@@ -327,6 +327,15 @@ impl Cells {
     }
 
     pub fn iter(self) -> impl Iterator<Item = usize> {
-        (0..MOST).filter(move |&i| self.has(i))
+        let words = self.0.into_iter().enumerate();
+        words.flat_map(|(at, mut word)| {
+            std::iter::from_fn(move || {
+                let next = 64 * at + word.trailing_zeros() as usize;
+                (word != 0).then(|| {
+                    word &= word - 1;
+                    next
+                })
+            })
+        })
     }
 }

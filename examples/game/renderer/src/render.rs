@@ -22,6 +22,7 @@ use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
 use distributed_game_three::{RendererConfig, THREE_RS_REV};
 use distributed_game_world::architecture::FireBowl;
 use distributed_game_world::botany::{self, Detail, Root, Season};
+use distributed_game_world::masonry::Material as Substance;
 use distributed_game_world::water::coast::Coast;
 use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::{
@@ -2737,7 +2738,13 @@ impl Inner {
                     .sites
                     .tree
                     .is_some_and(|t| (x - t[0]).hypot(y - t[1]) < 0.4);
-                let wood = tree || room.ruin.as_ref().is_some_and(|r| r.wood([x, y, z]));
+                let of = room.ruin.as_ref().and_then(|r| r.substance([x, y, z]));
+                let of = of.unwrap_or(if tree {
+                    Substance::Oak
+                } else {
+                    Substance::Granite
+                });
+                let wood = of.is_wood();
                 let after = crate::melee::lands(entity.combo, sword);
                 body.motion.met = true;
                 if entity.mine {
@@ -2748,11 +2755,8 @@ impl Inner {
                         at: [x, y, z],
                         size: if wood { 0.1 } else { 0.18 },
                         normal: landing.hit.normal,
-                        flies: match (wood, sword) {
-                            (true, _) => ruin::Flies::Splinters,
-                            (_, true) => ruin::Flies::Sparks,
-                            _ => ruin::Flies::Chips,
-                        },
+                        of,
+                        blade: sword,
                         after: after as f32,
                     };
                     let ground = |x, y| sample_height(&room.terrain, x, y);

@@ -22,6 +22,8 @@ pub struct Joint {
     pub(super) reach: V3,
     /// Work that it still takes to part it (J).
     pub left: f32,
+    /// Force and moment that it passes on, on the axes of the room (N, Nm).
+    pub(super) force: [f64; 6],
 }
 
 /// Some of a contact: its middle and its size along each axis of the lattice,
@@ -307,6 +309,7 @@ fn joint(plan: &Plan, piece: &Piece, faces: &Faces) -> Option<Joint> {
         moment: [spread[1] + spread[2], spread[2], spread[1]],
         reach,
         left: 0.,
+        force: [0.; 6],
     })
 }
 
@@ -316,6 +319,7 @@ impl Joint {
             of,
             bond,
             left: self.area * bond.toughness,
+            force: [0.; 6],
             ..self
         }
     }

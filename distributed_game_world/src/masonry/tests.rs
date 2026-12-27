@@ -88,6 +88,45 @@ fn a_wall_carries_itself() {
     }
 }
 
+/// So a doorway or a room stays open.
+#[test]
+fn blocks_of_many_pieces_fill_no_more_than_these() {
+    let volume = |[lo, hi]: [[i16; 3]; 2]| -> i64 {
+        (0..3)
+            .map(|k| i64::from(hi[k]) - i64::from(lo[k]))
+            .product()
+    };
+    // Four walls around a room, with a door in the front one.
+    let mut plan = Plan::new(Frame::level([0.; 3]));
+    for row in 0..20 {
+        for i in 0..10 {
+            let along = 225 * i;
+            let front = [[along, 0, 75 * row], [along, 2138, 75 * row]];
+            let side = [[0, 112 + along, 75 * row], [2138, 112 + along, 75 * row]];
+            for (k, at) in front.into_iter().enumerate() {
+                if k == 1 || !(3..6).contains(&i) {
+                    plan.seats
+                        .push(Seat::new(at, [225, 112, 75], Material::Brick));
+                }
+            }
+            if i < 9 {
+                let size = [112, 225, 75];
+                plan.seats
+                    .extend(side.map(|at| Seat::new(at, size, Material::Brick)));
+            }
+        }
+    }
+    let pieces = plan.built().pieces;
+    let firm = Firm::of(&plan, &pieces);
+    let blocks = firm.iter().map(|f| match f {
+        Firm::Block { ends, .. } => volume(*ends),
+        Firm::Piece(piece) => panic!("{piece:?} is a whole block"),
+    });
+    let all: i64 = plan.seats.iter().map(|s| volume(s.ends())).sum();
+    assert_eq!(blocks.sum::<i64>(), all);
+    assert_eq!((pieces.len(), firm.len()), (700, 5));
+}
+
 #[test]
 fn a_hole_stands_and_a_wide_cut_does_not() {
     for key in 0..2 {
@@ -102,6 +141,8 @@ fn a_hole_stands_and_a_wide_cut_does_not() {
         };
         let (door, _) = hole(0.45, 1.9);
         let (wide, n) = hole(2.1, 0.8);
+        let (all, _) = hole(9., 9.);
+        assert_eq!(all, 0, "nothing is left that could fall");
         println!("{key}: door {door}, wide {wide} of {n}");
         assert!(door < 14, "a doorway stands: {door}");
         assert!(wide > n / 4, "the top falls: {wide} of {n}");
