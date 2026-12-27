@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { PIT_WORLD, createMobpitPures } from '#mobpit';
+import { AIRFIELD_ZONE, PIT_WORLD, createMobpitPures } from '#mobpit';
 import { atlasName } from '../src/mobpit/map-topography.ts';
 import { startBrowserPit } from './helpers/webgpu-browser.mjs';
 
@@ -27,7 +27,11 @@ test('world atlas discovers rooms without admission and carries real bearings in
 				const query = new URL(n.closest('a').href).searchParams;
 				return [query.get('zone'), query.get('toward'), n.textContent.trim()];
 			}));
-		assert.equal(cards.length, 36);
+		assert.equal(cards.length, 37);
+		const field = await linkFor(/^Airfield$/);
+		assert.equal(field.pathname, '/mobpit/webgpu/');
+		assert.equal(field.searchParams.get('zone'), AIRFIELD_ZONE);
+		assert.ok(cards.some(([zone, , name]) => zone === AIRFIELD_ZONE && name === 'Kestrel Sound'));
 		for (const [zone, toward, name] of cards) {
 			const [, x, y] = zone.split('.').map(Number);
 			const nameAt = x => atlasName({ seed: PIT_WORLD.defaultSeed, x, y });
@@ -258,13 +262,19 @@ test('field guide routes work without loading the renderer or joining a room', {
 		await page.getByRole('link', { name: /Field guide/ }).click();
 		const chapters = page.locator('#chapters a');
 		await chapters.first().waitFor();
-		assert.equal(await chapters.count(), 14);
+		assert.equal(await chapters.count(), 15);
 		for (const link of await chapters.all()) {
 			await link.click();
 			const hash = await link.getAttribute('href');
 			await page.locator('#chapters a[aria-current][href="' + hash + '"]').waitFor();
 			await page.locator('#art').evaluate(image => image.decode());
 			const action = new URL(await page.locator('#play').getAttribute('href'), h.url);
+			assert.equal(await page.locator('#flight-controls').isVisible(), hash === '#airfield');
+			assert.equal(await page.locator('#world-controls').isVisible(), hash !== '#airfield');
+			if (hash === '#airfield') {
+				assert.equal(action.searchParams.get('zone'), AIRFIELD_ZONE);
+				assert.equal(await page.locator('#observe kbd').first().textContent(), 'Space');
+			}
 			if (action.hash.startsWith('#map/')) {
 				assert.equal(action.hash, '#map/-88/-94/tree');
 			} else {

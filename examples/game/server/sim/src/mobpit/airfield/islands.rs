@@ -1,0 +1,331 @@
+//! Kestrel Sound. The renderer samples this same height mesh once at load.
+//! A coast, a runway and a mountain landing site share one vertical datum.
+use crate::grid::{mix, unit};
+
+pub const SEA: f32 = -4.;
+pub const GRID: f32 = 6.;
+pub const NEAR: i32 = 234;
+pub const OUTER: i32 = NEAR + 100;
+pub const COAST: i32 = OUTER + 46;
+const CHANNEL: f32 = 18.;
+
+/// Closely spaced posts near the apron, a coarser shelf on the outer
+/// islands and a progressively wider skirt beyond the flying area.
+pub fn axis(index: i32) -> f32 {
+    let i = index.abs();
+    let extra = (i - OUTER).max(0) as f32;
+    index.signum() as f32
+        * (i.min(NEAR) as f32 * GRID + (i - NEAR).max(0) as f32 * CHANNEL + 1.24 * extra * extra)
+}
+
+fn cell(x: f32) -> (f32, f32) {
+    let edge = NEAR as f32 * GRID;
+    let stride = if x >= edge || x < -edge {
+        CHANNEL
+    } else {
+        GRID
+    };
+    ((x / stride).floor() * stride, stride)
+}
+pub const STRIP: [f32; 4] = [0., -8., 432., 8.];
+pub const APRON: [f32; 4] = [-44., -22., 26., 16.];
+pub const RIDGE: [f32; 3] = [-594., 546., 162.];
+pub const NORTH: [f32; 4] = [594., 336., 612., 684.];
+pub const NORTH_HEIGHT: f32 = 18.;
+pub const EAST: [f32; 4] = [2070., -10., 2610., 10.];
+pub const EAST_HEIGHT: f32 = 24.;
+pub const LIGHTHOUSE: [f32; 3] = [-2178., -1278., 63.];
+
+/// A footprint in game XY and the height of the roof, in metres.
+#[derive(Clone, Copy)]
+pub struct Building {
+    pub center: [f32; 2],
+    pub half: [f32; 2],
+    pub height: f32,
+}
+
+impl Building {
+    pub fn distance(&self, x: f32, y: f32) -> f32 {
+        let dx = (x - self.center[0]).abs() - self.half[0];
+        let dy = (y - self.center[1]).abs() - self.half[1];
+        dx.max(dy)
+    }
+}
+
+pub const HANGARS: [Building; 6] = [
+    Building {
+        center: [-30., 28.],
+        half: [13., 8.],
+        height: 7.8,
+    },
+    Building {
+        center: [-1., 32.],
+        half: [12., 8.],
+        height: 7.2,
+    },
+    Building {
+        center: [24., 24.],
+        half: [3.8, 3.8],
+        height: 16.8,
+    },
+    Building {
+        center: [-42., -10.],
+        half: [5., 10.],
+        height: 5.4,
+    },
+    Building {
+        center: [630., 510.],
+        half: [8., 14.],
+        height: 7.8,
+    },
+    Building {
+        center: [2340., 39.],
+        half: [18., 10.],
+        height: 9.6,
+    },
+];
+
+// Shared parked-equipment footprints. A low pass, a pilot on foot and
+// the orbit camera must all hit the same service vehicles.
+pub const FUELER: Building = Building {
+    center: [-5.6, 14.63],
+    half: [3.44, 1.08],
+    height: 2.76,
+};
+pub const TUG: Building = Building {
+    center: [14.4, 14.61],
+    half: [3.07, 0.88],
+    height: 2.19,
+};
+pub const LOCKER: Building = Building {
+    center: [-12.72, 14.78],
+    half: [1.65, 0.93],
+    height: 1.55,
+};
+
+/// Other solid silhouettes approached on a low pass.
+pub const STRUCTURES: [Building; 8] = [
+    FUELER,
+    TUG,
+    LOCKER,
+    Building {
+        center: [RIDGE[0] + 10., RIDGE[1] + 8.],
+        half: [0.55, 0.55],
+        height: 26.,
+    },
+    Building {
+        center: [RIDGE[0] - 8., RIDGE[1] + 10.],
+        half: [3., 1.65],
+        height: 3.2,
+    },
+    Building {
+        center: [LIGHTHOUSE[0] - 12., LIGHTHOUSE[1] + 9.],
+        half: [3.1, 3.1],
+        height: 24.,
+    },
+    Building {
+        center: [LIGHTHOUSE[0] + 8., LIGHTHOUSE[1] + 12.],
+        half: [5., 3.6],
+        height: 4.5,
+    },
+    Building {
+        center: [48., 14.],
+        half: [0.13, 0.13],
+        height: 7.35,
+    },
+];
+
+fn fade(v: f32) -> f32 {
+    let t = v.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn noise(seed: u32, x: f32, y: f32, scale: f32) -> f32 {
+    let (a, b) = (x / scale, y / scale);
+    let (i, j) = (a.floor() as i32, b.floor() as i32);
+    let t = fade(a - i as f32);
+    let sample = |x, y| unit(mix(seed, 29138, x, y));
+    let row = |j| sample(i, j) * (1. - t) + sample(i + 1, j) * t;
+    let s = fade(b - j as f32);
+    row(j) * (1. - s) + row(j + 1) * s
+}
+
+fn shelf(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> f32 {
+    let a = (x - cx) / rx;
+    let b = (y - cy) / ry;
+    (1. - a * a - b * b).max(0.)
+}
+
+fn terrace(x: f32, y: f32, rect: [f32; 4], width: f32) -> f32 {
+    let d = (rect[0] - x)
+        .max(x - rect[2])
+        .max(rect[1] - y)
+        .max(y - rect[3]);
+    1. - fade(d / width)
+}
+
+/// Height of one grid post. Warp the coast independently of the ridges.
+/// Keep the approach clear all the way to the end of each strip.
+pub fn post(seed: u32, x: f32, y: f32) -> f32 {
+    let home = terrace(x, y, [-60., -30., 456., 42.], 66.);
+    if home == 1. {
+        return 0.;
+    }
+    let outpost = terrace(x, y, [570., 300., 654., 720.], 72.);
+    if outpost == 1. {
+        return NORTH_HEIGHT;
+    }
+    // A full straight-in approach across the channel from Kestrel.
+    let east = terrace(x, y, [1998., -36., 2664., 54.], 118.);
+    if east == 1. {
+        return EAST_HEIGHT;
+    }
+    let cape = terrace(x, y, [-2196., -1296., -2160., -1260.], 82.);
+    if cape == 1. {
+        return LIGHTHOUSE[2];
+    }
+    let peak = terrace(
+        x,
+        y,
+        [
+            RIDGE[0] - 12.,
+            RIDGE[1] - 12.,
+            RIDGE[0] + 12.,
+            RIDGE[1] + 12.,
+        ],
+        60.,
+    );
+    if peak == 1. {
+        return RIDGE[2];
+    }
+    let broad = noise(seed, x, y, 192.);
+    let middle = noise(seed, x + 41., y, 84.);
+    let fine = noise(seed, x, y, 32.);
+    let crag = noise(seed, x, y, 14.);
+    let rock = 0.50 * broad + 0.29 * middle + 0.16 * fine + 0.05 * crag;
+    let u = x + (middle - 0.5) * 84. + (fine - 0.5) * 26.;
+    let v = y + (broad - 0.5) * 93. + (crag - 0.5) * 8.;
+    let local = shelf(u, v, 95., 0., 530., 254.) * 36.
+        + shelf(u, v, -346., -145., 318., 301.) * 48.
+        + shelf(u, v, -606., 540., 441., 359.) * 173.
+        + shelf(u, v, 607., 530., 241., 427.) * 63.
+        + shelf(u, v, 894., -523., 217., 315.) * 103.
+        + shelf(u, v, -467., -820., 427., 254.) * 136.
+        + shelf(u, v, 85., -663., 179., 102.) * 37.;
+    // Keep low islands and skerries separated by long sight lines to sea.
+    let outer = shelf(u, v, 2360., 46., 538., 324.) * 77.
+        + shelf(u, v, 2085., 352., 321., 398.) * 162.
+        + shelf(u, v, -2176., -1289., 468., 277.) * 101.
+        + shelf(u, v, -1780., -1040., 185., 145.) * 31.
+        + shelf(u, v, 675., -2234., 406., 508.) * 218.
+        + shelf(u, v, 1094., -2074., 232., 458.) * 79.
+        + shelf(u, v, -268., 1860., 471., 287.) * 96.
+        + shelf(u, v, 556., 2240., 361., 144.) * 63.
+        + shelf(u, v, -1950., 1482., 610., 383.) * 247.
+        + shelf(u, v, -1612., 110., 178., 446.) * 88.
+        + shelf(u, v, 1670., -1160., 178., 270.) * 52.;
+    let ridge = (1. - (2. * rock - 1.).abs()).max(0.);
+    let floor = -22. + (rock - 0.53) * 37. + (fine - 0.5) * 4.;
+    let mut h = floor + (local + outer) * (0.46 + 0.68 * ridge * ridge);
+    if x.abs().max(y.abs()) > 2800. {
+        // Broken ranges across the straits. The valleys reach below
+        // sea level so the horizon retains gaps even from the cockpit.
+        let a = x + (noise(seed, x, y, 616.) - 0.5) * 412.;
+        let b = y + (noise(seed, y, x, 736.) - 0.5) * 480.;
+        let range = shelf(a, b, -2300., 4020., 3180., 1160.) * 840.
+            + shelf(a, b, 1820., 4600., 1760., 1090.) * 620.
+            + shelf(a, b, -4640., -1500., 1200., 2970.) * 1020.
+            + shelf(a, b, 4240., -2670., 1310., 2320.) * 766.
+            + shelf(a, b, 2140., -4720., 2240., 1200.) * 518.
+            + shelf(a, b, 4200., 1840., 962., 1040.) * 480.;
+        let fold = noise(seed, x + 751., y, 715.) * 0.73 + noise(seed, x, y + 410., 392.) * 0.27;
+        let crest = (1. - (2. * fold - 1.).abs()).max(0.);
+        let edge = fade((x.abs().max(y.abs()) - 2800.) / 520.);
+        h += edge * range * (0.22 + 0.84 * crest * crest + (broad - 0.5) * 0.125);
+    }
+    h = h * (1. - cape) + LIGHTHOUSE[2] * cape;
+    h = h * (1. - east) + EAST_HEIGHT * east;
+    h *= 1. - home;
+    h = h * (1. - outpost) + NORTH_HEIGHT * outpost;
+    h * (1. - peak) + RIDGE[2] * peak
+}
+
+/// Barycentric interpolation against the actual triangles, including the
+/// diagonal. Both wheels and skids touch the same surface seen by the pilot.
+pub fn terrain(seed: u32, x: f32, y: f32) -> f32 {
+    let (a, width) = cell(x);
+    let (b, height) = cell(y);
+    let (u, v) = ((x - a) / width, (y - b) / height);
+    let h = |dx, dy| post(seed, a + width * dx, b + height * dy);
+    if u + v <= 1. {
+        h(0., 0.) * (1. - u - v) + h(1., 0.) * u + h(0., 1.) * v
+    } else {
+        h(1., 1.) * (u + v - 1.) + h(1., 0.) * (1. - v) + h(0., 1.) * (1. - u)
+    }
+}
+
+pub fn paved(x: f32, y: f32) -> bool {
+    [APRON, STRIP, NORTH, EAST]
+        .iter()
+        .any(|&[l, b, r, t]| x >= l && x <= r && y >= b && y <= t)
+        || [RIDGE, LIGHTHOUSE]
+            .iter()
+            .any(|p| (x - p[0]).abs().max((y - p[1]).abs()) < 9.)
+}
+
+/// One possible tree per square. A seed determines its position and
+/// scale. Collision queries only need to visit the nearest few squares.
+pub const GROVE: f32 = 8.;
+pub const GROVE_RADIUS: i32 = 350;
+pub fn pine(seed: u32, i: i32, j: i32) -> Option<[f32; 4]> {
+    if i.abs().max(j.abs()) >= GROVE_RADIUS {
+        return None;
+    }
+    let key = mix(seed, 18239, i, j);
+    let x = (i as f32 + 0.1 + 0.8 * unit(key)) * GROVE;
+    let y = (j as f32 + 0.1 + 0.8 * unit(key.rotate_left(11))) * GROVE;
+    if (-95. ..530.).contains(&x) && (-44. ..60.).contains(&y)
+        || (548. ..678.).contains(&x) && (256. ..754.).contains(&y)
+        || (1935. ..2760.).contains(&x) && (-70. ..87.).contains(&y)
+        || [RIDGE, LIGHTHOUSE]
+            .iter()
+            .any(|p| (x - p[0]).abs().max((y - p[1]).abs()) < 31.)
+        || unit(key.rotate_left(17)) > 0.13 + noise(seed, x, y, 92.) * 0.92
+    {
+        return None;
+    }
+    let z = terrain(seed, x, y);
+    if !(0.5..140.).contains(&z) {
+        return None;
+    }
+    let height = (6.2 + unit(key.rotate_left(23)) * 11.8) * (1. - 0.54 * fade((z - 74.) / 67.));
+    Some([x, y, z, height])
+}
+
+pub fn solid(seed: u32, x: f32, y: f32, z: f32, r: f32) -> bool {
+    if HANGARS
+        .iter()
+        .chain(&STRUCTURES)
+        .any(|b| b.distance(x, y) < r && z < terrain(seed, b.center[0], b.center[1]) + b.height)
+    {
+        return true;
+    }
+    if z > 156. {
+        return false;
+    }
+    let i = (x / GROVE).floor() as i32;
+    let j = (y / GROVE).floor() as i32;
+    for a in i - 1..=i + 1 {
+        for b in j - 1..=j + 1 {
+            if let Some([tx, ty, base, h]) = pine(seed, a, b) {
+                let radius = if z < base + 1.6 { 0.22 } else { 1.05 };
+                if z < base + h
+                    && (x - tx) * (x - tx) + (y - ty) * (y - ty) < (r + radius) * (r + radius)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}

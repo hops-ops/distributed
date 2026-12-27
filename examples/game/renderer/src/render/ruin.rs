@@ -95,6 +95,8 @@ pub(super) enum Flies {
     Chips,
     Sparks,
     Splinters,
+    Earth,
+    Spray,
 }
 
 struct Stone {
@@ -287,6 +289,11 @@ impl Ruin {
             batches: Vec::new(),
             told: false,
         }
+    }
+
+    /// Whether all that stands was drawn at least once.
+    pub fn built(&self) -> bool {
+        self.parts.iter().all(|p| p.node.is_some() || !p.stale)
     }
 
     /// Draw some of what stands anew where it changed, or where the `eye`, in the

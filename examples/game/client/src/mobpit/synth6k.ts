@@ -39,6 +39,7 @@ type GpuNav = Navigator & {
 };
 
 type GpuAdapterLike = {
+	info?: { isFallbackAdapter?: boolean };
 	features: { has(name: string): boolean };
 	requestDevice(desc?: { requiredFeatures?: string[] }): Promise<GpuDeviceLike>;
 };
@@ -111,14 +112,17 @@ async function fetchPreset(file: string, signal: AbortSignal): Promise<Uint8Arra
 	return new Uint8Array(await response.arrayBuffer());
 }
 
-async function bakeDevice(): Promise<{ device: GpuDeviceLike; owned: boolean } | undefined> {
+async function bakeDevice(allowSoftware: boolean): Promise<{ device: GpuDeviceLike; owned: boolean } | undefined> {
 	// Bake on a helper device. The renderer treats any uncaptured error on its
 	// own device as fatal and falls back to Babylon.
 	const gpu = (navigator as GpuNav).gpu;
 	if (!gpu) return undefined;
 	const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' })
 		?? await gpu.requestAdapter();
-	if (!adapter) return undefined;
+	// This third device bakes sixteen 512² maps. On a CPU adapter its
+	// compute jobs can monopolize the adapter the game and preview share.
+	// Use the procedural materials there unless explicitly asked to bake.
+	if (!adapter || (adapter.info?.isFallbackAdapter && !allowSoftware)) return undefined;
 	const requiredFeatures: string[] = [];
 	if (adapter.features.has('texture-compression-bc')) requiredFeatures.push('texture-compression-bc');
 	if (adapter.features.has('texture-compression-astc')) requiredFeatures.push('texture-compression-astc');
@@ -144,7 +148,8 @@ async function readMap(baked: Baked, which: 0 | 1, format: number): Promise<Uint
 
 export async function installSynth6k(
 	view: Synth6kTarget,
-	signal: AbortSignal
+	signal: AbortSignal,
+	allowSoftware = false
 ): Promise<Synth6kTelemetry> {
 	const started = performance.now();
 	last = { ...fallbackTelemetry('baking'), reason: 'baking' };
@@ -155,9 +160,9 @@ export async function installSynth6k(
 	let owned: GpuDeviceLike | undefined;
 	try {
 		const wanted = view.synth6kFormat();
-		const gpu = await bakeDevice();
+		const gpu = await bakeDevice(allowSoftware);
 		if (!gpu) {
-			last = fallbackTelemetry('No WebGPU adapter');
+			last = fallbackTelemetry('No hardware WebGPU adapter');
 			return last;
 		}
 		owned = gpu.device;

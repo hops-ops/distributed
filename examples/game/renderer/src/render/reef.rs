@@ -41,46 +41,28 @@ impl ReefRenderer {
     ) -> Result<RoomReef, String> {
         let schools = model::schools(ctx, layout, terrain);
         let plan = model::GardenPlan::new(ctx, layout, terrain, &schools);
-        let cover = if plan.empty() {
-            None
+        let cover = if let Some((far, near)) = reef_lods(&plan, layout, terrain)? {
+            let id = gpu
+                .spawn_with_material(
+                    root,
+                    Arc::clone(&far),
+                    Arc::clone(&vegetation.material),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            let node = gpu.scene_mut().get_mut(id).map_err(|e| e.to_string())?;
+            node.name = "Rooted coral, algae and kelp garden".into();
+            node.receive_shadow = true;
+            Some(ReefCover {
+                id,
+                plan,
+                near,
+                build: None,
+                far,
+                detailed: false,
+            })
         } else {
-            let far = plan.build(layout, terrain, model::REEF_FAR_TRIANGLES);
-            // A tiny site may have no low-detail specimen under its
-            // budget. Preserve the original full-detail fallback there.
-            let (far, near) = if far.indices.is_empty() {
-                let near = plan.build(layout, terrain, model::REEF_TRIANGLES);
-                if near.indices.is_empty() {
-                    (None, None)
-                } else {
-                    let near = cover_geometry(near)?;
-                    (Some(Arc::clone(&near)), Some(near))
-                }
-            } else {
-                (Some(cover_geometry(far)?), None)
-            };
-            if let Some(far) = far {
-                let id = gpu
-                    .spawn_with_material(
-                        root,
-                        Arc::clone(&far),
-                        Arc::clone(&vegetation.material),
-                        Default::default(),
-                    )
-                    .map_err(|e| e.to_string())?;
-                let node = gpu.scene_mut().get_mut(id).map_err(|e| e.to_string())?;
-                node.name = "Rooted coral, algae and kelp garden".into();
-                node.receive_shadow = true;
-                Some(ReefCover {
-                    id,
-                    plan,
-                    near,
-                    build: None,
-                    far,
-                    detailed: false,
-                })
-            } else {
-                None
-            }
+            None
         };
         let mut out = Vec::new();
         for school in schools {
@@ -132,6 +114,28 @@ fn cover_geometry(reef: habitat::Cover) -> Result<Arc<BufferGeometry>, String> {
         Attribute::F32(BufferAttribute::new(reef.texcoords, 2, false).map_err(|e| e.to_string())?),
     );
     Ok(Arc::new(geometry))
+}
+
+type ReefLods = (Arc<BufferGeometry>, Option<Arc<BufferGeometry>>);
+fn reef_lods(
+    plan: &model::GardenPlan,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+) -> Result<Option<ReefLods>, String> {
+    if plan.empty() {
+        return Ok(None);
+    }
+    let far = plan.build(layout, terrain, model::REEF_FAR_TRIANGLES);
+    if !far.indices.is_empty() {
+        return Ok(Some((cover_geometry(far)?, None)));
+    }
+    // A small colony may have no low-detail specimen under its budget.
+    let near = plan.build(layout, terrain, model::REEF_TRIANGLES);
+    if near.indices.is_empty() {
+        return Ok(None);
+    }
+    let near = cover_geometry(near)?;
+    Ok(Some((Arc::clone(&near), Some(near))))
 }
 
 struct ReefCover {
@@ -248,6 +252,37 @@ pub(super) struct RoomReef {
     cover: Option<ReefCover>,
 }
 impl RoomReef {
+    pub fn excavate(
+        &mut self,
+        gpu: &mut GpuApp,
+        layout: &PitRoomLayout,
+        bed: &RoomTerrain,
+        cuts: &game_sim::mobpit::earth::Excavation,
+    ) -> Result<(), String> {
+        let Some(cover) = &mut self.cover else {
+            return Ok(());
+        };
+        if !cover.plan.excavate(cuts) {
+            return Ok(());
+        }
+        cover.build = None;
+        cover.detailed = false;
+        let node = gpu
+            .scene_mut()
+            .get_mut(cover.id)
+            .map_err(|e| e.to_string())?;
+        let lods = reef_lods(&cover.plan, layout, bed)?;
+        node.visible = lods.is_some();
+        if let Some((far, near)) = lods {
+            if let NodeKind::Mesh(mesh) = &mut node.kind {
+                mesh.geometry = Arc::clone(&far);
+            }
+            cover.far = far;
+            cover.near = near;
+        }
+        Ok(())
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "room survey, live water and actual actor/hull contacts"
@@ -266,7 +301,7 @@ impl RoomReef {
             return Ok(());
         }
         let clock = seconds.rem_euclid(4096.) as f32;
-        if let Some(cover) = &mut self.cover {
+        if let Some(cover) = self.cover.as_mut().filter(|c| !c.plan.empty()) {
             cover.advance(gpu, ground, distance, budget)?;
         }
         for &(school, id) in &self.schools {

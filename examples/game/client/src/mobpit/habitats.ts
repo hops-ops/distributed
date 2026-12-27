@@ -59,7 +59,7 @@ function options(select: HTMLSelectElement, choices: string[], wanted: string | 
 	select.value = wanted && choices.includes(wanted) ? wanted : fallback;
 }
 
-export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHome: () => void, browseSeeds: () => void) {
+export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHome: () => void, browseSeeds: () => void, signedIn = false) {
 	const heading = habitatHeading(signal);
 	const { compass, button, clock } = heading;
 	const panel = document.createElement('section');
@@ -170,6 +170,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			<dl class="field-keys">
 				<dt>U</dt><dd>Customize your character and equip earned gear</dd>
 				<dt>Space</dt><dd>Hold for a three-strike fist or sword combo</dd>
+				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). On a controller, click the left stick (L3).</dd>
 				<dt>Q</dt><dd>Jump or hold to fly with Skyweave boxers</dd>
 				<dt>Shift</dt><dd>Face your attacker and hold to block. Press just before impact to parry.</dd>
 				<dt>E</dt><dd>Dodge in the direction you move or break thin ice</dd>
@@ -181,7 +182,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<dt>H</dt><dd>Hide the interface</dd>
 			</dl>
 		</section>
-		<footer><a href="/">← World atlas</a><button type="button">Reset</button></footer>`;
+		<footer><a href="/">← Home</a><a href="${signedIn ? '/pit?airfield=1' : '/mobpit/webgpu/?world=habitats&zone=pit.428.-106'}">Airfield ↗</a><button type="button">Reset</button></footer>`;
 	const tabs = [...panel.querySelectorAll<HTMLButtonElement>('[role=tab]')];
 	const sections = tabs.map(tab => panel.querySelector<HTMLElement>('#' + tab.getAttribute('aria-controls'))!);
 	function selectSection(index: number) {
@@ -484,6 +485,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		document.body.classList.remove('habitat-play', 'habitat-hidden');
 	}, { once: true });
 	return {
+		blast(distance: number, pan: number) { sound.blast(distance, pan); },
 		detach() {
 			library.detach();
 			region.detach();

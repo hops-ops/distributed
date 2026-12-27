@@ -777,7 +777,7 @@ impl Environment {
     ) -> Result<
         (
             fire::Hearths,
-            Object3D,
+            excavation::Masonry,
             Option<super::tree_cover::TreeCover>,
         ),
         String,
@@ -809,7 +809,9 @@ impl Environment {
             self.verge_rooms[slot] = Some(address);
         }
         let layout = &room.layout;
-        let terrain = &room.terrain;
+        // Build on the permanent bed, then remove whole unsupported stones.
+        // A late observer gets the same joints as someone here at impact.
+        let terrain = room.original.as_ref().unwrap_or(&room.terrain);
         let scars = &room.living.scars;
         let (mut structures, mut tags, trees, dressing) =
             architecture::build_stonework(ctx, layout, terrain, plan, self.style.as_ref());
@@ -866,7 +868,7 @@ impl Environment {
             }
         }
         architecture::windows::project_windows(&structures, &mut uv, &mut radiance);
-        dressing.project(&mut centers);
+        let footings = dressing.project(&mut centers);
         let mut stone = mesh_from(structures.positions, uv, structures.indices)?;
         stone.set_attribute(
             "uv1",
@@ -910,7 +912,11 @@ impl Environment {
                 bowls: structures.hearths,
                 flames,
             },
-            handle,
+            excavation::Masonry {
+                node: handle,
+                footings,
+                fragments: None,
+            },
             trees,
         ))
     }
