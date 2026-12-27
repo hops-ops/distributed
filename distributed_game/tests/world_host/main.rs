@@ -254,14 +254,16 @@ fn freeze_waits_for_readiness_and_counts_dropped_inputs() {
     clock.advance(Duration::from_millis(100));
     assert!(h.advance().ticks > 0, "still ticking while not ready");
     h.zone_mut().cfg.freeze_ready = true;
-    clock.advance(Duration::from_millis(100));
-    h.advance();
+    // Arrives in time, but the world freezes before the tick that runs it.
+    h.push_input(joined.client, 1, 0, &[CMD_COUNT]);
+    clock.advance(Duration::from_millis(1));
+    assert_eq!(h.advance().ticks, 0);
     assert_eq!(h.freeze_state(), FreezeState::Frozen);
     let mut out = h.drain_outbound();
     assert!(messages(&out, joined.client).contains(&ServerMessage::Freeze(notice)));
     let before = h.tick();
-    h.push_input(joined.client, 1, 0, &[CMD_COUNT]);
     h.push_input(joined.client, 2, 0, &[CMD_COUNT]);
+    h.push_input(joined.client, 3, 0, &[CMD_COUNT]);
     clock.advance(Duration::from_millis(100));
     assert_eq!(h.advance().ticks, 0);
     assert_eq!(h.tick(), before);
@@ -285,7 +287,7 @@ fn freeze_waits_for_readiness_and_counts_dropped_inputs() {
             mirror.apply(frame).unwrap();
         }
     }
-    assert_eq!(mirror.ack_seq, 2, "inputs dropped while frozen are acked");
+    assert_eq!(mirror.ack_seq, 3, "inputs dropped while frozen are acked");
 }
 
 #[test]

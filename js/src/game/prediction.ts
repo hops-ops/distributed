@@ -245,7 +245,9 @@ export class Predictor<TInput> {
 	/**
 	 * Record an input that was sent with `seq` and apply it to the
 	 * prediction. Inputs recorded before authoritative state is known are
-	 * kept and replayed once it arrives.
+	 * kept and replayed once it arrives. All are kept until acknowledged:
+	 * the caller stops at the host's input capacity (`GameClient` does, at
+	 * `maxPending`).
 	 *
 	 * With `now`, `current` draws the step as motion: from what it showed at
 	 * `now` to the new prediction over `dtMs` (fixed-timestep interpolation;
