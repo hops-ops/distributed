@@ -56,6 +56,12 @@ fn sunward(ray:vec3<f32>)->vec3<f32> {
     let k=.5+.5*dot(ray.xz,sun)/max(length(ray.xz)*length(sun),1.e-5);
     return climate.glow.rgb*(k*k*k-.3);
 }
+// What a mirror shows that way: the sky, grey under clouds, or the ground far off.
+fn overhead(ray:vec3<f32>)->vec3<f32> {
+    let day=.06+.94*climate.sun.w;
+    let high=mix(vec3(.20,.34,.62)*day,climate.haze.rgb,smoothstep(.35,.85,climate.air.x));
+    return mix(vec3(.10,.11,.06)*day,mix(climate.haze.rgb,high,smoothstep(0.,.6,ray.y)),smoothstep(-.05,.10,ray.y));
+}
 fn hazy(ray:vec3<f32>)->vec3<f32> {return climate.haze.rgb+sunward(ray);}
 // How much the weather adds to the clear air, for each kilometre.
 fn murk()->f32 {return climate.air.y*climate.air.y*4.+climate.field.z*.5+climate.heat.x*.8+climate.air.z*.2;}
@@ -221,6 +227,24 @@ fn sheltered(p:vec3<f32>)->f32 {
     let i=vec2<i32>(floor(q)); let f=q-floor(q);
     return mix(mix(roof_over(i,p.y),roof_over(i+vec2(1,0),p.y),f.x),
         mix(roof_over(i+vec2(0,1),p.y),roof_over(i+vec2(1),p.y),f.x),f.y);
+}
+// How raindrops tilt standing water at a place of the ground: each cell of 16 cm
+// is hit again and again, and a ring runs out from there.
+fn dripped(p:vec2<f32>,pixel:f32)->vec2<f32> {
+    let seen=climate.field.z*(1.-smoothstep(.006,.02,pixel));
+    if seen<=0. {return vec2(0.);}
+    var tilt=vec2(0.);
+    for(var k=0;k<2;k++) {
+        let q=p*6.2+f32(k)*vec2(3.37,7.61);
+        let own=fract(sin(dot(floor(q),vec2(127.1,311.7)))*43758.5453);
+        let clock=climate.field.x*1.3+own;
+        let hit=fract(sin((floor(clock)+own)*vec2(78.233,39.425))*24634.6345);
+        let to=fract(q)-.5-.4*(hit-.5);
+        let away=max(length(to),1.e-4);
+        let run=away-.42*fract(clock);
+        tilt+=to/away*sin(70.*run)*exp(-520.*run*run)*(1.-fract(clock));
+    }
+    return .35*seen*tilt;
 }
 // Snow is all but white. What is blue about it is the light of the sky.
 const SNOW=vec3<f32>(.86,.89,.92);
