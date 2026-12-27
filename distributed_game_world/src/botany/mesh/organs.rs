@@ -452,37 +452,39 @@ impl Painter<'_> {
                             continue;
                         }
                         let from = if k == 0 { at } else { shoot };
-                        let pos = radial(
-                            from,
-                            side + k as f32 * 1.52,
-                            0.028 + 0.015 * self.rnd(fruit_key + 0x54),
-                            -0.043 - 0.026 * self.rnd(fruit_key + 0x59),
-                        );
-                        self.stem(from, pos, 0.0028, bark, Organ::Stem);
-                        let color = mix(
-                            self.leaf,
-                            self.accent,
-                            if ready {
-                                1.
-                            } else {
-                                ramp(0.4, 0.8, self.root.state.maturity)
-                            },
-                        );
-                        let size = 0.84 + 0.24 * self.rnd(fruit_key + 0x15);
-                        const FIG: &[(f32, f32)] =
-                            &[(-1., 0.), (-0.72, 0.74), (-0.1, 1.), (0.6, 0.48), (1., 0.)];
-                        self.hull(
-                            pos,
-                            [0.0125 * size, 0.018 * size, 0.0125 * size],
-                            FIG,
-                            0,
-                            shade(color, 1.07 + 0.17 * self.rnd(fruit_key + 0x49)),
-                            Organ::Fruit,
-                        );
+                        self.fig(from, side + k as f32 * 1.52, fruit_key, bark);
                     }
                 }
             }
         }
+    }
+
+    /// A fig on its short stalk.
+    pub(super) fn fig(&mut self, from: Vec3, side: f32, key: u32, bark: Rgb) {
+        let pos = radial(
+            from,
+            side,
+            0.028 + 0.015 * self.rnd(key + 0x54),
+            -0.043 - 0.026 * self.rnd(key + 0x59),
+        );
+        self.stem(from, pos, 0.0028, bark, Organ::Stem);
+        let state = self.root.state;
+        let ripe = if state.cultivated && state.fruit >= 1. {
+            1.
+        } else {
+            ramp(0.4, 0.8, state.maturity)
+        };
+        let color = mix(self.leaf, self.accent, ripe);
+        let size = 0.84 + 0.24 * self.rnd(key + 0x15);
+        const FIG: &[(f32, f32)] = &[(-1., 0.), (-0.72, 0.74), (-0.1, 1.), (0.6, 0.48), (1., 0.)];
+        self.hull(
+            pos,
+            [0.0095 * size, 0.014 * size, 0.0095 * size],
+            FIG,
+            0,
+            shade(color, 1.07 + 0.17 * self.rnd(key + 0x49)),
+            Organ::Fruit,
+        );
     }
 
     fn branch_tube(&mut self, a: Vec3, b: Vec3, ra: f32, rb: f32, color: Rgb) {

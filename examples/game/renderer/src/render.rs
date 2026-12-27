@@ -1587,11 +1587,6 @@ impl RoomChunk {
             self.foliage = Some((detail, season, heaps));
             let mut roots = self.placements.clone();
             self.beds.survey(gpu, &mut roots)?;
-            if let Some(p) = self.living.sites.tree {
-                let mut tree = habitat::bearing_tree(&self.context, &self.terrain, p);
-                tree.state.fruit = self.living.crops[3];
-                roots.push(tree);
-            }
             let PitRoomContext { seed, x, y } = self.context;
             let level = game_sim::mobpit::upland::upland(seed, (x, y)).level();
             for root in &mut roots {
@@ -1660,6 +1655,13 @@ impl RoomChunk {
                     detail,
                     &self.living.scars,
                 );
+            }
+            if let Some(p) = self.living.sites.tree {
+                let bed = self.original.as_ref().unwrap_or(&self.terrain);
+                let mut tree = habitat::bearing_tree(&self.context, bed, p);
+                tree.state.fruit = self.living.crops[3];
+                self.living.apply(&mut tree, season, false);
+                batch.append(tree_cover::figs(&tree, detail));
             }
             if let Some(garden) = &self.living.sites.garden {
                 habitat::append_garden(

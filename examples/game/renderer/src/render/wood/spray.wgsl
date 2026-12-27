@@ -2,7 +2,7 @@
 // spray, with 8 more for each one, and along it from its foot; a spray is 3.2
 // long and 2.4 wide. Wood has a negative length. The shadow pass cuts them the
 // same way, so that the sun comes through between the leaves.
-const FERN=7;
+const FERN=8;
 
 // The wind takes a tree from the ground of its room up.
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
@@ -18,7 +18,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     return p+shift;
 }
 // In winter only the twigs are left of a spray.
-fn bare(kind:i32)->bool{return u.custom[0].x>.5 && kind<5;}
+fn bare(kind:i32)->bool{return u.custom[0].x>.5 && kind<6;}
 struct Twig {
     // How far inside of a twig or a leaf (negative: outside), in units of the UV.
     inside:f32,
@@ -137,9 +137,10 @@ fn spray(uv:vec2<f32>,fine:f32)->Twig{
         case 2: {return leafy(across,uv.y,key,vec4(.27,.095,.130,.29),.20);}
         case 3: {return leafy(across,uv.y,key,vec4(.23,.085,.092,.36),0.);}
         case 4: {return leafy(across,uv.y,key,vec4(.24,.040,.062,.24),0.);}
-        case 5: {return needled(across,uv.y,key,vec4(.42,.150,.105,.020),fine);}
-        case 6: {return needled(across,uv.y,key,vec4(.27,.078,.034,.013),fine);}
-        case 7: {return frond(uv);}
+        case 5: {return leafy(across,uv.y,key,vec4(.42,.190,.250,.36),.22);}
+        case 6: {return needled(across,uv.y,key,vec4(.42,.150,.105,.020),fine);}
+        case 7: {return needled(across,uv.y,key,vec4(.27,.078,.034,.013),fine);}
+        case 8: {return frond(uv);}
         default: {return leafy(across,uv.y,key,vec4(.30,.105,.128,.27),0.);}
     }
 }
@@ -149,7 +150,7 @@ fn clusters(uv:vec2<f32>,cell:f32)->vec2<f32>{
     let number=floor(uv.x*.125+.5);
     let kind=plant_kind(uv);
     let across=uv.x-8.*number;
-    let conifer=kind==5 || kind==6;
+    let conifer=kind==6 || kind==7;
     // Those of a conifer lie along its shoots.
     var at=vec2(across+37.*(number%64.),uv.y);
     if conifer {at=vec2(at.x*.55,uv.y-abs(across)*.72);}

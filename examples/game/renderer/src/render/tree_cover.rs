@@ -9,7 +9,25 @@ use crate::{
     },
     habitat::CoverScars,
 };
-use distributed_game_world::architecture::{trees::spray_uv, Mesh as Architecture};
+use distributed_game_world::{
+    architecture::{
+        trees::{self, spray_uv, Plant},
+        Mesh as Architecture,
+    },
+    botany::{self, Root},
+};
+
+/// The trunk and the crown of a `bearing_tree` among the other `trees`.
+pub(super) fn orchard(trees: &mut Architecture, root: &Root) {
+    trees::tree(trees, Plant::Fig, root.position, 0.49, root.seed);
+}
+
+/// The fruit on that tree.
+pub(super) fn figs(root: &Root, detail: botany::Detail) -> botany::Mesh {
+    let mut tree = Architecture::default();
+    orchard(&mut tree, root);
+    botany::figs(root, &trees::twigs(&tree), detail)
+}
 
 pub(super) struct TreeCover {
     pub surface: clip::Surface,

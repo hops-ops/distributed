@@ -71,7 +71,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let facing=dot(dir,SUN.xz);
     let light=.267+.56*h+.292*facing+.36*twigs+.362*mass;
     let bough=(.593+.346*plume+.215*frost)*light;
-    let spruce=mix(vec3(.037,.131,.118),vec3(.283,.347,.138),seed*seed);
+    let spruce=mix(vec3(.066,.106,.044),vec3(.215,.270,.112),seed*seed);
     let spring=mix(vec3(.125,.251,.093),vec3(.326,.409,.148),spark(tree.xz+.229));
     let tint=select(spruce,spring,broad);
     let leaf=tint*bough+vec3(.084,.064,.022)*max(0.,facing+.33)*smoothstep(.15,.93,h);
