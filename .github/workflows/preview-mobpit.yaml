@@ -10,6 +10,9 @@ name: Mob Pit preview
 # What is built is the pull request merged with its base, the checkout every
 # `pull_request` workflow gets. So a branch that is behind main still builds
 # with main's recipe (deploy/preview) and this file, as long as it merges.
+# GitHub makes that merge when the branch is pushed, and a label alone does
+# not make it again: a pull request whose last push is older than this file
+# on its base starts no build until its next push.
 on:
   pull_request:
     types: [labeled, synchronize, reopened]

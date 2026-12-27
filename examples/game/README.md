@@ -429,7 +429,10 @@ How it is put together:
   not start is a failed check, and the previous commit keeps running. What
   is built is the pull request merged with its base, so a branch behind
   main still gets main's recipe and workflow; a branch stacked on another
-  needs them somewhere in its stack. The build uses the checkout's own
+  needs them somewhere in its stack. GitHub makes that merge when the
+  branch is pushed, not when it is labelled: if the label starts no build,
+  the last push is older than the workflow on main, and the next push (a
+  rebase will do) starts one. The build uses the checkout's own
   steps (`scripts/celld.sh install`, `./run.sh build`, `renderer/build.sh`)
   and takes a full compile, about 15 minutes. Only branches of this
   repository are built.
