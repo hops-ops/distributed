@@ -854,6 +854,10 @@ mod tests {
                     // A corner, then the half of it.
                     let gone = if round == 0 { n / 6 } else { n / 2 };
                     (0..gone).for_each(|i| piece.cells.take(i));
+                    // A board cut along a roof may have been no larger than that.
+                    if piece.cells.count() == 0 {
+                        break;
+                    }
                 }
             }
         }
