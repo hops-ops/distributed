@@ -614,6 +614,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		pinContent,
 		wake: !airfield && wakeInitial,
 		neighbours: !airfield,
+		// Boarding changes the reference point from the pilot's shoes to
+		// the aircraft origin. The rig animates that change in both directions.
+		// Easing the same correction again would slide the entire parked
+		// aircraft across the apron. Ordinary tick interpolation stays on.
+		...(airfield ? { corrections: { player: {
+			x: { mode: 'snap' as const }, y: { mode: 'snap' as const }, z: { mode: 'snap' as const }
+		} } } : {}),
 		predict
 	});
 	predictionClient = pit;

@@ -3,6 +3,22 @@ import test from 'node:test';
 import { course, approachHint, coastSeconds, nextDestination, hoverCue, stations, waypoints } from '../src/mobpit/flight/navigation.ts';
 import { needsDoorConfirmation, stands, instrumentState, unpackPilot, words } from '../src/mobpit/flight/state.ts';
 import { KIND } from '#mobpit';
+import { impulse } from '../src/mobpit/flight/feedback.ts';
+
+test('controller contact pulses fire once per step and respond to touchdown speed', () => {
+	const standing = { slot: 0, phase: 0, air: false };
+	const crossing = ticks => ({ slot: 1, phase: 1, ticks, air: false });
+	const skids = { slot: 1, phase: 3, air: false };
+	const sink = climb => ({ ...skids, air: true, climb });
+	assert.equal(impulse(standing, standing), undefined);
+	assert.ok(impulse(standing, crossing(1)));
+	assert.ok(impulse(crossing(22), crossing(28)));
+	assert.equal(impulse(crossing(28), crossing(28)), undefined);
+	assert.ok(impulse(crossing(56), crossing(60)));
+	assert.ok(impulse(sink(-4), skids)[1] > impulse(sink(-1), skids)[1]);
+	assert.equal(impulse(skids, skids), undefined);
+	assert.equal(impulse(sink(-2), sink(-2)), undefined);
+});
 
 test('an unconfirmed hold cannot transfer a seat or shut down the engine, even during a long replay', () => {
 	for (const [previous, next, waits] of [

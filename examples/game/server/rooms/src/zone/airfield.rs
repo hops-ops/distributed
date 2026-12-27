@@ -52,7 +52,12 @@ impl Fleet {
         // The input queue is consumed in player id order. Committing each
         // claim here makes it visible to every later input in this tick.
         match sim::step(seed, &self.0, s, p, input) {
-            Some(Change::Park(v)) => self.0[usize::from(v.slot - 1)] = v,
+            Some(Change::Park(v)) => {
+                self.0[usize::from(v.slot - 1)] = v;
+                // The last climbing pose is looking back at the door.
+                let (sin, cos) = sim::direction(v.heading);
+                player.face = cos.atan2(-sin);
+            }
             Some(Change::Recover(slot)) => self.recover(slot),
             Some(Change::Claim(_)) | None => {}
         }
@@ -70,8 +75,10 @@ impl Fleet {
         let i = usize::from(slot - 1);
         // Another pilot may have parked in this aircraft's original bay.
         // Recovery pads south of the strip are on the level terrace and
-        // can never block a departure down the centreline.
-        let alternate = [48., 74., 100., 126.].map(|x| Stand {
+        // can never block a departure down the centreline. Space the
+        // pads strictly more than twice the clearance apart so even
+        // a tail parked midway between pads can exclude at most one.
+        let alternate = [48., 80., 112., 144.].map(|x| Stand {
             x,
             y: -18.,
             heading: 0.,
@@ -166,7 +173,12 @@ impl Fleet {
         }
         // If a different pilot has flown off with the only transport
         // on an outlying island, reconnect at the terminal on foot.
-        if x.hypot(y) > 200. && !self.0.iter().any(|v| (v.x - x).hypot(v.y - y) < 160.) {
+        if x.hypot(y) > 200.
+            && !self
+                .0
+                .iter()
+                .any(|v| !v.occupied && (v.x - x).hypot(v.y - y) < 160.)
+        {
             return None;
         }
         Some(MoveState {
@@ -192,6 +204,28 @@ mod tests {
             Arc::new(clock.clone()),
             RoomConfig::for_zone(&zone, rooms::DEFAULT_SEED).unwrap(),
         )
+    }
+
+    #[test]
+    fn a_tail_between_two_recovery_bays_cannot_block_both() {
+        let mut fleet = Fleet::default();
+        // Occupy the primary bay and the two midpoints that used to
+        // simultaneously disqualify all four alternates.
+        fleet.0[0] = Stand { slot: 1, ..HOME[1] };
+        for (i, x) in [(2, 61.), (3, 113.)] {
+            fleet.0[i] = Stand {
+                x,
+                y: -18.,
+                ..HOME[i]
+            };
+        }
+        fleet.recover(2);
+        let bay = fleet.0[1];
+        assert_eq!(bay.z, islands::terrain(rooms::DEFAULT_SEED, bay.x, bay.y));
+        assert!(fleet
+            .0
+            .iter()
+            .all(|v| v.slot == 2 || (v.x - bay.x).hypot(v.y - bay.y) > 13.));
     }
 
     #[test]
@@ -231,6 +265,9 @@ mod tests {
         fleet.prepare_apron();
         assert_eq!(fleet.0[3], HOME[3]);
         assert_eq!(fleet.0[1].x, 2128.);
+        assert!(fleet.resume(seed, &place).is_some());
+        fleet.0[1].occupied = true;
+        assert!(fleet.resume(seed, &place).is_none());
         fleet.recover(2);
         assert!(fleet.resume(seed, &place).is_none());
     }
@@ -289,6 +326,9 @@ mod tests {
         let parked = host.zone().fleet.as_ref().unwrap().0[1];
         assert!(!parked.occupied);
         assert_eq!(parked.x, stop.x);
+        let exiting = &host.zone().players[&ids[0]];
+        let (sin, cos) = sim::direction(exiting.face);
+        assert!((parked.x - exiting.state.x) * cos + (parked.y - exiting.state.y) * sin > 1.);
         let bytes = host.hibernate_state().unwrap();
         let mut restored = field(&clock);
         restored.restore(&bytes, "");

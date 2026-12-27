@@ -336,7 +336,7 @@ impl Travel {
         let t = ride.progress;
         let path = ride.path();
         let climb = ramp(0.4, 0.85, t);
-        let duck = ramp(0.24, 0.40, t) * (1. - ramp(0.59, 0.82, t));
+        let duck = path.duck();
         let turning = ramp(0., 0.17, t);
         let local = Q::from_rotation_y(path.yaw());
         let waist = self.rest.y * self.stature[1];
@@ -356,7 +356,8 @@ impl Travel {
         };
         let pitch = f64::from(ride.pilot.pitch);
         let bank = f64::from(ride.pilot.bank);
-        let lean = 0.494 * duck + 0.035 * climb;
+        let start = ramp(0.72, 0.917, t) * ride.ignition.reach;
+        let lean = 0.494 * duck + 0.035 * climb + start * 0.105;
         blend(self.hips, Q::IDENTITY, turning)?;
         for id in self.spine {
             blend(
@@ -368,7 +369,8 @@ impl Travel {
         blend(self.neck, Q::from_rotation_x(-0.28 * duck), turning)?;
         blend(
             self.head,
-            Q::from_rotation_x(0.22 * pitch) * Q::from_rotation_y(-0.24 * bank),
+            Q::from_rotation_x(0.22 * pitch + 0.26 * start)
+                * Q::from_rotation_y(-0.24 * bank + 0.28 * start),
             turning,
         )?;
         let heli = ride.kind() == Kind::Helicopter;
@@ -402,6 +404,12 @@ impl Travel {
                             )
                             - pivot)
             };
+            // Lift the inboard hand clear of the yoke or collective
+            // before turning the starter on the lower centre panel.
+            let key = if s > 0. { start } else { 0. };
+            let selector = crate::aviation::pivot(ride.kind(), Part::Starter);
+            let panel =
+                panel.lerp(selector, key) + V::new(-0.045, 0.115, -0.056) * (4. * key * (1. - key));
             let hand = local.inverse() * (path.hand(s, panel) - at);
             let desired = V::new(-hand.z, hand.y, hand.x) / stature;
             // Aim the palm along the grip and twist until the index finger
@@ -413,8 +421,9 @@ impl Travel {
             } else {
                 V::new(-s * 0.48, 0.18, 0.86)
             };
-            let direction = palm.normalize();
-            let thumb = if power { V::Z } else { V::Y };
+            let direction = palm.lerp(V::new(0.25, -0.25, 0.94), key).normalize();
+            let upright = if power { V::Z } else { V::Y };
+            let thumb = upright.lerp(Q::from_rotation_z(ride.ignition.angle) * V::Y, key);
             let aim = Q::from_rotation_arc(side.knuckle.normalize(), direction);
             let across = aim * side.edge;
             let roll = (direction.dot(across.cross(thumb)))

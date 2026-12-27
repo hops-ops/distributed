@@ -3,47 +3,77 @@
 //! towards the horizon. Scatter is a compact GPU instance table.
 use super::*;
 use game_sim::mobpit::airfield::islands::*;
+mod headlands;
 
-// Keep the pitch and bounds in sync with the chart address in chart.wgsl.
-const N: i32 = COAST;
-pub const CHART_SAMPLES: usize = (2 * N + 1) as usize * (2 * N + 1) as usize;
+// 760 cells per axis. One 9 by 9 vertex grid supplies every dry patch,
+// with a one-post overlap at the edge for a watertight triangle seam.
+const SIDE: usize = 2 * COAST as usize + 1;
+const TILE: usize = 8;
+pub const PATCHES: usize = ((SIDE - 1) / TILE).pow(2);
+pub const CHART_SAMPLES: usize = SIDE * SIDE;
+const _: () = assert!((SIDE - 1).is_multiple_of(TILE));
 
-pub fn coast(seed: u32) -> Surface {
-    let axis = |i: i32| axis(i - N);
-    let side = (N * 2 + 1) as u32;
-    let mut heights = Vec::with_capacity((side * side) as usize);
-    for y in 0..=2 * N {
-        for x in 0..=2 * N {
-            heights.push(post(seed, axis(x), axis(y)));
+/// The only CPU samples are collision data the pilot can interact with.
+/// WebGPU expands the shared grid, generates normals and horizon lighting,
+/// and populates the grass, canopy shadows and visible tree geometry.
+pub struct Survey {
+    pub posts: Vec<f32>,
+    pub patches: Vec<u32>,
+    pub trees: Vec<[f32; 4]>,
+}
+
+pub fn survey(seed: u32) -> Survey {
+    let metres = |i: usize| axis(i as i32 - COAST);
+    let mut posts = Vec::with_capacity(CHART_SAMPLES);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            posts.push(post(seed, metres(x), metres(y)));
         }
     }
-    let h = |x: i32, y: i32| {
-        heights[(y.clamp(0, N * 2) as u32 * side + x.clamp(0, N * 2) as u32) as usize]
+    let mut patches = Vec::with_capacity(PATCHES);
+    let mut trees = Vec::new();
+    // Within the grove both the 6 m and 18 m charts have patch
+    // boundaries on whole 8 m planting cells. Each cell belongs to
+    // exactly one patch. No scatter work on the open sea.
+    let edge = |i: usize| {
+        let radius = GROVE_RADIUS as f32;
+        let slot = (metres(i) / GROVE).clamp(-radius, radius);
+        debug_assert_eq!(slot.fract(), 0.);
+        slot as i32
     };
+    for y in (0..SIDE - 1).step_by(TILE) {
+        for x in (0..SIDE - 1).step_by(TILE) {
+            let dry = (y..=y + TILE).any(|row| {
+                let start = row * SIDE + x;
+                posts[start..=start + TILE].iter().any(|&h| h >= SEA)
+            });
+            if !dry {
+                continue;
+            }
+            patches.push(x as u32 | (y as u32) << 16);
+            for j in edge(y)..edge(y + TILE) {
+                for i in edge(x)..edge(x + TILE) {
+                    if let Some([a, b, h, r]) = pine(seed, i, j) {
+                        trees.push([a, h, -b, r]);
+                    }
+                }
+            }
+        }
+    }
+    Survey {
+        posts,
+        patches,
+        trees,
+    }
+}
+
+pub fn patch() -> Surface {
     let mut m = Surface::default();
-    for y in 0..=2 * N {
-        for x in 0..=2 * N {
-            let dx = (h(x + 1, y) - h(x - 1, y)) / (axis(x + 1) - axis(x - 1));
-            let dy = (h(x, y + 1) - h(x, y - 1)) / (axis(y + 1) - axis(y - 1));
-            let height = h(x, y);
-            let shade =
-                (h(x - 2, y + 2) - height).max(0.) + (h(x - 4, y + 4) - height - 6.).max(0.) * 0.5;
-            let id = m.point(
-                v(axis(x) as f64, height as f64, -axis(y) as f64),
-                v(-f64::from(dx), 1., f64::from(dy)),
-                PAINT,
-                [height, shade],
-            );
-            // The ocean is a single independent sheet intersecting the
-            // land. Avoid submitting submerged triangles to the rasterizer.
-            if x > 0
-                && y > 0
-                && height
-                    .max(h(x - 1, y))
-                    .max(h(x, y - 1))
-                    .max(h(x - 1, y - 1))
-                    >= SEA
-            {
+    let side = TILE as u32 + 1;
+    for y in 0..=TILE {
+        for x in 0..=TILE {
+            let id = m.point(v(x as f64, 0., y as f64), V::Y, PAINT, [0., 0.]);
+            if x > 0 && y > 0 {
                 m.indices
                     .extend([id - side - 1, id - side, id - 1, id - 1, id - side, id]);
             }
@@ -65,18 +95,6 @@ pub fn water() -> Surface {
         Paint(0x244853, 35.),
     );
     sea
-}
-
-pub fn trees(seed: u32) -> Vec<[f32; 4]> {
-    let mut trees = Vec::new();
-    for i in -GROVE_RADIUS..GROVE_RADIUS {
-        for j in -GROVE_RADIUS..GROVE_RADIUS {
-            if let Some([x, y, h, r]) = pine(seed, i, j) {
-                trees.push([x, h, -y, r]);
-            }
-        }
-    }
-    trees
 }
 
 /// A clump of overlapping ribbons. The tip bends away from the root,
@@ -129,10 +147,26 @@ pub fn fir() -> Surface {
         let right = v(c, 0., s) * 0.238;
         m.panel([-right, right, right + V::Y, V::Y - right], PAINT);
     }
+    // Crossed boughs disappear at the nadir. Close the crown with a
+    // sloping whorl so overflying pilots see its top and sunward side.
+    let crown = Paint(0x58664a, 2.);
+    let peak = m.point(V::Y * 0.898, V::Y, crown, [0., 0.]);
+    for i in 0..6 {
+        let (s, c) = (TAU * i as f64 / 6.).sin_cos();
+        let edge = v(c, 0., s);
+        m.point(
+            edge * 0.247 + V::Y * 0.31,
+            edge + V::Y,
+            crown,
+            [c as f32, s as f32],
+        );
+        m.indices
+            .extend([peak, peak + 1 + (i + 1) % 6, peak + 1 + i]);
+    }
     m
 }
 
-pub fn airport() -> Surface {
+pub fn airport() -> (Surface, Surface) {
     let mut m = Surface::default();
     let siding = Paint(0xb8bdb4, 30.);
     let roof = Paint(0x34424b, 30.);
@@ -437,15 +471,8 @@ pub fn airport() -> Surface {
             );
         }
     }
-    for i in -4..=4 {
-        lamp(&mut m, v(432.5, 0., 1.78 * i as f64), RED);
-    }
-    // Hilltop radio station behind a second helicopter pad.
-    let top = v(RIDGE[0] as f64, RIDGE[2] as f64, -RIDGE[1] as f64);
-    mast(&mut m, top + v(10., 0., -8.), 26.);
-    m.block(top + v(-8., 1.46, -10.), v(6., 2.92, 3.2), siding);
-    m.block(top + v(-8., 3., -10.), v(6.4, 0.19, 3.5), STRIPE);
-    cape(&mut m);
+    let guidance = lights::approaches(&mut m);
+    headlands::build(&mut m);
     // Wind cone and fabric ribs. Its free end waves in the vertex shader.
     let foot = v(48., 0., -14.);
     m.cylinder(foot, foot + V::Y * 7.1, 0.075, 12, ALLOY);
@@ -465,7 +492,7 @@ pub fn airport() -> Surface {
         );
     }
     m.oval(foot + V::Y * 7.21, V::splat(0.106), 10, BEACON);
-    m
+    (m, guidance)
 }
 
 fn lamp(m: &mut Surface, a: V, paint: Paint) {
@@ -493,7 +520,7 @@ fn tower(m: &mut Surface, base: V) {
         (10.76, 3.64, PAINT),
         (14., 4.19, INK),
         (14.31, 4.28, STRIPE),
-        (14.62, 3140. / 1000., DARK),
+        (14.62, 3.15, DARK),
     ] {
         m.cylinder(base + y * h, base + y * (h + 0.33), r, 12, paint);
     }
@@ -550,113 +577,4 @@ fn mast(m: &mut Surface, at: V, height: f64) {
         }
     }
     m.oval(at + V::Y * height, V::splat(0.186), 10, BEACON);
-}
-
-fn cape(m: &mut Surface) {
-    let pad = v(
-        LIGHTHOUSE[0] as f64,
-        LIGHTHOUSE[2] as f64,
-        -LIGHTHOUSE[1] as f64,
-    );
-    let base = pad + v(-12., 0., -9.);
-    let y = V::Y;
-    for (i, [lo, hi]) in [
-        [-0.14, 1.],
-        [1., 6.],
-        [6., 9.5],
-        [9.5, 13.],
-        [13., 16.5],
-        [16.5, 18.],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let paint = match i {
-            0 => DARK,
-            2 | 4 => STRIPE,
-            _ => Paint(0xdcd8bf, 31.),
-        };
-        m.lathe(
-            base,
-            y,
-            &[[lo, 3.02 - lo * 0.065], [hi, 3.02 - hi * 0.065]],
-            28,
-            paint,
-        );
-        if i > 0 {
-            m.block(
-                base + v(0., (lo + hi) * 0.5, 3.08 - 0.065 * (lo + hi) * 0.5),
-                v(0.48, 1.06, 0.19),
-                INK,
-            );
-        }
-    }
-    for (height, radius) in [(18., 2.92), (18.41, 2.46), (21.87, 2.37)] {
-        m.cylinder(
-            base + y * height,
-            base + y * (height + 0.34),
-            radius,
-            24,
-            INK,
-        );
-    }
-    m.cylinder(
-        base + y * 18.56,
-        base + y * 21.89,
-        1.88,
-        20,
-        Paint(0xffedab, 15.),
-    );
-    let rail = |i: i32| {
-        let (s, c) = (TAU * i as f64 / 20.).sin_cos();
-        v(s, 0., c)
-    };
-    for i in 0..20 {
-        let r = rail(i);
-        m.pipe(
-            base + r * 1.93 + y * 18.64,
-            base + r * 1.93 + y * 21.94,
-            0.066,
-            DARK,
-        );
-        m.pipe(
-            base + r * 2.8 + y * 18.26,
-            base + r * 2.8 + y * 19.39,
-            0.044,
-            ALLOY,
-        );
-        for h in [18.87, 19.39] {
-            m.pipe(
-                base + r * 2.8 + y * h,
-                base + rail(i + 1) * 2.8 + y * h,
-                0.032,
-                ALLOY,
-            );
-        }
-    }
-    m.lathe(
-        base,
-        y,
-        &[[22.18, 2.37], [23.6, 0.18], [24.1, 0.091]],
-        24,
-        STRIPE,
-    );
-    m.oval(base + y * 24.14, V::splat(0.16), 12, BEACON);
-    let home = pad + v(8., 0., -12.);
-    m.block(home + y * 1.6, v(10., 3.21, 7.2), Paint(0xe8dbc0, 31.));
-    for sign in [-1., 1.] {
-        m.oriented(
-            home + v(0., 3.84, sign * 1.84),
-            [V::X * 10.61, y * 0.17, v(0., -1.41, sign * 4.04)],
-            STRIPE,
-        );
-        for x in [-3., 0., 3.] {
-            m.block(home + v(x, 1.61, sign * 3.59), v(1.42, 1.23, 0.12), KEEL);
-        }
-    }
-    for i in -3..4 {
-        for s in [-1., 1.] {
-            lamp(m, pad + v(6.83 * s, 0., i as f64 * 2.), GREEN);
-        }
-    }
 }

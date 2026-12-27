@@ -2,6 +2,7 @@ import { HabitatSound } from '../habitat-sound.ts';
 import type { Instruments } from './state.ts';
 import { padPressed } from '../../shared/input.ts';
 import { approachHint, course, hoverCue, nextDestination, waypoints, type Course } from './navigation.ts';
+import { flightFeedback } from './feedback.ts';
 import './flight.css';
 
 const typeName = (slot: number) => slot % 2 ? 'K-61' : 'NX 42';
@@ -13,7 +14,7 @@ const put = (e: HTMLElement, value: string) => {
 };
 type Project = (x: number, y: number, up: number) => Float64Array;
 
-function guidance(s: Instruments, pad: boolean, route: Course | undefined): [string, string] {
+function guidance(s: Instruments, pad: boolean, route: Course | undefined, hasFlown: boolean): [string, string] {
 	const use = pad ? 'Y' : 'F';
 	const lift = pad ? 'RT' : 'Space';
 	const lower = pad ? 'LT' : 'Shift';
@@ -25,6 +26,10 @@ function guidance(s: Instruments, pad: boolean, route: Course | undefined): [str
 		return [pad ? 'L' : 'WASD', 'Walk to a pilot door'];
 	}
 	if (s.phase === 1) return ['', 'Boarding'];
+	if (!s.air && s.speed < .42 && s.door < 0 && (s.phase === 2 || s.phase === 3)) {
+		if (s.phase === 2) return [pad ? 'X' : 'R', 'Door blocked   ·   Start to reposition'];
+		return [heli ? lift : pad ? 'L ↑' : 'W', heli ? 'Door blocked   ·   Lift to level ground' : 'Door blocked   ·   Taxi clear'];
+	}
 	if (s.phase === 2) return [pad ? 'X' : 'R', heli ? 'Start turbine' : 'Start engine'];
 	if (s.phase === 4) return ['', 'Shutting down'];
 	if (s.phase === 5) return ['', 'Climbing out'];
@@ -44,7 +49,7 @@ function guidance(s: Instruments, pad: boolean, route: Course | undefined): [str
 		if (s.height < 5 && s.climb <= 0 && heli) return [lower, 'Lower onto the skids'];
 		return ['', ''];
 	}
-	if (s.ticks > 0) return [use, 'Hold to shut down and exit'];
+	if (s.ticks > 0 || (hasFlown && s.speed < .42)) return [use, 'Hold to shut down and exit'];
 	if (heli) return [lift, 'Raise collective to lift off'];
 	if (s.speed >= .42 && s.power < .18) return ['B', 'Brake to a stop'];
 	if (s.speed >= 17) return [lift, 'Rotate   ·   Ease the nose up'];
@@ -67,7 +72,7 @@ function bindings(s: Instruments, pad: boolean): string[][] {
 		...heli || s.air ? [] : [keys('B', 'B', 'Brake')],
 		view
 	];
-	if (!s.air && s.speed < .42) list.push(keys('F', 'Y', 'Hold to exit'));
+	if (!s.air && s.speed < .42 && s.door >= 0) list.push(keys('F', 'Y', 'Hold to exit'));
 	return list;
 }
 
@@ -216,11 +221,13 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 		if (!(mark % 15)) tick.textContent = ({ 0: 'N', 90: 'E', 180: 'S', 270: 'W' } as Record<number, string>)[direction] ?? digits(direction);
 		tape.append(tick);
 	}
+	const feedback = flightFeedback();
 	let listing = '';
 	let show = true;
 	let next = 0;
 	let selected = false;
 	let lastSlot = 0;
+	let hasFlown = false;
 	let padNext = false;
 	const toggle = () => {
 		show = !show;
@@ -263,19 +270,22 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 				next = heli ? 2 : 3;
 				selected = false;
 			}
+			// Keep the landing prompt when the overlay is toggled during a flight.
+			hasFlown = s.phase === 3 && (s.air || hasFlown);
 			const up = padPressed(12);
 			if (up && !padNext) cycle();
 			padNext = up;
+			feedback(s, pad && !root.hidden);
 			if (!show) return;
 			const route = flying && (selected || s.air) ? course(s, next) : undefined;
-			const [key, text] = guidance(s, pad, route);
+			const [key, text] = guidance(s, pad, route, hasFlown);
 			prompt.hidden = !text;
 			button.hidden = !key;
 			put(button, key);
 			put(hint, text);
 			progress.style.transform = `scaleX(${s.phase === 0 || s.phase === 2 || s.phase === 3 ? Math.min(1, s.ticks / 12) : 0})`;
-			prompt.classList.toggle('ks-alert', s.phase === 6 || s.boundary || text.startsWith('Stall') || text === 'Flare' || text === 'Arrest descent');
-			const keyset = [s.slot, s.phase, s.air, s.speed < .42, pad].join('-');
+			prompt.classList.toggle('ks-alert', s.phase === 6 || s.boundary || text.startsWith('Door blocked') || text.startsWith('Stall') || text === 'Flare' || text === 'Arrest descent');
+			const keyset = [s.slot, s.phase, s.air, s.speed < .42, s.door < 0, pad].join('-');
 			if (listing !== keyset) {
 				listing = keyset;
 				const list = bindings(s, pad);
@@ -333,7 +343,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 					const slot = s.anchors[i], x = s.anchors[i+1], y = s.anchors[i+2], z = s.anchors[i+3];
 					const d = Math.hypot(x - s.x, y - s.y);
 					if (d > 19 && slot !== s.closest || s.anchors[i+4]) continue;
-					const pt = project(x, z + .28, y);
+					const pt = project(x, y, z + .28);
 					const marker = markers[slot - 1];
 					if (!marker || pt.length !== 2 || pt[0] < 65 || pt[0] > canvas.clientWidth - 65) continue;
 					visible.add(slot);

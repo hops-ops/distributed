@@ -71,7 +71,10 @@ function show() {
 	play.href = stop.href;
 	play.replaceChildren(stop.action, arrow);
 	element('steps').replaceChildren(...directions(stop.guide));
-	element('observe').textContent = stop.tips;
+	element('observe').replaceChildren(...directions(stop.tips));
+	const flight = stop.key === 'airfield';
+	element('flight-controls').hidden = !flight;
+	element('world-controls').hidden = flight;
 	const more = element('more');
 	more.replaceChildren();
 	if (stop.extra) {

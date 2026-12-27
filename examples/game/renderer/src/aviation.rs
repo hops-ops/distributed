@@ -12,10 +12,17 @@ mod apron;
 pub mod boarding;
 mod cabin;
 mod fuselage;
+pub mod gear;
 mod helicopter;
+mod lights;
 pub mod mesh;
 mod plane;
 pub mod scenery;
+
+pub(crate) fn ramp(a: f64, b: f64, t: f64) -> f64 {
+    let u = ((t - a) / (b - a)).clamp(0., 1.);
+    u * u * (3. - 2. * u)
+}
 
 fn v(x: f64, y: f64, z: f64) -> V {
     V::new(x, y, z)
@@ -33,6 +40,8 @@ pub enum Part {
     Disc,
     TailDisc,
     MainGear,
+    MainLegs,
+    NoseFork,
     NoseWheel,
     Flaps,
     PortAileron,
@@ -41,6 +50,7 @@ pub enum Part {
     Rudder,
     Stick,
     Collective,
+    Starter,
     Interior,
 }
 
@@ -61,8 +71,8 @@ impl Airframe {
         let mut glass = Surface::default();
         fuselage::skin(kind, &mut frame, &mut hull, &mut glass);
         match kind {
-            Kind::Helicopter => helicopter::build(&mut frame, &mut hull),
-            Kind::Plane => plane::build(&mut frame, &mut hull),
+            Kind::Helicopter => helicopter::build(&mut frame, &mut hull, &mut glass),
+            Kind::Plane => plane::build(&mut frame, &mut hull, &mut glass),
         }
         cabin::fit(kind, &mut frame);
         frame.add(Part::Hull, hull);
@@ -105,11 +115,13 @@ pub fn pivot(kind: Kind, part: Part) -> V {
         (Kind::Plane, Part::Rotor | Part::Disc) => v(2.49, 1.33, 0.),
         (_, Part::Elevator) => v(-4.31, 1.42, 0.),
         (_, Part::Rudder) => v(-4.53, 1.42, 0.),
-        (_, Part::MainGear) => v(-0.53, 0.328, 0.),
-        (_, Part::NoseWheel) => v(1.72, 0.259, 0.),
+        (_, Part::MainGear) => v(gear::MAIN[0], gear::MAIN[1], 0.),
+        (_, Part::MainLegs) => v(0., gear::MOUNT, 0.),
+        (_, Part::NoseWheel | Part::NoseFork) => v(gear::NOSE[0], gear::NOSE[1], 0.),
         (_, Part::Flaps) => v(-0.55, 2.255, 0.),
         (_, Part::PortAileron | Part::StarboardAileron) => v(-0.55, 2.285, 0.),
         (Kind::Helicopter, Part::Collective) => seat(kind) + v(-0.16, -0.204, -0.305),
+        (_, Part::Starter) => cabin::starter(kind),
         (_, Part::Stick) => seat(kind) + v(0.41, -0.35, 0.),
         _ => V::ZERO,
     }
@@ -213,6 +225,7 @@ mod tests {
                 Part::Door,
                 Part::DoorGlass,
                 Part::Interior,
+                Part::Starter,
                 Part::Glass,
                 Part::Hull,
                 Part::Rotor,
@@ -225,6 +238,8 @@ mod tests {
                 Kind::Plane => &[
                     Part::NoseWheel,
                     Part::MainGear,
+                    Part::MainLegs,
+                    Part::NoseFork,
                     Part::Flaps,
                     Part::PortAileron,
                     Part::StarboardAileron,
@@ -270,14 +285,41 @@ mod tests {
 
     #[test]
     fn island_mesh_and_airport_fit_the_gpu_batches() {
-        let coast = scenery::coast(DEFAULT_SEED);
-        validate(&coast);
-        assert_eq!(coast.coords.len(), scenery::CHART_SAMPLES * 2);
+        let tile = scenery::patch();
+        validate(&tile);
+        assert_eq!(tile.points.len() / 3, 81);
+        assert_eq!(tile.indices.len(), 8 * 8 * 6);
         validate(&scenery::water());
         validate(&scenery::tuft());
-        validate(&scenery::airport());
+        let (airport, approach) = scenery::airport();
+        validate(&airport);
+        validate(&approach);
+        // Four slope lights and nine inset threshold lights on each end.
+        assert_eq!(approach.indices.len(), 6 * (4 + 9) * 6);
         validate(&scenery::fir());
-        assert!(scenery::trees(DEFAULT_SEED).len() > 1200);
-        assert!(coast.indices.len() < 2_000_000);
+    }
+
+    #[test]
+    fn dry_tiles_cover_the_entire_collision_forest_without_duplicates() {
+        use game_sim::mobpit::airfield::islands::*;
+        let mut data = scenery::survey(DEFAULT_SEED);
+        assert_eq!(data.posts.len(), scenery::CHART_SAMPLES);
+        assert!((1..scenery::PATCHES).contains(&data.patches.len()));
+        assert!(data.trees.len() > 1200);
+        let mut all = Vec::new();
+        for i in -GROVE_RADIUS..GROVE_RADIUS {
+            for j in -GROVE_RADIUS..GROVE_RADIUS {
+                if let Some([x, y, h, r]) = pine(DEFAULT_SEED, i, j) {
+                    all.push([x, h, -y, r]);
+                }
+            }
+        }
+        let order = |tree: &[f32; 4]| tree.map(f32::to_bits);
+        all.sort_unstable_by_key(order);
+        data.trees.sort_unstable_by_key(order);
+        assert_eq!(all.len(), data.trees.len());
+        for (expected, actual) in all.into_iter().zip(data.trees) {
+            assert_eq!(expected, actual);
+        }
     }
 }

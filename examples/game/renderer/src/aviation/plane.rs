@@ -2,7 +2,7 @@
 //! bracing, split flaps and a tricycle undercarriage.
 use super::*;
 
-pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
+pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) {
     let kind = Kind::Plane;
     let root = v(0., 2.24, 0.);
     let aero = |reach: f64| {
@@ -27,6 +27,8 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
     );
     let mut flaps = Surface::default();
     let mut main_gear = Surface::default();
+    let mut legs = Surface::default();
+    let mut fork = Surface::default();
     for side in [-1., 1.] {
         let strip = |mesh: &mut Surface, a: f64, b: f64, paint: Paint| {
             let section = |r| {
@@ -75,18 +77,24 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
         );
         let lens = v(0.476, 2.387, 5.497 * side);
         m.oval(lens, v(0.145, 0.052, 0.042), 16, DARK);
-        m.oval(
-            lens + v(0.041, 0.003, 0.016 * side),
-            v(0.09, 0.036, 0.042),
-            18,
-            if side > 0. { GREEN } else { RED },
-        );
+        let marker = lens + v(0.041, 0.003, 0.016 * side);
+        let color = if side > 0. { GREEN } else { RED };
+        m.oval(marker, v(0.09, 0.036, 0.042), 18, color);
+        lights::halo(glass, marker, color);
         m.oval(
             lens + v(-0.079, 0., 0.026 * side),
             v(0.036, 0.024, 0.025),
             12,
             WHITE,
         );
+        // Wing landing lights. The shader projects a pool along this
+        // axis using the aircraft's pitch and bank.
+        let aim = v(1., -0.154, 0.).normalize();
+        let lamp = v(1.055, 2.301, side * 2.37);
+        m.oval(lamp - aim * 0.089, v(0.098, 0.085, 0.135), 16, DARK);
+        m.cylinder(lamp - aim * 0.033, lamp, 0.073, 20, ALLOY);
+        m.disc(lamp + aim * 0.002, aim, 0.059, 20, WHITE);
+        lights::halo(glass, lamp, WHITE);
         // Tiedown ring, pitot probe and flush fuel cap on the top surface.
         let cap = v(0.38, 2.429, side * 1.158);
         m.cylinder(cap - V::Y * 0.035, cap, 0.063, 20, DARK);
@@ -195,8 +203,8 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
             );
         }
         let front = v(-0.48, 0.78, side * 0.36);
-        let main = v(-0.53, 0.328, side * 1.139);
-        m.oriented(
+        let main = pivot(kind, Part::MainGear) + V::Z * side * gear::TRACK;
+        legs.oriented(
             (front + main) * 0.5,
             [
                 V::X * 0.166,
@@ -205,14 +213,14 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
             ],
             KEEL,
         );
-        m.pipe(v(-0.04, 0.904, 0.51 * side), main, 0.046, ALLOY);
+        legs.pipe(v(-0.04, 0.904, 0.51 * side), main, 0.046, ALLOY);
         wheel(&mut main_gear, main, 0.322);
     }
     // Oleo nose strut, torque links and fork.
-    m.cylinder(v(1.78, 0.389, 0.), v(1.737, 0.928, 0.), 0.053, 14, ALLOY);
+    fork.cylinder(v(1.78, 0.389, 0.), v(1.737, 0.884, 0.), 0.053, 14, ALLOY);
     m.cylinder(v(1.76, 0.597, 0.), v(1.74, 0.991, 0.), 0.082, 14, PAINT);
     for side in [-1., 1.] {
-        m.pipe(
+        fork.pipe(
             v(1.78, 0.557, 0.),
             v(1.72, 0.254, side * 0.104),
             0.034,
@@ -221,6 +229,8 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
     }
     let mut nose = Surface::default();
     wheel(&mut nose, pivot(kind, Part::NoseWheel), 0.255);
+    frame.add(Part::NoseFork, fork);
+    frame.add(Part::MainLegs, legs);
     frame.add(Part::NoseWheel, nose);
     frame.add(Part::MainGear, main_gear);
     frame.add(Part::Flaps, flaps);
@@ -276,7 +286,9 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
         PAINT,
     );
     frame.add(Part::Rudder, rudder);
-    m.oval(v(-4.35, 2.872, 0.), v(0.084, 0.045, 0.051), 12, BEACON);
+    let beacon = v(-4.35, 2.872, 0.);
+    m.oval(beacon, v(0.084, 0.045, 0.051), 12, BEACON);
+    lights::halo(glass, beacon, BEACON);
     m.pipe(v(-1.42, 1.942, 0.), v(-1.62, 2.547, 0.), 0.015, SEAL);
     let center = pivot(kind, Part::Rotor);
     m.lathe(

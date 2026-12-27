@@ -117,21 +117,35 @@ impl Rig {
                 V::ZERO
             };
             self.acceleration = self.acceleration.lerp(acceleration, 1. - (-dt * 4.5).exp());
-            let board_at = craft.at + ride.rotation * V::new(0.18, 1.21, 0.79);
+            let board_at = craft.at + ride.rotation * V::new(0.18, 1.146, 0.79);
             // Stay aft of the helicopter door, and ahead of the plane's
             // starboard wing strut so the step, rail and pilot stay in view.
             let offset = if rotor { -2.55 } else { 0.41 };
-            let board_eye = craft.at + ride.rotation * V::new(offset, 1.92, 4.35);
+            let board_eye = craft.at + ride.rotation * V::new(offset, 1.92, 4.48);
             let board_pitch = if rotor { 0.17 } else { 0.105 };
-            if v.first && t >= 0.978 {
-                cockpit = true;
-                fov = 83.;
-                let look = v.look - base.look;
-                let pitch = v.tilt - base.tilt - 0.203;
+            if v.first {
+                cockpit = t > 0.54;
+                let (head, gaze, down) = ride.path().view();
+                let seated = ramp(0.79, 1., t);
+                fov = if rotor { 83. } else { 85. };
+                // Follow the pilot's glance at the starter. Free look is
+                // additive and motion reduction keeps the usual eyeline.
+                let start = if v.reduced {
+                    0.
+                } else {
+                    ride.ignition.reach * ramp(0.837, 0.993, t)
+                };
+                let look = gaze + (v.look - base.look) * seated + start * 0.316;
+                // Lift and lean forward a little over the glare shield
+                // when lining up the runway. Keep the pedals and map in
+                // reach of look-down without cropping the sky at cruise.
+                let scan = if rotor { 0. } else { ramp(9., 25., speed) };
+                let pitch = down + (v.tilt - base.tilt) * seated - 0.017 * scan - 0.359 * start;
                 let inertia = self.acceleration * (-0.046 / (17. + self.acceleration.length()));
-                let neck = Q::from_rotation_y(look) * V::X * 0.061 - V::X * 0.061;
-                let eye = craft.at
-                    + ride.rotation * (aviation::eye(ride.kind()) + neck + inertia + V::Y * sway);
+                let neck = (Q::from_rotation_y(look) * V::X - V::X) * (0.061 * seated)
+                    + V::new(0.071, 0.062, 0.) * scan
+                    + V::new(0.036, -0.019, -0.025) * start;
+                let eye = craft.at + ride.rotation * (head + neck + inertia + V::Y * sway);
                 let lean = if v.reduced {
                     0.
                 } else {
@@ -192,7 +206,7 @@ impl Rig {
             let eye = orbit(focus, FRAC_PI_2 + v.orbit, v.pitch, v.distance);
             (eye, toward(eye, focus))
         };
-        if !cockpit && (!v.first || own.is_some()) {
+        if !v.first {
             let open = boom::fraction(seed, target, eye, fleet, own);
             let previous = self.extension.unwrap_or(open);
             let extend = (open - previous) * (-dt * 6.8).exp();
@@ -221,7 +235,7 @@ impl Rig {
         let id = gpu.camera_node();
         let node = gpu.scene_mut().get_mut(id).map_err(error)?;
         if let NodeKind::Camera(Camera::Perspective(c)) = &mut node.kind {
-            c.near = if cockpit {
+            c.near = if v.first && craft.is_some() {
                 0.042
             } else if v.first {
                 0.070

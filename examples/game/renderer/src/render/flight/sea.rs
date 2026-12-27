@@ -62,7 +62,8 @@ impl TreeShade {
         let storage =
             GpuBuffer::zeroed(renderer, Self::BYTES, BufferAccess::ReadWrite).map_err(error)?;
         let count = GpuBuffer::zeroed(renderer, 16, BufferAccess::Uniform).map_err(error)?;
-        let address = include_str!("chart.wgsl").replace("@group(1)", "@group(0)");
+        let address = concat!(include_str!("grid.wgsl"), include_str!("chart.wgsl"))
+            .replace("@group(1)", "@group(0)");
         let source = format!("{address}\n{}", include_str!("canopy.wgsl"));
         let kernel = ComputeKernel::new(renderer, &source, &[&count, chart, forest, &storage])
             .await
@@ -78,9 +79,11 @@ impl TreeShade {
     pub fn bake(&mut self, gpu: &GpuApp, count: u32) -> Result<(), String> {
         let renderer = gpu.renderer();
         if self.populated {
-            self.atlas
-                .write(renderer, 0, &vec![0; Self::BYTES as usize])
-                .map_err(error)?;
+            // Reset all 16 MiB where they already live, before stamping
+            // the new trees. A new field never needs a CPU copy of this atlas.
+            let mut encoder = renderer.device.create_command_encoder(&Default::default());
+            encoder.clear_buffer(&self.atlas.buffer, 0, None);
+            renderer.queue.submit([encoder.finish()]);
         }
         self.populated = true;
         if count == 0 {

@@ -85,6 +85,24 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		await walkTo(page, 'x', -8.77, true);
 		await walkTo(page, 'y', -1.74, true);
 		await page.locator('.ks-prompt').getByText(/Hold to board.*K-61/).waitFor();
+		// A seat transfer changes coordinate frames. The aircraft stays
+		// parked while the body crosses the door, even on the first frame.
+		await page.evaluate(() => {
+			let previous = 0;
+			window.steps = [];
+			function check() {
+				const c = window.mobpit.client;
+				const p = c.predicted();
+				const drawn = c.render().find(e => e.predicted)?.fields;
+				const slot = p?.motor & 15;
+				if (drawn && p && slot !== previous) {
+					window.steps.push(Math.hypot(drawn.x - p.x, drawn.y - p.y));
+					previous = slot;
+				}
+				if (window.steps.length < 2) requestAnimationFrame(check);
+			}
+			check();
+		});
 		await stick(page, 0, 0, 3);
 		await phase(page, 0x11);
 		await peer.page.waitForFunction(kind => {
@@ -106,11 +124,14 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		await page.waitForFunction(() => window.mobpit.renderer.view() === 'first');
 		await stick(page, 0, 0, 6);
 		await page.waitForFunction(() => window.mobpit.client.predicted().air === 0);
+		await page.locator('.ks-prompt').filter({ hasText: /Y\s*Hold to shut down and exit/ }).waitFor();
 		await stick(page, 0, 0, 3);
 		await phase(page, 0x41);
 		await stick(page);
 		await phase(page, 0x51);
 		await phase(page, 0);
+		await page.waitForFunction(() => window.steps.length === 2);
+		assert.ok(await page.evaluate(() => window.steps.every(d => d < .05)), 'no cross-door correction');
 		await peer.page.waitForFunction(kind => window.mobpit.client.render().filter(e => e.kind === kind).length === 4, KIND.aircraft);
 
 		// Hand over the same parked tail number. The original pilot,
@@ -156,6 +177,7 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 			return s.air === 0 && s.vx < .15;
 		})));
 		await phase(plane, 0x32);
+		await plane.locator('.ks-prompt').filter({ hasText: /F\s*Hold to shut down and exit/ }).waitFor();
 		const stop = await plane.evaluate(() => window.mobpit.client.predicted().x);
 		assert.ok(stop > 60 && stop < 432, 'plane stopped on the strip');
 		await hold(plane, 'f', () => phase(plane, 0x42));

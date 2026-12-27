@@ -32,6 +32,14 @@ struct Motor {
     grounded: bool,
     impact: f32,
     latch: f32,
+    progress: f32,
+    step: f32,
+    clank: f32,
+    descent: f32,
+    tire: f32,
+    scrub: f32,
+    cushion: f32,
+    wash: f32,
     // Shaft, torque, proximity, pan, Doppler and rolling noise.
     aim: [f32; 6],
 }
@@ -48,6 +56,21 @@ impl Motor {
         let grounded = values[7] > 0.;
         let speed = bounded(values[8], 0., 78.);
         let focus = values[9] > 0.;
+        let progress = bounded(values[10], 0., 1.);
+        let clearance = bounded(values[11], 0., 400.);
+        let descent = bounded(-values[12], 0., 30.);
+        // Tread contact comes from the same two foot plants as the IK
+        // path. Crossing an interval once also works on a slow frame.
+        if phase == self.phase && (phase == 1 || phase == 5) {
+            for mark in [0.409, 0.55] {
+                if (self.progress < mark) != (progress < mark) {
+                    self.step = 1.;
+                    self.clank = 0.;
+                }
+            }
+        }
+        self.progress = progress;
+        self.cushion = (1. - clearance / 12.).max(0.) * (0.47 + 0.53 * load);
         let volume = if focus {
             1.
         } else {
@@ -56,9 +79,11 @@ impl Motor {
         let doppler = if focus { 1. } else { 343. / (343. + radial) };
         if self.phase != phase && phase == 6 {
             self.impact = 1.;
-        } else if !self.grounded && grounded && phase == 3 {
-            self.impact = 0.29;
+        } else if !self.grounded && grounded && phase == 3 && self.phase == 3 {
+            self.impact = (0.21 + 0.061 * self.descent).min(0.62);
+            self.tire = (speed / 35.).min(1.);
         }
+        self.descent = descent;
         if (self.door < 0.10 && door >= 0.10)
             || (self.door > 0.04 && door <= 0.04)
             || (self.phase == 2 && phase == 3)
@@ -86,8 +111,21 @@ impl Motor {
         let load = approach(&mut self.torque, power, dt * 23.);
         let gain = approach(&mut self.volume, volume, dt * 22.);
         let pan = approach(&mut self.balance, pan, dt * 20.);
-        if gain < 0.001
-            || (speed < 0.001 && self.impact < 0.0001 && self.latch < 0.0001 && wheel == 0.)
+        // Discard distant contacts while inaudible. Keep new local
+        // transients during the initial gain ramp.
+        if gain < 0.001 && volume < 0.001 {
+            self.impact = 0.;
+            self.latch = 0.;
+            self.step = 0.;
+            self.tire = 0.;
+            return [0.; 2];
+        }
+        if speed < 0.001
+            && self.impact < 0.0001
+            && self.latch < 0.0001
+            && self.step < 0.0001
+            && self.tire < 0.0001
+            && wheel == 0.
         {
             return [0.; 2];
         }
@@ -114,7 +152,11 @@ impl Motor {
                 + 0.017 * (angle * 51.).sin();
             let blade =
                 thump * (0.36 + 0.77 * speed) + tail + (rumble - breath) * (0.73 + 1.7 * chop);
-            blade + hot + 0.029 * (random - fan) + fan * (0.135 + 0.109 * load)
+            // Air reflected from the deck strengthens the low pulses
+            // in hover, then rolls off as the helicopter climbs.
+            let ground = approach(&mut self.wash, self.cushion, dt * 7.6);
+            let reflected = ground * (rumble - breath) * (0.83 + 1.54 * chop);
+            blade + reflected + hot + 0.029 * (random - fan) + fan * (0.135 + 0.109 * load)
         } else {
             // A six-cylinder four-stroke fires three times per turn. Amplitude
             // and idle roughness follow manifold load, even before the roll.
@@ -131,12 +173,34 @@ impl Motor {
         let handle = (fan * 0.69 + random * 0.081 + rumble * 1.48) * self.latch;
         self.impact *= 1. - dt * 5.2;
         self.latch *= 1. - dt * 40.;
+        let tread = if self.step > 0.0001 {
+            self.clank = (self.clank + dt * (177. + 25. * self.step)).fract();
+            self.step *= 1. - dt * 19.;
+            let resonance = self.clank * TAU;
+            self.step
+                * (0.092 * resonance.sin()
+                    + 0.061 * (resonance * 3.).sin()
+                    + 1.72 * rumble
+                    + 0.46 * fan
+                    + 0.047 * random)
+        } else {
+            0.
+        };
+        self.tire *= 1. - dt * 11.;
         let wheels = if rotor {
             0.
         } else {
-            wheel * (rumble * 1.28 + fan * 0.11)
+            // Brief rubber scrub as the tire spins up, then the lower
+            // uneven tire note left by seams in the runway pavement.
+            let chirp = if self.tire > 0.0001 {
+                self.scrub = (self.scrub + dt * (420. + self.tire * 709. + fan * 462.)).fract();
+                self.tire * (0.115 * (self.scrub * TAU).sin() + fan * 0.34)
+            } else {
+                0.
+            };
+            chirp + wheel * (rumble * 1.28 + fan * 0.11)
         };
-        let tone = voice * speed.sqrt() * (0.77 + 0.23 * load) + wheels + impact + handle;
+        let tone = voice * speed.sqrt() * (0.77 + 0.23 * load) + wheels + impact + handle + tread;
         let sample = tone * gain;
         [sample * (1. - pan * 0.75), sample * (1. + pan * 0.75)]
     }
@@ -219,6 +283,53 @@ impl Mixer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn feet_and_tires_trigger_once_per_contact_even_with_repeated_snapshots() {
+        let mut engine = Motor::default();
+        let mut v = [0.; layout::ENGINE_WIDTH];
+        v[5] = 1.;
+        engine.update(&v);
+        for progress in [0.48, 0.61] {
+            v[10] = progress;
+            engine.update(&v);
+            assert_eq!(engine.step, 1.);
+            engine.step = 0.;
+            engine.update(&v);
+            assert_eq!(engine.step, 0.);
+        }
+        v[5] = 3.;
+        v[8] = 31.;
+        v[12] = -4.;
+        engine.update(&v);
+        v[7] = 1.;
+        v[12] = 0.;
+        engine.update(&v);
+        assert!(engine.tire > 0.8 && engine.impact > 0.42);
+        engine.impact = 0.;
+        engine.update(&v);
+        assert_eq!(engine.impact, 0.);
+    }
+
+    #[test]
+    fn a_distant_contact_does_not_play_when_the_listener_approaches() {
+        let mut engine = Motor {
+            impact: 1.,
+            latch: 1.,
+            step: 1.,
+            tire: 1.,
+            ..Default::default()
+        };
+        let mut frame = [0.; layout::ENGINE_WIDTH];
+        frame[2] = 1000.;
+        engine.update(&frame);
+        assert_eq!(engine.sample(1. / 48000., false, 0.5), [0.; 2]);
+        frame[2] = 1.;
+        engine.update(&frame);
+        for _ in 0..16 {
+            assert_eq!(engine.sample(1. / 48000., false, 0.5), [0.; 2]);
+        }
+    }
+
     #[test]
     fn running_engines_have_distinct_pulses_stereo_placement_and_cabin_attenuation() {
         fn clip(slot: usize, inside: bool) -> Vec<f32> {

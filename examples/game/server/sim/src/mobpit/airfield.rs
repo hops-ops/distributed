@@ -259,6 +259,24 @@ impl Pilot {
             occupied: true,
         })
     }
+    /// Test the actual step before letting the pilot cut power. The same
+    /// check runs on spin-down and throughout the climb down in case
+    /// a neighbour taxis up to the door.
+    pub fn exit_point(self, seed: u32, s: PitState, stands: &[Stand]) -> Option<[f32; 2]> {
+        if !s.grounded() || speed(s) >= 0.42 {
+            return None;
+        }
+        let [x, y] = self.vehicle(s)?.step();
+        let deck = islands::terrain(seed, x, y);
+        (deck > islands::SEA + 0.08
+            && (deck - s.z).abs() < 0.70
+            && !islands::solid(seed, x, y, deck, 0.45)
+            && !stands
+                .iter()
+                .any(|v| v.slot != self.slot && v.blocks(x, y, deck)))
+        .then_some([x, y])
+    }
+
     pub fn boarding(self) -> f32 {
         match self.phase {
             Phase::Walk => 0.,
@@ -460,8 +478,10 @@ fn advance(
             }
         }
         Phase::Cold | Phase::Running => {
-            let stopped = s.grounded() && speed(*s) < 0.42;
-            p.ticks = if use_door && stopped && s.travel & super::living::USING == 0 {
+            p.ticks = if use_door
+                && s.travel & super::living::USING == 0
+                && p.exit_point(seed, *s, stands).is_some()
+            {
                 p.ticks + 1
             } else {
                 0
@@ -482,22 +502,21 @@ fn advance(
         Phase::Stopping => {
             p.rpm = p.rpm.saturating_sub(5);
             if p.rpm == 0 {
-                let [x, y] = p.vehicle(*s)?.step();
-                let deck = islands::terrain(seed, x, y);
-                if deck <= islands::SEA + 0.08
-                    || (deck - s.z).abs() > 0.7
-                    || islands::solid(seed, x, y, s.z, 0.45)
-                    || stands
-                        .iter()
-                        .any(|v| v.slot != p.slot && v.blocks(x, y, s.z))
-                {
-                    p.phase = Phase::Cold;
-                } else {
+                if let Some([x, y]) = p.exit_point(seed, *s, stands) {
                     p.phase = Phase::Exiting;
                     p.ticks = 0;
                     p.approach = [x - s.x, y - s.y];
+                } else {
+                    p.phase = Phase::Cold;
                 }
             }
+        }
+        Phase::Exiting if p.exit_point(seed, *s, stands).is_none() => {
+            // Retreat along the same path without releasing the aircraft.
+            // One held interaction must not immediately start a second exit.
+            p.phase = Phase::Boarding;
+            p.ticks = BOARD.saturating_sub(p.ticks);
+            s.travel |= super::living::USING;
         }
         Phase::Exiting => {
             p.ticks += 1;

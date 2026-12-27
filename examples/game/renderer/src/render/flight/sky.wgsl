@@ -18,7 +18,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let ray=d.xz/h;
         let eye=u.camera.xz+ray*(790.-u.camera.y);
         let through=ray*20.;
-        let jitter=grain*.496;
+        let jitter=grain*.287;
         let glow=pow(mu,7.1);
         let grazing=pow(mu,59.);
         let scatter=vec3(.38,.489,.627);
@@ -45,6 +45,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     let fade=smoothstep(.063,.286,h);
     var rgb=mix(atm,clouds+see*atm,fade);
+    let crest=max(0.,max(rgb.r,rgb.g)-.862);
+    rgb=rgb/(1.+.41*crest);
     let angle=length(d-SUN);
     let disc=stripe(angle,.011,.0015);
     let corona=.0036/(.0052+angle*angle)+.234*exp(-angle*6.);

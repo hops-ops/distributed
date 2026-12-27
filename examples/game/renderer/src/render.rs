@@ -2975,7 +2975,9 @@ impl Inner {
         self.street_frame(&mut drawn, elapsed_ms)?;
         self.pet_camera = None;
         if let Some(field) = &mut self.airfield {
-            field.sync(&mut drawn, elapsed_ms);
+            if let Some(yaw) = field.sync(&mut drawn, elapsed_ms) {
+                self.face_pilot_door(yaw);
+            }
         }
         self.vessels.clear();
         if let Some(env) = &mut self.environment {
@@ -3432,8 +3434,7 @@ impl Inner {
             );
             // A negative diameter enables an eye cutaway for other actors.
             // In first person a nearby enemy is the target, never an obstacle.
-            if entity.mine && self.first_person && entity.pilot.is_some_and(|s| s.progress >= 0.978)
-            {
+            if entity.mine && self.first_person && entity.pilot.is_some() {
                 // The pilot's own hands and lap remain visible. Only cut the
                 // skin around the eyes in the colour pass, preserving shadows.
                 pose[3][3] = 0.16;
