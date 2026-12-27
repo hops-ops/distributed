@@ -294,30 +294,34 @@ fn openings(dark: &Dark, [lo, hi]: [V3; 2], gable: f32) -> Vec<Opening> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{cottage, Building, Frame};
+    use super::super::{cottage, Building, Frame, Seat};
     use super::*;
 
     fn mean(light: &Daylight) -> f32 {
         light.light.iter().map(|l| l[0]).sum::<f32>() / ALL as f32
     }
 
-    /// The light in the first hall of a building without some of its pieces.
-    fn within(what: Building, gone: impl Fn(&Plan, &Piece) -> bool) -> Daylight {
-        let plan = what.plan(5, Frame::level([0.; 3]));
-        let whole = (0..plan.seats.len() as u16).map(|s| plan.whole(s));
-        let left: Vec<Piece> = whole.filter(|p| !gone(&plan, p)).collect();
+    /// The light in a cottage. `stays` may change the stones of one end, and
+    /// tells which of them are there.
+    fn within(stays: impl Fn(&mut Seat) -> bool) -> Daylight {
+        let mut plan = Building::Cottage.plan(5, Frame::level([0.; 3]));
+        let end = f32::from(cottage::THICK) * super::super::CELL + 0.01;
+        let mut left = Vec::new();
+        for s in 0..plan.seats.len() {
+            let inner = plan.box_of(&plan.seats[s])[1][0] >= end;
+            if inner || stays(&mut plan.seats[s]) {
+                left.push(plan.whole(s as u16));
+            }
+        }
         Daylight::of(&plan, &left, &plan.halls[0], None)
     }
 
     #[test]
     fn light_comes_in_where_a_wall_is_open() {
-        let before = within(Building::Cottage, |_, _| false);
+        let before = within(|_| true);
         // It is a room, not a field and not a cellar.
         assert!((0.01..0.2).contains(&mean(&before)), "{}", mean(&before));
-        let end = f32::from(cottage::THICK) * super::super::CELL;
-        let after = within(Building::Cottage, |plan, p| {
-            plan.box_of(p.seat(plan))[1][0] < end + 0.01
-        });
+        let after = within(|_| false);
         assert!(mean(&after) > 1.5 * mean(&before));
         // Most of it is beside the hole, on what looks that way.
         let row = PLACES[0] * (PLACES[1] / 2 + PLACES[1] * (PLACES[2] / 2));
@@ -328,11 +332,10 @@ mod tests {
 
     #[test]
     fn glass_lets_light_in() {
-        let house = within(Building::House, |_, _| false);
-        assert!((0.01..0.1).contains(&mean(&house)), "{}", mean(&house));
-        let open = within(Building::House, |plan, p| {
-            p.seat(plan).material == Material::Glass
+        let glass = within(|seat| {
+            seat.material = Material::Glass;
+            true
         });
-        assert_eq!(house, open);
+        assert_eq!(glass, within(|_| false));
     }
 }
