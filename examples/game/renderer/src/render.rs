@@ -3360,19 +3360,6 @@ impl Inner {
                         self.follow.z as f32,
                     ];
                     env.caves = caves_around(&room.context);
-                    env.house = self
-                        .rooms
-                        .iter()
-                        .filter_map(|(&(x, y), room)| {
-                            let away = [x - origin.1, origin.2 - y].map(|v| v as f32 * ROOM_SIZE);
-                            room.ruin.as_ref()?.house(away)
-                        })
-                        .min_by_key(|[[x0, z0, x1, z1], _]| {
-                            let x = 0.5 * f64::from(x0 + x1) - self.follow.x;
-                            let z = 0.5 * f64::from(z0 + z1) - self.follow.z;
-                            x.hypot(z) as u32
-                        })
-                        .unwrap_or_default();
                     env.wood.follow(&mut self.gpu, &room.context)?;
                     env.vista.follow(&mut self.gpu, &room.context)?;
                     env.looks.advance(
@@ -3382,6 +3369,25 @@ impl Inner {
                         (dt_ms * 0.001).clamp(0., 0.1) as f32,
                         self.clock.reduced,
                     )?;
+                }
+                let house = self
+                    .rooms
+                    .iter_mut()
+                    .filter_map(|(&(x, y), room)| {
+                        let away = [x - origin.1, origin.2 - y].map(|v| v as f32 * ROOM_SIZE);
+                        let ruin = room.ruin.as_mut()?;
+                        let (hall, walls) = ruin.hall(away)?;
+                        Some((ruin, hall, walls))
+                    })
+                    .min_by_key(|(_, _, [[x0, z0, x1, z1], _])| {
+                        let x = 0.5 * f64::from(x0 + x1) - self.follow.x;
+                        let z = 0.5 * f64::from(z0 + z1) - self.follow.z;
+                        x.hypot(z) as u32
+                    });
+                env.house = [[0.; 4]; _];
+                if let Some((ruin, hall, walls)) = house {
+                    let light = walls.into_iter().chain(ruin.daylight(hall));
+                    env.house.iter_mut().zip(light).for_each(|(to, v)| *to = v);
                 }
                 if self
                     .rooms

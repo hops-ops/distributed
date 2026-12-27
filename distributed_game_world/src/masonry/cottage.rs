@@ -16,7 +16,7 @@ pub const EAVES: [i16; 2] = [3, 5];
 /// Level of the floor that one stands on.
 pub const FLOOR: i16 = 2;
 /// Thickness of the walls.
-const THICK: i16 = 5;
+pub(super) const THICK: i16 = 5;
 /// Undersides and tops of the window sills, the tops of door and windows, the
 /// tops of their lintels, and the tops of the walls. A course ends at each.
 const LEVELS: [i16; 5] = [11, 13, 31, 34, 37];

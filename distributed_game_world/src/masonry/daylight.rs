@@ -1,0 +1,331 @@
+//! The light in a hall by day: what comes in through its windows, its door and
+//! every hole that was struck into it, and what its walls throw on from there.
+use super::{turned, Hall, Material, Piece, Plan, V3};
+
+/// At how many places it is known, along x, along y and upward.
+pub const PLACES: [usize; 3] = [10, 10, 5];
+pub const ALL: usize = PLACES[0] * PLACES[1] * PLACES[2];
+
+/// Edge of a cell of what keeps light out (m), and how thick a wall and all
+/// that hangs on it may be.
+const CELL: f32 = 0.125;
+const WALL: f32 = 0.8;
+
+/// The most places at which light is taken to come in.
+const OPENINGS: usize = 128;
+
+/// How much light a wall, a floor or a chair throws back.
+const BACK: f32 = 0.55;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Daylight {
+    openings: Vec<Opening>,
+    /// At each place how much light there is from all around, as a part of that
+    /// under the open sky, and where it comes from: a face that looks along `n`
+    /// gets `l[0] + 2 * dot(l[1..], n)`. The first ones lie along x.
+    pub light: Vec<[f32; 4]>,
+}
+
+/// Where light gets in: its middle, which way is out, and how large it is.
+type Opening = (V3, V3, f32);
+
+/// What keeps light out: for each cell which part of a ray along x, y and z
+/// ends there.
+struct Dark {
+    from: V3,
+    size: [usize; 3],
+    cells: Vec<V3>,
+}
+
+impl Dark {
+    /// The cell around a point, or the closest one.
+    fn cell(&self, p: V3) -> [usize; 3] {
+        std::array::from_fn(|k| (((p[k] - self.from[k]) / CELL) as usize).min(self.size[k] - 1))
+    }
+
+    fn index(&self, [x, y, z]: [usize; 3]) -> usize {
+        x + self.size[0] * (y + self.size[1] * z)
+    }
+
+    /// Light ends at the middle of a piece, across each of its axes.
+    fn fill(&mut self, plan: &Plan, piece: &Piece) {
+        let frame = plan.frame(piece);
+        for [lo, hi] in piece.blocks(plan) {
+            for k in 0..3 {
+                let [i, j] = [(k + 1) % 3, (k + 2) % 3];
+                let steps = |k: usize| ((hi[k] - lo[k]) / (0.5 * CELL)).ceil().max(1.);
+                let (n, m) = (steps(i), steps(j));
+                let area = (hi[i] - lo[i]) * (hi[j] - lo[j]) / (n * m * CELL * CELL);
+                let mut normal = [0.; 3];
+                normal[k] = area;
+                let normal = turned(frame.turn, normal);
+                for s in 0..(n * m) as usize {
+                    let mut p = [0.5 * (lo[k] + hi[k]); 3];
+                    p[i] = lo[i] + (hi[i] - lo[i]) * ((s % n as usize) as f32 + 0.5) / n;
+                    p[j] = lo[j] + (hi[j] - lo[j]) * ((s / n as usize) as f32 + 0.5) / m;
+                    let p = frame.place(p);
+                    let within =
+                        |k| (0. ..self.size[k] as f32 * CELL).contains(&(p[k] - self.from[k]));
+                    if (0..3).all(within) {
+                        let at = self.index(self.cell(p));
+                        for (cell, n) in self.cells[at].iter_mut().zip(normal) {
+                            *cell = (*cell + n.abs()).min(1.);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Follow a ray for all of `way` as long as light is left, and tell how much
+    /// is, and which part of the way it went.
+    fn follow(&self, from: V3, way: V3) -> (f32, f32) {
+        let cell = self.cell(from);
+        let mut at = self.index(cell);
+        let mut left = 1.;
+        // For each axis the next edge between cells, how far it is from there to
+        // the one after, how many there are, and where the cell behind it is.
+        let mut next = [f32::MAX; 3];
+        let mut each = [f32::MAX; 3];
+        let mut more = [0; 3];
+        let mut step = [
+            1,
+            self.size[0] as isize,
+            (self.size[0] * self.size[1]) as isize,
+        ];
+        for k in 0..3 {
+            let on = way[k] > 0.;
+            more[k] = if on {
+                self.size[k] - 1 - cell[k]
+            } else {
+                cell[k]
+            };
+            if way[k].abs() > 1e-6 {
+                let edge = self.from[k] + CELL * (cell[k] + usize::from(on)) as f32;
+                next[k] = (edge - from[k]) / way[k];
+                each[k] = CELL / way[k].abs();
+            }
+            if !on {
+                step[k] = -step[k];
+            }
+        }
+        loop {
+            let k = if next[0] < next[1] { 0 } else { 1 };
+            let k = if next[2] < next[k] { 2 } else { k };
+            if next[k] >= 1. || more[k] == 0 {
+                return (left, 1.);
+            }
+            at = at.wrapping_add_signed(step[k]);
+            left *= 1. - self.cells[at][k];
+            if left < 0.04 {
+                return (0., next[k]);
+            }
+            more[k] -= 1;
+            next[k] += each[k];
+        }
+    }
+}
+
+impl Daylight {
+    /// Where each place is in the box of a hall.
+    fn places([lo, hi]: [V3; 2]) -> impl Iterator<Item = V3> {
+        (0..ALL).map(move |i| {
+            let of = [
+                i % PLACES[0],
+                i / PLACES[0] % PLACES[1],
+                i / (PLACES[0] * PLACES[1]),
+            ];
+            std::array::from_fn(|k| {
+                lo[k] + (hi[k] - lo[k]) * (of[k] as f32 + 0.5) / PLACES[k] as f32
+            })
+        })
+    }
+
+    /// The light in a hall with these pieces around it. Most blows open nothing,
+    /// and what it was `before` still holds.
+    pub fn of(plan: &Plan, standing: &[Piece], hall: &Hall, before: Option<Self>) -> Self {
+        let ends =
+            [hall.from, hall.to].map(|p| plan.frames[0].place(p.map(|v| f32::from(v) * 1e-3)));
+        let lo: V3 = std::array::from_fn(|k| ends[0][k].min(ends[1][k]));
+        let hi: V3 = std::array::from_fn(|k| ends[0][k].max(ends[1][k]));
+        let gable = 0.5 * hall.pitch * (hi[0] - lo[0]).min(hi[1] - lo[1]);
+        let from = lo.map(|v| v - WALL);
+        let to = [hi[0] + WALL, hi[1] + WALL, hi[2] + gable + WALL];
+        let size: [usize; 3] = std::array::from_fn(|k| ((to[k] - from[k]) / CELL).ceil() as usize);
+        let mut dark = Dark {
+            from,
+            size,
+            cells: vec![[0.; 3]; size.iter().product()],
+        };
+        let near = |p: &&Piece| {
+            let seat = p.seat(plan);
+            let [a, b] = plan.box_of(seat);
+            seat.material != Material::Glass && (0..3).all(|k| a[k] < to[k] && b[k] > from[k])
+        };
+        for piece in standing.iter().filter(near) {
+            dark.fill(plan, piece);
+        }
+        let openings = openings(&dark, [lo, hi], gable);
+        if let Some(before) = before.filter(|b| b.openings == openings) {
+            return before;
+        }
+        let places: Vec<V3> = Self::places([lo, hi]).collect();
+        let mut first = vec![[0.; 4]; ALL];
+        for &(at, normal, open) in &openings {
+            for (light, place) in first.iter_mut().zip(&places) {
+                let way: V3 = std::array::from_fn(|k| at[k] - place[k]);
+                let far = way.iter().map(|v| v * v).sum::<f32>();
+                let long = far.sqrt().max(1e-3);
+                let ray = way.map(|v| v / long);
+                let facing: f32 = (0..3).map(|k| ray[k] * normal[k]).sum();
+                if facing <= 0. {
+                    continue;
+                }
+                // Of all that is seen from there, this much is the opening.
+                let part = open * facing / (4. * std::f32::consts::PI * far + 2. * open);
+                let sees = part * outside(ray[2]) * dark.follow(*place, way).0;
+                add(light, sees, ray);
+            }
+        }
+        // The walls, floor and ceiling throw it on, a few times.
+        let ways: Vec<V3> = around(32).collect();
+        let size: V3 = std::array::from_fn(|k| hi[k] - lo[k]);
+        let far = size.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let mut meets = Vec::with_capacity(ALL * ways.len());
+        for place in &places {
+            for ray in &ways {
+                let way = ray.map(|v| v * far);
+                let (left, gone) = dark.follow(*place, way);
+                let of: [usize; 3] = std::array::from_fn(|k| {
+                    let at = (place[k] + way[k] * gone - lo[k]) / size[k];
+                    ((at * PLACES[k] as f32) as usize).min(PLACES[k] - 1)
+                });
+                let there = of[0] + PLACES[0] * (of[1] + PLACES[1] * of[2]);
+                meets.push((left == 0.).then_some(there));
+            }
+        }
+        let mut all = first.clone();
+        for _ in 0..3 {
+            let last = std::mem::replace(&mut all, first.clone());
+            for (light, meets) in all.iter_mut().zip(meets.chunks(ways.len())) {
+                for (ray, meets) in ways.iter().zip(meets) {
+                    if let Some(there) = meets {
+                        let on = falls(&last[*there], ray.map(|v| -v));
+                        add(light, BACK * on / ways.len() as f32, *ray);
+                    }
+                }
+            }
+        }
+        Self {
+            openings,
+            light: all,
+        }
+    }
+}
+
+/// How bright it is outside, where one looks up that steeply.
+fn outside(up: f32) -> f32 {
+    0.25 + 0.75 * (0.5 + 4. * up).clamp(0., 1.)
+}
+
+fn add(light: &mut [f32; 4], much: f32, ray: V3) {
+    light[0] += much;
+    (0..3).for_each(|k| light[k + 1] += much * ray[k]);
+}
+
+/// How much light falls on a face that looks along `n`.
+pub fn falls(light: &[f32; 4], n: V3) -> f32 {
+    let toward: f32 = (0..3).map(|k| light[k + 1] * n[k]).sum();
+    (light[0] + 2. * toward).max(0.)
+}
+
+/// As many directions, spread evenly.
+fn around(count: usize) -> impl Iterator<Item = V3> {
+    (0..count).map(move |i| {
+        let z = 1. - (2 * i + 1) as f32 / count as f32;
+        let (s, c) = (i as f32 * 2.399_963).sin_cos();
+        let r = (1. - z * z).sqrt();
+        [r * c, r * s, z]
+    })
+}
+
+/// Where light gets in through the walls and the roof of a hall.
+fn openings(dark: &Dark, [lo, hi]: [V3; 2], gable: f32) -> Vec<Opening> {
+    const STEP: f32 = 2. * CELL;
+    let mut all = Vec::new();
+    for (k, out) in [(0, -1.), (0, 1.), (1, -1.), (1, 1.), (2, 1.)] {
+        let [i, j] = [(k + 1) % 3, (k + 2) % 3];
+        let count = |k: usize| ((hi[k] - lo[k]) / STEP).round().max(1.);
+        let (n, m) = (count(i), count(j));
+        let area = (hi[i] - lo[i]) * (hi[j] - lo[j]) / (n * m);
+        for s in 0..(n * m) as usize {
+            let mut at = [if out > 0. { hi[k] } else { lo[k] }; 3];
+            at[i] = lo[i] + (hi[i] - lo[i]) * ((s % n as usize) as f32 + 0.5) / n;
+            at[j] = lo[j] + (hi[j] - lo[j]) * ((s / n as usize) as f32 + 0.5) / m;
+            let mut way = [0.; 3];
+            way[k] = out * if k == 2 { gable + WALL } else { WALL };
+            // Each lies on the edge between cells: look at those around it.
+            let mut open = 0.;
+            for corner in 0..4 {
+                let mut from = at;
+                from[i] += (0.5 * f32::from(corner as u8 & 1) - 0.25) * STEP;
+                from[j] += (0.5 * f32::from(corner as u8 >> 1) - 0.25) * STEP;
+                open += 0.25 * dark.follow(from, way).0;
+            }
+            if open > 0.05 {
+                let mut normal = [0.; 3];
+                normal[k] = out;
+                all.push((at, normal, open * area));
+            }
+        }
+    }
+    let each = all.len().div_ceil(OPENINGS).max(1);
+    let some = all.into_iter().step_by(each);
+    some.map(|(at, normal, open)| (at, normal, open * each as f32))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{cottage, Building, Frame};
+    use super::*;
+
+    fn mean(light: &Daylight) -> f32 {
+        light.light.iter().map(|l| l[0]).sum::<f32>() / ALL as f32
+    }
+
+    /// The light in the first hall of a building without some of its pieces.
+    fn within(what: Building, gone: impl Fn(&Plan, &Piece) -> bool) -> Daylight {
+        let plan = what.plan(5, Frame::level([0.; 3]));
+        let whole = (0..plan.seats.len() as u16).map(|s| plan.whole(s));
+        let left: Vec<Piece> = whole.filter(|p| !gone(&plan, p)).collect();
+        Daylight::of(&plan, &left, &plan.halls[0], None)
+    }
+
+    #[test]
+    fn light_comes_in_where_a_wall_is_open() {
+        let before = within(Building::Cottage, |_, _| false);
+        // It is a room, not a field and not a cellar.
+        assert!((0.01..0.2).contains(&mean(&before)), "{}", mean(&before));
+        let end = f32::from(cottage::THICK) * super::super::CELL;
+        let after = within(Building::Cottage, |plan, p| {
+            plan.box_of(p.seat(plan))[1][0] < end + 0.01
+        });
+        assert!(mean(&after) > 1.5 * mean(&before));
+        // Most of it is beside the hole, on what looks that way.
+        let row = PLACES[0] * (PLACES[1] / 2 + PLACES[1] * (PLACES[2] / 2));
+        let [near, far] = [row, row + PLACES[0] - 1].map(|i| after.light[i]);
+        assert!(near[0] > 1.5 * far[0], "{near:?} {far:?}");
+        assert!(falls(&near, [-1., 0., 0.]) > 4. * falls(&near, [1., 0., 0.]));
+    }
+
+    #[test]
+    fn glass_lets_light_in() {
+        let house = within(Building::House, |_, _| false);
+        assert!((0.01..0.1).contains(&mean(&house)), "{}", mean(&house));
+        let open = within(Building::House, |plan, p| {
+            p.seat(plan).material == Material::Glass
+        });
+        assert_eq!(house, open);
+    }
+}

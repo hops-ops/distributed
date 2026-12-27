@@ -7,6 +7,7 @@ use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
 use distributed_game_three::wgpu;
 use distributed_game_world::architecture::Surface;
 use distributed_game_world::horizon;
+use distributed_game_world::masonry::daylight;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
 
 const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
@@ -22,8 +23,8 @@ use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_S
 
 /// Up to four caves around the hero, as climate.wgsl reads them.
 pub(super) type Caves = [[f32; 4]; 8];
-/// The house closest to the hero, as climate.wgsl reads it.
-pub(super) type House = [[f32; 4]; 2];
+/// The house closest to the hero and the light in it, as climate.wgsl reads them.
+pub(super) type House = [[f32; 4]; 2 + daylight::ALL];
 
 mod deposits;
 mod storm;
@@ -387,7 +388,7 @@ impl Environment {
             cold: 0.,
             wonder: [0.; 4],
             caves: Default::default(),
-            house: Default::default(),
+            house: [[0.; 4]; 2 + daylight::ALL],
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
             cover,

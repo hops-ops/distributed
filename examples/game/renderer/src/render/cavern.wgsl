@@ -1,12 +1,20 @@
-// The light in a room by day: what comes in at its windows and door goes from
-// wall to wall, and little of it gets into the corners. The eye is used to it.
+// The light on a face in a house by day: what comes in at its windows and holes,
+// and goes from wall to wall.
 fn room_light(p:vec3<f32>,n:vec3<f32>)->f32 {
     let ground=climate.house[0]; let roof=climate.house[1];
-    let lo=vec3(ground.x,roof.z,ground.y); let hi=vec3(ground.z,roof.x,ground.w);
-    let low=exp(-3.*max(p-lo,vec3(0.)))*(1.-n);
-    let high=exp(-3.*max(hi-p,vec3(0.)))*(1.+n);
-    let open=(1.-.30*low)*(1.-.30*high);
-    return open.x*open.y*open.z*(1.5+.18*n.y);
+    let lo=vec3(ground.x,ground.w,roof.z);
+    let size=vec3(ground.z,ground.y,roof.x)-lo;
+    let most=vec3(10.,10.,5.);
+    let q=clamp((p.xzy-lo)/size*most-.5,vec3(0.),most-1.001);
+    let i=vec3<i32>(q); let f=q-vec3<f32>(i);
+    var light=vec4(0.);
+    for(var k=0;k<8;k++) {
+        let c=vec3(k&1,k>>1&1,k>>2);
+        let w=select(1.-f,f,c==vec3(1));
+        let at=i+c;
+        light+=w.x*w.y*w.z*climate.daylight[at.x+10*(at.y+10*at.z)];
+    }
+    return max(light.x+2.*dot(light.yzw,vec3(n.x,-n.z,n.y)),.12*light.x);
 }
 // Takes the light of the sky back out of a surface that lies underground, and
 // some of it under the crowns of an old wood. In a house the light of the room

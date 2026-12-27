@@ -28,6 +28,9 @@ struct Climate {
     // to, then the height of its eaves, how much of its roof is left, the height
     // of its floor, and how steep its ceiling is.
     house: array<vec4<f32>,2>,
+    // How much daylight there is at places in it, and where it comes from
+    // (masonry::Daylight).
+    daylight: array<vec4<f32>,500>,
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
