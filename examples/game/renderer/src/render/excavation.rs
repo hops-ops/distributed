@@ -247,6 +247,9 @@ impl RoomChunk {
             water::set_ground_phase(&mut floor, &self.context)?;
             let bed = self.dry.water_bed(&self.terrain);
             env.water.shore.recut(&self.context, &bed);
+            if let Some(cascade) = &mut self.waterfall {
+                cascade.recut();
+            }
             if let Some(sheet) = &mut self.surface {
                 let updated = crate::hydrology::build_with_shore(&self.context, &bed);
                 if *sheet != updated {
@@ -291,6 +294,7 @@ impl RoomChunk {
         }
         self.static_surfaces.push(clip::Surface::new(node, &floor));
         let node = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+        node.cast_shadow = node.receive_shadow && terrain_casts_shadow(&self.context, &self.cuts);
         if let NodeKind::Mesh(mesh) = &mut node.kind {
             mesh.geometry = Arc::new(floor);
         }

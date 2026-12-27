@@ -479,6 +479,35 @@ fn steel_cannot_skip_phase_boundaries_and_only_launches_once() {
 }
 
 #[test]
+fn shock_opens_only_nearby_ice_even_when_the_bed_does_not_move() {
+    let mut land = patch(-9, -16, START);
+    let room = RoomMovement::new(land.context);
+    let p = [4.5, 4.5];
+    let ground = room.ground();
+    let bottom = floor_at(ground, p[0], p[1]);
+    assert_eq!(
+        land.mob_support(ground, p, 1.5, &mut None).travel,
+        living::ICE
+    );
+    let affected = |z| land.blast_plates([p[0], p[1], z], ground, &room);
+    assert_eq!(affected(4.), 0);
+    let bits = affected(bottom);
+    let i = living::ice_cell(p);
+    assert_ne!(bits & (1 << i), 0);
+    assert_eq!(bits & (1 << living::ice_cell([-0.5, 4.5])), 0);
+    land.open_plate(i, START + CRACK_SECONDS);
+    assert_eq!(
+        land.mob_support(ground, p, 1.5, &mut None).travel,
+        living::SWIM
+    );
+    land.advance_to(u64::from(START + CRACK_SECONDS) * 1000);
+    assert_eq!(
+        land.mob_support(ground, p, 1.5, &mut None).travel,
+        living::ICE
+    );
+}
+
+#[test]
 fn skating_load_breaks_ice_once_and_the_open_lead_survives_a_restart() {
     let mut land = patch(-9, -16, START);
     let p = [4.5, 4.5];
@@ -692,7 +721,7 @@ fn a_fracture_in_the_shared_apron_survives_handoff_without_breaking_the_next_pla
     assert!(west.tread(before, dash));
     assert_eq!(west.cracks, 0);
     assert!(!west.fractured([19.75, -19.]));
-    let notices = west.fracture_notices(before);
+    let notices = west.fracture_notices([before.x, before.y]);
     assert_eq!(notices.len(), 3, "one corner overlaps three other surveys");
     let (_, PitMessage::IceFracture { x, y, cell, until }) = notices
         .into_iter()

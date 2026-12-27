@@ -106,8 +106,15 @@ impl MobPit {
         // absorb a direct hit without allowing a terrain cut.
         self.hit_street(ctx, at, 3);
         if !self.movement.excavate(at) {
+            // Ice can give way over bedrock. Only support changes in that case.
+            if self.landscape.shatter(ctx, at, &self.movement) {
+                self.refresh_mob_supports();
+            }
             return;
         }
+        // Both ice and rubble need the old floor until they have compared
+        // it to the new one. The collider swap refreshes all supports.
+        self.landscape.shatter(ctx, at, &self.movement);
         if let Some(ruin) = &mut self.ruin {
             ruin.undermine(ctx.colliders(), self.movement.ground(), by);
         }

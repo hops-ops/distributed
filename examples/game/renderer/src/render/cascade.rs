@@ -350,6 +350,12 @@ pub(super) struct RoomCascade {
     fall: Option<Fall>,
 }
 impl RoomCascade {
+    /// A new shore changes where a floe can lie even when the phase,
+    /// water stage and fracture mask are all unchanged.
+    pub fn recut(&mut self) {
+        self.last_ice_state = None;
+    }
+
     fn fragments(
         &mut self,
         gpu: &mut GpuApp,
@@ -372,6 +378,9 @@ impl RoomCascade {
                 |p| {
                     let (owner, local) = living::water_owner(&self.ctx, p);
                     let room = rooms.get(&(owner.x, owner.y))?;
+                    if room.dry.contains(local) {
+                        return None;
+                    }
                     let bed = room.living.support(&room.terrain, local[0], local[1])?;
                     let field = room.living.field;
                     let contact = living::WaterContact::at(
@@ -428,6 +437,7 @@ impl RoomCascade {
         &mut self,
         gpu: &mut GpuApp,
         terrain: &RoomTerrain,
+        dry: &game_sim::mobpit::earth::DryCuts,
         seconds: f64,
         field: WaterField,
         mask: u64,
@@ -540,7 +550,7 @@ impl RoomCascade {
                     &[]
                 };
                 let data = model::ice_mesh_with_partition(
-                    &self.ctx, plates, terrain, field, &state, seconds,
+                    &self.ctx, plates, terrain, dry, field, &state, seconds,
                 );
                 let mut mat = Arc::clone(&self.ice_material);
                 uniforms(&mut mat, [1., 0., clock, 0.], [0., 0., 0., 0.]);
