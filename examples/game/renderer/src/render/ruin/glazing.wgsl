@@ -100,6 +100,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // The sun itself.
     let toward=max(dot(ray,climate.sun.xyz),0.);
     color+=sun*(9.*pow(toward,1400.)+.8*pow(toward,120.))*(much+.04);
+    // The eye is used to the room, so what is outside dazzles it a little.
+    color+=.13*here*day*climate.haze.rgb*(1.-.6*dirt);
     let settled=deposition(s.position);
     let snow=.94*settled.x*smoothstep(.35,.80,s.local_normal.y);
     color=mix(color,vec3(.79,.87,.95)*lit*1.3,snow);

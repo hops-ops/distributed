@@ -21,8 +21,8 @@ const BACK: f32 = 0.55;
 pub struct Daylight {
     openings: Vec<Opening>,
     /// At each place how much light there is from all around, as a part of that
-    /// under the open sky, and where it comes from: a face that looks along `n`
-    /// gets `l[0] + 2 * dot(l[1..], n)`. The first ones lie along x.
+    /// under the open sky, and the mean of where it comes from, for [`falls`]. The
+    /// first ones lie along x.
     pub light: Vec<[f32; 4]>,
 }
 
@@ -233,10 +233,17 @@ fn add(light: &mut [f32; 4], much: f32, ray: V3) {
     (0..3).for_each(|k| light[k + 1] += much * ray[k]);
 }
 
-/// How much light falls on a face that looks along `n`.
+/// How much light falls on a face that looks along `n`. What comes from one side
+/// is a lobe around it, so it takes nothing from a face that looks away.
 pub fn falls(light: &[f32; 4], n: V3) -> f32 {
-    let toward: f32 = (0..3).map(|k| light[k + 1] * n[k]).sum();
-    (light[0] + 2. * toward).max(0.)
+    let long = light[1..].iter().map(|v| v * v).sum::<f32>().sqrt();
+    let toward: f32 = (0..3).map(|k| light[k + 1] * n[k]).sum::<f32>() / long.max(1e-6);
+    // 1 is all from there, 0 the same from everywhere.
+    let one = (long / light[0].max(1e-6)).min(1.);
+    let even = (1. - one) / (1. + one);
+    let sharp = 1. + 2. * one;
+    let lobe = (sharp + 1.) * (0.5 + 0.5 * toward).max(0.).powf(sharp);
+    light[0] * (even + (1. - even) * lobe)
 }
 
 /// As many directions, spread evenly.

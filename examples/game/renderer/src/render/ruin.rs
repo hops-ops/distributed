@@ -459,8 +459,8 @@ impl Ruin {
         halls.min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1)
     }
 
-    /// The light in a hall, to an eye that is used to it: as bright on the whole
-    /// as the light outside, and its dark corners not as dark as they are.
+    /// The light in a hall, as a part of what there is on the whole. A cellar
+    /// stays darker than a room.
     pub fn daylight(&mut self, hall: usize) -> impl Iterator<Item = [f32; 4]> + '_ {
         let (light, stale) = &mut self.light[hall];
         if std::mem::take(stale) {
@@ -469,11 +469,7 @@ impl Ruin {
         }
         let all = light.iter().flat_map(|l| &l.light);
         let mean = all.clone().map(|l| l[0]).sum::<f32>() / all.clone().count() as f32;
-        let mean = mean.max(0.008);
-        all.map(move |l| {
-            let seen = 1.35 / mean * (l[0] / mean).max(0.05).powf(-0.3);
-            l.map(|v| v * seen)
-        })
+        all.map(move |l| l.map(|v| v / mean.max(0.008)))
     }
 
     /// Whether something this wide would grow into the wall as it was built.

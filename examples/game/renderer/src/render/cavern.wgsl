@@ -1,5 +1,6 @@
 // The light on a face in a house by day: what comes in at its windows and holes,
-// and goes from wall to wall.
+// and goes from wall to wall (masonry::daylight::falls). The eye is used to the
+// room, and sees more in its corners than a picture would.
 fn room_light(p:vec3<f32>,n:vec3<f32>)->f32 {
     let ground=climate.house[0]; let roof=climate.house[1];
     let lo=vec3(ground.x,ground.w,roof.z);
@@ -14,7 +15,13 @@ fn room_light(p:vec3<f32>,n:vec3<f32>)->f32 {
         let at=i+c;
         light+=w.x*w.y*w.z*climate.daylight[at.x+10*(at.y+10*at.z)];
     }
-    return max(light.x+2.*dot(light.yzw,vec3(n.x,-n.z,n.y)),.12*light.x);
+    let long=length(light.yzw);
+    let toward=dot(light.yzw,vec3(n.x,-n.z,n.y))/max(long,1.e-6);
+    let one=min(long/max(light.x,1.e-6),1.);
+    let even=(1.-one)/(1.+one);
+    let sharp=1.+2.*one;
+    let lobe=(sharp+1.)*pow(max(.5+.5*toward,0.),sharp);
+    return 1.45*pow(light.x*(even+(1.-even)*lobe),.62);
 }
 // Takes the light of the sky back out of a surface that lies underground, and
 // some of it under the crowns of an old wood. In a house the light of the room
