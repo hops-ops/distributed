@@ -5,7 +5,7 @@ use super::works::*;
 use super::*;
 
 /// How high a course of bricks is, as `laid.wgsl` lays them.
-const COURSE: f32 = city::STOREY / 42.;
+pub(super) const COURSE: f32 = city::STOREY / 42.;
 /// How far a window stands back in its wall: half a brick.
 const REVEAL: f32 = 0.11;
 /// How deep and how wide its frame is.
@@ -23,11 +23,11 @@ pub(super) enum Style {
 
 /// The front of a house on one side, turned to face the street.
 #[derive(Clone, Copy)]
-struct Front {
+pub(super) struct Front {
     /// Half its width, its plane, and half its height.
-    wide: f32,
-    z: f32,
-    high: f32,
+    pub wide: f32,
+    pub z: f32,
+    pub high: f32,
 }
 
 /// A hole in a wall for a window.
@@ -104,7 +104,7 @@ impl Shop<'_> {
         })
     }
 
-    fn front(&self, side: u8) -> Front {
+    pub(super) fn front(&self, side: u8) -> Front {
         let (w, d) = (self.b.width, self.b.depth);
         let (wide, z) = if side.is_multiple_of(2) {
             (w, -d)
@@ -151,7 +151,7 @@ impl Shop<'_> {
     }
 
     /// Some of a wall. Its courses run on over the whole front.
-    fn lay(&mut self, points: &[[f32; 2]], front: Front, (z, out): (f32, bool), of: Of) {
+    pub(super) fn lay(&mut self, points: &[[f32; 2]], front: Front, (z, out): (f32, bool), of: Of) {
         let place = |[u, h]: [f32; 2]| [u, h - front.high, 0.];
         self.flat(points, (z, out), of, place, [front.wide, front.high]);
     }
@@ -491,7 +491,15 @@ impl Shop<'_> {
             2 => (-p.x1, -p.x0),
             _ => (-p.y1, -p.y0),
         };
-        self.turned(side, |s| s.bay(p, [a, b], side, door, grade));
+        let first = self.works.solid.colors.len() / 4;
+        self.turned(side, |s| {
+            s.bay(p, [a, b], side, door, grade);
+            s.torn(p, [a, b], side, first);
+            if grade == 3 && !door && !s.state.skyline() {
+                let at = [0.5 * (a + b), p.base, s.front(side).z + 0.5 * WALL];
+                s.rubble(at, b - a, u32::from(p.member), Some(side));
+            }
+        });
     }
 
     fn bay(&mut self, p: CitySolid, [a, b]: [f32; 2], side: u8, door: bool, grade: u8) {
@@ -501,18 +509,6 @@ impl Shop<'_> {
         let ground = level == 0;
         let hall = self.b.trade == Trade::Hall;
         let near = self.state.near();
-        if grade == 3 {
-            // Torn headers, broken brick ends and timber sit on the surviving
-            // deck, never in the opening at player height.
-            if near {
-                self.breach(p, side, a, b, z);
-            }
-            if !door && !self.state.skyline() {
-                let at = [0.5 * (a + b), p.base, z + 0.08];
-                self.rubble(at, b - a, u32::from(p.member), Some(side));
-            }
-            return;
-        }
         let kind = if door {
             Bay::Blind
         } else if ground && hall {
@@ -535,6 +531,12 @@ impl Shop<'_> {
         let bare = wall.with(worse(grade));
         let face = if self.quoins { bare.with(QUOINS) } else { bare };
         let lining = if hall { of::ASHLAR } else { of::PLASTER };
+        if grade == 3 {
+            if !self.state.skyline() {
+                self.breach(p, [a, b], side, face, lining);
+            }
+            return;
+        }
         // The walls on the sides end where this one begins.
         let end = if a.abs() > b.abs() { a } else { b };
         if side.is_multiple_of(2) && end.abs() > front.wide - 0.01 {
@@ -548,7 +550,7 @@ impl Shop<'_> {
             });
         }
         let back = z + WALL;
-        self.ends(p, [a, b], front);
+        self.ends(p, [a, b], side);
         let found = self.opening(kind, [a, b], p);
         if let Some((hole, _)) = found.filter(|(h, _)| self.works.is_lit(h.sill)) {
             // Cloth lets a third of the light through.
@@ -663,11 +665,11 @@ impl Shop<'_> {
     }
 
     /// Where the next bay is gone one sees what is in the wall.
-    fn ends(&mut self, p: CitySolid, [a, b]: [f32; 2], front: Front) {
+    fn ends(&mut self, p: CitySolid, [a, b]: [f32; 2], side: u8) {
+        let front = self.front(side);
         let z = front.z;
         for (u, sign) in [(a, -1.), (b, 1.)] {
-            let next = (i32::from(p.member) + sign as i32) as u16;
-            if u.abs() > front.wide - WALL - 0.01 || self.state.damage.stands(next) {
+            if u.abs() > front.wide - 0.01 || self.held(p, side, u) {
                 continue;
             }
             let corners = [

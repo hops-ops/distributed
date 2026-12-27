@@ -1,13 +1,33 @@
 // What only the houses of a town have: render, copper, and windows seen from so
 // far that nobody can tell how deep their bars are.
 
+// What a wall falls to in the end: lime, sand, and crumbs of brick.
+fn crumbs(c:Cut)->Finish{
+    let q=c.own;
+    let cloud=grains(q,.38);
+    let dent=detail(c,q,.030);
+    let sand=detail(c,q,.0025);
+    var color=mix(vec3(.420,.375,.305),vec3(.330,.215,.160),smoothstep(.35,.70,.7*cloud.x+.3*dent.x));
+    var relief=.012*dent.y+.0010*sand.y;
+    for(var i=0;i<2;i++) {
+        let size=select(.052,.017,i==1);
+        let one=grains(q+7.*f32(i),size);
+        let chip=smoothstep(.60,.64,one.x+.16*(dent.z-.5))*fine(c,.3*size);
+        color=mix(color,mix(vec3(.300,.165,.115),vec3(.460,.420,.345),smoothstep(.45,.6,one.y))*(.7+.5*one.z),.45*chip);
+        relief+=.12*size*chip;
+    }
+    return Finish(color*(.62+.76*sand.x),relief,vec3(0.),.95,0.);
+}
 // Lime render, floated by hand and washed with colour every few years. Rain
 // takes it off again, soot sticks to it, and where it got damp behind it falls
 // off the bricks.
 fn stucco(c:Cut)->Finish{
-    // What it was laid on: bricks, or laths between the posts of a frame.
+    if c.paint>=128 {return crumbs(c);}
+    // What it was laid on: bricks, or laths between the posts of a frame. No rain
+    // and no soot got there.
     var under=c;
     under.paint=c.paint&112;
+    under.inside=1.;
     if cornered(c) {return masonry(under);}
     const WASH=array<vec3<f32>,6>(vec3(.540,.385,.195),vec3(.610,.545,.420),vec3(.350,.385,.290),
         vec3(.340,.375,.375),vec3(.640,.490,.250),vec3(.520,.300,.200));
@@ -41,7 +61,7 @@ fn stucco(c:Cut)->Finish{
     color=mix(color,vec3(.160,.135,.100),out*.70*foot*(.35+.9*cloud.x));
     var look=Finish(color,relief,vec3(0.),.94,0.);
     // Where it is gone.
-    let weak=.58*grains(q,.92).x+.26*grains(q.yzx,.21).x+.10*hand.z+.06*dent.x+.10*foot+.075*shaken+.02*hit(c);
+    let weak=.58*grains(q,.92).x+.26*grains(q.yzx,.21).x+.10*hand.z+.06*dent.x+.10*foot+.075*shaken+.02*hit(c)+.30*c.fresh;
     let edge=weak-mix(.735,.665,fract(c.tone*5.1));
     let gone=smoothstep(-.0015,.0015+.05*c.pixel,edge)*out;
     // Its rim shows clean lime.
