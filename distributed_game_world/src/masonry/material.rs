@@ -171,6 +171,8 @@ pub static MORTAR: Bond = bond(22e3, 32e3, 0.6, 1.4e6, 26.);
 pub static CEMENT: Bond = bond(60e3, 90e3, 0.7, 6e6, 34.);
 /// Blocks set dry, with iron cramps let into both.
 pub static CRAMPS: Bond = bond(45e3, 120e3, 0.7, 12e6, 60.);
+/// The big stones of a castle, with cramps set in lead and thin joints.
+pub static LEAD: Bond = bond(100e3, 200e3, 0.7, 12e6, 60.);
 /// Oak pegs through two timbers. They hold alike in every direction.
 pub static PEGS: Bond = bond(420e3, 420e3, 0.3, 6e6, 900.);
 /// Nails through a board or a stud. They slide out more easily than they shear.
@@ -227,6 +229,8 @@ impl Bond {
             &NOTCH
         } else if both(|m| m == Marble) {
             &CRAMPS
+        } else if any(Limestone) && both(Material::is_stone) {
+            &LEAD
         } else if both(|m| matches!(m, Brick | Concrete)) {
             &CEMENT
         } else {
