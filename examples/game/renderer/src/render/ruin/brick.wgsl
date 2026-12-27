@@ -75,14 +75,18 @@ fn rubble_core(c:Cut)->Finish{
     let lump=grains(q,.045);
     let dent=detail(c,q.yzx,.014);
     let grit=detail(c,q.zxy,.0042);
-    let bend=.016*(lump.xy-.5)+.006*(dent.xy-.5);
-    let row=(c.high+bend.x)/.075;
+    // On a level face one sees their wide sides, on any other one the courses.
+    let lies=c.low>49.;
+    let level=select(select(q.xy,q.xz,c.rise.y>.5),q.yz,c.rise.x>.5);
+    let at=select(vec2(dot(q,1.-c.rise),c.high),level,lies)+.016*(lump.yx-.5)+.006*(dent.yx-.5);
+    let thick=select(.075,.112,lies);
+    let row=at.y/thick;
     let r=roll(vec3(floor(row),floor(c.tone*97.),5.));
-    let along=(c.place.x+c.place.z+bend.y)/mix(.105,.190,r.x)+7.*r.y;
+    let along=at.x/mix(.105,.190,r.x)+7.*r.y;
     let own=roll(vec3(floor(along),floor(row),floor(c.tone*89.)));
     // No two are as long, and lime is all there is where one is missing.
     let across=(.5-abs(fract(along)-.5))*.13-.012*own.x;
-    let bed=(.5-abs(fract(row)-.5))*.075-.006*own.y;
+    let bed=(.5-abs(fract(row)-.5))*thick-.006*own.y;
     let edge=min(across,bed)-.05*step(.88,own.z);
     let bare=smoothstep(.002,.008,edge-.012*smoothstep(.50,.80,lump.z));
     let lime=vec3(.500,.455,.370)*(.72+.34*lump.y+.18*dent.z+.30*grit.x);
