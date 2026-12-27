@@ -54,7 +54,11 @@ pub(super) struct Aircraft {
     spray: Object3D,
     pub pose: Sample,
     angle: f64,
+    wheels: [f64; 2],
+    roll: f64,
+    flaps: f64,
     missing: f64,
+    seen: bool,
 }
 
 impl Aircraft {
@@ -126,7 +130,11 @@ impl Aircraft {
             spray,
             pose,
             angle: 0.,
+            wheels: [0.; 2],
+            roll: 0.,
+            flaps: 0.,
             missing: 0.,
+            seen: false,
         })
     }
 
@@ -154,7 +162,38 @@ impl Aircraft {
                 new.progress = old.progress + (new.progress - old.progress) * t;
             }
         }
+        // A joining observer can see a pilot already at cruise. Only
+        // bridge an arrival if we actually saw this aircraft on the apron.
+        if self.seen
+            && self.missing < 200.
+            && old.at.distance(new.at) < 1.
+            && old.progress < 1.
+            && matches!(
+                old.pilot.phase,
+                Phase::Walk | Phase::Boarding | Phase::Cold | Phase::Running
+            )
+            && matches!(
+                new.pilot.phase,
+                Phase::Boarding | Phase::Cold | Phase::Running
+            )
+        {
+            new.progress = aviation::entry_progress(old.progress, new.progress, ms);
+            if new.progress < 1. && new.pilot.phase != Phase::Boarding {
+                new.pilot.approach = if old.occupied() {
+                    old.pilot.approach
+                } else {
+                    Stand {
+                        x: 0.,
+                        y: 0.,
+                        heading: new.pilot.yaw,
+                        ..airfield::HOME[usize::from(self.slot) - 1]
+                    }
+                    .step()
+                };
+            }
+        }
         self.pose = new;
+        self.seen = true;
         self.missing = 0.;
     }
 
@@ -176,6 +215,23 @@ impl Aircraft {
         let drive = rpm * if rotor { 36.8 } else { 231. };
         self.angle = (self.angle + dt * drive) % TAU;
         let contact = (frame.at.y - f64::from(deck)).max(0.);
+        if !rotor {
+            // Let the tyres spin down after rotation. The inboard flaps
+            // schedule against speed, with a smaller takeoff detent.
+            self.roll = if contact < 0.16 {
+                speed
+            } else {
+                self.roll * (-dt * 0.49).exp()
+            };
+            for (angle, radius) in self.wheels.iter_mut().zip([0.322, 0.255]) {
+                *angle = (*angle - dt * self.roll / radius) % TAU;
+            }
+            let lift = 1. - ramp(31., 42., speed);
+            let takeoff = ramp(0.18, 0.42, f64::from(p.power) / f64::from(FULL));
+            let deflection =
+                rpm * (0.205 * takeoff + (1. - takeoff) * 0.46 * ramp(7., 23., speed)) * lift;
+            self.flaps += (deflection - self.flaps) * (1. - (-dt * 2.4).exp());
+        }
         let strength = if p.phase == Phase::Wreck {
             1.
         } else if rotor {
@@ -233,6 +289,12 @@ impl Aircraft {
                 Part::Rotor | Part::RotorHead if rotor => Q::from_rotation_y(self.angle),
                 Part::Rotor => Q::from_rotation_x(self.angle),
                 Part::TailRotor => Q::from_rotation_z(self.angle * 5.),
+                Part::NoseWheel => {
+                    let steer = f64::from(p.turn).clamp(-0.6, 0.6) * (1. - ramp(3., 21., speed));
+                    Q::from_rotation_y(steer) * Q::from_rotation_z(self.wheels[1])
+                }
+                Part::MainGear => Q::from_rotation_z(self.wheels[0]),
+                Part::Flaps => Q::from_rotation_z(self.flaps),
                 Part::Rudder => Q::from_rotation_y(-0.42 * f64::from(p.turn)),
                 Part::PortAileron => Q::from_rotation_z(bank * 0.31),
                 Part::StarboardAileron => Q::from_rotation_z(-bank * 0.31),

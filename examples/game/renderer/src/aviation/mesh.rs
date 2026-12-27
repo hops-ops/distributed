@@ -28,6 +28,11 @@ pub const BODY: Paint = Paint(0xdf561d, 18.);
 pub const LCD: Paint = Paint(0x1b2b32, 19.);
 pub const DIAL: f32 = 20.;
 pub const ENAMEL: Paint = Paint(0xf3f2ec, 26.);
+pub const LINING: Paint = Paint(0x535f66, 35.);
+pub const TRIM: Paint = Paint(0x424b50, 36.);
+pub const CREST: Paint = Paint(0xe5ba65, 37.);
+pub const STATUS: Paint = Paint(0x20252c, 38.);
+pub const TREAD: Paint = Paint(0x2e2c2c, 39.);
 
 #[derive(Default)]
 pub struct Surface {

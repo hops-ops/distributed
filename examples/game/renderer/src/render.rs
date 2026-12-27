@@ -4303,6 +4303,8 @@ struct Drawn {
     #[serde(default)]
     flight: [u32; 4],
     #[serde(default)]
+    destination: Option<[f32; 4]>,
+    #[serde(default)]
     slot: u8,
     #[serde(skip)]
     ride: Option<flight::Ride>,

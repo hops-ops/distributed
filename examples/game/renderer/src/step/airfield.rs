@@ -21,7 +21,9 @@ fn sample(state: &[f64], reports: &[f64]) -> Result<Sample, &'static str> {
     }
     let pilot = Pilot::read(std::array::from_fn(|i| state[STEP_STATE_LEN + i] as u32));
     let stands = reports
-        .chunks_exact(REPORT)
+        .as_chunks::<REPORT>()
+        .0
+        .iter()
         .filter_map(|s| {
             let slot = u8_of(s[0]);
             (slot != pilot.slot && slot > 0 && usize::from(slot) <= COUNT).then(|| Stand {

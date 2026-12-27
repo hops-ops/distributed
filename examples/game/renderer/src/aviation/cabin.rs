@@ -68,13 +68,53 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
         v(0.775, 1.242, 0.)
     };
     let w = if heli { 0.74 } else { 0.576 };
-    m.block(dash + v(0.116, -0.055, 0.), v(0.24, 0.505, 2. * w), RUBBER);
+    m.block(dash + v(0.116, -0.055, 0.), v(0.24, 0.505, 2. * w), TRIM);
     m.block(
         dash + v(0.104, 0.209, 0.),
         v(0.29, 0.037, 2. * w + 0.02),
         SEAL,
     );
     m.oval(dash + v(0.079, 0.213, 0.), v(0.123, 0.041, w), 24, RUBBER);
+    // A soft rolled edge around the coaming, two rows of fasteners,
+    // a demister outlet, and a pair of circular air vents.
+    let edge = dash + v(-0.044, 0.21, 0.);
+    m.cylinder(edge - V::Z * w, edge + V::Z * w, 0.017, 14, LEATHER);
+    m.pipe(
+        edge - v(0.013, -0.011, w),
+        edge + v(-0.013, 0.011, w),
+        0.0019,
+        DARK,
+    );
+    for i in 0..12 {
+        let z = ((i as f64 / 11.) * 2. - 1.) * (w - 0.015);
+        for y in [-0.28, 0.18] {
+            let stud = dash + v(-0.005, y, z);
+            m.cylinder(stud, stud - V::X * 0.003, 0.0058, 10, ALLOY);
+            m.block(stud - V::X * 0.004, v(0.002, 0.001, 0.006), SEAL);
+        }
+    }
+    for side in [-1., 1.] {
+        let duct = dash + v(0.085, 0.254, 0.164 * side);
+        m.block(duct, v(0.051, 0.004, 0.241), SEAL);
+        for i in -6..7 {
+            m.block(
+                duct + v(0., 0.003, i as f64 * 0.0184),
+                v(0.045, 0.004, 0.003),
+                DARK,
+            );
+        }
+    }
+    let socket = dash + v(-0.023, 0.111, -0.453);
+    for y in [0., -0.166] {
+        let p = socket + V::Y * y;
+        m.cylinder(p, p + V::X * 0.019, 0.053, 24, DARK);
+        m.disc(p - V::X * 0.002, -V::X, 0.046, 24, SEAL);
+        for j in -3..4 {
+            let h = j as f64 * 0.011;
+            let width = (0.046_f64.powi(2) - h * h).sqrt();
+            m.block(p + v(-0.003, h, 0.), v(0.008, 0.0028, width * 2.), DARK);
+        }
+    }
     for i in 0..6 {
         let offset = v(
             -0.015,
@@ -88,6 +128,19 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
             0.078,
             32,
             DARK,
+        );
+        m.lathe(
+            center,
+            -V::X,
+            &[
+                [0.012, 0.077],
+                [0.014, 0.076],
+                [0.016, 0.071],
+                [0.016, 0.068],
+                [0.012, 0.066],
+            ],
+            36,
+            ALLOY,
         );
         m.disc(
             center - V::X * 0.013,
@@ -104,7 +157,7 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
     }
     // Central moving map with a dark rubber glare hood and pushbuttons.
     let nav = dash + v(-0.037, 0.016, -0.135);
-    m.block(nav, v(0.077, 0.318, 0.421), SEAL);
+    m.block(nav, v(0.077, 0.32, 0.421), SEAL);
     let p = nav - v(0.041, 0., 0.);
     let u = V::Z * 0.182;
     let a = V::Y * 0.126;
@@ -112,7 +165,15 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
     for i in 0..8 {
         let z = i as f64 * 0.041 - 0.143;
         m.block(p + v(-0.002, -0.144, z), v(0.01, 0.013, 0.027), DARK);
+        m.block(p + v(-0.008, -0.144, z), v(0.002, 0.002, 0.010), PAINT);
     }
+    // Recessed master warning, electrical and starter annunciators.
+    let q = dash + v(-0.015, -0.216, -0.362);
+    m.block(q, v(0.037, 0.081, 0.182), SEAL);
+    let a = V::Y * 0.028;
+    let b = V::Z * 0.077;
+    let r = q - V::X * 0.019;
+    m.panel([r - a - b, r - a + b, r + a + b, r + a - b], STATUS);
     for i in 0..11 {
         let z = (i as f64 - 5.) * 0.06 + 0.088;
         let base = dash + v(-0.008, -0.22, z);
@@ -181,22 +242,39 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
         stick.cylinder(
             grip - v(0., 0.085, 0.),
             grip + v(0.016, 0.065, 0.),
-            0.035,
+            0.017,
+            16,
+            RUBBER,
+        );
+        stick.oval(grip + v(0.008, 0.061, 0.), v(0.043, 0.031, 0.042), 18, TRIM);
+        let face = grip + v(-0.034, 0.065, 0.);
+        stick.cylinder(face, face - V::X * 0.003, 0.025, 18, SEAL);
+        for z in [-0.012, 0.012] {
+            let p = face + V::Z * z;
+            stick.cylinder(
+                p,
+                p - V::X * 0.009,
+                0.009,
+                12,
+                if z > 0. { RED } else { DARK },
+            );
+        }
+        stick.oval(
+            grip + v(0.017, 0.092, 0.),
+            v(0.013, 0.008, 0.015),
             12,
             RUBBER,
         );
-        stick.oval(grip + v(0.008, 0.061, 0.), v(0.056, 0.04, 0.05), 12, SEAL);
-        stick.oval(grip + v(-0.032, 0.079, 0.02), V::splat(0.014), 8, RED);
         let pin = pivot(kind, Part::Collective);
         let lever = collective();
         m.block(pin - v(0., 0.066, 0.), v(0.134, 0.167, 0.072), DARK);
         m.cylinder(pin - V::Z * 0.052, pin + V::Z * 0.052, 0.049, 12, ALLOY);
         let mut handle = Surface::default();
         handle.pipe(pin, lever - V::X * 0.08, 0.023, DARK);
-        handle.cylinder(lever - V::X * 0.111, lever + V::X * 0.087, 0.032, 12, SEAL);
+        handle.cylinder(lever - V::X * 0.111, lever + V::X * 0.087, 0.017, 16, SEAL);
         for i in 0..8 {
             let band = lever + V::X * (-0.096 + 0.024 * i as f64);
-            handle.cylinder(band, band + V::X * 0.004, 0.033, 12, RUBBER);
+            handle.cylinder(band, band + V::X * 0.004, 0.018, 16, RUBBER);
         }
         handle.block(lever + V::X * 0.113, v(0.083, 0.095, 0.063), DARK);
         handle.cylinder(
@@ -215,13 +293,37 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
                     grip,
                     grip + v(0., -0.07, side * 0.13),
                     grip + v(-0.03, -0.055, side * 0.17),
-                    grip + v(-0.046, 0.062, side * 0.17),
+                    grip + v(-0.046, 0.078, side * 0.17),
                 ],
-                0.022,
+                0.017,
                 RUBBER,
             );
+            let thumb = grip + v(-0.045, 0.073, side * 0.165);
+            stick.oval(thumb, v(0.024, 0.017, 0.029), 16, TRIM);
+            stick.block(
+                thumb + v(-0.019, 0.008, -side * 0.005),
+                v(0.011, 0.011, 0.018),
+                if side < 0. { RED } else { DARK },
+            );
+            stick.cylinder(thumb - V::Y * 0.013, thumb - V::Y * 0.015, 0.019, 14, ALLOY);
+            let spoke = grip + v(-0.004, -0.023, side * 0.039);
+            stick.oriented(
+                spoke,
+                [V::X * 0.024, V::Y * 0.038, v(0., -0.058, 0.111 * side)],
+                TRIM,
+            );
         }
-        stick.block(grip, v(0.073, 0.064, 0.105), DARK);
+        stick.oval(grip, v(0.047, 0.041, 0.062), 20, TRIM);
+        let cap = grip - V::X * 0.049;
+        stick.cylinder(cap, grip, 0.033, 28, SEAL);
+        stick.lathe(
+            cap,
+            -V::X,
+            &[[0., 0.033], [0.002, 0.031], [0.002, 0.03], [0., 0.03]],
+            28,
+            ALLOY,
+        );
+        stick.disc(cap - V::X * 0.001, -V::X, 0.029, 28, CREST);
     }
     frame.add(Part::Interior, m);
     frame.add(Part::Stick, stick);

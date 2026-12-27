@@ -171,8 +171,54 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
                         dest.point(at(x, t), normal(x, t), paint, [x as f32, t as f32])
                     });
                     dest.join(ids, side < 0.);
+                    // The inner card follows the same loft and opens with
+                    // the outer skin. Return the window ledge to its seal.
+                    if !clear && x >= rear && x < front && (1..=5).contains(&band) {
+                        let liner = |x, t| at(x, t) - normal(x, t) * 0.032;
+                        let ids =
+                            [(row[0], a), (row[0], b), (row[1], b), (row[1], a)].map(|(x, t)| {
+                                dest.point(liner(x, t), -normal(x, t), LINING, [x as f32, t as f32])
+                            });
+                        dest.join(ids, side > 0.);
+                        for t in [a, b] {
+                            if [0.4, 0.63, 1.53, 2.45]
+                                .iter()
+                                .any(|k| (t.abs() - k).abs() < 0.0001)
+                            {
+                                dest.panel(
+                                    [
+                                        at(row[0], t),
+                                        liner(row[0], t),
+                                        liner(row[1], t),
+                                        at(row[1], t),
+                                    ],
+                                    SEAL,
+                                );
+                            }
+                        }
+                        for x in row {
+                            if (*x - back).abs() < 0.0001 || (*x - front).abs() < 0.0001 {
+                                dest.panel(
+                                    [at(*x, a), liner(*x, a), liner(*x, b), at(*x, b)],
+                                    RUBBER,
+                                );
+                            }
+                        }
+                    }
                 }
             }
+        }
+        // Fixed grab handle on the rear jamb. The leading hand stays on
+        // this rail while the other hand pulls the leaf past the pilot.
+        let rail = boarding::jamb(kind);
+        let rail = v(rail.x, rail.y, rail.z * side);
+        let lug = V::Z * -side * 0.138;
+        let top = rail + V::Y * 0.157;
+        let bottom = rail - V::Y * 0.157;
+        hull.line(&[bottom + lug, bottom, top, top + lug], 0.014, ALLOY);
+        hull.cylinder(bottom + V::Y * 0.041, top - V::Y * 0.041, 0.018, 12, SEAL);
+        for end in [top, bottom] {
+            hull.oval(end, V::splat(0.018), 10, ALLOY);
         }
         let target = if side > 0. { &mut door } else { &mut *hull };
         outline(target, back, front, side * 0.40, side * 2.45, 0.013, SEAL);
@@ -180,6 +226,31 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
         outline(target, back, front, side * 0.63, side * 1.53, 0.026, INK);
         let grip = at(back + 0.235, side * 1.815) + V::Z * (side * 0.043);
         target.block(grip, v(0.21, 0.045, 0.047), DARK);
+        let inside = |x, a, depth| at(x, a * side) - normal(x, a * side) * depth;
+        // Stitched arm rest with an inset door pull and release tab.
+        let mut arm = Vec::with_capacity(10);
+        let mut welt = Vec::with_capacity(10);
+        for k in 0..10 {
+            let x = back + 0.123 + (front - back - 0.26) * (k as f64 / 9.);
+            arm.push(inside(x, 1.922, 0.067));
+            welt.push(inside(x, 1.866, 0.093));
+        }
+        target.line(&arm, 0.056, LEATHER);
+        target.line(&welt, 0.0047, DARK);
+        let release = inside(front - 0.39, 1.732, 0.041);
+        target.block(release, v(0.217, 0.074, 0.033), SEAL);
+        let bar = release - V::Z * side * 0.029;
+        target.cylinder(bar - V::X * 0.06, bar + V::X * 0.079, 0.011, 12, ALLOY);
+        target.block(bar - V::X * 0.08, v(0.017, 0.033, 0.015), STRIPE);
+        for x in [-0.092, 0.092] {
+            target.disc(
+                release + v(x, 0., -side * 0.019),
+                -V::Z * side,
+                0.0038,
+                8,
+                ALLOY,
+            );
+        }
         target.pipe(
             grip - V::X * 0.089 + V::Z * (side * 0.03),
             grip + V::X * 0.089 + V::Z * (side * 0.03),

@@ -10,6 +10,17 @@ export const stations = [
 	{ name: 'Cape light', x: -2178, y: -1278, elevation: 63, strip: 'Helipad' }
 ];
 
+// The signed half length gives the GPU chart both the runway axis
+// and the location of both thresholds. A zero denotes a landing pad.
+export const waypoints = stations.map(s => [s.x, s.y, s.elevation, (s.half ?? 0) * (s.north ? -1 : 1)]);
+
+export function nextDestination(index: number, slot: number) {
+	do {
+		index = (index + 1) % stations.length;
+	} while (slot % 2 === 0 && !stations[index].half);
+	return index;
+}
+
 export function course(s: Instruments, index: number) {
 	const site = stations[index];
 	const dx = site.x - s.x, dy = site.y - s.y;
@@ -35,12 +46,44 @@ export function course(s: Instruments, index: number) {
 
 export type Course = ReturnType<typeof course>;
 
+/** Effective coasting time after releasing cyclic at this speed.
+ * Fit to neutral-input stops from 1 to 30 m/s in the fixed-step flight
+ * simulation. The cockpit chart uses this curve too (instruments.wgsl). */
+export function coastSeconds(speed: number) {
+	return .63 + speed * (.054 - .000655 * speed);
+}
+
+export function hoverCue(s: Instruments, route: Course) {
+	const dx = route.site.x - s.x, dy = route.site.y - s.y;
+	const coast = coastSeconds(s.speed);
+	const range = Math.max(12, route.distance, s.speed * coast);
+	const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw);
+	// Heading up, with CSS positive Y down the screen.
+	function screen(x: number, y: number) {
+		return { x: (sin*x - cos*y) / range, y: -(cos*x + sin*y) / range };
+	}
+	return {
+		pad: screen(dx, dy),
+		stop: screen(s.vx * coast, s.vy * coast),
+		settled: route.distance <= 5.5 && s.speed < 1.5
+	};
+}
+
 export function approachHint(s: Instruments, route: Course, pad: boolean): [string, string] | undefined {
 	const throttle = pad ? 'L ↑' : 'W';
 	const descend = pad ? 'LT' : 'Shift';
 	if (s.slot % 2) {
-		if (route.distance < 48 && s.speed > 6) return [pad ? 'L' : 'WASD', 'Release cyclic to hover'];
-		if (route.distance < 7 && s.speed < 1.5 && s.climb < .5) return [descend, 'Lower onto the pad'];
+		const { distance, site, height } = route;
+		const closing = ((site.x - s.x)*s.vx + (site.y - s.y)*s.vy) / Math.max(distance, .01);
+		if (closing > 4 && distance <= closing * (coastSeconds(s.speed) + .25)) {
+			return [pad ? 'L' : 'WASD', 'Release cyclic to hover'];
+		}
+		if (height < 0 && (distance < 44 || distance < closing * (4 + (26 - height) / 9))) {
+			return [pad ? 'RT' : 'Space', 'Climb above the landing site'];
+		}
+		if (distance <= 5.5 && s.speed < 1.5 && height > 0 && s.climb < .5) {
+			return [descend, site.half ? 'Lower onto the runway' : 'Lower onto the pad'];
+		}
 		return;
 	}
 	const { runway, height } = route;

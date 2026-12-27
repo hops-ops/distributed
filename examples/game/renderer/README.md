@@ -177,10 +177,17 @@ seat. An occupied seat stays with its pilot until they land and get out.
 
 **First helicopter trip.** Wait for rotor speed, raise collective and
 clear the roofline. Releasing the triggers holds altitude once the climb
-settles. Release the cyclic to slow to a hover. Follow the bearing to
-Relay Peak, leaving clearance above the trees. Slow before the ridge,
-hover over the painted H and lower onto the skids. Cape Light is a second
-landing site by the lighthouse.
+settles. Turn northwest to about **315°** and head for Relay Peak.
+The pad is 162 m above the field. Keep climbing as you cross the water.
+Inside 96 m the hover display shows the pad in amber and your estimated
+stopping position in cyan. Release the cyclic as the dot reaches the ring,
+then ease onto the skids when the ring turns green. At full speed allow
+about 50 m to stop. Cape Light is a second landing site by the lighthouse.
+
+The cockpit map follows your heading, zooms in on approach and stays
+active with the overlay hidden. **M** or **D-pad up** changes the destination
+on both displays. Planes cycle through the three runways. Helicopters can
+also select either pad. The display only gives guidance. You fly the route.
 
 **First plane trip.** Start the engine, apply full throttle and keep
 straight on runway 09. Rotate at 34 kt, climb to about 65 m above the

@@ -21,10 +21,12 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
         root,
         V::X,
         V::Z,
-        &[aero(-2.12), aero(0.), aero(2.12)],
+        &[aero(-0.81), aero(0.), aero(0.81)],
         0.126,
         PAINT,
     );
+    let mut flaps = Surface::default();
+    let mut main_gear = Surface::default();
     for side in [-1., 1.] {
         let strip = |mesh: &mut Surface, a: f64, b: f64, paint: Paint| {
             let section = |r| {
@@ -38,7 +40,28 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
             }
             foil(mesh, root, V::X, V::Z, &pair, 0.124, paint);
         };
+        strip(m, 0.81, 2.12, PAINT);
         strip(m, 2.12, 4.19, PAINT);
+        let mut high_lift = [
+            [0.818 * side, 0., 0.395, 0.013, 0.088],
+            [2.11 * side, 0., 0.395, 0.039, 0.10],
+        ];
+        if side < 0. {
+            high_lift.reverse();
+        }
+        foil(
+            &mut flaps,
+            v(-0.553, 2.224, 0.),
+            V::X,
+            V::Z,
+            &high_lift,
+            0.128,
+            PAINT,
+        );
+        for z in [0.916, 1.988] {
+            let pin = v(-0.539, 2.216 + z * 0.024, side * z);
+            m.oval(pin, v(0.11, 0.036, 0.019), 10, DARK);
+        }
         strip(m, 4.19, 4.32, KEEL);
         strip(m, 4.32, 4.46, PAINT);
         strip(m, 4.46, 4.82, STRIPE);
@@ -50,12 +73,31 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
             20,
             KEEL,
         );
+        let lens = v(0.476, 2.387, 5.497 * side);
+        m.oval(lens, v(0.145, 0.052, 0.042), 16, DARK);
         m.oval(
-            v(0.498, 2.401, 5.517 * side),
-            v(0.162, 0.05, 0.055),
-            12,
+            lens + v(0.041, 0.003, 0.016 * side),
+            v(0.09, 0.036, 0.042),
+            18,
             if side > 0. { GREEN } else { RED },
         );
+        m.oval(
+            lens + v(-0.079, 0., 0.026 * side),
+            v(0.036, 0.024, 0.025),
+            12,
+            WHITE,
+        );
+        // Tiedown ring, pitot probe and flush fuel cap on the top surface.
+        let cap = v(0.38, 2.429, side * 1.158);
+        m.cylinder(cap - V::Y * 0.035, cap, 0.063, 20, DARK);
+        m.disc(cap + V::Y * 0.001, V::Y, 0.055, 20, ALLOY);
+        m.block(cap + V::Y * 0.003, v(0.013, 0.008, 0.052), DARK);
+        if side < 0. {
+            let port = v(0.512, 2.228, -3.37);
+            m.block(port, v(0.146, 0.104, 0.024), KEEL);
+            m.cylinder(port, port + V::X * 0.607, 0.012, 12, ALLOY);
+            m.cylinder(port + V::X * 0.606, port + V::X * 0.65, 0.008, 8, DARK);
+        }
         let mut flap = Surface::default();
         let mut edge = [
             [2.125 * side, 0., 0.393, 0.04, 0.1],
@@ -164,7 +206,7 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
             KEEL,
         );
         m.pipe(v(-0.04, 0.904, 0.51 * side), main, 0.046, ALLOY);
-        wheel(m, main, 0.322);
+        wheel(&mut main_gear, main, 0.322);
     }
     // Oleo nose strut, torque links and fork.
     m.cylinder(v(1.78, 0.389, 0.), v(1.737, 0.928, 0.), 0.053, 14, ALLOY);
@@ -177,7 +219,11 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
             DARK,
         );
     }
-    wheel(m, v(1.72, 0.259, 0.), 0.255);
+    let mut nose = Surface::default();
+    wheel(&mut nose, pivot(kind, Part::NoseWheel), 0.255);
+    frame.add(Part::NoseWheel, nose);
+    frame.add(Part::MainGear, main_gear);
+    frame.add(Part::Flaps, flaps);
     let rear = v(-4.11, 1.42, 0.);
     foil(
         m,
@@ -302,7 +348,11 @@ fn wheel(m: &mut Surface, center: V, r: f64) {
         [0.34, 0.65],
         [0.30, 0.453],
     ];
-    m.lathe(center, V::Z, &tyre.map(|[x, y]| [x * r, y * r]), 28, RUBBER);
+    let first = m.points.len() / 3;
+    m.lathe(center, V::Z, &tyre.map(|[x, y]| [x * r, y * r]), 36, TREAD);
+    for uv in m.coords[first * 2..].as_chunks_mut::<2>().0 {
+        uv[0] /= r as f32;
+    }
     m.cylinder(
         center - V::Z * r * 0.303,
         center + V::Z * r * 0.303,

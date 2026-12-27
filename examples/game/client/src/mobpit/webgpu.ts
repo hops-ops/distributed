@@ -353,6 +353,7 @@ type Drawn = {
 	kind: 'player' | 'mob' | 'ghost' | 'aircraft';
 	slot?: number;
 	flight?: number[];
+	destination?: number[];
 	avatar?: number;
 	look?: number;
 	gear?: number;
@@ -1039,6 +1040,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const renderStart = performance.now();
 		// Movement follows the network clock even when a frame takes over 50 ms.
 		// Water contacts need the actual interval between these actor samples.
+		if (flight && me) me.destination = flight.destination();
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
 		stones.refresh(view, rendered, now);

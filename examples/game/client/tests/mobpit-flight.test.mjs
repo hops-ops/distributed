@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { course, approachHint, stations } from '../src/mobpit/flight/navigation.ts';
+import { course, approachHint, coastSeconds, nextDestination, hoverCue, stations, waypoints } from '../src/mobpit/flight/navigation.ts';
 import { needsDoorConfirmation, stands, instrumentState } from '../src/mobpit/flight/state.ts';
 import { KIND } from '#mobpit';
 
@@ -37,6 +37,38 @@ test('the altimeter uses the local surface and decodes signed attitudes and unsi
 	assert.equal(info.yaw, -.0001);
 	assert.equal(info.speed, 5);
 	assert.equal(info.height, 82);
+});
+
+test('the plane cycles only strips and the helicopter can navigate to both pads', () => {
+	for (const [slot, expected] of [[1, [1, 2, 3, 4, 0]], [2, [1, 3, 0]]]) {
+		let index = 0;
+		for (const stop of expected) {
+			index = nextDestination(index, slot);
+			assert.equal(index, stop);
+		}
+	}
+	assert.deepEqual(waypoints.map(p => p[3]), [216, -174, 0, 270, 0]);
+});
+
+test('hover drift is heading up and the braking lead follows the measured coast at each airspeed', () => {
+	for (const [speed, coast] of [[3, 2.2], [11.78, 13.85], [20.86, 30.76], [29.6, 48.86]]) {
+		assert.ok(Math.abs(coastSeconds(speed) * speed - coast) < .6);
+	}
+	const site = stations[2];
+	const sample = { slot: 1, x: site.x - 53, y: site.y, z: 190, vx: 29.6, vy: 0, speed: 29.6, yaw: 0, climb: 0 };
+	const route = course(sample, 2);
+	const forward = hoverCue(sample, route);
+	assert.equal(forward.pad.y, -1);
+	assert.ok(forward.stop.y < -.89);
+	assert.equal(approachHint(sample, route, true)[0], 'L');
+	assert.equal(approachHint({...sample, vx: -29.6}, route, true), undefined);
+	const right = hoverCue({...sample, yaw: Math.PI/2}, route);
+	assert.equal(right.pad.x, 1);
+	assert.ok(right.stop.x > .89);
+	for (const [z, hint] of [[140, 'Space'], [180, 'Shift'], [162, undefined]]) {
+		const hover = { ...sample, x: site.x + 2, z, vx: 0, speed: 0 };
+		assert.equal(approachHint(hover, course(hover, 2), false)?.[0], hint);
+	}
 });
 
 test('both ends of each strip have the correct threshold and localiser sign', () => {
