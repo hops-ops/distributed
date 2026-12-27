@@ -162,12 +162,14 @@ fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
     color=mix(color,color*.80+vec3(.045),out*.55*smoothstep(.45,.80,blot.y));
     color*=1.-.10*g.late*fine(c,.005);
     let rim=1.-smoothstep(.001,.007,c.edge);
-    let foot=exp(-max(c.low,0.)/.010);
+    let foot=exp(-max(c.low,0.)/.014);
     let flake=detail(c,vec3(c.own.x*.25,c.own.yz),.011);
     // It comes off where a board has stayed wet, not everywhere.
     var weak=0.;
     if out>0. {weak=smoothstep(.50,.78,grains(c.own*vec3(.5,1.,1.),.30).y)*out;}
-    let thin=.27*flake.x+.17*flake.y+.33*blot.z+.13*g.fibre.x+.10*g.late+out*.16*foot+.05*rim+.12*weak-.012;
+    // And first at edges, and low down, where boots kick it.
+    let hit=.05*rim+out*(.16*foot+.05*rim+.10*exp(-c.high/.20)-.045);
+    let thin=.27*flake.x+.17*flake.y+.33*blot.z+.13*g.fibre.x+.10*g.late+.12*weak+hit-.012;
     let bare=smoothstep(.735,.760,thin)*fine(c,.03);
     // Bare wood outside turns grey.
     let grey=vec3(.370,.335,.285)*(.72+.56*g.fibre.x)*(1.-.30*g.late);
@@ -177,8 +179,8 @@ fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
         color*=1.-.22*foot;
         // Rain throws earth up at the foot of a wall.
         color=mix(color,vec3(.105,.090,.062),.55*exp(-c.high/.16)*(.4+.8*blot.x));
-        if c.paint==2 && c.face==2 {
-            // The lap above keeps the light off, and dirt gathers below it.
+        if c.paint==2 && c.face==2 && c.half.y<.08 {
+            // A board of a wall: the lap above keeps the light off, and dirt gathers below it.
             color*=1.-.20*smoothstep(.070,.110,c.low)-.55*smoothstep(.094,.112,c.low);
             let nail=nails(c,.4064,.028,.0036);
             color=mix(color,color*.72,nail.x);
