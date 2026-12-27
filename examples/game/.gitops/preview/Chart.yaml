@@ -1,0 +1,5 @@
+apiVersion: v2
+name: mobpit-preview
+description: One pull request's Mob Pit, as `run.sh mobpit` runs it, in its own namespace.
+version: 0.1.0
+type: application

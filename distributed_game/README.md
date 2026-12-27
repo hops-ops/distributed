@@ -902,8 +902,9 @@ load spreads by first touch and node caps. Objects of one class share V8
 isolates: a slow zone delays its neighbours. A node crash takes about the
 node lease TTL (`CELLD_TTL_MS`, 10 s) to recover and loses at most the
 snapshot interval of zone state; facts survive in the outbox. A socket
-that outlives its activation closes with 1012 and the SDK rejoins with a
-fresh ticket. celld does not tell code which node it runs on: the node
+that outlives its activation (a new deployment) closes with 4012, one whose
+node stopped or crashed with celld's own 1012; the SDK rejoins at once with a
+fresh ticket after either. celld does not tell code which node it runs on: the node
 shown in debug views comes from an opt-in operator lookup
 (`CELLD_ZONE_NODES`), never used for routing.
 

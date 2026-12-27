@@ -225,7 +225,7 @@ provisioned secret plus the normal network policy.
 its `Tally` cells and the `ZoneActivity` cell. `distributed_game`'s
 `celld_zone` test drives it over WebSockets: on `celld dev` (join, input,
 facts, dormant → hibernated, wake with state, single-use tickets, a
-doorway handoff) and on a three-node production-mode fleet on one RustFS
+doorway handoff, a new deployment under a player) and on a three-node production-mode fleet on one RustFS
 bucket started with docker compose (a forwarded socket closes with 1012
 when the owner node is killed, the zone recovers on another node, and 200
 in-flight facts reach the cell exactly once):
@@ -235,6 +235,6 @@ in-flight facts reach the cell exactly once):
 CELLD_BIN=… CELLD_ESBUILD=… cargo test -p distributed_game --features celld,net --test celld_zone -- --ignored
 ```
 
-The five tests are live (`#[ignore = "live: ..."]`): they run only under
+The tests are live (`#[ignore = "live: ..."]`): they run only under
 `--ignored`, and fail without the built Worker or celld (`fleet` also
 without docker and the aws CLI).

@@ -107,6 +107,19 @@ pub mod error {
     pub const WAKE_DENIED: u32 = 11;
 }
 
+/// WebSocket close codes with a meaning of ours. 4000-4999 are left to
+/// applications; celld and browsers send only 1000 and 3000-4999 (any other
+/// code fails, and the socket stays open).
+pub mod close {
+    /// The client starts over on a new connection.
+    pub const DROPPED: u16 = 4000;
+    /// The zone refuses this client; the Error or Kick before it says why.
+    pub const REFUSED: u16 = 4008;
+    /// The zone restarted, moved or fell asleep and forgot its sessions:
+    /// rejoin at once with a fresh ticket.
+    pub const RESTARTED: u16 = 4012;
+}
+
 /// Client handshake.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Hello {

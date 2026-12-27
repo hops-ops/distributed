@@ -203,7 +203,7 @@ jobs that own them:
 | `tests/services/e2e_ui_celld_nats_profile` (1) | `CELLD_URL`, `NATS_URL` | `make -C tests/e2e-ui test-celld-nats` (same job) |
 | `graphql_oidc_{zitadel,keycloak,authentik}::e1_through_e8_live` (1 each) | a bootstrapped identity provider (`OIDC_ISSUER`) | `integration-graphql.yaml`, one job per provider |
 | `otel_export::dispatch_span_reaches_collector_with_propagated_parent` | an OTel Collector | `integration-observability.yaml` |
-| `distributed_game` `celld_facts`, `celld_zone_lease`, `celld_zone_state` (1 each), `world` (2 of 21), `celld_zone` (5) | a built test Worker and celld (`fleet` also docker and the aws CLI) | `integration-celld.yaml`, job `storage` |
+| `distributed_game` `celld_facts`, `celld_zone_lease`, `celld_zone_state` (1 each), `world` (2 of 21), `celld_zone` (8) | a built test Worker and celld (`fleet` also docker and the aws CLI) | `integration-celld.yaml`, job `storage` |
 | the other ignored tests: `graphql_unique_key_live`, the gateway worker, load and Postgres-replica tests, the ignored `distributed_cli` tests | a browser, Node, wasm32, a Postgres replica | their own jobs (`integration-e2e-ui.yaml`, `integration-gateway.yaml`, `tests/gateway-postgres/run.py`, `integration-distributed-cli.yaml`) |
 
 Two more ignored tests are measurements run by hand, not live tests:

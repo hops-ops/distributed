@@ -12,6 +12,8 @@
 //! - `GET /zones/{zone}/info`: the object's debug info.
 //! - `GET|POST /tally/{principal}[/command]`, `/zone-activity/{zone}[/command]`:
 //!   the cells (internal secret).
+//! - With the var `ZONE_CONTENT_ROLLOUT` set, a Hello with a content version
+//!   waits for [`SlowContent`], so the zone takes [`SLOW_ANSWER`] to answer.
 
 use distributed::command::{typed_command, PreparedCommand, Succeeded};
 use distributed::microsvc::cell_host::CelldOutbox;
@@ -285,6 +287,24 @@ impl DurableObject for ZoneActivityObject {
 
     async fn alarm(&self) -> Result<Response> {
         self.cell.alarm().await
+    }
+}
+
+/// How long [`SlowContent`] takes: more than the Hello deadline (5 s).
+const SLOW_ANSWER: std::time::Duration = std::time::Duration::from_secs(7);
+
+/// A content rollout cell that has no rollout, and is slow to say so.
+#[durable_object]
+pub struct SlowContent {}
+
+impl DurableObject for SlowContent {
+    fn new(_state: State, _env: Env) -> Self {
+        Self {}
+    }
+
+    async fn fetch(&self, _req: Request) -> Result<Response> {
+        Delay::from(SLOW_ANSWER).await;
+        json_status(json!({ "state": null }), 200)
     }
 }
 

@@ -43,6 +43,14 @@ unchanged commit, so the queue confirms the incoming PR still has
 `ok-to-test` before running suites. If approval cannot be verified, queue
 validation fails.
 
+### Mob Pit previews
+
+The label **`preview:mobpit`** is separate from the test labels: it gives the
+pull request its own running Mob Pit on the cluster.
+[The workflow](preview-mobpit.yaml) builds the image of each commit; Argo CD
+deploys it and removes it with the label. See
+[the game's README](../../examples/game/README.md#preview-environments-pull-requests).
+
 ### Reading the gate summary
 
 Open the Actions run summary to see what passed in the gate, what the
