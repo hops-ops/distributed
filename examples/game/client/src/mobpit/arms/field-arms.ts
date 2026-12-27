@@ -30,6 +30,7 @@ import { darkening } from './suppression.ts';
 import { grenade, KIND_NAMES, SMOKE, type Kind } from './thrown.ts';
 import { kickStrength, ViewMotion } from './view-motion.ts';
 import { training } from './training.ts';
+import { Harbour } from './harbour.ts';
 import { destination, trainingZone, visit } from './yard-site.ts';
 import { Walkthrough, type Where } from './walkthrough.ts';
 
@@ -389,7 +390,6 @@ export function fieldArms(o: Options) {
 		navigate: hud.navigate,
 		skip: () => walk.skip(),
 		gesture: activate,
-		note: hud.note,
 		aim: () => ({ yaw: view().aimYaw(), pitch: view().aimPitch(), ads: play.ads, focal }),
 		turn(yaw, pitch) {
 			const camera = view();
@@ -691,6 +691,8 @@ export function fieldArms(o: Options) {
 		if (room === 'yard') return row.z > 2.4 ? 1 : 0;
 		return row.z < 0 ? 4 : 3;
 	}
+	let harbour: Harbour | undefined;
+	let windAt = 0;
 	function observe(now: number, dt: number, me: Actor | undefined, rows: Actor[]) {
 		targets = [];
 		feet.clear();
@@ -734,6 +736,14 @@ export function fieldArms(o: Options) {
 			moving.set(row.k, { x: at[0], y: at[1], steps: step > 1.65 ? 0 : step, last: now });
 		}
 		fx.update(ear, yaw, dt, soundOn() && !busy(), feet);
+		if (sound.running && now >= windAt && destination(pit.room()) !== 'field') {
+			// Let the workbench play a gun in isolation. Fade the air in
+			// again through the guest when the player returns to the yard.
+			const level = id && soundOn() && !busy() && !hud.modal ? volume : 0;
+			harbour ??= new Harbour();
+			sound.update(harbour.listen(now / 1000, yaw, fx.enclosure, level));
+			windAt = now + 125;
+		}
 		for (const [key, item] of moving) if (now - item.last > 1000) moving.delete(key);
 		if (!id) return;
 		hp = practice.health ?? me.hp;

@@ -23,10 +23,12 @@ const listen = async (page) => {
 	return page.addInitScript(() => {
 		window.cues = [];
 		window.spaces = [];
+		window.coast = [];
 		const post = MessagePort.prototype.postMessage;
 		MessagePort.prototype.postMessage = function (data, ...rest) {
 			if (data?.type === 'cue') window.cues.push(data);
 			if (data?.type === 'space') window.spaces.push(data);
+			if (data?.type === 'frame') window.coast = [data.values[1], data.values[51]];
 			return post.call(this, data, ...rest);
 		};
 	});
@@ -145,7 +147,7 @@ test(
 			await a.mouse.down({ button: 'right' });
 			await a.waitForFunction(() => {
 				const s = window.mobpit.firearms();
-				return s.ads > 0.99 && (s.arms & (1 << 12)) && window.mobpit.renderer.firearmStats()[4] > 0;
+				return s.ads > 0.99 && s.arms & (1 << 12) && window.mobpit.renderer.firearmStats()[4] > 0;
 			});
 			const state = await stats(a);
 			assert.equal(state.gpu[0], 4);
@@ -282,7 +284,9 @@ test(
 			await pressPad(page, 13);
 			await page.waitForFunction(() => window.mobpit.firearms().training.fighters.length === 0);
 			await page.waitForFunction(() => window.spaces.some((s) => s.left > 0 && s.right > 0));
+			await page.waitForFunction(() => window.coast[0] > 0 && window.coast[1] > 0);
 			await pressPad(page, 8);
+			await page.waitForFunction(() => window.coast[0] === 0 && window.coast[1] === 0);
 			assert.equal(await page.locator('.fp-panel[open]').getAttribute('data-tab'), 'bench');
 			await pressPad(page, 15);
 			await pressPad(page, 0);

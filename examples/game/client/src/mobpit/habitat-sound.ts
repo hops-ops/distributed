@@ -2,7 +2,7 @@
 // main thread only transfers compact environmental state and controls the
 // native output gain. Synthesis and PCM mixing take place in the worklet.
 const ROOT = '/mobpit-renderer/';
-const FRAME_LENGTH = 75;
+export const FRAME_LENGTH = 75;
 const FRAME_INTERVAL = 1000 / 30;
 
 // Keep these IDs in step with renderer/audio/src/arms/cues.rs.

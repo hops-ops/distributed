@@ -79,6 +79,19 @@ pub fn field(room: (i32, i32)) -> Vec<f32> {
         light.rows as f32,
     ]);
     packed.extend(light.depth);
+    // The silver plates sample the static yard only. Reuse the collision
+    // bounds and draw colors, so reflections never reveal a hidden player.
+    // The last word before the bounds is the record count (9 floats each).
+    let start = packed.len();
+    packed.push(0.);
+    if room == yard::ROOM {
+        for b in yard::obstacles(room).filter(|b| b.kind != yard::MIRROR) {
+            packed.extend([b.x - b.w * 0.5, b.z, b.y - b.d * 0.5]);
+            packed.extend([b.x + b.w * 0.5, b.z + b.h, b.y + b.d * 0.5]);
+            packed.extend(pigment(b));
+            packed[start] += 1.;
+        }
+    }
     packed
 }
 
@@ -96,5 +109,22 @@ mod tests {
         let range = field(yard::RANGE);
         assert!(at(&range, 0., -14.) > 3.8);
         assert!(at(&range, 0., 84.) == 0.);
+    }
+    #[test]
+    fn plates_reflect_only_the_static_cover_in_the_yard() {
+        let map = field(yard::ROOM);
+        let end = 8 + WIDTH * WIDTH;
+        let boxes = &map[end + 1..];
+        let solids: Vec<_> = yard::obstacles(yard::ROOM)
+            .filter(|b| b.kind != yard::MIRROR)
+            .collect();
+        assert_eq!(map[end], solids.len() as f32);
+        assert_eq!(boxes.len(), solids.len() * 9);
+        for (data, b) in boxes.chunks_exact(9).zip(solids) {
+            assert_eq!(data[3] - data[0], (b.x + b.w * 0.5) - (b.x - b.w * 0.5));
+            assert!(data[4] > data[1] && data[5] > data[2]);
+            assert_eq!(&data[6..], &pigment(b));
+        }
+        assert_eq!(field(yard::RANGE).last(), Some(&0.));
     }
 }

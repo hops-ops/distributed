@@ -1,6 +1,7 @@
 //! Industrial practice grounds, built from the room's collision recipe.
 //! Architecture uses x, up, north. A room root reflects north into WebGPU.
 //! The floor, line paint, gantries, cover and range signs share one mesh.
+mod harbour;
 pub mod light;
 use distributed_game_world::architecture::{tint, Color, Mesh, Point};
 use game_sim::mobpit::arms::{
@@ -85,20 +86,10 @@ fn sign(m: &mut Mesh, x: f32, h: f32, y: f32, distance: u32, scale: f32) {
     }
 }
 
-fn cover(m: &mut Mesh, b: yard::Block) {
-    let (x, y, h, w, d) = (b.x, b.y, b.h, b.w, b.d);
-    let z = FLOOR;
-    if b.kind == yard::MARK {
-        let color = if x > 1. { VERMILION } else { CYAN };
-        for s in [-1., 1.] {
-            paint(m, x + s * w * 0.5, y, 0.08, d, color);
-            paint(m, x, y + s * d * 0.5, w, 0.08, color);
-        }
-        return;
-    }
-    let paintwork = match b.kind {
+fn pigment(b: yard::Block) -> Color {
+    match b.kind {
         yard::CONTAINER => {
-            if x > 0. {
+            if b.x > 0. {
                 [0.55, 0.119, 0.027]
             } else {
                 PETROL
@@ -110,7 +101,22 @@ fn cover(m: &mut Mesh, b: yard::Block) {
         yard::BAFFLE => GUNMETAL,
         yard::BANK => [0.25, 0.21, 0.153],
         _ => CONCRETE,
-    };
+    }
+}
+
+fn cover(m: &mut Mesh, b: yard::Block) {
+    if b.kind == yard::MARK {
+        let (x, y, w, d) = (b.x, b.y, b.w, b.d);
+        let color = if x > 1. { VERMILION } else { CYAN };
+        for s in [-1., 1.] {
+            paint(m, x + s * w * 0.5, y, 0.08, d, color);
+            paint(m, x, y + s * d * 0.5, w, 0.08, color);
+        }
+        return;
+    }
+    let paintwork = pigment(b);
+    let (x, y, h, w, d) = (b.x, b.y, b.h, b.w, b.d);
+    let z = FLOOR;
     // Feet darken toward the slab. Offset the footprint slightly so the
     // contact stays readable in the grid renderer without shadow maps.
     paint(
@@ -272,53 +278,6 @@ fn cover(m: &mut Mesh, b: yard::Block) {
     }
 }
 
-fn horizon(m: &mut Mesh, lane: bool) {
-    // Distant rock spires and service stacks, all outside the firing area.
-    use std::f32::consts::TAU;
-    for i in 0..76 {
-        let a = i as f32 * TAU / 76.;
-        let n = ((i * 151 + 57) % 71) as f32 / 71.;
-        let radius = 47. + n * 18.;
-        let h = 4. + n * n * 15.;
-        let y = if lane {
-            36. + a.cos() * 83.
-        } else {
-            a.cos() * radius
-        };
-        let x = a.sin() * radius;
-        if lane && x.abs() < 18. && y < 100. {
-            continue;
-        }
-        let stone = tint([0.14, 0.207, 0.23], 0.79 + n * 0.65);
-        m.lathe(
-            [x, 0., y],
-            &[
-                (0., 13., stone),
-                (0.72 * h, 8., stone),
-                (h, 2.1 + n * 4., tint(stone, 1.17)),
-            ],
-            6,
-            n,
-            0.13,
-        );
-        if i % 9 == 1 {
-            m.lathe(
-                [x, h - 1., y],
-                &[
-                    (0., 1., GUNMETAL),
-                    (8., 0.68, EDGE),
-                    (8.65, 0.64, VERMILION),
-                    (9.2, 0.62, WHITE),
-                    (9.68, 0.62, VERMILION),
-                ],
-                10,
-                0.,
-                0.,
-            );
-        }
-    }
-}
-
 pub fn build(room: (i32, i32), sky: bool) -> Mesh {
     let mut m = Mesh::default();
     let lane = room == yard::RANGE;
@@ -439,7 +398,7 @@ pub fn build(room: (i32, i32), sky: bool) -> Mesh {
             }
         }
     }
-    horizon(&mut m, lane);
+    harbour::horizon(&mut m, lane);
     // The material shades the inside of this hull as a sky. It belongs to
     // the room so it is disposed at the same time as the yard.
     if sky {
