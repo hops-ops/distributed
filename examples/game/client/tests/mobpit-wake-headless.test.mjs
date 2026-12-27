@@ -12,10 +12,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { PIT_WORLD } from '../src/generated/mobpit/index.ts';
-import { createMobPitClient, MobPitApi } from '../src/mobpit/client.ts';
+import { createMobPitClient, MobPitApi, wakePoint } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { eventually, memoryStorage, sleep, until } from './helpers/demo-server.mjs';
 import { startPit, walkTo } from './helpers/mobpit.mjs';
+
+test('a ride wakes ahead of its velocity only as far as the first boundary', () => {
+	for (const [drive, x, y, vx, vy, expected] of [
+		[0, 0, 0, 5, -3, [0, 0]],             // on foot
+		[121, 2, 6, 0, 0, [2, 6]],            // parked
+		[121, 0, 0, 0, 15, [0, 15]],          // northbound
+		[121, 2, -9, 0, -4, [2, -13]],        // reversing
+		[121, 16, 7, 8, 12, [20, 13]],        // sliding across the east edge
+		[121, 5, -21, 2, -8, [5, -21]],       // already handing off
+		[121, 5, 19, 2, -8, [7, 11]]          // arriving
+	]) {
+		const { x: a, y: b } = wakePoint({ drive, x, y, vx, vy });
+		assert.deepEqual([a, b], expected);
+	}
+});
 
 /** Keep sending idle frames for `ms` (the room keeps simulating us). */
 async function idle(pit, ms, seen) {

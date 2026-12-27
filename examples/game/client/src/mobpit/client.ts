@@ -115,6 +115,20 @@ export function roomZone(x: number, y: number): string {
 	return `pit.${x}.${y}`;
 }
 
+/**
+ * A car at cruising speed crosses the normal wake radius in under a
+ * second. Give the same neighbours a head start, following the velocity
+ * (including reverse or a slide) up to the first edge. This affects
+ * subscription priority only. Interest and collision use the real pose.
+ */
+export function wakePoint({ x, y, vx, vy, drive }: Pick<pit.PlayerFields, 'x' | 'y' | 'vx' | 'vy' | 'drive'>) {
+	if (!drive) return { x, y };
+	const edge = ROOM_SIZE / 2;
+	const timeToEdge = (p: number, v: number) => v === 0 ? Infinity : (Math.sign(v) * edge - p) / v;
+	const lead = Math.max(0, Math.min(1, timeToEdge(x, vx), timeToEdge(y, vy)));
+	return { x: x + vx * lead, y: y + vy * lead };
+}
+
 /** The doorway neighbours of `room` behind `near` bits (`rooms_in_reach`: east, west, north, south). */
 export function reachRooms(room: readonly [number, number], near: number): string[] {
 	const doors: [number, [number, number]][] = [
@@ -736,7 +750,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 				openKey = key;
 				openBits = pures.pitRoom({ seed, x: at[0], y: at[1] }).open;
 			}
-			bits = pures.roomsInReach({ x: p.x, y: p.y, near: reachBits, open: openBits }).near;
+			bits = pures.roomsInReach({ ...wakePoint(p), near: reachBits, open: openBits }).near;
 		}
 		reachBits = bits;
 		const rooms = at === undefined ? [] : reachRooms(at, bits);

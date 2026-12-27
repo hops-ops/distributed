@@ -774,9 +774,10 @@ of the doorway) the watcher of the room behind it says it is **near**
 (`watchZones(...).setNear`, the protocol's `Near` message — no reconnect):
 the room wakes and keeps ticking although nobody is in it, and is let go
 only beyond 19 m (`wakeRelease`: 8 m of hysteresis), so you see it live
-before you step through. Both thresholds stay below the 20 m from the
-middle of the room to any doorway: at most **two** rooms are kept awake
-(the two doorways of a corner) and none from the middle. The rule is shared
+before you step through. A moving ride looks one second ahead along its
+velocity, stopping at the first room edge. At cruising speed this gives
+the next block time to wake before the car arrives. At most **two** rooms
+are kept awake. A stationary player in the centre wakes none. The rule is shared
 Rust (`game_sim::mobpit::rooms_in_reach`, a `#[game_pure]` the pages run as
 WASM). The minimap draws a room kept awake with a solid cyan border (dashed:
 watched only). Off: every neighbour is a passive watcher, as before.
