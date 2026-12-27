@@ -77,12 +77,14 @@ fn leaf_skin(s:VertexOut,shape:i32,pigment:vec3<f32>,p:vec2<f32>,number:f32,fine
     var color=pigment*(.95+.50*blotch+.30*fract(key*5.))*mix(1.,.80+.30*leaf.quilt,near);
     // The fronds of ferns are thin and let more light through than they throw back.
     if shape==10 {color*=vec3(.94,.84,.86);}
+    if shape==12 {color*=vec3(1.12,.88,.92);}
     color=mix(color,color*vec3(1.55,1.30,1.25)+.012,leaf.vein*(.25+.35*near));
     // Old leaves turn yellow from the rim, and then brown.
     // A leaf that is divided finely dries leaflet by leaflet, the tip first.
     let divided=shape>=8 && shape<=10;
     let dry=select(.6*(blotch-.5)+.35*(1.-smoothstep(0.,.35,leaf.inside)),.6*(p.y/LONG-.5)+.4*(speck-.5),divided);
-    let age=1.5*fract(key*3.)-1.05+dry;
+    // A clipped hedge stays green.
+    let age=1.5*fract(key*3.)-select(1.05,1.65,shape==12)+dry;
     color=mix(color,color*vec3(1.8,1.25,.7),smoothstep(.0,.45,age));
     color=mix(color,vec3(.150,.105,.052)*(.5+speck),smoothstep(.45,.70,age));
     color=mix(color,vec3(.10,.055,.028),smoothstep(.80,.88,speck)*step(.55,key)*.8);

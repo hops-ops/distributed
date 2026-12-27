@@ -149,6 +149,15 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let line=max(1.-smoothstep(.010,.035,r*turn),(1.-smoothstep(.008,.022,r*fork))*step(.5,r)*.7);
             return Leaf(min(far-r,end),line,.5+.5*leaf_noise(vec2(a*9.,r*8.)));
         }
+        case 12: { // box, privet: small leaves in pairs along a twig
+            let q=(v-out*.68)*1.9;
+            let i=clamp(floor(q),0.,4.);
+            let turn=.96+.45*(leaf_hash(vec2(i+9.*step(0.,x),key))-.5);
+            let side=leaflet(vec2(out,v),vec2(0.,(i+.5)/1.9),vec2(sin(turn),cos(turn)),1.02-.07*i,.27);
+            let end_=leaflet(vec2(x,v),vec2(0.,.74*LONG),vec2(0.,1.),.25*LONG,.30);
+            let l=select(side,end_,end_.x>side.x);
+            return Leaf(max(l.x,min(stalk*.6,2.7-v)),(1.-smoothstep(.01,.05,l.y))*.8,1.-smoothstep(0.,.3,l.y));
+        }
         default: { // oval, with a point
             let w=.92*blade_width(y,.05,.80,.85);
             let f=feathered(x,v,2.6,.70);

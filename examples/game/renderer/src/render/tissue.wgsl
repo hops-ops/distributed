@@ -6,7 +6,9 @@ fn leaf_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let side=select(-1.,1.,dot(s.normal,input.normal)>=0.);
     result.normal=leaf_normal*side;
     result.metalness=0.;
-    result.roughness=.62-.30*max(climate.haze.w,select(0.,.8,s.uv.y<0.));
+    // Those of box and privet shine.
+    let dull=select(.62,.40,floor(s.uv1.y*.5+.25)==12.);
+    result.roughness=dull*(1.-.48*max(climate.haze.w,select(0.,.8,s.uv.y<0.)));
     let n=(transpose(u.view)*vec4(result.normal,0.)).xyz;
     result.emissive=leaf_pigment*vec3(1.22,1.02,.90)*through_leaf(s.position,n);
     return result;

@@ -68,6 +68,8 @@ pub enum LeafShape {
     Frond = 10,
     /// Butterbur: a wide round leaf on a stalk.
     Round = 11,
+    /// Box and privet: a twig with small leaves in pairs, close together.
+    Twig = 12,
 }
 
 /// Double-sided triangle geometry, with world-local metre positions. The

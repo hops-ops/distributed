@@ -1,8 +1,8 @@
 //! Surface colonies and trained, clipped vegetation. The host can attach
 //! guides to arbitrary structures without a scene graph.
 use super::{
-    cell_seed, get_plant_data, pigment, ramp, shade, unit, Detail, Mesh, Organ, PlantTexture, Root,
-    Species, Vec3, SURFACES,
+    cell_seed, get_plant_data, mesh::LeafShape, pigment, ramp, shade, unit, Detail, Mesh, Organ,
+    PlantTexture, Root, Species, Vec3, SURFACES,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -377,9 +377,9 @@ pub fn hedge_mesh(
     let (levels, dense) = match detail {
         Detail::Stand => (2, 0.),
         Detail::Far => (3, 0.),
-        Detail::Mid => (4, 110.),
-        Detail::Near => (6, 330.),
-        Detail::Macro => (8, 420.),
+        Detail::Mid => (4, 330.),
+        Detail::Near => (6, 560.),
+        Detail::Macro => (8, 640.),
     };
     let half = |t: f32| {
         let part = match shape {
@@ -438,7 +438,7 @@ pub fn hedge_mesh(
             let rough = 0.05 * width * (unit(cell_seed(seed, i as i32, j)) - 0.5);
             let p = add(place(at, t), mul(at.1, rough));
             // It is dark between the leaves, if there are any.
-            let light = (0.8 + 0.4 * t) * if dense > 0. { 0.7 } else { 1. };
+            let light = (0.5 + 0.4 * t) * if dense > 0. { 0.6 } else { 1. };
             point(&mut mesh, p, t, light, [i as f32 / around as f32, t]);
         }
     }
@@ -460,32 +460,41 @@ pub fn hedge_mesh(
         }
     }
     let long: f32 = row.windows(2).map(|p| len(sub(p[1], p[0]))).sum();
-    let (sides, top) = ((2. * long + 0.5 * TAU * width) * height, long * width);
+    let sides = (2. * long + 0.5 * TAU * width) * height;
+    let top = (long + 0.125 * TAU * width) * width;
     for n in 0..((sides + top) * dense) as i32 {
         let roll = |k: i32| unit(cell_seed(seed ^ 0x1eaf, n, k));
+        // Its outline is a straight side and a round end, twice.
+        let straight = roll(11) * (long + 0.25 * TAU * width) < long;
+        let (from, count) = if straight { (0, last) } else { (last, TURN) };
+        let half = if roll(12) < 0.5 { 0 } else { last + TURN };
+        let i = half + from + (roll(2) * count as f32) as usize;
+        let [a, b] = [i, (i + 1) % around].map(|i| outline[i]);
         let between = |a: Vec3, b: Vec3| add(a, mul(sub(b, a), roll(1)));
+        let edge = |t: f32| between(place(a, t), place(b, t));
         let (p, out, t) = if roll(0) * (sides + top) < sides {
-            let i = (roll(2) * around as f32) as usize % around;
-            let (t, [a, b]) = (roll(3), [i, (i + 1) % around].map(|i| outline[i]));
-            (between(place(a, t), place(b, t)), a.1, t)
+            (edge(roll(3)), a.1, roll(3))
         } else {
-            let i = (roll(2) * last as f32) as usize;
-            let across = mul(ways(i).1, half(1.) * (2. * roll(3) - 1.));
-            let p = add(between(row[i], row[(i + 1).min(last)]), across);
-            (add(p, [0., height, 0.]), [0., 1., 0.], 1.)
+            let middle = add(between(row[a.0], row[b.0]), [0., height, 0.]);
+            let far = if straight { roll(3) } else { roll(3).sqrt() };
+            let p = add(middle, mul(sub(edge(1.), middle), far));
+            (p, [0., 1., 0.], 1.)
         };
-        // It looks out of the hedge, more or less, and is turned at random.
-        let stray = [4, 5, 6].map(|k| 1.3 * (roll(k) - 0.5));
-        let out = norm(add(out, stray));
-        let u = norm(cross(out, [roll(7) - 0.5, roll(8) - 0.5, roll(9) - 0.5]));
-        let size = 0.5 * (0.045 + 0.035 * roll(10));
-        let (u, v) = (mul(u, size), mul(cross(out, u), size));
-        let light = (0.9 + 0.4 * t) * (0.8 + 0.6 * roll(11));
-        let [a, b, c, d] = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]].map(|[x, y]| {
-            let at = add(p, add(mul(u, x), mul(v, y)));
-            point(&mut mesh, at, t, light, [0.5 + 0.5 * x, 0.5 + 0.5 * y])
-        });
-        mesh.quad(a, b, c, d);
+        // It grew up and out until the shears came.
+        let stray = [4, 5, 6].map(|k| 1.7 * (roll(k) - 0.5));
+        let way = norm(add(add(mul(out, 0.7), [0., 0.5, 0.]), stray));
+        let reach = 0.09 + 0.05 * roll(7);
+        let across = mul(norm(cross(way, out)), reach / 3.4);
+        // The shoots of this year are on top, and paler.
+        let light = (0.9 + 0.4 * t) * (0.7 + 0.6 * roll(8)) + 0.9 * (t * roll(9)).powi(6);
+        let first = mesh.maps.len();
+        for y in [0., 1.] {
+            for x in [0., 1.] {
+                let at = add(mul(way, (y - 0.25) * reach), mul(across, 2. * x - 1.));
+                point(&mut mesh, add(p, at), t, light, [x, y]);
+            }
+        }
+        mesh.strip(first, [1, 1], LeafShape::Twig, 32. * roll(10));
     }
     mesh
 }
