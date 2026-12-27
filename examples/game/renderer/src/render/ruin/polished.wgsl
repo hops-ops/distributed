@@ -86,22 +86,22 @@ fn mineral(r:vec3<f32>,often:f32)->vec4<f32>{
 fn worktop(c:Cut)->Finish{
     let q=c.own;
     let flow=grains(q*vec3(1.,1.6,1.),.13);
-    let lump=grains(q.yzx,.022);
-    let dent=detail(c,q.zxy,.0085);
-    let grit=detail(c,q,.0026);
+    let lump=grains(q.yzx,.016);
+    let dent=detail(c,q.zxy,.0060);
+    let grit=detail(c,q,.0020);
     // Large pale feldspar that grew into each other, with glassy quartz and a
     // little rust between.
     var color=mix(vec3(.500,.450,.370),vec3(.690,.665,.600),smoothstep(.25,.75,.35*lump.x+.40*dent.x+.25*grit.x));
     let quartz=smoothstep(.50,.72,.30*lump.y+.50*dent.y+.20*grit.y);
     color=mix(color,vec3(.400,.380,.340)*(.85+.30*grit.z),.75*quartz);
     let rust=1.-smoothstep(.0,.055,abs(.6*lump.x+.4*dent.z-.5));
-    color=mix(color,vec3(.400,.235,.150),.55*rust*smoothstep(.45,.65,flow.y));
+    color=mix(color,vec3(.400,.235,.150),.55*rust*smoothstep(.45,.65,flow.y)*fine(c,.012));
     // Mica and other dark grains gathered in clouds, drawn out one way.
-    let cloud=smoothstep(.40,.72,.65*flow.x+.35*lump.z);
-    let speck=crystals(c,(q+.0035*(dent-.5)+.0022*(grit-.5))*vec3(.5,1.,1.),.0048);
-    let dark=mix(mineral(speck.two,.09+.22*cloud),mineral(speck.one,.09+.22*cloud),speck.share);
-    let shown=fine(c,.0070);
-    color=mix(color,dark.rgb,mix(.09+.22*cloud,dark.a,shown));
+    let cloud=smoothstep(.40,.66,.50*flow.x+.50*lump.z);
+    let speck=crystals(c,(q+.0024*(dent-.5)+.0016*(grit-.5))*vec3(.6,1.,1.),.0033);
+    let dark=mix(mineral(speck.two,.06+.30*cloud),mineral(speck.one,.06+.30*cloud),speck.share);
+    let shown=fine(c,.0048);
+    color=mix(color,dark.rgb,mix(.06+.30*cloud,dark.a,shown));
     color*=.92+.16*grit.x;
     let rough_=vec3(.440,.420,.390)*(.7+.6*grit.y);
     color=mix(color,rough_*(.5+color),c.fresh);
