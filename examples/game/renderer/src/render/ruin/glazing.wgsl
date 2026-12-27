@@ -58,8 +58,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if here<1. {mirror=mirrored(ray,day);}
     if here>0. {mirror=mix(mirror,hall(s.position,ray,day),here);}
     var color=mirror*much;
-    // The eye is used to the light outside, so a room looks dark from there.
-    var cover=much*.5+.03+.64*there*(1.-here)*day;
+    // The eye is used to the light outside, so a room looks darker from there.
+    var cover=much*.5+.03+.30*there*(1.-here)*day;
 
     // Dust sticks to the putty, and most where rain dries last.
     let film=grains(own,.040);

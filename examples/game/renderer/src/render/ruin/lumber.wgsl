@@ -221,7 +221,7 @@ fn lumber(c:Cut,kind:i32)->Finish{
         default: {
             // Stained like cherry, and waxed.
             var board=mix(vec3(.265,.092,.036),vec3(.345,.140,.060),fract(c.tone*5.3));
-            board*=mix(1.12,.60,.85*g.late)*(1.+.40*(g.streak.x-.5)+.30*(g.fibre.x-.5));
+            board*=mix(1.10,.68,.85*g.late)*(1.+.40*(g.streak.x-.5)+.30*(g.fibre.x-.5));
             board=mix(board,board*.35,g.knot);
             let worn=(1.-smoothstep(.0008,.0045,c.edge+.004*(g.streak.y-.4)))*fine(c,.004);
             board=mix(board,vec3(.420,.230,.120),.50*worn);
@@ -235,9 +235,9 @@ fn lumber(c:Cut,kind:i32)->Finish{
     // Where it broke the fibres stand out, pale and of many lengths.
     if c.fresh>.01 {
         let torn=grains(vec3(c.own.x*.07,c.own.yz),.0052);
-        let pale=mix(vec3(.420,.255,.120),vec3(.760,.590,.385),smoothstep(.25,.75,torn.x))*(.85+.3*g.fibre.x);
+        let pale=mix(vec3(.420,.255,.120),vec3(.760,.590,.385),smoothstep(.15,.85,torn.x))*(.88+.24*g.fibre.x);
         look.color=mix(look.color,pale,.92*c.fresh);
-        look.relief+=.010*c.fresh*torn.x*fine(c,.012);
+        look.relief+=.0055*c.fresh*torn.x*fine(c,.012);
         look.rough=mix(look.rough,.88,c.fresh);
     }
     return look;

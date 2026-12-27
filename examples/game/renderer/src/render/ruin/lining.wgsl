@@ -1,5 +1,7 @@
-// What is on and in the walls of a house: plasterboard and glass wool.
+// What is on and in the walls of a house, plasterboard and glass wool, and the
+// sheep's wool on its floor.
 fn lining(c:Cut,kind:i32)->Finish{
+    if kind==11 && c.paint>0 {return woven(c);}
     if kind==11 {return wool(c);}
     let q=c.own;
     let slow=grains(q,.45);
@@ -84,4 +86,25 @@ fn wool(c:Cut)->Finish{
     }
     let relief=.0046*wave.x+.0020*fold.x+.0007*fluff.x+.0004*(hair.x+across.x);
     return Finish(color,relief*mix(.4,1.,fine(c,.01)),vec3(0.),1.,0.);
+}
+// A flat rug: each thread goes over one and under the next, and the rows are
+// beaten close together.
+fn woven(c:Cut)->Finish{
+    let q=c.own;
+    let slow=grains(q*vec3(.35,1.,1.),.060);
+    let bent=.0012*(grains(q,.022).xy-.5);
+    let at=(q.xy+bent)/vec2(.0062,.0034);
+    let row=floor(at.y);
+    let over=sin(3.14159*(at.x+row));
+    let round_=sqrt(max(1.-pow(2.*fract(at.y)-1.,2.),0.));
+    let near=fine(c,.0034);
+    let high=round_*(.55+.45*over*over);
+    let hair=detail(c,q*vec3(.3,1.,1.),.0008);
+    var color=select(select(vec3(.060,.088,.165),vec3(.640,.560,.425),c.paint==2),vec3(.335,.058,.044),c.paint==1);
+    // No two hanks took the dye alike.
+    color*=.86+.20*roll(vec3(row,c.tone*91.,1.)).x*near+.22*slow.x;
+    color*=mix(.82,.50+.55*high,near)*(.90+.20*hair.x);
+    // Where people walk it is rubbed pale and dusty.
+    color=mix(color,color*.75+vec3(.050,.045,.038),.6*smoothstep(.45,.75,slow.y));
+    return Finish(color,(.0009*high+.0002*hair.y)*near,vec3(0.),.97,0.);
 }
