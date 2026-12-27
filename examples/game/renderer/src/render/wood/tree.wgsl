@@ -101,7 +101,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         tilt=vec3(fract(key*71.3),fract(key*193.1),fract(key*417.7))-.5;
         // The upper leaves of a tuft are paler, and some turn yellow.
         let green=s.color.rgb*mix(vec3(.45,.46,.42),vec3(1.85,1.75,1.80),leaf.tone);
-        color=mix(mix(green,green*vec3(1.3,1.1,.75),smoothstep(.9,1.,leaf.tone)),vec3(.27,.225,.185),leaf.wood);
+        color=mix(mix(green,green*vec3(1.3,1.1,.75),smoothstep(.9,1.,leaf.tone)),vec3(.150,.136,.122),leaf.wood);
         blade=color*(1.-leaf.wood);
     }
     // No twig grows into a house.
