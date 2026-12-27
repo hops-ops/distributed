@@ -1,0 +1,90 @@
+// The same skin runs in the color pass and the dynamic shadow pass.
+fn animal_turn(v:vec2<f32>, angle:f32)->vec2<f32> {
+    let s=sin(angle);
+    let c=cos(angle);
+    return vec2(v.x*c-v.y*s, v.x*s+v.y*c);
+}
+
+fn bone(p:vec2<f32>,a:vec2<f32>,b:vec2<f32>,start:vec2<f32>,end:vec2<f32>)->vec2<f32> {
+    let rest=b-a;
+    let axis=end-start;
+    let along=dot(rest,p-a)/max(.000001,dot(rest,rest));
+    let side=dot(vec2(-rest.y,rest.x),p-a)*inverseSqrt(max(.000001,dot(rest,rest)));
+    return start+along*axis+vec2(-axis.y,axis.x)*side*inverseSqrt(max(.000001,dot(axis,axis)));
+}
+
+fn paw(p:vec3<f32>,joint:i32)->vec3<f32> {
+    let i=(joint-10)%4;
+    let a=4+2*i;
+    let r=select(12,14,i>1);
+    let upper=u.custom[a];
+    let lower=u.custom[a+1];
+    let hip=u.custom[r];
+    let heel=u.custom[r+1];
+    let toe=p.xy+lower.zw-heel.zw;
+    if joint>=14 { return vec3(toe,p.z); }
+    let thigh=bone(p.xy,hip.xy,hip.zw,upper.xy,upper.zw);
+    let shin=bone(p.xy,hip.zw,heel.xy,upper.zw,lower.xy);
+    let ankle=bone(p.xy,heel.xy,heel.zw,lower.xy,lower.zw);
+    var q=mix(toe,ankle,smoothstep(heel.w-.01,heel.w+.036,p.y));
+    q=mix(q,shin,smoothstep(heel.y-.025,heel.y+.026,p.y));
+    q=mix(q,thigh,smoothstep(hip.w-.051,hip.w+.064,p.y));
+    q=mix(q,p.xy+upper.xy-hip.xy,smoothstep(hip.y-.044,hip.y+.078,p.y));
+    return vec3(q,p.z);
+}
+
+fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
+    let joint=i32(round(uv.x));
+    if joint>=10 && joint<=17 {return paw(p,joint);}
+    let info=u.custom[0];
+    let trunk=u.custom[1];
+    let nod=u.custom[2];
+    let tail=u.custom[3];
+    let cat=info.x==4.;
+    let goat=info.x==5.;
+    let breath=trunk.z;
+    let spine=smoothstep(-.255,.222,p.x);
+    let rise=mix(trunk.y,trunk.x,spine);
+    var q=p;
+    if joint==0 {
+        q.z*=1.+breath;
+        q.y+=rise;
+        q.x+=mix(.107,-.055,spine)*trunk.w;
+    } else if joint==7 {
+        let t=uv.y;
+        let hinge=select(vec2(-.331,.54),vec2(-.322,.448),cat);
+        let amount=smoothstep(.0,.87,t);
+        let bend=tail.y*(.44+.56*amount);
+        let turn=tail.x*(.42+.58*amount);
+        let xy=hinge+animal_turn(p.xy-hinge,bend);
+        let xz=vec2(hinge.x,.0)+animal_turn(vec2(xy.x-hinge.x,p.z),turn);
+        q=vec3(xz.x+.107*trunk.w,max(.021,xy.y+trunk.y),xz.y);
+    } else {
+        let neck=select(select(vec2(.254,.484),vec2(.233,.414),cat),vec2(.254,.532),goat);
+        let skull=select(select(vec2(.39,.716),vec2(.36,.606),cat),vec2(.412,.807),goat);
+        if joint==4 || joint==20 {
+            let lid=select(select(.754,.621,cat),.842,goat);
+            q.y=mix(q.y,lid,nod.w*.993);
+        }
+        if joint==6 {
+            let hinge=skull+vec2(.071,-.061);
+            q=vec3(hinge+animal_turn(q.xy-hinge,-tail.z),q.z);
+        }
+        if joint==3 {
+            let twitch=sin(info.z*17.+sign(p.z))*.15*smoothstep(.72,1.,cos(info.z*1.86+sign(p.z)));
+            q.x+=twitch*max(0.,p.y-skull.y);
+        }
+        let strap=joint==8 || joint==9 || joint==19;
+        let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);
+        let weight=select(1.,scarf,joint==1 || strap);
+        if joint!=1 && !strap {
+            let cheek=skull.xy+animal_turn(q.xy-skull,nod.y);
+            q=vec3(cheek,q.z);
+            let gaze=vec2(skull.x,0.)+animal_turn(vec2(q.x-skull.x,q.z),nod.z);
+            q=vec3(gaze.x,q.y,gaze.y);
+        }
+        let xy=neck+animal_turn(q.xy-neck,nod.x*weight);
+        q=vec3(xy.x-.055*trunk.w,xy.y+trunk.x,q.z);
+    }
+    return q;
+}

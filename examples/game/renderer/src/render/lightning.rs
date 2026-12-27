@@ -20,11 +20,11 @@ pub(super) struct Lightning {
 }
 
 impl Lightning {
-    pub async fn new(
-        gpu: &mut GpuApp,
+    pub async fn prepare(
+        gpu: &GpuApp,
         climate: &GpuBuffer,
         sky: &GpuBuffer,
-    ) -> Result<Self, String> {
+    ) -> Result<Attach<Self>, String> {
         let segments = GpuBuffer::zeroed(
             gpu.renderer(),
             (MAX_CHANNEL_SEGMENTS * RECORD_BYTES) as u64,
@@ -54,36 +54,38 @@ impl Lightning {
         p.vertex_program = Some(Arc::new(shader));
         let mut mesh = environment::cards([[0., 0., 0.]])?;
         mesh.instance_count = Some(MAX_CHANNEL_SEGMENTS as u32);
-        let root = gpu.insert_group();
-        let node = gpu
-            .spawn_with_material(
-                root,
-                Arc::new(mesh),
-                Arc::new(Material::Basic(mat)),
-                Default::default(),
-            )
-            .map_err(|e| e.to_string())?;
-        let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
-        item.frustum_culled = false;
-        item.visible = false;
-        item.instance_count = Some(0);
-        item.render_order = 7;
-        // The distant channel illuminates facades from its actual bearing.
-        // Keep a zero-energy light between strokes to keep pipelines stable.
-        let lamp = gpu.scene_mut().insert(NodeKind::Light(Light::Directional {
-            color: palette(0xb8d5ff),
-            intensity: 0.,
-            target: Vector3::ZERO,
-        }));
-        Ok(Self {
-            channel: None,
-            node,
-            lamp,
-            segments,
-            frame,
-            bytes: Vec::with_capacity(MAX_CHANNEL_SEGMENTS * RECORD_BYTES),
-            ground_from_listener: Vector3::ZERO,
-        })
+        Ok(Box::new(move |gpu| {
+            let root = gpu.insert_group();
+            let node = gpu
+                .spawn_with_material(
+                    root,
+                    Arc::new(mesh),
+                    Arc::new(Material::Basic(mat)),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+            item.frustum_culled = false;
+            item.visible = false;
+            item.instance_count = Some(0);
+            item.render_order = 7;
+            // The distant channel illuminates facades from its actual bearing.
+            // Keep a zero-energy light between strokes to keep pipelines stable.
+            let lamp = gpu.scene_mut().insert(NodeKind::Light(Light::Directional {
+                color: palette(0xb8d5ff),
+                intensity: 0.,
+                target: Vector3::ZERO,
+            }));
+            Ok(Self {
+                channel: None,
+                node,
+                lamp,
+                segments,
+                frame,
+                bytes: Vec::with_capacity(MAX_CHANNEL_SEGMENTS * RECORD_BYTES),
+                ground_from_listener: Vector3::ZERO,
+            })
+        }))
     }
 
     /// Returns the actual bearing from the current eye to the anchored cloud.

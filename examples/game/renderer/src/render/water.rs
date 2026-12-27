@@ -7,24 +7,37 @@ mod fft;
 mod grid;
 pub(super) use grid::Grid;
 mod splash;
-use crate::hydrology::{self, Sheet, Water};
+use crate::hydrology::{self, Sheet};
 use distributed_game_world::water::{
     boats::{vessel_pose, HullDisplacement},
     interaction::{
         self, HullPose, Impact, Impacts, Priority, Splashes, Walker, WalkerSample, MAX_IMPACTS,
     },
     shore::FoamControls,
-    spectral::{geometry_grid_height, Cell, GeometryFrame, Ocean, SeaState, Spectrum, CELLS},
+    spectral::{geometry_grid_height, Cell, GeometryFrame, Ocean, SeaState, Spectrum, AREA, CELLS},
 };
 pub(super) use fft::GpuOcean;
 use splash::Spray;
 
 use crate::hydrology::shore::{ShoreAtlas, PHASE_PERIOD};
 pub(super) const SHORE_SHADER: &str = include_str!("water/shore.wgsl");
-// One time header and two vectors per impact. Follow these with a count
-// and three vectors per resolved vessel in the same storage binding.
-const HULL_START: usize = 1 + MAX_IMPACTS * 2;
-const CONTACT_BYTES: usize = (HULL_START + 1 + 3 * surf::VESSELS) * 16;
+// One header, two vectors per live impact, then three per resolved vessel.
+const CONTACT_BYTES: usize = (1 + MAX_IMPACTS * 2 + 3 * surf::VESSELS) * 16;
+
+// The inverse FFT is unscaled. Every coefficient and its conjugate can
+// contribute their magnitude. Weather multipliers and direction cosines
+// are bounded by one. Only the first three bands deform the mesh.
+fn wave_bound(spectrum: &Spectrum) -> f64 {
+    spectrum
+        .coefficients()
+        .take(3 * AREA)
+        .enumerate()
+        .map(|(i, [a, b, c, d, ..])| {
+            let gain = if i < 2 * AREA { 1. } else { 0.4 };
+            f64::from(a.hypot(b) + c.hypot(d)) * 2. * gain
+        })
+        .sum()
+}
 
 fn encode(bytes: &mut [u8], index: usize, values: [f32; 4]) {
     for (v, b) in values
@@ -66,6 +79,7 @@ struct UploadedWaves {
 
 pub(super) struct VisualSurface<'a> {
     state: SeaState,
+    wave_bound: f64,
     frame: Option<&'a UploadedWaves>,
     spectrum: &'a Spectrum,
     cells: Option<&'a [Cell]>,
@@ -78,6 +92,23 @@ pub(super) struct VisualSurface<'a> {
 impl VisualSurface<'_> {
     pub fn state(&self) -> SeaState {
         self.state
+    }
+
+    /// A surface decal follows the same three spectral bands as the sheet.
+    /// Include the entire possible excursion, even when the FFT lives on
+    /// the GPU. The remaining margin covers tide, foam and rounding.
+    pub fn visible(&self, frustum: &Frustum, center: [f32; 2], half: [f32; 2], rise: f32) -> bool {
+        let center = Vector3::new(
+            center[0].into(),
+            game_sim::mobpit::drainage::BASIN.level().into(),
+            center[1].into(),
+        );
+        let [x, z] = half.map(|r| f64::from(r) + self.wave_bound * 0.58 + 0.05);
+        let extent = Vector3::new(x, self.wave_bound + 0.5, z);
+        frustum.intersects_box(distributed_game_three::three_rs_wasm::math::Box3 {
+            min: center - extent,
+            max: center + extent + Vector3::Y * f64::from(rise),
+        })
     }
 
     fn spectrum(&self, point: [f32; 2], depth: f32, ice: f32) -> f32 {
@@ -135,13 +166,14 @@ impl VisualSurface<'_> {
 
 pub(super) struct WaterRenderer {
     material: Arc<Material>,
-    sheet: Option<Object3D>,
+    sheet: Option<clip::Surface>,
     origin: (i32, i32),
     drawn: Vec<(i32, i32)>,
     visible: Vec<(i32, i32)>,
     pub shore_buffer: GpuBuffer,
     pub(super) wave_buffer: GpuBuffer,
     impact_buffer: GpuBuffer,
+    wave_bound: f64,
     ocean: Ocean,
     gpu_ocean: Option<GpuOcean>,
     reseed_gpu: bool,
@@ -176,7 +208,7 @@ impl WaterRenderer {
             GpuBuffer::zeroed(gpu.renderer(), CONTACT_BYTES as u64, BufferAccess::Read)
                 .map_err(|e| e.to_string())?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\nconst HULL_START: u32 = {HULL_START}u;\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             include_str!("aurora.wgsl"),
             panorama::shader(4),
@@ -187,15 +219,24 @@ impl WaterRenderer {
             include_str!("water/hull.wgsl"),
             include_str!("water/surface.wgsl")
         );
-        let program = ShaderProgram::with_projection(
-            gpu.renderer(),
-            &shader,
-            &[field, &shore_buffer, &wave_buffer, &impact_buffer, sky],
-            &[],
-            include_str!("water/project.wgsl"),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        let seed = game_sim::mobpit::DEFAULT_SEED;
+        let ocean = Ocean::new(seed);
+        // FFT support is optional. A validation failure retains CPU waves.
+        let (program, gpu_ocean, spray) = futures_util::try_join!(
+            async {
+                ShaderProgram::with_projection(
+                    gpu.renderer(),
+                    &shader,
+                    &[field, &shore_buffer, &wave_buffer, &impact_buffer, sky],
+                    &[],
+                    include_str!("water/project.wgsl"),
+                )
+                .await
+                .map_err(|e| e.to_string())
+            },
+            async { Ok(GpuOcean::new(gpu, &wave_buffer, &ocean.spectrum).await.ok()) },
+            Spray::prepare(gpu, field),
+        )?;
         let mut mat = MeshBasicMaterial::default();
         mat.properties.vertex_program = Some(Arc::new(program));
         mat.properties.transparent = true;
@@ -204,9 +245,6 @@ impl WaterRenderer {
         mat.properties.side = Side::Double;
         mat.properties.fog = true;
         let material = Arc::new(Material::Basic(mat));
-        let seed = game_sim::mobpit::DEFAULT_SEED;
-        let ocean = Ocean::new(seed);
-        let gpu_ocean = GpuOcean::new(gpu, &wave_buffer, &ocean.spectrum).await.ok();
         let mut result = Self {
             material,
             sheet: None,
@@ -216,6 +254,7 @@ impl WaterRenderer {
             shore_buffer,
             wave_buffer,
             impact_buffer,
+            wave_bound: wave_bound(&ocean.spectrum),
             ocean,
             gpu_ocean,
             reseed_gpu: false,
@@ -234,7 +273,7 @@ impl WaterRenderer {
             footfall: Footfall::default(),
             contact_origin: None,
             splashes: Splashes::default(),
-            spray: Spray::new(gpu, field).await?,
+            spray: spray(gpu)?,
             reduced_motion: false,
         };
         result.advance(gpu, 0., 0.25, 0., 0.)?;
@@ -252,6 +291,7 @@ impl WaterRenderer {
             self.seed = ctx.seed;
             self.drawn.clear();
             self.ocean = Ocean::new(ctx.seed);
+            self.wave_bound = wave_bound(&self.ocean.spectrum);
             self.uploaded = None;
             self.reseed_gpu = true;
             self.shore = ShoreAtlas::new();
@@ -313,12 +353,12 @@ impl WaterRenderer {
                 prepared: std::cell::OnceCell::new(),
             });
         }
-        if self
-            .shore
-            .advance(dt, self.real_time, self.state, self.controls, &self.impacts)
-        {
+        let uploads =
+            self.shore
+                .advance(dt, self.real_time, self.state, self.controls, &self.impacts);
+        for range in uploads.ranges() {
             self.shore_buffer
-                .write(gpu.renderer(), 0, self.shore.occupied_bytes())
+                .write(gpu.renderer(), range.start as u64, &self.shore.bytes[range])
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -326,36 +366,65 @@ impl WaterRenderer {
 
     /// The hulls, stern impacts and rider all refer to the pose from this
     /// frame. Upload them after buoyancy has sampled the updated spectrum.
-    pub fn sync_contacts(&self, gpu: &GpuApp, hulls: &[HullDisplacement]) -> Result<(), String> {
+    pub fn sync_contacts(
+        &self,
+        gpu: &mut GpuApp,
+        hulls: &[HullDisplacement],
+        frustum: &Frustum,
+    ) -> Result<(), String> {
         let mut bytes = [0; CONTACT_BYTES];
+        let mut impacts = 0;
+        let mut strength = 0.;
+        for (age, e) in contact::live_impacts(&self.impacts, self.real_time) {
+            strength += e.strength.abs();
+            encode(
+                &mut bytes,
+                1 + impacts * 2,
+                [e.position[0], e.position[1], age, e.strength],
+            );
+            encode(
+                &mut bytes,
+                2 + impacts * 2,
+                [e.velocity[0], e.velocity[1], e.radius, e.silt],
+            );
+            impacts += 1;
+        }
+        let count = hulls.len().min(surf::VESSELS);
         encode(
             &mut bytes,
             0,
-            [self.real_time, self.time, self.state.wind, self.state.foam],
+            [
+                self.real_time,
+                impacts as f32,
+                self.state.wind,
+                count as f32,
+            ],
         );
-        for (i, e) in self.impacts.events().iter().enumerate() {
-            encode(
-                &mut bytes,
-                1 + i * 2,
-                [e.position[0], e.position[1], e.born, e.strength],
-            );
-            encode(
-                &mut bytes,
-                2 + i * 2,
-                [e.velocity[0], e.velocity[1], e.radius, e.silt],
-            );
-        }
-        let count = hulls.len().min(surf::VESSELS);
-        encode(&mut bytes, HULL_START, [count as f32, 0., 0., 0.]);
+        let hull_start = 1 + impacts * 2;
         for (i, hull) in hulls.iter().take(count).enumerate() {
             for (j, entry) in hull.packed().into_iter().enumerate() {
-                encode(&mut bytes, HULL_START + 1 + i * 3 + j, entry);
+                encode(&mut bytes, hull_start + i * 3 + j, entry);
             }
         }
-        let used = (HULL_START + 1 + count * 3) * 16;
+        let used = (hull_start + count * 3) * 16;
         self.impact_buffer
             .write(gpu.renderer(), 0, &bytes[..used])
             .map_err(|e| e.to_string())?;
+        if let Some(sheet) = &self.sheet {
+            let origin = gpu
+                .scene()
+                .get(sheet.node)
+                .map_err(|e| e.to_string())?
+                .position;
+            // Each contact adds at most .031 m per unit strength, even
+            // when every packet reaches the same vertex at its crest.
+            sheet.trim_moving(
+                gpu,
+                frustum,
+                origin,
+                Vector3::Y * f64::from(strength * 0.031),
+            )?;
+        }
         Ok(())
     }
     /// three-rs snapshots the framebuffer immediately before each
@@ -392,7 +461,7 @@ impl WaterRenderer {
         self.visible.sort_unstable();
         if self.visible.is_empty() {
             if let Some(sheet) = self.sheet.take() {
-                gpu.dispose(sheet).map_err(|e| e.to_string())?;
+                gpu.dispose(sheet.node).map_err(|e| e.to_string())?;
             }
             self.drawn.clear();
             return Ok(());
@@ -408,11 +477,7 @@ impl WaterRenderer {
                     batch.append(tile, rx - x, ry - y);
                 }
             }
-            let geometry = Arc::new(attribute_mesh(
-                batch.positions,
-                batch.climate,
-                batch.indices,
-            )?);
+            let geometry = Arc::new(clipped_mesh(batch.positions, batch.climate, batch.indices)?);
             let phase = hydrology::phase(
                 &PitRoomContext {
                     seed: self.seed,
@@ -425,27 +490,38 @@ impl WaterRenderer {
             Arc::make_mut(&mut self.material)
                 .properties_mut()
                 .vertex_uniforms[0] = [phase[0], phase[1], ROOM_SIZE, 0.];
-            if let Some(sheet) = self.sheet {
-                let node = gpu.scene_mut().get_mut(sheet).map_err(|e| e.to_string())?;
+            let id = if let Some(sheet) = &self.sheet {
+                let node = gpu
+                    .scene_mut()
+                    .get_mut(sheet.node)
+                    .map_err(|e| e.to_string())?;
                 if let NodeKind::Mesh(mesh) = &mut node.kind {
-                    mesh.geometry = geometry;
+                    mesh.geometry = Arc::clone(&geometry);
                     mesh.materials[0] = Arc::clone(&self.material);
                 }
+                sheet.node
             } else {
                 let sheet = gpu.scene_mut().insert(NodeKind::Mesh(Mesh::new(
-                    geometry,
+                    Arc::clone(&geometry),
                     Arc::clone(&self.material),
                 )));
                 let node = gpu.scene_mut().get_mut(sheet).map_err(|e| e.to_string())?;
                 node.scale.z = -1.;
+                // Surface::water bounds the displaced waves. A sphere
+                // around the encoded bed depth cannot do that.
+                node.frustum_culled = false;
                 node.name = "Connected water".into();
-                self.sheet = Some(sheet);
-            }
+                sheet
+            };
+            self.sheet = Some(clip::Surface::water(id, &geometry, self.wave_bound));
             self.origin = (x, y);
             self.drawn.clone_from(&self.visible);
         }
-        if let Some(sheet) = self.sheet {
-            let node = gpu.scene_mut().get_mut(sheet).map_err(|e| e.to_string())?;
+        if let Some(sheet) = &self.sheet {
+            let node = gpu
+                .scene_mut()
+                .get_mut(sheet.node)
+                .map_err(|e| e.to_string())?;
             // From below, capture the shore's translucent effects before the
             // surface refracts the view. Otherwise flames and weather paint
             // straight through total internal reflection at grazing angles.
@@ -460,11 +536,6 @@ impl WaterRenderer {
         Ok(())
     }
 
-    pub(super) fn grid_geometry(water: Water) -> Result<BufferGeometry, String> {
-        let mut geometry = attribute_mesh(water.positions, water.uvs, water.indices)?;
-        set_colors(&mut geometry, water.colors)?;
-        Ok(geometry)
-    }
     pub fn begin_contacts(&mut self, elapsed_ms: f64) {
         self.contacts.advance(elapsed_ms);
         let now = self.contacts.now();
@@ -494,7 +565,13 @@ impl WaterRenderer {
         } else {
             Priority::Remote
         };
-        let radius = if entity.kind == "mob" {
+        let radius = if entity.kind == ActorKind::Companion {
+            match entity.pet {
+                game_sim::mobpit::companion::CAT => 0.16,
+                game_sim::mobpit::companion::DOG => 0.26,
+                _ => 0.28,
+            }
+        } else if entity.kind == ActorKind::Mob {
             mob_radius(entity.tier) as f32
         } else {
             0.34
@@ -660,6 +737,7 @@ impl WaterRenderer {
 
     pub fn visual_surface(&self) -> VisualSurface<'_> {
         VisualSurface {
+            wave_bound: self.wave_bound,
             frame: self.uploaded.as_ref().filter(|frame| frame.gpu),
             spectrum: &self.ocean.spectrum,
             cells: self

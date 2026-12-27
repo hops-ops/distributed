@@ -178,38 +178,12 @@ fn volume_grid() -> Result<BufferGeometry, String> {
     Ok(geometry)
 }
 
-async fn batch(
-    gpu: &mut GpuApp,
-    source: &str,
-    buffers: &[&GpuBuffer],
-    capacity: u32,
-    order: i32,
-) -> Result<Object3D, String> {
-    let shader = if capacity == 1 {
-        ShaderProgram::with_projection(
-            gpu.renderer(),
-            source,
-            buffers,
-            &[],
-            include_str!("vortex-project.wgsl"),
-        )
-        .await
-    } else {
-        ShaderProgram::new(gpu.renderer(), source, buffers).await
-    }
-    .map_err(|e| e.to_string())?;
-    let mesh = if capacity == 1 {
-        volume_grid()?
-    } else {
-        let mut mesh = cards([[0., 0., 0.]])?;
-        mesh.instance_count = Some(capacity);
-        mesh
-    };
-    transparent_mesh(gpu, shader, mesh, order)
-}
-
 impl Tornado {
-    pub async fn new(gpu: &mut GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
+    pub async fn prepare(
+        gpu: &GpuApp,
+        climate: &GpuBuffer,
+        noise: &distributed_game_three::three_rs_wasm::renderer::GpuTexture,
+    ) -> Result<Attach<Self>, String> {
         let renderer = gpu.renderer();
         let frame = GpuBuffer::zeroed(renderer, (VECTORS * 16) as u64, BufferAccess::Uniform)
             .map_err(|e| e.to_string())?;
@@ -219,49 +193,59 @@ impl Tornado {
             BufferAccess::ReadWrite,
         )
         .map_err(|e| e.to_string())?;
-        let noise = renderer
-            .upload_texture(&Arc::new(clouds::atlas()?))
-            .map_err(|e| e.to_string())?;
-        let source = format!(
-            "{}\n{}",
-            include_str!("vortex-frame.wgsl"),
-            include_str!("vortex-march.wgsl")
-        );
-        let compute = ComputeKernel::with_sampled_textures(
-            renderer,
-            &source,
-            &[&frame, &output],
-            &[(&noise.view, &noise.sampler)],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
         let pixels = GpuBuffer {
             access: BufferAccess::Read,
             buffer: output.buffer.clone(),
         };
-        let source = format!(
-            "{}\n{}\n{}",
-            include_str!("../climate.wgsl"),
+        let pieces = GpuBuffer::zeroed(renderer, u64::from(DEBRIS * 32), BufferAccess::Read)
+            .map_err(|e| e.to_string())?;
+        let march = concat!(
             include_str!("vortex-frame.wgsl"),
+            "\n",
+            include_str!("vortex-march.wgsl")
+        );
+        let draw = concat!(
+            include_str!("../climate.wgsl"),
+            "\n",
+            include_str!("vortex-frame.wgsl"),
+            "\n",
             include_str!("vortex-draw.wgsl")
         );
-        let volume = batch(gpu, &source, &[climate, &frame, &pixels], 1, 7).await?;
-        let pieces = GpuBuffer::zeroed(gpu.renderer(), u64::from(DEBRIS * 32), BufferAccess::Read)
-            .map_err(|e| e.to_string())?;
-        let source = format!(
-            "{}\n{}",
+        let debris = concat!(
             include_str!("../climate.wgsl"),
+            "\n",
             include_str!("vortex-debris.wgsl")
         );
-        let debris = batch(gpu, &source, &[climate, &pieces], DEBRIS, 8).await?;
-        Ok(Self {
-            volume,
-            debris,
-            frame,
-            pieces,
-            compute,
-            bytes: Vec::with_capacity(DEBRIS as usize * 32),
-        })
+        let inputs = [&frame, &output];
+        let textures = [(&noise.view, &noise.sampler)];
+        let volume = [climate, &frame, &pixels];
+        let dust = [climate, &pieces];
+        let (compute, vortex, fragments) = futures_util::try_join!(
+            ComputeKernel::with_sampled_textures(renderer, march, &inputs, &textures),
+            ShaderProgram::with_projection(
+                renderer,
+                draw,
+                &volume,
+                &[],
+                include_str!("vortex-project.wgsl")
+            ),
+            ShaderProgram::new(renderer, debris, &dust),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Box::new(move |gpu| {
+            let volume = transparent_mesh(gpu, vortex, volume_grid()?, 7)?;
+            let mut mesh = cards([[0., 0., 0.]])?;
+            mesh.instance_count = Some(DEBRIS);
+            let debris = transparent_mesh(gpu, fragments, mesh, 8)?;
+            Ok(Self {
+                volume,
+                debris,
+                frame,
+                pieces,
+                compute,
+                bytes: Vec::with_capacity(DEBRIS as usize * 32),
+            })
+        }))
     }
 
     pub fn advance(

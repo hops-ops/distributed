@@ -47,7 +47,11 @@ pub(super) fn atlas() -> Result<Texture, String> {
     Ok(texture)
 }
 impl Clouds {
-    pub async fn new(gpu: &GpuApp, pages: &GpuBuffer) -> Result<Self, String> {
+    pub async fn new(
+        gpu: &GpuApp,
+        pages: &GpuBuffer,
+        grain: &distributed_game_three::three_rs_wasm::renderer::GpuTexture,
+    ) -> Result<Self, String> {
         let renderer = gpu.renderer();
         let params = GpuBuffer::zeroed(
             renderer,
@@ -55,9 +59,6 @@ impl Clouds {
             BufferAccess::Uniform,
         )
         .map_err(|e| e.to_string())?;
-        let grain = renderer
-            .upload_texture(&Arc::new(atlas()?))
-            .map_err(|e| e.to_string())?;
         let compute = ComputeKernel::with_sampled_textures(
             renderer,
             include_str!("cumulus.wgsl"),

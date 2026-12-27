@@ -13,7 +13,7 @@
 import type { GameClient } from '@hops-ops/distributed/game';
 
 import type { DevApi, NetSimSettings } from './dev-api.ts';
-import { padButtonName, padPressed } from './input.ts';
+import { activeGamepad, padButtonName, padPressed } from './input.ts';
 
 export type HudOptions = Readonly<{
 	title: string;
@@ -104,8 +104,11 @@ export class Hud {
 
 	/** Call every frame; refreshes the standard rows a few times a second. */
 	frame(extra: Readonly<{ entities?: number }> = {}): void {
+		// Browser gamepad reads return a fresh snapshot. Sample all toggle
+		// edges against the same one, including disconnects.
+		const pad = this.#padToggles.length ? activeGamepad() : undefined;
 		for (const t of this.#padToggles) {
-			const down = padPressed(t.button);
+			const down = pad !== undefined && padPressed(t.button, pad);
 			if (down && !t.down) t.flip();
 			t.down = down;
 		}

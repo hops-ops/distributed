@@ -15,7 +15,7 @@ use three_rs_wasm::material::{Material, MeshStandardMaterial};
 use three_rs_wasm::math::{Color, Quaternion, Vector3};
 use three_rs_wasm::render_target::{RenderTarget, RenderTargetOptions};
 use three_rs_wasm::renderer::Renderer;
-use three_rs_wasm::scene::{Light, Mesh, NodeKind, Object3D, Scene, ToneMapping};
+use three_rs_wasm::scene::{Light, Mesh, NodeKind, Object3D, Scene};
 use three_rs_wasm::shader::ShaderProgram;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -84,14 +84,25 @@ impl From<Transform> for Pose {
     }
 }
 
+/// Whether a frame needs to sample earlier draws from the same scene.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CanvasOutput {
+    /// Resolve straight into the canvas. Only for single-pass scenes.
+    Direct,
+    /// Preserve color and depth across viewport snapshots and transmission passes.
+    Retained,
+}
+
 /// Mounted WebGPU renderer. Games keep one of these for the page lifetime.
 pub struct GpuApp {
     canvas: HtmlCanvasElement,
+    css_size: (f64, f64),
     renderer: Renderer,
     surface: wgpu::Surface<'static>,
     configuration: wgpu::SurfaceConfiguration,
     target: RenderTarget,
     photo: Option<photo::Photo>,
+    retained_frame: bool,
     scene: Scene,
     camera_node: Object3D,
     box_geom: Arc<BufferGeometry>,
@@ -101,7 +112,6 @@ pub struct GpuApp {
     input: OrbitInput,
     follow: Vec3,
     frames: u32,
-    srgb: bool,
     hemi: Object3D,
     sun: Object3D,
     device: String,
@@ -120,7 +130,7 @@ impl GpuApp {
     ) -> Result<Self, GpuError> {
         config.validate().map_err(|err| GpuError(err.to_string()))?;
         console_error_panic_hook::set_once();
-        let (width, height) = pixel_size(&canvas);
+        let (css_size, (width, height)) = canvas_size(&canvas);
         canvas.set_width(width);
         canvas.set_height(height);
         let renderer = Renderer::new().await.map_err(|err| {
@@ -139,6 +149,7 @@ impl GpuApp {
         let mut configuration = surface
             .get_default_config(&renderer.adapter, width, height)
             .ok_or_else(|| GpuError("WebGPU canvas surface is unavailable".to_owned()))?;
+        configuration.usage |= wgpu::TextureUsages::COPY_DST;
         let shown_format = if config.srgb {
             configuration.view_formats = vec![configuration.format.add_srgb_suffix()];
             configuration.format.add_srgb_suffix()
@@ -209,6 +220,7 @@ impl GpuApp {
         let follow = camera.follow();
         Ok(Self {
             canvas,
+            css_size,
             renderer,
             surface,
             configuration,
@@ -223,7 +235,7 @@ impl GpuApp {
             input: OrbitInput::new(),
             follow,
             frames: 0,
-            srgb: config.srgb,
+            retained_frame: false,
             hemi,
             sun,
             device,
@@ -453,6 +465,13 @@ impl GpuApp {
         (self.configuration.width, self.configuration.height)
     }
 
+    /// Canvas size in CSS pixels at the last resize check. Overlay projection
+    /// can reuse it without forcing layout after every DOM write.
+    #[must_use]
+    pub fn css_size(&self) -> (f64, f64) {
+        self.css_size
+    }
+
     /// Compile a custom output shader against this device.
     ///
     /// # Errors
@@ -521,7 +540,7 @@ impl GpuApp {
         self.resize()
     }
 
-    /// Resize if needed, draw the current camera, blit, present. The caller
+    /// Resize if needed, draw the current camera and present. The caller
     /// places the camera first.
     ///
     /// # Errors
@@ -529,10 +548,10 @@ impl GpuApp {
     /// [`GpuError`] when the device rejects the frame.
     pub fn present(&mut self) -> Result<(), GpuError> {
         self.resize()?;
-        self.draw_and_blit()
+        self.present_resized(CanvasOutput::Retained)
     }
 
-    /// Resize if needed, place the camera, draw, blit, present.
+    /// Resize if needed, place the camera, draw and present.
     ///
     /// # Errors
     ///
@@ -540,7 +559,7 @@ impl GpuApp {
     pub fn render(&mut self) -> Result<(), GpuError> {
         self.resize()?;
         self.place_camera()?;
-        self.draw_and_blit()
+        self.present_resized(CanvasOutput::Retained)
     }
 
     /// Draw the current camera and copy the offscreen colour target to CPU
@@ -556,10 +575,23 @@ impl GpuApp {
     pub fn begin_readback(&mut self) -> Result<PendingReadback, GpuError> {
         self.resize()?;
         self.place_camera()?;
-        // A previous present may have aliased the canvas texture over the
-        // offscreen colour attachment. Read the owned target, not the canvas.
-        self.target.restore_color();
-        self.draw()?;
+        self.retained_frame = false;
+        self.begin_presented_readback()
+    }
+
+    /// Capture the presented view for games that place their own camera.
+    /// Copy a retained colour target as-is. A direct resolve used the
+    /// canvas, so replay that view into the owned target without changing
+    /// the camera or advancing the scene.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the draw or copy fails.
+    pub fn begin_presented_readback(&mut self) -> Result<PendingReadback, GpuError> {
+        if !self.retained_frame {
+            self.target.restore_color();
+            self.draw()?;
+        }
         begin_target_copy(&self.renderer, self.drawn())
     }
 
@@ -574,7 +606,12 @@ impl GpuApp {
         if let (Some(photo), NodeKind::Camera(Camera::Perspective(camera))) =
             (&mut self.photo, &camera.kind)
         {
-            photo.take(&self.renderer, camera, self.scene.fog.as_ref(), &self.target)?;
+            photo.take(
+                &self.renderer,
+                camera,
+                self.scene.fog.as_ref(),
+                &self.target,
+            )?;
         }
         Ok(())
     }
@@ -583,28 +620,48 @@ impl GpuApp {
         self.photo.as_ref().map_or(&self.target, |p| &p.done)
     }
 
-    fn draw_and_blit(&mut self) -> Result<(), GpuError> {
-        self.draw()?;
+    /// Present after the caller has run [`Self::resize_to_canvas`] and placed
+    /// the camera. Avoid a second synchronous layout read in the same frame.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when acquiring the canvas or drawing the scene fails.
+    pub fn present_resized(&mut self, output: CanvasOutput) -> Result<(), GpuError> {
         let frame = self
             .surface
             .get_current_texture()
             .map_err(|err| GpuError(err.to_string()))?;
-        let format = if self.srgb {
-            self.configuration.format.add_srgb_suffix()
-        } else {
-            self.configuration.format
-        };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(format),
-            ..Default::default()
-        });
-        self.renderer.blit_with_tone_mapping(
-            self.drawn(),
-            &view,
-            format,
-            self.scene.exposure,
-            ToneMapping::None,
-        );
+        // three-rs keys its viewport snapshot, including the depth pipeline,
+        // by source texture. Keep that texture stable for refractive scenes.
+        // A photo is developed from the whole frame and its depth.
+        let once = output == CanvasOutput::Direct;
+        let direct =
+            once && self.photo.is_none() && self.target.alias_color(&frame.texture).is_ok();
+        self.target.options.store_multisampled_color_buffer = !once;
+        self.target.options.store_multisampled_depth_buffer = !direct;
+        self.retained_frame = false;
+        let result = self.draw();
+        // Restore even on error, before dropping the acquired canvas texture.
+        self.target.restore_color();
+        self.target.options.store_multisampled_color_buffer = true;
+        self.target.options.store_multisampled_depth_buffer = true;
+        result?;
+        if !direct {
+            // Both targets use the same format (or its sRGB view). The scene
+            // already produced display values, so no output shader is needed.
+            let mut encoder = self
+                .renderer
+                .device
+                .create_command_encoder(&Default::default());
+            let drawn = &self.drawn().texture;
+            encoder.copy_texture_to_texture(
+                drawn.as_image_copy(),
+                frame.texture.as_image_copy(),
+                drawn.size(),
+            );
+            self.renderer.queue.submit([encoder.finish()]);
+            self.retained_frame = true;
+        }
         frame.present();
         self.frames = self.frames.wrapping_add(1);
         Ok(())
@@ -649,12 +706,14 @@ impl GpuApp {
     }
 
     fn resize(&mut self) -> Result<(), GpuError> {
-        let (width, height) = pixel_size(&self.canvas);
+        let (css_size, (width, height)) = canvas_size(&self.canvas);
+        self.css_size = css_size;
         if width == self.configuration.width && height == self.configuration.height {
             return Ok(());
         }
         self.canvas.set_width(width);
         self.canvas.set_height(height);
+        self.retained_frame = false;
         self.target
             .set_size(&self.renderer.device, width, height)
             .map_err(|err| GpuError(err.to_string()))?;
@@ -840,7 +899,6 @@ pub fn listen_orbit(
 /// [`GpuApp`] borrow is released.
 pub struct PendingReadback {
     buffer: wgpu::Buffer,
-    queue: wgpu::Queue,
     width: u32,
     height: u32,
     stride: u32,
@@ -854,41 +912,50 @@ impl PendingReadback {
     ///
     /// [`GpuError`] when the map fails or times out.
     pub async fn finish(self) -> Result<Vec<u8>, GpuError> {
-        let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
-        self.queue.on_submitted_work_done(move || {
-            let _ = done_tx.send(());
-        });
-        wait_channel(&done_rx)
-            .await
-            .map_err(|_| GpuError("readback copy timed out".to_owned()))?;
-        yield_timeout().await;
-        let (sender, receiver) = futures_channel_oneshot();
-        self.buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = sender.send(result.map_err(|err| err.to_string()));
+        // Mapping waits for previous GPU uses of this buffer, including the
+        // copy above. Waiting for the whole queue first adds a round trip.
+        let window = web_sys::window();
+        let mut timer = None;
+        let ready = js_sys::Promise::new(&mut |resolve, reject| {
+            timer = window.as_ref().and_then(|w| {
+                w.set_timeout_with_callback_and_timeout_and_arguments_0(&reject, 2_000)
+                    .ok()
             });
-        receiver
-            .wait()
-            .await
-            .map_err(|_| GpuError("readback map cancelled".to_owned()))?
-            .map_err(|err| GpuError(format!("readback map failed ({:?}): {err}", self.format)))?;
+            self.buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = match result {
+                        Ok(()) => resolve.call0(&JsValue::UNDEFINED),
+                        Err(err) => {
+                            reject.call1(&JsValue::UNDEFINED, &JsValue::from_str(&err.to_string()))
+                        }
+                    };
+                });
+        });
+        let result = wasm_bindgen_futures::JsFuture::from(ready).await;
+        if let (Some(w), Some(handle)) = (window, timer) {
+            w.clear_timeout_with_handle(handle);
+        }
+        result.map_err(|err| {
+            let reason = err.as_string().unwrap_or_else(|| "timed out".into());
+            GpuError(format!("readback map failed ({:?}): {reason}", self.format))
+        })?;
         let slice = self.buffer.slice(..);
         let mapped = slice.get_mapped_range();
-        let mut pixels = Vec::with_capacity((self.width * self.height * 4) as usize + 8);
-        pixels.extend(self.width.to_le_bytes());
-        pixels.extend(self.height.to_le_bytes());
+        let width = self.width as usize * 4;
+        let mut pixels = Vec::with_capacity(width * self.height as usize + 8);
+        pixels.extend_from_slice(&self.width.to_le_bytes());
+        pixels.extend_from_slice(&self.height.to_le_bytes());
         let bgra = matches!(
             self.format,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
         );
         for row in mapped.chunks_exact(self.stride as usize) {
-            for texel in row[..(self.width * 4) as usize].as_chunks::<4>().0 {
-                if bgra {
-                    pixels.extend([texel[2], texel[1], texel[0], texel[3]]);
-                } else {
-                    pixels.extend(texel);
-                }
+            pixels.extend_from_slice(&row[..width]);
+        }
+        if bgra {
+            for texel in pixels[8..].as_chunks_mut::<4>().0 {
+                texel.swap(0, 2);
             }
         }
         drop(mapped);
@@ -941,56 +1008,11 @@ fn begin_target_copy(
     renderer.queue.submit([encoder.finish()]);
     Ok(PendingReadback {
         buffer,
-        queue: renderer.queue.clone(),
         width,
         height,
         stride,
         format,
     })
-}
-
-fn futures_channel_oneshot() -> (std::sync::mpsc::SyncSender<Result<(), String>>, MapReceiver) {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    (sender, MapReceiver { receiver })
-}
-
-struct MapReceiver {
-    receiver: std::sync::mpsc::Receiver<Result<(), String>>,
-}
-
-impl MapReceiver {
-    async fn wait(self) -> Result<Result<(), String>, ()> {
-        for _ in 0..120 {
-            match self.receiver.try_recv() {
-                Ok(result) => return Ok(result),
-                Err(std::sync::mpsc::TryRecvError::Empty) => yield_timeout().await,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(()),
-            }
-        }
-        Err(())
-    }
-}
-
-async fn wait_channel<T>(receiver: &std::sync::mpsc::Receiver<T>) -> Result<T, ()> {
-    for _ in 0..120 {
-        match receiver.try_recv() {
-            Ok(value) => return Ok(value),
-            Err(std::sync::mpsc::TryRecvError::Empty) => yield_timeout().await,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(()),
-        }
-    }
-    Err(())
-}
-
-async fn yield_timeout() {
-    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-        if let Some(window) = web_sys::window() {
-            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 16);
-        } else {
-            let _ = resolve.call0(&wasm_bindgen::JsValue::NULL);
-        }
-    });
-    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
 fn adapter_label(adapter: &wgpu::Adapter) -> String {
@@ -1001,17 +1023,14 @@ fn adapter_label(adapter: &wgpu::Adapter) -> String {
     )
 }
 
-fn pixel_size(canvas: &HtmlCanvasElement) -> (u32, u32) {
+fn canvas_size(canvas: &HtmlCanvasElement) -> ((f64, f64), (u32, u32)) {
     let ratio = web_sys::window()
         .map(|window| window.device_pixel_ratio())
         .unwrap_or(1.0);
-    let width = ((canvas.client_width().max(1) as f64) * ratio)
-        .round()
-        .max(1.0) as u32;
-    let height = ((canvas.client_height().max(1) as f64) * ratio)
-        .round()
-        .max(1.0) as u32;
-    (width, height)
+    let width = f64::from(canvas.client_width());
+    let height = f64::from(canvas.client_height());
+    let pixels = |css: f64| (css.max(1.) * ratio).round().max(1.) as u32;
+    ((width, height), (pixels(width), pixels(height)))
 }
 
 fn to_three(v: Vec3) -> Vector3 {

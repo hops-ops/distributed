@@ -12,7 +12,7 @@ pub(super) struct Spray {
 }
 
 impl Spray {
-    pub async fn new(gpu: &mut GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
+    pub async fn prepare(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Attach<Self>, String> {
         let buffer = GpuBuffer::zeroed(
             gpu.renderer(),
             (MAX_SPLASHES * RECORD_BYTES) as u64,
@@ -36,26 +36,28 @@ impl Spray {
         material.properties.vertex_program = Some(Arc::new(shader));
         let mut geometry = environment::cards([[0., 0., 0.]])?;
         geometry.instance_count = Some(MAX_SPLASHES as u32);
-        let root = gpu.insert_group();
-        let node = gpu
-            .spawn_with_material(
-                root,
-                Arc::new(geometry),
-                Arc::new(Material::Basic(material)),
-                Default::default(),
-            )
-            .map_err(|e| e.to_string())?;
-        let object = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
-        object.frustum_culled = false;
-        object.render_order = 6;
-        object.instance_count = Some(0);
-        object.visible = false;
-        object.name = "Water footfall spray".into();
-        Ok(Self {
-            node,
-            buffer,
-            bytes: Vec::with_capacity(MAX_SPLASHES * RECORD_BYTES),
-        })
+        Ok(Box::new(move |gpu| {
+            let root = gpu.insert_group();
+            let node = gpu
+                .spawn_with_material(
+                    root,
+                    Arc::new(geometry),
+                    Arc::new(Material::Basic(material)),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            let object = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+            object.frustum_culled = false;
+            object.render_order = 6;
+            object.instance_count = Some(0);
+            object.visible = false;
+            object.name = "Water footfall spray".into();
+            Ok(Self {
+                node,
+                buffer,
+                bytes: Vec::with_capacity(MAX_SPLASHES * RECORD_BYTES),
+            })
+        }))
     }
 
     pub fn draw(
