@@ -653,11 +653,7 @@ impl Dust {
     }
 }
 
-pub(super) async fn material(
-    gpu: &GpuApp,
-    climate: &GpuBuffer,
-    maps: &super::synth6k::Maps,
-) -> Result<Arc<Material>, String> {
+pub(super) async fn material(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Material>, String> {
     let source = [
         include_str!("climate.wgsl"),
         include_str!("stone.wgsl"),
@@ -674,15 +670,13 @@ pub(super) async fn material(
         include_str!("ruin/glazing.wgsl"),
     ]
     .join("\n");
-    let program = ShaderProgram::with_surface_texture_types(
+    let program = ShaderProgram::with_surface(
         gpu.renderer(),
         &source,
         include_str!("cavern.wgsl"),
         "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
         &[climate],
-        &[(&maps.atlas.view, &maps.atlas.sampler)],
-        &[wgpu::TextureViewDimension::D2Array],
-        &[wgpu::TextureSampleType::Float { filterable: true }],
+        &[],
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -695,7 +689,6 @@ pub(super) async fn material(
     .map_err(|e| e.to_string())?;
     let mut mat = MeshStandardMaterial::default();
     mat.properties.vertex_colors = true;
-    mat.properties.vertex_uniforms[0][0] = 0.;
     mat.properties.vertex_program = Some(Arc::new(program));
     mat.properties.shadow_program = Some(Arc::new(shadow));
     Ok(Arc::new(Material::Standard(mat)))

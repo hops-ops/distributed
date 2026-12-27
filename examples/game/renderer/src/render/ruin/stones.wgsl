@@ -2,8 +2,6 @@
 // (`Cut`), and the file of its material how that looks (`Finish`). Then rain,
 // moss and snow lie on all of them alike. A pattern belongs to the piece, so it
 // stays on it when it falls.
-@group(1) @binding(1) var s6k_atlas:texture_2d_array<f32>;
-@group(1) @binding(2) var s6k_atlas_smp:sampler;
 struct Cut {
     // Where on the piece, from its middle: along its longest, its second and
     // its thinnest side (m).
@@ -106,11 +104,10 @@ fn mortar(c:Cut,wide:f32,deep:f32,worn:f32)->Bed{
     let there=rim(c.half,on,worn);
     let over=covers(c,here,wide);
     let fill=over*mix(1.,covers(c,there,wide),near);
-    // Between the two one looks at the side of the piece.
-    let side=clamp((wide-here)/max(there-here,1.e-4),0.,1.)*(over-fill);
     let round=1.-smoothstep(0.,worn,here-wide);
     ditch=Ditch(on,c.half,deep,wide,worn,fill,c.pixel);
-    return Bed(fill,here-wide,-deep*(fill+side)*fine(c,3.*wide)-.35*worn*round*round*fine(c,worn));
+    let down=1.-smoothstep(-1.5,1.5,(here-wide)/c.pixel);
+    return Bed(fill,here-wide,-deep*down*fine(c,3.*wide)-.35*worn*round*round*fine(c,worn));
 }
 fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
     if ditch.fill<=0. || light_type(i)!=0. {return color;}
@@ -168,17 +165,17 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var look:Finish;
     // How well moss takes hold.
     var bed=1.;
+    // On a rough piece a corner carries how near an edge it is.
+    let gap=select(vec2(.07-.14*s.color.g),s.uv2-abs(on),dressed);
+    let level=select(s.uv.y,s.color.g,dressed);
+    let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,s.position,level);
     if dressed {
-        let gap=s.uv2-abs(on);
-        let paint=(code%8192)/32;
-        let material=(code%8192)%32;
-        let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,paint,fresh,up,high,inside,away,pixel,-v/away*frame,s.position,s.color.g);
+        let material=code%32;
         look=finish(cut,material);
         bed=select(.35,1.,material==0||material==1||material==3||material==5||material==6);
     } else {
-        let kind=code;
-        look=rubble(built,kind,s.color.g,tone,up,fresh,away,grit,damp);
-        bed=select(1.,.8,kind==3);
+        look=rubble(cut,code);
+        bed=select(1.,.8,code==3);
     }
     var color=look.color;
     var relief=look.relief;
@@ -207,7 +204,27 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     result.metalness=metal;
     result.normal=face*select(-1.,1.,dot(s.normal,input.normal)>=0.);
     result.roughness=rough;
-    return without_sky(s,result,.6);
+    result=without_sky(s,result,.6);
+    let gloss=clamp(1.-rough/.45,0.,1.);
+    if gloss>0. {result.emissive+=gloss*gloss*mirrored(s,result.normal);}
+    return result;
+}
+// What a polished face shows of the sky, or of a room and its bright windows.
+fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
+    let eye=normalize((vec4(s.view_position,0.)*u.view).xyz);
+    let n=normalize((vec4(normal,0.)*u.view).xyz);
+    let ray=reflect(eye,n);
+    let much=.04+.96*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
+    let day=.06+.94*climate.sun.w;
+    let sky=mix(climate.haze.rgb,vec3(.20,.34,.62)*day,smoothstep(0.,.6,ray.y));
+    let around=mix(vec3(.10,.11,.06)*day,sky,smoothstep(-.05,.10,ray.y));
+    // Where the ray meets the walls of the house.
+    let walls=mix(climate.house[0].xy,climate.house[0].zw,step(vec2(0.),ray.xz))-s.position.xz;
+    let far=walls/select(ray.xz,vec2(1.e-4),abs(ray.xz)<vec2(1.e-4));
+    let high=s.position.y+ray.y*min(far.x,far.y)-climate.house[1].z;
+    let window=smoothstep(.7,1.1,high)*(1.-smoothstep(1.9,2.3,high));
+    let room=vec3(.11,.095,.075)*day+.55*window*climate.haze.rgb;
+    return much*mix(around,room,indoors(s.position));
 }
 // Where rain runs down a wall: 1 on the streaks that it blackened.
 fn soot(c:Cut)->f32{
@@ -215,20 +232,22 @@ fn soot(c:Cut)->f32{
     let run=grains(c.place*vec3(1.,.07,1.)+vec3(0.,.02*wide.y,0.),.13);
     return smoothstep(.50,.78,.55*wide.x+.45*run.x)*(1.-c.inside);
 }
-// Crusts of lichen: each grew around the place where it began, and the oldest
-// ones have died off in the middle. The last number is how much they cover.
+// Crusts of lichen: discs that each grew around the place where it began, and
+// where many met, ragged patches. The last number is how much they cover.
 fn lichen(c:Cut,q:vec3<f32>,much:f32)->vec4<f32>{
     if much<=0. || c.inside>.99 {return vec4(0.);}
+    let field=grains(q,.047);
     let torn=detail(c,q,.011);
     let dust=detail(c,q.yzx,.0032);
-    let spot=strewn(q,.085);
-    let far=spot.x/.085+.10*(torn.x-.5)+.05*(dust.x-.5);
-    let size=.05+.40*spot.y*spot.y;
-    let disc=step(1.-much,spot.w)*(1.-smoothstep(size-.05,size,far));
-    let old=smoothstep(.16,.34,size)*(1.-smoothstep(.35,.95,far/size));
-    let crumbs=smoothstep(.60,.72,dust.y*.5+torn.y*.5+.22*(much-.6));
-    var color=mix(vec3(.330,.340,.300),vec3(.520,.525,.480),torn.z);
-    color=mix(color,vec3(.330,.300,.095),step(.84,spot.z));
-    let there=max(disc*(1.-.65*old)*(.45+.55*dust.z),.6*crumbs*much);
-    return vec4(color*(.80+.40*dust.x),there*(1.-c.inside)*(1.-c.fresh));
+    let ragged=.34*(torn.x-.5)+.20*(dust.x-.5);
+    let spot=strewn(q,.052);
+    let size=.08+.40*spot.y*spot.y;
+    let soft=.03+.5*c.pixel/.052;
+    let disc=step(spot.w,much)*(1.-smoothstep(size-soft,size+soft,spot.x/.052+.45*ragged));
+    let grown=smoothstep(-.03,.05,field.x+ragged-1.05+.75*much);
+    var color=mix(vec3(.330,.340,.290),vec3(.560,.560,.510),.5*field.y+.5*torn.z);
+    color=mix(color,vec3(.360,.325,.120),step(.82,spot.z)*disc);
+    color=mix(color,vec3(.150,.150,.138),step(spot.z,.12)*disc);
+    let there=max(disc*.85,.75*grown)*(.55+.45*dust.z);
+    return vec4(color*(.78+.44*dust.y),there*(1.-c.inside)*(1.-c.fresh));
 }
