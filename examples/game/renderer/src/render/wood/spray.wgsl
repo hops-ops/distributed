@@ -57,21 +57,29 @@ fn shoot_length(start:f32,wide:f32,top:f32)->f32{
 // so far apart. No twig is straight, and no two run side by side for long.
 fn twigs(at:vec2<f32>,key:f32,apart:f32)->f32{
     let sway=vec2(leaf_noise(at*1.3+key*5.),leaf_noise(at*1.3-key*3.))-.5;
-    let along=at.y+.42*sway.y;
-    let bent=at.x+.34*sway.x*min(at.y,1.)+.05*sin(along*3.1+key)*min(along,1.);
+    let along=at.y+.24*sway.y;
+    let bent=at.x+.20*sway.x*min(at.y,1.)+.02*sin(along*5.+key)*min(along,1.);
     let side=step(0.,bent);
     let out=abs(bent);
-    let stem=min(.016-.0045*along-out,select(2.4,3.05,winter())-along);
+    let stem=min(.013-.0035*along-out,select(2.4,3.05,winter())-along);
     let foot=(along-out*.9)/apart+.5*side;
     let i=floor(foot);
     let start=(i-.5*side+.5)*apart;
     let t=out*1.345;
     let long=min(shoot_length(start,1.62,.75)*(.45+.70*leaf_hash(vec2(i*2.+side,key))),(3.16-start)*1.45);
     // Short shoots bear leaves only: without them they are too fine to be seen.
-    let short=winter() && leaf_hash(vec2(i*2.+side,key)+31.)<.42;
+    let short=winter() && leaf_hash(vec2(i*2.+side,key)+31.)<.40;
     // Leaves hide the ends of the others.
     if short || start<.08 || t>long*select(.6,1.,winter()) {return stem;}
-    return max(stem,.0075*(1.2-t/max(long,.1))-abs(fract(foot)-.5)*apart*.743);
+    let off=(fract(foot)-.5)*apart*.743;
+    let shoot=max(stem,.0055*(1.2-t/max(long,.1))-abs(off));
+    if !winter() {return shoot;}
+    // Twigs leave a shoot in turn too, and get shorter to its tip.
+    let beside=abs(off);
+    let twig=(t-beside*.9)/(.42*apart)+.5*step(0.,off);
+    let id=vec2(floor(twig)+40.*step(0.,off),i*2.+side+key*17.3);
+    let reach=min((long-t)*.6,apart*.37)*(1.7*leaf_hash(id)-.6);
+    return max(shoot,min(.0032-abs(fract(twig)-.5)*.42*apart*.74,reach-beside));
 }
 // Shoots of a conifer, each with twigs in a fishbone, and needles all around the
 // twigs that point forward. The habit: how far shoots stand apart, how far twigs
@@ -189,6 +197,8 @@ fn spray(uv:vec2<f32>,fine:f32)->Twig{
         case 7: {habit=vec4(.27,.078,.034,.013);}
         default: {}
     }
+    // Half of the sprays bear leaves only.
+    if bare(kind) && leaf_hash(vec2(key,3.))<.5 {return Twig(-1.,1.,.5,0.);}
     if bare(kind) {return Twig(twigs(vec2(uv.x-8.*number,uv.y),key,habit.w),1.,.5,0.);}
     if kind<6 {return strewn(uv,fine,habit,false);}
     if fine<.034 {return needled(uv.x-8.*number,uv.y,key,habit,fine);}

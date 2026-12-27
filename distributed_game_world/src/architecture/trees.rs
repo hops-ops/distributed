@@ -251,10 +251,10 @@ impl Plant {
                 limbs: 7,
                 tufts: [26, 7],
                 tuft: 0.44,
-                droop: 1.4,
+                droop: 2.2,
                 bole: 0.29,
                 bark: [0.62, 0.60, 0.54],
-                leaves: [[0.155, 0.180, 0.105], [0.425, 0.465, 0.275]],
+                leaves: [[0.205, 0.235, 0.140], [0.500, 0.550, 0.340]],
             },
             Self::Acacia => Habit {
                 tall: [5.2, 7.2],
@@ -347,9 +347,19 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
         0.74,
         0.97,
     ];
-    let taper = |t: f32| habit.bole * r * (1. - t.max(0.)).powf(0.8);
+    let taper = |t: f32| {
+        let wide = habit.bole * r * (1. - t.max(0.)).powf(0.8);
+        // Each limb takes its share of the stem, until that is a twig itself.
+        let k = ((t - habit.fork) / (0.55 * (1. - habit.fork))).clamp(0., 1.);
+        let left = if plant.evergreen() {
+            1.
+        } else {
+            1. - 0.86 * k * (2. - k)
+        };
+        wide * left
+    };
     let first = mesh.materials.len();
-    let widths = heights.map(|t| taper(t) + 0.012);
+    let widths = heights.map(|t| taper(t) + 0.005);
     curved_limb(mesh, &heights.map(axis), &widths, SIDES, bark);
     for (ring, flare) in [0.42, 0.34, 0.17, 0.05].into_iter().enumerate() {
         for side in 0..SIDES {
@@ -419,7 +429,7 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
                 let high = (up - foot[1] + origin[1]) * (1. - (1. - t) * (1. - t));
                 add(foot, polar(a + 0.35 * t * t, out * t, high))
             };
-            let thick = 0.48 * habit.bole * r * (1. - 0.33 * k);
+            let thick = 0.56 * habit.bole * r * (1. - 0.45 * k);
             let points = [0., 0.2, 0.45, 0.72, 1.].map(at);
             let radii = [1., 0.78, 0.55, 0.33, 0.14].map(|w| w * thick);
             curved_limb(mesh, &points, &radii, 6, bark);
@@ -486,7 +496,7 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
                 let half = long * SPRAY[1] / SPRAY[0];
                 let leaves = leaves.map(|c| tint(c, light * rng.range(0.9, 1.1)));
                 sheet(mesh, at, axes, leaves, |t, u| {
-                    let down = 0.55 * t * t - 0.12 * u * u;
+                    let down = (0.5 + 0.2 * habit.droop) * t * t - 0.12 * u * u;
                     [long * (t - 0.2 * t * t), long * down, half * u]
                 });
             }
@@ -525,6 +535,8 @@ fn darken(mesh: &mut Mesh, start: usize) {
         }
         let out = q.iter().map(|v| v * v).sum::<f32>().min(1.);
         let light = (0.42 + 0.50 * out + 0.16 * q[1]).clamp(0.3, 1.);
+        // The stem shows through the leaves.
+        let light = if leafy(mesh, i) { light } else { light.sqrt() };
         for v in &mut mesh.colors[3 * i..3 * i + 3] {
             *v *= light;
         }
