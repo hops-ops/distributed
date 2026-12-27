@@ -186,7 +186,12 @@ impl Grass {
         ]
         .join("\n");
         let (ear, variants, spike_triangles) = flowers(gpu)?;
-        let draw = [common.as_str(), include_str!("grass/draw.wgsl")].join("\n");
+        let draw = [
+            common.as_str(),
+            include_str!("sunlight.wgsl"),
+            include_str!("grass/draw.wgsl"),
+        ]
+        .join("\n");
         let inputs = [
             climate, &frame, scorch, &meadow, &blocks, &tracks, &stems, verge, &commands,
         ];

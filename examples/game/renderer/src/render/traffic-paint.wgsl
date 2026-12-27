@@ -89,6 +89,28 @@ fn old_board(d:vec2<f32>,c:vec3<f32>,outside:f32,near:f32)->vec4<f32>{
     let worn=1.-.8*hand;
     return vec4(color,worn*(.0011*late+.0007*fibre.x*near+.0010*knot)-.0030*split);
 }
+// What stands in a street in all weathers: its paint, and how much of it has worn
+// off the wood or the iron.
+fn weathered(s:VertexOut,coat:vec3<f32>,iron:bool)->vec4<f32>{
+    let p=s.local_position;
+    if iron && coat.r>.6 {
+        // Brass, dark where nobody touches it.
+        return vec4(coat*(.10+.10*grains(p,.05).x+.10*grains(p,.006).y),0.);
+    }
+    let near=1.-smoothstep(4.,14.,length(s.view_position));
+    let blot=grains(p,.17);
+    let run=grains(p*vec3(1.,.14,1.),.020);
+    let grit=mix(vec3(.5),grains(p*vec3(1.,select(.10,1.,iron),1.),.0048),near);
+    let foot=exp(-p.y/.16);
+    let thin=.36*blot.x+.30*run.x+.22*grit.x+.10*foot;
+    let bare=smoothstep(select(.62,.60,iron),select(.65,.68,iron),thin);
+    let under=select(vec3(.250,.215,.170)*(.6+.8*grit.y),mix(vec3(.120,.052,.026),vec3(.235,.100,.040),grit.y),iron);
+    var color=coat*(.80+.26*blot.y+.16*run.y)*(.90+.20*grit.x);
+    color=mix(color,under,bare*select(.85,.70,iron));
+    // Rust runs down from there, and the street throws dirt up.
+    color=mix(color,vec3(.105,.090,.065),.6*foot*(.4+.8*blot.z));
+    return vec4(color,bare);
+}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if s.uv.x>=128. {
         let pivot=fract(s.uv/64.)*64.-32.;
@@ -111,13 +133,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             carved=-(vec3(to.x,0.,to.y)/far*over+vec3(0.,up,0.))/step;
             return vec4(here.rgb,base.a);
         }
-        var c=base.rgb;
-        if finish==2u {
-            let p=s.local_position;
-            let wood=sin((p.x+p.z)*94.+sin(p.y*4.78+p.z*8.));
-            c*=.946+.033*wood+.021*sin(wood*14.+p.y*11.);
-        }
-        return vec4(c,base.a);
+        if finish==2u || finish==4u {return vec4(weathered(s,base.rgb,finish==4u).rgb,base.a);}
+        return base;
     }
     // The driver's eye is behind the windscreen, looking out over the bonnet.
     let finish=i32(round(s.uv.y));

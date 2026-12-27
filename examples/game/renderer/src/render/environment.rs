@@ -17,6 +17,7 @@ const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<House>()
     + size_of::<traffic::Contacts>()
     + size_of::<quadruped::Contacts>()
+    + size_of::<Lamps>()
     + size_of::<[f32; 4]>()
     + deposits::SIZE
     + SHELTER_BYTES;
@@ -34,6 +35,32 @@ const HOUSE: usize = 2
     + daylight::GLOW * daylight::GLOW / 4
     + daylight::WALLS[0] * daylight::WALLS[1]
     + daylight::ALL / 2;
+
+/// How many lamps there are, and for each where it is, its light, which way it
+/// shines, and half of its size, as climate.wgsl reads them.
+pub(super) type Lamps = [[f32; 4]; 1 + 2 * LAMPS];
+const LAMPS: usize = 40;
+
+/// The lamps of a town that give an eye the most light, in the scene's axes.
+pub(super) fn lamps(all: impl Iterator<Item = Lamp>, eye: Vector3) -> Lamps {
+    let eye = [eye.x, eye.y, eye.z].map(|v| v as f32);
+    let share = |l: &Lamp| {
+        let far = (0..3).map(|k| (l.at[k] - eye[k]).powi(2)).sum::<f32>();
+        l.power / (far + 9.)
+    };
+    let mut all: Vec<_> = all.map(|l| (share(&l), l)).collect();
+    all.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    // The last ones fade in and out, or one would see them take turns.
+    let least = all.get(LAMPS).map_or(0., |l| l.0);
+    let mut rows = [[0.; 4]; _];
+    rows[0][0] = all.len().min(LAMPS) as f32;
+    for (to, (share, l)) in rows[1..].as_chunks_mut::<2>().0.iter_mut().zip(all) {
+        let near = (3. * (1. - least / share)).clamp(0., 1.);
+        let ([x, y, z], [u, v], [wide, high]) = (l.at, l.out, l.half);
+        *to = [[x, y, z, near * l.power], [u, v, wide, high]];
+    }
+    rows
+}
 
 mod deposits;
 mod storm;
@@ -66,6 +93,7 @@ pub(super) struct Environment {
     /// The map of its roofs, and which way its room lies.
     pub shelter: Option<((i32, i32), [f32; 2])>,
     pub contacts: traffic::Contacts,
+    pub lamps: Lamps,
     pub companions: quadruped::Contacts,
     pub fire: fire::Flames,
     pub wildfire: wildfire::Wildfire,
@@ -431,6 +459,7 @@ impl Environment {
             house: [[0.; 4]; HOUSE],
             shelter: None,
             contacts: traffic::EMPTY,
+            lamps: [[0.; 4]; _],
             companions: quadruped::EMPTY,
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
@@ -659,6 +688,7 @@ impl Environment {
             .chain([self.wood.near])
             .chain(self.contacts)
             .chain(self.companions.into_iter().flatten())
+            .chain(self.lamps)
             .flatten();
         for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
             dst.copy_from_slice(&v.to_le_bytes());
@@ -934,6 +964,7 @@ impl Environment {
         let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
         node.cast_shadow = true;
         node.receive_shadow = true;
+        let lamps = works.lamps;
         let [works, panes] = [(false, works.solid), (true, works.panes)]
             .map(|(clear, skin)| ruin::put(gpu, root, &self.stones, clear, skin, &[]));
         let works = works?
@@ -946,6 +977,7 @@ impl Environment {
                 surface: clip::Surface::mounted(gpu, handle)?,
                 works,
                 panes,
+                lamps,
                 footings,
                 fragments: None,
             },

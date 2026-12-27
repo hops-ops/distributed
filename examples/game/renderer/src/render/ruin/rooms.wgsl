@@ -55,3 +55,25 @@ fn hall(at:vec3<f32>,ray:vec3<f32>,walls:vec3<f32>)->vec3<f32>{
     let outside=climate.haze.rgb*mix(vec3(.40,.47,.30),vec3(1.7),smoothstep(-.02,.16,way.y));
     return mix(walls,outside,open);
 }
+// How much a pane mirrors: both of its faces do, and in a street more than they
+// would, since the picture has no light brighter than white.
+fn sheen(facing:f32,more:f32)->f32{
+    let once=.04+.96*pow(1.-facing,5.);
+    return min(more*2.*once/(1.+once),1.35);
+}
+// What a pane mirrors in a street: the houses on its other side, and the sky
+// over their roofs.
+fn across(ray:vec3<f32>)->vec3<f32>{
+    let flat_=max(length(ray.xz),1.e-4);
+    let turn=atan2(ray.x,ray.z)*5.;
+    let house=roll(vec3(floor(turn),1.,2.));
+    let up=ray.y/flat_;
+    let top=.42+.35*house.x;
+    let day=.06+.55*climate.sun.w;
+    let wall=mix(vec3(.260,.170,.125),vec3(.400,.350,.270),house.y)*day;
+    let holes=max(smoothstep(.16,.24,abs(fract(turn*3.)-.5)),smoothstep(.20,.30,abs(fract(up*5.)-.5)));
+    let front=mix(wall*.55,wall,max(holes,step(up,.02)));
+    let ground=vec3(.200,.195,.185)*day;
+    let below=mix(ground,front,smoothstep(-.02,.0,up));
+    return mix(below,overhead(ray),smoothstep(top-.01,top+.01,up));
+}

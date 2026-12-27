@@ -96,7 +96,7 @@ fn grow(id:u32, batch:u32) -> Blade {
         let support=mix(mix(corners.x,corners.y,f.x),mix(corners.z,corners.w,f.x),f.y);
         traits/=mix(1.,max(.27,support),shoulder);
     }
-    var growth = traits.x * smoothstep(.018,.17,ground-water);
+    var growth = traits.x * smoothstep(.018,.075,ground-water);
     let warnings = select(0u,turf.warning_count,(batch & 1u)!=0u);
     for (var n=0u;n<warnings;n++) {
         let disc=turf.warnings[n];
@@ -139,6 +139,9 @@ fn grow(id:u32, batch:u32) -> Blade {
     let thickness = (1.-smoothstep(.72,1.,rank))*(1.-smoothstep(.76*curve.w,curve.w,distance));
     let live = thickness*(1.-smoothstep(.13,.79,fire))*(1.-smoothstep(.36,1.03,dew.x)*.93);
     if live<.015 { return Blade(); }
+    // Snow presses most of a meadow down. Tufts and single stalks stand out of it.
+    let buried = smoothstep(.15,.55,dew.x);
+    if buried*(1.18-.62*smoothstep(.35,.80,tuft)) > v.w { return Blade(); }
     let stand = saturate(traits.zw);
     let canopy = grass_canopy(world,stand,ground-water,dew.y,climate.grass,vigor);
     let clump = mix(canopy.clump,.5,select(0.,.7,mown));
@@ -147,9 +150,11 @@ fn grow(id:u32, batch:u32) -> Blade {
     let oat = form==2u;
     // The same stems dry first at every density and level of detail.
     // Narrow the transition for nearly all-green or all-straw patches.
-    let band = clamp(min(canopy.cured,1.-canopy.cured),.001,.06);
+    // What frost has bitten is straw.
+    let share = mix(canopy.cured,.96,buried);
+    let band = clamp(min(share,1.-share),.001,.06);
     let order = (255.*v.z+.5)/256.;
-    let cured = smoothstep(1.-band,1.+band,order+canopy.cured);
+    let cured = smoothstep(1.-band,1.+band,order+share);
     let dry = max(cured,grass_bleaching(canopy,v.z))*select(1.,.4,mown);
     // A flowering culm always occupies the first lane of a workgroup.
     let stalk = !mown && (index & 63u)==0u && v.w < climate.grass.w * (.045+.38*clump) * (1.-dew.x) * (1.-.89*shoulder);
@@ -216,7 +221,9 @@ fn grow(id:u32, batch:u32) -> Blade {
     tint = mix(tint,fibre,grass_straw_tint(dry));
     if stalk { tint = mix(tint,fibre,.68); }
     tint *= (1.-dew.y*.23)*(1.-.78*fire)*(.79+.36*v.y);
-    tint = mix(tint,vec3(.5,.59,.61),dew.x*dew.x*.83);
+    // Snow stays on what bends over. The rest is bleached.
+    tint = mix(tint,.55*tint+vec3(.215,.165,.100),buried);
+    tint = mix(tint,vec3(.80,.85,.93),buried*step(1.-.55*smoothstep(.25,.75,stretch),r.y));
     if heat > .015 {
         // Dry to straw and catch reflected light while the moving edge
         // shortens the blade. A cold scar never lights regrowth.

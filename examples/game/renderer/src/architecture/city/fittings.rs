@@ -158,37 +158,6 @@ impl Shop<'_> {
         );
     }
 
-    pub(super) fn lantern(&mut self, [x, y, z]: Point, k: f32) {
-        let origin = self.point([x, y, z]);
-        self.m.lathe_as(
-            origin,
-            &[
-                (0., 0.078 * k, LAMP),
-                (0.057 * k, 0.126 * k, LAMP),
-                (0.273 * k, 0.144 * k, LAMP),
-                (0.32 * k, 0.094 * k, LAMP),
-            ],
-            6,
-            0.,
-            0.,
-            Surface::Crystal,
-        );
-        for (h, r) in [(-0.027, 0.133), (0.291, 0.175)] {
-            self.block(
-                [x, y + k * h, z],
-                [2. * r * k, 0.054 * k, 2. * r * k],
-                of::IRON,
-            );
-        }
-        for side in [-1., 1.] {
-            self.block(
-                [x + side * k * 0.106, y, z],
-                [0.018 * k, 0.31 * k, 0.021 * k],
-                of::IRON,
-            );
-        }
-    }
-
     pub(super) fn partition(&mut self, p: CitySolid) {
         let w = p.x1 - p.x0;
         let x = (p.x0 + p.x1) * 0.5;

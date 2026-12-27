@@ -43,6 +43,9 @@ struct Climate {
     // with a midpoint and freshness followed by the two wheel paths.
     contacts: array<vec4<f32>,145>,
     companions: array<vec4<f32>,16>, // four animals, four vectors each
+    // The lamps and lit windows of a town that give the eye the most light. How many, then for each where it
+    // is, how much light it sends out, which way (XZ), and half of its width and height.
+    lamps: array<vec4<f32>,81>,
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
     shelter: vec4<f32>, // where the map of that house's roofs begins, whether there is one

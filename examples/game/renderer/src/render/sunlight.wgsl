@@ -68,6 +68,14 @@ fn sun_ray()->vec3<f32>{
     let m=u.shadow_matrices[0];
     return -normalize(vec3(m[0].z,m[1].z,m[2].z));
 }
+// A fire in a bowl shines over its rim, and not on the foot below. Only the light of
+// such a fire reaches so far (`REACH` in fire.rs).
+fn over_rim(i:u32,at:vec3<f32>)->f32{
+    if u.light_params[i].x<12. {return 1.;}
+    let way=at-u.light_position[i].xyz;
+    let far=length(way);
+    return 1.-.97*smoothstep(.38,.80,-way.y/max(far,.01))*smoothstep(.50,.75,far);
+}
 // How much brighter the sun is on a surface to an eye that is used to a room.
 var<private> dazzle:f32=1.;
 // How much of the light of a lamp gets to a place: none through the walls of a house.
@@ -82,7 +90,7 @@ fn lamplit(lamp:vec3<f32>,at:vec3<f32>,n:vec3<f32>)->f32{
 fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
     if all(color<=vec3(0.)) {return color;}
     let out=normalize((vec4(s.normal,0.)*u.view).xyz)*select(-1.,1.,fragment_front);
-    if light_type(i)==1. {return lamplit(u.light_position[i].xyz,s.position,out)*color;}
+    if light_type(i)==1. {return over_rim(i,s.position)*lamplit(u.light_position[i].xyz,s.position,out)*color;}
     if light_type(i)!=0. {return color;}
     if u.shadow_params[i].x==0. {return dazzle*color;}
     return dazzle*sunlit(s.position,out)*color;
