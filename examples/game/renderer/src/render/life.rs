@@ -545,6 +545,7 @@ impl Clock {
             bed,
             clarity: (0.54 + 0.41 * water.sea - 0.24 * water.flow).clamp(0.12, 1.),
             temperature: 1. - sky,
+            sea: water.sea,
             flow: [contact.velocity[0], -contact.velocity[1]],
             reduced_motion: self.reduced,
         })
