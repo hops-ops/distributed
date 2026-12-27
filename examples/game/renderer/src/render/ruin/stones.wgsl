@@ -282,10 +282,19 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     // All light but that of the sun and of lamps close by.
     let up=dot(result.normal,(u.view*vec4(0.,1.,0.,0.)).xyz)*.5+.5;
     let sky=fragment_diffuse.rgb*(1.-metal)*.31830989*outdoors(up);
+    roofed=smoothstep(.6,1.,-s.color.b);
     result=without_sky(s,result,.6);
     // Little of the day gets into a room, and the eye is used to the street as
     // long as one stands there.
-    result.emissive-=.80*smoothstep(.6,1.,-s.color.b)*(1.-indoors(s.position))*sky;
+    let left=roofed*(1.-indoors(s.position));
+    result.emissive-=.80*left*sky;
+    // A lamp under each ceiling, where somebody is home.
+    if s.color.b<-1.5 {
+        // Each corner of a floor has a light of its own.
+        let own=grains(vec3(s.position.xz,floor(s.color.g/3.12)*7.),3.4);
+        let burns=mix(vec3(1.05,.70,.40),vec3(.98,.88,.72),smoothstep(.3,.7,own.y))*(.35+1.5*smoothstep(.25,.75,own.x));
+        result.emissive+=left*evening()*fragment_diffuse.rgb*(1.-metal)*burns*(.42+.45*exp(-abs(fract(s.color.g/3.12)*3.12-2.1)));
+    }
     dazzle*=into_joint();
     // Less of it gets into a joint that is deep for its width.
     let pit=ditch.fill*ditch.deep/max(ditch.deep+4.*ditch.wide,1.e-5);
@@ -311,10 +320,12 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let eye=normalize((vec4(s.view_position,0.)*u.view).xyz);
     let n=normalize((vec4(normal,0.)*u.view).xyz);
     let ray=reflect(eye,n);
+    let facing=clamp(-dot(eye,n),0.,1.);
+    if town>0. && metal<=.9 {return sheen(facing,2.4)*across(ray);}
     let least=mix(vec3(.04),tint,step(.9,metal));
-    let much=least+(1.-least)*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
+    let much=least+(1.-least)*pow(1.-facing,5.);
     var around=overhead(ray);
-    if town>0. {around=across(ray);}
+    if town>0. {around=across(ray)+gleam(s.position,ray,.3);}
     let inside=indoors(s.position);
     if inside<=0. {return much*around;}
     // White walls, and a ceiling that is bright over a lamp.

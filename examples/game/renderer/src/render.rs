@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::architecture::city::{lights as city_lights, Lamp};
 use crate::architecture::strata;
 use distributed_game_three::gpu::{listen_canvas, CanvasListeners, CanvasOutput, GpuApp};
 use distributed_game_three::three_rs_wasm::attribute::BufferAttribute;
@@ -1471,7 +1472,6 @@ struct RoomChunk {
     vents: Vec<magma::Cut>,
     /// Light from a black hole, a crystal hollow or the lamps of the temple.
     beacons: Vec<fire::Beacon>,
-    city_lights: Vec<fire::Beacon>,
     structure: Option<excavation::Masonry>,
     tree_cover: Option<tree_cover::TreeCover>,
     avalanche: Option<crate::fissure::Avalanche>,
@@ -1612,55 +1612,7 @@ impl RoomChunk {
         self.structure = Some(masonry);
         self.tree_cover = tree_cover;
         self.hearths = hearths;
-        self.refresh_city_lights();
         Ok(())
-    }
-    fn refresh_city_lights(&mut self) {
-        self.city_lights.clear();
-        if self.city.near() {
-            let ctx = &self.context;
-            use game_sim::mobpit::street::{Fitting, FITTINGS};
-            for (i, (kind, x, z, _, _)) in FITTINGS.into_iter().enumerate() {
-                if matches!(kind, Fitting::Light) && self.city.damage.fallen(i).is_none() {
-                    self.city_lights.push(fire::Beacon {
-                        at: [x - 0.87 * x.signum(), 3.18, z],
-                        tint: palette(0xffcb85),
-                        power: 2.75,
-                    });
-                }
-            }
-            for b in city::buildings(ctx.seed, (ctx.x, ctx.y)) {
-                for l in 0..=b.floors {
-                    if !b.covered(&self.city.damage, l) {
-                        break;
-                    }
-                    let hall = b.trade == city::Trade::Hall && l == 0;
-                    let y = crate::architecture::city::lamp_height(b, l);
-                    self.city_lights.push(fire::Beacon {
-                        at: [b.center[0], y, b.center[1]],
-                        tint: palette(0xffb065),
-                        power: if hall { 2.1 } else { 0.54 },
-                    });
-                }
-                b.parts(|part, p| {
-                    if matches!(
-                        part,
-                        city::Part::Wall {
-                            side: 0,
-                            door: true
-                        }
-                    ) && self.city.damage.stands(p.member)
-                    {
-                        let [x, z] = b.point(0., -b.depth - 0.85);
-                        self.city_lights.push(fire::Beacon {
-                            at: [x, 2.14, z],
-                            tint: palette(0xffb567),
-                            power: 0.53,
-                        });
-                    }
-                });
-            }
-        }
     }
 
     // A second ring keeps the high-detail environment resident a little
@@ -1704,7 +1656,6 @@ impl RoomChunk {
                 self.hearths = fire::Hearths::default();
                 self.vents.clear();
                 self.beacons.clear();
-                self.city_lights.clear();
                 self.structure = None;
             }
             if distance > retire {
@@ -2626,14 +2577,14 @@ impl Inner {
                 }
                 if !room.layout.city.is_empty() && room.city.damage.bytes() != news.city {
                     let damage = city::Damage::read(&news.city);
-                    let rebuild = !room.city.damage.same_structure(&damage);
+                    let old = &room.city.damage;
+                    let rebuild =
+                        !old.same_structure(&damage) || !city_lights(old).eq(city_lights(&damage));
                     if rebuild && self.news.contains_key(&at) {
                         blows.extend(ruin::city_blows(&room.context, &room.city.damage, &damage));
                     }
                     room.city.damage = damage;
-                    if !rebuild {
-                        room.refresh_city_lights();
-                    } else if self.environment.is_none() {
+                    if rebuild && self.environment.is_none() {
                         if let Some(old) = room.city_grid.take() {
                             self.gpu.dispose(old).map_err(|e| e.to_string())?;
                         }
@@ -2644,7 +2595,7 @@ impl Inner {
                             &room.city.damage,
                             &self.rock,
                         )?;
-                    } else {
+                    } else if rebuild {
                         room.refresh |= room.landscape.is_some();
                     }
                 }
@@ -3031,7 +2982,6 @@ impl Inner {
             hearths: fire::Hearths::default(),
             vents: Vec::new(),
             beacons: Vec::new(),
-            city_lights: Vec::new(),
             structure: None,
             tree_cover: None,
             avalanche: crate::fissure::Avalanche::new(&ctx, &layout, &ground),
@@ -4367,6 +4317,19 @@ impl Inner {
                         self.clock.reduced,
                     )?;
                 }
+                let lamps = self.rooms.iter().flat_map(|(&(x, y), room)| {
+                    let away = [x - origin.1, origin.2 - y].map(|v| v as f32 * ROOM_SIZE);
+                    let lamps = room.structure.iter().flat_map(|m| &m.lamps);
+                    lamps.map(move |lamp| {
+                        let ([x, h, z], [u, v]) = (lamp.at, lamp.out);
+                        Lamp {
+                            at: [x + away[0], h, away[1] - z],
+                            out: [u, -v],
+                            ..*lamp
+                        }
+                    })
+                });
+                env.lamps = environment::lamps(lamps, self.follow);
                 let shop = self
                     .rooms
                     .get(&(origin.1, origin.2))

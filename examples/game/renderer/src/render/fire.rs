@@ -289,7 +289,7 @@ impl Flames {
                 .get(room.root)
                 .map_err(|e| e.to_string())?
                 .position;
-            let steady = room.beacons.iter().chain(&room.city_lights).chain(forge);
+            let steady = room.beacons.iter().chain(forge);
             for (i, beacon) in steady.enumerate() {
                 let [x, up, z] = beacon.at.map(f64::from);
                 let at = root + Vector3::new(x, up, -z);

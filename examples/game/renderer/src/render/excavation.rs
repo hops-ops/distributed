@@ -105,6 +105,7 @@ pub(super) struct Masonry {
     /// What is built of pieces, and its panes, which cast no shadow.
     pub works: Option<clip::Surface>,
     pub panes: Option<Object3D>,
+    pub lamps: Vec<crate::architecture::city::Lamp>,
     pub footings: crate::architecture::Footings,
     pub fragments: Option<Object3D>,
 }

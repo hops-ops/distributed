@@ -1,7 +1,17 @@
 // Window glass, laid over what is behind it: the sky that it mirrors, the more
 // the flatter one looks at it, its dirt, and green where one looks into its
 // edges. It has a pass of its own, after the water and before the rain.
-fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
+// Of the city's lamps there are cards that show how they light the air. All of a
+// card is in its lamp (Works::flame) until it turns to the eye here, a little in
+// front of the wall. The room that holds them is mirrored in Z.
+fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
+    if uv.x<500. {return p;}
+    let at=uv-1000.;
+    let right=vec3(u.view[0].x,u.view[1].x,-u.view[2].x);
+    let up=vec3(u.view[0].y,u.view[1].y,-u.view[2].y);
+    let back=normalize(u.camera.xyz-(u.model*vec4(p,1.)).xyz)*vec3(1.,1.,-1.);
+    return p+right*at.x+up*at.y+.35*back;
+}
 // What a ray meets that leaves a pane outside: clouds, hills, or the trees and
 // the grass around the house.
 fn mirrored(ray:vec3<f32>,day:f32)->vec3<f32>{
@@ -29,6 +39,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let pixel=max(length(fwidth(s.view_position))*.7,1.e-5);
     let clear=1.-max(opened(s),sight_fog(s.view_position));
     if clear<=0. {discard;}
+    let ware=(i32(round(s.uv1.y))%8192)/32;
+    if ware==7 {
+        // Drops and mist throw a part of the light back.
+        let r=length(s.uv-1000.)/s.uv2.x;
+        let rim=max(1.-r*r,0.);
+        let much=.022/(r*r+.020)+.10*exp(-7.*r*r);
+        return vec4(vec3(1.,.60,.28)*evening()*much*rim*rim*(.40+.8*climate.field.z+min(murk(),1.))*clear,0.);
+    }
 
     let eye=normalize((vec4(s.view_position,0.)*u.view).xyz);
     let flat_=normalize((vec4(s.normal,0.)*u.view).xyz);
@@ -41,10 +59,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if side==3 {lean=1.4*(torn.xy-.5);}
     let n=normalize(flat_+a*lean.x+b*lean.y);
     let facing=clamp(-dot(eye,n),.02,1.);
-    let once=.04+.96*pow(1.-facing,5.);
-    // Both of its faces mirror, and more than they would, since the picture has
-    // no light brighter than white.
-    let much=1.35*2.*once/(1.+once);
+    let town=ware==5;
+    let much=sheen(facing,select(1.35,2.4,town));
     let ray=reflect(eye,n);
 
     let day=climate.sun.w;
@@ -54,7 +70,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let sun=climate.solar.rgb*climate.solar.w*beam;
     let sky=mix(vec3(.030,.038,.056),vec3(.52,.56,.62),day)*(1.-.45*here);
     var mirror=vec3(0.);
-    if here<1. {mirror=mirrored(ray,day);}
+    if town {mirror=across(ray);} else if here<1. {mirror=mirrored(ray,day);}
     if here>0. {mirror=mix(mirror,hall(s.position,ray,vec3(.24,.22,.19)*day),here);}
     var color=mirror*much;
     // The eye is used to the light outside, so a room looks darker from there.
@@ -82,8 +98,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     // A jar is clear, a bottle of wine green and one of oil golden. One looks
     // through the more glass the nearer to its outline.
-    let ware=(i32(round(s.uv1.y))%8192)/32;
-    if ware>1 {
+    if ware>1 && ware<5 {
         let tinted=select(select(vec3(.300,.270,.050),vec3(.022,.050,.018),ware==3),vec3(.62,.68,.64),ware==2);
         let along=pow(1.-facing,2.5);
         color=mix(tinted*lit*(.45+.9*along),mirror,clamp(much,0.,1.));
@@ -131,9 +146,20 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let snow=.94*settled.x*smoothstep(.35,.80,s.local_normal.y);
     color=mix(color,SNOW*lit*1.3,snow);
     cover=max(cover,snow);
-    // A lamp is of white glass.
+    // A lamp is of white glass, and brightest where its flame is behind it.
     if ware==1 {
-        color=mix(vec3(.95,.93,.88)*day,vec3(4.,3.1,1.9),evening())*(.7+.3*facing);
+        let to=(on-vec2(-.06*s.uv2.x,0.))/s.uv2;
+        let flame=.75+4.5*exp(-5.*dot(to,to));
+        color=mix(vec3(.95,.93,.88)*day*(.7+.3*facing),vec3(1.10,.70,.34)*flame*(.86+.28*film.x),evening());
+        cover=1.;
+    }
+    // Paper on hoops: the flame shows through its middle, and less at the rim.
+    if ware==6 {
+        let hoop=abs(fract(s.uv.x/.030)-.5);
+        let ribs=1.-.42*(1.-smoothstep(.03,.12+pixel/.030,hoop))*(1.-smoothstep(.3,1.,pixel/.030));
+        let dye=mix(vec3(.80,.30,.10),vec3(.84,.62,.36),step(.5,fract(tone*7.7)));
+        let through=dye*vec3(1.35,.95,.62)*(.35+2.1*facing*facing*exp(-22.*(s.uv.x-.15)*(s.uv.x-.15)));
+        color=mix(dye*(.62*lit+.10),through,evening())*ribs*(.86+.28*film.y);
         cover=1.;
     }
     return vec4(color,clamp(cover,0.,1.))*clear;

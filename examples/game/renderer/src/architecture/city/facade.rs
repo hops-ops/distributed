@@ -258,7 +258,37 @@ impl Shop<'_> {
     }
 
     /// A bar of a window between two places of its plane.
-    fn bar(&mut self, [p, q]: [[f32; 2]; 2], wide: f32, [from, to]: [f32; 2], of: Of) {
+    pub(super) fn bar(&mut self, ends: [[f32; 2]; 2], wide: f32, out: [f32; 2], of: Of) {
+        self.stroke(ends, wide, out, of, |axis, _| axis > 0);
+    }
+
+    /// A strip fastened to the front. From across the street nobody sees how
+    /// thick it is.
+    pub(super) fn strip(&mut self, ends: [[f32; 2]; 2], wide: f32, out: [f32; 2], of: Of) {
+        let near = self.state.near();
+        self.stroke(
+            ends,
+            wide,
+            out,
+            of,
+            |axis, far| {
+                if axis == 2 {
+                    !far
+                } else {
+                    near
+                }
+            },
+        );
+    }
+
+    fn stroke(
+        &mut self,
+        [p, q]: [[f32; 2]; 2],
+        wide: f32,
+        [from, to]: [f32; 2],
+        of: Of,
+        shown: impl Fn(usize, bool) -> bool,
+    ) {
         let (du, dh) = (q[0] - p[0], q[1] - p[1]);
         let long = du.hypot(dh);
         if long < 1e-4 {
@@ -272,8 +302,7 @@ impl Shop<'_> {
         let middle = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), 0.5 * (from + to)];
         let half = [0.5 * long, 0.5 * wide, 0.5 * (to - from)];
         let (middle, axes) = (self.point(middle), axes.map(|a| self.way(a)));
-        self.works
-            .block(middle, half, axes, of, 0., |axis, _| axis > 0);
+        self.works.block(middle, half, axes, of, 0., shown);
     }
 
     /// Frame, bars and panes, `cols` by `rows` of them. The second of two sashes
@@ -367,6 +396,43 @@ impl Shop<'_> {
         }
     }
 
+    /// Curtains, drawn back more or less. `window` in `street.wgsl` paints the
+    /// same.
+    fn curtains(&mut self, hole: Opening, z: f32) {
+        let own = self.hangs(hole);
+        let wide = hole.half * (1. - self.open(hole));
+        let size = [wide, hole.spring - hole.sill - 0.03, 0.035];
+        for sign in [-1., 1.] {
+            let u = hole.x + sign * (hole.half - 0.5 * wide);
+            self.block(
+                [u, hole.sill + 0.02, z],
+                size,
+                of::cloth(1 + (own * 3.) as u8),
+            );
+        }
+    }
+
+    /// How far its curtains are drawn back.
+    fn open(&self, hole: Opening) -> f32 {
+        0.25 + 0.75 * (self.hangs(hole) * 7.).fract()
+    }
+
+    /// Something in this front that shines.
+    pub(super) fn lamp(&self, at: Point, half: [f32; 2], power: f32) -> Lamp {
+        let [x, _, z] = self.way([0., 0., -1.]);
+        Lamp {
+            at: self.point(at),
+            out: [x, z],
+            half,
+            power,
+        }
+    }
+
+    /// What one window has of its own, between 0 and 1.
+    fn hangs(&self, hole: Opening) -> f32 {
+        tone(self.point([hole.x, hole.sill, 0.])).min(0.999)
+    }
+
     /// A window whose bars, and whose room, are only painted on.
     fn distant(&mut self, hole: Opening, head: &[[f32; 2]], z: f32, look: Window, shop: bool) {
         let mut shape = vec![[-hole.half, hole.sill], [hole.half, hole.sill]];
@@ -378,7 +444,13 @@ impl Shop<'_> {
         let half = 0.5 * (hole.crown() - hole.sill);
         let place = |[u, h]: [f32; 2]| [u - hole.x, h - hole.sill - half, hole.rise];
         let bits = look.frame | (look.cols - 1) << 2 | (look.rows - 1) << 4 | u8::from(shop) << 7;
-        let own = tone(self.point([hole.x, hole.sill, z]));
+        // The upper half is for windows that stay dark.
+        let dark = if self.works.is_lit(hole.sill) {
+            0.
+        } else {
+            0.5
+        };
+        let own = 0.5 * self.hangs(hole) + dark;
         let house = std::mem::replace(&mut self.tone, own);
         self.flat(
             &shape,
@@ -455,7 +527,9 @@ impl Shop<'_> {
         let wall = match self.style {
             Style::Brick => of::BRICKWORK,
             // The bricks of the ground floor show under a later coat.
-            Style::Render | Style::Timbered => of::RENDER.with(self.coat),
+            Style::Render => of::RENDER.with(self.coat),
+            Style::Timbered if ground => of::RENDER.with(self.coat),
+            Style::Timbered => of::RENDER.with(self.coat | LATHS),
             Style::Ashlar => of::ASHLAR,
         };
         let bare = wall.with(worse(grade));
@@ -475,7 +549,20 @@ impl Shop<'_> {
         }
         let back = z + WALL;
         self.ends(p, [a, b], front);
-        let Some((hole, look)) = self.opening(kind, [a, b], p) else {
+        let found = self.opening(kind, [a, b], p);
+        if let Some((hole, _)) = found.filter(|(h, _)| self.works.is_lit(h.sill)) {
+            // Cloth lets a third of the light through.
+            let open = if kind == Bay::Window {
+                self.open(hole)
+            } else {
+                1.
+            };
+            let half = [hole.half, 0.5 * (hole.spring + hole.rise - hole.sill)];
+            let power = 4. * half[0] * half[1] * (0.33 + 0.67 * open);
+            let lamp = self.lamp([hole.x, hole.sill + half[1], z], half, power);
+            self.works.lamps.push(lamp);
+        }
+        let Some((hole, look)) = found else {
             let shape = [[a, p.base], [b, p.base], [b, p.top], [a, p.top]];
             self.lay(&shape, front, (z, true), face);
             if near {
@@ -518,6 +605,9 @@ impl Shop<'_> {
         self.reveal(hole, &head, [z, set], bare);
         if near {
             self.window(hole, &head, set, look);
+            if kind == Bay::Window {
+                self.curtains(hole, back - 0.03);
+            }
             let inner = [set + FRAME[0], back];
             self.reveal(hole, &head, inner, of::PLASTER);
             self.pierced(around[0], around[1], hole, &head, |s, shape| {
@@ -633,12 +723,6 @@ impl Shop<'_> {
             let shop = kind == Bay::Shop;
             if hall {
                 self.mount([a + 0.13, 0.312, z], [0.26, top - 0.312, 0.19], of::ASHLAR);
-            } else if shop {
-                self.mount(
-                    [a + 0.09, 0.312, z],
-                    [0.18, top - 0.312, 0.19],
-                    of::painted(self.paint),
-                );
             }
             if near {
                 // The wall to the side is as thick as this one.
@@ -649,14 +733,21 @@ impl Shop<'_> {
                 self.block([u + 0.08, 0., back], [0.16, top, 0.15], of::WOOD);
             }
             if shop {
-                self.canopy(a, b, z);
+                self.fascia([a, b], z);
                 if near && a.abs().max(b.abs()) > self.b.width - 0.02 {
                     self.goods(a, b, z);
                 }
             }
         }
+        // At the front corners, from the gutter down.
+        let end = self.front(side).wide;
+        let last = b > end - WALL - 0.01;
+        if (side == 1 && a < WALL + 0.01 - end) || (side == 3 && last) {
+            let x = (end - 0.3).copysign(a);
+            self.downpipe(x, [p.base, top + city::JOIST], z);
+        }
         if self.style == Style::Timbered && level > 0 {
-            self.timbers([a, b], [p.base, top], hole, z);
+            self.timbers([a, b], last, [p.base, top], hole, z);
         }
         let Some(hole) = hole else { return };
         let sill = 2. * hole.half + 0.16;
@@ -715,17 +806,40 @@ impl Shop<'_> {
 
     /// The frame of a timbered house: posts, rails and braces, with their faces a
     /// little before the render.
-    fn timbers(&mut self, [a, b]: [f32; 2], [low, top]: [f32; 2], hole: Option<Opening>, z: f32) {
-        let deep = 0.05;
-        let front = z - 0.012 + 0.5 * deep;
-        self.mount([a + 0.075, low, front], [0.15, top - low, deep], of::OAK);
-        self.mount([0.5 * (a + b), low, front], [b - a, 0.14, deep], of::OAK);
-        let rail = hole.map_or(low + 0.45 * (top - low), |h| h.sill - 0.119 - 0.13);
-        self.mount([0.5 * (a + b), rail, front], [b - a, 0.13, deep], of::OAK);
-        if hole.is_none() {
-            let from = [a + 0.15, low + 0.1];
-            let to = [b - 0.1, top];
-            self.bar([from, to], 0.13, [z - 0.010, z + 0.04], of::OAK);
+    fn timbers(
+        &mut self,
+        [a, b]: [f32; 2],
+        last: bool,
+        [low, top]: [f32; 2],
+        hole: Option<Opening>,
+        z: f32,
+    ) {
+        let out = [z - 0.018, z + 0.04];
+        let (x, w) = (0.5 * (a + b), b - a);
+        let rail = hole.map_or(low + 0.45 * (top - low), |h| h.sill - 0.119 - 0.08);
+        for (h, wide) in [(low + 0.09, 0.18), (rail, 0.16), (top - 0.08, 0.16)] {
+            self.strip([[a, h], [b, h]], wide, out, of::OAK);
+        }
+        // Posts and braces lie a little deeper, as if let into the rails.
+        let out = [z - 0.012, z + 0.04];
+        self.strip([[a + 0.1, low], [a + 0.1, top]], 0.2, out, of::OAK);
+        if last {
+            self.strip([[b - 0.1, low], [b - 0.1, top]], 0.2, out, of::OAK);
+        }
+        let [foot, head] = [low + 0.18, rail - 0.08];
+        match hole {
+            // A cross of Saint Andrew under the sill.
+            Some(_) => {
+                for k in [-0.5, 0.5] {
+                    let reach = k * (w - 0.3).min(1.1);
+                    self.strip([[x - reach, foot], [x + reach, head]], 0.12, out, of::OAK);
+                }
+            }
+            None => {
+                let reach = (0.5 * w - 0.25).copysign(x);
+                let ends = [[x - reach, foot], [x + reach, top - 0.16]];
+                self.strip(ends, 0.17, out, of::OAK);
+            }
         }
     }
 }
