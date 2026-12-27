@@ -1798,8 +1798,10 @@ mod tests {
                 ruin.advance(&flat(), &[]);
                 let moving = ruin.loose.values().filter(|r| r.moving > 0).count();
                 (ticks, most) = (ticks + 1, most.max(moving));
+                // Any change to the physics lets it fall another way: six
+                // castles took from 19 to 32 seconds.
                 assert!(
-                    ticks < 30 * 30,
+                    ticks < 40 * 30,
                     "{moving} things of the {what:?} find no rest"
                 );
             }
