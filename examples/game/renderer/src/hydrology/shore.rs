@@ -389,6 +389,10 @@ impl ShoreAtlas {
             .collect();
         room.tile.set_ground(&bed, SHORE_SIZE);
         room.last_step = None;
+        // A freshly surveyed bed is in use, even if its room has not
+        // crossed the visibility boundary since the ground changed.
+        self.clock += 1;
+        room.touched = self.clock;
     }
 
     pub(crate) fn register(&mut self, ctx: &PitRoomContext, terrain: &RoomTerrain) {
