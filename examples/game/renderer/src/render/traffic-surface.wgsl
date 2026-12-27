@@ -68,9 +68,14 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let lamp=(.30+1.25*room)*(.45+.55*smoothstep(.7,2.0,p.y))*(1.-.45*near*smoothstep(.36,.5,abs(bent)));
             m.emissive=across(normalize(ray+vec3(.5*bent,0.,.5*bent)),0.)*sheen(facing,2.4);
             m.emissive+=(vec3(.115,.100,.078)*sky+evening()*vec3(.86,.56,.30))*lamp;
+            // From inside it is the street that one sees in the reeds.
+            let way=normalize((transpose(u.view)*vec4(-v,0.)).xyz);
+            let street=2.2*across(normalize(way+vec3(bent,0.,bent)),1.)*(1.-.45*near*smoothstep(.36,.5,abs(bent)));
+            m.emissive=mix(m.emissive,street,indoors(s.position-.15*way));
             m.roughness=.10;
+            return m;
         }
-        return m;
+        return without_sky(s,m,.48);
     }
     let finish=i32(round(s.uv.y));
     let truck=u.custom[0].x>1.5;

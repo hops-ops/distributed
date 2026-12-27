@@ -111,6 +111,10 @@ impl Shop<'_> {
         };
         let mut draw = dice(self.b.key ^ u32::from(p.member));
         let (x, half) = (0.5 * (a + b), 0.5 * (b - a));
+        let tall = 0.5 * (p.top - p.base);
+        let hole = [half, tall];
+        let light = self.lamp([x, p.base + tall, front.z], hole, 4. * half * tall);
+        self.works.rooms.push(light);
         let rows = (p.base / high).round() as i32..(p.top / high).floor() as i32;
         for (edge, sign) in [(a, 1.), (b, -1.)] {
             let held = self.held(p, side, edge);

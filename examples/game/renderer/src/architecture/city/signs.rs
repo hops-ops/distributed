@@ -104,6 +104,13 @@ impl Shop<'_> {
             return;
         }
         self.turn(top, &hood, 6, of::IRON);
+        let candle = [[0., 0.032], [0.13, 0.028], [0.15, 0.003]];
+        self.turn(
+            [x, y, z],
+            &candle.map(|[h, r]| [h * k, r * k]),
+            5,
+            of::PLASTER,
+        );
         self.block(
             [x, y - 0.03 * k, z],
             [0.25 * k, 0.03 * k, 0.25 * k],
@@ -113,6 +120,17 @@ impl Shop<'_> {
             let at = [x + 0.106 * k * u, y, z + 0.106 * k * v];
             self.block(at, [0.02 * k, 0.28 * k, 0.02 * k], of::IRON);
         }
+    }
+
+    /// A lantern that lights the room it is in.
+    pub(super) fn room_lamp(&mut self, [x, y, z]: Point, k: f32) {
+        self.lantern([x, y, z], k);
+        self.works.rooms.push(Lamp {
+            at: self.point([x, y + 0.14 * k, z]),
+            out: [0.; 2],
+            half: [0.1 * k, 0.14 * k],
+            power: 1.6 * k.powi(3),
+        });
     }
 
     /// The stretch of a downpipe on one storey, a hand before the wall.

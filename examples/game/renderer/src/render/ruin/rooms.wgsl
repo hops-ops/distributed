@@ -36,7 +36,7 @@ fn wall_open(side:i32,on:vec2<f32>)->f32{
 // floor in y, and at a wall in z.
 fn ends(at:vec3<f32>,ray:vec3<f32>)->vec3<f32>{
     let lo=vec3(climate.house[0].x,climate.house[1].z,climate.house[0].y);
-    let hi=vec3(climate.house[0].z,climate.house[1].x,climate.house[0].w);
+    let hi=vec3(climate.house[0].z,ceiling(),climate.house[0].w);
     let way=select(ray,vec3(1.e-4),abs(ray)<vec3(1.e-4));
     return (mix(lo,hi,step(vec3(0.),way))-at)/way;
 }
@@ -45,7 +45,7 @@ fn ends(at:vec3<f32>,ray:vec3<f32>)->vec3<f32>{
 // draws those out, the more the further away they are.
 fn hall(at:vec3<f32>,ray:vec3<f32>,walls:vec3<f32>,dull:f32)->vec3<f32>{
     let lo=vec3(climate.house[0].x,climate.house[1].z,climate.house[0].y);
-    let hi=vec3(climate.house[0].z,climate.house[1].x,climate.house[0].w);
+    let hi=vec3(climate.house[0].z,ceiling(),climate.house[0].w);
     let way=select(ray,vec3(1.e-4),abs(ray)<vec3(1.e-4));
     let far=ends(at,ray);
     if far.y<min(far.x,far.z) {return walls*select(vec3(.45,.30,.18),vec3(1.),way.y>0.);}
@@ -79,7 +79,9 @@ fn across(ray:vec3<f32>,bent:f32)->vec3<f32>{
     let up=ray.y/flat_;
     let top=.42+.35*house.x;
     let day=.06+.55*climate.sun.w;
-    let wall=mix(vec3(.260,.170,.125),vec3(.400,.350,.270),house.y)*day;
+    // In a street that lies in shade one sees the sunny side in the windows.
+    let sunny=climate.solar.rgb*climate.solar.w*max(-dot(ray.xz,climate.sun.xz)/flat_,0.);
+    let wall=mix(vec3(.260,.170,.125),vec3(.400,.350,.270),house.y)*(day+.9*sunny);
     let holes=max(smoothstep(.16,.24,abs(fract(turn*3.)-.5)),smoothstep(.20,.30,abs(fract(up*5.)-.5)));
     let front=mix(wall*.55,wall,max(max(holes,step(up,.02)),bent));
     let ground=vec3(.200,.195,.185)*day;

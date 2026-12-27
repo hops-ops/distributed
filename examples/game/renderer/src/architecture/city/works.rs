@@ -107,6 +107,8 @@ pub(crate) struct Works {
     pub solid: Skin,
     pub panes: Skin,
     pub lamps: Vec<Lamp>,
+    /// What lights the rooms: by day windows and holes, in the evening lanterns.
+    pub rooms: Vec<Lamp>,
     /// Between the walls of the house that is built now: x, y, x, y, and where
     /// its roof is.
     pub(super) hall: [f32; 5],
@@ -148,12 +150,12 @@ impl Works {
         self.lit >> (height / city::STOREY) as u32 & 1 == 1
     }
 
-    /// What the shader calls a room that a place is in: -1, or -3 where it is lit
-    /// in the evening. Between -1 and -2 there is soot (`Skin::blacken`).
+    /// What the shader calls a room that a place is in: -4, or -3 where it is lit
+    /// in the evening. Those of other houses are from -1 to -2 (`Skin::blacken`).
     fn room(&self, [x, y, z]: Point) -> Option<f32> {
         let [x0, z0, x1, z1, top] = self.hall;
         let inside = (x0..x1).contains(&x) && (z0..z1).contains(&z) && (0. ..top).contains(&y);
-        inside.then(|| if self.is_lit(y) { -3. } else { -1. })
+        inside.then(|| if self.is_lit(y) { -3. } else { -4. })
     }
 
     /// A flame behind glass or paper, and the air that it lights this far around.

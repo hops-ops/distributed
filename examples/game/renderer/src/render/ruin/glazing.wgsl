@@ -57,14 +57,16 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var lean=.020*wave.xy+.030*(roll(vec3(tone*991.,5.,1.)).xy-.5);
     let torn=grains(own,.0032);
     if side==3 {lean=1.4*(torn.xy-.5);}
+    let town=ware==5;
+    // Those in a street are plate glass, which hardly waves.
+    if town && side==2 {lean*=.25;}
     let n=normalize(flat_+a*lean.x+b*lean.y);
     let facing=clamp(-dot(eye,n),.02,1.);
-    let town=ware==5;
-    let much=sheen(facing,select(1.35,2.4,town));
+    let here=indoors(s.position-eye*.20);
+    let much=min(sheen(facing,select(1.35,4.2-3.4*here,town)),select(1.35,.70,town));
     let ray=reflect(eye,n);
 
     let day=climate.sun.w;
-    let here=indoors(s.position-eye*.20);
     let there=indoors(s.position+eye*.20);
     let beam=sunbeam(s.position)*(1.-underground(s.position));
     let sun=climate.solar.rgb*climate.solar.w*beam;
@@ -146,12 +148,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let snow=.94*settled.x*smoothstep(.35,.80,s.local_normal.y);
     color=mix(color,SNOW*lit*1.3,snow);
     cover=max(cover,snow);
-    // A lamp is of white glass, and brightest where its flame is behind it.
+    // A lamp's glass is dusty, and full of light once there is a flame behind it.
     if ware==1 {
         let to=(on-vec2(-.06*s.uv2.x,0.))/s.uv2;
         let flame=.75+4.5*exp(-5.*dot(to,to));
-        color=mix(vec3(.95,.93,.88)*day*(.7+.3*facing),vec3(1.10,.70,.34)*flame*(.86+.28*film.x),evening());
-        cover=1.;
+        color=mix(mix(color,vec3(.42,.40,.35)*lit,.30+.25*film.y),vec3(1.10,.70,.34)*flame*(.86+.28*film.x),evening());
+        cover=mix(max(cover,.45),1.,evening());
     }
     // Paper on hoops: the flame shows through its middle, and less at the rim.
     if ware==6 {

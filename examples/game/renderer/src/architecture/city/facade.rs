@@ -552,7 +552,7 @@ impl Shop<'_> {
         let back = z + WALL;
         self.ends(p, [a, b], side);
         let found = self.opening(kind, [a, b], p);
-        if let Some((hole, _)) = found.filter(|(h, _)| self.works.is_lit(h.sill)) {
+        if let Some((hole, _)) = found {
             // Cloth lets a third of the light through.
             let open = if kind == Bay::Window {
                 self.open(hole)
@@ -562,7 +562,10 @@ impl Shop<'_> {
             let half = [hole.half, 0.5 * (hole.spring + hole.rise - hole.sill)];
             let power = 4. * half[0] * half[1] * (0.33 + 0.67 * open);
             let lamp = self.lamp([hole.x, hole.sill + half[1], z], half, power);
-            self.works.lamps.push(lamp);
+            self.works.rooms.push(lamp);
+            if self.works.is_lit(hole.sill) {
+                self.works.lamps.push(lamp);
+            }
         }
         let Some((hole, look)) = found else {
             let shape = [[a, p.base], [b, p.base], [b, p.top], [a, p.top]];

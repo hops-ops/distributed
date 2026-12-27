@@ -152,10 +152,8 @@ impl Shop<'_> {
         // Keep the bottom of the lantern safely above a walking player.
         let drop = h - lamp_height(b, level) - 0.18;
         self.beam([0., h, 0.], [0., h - drop, 0.], 0.022, of::IRON);
-        self.lantern(
-            [0., h - drop - 0.375, 0.],
-            if hall && level == 0 { 1.68 } else { 0.94 },
-        );
+        let k = if hall && level == 0 { 1.68 } else { 0.94 };
+        self.room_lamp([0., h - drop - 0.375, 0.], k);
     }
 
     pub(super) fn partition(&mut self, p: CitySolid) {

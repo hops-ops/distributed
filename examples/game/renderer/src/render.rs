@@ -1522,7 +1522,9 @@ fn grid_buildings(
 }
 
 impl RoomChunk {
-    fn shelter(&self, at: Vector3) -> Option<[[f32; 4]; 2]> {
+    /// The walls of the building that a place is in, how high it is under what is
+    /// left of its decks, and the floor and the ceiling of the storey there.
+    fn shelter(&self, at: Vector3) -> Option<excavation::Walls> {
         if self.layout.city.is_empty() {
             return None;
         }
@@ -1532,18 +1534,16 @@ impl RoomChunk {
             if x.abs() >= b.width || y.abs() >= b.depth {
                 continue;
             }
-            let ceiling = (0..=b.floors)
-                .rev()
-                .find(|&level| b.covered(&self.city.damage, level))?;
-            let height = b.floor(ceiling + 1);
-            if at.y as f32 >= height {
-                return None;
-            }
+            let covered = |&level: &u8| b.covered(&self.city.damage, level);
+            let stands = |&level: &u8| level == 0 || b.floor(level) < at.y as f32 - 0.6;
+            let level = (0..=b.floors).rev().find(stands)?;
+            let ceiling = (level..=b.floors).find(covered)?;
+            let top = (level..=b.floors).rev().find(covered)?;
             let [x0, y0] = b.point(-b.width, -b.depth);
             let [x1, y1] = b.point(b.width, b.depth);
             return Some([
                 [x0.min(x1), -y0.max(y1), x0.max(x1), -y0.min(y1)],
-                [height, 1., at.y as f32 - 1.2, -1.],
+                [b.floor(top + 1), 1., b.floor(level), -b.floor(ceiling + 1)],
             ]);
         }
         None
@@ -4342,10 +4342,16 @@ impl Inner {
                     })
                 });
                 env.lamps = environment::lamps(lamps, self.follow);
-                let shop = self
-                    .rooms
-                    .get(&(origin.1, origin.2))
-                    .and_then(|room| room.shelter(self.follow));
+                let shop = self.rooms.get_mut(&(origin.1, origin.2)).and_then(|room| {
+                    let walls = room.shelter(self.follow)?;
+                    let light = room.structure.as_mut()?.light(walls);
+                    Some(
+                        walls
+                            .into_iter()
+                            .chain(light.iter().copied())
+                            .collect::<Vec<_>>(),
+                    )
+                });
                 let house = self
                     .rooms
                     .iter_mut()
@@ -4363,7 +4369,7 @@ impl Inner {
                 env.house = [[0.; 4]; _];
                 env.shelter = None;
                 if let Some(shop) = shop {
-                    env.house[..2].copy_from_slice(&shop);
+                    env.house.copy_from_slice(&shop);
                 } else if let Some((ruin, hall, walls, room)) = house {
                     env.shelter = Some(room);
                     let light = walls.into_iter().chain(ruin.daylight(hall));

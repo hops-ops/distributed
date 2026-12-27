@@ -100,12 +100,19 @@ impl PitRenderer {
     }
 }
 
+/// Where the walls of a building are, and the floor and the ceiling of a storey in
+/// it (`RoomChunk::shelter`).
+pub(super) type Walls = [[f32; 4]; 2];
+
 pub(super) struct Masonry {
     pub surface: clip::Surface,
     /// What is built of pieces, and its panes, which cast no shadow.
     pub works: Option<clip::Surface>,
     pub panes: Option<Object3D>,
     pub lamps: Vec<crate::architecture::city::Lamp>,
+    pub rooms: Vec<crate::architecture::city::Lamp>,
+    /// The light in the storey that somebody was in last.
+    pub light: Option<(Walls, Vec<[f32; 4]>)>,
     pub footings: crate::architecture::Footings,
     pub fragments: Option<Object3D>,
 }
@@ -117,6 +124,16 @@ impl Masonry {
 
     pub fn nodes(&self) -> impl Iterator<Item = Object3D> + '_ {
         self.surfaces().map(|s| s.node).chain(self.panes)
+    }
+
+    pub fn light(&mut self, walls: Walls) -> &[[f32; 4]] {
+        let light = self.light.take().filter(|(of, _)| *of == walls);
+        let light = light.unwrap_or_else(|| {
+            let [[w, n, e, s], [_, _, floor, ceiling]] = walls;
+            let room = [[w, -s, floor], [e, -n, -ceiling]];
+            (walls, crate::architecture::city::light(room, &self.rooms))
+        });
+        &self.light.insert(light).1
     }
 }
 
