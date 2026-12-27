@@ -466,7 +466,16 @@ impl Works {
             // Gables carry no more than the roof, and are half as thick.
             if on.turn % 2 == 1 {
                 for course in TOP / COURSE.. {
-                    let from = roof::over((course + 1) * COURSE).max(HALF);
+                    let over = roof::over((course + 1) * COURSE).max(0);
+                    // At its feet it is parted from the bricks on the cornice, which
+                    // hangs over and sinks more.
+                    if over < HALF - QUARTER {
+                        let up = [course * COURSE, (course + 1) * COURSE];
+                        for foot in [[over, HALF - 2], [on.long - HALF + 2, on.long - over]] {
+                            self.put(on.space(foot, [0, HALF], up), Brick);
+                        }
+                    }
+                    let from = over.max(HALF);
                     if from + HALF > on.long / 2 {
                         break;
                     }
