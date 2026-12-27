@@ -55,6 +55,8 @@ fn cell_of(seat: &Seat, i: usize) -> [i32; 3] {
 struct Cut {
     face: f32,
     edge: f32,
+    /// How much that differs from corner to corner: 0 is not at all.
+    split: f32,
     /// Edges that broke, and how far a broken face strays.
     torn: f32,
     rough: f32,
@@ -66,6 +68,7 @@ struct Cut {
 const STONE: Cut = Cut {
     face: 0.002,
     edge: 0.020,
+    split: 0.9,
     torn: 0.052,
     rough: 0.013,
     loose: 1.,
@@ -73,8 +76,9 @@ const STONE: Cut = Cut {
 };
 /// It shows only where two stones leave a gap.
 const FILL: Cut = Cut {
-    face: 0.015,
+    face: 0.020,
     edge: 0.030,
+    split: 0.,
     torn: 0.052,
     rough: 0.004,
     loose: 1.,
@@ -83,6 +87,7 @@ const FILL: Cut = Cut {
 const TIMBER: Cut = Cut {
     face: 0.003,
     edge: 0.005,
+    split: 0.,
     torn: 0.030,
     rough: 0.016,
     loose: 0.22,
@@ -490,10 +495,12 @@ impl Skin {
             (fresh, 0.)
         };
         let edge = if torn > 0 { cut.torn } else { cut.edge };
-        let back = cut.face + edge * bend + dent;
         let mut at = laid(corner, cut.loose);
         for k in 0..3 {
             let stray = 2. * unit(cell_key(corner, 11 + k as u32)) - 1.;
+            // Two stones at one joint were split by different blows.
+            let blow = 2. * unit(cell_key(corner, 17 + k as u32) ^ look.tone.to_bits()) - 1.;
+            let back = cut.face + edge * bend * (1. + cut.split * blow) + dent;
             // Wood leaves splinters.
             let long = if look.grain == Some(k) { 5. } else { 1. };
             at[k] += look.shift[k] - f32::from(out[k].signum() as i8) * back
