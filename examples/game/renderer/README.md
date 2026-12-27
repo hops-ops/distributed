@@ -293,7 +293,10 @@ Look for separate blades around the player's legs. In the browser console,
 `window.mobpit.synth6k()` reports the separate terrain and stone texture
 upload. When `uploaded` is true, the atlas is resident. Add `&s6k=0` to
 the meadow URL to compare the underlying procedural materials without
-changing the grass setting. The plain grid route omits both layers.
+changing the grass setting. Software adapters use those procedural
+materials by default to keep the character preview and terrain
+responsive. Add `&s6k=1` to run the bake on a software
+adapter too. The plain grid route omits both layers.
 
 Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
 with the margins of the water. Exposed leaves bleach from the tips. Cured
