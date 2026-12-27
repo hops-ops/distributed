@@ -282,6 +282,11 @@ impl Ruin {
         }
     }
 
+    /// Whether all that stands was drawn at least once.
+    pub fn built(&self) -> bool {
+        self.parts.iter().all(|p| p.node.is_some() || !p.stale)
+    }
+
     /// Draw some of what stands anew where it changed, or where the `eye`, in the
     /// frame of `parent`, came close or went away. A whole wall is more than a frame has time for, and
     /// until then a stone that came out of it is drawn twice in one place.
