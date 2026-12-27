@@ -112,7 +112,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     rough=look.rough;
     metal=look.metal;
     // Moss keeps to the damp foot of the wall and to ledges.
-    let settled=deposition(s.position);
+    let outward=transpose(mat3x3(u.view[0].xyz,u.view[1].xyz,u.view[2].xyz))*normalize(s.normal);
+    let settled=deposition(s.position+.12*outward);
     let foot=exp(-1.5*high)*step(.9,bed);
     let corner=select(s.color.g,0.,dressed);
     let moss=smoothstep(.56,.74,.62*damp+.22*foot+.26*up+.16*grit+.10*corner)*(1.-fresh)*(1.-inside)*bed;
@@ -124,7 +125,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     rough=mix(rough,.42,.75*settled.y);
     let n=normalize(normalize(s.normal)+(u.view*vec4(look.tilt,0.)).xyz);
     face=stone_face(n,s.view_position,relief,1.);
-    let snow=settled.x*smoothstep(.35,.80,s.local_normal.y+.12*grit);
+    let snow=settled.x*smoothstep(.35,.80,outward.y+.12*grit);
     rough=mix(rough,.80,snow);
     return vec4(mix(color,vec3(.79,.87,.95),.94*snow),1.);
 }

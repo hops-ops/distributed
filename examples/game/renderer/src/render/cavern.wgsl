@@ -15,10 +15,12 @@ fn room_light(p:vec3<f32>,n:vec3<f32>)->f32 {
 fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     var result=input;
     let cave=underground(s.position);
-    let house=indoors(s.position);
+    // The top of a roof is not in the room below: what counts is the air that a
+    // surface looks into.
+    let n=transpose(mat3x3(u.view[0].xyz,u.view[1].xyz,u.view[2].xyz))*result.normal;
+    let house=indoors(s.position+.12*n);
     let deep=max(cave,.30*wooded(s.position));
     if max(deep,house)<=0. {return result;}
-    let n=transpose(mat3x3(u.view[0].xyz,u.view[1].xyz,u.view[2].xyz))*result.normal;
     var sky=u.ambient.xyz; var room=sky;
     for(var i=0u;i<light_count();i++) {
         if light_type(i)==3. {
