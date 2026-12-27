@@ -1,6 +1,10 @@
 //! Where a piece belongs, how large it is and which form it has, and the voxels
 //! that it is made of.
-use super::{goods, material::LIT, Material, CELL, MOST, V3};
+use super::{
+    goods,
+    material::{LATHED, LIT},
+    Breaks, Material, CELL, MOST, V3,
+};
 
 /// How a block of voxels is bent into the shape of a piece. All of it is on a
 /// cube from 0 to 1, whatever the size of the piece.
@@ -236,6 +240,14 @@ impl Seat {
 
     pub fn paint(self, paint: u8) -> Self {
         Self { paint, ..self }
+    }
+
+    /// How it comes apart.
+    pub fn breaks(&self) -> Breaks {
+        match (self.material, self.paint) {
+            (Material::Plasterboard, LATHED) => Breaks::Flakes,
+            _ => self.material.traits().breaks,
+        }
     }
 
     pub fn volume(&self) -> usize {
