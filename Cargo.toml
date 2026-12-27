@@ -163,7 +163,7 @@ tokio-stream = "0.1"
 tokio-tungstenite = "0.30"
 tonic = { version = "0.14", default-features = false, features = ["router", "transport", "codegen"] }
 rsa = "0.9"
-rand = "0.8"
+rand = "0.10"
 
 # Exercise the masonry load solver at the same optimization level as the
 # game server. Full-size buildings need many passes under coverage.
