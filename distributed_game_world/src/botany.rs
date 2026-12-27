@@ -982,6 +982,17 @@ mod tests {
         );
         valid(&cone);
         assert_ne!(cone.positions, boxy.positions);
+        // It is closed but for its foot: every edge above that has two sides.
+        let mut edges = std::collections::HashMap::new();
+        for [a, b, c] in boxy.indices.as_chunks::<3>().0 {
+            for [a, b] in [[a, b], [b, c], [c, a]] {
+                *edges.entry([a.min(b), a.max(b)]).or_insert(0) += 1;
+            }
+        }
+        let foot = |i: &u32| boxy.positions[*i as usize * 3 + 1] < 1e-6;
+        assert!(edges
+            .iter()
+            .all(|([a, b], &n)| n == if foot(a) && foot(b) { 1 } else { 2 }));
     }
     #[test]
     fn contact_controller_preserves_actor_identity_and_clears_teleports() {

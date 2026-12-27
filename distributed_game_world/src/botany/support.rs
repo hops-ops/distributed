@@ -402,6 +402,8 @@ pub enum HedgeShape {
     Cone,
     Ball,
 }
+/// A clipped row along a path: a dark body with round ends, and from nearby
+/// the leaves on it.
 pub fn hedge_mesh(
     species: Species,
     path: &SupportPath,
@@ -411,79 +413,126 @@ pub fn hedge_mesh(
     seed: u32,
     detail: Detail,
 ) -> Mesh {
+    /// Corners of a round end.
+    const TURN: usize = 4;
     let mut mesh = Mesh::default();
-    if species.info().group != "hedge" || height <= 0. || width <= 0. {
+    let row = path.sample(width * 0.44);
+    if species.info().group != "hedge" || height <= 0. || width <= 0. || row.is_empty() {
         return mesh;
     }
-    let p = path.sample(width * 0.44);
-    let levels = match detail {
-        Detail::Stand => 2,
-        Detail::Far => 3,
-        Detail::Mid => 4,
-        Detail::Near => 6,
-        Detail::Macro => 8,
+    // Rings of the body, and leaves on each square metre.
+    let (levels, dense) = match detail {
+        Detail::Stand => (2, 0.),
+        Detail::Far => (3, 0.),
+        Detail::Mid => (4, 110.),
+        Detail::Near => (6, 330.),
+        Detail::Macro => (8, 420.),
     };
-    let sides = levels * 2 + 2;
-    for (idx, p) in p.into_iter().enumerate() {
-        let key = cell_seed(seed, idx as i32, 0);
-        let start = (mesh.positions.len() / 3) as u32;
-        for j in 0..=levels {
-            let t = j as f32 / levels as f32;
-            let radius = width
-                * 0.5
-                * match shape {
-                    HedgeShape::Box => {
-                        if t > 0.86 {
-                            1. - (t - 0.86) * 2.5
-                        } else {
-                            1.
-                        }
-                    }
-                    HedgeShape::Round => (1. - (t - 0.4).max(0.).powi(2) * 1.8).max(0.25),
-                    HedgeShape::Cone => (1. - t).max(0.04),
-                    HedgeShape::Ball => (std::f32::consts::PI * t).sin().max(0.04),
-                };
-            for i in 0..sides {
-                let a = i as f32 * TAU / sides as f32;
-                let rough = 1. + 0.08 * (unit(key ^ ((j * sides + i) as u32)) - 0.5);
-                let pos = add(
-                    p,
-                    [
-                        radius * rough * a.cos(),
-                        height * t,
-                        radius * rough * a.sin(),
-                    ],
-                );
-                mesh.point(
-                    pos,
-                    shade(pigment(species.info().green), 0.64 + 0.52 * t),
-                    0.,
-                    0.018 * height * t,
-                    Organ::Leaf,
-                    (PlantTexture::Leaf, [i as f32 / sides as f32, t]),
-                );
-            }
+    let half = |t: f32| {
+        let part = match shape {
+            HedgeShape::Box => 1. - (t - 0.8).max(0.) * 1.1,
+            HedgeShape::Round => (1. - (t - 0.4).max(0.).powi(2) * 1.8).max(0.25),
+            HedgeShape::Cone => (1. - t).max(0.04),
+            HedgeShape::Ball => (std::f32::consts::PI * t).sin().max(0.04),
+        };
+        0.5 * width * part
+    };
+    // Its outline: along one side, around the end, back along the other side and
+    // around the beginning. Each corner looks away from a point of the path.
+    let last = row.len() - 1;
+    let ways = |i: usize| {
+        let [x, _, z] = sub(row[(i + 1).min(last)], row[i.saturating_sub(1)]);
+        let on = if x.hypot(z) > 1e-6 {
+            norm([x, 0., z])
+        } else {
+            [1., 0., 0.]
+        };
+        (on, cross(on, [0., 1., 0.]))
+    };
+    let end = |i: usize, sign: f32| {
+        let (on, side) = ways(i);
+        (1..TURN).map(move |k| {
+            let (sin, cos) = (k as f32 / TURN as f32 * 0.5 * TAU).sin_cos();
+            (i, mul(add(mul(side, cos), mul(on, sin)), sign))
+        })
+    };
+    let outline: Vec<(usize, Vec3)> = (0..=last)
+        .map(|i| (i, ways(i).1))
+        .chain(end(last, 1.))
+        .chain((0..=last).rev().map(|i| (i, mul(ways(i).1, -1.))))
+        .chain(end(0, -1.))
+        .collect();
+    let around = outline.len();
+    let place = |(i, out): (usize, Vec3), t: f32| {
+        let [x, y, z] = add(row[i], mul(out, half(t)));
+        [x, y + height * t, z]
+    };
+    let green = pigment(species.info().green);
+    let point = |mesh: &mut Mesh, p: Vec3, t: f32, light: f32, uv: [f32; 2]| {
+        let leaf = (PlantTexture::Leaf, uv);
+        mesh.point(
+            p,
+            shade(green, light),
+            0.,
+            0.018 * height * t,
+            Organ::Leaf,
+            leaf,
+        )
+    };
+    for j in 0..=levels {
+        let t = j as f32 / levels as f32;
+        for (i, &at) in outline.iter().enumerate() {
+            let rough = 0.05 * width * (unit(cell_seed(seed, i as i32, j)) - 0.5);
+            let p = add(place(at, t), mul(at.1, rough));
+            // It is dark between the leaves, if there are any.
+            let light = (0.8 + 0.4 * t) * if dense > 0. { 0.7 } else { 1. };
+            point(&mut mesh, p, t, light, [i as f32 / around as f32, t]);
         }
-        for j in 0..levels {
-            for i in 0..sides {
-                let a = start + (j * sides + i) as u32;
-                let b = start + (j * sides + (i + 1) % sides) as u32;
-                mesh.quad(a, b, b + sides as u32, a + sides as u32);
-            }
+    }
+    let corner = |j: i32, i: usize| (j as usize * around + i % around) as u32;
+    for (j, i) in (0..levels).flat_map(|j| (0..around).map(move |i| (j, i))) {
+        let [a, b] = [i, i + 1].map(|i| corner(j, i));
+        mesh.quad(a, b, corner(j + 1, i + 1), corner(j + 1, i));
+    }
+    // Its top, from one side across to the other.
+    let back = |i: usize| 2 * last + TURN - i;
+    for i in 0..last {
+        let [a, b, c, d] = [i, i + 1, back(i + 1), back(i)].map(|i| corner(levels, i));
+        mesh.quad(a, b, c, d);
+    }
+    for first in [last, back(0)] {
+        for i in first + 1..first + TURN {
+            let [a, b, c] = [first, i, i + 1].map(|i| corner(levels, i));
+            mesh.tri(a, b, c);
         }
-        if detail >= Detail::Near {
-            for j in 1..levels {
-                let t = j as f32 / levels as f32;
-                for i in 0..sides {
-                    let a = i as f32 * TAU / sides as f32;
-                    let r = width * 0.47;
-                    let pos = add(p, [r * a.cos(), height * t, r * a.sin()]);
-                    let mut leaf = Root::new(species, pos, key ^ ((j * sides + i) as u32));
-                    leaf.height = width * 0.16;
-                    mesh.append(get_plant_data(&leaf, Detail::Stand));
-                }
-            }
-        }
+    }
+    let long: f32 = row.windows(2).map(|p| len(sub(p[1], p[0]))).sum();
+    let (sides, top) = ((2. * long + 0.5 * TAU * width) * height, long * width);
+    for n in 0..((sides + top) * dense) as i32 {
+        let roll = |k: i32| unit(cell_seed(seed ^ 0x1eaf, n, k));
+        let between = |a: Vec3, b: Vec3| add(a, mul(sub(b, a), roll(1)));
+        let (p, out, t) = if roll(0) * (sides + top) < sides {
+            let i = (roll(2) * around as f32) as usize % around;
+            let (t, [a, b]) = (roll(3), [i, (i + 1) % around].map(|i| outline[i]));
+            (between(place(a, t), place(b, t)), a.1, t)
+        } else {
+            let i = (roll(2) * last as f32) as usize;
+            let across = mul(ways(i).1, half(1.) * (2. * roll(3) - 1.));
+            let p = add(between(row[i], row[(i + 1).min(last)]), across);
+            (add(p, [0., height, 0.]), [0., 1., 0.], 1.)
+        };
+        // It looks out of the hedge, more or less, and is turned at random.
+        let stray = [4, 5, 6].map(|k| 1.3 * (roll(k) - 0.5));
+        let out = norm(add(out, stray));
+        let u = norm(cross(out, [roll(7) - 0.5, roll(8) - 0.5, roll(9) - 0.5]));
+        let size = 0.5 * (0.045 + 0.035 * roll(10));
+        let (u, v) = (mul(u, size), mul(cross(out, u), size));
+        let light = (0.9 + 0.4 * t) * (0.8 + 0.6 * roll(11));
+        let [a, b, c, d] = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]].map(|[x, y]| {
+            let at = add(p, add(mul(u, x), mul(v, y)));
+            point(&mut mesh, at, t, light, [0.5 + 0.5 * x, 0.5 + 0.5 * y])
+        });
+        mesh.quad(a, b, c, d);
     }
     mesh
 }
