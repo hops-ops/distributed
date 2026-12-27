@@ -37,6 +37,10 @@ struct Cut {
     place:vec3<f32>,
     // Its height in the building, for what was laid down level (m).
     level:f32,
+    // Which side of the piece stood upright (1), and how far this is below its
+    // top on an upright face (m).
+    rise:vec3<f32>,
+    below:f32,
     // And over the lower edge of this face, if it has one (m).
     low:f32,
 };
@@ -153,6 +157,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let r=cross(dy,out); let t=cross(out,dx);
     let turn=select(-1.,1.,dot(dx,r)>0.);
     let ox=dpdx(on); let oy=dpdy(on);
+    let level=select(s.uv.y,s.color.g,dressed);
+    let miss=abs(dpdx(q)-dpdx(level))+abs(dpdy(q)-dpdy(level));
+    let rise=select(vec3(0.),vec3(1.),miss==vec3(min(miss.x,min(miss.y,miss.z))));
+    let tall=select(select(rise.xy,rise.xz,side==1),rise.yz,side==0);
     frame=mat3x3(normalize(turn*(r*ox.x+t*oy.x)+vec3(1.e-12)),normalize(turn*(r*ox.y+t*oy.y)+vec3(0.,1.e-12,0.)),out);
     let climbs=uphill(on,s.color.g);
     if dither<opened(s) {discard;}
@@ -162,19 +170,18 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var built=vec3(s.uv.x,s.uv.y,s.uv1.x);
     if dressed {built+=vec3(tone*17.3,fract(tone*7.3)*13.,fract(tone*3.7)*11.);}
     let grit=stone_grit(built,away);
-    let damp=stone_noise(select(built,s.position,dressed),60.);
     // A break is only as fresh as the noise lets it be near its rim.
-    let fresh=smoothstep(.30,.62,s.color.a+.35*(stone_noise(built,900.)-.5));
+    var fresh=0.;
+    if s.color.a>.12 {fresh=smoothstep(.30,.62,s.color.a+.35*(stone_noise(built,900.)-.5));}
     let high=max(select(s.uv.y,s.color.g,dressed)-climate.ground.w,0.);
     var look:Finish;
     // How well moss takes hold.
     var bed=1.;
     // On a rough piece a corner carries how near an edge it is.
     let gap=select(vec2(.07-.14*s.color.g),s.uv2-abs(on),dressed);
-    let level=select(s.uv.y,s.color.g,dressed);
     let steep=length(climbs);
-    let low=select((dot(on,climbs)+dot(s.uv2,abs(climbs)))/max(steep,.1),50.,steep<.1);
-    let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,s.position,level,low);
+    let over=select((dot(on,climbs)+dot(s.uv2,abs(climbs)))/max(steep,.1),50.,steep<.1);
+    let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,select(built,s.position,dressed),level,rise,dot(tall,s.uv2-on),over);
     if dressed {
         let material=code%32;
         look=finish(cut,material);
@@ -188,21 +195,42 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var relief=look.relief;
     rough=look.rough;
     metal=look.metal;
+    // What fell is dusty, and has earth on it, most where it lies on the ground
+    // and below.
+    let fell=smoothstep(.04,.25,abs(s.position.y-level));
+    let low=1.-smoothstep(.05,.45,s.position.y-climate.ground.w);
+    let under=.5-.5*(vec4(out,0.)*u.view).y;
+    let spot=stone_noise(built,45.)-.5+.4*grit;
+    // Less of it stays on wood and iron.
+    let kind=code%32;
+    let hold=select(.55,.25,dressed && (kind==2||kind==8||kind==9||kind==16));
+    let dust=hold*fell*smoothstep(-.15,.15,spot);
+    let earth=.80*fell*smoothstep(.77,1.1,max(low,under)+.6*spot);
+    color=mix(color,vec3(.400,.360,.300),dust);
+    color=mix(color,vec3(.150,.110,.075)*(.6+.8*grit),earth);
+    rough=mix(rough,.95,max(dust,earth));
+    metal*=1.-max(dust,earth);
     // Moss keeps to the damp foot of the wall and to ledges.
     let settled=deposition(s.position);
-    let foot=exp(-1.5*high)*step(.9,bed);
-    let corner=select(s.color.g,0.,dressed);
-    let moss=smoothstep(.56,.74,.64*damp+.24*foot+.13*up+.16*grit+.10*corner)*(1.-fresh)*(1.-inside)*bed;
-    color=mix(color,mix(vec3(.060,.085,.022),vec3(.165,.215,.062),stone_noise(built,1500.)),.82*moss);
-    relief+=.012*moss*close;
-    rough=mix(rough,.95,moss);
-    metal*=1.-moss;
+    let room=(1.-fresh)*(1.-inside)*bed;
+    if room>0. {
+        let damp=stone_noise(select(built,s.position,dressed),60.);
+        let foot=exp(-1.5*high)*step(.9,bed);
+        let corner=select(s.color.g,0.,dressed);
+        let moss=smoothstep(.56,.74,.64*damp+.24*foot+.13*up+.16*grit+.10*corner)*room;
+        color=mix(color,mix(vec3(.060,.085,.022),vec3(.165,.215,.062),stone_noise(built,1500.)),.82*moss);
+        relief+=.012*moss*close;
+        rough=mix(rough,.95,moss);
+        metal*=1.-moss;
+    }
     color*=1.-.38*settled.y;
     rough=mix(rough,.42,.75*settled.y);
     let n=normalize(out+(u.view*vec4(look.tilt,0.)).xyz);
     let lean=turn*(dpdxFine(relief)*r+dpdyFine(relief)*t)/max(abs(dot(dx,r)),1.e-12);
     face=normalize(n-lean*min(1.,1.6/max(length(lean),1.e-6)));
-    let snow=settled.x*smoothstep(.35,.80,s.local_normal.y+.12*grit);
+    // It hangs over the thin lower edges of shingles and slates.
+    let lip=select(0.,1.-smoothstep(.004,.008,dot(s.uv2,abs(climbs))),dressed && s.local_normal.y>-.8);
+    let snow=settled.x*smoothstep(.35,.80,s.local_normal.y+.12*grit+1.4*lip);
     rough=mix(rough,.80,snow);
     return vec4(mix(color,vec3(.79,.87,.95),.94*snow),1.);
 }

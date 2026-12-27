@@ -25,14 +25,26 @@ fn polished(c:Cut,kind:i32)->Finish{
     color*=.94+.12*sheet.z;
     color=mix(color,vec3(.400,.405,.395),.45*smoothstep(.55,.90,sheet.x)*own.z+.50*vein);
 
-    // Rust, soot and clean runs, one beside the other.
-    let run=grains(c.place*vec3(1.,.06,1.),.045);
-    let dirt=smoothstep(.46,.76,.6*grains(c.place*vec3(1.,.55,1.),1.9).x+.4*run.z)*out*(1.-c.up);
+    // Streaks begin under a joint. Every piece has its own, and some almost none.
+    let hung=q*(1.-.94*c.rise);
+    let run=grains(hung,.045);
+    let wide=grains(hung,.16);
+    let reach=1.-smoothstep(.25,1.,c.below/mix(.12,2.4,wide.z*wide.z));
+    let dirt=reach*step(.0001,c.below)*out*smoothstep(.20,.70,fract(c.tone*43.7))*smoothstep(.40,.60,.5*run.z+.5*wide.x);
     color=mix(color,color*vec3(.95,.87,.74),.7*out*smoothstep(.45,.80,.6*broad.y+.4*run.y));
     // Where no rain gets, soot and gypsum grew to a crust, and it flakes off.
-    let flaked=smoothstep(.46,.60,.50*run.x+.20*lump.z+.18*dent.x+.12*sugar.y);
+    let flaked=smoothstep(.36,.54,.50*wide.x+.20*lump.z+.18*dent.x+.12*sugar.y);
     color=mix(color,color*vec3(.80,.69,.55),.55*flaked*smoothstep(.45,.75,broad.z)*out*old);
-    color=mix(color,vec3(.150,.132,.110),.85*flaked*smoothstep(.35,.95,dirt)*(.55+.45*dent.y)*old);
+    color=mix(color,vec3(.150,.132,.110),.78*flaked*dirt*(.55+.45*dent.y)*old);
+    // The paint of something round is how many flutes run up it, as many on each
+    // quarter. Dirt stays in their hollows.
+    if c.paint>0 && c.below>0. {
+        let around=abs(c.q*(1.-c.rise));
+        let least=around.x+around.y+around.z-max(around.x,max(around.y,around.z));
+        let flute=fract((.5+.6366*asin(least/length(around)))*f32(c.paint/4));
+        let hollow=4.*flute*(1.-flute);
+        color*=1.-.34*hollow*hollow*(.45+.55*lump.z)*old;
+    }
     // It lets a little light through, most of it at an edge.
     color*=1.+.10*(1.-smoothstep(0.,.03,joint.edge))*old;
 
@@ -42,9 +54,10 @@ fn polished(c:Cut,kind:i32)->Finish{
     var relief=.0030*broad.x+.0022*lump.y+.0009*dent.y*out*fine(c,.013)+.0003*sugar.x*out*fine(c,.003)-.6*hole;
     color=mix(color,vec3(.160,.145,.120),.75*joint.fill*old);
     relief+=joint.relief*old;
-    color=mix(color,vec3(.690,.680,.655)*(.80+.40*sugar.x),.92*c.fresh);
-    relief+=c.fresh*(.010*lump.x+.0028*dent.x+.0006*sugar.x);
-    return Finish(color,relief,vec3(0.),mix(mix(.30,.66,out),.78,c.fresh),0.);
+    // It breaks in a few wide curves, and each is as matt as sugar.
+    color=mix(color,vec3(.640,.632,.610)*(.74+.52*sugar.x),.92*c.fresh);
+    relief+=c.fresh*(.024*broad.y+.0016*lump.x+.0003*sugar.x);
+    return Finish(color,relief,vec3(0.),mix(mix(.30,.66,out),1.,c.fresh),0.);
 }
 // The two crystals closest to a place, and how much of the pixel is the first.
 struct Crystals {one:vec3<f32>,two:vec3<f32>,share:f32};
