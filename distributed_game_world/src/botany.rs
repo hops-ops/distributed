@@ -460,7 +460,7 @@ mod tests {
         for (uv, &map) in mesh.texcoords.as_chunks::<2>().0.iter().zip(&mesh.maps) {
             // A strip is moved by twice the number and the shape of its leaf.
             let [number, shape] = uv.map(|v| (v / 2. + 0.25).floor());
-            assert!(number < 32. && shape <= LeafShape::Body as u8 as f32);
+            assert!(number < 32. && shape <= LeafShape::Cane as u8 as f32);
             assert!(number == 0. || shape > 0.);
             assert!(shape == 0. || map == PlantTexture::Leaf);
             assert!([uv[0] - 2. * number, uv[1] - 2. * shape]
@@ -576,19 +576,19 @@ mod tests {
         valid(&pad);
         let p = pad.positions.as_chunks::<3>().0;
         let uv = pad.texcoords.as_chunks::<2>().0;
-        assert_eq!(&pad.maps[..14], &[PlantTexture::Pad; 14]);
-        assert_eq!(uv[0], [0.5, 0.5]);
-        for i in 1..14 {
-            // The first pad has no local rotation. Its UV directions
-            // follow the rays from its actual attachment to the rim.
-            let xy = [uv[i][0] - 0.5, uv[i][1] - 0.5];
-            let xz = [p[i][0] - p[0][0], p[i][2] - p[0][2]];
-            assert!((xy[0] * xz[1] - xy[1] * xz[0]).abs() < 1e-6);
-            assert!(xy[0] * xz[0] + xy[1] * xz[1] > 0.);
-            let r = (xy[0] * xy[0] + xy[1] * xy[1]).sqrt();
-            assert!((0.43..=0.501).contains(&r));
-        }
-        assert!(pad.maps.contains(&PlantTexture::Tissue));
+        // It lies flat on the water, with its notch towards the plant, and is as
+        // long as it is wide.
+        let shape = 2. * LeafShape::Pad as u8 as f32;
+        assert!(uv[..16]
+            .iter()
+            .all(|uv| (0. ..=1.).contains(&(uv[1] - shape))));
+        assert!(p[..16]
+            .iter()
+            .all(|p| (0. ..0.1 * root.height).contains(&p[1])));
+        let far = |i: usize, j: usize| (p[i][0] - p[j][0]).hypot(p[i][2] - p[j][2]);
+        assert!((far(0, 3) - far(0, 12)).abs() < 1e-5);
+        let from_plant = |i: usize| p[i][0].hypot(p[i][2]);
+        assert!(from_plant(0) + from_plant(3) < from_plant(12) + from_plant(15));
 
         let mut root = Root::new(Species::TurtleGrass, [0.; 3], 713);
         root.water_depth = 0.19;

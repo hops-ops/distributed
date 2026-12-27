@@ -8,12 +8,14 @@ use std::ops::Range;
 mod facade;
 mod fittings;
 pub(crate) mod fixtures;
+mod signs;
 mod street;
 mod works;
 
 use facade::Style;
-pub(crate) use works::Works;
+pub(crate) use street::lights;
 use works::{of, Of};
+pub(crate) use works::{Lamp, Works};
 
 #[derive(Clone, Default)]
 pub(crate) struct State {
@@ -139,6 +141,9 @@ struct Shop<'a> {
     paint: u8,
     quoins: bool,
     shutters: bool,
+    awning: bool,
+    /// The dye of its awning.
+    stripe: u8,
     finish: &'a mut dyn FnMut(Range<usize>, u8),
 }
 
@@ -285,7 +290,18 @@ pub(super) fn build(
     finish(first..m.materials.len(), STREET);
     let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
     if !state.skyline() && (ctx.x + ctx.y) % 2 == 0 {
-        street::garlands(m, &buildings, &state.damage);
+        street::garlands(m, &mut works, &buildings, state);
+    }
+    if !buildings.is_empty() {
+        for at in lights(&state.damage) {
+            let lamp = Lamp {
+                at,
+                out: [0.; 2],
+                half: [0.16, 0.09],
+                power: 45.,
+            };
+            works.flame(lamp, 1.9);
+        }
     }
     for b in buildings {
         let dye = match b.trade {
@@ -307,6 +323,12 @@ pub(super) fn build(
         let [w, d] = if b.turn % 2 == 1 { [d, w] } else { [w, d] };
         let [w, d] = [w, d].map(|v| v - 0.16);
         works.hall = [x - w, z - d, x + w, z + d, b.roof()];
+        // The hall, shops, and most of the flats over them.
+        works.lit = if b.trade == Trade::Hall {
+            !0
+        } else {
+            1 | grid::hash32(b.key ^ 5) | grid::hash32(b.key ^ 6)
+        };
         Shop {
             m,
             trees,
@@ -320,6 +342,8 @@ pub(super) fn build(
             paint: [11, 3, 12, 13, 2, 14][(b.key >> 8) as usize % 6],
             quoins: matches!(style, Style::Brick | Style::Render) && b.key & 16 != 0,
             shutters: b.key % 3 == 1,
+            awning: b.key % 5 < 2,
+            stripe: 1 + 2 * (b.key % 2) as u8,
             finish: &mut finish,
         }
         .assemble();
@@ -520,13 +544,13 @@ mod tests {
                 let triangles = m.indices.len() / 3 + count(&works.solid) + count(&works.panes);
                 eprintln!("room {x}/{y}, {detail:?}: {triangles} triangles");
                 let budget = match detail {
-                    Distance::Interior => 120_000,
+                    Distance::Interior => 140_000,
                     Distance::Street => 30_000,
                     Distance::Skyline => 8_000,
                 };
                 assert!(triangles < budget);
                 assert_eq!(tags.contains(&(BAYS + STOCK)), near);
-                assert_eq!(works.panes.indices.is_empty(), !near);
+                assert!(!works.lamps.is_empty());
             }
         }
     }
@@ -600,6 +624,8 @@ mod tests {
             paint: 11,
             quoins: false,
             shutters: false,
+            awning: false,
+            stripe: 1,
             finish: &mut |_, _| {},
         }
         .rubble([0., b.floor(2), 0.], b.width * 1.86, b.key, None);

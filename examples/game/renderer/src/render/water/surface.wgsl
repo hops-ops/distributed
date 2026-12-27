@@ -285,8 +285,11 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     var fine=vec2(0.);
     if detail>0. {fine=vec2(sea_noise(p*6.4+t*0.10),sea_noise(p.yx*6.4-t*0.09))-0.5;}
     var ripples=vec3(0.);
-    if rain>0.025 && detail>.05 {ripples=sea_rain(p*3.2,t,rain)*detail*liquid;}
-    let normal_local=slope-downhill+ripples.xy*.146+contact.yz*liquid+stream*flow*0.036+fine*detail*(0.04+wind*0.10)*liquid*(1.-fresh);
+    if rain>0.025 && detail>.05 {
+        if fresh<1. {ripples=sea_rain(p*3.2,t,rain)*.146*detail*liquid*(1.-fresh);}
+        if fresh>0. {ripples+=vec3(pond_rain(p,rain,pixel,t)*liquid*fresh,0.);}
+    }
+    let normal_local=slope-downhill+ripples.xy+contact.yz*liquid+stream*flow*0.036+fine*detail*(0.04+wind*0.10)*liquid*(1.-fresh);
     // Rooms are reflected about z when they enter the Y-up render world.
     let n=normalize(vec3(-normal_local.x,1.,normal_local.y));
     let sun=normalize(climate.sun.xyz);let moon=normalize(climate.moon.xyz);
@@ -355,7 +358,8 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     if fresh>0. {
         // The light has come down through the water before the eye looks through it.
         let through=exp(-PEAT*(bed.w+wade));
-        let glint=1.+.9*direct*(focus-.25)*smoothstep(0.,.06,wade)*detail*(.35+.65*motion);
+        let glint=max(.5,1.+.9*direct*(focus-.25)*smoothstep(0.,.06,wade)*detail*(.35+.65*motion)
+            +1.5*direct*brook_net(p+sun_ray.xz*wade,wade,speed,pixel,t));
         let silt=mix(SILT,vec3(.115,.078,.040),plume)*lit*lit;
         let body=linear(bed.rgb)*through*glint+silt*(1.-through*(1.-plume));
         let mirrored=pond_mirror(surface.view_position,reflected,linear(backdrop));
@@ -409,7 +413,7 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         foam=foam_mass*mix(0.08+0.92*lace,0.63,foam_mass)*(0.7+0.3*pore)*liquid;
         color=mix(color,mix(vec3(0.45,0.58,0.57),vec3(0.90,0.97,0.94),pore)*mix(0.33,1.,daylight),foam);
     }
-    color+=vec3(.076,.139,.15)*ripples.z*lit*(1.-.8*fresh);
+    color+=vec3(.52,.95,1.03)*ripples.z*lit;
     // Wakes and footfalls, the lace of a breaking edge and tumbling crests.
     let stir=sea_stirred+hull.foam*1.3+foam*.85+.55*crest+.35*spectral_foam;
     color+=sea_plankton(p,stir*smoothstep(0.,.05,wade),t)*liquid;

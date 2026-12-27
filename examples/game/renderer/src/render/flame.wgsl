@@ -146,6 +146,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let weather=u.custom[u32(clamp(round(s.uv1.x),0.,15.))];
     let t=climate.field.x*fire.flow.w;
     var flame=vec4(.0);
+    var hides=0.;
     if s.color.x<1.{
         let d=length(vec2(s.uv.x,s.uv.y*2.-1.));
         let intensity=weather.z*fire.core.w*fire.flow.z*(.43+.039*sin(phase+8.*t));
@@ -153,9 +154,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }else if s.color.x>2.{
         flame=plume(s.uv,phase,t,weather);
         flame.a*=fire.flow.z*weather.z;
+        hides=1.;
     }else{
         flame=flame_volume(delta,phase,t,weather);
+        // The sky by day would bleach it.
+        hides=mix(.40,.78,climate.sun.w);
     }
     if flame.a<.002 {discard;}
-    return vec4(flame.rgb,flame.a*(1.-mask));
+    // Fire adds its light to what is behind it, of which the soot in it hides little.
+    let much=flame.a*(1.-mask);
+    return vec4(flame.rgb*much,much*hides);
 }

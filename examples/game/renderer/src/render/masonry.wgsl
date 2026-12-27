@@ -267,7 +267,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
                 masonry=city_stock(s.uv,s.color.rgb,window_pixel)*(1.-.25*f32(code>>3));
             }
             // Rugs and shelves are in rooms, and those are dark until one is there.
-            if code<=24 {masonry*=mix(.3,1.,indoors(s.position));}
+            if code<=24 {
+                let left=1.-indoors(s.position);
+                growth_light+=left*evening()*masonry*LAMP*.12;
+                masonry*=1.-.7*left;
+            }
         }
     }
     // A pane reflects the outside and transmits the light behind it.

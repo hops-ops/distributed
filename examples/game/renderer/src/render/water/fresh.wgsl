@@ -32,6 +32,25 @@ fn pond_slope(p:vec2<f32>,short:vec2<f32>,shortest:vec2<f32>,current:vec2<f32>,w
     let close=pond_noise(p-sway,7936).yz*(1.-smoothstep(.05,.16,pixel));
     return ruffled+runs*(.045*wide+(.03+.09*shallow)*close);
 }
+// Ripples gather the sun on the bed of a shallow brook in a net of fine bright threads.
+fn brook_net(p:vec2<f32>,wade:f32,speed:f32,pixel:f32,t:f32)->f32 {
+    let seen=(1.-smoothstep(.015,.05,pixel))*smoothstep(.01,.05,wade)*(1.-smoothstep(.18,.62,wade))*(.12+.88*smoothstep(.05,.45,speed));
+    if seen<=0. {return 0.;}
+    // The threads meet in corners, like the borders of cells. Ripples bend them and shake
+    // them, and here and there they part.
+    let sway=.035*vec2(sin(t*2.1+p.y*9.),cos(t*1.7+p.x*8.));
+    let ripple=pond_noise(p+sway,10240);
+    let gap=sea_cells((p+sway+.016*ripple.yz)*12.8);
+    let bright=smoothstep(-.35,.45,ripple.x);
+    return seen*(bright*(1.15*(1.-smoothstep(0.,.07+4.*pixel,gap))+.6*(1.-smoothstep(0.,.40,gap)))-.30);
+}
+// Rings of raindrops of two sizes. The dark mirror shows even the flat ones.
+fn pond_rain(p:vec2<f32>,rain:f32,pixel:f32,t:f32)->vec2<f32> {
+    var slope=vec2(0.);
+    if pixel<.16 {slope+=.30*sea_rain(p*3.2,t,rain).xy*(1.-smoothstep(.05,.16,pixel));}
+    if pixel<.07 {slope+=.26*sea_rain(p*6.4+vec2(17.),t*1.37,rain).xy*(1.-smoothstep(.02,.07,pixel));}
+    return slope;
+}
 // What a calm surface mirrors: the trees and banks behind it, looked up in the picture
 // in even steps on the screen, or the sky where they do not reach.
 fn pond_mirror(v:vec3<f32>,ray:vec3<f32>,sky:vec3<f32>)->vec3<f32> {
