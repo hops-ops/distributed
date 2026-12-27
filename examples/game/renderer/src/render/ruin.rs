@@ -903,8 +903,16 @@ impl Dust {
     }
 }
 
+/// The last step of what is laid `over` the rest: the renderer mixed its haze in as if
+/// nothing were seen through it.
+pub(super) const CLEARED: &str = "fn transform_output(c:vec4<f32>)->vec4<f32>{
+    let deep=-fragment_surface.view_position.z;
+    let haze=smoothstep(u.fog_params.y,u.fog_params.z,deep);
+    return vec4(max(c.rgb-haze*u.fog_color.rgb,vec3(0.)),c.a*(1.-haze));
+}";
+
 /// Laid over what is there, with its alpha in its colour already.
-fn over() -> wgpu::BlendState {
+pub(super) fn over() -> wgpu::BlendState {
     let over = wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
         dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -982,12 +990,7 @@ pub(super) async fn looks(
         gpu.renderer(),
         &source,
         "fn transform_surface(s:VertexOut,l:LitSurface)->LitSurface{return l;}",
-        // The haze was mixed in as if nothing were seen through it.
-        "fn transform_output(c:vec4<f32>)->vec4<f32>{
-            let deep=-fragment_surface.view_position.z;
-            let haze=smoothstep(u.fog_params.y,u.fog_params.z,deep);
-            return vec4(max(c.rgb-haze*u.fog_color.rgb,vec3(0.)),c.a*(1.-haze));
-        }",
+        CLEARED,
         &[climate, pages],
         &[],
     )
