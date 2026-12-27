@@ -1638,16 +1638,20 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
     assert_eq!(cross(&mut room, mason, &mut seq, true, 0), None, "no wall");
     // What fell may fill the gap again, so it takes some work from both sides.
     let mut on = true;
-    let clear = (1..12).find(|_| {
+    let clear = (1..12).find_map(|_| {
         let hewn = cross(&mut room, mason, &mut seq, on, PitInput::ATTACK);
         assert!(hewn.is_some(), "{:?}", ruin(&room));
         for _ in 0..300 {
             tick(&mut room, &clock);
         }
         on = !on;
-        // Rubble can allow a jump in only one direction. Require both
-        // approaches with the same jump timing used after restoration.
-        for direction in [on, !on] {
+        // Even walking can shove loose stones. Save before the first probe
+        // so the restored player starts with the very same rubble and takes
+        // the same two approaches in the same order.
+        let snapshot = room.hibernate_state().expect("snapshot");
+        let before = ruin(&room);
+        let directions = [on, !on];
+        for direction in directions {
             room.zone_mut().place_player(
                 mason.1,
                 x + 6.,
@@ -1655,16 +1659,13 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
             );
             if cross(&mut room, mason, &mut seq, direction, 0).is_none() {
                 on = direction;
-                return false;
+                return None;
             }
         }
-        true
+        Some((snapshot, before, directions))
     });
-    assert!(clear.is_some(), "{:?}", ruin(&room));
-
-    let before = ruin(&room);
+    let (snapshot, before, directions) = clear.unwrap_or_else(|| panic!("{:?}", ruin(&room)));
     assert!(before.0 > 0 && before.1 > 3);
-    let snapshot = room.hibernate_state().expect("snapshot");
     let mut woke = host(zone, &clock);
     woke.restore(&snapshot, "");
     let restored: serde_json::Value =
@@ -1675,12 +1676,12 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
         "wall state changed on restore"
     );
     let mason = join(&mut woke, "mason");
-    for on in [true, false] {
+    let mut seq = 0;
+    for on in directions {
         woke.zone_mut()
             .place_player(mason.1, x + 6., if on { this_side } else { that_side });
-        let mut seq = if on { 0 } else { 1000 };
         let through = cross(&mut woke, mason, &mut seq, on, 0);
-        assert!(through.is_some(), "it closed: {:?}", ruin(&woke));
+        assert!(through.is_some(), "it closed (on={on}): {:?}", ruin(&woke));
     }
     // A cracked stone may still break in two when it is pushed aside.
     let after = ruin(&woke);
