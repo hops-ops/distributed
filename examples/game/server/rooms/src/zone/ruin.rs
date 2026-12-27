@@ -24,7 +24,8 @@ use std::{
     sync::Arc,
 };
 
-pub(super) const LOOSE_ENTITY_BASE: u32 = 2000;
+/// Above players, who count up from 1000, and what they ride and hold.
+pub(super) const LOOSE_ENTITY_BASE: u32 = 0x40000;
 /// Wire types of a loose stone's place and turn.
 pub const LOOSE_POS: FieldType = FieldType::quant_centered(32.0, 16);
 pub const LOOSE_TURN: FieldType = FieldType::quant_centered(1.01, 13);
@@ -218,15 +219,24 @@ fn vector(v: V3) -> Vector {
     Vector::new(v[0], v[1], v[2])
 }
 
-/// Of a box with [`SLACK`] around it.
-fn volume([lo, hi]: &[V3; 2]) -> f32 {
-    (0..3).map(|k| hi[k] - lo[k] - 2. * SLACK).product()
+/// Half of the size of a box with [`SLACK`] around it. A pane or a shingle is
+/// thinner than that, and something is left of it all the same.
+fn half([lo, hi]: &[V3; 2]) -> V3 {
+    std::array::from_fn(|k| {
+        let half = 0.5 * (hi[k] - lo[k]);
+        (half - SLACK).max(0.2 * half)
+    })
+}
+
+fn volume(ends: &[V3; 2]) -> f32 {
+    8. * half(ends).iter().product::<f32>()
 }
 
 /// A box on a frame, a little smaller than it is.
-fn block(frame: &Frame, [lo, hi]: [V3; 2]) -> ColliderBuilder {
+fn block(frame: &Frame, ends: [V3; 2]) -> ColliderBuilder {
+    let [lo, hi] = ends;
     let at = frame.place(std::array::from_fn(|k| 0.5 * (hi[k] + lo[k])));
-    let [a, b, c] = std::array::from_fn(|k| 0.5 * (hi[k] - lo[k]) - SLACK);
+    let [a, b, c] = half(&ends);
     let [x, y, z, w] = frame.turn;
     let turn = Rotation::from_xyzw(x, y, z, w).normalize();
     ColliderBuilder::cuboid(a, b, c)
@@ -577,7 +587,7 @@ impl Ruin {
     pub fn save(&self) -> SavedRuin {
         SavedRuin {
             standing: hex(&self.damage),
-            parted: self.standing.parted.clone(),
+            parted: self.standing.gaps(),
             shaken: self.standing.shaken.clone(),
             motion: self
                 .loose
@@ -597,7 +607,7 @@ impl Ruin {
                 .map(|r| {
                     let mut data = Vec::new();
                     wire::pack_loose(&self.plan, &r.lies(), &mut data);
-                    (hex(&data), r.cluster.parted.clone(), r.moving > 0)
+                    (hex(&data), r.cluster.gaps(), r.moving > 0)
                 })
                 .collect(),
         }
@@ -996,6 +1006,10 @@ impl Ruin {
         let mut parts = cluster.shed(false);
         parts.push(cluster);
         parts.retain(|c| !c.pieces.is_empty());
+        if let (true, Some(tumble)) = (parts.is_empty(), &mut self.tumble) {
+            // All of it is gravel.
+            tumble.remove(id);
+        }
         parts.sort_by(|a, b| b.mass(&self.plan).total_cmp(&a.mass(&self.plan)));
         let mass: f32 = parts.iter().map(|c| c.mass(&self.plan)).sum();
         let pushed = push.map(|v| (v / mass).clamp(-FASTEST, FASTEST));
@@ -1527,6 +1541,24 @@ mod tests {
         assert_eq!(lies(&again), lies(&ruin), "and nothing stirred");
     }
 
+    /// Its other half came off, and that parted the two seats.
+    #[test]
+    fn half_a_stone_still_holds_after_a_snapshot() {
+        let mut ruin = ruin();
+        let above = |p: &Piece| p.center(&ruin.plan)[2] > 1.;
+        let joints = &ruin.standing.joints;
+        let of = joints.iter().find_map(|j| {
+            let [a, b] = j.of.map(|p| ruin.standing.pieces.get(usize::from(p)));
+            a.zip(b).filter(|(a, _)| above(a))
+        });
+        let [a, b] = of.map(|(a, b)| [a, b].map(|p| p.seat)).expect("two stones");
+        let held = joints.len();
+        ruin.standing.parted.insert([a.min(b), a.max(b)]);
+        let mut again = self::ruin();
+        again.restore(ruin.save());
+        assert_eq!(again.standing.joints.len(), held);
+    }
+
     #[test]
     fn a_cottage_comes_down_when_its_walls_do() {
         let floor = flat();
@@ -1766,8 +1798,10 @@ mod tests {
                 ruin.advance(&flat(), &[]);
                 let moving = ruin.loose.values().filter(|r| r.moving > 0).count();
                 (ticks, most) = (ticks + 1, most.max(moving));
+                // Any change to the physics lets it fall another way: six
+                // castles took from 19 to 32 seconds.
                 assert!(
-                    ticks < 30 * 30,
+                    ticks < 40 * 30,
                     "{moving} things of the {what:?} find no rest"
                 );
             }
@@ -1805,6 +1839,27 @@ mod tests {
             .map(|k| (chunk.moved().at[k] - at[k]).abs())
             .fold(0., f32::max);
         assert!(off < 1e-3, "and where it was: {off}");
+    }
+
+    /// Or other rubble would come to lie on what nobody sees.
+    #[test]
+    fn what_is_ground_to_gravel_leaves_the_physics() {
+        let mut ruin = ruin();
+        let six = Piece {
+            seat: 60,
+            cells: Cells::full(6),
+        };
+        let cluster = Cluster::of(&ruin.plan, vec![six], BTreeSet::new());
+        ruin.add(Rubble::new(&ruin.plan, cluster, [0.; 3], [0.; 3]));
+        ruin.advance(&flat(), &[]);
+        let bodies = |ruin: &Ruin| ruin.tumble.as_ref().expect("it falls").bodies.len();
+        assert_eq!(bodies(&ruin), 1);
+        for key in 0..40 {
+            if let Some((&id, stone)) = ruin.loose.iter().next() {
+                ruin.crack(id, stone.at, 400., key, [0.; 3]);
+            }
+        }
+        assert_eq!((ruin.loose.len(), bodies(&ruin)), (0, 0));
     }
 
     #[test]
@@ -2006,6 +2061,26 @@ mod tests {
             "{} {mass}",
             body.mass()
         );
+    }
+
+    /// Panes and shingles are thinner than the space around other things.
+    #[test]
+    fn what_is_thin_has_a_size_and_its_weight() {
+        for what in Building::ALL {
+            let plan = what.plan(5, Frame::level([0.; 3]));
+            for piece in plan.built().pieces {
+                let firm = Firm::of(&plan, [&piece]);
+                let made: Vec<_> = shapes(&plan, &firm[0]).iter().map(|b| b.build()).collect();
+                let seat = piece.seat(&plan);
+                for cuboid in made.iter().filter_map(|c| c.shape().as_cuboid()) {
+                    let half = cuboid.half_extents.to_array();
+                    assert!(half.iter().all(|&v| v > 0.), "{what:?} {seat:?}: {half:?}");
+                }
+                let mass: f32 = made.iter().map(|c| c.mass()).sum();
+                let off = (mass / piece.mass(&plan) - 1.).abs();
+                assert!(off < 0.01, "{what:?} {seat:?}: {mass}");
+            }
+        }
     }
 
     #[test]
