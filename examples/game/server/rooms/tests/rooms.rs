@@ -1140,6 +1140,88 @@ fn a_laser_hits_the_mob_it_was_aimed_at_and_bounces_off_obstacles() {
     assert_eq!(path.len(), 2, "pillar, then the mob: {path:?}");
 }
 
+/// The page draws the shot before the room says what it met.
+#[test]
+fn a_laser_ends_in_wool_as_the_page_drew_it() {
+    use distributed_game::collide::{Ray, Target};
+    use game_sim::mobpit::{LaserShot, PitRoomContext, RoomMovement, LASER_MASK, LAYER_SOFT};
+    let context = PitRoomContext {
+        seed: DEFAULT_SEED,
+        x: 1,
+        y: 1,
+    };
+    let mut movement = RoomMovement::new(context);
+    movement.tell(&Default::default());
+    let solids = movement.colliders();
+    let shop = movement.ruin().expect("a shop");
+    let clock = ManualClock::new();
+    let mut room = host("pit.1.1", &clock);
+    let (client, player) = join(&mut room, "ana");
+    let mut seq = 0;
+    let mut input = |room: &mut ZoneHost<MobPit>, input: &PitInput| {
+        seq += 1;
+        let input = distributed_game::GameInput::to_payload(input);
+        room.push_input(client, seq, room.tick() as u32, &input);
+    };
+    // Somewhere beside something soft, with nothing in between.
+    let (shot, fire) = shop
+        .built()
+        .pieces
+        .iter()
+        .filter(|p| p.seat(shop).gives_way())
+        .find_map(|p| {
+            let [x, y, _] = p.center(shop);
+            room.zone_mut().place_player(player, x - 1., y);
+            // They step up to the floor.
+            for _ in 0..3 {
+                input(&mut room, &PitInput::default());
+                tick(&mut room, &clock);
+            }
+            let me = room.zone().player_state(player).expect("in").0;
+            let from = [me.x, me.y, me.z + mobpit_rooms::EYE_HEIGHT];
+            (0..200).find_map(|i| {
+                let fire = PitInput {
+                    buttons: PitInput::FIRE | PitInput::AIM | PitInput::NO_COMP,
+                    yaw: (i % 20 - 10) as f32 * 0.05,
+                    pitch: (i / 20) as f32 * -0.1,
+                    shot: 1,
+                    ..PitInput::default()
+                };
+                let dir = fire.aim_dir();
+                let hit = solids.raycast(&Ray::new(from, dir, 4.).mask(LASER_MASK))?;
+                let Target::Static(i) = hit.target else {
+                    return None;
+                };
+                let shot = LaserShot {
+                    seed: context.seed,
+                    room_x: context.x,
+                    room_y: context.y,
+                    x: from[0],
+                    y: from[1],
+                    z: from[2],
+                    dx: dir[0],
+                    dy: dir[1],
+                    dz: dir[2],
+                };
+                (solids.get(i)?.layers == LAYER_SOFT).then_some((shot, fire))
+            })
+        })
+        .expect("something soft to shoot at");
+    let drawn = game_sim::mobpit::laser_path(&shot);
+    input(&mut room, &fire);
+    let path = (0..14)
+        .find_map(|_| {
+            events(&tick(&mut room, &clock))
+                .into_iter()
+                .find_map(|e| match e {
+                    PitEvent::Shot { path, .. } => Some(path),
+                    _ => None,
+                })
+        })
+        .expect("verdict");
+    assert_eq!((drawn.len(), path.len()), (1, 1), "{drawn:?} {path:?}");
+}
+
 #[test]
 fn a_stall_counts_towards_the_bow_cooldown() {
     let clock = ManualClock::new();

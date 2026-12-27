@@ -1776,6 +1776,8 @@ pub const STREET_SOLIDS: u32 = LAYER_PIECE | LAYER_PARKED | LAYER_FIXTURE;
 pub const LAYER_SOFT: u32 = 1 << 8;
 /// What a laser meets: everything but the holes' footprints.
 pub const LASER_MASK: u32 = !LAYER_HOLE;
+/// What a laser ends at. It bounces off everything else.
+pub const LASER_ENDS: u32 = LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT;
 /// What can be stood on: everything but the laser barrier, and the stones.
 pub const GROUND_MASK: u32 = !(LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT);
 /// How high the laser barrier reaches (m): above any shot's whole range.
@@ -2869,7 +2871,7 @@ fn laser_path_in(shot: &LaserShot, colliders: &Colliders) -> Vec<LaserHit> {
     )
     .mask(LASER_MASK);
     let mut trace = collide::bounce(ray, LASER_BOUNCES, |r| colliders.raycast(r));
-    trace.stop_at(colliders, LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT);
+    trace.stop_at(colliders, LASER_ENDS);
     let mut path: Vec<LaserHit> = trace
         .hits
         .iter()
