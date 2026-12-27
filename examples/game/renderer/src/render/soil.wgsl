@@ -429,8 +429,11 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         if layer==0 && !floor_tile {
             mapped=mix(mapped,tint*dot(mapped,luma),dry);
         }
-        // No scan shows earth that is trodden all over: that keeps its own colour.
-        let trodden=smoothstep(.8,1.,verge);
+        // The scan of bare ground is of red clay that dried out. It lends its cracks
+        // to the earth that is here, but not its colour.
+        if layer==2 && !floor_tile {mapped=mix(mapped,tint*dot(mapped,luma)*.85,.80);}
+        // No scan shows earth that is trodden: that keeps its own colour.
+        let trodden=smoothstep(.10,.55,verge);
         shaded=mix(shaded,mapped,.82*(1.-.55*frost)*(1.-trodden));
         s6k_tilt=vec3(nrm.xy*2.-1.,0.);
         s6k_rough=clamp(alb.a,.28,.96);
