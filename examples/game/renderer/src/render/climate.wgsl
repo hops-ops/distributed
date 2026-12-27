@@ -86,7 +86,7 @@ fn lamplight(p:vec3<f32>)->vec3<f32> {
     if any(q<=vec2(0.)) || any(q>=vec2(23.)) {return vec3(0.);}
     let i=vec2<i32>(q); let f=q-floor(q);
     let much=mix(mix(glow(i),glow(i+vec2(1,0)),f.x),mix(glow(i+vec2(0,1)),glow(i+vec2(1)),f.x),f.y);
-    return on*much*LAMP*.31830989;
+    return 1.7*on*much*LAMP*.31830989;
 }
 // How far a place lies in a house, between its walls and under what is left of
 // its roof (masonry::Hall).
