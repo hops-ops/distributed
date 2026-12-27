@@ -38,7 +38,7 @@ const THROWS: f32 = 3.;
 /// that gives (kg), and the fastest that a light one goes, which hurts nobody
 /// (m/s).
 const SHOVE: f32 = 90.;
-const HEAVY: f32 = 150.;
+const HEAVY: f32 = 250.;
 const ROLLS: f32 = 0.9 * HARMLESS;
 
 /// Work with which they lean on a torn sheet or a cracked pane (J).
