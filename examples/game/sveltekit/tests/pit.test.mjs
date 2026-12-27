@@ -217,7 +217,9 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			if (!gpu?.fallback) return control.click();
 			await control.waitFor();
 			assert.ok(await control.isEnabled());
-			await control.press('Enter');
+			// Pressing a link waits for the navigation to commit. That wait
+			// uses the action timeout, even with a page navigation timeout.
+			await control.press('Enter', { timeout: ready.timeout });
 		};
 		const characters = new Map();
 		const waitForGame = async (p, expectBabylon = false) => {
@@ -267,8 +269,11 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			}
 			await p.waitForFunction(() => {
 				const game = window.mobpit;
-				return game?.pit.hello() && game.pit.me()?.predicted &&
-					(game.renderer?.triangles() > 0 || game.scene?.getActiveIndices() > 0);
+				if (!game?.pit.hello() || !game.pit.me()?.predicted) return false;
+				// Meshes can exist before the newly selected habitat is on screen.
+				if (game.renderer) return game.pit.arrival.snapshot()?.status === 'playable' &&
+					game.renderer.triangles() > 0;
+				return game.scene?.getActiveIndices() > 0;
 			}, null, ready).catch(report('World did not render'));
 		};
 		await waitForGame(page);
