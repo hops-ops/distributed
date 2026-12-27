@@ -33,9 +33,11 @@
 //!   (`dormant`); after `ZONE_HIBERNATE_AFTER_MS` empty (an
 //!   object alarm, so it survives eviction) the zone is dropped from memory
 //!   (`hibernated`). The next join wakes it and restores the snapshot.
-//! - **Restarts.** A socket that outlives its activation (eviction, a move,
-//!   a crash) is closed with [`CLOSE_RESTARTED`] (1012); the client rejoins
-//!   with a fresh ticket.
+//! - **Restarts.** A socket that outlives its activation (eviction, a new
+//!   deployment) is closed at its next message with
+//!   [`close::RESTARTED`](crate::protocol::close::RESTARTED) (4012); celld
+//!   itself closes the sockets of a cell that moved or crashed with 1012.
+//!   Either way the client rejoins at once with a fresh ticket.
 //! - **Facts.** Zone facts go to cells of the same worker object to object
 //!   ([`CelldObjectHost`] under [`CommandFactSink`](crate::command_sink::CommandFactSink),
 //!   the same routes and command ids as over HTTP). Each fact is written to
@@ -132,9 +134,9 @@ mod cells;
 mod object;
 
 pub use plan::{
-    cell_binding, ObjectOptions, RoomState, StoredFact, TickSchedule, CLOSE_RESTARTED,
-    CONTENT_ROLLOUT_VAR, DEV_SETTINGS_VAR, NETSIM_SHARD, UPDATE_RATES_VAR, WORLD_PUSH_VAR,
-    ZONE_DEV_KIND, ZONE_HEADER, ZONE_MESSAGE_ROUTE,
+    cell_binding, ObjectOptions, RoomState, StoredFact, TickSchedule, CONTENT_ROLLOUT_VAR,
+    DEV_SETTINGS_VAR, NETSIM_SHARD, UPDATE_RATES_VAR, WORLD_PUSH_VAR, ZONE_DEV_KIND, ZONE_HEADER,
+    ZONE_MESSAGE_ROUTE,
 };
 
 #[cfg(target_arch = "wasm32")]

@@ -75,7 +75,7 @@ export async function liveContent(): Promise<ContentState | null> {
  * on a page load the room the player was last in (so a reload, a new tab
  * or a restart brings you back where you were; the room keeps your place),
  * else the entrance; the room the client asks for when it rejoins one (a
- * room that restarted closes sockets with 1012). Moving between rooms needs
+ * room that restarted closes its sockets). Moving between rooms needs
  * no ticket from here: a doorway hands the player over with a transfer
  * ticket the room itself signs.
  */

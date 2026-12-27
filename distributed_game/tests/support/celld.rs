@@ -33,12 +33,12 @@ pub struct Celld {
 
 impl Celld {
     pub fn start_new() -> Self {
-        Self::start_worker(&worker_dir())
+        Self::start_worker(&worker_dir(), &[])
     }
 
-    /// `celld dev` serving the built worker in `dir`; panics when it is not
-    /// built or celld cannot start.
-    pub fn start_worker(dir: &Path) -> Self {
+    /// `celld dev` serving the built worker in `dir`, with `vars` on top of
+    /// its own; panics when it is not built or celld cannot start.
+    pub fn start_worker(dir: &Path, vars: &[(&str, &str)]) -> Self {
         let build = dir.join("build");
         assert!(
             build.join("worker/shim.mjs").exists(),
@@ -48,6 +48,8 @@ impl Celld {
         let project = std::env::temp_dir().join(crate::unique::unique("distributed-celld-facts"));
         copy_dir(&build, &project.join("build"));
         std::fs::copy(dir.join("wrangler.jsonc"), project.join("wrangler.jsonc")).unwrap();
+        let vars: String = vars.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+        std::fs::write(project.join(".dev.vars"), vars).unwrap();
         let mut celld = Self {
             project,
             port: 0,
@@ -66,6 +68,21 @@ impl Celld {
 
     pub fn base(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// The operator listener of the running node (`celld dev` picks its port
+    /// and logs it).
+    pub fn operator(&self) -> String {
+        let log = std::fs::read_to_string(self.log()).unwrap();
+        let address = log
+            .split_once("celld internal listening on ")
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .unwrap_or_else(|| panic!("no operator listener in {}", self.log().display()));
+        format!("http://{address}")
+    }
+
+    fn log(&self) -> PathBuf {
+        self.project.join(format!("celld-{}.log", self.generation))
     }
 
     /// Start `celld dev` again on the same port (after [`crash`](Self::crash));
@@ -97,7 +114,7 @@ impl Celld {
         if String::from_utf8_lossy(&help.stdout).contains("--no-watch") {
             args.push("--no-watch".into());
         }
-        let log_path = self.project.join(format!("celld-{}.log", self.generation));
+        let log_path = self.log();
         let log = std::fs::File::create(&log_path).unwrap();
         let child = Command::new(&binary)
             .args(&args)

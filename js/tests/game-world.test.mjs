@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
 	GameClient,
+	GameCloseCode,
 	GameConnection,
 	GameErrorCode,
 	GameKickCode
@@ -69,7 +70,7 @@ test('Kick(RELOAD) waits for the app to reload, then resumes with the token and 
 		if (m.type !== 'Hello') return;
 		if (m.contentVersion !== 'c1' && m.contentVersion !== 'c2') {
 			conn.send({ type: 'Error', code: GameErrorCode.VERSION_MISMATCH, message: 'content c2 required: reload' });
-			conn.close(1008);
+			conn.close(GameCloseCode.REFUSED);
 			return;
 		}
 		issued += 1;
@@ -114,7 +115,7 @@ test('a stale fresh join gets VERSION_MISMATCH and rejoins after a manual reload
 		if (m.type !== 'Hello') return;
 		if (m.contentVersion !== 'c2') {
 			conn.send({ type: 'Error', code: GameErrorCode.VERSION_MISMATCH, message: 'stale content: reload' });
-			conn.close(1008);
+			conn.close(GameCloseCode.REFUSED);
 			return;
 		}
 		conn.send(welcome({ contentVersion: 'c2' }));
@@ -166,10 +167,10 @@ test('refused handoff returns to the source with the same Hello, then falls back
 		if (m.type !== 'Hello') return;
 		if (conn.zoneId === 'z2') {
 			conn.send({ type: 'Error', code: GameErrorCode.ZONE_FULL, message: 'full' });
-			conn.close(1008);
+			conn.close(GameCloseCode.REFUSED);
 		} else if (m.ticket === 'transfer:t1' && !sourceAcceptsReturn) {
 			conn.send({ type: 'Error', code: GameErrorCode.UNAUTHORIZED, message: 'used' });
-			conn.close(1008);
+			conn.close(GameCloseCode.REFUSED);
 		} else {
 			conn.send(welcome({ zoneId: conn.zoneId }));
 		}
@@ -502,7 +503,7 @@ for (const cause of ['refusal', 'timeout', 'target close', 'client close']) {
 
 		if (cause === 'refusal') {
 			targetSocket.server.send({ type: 'Error', code: GameErrorCode.ZONE_FULL, message: 'full' });
-			targetSocket.server.close(1008);
+			targetSocket.server.close(GameCloseCode.REFUSED);
 		} else if (cause === 'target close') {
 			targetSocket.server.close(1006);
 		} else if (cause === 'client close') {

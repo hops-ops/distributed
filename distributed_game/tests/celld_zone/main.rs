@@ -20,6 +20,12 @@
 //!   (in memory, not ticking) that leaves it work to finish makes it
 //!   active again: it ticks, says what the work is, finishes it, goes
 //!   dormant and hibernates.
+//! - `restarts`: `celld dev`. A new deployment replaces a room with a player
+//!   in it: the player is told to rejoin (close 4012) and is back in, with
+//!   the room's state.
+//! - `slow_answers`: `celld dev`. A zone that takes longer to answer a Hello
+//!   than the Hello may take to come still lets the player in; one who left
+//!   meanwhile does not keep the zone awake.
 //! - `admission`: `celld dev`. The admission conformance suite
 //!   (`tests/support/admission.rs`), as the `net` server runs it.
 //! - `fleet`: three celld nodes in production mode on one RustFS bucket
@@ -42,7 +48,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use distributed_game::protocol::{
-    error, feature, ClientMessage, ClientMirror, Hello, ServerMessage, Welcome, PROTOCOL_VERSION,
+    close, error, feature, ClientMessage, ClientMirror, Hello, ServerMessage, Welcome,
+    PROTOCOL_VERSION,
 };
 use distributed_game::ticket::TicketKey;
 use distributed_game::{Role, TicketClaims};
@@ -153,9 +160,13 @@ impl Player {
     }
 
     async fn hello_near(&mut self, ticket: &str, near: bool) {
+        self.hello_with(ticket, near, "").await;
+    }
+
+    async fn hello_with(&mut self, ticket: &str, near: bool, content_version: &str) {
         self.send(ClientMessage::Hello(Hello {
             protocol_version: self.protocol,
-            content_version: String::new(),
+            content_version: content_version.into(),
             capabilities: 0,
             ticket: ticket.into(),
             reconnect_token: String::new(),
@@ -216,6 +227,26 @@ impl Player {
             }
         }
         panic!("timed out waiting for {what}");
+    }
+
+    /// The code the server closes the socket with, while the player pings
+    /// every second, as the SDK does.
+    async fn closed(&mut self, within: Duration) -> Option<u16> {
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            let ping = ClientMessage::Ping { client_time: 0.0 }.encode();
+            let _ = self.ws.send(Message::Binary(ping.into())).await;
+            let next_ping = Instant::now() + Duration::from_secs(1);
+            while let Some(got) = self
+                .next(next_ping.saturating_duration_since(Instant::now()))
+                .await
+            {
+                if let Got::Closed(code) = got {
+                    return code;
+                }
+            }
+        }
+        panic!("the socket is still open after {within:?}");
     }
 
     async fn welcome(&mut self) {
@@ -306,7 +337,7 @@ fn exactly_once(value: &Value, count: u64) -> bool {
 #[ignore = "live: needs a built tests/celld/zone-worker and celld"]
 async fn single_node() {
     let _serial = serial();
-    let celld = celld_support::Celld::start_worker(&worker());
+    let celld = celld_support::Celld::start_worker(&worker(), &[]);
     let base = celld.base();
     let long = Duration::from_secs(30);
 
@@ -403,7 +434,7 @@ async fn single_node() {
 #[ignore = "live: needs a built tests/celld/zone-worker and celld"]
 async fn pending_work() {
     let _serial = serial();
-    let celld = celld_support::Celld::start_worker(&worker());
+    let celld = celld_support::Celld::start_worker(&worker(), &[]);
     let base = celld.base();
     let long = Duration::from_secs(30);
 
@@ -462,7 +493,7 @@ async fn pending_work() {
 #[ignore = "live: needs a built tests/celld/zone-worker and celld"]
 async fn admission() {
     let _serial = serial();
-    let celld = celld_support::Celld::start_worker(&worker());
+    let celld = celld_support::Celld::start_worker(&worker(), &[]);
     let base = celld.base();
     let probe = base.clone();
     admission::run(admission::Target {
@@ -479,9 +510,83 @@ async fn admission() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "live: needs a built tests/celld/zone-worker and celld"]
+async fn restarts() {
+    let _serial = serial();
+    let celld = celld_support::Celld::start_worker(&worker(), &[]);
+    let base = celld.base();
+    let long = Duration::from_secs(30);
+    let zone = "room-r";
+    let info = "/zones/room-r/info";
+
+    // Five hits, in the snapshot once the zone is dormant.
+    let mut bo = Player::connect(&base, zone).await;
+    bo.hello(&ticket("bo", zone)).await;
+    bo.welcome().await;
+    bo.input(&[1, 5]).await;
+    assert_eq!(bo.total(2).await, 5);
+    bo.send(ClientMessage::Leave).await;
+    until(&base, info, long, |v| v["status"] == "dormant").await;
+
+    let mut ana = Player::connect(&base, zone).await;
+    ana.hello(&ticket("ana", zone)).await;
+    ana.welcome().await;
+    assert_eq!(ana.total(1).await, 5);
+    // A socket that did not say Hello yet.
+    let mut late = Player::connect(&base, zone).await;
+    let before = get(&base, info).await["activation"].clone();
+
+    // A new deployment replaces the room; its sockets stay open.
+    let reload = reqwest::Client::new()
+        .post(format!("{}/reload", celld.operator()))
+        .send()
+        .await
+        .unwrap();
+    assert!(reload.status().is_success(), "{reload:?}");
+    let asleep = get(&base, info).await;
+    assert_ne!(asleep["activation"], before);
+    assert_eq!(asleep["awake"], false);
+    assert_eq!(ana.closed(long).await, Some(close::RESTARTED));
+
+    ana = Player::connect(&base, zone).await;
+    ana.hello(&ticket("ana", zone)).await;
+    ana.welcome().await;
+    assert_eq!(ana.total(1).await, 5, "restored from the snapshot");
+    late.hello(&ticket("late", zone)).await;
+    late.welcome().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a built tests/celld/zone-worker and celld"]
+async fn slow_answers() {
+    let _serial = serial();
+    let celld = celld_support::Celld::start_worker(&worker(), &[("ZONE_CONTENT_ROLLOUT", "world")]);
+    let base = celld.base();
+
+    // The Hello deadline is for the Hello to come: a zone may take longer to
+    // answer it (7 s here, `SlowContent`).
+    let mut ana = Player::connect(&base, "room-s").await;
+    let mut gone = Player::connect(&base, "room-t").await;
+    ana.hello_with(&ticket("ana", "room-s"), false, "v1").await;
+    gone.hello_with(&ticket("bo", "room-t"), false, "v1").await;
+    // A player who leaves before the answer is not in the zone after it: the
+    // zone goes back to sleep.
+    until(&base, "/zones/room-t/info", Duration::from_secs(30), |v| {
+        v["wakes"] == 1
+    })
+    .await;
+    drop(gone);
+    ana.welcome().await;
+    until(&base, "/zones/room-t/info", Duration::from_secs(60), |v| {
+        v["awake"] == false
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "live: needs a built tests/celld/zone-worker and celld"]
 async fn watchers() {
     let _serial = serial();
-    let celld = celld_support::Celld::start_worker(&worker());
+    let celld = celld_support::Celld::start_worker(&worker(), &[]);
     let base = celld.base();
     let long = Duration::from_secs(30);
 
@@ -540,7 +645,7 @@ async fn watchers() {
 #[ignore = "live: needs a built tests/celld/zone-worker and celld"]
 async fn near_watchers() {
     let _serial = serial();
-    let celld = celld_support::Celld::start_worker(&worker());
+    let celld = celld_support::Celld::start_worker(&worker(), &[]);
     let base = celld.base();
     let long = Duration::from_secs(30);
     let zone = "room-n";

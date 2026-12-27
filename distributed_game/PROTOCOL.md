@@ -28,6 +28,14 @@ refuses any other in the handshake (§6.0).
   There is no additional length prefix inside a WebSocket message.
 - Text messages are a protocol violation: the server replies
   `Error(BAD_MESSAGE)` and closes.
+- WebSocket close codes: `1000` the connection is done (or no Hello came:
+  try again); `4008` REFUSED, the zone refuses this client and the Error or
+  Kick before it says why; `4012` RESTARTED, the zone restarted, moved or
+  fell asleep and forgot its sessions: rejoin at once with a fresh ticket.
+  celld closes the sockets of a zone whose node stopped or crashed with its
+  own `1012`: same meaning. A client that starts over on a new connection
+  closes the old one with `4000` DROPPED. celld and browsers refuse to send
+  other codes outside 3000-4999, and the socket then stays open.
 - The transport is reliable and ordered. Deltas are encoded against the
   last state the server *sent* to that connection (§7.2), so a client MUST
   apply every server message in order and MUST NOT skip any.
@@ -241,7 +249,8 @@ Focus  := 0x07, f32 x, f32 y
 ```
 
 - **Hello** MUST be the first message, sent within the server's hello
-  timeout (default 5 s); a silent connection is closed then, and any other
+  timeout (default 5 s); a silent connection is closed then, without an
+  Error (the zone may take longer to answer a Hello that came), and any other
   first message gets `Error(BAD_MESSAGE)` and close (no Pong before
   Hello). Nothing is activated or woken before the Hello's ticket (or
   reconnect token) is verified. `protocol_version` is `2` (§6.0).

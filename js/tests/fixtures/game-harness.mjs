@@ -161,6 +161,10 @@ class FakeClientSocket {
 	}
 
 	close(code = 1000, reason = '') {
+		// As a browser's socket: the other codes are not for applications.
+		if (code !== 1000 && !(code >= 3000 && code <= 4999)) {
+			throw new DOMException(`close code ${code}`, 'InvalidAccessError');
+		}
 		if (this.readyState === 3) return;
 		this.readyState = 3;
 		this.server.closed = true;

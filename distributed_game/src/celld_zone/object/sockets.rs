@@ -119,6 +119,8 @@ impl<Z: CelldZone> ZoneObject<Z> {
         match joined {
             Ok(joined) => {
                 let mut observer = matches!(joined.viewer, Viewer::Observer(_));
+                // The client may have left while the zone woke up.
+                let left = matches!(ws.deserialize_attachment(), Ok(Some(Attachment::Closed)));
                 {
                     let mut inner = self.inner.borrow_mut();
                     let activation = inner.activation.clone();
@@ -150,6 +152,9 @@ impl<Z: CelldZone> ZoneObject<Z> {
                         inner.state = RoomState::Active;
                         inner.report(ACTIVITY_ACTIVE);
                     }
+                }
+                if left {
+                    self.drop_socket(ws);
                 }
                 if observer {
                     if woke {
@@ -241,16 +246,19 @@ impl<Z: CelldZone> ZoneObject<Z> {
             }
             _ => None,
         };
-        if let Some(client) = client {
-            inner.sockets.remove(&client);
-            inner.forget(client);
-            if let Some(host) = inner.host.as_mut() {
-                host.disconnect(ClientId(client), false);
-            }
-            inner.flush();
-            drop(inner);
-            self.spool_later();
+        let Some(client) = client else {
+            // Its Hello may still be waking the zone.
+            let _ = ws.serialize_attachment(Attachment::Closed);
+            return;
+        };
+        inner.sockets.remove(&client);
+        inner.forget(client);
+        if let Some(host) = inner.host.as_mut() {
+            host.disconnect(ClientId(client), false);
         }
+        inner.flush();
+        drop(inner);
+        self.spool_later();
     }
 
     pub(super) fn start_loop(&self) {

@@ -429,7 +429,7 @@ and `vite dev` on `SVELTEKIT_PORT` (default 5573). What each piece replaces:
   the room from the server: on a page load the room the player was last
   in (its presence cell on celld, read with `CELLD_URL` /
   `DISTRIBUTED_INTERNAL_SECRET`), else the entrance `pit.0.0`; or the room
-  a client rejoins (after a room restart closed its socket with 1012); moving
+  a client rejoins (after a room restart closed its socket); moving
   through doorways needs no ticket from here (the room signs a transfer
   ticket). A body naming a principal is refused (400), something that is
   not a room gets 409, another origin 403, no session 401. The page's

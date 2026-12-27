@@ -24,7 +24,7 @@ use worker::{
 
 use super::plan::{
     cell_binding, classify_wait_path, zone_from_path, ObjectOptions, RoomState, StoredFact,
-    TickSchedule, Window, CLOSE_RESTARTED, NETSIM_SHARD, OUTBOX_PREFIX, ZONE_DEV_KIND, ZONE_HEADER,
+    TickSchedule, Window, NETSIM_SHARD, OUTBOX_PREFIX, ZONE_DEV_KIND, ZONE_HEADER,
 };
 use crate::admission::{admit, AdmissionConfig, Admitted, Gate, InputGate};
 use crate::command_sink::{CommandFactSink, FactBatchHost, FactCall, FactHost, FactRoute};
@@ -35,7 +35,7 @@ use crate::facts::{
 use crate::handoff::{HandoffRequest, Transfer};
 use crate::inbox::ZoneInbound;
 use crate::netsim::{DelayLine, NetSim, NetSimJson};
-use crate::protocol::{error, kick, ClientMessage, Notice, Role, ServerMessage};
+use crate::protocol::{close, error, kick, ClientMessage, Notice, Role, ServerMessage};
 use crate::stamp::FactStamp;
 use crate::ticket::{NonceCache, TicketKey};
 use crate::work::WorkCounters;
@@ -332,6 +332,8 @@ enum Attachment {
     Greeted,
     /// Admitted by `activation` as `client`.
     Joined { client: u32, activation: String },
+    /// Closed before it joined.
+    Closed,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -465,7 +467,7 @@ impl<Z: CelldZone> Inner<Z> {
             OutItem::Close => {
                 self.forget(client);
                 if let Some(ws) = self.sockets.remove(&client) {
-                    let _ = ws.close(Some(1000), Some("closed by zone"));
+                    close_socket(&ws, 1000, "closed by zone");
                 }
             }
         }
@@ -841,8 +843,7 @@ impl<Z: CelldZone> ZoneObject<Z> {
         wasm_bindgen_futures::spawn_local(async move {
             sleep(timeout).await;
             if let Ok(Some(Attachment::Pending)) = ws.deserialize_attachment() {
-                // celld refuses to send 1008.
-                let _ = ws.close(Some(1000), Some("no Hello in time"));
+                close_socket(&ws, 1000, "no Hello in time");
             }
         });
         Response::from_websocket(pair.client)
@@ -856,39 +857,36 @@ impl<Z: CelldZone> ZoneObject<Z> {
     ) -> Result<()> {
         self.first_call(2);
         let WebSocketIncomingMessage::Binary(bytes) = message else {
-            let _ = ws.close(Some(1003), Some("binary frames only"));
+            reject(&ws, error::BAD_MESSAGE, "binary frames only");
             return Ok(());
         };
         let attached: Option<Attachment> = ws.deserialize_attachment().ok().flatten();
-        let activation = self.inner.borrow().activation.clone();
         let client = match attached {
-            Some(Attachment::Joined {
-                client,
-                activation: admitted_by,
-            }) if admitted_by == activation => Some(client),
-            // The socket outlived the activation that admitted it.
-            Some(Attachment::Joined { .. }) => {
-                let _ = ws.close(Some(CLOSE_RESTARTED), Some("zone restarted; rejoin"));
-                return Ok(());
+            Some(Attachment::Joined { client, activation }) => {
+                let known = {
+                    let inner = self.inner.borrow();
+                    activation == inner.activation && inner.host.is_some()
+                };
+                if !known {
+                    // The socket outlived the zone that admitted it.
+                    close_socket(&ws, close::RESTARTED, "zone restarted; rejoin");
+                    return Ok(());
+                }
+                Some(client)
             }
             Some(Attachment::Pending) => {
                 ws.serialize_attachment(Attachment::Greeted)?;
                 None
             }
-            Some(Attachment::Greeted) | None => {
+            Some(Attachment::Greeted | Attachment::Closed) | None => {
                 reject(&ws, error::BAD_MESSAGE, "unexpected message");
                 return Ok(());
             }
         };
-        let msg = match ClientMessage::decode(&bytes) {
-            Ok(m) => m,
-            Err(_) => {
-                reject(&ws, error::BAD_MESSAGE, "bad message");
-                return Ok(());
-            }
-        };
-        // Every message of an admitted client but Leave spends a token.
-        if let Some(client) = client.filter(|_| !matches!(msg, ClientMessage::Leave)) {
+        let msg = ClientMessage::decode(&bytes);
+        // Every message of an admitted client but Leave spends a token
+        // (undecodable ones too).
+        if let Some(client) = client.filter(|_| !matches!(msg, Ok(ClientMessage::Leave))) {
             let gate = {
                 let mut inner = self.inner.borrow_mut();
                 let now = Duration::from_secs_f64(now_ms().max(0.0) / 1000.0);
@@ -905,14 +903,7 @@ impl<Z: CelldZone> ZoneObject<Z> {
                 Gate::Pass => {}
                 Gate::Drop { warn } => {
                     if warn {
-                        if let Ok(frame) = (ServerMessage::Error {
-                            code: error::RATE_LIMITED,
-                            message: "message dropped".into(),
-                        })
-                        .encode(&())
-                        {
-                            let _ = ws.send_with_bytes(frame);
-                        }
+                        send_error(&ws, error::RATE_LIMITED, "message dropped");
                     }
                     return Ok(());
                 }
@@ -926,58 +917,53 @@ impl<Z: CelldZone> ZoneObject<Z> {
                         let _ = ws.send_with_bytes(frame);
                     }
                     self.drop_socket(&ws);
-                    let _ = ws.close(Some(1008), Some("message flood"));
+                    close_socket(&ws, close::REFUSED, "message flood");
                     return Ok(());
                 }
             }
         }
         match (client, msg) {
-            (None, ClientMessage::Hello(hello)) => self.hello(&ws, hello).await?,
+            (None, Ok(ClientMessage::Hello(hello))) => self.hello(&ws, hello).await?,
+            (None, _) => reject(&ws, error::BAD_MESSAGE, "expected Hello"),
             (
                 Some(client),
-                ClientMessage::Input {
+                Ok(ClientMessage::Input {
                     seq,
                     client_tick,
                     payload,
-                },
+                }),
             ) => {
-                let mut inner = self.inner.borrow_mut();
-                if inner.host.is_some() {
-                    inner.receive(
-                        client,
-                        InItem::Input {
-                            seq,
-                            client_tick,
-                            payload,
-                        },
-                    );
-                } else {
-                    drop(inner);
-                    let _ = ws.close(Some(CLOSE_RESTARTED), Some("zone asleep; rejoin"));
-                }
+                self.inner.borrow_mut().receive(
+                    client,
+                    InItem::Input {
+                        seq,
+                        client_tick,
+                        payload,
+                    },
+                );
             }
-            (Some(client), ClientMessage::Ping { client_time }) => {
+            (Some(client), Ok(ClientMessage::Ping { client_time })) => {
                 self.inner
                     .borrow_mut()
                     .receive(client, InItem::Ping(client_time));
             }
-            (Some(client), ClientMessage::Near { near }) => {
+            (Some(client), Ok(ClientMessage::Near { near })) => {
                 self.inner.borrow_mut().set_near(client, near);
                 self.after_delivery().await;
             }
-            (Some(client), ClientMessage::Focus { x, y }) => {
+            (Some(client), Ok(ClientMessage::Focus { x, y })) => {
                 let mut inner = self.inner.borrow_mut();
                 if let Some(host) = inner.host.as_mut() {
                     host.observer_focus(ClientId(client), x, y);
                 }
             }
-            (Some(client), ClientMessage::Content { content_version }) => {
+            (Some(client), Ok(ClientMessage::Content { content_version })) => {
                 let mut inner = self.inner.borrow_mut();
                 if let Some(host) = inner.host.as_mut() {
                     host.content_patched(ClientId(client), &content_version);
                 }
             }
-            (Some(client), ClientMessage::Leave) => {
+            (Some(client), Ok(ClientMessage::Leave)) => {
                 {
                     let mut inner = self.inner.borrow_mut();
                     inner.sockets.remove(&client);
@@ -988,9 +974,12 @@ impl<Z: CelldZone> ZoneObject<Z> {
                     inner.flush();
                 }
                 self.spool().await;
-                let _ = ws.close(Some(1000), Some("left"));
+                close_socket(&ws, 1000, "left");
             }
-            _ => reject(&ws, error::BAD_MESSAGE, "unexpected message"),
+            // Answered; the player stays in.
+            (Some(_), Ok(ClientMessage::Hello(_)) | Err(_)) => {
+                send_error(&ws, error::BAD_MESSAGE, "unexpected message");
+            }
         }
         Ok(())
     }
@@ -1284,7 +1273,7 @@ impl<Z: CelldZone> ZoneObject<Z> {
             inner.wakes += 1;
             inner.refresh_round = 0;
             // Each wake is a new activation: sockets of an earlier one are
-            // told to rejoin (1012).
+            // told to rejoin.
             if inner.wakes > 1 {
                 inner.activation = random_hex(6);
             }
@@ -1438,7 +1427,22 @@ fn sleep(d: Duration) -> Delay {
     Delay::from(d)
 }
 
+/// Close `ws`. celld refuses some codes (see [`close`]) and a reason over 123
+/// bytes; the socket then stays open, so that is logged.
+fn close_socket(ws: &WebSocket, code: u16, reason: &str) {
+    if let Err(e) = ws.close(Some(code), Some(reason)) {
+        worker::console_error!("zone socket not closed ({code}, {reason}): {e}");
+    }
+}
+
+/// Say why, then close. The Error carries the message: a close reason is
+/// limited in length.
 fn reject(ws: &WebSocket, code: u32, message: &str) {
+    send_error(ws, code, message);
+    close_socket(ws, close::REFUSED, "refused");
+}
+
+fn send_error(ws: &WebSocket, code: u32, message: &str) {
     if let Ok(frame) = (ServerMessage::Error {
         code,
         message: message.into(),
@@ -1447,7 +1451,6 @@ fn reject(ws: &WebSocket, code: u32, message: &str) {
     {
         let _ = ws.send_with_bytes(frame);
     }
-    let _ = ws.close(Some(1008), Some(message));
 }
 
 /// Worker entry helper: route `"{prefix}{zone}[/…]"` to the zone's object
