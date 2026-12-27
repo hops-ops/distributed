@@ -37,12 +37,12 @@ struct Cut {
     place:vec3<f32>,
     // Its height in the building, for what was laid down level (m).
     level:f32,
-    // And over the lower edge of this face, if it has one (m).
-    low:f32,
     // Which side of the piece stood upright (1), and how far this is below its
     // top on an upright face (m).
     rise:vec3<f32>,
     below:f32,
+    // And over the lower edge of this face, if it has one (m).
+    low:f32,
 };
 struct Finish {
     color:vec3<f32>,
@@ -180,8 +180,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // On a rough piece a corner carries how near an edge it is.
     let gap=select(vec2(.07-.14*s.color.g),s.uv2-abs(on),dressed);
     let steep=length(climbs);
-    let low=select((dot(on,climbs)+dot(s.uv2,abs(climbs)))/max(steep,.1),50.,steep<.1);
-    let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,select(built,s.position,dressed),level,low,rise,dot(tall,s.uv2-on));
+    let over=select((dot(on,climbs)+dot(s.uv2,abs(climbs)))/max(steep,.1),50.,steep<.1);
+    let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,select(built,s.position,dressed),level,rise,dot(tall,s.uv2-on),over);
     if dressed {
         let material=code%32;
         look=finish(cut,material);
