@@ -5,7 +5,7 @@
 //! With its share of the mortar it is as long as two are wide, and every wall,
 //! opening and level is a number of quarters and courses, so that a mason cuts
 //! hardly any.
-use super::{Form, Frame, Hall, Material, Plan};
+use super::{Form, Frame, Hall, Material, Plan, Seat};
 
 mod joinery;
 mod roof;
@@ -142,6 +142,7 @@ pub fn shop(key: u32, on: Frame) -> Plan {
     works.roof();
     works.gutters();
     works.fittings();
+    works.lamps();
     let mut plan = works.plan;
     // From the plaster of one wall to that of the other.
     let inside = THICK + SHEETS[1];
@@ -224,11 +225,22 @@ impl Works {
             [0.98, 1.],
             [1., 1.],
         ];
+        self.round([x, y], half, up, Iron, &COLUMN);
+    }
+
+    /// Something round about an upright line.
+    fn round(
+        &mut self,
+        [x, y]: [i16; 2],
+        half: i16,
+        up: Span,
+        what: Material,
+        profile: &'static [[f32; 2]],
+    ) -> &mut Seat {
         let space = [[x - half, y - half, up[0]], [x + half, y + half, up[1]]];
-        self.put(space, Iron).form = Form::Round {
-            profile: &COLUMN,
-            flutes: 0,
-        };
+        let seat = self.put(space, what);
+        seat.form = Form::Round { profile, flutes: 0 };
+        seat
     }
 
     /// One course around a chimney. Below the roof its back is a wall.
