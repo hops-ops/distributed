@@ -840,7 +840,11 @@ Use `npm run perf:webgpu -- drive` to take the market car to the shore and
 reverse back. This measures the entire trip across six room transfers.
 The report includes frame intervals, the longest GPU and server delays,
 each transfer time and the number of inputs replayed by the next room.
-To test a slow first crossing, run
+`ride.draw` measures the longest gap between drawings. `longestHoldMs`
+measures the longest span of repeated drawings with the chassis stationary
+to within one centimetre while predicted speed is at least 2 m/s.
+Use `MOBPIT_DRIVE_LATENCY_MS=150 npm run perf:webgpu -- drive` to delay
+room traffic throughout the drive. To test a slow first crossing, run
 `MOBPIT_DRIVE_DELAY_MS=11000 npm run perf:webgpu -- drive`. Only the first
 driver admission is delayed. The benchmark still requires the same car
 to make all six crossings and checks the replay against room capacity.

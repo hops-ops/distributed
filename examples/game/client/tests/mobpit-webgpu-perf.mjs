@@ -1,10 +1,15 @@
 /** Opt-in live game benchmark. Use one browser tab and one authority at a time. */
 import assert from 'node:assert/strict';
+import { DevApi } from '../src/shared/dev-api.ts';
+import { memoryStorage } from './helpers/demo-server.mjs';
 import { market, walk } from './helpers/coppercross.mjs';
 import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const admissionDelay = Number(process.env.MOBPIT_DRIVE_DELAY_MS ?? 0);
 assert.ok(Number.isSafeInteger(admissionDelay) && admissionDelay >= 0, 'invalid drive delay');
+
+const latencyMs = Number(process.env.MOBPIT_DRIVE_LATENCY_MS ?? 0);
+assert.ok(Number.isSafeInteger(latencyMs) && latencyMs >= 0 && latencyMs <= 2000, 'invalid drive latency');
 
 const routes = {
 	drive: [market, { world: 'habitats', season: 'summer', weather: 'clear', hour: '17.28', toward: 'north' }],
@@ -66,6 +71,20 @@ async function measure(name) {
 	const sync = renderer.sync.bind(renderer);
 	const render = renderer.render.bind(renderer);
 	const frames = [];
+	// A waiting room transfer can pin the vehicle even when the browser
+	// continues to draw. Measure only repeated submissions at road speed.
+	let anchor;
+	let longestHoldMs = 0;
+	function recordProgress(at) {
+		const car = pit.me()?.fields;
+		if (!car?.drive || Math.hypot(car.vx, car.vy) < 2) {
+			anchor = undefined;
+			return;
+		}
+		const [x, y] = renderer.streetPose();
+		if (!anchor || Math.hypot(x - anchor.x, y - anchor.y) >= 0.01) anchor = { at, x, y };
+		else longestHoldMs = Math.max(longestHoldMs, at - anchor.at);
+	}
 	let rendered = 0;
 	let syncMs = 0;
 	let renderMs = 0;
@@ -105,7 +124,10 @@ async function measure(name) {
 		const before = rendered;
 		const start = performance.now();
 		callback(at);
-		if (rendered !== before) frames.push({ at, syncMs, renderMs, cpuMs: performance.now() - start });
+		if (rendered !== before) {
+			frames.push({ at, syncMs, renderMs, cpuMs: performance.now() - start });
+			if (drive) recordProgress(at);
+		}
 	});
 	const handoffs = [];
 	if (drive) {
@@ -175,7 +197,7 @@ async function measure(name) {
 		readback.destroy();
 	}
 	return {
-		timings, ...(drive && { handoffs, ride }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
+		timings, ...(drive && { handoffs, ride, longestHoldMs: Math.round(longestHoldMs) }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
 		vendor: adapter?.vendor, architecture: adapter?.architecture, software: adapter?.isFallbackAdapter,
 		directTriangles, grass, indirectTriangles, oceanCompute: renderer.oceanCompute(), avatars: renderer.avatarStats()[0]
 	};
@@ -195,7 +217,12 @@ try {
 		}, null, { timeout: 60_000 });
 		await page.waitForTimeout(1600);
 		if (name === 'drive') await prepareDrive(page);
-		const { timings, ...scene } = await page.evaluate(measure, name);
+		const net = name === 'drive' && latencyMs
+			? new DevApi({ base: harness.server.httpUrl, name: () => 'Perf', storage: memoryStorage() }) : undefined;
+		if (net) await net.setNetSim({ latencyMs, jitterMs: 0, loss: 0 });
+		const { timings, ...scene } = await page.evaluate(measure, name).finally(async () => {
+			if (net) await net.setNetSim({ latencyMs: 0, jitterMs: 0, loss: 0 });
+		});
 		assert.deepEqual(errors, []);
 		assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
 		assert.equal(scene.zone, zone);
@@ -203,6 +230,7 @@ try {
 			assert.deepEqual(scene.handoffs.map(h => [h.to, h.outcome]),
 				[-59, -58, -57, -58, -59, -60].map(y => ['pit.20.' + y, 'complete']));
 			assert.ok(timings.length > 1 && scene.ride.frames > 0);
+			scene.latencyMs = latencyMs;
 			if (admissionDelay) {
 				const first = scene.handoffs[0];
 				assert.ok(first.welcomeMs >= admissionDelay - 2, 'the actual player admission was not delayed');
