@@ -11,6 +11,11 @@ pub fn smooth(t: f64) -> f64 {
     t * t * (3. - 2. * t)
 }
 
+/// The same direction, at most half a turn to either side.
+pub fn within_a_turn(angle: f64) -> f64 {
+    angle.sin().atan2(angle.cos())
+}
+
 #[derive(Default)]
 pub struct Motion {
     pub heading: f64,
@@ -51,8 +56,7 @@ impl Motion {
         } else {
             s.face
         };
-        let delta = target - self.heading;
-        let turn = delta.sin().atan2(delta.cos());
+        let turn = within_a_turn(target - self.heading);
         self.heading += if !s.grounded {
             turn
         } else {
@@ -261,6 +265,17 @@ mod tests {
                 }
                 assert!((motion.phase - (speed / stride).fract()).abs() < 1e-6);
             }
+        }
+    }
+
+    #[test]
+    fn whoever_turns_on_and_on_still_aims_where_they_look() {
+        for turned in -100..=100 {
+            let looks = PI / 2. + 0.21 * f64::from(turned);
+            let aim = within_a_turn(looks);
+            // `PitInput::yaw` holds up to 3.2.
+            assert!(aim.abs() <= PI, "{looks} is sent as {aim}");
+            assert!((aim.cos() - looks.cos()).hypot(aim.sin() - looks.sin()) < 1e-9);
         }
     }
 

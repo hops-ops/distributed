@@ -72,6 +72,7 @@ mod water;
 mod wildfire;
 mod wood;
 use crate::habitat;
+use crate::locomotion::within_a_turn;
 use crate::room_window::{RoomWindow, StreamBudget};
 use crate::step::step_components;
 use crate::terrain_mesh::visible_terrain;
@@ -4118,7 +4119,9 @@ impl Inner {
 
     fn look(&mut self, dx: f64, dy: f64) {
         if self.first_person {
-            self.look_yaw -= dx * 0.0025;
+            // An input holds no more than half a turn: past that, shots would
+            // leave in another direction than one looks.
+            self.look_yaw = within_a_turn(self.look_yaw - dx * 0.0025);
             self.look_pitch = (self.look_pitch - dy * 0.0025).clamp(-1.3, 1.3);
         } else {
             self.orbit_yaw -= dx * 0.005;
