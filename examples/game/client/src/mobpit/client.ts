@@ -106,7 +106,7 @@ export function pitHandoffFrame(fields: EntityFields, from: string, to: string, 
 	const { x, y } = fields as { x?: unknown; y?: unknown };
 	if (a === undefined || b === undefined || typeof x !== 'number' || typeof y !== 'number') return undefined;
 	const maps = Math.round((a[0] - b[0]) / pit.PIT_WORLD.layer) * pit.PIT_WORLD.layer;
-	const next = { ...fields, x: x + (a[0] - b[0] - maps) * ROOM_SIZE, y: y + (a[1] - b[1]) * ROOM_SIZE };
+	const next = { ...fields, ...(fields.roadPreview ? { roadPreview: 0 } : {}), x: x + (a[0] - b[0] - maps) * ROOM_SIZE, y: y + (a[1] - b[1]) * ROOM_SIZE };
 	return maps === 0 || typeof fields.z !== 'number' ? next : { ...next, z: fields.z + rise };
 }
 

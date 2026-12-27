@@ -188,12 +188,19 @@ impl PitRenderer {
         seed: u32,
         x: i32,
         y: i32,
+        previous: i8,
     ) -> Result<Vec<f64>, JsValue> {
-        let mut inner = self.inner.borrow_mut();
+        let inner = &mut *self.inner.borrow_mut();
         let context = PitRoomContext { seed, x, y };
-        crate::step::step_with_neighbour(state, input, context, |target| inner.road_ahead(target))
-            .map(|next| next.to_vec())
-            .map_err(|err| JsValue::from_str(&err.to_string()))
+        crate::step::step_with_neighbour(state, input, context, previous, move |target| {
+            inner.road_ahead(target)
+        })
+        .map(|(next, preview)| {
+            let mut words = next.to_vec();
+            words.push(f64::from(preview));
+            words
+        })
+        .map_err(|err| JsValue::from_str(&err.to_string()))
     }
 
     /// Open a WebGPU device on `canvas` and an empty scene. Fails when the
@@ -2477,8 +2484,7 @@ impl Inner {
         Ok(())
     }
 
-    /// Show how the walls of some rooms are now. Returns what the hero
-    /// collides with, where that changed.
+    /// Read the watched room's collisions without evicting the authority's.
     fn road_ahead(&mut self, target: PitRoomContext) -> Option<&game_sim::mobpit::RoomMovement> {
         let key = (target.x, target.y);
         let room = self.rooms.get(&key).filter(|r| r.context == target)?;
@@ -2496,6 +2502,8 @@ impl Inner {
         Some(road)
     }
 
+    /// Show how the walls of some rooms are now. Returns what the hero
+    /// collides with, where that changed.
     fn observe_pieces(
         &mut self,
         news: Vec<ruin::News>,

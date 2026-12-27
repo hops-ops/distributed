@@ -12,10 +12,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { PIT_WORLD } from '../src/generated/mobpit/index.ts';
-import { createMobPitClient, MobPitApi, wakePoint } from '../src/mobpit/client.ts';
+import { createMobPitClient, MobPitApi, pitHandoffFrame, wakePoint } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { eventually, memoryStorage, sleep, until } from './helpers/demo-server.mjs';
 import { startPit, walkTo } from './helpers/mobpit.mjs';
+
+test('a ticket rebases the predicted drive exactly once and releases the watched block', () => {
+	const pose = { x: 1.5, y: 27.25, drive: 121, roadPreview: 2 };
+	assert.deepEqual(pitHandoffFrame(pose, 'pit.20.-60', 'pit.20.-59'),
+		{ x: 1.5, y: -12.75, drive: 121, roadPreview: 0 });
+	assert.equal(pose.roadPreview, 2);
+});
 
 test('a ride wakes ahead of its velocity only as far as the first boundary', () => {
 	for (const [drive, x, y, vx, vy, expected] of [
