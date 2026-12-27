@@ -1,0 +1,32 @@
+// Noise for all that is built of pieces.
+
+// Three noises for the price of one, with lumps of that size (m). Its lattice
+// stands aslant, so that no lump lines up with the sides of a piece.
+const ASLANT=mat3x3<f32>(.36,.48,-.80,-.80,.60,0.,.48,.64,.60);
+fn grains(q:vec3<f32>,size:f32)->vec3<f32>{
+    let p=ASLANT*q/size;
+    let i=floor(p); let f=fract(p); let h=f*f*(3.-2.*f);
+    let at=vec2(0.,1.);
+    let low=mix(mix(roll(i),roll(i+at.yxx),h.x),mix(roll(i+at.xxy),roll(i+at.yxy),h.x),h.z);
+    let high=mix(mix(roll(i+at.xyx),roll(i+at.yyx),h.x),mix(roll(i+at.xyy),roll(i+at.yyy),h.x),h.z);
+    return mix(low,high,h.y);
+}
+fn roll(i:vec3<f32>)->vec3<f32>{
+    var a=fract(i*vec3(.1031,.1030,.0973)+vec3(.31,.17,.71));
+    a+=dot(a,a.yxz+33.33);
+    return fract((a.xxy+a.yxx)*a.zyx);
+}
+// Points strewn about, one to each cube of that size: how far the closest one
+// is (m), and three numbers of its own.
+fn strewn(q:vec3<f32>,size:f32)->vec4<f32>{
+    let p=ASLANT*q/size;
+    let base=floor(p-.5);
+    var near=vec4(9.);
+    for(var k=0;k<8;k++){
+        let i=base+vec3(f32(k&1),f32((k>>1)&1),f32(k>>2));
+        let r=roll(i);
+        let far=length(p-i-.2-.6*r);
+        if far<near.x {near=vec4(far,r);}
+    }
+    return near*vec4(size,1.,1.,1.);
+}
