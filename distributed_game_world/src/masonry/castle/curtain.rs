@@ -4,14 +4,14 @@ use super::*;
 
 /// How far the inner end of the outer face and the outer end of the inner one
 /// lie in.
-const CORE: Span = [2650, 3150];
+const CORE: Span = [2660, 3150];
 /// Shortest and longest stone of a face, and of those that go through.
 const FACE: Span = [650, 1200];
 const THROUGH: Span = [600, 950];
-/// Courses that go through, of those between plinth and walk.
-const TIES: [usize; 2] = [3, 6];
+/// The course that goes through, of those between plinth and walk.
+const TIE: usize = 3;
 /// Half of an arrow loop outside, and of the niche behind it.
-const LOOP: i16 = 65;
+const LOOP: i16 = 55;
 const NICHE: i16 = 400;
 /// Half of the flat face of a tower that a wall ends at. The jambs of a door
 /// above it stand on a part of it.
@@ -226,7 +226,7 @@ impl Works {
             let deep = [-back, -front];
             let stone = [from, from + step];
             let seat = self.arc(&hub, stone, radii, deep, 0.);
-            self.put(seat);
+            self.put(seat.paint(CARVED));
         }
     }
 
@@ -267,14 +267,14 @@ impl Works {
                 w.block(run.side, s, STONE)
             });
         }
-        let rows = courses([GRASS, PLINTH], 480);
-        let wide = |z: i16| back - front + 2 * batter(z);
-        for up in rows {
-            let [foot, top] = up.map(wide);
-            let out = (foot - (back - front)) / 2;
-            let deep = [front - out, back + out];
+        let plinth = courses([GRASS, PLINTH], 480).into_iter();
+        let plinth = plinth.map(|up| (up, up.map(batter), 0));
+        let band = ([PLINTH, PLINTH + BAND], [JUT, 20], CARVED);
+        for (up, out, paint) in plinth.chain([band]) {
+            let wide = out.map(|v| back - front + 2 * v);
+            let deep = [front - out[0], back + out[0]];
             self.course(run, [deep, up], [800, 1300], &[], &mut below, |w, s| {
-                w.sloped(narrows, s, [foot, top])
+                w.sloped(narrows, s, wide).paint(paint)
             });
         }
 
@@ -286,7 +286,6 @@ impl Works {
         let mut taken: Vec<Span> = Vec::new();
         let mut from = 0;
         for (row, &up) in body.iter().enumerate() {
-            let tie = TIES.contains(&row);
             // Around a gate the stones go all the way through, a long one above
             // a short one.
             let mut holes = Vec::new();
@@ -297,20 +296,18 @@ impl Works {
                 let long = if row % 2 == 0 { 650 } else { 1000 };
                 for along in [[a - long, a], [b, b + long]] {
                     let seat = self.block(run.side, [along, WALL, up], STONE);
-                    self.lay(run, seat, along, up);
+                    self.lay(run, seat.paint(CARVED), along, up);
                 }
                 holes.push([a - long, b + long]);
                 taken.push([a - 1000, b + 1000]);
             }
-            if tie {
+            if row == TIE {
                 // Over a loop one stone reaches from side to side.
-                if row == TIES[0] {
-                    for &at in loops {
-                        let along = [at - NICHE - 250, at + NICHE + 250];
-                        let seat = self.block(run.side, [along, WALL, up], STONE);
-                        self.lay(run, seat, along, up);
-                        holes.push(along);
-                    }
+                for &at in loops {
+                    let along = [at - NICHE - 250, at + NICHE + 250];
+                    let seat = self.block(run.side, [along, WALL, up], STONE);
+                    self.lay(run, seat.paint(CARVED), along, up);
+                    holes.push(along);
                 }
                 let mut below = ends.concat();
                 self.course(run, [WALL, up], THROUGH, &holes, &mut below, |w, s| {
@@ -321,29 +318,31 @@ impl Works {
                 from = row + 1;
                 continue;
             }
+            let jamb = if row % 2 == 0 { 600 } else { 380 };
             for (face, deep) in faces.into_iter().enumerate() {
                 let mut holes = holes.clone();
-                if row < TIES[0] {
-                    let half = if face == 0 { LOOP } else { NICHE + 700 };
+                if row < TIE {
+                    let half = [LOOP + jamb, NICHE + 700][face];
                     holes.extend(loops.iter().map(|at| [at - half, at + half]));
                 }
                 self.course(run, [deep, up], FACE, &holes, &mut ends[face], |w, s| {
                     w.block(run.side, s, STONE)
                 });
             }
-            if row < TIES[0] {
+            if row < TIE {
                 // The sides of the niches hide the rubble.
                 for &at in loops {
-                    for along in [
-                        [at - NICHE - 700, at - NICHE],
-                        [at + NICHE, at + NICHE + 700],
-                    ] {
-                        let deep = [CORE[0], back];
-                        let seat = self.block(run.side, [along, deep, up], STONE);
-                        self.lay(run, seat, along, up);
-                        taken.push(along);
-                        taken.push([at - NICHE, at + NICHE]);
+                    for sign in [-1, 1] {
+                        let mut side = |[a, b]: Span, deep, paint| {
+                            let [a, b] = [at + sign * a, at + sign * b];
+                            let along = [a.min(b), a.max(b)];
+                            let seat = self.block(run.side, [along, deep, up], STONE);
+                            self.lay(run, seat.paint(paint), along, up);
+                        };
+                        side([LOOP, LOOP + jamb], faces[0], CARVED);
+                        side([NICHE, NICHE + 700], [CORE[0], back], 0);
                     }
+                    taken.push([at - NICHE - 700, at + NICHE + 700]);
                 }
             }
         }
@@ -362,8 +361,12 @@ impl Works {
         self.battlement(&parapet, PARAPET, WALK, narrows, below);
     }
 
-    /// What fills a wall between two courses that go through it.
+    /// What fills a wall between two courses that go through it. Few large pieces
+    /// do for what nobody sees.
     fn rubble(&mut self, run: &Run, up: Span, taken: &mut Vec<Span>) {
+        if matches!(run.way, Some(Way::Breach)) {
+            taken.push(self.torn(run, up));
+        }
         for part in between(run.ends(up), taken) {
             for along in self.bond(part, [1300, 2000], &[]) {
                 let seat = self.block(run.side, [along, CORE, up], Material::Concrete);
@@ -371,6 +374,58 @@ impl Works {
             }
         }
         taken.clear();
+    }
+
+    /// The core on both sides of a breach: rough stones in mortar, which held
+    /// longer than what faced them. Returns what they fill, with the breach.
+    fn torn(&mut self, run: &Run, up: Span) -> Span {
+        const CELLS: i16 = 70;
+        let ends = run.ends(up);
+        let mut base = side_of(run.side);
+        base.at[2] = f32::from(up[0]) * 1e-3;
+        let frame = self.frame(base);
+        let gone = fallen(up);
+        let snap = |v: i16| v / CELLS * CELLS;
+        let whole = [
+            snap(gone[0] - 1600).max(ends[0]),
+            snap(gone[1] + 1600).min(ends[1]),
+        ];
+        const TALL: i16 = 4;
+        let mut below = Vec::new();
+        for z in (0..=(up[1] - up[0]) / CELLS - TALL).step_by(usize::from(TALL as u16)) {
+            let low = up[0] + z * CELLS;
+            let gone = fallen([low, low + TALL * CELLS]);
+            let left = [whole[0], snap(gone[0] + self.roll(100, 500))];
+            let right = [snap(gone[1] - self.roll(100, 500)), whole[1]];
+            let mut ends = Vec::new();
+            for part in [left, right] {
+                for [a, b] in self.bond(part, [280, 560], &below) {
+                    ends.push(b);
+                    let [a, b] = [a, b].map(|v| v / CELLS);
+                    if b - a < 2 {
+                        continue;
+                    }
+                    let [from, to] = CORE.map(|v| v / CELLS);
+                    let middle = from + self.roll(3, 4);
+                    for deep in [[from, middle], [middle, to]] {
+                        let of = self.fieldstone();
+                        let size = [b - a, deep[1] - deep[0], TALL];
+                        self.put(Seat::rough([a, deep[0], z], size, of).on(frame));
+                    }
+                }
+            }
+            below = ends;
+        }
+        whole
+    }
+
+    /// What lies around everywhere.
+    pub(super) fn fieldstone(&mut self) -> Material {
+        if self.chance() < 0.35 {
+            Material::Granite
+        } else {
+            Material::Sandstone
+        }
     }
 
     /// A parapet that begins at a level, and merlons on it.
@@ -417,7 +472,7 @@ impl Works {
                 let up = [head, head + 210];
                 let over = [deep[0] - 60, deep[1]];
                 let seat = self.sloped(narrows, [along, over, up], [over[1] - over[0], 200]);
-                self.lay(run, seat, along, up);
+                self.lay(run, seat.paint(CARVED), along, up);
             }
         }
     }

@@ -1,7 +1,7 @@
 //! Round towers: rings of big stones, each of which goes through the wall. The
 //! wall walk leads through their upper rooms, and those have floors of oak.
 use super::{
-    curtain::{Round, FLAT},
+    curtain::{Round, FLAT, GAP},
     *,
 };
 
@@ -10,7 +10,7 @@ const REST: i16 = 130;
 /// About how long a stone is outside.
 const ABOUT: f32 = 1050.;
 /// How far the battlements reach out, on corbels.
-pub(super) const OUT: i16 = 150;
+pub(super) const OUT: i16 = 200;
 
 /// Something that is left open in a ring.
 pub(super) struct Gap {
@@ -52,6 +52,7 @@ struct Ring {
     lean: f32,
     /// By how much of a stone it is turned.
     shift: f32,
+    paint: u8,
 }
 
 /// What takes the place of some stones of a ring.
@@ -99,7 +100,8 @@ impl Tower {
         let [low, high] = ring.up;
         let middle = low / 2 + high / 2;
         for wall in self.walls.iter().filter(|w| high <= w.top) {
-            let half = f32::from(wall.half + batter(low));
+            let out = if low == PLINTH { JUT } else { batter(low) };
+            let half = f32::from(wall.half + out);
             let far = Round::new(0, self.radius, wall.half).face();
             let open = wall.open.filter(|_| (WALK..WALK + 1900).contains(&middle));
             let flat = Part::Flat(far, open);
@@ -168,6 +170,16 @@ impl Works {
             radii,
             lean: 0.,
             shift: 0.,
+            paint: 0,
+        };
+        // Carved stones that stand out, and shed the rain.
+        let band = |low: i16, within| {
+            let out = f32::from(radius + JUT);
+            Ring {
+                lean: f32::from(JUT - 20) / out,
+                paint: CARVED,
+                ..plain([low, low + BAND], [within, radius + JUT])
+            }
         };
         let mut rings = Vec::new();
         for up in courses([0, GRASS], 500) {
@@ -184,15 +196,12 @@ impl Works {
                 ..plain(up, [within, foot])
             });
         }
+        rings.push(band(PLINTH, within));
         rings.extend(body().into_iter().map(|up| plain(up, [within, radius])));
         let mut rows = vec![[WALK - SLAB, WALK]];
-        rows.extend(courses([WALK, top - 450], 455));
-        // A string course above the doors.
-        let string = |up: Span| (WALK + 2150..WALK + 2550).contains(&up[0]);
-        rings.extend(rows.into_iter().map(|up| {
-            let out = if string(up) { 60 } else { 0 };
-            plain(up, [above, radius + out])
-        }));
+        rows.extend(courses([WALK, top - 450 - BAND], 455));
+        rings.extend(rows.into_iter().map(|up| plain(up, [above, radius])));
+        rings.push(band(top - 450 - BAND, above));
         for (i, ring) in rings.iter_mut().enumerate() {
             ring.shift = 0.5 * (i % 2) as f32;
             let parts = tower.parts(ring);
@@ -253,8 +262,24 @@ impl Works {
             let on = |p: &&(f32, f32, Part)| (p.0 - toward + PI).rem_euclid(TAU) - PI;
             let part = parts.iter().find(|p| on(p).abs() < 1e-2);
             let Ring {
-                up, radii, lean, ..
+                up,
+                radii,
+                lean,
+                paint,
+                ..
             } = *ring;
+            // What frames an opening is carved as well.
+            let half = 0.5 * (stone[1] - stone[0]);
+            let frames = |p: &(f32, f32, Part)| match p.2 {
+                Part::Open => (on(&p).abs() - p.1 - half).abs() < 1e-2,
+                Part::Lintel | Part::Corbel => on(&p).abs() < 1e-2,
+                Part::Flat(..) => false,
+            };
+            let paint = if parts.iter().any(frames) {
+                CARVED
+            } else {
+                paint
+            };
             let seat = match part.map(|p| &p.2) {
                 Some(Part::Open) => continue,
                 Some(Part::Corbel) => {
@@ -263,7 +288,6 @@ impl Works {
                     self.arc(&hub, stone, [radii[0], out], up, lean)
                 }
                 Some(&Part::Flat(far, open)) => {
-                    let half = 0.5 * (stone[1] - stone[0]);
                     let foot = (f32::from(radii[0]) * half.cos()).round() as i16;
                     let wide = (2. * f32::from(far) * half.tan()).round() as i16;
                     let size = [wide, up[1] - up[0], far - foot];
@@ -286,7 +310,7 @@ impl Works {
                 }
                 Some(Part::Lintel) | None => self.arc(&hub, stone, radii, up, lean),
             };
-            self.put(seat);
+            self.put(seat.paint(paint));
         }
     }
 
@@ -306,7 +330,8 @@ impl Works {
                 out * f32::from(w.half).atan2(f32::from(face)).cos()
             });
             let round = (out * out - f32::from(off).powi(2)).max(0.).sqrt();
-            round.min(flat) as i16 - 10
+            // The wall does not lean on it.
+            round.min(flat) as i16 - GAP
         };
         let [east, north, west, south] = [0., 0.5, 1., 1.5].map(|half| half * PI);
         for off in [-1, 0, 1].map(|i| i * radius * 2 / 5) {
@@ -350,6 +375,7 @@ impl Works {
             radii: [within, radius],
             lean: 0.,
             shift: 0.5,
+            paint: 0,
         };
         let mut parts = tower.parts(&ring);
         let slim = 160. / f32::from(radius);
@@ -379,6 +405,7 @@ impl Works {
                 radii: parapet,
                 lean: 0.,
                 shift: 0.5 * row as f32,
+                paint: 0,
             };
             self.ring(tower, &ring, walls().collect());
         }
@@ -396,7 +423,7 @@ impl Works {
             let mut lay = |stone, radii, up: Span, lean| {
                 if stands(middle, up[1]) {
                     let seat = self.arc(&hub, stone, radii, up, lean);
-                    self.put(seat);
+                    self.put(seat.paint(if lean > 0. { CARVED } else { 0 }));
                 }
             };
             let [low, high]: [Span; 2] = [[sill, sill + 380], [sill + 380, sill + 740]];
