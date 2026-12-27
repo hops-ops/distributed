@@ -70,6 +70,8 @@ pub enum LeafShape {
     Round = 11,
     /// Box and privet: a twig with small leaves in pairs, close together.
     Twig = 12,
+    /// No leaf, but the dark body of a clipped hedge behind them.
+    Body = 13,
 }
 
 /// Double-sided triangle geometry, with world-local metre positions. The
