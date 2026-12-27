@@ -11,6 +11,7 @@ fn comb(q:vec2<f32>)->f32 {
 }
 
 fn has_coat(j:i32)->bool {
+    if j>=14 && j<=17 && u.custom[0].x==5. {return false;}
     return j<4 || j==6 || j==7 || (j>=10 && j<=17) || j==21;
 }
 var<private> fur:f32;
@@ -37,5 +38,19 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // Tips catch light over a darker undercoat. Keep the displacement
     // in metres so it filters away with the comb at distance.
     fibre_height=fur*.00123;
+    if part==5. && distance<4. {
+        // Fine pores break up the wet reflection across the nose leather.
+        let leather=comb(vec2(around*90., lengthwise*45.))*(1.-smoothstep(.006,.023,width));
+        fibre_height=leather*.00017;
+        return vec4(base.rgb*(1.+leather*.36),base.a);
+    }
+    if part==4. && distance<4. {
+        let radial=vec2(around*2.+.19,lengthwise*2.-1.);
+        let iris=atan2(radial.y,radial.x);
+        let spokes=comb(vec2(iris*21.,length(radial)*3.6));
+        let hood=1.-.56*smoothstep(.21,.94,radial.y);
+        let pigment=(1.+spokes*.39*(1.-smoothstep(.011,.049,width)))*hood;
+        return vec4(base.rgb*pigment,base.a);
+    }
     return vec4(base.rgb*max(.39,.96+fur),base.a);
 }

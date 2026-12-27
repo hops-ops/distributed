@@ -25,7 +25,7 @@ impl Breed {
             CAT => {
                 let ginger = mix(rgb(0xe67a23), rgb(0xf3ae58), ease(0.73, 0.61, y));
                 // The tabby M narrows towards the eyes and forks at the brow.
-                let arc = 0.665 + z * 0.55 - 1.83 * (z - 0.042).abs();
+                let arc = 0.672 + z * 0.55 - 1.53 * (z - 0.042).abs();
                 let bar = ease(0.024, 0.004, (y - arc).abs()) * ease(0.444, 0.488, x);
                 let stripe =
                     ease(0.19, 0.8, (z * 161. + x * 17. - y * 15.).sin()) * ease(0.65, 0.716, y);
@@ -143,7 +143,7 @@ impl Animal {
     fn eye(&mut self, side: f32, skull: &[[f32; 4]]) {
         let breed = self.breed;
         let (x, y, half_width, height, iris) = match breed.0 {
-            DOG => (0.494, 0.754, 0.02, 0.0148, 0x9b521e),
+            DOG => (0.495, 0.754, 0.0205, 0.0159, 0x81411b),
             CAT => (0.508, 0.621, 0.021, 0.019, 0x9abd61),
             _ => (0.502, 0.842, 0.023, 0.0128, 0xc89843),
         };
@@ -168,17 +168,18 @@ impl Animal {
         };
         let dark = rgb(0x0e0c0d);
         let color = rgb(iris);
-        self.patch(EYE, [19, 26], |t, u| {
+        self.patch(EYE, [24, 32], |t, u| {
             let (a, b) = (u * 2. - 1., t * 2. - 1.);
             let p = surface(a, b);
-            let x =
-                (a + if cat { 0.162 } else { 0.075 }) * if breed.0 == GOAT { 1.59 } else { 1.29 };
+            // Both eyes favour the front, including on a head turn.
+            let ahead = if breed.0 == GOAT { 0.08 } else { 0.223 };
+            let x = (a + ahead) * if breed.0 == GOAT { 1.59 } else { 1.22 };
             let y = b * arch(a);
             let radius = x.hypot(y);
             let (pw, ph) = match breed.0 {
-                CAT => (0.29, 0.92),
+                CAT => (0.34, 0.92),
                 GOAT => (1.07, 0.205),
-                _ => (0.57, 0.76),
+                _ => (0.68, 0.77),
             };
             let pupil = ease(1., 0.84, (x / pw).hypot(y / ph));
             let ring = ease(1.08, 0.89, radius) * ease(1., 0.78, b.abs());
@@ -246,18 +247,18 @@ impl Animal {
         if self.detail {
             for i in 0..110 {
                 let k = i as f32;
-                let t = 0.18 + 0.53 * (k * 0.618).fract();
+                let t = 0.12 + 0.72 * (k * 0.61803).fract();
                 let edge = if i % 2 == 0 { 1. } else { -1. };
-                let u = edge * (0.128 + 0.058 * (2.399 * k).sin());
+                let u = edge * (0.138 + 0.046 * (2.139 * k).sin());
                 let (p, _) = pinna(t, u);
                 let ink = mix(rgb(rim), rgb(outer), 0.33 + 0.28 * (k * 2.14).sin());
                 self.patch(EAR, [1, 1], |along, d| {
                     let rise = along * (0.016 + 0.01 * (2.57 * k).sin());
                     (
                         [
-                            p[0] + 0.012 * along,
+                            p[0] + 0.009 * along,
                             p[1] + rise + (d - 0.5) * 0.003 * (1. - along),
-                            p[2] - edge * 0.02 * along,
+                            p[2] - edge * (0.017 + 0.008 * (1.19 * k).sin()) * along,
                         ],
                         ink,
                     )
@@ -300,25 +301,52 @@ impl Animal {
         });
     }
 
+    // The nose leather widens at the top, with an inset pair of nares.
+    // Model the slit and the rim in the surface so both the shadow and
+    // the sky reflection follow the recess from a grazing angle.
+    fn nose(&mut self) {
+        let (center, radius, pigment) = match self.breed.0 {
+            DOG => ([0.64, 0.703, 0.], [0.032, 0.031, 0.044], 0x292427),
+            CAT => ([0.559, 0.587, 0.], [0.015, 0.0135, 0.023], 0xc27a70),
+            _ => ([0.645, 0.707, 0.], [0.019, 0.024, 0.051], 0x4b3832),
+        };
+        let cat = self.breed.0 == CAT;
+        let goat = self.breed.0 == GOAT;
+        let ink = rgb(pigment);
+        let inside = rgb(if cat { 0x411c1f } else { 0x080609 });
+        let steps = if self.detail { [32, 64] } else { [19, 40] };
+        self.patch(NOSE, steps, |t, u| {
+            let (s, c) = ((u - 0.5) * TAU).sin_cos();
+            let (height, breadth) = (PI * (t - 0.5)).sin_cos();
+            let cheek = breadth.max(0.).powf(if cat { 0.65 } else { 0.86 });
+            let z = s * cheek * (0.89 + if cat { 0.43 * height } else { 0.2 * height });
+            let outer = z.abs();
+            let y = height + 0.125 * s * s * cheek;
+            let h = y - 0.075 - 0.37 * (outer - 0.52);
+            let q = (outer - 0.53) / if goat { 0.154 } else { 0.205 };
+            let d = q.hypot((h + 0.10 * q * q) / if goat { 0.35 } else { 0.263 });
+            let slit = ease(0.49, 0.76, outer)
+                * ease(0.13, 0.029, (h + 0.19 + (outer - 0.67) * 0.85).abs());
+            let rim = ease(0.39, 0.05, (d - 1.18).abs());
+            let cleft = ease(0.077, 0.013, outer) * ease(0.49, -0.55, y);
+            let dark = ease(1.17, 0.72, d).max(slit).max(cleft * 0.56) * ease(0., 0.46, c);
+            let x = c * cheek + 0.104 * y + 0.091 * rim - 0.235 * dark;
+            let lift = 0.64 + 0.46 * ease(-0.7, 0.8, y) + 0.15 * rim;
+            let p = [
+                center[0] + radius[0] * x,
+                center[1] + radius[1] * y,
+                radius[2] * z,
+            ];
+            (p, mix(tint(ink, lift), inside, dark))
+        });
+    }
+
     fn muzzle(&mut self) {
         let breed = self.breed;
         let dog = breed.0 == DOG;
         let cat = breed.0 == CAT;
-        let (nose, radius, tip) = match breed.0 {
-            DOG => ([0.64, 0.703, 0.], [0.031, 0.029, 0.044], 0x201d20),
-            CAT => ([0.559, 0.587, 0.], [0.014, 0.014, 0.023], 0xbb6d60),
-            _ => ([0.645, 0.707, 0.], [0.019, 0.024, 0.051], 0x4b3832),
-        };
-        self.oval(NOSE, nose, radius, tip);
+        self.nose();
         for side in [-1., 1.] {
-            let [x, y, _] = nose;
-            self.angled(
-                NOSE,
-                [x + radius[0] * 0.716, y + 0.002, side * radius[2] * 0.58],
-                [radius[0] * 0.38, radius[1] * 0.33, radius[2] * 0.25],
-                [side * 0.67, 0.16],
-                0x0e0c0d,
-            );
             if dog {
                 self.angled(
                     HEAD,
@@ -424,7 +452,7 @@ impl Animal {
             self.oval(JAW, [0.593, 0.652, 0.], [0.057, 0.027, 0.051], 0xb39373);
             for i in 0..11 {
                 let a = i as f32 * 2.4;
-                let x = 0.569 + 0.014 * a.cos();
+                let x = 0.569 + 0.019 * a.cos();
                 let z = 0.026 * a.sin();
                 let len = 0.159 + 0.024 * (a * 1.7).sin();
                 self.sweep(

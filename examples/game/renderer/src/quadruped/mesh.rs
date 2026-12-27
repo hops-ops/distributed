@@ -77,6 +77,32 @@ pub(super) fn section(keys: &[[f32; 4]], x: f32) -> [f32; 4] {
     spline(keys, (lo + hi) * 0.5)
 }
 
+/// Sample a swept surface and its radial offset in the local cross section.
+/// A tail's outer hairs and its skin need the same tangent frame.
+pub(super) fn sweep_point(
+    keys: &[[f32; 4]],
+    flat: f32,
+    t: f32,
+    u: f32,
+    gain: f32,
+    lift: f32,
+) -> Point {
+    let [x, y, z, r] = spline(keys, t);
+    let a = spline(keys, (t - 0.002).max(0.));
+    let b = spline(keys, (t + 0.002).min(1.));
+    let [dx, dy, dz] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let mag = dx.hypot(dy).hypot(dz).max(1e-8);
+    let h = dx.hypot(dy).max(1e-8);
+    let (s, c) = (u * TAU).sin_cos();
+    let r = (r * gain + lift).max(0.00003);
+    let w = r * flat * s;
+    [
+        x - dy * r * c / h - dx * dz * w / (mag * h),
+        y + dx * r * c / h - dy * dz * w / (mag * h),
+        z + h * w / mag,
+    ]
+}
+
 impl Animal {
     pub fn build(breed: Breed, detail: bool) -> Self {
         let mut mesh = Self {
@@ -214,21 +240,8 @@ impl Animal {
         mut coat: impl FnMut(f32, f32) -> (Color, f32),
     ) {
         self.patch(joint, grid, |t, u| {
-            let [x, y, z, r] = spline(keys, t);
-            let a = spline(keys, (t - 0.002).max(0.));
-            let b = spline(keys, (t + 0.002).min(1.));
-            let [dx, dy, dz] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let mag = dx.hypot(dy).hypot(dz).max(1e-8);
-            let h = dx.hypot(dy).max(1e-8);
-            let (s, c) = (u * TAU).sin_cos();
             let (ink, gain) = coat(t, u);
-            let r = r.max(0.00003) * gain;
-            let w = r * flat * s;
-            let p = [
-                x - dy * r * c / h - dx * dz * w / (mag * h),
-                y + dx * r * c / h - dy * dz * w / (mag * h),
-                z + h * w / mag,
-            ];
+            let p = sweep_point(keys, flat, t, u, gain, 0.);
             let color = if (PAW..PAW + 4).contains(&joint) {
                 tint(ink, 0.24 + 0.59 * ease(0., 0.058, p[1]))
             } else {

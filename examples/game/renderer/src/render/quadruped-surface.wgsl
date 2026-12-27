@@ -25,7 +25,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let metal=part==9 || part==19;
     let coat=has_coat(part);
     let sheen=select(select(.80,.49,part==18),.35,metal);
-    m.roughness=select(sheen,.17,eye || part==5);
+    let hoof=info.x==5. && part>=14 && part<=17;
+    m.roughness=select(select(sheen,.42,hoof),.17,eye || part==5);
     m.metalness=select(0.,.72,metal);
     m.emissive=color*select(.017,.22,eye);
     if coat {
