@@ -203,7 +203,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Less of it stays on wood and iron.
     let kind=code%32;
     let hold=select(.55,.25,dressed && (kind==2||kind==8||kind==9||kind==16));
-    let dust=hold*fell*smoothstep(-.15,.15,spot);
+    let dust=hold*fell*smoothstep(-.3,.3,spot);
     let earth=.80*fell*smoothstep(.77,1.1,max(low,under)+.6*spot);
     color=mix(color,vec3(.400,.360,.300),dust);
     color=mix(color,vec3(.150,.110,.075)*(.6+.8*grit),earth);
