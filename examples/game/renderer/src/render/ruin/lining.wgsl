@@ -10,7 +10,7 @@ fn lining(c:Cut,kind:i32)->Finish{
     if c.paint>0 && c.inside>.5 {
         // Paint from a roller: it stands in small round lumps.
         let nap=detail(c,q,.0046);
-        look.color=select(vec3(.375,.440,.325),vec3(.770,.735,.650),c.paint==1);
+        look.color=select(vec3(.375,.440,.325),vec3(.770,.735,.650),c.paint!=2);
         look.color*=.975+.05*slow.x+.035*(nap.x-.5);
         // Shoes, chairs and hands.
         if c.high<1.4 {
@@ -23,7 +23,9 @@ fn lining(c:Cut,kind:i32)->Finish{
         fuzz=detail(c,q,.0019);
         look=Finish(vec3(.770,.735,.650)*(.97+.05*slow.x+.03*(fuzz.x-.5)),.00005*fuzz.y,vec3(0.),.90,0.);
     }
-    if c.paint>0 && c.inside<=.5 {
+    if c.paint==3 && c.inside<=.5 {
+        look=laths(c);
+    } else if c.paint>0 && c.inside<=.5 {
         // The paper on its back is made of old ones.
         look.color=vec3(.420,.360,.280)*(.94+.12*fuzz.x+.08*(slow.y-.5));
     } else if c.paint==0 && c.face==2 {
@@ -44,7 +46,7 @@ fn lining(c:Cut,kind:i32)->Finish{
         look.relief+=(.0006*filler+.00012*filler*drawn.z)*fine(c,.012);
         look.rough=mix(.90,.82,filler);
     }
-    if c.face<2 {
+    if c.face<2 && c.paint!=3 {
         // The paper is folded over its long sides, and the short ones are cut.
         look.color=mix(look.color,vec3(.700,.695,.680)*(.86+.24*fuzz.x),select(.25,.95,c.face==0));
     }
@@ -55,10 +57,35 @@ fn lining(c:Cut,kind:i32)->Finish{
     var gypsum=vec3(.690,.685,.670)*(.82+.30*chalk.x);
     gypsum*=1.-.35*smoothstep(.62,.80,chalk.y);
     look.color=mix(look.color,gypsum,smoothstep(.30,.62,c.fresh));
-    look.color=mix(look.color,vec3(.470,.400,.310)*(.80+.40*fuzz.z),.75*torn);
+    look.color=mix(look.color,vec3(.470,.400,.310)*(.80+.40*fuzz.z),select(.75,0.,c.paint==3)*torn);
     look.relief+=c.fresh*(.0075*chalk.x+.0012*fuzz.x)*fine(c,.012);
     look.rough=mix(look.rough,.97,c.fresh);
     return look;
+}
+// Plaster in an old house was pressed between laths, thin strips of split wood
+// that are nailed on level, and curls over them on their back.
+fn laths(c:Cut)->Finish{
+    const PITCH:f32=.046;
+    let along=dot(c.own,1.-c.rise);
+    let row=floor(c.level/PITCH);
+    let r=roll(vec3(row,floor((along+.37*row)/1.2),floor(c.tone*97.)));
+    let sway=grains(vec3(along,row,c.tone*7.),.21).x-.5;
+    let up=(fract(c.level/PITCH)-.5)*PITCH+.004*sway;
+    let grain=grains(vec3(along*.05,up,r.y),.0030);
+    var wood=mix(vec3(.265,.180,.105),vec3(.430,.320,.200),.7*r.x+.3*sway)*(.66+.60*grain.x);
+    wood*=1.-.45*smoothstep(.66,.80,grain.y);
+    let lump=grains(vec3(along,c.level*1.4,c.tone*13.),.030);
+    let crumb=detail(c,c.own,.0052);
+    // How far it is from the rim of the plaster, which came through more here and
+    // less there.
+    let rim=.0190-abs(up)-.0150*smoothstep(.30,.78,lump.x)+.0030*(crumb.x-.5);
+    let bare=smoothstep(-.0008,.0008,rim);
+    var lime=vec3(.560,.525,.455)*(.62+.42*lump.x+.24*crumb.y);
+    // Where little came through one looks into the gap.
+    lime*=mix(.22,1.,smoothstep(.16,.42,lump.x));
+    wood*=1.-.55*(1.-smoothstep(0.,.0055,rim));
+    let bulge=.0080*sqrt(clamp(lump.x-.14,0.,1.))+.0009*crumb.x;
+    return Finish(mix(lime,wood,bare),mix(bulge-.002,.0012*grain.x+.0010*r.z,bare)*fine(c,.02),vec3(0.),.95,0.);
 }
 // Threads of glass that were blown on a belt in layers, and hold air. They lie in
 // long soft waves. Light goes far into it, so it has no hard shadows.

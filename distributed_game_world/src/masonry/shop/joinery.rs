@@ -5,8 +5,8 @@ use super::works::{leans, Face, Sash, Span, Works};
 use super::{
     cuts, joist_at, Concrete, Form, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard,
     Tile, ARCH, BACK, BASE, BEAM, BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOIST, JOISTS,
-    LINEN, LINTEL, LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RED, RISE, SHEETS, SILL, STEPS,
-    THICK, UPPER, WELL, WHITE,
+    LATHED, LINEN, LINTEL, LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RED, RISE, SHEETS, SILL,
+    STEPS, THICK, UPPER, WELL, WHITE,
 };
 use crate::masonry::{material::LIT, Frame, DRUM};
 
@@ -464,7 +464,7 @@ impl Works {
                 [wall - 32, y[0] + 2, JOISTS + 2],
                 [wall - 20, y[1], UPPER + 150],
             ];
-            self.put(sheet, Plasterboard).paint = WHITE;
+            self.put(sheet, Plasterboard).paint = LATHED;
         }
         // Strings and rail lie along the line through the noses. A leaning piece is
         // felt every few centimetres only: where the rail begins, most of its

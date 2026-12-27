@@ -115,6 +115,8 @@ const BLUE: u8 = 3;
 const OILED: u8 = 4;
 /// Colour of cloth.
 const LINEN: u8 = 2;
+/// White plaster on laths.
+const LATHED: u8 = 3;
 
 pub fn shop(key: u32, on: Frame) -> Plan {
     // It begins at the corner of the walls, behind the pavement.
@@ -492,7 +494,7 @@ impl Works {
     /// middle. All along the wall it would carry it where it settles.
     fn plaster(&mut self) {
         for on in WALLS {
-            let mut row = |deep: Span, up: Span, long: i16, what: Material| {
+            let mut row = |deep: Span, up: Span, what: Material, paint: u8| {
                 let hidden = deep[1] == SHEETS[0];
                 // In a corner it ends at what lines the other wall.
                 let end = THICK + deep[1] * (on.turn % 2) as i16;
@@ -501,12 +503,12 @@ impl Works {
                 // Timbers in the wall stay bare.
                 for [a, b] in self.gaps(on, reach, [THICK - 4, deep[1]], up) {
                     // It touches none of them, and so it carries nothing.
-                    for ends in cuts([a + 2, b - 2], long, 0).windows(2) {
+                    for ends in cuts([a + 2, b - 2], 1200, 0).windows(2) {
                         // What is hidden holds the middle only: a long one
                         // would bend with the wall.
                         let bare = if hidden { (ends[1] - ends[0]) / 4 } else { 0 };
                         let along = [ends[0] + bare, ends[1] - bare];
-                        self.lay(on.space(along, deep, up), what).paint = WHITE;
+                        self.lay(on.space(along, deep, up), what).paint = paint;
                     }
                 }
             };
@@ -520,11 +522,11 @@ impl Works {
                 [HEAD + LINTEL, TOP],
             ] {
                 let middle = (from + to) / 2;
-                row([0, SHEETS[0]], [middle - 40, middle + 40], 1200, Pine);
-                row(SHEETS, [from + 2, to - 2], 1200, Plasterboard);
+                row([0, SHEETS[0]], [middle - 40, middle + 40], Pine, WHITE);
+                row(SHEETS, [from + 2, to - 2], Plasterboard, LATHED);
             }
             for floor in [FLOOR, UPPER] {
-                row([0, PLASTER], [floor + 4, floor + 150], 1200, Pine);
+                row([0, PLASTER], [floor + 4, floor + 150], Pine, WHITE);
             }
         }
     }
