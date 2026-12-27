@@ -453,6 +453,12 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		// Either way the doorway handoff rewrites the capsule into the next
 		// room's frame.
 		prediction: {
+			// Replaying more than the host can hold adds load to the slowest
+			// crossings. Prefer to keep a tap or pedal change over a repeated
+			// steering frame, even when the camera is rotating.
+			maxPending: pit.PIT_RULES.inputCapacity,
+			canCoalesceHandoffInputs: (a, b) =>
+				!a.shot && !b.shot && a.buttons === b.buttons && a.mx === b.mx && a.my === b.my,
 			handoffFrame: (fields, from, to) => {
 				const at = parseRoom(from);
 				const seed = hello.get()?.seed ?? pit.PIT_WORLD.defaultSeed;

@@ -46,7 +46,7 @@ impl CelldZone for MobPit {
             max_players,
             // A doorway into a sleeping room waits for it to wake while the
             // client keeps predicting: keep up to 3 s of its inputs.
-            input_capacity: 90,
+            input_capacity: usize::from(crate::zone::INPUT_CAPACITY),
             // A live content update keeps old clients playing where they
             // are; they reload when they walk into the entrance.
             stale_policy: distributed_game::StalePolicy::SafeRoom { roam: false },

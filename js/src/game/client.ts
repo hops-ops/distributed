@@ -98,6 +98,13 @@ export type GamePredictionOptions<TInput> = PredictorOptions<TInput> &
 		 */
 		handoffPose?: 'drawn' | 'predicted' | 'interpolated';
 		/**
+		 * An explicit maxPending also bounds the unacknowledged commands
+		 * carried to a new authority. When full, prefer to discard the
+		 * first redundant frame of held input, keeping individual actions.
+		 * Falls back to dropping the oldest, as the host input queue does.
+		 */
+		canCoalesceHandoffInputs?: (older: TInput, newer: TInput) => boolean;
+		/**
 		 * Draw each predicted step as motion over its input interval
 		 * (fixed-timestep interpolation; default true). The controlled
 		 * entity is then drawn up to one input interval behind its
@@ -444,7 +451,16 @@ export class GameClient<TInput = unknown> {
 				carry.pose = { ...carry.pose, fields };
 			}
 			if (!connection.canSendInput()) {
-				carry.unsent.push({ input, dtMs: dt });
+				const queue = carry.unsent;
+				queue.push({ input, dtMs: dt });
+				const limit = prediction.maxPending;
+				if (limit !== undefined && queue.length > limit) {
+					const redundant = prediction.canCoalesceHandoffInputs;
+					const index = redundant
+						? queue.findIndex(({ input }, i) => i + 1 < queue.length && redundant(input, queue[i + 1]!.input))
+						: 0;
+					queue.splice(Math.max(0, index), 1);
+				}
 				return undefined;
 			}
 		}

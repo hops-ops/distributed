@@ -629,6 +629,28 @@ test('a predicted handoff carries the simulation endpoint and respects the displ
 	assert.deepEqual(client.render().map((e) => e.key), ['z1:1']);
 });
 
+test('the handoff replay budget includes pending source inputs and keeps the latest control', async t => {
+	for (const [priority, expected] of [[false, [2, 2, 3]], [true, [1, 2, 3]]]) {
+		const { client, zone, scheduler, transfer, inputs, metrics } = crossingHarness(t, {
+			maxPending: 3,
+			canCoalesceHandoffInputs: priority ? (a, b) => a === b : undefined
+		});
+		await client.connect('z1');
+		zone('z1').send(delta({ creates: [avatar(1, 9)] }));
+		client.sendInput(1);
+		client.sendInput(2);
+		transfer('z1', 'z2', 0);
+		await scheduler.advance(10);
+		client.sendInput(2);
+		client.sendInput(2);
+		client.sendInput(3);
+		zone('z2').send(welcome({ zoneId: 'z2' }));
+		assert.deepEqual(inputs('z2'), expected.map((dx, i) => [i + 1, dx]));
+		zone('z2').send(delta({ ackSeq: 3, creates: [avatar(1, 5)] }));
+		assert.equal(metrics[0].replayedInputs, 3);
+	}
+});
+
 function expectCrossingX(client, drawn, predicted) {
 	const entities = client.render().filter((e) => e.predicted);
 	assert.equal(entities.length, 1);

@@ -1080,6 +1080,8 @@ const SWING_FRAMES: u8 = 6;
 pub const PLAYER_HP: i32 = 100;
 /// Inputs a player may bank (one per tick).
 const MAX_CREDITS: u32 = 4;
+/// Three seconds of input at 30 Hz, shared by the room and the predictor.
+pub(crate) const INPUT_CAPACITY: u8 = 90;
 /// Bound the work for one player after a stall or a slow doorway transfer.
 const MAX_INPUTS_PER_ADVANCE: u32 = 8;
 /// Interest radius (m): mobs and players farther away are not replicated
@@ -1244,6 +1246,8 @@ pub struct MobTier {
 /// Mob Pit rules the client draws with (generated `PIT_RULES`).
 #[derive(Debug, Clone, PartialEq, GameRecord)]
 pub struct PitRules {
+    /// Number of unacknowledged inputs that fit in a room.
+    pub input_capacity: u8,
     /// Every tier.
     pub tiers: Vec<MobTier>,
     /// `state` names by value.
@@ -1332,6 +1336,7 @@ pub fn arena_rules() -> ArenaRules {
 /// The `PIT_RULES` constant.
 pub fn pit_rules() -> PitRules {
     PitRules {
+        input_capacity: INPUT_CAPACITY,
         tiers: TIERS
             .iter()
             .map(|&tier| {
