@@ -600,8 +600,10 @@ mod tests {
                 let hits = [LAYER_PIECE, LAYER_SOFT].map(|layer| {
                     all.overlaps([c[0], c[1]], 0.001, [c[2] - 0.001, c[2] + 0.001], layer)
                 });
-                let soft = piece.seat(&plan).material == Material::Glasswool;
-                let whole = piece.seat(&plan).form.is_box();
+                let seat = piece.seat(&plan);
+                let soft = seat.material == Material::Glasswool;
+                // The middle of a worktop with a sink in it is empty.
+                let whole = seat.form.is_box() && piece.cells.count() == seat.volume();
                 assert!(!whole || hits[usize::from(soft)], "{what:?} {piece:?}");
             }
             println!("{what:?}: {} pieces, {count} boxes", pieces.len());
