@@ -355,8 +355,8 @@ fn shards(seat: &Seat, cells: Cells, hit: V3, key: u32) -> Vec<Cells> {
         let (v, at) = (seat.voxel(i), seat.middle(i));
         let on_rim = wide.iter().any(|&k| v[k] == 0 || v[k] + 1 == seat.grid[k]);
         // Teeth of a few voxels, with gaps between them.
-        let tooth = v[wide[0]] / 3 + 64 * (v[wide[1]] / 3);
-        if on_rim && roll(key ^ 0x66d1, u32::from(tooth)) < 0.38 {
+        let [x, y] = wide.map(|k| u32::from(v[k]) / 3);
+        if on_rim && roll(key ^ 0x66d1, x + 64 * y) < 0.38 {
             rim.put(i);
             continue;
         }
