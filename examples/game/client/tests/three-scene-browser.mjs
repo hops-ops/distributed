@@ -45,16 +45,14 @@ test('second consumer draws connected floors and remounts with one orbit per ges
 			mkdirSync(screenshotDir, { recursive: true });
 			writeFileSync(join(screenshotDir, 'three-scene-shallow.png'), capture);
 		}
-		let readbackError = null;
-		let lit = 0;
-		try {
-			const bytes = await tab.page.evaluate(async () => Array.from(await window.threeScene.renderer.readback()));
-			for (let i = 8; i < bytes.length; i += 16) if (bytes[i] | bytes[i + 1] | bytes[i + 2]) lit++;
-			console.log('three-scene readback lit samples', lit);
-		} catch (error) {
-			readbackError = String(error);
-			console.log('three-scene readback failed', readbackError);
-		}
+		// Only the count needs to cross Playwright's serialization boundary.
+		const lit = await tab.page.evaluate(async () => {
+			const bytes = await window.threeScene.renderer.readback();
+			let count = 0;
+			for (let i = 8; i < bytes.length; i += 16) if (bytes[i] | bytes[i + 1] | bytes[i + 2]) count++;
+			return count;
+		});
+		console.log('three-scene readback lit samples', lit);
 		const before = await tab.page.evaluate(() => window.threeScene.cameraState());
 		const after = await drag(tab.page);
 		const first = Math.hypot(after[0] - before[0], after[1] - before[1]);
@@ -67,7 +65,6 @@ test('second consumer draws connected floors and remounts with one orbit per ges
 		const second = Math.hypot(remountAfter[0] - remountBefore[0], remountAfter[1] - remountBefore[1]);
 		console.log('three-scene orbit deltas', { first, second });
 		assert.ok(Math.abs(second - first) < 0.08, `remount orbit ${second} vs first ${first}`);
-		assert.equal(readbackError, null, `offscreen readback: ${readbackError}`);
 		assert.ok(lit > 0, 'representative scene readback is not blank');
 		assert.deepEqual(tab.errors, []);
 		await tab.page.close();

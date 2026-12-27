@@ -3,7 +3,7 @@
 //! same elevation without drawing two coplanar floors.
 use game_sim::{
     arena::HALF,
-    mobpit::{meadow::vertex_normal, RoomTerrain},
+    mobpit::{meadow::vertex_normals, RoomTerrain},
 };
 
 pub(crate) struct TerrainMesh {
@@ -38,6 +38,19 @@ pub(crate) fn visible_terrain(terrain: &RoomTerrain) -> TerrainMesh {
     let (x0, x1) = bounds(terrain.min_x, nx);
     let (y0, y1) = bounds(terrain.min_y, ny);
     let width = x1 - x0 + 1;
+    let vertices = width * (y1 - y0 + 1);
+    mesh.positions.reserve_exact(vertices * 3);
+    // The apron participates in lighting, then only the visible rectangle
+    // needs to cross the GPU boundary. Compact the rows in place.
+    let mut normals = vertex_normals(terrain);
+    for row in y0..=y1 {
+        let start = row * nx + x0;
+        normals.copy_within(start..start + width, (row - y0) * width);
+    }
+    normals.truncate(vertices);
+    mesh.normals = normals.into_flattened();
+    mesh.uvs.reserve_exact(vertices * 2);
+    mesh.indices.reserve_exact((x1 - x0) * (y1 - y0) * 6);
     for row in y0..=y1 {
         for col in x0..=x1 {
             let x = terrain.min_x + col as f32 * terrain.cell;
@@ -45,7 +58,6 @@ pub(crate) fn visible_terrain(terrain: &RoomTerrain) -> TerrainMesh {
             let height = terrain.heights[row * nx + col];
             mesh.positions
                 .extend([x, if height < -100.0 { 0.0 } else { height }, y]);
-            mesh.normals.extend(vertex_normal(terrain, row, col));
             mesh.uvs
                 .extend([x / (HALF * 2.0) + 0.5, y / (HALF * 2.0) + 0.5]);
             if row == y1 || col == x1 {
@@ -71,7 +83,7 @@ pub(crate) fn visible_terrain(terrain: &RoomTerrain) -> TerrainMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game_sim::mobpit::{terrain, PitRoomContext, ROOM_SIZE};
+    use game_sim::mobpit::{meadow::vertex_normal, terrain, PitRoomContext, ROOM_SIZE};
 
     #[test]
     fn normals_follow_faces_and_omit_trench_cells() {

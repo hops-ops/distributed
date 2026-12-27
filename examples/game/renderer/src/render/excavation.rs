@@ -99,7 +99,7 @@ impl PitRenderer {
 }
 
 pub(super) struct Masonry {
-    pub node: Object3D,
+    pub surface: clip::Surface,
     pub footings: crate::architecture::Footings,
     pub fragments: Option<Object3D>,
 }
@@ -128,7 +128,7 @@ impl RoomChunk {
         }
         let node = gpu
             .scene_mut()
-            .get_mut(batch.node)
+            .get_mut(batch.surface.node)
             .map_err(|e| e.to_string())?;
         if let NodeKind::Mesh(mesh) = &mut node.kind {
             if let Some(indices) = batch
@@ -155,6 +155,7 @@ impl RoomChunk {
             }
         }
         if let Some(old) = batch.fragments.take() {
+            self.static_surfaces.retain(|s| s.node != old);
             gpu.dispose(old).map_err(|e| e.to_string())?;
         }
         let biome = self.layout.biome;
@@ -260,16 +261,17 @@ impl RoomChunk {
             }
         } else if let Some(grid) = grid {
             if let Some(old) = self.basin.take() {
+                self.static_surfaces.retain(|s| s.node != old);
                 gpu.dispose(old).map_err(|e| e.to_string())?;
             }
             let sheet =
                 crate::hydrology::build_surface(&self.context, &self.dry.water_bed(&self.terrain));
             if !sheet.indices.is_empty() {
-                let geometry = Arc::new(water::WaterRenderer::grid_geometry(sheet)?);
+                let geometry = Arc::new(clipped_mesh(sheet.positions, sheet.uvs, sheet.indices)?);
                 let handle = gpu
                     .spawn_with_material(
                         self.root,
-                        geometry,
+                        Arc::clone(&geometry),
                         Arc::clone(&grid.surface),
                         Default::default(),
                     )
@@ -277,8 +279,14 @@ impl RoomChunk {
                 let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
                 node.render_order = -2;
                 node.name = "Basin".into();
+                node.frustum_culled = false;
+                self.static_surfaces
+                    .push(clip::Surface::sheet(handle, &geometry, Vector3::ZERO));
                 self.basin = Some(handle);
             }
+        }
+        if let Some(surface) = self.static_surfaces.iter_mut().find(|s| s.node == node) {
+            *surface = clip::Surface::new(node, &floor);
         }
         let node = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
         node.cast_shadow = node.receive_shadow && terrain_casts_shadow(&self.context, &self.cuts);

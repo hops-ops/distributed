@@ -1,12 +1,9 @@
 //! A single compute pass evaluates the visible roots. Four blade meshes
 //! and one flowering spike reuse its result, without a per-blade scene node or CPU matrix.
 use super::*;
-use crate::habitat::grass::{slot, PAGE_BYTES, WIDTH};
+use crate::habitat::grass::{slot, HALF_DIAGONAL, PAGE_BYTES, WIDTH};
 use crate::room_window::MAX_ROOMS;
-use distributed_game_three::three_rs_wasm::{
-    compute::ComputeKernel,
-    math::{Matrix4, Sphere},
-};
+use distributed_game_three::three_rs_wasm::{compute::ComputeKernel, math::Sphere};
 use distributed_game_world::grass::{
     contact::{Contact, Imprint, SIZE, STEP},
     spike::{Form, Spike},
@@ -19,8 +16,13 @@ const WORKGROUP: usize = 64;
 const GROUPS: usize = 6144;
 const _: () = assert!(WORKGROUP == 64);
 const CAPACITY: usize = WORKGROUP * GROUPS;
+// drawIndexedIndirect takes five 32-bit words. The compute pass fills
+// instance_count for each ribbon level and the flowering heads.
+const COMMAND_BYTES: usize = 5 * 4;
+const COMMANDS: usize = BLADE_ROWS.len() + 1;
 const WARNINGS: usize = game_sim::mobpit::MAX_MOBS * MAX_ROOMS;
-const ROOMS_OFFSET: usize = 64;
+const SIDES_OFFSET: usize = 64;
+const ROOMS_OFFSET: usize = SIDES_OFFSET + 4 * 16;
 const WARNING_OFFSET: usize = ROOMS_OFFSET + MAX_ROOMS * 48;
 const FRAME_BYTES: usize = WARNING_OFFSET + 16 * (1 + WARNINGS);
 const CURVES: [Density; 3] = [
@@ -72,7 +74,6 @@ fn geometry(position: Vec<f32>, uv: Vec<f32>, indices: Vec<u32>) -> Result<Buffe
         );
     }
     geometry.set_index(Some(indices));
-    geometry.instance_count = Some(CAPACITY as u32);
     Ok(geometry)
 }
 
@@ -126,9 +127,12 @@ pub(super) struct Grass {
     batches: Vec<Object3D>,
     spike: Object3D,
     spike_triangles: u32,
+    commands: GpuBuffer,
+    reset: [u8; COMMAND_BYTES * COMMANDS],
     frame: GpuBuffer,
     meadow: GpuBuffer,
     blocks: GpuBuffer,
+    block_data: Vec<u8>,
     tracks: GpuBuffer,
     work: Vec<Visible>,
     bytes: Vec<u8>,
@@ -157,7 +161,10 @@ impl Grass {
         let meadow = buffer(PAGE_BYTES * MAX_ROOMS, BufferAccess::Read)?;
         let blocks = buffer(GROUPS * 4, BufferAccess::Read)?;
         let tracks = buffer(SIZE * SIZE * 4, BufferAccess::Read)?;
-        let stems = buffer(CAPACITY * 48, BufferAccess::ReadWrite)?;
+        // Candidate ranges bound the survivors for each level. At most one
+        // stalk per group also writes a head, growing from the other end.
+        let stems = buffer((CAPACITY + GROUPS) * 48, BufferAccess::ReadWrite)?;
+        let commands = buffer(COMMAND_BYTES * COMMANDS, BufferAccess::ReadWrite)?;
         let common = [
             include_str!("climate.wgsl"),
             BLADES,
@@ -171,24 +178,22 @@ impl Grass {
             include_str!("grass/grow.wgsl"),
         ]
         .join("\n");
-        let kernel = ComputeKernel::new(
-            gpu.renderer(),
-            &compute,
-            &[
-                climate, &frame, scorch, &meadow, &blocks, &tracks, &stems, verge,
-            ],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
         let (ear, variants, spike_triangles) = flowers(gpu)?;
-        let shader = ShaderProgram::with_projection(
-            gpu.renderer(),
-            &[common.as_str(), include_str!("grass/draw.wgsl")].join("\n"),
-            &[climate, &frame, &stems, &variants],
-            &[],
-            include_str!("grass/project.wgsl"),
+        let draw = [common.as_str(), include_str!("grass/draw.wgsl")].join("\n");
+        let inputs = [
+            climate, &frame, scorch, &meadow, &blocks, &tracks, &stems, verge, &commands,
+        ];
+        let outputs = [climate, &frame, &stems, &variants];
+        let (kernel, shader) = futures_util::try_join!(
+            ComputeKernel::new(gpu.renderer(), &compute, &inputs),
+            ShaderProgram::with_projection(
+                gpu.renderer(),
+                &draw,
+                &outputs,
+                &[],
+                include_str!("grass/project.wgsl"),
+            ),
         )
-        .await
         .map_err(|e| e.to_string())?;
         let mut material = MeshBasicMaterial::default();
         material.properties.side = Side::Double;
@@ -196,39 +201,49 @@ impl Grass {
         material.properties.vertex_program = Some(Arc::new(shader));
         let material = Arc::new(Material::Basic(material));
         let group = gpu.insert_group();
-        let mut mesh = |shape: BufferGeometry, name: String| -> Result<Object3D, String> {
-            let node = gpu
-                .spawn_with_material(
-                    group,
-                    Arc::new(shape),
-                    Arc::clone(&material),
-                    Default::default(),
-                )
-                .map_err(|e| e.to_string())?;
-            let object = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
-            object.name = name;
-            object.receive_shadow = true;
-            object.frustum_culled = false;
-            object.instance_count = Some(0);
-            object.visible = false;
-            Ok(node)
-        };
+        let mut reset = [0; COMMAND_BYTES * COMMANDS];
+        let mut mesh =
+            |level: usize, mut shape: BufferGeometry, name: String| -> Result<Object3D, String> {
+                let offset = level * COMMAND_BYTES;
+                reset[offset..offset + 4]
+                    .copy_from_slice(&(shape.draw_count() as u32).to_le_bytes());
+                shape.gpu_indirect = Some(commands.buffer.clone());
+                shape.indirect_offset = offset;
+                let node = gpu
+                    .spawn_with_material(
+                        group,
+                        Arc::new(shape),
+                        Arc::clone(&material),
+                        Default::default(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let object = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+                object.name = name;
+                object.receive_shadow = true;
+                object.frustum_culled = false;
+                object.visible = false;
+                Ok(node)
+            };
         let mut batches = Vec::new();
         for (level, rows) in BLADE_ROWS.into_iter().enumerate() {
             batches.push(mesh(
+                level,
                 ribbon(level, rows)?,
                 format!("Grass · {} segments", rows.len()),
             )?);
         }
-        let spike = mesh(ear, "Grass · flowering heads".into())?;
+        let spike = mesh(BLADE_ROWS.len(), ear, "Grass · flowering heads".into())?;
         Ok(Self {
             spike,
             spike_triangles,
+            commands,
+            reset,
             kernel,
             batches,
             frame,
             meadow,
             blocks,
+            block_data: Vec::with_capacity(GROUPS * 4),
             tracks,
             work: Vec::with_capacity(1024),
             bytes: Vec::with_capacity(SIZE * SIZE * 4),
@@ -241,6 +256,19 @@ impl Grass {
             wind: 1.,
             interaction: true,
             stats: [0; 8],
+        })
+    }
+
+    /// Preserve the CPU budget counter without stalling for GPU readback.
+    pub fn candidates(&self, geometry: &BufferGeometry) -> Option<u32> {
+        if geometry.gpu_indirect.as_ref()? != &self.commands.buffer {
+            return None;
+        }
+        let level = geometry.indirect_offset / COMMAND_BYTES;
+        Some(if level == BLADE_ROWS.len() {
+            (self.stats[0] + self.stats[1]) / WORKGROUP as u32
+        } else {
+            self.stats[level]
         })
     }
 
@@ -295,7 +323,7 @@ impl Grass {
         // Always uncover the authority's damage warning, even if the player
         // disabled footprints. This leaves the original draped ring and its
         // height/ice reachability mask in sole control of what gets painted.
-        if entity.kind == "mob" && entity.state == 2 && entity.tele_radius > 0. {
+        if entity.kind == ActorKind::Mob && entity.state == 2 && entity.tele_radius > 0. {
             let warning = Warning {
                 id,
                 center: [position.x as f32, position.z as f32],
@@ -312,7 +340,7 @@ impl Grass {
         if !self.interaction
             || entity.travel & MODE != FOOT
             || entity.airborne
-            || entity.kind == "ghost"
+            || entity.kind == ActorKind::Ghost
             || !room
                 .terrain
                 .surface(entity.x, entity.y)
@@ -323,7 +351,7 @@ impl Grass {
         self.bodies.push(Contact {
             id,
             position: [position.x as f32, position.z as f32],
-            radius: if entity.kind == "mob" {
+            radius: if entity.kind == ActorKind::Mob {
                 mob_radius(entity.tier) as f32 + 0.45
             } else {
                 0.98
@@ -342,21 +370,12 @@ impl Grass {
     ) {
         for tile in &room.grass.tiles {
             let [x, y] = tile.center();
-            let center = origin
-                + Vector3::new(
-                    f64::from(x),
-                    f64::from((tile.low + tile.high) * 0.5 + 0.48),
-                    -f64::from(y),
-                );
-            let half_width = WIDTH * std::f32::consts::FRAC_1_SQRT_2;
-            let half_height = (tile.high - tile.low) * 0.5 + 0.48;
-            let radius = half_width.hypot(half_height + 0.014);
-            let distance = eye.distance(center) as f32;
-            let near = (distance - radius).max(0.);
+            let center = origin + Vector3::new(f64::from(x), f64::from(tile.height), -f64::from(y));
+            let near = (eye.distance(center) as f32 - tile.radius).max(0.);
             if near >= curve.reach
                 || !frustum.intersects_sphere(Sphere {
                     center,
-                    radius: f64::from(radius + 1.5 * self.length),
+                    radius: f64::from(tile.radius + 1.5 * self.length),
                 })
             {
                 continue;
@@ -366,16 +385,19 @@ impl Grass {
             // Switch only once every root in this tile can use the next
             // mesh. Sort by the same bound to keep each level contiguous.
             let level = MERGE.partition_point(|&d| near >= d);
-            // Each block starts on a multiple of 64. Reserve its lowest
-            // bit for tiles that might intersect a warning's feathered rim.
+            // The first root is a multiple of 64. Use the low bits for
+            // the warning flag and the destination ribbon level.
             let warning = self.warnings.iter().any(|w| {
                 let dx = center.x as f32 - w.center[0];
                 let dz = center.z as f32 - w.center[1];
-                let reach = half_width + w.radius + self.length;
+                let reach = HALF_DIAGONAL + w.radius + self.length;
                 dx * dx + dz * dz <= reach * reach
             });
             self.work.push(Visible {
-                key: (page as u32) << 24 | (tile.index as u32) << 16 | u32::from(warning),
+                key: (page as u32) << 24
+                    | (tile.index as u32) << 16
+                    | (level as u32) << 1
+                    | u32::from(warning),
                 near,
                 groups,
                 level,
@@ -404,7 +426,6 @@ impl Grass {
         for (level, node) in self.batches.iter().enumerate() {
             let count = self.stats[level];
             let object = gpu.scene_mut().get_mut(*node).map_err(|e| e.to_string())?;
-            object.instance_count = Some(count);
             object.visible = count > 0;
             self.stats[4] += count * (2 * BLADE_ROWS[level].len() as u32 - 1);
             self.stats[5] += u32::from(count > 0);
@@ -419,7 +440,6 @@ impl Grass {
             .scene_mut()
             .get_mut(self.spike)
             .map_err(|e| e.to_string())?;
-        object.instance_count = Some(ears);
         object.visible = ears > 0;
         self.stats[4] += ears * self.spike_triangles;
         self.stats[5] += u32::from(ears > 0);
@@ -429,6 +449,7 @@ impl Grass {
     pub fn advance(
         &mut self,
         gpu: &mut GpuApp,
+        camera: &clip::View,
         rooms: &mut HashMap<(i32, i32), RoomChunk>,
         focus: Vector3,
         dt: f32,
@@ -448,17 +469,24 @@ impl Grass {
             }
             return Ok(());
         }
-        let camera = gpu
-            .scene()
-            .get(gpu.camera_node())
-            .map_err(|e| e.to_string())?;
-        let NodeKind::Camera(Camera::Perspective(lens)) = &camera.kind else {
-            return Ok(());
-        };
-        let eye = camera.position;
-        let view = Matrix4::from_rotation_translation(camera.quaternion, eye).inverse();
-        let frustum =
-            Frustum::from_projection(lens.projection_matrix().map_err(|e| e.to_string())? * view);
+        let eye = camera.eye;
+        let frustum = &camera.frustum;
+        for (dst, plane) in header[SIDES_OFFSET..ROOMS_OFFSET]
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
+            .zip(frustum.planes)
+        {
+            let equation = plane.normal.extend(plane.constant).as_vec4();
+            for (word, value) in dst
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(equation.to_array())
+            {
+                word.copy_from_slice(&value.to_le_bytes());
+            }
+        }
         if self.interaction
             && self
                 .footprint
@@ -531,7 +559,7 @@ impl Grass {
                 &game_sim::grid::mix(room.context.seed, 0x6752, rx, ry).to_le_bytes(),
             );
             header[i + 36..i + 40].copy_from_slice(&u32::from(self.form).to_le_bytes());
-            self.dispatch_list(curve, eye, &frustum, room, page, origin);
+            self.dispatch_list(curve, eye, frustum, room, page, origin);
         }
         // Retire spent discs first if every room attacks in one frame.
         if self.warnings.len() > WARNINGS {
@@ -561,12 +589,22 @@ impl Grass {
         }
         let groups = self.batches(gpu, &mut header)?;
         if groups > 0 {
+            self.commands
+                .write(gpu.renderer(), 0, &self.reset)
+                .map_err(|e| e.to_string())?;
+            // The warning count excludes stale entries beyond this prefix.
+            let used = WARNING_OFFSET + 16 * (1 + count);
             self.frame
-                .write(gpu.renderer(), 0, &header)
+                .write(gpu.renderer(), 0, &header[..used])
                 .map_err(|e| e.to_string())?;
-            self.blocks
-                .write(gpu.renderer(), 0, &self.bytes)
-                .map_err(|e| e.to_string())?;
+            // Wind, water and footfalls keep moving even when the selected
+            // tile blocks have not changed.
+            if self.bytes != self.block_data {
+                self.blocks
+                    .write(gpu.renderer(), 0, &self.bytes)
+                    .map_err(|e| e.to_string())?;
+                std::mem::swap(&mut self.block_data, &mut self.bytes);
+            }
             self.kernel
                 .dispatch(gpu.renderer(), [groups as u32, 1, 1])
                 .map_err(|e| e.to_string())?;
