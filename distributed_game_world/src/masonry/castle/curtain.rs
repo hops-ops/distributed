@@ -18,6 +18,8 @@ const NICHE: i16 = 400;
 pub(super) const FLAT: i16 = (WALL[1] - WALL[0]) / 2 + 200;
 /// Too wide for a joint, and too narrow to see through.
 pub(super) const GAP: i16 = 40;
+/// Half of how wide the foot of the wall is gone at the breach.
+pub(super) const BREACH: i16 = 3400;
 /// The parapet of the walk.
 const PARAPET: Span = [2000, 2380];
 
@@ -123,6 +125,10 @@ impl Run {
         [a.at + far(a), b.at - far(b)]
     }
 
+    fn whole(&self) -> bool {
+        !matches!(self.way, Some(Way::Breach))
+    }
+
     /// The part of a course that is left out.
     fn way(&self, up: Span) -> Option<Span> {
         match self.way? {
@@ -130,7 +136,10 @@ impl Run {
                 let clear = arch.clears(up)?;
                 Some([arch.at - clear, arch.at + clear])
             }
-            Way::Breach => Some(fallen(up)),
+            Way::Breach => Some(fallen(
+                up,
+                [1, 2].map(|end| (600. * roll(end, up[0] as u32)) as i16),
+            )),
         }
     }
 }
@@ -174,7 +183,10 @@ impl Works {
         shape: impl Fn(&Self, [Span; 3]) -> Seat,
     ) {
         let mut holes = holes.to_vec();
-        holes.extend(run.way(up));
+        // Above its foot a wall breaks between whole stones.
+        if run.whole() || up[1] <= PLINTH + BAND {
+            holes.extend(run.way(up));
+        }
         let mut ends = Vec::new();
         for part in between(run.ends(up), &mut holes) {
             for along in self.bond(part, long, below) {
@@ -188,7 +200,8 @@ impl Works {
     /// Put a stone where nothing leads through, cut to fit around an arch.
     fn lay(&mut self, run: &Run, seat: Seat, along: Span, up: Span) {
         let meets = |[a, b]: Span| along[0] < b && along[1] > a;
-        if run.way(up).is_some_and(meets) {
+        let middle = along[0] / 2 + along[1] / 2;
+        if run.way(up).is_some_and(|[a, b]| (a..b).contains(&middle)) {
             return;
         }
         let arch = match run.way {
@@ -284,15 +297,13 @@ impl Works {
         let mut ends = [below.clone(), below];
         // What the stones that go through leave to the rubble.
         let mut taken: Vec<Span> = Vec::new();
+        let torn = (!run.whole()).then(|| self.torn(run));
         let mut from = 0;
         for (row, &up) in body.iter().enumerate() {
             // Around a gate the stones go all the way through, a long one above
             // a short one.
             let mut holes = Vec::new();
-            if let Some([a, b]) = run
-                .way(up)
-                .filter(|_| !matches!(run.way, Some(Way::Breach)))
-            {
+            if let Some([a, b]) = run.way(up).filter(|_| run.whole()) {
                 let long = if row % 2 == 0 { 650 } else { 1000 };
                 for along in [[a - long, a], [b, b + long]] {
                     let seat = self.block(run.side, [along, WALL, up], STONE);
@@ -309,14 +320,19 @@ impl Works {
                     self.lay(run, seat.paint(CARVED), along, up);
                     holes.push(along);
                 }
-                let mut below = ends.concat();
-                self.course(run, [WALL, up], THROUGH, &holes, &mut below, |w, s| {
-                    w.block(run.side, s, STONE)
-                });
-                ends = [below.clone(), below];
+                taken.extend(torn);
                 self.rubble(run, [on[from], up[0]], &mut taken);
-                from = row + 1;
-                continue;
+                from = row;
+                if run.whole() {
+                    let mut below = ends.concat();
+                    self.course(run, [WALL, up], THROUGH, &holes, &mut below, |w, s| {
+                        w.block(run.side, s, STONE)
+                    });
+                    ends = [below.clone(), below];
+                    from += 1;
+                    continue;
+                }
+                taken.extend(&holes);
             }
             let jamb = if row % 2 == 0 { 600 } else { 380 };
             for (face, deep) in faces.into_iter().enumerate() {
@@ -347,7 +363,9 @@ impl Works {
             }
         }
 
-        let up = [body[body.len() - 1][1], WALK];
+        let up = [WALK - SLAB, WALK];
+        taken.extend(torn);
+        self.rubble(run, [on[from], up[0]], &mut taken);
         let deep = [front - LEDGE, back + LEDGE];
         let mut below = ends.concat();
         self.course(run, [deep, up], [800, 1300], &[], &mut below, |w, s| {
@@ -364,9 +382,6 @@ impl Works {
     /// What fills a wall between two courses that go through it. Few large pieces
     /// do for what nobody sees.
     fn rubble(&mut self, run: &Run, up: Span, taken: &mut Vec<Span>) {
-        if matches!(run.way, Some(Way::Breach)) {
-            taken.push(self.torn(run, up));
-        }
         for part in between(run.ends(up), taken) {
             for along in self.bond(part, [1300, 2000], &[]) {
                 let seat = self.block(run.side, [along, CORE, up], Material::Concrete);
@@ -378,45 +393,54 @@ impl Works {
 
     /// The core on both sides of a breach: rough stones in mortar, which held
     /// longer than what faced them. Returns what they fill, with the breach.
-    fn torn(&mut self, run: &Run, up: Span) -> Span {
+    fn torn(&mut self, run: &Run) -> Span {
         const CELLS: i16 = 70;
+        let up = [PLINTH + BAND, WALK - SLAB];
         let ends = run.ends(up);
         let mut base = side_of(run.side);
         base.at[2] = f32::from(up[0]) * 1e-3;
         let frame = self.frame(base);
-        let gone = fallen(up);
+        let gone = fallen(up, [300; 2]);
         let snap = |v: i16| v / CELLS * CELLS;
-        let whole = [
-            snap(gone[0] - 1600).max(ends[0]),
-            snap(gone[1] + 1600).min(ends[1]),
-        ];
-        const TALL: i16 = 4;
+        let whole = [snap(gone[0] - 700), snap(ends[1])];
+        let count = 10;
+        let level = |row: i16| (up[1] - up[0]) / CELLS * row / count;
         let mut below = Vec::new();
-        for z in (0..=(up[1] - up[0]) / CELLS - TALL).step_by(usize::from(TALL as u16)) {
+        for row in 0..count {
+            let (z, tall) = (level(row), level(row + 1) - level(row));
             let low = up[0] + z * CELLS;
-            let gone = fallen([low, low + TALL * CELLS]);
-            let left = [whole[0], snap(gone[0] + self.roll(100, 500))];
-            let right = [snap(gone[1] - self.roll(100, 500)), whole[1]];
+            // No row reaches far over the one below.
+            let ragged = [0; 2].map(|_| self.roll(-50, 200));
+            let gone = fallen([low, low + tall * CELLS], ragged).map(snap);
+            let (left, right) = ([whole[0], gone[0]], [gone[1], whole[1]]);
             let mut ends = Vec::new();
             for part in [left, right] {
-                for [a, b] in self.bond(part, [280, 560], &below) {
+                for [a, b] in self.bond(part, [350, 490], &below) {
                     ends.push(b);
                     let [a, b] = [a, b].map(|v| v / CELLS);
                     if b - a < 2 {
                         continue;
                     }
                     let [from, to] = CORE.map(|v| v / CELLS);
-                    let middle = from + self.roll(3, 4);
+                    // Every other row goes through.
+                    let middle = if row % 2 == 0 {
+                        to
+                    } else {
+                        from + self.roll(3, 4)
+                    };
                     for deep in [[from, middle], [middle, to]] {
+                        if deep[0] == deep[1] {
+                            continue;
+                        }
                         let of = self.fieldstone();
-                        let size = [b - a, deep[1] - deep[0], TALL];
+                        let size = [b - a, deep[1] - deep[0], tall];
                         self.put(Seat::rough([a, deep[0], z], size, of).on(frame));
                     }
                 }
             }
             below = ends;
         }
-        whole
+        [whole[0], ends[1]]
     }
 
     /// What lies around everywhere.
@@ -483,17 +507,25 @@ pub(super) fn corner(at: i16) -> Round {
     Round::new(at, RADIUS, FLAT)
 }
 
-/// What is gone of a course of the wall with the breach.
-fn fallen(up: Span) -> Span {
+/// What is gone of a course of the wall with the breach, and so much more at both
+/// ends.
+fn fallen(up: Span, ragged: Span) -> Span {
     let middle = LONG / 2;
-    let high = f32::from((up[1] - GRASS - 700).max(0));
-    let ragged = |k| 300. * roll(k, up[0] as u32);
-    // The end toward the broken tower came down further.
+    let foot = PLINTH + BAND;
+    if up[0] < foot {
+        return [middle - BREACH, middle + BREACH];
+    }
+    let high = f32::from(up[1] - foot);
+    // The end toward the broken tower came down further, most of it at once.
     let far = if up[0] < WALK {
-        high * 1.3 + ragged(2)
+        let ledge = ((high - 1400.) / 800.).clamp(0., 1.);
+        high * 0.4 + 2600. * ledge
     } else {
         9e3
     };
-    let near = high * 0.45 + ragged(1);
-    [middle - 2600 - near as i16, middle + 2600 + far as i16]
+    let near = high * 0.4;
+    [
+        middle - BREACH - near as i16 - ragged[0],
+        middle + BREACH + far as i16 + ragged[1],
+    ]
 }

@@ -20,12 +20,13 @@ pub(crate) use distributed_game_world::botany::Mesh as Cover;
 use distributed_game_world::{
     botany::{self, Biome, Placement, Recipe, Root, SiteSample, Species},
     ecology::woodland::{Scar, CELLS},
+    masonry::Building,
 };
 use game_sim::{
     arena::HALF,
     grid,
     mobpit::{
-        living::GardenSite, PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, ROOM_SIZE,
+        living::GardenSite, ruin, PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, ROOM_SIZE,
     },
 };
 
@@ -74,6 +75,9 @@ pub(crate) fn coastal_samples<'a>(
             )
         })
         .collect();
+    // The yard of a castle is bare earth.
+    let castle = ruin::building(ctx.seed, (ctx.x, ctx.y)).filter(|s| s.what == Building::Castle);
+    let yard = castle.map(|site| site.area());
     positions
         .as_chunks::<3>()
         .0
@@ -109,7 +113,14 @@ pub(crate) fn coastal_samples<'a>(
             }
             let edge = (HALF - x.abs().max(y.abs())).clamp(0., 1.);
             let wet = (1. + depth / 0.1).clamp(0., 1.);
-            let environment = site(ctx, x, y);
+            let mut environment = site(ctx, x, y);
+            if let Some([from, to]) = yard {
+                // Grass is left where few people walk.
+                let within = (x - from[0]).min(to[0] - x).min(y - from[1]).min(to[1] - y);
+                let trodden = ((within - 2.5) / 1.5).clamp(0., 1.);
+                let most = trodden * (1.15 - 0.6 * environment.patch).min(1.);
+                environment.wear = environment.wear.max(most);
+            }
             let mut color = coast.pigment([x, y], -depth, environment);
             // Irregular deposits of mineral silt and wind-exposed turf on
             // wet foundations. Bare sandy lanes still show through between

@@ -25,7 +25,7 @@ impl Works {
             let [gate, wall] = if sign > 0. { [0., PI] } else { [PI, 0.] };
             // The walk over the gate begins behind the slot.
             let from = BACK[0] - LINE;
-            let to = thick - 230;
+            let to = thick - 180;
             let open = if sign > 0. { [from, to] } else { [-to, -from] };
             let mut tower = Tower {
                 at: [at, LINE],
@@ -52,7 +52,7 @@ impl Works {
             };
             tower.gaps = vec![
                 tower.door(wall, 600., [WALK, WALK + 1900]),
-                tower.door(FRAC_PI_2 + sign * 0.3, 560., [0, GRASS + 2150]),
+                tower.door(FRAC_PI_2 + sign * 0.3, 640., [0, GRASS + 2150]),
                 tower.slit(-FRAC_PI_2, [2400, 3700]),
                 tower.slit(-FRAC_PI_2 - sign * 0.8, [2400, 3700]),
                 tower.slit(-FRAC_PI_2, [5700, 7000]),
@@ -201,7 +201,7 @@ impl Works {
         let at = [-5, -3, -1, 1, 3, 5].map(|i| middle + i * 470);
         let holes = at.map(|u| [u - 150, u + 150]);
         let block = |w: &Self, s| w.block(0, s, STONE);
-        let reach = [FRONT[0] - 200, FRONT[0] - 340];
+        let reach = [FRONT[0] - 200, FRONT[0] - 320];
         for (up, front) in courses([SILL - CORBEL, SILL], 380).into_iter().zip(reach) {
             for along in holes {
                 let seat = self.block(0, [along, [front, BACK[0]], up], STONE);
@@ -219,11 +219,11 @@ impl Works {
         });
         let run = Run {
             ends,
-            clear: Some(LINE - reach[1] - 330),
+            clear: Some(LINE - reach[1] - 280),
             ..*run
         };
         let [_, narrows] = self.slopes(0);
-        let front = [reach[1], reach[1] + 330];
+        let front = [reach[1], reach[1] + 280];
         self.battlement(&run, front, SILL, narrows, Vec::new());
     }
 }

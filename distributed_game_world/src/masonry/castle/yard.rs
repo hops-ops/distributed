@@ -1,6 +1,13 @@
 //! What is in the yard: stairs to the wall walk, a well, a lean-to with a table
 //! and a hearth, and stones that fell out of the breach.
-use super::*;
+use super::{curtain::BREACH, *};
+
+/// The lattice of rough stones (mm), and in its cells how high the blocks are
+/// that they lie on, and how high and deep a row of them is.
+const CELLS: i16 = 70;
+const LOW: i16 = 14;
+const TALL: i16 = 4;
+const ROW: i16 = 5;
 
 /// A cask, widest in the middle.
 static CASK: [[f32; 2]; 5] = [[0., 0.8], [0.25, 0.94], [0.5, 1.], [0.75, 0.94], [1., 0.8]];
@@ -23,6 +30,8 @@ impl Works {
             self.heap([faces[0], y], -1, wide);
             self.heap([faces[1], y], 1, wide.min(1700));
         }
+        self.spill(1);
+        self.spill(-1);
         for sign in [-1, 1] {
             // Some rolled into the yard, and some lie along the wall.
             let rolled = (0..4).map(|k| ([20_800, 23_300], 3200 + 1200 * k));
@@ -40,10 +49,6 @@ impl Works {
 
     /// Half a cone of rough stones against a wall, toward a side of it.
     fn heap(&mut self, [x, y]: [i16; 2], sign: i16, wide: i16) {
-        const CELLS: i16 = 70;
-        const LOW: i16 = 14;
-        const TALL: i16 = 4;
-        const ROW: i16 = 5;
         let [middle, near] = [y, x + sign * (CELLS + 20)].map(|v| v / CELLS);
         let mut below = Vec::new();
         for layer in 0..4 {
@@ -53,38 +58,60 @@ impl Works {
             }
             let mut ends = Vec::new();
             for row in 0..reach / ROW {
-                // A half circle, ragged at its rim.
                 let far = f32::from(reach * reach - row * row * ROW * ROW).sqrt() as i16;
                 let from = near + sign * row * ROW + if sign < 0 { -ROW } else { 0 };
-                if layer == 0 {
-                    // It lies on blocks, for the ground may be lower.
-                    for side in [-far - 2, 0] {
-                        let at = [from, middle + side, 0].map(|v| v * CELLS);
-                        let size = [ROW, far + 2, LOW].map(|v| v * CELLS);
-                        self.put(Seat::new(at, size, STONE));
-                    }
-                }
-                let along = [middle - far, middle + far].map(|v| (v + self.roll(-2, 2)) * CELLS);
-                for [a, b] in self.bond(along, [280, 600], &below) {
-                    let [a, b] = [a, b].map(|v| v / CELLS);
-                    ends.push(b * CELLS);
-                    if b - a < 3 {
-                        continue;
-                    }
-                    let at = [from, a, LOW + layer * TALL];
-                    let of = self.fieldstone();
-                    self.put(Seat::rough(at, [ROW, b - a, TALL], of));
-                }
+                // Some at its rim rolled away.
+                let gone = [0, 1].map(|_| if layer > 0 { self.roll(0, 6) } else { 0 });
+                let along = [middle - far + gone[0], middle + far - gone[1]];
+                ends.extend(self.rough(from, along, layer, &below));
             }
             below = ends;
-            // Blocks of the faces lie on top of it.
-            let top = (LOW + (layer + 1) * TALL) * CELLS;
+            // Blocks of the faces lie on top of it. Two of them have room only on
+            // a large one.
             let side = reach * CELLS / 3;
-            let off = [x + sign * side, y + self.roll(-side, side)];
-            if layer > 0 {
-                self.fallen([off[0], off[1], top]);
+            let ends: &[i16] = if side > 400 { &[-1, 1] } else { &[1] };
+            for end in ends.iter().filter(|_| layer > 0) {
+                let along = end * self.roll(side * 2 / 3, side);
+                let top = (LOW + (layer + 1) * TALL) * CELLS;
+                self.fallen([x + sign * side, y + along, top]);
             }
         }
+    }
+
+    /// The core that lies in the gap itself, from the end of the wall toward its
+    /// middle.
+    fn spill(&mut self, sign: i16) {
+        let end = (LONG / 2 - sign * BREACH) / CELLS + sign.min(0) + 1;
+        let from = (LONG - WALL[1] - BATTER) / CELLS + 1;
+        for row in 0..(WALL[1] - WALL[0] + 2 * BATTER) / CELLS / ROW {
+            for layer in 0..4 {
+                let far = end + sign * (15 - 3 * layer + self.roll(-2, 2));
+                let along = [end.min(far), end.max(far)];
+                self.rough(from + row * ROW, along, layer, &[]);
+            }
+        }
+    }
+
+    /// A row of rough stones that lie where they fell. Returns where they end.
+    fn rough(&mut self, x: i16, [from, to]: Span, layer: i16, below: &[i16]) -> Vec<i16> {
+        if layer == 0 {
+            // It lies on blocks, for the ground may be lower.
+            let middle = (from + to) / 2;
+            for [a, b] in [[from, middle], [middle, to]] {
+                let [at, size] = [[x, a, 0], [ROW, b - a, LOW]].map(|v| v.map(|v| v * CELLS));
+                self.put(Seat::new(at, size, STONE));
+            }
+        }
+        let stones = self.bond([from * CELLS, to * CELLS], [380, 700], below);
+        for along in &stones {
+            let [a, b] = along.map(|v| v / CELLS);
+            if b - a > 2 {
+                let of = self.fieldstone();
+                let at = [x, a, LOW + layer * TALL];
+                self.put(Seat::rough(at, [ROW, b - a, TALL], of));
+            }
+        }
+        stones.iter().map(|s| s[1]).collect()
     }
 
     /// Stairs along the inside of a wall, from a place along it on up to the
