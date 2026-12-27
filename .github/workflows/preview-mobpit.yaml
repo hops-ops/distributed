@@ -1,0 +1,116 @@
+name: Mob Pit preview
+# A pull request labelled `preview:mobpit` gets its own running Mob Pit at
+# https://mobpit-pr-<number>.distributed.ops.com.ai, behind the platform
+# sign-in. This workflow only builds the image. Argo CD's ApplicationSet
+# `mobpit-previews` (hops-ops/distributed-prod-env) sees the label, installs
+# examples/game/.gitops/preview from main with the head commit's image, and
+# removes the preview when the label or the pull request goes.
+on:
+  # Defined on main, so a branch needs neither this file nor the image recipe.
+  pull_request_target:
+    types: [labeled, synchronize, reopened]
+  # A change to the recipe itself is built and started from its own branch.
+  pull_request:
+    paths:
+      - deploy/preview/**
+      - .github/workflows/preview-mobpit.yaml
+permissions: {}
+concurrency:
+  group: preview-mobpit-${{ github.event_name }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+env:
+  IMAGE: ghcr.io/hops-ops/mobpit-preview
+jobs:
+  image:
+    name: Build the preview image
+    # Only branches of this repository: the label is the opt-in, and a fork
+    # could push new commits under it afterwards.
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      contains(github.event.pull_request.labels.*.name, 'preview:mobpit') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'labeled' || github.event.label.name == 'preview:mobpit')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: write
+    env:
+      NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # The recipe: main's.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: main
+          sparse-checkout: deploy/preview
+          persist-credentials: false
+      # The game: the pull request's. Its code runs only inside the image
+      # build, which is given no token.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+      - name: Build and publish the image of this commit
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          if docker manifest inspect "$IMAGE:sha-$HEAD_SHA" >/dev/null 2>&1; then
+            echo "sha-$HEAD_SHA is already published"
+            exit 0
+          fi
+          docker buildx build --platform linux/arm64 --file main/deploy/preview/Dockerfile \
+            --build-context entrypoint=main/deploy/preview \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$HEAD_SHA" \
+            --tag "$IMAGE:sha-$HEAD_SHA" --load pr
+          docker push "$IMAGE:sha-$HEAD_SHA"
+      - name: Say where the preview is
+        run: |
+          set -euo pipefail
+          short="$(printf '%s' "$HEAD_SHA" | cut -c1-9)"
+          body="$(printf '%s\n\n%s\n' \
+            "**Mob Pit preview:** https://mobpit-pr-$NUMBER.distributed.ops.com.ai/mobpit/webgpu/?world=habitats" \
+            "The image of \`$short\` is published. The cluster starts it within a few minutes and keeps the previous commit running until then. Sign in with your platform account. Rooms and players start empty on every commit. Remove the label \`preview:mobpit\` to take the preview down.")"
+          gh pr comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --edit-last --create-if-none --body "$body"
+
+  check:
+    name: Build and start the preview image
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build the image from this branch
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/arm64 --file deploy/preview/Dockerfile \
+            --build-context entrypoint=deploy/preview --tag mobpit-preview:check --load .
+      - name: Start it and open the page
+        run: |
+          set -euo pipefail
+          docker run --detach --name preview --publish 127.0.0.1:5173:5173 \
+            --env MOBPIT_PREVIEW_HOST=mobpit-pr-0.distributed.ops.com.ai mobpit-preview:check
+          trap 'docker logs preview 2>&1 | tail -80' EXIT
+          for _ in $(seq 1 120); do
+            curl -fsS -o /dev/null http://127.0.0.1:5173/mobpit/ 2>/dev/null && break
+            test "$(docker inspect --format '{{.State.Running}}' preview)" = true
+            sleep 2
+          done
+          # The page, as the sign-in router asks for it.
+          curl -fsS -o /dev/null -H 'Host: mobpit-pr-0.distributed.ops.com.ai' http://127.0.0.1:5173/mobpit/webgpu/
+          # The gateway behind the page: its rooms and its counters.
+          curl -fsS http://127.0.0.1:5173/dev/mobpit/rooms | head -c 300
+          curl -fsS http://127.0.0.1:5173/dev/mobpit/stats | head -c 300
+          echo
+          # A player joins the entrance room: a ticket and the room's
+          # WebSocket, both through Vite, as the page gets them.
+          docker cp deploy/preview/join.mjs preview:/tmp/join.mjs
+          docker exec --workdir /src/examples/game/client preview node /tmp/join.mjs http://127.0.0.1:5173

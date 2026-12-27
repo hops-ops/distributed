@@ -396,6 +396,58 @@ hops local env enable distributed-mobpit-world
 The cluster overlay (`.gitops/local/cluster/`) pins the celld-stack
 package; the first boot compiles the services in the pod (minutes).
 
+## Preview environments (pull requests)
+
+Label a pull request **`preview:mobpit`** and it gets its own running Mob
+Pit on the cluster, so a branch can be looked at without starting it on your
+machine:
+
+```
+https://mobpit-pr-<number>.distributed.ops.com.ai/mobpit/webgpu/?world=habitats
+```
+
+The page asks you to sign in with your platform account
+(`auth.ops.com.ai`) once; after that every preview opens. The workflow
+comments the link on the pull request when the image of a commit is
+published. A new commit updates the preview, and the previous commit keeps
+running until the new one answers. Removing the label or closing the pull
+request removes the preview and its namespace.
+
+A preview is the demo that `./run.sh mobpit` starts, in one container
+(`deploy/preview/`): rooms on a single `celld dev` node, the services'
+gateway in dev mode and Vite in front, so the URLs and their parameters
+(`?name=`, `?zone=`, `?world=habitats`) are the ones you use locally. Rooms,
+players and progress live in the pod and start empty on every commit.
+
+How it is put together:
+
+- **Image** (`.github/workflows/preview-mobpit.yaml`). On the label and on
+  every later commit the workflow builds the pull request's tree with main's
+  `deploy/preview/Dockerfile` and pushes
+  `ghcr.io/hops-ops/mobpit-preview:sha-<head commit>`. The workflow and the
+  recipe are main's, so a branch needs neither. The build uses the branch's
+  own steps (`scripts/celld.sh install`, `./run.sh build`,
+  `renderer/build.sh`) and takes a full compile. Only branches of this
+  repository are built.
+- **Deploy**, by GitOps. Argo CD's ApplicationSet `mobpit-previews` (in
+  `hops-ops/distributed-prod-env`) lists the pull requests that carry the
+  label and installs `.gitops/preview` from main for each, into the
+  namespace `mobpit-pr-<number>`, with that commit's image. Nothing is
+  committed per pull request.
+- **Sign-in**. No preview host is routed to its pod. Each one routes to a
+  small router in the namespace `mobpit-preview` (nginx and oauth2-proxy,
+  in `distributed-prod-env`), which lets signed-in callers through to
+  `mobpit.mobpit-pr-<number>`.
+- **Fences**. A preview runs a pull request's code on the production
+  cluster. Its pod has no service account token, no secret and no volume
+  but its own scratch space, runs as an ordinary user, and is limited to 2
+  CPUs and 4 GiB. The chart's NetworkPolicy allows it to be reached only
+  from the router and to reach only DNS and the public internet; that
+  policy has an effect only where the cluster enforces NetworkPolicies.
+
+A change to `deploy/preview/` is checked from its own branch: the same
+workflow builds the image there and starts it once.
+
 ## SvelteKit
 
 ```sh
