@@ -267,8 +267,20 @@ impl Ruin {
         };
         let ground = standing.iter().filter(lowest);
         let ground = ground.flat_map(|p| p.boxes(&plan, &still));
+        // Nor does anything grow where people live: between the outermost ends
+        // of their rooms.
+        let ends = plan.halls.iter().flat_map(|hall| [hall.from, hall.to]);
+        let ends = ends.map(|p| plan.frames[0].place(p.map(|v| f32::from(v) * 1e-3)));
+        let lived = ends.map(|p| [p; 2]).reduce(|[a, b], [p, q]| {
+            let end =
+                |a: V3, p: V3, of: fn(f32, f32) -> f32| std::array::from_fn(|k| of(a[k], p[k]));
+            [end(a, p, f32::min), end(b, q, f32::max)]
+        });
         Self {
-            ground: ground.map(|b| b.map(|[x, y, _]| [x, y])).collect(),
+            ground: ground
+                .chain(lived)
+                .map(|b| b.map(|[x, y, _]| [x, y]))
+                .collect(),
             parts: stones::parts(&plan).into_iter().map(part).collect(),
             standing,
             beside: plan.neighbours(),

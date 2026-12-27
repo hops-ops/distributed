@@ -173,7 +173,9 @@ impl Skin {
                 Form::Round { profile, .. } => profile.iter().map(|p| all * p[0]).collect(),
                 Form::Arc { half, .. } if k == 0 => {
                     let parts = (half / BEND).ceil().max(1.);
-                    (0..=parts as u8).map(|i| all * f32::from(i) / parts).collect()
+                    (0..=parts as u8)
+                        .map(|i| all * f32::from(i) / parts)
+                        .collect()
                 }
                 _ => vec![0., all],
             }
