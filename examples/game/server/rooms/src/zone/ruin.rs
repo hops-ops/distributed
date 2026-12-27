@@ -218,15 +218,24 @@ fn vector(v: V3) -> Vector {
     Vector::new(v[0], v[1], v[2])
 }
 
-/// Of a box with [`SLACK`] around it.
-fn volume([lo, hi]: &[V3; 2]) -> f32 {
-    (0..3).map(|k| hi[k] - lo[k] - 2. * SLACK).product()
+/// Half of the size of a box with [`SLACK`] around it. A pane or a shingle is
+/// thinner than that, and something is left of it all the same.
+fn half([lo, hi]: &[V3; 2]) -> V3 {
+    std::array::from_fn(|k| {
+        let half = 0.5 * (hi[k] - lo[k]);
+        (half - SLACK).max(0.2 * half)
+    })
+}
+
+fn volume(ends: &[V3; 2]) -> f32 {
+    8. * half(ends).iter().product::<f32>()
 }
 
 /// A box on a frame, a little smaller than it is.
-fn block(frame: &Frame, [lo, hi]: [V3; 2]) -> ColliderBuilder {
+fn block(frame: &Frame, ends: [V3; 2]) -> ColliderBuilder {
+    let [lo, hi] = ends;
     let at = frame.place(std::array::from_fn(|k| 0.5 * (hi[k] + lo[k])));
-    let [a, b, c] = std::array::from_fn(|k| 0.5 * (hi[k] - lo[k]) - SLACK);
+    let [a, b, c] = half(&ends);
     let [x, y, z, w] = frame.turn;
     let turn = Rotation::from_xyzw(x, y, z, w).normalize();
     ColliderBuilder::cuboid(a, b, c)
@@ -2006,6 +2015,26 @@ mod tests {
             "{} {mass}",
             body.mass()
         );
+    }
+
+    /// Panes and shingles are thinner than the space around other things.
+    #[test]
+    fn what_is_thin_has_a_size_and_its_weight() {
+        for what in Building::ALL {
+            let plan = what.plan(5, Frame::level([0.; 3]));
+            for piece in plan.built().pieces {
+                let firm = Firm::of(&plan, [&piece]);
+                let made: Vec<_> = shapes(&plan, &firm[0]).iter().map(|b| b.build()).collect();
+                let seat = piece.seat(&plan);
+                for cuboid in made.iter().filter_map(|c| c.shape().as_cuboid()) {
+                    let half = cuboid.half_extents.to_array();
+                    assert!(half.iter().all(|&v| v > 0.), "{what:?} {seat:?}: {half:?}");
+                }
+                let mass: f32 = made.iter().map(|c| c.mass()).sum();
+                let off = (mass / piece.mass(&plan) - 1.).abs();
+                assert!(off < 0.01, "{what:?} {seat:?}: {mass}");
+            }
+        }
     }
 
     #[test]
