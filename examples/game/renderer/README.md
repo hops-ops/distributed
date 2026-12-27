@@ -479,7 +479,15 @@ take damage and knockback.
 When a city loads, the renderer submits a single invisible triangle for
 each material used along the road to the forest and shore. These draws
 let the GPU compile the pipelines before the first drive. The temporary
-meshes are released after submission.
+meshes are released after submission. The client samples controls at the
+room tick rate even when the GPU queue is full. Hardware can have two
+frames in flight. A software adapter gets one.
+
+When you drive, the client looks ahead along your velocity for up to one
+second, stopping at the first room edge. This wakes the next room early,
+including when you reverse or slide. Each room accepts 90 outstanding
+inputs. If a transfer takes longer, the client drops repeated steering
+or pedal samples first to keep changes of direction, taps and releases.
 
 Press **O** to inspect the GPU queue and the most recent ride. The five
 maxima measure time between animation callbacks, time between submitted
@@ -809,10 +817,15 @@ for the grid comparison and the [Three scene example](../three_scene/).
 
 To measure the WebGPU client with the same environment, run `npm run perf:webgpu`
 in the client directory. Select routes with `npm run perf:webgpu -- grid crowd meadow sea storm`.
+Use `npm run perf:webgpu -- drive` to take the market car to the shore and
+reverse back. This measures the entire trip across six room transfers.
+The report includes frame intervals, the longest GPU and server delays,
+each transfer time and the number of inputs replayed by the next room.
+
 The `crowd` scene adds eight synthetic Vesper players around the local player
 on the client. It exercises the renderer with a single authority connection.
-Each headless 1440×810 run waits for the player model and a playable frame,
-warms up, then reports 360 submitted frames as JSON. `cpuMs` covers the game
+Each headless 1440×810 run waits for the player model and a playable frame.
+The five stationary routes report 360 submitted frames each after warmup. `cpuMs` covers the game
 callback, `syncMs` and `renderMs` measure the two Wasm calls within it, and `intervalMs`
 includes display pacing. GPU work continues asynchronously. The benchmark
 counts WebGPU calls, buffer upload bytes and direct triangles across all passes per frame in a

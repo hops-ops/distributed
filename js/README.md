@@ -956,6 +956,14 @@ before notifying authority listeners. This works across successive
 handoffs without calling `render()`. A new avatar replays the remaining
 inputs when bound, then eases from the pose shown during the crossing.
 
+When the host has a fixed input queue, set `prediction.maxPending` to that
+capacity. The same explicit limit applies to the combined source and
+in-transit queue. By default overflow drops the oldest input. Set
+`prediction.canCoalesceHandoffInputs(older, newer)` to identify adjacent
+samples of the same held control. On overflow the client discards the
+older sample of the first matching pair before falling back to the oldest.
+The order and timing of the remaining inputs are unchanged.
+
 `client.on('handoffMetrics', callback)` reports each target or return
 attempt. The route (`from`, `to`) names the original crossing. The
 `stage` distinguishes the two directions. `welcomeMs` measures time to
