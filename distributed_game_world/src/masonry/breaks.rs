@@ -73,7 +73,7 @@ fn what_is_stronger_takes_more_blows() {
         let pieces: Vec<_> = plan.built().pieces.into_iter().filter(of).collect();
         let blows: Vec<_> = (0..12)
             .map(|key| {
-                let mut all = Cluster::of(plan, pieces.clone(), Vec::new());
+                let mut all = Cluster::of(plan, pieces.clone(), BTreeSet::new());
                 hew(plan, &mut all, at, key)
             })
             .collect();

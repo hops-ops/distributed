@@ -6,7 +6,7 @@
 //!
 //! Lengths are in metres, z is up, and strengths are in SI units.
 use crate::variation;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 mod building;
 mod castle;
@@ -192,7 +192,7 @@ impl Plan {
     /// Everything in its seat, and joined.
     pub fn built(&self) -> Cluster {
         let whole = (0..self.seats.len() as u16).map(|seat| self.whole(seat));
-        Cluster::of(self, whole.collect(), Vec::new())
+        Cluster::of(self, whole.collect(), BTreeSet::new())
     }
 }
 
@@ -474,7 +474,7 @@ pub struct Cluster {
     pub pieces: Vec<Piece>,
     pub joints: Vec<Joint>,
     /// Pairs of seats between which the mortar is gone.
-    pub parted: Vec<[u16; 2]>,
+    pub parted: BTreeSet<[u16; 2]>,
     /// Where something changed since its weight was last found to hold.
     pub shaken: Vec<V3>,
 }
@@ -497,18 +497,17 @@ fn find(root: &mut [usize], mut i: usize) -> usize {
 
 impl Cluster {
     /// Pieces in their seats, joined to each other but where that has `parted`.
-    pub fn of(plan: &Plan, pieces: Vec<Piece>, parted: Vec<[u16; 2]>) -> Self {
-        let gone: HashSet<_> = parted.iter().copied().collect();
+    pub fn of(plan: &Plan, pieces: Vec<Piece>, parted: BTreeSet<[u16; 2]>) -> Self {
         let mut joints = Vec::new();
         let seats: Vec<_> = pieces.iter().map(|p| p.seat).collect();
         plan.meet(&seats, |me, other| {
             let (piece, with) = (&pieces[usize::from(me)], &pieces[usize::from(other)]);
-            if !gone.contains(&pair(piece.seat, with.seat)) {
+            if !parted.contains(&pair(piece.seat, with.seat)) {
                 joints.extend(contact::between(plan, [piece, with], [me, other]));
             }
         });
         for (me, piece) in pieces.iter().enumerate() {
-            if !gone.contains(&pair(piece.seat, GROUND)) {
+            if !parted.contains(&pair(piece.seat, GROUND)) {
                 joints.extend(contact::ground(plan, piece, me as u16));
             }
         }
@@ -543,30 +542,35 @@ impl Cluster {
         self.shake(center);
         let [a, b] = of;
         let seat = |p: u16| self.pieces.get(usize::from(p)).map_or(GROUND, |p| p.seat);
-        let gone = pair(seat(a), seat(b));
-        if !self.parted.contains(&gone) {
-            self.parted.push(gone);
-        }
+        self.parted.insert(pair(seat(a), seat(b)));
     }
 
     /// Part what stands from all that lost what it lay on. No weight has to be
     /// known for that.
     fn drop_hanging(&mut self) {
         let ground = self.pieces.len();
-        let mut holds = vec![Vec::new(); ground + 1];
-        for joint in &self.joints {
-            let of = joint.of.map(|p| usize::from(p).min(ground));
-            for (i, other) in [(0, 1), (1, 0)] {
-                if joint.lies != Some(i) {
-                    holds[of[i]].push(of[other]);
-                }
-            }
+        // What each one holds up, one after the other, and where that begins.
+        let pairs = |joint: &Joint| {
+            let [a, b] = joint.of.map(|p| usize::from(p).min(ground));
+            let up = |i: usize| joint.lies != Some(i);
+            [(up(0), a, b), (up(1), b, a)]
+        };
+        let pairs = || self.joints.iter().flat_map(pairs).filter(|p| p.0);
+        let mut from = vec![0; ground + 2];
+        pairs().for_each(|(_, a, _)| from[a + 1] += 1);
+        for i in 0..=ground {
+            from[i + 1] += from[i];
+        }
+        let (mut holds, mut next) = (vec![0; from[ground + 1]], from.clone());
+        for (_, a, b) in pairs() {
+            holds[next[a]] = b;
+            next[a] += 1;
         }
         let mut held = vec![false; ground + 1];
-        let mut next = vec![ground];
-        while let Some(piece) = next.pop() {
+        let mut open = vec![ground];
+        while let Some(piece) = open.pop() {
             if !std::mem::replace(&mut held[piece], true) {
-                next.append(&mut holds[piece]);
+                open.extend(&holds[from[piece]..from[piece + 1]]);
             }
         }
         for i in (0..self.joints.len()).rev() {
@@ -601,17 +605,19 @@ impl Cluster {
             ..Self::default()
         }];
         // Where each went, by its place and by its seat.
-        let mut part_of = HashMap::from([(kept, 0)]);
+        let mut part_of = vec![usize::MAX; n + 1];
+        part_of[kept] = 0;
         let mut place = Vec::with_capacity(n);
-        let mut seats: HashMap<u16, Vec<usize>> = HashMap::new();
-        for (i, piece) in self.pieces.iter().enumerate() {
-            let part = *part_of.entry(of[i]).or_insert_with(|| {
+        let mut seats = Vec::with_capacity(n);
+        for (piece, &root) in self.pieces.iter().zip(&of) {
+            if part_of[root] == usize::MAX {
+                part_of[root] = parts.len();
                 parts.push(Self::default());
-                parts.len() - 1
-            });
+            }
+            let part = part_of[root];
             place.push((part, parts[part].pieces.len() as u16));
             parts[part].pieces.push(*piece);
-            seats.entry(piece.seat).or_default().push(part);
+            seats.push((piece.seat, part));
         }
         for joint in &self.joints {
             let (part, a) = place[usize::from(joint.of[0])];
@@ -622,16 +628,15 @@ impl Cluster {
             });
         }
         // A gap belongs to each part that has a piece on both sides of it.
+        seats.sort_unstable();
+        seats.dedup();
         for [a, b] in std::mem::take(&mut self.parted) {
-            let mut on = seats.get(&a).cloned().unwrap_or_default();
-            on.retain(|part| {
-                let other = seats.get(&b);
-                b == GROUND && *part == 0 || other.is_some_and(|o| o.contains(part))
-            });
-            on.sort_unstable();
-            on.dedup();
-            for part in on {
-                parts[part].parted.push([a, b]);
+            let first = seats.partition_point(|s| s.0 < a);
+            for &(_, part) in seats[first..].iter().take_while(|s| s.0 == a) {
+                let there = b == GROUND && part == 0;
+                if there || seats.binary_search(&(b, part)).is_ok() {
+                    parts[part].parted.insert([a, b]);
+                }
             }
         }
         *self = parts.remove(0);
@@ -654,7 +659,7 @@ fn dot(a: V3, b: V3) -> f32 {
     (0..3).map(|k| a[k] * b[k]).sum()
 }
 
-fn cross(a: V3, b: V3) -> V3 {
+pub fn cross(a: V3, b: V3) -> V3 {
     std::array::from_fn(|k| {
         let (i, j) = ((k + 1) % 3, (k + 2) % 3);
         a[i] * b[j] - a[j] * b[i]

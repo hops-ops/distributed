@@ -22,8 +22,9 @@ const CLOSE: f64 = 1e-3;
 /// What is kept for later is this much closer, or a change far away would already
 /// be too much.
 const CLOSER: f64 = 0.3;
-/// From this strain on something loose breaks, whatever the rest carries.
-const FAR: f64 = 4.;
+/// From this strain on something breaks, whatever the rest carries: what loses its
+/// hold all at once feels twice its weight.
+const FAR: f64 = 2.;
 /// How many joints the search for the balance looks at in one go. It takes
 /// about as long for a cottage as for a wall.
 const GO: usize = 120_000;
@@ -766,7 +767,7 @@ impl Load {
             known
         });
         let near = std::mem::take(&mut cluster.shaken);
-        let broken = cluster.yields(plan, &strains, f64::MAX);
+        let broken = cluster.yields(plan, &strains);
         if broken > 0 {
             return Some(broken);
         }
@@ -789,13 +790,13 @@ impl Cluster {
     }
 
     /// Break what is asked for the most of what is too much, and tell how much that
-    /// is. What is asked for `far` too much breaks in any case.
-    fn yields(&mut self, plan: &Plan, strains: &Strains, far: f64) -> usize {
+    /// is. What is asked for [`FAR`] too much breaks in any case.
+    fn yields(&mut self, plan: &Plan, strains: &Strains) -> usize {
         let all = strains.joints.iter().map(|j| j.1);
         let worst = all
             .chain(strains.pieces.iter().map(|p| p.1))
             .fold(1., f64::max);
-        let gives = |strain: f64| strain > 1. && strain >= far.min(0.7 * worst);
+        let gives = |strain: f64| strain > 1. && strain >= FAR.min(0.7 * worst);
         let mut broken = 0;
         // The last ones first, so that the others keep their places.
         for &(joint, _) in strains.joints.iter().rev().filter(|j| gives(j.1)) {
@@ -846,7 +847,7 @@ impl Cluster {
         self.joints.truncate(own);
         strains.joints.retain(|j| j.0 < own);
         // It fell, so what is about right will do.
-        search.left() <= 10. && self.yields(plan, &strains, FAR) > 0
+        search.left() <= 10. && self.yields(plan, &strains) > 0
     }
 }
 
