@@ -120,7 +120,7 @@ mod tests {
             .collect();
         assert_eq!(map[end], solids.len() as f32);
         assert_eq!(boxes.len(), solids.len() * 9);
-        for (data, b) in boxes.chunks_exact(9).zip(solids) {
+        for (data, b) in boxes.as_chunks::<9>().0.iter().zip(solids) {
             assert_eq!(data[3] - data[0], (b.x + b.w * 0.5) - (b.x - b.w * 0.5));
             assert!(data[4] > data[1] && data[5] > data[2]);
             assert_eq!(&data[6..], &pigment(b));

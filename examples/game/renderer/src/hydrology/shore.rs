@@ -389,6 +389,10 @@ impl ShoreAtlas {
             .collect();
         room.tile.set_ground(&bed, SHORE_SIZE);
         room.last_step = None;
+        // A freshly surveyed bed is in use, even if its room has not
+        // crossed the visibility boundary since the ground changed.
+        self.clock += 1;
+        room.touched = self.clock;
     }
 
     pub(crate) fn register(&mut self, ctx: &PitRoomContext, terrain: &RoomTerrain) {
@@ -886,6 +890,28 @@ mod tests {
             .any(|r| r.contains(&((WEATHER + 5) * 4))));
         assert_eq!(read(&atlas.bytes, 4), 0.);
         assert_eq!(read(&atlas.bytes, 5), 0.45);
+    }
+
+    #[test]
+    fn recutting_replaces_the_resident_bed_without_reassigning_adjacent_shores() {
+        let mut atlas = ShoreAtlas::new();
+        let home = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -1,
+            y: -2,
+        };
+        let next = PitRoomContext { x: 0, ..home };
+        let mut bed = terrain(&home);
+        atlas.register(&home, &bed);
+        atlas.register(&next, &terrain(&next));
+        let slots = atlas.bytes[..4 * ROOM_HEADERS].to_vec();
+        let touched = atlas.rooms[0].as_ref().unwrap().touched;
+        bed.heights.fill(-1.);
+        atlas.recut(&home, &bed);
+        assert!(atlas.rooms[0].as_ref().unwrap().touched > touched);
+        assert_eq!(atlas.bytes[..4 * ROOM_HEADERS], slots);
+        assert_eq!(atlas.rooms.iter().flatten().count(), 2);
+        assert_eq!(atlas.rooms[1].as_ref().unwrap().ctx, next);
     }
 
     #[test]

@@ -107,6 +107,17 @@ opens the seed collection. Choose **Field guide** in the atlas for
 [interactive routes](http://localhost:5173/guide/) or see the
 [world guide](renderer/README.md#habitats) for controls and verification.
 
+In [Coppercross](renderer/README.md#walking-coppercross), the world keeps
+running while you explore furnished shops and climb the guild hall's six
+upper floors. The minimap switches to a floor plan as you enter. The
+buildings share their damage across players and room restores. Outside,
+residents walk to the crossings in Vesper street clothes. Open **M** and
+point at a parked ride. Press **F** beside a door to drive or join a
+stopped car, then press **F** again at a stop to step out. **Shift + F**
+pulls an occupant out. Vehicles can cross the sidewalk and continue
+into the countryside. The [driving guide](renderer/README.md#driving-and-skating) covers all seven
+rides and where to find them.
+
 ```sh
 examples/game/renderer/build.sh          # wasm-pack → client/public/mobpit-renderer/
 examples/game/run.sh mobpit
@@ -126,6 +137,23 @@ artifact. For a production build with both WebGPU entries, also run
 `examples/game/three_scene/build.sh`, then `WEBGPU=1 npx vite build` from
 the client directory. Use `npm run test:webgpu-parity` there to compare
 the renderers and check the second scene.
+
+### Sharing Coppercross
+
+The original city code and procedural assets in this example use the
+[MIT license](renderer/LICENSE). Start with the [building and street
+plan](server/sim/src/mobpit/city.rs) and [vehicle simulation](server/sim/src/mobpit/street.rs).
+They share the same seed, geometry and damage state with the browser.
+The [room interactions](server/rooms/src/zone/traffic.rs), [architecture](renderer/src/architecture/city.rs),
+[vehicle meshes](renderer/src/traffic.rs), [WebGPU effects](renderer/src/render/traffic.rs),
+[road sound synthesis](renderer/audio/src/road.rs) and Coppercross browser tests are
+part of that work. No purchased city models or vehicle recordings are required.
+
+Keep the [renderer and material credits](renderer/README.md#pin-and-setup),
+[world shader notices](../../distributed_game_world/THIRD_PARTY_NOTICES.md)
+and [Vesper motion attribution](renderer/vesper/THIRD_PARTY_LICENSES.md) with the demo.
+The city license covers the new city work only. The existing
+[JavaScript SDK](../../js/README.md) is still marked UNLICENSED.
 
 ### First-person firearms
 
@@ -654,18 +682,18 @@ to guard, or press just before a slam to parry. Use **E** with a movement
 direction to dodge. The room resolves hits and carries combo and defense
 timers through doorways.
 
-**Companions in WebGPU.** Holster any firearm with **H**. Press **6** or click **Pets** above the XP
-bar to choose a companion or recall it. **9** cycles through all five
-and recall. Press **0** or click the ability to use it. There is one
+**Companions in WebGPU.** Press **9** or click **Pets** above the XP
+bar to choose a companion or recall it. **7** cycles through all five
+and recall. Press **8** or click the ability to use it. There is one
 12-second cooldown across all companions, including after a switch.
-In third person, press **7** to focus on your dog, cat or goat.
-Drag to orbit, then press **7** or **Escape** to return to the player.
-Press **8** to cycle the active animal's coat, or select a swatch in
+In third person, press **0** to focus on your dog, cat or goat.
+Drag to orbit, then press **0** or **Escape** to return to the player.
+Press **minus** to cycle the active animal's coat, or select a swatch in
 **Pets**. Bramble has sable, black and tan, and frost coats. Miso has
 ginger, silver and tuxedo. Flint has chestnut, ivory and slate.
 Each animal keeps its own coat after a switch, recall or login.
 Changing a coat leaves combat, cooldowns and your shared level alone.
-On a standard controller, press left or right on the D-pad to cycle,
+With weapons holstered, press left or right on the D-pad to cycle,
 up to use the ability, and down to toggle the close camera.
 
 | Companion | Automatic attack at level 1 | Ability at level 1 | Unlock at level 2 |
@@ -683,16 +711,15 @@ The room checks the path, target and floor again at contact. A wall,
 a missed strike or a doorway crossing can break contact. Guard ends
 if you recall Bramble or switch companions.
 
-All five share your Crawler's XP and level. Kills and damage count
+All five share your Crawler's XP and level. Kills, loot and damage count
 toward your character. Each level through 13 adds one damage to automatic
 attacks and two damage or healing to Stoop, Mend, Pounce and Charge.
 Your choice and the cooldown persist with your character.
 
 Birds settle on your shoulder when you stop. Ground animals follow on foot,
 paddle through deep water and rest or graze when you linger. Companions
-wait while you respawn, fly at Kestrel Sound or practise at the range
-or in the yard. Your saved companion rejoins you back in the field. Other WebGPU players see the
-same companion. Enable **Sound** in Habitats to hear calls and attacks. The
+wait while you drive or respawn. Other WebGPU players see the same
+companion. Enable **Sound** in Habitats to hear calls and attacks. The
 Babylon page has no companion controls or models.
 
 **Jumping** is part of the predicted step: Mob Pit's state is the Arena
@@ -861,9 +888,10 @@ of the doorway) the watcher of the room behind it says it is **near**
 (`watchZones(...).setNear`, the protocol's `Near` message — no reconnect):
 the room wakes and keeps ticking although nobody is in it, and is let go
 only beyond 19 m (`wakeRelease`: 8 m of hysteresis), so you see it live
-before you step through. Both thresholds stay below the 20 m from the
-middle of the room to any doorway: at most **two** rooms are kept awake
-(the two doorways of a corner) and none from the middle. The rule is shared
+before you step through. A moving ride looks one second ahead along its
+velocity, stopping at the first room edge. At cruising speed this gives
+the next block time to wake before the car arrives. At most **two** rooms
+are kept awake. A stationary player in the centre wakes none. The rule is shared
 Rust (`game_sim::mobpit::rooms_in_reach`, a `#[game_pure]` the pages run as
 WASM). The minimap draws a room kept awake with a solid cyan border (dashed:
 watched only). Off: every neighbour is a passive watcher, as before.

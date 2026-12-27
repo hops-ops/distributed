@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createMobpitPures, PIT_WORLD } from '../src/generated/mobpit/index.ts';
 import { atlasName, chartRoom, rasterTopography, surveyPoint, surveyableRoom, MAP_TILE_SIZE } from '../src/mobpit/map-topography.ts';
+import { floorAt, parkedRides, rideNear } from '../src/mobpit/map-city.ts';
 import { TerrainMap } from '../src/mobpit/map-tiles.ts';
 import { nearestPassage, passageProfile } from '../src/mobpit/map-passage.ts';
 
@@ -27,7 +28,7 @@ test('printed names stay on their seed and the minimap uses the atlas bed at unl
 	await pures.ready;
 	const seed = PIT_WORLD.defaultSeed;
 	for (const [x, y, expected] of [
-		[22, -16, 'Meadow Ford'], [-16, 29, 'Reef Garden'], [6, 8, 'Open Channel'],
+		[20, -60, 'Coppercross'], [21, -60, 'Market Quarter'], [22, -16, 'Meadow Ford'], [-16, 29, 'Reef Garden'], [6, 8, 'Open Channel'],
 		[6, 9, 'Open Water'], [-7, -12, 'Shoreline'], [4, 20, 'Wetlands'], [0, 0, 'Forest']
 	]) {
 		const job = { seed, x, y };
@@ -37,6 +38,67 @@ test('printed names stay on their seed and the minimap uses the atlas bed at unl
 		assert.equal(mini.name, expected);
 		assert.equal(mini.guide, undefined);
 		assert.equal(atlasName({ ...job, seed: seed + 1 }), undefined);
+	}
+});
+
+test('street markers follow live parking, including signed positions and a car moved to another block', () => {
+	// V1 rows from a nonzero packet offset. Avoid assuming aligned coordinates.
+	const packet = new Uint8Array([88, 1, 121, 12, 8, 26, 34, 0, 16, 127, 182, 244, 214, 26, 0, 48, 99]);
+	const spots = parkedRides(packet.subarray(1, -1));
+	assert.deepEqual(spots, [
+		{ name: 'Car', x: 2.06, y: 8.73, yaw: Math.PI / 2 },
+		{ name: 'Inline skates', x: -2.89, y: 6.87, yaw: Math.PI * 1.5 }
+	]);
+	assert.equal(rideNear(spots, -1, 7, 4), spots[1]);
+	assert.equal(rideNear(spots, 0, 0, 2), undefined);
+	assert.equal(rideNear(undefined, 0, 0, 2), undefined);
+	for (const bad of [[], [1], [2], [1, 121, 0]]) assert.deepEqual(parkedRides(new Uint8Array(bad)), []);
+	const occupied = parkedRides(new Uint8Array([4, 128, 12, 8, 26, 34, 0, 16, 0, 0, 0, 0, 0, 0, 9]));
+	assert.deepEqual(occupied, [spots[0]]);
+	const parked = parkedRides(new Uint8Array([1, 121, 12, 8, 64, 193, 0, 16]));
+	assert.equal(rideNear(parked, 2, -16, 2).name, 'Car');
+	assert.equal(rideNear(parked, 2, 9, 2), undefined);
+});
+
+test('the indoor map follows the gallery, every stair and its damage, including rotated shops', async () => {
+	const pures = createMobpitPures(readFileSync(new URL('../src/generated/mobpit/wasm/mobpit.wasm', import.meta.url)));
+	await pures.ready;
+	const seed = PIT_WORLD.defaultSeed;
+	const missing = member => {
+		const damage = new Uint8Array((member >> 2) + 1);
+		damage[member >> 2] = 3 << ((member & 3) * 2);
+		return damage;
+	};
+	for (const [x, y] of [[20, -60], [21, -60], [18, -62]]) {
+		const ctx = { x, y, seed };
+		const { lots } = pures.cityDirectory(ctx);
+		const { city } = pures.pitRoom(ctx);
+		assert.equal(floorAt(lots, undefined, 0, 0, 0), undefined);
+		for (const lot of lots) {
+			const { bounds: b, stairs } = lot;
+			const at = (z, damage) => floorAt(lots, damage, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, z);
+			assert.equal(at(0).label, 'Ground');
+			assert.equal(at(0, missing(b.member)), undefined);
+			for (const [i, stair] of stairs.entries()) {
+				const from = at(stair.base);
+				const to = at(stair.top);
+				assert.equal(from.up, stair);
+				assert.equal(to.down, stair);
+				assert.equal(to.up, stairs[i + 1]);
+				if (!stair.floor) assert.equal(to.label, 'Gallery');
+				const gone = missing(stair.member);
+				assert.equal(at(stair.base, gone).up, undefined);
+				if (stair.member !== stair.landing) {
+					const cutOff = at(stair.top, gone);
+					assert.equal(cutOff.label, to.label);
+					assert.equal(cutOff.down, undefined);
+				}
+				// Both ends of every marker touch actual collision treads.
+				for (const [px, py] of [[stair.fromX, stair.fromY], [stair.toX, stair.toY]]) {
+					assert.ok(city.some(p => p.member === stair.member && p.x0 <= px && p.x1 >= px && p.y0 <= py && p.y1 >= py));
+				}
+			}
+		}
 	}
 });
 

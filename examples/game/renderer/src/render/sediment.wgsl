@@ -38,5 +38,8 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     result.roughness=mix(result.roughness,.88,snow);
     result.roughness=mix(result.roughness,s6k_rough,.72*s6k_on);
     result.emissive+=vec3(2.2,.29,.019)*cinders.y;
+    let furrow=(u.view*vec4(tyre_slope.x,0.,tyre_slope.y,0.)).xyz;
+    result.normal=normalize(result.normal+furrow);
+    result.roughness=mix(result.roughness,.62-.33*wet,tyre_slope.z);
     return without_sky(s,result,.24);
 }

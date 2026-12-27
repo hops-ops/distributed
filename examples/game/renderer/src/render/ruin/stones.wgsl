@@ -1,144 +1,255 @@
-// Dressed stones, the mortar between them, and oak. The pattern belongs to the
-// place where a piece was built, so it stays on it when it falls. The colour of
-// a corner holds a number of the piece, how near an edge it is, how much its
-// built face looks up or -1 inside of a house, and how fresh it broke.
+// All that is built of pieces. Each fragment tells what it shows of its piece
+// (`Cut`), and the file of its material how that looks (`Finish`). Then rain,
+// moss and snow lie on all of them alike. A pattern belongs to the piece, so it
+// stays on it when it falls.
 @group(1) @binding(1) var s6k_atlas:texture_2d_array<f32>;
 @group(1) @binding(2) var s6k_atlas_smp:sampler;
+struct Cut {
+    // Where on the piece, from its middle: along its longest, its second and
+    // its thinnest side (m).
+    q:vec3<f32>,
+    // The same, but no two pieces have the same place: for noise.
+    own:vec3<f32>,
+    // The place on this face, along its longer side and across that (m), and
+    // half of what it measures.
+    on:vec2<f32>,
+    half:vec2<f32>,
+    // Which side of the piece the face is across: 0 is a short end, 1 a narrow
+    // side, 2 a wide one, and 3 is a break.
+    face:i32,
+    // To the closest edge of the face, where the next piece may begin (m).
+    edge:f32,
+    // A random number of the piece.
+    tone:f32,
+    paint:i32,
+    // How fresh it broke.
+    fresh:f32,
+    // How much the face looked up when it was built, and its height over the
+    // ground (m).
+    up:f32,
+    high:f32,
+    // 1 where it is out of the weather.
+    inside:f32,
+    // To the eye, and how large a pixel is there (m).
+    away:f32,
+    pixel:f32,
+    // Which way the eye is: along both sides of the face, and out of it.
+    eye:vec3<f32>,
+    // Its place in the room, only for what the weather brings.
+    place:vec3<f32>,
+    // Its height in the building, for what was laid down level (m).
+    level:f32,
+};
+struct Finish {
+    color:vec3<f32>,
+    // How far it stands out (m), and how a facet leans.
+    relief:f32,
+    tilt:vec3<f32>,
+    rough:f32,
+    metal:f32,
+};
 var<private> face:vec3<f32>;
+// The two sides of a face and the way out of it, as the eye sees them.
+var<private> frame:mat3x3<f32>;
 var<private> rough:f32;
+var<private> metal:f32;
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
-// Oak, `q.x` along its grain: colour, and how high it stands. A trunk is made of
-// rings around its heart, and what one sees of a timber is a cut through them.
-fn oak(q:vec3<f32>,tone:f32,fresh:f32,away:f32)->vec4<f32>{
-    let near=1.-smoothstep(2.5,7.,away);
-    let mid=1.-smoothstep(9.,26.,away);
-    // Each came out of another part of its trunk.
-    let heart=vec2(fract(tone*31.7)-.5,fract(tone*17.3)-.5)*.34;
-    let sway=vec2(stone_noise(vec3(q.x*.45,tone*40.,3.),60.),stone_noise(vec3(q.x*.45,9.,tone*40.),60.))-.5;
-    let r=length(q.yz-heart-.05*sway)+.010*stone_noise(vec3(q.x*.5,q.yz)+tone*7.,420.);
-    let ring=fract(r*62.);
-    let late=smoothstep(.45,.95,ring)*(1.-smoothstep(.95,1.,ring));
-    // Fibres and the checks that opened when it dried.
-    let line=vec3(q.x*.030,q.yz);
-    let fibre=stone_noise(line+tone*3.,5200.);
-    let streak=stone_noise(vec3(q.x*.10,q.yz)+tone*5.,900.);
-    let check=smoothstep(.77,.90,stone_noise(vec3(q.x*.050,q.yz)+tone*11.,1500.))*(1.-fresh);
-    let warm=mix(vec3(.245,.150,.082),vec3(.360,.235,.130),fract(tone*5.3));
-    // Rain and sun turn it grey.
-    let grey=mix(vec3(.215,.195,.170),vec3(.345,.320,.285),fract(tone*9.1));
-    let worn=clamp(.34+.55*streak+.35*(fract(tone*3.9)-.5),0.,1.);
-    var color=mix(warm,grey,worn*.82);
-    color=mix(color,vec3(.560,.385,.215)*(.82+.30*fibre),.88*fresh);
-    color*=1.-.30*late*mix(.25,1.,near)*mid;
-    color*=.80+.24*fibre*near+.26*streak;
-    color*=1.-.72*check*mid;
-    let relief=(.0022*late+.0016*fibre)*near-.007*check*mid+.010*fresh*stone_noise(vec3(q.x*.12,q.yz),2400.)*mid;
-    return vec4(color,relief);
+// 1 within `wide` of the edge of a face, and less where that is finer than a
+// pixel.
+fn joint(c:Cut,wide:f32)->f32{
+    return (1.-smoothstep(wide-.5*c.pixel,wide+.5*c.pixel+.0008,c.edge))*min(1.,2.5*wide/c.pixel);
+}
+// How visible something of that size still is.
+fn fine(c:Cut,size:f32)->f32{return 1.-smoothstep(.3,.9,c.pixel/size);}
+// Noise that fades to its mean before it is finer than a pixel.
+fn detail(c:Cut,q:vec3<f32>,size:f32)->vec3<f32>{
+    let share=fine(c,size);
+    if share<=0. {return vec3(.5);}
+    return mix(vec3(.5),grains(q,size),share);
+}
+// Small holes, a few large and most of them tiny: how deep it is there (m).
+// `size` is how far apart they are.
+fn pocks(c:Cut,q:vec3<f32>,size:f32,often:f32)->f32{
+    let share=fine(c,.3*size);
+    if share<=0. {return 0.;}
+    let hole=strewn(q,size);
+    let wide=size*(.04+.24*hole.y*hole.y*hole.y);
+    return .6*wide*(1.-smoothstep(.3,1.,hole.x/wide))*step(hole.z,often)*share;
+}
+// How much of a pixel lies less than `wide` from a line that is `far` away.
+fn covers(c:Cut,far:f32,wide:f32)->f32{
+    let h=.5*c.pixel;
+    return clamp((min(far+h,wide)-max(far-h,-wide))/c.pixel,0.,1.);
+}
+// To the edge of a face whose corners have worn round, from a place on it.
+fn rim(half:vec2<f32>,on:vec2<f32>,worn:f32)->f32{
+    let far=abs(half-abs(on));
+    let turn=max(vec2(worn)-far,vec2(0.));
+    return select(min(far.x,far.y),worn-length(turn),min(turn.x,turn.y)>0.);
+}
+// The mortar between two pieces. It lies behind their faces, so one sees it
+// from aside less than from in front, and their edges cast a shadow on it.
+struct Bed {
+    // How much of the pixel it fills.
+    fill:f32,
+    // From there to the worn edge of the piece (m).
+    edge:f32,
+    // How far it stands out, less than 0 (m).
+    relief:f32,
+};
+struct Ditch {on:vec2<f32>,half:vec2<f32>,deep:f32,wide:f32,worn:f32,fill:f32,pixel:f32};
+var<private> ditch:Ditch;
+fn mortar(c:Cut,wide:f32,deep:f32,worn:f32)->Bed{
+    let here=rim(c.half,c.on,worn);
+    let near=1.-smoothstep(.5,1.6,c.pixel/wide);
+    let on=c.on-c.eye.xy/max(c.eye.z,.3)*deep*near;
+    let there=rim(c.half,on,worn);
+    let over=covers(c,here,wide);
+    let fill=over*mix(1.,covers(c,there,wide),near);
+    let round=1.-smoothstep(0.,worn,here-wide);
+    ditch=Ditch(on,c.half,deep,wide,worn,fill,c.pixel);
+    let down=1.-smoothstep(-1.5,1.5,(here-wide)/c.pixel);
+    return Bed(fill,here-wide,-deep*down*fine(c,3.*wide)-.35*worn*round*round*fine(c,worn));
+}
+fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
+    if ditch.fill<=0. || light_type(i)!=0. {return color;}
+    let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz*frame;
+    let at=ditch.on+l.xy/max(l.z,.08)*ditch.deep;
+    let edge=rim(ditch.half,at,ditch.worn)-ditch.wide;
+    let soft=.0012+.5*ditch.pixel;
+    return color*(1.-ditch.fill*smoothstep(-soft,soft,edge));
+}
+fn finish(c:Cut,material:i32)->Finish{
+    switch material {
+        case 0,1,3: {return ashlar(c,material);}
+        case 2,8,9: {return lumber(c,material);}
+        case 4,7: {return polished(c,material);}
+        case 5,6: {return brick(c,material);}
+        case 10,11: {return lining(c,material);}
+        case 13,14,15: {return roofing(c,material);}
+        default: {return glazing(c,material);}
+    }
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
-    let built=vec3(s.uv.x,s.uv.y,s.uv1.x);
-    let kind=i32(round(s.uv1.y));
-    let tone=s.color.r; let up=max(s.color.b,0.);
+    let code=i32(round(s.uv1.y));
+    let dressed=code>=8192;
     let away=length(s.view_position);
+    let pixel=max(length(fwidth(s.view_position))*.7,1.e-5);
     let close=1.-smoothstep(12.,34.,away);
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
     let v=s.view_position;
+    let side=code/8192-1;
+    let q=vec3(s.uv,s.uv1.x);
+    let on=select(select(q.xy,q.xz,side==1),q.yz,side==0);
+    // How the place on the face changes with the place in the view.
+    let out=normalize(s.normal);
+    let dx=dpdx(v); let dy=dpdy(v);
+    let r=cross(dy,out); let t=cross(out,dx);
+    let turn=select(-1.,1.,dot(dx,r)>0.);
+    let ox=dpdx(on); let oy=dpdy(on);
+    frame=mat3x3(normalize(turn*(r*ox.x+t*oy.x)+vec3(1.e-12)),normalize(turn*(r*ox.y+t*oy.y)+vec3(0.,1.e-12,0.)),out);
     // Whoever is in the house sees its room, and not only a hole in its roof.
     let hero=indoors(vec3(climate.wonder.z,climate.house[1].x-1.,climate.wonder.w));
     let room=hero*(1.-smoothstep(2.7,3.4,length(v.xy)))*smoothstep(.2,1.1,climate.edge.z+v.z)*step(.25,climate.edge.z);
     // What one stands on stays.
     let floor=indoors(s.position)*(1.-smoothstep(.02,.10,s.position.y-climate.house[1].z));
     if dither<max(room,sight_mask(vec2(0.),0.,v))*(1.-step(.01,floor)) {discard;}
+
+    let tone=s.color.r; let up=max(s.color.b,0.);
+    let inside=1.-smoothstep(-.6,0.,s.color.b);
+    var built=vec3(s.uv.x,s.uv.y,s.uv1.x);
+    if dressed {built+=vec3(tone*17.3,fract(tone*7.3)*13.,fract(tone*3.7)*11.);}
     let grit=stone_grit(built,away);
-    let damp=stone_noise(built,60.);
-    let settled=deposition(s.position);
+    let damp=stone_noise(select(built,s.position,dressed),60.);
     // A break is only as fresh as the noise lets it be near its rim.
     let fresh=smoothstep(.30,.62,s.color.a+.35*(stone_noise(built,900.)-.5));
-    var color=vec3(0.);
-    var relief=0.;
-    var tilt=vec3(0.);
-    if kind==2 {
-        // Lime with coarse sand in it, washed out here and there.
-        let sand=stone_noise(built,2300.);
-        color=mix(vec3(.330,.300,.255),vec3(.500,.465,.400),.45*damp+.35*sand+.20*tone);
-        color*=.80+.40*sand*close;
-        relief=.010*grit+.006*sand*close;
-        rough=.96;
-    } else if kind==3 {
-        let wood=oak(built,tone,fresh,away);
-        color=wood.rgb*(1.-.22*smoothstep(.30,.75,s.color.g*2.)*(1.-fresh));
-        relief=wood.a;
-        rough=.84;
+    let high=max(select(s.uv.y,s.color.g,dressed)-climate.ground.w,0.);
+    var look:Finish;
+    // How well moss takes hold.
+    var bed=1.;
+    // On a rough piece a corner carries how near an edge it is.
+    let gap=select(vec2(.07-.14*s.color.g),s.uv2-abs(on),dressed);
+    let level=select(s.uv.y,s.color.g,dressed);
+    let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,s.position,level);
+    if dressed {
+        let material=code%32;
+        look=finish(cut,material);
+        bed=select(.35,1.,material==0||material==1||material==3||material==5||material==6);
     } else {
-        // Every stone came from another part of the quarry. A mason picks
-        // granite with a fine grain.
-        let fine=select(2.1,1.3,kind==1);
-        let q=built*fine+vec3(tone*17.,fract(tone*7.3)*9.,fract(tone*3.7)*23.);
-        let rock=bedrock(q,vec2(f32(kind),0.),vec3(0.,up*.8,0.),away*fine,0.);
-        var own=vec3(.46,.44,.42)*mix(.80,1.22,fract(tone*5.1));
-        if kind==1 {
-            // From honey over buff to a warm grey, and now and then a red one.
-            own=mix(vec3(.560,.430,.285),vec3(.600,.525,.410),fract(tone*5.1));
-            own=mix(own,vec3(.450,.415,.365),step(.72,fract(tone*9.7)));
-            own=mix(own,vec3(.505,.345,.255),step(.88,fract(tone*13.3)));
-        }
-        let grey=dot(rock.color,vec3(.2126,.7152,.0722));
-        color=mix(own*(.42+1.25*grey),rock.color,select(.38,.22,kind==1));
-        relief=rock.relief*.32;
-        rough=rock.rough;
-        tilt=rock.tilt*.35*close;
-        // Marks of the chisel, slanting the way the mason stood. Weather has
-        // taken most of them.
-        let lean=mix(-1.,1.,step(.5,fract(tone*11.7)));
-        let along=built.x+built.z+lean*(.5+tone)*built.y+.030*stone_noise(built,260.);
-        let near=1.-smoothstep(3.,8.,away);
-        let left=smoothstep(.46,.70,stone_noise(built+tone*5.,150.))*step(.45,fract(tone*2.9));
-        relief+=.0022*(abs(fract(along*21.)-.5)*2.)*near*(1.-fresh)*left;
-        // Its edges have worn round, and dirt sits along the joints.
-        let edge=s.color.g*2.;
-        relief-=.016*smoothstep(.35,1.,edge+.25*(stone_noise(built,700.)-.5))*(1.-fresh);
-        color*=1.-.30*smoothstep(.45,1.05,edge)*(1.-fresh);
-        // The inside of a stone is clean, and glitters where grains broke.
-        let grain=stone_noise(built,1300.);
-        let inside=select(vec3(.560,.545,.530),vec3(.640,.480,.335),kind==1)*(.74+.44*grain+.16*tone);
-        color=mix(color,inside,.85*fresh);
-        relief+=fresh*(.020*stone_noise(built,420.)+.010*grain)*close;
-        rough=mix(rough,.90,fresh);
+        look=rubble(cut,code);
+        bed=select(1.,.8,code==3);
     }
+    var color=look.color;
+    var relief=look.relief;
+    rough=look.rough;
+    metal=look.metal;
     // Moss keeps to the damp foot of the wall and to ledges.
-    let foot=select(exp(-1.5*max(s.uv.y-climate.ground.w,0.)),0.,kind==3);
-    let moss=smoothstep(.56,.74,.62*damp+.22*foot+.26*up+.16*grit+.10*s.color.g)*(1.-fresh)*smoothstep(-.6,0.,s.color.b);
+    let settled=deposition(s.position);
+    let foot=exp(-1.5*high)*step(.9,bed);
+    let corner=select(s.color.g,0.,dressed);
+    let moss=smoothstep(.56,.74,.62*damp+.22*foot+.26*up+.16*grit+.10*corner)*(1.-fresh)*(1.-inside)*bed;
     color=mix(color,mix(vec3(.060,.085,.022),vec3(.165,.215,.062),stone_noise(built,1500.)),.82*moss);
     relief+=.012*moss*close;
     rough=mix(rough,.95,moss);
+    metal*=1.-moss;
     color*=1.-.38*settled.y;
     rough=mix(rough,.42,.75*settled.y);
-    var n=normalize(normalize(s.normal)+(u.view*vec4(tilt,0.)).xyz);
-    // Built-space UVs stay glued to a stone after it cracks or falls.
-    // Oak keeps its grain and splinters, including after a collapse.
-    if u.custom[0].x>0. && kind!=3 {
-        let uv=built.xy*.55+built.zz*.18;
-        let alb=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,12,0.);
-        let nrm=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,13,0.);
-        let dressed=mix(s6k_srgb(alb.rgb),color,.22);
-        color=mix(color,dressed*(.78+.22*nrm.b),.86*(1.-.35*fresh));
-        rough=mix(rough,clamp(alb.a,.34,.94),.8);
-        n=normalize(n+(u.view*vec4(nrm.xy*2.-1.,0.,0.)).xyz*.7);
-    }
-    face=stone_face(n,s.view_position,relief,1.);
+    let n=normalize(normalize(s.normal)+(u.view*vec4(look.tilt,0.)).xyz);
+    let lean=turn*(dpdxFine(relief)*r+dpdyFine(relief)*t)/max(abs(dot(dx,r)),1.e-12);
+    face=normalize(n-lean*min(1.,1.6/max(length(lean),1.e-6)));
     let snow=settled.x*smoothstep(.35,.80,s.local_normal.y+.12*grit);
     rough=mix(rough,.80,snow);
     return vec4(mix(color,vec3(.79,.87,.95),.94*snow),1.);
 }
-fn s6k_srgb(c:vec3<f32>)->vec3<f32>{
-    let lo=c/12.92;
-    let hi=pow((c+vec3(.055))/1.055,vec3(2.4));
-    return select(hi,lo,c<=vec3(.04045));
-}
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
-    result.metalness=0.;
+    result.metalness=metal;
     result.normal=face*select(-1.,1.,dot(s.normal,input.normal)>=0.);
     result.roughness=rough;
-    return without_sky(s,result,.6);
+    result=without_sky(s,result,.6);
+    let gloss=clamp(1.-rough/.45,0.,1.);
+    if gloss>0. {result.emissive+=gloss*gloss*mirrored(s,result.normal);}
+    return result;
+}
+// What a polished face shows of the sky, or of a room and its bright windows.
+fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
+    let eye=normalize((vec4(s.view_position,0.)*u.view).xyz);
+    let n=normalize((vec4(normal,0.)*u.view).xyz);
+    let ray=reflect(eye,n);
+    let much=.04+.96*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
+    let day=.06+.94*climate.sun.w;
+    let sky=mix(climate.haze.rgb,vec3(.20,.34,.62)*day,smoothstep(0.,.6,ray.y));
+    let around=mix(vec3(.10,.11,.06)*day,sky,smoothstep(-.05,.10,ray.y));
+    // Where the ray meets the walls of the house.
+    let walls=mix(climate.house[0].xy,climate.house[0].zw,step(vec2(0.),ray.xz))-s.position.xz;
+    let far=walls/select(ray.xz,vec2(1.e-4),abs(ray.xz)<vec2(1.e-4));
+    let high=s.position.y+ray.y*min(far.x,far.y)-climate.house[1].z;
+    let window=smoothstep(.7,1.1,high)*(1.-smoothstep(1.9,2.3,high));
+    let room=vec3(.11,.095,.075)*day+.55*window*climate.haze.rgb;
+    return much*mix(around,room,indoors(s.position));
+}
+// Where rain runs down a wall: 1 on the streaks that it blackened.
+fn soot(c:Cut)->f32{
+    let wide=grains(c.place*vec3(1.,.55,1.),1.9);
+    let run=grains(c.place*vec3(1.,.07,1.)+vec3(0.,.02*wide.y,0.),.13);
+    return smoothstep(.50,.78,.55*wide.x+.45*run.x)*(1.-c.inside);
+}
+// Crusts of lichen: discs that each grew around the place where it began, and
+// where many met, ragged patches. The last number is how much they cover.
+fn lichen(c:Cut,q:vec3<f32>,much:f32)->vec4<f32>{
+    if much<=0. || c.inside>.99 {return vec4(0.);}
+    let field=grains(q,.047);
+    let torn=detail(c,q,.011);
+    let dust=detail(c,q.yzx,.0032);
+    let ragged=.34*(torn.x-.5)+.20*(dust.x-.5);
+    let spot=strewn(q,.052);
+    let size=.08+.40*spot.y*spot.y;
+    let soft=.03+.5*c.pixel/.052;
+    let disc=step(spot.w,much)*(1.-smoothstep(size-soft,size+soft,spot.x/.052+.45*ragged));
+    let grown=smoothstep(-.03,.05,field.x+ragged-1.05+.75*much);
+    var color=mix(vec3(.330,.340,.290),vec3(.560,.560,.510),.5*field.y+.5*torn.z);
+    color=mix(color,vec3(.360,.325,.120),step(.82,spot.z)*disc);
+    color=mix(color,vec3(.150,.150,.138),step(spot.z,.12)*disc);
+    let there=max(disc*.85,.75*grown)*(.55+.45*dust.z);
+    return vec4(color*(.78+.44*dust.y),there*(1.-c.inside)*(1.-c.fresh));
 }

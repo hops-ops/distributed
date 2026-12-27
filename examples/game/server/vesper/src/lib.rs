@@ -157,19 +157,105 @@ pub fn starter(name: &str) -> u32 {
     look
 }
 
+/// A hostile fighter from a seed: a look and a kit with every choice in
+/// range, always armed, in the dark reds and blacks its side wears. The
+/// same seed is the same raider everywhere it is drawn.
+pub fn raider(seed: u32) -> (u32, u32) {
+    let mut state = seed;
+    let mut roll = |choices: u32| {
+        state = state.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
+        (word ^ (word >> 22)) % choices
+    };
+    let frame = roll(2);
+    let mut look = 0;
+    for (field, choice) in [
+        (FRAME, frame),
+        (HAIR, roll(6)),
+        (BEARD, (1 - frame) * roll(2)),
+        (SKIN, roll(8)),
+        (HAIR_COLOR, roll(8)),
+        (EYES, roll(8)),
+        // Never slighter than the starters.
+        (HEIGHT, 3 + roll(4)),
+        (BUILD, 3 + roll(5)),
+        (DYE, [2, 6][roll(2) as usize]),
+        (FACE, roll(8)),
+        (TRIM, [1, 6][roll(2) as usize]),
+        (NOSE, roll(8)),
+    ] {
+        look = field.set(look, choice);
+    }
+    let mut gear = EVERYDAY;
+    for (slot, choice) in [
+        (SWORD, 1),
+        (LEGS, roll(3)),
+        (FEET, 1 + roll(2)),
+        (COAT, roll(2)),
+        (SHOULDERS, roll(2)),
+        (ARMS, roll(2)),
+        (NECK, roll(2)),
+        (WAIST, roll(2)),
+        (SHIELD, u32::from(roll(4) == 0)),
+    ] {
+        gear = slot.set(gear, choice);
+    }
+    (look, gear)
+}
+
+/// The nine arena drops keep their original indices in saved loot. A drop
+/// unlocks the ranked variants of that slot with the same grant. Equipping
+/// the drop directly uses its original choice.
+pub const ITEMS: &[(Field, u32)] = &[
+    (SWORD, 1),
+    (SHIELD, 1),
+    (BASE, 1),
+    (COAT, 1),
+    (NECK, 1),
+    (WAIST, 1),
+    (SHOULDERS, 1),
+    (ARMS, 1),
+    (FEET, 2),
+];
+
+/// The rank that unlocks item `item` of [`ITEMS`], which is also how rare it is.
+pub fn item_rank(item: usize) -> u8 {
+    let (slot, choice) = ITEMS[item];
+    slot.ranks[choice as usize]
+}
+
+/// The items a rank unlocks.
+pub fn earned(rank: u8) -> u16 {
+    (0..ITEMS.len())
+        .filter(|&item| item_rank(item) <= rank)
+        .fold(0, |mask, item| mask | 1 << item)
+}
+
+/// `gear` with item `item` put on.
+pub fn wearing(gear: u32, item: usize) -> u32 {
+    let (slot, choice) = ITEMS[item];
+    slot.set(gear, choice)
+}
+
 /// Bounds-check every choice, including reserved bits, before committing,
-/// applying a receipt or accepting a handoff.
-pub fn allowed(look: u32, gear: u32, rank: u8) -> bool {
+/// applying a receipt or accepting a handoff. A choice with a rank must be
+/// among the `owned` items, however they were come by.
+pub fn allowed(look: u32, gear: u32, owned: u16) -> bool {
     let within = |fields: &[Field], word: u32| {
         let mut remaining = word;
         for field in fields {
             remaining &= !field.bits();
-            if !field.ranks.is_empty()
-                && !field
-                    .ranks
-                    .get(field.read(word) as usize)
-                    .is_some_and(|&r| r <= rank)
-            {
+            let choice = field.read(word);
+            let free = match field.ranks.get(choice as usize) {
+                _ if field.ranks.is_empty() => true,
+                Some(0) => true,
+                Some(&rank) => ITEMS
+                    .iter()
+                    .position(|&(slot, c)| slot.key == field.key && slot.ranks[c as usize] == rank)
+                    .is_some_and(|item| owned >> item & 1 == 1),
+                None => false,
+            };
+            if !free {
                 return false;
             }
         }
@@ -240,6 +326,55 @@ mod tests {
     }
 
     #[test]
+    fn a_raider_is_a_valid_armed_character_and_seeds_differ() {
+        let mut seen = std::collections::HashSet::new();
+        for seed in 0..2000u32 {
+            let (look, gear) = raider(seed);
+            assert_eq!(raider(seed), (look, gear), "the same seed, the same raider");
+            assert!(
+                allowed(look, gear, u16::MAX),
+                "seed {seed}: {look:#x} {gear:#x}"
+            );
+            let kit = Kit(gear);
+            assert!(
+                kit.has(SWORD) && !kit.flight(),
+                "seed {seed}: armed, on foot"
+            );
+            assert!(HEIGHT.read(look) >= 3 && BUILD.read(look) >= 3);
+            seen.insert((look, gear));
+        }
+        assert!(seen.len() > 1500, "{} distinct raiders of 2000", seen.len());
+    }
+
+    #[test]
+    fn each_ranked_variant_has_one_arena_unlock() {
+        for slot in SLOTS {
+            for (choice, &rank) in slot.ranks.iter().enumerate() {
+                if rank == 0 {
+                    continue;
+                }
+                let item = ITEMS
+                    .iter()
+                    .position(|&(s, c)| s.key == slot.key && s.ranks[c as usize] == rank)
+                    .unwrap();
+                let gear = slot.set(EVERYDAY, choice as u32);
+                assert!(allowed(0, gear, 1 << item));
+                assert!(!allowed(0, gear, !(1 << item)));
+            }
+        }
+        assert!(ITEMS.len() <= 16);
+        assert_eq!(earned(0), 0);
+        assert_eq!(earned(MAX_RANK), (1 << ITEMS.len()) - 1);
+        // One looted item is wearable without any rank, and nothing else is.
+        for item in 0..ITEMS.len() {
+            let gear = wearing(EVERYDAY, item);
+            assert!(allowed(0, gear, 1 << item));
+            assert!(!allowed(0, gear, !(1 << item)));
+            assert!(allowed(0, gear, earned(item_rank(item))));
+        }
+    }
+
+    #[test]
     fn new_choices_are_rank_checked_including_invalid_upper_values() {
         let mut used = HAIR_BANK.bits();
         let old = starter("Lyra");
@@ -250,7 +385,7 @@ mod tests {
                 let gear = field.set(EVERYDAY, value);
                 for rank in 0..=MAX_RANK {
                     assert_eq!(
-                        allowed(old, gear, rank),
+                        allowed(old, gear, earned(rank)),
                         field.ranks.get(value as usize).is_some_and(|r| rank >= *r),
                         "{} at {value}",
                         field.key
@@ -277,7 +412,7 @@ mod tests {
                 continue;
             }
             for rank in 0..=MAX_RANK {
-                if allowed(0, bits, rank) {
+                if allowed(0, bits, earned(rank)) {
                     counts[rank as usize] += 1;
                 }
             }

@@ -37,7 +37,17 @@ fn growth(q:vec2<f32>)->vec3<f32>{
 }
 fn finish_code(s:VertexOut)->i32{return i32(round(s.color.a))-1;}
 fn pavement(s:VertexOut)->bool{return (finish_code(s)&PAVEMENT)!=0;}
-fn raw_craft(s:VertexOut)->i32{return finish_code(s)&~(PAVEMENT|GROWTH);}
+fn raw_craft(s:VertexOut)->i32{
+    let code=finish_code(s);
+    if (code&CITY)!=0 && (code&PAVEMENT)==0 {
+        let kind=code&7;
+        if (code&31)>=24 { return 9; }
+        if kind==5 || kind==7 { return 5; }
+        if kind==6 { return 6; }
+        return 0;
+    }
+    return code&~(PAVEMENT|GROWTH|CITY);
+}
 fn craft(s:VertexOut)->i32{
     let id=raw_craft(s);
     return select(id,id-13,id>=13);
@@ -136,11 +146,22 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     craft_normal=normalize(n*sqrt(max(.08,1.-dot(tangent,tangent)))+
         (t*tangent.x+b*tangent.y)*(strength*scale));
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
-    var occlusion_mask:f32;
-    if paved {
-        occlusion_mask=sight_fog(s.view_position);
-    } else {
-        occlusion_mask=sight_mask(s.uv2,s.uv1.y,s.view_position);
+    var occlusion_mask=sight_fog(s.view_position);
+    let apron=fwidth(s.local_position.xz);
+    if !paved {
+        if climate.house[1].w<0. {
+            // Only remove what's between the camera and the player. Feet,
+            // rugs and lower flights must remain opaque on every storey.
+            let v=s.view_position;
+            let depth=climate.edge.z+v.z;
+            if climate.edge.z>.25 && s.position.y>climate.house[1].z+.13 {
+                let cut=1.-smoothstep(1.27,1.57,length(v.xy*vec2(1.17,1.)));
+                let near=1.-smoothstep(.27,.49,-v.z);
+                occlusion_mask=max(occlusion_mask,max(near,cut*smoothstep(.12,.43,depth)));
+            }
+        } else {
+            occlusion_mask=sight_mask(s.uv2,s.uv1.y,s.view_position);
+        }
     }
     if dither<occlusion_mask {discard;}
     let deposits=deposition(s.position);
@@ -231,6 +252,38 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let dusk=mix(.25,1.,1.-climate.sun.w);
         growth_light=(vec3(.02,.66,.60)*pore*(.07+1.7*awake)+crown*tip*h*(.03+.75*awake))*dusk;
     }
+    if (finish_code(s)&CITY)!=0 {
+        if paved {
+            masonry=street(s.local_position.xz,apron,masonry);
+            if abs(s.position.y)<.18 {
+                road_light=street_contacts(s.position.xz);
+                if climate.contacts[0].z>.5 {
+                    masonry*=1.-.63*street_rubber(s.position.xz,apron);
+                }
+            }
+        } else {
+            let code=finish_code(s)&31;
+            let kind=code&7;
+            if code>=24 {
+                masonry=city_weave(s.uv,code,masonry,window_pixel);
+            } else if kind==7 {
+                masonry=city_stock(s.uv,s.color.rgb,window_pixel)*(1.-.25*f32(code>>3));
+            } else if kind==6 {
+                let xz=select(s.local_position.xz,s.local_position.zx,bearing.x>bearing.z);
+                var tile=xz*vec2(3.76,4.7);
+                tile.x+=.5*floor(tile.y);
+                let glint=magma_hash(floor(tile)).x;
+                let edge=city_joint(tile,.022,window_pixel*4.);
+                masonry=mix(masonry,s.color.rgb,.6)*(.69+.52*glint)*(1.-.54*edge)*(.77+.32*fract(tile.y));
+            } else if kind==5 {
+                masonry=city_timber(s.uv,masonry,window_pixel,code>>3);
+            } else {
+                let bay=city_wall(s.uv,code,window_pixel,masonry,s.color.rgb,s.local_position,s.local_normal,s.view_position);
+                growth_light+=bay.rgb*bay.a;
+                masonry=bay.rgb*(1.-bay.a*.81);
+            }
+        }
+    }
     // A pane reflects the outside and transmits the light behind it.
     // Leave only a trace of tinted diffuse pigment on its surface.
     if id==10 && s.uv1.x<0. { masonry=s.color.rgb*.055; }
@@ -244,6 +297,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let settle=s.local_normal.y+.42*(drift-.5)+.18*(albedo.a-.5);
         frost*=.14+.81*smoothstep(.69,1.04,settle);
     }
+    if climate.house[1].w<0. && up>.67 {
+        let floor=climate.house[1].z;
+        let wall=min(s.position.xz-climate.house[0].xy,climate.house[0].zw-s.position.xz);
+        let edge=min(wall.x,wall.y);
+        let hero=s.position.xz-climate.wonder.zw;
+        let contact=exp(-6.1*dot(hero,hero))*(1.-smoothstep(.06,.41,abs(s.position.y-floor)));
+        let corner=exp(-2.45*abs(edge-.22))*step(0.,edge);
+        masonry*=1.-.52*contact-.39*corner;
+    }
     let rain=deposits.y*(.09+.19*up);
-    return vec4(mix(masonry*(1.-rain),vec3(.79,.89,.99)*(.8+.4*albedo.a),frost)*paw_shade(s.position),1.);
+    return vec4(mix(masonry*(1.-rain),vec3(.79,.89,.99)*(.8+.4*albedo.a),frost)*(1.-road_light.w)*paw_shade(s.position),1.);
 }

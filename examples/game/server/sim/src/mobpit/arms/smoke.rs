@@ -91,7 +91,7 @@ impl Cloud {
     /// Whether a cloud centred at `centre`, `age_ms` old, hides `to` from `from` (both ways alike).
     pub fn blocks(&self, centre: [f32; 3], age_ms: f32, from: [f32; 3], to: [f32; 3]) -> bool {
         let r = self.blocking(age_ms);
-        if r <= 0. {
+        if r <= 0. || !r.is_finite() {
             return false;
         }
         let r2 = r * r;

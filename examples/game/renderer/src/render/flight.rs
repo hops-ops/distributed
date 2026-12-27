@@ -469,7 +469,7 @@ impl World {
                 e.x = at.x as f32;
                 e.y = -at.z as f32;
                 e.z = at.y as f32;
-                e.ride = Some(hull.pose.ride());
+                e.pilot = Some(hull.pose.ride());
             }
         }
         door
@@ -611,6 +611,10 @@ impl Inner {
             field.draw(&mut self.gpu, view, ms)?;
         }
         let camera = clip::View::new(&self.gpu)?;
-        self.present_frame(CanvasOutput::Retained, camera.projection)
+        self.gpu
+            .present_resized(CanvasOutput::Retained)
+            .map_err(error)?;
+        self.record_presentation(camera.projection);
+        Ok(())
     }
 }

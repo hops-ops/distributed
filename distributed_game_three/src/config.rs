@@ -121,9 +121,41 @@ impl RendererConfig {
     }
 }
 
+/// Backing resolution for a CSS canvas at the current display density.
+/// A finite pixel budget scales both axes equally and leaves smaller
+/// canvases at native resolution. Never allocate a zero-sized target.
+pub fn canvas_size(css: [u32; 2], density: f64, max_pixels: Option<u32>) -> [u32; 2] {
+    let [w, h] = css.map(|n| f64::from(n.max(1)));
+    let density = if density.is_finite() && density > 0. {
+        density
+    } else {
+        1.
+    };
+    if let Some(limit) = max_pixels {
+        let ratio = (f64::from(limit.max(1)) / (w * h)).sqrt();
+        if ratio < density {
+            return [w, h].map(|n| ((n * ratio).floor() as u32).max(1).min(limit.max(1)));
+        }
+    }
+    [w, h].map(|n| ((n * density).round() as u32).max(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawing_budget_preserves_aspect_and_native_small_canvases() {
+        for (size, ratio, budget, expected) in [
+            ([1920, 1080], 2., None, [3840, 2160]),
+            ([2560, 1440], 2., Some(2_073_600), [1920, 1080]),
+            ([1440, 2560], 2., Some(2_073_600), [1080, 1920]),
+            ([800, 450], 1.25, Some(2_073_600), [1000, 563]),
+            ([0, 0], 1., Some(0), [1, 1]),
+        ] {
+            assert_eq!(super::canvas_size(size, ratio, budget), expected);
+        }
+    }
 
     #[test]
     fn default_config_matches_the_mob_pit_webgpu_camera() {

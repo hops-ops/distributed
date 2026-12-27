@@ -177,6 +177,18 @@ export const trips: Stop[] = [
 		extra: ['See the Blue House in rain', '/mobpit/webgpu/?world=habitats&zone=pit.7.3&weather=rain&hour=16.25&find=home']
 	},
 	{
+		key: 'coppercross',
+		title: 'Coppercross',
+		section: 'Workshop',
+		photo: 'coppercross',
+		action: 'Walk the market',
+		guide:
+			'Walk north to the red car. Press [F] beside it, accelerate with [W] and steer with [A] and [D]. Brake with Space, then press [F] to park. Open [M] to find the other six rides.',
+		tips: 'Look for the gold compass on the guild hall. Climb the left stairs, cross the gallery and turn right. Circle the railing at each landing. Try V for first person. On foot, fire R at a wall and strike up close with Space to open a new entrance.',
+		href: '/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=16.5&toward=north',
+		extra: ['Visit at dusk', '/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=17.28&toward=north']
+	},
+	{
 		key: 'image',
 		title: 'Reference house',
 		section: 'Workshop',

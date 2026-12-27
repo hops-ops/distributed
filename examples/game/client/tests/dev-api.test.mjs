@@ -1,36 +1,40 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DevApi } from '../src/shared/dev-api.ts';
+import { memoryStorage } from './helpers/demo-server.mjs';
 
-test('a first visit shares the player identity with simultaneous room observers, including after reload', async t => {
-	const storage = new Map();
-	const options = { storage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } };
-	const api = new DevApi(options);
-	let guests = 0;
-	let sequence = 0;
-	t.mock.method(globalThis, 'fetch', async (_, { body }) => {
-		const { role, zone, guest } = JSON.parse(body);
-		const principal = guest ?? `guest-${++guests}`;
-		return Response.json({ principal, guest: principal, zone, ticket: `${role}-${++sequence}` });
+test('a slow first join and concurrent watches create one guest with distinct tickets', async t => {
+	const storage = memoryStorage();
+	const first = Promise.withResolvers();
+	const requests = [];
+	t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+		const input = JSON.parse(body);
+		const n = requests.push(input);
+		if (n === 1) await first.promise;
+		return Response.json({ guest: input.guest ?? 'guest-' + n, ticket: n, zone: input.zone });
 	});
-
-	const tickets = await Promise.all([
-		api.ticket('pit.0.0'),
-		api.ticket('pit.1.0', 'observer'),
-		api.ticket('pit.0.1', 'observer')
-	]);
-	const restored = await new DevApi(options).ticket('pit.0.0');
-	assert.equal(guests, 1);
-	assert.deepEqual(tickets.map(t => t.principal), Array(3).fill(restored.principal));
-	assert.deepEqual(tickets.map(t => t.zone), ['pit.0.0', 'pit.1.0', 'pit.0.1']);
-	assert.equal(new Set(tickets.map(t => t.ticket)).size, 3);
-	assert.deepEqual(tickets.map(t => t.ticket.split('-')[0]), ['player', 'observer', 'observer']);
+	const api = new DevApi({ storage });
+	const player = api.ticket('pit.0.0');
+	const neighbours = Array.from({ length: 8 }, (_, i) => api.ticket('pit.' + (i + 1) + '.0', 'observer'));
+	assert.equal(requests.length, 1);
+	first.resolve();
+	const tickets = await Promise.all([player, ...neighbours]);
+	assert.equal(new Set(tickets.map(t => t.ticket)).size, 9);
+	assert.ok(requests.slice(1).every(r => r.role === 'observer' && r.guest === tickets[0].guest));
+	assert.equal(new DevApi({ storage }).guest, tickets[0].guest);
 });
 
-test('a failed first admission allows a fresh attempt', async t => {
-	const api = new DevApi({ storage: { getItem: () => null, setItem: () => {} } });
-	const request = t.mock.method(globalThis, 'fetch', async () => Response.json({ guest: 'retry' }));
-	request.mock.mockImplementationOnce(async () => new Response('offline', { status: 503 }));
-	await assert.rejects(api.ticket('pit.0.0'), /503/);
-	assert.equal((await api.ticket('pit.0.0')).guest, 'retry');
+test('a failed first join releases observers and allows a fresh retry', async t => {
+	let attempts = 0;
+	t.mock.method(globalThis, 'fetch', async () => {
+		if (++attempts === 1) throw Error('disconnected');
+		return Response.json({ guest: 'reconnected', ticket: attempts });
+	});
+	const api = new DevApi({ storage: memoryStorage() });
+	await Promise.all([
+		assert.rejects(api.ticket('pit.0.0'), /disconnected/),
+		assert.rejects(api.ticket('pit.1.0', 'observer'), /disconnected/)
+	]);
+	assert.equal(attempts, 1);
+	assert.equal((await api.ticket('pit.0.0')).guest, 'reconnected');
 });

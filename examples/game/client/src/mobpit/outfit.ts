@@ -1,4 +1,4 @@
-import { BUTTON, type PitInput } from '#mobpit';
+import { ARENA, BUTTON, type PitInput } from '#mobpit';
 
 export type Selection = { look: number; gear: number; physique: number };
 export type Field = { key: string; shift: number; mask: number; high?: number; ranks: readonly number[] };
@@ -40,8 +40,35 @@ export function choose(word: number, field: Field, value: number): number {
 	return ((word & ~(field.mask << field.shift)) | ((value & field.mask) << field.shift)) >>> 0;
 }
 
+/** Which arena item a slot's choice is, or -1 for a choice nobody has to own. */
+export function itemIndex(slot: string, choice: number, ranks?: readonly number[]): number {
+	// Alternate styles with the same grant share one arena unlock.
+	return ARENA.items.findIndex(item => item.slot === slot && (item.choice === choice ||
+		(!!ranks?.[choice] && ranks[choice] === ranks[item.choice])));
+}
+
 export function requiredRank(slots: Field[], gear: number): number {
 	return Math.max(...slots.map(slot => slot.ranks[read(gear, slot)] ?? Infinity));
+}
+
+/** The items `gear` wears that `owned` (the wardrobe's mask) does not cover. */
+export function unowned(slots: Field[], gear: number, owned: number): number[] {
+	return slots.map(slot => itemIndex(slot.key, read(gear, slot), slot.ranks)).filter(item => item >= 0 && !((owned >>> item) & 1));
+}
+
+/** `gear` with arena item `item` put on. */
+export function wearing(slots: Field[], gear: number, item: number): number {
+	const { slot, choice } = ARENA.items[item];
+	return choose(gear, slots.find(field => field.key === slot)!, choice);
+}
+
+// The HUD also runs without the renderer's wardrobe catalog.
+const dropNames: Record<string, string> = {
+	sword: 'Longsword', shield: 'Round shield', base: 'Skyweave boxers', coat: 'Ranger tunic',
+	neck: 'Crimson cowl', waist: 'Utility belt', shoulders: 'Steel harness', arms: 'Steel bracers', feet: 'Steel boots'
+};
+export function itemName(item: number): string {
+	return dropNames[ARENA.items[item]?.slot] ?? 'Unknown item';
 }
 
 export function wardrobeFrame({ look, gear }: Pick<Selection, 'look' | 'gear'>, explore: boolean): PitInput {
@@ -61,7 +88,8 @@ export function fittingFrames(selection: Selection, explore: boolean): PitInput[
 	const { look, gear, physique } = selection;
 	const tag = (((look << 13) | (look >>> 19)) ^ gear) >>> 0;
 	const first = wardrobeFrame(selection, explore);
-	const buttons = first.buttons | BUTTON.bedOne;
+	// Without the dive bit this would be an arena ready command.
+	const buttons = first.buttons | BUTTON.bedOne | BUTTON.dive;
 	return [
 		{ ...first, buttons },
 		{ ...wardrobeFrame({ look: tag, gear: physique }, explore), buttons: buttons | BUTTON.aim }

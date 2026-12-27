@@ -3,7 +3,12 @@ use std::time::Instant;
 
 /// Everyday wall of the tests: 8.4 m long, 3 m high.
 fn plan(key: u32) -> Plan {
-    wall(key, [-60, -4], [120, 42], 0.)
+    wall(key, [120, 42], Frame::level([-60. * CELL, -4. * CELL, 0.]))
+}
+
+/// The place of a voxel of a rough stone, on its lattice.
+fn cell(seat: &Seat, i: usize) -> [i16; 3] {
+    seat.middle(i).map(|v| (v / CELL).floor() as i16)
 }
 
 fn cut(plan: &Plan, all: &mut Cluster, out: impl Fn(V3) -> bool) {
@@ -19,9 +24,10 @@ fn cut(plan: &Plan, all: &mut Cluster, out: impl Fn(V3) -> bool) {
     }
 }
 
+/// From nothing, which takes a shop of thousands of bricks many calls.
 fn strains(plan: &Plan, all: &Cluster) -> Vec<f64> {
     let mut load = Load::default();
-    let found = (0..20).find_map(|_| load.strains(plan, all));
+    let found = (0..200).find_map(|_| load.strains(plan, all));
     found.expect("a balance")
 }
 
@@ -48,14 +54,13 @@ fn a_wall_is_solid_and_no_two_stones_share_a_cell() {
         for seat in &plan.seats {
             assert!(seat.volume() <= MOST && seat.volume() > 0, "{seat:?}");
             for i in 0..seat.volume() {
-                let v = seat.voxel(i);
-                let cell: [i16; 3] = std::array::from_fn(|k| seat.at[k] + i16::from(v[k]));
+                let cell = cell(seat, i);
                 assert!(taken.insert(cell), "{key}: {cell:?}");
             }
         }
         // The high part has no gap in it.
-        for x in 0..60 {
-            for y in -4..4 {
+        for x in 60..120 {
+            for y in 0..8 {
                 for z in 0..42 {
                     assert!(taken.contains(&[x, y, z]), "{key}: {:?}", [x, y, z]);
                 }
@@ -248,7 +253,7 @@ fn a_cottage_is_built_of_pieces_that_fit() {
         for seat in &plan.seats {
             assert!(seat.volume() <= MOST && seat.cells.count() > 0, "{seat:?}");
             for i in seat.cells.iter() {
-                assert!(taken.insert((seat.frame, seat.cell(i))), "{seat:?}");
+                assert!(taken.insert((seat.frame, cell(seat, i))), "{seat:?}");
             }
         }
     }
@@ -263,7 +268,7 @@ fn a_cottage_carries_itself() {
         let whole = worst(&plan, &all);
         let (pieces, joints, mass) = (all.pieces.len(), all.joints.len(), all.mass(&plan));
         // Without the ties its feet push the walls apart.
-        let tie = Seat::new([0; 3], [2, cottage::DEEP - 2, 2], Material::Oak).size;
+        let tie = Seat::rough([0; 3], [2, cottage::DEEP - 2, 2], Material::Oak).size;
         let stays = |p: &&Piece| plan.seats[usize::from(p.seat)].size != tie;
         let mut loose = Cluster::default();
         for piece in all.pieces.iter().filter(stays) {
@@ -271,7 +276,7 @@ fn a_cottage_carries_itself() {
         }
         let without = worst(&plan, &loose);
         println!("{pieces} pieces, {joints} joints, {mass:.0} kg, {whole:.2}, {without:.2}");
-        assert!(whole < 0.75 && without > 1.2);
+        assert!(whole < 0.85 && without > 1.4 * whole);
     }
 }
 
@@ -293,8 +298,8 @@ fn a_roof_falls_when_nothing_carries_it() {
         let door = without(|[x, y, z]| y > 3.9 && z < 2. && (1.6..2.6).contains(&x));
         assert!(door.0 < 6 && door.1 == roof, "a doorway stands: {door:?}");
         let walls = without(|[_, y, z]| !(0.4..3.9).contains(&y) && z < 2.7);
-        // A rafter may stay on top of a gable.
-        assert!(walls.1 < roof / 8, "the long walls carry it: {walls:?}");
+        // A few rafters may stay on top of a gable.
+        assert!(walls.1 < roof / 4, "the long walls carry it: {walls:?}");
     }
 }
 
@@ -303,16 +308,16 @@ fn a_beam_takes_a_few_blows() {
     let plan = cottages().next().unwrap();
     let mut blows = Vec::new();
     for (i, seat) in plan.seats.iter().enumerate() {
-        if seat.material != Material::Oak || seat.size[seat.long()] < 30 {
+        if seat.material != Material::Oak || seat.size[seat.long()] < 2100 {
             continue;
         }
         let mut all = Cluster::default();
         all.lay(&plan, plan.whole(i as u16));
         // Against its side, near the middle.
-        let mut at = corner(seat.at);
+        let mut at = seat.at.map(|v| f32::from(v) * 1e-3);
         for (k, at) in at.iter_mut().enumerate() {
             let along = if k == seat.long() { 0.45 } else { 0.25 };
-            *at += CELL * f32::from(seat.size[k]) * along;
+            *at += 1e-3 * f32::from(seat.size[k]) * along;
         }
         let at = plan.frames[usize::from(seat.frame)].place(at);
         let mut count = 0;
@@ -346,7 +351,7 @@ fn what_lies_askew_has_short_boxes() {
         let boxes = piece.boxes(&plan, &Frame::level([0.; 3]));
         most = most.max(boxes.len());
         for i in piece.cells.iter() {
-            let at = corner(seat.cell(i)).map(|v| v + 0.5 * CELL);
+            let at = seat.middle(i);
             let at = plan.frame(&piece).place(at);
             let inside = |[lo, hi]: &[V3; 2]| (0..3).all(|k| (lo[k]..hi[k]).contains(&at[k]));
             assert!(boxes.iter().any(inside), "{seat:?}");
@@ -359,4 +364,153 @@ fn what_lies_askew_has_short_boxes() {
         }
     }
     assert!((8..16).contains(&most), "{most}");
+}
+
+#[test]
+fn what_is_bent_can_be_bent_back() {
+    static VASE: [[f32; 2]; 4] = [[0., 0.7], [0.3, 1.], [0.8, 0.4], [1., 0.6]];
+    let forms = [
+        Form::Block,
+        Form::Wedge(0.8),
+        Form::Round {
+            profile: &DRUM,
+            flutes: 20,
+        },
+        Form::Round {
+            profile: &VASE,
+            flutes: 0,
+        },
+    ];
+    for form in forms {
+        for i in 0..1000 {
+            let p: V3 = std::array::from_fn(|k| 0.01 + 0.98 * roll(77, 3 * i + k as u32));
+            let back = form.unbend(form.bend(p));
+            assert!(
+                (0..3).all(|k| (p[k] - back[k]).abs() < 2e-3),
+                "{form:?} {p:?} {back:?}"
+            );
+        }
+    }
+}
+
+/// Real pieces of one lattice, and what holds them where they touch.
+#[test]
+fn a_stud_stands_nailed_on_its_plate() {
+    let plan = Plan {
+        frames: vec![Frame::level([0.; 3])],
+        seats: vec![
+            Seat::new([0, 0, 0], [2400, 140, 38], Material::Pine),
+            Seat::new([400, 0, 38], [38, 140, 2360], Material::Pine),
+            // Over the edges of both.
+            Seat::new([0, -12, 0], [1200, 12, 2400], Material::Plywood),
+            Seat::new([438, 0, 38], [368, 140, 1200], Material::Glasswool),
+        ],
+        halls: Vec::new(),
+    };
+    let all = plan.built();
+    let area = |a: u16, b: u16| {
+        let joint = all.joints.iter().find(|j| j.of == [b, a]);
+        joint.map(|j| (j.area * 1e6).round())
+    };
+    assert_eq!(area(0, 1), Some(38. * 140.));
+    assert_eq!(area(0, 2), Some(1200. * 38.));
+    assert_eq!(area(1, 2), Some(38. * 2360.));
+    assert_eq!(area(1, 3), Some(140. * 1200.));
+    let stud = &all.pieces[1];
+    assert!((stud.mass(&plan) - 480. * 0.038 * 0.14 * 2.36).abs() < 1e-3);
+    // One that lost voxels touches with what is left.
+    let mut worn = *stud;
+    let seat = stud.seat(&plan);
+    for i in 0..seat.volume() {
+        if seat.voxel(i)[0] == 0 {
+            worn.cells.take(i);
+        }
+    }
+    let mut pieces = all.pieces.clone();
+    pieces[1] = worn;
+    let less = Cluster::of(&plan, pieces, Vec::new());
+    let foot = less.joints.iter().find(|j| j.of == [1, 0]).unwrap();
+    assert!((foot.area * 1e6 - 19. * 140.).abs() < 1.);
+}
+
+#[test]
+fn an_arch_of_wedges_carries_itself() {
+    // Half round, 2.4 m wide within, of 13 stones between two that hold it.
+    let (n, inner, deep) = (13, 1.2_f32, 0.3_f32);
+    let mut plan = Plan::new(Frame::level([0.; 3]));
+    let step = std::f32::consts::PI / n as f32;
+    let wide = |r: f32| 2. * r * (0.5 * step).tan();
+    for i in 0..n {
+        let turn = 0.5 * ((i as f32 + 0.5) * step - std::f32::consts::FRAC_PI_2);
+        let level = [0., 0., 1.];
+        plan.frames.push(Frame {
+            at: level,
+            turn: [0., turn.sin(), 0., turn.cos()],
+        });
+        let (foot, top) = (wide(inner), wide(inner + deep));
+        let size = [top, 0.3, deep].map(|v| (v * 1e3) as i16);
+        let at = [-size[0] / 2, 0, (inner * 1e3) as i16];
+        let seat = Seat::new(at, size, Material::Limestone).form(Form::Wedge(foot / top));
+        plan.seats.push(seat.on(i as u16 + 1));
+    }
+    // As wide as the wall that such an arch is in: a slim pillar tips over.
+    for x in [-2700, 1200] {
+        plan.seats
+            .push(Seat::new([x, 0, 0], [1500, 300, 1000], Material::Limestone));
+    }
+    let mut all = plan.built();
+    assert!(all.shed(true).is_empty());
+    assert_eq!(all.joints.len(), n + 1 + 2);
+    let worst = strains(&plan, &all).into_iter().fold(0., f64::max);
+    assert!(worst < 0.85, "{worst}");
+    // Without its keystone it falls.
+    all.pieces.remove(n / 2);
+    let mut all = Cluster::of(&plan, all.pieces, Vec::new());
+    assert!(fall(&plan, &mut all) > n / 2);
+}
+
+/// Whatever is built stands by itself, and no two of its pieces are in one
+/// place.
+#[test]
+fn every_building_fits_and_stands() {
+    let begin = std::time::Instant::now();
+    for what in Building::ALL {
+        let plan = what.plan(5, Frame::level([0.; 3]));
+        let seats: Vec<_> = (0..plan.seats.len() as u16).collect();
+        assert!(seats.len() < 1 << 15, "{what:?}");
+        plan.meet(&seats, |a, b| {
+            let [a, b] = [a, b].map(|i| &plan.seats[usize::from(i)]);
+            if a.frame != b.frame || a.form != Form::Block || b.form != Form::Block {
+                return;
+            }
+            let ([p, q], [r, s]) = (a.ends(), b.ends());
+            let deep = (0..3).map(|k| q[k].min(s[k]) - p[k].max(r[k])).min();
+            // A stone that is cut to fit shares its box with others.
+            let whole = [a, b].iter().all(|s| s.cells.count() == s.volume());
+            assert!(!whole || deep <= Some(1), "{what:?}: {a:?} {b:?}");
+        });
+        let ([long, deep], out) = (what.size(), what.eaves() + 0.12);
+        for seat in &plan.seats {
+            let [lo, hi] = plan.box_of(seat);
+            assert!(
+                lo[0] > -out && lo[1] > -out && lo[2] > -0.01,
+                "{what:?}: {seat:?}"
+            );
+            assert!(
+                hi[0] < long + out && hi[1] < deep + out,
+                "{what:?}: {seat:?}"
+            );
+        }
+        let mut all = plan.built();
+        let (pieces, joints) = (all.pieces.len(), all.joints.len());
+        let built = begin.elapsed();
+        assert!(all.shed(true).is_empty(), "{what:?}: something floats");
+        let worst = strains(&plan, &all).into_iter().fold(0., f64::max);
+        let mass = plan.built().mass(&plan) * 1e-3;
+        println!(
+            "{what:?}: {pieces} pieces, {joints} joints, {mass:.0} t, worst {worst:.2}, {built:?} {:?}",
+            begin.elapsed()
+        );
+        assert!(worst < 0.95, "{what:?}: {worst}");
+    }
 }

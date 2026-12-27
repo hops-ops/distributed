@@ -106,13 +106,27 @@ export function pitHandoffFrame(fields: EntityFields, from: string, to: string, 
 	const { x, y } = fields as { x?: unknown; y?: unknown };
 	if (a === undefined || b === undefined || typeof x !== 'number' || typeof y !== 'number') return undefined;
 	const maps = Math.round((a[0] - b[0]) / pit.PIT_WORLD.layer) * pit.PIT_WORLD.layer;
-	const next = { ...fields, x: x + (a[0] - b[0] - maps) * ROOM_SIZE, y: y + (a[1] - b[1]) * ROOM_SIZE };
+	const next = { ...fields, ...(fields.roadPreview ? { roadPreview: 0 } : {}), x: x + (a[0] - b[0] - maps) * ROOM_SIZE, y: y + (a[1] - b[1]) * ROOM_SIZE };
 	return maps === 0 || typeof fields.z !== 'number' ? next : { ...next, z: fields.z + rise };
 }
 
 /** `[x, y]` → `pit.<x>.<y>`. */
 export function roomZone(x: number, y: number): string {
 	return `pit.${x}.${y}`;
+}
+
+/**
+ * A car at cruising speed crosses the normal wake radius in under a
+ * second. Give the same neighbours a head start, following the velocity
+ * (including reverse or a slide) up to the first edge. This affects
+ * subscription priority only. Interest and collision use the real pose.
+ */
+export function wakePoint({ x, y, vx, vy, drive }: Pick<pit.PlayerFields, 'x' | 'y' | 'vx' | 'vy' | 'drive'>) {
+	if (!drive) return { x, y };
+	const edge = ROOM_SIZE / 2;
+	const timeToEdge = (p: number, v: number) => v === 0 ? Infinity : (Math.sign(v) * edge - p) / v;
+	const lead = Math.max(0, Math.min(1, timeToEdge(x, vx), timeToEdge(y, vy)));
+	return { x: x + vx * lead, y: y + vy * lead };
 }
 
 /** The doorway neighbours of `room` behind `near` bits (`rooms_in_reach`: east, west, north, south). */
@@ -141,7 +155,9 @@ const HOME_STEP: Readonly<Record<number, readonly [number, number]>> = { 1: [1, 
  */
 export function withoutHomeCopies<T extends RenderedEntity>(rendered: readonly T[]): T[] {
 	const hidden = new Set<string>();
+	let rider: T | undefined;
 	for (const e of rendered) {
+		if (e.predicted && pit.isPlayer(e) && e.fields.drive) rider = e;
 		if (!pit.isMob(e) || e.stale) continue;
 		const from = pit.mobFields(e).from;
 		const step = HOME_STEP[from >>> 16];
@@ -149,7 +165,17 @@ export function withoutHomeCopies<T extends RenderedEntity>(rendered: readonly T
 		if (step === undefined || room === undefined) continue;
 		hidden.add(`${roomZone(room[0] + step[0], room[1] + step[1])}:${from & 0xffff}`);
 	}
-	return hidden.size === 0 ? [...rendered] : rendered.filter((e) => !(pit.isMob(e) && hidden.has(e.key)));
+	if (!rider && !hidden.size) return [...rendered];
+	// While a ticket is in flight the destination observer can already see
+	// our seat at the entrance. Prefer the moving prediction regardless of
+	// feed order. The drive word also packs damage, skid and heading.
+	const vehicle = Number(rider?.fields.drive) & 255;
+	const seat = Number(rider?.fields.travel) >>> 6;
+	return rendered.filter((e) => {
+		if (pit.isMob(e)) return !hidden.has(e.key);
+		if (!rider || e === rider || e.zoneId !== rider.zoneId || !pit.isPlayer(e)) return true;
+		return (Number(e.fields.drive) & 255) !== vehicle || (Number(e.fields.travel) >>> 6) !== seat;
+	});
 }
 
 export function neighbourRooms(zone: string): string[] {
@@ -435,12 +461,22 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		socket: options.socket,
 		pingIntervalMs: 500,
 		handoffRecovery: 'rejoin-source',
+		// The source relinquishes the vehicle when it signs the transfer.
+		// Give a busy destination the celld ticket lifetime to admit it.
+		// Explicit refusals still trigger recovery immediately.
+		handoffTimeoutMs: 30_000,
 		inputDtMs: 1000 / 30,
 		// Prediction: the generated scratch-buffer step, unless the caller
 		// supplies `predict` (the WebGPU renderer calls `pit_step` in-process).
 		// Either way the doorway handoff rewrites the capsule into the next
 		// room's frame.
 		prediction: {
+			// Replaying more than the host can hold adds load to the slowest
+			// crossings. Prefer to keep a tap or pedal change over a repeated
+			// steering frame, even when the camera is rotating.
+			maxPending: pit.PIT_RULES.inputCapacity,
+			canCoalesceHandoffInputs: (a, b) =>
+				!a.shot && !b.shot && a.buttons === b.buttons && a.mx === b.mx && a.my === b.my,
 			handoffFrame: (fields, from, to) => {
 				const at = parseRoom(from);
 				const seed = hello.get()?.seed ?? pit.PIT_WORLD.defaultSeed;
@@ -739,7 +775,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 				openKey = key;
 				openBits = pures.pitRoom({ seed, x: at[0], y: at[1] }).open;
 			}
-			bits = pures.roomsInReach({ x: p.x, y: p.y, near: reachBits, open: openBits }).near;
+			bits = pures.roomsInReach({ ...wakePoint(p), near: reachBits, open: openBits }).near;
 		}
 		reachBits = bits;
 		const rooms = at === undefined ? [] : reachRooms(at, bits);

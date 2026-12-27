@@ -74,9 +74,7 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 		const returns = [];
 		const samples = [];
 		for (let i = 0; i < 12; i++) {
-			// These rooms share a flooded lane. Lateral drift accumulates
-			// on return trips, including while the keyboard is idle.
-			// Steer back to the centre before each measured crossing.
+			// Keep the approach centred before measuring either direction.
 			await alignWithDoorway(page, software && i === 0 ? coldStartMs : undefined);
 			const target = i % 2 ? 'pit.23.-6' : 'pit.24.-6';
 			if (i === 6) await delayRoomAdmission(page, target, 500, { nextOnly: true });

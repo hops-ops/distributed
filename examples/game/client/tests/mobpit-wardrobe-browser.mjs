@@ -258,7 +258,7 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		assert.notEqual(await sheet('[data-preset]'), await sheet('[data-field=hair] button'));
 		await panel.locator('[data-preset=Ranger]').click();
 		assert.equal(await op('save').isDisabled(), true);
-		assert.match(await panel.locator('.vr-status').textContent(), /5 total kills/);
+		assert.match(await panel.locator('.vr-status').textContent(), /Not yours yet: .+ find it in an arena/);
 		await op('guard').click();
 		await op('fly').click();
 		await expectSelection(peer.page, initial);

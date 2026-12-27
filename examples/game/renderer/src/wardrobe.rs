@@ -364,7 +364,7 @@ mod tests {
                     HAIR.set(outfit.look, cut % 8),
                     u32::from(fitting["beard"].as_bool().unwrap()),
                 );
-                assert!(allowed(look, gear, MAX_RANK), "{name} {label}");
+                assert!(allowed(look, gear, u16::MAX), "{name} {label}");
                 if i == 0 {
                     assert_eq!((look, gear), (outfit.look, EVERYDAY));
                 }

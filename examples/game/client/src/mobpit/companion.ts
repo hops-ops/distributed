@@ -1,9 +1,9 @@
 import type { PlayerFields } from '#mobpit';
 import { CompanionOrders, petCoat, petKind } from './companion-input.ts';
-import { activeGamepad } from '../shared/input.ts';
+import type { FieldAction } from './field-pad.ts';
 import './companion.css';
 
-type Owner = Pick<PlayerFields, 'pet' | 'level' | 'petStatus' | 'dead' | 'hp'>;
+type Owner = Pick<PlayerFields, 'pet' | 'level' | 'petStatus' | 'dead' | 'drive' | 'hp'>;
 
 const species = [
 	{
@@ -43,13 +43,13 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 	const row = document.createElement('div');
 	row.className = 'pit-companion';
 	row.innerHTML = `
-		<button type="button" class="pet-cycle" aria-keyshortcuts="9">${icon(species[0].icon)}<span></span><kbd>9</kbd></button>
+		<button type="button" class="pet-cycle" aria-keyshortcuts="7">${icon(species[0].icon)}<span></span><kbd>7</kbd></button>
 		<button type="button" class="pet-choose" aria-label="Choose companion" aria-controls="pit-pet-list" aria-expanded="false"
-			title="Choose a companion (6)" aria-keyshortcuts="6">${icon(paw)}<span>Pets</span></button>
+			title="Choose a companion (9)" aria-keyshortcuts="9">${icon(paw)}<span>Pets</span></button>
 		<div id="pit-pet-list" role="group" aria-label="Companions" hidden>
 			<header>Companions <small></small></header>
-			<div class="pet-coats" role="group" aria-label="Coat" aria-keyshortcuts="8" hidden>
-				<span></span><kbd>8</kbd>
+			<div class="pet-coats" role="group" aria-label="Coat" aria-keyshortcuts="-" hidden>
+				<span></span><kbd>-</kbd>
 				<button type="button"></button><button type="button"></button><button type="button"></button>
 			</div>
 			${species.map((animal, i) => `
@@ -63,11 +63,11 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 					</span>
 				</button>`).join('')}
 			<div class="pet-actions">
-				<button type="button" class="pet-camera" aria-keyshortcuts="7" aria-pressed="false" hidden><span>Focus companion</span><kbd>7</kbd></button>
+				<button type="button" class="pet-camera" aria-keyshortcuts="0" aria-pressed="false" hidden><span>Focus companion</span><kbd>0</kbd></button>
 				<button type="button" data-kind="0">Recall companion</button>
 			</div>
 		</div>
-		<button type="button" class="pet-power" aria-keyshortcuts="0"><span></span><kbd>0</kbd></button>`;
+		<button type="button" class="pet-power" aria-keyshortcuts="8"><span></span><kbd>8</kbd></button>`;
 	parent.prepend(row);
 	const call = row.querySelector<HTMLButtonElement>('.pet-cycle')!;
 	const list = row.querySelector<HTMLDivElement>('#pit-pet-list')!;
@@ -144,19 +144,15 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 		}
 		if (event.repeat) return;
 		if (!list.hidden && ['Escape', 'KeyH', 'KeyB', 'KeyO', 'KeyM'].includes(event.code)) menu(false);
-		if (event.code === 'Digit9') cycle();
-		if (event.code === 'Digit0') cast();
-		if (event.code === 'Digit6') menu(list.hidden);
-		if (event.code === 'Digit7') portrait();
-		if (event.code === 'Digit8') recolor(((orders.coat ?? coat) + 1) % swatches.length);
+		if (event.code === 'Digit7') cycle();
+		if (event.code === 'Digit8') cast();
+		if (event.code === 'Digit9') menu(list.hidden);
+		if (event.code === 'Digit0') portrait();
+		if (event.code === 'Minus') recolor(((orders.coat ?? coat) + 1) % swatches.length);
 		if (event.code === 'Escape' && focus) setFocus(false);
 	}, { signal });
 	signal.addEventListener('abort', () => row.remove(), { once: true });
 
-	// Read one edge per press on a standard D-pad. Ignore diagonal input
-	// and require a release after focus changes, pauses or a reconnect.
-	let padIndex: number | undefined;
-	let held = true;
 	const cycleKey = call.querySelector('kbd')!;
 	const powerKey = power.querySelector('kbd')!;
 	const cameraKey = camera.querySelector('kbd')!;
@@ -164,36 +160,19 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 	const hints = (pad: boolean) => {
 		if (padHints === pad) return;
 		padHints = pad;
-		cycleKey.textContent = pad ? '↔' : '9';
-		powerKey.textContent = pad ? '↑' : '0';
-		cameraKey.textContent = pad ? '↓' : '7';
+		cycleKey.textContent = pad ? '↔' : '7';
+		powerKey.textContent = pad ? '↑' : '8';
+		cameraKey.textContent = pad ? '↓' : '0';
 	};
 	window.addEventListener('keydown', () => hints(false), { signal });
-	window.addEventListener('blur', () => { held = true; }, { signal });
 
 	return {
 		open: () => !list.hidden,
-		pollPad() {
-			const pad = activeGamepad();
-			if (!pad || pad.mapping !== 'standard') {
-				padIndex = undefined;
-				hints(false);
-				return;
-			}
-			const up = !!pad.buttons[12]?.pressed;
-			const down = !!pad.buttons[13]?.pressed;
-			const left = !!pad.buttons[14]?.pressed;
-			const right = !!pad.buttons[15]?.pressed;
-			const pressed = Number(up) + Number(down) + Number(left) + Number(right);
-			const inactive = document.hidden || !document.hasFocus() || blocked() || !list.hidden;
-			const edge = !held && padIndex === pad.index && pressed === 1;
-			padIndex = pad.index;
-			held = pressed > 0 || inactive;
-			if (!edge || inactive) return;
-			hints(true);
-			if (up) cast();
-			else if (down) portrait();
-			else cycle(left ? -1 : 1);
+		onPad(action: Exclude<FieldAction, 'blast'> | undefined) {
+			hints(!!action);
+			if (action === 'ability') cast();
+			else if (action === 'camera') portrait();
+			else if (action) cycle(action === 'previous' ? -1 : 1);
 		},
 		take(explore: boolean) {
 			if (blocked()) {
@@ -204,24 +183,24 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 		},
 		focused: () => focus,
 		show(owner: Owner, firstPerson: boolean) {
-			const { level, petStatus, dead, hp } = owner;
+			const { level, petStatus, drive, dead, hp } = owner;
 			const action = (petStatus >> 5) & 7;
 			const cooldown = (petStatus >> 8) & 15;
 			const guard = (petStatus >> 12) & 7;
 			const noTarget = !!(petStatus & 0x8000);
 			pet = petKind(owner.pet);
 			coat = petCoat(owner.pet);
-			camera.hidden = firstPerson || pet < 3 || dead;
+			camera.hidden = firstPerson || pet < 3 || !!drive || dead;
 			if (camera.hidden && focus) setFocus(false);
 			orders.observe(owner.pet, dead);
 			if (!list.hidden && (blocked() || dead)) menu(false);
 			const who = species[pet - 1];
 			const owlFull = pet === 2 && hp >= 100;
-			const status = dead ? 'Away' : guard ? 'Guard ' + guard + ' s' :
+			const status = drive || dead ? 'Away' : guard ? 'Guard ' + guard + ' s' :
 				action === 1 ? who?.attack : action ? who?.power :
 				cooldown ? cooldown + ' s' : owlFull ? 'Mend · Full' :
 				noTarget ? 'No target' : who?.power;
-			const key = [owner.pet, level, status, cooldown, dead, action].join('/');
+			const key = [owner.pet, level, status, cooldown, !!drive, dead, action].join('/');
 			if (last === key) return;
 			last = key;
 			name.textContent = who ? who.name + ' · Lv ' + level : 'Call hawk';
@@ -260,7 +239,7 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 			toggle.disabled = call.disabled = dead;
 			row.dataset.pet = String(pet);
 			power.hidden = !who;
-			power.disabled = !!(dead || cooldown || action || owlFull);
+			power.disabled = !!(drive || dead || cooldown || action || owlFull);
 			power.title = who?.hint ?? '';
 			skill.textContent = status ?? '';
 		}

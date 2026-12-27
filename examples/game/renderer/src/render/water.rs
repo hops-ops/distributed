@@ -50,6 +50,7 @@ fn encode(bytes: &mut [u8], index: usize, values: [f32; 4]) {
 
 #[derive(Default)]
 struct ActorContact {
+    next_axle: f32,
     walker: Walker,
     seen: f32,
     swing: u8,
@@ -165,7 +166,7 @@ impl VisualSurface<'_> {
 }
 
 pub(super) struct WaterRenderer {
-    material: Arc<Material>,
+    pub(super) material: Arc<Material>,
     sheet: Option<clip::Surface>,
     origin: (i32, i32),
     drawn: Vec<(i32, i32)>,
@@ -197,6 +198,10 @@ pub(super) struct WaterRenderer {
 }
 
 impl WaterRenderer {
+    pub(super) fn spray_node(&self) -> Object3D {
+        self.spray.node
+    }
+
     pub async fn new(
         gpu: &mut GpuApp,
         field: &GpuBuffer,
@@ -594,6 +599,38 @@ impl WaterRenderer {
                 .insert(entity.k.clone(), ActorContact::default());
         }
         let contact = self.actors.get_mut(&entity.k).expect("tracked actor");
+        if let Some(kind) = game_sim::mobpit::street::Drive(entity.drive).kind() {
+            contact.seen = self.contacts.now();
+            let speed = entity.vx.hypot(entity.vy);
+            let wet = game_sim::mobpit::living::WaterContact::decode(entity.ambient);
+            if contact.next_axle <= contact.seen
+                && !entity.airborne
+                && depth > 0.02
+                && speed > 0.65
+                && !wet.solid
+            {
+                contact.next_axle = contact.seen + (0.91 / speed).clamp(0.116, 0.23);
+                let [dx, dy] = game_sim::mobpit::street::Drive(entity.drive).axis();
+                let lead = kind.chassis().axles * 0.48 * (dx * entity.vx + dy * entity.vy).signum();
+                let at = [entity.x + lead * dx, entity.y + lead * dy];
+                let here = water_at(at[0], at[1]);
+                self.contact(
+                    Impact {
+                        position: hydrology::phase(&room.context, at[0], at[1])
+                            .map(|p| p * ROOM_SIZE),
+                        born: self.real_time,
+                        strength: (speed * 0.19).min(2.1),
+                        radius: kind.chassis().width.clamp(0.16, 0.67),
+                        silt: 0.67,
+                        ..Impact::default()
+                    },
+                    priority,
+                    here.depth(),
+                    here.level,
+                );
+            }
+            return;
+        }
         let sample = WalkerSample {
             position,
             depth,

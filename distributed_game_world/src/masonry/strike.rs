@@ -1,6 +1,6 @@
 //! What a blow does. Its work goes into the mortar around the place where it
 //! lands and into the stone there, which chips or cracks.
-use super::{corner, roll, Cells, Cluster, Piece, Plan, Seat, CELL, V3};
+use super::{roll, Cells, Cluster, Piece, Plan, Seat, CELL, V3};
 
 /// Something that hits.
 #[derive(Clone, Copy, Debug)]
@@ -13,12 +13,15 @@ pub struct Blow {
 
 /// Part of the work that the stone itself takes.
 const INTO_STONE: f32 = 0.3;
-/// Work that chips a voxel off a stone, per unit of its toughness (m²).
-const CHIP: f32 = 0.05;
+/// Work that chips a voxel off, per unit of its toughness and of its surface.
+const CHIP: f32 = 1.7;
 /// How far a blow is felt in the mortar (m).
 const FELT: f32 = 0.24;
-/// Less than this many voxels is gravel.
-pub(super) const GRAVEL: usize = 6;
+
+/// Less than this many voxels of something is gravel.
+pub(super) fn gravel(seat: &Seat) -> usize {
+    (seat.volume() / 8).clamp(1, 6)
+}
 
 fn apart(a: V3, b: V3) -> f32 {
     (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt()
@@ -37,10 +40,16 @@ impl Cluster {
                 if out > far {
                     return None;
                 }
-                let seat = &plan.seats[usize::from(piece.seat)];
-                let near = |i| apart(point, voxel(seat, i));
+                // To the closest place on one of its voxels.
+                let seat = piece.seat(plan);
+                let half = seat.cell().map(|v| 0.5 * v);
+                let near = |i| {
+                    let middle = seat.middle(i);
+                    let on = |k: usize| point[k].clamp(middle[k] - half[k], middle[k] + half[k]);
+                    apart(point, std::array::from_fn(on))
+                };
                 let d = piece.cells.iter().map(near).fold(f32::MAX, f32::min);
-                (d <= far + CELL).then_some((i, d))
+                (d <= far + 0.5 * CELL).then_some((i, d))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
@@ -85,17 +94,13 @@ impl Cluster {
     }
 }
 
-/// The middle of a voxel, on its lattice.
-fn voxel(seat: &Seat, i: usize) -> V3 {
-    corner(seat.cell(i)).map(|v| v + 0.5 * CELL)
-}
-
 /// What a blow leaves of a piece.
 fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
     let seat = &plan.seats[usize::from(piece.seat)];
     let hit = plan.frame(&piece).find(blow.at);
     let work = blow.work * INTO_STONE;
-    let (tough, grain) = (seat.material.toughness(), seat.material.grain());
+    let traits = seat.material.traits();
+    let (tough, grain) = (traits.toughness, traits.grain);
     // Distance with the way along the grain made longer or shorter.
     let along = |a: V3, b: V3, by: f32| {
         let mut d: V3 = std::array::from_fn(|k| a[k] - b[k]);
@@ -108,17 +113,16 @@ fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
         .map(|i| {
             let uneven = 0.6 + 0.8 * roll(key ^ 0x51f1, i as u32);
             // A cut goes across the grain.
-            let far = along(voxel(seat, i), hit, if grain > 1. { 3. } else { 1. });
+            let far = along(seat.middle(i), hit, if grain > 1. { 3. } else { 1. });
             (far * uneven, i)
         })
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut left = piece.cells;
+    let [a, b, c] = seat.cell();
+    let chip = CHIP * 2. * (a * b + b * c + c * a) * tough;
     let most = near.len() / 5;
-    for (_, i) in near
-        .iter()
-        .take(((work / (CHIP * tough)) as usize).min(most))
-    {
+    for (_, i) in near.iter().take(((work / chip) as usize).min(most)) {
         left.take(*i);
     }
     // The easiest crack that goes all the way through, and how lucky the blow
@@ -139,7 +143,7 @@ fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
     };
     let luck = 0.45 + 1.6 * roll(key, 1);
     let spare = work / (tough * section * luck);
-    if spare < 1. || left.count() < 2 * GRAVEL {
+    if spare < 1. || left.count() < 2 * gravel(seat) {
         return parts(seat, piece.seat, &[left]);
     }
     // Each voxel goes to the closest of a few points around the blow. Parts of
@@ -155,7 +159,7 @@ fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
         .collect();
     let mut shares = vec![Cells::default(); cores.len()];
     for i in left.iter() {
-        let at = voxel(seat, i);
+        let at = seat.middle(i);
         let of = (0..cores.len())
             .min_by(|&a, &b| {
                 along(at, cores[a], 1. / grain).total_cmp(&along(at, cores[b], 1. / grain))
@@ -181,7 +185,7 @@ fn parts(seat: &Seat, of: u16, sets: &[Cells]) -> Vec<Piece> {
                     let mut next = v;
                     // One to either side.
                     next[k] = (v[k] + side).wrapping_sub(1);
-                    if next[k] < seat.size[k] {
+                    if next[k] < seat.grid[k] {
                         let next = seat.index(next);
                         if left.has(next) {
                             left.take(next);
@@ -190,7 +194,7 @@ fn parts(seat: &Seat, of: u16, sets: &[Cells]) -> Vec<Piece> {
                     }
                 }
             }
-            if cells.count() >= GRAVEL {
+            if cells.count() >= gravel(seat) {
                 out.push(Piece { seat: of, cells });
             }
         }

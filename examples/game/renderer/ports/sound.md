@@ -103,6 +103,24 @@ workshops retire their voices. Nearby active wildfire emitters also contribute
 to the bounded fire source selection. The Babylon fallback has its own simpler
 presentation path.
 
+## Street vehicles
+
+[Road audio](../audio/src/road.rs) synthesizes the two closest occupied
+rides in the same worklet. Each control row carries the vehicle ID, kind,
+signed speed, effort, braking, slip, distance and stereo pan. The motor
+changes under load, with separate upshift and downshift thresholds. Rain,
+loose ground, standing water and damage affect the sound. The bicycle
+coasts on a freewheel. Boards and skates roll over pavement joints. A
+parked ride fades to silence.
+
+The [shared control layout](../audio/src/layout.rs) reserves two 12-value
+motor rows and three 5-value event rows in a 114-value frame. An event
+serial keeps a collision from sounding again on every render. Distinct
+synthesized transients cover a body, sheet metal, masonry, timber, a post,
+a pipe, a building hinge and latch, and a vehicle handle and door slam.
+Door sounds follow the moving leaf. The entire street mix is generated
+by Rust in the audio worklet without sample downloads.
+
 ## Numerical checks
 
 The native sound tests cover all 29 profiles against source-derived RMS fixtures, seeded stereo output, exact block-boundary independence, all ten cue families, scored impact isolation, spatial attenuation/pan, loop boundary length and fades, delayed thunder sample onset, distant treble loss, long reflection tail, weather gust movement and seasonal/shelter bands, overlapping eight-strike headroom at 8/44.1/48/96 kHz, a mixed six-voice weather/fire scene through voice retirement, cascade distance/pan/freeze attenuation, distinct surf and skiff timbres, underwater treble and power loss, smooth release to silence, and block-boundary invariance across repeated water control packets. Water controls have been checked at 8/44.1/48/96/192 kHz. The authored anvil cache is tested for seeded block independence, dry silence, duration, pan and headroom at 8/48/96/192 kHz. The tests exercise the native Rust PCM engine.

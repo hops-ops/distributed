@@ -76,12 +76,15 @@ pub fn garden_on(
     layout: &PitRoomLayout,
     height: impl Fn(f32, f32) -> Option<f32>,
 ) -> Option<GardenSite> {
+    if layout.pattern == super::city::CITY {
+        return None;
+    }
     let seed = grid::mix(ctx.seed, 14002, ctx.x, ctx.y);
     // The absence of occupants should also be reproducible.
     if seed % 10 >= [3, 6, 5, 8][usize::from(layout.biome.min(3))] || layout.boss {
         return None;
     }
-    let cottage = super::ruin::cottage(ctx.seed, (ctx.x, ctx.y));
+    let building = super::ruin::building(ctx.seed, (ctx.x, ctx.y));
     let mut best = None;
     let mut quality = f32::NEG_INFINITY;
     for i in 0..56 {
@@ -106,7 +109,7 @@ pub fn garden_on(
                 .any(|s| hits(s.x0, s.y0, s.x1, s.y1))
             || layout.ramps.iter().any(|s| hits(s.x0, s.y0, s.x1, s.y1))
             || layout.holes.iter().any(|s| hits(s.x0, s.y0, s.x1, s.y1))
-            || cottage.is_some_and(|c| !c.clear([x, y], 4.4))
+            || building.is_some_and(|c| !c.clear([x, y], 4.4))
         {
             continue;
         }
@@ -710,8 +713,14 @@ impl Sites {
         if layout.pattern == super::CAVERN || super::arms::yard::practice((ctx.x, ctx.y)) {
             return Self::default();
         }
+        if layout.pattern == super::city::CITY {
+            return Self {
+                ruin: super::ruin::building(ctx.seed, (ctx.x, ctx.y)),
+                ..Self::default()
+            };
+        }
         let garden = garden_on(ctx, layout, &ground);
-        let cottage = super::ruin::cottage(ctx.seed, (ctx.x, ctx.y));
+        let building = super::ruin::building(ctx.seed, (ctx.x, ctx.y));
         let key = grid::mix(ctx.seed, 14003, ctx.x, ctx.y);
         let find = |salt, margin: f32, exclude: Option<[f32; 2]>| {
             let mut best = None;
@@ -729,7 +738,7 @@ impl Sites {
                         .iter()
                         .any(|mob| (mob.x - x).hypot(mob.y - y) < margin + 0.8)
                     || exclude.is_some_and(|p| (x - p[0]).hypot(y - p[1]) < 4.)
-                    || cottage.is_some_and(|c| !c.clear([x, y], margin + 1.6))
+                    || building.is_some_and(|c| !c.clear([x, y], margin + 1.6))
                     || garden
                         .is_some_and(|p| (x - p.center[0]).hypot(y - p.center[1]) < 3.3 + margin)
                     || layout
@@ -790,10 +799,10 @@ impl Sites {
             fall: None,
             ruin: None,
         };
-        if cottage.is_none() {
+        if building.is_none() {
             result.fall = falls::survey(ctx, layout, &result, &ground);
         }
-        result.ruin = cottage.or_else(|| super::ruin::wall(ctx, layout, &result, ground));
+        result.ruin = building.or_else(|| super::ruin::wall(ctx, layout, &result, ground));
         result
     }
 

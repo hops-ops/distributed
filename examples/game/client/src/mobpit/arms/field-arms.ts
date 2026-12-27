@@ -35,6 +35,7 @@ import { destination, trainingZone, visit } from './yard-site.ts';
 import { Walkthrough, type Where } from './walkthrough.ts';
 
 type View = {
+	streetRide(): string | undefined;
 	setRange(tick: number, fallen: number): void;
 	view(): string;
 	setView(view: string): void;
@@ -52,7 +53,8 @@ type Actor = {
 	rx: number;
 	ry: number;
 	tier: number;
-	kind: 'player' | 'mob' | 'ghost' | 'aircraft';
+	kind: 'player' | 'mob' | 'ghost' | 'resident' | 'aircraft';
+	drive?: number;
 	mine: boolean;
 	dead: boolean;
 	hp: number;
@@ -381,6 +383,7 @@ export function fieldArms(o: Options) {
 		equip,
 		stow,
 		paused: busy,
+	rideNearby: () => !!o.view().streetRide(),
 		modal: () => hud.modal,
 		current: () => id,
 		primary: () => kit.primary,
@@ -728,7 +731,7 @@ export function fieldArms(o: Options) {
 					pose: { stance, facing: row.face }
 				});
 			}
-			if (!audio || row.mine || row.airborne || row.k === 'range-warden') continue;
+			if (!audio || row.mine || row.airborne || row.drive || row.k === 'range-warden') continue;
 			const last = moving.get(row.k);
 			const delta = last ? Math.hypot(last.x - at[0], last.y - at[1]) : 0;
 			const step = (last?.steps ?? 0) + (delta < 1 ? delta : 0);
@@ -961,6 +964,7 @@ export function fieldArms(o: Options) {
 			return hud.modal;
 		},
 		step,
+		stow,
 		frame,
 		pad(dt: number) {
 			input.pad(dt, scene(fx.ear), targets);

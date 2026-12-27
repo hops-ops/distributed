@@ -2,7 +2,7 @@
 /** Build the 16-layer terrain and masonry atlas on an isolated WebGPU
  * device. Keep the vendor runtime out of the initial game module graph. */
 import { PersistentPureCache, contentHash, openPureCacheStore } from '@hops-ops/distributed/game/preparation';
-import { createGelatinSynth6k } from './synth6k-runtime.ts';
+import { createGelatinSynth6k } from '../../vendor/synth-6k/src/gelatin-synth6k.js';
 
 const SIDE = 512;
 const TERRAIN = [
@@ -20,6 +20,7 @@ export type Atlas = {
 	presetBytes: number;
 	bakeMs: number;
 	cached: boolean;
+	bakerCompression?: { bc7: boolean; astc: boolean };
 };
 
 /** The Rust pack reader expects terrain colors, terrain normals, then the
@@ -88,7 +89,7 @@ async function bake(presets: Uint8Array[], format: Format, allowSoftware: boolea
 			const packed = new Uint8Array(header.length + size);
 			packed.set(header);
 			packed.set(new Uint8Array(stage.getMappedRange()), header.length);
-			return packed;
+			return { packed, compression: { bc7: baker.supportsBC, astc: baker.supportsASTC } };
 		} finally {
 			stage.destroy();
 			baker.releaseScratch();
@@ -127,18 +128,20 @@ export async function prepareAtlas(wanted: string, signal?: AbortSignal, allowSo
 		report: written
 	});
 	let bakeMs = 0;
+	let bakerCompression: Atlas['bakerCompression'];
 	try {
 		const packed = await cache.get(key, true, async () => {
 			signal?.throwIfAborted();
 			const start = performance.now();
 			const data = await bake(presets, format, allowSoftware, signal);
 			bakeMs = Math.round((performance.now() - start) * 10) / 10;
-			return data;
+			bakerCompression = data.compression;
+			return data.packed;
 		});
 		// The page terminates this worker on receipt. Let its bounded
 		// background write finish before transferring the result.
 		if (cache.stats.misses && !cache.stats.fallbacks) await flushed;
-		return { packed, format, presetBytes, bakeMs, cached: cache.stats.hits > 0 };
+		return { packed, format, presetBytes, bakeMs, bakerCompression, cached: cache.stats.hits > 0 };
 	} finally {
 		cache.dispose();
 	}

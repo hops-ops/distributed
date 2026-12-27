@@ -43,6 +43,7 @@ pub fn portal(seed: u32, room: (i32, i32)) -> Option<Portal> {
     let h = grid::mix(seed, SALT, above.0, above.1);
     if yard::practice(above)
         || !h.is_multiple_of(16)
+        || super::city::block(seed, above).is_some()
         || !below && !temple(to)
         || above
             .0
@@ -198,7 +199,7 @@ mod tests {
     #[test]
     fn a_portal_leads_to_the_same_place_below_and_back() {
         let found = near();
-        assert!((6..40).contains(&found.len()), "{}", found.len());
+        assert!((4..40).contains(&found.len()), "{}", found.len());
         for (room, p) in found {
             assert!(!temple(room) && temple(p.to));
             let other = portal(DEFAULT_SEED, p.to).unwrap();

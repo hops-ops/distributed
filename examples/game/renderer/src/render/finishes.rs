@@ -75,7 +75,13 @@ impl Finishes {
             include_str!("sight.wgsl"),
             crate::fissure::LAVA_LEVEL,
             include_str!("canopy.wgsl"),
-            include_str!("masonry.wgsl")
+            concat!(
+                include_str!("city-window.wgsl"),
+                "\n",
+                include_str!("city.wgsl"),
+                "\n",
+                include_str!("masonry.wgsl")
+            )
         );
         let program = ShaderProgram::with_surface_texture_types(
             gpu.renderer(),
@@ -113,7 +119,19 @@ impl Finishes {
                 gpu.renderer(),
                 concat!(
                     include_str!("canopy.wgsl"),
-                    "\nfn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}"
+                    "\n",
+                    include_str!("city-window.wgsl"),
+                    r#"
+fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    if !tree_batch() && s.uv.y>127.9 && s.uv.y<137.1 {
+        let role=i32(floor((s.uv.y-127.9)*.5));
+        if role!=3 {
+            let sash=city_sash(city_chart(s.uv,role),role,.004);
+            if sash.cut<0. && (s.uv.x<0. || sash.frame<.5) {discard;}
+        }
+    }
+    return base;
+}"#
                 ),
             )
             .await

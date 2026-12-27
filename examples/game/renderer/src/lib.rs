@@ -18,17 +18,17 @@
 #[cfg(any(target_arch = "wasm32", test))]
 mod firearms;
 mod step;
-#[cfg(any(target_arch = "wasm32", test))]
-mod training;
-
-#[cfg(any(target_arch = "wasm32", test))]
-mod aviation;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod raptor;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod quadruped;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod aviation;
+#[cfg(any(target_arch = "wasm32", test))]
+mod training;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod room_window;
@@ -144,6 +144,8 @@ mod performance;
 mod physique;
 #[cfg(any(target_arch = "wasm32", test))]
 mod pose;
+#[cfg(any(target_arch = "wasm32", test))]
+mod raider;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/reef/model.rs"]
 mod reef_model;
@@ -151,6 +153,8 @@ mod reef_model;
 mod secondary;
 #[cfg(any(target_arch = "wasm32", test))]
 mod sky_model;
+#[cfg(any(target_arch = "wasm32", test))]
+mod traffic;
 #[cfg(any(target_arch = "wasm32", test))]
 mod twist;
 #[cfg(any(target_arch = "wasm32", test))]

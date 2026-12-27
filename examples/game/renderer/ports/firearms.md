@@ -70,11 +70,11 @@ checks both weapons before accepting either. Its match update echoes the
 accepted kit so a last-second edit cannot give a player a different weapon
 from the one the room will fire.
 
-The player snapshot has 32 change bits. Pilots and shooters share the
-`instruments` field. A 12-byte value carries the pilot's attitude, course
-and boarding. An 8-byte value carries weapon pose and ammunition in two
-little-endian words. Each decoder ignores the other length. An unarmed
-player on foot sends an empty value.
+The player snapshot uses all 32 change bits. A visible weapon travels
+in a separate `HandsView` for the same room and player. Its `weapon` field
+contains two little-endian 32-bit words, pose followed by ammunition.
+Changing weapons updates both together. Holstering, driving or dying
+removes the hands from the snapshot. Pilot instruments stay on the player.
 
 The room owns ammunition, draw and reload timing, cooldowns, heat,
 grenade fuses, damage and scoring. The client authors aim, including recoil and spread,

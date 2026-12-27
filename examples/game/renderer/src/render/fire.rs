@@ -277,7 +277,7 @@ impl Flames {
                 .get(room.root)
                 .map_err(|e| e.to_string())?
                 .position;
-            for (i, beacon) in room.beacons.iter().enumerate() {
+            for (i, beacon) in room.beacons.iter().chain(&room.city_lights).enumerate() {
                 let [x, up, z] = beacon.at.map(f64::from);
                 let at = root + Vector3::new(x, up, -z);
                 self.light_sources.push(Emitter {

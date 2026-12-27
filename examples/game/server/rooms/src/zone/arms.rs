@@ -99,8 +99,7 @@ impl Ordnance {
     pub fn command(
         &mut self,
         ctx: &mut Ctx<'_, MobPit>,
-        player: PlayerId,
-        p: &mut Player,
+        (player, p): (PlayerId, &mut Player),
         input: PitInput,
         client_tick: u32,
         practice: &Practice,
@@ -155,8 +154,7 @@ impl Ordnance {
         let dir = input.aim_dir();
         if self.thrown.command(
             ctx,
-            player,
-            p,
+            (player, p),
             if input.fire() { 0 } else { cmd.word & 15 },
             Ray::new(origin, dir, 1.),
             practice.round(player),
@@ -231,6 +229,7 @@ fn surface(world: &Colliders, hit: RayHit) -> Stuff {
         Target::Entity(_) => Stuff::Flesh,
         Target::Terrain => Stuff::Earth,
         Target::Static(i) => match world.get(i).map_or(0, |c| c.layers) {
+            m if m & (rooms::LAYER_PARKED | rooms::LAYER_FIXTURE) != 0 => Stuff::Metal,
             m if m & LAYER_FLOOR != 0 => Stuff::Earth,
             m if m & rooms::LAYER_RAMP != 0 => Stuff::Wood,
             _ => Stuff::Stone,
@@ -503,10 +502,11 @@ impl MobPit {
                     Target::Static(i) => ctx
                         .colliders()
                         .get(i)
-                        .is_some_and(|c| c.layers & (LAYER_BARRIER | LAYER_PIECE) != 0),
+                        .is_some_and(|c| c.layers & (LAYER_BARRIER | rooms::STREET_SOLIDS) != 0),
                     _ => false,
                 };
                 if !beam || r.bounces == 0 || absorbs {
+                    self.hit_street(ctx, end, 1);
                     if let Some(ruin) = self.ruin.as_mut() {
                         ruin.shot(v.killer.clone(), from, end);
                     }

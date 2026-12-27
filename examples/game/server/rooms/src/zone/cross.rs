@@ -34,7 +34,7 @@ use distributed_game::lease::{Hold, LeaseTimings};
 use distributed_game::{Ctx, EntityId, Held, Lent, PlayerId, Ray, VerifiedPrincipal, ZoneSender};
 use game_sim::arena::HALF;
 use game_sim::mobpit::{
-    parse_room, room_zone, DOOR_HALF, LASER_MASK, LAYER_BARRIER, LAYER_PIECE, ROOM_SIZE,
+    parse_room, room_zone, DOOR_HALF, LASER_MASK, LAYER_BARRIER, ROOM_SIZE, STREET_SOLIDS,
 };
 
 use super::{
@@ -255,7 +255,12 @@ impl MobPit {
                 }
                 continue;
             }
-            if m.follow.is_some() || m.tier == BOSS_TIER || m.state != MobState::Chase {
+            // A boss and an arena's own mobs never leave their room.
+            if m.follow.is_some()
+                || m.tier == BOSS_TIER
+                || m.state != MobState::Chase
+                || (self.encounter.arena && !m.guest)
+            {
                 continue;
             }
             let Some(d) = m
@@ -643,7 +648,7 @@ impl MobPit {
                 })
             })
         };
-        trace.stop_at(ctx.colliders(), LAYER_BARRIER | LAYER_PIECE);
+        trace.stop_at(ctx.colliders(), LAYER_BARRIER | STREET_SOLIDS);
         let target = trace.hits.first().map_or(trace.end, |h| h.point);
         self.landscape.laser(at, target, &self.movement);
         let hit = trace.entity();
@@ -651,9 +656,11 @@ impl MobPit {
             principal: principal.clone(),
             name: by.clone(),
         };
-        if let Some(ruin) = self.ruin.as_mut().filter(|_| hit.is_none()) {
-            let last = trace.hits.len().checked_sub(2).map(|i| trace.hits[i].point);
-            ruin.shot(killer.clone(), last.unwrap_or(start), trace.end);
+        if hit.is_none() && !self.hit_street(ctx, trace.end, 2) {
+            if let Some(ruin) = self.ruin.as_mut() {
+                let last = trace.hits.len().checked_sub(2).map(|i| trace.hits[i].point);
+                ruin.shot(killer.clone(), last.unwrap_or(start), trace.end);
+            }
         }
         let leaves = if hit.is_none() {
             leaving_leg(start, &trace, dist, usize::from(bounces))

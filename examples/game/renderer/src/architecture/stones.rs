@@ -2,12 +2,15 @@
 //! one smooth surface around its voxels, never their faces: corners go round,
 //! courses waver, and what broke off leaves a rough face. Timber is straight
 //! and has edges. Mortar is a second skin around all stones, set back into the
-//! joints. From afar a whole piece is only the sides that one sees.
+//! joints. From afar a whole piece is only the sides that one sees. All that is
+//! not rough is `dressed`.
 use distributed_game_world::masonry::{
-    turned, Frame, Loose, Material, Piece, Plan, Seat, CELL, V3,
+    turned, Frame, Hall, Loose, Material, Piece, Plan, Seat, CELL, V3,
 };
 use game_sim::grid::hash32;
 use std::collections::BTreeSet;
+
+mod dressed;
 
 /// What a surface is of, in `Skin::uv1`.
 const MORTAR: f32 = 2.;
@@ -15,8 +18,36 @@ fn kind(material: Material) -> f32 {
     match material {
         Material::Granite => 0.,
         Material::Sandstone => 1.,
-        Material::Oak => 3.,
+        _ => 3.,
     }
+}
+
+/// Whether something was laid by eye, of voxels as large as [`CELL`].
+fn rough(seat: &Seat) -> bool {
+    use Material::*;
+    matches!(seat.material, Sandstone | Granite | Oak)
+        && (0..3)
+            .all(|k| seat.size[k] == MM * i16::from(seat.grid[k]) && seat.at[k].rem_euclid(MM) == 0)
+}
+const MM: i16 = (CELL * 1e3) as i16;
+
+/// Whether it lies in mortar that is drawn.
+fn rubble(seat: &Seat) -> bool {
+    rough(seat) && seat.material != Material::Oak
+}
+
+/// Where a rough piece begins on its lattice and how large it is, in cells.
+fn spans(seat: &Seat) -> [[i32; 3]; 2] {
+    [
+        seat.at.map(|v| i32::from(v.div_euclid(MM))),
+        seat.grid.map(i32::from),
+    ]
+}
+
+/// The cell of the lattice that a voxel of a rough piece is in.
+fn cell_of(seat: &Seat, i: usize) -> [i32; 3] {
+    let ([at, _], v) = (spans(seat), seat.voxel(i));
+    std::array::from_fn(|k| at[k] + i32::from(v[k]))
 }
 
 /// How far a face stands back from its cells, and by how much more its edges
@@ -64,41 +95,44 @@ const CHIP: f32 = 0.018;
 
 /// What is drawn as one, in cells along the first two axes of a lattice.
 const PART: i32 = 32;
-/// Which lattice, and which part of it.
-pub(crate) type Place = (u8, i32, i32);
+/// The same for what is dressed, in metres of its room.
+const BAY: f32 = 3.;
+/// Which lattice, and which part of it. What is dressed has none, but has a
+/// height.
+pub(crate) type Place = (u16, i32, i32, i32);
 
 /// The part that a piece is drawn in.
-fn part_of(seat: &Seat) -> Place {
-    let [x, y] = [0, 1].map(|k| i32::from(seat.at[k]).div_euclid(PART));
-    (seat.frame, x, y)
+pub(crate) fn part_of(plan: &Plan, seat: &Seat) -> Place {
+    if rough(seat) {
+        let [x, y, _] = spans(seat)[0].map(|v| v.div_euclid(PART));
+        return (seat.frame, x, y, 0);
+    }
+    let [lo, hi] = plan.box_of(seat);
+    let [x, y, z] = [0, 1, 2].map(|k| (0.5 * (lo[k] + hi[k]) / BAY).floor() as i32);
+    (u16::MAX, x, y, z)
 }
 
 /// All parts of something, with those that have only mortar in them.
 pub(crate) fn parts(plan: &Plan) -> BTreeSet<Place> {
-    let mut all: BTreeSet<_> = plan.seats.iter().map(part_of).collect();
-    for seat in plan.seats.iter().filter(|s| s.material != Material::Oak) {
-        let ends = |k: usize| {
-            let from = i32::from(seat.at[k]);
-            [from, from + i32::from(seat.size[k]) - 1].map(|v| v.div_euclid(PART))
-        };
+    let mut all: BTreeSet<_> = plan.seats.iter().map(|s| part_of(plan, s)).collect();
+    for seat in plan.seats.iter().filter(|s| rubble(s)) {
+        let [at, size] = spans(seat);
+        let ends = |k: usize| [at[k], at[k] + size[k] - 1].map(|v| v.div_euclid(PART));
         let [x, y] = [ends(0), ends(1)];
-        all.extend(x.iter().flat_map(|&x| y.map(|y| (seat.frame, x, y))));
+        all.extend(x.iter().flat_map(|&x| y.map(|y| (seat.frame, x, y, 0))));
     }
     all
 }
 
 /// Whether what happens to a piece shows in a part: it is drawn there, or its
 /// mortar is.
-pub(crate) fn shows_in(seat: &Seat, place: Place) -> bool {
+pub(crate) fn shows_in(plan: &Plan, seat: &Seat, place: Place) -> bool {
     let reaches = |k: usize, part: i32| {
-        let from = i32::from(seat.at[k]);
-        from <= (part + 1) * PART && from + i32::from(seat.size[k]) >= part * PART
+        let [at, size] = spans(seat);
+        at[k] <= (part + 1) * PART && at[k] + size[k] >= part * PART
     };
-    part_of(seat) == place
-        || seat.material != Material::Oak
-            && seat.frame == place.0
-            && reaches(0, place.1)
-            && reaches(1, place.2)
+    part_of(plan, seat) == place
+        || rubble(seat) && seat.frame == place.0 && reaches(0, place.1) && reaches(1, place.2)
 }
 
 /// A surface in a room's frame, x, up, y.
@@ -108,16 +142,24 @@ pub(crate) struct Skin {
     pub normals: Vec<f32>,
     /// Where it was built, for its pattern: x and up, then y and the kind. Of
     /// timber, how far along it and twice across.
+    ///
+    /// What is dressed has its place on the piece there, from its middle along
+    /// its longest, its second and its thinnest side (m), then material + 32 *
+    /// paint + 8192 * the side that the face is across, from 1 on, or 4 on a
+    /// break.
     pub uv: Vec<f32>,
     pub uv1: Vec<f32>,
-    /// A number of the stone, how near an edge it is, how much its built face
-    /// looks up or -1 inside of a house, and how fresh it broke.
+    /// Half of what a dressed face measures along the other two sides (m).
+    pub uv2: Vec<f32>,
+    /// A number of the piece, how near an edge it is or how high in its room
+    /// if it is dressed, how much its built face looks up or -1 inside of a
+    /// house, and how fresh it broke.
     pub colors: Vec<f32>,
     pub indices: Vec<u32>,
 }
 
 /// How a surface looks.
-struct Look {
+struct Look<'a> {
     cut: &'static Cut,
     kind: f32,
     tone: f32,
@@ -125,11 +167,11 @@ struct Look {
     /// Along which axis its grain runs.
     grain: Option<usize>,
     /// Where it is out of the weather.
-    inside: Option<[[i16; 3]; 2]>,
+    halls: &'a [Hall],
 }
 
-impl Look {
-    fn of(plan: &Plan, piece: &Piece) -> Self {
+impl<'a> Look<'a> {
+    fn of(plan: &'a Plan, piece: &Piece) -> Self {
         let seat = &plan.seats[usize::from(piece.seat)];
         let key = hash32(u32::from(piece.seat) ^ 0x51ed_270b);
         let oak = seat.material == Material::Oak;
@@ -144,18 +186,18 @@ impl Look {
             tone: unit(key),
             shift,
             grain: oak.then_some(seat.long()),
-            inside: plan.inside.filter(|_| seat.frame == 0),
+            halls: if seat.frame == 0 { &plan.halls } else { &[] },
         }
     }
 
-    fn mortar(plan: &Plan) -> Self {
+    fn mortar(plan: &'a Plan) -> Self {
         Self {
             cut: &FILL,
             kind: MORTAR,
             tone: 0.5,
             shift: [0.; 3],
             grain: None,
-            inside: plan.inside,
+            halls: &plan.halls,
         }
     }
 }
@@ -245,8 +287,7 @@ impl Grid {
         if piece.cells == seat.cells && piece.cells.count() == seat.volume() {
             // Interior cells of an unbroken block fill complete lattice
             // rows. FULL wins over both chips and previously removed cells.
-            let [x, y, z] = seat.at.map(i32::from);
-            let [width, depth, height] = seat.size.map(i32::from);
+            let [[x, y, z], [width, depth, height]] = spans(seat);
             for k in z..z + height {
                 for j in y..y + depth {
                     let start = self.number([x, j, k]);
@@ -256,7 +297,7 @@ impl Grid {
             return;
         }
         for i in seat.cells.iter() {
-            let at = self.number(seat.cell(i).map(i32::from));
+            let at = self.number(cell_of(seat, i));
             let now = if piece.cells.has(i) { FULL } else { GONE };
             self.cells[at] = now.max(self.cells[at]);
         }
@@ -267,9 +308,10 @@ impl Grid {
         let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
         let seat = |piece: &Piece| &plan.seats[usize::from(piece.seat)];
         for seat in pieces.iter().map(|p| seat(p)) {
+            let [at, size] = spans(seat);
             for k in 0..3 {
-                lo[k] = lo[k].min(i32::from(seat.at[k]));
-                hi[k] = hi[k].max(i32::from(seat.at[k]) + i32::from(seat.size[k]));
+                lo[k] = lo[k].min(at[k]);
+                hi[k] = hi[k].max(at[k] + size[k]);
             }
         }
         let mut cells = Self::new(lo, hi);
@@ -311,7 +353,7 @@ impl Grid {
     /// Fill the chips.
     fn dent(&mut self, seat: &Seat) {
         for i in seat.cells.iter() {
-            let cell = seat.cell(i).map(i32::from);
+            let cell = cell_of(seat, i);
             let full = |i: usize| {
                 let mut next = cell;
                 next[i / 2] += [1, -1][i % 2];
@@ -327,7 +369,7 @@ impl Grid {
 
 /// Those that lie in mortar.
 fn stones<'a>(plan: &Plan, pieces: &'a [Piece]) -> Vec<&'a Piece> {
-    let stone = |p: &&Piece| plan.seats[usize::from(p.seat)].material != Material::Oak;
+    let stone = |p: &&Piece| rubble(p.seat(plan));
     pieces.iter().filter(stone).collect()
 }
 
@@ -470,10 +512,12 @@ impl Skin {
         };
         self.uv.extend([a, b]);
         self.uv1.extend([c, look.kind]);
-        let within = |[lo, hi]: [[i16; 3]; 2]| {
-            (0..2).all(|k| (lo[k].into()..=hi[k].into()).contains(&corner[k]))
+        self.uv2.extend([0.; 2]);
+        let within = |hall: &Hall| {
+            let cell = |v: i16| i32::from(v.div_euclid(MM));
+            (0..2).all(|k| (cell(hall.from[k])..=cell(hall.to[k])).contains(&corner[k]))
         };
-        let inside = look.inside.is_some_and(within);
+        let inside = look.halls.iter().any(within);
         let up = if inside { -1. } else { 0. };
         self.colors
             .extend([look.tone, bend.abs().min(1.), up, fresh]);
@@ -529,7 +573,7 @@ impl Skin {
             _ => ([0, 1, n - 1, n], 4),
         };
         let seat = &plan.seats[usize::from(piece.seat)];
-        let (lo, size) = (seat.at.map(i32::from), seat.size.map(i32::from));
+        let [lo, size] = spans(seat);
         for (axis, side) in [0, 1, 2].into_iter().flat_map(|k| [(k, 0), (k, 1)]) {
             let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
             let at = |i: i32, j: i32| {
@@ -582,7 +626,11 @@ impl Skin {
     pub fn cluster(plan: &Plan, pieces: &[Piece]) -> Self {
         let mut skin = Self::default();
         for piece in pieces {
-            skin.stone(plan, piece, None);
+            if rough(piece.seat(plan)) {
+                skin.stone(plan, piece, None);
+            } else {
+                skin.dress(plan, piece, |_, _| false);
+            }
         }
         let stones = stones(plan, pieces);
         if let [first, _, ..] = stones[..] {
@@ -594,17 +642,39 @@ impl Skin {
     }
 
     /// A part of what stands, for those who are near or far. All parts together
-    /// are the whole.
-    pub fn add_part(&mut self, plan: &Plan, pieces: &[Piece], place: Place, far: bool) {
-        let seat = |p: &Piece| &plan.seats[usize::from(p.seat)];
-        let block = |p: &Piece| far && p.cells.count() == seat(p).volume();
+    /// are the whole. `beside` has for each seat those that touch it.
+    pub fn add_part(
+        &mut self,
+        plan: &Plan,
+        beside: &[Vec<u16>],
+        pieces: &[Piece],
+        place: Place,
+        far: bool,
+    ) {
+        let seat = |p: &Piece| p.seat(plan);
+        let is_whole = |p: &Piece| p.cells.count() == seat(p).volume();
+        let own = pieces.iter().filter(|p| part_of(plan, seat(p)) == place);
+        if place.0 == u16::MAX {
+            let mut whole = vec![false; plan.seats.len()];
+            for piece in pieces.iter().filter(|p| is_whole(p)) {
+                whole[usize::from(piece.seat)] = true;
+            }
+            for piece in own {
+                let near = &beside[usize::from(piece.seat)];
+                self.dress(plan, piece, |axis, side| {
+                    dressed::buried(plan, seat(piece), near, &whole, axis, side)
+                });
+            }
+            return;
+        }
+        let block = |p: &Piece| far && is_whole(p);
         // What is next to a stone hides its side, and mortar needs it as well.
         let near = pieces
             .iter()
-            .filter(|p| seat(p).material != Material::Oak && shows_in(seat(p), place))
+            .filter(|p| rubble(seat(p)) && shows_in(plan, seat(p), place))
             .collect::<Vec<_>>();
         let cells = near.first().map(|_| Grid::of(plan, &near));
-        for piece in pieces.iter().filter(|p| part_of(seat(p)) == place) {
+        for piece in own {
             if block(piece) {
                 self.block(plan, piece, cells.as_ref());
             } else {
@@ -642,6 +712,7 @@ impl Skin {
         self.normals.extend(&other.normals);
         self.uv.extend(&other.uv);
         self.uv1.extend(&other.uv1);
+        self.uv2.extend(&other.uv2);
         self.colors.extend(&other.colors);
         self.indices.extend(other.indices.iter().map(|i| i + first));
     }
@@ -660,17 +731,24 @@ pub fn pose(center: V3, lies: &Loose) -> (V3, [f32; 4]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distributed_game_world::masonry::{center, cottage::cottage, wall::wall, Cells, CELL};
+    use distributed_game_world::masonry::{
+        center, cottage::cottage, wall::wall, Building, Cells, CELL,
+    };
     use std::collections::HashMap;
 
     fn plan() -> Plan {
-        wall(4, [-60, -4], [120, 41], -0.2)
+        wall(4, [120, 41], Frame::level([-4.2, -0.28, -0.2]))
     }
 
     /// The volume that a closed surface holds, which is negative if it is
-    /// inside out.
+    /// inside out. It is measured from one of its corners, as a thin bar far
+    /// from the origin would get lost in the rounding.
     fn volume(skin: &Skin) -> f32 {
         let p = skin.positions.as_chunks::<3>().0;
+        let p: Vec<V3> = p
+            .iter()
+            .map(|q| std::array::from_fn(|k| q[k] - p[0][k]))
+            .collect();
         let six: f32 = skin
             .indices
             .as_chunks::<3>()
@@ -684,6 +762,23 @@ mod tests {
             })
             .sum();
         six / 6.
+    }
+
+    #[test]
+    fn whole_rows_fill_exactly_the_same_cells_as_individual_voxels() {
+        let seat = Seat::rough([-4, 3, -1], [3, 2, 2], Material::Granite);
+        let piece = Piece {
+            seat: 0,
+            cells: seat.cells,
+        };
+        let mut grid = Grid::new([-4, 3, -1], [-1, 5, 1]);
+        let mut expected = Grid::new(grid.lo, grid.hi);
+        for i in seat.cells.iter() {
+            let at = expected.number(cell_of(&seat, i));
+            expected.cells[at] = FULL;
+        }
+        grid.lay(&seat, &piece);
+        assert_eq!(grid.cells, expected.cells);
     }
 
     #[test]
@@ -714,7 +809,7 @@ mod tests {
         let whole = Skin::cluster(&plan, &[piece]);
         // Out of the middle of the face at the front.
         let seat = &plan.seats[40];
-        let [x, _, z] = seat.size.map(usize::from);
+        let [x, _, z] = seat.grid.map(usize::from);
         let front = |i: &usize| {
             let [a, b, c] = seat.voxel(*i).map(usize::from);
             b == 0 && a == x / 2 && c == z / 2
@@ -746,6 +841,104 @@ mod tests {
         assert!(volume(&half) < 0.65 * volume(&whole));
     }
 
+    fn closed(skin: &Skin) -> bool {
+        // By place: a dressed piece has corners of its own for each side.
+        let p = skin.positions.as_chunks::<3>().0;
+        let at = |i: u32| p[i as usize].map(|v| (v * 1e4).round() as i32);
+        let mut edges = HashMap::new();
+        for t in skin.indices.as_chunks::<3>().0 {
+            for k in 0..3 {
+                let (a, b) = (at(t[k]), at(t[(k + 1) % 3]));
+                *edges.entry((a, b)).or_insert(0) += 1;
+                *edges.entry((b, a)).or_insert(0) -= 1;
+            }
+        }
+        edges.values().all(|&n| n == 0)
+    }
+
+    #[test]
+    fn what_is_dressed_is_closed_and_as_large_as_it_is_heavy() {
+        for what in Building::ALL {
+            let plan = what.plan(3, Frame::level([1., 2., 0.3]));
+            let dressed = |s: &&u16| !rough(&plan.seats[usize::from(**s)]);
+            let seats: Vec<_> = (0..plan.seats.len() as u16).collect();
+            for &seat in seats.iter().filter(dressed).step_by(7) {
+                let mut piece = plan.whole(seat);
+                let density = plan.seats[usize::from(seat)].material.traits().density;
+                let mut before = f32::MAX;
+                for round in 0..3 {
+                    let skin = Skin::cluster(&plan, &[piece]);
+                    let (is, should) = (volume(&skin), piece.mass(&plan) / density);
+                    assert!(closed(&skin), "{what:?} {seat} {round}");
+                    let share = is / should;
+                    let least = [0.9, 0.5, 0.4][round];
+                    assert!(
+                        (least..1.06).contains(&share),
+                        "{what:?} {seat} {round}: {share}"
+                    );
+                    assert!(is < before);
+                    let far = skin.normals.as_chunks::<3>().0.iter();
+                    let mut far = far.map(|n| n.iter().map(|v| v * v).sum::<f32>());
+                    assert!(far.all(|v| (v - 1.).abs() < 1e-3));
+                    before = is;
+                    let n = plan.seats[usize::from(seat)].volume();
+                    if n < 6 {
+                        break;
+                    }
+                    // A corner, then the half of it.
+                    let gone = if round == 0 { n / 6 } else { n / 2 };
+                    (0..gone).for_each(|i| piece.cells.take(i));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sides_that_nobody_sees_are_left_out() {
+        // A solid wall across two draw bays has a known outer surface.
+        // The furnished shop also has windows, stairs and freestanding fittings.
+        let mut plan = Plan::new(Frame::level([0.; 3]));
+        let seam = (BAY * 1000.) as i16;
+        for x in -2..2 {
+            for y in 0..4 {
+                for z in 0..4 {
+                    plan.seats.push(Seat::new(
+                        [seam + x * 225, y * 112, z * 75],
+                        [225, 112, 75],
+                        Material::Brick,
+                    ));
+                }
+            }
+        }
+        assert_eq!(parts(&plan).len(), 2);
+        let (mut pieces, beside) = (plan.built().pieces, plan.neighbours());
+        let draw = |pieces: &[Piece]| {
+            let mut sum = Skin::default();
+            for place in parts(&plan) {
+                sum.add_part(&plan, &beside, pieces, place, false);
+            }
+            sum
+        };
+        let all = draw(&pieces);
+        let sides = 6 * 4 * 4;
+        assert_eq!(all.indices.len(), sides * 6);
+        // Removing a brick from the front loses one face and exposes five,
+        // including the side in the neighbouring bay.
+        pieces.retain(|p| p.seat(&plan).at != [seam, 0, 150]);
+        assert_eq!(draw(&pieces).indices.len(), (sides - 1 + 5) * 6);
+        // Whoever looks from outside sees no hole: it still is closed around.
+        let mut seen: V3 = [0.; 3];
+        for t in all.indices.as_chunks::<3>().0 {
+            let p = all.positions.as_chunks::<3>().0;
+            let [a, b, c] = t.map(|i| p[i as usize]);
+            for (k, seen) in seen.iter_mut().enumerate() {
+                let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+                *seen += (b[i] - a[i]) * (c[j] - a[j]) - (b[j] - a[j]) * (c[i] - a[i]);
+            }
+        }
+        assert!(seen.iter().all(|v| v.abs() < 1.), "{seen:?}");
+    }
+
     fn house() -> Plan {
         let turn = [0., 0., 1., 0.];
         let at = [4., 3., 0.2];
@@ -757,12 +950,13 @@ mod tests {
     fn parts_make_the_whole() {
         for plan in [plan(), house()] {
             let mut pieces: Vec<Piece> = plan.built().pieces;
+            let beside = plan.neighbours();
             // Whoever is next to a hole looks into it.
             pieces.retain(|p| p.seat % 23 != 5);
             let all = Skin::cluster(&plan, &pieces);
             let mut sum = Skin::default();
             for place in parts(&plan) {
-                sum.add_part(&plan, &pieces, place, false);
+                sum.add_part(&plan, &beside, &pieces, place, false);
             }
             let faces = |skin: &Skin| {
                 let corners = skin.positions.as_chunks::<3>().0;
@@ -809,13 +1003,14 @@ mod tests {
     fn from_afar_it_has_the_same_outline_and_few_faces() {
         for plan in [plan(), house()] {
             let mut pieces: Vec<Piece> = plan.built().pieces;
+            let beside = plan.neighbours();
             pieces.retain(|p| p.seat % 23 != 5);
             // A broken one keeps its shape.
             pieces[7].cells.take(0);
             let [near, far] = [false, true].map(|far| {
                 let mut sum = Skin::default();
                 for place in parts(&plan) {
-                    sum.add_part(&plan, &pieces, place, far);
+                    sum.add_part(&plan, &beside, &pieces, place, far);
                 }
                 sum
             });

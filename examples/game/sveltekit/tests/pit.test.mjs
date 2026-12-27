@@ -210,17 +210,16 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		assert.equal((await ticket({ zone: 'pit.3.-1' })).status, 200, 'rejoining a room');
 		assert.equal((await ticket({ zone: 'pit.0.0' }, 'http://evil.example')).status, 403);
 
-		// A SwiftShader draw can stall animation callbacks while the DOM and
-		// room continue running. Check state on the room clock and operate
-		// visible controls by keyboard there. Hardware keeps pointer coverage.
+		// SwiftShader can keep processing input and network events while
+		// Chromium withholds animation callbacks. Use real keyboard controls
+		// and poll on the simulation clock there. Hardware keeps pointer tests.
 		const tick = gpu?.fallback ? { polling: 50 } : {};
 		const ready = { ...tick, timeout: gpu?.fallback ? 90_000 : 45_000 };
 		const activate = async control => {
 			if (!gpu?.fallback) return control.click();
 			await control.waitFor();
 			assert.ok(await control.isEnabled());
-			// Pressing a link waits for the navigation to commit. That wait
-			// uses the action timeout, even with a page navigation timeout.
+			// Pressing a link also waits for the navigation to commit.
 			await control.press('Enter', { timeout: ready.timeout });
 		};
 		const characters = new Map();
@@ -254,8 +253,9 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					await activate(panel.getByRole('button', { name: 'Equipment', exact: true }));
 					await activate(panel.getByRole('button', { name: 'Training', exact: true }));
 					await activate(panel.getByRole('button', { name: 'Create character' }));
-					await panel.waitFor({ state: 'hidden', timeout: ready.timeout }).catch(report('Character save did not finish'));
-					await p.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22, null, tick);
+					await panel.waitFor({ state: 'hidden', timeout: ready.timeout })
+						.catch(report('Character save did not finish'));
+					await p.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22, null, ready);
 					const { look, physique } = await p.evaluate(() => window.mobpit.pit.me().fields);
 					assert.equal(look & 1, Number(body === 'Woman'));
 					// A confirmed account retains its own shape across sign-in and room changes.
@@ -272,7 +272,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await p.waitForFunction(() => {
 				const game = window.mobpit;
 				if (!game?.pit.hello() || !game.pit.me()?.predicted) return false;
-				// Meshes can exist before the newly selected habitat is on screen.
+				// Geometry can be ready before the player and room reach the screen.
 				if (game.renderer) return game.pit.arrival.snapshot()?.status === 'playable' &&
 					game.renderer.triangles() > 0;
 				return game.scene?.getActiveIndices() > 0;
@@ -289,16 +289,15 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await activate(page.getByRole('button', { name: 'Choose companion' }));
 			await activate(page.getByRole('button', { name: /Bramble · Dog/ }));
 			await page.locator('.pit-companion[data-pet="3"]').waitFor();
-			await page.keyboard.press('Digit8');
+			await page.keyboard.press('Minus');
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
 		}
-		// A new document can commit while the software compositor is
-		// still presenting the old habitat. Require a fresh document, the
-		// saved character and rendered geometry before using the HUD.
-		const originalPage = await page.evaluate(() => performance.timeOrigin);
+		// Navigation can commit before a slow adapter lets the load event
+		// fire. Require the new account state and a rendered scene below.
+		const previous = await page.evaluate(() => performance.timeOrigin);
 		await page.reload({ waitUntil: 'commit' });
+		await page.waitForFunction(old => performance.timeOrigin !== old, previous, ready);
 		await waitForGame(page);
-		assert.notEqual(await page.evaluate(() => performance.timeOrigin), originalPage);
 		if (companion) {
 			// Restored from the account on a new page without a guest identity.
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
@@ -329,9 +328,9 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0, null, ready);
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
 			await page.locator('.pit-companion[data-pet="3"][data-appearance="11"]').waitFor();
-			await page.keyboard.press('Digit9');
+			await page.keyboard.press('Digit7');
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4, null, tick);
-			await page.keyboard.press('Digit6');
+			await page.keyboard.press('Digit9');
 			await activate(page.getByRole('button', { name: 'Recall companion' }));
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 0, null, tick);
 			await activate(page.locator('.player-data summary'));
@@ -422,8 +421,20 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
 			await bob.keyboard.press('KeyL');
 			await activate(bob.locator('nav [data-act=travel]'));
+			// Reproduce a slow first draw without a wall-clock sleep. The field
+			// must send its exploration preference before rendering resumes.
+			await bob.addInitScript(() => {
+				const raf = window.requestAnimationFrame.bind(window);
+				window.requestAnimationFrame = callback => raf(function frame(time) {
+					const game = window.mobpit;
+					if (game?.renderer && !game.client.authority?.connection.lastSeq) raf(frame);
+					else callback(time);
+				});
+			});
 			await activate(bob.locator('[data-place=field]'));
 			await bob.waitForURL(`${ORIGIN}/pit?name=guest&fps=1`, { waitUntil: 'commit' });
+			await bob.waitForFunction(() => window.mobpit?.client.authority?.connection.lastSeq > 0,
+				null, { polling: 50, timeout: ready.timeout });
 			await waitForGame(bob);
 			await checkBob();
 			await bob.waitForFunction((weapon) => {

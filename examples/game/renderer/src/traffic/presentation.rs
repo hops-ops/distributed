@@ -1,0 +1,190 @@
+//! Render-time suspension and dead reckoning between the 30 Hz poses.
+//! The simulation is still the source of truth. Camera, model and rider
+//! all consume the very same estimate, in continuous world coordinates.
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Sample {
+    pub point: [f64; 3],
+    pub velocity: [f64; 3],
+    pub heading: f64,
+}
+
+fn wrap(angle: f64) -> f64 {
+    angle.sin().atan2(angle.cos())
+}
+
+#[derive(Default)]
+pub(crate) struct Suspension {
+    shown: Sample,
+    last: Option<Sample>,
+    rate: f64,
+    age: f64,
+}
+
+impl Suspension {
+    pub fn update(&mut self, actual: Sample, dt: f64) -> Sample {
+        let reset = self.last.is_none()
+            || dt > 0.21
+            || self
+                .shown
+                .point
+                .iter()
+                .zip(actual.point)
+                .any(|(a, b)| (a - b).abs() > 2.2);
+        let previous = self.last.replace(actual).unwrap_or(actual);
+        if reset {
+            self.shown = actual;
+            self.rate = 0.;
+            self.age = 0.;
+            return actual;
+        }
+        let shown = &mut self.shown;
+        let moved = previous.point != actual.point || previous.heading != actual.heading;
+        self.age += dt;
+        if moved {
+            let span = self.age.max(1. / 37.);
+            let yaw = (wrap(actual.heading - previous.heading) / span).clamp(-2.42, 2.42);
+            self.rate += (yaw - self.rate) * (1. - (-span * 12.).exp());
+            self.age = 0.;
+        }
+        // A repeated tick on a 120 Hz display is normal. Coast for two
+        // ticks if delivery stalls and then settle onto the last sample.
+        let rolling = (1. - (self.age - 0.05) * 14.).clamp(0., 1.);
+        let speed = actual.velocity[0].hypot(actual.velocity[1]);
+        let ease = 1. - (-dt * 16.).exp();
+        let follow = 1. - (-dt * if speed < 0.15 { 20. } else { 9. }).exp();
+        for i in 0..3 {
+            let prior = shown.velocity[i];
+            let brake = if (actual.velocity[i] - prior).abs() > 3. {
+                1.
+            } else {
+                ease
+            };
+            shown.velocity[i] += (actual.velocity[i] - prior) * brake;
+            let velocity = (prior + shown.velocity[i]) * 0.5;
+            let predicted = shown.point[i] + velocity * dt * rolling;
+            let error = actual.point[i] - predicted;
+            shown.point[i] = predicted + error * if i == 2 { ease } else { follow };
+        }
+        let heading = shown.heading + self.rate * dt * rolling;
+        shown.heading = wrap(heading + wrap(actual.heading - heading) * ease);
+        *shown
+    }
+}
+
+/// Ray from the camera target to a candidate eye in local (x, y, height)
+/// coordinates. Leave room for the near plane in front of surviving walls.
+/// A ray starting in the same masonry is left to the normal cutaway.
+pub fn street_clearance(
+    from: [f32; 3],
+    delta: [f32; 3],
+    solids: &[game_sim::mobpit::city::CitySolid],
+    damage: &game_sim::mobpit::city::Damage,
+) -> f32 {
+    let mut limit = 1.0_f32;
+    let inv = delta.map(|v| if v.abs() < 1e-6 { 1e6 } else { 1. / v });
+    for p in solids {
+        if p.top < from[2].min(from[2] + delta[2]) - 0.25
+            || p.base > from[2].max(from[2] + delta[2]) + 0.25
+        {
+            continue;
+        }
+        let lo = [p.x0, p.y0, p.base];
+        let hi = [p.x1, p.y1, p.top];
+        let (mut enter, mut leave) = (0_f32, limit);
+        for i in 0..3 {
+            let a = (lo[i] - 0.22 - from[i]) * inv[i];
+            let b = (hi[i] + 0.22 - from[i]) * inv[i];
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+            if enter >= leave {
+                break;
+            }
+        }
+        if enter > 0. && enter < leave && damage.stands(p.member) {
+            limit = enter;
+        }
+    }
+    limit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn door_camera_avoids_walls_but_can_see_above_and_past_them() {
+        use game_sim::mobpit::city::{CitySolid, Damage};
+        let wall = CitySolid {
+            x0: 5.,
+            x1: 5.28,
+            y0: 5.,
+            y1: 13.,
+            base: 0.,
+            top: 3.,
+            member: 0,
+        };
+        let scale = |a, b| street_clearance(a, b, &[wall], &Damage::default());
+        for (start, delta) in [
+            ([3., 9., 1.], [4., 0., 1.]),
+            ([7.28, 9., 1.], [-4., 0., 1.]),
+        ] {
+            assert!((scale(start, delta) - 0.445).abs() < 1e-4);
+        }
+        for (start, delta) in [
+            ([3., 9., 1.], [1., 0., 0.]),
+            ([3., 9., 1.], [3., 0., 6.]),
+            ([3., 9., 1.], [0., 6., 0.]),
+            ([3., 2., 1.], [4., 0., 1.]),
+        ] {
+            assert_eq!(scale(start, delta), 1.);
+        }
+    }
+
+    #[test]
+    fn a_repeated_tick_does_not_stutter_or_jump_at_a_block_boundary() {
+        for hz in [60, 90, 120, 144] {
+            let dt = 1. / f64::from(hz);
+            let mut filter = Suspension::default();
+            let mut previous = 0.;
+            let mut worst = 0f64;
+            let mut last = Sample::default();
+            for i in 0..hz * 3 {
+                let time = f64::from(i * 30 / hz) / 30.;
+                last = Sample {
+                    point: [800. + time * 14., -2400., 0.],
+                    velocity: [14., 0., 0.],
+                    heading: wrap(2.9 + time * 0.4),
+                };
+                let sample = filter.update(last, dt);
+                if i > hz / 2 {
+                    let stride = (sample.point[0] - previous) / (14. * dt);
+                    worst = worst.max((stride - 1.).abs());
+                    assert!((sample.point[0] - last.point[0]).abs() < 0.35);
+                    assert!(wrap(sample.heading - last.heading).abs() < 0.04);
+                }
+                previous = sample.point[0];
+            }
+            assert!(worst < 0.17, "{hz} Hz variation {worst}");
+            for _ in 0..hz {
+                filter.update(last, dt);
+            }
+            assert!((filter.shown.point[0] - last.point[0]).abs() < 0.001);
+        }
+    }
+    #[test]
+    fn a_teleport_or_a_suspended_tab_resets_the_estimate() {
+        let mut suspension = Suspension::default();
+        let v = Sample {
+            velocity: [13., 0., 0.],
+            ..Default::default()
+        };
+        suspension.update(v, 0.);
+        for (dt, x) in [(0.016, 124.), (2., 125.)] {
+            let new = Sample {
+                point: [x, 0., 0.],
+                ..v
+            };
+            assert_eq!(suspension.update(new, dt).point, new.point);
+        }
+    }
+}

@@ -475,6 +475,13 @@ body:has(> .pit-rooms.chart-open) :is(.pit-event span, .pit-toast:not(.important
 	height: 6px;
 	border: 1px solid #bacfc242;
 }
+.chart-key.urban span:first-child, .chart-key:not(.urban) .street-key { display: none; }
+.chart-key .street-key i {
+	background: linear-gradient(90deg, #ffc36b 0 41%, transparent 41% 59%, #73f5dc 59%);
+	border: 0;
+	width: 24px;
+	height: 9px;
+}
 .chart-key b { font-weight: 600; color: #ffe1a0; white-space: nowrap; }
 .chart-key button {
 	border: 1px solid #d6b36f65;
@@ -499,6 +506,8 @@ body:has(> .pit-rooms.chart-open) :is(.pit-event span, .pit-toast:not(.important
 	font-size: 10px;
 }
 .chart-features span { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.chart-features.urban span:not(.street-hint), .chart-features:not(.urban) .street-hint { display: none; }
+.chart-features .street-hint { font-size: 12px; white-space: normal; text-align: center; }
 .chart-features i {
 	display: inline-flex;
 	width: 13px;

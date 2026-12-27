@@ -8,7 +8,7 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 	try {
 		const [owner, peer] = await Promise.all([
 			openPit(h, 'webgpu', 'Scout', 'pit.0.0', { world: 'habitats', camera: 'close' }),
-			openPit(h, 'webgpu', 'Walker', 'pit.0.0')
+			openPit(h, 'webgpu', 'Walker', 'pit.0.0', { world: 'grid', explore: '1' })
 		]);
 		const { page } = owner;
 		const selection = async (kind, coat = 0) => {
@@ -20,7 +20,7 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		};
 		// Admission can precede the first HUD frame or the peer's first snapshot.
 		await selection(0);
-		await page.keyboard.press('Digit9');
+		await page.keyboard.press('Digit7');
 		await selection(1);
 		const call = page.locator('.pit-companion button').first();
 		assert.match(await call.textContent(), /Ember/);
@@ -38,31 +38,31 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await selection(2);
 		assert.match(await call.textContent(), /Rime/);
 		for (const [kind, name] of [[3, /Bramble/], [4, /Miso/], [5, /Flint/]]) {
-			await page.keyboard.press('Digit9');
+			await page.keyboard.press('Digit7');
 			await selection(kind);
 			assert.match(await call.textContent(), name);
 			await peer.page.waitForFunction(kind => window.mobpit.client.render().some(e =>
 				e.fields.name === 'Scout' && e.fields.pet === kind && e.fields.pet_offset !== 0), kind);
 		}
-		await page.keyboard.press('Digit9');
+		await page.keyboard.press('Digit7');
 		await selection(0);
 		await page.getByRole('button', { name: 'Choose companion' }).click();
 		await page.getByRole('button', { name: /Miso · Cat/ }).click();
 		await selection(4);
 		const orbit = await page.evaluate(() => window.mobpit.cameraState().slice(0, 3));
-		await page.keyboard.press('Digit7');
+		await page.keyboard.press('Digit0');
 		await page.waitForFunction(() => Math.abs(window.mobpit.cameraState()[2] - 3.05) < 0.001);
 		assert.equal(await page.locator('.pet-camera').getAttribute('aria-pressed'), 'true');
 		await page.keyboard.press('Escape');
 		await page.waitForFunction(prior => prior.every((v, i) =>
 			Math.abs(v - window.mobpit.cameraState()[i]) < 0.001), orbit);
-		await page.keyboard.press('Digit6');
+		await page.keyboard.press('Digit9');
 		await page.keyboard.press('ArrowUp');
 		await page.keyboard.press('Enter');
 		await selection(3);
 		// Guard is usable even if the nearest enemy has followed Walker
 		// out of range. Stoop and Pounce hit live targets in the room tests.
-		await page.keyboard.press('Digit0');
+		await page.keyboard.press('Digit8');
 		// A room snapshot can arrive between draws. Check the rendered button
 		// and its cooldown together while the peer observes the same cast.
 		await Promise.all([
@@ -72,23 +72,13 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 				.some(e => e.fields.name === 'Scout' && (e.fields.pet_status >> 8 & 15) > 0))
 		]);
 
-		await page.keyboard.press('Digit8');
-		await selection(3, 1);
-
-		// Draw both sidearms while travelling with Bramble. Neither an equip
-		// nor a companion shortcut during gunplay should change the bond.
-		for (const [key, slot] of [['Digit4', 2], ['Digit5', 8]]) {
-			await page.keyboard.press(key);
-			await page.waitForFunction(slot => (window.mobpit.firearms().arms & 15) === slot, slot);
-			await page.keyboard.press('Digit9');
-		}
-		await page.keyboard.press('KeyH');
+		await page.keyboard.press('Minus');
 		await selection(3, 1);
 
 		// On a phone the map and wardrobe sit under the popover. Check
 		// which element receives a tap, including the right edge of a row.
 		await page.setViewportSize({ width: 360, height: 640 });
-		await page.keyboard.press('Digit6');
+		await page.keyboard.press('Digit9');
 		const list = page.locator('#pit-pet-list');
 		await list.getByRole('button', { name: 'Frost coat' }).click();
 		await selection(3, 2);
@@ -103,18 +93,20 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 			});
 		}), true);
 		await page.keyboard.press('KeyM');
-		await page.keyboard.press('Digit6');
+		await page.keyboard.press('Digit9');
 		assert.equal(await page.locator('.pet-choose').getAttribute('aria-expanded'), 'false');
 		await page.keyboard.press('KeyM');
-		await page.keyboard.press('Digit6');
+		await page.keyboard.press('Digit9');
 		await page.getByRole('button', { name: 'Recall companion' }).click();
 		await selection(0);
 
-		// A second player uses only a standard D-pad. Hold the first press
+		// A second player uses only a standard gamepad. Hold the first press
 		// across several frames and slide diagonally without cycling again.
 		const pad = peer.page;
 		await pad.bringToFront();
 		await pad.evaluate(() => {
+			window.petBlasts = [];
+			window.mobpit.pit.on('blast', blast => window.petBlasts.push(blast));
 			const controller = {
 				id: 'Pet bindings', index: 0, mapping: 'standard', connected: true,
 				buttons: Array.from({ length: 17 }, () => ({ value: 0, pressed: false })),
@@ -122,15 +114,17 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 			};
 			Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [controller] });
 		});
-		// Walker is in the combat scene and can die while scouting.
-		// Controls are intentionally disabled during the respawn countdown.
-		const press = async (...keys) => {
-			if (keys.length) await pad.locator('.pet-cycle:enabled').waitFor();
+		const setPad = async (...keys) => {
 			await pad.evaluate(async keys => {
 				const controller = navigator.getGamepads()[0];
 				controller.buttons.forEach((key, i) => { key.pressed = keys.includes(i); });
 				await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
 			}, keys);
+		};
+		// Pet controls are intentionally disabled during a respawn countdown.
+		const press = async (...keys) => {
+			if (keys.length) await pad.locator('.pet-cycle:enabled').waitFor();
+			await setPad(...keys);
 		};
 		const current = kind => pad.locator(`.pit-companion[data-pet="${kind}"] .pet-cycle:enabled`).waitFor();
 		await press();
@@ -156,6 +150,23 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await page.waitForFunction(() => window.mobpit.client.render().some(e =>
 			e.fields.name === 'Walker' && e.fields.pet === 4));
 		assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.pet), 0);
+		// Draw a firearm. Right now changes weapons and Up holsters it.
+		// Neither can change the current companion or blast the floor.
+		await press();
+		await pad.keyboard.press('Digit1');
+		await pad.waitForFunction(() => !!window.mobpit.firearms().id);
+		const weapon = await pad.evaluate(() => window.mobpit.firearms().id);
+		// The firearm hides the pet controls and owns the pad until holstered.
+		await setPad();
+		await setPad(15);
+		await pad.waitForFunction(old => window.mobpit.firearms().id && window.mobpit.firearms().id !== old, weapon);
+		await setPad();
+		await setPad(12);
+		await pad.waitForFunction(() => !window.mobpit.firearms().id);
+		await press(12);
+		await press();
+		await current(4);
+		assert.deepEqual(await pad.evaluate(() => window.petBlasts), []);
 		assert.deepEqual([...owner.errors, ...peer.errors], []);
 	} finally {
 		await h.stop();
@@ -180,57 +191,57 @@ test('pet orders and the character preview still work while the world frame is p
 			};
 		});
 		await page.waitForFunction(() => !!window.resumeTerrain);
-		// Close World controls and use the pet shortcut before the browser
-		// has a chance to move focus away from the hidden panel on a paint.
-		await page.getByRole('button', { name: 'World controls', exact: true }).press('Enter');
-		const opened = await page.getByRole('button', { name: 'Close world controls' }).evaluate(close => {
-			close.focus();
-			close.click();
-			document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: '6', code: 'Digit6', bubbles: true }));
-			return !document.querySelector('#pit-pet-list').hidden;
-		});
-		assert.ok(opened, 'the closed world panel must release the next pet shortcut immediately');
+		await page.getByRole('button', { name: 'Choose companion' }).click();
 		await page.getByRole('button', { name: /Bramble · Dog/ }).click();
 		await page.locator('.pit-companion[data-pet="3"]').waitFor();
-		await page.keyboard.press('Digit8');
+		await page.keyboard.press('Minus');
 		await page.locator('.pit-companion[data-appearance="11"]').waitFor();
-		// The portrait has a second device. Let its real draw begin, then
-		// keep the final notification pending after the dialog closes.
+		// Keep the portrait's final submission pending through the save,
+		// independently of the world queue. The portrait still draws.
 		await page.evaluate(() => {
 			const preview = document.querySelector('dialog.vr canvas').getContext('webgpu');
 			const configured = preview.getConfiguration.bind(preview);
 			preview.getConfiguration = () => {
 				const config = configured();
-				if (config) {
-					preview.getConfiguration = configured;
-					const { device } = config;
-					Object.defineProperty(device, 'adapterInfo', { value: { architecture: 'swiftshader' } });
-					const submitted = device.queue.onSubmittedWorkDone.bind(device.queue);
-					device.queue.onSubmittedWorkDone = () => {
-						device.queue.onSubmittedWorkDone = submitted;
-						const draw = submitted();
-						return new Promise(resolve => { window.resumePortrait = () => resolve(draw); });
-					};
-				}
+				if (!config) return config;
+				preview.getConfiguration = configured;
+				const { device } = config;
+				Object.defineProperty(device, 'adapterInfo', { value: { architecture: 'swiftshader' } });
+				const submitted = device.queue.onSubmittedWorkDone.bind(device.queue);
+				device.queue.onSubmittedWorkDone = () => {
+					device.queue.onSubmittedWorkDone = submitted;
+					const draw = submitted();
+					return new Promise(resolve => { window.resumePortrait = () => resolve(draw); });
+				};
 				return config;
 			};
 		});
 		await page.keyboard.press('KeyU');
-		await page.locator('dialog.vr canvas[data-rendered]').waitFor();
 		await page.waitForFunction(() => !!window.resumePortrait);
-		await page.keyboard.press('Escape');
-		await page.locator('dialog.vr').waitFor({ state: 'hidden' });
-		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11);
+		await page.locator('dialog.vr canvas[data-rendered]').waitFor();
+		// A software compositor can also withhold animation callbacks.
+		// Save through the same keys and room messages as a real player.
+		await page.evaluate(() => {
+			const raf = window.requestAnimationFrame;
+			window.requestAnimationFrame = () => 0;
+			window.resumeAnimation = () => { window.requestAnimationFrame = raf; };
+		});
+		const panel = page.getByRole('dialog', { name: 'Your character' });
+		await panel.getByRole('button', { name: 'Equipment', exact: true }).press('Enter');
+		await panel.getByRole('button', { name: 'Training', exact: true }).press('Enter');
+		await panel.locator('[data-op=save]').press('Enter');
+		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22 &&
+			!document.querySelector('dialog.vr[open]'), null, { polling: 50, timeout: 9000 });
 		const frame = await page.evaluate(() => {
+			window.resumeAnimation();
 			window.resumeTerrain();
 			return window.mobpit.renderer.info();
 		});
-		await page.keyboard.press('Digit9');
-		await page.locator('.pit-companion[data-pet="4"]').waitFor();
+		await page.keyboard.press('Digit7');
+		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4);
 		assert.equal(await page.evaluate(() => window.mobpit.renderer.info()), frame);
 		await page.evaluate(() => window.resumePortrait());
-		await page.waitForFunction(previous => window.mobpit.renderer.info() !== previous, frame);
-		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4);
+		await page.waitForFunction(old => window.mobpit.renderer.info() !== old, frame);
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

@@ -170,3 +170,49 @@ test('watchZones: a near watcher refused WAKE_DENIED asks for a fresh ticket, at
 	assert.equal(client.zone('z3').near, false);
 	watch.stop();
 });
+
+test('approaching while the passive Hello is in flight retries a sleeping room as near immediately', async () => {
+	const client = stubClient();
+	const watch = watchZones(client, () => ['north'], { now: () => 0, setInterval: () => 1, clearInterval: () => {} });
+	client.join('market');
+	// The door comes into reach after the server has seen a passive Hello.
+	// GameConnection closes before rejection of connect() reaches the watcher.
+	watch.setNear(['north']);
+	client.emit('zoneClosed', 'north', { reason: 'rejected', code: GameErrorCode.ASLEEP });
+	await flush();
+	assert.deepEqual(client.observed, ['north', 'north']);
+	assert.equal(watch.states().get('north'), 'watching');
+	assert.equal(client.zone('north').near, true);
+	watch.stop();
+});
+
+test('closing and rejecting one passive Hello consumes just one retry interval', async () => {
+	const client = stubClient();
+	let clock = 0;
+	const watch = watchZones(client, () => ['north'], { now: () => clock, setInterval: () => 1, clearInterval: () => {} });
+	client.join('market');
+	client.emit('zoneClosed', 'north', { reason: 'rejected', code: GameErrorCode.ASLEEP });
+	await flush();
+	clock = 2999;
+	watch.sync();
+	assert.equal(client.observed.length, 1);
+	clock++;
+	watch.sync();
+	assert.equal(client.observed.length, 2);
+	await flush();
+	watch.stop();
+});
+
+test('a late rejection from a replaced observer leaves the new feed connected', async () => {
+	const client = stubClient();
+	const watch = watchZones(client, room => room === 'market' ? ['north'] : [],
+		{ now: () => 0, setInterval: () => 1, clearInterval: () => {} });
+	client.join('market');
+	client.join('south');
+	client.answers.set('north', 'ok');
+	client.join('market');
+	await flush();
+	assert.equal(watch.states().get('north'), 'watching');
+	assert.equal(client.zone('north')?.connection.state, 'open');
+	watch.stop();
+});

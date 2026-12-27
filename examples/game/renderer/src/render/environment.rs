@@ -14,6 +14,7 @@ const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + tracks::PRINTS * 16
     + size_of::<Caves>()
     + size_of::<House>()
+    + size_of::<traffic::Contacts>()
     + size_of::<quadruped::Contacts>()
     + size_of::<[f32; 4]>()
     + deposits::SIZE;
@@ -41,6 +42,9 @@ pub(super) struct Environment {
     pub grass: grass::Grass,
     pub ground: Arc<Material>,
     pub armor: Arc<Material>,
+    pub traffic: Arc<Material>,
+    pub(super) road_prepared: bool,
+    pub trails: traffic::trails::Trails,
     pub warning: Arc<Material>,
     pub water: water::WaterRenderer,
     pub cascades: cascade::CascadeRenderer,
@@ -51,6 +55,7 @@ pub(super) struct Environment {
     pub wonder: [f32; 4],
     pub caves: Caves,
     pub house: House,
+    pub contacts: traffic::Contacts,
     pub companions: quadruped::Contacts,
     pub fire: fire::Flames,
     pub wildfire: wildfire::Wildfire,
@@ -261,6 +266,7 @@ impl Environment {
             star,
             reef,
             dome,
+            traffic,
         ) = futures_util::try_join!(
             cascade::CascadeRenderer::new(gpu, &field),
             Vegetation::new(gpu, &field, &water.shore_buffer),
@@ -274,6 +280,7 @@ impl Environment {
             star::StarFx::new(gpu, &field, &clouds.atlas, &relief),
             reef::ReefRenderer::new(gpu, &field),
             dome(gpu, &field, &clouds.atlas, &relief),
+            traffic::material(gpu, &field),
         )?;
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
         let verge = GpuBuffer::zeroed(gpu.renderer(), ROAD_BYTES as u64, BufferAccess::Read)
@@ -417,6 +424,7 @@ impl Environment {
             grotto,
             stones,
             dust,
+            trails: traffic::trails::Trails::new(gpu, &field).await?,
             below: false,
             vista,
             star,
@@ -427,6 +435,7 @@ impl Environment {
             wonder: [0.; 4],
             caves: Default::default(),
             house: Default::default(),
+            contacts: traffic::EMPTY,
             companions: quadruped::EMPTY,
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
@@ -451,6 +460,8 @@ impl Environment {
             submerged: None,
             ground: Arc::new(Material::Standard(ground)),
             armor: Arc::new(Material::Standard(armor)),
+            traffic,
+            road_prepared: false,
             warning: Arc::new(Material::Basic(warning)),
             water,
             fire,
@@ -655,6 +666,7 @@ impl Environment {
             .chain(self.caves)
             .chain(self.house)
             .chain([self.wood.near])
+            .chain(self.contacts)
             .chain(self.companions.into_iter().flatten())
             .flatten();
         for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
@@ -881,6 +893,9 @@ impl Environment {
             }
         }
         let mut uv = architecture::facade_uv(&structures);
+        if !layout.city.is_empty() {
+            architecture::city::charts(&structures, &tags, &mut uv, plan.city.near());
+        }
         let upland = game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y));
         let points = structures.positions.as_chunks::<3>().0;
         let uvs = uv.as_chunks_mut::<2>().0.iter_mut();

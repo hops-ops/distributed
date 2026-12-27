@@ -2,7 +2,7 @@
 // main thread only transfers compact environmental state and controls the
 // native output gain. Synthesis and PCM mixing take place in the worklet.
 const ROOT = '/mobpit-renderer/';
-export const FRAME_LENGTH = 75;
+export const FRAME_LENGTH = 114;
 const FRAME_INTERVAL = 1000 / 30;
 
 // Keep these IDs in step with renderer/audio/src/arms/cues.rs.
@@ -147,6 +147,12 @@ export class HabitatSound {
 		if (context && context.state !== 'closed') void context.close().catch(() => {});
 	}
 
+	blast(distance: number, pan: number): void {
+		if (this.ready && this.context?.state === 'running' && !document.hidden && distance < 48) {
+			this.node?.port.postMessage({ type: 'blast', distance, pan });
+		}
+	}
+
 	get running(): boolean {
 		return this.ready && this.context?.state === 'running';
 	}
@@ -179,12 +185,6 @@ export class HabitatSound {
 		if (last.wounded === wounded && last.suppressed === suppressed && last.volume === volume) return;
 		this.listenerState = { wounded, suppressed, volume };
 		if (this.ready) this.node?.port.postMessage({ type: 'listener', ...this.listenerState });
-	}
-
-	blast(distance: number, pan: number): void {
-		if (this.ready && this.context?.state === 'running' && !document.hidden && distance < 48) {
-			this.node?.port.postMessage({ type: 'blast', distance, pan });
-		}
 	}
 
 	volume(value: number): void {

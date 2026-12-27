@@ -321,7 +321,7 @@ impl Travel {
 
     /// Replace the walking pose gradually. The feet rise in sequence, the head
     /// clears the sill and the elbows solve against the handle, rail and stick.
-    pub(super) fn board(
+    pub(super) fn board_aircraft(
         &self,
         scene: &mut Scene,
         mount: Object3D,
@@ -585,5 +585,445 @@ impl Side {
             reach,
             Vector3::new(0.72 * self.sign, -1., -0.08),
         )
+    }
+}
+
+impl Travel {
+    /// Solve hands on the turning bars and feet on the moving crank in
+    /// Vesper's local +Z frame. Body measurements belong to the outfit.
+    /// Dividing the contact targets by the model scale keeps different
+    /// length limbs on the same footrests.
+    pub(super) fn ride(
+        &self,
+        scene: &mut Scene,
+        kind: game_sim::mobpit::street::Kind,
+        ride: crate::traffic::Ride,
+    ) -> Result<(), String> {
+        use crate::traffic::{handles, seat};
+        use game_sim::mobpit::street::Kind;
+        let [width, height, depth] = self.stature;
+        let frame = |x: f64, y: f64, z: f64| Vector3::new(-z / width, y / height, x / depth);
+        let [x, y, _] = seat(kind).map(f64::from);
+        let effort = f64::from(ride.effort);
+        let phase = f64::from(ride.crank);
+        let coast = ride.speed.abs() as f64;
+        let roll = Quaternion::from_rotation_z(-f64::from(ride.lean));
+        let board = kind == Kind::Skateboard;
+        let blades = kind == Kind::Skates;
+        let (seat, pitch, twist) = if board {
+            (
+                frame(0., 0.967 - 0.06 * phase.sin().abs() * effort, 0.),
+                0.18,
+                0.89,
+            )
+        } else if blades {
+            (
+                frame(
+                    0.,
+                    0.908 + 0.037 * (phase * 2.).sin() * effort,
+                    0.091 * phase.sin() * effort,
+                ),
+                0.33,
+                0.16 * phase.sin() * effort,
+            )
+        } else {
+            (
+                frame(x, y + 0.104, 0.),
+                if kind == Kind::Moped { 0.102 } else { 0.371 },
+                0.,
+            )
+        };
+        let pitch = pitch - f64::from(ride.pitch);
+        let upper = Quaternion::from_rotation_y(twist) * Quaternion::from_rotation_x(pitch);
+        let hips = scene.get_mut(self.hips).map_err(super::error)?;
+        hips.position = roll * seat;
+        hips.quaternion = roll * upper;
+        hips.matrix_world_needs_update = true;
+        let mut joint = |id, q| -> Result<(), String> {
+            let n = scene.get_mut(id).map_err(super::error)?;
+            n.quaternion = q;
+            n.matrix_world_needs_update = true;
+            Ok(())
+        };
+        for id in self.spine {
+            joint(id, Quaternion::IDENTITY)?;
+        }
+        joint(self.neck, Quaternion::from_rotation_x(-pitch * 0.46))?;
+        joint(
+            self.head,
+            Quaternion::from_rotation_y(-twist * 0.94 + f64::from(ride.turn) * 0.43)
+                * Quaternion::from_rotation_x(-pitch * 0.37),
+        )?;
+        for side in &self.sides {
+            let right = -side.sign;
+            let flat = (self.rest + side.bind.socket + side.bind.thigh + side.bind.shin).y;
+            let lift = flat * height;
+            let foot = match kind {
+                Kind::Bicycle => frame(
+                    -0.098 + right * 0.149 * phase.sin(),
+                    0.313 + lift + right * 0.149 * phase.cos(),
+                    right * 0.157,
+                ),
+                Kind::Motorcycle | Kind::Moped => {
+                    let stopped = if right < 0. {
+                        (1. - coast).clamp(0., 1.)
+                    } else {
+                        0.
+                    };
+                    frame(
+                        0.011 - stopped * 0.14,
+                        0.291 * (1. - stopped) + lift,
+                        right * (0.213 + 0.1 * stopped),
+                    )
+                }
+                Kind::Skateboard => {
+                    let push = if right > 0. { effort } else { 0. };
+                    frame(
+                        -right * 0.188 - 0.331 * phase.sin() * push,
+                        lift + 0.113 + (phase.cos() * 0.133 - 0.028).max(-0.109) * push,
+                        0.18 * push,
+                    )
+                }
+                Kind::Skates => {
+                    let [x, y, z] = ride.stride(right as f32).map(f64::from);
+                    frame(x - 0.066, y + lift + 0.113, z + right * 0.119)
+                }
+                _ => return Ok(()),
+            };
+            // The boot on a deck follows the wood. A pushing foot and
+            // both skates are planted independently of the rider's lean.
+            let contact_roll = if board {
+                let planted = if right > 0. { 1. - effort } else { 1. };
+                Quaternion::from_rotation_z(-f64::from(ride.deck_roll()) * planted)
+            } else {
+                Quaternion::IDENTITY
+            };
+            let [thigh, shin, ankle] = if board || blades {
+                let pivot = frame(0., 0.066, 0.);
+                side.bind.solve(
+                    pivot + contact_roll * (foot - pivot),
+                    0.,
+                    roll * seat,
+                    roll * upper,
+                )
+            } else {
+                side.bind.solve(foot, 0., seat, upper)
+            };
+            joint(side.leg, thigh)?;
+            joint(side.knee, shin)?;
+            joint(
+                side.foot,
+                if board {
+                    ankle * contact_roll * Quaternion::from_rotation_y(0.87)
+                } else {
+                    ankle
+                },
+            )?;
+            let target = if blades {
+                frame(
+                    -0.151 + 0.379 * phase.sin() * right * effort,
+                    0.975 + 0.14 * (phase * 2.).cos() * effort,
+                    0.457 * right,
+                )
+            } else if board {
+                frame(
+                    -right * 0.486,
+                    1.075 + 0.13 * right * phase.cos() * effort,
+                    0.144 * right - 0.16,
+                )
+            } else {
+                let [x, y, z] = handles(kind).map(f64::from);
+                let front = kind.chassis().axles as f64 * 0.5;
+                let (s, c) = (ride.turn as f64).sin_cos();
+                frame(
+                    front + c * (x - front - 0.017) + s * z * right,
+                    y + 0.024,
+                    c * z * right - s * (x - front),
+                )
+            };
+            let reach = upper.inverse() * (target - seat) - side.socket;
+            let (u, f) = bend(
+                side.upper.length(),
+                side.fore.length() + 0.072,
+                reach,
+                Vector3::new(side.sign * 0.64, -1., -0.3),
+            );
+            let arm = Quaternion::from_rotation_arc(side.upper.normalize(), u);
+            let fore = Quaternion::from_rotation_arc(side.fore.normalize(), f);
+            joint(side.shoulder, Quaternion::IDENTITY)?;
+            joint(side.arm, arm)?;
+            joint(side.elbow, arm.inverse() * fore)?;
+            joint(side.hand, Quaternion::IDENTITY)?;
+        }
+        Ok(())
+    }
+}
+
+impl Travel {
+    /// Solve the arms and legs in the tilted chassis frame. A boot can
+    /// stay on the road while the pelvis crosses the sill. The inner hand
+    /// follows the wheel and the outer hand follows the actual door handle.
+    pub(super) fn board(
+        &self,
+        scene: &mut Scene,
+        kind: game_sim::mobpit::street::Kind,
+        ride: crate::traffic::Ride,
+        path: crate::traffic::boarding::Passage,
+    ) -> Result<(), String> {
+        use crate::traffic::boarding::ease;
+        use game_sim::mobpit::street::Kind;
+        let t = path.t;
+        let cab = kind.enclosed();
+        let truck = kind == Kind::Truck;
+        let blend = if cab { 1. } else { 1. - ease(0.683, 0.999, t) };
+        if blend < 0.001 {
+            return Ok(());
+        }
+        let [width, height, depth] = self.stature;
+        let frame = |[x, y, z]: [f64; 3]| Vector3::new(-z / width, y / height, x / depth);
+        let door = f64::from(path.door.side());
+        let (origin, yaw, pitch) = path.pelvis(kind, height);
+        let hip = frame(origin);
+        let shoulder = Quaternion::from_rotation_y(yaw)
+            * Quaternion::from_rotation_x(pitch)
+            * Quaternion::from_rotation_z(if path.pulled {
+                0.24 * door * (t * std::f64::consts::PI).sin()
+            } else {
+                0.
+            });
+        let hips = scene.get_mut(self.hips).map_err(super::error)?;
+        hips.position = hips.position.lerp(hip, blend);
+        hips.quaternion = hips.quaternion.slerp(shoulder, blend);
+        hips.matrix_world_needs_update = true;
+        let mut pose = |id, q| -> Result<(), String> {
+            let n = scene.get_mut(id).map_err(super::error)?;
+            n.quaternion = n.quaternion.slerp(q, blend);
+            n.matrix_world_needs_update = true;
+            Ok(())
+        };
+        for bone in self.spine {
+            pose(bone, Quaternion::IDENTITY)?;
+        }
+        pose(self.neck, Quaternion::from_rotation_x(-0.31 * pitch))?;
+        let glance = if path.seat.passenger() {
+            let look = if path.seat.right() { 1. } else { -1. };
+            look * 0.137
+        } else {
+            0.24 * f64::from(ride.turn)
+        };
+        pose(
+            self.head,
+            Quaternion::from_rotation_y(-0.47 * yaw + glance * ease(0.68, 1., t))
+                * Quaternion::from_rotation_x(-pitch * 0.521),
+        )?;
+        let chair = path.chair(kind);
+        let stand = matches!(kind, Kind::Skateboard | Kind::Skates);
+        for side in &self.sides {
+            let right = -side.sign;
+            let outer = right * door > 0.;
+            let lift = (self.rest + side.bind.socket + side.bind.thigh + side.bind.shin).y * height;
+            let step = if outer {
+                ease(0.095, 0.33, t)
+            } else {
+                ease(0., 0.19, t)
+            };
+            let at = if cab {
+                if truck {
+                    1.305
+                } else if path.door.rear() {
+                    -1.286
+                } else {
+                    -0.299
+                }
+            } else {
+                -0.21
+            };
+            let at_side = if cab {
+                1.423
+            } else if stand {
+                0.314
+            } else {
+                0.454
+            };
+            let outside = frame([
+                path.along + (at - path.along) * step + 0.125 * right * door,
+                lift + 0.081 * (std::f64::consts::PI * step).sin(),
+                path.right + (at_side * door - path.right) * step + right * 0.119,
+            ]);
+            let transfer = if outer {
+                if cab {
+                    ease(0.574, 0.823, t)
+                } else {
+                    ease(0.32, 0.683, t)
+                }
+            } else {
+                ease(0.291, 0.586, t)
+            };
+            let crossing = (std::f64::consts::PI * transfer).sin();
+            let mut ankle = if cab {
+                let base = if truck { 0.932 } else { 0.352 };
+                let leg = if path.seat.rear() { 0.467 } else { 0.521 };
+                let well = frame([chair[0] + leg, base + lift, chair[2] + right * 0.138]);
+                let mut toe = outside.lerp(well, transfer);
+                if truck && !outer {
+                    let tread = frame([1.094, 0.431 + lift, door * 0.946]);
+                    toe = outside
+                        .lerp(tread, ease(0.17, 0.363, t))
+                        .lerp(well, ease(0.416, 0.667, t));
+                }
+                toe + Vector3::Y * (if truck { 0.188 } else { 0.237 } * crossing / height)
+            } else {
+                let saddle = frame([
+                    -0.022,
+                    if stand { 0.106 + lift } else { 0.298 + lift },
+                    right * 0.174,
+                ]);
+                let over = if stand {
+                    0.094
+                } else if outer {
+                    0.175
+                } else {
+                    0.702
+                };
+                outside.lerp(saddle, transfer) + frame([-0.291 * crossing, over * crossing, 0.])
+            };
+            // A person pulled out plants the outer boot first to catch
+            // their balance. The opposite arm takes the weight on the frame.
+            if path.pulled && outer {
+                ankle += frame([-0.162, 0., door * 0.071]) * (1. - ease(0.12, 0.39, t));
+            }
+            let [thigh, shin, foot] = side.bind.solve(ankle, -0.185 * crossing, hip, shoulder);
+            pose(side.leg, thigh)?;
+            pose(side.knee, shin)?;
+            pose(side.foot, foot * Quaternion::from_rotation_y(yaw * 0.72))?;
+
+            let rest = hip + frame([0.084, -0.083, 0.306 * right]);
+            let lap = if cab && !path.seat.passenger() {
+                let mut wheel = if truck {
+                    [2.22, 1.461, -0.39]
+                } else {
+                    [0.558, 0.874, -0.361]
+                };
+                let radius = if truck { 0.173 } else { 0.158 };
+                let grip = 1.134 * right - (f64::from(ride.turn) * 7.4).clamp(-0.827, 0.827);
+                let (s, c) = grip.sin_cos();
+                wheel[0] += 0.17 * radius * c - 0.051;
+                wheel[1] += radius * c;
+                wheel[2] += radius * s;
+                frame(wheel)
+            } else if cab {
+                frame([chair[0] + 0.281, chair[1] + 0.176, chair[2] + 0.117 * right])
+            } else if stand {
+                hip + frame([-right * 0.196, 0.137, 0.389 * right])
+            } else {
+                let [x, y, z] = crate::traffic::handles(kind).map(f64::from);
+                frame([x, y + 0.02, right * z])
+            };
+            let mut target = rest.lerp(lap, ease(0.271, 0.763, t));
+            if outer && cab {
+                let outside_pull = ease(0.031, 0.182, t) * (1. - ease(0.354, 0.504, t));
+                let inner_pull = ease(0.553, 0.697, t) * (1. - ease(0.933, 1., t));
+                target = target
+                    .lerp(frame(path.handle(kind, false)), outside_pull)
+                    .lerp(frame(path.handle(kind, true)), inner_pull);
+            }
+            if path.pulled {
+                target = target.lerp(
+                    hip + frame([0.262, 0.389, 0.442 * right]),
+                    ease(0., 0.16, t) * (1. - ease(0.35, 0.734, t)),
+                );
+            }
+            let reach = shoulder.inverse() * (target - hip) - side.socket;
+            let (u, f) = bend(
+                side.upper.length(),
+                side.fore.length() + 0.077,
+                reach,
+                Vector3::new(side.sign * 0.71, -1., -0.42),
+            );
+            let arm = Quaternion::from_rotation_arc(side.upper.normalize(), u);
+            let fore = Quaternion::from_rotation_arc(side.fore.normalize(), f);
+            pose(side.shoulder, Quaternion::IDENTITY)?;
+            pose(side.arm, arm)?;
+            pose(side.elbow, arm.inverse() * fore)?;
+            pose(side.hand, Quaternion::IDENTITY)?;
+        }
+        Ok(())
+    }
+}
+
+impl Travel {
+    /// Plant the feet, put the outside hand on the latch, then engage
+    /// both hands as the rider crosses the sill. Shift back onto the
+    /// rear leg before letting go.
+    pub(super) fn pull(
+        &self,
+        scene: &mut Scene,
+        reach: crate::traffic::boarding::Reach,
+    ) -> Result<(), String> {
+        use crate::traffic::boarding::ease;
+        let t = reach.t;
+        let weight = ease(0.035, 0.18, t) * (1. - ease(0.92, 1., t));
+        let lean = ease(0.44, 0.69, t) * (1. - ease(0.76, 1., t));
+        let tug = ease(0.042, 0.264, t) * (1. - ease(0.37, 0.59, t));
+        let bend_angle = 0.13 + 0.451 * lean - 0.35 * tug;
+        let [w, h, d] = self.stature;
+        let [x, y, z] = reach.point;
+        let hip = self.rest
+            + Vector3::new(
+                reach.side * (0.18 * tug - 0.081 * lean),
+                -0.102 - 0.04 * tug,
+                0.091 * lean - 0.173 * tug,
+            );
+        let q = Quaternion::from_rotation_x(bend_angle)
+            * Quaternion::from_rotation_y(-0.21 * reach.side * tug);
+        let hips = scene.get_mut(self.hips).map_err(super::error)?;
+        hips.position = hips.position.lerp(hip, weight);
+        let mut pose = |id, turn| -> Result<(), String> {
+            let node = scene.get_mut(id).map_err(super::error)?;
+            node.quaternion = node.quaternion.slerp(turn, weight);
+            node.matrix_world_needs_update = true;
+            Ok(())
+        };
+        pose(self.hips, q)?;
+        for joint in self.spine {
+            pose(joint, Quaternion::IDENTITY)?;
+        }
+        pose(self.neck, Quaternion::from_rotation_x(-0.27 * bend_angle))?;
+        pose(
+            self.head,
+            Quaternion::from_rotation_x(0.12 - 0.62 * bend_angle),
+        )?;
+        for side in &self.sides {
+            let back = side.sign * reach.side;
+            let ankle = self.rest
+                + side.bind.socket
+                + side.bind.thigh
+                + side.bind.shin
+                + Vector3::new(side.sign * 0.116, 0., -back * (0.131 + 0.077 * tug));
+            let [leg, knee, foot] = side.bind.solve(ankle, 0., hip, q);
+            pose(side.leg, leg)?;
+            pose(side.knee, knee)?;
+            pose(side.foot, foot)?;
+            let target = Vector3::new(x / w + side.sign * 0.14, y / h, (z / d).max(0.151));
+            let brace = hip + Vector3::new(side.sign * 0.349, 0.118, 0.244);
+            let hand = if back < 0. {
+                target
+            } else {
+                target.lerp(brace, ease(0.68, 0.832, t))
+            };
+            let (a, b) = bend(
+                side.upper.length(),
+                side.fore.length() + 0.075,
+                q.inverse() * (hand - hip) - side.socket,
+                Vector3::new(side.sign * 0.98, -1., -0.21),
+            );
+            let upper = Quaternion::from_rotation_arc(side.upper.normalize(), a);
+            let forearm = Quaternion::from_rotation_arc(side.fore.normalize(), b);
+            pose(side.shoulder, Quaternion::IDENTITY)?;
+            pose(side.arm, upper)?;
+            pose(side.elbow, upper.inverse() * forearm)?;
+            pose(side.hand, Quaternion::IDENTITY)?;
+        }
+        Ok(())
     }
 }

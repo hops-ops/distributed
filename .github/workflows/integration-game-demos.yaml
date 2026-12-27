@@ -27,8 +27,8 @@ jobs:
   game-demos:
     name: Game demos smoke (examples/game)
     runs-on: ubuntu-latest
-    # A cold build and the doorway checks can take 30 minutes before the
-    # signed-in SvelteKit suite and three Redis checks run.
+    # A cold build of the game, cells and renderer took 33 minutes before
+    # finishing the signed-in browser scenario and the three Redis checks.
     timeout-minutes: 50
     # The shared ticket rate limiter's Lua script and the leaderboard store
     # (conformance suite, projector, GraphQL boards) run against a real Redis.

@@ -18,6 +18,7 @@ export type Synth6kTelemetry = {
 	decodedVram: number;
 	decodeMs: number;
 	bakeMs: number;
+	bakerCompression?: { bc7: boolean; astc: boolean };
 	cached: boolean;
 	reason?: string;
 };
@@ -29,7 +30,15 @@ export type Synth6kTarget = {
 	synth6kStats(): string;
 };
 
-let last: Synth6kTelemetry = fallbackTelemetry('not started');
+let last: Synth6kTelemetry = fallbackTelemetry('waiting for materials');
+let requested = true;
+const changes = new EventTarget();
+
+function publish(next: Synth6kTelemetry): Synth6kTelemetry {
+	last = next;
+	changes.dispatchEvent(new Event('change'));
+	return next;
+}
 
 export function synth6kTelemetry(): Synth6kTelemetry {
 	return last;
@@ -67,36 +76,41 @@ let generation = 0;
 export async function installSynth6k(
 	view: Synth6kTarget,
 	signal: AbortSignal,
-	allowSoftware = false
+	allowSoftware = false,
+	bake = true
 ): Promise<Synth6kTelemetry> {
+	if (signal.aborted) return last;
 	const current = ++generation;
+	if (!bake) return publish(fallbackTelemetry('Software adapter'));
 	const started = performance.now();
-	last = fallbackTelemetry('baking');
+	publish(fallbackTelemetry('baking'));
 	if (typeof navigator === 'undefined' || !navigator.gpu) {
-		last = fallbackTelemetry('WebGPU unavailable');
-		return last;
+		return publish(fallbackTelemetry('WebGPU unavailable'));
 	}
 	try {
 		signal.throwIfAborted();
 		const result = await loadAtlas(view.synth6kFormat(), signal, allowSoftware);
 		if (current !== generation || signal.aborted) return last;
 		if ('reason' in result) {
-			last = fallbackTelemetry(result.reason);
-			return last;
+			return publish(fallbackTelemetry(result.reason));
 		}
 		const { packed, format, presetBytes, bakeMs, cached } = result;
+		// The worker transfers an owned copy. Keep user preferences out
+		// of the shared cache and restore them before the first upload.
+		new DataView(packed.buffer, packed.byteOffset, packed.byteLength).setUint32(16, Number(requested), true);
 		view.setSynth6k(packed);
 		const stats = JSON.parse(view.synth6kStats()) as { enabled?: boolean; uploaded?: boolean; side: number; vram: number };
-		last = {
+		return publish({
 			format, side: stats.side, presetBytes, bakeMs, cached,
+			bakerCompression: result.bakerCompression,
 			enabled: Boolean(stats.enabled),
 			uploaded: Boolean(stats.uploaded),
 			decodedVram: stats.vram,
 			decodeMs: Math.round((performance.now() - started) * 10) / 10
-		};
+		});
 	} catch (error) {
 		if (current === generation && !signal.aborted) {
-			last = fallbackTelemetry(error instanceof Error ? error.message : String(error));
+			return publish(fallbackTelemetry(error instanceof Error ? error.message : String(error)));
 		}
 	}
 	return last;
@@ -104,7 +118,7 @@ export async function installSynth6k(
 
 export function bindSynth6kControls(
 	panel: HTMLElement,
-	view: Synth6kTarget | undefined,
+	current: () => Synth6kTarget | undefined,
 	signal: AbortSignal
 ): void {
 	const toggle = panel.querySelector<HTMLInputElement>('[name=synth6k]');
@@ -113,20 +127,18 @@ export function bindSynth6kControls(
 	const paint = () => {
 		const t = last;
 		status.textContent = t.format === 'fallback'
-			? 'Synth-6K fallback · ' + (t.reason ?? 'procedural materials')
+			? (t.reason === 'baking' ? 'Preparing surface textures…' : 'Procedural surfaces · ' + t.reason)
 			: `${t.format} · ${(t.presetBytes / 1024).toFixed(1)} KiB presets · ${(t.decodedVram / 1048576).toFixed(2)} MiB VRAM · ${t.decodeMs} ms`;
 		toggle.checked = t.enabled;
-		toggle.disabled = !view || t.format === 'fallback';
+		toggle.disabled = !t.uploaded;
 	};
 	paint();
+	changes.addEventListener('change', paint, { signal });
 	toggle.addEventListener('input', () => {
-		if (!view) return;
-		try {
-			view.setSynth6kEnabled(toggle.checked);
-			last = { ...last, enabled: toggle.checked };
-		} catch {
-			toggle.checked = last.enabled;
-		}
-		paint();
+		const view = current();
+		if (!view || !last.uploaded) return paint();
+		view.setSynth6kEnabled(toggle.checked);
+		requested = toggle.checked;
+		publish({ ...last, enabled: requested });
 	}, { signal });
 }

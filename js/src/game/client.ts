@@ -98,6 +98,13 @@ export type GamePredictionOptions<TInput> = PredictorOptions<TInput> &
 		 */
 		handoffPose?: 'drawn' | 'predicted' | 'interpolated';
 		/**
+		 * An explicit maxPending also bounds the unacknowledged commands
+		 * carried to a new authority. When full, prefer to discard the
+		 * first redundant frame of held input, keeping individual actions.
+		 * Falls back to dropping the oldest, as the host input queue does.
+		 */
+		canCoalesceHandoffInputs?: (older: TInput, newer: TInput) => boolean;
+		/**
 		 * Draw each predicted step as motion over its input interval
 		 * (fixed-timestep interpolation; default true). The controlled
 		 * entity is then drawn up to one input interval behind its
@@ -310,6 +317,11 @@ export class GameClient<TInput = unknown> {
 		return this.#predictor;
 	}
 
+	/** Commands awaiting acknowledgement, including those carried into a new zone before Welcome. */
+	get pendingInputCount(): number {
+		return (this.#predictor?.pending.length ?? 0) + (this.#carry?.unsent.length ?? 0);
+	}
+
 	/** Simulation pose in the authority's frame, including while awaiting its first Delta. */
 	predicted(): EntityFields | undefined {
 		return this.#predictor?.predicted() ?? this.#carry?.pose?.fields;
@@ -444,7 +456,16 @@ export class GameClient<TInput = unknown> {
 				carry.pose = { ...carry.pose, fields };
 			}
 			if (!connection.canSendInput()) {
-				carry.unsent.push({ input, dtMs: dt });
+				const queue = carry.unsent;
+				queue.push({ input, dtMs: dt });
+				const limit = prediction.maxPending;
+				if (limit !== undefined && queue.length > limit) {
+					const redundant = prediction.canCoalesceHandoffInputs;
+					const index = redundant
+						? queue.findIndex(({ input }, i) => i + 1 < queue.length && redundant(input, queue[i + 1]!.input))
+						: 0;
+					queue.splice(Math.max(0, index), 1);
+				}
 				return undefined;
 			}
 		}
@@ -607,15 +628,19 @@ export class GameClient<TInput = unknown> {
 		const connection = new GameConnection(this.#connectionOptions(zoneId, role, initialTicket, near));
 		const zone: Zone = { zoneId, role, connection, replica, offs: [], firstDeltaSeen: false };
 		if (prior !== undefined) {
-			// The prior connection keeps feeding the shared replica until the
-			// new one is welcomed, then it is closed.
+			// Keep the previous feed until admission settles. If the new
+			// connection fails before Welcome, a near observer would otherwise
+			// keep the room awake until the entire client closed.
 			this.#zones.delete(zoneId);
 			this.#retired.delete(zoneId);
 			if (prior.dropTimer !== undefined) this.#scheduler.clearTimeout(prior.dropTimer);
-			const off = connection.on('welcome', () => {
-				off();
+			const release = () => {
+				offWelcome();
+				offClose();
 				this.#closeConnection(prior);
-			});
+			};
+			const offWelcome = connection.on('welcome', release);
+			const offClose = connection.on('close', release);
 			prior.role = 'retired';
 			this.#priors.add(prior);
 		}

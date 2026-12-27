@@ -107,6 +107,9 @@ impl MobPit {
         if rooms::arms::yard::practice(self.room.room) {
             return;
         }
+        // Even an intact foundation or the body of a parked car can
+        // absorb a direct hit without allowing a terrain cut.
+        self.hit_street(ctx, at, 3);
         if !self.movement.excavate(at) {
             // Ice can give way over bedrock. Only support changes in that case.
             if self.landscape.shatter(ctx, at, &self.movement) {

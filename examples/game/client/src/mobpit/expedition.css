@@ -136,3 +136,36 @@
 @media(prefers-reduced-motion: no-preference) {
 	.field-temperature i { transition: transform .25s linear; }
 }
+
+.habitat-play:has(.field-wheels:not([hidden])) :is(.habitat-guide, .pit-crosshair) { display: none; }
+.field-actions .field-wheels:not([hidden]) {
+	position: absolute;
+	bottom: calc(26px - clamp(74px, 13dvh, 142px));
+	right: calc(50% - 50vw + 30px);
+	width: min(344px, 42vw);
+	color: #fff3d8;
+	background: linear-gradient(110deg,#0c1a1bf2,#0b1d21d9);
+	border-left: 3px solid #f2bd67;
+	box-shadow: 0 4px 20px #0004;
+	padding: 9px 14px 11px;
+	border-radius: 4px 14px 14px 4px;
+}
+.field-wheels > div:first-child { display:flex; align-items:baseline; gap:8px; }
+.field-wheels strong { margin-right:auto; font-size:15px; }
+.field-wheels output { font-size:26px; line-height:1; font-variant-numeric:tabular-nums; letter-spacing:.03em; }
+.field-wheels span { border:1px solid #fff3d855; padding:1px 6px; border-radius:4px; font-size:12px; }
+.wheel-gauge { margin:7px 0 6px; height:3px; background:#f3eada30; }
+.wheel-gauge i { display:block; height:100%; background:#f4c67d; transform-origin:left; transition:transform .1s linear; }
+.braking .wheel-gauge i { background:#ff7e61; }
+.wheel-keys { display:flex; flex-wrap:wrap; font-size:11px; font-weight:500; color:#dbd9ca; gap:4px 12px; }
+.wheel-keys em { font-style:normal; }
+.wheel-keys b { color:#fff2cd; }
+@media (max-width:960px) {
+	.field-actions .field-wheels:not([hidden]) { padding:6px 11px; right:calc(50% - 50vw + 14px); }
+	.field-wheels output { font-size:19px; }
+	.wheel-keys { font-size:10px; gap:2px 8px; }
+}
+@media (max-width:700px) {
+	.field-actions .field-wheels:not([hidden]) { position:static; width:auto; }
+	.field-actions:has(.field-wheels:not([hidden])) { bottom:105px; }
+}

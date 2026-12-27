@@ -6,124 +6,36 @@
 //!
 //! Lengths are in metres, z is up, and strengths are in SI units.
 use crate::variation;
+use std::collections::{HashMap, HashSet};
 
+mod building;
+mod castle;
+mod contact;
 pub mod cottage;
+mod house;
 mod load;
+mod material;
+mod seat;
+mod shop;
 mod strike;
+mod temple;
 pub mod wall;
 pub mod wire;
+pub use building::Building;
+pub use contact::Joint;
 pub use load::Load;
+pub use material::{Bond, Breaks, Material, Traits, MORTAR};
+pub use seat::{Cells, Form, Seat, DRUM};
 pub use strike::Blow;
 
 pub type V3 = [f32; 3];
 
-/// Edge of a voxel (m).
+/// Edge of a voxel of a rough stone (m).
 pub const CELL: f32 = 0.07;
 /// The most voxels in a piece.
 pub const MOST: usize = 256;
 /// The partner in a joint with the ground.
 pub const GROUND: u16 = u16::MAX;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Material {
-    /// Soft and quick to dress: most of a wall.
-    Sandstone,
-    /// Hard: corners, stones that bind a wall, and its coping.
-    Granite,
-    /// Timbers and boards. Its grain runs along the longest side.
-    Oak,
-}
-
-impl Material {
-    /// kg/m³
-    pub const fn density(self) -> f32 {
-        match self {
-            Self::Sandstone => 2250.,
-            Self::Granite => 2650.,
-            Self::Oak => 720.,
-        }
-    }
-
-    /// Work that opens a crack through it (J/m²), along the grain if it has
-    /// one.
-    pub const fn toughness(self) -> f32 {
-        match self {
-            Self::Sandstone => 110.,
-            Self::Granite => 280.,
-            Self::Oak => 110.,
-        }
-    }
-
-    /// How much more a crack across the grain takes than one along it.
-    pub const fn grain(self) -> f32 {
-        match self {
-            Self::Sandstone | Self::Granite => 1.,
-            Self::Oak => 20.,
-        }
-    }
-}
-
-/// What holds two pieces together where they touch.
-#[derive(Debug, PartialEq)]
-pub struct Bond {
-    /// Pull that parts it (Pa).
-    pub tension: f32,
-    /// Shear that it takes without any pressure (Pa).
-    pub cohesion: f32,
-    /// More shear per unit of pressure.
-    pub friction: f32,
-    /// Pressure that crushes it (Pa).
-    pub crush: f32,
-    /// Work that parts it (J/m²).
-    pub toughness: f32,
-}
-
-/// Old lime mortar. It hardly holds against a pull.
-pub static MORTAR: Bond = Bond {
-    tension: 22e3,
-    cohesion: 32e3,
-    friction: 0.6,
-    crush: 1.4e6,
-    toughness: 26.,
-};
-
-/// Oak pegs through two timbers. They hold alike in every direction.
-pub static PEGS: Bond = Bond {
-    tension: 420e3,
-    cohesion: 420e3,
-    friction: 0.3,
-    crush: 6e6,
-    toughness: 900.,
-};
-
-/// Nails through a board.
-pub static NAILS: Bond = Bond {
-    tension: 60e3,
-    cohesion: 110e3,
-    friction: 0.3,
-    crush: 6e6,
-    toughness: 260.,
-};
-
-/// A timber let into stone, or a board nailed down on it.
-pub static NOTCH: Bond = Bond {
-    tension: 160e3,
-    cohesion: 160e3,
-    friction: 0.6,
-    crush: 1.4e6,
-    toughness: 120.,
-};
-
-impl Bond {
-    fn between(a: &Seat, b: &Seat) -> &'static Self {
-        match (a.material, b.material) {
-            (Material::Oak, Material::Oak) if a.is_board() || b.is_board() => &NAILS,
-            (Material::Oak, Material::Oak) => &PEGS,
-            (Material::Oak, _) | (_, Material::Oak) => &NOTCH,
-            _ => &MORTAR,
-        }
-    }
-}
 
 /// Where a lattice or anything on it lies: turned about the origin first, by a
 /// unit quaternion, then moved.
@@ -181,123 +93,85 @@ impl Frame {
     }
 }
 
-/// Where a piece belongs, on a lattice.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Seat {
-    /// Which of [`Plan::frames`].
-    pub frame: u8,
-    pub at: [i16; 3],
-    pub size: [u8; 3],
-    pub material: Material,
-    /// The voxels of a whole piece. A stone can be cut to fit under a roof.
-    pub cells: Cells,
-}
-
-impl Seat {
-    /// A full block, on the first lattice.
-    pub fn new(at: [i16; 3], size: [i16; 3], material: Material) -> Self {
-        let size = size.map(|v| v as u8);
-        let volume = size.iter().map(|&n| usize::from(n)).product();
-        Self {
-            frame: 0,
-            at,
-            size,
-            material,
-            cells: Cells::full(volume),
-        }
-    }
-
-    pub fn volume(&self) -> usize {
-        self.size.iter().map(|&n| usize::from(n)).product()
-    }
-
-    fn index(&self, [x, y, z]: [u8; 3]) -> usize {
-        let [nx, ny, _] = self.size.map(usize::from);
-        usize::from(x) + nx * (usize::from(y) + ny * usize::from(z))
-    }
-
-    /// The voxel of a lattice cell, if it lies in this seat.
-    fn local(&self, cell: [i16; 3]) -> Option<usize> {
-        let mut at = [0; 3];
-        for k in 0..3 {
-            let d = cell[k].wrapping_sub(self.at[k]);
-            if d < 0 || d >= i16::from(self.size[k]) {
-                return None;
-            }
-            at[k] = d as u8;
-        }
-        Some(self.index(at))
-    }
-
-    /// Voxel `i`, counted along x, then y, then z.
-    pub fn voxel(&self, i: usize) -> [u8; 3] {
-        let [nx, ny, _] = self.size.map(usize::from);
-        [i % nx, i / nx % ny, i / (nx * ny)].map(|v| v as u8)
-    }
-
-    /// The lattice cell of a voxel.
-    pub fn cell(&self, i: usize) -> [i16; 3] {
-        let v = self.voxel(i);
-        std::array::from_fn(|k| self.at[k] + i16::from(v[k]))
-    }
-
-    pub fn is_board(&self) -> bool {
-        self.size.contains(&1)
-    }
-
-    /// Along which axis its grain runs.
-    pub fn long(&self) -> usize {
-        (0..3).max_by_key(|&k| self.size[k]).unwrap_or(0)
-    }
-}
-
-/// A set of voxels of one seat.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Cells([u64; MOST / 64]);
-
-impl Cells {
-    pub fn full(n: usize) -> Self {
-        Self(std::array::from_fn(|w| match n.saturating_sub(64 * w) {
-            left @ 0..=63 => (1 << left) - 1,
-            _ => u64::MAX,
-        }))
-    }
-
-    pub fn has(&self, i: usize) -> bool {
-        self.0[i / 64] >> (i % 64) & 1 != 0
-    }
-
-    pub fn put(&mut self, i: usize) {
-        self.0[i / 64] |= 1 << (i % 64);
-    }
-
-    pub fn take(&mut self, i: usize) {
-        self.0[i / 64] &= !(1 << (i % 64));
-    }
-
-    pub fn count(&self) -> usize {
-        self.0.iter().map(|w| w.count_ones() as usize).sum()
-    }
-
-    pub fn iter(self) -> impl Iterator<Item = usize> {
-        (0..MOST).filter(move |&i| self.has(i))
-    }
-}
-
 /// What is built, before anything happened to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     /// The lattices. The ground lies below level 0 of the first one.
     pub frames: Vec<Frame>,
     pub seats: Vec<Seat>,
-    /// The room between its walls, on the first lattice: from and to. Above it
-    /// a roof rises by an eighth of a turn to the middle of its longer axis.
-    pub inside: Option<[[i16; 3]; 2]>,
+    /// The rooms between its walls that a roof keeps dry.
+    pub halls: Vec<Hall>,
+}
+
+/// A room, on the first lattice (mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hall {
+    pub from: [i16; 3],
+    pub to: [i16; 3],
+    /// How steeply its ceiling rises from `to` toward the middle of its longer
+    /// axis: 0 is level and 1 an eighth of a turn.
+    pub pitch: f32,
 }
 
 impl Plan {
+    /// One with nothing on it yet.
+    pub fn new(on: Frame) -> Self {
+        Self {
+            frames: vec![on],
+            seats: Vec::new(),
+            halls: Vec::new(),
+        }
+    }
+
     pub fn frame(&self, piece: &Piece) -> &Frame {
         &self.frames[usize::from(self.seats[usize::from(piece.seat)].frame)]
+    }
+
+    /// Each two of some seats that may touch, by their places in the list, the
+    /// later one first.
+    fn meet(&self, seats: &[u16], mut met: impl FnMut(u16, u16)) {
+        // Which are near each place, on a coarse grid of the room.
+        const COARSE: f32 = 0.6;
+        let mut near: HashMap<[i32; 3], Vec<u16>> = HashMap::new();
+        let mut there = Vec::new();
+        for (me, &seat) in seats.iter().enumerate() {
+            let [lo, hi] = self.box_of(&self.seats[usize::from(seat)]);
+            let [lo, hi] = [lo.map(|v| v - NEAR), hi.map(|v| v + NEAR)]
+                .map(|p| p.map(|v| (v / COARSE).floor() as i32));
+            there.clear();
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        let all = near.entry([x, y, z]).or_default();
+                        there.extend_from_slice(all);
+                        all.push(me as u16);
+                    }
+                }
+            }
+            there.sort_unstable();
+            there.dedup();
+            there.iter().for_each(|&other| met(me as u16, other));
+        }
+    }
+
+    /// For each seat all those that touch it.
+    pub fn neighbours(&self) -> Vec<Vec<u16>> {
+        let mut all = vec![Vec::new(); self.seats.len()];
+        let seats: Vec<_> = (0..self.seats.len() as u16).collect();
+        self.meet(&seats, |a, b| {
+            let [s, t] = [a, b].map(|i| &self.seats[usize::from(i)]);
+            if contact::near(self, s, t) {
+                all[usize::from(a)].push(b);
+                all[usize::from(b)].push(a);
+            }
+        });
+        all
+    }
+
+    /// The upright box around a seat.
+    pub fn box_of(&self, seat: &Seat) -> [V3; 2] {
+        let ends = seat.ends().map(|p| p.map(|v| f32::from(v) * 1e-3));
+        self.frames[usize::from(seat.frame)].around(ends)
     }
 
     /// Where one of the axes of a seat's lattice points.
@@ -316,11 +190,8 @@ impl Plan {
 
     /// Everything in its seat, and joined.
     pub fn built(&self) -> Cluster {
-        let mut all = Cluster::default();
-        for seat in 0..self.seats.len() as u16 {
-            all.lay(self, self.whole(seat));
-        }
-        all
+        let whole = (0..self.seats.len() as u16).map(|seat| self.whole(seat));
+        Cluster::of(self, whole.collect(), Vec::new())
     }
 }
 
@@ -332,44 +203,113 @@ pub struct Piece {
 }
 
 impl Piece {
+    pub fn seat<'a>(&self, plan: &'a Plan) -> &'a Seat {
+        &plan.seats[usize::from(self.seat)]
+    }
+
     pub fn mass(&self, plan: &Plan) -> f32 {
-        let seat = &plan.seats[usize::from(self.seat)];
-        self.cells.count() as f32 * CELL.powi(3) * seat.material.density()
+        self.cells.count() as f32 * self.seat(plan).weight()
     }
 
     /// Its centre of mass, as it was built.
     pub fn center(&self, plan: &Plan) -> V3 {
-        let seat = &plan.seats[usize::from(self.seat)];
+        let seat = self.seat(plan);
         let mut sum = [0.; 3];
         for i in self.cells.iter() {
-            let v = seat.voxel(i);
-            for k in 0..3 {
-                sum[k] += f32::from(v[k]) + 0.5;
+            for (sum, v) in sum.iter_mut().zip(seat.middle(i)) {
+                *sum += v;
             }
         }
-        let k = CELL / self.cells.count().max(1) as f32;
-        let at = corner(seat.at);
-        plan.frame(self)
-            .place(std::array::from_fn(|a| at[a] + sum[a] * k))
+        let n = self.cells.count().max(1) as f32;
+        plan.frame(self).place(sum.map(|v| v / n))
     }
 
     /// The box around its voxels, on its lattice (m).
     pub fn bounds(&self, plan: &Plan) -> [V3; 2] {
-        bounds(&plan.seats[usize::from(self.seat)], self.cells.iter())
+        let seat = self.seat(plan);
+        let all = self.within(seat, [[0; 3], seat.grid]);
+        all.map_or([[0.; 3]; 2], |(ends, _)| around(seat, ends))
     }
 
-    /// The boxes that it fills, on its lattice (m). A stone that was cut to fit
-    /// has one for each of its layers.
-    pub fn blocks(&self, plan: &Plan) -> Vec<[V3; 2]> {
-        let seat = &plan.seats[usize::from(self.seat)];
-        if seat.cells.count() == seat.volume() {
-            return vec![self.bounds(plan)];
+    /// How far its voxels reach in some of its grid, and how many there are.
+    fn within(&self, seat: &Seat, [from, to]: [[u8; 3]; 2]) -> Option<([[u8; 3]; 2], usize)> {
+        let (mut lo, mut hi, mut count) = (to, from, 0);
+        for z in from[2]..to[2] {
+            for y in from[1]..to[1] {
+                for x in from[0]..to[0] {
+                    if self.cells.has(seat.index([x, y, z])) {
+                        count += 1;
+                        for (k, v) in [x, y, z].into_iter().enumerate() {
+                            lo[k] = lo[k].min(v);
+                            hi[k] = hi[k].max(v + 1);
+                        }
+                    }
+                }
+            }
         }
-        let layer = |z| self.cells.iter().filter(move |&i| seat.voxel(i)[2] == z);
-        (0..seat.size[2])
-            .filter(|&z| layer(z).next().is_some())
-            .map(|z| bounds(seat, layer(z)))
-            .collect()
+        (count > 0).then_some(([lo, hi], count))
+    }
+
+    /// The boxes that it fills, on its lattice (m). Where a hole goes through
+    /// it that something could fit in, no box covers that.
+    pub fn blocks(&self, plan: &Plan) -> Vec<[V3; 2]> {
+        let seat = self.seat(plan);
+        let cell = seat.cell();
+        let mut out = Vec::new();
+        let mut open = vec![[[0; 3], seat.grid]];
+        while let Some(part) = open.pop() {
+            let Some((ends, count)) = self.within(seat, part) else {
+                continue;
+            };
+            let [lo, hi] = ends;
+            let size: V3 = std::array::from_fn(|k| f32::from(hi[k] - lo[k]) * cell[k]);
+            let voxels: usize = (0..3).map(|k| usize::from(hi[k] - lo[k])).product();
+            let thin = size.iter().copied().fold(f32::MAX, f32::min);
+            let gone = (voxels - count) as f32 * cell.iter().product::<f32>() / thin;
+            // What is round is cut into slices, which are closer to it.
+            let round = matches!(seat.form, Form::Round { .. });
+            let slice = seat.grid[0].div_ceil(3);
+            let long = if round && hi[0] - lo[0] > slice {
+                Some((0, slice))
+            } else if gone > HOLE {
+                let k = (0..3)
+                    .filter(|&k| hi[k] - lo[k] > 1)
+                    .max_by(|&a, &b| size[a].total_cmp(&size[b]));
+                k.map(|k| (k, (hi[k] - lo[k]) / 2))
+            } else {
+                None
+            };
+            let Some((k, first)) = long else {
+                out.push(around(seat, ends));
+                continue;
+            };
+            let (mut left, mut right) = (ends, ends);
+            left[1][k] = lo[k] + first;
+            right[0][k] = lo[k] + first;
+            open.extend([left, right]);
+        }
+        out
+    }
+
+    /// Corners that hold what is left of it, on its lattice (m), if it is bent
+    /// and so no box is like it.
+    pub fn hull(&self, plan: &Plan) -> Option<Vec<V3>> {
+        let seat = self.seat(plan);
+        if seat.form == Form::Block {
+            return None;
+        }
+        let mut corners = HashSet::new();
+        for i in self.cells.iter() {
+            let v = seat.voxel(i);
+            corners.extend(
+                (0..8).map(|c| -> [u8; 3] { std::array::from_fn(|k| v[k] + (c >> k & 1)) }),
+            );
+        }
+        // Those within one of its layers hold nothing.
+        let outer = |c: &[u8; 3]| (0..2).any(|k| c[k] == 0 || c[k] == seat.grid[k]);
+        let whole = self.cells.count() == seat.volume();
+        let corners = corners.into_iter().filter(|c| !whole || outer(c));
+        Some(corners.map(|c| seat.point(c.map(f32::from))).collect())
     }
 
     /// Upright boxes that hold it after `moved` took it from where it was
@@ -414,43 +354,28 @@ impl Piece {
 const HAIR: f32 = 5e-5;
 /// The longest box that may lie askew (m).
 const SHORT: f32 = 4.5 * CELL;
+/// The largest gap that a box around some voxels may cover (m²).
+const HOLE: f32 = 0.03;
 
-/// The lower corner of a cell, on its lattice (m).
-pub fn corner(cell: [i16; 3]) -> V3 {
-    cell.map(|v| f32::from(v) * CELL)
-}
-
-fn bounds(seat: &Seat, cells: impl Iterator<Item = usize>) -> [V3; 2] {
-    let (mut lo, mut hi) = ([u8::MAX; 3], [0; 3]);
-    for i in cells {
-        let v = seat.voxel(i);
-        for k in 0..3 {
-            lo[k] = lo[k].min(v[k]);
-            hi[k] = hi[k].max(v[k] + 1);
-        }
+/// The box around some voxels of a seat, on its lattice (m).
+fn around(seat: &Seat, [lo, hi]: [[u8; 3]; 2]) -> [V3; 2] {
+    let at = |i: usize| -> V3 {
+        std::array::from_fn(|k| {
+            let part = (i / 3_usize.pow(k as u32) % 3) as f32 * 0.5;
+            f32::from(lo[k]) + f32::from(hi[k] - lo[k]) * part
+        })
+    };
+    if seat.form == Form::Block {
+        return [seat.point(at(0)), seat.point(at(26))];
     }
-    [lo, hi].map(|v| corner(std::array::from_fn(|k| seat.at[k] + i16::from(v[k]))))
-}
-
-/// What is between two pieces that touch, or below one on the ground.
-#[derive(Clone, Copy, Debug)]
-pub struct Joint {
-    /// Places in [`Cluster::pieces`]. The second one may be [`GROUND`].
-    pub of: [u16; 2],
-    pub bond: &'static Bond,
-    /// The axis that it lies across, or the closest one.
-    pub axis: usize,
-    /// Middle of the contact, as it was built.
-    pub center: V3,
-    /// m²
-    pub area: f32,
-    /// Second moment of the area about each axis (m⁴). The one about its own
-    /// axis is the polar one.
-    moment: V3,
-    /// Reach of the contact from its middle along each axis (m).
-    reach: V3,
-    /// Work that it still takes to part it (J).
-    pub left: f32,
+    // What is bent reaches as far as its corners or the middles of its sides.
+    let points = (0..27).map(|i| seat.point(at(i)));
+    points.fold([[f32::MAX; 3], [f32::MIN; 3]], |[a, b], p| {
+        [
+            std::array::from_fn(|k| a[k].min(p[k])),
+            std::array::from_fn(|k| b[k].max(p[k])),
+        ]
+    })
 }
 
 /// Pieces held together, and what has parted between them.
@@ -462,63 +387,49 @@ pub struct Cluster {
     pub parted: Vec<[u16; 2]>,
 }
 
+/// Pieces that are further apart than this do not touch (m).
+const NEAR: f32 = 0.5 * CELL;
+
 fn pair(a: u16, b: u16) -> [u16; 2] {
     [a.min(b), a.max(b)]
 }
 
 impl Cluster {
+    /// Pieces in their seats, joined to each other but where that has `parted`.
+    pub fn of(plan: &Plan, pieces: Vec<Piece>, parted: Vec<[u16; 2]>) -> Self {
+        let gone: HashSet<_> = parted.iter().copied().collect();
+        let mut joints = Vec::new();
+        let seats: Vec<_> = pieces.iter().map(|p| p.seat).collect();
+        plan.meet(&seats, |me, other| {
+            let (piece, with) = (&pieces[usize::from(me)], &pieces[usize::from(other)]);
+            if !gone.contains(&pair(piece.seat, with.seat)) {
+                joints.extend(contact::between(plan, [piece, with], [me, other]));
+            }
+        });
+        for (me, piece) in pieces.iter().enumerate() {
+            if !gone.contains(&pair(piece.seat, GROUND)) {
+                joints.extend(contact::ground(plan, piece, me as u16));
+            }
+        }
+        Self {
+            pieces,
+            joints,
+            parted,
+        }
+    }
+
     /// Put a piece into its seat and join it to everything there that it
     /// touches, but where the mortar is gone already.
     pub fn lay(&mut self, plan: &Plan, piece: Piece) {
         let me = self.pieces.len() as u16;
-        let seat = &plan.seats[usize::from(piece.seat)];
         for (other, with) in self.pieces.iter().enumerate() {
-            let gap = &plan.seats[usize::from(with.seat)];
-            // Parts of one stone have a crack between them.
-            if with.seat == piece.seat
-                || !near(plan, seat, gap)
-                || self.parted.contains(&pair(piece.seat, with.seat))
-            {
-                continue;
+            if !self.parted.contains(&pair(piece.seat, with.seat)) {
+                let joint = contact::between(plan, [&piece, with], [me, other as u16]);
+                self.joints.extend(joint);
             }
-            let joint = if seat.frame == gap.frame {
-                contact(plan, &piece, |cell| {
-                    gap.local(cell).is_some_and(|i| with.cells.has(i))
-                })
-            } else {
-                // Always from the same side, so that it is the same joint
-                // whichever of the two was laid first.
-                let (from, to) = if seat.frame > gap.frame {
-                    (&piece, with)
-                } else {
-                    (with, &piece)
-                };
-                let (own, its) = (plan.frame(from), plan.frame(to));
-                let there = &plan.seats[usize::from(to.seat)];
-                contact(plan, from, |cell| {
-                    let middle = corner(cell).map(|v| v + 0.5 * CELL);
-                    let on = its.find(own.place(middle));
-                    let cell = on.map(|v| (v / CELL).floor() as i16);
-                    there.local(cell).is_some_and(|i| to.cells.has(i))
-                })
-            };
-            // Nothing holds two timbers that lie side by side.
-            let loose = |joint: &Joint| {
-                let [a, b] = [seat, gap].map(|s| plan.along(s, s.long()));
-                let same = (0..3).map(|k| a[k] * b[k]).sum::<f32>().abs() > 0.9;
-                let oak = [seat, gap].iter().all(|s| s.material == Material::Oak);
-                oak && same && a[joint.axis].abs() < 0.7
-            };
-            self.joints.extend(
-                joint
-                    .filter(|joint| !loose(joint))
-                    .map(|joint| joint.with([me, other as u16], Bond::between(seat, gap))),
-            );
         }
-        if seat.frame == 0 && seat.at[2] <= 0 && !self.parted.contains(&pair(piece.seat, GROUND)) {
-            let joint = contact(plan, &piece, |cell| cell[2] < 0);
-            self.joints
-                .extend(joint.map(|joint| joint.with([me, GROUND], &MORTAR)));
+        if !self.parted.contains(&pair(piece.seat, GROUND)) {
+            self.joints.extend(contact::ground(plan, &piece, me));
         }
         self.pieces.push(piece);
     }
@@ -598,112 +509,19 @@ impl Cluster {
     }
 }
 
-/// Whether two seats may touch.
-fn near(plan: &Plan, a: &Seat, b: &Seat) -> bool {
-    if a.frame == b.frame {
-        return (0..3).all(|k| {
-            a.at[k] <= b.at[k] + i16::from(b.size[k]) && b.at[k] <= a.at[k] + i16::from(a.size[k])
-        });
-    }
-    let half = |s: &Seat| s.size.map(|v| 0.5 * f32::from(v) * CELL);
-    let middle = |s: &Seat| {
-        let (at, half) = (corner(s.at), half(s));
-        plan.frames[usize::from(s.frame)].place(std::array::from_fn(|k| at[k] + half[k]))
-    };
-    let (p, q) = (middle(a), middle(b));
-    let apart: V3 = std::array::from_fn(|k| q[k] - p[k]);
-    let far = |v: V3| v.iter().map(|v| v * v).sum::<f32>().sqrt();
-    if far(apart) > far(half(a)) + far(half(b)) + CELL {
-        return false;
-    }
-    // Along each side of one, whether the other one comes that close.
-    let sides = |s: &Seat| -> [V3; 3] { std::array::from_fn(|k| plan.along(s, k)) };
-    let dot = |a: V3, b: V3| (0..3).map(|k| a[k] * b[k]).sum::<f32>();
-    let ([m, n], [g, h]) = ([sides(a), sides(b)], [half(a), half(b)]);
-    let reach = |way: V3| -> f32 {
-        (0..3)
-            .map(|k| g[k] * dot(m[k], way).abs() + h[k] * dot(n[k], way).abs())
-            .sum()
-    };
-    let mut ways = m.iter().chain(&n);
-    ways.all(|&way| dot(apart, way).abs() < reach(way) + CELL)
+fn dot(a: V3, b: V3) -> f32 {
+    (0..3).map(|k| a[k] * b[k]).sum()
 }
 
-impl Joint {
-    fn with(self, of: [u16; 2], bond: &'static Bond) -> Self {
-        Self {
-            of,
-            bond,
-            left: self.area * bond.toughness,
-            ..self
-        }
-    }
-}
-
-/// The faces of a piece behind which `there` finds something, on the side
-/// where most of them are.
-fn contact(plan: &Plan, piece: &Piece, there: impl Fn([i16; 3]) -> bool) -> Option<Joint> {
-    let seat = &plan.seats[usize::from(piece.seat)];
-    let frame = plan.frame(piece);
-    let mut faces: [Vec<V3>; 3] = Default::default();
-    for i in piece.cells.iter() {
-        let cell = seat.cell(i);
-        for (axis, faces) in faces.iter_mut().enumerate() {
-            for side in [-1, 1] {
-                let mut next = cell;
-                next[axis] += side;
-                let own = seat.local(next).is_some_and(|i| piece.cells.has(i));
-                if !own && there(next) {
-                    let mut p = corner(cell).map(|v| v + 0.5 * CELL);
-                    p[axis] += f32::from(side) * 0.5 * CELL;
-                    faces.push(frame.place(p));
-                }
-            }
-        }
-    }
-    let most = (0..3).max_by_key(|&k| faces[k].len())?;
-    let faces = &faces[most];
-    let n = faces.len() as f32;
-    if faces.is_empty() {
-        return None;
-    }
-    let mut normal = [0.; 3];
-    normal[most] = 1.;
-    let normal = turned(frame.turn, normal);
-    let axis = (0..3).max_by(|&a, &b| normal[a].abs().total_cmp(&normal[b].abs()))?;
-    let center: V3 = std::array::from_fn(|k| faces.iter().map(|p| p[k]).sum::<f32>() / n);
-    let face = CELL * CELL;
-    // Spread of the contact along each axis, then turned into moments.
-    let mut spread = [0.; 3];
-    let mut reach = [0.; 3];
-    let flat = normal[axis].abs() > 0.999;
-    for k in (0..3).filter(|&k| k != axis || !flat) {
-        for p in faces {
-            let d = p[k] - center[k];
-            spread[k] += face * (d * d + face / 12.);
-            reach[k] = f32::max(reach[k], d.abs() + 0.5 * CELL);
-        }
-    }
-    Some(Joint {
-        of: [0, 0],
-        bond: &MORTAR,
-        axis,
-        center,
-        area: n * face,
-        moment: std::array::from_fn(|k| spread[(k + 1) % 3] + spread[(k + 2) % 3]),
-        reach,
-        left: 0.,
+fn cross(a: V3, b: V3) -> V3 {
+    std::array::from_fn(|k| {
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        a[i] * b[j] - a[j] * b[i]
     })
 }
 
 /// Turn a vector by a unit quaternion, given as x, y, z, w.
 pub fn turned(q: [f32; 4], v: V3) -> V3 {
-    let cross = |a: V3, b: V3| -> V3 {
-        std::array::from_fn(|k| {
-            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-            a[i] * b[j] - a[j] * b[i]
-        })
-    };
     let u = [q[0], q[1], q[2]];
     let t = cross(u, v).map(|v| 2. * v);
     let w = cross(u, t);

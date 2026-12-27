@@ -6,6 +6,7 @@ use super::{
     PlayerCombat, PlayerHandoff, SeamHandoff,
 };
 use distributed_game::codec::from_bytes;
+use game_sim::mobpit::{living, street};
 
 #[derive(Clone, Copy, Default, GameRecord)]
 struct LegacyState {
@@ -40,6 +41,62 @@ impl From<LegacyState> for MoveState {
     }
 }
 
+/// Keep every enclosing ticket on its original wire layout. The receiving
+/// room always samples its own water on admission, so the context word can
+/// carry the signed vehicle state on roads without shifting input credits,
+/// combat, wardrobe, fractures or condition by a byte.
+#[derive(Clone, Copy, Default, GameRecord)]
+pub(super) struct Motion {
+    body: LegacyState,
+    context: u32,
+    travel: u8,
+}
+
+impl From<MoveState> for Motion {
+    fn from(s: MoveState) -> Self {
+        Self {
+            body: LegacyState {
+                x: s.x,
+                y: s.y,
+                vx: s.vx,
+                vy: s.vy,
+                dash: s.dash,
+                cd: s.cd,
+                z: s.z,
+                vz: s.vz,
+                air: s.air,
+                buf: s.buf,
+                held: s.held,
+            },
+            context: if s.travel & living::MODE == street::WHEELS {
+                s.drive
+            } else {
+                s.ambient
+            },
+            travel: s.travel,
+        }
+    }
+}
+
+impl From<Motion> for MoveState {
+    fn from(m: Motion) -> Self {
+        let driving = m.travel & living::MODE == street::WHEELS;
+        Self {
+            ambient: if driving { 0 } else { m.context },
+            drive: if driving { m.context } else { 0 },
+            travel: m.travel,
+            ..m.body.into()
+        }
+    }
+}
+
+// Bare motion records with an explicit drive field have no combat suffix.
+#[derive(GameRecord)]
+struct MotionWithCredits {
+    state: MoveState,
+    credits: InputCreditState,
+}
+
 #[derive(GameRecord)]
 struct LegacyDoor {
     state: LegacyState,
@@ -63,6 +120,12 @@ struct LegacyCharacterHandoff {
     wardrobe: super::wardrobe::LegacyTicket,
 }
 
+#[derive(GameRecord)]
+struct FittedHandoff {
+    fight: MeleeHandoff,
+    wardrobe: super::wardrobe::FittedTicket,
+}
+
 type Transfer = (
     Option<MoveState>,
     Option<InputCreditState>,
@@ -79,19 +142,31 @@ pub(super) fn unpack(
     Option<super::wardrobe::Ticket>,
     Option<super::condition::Ticket>,
     super::companion::Bond,
+    u8,
     super::arms::Hands,
 ) {
-    let equipped = from_bytes::<super::ArmedHandoff>(carried)
+    let riding = from_bytes::<super::ArmedHandoff>(carried)
+        .map(|row| (row.actor.riding, row.actor.locals, row.hands.checked()))
+        .or_else(|_| {
+            from_bytes::<super::seating::Handoff>(carried)
+                .map(|row| (row.riding, row.locals, Default::default()))
+        })
         .ok()
-        .map(|t| (t.actor, t.hands.checked()))
-        .or_else(|| super::companion::Handoff::read(carried).map(|t| (t, Default::default())));
-    if let Some((ticket, hands)) = equipped {
+        .or_else(|| {
+            super::companion::Handoff::read(carried).map(|row| (row, 0, Default::default()))
+        });
+    if let Some((ticket, locals, hands)) = riding {
         let actor = ticket.actor;
+        let mut transfer = from_fight(actor.fight);
+        if let Some(s) = transfer.0.as_mut().filter(|s| s.drive != 0) {
+            s.dents = actor.dents;
+        }
         return (
-            from_fight(actor.fight),
+            transfer,
             actor.wardrobe,
             Some(actor.condition),
             ticket.bond.validated(),
+            locals,
             hands,
         );
     }
@@ -101,6 +176,7 @@ pub(super) fn unpack(
         outfit,
         condition,
         Default::default(),
+        0,
         Default::default(),
     )
 }
@@ -112,6 +188,13 @@ fn unpack_legacy(
     Option<super::wardrobe::Ticket>,
     Option<super::condition::Ticket>,
 ) {
+    if let Ok(ticket) = from_bytes::<super::VehicleHandoff>(carried) {
+        let mut transfer = from_fight(ticket.fight);
+        if let Some(s) = transfer.0.as_mut().filter(|s| s.drive != 0) {
+            s.dents = ticket.dents;
+            return (transfer, ticket.wardrobe, Some(ticket.condition));
+        }
+    }
     if let Ok(ticket) = from_bytes::<super::ConditionHandoff>(carried) {
         return (
             from_fight(ticket.actor.fight),
@@ -122,6 +205,9 @@ fn unpack_legacy(
     if let Ok(ticket) = from_bytes::<super::CharacterHandoff>(carried) {
         return (from_fight(ticket.fight), Some(ticket.wardrobe), None);
     }
+    if let Ok(ticket) = from_bytes::<FittedHandoff>(carried) {
+        return (from_fight(ticket.fight), Some(ticket.wardrobe.into()), None);
+    }
     if let Ok(ticket) = from_bytes::<LegacyCharacterHandoff>(carried) {
         return (from_fight(ticket.fight), Some(ticket.wardrobe.into()), None);
     }
@@ -130,7 +216,7 @@ fn unpack_legacy(
 
 fn from_fight(MeleeHandoff { seam: p, melee }: MeleeHandoff) -> Transfer {
     (
-        Some(p.player.doorway.state),
+        Some(p.player.doorway.state.into()),
         Some(p.player.doorway.credits),
         Some(p.player.combat.validated()),
         Approach {
@@ -153,7 +239,7 @@ fn decode(carried: &[u8]) -> Transfer {
     }
     if let Ok(p) = from_bytes::<PlayerHandoff>(carried) {
         return (
-            Some(p.doorway.state),
+            Some(p.doorway.state.into()),
             Some(p.doorway.credits),
             Some(p.combat.validated()),
             Approach {
@@ -166,7 +252,7 @@ fn decode(carried: &[u8]) -> Transfer {
     }
     if let Ok(p) = from_bytes::<PriorPlayer>(carried) {
         return (
-            Some(p.doorway.state),
+            Some(p.doorway.state.into()),
             Some(p.doorway.credits),
             Some(p.combat.validated()),
             Approach::default(),
@@ -184,37 +270,35 @@ fn decode(carried: &[u8]) -> Transfer {
             Melee::default(),
         );
     }
+    let bare = |state, credits| {
+        (
+            state,
+            credits,
+            None,
+            Approach::default(),
+            Vec::new(),
+            Melee::default(),
+        )
+    };
     if let Ok(p) = from_bytes::<Doorway>(carried) {
-        return (
-            Some(p.state),
-            Some(p.credits),
-            None,
-            Approach::default(),
-            Vec::new(),
-            Melee::default(),
-        );
+        return bare(Some(p.state.into()), Some(p.credits));
     }
-    if let Ok(p) = from_bytes::<LegacyDoor>(carried) {
-        return (
-            Some(p.state.into()),
-            Some(p.credits),
-            None,
-            Approach::default(),
-            Vec::new(),
-            Melee::default(),
-        );
+    if let Ok(p) = from_bytes::<MotionWithCredits>(carried) {
+        return bare(Some(p.state), Some(p.credits));
     }
-    let state = from_bytes::<MoveState>(carried)
-        .ok()
+    // A bare modern state and a pre-water doorway can both end in
+    // three small integers. A water sample exceeding the credit ceiling
+    // cannot be an old balance. Preserve legacy pacing in ambiguous cases.
+    let raw = from_bytes::<MoveState>(carried).ok();
+    if raw.is_none_or(|s| s.ambient <= super::MAX_CREDITS) {
+        if let Ok(p) = from_bytes::<LegacyDoor>(carried) {
+            return bare(Some(p.state.into()), Some(p.credits));
+        }
+    }
+    let state = raw
+        .or_else(|| from_bytes::<Motion>(carried).ok().map(Into::into))
         .or_else(|| from_bytes::<LegacyState>(carried).ok().map(Into::into));
-    (
-        state,
-        None,
-        None,
-        Approach::default(),
-        Vec::new(),
-        Melee::default(),
-    )
+    bare(state, None)
 }
 
 #[cfg(test)]
@@ -234,7 +318,7 @@ mod tests {
         }
         let payload = PlayerHandoff {
             doorway: Doorway {
-                state: MoveState::default(),
+                state: Motion::default(),
                 credits: InputCredits::new(4).snapshot(PlayerId(1)),
             },
             combat: PlayerCombat::fresh(34, 0.3),
@@ -262,7 +346,7 @@ mod tests {
             seam: SeamHandoff {
                 player: PlayerHandoff {
                     doorway: Doorway {
-                        state,
+                        state: state.into(),
                         credits: InputCredits::new(4).snapshot(PlayerId(1)),
                     },
                     combat: PlayerCombat::fresh(29, 0.7),
@@ -275,16 +359,143 @@ mod tests {
         // Original wire suffix, all single-byte values. Current look, gear,
         // revision, kills, then the pending flag and requested look and gear.
         bytes.extend([3, 22, 7, 4, 1, 5, 9]);
-        let ((position, credits, combat, _, _, carried), outfit, wear, _, _) = unpack(&bytes);
+        let ((position, credits, combat, _, _, carried), outfit, wear, _, _, _) = unpack(&bytes);
         assert_eq!(position, Some(state));
         assert!(credits.is_some());
         assert_eq!(combat.unwrap().hp, 29);
         assert!(carried == melee);
         assert!(wear.is_none());
         // Each gear word now has an independent physique word after it.
-        assert_eq!(to_bytes(&outfit.unwrap()), [3, 22, 0, 7, 4, 1, 5, 9, 0]);
+        assert_eq!(to_bytes(&outfit.unwrap()), [3, 22, 0, 7, 4, 0, 1, 5, 9, 0]);
+        let mut fitted = bytes[..bytes.len() - 7].to_owned();
+        fitted.extend([3, 22, 40, 7, 4, 1, 5, 9, 80]);
+        assert_eq!(
+            to_bytes(&unpack(&fitted).1.unwrap()),
+            [3, 22, 40, 7, 4, 0, 1, 5, 9, 80]
+        );
         bytes.pop();
         assert!(unpack(&bytes).1.is_none(), "reject a truncated edit");
+    }
+
+    #[test]
+    fn a_battered_car_brings_its_panel_damage_and_momentum() {
+        let state = MoveState {
+            drive: street::Drive::new(121, 0.42, -0.37).0,
+            travel: street::WHEELS,
+            dents: 0xf010_8001,
+            buf: 101,
+            cd: 235,
+            vx: 8.5,
+            vy: 4.1,
+            ..Default::default()
+        };
+        let ticket = super::super::VehicleHandoff {
+            fight: MeleeHandoff {
+                seam: SeamHandoff {
+                    player: PlayerHandoff {
+                        doorway: Doorway {
+                            state: state.into(),
+                            credits: InputCredits::new(4).snapshot(PlayerId(1)),
+                        },
+                        combat: PlayerCombat::fresh(93, 0.42),
+                        approach: Approach::default(),
+                    },
+                    fractures: vec![],
+                },
+                melee: Melee::default(),
+            },
+            dents: state.dents,
+            wardrobe: Some(from_bytes(&[3, 22, 40, 7, 4, 3, 1, 5, 9, 80]).unwrap()),
+            condition: Default::default(),
+        };
+        let (arrival, outfit, kit, _, _, _) = unpack(&to_bytes(&ticket));
+        assert_eq!(
+            to_bytes(&outfit.unwrap()),
+            [3, 22, 40, 7, 4, 3, 1, 5, 9, 80]
+        );
+        assert_eq!(arrival.0, Some(state));
+        assert!(kit.is_some());
+
+        let mut bond = super::super::companion::Bond::default();
+        // A mounted goat with all three alternate coats saved. Keep the
+        // entire roster private while sending only the current look.
+        bond.roster = (26 << 3) | 5;
+        bond.cooldown = 211;
+        let carried = super::super::companion::Handoff {
+            actor: ticket,
+            bond,
+        };
+        let (arrival, outfit, kit, companion, seats, _) = unpack(&to_bytes(&carried));
+        assert_eq!(seats, 0);
+        let car = super::super::seating::Handoff {
+            riding: carried,
+            locals: 10,
+        };
+        let (with_riders, _, _, passenger_pet, seats, _) = unpack(&to_bytes(&car));
+        assert_eq!(
+            (with_riders.0, passenger_pet, seats),
+            (Some(state), bond, 10)
+        );
+        let mut hands = super::super::arms::Hands::default();
+        hands.grenades = 0;
+        let armed = super::super::ArmedHandoff { actor: car, hands };
+        let (mounted, _, _, mounted_pet, seats, carried_hands) = unpack(&to_bytes(&armed));
+        assert_eq!((mounted.0, mounted_pet, seats), (Some(state), bond, 10));
+        assert_eq!(mounted_pet.visible(), 5 | (2 << 3));
+        assert_eq!(carried_hands, hands);
+        assert_eq!(companion, bond);
+        assert_eq!(arrival.0, Some(state));
+        assert_eq!(
+            to_bytes(&outfit.unwrap()),
+            [3, 22, 40, 7, 4, 3, 1, 5, 9, 80]
+        );
+        assert!(kit.is_some());
+    }
+
+    #[test]
+    fn roads_and_water_keep_the_pre_vehicle_doorway_layout() {
+        #[derive(GameRecord)]
+        struct PreviousDoor {
+            motion: LegacyState,
+            ambient: u32,
+            travel: u8,
+            credits: InputCreditState,
+        }
+        let credits = InputCredits::new(super::super::MAX_CREDITS).snapshot(PlayerId(1));
+        let car = street::Drive::new(121, 0.71, -0.48).0 | 1 << 31;
+        for (travel, context) in [
+            (living::BOAT, 133171766),
+            (living::ICE | living::LIFT, 1746),
+            (living::FOOT, 0),
+            (street::WHEELS | living::USING, car),
+        ] {
+            let motion = LegacyState {
+                x: 1.8,
+                y: -19.2,
+                vy: 4.4,
+                ..Default::default()
+            };
+            let previous = PreviousDoor {
+                motion,
+                ambient: context,
+                travel,
+                credits,
+            };
+            let state = MoveState {
+                travel,
+                ambient: if context == car { 0 } else { context },
+                drive: if context == car { car } else { 0 },
+                ..motion.into()
+            };
+            let packet = to_bytes(&Doorway {
+                state: state.into(),
+                credits,
+            });
+            assert_eq!(packet, to_bytes(&previous));
+            let (arrival, budget, ..) = decode(&packet);
+            assert_eq!(arrival, Some(state));
+            assert_eq!(budget, Some(credits));
+        }
     }
 
     #[test]
@@ -313,7 +524,7 @@ mod tests {
     fn seam_doorway_carries_only_when_present_and_decodes_legacy() {
         let player = PlayerHandoff {
             doorway: Doorway {
-                state: MoveState::default(),
+                state: Motion::default(),
                 credits: InputCredits::new(4).snapshot(PlayerId(1)),
             },
             combat: PlayerCombat::fresh(40, 0.4),

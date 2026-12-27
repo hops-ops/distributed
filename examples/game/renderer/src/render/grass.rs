@@ -124,7 +124,7 @@ struct Warning {
 
 pub(super) struct Grass {
     kernel: ComputeKernel,
-    batches: Vec<Object3D>,
+    pub(super) batches: Vec<Object3D>,
     spike: Object3D,
     spike_triangles: u32,
     commands: GpuBuffer,
@@ -338,7 +338,7 @@ impl Grass {
             }
         }
         if !self.interaction
-            || entity.travel & MODE != FOOT
+            || (entity.travel & MODE != FOOT && entity.drive == 0)
             || entity.airborne
             || entity.kind == ActorKind::Ghost
             || !room
@@ -346,6 +346,25 @@ impl Grass {
                 .surface(entity.x, entity.y)
                 .is_some_and(|(h, _)| (entity.z - h).abs() < 0.35)
         {
+            return;
+        }
+        if let Some(kind) = game_sim::mobpit::street::Drive(entity.drive).kind() {
+            let track = crate::traffic::tyres::half_track(kind);
+            let [dx, dy] = game_sim::mobpit::street::Drive(entity.drive).axis();
+            for (index, side) in [-track, track].into_iter().enumerate() {
+                let axle = kind.chassis().axles * 0.5;
+                self.bodies.push(Contact {
+                    id: id.wrapping_add(index as u32),
+                    radius: if kind.enclosed() { 0.8 } else { 0.38 },
+                    position: [
+                        position.x as f32 - axle * dx + side * dy,
+                        position.z as f32 + axle * dy + side * dx,
+                    ],
+                });
+                if track == 0. {
+                    break;
+                }
+            }
             return;
         }
         // The chest and haunches part a short strip along the animal.

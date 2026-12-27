@@ -4,7 +4,7 @@
 use super::{
     roll,
     wall::{course, fit, STONE},
-    Cells, Frame, Material, Plan, Seat, CELL,
+    Cells, Frame, Hall, Material, Plan, Seat, CELL,
 };
 use std::f32::consts::SQRT_2;
 
@@ -54,10 +54,11 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
         frames: vec![on, roof.on(&on)],
         seats: Vec::new(),
         // The boards of the roof lie ten cells above the walls here.
-        inside: Some([
-            [THICK, THICK, FLOOR],
-            [LONG - THICK, DEEP - THICK, LEVELS[4] + 10],
-        ]),
+        halls: vec![Hall {
+            from: [THICK, THICK, FLOOR].map(|v| v * 70),
+            to: [LONG - THICK, DEEP - THICK, LEVELS[4] + 10].map(|v| v * 70),
+            pitch: 1.,
+        }],
     };
     let [under, sill, head, lintel, top] = LEVELS;
     let mut open = |wall, from: [i16; 2], wide, low| {
@@ -84,6 +85,9 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
         let beam = (2..LONG - 2).contains(&x) && u > ridge - 2.4 && w > -2.4;
         w < -0.4 && u < ridge - 0.4 && !plate && !beam
     };
+    // The cell of a voxel.
+    let place =
+        |seat: &Seat, i: usize| -> [i16; 3] { seat.middle(i).map(|v| (v / CELL).floor() as i16) };
     let mut z = 0;
     // Ends of the stones below, for each wall.
     let mut below: [Vec<i16>; 4] = Default::default();
@@ -142,19 +146,19 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
                     };
                     let mut seat = if wall < 2 {
                         let y = if side { DEEP - THICK } else { 0 };
-                        Seat::new([from, y, z], [size, THICK, tall], material)
+                        Seat::rough([from, y, z], [size, THICK, tall], material)
                     } else {
                         let x = if side { LONG - THICK } else { 0 };
-                        Seat::new([x, from, z], [THICK, size, tall], material)
+                        Seat::rough([x, from, z], [THICK, size, tall], material)
                     };
                     if z >= top {
                         let mut cells = Cells::default();
-                        for i in (0..seat.volume()).filter(|&i| below_roof(seat.cell(i))) {
+                        for i in (0..seat.volume()).filter(|&i| below_roof(place(&seat, i))) {
                             cells.put(i);
                         }
                         seat.cells = cells;
                     }
-                    if seat.cells.count() >= super::strike::GRAVEL {
+                    if seat.cells.count() >= super::strike::gravel(&seat) {
                         plan.seats.push(seat);
                         any = true;
                     }
@@ -180,7 +184,7 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
             2 => ([-1, from], [THICK + 1, long]),
             _ => ([LONG - THICK, from], [THICK + 1, long]),
         };
-        plan.seats.push(Seat::new(
+        plan.seats.push(Seat::rough(
             [at[0], at[1], under],
             [size[0], size[1], sill - under],
             Material::Granite,
@@ -192,7 +196,7 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
     let mut flag = |at: [i16; 2], size: [i16; 2]| {
         let size = [size[0], size[1], FLOOR];
         plan.seats
-            .push(Seat::new([at[0], at[1], 0], size, Material::Granite));
+            .push(Seat::rough([at[0], at[1], 0], size, Material::Granite));
     };
     flag([door[0], 0], [door[1] - door[0], THICK]);
     let mut y = THICK;
@@ -207,11 +211,9 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
         y += deep;
     }
 
-    let mut oak = |frame: u8, at: [i16; 3], size: [i16; 3]| {
-        plan.seats.push(Seat {
-            frame,
-            ..Seat::new(at, size, Material::Oak)
-        });
+    let mut oak = |frame: u16, at: [i16; 3], size: [i16; 3]| {
+        plan.seats
+            .push(Seat::rough(at, size, Material::Oak).on(frame));
     };
     for o in &openings {
         let (from, long) = (o.along[0] - 4, o.along[1] - o.along[0] + 8);

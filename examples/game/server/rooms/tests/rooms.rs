@@ -360,6 +360,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             // The saved T-shirt has a right tear, the jeans a left one.
             cloth: 0x0100_0020,
             armor: 0,
+            loot: 0,
             pieces: Default::default(),
         }));
         // Keep the room's mobs out of this movement/combat-clock scenario.
@@ -431,7 +432,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             (view.face - yaw).abs() < 0.001,
             "facing survives departure: {view:?}"
         );
-        assert_eq!((view.swing, view.shot, view.combo), (6, 6, 1));
+        assert_eq!((view.swing, view.shot(), view.combo()), (6, 6, 1));
         assert!(view.x < -19.0 && (view.z < waterline) == submerged && view.air == 0);
 
         // Attack and fire immediately while reversing back to the original
@@ -454,7 +455,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             .any(|e| matches!(e, PitEvent::Shot { shot: 2, .. })));
         let view = next.zone().player_view(arrived).unwrap();
         assert_eq!(
-            (view.swing, view.shot, view.combo),
+            (view.swing, view.shot(), view.combo()),
             (5, 5, 1),
             "animations count down, not restart"
         );
@@ -1721,10 +1722,8 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
         x: 1,
         y: -1,
     };
-    let wall = game_sim::mobpit::RoomMovement::new(context)
-        .sites()
-        .ruin
-        .expect("a wall");
+    let movement = game_sim::mobpit::RoomMovement::new(context);
+    let wall = movement.sites().ruin.expect("a wall");
     let [[x, y], _] = wall.area();
     let (this_side, that_side) = (y - 1., y + 1.6);
     let clock = ManualClock::new();
@@ -1812,6 +1811,225 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
     }
     // A cracked stone may still break in two when it is pushed aside.
     let after = ruin(&woke);
-    assert_eq!(after.0, before.0, "nothing heals");
+    // Removing the last fragment of a brick shortens its damage record.
+    // Compare the cells themselves so a smaller packet cannot mask a repair.
+    let standing = |snapshot: &serde_json::Value| {
+        let encoded = snapshot["ruin"]["standing"].as_str().unwrap();
+        let bytes: Vec<_> = (0..encoded.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).unwrap())
+            .collect();
+        distributed_game_world::masonry::wire::unpack_damage(movement.ruin().unwrap(), &bytes)
+            .into_iter()
+            .flat_map(|p| p.cells.iter().map(move |i| (p.seat, i)))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let walked = serde_json::from_slice(&woke.hibernate_state().unwrap()).unwrap();
+    assert!(
+        standing(&walked).is_subset(&standing(&saved)),
+        "nothing heals"
+    );
     assert!(after.1 >= before.1, "{before:?} {after:?}");
+}
+
+/// A wall bay is an obstacle until the server accepts enough strikes.
+/// Test the market (also has piece physics) and an ordinary shopping street.
+#[test]
+fn city_breaches_open_for_players_and_survive_hibernation() {
+    use game_sim::mobpit::city::{self, Trade};
+    for (x, y) in [(20, -60), (21, -60)] {
+        let zone = format!("pit.{x}.{y}");
+        let clock = ManualClock::new();
+        let mut room = host(&zone, &clock);
+        let lots = city::buildings(DEFAULT_SEED, (x, y));
+        let b = lots
+            .iter()
+            .find(|b| b.trade == Trade::Hall)
+            .unwrap_or(&lots[0]);
+        let offset = -city::DOOR - 0.87;
+        let [u, v] = b.point(offset, -b.depth - 1.2);
+        let [tx, ty] = b.point(offset, -b.depth - 0.2);
+        let drive = |room: &mut ZoneHost<MobPit>, me: (ClientId, _), seq: &mut u32, buttons| {
+            (0..145).any(|_| {
+                *seq += 1;
+                let input = PitInput {
+                    mx: ((tx - u) * 127.).round() as i8,
+                    my: ((ty - v) * 127.).round() as i8,
+                    yaw: (ty - v).atan2(tx - u),
+                    buttons,
+                    ..Default::default()
+                };
+                room.push_input(
+                    me.0,
+                    *seq,
+                    *seq,
+                    &distributed_game::GameInput::to_payload(&input),
+                );
+                room.zone_mut().set_player_hp(me.1, 100);
+                tick(room, &clock);
+                let (px, py) = room.zone().player_position(me.1).unwrap();
+                b.local(px, py)[1] > -b.depth + 0.72
+            })
+        };
+        let me = join(&mut room, "builder");
+        room.zone_mut().place_player(me.1, u, v);
+        let mut seq = 0;
+        assert!(!drive(&mut room, me, &mut seq, 0));
+        assert!(
+            drive(&mut room, me, &mut seq, PitInput::ATTACK),
+            "{zone} {b:?}"
+        );
+        let snapshot = room.hibernate_state().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
+        assert!(json["city_damage"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()));
+        let mut restored = host(&zone, &clock);
+        restored.restore(&snapshot, "");
+        let me = join(&mut restored, "visitor");
+        restored.zone_mut().place_player(me.1, u, v);
+        assert!(drive(&mut restored, me, &mut 0, 0));
+    }
+}
+
+#[test]
+fn a_car_changes_blocks_once_then_becomes_another_players_ride_after_sleep() {
+    use distributed_game::GameInput;
+    use game_sim::mobpit::{
+        street::{Drive, Kind, Parking, Seat},
+        PitRoomContext,
+    };
+
+    let clock = ManualClock::new();
+    let issued = Issued::default();
+    let mut market = host_issuing("pit.20.-60", &clock, issued.clone());
+    let driver = join(&mut market, "driver");
+    let visitor = join(&mut market, "visitor");
+    let use_key = PitInput::INTERACT;
+    let command = |my, buttons| {
+        PitInput {
+            my,
+            buttons: buttons | PitInput::EXPLORE,
+            ..Default::default()
+        }
+        .to_payload()
+    };
+    for (client, id) in [driver, visitor] {
+        market.zone_mut().place_player(id, 0.6, 8.73);
+        market.push_input(client, 1, 1, &command(0, use_key));
+    }
+    tick(&mut market, &clock);
+    let drivers: Vec<_> = [driver, visitor]
+        .into_iter()
+        .filter(|&(_, id)| {
+            let p = market.zone().player_view(id).unwrap();
+            p.drive != 0 && Seat::of(p.travel) == Seat::DRIVER
+        })
+        .collect();
+    assert_eq!(
+        drivers.len(),
+        1,
+        "two simultaneous interactions have one driver"
+    );
+    let (client, id) = drivers[0];
+    let car = Drive(market.zone().player_view(id).unwrap().drive);
+    assert_eq!(car.kind(), Some(Kind::Car));
+    // The second rider gets a passenger seat. Leaving it must neither
+    // park the car nor take the wheel away from the first rider.
+    let other = if id == driver.1 { visitor } else { driver };
+    let passenger = market.zone().player_view(other.1).unwrap();
+    assert_eq!(Drive(passenger.drive).id(), car.id());
+    assert!(Seat::of(passenger.travel).passenger());
+    market.disconnect(other.0, true);
+    for seq in 2..140 {
+        market.push_input(client, seq, seq, &command(127, 0));
+        tick(&mut market, &clock);
+        if issued.lock().unwrap().is_some() {
+            break;
+        }
+    }
+    let request = issued
+        .lock()
+        .unwrap()
+        .take()
+        .expect("crossed the north seam");
+    assert_eq!(request.target_zone, "pit.20.-59");
+    let parked = |room: &ZoneHost<MobPit>, y| {
+        let data: serde_json::Value =
+            serde_json::from_slice(&room.hibernate_state().unwrap()).unwrap();
+        let bytes: Vec<u8> = serde_json::from_value(data["parking"].clone()).unwrap();
+        Parking::read(
+            &PitRoomContext {
+                seed: DEFAULT_SEED,
+                x: 20,
+                y,
+            },
+            &bytes,
+        )
+        .0
+        .into_iter()
+        .find(|v| v.drive.id() == car.id())
+    };
+    assert!(
+        parked(&market, -60).is_none(),
+        "the car did not respawn in its first bay"
+    );
+    let mut north = host("pit.20.-59", &clock);
+    let who = if id == driver.1 { "driver" } else { "visitor" };
+    let joined = north
+        .join_transfer(
+            &Transfer {
+                claims: TicketClaims::new(who, "pit.20.-59", u64::MAX, "north", Role::Player),
+                source_zone: "pit.20.-60".into(),
+                issuer: "test".into(),
+                generation: 0,
+                carried: request.carried,
+                departed_at_ms: request.departed_at_ms,
+            },
+            0,
+            "",
+        )
+        .unwrap();
+    let Viewer::Player(id) = joined.viewer else {
+        panic!("driver")
+    };
+    let view = north.zone().player_view(id).unwrap();
+    assert_eq!(Drive(view.drive).id(), car.id());
+    assert!(view.vy > 8. && view.y < -18.);
+    // A crash during the journey parks that vehicle in the receiving block.
+    assert!(parked(&north, -59).is_some());
+    for seq in 1..=65 {
+        north.push_input(
+            joined.client,
+            seq,
+            seq,
+            &command(0, if seq == 65 { use_key } else { PitInput::ATTACK }),
+        );
+        tick(&mut north, &clock);
+    }
+    // F starts a dismount. The driver retains the car until both feet
+    // have cleared the doorway.
+    let opening = north.zone().player_view(id).unwrap();
+    assert_eq!(Drive(opening.drive).id(), car.id());
+    assert_ne!(opening.dash, 0);
+    for seq in 66..=130 {
+        north.push_input(joined.client, seq, seq, &command(0, 0));
+        tick(&mut north, &clock);
+        if north.zone().player_view(id).unwrap().drive == 0 {
+            break;
+        }
+    }
+    let walk = north.zone().player_view(id).unwrap();
+    assert_eq!((walk.drive, walk.swing), (0, 0));
+    let stopped = parked(&north, -59).expect("stopped at destination");
+    assert!(stopped.y > -18. && stopped.y < -6.);
+    let mut restored = host("pit.20.-59", &clock);
+    restored.restore(&north.hibernate_state().unwrap(), "");
+    let (client, guest) = join(&mut restored, "guest");
+    restored.zone_mut().place_player(guest, walk.x, walk.y);
+    restored.push_input(client, 1, 1, &command(0, use_key));
+    tick(&mut restored, &clock);
+    let view = restored.zone().player_view(guest).unwrap();
+    assert_eq!(Drive(view.drive).id(), car.id());
+    assert!((view.y - stopped.y).abs() < 0.01);
 }

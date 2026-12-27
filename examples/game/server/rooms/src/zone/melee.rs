@@ -11,7 +11,7 @@ const DODGE_TICKS: u8 = 4;
 const FEEDBACK_TICKS: u8 = 8;
 pub(super) const STAGGER_TICKS: u16 = 12;
 
-// Values carried by PlayerView.defense.
+// Values carried by PlayerView::defense().
 const GUARD: u8 = 1;
 const READY: u8 = 2;
 const BLOCKED: u8 = 3;
@@ -321,7 +321,7 @@ mod tests {
             if i % SWING_COOLDOWN == 0 {
                 health -= [10, 12, 16][combo as usize - 1];
             }
-            assert_eq!(player.combo, combo);
+            assert_eq!(player.combo(), combo);
             assert_eq!(
                 player.swing,
                 SWING_FRAMES.saturating_sub(i % SWING_COOLDOWN)
@@ -329,9 +329,9 @@ mod tests {
             assert_eq!(fight.room.zone().mobs[0].hp, health);
         }
         for _ in 1..CHAIN_TICKS {
-            assert_eq!(fight.tick(PitInput::default()).combo, 1);
+            assert_eq!(fight.tick(PitInput::default()).combo(), 1);
         }
-        assert_eq!(fight.tick(PitInput::default()).combo, 0);
+        assert_eq!(fight.tick(PitInput::default()).combo(), 0);
     }
 
     #[test]
@@ -364,6 +364,7 @@ mod tests {
                 marks: 0,
                 cloth: 0,
                 armor: 0,
+                loot: 0,
                 pieces: Default::default(),
             }));
             fight
@@ -387,7 +388,7 @@ mod tests {
             }
             let view = fight.tick(guard);
             assert_eq!(view.hp, (PLAYER_HP - loss) as u8);
-            assert_eq!(view.defense == BLOCKED, loss == 0);
+            assert_eq!(view.defense() == BLOCKED, loss == 0);
             assert_eq!(view.condition & 0xffff == 0, loss == 0);
             if loss == 0 {
                 assert_ne!(view.wear >> 28, 0, "shield took the impact");
@@ -417,7 +418,7 @@ mod tests {
                 ..Default::default()
             };
             for _ in 1..timer {
-                assert_eq!(fight.tick(input).defense, READY);
+                assert_eq!(fight.tick(input).defense(), READY);
             }
             let player = fight.tick(input);
             assert_eq!(
@@ -425,7 +426,7 @@ mod tests {
                 (PLAYER_HP - loss) as u8,
                 "{input:?} timer {timer}"
             );
-            assert_eq!(player.defense, result, "{input:?} timer {timer}");
+            assert_eq!(player.defense(), result, "{input:?} timer {timer}");
             assert_eq!(
                 player.condition & 0xffff == 0,
                 loss == 0,

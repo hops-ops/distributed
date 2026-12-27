@@ -47,21 +47,11 @@ impl Bond {
     }
 }
 
-// Keep the same wire layout as the companion preview, including the word
-// it used for vehicle damage. A player can have a pet without an outfit.
-#[derive(GameRecord)]
-pub(super) struct Actor {
-    pub fight: MeleeHandoff,
-    pub reserved: u32,
-    pub wardrobe: Option<wardrobe::Ticket>,
-    pub condition: condition::Ticket,
-}
-
 // The owner carries recovery and protection between rooms. A target and a
 // local trail never travel. Read the earlier bird-only ticket as well.
 #[derive(GameRecord)]
 struct BirdHandoff {
-    actor: Actor,
+    actor: VehicleHandoff,
     kind: u8,
     cooldown: u16,
     recovery: u8,
@@ -89,7 +79,7 @@ impl Handoff {
 
 #[derive(GameRecord)]
 pub(super) struct Handoff {
-    pub actor: Actor,
+    pub actor: VehicleHandoff,
     pub bond: Bond,
 }
 
@@ -255,7 +245,7 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
     pet.bond.recovery = pet.bond.recovery.saturating_sub(ticks);
     pet.bond.guard = pet.bond.guard.saturating_sub(ticks);
     pet.no_target = pet.no_target.saturating_sub(ticks);
-    if kind == 0 || p.dead_until.is_some() || p.leaving {
+    if kind == 0 || p.dead_until.is_some() || p.leaving || p.state.drive != 0 {
         pet.land();
         pet.bond.guard = 0;
         pet.trail = None;

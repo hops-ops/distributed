@@ -116,7 +116,7 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 			await page.waitForFunction(([expected, airfield]) => {
 				const game = window.mobpit;
 				return game?.pit?.room() === expected && game.pit.arrival.snapshot()?.status === 'playable'
-					&& (airfield ? document.querySelector('.ks[data-slot="0"]') : game.renderer?.habitatRooms?.() > 0)
+					&& (airfield ? document.querySelector('.ks[data-slot="0"]') : expected === 'pit.20.-60' ? game.renderer?.landscapeStats()[0] > 0 : game.renderer?.habitatRooms?.() > 0)
 					&& game.renderer.triangles() > 0;
 			}, [zone, zone === AIRFIELD_ZONE], { timeout: 20_000 });
 			assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');

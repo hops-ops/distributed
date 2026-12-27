@@ -1,7 +1,7 @@
 //! Import-free stereo guest for an AudioWorklet. No audio device, JavaScript
 //! callbacks, DOM access or host imports are needed by the synthesis code.
 //!
-//! The renderer sends a `Float32Array` of **75 values**, in this order:
+//! The renderer sends a `Float32Array` of **114 values**, in this order:
 //!
 //! - 0..10: rain, wind, storm, snow, shelter, drips, gutter, season, gust,
 //!   wind pan. Optional drips/gutter use a negative value for automatic levels.
@@ -20,6 +20,11 @@
 //! - 55..57: listener immersion and swim movement, normalized.
 //! - 57..75: two workshop sources: id low/high, stage, elapsed seconds,
 //!   stage-start clock modulo 65536 seconds, heat, liquid, distance and pan.
+//! - 75..99: two road users. ID, type, signed speed, throttle, brake,
+//!   tyre slip, distance, pan, loose ground, wheelspin, engine damage and
+//!   water depth. Parked motors are silent.
+//! - 99..114: up to three recent impacts. Exact 24-bit ID, material,
+//!   closing speed in m/s, distance in metres and pan.
 //!
 //! `audio_init` resets an instance at the AudioContext sample rate. The host
 //! writes the frame to `audio_frame_ptr`, then calls `audio_update`. It asks
@@ -38,6 +43,7 @@ mod companion;
 mod flight;
 mod forge;
 mod layout;
+mod road;
 pub use layout::FRAME_LEN;
 pub const MAX_FRAMES: usize = 2048;
 const FIRE_SLOTS: usize = 3;
@@ -67,6 +73,7 @@ struct Guest {
     seen_strikes: Vec<u32>,
     last_splash: u16,
     forge: forge::ForgeMixer,
+    road: road::Mixer,
     pet: companion::Voice,
 }
 
@@ -82,6 +89,7 @@ impl Guest {
             seen_strikes: Vec::new(),
             last_splash: 0,
             forge: forge::ForgeMixer::new(),
+            road: road::Mixer::empty(),
             pet: companion::Voice::new(48000),
         }
     }
@@ -95,6 +103,7 @@ impl Guest {
         self.seen_strikes.clear();
         self.last_splash = 0;
         self.forge = forge::ForgeMixer::new();
+        self.road = road::Mixer::new(rate, seed);
         self.pet = companion::Voice::new(rate.clamp(8000, 192000));
     }
     fn apply(&mut self) {
@@ -189,6 +198,7 @@ impl Guest {
             bounded(values[1], 0., 1.),
         );
         synth.set_fire_sources(&sources[..count]);
+        self.road.update(values);
         // Frames arrive in order over one message port. A contact persists
         // across several control frames to tolerate missed animation frames.
         let contact = &values[layout::FIRE_END..layout::CONTACT_END];
@@ -224,6 +234,7 @@ impl Guest {
             mixer.render(left, right);
         } else if let Some(synth) = self.synth.as_mut() {
             synth.render(left, right);
+            self.road.mix(left, right);
             self.pet.mix(left, right);
             if let Some(mixer) = &mut self.arms {
                 mixer.render(left, right);
@@ -565,7 +576,7 @@ mod tests {
         guest.apply();
         guest.render(128);
         assert!(guest.left[..128].iter().all(|v| v.is_finite()));
-        assert_eq!(audio_frame_len(), 75);
+        assert_eq!(audio_frame_len(), 114);
         assert_eq!(audio_max_frames(), MAX_FRAMES as u32);
         assert!(!audio_frame_ptr().is_null());
         assert!(!audio_left_ptr().is_null());

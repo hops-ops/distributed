@@ -1,0 +1,352 @@
+//! Where pieces touch, and the joints there.
+use super::Material::Oak;
+use super::{cross, dot, turned, Bond, Form, Piece, Plan, Seat, GROUND, MORTAR, NEAR, V3};
+
+/// What is between two pieces that touch, or below one on the ground.
+#[derive(Clone, Copy, Debug)]
+pub struct Joint {
+    /// Places in [`Cluster::pieces`](super::Cluster::pieces). The second one may
+    /// be [`GROUND`].
+    pub of: [u16; 2],
+    pub bond: &'static Bond,
+    /// Straight across it, then along it both ways.
+    pub axes: [V3; 3],
+    /// Middle of the contact, as it was built.
+    pub center: V3,
+    /// m²
+    pub area: f32,
+    /// Second moment of the area about each of its axes (m⁴). The first one is
+    /// the polar one.
+    pub(super) moment: V3,
+    /// Reach of the contact from its middle along each of its axes (m).
+    pub(super) reach: V3,
+    /// Work that it still takes to part it (J).
+    pub left: f32,
+}
+
+/// Some of a contact: its middle and its size along each axis of the lattice,
+/// 0 across itself (m).
+type Patch = (V3, V3);
+
+/// The faces across one axis of a lattice, and which way they look.
+struct Faces {
+    axis: usize,
+    normal: V3,
+    all: Vec<Patch>,
+}
+
+/// How far apart two faces of one lattice may be that touch (mm).
+const FLUSH: i32 = 1;
+/// How finely a face is felt out, and how far behind it something may be (m).
+/// Where something was laid by eye a gap may be wider.
+const FINE: f32 = 0.06;
+const BEHIND: f32 = 0.008;
+const GAP: f32 = 0.035;
+
+/// The joint between two pieces, if they touch and something holds them.
+pub(super) fn between(plan: &Plan, of: [&Piece; 2], places: [u16; 2]) -> Option<Joint> {
+    let seats = of.map(|p| p.seat(plan));
+    // Parts of one stone have a crack between them.
+    if of[0].seat == of[1].seat || !near(plan, seats[0], seats[1]) {
+        return None;
+    }
+    let same = seats[0].frame == seats[1].frame;
+    let joint = if same && seats.iter().all(|s| s.form == Form::Block) {
+        flush(of, seats).and_then(|faces| joint(plan, of[0], &faces))
+    } else {
+        // Always from the same side, so that it is the same joint whichever of
+        // the two was laid first.
+        let first = (seats[0].frame, of[0].seat) > (seats[1].frame, of[1].seat);
+        let (from, to) = if first {
+            (of[0], of[1])
+        } else {
+            (of[1], of[0])
+        };
+        let (own, its, seat) = (plan.frame(from), plan.frame(to), to.seat(plan));
+        let there = |p: V3| {
+            let p = its.find(own.place(p));
+            seat.find(p).is_some_and(|i| to.cells.has(i))
+        };
+        let gap = seats.iter().any(|s| s.is_rough());
+        let behind = if gap { [BEHIND, GAP] } else { [BEHIND; 2] };
+        feel(plan, from, behind, there).and_then(|faces| joint(plan, from, &faces))
+    }?;
+    // Whether two timbers lie side by side.
+    let [a, b] = seats.map(|s| plan.along(s, s.long()));
+    let same = dot(a, b).abs() > 0.9;
+    let oak = seats.iter().all(|s| s.material == Oak);
+    let bond = Bond::between(
+        seats[0],
+        seats[1],
+        oak && same && dot(a, joint.axes[0]).abs() < 0.7,
+    )?;
+    Some(joint.with(places, bond))
+}
+
+/// The joint of a piece with the ground under level 0 of the first lattice.
+pub(super) fn ground(plan: &Plan, piece: &Piece, place: u16) -> Option<Joint> {
+    let seat = piece.seat(plan);
+    if seat.frame != 0 || seat.at[2] > 0 {
+        return None;
+    }
+    let cell = seat.cell();
+    let foot = piece.cells.iter().filter(|&i| seat.voxel(i)[2] == 0);
+    let faces: Vec<Patch> = foot
+        .map(|i| {
+            let [x, y, z] = seat.middle(i);
+            ([x, y, z - 0.5 * cell[2]], [cell[0], cell[1], 0.])
+        })
+        .collect();
+    let faces = Faces {
+        axis: 2,
+        normal: [0., 0., 1.],
+        all: faces,
+    };
+    Some(joint(plan, piece, &faces)?.with([place, GROUND], &MORTAR))
+}
+
+/// The faces that two blocks of one lattice share, on the axis across which
+/// most of them are.
+fn flush([a, b]: [&Piece; 2], [s, t]: [&Seat; 2]) -> Option<Faces> {
+    // Edges of the voxels along an axis (mm).
+    let edge = |s: &Seat, k: usize, i: u8| {
+        f32::from(s.at[k]) + f32::from(s.size[k]) * f32::from(i) / f32::from(s.grid[k])
+    };
+    let whole = |p: &Piece, s: &Seat| p.cells.count() == s.volume();
+    let mut found: [(f32, Vec<Patch>); 3] = Default::default();
+    for axis in 0..3 {
+        let across = [(axis + 1) % 3, (axis + 2) % 3];
+        for (one, other, p, q) in [(s, t, a, b), (t, s, b, a)] {
+            // The top of one against the foot of the other.
+            let mut add = |from: [f32; 2], to: [f32; 2], plane: f32| {
+                if (0..2).any(|i| to[i] - from[i] < 1.) {
+                    return;
+                }
+                let (mut middle, mut size) = ([plane * 1e-3; 3], [0.; 3]);
+                for (i, &k) in across.iter().enumerate() {
+                    middle[k] = 0.5e-3 * (from[i] + to[i]);
+                    size[k] = 1e-3 * (to[i] - from[i]);
+                }
+                found[axis].0 += size[across[0]] * size[across[1]];
+                found[axis].1.push((middle, size));
+            };
+            if whole(p, one) && whole(q, other) {
+                let plane = one.at[axis] + one.size[axis];
+                if (i32::from(plane) - i32::from(other.at[axis])).abs() <= FLUSH {
+                    let ends = |s: &Seat, k: usize| [s.at[k], s.at[k] + s.size[k]].map(f32::from);
+                    let from = across.map(|k| ends(one, k)[0].max(ends(other, k)[0]));
+                    let to = across.map(|k| ends(one, k)[1].min(ends(other, k)[1]));
+                    add(from, to, f32::from(plane));
+                }
+                continue;
+            }
+            // Which layer of the other one begins at each of this one's.
+            let layers = |i: u8| {
+                let plane = edge(one, axis, i + 1);
+                (0..other.grid[axis])
+                    .find(|&j| (edge(other, axis, j) - plane).abs() <= FLUSH as f32)
+                    .map(|j| (j, plane))
+            };
+            let met: Vec<_> = (0..one.grid[axis]).map(layers).collect();
+            if met.iter().all(Option::is_none) {
+                continue;
+            }
+            for i in p.cells.iter() {
+                let v = one.voxel(i);
+                let Some((layer, plane)) = met[usize::from(v[axis])] else {
+                    continue;
+                };
+                let from = across.map(|k| edge(one, k, v[k]));
+                let to = across.map(|k| edge(one, k, v[k] + 1));
+                let range = |i: usize| {
+                    let k = across[i];
+                    let of = |mm: f32| {
+                        (mm - f32::from(other.at[k])) / f32::from(other.size[k])
+                            * f32::from(other.grid[k])
+                    };
+                    let last = f32::from(other.grid[k]);
+                    let ends = [of(from[i]).floor(), of(to[i]).ceil()];
+                    let [lo, hi] = ends.map(|v| v.clamp(0., last) as u8);
+                    lo..hi
+                };
+                for m in range(0) {
+                    for n in range(1) {
+                        let mut w = [0; 3];
+                        (w[axis], w[across[0]], w[across[1]]) = (layer, m, n);
+                        if q.cells.has(other.index(w)) {
+                            let lo = across.map(|k| edge(other, k, w[k]));
+                            let hi = across.map(|k| edge(other, k, w[k] + 1));
+                            add(
+                                std::array::from_fn(|i| from[i].max(lo[i])),
+                                std::array::from_fn(|i| to[i].min(hi[i])),
+                                plane,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let axis = (0..3).max_by(|&a, &b| found[a].0.total_cmp(&found[b].0))?;
+    let mut normal = [0.; 3];
+    normal[axis] = 1.;
+    Some(Faces {
+        axis,
+        normal,
+        all: std::mem::take(&mut found[axis].1),
+    })
+}
+
+/// The faces of a piece behind which something is `there`, on the axis across
+/// which most of them are.
+fn feel(plan: &Plan, piece: &Piece, behind: [f32; 2], there: impl Fn(V3) -> bool) -> Option<Faces> {
+    let seat = piece.seat(plan);
+    let cell = seat.cell();
+    // Their area, which way that looks, and the faces.
+    let mut found: [(f32, V3, Vec<Patch>); 3] = Default::default();
+    for i in piece.cells.iter() {
+        let v = seat.voxel(i);
+        for axis in 0..3 {
+            let across = [(axis + 1) % 3, (axis + 2) % 3];
+            let parts = across.map(|k| (cell[k] / FINE).ceil().max(1.));
+            for side in [0_u8, 1] {
+                let mut next = v;
+                next[axis] = (v[axis] + 2 * side).wrapping_sub(1);
+                if next[axis] < seat.grid[axis] && piece.cells.has(seat.index(next)) {
+                    continue;
+                }
+                for part in 0..(parts[0] * parts[1]) as usize {
+                    let mut on = v.map(f32::from);
+                    on[axis] += f32::from(side);
+                    let place = [part % parts[0] as usize, part / parts[0] as usize];
+                    for (i, &k) in across.iter().enumerate() {
+                        on[k] += (place[i] as f32 + 0.5) / parts[i];
+                    }
+                    let p = seat.point(on);
+                    // Straight out of it, whichever way that is once it is bent.
+                    on[axis] += 0.02 * (2. * f32::from(side) - 1.);
+                    let out = if seat.form == Form::Block {
+                        let mut out = [0.; 3];
+                        out[axis] = 2. * f32::from(side) - 1.;
+                        out
+                    } else {
+                        let far = outside(seat, on);
+                        let d: V3 = std::array::from_fn(|k| far[k] - p[k]);
+                        let long = d.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
+                        d.map(|v| v / long)
+                    };
+                    let probe = |far: f32| there(std::array::from_fn(|k| p[k] + far * out[k]));
+                    if behind.into_iter().any(probe) {
+                        let mut size = [0.; 3];
+                        for (i, &k) in across.iter().enumerate() {
+                            size[k] = cell[k] / parts[i];
+                        }
+                        let area = size[across[0]] * size[across[1]];
+                        let (all, normal, faces) = &mut found[axis];
+                        *all += area;
+                        let way = if side == 1 { area } else { -area };
+                        for (normal, out) in normal.iter_mut().zip(out) {
+                            *normal += way * out;
+                        }
+                        faces.push((p, size));
+                    }
+                }
+            }
+        }
+    }
+    let axis = (0..3).max_by(|&a, &b| found[a].0.total_cmp(&found[b].0))?;
+    let (_, normal, all) = std::mem::take(&mut found[axis]);
+    Some(Faces { axis, normal, all })
+}
+
+/// A point of a bent seat that may lie a little outside of it.
+fn outside(seat: &Seat, voxels: V3) -> V3 {
+    let clamped: V3 = std::array::from_fn(|k| voxels[k].clamp(0., f32::from(seat.grid[k])));
+    let inner: V3 = std::array::from_fn(|k| 2. * clamped[k] - voxels[k]);
+    let (on, within) = (seat.point(clamped), seat.point(inner));
+    std::array::from_fn(|k| 2. * on[k] - within[k])
+}
+
+/// What some faces of a piece are as one joint.
+fn joint(plan: &Plan, piece: &Piece, faces: &Faces) -> Option<Joint> {
+    let frame = plan.frame(piece);
+    let across = [(faces.axis + 1) % 3, (faces.axis + 2) % 3];
+    let area = |size: &V3| size[across[0]] * size[across[1]];
+    let all: f32 = faces.all.iter().map(|f| area(&f.1)).sum();
+    let long = dot(faces.normal, faces.normal).sqrt();
+    if all < 1e-6 || long < 1e-9 {
+        return None;
+    }
+    let normal = faces.normal.map(|v| v / long);
+    let mut along = [0.; 3];
+    along[across[0]] = 1.;
+    let lean = dot(along, normal);
+    let along: V3 = std::array::from_fn(|k| along[k] - lean * normal[k]);
+    let long = dot(along, along).sqrt();
+    let along = along.map(|v| v / long);
+    let axes = [normal, along, cross(normal, along)];
+    let middle: V3 =
+        std::array::from_fn(|k| faces.all.iter().map(|(p, s)| p[k] * area(s)).sum::<f32>() / all);
+    // Spread of the contact along each axis, then turned into moments.
+    let (mut spread, mut reach) = ([0.; 3], [0.; 3]);
+    for (p, size) in &faces.all {
+        let off: V3 = std::array::from_fn(|k| p[k] - middle[k]);
+        for (i, &k) in across.iter().enumerate() {
+            let d = dot(off, axes[1 + i]);
+            spread[1 + i] += area(size) * (d * d + size[k] * size[k] / 12.);
+            reach[1 + i] = f32::max(reach[1 + i], d.abs() + 0.5 * size[k]);
+        }
+    }
+    Some(Joint {
+        of: [0, 0],
+        bond: &MORTAR,
+        axes: axes.map(|v| turned(frame.turn, v)),
+        center: frame.place(middle),
+        area: all,
+        moment: [spread[1] + spread[2], spread[2], spread[1]],
+        reach,
+        left: 0.,
+    })
+}
+
+impl Joint {
+    fn with(self, of: [u16; 2], bond: &'static Bond) -> Self {
+        Self {
+            of,
+            bond,
+            left: self.area * bond.toughness,
+            ..self
+        }
+    }
+}
+
+/// Whether two seats may touch.
+pub(super) fn near(plan: &Plan, a: &Seat, b: &Seat) -> bool {
+    if a.frame == b.frame {
+        let ([p, q], [r, s]) = (a.ends(), b.ends());
+        let gap = |lo: i16, hi: i16| i32::from(lo) - i32::from(hi) <= FLUSH;
+        return (0..3).all(|k| gap(p[k], s[k]) && gap(r[k], q[k]));
+    }
+    let half = |s: &Seat| s.size.map(|v| 0.5e-3 * f32::from(v));
+    let middle = |s: &Seat| {
+        let half = half(s);
+        let at = std::array::from_fn(|k| f32::from(s.at[k]) * 1e-3 + half[k]);
+        plan.frames[usize::from(s.frame)].place(at)
+    };
+    let (p, q) = (middle(a), middle(b));
+    let apart: V3 = std::array::from_fn(|k| q[k] - p[k]);
+    let far = |v: V3| v.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if far(apart) > far(half(a)) + far(half(b)) + NEAR {
+        return false;
+    }
+    // Along each side of one, whether the other one comes that close.
+    let sides = |s: &Seat| -> [V3; 3] { std::array::from_fn(|k| plan.along(s, k)) };
+    let ([m, n], [g, h]) = ([sides(a), sides(b)], [half(a), half(b)]);
+    let reach = |way: V3| -> f32 {
+        (0..3)
+            .map(|k| g[k] * dot(m[k], way).abs() + h[k] * dot(n[k], way).abs())
+            .sum()
+    };
+    let mut ways = m.iter().chain(&n);
+    ways.all(|&way| dot(apart, way).abs() < reach(way) + NEAR)
+}
