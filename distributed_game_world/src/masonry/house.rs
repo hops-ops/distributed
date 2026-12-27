@@ -13,14 +13,18 @@ mod cladding;
 mod joinery;
 mod porch;
 mod rooms;
+mod yard;
 use carpentry::{about, Opening, Wall};
 use cladding::{around, sheets, Lap, Sheet};
+pub use yard::HEDGES;
 use Material::{Concrete, Pine, Plasterboard, Plywood, Shingle};
 
-/// Length and depth, with the steps in front (m).
-pub const SIZE: [f32; 2] = [8.64, 8.03];
+/// Length and depth, with the yard in front (m).
+pub const SIZE: [f32; 2] = [8.64, 9.73];
 pub const EAVES: f32 = 0.4;
-pub const DEPTH: f32 = 0.45;
+pub const DEPTH: f32 = 1e-3 * GROUND as f32;
+/// How high the ground is where it is level, as it is in the rooms.
+const GROUND: i16 = 450;
 
 /// What is painted how, on wood, on plasterboard, on iron and on wool.
 const WHITE: u8 = 1;
@@ -52,7 +56,7 @@ const TRIM: i16 = 38;
 const CASING: i16 = 14;
 
 /// Outer faces of the studs: from, and how far to, in whole sheets.
-const FROM: [i16; 2] = [50, 1880];
+const FROM: [i16; 2] = [50, 3580];
 const LONG: i16 = 7 * SHEET[1];
 const DEEP: i16 = 5 * SHEET[1];
 /// Tops of the concrete, of the joists and the plywood on them, of the floor,
@@ -165,6 +169,9 @@ pub fn house(key: u32, on: Frame) -> Plan {
     seats.extend(carpentry::platform(&walls));
     seats.extend(porch::steps(front));
     seats.extend(porch::frame(front));
+    seats.extend(yard::path(front));
+    let (posts, panels) = yard::fence(front);
+    seats.extend(posts);
     for (wall, openings) in walls.iter().zip(&openings) {
         seats.extend(carpentry::outer(wall, openings));
         seats.extend(cladding::sheathing(wall, openings));
@@ -221,6 +228,9 @@ pub fn house(key: u32, on: Frame) -> Plan {
         lay(SIDING.frame(&face, 0, 0), boards);
     }
     lay(lying, vec![other]);
+    for (frame, seats) in panels {
+        lay(frame, seats);
+    }
     let (frame, sheets) = rooms::leaning(left);
     lay(frame, sheets);
     for (frame, seats) in [true, false]

@@ -333,6 +333,31 @@ fn inspection_sample(
     clippy::too_many_arguments,
     reason = "surveyed crop plots and current inspection/woodland state"
 )]
+/// Box along some lines beside a house, as high as fire left it.
+pub(crate) fn append_hedges(
+    mesh: &mut Cover,
+    lines: impl Iterator<Item = [[f32; 2]; 2]>,
+    terrain: &RoomTerrain,
+    detail: Detail,
+    scars: &CoverScars,
+) {
+    for (i, [from, to]) in lines.enumerate() {
+        let middle = [0, 1].map(|k| 0.5 * (from[k] + to[k]));
+        let growth = (1. - scars.at(middle).char * 1.2).max(0.);
+        let rooted = |[x, z]: [f32; 2]| Some([x, terrain.surface(x, z)?.0, z]);
+        let points = [from, to].into_iter().filter_map(rooted).collect();
+        mesh.append(botany::hedge_mesh(
+            Species::BoxHedge,
+            &SupportPath { points },
+            0.74 * growth,
+            0.6 * growth,
+            HedgeShape::Box,
+            i as u32,
+            detail,
+        ));
+    }
+}
+
 pub(crate) fn append_garden(
     mesh: &mut Cover,
     site: &GardenSite,

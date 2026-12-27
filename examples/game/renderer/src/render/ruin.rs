@@ -9,7 +9,7 @@ use distributed_game_three::{
     wgpu,
 };
 use distributed_game_world::masonry::{
-    center, moved, wire, Frame, Hall, Loose, Material::Glass, Piece, Plan, V3,
+    center, moved, wire, Building, Frame, Hall, Loose, Material::Glass, Piece, Plan, V3,
 };
 
 /// How many loose stones are drawn as one.
@@ -393,6 +393,15 @@ impl Ruin {
             (far, [[w, n, e, s], [to[2], *dry, from[2], hall.pitch]])
         });
         halls.min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1)
+    }
+
+    /// Where the hedges of a building like this one stand in the room.
+    pub fn hedges(&self, what: Building) -> impl Iterator<Item = [[f32; 2]; 2]> + '_ {
+        let place = |[x, y]: [f32; 2]| {
+            let [x, y, _] = self.plan.frames[0].place([x, y, 0.]);
+            [x, y]
+        };
+        what.hedges().iter().map(move |line| line.map(place))
     }
 
     /// Whether something this wide would grow into the wall as it was built.

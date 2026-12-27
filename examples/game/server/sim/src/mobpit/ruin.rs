@@ -675,12 +675,10 @@ mod tests {
         }
     }
 
-    /// A room with its cottage. The points of `gone` are on the cottage's own
+    /// A room with its building. The points of `gone` are on the building's own
     /// lattice, in metres from its front corner.
-    fn cottage(gone: impl Fn(V3) -> bool) -> (RoomMovement, Frame) {
-        let (context, mut room) = rooms()
-            .find(|(_, r)| is(r, Building::Cottage))
-            .expect("a cottage");
+    fn home(what: Building, gone: impl Fn(V3) -> bool) -> (RoomMovement, Frame) {
+        let (context, mut room) = rooms().find(|(_, r)| is(r, what)).expect("a home");
         let plan = room.ruin().unwrap().clone();
         let on = plan.frames[0];
         let standing: Vec<_> = (0..plan.seats.len() as u16)
@@ -697,9 +695,10 @@ mod tests {
         (room, on)
     }
 
-    /// Walk from one place of a cottage toward another one.
+    /// Walk from one place of a building toward another one.
     fn stroll(room: &RoomMovement, on: &Frame, from: [f32; 2], to: [f32; 2]) -> V3 {
-        let [a, b] = [from, to].map(|[x, y]| on.place([x, y, 0.5]));
+        // They begin on what is below this height, and no floor is above it.
+        let [a, b] = [from, to].map(|[x, y]| on.place([x, y, 1.1]));
         let way = [b[0] - a[0], b[1] - a[1]];
         let far = way[0].hypot(way[1]);
         let mut s = PitState {
@@ -741,7 +740,7 @@ mod tests {
 
     #[test]
     fn a_cottage_is_entered_through_its_door() {
-        let (room, on) = cottage(|_| false);
+        let (room, on) = home(Building::Cottage, |_| false);
         let plan = room.ruin().unwrap();
         // Its door is where the step is.
         let step = |s: &&Seat| s.at[1..] == [0, 0] && s.size[2] == 70 * house::FLOOR;
@@ -771,8 +770,25 @@ mod tests {
     }
 
     #[test]
+    fn a_house_is_entered_through_its_gate_and_its_door() {
+        let (room, on) = home(Building::House, |_| false);
+        // Over the steps into the living room, and on into the kitchen.
+        let inside = stroll(&room, &on, [3.5, -1.2], [3.5, 5.]);
+        assert!(inside[1] > 4.8, "{inside:?}");
+        assert!((inside[2] - 1.06).abs() < 0.03, "{inside:?}");
+        let kitchen = stroll(&room, &on, [3.5, 5.], [6.2, 5.]);
+        assert!(kitchen[0] > 6., "{kitchen:?}");
+        // Not through the fence beside the gate.
+        for x in [1.4, 6.] {
+            assert!(stroll(&room, &on, [x, -1.2], [x, 3.])[1] < 0.1, "{x}");
+        }
+    }
+
+    #[test]
     fn a_way_out_can_be_hewn_through_a_cottage() {
-        let (room, on) = cottage(|[x, y, z]| y > 3.9 && (x - 2.).abs() < 0.8 && z < 1.9 && z > 0.);
+        let (room, on) = home(Building::Cottage, |[x, y, z]| {
+            y > 3.9 && (x - 2.).abs() < 0.8 && z < 1.9 && z > 0.
+        });
         let out = stroll(&room, &on, [2., 2.4], [2., 6.4]);
         assert!(out[1] > 5.4, "{out:?}");
     }

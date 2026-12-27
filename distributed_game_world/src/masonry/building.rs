@@ -67,6 +67,14 @@ impl Building {
         }
     }
 
+    /// Where hedges are clipped beside it: from and to, on its lattice (m).
+    pub fn hedges(self) -> &'static [[[f32; 2]; 2]] {
+        match self {
+            Self::House => &house::HEDGES,
+            _ => &[],
+        }
+    }
+
     /// Build one on a lattice. The same key gives the same pieces.
     pub fn plan(self, key: u32, on: Frame) -> Plan {
         match self {
