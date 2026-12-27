@@ -75,9 +75,10 @@ log "starting Vite on :$CLIENT_PORT"
 cd "$GAME/client"
 # The image generated the typed client; the page host is the preview's
 # (MOBPIT_PREVIEW_HOST), which Vite must be told to answer for.
+# `::` takes IPv4 and IPv6: the cluster's pods have IPv6 addresses only.
 GAME_CODEGEN=external GAME_DEMOS_SERVER="http://127.0.0.1:$PORT" GAME_DEMOS_CLIENT_PORT="$CLIENT_PORT" \
 	__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS="${MOBPIT_PREVIEW_HOST:-}" \
-	npx vite --host 0.0.0.0 &
+	npx vite --host :: &
 vite_pid=$!
 
 trap 'kill "$celld_pid" "$server_pid" "$vite_pid" 2>/dev/null || true' EXIT INT TERM
