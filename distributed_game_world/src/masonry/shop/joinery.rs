@@ -2,9 +2,9 @@
 //! what a shop needs within.
 use super::works::{leans, Face, Sash, Span, Works};
 use super::{
-    cuts, Form, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard, Tile, ARCH, BACK, BASE,
-    BEAM, BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOISTS, LINEN, LINTEL, LONG, OILED,
-    OPENING, OUT, PLASTER, QUARTER, RED, RISE, SILL, STEPS, THICK, UPPER, WELL, WHITE,
+    cuts, Concrete, Form, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard, Tile, ARCH,
+    BACK, BASE, BEAM, BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOIST, JOISTS, LINEN, LINTEL,
+    LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RED, RISE, SILL, STEPS, THICK, UPPER, WELL, WHITE,
 };
 use crate::masonry::Frame;
 
@@ -20,29 +20,22 @@ impl Works {
     /// wide windows, below a beam that carries the wall.
     pub fn front(&mut self) {
         let on = FRONT;
-        let ends = [9 * QUARTER, LONG - 9 * QUARTER];
+        let ends = [10 * QUARTER, LONG - 10 * QUARTER];
         self.keep(on.space(ends, [0, THICK + PLASTER], [FLOOR, BEAM]));
         let middle = LONG / 2;
         let door = [middle - 550, middle + 550];
-        // Iron behind the glass carries it where its parts meet. The joiner's
-        // work ends just below.
-        let iron = [door[0] - POST - 60, door[1] + POST + 60];
+        // One timber carries the wall from pier to pier, or it would sag and rack
+        // the joiner's work, which ends just below. Iron behind the glass helps.
+        let iron = [door[0] - POST - 68, door[1] + POST + 68];
         for x in iron {
-            self.column([x, 172], 52, [BASE, BEAM]);
+            self.column([x, 184], 64, [BASE, BEAM]);
         }
-        let rests = [
-            ends[0] - 3 * QUARTER,
-            iron[0],
-            iron[1],
-            ends[1] + 3 * QUARTER,
-        ];
-        for x in rests.windows(2) {
-            self.put(on.space([x[0], x[1]], [0, THICK], [BEAM, JOISTS]), Oak);
-        }
+        let rests = [HALF, LONG - HALF];
+        self.put(on.space(rests, [0, THICK], [BEAM, JOISTS]), Oak);
         let top = BEAM - 6;
         // All of it stands on two timbers, and touches no brick. The stones below
         // end where the piers do, which weigh more.
-        let below = [BASE / 2, BASE];
+        let below = [0, BASE];
         self.blocks(on, ends, [-OUT, THICK], below, [728, 0], Limestone);
         for ends in [[ends[0] + 4, door[0]], [door[1], ends[1] - 4]] {
             let sole = on.space(ends, [20, 118], [BASE, BASE + 60]);
@@ -106,9 +99,9 @@ impl Works {
             // On the side of the stairs there is less room.
             let left = bay[1] < middle;
             let along = if left {
-                [bay[0], iron[0] - 60]
+                [bay[0], iron[0] - 68]
             } else {
-                [iron[1] + 60, bay[1]]
+                [iron[1] + 68, bay[1]]
             };
             let deep = if left { 540 } else { 280 };
             let (up, foot) = ([cill + 20, cill + 50], [FLOOR, cill + 20]);
@@ -277,6 +270,9 @@ impl Works {
         };
         part([up[0], half], [220, 100], [2, 1], Pine, 14);
         part([half, up[1]], [80, 110], [2, 2], Glass, 6);
+        // A wedge holds it open, and its weight off the frame.
+        let wedge = leaf.space([leaf.long - 90, leaf.long - 20], thick, [FLOOR, up[0]]);
+        self.put(wedge, Pine);
     }
 
     /// A window of two sashes, one above the other. Its box hides behind the
@@ -285,13 +281,25 @@ impl Works {
     /// Behind it hangs a blind, drawn so far, or a curtain at either side.
     pub fn window(&mut self, on: Face, from: i16, key: bool, blind: i16) {
         let [a, b] = [from, from + OPENING];
-        self.keep(on.space([a, b], [0, HALF], [SILL - COURSE, HEAD]));
+        // So high that the bricks below it end where it does. None may lie half
+        // under a pier and tip.
+        let foot = SILL - (2 - i16::from(on.turn % 2)) * COURSE;
+        self.keep(on.space([a, b], [0, HALF], [foot, HEAD]));
         let within = [HALF, THICK + PLASTER];
         self.keep(on.space([a - QUARTER, b + QUARTER], within, [SILL, HEAD]));
-        let wet = [SILL - 10 * COURSE, SILL - COURSE];
+        let wet = [foot - 9 * COURSE, foot];
         self.drips.push(on.space([a - 60, b + 60], [0, HALF], wet));
-        let up = [SILL - COURSE, SILL];
-        self.blocks(on, [a + 2, b - 2], [-45, HALF], up, [560, 0], Limestone);
+        let up = [foot, SILL];
+        // It lies free between the piers and before the core, which settle more.
+        let deep = [-45, HALF - 2];
+        // Three stones, with their joints over those of the bricks.
+        let step = [OPENING / 2, OPENING / 4];
+        self.blocks(on, [a, b], deep, up, step, Limestone);
+        // Rubble behind it ties the piers together, which would tear off here.
+        let up = [SILL - 2 * COURSE, SILL];
+        let reach = [a - 3 * QUARTER, b + 3 * QUARTER];
+        let ties = on.space(reach, [HALF, THICK - 4], up);
+        self.put(ties, Concrete).paint = 1;
         let board = on.space(
             [a - QUARTER, b + QUARTER],
             [HALF, THICK + 40],
@@ -389,6 +397,8 @@ impl Works {
         const BOARD: i16 = 45;
         const TREAD: i16 = 30;
         const NOSE: i16 = 20;
+        // Each stands on the back of the tread below it. Thin ones would tip.
+        const RISER: i16 = 100;
         let foot = far - TREADS * GOING;
         let x = [from + BOARD, to - BOARD];
         self.keep([[from, foot - 40, FLOOR], [to, near, JOISTS]]);
@@ -396,18 +406,44 @@ impl Works {
         for i in 0..TREADS {
             let y = foot + GOING * i;
             let z = FLOOR + RISE * i;
-            let up = [z - if i > 0 { TREAD } else { 0 }, z + RISE - TREAD];
-            self.put([[x[0], y + NOSE, up[0]], [x[1], y + 2 * NOSE, up[1]]], Pine);
-            let behind = (y + GOING + NOSE).min(far);
+            let up = [z, z + RISE - TREAD];
+            // The first step is one block, which holds the strings as well.
+            let thick = if i > 0 { RISER } else { RISER + GOING };
+            let riser = [y + NOSE, y + NOSE + thick];
+            self.put([[x[0], riser[0], up[0]], [x[1], riser[1], up[1]]], Pine);
+            let behind = (riser[0] + RISER + GOING).min(far + 78);
             self.put([[x[0], y, up[1]], [x[1], behind, z + RISE]], Pine);
         }
-        // The last riser hangs the stairs on the floor above.
-        let up = [FLOOR + RISE * TREADS, UPPER - 29];
-        self.put([[x[0], far - NOSE, up[0]], [x[1], far, up[1]]], Pine);
+        // The last riser hangs on the floor above. That sinks with the walls, and
+        // so posts of their own carry the stairs, at half their height and below
+        // the last tread.
+        let up = [FLOOR + RISE * TREADS + 2, UPPER - 31];
+        let riser = [far + NOSE, far + 80];
+        self.put([[x[0], riser[0], up[0]], [x[1], riser[1], up[1]]], Pine);
+        for i in [TREADS / 2, TREADS - 1] {
+            let y = foot + GOING * i + NOSE + RISER + 10;
+            let up = [FLOOR, FLOOR + RISE * (i + 1) - TREAD];
+            for x in [x[0] + 10, x[1] - 90] {
+                self.put([[x, y, up[0]], [x + 80, y + 80, up[1]]], Pine);
+            }
+        }
+        // One board goes along the edge of the well and carries the rail.
+        let edge = WELL[0][0];
+        let board = [[edge - JOIST / 2, near, UPPER - 29], [from, far, UPPER]];
+        self.put(board, Pine).paint = OILED;
         // Beside the well the plaster goes on, where elsewhere the floor is.
         let wall = LONG - THICK;
-        let coat = [[wall - 32, near, JOISTS], [wall, far, UPPER]];
-        self.put(coat, Plasterboard).paint = WHITE;
+        for y in cuts([near, far], 800, 0).windows(2) {
+            let bare = (y[1] - y[0]) / 4;
+            let up = [JOISTS + COURSE, JOISTS + 2 * COURSE];
+            let batten = [[wall - 20, y[0] + bare, up[0]], [wall, y[1] - bare, up[1]]];
+            self.put(batten, Pine);
+            let sheet = [
+                [wall - 32, y[0] + 2, JOISTS + 2],
+                [wall - 20, y[1], UPPER + 2],
+            ];
+            self.put(sheet, Plasterboard).paint = WHITE;
+        }
         // Strings and rail lie along the line through the noses.
         let line = Frame {
             at: [0, foot, FLOOR + RISE].map(|v| f32::from(v) * 1e-3),
@@ -435,10 +471,9 @@ impl Works {
             let tread = FLOOR + RISE * (i + 1);
             for y in [40, 40 + GOING / 2] {
                 let rail = tread + y * RISE / GOING + (660. * steep) as i16;
-                post([from + 48, foot + GOING * i + y], 28, [tread, rail + 4]);
+                post([from + 54, foot + GOING * i + y], 28, [tread, rail + 4]);
             }
         }
-        let edge = WELL[0][0];
         let rail = [UPPER + 880, UPPER + 925];
         for y in (near + 130..far - 60).step_by(140) {
             post([edge - 39, y], 28, [UPPER, rail[0]]);
@@ -528,7 +563,7 @@ impl Works {
         }
 
         let behind = BACK.at[1] - THICK - PLASTER;
-        let (x, y) = ([620, 3000], [behind - 280, behind]);
+        let (x, y) = ([620, 3000], [behind - 282, behind - 2]);
         let ends: Vec<i16> = (0..4).map(|i| x[0] + (x[1] - x[0] - 30) / 3 * i).collect();
         for &x in &ends {
             self.put([[x, y[0], FLOOR], [x + 30, y[1], FLOOR + 2150]], Pine)
