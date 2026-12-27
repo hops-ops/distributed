@@ -104,6 +104,13 @@ impl Shop<'_> {
             return;
         }
         self.turn(top, &hood, 6, of::IRON);
+        let candle = [[0., 0.032], [0.13, 0.028], [0.15, 0.003]];
+        self.turn(
+            [x, y, z],
+            &candle.map(|[h, r]| [h * k, r * k]),
+            5,
+            of::PLASTER,
+        );
         self.block(
             [x, y - 0.03 * k, z],
             [0.25 * k, 0.03 * k, 0.25 * k],

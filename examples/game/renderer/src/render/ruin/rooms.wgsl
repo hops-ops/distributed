@@ -79,7 +79,9 @@ fn across(ray:vec3<f32>,bent:f32)->vec3<f32>{
     let up=ray.y/flat_;
     let top=.42+.35*house.x;
     let day=.06+.55*climate.sun.w;
-    let wall=mix(vec3(.260,.170,.125),vec3(.400,.350,.270),house.y)*day;
+    // In a street that lies in shade one sees the sunny side in the windows.
+    let sunny=climate.solar.rgb*climate.solar.w*max(-dot(ray.xz,climate.sun.xz)/flat_,0.);
+    let wall=mix(vec3(.260,.170,.125),vec3(.400,.350,.270),house.y)*(day+.9*sunny);
     let holes=max(smoothstep(.16,.24,abs(fract(turn*3.)-.5)),smoothstep(.20,.30,abs(fract(up*5.)-.5)));
     let front=mix(wall*.55,wall,max(max(holes,step(up,.02)),bent));
     let ground=vec3(.200,.195,.185)*day;

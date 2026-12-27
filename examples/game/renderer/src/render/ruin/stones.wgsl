@@ -254,7 +254,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     metal*=1.-max(dust,earth);
     // Moss keeps to the damp foot of the wall and to ledges.
     let outward=transpose(mat3x3(u.view[0].xyz,u.view[1].xyz,u.view[2].xyz))*normalize(s.normal);
-    let settled=deposition(s.position+.12*outward);
+    // No snow gets into a room of the city.
+    let settled=deposition(s.position+.12*outward)*step(-2.5,s.color.b);
     let room=(1.-fresh)*(1.-inside)*bed;
     if room>0. {
         let damp=stone_noise(select(built,s.position,dressed),60.);
@@ -295,9 +296,9 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     // Little of the day gets into a room, and the eye is used to the street as
     // long as one stands there.
     let left=roofed*(1.-indoors(s.position));
-    result.emissive-=.80*left*sky;
+    result.emissive-=.45*left*sky;
     // A lamp under each ceiling, where somebody is home.
-    if s.color.b<-2.5 {
+    if abs(s.color.b+3.)<.5 {
         // Each corner of a floor has a light of its own.
         let own=grains(vec3(s.position.xz,floor(s.color.g/3.12)*7.),3.4);
         let burns=mix(vec3(1.05,.70,.40),vec3(.98,.88,.72),smoothstep(.3,.7,own.y))*(.35+1.5*smoothstep(.25,.75,own.x));
@@ -338,7 +339,8 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     var around=overhead(ray);
     if town>0. {around=across(ray,1.)+gleam(s.position,ray,.3);}
     let inside=indoors(s.position);
-    if inside<=0. {return much*around;}
+    // From the street one sees no sky in the floor of a room.
+    if inside<=0. {return much*around*(1.-.8*roofed);}
     // White walls, and a ceiling that is bright over a lamp.
     let far=ends(s.position,ray);
     let long=min(far.x,min(far.y,far.z));
