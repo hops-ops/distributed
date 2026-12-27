@@ -4,8 +4,8 @@ fn roofing(c:Cut,kind:i32)->Finish{
     if kind==15 {return shingle(c);}
     let q=c.own;
     let slow=grains(q,.10);
-    let spot=grains(q,.021);
-    let grit=mix(vec3(.5),grains(q,.0021),fine(c,.003));
+    let spot=detail(c,q,.021);
+    let grit=detail(c,q,.0021);
     let k=vec3(fract(c.tone*5.3),fract(c.tone*17.9),fract(c.tone*41.3));
     var look:Finish;
     if kind==13 {
@@ -69,7 +69,8 @@ fn shingle(c:Cut)->Finish{
     let slow=grains(q,.14);
     // Each grain is a chip of rock, of one of a few colours.
     let near=fine(c,.0022);
-    let grain=strewn(q,.0017);
+    var grain=vec4(.0009,.5,.5,.5);
+    if near>0. {grain=strewn(q,.0017);}
     var stone=mix(vec3(.055,.045,.038),vec3(.200,.160,.120),grain.z);
     stone=mix(stone,vec3(.400,.330,.250),step(.84,grain.y));
     stone=mix(stone,vec3(.200,.112,.068),step(.76,grain.w));
@@ -93,5 +94,5 @@ fn shingle(c:Cut)->Finish{
     // It curls a little.
     relief+=.0016*slow.z;
     let look=Finish(color,relief,vec3(0.),.95,0.);
-    return weathered(c,look,slow,grains(q,.021),grain.yzw);
+    return weathered(c,look,slow,detail(c,q,.021),grain.yzw);
 }
