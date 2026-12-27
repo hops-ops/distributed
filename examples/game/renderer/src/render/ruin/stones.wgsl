@@ -155,12 +155,7 @@ fn finish(cut:Cut,material:i32)->Finish{
         case 19: {look=paper(c);}
         case 20: {look=food(c);}
         case 21: {look=leaf(c);}
-        case 26: {look=masonry(c);}
-        case 27: {look=stucco(c);}
-        case 28: {look=boards(c);}
-        case 29: {look=copper(c);}
-        case 30: {look=roof(c);}
-        case 31: {look=window(c);}
+        case 26,27,28,29,30,31: {look=front(c,material);}
         default: {look=iron(c);}
     }
     look.color*=mouth.w;

@@ -996,11 +996,13 @@ pub(super) fn over() -> wgpu::BlendState {
     }
 }
 
+/// How pieces look, and how those of a town do. Its walls show many pieces
+/// each, which takes as much shader again as all the rest.
 pub(super) async fn looks(
     gpu: &GpuApp,
     climate: &GpuBuffer,
     pages: &GpuBuffer,
-) -> Result<Looks, String> {
+) -> Result<[Looks; 2], String> {
     let source = [
         include_str!("climate.wgsl"),
         include_str!("stone.wgsl"),
@@ -1017,21 +1019,27 @@ pub(super) async fn looks(
         include_str!("ruin/lining.wgsl"),
         include_str!("ruin/roofing.wgsl"),
         include_str!("ruin/iron.wgsl"),
-        include_str!("ruin/laid.wgsl"),
-        include_str!("ruin/street.wgsl"),
         include_str!("ruin/goods.wgsl"),
     ]
     .join("\n");
-    let program = ShaderProgram::with_surface(
-        gpu.renderer(),
-        &source,
-        include_str!("cavern.wgsl"),
-        "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
-        &[climate],
-        &[],
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let program = async |front: &str| {
+        ShaderProgram::with_surface(
+            gpu.renderer(),
+            &(source.clone() + front),
+            include_str!("cavern.wgsl"),
+            "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
+            &[climate],
+            &[],
+        )
+        .await
+        .map_err(|e| e.to_string())
+    };
+    let plain = program("fn front(c:Cut,material:i32)->Finish{return iron(c);}").await?;
+    let town = [
+        include_str!("ruin/laid.wgsl"),
+        include_str!("ruin/street.wgsl"),
+    ];
+    let town = program(&town.concat()).await?;
     let shadow = ShadowProgram::new(
         gpu.renderer(),
         "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
@@ -1041,7 +1049,6 @@ pub(super) async fn looks(
     .map_err(|e| e.to_string())?;
     let mut mat = MeshStandardMaterial::default();
     mat.properties.vertex_colors = true;
-    mat.properties.vertex_program = Some(Arc::new(program));
     mat.properties.shadow_program = Some(Arc::new(shadow));
     // Behind the back of a stone, light would get in along the floor.
     mat.properties.shadow_side = Some(Side::Front);
@@ -1076,5 +1083,10 @@ pub(super) async fn looks(
     p.depth_write = false;
     p.force_single_pass = true;
     p.vertex_program = Some(Arc::new(program));
-    Ok([Material::Standard(mat), Material::Basic(clear)].map(Arc::new))
+    let clear = Arc::new(Material::Basic(clear));
+    Ok([plain, town].map(|program| {
+        let mut solid = mat.clone();
+        solid.properties.vertex_program = Some(Arc::new(program));
+        [Arc::new(Material::Standard(solid)), Arc::clone(&clear)]
+    }))
 }

@@ -1,6 +1,17 @@
 // What only the houses of a town have: render, copper, and windows seen from so
 // far that nobody can tell how deep their bars are.
 
+fn front(c:Cut,material:i32)->Finish{
+    switch material {
+        case 26: {return masonry(c);}
+        case 27: {return stucco(c);}
+        case 28: {return boards(c);}
+        case 29: {return copper(c);}
+        case 30: {return roof(c);}
+        default: {return window(c);}
+    }
+}
+
 // What a wall falls to in the end: lime, sand, and crumbs of brick.
 fn crumbs(c:Cut)->Finish{
     let q=c.own;
@@ -78,25 +89,6 @@ fn stucco(c:Cut)->Finish{
         look.tilt=wall.tilt*gone;
     }
     return look;
-}
-// Iron that is painted black every ten years. It rusts first where two pieces
-// meet and rain stands, in pinholes that run out below.
-fn railing(c:Cut)->Finish{
-    let q=c.own;
-    let slow=grains(q,.31);
-    let brush=detail(c,q*vec3(.15,1.,1.),.0028);
-    let hole=strewn(q,.021);
-    let rim=exp(-max(c.edge,0.)/.0030);
-    let weak=.5*slow.x+.3*slow.y+.10*rim+.10*(1.-c.inside);
-    let near=fine(c,.006);
-    let pin=(1.-smoothstep(.3,1.,hole.x/(.0045*hole.y+.0004)))*smoothstep(.46,.62,weak)*near;
-    let run=detail(c,vec3(q.x*.10,q.yz),.0032).x;
-    let rust=clamp(pin+.55*smoothstep(.62,.78,weak+.16*(run-.5)),0.,1.);
-    var color=vec3(.020,.021,.023)*(.85+.30*brush.x)+vec3(.012)*smoothstep(.4,.8,slow.z);
-    color=mix(color,mix(vec3(.060,.029,.017),vec3(.150,.066,.030),run),.75*rust);
-    color=mix(color,vec3(.330,.330,.335),.8*c.fresh);
-    let relief=.00014*brush.y*near-.0005*pin+.0004*slow.y*near+eased(c,.0016);
-    return Finish(color,relief,vec3(0.),mix(.36+.14*slow.x,.9,rust),0.);
 }
 // Copper turns brown, and green where rain runs. Brass (1) has been gilded.
 fn copper(c:Cut)->Finish{

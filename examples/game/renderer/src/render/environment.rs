@@ -107,6 +107,7 @@ pub(super) struct Environment {
     pub grotto: grotto::Grotto,
     pub shards: Arc<Material>,
     pub stones: ruin::Looks,
+    pub fronts: ruin::Looks,
     pub dust: ruin::Dust,
     /// Whether the hero is down in the temple, out of the weather.
     pub below: bool,
@@ -282,7 +283,7 @@ impl Environment {
             temple,
             grotto,
             shards,
-            stones,
+            [stones, fronts],
             dust,
             vista,
             star,
@@ -450,6 +451,7 @@ impl Environment {
             grotto,
             shards,
             stones,
+            fronts,
             dust,
             trails: traffic::trails::Trails::new(gpu, &field).await?,
             below: false,
@@ -973,7 +975,7 @@ impl Environment {
         shards::put(gpu, root, &self.shards, &structures.shards)?;
         let (lamps, rooms) = (works.lamps, works.rooms);
         let [works, panes] = [(false, works.solid), (true, works.panes)]
-            .map(|(clear, skin)| ruin::put(gpu, root, &self.stones, clear, skin, &[]));
+            .map(|(clear, skin)| ruin::put(gpu, root, &self.fronts, clear, skin, &[]));
         let works = works?
             .map(|node| clip::Surface::mounted(gpu, node))
             .transpose()?;
