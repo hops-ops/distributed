@@ -88,12 +88,13 @@ impl<'a> Dress<'a> {
     }
 }
 
-/// Whether the middle of a face is in one of the halls, just out of it.
+/// Whether a face looks into one of the halls. The back of a board that lines a
+/// wall does not, although a hall begins between the studs.
 fn within(plan: &Plan, piece: &Piece, at: V3, out: V3) -> bool {
     let frame = plan.frame(piece);
     let out = turned(frame.turn, out);
     let p = frame.place(at);
-    let p = plan.frames[0].find(std::array::from_fn(|k| p[k] + 0.03 * out[k]));
+    let p = plan.frames[0].find(std::array::from_fn(|k| p[k] + 0.09 * out[k]));
     plan.halls.iter().any(|hall| {
         let [from, to] = [hall.from, hall.to].map(|v| v.map(|v| f32::from(v) * 1e-3));
         let wide = (0..2).all(|k| (from[k]..to[k]).contains(&p[k]));
@@ -266,7 +267,7 @@ impl Skin {
                 };
                 let mut out = [0.; 3];
                 out[axis] = 2. * f32::from(side) - 1.;
-                let inside = within(plan, piece, seat.middle(i), out.map(|v| 3. * v));
+                let inside = within(plan, piece, seat.middle(i), out);
                 let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
                 let numbers = [[0, 0], [1, 0], [1, 1], [0, 1]].map(|[i, j]| {
                     let mut c = cell;
