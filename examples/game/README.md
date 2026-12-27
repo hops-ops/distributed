@@ -138,6 +138,23 @@ artifact. For a production build with both WebGPU entries, also run
 the client directory. Use `npm run test:webgpu-parity` there to compare
 the renderers and check the second scene.
 
+### Sharing Coppercross
+
+The original city code and procedural assets in this example use the
+[MIT license](renderer/LICENSE). Start with the [building and street
+plan](server/sim/src/mobpit/city.rs) and [vehicle simulation](server/sim/src/mobpit/street.rs).
+They share the same seed, geometry and damage state with the browser.
+The [room interactions](server/rooms/src/zone/traffic.rs), [architecture](renderer/src/architecture/city.rs),
+[vehicle meshes](renderer/src/traffic.rs), [WebGPU effects](renderer/src/render/traffic.rs),
+[road sound synthesis](renderer/audio/src/road.rs) and Coppercross browser tests are
+part of that work. No purchased city models or vehicle recordings are required.
+
+Keep the [renderer and material credits](renderer/README.md#pin-and-setup),
+[world shader notices](../../distributed_game_world/THIRD_PARTY_NOTICES.md)
+and [Vesper motion attribution](renderer/vesper/THIRD_PARTY_LICENSES.md) with the demo.
+The city license covers the new city work only. The existing
+[JavaScript SDK](../../js/README.md) is still marked UNLICENSED.
+
 ### First-person firearms
 
 Build the [renderer](renderer/README.md#pin-and-setup) and start Mob Pit as
