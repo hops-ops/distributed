@@ -153,13 +153,13 @@ function showStatus(message: string): void {
 
 // WebGPU types aren't in the DOM library used by this client. The configured
 // canvas exposes the actual device that wgpu created, without requesting another.
-type RendererDevice = EventTarget & {
+export type RendererDevice = EventTarget & {
 	adapterInfo?: { isFallbackAdapter?: boolean };
 	queue: { onSubmittedWorkDone(): Promise<void> };
 	lost: Promise<{ message: string }>;
 	destroy(): void;
 };
-type RendererContext = { getConfiguration?(): { device: RendererDevice } | null; unconfigure(): void };
+export type RendererContext = { getConfiguration?(): { device: RendererDevice } | null; unconfigure(): void };
 const inputEvents = new AbortController();
 let activeContext: RendererContext | undefined;
 let activeDevice: RendererDevice | undefined;
@@ -813,12 +813,23 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	let last = performance.now();
 	let lastTriangleSample = 0;
 	let pendingFrame: RendererDevice | undefined;
+	let firstPlayer: number | undefined;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
-		// A software adapter can stall the main thread if we keep submitting
-		// while it is still drawing. Keep sampling controls at the network
-		// rate, but measure render time from the last frame we actually drew.
-		if (pendingFrame && pendingFrame === activeDevice) {
+		// The private fitting room has its own canvas and device. A slow
+		// world submission must never block opening or drawing the preview.
+		const device = activeDevice;
+		const software = device?.adapterInfo?.isFallbackAdapter;
+		character.draw(now);
+		// Both canvases share the software adapter. Its first habitat pass
+		// can stall animation callbacks, so keep that queue clear until the
+		// creator closes. Still sample commands and send fittings as usual.
+		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
+		// A profile normally arrives with the player. A missing profile
+		// must not prevent play indefinitely.
+		const waitingForProfile = software && character.awaitingProfile() &&
+			(firstPlayer === undefined || now - firstPlayer < 5000);
+		if ((pendingFrame && pendingFrame === device) || waitingForProfile || (software && character.open())) {
 			commandFrames.update(now, sendCommandFrame);
 			return;
 		}
@@ -1033,8 +1044,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		);
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
-		const device = activeDevice;
-		if (device?.adapterInfo?.isFallbackAdapter) {
+		if (device && software) {
 			pendingFrame = device;
 			const release = () => {
 				if (pendingFrame === device) pendingFrame = undefined;
@@ -1097,7 +1107,6 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			}
 		crosshair.style.display = first ? '' : 'none';
 		if (!character.open()) hud.frame({ entities: rendered.length });
-		character.draw(elapsedMs);
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
 		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
 		hud.row('You', host ? host.name : api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);

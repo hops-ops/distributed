@@ -159,11 +159,15 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		const errors = [];
 		const rendererWarnings = [];
 		const signIn = async (username) => {
-			const context = await browser.newContext(gpu?.fallback ? { viewport: { width: 800, height: 540 } } : {});
+			// Keep the CSS layout intact and use the same SwiftShader pixel
+			// budget as the WebGPU doorway checks.
+			const context = await browser.newContext(gpu?.fallback ? {
+				viewport: { width: 800, height: 540 }, deviceScaleFactor: 0.25
+			} : {});
 			const p = await context.newPage();
 			p.on('pageerror', (error) => errors.push(`${username} pageerror: ${error.message}`));
 			p.on('console', (message) => {
-				if (message.type() === 'warning' && message.text().includes('Mob Pit WebGPU renderer failed')) {
+				if (message.type() === 'warning' && /Mob Pit WebGPU renderer failed|Fitting room (unavailable|draw failed)/.test(message.text())) {
 					rendererWarnings.push(`${username}: ${message.text()}`);
 				}
 				// A failed resource is reported with its URL below.
@@ -205,13 +209,13 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 
 		const characters = new Map();
 		const waitForGame = async (p, expectBabylon = false) => {
-			await p.waitForFunction(() => {
-				const game = window.mobpit;
-				return game?.pit.hello() && game.pit.me()?.predicted &&
-					(game.renderer?.triangles() > 0 || game.scene?.getActiveIndices() > 0);
-			}, null, { timeout: gpu?.fallback ? 90_000 : 45_000 }).catch((error) => {
-				throw new Error(`Game did not initialize at ${p.url()}: ${[...rendererWarnings, ...errors].join(' | ')}`, { cause: error });
-			});
+			const report = (step) => (error) => {
+				throw new Error(`${step} at ${p.url()}: ${[...rendererWarnings, ...errors].join(' | ')}`, { cause: error });
+			};
+			// On software adapters the private canvas owns the first frame.
+			// Wait for the player before editing and the world after saving.
+			await p.waitForFunction(() => window.mobpit?.pit.hello() && window.mobpit.pit.me()?.predicted,
+				null, { timeout: gpu?.fallback ? 90_000 : 45_000 }).catch(report('Player did not initialize'));
 			const backend = await p.evaluate(() => window.mobpit.renderer?.info() ?? 'babylon');
 			if (expectBabylon) assert.equal(backend, 'babylon');
 			else if (requireGpu || (gpu && !gpu.fallback)) assert.match(backend, /three-rs-wasm.*WebGPU/i);
@@ -222,7 +226,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				const panel = p.getByRole('dialog', { name: 'Your character' });
 				await p.waitForSelector('.vr-launch:enabled', { state: 'attached' });
 				if (!characters.has(username)) {
-					await panel.locator('canvas[data-rendered]').waitFor();
+					await panel.locator('canvas[data-rendered]').waitFor().catch(report('Character preview did not render'));
 					const body = username === 'ana' ? 'Woman' : 'Man';
 					await panel.getByRole('button', { name: 'Body · ' + body, exact: true }).click();
 					const shape = username === 'ana' ? 'Lean' : 'Broad';
@@ -248,6 +252,11 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					assert.equal(await panel.isVisible(), false, 'the account already has a saved character');
 				}
 			}
+			await p.waitForFunction(() => {
+				const game = window.mobpit;
+				return game?.pit.hello() && game.pit.me()?.predicted &&
+					(game.renderer?.triangles() > 0 || game.scene?.getActiveIndices() > 0);
+			}, null, { timeout: gpu?.fallback ? 90_000 : 45_000 }).catch(report('World did not render'));
 		};
 		await waitForGame(page);
 		if (await page.evaluate(() => !!window.mobpit.renderer)) {
