@@ -126,6 +126,7 @@ pub(crate) fn boxes(parts: &[CitySolid], damage: &Damage) -> Architecture {
 
 struct Shop<'a> {
     m: &'a mut Architecture,
+    trees: &'a mut Architecture,
     b: Building,
     state: &'a State,
     dye: Color,
@@ -497,6 +498,7 @@ impl Shop<'_> {
 
 pub(super) fn build(
     m: &mut Architecture,
+    trees: &mut Architecture,
     ctx: &PitRoomContext,
     state: &State,
     cuts: &game_sim::mobpit::earth::Excavation,
@@ -536,6 +538,7 @@ pub(super) fn build(
         };
         Shop {
             m,
+            trees,
             b,
             state,
             dye,
@@ -710,6 +713,31 @@ mod tests {
     }
 
     #[test]
+    fn street_trees_keep_out_of_the_houses() {
+        let mut count = 0;
+        for (x, y) in (18..=22).flat_map(|x| (-62..=-58).map(move |y| (x, y))) {
+            let seed = DEFAULT_SEED;
+            let ctx = PitRoomContext { x, y, seed };
+            let [mut m, mut trees] = [(); 2].map(|()| Architecture::default());
+            let (state, cuts) = Default::default();
+            build(&mut m, &mut trees, &ctx, &state, &cuts, |_, _| {});
+            count += trees.placements.len();
+            for b in city::buildings(seed, (x, y)) {
+                for v in trees.positions.as_chunks::<3>().0 {
+                    let [across, along] = b.local(v[0], v[2]);
+                    assert!(
+                        v[1] > b.floor(b.floors + 1)
+                            || across.abs() > b.width
+                            || along.abs() > b.depth,
+                        "{x}/{y}: {v:?}"
+                    );
+                }
+            }
+        }
+        assert!(count > 25, "{count}");
+    }
+
+    #[test]
     fn small_reversals_dont_change_the_building_mesh() {
         let mut state = State::default();
         for (distance, changed, detail) in [
@@ -743,6 +771,7 @@ mod tests {
         Shop {
             b,
             m: &mut m,
+            trees: &mut Architecture::default(),
             state: &state,
             dye: COPPER,
             wall: STONE,
