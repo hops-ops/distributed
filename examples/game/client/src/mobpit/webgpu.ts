@@ -513,6 +513,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const motion = stepFrame.subarray(0, 13);
 	const packedInput = stepFrame.subarray(13);
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
+		// The room drains inputs without stepping a dead player. Keep the SDK's
+		// acknowledgments and replay queue intact until it reports a respawn.
+		if (state.dead === true) return {};
 		// `pit` is still unset while createMobPitClient runs. Until hello and
 		// the authority room exist, return nothing: the same as the scratch
 		// module before setContext. Read the room at call time so a doorway
@@ -545,7 +548,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			glue.pitStepFrame(stepFrame, hello.seed, x, y);
 			const next = unpackStep(stepFrame);
 			const facing = stepFrame[13];
-			if (state.dead !== true && facing !== undefined && Number.isFinite(facing)) next.face = facing;
+			if (facing !== undefined && Number.isFinite(facing)) next.face = facing;
 			return next;
 		} catch (error) {
 			// Prediction can also be called during socket event delivery. Let it
