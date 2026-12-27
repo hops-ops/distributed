@@ -1192,7 +1192,7 @@ struct RoomChunk {
     // The latest prepared detail can be one frame ahead of the GPU.
     foliage: Option<(Detail, Season)>,
     pending_cover: Option<foreground::Prepared>,
-    cover: Option<Object3D>,
+    cover: Option<clip::Surface>,
     root: Object3D,
     terrain: RoomTerrain,
     lods: Vec<props::Prop>,
@@ -1349,7 +1349,7 @@ impl RoomChunk {
             Detail::Far
         } else {
             if let Some(old) = self.cover.take() {
-                gpu.dispose(old).map_err(|e| e.to_string())?;
+                gpu.dispose(old.node).map_err(|e| e.to_string())?;
             }
             if self.foliage.take().is_some() {
                 self.beds.clear(gpu)?;
@@ -1577,7 +1577,7 @@ impl RoomChunk {
             }
         }
         if let Some(old) = self.cover.take() {
-            gpu.dispose(old).map_err(|e| e.to_string())?;
+            gpu.dispose(old.node).map_err(|e| e.to_string())?;
         }
         self.foreground.clear(gpu)?;
         let Some(prepared) = self.pending_cover.take() else {
@@ -3357,7 +3357,13 @@ impl Inner {
                 .get(room.root)
                 .map_err(|e| e.to_string())?
                 .position;
-            for surface in &room.static_surfaces {
+            for surface in room
+                .static_surfaces
+                .iter()
+                .chain(&room.cover)
+                .chain(&room.foreground.crowns)
+                .chain(room.beds.surfaces())
+            {
                 surface.trim(&mut self.gpu, &camera.frustum, root)?;
             }
             if let Some(wall) = &mut room.ruin {

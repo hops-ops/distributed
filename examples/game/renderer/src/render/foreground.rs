@@ -53,11 +53,11 @@ pub(super) fn spawn(
     parent: Object3D,
     geometry: Arc<BufferGeometry>,
     plants: &Vegetation,
-) -> Result<Object3D, String> {
+) -> Result<clip::Surface, String> {
     let handle = gpu
         .spawn_with_material(
             parent,
-            geometry,
+            Arc::clone(&geometry),
             Arc::clone(&plants.material),
             Default::default(),
         )
@@ -66,7 +66,7 @@ pub(super) fn spawn(
         .get_mut(handle)
         .map_err(|e| e.to_string())?
         .receive_shadow = true;
-    Ok(handle)
+    Ok(clip::Surface::plants(handle, &geometry))
 }
 
 #[derive(Default)]
@@ -75,7 +75,7 @@ pub(super) struct Foreground {
     base_sites: Vec<Leaf>,
     last: Option<View>,
     keys: Vec<u32>,
-    crowns: Option<Object3D>,
+    pub crowns: Option<clip::Surface>,
     triangles: usize,
 }
 
@@ -96,7 +96,7 @@ impl Foreground {
     }
     pub fn clear(&mut self, gpu: &mut GpuApp) -> Result<(), String> {
         if let Some(old) = self.crowns.take() {
-            gpu.dispose(old).map_err(|e| e.to_string())?;
+            gpu.dispose(old.node).map_err(|e| e.to_string())?;
         }
         *self = Self::default();
         Ok(())
@@ -130,7 +130,7 @@ impl Foreground {
                     Some(spawn(gpu, parent, mesh, plants)?)
                 };
                 if let Some(old) = self.crowns.take() {
-                    gpu.dispose(old).map_err(|e| e.to_string())?;
+                    gpu.dispose(old.node).map_err(|e| e.to_string())?;
                 }
                 self.crowns = next;
                 self.keys = patch.keys;
