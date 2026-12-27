@@ -409,7 +409,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     }
     let tint=shaded/max(dot(shaded,vec3(.2126,.7152,.0722)),.08);
     let mapped=s6k_srgb(alb.rgb)*mix(vec3(1.),tint,.28)*mix(.72,1.08,nrm.b);
-    shaded=mix(shaded,mapped,.82*(1.-.55*frost)*s6k_on);
+    // No scan shows earth that is trodden all over: that keeps its own colour.
+    let trodden=smoothstep(.8,1.,verge);
+    shaded=mix(shaded,mapped,.82*(1.-.55*frost)*(1.-trodden)*s6k_on);
     s6k_tilt=vec3(nrm.xy*2.-1.,0.)*s6k_on;
     s6k_rough=mix(.78,clamp(alb.a,.28,.96),s6k_on);
     s6k_ao=mix(1.,clamp(nrm.b,.35,1.),s6k_on);
