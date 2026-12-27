@@ -94,7 +94,7 @@ impl MobPit {
             }
         }
         if let Some(ruin) = &mut self.ruin {
-            ruin.shot(by.clone(), charge.from, at);
+            ruin.blast(by.clone(), at);
         }
         self.excavate_ground(ctx, at, by);
     }
