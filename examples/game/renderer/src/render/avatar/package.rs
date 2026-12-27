@@ -2,7 +2,7 @@
 //! The GLB header already describes the size of each model. A shared
 //! frame allows the second model to reference common images in the first.
 use super::super::{PitRenderer, Rc, Texture};
-use super::{document, error, images, validate, Models};
+use super::{bundle::glb_length, document, error, images, validate, Models};
 use distributed_game_three::three_rs_wasm::gltf::import_animated_decoded;
 use js_sys::{Array, Promise, Uint8Array};
 use ruzstd::{BlockDecodingStrategy, FrameDecoder};
@@ -33,7 +33,7 @@ pub async fn expand_avatar_bundle(bytes: Vec<u8>) -> Result<Vec<u8>, JsValue> {
 }
 
 #[wasm_bindgen(js_name=prepareExpandedAvatars)]
-pub async fn prepare_expanded_avatars(data: Vec<u8>) -> Result<AvatarLibrary, JsValue> {
+pub async fn prepare_expanded_avatars(mut data: Vec<u8>) -> Result<AvatarLibrary, JsValue> {
     if !(40..=64 * 1024 * 1024).contains(&data.len()) {
         return Err("invalid character bundle size".into());
     }
@@ -41,31 +41,26 @@ pub async fn prepare_expanded_avatars(data: Vec<u8>) -> Result<AvatarLibrary, Js
     if !(20..=data.len() - 20).contains(&split) {
         return Err("invalid character boundary".into());
     }
-    let (kael, lyra) = data.split_at(split);
-    if glb_length(lyra)? != lyra.len() {
-        return Err("unexpected character data length".into());
-    }
-    let (kael, a_bin) = document(kael)?;
-    let (lyra, b_bin) = document(lyra)?;
-    drop(data);
+    let kael = document(&data, 0..split)?;
+    let lyra = document(&data, split..data.len())?;
     // Match the two small image tables once, before creating bitmaps.
     // Borrow the encoded bytes from the BIN chunks until decoding ends.
-    let mut maps = images(&kael, &a_bin)?;
+    let mut maps = images(&kael, &data)?;
     let cut = maps.len();
-    maps.extend(images(&lyra, &b_bin)?);
+    maps.extend(images(&lyra, &data)?);
     let textures = decode(maps).await?;
-    let a = validate(import_animated_decoded(&kael, &[a_bin], &textures[..cut]).map_err(error)?)?;
+    // Consume the tail first. Reuse that half of the allocation for the
+    // other model's converted geometry before growing Wasm memory.
+    let b = validate(
+        import_animated_decoded(&lyra, std::slice::from_ref(&data), &textures[cut..])
+            .map_err(error)?,
+    )?;
+    drop(lyra);
+    data.truncate(split);
+    data.shrink_to_fit();
     pause().await?;
-    let b = validate(import_animated_decoded(&lyra, &[b_bin], &textures[cut..]).map_err(error)?)?;
+    let a = validate(import_animated_decoded(&kael, &[data], &textures[..cut]).map_err(error)?)?;
     Ok(AvatarLibrary(Rc::new(Models([a, b]))))
-}
-
-fn glb_length(data: &[u8]) -> Result<usize, JsValue> {
-    let header = data.first_chunk::<12>().ok_or("incomplete GLB header")?;
-    if &header[..8] != b"glTF\x02\0\0\0" {
-        return Err("expected a glTF 2.0 character".into());
-    }
-    Ok(u32::from_le_bytes([header[8], header[9], header[10], header[11]]) as usize)
 }
 
 async fn pause() -> Result<(), JsValue> {

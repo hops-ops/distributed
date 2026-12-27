@@ -168,7 +168,7 @@ impl PitRenderer {
     /// Install the shared player models atomically. Existing bodies pick
     /// them up on the next sync, including players already in the room.
     #[wasm_bindgen(js_name = setAvatars)]
-    pub fn set_avatars(&self, kael: &[u8], lyra: &[u8]) -> Result<(), JsValue> {
+    pub fn set_avatars(&self, kael: Vec<u8>, lyra: Vec<u8>) -> Result<(), JsValue> {
         let models = avatar::Models::load(kael, lyra).map_err(|e| JsValue::from_str(&e))?;
         self.install_avatars(Rc::new(models));
         Ok(())
