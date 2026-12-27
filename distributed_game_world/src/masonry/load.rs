@@ -50,6 +50,8 @@ struct Search {
     x: Vec<Six>,
     rest: Vec<Six>,
     way: Vec<Six>,
+    /// Forces for the current direction, then the scaled residual.
+    scratch: Vec<Six>,
     size: f64,
 }
 
@@ -62,19 +64,18 @@ struct Spring {
     stiff: [[[f64; 3]; 3]; 2],
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|k| {
-        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-        a[i] * b[j] - a[j] * b[i]
-    })
+fn cross([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]) -> [f64; 3] {
+    [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
 }
 
 fn dot(a: &[Six], b: &[Six]) -> f64 {
-    a.iter()
-        .flatten()
-        .zip(b.iter().flatten())
-        .map(|(a, b)| a * b)
-        .sum()
+    let mut sum = 0.;
+    for (a, b) in a.iter().zip(b) {
+        for k in 0..6 {
+            sum += a[k] * b[k];
+        }
+    }
+    sum
 }
 
 impl Spring {
@@ -107,34 +108,37 @@ impl Spring {
     /// the joint.
     fn pull(&self, x: &[Six]) -> Six {
         let end = |i: usize| {
-            x.get(self.of[i]).map_or([0.; 6], |x| {
-                let turned = cross([x[3], x[4], x[5]], self.arm[i]);
-                std::array::from_fn(|k| if k < 3 { x[k] + turned[k] } else { x[k] })
-            })
+            let Some(&[x, y, z, rx, ry, rz]) = x.get(self.of[i]) else {
+                return [0.; 6];
+            };
+            let [dx, dy, dz] = cross([rx, ry, rz], self.arm[i]);
+            [x + dx, y + dy, z + dz, rx, ry, rz]
         };
-        let (a, b): (Six, Six) = (end(0), end(1));
-        std::array::from_fn(|i| {
-            let [part, row] = [i / 3, i % 3];
-            (0..3)
-                .map(|k| self.stiff[part][row][k] * (b[3 * part + k] - a[3 * part + k]))
-                .sum()
-        })
+        let (a, b) = (end(0), end(1));
+        // A rotated joint couples all three axes within each block.
+        // Compute each displacement once and keep the inner products explicit.
+        let apply = |block: &[[f64; 3]; 3], x: f64, y: f64, z: f64| {
+            block.map(|[i, j, k]| i * x + j * y + k * z)
+        };
+        let [x, y, z] = apply(&self.stiff[0], b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        let [rx, ry, rz] = apply(&self.stiff[1], b[3] - a[3], b[4] - a[4], b[5] - a[5]);
+        [x, y, z, rx, ry, rz]
     }
 
-    fn add(&self, pull: Six, out: &mut [Six]) {
-        for (i, sign) in [(0, -1.), (1, 1.)] {
+    fn add(&self, [x, y, z, rx, ry, rz]: Six, out: &mut [Six]) {
+        let mut apply = |i: usize, sign: f64| {
             if let Some(out) = out.get_mut(self.of[i]) {
-                let turn = cross(self.arm[i], [pull[0], pull[1], pull[2]]);
-                for k in 0..6 {
-                    out[k] += sign
-                        * if k < 3 {
-                            pull[k]
-                        } else {
-                            pull[k] + turn[k - 3]
-                        };
-                }
+                let [dx, dy, dz] = cross(self.arm[i], [x, y, z]);
+                out[0] += sign * x;
+                out[1] += sign * y;
+                out[2] += sign * z;
+                out[3] += sign * (rx + dx);
+                out[4] += sign * (ry + dy);
+                out[5] += sign * (rz + dz);
             }
-        }
+        };
+        apply(0, -1.);
+        apply(1, 1.);
     }
 }
 
@@ -186,57 +190,71 @@ impl Search {
                 }
             }
         }
-        let mut new = Self {
-            springs,
-            own,
-            rest: Vec::new(),
-            way: Vec::new(),
-            size: 0.,
-            weight,
-            x,
-        };
-        let held = new.hold(&new.x);
-        let left = |(w, h): (&Six, &Six)| std::array::from_fn(|k| w[k] - h[k]);
-        new.rest = new.weight.iter().zip(&held).map(left).collect();
-        new.way = new.scaled();
-        new.size = dot(&new.rest, &new.way);
-        new
-    }
-
-    /// What the springs hold where the pieces are moved like this.
-    fn hold(&self, x: &[Six]) -> Vec<Six> {
-        let mut out = vec![[0.; 6]; x.len()];
-        for spring in &self.springs {
-            spring.add(spring.pull(x), &mut out);
+        for row in &mut own {
+            for k in row {
+                *k = k.max(1e-12);
+            }
         }
-        out
+        let mut scratch = vec![[0.; 6]; x.len()];
+        Self::hold(&springs, &x, &mut scratch);
+        let mut rest = weight.clone();
+        let mut way = Vec::with_capacity(x.len());
+        for ((r, h), stiffness) in rest.iter_mut().zip(&scratch).zip(&own) {
+            for k in 0..6 {
+                r[k] -= h[k];
+            }
+            way.push(std::array::from_fn(|k| r[k] / stiffness[k]));
+        }
+        let size = dot(&rest, &way);
+        Self {
+            springs,
+            weight,
+            own,
+            x,
+            rest,
+            way,
+            scratch,
+            size,
+        }
     }
 
-    fn scaled(&self) -> Vec<Six> {
-        let one = |(r, own): (&Six, &Six)| std::array::from_fn(|k| r[k] / own[k].max(1e-12));
-        self.rest.iter().zip(&self.own).map(one).collect()
+    /// Accumulate the force and moment of each spring into an empty buffer.
+    fn hold(springs: &[Spring], x: &[Six], out: &mut [Six]) {
+        for spring in springs {
+            spring.add(spring.pull(x), out);
+        }
     }
 
     /// Search on for a while, and tell whether the balance is found.
     fn go(&mut self) -> bool {
         let enough = dot(&self.weight, &self.weight) * CLOSE * CLOSE;
+        let mut left = dot(&self.rest, &self.rest);
         for _ in 0..GO / self.springs.len().max(400) {
-            if dot(&self.rest, &self.rest) <= enough {
+            if left <= enough {
                 return true;
             }
-            let held = self.hold(&self.way);
-            let step = self.size / dot(&self.way, &held);
-            for (i, held) in held.iter().enumerate() {
+            self.scratch.fill([0.; 6]);
+            Self::hold(&self.springs, &self.way, &mut self.scratch);
+            let step = self.size / dot(&self.way, &self.scratch);
+            // Each spring force is consumed once. Replace it with the scaled
+            // residual for the direction update, summing in piece/axis order.
+            let mut next = 0.;
+            left = 0.;
+            for (i, h) in self.scratch.iter_mut().enumerate() {
+                let (x, r) = (&mut self.x[i], &mut self.rest[i]);
+                let (way, own) = (&self.way[i], &self.own[i]);
                 for k in 0..6 {
-                    self.x[i][k] += step * self.way[i][k];
-                    self.rest[i][k] -= step * held[k];
+                    x[k] += step * way[k];
+                    r[k] -= step * h[k];
+                    h[k] = r[k] / own[k];
+                    next += r[k] * h[k];
+                    left += r[k] * r[k];
                 }
             }
-            let z = self.scaled();
-            let next = dot(&self.rest, &z);
-            for (way, z) in self.way.iter_mut().zip(&z) {
+            let scale = next / self.size;
+            for (way, z) in self.way.iter_mut().zip(&self.scratch) {
                 for k in 0..6 {
-                    way[k] = z[k] + next / self.size * way[k];
+                    way[k] = z[k] + scale * way[k];
                 }
             }
             self.size = next;
@@ -333,5 +351,47 @@ impl Cluster {
             strains.truncate(own);
             self.yields(&strains, FAR) > 0
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn off_center_joint_balances_forces_and_moments_on_both_pieces() {
+        let diagonal = |x, y, z| [[x, 0., 0.], [0., y, 0.], [0., 0., z]];
+        let support = |piece| Spring {
+            of: [piece, usize::from(GROUND)],
+            arm: [[0.; 3]; 2],
+            stiff: [diagonal(1., 1., 1.); 2],
+        };
+        let joint = Spring {
+            of: [0, 1],
+            arm: [[1., 2., -1.], [-2., 1., 1.]],
+            stiff: [diagonal(2., 3., 4.), diagonal(5., 6., 7.)],
+        };
+        let x = [[1., 2., 3., 2., -1., 1.], [-2., 1., 5., -1., 3., 2.]];
+        // The ends move by (0, 5, 8) and (-1, -2, 10). Each support adds
+        // its piece's displacement directly to the restoring force.
+        let springs = vec![support(0), support(1), joint];
+        let weight = vec![
+            [3., 23., -5., 22., -19., 11.],
+            [-4., -20., 13., 13., 41., 53.],
+        ];
+        let mut held = [[0.; 6]; 2];
+        Search::hold(&springs, &x, &mut held);
+        assert_eq!(held.as_slice(), weight);
+
+        let mut search = Search::new(springs, weight, vec![[0.; 6]; 2]);
+        assert!(search.go());
+        let mut balanced = [[0.; 6]; 2];
+        Search::hold(&search.springs, &search.x, &mut balanced);
+        for (row, expected) in balanced.iter_mut().zip(&search.weight) {
+            for k in 0..6 {
+                row[k] -= expected[k];
+            }
+        }
+        assert!(dot(&balanced, &balanced) <= CLOSE * CLOSE * dot(&search.weight, &search.weight));
     }
 }
