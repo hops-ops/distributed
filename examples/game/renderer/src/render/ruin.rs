@@ -17,6 +17,8 @@ use std::collections::BTreeSet;
 /// How many loose stones are drawn as one.
 const BATCH: usize = 32;
 
+/// How far from the walls of a house plants begin (m).
+const YARD: f32 = 1.;
 /// From how far away nobody can tell the two shapes of a part apart (m), and
 /// how much closer one has to come for the finer one.
 const FAR: f64 = 12.;
@@ -476,7 +478,9 @@ impl Ruin {
 
     /// Whether something this wide would grow into the wall as it was built.
     pub fn covers(&self, at: [f32; 2], radius: f32) -> bool {
-        self.ground.iter().any(|b| holds(b, at, radius))
+        // Who lives in rooms keeps the way around them free.
+        let yard = if self.plan.halls.is_empty() { 0. } else { YARD };
+        self.ground.iter().any(|b| holds(b, at, radius + yard))
     }
 
     /// Whether a fallen stone lies at a point of the ground.

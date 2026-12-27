@@ -95,7 +95,7 @@ pub fn chimney(front: &Wall) -> Vec<Seat> {
 }
 
 static NARROW: [[f32; 2]; 4] = [[0., 1.], [0.12, 0.86], [0.85, 0.74], [1., 0.86]];
-/// A pot, a pipe, and a bowl.
+/// A pot, a pipe, a bowl, and the shade of a lamp.
 pub const POT: Form = Form::Round {
     profile: &NARROW,
     flutes: 0,
@@ -108,6 +108,12 @@ pub const PIPE: Form = Form::Round {
 static WIDENS: [[f32; 2]; 4] = [[0., 0.5], [0.1, 0.62], [0.5, 0.9], [1., 1.]];
 pub const BOWL: Form = Form::Round {
     profile: &WIDENS,
+    flutes: 0,
+};
+
+static SPREADS: [[f32; 2]; 4] = [[0., 1.], [0.15, 0.97], [0.7, 0.45], [1., 0.18]];
+pub const SHADE: Form = Form::Round {
+    profile: &SPREADS,
     flutes: 0,
 };
 
