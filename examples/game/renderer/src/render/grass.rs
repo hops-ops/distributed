@@ -331,6 +331,25 @@ impl Grass {
         });
     }
 
+    /// Something that lies on the ground, on the axes of the scene.
+    pub fn lies(&mut self, [lo, hi]: [[f32; 2]; 2]) {
+        let size: [f32; 2] = std::array::from_fn(|k| hi[k] - lo[k]);
+        // Round prints in a row along it, that press down what is beside it too.
+        let long = usize::from(size[1] > size[0]);
+        let radius = 0.5 * size[1 - long] + 0.30;
+        let count = (size[long] / radius).ceil().max(1.);
+        for i in 0..count as usize {
+            let mut position: [f32; 2] = std::array::from_fn(|k| 0.5 * (lo[k] + hi[k]));
+            position[long] = lo[long] + (i as f32 + 0.5) / count * size[long];
+            self.bodies.push(Contact {
+                // It does not move, so its place tells it from the others.
+                id: position[0].to_bits() ^ position[1].to_bits().rotate_left(16),
+                position,
+                radius,
+            });
+        }
+    }
+
     fn dispatch_list(
         &mut self,
         curve: Density,

@@ -1153,8 +1153,9 @@ struct RoomChunk {
     plant_revision: u32,
     placement_authored: Option<bool>,
     planting: Option<&'static str>,
-    // The latest prepared detail can be one frame ahead of the GPU.
-    foliage: Option<(Detail, Season)>,
+    // The latest prepared detail can be one frame ahead of the GPU. Last, how
+    // often stones had fallen on the plants.
+    foliage: Option<(Detail, Season, u32)>,
     pending_cover: Option<foreground::Prepared>,
     cover: Option<Object3D>,
     root: Object3D,
@@ -1304,7 +1305,7 @@ impl RoomChunk {
         let dx = (eye.x.abs() - f64::from(HALF)).max(0.);
         let dz = (eye.z.abs() - f64::from(HALF)).max(0.);
         let distance = dx.hypot(dz);
-        let previous = self.foliage.map(|(d, _)| d);
+        let previous = self.foliage.map(|(d, ..)| d);
         let detail = if distance < 7. || (previous == Some(Detail::Near) && distance < 11.) {
             Detail::Near
         } else if distance < 19. || (previous == Some(Detail::Mid) && distance < 24.) {
@@ -1326,7 +1327,8 @@ impl RoomChunk {
         let growth = self.living.cover_due() && self.pending_cover.is_none();
         let replant = self.planting != vegetation.preset
             || self.placement_authored != Some(self.living.authored);
-        let ready = !growth && !replant && self.foliage == Some((detail, season));
+        let heaps = self.ruin.as_ref().map_or(0, |r| r.heaps);
+        let ready = !growth && !replant && self.foliage == Some((detail, season, heaps));
         if ready && self.pending_cover.is_none() {
             return Ok(());
         }
@@ -1429,7 +1431,14 @@ impl RoomChunk {
                 self.placement_authored = Some(self.living.authored);
                 self.beds.survey(gpu, &mut self.placements)?;
             }
-            self.foliage = Some((detail, season));
+            if let Some(wall) = &self.ruin {
+                // No stone that falls beside a tree fells it.
+                let free =
+                    |r: &Root| r.height > 1.5 || !wall.buries([r.position[0], r.position[2]]);
+                self.placements.retain(free);
+                self.fields.retain(free);
+            }
+            self.foliage = Some((detail, season, heaps));
             let mut roots = self.placements.clone();
             if let Some(p) = self.living.sites.tree {
                 let mut tree = habitat::bearing_tree(&self.context, &self.terrain, p);
@@ -3435,6 +3444,15 @@ impl Inner {
                 &self.clock,
                 (dt_ms * 0.001).clamp(0., 0.1) as f32,
             )?;
+            for room in self.rooms.values() {
+                let Some(wall) = &room.ruin else { continue };
+                let root = place(&self.gpu, room.root).map_err(|e| e.to_string())?;
+                let [x, z] = [root.x as f32, root.z as f32];
+                for [lo, hi] in &wall.rubble {
+                    env.grass
+                        .lies([[x + lo[0], z - hi[1]], [x + hi[0], z - lo[1]]]);
+                }
+            }
             env.grass.advance(
                 &mut self.gpu,
                 &mut self.rooms,

@@ -426,6 +426,13 @@ impl FieldPlan {
         self.parcels.iter().any(|r| r.contains(p, margin))
     }
 
+    /// Keep only some of the crops.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&Root) -> bool) {
+        for parcel in &mut self.parcels {
+            parcel.roots.retain(&keep);
+        }
+    }
+
     /// The field's cached crowns and geometry remain in the ordinary cover
     /// draw. Dynamic fire, season and soil pigments use the same scar sample.
     pub(crate) fn append(
