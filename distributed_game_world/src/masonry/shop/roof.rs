@@ -2,11 +2,11 @@
 //! the one below it, and the end of the one below that.
 use super::works::{leans, Face, Space, Span, Works};
 use super::{
-    cuts, Form, Frame, Material, BACK, COURSE, DEEP, FRONT, HALF, LONG, QUARTER, STACK, THICK, TOP,
-    WHITE,
+    cuts, Form, Frame, Material, BACK, BASE, COURSE, DEEP, FRONT, HALF, LONG, QUARTER, STACK,
+    THICK, TOP, WHITE,
 };
 use crate::masonry::DRUM;
-use Material::{Oak, Pine, Slate};
+use Material::{Iron, Oak, Pine, Slate};
 
 /// It rises by three where it goes in by four.
 pub(super) const PITCH: f32 = 0.75;
@@ -21,9 +21,9 @@ const SLOPE: i16 = RIDGE / 3 * 5;
 /// Where rafters and slates end. Slabs cover what is above.
 const APEX: Span = [SLOPE - 8, SLOPE - 42];
 /// A slate, how much of it shows, and how thick it is.
-const SLATE: Span = [300, 600];
+const SLATE: Span = [350, 600];
 const SHOWS: i16 = 250;
-const THIN: i16 = 10;
+const THIN: i16 = 7;
 /// The last rows are shorter, and each ends so far below the next one.
 const ROWS: i16 = 12;
 const SHORT: i16 = 120;
@@ -79,25 +79,23 @@ impl Works {
             at: [0., up * 1e-3, out * 1e-3],
             turn: [-sin, 0., 0., cos],
         };
-        let frames = &mut self.plan.frames;
-        frames.push(lies.on(&slope).on(&on.frame()).on(&frames[0]));
-        frames.len() as u16 - 1
+        self.lattice(lies.on(&slope).on(&on.frame()))
     }
 
     /// Plates on the walls, ties from one to the other beside every second pair
-    /// of rafters, and purlins from gable to gable, which carry all pairs
-    /// halfway up.
+    /// of rafters, and purlins through the gables, which carry all pairs
+    /// halfway up and the boards at the ends.
     pub fn timbers(&mut self) {
-        let walls = [HALF, LONG - HALF];
         for on in [FRONT, BACK] {
-            for x in [walls[0], LONG / 2, walls[1]].windows(2) {
+            for x in [HALF, LONG / 2, LONG - HALF].windows(2) {
                 let deep = [FOOT[0] - QUARTER, FOOT[0] + QUARTER];
                 self.put(on.space([x[0], x[1]], deep, [TOP, FOOT[1]]), Oak);
             }
             let up = FOOT[1] + 12 * COURSE;
             let deep = FOOT[0] + 4 * COURSE * 4;
             let deep = [deep, deep + HALF];
-            self.timber(on.space(walls, deep, [up - 2 * COURSE, up]), Oak);
+            let along = [-VERGE, LONG + VERGE];
+            self.timber(on.space(along, deep, [up - 2 * COURSE, up]), Oak);
         }
         for i in (1..PAIRS - 1).step_by(2) {
             let x = rafter(i) + QUARTER;
@@ -108,9 +106,38 @@ impl Works {
         let top = FOOT[1] + RIDGE;
         let ridge = [
             [STACK[1][0] + 36, y - 14, top - 19],
-            [LONG - THICK, y + 14, top + 209],
+            [LONG + VERGE, y + 14, top + 209],
         ];
         self.put(ridge, Pine);
+    }
+
+    /// A board on the cornice, a gutter of iron before it, and a pipe
+    /// down from one of its ends.
+    pub fn gutters(&mut self) {
+        static PIPE: [[f32; 2]; 4] = [[0., 0.8], [0.94, 0.8], [0.95, 1.], [1., 1.]];
+        for on in [FRONT, BACK] {
+            for x in cuts([2 - VERGE, LONG + VERGE - 2], 1900, 0).windows(2) {
+                for (deep, up, what) in [
+                    ([-70, -45], [0, 92], Pine),
+                    ([-175, -70], [8, 16], Iron),
+                    ([-175, -167], [16, 78], Iron),
+                ] {
+                    let up = up.map(|v| TOP + v);
+                    self.put(on.space([x[0], x[1]], deep, up), what).paint = WHITE;
+                }
+            }
+            for i in 0..3 {
+                let long = (TOP - BASE) / 3;
+                let from = BASE + 18 + long * i;
+                let pipe = on.space([60, 136], [-160, -84], [from, from + long - 10]);
+                self.put(pipe, Iron).form = Form::Round {
+                    profile: &PIPE,
+                    flutes: 0,
+                };
+                let holds = [from + long - 400, from + long - 280];
+                self.put(on.space([78, 118], [-84, 0], holds), Iron);
+            }
+        }
     }
 
     pub fn roof(&mut self) {
@@ -215,9 +242,7 @@ impl Works {
             at: [0, DEEP / 2, FOOT[1] + RIDGE + 248].map(|v| f32::from(v) * 1e-3),
             turn: [0., along, 0., along],
         };
-        let frames = &mut self.plan.frames;
-        frames.push(roll.on(&frames[0]));
-        let on = frames.len() as u16 - 1;
+        let on = self.lattice(roll);
         for x in cuts([STACK[1][0], LONG + OVER], 1200, 0).windows(2) {
             let seat = self.lay([[-35, -35, x[0]], [35, 35, x[1]]], Slate);
             seat.frame = on;
