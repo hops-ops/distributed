@@ -15,9 +15,14 @@ export class HabitatSound {
 	private ready = false;
 	private outputVolume = 0.7;
 	private lastSent = -Infinity;
+	private pet = 0;
+	private lastAction = 0;
 	private seenStrikes = new Set<number>();
 
-	constructor(signal: AbortSignal) {
+	private airfield: boolean;
+
+	constructor(signal: AbortSignal, airfield = false) {
+		this.airfield = airfield;
 		this.signal = signal;
 		signal.addEventListener('abort', () => this.stop(), { once: true });
 		document.addEventListener('visibilitychange', () => this.visibility(), { signal });
@@ -64,7 +69,7 @@ export class HabitatSound {
 			numberOfInputs: 0,
 			numberOfOutputs: 1,
 			outputChannelCount: [2],
-			processorOptions: { wasmBytes, frameLength: FRAME_LENGTH },
+			processorOptions: { wasmBytes, frameLength: FRAME_LENGTH, airfield: this.airfield },
 		});
 		this.node = node;
 		this.gain = gain;
@@ -120,6 +125,12 @@ export class HabitatSound {
 		if (context && context.state !== 'closed') void context.close().catch(() => {});
 	}
 
+	blast(distance: number, pan: number): void {
+		if (this.ready && this.context?.state === 'running' && !document.hidden && distance < 48) {
+			this.node?.port.postMessage({ type: 'blast', distance, pan });
+		}
+	}
+
 	volume(value: number): void {
 		this.outputVolume = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
 		this.setOutputVolume();
@@ -139,6 +150,17 @@ export class HabitatSound {
 		else if (context.state !== 'running') void context.resume().catch(() => {});
 	}
 
+	/** Only a new summon or launch on this player triggers a call. */
+	companion(kind: number, status: number): void {
+		const action = (status >> 5) & 7;
+		const cue = kind && (kind !== this.pet || (action && action !== this.lastAction));
+		this.pet = kind;
+		this.lastAction = action;
+		if (cue && this.ready && this.context?.state === 'running' && !document.hidden) {
+			this.node?.port.postMessage({ type: 'companion', kind, action });
+		}
+	}
+
 	/** Forward at most one control frame per ~33 ms. The Wasm-backed source
 	 * may be reused or invalidated on the next renderer call, so transfer an
 	 * independent copy of the audio control record. */
@@ -153,7 +175,7 @@ export class HabitatSound {
 		// Retain the event history across user stop/start cycles; the Rust
 		// mixer additionally de-duplicates IDs throughout a worklet session.
 		const id = frame[10];
-		if (Number.isFinite(id) && id > 0 && Number.isFinite(frame[14]) && frame[14] > 0) {
+		if (!this.airfield && Number.isFinite(id) && id > 0 && Number.isFinite(frame[14]) && frame[14] > 0) {
 			if (this.seenStrikes.has(id)) frame[10] = 0;
 			else this.seenStrikes.add(id);
 		}

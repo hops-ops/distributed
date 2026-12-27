@@ -53,11 +53,11 @@ pub(super) fn spawn(
     parent: Object3D,
     geometry: Arc<BufferGeometry>,
     plants: &Vegetation,
-) -> Result<Object3D, String> {
+) -> Result<clip::Surface, String> {
     let handle = gpu
         .spawn_with_material(
             parent,
-            geometry,
+            Arc::clone(&geometry),
             Arc::clone(&plants.material),
             Default::default(),
         )
@@ -66,7 +66,7 @@ pub(super) fn spawn(
         .get_mut(handle)
         .map_err(|e| e.to_string())?
         .receive_shadow = true;
-    Ok(handle)
+    Ok(clip::Surface::plants(handle, &geometry))
 }
 
 #[derive(Default)]
@@ -75,7 +75,7 @@ pub(super) struct Foreground {
     base_sites: Vec<Leaf>,
     last: Option<View>,
     keys: Vec<u32>,
-    crowns: Option<Object3D>,
+    pub crowns: Option<clip::Surface>,
     triangles: usize,
 }
 
@@ -85,10 +85,37 @@ impl Foreground {
     }
 
     pub fn install(&mut self, catalogue: Catalogue, sites: Vec<Leaf>) {
-        if !catalogue.is_empty() {
-            self.catalogue = catalogue;
-            self.base_sites = sites;
+        self.catalogue = catalogue;
+        self.base_sites = sites;
+    }
+
+    /// Replace one 2 KiB page instead of growing and uploading a room of
+    /// plants for every shot. Apply the same cut to close views and rain.
+    pub fn excavate(
+        &mut self,
+        gpu: &mut GpuApp,
+        plants: &Vegetation,
+        cuts: &game_sim::mobpit::earth::Excavation,
+    ) -> Result<Vec<Leaf>, String> {
+        let offset = self.catalogue.offset();
+        plants
+            .uprooted
+            .write(gpu.renderer(), offset as u64, self.catalogue.excavate(cuts))
+            .map_err(|e| e.to_string())?;
+        self.last = None;
+        if self.keys.iter().any(|&id| self.catalogue.hidden(id)) {
+            if let Some(old) = self.crowns.take() {
+                gpu.dispose(old.node).map_err(|e| e.to_string())?;
+            }
+            self.keys.clear();
+            self.triangles = 0;
         }
+        Ok(self
+            .base_sites
+            .iter()
+            .copied()
+            .filter(|leaf| !self.catalogue.hidden(self.catalogue.id_at(leaf.vertex)))
+            .collect())
     }
 
     pub fn stats(&self) -> [u32; 2] {
@@ -96,7 +123,7 @@ impl Foreground {
     }
     pub fn clear(&mut self, gpu: &mut GpuApp) -> Result<(), String> {
         if let Some(old) = self.crowns.take() {
-            gpu.dispose(old).map_err(|e| e.to_string())?;
+            gpu.dispose(old.node).map_err(|e| e.to_string())?;
         }
         *self = Self::default();
         Ok(())
@@ -119,7 +146,10 @@ impl Foreground {
                     .base_sites
                     .iter()
                     .copied()
-                    .filter(|leaf| !patch.keys.contains(&self.catalogue.id_at(leaf.vertex)))
+                    .filter(|leaf| {
+                        let id = self.catalogue.id_at(leaf.vertex);
+                        !self.catalogue.hidden(id) && !patch.keys.contains(&id)
+                    })
                     .collect::<Vec<_>>();
                 self.triangles = patch.mesh.triangle_count();
                 let next = if patch.keys.is_empty() {
@@ -130,7 +160,7 @@ impl Foreground {
                     Some(spawn(gpu, parent, mesh, plants)?)
                 };
                 if let Some(old) = self.crowns.take() {
-                    gpu.dispose(old).map_err(|e| e.to_string())?;
+                    gpu.dispose(old.node).map_err(|e| e.to_string())?;
                 }
                 self.crowns = next;
                 self.keys = patch.keys;

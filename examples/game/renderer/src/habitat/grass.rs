@@ -11,9 +11,11 @@ use game_sim::{
         PitRoomContext, PitRoomLayout, RoomTerrain, ROOM_SIZE, TERRAIN_CELL,
     },
 };
+use std::sync::Arc;
 
 pub(crate) const TILES: usize = 16;
 pub(crate) const WIDTH: f32 = ROOM_SIZE / TILES as f32;
+pub(crate) const HALF_DIAGONAL: f32 = WIDTH * std::f32::consts::FRAC_1_SQRT_2;
 pub(crate) const SIDE: usize = (ROOM_SIZE / TERRAIN_CELL) as usize + 1;
 const CELLS: usize = (SIDE - 1) / TILES;
 pub(crate) const PAGE_BYTES: usize = SIDE * SIDE * 8;
@@ -27,8 +29,8 @@ pub(crate) fn slot(x: i32, y: i32) -> usize {
 
 pub(crate) struct Tile {
     pub index: u8,
-    pub low: f32,
-    pub high: f32,
+    pub height: f32,
+    pub radius: f32,
     pub cover: f32,
 }
 
@@ -42,7 +44,8 @@ impl Tile {
 #[derive(Default)]
 pub(crate) struct Survey {
     pub tiles: Vec<Tile>,
-    pub upload: Option<Vec<u8>>,
+    base: Arc<[u8]>,
+    pub upload: Option<Arc<[u8]>>,
 }
 
 impl Survey {
@@ -93,6 +96,39 @@ impl Survey {
                 );
             }
         }
+        let base: Arc<[u8]> = bytes.into();
+        Self {
+            tiles: Self::tiles(&base),
+            upload: Some(Arc::clone(&base)),
+            base,
+        }
+    }
+
+    /// The packed meadow is just 8 bytes per sample. Keep its dry-season
+    /// survey and touch only the blades uprooted by the room's edits.
+    pub(crate) fn excavate(
+        &mut self,
+        terrain: &RoomTerrain,
+        cuts: &game_sim::mobpit::earth::Excavation,
+    ) {
+        if self.base.is_empty() {
+            return;
+        }
+        let mut page = Arc::clone(&self.base);
+        if !cuts.is_empty() {
+            let data = Arc::make_mut(&mut page);
+            for (i, [x, y], _) in cuts.posts() {
+                let [col, row] = [x, y].map(|a| ((a + HALF) / TERRAIN_CELL) as usize);
+                let at = (row * SIDE + col) * 8;
+                data[at..at + 4].copy_from_slice(&terrain.heights[i].to_le_bytes());
+                data[at + 4..at + 8].fill(0);
+            }
+        }
+        self.tiles = Self::tiles(&page);
+        self.upload = Some(page);
+    }
+
+    fn tiles(bytes: &[u8]) -> Vec<Tile> {
         let mut tiles = Vec::with_capacity(TILES * TILES);
         for index in 0..TILES * TILES {
             let start = (index % TILES + (index / TILES) * SIDE) * CELLS;
@@ -109,18 +145,18 @@ impl Survey {
                 }
             }
             if cover > 0 {
+                // The height range is fixed for the life of the page. The
+                // view only adds the current grass length to this bound.
+                let half_height = (high - low) * 0.5 + 0.48;
                 tiles.push(Tile {
                     index: index as u8,
-                    low,
-                    high,
+                    height: (low + high) * 0.5 + 0.48,
+                    radius: HALF_DIAGONAL.hypot(half_height + 0.014),
                     cover: cover as f32 / 255.,
                 });
             }
         }
-        Self {
-            tiles,
-            upload: Some(bytes),
-        }
+        tiles
     }
 }
 
@@ -139,6 +175,56 @@ mod tests {
             assert_eq!(pages, (0..MAX_ROOMS).collect());
             assert_eq!(slot(x - 2, y), slot(x + 3, y));
         }
+    }
+
+    #[test]
+    fn a_charge_clips_the_grass_page_only_above_excavated_posts() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 2,
+            y: -7,
+        };
+        let bed = terrain(&ctx);
+        let layout = pit_room(&ctx);
+        let sites = Sites::new(&ctx, &layout, &bed);
+        let settlement = crate::architecture::settlement_plan(&ctx, &layout, &bed, &sites, false);
+        let fields = FieldPlan::survey(&ctx, &layout, &bed, &sites, &settlement.roads, None);
+        let coast = drainage::coast(ctx.seed, (ctx.x, ctx.y));
+        let mut page = Survey::new(&ctx, &layout, &bed, &settlement, &sites, &fields, &coast);
+        let before = page.upload.take().unwrap();
+        let position = |i: usize| [i % SIDE, i / SIDE].map(|n| n as f32 * TERRAIN_CELL - HALF);
+        let mut room = game_sim::mobpit::RoomMovement::new(ctx);
+        let (i, root) = before
+            .chunks_exact(8)
+            .enumerate()
+            .find(|(i, p)| p[4] > 100 && position(*i).iter().all(|v| v.abs() < 15.))
+            .unwrap();
+        let [x, y] = position(i);
+        assert!(room.excavate([x, y, f32::from_le_bytes(root[..4].try_into().unwrap())]));
+        let lowered = room.terrain();
+        page.excavate(&lowered, room.cuts());
+        let after = page.upload.take().unwrap();
+        let mut scraped = 0;
+        for (i, (a, b)) in before
+            .chunks_exact(8)
+            .zip(after.chunks_exact(8))
+            .enumerate()
+        {
+            let [x, y] = position(i);
+            if room.cuts().vertex_depth(x, y) > 0. {
+                assert_eq!(b[4..], [0; 4]);
+                assert_eq!(
+                    f32::from_le_bytes(b[..4].try_into().unwrap()),
+                    lowered.surface(x, y).unwrap().0
+                );
+                scraped += usize::from(a[4] > 0);
+            } else {
+                assert_eq!(a, b);
+            }
+        }
+        assert!(scraped > 0);
+        page.excavate(&bed, &Default::default());
+        assert_eq!(page.upload.unwrap(), before);
     }
 
     #[test]
@@ -192,7 +278,7 @@ mod tests {
                 assert!(count > 500, "pit.{x}.{y} only has {count} turf samples");
             }
             for tile in survey.tiles {
-                assert!(tile.low <= tile.high && tile.cover > 0.);
+                assert!(tile.height.is_finite() && tile.radius >= HALF_DIAGONAL && tile.cover > 0.);
                 assert!(tile.center().into_iter().all(|v| v.abs() < HALF));
             }
         }

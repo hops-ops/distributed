@@ -18,6 +18,15 @@
 mod step;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod aviation;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod raptor;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod quadruped;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod room_window;
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -62,12 +71,21 @@ pub use step::{step_components, StepError, STEP_INPUT_LEN, STEP_STATE_LEN};
 #[path = "../audio/src/layout.rs"]
 mod audio_layout;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/avatar/bundle.rs"]
+mod avatar_bundle;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/avatar/keys.rs"]
+mod avatar_keys;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/environment/deposits.rs"]
 mod deposits;
 #[cfg(any(target_arch = "wasm32", test))]
 mod region;
 #[cfg(target_arch = "wasm32")]
 mod render;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/clip/shadow.rs"]
+mod shadow;
 #[cfg(any(target_arch = "wasm32", test))]
 mod synth6k_pack;
 #[cfg(any(target_arch = "wasm32", test))]

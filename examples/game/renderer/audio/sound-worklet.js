@@ -9,6 +9,10 @@ class HabitatSoundProcessor extends AudioWorkletProcessor {
       if (data?.type === 'stop') {
         this.stopped = true;
         this.pendingFrame = null;
+      } else if (data?.type === 'companion' && !this.stopped) {
+        this.guest?.audio_companion?.(data.kind, data.action);
+      } else if (data?.type === 'blast') {
+        this.guest?.audio_blast(data.distance, data.pan);
       } else if (data?.type === 'frame' && data.values instanceof Float32Array) {
         // Apply one-shot strikes and footfalls as messages arrive, even if more than
         // one control frame reaches the worklet before its next quantum.
@@ -23,7 +27,8 @@ class HabitatSoundProcessor extends AudioWorkletProcessor {
       .then(({ instance }) => {
         if (this.stopped) return;
         const guest = instance.exports;
-        guest.audio_init(Math.round(sampleRate), 0xC0FFEE);
+        if (options.processorOptions.airfield) guest.audio_flight_init(Math.round(sampleRate));
+        else guest.audio_init(Math.round(sampleRate), 0xC0FFEE);
         this.frameLength = guest.audio_frame_len();
         if (this.frameLength !== options.processorOptions.frameLength) {
           throw new Error('Audio controls and mixer versions differ. Reload the page.');

@@ -29,10 +29,8 @@ pub enum Organ {
 }
 
 /// Material map selected per vertex. Every face uses one map; its numeric value
-/// is stable for renderer-side texture arrays. From `Oval` on it names the shape
-/// that a renderer cuts out of the strip of a leaf. The chart of a strip is moved
-/// by twice the number of the leaf.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// is stable for renderer-side texture arrays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PlantTexture {
     Leaf = 0,
@@ -43,26 +41,33 @@ pub enum PlantTexture {
     Stem = 5,
     Fruit = 6,
     Fern = 7,
-    Oval = 8,
+}
+
+/// What a renderer cuts out of the strip of a leaf. The chart of a strip is moved
+/// across by twice the number of the leaf, and along by twice its shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LeafShape {
+    Oval = 1,
     /// Dock: long, with waves at the edge.
-    Wavy = 9,
+    Wavy = 2,
     /// Nettle.
-    Toothed = 10,
+    Toothed = 3,
     /// Plantain, with ribs from end to end.
-    Ribbed = 11,
+    Ribbed = 4,
     /// Dandelion: lobes that point back.
-    Jagged = 12,
+    Jagged = 5,
     /// Ivy and vine.
-    Hand = 13,
-    Clover = 14,
+    Hand = 6,
+    Clover = 7,
     /// Yarrow and carrot: divided twice.
-    Feather = 15,
+    Feather = 8,
     /// Vetch and rose: leaflets in pairs.
-    Pairs = 16,
+    Pairs = 9,
     /// The frond of a fern.
-    Frond = 17,
+    Frond = 10,
     /// Butterbur: a wide round leaf on a stalk.
-    Round = 18,
+    Round = 11,
 }
 
 /// Double-sided triangle geometry, with world-local metre positions. The
@@ -103,18 +108,13 @@ impl Mesh {
     }
     /// Makes a leaf of the rows of vertices from `first` on. Every leaf of a plant
     /// has a number, the same one at every tier.
-    pub(crate) fn strip(
-        &mut self,
-        first: usize,
-        [rows, columns]: [usize; 2],
-        shape: PlantTexture,
-        key: f32,
-    ) {
+    pub fn strip(&mut self, first: usize, [rows, columns]: [usize; 2], shape: LeafShape, key: f32) {
         let number = 2. * key.rem_euclid(32.).floor();
         for uv in self.texcoords.as_chunks_mut::<2>().0[first..].iter_mut() {
             uv[0] += number;
+            uv[1] += 2. * shape as u8 as f32;
         }
-        self.maps[first..].fill(shape);
+        self.maps[first..].fill(PlantTexture::Leaf);
         let across = columns as u32 + 1;
         for row in 0..rows as u32 {
             for column in 0..columns as u32 {

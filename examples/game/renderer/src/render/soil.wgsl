@@ -12,7 +12,6 @@
 @group(1) @binding(11) var s6k_atlas_smp:sampler;
 var<private> s6k_tilt:vec3<f32>;
 var<private> s6k_rough:f32;
-var<private> s6k_ao:f32;
 var<private> s6k_on:f32;
 var<private> road_surface:vec2<f32>;
 var<private> regional_soil:vec4<f32>;
@@ -49,15 +48,32 @@ fn tread(p:vec2<f32>)->vec4<f32>{
         let print=climate.prints[i];
         let size=floor(print.w)*.01;
         let d=p-print.xy;
-        if dot(d,d)>size*size {continue;}
+        if size<=0. || dot(d,d)>size*size {continue;}
         let fresh=fract(print.w);
         let way=vec2(cos(print.z),sin(print.z));
         // One foot length; y runs toward the toes.
         let q=vec2(d.x*way.y-d.y*way.x,dot(d,way))/size;
         let heel=smoothstep(.15,-.25,q.y);
-        let from_axis=q-vec2(0.,clamp(q.y,-.30,.27));
+        var from_axis=q-vec2(0.,clamp(q.y,-.30,.27));
+        var sole=length(from_axis)-mix(.21,.155,heel);
+        if size<.25 {
+            if size>.17 {
+                // Cloven hoof. Leave an unbroken ridge between the two toes.
+                from_axis=q-vec2(select(-.18,.18,q.x>0.),clamp(q.y,-.24,.22));
+                sole=length(from_axis)-.131;
+            } else {
+                from_axis=q+vec2(0.,.156);
+                sole=length(from_axis)-.242;
+                // Central pad and a curved row of four toes.
+                for(var toe=0;toe<4;toe++) {
+                    let x=(f32(toe)-1.5)*.222;
+                    let to=q-vec2(x,.295-1.39*x*x);
+                    let sd=length(to)-.096;
+                    if sd<sole {from_axis=to;sole=sd;}
+                }
+            }
+        }
         let away=length(from_axis);
-        let sole=away-mix(.21,.155,heel);
         // Wind rounds old prints off as it fills them in.
         let soft=mix(.13,.05,fresh);
         let floor_=smoothstep(soft,-.10,sole);
@@ -142,7 +158,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let height=s.position.y-climate.ground.w-water_stage(s.uv1).x;
     let shore=riparian_at(s,height);
     let settled=deposition(s.position);
-    let wet=max(max(shore_atmospheric_wetness(s.uv1),settled.y*.84),max(bank.x*.94,shore*.52));
+    let rain_soaked=max(shore_atmospheric_wetness(s.uv1),settled.y*.84);
+    let wet=max(rain_soaked,max(bank.x*.94,shore*.52));
     // Exposed shelves lose their thin coat first, leaving wind-carved
     // drifts in the lee. The wet line follows the current pool elevation.
     let lee=smoothstep(.51,.97,s.local_normal.y+.13*dot(s.local_normal.xz,vec2(.87,-.49)));
@@ -196,10 +213,11 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // out the individual shoots, retaining the larger patches and litter.
     // Only the green fraction of the surveyed soil can turn to thatch.
     let turf=smoothstep(.012,.114,s.color.g-.81*s.color.r)*smoothstep(.10,.34,height);
+    var dry=0.;
     if turf>0. {
-        let canopy=grass_canopy(s.uv1/32.,s.uv2,height,settled.y,climate.grass,.5);
+        let canopy=grass_canopy(s.uv1/32.,max(s.uv2,vec2(0.)),height,settled.y,climate.grass,.5);
         let straw=mix(canopy.cured,1.,grass_straw_tint(grass_bleaching(canopy,.5)));
-        let dry=mix(straw,1.,canopy.litter);
+        dry=mix(straw,1.,canopy.litter);
         let light=dot(inland,vec3(.24,.68,.08));
         let thatch=light*mix(vec3(1.32,.85,.35),vec3(1.66,1.15,.54),canopy.clump);
         inland=mix(inland,thatch,turf*dry*(1.-.22*detail));
@@ -390,31 +408,65 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     s6k_on=u.custom[0].x;
     s6k_tilt=vec3(0.);
     s6k_rough=.78;
-    s6k_ao=1.;
-    // Sample in uniform control flow. The enable flag only mixes the result.
-    let uv=p*.18;
-    var layer=2;
-    if turf>.35 { layer=0; }
-    else if dune>.35 || pale>.35 { layer=1; }
-    else if moss_hint(s) { layer=3; }
-    if bare>.45 { layer=4; }
-    if frost>.45 { layer=5; }
-    var alb=textureSample(s6k_atlas,s6k_atlas_smp,uv,layer);
-    var nrm=textureSample(s6k_atlas,s6k_atlas_smp,uv,layer+6);
-    let floor_alb=textureSample(s6k_atlas,s6k_atlas_smp,uv*1.35,14);
-    let floor_nrm=textureSample(s6k_atlas,s6k_atlas_smp,uv*1.35,15);
-    if cobble.z>.2 {
-        alb=floor_alb;
-        nrm=floor_nrm;
+    if s6k_on!=0. {
+        // The atlas has a single mip. Choose the layers and UVs before
+        // sampling so a floor and the ground never fetch one another's maps.
+        var layer=2;
+        if turf>.35 { layer=0; }
+        else if dune>.35 || pale>.35 { layer=1; }
+        else if moss_hint(s) { layer=3; }
+        if bare>.45 { layer=4; }
+        if frost>.45 { layer=5; }
+        let floor_tile=cobble.z>.2;
+        let uv=p*.18*select(1.,1.35,floor_tile);
+        let alb=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,select(layer,14,floor_tile),0.);
+        let nrm=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,select(layer+6,15,floor_tile),0.);
+        let luma=vec3(.2126,.7152,.0722);
+        let tint=shaded/max(dot(shaded,luma),.08);
+        var mapped=s6k_srgb(alb.rgb)*mix(vec3(1.),tint,.28)*mix(.72,1.08,nrm.b);
+        // Keep the atlas grain as the grass cures. Reapplying its green
+        // pigment here would erase the straw just beyond the blade cutoff.
+        if layer==0 && !floor_tile {
+            mapped=mix(mapped,tint*dot(mapped,luma),dry);
+        }
+        shaded=mix(shaded,mapped,.82*(1.-.55*frost));
+        s6k_tilt=vec3(nrm.xy*2.-1.,0.);
+        s6k_rough=clamp(alb.a,.28,.96);
+        shaded*=mix(1.,nrm.b,.55);
     }
-    let tint=shaded/max(dot(shaded,vec3(.2126,.7152,.0722)),.08);
-    let mapped=s6k_srgb(alb.rgb)*mix(vec3(1.),tint,.28)*mix(.72,1.08,nrm.b);
-    shaded=mix(shaded,mapped,.82*(1.-.55*frost)*s6k_on);
-    s6k_tilt=vec3(nrm.xy*2.-1.,0.)*s6k_on;
-    s6k_rough=mix(.78,clamp(alb.a,.28,.96),s6k_on);
-    s6k_ao=mix(1.,clamp(nrm.b,.35,1.),s6k_on);
-    shaded*=mix(1.,s6k_ao,.55);
-    return vec4(shaded,1.);
+    // The second UV stores negative cut depth in place of living straw.
+    // Draw fractured turf, a humus seam, iron-rich subsoil and coarse till
+    // in section. Keep the bands on the old surface, even on hillsides.
+    let cut=max(0.,-s.uv2.x);
+    if cut>0. {
+        let chips=clamp((fine-.81)*5.+.36*mottling,0.,1.);
+        let section=cut+.063*mottling+.11*(grain-.84);
+        let margin=smoothstep(.0,.082,cut+.036*(chips-.48));
+        let dark=vec3(.094,.045,.021)*(.72+.43*grain);
+        let clay=mix(vec3(.218,.097,.043),vec3(.424,.225,.103),.46+.36*mottling);
+        let gravel=mix(vec3(.182,.127,.091),quartz,.11+.33*chips);
+        var face=mix(dark,clay,smoothstep(.095,.235,section));
+        face=mix(face,gravel,smoothstep(.64,1.21,section));
+        let vein=sin(36.*section+2.4*streak+4.*soil);
+        face*=.91+.115*vein+.12*mottling;
+        let fragments=cobbles(p+vec2(.033,-.06)*mottling,240.,.79);
+        let rock=smoothstep(.075,.305,fragments.z+.115*mottling);
+        let fleck=smoothstep(.13,.53,stones.z)*detail;
+        face=mix(face,quartz,fleck*(.34+.38*chips));
+        face=mix(face,mix(vec3(.084,.055,.039),vec3(.41,.34,.22),fragments.w),rock*.88);
+        cobble=mix(cobble,vec4(fragments.xy*.51,rock,fragments.w),margin);
+        let cavity=mix(1.,.72,smoothstep(.16,1.62,cut));
+        // A sealed crater can be damp from rain without being a riverbed.
+        let damp=mix(wet,rain_soaked,smoothstep(.0,.36,-s.uv2.y));
+        shaded=mix(shaded,face*relief*cavity*(1.-.33*damp),margin);
+        s6k_tilt*=1.-margin;
+        s6k_rough=mix(s6k_rough,.91-.31*damp,margin);
+        soil_weather=mix(soil_weather,vec2(0.,damp),margin);
+        road_surface*=1.-margin;
+        cinders*=1.-margin;
+        outcrop.y*=1.-margin;
+    }
+    return vec4(shaded*paw_shade(s.position),1.);
 }
 fn moss_hint(s:VertexOut)->bool{
     return s.color.g>s.color.r*1.05 && s.local_normal.y>.55;

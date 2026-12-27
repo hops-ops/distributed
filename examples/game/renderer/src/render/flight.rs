@@ -1,0 +1,616 @@
+//! Flight scene for Kestrel Sound. The authority and prediction use the same
+//! airframes and height posts. The GPU owns material synthesis, optics, rotor
+//! exposure, gauges, scatter and weather. Only a small uniform block changes
+//! each frame, plus the transforms of the independently hinged assemblies.
+use super::*;
+use crate::aviation::{self, mesh::Surface, scenery, Airframe, Part};
+use game_sim::mobpit::airfield::{self, islands, kind, Kind, Phase, Pilot, COUNT};
+use std::f64::consts::{FRAC_PI_2, TAU};
+use Quaternion as Q;
+use Vector3 as V;
+
+mod atmosphere;
+mod camera;
+mod chart;
+mod machines;
+mod sea;
+
+use machines::{Aircraft, Sample};
+
+fn error(e: impl ToString) -> String {
+    e.to_string()
+}
+
+// The same progress curve drives the hinges, the pilot rig and the camera.
+pub(super) use aviation::ramp;
+
+#[derive(Clone, Copy)]
+pub(super) struct Ride {
+    pub pilot: Pilot,
+    pub ignition: aviation::boarding::Ignition,
+    pub rotation: Q,
+    pub progress: f64,
+}
+
+impl Ride {
+    pub fn kind(self) -> Kind {
+        kind(self.pilot.slot)
+    }
+    pub fn path(self) -> aviation::boarding::Climb {
+        let [x, y] = self.pilot.approach;
+        aviation::boarding::Climb {
+            kind: self.kind(),
+            t: self.progress,
+            from: self.rotation.inverse() * V::new(f64::from(x), 0., -f64::from(y)),
+        }
+    }
+    pub fn door(self) -> f64 {
+        self.path().door()
+    }
+}
+
+fn geometry(s: Surface) -> Result<BufferGeometry, String> {
+    let mut g = BufferGeometry::default();
+    for (name, data, n) in [
+        ("position", s.points, 3),
+        ("normal", s.normals, 3),
+        ("color", s.colors, 3),
+        ("uv", s.uv, 2),
+        ("uv1", s.coords, 2),
+    ] {
+        g.set_attribute(
+            name,
+            Attribute::F32(BufferAttribute::new(data, n, false).map_err(error)?),
+        );
+    }
+    g.set_index(Some(s.indices));
+    g.compute_bounding_sphere().map_err(error)?;
+    Ok(g)
+}
+
+use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
+struct Program {
+    draw: Arc<ShaderProgram>,
+    depth: Option<Arc<ShadowProgram>>,
+}
+async fn shader(gpu: &GpuApp, source: &str, buffers: &[&GpuBuffer]) -> Result<Program, String> {
+    let source = [include_str!("flight/weather.wgsl"), source].join("\n");
+    Ok(Program {
+        draw: Arc::new(
+            ShaderProgram::new(gpu.renderer(), &source, buffers)
+                .await
+                .map_err(error)?,
+        ),
+        depth: None,
+    })
+}
+
+#[derive(Default)]
+struct Pass {
+    slot: usize,
+    glass: bool,
+    shadow: bool,
+    instanced: bool,
+    order: i32,
+}
+
+fn spawn(
+    gpu: &mut GpuApp,
+    parent: Object3D,
+    g: Arc<BufferGeometry>,
+    program: &Program,
+    pass: Pass,
+) -> Result<Object3D, String> {
+    let mut mat = MeshBasicMaterial::default();
+    let props = &mut mat.properties;
+    props.vertex_colors = true;
+    props.fog = false;
+    props.vertex_program = Some(Arc::clone(&program.draw));
+    if pass.shadow {
+        props.shadow_program = program.depth.clone();
+    }
+    props.vertex_uniforms[0][0] = pass.slot as f32;
+    props.side = Side::Double;
+    props.transparent = pass.glass;
+    props.force_single_pass = true;
+    props.depth_write = !pass.glass;
+    let id = gpu
+        .spawn_with_material(
+            parent,
+            g,
+            Arc::new(Material::Basic(mat)),
+            Default::default(),
+        )
+        .map_err(error)?;
+    let node = gpu.scene_mut().get_mut(id).map_err(error)?;
+    node.receive_shadow = !pass.glass;
+    node.cast_shadow = pass.shadow;
+    node.frustum_culled = !pass.instanced;
+    node.render_order = pass.order;
+    Ok(id)
+}
+
+// Four vec4s per tail number, consecutive to permit one upload.
+const HEADER: usize = 12;
+const WORDS: usize = HEADER + 16 * COUNT;
+// The island mask is sparse. Keep capacity bounded even when the
+// generated forest occupies a much larger rectangle of open sea.
+const TREES: usize = 131_072;
+
+pub(super) struct World {
+    frame: GpuBuffer,
+    forest: GpuBuffer,
+    chart: chart::Chart,
+    sea: sea::Channel,
+    shade: sea::TreeShade,
+    trees: Object3D,
+    grass: Object3D,
+    land: Object3D,
+    ready: bool,
+    sky: Object3D,
+    fleet: Vec<Aircraft>,
+    own: Option<usize>,
+    destination: Option<[f32; 4]>,
+    walker: V,
+    walking: bool,
+    time: f64,
+    rig: camera::Rig,
+    seed: u32,
+}
+
+impl World {
+    pub async fn new(gpu: &mut GpuApp) -> Result<Self, String> {
+        let frame = GpuBuffer::zeroed(gpu.renderer(), (WORDS * 4) as u64, BufferAccess::Uniform)
+            .map_err(error)?;
+        let forest = GpuBuffer::zeroed(gpu.renderer(), (TREES * 16) as u64, BufferAccess::Read)
+            .map_err(error)?;
+        let chart = chart::Chart::new(gpu).await?;
+        let sea = sea::Channel::new(gpu).await?;
+        let shade = sea::TreeShade::new(gpu, &chart.posts, &forest).await?;
+        let clouds = atmosphere::Clouds::new(gpu).await?;
+        let sky_program = clouds
+            .material(gpu, include_str!("flight/sky.wgsl"), &[&frame])
+            .await?;
+        let ground = clouds
+            .material(
+                gpu,
+                concat!(
+                    include_str!("flight/grid.wgsl"),
+                    include_str!("flight/chart.wgsl"),
+                    include_str!("water/spectrum.wgsl"),
+                    include_str!("flight/lighting.wgsl"),
+                    include_str!("flight/coast.wgsl")
+                ),
+                &[
+                    &frame,
+                    &chart.posts,
+                    &sea.waves,
+                    &shade.atlas,
+                    &chart.patches,
+                ],
+            )
+            .await?;
+        let trees_program = clouds
+            .material(
+                gpu,
+                concat!(
+                    include_str!("flight/grid.wgsl"),
+                    include_str!("flight/chart.wgsl"),
+                    include_str!("flight/forest.wgsl")
+                ),
+                &[&frame, &chart.posts, &forest],
+            )
+            .await?;
+        let grass_program = clouds
+            .material(
+                gpu,
+                concat!(
+                    include_str!("flight/grid.wgsl"),
+                    include_str!("flight/chart.wgsl"),
+                    include_str!("flight/lighting.wgsl"),
+                    include_str!("flight/grass.wgsl")
+                ),
+                &[&frame, &chart.posts],
+            )
+            .await?;
+        let mut paint = clouds
+            .material(
+                gpu,
+                concat!(
+                    include_str!("flight/grid.wgsl"),
+                    include_str!("flight/chart.wgsl"),
+                    include_str!("flight/instruments.wgsl"),
+                    include_str!("flight/lighting.wgsl"),
+                    include_str!("flight/paint.wgsl")
+                ),
+                &[&frame, &chart.posts],
+            )
+            .await?;
+        // Rigid part transforms are already in the scene hierarchy.
+        let depth = "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
+            fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}";
+        paint.depth = Some(Arc::new(
+            ShadowProgram::new(gpu.renderer(), depth)
+                .await
+                .map_err(error)?,
+        ));
+        let wake = shader(gpu, include_str!("flight/wash.wgsl"), &[&frame]).await?;
+        let root = gpu.insert_group();
+        let sky = spawn(
+            gpu,
+            root,
+            sphere_geometry(32)?,
+            &sky_program,
+            Pass {
+                instanced: true,
+                order: 6,
+                ..Pass::default()
+            },
+        )?;
+        let dome = gpu.scene_mut().get_mut(sky).map_err(error)?;
+        dome.scale = V::splat(12700.);
+        spawn(
+            gpu,
+            root,
+            Arc::new(geometry(scenery::water())?),
+            &ground,
+            Pass::default(),
+        )?;
+        let mut tile = geometry(scenery::patch())?;
+        tile.instance_count = Some(scenery::PATCHES as u32);
+        let land = spawn(
+            gpu,
+            root,
+            Arc::new(tile),
+            &ground,
+            Pass {
+                instanced: true,
+                ..Pass::default()
+            },
+        )?;
+        gpu.scene_mut().get_mut(land).map_err(error)?.instance_count = Some(0);
+        let mut clump = geometry(scenery::tuft())?;
+        clump.instance_count = Some(2 * 128 * 128);
+        let grass = spawn(
+            gpu,
+            root,
+            Arc::new(clump),
+            &grass_program,
+            Pass {
+                instanced: true,
+                ..Pass::default()
+            },
+        )?;
+        let mut cluster = geometry(scenery::fir())?;
+        cluster.instance_count = Some(TREES as u32);
+        let trees = spawn(
+            gpu,
+            root,
+            Arc::new(cluster),
+            &trees_program,
+            Pass {
+                instanced: true,
+                ..Pass::default()
+            },
+        )?;
+        gpu.scene_mut()
+            .get_mut(trees)
+            .map_err(error)?
+            .instance_count = Some(0);
+        let (apron, lights) = scenery::airport();
+        let lenses = shader(gpu, include_str!("flight/guides.wgsl"), &[&frame]).await?;
+        spawn(
+            gpu,
+            root,
+            Arc::new(geometry(lights)?),
+            &lenses,
+            Pass {
+                glass: true,
+                ..Pass::default()
+            },
+        )?;
+        spawn(
+            gpu,
+            root,
+            Arc::new(geometry(apron)?),
+            &paint,
+            Pass {
+                shadow: true,
+                ..Pass::default()
+            },
+        )?;
+        let mut fleet = Vec::new();
+        for variant in [Kind::Helicopter, Kind::Plane] {
+            let batches = Airframe::build(variant)
+                .sections
+                .into_iter()
+                .map(|(part, s)| Ok((part, Arc::new(geometry(s)?))))
+                .collect::<Result<Vec<_>, String>>()?;
+            for home in airfield::HOME
+                .into_iter()
+                .filter(|s| kind(s.slot) == variant)
+            {
+                fleet.push(Aircraft::new(gpu, home, &batches, &paint, &wake)?);
+            }
+        }
+        fleet.sort_by_key(|v| v.slot);
+        let sun = gpu.sun_node();
+        let light = gpu.scene_mut().get_mut(sun).map_err(error)?;
+        light.cast_shadow = true;
+        light.shadow.map_size = Some(2048);
+        light.shadow.extent = 29.;
+        light.shadow.bias = -0.00038;
+        light.shadow.normal_bias = 0.019;
+        light.shadow.radius = 1.38;
+        light.shadow.far = 170.;
+        if let NodeKind::Light(Light::Directional {
+            color, intensity, ..
+        }) = &mut light.kind
+        {
+            *color = Color(V::new(1., 0.905, 0.79));
+            *intensity = std::f64::consts::PI * 0.84;
+        }
+        Ok(Self {
+            frame,
+            forest,
+            chart,
+            sea,
+            shade,
+            trees,
+            grass,
+            land,
+            ready: false,
+            sky,
+            fleet,
+            own: None,
+            destination: None,
+            walker: V::ZERO,
+            walking: false,
+            time: 0.,
+            rig: Default::default(),
+            seed: 0,
+        })
+    }
+    pub fn build(&mut self, gpu: &mut GpuApp, seed: u32) -> Result<(), String> {
+        if self.ready && self.seed == seed {
+            return Ok(());
+        }
+        self.sea.seed(gpu, seed)?;
+        let survey = scenery::survey(seed);
+        self.chart.bake(gpu, &survey)?;
+        gpu.scene_mut()
+            .get_mut(self.land)
+            .map_err(error)?
+            .instance_count = Some(survey.patches.len() as u32);
+        let trees = survey.trees;
+        if trees.len() > TREES {
+            return Err("airfield forest exceeds instance capacity".into());
+        }
+        if !trees.is_empty() {
+            let bytes: Vec<u8> = trees
+                .iter()
+                .flatten()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            self.forest
+                .write(gpu.renderer(), 0, &bytes)
+                .map_err(error)?;
+        }
+        self.shade.bake(gpu, trees.len() as u32)?;
+        gpu.scene_mut()
+            .get_mut(self.trees)
+            .map_err(error)?
+            .instance_count = Some(trees.len() as u32);
+        self.seed = seed;
+        self.ready = true;
+        Ok(())
+    }
+
+    /// Return a nearby pilot door's heading on the first frame back
+    /// on foot, including a new session resumed at a remote landing site.
+    pub fn sync(&mut self, entities: &mut [Drawn], ms: f64) -> Option<f64> {
+        let mut samples = [None; COUNT];
+        let mut local = None;
+        let mut walker = None;
+        self.walker = V::ZERO;
+        // The local predicted pilot may already be stepping aboard while a
+        // parked report from the previous network frame is still present.
+        for entity in entities.iter() {
+            if entity.mine && !entity.airborne {
+                walker = Some(V::new(
+                    entity.x.into(),
+                    entity.z.into(),
+                    -f64::from(entity.y),
+                ));
+                self.walker = V::new(entity.vx.into(), 0., -f64::from(entity.vy));
+            }
+            if let Some(sample) = Sample::read(entity) {
+                let id = usize::from(sample.pilot.slot) - 1;
+                if entity.mine {
+                    local = Some(id);
+                    self.destination = entity.destination;
+                }
+                if samples[id].is_none() || entity.mine || (sample.occupied() && local != Some(id))
+                {
+                    samples[id] = Some(sample);
+                }
+            }
+        }
+        let mut door = None;
+        if local.is_some() {
+            self.walking = false;
+        } else if let Some(at) = walker.filter(|_| !self.walking) {
+            // Prefer the previous occupied pose across a snapshot that
+            // hasn't published its parked replacement yet.
+            let previous = self.own.map(|i| self.fleet[i].pose);
+            for craft in previous.iter().chain(samples.iter().flatten()) {
+                self.walking = true;
+                let [forward, right] = kind(craft.pilot.slot).door();
+                let tread =
+                    craft.at + craft.ride().rotation * V::new(forward.into(), 0., right.into());
+                if at.distance(tread) < 1.35 {
+                    door = Some(f64::from(craft.pilot.yaw));
+                    break;
+                }
+            }
+        }
+        if self.own != local {
+            self.rig.transfer(local.is_some());
+            self.own = local;
+        }
+        for (v, s) in self.fleet.iter_mut().zip(samples) {
+            v.follow(s, ms, self.seed);
+        }
+        for e in entities {
+            let p = Pilot::read(e.flight);
+            if p.slot > 0 {
+                let hull = &self.fleet[usize::from(p.slot) - 1];
+                let at = hull.pose.at;
+                e.x = at.x as f32;
+                e.y = -at.z as f32;
+                e.z = at.y as f32;
+                e.ride = Some(hull.pose.ride());
+            }
+        }
+        door
+    }
+
+    /// Listener state and four spatialized engines. The worklet integrates
+    /// pressure, fire order and air turbulence at the actual sample rate.
+    pub fn sound(&self, eye: V, right: V, first: bool) -> Vec<f32> {
+        use crate::audio_layout::{ENGINE_START, ENGINE_WIDTH, FRAME_LEN};
+        let mut values = vec![0.; FRAME_LEN];
+        let motion = self
+            .own
+            .map_or(self.walker, |i| self.fleet[i].pose.velocity);
+        values[0] = self.own.map_or(0., |i| {
+            let seat = self.fleet[i].pose;
+            f32::from(first)
+                * ramp(0.46, 0.69, seat.progress) as f32
+                * (1. - seat.ride().door() as f32)
+        });
+        values[1] = (motion.length() / 58.).min(1.) as f32;
+        values[2] = if self.own.is_none() {
+            self.walker.length() as f32
+        } else {
+            0.
+        };
+        for (id, hull) in self.fleet.iter().enumerate() {
+            let pose = hull.pose;
+            let p = pose.pilot;
+            let delta = pose.at - eye;
+            let ray = delta.normalize_or_zero();
+            let altitude = pose.at.y - f64::from(pose.deck);
+            let index = ENGINE_START + id * ENGINE_WIDTH;
+            values[index..index + ENGINE_WIDTH].copy_from_slice(&[
+                pose.rpm() as f32,
+                f32::from(p.power) / f32::from(airfield::FULL),
+                delta.length() as f32,
+                right.dot(ray) as f32,
+                (pose.velocity - motion).dot(ray) as f32,
+                p.phase as u8 as f32,
+                pose.ride().door() as f32,
+                f32::from(altitude < 0.09),
+                pose.velocity() as f32,
+                f32::from(self.own == Some(id)),
+                pose.progress as f32,
+                altitude.max(0.) as f32,
+                pose.velocity.y as f32,
+            ]);
+        }
+        values
+    }
+
+    fn draw(&mut self, gpu: &mut GpuApp, view: camera::View, ms: f64) -> Result<(), String> {
+        let dt = ms.clamp(0., 100.) * 0.001;
+        self.time = (self.time + dt) % 7200.;
+        self.sea.advance(gpu, dt as f32, view.reduced)?;
+        let (focus, eye, cockpit) =
+            self.rig
+                .apply(gpu, self.seed, view, &self.fleet, self.own, dt)?;
+        let sun = gpu.sun_node();
+        let light = gpu.scene_mut().get_mut(sun).map_err(error)?;
+        // Keep a fixed grid in the plane of the shadow map to avoid crawl.
+        let center = (focus * 12.).round() / 12.;
+        light.position = center + V::new(-56., 38., 39.);
+        if let NodeKind::Light(Light::Directional { target, .. }) = &mut light.kind {
+            *target = center;
+        }
+        gpu.scene_mut().get_mut(self.sky).map_err(error)?.position = eye;
+        let ground = islands::terrain(self.seed, eye.x as f32, -eye.z as f32);
+        gpu.scene_mut().get_mut(self.grass).map_err(error)?.visible =
+            eye.y < f64::from(ground.max(islands::SEA)) + 38.;
+        let mut words = [0f32; WORDS];
+        words[..4].copy_from_slice(&[
+            self.time as f32,
+            f32::from(view.reduced),
+            self.own.map_or(0., |i| (i + 1) as f32),
+            f32::from(cockpit),
+        ]);
+        if let Some(id) = self.own {
+            let pose = self.fleet[id].pose;
+            let waypoint = self.destination.unwrap_or_else(|| {
+                if pose.ride().kind() == Kind::Helicopter {
+                    let [x, y, z] = islands::RIDGE;
+                    [x, y, z, 0.]
+                } else {
+                    let [lo, _, hi, _] = islands::EAST;
+                    [(lo + hi) * 0.5, 0., islands::EAST_HEIGHT, (hi - lo) * 0.5]
+                }
+            });
+            words[4..8].copy_from_slice(&waypoint);
+            words[8] = pose.velocity.x as f32;
+            words[9] = -pose.velocity.z as f32;
+        }
+        for (v, info) in self
+            .fleet
+            .iter_mut()
+            .zip(words[HEADER..].as_chunks_mut::<16>().0)
+        {
+            v.animate(gpu, eye, dt, info)?;
+        }
+        let bytes = words.map(f32::to_le_bytes);
+        self.frame
+            .write(gpu.renderer(), 0, bytes.as_flattened())
+            .map_err(error)?;
+        Ok(())
+    }
+}
+
+impl Inner {
+    /// The step is starboard. Looking back toward the cabin keeps the
+    /// pursuit camera on that same side after a turn in flight. Keep a
+    /// player's old bearing if the cabin is already in front of them.
+    pub(super) fn face_pilot_door(&mut self, yaw: f64) {
+        let current = if self.first_person {
+            self.look_yaw - FRAC_PI_2
+        } else {
+            self.orbit_yaw
+        };
+        let away = (current - yaw).cos() < 0.79;
+        self.orbit_yaw = if away { yaw + 0.11 } else { current };
+        self.look_yaw = self.orbit_yaw + FRAC_PI_2;
+        self.look_pitch = 0.;
+        self.orbit_pitch = self.orbit_pitch.clamp(0.138, 0.19);
+        self.distance = self.distance.clamp(5.35, 7.5);
+        self.orbit_pending = V::ZERO;
+    }
+
+    pub(super) fn draw_airfield(&mut self, ms: f64) -> Result<(), String> {
+        let view = camera::View {
+            follow: self.follow,
+            orbit: self.orbit_yaw,
+            pitch: self.orbit_pitch,
+            distance: self.distance,
+            first: self.first_person,
+            look: self.look_yaw,
+            tilt: self.look_pitch,
+            reduced: self.clock.reduced,
+        };
+        if let Some(field) = &mut self.airfield {
+            field.draw(&mut self.gpu, view, ms)?;
+        }
+        let camera = clip::View::new(&self.gpu)?;
+        self.present_frame(CanvasOutput::Retained, camera.projection)
+    }
+}

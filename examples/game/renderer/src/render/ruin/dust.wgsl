@@ -5,6 +5,7 @@
 const LASTS:f32=2.8;
 fn puff_age()->f32{return climate.field.x-u.custom[0].x;}
 fn puff_flies(kind:f32)->bool{return abs(u.custom[1].w-kind)<.5;}
+fn impact_charge()->bool{return u.custom[1].w>2.5;}
 // Sparks and splinters fly along their length. Where one is, and that length as
 // the camera sees it.
 struct Shard {at:vec3<f32>,along:vec2<f32>,wide:f32}
@@ -47,6 +48,19 @@ fn deform(r:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         at+=age*vec3(.10*climate.field.y,.10-.05*age,0.);
         wide=size*(.16+.62*spread*(.6+.6*k.z));
         spin+=(k.y-.5)*age;
+        if impact_charge() {
+            // A fast pressure front with slower, rising columns of dirt.
+            let loft=(1.-exp(-5.*age))*(.27+1.51*k.z);
+            at+=vec3(0.,loft,.0)+u.custom[1].xyz*spread*.64;
+        }
+    } else if impact_charge() {
+        let spray=puff_flies(4.);
+        let t=min(age,1.8);
+        let launch=out*(1.13+2.36*k.z)+u.custom[1].xyz*1.75;
+        at=launch*t+vec3(0.,t*(2.25+4.9*k.y-4.905*t),0.);
+        let radius=select(.024+.09*k.x*k.x,.014+.038*k.x,spray);
+        wide=radius*smoothstep(-.28,.03,at.y)*(1.-smoothstep(1.38,1.8,age));
+        spin+=t*(6.+9.*k.x);
     } else if !puff_flies(0.) {
         let s=shard(k,turn,age);
         let c=vec2(uv.x,2.*uv.y-1.);
@@ -93,6 +107,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         // Chips are broken shapes, not squares.
         let edge=abs(c.x)*.9+abs(c.y+.35*c.x)*.75;
         if edge>.8 {discard;}
+        if puff_flies(4.) {
+            let glint=smoothstep(.2,.9,c.y);
+            return vec4((vec3(.45,.74,.78)+glint)*(sky+.64*sun)*.73,.76);
+        }
+        if puff_flies(3.) {
+            let clod=mix(vec3(.105,.049,.018),vec3(.38,.226,.11),s.color.g);
+            let face=select(.66,1.27,c.y>.12-.38*c.x);
+            return vec4(clod*(sky+.85*sun)*face*(.84+.34*c.y),1.);
+        }
         return vec4(vec3(.52,.42,.31)*(.6*sky+.55*sun),1.);
     }
     let seed=s.color.gb*31.;
@@ -100,6 +123,19 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let body=max(1.-dot(c,c),0.);
     let near=smoothstep(.25,1.1,length(s.view_position));
     let alpha=near*smoothstep(0.,.05,age)*pow(1.-age/LASTS,1.7)*.50*smoothstep(.08,.32,u.custom[0].y)*body*smoothstep(.22,.80,wisp*(.45+.8*body));
+    if puff_flies(4.) {
+        let spray=mix(vec3(.43,.67,.71),vec3(.91,.97,1.),wisp);
+        let mist=alpha*(1.-smoothstep(.28,1.4,age));
+        return vec4(spray*(sky+.51*sun)*mist,mist);
+    }
+    if puff_flies(3.) {
+        let heat=exp(-7.3*age);
+        let flash=heat*near*body*body*wisp*clamp(u.custom[0].y-.68,0.,1.);
+        let dust=mix(vec3(.137,.078,.037),vec3(.53,.358,.193),wisp);
+        let light=mix(vec3(1.45,.34,.046),vec3(2.7,1.32,.48),heat*wisp);
+        let opacity=alpha*1.26;
+        return vec4(dust*(sky+.44*sun)*opacity+light*flash,opacity);
+    }
     let color=vec3(.80,.755,.68)*(sky+.40*sun);
     return vec4(color*alpha,alpha);
 }

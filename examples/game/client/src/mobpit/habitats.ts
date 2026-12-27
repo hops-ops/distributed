@@ -59,7 +59,7 @@ function options(select: HTMLSelectElement, choices: string[], wanted: string | 
 	select.value = wanted && choices.includes(wanted) ? wanted : fallback;
 }
 
-export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHome: () => void, browseSeeds: () => void) {
+export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHome: () => void, browseSeeds: () => void, signedIn = false) {
 	const heading = habitatHeading(signal);
 	const { compass, button, clock } = heading;
 	const panel = document.createElement('section');
@@ -169,7 +169,12 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			<span class="habitat-note" role="status" id="habitat-audio-status"></span>
 			<dl class="field-keys">
 				<dt>U</dt><dd>Customize your character and equip earned gear</dd>
+				<dt>4 / 5</dt><dd>Cycle companions or use their ability</dd>
+				<dt>6 / 7</dt><dd>Choose a pet or focus the camera on your dog, cat or goat</dd>
+				<dt>8</dt><dd>Change your dog, cat or goat’s coat</dd>
+				<dt>D-pad</dt><dd>Left and right cycle pets, up uses their ability, down toggles the close camera</dd>
 				<dt>Space</dt><dd>Hold for a three-strike fist or sword combo</dd>
+				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). On a controller, click the left stick (L3).</dd>
 				<dt>Q</dt><dd>Jump or hold to fly with Skyweave boxers</dd>
 				<dt>Shift</dt><dd>Face your attacker and hold to block. Press just before impact to parry.</dd>
 				<dt>E</dt><dd>Dodge in the direction you move or break thin ice</dd>
@@ -181,7 +186,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<dt>H</dt><dd>Hide the interface</dd>
 			</dl>
 		</section>
-		<footer><a href="/">← World atlas</a><button type="button">Reset</button></footer>`;
+		<footer><a href="/">← Home</a><a href="${signedIn ? '/pit?airfield=1' : '/mobpit/webgpu/?world=habitats&zone=pit.428.-106'}">Airfield ↗</a><button type="button">Reset</button></footer>`;
 	const tabs = [...panel.querySelectorAll<HTMLButtonElement>('[role=tab]')];
 	const sections = tabs.map(tab => panel.querySelector<HTMLElement>('#' + tab.getAttribute('aria-controls'))!);
 	function selectSection(index: number) {
@@ -350,9 +355,13 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 
 	function show(on: boolean) {
 		if (on && document.pointerLockElement) document.exitPointerLock();
+		// Until the next paint a hidden control can still receive keydown.
+		// Return focus before the panel can swallow the next game shortcut.
+		const returnFocus = !on && panel.contains(document.activeElement);
 		panel.hidden = !on;
 		compass.setAttribute('aria-expanded', String(on));
-		compass.blur();
+		if (returnFocus) compass.focus({ preventScroll: true });
+		else compass.blur();
 	}
 	function hide(value: boolean) {
 		hidden = value;
@@ -484,6 +493,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		document.body.classList.remove('habitat-play', 'habitat-hidden');
 	}, { once: true });
 	return {
+		blast(distance: number, pan: number) { sound.blast(distance, pan); },
 		detach() {
 			library.detach();
 			region.detach();
@@ -497,6 +507,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		},
 		room: heading.room,
 		flight: heading.flight,
+		companion: (kind: number, flight: number) => sound.companion(kind, flight),
 		exploring: () => explore.checked,
 		weather(live: number, view: HabitatRenderer, info?: ExpeditionInfo) {
 			if (renderer !== view) {

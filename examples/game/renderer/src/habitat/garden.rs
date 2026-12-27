@@ -5,8 +5,8 @@ use crate::hydrology::water_depth;
 use distributed_game_world::{
     architecture::{Mesh as Architecture, Surface},
     botany::{
-        self, Detail, Harvest, HedgeShape, Organ, PlantTexture, Recipe, Root, Season, Species,
-        SupportPath,
+        self, Detail, Harvest, HedgeShape, LeafShape, Organ, PlantTexture, Recipe, Root, Season,
+        Species, SupportPath,
     },
 };
 use game_sim::mobpit::{
@@ -193,19 +193,18 @@ fn seedling(root: &Root) -> Cover {
                 root.position[2] + sin * reach * t + cos * side * radius,
             ]
         };
-        let first = mesh.organs.len() as u32;
+        let first = mesh.organs.len();
         for t in [0., 0.5, 1.] {
             for side in [-1., 1.] {
                 mesh.positions.extend(point(t, side));
                 mesh.colors.extend(green.map(|v| v * (0.85 + 0.15 * t)));
                 mesh.wind.extend([angle, 0.006 * t]);
                 mesh.organs.push(Organ::Leaf);
-                mesh.maps.push(PlantTexture::Oval);
+                mesh.maps.push(PlantTexture::Leaf);
                 mesh.texcoords.extend([0.5 + 0.5 * side, t]);
             }
         }
-        mesh.indices
-            .extend([0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5].map(|i| first + i));
+        mesh.strip(first, [2, 1], LeafShape::Oval, angle);
     }
     mesh
 }

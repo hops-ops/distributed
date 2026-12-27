@@ -1,24 +1,16 @@
 //! WebGPU implementation of the four packed inverse FFTs. All data remains
 //! resident after uploading the deterministic initial Fourier coefficients.
 use super::*;
-use distributed_game_three::three_rs_wasm::compute::ComputeKernel;
 use distributed_game_world::water::spectral::{Spectrum, AREA, CASCADES, N};
 
-pub(super) struct GpuOcean {
+pub(in crate::render) struct GpuOcean {
     modes: GpuBuffer,
     params: GpuBuffer,
     history: [GpuBuffer; 2],
-    rows: ComputeKernel,
-    columns: ComputeKernel,
-    foam: [ComputeKernel; 2],
+    rows: compute::Kernel<1>,
+    columns: compute::Kernel<1>,
+    foam: compute::Kernel<2>,
     ping: usize,
-}
-
-fn readonly(buffer: &GpuBuffer) -> GpuBuffer {
-    GpuBuffer {
-        buffer: buffer.buffer.clone(),
-        access: BufferAccess::Read,
-    }
 }
 
 impl GpuOcean {
@@ -29,43 +21,47 @@ impl GpuOcean {
         let modes = allocate((CELLS * 32) as u64, BufferAccess::Read)?;
         let params = allocate(32, BufferAccess::Uniform)?;
         let scratch = allocate((CELLS * 32) as u64, BufferAccess::ReadWrite)?;
-        let scratch_read = readonly(&scratch);
         let history = [
             allocate((CELLS * 4) as u64, BufferAccess::ReadWrite)?,
             allocate((CELLS * 4) as u64, BufferAccess::ReadWrite)?,
         ];
-        let previous = [readonly(&history[0]), readonly(&history[1])];
         let common = include_str!("fft.wgsl");
         let rows_src = format!("{common}\n{}", include_str!("fft_rows.wgsl"));
         let columns_src = format!("{common}\n{}", include_str!("fft_columns.wgsl"));
-        let rows = ComputeKernel::new(renderer, &rows_src, &[&params, &modes, &scratch])
-            .await
-            .map_err(|e| e.to_string())?;
-        let columns = ComputeKernel::new(renderer, &columns_src, &[&params, &scratch_read, wave])
-            .await
-            .map_err(|e| e.to_string())?;
-        let source = include_str!("fft_foam.wgsl");
-        let first = ComputeKernel::new(
-            renderer,
-            source,
-            &[&params, wave, &previous[0], &history[1]],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        let second = ComputeKernel::new(
-            renderer,
-            source,
-            &[&params, wave, &previous[1], &history[0]],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        let groups = [N as u32, CASCADES as u32, 1];
+        let (rows, columns, foam) = futures_util::try_join!(
+            compute::Kernel::new(
+                gpu,
+                "Ocean rows",
+                &rows_src,
+                [[&params, &modes, &scratch]],
+                groups
+            ),
+            compute::Kernel::new(
+                gpu,
+                "Ocean columns",
+                &columns_src,
+                [[&params, &scratch, wave]],
+                groups
+            ),
+            compute::Kernel::new(
+                gpu,
+                "Ocean foam",
+                include_str!("fft_foam.wgsl"),
+                [
+                    [&params, wave, &history[0], &history[1]],
+                    [&params, wave, &history[1], &history[0]],
+                ],
+                [(AREA * CASCADES / 64) as u32, 1, 1],
+            ),
+        )?;
         let result = Self {
             modes,
             params,
             history,
             rows,
             columns,
-            foam: [first, second],
+            foam,
             ping: 0,
         };
         result.reseed(gpu, spectrum)?;
@@ -107,15 +103,11 @@ impl GpuOcean {
         self.params
             .write(renderer, 0, &bytes)
             .map_err(|e| e.to_string())?;
-        self.rows
-            .dispatch(renderer, [N as u32, CASCADES as u32, 1])
-            .map_err(|e| e.to_string())?;
-        self.columns
-            .dispatch(renderer, [N as u32, CASCADES as u32, 1])
-            .map_err(|e| e.to_string())?;
-        self.foam[self.ping]
-            .dispatch(renderer, [(AREA * CASCADES / 64) as u32, 1, 1])
-            .map_err(|e| e.to_string())?;
+        compute::submit(gpu, "Ocean spectrum", |pass| {
+            self.rows.run(pass, [0]);
+            self.columns.run(pass, [0]);
+            self.foam.run(pass, [self.ping]);
+        });
         self.ping ^= 1;
         Ok(())
     }

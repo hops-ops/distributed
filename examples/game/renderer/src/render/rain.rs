@@ -149,7 +149,7 @@ impl Shelter {
             let mut all = (0..half).filter(|i| filled(i)[k]);
             let first = all.next().unwrap_or(0);
             let last = all.next_back().unwrap_or(first);
-            ((first + last + 1) / 2).saturating_sub(Self::SIDE / 2)
+            (first + last).div_ceil(2).saturating_sub(Self::SIDE / 2)
         });
         let heights = std::array::from_fn(|i| {
             let [x, y] = [from[0] + i % Self::SIDE, from[1] + i / Self::SIDE];
@@ -227,7 +227,7 @@ fn ground_in(
         return -50.;
     };
     let q = p - center(room);
-    let level = chunk.living.field.at(living::uv([q.x as f32, q.y as f32]));
+    let level = chunk.stage([q.x as f32, q.y as f32]);
     // Both the precipitation field and roof/leaf runoff strike the
     // current catchment surface. A receding lake exposes the real bed
     // again; holes continue to reject water contacts entirely.
@@ -349,7 +349,7 @@ fn plant_patches(room: &RoomChunk, listener: Vector3, roof: &RoofGrid) -> Vec<Pa
             let [x, y, z] = leaf.center();
             let p = point([x, y, z]);
             let distance = p.distance_squared(listener);
-            if distance > 14. * 14. || y <= room.living.field.at(living::uv([x, z])) + 0.02 {
+            if distance > 14. * 14. || y <= room.stage([x, z]) + 0.02 {
                 return None;
             }
             let shaded = roof
@@ -692,7 +692,7 @@ pub(super) struct Rain {
     bytes: Vec<u8>,
 }
 impl Rain {
-    pub async fn new(gpu: &mut GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
+    pub async fn prepare(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Attach<Self>, String> {
         let buffer = GpuBuffer::zeroed(
             gpu.renderer(),
             (GPU_CAPACITY * RECORD_BYTES) as u64,
@@ -717,45 +717,47 @@ impl Rain {
         p.vertex_program = Some(Arc::new(shader));
         let mut geometry = environment::cards([[0., 0., 0.]])?;
         geometry.instance_count = Some(GPU_CAPACITY as u32);
-        let root = gpu.insert_group();
-        let node = gpu
-            .spawn_with_material(
-                root,
-                Arc::new(geometry),
-                Arc::new(Material::Basic(material)),
-                Default::default(),
-            )
+        Ok(Box::new(move |gpu| {
+            let root = gpu.insert_group();
+            let node = gpu
+                .spawn_with_material(
+                    root,
+                    Arc::new(geometry),
+                    Arc::new(Material::Basic(material)),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+            item.frustum_culled = false;
+            item.render_order = 8;
+            item.instance_count = Some(0);
+            item.visible = false;
+            let field = PrecipitationField::new(PrecipitationConfig {
+                quality: Quality::High,
+                seed: 0x93a1_114d,
+                volume: Some(Volume {
+                    radius: 18.,
+                    above: 10.,
+                    below: 14.,
+                }),
+                rain_density: 1.45,
+                snow_density: 1.,
+                ..PrecipitationConfig::default()
+            })
             .map_err(|e| e.to_string())?;
-        let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
-        item.frustum_culled = false;
-        item.render_order = 8;
-        item.instance_count = Some(0);
-        item.visible = false;
-        let field = PrecipitationField::new(PrecipitationConfig {
-            quality: Quality::High,
-            seed: 0x93a1_114d,
-            volume: Some(Volume {
-                radius: 18.,
-                above: 10.,
-                below: 14.,
-            }),
-            rain_density: 1.45,
-            snow_density: 1.,
-            ..PrecipitationConfig::default()
-        })
-        .map_err(|e| e.to_string())?;
-        Ok(Self {
-            shelter: 0.,
-            drips: 0.,
-            gutter: 0.,
-            field,
-            storm: None,
-            tiles: HashMap::new(),
-            hits: Vec::with_capacity(SPLASH_CAPACITY),
-            node,
-            buffer,
-            bytes: Vec::with_capacity(GPU_CAPACITY * RECORD_BYTES),
-        })
+            Ok(Self {
+                shelter: 0.,
+                drips: 0.,
+                gutter: 0.,
+                field,
+                storm: None,
+                tiles: HashMap::new(),
+                hits: Vec::with_capacity(SPLASH_CAPACITY),
+                node,
+                buffer,
+                bytes: Vec::with_capacity(GPU_CAPACITY * RECORD_BYTES),
+            })
+        }))
     }
 
     pub fn set_storm(&mut self, storm: Option<environment::StormFrame>) {

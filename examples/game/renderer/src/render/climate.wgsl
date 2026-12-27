@@ -28,16 +28,43 @@ struct Climate {
     // to, then the height of its eaves, how much of its roof is left, the height
     // of its floor, and how steep its ceiling is.
     house: array<vec4<f32>,2>,
-    // How much daylight there is at places in it, and where it comes from
-    // (masonry::Daylight).
-    daylight: array<vec4<f32>,500>,
+    // How much light there is at places in it and where it comes from: that of the
+    // day, then that of its lamps, then how much of that falls out on 24×24 places
+    // of the ground, four in each (masonry::Daylight).
+    light: array<vec4<f32>,1144>,
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
+    companions: array<vec4<f32>,16>, // four animals, four vectors each
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
     shelter: vec4<f32>, // where the map of that house's roofs begins, whether there is one
     roofs: array<vec4<u32>,256>, // 64×64 heights, half a metre apart (rain::Shelter)
 };
 @group(1) @binding(0) var<uniform> climate: Climate;
+
+// Broad occlusion underneath the ribcage and closer, darker contacts
+// underneath each pad. The pads are in the animal's animated local frame.
+fn paw_shade(p:vec3<f32>)->f32 {
+    var dark=0.;
+    for(var i=0u;i<16u;i+=4u) {
+        let center=climate.companions[i];
+        if center.w<=0. {break;}
+        let d=p-center.xyz;
+        if dot(d,d)>1.45 {continue;}
+        let axis=climate.companions[i+1u].xy;
+        let q=vec2(dot(d.xz,axis*vec2(1.,-1.)),dot(d.xz,axis.yx))/center.w;
+        let body=q*vec2(1.79,3.04);
+        var shade=.48*exp(-1.36*dot(body,body));
+        for(var j=2u;j<4u;j++) {
+            let pad=climate.companions[i+j];
+            let dx=q.x-pad.xy;
+            let dz=q.y-vec2(.1,-.1);
+            let gap=dx*dx*78.+dz*dz*121.;
+            shade+=.68*dot(exp(-gap),pad.zw);
+        }
+        dark=max(dark,shade*(1.-smoothstep(.09,.36,abs(d.y)/center.w)));
+    }
+    return 1.-min(.91,dark);
+}
 
 // Mix pigments at the material stage. This retains the surface lighting,
 // local shade, wet film, season and snow cover from the generated world.
@@ -66,6 +93,27 @@ fn underground(p:vec3<f32>)->f32 {
     return deep;
 }
 
+// How far the lamps in the houses are turned on, at dusk or in a storm.
+fn evening()->f32 {return 1.-smoothstep(.20,.60,climate.sun.w*(1.-.65*climate.air.z));}
+const LAMP=3.*vec3(1.,.70,.40);
+fn glow(cell:vec2<i32>)->f32 {
+    let i=cell.x+24*cell.y;
+    return climate.light[1000+i/4][i%4];
+}
+// What a white face outside throws back of their light that falls out through
+// windows, doors and holes, within four metres of the walls.
+fn lamplight(p:vec3<f32>)->vec3<f32> {
+    let ground=climate.house[0];
+    let size=vec2(ground.z,ground.y)-ground.xw;
+    let wide=abs(size);
+    let on=evening()*(1.-smoothstep(1.5,3.5,p.y-climate.house[1].z));
+    if on<=0. || wide.x<=0. {return vec3(0.);}
+    let q=((p.xz-ground.xw)*sign(size)+4.)/(wide+8.)*24.-.5;
+    if any(q<=vec2(0.)) || any(q>=vec2(23.)) {return vec3(0.);}
+    let i=vec2<i32>(q); let f=q-floor(q);
+    let much=mix(mix(glow(i),glow(i+vec2(1,0)),f.x),mix(glow(i+vec2(0,1)),glow(i+vec2(1)),f.x),f.y);
+    return 1.7*on*much*LAMP*.31830989;
+}
 // How far a place lies in a house, between its walls and under what is left of
 // its roof (masonry::Hall).
 fn indoors(p:vec3<f32>)->f32 {

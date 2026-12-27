@@ -2,7 +2,7 @@
 
 Mob Pit uses [`distributed_game_three`](../../../distributed_game_three), the shared
 `three-rs-wasm` client renderer, to render the same multiplayer world as the
-Babylon.js page. The default WebGPU and WebGL 2 routes present the grid view.
+Babylon.js page. The signed-in WebGPU route `/pit` opens Habitats. The standalone demos start on the grid.
 [Habitats](#habitats) adds the procedural landscape, climate, materials and
 living systems to that world.
 
@@ -23,9 +23,28 @@ Mob Pit owns its scene generation, presentation and flat predicted-step ABI.
 | WebGPU meshes, dynamic surfaces, effects and camera | [Renderer](src/render.rs) and its `render/` modules |
 | Browser controls, network and HUD | [WebGPU page](../client/src/mobpit/webgpu.ts), [world controls](../client/src/mobpit/habitats.ts), and [shared panels](../client/src/mobpit/panels.ts) |
 
-The flat WebGPU step ABI passes 13 state values (`x y vx vy dash cd z vz air buf held ambient travel`)
-and seven input values (`mx my buttons yaw pitch shot delayMs`). The shared
-movement step consumes authoritative water support through `ambient`.
+The WebGPU client runs the room's Rust movement step on each local input.
+When the room replies, the SDK applies the confirmed state, drops acknowledged
+inputs and replays the rest. The local avatar turns using the same
+`PitInput::facing` rule as the room. Other players use interpolated snapshots.
+Damage, defense results and equipment changes wait for confirmation.
+
+On software WebGPU, the fitting room gets the adapter until the dialog
+closes. A timer keeps movement and save commands flowing when the browser
+delays animation callbacks. The timer and the renderer use the same input
+pacer, so a tick is sent only once.
+
+At a doorway, the first prediction can reuse terrain already in the renderer
+or supplied by its worker. The cache key includes the seed and both room
+coordinates. Prediction applies the latest known wall damage separately and
+uses the regular seeded generator on a cache miss.
+
+`pitStepFrame` reuses a single buffer with 13 state values
+(`x y vx vy dash cd z vz air buf held ambient travel`) and seven inputs
+(`mx my buttons yaw pitch shot delayMs`). The step reads confirmed water
+conditions from `ambient`. It writes the next state in place and replaces
+the first input slot with a heading in radians or NaN for no change.
+The previous `pitStepFields` entry point remains available.
 
 ## Pin and setup
 
@@ -57,6 +76,7 @@ Start the game services and client from `examples/game`.
 - [Interactive field guide](http://localhost:5173/guide/)
 - [Babylon grid](http://localhost:5173/mobpit/)
 - [WebGPU grid](http://localhost:5173/mobpit/webgpu/)
+- [Kestrel Sound airfield](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.428.-106)
 - [Habitats](http://localhost:5173/mobpit/webgpu/?world=habitats&weather=live)
 
 With services already running, use `npm run dev` in `examples/game/client`.
@@ -78,12 +98,22 @@ Z (`-game_y`). Rooms share a two-metre simulation overlap, while drawn terrain
 and walls end at the room edges. The 5×5 renderer window maintains a floating
 origin and defers expensive non-urgent uploads. At a gate the outer row begins
 80 m away and streams into view as the player moves. Nearby terrain remains
-resident through the handoff. See [room_window.rs](src/room_window.rs).
+resident through the handoff. A worker uses the same compiled Wasm module
+to prepare height samples during GPU startup and then along the four edges.
+The client retains up to 25 grids for device recovery and 20 for crossings.
+Only ready samples for the exact world seed and room coordinates are passed
+to the renderer. It generates missing terrain synchronously and keeps one
+window of staged or recently evicted grids for quick reversals. See
+[room_window.rs](src/room_window.rs) and
+[terrain-preparation.ts](../client/src/mobpit/terrain-preparation.ts).
 
 ### Vesper players
 
 The WebGPU client loads [two gameplay GLBs](vesper/README.md) in a shared
-Zstandard download from `/mobpit-renderer/vesper/`. Run `./build.sh` with
+Zstandard download from `/mobpit-renderer/vesper/`. A short-lived worker
+uses the already compiled renderer module to expand the bundle during GPU
+startup. If the browser blocks the worker, the page expands it in small
+steps. A renderer remount reuses the imported models. Run `./build.sh` with
 the client's Node version (22.18 or newer) to bundle the models and copy
 them and the notices to both browser hosts. New characters wear a T-shirt, jeans and
 sneakers. Press **U** or click **Character** to change the body, face, hair,
@@ -111,6 +141,37 @@ For a two-client check, follow [Verification](#verification) and run
 with the same environment. `window.mobpit.renderer.avatarStats()` reports
 active rig counts in the order total, Kael, Lyra, moving, attacking, jumping,
 dashing, firing, each of the three combo stages and guarding.
+
+### Companions
+
+[The play guide](../README.md) lists every companion and ability. The
+[room](../server/rooms/src/zone/companion.rs) drives target selection,
+movement, recovery and damage. The [shared pose](../server/sim/src/mobpit/companion.rs)
+packs the action clock, cooldown and guard timers together with a ground
+animal's heading, speed, swim state and position relative to the owner.
+Birds use the position word for the endpoint of the current dive.
+
+The low three bits of `PlayerView.pet` identify the species. The remaining
+bits identify its visible coat. Only the active animal's coat travels in
+snapshots. [The private roster](../server/crawler/src/companions.rs)
+stores all three coat choices as base-three digits in the same save byte
+as the active species. Switching, recalling and crossing a doorway preserve
+each animal's look. In the pet menu, choose a swatch or press **8** to cycle
+the current animal's coat.
+
+[Quadrupeds](src/quadruped.rs) use original, species-specific lofts and
+rest skeletons. Each frame the stride solver fits four feet to the terrain.
+The colour and shadow passes use the same joints. Players share two mesh
+resolutions per species. Only the near mesh carries individual guard hairs.
+The environment uses the animal's location for wakes, grass, contact shadows
+and footprints. In third person, **7** moves the orbit to the animal and
+**Escape** restores the player's camera.
+
+[Companion audio](audio/src/companion.rs) combines synthesized wings,
+impacts and bells with four original animal calls generated using OpenAI
+Sound. The [trimmed calls](audio/clips/) are 24 kHz, 16-bit mono PCM.
+The Habitats audio worklet decodes them from the Wasm module, so the
+browser needs no additional fetch or audio permission beyond enabling Sound.
 
 ### Melee combat
 
@@ -142,6 +203,114 @@ Blue sparks mark a block and gold marks a parry. Reduced motion hides
 sparks and sword trails.
 
 <a id="habitats-experiment"></a>
+
+## Kestrel Sound
+
+Choose **Airfield** in the atlas or enter `pit.428.-106` in the WebGPU client.
+The signed SvelteKit route is `/pit?airfield=1`. The flight scene requires
+WebGPU. Sound starts on a key or pointer gesture. Use the speaker icon to mute
+or enable it when playing with a gamepad. Controllers with dual rumble give
+brief feedback when you grab a door, step up, start, lift off, stall or land.
+The system's reduced motion preference also disables these pulses.
+
+You arrive on foot between two pairs of aircraft. The **K-61** is on the
+left pad and the **NX 42** is at the threshold to your right. More aircraft
+are parked west of the pads. Walk to the marked step beside the right-hand
+door and stand still. Hold the indicated button until the door opens. Your
+character pulls it open, climbs onto the skid or step and settles into the
+seat. Switch to first person on foot before boarding to see the step and
+inside pull from the pilot's point of view. Start the engine to turn the
+rotary switch below the map. The pilot releases it as the engine catches.
+An occupied seat stays with its pilot until they land and get out.
+
+| Action | Keyboard and mouse | Standard gamepad |
+|---|---|---|
+| Walk to an aircraft | W A S D | Left stick |
+| Board at the step, or shut down and climb out at rest | Hold F | Hold Y |
+| Start engine | R | X |
+| Helicopter cyclic | W A S D | Left stick |
+| Helicopter climb / descend | Space / Shift | RT / LT |
+| Plane power up / down | W / S | Left stick up / down |
+| Plane steer on ground, bank in air | A / D | Left stick left / right |
+| Plane elevator up / down | Space / Shift | RT / LT |
+| Pedals left / right | Q / E | LB / RB |
+| Wheel brake | B | B |
+| Chase / cockpit, third / first person on foot | V | R3 |
+| Orbit / look around | Drag, or click for mouse look in first person | Right stick |
+| Cycle navigation target | M | D-pad up |
+| Hide / show flight display | H | |
+
+**First helicopter trip.** Wait for rotor speed, raise collective and
+clear the roofline. Releasing the triggers holds altitude once the climb
+settles. Turn northwest to about **315°** and head for Relay Peak.
+The pad is 162 m above the field. Keep climbing as you cross the water.
+Inside 96 m the hover display shows the pad in amber and your estimated
+stopping position in cyan. Release the cyclic as the dot reaches the ring,
+then ease onto the skids when the ring turns green. At full speed allow
+about 50 m to stop. Cape Light is a second landing site by the lighthouse.
+
+The cockpit map follows your heading, zooms in on approach and stays
+active with the overlay hidden. **M** or **D-pad up** changes the destination
+on both displays. Planes cycle through the three runways. Helicopters can
+also select either pad. The display only gives guidance. You fly the route.
+
+**First plane trip.** Start the engine, apply full throttle and keep
+straight on runway 09. Rotate at 34 kt, climb to about 65 m above the
+field and release the elevator to trim out. Throttle holds its last
+setting. East Channel lies straight ahead on a plateau 24 m above the
+starting runway. Use the distance and alignment cues to reduce power
+and ease the nose down. Look for a green threshold and four approach
+lights on the left. Two red and two white mark the descent path for
+these short strips. More red means low, more white means high. The
+lights change with your viewing angle, so check them from the seat.
+
+The low-speed flare assist eases the nose up close to the deck. Hold
+the brake through rollout, wait for a full stop and hold the door
+button to shut down. If water, a steep drop or another aircraft blocks
+the step, the pilot keeps the engine running. Move to a clear spot
+and try again. The aircraft remains where you left it, available to
+another pilot.
+The shorter North Strip runs north–south. A stall costs height and
+a steep or fast impact returns the pilot to the apron on foot.
+
+### Room and renderer
+
+- The [shared simulation](../server/sim/src/mobpit/airfield.rs) runs at
+  30 Hz in both the room and the WebAssembly predictor. One authority covers
+  the island chain. Terrain collision, runway elevations, building and tree
+  placement and aircraft doors all use the same metre coordinates.
+- [Fleet ownership](../server/rooms/src/zone/airfield.rs) transfers between
+  a parked room entity and its pilot. A player's four additional state
+  words encode engine and phase, attitude, course and approach to the door.
+  To fit the 32-field player update mask alongside companions, the room
+  sends the engine word in `motor` and the last three as little-endian
+  bytes in `instruments`. An empty byte string means all three are zero.
+  The client predicts flight and the interaction meter. A room snapshot
+  confirms ownership changes and shutdown. Parked positions survive room
+  sleep. A reconnect within grace keeps the existing seat.
+- [Procedural surfaces](src/aviation.rs) generate the aircraft sections,
+  door and glazing, controls, flight decks and airport. Rigid parts share
+  indexed geometry between tail numbers. The player uses Mob Pit's existing
+  Vesper wardrobe and skeleton, with the grip, reach and climb solved against
+  the same hinges and pivots. A [strut model](src/aviation/gear.rs) takes
+  the measured sink rate at touchdown and fits the rolling tyres, fork,
+  legs, pilot and camera to the runway. The aircraft and scenery use no
+  imported assets.
+- [WebGPU](src/render/flight.rs) handles the cockpit gauges and moving map,
+  livery, runway markings, atmosphere, ground materials, forest instances,
+  canopy shadows, runway lights, headlamp spill, rotor exposure and shadow,
+  tyre smoke, downwash and FFT sea.
+  One indexed 8 × 8 tile repeats over the land. The vertex shader reads
+  each instance's grid coordinates, height and slope. A [compute pass](src/render/flight/horizon.wgsl)
+  traces the sun and sky visibility and computes normals once per field.
+  The ground, grass, trees and aircraft share that shading. A compact
+  uniform block supplies the moving aircraft transforms and instruments.
+  The [Wasm worklet](audio/src/flight.rs)
+  synthesizes engine, airflow and mechanical sounds from those same aircraft.
+- The [browser scenario](../client/tests/mobpit-flight-browser.mjs) drives
+  a keyboard and an emulated standard controller through real room inputs.
+  Run `node --test tests/mobpit-flight-browser.mjs` from the client
+  directory with the [WebGPU browser prerequisites](#verification).
 
 ## Habitats
 
@@ -234,6 +403,32 @@ and straight timbers, never as cubes, and walks against the same shapes as the
 authority. From more than 12 m away a whole piece is drawn as only its visible
 sides, which looks the same with about a sixth of the triangles.
 
+Try two **Z** shots from the [riverbank](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.5.4&toward=west&hour=10.5&weather=clear&season=summer&grass=lush).
+The first strips away paving and grass and exposes the soil. Cut through a
+bank or reach the water table at −2 m and the connected hollow floods.
+You can walk down into a dry cut and swim out of a deep one.
+
+[Loose earth](../server/sim/src/mobpit/earth.rs) has up to 32 layers of
+50 × 50 × 10 cm voxels. Unsupported soil settles after every impact, so
+the result is a single walkable surface without tunnels or overhangs.
+Bedrock, crags, caverns, temple floors, foundations and the two-metre
+overlap at each room edge stay solid. The room replicates runs of missing
+layers. The renderer rebuilds the bed, clips paving and vegetation, and
+surveys the new shoreline. Dust, clods and spray play only on live hits.
+Floating ice is clipped to the same shoreline. A charge can break the
+ice above it even at bedrock. In freezing weather the newly flooded
+part of a cut uses the same 44-second thaw as a broken ice plate.
+The plant shader checks a 2 KiB visibility mask for the room so each
+uprooted plant disappears as a whole. An intact room keeps the same
+placement and wind phase. The chart samples the edited triangles and
+marks sealed depressions as dry.
+
+With the demo built, run
+`cd client && node --test tests/mobpit-earth-browser.mjs` from the game
+directory to check two WebGPU players, a late join and a doorway round
+trip. The original cuts must return with the player and the neighbouring
+room must stay intact.
+
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.
 
@@ -249,11 +444,12 @@ their own, with one WGSL file for each and no game around them.
 | Space | Strike or hold to chain three punches or sword attacks |
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
+| Z or L3 (left stick click) | Fire an impact charge five metres ahead, or at the crosshair in first person |
 | V / H / O | First person or orbit, hide the interface, diagnostics |
 | I | Browse seeds, choose a variety or replant a harvested bed |
 | L | Point to the next landmark, including surveyed diving pools and nearby wildfires |
 | B / T / Y | World controls, cycle local weather, change solar hour |
-| M or minimap | Chart water, ice and wildfire. Zoom with + or −. Close with M or Escape. |
+| M or minimap | Chart terrain, water, ice and wildfire. Zoom with + or −. Close with M or Escape. |
 
 The **B** panel offers three tabs.
 
@@ -288,11 +484,23 @@ levels, scorch and the season affect the standing grass.
 
 On a first visit, select **Create character** to close the fitting room.
 Look for separate blades around the player's legs. In the browser console,
-`window.mobpit.renderer.grassStats()[4]` reports the grass triangle count.
+`window.mobpit.renderer.grassStats()[4]` reports the candidate triangle budget.
+The GPU drops stems outside the view or excluded by the terrain, density
+and weather before drawing. The game never waits for those counts.
 `window.mobpit.synth6k()` reports the separate terrain and stone texture
-upload. When `uploaded` is true, the atlas is resident. Add `&s6k=0` to
+upload. When `uploaded` is true, the atlas is resident. The `format` field
+identifies the actual upload format. The baker keeps one atlas in IndexedDB
+(up to 16 MiB plus metadata), keyed by preset contents, format and bake
+revision. When `cached` is true, the worker skipped GPU baking. The demo can
+still generate the maps with storage disabled. Software WebGPU adapters
+reuse a cached atlas and otherwise use procedural materials to keep the
+CPU available for rendering. Use `&s6k=1` to opt into a software bake.
+Add `&s6k=0` to
 the meadow URL to compare the underlying procedural materials without
-changing the grass setting. The plain grid route omits both layers.
+changing the grass setting. Software adapters use those procedural
+materials by default to keep the character preview and terrain
+responsive. Add `&s6k=1` to run the bake on a software
+adapter too. The plain grid route omits both layers.
 
 Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
 with the margins of the water. Exposed leaves bleach from the tips. Cured
@@ -328,12 +536,15 @@ even when contact is disabled. Grass never changes movement or the hit area.
 | Normal (default) | 740 | 36 m |
 | Lush | 980 | 37 m |
 
-**O** shows the four detail counts, submitted triangles, draws, visible tiles
-and clipped workgroups. These counts include candidates rejected by the
-[compute pass](src/render/grass/grow.wgsl). It prioritizes nearby tiles and
-caps work at 6,144 groups of 64 per frame. Four ribbon meshes and one seed
-head mesh share the result. Off skips dispatch and drawing, keeping about
-19.4 MiB of GPU buffers allocated for switching density without reloading.
+**O** shows the four candidate counts, triangle budget, draws, visible tiles
+and clipped workgroups. The budget includes candidates rejected by the
+[compute pass](src/render/grass/grow.wgsl). The renderer prioritizes nearby
+tiles and caps work at 6,144 groups of 64 per frame. Each group packs its
+surviving blades in lane order. The GPU supplies the instance counts for
+four ribbon meshes and one seed head mesh through indexed indirect draws.
+This avoids vertex work for rejected blades and a CPU wait for the counts.
+Off skips dispatch and drawing, keeping about 19.7 MiB of GPU buffers
+allocated for switching density without reloading.
 The grid and WebGL 2 paths retain their existing ground cover.
 
 The [Grassworks demo](https://grassworks.techredux.co/) provided visual
@@ -512,6 +723,20 @@ checks WebGPU arrivals and repeated handoffs. Run `npm run test:fallback`
 separately for worker caching, unavailable workers and renderer recovery. `npm run test:webgpu-parity` runs the grid comparison and the
 [Three scene example](../three_scene/). Tests use ordinary game inputs and
 real authority sessions.
+
+To measure the WebGPU client with the same environment, run `npm run perf:webgpu`
+in the client directory. Select routes with `npm run perf:webgpu -- grid crowd meadow sea storm`.
+The `crowd` scene adds eight synthetic Vesper players around the local player
+on the client. It exercises the renderer with a single authority connection.
+Each headless 1440×810 run waits for the player model and a playable frame,
+warms up, then reports 360 submitted frames as JSON. `cpuMs` covers the game
+callback, `syncMs` and `renderMs` measure the two Wasm calls within it, and `intervalMs`
+includes display pacing. GPU work continues asynchronously. The benchmark
+counts WebGPU calls, buffer upload bytes and direct triangles across all passes per frame in a
+separate sample. It reads back the final grass draw arguments as
+`indirectTriangles` after timing. `oceanCompute` identifies whether the GPU
+is running the spectral ocean. Compare repeated runs on
+the same adapter, viewport and build profile. Live mobs and weather can vary.
 
 For a longer water route run `npm run test:webgpu-channel` with the same
 environment. It boards a skiff in Open Channel, steers north two rooms and

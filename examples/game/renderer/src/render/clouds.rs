@@ -65,7 +65,10 @@ fn coverage() -> Result<Texture, String> {
 }
 
 impl Clouds {
-    pub async fn new(gpu: &GpuApp) -> Result<Self, String> {
+    pub async fn new(
+        gpu: &GpuApp,
+        grain: &distributed_game_three::three_rs_wasm::renderer::GpuTexture,
+    ) -> Result<Self, String> {
         let renderer = gpu.renderer();
         let output =
             GpuBuffer::zeroed(renderer, u64::from(3 * PIXELS * 4), BufferAccess::ReadWrite)
@@ -76,9 +79,6 @@ impl Clouds {
             BufferAccess::Uniform,
         )
         .map_err(|e| e.to_string())?;
-        let grain = renderer
-            .upload_texture(&Arc::new(atlas()?))
-            .map_err(|e| e.to_string())?;
         let mask = renderer
             .upload_texture(&Arc::new(coverage()?))
             .map_err(|e| e.to_string())?;

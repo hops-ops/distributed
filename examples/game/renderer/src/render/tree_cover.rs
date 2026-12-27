@@ -12,7 +12,7 @@ use crate::{
 use distributed_game_world::architecture::{trees::spray_uv, Mesh as Architecture};
 
 pub(super) struct TreeCover {
-    node: Object3D,
+    pub surface: clip::Surface,
     model: TreeCoverModel,
     base: Arc<BufferGeometry>,
     revision: Vec<u8>,
@@ -90,13 +90,18 @@ impl TreeCover {
             Arc::clone(&base)
         };
         let node = gpu
-            .spawn_with_material(group, draw_geometry, material, Default::default())
+            .spawn_with_material(
+                group,
+                Arc::clone(&draw_geometry),
+                material,
+                Default::default(),
+            )
             .map_err(|e| e.to_string())?;
         let draw = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
         draw.cast_shadow = true;
         draw.receive_shadow = true;
         Ok(Some(Self {
-            node,
+            surface: clip::Surface::canopy(node, &draw_geometry),
             model,
             base,
             revision,
@@ -109,6 +114,10 @@ impl TreeCover {
         }))
     }
 
+    pub fn excavate(&mut self, cuts: &game_sim::mobpit::earth::Excavation) {
+        self.model.excavate(cuts);
+    }
+
     pub fn needs_update(&self, scars: &CoverScars, season: Season) -> bool {
         self.season != season || !self.model.matches_revision(scars, &self.revision)
     }
@@ -118,7 +127,7 @@ impl TreeCover {
     pub fn bend(&self, gpu: &mut GpuApp, wind: [f32; 2], time: f32) -> Result<(), String> {
         let draw = gpu
             .scene_mut()
-            .get_mut(self.node)
+            .get_mut(self.surface.node)
             .map_err(|e| e.to_string())?;
         if let NodeKind::Mesh(mesh) = &mut draw.kind {
             let uniforms = &mut Arc::make_mut(&mut mesh.materials[0])
@@ -147,9 +156,10 @@ impl TreeCover {
         };
         let draw = gpu
             .scene_mut()
-            .get_mut(self.node)
+            .get_mut(self.surface.node)
             .map_err(|e| e.to_string())?;
         if let NodeKind::Mesh(mesh) = &mut draw.kind {
+            self.surface = clip::Surface::canopy(self.surface.node, &geometry);
             mesh.geometry = geometry;
             self.revision = revision;
             self.season = season;

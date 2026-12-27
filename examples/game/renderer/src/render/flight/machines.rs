@@ -1,0 +1,375 @@
+use super::*;
+use aviation::{boarding::Ignition, gear};
+use game_sim::mobpit::airfield::{Stand, FULL};
+
+#[derive(Clone, Copy)]
+pub(super) struct Sample {
+    pub pilot: Pilot,
+    ignition: Ignition,
+    in_air: bool,
+    pub deck: f32,
+    pub at: V,
+    pub velocity: V,
+    pub progress: f64,
+}
+
+impl Sample {
+    pub fn read(e: &Drawn) -> Option<Self> {
+        let pilot = if e.kind == ActorKind::Aircraft && e.slot > 0 && usize::from(e.slot) <= COUNT {
+            Pilot {
+                slot: e.slot,
+                yaw: e.face,
+                ..Pilot::default()
+            }
+        } else {
+            Pilot::read(e.flight)
+        };
+        (pilot.slot > 0).then_some(Self {
+            pilot,
+            ignition: Ignition::at(pilot),
+            in_air: e.airborne,
+            deck: 0.,
+            at: V::new(e.x.into(), e.z.into(), -f64::from(e.y)),
+            velocity: V::new(e.vx.into(), e.vz.into(), -f64::from(e.vy)),
+            progress: f64::from(pilot.boarding()),
+        })
+    }
+    pub fn occupied(self) -> bool {
+        self.pilot.phase != Phase::Walk
+    }
+    pub fn ride(self) -> Ride {
+        Ride {
+            pilot: self.pilot,
+            ignition: self.ignition,
+            rotation: Q::from_rotation_y(f64::from(self.pilot.yaw))
+                * Q::from_rotation_z(f64::from(self.pilot.pitch))
+                * Q::from_rotation_x(f64::from(self.pilot.bank)),
+            progress: self.progress,
+        }
+    }
+    pub fn velocity(self) -> f64 {
+        self.velocity.with_y(0.).length()
+    }
+    pub fn rpm(self) -> f64 {
+        f64::from(self.pilot.rpm) / f64::from(FULL)
+    }
+}
+
+pub(super) struct Aircraft {
+    pub slot: u8,
+    root: Object3D,
+    nodes: Vec<(Part, Object3D)>,
+    spray: Object3D,
+    // Keep the contact response out of the network smoothing loop.
+    filtered: Sample,
+    pub pose: Sample,
+    gear: gear::Gear,
+    angle: f64,
+    wheels: [f64; 2],
+    roll: f64,
+    flaps: f64,
+    missing: f64,
+    seen: bool,
+}
+
+impl Aircraft {
+    pub fn new(
+        gpu: &mut GpuApp,
+        home: Stand,
+        geometry_set: &[(Part, Arc<BufferGeometry>)],
+        program: &Program,
+        wake: &Program,
+    ) -> Result<Self, String> {
+        let root = gpu.insert_group();
+        let slot = usize::from(home.slot);
+        let mut nodes = Vec::new();
+        for &(part, ref g) in geometry_set {
+            let glass = matches!(
+                part,
+                Part::Glass | Part::DoorGlass | Part::Disc | Part::TailDisc
+            );
+            let id = spawn(
+                gpu,
+                root,
+                Arc::clone(g),
+                program,
+                Pass {
+                    slot,
+                    glass,
+                    shadow: !glass,
+                    order: if glass { 1 } else { 0 },
+                    ..Pass::default()
+                },
+            )?;
+            nodes.push((part, id));
+        }
+        let mut dust = Surface::default();
+        dust.panel(
+            [-V::X - V::Y, V::X - V::Y, V::X + V::Y, -V::X + V::Y],
+            aviation::mesh::PAINT,
+        );
+        let mut particles = geometry(dust)?;
+        particles.instance_count = Some(256);
+        let spray_root = gpu.insert_group();
+        let spray = spawn(
+            gpu,
+            spray_root,
+            Arc::new(particles),
+            wake,
+            Pass {
+                slot,
+                glass: true,
+                instanced: true,
+                order: 3,
+                ..Pass::default()
+            },
+        )?;
+        let pose = Sample {
+            at: V::new(home.x.into(), home.z.into(), -f64::from(home.y)),
+            velocity: V::ZERO,
+            progress: 0.,
+            ignition: Ignition::default(),
+            in_air: false,
+            deck: home.z,
+            pilot: Pilot {
+                slot: home.slot,
+                yaw: home.heading,
+                ..Default::default()
+            },
+        };
+        Ok(Self {
+            slot: home.slot,
+            root,
+            nodes,
+            spray,
+            filtered: pose,
+            pose,
+            gear: gear::Gear::default(),
+            angle: 0.,
+            wheels: [0.; 2],
+            roll: 0.,
+            flaps: 0.,
+            missing: 0.,
+            seen: false,
+        })
+    }
+
+    pub fn present(&self) -> bool {
+        self.missing < 250.
+    }
+
+    pub fn follow(&mut self, sample: Option<Sample>, ms: f64, seed: u32) {
+        let Some(mut new) = sample else {
+            self.missing += ms;
+            return;
+        };
+        let old = self.filtered;
+        if self.missing < 200. && old.at.distance(new.at) < 10. && old.occupied() && new.occupied()
+        {
+            let t = 1. - (-ms.max(0.) / 44.).exp();
+            new.ignition = old.ignition.lerp(new.ignition, t);
+            new.at = old.at.lerp(new.at, t);
+            new.velocity = old.velocity.lerp(new.velocity, t);
+            let p = &mut new.pilot;
+            let delta = f64::from(p.yaw - old.pilot.yaw);
+            p.yaw = old.pilot.yaw + (t * delta.sin().atan2(delta.cos())) as f32;
+            p.pitch = old.pilot.pitch + (p.pitch - old.pilot.pitch) * t as f32;
+            p.bank = old.pilot.bank + (p.bank - old.pilot.bank) * t as f32;
+            if p.phase == old.pilot.phase {
+                new.progress = old.progress + (new.progress - old.progress) * t;
+            }
+        }
+        // A joining observer can see a pilot already at cruise. Only
+        // bridge an arrival if we actually saw this aircraft on the apron.
+        if self.seen
+            && self.missing < 200.
+            && old.at.distance(new.at) < 1.
+            && old.progress < 1.
+            && matches!(
+                old.pilot.phase,
+                Phase::Walk | Phase::Boarding | Phase::Cold | Phase::Running
+            )
+            && matches!(
+                new.pilot.phase,
+                Phase::Boarding | Phase::Cold | Phase::Running
+            )
+        {
+            new.progress = aviation::entry_progress(old.progress, new.progress, ms);
+            if new.progress < 1. && new.pilot.phase != Phase::Boarding {
+                new.pilot.approach = if old.occupied() {
+                    old.pilot.approach
+                } else {
+                    Stand {
+                        x: 0.,
+                        y: 0.,
+                        heading: new.pilot.yaw,
+                        ..airfield::HOME[usize::from(self.slot) - 1]
+                    }
+                    .step()
+                };
+            }
+        }
+        new.deck = islands::terrain(seed, new.at.x as f32, -new.at.z as f32).max(islands::SEA);
+        self.filtered = new;
+        if kind(new.pilot.slot) == Kind::Plane
+            && new.pilot.phase == Phase::Running
+            && new.pilot.pitch >= -0.30
+            && new.pilot.bank.abs() <= 0.46
+        {
+            let deck = f64::from(new.deck);
+            let stance = self.gear.settle(
+                gear::Attitude {
+                    height: new.at.y - deck,
+                    pitch: f64::from(new.pilot.pitch),
+                    bank: f64::from(new.pilot.bank),
+                },
+                new.in_air,
+                new.velocity(),
+                new.velocity.y,
+                ms * 0.001,
+            );
+            new.pilot.pitch = stance.pitch as f32;
+            new.pilot.bank = stance.bank as f32;
+            new.at.y = deck + stance.height;
+        } else {
+            self.gear = gear::Gear::default();
+        }
+        self.pose = new;
+        self.seen = true;
+        self.missing = 0.;
+    }
+
+    pub fn animate(
+        &mut self,
+        gpu: &mut GpuApp,
+        eye: V,
+        dt: f64,
+        info: &mut [f32],
+    ) -> Result<(), String> {
+        let frame = self.pose;
+        let ride = frame.ride();
+        let p = frame.pilot;
+        let rpm = frame.rpm();
+        let rotor = ride.kind() == Kind::Helicopter;
+        let deck = frame.deck;
+        let speed = frame.velocity();
+        let drive = rpm * if rotor { 36.8 } else { 231. };
+        self.angle = (self.angle + dt * drive) % TAU;
+        let contact = (frame.at.y - f64::from(deck)).max(0.);
+        if !rotor {
+            // Let the tyres spin down after rotation. The inboard flaps
+            // schedule against speed, with a smaller takeoff detent.
+            self.roll = if contact < 0.16 {
+                speed
+            } else {
+                self.roll * (-dt * 0.49).exp()
+            };
+            for (angle, radius) in self.wheels.iter_mut().zip([0.322, 0.255]) {
+                *angle = (*angle - dt * self.roll / radius) % TAU;
+            }
+            let lift = 1. - ramp(31., 42., speed);
+            let takeoff = ramp(0.18, 0.42, f64::from(p.power) / f64::from(FULL));
+            let deflection =
+                rpm * (0.205 * takeoff + (1. - takeoff) * 0.46 * ramp(7., 23., speed)) * lift;
+            self.flaps += (deflection - self.flaps) * (1. - (-dt * 2.4).exp());
+        }
+        let strength = if p.phase == Phase::Wreck {
+            1.
+        } else if rotor {
+            ramp(0.44, 0.98, rpm) * (1. - ramp(1., 12., contact))
+        } else {
+            let scrub = if islands::paved(frame.at.x as f32, -frame.at.z as f32) {
+                0.145
+            } else {
+                1.
+            };
+            ramp(6., 22., speed) * (1. - ramp(0.2, 1.4, contact)) * scrub
+        };
+        info.copy_from_slice(&[
+            frame.at.x as f32,
+            frame.at.y as f32,
+            frame.at.z as f32,
+            p.yaw,
+            p.pitch,
+            p.bank,
+            rpm as f32,
+            f32::from(p.power) / f32::from(FULL),
+            speed as f32,
+            frame.velocity.y as f32,
+            deck,
+            ride.door() as f32,
+            self.angle as f32,
+            strength as f32,
+            p.phase as u8 as f32,
+            if !rotor && p.phase == Phase::Running {
+                self.gear.elapsed() as f32
+            } else {
+                f32::from(p.ticks) / 30.
+            },
+        ]);
+        let dist = frame.at.distance(eye);
+        let root = gpu.scene_mut().get_mut(self.root).map_err(error)?;
+        root.visible = self.present() && dist < 1750.;
+        root.position = frame.at;
+        root.quaternion = ride.rotation;
+        let visible = root.visible;
+        gpu.scene_mut().get_mut(self.spray).map_err(error)?.visible =
+            visible && strength > 0.002 && dist < 230.;
+        if !visible {
+            return Ok(());
+        }
+        let blur = drive > 16.;
+        let pitch = f64::from(p.pitch);
+        let bank = f64::from(p.bank);
+        for &(part, id) in &self.nodes {
+            let node = gpu.scene_mut().get_mut(id).map_err(error)?;
+            node.visible = match part {
+                Part::Disc => blur,
+                Part::TailDisc => drive > 3.3,
+                Part::Rotor => !blur,
+                Part::TailRotor => drive <= 3.3,
+                Part::Stick | Part::Collective | Part::Starter | Part::Interior => dist < 85.,
+                _ => true,
+            };
+            if !node.visible {
+                continue;
+            }
+            let q = match part {
+                Part::Door | Part::DoorGlass => Q::from_rotation_y(1.22 * ride.door()),
+                Part::Rotor | Part::RotorHead if rotor => Q::from_rotation_y(self.angle),
+                Part::Rotor => Q::from_rotation_x(self.angle),
+                Part::TailRotor => Q::from_rotation_z(self.angle * 5.),
+                Part::NoseWheel | Part::NoseFork => {
+                    let steer = f64::from(p.turn).clamp(-0.6, 0.6) * (1. - ramp(3., 21., speed));
+                    let spin = if part == Part::NoseWheel {
+                        self.wheels[1]
+                    } else {
+                        0.
+                    };
+                    Q::from_rotation_y(steer) * Q::from_rotation_z(spin)
+                }
+                Part::MainLegs => {
+                    node.scale.y = 1. - self.gear.stroke / (gear::MOUNT - gear::MAIN[1]);
+                    Q::IDENTITY
+                }
+                Part::MainGear => Q::from_rotation_z(self.wheels[0]),
+                Part::Flaps => Q::from_rotation_z(self.flaps),
+                Part::Rudder => Q::from_rotation_y(-0.42 * f64::from(p.turn)),
+                Part::PortAileron => Q::from_rotation_z(bank * 0.31),
+                Part::StarboardAileron => Q::from_rotation_z(-bank * 0.31),
+                Part::Elevator => Q::from_rotation_z(-pitch * 0.85),
+                Part::Starter => Q::from_rotation_x(ride.ignition.angle),
+                Part::Collective => Q::from_rotation_z(aviation::lever_angle(p.power)),
+                Part::Stick => Q::from_rotation_z(pitch * 0.76) * Q::from_rotation_x(bank * 0.42),
+                _ => continue,
+            };
+            let pivot = aviation::pivot(ride.kind(), part);
+            node.position = pivot - q * (pivot * node.scale);
+            if matches!(part, Part::NoseWheel | Part::NoseFork | Part::MainGear) {
+                node.position += V::Y * self.gear.stroke;
+            }
+            node.quaternion = q;
+        }
+        Ok(())
+    }
+}

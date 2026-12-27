@@ -28,11 +28,13 @@
 //! are synchronous, on one worklet thread; the host accesses the exported
 //! memory only between calls and refreshes its views after memory grows.
 use distributed_game_world::sound::{
-    FireProfile, FireSource, ForgeAudio, Soundscape, WaterAudio, WaterContact, WaterfallAudio,
-    WeatherAudio,
+    FireCue, FireProfile, FireSource, ForgeAudio, Soundscape, WaterAudio, WaterContact,
+    WaterfallAudio, WeatherAudio,
 };
 use std::cell::RefCell;
 
+mod companion;
+mod flight;
 mod forge;
 mod layout;
 pub use layout::FRAME_LEN;
@@ -56,27 +58,32 @@ fn id_half(v: f32) -> u32 {
 
 struct Guest {
     synth: Option<Soundscape>,
+    aircraft: Option<flight::Mixer>,
     frame: [f32; FRAME_LEN],
     left: [f32; MAX_FRAMES],
     right: [f32; MAX_FRAMES],
     seen_strikes: Vec<u32>,
     last_splash: u16,
     forge: forge::ForgeMixer,
+    pet: companion::Voice,
 }
 
 impl Guest {
     const fn empty() -> Self {
         Self {
             synth: None,
+            aircraft: None,
             frame: [0.; FRAME_LEN],
             left: [0.; MAX_FRAMES],
             right: [0.; MAX_FRAMES],
             seen_strikes: Vec::new(),
             last_splash: 0,
             forge: forge::ForgeMixer::new(),
+            pet: companion::Voice::new(48000),
         }
     }
     fn init(&mut self, rate: u32, seed: u32) {
+        self.aircraft = None;
         self.synth = Some(Soundscape::new(rate, seed));
         self.frame.fill(0.);
         self.left.fill(0.);
@@ -84,8 +91,13 @@ impl Guest {
         self.seen_strikes.clear();
         self.last_splash = 0;
         self.forge = forge::ForgeMixer::new();
+        self.pet = companion::Voice::new(rate.clamp(8000, 192000));
     }
     fn apply(&mut self) {
+        if let Some(mixer) = &mut self.aircraft {
+            mixer.update(&self.frame);
+            return;
+        }
         let Some(synth) = self.synth.as_mut() else {
             return;
         };
@@ -204,8 +216,11 @@ impl Guest {
     fn render(&mut self, count: usize) -> usize {
         let count = count.min(MAX_FRAMES);
         let (left, right) = (&mut self.left[..count], &mut self.right[..count]);
-        if let Some(synth) = self.synth.as_mut() {
+        if let Some(mixer) = &mut self.aircraft {
+            mixer.render(left, right);
+        } else if let Some(synth) = self.synth.as_mut() {
             synth.render(left, right);
+            self.pet.mix(left, right);
         } else {
             left.fill(0.);
             right.fill(0.);
@@ -218,9 +233,24 @@ thread_local! {
     static AUDIO:RefCell<Guest> = const {RefCell::new(Guest::empty())};
 }
 
+/// Edge-triggered separately from the continuous environment frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_companion(kind: u32, action: u32) {
+    AUDIO.with(|guest| guest.borrow_mut().pet.cue(kind, action));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn audio_init(sample_rate: u32, seed: u32) {
     AUDIO.with(|guest| guest.borrow_mut().init(sample_rate, seed));
+}
+/// Select the aircraft mixer when the airfield starts its own worklet.
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_flight_init(sample_rate: u32) {
+    AUDIO.with(|guest| {
+        let mut guest = guest.borrow_mut();
+        *guest = Guest::empty();
+        guest.aircraft = Some(flight::Mixer::new(sample_rate));
+    });
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn audio_frame_len() -> u32 {
@@ -242,6 +272,20 @@ pub extern "C" fn audio_left_ptr() -> *const f32 {
 pub extern "C" fn audio_right_ptr() -> *const f32 {
     AUDIO.with(|guest| guest.borrow().right.as_ptr())
 }
+/// Reliable one-shot impacts arrive separately from the ambient control
+/// frame. Use the mixer's bounded voices and the same gain as the landscape.
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_blast(distance: f32, pan: f32) {
+    AUDIO.with_borrow_mut(|guest| {
+        if let Some(synth) = &mut guest.synth {
+            let d = bounded(distance, 0., 48.);
+            let pan = bounded(pan, -1., 1.);
+            synth.cue(FireProfile::Blast, FireCue::Impact, 1., d, pan);
+            synth.thunder(d / 343., d, pan, 0.56 / (1. + d * 0.08));
+        }
+    });
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn audio_update() {
     AUDIO.with(|guest| guest.borrow_mut().apply());
@@ -297,6 +341,28 @@ mod tests {
         assert!(left.iter().any(|v| v.abs() > 0.001));
         assert_ne!(left, right);
     }
+    #[test]
+    fn impact_charges_sound_once_and_stay_bounded_when_overlapping() {
+        let render = |hits| {
+            audio_init(48000, 32);
+            audio_update();
+            for i in 0..hits {
+                audio_blast(3., if i % 2 == 0 { 0.8 } else { -0.8 });
+            }
+            let mut sound = Vec::new();
+            for _ in 0..32 {
+                assert_eq!(audio_render(128), 128);
+                AUDIO.with_borrow(|g| sound.extend_from_slice(&g.left[..128]));
+            }
+            assert!(sound.iter().all(|v| v.is_finite() && v.abs() <= 1.));
+            sound
+        };
+        let silent = render(0);
+        let one = render(1);
+        assert!(one.iter().zip(&silent).any(|(a, b)| (a - b).abs() > 0.001));
+        assert_ne!(render(128), one);
+    }
+
     #[test]
     fn repeated_and_interleaved_strike_frames_schedule_once() {
         let mut guest = Guest::empty();

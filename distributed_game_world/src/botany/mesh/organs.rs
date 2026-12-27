@@ -5,33 +5,33 @@ use super::*;
 
 impl Species {
     /// The shape that is cut out of the strip of a leaf.
-    pub(in crate::botany) fn leaf(self) -> PlantTexture {
+    pub(in crate::botany) fn leaf(self) -> LeafShape {
         use Species::*;
         match self {
             Kale | Savoy | Lettuce | Endive | RedCabbage | Cabbage | Cauliflower | Kohlrabi
             | BrusselsSprouts | Chard | Beet | Beetroot | FodderBeet | Horseradish | Sorrel
             | Rhubarb | Spinach | GoodKingHenry | Orache | Turnip | Swede | Mullein | Tobacco
-            | Woad | Bugloss => PlantTexture::Wavy,
+            | Woad | Bugloss => LeafShape::Wavy,
             Nettle | Sage | Dahlia | Sunflower | JerusalemArtichoke | Hollyhock | Teasel
-            | FullersTeasel | Blueberry => PlantTexture::Toothed,
-            Plantain | WildGarlic | CornSalad => PlantTexture::Ribbed,
+            | FullersTeasel | Blueberry => LeafShape::Toothed,
+            Plantain | WildGarlic | CornSalad => LeafShape::Ribbed,
             Dandelion | Chicory | Poppy | BrownKnapweed | Cornflower | Thistle | Artichoke
             | Radish | GardenRadish | OilRadish | Mustard | Charlock | Rapeseed | OxeyeDaisy => {
-                PlantTexture::Jagged
+                LeafShape::Jagged
             }
             Ivy | BostonIvy | VirginiaCreeper | Cucumber | Pumpkin | Fig | Hops | HouseVine
             | Vineyard | Gooseberry | RedCurrant | Hemp | UprightGeranium | TrailingPelargonium => {
-                PlantTexture::Hand
+                LeafShape::Hand
             }
             WhiteClover | RedClover | CrimsonClover | Alfalfa | Soybean | Bean | Strawberry
-            | Raspberry | Bramble | Clematis => PlantTexture::Clover,
+            | Raspberry | Bramble | Clematis => LeafShape::Clover,
             Carrot | WildCarrot | Yarrow | Dill | Parsley | Chervil | Caraway | Coriander
-            | Chamomile | Phacelia => PlantTexture::Feather,
+            | Chamomile | Phacelia => LeafShape::Feather,
             Potato | Tomato | Parsnip | Lovage | Skirret | Meadowsweet | GreatBurnet | Lentil
-            | Vetch | Sainfoin | Pea | FieldBean | ShrubRose | ClimbingRose => PlantTexture::Pairs,
-            WallFern | OstrichFern | Bracken | RoyalFern | WoodFern => PlantTexture::Frond,
-            Butterbur => PlantTexture::Round,
-            _ => PlantTexture::Oval,
+            | Vetch | Sainfoin | Pea | FieldBean | ShrubRose | ClimbingRose => LeafShape::Pairs,
+            WallFern | OstrichFern | Bracken | RoyalFern | WoodFern => LeafShape::Frond,
+            Butterbur => LeafShape::Round,
+            _ => LeafShape::Oval,
         }
     }
 }

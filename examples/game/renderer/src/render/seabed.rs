@@ -6,13 +6,13 @@ use crate::habitat::seabed::{partition, Bed};
 struct Patch {
     bed: Bed,
     shown: Option<(Detail, Season)>,
-    node: Option<Object3D>,
+    surface: Option<clip::Surface>,
 }
 
 impl Patch {
     fn clear(&mut self, gpu: &mut GpuApp) -> Result<(), String> {
-        if let Some(old) = self.node.take() {
-            gpu.dispose(old).map_err(|e| e.to_string())?;
+        if let Some(old) = self.surface.take() {
+            gpu.dispose(old.node).map_err(|e| e.to_string())?;
         }
         self.shown = None;
         Ok(())
@@ -24,7 +24,11 @@ pub(super) struct Beds(Vec<Patch>);
 
 impl Beds {
     pub fn visible(&self) -> bool {
-        self.0.iter().any(|p| p.node.is_some())
+        self.surfaces().next().is_some()
+    }
+
+    pub fn surfaces(&self) -> impl Iterator<Item = &clip::Surface> {
+        self.0.iter().filter_map(|p| p.surface.as_ref())
     }
 
     pub fn clear(&mut self, gpu: &mut GpuApp) -> Result<(), String> {
@@ -32,6 +36,18 @@ impl Beds {
             patch.clear(gpu)?;
         }
         Ok(())
+    }
+
+    pub fn excavate(
+        &mut self,
+        before: &game_sim::mobpit::earth::Excavation,
+        after: &game_sim::mobpit::earth::Excavation,
+    ) {
+        for patch in &mut self.0 {
+            if patch.bed.changed(before, after) {
+                patch.shown = None;
+            }
+        }
     }
 
     pub fn survey(&mut self, gpu: &mut GpuApp, roots: &mut Vec<Root>) -> Result<(), String> {
@@ -51,8 +67,12 @@ impl Beds {
                 .as_ref()
                 .filter(|p| p.bed == bed)
                 .and_then(|p| p.shown);
-            let node = previous.and_then(|p| p.node);
-            self.0.push(Patch { bed, shown, node });
+            let surface = previous.and_then(|p| p.surface);
+            self.0.push(Patch {
+                bed,
+                shown,
+                surface,
+            });
         }
         for mut removed in old {
             removed.clear(gpu)?;
@@ -67,11 +87,15 @@ struct Change<'a> {
     patch: &'a mut Patch,
     detail: Detail,
     season: Season,
+    cuts: &'a game_sim::mobpit::earth::Excavation,
 }
 
 impl Change<'_> {
     fn apply(self, gpu: &mut GpuApp, plants: &Vegetation) -> Result<(), String> {
-        let batch = self.patch.bed.mesh(self.detail, self.season);
+        let batch = self
+            .patch
+            .bed
+            .surviving(self.detail, self.season, self.cuts);
         let next = if batch.indices.is_empty() {
             None
         } else {
@@ -79,7 +103,7 @@ impl Change<'_> {
             Some(foreground::spawn(gpu, self.parent, geometry, plants)?)
         };
         self.patch.clear(gpu)?;
-        self.patch.node = next;
+        self.patch.surface = next;
         self.patch.shown = Some((self.detail, self.season));
         Ok(())
     }
@@ -125,6 +149,7 @@ pub(super) fn advance(
                 patch,
                 detail,
                 season,
+                cuts: &room.cuts,
             };
             if budget.cold {
                 change.apply(gpu, plants)?;

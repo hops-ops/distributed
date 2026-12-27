@@ -3,7 +3,6 @@
 use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
 use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
-    animation::{AnimationMixer, Clip, LoopMode, Property},
     gltf::{import_animated, AnimatedGltf},
     scene::Scene,
     shadow::ShadowProgram,
@@ -12,13 +11,23 @@ use game_sim::{
     mobpit::living,
     vesper::{self, Kit, SWORD},
 };
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::{
+    f64::consts::{FRAC_PI_2, TAU},
+    rc::Rc,
+};
+mod bundle;
 mod dynamics;
+mod keys;
 mod package;
 mod patterns;
+mod playback;
+mod template;
 mod trail;
 mod travel;
 
+use template::{Template, Wardrobe};
+
+#[derive(Clone)]
 pub(super) struct Programs {
     color: Arc<ShaderProgram>,
     shadow: Option<Arc<ShadowProgram>>,
@@ -67,13 +76,13 @@ impl Programs {
     }
 }
 
-pub(super) struct Models([AnimatedGltf; 2], [patterns::Patterns; 2]);
+pub(super) struct Models([Rc<Template>; 2]);
 
 impl Models {
-    pub fn load(kael: &[u8], lyra: &[u8]) -> Result<Self, String> {
+    pub fn load(kael: Vec<u8>, lyra: Vec<u8>) -> Result<Self, String> {
         // The color atlases use JPEG. Normal and packed data stay lossless.
         distributed_game_three::three_rs_wasm::material::install_image_codecs();
-        Ok(Self([decode(kael)?, decode(lyra)?], Default::default()))
+        Ok(Self([decode(kael)?, decode(lyra)?]))
     }
 
     pub fn spawn(
@@ -84,7 +93,6 @@ impl Models {
         shadows: bool,
         program: &Programs,
     ) -> Result<Avatar, String> {
-        let instance = self.0[index].clone().instantiate(scene).map_err(error)?;
         let mount = scene.insert(NodeKind::Group);
         scene.add(parent, mount).map_err(error)?;
         let model = scene.insert(NodeKind::Group);
@@ -92,85 +100,20 @@ impl Models {
         // +Z in the GLB maps to the bow (+X). The mount supplies the game's
         // heading and, on water, the pitch and roll of the hull.
         scene.get_mut(model).map_err(error)?.quaternion = Quaternion::from_rotation_y(FRAC_PI_2);
-        for &root in &instance.roots {
-            scene.add(model, root).map_err(error)?;
-        }
-        for &handle in &instance.meshes {
-            let mesh = scene.get_mut(handle).map_err(error)?;
-            mesh.cast_shadow = shadows;
-            mesh.receive_shadow = shadows;
-            if let NodeKind::Mesh(m) = &mut mesh.kind {
-                let properties = Arc::make_mut(&mut m.materials[0]).properties_mut();
-                properties.vertex_program = Some(Arc::clone(&program.color));
-                properties.shadow_program.clone_from(&program.shadow);
-                // Both WebGPU views use 4x MSAA. Keep depth writes and
-                // let the mask cover individual samples along a strand.
-                if mesh.name.starts_with("Flyaways_") {
-                    properties.alpha_to_coverage = true;
-                    properties.alpha_test = 0.11;
-                } else if mesh.name == "Brows" || mesh.name.starts_with("Hairline_") {
-                    properties.alpha_to_coverage = true;
-                }
-            }
-        }
-        let mut mixer = AnimationMixer::default();
-        let mut face = Clip {
-            name: "Face".into(),
-            tracks: Vec::new(),
-        };
-        let mut clips = instance.clips;
-        let mut grip = Vec::new();
-        for name in CLIPS {
-            let index = clips
-                .iter()
-                .position(|c| c.name == name)
-                .ok_or("missing player animation")?;
-            let mut body = Arc::unwrap_or_clone(clips.swap_remove(index));
-            // Give eyes and morphs a clock independent of footstep phase.
-            let (expression, joints) = body.tracks.into_iter().partition(|track| {
-                track.property == Property::Weights
-                    || scene
-                        .get(track.target)
-                        .is_ok_and(|n| matches!(n.name.as_str(), "left_eye" | "right_eye"))
-            });
-            body.tracks = joints;
-            if name == "Slash" {
-                // The sword uses one fixed hilt. Preserve its actual finger
-                // curl while walking, hovering or guarding with the shield.
-                for track in &body.tracks {
-                    if track.property == Property::Rotation
-                        && scene
-                            .get(track.target)
-                            .is_ok_and(|j| j.name.starts_with("right_hand_"))
-                    {
-                        let v = track.sample(0.).map_err(error)?;
-                        grip.push((track.target, Quaternion::from_xyzw(v[0], v[1], v[2], v[3])));
-                    }
-                }
-            }
-            if name == "Idle" {
-                face.tracks = expression;
-            }
-            let action = mixer.play(Arc::new(body)).map_err(error)?;
-            if name == "Slash" {
-                mixer.actions[action].looping = LoopMode::Once;
-            }
-        }
-        mixer.play(Arc::new(face)).map_err(error)?;
-        let travel = travel::Travel::new(scene, &instance.nodes)?;
-        let twist = crate::twist::Rig::new(scene, &instance.nodes)?;
+        let (wardrobe, nodes) = self.0[index].bind(scene, model, program, shadows)?;
+        let mixer = wardrobe.mixer();
+        let travel = travel::Travel::new(scene, &nodes)?;
+        let twist = crate::twist::Rig::new(scene, &nodes)?;
         Ok(Avatar {
             mount,
             model,
-            grip,
             outfit: None,
-            patterns: self.1[index].clone(),
+            wardrobe,
             flight: 0.,
             lean: 0.,
-            meshes: instance.meshes,
             mixer,
             twist,
-            trail: trail::Trail::new(scene, model, &instance.nodes)?,
+            trail: trail::Trail::new(scene, model, &nodes)?,
             performance: Default::default(),
             motion: Default::default(),
             dynamics: dynamics::Dynamics::new(scene, model, &travel, index)?,
@@ -190,42 +133,25 @@ fn error(e: impl std::fmt::Display) -> String {
 
 // Resolve images by image index, not by the order of their buffer views.
 // Only the two bundled, self-contained GLBs are accepted.
-fn decode(bytes: &[u8]) -> Result<AnimatedGltf, String> {
-    let (asset, bin) = document(bytes)?;
-    let images = images(&asset, &bin)?
+fn decode(bytes: Vec<u8>) -> Result<Rc<Template>, String> {
+    let asset = document(&bytes, 0..bytes.len())?;
+    let images = images(&asset, &bytes)?
         .into_iter()
         .map(<[u8]>::to_vec)
         .collect::<Vec<_>>();
-    validate(import_animated(&asset, &[bin], &images).map_err(error)?)
+    validate(import_animated(&asset, &[bytes], &images).map_err(error)?)
 }
 
-fn document(bytes: &[u8]) -> Result<(gltf::Gltf, Vec<u8>), String> {
-    let mut asset = gltf::Gltf::from_slice(bytes).map_err(error)?;
-    let bin = asset.blob.take().ok_or("missing avatar BIN chunk")?;
-    // Portable GLBs default to an everyday outfit. Traverse the union of
-    // scene roots once so all fitted options share a single armature.
-    let mut doc = asset.document.into_json();
-    let mut roots = doc
-        .scenes
-        .iter()
-        .flat_map(|s| s.nodes.iter().copied())
-        .collect::<Vec<_>>();
-    roots.sort_unstable_by_key(|node| node.value());
-    roots.dedup_by_key(|node| node.value());
-    doc.scenes
-        .first_mut()
-        .ok_or("missing wardrobe scenes")?
-        .nodes = roots;
-    asset.document = gltf::Document::from_json(doc).map_err(error)?;
-    if asset.buffers().len() != 1
-        || asset.skins().len() != 1
+fn document(bytes: &[u8], range: std::ops::Range<usize>) -> Result<gltf::Gltf, String> {
+    let asset = bundle::model(bytes, range)?;
+    if asset.skins().len() != 1
         || !CLIPS
             .iter()
             .all(|name| asset.animations().any(|a| a.name() == Some(*name)))
     {
         return Err("invalid Vesper avatar rig or animation set".into());
     }
-    Ok((asset, bin))
+    Ok(asset)
 }
 
 fn images<'a>(asset: &gltf::Gltf, bin: &'a [u8]) -> Result<Vec<&'a [u8]>, String> {
@@ -241,11 +167,11 @@ fn images<'a>(asset: &gltf::Gltf, bin: &'a [u8]) -> Result<Vec<&'a [u8]>, String
         .collect()
 }
 
-fn validate(data: AnimatedGltf) -> Result<AnimatedGltf, String> {
+fn validate(data: AnimatedGltf) -> Result<Rc<Template>, String> {
     // Track validation runs at instantiation. Reject a bad pack before it
     // can interrupt a live sync or replace the existing player models.
     let mut scene = Scene::new();
-    let instance = data.clone().instantiate(&mut scene).map_err(error)?;
+    let instance = data.instantiate(&mut scene).map_err(error)?;
     travel::Travel::new(&scene, &instance.nodes)?;
     for part in [
         "Sports_top",
@@ -277,22 +203,20 @@ fn validate(data: AnimatedGltf) -> Result<AnimatedGltf, String> {
     crate::twist::Rig::new(&scene, &instance.nodes)?;
     let root = *instance.roots.first().ok_or("missing player root")?;
     trail::Trail::new(&scene, root, &instance.nodes)?;
-    Ok(data)
+    Template::new(scene, instance)
 }
 
 pub(super) struct Avatar {
     pub mount: Object3D,
     model: Object3D,
-    grip: Vec<(Object3D, Quaternion)>,
     outfit: Option<Outfit>,
-    patterns: patterns::Patterns,
+    wardrobe: Wardrobe,
     pub(super) flight: f64,
     lean: f64,
     twist: crate::twist::Rig,
     trail: trail::Trail,
     performance: crate::performance::Performance,
-    meshes: Vec<Object3D>,
-    mixer: AnimationMixer,
+    mixer: playback::Mixer,
     motion: crate::locomotion::Motion,
     travel: travel::Travel,
     /// What the last strike met, in the world.
@@ -314,6 +238,17 @@ pub(super) struct Tick<'a> {
 }
 
 impl Avatar {
+    /// Shoulder socket in the player root, after animation and physique scaling.
+    pub(super) fn perch(&self, scene: &Scene, root: Object3D) -> Result<super::Vector3, String> {
+        Ok(dynamics::anchor(
+            scene,
+            self.travel.right_arm(),
+            Some(root),
+            super::Vector3::ZERO,
+        )?
+        .0)
+    }
+
     pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {
         self.dynamics.focus(scene)
     }
@@ -327,14 +262,11 @@ impl Avatar {
         root.matrix_world_needs_update = true;
         let (target, base) = outfit.skin();
         let skin = Color(Color::from_hex(target).0 / Color::from_hex(base).0);
-        for &id in &self.meshes {
+        self.wardrobe.equip(scene, outfit)?;
+        for &id in &self.wardrobe.shown {
             let node = scene.get_mut(id).map_err(error)?;
-            node.visible = outfit.visible(&node.name);
-            if !node.visible {
-                continue;
-            }
             if let NodeKind::Mesh(mesh) = &mut node.kind {
-                self.patterns.fit(
+                self.wardrobe.template.patterns.fit(
                     &node.name,
                     &mut mesh.geometry,
                     &mut node.morph_weights,
@@ -422,7 +354,8 @@ impl Avatar {
                 } else {
                     8.
                 },
-            stowed: pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5,
+            stowed: entity.ride.is_some()
+                || pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5,
         };
         self.dress(scene, outfit)?;
         let armed = outfit.kit.has(SWORD);
@@ -448,8 +381,9 @@ impl Avatar {
             dt,
             length,
         );
-        scene.get_mut(self.mount).map_err(error)?.quaternion =
-            Quaternion::from_rotation_y(self.motion.heading);
+        let mount = scene.get_mut(self.mount).map_err(error)?;
+        mount.position = super::Vector3::ZERO;
+        mount.quaternion = Quaternion::from_rotation_y(self.motion.heading);
         let clock = f64::from(pose[0][0]);
         let [_, dead, phase, _] = pose[2].map(f64::from);
         let (attack, time) = self.motion.slash();
@@ -492,17 +426,15 @@ impl Avatar {
                 attack,
             );
         }
-        let [idle, gait, slash, combo, flight, face] = &mut self.mixer.actions[..] else {
-            unreachable!()
-        };
-        idle.time = clock + phase / TAU * idle.clip.duration();
+        let [idle, gait, slash, combo, flight, face] = &mut self.mixer.actions;
+        idle.time = clock + phase / TAU * idle.duration;
         face.time = idle.time;
         flight.weight = self.flight * (1. - dead) * (1. - attack);
         // Sample the authored hover when stationary, then the lift and
         // bank keys as horizontal speed increases. The room supplies Z.
         flight.time = 0.16 + 2.37 * self.lean + (0.14 + 0.5 * self.lean) * (clock * 1.8).sin();
         idle.weight = (1. - walk - attack).max(0.) * (1. - self.flight);
-        gait.time = self.motion.phase * gait.clip.duration();
+        gait.time = self.motion.phase * gait.duration;
         gait.weight = walk * (1. - self.flight);
         slash.time = time;
         slash.weight = if armed { attack } else { 0. };
@@ -512,14 +444,11 @@ impl Avatar {
             .punch_time(self.motion.attack_time.unwrap_or(0.));
         combo.weight = if armed { 0. } else { attack };
         let flying = flight.weight;
-        self.mixer.update(scene, 0.).map_err(error)?;
-        if armed {
-            for &(id, rot) in &self.grip {
-                let node = scene.get_mut(id).map_err(error)?;
-                node.quaternion = rot;
-                node.matrix_world_needs_update = true;
-            }
-        }
+        let hold = entity
+            .ride
+            .map(|s| super::flight::ramp(0.09, 0.26, s.progress));
+        self.mixer
+            .update(&self.wardrobe.template.playback, scene, armed, hold)?;
         self.twist.decode(scene)?;
         self.travel.animate(
             scene,
@@ -529,6 +458,10 @@ impl Avatar {
             flying,
             surface,
         )?;
+        if let Some(ride) = entity.ride {
+            self.travel
+                .board(scene, self.mount, ride, self.motion.heading)?;
+        }
         self.twist.apply(scene)?;
         self.trail
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
@@ -574,11 +507,8 @@ impl Avatar {
             (outfit.kit.get(vesper::NECK) == 1).then_some(clock),
         )?;
         let time = if input.enabled { clock as f32 } else { 0. };
-        for &id in &self.meshes {
+        for &id in &self.wardrobe.shown {
             let mesh = scene.get_mut(id).map_err(error)?;
-            if !mesh.visible {
-                continue;
-            }
             let count = mesh.morph_weights.len();
             if count == 14
                 || (count == 2 && matches!(mesh.name.as_str(), "Mouth" | "Beard" | "Face"))

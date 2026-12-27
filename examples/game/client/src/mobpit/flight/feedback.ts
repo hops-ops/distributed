@@ -1,0 +1,41 @@
+import type { Instruments } from './state.ts';
+import { activeGamepad } from '../../shared/input.ts';
+
+type Pulse = [milliseconds: number, strong: number, weak: number];
+
+/** Short impulses for actual changes of contact. Trigger on crossings, so
+ * holding Y or rendering the same simulation tick twice makes no difference.
+ * Landing strength follows the last airborne vertical velocity. */
+export function impulse(from: Instruments, to: Instruments): Pulse | undefined {
+	if (to.phase === 6 && from.phase !== 6) return [295, .79, .41];
+	if (from.slot !== to.slot) return to.phase === 1 ? [52, .07, .24] : undefined;
+	if (to.phase === 1) {
+		if (from.ticks < 25 && to.ticks >= 25) return [65, .17, .06];
+		if (from.ticks < 58 && to.ticks >= 58) return [51, .13, .32];
+	}
+	if (to.phase !== 3) return;
+	if (from.phase === 2) return [152, .16, .32];
+	if (from.air && !to.air) return [126, .19 + .52 * Math.min(1, Math.max(0, -from.climb / 5)), .23];
+	if (!from.air && to.air) return [60, .09, .18];
+	if (!(to.slot % 2) && to.air && to.speed < 14.8 && from.speed >= 14.8) return [179, .16, .47];
+}
+
+export function flightFeedback() {
+	const motion = matchMedia('(prefers-reduced-motion: reduce)');
+	let previous: Instruments | undefined;
+	return (state: Instruments, controller: boolean) => {
+		const old = previous;
+		previous = state;
+		if (!controller || !old || motion.matches || !document.hasFocus()) return;
+		const pulse = impulse(old, state);
+		if (!pulse) return;
+		const pad = activeGamepad();
+		if (pad?.mapping !== 'standard' || !pad.vibrationActuator?.playEffect) return;
+		const [duration, strongMagnitude, weakMagnitude] = pulse;
+		try {
+			void pad.vibrationActuator.playEffect('dual-rumble', {
+				duration, strongMagnitude, weakMagnitude
+			}).catch(() => {});
+		} catch { /* disconnected or unsupported actuator */ }
+	};
+}

@@ -15,8 +15,8 @@ mod support;
 pub use catalog::{Species, BIOMES, CATALOG, SURFACES};
 pub use contact::{Actor, Contact, ContactController};
 pub use mesh::{
-    get_plant_data, get_plant_map, kelp_mesh, reef_crust, trellis_crop_mesh, Mesh, Organ, PlantMap,
-    PlantTexture,
+    get_plant_data, get_plant_map, kelp_mesh, reef_crust, trellis_crop_mesh, LeafShape, Mesh,
+    Organ, PlantMap, PlantTexture,
 };
 pub use planting::{
     bed_plan, cell_seed, field_rows, garden_seed_species, habitat, habitats, lagoon_plan, scatter,
@@ -458,14 +458,12 @@ mod tests {
         assert_eq!(mesh.positions.len() / 3, mesh.maps.len());
         assert_eq!(mesh.positions.len() / 3 * 2, mesh.texcoords.len());
         for (uv, &map) in mesh.texcoords.as_chunks::<2>().0.iter().zip(&mesh.maps) {
-            // A strip is moved by twice the number of its leaf.
-            let number = if map < PlantTexture::Oval {
-                0.
-            } else {
-                2. * (uv[0] / 2. + 0.25).floor()
-            };
-            assert!((0. ..64.).contains(&number));
-            assert!([uv[0] - number, uv[1]]
+            // A strip is moved by twice the number and the shape of its leaf.
+            let [number, shape] = uv.map(|v| (v / 2. + 0.25).floor());
+            assert!(number < 32. && shape <= LeafShape::Round as u8 as f32);
+            assert!(number == 0. || shape > 0.);
+            assert!(shape == 0. || map == PlantTexture::Leaf);
+            assert!([uv[0] - 2. * number, uv[1] - 2. * shape]
                 .iter()
                 .all(|v| (0. ..=1.).contains(v)));
         }
@@ -532,11 +530,12 @@ mod tests {
         let mesh = get_plant_data(&root, Detail::Macro);
         valid(&mesh);
         let uv = mesh.texcoords.as_chunks::<2>().0;
-        assert!(mesh.maps.iter().all(|&m| m == PlantTexture::Oval));
-        let number = uv[0][0];
+        assert!(mesh.maps.iter().all(|&m| m == PlantTexture::Leaf));
+        let [number, shape] = uv[0];
+        assert_eq!(shape, 2. * LeafShape::Oval as u8 as f32);
         for (i, uv) in uv[..12].iter().enumerate() {
             assert_eq!(uv[0] - number, (i % 2) as f32);
-            assert_eq!(uv[1], (i / 2) as f32 / 5.);
+            assert!((uv[1] - shape - (i / 2) as f32 / 5.).abs() < 1e-6);
         }
         // Its upper side faces up.
         assert!(mesh.normals().as_chunks::<3>().0[..6]
@@ -857,7 +856,7 @@ mod tests {
             leaf_range[0] = leaf_range[0].min(point[1]);
             leaf_range[1] = leaf_range[1].max(point[1]);
             // The foot of its midrib.
-            if [uv[0] % 2., uv[1]] != [0.5, 0.] {
+            if uv.map(|v| v % 2.) != [0.5, 0.] {
                 continue;
             }
             // The leaf starts at its own petiole, and their sway chart
@@ -1053,7 +1052,6 @@ mod tests {
             PlantTexture::Stem,
             PlantTexture::Fruit,
             PlantTexture::Fern,
-            PlantTexture::Oval,
         ]
         .into_iter()
         .enumerate()

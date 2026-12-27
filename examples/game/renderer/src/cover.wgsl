@@ -6,16 +6,17 @@ struct VegetationMotion {
     substitutions: array<vec4<u32>,64>,
 }
 @group(1) @binding(1) var<uniform> breeze: VegetationMotion;
-@group(1) @binding(3) var organ_maps:texture_2d_array<f32>;
-@group(1) @binding(4) var organ_sampler:sampler;
+@group(1) @binding(3) var<storage,read> uprooted:array<u32>;
+@group(1) @binding(4) var organ_maps:texture_2d_array<f32>;
+@group(1) @binding(5) var organ_sampler:sampler;
 var<private> tissue:vec4<f32>;
 var<private> vein_relief:f32;
 // A leaf that is cut out of a strip has a normal of its own.
 var<private> carved:bool;
 var<private> leaf_normal:vec3<f32>;
-// Constant per face. A nonzero upper ID belongs to a replaceable root.
+// Each face of a rooted plant has the same upper ID. Zero is untracked.
 fn plant_tag(s:VertexOut)->u32 {return u32(round(s.color.a))-1u;}
-fn organ_id(s:VertexOut)->i32 {return i32(plant_tag(s)&31u);}
+fn organ_id(s:VertexOut)->i32 {return i32(plant_tag(s)&7u);}
 
 fn floating_chart(position:vec3<f32>, phase:f32)->vec2<f32>{
     let slot=u32(floor(phase));
@@ -75,12 +76,12 @@ fn leaf_skin(s:VertexOut,shape:i32,pigment:vec3<f32>,p:vec2<f32>,number:f32,fine
     leaf_relief=size*near*(.05*leaf.quilt-.03*leaf.vein+.05*blotch+.01*speck);
     var color=pigment*(.95+.50*blotch+.30*fract(key*5.))*mix(1.,.80+.30*leaf.quilt,near);
     // The fronds of ferns are thin and let more light through than they throw back.
-    if shape==17 {color*=vec3(.94,.84,.86);}
+    if shape==10 {color*=vec3(.94,.84,.86);}
     color=mix(color,color*vec3(1.55,1.30,1.25)+.012,leaf.vein*(.25+.35*near));
     // Old leaves turn yellow from the rim, and then brown.
     // A leaf that is divided finely dries leaflet by leaflet, the tip first.
-    let divided=shape>=15 && shape<=17;
-    let dry=select(.6*(blotch-.5)+.35*(1.-smoothstep(0.,.35,leaf.inside)),.6*(s.uv1.y-.5)+.4*(speck-.5),divided);
+    let divided=shape>=8 && shape<=10;
+    let dry=select(.6*(blotch-.5)+.35*(1.-smoothstep(0.,.35,leaf.inside)),.6*(p.y/LONG-.5)+.4*(speck-.5),divided);
     let age=1.5*fract(key*3.)-1.05+dry;
     color=mix(color,color*vec3(1.8,1.25,.7),smoothstep(.0,.45,age));
     color=mix(color,vec3(.150,.105,.052)*(.5+speck),smoothstep(.45,.70,age));
@@ -94,23 +95,28 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let id=organ_id(s);
     let distance=length(s.view_position);
     let detail=1.-smoothstep(4.,18.,distance);
-    carved=id>=8;
-    tissue=textureSample(organ_maps,organ_sampler,clamp(s.uv1,vec2(0.),vec2(1.)),min(id,7));
-    let number=floor(s.uv1.x*.5+.25);
-    let p=vec2(2.*(s.uv1.x-2.*number)-1.,s.uv1.y*LONG);
+    let at=floor(s.uv1*.5+.25);
+    let shape=i32(at.y);
+    carved=shape>0;
+    tissue=textureSample(organ_maps,organ_sampler,clamp(s.uv1,vec2(0.),vec2(1.)),id);
+    let p=vec2(2.*(s.uv1.x-2.*at.x)-1.,(s.uv1.y-2.*at.y)*LONG);
     let dx=dpdx(p); let dy=dpdy(p);
     let size=sqrt(length(cross(dpdx(s.view_position),dpdy(s.view_position)))/max(abs(dx.x*dy.y-dx.y*dy.x),1.e-9));
     var skin=vec4(base.rgb,1.);
     leaf_relief=0.;
     if carved {
-        skin=leaf_skin(s,id,base.rgb,p,number,max(length(dx),length(dy)),size);
+        skin=leaf_skin(s,shape,base.rgb,p,at.x,max(length(dx),length(dy)),size);
         tissue=vec4(.5);
     }
     leaf_normal=stone_face(normalize(s.normal),s.view_position,leaf_relief,1.);
     if skin.a<=0. {discard;}
-    let plant=plant_tag(s)>>5u;
-    if plant!=0u && breeze.substitutions[(plant>>2u)&63u][plant&3u]==plant {
-        discard;
+    let plant=plant_tag(s)>>3u;
+    if plant!=0u {
+        // One bit per rooted plant or strip of furrow. The low two bits
+        // select the room column in the close-up substitution table.
+        let bit=plant>>2u;
+        if (uprooted[bit>>5u] & (1u<<(bit&31u)))!=0u ||
+           breeze.substitutions[bit&63u][plant&3u]==plant {discard;}
     }
     let flex=plant_flex(s.uv);
     if s.uv.y<=-8. && shore_sample(floating_chart(s.local_position,s.uv.x)).w>.5 {
@@ -120,7 +126,7 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let blossom=id==1;
     let pad=id==2;
     let mineral=id==3 || id==4;
-    let blade=id==7 || id==0;
+    let blade=!carved && (id==7 || id==0);
     let midrib=max(0.,1.-abs(s.uv1.x-.5)*22.);
     let rim=smoothstep(.71,1.,abs(s.uv1.x*2.-1.));
     let vein=select(tissue.r*.48+tissue.b*.45+midrib*.40,tissue.g,pad);

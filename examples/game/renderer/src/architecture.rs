@@ -38,6 +38,10 @@ mod scree;
 pub(crate) mod stones;
 pub(crate) mod strata;
 use roads::Dressing;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use roads::Footings;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use scree::fragments;
 pub(crate) mod tree_cover;
 pub(crate) mod windows;
 // Mirror the thirteen environment surface IDs for a reference building.
@@ -721,7 +725,7 @@ fn assemble(
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
     let wood = game_sim::mobpit::wonders::wood(ctx.seed, (ctx.x, ctx.y));
     let roads = &plan.roads;
-    let dressing = roads::pave(roads, &mut mesh, terrain, &palette, seed);
+    let mut dressing = roads::pave(plan, &mut mesh, terrain, &palette, seed);
     for (i, (o, recipe)) in layout
         .obstacles
         .iter()
@@ -757,9 +761,17 @@ fn assemble(
             recipe.emit_facing(&mut mesh, origin, o.r, visual_region, key, facing);
         }
     }
-    scree::scatter(&mut mesh, ctx, layout, terrain, &upland, roads);
+    scree::scatter(
+        &mut mesh,
+        ctx,
+        layout,
+        terrain,
+        &upland,
+        plan,
+        &mut dressing.footings,
+    );
     if let Some(trees) = trees.filter(|_| wood) {
-        ferns(trees, ctx, layout, terrain, roads);
+        ferns(trees, ctx, layout, terrain, plan);
     }
     strata::columns(&mut mesh, ctx, &upland, palette.rock);
     if let Some(cave) = upland.cave() {
@@ -919,7 +931,7 @@ fn ferns(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
-    roads: &RoadNetwork,
+    plan: &SettlementPlan,
 ) {
     let key = grid::mix(ctx.seed, 17581, ctx.x, ctx.y);
     for i in 0..900u32 {
@@ -929,7 +941,7 @@ fn ferns(
         let drift = game_sim::mobpit::meadow::climate(ctx, x, y).patch;
         if roll(3) > 1.9 * (0.62 - drift)
             || crate::habitat::reserved(layout, x, y)
-            || roads.covers([x, y])
+            || plan.roads.covers([x, y])
         {
             continue;
         }

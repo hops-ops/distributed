@@ -88,21 +88,136 @@ impl Patch {
 
 type Xz = [f32; 2];
 
+enum Support {
+    Slab(Patch, Finish),
+    Pebble(Xz),
+}
+
+/// A paving slab spans up to four tiles. Keep it as one object, with
+/// both parts of a fractured top and all the bevels in the same run.
+#[derive(Default)]
+pub(crate) struct Footings {
+    runs: Vec<(std::ops::Range<usize>, Support)>,
+    removed: Vec<usize>,
+    complete: Option<Vec<u32>>,
+}
+
+impl Footings {
+    pub(crate) fn stone(&mut self, indices: std::ops::Range<usize>, point: Xz) {
+        self.runs.push((indices, Support::Pebble(point)));
+    }
+
+    /// Fractured flags keep their original mineral or glaze. A stable seed
+    /// per tile seats the same pieces after another cut or a late arrival.
+    pub(crate) fn shards(
+        &self,
+        mesh: &mut Architecture,
+        ground: &RoomTerrain,
+        palette: &Palette,
+        seed: u32,
+    ) {
+        for &i in &self.removed {
+            let Support::Slab(patch, finish) = self.runs[i].1 else {
+                continue;
+            };
+            for tile in patch.tiles() {
+                let mut rng = Random::new(grid::hash32(seed ^ tile as u32));
+                if rng.sample() > 0.58 {
+                    continue;
+                }
+                let [x, y] = tile_center(tile).map(|v| v + rng.range(-0.11, 0.11));
+                let Some((bed, [sx, sy])) = ground.surface(x, y) else {
+                    continue;
+                };
+                let r = rng.range(0.115, 0.24);
+                let w = r * rng.range(0.42, 0.91);
+                let (s, c) = rng.range(0., std::f32::consts::TAU).sin_cos();
+                let rise = rng.range(0.046, 0.105);
+                let tilt = rng.range(-0.21, 0.21);
+                // A straight split, two weathered corners and a chipped tip.
+                // Follow the triangle plane through the centre of the piece.
+                let edges = [
+                    [-0.98, -0.79],
+                    [rng.range(-0.23, 0.81), -1.],
+                    [1., rng.range(-0.22, 0.42)],
+                    [rng.range(-0.14, 0.82), 1.],
+                    [rng.range(-0.95, -0.49), 0.76],
+                ];
+                let ring = |scale: f32, offset: f32| {
+                    edges.map(|[a, b]| {
+                        let (u, v) = (scale * r * a, scale * w * b);
+                        let (dx, dy) = (u * c - v * s, u * s + v * c);
+                        [x + dx, bed + sx * dx + sy * dy + tilt * u + offset, y + dy]
+                    })
+                };
+                let low = ring(0.91, -0.085);
+                let rim = ring(1., rise - 0.021);
+                let cap = ring(0.85, rise);
+                let color = tint(finish.stone(palette), rng.range(0.86, 1.21));
+                mesh.join_as(&low, &rim, tint(color, 0.59), Surface::Paving);
+                mesh.join_as(&rim, &cap, tint(color, 1.27), Surface::Paving);
+                mesh.top_as(&cap, color, finish.surface());
+            }
+        }
+    }
+
+    /// Original indices are retained only for a damaged batch. A reset
+    /// or a replacement snapshot restores the exact original joints.
+    pub(crate) fn recut(
+        &mut self,
+        indices: &[u32],
+        cuts: &game_sim::mobpit::earth::Excavation,
+    ) -> Option<Vec<u32>> {
+        let dug = |[x, y]: Xz| cuts.disturbed(x, y);
+        let removed: Vec<_> = self
+            .runs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, support))| {
+                let loose = match support {
+                    Support::Slab(patch, _) => patch.tiles().map(tile_center).any(dug),
+                    Support::Pebble(p) => dug(*p),
+                };
+                loose.then_some(i)
+            })
+            .collect();
+        if removed == self.removed {
+            return None;
+        }
+        self.removed = removed;
+        if self.removed.is_empty() {
+            return self.complete.take();
+        }
+        let all = self.complete.get_or_insert_with(|| indices.to_vec());
+        let mut next = Vec::with_capacity(all.len());
+        let mut start = 0;
+        for &i in &self.removed {
+            let range = &self.runs[i].0;
+            next.extend_from_slice(&all[start..range.start]);
+            start = range.end;
+        }
+        next.extend_from_slice(&all[start..]);
+        Some(next)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Dressing {
     caps: Vec<(std::ops::Range<usize>, f32)>,
+    pub(crate) footings: Footings,
 }
 
 impl Dressing {
     /// Reserve UV2.x for exposure to the joint. Each top fan interpolates
     /// out to its own irregular perimeter. UV2.y stays fixed per stone.
-    pub(crate) fn project(self, uv: &mut [f32]) {
+    pub(crate) fn project(self, uv: &mut [f32]) -> Footings {
         let uv = uv.as_chunks_mut::<2>().0;
         for (range, salt) in self.caps {
             let first = range.start;
             uv[range].fill([1., salt]);
             uv[first] = [0., salt];
         }
+        self.footings
     }
 }
 
@@ -369,6 +484,7 @@ pub(super) fn emit_tiles(
     let mut shape = Outline::default();
     let mut half = Outline::default();
     for &site in &sites {
+        let first = mesh.indices.len();
         let mut rng = Random::new(site.key ^ 0x2bb5_f00d);
         shape.fit(site, &sites, &owner, ground);
         if !site.folded && !site.finish.inlay && shape.ring.len() >= 5 && rng.sample() < 0.065 {
@@ -407,6 +523,10 @@ pub(super) fn emit_tiles(
             &mut rng,
             &mut dressing,
         );
+        dressing.footings.runs.push((
+            first..mesh.indices.len(),
+            Support::Slab(site.patch, site.finish),
+        ));
     }
     dressing
 }

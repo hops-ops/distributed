@@ -80,6 +80,17 @@ and built separately for the browser). The [Babylon adapter](../../distributed_g
 and the [Three adapter](../../distributed_game_three/) provide the rendering
 code. Both pages use the same room client, HUD and weather palette.
 
+**Flying at Kestrel Sound** requires WebGPU. Build the renderer with
+`(cd examples/game/renderer && ./build.sh)`, then run
+`examples/game/run.sh mobpit`. Open **Airfield** on the [world atlas](http://localhost:5173/)
+or [go directly to Kestrel Sound](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.428.-106).
+Walk to a pilot door and hold **F** or controller **Y** to climb in.
+Start with **R** or **X**. For the K-61 helicopter raise collective with
+**Space** or **RT**. For the NX 42 plane first accelerate along the runway
+with **W** or left stick up. At 34 kt ease the nose up with **Space** or
+**RT**. **V** or **R3** switches between chase and cockpit.
+See the [controls, landing circuit and simulation notes](renderer/README.md#kestrel-sound).
+
 [Habitats](renderer/README.md#habitats) uses the same live world
 with procedural vegetation, architecture, materials, atmosphere, fire and
 water. Both the grid and habitat views use the surveyed bed for movement
@@ -121,7 +132,7 @@ The signed-in SvelteKit host uses the same adapters. Open
 host returns to that route with the existing session. The server selects
 the starting room and issues tickets for both renderers.
 
-Open `/pit?world=habitats` after signing in for the living terrain. The server still selects the starting room.
+After sign-in, `/pit` opens the living terrain on WebGPU. Press **B** for world controls, **M** for the map and **U** for equipment. The server selects the starting room. For the grid, choose **Show grid** in Player stats or open `/pit?world=grid`.
 
 **WebGPU room streaming.** Run `examples/game/run.sh test-streaming`
 from the repository root with the [renderer prerequisites](renderer/README.md)
@@ -549,7 +560,8 @@ one celld chose.
 
 Controls: WASD / stick move (predicted by `pit_step`, the Rust step as
 WASM), **Space** attack (120° cone, 2.2 m), **R** / click / RT fire the
-laser, **E** dash, **Q** jump, **V** first-person view, **O** debug
+laser, **Z** / L3 (click the left stick) fire an impact charge in WebGPU,
+**E** dash, **Q** jump, **V** first-person view, **O** debug
 overlay, **P** prediction, **G** server ghost (see the network panel
 under [Run](#run)).
 
@@ -571,6 +583,47 @@ to chain three strikes. Face the attacker with the camera and hold **Shift**
 to guard, or press just before a slam to parry. Use **E** with a movement
 direction to dodge. The room resolves hits and carries combo and defense
 timers through doorways.
+
+**Companions in WebGPU.** Press **6** or click **Pets** above the XP
+bar to choose a companion or recall it. **4** cycles through all five
+and recall. Press **5** or click the ability to use it. There is one
+12-second cooldown across all companions, including after a switch.
+In third person, press **7** to focus on your dog, cat or goat.
+Drag to orbit, then press **7** or **Escape** to return to the player.
+Press **8** to cycle the active animal's coat, or select a swatch in
+**Pets**. Bramble has sable, black and tan, and frost coats. Miso has
+ginger, silver and tuxedo. Flint has chestnut, ivory and slate.
+Each animal keeps its own coat after a switch, recall or login.
+Changing a coat leaves combat, cooldowns and your shared level alone.
+On a standard controller, press left or right on the D-pad to cycle,
+up to use the ability, and down to toggle the close camera.
+
+| Companion | Automatic attack at level 1 | Ability at level 1 | Unlock at level 2 |
+| --- | --- | --- | --- |
+| Ember, red-tailed hawk | Talons deal 6 damage every 2 s | Stoop dives for 22 damage | +5 damage at or below one third enemy HP |
+| Rime, snowy owl | Silent Rush deals 4 damage every 2.5 s | Mend restores up to 18 HP | Interrupts a non-boss enemy winding up a slam |
+| Bramble, dog | Bite deals 6 damage every 2 s | Guard halves slam and falling debris damage for 4 s | Each successful bite restores up to 3 HP |
+| Miso, cat | Rake deals 5 damage every 1.6 s | Pounce leaps for 26 damage | +6 damage above half enemy HP |
+| Flint, goat | Headbutt deals 7 damage every 2.5 s | Charge deals 18 damage and staggers non-bosses for 1 s | Charge also deals 8 damage to other visible enemies within 2 m of the impact |
+
+Attack or fire to have your companion assist for five seconds. Birds
+can reach 8 m. Ground animals assist within 4.5 m. Stoop, Pounce and
+Charge can start combat with the nearest reachable enemy within 8 m.
+The room checks the path, target and floor again at contact. A wall,
+a missed strike or a doorway crossing can break contact. Guard ends
+if you recall Bramble or switch companions.
+
+All five share your Crawler's XP and level. Kills and damage count
+toward your character. Each level through 13 adds one damage to automatic
+attacks and two damage or healing to Stoop, Mend, Pounce and Charge.
+Your choice and the cooldown persist with your character.
+
+Birds settle on your shoulder when you stop. Ground animals follow on foot,
+paddle through deep water and rest or graze when you linger. Companions
+wait while you respawn or visit Kestrel Sound. Your saved companion
+rejoins you when you leave the airfield. Other WebGPU players see the
+same companion. Enable **Sound** in Habitats to hear calls and attacks. The
+Babylon page has no companion controls or models.
 
 **Jumping** is part of the predicted step: Mob Pit's state is the Arena
 capsule plus a height (`PitState`: `z`, `vz`; take-off 8.5 m/s, gravity
@@ -606,6 +659,34 @@ move, so a left drag turns the camera without shooting. Walls stop it at any hei
 it never clears a wall into the next room); through a doorway or an open
 side it carries on into the next room (`PitMessage::LaserLeg`), which
 resolves the rest against its own mobs and credits you for a kill.
+
+**Impact charges.** In [this riverside room](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.5.4&toward=west&hour=10.5&weather=clear&season=summer&grass=lush),
+press **Z** to blast a crater five metres ahead. Wait for the dust to clear
+and fire again to reach groundwater. Turn the camera to join cuts into a
+trench. In first person (**V**), aim at the ground with the crosshair
+within 22 m. The first solid surface stops the charge. Cover shields mobs,
+loose stones can lose their support and the laser shares the cooldown.
+
+To open a river channel, enter [Wildflower Meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&toward=west&hour=14.5&weather=clear&season=summer&grass=lush)
+in a fresh room. Fire once beside the blue tower. Stay in place and turn
+about 60° right. Fire into the strip of land between the crater and the
+river. Both cuts fill from the river. Wade in and the player starts
+swimming where the pool gets deep. In cold rooms a blast breaks nearby
+ice. Water rushing into a newly opened channel stays open for 44 seconds
+before it can freeze. A dry crater stays free of ice.
+
+The room [excavates the voxels](server/sim/src/mobpit/earth.rs) and sends
+the settled depths to players and observers. Their movement, laser sights
+and combat warnings follow the new surface. The map shows the new banks
+and pools. Depths survive room sleep. For stereo impacts, press **B**,
+open **Play & sound** and enable **Sound**. Joining a room shows the
+crater without replaying the blast or its sound.
+
+To add another explosive, call
+[`MobPit::excavate_ground`](server/rooms/src/zone/blast.rs) from the
+room after resolving damage against the original cover. Pass the actual
+centre of the blast, including its height. An airburst only removes soil
+within reach. The weapon sends its own sound and impact event.
 
 **Crossing rooms** (`server/rooms/src/zone/cross.rs`). A mob chasing you
 when you leave follows you through the same side, and a mob you shoot

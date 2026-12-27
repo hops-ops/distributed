@@ -351,6 +351,9 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             look,
             gear,
             physique: 0xf0f87878,
+            companion: 0,
+            companion_stamp: 0,
+            companion_ready_ms: 0,
             wear_version: 1,
             marked_ms: 1,
             marks: 0x0321,
@@ -1523,6 +1526,55 @@ fn seen(
 }
 
 #[test]
+fn a_winter_blast_breaks_the_wall_and_a_second_cut_floods_the_dry_hollow() {
+    use distributed_game::{GameInput, Project};
+    use mobpit_rooms::PitView;
+
+    // This slope stays above groundwater, even where the cut is below
+    // river level. A dry hollow cannot fracture an ice plate.
+    let zone = "pit.3.9";
+    let clock = ManualClock::new().with_unix_origin_ms(1_798_012_134_000);
+    let mut room = host(zone, &clock);
+    let (client, player) = join(&mut room, "mason");
+    room.zone_mut().place_player(player, 4.5, 4.5);
+    let view = |r: &ZoneHost<MobPit>| Project::<PitView>::view(r.zone()).unwrap();
+    let before = view(&room);
+    assert!(before.earth.is_empty() && before.ruin.is_empty());
+    let charge = PitInput {
+        buttons: PitInput::FIRE | PitInput::BED_TWO,
+        // Aim at the end stone (6.44, 8.94) from the rise south of it.
+        yaw: (8.94f32 - 4.5).atan2(6.44 - 4.5),
+        ..PitInput::default()
+    };
+    room.push_input(client, 1, 1, &charge.to_payload());
+    tick(&mut room, &clock);
+    let hit = view(&room);
+    assert!(!hit.earth.is_empty() && !hit.ruin.is_empty());
+    assert_eq!(hit.cracks_lo | hit.cracks_hi, 0);
+
+    // Open the bank to the east. Even the north end of the first cut,
+    // well beyond the second blast radius, should fill with open water.
+    for _ in 0..mobpit_rooms::FIRE_COOLDOWN {
+        tick(&mut room, &clock);
+    }
+    let east = PitInput { yaw: 0., ..charge };
+    room.push_input(client, 2, 2, &east.to_payload());
+    tick(&mut room, &clock);
+    let flooded = view(&room);
+    assert_ne!(flooded.earth, hit.earth);
+    let far_end = game_sim::mobpit::living::ice_cell([5., 11.]);
+    let cracks = |v: &PitView| u64::from(v.cracks_lo) | (u64::from(v.cracks_hi) << 32);
+    assert_ne!(cracks(&flooded) & (1 << far_end), 0);
+
+    let mut woke = host(zone, &clock);
+    woke.restore(&room.hibernate_state().unwrap(), "");
+    let after = view(&woke);
+    assert_eq!(after.ruin, flooded.ruin);
+    assert_eq!(after.earth, flooded.earth);
+    assert_eq!(cracks(&after), cracks(&flooded));
+}
+
+#[test]
 fn everyone_sees_the_same_broken_wall() {
     let zone = "pit.1.-1";
     let clock = ManualClock::new();
@@ -1635,18 +1687,20 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
     assert_eq!(cross(&mut room, mason, &mut seq, true, 0), None, "no wall");
     // What fell may fill the gap again, so it takes some work from both sides.
     let mut on = true;
-    let mut first = None;
-    let clear = (1..12).find(|_| {
+    let clear = (1..12).find_map(|_| {
         let hewn = cross(&mut room, mason, &mut seq, on, PitInput::ATTACK);
         assert!(hewn.is_some(), "{:?}", ruin(&room));
-        first = first.or(hewn);
         for _ in 0..300 {
             tick(&mut room, &clock);
         }
         on = !on;
-        // Rubble can allow a jump in only one direction. Require both
-        // approaches with the same jump timing used after restoration.
-        for direction in [on, !on] {
+        // Even walking can shove loose stones. Save before the first probe
+        // so the restored player starts with the very same rubble and takes
+        // the same two approaches in the same order.
+        let snapshot = room.hibernate_state().expect("snapshot");
+        let before = ruin(&room);
+        let directions = [on, !on];
+        for direction in directions {
             room.zone_mut().place_player(
                 mason.1,
                 x + 6.,
@@ -1654,16 +1708,13 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
             );
             if cross(&mut room, mason, &mut seq, direction, 0).is_none() {
                 on = direction;
-                return false;
+                return None;
             }
         }
-        true
+        Some((snapshot, before, directions))
     });
-    assert!(clear.is_some(), "{:?}", ruin(&room));
-
-    let before = ruin(&room);
+    let (snapshot, before, directions) = clear.unwrap_or_else(|| panic!("{:?}", ruin(&room)));
     assert!(before.0 > 0 && before.1 > 3);
-    let snapshot = room.hibernate_state().expect("snapshot");
     let mut woke = host(zone, &clock);
     woke.restore(&snapshot, "");
     let restored: serde_json::Value =
@@ -1674,17 +1725,12 @@ fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
         "wall state changed on restore"
     );
     let mason = join(&mut woke, "mason");
-    for on in [true, false] {
+    let mut seq = 0;
+    for on in directions {
         woke.zone_mut()
             .place_player(mason.1, x + 6., if on { this_side } else { that_side });
-        let mut seq = if on { 0 } else { 1000 };
-        // Who walks through moves stones, and one may be in the way again. That
-        // is a blow or two, not a wall.
-        let through = cross(&mut woke, mason, &mut seq, on, PitInput::ATTACK);
-        assert!(
-            through.is_some() && through < first.map(|ticks| ticks / 4),
-            "{through:?} of {first:?}"
-        );
+        let through = cross(&mut woke, mason, &mut seq, on, 0);
+        assert!(through.is_some(), "it closed (on={on}): {:?}", ruin(&woke));
     }
     let lying = ruin(&woke).1;
     assert!(lying >= before.1, "stones went back: {before:?} {lying}");

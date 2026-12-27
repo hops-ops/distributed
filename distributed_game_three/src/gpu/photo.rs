@@ -8,7 +8,7 @@ use three_rs_wasm::renderer::Renderer;
 use three_rs_wasm::scene::Fog;
 
 /// How dark a corner gets.
-const STRENGTH: f32 = 1.6;
+const STRENGTH: f32 = 3.6;
 
 pub(super) struct Photo {
     occlusion: Effect,

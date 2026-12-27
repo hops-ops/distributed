@@ -32,7 +32,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let fresnel=climate.haze.rgb*(.11+.89*climate.sun.w)*edge;
     result.roughness=clamp(.77-.25*wet-.18*wax+vein_relief*.23,.24,.91);
     result.metalness=0.;
-    result.emissive=s.color.rgb*(lit*thin+.033*climate.sun.w)
+    result.emissive=s.color.rgb*(lit*thin+.033*climate.sun.w+lamplight(s.position))
         +fresnel*(.022+.08*wet+.072*wax);
     return result;
 }

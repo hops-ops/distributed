@@ -21,7 +21,10 @@
 
 use std::cell::RefCell;
 
+pub mod airfield;
+pub mod companion;
 pub mod drainage;
+pub mod earth;
 mod field_guide;
 pub use field_guide::{
     dive_site, field_guide, volcanic_fissure, FieldGuide, FieldGuideFn, SurveyMark,
@@ -72,6 +75,7 @@ pub struct PitInput {
     /// A sow request uses the high seven bits for the one-based seed
     /// and bed. Both codes must be present in the same command frame.
     /// Bed one with the seed code zero is reserved for [`PitInput::guard`].
+    /// Bed two and no seed with FIRE requests an impact charge.
     /// Bed two, no seed and NO_COMP alone select a stationary wardrobe frame.
     #[buttons(
         dash,
@@ -161,9 +165,16 @@ impl PitInput {
         ))
     }
 
-    /// Strip the fitting payload before any movement or game action reads it.
+    /// Exclusive companion order. The shot word selects recall, hawk,
+    /// owl, ability, dog, cat or goat. Never accept a target or power from the client.
+    pub fn companion(self) -> Option<u16> {
+        (self.buttons & !Self::EXPLORE == Self::BED_TWO | Self::NO_COMP | Self::DIVE)
+            .then_some(self.shot)
+    }
+
+    /// Strip fitting and companion payloads before any movement or game action reads it.
     pub fn controls(self) -> Self {
-        if self.fitting().is_some() {
+        if self.fitting().is_some() || self.companion().is_some() {
             Self {
                 buttons: self.buttons & Self::EXPLORE,
                 ..Self::default()
@@ -211,6 +222,12 @@ impl PitInput {
         self.buttons & Self::JUMP != 0
     }
 
+    /// Fire with the otherwise unused second bed and no seeds launches
+    /// a ground charge. A guard, fitting or sow command cannot set it.
+    pub fn charge(self) -> bool {
+        self.fire() && self.buttons & !(Self::SEED_ONE - 1) == Self::BED_TWO
+    }
+
     /// A ranged shot this frame.
     pub fn fire(self) -> bool {
         self.buttons & Self::FIRE != 0
@@ -219,6 +236,19 @@ impl PitInput {
     /// Face the aim (first person).
     pub fn aims(self) -> bool {
         self.buttons & Self::AIM != 0
+    }
+
+    /// Direction supplied by a movement command after stripping any
+    /// fitting payload. An idle stick leaves the last heading unchanged.
+    pub fn facing(self) -> Option<f32> {
+        let (x, y) = (f32::from(self.mx), f32::from(self.my));
+        if (self.aims() || self.charge()) && self.yaw.is_finite() {
+            Some(self.yaw)
+        } else if x * x + y * y > 20. * 20. {
+            Some(y.atan2(x))
+        } else {
+            None
+        }
     }
 
     /// The unit aim direction `[x, y, z]` (z up), from yaw and pitch.
@@ -330,7 +360,7 @@ impl PitState {
     }
 }
 
-/// Immutable movement geometry of one room. Each live authority keeps its
+/// Resident movement geometry of one room. Each live authority keeps its
 /// own copy. Sharing a last-room cache between zones in one worker would
 /// regenerate the entire terrain every time their input ticks interleave.
 pub struct RoomMovement {
@@ -338,6 +368,10 @@ pub struct RoomMovement {
     sites: living::Sites,
     solids: SkiffClearance,
     ground: Colliders,
+    layout: PitRoomLayout,
+    original: Option<Heightfield>,
+    excavation: earth::Excavation,
+    dry: earth::DryCuts,
     /// How many of the ground's colliders never change. The stones of the
     /// ruin come after them.
     firm: usize,
@@ -355,8 +389,11 @@ impl RoomMovement {
 
     /// A room without the pieces of its ruin.
     fn permanent(context: PitRoomContext) -> Self {
+        Self::on_ground(context, room_ground(context.seed, (context.x, context.y)))
+    }
+
+    fn on_ground(context: PitRoomContext, ground: Colliders) -> Self {
         let at = (context.x, context.y);
-        let ground = room_ground(context.seed, at);
         let layout = pit_room(&context);
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
@@ -372,6 +409,10 @@ impl RoomMovement {
             ground,
             ruin,
             open: layout.open,
+            layout,
+            original: None,
+            excavation: earth::Excavation::default(),
+            dry: earth::DryCuts::default(),
             portal: portal::portal(context.seed, at),
         }
     }
@@ -393,11 +434,13 @@ impl RoomMovement {
 
     /// This room as far as a client has been told about it.
     fn told(context: PitRoomContext) -> Self {
-        Self::permanent(context).with_known_pieces()
+        Self::permanent(context).with_known_damage()
     }
 
     /// The pieces as this client was last told, or as they were built.
-    fn with_known_pieces(mut self) -> Self {
+    fn with_known_damage(mut self) -> Self {
+        let context = self.context;
+        earth::known(&context, |cuts| self.set_cuts(cuts.clone()));
         TOLD.with_borrow(|report| {
             if report.of(&self.context) {
                 self.tell(report);
@@ -418,6 +461,9 @@ impl RoomMovement {
     /// The room that a player has walked on into, and their state there.
     pub fn onward(&self, s: PitState) -> Option<((i32, i32), PitState)> {
         let PitRoomContext { seed, x, y } = self.context;
+        if (x, y) == airfield::ROOM {
+            return None;
+        }
         if let Some(step) = crossing(s.x, s.y) {
             return Some(((x + step.0, y + step.1), into_neighbour(step, s)));
         }
@@ -455,7 +501,7 @@ impl RoomMovement {
         let mut room = Self::permanent(context);
         room.ground = room.colliders();
         room.firm = room.ground.len();
-        room.with_known_pieces()
+        room.with_known_damage()
     }
 
     /// Where a creature of radius `r` gets to that sets out for `to`. It never
@@ -485,9 +531,13 @@ impl RoomMovement {
 
     pub fn step(&self, state: PitState, input: PitInput) -> PitState {
         let input = input.controls();
-        let water = living::WaterContact::decode(state.ambient);
+        let contact = living::WaterContact::decode(state.ambient);
+        let water_at = |p| living::WaterContact {
+            level: self.dry.level(p, contact.level),
+            ..contact
+        };
         let bed = ground(&self.ground, state.x, state.y).0;
-        let controls = water.controls(state, input, bed);
+        let controls = water_at([state.x, state.y]).controls(state, input, bed);
         let circles = if state.travel & living::MODE == living::BOAT {
             self.solids.at([state.x, state.y])
         } else {
@@ -495,6 +545,7 @@ impl RoomMovement {
         };
         let next = step_among(state, controls, circles, &self.ground, self.open);
         let floor = ground(&self.ground, next.x, next.y).0;
+        let water = water_at([next.x, next.y]);
         let boarding = state.travel & living::MODE != living::BOAT
             && state.travel & living::USING == 0
             && input.buttons & PitInput::INTERACT != 0
@@ -549,6 +600,31 @@ pub fn tell_pieces(report: &ruin::PiecesReport) -> bool {
         });
     }
     TOLD.set(report.clone());
+    true
+}
+
+/// Reuse the client's deterministic floor samples for the first predicted
+/// input in a new room. The caller owns the (seed, x, y) cache key. Only
+/// the floor comes from that cache. Walls, ramps and recent piece reports
+/// go through the same path as a cold prediction. Never used by an authority.
+pub fn prime_prediction(context: PitRoomContext, heights: &[f32]) -> bool {
+    let edge = arena::HALF + PASSAGE;
+    let n = (2. * edge / TERRAIN_CELL) as usize + 1;
+    if heights.len() != n * n || !heights.iter().all(|h| h.is_finite()) {
+        return false;
+    }
+    PREDICTED_ROOM.with_borrow_mut(|slot| {
+        if slot.as_ref().is_none_or(|room| room.context != context) {
+            let samples = heights
+                .iter()
+                .map(|&h| if h == TERRAIN_HOLE { HOLE } else { h })
+                .collect();
+            let field = Heightfield::from_samples([-edge, -edge], TERRAIN_CELL, n, n, samples)
+                .triangulated();
+            let ground = room_ground_on(context.seed, (context.x, context.y), field);
+            *slot = Some(RoomMovement::on_ground(context, ground).with_known_damage());
+        }
+    });
     true
 }
 
@@ -2149,11 +2225,15 @@ pub fn room_terrain(seed: u32, room: (i32, i32)) -> Heightfield {
 /// What a player stands on in room `room`: its ramps and platforms over
 /// its terrain (the predicted step's ground).
 pub fn room_ground(seed: u32, room: (i32, i32)) -> Colliders {
+    room_ground_on(seed, room, room_terrain(seed, room))
+}
+
+fn room_ground_on(seed: u32, room: (i32, i32), field: Heightfield) -> Colliders {
     room_platforms(seed, room)
         .iter()
         .map(Platform::collider)
         .fold(ramp_colliders(&room_ramps(seed, room)), Colliders::with)
-        .with_terrain(room_terrain(seed, room), LAYER_FLOOR)
+        .with_terrain(field, LAYER_FLOOR)
 }
 
 /// Room `room`'s terrain samples, for the page to draw ([`room_terrain`]).
@@ -2292,7 +2372,22 @@ pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
                     if grounds.len() >= GROUNDS_KEPT {
                         grounds.remove(0);
                     }
-                    grounds.push((key, room_ground(patch.seed, (rx, ry))));
+                    let mut ground = room_ground(patch.seed, (rx, ry));
+                    earth::known(
+                        &PitRoomContext {
+                            seed: patch.seed,
+                            x: rx,
+                            y: ry,
+                        },
+                        |cuts| {
+                            if let Some(field) = ground.terrain() {
+                                let field = cuts.field(field);
+                                ground =
+                                    std::mem::take(&mut ground).with_terrain(field, LAYER_FLOOR);
+                            }
+                        },
+                    );
+                    grounds.push((key, ground));
                     grounds.len() - 1
                 }
             };
@@ -2708,6 +2803,25 @@ pub fn boss_distance(seed: u32, room: (i32, i32)) -> u8 {
 pub fn pit_room(room: &PitRoomContext) -> PitRoomLayout {
     let at = (room.x, room.y);
     let biome = grid::biome(room.seed, at, (grid::CELL / 2.0, grid::CELL / 2.0));
+    if at == airfield::ROOM {
+        let (hood_x, hood_y) = hood_of(at);
+        return PitRoomLayout {
+            biome,
+            danger: 1,
+            mobs: vec![],
+            boss: false,
+            hood_x,
+            hood_y,
+            boss_distance: BOSS_DISTANCE_MAX,
+            pattern: 0,
+            obstacles: vec![],
+            ramps: vec![],
+            holes: vec![],
+            platforms: vec![],
+            open: 0,
+            portals: vec![],
+        };
+    }
     let distance = room.x.unsigned_abs().saturating_add(room.y.unsigned_abs());
     let danger = (1 + distance / 3).min(3) as u8;
     let mut mobs = mob_slots(room.seed, at);
@@ -3599,6 +3713,35 @@ mod tests {
             0,
             "the entrance is classic"
         );
+    }
+
+    #[test]
+    fn primed_prediction_replays_the_same_inputs_as_the_authority() {
+        for (seed, x, y) in [(DEFAULT_SEED, 2, -7), (DEFAULT_SEED, 6, 9), (17, 6, 9)] {
+            let context = PitRoomContext { seed, x, y };
+            let authority = RoomMovement::new(context);
+            let mut floor = authority.terrain();
+            assert!(!prime_prediction(context, &[]));
+            assert!(prime_prediction(context, &floor.heights));
+            floor.heights[0] = f32::NAN;
+            assert!(!prime_prediction(context, &floor.heights));
+            PREDICTED_ROOM.with_borrow(|cached| {
+                let room = cached.as_ref().unwrap();
+                assert_eq!(room.context, context);
+                assert_eq!(room.ground().terrain(), authority.ground().terrain());
+            });
+            let mut state = PitState::default();
+            for tick in 0..60 {
+                let input = PitInput {
+                    mx: 96,
+                    my: if tick < 30 { 64 } else { -64 },
+                    ..PitInput::default()
+                };
+                let predicted = pit_step(&state, &input, &context, 1. / 30.);
+                state = authority.step(state, input);
+                assert_eq!(predicted, state);
+            }
+        }
     }
 
     #[test]

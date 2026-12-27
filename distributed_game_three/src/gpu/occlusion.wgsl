@@ -5,7 +5,7 @@
 const TAPS=12;
 // How far a thing keeps the light off (m), on the screen at most so many pixels.
 const REACH=.55;
-const WIDEST=88.;
+const WIDEST=120.;
 
 fn occlusion_away(p:vec2<i32>)->f32 {
     let last=vec2<i32>(textureDimensions(frame_depth))-1;
@@ -20,12 +20,13 @@ fn occlusion_place(p:vec2<i32>)->vec3<f32> {
     let z=occlusion_away(p);
     return vec3(at*params[0].xy*z,z);
 }
-// The way along a surface to the next pixel, on the side that is not behind an
-// edge.
-fn occlusion_along(here:vec3<f32>,p:vec2<i32>,step:vec2<i32>)->vec3<f32> {
-    let a=occlusion_place(p+step)-here;
-    let b=here-occlusion_place(p-step);
-    return select(b,a,abs(a.z)<abs(b.z));
+// The way along a surface to the next pixel, on the side where three in a row lie
+// on one plane, and how far they miss it (m). On a plane 1/z is even.
+fn occlusion_along(here:vec3<f32>,p:vec2<i32>,step:vec2<i32>)->vec4<f32> {
+    let a=occlusion_place(p+step); let b=occlusion_place(p-step);
+    let c=vec2(occlusion_away(p+2*step),occlusion_away(p-2*step));
+    let miss=abs(1./c-2./vec2(a.z,b.z)+1./here.z)*here.z*here.z;
+    return select(vec4(here-b,miss.y),vec4(a-here,miss.x),miss.x<miss.y);
 }
 fn effect(uv:vec2<f32>)->vec4<f32> {
     let size=vec2<f32>(textureDimensions(frame_depth));
@@ -33,7 +34,8 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let here=occlusion_place(p);
     let haze=params[1].xy;
     if here.z>haze.y {return vec4(1.,here.z,0.,1.);}
-    var n=normalize(cross(occlusion_along(here,p,vec2(1,0)),occlusion_along(here,p,vec2(0,1))));
+    let right=occlusion_along(here,p,vec2(1,0)); let down=occlusion_along(here,p,vec2(0,1));
+    var n=normalize(cross(right.xyz,down.xyz));
     n*=-sign(dot(n,here));
     let pixel=2.*params[0].y*here.z/size.y;
     let wide=min(REACH/pixel,WIDEST);
@@ -47,9 +49,13 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
         let v=occlusion_place(p+vec2<i32>(round(vec2(cos(angle),sin(angle))*share*wide)))-here;
         let far=dot(v,v);
         let fall=max(reach*reach-far,0.)/(reach*reach);
-        // Flat ground is not dark, as coarse as its depth may be.
-        dark+=fall*fall*fall*max(dot(v,n)-.004-.0016*here.z,0.)*reach/(far+.0004);
+        // How high it stands over the surface, not how close it is: a wall takes
+        // half of the light from its own foot, and never all. Flat ground is not
+        // dark, as coarse as its depth may be.
+        dark+=fall*max(dot(v,n)-.004-.0016*here.z,0.)/sqrt(far+1.e-6);
     }
-    let open=max(1.-params[1].z*dark/f32(TAPS),0.);
-    return vec4(mix(open,1.,smoothstep(haze.x,haze.y,here.z)),here.z,0.,1.);
+    let open=mix(max(1.-params[1].z*dark/f32(TAPS),.001),1.,smoothstep(haze.x,haze.y,here.z));
+    // What is as thin as a pixel, like the side of a small ledge, has no plane to
+    // look from. It is marked with a minus.
+    return vec4(select(-open,open,max(right.w,down.w)<pixel),here.z,0.,1.);
 }

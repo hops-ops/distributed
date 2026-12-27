@@ -53,24 +53,24 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
     let end=min(p.y,LONG-p.y)+.02;
     let stalk=min(.050-.034*y-out,end);
     switch shape {
-        case 9: { // dock: long, with waves at the edge
+        case 2: { // dock: long, with waves at the edge
             let waves=.040*sin(v*8.+key*5.+x)+.026*sin(v*17.+key*3.);
             let w=(.90*blade_width(y,.13,.68,.58)+waves*smoothstep(.13,.3,y)*smoothstep(1.,.8,y));
             let f=feathered(x,v,3.1,.62);
             return Leaf(max(min(w-out,y-.13),stalk),f.x,f.y);
         }
-        case 10: { // nettle: a saw
+        case 3: { // nettle: a saw
             let tooth=fract(v*3.4-out*.42);
             let w=.98*blade_width(y,.09,.56,.85)*(.76+.24*sqrt(tooth)*smoothstep(1.,.86,tooth));
             let f=feathered(x,v,2.3,.80);
             return Leaf(max(min(w-out,y-.09),stalk),f.x,f.y);
         }
-        case 11: { // plantain: ribs from end to end
+        case 4: { // plantain: ribs from end to end
             let w=.93*blade_width(y,.24,.82,.66);
             let rib=out/max(w,.05)*2.6;
             return Leaf(max(min(w-out,y-.24),stalk),ridge(rib,.10)*.8,pow(abs(sin(3.14159*rib)),.7));
         }
-        case 12: { // dandelion: teeth that point back
+        case 5: { // dandelion: teeth that point back
             let back=fract(v*1.75+out*.95+.2+.25*warp.x);
             let tip=smoothstep(.70,.80,y);
             let lobe=mix(.22+.78*pow(1.-abs(2.*back-1.),.75),1.,tip);
@@ -78,7 +78,7 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let f=feathered(x,v,1.75,-.95);
             return Leaf(max(min(w-out,end),stalk*1.5),f.x*.6,.7+.3*f.y);
         }
-        case 13: { // ivy, vine, geranium: a hand
+        case 6: { // ivy, vine, geranium: a hand
             let q=vec2(x,(y-.36)*2.)/.98;
             let r=length(q); let a=atan2(q.x,q.y);
             let far=.60+.36*pow(abs(cos(a*2.5)),.7)-.045*fract(a*6.);
@@ -87,7 +87,7 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let line=1.-smoothstep(.012,.035,r*sin(turn));
             return Leaf(max(min(far*open-r,end),min(stalk,.36-y)),line,.6+.4*sqrt(abs(sin(r*9.-turn*3.))));
         }
-        case 14: { // clover: three leaflets with a pale mark
+        case 7: { // clover: three leaflets with a pale mark
             let q=vec2(x,(y-.42)*2.);
             var best=vec2(-1.,0.);
             for(var i=-1;i<=1;i++){
@@ -99,7 +99,7 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let mark=smoothstep(.10,.02,abs(r-.42-.25*best.y));
             return Leaf(max(best.x,min(stalk*.6,.42-y)),max(mark*.5,(1.-smoothstep(.008,.025,best.y))*.7),1.);
         }
-        case 15: { // yarrow, carrot: feathers on a feather
+        case 8: { // yarrow, carrot: feathers on a feather
             let q=(v-out*.55)*3.4+.5*step(0.,x);
             let i=floor(q);
             let start=clamp((i+.5)/3.4/LONG,0.,1.);
@@ -115,7 +115,7 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             if stalk*.6>on {return Leaf(stalk*.6,.4,1.);}
             return Leaf(on,ridge(q+.5,.06)*.5,1.);
         }
-        case 16: { // vetch, rose: leaflets in pairs, and one at the tip
+        case 9: { // vetch, rose: leaflets in pairs, and one at the tip
             let q=(v-out*.42)*2.1;
             let i=clamp(floor(q),1.,5.);
             let turn=1.2+.35*(leaf_hash(vec2(i+9.*step(0.,x),key))-.5);
@@ -125,7 +125,7 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let l=select(side,end_,end_.x>side.x);
             return Leaf(max(l.x,min(stalk*.6,.8-y)),(1.-smoothstep(.008,.03,l.y))*.8,1.);
         }
-        case 17: { // fern: leaflets with round lobes, close together
+        case 10: { // fern: leaflets with round lobes, close together
             let q=(v-out*.40)*5.6+.5*step(0.,x);
             let i=floor(q);
             let start=clamp((i+.5)/5.6/LONG,0.,1.);
@@ -139,7 +139,7 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             if stalk*.7>on {return Leaf(stalk*.7,.4,1.);}
             return Leaf(on,(1.-smoothstep(.01,.12,abs(across)))*.4,.65+.35*round);
         }
-        case 18: { // butterbur: a kidney on a stalk
+        case 11: { // butterbur: a kidney on a stalk
             let q=vec2(x,(y-.34)*1.62);
             let r=length(q); let a=atan2(q.x,q.y);
             let far=.95-.52*smoothstep(2.45,3.14,abs(a))+.025*sin(a*17.)+.02*sin(a*7.+key*6.);

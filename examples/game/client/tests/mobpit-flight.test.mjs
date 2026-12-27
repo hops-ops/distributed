@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { course, approachHint, coastSeconds, nextDestination, hoverCue, stations, waypoints } from '../src/mobpit/flight/navigation.ts';
+import { needsDoorConfirmation, stands, instrumentState, unpackPilot, words } from '../src/mobpit/flight/state.ts';
+import { KIND } from '#mobpit';
+import { impulse } from '../src/mobpit/flight/feedback.ts';
+
+test('controller contact pulses fire once per step and respond to touchdown speed', () => {
+	const standing = { slot: 0, phase: 0, air: false };
+	const crossing = ticks => ({ slot: 1, phase: 1, ticks, air: false });
+	const skids = { slot: 1, phase: 3, air: false };
+	const sink = climb => ({ ...skids, air: true, climb });
+	assert.equal(impulse(standing, standing), undefined);
+	assert.ok(impulse(standing, crossing(1)));
+	assert.ok(impulse(crossing(22), crossing(28)));
+	assert.equal(impulse(crossing(28), crossing(28)), undefined);
+	assert.ok(impulse(crossing(56), crossing(60)));
+	assert.ok(impulse(sink(-4), skids)[1] > impulse(sink(-1), skids)[1]);
+	assert.equal(impulse(skids, skids), undefined);
+	assert.equal(impulse(sink(-2), sink(-2)), undefined);
+});
+
+test('an unconfirmed hold cannot transfer a seat or shut down the engine, even during a long replay', () => {
+	for (const [previous, next, waits] of [
+		[0, 11 << 8, false], [11 << 8, 0x12, true], [0x12, 0x22, false],
+		[0x22, 0x32, false], [0x32, 0xf0f00832, false], [0x32, 0x42, true],
+		[0x22, 0x42, true], [0x42, 0x52, true], [0x52, 0x352, false],
+		[0x52, 0, true], [0x12, 0x11, true], [0x62, 0, true]
+	]) assert.equal(needsDoorConfirmation(previous, next), waits);
+});
+
+test('a pilot overrides a stale stand report and the controlled aircraft never collides with itself', () => {
+	const parked = { kind: KIND.aircraft, fields: {slot: 1, x: 11, y: 22, z: 33, heading: 0} };
+	const pilot = { kind: KIND.player, key: 'peer', fields: {
+		...unpackPilot(new Float64Array([0x31, 0, -4500 & 65535, 0])), x: 4, y: 5, z: 6
+	} };
+	const self = { kind: KIND.player, key: 'local', fields: {motor: 0x32, x: 1, y: 2, z: 3} };
+	for (const samples of [[parked, pilot], [pilot, parked]]) {
+		assert.deepEqual([...stands([...samples, self, {...parked, stale: true}], 'local')], [1,4,5,6,-.45,1]);
+	}
+});
+
+test('flight words follow the complete vehicle state and share a byte order with the server', () => {
+	for (const expected of [[0, 0, 0, 0], [0xff011332, 0x01020304, 0x87654321, 0xffffabcd]]) {
+		const packed = unpackPilot(new Float64Array([...Array(15).fill(57), ...expected]));
+		assert.deepEqual(words(packed), expected);
+		assert.deepEqual([...packed.instruments], expected[0] ? [4, 3, 2, 1, 33, 67, 101, 135, 205, 171, 255, 255] : []);
+	}
+});
+
+test('the altimeter uses the local surface and decodes signed attitudes and unsigned engine bytes', () => {
+	const info = instrumentState({
+		...unpackPilot(new Float64Array([0xf0c00032, 0xf0000800, 0xffff, 0])), vx: 3, vy: 4, z: 106
+	}, new Float64Array([0,24,0,0,0,0]));
+	assert.equal(info.slot, 2);
+	assert.equal(info.phase, 3);
+	assert.equal(info.rpm, .8);
+	assert.equal(info.power, 1);
+	assert.equal(info.bank, -.25);
+	assert.equal(info.pitch, .125);
+	assert.equal(info.yaw, -.0001);
+	assert.equal(info.speed, 5);
+	assert.equal(info.height, 82);
+});
+
+test('the plane cycles only strips and the helicopter can navigate to both pads', () => {
+	for (const [slot, expected] of [[1, [1, 2, 3, 4, 0]], [2, [1, 3, 0]]]) {
+		let index = 0;
+		for (const stop of expected) {
+			index = nextDestination(index, slot);
+			assert.equal(index, stop);
+		}
+	}
+	assert.deepEqual(waypoints.map(p => p[3]), [216, -174, 0, 270, 0]);
+});
+
+test('hover drift is heading up and the braking lead follows the measured coast at each airspeed', () => {
+	for (const [speed, coast] of [[3, 2.2], [11.78, 13.85], [20.86, 30.76], [29.6, 48.86]]) {
+		assert.ok(Math.abs(coastSeconds(speed) * speed - coast) < .6);
+	}
+	const site = stations[2];
+	const sample = { slot: 1, x: site.x - 53, y: site.y, z: 190, vx: 29.6, vy: 0, speed: 29.6, yaw: 0, climb: 0 };
+	const route = course(sample, 2);
+	const forward = hoverCue(sample, route);
+	assert.equal(forward.pad.y, -1);
+	assert.ok(forward.stop.y < -.89);
+	assert.equal(approachHint(sample, route, true)[0], 'L');
+	assert.equal(approachHint({...sample, vx: -29.6}, route, true), undefined);
+	const right = hoverCue({...sample, yaw: Math.PI/2}, route);
+	assert.equal(right.pad.x, 1);
+	assert.ok(right.stop.x > .89);
+	for (const [z, hint] of [[140, 'Space'], [180, 'Shift'], [162, undefined]]) {
+		const hover = { ...sample, x: site.x + 2, z, vx: 0, speed: 0 };
+		assert.equal(approachHint(hover, course(hover, 2), false)?.[0], hint);
+	}
+});
+
+test('both ends of each strip have the correct threshold and localiser sign', () => {
+	for (const [index, site] of stations.entries()) {
+		if (site.half === undefined) continue;
+		for (const sign of [1, -1]) {
+			const along = (site.half + 160) * sign;
+			const across = 9 * sign;
+			const state = {
+				slot: 2, air: true, speed: 51, z: site.elevation + 56, power: .84, climb: 0,
+				x: site.x - (site.north ? across : along),
+				y: site.y + (site.north ? -along : across),
+				yaw: (site.north ? Math.PI / 2 : 0) + (sign < 0 ? Math.PI : 0)
+			};
+			const route = course(state, index);
+			assert.equal(route.runway.end, site.strip.split(' / ')[sign > 0 ? 0 : 1]);
+			assert.equal(route.runway.remaining, 160);
+			assert.equal(route.runway.cross, 9);
+			assert.equal(approachHint(state, route, false)[0], 'E');
+			assert.equal(approachHint(state, route, true)[0], 'RB');
+			assert.equal(course({...state, slot: 1}, index).runway, undefined);
+		}
+	}
+});
+
+test('the cross-channel circuit calls for throttle reduction before descent and braking', () => {
+	const state = { slot: 2, x: 1875, y: 0, z: 65, yaw: 0, power: 1, air: true, speed: 57, climb: 0 };
+	for (const [x, hint] of [[1640, undefined], [1875, 'S'], [2014, 'S + Shift'], [2270, 'W + Space']]) {
+		const sample = {...state, x};
+		assert.equal(approachHint(sample, course(sample, 3), false)?.[0], hint);
+	}
+});
