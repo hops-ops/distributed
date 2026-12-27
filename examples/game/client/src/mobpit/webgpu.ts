@@ -801,7 +801,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	let lastTriangleSample = 0;
 	let pendingFrame: RendererDevice | undefined;
 	let firstPlayer: number | undefined;
-	let previewVisible = false;
+	let previewActive = false;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
 		// The private fitting room has its own canvas and device. A slow
@@ -817,12 +817,14 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		// to wake, but still allow play if the read never arrives.
 		const waitingForProfile = software && character.awaitingProfile() &&
 			(firstPlayer === undefined || now - firstPlayer < 30_000);
-		// Present the save confirmation before starting the first terrain
-		// pass. On a CPU adapter that pass can block the browser's UI.
-		const closingPreview = previewVisible && !character.open();
-		previewVisible = !!software && character.open();
+		// Closing the dialog doesn't cancel its last submission. Sending
+		// terrain to the same CPU adapter too early can block inside render().
+		// Yield one frame after the portrait drains to present the save.
+		const studio = !!software && character.usingAdapter();
+		const closingPreview = previewActive && !studio;
+		previewActive = studio;
 		const covered = !software && character.open() && pit.arrival.snapshot()?.status === 'playable';
-		if ((pendingFrame && pendingFrame === device) || waitingForProfile || previewVisible || closingPreview ||
+		if ((pendingFrame && pendingFrame === device) || waitingForProfile || studio || closingPreview ||
 			(covered && now - last < 100)) {
 			commandFrames.update(now, sendCommandFrame);
 			return;
@@ -1205,7 +1207,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		rendererAction(() => drawFrame(now));
 		if (stopped) return;
 		const drawing = pendingFrame && pendingFrame === activeDevice;
-		if (!document.hidden && activeDevice?.adapterInfo?.isFallbackAdapter && (drawing || character.open())) {
+		if (!document.hidden && activeDevice?.adapterInfo?.isFallbackAdapter && (drawing || character.usingAdapter())) {
 			inputTimer = window.setTimeout(() => frame(performance.now()), commandFrames.intervalMs);
 		} else {
 			animationFrame = requestAnimationFrame(frame);
