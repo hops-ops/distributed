@@ -250,14 +250,30 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			}
 		};
 		await waitForGame(page);
-		if (await page.evaluate(() => !!window.mobpit.renderer)) {
+		const companion = await page.evaluate(() => !!window.mobpit.renderer);
+		if (companion) {
 			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
 			await page.getByRole('button', { name: 'World controls', exact: true }).click();
 			await page.locator('#habitat-controls').waitFor();
 			await page.getByRole('button', { name: 'Close world controls' }).click();
+			await page.keyboard.press('Digit6');
+			await page.getByRole('button', { name: /Bramble · Dog/ }).click();
+			await page.locator('.pit-companion[data-pet="3"]').waitFor();
+			await page.keyboard.press('Digit8');
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11);
 		}
 		await page.reload();
 		await waitForGame(page);
+		if (companion) {
+			// Restored from the account on a new page without a guest identity.
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11);
+			await page.locator('.pit-companion[data-pet="3"][data-appearance="11"]').waitFor();
+			await page.keyboard.press('Digit4');
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4);
+			await page.keyboard.press('Digit6');
+			await page.getByRole('button', { name: 'Recall companion' }).click();
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 0);
+		}
 		// The SvelteKit player stats use the signed-in GraphQL identity.
 		await page.locator('.player-data summary').click();
 		await page.getByTestId('xp').waitFor();

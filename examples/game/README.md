@@ -572,6 +572,46 @@ to guard, or press just before a slam to parry. Use **E** with a movement
 direction to dodge. The room resolves hits and carries combo and defense
 timers through doorways.
 
+**Companions in WebGPU.** Press **6** or click **Pets** above the XP
+bar to choose a companion or recall it. **4** cycles through all five
+and recall. Press **5** or click the ability to use it. There is one
+12-second cooldown across all companions, including after a switch.
+In third person, press **7** to focus on your dog, cat or goat.
+Drag to orbit, then press **7** or **Escape** to return to the player.
+Press **8** to cycle the active animal's coat, or select a swatch in
+**Pets**. Bramble has sable, black and tan, and frost coats. Miso has
+ginger, silver and tuxedo. Flint has chestnut, ivory and slate.
+Each animal keeps its own coat after a switch, recall or login.
+Changing a coat leaves combat, cooldowns and your shared level alone.
+On a standard controller, press left or right on the D-pad to cycle,
+up to use the ability, and down to toggle the close camera.
+
+| Companion | Automatic attack at level 1 | Ability at level 1 | Unlock at level 2 |
+| --- | --- | --- | --- |
+| Ember, red-tailed hawk | Talons deal 6 damage every 2 s | Stoop dives for 22 damage | +5 damage at or below one third enemy HP |
+| Rime, snowy owl | Silent Rush deals 4 damage every 2.5 s | Mend restores up to 18 HP | Interrupts a non-boss enemy winding up a slam |
+| Bramble, dog | Bite deals 6 damage every 2 s | Guard halves slam and falling debris damage for 4 s | Each successful bite restores up to 3 HP |
+| Miso, cat | Rake deals 5 damage every 1.6 s | Pounce leaps for 26 damage | +6 damage above half enemy HP |
+| Flint, goat | Headbutt deals 7 damage every 2.5 s | Charge deals 18 damage and staggers non-bosses for 1 s | Charge also deals 8 damage to other visible enemies within 2 m of the impact |
+
+Attack or fire to have your companion assist for five seconds. Birds
+can reach 8 m. Ground animals assist within 4.5 m. Stoop, Pounce and
+Charge can start combat with the nearest reachable enemy within 8 m.
+The room checks the path, target and floor again at contact. A wall,
+a missed strike or a doorway crossing can break contact. Guard ends
+if you recall Bramble or switch companions.
+
+All five share your Crawler's XP and level. Kills and damage count
+toward your character. Each level through 13 adds one damage to automatic
+attacks and two damage or healing to Stoop, Mend, Pounce and Charge.
+Your choice and the cooldown persist with your character.
+
+Birds settle on your shoulder when you stop. Ground animals follow on foot,
+paddle through deep water and rest or graze when you linger. Companions
+wait while you respawn. Other WebGPU players see the same
+companion. Enable **Sound** in Habitats to hear calls and attacks. The
+Babylon page has no companion controls or models.
+
 **Jumping** is part of the predicted step: Mob Pit's state is the Arena
 capsule plus a height (`PitState`: `z`, `vz`; take-off 8.5 m/s, gravity
 24 m/s², ≈ 1.5 m up, ≈ 0.7 s in the air), predicted in WASM and

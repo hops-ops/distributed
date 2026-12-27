@@ -31,7 +31,10 @@ import {
 import { avatarIndex, avatarLoader, type PrepareAvatars } from './avatars.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { read, type Catalog } from './outfit.ts';
+import { companionHud } from './companion.ts';
+import { petCoat, petKind } from './companion-input.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
+import { canSkipIdle } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
@@ -341,6 +344,12 @@ type Drawn = {
 	avatar?: number;
 	look?: number;
 	gear?: number;
+	pet?: number;
+	pet_coat?: number;
+	pet_status?: number;
+	pet_offset?: number;
+	pet_focus?: boolean;
+	pet_level?: number;
 	physique?: number;
 	condition?: number;
 	wear?: number;
@@ -405,6 +414,11 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		avatar: player.look === undefined ? avatarIndex(player.name) : player.look & 1,
 		look: player.look,
 		gear: player.gear,
+		pet: petKind(player.pet) || undefined,
+		pet_coat: petCoat(player.pet) || undefined,
+		pet_status: player.petStatus || undefined,
+		pet_offset: player.petOffset || undefined,
+		pet_level: player.pet ? player.level : undefined,
 		physique: player.physique,
 		condition: player.condition || undefined,
 		wear: player.wear || undefined,
@@ -479,7 +493,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host ? undefined : 'WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation.',
+		hint: host ? undefined : 'WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · 6 choose a pet, 4 cycle, 5 ability, 7 close camera, 8 coat · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. D-pad left/right cycle pets, up uses the ability and down toggles the close camera.',
 		client,
 		...hudOptions
 	});
@@ -682,7 +696,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const paused = () => !!remounting || !!host?.paused() || character.open();
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
-	const sampler = new InputSampler(window, () => paused() || !!living?.browsing(), 'melee');
+	let priorOrbit: Float64Array | undefined;
+	const companions = companionHud(panels.xpPanel, signal,
+		() => paused() || !!living?.browsing(), () => client.authority?.connection.canSendInput() ?? false);
+	const sampler = new InputSampler(window, () => paused() || !!living?.browsing() || companions.open(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
@@ -732,6 +749,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		{ signal }
 	);
 
+	let lastOrdinaryInput = -Infinity;
 	const sendCommandFrame = (): void => {
 		const sample = sampler.sample();
 		const travel = living?.sample();
@@ -756,7 +774,14 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			}));
 			return;
 		}
-		if (paused() || travel?.sowing || living?.browsing()) fireQueued = false;
+		// A companion order owns its input frame, like a fitting.
+		const order = companions.take(!!field?.exploring());
+		if (order !== undefined) {
+			fireQueued = false;
+			pit.noteArrivalInput(client.sendInput(order));
+			return;
+		}
+		if (paused() || travel?.sowing || living?.browsing() || companions.open()) fireQueued = false;
 		if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
 			// AIM also determines eye vs hip origin for simultaneous shots.
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);
@@ -767,7 +792,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			}
 		}
 		fireQueued = false;
-		pit.noteArrivalInput(client.sendInput(input));
+		if (canSkipIdle(body, input, client.predictor?.pending, now - lastOrdinaryInput) &&
+			client.authority?.connection.canSendInput()) return;
+		const seq = client.sendInput(input);
+		if (seq !== undefined) lastOrdinaryInput = now;
+		pit.noteArrivalInput(seq);
 	};
 
 	const crosshair = document.createElement('div');
@@ -779,6 +808,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	let lastTriangleSample = 0;
 	let pendingFrame: RendererDevice | undefined;
 	const drawFrame = (now: number): void => {
+		companions.pollPad();
 		if (remounting) return;
 		// A software adapter can stall the main thread if we keep submitting
 		// while it is still drawing. Keep sampling controls at the network
@@ -844,6 +874,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			seen.add(row.k);
 			if (isPlayer(entity)) {
 				const player = playerFields(entity);
+				if (mine) {
+					companions.show(player, view.view() === 'first');
+					field?.companion(petKind(player.pet), player.petStatus);
+				}
 				names.set(row.k, `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
 			}
 			const previous = health.get(row.k);
@@ -972,6 +1006,17 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		if (me !== undefined && initialYaw) {
 			view.setCamera(initialYaw(me.x, me.y), closeOrbit ? 1.32 : 1.13, closeOrbit ? 3.25 : 10.8);
 			initialYaw = undefined;
+		}
+		if (me && companions.focused() && !first) {
+			me.pet_focus = true;
+			if (!priorOrbit) {
+				priorOrbit = view.cameraState();
+				view.setCamera(me.face - 0.9, me.pet === 4 ? 1.24 : 1.385, habitats ? 3.05 : 6.5);
+			}
+		} else {
+			if (me) me.pet_focus = undefined;
+			if (priorOrbit && !first) view.setCamera(priorOrbit[0], priorOrbit[1], priorOrbit[2]);
+			priorOrbit = undefined;
 		}
 		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y, dt * 1000);
 		trauma.add(view.struck());

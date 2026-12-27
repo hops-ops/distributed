@@ -78,6 +78,27 @@ pub(super) fn unpack(
     Transfer,
     Option<super::wardrobe::Ticket>,
     Option<super::condition::Ticket>,
+    super::companion::Bond,
+) {
+    if let Some(ticket) = super::companion::Handoff::read(carried) {
+        let actor = ticket.actor;
+        return (
+            from_fight(actor.fight),
+            actor.wardrobe,
+            Some(actor.condition),
+            ticket.bond.validated(),
+        );
+    }
+    let (transfer, outfit, condition) = unpack_legacy(carried);
+    (transfer, outfit, condition, Default::default())
+}
+
+fn unpack_legacy(
+    carried: &[u8],
+) -> (
+    Transfer,
+    Option<super::wardrobe::Ticket>,
+    Option<super::condition::Ticket>,
 ) {
     if let Ok(ticket) = from_bytes::<super::ConditionHandoff>(carried) {
         return (
@@ -242,7 +263,7 @@ mod tests {
         // Original wire suffix, all single-byte values. Current look, gear,
         // revision, kills, then the pending flag and requested look and gear.
         bytes.extend([3, 22, 7, 4, 1, 5, 9]);
-        let ((position, credits, combat, _, _, carried), outfit, wear) = unpack(&bytes);
+        let ((position, credits, combat, _, _, carried), outfit, wear, _) = unpack(&bytes);
         assert_eq!(position, Some(state));
         assert!(credits.is_some());
         assert_eq!(combat.unwrap().hp, 29);
