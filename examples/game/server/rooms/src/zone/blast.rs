@@ -102,14 +102,16 @@ impl MobPit {
     /// testing damage against pre-blast cover. The weapon owns its own
     /// transient report, so a grenade can reuse this without a second hit.
     pub(super) fn excavate_ground(&mut self, ctx: &mut Ctx<'_, Self>, at: [f32; 3], by: Killer) {
-        let dug = self.movement.excavate(at);
-        let cracked = self.landscape.shatter(ctx, at, &self.movement);
-        if !dug {
-            if cracked {
+        if !self.movement.excavate(at) {
+            // Ice can give way over bedrock. Only support changes in that case.
+            if self.landscape.shatter(ctx, at, &self.movement) {
                 self.refresh_mob_supports();
             }
             return;
         }
+        // Both ice and rubble need the old floor until they have compared
+        // it to the new one. The collider swap refreshes all supports.
+        self.landscape.shatter(ctx, at, &self.movement);
         if let Some(ruin) = &mut self.ruin {
             ruin.undermine(ctx.colliders(), self.movement.ground(), by);
         }
