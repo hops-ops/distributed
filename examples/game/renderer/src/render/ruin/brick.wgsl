@@ -1,6 +1,7 @@
 // Bricks that were thrown into a mould by hand and fired in a clamp, and
-// concrete. Half of each joint belongs to the brick on either side. Paint 1 is
-// one that lay close to the fire.
+// concrete. Half of each joint belongs to the brick on either side. An odd paint
+// is one that lay close to the fire. Half of it, up to 3, is how much black rain
+// ran over it.
 fn brick(c:Cut,kind:i32)->Finish{
     if kind==6 {return concrete(c);}
     let q=c.own;
@@ -36,7 +37,7 @@ fn brick(c:Cut,kind:i32)->Finish{
     color*=1.-min(.5,170.*pit);
     var relief=.0040*lump.x+.0019*dent.z+.0012*grit.y+.0005*sand.x-.0024*crease-pit;
     var rough=.93;
-    if c.paint==1 {
+    if (c.paint&1)==1 {
         // Ash melted on it and ran, and cracked when it cooled.
         let glass=smoothstep(.25,.55,r.z+.5*(lump.x-.5));
         let ash=mix(vec3(.095,.104,.112),mix(vec3(.300,.310,.300),vec3(.420,.390,.320),r.x),smoothstep(.28,.72,.35*dent.x+.35*lump.z+.3*grit.x));
@@ -54,6 +55,10 @@ fn brick(c:Cut,kind:i32)->Finish{
     // Salt that came out white, soot, and lichen.
     color=mix(color,vec3(.560,.535,.490),.42*smoothstep(.50,.80,wall.z*.7+.3*lump.x)*(.4+.6*grit.z)*old*(1.-c.inside));
     color*=(1.-.55*soot(c)*(.6+.4*dent.y)*old)*(.84+.32*smoothstep(.25,.75,grains(c.place,3.1).x));
+    // Under a sill or at the foot of a wall more ran down, in streaks.
+    let ran=grains(vec3(c.place.x+c.place.z,.10*c.high,0.),.085);
+    let black=f32(c.paint/2)/3.*smoothstep(.30,.68,.60*ran.x+.40*wall.x);
+    color*=1.-.58*black*old*(1.-c.inside);
     let grown=lichen(c,q,.55*smoothstep(.50,.75,.7*wall.y+.3*r.y+.2*c.up));
     color=mix(color,grown.rgb,grown.a);
 
@@ -63,7 +68,21 @@ fn brick(c:Cut,kind:i32)->Finish{
     relief+=c.fresh*(.007*lump.x+.004*dent.x+.0015*grit.x);
     return Finish(color,relief,(r.xyz-.5)*.07*old,rough,0.);
 }
+// What old walls have inside: rubble and broken bricks in lime.
+fn rubble_core(c:Cut)->Finish{
+    let q=c.own;
+    let lump=grains(q,.045);
+    let grit=grains(q.zxy,.0042);
+    let stone=strewn(q,.085);
+    let bare=1.-smoothstep(.026,.034,stone.x+.022*(lump.x-.5));
+    let lime=vec3(.500,.455,.370)*(.78+.30*lump.y+.24*grit.x);
+    var rock=mix(vec3(.300,.270,.225),vec3(.450,.400,.315),stone.y);
+    rock=mix(rock,vec3(.330,.180,.130),step(.70,stone.z))*(.80+.40*grit.y);
+    let color=mix(lime,rock,bare)*(1.-.35*smoothstep(.022,.036,stone.x)*bare);
+    return Finish(color,.007*bare*lump.z+.004*lump.x+.0012*grit.x*fine(c,.004),vec3(0.),.95,0.);
+}
 fn concrete(c:Cut)->Finish{
+    if c.paint>0 {return rubble_core(c);}
     let q=c.own;
     let old=1.-c.fresh;
     let lump=grains(q,.12);

@@ -1,13 +1,22 @@
 //! What bricklayers and joiners need: walls seen from their front, bricks that
 //! are laid around whatever is there already, arches, and frames with panes.
-use super::{COURSE, HALF, QUARTER, THICK};
-use crate::masonry::{Form, Frame, Material, Plan, Seat};
+use super::{CORNICE, COURSE, HALF, LONG, PLINTH, QUARTER, THICK, TOP};
+use crate::masonry::{roll, Form, Frame, Material, Plan, Seat};
 use Material::{Brick, Glass, Limestone};
 
 /// The turn of something that rises by so much for each metre inward.
 pub(super) fn leans(rise: f32) -> [f32; 4] {
     let half = 0.5 * rise.atan();
     [half.sin(), 0., 0., half.cos()]
+}
+
+/// From 0 to 1, much alike at places closer than `wide` (mm).
+fn patches(at: [i16; 2], wide: f32) -> f32 {
+    let at = at.map(|v| f32::from(v) / wide);
+    let [x, y] = at.map(|v| v.fract() * v.fract() * (3. - 2. * v.fract()));
+    let corner = |i, j| roll(wide as u32 + at[0] as u32 + i, at[1] as u32 + j);
+    let row = |j| corner(0, j) * (1. - x) + corner(1, j) * x;
+    row(0) * (1. - y) + row(1) * y
 }
 
 /// Some of the lattice: its lower and its upper corner (mm).
@@ -110,6 +119,8 @@ pub(super) struct Works {
     pub plan: Plan,
     /// What is taken, by something or by an opening. Bricks are not in it.
     taken: Vec<Space>,
+    /// Where rain runs down from a sill.
+    pub drips: Vec<Space>,
 }
 
 impl Works {
@@ -117,6 +128,7 @@ impl Works {
         Self {
             plan: Plan::new(on),
             taken: Vec::new(),
+            drips: Vec::new(),
         }
     }
 
@@ -214,15 +226,32 @@ impl Works {
         let up = [course * COURSE, (course + 1) * COURSE];
         for brick in &outer {
             let deep = if through(brick, &inner) { THICK } else { HALF };
-            // Burnt ones were closest to the fire of the kiln. What is cut to
-            // half a brick at an opening is none of them.
+            // Burnt ones were closest to the fire of the kiln, and came from
+            // it by the barrow. What is cut to half a brick at an opening is
+            // none of them.
             let whole = brick.iter().all(|v| bond.ends(course, v / QUARTER));
-            let burnt = bond == Bond::Flemish && whole && brick[1] - brick[0] == HALF;
-            self.lay(on.space(*brick, [0, deep], up), Brick).paint = burnt.into();
+            let short = bond == Bond::Flemish && whole && brick[1] - brick[0] == HALF;
+            let many = patches([brick[0], up[0]], 1100.) + 0.35 * patches([brick[0], up[0]], 110.);
+            let space = on.space(*brick, [0, deep], up);
+            let paint = u8::from(short && many > 0.72) + 2 * self.dirt(space);
+            self.lay(space, Brick).paint = paint;
         }
         for brick in inner.iter().filter(|b| !through(b, &outer)) {
             self.lay(on.space(*brick, [HALF, THICK], up), Brick);
         }
+    }
+
+    /// How black rain and soot left a brick, from 0 to 3: most right below a
+    /// sill, some at the foot of a wall and under the eaves.
+    fn dirt(&self, [lo, hi]: Space) -> u8 {
+        let course = lo[2] / COURSE;
+        let below = self.drips.iter().find(|[from, to]| {
+            (0..3).all(|k| from[k] <= (lo[k] + hi[k]) / 2 && (lo[k] + hi[k]) / 2 < to[k])
+        });
+        let sill = below.map_or(0, |[_, to]| 3 - (to[2] / COURSE - 1 - course) / 3);
+        let foot = (PLINTH + 5 - course + 1) / 2;
+        let eaves = (course - CORNICE + 5) / 2;
+        sill.max(foot).max(eaves.min(2)).clamp(0, 3) as u8
     }
 
     /// One course of a wall that is half a brick thick.

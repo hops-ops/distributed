@@ -2,9 +2,9 @@
 //! what a shop needs within.
 use super::works::{leans, Face, Sash, Span, Works};
 use super::{
-    cuts, Form, Glass, Iron, Limestone, Oak, Pine, Plasterboard, Tile, ARCH, BACK, BASE, BEAM,
-    BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOISTS, LINTEL, LONG, OILED, OPENING, OUT,
-    PLASTER, QUARTER, RED, RISE, SILL, STEPS, THICK, UPPER, WELL, WHITE,
+    cuts, Form, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard, Tile, ARCH, BACK, BASE,
+    BEAM, BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOISTS, LINEN, LINTEL, LONG, OILED,
+    OPENING, OUT, PLASTER, QUARTER, RED, RISE, SILL, STEPS, THICK, UPPER, WELL, WHITE,
 };
 use crate::masonry::Frame;
 
@@ -102,6 +102,25 @@ impl Works {
                 [transom, top],
                 &light([30, 38], 26, [6, 1]),
             );
+            // Behind the glass, clear of the iron, the best of what it sells.
+            // On the side of the stairs there is less room.
+            let left = bay[1] < middle;
+            let along = if left {
+                [bay[0], iron[0] - 60]
+            } else {
+                [iron[1] + 60, bay[1]]
+            };
+            let deep = if left { 540 } else { 280 };
+            let (up, foot) = ([cill + 20, cill + 50], [FLOOR, cill + 20]);
+            self.put(on.space(along, [118, deep], up), Pine).paint = OILED;
+            for x in [along[0] + 20, along[1] - 70] {
+                self.put(on.space([x, x + 45], [deep - 50, deep - 5], foot), Pine);
+            }
+            self.goods(along, [200, up[1]], true);
+            if left {
+                self.goods(along, [400, up[1]], false);
+                self.goods([along[0] + 120, along[1] - 120], [400, up[1] + 260], false);
+            }
         }
 
         // The board with the name, between two brackets and below a cornice.
@@ -119,7 +138,7 @@ impl Works {
                 self.put(board, Pine).paint = BLUE;
             }
         }
-        self.sign("FINE TEA", BEAM + 75);
+        self.sign("FINE TEA", BEAM + 70);
         for x in [wide[0] - 110, wide[1]] {
             // The tall one only stands on its foot, or it would carry the wall.
             for (deep, up) in [
@@ -133,53 +152,103 @@ impl Works {
         }
     }
 
-    /// Letters of wood on the board over the front, each of a few laths.
+    /// Letters of wood on the board over the front: thick strokes down, thin
+    /// ones across, and a serif where one ends.
     fn sign(&mut self, text: &str, foot: i16) {
-        /// From one letter to the next (mm).
-        const STEP: f32 = 175.;
-        // From where to where: along and up, twice.
-        let laths = |letter| -> &[[f32; 4]] {
-            match letter {
-                'A' => &[
-                    [0., 0., 40., 150.],
-                    [90., 0., 50., 150.],
-                    [26., 45., 64., 45.],
-                ],
-                'E' => &[
-                    [0., 0., 0., 150.],
-                    [12., 138., 85., 138.],
-                    [12., 76., 70., 76.],
-                    [12., 12., 85., 12.],
-                ],
-                'F' => &[
-                    [0., 0., 0., 150.],
-                    [12., 138., 85., 138.],
-                    [12., 76., 70., 76.],
-                ],
-                'I' => &[[45., 0., 45., 150.]],
-                'N' => &[
-                    [0., 0., 0., 150.],
-                    [90., 0., 90., 150.],
-                    [16., 138., 74., 12.],
-                ],
-                'T' => &[[45., 0., 45., 126.], [0., 138., 90., 138.]],
-                _ => &[],
+        const THICK: f32 = 40.;
+        const THIN: f32 = 12.;
+        // Between two letters, and between two words.
+        const APART: f32 = 20.;
+        const SPACE: f32 = 70.;
+        // How wide each is, and its strokes: from where to where, along and up
+        // twice, and how wide.
+        type Letter = (f32, &'static [[f32; 5]]);
+        let letter = |of| -> Letter {
+            match of {
+                'A' => (
+                    140.,
+                    &[
+                        [24., 12., 65., 160., THIN],
+                        [112., 12., 72., 160., THICK],
+                        [40., 56., 86., 56., THIN],
+                        [0., 6., 48., 6., THIN],
+                        [82., 6., 140., 6., THIN],
+                    ],
+                ),
+                'E' => (
+                    108.,
+                    &[
+                        [34., 12., 34., 148., THICK],
+                        [0., 6., 108., 6., THIN],
+                        [0., 154., 104., 154., THIN],
+                        [98., 106., 98., 148., THIN],
+                        [102., 12., 102., 58., THIN],
+                        [54., 82., 76., 82., THIN],
+                        [82., 62., 82., 102., THIN],
+                    ],
+                ),
+                'F' => (
+                    104.,
+                    &[
+                        [34., 12., 34., 148., THICK],
+                        [0., 6., 68., 6., THIN],
+                        [0., 154., 104., 154., THIN],
+                        [98., 106., 98., 148., THIN],
+                        [54., 82., 76., 82., THIN],
+                        [82., 62., 82., 102., THIN],
+                    ],
+                ),
+                'I' => (
+                    68.,
+                    &[
+                        [34., 12., 34., 148., THICK],
+                        [0., 6., 68., 6., THIN],
+                        [0., 154., 68., 154., THIN],
+                    ],
+                ),
+                'N' => (
+                    136.,
+                    &[
+                        [24., 12., 24., 148., THIN],
+                        [112., 0., 112., 148., THIN],
+                        [32., 154., 104., 6., THICK],
+                        [0., 6., 48., 6., THIN],
+                        [0., 154., 18., 154., THIN],
+                        [88., 154., 136., 154., THIN],
+                    ],
+                ),
+                'T' => (
+                    120.,
+                    &[
+                        [60., 12., 60., 148., THICK],
+                        [26., 6., 94., 6., THIN],
+                        [0., 154., 120., 154., THIN],
+                        [6., 104., 6., 148., THIN],
+                        [114., 104., 114., 148., THIN],
+                    ],
+                ),
+                _ => (SPACE, &[]),
             }
         };
-        let left = 0.5 * (f32::from(LONG) - STEP * text.len() as f32) + 40.;
-        for (i, letter) in text.chars().enumerate() {
-            for &[x, z, to_x, to_z] in laths(letter) {
-                let (wide, high) = (to_x - x, to_z - z);
-                let half = 0.5 * wide.atan2(high);
+        let long: f32 = text.chars().map(|c| letter(c).0 + APART).sum();
+        let mut left = 0.5 * (f32::from(LONG) - long + APART);
+        for of in text.chars() {
+            let (wide, strokes) = letter(of);
+            for &[x, z, to_x, to_z, thick] in strokes {
+                let half = 0.5 * (to_x - x).atan2(to_z - z);
                 let frame = Frame {
-                    at: [left + STEP * i as f32 + x, -35., f32::from(foot) + z].map(|v| v * 1e-3),
+                    at: [left + x, -35., f32::from(foot) + z].map(|v| v * 1e-3),
                     turn: [0., half.sin(), 0., half.cos()],
                 };
                 let on = self.lattice(frame);
-                let long = wide.hypot(high) as i16;
-                let lath = self.lay([[-12, -14, 0], [12, 0, long]], Pine);
-                (lath.frame, lath.paint) = (on, WHITE);
+                let long = (to_x - x).hypot(to_z - z) as i16;
+                let side = thick as i16 / 2;
+                // Thin ones lie a little deeper.
+                let out = if thick == THICK { 18 } else { 14 };
+                let stroke = self.lay([[-side, -out, 0], [side, 0, long]], Pine);
+                (stroke.frame, stroke.paint) = (on, WHITE);
             }
+            left += wide + APART;
         }
     }
 
@@ -213,11 +282,14 @@ impl Works {
     /// A window of two sashes, one above the other. Its box hides behind the
     /// outer half of the wall, which rests on an arch of brick. The inner half
     /// rests on a timber.
-    pub fn window(&mut self, on: Face, from: i16, key: bool) {
+    /// Behind it hangs a blind, drawn so far, or a curtain at either side.
+    pub fn window(&mut self, on: Face, from: i16, key: bool, blind: i16) {
         let [a, b] = [from, from + OPENING];
         self.keep(on.space([a, b], [0, HALF], [SILL - COURSE, HEAD]));
         let within = [HALF, THICK + PLASTER];
         self.keep(on.space([a - QUARTER, b + QUARTER], within, [SILL, HEAD]));
+        let wet = [SILL - 10 * COURSE, SILL - COURSE];
+        self.drips.push(on.space([a - 60, b + 60], [0, HALF], wet));
         let up = [SILL - COURSE, SILL];
         self.blocks(on, [a + 2, b - 2], [-45, HALF], up, [560, 0], Limestone);
         let board = on.space(
@@ -231,7 +303,7 @@ impl Works {
         // The box stands on that board and touches no brick.
         let [low, high] = [SILL + 25, HEAD - 44];
         let [c, d] = [a + 24, b - 24];
-        let deep = [HALF + 4, THICK];
+        let deep = [HALF + 4, THICK + PLASTER];
         let ends = [a - QUARTER + 4, b + QUARTER - 4];
         for (along, up) in [
             ([ends[0], c], [low, HEAD - 4]),
@@ -255,6 +327,22 @@ impl Works {
                 paint: WHITE,
             };
             self.sash(on, [c, d], [deep, deep + 40], up, &how);
+        }
+        if blind > 0 {
+            let sheet = on.space([c + 8, d - 8], [226, 238], [high - blind, high]);
+            self.put(sheet, Glasswool).paint = LINEN;
+            let lath = [high - blind - 22, high - blind];
+            self.put(on.space([c + 8, d - 8], [224, 240], lath), Pine);
+        } else {
+            for along in [[c + 4, c + 234], [d - 234, d - 4]] {
+                let cloth = on.space(along, [214, 246], [low + 30, high]);
+                let seat = self.put(cloth, Glasswool);
+                seat.paint = LINEN;
+                seat.form = Form::Round {
+                    profile: &[[0., 0.94], [0.45, 0.8], [0.9, 0.96], [1., 1.]],
+                    flutes: 14,
+                };
+            }
         }
     }
 
@@ -388,7 +476,8 @@ impl Works {
             ],
             flutes: 0,
         };
-        let [n, wide, high] = if jars { [5, 130, 230] } else { [3, 210, 260] };
+        let [wide, high] = if jars { [130, 230] } else { [210, 260] };
+        let n = (along[1] - along[0]) / (wide + 20);
         for i in 0..n {
             let x = along[0] + ((along[1] - along[0]) / n * (2 * i + 1) - wide) / 2;
             let lo = [x, y - wide / 2, z];
@@ -396,8 +485,24 @@ impl Works {
             if jars {
                 self.put(space, Tile).form = JAR;
             } else {
-                self.put(space, Pine).paint = [BLUE, RED, OILED][i as usize];
+                self.put(space, Pine).paint = [BLUE, RED, OILED][i as usize % 3];
             }
+        }
+    }
+
+    /// A chest of thin boards, in which tea comes.
+    fn chest(&mut self, [x, y, z]: [i16; 3]) {
+        const THIN: i16 = 18;
+        let [w, d, h] = [x + 480, y + 420, z + 500];
+        for y in [y, d - THIN] {
+            self.put([[x, y, z], [w, y + THIN, h]], Pine);
+        }
+        let (near, far) = (y + THIN, d - THIN);
+        for x in [x, w - THIN] {
+            self.put([[x, near, z], [x + THIN, far, h]], Pine);
+        }
+        for z in [z, h - THIN] {
+            self.put([[x + THIN, near, z], [w - THIN, far, z + THIN]], Pine);
         }
     }
 
@@ -440,6 +545,10 @@ impl Works {
                     self.goods(along, [behind - 150, z + 25], jars);
                 }
             }
+        }
+        // The stock is upstairs.
+        for at in [[330, 3260, 0], [350, 3720, 0], [345, 3480, 500]] {
+            self.chest([at[0], at[1], UPPER + at[2]]);
         }
         // A grate in the fireplace.
         let [lo, hi] = super::BREAST;
