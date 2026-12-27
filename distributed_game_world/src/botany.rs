@@ -826,6 +826,12 @@ mod tests {
         let mut spring = Root::new(Species::GrapeHyacinth, [0.; 3], 713);
         spring.state.season = Season::Summer;
         assert_eq!(get_plant_data(&spring, Detail::Mid).triangle_count(), 0);
+        for (species, stays) in [(Species::Nettle, false), (Species::HartsTongue, true)] {
+            let mut herb = Root::new(species, [0.; 3], 713);
+            herb.state.season = Season::Winter;
+            let leaves = get_plant_data(&herb, Detail::Mid).triangle_count();
+            assert_eq!(leaves > 0, stays);
+        }
     }
     #[test]
     fn mature_fig_holds_real_produce_and_cold_water_kelp_stays_submerged() {

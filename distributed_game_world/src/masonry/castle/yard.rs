@@ -1,7 +1,7 @@
 //! What is in the yard: stairs to the wall walk, a well, a lean-to with a table
 //! and a hearth, and stones that fell out of the breach.
 use super::{curtain::BREACH, goods::FLOOR, *};
-use crate::masonry::house::{carpentry::about, chimney::PIPE};
+use crate::masonry::{about, house::chimney::PIPE};
 
 /// The lattice of rough stones (mm), and in its cells how high the blocks are
 /// that they lie on, and how high and deep a row of them is.
@@ -239,7 +239,7 @@ impl Works {
         for sign in [-1., 1.] {
             let (s, c) = lean.sin_cos();
             // With y up the slope from the eaves, and z out of it.
-            let slope = plan.lattice(on, [0, (-790. * sign) as i16, 1514], [sign * s, 0., 0., c]);
+            let slope = plan.part(on, [0, (-790. * sign) as i16, 1514], [sign * s, 0., 0., c]);
             let flat = |y: i16, wide: i16| if sign > 0. { y } else { -y - wide };
             // Notched where they lie on the beams.
             for x in [-820, 700] {
@@ -252,7 +252,7 @@ impl Works {
                 plan.seats.push(board.on(slope));
             }
         }
-        let drum = plan.lattice(on, [0, 0, 850], about(1, FRAC_PI_2));
+        let drum = plan.part(on, [0, 0, 850], about(1, FRAC_PI_2));
         plan.turned(drum, [0, 0, -690], [210, 1380], Material::Oak, PIPE);
         let iron = |at: V3I, size: V3I| Seat::new(at, size, Material::Iron).on(on);
         for seat in [

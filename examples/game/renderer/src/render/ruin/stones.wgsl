@@ -57,11 +57,16 @@ var<private> face:vec3<f32>;
 var<private> frame:mat3x3<f32>;
 var<private> rough:f32;
 var<private> metal:f32;
+// What a metal gives back of the light (0 to 1).
+var<private> tint:vec3<f32>;
+// Which of its lines a brush left there (-1 to 1).
+var<private> brush:f32=0.;
 // How deep it lies between what stands out around it, out of the light of the
 // sky (0 to 1).
 var<private> hollow:f32=0.;
-// What it sheds of its own.
-var<private> embers:vec3<f32>=vec3(0.);
+// Light that comes out of it, and whether it stands in a street and mirrors that.
+var<private> shines:vec3<f32>;
+var<private> town:f32=0.;
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 // 1 within `wide` of the edge of a face, and less where that is finer than a
 // pixel.
@@ -129,17 +134,39 @@ fn into_joint()->f32{
     let soft=.0012+.5*ditch.pixel;
     return 1.-ditch.fill*smoothstep(-soft,soft,edge);
 }
-fn finish(c:Cut,material:i32)->Finish{
-    switch material {
-        case 0,1,3: {return ashlar(c,material);}
-        case 2,8,9: {return lumber(c,material);}
-        case 4,7: {return polished(c,material);}
-        case 5,6: {return brick(c,material);}
-        case 10,11: {return lining(c,material);}
-        case 13,14,15: {return roofing(c,material);}
-        default: {return iron(c);}
+fn finish(cut:Cut,material:i32)->Finish{
+    var c=cut;
+    var mouth=vec4(0.,0.,0.,1.);
+    if c.paint>=128 && material<26 {
+        c.paint-=128;
+        if max(c.half.x,c.half.y)<1. {mouth=look_into(&c);}
     }
+    var look:Finish;
+    switch material {
+        case 0,1,3: {look=ashlar(c,material);}
+        case 2,8,9: {look=lumber(c,material);}
+        case 4,7: {look=polished(c,material);}
+        case 5,6: {look=brick(c,material);}
+        case 10,11: {look=lining(c,material);}
+        case 13,14,15: {look=roofing(c,material);}
+        case 17: {look=ceramic(c);}
+        case 18: {look=tin(c);}
+        case 19: {look=paper(c);}
+        case 20: {look=food(c);}
+        case 21: {look=leaf(c);}
+        case 26: {look=masonry(c);}
+        case 27: {look=stucco(c);}
+        case 28: {look=boards(c);}
+        case 29: {look=copper(c);}
+        case 30: {look=roof(c);}
+        case 31: {look=window(c);}
+        default: {look=iron(c);}
+    }
+    look.color*=mouth.w;
+    look.tilt+=mouth.xyz;
+    return look;
 }
+
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let code=i32(round(s.uv1.y));
     let dressed=code>=8192;
@@ -192,7 +219,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let material=code%32;
         look=finish(cut,material);
         // No cushions grow on boards, and roofs have moss of their own.
-        bed=select(select(.35,0.,material>=8),1.,material==0||material==1||material==3||material==5||material==6);
+        bed=select(select(.35,0.,material>=8),1.,material==0||material==1||material==3||material==5||material==6||material==26);
     } else {
         look=rubble(cut,code);
         bed=select(1.,.8,code==3);
@@ -208,6 +235,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         rough=mix(rough,.97,black);
         metal*=1.-black;
     }
+    tint=look.color;
     // What fell is dusty, and has earth on it, most where it lies on the ground
     // and below.
     let fell=smoothstep(.04,.25,abs(s.position.y-level));
@@ -216,7 +244,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let spot=stone_noise(built,45.)-.5+.4*grit;
     // Less of it stays on wood and iron.
     let kind=code%32;
-    let hold=select(.55,.25,dressed && (kind==2||kind==8||kind==9||kind==16));
+    let hold=select(.55,.25,dressed && (kind==2||kind==8||kind==9||(kind>=16&&kind<26)));
     let dust=hold*fell*smoothstep(-.3,.3,spot);
     let earth=.80*fell*smoothstep(.77,1.1,max(low,under)+.6*spot);
     color=mix(color,vec3(.400,.360,.300),dust);
@@ -255,7 +283,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
     result.metalness=metal;
-    result.emissive+=embers;
     result.normal=face*select(-1.,1.,dot(s.normal,input.normal)>=0.);
     // The moon is brighter here than a real one, and would glare on a floor.
     result.roughness=max(rough,.55*(1.-climate.sun.w));
@@ -263,12 +290,27 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let up=dot(result.normal,(u.view*vec4(0.,1.,0.,0.)).xyz)*.5+.5;
     let sky=fragment_diffuse.rgb*(1.-metal)*.31830989*outdoors(up);
     result=without_sky(s,result,.6);
+    // Little of the day gets into a room, and the eye is used to the street as
+    // long as one stands there.
+    result.emissive-=.80*smoothstep(.6,1.,-s.color.b)*(1.-indoors(s.position))*sky;
     dazzle*=into_joint();
     // Less of it gets into a joint that is deep for its width.
     let pit=ditch.fill*ditch.deep/max(ditch.deep+4.*ditch.wide,1.e-5);
     result.emissive-=.85*max(hollow,pit)*(sky+result.emissive-input.emissive);
+    if metal>.9 {
+        // The rougher it is, the more a brush draws out what it mirrors.
+        let smear=1.1*rough*rough*(u.view*vec4(0.,1.,0.,0.)).xyz;
+        // And the more of it is only the light that comes from everywhere.
+        let blurred=.6*smoothstep(.10,.32,rough);
+        let n=(vec4(result.normal,0.)*u.view).xyz;
+        let about=mix(outdoors(up),room_light(s.position,n,outdoors(.6)),indoors(s.position));
+        for(var k=-3;k<4;k++) {result.emissive+=.143*(1.-blurred)*mirrored(s,normalize(result.normal+(f32(k)+brush)*smear));}
+        result.emissive+=blurred*tint*.31830989*about;
+        return result;
+    }
     let gloss=1.-smoothstep(.15,.45,rough);
     if gloss>0. {result.emissive+=gloss*mirrored(s,result.normal);}
+    result.emissive+=shines;
     return result;
 }
 // What a polished face shows of the sky, or of a room and its bright windows.
@@ -276,14 +318,16 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let eye=normalize((vec4(s.view_position,0.)*u.view).xyz);
     let n=normalize((vec4(normal,0.)*u.view).xyz);
     let ray=reflect(eye,n);
-    let much=.04+.96*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
-    let around=overhead(ray);
+    let least=mix(vec3(.04),tint,step(.9,metal));
+    let much=least+(1.-least)*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
+    var around=overhead(ray);
+    if town>0. {around=across(ray);}
     let inside=indoors(s.position);
     if inside<=0. {return much*around;}
     // White walls, and a ceiling that is bright over a lamp.
     let far=ends(s.position,ray);
     let long=min(far.x,min(far.y,far.z));
-    let walls=.24*room_light(s.position+.97*long*ray,-sign(ray)*step(far,vec3(long)),outdoors(.6));
+    let walls=vec3(.26,.24,.21)*room_light(s.position+.97*long*ray,-sign(ray)*step(far,vec3(long)),outdoors(.6));
     return much*mix(around,hall(s.position,ray,walls),inside);
 }
 // How wet rain makes a face that looks this far up, and how much water stands on

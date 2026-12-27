@@ -57,21 +57,29 @@ fn shoot_length(start:f32,wide:f32,top:f32)->f32{
 // so far apart. No twig is straight, and no two run side by side for long.
 fn twigs(at:vec2<f32>,key:f32,apart:f32)->f32{
     let sway=vec2(leaf_noise(at*1.3+key*5.),leaf_noise(at*1.3-key*3.))-.5;
-    let along=at.y+.42*sway.y;
-    let bent=at.x+.34*sway.x*min(at.y,1.)+.05*sin(along*3.1+key)*min(along,1.);
+    let along=at.y+.24*sway.y;
+    let bent=at.x+.20*sway.x*min(at.y,1.)+.02*sin(along*5.+key)*min(along,1.);
     let side=step(0.,bent);
     let out=abs(bent);
-    let stem=min(.016-.0045*along-out,select(2.4,3.05,winter())-along);
+    let stem=min(.013-.0035*along-out,select(2.4,3.05,winter())-along);
     let foot=(along-out*.9)/apart+.5*side;
     let i=floor(foot);
     let start=(i-.5*side+.5)*apart;
     let t=out*1.345;
     let long=min(shoot_length(start,1.62,.75)*(.45+.70*leaf_hash(vec2(i*2.+side,key))),(3.16-start)*1.45);
     // Short shoots bear leaves only: without them they are too fine to be seen.
-    let short=winter() && leaf_hash(vec2(i*2.+side,key)+31.)<.42;
+    let short=winter() && leaf_hash(vec2(i*2.+side,key)+31.)<.40;
     // Leaves hide the ends of the others.
     if short || start<.08 || t>long*select(.6,1.,winter()) {return stem;}
-    return max(stem,.0075*(1.2-t/max(long,.1))-abs(fract(foot)-.5)*apart*.743);
+    let off=(fract(foot)-.5)*apart*.743;
+    let shoot=max(stem,.0055*(1.2-t/max(long,.1))-abs(off));
+    if !winter() {return shoot;}
+    // Twigs leave a shoot in turn too, and get shorter to its tip.
+    let beside=abs(off);
+    let twig=(t-beside*.9)/(.42*apart)+.5*step(0.,off);
+    let id=vec2(floor(twig)+40.*step(0.,off),i*2.+side+key*17.3);
+    let reach=min((long-t)*.6,apart*.37)*(1.7*leaf_hash(id)-.6);
+    return max(shoot,min(.0032-abs(fract(twig)-.5)*.42*apart*.74,reach-beside));
 }
 // Shoots of a conifer, each with twigs in a fishbone, and needles all around the
 // twigs that point forward. The habit: how far shoots stand apart, how far twigs
@@ -93,11 +101,12 @@ fn needled(across_:f32,along_:f32,key:f32,habit:vec4<f32>,fine:f32)->Twig{
     let off=(fract(foot)-.5)*habit.x*.81+.02*sin(t*6.+shoot.x*2.7);
     // Twigs of a shoot get shorter to its tip.
     let beside=abs(off);
-    let twig=(t-beside*.75)/habit.y+.5*step(0.,off);
+    // They stand at uneven distances and bend.
+    let twig=(t-beside*(.75+.5*beside/habit.x))/habit.y+.5*step(0.,off)+.30*sin(t*17.+shoot.x*4.1);
     let j=floor(twig);
     let id=vec2(j+40.*step(0.,off),shoot.x+shoot.y*17.3);
     let left=long-(j+.5)*habit.y;
-    let reach=min(left*.55,habit.x*.62)*(.60+.55*leaf_hash(id));
+    let reach=min(left*.50,habit.x*.52)*(.25+.95*leaf_hash(id));
     let axis=abs(fract(twig)-.5)*habit.y*.80;
     let u_=beside*1.25;
     let thick=habit.z*(.75+.5*leaf_hash(id+3.));
@@ -120,8 +129,9 @@ struct Fleck {
     // Where on it, along its midrib and across.
     at:vec2<f32>,
 }
-// Each is as wide as `size` to both ends, pointed if it is slim.
-fn fleck(p:vec2<f32>,size:f32,slim:f32,lobes:f32)->Fleck{
+// Each is as wide as `size` to both ends, pointed if it is slim, and turned any way
+// by its share of `loose`.
+fn fleck(p:vec2<f32>,size:f32,slim:f32,lobes:f32,loose:f32)->Fleck{
     let corner=floor(p-.5);
     var top=Fleck(-1.,0.,p,vec2(0.));
     for(var k=0;k<4;k++){
@@ -129,7 +139,8 @@ fn fleck(p:vec2<f32>,size:f32,slim:f32,lobes:f32)->Fleck{
         let key=leaf_hash(cell);
         let place=vec2(fract(key*57.3),fract(key*131.7));
         let middle=cell+.5+.8*(place-.5);
-        let way=vec2(cos(key*39.),sin(key*39.));
+        let turn=(key-.5)*39.*loose;
+        let way=vec2(cos(turn),sin(turn));
         let d=p-middle;
         let q=vec2(dot(d,way),d.x*way.y-d.y*way.x);
         let long=size*(.8+.4*place.x);
@@ -150,9 +161,9 @@ fn strewn(uv:vec2<f32>,fine:f32,habit:vec4<f32>,conifer:bool)->Twig{
     // Those of a conifer lie along its shoots.
     let lean=select(0.,.72*sign(at.x),conifer);
     let cell=habit.x*exp2(ceil(log2(max(fine*1.5/habit.x,1.))));
-    let leaf=fleck((vec2(at.x,at.y-lean*at.x)+shift)/cell,.68,habit.y,habit.z);
+    let leaf=fleck((vec2(at.x,at.y-lean*at.x)+shift)/cell,select(.68,.95,conifer),habit.y,habit.z,select(1.,.03,conifer));
     // A leaf is there if its tuft is.
-    let tuft=fleck(leaf.middle*cell/TUFT,.60,1.,0.);
+    let tuft=fleck(leaf.middle*cell/TUFT,select(.60,.72,conifer),1.,0.,1.);
     let middle=tuft.middle*TUFT-shift;
     let along=middle.y+lean*middle.x;
     let wide=select(max(shoot_length(along,1.15,.78),.35),shoot_length(along,1.05,.60),conifer);
@@ -184,11 +195,13 @@ fn spray(uv:vec2<f32>,fine:f32)->Twig{
         case 4: {habit=vec4(.070,2.2,0.,.24);}
         case 5: {habit=vec4(.230,1.2,1.,.42);}
         case 6: {habit=vec4(.42,.150,.105,.020);}
-        case 7: {habit=vec4(.27,.078,.034,.013);}
+        case 7: {habit=vec4(.32,.046,.0135,.009);}
         default: {}
     }
+    // Half of the sprays bear leaves only.
+    if bare(kind) && leaf_hash(vec2(key,3.))<.5 {return Twig(-1.,1.,.5,0.);}
     if bare(kind) {return Twig(twigs(vec2(uv.x-8.*number,uv.y),key,habit.w),1.,.5,0.);}
     if kind<6 {return strewn(uv,fine,habit,false);}
     if fine<.034 {return needled(uv.x-8.*number,uv.y,key,habit,fine);}
-    return strewn(uv,fine,vec4(.09,2.2,0.,0.),true);
+    return strewn(uv,fine,vec4(.10,2.7,0.,0.),true);
 }

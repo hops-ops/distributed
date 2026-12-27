@@ -251,10 +251,10 @@ impl Plant {
                 limbs: 7,
                 tufts: [26, 7],
                 tuft: 0.44,
-                droop: 1.4,
+                droop: 2.2,
                 bole: 0.29,
                 bark: [0.62, 0.60, 0.54],
-                leaves: [[0.155, 0.180, 0.105], [0.425, 0.465, 0.275]],
+                leaves: [[0.205, 0.235, 0.140], [0.500, 0.550, 0.340]],
             },
             Self::Acacia => Habit {
                 tall: [5.2, 7.2],
@@ -291,7 +291,7 @@ impl Plant {
                 tuft: 0.36,
                 droop: 0.,
                 bole: 0.33,
-                bark: [0.36, 0.255, 0.195],
+                bark: [0.35, 0.280, 0.230],
                 leaves: [[0.110, 0.145, 0.078], [0.270, 0.335, 0.165]],
                 ..elm
             },
@@ -299,8 +299,8 @@ impl Plant {
                 tall: [8.5, 13.],
                 reach: 0.20,
                 bole: 0.34,
-                bark: [0.27, 0.220, 0.180],
-                leaves: [[0.080, 0.130, 0.072], [0.205, 0.310, 0.160]],
+                bark: [0.32, 0.280, 0.245],
+                leaves: [[0.078, 0.125, 0.080], [0.190, 0.285, 0.175]],
                 ..elm
             },
             Self::Elm | Self::Fern => elm,
@@ -327,8 +327,11 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
     let tall = (habit.tall[0] + stout * (habit.tall[1] - habit.tall[0])) * rng.range(0.94, 1.06);
     let lean = tall * rng.range(0.008, 0.04);
     let bow = rng.range(-0.02, 0.02) * tall;
+    // Where a limb leaves the stem, that turns the other way.
+    let crook = if plant.evergreen() { 0. } else { 0.05 * tall };
     let axis = |t: f32| {
-        let side = polar(turn + 1.6, bow * (PI * t.max(0.)).sin(), 0.);
+        let bent = crook * (t - habit.fork).max(0.) * (13. * t + turn).sin();
+        let side = polar(turn + 1.6, bow * (PI * t.max(0.)).sin() + bent, 0.);
         add(add(origin, side), polar(turn, lean * t, tall * t))
     };
     // Whoever walks below keeps the lowest leaves out of the way.
@@ -344,12 +347,24 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
         0.2,
         0.33,
         0.46,
-        0.74,
-        0.97,
+        0.58,
+        0.70,
+        0.82,
+        0.95,
     ];
-    let taper = |t: f32| habit.bole * r * (1. - t.max(0.)).powf(0.8);
+    let taper = |t: f32| {
+        let wide = habit.bole * r * (1. - t.max(0.)).powf(0.8);
+        // Each limb takes its share of the stem, until that is a twig itself.
+        let k = ((t - habit.fork) / (0.55 * (1. - habit.fork))).clamp(0., 1.);
+        let left = if plant.evergreen() {
+            1.
+        } else {
+            1. - 0.86 * k * (2. - k)
+        };
+        wide * left
+    };
     let first = mesh.materials.len();
-    let widths = heights.map(|t| taper(t) + 0.012);
+    let widths = heights.map(|t| taper(t) + 0.005);
     curved_limb(mesh, &heights.map(axis), &widths, SIDES, bark);
     for (ring, flare) in [0.42, 0.34, 0.17, 0.05].into_iter().enumerate() {
         for side in 0..SIDES {
@@ -365,13 +380,16 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
 
     if plant.evergreen() {
         // Below the living boughs the dead ones stay on for years.
-        for i in 0..7 {
-            let up = 2.3 + 0.22 * i as f32 * rng.range(0.8, 1.2);
+        for i in 0..14 {
+            let up = 2.1 + 0.12 * i as f32 * rng.range(0.8, 1.2);
             let foot = axis(up / tall);
             let a = turn + 2.4 * i as f32;
-            let long = rng.range(0.3, 1.1);
-            let end = add(foot, polar(a, long, long * rng.range(-0.15, 0.2)));
-            curved_limb(mesh, &[foot, end], &[0.022, 0.005], 3, tint(bark, 0.9));
+            let long = rng.range(0.2, 1.1);
+            let sag = long * rng.range(0.05, 0.3);
+            let bend = add(foot, polar(a, 0.55 * long, -sag));
+            let end = add(foot, polar(a + rng.range(-0.3, 0.3), long, -0.8 * sag));
+            let widths = [0.014, 0.009, 0.003];
+            curved_limb(mesh, &[foot, bend, end], &widths, 3, tint(bark, 1.15));
         }
     }
     if plant == Plant::Spruce {
@@ -419,13 +437,13 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
                 let high = (up - foot[1] + origin[1]) * (1. - (1. - t) * (1. - t));
                 add(foot, polar(a + 0.35 * t * t, out * t, high))
             };
-            let thick = 0.48 * habit.bole * r * (1. - 0.33 * k);
+            let thick = 0.56 * habit.bole * r * (1. - 0.45 * k);
             let points = [0., 0.2, 0.45, 0.72, 1.].map(at);
             let radii = [1., 0.78, 0.55, 0.33, 0.14].map(|w| w * thick);
             curved_limb(mesh, &points, &radii, 6, bark);
             forks.extend(points.into_iter().zip(radii).skip(1));
         }
-        forks.extend([0.5, 0.6, 0.7, 0.8, 0.9, 0.97].map(|t| (axis(t), taper(t))));
+        forks.extend([0.5, 0.58, 0.7, 0.82, 0.88, 0.95].map(|t| (axis(t), taper(t))));
 
         // Tufts of twigs fill the outline of the crown. The bough of each one
         // leaves the nearest limb below it.
@@ -486,7 +504,7 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
                 let half = long * SPRAY[1] / SPRAY[0];
                 let leaves = leaves.map(|c| tint(c, light * rng.range(0.9, 1.1)));
                 sheet(mesh, at, axes, leaves, |t, u| {
-                    let down = 0.55 * t * t - 0.12 * u * u;
+                    let down = (0.5 + 0.2 * habit.droop) * t * t - 0.12 * u * u;
                     [long * (t - 0.2 * t * t), long * down, half * u]
                 });
             }
@@ -525,6 +543,8 @@ fn darken(mesh: &mut Mesh, start: usize) {
         }
         let out = q.iter().map(|v| v * v).sum::<f32>().min(1.);
         let light = (0.42 + 0.50 * out + 0.16 * q[1]).clamp(0.3, 1.);
+        // The stem shows through the leaves.
+        let light = if leafy(mesh, i) { light } else { light.sqrt() };
         for v in &mut mesh.colors[3 * i..3 * i + 3] {
             *v *= light;
         }

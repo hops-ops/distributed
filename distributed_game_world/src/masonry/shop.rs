@@ -5,12 +5,13 @@
 //! With its share of the mortar it is as long as two are wide, and every wall,
 //! opening and level is a number of quarters and courses, so that a mason cuts
 //! hardly any.
-use super::{material::POTTERY, Form, Frame, Hall, Material, Plan, Seat};
+use super::{material::VESSEL, Form, Frame, Hall, Material, Plan, Seat};
 
 mod joinery;
 mod roof;
 #[cfg(test)]
 mod tests;
+mod things;
 mod works;
 use works::{Face, Space, Span, Works, TIES};
 use Material::{Brick, Concrete, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard, Tile};
@@ -110,7 +111,6 @@ const GOING: i16 = 205;
 
 /// Paint on wood.
 const WHITE: u8 = 1;
-const RED: u8 = 2;
 const BLUE: u8 = 3;
 const OILED: u8 = 4;
 /// Colour of cloth.
@@ -145,6 +145,8 @@ pub fn shop(key: u32, on: Frame) -> Plan {
     works.gutters();
     works.fittings();
     works.lamps();
+    works.trade();
+    works.room();
     let mut plan = works.plan;
     // From the plaster of one wall to that of the other.
     let inside = THICK + SHEETS[1];
@@ -352,7 +354,7 @@ impl Works {
             let at = [x - 130, y - 130, hi[2] + 60];
             let space = [at, [x + 130, y + 130, hi[2] + 560]];
             let pot = self.put(space, Tile);
-            pot.paint = POTTERY;
+            pot.paint = VESSEL;
             pot.form = Form::Round {
                 profile: &POT,
                 flutes: 0,
@@ -449,7 +451,7 @@ impl Works {
                 let up = [from * COURSE, course * COURSE];
                 if up[0] < up[1] {
                     for gap in self.gaps(on, [THICK, on.long - THICK], [HALF, THICK], up) {
-                        let step = [3 * THICK, 3 * HALF * (from / TIES % 2)];
+                        let step = [5 * THICK, 5 * HALF * (from / TIES % 2)];
                         self.blocks(on, gap, [HALF, THICK], up, step, Concrete);
                     }
                 }
@@ -503,7 +505,7 @@ impl Works {
                 // Timbers in the wall stay bare.
                 for [a, b] in self.gaps(on, reach, [THICK - 4, deep[1]], up) {
                     // It touches none of them, and so it carries nothing.
-                    for ends in cuts([a + 2, b - 2], 1200, 0).windows(2) {
+                    for ends in cuts([a + 2, b - 2], 1600, 0).windows(2) {
                         // What is hidden holds the middle only: a long one
                         // would bend with the wall.
                         let bare = if hidden { (ends[1] - ends[0]) / 4 } else { 0 };

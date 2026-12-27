@@ -43,11 +43,7 @@ fn pavement(s:VertexOut)->bool{return (finish_code(s)&PAVEMENT)!=0;}
 fn raw_craft(s:VertexOut)->i32{
     let code=finish_code(s);
     if (code&CITY)!=0 && (code&PAVEMENT)==0 {
-        let kind=code&7;
-        if (code&31)>=24 { return 9; }
-        if kind==5 || kind==7 { return 5; }
-        if kind==6 { return 6; }
-        return 0;
+        return select(5,9,(code&31)>=24);
     }
     return code&~(PAVEMENT|GROWTH|CITY);
 }
@@ -201,9 +197,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         masonry=rock.color*mix(vec3(1.),hue,.45);
         craft_detail.b=rock.rough;
     }
+    let squared=id<4 && !paved && (finish_code(s)&CITY)==0 && !use_finish(s,id);
+    if squared {
+        rock=hewn(s.local_position,s.local_normal.y,s.color.rgb,id,.7*max(length(dx),length(dy)));
+        masonry=rock.color;
+        craft_detail.b=rock.rough;
+    }
     let broken=stone_face(normalize(n+.75*(u.view*vec4(rock.tilt*vec3(1.,1.,-1.),0.)).xyz),s.view_position,rock.relief,1.);
-    craft_normal=select(craft_normal,broken,natural);
-    if climate.region_stone.w>0. && raw_craft(s)<11 {
+    craft_normal=select(craft_normal,broken,natural || squared);
+    if climate.region_stone.w>0. && raw_craft(s)<11 && !squared {
         var dye=climate.region_stone.rgb;
         if id==5 { dye=climate.region_timber.rgb; }
         if id>=6 { dye=climate.region_accent.rgb; }
@@ -259,25 +261,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             }
         } else {
             let code=finish_code(s)&31;
-            let kind=code&7;
             if code>=24 {
                 masonry=city_weave(s.uv,code,masonry,window_pixel);
-            } else if kind==7 {
-                masonry=city_stock(s.uv,s.color.rgb,window_pixel)*(1.-.25*f32(code>>3));
-            } else if kind==6 {
-                let xz=select(s.local_position.xz,s.local_position.zx,bearing.x>bearing.z);
-                var tile=xz*vec2(3.76,4.7);
-                tile.x+=.5*floor(tile.y);
-                let glint=magma_hash(floor(tile)).x;
-                let edge=city_joint(tile,.022,window_pixel*4.);
-                masonry=mix(masonry,s.color.rgb,.6)*(.69+.52*glint)*(1.-.54*edge)*(.77+.32*fract(tile.y));
-            } else if kind==5 {
-                masonry=city_timber(s.uv,masonry,window_pixel,code>>3);
             } else {
-                let bay=city_wall(s.uv,code,window_pixel,masonry,s.color.rgb,s.local_position,s.local_normal,s.view_position);
-                growth_light+=bay.rgb*bay.a;
-                masonry=bay.rgb*(1.-bay.a*.81);
+                masonry=city_stock(s.uv,s.color.rgb,window_pixel)*(1.-.25*f32(code>>3));
             }
+            // Rugs and shelves are in rooms, and those are dark until one is there.
+            if code<=24 {masonry*=mix(.3,1.,indoors(s.position));}
         }
     }
     // A pane reflects the outside and transmits the light behind it.

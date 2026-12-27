@@ -1,7 +1,7 @@
 // What is on and in the walls of a house, plasterboard and glass wool, and the
 // sheep's wool on its floor.
 fn lining(c:Cut,kind:i32)->Finish{
-    if kind==11 && c.paint==4 {return straw(c);}
+    if kind==11 && c.paint==13 {return straw(c);}
     if kind==11 && c.paint>0 {return woven(c);}
     if kind==11 {return wool(c);}
     let q=c.own;
@@ -163,7 +163,7 @@ fn woven(c:Cut)->Finish{
     let swell=sqrt(max(1.-fold*fold,.03));
     let to=pow(min(abs(c.on)/c.half,vec2(1.)),vec2(4.));
     let full=(1.-to.x)*(1.-to.y);
-    let stuffed=(1.-hangs)*(1.-smoothstep(.5,.9,c.up));
+    var stuffed=(1.-hangs)*(1.-smoothstep(.5,.9,c.up));
     let slow=grains(q*vec3(.35,1.,1.),.060);
     let bent=.0012*(grains(q,.022).xy-.5);
     let at=(q.xy+bent)/vec2(.0062,.0034);
@@ -174,6 +174,73 @@ fn woven(c:Cut)->Finish{
     let high=round_*(.55+.45*over*over);
     let hair=detail(c,q*vec3(.3,1.,1.),.0008);
     var color=select(select(vec3(.060,.088,.165),vec3(.640,.560,.425),c.paint==2),vec3(.335,.058,.044),c.paint==1);
+    if c.paint==4 {
+        // Linen with some blue stripes near its ends.
+        let line=abs(c.half.x-abs(c.q.x)-.045);
+        color=mix(vec3(.650,.630,.570),vec3(.075,.130,.260),step(abs(line-.012),.0045)+step(line,.003));
+    }
+    if c.paint==5 {
+        let on=abs(fract(c.own.xy/.118)-.5);
+        let check=step(on,vec2(.17));
+        color=mix(vec3(.420,.380,.300),vec3(.165,.190,.135),.5*(check.x+check.y));
+        let line=step(abs(on-.36),vec2(.018));
+        color=mix(color,vec3(.450,.120,.060),.75*max(line.x,line.y));
+    }
+    if c.paint==6 {color=vec3(.112,.108,.062)*(.8+.4*slow.y);}
+    if c.paint==9 {
+        // A kilim: a border with teeth, and in it diamonds in steps.
+        let edge=c.half-abs(c.q.xy);
+        let in_=min(edge.x,edge.y);
+        let k=fract(c.tone*5.3);
+        let red=vec3(.300,.062,.040); let blue=vec3(.050,.075,.135); let sand=vec3(.560,.460,.310);
+        let count=max(round(c.half.x*2./.42),1.);
+        let cell=vec2((fract((c.q.x+c.half.x)/(2.*c.half.x)*count)-.5)*2.,c.q.y/max(c.half.y-.13,.1));
+        let far=floor((abs(cell.x)+abs(cell.y))*9.)/9.;
+        color=select(red,blue,k>.6);
+        color=mix(color,sand,step(far,.93)*step(.78,far));
+        color=mix(color,select(blue,red,k>.6),step(far,.70));
+        color=mix(color,vec3(.470,.215,.065),step(far,.46));
+        color=mix(color,sand,step(far,.25));
+        let along=select(c.q.x,c.q.y,edge.x<edge.y);
+        let tooth=abs(fract(along/.058)-.5)*.066;
+        color=mix(color,sand,step(in_,.118));
+        color=mix(color,select(blue,red,k>.6),step(in_,.062+tooth)*step(in_,.110));
+        color=mix(color,vec3(.060,.045,.045),step(in_,.040));
+        color*=.80+.35*roll(vec3(floor(c.q.y/.021),c.tone*91.,3.)).x;
+    }
+    // A pillow is full on top as well.
+    let pillow=c.paint==10 && c.half.y>.15;
+    if pillow {stuffed=1.;}
+    if c.paint==10 {color=vec3(.690,.675,.630);}
+    if c.paint==11 {
+        // Coarse sackcloth, in the folds that its weight gives it.
+        let thread=sin(vec2(c.own.x+c.own.y,c.own.z)*vec2(1300.));
+        let weave=mix(.5,.25*(thread.x*thread.y+1.)+.25*hair.x,fine(c,.0048));
+        let sag=grains(vec3(c.own.xy,.30*c.own.z),.075);
+        if c.face==4 {return food(tea(c));}
+        return Finish(mix(vec3(.245,.175,.098),vec3(.500,.390,.245),.55*weave+.45*sag.x)*(.85+.25*slow.x),.030*sag.x+.010*sag.y+.0009*weave*fine(c,.0048),vec3(0.),1.,0.);
+    }
+    if c.paint==12 {
+        // Squares of old cloth, sewn together and quilted along their seams.
+        const WIDE:f32=.165;
+        let cell=floor(c.own.xy/WIDE);
+        let r=roll(vec3(cell,5.));
+        let within=abs(fract(c.own.xy/WIDE)-.5)*2.;
+        let dyes=array<vec3<f32>,5>(vec3(.640,.610,.530),vec3(.110,.165,.270),vec3(.330,.090,.075),vec3(.250,.330,.360),vec3(.560,.440,.270));
+        let which=select(i32(1.+r.x*3.99),0,(i32(cell.x+cell.y)&1)==0);
+        let sprig=strewn(vec3(c.own.xy,r.y),.021);
+        let dot_=(1.-smoothstep(.0030,.0045,sprig.x))*step(.35,r.z)*fine(c,.006);
+        let puff=sqrt((1.-pow(within.x,4.))*(1.-pow(within.y,4.)));
+        let sag=grains(c.own,.16);
+        let cloth=mix(dyes[which],dyes[(which+3)%5],.55*dot_)*(.72+.30*puff)*(.88+.18*sag.x);
+        return Finish(cloth*(.93+.14*hair.x),.0075*puff+.014*sag.x+.0002*hair.y,vec3(0.),.96,0.);
+    }
+    if c.face==4 {return food(tea(c));}
+    if c.paint==7 {return leather(c);}
+    if c.paint==8 {
+        let border=min(c.half.x-abs(c.q.x),c.half.y-abs(c.q.y));
+        color=mix(vec3(.330,.240,.140),vec3(.060,.052,.045),step(.035,border)*step(border,.060))*(.70+.6*hair.y);
+    }
     // No two hanks took the dye alike.
     color*=.86+.20*roll(vec3(row,c.tone*91.,1.)).x*near+.12*slow.x;
     color*=mix(.82,.50+.55*high,near)*(.90+.20*hair.x);
@@ -181,4 +248,14 @@ fn woven(c:Cut)->Finish{
     color=mix(color,color*.75+vec3(.050,.045,.038),.3*smoothstep(.45,.75,slow.y));
     color*=mix(1.,.45+.55*swell,hangs)*mix(1.,.62+.38*sqrt(full),stuffed);
     return Finish(color,(.0009*high+.0002*hair.y)*near+.020*swell*hangs+(.045*full+.012*slow.z)*stuffed,vec3(0.),.97,0.);
+}
+// Boots that somebody walks in: greased, creased where they bend, and pale at the
+// toes.
+fn leather(c:Cut)->Finish{
+    let crease=grains(vec3(c.own.xy*.4,c.own.z),.012);
+    let grit=detail(c,c.own,.0016);
+    let sole=1.-smoothstep(.016,.019,c.low);
+    var hide=mix(vec3(.130,.062,.030),vec3(.215,.115,.058),crease.x)*(.85+.3*grit.x);
+    hide=mix(hide,vec3(.026,.022,.020),sole);
+    return Finish(hide,.0010*crease.y*fine(c,.008)+.0022*sole,vec3(0.),mix(.42+.2*crease.z,.92,sole),0.);
 }

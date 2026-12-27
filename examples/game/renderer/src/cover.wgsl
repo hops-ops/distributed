@@ -85,10 +85,13 @@ fn leaf_skin(s:VertexOut,shape:i32,pigment:vec3<f32>,p:vec2<f32>,number:f32,fine
     // A leaf that is divided finely dries leaflet by leaflet, the tip first.
     let divided=shape>=8 && shape<=10;
     let dry=select(.6*(blotch-.5)+.35*(1.-smoothstep(0.,.35,leaf.inside)),.6*(p.y/LONG-.5)+.4*(speck-.5),divided);
-    // A clipped hedge stays green.
-    let age=1.5*fract(key*3.)-select(1.05,1.65,shape==12)+dry;
+    // Few do in summer, half of them in autumn. Frost leaves them brown. A
+    // clipped hedge stays green.
+    let year=breeze.motion.z;
+    let spent=.45*(1.-smoothstep(.12,.25,abs(year-.5)))+1.05*(1.-smoothstep(.12,.25,abs(year-.75)));
+    let age=1.5*fract(key*3.)-select(1.42-spent,1.65,shape==12)+dry;
     color=mix(color,color*vec3(1.8,1.25,.7),smoothstep(.0,.45,age));
-    color=mix(color,vec3(.150,.105,.052)*(.5+speck),smoothstep(.45,.70,age));
+    color=mix(color,mix(vec3(.150,.105,.052),vec3(.088,.072,.055),smoothstep(.5,1.,spent))*(.5+speck),smoothstep(.45,.70,age));
     color=mix(color,vec3(.10,.055,.028),smoothstep(.80,.88,speck)*step(.55,key)*.8);
     if !fragment_front {
         color=mix(color,vec3(dot(color,vec3(.25,.65,.1)))*vec3(1.,1.12,.86),.45)*1.35;

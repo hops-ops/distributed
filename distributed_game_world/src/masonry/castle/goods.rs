@@ -2,16 +2,17 @@
 //! the lean-to, a cart, casks and crates, and banners.
 use super::*;
 use crate::masonry::{
+    about,
     furniture::{CASK, JUG, LINEN, MUG, RED, STRAW},
     house::{
-        carpentry::{about, parts},
+        carpentry::parts,
         chimney::{BOWL, PIPE},
     },
     material::AGED,
     BARK, BURNING, DRUM,
 };
 use std::f32::consts::FRAC_PI_4;
-use Material::{Glasswool, Iron, Oak, Pine, Tile};
+use Material::{Ceramic, Glasswool, Iron, Oak, Pine};
 
 /// Level of the floors that are laid on the ground of the yard, for only what
 /// reaches down to z = 0 stands on it.
@@ -82,7 +83,7 @@ impl Works {
             ([560, -160], [95, 105], MUG),
             ([640, 130], [220, 90], BOWL),
         ] {
-            plan.turned(table, [at[0], at[1], 740], wide, Tile, form);
+            plan.turned(table, [at[0], at[1], 740], wide, Ceramic, form);
         }
         for (off, turn) in [(-620, 0.02), (640, 0.09)] {
             let bench = plan.spot(0, [x + 1700, y + 1700 + off, FLOOR], turn);
@@ -115,7 +116,7 @@ impl Works {
         }
         let bar = Seat::new([-440, -18, 1300], [880, 36, 36], Iron);
         plan.seats.push(bar.on(hearth));
-        let hook = plan.lattice(hearth, [0, 0, 1300], [0., 0., 0., 1.]);
+        let hook = plan.part(hearth, [0, 0, 1300], [0., 0., 0., 1.]);
         plan.kettle(hook, 330, [260, 190]);
     }
 
@@ -186,11 +187,11 @@ impl Plan {
         };
         iron(on, [0, -55, -360], [16, 110, 420]);
         iron(on, [16, -16, -16], [OUT - 16, 32, 32]);
-        let strut = self.lattice(on, [16, 0, -320], about(1, -FRAC_PI_4));
+        let strut = self.part(on, [16, 0, -320], about(1, -FRAC_PI_4));
         self.seats
             .push(Seat::new([0, -12, -12], [436, 24, 24], Iron).on(strut));
         self.turned(on, [OUT, 0, 16], [250, 40], Iron, BOWL);
-        let hub = self.lattice(on, [OUT, 0, 0], [0., 0., 0., 1.]);
+        let hub = self.part(on, [OUT, 0, 0], [0., 0., 0., 1.]);
         for i in 0..BARS {
             let bar = self.spot(hub, [0; 3], TAU * f32::from(i) / f32::from(BARS));
             let seat = Seat::new([112, -7, 56], [12, 14, 250], Iron);
@@ -223,7 +224,7 @@ impl Plan {
         const R: i16 = 610;
         let bed = R + 50;
         for side in [-1, 1] {
-            let wheel = self.lattice(on, [0, side * 780, R], about(0, FRAC_PI_2));
+            let wheel = self.part(on, [0, side * 780, R], about(0, FRAC_PI_2));
             self.wheel(wheel, R);
         }
         let mut oak = |at: V3I, size: V3I| self.seats.push(Seat::new(at, size, Oak).on(on));
@@ -251,7 +252,7 @@ impl Plan {
             for i in 0..count {
                 let x = (2 * i - count) * 160 + 110;
                 let up = floor + row as i16 * 262;
-                let sheaf = self.lattice(on, [x, 0, up + 165], about(0, FRAC_PI_2));
+                let sheaf = self.part(on, [x, 0, up + 165], about(0, FRAC_PI_2));
                 self.sheaf(sheaf, -480 - 40 * ((i + row as i16) % 3));
             }
         }

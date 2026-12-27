@@ -2,8 +2,7 @@
 //! It is as long as it is along x, and its door is in the wall at the front,
 //! where y is 0.
 use super::{
-    house::carpentry::about,
-    roll,
+    about, roll,
     wall::{course, fit, STONE},
     Cells, Form, Frame, Hall, Material, Plan, Seat, CELL,
 };
@@ -256,8 +255,8 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
     }
     // Boards from the eaves up, on lattices with x up the slope and z out of it.
     // Those of the back cover the ends at the ridge.
-    let front = plan.lattice(1, [0, 0, 140], about(2, FRAC_PI_2));
-    let back = plan.lattice(1, [0, (SLOPE + 2) * 70, 0], [-0.5, -0.5, -0.5, 0.5]);
+    let front = plan.part(1, [0, 0, 140], about(2, FRAC_PI_2));
+    let back = plan.part(1, [0, (SLOPE + 2) * 70, 0], [-0.5, -0.5, -0.5, 0.5]);
     let mut joints = [0; 2];
     for row in 0..26 {
         // The chimney goes through the last two of each slope.

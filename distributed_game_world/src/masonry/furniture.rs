@@ -1,22 +1,24 @@
 //! What people put into a building. Each thing stands on a lattice of its own,
 //! with the middle of its foot at the origin, so that it can stand askew.
 use super::{
+    about,
+    goods::{CLAY, STONE},
     house::{
-        carpentry::{about, parts},
+        carpentry::parts,
         chimney::{BOWL, PIPE, SHADE},
     },
-    material::{AGED, CAST, LIT, POTTERY},
+    material::{AGED, LIT, VESSEL},
     Form, Frame, Material, Plan, Seat,
 };
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
-use Material::{Glass, Glasswool, Iron, Oak, Pine, Tile};
+use Material::{Ceramic, Glass, Glasswool, Iron, Oak, Pine};
 
 type V3I = [i16; 3];
 
 /// What wool is woven to: a red blanket, and linen. Straw is as light.
 pub const RED: u8 = 1;
 pub const LINEN: u8 = 2;
-pub const STRAW: u8 = 4;
+pub const STRAW: u8 = 13;
 
 const fn round(profile: &'static [[f32; 2]]) -> Form {
     Form::Round { profile, flutes: 0 }
@@ -54,7 +56,7 @@ pub static BUTT: [[f32; 2]; 2] = [[0., 1.], [1., 0.84]];
 
 impl Plan {
     /// A lattice on another one, turned and then moved (mm).
-    pub(super) fn lattice(&mut self, on: u16, at: V3I, turn: [f32; 4]) -> u16 {
+    pub(super) fn part(&mut self, on: u16, at: V3I, turn: [f32; 4]) -> u16 {
         let at = at.map(|v| f32::from(v) * 1e-3);
         let frame = Frame { at, turn }.on(&self.frames[usize::from(on)]);
         self.frames.push(frame);
@@ -63,7 +65,7 @@ impl Plan {
 
     /// The same, turned about z only.
     pub(super) fn spot(&mut self, on: u16, at: V3I, turn: f32) -> u16 {
-        self.lattice(on, at, about(2, turn))
+        self.part(on, at, about(2, turn))
     }
 
     fn put(&mut self, on: u16, seat: Seat) {
@@ -84,9 +86,11 @@ impl Plan {
         form: Form,
     ) {
         let paint = match material {
-            Iron => CAST,
+            Iron => VESSEL,
             Glass => LIT,
-            Tile => POTTERY,
+            // What one pours from was dipped into a glaze.
+            Ceramic if tall > wide => STONE | VESSEL,
+            Ceramic => CLAY | VESSEL,
             _ => 0,
         };
         let seat = Seat::new(
@@ -207,7 +211,8 @@ impl Plan {
     /// Logs along x in rows on top of each other, so many in each. Those of a row
     /// lie between two of the one below.
     pub(super) fn logs(&mut self, on: u16, [long, wide]: [i16; 2], rows: &[i16], paint: u8) {
-        let on = self.lattice(on, [-long / 2, 0, 0], about(1, FRAC_PI_2));
+        // Bark gives a little where it lies.
+        let on = self.part(on, [-long / 2, 0, -6], about(1, FRAC_PI_2));
         for (row, &count) in rows.iter().enumerate() {
             let up = wide * 87 / 100 * row as i16;
             for i in 0..count {
@@ -260,9 +265,9 @@ impl Plan {
     pub(super) fn pan(&mut self, on: u16, [wide, long]: [i16; 2]) {
         self.put(on, Seat::new([0, -6, 0], [45, 12, 12], Iron));
         self.put(on, Seat::new([16, -12, -long], [10, 24, long], Iron));
-        let flat = self.lattice(on, [0; 3], about(1, FRAC_PI_2));
+        let flat = self.part(on, [0; 3], about(1, FRAC_PI_2));
         let pan = Seat::new([long, -wide / 2, 8], [wide, wide, 48], Iron);
-        self.put(flat, pan.form(BOWL).paint(CAST));
+        self.put(flat, pan.form(BOWL).paint(VESSEL));
     }
 
     /// Shelves of old boards with dishes on them. Its back is where y ends.
@@ -285,7 +290,7 @@ impl Plan {
         ] {
             for ([x, wide], (form, size)) in parts([-x, x], dishes.len() as i16).zip(dishes) {
                 let at = [x + wide / 2, 0, levels[level] + THICK];
-                self.turned(on, at, *size, Tile, *form);
+                self.turned(on, at, *size, Ceramic, *form);
             }
         }
     }

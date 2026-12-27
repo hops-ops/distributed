@@ -6,7 +6,7 @@ use crate::masonry::{
     BARK,
 };
 use std::f32::consts::FRAC_PI_2;
-use Material::{Glasswool, Oak, Tile};
+use Material::{Ceramic, Glasswool, Oak};
 
 pub fn goods(plan: &mut Plan) {
     let mm = |v: i16| v * 70;
@@ -28,7 +28,7 @@ pub fn goods(plan: &mut Plan) {
         (60, 40, [270, 95], BOWL),
         (420, -60, [92, 100], MUG),
     ] {
-        plan.turned(table, [x, y, 740], size, Tile, form);
+        plan.turned(table, [x, y, 740], size, Ceramic, form);
     }
     let bench = plan.spot(0, [4520, near + 1080, floor], -0.05);
     plan.bench(bench, [1450, 260, 440]);
@@ -56,15 +56,15 @@ pub fn goods(plan: &mut Plan) {
     plan.logs(wood, [430, 104], &[7, 6, 7, 6, 5, 4], BARK);
     let cask = plan.spot(0, [near + 290, near + 560, floor], 0.);
     plan.cask(cask, [480, 700], &CASK);
-    plan.turned(cask, [40, 30, 660], [210, 150], Tile, BOWL);
+    plan.turned(cask, [40, 30, 660], [210, 150], Ceramic, BOWL);
 
     let hook = plan.spot(0, [2660, 2080, mm(LEVELS[4] + 2)], 0.3);
     plan.lantern(hook, 260);
 
     // Under the eaves: more wood on two poles, and a butt.
     let window = mm(62);
-    for x in [window - 520, window + 460] {
-        let pole = Seat::new([x, -440, 0], [80, 420, 70], Oak);
+    for y in [-370, -150] {
+        let pole = Seat::new([window - 560, y, 0], [1120, 80, 70], Oak);
         plan.seats.push(pole);
     }
     let pile = plan.spot(0, [window, -230, 70], FRAC_PI_2);

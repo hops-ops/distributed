@@ -852,7 +852,7 @@ impl Environment {
         // A late observer gets the same joints as someone here at impact.
         let terrain = room.original.as_ref().unwrap_or(&room.terrain);
         let scars = &room.living.scars;
-        let (mut structures, mut tags, mut trees, dressing) =
+        let (mut structures, mut tags, mut trees, dressing, works) =
             architecture::build_stonework(ctx, layout, terrain, plan, self.style.as_ref());
         if let Some(site) = room.living.sites.garden {
             crate::habitat::append_garden_structure(&mut structures, &site, terrain, Detail::Near);
@@ -865,7 +865,7 @@ impl Environment {
             let root = crate::habitat::bearing_tree(ctx, terrain, site);
             super::tree_cover::orchard(&mut trees, &root);
         }
-        self.rain.register(ctx, layout, &structures);
+        self.rain.register(ctx, layout, &structures, &works.solid);
         let trees = super::tree_cover::TreeCover::new(
             gpu,
             root,
@@ -902,9 +902,7 @@ impl Environment {
             }
         }
         let mut uv = architecture::facade_uv(&structures);
-        if !layout.city.is_empty() {
-            architecture::city::charts(&structures, &tags, &mut uv, plan.city.near());
-        }
+        architecture::city::charts(&structures, &tags, &mut uv);
         let upland = game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y));
         let points = structures.positions.as_chunks::<3>().0;
         let uvs = uv.as_chunks_mut::<2>().0.iter_mut();
@@ -936,10 +934,18 @@ impl Environment {
         let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
         node.cast_shadow = true;
         node.receive_shadow = true;
+        let [works, panes] = [(false, works.solid), (true, works.panes)]
+            .map(|(clear, skin)| ruin::put(gpu, root, &self.stones, clear, skin, &[]));
+        let works = works?
+            .map(|node| clip::Surface::mounted(gpu, node))
+            .transpose()?;
+        let panes = panes?;
         Ok((
             fire::Hearths::kindled(gpu, root, ctx, structures.hearths, &self.fire.material)?,
             excavation::Masonry {
                 surface: clip::Surface::mounted(gpu, handle)?,
+                works,
+                panes,
                 footings,
                 fragments: None,
             },

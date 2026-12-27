@@ -35,16 +35,18 @@ fn furrowed(q:vec3<f32>,pigment:vec3<f32>,near:f32)->Bark{
     let color=mean*mix(.30,1.40,crest*(.55+.50*grain))*(.82+.36*plate.y);
     return Bark(mix(mean,color,near),(.016*crest+.005*grain)*near);
 }
-// Thin scales over one another, `fine` of them to a metre.
+// Thin scales over one another, `fine` of them to a metre: the finer, the shallower
+// the joints.
 fn scaly(q:vec3<f32>,pigment:vec3<f32>,near:f32,fine:vec3<f32>)->Bark{
     if near<=0. {return Bark(pigment*.85,0.);}
     let grain=stone_noise(q,2600.);
     let layer=stone_noise(q*vec3(1.,.7,1.)+7.,900.);
     let warp=(1.3*stone_noise(q,420.)-.65)/fine.x;
     let plate=plates(vec3(q.x+warp,q.y+warp,q.z-warp)*fine);
-    let flat_=smoothstep(.0,.16,plate.x+.10*(grain-.5));
+    // Joints are wide in some places and closed in others, and rusty inside.
+    let flat_=smoothstep(.0,.02+.20*stone_noise(q+3.,150.),plate.x+.10*(grain-.4));
     let flake=smoothstep(.44,.50,layer)+smoothstep(.62,.66,layer);
-    let color=pigment*mix(.28,1.,flat_)*(.62+.14*flake+.30*grain)*(.80+.45*plate.y);
+    let color=pigment*mix(vec3(.50,.40,.34)*(.4+.02*fine.x),vec3(1.),flat_)*(.56+.20*flake+.30*grain)*(.80+.45*plate.y);
     return Bark(mix(pigment*.85,color,near),(.007*flat_+.002*flake+.002*grain)*near);
 }
 // White skin with thin dark lines across, black and torn at the foot.
@@ -71,43 +73,52 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var color=vec3(0.);
     var relief=0.;
     var cover=1.;
+    var inside=0.;
     if bark {
         let height=-1.-s.uv.y;
         let near=1.-smoothstep(9.,30.,away);
         var skin:Bark;
         switch kind {
             case 3: {skin=papery(q,height,s.color.rgb,near);}
-            case 6: {skin=scaly(q,mix(s.color.rgb,s.color.rgb*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near,vec3(13.,8.,13.));}
-            case 7: {skin=scaly(q,s.color.rgb,near,vec3(32.,27.,32.));}
+            case 6: {skin=scaly(q,mix(s.color.rgb,s.color.rgb*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near,vec3(12.,4.5,12.));}
+            case 7: {skin=scaly(q,s.color.rgb,near,vec3(52.,44.,52.));}
             default: {skin=furrowed(q,s.color.rgb,near);}
         }
         let grain=stone_noise(q*vec3(1.,.4,1.),1700.);
         let damp=stone_noise(q,30.)*.8+.45*exp(-height*1.1)+.42*s.local_normal.y-select(.22,.10,kind==0);
-        let moss=smoothstep(.50,.74,damp+.18*(grain-.5));
+        // None is left on charred bark.
+        let moss=smoothstep(.50,.74,damp+.18*(grain-.5))*smoothstep(.03,.08,s.color.g);
         color=mix(skin.color,mix(vec3(.060,.085,.024),vec3(.230,.290,.080),grain),moss*.85);
         relief=skin.relief+.018*moss*grain*near;
     } else {
         // Each distance has leaves of its own size, and one fades into the next.
         let leaf=spray(s.uv,fine*(.85+.3*dither));
         let key=leaf.key;
+        inside=leaf.inside;
         // A sheet that is seen from its edge would be a streak.
         let facing=abs(dot(normalize(s.normal),normalize(s.view_position)));
-        cover=clamp(leaf.inside/fine+select(.5,.3,bare(kind)),0.,1.)*step(fract(key*7.7)*.35,facing);
+        cover=clamp(leaf.inside/fine+select(.5,.24,bare(kind)),0.,1.)*step(fract(key*7.7)*.35,facing);
         tilt=vec3(fract(key*71.3),fract(key*193.1),fract(key*417.7))-.5;
         // The upper leaves of a tuft are paler, and some turn yellow.
         let green=s.color.rgb*mix(vec3(.45,.46,.42),vec3(1.85,1.75,1.80),leaf.tone);
-        color=mix(mix(green,green*vec3(1.3,1.1,.75),smoothstep(.9,1.,leaf.tone)),vec3(.13,.10,.075),leaf.wood);
+        color=mix(mix(green,green*vec3(1.3,1.1,.75),smoothstep(.9,1.,leaf.tone)),vec3(.150,.136,.122),leaf.wood);
         blade=color*(1.-leaf.wood);
     }
     // No twig grows into a house.
     if cover<=0. || indoors(s.position)>.5 || dither<sight_mask(vec2(0.),0.,s.view_position) {discard;}
     face=stone_face(normalize(s.normal),s.view_position,relief,1.);
-    let up=smoothstep(.30,.85,s.local_normal.y*select(-1.,1.,s.local_normal.y>0. || bark));
+    // The upper edge of a twig, as long as it is wider than a pixel.
+    let edge=dot(vec2(dpdx(inside),dpdy(inside)),vec2(dpdx(s.position.y),dpdy(s.position.y)));
     color*=1.-.30*deposits.y*select(.4,1.,bark);
-    // Snow lies on the upper sides, in lumps between the twigs.
-    snow=deposits.x*up;
-    if snow>0. && !bark {
-        snow*=smoothstep(.62,.95,.7*stone_noise(q,60.)+.7*stone_noise(q,260.))*select(.2,1.,fragment_front);
+    // Snow lies on the upper sides, in lumps between the leaves.
+    snow=deposits.x;
+    if bark {
+        snow*=smoothstep(.12,.50,s.local_normal.y+.25*(stone_noise(q,260.)-.5));
+    } else if bare(kind) {
+        snow*=mix(step(edge,0.),.5,smoothstep(.004,.016,fine))*smoothstep(.22,.42,stone_noise(q,120.));
+    } else if snow>0. {
+        snow*=smoothstep(.30,.85,abs(s.local_normal.y))*select(.2,1.,fragment_front)
+            *smoothstep(.62,.95,.7*stone_noise(q,60.)+.7*stone_noise(q,260.));
     }
     blade*=1.-snow;
     return vec4(mix(color,SNOW,snow*.9),cover);

@@ -4,7 +4,7 @@
 use super::*;
 use distributed_game::FieldType;
 use distributed_game_world::masonry::{
-    center, moved, turned, wire, Blow, Breaks, Cluster, Firm, Frame, Load, Loose, Material, Piece,
+    center, cross, turned, wire, Blow, Breaks, Cluster, Firm, Frame, Load, Loose, Material, Piece,
     Plan, V3,
 };
 use game_sim::{
@@ -16,10 +16,13 @@ use game_sim::{
 };
 use rapier3d::parry::{query, shape::Capsule};
 use rapier3d::prelude::{
-    Array2, ColliderBuilder, ColliderHandle, PhysicsWorld, Pose, RigidBodyBuilder, RigidBodyHandle,
-    RigidBodyType, Rotation, Vector,
+    Array2, ColliderBuilder, ColliderHandle, PhysicsWorld, Pose, RigidBody, RigidBodyBuilder,
+    RigidBodyHandle, RigidBodyType, Rotation, Vector,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub(super) const LOOSE_ENTITY_BASE: u32 = 2000;
 /// Wire types of a loose stone's place and turn.
@@ -47,6 +50,10 @@ const LEAN: f32 = 6.;
 /// Steps of the physics in a tick, and their length (s).
 const STEPS: usize = 2;
 const DT: f32 = 1. / 60.;
+/// How many goes the search for the balance has in a tick while fewer things than
+/// that move.
+const GOES: usize = 3;
+const FEW: usize = 100;
 /// How many shapes a room at rest makes in a tick, for what may fall later.
 const SHAPES: usize = 60;
 /// The fastest that a blow sends a stone (m/s).
@@ -65,9 +72,14 @@ const HARD: f32 = 6.;
 /// trembles where it is.
 const RESTLESS: u32 = 60 * 25;
 const TREMBLES: u32 = 60 * 3;
-/// How far it trembles at most (m), and by 2 degrees (cosine of half of it).
+/// How far it trembles at most (m), and by 2 degrees: what the cosine of half of
+/// that lacks.
 const NUDGE: f32 = 0.02;
-const NUDGED: f32 = 0.999_85;
+const TILT: f32 = 0.000_15;
+/// How fast it stops to turn, for each unit of its spin (1/s): in the air, and
+/// where it rolls through grass and rubble.
+const FLYING: f32 = 0.5;
+const ROLLING: f32 = 3.;
 /// What lies still gives way to a hit that would send it off this fast (m/s).
 const KNOCK: f32 = 0.5;
 /// A body that something falls on: its mass (kg), the slowest that hurts it
@@ -119,6 +131,8 @@ pub(super) struct Fall {
 /// Pieces that came out of the wall together.
 struct Rubble {
     cluster: Cluster,
+    /// Its centre of mass, as it was built and where that is now.
+    center: V3,
     at: V3,
     turn: [f32; 4],
     speed: V3,
@@ -140,6 +154,7 @@ impl Rubble {
     fn new(plan: &Plan, cluster: Cluster, speed: V3, spin: V3) -> Self {
         let (at, turn) = (center(plan, &cluster.pieces), [0., 0., 0., 1.]);
         Self {
+            center: at,
             at,
             turn,
             cluster,
@@ -163,8 +178,12 @@ impl Rubble {
     }
 
     /// What took it from where it was built.
-    fn moved(&self, plan: &Plan) -> Frame {
-        moved(plan, &self.cluster.pieces, self.at, self.turn)
+    fn moved(&self) -> Frame {
+        let off = turned(self.turn, self.center);
+        Frame {
+            at: std::array::from_fn(|k| self.at[k] - off[k]),
+            turn: self.turn,
+        }
     }
 
     /// Where it is on the wire, so that everybody collides with the same.
@@ -180,11 +199,18 @@ impl Rubble {
 /// The physics of the loose pieces among those that stand.
 struct Tumble {
     world: PhysicsWorld,
-    standing: BTreeMap<Firm, Vec<ColliderHandle>>,
+    ground: Option<ColliderHandle>,
+    /// What firm things are to the physics, where they were built. Finding that
+    /// out takes far longer than using it again.
+    shapes: BTreeMap<Firm, Vec<ColliderBuilder>>,
+    standing: Shapes,
     /// Whether all that stands is there.
     ready: bool,
-    bodies: BTreeMap<u32, RigidBodyHandle>,
+    /// Each lies in the frame that its pieces were built in.
+    bodies: BTreeMap<u32, (RigidBodyHandle, Shapes)>,
 }
+
+type Shapes = BTreeMap<Firm, Vec<ColliderHandle>>;
 
 fn vector(v: V3) -> Vector {
     Vector::new(v[0], v[1], v[2])
@@ -195,21 +221,20 @@ fn volume([lo, hi]: &[V3; 2]) -> f32 {
     (0..3).map(|k| hi[k] - lo[k] - 2. * SLACK).product()
 }
 
-/// A box on a frame around `origin`, a little smaller than it is.
-fn block(frame: &Frame, [lo, hi]: [V3; 2], origin: V3) -> ColliderBuilder {
+/// A box on a frame, a little smaller than it is.
+fn block(frame: &Frame, [lo, hi]: [V3; 2]) -> ColliderBuilder {
     let at = frame.place(std::array::from_fn(|k| 0.5 * (hi[k] + lo[k])));
-    let at = vector(std::array::from_fn(|k| at[k] - origin[k]));
     let [a, b, c] = std::array::from_fn(|k| 0.5 * (hi[k] - lo[k]) - SLACK);
     let [x, y, z, w] = frame.turn;
     let turn = Rotation::from_xyzw(x, y, z, w).normalize();
     ColliderBuilder::cuboid(a, b, c)
-        .position(Pose::from_parts(at, turn))
+        .position(Pose::from_parts(vector(at), turn))
         .friction(0.7)
         .restitution(0.05)
 }
 
-/// What something firm is to the physics, around `origin`.
-fn shapes(plan: &Plan, firm: &Firm, origin: V3) -> Vec<ColliderBuilder> {
+/// What something firm is to the physics.
+fn shapes(plan: &Plan, firm: &Firm) -> Vec<ColliderBuilder> {
     let piece = match firm {
         Firm::Piece(piece) => piece,
         Firm::Block {
@@ -220,24 +245,23 @@ fn shapes(plan: &Plan, firm: &Firm, origin: V3) -> Vec<ColliderBuilder> {
             let ends = ends.map(|p| p.map(|v| f32::from(v) * 1e-3));
             let whole: f32 = (0..3).map(|k| ends[1][k] - ends[0][k]).product();
             let density = material.traits().density * whole / volume(&ends);
-            let block = block(&plan.frames[usize::from(*frame)], ends, origin);
+            let block = block(&plan.frames[usize::from(*frame)], ends);
             return vec![block.density(density)];
         }
     };
     let frame = plan.frame(piece);
     if let Some(corners) = piece.hull(plan) {
-        let place = |&p: &V3| {
-            let p = frame.place(p);
-            vector(std::array::from_fn(|k| p[k] - origin[k]))
-        };
+        let middle = vector(piece.center(plan));
+        let place = |&p: &V3| vector(frame.place(p)) - middle;
         let corners: Vec<_> = corners.iter().map(place).collect();
         if let Some(hull) = ColliderBuilder::convex_hull(&corners) {
-            return vec![hull.mass(piece.mass(plan)).friction(0.7).restitution(0.05)];
+            let hull = hull.translation(middle).mass(piece.mass(plan));
+            return vec![hull.friction(0.7).restitution(0.05)];
         }
     }
     let boxes = piece.blocks(plan);
     let density = piece.mass(plan) / boxes.iter().map(volume).sum::<f32>();
-    let block = |b: [V3; 2]| block(frame, b, origin).density(density);
+    let block = |b: [V3; 2]| block(frame, b).density(density);
     boxes.into_iter().map(block).collect()
 }
 
@@ -274,6 +298,23 @@ impl Tumble {
             ..PhysicsWorld::default()
         };
         world.integration_parameters.dt = DT;
+        let mut new = Self {
+            world,
+            ground: None,
+            shapes: BTreeMap::new(),
+            standing: BTreeMap::new(),
+            ready: false,
+            bodies: BTreeMap::new(),
+        };
+        new.lay(floor);
+        new
+    }
+
+    /// Put the ground of the room in, instead of what was there.
+    fn lay(&mut self, floor: &Colliders) {
+        if let Some(old) = self.ground.take() {
+            self.world.remove_collider(old);
+        }
         if let Some(field) = floor.terrain() {
             // Rapier's fields rise along y. Turned upright, their rows run
             // toward -y.
@@ -285,45 +326,53 @@ impl Tumble {
             let middle = Vector::new(field.min()[0] + 0.5 * w, field.min()[1] + 0.5 * d, 0.);
             let half = std::f32::consts::FRAC_1_SQRT_2;
             let upright = Rotation::from_xyzw(half, 0., 0., half);
-            world.insert_collider(
-                ColliderBuilder::heightfield(heights, Vector::new(w, 1., d))
-                    .position(Pose::from_parts(middle, upright))
-                    .friction(0.9),
-                None,
-            );
-        }
-        Self {
-            world,
-            standing: BTreeMap::new(),
-            ready: false,
-            bodies: BTreeMap::new(),
+            let ground = ColliderBuilder::heightfield(heights, Vector::new(w, 1., d))
+                .position(Pose::from_parts(middle, upright))
+                .friction(0.9);
+            self.ground = Some(self.world.insert_collider(ground, None));
         }
     }
 
-    /// Take out what stands no longer and put in what is new, but not more than
-    /// `most` of it at once. Wool holds nothing up.
-    fn stand(&mut self, plan: &Plan, pieces: &[Piece], most: usize) {
-        let world = &mut self.world;
-        let holds = |p: &&Piece| p.seat(plan).material != Material::Glasswool;
-        let now = Firm::of(plan, pieces.iter().filter(holds));
-        let now: BTreeSet<_> = now.into_iter().collect();
-        self.standing.retain(|firm, handles| {
+    /// Take out of `had` what is not among some pieces and put in what is new, but
+    /// not more than `most` of it at once. Tell whether that was all.
+    fn fit<'a>(
+        &mut self,
+        plan: &Plan,
+        pieces: impl IntoIterator<Item = &'a Piece>,
+        body: Option<RigidBodyHandle>,
+        had: &mut Shapes,
+        most: usize,
+    ) -> bool {
+        let now: BTreeSet<_> = Firm::of(plan, pieces).into_iter().collect();
+        had.retain(|firm, handles| {
             let stays = now.contains(firm);
             if !stays {
                 for &handle in &*handles {
-                    world.remove_collider(handle);
+                    self.world.remove_collider(handle);
                 }
             }
             stays
         });
-        let mut new = now.into_iter().filter(|f| !self.standing.contains_key(f));
-        let some: Vec<_> = new.by_ref().take(most).collect();
-        self.ready = new.next().is_none();
-        for firm in some {
-            let put = |b| world.insert_collider(b, None);
-            let handles = shapes(plan, &firm, [0.; 3]).into_iter().map(put).collect();
-            self.standing.insert(firm, handles);
+        let new: Vec<_> = now.into_iter().filter(|f| !had.contains_key(f)).collect();
+        for &firm in new.iter().take(most) {
+            let made = self.shapes.entry(firm);
+            let made = made.or_insert_with(|| shapes(plan, &firm));
+            let put = |b: &ColliderBuilder| self.world.insert_collider(b.clone(), body);
+            had.insert(firm, made.iter().map(put).collect());
         }
+        new.len() <= most
+    }
+
+    /// Put in what stands. Wool holds nothing up.
+    fn stand(&mut self, plan: &Plan, pieces: &[Piece], most: usize) {
+        let holds = |p: &&Piece| p.seat(plan).material != Material::Glasswool;
+        let mut standing = std::mem::take(&mut self.standing);
+        let firm = pieces.iter().filter(holds);
+        self.ready = self.fit(plan, firm, None, &mut standing, most);
+        self.standing = standing;
+        // Nothing has the others any more.
+        let used = |b: &ColliderBuilder| Arc::strong_count(&b.shape.0) > 1;
+        self.shapes.retain(|_, made| made.iter().any(used));
     }
 
     /// What lies still is firm ground for all that moves.
@@ -333,43 +382,45 @@ impl Tumble {
         } else {
             RigidBodyType::Fixed
         };
-        let [x, y, z, w] = rubble.turn;
+        let Frame { at, turn } = rubble.moved();
+        let [x, y, z, w] = turn;
         let turn = Rotation::from_xyzw(x, y, z, w).normalize();
-        let pose = Pose::from_parts(vector(rubble.at), turn);
-        if let Some(&body) = self.bodies.get(&id) {
-            // To make its shapes again takes far longer.
-            let body = &mut self.world.bodies[body];
-            body.set_body_type(kind, true);
-            body.set_position(pose, true);
-            return;
-        }
-        let body = self.world.insert_body(
-            RigidBodyBuilder::new(kind)
-                .pose(pose)
-                .linvel(vector(rubble.speed))
-                .angvel(vector(rubble.spin))
-                .linear_damping(drag(plan, &rubble.cluster))
-                .angular_damping(0.5),
+        // One that is there keeps what it lies on.
+        let (handle, mut had) = self.bodies.remove(&id).unwrap_or_else(|| {
+            let body = RigidBodyBuilder::new(kind);
+            (self.world.insert_body(body), Shapes::new())
+        });
+        self.fit(
+            plan,
+            &rubble.cluster.pieces,
+            Some(handle),
+            &mut had,
+            usize::MAX,
         );
-        let origin = center(plan, &rubble.cluster.pieces);
-        for firm in Firm::of(plan, &rubble.cluster.pieces) {
-            for shape in shapes(plan, &firm, origin) {
-                self.world.insert_collider(shape, Some(body));
-            }
-        }
-        self.bodies.insert(id, body);
+        let body = &mut self.world.bodies[handle];
+        body.set_body_type(kind, true);
+        body.set_position(Pose::from_parts(vector(at), turn), true);
+        body.set_linvel(vector(rubble.speed), true);
+        body.set_angvel(vector(rubble.spin), true);
+        body.set_linear_damping(drag(plan, &rubble.cluster));
+        body.set_angular_damping(FLYING);
+        self.bodies.insert(id, (handle, had));
     }
 
     fn remove(&mut self, id: u32) {
-        if let Some(body) = self.bodies.remove(&id) {
+        if let Some((body, _)) = self.bodies.remove(&id) {
             self.world.remove_body_with_colliders(body, true);
         }
+    }
+
+    fn body(&self, id: u32) -> &RigidBody {
+        &self.world.bodies[self.bodies[&id].0]
     }
 
     /// Where a body lies on something.
     fn lies_on(&self, id: u32) -> Vec<V3> {
         let mut on = Vec::new();
-        for &own in self.world.bodies[self.bodies[&id]].colliders() {
+        for &own in self.body(id).colliders() {
             for pair in self.world.contact_pairs_with(own) {
                 let collider = &self.world.colliders[own];
                 let first = pair.collider1 == own;
@@ -386,7 +437,7 @@ impl Tumble {
     /// A body meets somebody and glances off. From which side it came, and how
     /// hard it pushed (N s).
     fn meet(&mut self, id: u32, who: &Body) -> Option<([f32; 2], f32)> {
-        let body = &self.world.bodies[self.bodies[&id]];
+        let body = self.body(id);
         let ([x, y, z], r) = (who.feet, who.radius);
         let top = z + (who.height - r).max(r);
         let person = Capsule::new(Vector::new(x, y, z + r), Vector::new(x, y, top), r);
@@ -413,14 +464,14 @@ impl Tumble {
         }
         let push = mass * speed;
         let back = n * (push * (1. + SPRINGS));
-        self.world.bodies[self.bodies[&id]].apply_impulse_at_point(back, at, true);
+        self.world.bodies[self.bodies[&id].0].apply_impulse_at_point(back, at, true);
         let from = if n.z.abs() > 0.7 { [0.; 2] } else { [n.x, n.y] };
         Some((from, push))
     }
 
     /// Where something pressed hardest on a body.
     fn pressed(&self, id: u32) -> Option<V3> {
-        let body = &self.world.bodies[*self.bodies.get(&id)?];
+        let body = &self.world.bodies[self.bodies.get(&id)?.0];
         let (_, pair) = body
             .colliders()
             .iter()
@@ -442,8 +493,8 @@ pub(super) struct Ruin {
     settled: bool,
     loose: BTreeMap<u32, Rubble>,
     next: u32,
-    /// Whether what stands has its turn to be looked at, or what moves.
-    turn: bool,
+    /// Steps that things have moved for since the last one came off what stands.
+    calm: u32,
     tumble: Option<Tumble>,
     /// Told to viewers: [`wire::pack_damage`].
     pub damage: Vec<u8>,
@@ -457,12 +508,12 @@ pub(super) struct Ruin {
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub(super) struct SavedRuin {
     standing: String,
-    parted: Vec<[u16; 2]>,
+    parted: BTreeSet<[u16; 2]>,
     /// Where it may still give way.
     shaken: Vec<V3>,
     /// The loose pieces, as [`wire::pack_loose`], the gaps in each, and
     /// whether it moves.
-    loose: Vec<(String, Vec<[u16; 2]>, bool)>,
+    loose: Vec<(String, BTreeSet<[u16; 2]>, bool)>,
     /// Only for the pieces marked moving, in the same order. A room can
     /// sleep just as the ground under a pile gives way. Keep the old loose
     /// records readable and leave settled snapshots the same size.
@@ -513,7 +564,7 @@ impl Ruin {
             settled: false,
             loose: BTreeMap::new(),
             next: 0,
-            turn: false,
+            calm: 0,
             tumble: None,
             damage: Vec::new(),
             changed: false,
@@ -620,11 +671,14 @@ impl Ruin {
         }
     }
 
-    fn add(&mut self, mut rubble: Rubble) {
+    fn add(&mut self, rubble: Rubble) {
+        self.next += 1;
+        self.place(self.next - 1, rubble);
+    }
+
+    fn place(&mut self, id: u32, mut rubble: Rubble) {
         let boxes = rubble.lies().boxes(&self.plan);
         rubble.bounds = boxes.into_iter().fold(NOTHING, around);
-        let id = self.next;
-        self.next += 1;
         if let Some(tumble) = &mut self.tumble {
             tumble.put(&self.plan, id, &rubble);
         }
@@ -655,6 +709,7 @@ impl Ruin {
     /// Whatever hangs on nothing now comes out of the wall.
     fn shed(&mut self, speed: impl Fn(&Plan, &Cluster) -> V3) {
         for cluster in self.standing.shed(true) {
+            self.calm = 0;
             let mut speed = speed(&self.plan, &cluster);
             // A chunk of the wall topples. A single stone tumbles, and not
             // straight down: the wall bulges before it gives way.
@@ -697,10 +752,12 @@ impl Ruin {
         self.hit(at, [way[0], way[1], 0.12], SWING.map(|v| v * strength));
     }
 
-    /// A new bed invalidates Rapier's static heightfield. Loose stones in
-    /// the disturbed area lose support even if they had gone to sleep.
+    /// Loose stones in an area that was dug lose support even if they had gone to
+    /// sleep.
     pub(super) fn undermine(&mut self, before: &Colliders, after: &Colliders, by: Killer) {
-        self.tumble = None;
+        if let Some(tumble) = &mut self.tumble {
+            tumble.lay(after);
+        }
         if self.loose.is_empty() {
             return;
         }
@@ -764,14 +821,13 @@ impl Ruin {
         for id in lying.map(|(&id, _)| id).collect::<Vec<_>>() {
             let mut rubble = self.loose.remove(&id).expect("it is loose");
             let blow = Blow {
-                at: rubble.moved(&self.plan).find(at),
+                at: rubble.moved().find(at),
                 work,
             };
             rubble.by = self.by.clone();
-            let origin = center(&self.plan, &rubble.cluster.pieces);
             rubble.cluster.blast(&self.plan, blow, key);
             let push = thrown(rubble.at);
-            self.scatter(id, rubble, origin, push);
+            self.scatter(id, rubble, push);
         }
         self.standing.blast(&self.plan, Blow { at, work }, key);
         self.shed(|plan, cluster| {
@@ -806,7 +862,9 @@ impl Ruin {
                 if let Some(id) = self.lying_at(hit.point, 0.15) {
                     let (stone, plan) = (&self.loose[&id], &self.plan);
                     let mass = stone.cluster.mass(plan);
-                    if stone.moving == 0 && mass < HEAVY {
+                    // Not again while it goes.
+                    let speed = stone.speed.iter().map(|v| v * v).sum::<f32>().sqrt();
+                    if speed < 0.1 && mass < HEAVY {
                         let push = SHOVE.min(ROLLS * mass);
                         self.crack(id, hit.point, 0., 0, [c * push, s * push, 0.3 * push]);
                     }
@@ -884,7 +942,7 @@ impl Ruin {
     fn lying_at(&self, at: V3, far: f32) -> Option<u32> {
         let mut loose = self.loose.iter();
         let hit = loose.find(|(_, r)| {
-            let on = r.moved(&self.plan).find(at);
+            let on = r.moved().find(at);
             r.cluster.piece_at(&self.plan, on, far).is_some()
         });
         hit.map(|(&id, _)| id)
@@ -895,56 +953,48 @@ impl Ruin {
         let Some(mut rubble) = self.loose.remove(&id) else {
             return;
         };
-        let (plan, on) = (&self.plan, rubble.moved(&self.plan).find(point));
-        let origin = center(plan, &rubble.cluster.pieces);
+        let (plan, on) = (&self.plan, rubble.moved().find(point));
         if let Some(place) = rubble.cluster.piece_at(plan, on, 0.5) {
             let blow = Blow { at: on, work };
             rubble.cluster.strike(plan, place, blow, key);
         }
-        self.scatter(id, rubble, origin, push);
+        self.scatter(id, rubble, push);
     }
 
-    /// Let go of what hangs together no longer. All of it lay around `origin`.
-    fn scatter(&mut self, id: u32, mut rubble: Rubble, origin: V3, push: V3) {
-        let plan = &self.plan;
-        let mut parts = rubble.cluster.shed(false);
-        parts.push(rubble.cluster);
+    /// Let go of what hangs together no longer. The heaviest part goes on as what
+    /// it was.
+    fn scatter(&mut self, id: u32, rubble: Rubble, push: V3) {
+        let Rubble { mut cluster, .. } = rubble;
+        let mut parts = cluster.shed(false);
+        parts.push(cluster);
         parts.retain(|c| !c.pieces.is_empty());
-        let mass: f32 = parts.iter().map(|c| c.mass(plan)).sum();
-        let moved: Vec<_> = parts
-            .into_iter()
-            .map(|cluster| {
-                let c = center(plan, &cluster.pieces);
-                let arm = turned(rubble.turn, std::array::from_fn(|k| c[k] - origin[k]));
-                let [a, b] = [rubble.spin, arm];
-                let swing = [
-                    a[1] * b[2] - a[2] * b[1],
-                    a[2] * b[0] - a[0] * b[2],
-                    a[0] * b[1] - a[1] * b[0],
-                ];
-                Rubble {
-                    at: std::array::from_fn(|k| rubble.at[k] + arm[k]),
-                    turn: rubble.turn,
-                    speed: std::array::from_fn(|k| {
-                        let pushed = (push[k] / mass).clamp(-FASTEST, FASTEST);
-                        rubble.speed[k] + swing[k] + pushed
-                    }),
-                    spin: rubble.spin,
-                    cluster,
-                    moving: 1,
-                    spot: (rubble.at, rubble.turn, 0),
-                    jolt: 0.,
-                    bounds: rubble.bounds,
-                    by: rubble.by.clone(),
-                    hit: rubble.hit.clone(),
-                }
-            })
-            .collect();
-        if let Some(tumble) = &mut self.tumble {
-            tumble.remove(id);
-        }
-        for part in moved {
-            self.add(part);
+        parts.sort_by(|a, b| b.mass(&self.plan).total_cmp(&a.mass(&self.plan)));
+        let mass: f32 = parts.iter().map(|c| c.mass(&self.plan)).sum();
+        let pushed = push.map(|v| (v / mass).clamp(-FASTEST, FASTEST));
+        for (i, cluster) in parts.into_iter().enumerate() {
+            let c = center(&self.plan, &cluster.pieces);
+            let arm = std::array::from_fn(|k| c[k] - rubble.center[k]);
+            let arm = turned(rubble.turn, arm);
+            let swing = cross(rubble.spin, arm);
+            let on = |v: V3| std::array::from_fn(|k| v[k] + arm[k]);
+            let (spot, turn, since) = rubble.spot;
+            let part = Rubble {
+                center: c,
+                at: on(rubble.at),
+                speed: std::array::from_fn(|k| rubble.speed[k] + swing[k] + pushed[k]),
+                moving: if i == 0 { rubble.moving.max(1) } else { 1 },
+                spot: (on(spot), turn, if i == 0 { since } else { 0 }),
+                jolt: 0.,
+                by: rubble.by.clone(),
+                hit: rubble.hit.clone(),
+                cluster,
+                ..rubble
+            };
+            if i == 0 {
+                self.place(id, part);
+            } else {
+                self.add(part);
+            }
         }
         self.changed = true;
     }
@@ -952,19 +1002,20 @@ impl Ruin {
     /// One tick: weight finds its way, and loose stones move. Those that come
     /// down on somebody are what it returns.
     pub fn advance(&mut self, floor: &Colliders, bodies: &[Body]) -> Vec<Fall> {
-        let still = self.loose.values().all(|r| r.moving == 0);
-        self.turn ^= true;
-        if still || self.turn {
+        let moving = self.loose.values().filter(|r| r.moving > 0).count();
+        for _ in 0..if moving < FEW { GOES } else { 1 } {
             if !self.standing.shaken.is_empty() {
                 let broken = self.load.part(&self.plan, &mut self.standing);
                 if broken.is_some_and(|n| n > 0) {
                     self.shed(|_, _| [0.; 3]);
+                    break;
                 }
-            } else if !self.settled {
+            } else if moving == 0 && !self.settled {
                 self.settled = self.load.settle(&self.plan, &mut self.standing);
             }
         }
         let still = self.loose.values().all(|r| r.moving == 0);
+        self.calm = if still { 0 } else { self.calm + STEPS as u32 };
         if still && !self.settled {
             return Vec::new();
         }
@@ -987,9 +1038,7 @@ impl Ruin {
         for _ in 0..STEPS {
             self.step(bodies, &mut falls);
         }
-        if !self.turn {
-            self.sag();
-        }
+        self.sag();
         self.crumble();
         falls
     }
@@ -1002,13 +1051,20 @@ impl Ruin {
         let mut broken = Vec::new();
         let mut stirs = Vec::new();
         for (&id, rubble) in self.loose.iter_mut().filter(|(_, r)| r.moving > 0) {
-            let body = &tumble.world.bodies[tumble.bodies[&id]];
-            let at: V3 = body.translation().into();
+            let body = tumble.body(id);
             let turn = body.rotation().to_array();
+            let built = Frame {
+                at: body.translation().into(),
+                turn,
+            };
+            let at = built.place(rubble.center);
             let same = |other: [f32; 4]| turn.iter().zip(other).map(|(a, b)| a * b).sum::<f32>();
+            // The longer it has been at it, or all of them wake each other, the more
+            // it takes to get anywhere.
+            let much = 1. + (rubble.moving.max(self.calm) / TREMBLES).min(9) as f32;
             let left = |from: V3, turned| {
                 let far = (0..3).map(|k| (at[k] - from[k]).powi(2)).sum::<f32>();
-                far > NUDGE * NUDGE || same(turned).abs() < NUDGED
+                far > (much * NUDGE).powi(2) || same(turned).abs() < 1. - much * much * TILT
             };
             rubble.moving += 1;
             let speed: V3 = body.linvel().into();
@@ -1051,7 +1107,7 @@ impl Ruin {
                     continue;
                 };
                 rubble.hit.push(body.who);
-                let moves = &tumble.world.bodies[tumble.bodies[&id]];
+                let moves = tumble.body(id);
                 (rubble.speed, rubble.spin) = (moves.linvel().into(), moves.angvel().into());
                 let damage = (push / HURTS) as i32;
                 if damage > 0 {
@@ -1068,6 +1124,11 @@ impl Ruin {
             } else if rubble.at[2] < -8. {
                 broken.push((id, f32::INFINITY));
             }
+        }
+        // Nothing small tumbles through the air for so long: it rolls.
+        let rolls = |r: &Rubble| r.moving > TREMBLES && r.cluster.pieces.len() < MANY;
+        for (id, _) in self.loose.iter().filter(|(_, r)| rolls(r)) {
+            tumble.world.bodies[tumble.bodies[id].0].set_angular_damping(ROLLING);
         }
         for (reach, above, heavy) in stirs {
             self.stir(reach, |plan, r| {
@@ -1088,7 +1149,7 @@ impl Ruin {
             let key = (self.roll() * 1e9) as u32;
             if let Some(point) = point {
                 // Broken only if something of it came apart.
-                let on = self.loose[&id].moved(&self.plan).find(point);
+                let on = self.loose[&id].moved().find(point);
                 let mut test = whole.clone();
                 if let Some(place) = test.piece_at(&self.plan, on, 0.5) {
                     test.strike(&self.plan, place, Blow { at: on, work }, key);
@@ -1104,7 +1165,7 @@ impl Ruin {
             .loose
             .iter()
             .filter(|(&id, r)| {
-                let sleeps = |t: &Tumble| t.world.bodies[t.bodies[&id]].is_sleeping();
+                let sleeps = |t: &Tumble| t.body(id).is_sleeping();
                 r.moving > RESTLESS
                     || r.moving > r.spot.2 + TREMBLES
                     || r.moving > 0 && self.tumble.as_ref().is_some_and(sleeps)
@@ -1132,7 +1193,7 @@ impl Ruin {
             return;
         };
         let hard = (std::mem::take(&mut rubble.jolt) / DT / 9.81).clamp(1., HARD);
-        let moved = rubble.moved(&self.plan);
+        let moved = rubble.moved();
         let on = tumble.lies_on(id).into_iter().filter_map(|at| {
             let at = moved.find(at);
             let piece = rubble.cluster.piece_at(&self.plan, at, 0.05)?;
@@ -1146,25 +1207,39 @@ impl Ruin {
         let pull = upright.find([0., 0., -9.81 * hard]);
         if !on.is_empty() && rubble.cluster.lie(&self.plan, &on, pull) {
             let rubble = self.loose.remove(&id).expect("it is loose");
-            let origin = center(&self.plan, &rubble.cluster.pieces);
-            self.scatter(id, rubble, origin, [0.; 3]);
+            self.scatter(id, rubble, [0.; 3]);
         }
     }
 
-    /// Too much moves or lies around: the lightest things are gravel.
+    /// Too much moves or lies around: the lightest things are gravel, but not those
+    /// that something lies on.
     fn crumble(&mut self) {
         for (moves, most) in [(true, MOST_MOVING), (false, MOST_LYING)] {
             let all = self.loose.iter().filter(|(_, r)| (r.moving > 0) == moves);
             let mut all: Vec<_> = all
                 .map(|(&id, r)| (r.cluster.mass(&self.plan), id))
                 .collect();
+            let more = all.len().saturating_sub(most);
+            if more == 0 {
+                continue;
+            }
             all.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (_, id) in &all[..all.len().saturating_sub(most)] {
-                let gone = self.loose.remove(id).expect("it is loose");
+            let bears = |id: &u32| {
+                let ([lo, hi], z) = (grown(self.loose[id].bounds, 0.03), self.loose[id].at[2]);
+                self.loose.values().any(|r| {
+                    let [from, to] = r.bounds;
+                    r.at[2] > z && (0..3).all(|k| from[k] < hi[k] && lo[k] < to[k])
+                })
+            };
+            // A whole roof that comes down on all the others is no gravel.
+            let roof = |id: &u32| moves && self.loose[id].cluster.pieces.len() >= MANY;
+            let free = all.into_iter().map(|(_, id)| id);
+            let free = free.filter(|id| !roof(id) && !bears(id));
+            for id in free.take(more).collect::<Vec<_>>() {
+                self.loose.remove(&id);
                 if let Some(tumble) = &mut self.tumble {
-                    tumble.remove(*id);
+                    tumble.remove(id);
                 }
-                self.stir(grown(gone.bounds, 0.03), |_, r| r.at[2] > gone.at[2]);
                 self.changed = true;
             }
         }
@@ -1181,7 +1256,7 @@ mod tests {
     use distributed_game_world::masonry::{
         cottage::{cottage, LATTICES},
         wall::wall,
-        Cells, Seat,
+        Building, Cells, Seat,
     };
     use std::{
         sync::Arc,
@@ -1349,7 +1424,7 @@ mod tests {
         for [lo, hi] in piece.boxes(&plan, &Frame::level([0.; 3])) {
             let front = [0.5 * (lo[0] + hi[0]), lo[1], 0.5 * (lo[2] + hi[2])];
             let mut ruin = Ruin::new(&plan);
-            ruin.standing = Cluster::of(&plan, vec![piece], Vec::new());
+            ruin.standing = Cluster::of(&plan, vec![piece], BTreeSet::new());
             for _ in 0..2 {
                 ruin.hit(front, [0., 1., 0.], SWING);
                 assert!(ruin.standing.pieces.is_empty());
@@ -1448,7 +1523,7 @@ mod tests {
             let stays = |p: &Piece| !out(plan.frames[0].find(p.center(&plan)));
             let whole = std::mem::take(&mut ruin.standing.pieces);
             let (stay, gone): (Vec<_>, Vec<_>) = whole.into_iter().partition(stays);
-            ruin.standing = Cluster::of(&plan, stay, Vec::new());
+            ruin.standing = Cluster::of(&plan, stay, BTreeSet::new());
             ruin.standing.shaken = gone.iter().map(|p| p.center(&plan)).collect();
             ruin.shed(|_, _| [0.; 3]);
             let mut times = Vec::new();
@@ -1550,7 +1625,7 @@ mod tests {
 
     /// One stone of a wall, let go somewhere.
     fn stone(ruin: &Ruin, seat: u16, at: V3, speed: V3) -> Rubble {
-        let cluster = Cluster::of(&ruin.plan, vec![ruin.plan.whole(seat)], Vec::new());
+        let cluster = Cluster::of(&ruin.plan, vec![ruin.plan.whole(seat)], BTreeSet::new());
         Rubble {
             at,
             ..Rubble::new(&ruin.plan, cluster, speed, [0.; 3])
@@ -1564,6 +1639,99 @@ mod tests {
             falls.extend(ruin.advance(floor, bodies));
         }
         falls
+    }
+
+    /// A quarter of a large building loses all that it stands on.
+    #[test]
+    fn a_large_ruin_lies_still_before_long() {
+        for what in [Building::Temple, Building::Castle] {
+            let [w, d] = what.size();
+            let plan = what.plan(5, Frame::level([-0.5 * w, -0.5 * d, 0.]));
+            let mut ruin = Ruin::new(&plan);
+            let gone = |p: &Piece| {
+                let [x, y, z] = p.center(&plan);
+                x < 0. && y < 0.1 * d && (0.2..1.2).contains(&z)
+            };
+            let pieces = std::mem::take(&mut ruin.standing).pieces;
+            let (gone, left): (Vec<_>, Vec<_>) = pieces.into_iter().partition(gone);
+            assert!(gone.len() > 90, "{}", gone.len());
+            ruin.standing = Cluster::of(&plan, left, BTreeSet::new());
+            ruin.standing.shaken = gone.iter().map(|p| p.center(&plan)).collect();
+            ruin.shed(|_, _| [0.; 3]);
+            let (all, mut ticks, mut most) = (ruin.standing.pieces.len(), 0, 0);
+            while ruin.restless() {
+                ruin.advance(&flat(), &[]);
+                let moving = ruin.loose.values().filter(|r| r.moving > 0).count();
+                (ticks, most) = (ticks + 1, most.max(moving));
+                assert!(
+                    ticks < 30 * 30,
+                    "{moving} things of the {what:?} find no rest"
+                );
+            }
+            let left = ruin.standing.pieces.len();
+            println!("{what:?}: {left} of {all} stand after {ticks} ticks, {most} moved at once");
+            assert!(left < all * 9 / 10, "it came down");
+            assert!(ruin.loose.len() <= MOST_LYING);
+        }
+    }
+
+    #[test]
+    fn a_chunk_that_loses_a_stone_goes_on_as_what_it_was() {
+        let mut ruin = ruin();
+        let chunk = std::mem::take(&mut ruin.standing);
+        let pieces = chunk.pieces.len();
+        ruin.add(Rubble::new(&ruin.plan, chunk, [0.; 3], [0.; 3]));
+        for _ in 0..3 {
+            ruin.advance(&flat(), &[]);
+        }
+        let body = |ruin: &Ruin| ruin.tumble.as_ref().expect("it falls").bodies[&0].0;
+        let (had, age, at) = (
+            body(&ruin),
+            ruin.loose[&0].moving,
+            ruin.loose[&0].moved().at,
+        );
+        while ruin.loose.len() == 1 {
+            let middle = ruin.loose[&0].at;
+            ruin.crack(0, middle, 400., ruin.next, [0.; 3]);
+            ruin.next += 1;
+        }
+        let chunk = &ruin.loose[&0];
+        assert!(chunk.cluster.pieces.len() > pieces / 2 && body(&ruin) == had);
+        assert!(chunk.moving == age, "it is as old as it was");
+        let off = (0..3)
+            .map(|k| (chunk.moved().at[k] - at[k]).abs())
+            .fold(0., f32::max);
+        assert!(off < 1e-3, "and where it was: {off}");
+    }
+
+    #[test]
+    fn gravel_goes_from_the_top_of_a_heap() {
+        let mut plan = Plan::new(Frame::level([0.; 3]));
+        // A heavy one on a light one, and light ones all around.
+        plan.seats
+            .push(Seat::new([0, 0, 0], [70, 70, 70], Material::Brick));
+        plan.seats.push(Seat::new(
+            [-100, -100, 71],
+            [300, 300, 200],
+            Material::Brick,
+        ));
+        for i in 0..MOST_LYING as i16 {
+            let at = [500 + 200 * (i % 20), 200 * (i / 20), 0];
+            plan.seats
+                .push(Seat::new(at, [100, 100, 100], Material::Brick));
+        }
+        let mut ruin = Ruin::new(&plan);
+        let pieces = std::mem::take(&mut ruin.standing).pieces;
+        for piece in pieces {
+            let cluster = Cluster::of(&plan, vec![piece], BTreeSet::new());
+            let mut rubble = Rubble::new(&plan, cluster, [0.; 3], [0.; 3]);
+            rubble.rest();
+            ruin.add(rubble);
+        }
+        ruin.crumble();
+        assert_eq!(ruin.loose.len(), MOST_LYING);
+        assert!(ruin.loose.contains_key(&0), "something lies on it");
+        assert!(ruin.loose.values().all(|r| r.moving == 0), "nobody wakes");
     }
 
     #[test]
@@ -1655,7 +1823,7 @@ mod tests {
         };
         for piece in [ruin().plan.whole(60), six] {
             let mut ruin = ruin();
-            let cluster = Cluster::of(&ruin.plan, vec![piece], Vec::new());
+            let cluster = Cluster::of(&ruin.plan, vec![piece], BTreeSet::new());
             let mut rubble = Rubble::new(&ruin.plan, cluster, [0.; 3], [0.; 3]);
             // It lies on something at the height of a knee.
             rubble.at = [0., 5., 0.57];
@@ -1728,7 +1896,7 @@ mod tests {
         ruin.add(Rubble::new(&plan, chunk, [0.; 3], [0.; 3]));
         ruin.advance(&flat(), &[]);
         let tumble = ruin.tumble.as_ref().expect("it falls");
-        let body = &tumble.world.bodies[tumble.bodies[&0]];
+        let body = tumble.body(0);
         assert_eq!(body.colliders().len(), 10, "one for each row");
         assert!(
             (body.mass() / mass - 1.).abs() < 1e-3,
@@ -1930,7 +2098,7 @@ mod tests {
                 let whole = std::mem::take(&mut ruin.standing.pieces);
                 let of_it = |p: &Piece| plan.seats[usize::from(p.seat)].frame < LATTICES;
                 let (stay, gone): (Vec<_>, Vec<_>) = whole.into_iter().partition(of_it);
-                ruin.standing = Cluster::of(&plan, stay, Vec::new());
+                ruin.standing = Cluster::of(&plan, stay, Default::default());
                 ruin.standing.shaken = gone.iter().map(|p| p.center(&plan)).collect();
                 let from = on.place([x, y, 0.5]);
                 pit.place_player(me, from[0], from[1]);

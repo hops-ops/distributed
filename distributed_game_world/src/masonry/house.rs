@@ -5,7 +5,7 @@
 //!
 //! Its pieces have the sizes that lumber and sheets are sold in. They are cut
 //! to length around openings, and nailed.
-use super::{Frame, Hall, Material, Plan, Seat, V3};
+use super::{about, goods, goods::Spot, Frame, Hall, Material, Plan, Seat, V3};
 
 pub(super) mod carpentry;
 pub(super) mod chimney;
@@ -13,8 +13,9 @@ mod cladding;
 mod joinery;
 mod porch;
 mod rooms;
+mod things;
 mod yard;
-use carpentry::{about, Opening, Wall};
+use carpentry::{Opening, Wall};
 use cladding::{around, sheets, Lap, Sheet};
 pub use yard::{COVERS, HEDGES};
 use Material::{Concrete, Pine, Plasterboard, Plywood, Shingle};
@@ -203,10 +204,8 @@ pub fn house(key: u32, on: Frame) -> Plan {
     seats.extend(joinery::doorway(inner, doorway));
     seats.extend(rooms::lining(&walls, &openings, inner, doorway));
     seats.extend(rooms::floor(&walls, &openings, inner, doorway));
-    seats.extend(rooms::kitchen(right));
-    seats.extend(rooms::island(right));
     seats.extend(rooms::lamps(front));
-    seats.extend(rooms::furniture(key, front, inner));
+    seats.extend(rooms::furniture(front, inner));
     seats.extend(rooms::sofa(back, LONG - 3300));
     seats.extend(rooms::sockets(front, right, back, inner));
     seats.extend(rooms::supplies(front));
@@ -217,8 +216,7 @@ pub fn house(key: u32, on: Frame) -> Plan {
 
     // What leans has lattices of its own.
     let mut lay = |frame: Frame, seats: Vec<Seat>| {
-        let number = plan.frames.len() as u16;
-        plan.frames.push(frame.on(&on));
+        let number = plan.lattice(frame);
         plan.seats.extend(seats.into_iter().map(|s| s.on(number)));
     };
     for (wall, openings) in walls.iter().zip(&openings) {
@@ -258,5 +256,11 @@ pub fn house(key: u32, on: Frame) -> Plan {
         let up = [cladding::DRIP, SLOPE + (SIX + THIN + 8) * 3 / 4];
         lay(over, cladding::shingles(ends, up, holes));
     }
+    rooms::kitchen(&mut plan, right);
+    rooms::island(&mut plan, right);
+    things::kitchen(&mut plan, &walls, inner, &openings[1][0]);
+    things::living(&mut plan, &walls, inner);
+    things::books(&mut plan, key, inner);
+    things::entrance(&mut plan, front, &openings[0][1]);
     plan
 }

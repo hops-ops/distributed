@@ -19,6 +19,8 @@ pub(crate) struct UnderwaterFrame {
     pub clarity: f32,
     /// Zero is cold water, one is warm tropical water.
     pub temperature: f32,
+    /// Zero is a pond or a brook, brown with peat, one is the sea.
+    pub sea: f32,
     /// Local flow in rendered horizontal metres per second.
     pub flow: [f32; 2],
     pub reduced_motion: bool,
@@ -150,7 +152,7 @@ impl Underwater {
                 water.flow[0],
                 water.flow[1],
                 (water.level - eye.y as f32).max(0.),
-                0.,
+                water.sea,
             ],
         ];
         let mut bytes = [0; VECTORS * 16];

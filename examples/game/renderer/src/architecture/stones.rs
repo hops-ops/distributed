@@ -929,11 +929,12 @@ mod tests {
                 for round in 0..3 {
                     let skin = Skin::cluster(&plan, &[piece]);
                     let is = volume(&skin);
-                    // Some stones of a vault are built with a corner cut off, and
-                    // a pot weighs less than its outline.
-                    let whole = piece.cells.count() == it.volume() && !it.is_hollow();
+                    // Some stones of a vault are built with a corner cut off.
+                    let whole = piece.cells.count() == it.volume();
+                    // The wall of a pot is a quarter of it.
+                    let full = if it.is_hollow() { 4. } else { 1. };
                     let should = if whole {
-                        piece.mass(&plan) / it.material.traits().density
+                        full * piece.mass(&plan) / it.material.traits().density
                     } else {
                         piece.cells.iter().map(holds).sum()
                     };
