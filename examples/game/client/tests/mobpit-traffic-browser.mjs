@@ -273,13 +273,16 @@ function observeRoadMaterials() {
 	const compile = device.createShaderModule, build = device.createRenderPipeline, bind = pass.setPipeline;
 	device.createShaderModule = function (descriptor) {
 		const module = compile.call(this, descriptor);
-		const match = descriptor.code.match(/fn (sea_runup|plant_flex|sunbeam|splash_up|surf_hash|frond|fall_hash|puff_age|tyre_slot)\(/);
+		const match = descriptor.code.match(/fn (sea_runup|plant_flex|sunbeam|splash_up|surf_hash|frond|fall_hash|puff_age|tyre_slot|vesper_fibers)\(/);
 		if (match) modules.set(module, match[1]);
 		return module;
 	};
 	device.createRenderPipeline = function (descriptor) {
 		const pipeline = build.call(this, descriptor);
 		const material = modules.get(descriptor.fragment?.module);
+		// Untextured Vesper accessories have normal, UV, colour, UV1 and UV2
+		// attributes. Track only this layout, not every face and hairstyle.
+		if (material === 'vesper_fibers' && descriptor.vertex.entryPoint !== 'vs_main_206') return pipeline;
 		if (material) pipelines.set(pipeline, material);
 		return pipeline;
 	};
@@ -300,7 +303,7 @@ test('the market car drives over the city limit, locks its wheels, parks on the 
 		await board(page, 121, 'Car');
 		const prepared = await page.evaluate(() => window.roadDraws);
 		assert.deepEqual([...new Set(prepared)].sort(),
-			['fall_hash', 'frond', 'plant_flex', 'puff_age', 'sea_runup', 'splash_up', 'sunbeam', 'surf_hash', 'tyre_slot']);
+			['fall_hash', 'frond', 'plant_flex', 'puff_age', 'sea_runup', 'splash_up', 'sunbeam', 'surf_hash', 'tyre_slot', 'vesper_fibers']);
 		await page.keyboard.down('KeyW');
 		await page.waitForFunction(() => {
 			const { pit, renderer } = window.mobpit;

@@ -4348,7 +4348,7 @@ impl Inner {
         }
         let warmup = if let Some(env) = &mut self.environment {
             if !env.road_prepared && self.rooms.values().any(|r| !r.layout.city.is_empty()) {
-                Some(env.prepare_road(&mut self.gpu)?)
+                Some(env.prepare_road(&mut self.gpu, &self.avatar_program)?)
             } else {
                 None
             }

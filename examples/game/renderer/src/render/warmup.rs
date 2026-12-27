@@ -4,7 +4,11 @@
 use super::*;
 
 impl Environment {
-    pub(super) fn prepare_road(&mut self, gpu: &mut GpuApp) -> Result<Object3D, String> {
+    pub(super) fn prepare_road(
+        &mut self,
+        gpu: &mut GpuApp,
+        avatar: &avatar::Programs,
+    ) -> Result<Object3D, String> {
         // Identical indices guarantee no covered pixels, even if a shader
         // displaces its vertices. Match the layouts and handedness of the
         // actual water, lit foliage, rocks, fire, foam and spray geometry.
@@ -37,6 +41,9 @@ impl Environment {
             .scale
             .z = -1.;
         for (material, geometry, cast, receive) in [
+            // A new pedestrian can introduce Vesper accessories mid-drive.
+            // They use the same three UV sets and vertex colours as trees.
+            (&avatar.accessory(), &tree, true, true),
             (&traffic::glazing(&self.traffic), &surface, false, true),
             (&self.water.material, &sheet, false, false),
             (&self.wood.tree, &tree, true, true),

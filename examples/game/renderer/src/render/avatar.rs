@@ -33,6 +33,18 @@ pub(super) struct Programs {
 }
 
 impl Programs {
+    /// The untextured, double-sided parts in the Vesper wardrobe,
+    /// including cuffs, carried items and the skin visible in open shoes.
+    pub(super) fn accessory(&self) -> Arc<super::Material> {
+        use distributed_game_three::three_rs_wasm::material::MeshStandardMaterial;
+        let mut material = MeshStandardMaterial::default();
+        material.properties.vertex_colors = true;
+        material.properties.side = super::Side::Double;
+        material.properties.vertex_program = Some(Arc::clone(&self.color));
+        material.properties.shadow_program.clone_from(&self.shadow);
+        Arc::new(super::Material::Standard(material))
+    }
+
     pub async fn new(gpu: &super::GpuApp, habitats: bool) -> Result<Self, String> {
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
