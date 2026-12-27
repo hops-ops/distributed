@@ -88,11 +88,14 @@ export async function startBrowserPit() {
 // routeWebSocket also wraps unrelated observers. A fast handoff can close one
 // before the relay opens it, then the relay delivers into a closed socket.
 // Keep native sockets and intercept only the chosen room's incoming events.
-function holdRoomMessages({ zone, ms, nextOnly, onDemand }) {
+function holdRoomMessages({ zone, ms, nextOnly, onDemand, playerOnly }) {
 	window.WebSocket = new Proxy(window.WebSocket, {
 		construct(NativeSocket, args, newTarget) {
 			const socket = Reflect.construct(NativeSocket, args, newTarget);
 			if (new URL(socket.url).pathname !== `/zones/${zone}`) return socket;
+			// A watcher can reach the doorway before the driver. Delay only
+			// the authority when measuring the handoff input queue.
+			if (playerOnly && window.mobpit?.client.authority?.zoneId !== zone) return socket;
 			if (nextOnly) window.WebSocket = NativeSocket;
 
 			let armed = !onDemand;
@@ -125,8 +128,8 @@ function holdRoomMessages({ zone, ms, nextOnly, onDemand }) {
 	});
 }
 
-export async function delayRoomAdmission(page, zone, ms, { nextOnly = false, onDemand = false } = {}) {
-	const options = { zone, ms, nextOnly, onDemand };
+export async function delayRoomAdmission(page, zone, ms, { nextOnly = false, onDemand = false, playerOnly = false } = {}) {
+	const options = { zone, ms, nextOnly, onDemand, playerOnly };
 	if (nextOnly) await page.evaluate(holdRoomMessages, options);
 	else await page.addInitScript(holdRoomMessages, options);
 }

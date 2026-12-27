@@ -1,7 +1,10 @@
 /** Opt-in live game benchmark. Use one browser tab and one authority at a time. */
 import assert from 'node:assert/strict';
 import { market, walk } from './helpers/coppercross.mjs';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+
+const admissionDelay = Number(process.env.MOBPIT_DRIVE_DELAY_MS ?? 0);
+assert.ok(Number.isSafeInteger(admissionDelay) && admissionDelay >= 0, 'invalid drive delay');
 
 const routes = {
 	drive: [market, { world: 'habitats', season: 'summer', weather: 'clear', hour: '17.28', toward: 'north' }],
@@ -29,6 +32,9 @@ async function prepareDrive(page) {
 		const { client, renderer } = window.mobpit;
 		return (client.predictor.authoritative()?.drive & 255) === 121 && renderer.streetPose()[16] === 1;
 	});
+	if (admissionDelay) {
+		await delayRoomAdmission(page, 'pit.20.-59', admissionDelay, { nextOnly: true, playerOnly: true });
+	}
 	await page.exposeFunction('driveCourse', async () => {
 		for (const key of ['KeyW', 'Space', 'KeyS', 'Space']) {
 			await page.keyboard.down(key);
@@ -103,8 +109,8 @@ async function measure(name) {
 	});
 	const handoffs = [];
 	if (drive) {
-		window.mobpit.client.on('handoffMetrics', ({ to, outcome, durationMs, replayedInputs }) =>
-			handoffs.push({ to, outcome, ms: Math.round(durationMs), replayedInputs }));
+		window.mobpit.client.on('handoffMetrics', ({ to, outcome, durationMs, welcomeMs, replayedInputs }) =>
+			handoffs.push({ to, outcome, ms: Math.round(durationMs), welcomeMs: Math.round(welcomeMs), replayedInputs }));
 		await window.driveCourse();
 	}
 	const deadline = performance.now() + 90_000;
@@ -197,6 +203,13 @@ try {
 			assert.deepEqual(scene.handoffs.map(h => [h.to, h.outcome]),
 				[-59, -58, -57, -58, -59, -60].map(y => ['pit.20.' + y, 'complete']));
 			assert.ok(timings.length > 1 && scene.ride.frames > 0);
+			if (admissionDelay) {
+				const first = scene.handoffs[0];
+				assert.ok(first.welcomeMs >= admissionDelay - 2, 'the actual player admission was not delayed');
+				const { PIT_RULES } = await import('../src/generated/mobpit/constants.ts');
+				assert.ok(first.replayedInputs <= PIT_RULES.inputCapacity);
+				if (admissionDelay >= 1000) assert.ok(first.replayedInputs > 0);
+			}
 		} else assert.equal(timings.length, 360);
 		assert.ok(scene.calls.beginRenderPass > 0 && scene.avatars > 0);
 		if (name === 'crowd') assert.ok(scene.avatars >= 9, 'expected the local player and eight animated peers');

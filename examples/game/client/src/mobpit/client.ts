@@ -447,6 +447,10 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		socket: options.socket,
 		pingIntervalMs: 500,
 		handoffRecovery: 'rejoin-source',
+		// The source relinquishes the vehicle when it signs the transfer.
+		// Give a busy destination the celld ticket lifetime to admit it.
+		// Explicit refusals still trigger recovery immediately.
+		handoffTimeoutMs: 30_000,
 		inputDtMs: 1000 / 30,
 		// Prediction: the generated scratch-buffer step, unless the caller
 		// supplies `predict` (the WebGPU renderer calls `pit_step` in-process).
