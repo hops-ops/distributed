@@ -30,7 +30,7 @@ fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
     let used=max(indoors(eye),indoors(hero));
     let on=evening();
     var light=mix(.62,1.45,used)*(1.-.6*on)*pow(falls(p,n,0),.62)*vec3(1.03,1.,.94)*outside;
-    if on>0. {light+=on*3.*pow(falls(p,n,500),.8)*vec3(1.,.70,.40);}
+    if on>0. {light+=on*pow(falls(p,n,500),.8)*LAMP;}
     return light;
 }
 // Takes the light of the sky back out of a surface that lies underground, and
@@ -45,6 +45,7 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     let n=transpose(mat3x3(u.view[0].xyz,u.view[1].xyz,u.view[2].xyz))*result.normal;
     let house=indoors(s.position+.12*n);
     let deep=max(cave,.30*wooded(s.position));
+    result.emissive+=(1.-house)*fragment_diffuse.rgb*lamplight(s.position);
     if max(deep,house)<=0. {return result;}
     var sky=u.ambient.xyz; var room=sky;
     for(var i=0u;i<light_count();i++) {

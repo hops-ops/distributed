@@ -29,8 +29,9 @@ struct Climate {
     // of its floor, and how steep its ceiling is.
     house: array<vec4<f32>,2>,
     // How much light there is at places in it and where it comes from: that of the
-    // day, then that of its lamps (masonry::Daylight).
-    light: array<vec4<f32>,1000>,
+    // day, then that of its lamps, then how much of that falls out on 24×24 places
+    // of the ground, four in each (masonry::Daylight).
+    light: array<vec4<f32>,1144>,
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
@@ -68,6 +69,25 @@ fn underground(p:vec3<f32>)->f32 {
 
 // How far the lamps in the houses are turned on.
 fn evening()->f32 {return 1.-smoothstep(.20,.60,climate.sun.w);}
+const LAMP=3.*vec3(1.,.70,.40);
+fn glow(cell:vec2<i32>)->f32 {
+    let i=cell.x+24*cell.y;
+    return climate.light[1000+i/4][i%4];
+}
+// What a white face outside throws back of their light that falls out through
+// windows, doors and holes, within four metres of the walls.
+fn lamplight(p:vec3<f32>)->vec3<f32> {
+    let ground=climate.house[0];
+    let size=vec2(ground.z,ground.y)-ground.xw;
+    let wide=abs(size);
+    let on=evening()*(1.-smoothstep(1.5,3.5,p.y-climate.house[1].z));
+    if on<=0. || wide.x<=0. {return vec3(0.);}
+    let q=((p.xz-ground.xw)*sign(size)+4.)/(wide+8.)*24.-.5;
+    if any(q<=vec2(0.)) || any(q>=vec2(23.)) {return vec3(0.);}
+    let i=vec2<i32>(q); let f=q-floor(q);
+    let much=mix(mix(glow(i),glow(i+vec2(1,0)),f.x),mix(glow(i+vec2(0,1)),glow(i+vec2(1)),f.x),f.y);
+    return on*much*LAMP*.31830989;
+}
 // How far a place lies in a house, between its walls and under what is left of
 // its roof (masonry::Hall).
 fn indoors(p:vec3<f32>)->f32 {

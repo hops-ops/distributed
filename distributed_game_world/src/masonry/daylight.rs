@@ -7,6 +7,11 @@ use super::{material::LIT, turned, Hall, Material, Piece, Plan, V3};
 pub const PLACES: [usize; 3] = [10, 10, 5];
 pub const ALL: usize = PLACES[0] * PLACES[1] * PLACES[2];
 
+/// At how many places along x and y the light that falls out of a hall is known,
+/// and how far around it (m).
+pub const GLOW: usize = 24;
+const AROUND: f32 = 4.;
+
 /// Edge of a cell of what keeps light out (m), and how thick a wall and all
 /// that hangs on it may be.
 const CELL: f32 = 0.125;
@@ -29,6 +34,9 @@ pub struct Daylight {
     /// under the open sky, and the mean of where it comes from, for [`falls`]. The
     /// first ones lie along x. After those of the day follow those of the lamps.
     pub light: Vec<[f32; 4]>,
+    /// How much light of the lamps falls out through the openings, at places on
+    /// the ground, the first ones along x.
+    pub glow: Vec<f32>,
 }
 
 /// Where light gets in: its middle, which way is out, and how large it is.
@@ -210,17 +218,20 @@ impl Daylight {
         let ways: Vec<V3> = around(32).collect();
         let size: V3 = std::array::from_fn(|k| hi[k] - lo[k]);
         let far = size.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let closest = |p: V3| {
+            let of: [usize; 3] = std::array::from_fn(|k| {
+                let at = (p[k] - lo[k]) / size[k] * PLACES[k] as f32;
+                (at as usize).min(PLACES[k] - 1)
+            });
+            of[0] + PLACES[0] * (of[1] + PLACES[1] * of[2])
+        };
         let mut meets = Vec::with_capacity(ALL * ways.len());
         for place in &places {
             for ray in &ways {
                 let way = ray.map(|v| v * far);
                 let (left, gone) = dark.follow(*place, way);
-                let of: [usize; 3] = std::array::from_fn(|k| {
-                    let at = (place[k] + way[k] * gone - lo[k]) / size[k];
-                    ((at * PLACES[k] as f32) as usize).min(PLACES[k] - 1)
-                });
-                let there = of[0] + PLACES[0] * (of[1] + PLACES[1] * of[2]);
-                meets.push((left == 0.).then_some(there));
+                let there = std::array::from_fn(|k| place[k] + way[k] * gone);
+                meets.push((left == 0.).then(|| closest(there)));
             }
         }
         // Few rays leave streaks, which go away with some light of the places beside.
@@ -260,7 +271,27 @@ impl Daylight {
                 mean
             }));
         }
+        // What gets out spreads from there as from a lit pane.
+        let panes: Vec<(V3, V3, f32)> = openings
+            .iter()
+            .map(|&(at, out, open)| {
+                let there = &light[ALL + closest(at)];
+                (at, out, open * falls(there, out.map(|v| -v)))
+            })
+            .collect();
+        let glow = (0..GLOW * GLOW).map(|i| {
+            let of = [i % GLOW, i / GLOW].map(|v| (v as f32 + 0.5) / GLOW as f32);
+            let [x, y] = [0, 1].map(|k| lo[k] - AROUND + (size[k] + 2. * AROUND) * of[k]);
+            let falls = |(at, out, much): &(V3, V3, f32)| {
+                let way = [x - at[0], y - at[1], lo[2] - at[2]];
+                let far = way.iter().map(|v| v * v).sum::<f32>();
+                let facing: f32 = (0..3).map(|k| way[k] * out[k]).sum();
+                much * facing.max(0.) / far.sqrt() / (std::f32::consts::PI * (far + 0.2))
+            };
+            panes.iter().map(falls).sum()
+        });
         Self {
+            glow: glow.collect(),
             openings,
             lamps,
             light,
@@ -384,7 +415,11 @@ mod tests {
             true
         });
         assert!(evening(&lamp) > 0.);
-        assert_eq!(evening(&within(|_| false)), 0.);
+        let dark = within(|_| false);
+        assert_eq!(evening(&dark), 0.);
+        // Its windows are bright on the ground around it.
+        assert!(lamp.glow.iter().any(|&v| v > 0.01));
+        assert!(dark.glow.iter().all(|&v| v == 0.));
     }
 
     #[test]
