@@ -321,11 +321,11 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let n=normalize((vec4(normal,0.)*u.view).xyz);
     let ray=reflect(eye,n);
     let facing=clamp(-dot(eye,n),0.,1.);
-    if town>0. && metal<=.9 {return sheen(facing,2.4)*across(ray);}
+    if town>0. && metal<=.9 {return sheen(facing,2.4)*across(ray,0.);}
     let least=mix(vec3(.04),tint,step(.9,metal));
     let much=least+(1.-least)*pow(1.-facing,5.);
     var around=overhead(ray);
-    if town>0. {around=across(ray)+gleam(s.position,ray,.3);}
+    if town>0. {around=across(ray,1.)+gleam(s.position,ray,.3);}
     let inside=indoors(s.position);
     if inside<=0. {return much*around;}
     // White walls, and a ceiling that is bright over a lamp.

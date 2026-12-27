@@ -1,3 +1,35 @@
+// Through a pane one looks across the cabin, over its seats, and out again where
+// there is glass on the other side.
+fn cabin(p:vec3<f32>,way:vec3<f32>,truck:bool)->vec3<f32> {
+    let day=.06+.94*climate.sun.w;
+    let lift=select(0.,.63,truck);
+    let low=vec3(select(-1.45,1.25,truck),.35+lift,-.72);
+    let high=vec3(select(.95,2.72,truck),1.42+lift,.72);
+    let d=select(way,vec3(1.e-4),abs(way)<vec3(1.e-4));
+    let ends=(select(low,high,d>vec3(0.))-p)/d;
+    let far=max(min(ends.x,min(ends.y,ends.z)),0.);
+    let hit=p+d*far;
+    // Lining, darker toward the floor.
+    var seen=vec3(.115,.108,.100)*day*(.20+.80*smoothstep(.45,1.25,hit.y-lift));
+    let pane=smoothstep(.89,.92,hit.y-lift)*(1.-smoothstep(1.34,1.37,hit.y-lift));
+    seen=mix(seen,.62*across(d,0.),pane);
+    for(var i=0;i<2;i++) {
+        // Backs and head rests of this row.
+        let at=select(-.16-.86*f32(i),1.52,truck);
+        for(var k=-1;k<=1;k++) {
+            let mid=vec3(at,lift+select(1.16,.76,k==0),.36*f32(k));
+            let half=select(vec3(.045,.085,.12),vec3(.08,.27,.60),k==0);
+            let a=(mid-half-p)/d; let b=(mid+half-p)/d;
+            let enter=min(a,b); let leave=max(a,b);
+            let first=max(enter.x,max(enter.y,enter.z));
+            let last=min(leave.x,min(leave.y,leave.z));
+            if last<=0. {continue;}
+            let high=p.y+d.y*max(first,0.)-lift;
+            seen=mix(seen,vec3(.062,.056,.050)*day*(.30+.70*smoothstep(.6,1.25,high)),smoothstep(0.,.02,last-first));
+        }
+    }
+    return seen;
+}
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
     let reeds=(s.local_position.x+s.local_position.z)/.016;
@@ -12,7 +44,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             // Brass that hands polish.
             let v=normalize(-s.view_position);
             let ray=normalize((transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz);
-            m.emissive=s.color.rgb*(.55*across(ray)+.30*evening()*vec3(.9,.6,.32));
+            m.emissive=s.color.rgb*(.55*across(ray,0.)+.30*evening()*vec3(.9,.6,.32));
             m.roughness=.34;
         }
         if finish==7u && fixture_angle(s.uv)==0. {
@@ -28,7 +60,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let bent=(fract(reeds)-.5)*near;
             let room=smoothstep(.30,.72,grains(vec3((p.x+p.z)*.8+.34*bent,p.y*.45,4.7),.31).x);
             let lamp=(.30+1.25*room)*(.45+.55*smoothstep(.7,2.0,p.y))*(1.-.45*near*smoothstep(.36,.5,abs(bent)));
-            m.emissive=across(normalize(ray+vec3(.5*bent,0.,.5*bent)))*sheen(facing,2.4);
+            m.emissive=across(normalize(ray+vec3(.5*bent,0.,.5*bent)),0.)*sheen(facing,2.4);
             m.emissive+=(vec3(.115,.100,.078)*sky+evening()*vec3(.86,.56,.30))*lamp;
             m.roughness=.10;
         }
@@ -59,61 +91,44 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.normal=normalize((u.view*u.model*vec4(n,0.)).xyz);
         }
     }
-    let glare=pow(1.-abs(clamp(dot(m.normal,view),-1.,1.)),3.);
+    // Doors and wings lean out as far as a line under the windows.
+    let turned=transpose(u.view*u.model);
+    var side=(turned*vec4(m.normal,0.)).xyz;
+    if finish==1 && enclosed && !truck && panel.y<.85 && abs(side.y)<.6 {
+        side.y+=.75*(panel.y-.58)+3.4*max(panel.y-.70,0.);
+        m.normal=normalize((u.view*u.model*vec4(side,0.)).xyz);
+    }
+    let facing=abs(dot(m.normal,view));
+    let glare=pow(1.-min(facing,1.),3.);
     let ray=normalize((transpose(u.view)*vec4(reflect(-view,m.normal),0.)).xyz);
     let daylight=clamp(climate.sun.w,.0,1.);
-    let air=mix(climate.haze.rgb,vec3(.48,.63,.82),.56);
     let wet=clamp(climate.haze.w,.0,1.);
     let bright=pow(clamp(dot(ray,climate.sun.xyz),.0,1.),63.);
-    let horizon=smoothstep(-.13,.33,ray.y);
-    // A broken line of eaves between the top of the shopfronts and sky.
-    let azimuth=atan2(ray.z,ray.x);
-    let facade=floor(azimuth*3.2);
-    let cornice=.23+.355*fract(sin(facade*37.31)*568.213);
-    let roof=smoothstep(cornice-.034,cornice+.026,ray.y);
-    let glass=fract(vec2(18.*azimuth,ray.y*11.));
-    let lights=step(.25,glass.x)*step(.3,glass.y)*step(.0,ray.y)*(1.-roof);
-    let glow=mix(vec3(.25,.14,.076),vec3(.044,.068,.094),daylight)*lights;
-    let wall=mix(vec3(.043,.046,.045),vec3(.155,.13,.109),horizon);
-    let environment=mix(wall,air,roof)*(.19+.81*daylight)+glow;
+    // The houses, the sky and the lamps, and the road in the shade of the car.
+    let environment=across(ray,1.)*mix(.35,1.,smoothstep(-.30,.02,ray.y))+gleam(s.position,ray,.04);
     let sun=climate.solar.rgb*bright*daylight;
     m.roughness=.73-.16*wet;
     m.metalness=.04;
     m.emissive=.022*s.color.rgb;
     if finish==1 {
-        m.roughness=.34-.09*wet;
-        m.metalness=.27;
-        m.emissive+=environment*(.082+.37*glare)+sun*.23+s.color.rgb*.044;
+        // Colour under a clear coat, dull where dirt lies on it.
+        let dirt=grime(s.local_position,enclosed);
+        m.roughness=mix(.20,.80,dirt);
+        m.metalness=0.;
+        m.emissive=environment*sheen(facing,2.8)*(1.-dirt);
     } else if finish==2 {
         m.roughness=.265;
         m.metalness=.72;
-        m.emissive+=environment*(.3+.26*glare)+sun*.43;
+        m.emissive+=environment*(.55+.40*glare)+sun*.43;
     } else if finish==3 {
         m.roughness=.14;
         m.metalness=.47;
         let h=select((panel.y-.889)/.501,(panel.y-1.284)/.788,truck);
         let seal=smoothstep(-.011,.035,h)*smoothstep(.006,.062,1.-h);
         let shade=1.-.58*smoothstep(.69,.96,h);
-        let bend=abs(panel.z)*abs(panel.z);
-        let sky=vec3(.235,.335,.388)*(.035+.965*daylight);
-        // Dark laminated glass, reflected roofline, upper sun strip and
-        // the faint outlines of the headrests behind the front windscreen.
-        let band=smoothstep(.14,.86,h+.24*bend+.075*ray.x);
-        let reflection=mix(environment*.36,sky*(.28+.72*band),roof);
-        let forward=select(.985-.711*h,2.808-.254*h,truck);
-        let screen=smoothstep(-.16,-.025,panel.x-forward);
-        let eye=(transpose(u.model)*vec4(u.camera.xyz-s.position,0.)).xyz;
-        let seat=select(-.135,1.555,truck);
-        let through=panel-eye*clamp((panel.x-seat)/max(eye.x,.05),0.,1.);
-        let rel=vec2(abs(through.z)-.37,through.y-select(1.158,1.786,truck));
-        let head=length(max(abs(rel)-vec2(.074,.064),vec2(0.)));
-        let back=length(max(abs(rel+vec2(0.,.325))-vec2(.119,.138),vec2(0.)));
-        let chin=length((rel-vec2(.007,.027))*vec2(1.,.83));
-        let driver=(1.-smoothstep(.092,.149,chin))*step(through.z,0.)*u.custom[2].y;
-        let seat_back=1.-smoothstep(.035,.105,back);
-        let chair=max(max(1.-smoothstep(.036,.074,head),seat_back),driver)*screen*select(1.,0.,u.custom[11].x>.5);
-        let tint=vec3(.015,.036,.044)*(.095+.905*daylight)*(1.-.80*chair);
-        m.emissive=(tint+reflection*(.39+.48*glare-.16*chair)+sun*.37)*shade*seal;
+        let way=normalize((transpose(u.model)*vec4(s.position-u.camera.xyz,0.)).xyz);
+        let inside=cabin(panel,way,truck)*select(1.,.3,u.custom[11].x>.5);
+        m.emissive=(inside*shade+environment*sheen(facing,1.9)+sun*.37)*seal;
         // Rear demister filaments fade before they become subpixel noise.
         if !truck && panel.x<-.91 && abs(panel.z)<.566 {
             let wire=1.-smoothstep(.022,.076,abs(fract(10.*h)-.5));
@@ -206,5 +221,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         }
         if finish==1 {m.roughness+=.33*wear;}
     }
+    m.emissive*=1.-snow;
+    m.roughness=mix(m.roughness,.85,snow);
     return without_sky(s,m,.48);
 }
