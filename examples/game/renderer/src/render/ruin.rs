@@ -11,9 +11,7 @@ use distributed_game_three::{
 use distributed_game_world::masonry::{
     center,
     daylight::{Daylight, ALL},
-    moved, wire, Breaks, Building, Cells, Frame, Hall, Loose,
-    Material::Glass,
-    Piece, Plan, V3,
+    moved, wire, Breaks, Building, Cells, Frame, Hall, Loose, Piece, Plan, V3,
 };
 use std::collections::BTreeSet;
 
@@ -761,7 +759,7 @@ impl Ruin {
                 let batch = &mut self.batches[slot / BATCH];
                 batch.stones[slot % BATCH] = Some(told.id);
                 batch.stale = true;
-                let glass = |p: &Piece| p.seat(plan).material == Glass;
+                let glass = |p: &Piece| p.seat(plan).is_clear();
                 let (panes, solid): (Vec<_>, Vec<_>) = lies.pieces.iter().partition(|p| glass(p));
                 let stone = Stone {
                     told: told.pieces.clone(),

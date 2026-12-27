@@ -90,8 +90,11 @@ pub const LATHED: u8 = 3;
 /// Added to the paint of something round that is hollow and open at its top, like
 /// a cup.
 pub const VESSEL: u8 = 128;
-/// Of iron and of tin: brushed steel, chrome, brass, copper, and the dial of a
-/// clock. From the last one on they are lacquered, with a label.
+/// Of iron and of tin: black and white enamel, brushed steel, chrome, brass,
+/// copper, and the dial of a clock. From the last one on they are lacquered, with
+/// a label.
+pub const CLEAN: u8 = 1;
+pub const ENAMEL: u8 = 2;
 pub const STEEL: u8 = 3;
 pub const CHROME: u8 = 4;
 pub const BRASS: u8 = 5;

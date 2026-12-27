@@ -15,6 +15,7 @@ mod porch;
 mod rooms;
 mod things;
 mod yard;
+use super::material::{CLEAN, ENAMEL};
 use carpentry::{Opening, Wall};
 use cladding::{around, sheets, Lap, Sheet};
 pub use yard::{COVERS, HEDGES};
@@ -34,9 +35,6 @@ const BLUE: u8 = 3;
 const FLOOR: u8 = 4;
 const STAIN: u8 = 5;
 const SAGE: u8 = 2;
-/// On iron: no rust, or white enamel.
-const CLEAN: u8 = 1;
-const ENAMEL: u8 = 2;
 /// On wool that is woven: red, cream and blue.
 const WOVEN: [u8; 3] = [1, 2, 3];
 
@@ -260,6 +258,7 @@ pub fn house(key: u32, on: Frame) -> Plan {
     rooms::island(&mut plan, right);
     things::kitchen(&mut plan, &walls, inner, &openings[1][0]);
     things::living(&mut plan, &walls, inner);
+    things::work(&mut plan, front);
     things::books(&mut plan, key, inner);
     things::entrance(&mut plan, front, &openings[0][1]);
     plan

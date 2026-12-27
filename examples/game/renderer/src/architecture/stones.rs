@@ -117,10 +117,7 @@ pub(crate) fn part_of(plan: &Plan, seat: &Seat) -> Place {
     }
     let [lo, hi] = plan.box_of(seat);
     let [x, y, z] = [0, 1, 2].map(|k| (0.5 * (lo[k] + hi[k]) / BAY).floor() as i32);
-    let first = match seat.material {
-        Material::Glass => CLEAR,
-        _ => DRESSED,
-    };
+    let first = if seat.is_clear() { CLEAR } else { DRESSED };
     (first, x, y, z)
 }
 

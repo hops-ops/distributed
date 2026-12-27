@@ -66,6 +66,7 @@ const RUNNER: u8 = 24;
 const STREET: u8 = BAYS | super::PAVEMENT;
 const STONE: Color = [0.77, 0.65, 0.49];
 const INK: Color = [0.053, 0.068, 0.072];
+#[cfg(target_arch = "wasm32")]
 const OAK: Color = [0.52, 0.279, 0.123];
 const COPPER: Color = [0.087, 0.307, 0.27];
 const LAMP: Color = [1., 0.53, 0.16];

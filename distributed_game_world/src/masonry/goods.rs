@@ -3,7 +3,7 @@
 //! the lattice's y, is where one looks at it from.
 use super::{
     about,
-    material::{BRASS, DIAL, LIT, STEEL, VESSEL},
+    material::{BRASS, CHROME, CLEAN, DIAL, ENAMEL, LACQUER, LIT, STEEL, VESSEL},
     Form, Frame, Material, Plan, Seat,
 };
 use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
@@ -34,6 +34,8 @@ pub const NEWS: u8 = 2;
 /// What is drawn on them hangs behind glass, or is of chalk.
 pub const PRINT: u8 = 3;
 pub const CHALK: u8 = 4;
+/// A slip of paper that sticks to something.
+pub const NOTE: u8 = 5;
 /// From here on a carton in one of five colours.
 pub const CARTON: u8 = 8;
 /// Of food. Bread has none.
@@ -58,6 +60,7 @@ pub const KILIM: u8 = 9;
 pub const LINEN: u8 = 10;
 pub const SACK: u8 = 11;
 pub const QUILT: u8 = 12;
+pub const CANVAS: u8 = 13;
 
 type Profile = &'static [[f32; 2]];
 
@@ -701,8 +704,8 @@ pub fn sack(plan: &mut Plan, spot: Spot, [wide, high]: [i16; 2]) {
 /// Scales of a shop: two pans of brass over an iron body, and weights.
 pub fn scales(plan: &mut Plan, spot: Spot) {
     let mut on = Thing::new(plan, spot);
-    on.block([-190, -70, 0], [380, 140, 34], Iron, 1);
-    on.block([-150, -34, 34], [300, 68, 62], Iron, 1);
+    on.block([-190, -70, 0], [380, 140, 34], Iron, CLEAN);
+    on.block([-150, -34, 34], [300, 68, 62], Iron, CLEAN);
     let pan: Profile = &[[0., 0.30], [0.2, 0.36], [0.6, 0.86], [1., 1.]];
     for x in [-135, 135] {
         on.block([x - 11, -11, 96], [22, 22, 40], Iron, BRASS);
@@ -730,7 +733,11 @@ pub fn till(plan: &mut Plan, spot: Spot) {
     on.block([-24, 200, 40], [48, 16, 24], Iron, BRASS);
     on.block([-200, -185, 105], [400, 200, 270], Iron, BRASS);
     on.block([-175, -160, 375], [350, 120, 26], Iron, BRASS);
-    on.block([-160, -145, 401], [320, 80, 105], Iron, 1);
+    // Behind glass at its top stands what was paid last.
+    on.block([-150, -140, 401], [300, 60, 78], Iron, CLEAN);
+    for x in [-92, -22, 48] {
+        on.block([x, -146, 412], [44, 6, 54], Iron, ENAMEL);
+    }
     // Steps, on which the keys stand.
     for row in 0..3 {
         let (y, high) = (15 + 55 * row, 190 - 55 * row);
@@ -738,7 +745,7 @@ pub fn till(plan: &mut Plan, spot: Spot) {
         for i in 0..6 {
             let mut key = on.leaning(0., [y + 28, 105 + high], 0.);
             let x = -150 + 60 * i;
-            let seat = key.block([x - 15, -15, 0], [30, 30, 16], Ceramic, CREAM);
+            let seat = key.block([x - 15, -15, 0], [30, 30, 16], Iron, ENAMEL);
             seat.form = Form::Round {
                 profile: &[[0., 0.5], [0.4, 0.5], [0.5, 1.], [1., 0.9]],
                 flutes: 0,
@@ -806,7 +813,7 @@ pub fn round_table(plan: &mut Plan, spot: Spot, [wide, tall]: [i16; 2]) {
         [0.94, 0.13],
         [1., 0.4],
     ];
-    on.round(foot, wide * 3 / 5, [0, tall - 30], Iron, 1);
+    on.round(foot, wide * 3 / 5, [0, tall - 30], Iron, CLEAN);
     on.round(
         &[[0., 0.98], [0.3, 1.], [1., 1.]],
         wide,
@@ -814,6 +821,18 @@ pub fn round_table(plan: &mut Plan, spot: Spot, [wide, tall]: [i16; 2]) {
         Pine,
         5,
     );
+}
+
+/// Slips of paper on a door, around its spot.
+pub fn notes(plan: &mut Plan, spot: Spot) {
+    let mut on = Thing::new(plan, spot);
+    for ([x, z], [wide, high]) in [
+        ([-95, 0], [76, 76]),
+        ([20, -45], [105, 148]),
+        ([-70, -120], [62, 90]),
+    ] {
+        on.block([x, 0, z], [wide, 3, high], Paper, NOTE);
+    }
 }
 
 /// A clock on a wall, whose face is at its spot.
@@ -854,4 +873,65 @@ pub fn hung(plan: &mut Plan, spot: Spot, wide: i16, down: [i16; 2], deep: i16, p
     for (y, down) in [(-deep / 2 - THICK, down[0]), (deep / 2, down[1])] {
         on.block([-wide / 2, y, -down], [wide, THICK, down], Glasswool, paint);
     }
+}
+
+/// A step ladder of aluminium that stands open, with its treads before it.
+pub fn ladder(plan: &mut Plan, spot: Spot, tall: i16) {
+    const WIDE: i16 = 460;
+    const RAIL: i16 = 24;
+    const LEAN: f32 = 0.22;
+    // How far a leg is from the middle at some height.
+    let out = |z: i16| 45 + (f32::from(tall - z) * LEAN.tan()) as i16;
+    let long = (f32::from(tall) / LEAN.cos()) as i16;
+    let mut on = Thing::new(plan, spot);
+    for (turn, deep) in [(0., 62), (PI, 36)] {
+        let mut legs = on.leaning(turn, [out(0), 0], -LEAN);
+        for x in [-WIDE / 2, WIDE / 2 - RAIL] {
+            let at = [x, -deep / 2, deep / 9];
+            legs.block(at, [RAIL, deep, long - deep / 9], Iron, STEEL);
+        }
+    }
+    let mut on = Thing::new(plan, spot);
+    let (x, within) = (RAIL - WIDE / 2, WIDE - 2 * RAIL);
+    for z in (1..5).map(|i| i * tall / 5) {
+        on.block([x, out(z) - 45, z], [within, 90, 24], Iron, STEEL);
+    }
+    for z in [tall / 4, tall * 2 / 3] {
+        on.block([x, -out(z) - 10, z], [within, 20, 34], Iron, STEEL);
+    }
+    let cap = [WIDE + 20, 170, 34];
+    on.block([-WIDE / 2 - 10, -85, tall - 6], cap, Iron, STEEL);
+}
+
+/// A bucket of joint compound, and the knife for it across its rim.
+pub fn bucket(plan: &mut Plan, spot: Spot) {
+    const HIGH: i16 = 330;
+    let profile: Profile = &[[0., 0.86], [0.88, 0.97], [0.9, 1.], [1., 1.]];
+    let mut on = Thing::new(plan, spot);
+    on.round(profile, 290, [0, HIGH], Tin, VESSEL + LACQUER + 4);
+    let mut bail = on.leaning(0., [0, HIGH - 24], 1.8);
+    let mut bail = bail.leaning(FRAC_PI_2, [0, 0], 0.);
+    bow(&mut bail, [6, 306], (Tin, CHROME));
+    on.block([-150, -50, HIGH], [250, 100, 3], Tin, STEEL);
+    on.block([100, -11, HIGH], [120, 22, 16], Tin, CLEAN);
+}
+
+/// A drill that stands on its battery.
+pub fn drill(plan: &mut Plan, spot: Spot) {
+    let mut on = Thing::new(plan, spot);
+    on.block([-36, -50, 0], [72, 112, 48], Iron, CLEAN);
+    on.block([-17, -22, 48], [34, 44, 95], Iron, CLEAN);
+    let mut on = on.leaning(0., [-75, 170], FRAC_PI_2);
+    let barrel: Profile = &[[0., 0.8], [0.08, 1.], [0.75, 1.], [1., 0.75]];
+    let chuck: Profile = &[[0., 1.], [0.6, 1.], [1., 0.5]];
+    on.round(barrel, 58, [0, 150], Iron, LACQUER + 1);
+    on.round(chuck, 42, [150, 196], Iron, CLEAN);
+    on.round(&[[0., 1.], [1., 1.]], 8, [196, 270], Iron, STEEL);
+}
+
+/// A hammer that lies there.
+pub fn hammer(plan: &mut Plan, spot: Spot) {
+    let mut on = Thing::new(plan, spot);
+    on.block([-150, -14, 0], [290, 28, 20], Pine, CARVED);
+    on.block([140, -45, 0], [28, 115, 26], Tin, STEEL);
 }

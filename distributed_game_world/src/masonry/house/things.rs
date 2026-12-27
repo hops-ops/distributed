@@ -132,6 +132,23 @@ pub fn living(plan: &mut Plan, [front, _, back, _]: &[Wall; 4], inner: &Wall) {
     hung(plan, arm, 460, [330, 260], 190, PLAID);
 }
 
+/// In the corner that is not done somebody is at work, on a sheet that keeps the
+/// floor clean.
+pub fn work(plan: &mut Plan, front: &Wall) {
+    const DEEP_IN: i16 = DEEP - FACE - 1400;
+    const SHEET: i16 = 12;
+    let on = |a: i16, d: i16, turn: i16| front.spot([FACE + a, DEEP_IN + d, LEVEL + SHEET], turn);
+    let at = [FACE + 40, DEEP_IN, LEVEL];
+    let sheet = front.seat(at, [1230, 1360, SHEET], Material::Glasswool);
+    plan.seats.push(sheet.paint(CANVAS));
+    ladder(plan, on(560, 830, 160), 1500);
+    bucket(plan, on(1060, 420, 35));
+    drill(plan, on(1000, 130, 60));
+    carton(plan, on(790, 110, -20), [150, 95, 64], 1);
+    let studs = [FACE + 1300 + 50, DEEP - FACE - 1900, LEVEL + 2 * TWO];
+    hammer(plan, front.spot(studs, 84));
+}
+
 /// Books on the shelves, some of them aslant where one was taken out.
 pub fn books(plan: &mut Plan, key: u32, inner: &Wall) {
     let mut rolls = 0;
