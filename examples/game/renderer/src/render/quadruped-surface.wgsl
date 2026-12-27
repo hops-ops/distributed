@@ -2,7 +2,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
     let part=i32(round(s.uv.x));
     let info=u.custom[0];
-    let color=s.color.rgb;
+    let color=pigment;
     let v=normalize(-s.view_position);
     let dx=dpdx(s.view_position);
     let dy=dpdy(s.view_position);
@@ -25,7 +25,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let metal=part==9 || part==19;
     let coat=has_coat(part);
     let sheen=select(select(.80,.49,part==18),.35,metal);
-    m.roughness=select(sheen,.17,eye || part==5);
+    let hoof=info.x==5. && part>=14 && part<=17;
+    m.roughness=select(select(sheen,.42,hoof),.17,eye || part==5);
     m.metalness=select(0.,.72,metal);
     m.emissive=color*select(.017,.22,eye);
     if coat {
@@ -52,7 +53,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let energy=select(select(vec3(.06,.54,1.),vec3(1.,.29,.032),info.x==4.),vec3(.82,.92,.17),info.x==5.);
     let strength=max(info.w,u.custom[3].w*.66);
     if part==19 {m.emissive+=energy*(.41+strength);}
-    if part==9 && info.y>=2. {m.emissive+=vec3(.62,.31,.072)*(.45+.013*min(info.y,13.));}
+    if part==9 && info.y>=2. {m.emissive+=vec3(.62,.31,.072)*(.45+.013*min(floor(info.y),13.));}
     if part==8 || part==18 {m.emissive+=energy*(strength*.93);}
     m.emissive+=energy*edge*strength*.75;
     return m;

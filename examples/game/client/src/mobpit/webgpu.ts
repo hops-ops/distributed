@@ -43,6 +43,8 @@ import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { itemName, read, wearing, type Catalog } from './outfit.ts';
 import { rarity, readyFrame } from './encounter.ts';
 import { companionHud } from './companion.ts';
+import { FieldPad } from './field-pad.ts';
+import { petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
@@ -376,6 +378,7 @@ type Drawn = {
 	look?: number;
 	gear?: number;
 	pet?: number;
+	pet_coat?: number;
 	pet_status?: number;
 	pet_offset?: number;
 	pet_focus?: boolean;
@@ -483,7 +486,8 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 		avatar: player.look === undefined ? avatarIndex(player.name) : player.look & 1,
 		look: player.look,
 		gear: player.gear,
-		pet: player.pet || undefined,
+		pet: petKind(player.pet) || undefined,
+		pet_coat: petCoat(player.pet) || undefined,
 		pet_status: player.petStatus || undefined,
 		pet_offset: player.petOffset || undefined,
 		pet_level: player.pet ? player.level : undefined,
@@ -565,7 +569,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, D-pad up to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
+		hint: host ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · 7 cycle pets, 8 ability, 9 choose, 0 close camera, minus coat · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, D-pad up to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. Y boards or leaves a ride. LT + Y pulls someone out. With firearms holstered, D-pad left/right cycle pets, down uses the ability and L3 toggles the close camera. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
 		client,
 		...hudOptions
 	});
@@ -804,7 +808,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const ground = earthUpdates(report => pit.pures.loaded() && pit.pures.tellEarth(report));
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	let priorOrbit: Float64Array | undefined;
-	const companions = companionHud(panels.xpPanel, signal, () => paused() || !!living?.browsing());
+	const companions = companionHud(panels.xpPanel, signal,
+		(): boolean => paused() || arms.modal || !!living?.browsing(), () => client.authority?.connection.canSendInput() ?? false);
 	const arena = encounterHud({
 		stack: panels.top,
 		pit,
@@ -838,21 +843,22 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let riding = false;
 	const arms = fieldArms({
 		pit, canvas, signal, params, view: () => view, effect, sound: field?.sound ?? new HabitatSound(signal),
-		audio: field?.audio, paused: () => riding || paused() || !!living?.browsing(),
+		audio: field?.audio, paused: (): boolean => riding || paused() || !!living?.browsing() || companions.open(),
 		reduced: () => reduceMotion.matches
 	});
-	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing(), 'melee');
+	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing() || companions.open(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
 	let chargeQueued = false;
-	let padChargeHeld = false;
+	const fieldPad = new FieldPad();
+	window.addEventListener('blur', () => fieldPad.reset(), { signal });
 	let fireQueued = false;
 	let lastFireAt = 0;
 	window.addEventListener(
 		'keydown',
 		(event) => {
-			if (arms.active || paused() || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
+			if (arms.active || paused() || companions.open() || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
 				event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
 			if (event.code === 'KeyR') fireQueued = true;
@@ -912,10 +918,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		// Drivers send steering and pedal axes in chassis space. Rotating
 		// the camera to check a cross street must leave the tyres alone.
 		const move = body.drive ? sample : cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
-		const pad = activeGamepad();
-		const down = pad?.mapping === 'standard' && pad.buttons[12]?.pressed === true;
-		if (down && !padChargeHeld && document.hasFocus()) chargeQueued = true;
-		padChargeHeld = down;
 		let input: PitInput = {
 			mx: toAxis(move.x),
 			my: toAxis(move.y),
@@ -949,7 +951,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			pit.noteArrivalInput(client.sendInput(arms.step(input, body)));
 			return;
 		}
-		if (body.drive || sample.interact || travel?.interact || paused() || travel?.sowing || living?.browsing()) chargeQueued = fireQueued = false;
+		if (body.drive || sample.interact || travel?.interact || paused() || travel?.sowing || living?.browsing() || companions.open()) chargeQueued = fireQueued = false;
 		const ready = now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30;
 		if (chargeQueued && (travel?.interact || document.querySelector('.pit-rooms.chart-open'))) chargeQueued = false;
 		if (chargeQueued && ready) {
@@ -988,6 +990,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const names = new Map<string, string>();
 	const hits: { row: Drawn; drop: number }[] = [];
 	const drawFrame = (now: number): void => {
+		const pad = activeGamepad();
+		const blocked = arms.active || arms.modal || paused() || !!living?.browsing() || companions.open() ||
+			document.hidden || !document.hasFocus();
+		const action = fieldPad.read(pad, blocked);
+		if (action === 'blast') chargeQueued = true;
+		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
 		if (remounting) return;
 		if (!document.hidden) rideTimings.begin(performance.now(), client.predictor?.lastAck);
 		commandFrames.update(now, sendCommandFrame);
@@ -1095,7 +1103,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				}
 				if (mine) {
 					companions.show(player, view.view() === 'first');
-					field?.companion(player.pet, player.petStatus);
+					field?.companion(petKind(player.pet), player.petStatus);
 				}
 				names.set(row.k, `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
 			}

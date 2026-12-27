@@ -170,9 +170,7 @@ impl Animal {
             let hind = i >= 2;
             let side = if i % 2 == 0 { 1. } else { -1. };
             let joint = LEG + i;
-            let foot = PAW + i;
             let [hip, knee, hock, pad] = breed.leg(hind);
-            let hoof = breed.0 == GOAT;
             let z = side
                 * match breed.0 {
                     CAT => 0.086,
@@ -264,56 +262,10 @@ impl Animal {
                     ),
                 )
             });
-            let x = pad[0];
-            if hoof {
-                // Cloven hoof, two outward-splayed toes with a dark cleft.
-                for d in [-1., 1.] {
-                    self.angled(
-                        foot,
-                        [x + 0.011, 0.04, z + d * 0.022],
-                        [0.057, 0.04, 0.0215],
-                        [d * 0.087, -0.095],
-                        0x312b27,
-                    );
-                    if self.detail {
-                        self.angled(
-                            foot,
-                            [x + 0.043, 0.033, z + d * 0.024],
-                            [0.027, 0.025, 0.021],
-                            [d * 0.11, -0.17],
-                            0x4e4236,
-                        );
-                        self.oval(
-                            joint,
-                            [x - 0.044, 0.108, z + d * 0.018],
-                            [0.012, 0.017, 0.01],
-                            0x40352b,
-                        );
-                    }
-                }
+            if breed.0 == GOAT {
+                self.hoof(i, pad[0], z);
             } else {
-                let color = if breed.0 == CAT { 0xd8bfa0 } else { 0xb38556 };
-                self.oval(foot, [x, 0.042, z], [0.058, 0.042, 0.05], color);
-                for toe in -1..=1 {
-                    let d = toe as f32;
-                    let front = x + 0.041 - d.abs() * 0.009;
-                    self.angled(
-                        foot,
-                        [front, 0.028, z + d * 0.029],
-                        [0.037, 0.028, 0.023],
-                        [d * 0.14, 0.],
-                        color,
-                    );
-                    if self.detail && breed.0 == DOG {
-                        self.angled(
-                            foot,
-                            [front + 0.035, 0.014, z + d * 0.031],
-                            [0.013, 0.008, 0.006],
-                            [d * 0.14, -0.18],
-                            0x3d2e25,
-                        );
-                    }
-                }
+                self.paw(i, pad[0], z);
             }
         }
     }
@@ -348,7 +300,7 @@ impl Animal {
                 [-0.532, 0.706, 0.01, 0.005],
             ],
         };
-        self.sweep(TAIL, [52, 20], keys, 0.86, |t, u| {
+        let fur = |t: f32, u: f32| {
             let edge = (u * TAU).cos();
             let color = match breed.0 {
                 DOG => mix(rgb(0x372b29), rgb(0xe7b479), ease(-0.22, 0.38, edge)),
@@ -362,7 +314,37 @@ impl Animal {
                 tint(color, 0.87 + 0.13 * t),
                 1. + 0.034 * (u * 15. * TAU + 1.8 * t).sin(),
             )
-        });
+        };
+        self.sweep(TAIL, [52, 20], keys, 0.86, fur);
+        if !self.detail {
+            return;
+        }
+        // Longer guard hairs fan out on the dog's brush. Reuse the skin's
+        // longitudinal coordinate so the plume follows every tail joint.
+        let (count, span, height) = match breed.0 {
+            DOG => (736, 0.069, 0.016),
+            CAT => (570, 0.031, 0.005),
+            _ => (310, 0.11, 0.013),
+        };
+        for i in 0..count {
+            let k = i as f32;
+            let t = 0.065 + 0.809 * (k * 0.618034).fract();
+            let u = (k * 0.41421357).fract();
+            let len = span * (0.83 + 0.32 * (k * 0.791).cos());
+            let w = 0.007 + 0.004 * (k * 1.227).sin();
+            let fuzz = height * (0.75 + 0.34 * (k * 1.253).sin());
+            let base = tint(fur(t, u).0, 0.94 + 0.33 * (k * 1.7).sin());
+            let start = self.uv.len();
+            self.patch(TAIL, [2, 1], |v, d| {
+                let arc = u + w * (d - 0.5) * (1. - v * v) + 0.004 * v * (k * 2.34).cos();
+                let lift = -0.0015 + fuzz * (v + 0.19 * (PI * v).sin());
+                let p = sweep_point(keys, 0.86, t + len * v, arc, 1., lift);
+                (p, tint(base, 0.77 + v * 0.48))
+            });
+            for uv in self.uv[start..].as_chunks_mut::<2>().0 {
+                uv[1] = t + len * uv[1];
+            }
+        }
     }
 
     fn collar(&mut self, neck: &[[f32; 4]]) {

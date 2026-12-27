@@ -77,13 +77,17 @@ test('orbit and first-person charges cut the same road for both players', { time
 		await late.page.bringToFront();
 		await late.page.keyboard.press('KeyV');
 		await late.page.waitForFunction(() => window.mobpit.renderer.view() === 'first');
-		const source = await late.page.evaluate(() => {
+		const source = await late.page.evaluate(async () => {
 			const { renderer, pit } = window.mobpit;
 			renderer.look(0, 1.15 / 0.0025);
 			const { x, y } = pit.me().fields;
 			const pad = { id: 'test', index: 0, mapping: 'standard', connected: true,
-				axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === 12, value: +(i === 12) })) };
+				axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
 			Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true });
+			// Let the game see the neutral state first. Connecting a pad
+			// with a button held must never fire an impact charge.
+			await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+			pad.buttons[12] = { pressed: true, value: 1 };
 			return { x, y };
 		});
 		await late.page.waitForFunction(n => window.earth.shots.length && window.earth.report().length > n, report.length);
