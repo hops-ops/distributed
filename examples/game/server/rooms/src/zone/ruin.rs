@@ -1005,6 +1005,10 @@ impl Ruin {
         let mut parts = cluster.shed(false);
         parts.push(cluster);
         parts.retain(|c| !c.pieces.is_empty());
+        if let (true, Some(tumble)) = (parts.is_empty(), &mut self.tumble) {
+            // All of it is gravel.
+            tumble.remove(id);
+        }
         parts.sort_by(|a, b| b.mass(&self.plan).total_cmp(&a.mass(&self.plan)));
         let mass: f32 = parts.iter().map(|c| c.mass(&self.plan)).sum();
         let pushed = push.map(|v| (v / mass).clamp(-FASTEST, FASTEST));
@@ -1814,6 +1818,27 @@ mod tests {
             .map(|k| (chunk.moved().at[k] - at[k]).abs())
             .fold(0., f32::max);
         assert!(off < 1e-3, "and where it was: {off}");
+    }
+
+    /// Or other rubble would come to lie on what nobody sees.
+    #[test]
+    fn what_is_ground_to_gravel_leaves_the_physics() {
+        let mut ruin = ruin();
+        let six = Piece {
+            seat: 60,
+            cells: Cells::full(6),
+        };
+        let cluster = Cluster::of(&ruin.plan, vec![six], BTreeSet::new());
+        ruin.add(Rubble::new(&ruin.plan, cluster, [0.; 3], [0.; 3]));
+        ruin.advance(&flat(), &[]);
+        let bodies = |ruin: &Ruin| ruin.tumble.as_ref().expect("it falls").bodies.len();
+        assert_eq!(bodies(&ruin), 1);
+        for key in 0..40 {
+            if let Some((&id, stone)) = ruin.loose.iter().next() {
+                ruin.crack(id, stone.at, 400., key, [0.; 3]);
+            }
+        }
+        assert_eq!((ruin.loose.len(), bodies(&ruin)), (0, 0));
     }
 
     #[test]
