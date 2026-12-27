@@ -14,16 +14,16 @@ fn crag_noise(p:vec2<f32>,wrap:f32)->f32{
     return mix(mix(crag_cell(i,wrap),crag_cell(i+vec2(1.,0.),wrap),h.x),
         mix(crag_cell(i+vec2(0.,1.),wrap),crag_cell(i+vec2(1.),wrap),h.x),h.y);
 }
-// `p` is the place on the phase lattice, `rise` its height over the datum,
-// `n` the ground's normal and `away` the distance from the eye.
 // Snow that lies on the summits all year, over a slope `n`.
 fn summit_snow(p:vec2<f32>,rise:f32,up:f32)->f32{
     if rise<36. {return 0.;}
     let grain=.6*crag_noise(p,256.)+.4*crag_noise(p.yx,512.);
     return smoothstep(45.,53.,rise+9.*(grain-.5))*smoothstep(.70,.86,up+.14*(grain-.5));
 }
+// `p` is the place on the phase lattice, `rise` its height over the datum, `n`
+// the ground's normal, and `away` and `ray` lead there from the eye.
 // The caller brings stone.wgsl.
-fn vista(p:vec2<f32>,kind:vec2<f32>,rise:f32,n:vec3<f32>,away:f32,haze:vec3<f32>)->vec3<f32>{
+fn vista(p:vec2<f32>,kind:vec2<f32>,rise:f32,n:vec3<f32>,away:f32,ray:vec3<f32>)->vec3<f32>{
     let broad=crag_noise(p,64.);
     let grain=.6*crag_noise(p,256.)+.4*crag_noise(p.yx,512.);
     let bare=clamp(smoothstep(.93,.80,n.y+.10*(grain-.5))+smoothstep(20.,38.,rise+16.*(broad-.5)),0.,1.);
@@ -42,7 +42,7 @@ fn vista(p:vec2<f32>,kind:vec2<f32>,rise:f32,n:vec3<f32>,away:f32,haze:vec3<f32>
         +vec3(.24,.33,.52)*climate.optics.w*max(0.,dot(face,climate.moon.xyz)));
     // Mist lies on low ground. Bad weather closes in on all of it.
     let murk=clamp(climate.field.z*1.3+climate.air.z+climate.air.y*1.2+climate.heat.x,0.,1.);
-    let air=1.-exp(-away*mix(.0021,.022,murk));
+    let air=1.-exp(-away*mix(.0007,.022,murk));
     let low=1.-smoothstep(1.,17.,rise+3.*(broad-.5));
-    return mix(lit,haze,max(air,low));
+    return mix(mix(lit,hazy(ray),air),far_land(ray),low);
 }

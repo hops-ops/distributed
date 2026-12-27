@@ -197,12 +197,7 @@ pub(super) struct WaterRenderer {
 }
 
 impl WaterRenderer {
-    pub async fn new(
-        gpu: &mut GpuApp,
-        field: &GpuBuffer,
-        clouds: &GpuBuffer,
-        relief: &GpuBuffer,
-    ) -> Result<Self, String> {
+    pub async fn new(gpu: &mut GpuApp, field: &GpuBuffer, sky: &GpuBuffer) -> Result<Self, String> {
         let shore = ShoreAtlas::new();
         let shore_buffer = GpuBuffer::new(gpu.renderer(), &shore.bytes, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
@@ -213,11 +208,10 @@ impl WaterRenderer {
             GpuBuffer::zeroed(gpu.renderer(), CONTACT_BYTES as u64, BufferAccess::Read)
                 .map_err(|e| e.to_string())?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             include_str!("aurora.wgsl"),
-            clouds::PANORAMA,
-            environment::ranges(5),
+            panorama::shader(4),
             include_str!("water/sky.wgsl"),
             SHORE_SHADER,
             include_str!("water/optics.wgsl"),
@@ -233,14 +227,7 @@ impl WaterRenderer {
                 ShaderProgram::with_projection(
                     gpu.renderer(),
                     &shader,
-                    &[
-                        field,
-                        &shore_buffer,
-                        &wave_buffer,
-                        &impact_buffer,
-                        clouds,
-                        relief,
-                    ],
+                    &[field, &shore_buffer, &wave_buffer, &impact_buffer, sky],
                     &[],
                     include_str!("water/project.wgsl"),
                 )

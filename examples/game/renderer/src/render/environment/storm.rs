@@ -319,7 +319,7 @@ impl Tornado {
             plane.right.extend(0.).as_vec4().to_array(),
             plane.up.extend(0.).as_vec4().to_array(),
             s.sun.extend(s.sunlight).as_vec4().to_array(),
-            cycle.haze().0.extend(s.ambient).as_vec4().to_array(),
+            cycle.air().haze.extend(s.ambient).as_vec4().to_array(),
             flash.extend(stroke.charge).as_vec4().to_array(),
             [
                 s.daylight as f32,

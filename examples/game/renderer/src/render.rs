@@ -63,6 +63,8 @@ use crate::habitat::focus as close_plants;
 mod life;
 mod lightning;
 mod magma;
+mod mountains;
+mod panorama;
 mod props;
 mod rain;
 mod reef;

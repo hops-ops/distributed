@@ -46,7 +46,7 @@ fn painting(at:vec2<f32>,q:vec2<f32>,ray:vec3<f32>,pixel:vec2<f32>)->vec3<f32>{
         tone+=luma(viewport_read_color(at+hand+vec2(cos(a),sin(a))*pixel*6.))/6.;
     }
     let day=climate.sun.w;
-    let light=max(.03,luma(climate.haze.rgb)); // the horizon is bare paper
+    let light=max(.03,.82*luma(climate.haze.rgb)); // the lower sky is bare paper
     let dark=1.-tone/(tone+light);
     let fiber=veil_noise(q*vec2(150.,24.))*.5+veil_noise(q*vec2(24.,170.))*.5;
     let pooled=dark*4.+.8*(veil_noise(q*3.1+5.)-.5)+.5*(fiber-.5);

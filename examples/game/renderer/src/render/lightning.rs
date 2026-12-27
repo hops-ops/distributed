@@ -23,7 +23,7 @@ impl Lightning {
     pub async fn prepare(
         gpu: &GpuApp,
         climate: &GpuBuffer,
-        clouds: &GpuBuffer,
+        sky: &GpuBuffer,
     ) -> Result<Attach<Self>, String> {
         let segments = GpuBuffer::zeroed(
             gpu.renderer(),
@@ -36,16 +36,13 @@ impl Lightning {
         let source = format!(
             "{}\n{}\n{}",
             include_str!("climate.wgsl"),
-            clouds::PANORAMA,
+            panorama::shader(2),
             include_str!("lightning/channel.wgsl")
         );
-        let shader = ShaderProgram::new(
-            gpu.renderer(),
-            &source,
-            &[climate, &frame, clouds, &segments],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        let shader =
+            ShaderProgram::new(gpu.renderer(), &source, &[climate, &frame, sky, &segments])
+                .await
+                .map_err(|e| e.to_string())?;
         let mut mat = MeshBasicMaterial::default();
         let p = &mut mat.properties;
         p.transparent = true;
