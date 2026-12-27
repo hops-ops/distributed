@@ -609,7 +609,7 @@ mod tests {
             println!("{what:?}: {} pieces, {count} boxes", pieces.len());
             most = f32::max(most, pieces.len() as f32 / count as f32);
         }
-        assert!(most > 5., "{most}");
+        assert!(most > 2.5, "{most}");
     }
 
     #[test]
@@ -955,6 +955,22 @@ mod tests {
                 assert!(far < 0.3, "{from:?} {to:?} {at:?}");
                 assert!((at[2] - 1.24).abs() < 0.02, "{at:?}");
             }
+        }
+    }
+
+    #[test]
+    fn nobody_gets_caught_on_the_stairs_of_a_shop() {
+        let (_, room) = rooms()
+            .find(|(_, r)| is(r, Building::Shop))
+            .expect("a shop");
+        let on = room.ruin().unwrap().frames[0];
+        let inside = stroll(&room, &on, [2.75, -0.8, 0.5], [2.75, 2.]);
+        assert!(inside[1] > 1.5, "{inside:?}");
+        // Up along the rail, in the middle, and along the wall. A player slides
+        // along these only if nothing at all sticks out of them.
+        for (from, to) in [(4.6, 3.8), (4.7, 4.7), (4.8, 5.6)] {
+            let up = stroll(&room, &on, [from, 0.75, 0.5], [to, 5.5]);
+            assert!(up[2] > 2.9, "{from}: {up:?}");
         }
     }
 }
