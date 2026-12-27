@@ -1,6 +1,15 @@
 //! A contact samples the same stage and highest standable support as movement.
 //! A missing support stays dry even if the surrounding terrain is submerged.
-use distributed_game_world::water::interaction::{Impact, Walker, WalkerSample};
+use distributed_game_world::water::interaction::{Impact, Impacts, Walker, WalkerSample};
+
+/// Priority replacement can leave gaps in the ring. Keep shader accumulation
+/// order, using the same age interval as the CPU ripple evaluator.
+pub(super) fn live_impacts(impacts: &Impacts, time: f32) -> impl Iterator<Item = (f32, &Impact)> {
+    impacts.events().iter().filter_map(move |event| {
+        let age = time - event.born;
+        (event.strength > 0. && (0. ..3.2).contains(&age)).then_some((age, event))
+    })
+}
 
 /// Actor positions follow elapsed time. The wave and spray solvers integrate
 /// smaller, bounded steps. Crossing a room must not slow down a player's gait.
@@ -65,6 +74,24 @@ mod tests {
         pit_room, terrain, PitRoomContext, Platform, RoomTerrain, SkiffClearance, DEFAULT_SEED,
         TERRAIN_HOLE,
     };
+
+    #[test]
+    fn only_live_impacts_reach_the_surface_in_ring_order() {
+        let mut impacts = Impacts::default();
+        assert_eq!(live_impacts(&impacts, 0.).count(), 0);
+        for (born, strength) in [(3.2, 1.), (0., 1.), (4., 1.), (2., 0.), (1.2, 2.)] {
+            impacts.push(Impact {
+                born,
+                strength,
+                ..Impact::default()
+            });
+        }
+        let live: Vec<_> = live_impacts(&impacts, 3.2)
+            .map(|(age, e)| (age, e.strength))
+            .collect();
+        assert_eq!(live, [(0., 1.), (2., 2.)]);
+        assert_eq!(live_impacts(&impacts, 8.).count(), 0);
+    }
 
     #[test]
     fn a_slow_frame_preserves_water_cadence_and_starts_fresh_ripples() {

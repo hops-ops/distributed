@@ -219,7 +219,9 @@ impl Batch {
         loose: &BTreeMap<u32, Stone>,
     ) -> Result<(), String> {
         for (clear, node) in self.nodes.iter_mut().enumerate() {
-            drop_node(gpu, node)?;
+            if let Some(old) = node.take() {
+                gpu.dispose(old).map_err(|e| e.to_string())?;
+            }
             let mut skin = Skin::default();
             let mut joint = Vec::new();
             for (i, id) in self.stones.iter().enumerate() {
@@ -249,8 +251,8 @@ impl Batch {
 
 /// Some of what stands.
 struct Part {
-    place: stones::Place,
-    node: Option<Object3D>,
+    places: Vec<stones::Place>,
+    surface: Option<clip::Surface>,
     stale: bool,
 }
 
@@ -332,18 +334,14 @@ fn put(
     Ok(Some(node))
 }
 
-fn drop_node(gpu: &mut GpuApp, node: &mut Option<Object3D>) -> Result<(), String> {
-    match node.take() {
-        Some(node) => gpu.scene_mut().dispose(node).map_err(|e| e.to_string()),
-        None => Ok(()),
-    }
-}
-
 impl Ruin {
     pub fn new(plan: Plan) -> Self {
-        let part = |place| Part {
-            place,
-            node: None,
+        // Two lattice sections fit the repair budget of one frame. Keep
+        // their independent mortar masks but upload their faces together.
+        let places: Vec<_> = stones::parts(&plan).into_iter().collect();
+        let part = |places: &[stones::Place]| Part {
+            places: places.to_vec(),
+            surface: None,
             stale: true,
         };
         let standing = wire::unpack_damage(&plan, &[]);
@@ -368,7 +366,12 @@ impl Ruin {
                 .chain(lived)
                 .map(|b| b.map(|[x, y, _]| [x, y]))
                 .collect(),
-            parts: stones::parts(&plan).into_iter().map(part).collect(),
+            // Glass is drawn apart from the rest.
+            parts: places
+                .chunk_by(|a, b| (a.0 == CLEAR) == (b.0 == CLEAR))
+                .flat_map(|alike| alike.chunks(2))
+                .map(part)
+                .collect(),
             standing,
             beside: plan.neighbours(),
             dry: vec![1.; plan.halls.len()],
@@ -386,7 +389,13 @@ impl Ruin {
 
     /// Whether all that stands was drawn at least once.
     pub fn built(&self) -> bool {
-        self.parts.iter().all(|p| p.node.is_some() || !p.stale)
+        self.parts.iter().all(|p| p.surface.is_some() || !p.stale)
+    }
+
+    // Moving stones have joints and can leave the bounds of their original
+    // wall. Only standing sections have stable room-space strip bounds.
+    pub fn surfaces(&self) -> impl Iterator<Item = &clip::Surface> {
+        self.parts.iter().filter_map(|p| p.surface.as_ref())
     }
 
     /// Draw some of what stands anew where it changed, or where the `eye`, in the
@@ -399,32 +408,35 @@ impl Ruin {
         looks: &Looks,
         eye: Vector3,
     ) -> Result<(), String> {
-        let out = |[lo, hi]: &[[f32; 2]; 2]| {
-            let [x, z] = [(0, eye.x), (1, eye.z)].map(|(k, v)| {
-                let (lo, hi) = (f64::from(lo[k]), f64::from(hi[k]));
-                (lo - v).max(v - hi).max(0.)
+        let range = if self.far { FAR - BACK } else { FAR };
+        let planar = range * range - eye.y * eye.y;
+        let far = planar < 0.
+            || !self.ground.iter().any(|[lo, hi]| {
+                let [x, z] = [(0, eye.x), (1, eye.z)].map(|(k, v)| {
+                    let (lo, hi) = (f64::from(lo[k]), f64::from(hi[k]));
+                    (lo - v).max(v - hi).max(0.)
+                });
+                x * x + z * z <= planar
             });
-            x.hypot(z).hypot(eye.y)
-        };
-        let away = self.ground.iter().map(out).fold(f64::MAX, f64::min);
-        let far = away > if self.far { FAR - BACK } else { FAR };
         if far != self.far {
             self.far = far;
             // What is dressed looks the same from there.
-            for part in self.parts.iter_mut().filter(|p| p.place.0 < CLEAR) {
-                part.stale = true;
+            for part in &mut self.parts {
+                part.stale |= part.places.iter().any(|p| p.0 < CLEAR);
             }
         }
-        for part in self.parts.iter_mut().filter(|p| p.stale).take(2) {
-            drop_node(gpu, &mut part.node)?;
-            let skin = Skin::part(
-                &self.plan,
-                &self.beside,
-                &self.standing,
-                part.place,
-                self.far,
-            );
-            part.node = put(gpu, parent, looks, part.place.0 == CLEAR, skin, &[])?;
+        if let Some(part) = self.parts.iter_mut().find(|p| p.stale) {
+            if let Some(old) = part.surface.take() {
+                gpu.dispose(old.node).map_err(|e| e.to_string())?;
+            }
+            let mut skin = Skin::default();
+            for &place in &part.places {
+                skin.add_part(&self.plan, &self.beside, &self.standing, place, self.far);
+            }
+            let clear = part.places.iter().all(|p| p.0 == CLEAR);
+            part.surface = put(gpu, parent, looks, clear, skin, &[])?
+                .map(|node| clip::Surface::mounted(gpu, node))
+                .transpose()?;
             part.stale = false;
         }
         Ok(())
@@ -585,7 +597,11 @@ impl Ruin {
             self.dry = dry(plan, &self.standing);
             self.light.iter_mut().for_each(|l| l.1 = true);
             for part in &mut self.parts {
-                let shows = |&seat: &usize| stones::shows_in(plan, &plan.seats[seat], part.place);
+                let shows = |&seat: &usize| {
+                    part.places
+                        .iter()
+                        .any(|&place| stones::shows_in(plan, &plan.seats[seat], place))
+                };
                 part.stale |= changed.iter().any(shows);
             }
         }

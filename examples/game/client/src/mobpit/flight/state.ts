@@ -6,14 +6,28 @@ export interface FlightGlue {
 	flightInstruments(state: Float64Array, reports: Float64Array, seed: number): Float64Array;
 }
 
-export const words = (state: EntityFields) => [
-	Number(state.motor ?? 0), Number(state.attitude ?? 0), Number(state.course ?? 0), Number(state.boarding ?? 0)
-];
+// The predictor and instruments share the same four trailing words, even
+// when the base movement layout grows. Empty telemetry is the neutral pose.
+const neutral = new Uint8Array();
+export function words(state: EntityFields): number[] {
+	const motor = Number(state.motor ?? 0);
+	const data = state.instruments;
+	if (!(data instanceof Uint8Array) || data.length !== 12) return [motor, 0, 0, 0];
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	return [motor, view.getUint32(0, true), view.getUint32(4, true), view.getUint32(8, true)];
+}
 export function flightState(packed: Float64Array, fields: EntityFields): Float64Array {
 	return new Float64Array([...packed, ...words(fields)]);
 }
 export function unpackPilot(next: Float64Array): Record<string, FieldValue> {
-	return { motor: next[13], attitude: next[14], course: next[15], boarding: next[16] };
+	const [motor, attitude, course, boarding] = next.subarray(-4);
+	if (!(attitude || course || boarding)) return { motor, instruments: neutral };
+	const data = new Uint8Array(12);
+	const view = new DataView(data.buffer);
+	view.setUint32(0, attitude, true);
+	view.setUint32(4, course, true);
+	view.setUint32(8, boarding, true);
+	return { motor, instruments: data };
 }
 
 /** The hold meter is local. Wait for a room snapshot before moving the pilot
@@ -38,7 +52,7 @@ export function stands(rendered: readonly RenderedEntity[], local: string | unde
 		} else if (isPlayer(e) && e.key !== local) {
 			const p = playerFields(e);
 			const slot = p.motor & 15;
-			if (slot) slots.set(slot, [slot, p.x, p.y, p.z, signed(p.course) / 10000, 1]);
+			if (slot) slots.set(slot, [slot, p.x, p.y, p.z, signed(words(e.fields)[2]) / 10000, 1]);
 		}
 	}
 	return new Float64Array([...slots.values()].flat());

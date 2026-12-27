@@ -1,0 +1,172 @@
+/** Opt-in live game benchmark. Use one browser tab and one authority at a time. */
+import assert from 'node:assert/strict';
+import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+
+const routes = {
+	grid: ['pit.0.0', { toward: 'east' }],
+	crowd: ['pit.0.0', { toward: 'east' }],
+	meadow: ['pit.2.-7', { world: 'habitats', weather: 'clear', hour: '16.4', season: 'summer', toward: 'east', camera: 'close', grass: 'lush' }],
+	sea: ['pit.6.8', { world: 'habitats', weather: 'clear', hour: '15.39', toward: 'north', sea: 'windsea', clouds: 'cloudStreets' }],
+	storm: ['pit.22.-16', { world: 'habitats', weather: 'storm', hour: '15.39', toward: 'north' }]
+};
+
+function distribution(samples) {
+	samples.sort((a, b) => a - b);
+	const percentile = p => Number(samples[Math.floor((samples.length - 1) * p)].toFixed(2));
+	return { p50: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99) };
+}
+
+async function measure(crowd) {
+	const { renderer, pit } = window.mobpit;
+	const canvas = document.querySelector('#stage');
+	const { device } = canvas.getContext('webgpu').getConfiguration();
+	const adapter = device.adapterInfo;
+	const raf = window.requestAnimationFrame.bind(window);
+	const sync = renderer.sync.bind(renderer);
+	const render = renderer.render.bind(renderer);
+	const frames = [];
+	let rendered = 0;
+	let syncMs = 0;
+	let renderMs = 0;
+	renderer.sync = (json, dt) => {
+		if (crowd) {
+			// This is a renderer stress test. Only the local player joins
+			// the authority. Add two rows of independent rigs on the client.
+			const rows = JSON.parse(json);
+			const me = rows.find(row => row.mine);
+			if (me) {
+				for (let i = 0; i < 8; i++) {
+					rows.push({
+						k: `perf-${i}`, kind: 'player', avatar: i % 2, hp: 100,
+						rx: me.rx, ry: me.ry, x: me.x + (i % 4 - 1.5) * 1.75,
+						y: me.y + (i < 4 ? 2.5 : -2.5), z: me.z, face: i
+					});
+				}
+				json = JSON.stringify(rows);
+			}
+		}
+		const start = performance.now();
+		sync(json, dt);
+		syncMs = performance.now() - start;
+	};
+	if (crowd) {
+		for (let i = 0; i < 60; i++) await new Promise(raf);
+	}
+	renderer.render = dt => {
+		const start = performance.now();
+		render(dt);
+		renderMs = performance.now() - start;
+		rendered++;
+	};
+	// Count only callbacks which actually submitted the game scene. This
+	// excludes UI callbacks and skipped frames on the software adapter.
+	window.requestAnimationFrame = callback => raf(at => {
+		const before = rendered;
+		const start = performance.now();
+		callback(at);
+		if (rendered !== before) frames.push({ at, syncMs, renderMs, cpuMs: performance.now() - start });
+	});
+	const deadline = performance.now() + 90_000;
+	while (frames.length < 360 && performance.now() < deadline) await new Promise(raf);
+	window.requestAnimationFrame = raf;
+	const timings = frames.slice(0, 360);
+
+	// Instrument WebGPU only after timing. Hooks live on this disposable page.
+	const calls = {};
+	const indirect = [];
+	let triangles = 0;
+	renderer.render = dt => {
+		indirect.length = 0;
+		render(dt);
+		rendered++;
+	};
+	for (const [type, methods] of [
+		[GPUQueue, ['submit', 'writeBuffer']],
+		[GPUCommandEncoder, ['beginRenderPass', 'beginComputePass']],
+		[GPUComputePassEncoder, ['dispatchWorkgroups']],
+		[GPURenderPassEncoder, ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect']]
+	]) {
+		for (const method of methods) {
+			const original = type.prototype[method];
+			type.prototype[method] = function (...args) {
+				calls[method] = (calls[method] ?? 0) + 1;
+				if (method === 'writeBuffer') {
+					const [, , data, offset = 0, size] = args;
+					const unit = data.BYTES_PER_ELEMENT ?? 1;
+					const bytes = size == null ? data.byteLength - offset * unit : size * unit;
+					calls.bufferBytes = (calls.bufferBytes ?? 0) + bytes;
+				}
+				if (method === 'drawIndexed' || method === 'draw') triangles += args[0] * (args[1] ?? 1) / 3;
+				if (method === 'drawIndexedIndirect') indirect.push(args);
+				return original.apply(this, args);
+			};
+		}
+	}
+	const start = rendered;
+	while (rendered - start < 30 && performance.now() < deadline) await new Promise(raf);
+	const count = rendered - start;
+	if (count < 30) throw new Error('WebGPU frame sampling timed out');
+	// A new frame can begin while the readback promise below settles.
+	const averages = Object.fromEntries(Object.entries(calls).map(([key, n]) => [key, Number((n / count).toFixed(1))]));
+	const directTriangles = Math.round(triangles / count);
+	// Read back just the last frame's five-word indexed commands. The live
+	// renderer never waits for the GPU to count the surviving grass blades.
+	const grass = [...renderer.grassStats()];
+	let indirectTriangles = 0;
+	if (indirect.length) {
+		const readback = device.createBuffer({ size: 20 * indirect.length, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+		const encoder = device.createCommandEncoder();
+		for (const [i, [buffer, offset]] of indirect.entries()) {
+			encoder.copyBufferToBuffer(buffer, offset, readback, 20 * i, 20);
+		}
+		device.queue.submit([encoder.finish()]);
+		await readback.mapAsync(GPUMapMode.READ);
+		const words = new Uint32Array(readback.getMappedRange());
+		for (let i = 0; i < words.length; i += 5) indirectTriangles += words[i] * words[i + 1] / 3;
+		readback.unmap();
+		readback.destroy();
+	}
+	return {
+		timings, calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
+		vendor: adapter?.vendor, architecture: adapter?.architecture, software: adapter?.isFallbackAdapter,
+		directTriangles, grass, indirectTriangles, oceanCompute: renderer.oceanCompute(), avatars: renderer.avatarStats()[0]
+	};
+}
+
+const selected = process.argv.slice(2);
+const names = selected.length ? selected : Object.keys(routes);
+for (const name of names) assert.ok(Object.hasOwn(routes, name), `Unknown route ${name}`);
+const harness = await startBrowserPit();
+try {
+	for (const name of names) {
+		const [zone, params] = routes[name];
+		const { page, errors } = await openPit(harness, 'webgpu', 'Perf', zone, params, undefined, { viewport: { width: 1440, height: 810 } });
+		await page.waitForFunction(() => {
+			const { pit, renderer } = window.mobpit;
+			return pit.arrival.snapshot()?.status === 'playable' && renderer.avatarStats()[0] > 0;
+		}, null, { timeout: 60_000 });
+		await page.waitForTimeout(1600);
+		const { timings, ...scene } = await page.evaluate(measure, name === 'crowd');
+		assert.deepEqual(errors, []);
+		assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
+		assert.equal(scene.zone, zone);
+		assert.equal(timings.length, 360);
+		assert.ok(scene.calls.beginRenderPass > 0 && scene.avatars > 0);
+		if (name === 'crowd') assert.ok(scene.avatars >= 9, 'expected the local player and eight animated peers');
+		if (name === 'meadow') {
+			assert.ok(scene.grass[4] > 0, 'expected lush grass');
+			assert.ok(scene.calls.drawIndexedIndirect > 0 && scene.calls.drawIndexedIndirect <= 5, 'expected at most five grass draws');
+			assert.ok(scene.indirectTriangles > 0 && scene.indirectTriangles <= scene.grass[4], 'expected grass within the candidate budget');
+		}
+		console.log(JSON.stringify({
+			name, browser: harness.browser.version(), frames: timings.length, ...scene,
+			cpuMs: distribution(timings.map(f => f.cpuMs)),
+			syncMs: distribution(timings.map(f => f.syncMs)),
+			renderMs: distribution(timings.map(f => f.renderMs)),
+			intervalMs: distribution(timings.slice(1).map((f, i) => f.at - timings[i].at))
+		}));
+		await page.close();
+	}
+} finally {
+	await harness.stop();
+}

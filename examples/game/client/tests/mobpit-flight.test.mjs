@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { course, approachHint, coastSeconds, nextDestination, hoverCue, stations, waypoints } from '../src/mobpit/flight/navigation.ts';
-import { needsDoorConfirmation, stands, instrumentState } from '../src/mobpit/flight/state.ts';
+import { needsDoorConfirmation, stands, instrumentState, unpackPilot, words } from '../src/mobpit/flight/state.ts';
 import { KIND } from '#mobpit';
 import { impulse } from '../src/mobpit/flight/feedback.ts';
 
@@ -32,7 +32,7 @@ test('an unconfirmed hold cannot transfer a seat or shut down the engine, even d
 test('a pilot overrides a stale stand report and the controlled aircraft never collides with itself', () => {
 	const parked = { kind: KIND.aircraft, fields: {slot: 1, x: 11, y: 22, z: 33, heading: 0} };
 	const pilot = { kind: KIND.player, key: 'peer', fields: {
-		motor: 0x31, course: (-4500 & 65535), x: 4, y: 5, z: 6
+		...unpackPilot(new Float64Array([0x31, 0, -4500 & 65535, 0])), x: 4, y: 5, z: 6
 	} };
 	const self = { kind: KIND.player, key: 'local', fields: {motor: 0x32, x: 1, y: 2, z: 3} };
 	for (const samples of [[parked, pilot], [pilot, parked]]) {
@@ -40,9 +40,17 @@ test('a pilot overrides a stale stand report and the controlled aircraft never c
 	}
 });
 
+test('flight words follow the complete vehicle state and share a byte order with the server', () => {
+	for (const expected of [[0, 0, 0, 0], [0xff011332, 0x01020304, 0x87654321, 0xffffabcd]]) {
+		const packed = unpackPilot(new Float64Array([...Array(15).fill(57), ...expected]));
+		assert.deepEqual(words(packed), expected);
+		assert.deepEqual([...packed.instruments], expected[0] ? [4, 3, 2, 1, 33, 67, 101, 135, 205, 171, 255, 255] : []);
+	}
+});
+
 test('the altimeter uses the local surface and decodes signed attitudes and unsigned engine bytes', () => {
 	const info = instrumentState({
-		motor: 0xf0c00032, attitude: 0xf0000800, course: 0xffff, vx: 3, vy: 4, z: 106
+		...unpackPilot(new Float64Array([0xf0c00032, 0xf0000800, 0xffff, 0])), vx: 3, vy: 4, z: 106
 	}, new Float64Array([0,24,0,0,0,0]));
 	assert.equal(info.slot, 2);
 	assert.equal(info.phase, 3);

@@ -692,7 +692,7 @@ pub(super) struct Rain {
     bytes: Vec<u8>,
 }
 impl Rain {
-    pub async fn new(gpu: &mut GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
+    pub async fn prepare(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Attach<Self>, String> {
         let buffer = GpuBuffer::zeroed(
             gpu.renderer(),
             (GPU_CAPACITY * RECORD_BYTES) as u64,
@@ -717,45 +717,47 @@ impl Rain {
         p.vertex_program = Some(Arc::new(shader));
         let mut geometry = environment::cards([[0., 0., 0.]])?;
         geometry.instance_count = Some(GPU_CAPACITY as u32);
-        let root = gpu.insert_group();
-        let node = gpu
-            .spawn_with_material(
-                root,
-                Arc::new(geometry),
-                Arc::new(Material::Basic(material)),
-                Default::default(),
-            )
+        Ok(Box::new(move |gpu| {
+            let root = gpu.insert_group();
+            let node = gpu
+                .spawn_with_material(
+                    root,
+                    Arc::new(geometry),
+                    Arc::new(Material::Basic(material)),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+            item.frustum_culled = false;
+            item.render_order = 8;
+            item.instance_count = Some(0);
+            item.visible = false;
+            let field = PrecipitationField::new(PrecipitationConfig {
+                quality: Quality::High,
+                seed: 0x93a1_114d,
+                volume: Some(Volume {
+                    radius: 18.,
+                    above: 10.,
+                    below: 14.,
+                }),
+                rain_density: 1.45,
+                snow_density: 1.,
+                ..PrecipitationConfig::default()
+            })
             .map_err(|e| e.to_string())?;
-        let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
-        item.frustum_culled = false;
-        item.render_order = 8;
-        item.instance_count = Some(0);
-        item.visible = false;
-        let field = PrecipitationField::new(PrecipitationConfig {
-            quality: Quality::High,
-            seed: 0x93a1_114d,
-            volume: Some(Volume {
-                radius: 18.,
-                above: 10.,
-                below: 14.,
-            }),
-            rain_density: 1.45,
-            snow_density: 1.,
-            ..PrecipitationConfig::default()
-        })
-        .map_err(|e| e.to_string())?;
-        Ok(Self {
-            shelter: 0.,
-            drips: 0.,
-            gutter: 0.,
-            field,
-            storm: None,
-            tiles: HashMap::new(),
-            hits: Vec::with_capacity(SPLASH_CAPACITY),
-            node,
-            buffer,
-            bytes: Vec::with_capacity(GPU_CAPACITY * RECORD_BYTES),
-        })
+            Ok(Self {
+                shelter: 0.,
+                drips: 0.,
+                gutter: 0.,
+                field,
+                storm: None,
+                tiles: HashMap::new(),
+                hits: Vec::with_capacity(SPLASH_CAPACITY),
+                node,
+                buffer,
+                bytes: Vec::with_capacity(GPU_CAPACITY * RECORD_BYTES),
+            })
+        }))
     }
 
     pub fn set_storm(&mut self, storm: Option<environment::StormFrame>) {
