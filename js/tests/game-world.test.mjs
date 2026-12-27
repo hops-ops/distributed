@@ -629,6 +629,24 @@ test('a predicted handoff carries the simulation endpoint and respects the displ
 	assert.deepEqual(client.render().map((e) => e.key), ['z1:1']);
 });
 
+test('a timed-out handoff releases the previous observer and its proximity wake', async t => {
+	const { client, scheduler, zone, transfer } = crossingHarness(t);
+	await client.connect('z1');
+	const watching = client.observe('z2', { near: true });
+	await scheduler.advance(1);
+	const prior = zone('z2');
+	prior.send(welcome({ zoneId: 'z2', role: 'observer' }));
+	await watching;
+
+	transfer('z1', 'z2', 0);
+	await scheduler.advance(20);
+	assert.notEqual(zone('z2'), prior);
+	assert.equal(prior.closed, false, 'the watcher supplies updates until admission settles');
+	await scheduler.advance(10_000);
+	assert.equal(zone('z2').closed, true);
+	assert.equal(prior.closed, true, 'a failed crossing must not keep the destination awake');
+});
+
 test('the handoff replay budget includes pending source inputs and keeps the latest control', async t => {
 	for (const [priority, expected] of [[false, [2, 2, 3]], [true, [1, 2, 3]]]) {
 		const { client, zone, scheduler, transfer, inputs, metrics } = crossingHarness(t, {

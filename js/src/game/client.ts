@@ -623,15 +623,19 @@ export class GameClient<TInput = unknown> {
 		const connection = new GameConnection(this.#connectionOptions(zoneId, role, initialTicket, near));
 		const zone: Zone = { zoneId, role, connection, replica, offs: [], firstDeltaSeen: false };
 		if (prior !== undefined) {
-			// The prior connection keeps feeding the shared replica until the
-			// new one is welcomed, then it is closed.
+			// Keep the previous feed until admission settles. If the new
+			// connection fails before Welcome, a near observer would otherwise
+			// keep the room awake until the entire client closed.
 			this.#zones.delete(zoneId);
 			this.#retired.delete(zoneId);
 			if (prior.dropTimer !== undefined) this.#scheduler.clearTimeout(prior.dropTimer);
-			const off = connection.on('welcome', () => {
-				off();
+			const release = () => {
+				offWelcome();
+				offClose();
 				this.#closeConnection(prior);
-			});
+			};
+			const offWelcome = connection.on('welcome', release);
+			const offClose = connection.on('close', release);
 			prior.role = 'retired';
 			this.#priors.add(prior);
 		}
