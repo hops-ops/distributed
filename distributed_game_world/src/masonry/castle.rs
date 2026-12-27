@@ -230,7 +230,7 @@ impl Works {
 }
 
 /// What is left of a span between some holes in it.
-fn between([from, to]: Span, holes: &mut Vec<Span>) -> Vec<Span> {
+fn between([from, to]: Span, holes: &mut [Span]) -> Vec<Span> {
     holes.sort_unstable();
     let mut out = Vec::new();
     let mut at = from;
