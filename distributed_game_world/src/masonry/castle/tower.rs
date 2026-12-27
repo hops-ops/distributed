@@ -213,6 +213,11 @@ impl Works {
         }
         self.floor(tower, WALK);
         self.crown(tower, above);
+        // Nobody lives in the one that came down.
+        let door = tower.gaps.iter().find(|g| g.up[0] == 0);
+        if let Some(door) = door.filter(|_| (tower.stands)(0.) >= WALK) {
+            self.quarters(tower, door);
+        }
     }
 
     /// Blocks under all of a tower, but not where its corners would be.

@@ -1,12 +1,15 @@
 //! What people brought into the castle: fire baskets on its walls, a kitchen in
 //! the lean-to, a cart, casks and crates, and banners.
-use super::*;
+use super::{
+    tower::{Gap, Tower},
+    *,
+};
 use crate::masonry::{
     about,
     furniture::{CASK, JUG, LINEN, MUG, RED, STRAW},
     house::{
         carpentry::parts,
-        chimney::{BOWL, PIPE},
+        chimney::{BOWL, PIPE, SHADE},
     },
     material::AGED,
     BARK, BURNING, DRUM,
@@ -49,6 +52,56 @@ impl Works {
             ..quarter(turns)
         };
         self.frame(out.on(&side_of(side)))
+    }
+
+    /// What the guards keep along the wall of a tower: a fire on it, and in the
+    /// larger ones casks and a chest, or a bed and arms.
+    pub(super) fn quarters(&mut self, tower: &Tower, door: &Gap) {
+        let within = tower.radius - tower.thick;
+        let [x, y] = tower.at;
+        let plan = &mut self.plan;
+        // So far around from the door, and so far before the wall. There y points
+        // at the wall.
+        let spot = |plan: &mut Plan, around: f32, off: i16, z: i16| {
+            let way = door.toward + around;
+            let [dx, dy] = [way.cos(), way.sin()].map(|v| (v * f32::from(within - off)) as i16);
+            plan.spot(0, [x + dx, y + dy, z], way - FRAC_PI_2)
+        };
+        // The same on a slab that reaches down to the footing.
+        let slab = |plan: &mut Plan, around, off, [long, deep]: [i16; 2]| {
+            let on = spot(plan, around, off, FLOOR);
+            let foot = courses([0, GRASS], 500)[0][1] - FLOOR;
+            let seat = Seat::new([-long / 2, -deep / 2, foot], [long, deep, -foot], STONE);
+            plan.seats.push(seat.on(on));
+            on
+        };
+        if within < 1500 {
+            let cask = slab(plan, PI, 340, [560, 560]);
+            plan.cask(cask, [520, 700], &CASK);
+        } else if (x > LONG / 2) == (y > LONG / 2) {
+            for (around, wide, tall) in [(1.45, 640, 900), (1.95, 600, 780)] {
+                let cask = slab(plan, around, 420, [680, 680]);
+                plan.cask(cask, [wide, tall], &CASK);
+            }
+            let chest = slab(plan, -1.6, 460, [960, 640]);
+            plan.chest(chest, [840, 520, 540]);
+        } else {
+            let bed = slab(plan, FRAC_PI_2 + 0.1, 560, [1800, 760]);
+            plan.pallet(bed);
+            let arms = slab(plan, -1.75, 460, [1100, 720]);
+            plan.spears(arms);
+            let shield = spot(plan, -1.75, 0, FLOOR + 2050);
+            plan.shield(shield);
+        }
+        // Between the loops.
+        let clear = |around: &f32| {
+            let near = |g: &Gap| (g.toward - door.toward - around).cos() > (g.half + 0.2).cos();
+            !tower.gaps.iter().any(near)
+        };
+        let around = [PI, PI - 0.5, PI + 0.5].into_iter().find(clear);
+        let fire = spot(plan, around.unwrap_or(PI), 0, GRASS + 2250);
+        let out = plan.spot(fire, [0; 3], -FRAC_PI_2);
+        plan.cresset(out);
     }
 
     /// Two layers of slabs, for the ground may be lower.
@@ -274,6 +327,59 @@ impl Plan {
         };
         let seat = Seat::new([-165, -165, from], [330, 330, 1000], Glasswool);
         self.seats.push(seat.on(on).form(form).paint(STRAW));
+    }
+
+    /// A sack of straw to sleep on, with a blanket.
+    fn pallet(&mut self, on: u16) {
+        for (at, size, paint) in [
+            ([-850, -330, 0], [1700, 660, 170], STRAW),
+            ([-820, -260, 170], [340, 520, 90], LINEN),
+            ([-420, -335, 170], [1180, 670, 26], RED),
+        ] {
+            let seat = Seat::new(at, size, Glasswool).on(on).paint(paint);
+            self.seats.push(seat);
+        }
+    }
+
+    /// Spears that lean on a rail. Struts behind it take their push.
+    fn spears(&mut self, on: u16) {
+        const RAIL: i16 = 1200;
+        static HEAD: [[f32; 2]; 4] = [[0., 0.4], [0.2, 0.45], [0.4, 1.], [1., 0.04]];
+        let head = Form::Round {
+            profile: &HEAD,
+            flutes: 0,
+        };
+        let oak = |at: V3I, size: V3I| Seat::new(at, size, Oak);
+        for x in [-490, 430] {
+            let foot = oak([x, -150, 0], [60, 500, 60]);
+            let post = oak([x, 30, 60], [60, 60, RAIL - 60]);
+            self.seats.extend([foot, post].map(|seat| seat.on(on)));
+            let strut = self.part(on, [x, 310, 54], about(0, 0.27));
+            self.seats.push(oak([0, -50, 0], [60, 50, 690]).on(strut));
+        }
+        self.seats
+            .push(oak([-540, 25, RAIL], [1080, 70, 60]).on(on));
+        for (x, lean) in [(-330, 0.195), (-140, 0.2), (80, 0.19), (270, 0.2)] {
+            let out = f32::from(RAIL + 30) * f32::tan(lean) - 7.;
+            let spear = self.part(on, [x, -out as i16, -4], about(0, -lean));
+            self.turned(spear, [0; 3], [36, 2000], Oak, PIPE);
+            self.turned(spear, [0, 0, 1985], [62, 260], Iron, head);
+        }
+    }
+
+    /// A round shield on an iron peg. The wall is where y ends.
+    fn shield(&mut self, on: u16) {
+        const WIDE: i16 = 620;
+        let on = self.part(on, [0; 3], about(0, FRAC_PI_2));
+        let at = [-WIDE / 2, -WIDE / 2, 70];
+        let boards = Seat::new(at, [WIDE, WIDE, 24], Pine).form(PIPE);
+        self.seats.push(boards.on(on).paint(2));
+        // A thin thing feels a wide one, but not the other way around.
+        let peg = Seat::new([-30, -30, 0], [60, 60, 70], Iron);
+        self.seats.push(peg.on(on));
+        let rim = f32::from(WIDE / 2) + 4.;
+        self.ring(on, 8, [rim, 8.], [66, 98], &DRUM, Iron);
+        self.turned(on, [0, 0, 94], [150, 60], Iron, SHADE);
     }
 
     /// A box of boards with a lid, and battens on its long sides.

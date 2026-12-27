@@ -53,18 +53,22 @@ pub(crate) fn coastal_soil(
 }
 
 /// Whether so many walk at a place that no grass grows there: in the yard of a
-/// castle. Some is left at the foot of its walls.
+/// castle, where some is left at the foot of the walls, and in its towers.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn trodden(ctx: &PitRoomContext) -> impl Fn([f32; 2]) -> bool + '_ {
     use distributed_game_world::masonry::Building::Castle;
     let building = game_sim::mobpit::ruin::building(ctx.seed, (ctx.x, ctx.y));
     let castle = building.filter(|it| it.what == Castle);
     let yard = castle.map(|site| site.area());
+    // Of all that it covers, only the walls around the yard are so wide.
+    let covers = castle.into_iter().flat_map(|site| site.covers());
+    let towers: Vec<_> = covers.filter(|[a, b]| b[1] - a[1] < 10.).collect();
     move |[x, y]| {
-        yard.is_some_and(|[from, to]| {
-            let within = (x - from[0]).min(to[0] - x).min(y - from[1]).min(to[1] - y);
-            within > 4.4 + 7. * (site(ctx, x, y).patch - 0.5).max(0.)
-        })
+        let within = |[from, to]: [[f32; 2]; 2]| {
+            (x - from[0]).min(to[0] - x).min(y - from[1]).min(to[1] - y)
+        };
+        yard.is_some_and(|area| within(area) > 4.4 + 7. * (site(ctx, x, y).patch - 0.5).max(0.))
+            || towers.iter().any(|&tower| within(tower) > 0.9)
     }
 }
 
