@@ -26,6 +26,10 @@ function guidance(s: Instruments, pad: boolean, route: Course | undefined, hasFl
 		return [pad ? 'L' : 'WASD', 'Walk to a pilot door'];
 	}
 	if (s.phase === 1) return ['', 'Boarding'];
+	if (!s.air && s.speed < .42 && s.door < 0 && (s.phase === 2 || s.phase === 3)) {
+		if (s.phase === 2) return [pad ? 'X' : 'R', 'Door blocked   ·   Start to reposition'];
+		return [heli ? lift : pad ? 'L ↑' : 'W', heli ? 'Door blocked   ·   Lift to level ground' : 'Door blocked   ·   Taxi clear'];
+	}
 	if (s.phase === 2) return [pad ? 'X' : 'R', heli ? 'Start turbine' : 'Start engine'];
 	if (s.phase === 4) return ['', 'Shutting down'];
 	if (s.phase === 5) return ['', 'Climbing out'];
@@ -68,7 +72,7 @@ function bindings(s: Instruments, pad: boolean): string[][] {
 		...heli || s.air ? [] : [keys('B', 'B', 'Brake')],
 		view
 	];
-	if (!s.air && s.speed < .42) list.push(keys('F', 'Y', 'Hold to exit'));
+	if (!s.air && s.speed < .42 && s.door >= 0) list.push(keys('F', 'Y', 'Hold to exit'));
 	return list;
 }
 
@@ -280,8 +284,8 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			put(button, key);
 			put(hint, text);
 			progress.style.transform = `scaleX(${s.phase === 0 || s.phase === 2 || s.phase === 3 ? Math.min(1, s.ticks / 12) : 0})`;
-			prompt.classList.toggle('ks-alert', s.phase === 6 || s.boundary || text.startsWith('Stall') || text === 'Flare' || text === 'Arrest descent');
-			const keyset = [s.slot, s.phase, s.air, s.speed < .42, pad].join('-');
+			prompt.classList.toggle('ks-alert', s.phase === 6 || s.boundary || text.startsWith('Door blocked') || text.startsWith('Stall') || text === 'Flare' || text === 'Arrest descent');
+			const keyset = [s.slot, s.phase, s.air, s.speed < .42, s.door < 0, pad].join('-');
 			if (listing !== keyset) {
 				listing = keyset;
 				const list = bindings(s, pad);

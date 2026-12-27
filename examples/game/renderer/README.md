@@ -205,8 +205,9 @@ lights change with your viewing angle, so check them from the seat.
 
 The low-speed flare assist eases the nose up close to the deck. Hold
 the brake through rollout, wait for a full stop and hold the door
-button to shut down.
-The aircraft remains where you left it, available to another pilot.
+button to shut down. If water, a steep drop or another aircraft blocks
+the step, the pilot keeps the engine running. Move to a clear spot
+and try again. The aircraft remains where you left it, available to another pilot.
 The shorter North Strip runs north–south. A stall costs height and
 a steep or fast impact returns the pilot to the apron on foot.
 

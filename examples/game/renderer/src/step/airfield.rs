@@ -63,7 +63,7 @@ pub(crate) fn predict(
     Ok(packed)
 }
 
-/// Signed door ID (negative for in use), ground level, boundary assist,
+/// Signed door ID (negative if occupied or blocked), ground level, boundary assist,
 /// nearest empty door, distance, and bearing in world metres/radians.
 pub(crate) fn instruments(
     state: &[f64],
@@ -75,9 +75,15 @@ pub(crate) fn instruments(
         stands,
         pilot,
     } = sample(state, reports)?;
-    let at = airfield::nearby(s, &stands).map_or(0., |v| {
-        f64::from(v.slot) * if v.occupied { -1. } else { 1. }
-    });
+    let at = if pilot.slot == 0 {
+        airfield::nearby(s, &stands).map_or(0., |v| {
+            f64::from(v.slot) * if v.occupied { -1. } else { 1. }
+        })
+    } else if pilot.exit_point(seed, s, &stands).is_none() {
+        -f64::from(pilot.slot)
+    } else {
+        0.
+    };
     let mut info = vec![
         at,
         f64::from(islands::terrain(seed, s.x, s.y).max(islands::SEA)),
