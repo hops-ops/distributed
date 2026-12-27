@@ -706,7 +706,7 @@ pub fn pose(center: V3, lies: &Loose) -> (V3, [f32; 4]) {
 mod tests {
     use super::*;
     use distributed_game_world::masonry::{
-        center, cottage::cottage, wall::wall, Building, Cells, CELL,
+        center, cottage::cottage, wall::wall, Building, Cells, Form, Seat, CELL, DRUM, FLUTE,
     };
     use std::collections::HashMap;
 
@@ -715,16 +715,18 @@ mod tests {
     }
 
     /// The volume that a closed surface holds, which is negative if it is
-    /// inside out.
+    /// inside out. Seen from the middle of a room, a small stone would be less
+    /// than what rounding takes.
     fn volume(skin: &Skin) -> f32 {
         let p = skin.positions.as_chunks::<3>().0;
+        let from = |i: u32| -> V3 { std::array::from_fn(|k| p[i as usize][k] - p[0][k]) };
         let six: f32 = skin
             .indices
             .as_chunks::<3>()
             .0
             .iter()
             .map(|t| {
-                let [a, b, c] = t.map(|i| p[i as usize]);
+                let [a, b, c] = t.map(from);
                 a[0] * (b[1] * c[2] - b[2] * c[1])
                     + a[1] * (b[2] * c[0] - b[0] * c[2])
                     + a[2] * (b[0] * c[1] - b[1] * c[0])
@@ -794,13 +796,24 @@ mod tests {
     }
 
     fn closed(skin: &Skin) -> bool {
-        // By place: a dressed piece has corners of its own for each side.
-        let p = skin.positions.as_chunks::<3>().0;
-        let at = |i: u32| p[i as usize].map(|v| (v * 1e4).round() as i32);
+        // By place: a dressed piece has corners of its own for each side. Two of
+        // them at one place may differ by a hair, and round apart.
+        let mut known = HashMap::new();
+        let mut place = |(i, p): (usize, &V3)| {
+            let near: [[i32; 3]; 8] = std::array::from_fn(|n| {
+                std::array::from_fn(|k| (p[k] * 1e4 + 0.6 * (n >> k & 1) as f32).round() as i32)
+            });
+            let same = near.iter().find_map(|key| known.get(key).copied());
+            let same = same.unwrap_or(i);
+            known.extend(near.map(|key| (key, same)));
+            same
+        };
+        let corners = skin.positions.as_chunks::<3>().0.iter().enumerate();
+        let at: Vec<_> = corners.map(&mut place).collect();
         let mut edges = HashMap::new();
         for t in skin.indices.as_chunks::<3>().0 {
             for k in 0..3 {
-                let (a, b) = (at(t[k]), at(t[(k + 1) % 3]));
+                let [a, b] = [t[k], t[(k + 1) % 3]].map(|i| at[i as usize]);
                 *edges.entry((a, b)).or_insert(0) += 1;
                 *edges.entry((b, a)).or_insert(0) -= 1;
             }
@@ -823,7 +836,9 @@ mod tests {
                     let (is, should) = (volume(&skin), piece.mass(&plan) / density);
                     assert!(closed(&skin), "{what:?} {seat} {round}");
                     let share = is / should;
-                    let least = [0.9, 0.5, 0.4][round];
+                    // Its grooves take 15 % of a thin row of pegs.
+                    let bars = matches!(plan.seats[usize::from(seat)].form, Form::Bars(_));
+                    let least = [0.9, 0.5, 0.4][round] - if bars { 0.1 } else { 0. };
                     assert!(
                         (least..1.06).contains(&share),
                         "{what:?} {seat} {round}: {share}"
@@ -842,6 +857,75 @@ mod tests {
                     (0..gone).for_each(|i| piece.cells.take(i));
                 }
             }
+        }
+    }
+
+    /// A drum of a column, as wide everywhere.
+    fn drum(flutes: u8) -> (Plan, Piece) {
+        let mut plan = Plan::new(Frame::level([0.; 3]));
+        let form = Form::Round {
+            profile: &DRUM,
+            flutes,
+        };
+        let seat = Seat::new([0; 3], [800, 800, 500], Material::Marble);
+        plan.seats.push(seat.form(form));
+        let piece = plan.whole(0);
+        (plan, piece)
+    }
+
+    /// How far from its axis a drum reaches, and which way it looks there, for
+    /// each corner of its mantle. Heights are second in a skin.
+    fn mantle(skin: &Skin) -> impl Iterator<Item = ([f32; 2], [f32; 2])> + '_ {
+        let p = skin.positions.as_chunks::<3>().0.iter();
+        p.zip(skin.normals.as_chunks::<3>().0)
+            .filter(|(_, n)| n[1].abs() < 0.5)
+            .map(|(p, n)| ([p[0] - 0.4, p[2] - 0.4], [n[0], n[2]]))
+    }
+
+    #[test]
+    fn what_is_round_has_no_corners_in_its_outline() {
+        let (plan, piece) = drum(0);
+        let skin = Skin::cluster(&plan, &[piece]);
+        let p = skin.positions.as_chunks::<3>().0;
+        for t in skin.indices.as_chunks::<3>().0 {
+            let mantle = t.iter().all(|&i| {
+                let i = 3 * i as usize + 1;
+                skin.normals[i].abs() < 0.5
+            });
+            for k in 0..3 {
+                let [a, b] = [t[k], t[(k + 1) % 3]].map(|i| p[i as usize]);
+                let middle = [0, 2].map(|k| 0.5 * (a[k] + b[k]) - 0.4);
+                let short = 0.4 - middle[0].hypot(middle[1]);
+                // Less than what one sees from two metres away.
+                assert!(!mantle || short < 0.6e-3, "{short}");
+            }
+        }
+        for (p, n) in mantle(&skin) {
+            assert!((p[0] * n[0] + p[1] * n[1]) / p[0].hypot(p[1]) > 0.999);
+        }
+    }
+
+    #[test]
+    fn what_is_left_of_a_drum_keeps_its_flutes() {
+        let (plan, mut piece) = drum(20);
+        let whole = Skin::cluster(&plan, &[piece]);
+        let far = |skin: &Skin| -> Vec<_> { mantle(skin).map(|(p, _)| p).collect() };
+        let deep = far(&whole)
+            .iter()
+            .map(|p| p[0].hypot(p[1]))
+            .fold(1., f32::min);
+        assert!((0.4 * (1. - FLUTE) - deep).abs() < 1e-3, "{deep}");
+        // Everything on one side of it.
+        let seat = plan.seats[0];
+        for i in (0..seat.volume()).filter(|&i| seat.middle(i)[0] > 0.45) {
+            piece.cells.take(i);
+        }
+        let half = Skin::cluster(&plan, &[piece]);
+        assert!(closed(&half));
+        let left = far(&half);
+        for p in far(&whole).iter().filter(|p| p[0] < -0.1) {
+            let near = |q: &[f32; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < 1e-4;
+            assert!(left.iter().any(near), "{p:?}");
         }
     }
 
