@@ -16,7 +16,7 @@ mod rooms;
 mod yard;
 use carpentry::{about, Opening, Wall};
 use cladding::{around, sheets, Lap, Sheet};
-pub use yard::HEDGES;
+pub use yard::{COVERS, HEDGES};
 use Material::{Concrete, Pine, Plasterboard, Plywood, Shingle};
 
 /// Length and depth, with the yard in front (m).

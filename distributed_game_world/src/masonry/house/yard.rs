@@ -22,6 +22,13 @@ const MIDDLE: i16 = PICKET[1] + TWO / 2;
 /// windows.
 pub const HEDGES: [[[f32; 2]; 2]; 2] = [[[0.45, 3.1], [1.9, 3.1]], [[5.1, 3.1], [8.2, 3.1]]];
 
+/// The house itself, its steps, and the slabs up to them (m).
+pub const COVERS: [[[f32; 2]; 2]; 3] = [
+    [[0., 3.53], SIZE],
+    [[2.2, 2.43], [4.7, 3.53]],
+    [[2.7, 0.], [4.2, 2.43]],
+];
+
 /// One on the level of the footings, with a cap of two boards.
 fn post(wall: &Wall, a: i16, wide: i16) -> [Seat; 3] {
     let top = GROUND + 780 + 2 * wide;

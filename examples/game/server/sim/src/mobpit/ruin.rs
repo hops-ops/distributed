@@ -34,6 +34,15 @@ impl Site {
         [-1., 1.].map(|s| std::array::from_fn(|k| self.at[k] + s * half[k]))
     }
 
+    /// The parts of that where nothing grows.
+    pub fn covers(&self) -> impl Iterator<Item = [[f32; 2]; 2]> {
+        let frame = self.frame(0.);
+        self.what.covers().into_iter().map(move |corners| {
+            let [[a, b, _], [c, d, _]] = corners.map(|[x, y]| frame.place([x, y, 0.]));
+            [[a.min(c), b.min(d)], [a.max(c), b.max(d)]]
+        })
+    }
+
     /// Whether something of size `r` is outside of it.
     pub fn clear(&self, [a, b]: [f32; 2], r: f32) -> bool {
         let [[x0, y0], [x1, y1]] = self.area();

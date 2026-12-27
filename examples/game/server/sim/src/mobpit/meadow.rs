@@ -197,6 +197,8 @@ pub fn wall_pieces(open: u8) -> Vec<WallPiece> {
     pieces
 }
 
+/// Length of the blades of a lawn (m).
+const LAWN: f32 = 0.14;
 const MARGIN: f32 = 0.36;
 const FEATHER: f32 = 0.48;
 const REACH: f32 = MARGIN + FEATHER;
@@ -240,6 +242,8 @@ impl Footprint {
 pub struct Clearings<'a> {
     paving: &'a RoadNetwork,
     footprints: Vec<Footprint>,
+    /// Lowest and highest x and y of what is mown.
+    lawn: Option<[[f32; 2]; 2]>,
 }
 
 impl<'a> Clearings<'a> {
@@ -298,16 +302,33 @@ impl<'a> Clearings<'a> {
                 .map(|(center, radius, _)| Footprint::Circle { center, radius }),
         );
 
-        if let Some(site) = sites.ruin.filter(|s| s.what != Building::Wall) {
-            // It grows up to the walls.
-            let [min, max] = site.area();
-            footprints.push(Footprint::Rect {
-                min: min.map(|v| v + MARGIN + EXTRA),
-                max: max.map(|v| v - MARGIN - EXTRA),
-            });
-        }
+        // It grows up to the walls.
+        let covers = sites.ruin.into_iter().flat_map(|site| site.covers());
+        footprints.extend(covers.map(|[min, max]| Footprint::Rect {
+            min: min.map(|v| v + MARGIN + EXTRA),
+            max: max.map(|v| v - MARGIN - EXTRA),
+        }));
 
-        Self { paving, footprints }
+        Self {
+            paving,
+            footprints,
+            lawn: sites
+                .ruin
+                .filter(|site| site.what == Building::House)
+                .map(|site| site.area()),
+        }
+    }
+
+    /// What is left of a stand where someone keeps it short.
+    pub fn mow(&self, [x, y]: [f32; 2], stand: Stand) -> Stand {
+        match self.lawn {
+            Some([[x0, y0], [x1, y1]]) if x0 < x && x < x1 && y0 < y && y < y1 => Stand {
+                length: stand.length.min(LAWN),
+                straw: 0.4 * stand.straw,
+                ..stand
+            },
+            _ => stand,
+        }
     }
 
     pub fn cover(&self, p: [f32; 2], field_contains: impl Fn(f32) -> bool) -> f32 {

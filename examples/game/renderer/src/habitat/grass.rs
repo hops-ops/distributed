@@ -86,7 +86,8 @@ impl Survey {
                     let clearance = clear.cover(point, |margin| fields.contains(point, margin));
                     if clearance > 0. {
                         let [a, b, c] = meadow::vertex_normal(terrain, row, col);
-                        stand = meadow::stand(ctx, point, [-a / b, -c / b], h, clearance, coast);
+                        let wild = meadow::stand(ctx, point, [-a / b, -c / b], h, clearance, coast);
+                        stand = clear.mow(point, wild);
                     }
                 }
                 bytes.extend(h.to_le_bytes());

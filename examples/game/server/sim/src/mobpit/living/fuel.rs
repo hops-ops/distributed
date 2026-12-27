@@ -308,7 +308,8 @@ impl FuelSurvey {
                     }
                 });
                 let clearance = clear.cover(point, |_| false);
-                let stand = meadow::stand(ctx, point, slope, elevation, clearance, &coast);
+                let wild = meadow::stand(ctx, point, slope, elevation, clearance, &coast);
+                let stand = clear.mow(point, wild);
                 let moisture = fuel_moisture(layout.biome)
                     + 0.06 * stand.shade
                     + 0.09 * (1. - (low - BASIN.level()).max(0.) / 0.45).max(0.);
