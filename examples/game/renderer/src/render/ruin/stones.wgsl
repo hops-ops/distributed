@@ -64,6 +64,8 @@ var<private> brush:f32=0.;
 // How deep it lies between what stands out around it, out of the light of the
 // sky (0 to 1).
 var<private> hollow:f32=0.;
+// Light of its own.
+var<private> shine:vec3<f32>;
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 // 1 within `wide` of the edge of a face, and less where that is finer than a
 // pixel.
@@ -145,6 +147,7 @@ fn finish(cut:Cut,material:i32)->Finish{
         case 4,7: {look=polished(c,material);}
         case 5,6: {look=brick(c,material);}
         case 10,11: {look=lining(c,material);}
+        case 12: {look=opal(c);}
         case 13,14,15: {look=roofing(c,material);}
         case 17: {look=ceramic(c);}
         case 18: {look=tin(c);}
@@ -273,6 +276,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     // Less of it gets into a joint that is deep for its width.
     let pit=ditch.fill*ditch.deep/max(ditch.deep+4.*ditch.wide,1.e-5);
     result.emissive-=.85*max(hollow,pit)*(sky+result.emissive-input.emissive);
+    result.emissive+=shine;
     if metal>.9 {
         // The rougher it is, the more a brush draws out what it mirrors.
         let smear=1.1*rough*rough*(u.view*vec4(0.,1.,0.,0.)).xyz;

@@ -5,24 +5,38 @@
 fn stands(c:Cut)->vec2<f32>{
     let up=dot(c.q,c.rise);
     var level=select(select(c.q.xy,c.q.xz,c.rise.y>.5),c.q.yz,c.rise.x>.5);
-    if c.half.x>9. || c.half.y>9. {return vec2(atan2(level.x,level.y)*length(level),up);}
+    if c.half.x>9. || c.half.y>9. {return vec2(-atan2(level.x,level.y)*length(level),up);}
     level=select(select(c.q.xy,c.q.xz,c.face==1),c.q.yz,c.face==0);
     let first=select(c.rise.x,c.rise.y,c.face==0);
-    return vec2(select(level.x,level.y,first>.5),up);
+    return vec2(reads()*select(level.x,-level.y,first>.5),up);
 }
+// 1 where the sides of a face run to the right and up, and -1 where one would
+// read them in a mirror.
+fn reads()->f32{return sign(determinant(frame));}
 // Ink of a line of letters so high (m) and so long, around the middle of `at`.
 fn letters(c:Cut,at:vec2<f32>,high:f32,long:f32,line:f32)->f32{
     let x=at.x/(.78*high);
-    let on=vec2(fract(x)*4.4,(at.y/high+.5)*5.);
-    let within=step(0.,on.y)*step(on.y,5.)*step(abs(at.x),.5*long);
+    let on=vec2(fract(x)*1.28,at.y/high+.5);
+    let within=step(0.,on.y)*step(on.y,1.)*step(abs(at.x),.5*long);
     if within<=0. {return 0.;}
-    let r=roll(vec3(floor(x),line+floor(c.tone*99.),floor(on.y)));
-    let ink=select(select(step(.42,r[clamp(i32(on.x),0,2)]),1.,on.x<1.),0.,on.x>3.);
-    let word=step(.17,roll(vec3(floor(x),line,c.tone*77.)).y);
+    // Each has a stem, and bars and a shorter stem where the lot says so.
+    let r=roll(vec3(floor(x),line+floor(c.tone*99.),1.));
+    let bars=step(vec3(.55,.35,.45),fract(r*5.7));
+    let half=select(bars.x,bars.z,on.y<.5)*bars.y;
+    var ink=max(step(on.x,.24),step(.62,on.x)*max(half,step(.80,r.x)));
+    ink=max(ink,dot(bars,step(abs(on.y-vec3(.93,.50,.07)),vec3(.07))));
+    ink*=step(on.x,.86);
+    let word=step(.17,r.y);
     return mix(.42,ink,fine(c,.30*high))*word;
 }
 // Glazes ran while they were hot: thin and brown over an edge, thick at the foot,
 // and the ring that a pot stood on is bare.
+// White glass around a lamp. It scatters what falls on it, so it has no dark side.
+fn opal(c:Cut)->Finish{
+    let on=evening();
+    shine=mix(vec3(.16,.158,.150)*climate.sun.w,vec3(4.,3.1,1.9)*(.45+.55*c.eye.z),on);
+    return Finish(vec3(.640,.630,.600)*(1.-.8*on),0.,vec3(0.),.08,0.);
+}
 fn ceramic(c:Cut)->Finish{
     let q=c.own;
     let slow=grains(q,.045);
@@ -112,6 +126,11 @@ fn dial(c:Cut)->Finish{
 fn lacquer(c:Cut)->Finish{
     let kind=c.paint-8;
     let hand=grains(c.own,.040);
+    if c.face==4 {
+        // Joint compound, as the knife left it.
+        let swirl=grains(c.own*vec3(1.,.4,1.)+.03*(hand-.5),.028);
+        return Finish(vec3(.690,.680,.650)*(.90+.14*swirl.x),.007*swirl.x,vec3(0.),.55,0.);
+    }
     var coat=vec3(.020,.020,.021);
     if kind==1 {coat=vec3(.260,.028,.022);}
     if kind==2 {coat=vec3(.026,.082,.052);}
@@ -171,10 +190,10 @@ fn paper(c:Cut)->Finish{
             // On its back the title runs along it. The other thing there is a rule
             // near each end.
             if back>.5 {
-                ink=max(letters(c,c.q.xz*vec2(-1.,1.)-vec2(.02,0.),min(.9*thick,.013),.55*2.*c.half.x,4.),covers(c,c.half.x-abs(c.q.x)-.016,.0009));
+                ink=max(letters(c,c.q.xz*vec2(reads(),1.)-vec2(.02,0.),min(.9*thick,.013),.55*2.*c.half.x,4.),covers(c,c.half.x-abs(c.q.x)-.016,.0009));
             }
             if c.face==2 {
-                let at=c.q.yx-vec2(0.,.35*c.half.x);
+                let at=c.q.yx*vec2(-reads(),1.)-vec2(0.,.35*c.half.x);
                 ink=max(letters(c,at,.018,1.3*c.half.y,5.),letters(c,at+vec2(0.,.030),.010,.9*c.half.y,6.))*step(.45,k.z);
             }
             cloth=mix(cloth,select(vec3(.560,.420,.180),vec3(.700,.660,.560),k.z>.6),.8*ink);
@@ -189,12 +208,13 @@ fn paper(c:Cut)->Finish{
             // A newspaper, folded: its name, a picture, and columns.
             var sheet=vec3(.560,.545,.500)*(.94+.10*slow.x);
             if c.face==2 {
-                let at=vec2(c.q.y,c.q.x);
+                let at=vec2(-reads()*c.q.y,c.q.x);
                 let half=vec2(c.half.y,c.half.x);
                 let top=half.y-at.y;
-                var ink=letters(c,vec2(at.x,at.y-half.y+.030),.028,1.6*half.x,1.);
-                ink=max(ink,covers(c,top-.052,.0005)*step(abs(at.x),.92*half.x));
-                ink=max(ink,letters(c,vec2(at.x,at.y-half.y+.072),.017,1.75*half.x,2.));
+                var ink=.9*letters(c,vec2(at.x,at.y-half.y+.026),.019,1.1*half.x,1.);
+                ink=max(ink,covers(c,top-.044,.0005)*step(abs(at.x),.92*half.x));
+                ink=max(ink,.75*letters(c,vec2(at.x,at.y-half.y+.060),.0105,1.75*half.x,2.));
+                ink=max(ink,.65*letters(c,vec2(at.x+.2*half.x,at.y-half.y+.077),.0070,1.35*half.x,3.));
                 let wide=1.84*half.x/4.;
                 let x=at.x+.92*half.x;
                 let column=clamp(floor(x/wide),0.,3.);

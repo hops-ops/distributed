@@ -21,11 +21,15 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     let grit=detail(c,q.yxz,.0062);
     let sharp=fine(c,.0032);
     let carved=kind==3 && c.paint==1;
-    let coarse=select(1.,.35,carved);
+    // Feet wear a floor smooth where people walk. Elsewhere it keeps its dirt.
+    let floor_=c.inside*smoothstep(.7,.9,c.up);
+    let path=grains(c.place,1.1);
+    let trodden=floor_*smoothstep(.40,.62,path.x);
+    let coarse=select(1.,.35,carved)*(1.-.55*trodden);
 
     // Corners and edges have flaked off, on some much more than on others.
     let flake=smoothstep(.58,.80,lump.x)*.020*r.z;
-    let worn=mix(.008,.042,r.x*r.x);
+    let worn=mix(.008,.042,r.x*r.x)*mix(1.,.25+.9*lump.y,floor_);
     let joint=mortar(c,.0028+.0060*r.y*lump.z+.0040*(dent.x-.5)*fine(c,.012)+flake,.020,worn);
 
     var color=mix(vec3(.420,.345,.245),vec3(.440,.385,.300),r.x);
@@ -62,7 +66,7 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     relief+=coarse*(.0075*broad.z+.0050*lump.y+.0022*dent.z*fine(c,.015)+.0020*grit.x+.0006*sand.x*sharp);
 
     // What tool the mason had, and how much of that the weather left.
-    let left=smoothstep(.36,.66,broad.x*.6+lump.z*.4)*old*coarse;
+    let left=smoothstep(.36,.66,broad.x*.6+lump.z*.4)*old*coarse*(1.-.6*trodden);
     if r.z<.40 {
         // The point: a pit for each blow.
         let blow=strewn(q,.017);
@@ -94,15 +98,19 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     let grown=lichen(c,q,.12+.70*smoothstep(.36,.72,.6*broad.y+.4*r.y+.30*c.up));
     color=mix(color,grown.rgb,grown.a);
     relief+=.0009*grown.a;
+    // It creeps in from some joints, a finger or a hand wide, and not from others.
+    let creeps=.10*smoothstep(.42,.75,path.y+.35*(broad.y-.5));
+    let grime=floor_*(1.-smoothstep(0.,max(creeps,1.e-4),joint.edge+.05*(lump.x-.4)));
+    color*=1.-.40*grime*(.6+.6*dent.x);
 
-    // Thin joints of lime, washed out here and there.
+    // Thin joints of lime, washed out here and there, or packed with dust.
     let lime=mix(vec3(.120,.110,.092),vec3(.440,.410,.345),smoothstep(.38,.70,broad.z+.3*(dent.x-.5)));
     color=mix(color,lime*(.75+.5*sand.y),joint.fill*old);
-    relief+=joint.relief*old;
+    relief+=joint.relief*old*(1.-.75*floor_*smoothstep(.40,.65,path.z+.4*(broad.x-.5)));
 
     // A break is clean, and lighter than what stood in the weather.
     core*=(.78+.44*sand.x)*(.85+.30*dent.x);
     color=mix(color,core,.92*c.fresh);
     relief+=c.fresh*(.016*lump.x+.006*dent.x+.001*sand.y);
-    return Finish(color,relief,vec3(0.),mix(.92,.88,f32(kind==1)),0.);
+    return Finish(color,relief,vec3(0.),mix(.92,.88,f32(kind==1))-.46*trodden*(1.-joint.fill)*(1.-grime),0.);
 }

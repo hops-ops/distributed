@@ -315,6 +315,11 @@ impl Seat {
         self.material == Material::Glasswool || self.size.iter().all(|&v| v < 100)
     }
 
+    /// Whether one sees through it. The glass of a lamp is white.
+    pub fn is_clear(&self) -> bool {
+        self.material == Material::Glass && self.paint != LIT
+    }
+
     /// Whether somebody put it down there, and nothing but its weight holds it.
     pub fn is_loose(&self) -> bool {
         match self.material {
@@ -322,7 +327,7 @@ impl Seat {
             // A picture and a board hang on their wall, and a note sticks to a door.
             Material::Paper => ![goods::PRINT, goods::CHALK, goods::NOTE].contains(&self.paint),
             // A bottle, but neither a pane nor a lamp.
-            Material::Glass => self.form.is_round() && self.paint != LIT,
+            Material::Glass => self.form.is_round() && self.is_clear(),
             // A bread board, a spoon, a log.
             Material::Pine => self.paint >= goods::CARVED,
             _ => false,

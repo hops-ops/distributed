@@ -721,7 +721,7 @@ impl Ruin {
                 let batch = &mut self.batches[slot / BATCH];
                 batch.stones[slot % BATCH] = Some(told.id);
                 batch.stale = true;
-                let glass = |p: &Piece| p.seat(plan).material == Glass;
+                let glass = |p: &Piece| p.seat(plan).is_clear();
                 let (panes, solid): (Vec<_>, Vec<_>) = lies.pieces.iter().partition(|p| glass(p));
                 let stone = Stone {
                     told: told.pieces.clone(),

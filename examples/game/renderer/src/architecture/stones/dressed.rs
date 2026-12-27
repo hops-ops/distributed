@@ -727,7 +727,7 @@ pub(super) fn buried(
     let covers = |&other: &u16| -> i64 {
         let it = &plan.seats[usize::from(other)];
         let hides = it.frame == seat.frame
-            && it.material != Material::Glass
+            && !it.is_clear()
             && it.cells.count() == it.volume()
             && whole[usize::from(other)];
         let [lo, hi] = it.ends().map(|p| p.map(i32::from));
