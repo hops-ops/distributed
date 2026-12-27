@@ -1,5 +1,6 @@
 //! Street-side joinery, roof silhouettes and the wreckage of a fallen bay.
 use super::*;
+use distributed_game_world::architecture::trees::{self, Plant};
 use std::f32::consts::{FRAC_PI_4, TAU};
 
 /// Draw one slab in an intact block. After a blast, merge the untouched
@@ -31,25 +32,24 @@ pub(super) fn pave(m: &mut Architecture, cuts: &game_sim::mobpit::earth::Excavat
 
 impl Shop<'_> {
     pub(super) fn tree(&mut self, p: CitySolid, grade: u8) {
-        use distributed_game_world::architecture::{Recipe, Region};
         let (x, z) = ((p.x0 + p.x1) * 0.5, (p.y0 + p.y1) * 0.5);
         let base = self.point([x, 0.03, z]);
+        let start = self.trees.positions.len();
         let seed = grid::hash32(self.b.key ^ 586);
-        let garden = 0.72 + 0.13 * grid::unit(seed);
+        trees::tree(self.trees, Plant::Elm, base, 0.317, seed);
+        // Prune the crown away from the wall. Root and stem keep the same
+        // position as the collision footprint at pavement level.
+        let street = self.point([x, 0.03, z - 1.]);
+        let out = [street[0] - base[0], street[2] - base[2]];
+        for v in self.trees.positions[start..].as_chunks_mut::<3>().0 {
+            let high = ((v[1] - 1.75) * 0.28).clamp(0., 1.);
+            let q = [v[0] - base[0], v[2] - base[2]].map(|q| q * (1. - 0.48 * high));
+            let away = q[0] * out[0] + q[1] * out[1];
+            let push = (0.74 * high).max(-0.55 - away);
+            v[0] = base[0] + q[0] + push * out[0];
+            v[2] = base[2] + q[1] + push * out[1];
+        }
         if self.state.near() {
-            // Prune the crown away from the wall. Root and stem keep the
-            // same position as the collision footprint at pavement level.
-            let start = self.m.positions.len();
-            Recipe::Tree.emit(self.m, base, 0.317, Region::Meadow, seed);
-            let away = self.point([x, 0.03, z - 1.]);
-            for v in self.m.positions[start..].as_chunks_mut::<3>().0 {
-                let sag = ((v[1] - 1.75) * 0.28).clamp(0., 1.);
-                let size = 1. - sag * 0.48;
-                for k in [0, 2] {
-                    v[k] = base[k] + (v[k] - base[k]) * size + sag * (away[k] - base[k]) * 0.74;
-                }
-                v[1] *= garden;
-            }
             // A cast-iron grate around the trunk.
             self.block([x, 0.016, z], [0.988, 0.036, 0.95], INK, Surface::Metal);
             for i in -4..=4 {
@@ -58,39 +58,6 @@ impl Shop<'_> {
                     [0.044, 0.019, 0.89],
                     tint(STONE, 0.39),
                     Surface::Metal,
-                );
-            }
-        } else {
-            self.beam(
-                [x, 0., z],
-                [x, 3.91, z - 0.54],
-                0.153,
-                WOOD,
-                Surface::Timber,
-            );
-            for i in 0..6 {
-                let (s, c) = (i as f32 * 2.4).sin_cos();
-                let leaf = tint(
-                    [0.21, 0.34, 0.107],
-                    0.63 + 0.73 * grid::unit(grid::hash32(seed ^ i)),
-                );
-                let mid = self.point([
-                    x + s * 0.87,
-                    (4.36 + 0.22 * i as f32) * garden,
-                    z - 0.76 + c * 0.73,
-                ]);
-                self.m.lathe_as(
-                    mid,
-                    &[
-                        (-0.52, 0.154, leaf),
-                        (-0.14, 0.94, leaf),
-                        (0.42, 0.76, leaf),
-                        (0.83, 0.093, leaf),
-                    ],
-                    5,
-                    s,
-                    0.,
-                    Surface::Foliage,
                 );
             }
         }
