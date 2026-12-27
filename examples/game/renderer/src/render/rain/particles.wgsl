@@ -32,7 +32,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     if kind>1.5 && kind<3.5 {
         // Contacts follow the actual sampled surface slope. Expanding rings
         // sit on the ground or water plane, rather than facing the camera.
-        var radius=drop.shape.y*(0.34+0.94*drop.shape.x);
+        var radius=drop.shape.y*(0.15+0.42*drop.shape.x);
         if kind>2.5 {radius=drop.shape.y*(0.42+0.63*drop.shape.x);}
         let horizontal=vec2(x,y)*radius;
         let rise=drop.motion.x*horizontal.x-drop.motion.y*horizontal.y;

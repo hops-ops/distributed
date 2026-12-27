@@ -3,9 +3,9 @@
 use super::curtain::{Arch, Round, Run, Way, FLAT, GAP};
 use super::*;
 
-const RADIUS: i16 = 2300;
+pub(super) const RADIUS: i16 = 2300;
 /// From the middle of the way in to those of the towers.
-const BESIDE: i16 = 4400;
+pub(super) const BESIDE: i16 = 4400;
 const TOP: i16 = 8350;
 /// The upper end of the wall over the gate.
 const SILL: i16 = TOP - 490;

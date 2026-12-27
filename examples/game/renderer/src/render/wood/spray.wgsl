@@ -18,13 +18,15 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     return p+shift;
 }
 // In winter only the twigs are left of a spray.
-fn bare(kind:i32)->bool{return u.custom[0].x>.5 && kind<6;}
+fn winter()->bool{return u.custom[0].x>.5;}
+fn bare(kind:i32)->bool{return winter() && kind<6;}
 struct Twig {
     // How far inside of a twig or a leaf (negative: outside), in units of the UV.
     inside:f32,
     wood:f32,
-    // A random number of the leaf, with its midrib dark.
+    // How bright the leaf is, with its midrib dark, and its random number.
     tone:f32,
+    key:f32,
 }
 fn plant_kind(uv:vec2<f32>)->i32{return i32(floor(uv.x*.125+.5)/64.);}
 
@@ -44,52 +46,32 @@ fn frond(uv:vec2<f32>)->Twig{
     let wide=.46*pow(max(1.-tip,0.),.55)-teeth;
     let on=min(min((wide-abs(fract(q)-.5))/19.,s-.10),(.93+.12*leaf_hash(vec2(j+40.*step(0.,x),key))-tip)*long);
     let vein=smoothstep(0.,.10,abs(fract(q)-.5));
-    return Twig(max(stalk,on),step(on,stalk)*.6,(.35+.45*leaf_hash(vec2(j,key+3.)))*(.6+.4*vein));
+    return Twig(max(stalk,on),step(on,stalk)*.6,(.35+.45*leaf_hash(vec2(j,key+3.)))*(.6+.4*vein),0.);
 }
 // How far a shoot goes that leaves the stem so far from its foot.
 fn shoot_length(start:f32,wide:f32,top:f32)->f32{
     let k=clamp(start/3.2,0.,1.);
     return wide*pow(max(sin(3.1416*pow(k*.90+.07,top)),0.),.7);
 }
-// Shoots leave the stem to both sides in turn, and leaves leave a shoot the same
-// way. The habit: how far shoots stand apart, and leaves on a shoot, how long a
-// leaf is, and half its width as a share of that.
-fn leafy(across_:f32,along_:f32,key:f32,habit:vec4<f32>,lobes:f32)->Twig{
-    // No twig is straight, and no two shoots run side by side for long.
-    let at=vec2(across_,along_);
+// How far inside of the wood: a stem from which shoots leave to both sides in turn,
+// so far apart. No twig is straight, and no two run side by side for long.
+fn twigs(at:vec2<f32>,key:f32,apart:f32)->f32{
     let sway=vec2(leaf_noise(at*1.3+key*5.),leaf_noise(at*1.3-key*3.))-.5;
-    let across=across_+.34*sway.x*min(along_,1.);
-    let along=along_+.42*sway.y;
-    let bent=across+.05*sin(along*3.1+key)*min(along,1.);
+    let along=at.y+.42*sway.y;
+    let bent=at.x+.34*sway.x*min(at.y,1.)+.05*sin(along*3.1+key)*min(along,1.);
     let side=step(0.,bent);
     let out=abs(bent);
-    let stem=min(.020-.0055*along-out,3.05-along);
-    let foot=(along-out*.9)/habit.x+.5*side;
+    let stem=min(.016-.0045*along-out,select(2.4,3.05,winter())-along);
+    let foot=(along-out*.9)/apart+.5*side;
     let i=floor(foot);
-    let shoot=vec2(i*2.+side,key);
-    let start=(i-.5*side+.5)*habit.x;
+    let start=(i-.5*side+.5)*apart;
     let t=out*1.345;
-    let long=min(shoot_length(start,1.62,.75)*(.45+.70*leaf_hash(shoot)),(3.16-start)*1.45);
-    if start<.08 || t>long+habit.z*.7 {return Twig(stem,1.,.5);}
-    let off=(fract(foot)-.5)*habit.x*.743;
-    let twig=min(.0075*(1.2-t/max(long,.1))-abs(off),long-t);
-    let j=t/habit.y+.5*step(0.,off);
-    let id=vec2(floor(j)+40.*step(0.,off),shoot.x+shoot.y*17.3);
-    let roll=leaf_hash(id);
-    // The blade leaves its shoot at half a right angle.
-    let turn=.80+.5*(leaf_hash(id+7.)-.5);
-    let way=vec2(cos(turn),sin(turn));
-    let q=vec2((fract(j)-.5)*habit.y+.5*habit.y,abs(off));
-    let size=habit.z*(1.+.32*leaf_hash(id+3.));
-    let l=vec2(dot(q,way),q.y*way.x-q.x*way.y)/size;
-    let x=clamp(l.x,0.,1.);
-    let wide=habit.w*sin(3.1416*pow(x,.82))*(1.+lobes*sin(x*26.));
-    let blade=select(min(wide-abs(l.y),min(l.x,1.-l.x))*size,-1.,roll<.07);
-    let rib=1.-.30*smoothstep(.05,.01,abs(l.y));
-    let wood=max(stem,twig);
+    let long=min(shoot_length(start,1.62,.75)*(.45+.70*leaf_hash(vec2(i*2.+side,key))),(3.16-start)*1.45);
     // Short shoots bear leaves only: without them they are too fine to be seen.
-    if u.custom[0].x>.5 {return Twig(select(stem,wood,leaf_hash(shoot+31.)>.42),1.,.5);}
-    return Twig(max(wood,blade),step(blade,wood),roll*rib);
+    let short=winter() && leaf_hash(vec2(i*2.+side,key)+31.)<.42;
+    // Leaves hide the ends of the others.
+    if short || start<.08 || t>long*select(.6,1.,winter()) {return stem;}
+    return max(stem,.0075*(1.2-t/max(long,.1))-abs(fract(foot)-.5)*apart*.743);
 }
 // Shoots of a conifer, each with twigs in a fishbone, and needles all around the
 // twigs that point forward. The habit: how far shoots stand apart, how far twigs
@@ -127,37 +109,86 @@ fn needled(across_:f32,along_:f32,key:f32,habit:vec4<f32>,fine:f32)->Twig{
     let stem=min(habit.z*(.7+.4*one)-out,min(along-.05,3.1-along));
     let leaf=max(min(body-.3*one*habit.z,mix(needle,body,smoothstep(.15,.45,fine/habit.w))),stem);
     let wood=max(.018-.005*along-out,min(.007-beside,long-t));
-    return Twig(max(wood,leaf),step(max(leaf,.0),wood),mix(leaf_hash(id+11.),one,.4)*(.55+.45*smoothstep(0.,thick,axis)));
+    return Twig(max(wood,leaf),step(max(leaf,.0),wood),mix(leaf_hash(id+11.),one,.4)*(.55+.45*smoothstep(0.,thick,axis)),one);
 }
+// Leaves or tufts strewn over a grid, one in each cell, that lie over one another.
+struct Fleck {
+    // How far inside of the topmost one, in cells, its random number and its middle.
+    inside:f32,
+    key:f32,
+    middle:vec2<f32>,
+    // Where on it, along its midrib and across.
+    at:vec2<f32>,
+}
+// Each is as wide as `size` to both ends, pointed if it is slim.
+fn fleck(p:vec2<f32>,size:f32,slim:f32,lobes:f32)->Fleck{
+    let corner=floor(p-.5);
+    var top=Fleck(-1.,0.,p,vec2(0.));
+    for(var k=0;k<4;k++){
+        let cell=corner+vec2(f32(k&1),f32(k>>1u));
+        let key=leaf_hash(cell);
+        let place=vec2(fract(key*57.3),fract(key*131.7));
+        let middle=cell+.5+.8*(place-.5);
+        let way=vec2(cos(key*39.),sin(key*39.));
+        let d=p-middle;
+        let q=vec2(dot(d,way),d.x*way.y-d.y*way.x);
+        let long=size*(.8+.4*place.x);
+        let bend=.5*long*(slim-1./slim);
+        let inside=bend+long/slim-length(vec2(q.x,bend+abs(q.y)*(1.+lobes*(1.-abs(sin(q.x*9.))))));
+        if select(inside>top.inside,key>top.key || top.inside<=0.,inside>0.) {top=Fleck(inside,key,middle,q);}
+    }
+    return top;
+}
+// The leaves of a spray stand in small tufts. From afar each stands for several, so
+// that none is smaller than about two pixels. The habit: how big a leaf is, how much
+// longer than wide, how deep its lobes are and how far shoots stand apart.
+const TUFT=.42;
+fn strewn(uv:vec2<f32>,fine:f32,habit:vec4<f32>,conifer:bool)->Twig{
+    let number=floor(uv.x*.125+.5);
+    let shift=vec2(37.*(number%64.),0.);
+    let at=vec2(uv.x-8.*number,uv.y);
+    // Those of a conifer lie along its shoots.
+    let lean=select(0.,.72*sign(at.x),conifer);
+    let cell=habit.x*exp2(ceil(log2(max(fine*1.5/habit.x,1.))));
+    let leaf=fleck((vec2(at.x,at.y-lean*at.x)+shift)/cell,.68,habit.y,habit.z);
+    // A leaf is there if its tuft is.
+    let tuft=fleck(leaf.middle*cell/TUFT,.60,1.,0.);
+    let middle=tuft.middle*TUFT-shift;
+    let along=middle.y+lean*middle.x;
+    let wide=select(max(shoot_length(along,1.15,.78),.35),shoot_length(along,1.05,.60),conifer);
+    let whole=tuft.inside-.28*fract(leaf.key*17.3)-.8*max(abs(middle.x)/max(wide,.05)-.75,0.);
+    let blade=select(-1.,leaf.inside*cell,whole>0. && along<3.2);
+    // It is folded along its midrib, and veins leave that to both sides.
+    let off=abs(leaf.at.y);
+    let vein=min(off,abs(fract((leaf.at.x-.8*off)*6.)-.5)*.16);
+    let fold=(.94+.12*step(0.,leaf.at.y))*(1.-.24*smoothstep(.022,.006,vein)*smoothstep(.12,.04,fine/cell));
+    let tone=clamp(.55*leaf.key+.25*tuft.key+.5*whole,0.,1.)*fold;
+    // Near the eye wood shows between the leaves, but does not stick out of them.
+    if conifer || fine>.03 || blade>0. || whole<-.12 {return Twig(blade,0.,tone,leaf.key);}
+    return Twig(twigs(at,number%64.,habit.w),1.,.5,0.);
+}
+// What of a spray is at this place, for a pixel so `fine`.
 fn spray(uv:vec2<f32>,fine:f32)->Twig{
     let number=floor(uv.x*.125+.5);
-    let across=uv.x-8.*number;
     let key=number%64.;
-    switch plant_kind(uv) {
-        case 2: {return leafy(across,uv.y,key,vec4(.27,.095,.130,.29),.20);}
-        case 3: {return leafy(across,uv.y,key,vec4(.23,.085,.092,.36),0.);}
-        case 4: {return leafy(across,uv.y,key,vec4(.24,.040,.062,.24),0.);}
-        case 5: {return leafy(across,uv.y,key,vec4(.42,.190,.250,.36),.22);}
-        case 6: {return needled(across,uv.y,key,vec4(.42,.150,.105,.020),fine);}
-        case 7: {return needled(across,uv.y,key,vec4(.27,.078,.034,.013),fine);}
-        case 8: {return frond(uv);}
-        default: {return leafy(across,uv.y,key,vec4(.30,.105,.128,.27),0.);}
-    }
-}
-// A spray from afar: clusters of leaves of about the size of a cell, thinner at
-// the outline. Returns how far inside of one, in cells, and a random number.
-fn clusters(uv:vec2<f32>,cell:f32)->vec2<f32>{
-    let number=floor(uv.x*.125+.5);
     let kind=plant_kind(uv);
-    let across=uv.x-8.*number;
-    let conifer=kind==6 || kind==7;
-    // Those of a conifer lie along its shoots.
-    var at=vec2(across+37.*(number%64.),uv.y);
-    if conifer {at=vec2(at.x*.55,uv.y-abs(across)*.72);}
-    at/=cell;
-    let coarse=leaf_noise(at*.8);
-    let one=.6*leaf_noise(at*2.1+17.)+.4*leaf_noise(at*4.7);
-    let wide=select(shoot_length(uv.y,1.10,.78),shoot_length(uv.y,1.05,.60),conifer);
-    let rim=smoothstep(.35,1.05,abs(across)/max(wide,.05));
-    return vec2(.5*coarse+.5*one-.41-.40*rim,one);
+    if kind==FERN {
+        if fine<.02 {return frond(uv);}
+        let k=clamp((uv.y-.1)/.9,0.,1.);
+        return Twig(.80*pow(sin(3.1416*pow(k,.62)),.75)-abs(uv.x-8.*number),0.,.4,0.);
+    }
+    var habit=vec4(.125,1.4,0.,.30);
+    switch kind {
+        case 2: {habit=vec4(.135,1.7,.9,.27);}
+        case 3: {habit=vec4(.095,1.35,0.,.23);}
+        case 4: {habit=vec4(.070,2.2,0.,.24);}
+        case 5: {habit=vec4(.230,1.2,1.,.42);}
+        case 6: {habit=vec4(.42,.150,.105,.020);}
+        case 7: {habit=vec4(.27,.078,.034,.013);}
+        default: {}
+    }
+    if bare(kind) {return Twig(twigs(vec2(uv.x-8.*number,uv.y),key,habit.w),1.,.5,0.);}
+    if kind<6 {return strewn(uv,fine,habit,false);}
+    if fine<.034 {return needled(uv.x-8.*number,uv.y,key,habit,fine);}
+    return strewn(uv,fine,vec4(.09,2.2,0.,0.),true);
 }

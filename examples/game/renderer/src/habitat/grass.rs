@@ -271,6 +271,33 @@ mod tests {
         assert!(survey.tiles.iter().any(|tile| !tile.lawn));
     }
 
+    /// Worn earth lies where something stands: no blade grows there, and what
+    /// lies in the open is no part of it.
+    #[test]
+    fn the_ground_is_worn_only_where_no_grass_grows() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -1,
+            y: 2,
+        };
+        let bed = terrain(&ctx);
+        let layout = pit_room(&ctx);
+        let sites = Sites::new(&ctx, &layout, &bed);
+        let settlement = crate::architecture::settlement_plan(&ctx, &layout, &bed, &sites, false);
+        let clear = Clearings::new(&layout, &settlement.roads, &sites);
+        let garden = sites.garden.expect("a garden");
+        assert!(clear.taken(garden.center));
+        let side = 2 * HALF as usize;
+        let open = (0..side * side)
+            .map(|i| [i % side, i / side].map(|v| v as f32 + 0.5 - HALF))
+            .filter(|&p| {
+                let cover = clear.cover(p, |_| false);
+                assert!(!clear.taken(p) || cover == 0., "{p:?}");
+                cover == 1.
+            });
+        assert!(open.count() > 100);
+    }
+
     #[test]
     fn surveyed_blades_follow_land_around_paving_holes_and_rivers() {
         for (x, y) in [(2, -7), (-9, 3), (4, -4), (6, 8), (10, -7)] {
