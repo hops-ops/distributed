@@ -87,6 +87,16 @@ enum Bits {
     Splinters,
     Shards,
     Tufts,
+    Earth,
+    Spray,
+}
+
+/// What a blow or a charge hits.
+#[derive(Clone, Copy)]
+pub(super) enum Hit {
+    Piece(Substance),
+    Earth,
+    Water,
 }
 
 /// Where something broke or fell hard just now, or where a blow lands.
@@ -97,7 +107,7 @@ pub(super) struct Blow {
     pub size: f32,
     /// Out of what was hit.
     pub normal: V3,
-    pub of: Substance,
+    pub of: Hit,
     /// A blade strikes sparks from stone and iron.
     pub blade: bool,
     /// In how many seconds.
@@ -110,7 +120,7 @@ impl Blow {
             at,
             size,
             normal: [0.; 3],
-            of,
+            of: Hit::Piece(of),
             blade: false,
             after: 0.,
         }
@@ -120,7 +130,13 @@ impl Blow {
     /// they are, for dust.wgsl.
     fn looks(&self) -> [[f32; 4]; 2] {
         use Substance::*;
-        let ([r, g, b], thick, [u, v, w], bits) = match self.of {
+        let of = match self.of {
+            Hit::Piece(of) => of,
+            // The shader has their colours.
+            Hit::Earth => return [[1.; 4], [1., 1., 1., f32::from(Bits::Earth as u8)]],
+            Hit::Water => return [[1.; 4], [1., 1., 1., f32::from(Bits::Spray as u8)]],
+        };
+        let ([r, g, b], thick, [u, v, w], bits) = match of {
             Sandstone => ([0.76, 0.69, 0.57], 1., [0.55, 0.45, 0.33], Bits::Chips),
             Granite | Worktop => ([0.66, 0.65, 0.64], 0.8, [0.42, 0.41, 0.40], Bits::Chips),
             Limestone => ([0.79, 0.76, 0.69], 1., [0.66, 0.61, 0.51], Bits::Chips),
@@ -147,7 +163,7 @@ impl Blow {
             Iron => ([0.40, 0.30, 0.24], 0.15, [0.20, 0.15, 0.12], Bits::Chips),
         };
         let sparks =
-            self.blade && matches!(bits, Bits::Chips) && !matches!(self.of, Plasterboard | Shingle);
+            self.blade && matches!(bits, Bits::Chips) && !matches!(of, Plasterboard | Shingle);
         let bits = if sparks { Bits::Sparks } else { bits };
         [[r, g, b, thick], [u, v, w, f32::from(bits as u8)]]
     }

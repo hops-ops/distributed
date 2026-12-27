@@ -4,6 +4,7 @@
 //! patches so the camera never upgrades a whole underwater room at once.
 use super::{Cover, Root, HALF, ROOM_SIZE};
 use distributed_game_world::botany::{Detail, Season};
+use game_sim::mobpit::earth::Excavation;
 
 const SIDE: usize = 4;
 const WIDTH: f32 = ROOM_SIZE / SIDE as f32;
@@ -77,8 +78,16 @@ impl Bed {
         }
     }
 
-    pub fn mesh(&self, detail: Detail, season: Season) -> Cover {
+    pub fn changed(&self, before: &Excavation, after: &Excavation) -> bool {
+        self.roots.iter().any(|r| {
+            let [x, _, y] = r.position;
+            before.disturbed(x, y) != after.disturbed(x, y)
+        })
+    }
+
+    pub fn surviving(&self, detail: Detail, season: Season, cuts: &Excavation) -> Cover {
         let mut roots = self.roots.clone();
+        roots.retain(|r| !cuts.disturbed(r.position[0], r.position[2]));
         for root in &mut roots {
             root.state.season = season;
         }
@@ -126,7 +135,10 @@ mod tests {
                 let (other, _) = grow_cover(&roots, detail, &ctx);
                 let parts: Vec<_> = beds
                     .iter()
-                    .map(|bed| bed.mesh(detail, season).triangle_count())
+                    .map(|bed| {
+                        bed.surviving(detail, season, &Default::default())
+                            .triangle_count()
+                    })
                     .collect();
                 assert_eq!(
                     whole.triangle_count(),
@@ -142,6 +154,26 @@ mod tests {
                 assert!(peak < 40_000);
             }
         }
+    }
+
+    #[test]
+    fn digging_disturbs_only_the_affected_submerged_patch() {
+        let mut room = game_sim::mobpit::RoomMovement::new(PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 0,
+            y: 0,
+        });
+        let untouched = Excavation::default();
+        let mut roots = vec![Root::new(Species::ScrollAlga, [7., -1., 0.], 2); MAX_ROOTS];
+        roots.push(Root::new(Species::ScrollAlga, [-7., -1., 0.], 3));
+        let beds = partition(&mut roots);
+        let z = room.terrain().surface(7., 0.).unwrap().0;
+        assert!(room.excavate([7., 0., z]));
+        assert!(!beds[0].changed(&untouched, room.cuts()));
+        assert!(beds[1].changed(&untouched, room.cuts()));
+        let mesh = |cuts| beds[1].surviving(Detail::Near, Season::Summer, cuts);
+        assert!(mesh(&untouched).triangle_count() > 0);
+        assert_eq!(mesh(room.cuts()).triangle_count(), 0);
     }
 
     #[test]

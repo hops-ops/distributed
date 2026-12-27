@@ -20,7 +20,7 @@ const namedSites = new Map<string, string>([
 	['-3,-1', 'Ink World'], ['-4,-3', 'Neon World'], ['9,-1', 'Crystal Cavern'], ['10,-2', 'Neon Cavern'],
 	['-3,-13', 'Basalt Pass'], ['-1,-20', 'Slate Pass'], ['-3,20', 'Sandstone Pass'], ['60,-4', 'Granite Pass'],
 	['4,0', 'Old Wood'], ['4,-1', 'Temple Portal'], ['1,-1', 'Mason’s Wall'],
-	['2,-2', 'Mason’s Cottage']
+	['2,-2', 'Mason’s Cottage'], ['428,-106', 'Kestrel Sound']
 ]);
 
 export function atlasName({ seed, x, y }: PitRoomContext): string | undefined {
@@ -60,7 +60,8 @@ const iceLead: RGB = [91, 148, 174];
 
 /** The exact planar triangles used by visibleTerrain and the simulation's
  * bed survey. A cell bordering a missing sample has no visible floor. */
-export function surveyPoint(terrain: Survey, x: number, y: number): { height: number; dx: number; dy: number } | undefined {
+export function surveyPoint(terrain: Survey, x: number, y: number, earth?: RoomSurvey['earth']):
+	{ height: number; dx: number; dy: number; cut?: number; dry?: boolean } | undefined {
 	if (terrain.cell <= 0 || terrain.nx < 2 || terrain.ny < 2) return undefined;
 	const u = (x - terrain.minX) / terrain.cell;
 	const v = (y - terrain.minY) / terrain.cell;
@@ -68,15 +69,32 @@ export function surveyPoint(terrain: Survey, x: number, y: number): { height: nu
 	const i = Math.min(Math.floor(u), terrain.nx - 2), j = Math.min(Math.floor(v), terrain.ny - 2);
 	const k = j * terrain.nx + i;
 	if (k + terrain.nx + 1 >= terrain.heights.length) return undefined;
-	const a = terrain.heights[k]!;
-	const b = terrain.heights[k + 1]!;
-	const c = terrain.heights[k + terrain.nx]!;
-	const d = terrain.heights[k + terrain.nx + 1]!;
+	let a = terrain.heights[k]!;
+	let b = terrain.heights[k + 1]!;
+	let c = terrain.heights[k + terrain.nx]!;
+	let d = terrain.heights[k + terrain.nx + 1]!;
 	if (a < -100 || b < -100 || c < -100 || d < -100) return undefined;
 	const fx = u - i, fy = v - j;
+	// The authority and visible bed split the quad from SW to NE. For
+	// each pixel only its three incident vertices can seal the water out.
+	let cut = 0, dry = false;
+	if (earth) {
+		const sw = earth.cuts.get(k) ?? 0;
+		const se = earth.cuts.get(k + 1) ?? 0;
+		const nw = earth.cuts.get(k + terrain.nx) ?? 0;
+		const ne = earth.cuts.get(k + terrain.nx + 1) ?? 0;
+		const side = fx > fy ? se : nw;
+		dry = sw < 0 || ne < 0 || side < 0;
+		cut = Math.abs(sw) * (1 - Math.max(fx, fy)) + Math.abs(ne) * Math.min(fx, fy) + Math.abs(side) * Math.abs(fx - fy);
+		a = Math.fround(a - Math.fround(Math.abs(sw)));
+		b = Math.fround(b - Math.fround(Math.abs(se)));
+		c = Math.fround(c - Math.fround(Math.abs(nw)));
+		d = Math.fround(d - Math.fround(Math.abs(ne)));
+	}
 	const east = fx > fy ? b - a : d - c;
 	const north = fx > fy ? d - b : c - a;
-	return { height: a + east * fx + north * fy, dx: east / terrain.cell, dy: north / terrain.cell };
+	const surface = { height: a + east * fx + north * fy, dx: east / terrain.cell, dy: north / terrain.cell };
+	return cut > 0 || dry ? { ...surface, cut, dry } : surface;
 }
 
 const clamp = (n: number) => Math.max(0, Math.min(1, n));
@@ -97,13 +115,13 @@ export function rasterTopography(terrain: Survey, biome: number, size = MAP_TILE
 		const y = HALF - (row + 0.5) * metre;
 		for (let col = 0; col < size; col++) {
 			const x = -HALF + (col + 0.5) * metre;
-			const sample = surveyPoint(terrain, x, y);
+			const sample = surveyPoint(terrain, x, y, live?.earth);
 			let color = hole;
 			let light = 1;
 			if (sample) {
 				const depth = (live ? waterLevel(live, x, y) : PIT_WORLD.waterLevel) - sample.height;
 				const slope = Math.hypot(sample.dx, sample.dy);
-				if (depth > 0) {
+				if (depth > 0 && !sample.dry) {
 					// Pale, thin shoreline and depth-dependent teal. Darker basin
 					// tones and subtle 25 cm bathymetric contours reveal crossings.
 					color = blend(shallowWater, deepWater, 1 - Math.exp(-depth * 2.4));
@@ -124,6 +142,7 @@ export function rasterTopography(terrain: Survey, biome: number, size = MAP_TILE
 					const facing = (0.82 + 0.41 * sample.dx - 0.39 * sample.dy) / Math.sqrt(1 + slope * slope);
 					light = 0.76 + 0.36 * clamp(facing);
 					color = blend(land, [175, 164, 125], clamp(Math.max(0, sample.height) * 0.19));
+					if (sample.cut) color = blend(color, [139, 80, 49], clamp(sample.cut * 4));
 					const contour = Math.abs(sample.height - 0.5 * Math.round(sample.height / 0.5));
 					light *= 1 - 0.18 * (1 - clamp(contour / 0.056)) * clamp(slope * 2.5);
 				}

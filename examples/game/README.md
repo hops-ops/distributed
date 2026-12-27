@@ -80,6 +80,17 @@ and built separately for the browser). The [Babylon adapter](../../distributed_g
 and the [Three adapter](../../distributed_game_three/) provide the rendering
 code. Both pages use the same room client, HUD and weather palette.
 
+**Flying at Kestrel Sound** requires WebGPU. Build the renderer with
+`(cd examples/game/renderer && ./build.sh)`, then run
+`examples/game/run.sh mobpit`. Open **Airfield** on the [world atlas](http://localhost:5173/)
+or [go directly to Kestrel Sound](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.428.-106).
+Walk to a pilot door and hold **F** or controller **Y** to climb in.
+Start with **R** or **X**. For the K-61 helicopter raise collective with
+**Space** or **RT**. For the NX 42 plane first accelerate along the runway
+with **W** or left stick up. At 34 kt ease the nose up with **Space** or
+**RT**. **V** or **R3** switches between chase and cockpit.
+See the [controls, landing circuit and simulation notes](renderer/README.md#kestrel-sound).
+
 [Habitats](renderer/README.md#habitats) uses the same live world
 with procedural vegetation, architecture, materials, atmosphere, fire and
 water. Both the grid and habitat views use the surveyed bed for movement
@@ -121,7 +132,7 @@ The signed-in SvelteKit host uses the same adapters. Open
 host returns to that route with the existing session. The server selects
 the starting room and issues tickets for both renderers.
 
-Open `/pit?world=habitats` after signing in for the living terrain. The server still selects the starting room.
+After sign-in, `/pit` opens the living terrain on WebGPU. Press **B** for world controls, **M** for the map and **U** for equipment. The server selects the starting room. For the grid, choose **Show grid** in Player stats or open `/pit?world=grid`.
 
 **WebGPU room streaming.** Run `examples/game/run.sh test-streaming`
 from the repository root with the [renderer prerequisites](renderer/README.md)
@@ -549,7 +560,8 @@ one celld chose.
 
 Controls: WASD / stick move (predicted by `pit_step`, the Rust step as
 WASM), **Space** attack (120° cone, 2.2 m), **R** / click / RT fire the
-laser, **E** dash, **Q** jump, **V** first-person view, **O** debug
+laser, **Z** / L3 (click the left stick) fire an impact charge in WebGPU,
+**E** dash, **Q** jump, **V** first-person view, **O** debug
 overlay, **P** prediction, **G** server ghost (see the network panel
 under [Run](#run)).
 
@@ -606,6 +618,34 @@ move, so a left drag turns the camera without shooting. Walls stop it at any hei
 it never clears a wall into the next room); through a doorway or an open
 side it carries on into the next room (`PitMessage::LaserLeg`), which
 resolves the rest against its own mobs and credits you for a kill.
+
+**Impact charges.** In [this riverside room](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.5.4&toward=west&hour=10.5&weather=clear&season=summer&grass=lush),
+press **Z** to blast a crater five metres ahead. Wait for the dust to clear
+and fire again to reach groundwater. Turn the camera to join cuts into a
+trench. In first person (**V**), aim at the ground with the crosshair
+within 22 m. The first solid surface stops the charge. Cover shields mobs,
+loose stones can lose their support and the laser shares the cooldown.
+
+To open a river channel, enter [Wildflower Meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&toward=west&hour=14.5&weather=clear&season=summer&grass=lush)
+in a fresh room. Fire once beside the blue tower. Stay in place and turn
+about 60° right. Fire into the strip of land between the crater and the
+river. Both cuts fill from the river. Wade in and the player starts
+swimming where the pool gets deep. In cold rooms a blast breaks nearby
+ice. Water rushing into a newly opened channel stays open for 44 seconds
+before it can freeze. A dry crater stays free of ice.
+
+The room [excavates the voxels](server/sim/src/mobpit/earth.rs) and sends
+the settled depths to players and observers. Their movement, laser sights
+and combat warnings follow the new surface. The map shows the new banks
+and pools. Depths survive room sleep. For stereo impacts, press **B**,
+open **Play & sound** and enable **Sound**. Joining a room shows the
+crater without replaying the blast or its sound.
+
+To add another explosive, call
+[`MobPit::excavate_ground`](server/rooms/src/zone/blast.rs) from the
+room after resolving damage against the original cover. Pass the actual
+centre of the blast, including its height. An airburst only removes soil
+within reach. The weapon sends its own sound and impact event.
 
 **Crossing rooms** (`server/rooms/src/zone/cross.rs`). A mob chasing you
 when you leave follows you through the same side, and a mob you shoot

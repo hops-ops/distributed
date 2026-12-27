@@ -227,7 +227,7 @@ fn ground_in(
         return -50.;
     };
     let q = p - center(room);
-    let level = chunk.living.field.at(living::uv([q.x as f32, q.y as f32]));
+    let level = chunk.stage([q.x as f32, q.y as f32]);
     // Both the precipitation field and roof/leaf runoff strike the
     // current catchment surface. A receding lake exposes the real bed
     // again; holes continue to reject water contacts entirely.
@@ -349,7 +349,7 @@ fn plant_patches(room: &RoomChunk, listener: Vector3, roof: &RoofGrid) -> Vec<Pa
             let [x, y, z] = leaf.center();
             let p = point([x, y, z]);
             let distance = p.distance_squared(listener);
-            if distance > 14. * 14. || y <= room.living.field.at(living::uv([x, z])) + 0.02 {
+            if distance > 14. * 14. || y <= room.stage([x, z]) + 0.02 {
                 return None;
             }
             let shaded = roof

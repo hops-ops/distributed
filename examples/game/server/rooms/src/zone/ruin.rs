@@ -444,6 +444,20 @@ pub(super) struct SavedRuin {
     /// The loose pieces, as [`wire::pack_loose`], the gaps in each, and
     /// whether it moves.
     loose: Vec<(String, Vec<[u16; 2]>, bool)>,
+    /// Only for the pieces marked moving, in the same order. A room can
+    /// sleep just as the ground under a pile gives way. Keep the old loose
+    /// records readable and leave settled snapshots the same size.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    motion: Vec<SavedMotion>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SavedMotion {
+    speed: V3,
+    spin: V3,
+    steps: u32,
+    spot: (V3, [f32; 4], u32),
+    jolt: f32,
 }
 
 fn hex(data: &[u8]) -> String {
@@ -492,6 +506,18 @@ impl Ruin {
             standing: hex(&self.damage),
             parted: self.standing.parted.clone(),
             shaken: self.standing.shaken.clone(),
+            motion: self
+                .loose
+                .values()
+                .filter(|r| r.moving > 0)
+                .map(|r| SavedMotion {
+                    speed: r.speed,
+                    spin: r.spin,
+                    steps: r.moving,
+                    spot: r.spot,
+                    jolt: r.jolt,
+                })
+                .collect(),
             loose: self
                 .loose
                 .values()
@@ -505,16 +531,29 @@ impl Ruin {
     }
 
     pub fn restore(&mut self, saved: SavedRuin) {
+        let mut motion = saved.motion.into_iter();
         self.damage = unhex(&saved.standing);
         let standing = wire::unpack_damage(&self.plan, &self.damage);
         self.standing = Cluster::of(&self.plan, standing, saved.parted);
         self.standing.shaken = saved.shaken;
         for (data, parted, moves) in saved.loose {
+            let flight = if moves { motion.next() } else { None };
             for lies in wire::unpack_loose(&self.plan, &unhex(&data)) {
                 let cluster = Cluster::of(&self.plan, lies.pieces, parted.clone());
                 let mut rubble = Rubble::new(&self.plan, cluster, [0.; 3], [0.; 3]);
                 (rubble.at, rubble.turn) = (lies.at, lies.turn);
-                rubble.moving = moves.into();
+                if let Some(m) = &flight {
+                    rubble.speed = m.speed;
+                    rubble.spin = m.spin;
+                    rubble.moving = m.steps;
+                    rubble.spot = m.spot;
+                    rubble.jolt = m.jolt;
+                } else {
+                    // Legacy snapshots know only the pose. Measure further
+                    // movement from there.
+                    rubble.moving = moves.into();
+                    rubble.spot = (lies.at, lies.turn, 0);
+                }
                 self.add(rubble);
             }
         }
@@ -571,7 +610,7 @@ impl Ruin {
     }
 
     /// Something happens in a box: what lies still there and `gives` moves again.
-    fn stir(&mut self, [lo, hi]: [V3; 2], gives: impl Fn(&Plan, &Rubble) -> bool) {
+    fn stir(&mut self, [lo, hi]: [V3; 2], gives: impl Fn(&Plan, &mut Rubble) -> bool) {
         for (&id, rubble) in &mut self.loose {
             let [from, to] = rubble.bounds;
             let near = (0..3).all(|k| from[k] < hi[k] && lo[k] < to[k]);
@@ -623,6 +662,46 @@ impl Ruin {
             self.by = by;
             self.hit(hit.point, way, SWING.map(|v| v * force));
         }
+    }
+
+    /// A new bed invalidates Rapier's static heightfield. Loose stones in
+    /// the disturbed area lose support even if they had gone to sleep.
+    pub(super) fn undermine(&mut self, before: &Colliders, after: &Colliders, by: Killer) {
+        self.tumble = None;
+        if self.loose.is_empty() {
+            return;
+        }
+        let (Some(old), Some(new)) = (before.terrain(), after.terrain()) else {
+            return;
+        };
+        let (width, _) = old.size();
+        let cell = old.cell();
+        // One lowered vertex changes the triangles in the four incident
+        // quads. Wake only the stones over them, leaving nearby piles and
+        // their kill attribution alone.
+        let mut bounds = NOTHING;
+        let mut dropped = Vec::new();
+        for (i, (&a, &b)) in old.samples().iter().zip(new.samples()).enumerate() {
+            if b >= a {
+                continue;
+            }
+            let x = old.min()[0] + (i % width) as f32 * cell;
+            let y = old.min()[1] + (i / width) as f32 * cell;
+            let patch = grown([[x, y, b], [x, y, a]], cell);
+            bounds = around(bounds, patch);
+            dropped.push(patch);
+        }
+        self.stir(bounds, |_, stone| {
+            let [lo, hi] = stone.bounds;
+            if !dropped
+                .iter()
+                .any(|[a, b]| (0..3).all(|k| lo[k] < b[k] && a[k] < hi[k]))
+            {
+                return false;
+            }
+            stone.by = by.clone();
+            true
+        });
     }
 
     /// A laser shot ends at a point of the room.
@@ -1395,6 +1474,62 @@ mod tests {
         assert!(heavy.0 > 1.5 * light.0 && heavy.1 > light.1 + 5);
         assert!(drop(60, 2.).1 > light.1 + 5 && drop(60, 0.1).1 < light.1 / 2 + 1);
         assert!((20..40).contains(&light.1));
+    }
+
+    #[test]
+    fn only_rubble_over_lost_support_wakes_and_drops_to_the_new_bed() {
+        let mut ruin = ruin();
+        for x in [0., 3.] {
+            let mut piece = stone(&ruin, 60, [x, 5., 0.27], [0.; 3]);
+            piece.rest();
+            ruin.add(piece);
+        }
+        let after = Colliders::new().with_terrain(
+            Heightfield::new([-20., -20.], 0.5, 81, 81, |x, y| {
+                (0.55 * x.hypot(y - 5.) - 0.97).min(0.1)
+            }),
+            1,
+        );
+        let old = flat();
+        let untouched = ruin.loose.values().next_back().unwrap().at;
+        ruin.undermine(&old, &after, Killer::Here(PlayerId(7)));
+        let mut pieces = ruin.loose.values();
+        assert_ne!(pieces.next().unwrap().moving, 0);
+        assert_eq!(pieces.next().unwrap().moving, 0);
+        for _ in 0..4 {
+            ruin.advance(&after, &[]);
+        }
+        let falling = ruin.loose.values().next().unwrap();
+        assert!(falling.speed[2] < -0.5);
+        let mut woke = Ruin::new(&ruin.plan);
+        let saved = ruin.save();
+        assert_eq!(saved.motion.len(), 1);
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        woke.restore(serde_json::from_slice(&bytes).unwrap());
+        let resumed = woke.loose.values().next().unwrap();
+        assert_eq!(resumed.speed, falling.speed);
+        assert_eq!(resumed.spin, falling.spin);
+        assert_eq!(resumed.moving, falling.moving);
+        assert_eq!(resumed.spot, falling.spot);
+        // A pre-motion save has only the flag and the pose.
+        let mut legacy = serde_json::to_value(&saved).unwrap();
+        legacy.as_object_mut().unwrap().remove("motion");
+        let mut old = Ruin::new(&ruin.plan);
+        old.restore(serde_json::from_value(legacy).unwrap());
+        let old_piece = old.loose.values().next().unwrap();
+        assert_eq!(old_piece.moving, 1);
+        assert_eq!(old_piece.at, falling.at);
+        assert_eq!(old_piece.spot.0, falling.at);
+        let mut ruin = woke;
+        for _ in 0..450 {
+            ruin.advance(&after, &[]);
+            if !ruin.restless() {
+                break;
+            }
+        }
+        assert!(!ruin.restless());
+        assert!(ruin.loose.values().any(|s| s.at[2] < -0.35));
+        assert!(ruin.loose.values().any(|s| s.at == untouched));
     }
 
     #[test]

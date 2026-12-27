@@ -169,6 +169,7 @@ pub(super) struct MobContact {
 }
 
 pub(super) struct Landscape {
+    pub dry: game_sim::mobpit::earth::DryCuts,
     context: PitRoomContext,
     sites: Sites,
     pub second: u32,
@@ -225,6 +226,7 @@ impl Landscape {
         Self {
             context,
             sites,
+            dry: movement.dry_cuts().clone(),
             second: (ms / 1000) as u32,
             last_ms: ms,
             field: living::water_field(&context, seconds),
@@ -1099,7 +1101,11 @@ impl Landscape {
         } else {
             living::water_field(&owner, self.last_ms as f64 * 0.001)
         };
-        (owner, local, field.at(living::uv(local)))
+        (
+            owner,
+            local,
+            self.dry.level(point, field.at(living::uv(local))),
+        )
     }
 
     pub(super) fn mob_support(
@@ -1159,7 +1165,9 @@ impl Landscape {
     /// Start publishing support in the bank shallows, well before the
     /// player can start swimming, mount a skiff or step onto ice.
     pub(super) fn ambient(&self, state: MoveState) -> u32 {
-        if state.z >= -0.08 && state.travel & living::MODE == living::FOOT {
+        if (state.z >= -0.08 || self.dry.contains([state.x, state.y]))
+            && state.travel & living::MODE == living::FOOT
+        {
             return 0;
         }
         WaterContact::at(
