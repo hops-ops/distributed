@@ -1,29 +1,32 @@
-# Distributed 5.0.0
+### What's changed in v5.13.2
 
-**Upgrading from v4?** Read the [migration guide](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md)
-before deploying. Keep the Rust framework, the CLI and the JavaScript client
-on the same version.
+* fix(game): Mob Pit previews build on pull_request and answer on IPv6 (#550) (by @patrickleet)
 
-- **Commands and projections.** Typed commands use a shared command ledger.
-  Projections own read model writes. Snapshot projections use source versions
-  to ignore older inputs, and stream-ordered projections stop on an ordering
-  violation.
-- **GraphQL and TypeScript.** Run authorized queries inside an application-owned
-  SQLx transaction. The [query client](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/guides/query-client.md)
-  runs generated queries over HTTP, including during SvelteKit server rendering.
-- **Operations.** Use `distributed projections stopped`, `distributed outbox failed`
-  and `distributed dead-letters list` to investigate delivery failures. A failed
-  outbox row holds later messages in its stream until you requeue or discard it.
-- **Games and leaderboards.** `distributed_game` and `distributed_game_macros`
-  support authoritative multiplayer zones. Leaderboards have moved to
-  `distributed_leaderboard`.
+  * fix(game): the Mob Pit preview answers on IPv6
 
-## Before upgrading
+  The cluster's pods have IPv6 addresses only, and Vite listened on
+  0.0.0.0, so neither the kubelet's probes nor the sign-in router could
+  reach a preview. Vite now listens on `::`, and the image's check asks
+  for the page over IPv6.
 
-Plan a broker cutover. The v4 and v5 wire formats cannot share a broker.
-Review [storage migration 0020](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md#storage)
-before upgrading an existing database. It clears projector receipts and
-releases stopped partitions. Stream-ordered projections that cannot tolerate
-reapplying inputs need a rebuild.
+  The chart's NetworkPolicy listed IPv4 ranges for egress, which mean
+  nothing here. A preview needs no egress but DNS once built, so that is
+  all it allows.
 
-[Full comparison with v4.12.3](https://github.com/hops-ops/distributed/compare/v4.12.3...v5.0.0)
+  Implements [[tasks/mobpit-preview-environments]]
+
+  * fix(game): build Mob Pit previews on pull_request, test before publishing
+
+  GitHub refuses to start `pull_request_target` workflows on public
+  repositories by default, so the label built nothing. The workflow now
+  runs on `pull_request`: it builds the pull request merged with its base,
+  which still gives a branch behind main the current recipe.
+
+  One job does what two did: build, start the container (page, IPv6,
+  gateway, a player joining a room), and publish only if that passed. A
+  label for something else no longer cancels a build under way.
+
+  Implements [[tasks/mobpit-preview-environments]]
+
+
+See full diff: [v5.13.1...v5.13.2](https://github.com/hops-ops/distributed/compare/v5.13.1...v5.13.2)
