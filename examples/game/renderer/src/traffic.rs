@@ -399,6 +399,7 @@ mod tests {
                     if !visited.insert(style) {
                         continue;
                     }
+                    let size = style.kind.chassis();
                     let model = style.build();
                     let glazed = style.kind.enclosed() && detail && riding;
                     assert_eq!(model.windows.is_some(), glazed);
