@@ -4947,6 +4947,20 @@ fn attribute_mesh(
     uvs: Vec<f32>,
     indices: Vec<u32>,
 ) -> Result<BufferGeometry, String> {
+    use distributed_game_three::three_rs_wasm::math::{Box3, Sphere};
+    // These meshes have plain, unmorphed XYZ positions. Compute the same
+    // sphere directly from the packed slice. The generic attribute path
+    // materializes two temporary vectors of double-precision positions.
+    let points = positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[x, y, z]| Vector3::new(f64::from(x), f64::from(y), f64::from(z)));
+    let center = Box3::from_points(points.clone()).center();
+    let radius = points
+        .map(|p| p.distance_squared(center))
+        .fold(0., f64::max)
+        .sqrt();
     let mut geometry = BufferGeometry::default();
     geometry.set_attribute(
         "position",
@@ -4957,9 +4971,7 @@ fn attribute_mesh(
         Attribute::F32(BufferAttribute::new(uvs, 2, false).map_err(|err| err.to_string())?),
     );
     geometry.set_index(Some(indices));
-    geometry
-        .compute_bounding_sphere()
-        .map_err(|err| err.to_string())?;
+    geometry.bounding_sphere = Some(Sphere { center, radius });
     Ok(geometry)
 }
 

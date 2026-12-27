@@ -38,6 +38,11 @@ pub(crate) fn visible_terrain(terrain: &RoomTerrain) -> TerrainMesh {
     let (x0, x1) = bounds(terrain.min_x, nx);
     let (y0, y1) = bounds(terrain.min_y, ny);
     let width = x1 - x0 + 1;
+    let vertices = width * (y1 - y0 + 1);
+    mesh.positions.reserve_exact(vertices * 3);
+    mesh.normals.reserve_exact(vertices * 3);
+    mesh.uvs.reserve_exact(vertices * 2);
+    mesh.indices.reserve_exact((x1 - x0) * (y1 - y0) * 6);
     for row in y0..=y1 {
         for col in x0..=x1 {
             let x = terrain.min_x + col as f32 * terrain.cell;
