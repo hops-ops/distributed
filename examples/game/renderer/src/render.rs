@@ -1879,10 +1879,10 @@ impl Inner {
         Ok(())
     }
 
-    fn stones(&mut self) -> Arc<Material> {
+    fn stones(&mut self) -> ruin::Looks {
         match &self.environment {
-            Some(environment) => Arc::clone(&environment.stones),
-            None => self.material(0x9c8a70),
+            Some(environment) => environment.stones.clone(),
+            None => [0x9c8a70, 0x9fb8b4].map(|color| self.material(color)),
         }
     }
 
@@ -1891,12 +1891,7 @@ impl Inner {
         env: &environment::Environment,
         rooms: &HashMap<(i32, i32), RoomChunk>,
     ) -> Result<(), String> {
-        fn walk(
-            gpu: &mut GpuApp,
-            node: Object3D,
-            ground: &Arc<Material>,
-            stones: &Arc<Material>,
-        ) -> Result<(), String> {
+        fn walk(gpu: &mut GpuApp, node: Object3D, ground: &Arc<Material>) -> Result<(), String> {
             let children = gpu
                 .scene()
                 .get(node)
@@ -1909,19 +1904,15 @@ impl Inner {
                     if let NodeKind::Mesh(mesh) = &mut item.kind {
                         mesh.materials[0] = Arc::clone(ground);
                     }
-                } else if item.name == "Stones" {
-                    if let NodeKind::Mesh(mesh) = &mut item.kind {
-                        mesh.materials[0] = Arc::clone(stones);
-                    }
                 }
             }
             for child in children {
-                walk(gpu, child, ground, stones)?;
+                walk(gpu, child, ground)?;
             }
             Ok(())
         }
         for room in rooms.values() {
-            walk(gpu, room.root, &env.ground, &env.stones)?;
+            walk(gpu, room.root, &env.ground)?;
         }
         Ok(())
     }

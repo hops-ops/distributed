@@ -55,6 +55,8 @@ fn cell_of(seat: &Seat, i: usize) -> [i32; 3] {
 struct Cut {
     face: f32,
     edge: f32,
+    /// How much that differs from corner to corner: 0 is not at all.
+    split: f32,
     /// Edges that broke, and how far a broken face strays.
     torn: f32,
     rough: f32,
@@ -66,6 +68,7 @@ struct Cut {
 const STONE: Cut = Cut {
     face: 0.002,
     edge: 0.020,
+    split: 0.9,
     torn: 0.052,
     rough: 0.013,
     loose: 1.,
@@ -73,8 +76,9 @@ const STONE: Cut = Cut {
 };
 /// It shows only where two stones leave a gap.
 const FILL: Cut = Cut {
-    face: 0.015,
-    edge: 0.030,
+    face: 0.014,
+    edge: 0.024,
+    split: 0.,
     torn: 0.052,
     rough: 0.004,
     loose: 1.,
@@ -83,6 +87,7 @@ const FILL: Cut = Cut {
 const TIMBER: Cut = Cut {
     face: 0.003,
     edge: 0.005,
+    split: 0.,
     torn: 0.030,
     rough: 0.016,
     loose: 0.22,
@@ -100,6 +105,9 @@ const BAY: f32 = 3.;
 /// Which lattice, and which part of it. What is dressed has none, but has a
 /// height.
 pub(crate) type Place = (u16, i32, i32, i32);
+const DRESSED: u16 = u16::MAX;
+/// Glass is dressed too, but drawn after all that one sees through it.
+pub(crate) const CLEAR: u16 = u16::MAX - 1;
 
 /// The part that a piece is drawn in.
 pub(crate) fn part_of(plan: &Plan, seat: &Seat) -> Place {
@@ -109,7 +117,11 @@ pub(crate) fn part_of(plan: &Plan, seat: &Seat) -> Place {
     }
     let [lo, hi] = plan.box_of(seat);
     let [x, y, z] = [0, 1, 2].map(|k| (0.5 * (lo[k] + hi[k]) / BAY).floor() as i32);
-    (u16::MAX, x, y, z)
+    let first = match seat.material {
+        Material::Glass => CLEAR,
+        _ => DRESSED,
+    };
+    (first, x, y, z)
 }
 
 /// All parts of something, with those that have only mortar in them.
@@ -483,10 +495,12 @@ impl Skin {
             (fresh, 0.)
         };
         let edge = if torn > 0 { cut.torn } else { cut.edge };
-        let back = cut.face + edge * bend + dent;
         let mut at = laid(corner, cut.loose);
         for k in 0..3 {
             let stray = 2. * unit(cell_key(corner, 11 + k as u32)) - 1.;
+            // Two stones at one joint were split by different blows.
+            let blow = 2. * unit(cell_key(corner, 17 + k as u32) ^ look.tone.to_bits()) - 1.;
+            let back = cut.face + edge * bend * (1. + cut.split * blow) + dent;
             // Wood leaves splinters.
             let long = if look.grain == Some(k) { 5. } else { 1. };
             at[k] += look.shift[k] - f32::from(out[k].signum() as i8) * back
@@ -640,7 +654,7 @@ impl Skin {
         let seat = |p: &Piece| p.seat(plan);
         let is_whole = |p: &Piece| p.cells.count() == seat(p).volume();
         let own = pieces.iter().filter(|p| part_of(plan, seat(p)) == place);
-        if place.0 == u16::MAX {
+        if place.0 >= CLEAR {
             let mut whole = vec![false; plan.seats.len()];
             for piece in pieces.iter().filter(|p| is_whole(p)) {
                 whole[usize::from(piece.seat)] = true;
