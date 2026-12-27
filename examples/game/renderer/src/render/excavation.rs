@@ -158,8 +158,13 @@ impl RoomChunk {
             gpu.dispose(old).map_err(|e| e.to_string())?;
         }
         let biome = self.layout.biome;
-        let fragments =
-            crate::architecture::fragments(&self.context, biome, &self.terrain, &self.cuts);
+        let fragments = crate::architecture::fragments(
+            &self.context,
+            biome,
+            &self.terrain,
+            &self.cuts,
+            &batch.footings,
+        );
         if fragments.indices.is_empty() {
             return Ok(());
         }
