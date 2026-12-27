@@ -36,10 +36,12 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     var core=color*1.15;
     // One bed is paler than the next, and whole stretches of a wall weathered
     // alike.
-    let zone=grains(c.place,3.4);
-    let differ=select(vec2(.64,1.26),vec2(.86,1.12),kind==3);
-    color*=mix(differ.x,differ.y,r.w)*(.76+.48*smoothstep(.25,.75,zone.x));
-    color=mix(color,vec3(dot(color,vec3(.3,.6,.1)))*vec3(1.05,1.,.92),.75*step(.62,fract(c.tone*71.3+.3*zone.y)));
+    let zone=grains(c.place,2.9);
+    let differ=select(vec2(.74,1.20),vec2(.88,1.10),kind==3);
+    color*=mix(differ.x,differ.y,r.w)*(.80+.40*smoothstep(.25,.75,zone.x));
+    // Iron rusted in some stretches, and others went grey.
+    color=mix(color,vec3(dot(color,vec3(.3,.6,.1)))*vec3(1.05,1.,.92),.70*smoothstep(.50,.72,.75*zone.y+.25*fract(c.tone*71.3)));
+    color*=mix(vec3(1.),vec3(1.06,1.,.85),smoothstep(.42,.72,zone.z)*f32(kind!=1));
     var relief=0.;
     if kind==1 {
         let mixed=granite(c,q);
@@ -51,8 +53,8 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     } else {
         // The beds in which it was laid down.
         let bed=grains(vec3(q.x*.09,c.level+.05*broad.x+.3*c.tone,q.z*.09)+.004*lump,mix(.012,.030,r.z));
-        color*=1.+(.34*(bed.x-.5)+.14*(bed.y-.5))*mix(1.,.45,f32(kind==3));
-        relief+=.0040*(bed.x-.5)*r.w;
+        color*=1.+(.24*(bed.x-.5)+.10*(bed.y-.5))*mix(1.,.40,f32(kind==3))*(.4+1.2*r.y);
+        relief+=.0026*(bed.x-.5)*r.w;
         color*=1.+.42*(sand.x-.5)*sharp;
         color=mix(color,color*vec3(1.06,.95,.80),smoothstep(.45,.85,broad.y+.25*(bed.x-.5))*f32(kind!=3));
     }
