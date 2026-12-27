@@ -127,11 +127,31 @@ pub fn shutters(wall: &Wall, o: &Opening) -> Vec<Seat> {
     out
 }
 
+/// A blind of slats on two tapes, let down over half of a window.
+pub fn blind(wall: &Wall, o: &Opening) -> Vec<Seat> {
+    const COUNT: i16 = 13;
+    const STEP: i16 = 50;
+    const HEAD: i16 = 40;
+    // Behind the sashes, and clear of the lining.
+    let d = 30 + 2 * THICK + 8;
+    let [a, b] = [o.along[0] + JAMB + 2, o.along[1] - JAMB - 2];
+    let top = o.up[1] - JAMB - HEAD;
+    let board = |at, size| wall.seat(at, size, Pine).paint(STAIN);
+    let mut out = vec![board([a, d, top], [b - a, 36, HEAD])];
+    let foot = top - COUNT * STEP;
+    for a in [a + 150, b - 180] {
+        out.push(board([a, d + 8, foot], [30, 10, top - foot]));
+    }
+    let slats = (0..COUNT).map(|i| foot + i * STEP);
+    out.extend(slats.map(|z| board([a, d + 18, z], [b - a, 4, STEP - 2])));
+    out
+}
+
 /// Slats high up in a gable, that let the air of the attic out.
 pub fn vent(wall: &Wall) -> Vec<Seat> {
-    const SIZE: [i16; 2] = [360, 420];
+    const SIZE: [i16; 2] = [360, 360];
     const SLAT: i16 = 40;
-    let (middle, low, d) = (wall.long / 2, row(39), -THIN - 36);
+    let (middle, low, d) = (wall.long / 2, row(37), -THIN - 36);
     let [a, b] = [middle - SIZE[0] / 2, middle + SIZE[0] / 2];
     let board = |[a, b]: [i16; 2], [z, top]: [i16; 2], thick: i16| {
         wall.seat([a, d - thick, z], [b - a, thick, top - z], Pine)

@@ -22,15 +22,18 @@ pub const SIZE: [f32; 2] = [8.64, 8.03];
 pub const EAVES: f32 = 0.4;
 pub const DEPTH: f32 = 0.45;
 
-/// What is painted how, on wood, on plasterboard and on iron.
+/// What is painted how, on wood, on plasterboard, on iron and on wool.
 const WHITE: u8 = 1;
 const RED: u8 = 2;
 const BLUE: u8 = 3;
 const FLOOR: u8 = 4;
 const STAIN: u8 = 5;
 const SAGE: u8 = 2;
-/// On iron: no rust.
+/// On iron: no rust, or white enamel.
 const CLEAN: u8 = 1;
+const ENAMEL: u8 = 2;
+/// On wool that is woven: red, cream and blue.
+const WOVEN: [u8; 3] = [1, 2, 3];
 
 /// Dressed lumber: a two by four, six or eight is as thick as this and as wide
 /// as those (mm).
@@ -182,6 +185,7 @@ pub fn house(key: u32, on: Frame) -> Plan {
             });
         }
     }
+    seats.extend(joinery::blind(back, &openings[2][1]));
     rooms::bare(left, seats);
     seats.extend(rooms::pipes(left));
     seats.extend(carpentry::inner(inner, doorway));
@@ -191,6 +195,8 @@ pub fn house(key: u32, on: Frame) -> Plan {
     seats.extend(rooms::lining(&walls, &openings, inner, doorway));
     seats.extend(rooms::floor(&walls, &openings, inner, doorway));
     seats.extend(rooms::kitchen(right));
+    seats.extend(rooms::island(right));
+    seats.extend(rooms::lamps(front));
     seats.extend(rooms::furniture(key, front, inner));
     seats.extend(rooms::supplies(front));
     seats.extend(chimney::chimney(front));
