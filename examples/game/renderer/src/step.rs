@@ -48,15 +48,26 @@ pub fn step_components(
     room_x: i32,
     room_y: i32,
 ) -> Result<[f64; STEP_STATE_LEN], StepError> {
+    step_and_input(state, input, seed, room_x, room_y).map(|(next, _)| next)
+}
+
+fn step_and_input(
+    state: &[f64],
+    input: &[f64],
+    seed: u32,
+    room_x: i32,
+    room_y: i32,
+) -> Result<([f64; STEP_STATE_LEN], PitInput), StepError> {
     if state.len() != STEP_STATE_LEN {
         return Err(StepError::StateLength(state.len()));
     }
     if input.len() != STEP_INPUT_LEN {
         return Err(StepError::InputLength(input.len()));
     }
+    let input = unpack_input(input);
     let next = pit_step(
         &unpack_state(state),
-        &unpack_input(input),
+        &input,
         &PitRoomContext {
             seed,
             x: room_x,
@@ -64,7 +75,27 @@ pub fn step_components(
         },
         0.0,
     );
-    Ok(pack_state(next))
+    Ok((pack_state(next), input))
+}
+
+/// The WebGPU shell reuses one state + command buffer through a replay.
+/// The first command slot is free after the step. Return the new direction
+/// there, or NaN to keep the previous (possibly server-corrected) facing.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn step_frame(
+    frame: &mut [f64],
+    seed: u32,
+    room_x: i32,
+    room_y: i32,
+) -> Result<(), StepError> {
+    let len = frame.len();
+    let (state, command) = frame
+        .split_at_mut_checked(STEP_STATE_LEN)
+        .ok_or(StepError::StateLength(len))?;
+    let (next, input) = step_and_input(state, command, seed, room_x, room_y)?;
+    state.copy_from_slice(&next);
+    command[0] = input.controls().facing().map_or(f64::NAN, f64::from);
+    Ok(())
 }
 
 fn unpack_state(state: &[f64]) -> PitState {
@@ -220,7 +251,60 @@ mod tests {
     }
 
     #[test]
+    fn replay_turns_only_for_movement_or_aim_and_preserves_the_step() {
+        let mut frame = [0.; STEP_STATE_LEN + STEP_INPUT_LEN];
+        let cases = [
+            (
+                PitInput {
+                    mx: 20,
+                    ..Default::default()
+                },
+                None,
+            ),
+            (
+                PitInput {
+                    my: -127,
+                    ..Default::default()
+                },
+                Some(-std::f32::consts::FRAC_PI_2),
+            ),
+            (
+                PitInput {
+                    buttons: PitInput::AIM,
+                    mx: 100,
+                    yaw: 0.7,
+                    ..Default::default()
+                },
+                Some(0.7),
+            ),
+            (
+                PitInput {
+                    buttons: PitInput::BED_TWO | PitInput::NO_COMP,
+                    mx: 113,
+                    my: 62,
+                    ..Default::default()
+                },
+                None,
+            ),
+        ];
+        for (input, expected) in cases {
+            let command = pack_input(input);
+            let next = step_components(&frame[..STEP_STATE_LEN], &command, 3, -1, 4).unwrap();
+            frame[STEP_STATE_LEN..].copy_from_slice(&command);
+            step_frame(&mut frame, 3, -1, 4).unwrap();
+            assert_eq!(frame[..STEP_STATE_LEN], next);
+            let facing = frame[STEP_STATE_LEN];
+            assert_eq!(facing.is_finite().then_some(facing as f32), expected);
+        }
+    }
+
+    #[test]
     fn step_components_rejects_a_short_buffer() {
+        assert_eq!(step_frame(&mut [], 0, 0, 0), Err(StepError::StateLength(0)));
+        assert_eq!(
+            step_frame(&mut [0.; STEP_STATE_LEN], 0, 0, 0),
+            Err(StepError::InputLength(0))
+        );
         assert_eq!(
             step_components(&[], &[0.0; STEP_INPUT_LEN], 0, 0, 0),
             Err(StepError::StateLength(0))

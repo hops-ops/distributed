@@ -1,7 +1,6 @@
 //! The living pattern on stone. One wrapping tile covers every stone, so its
 //! cost does not depend on how much of it is in view.
 use super::*;
-use distributed_game_three::three_rs_wasm::compute::ComputeKernel;
 
 const SIDE: u32 = 256;
 /// Steps for a sown tile to fill in, and how many of them one frame runs.
@@ -12,8 +11,7 @@ pub(super) struct Growth {
     now: GpuBuffer,
     /// The latest pattern: every advance ends here.
     pub cells: GpuBuffer,
-    there: ComputeKernel,
-    back: ComputeKernel,
+    kernel: compute::Kernel<3>,
     age: u32,
 }
 
@@ -33,48 +31,41 @@ impl Growth {
             make(bytes, BufferAccess::ReadWrite)?,
         ];
         let cells = read(&a);
-        let source = include_str!("growth.wgsl");
-        let there = ComputeKernel::new(renderer, source, &[&now, &cells, &b])
-            .await
-            .map_err(|e| e.to_string())?;
-        let back = ComputeKernel::new(renderer, source, &[&now, &read(&b), &a])
-            .await
-            .map_err(|e| e.to_string())?;
+        // Separate sowing constants let the first dispatch initialize A
+        // without a queue write between it and the first A -> B step.
+        let mut seed = [0; 16];
+        seed[4..8].copy_from_slice(&1f32.to_le_bytes());
+        let sow =
+            GpuBuffer::new(renderer, &seed, BufferAccess::Uniform).map_err(|e| e.to_string())?;
+        let kernel = compute::Kernel::new(
+            gpu,
+            "Living stone",
+            include_str!("growth.wgsl"),
+            [[&now, &a, &b], [&now, &b, &a], [&sow, &b, &a]],
+            [SIDE / 8, SIDE / 8, 1],
+        )
+        .await?;
         Ok(Self {
             now,
             cells,
-            there,
-            back,
+            kernel,
             age: 0,
         })
     }
 
     /// Call only while living stone is loaded.
     pub fn advance(&mut self, gpu: &GpuApp, time: f32) -> Result<(), String> {
-        let renderer = gpu.renderer();
-        let clock = |sow: f32| {
-            let mut bytes = [0; 16];
-            bytes[..4].copy_from_slice(&time.to_le_bytes());
-            bytes[4..8].copy_from_slice(&sow.to_le_bytes());
-            self.now
-                .write(renderer, 0, &bytes)
-                .map_err(|e| e.to_string())
-        };
-        let run = |kernel: &ComputeKernel| {
-            kernel
-                .dispatch(renderer, [SIDE / 8, SIDE / 8, 1])
-                .map_err(|e| e.to_string())
-        };
-        if self.age == 0 {
-            clock(1.)?;
-            run(&self.back)?;
-        }
-        clock(0.)?;
+        self.now
+            .write(gpu.renderer(), 0, &time.to_le_bytes())
+            .map_err(|e| e.to_string())?;
         let steps = if self.age < GROWN { CATCH_UP } else { 2 };
-        for _ in 0..steps / 2 {
-            run(&self.there)?;
-            run(&self.back)?;
-        }
+        let sow = (self.age == 0).then_some(2);
+        compute::submit(gpu, "Living stone", |pass| {
+            self.kernel.run(
+                pass,
+                sow.into_iter().chain((0..steps / 2).flat_map(|_| [0, 1])),
+            );
+        });
         self.age = self.age.saturating_add(steps);
         Ok(())
     }

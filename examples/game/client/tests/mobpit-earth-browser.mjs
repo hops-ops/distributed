@@ -76,7 +76,7 @@ test('orbit and first-person charges cut the same road for both players', { time
 		const { page } = first;
 		const before = await page.evaluate(() => window.earth.ground());
 		assert.deepEqual(await page.evaluate(() => window.earth.report()), []);
-		// Weather, chart and editor shortcuts must never fire the weapon.
+		// Weather, chart, pet and editor shortcuts must never fire the weapon.
 		await page.keyboard.press('KeyT');
 		await page.keyboard.press('Control+KeyZ');
 		await page.keyboard.press('KeyM');
@@ -84,6 +84,11 @@ test('orbit and first-person charges cut the same road for both players', { time
 		await page.keyboard.press('KeyZ');
 		await page.keyboard.press('KeyM');
 		await page.waitForSelector('.pit-rooms.chart-open', { state: 'detached' });
+		await page.keyboard.press('Digit6');
+		await page.locator('#pit-pet-list').waitFor();
+		await page.keyboard.press('KeyZ');
+		await page.keyboard.press('Escape');
+		await page.locator('#pit-pet-list').waitFor({ state: 'hidden' });
 		await holdButton(page, 12); // D-pad Up is free for companion orders.
 		await checkCharges(page, 0);
 		assert.deepEqual(await page.evaluate(() => window.earth.shots), []);
@@ -146,6 +151,20 @@ test('a blast stays in its own room through a real handoff and return', { timeou
 		const saved = await page.evaluate(() => window.earth.survey());
 		assert.ok(saved.cuts.length > 0);
 		assert.equal(saved.shots.length, 1);
+		// Sample the movement Wasm, which has its own terrain cache. A room
+		// report can be identical even if the predictor applied it twice.
+		const predictedFloor = () => page.evaluate(async () => {
+			const { pitStepFields } = await import('/mobpit-renderer/mobpit_renderer.js');
+			const { seed, roomX, roomY } = window.mobpit.pit.hello();
+			let state = new Float64Array(13);
+			state[0] = -0.5;
+			state[1] = 4.5;
+			state[6] = window.earth.ground();
+			const idle = new Float64Array(7);
+			for (let tick = 0; tick < 30; tick++) state = pitStepFields(state, idle, seed, roomX, roomY);
+			return state[6];
+		});
+		const floor = await predictedFloor();
 		// Turn north, with A and D aligned to the east-west passage.
 		await page.evaluate(() => window.mobpit.renderer.setCamera(-Math.PI / 2, 0.84, 8));
 		for (const [target, key] of [['pit.5.0', 'KeyD'], [road, 'KeyA']]) {
@@ -169,6 +188,7 @@ test('a blast stays in its own room through a real handoff and return', { timeou
 			const actual = await page.evaluate(() => window.earth.survey());
 			assert.deepEqual(actual, target === road ? saved : { cuts: [], posts: [], shots: saved.shots });
 		}
+		assert.equal(await predictedFloor(), floor, 'the returning predictor applies the crater once');
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

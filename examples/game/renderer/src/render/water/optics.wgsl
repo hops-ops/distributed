@@ -28,18 +28,20 @@ fn water_edge(uv:vec2<f32>)->f32 {
 // Estimate the intersection of the transmitted ray with the bed. A sample
 // above the free surface belongs to a bank, a roof or an actor in front of
 // the ray. Fall back to the undistorted sample there and at screen edges.
-fn water_bed(v:vec3<f32>,ray:vec3<f32>,path:f32)->vec4<f32> {
-    let at=water_screen(v);
+fn water_bed(v:vec3<f32>,ray:vec3<f32>,path:f32,at:vec2<f32>,gap:f32)->vec4<f32> {
     let end=v+(u.view*vec4(ray,0.)).xyz*min(path,1.65);
     let warped=water_screen(end);
     let d=viewport_read_depth(warped);
     let hit=end*(d/max(.01,-end.z));
     let below=dot(u.view[1].xyz,v-hit);
     let valid=smoothstep(.014,.083,below)*(1.-smoothstep(1.1,2.1,length(hit-end)))*water_edge(warped);
-    let here=viewport_read_color(at);
-    let color=mix(here,viewport_read_color(warped),valid);
-    let depth=max(0.,viewport_read_depth(at)+v.z);
+    let depth=max(0.,gap);
     let dist=min(path,length(hit-v));
+    // Each filtered colour costs four loads. Only read both where the
+    // projected hit blends into the original receiver.
+    if valid==0. {return vec4(viewport_read_color(at),min(path,depth));}
+    if valid==1. {return vec4(viewport_read_color(warped),dist);}
+    let color=mix(viewport_read_color(at),viewport_read_color(warped),valid);
     // Preserve silhouettes around actors' submerged legs.
     return vec4(color,mix(min(path,depth),dist,valid));
 }

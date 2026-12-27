@@ -367,6 +367,8 @@ impl FittingRoom {
         scene
             .look_at(camera, Vector3::new(offset.x, focus + offset.y, 0.))
             .map_err(js)?;
-        self.gpu.present().map_err(js)
+        self.gpu
+            .present_resized(super::CanvasOutput::Direct)
+            .map_err(js)
     }
 }

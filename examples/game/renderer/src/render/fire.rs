@@ -131,7 +131,7 @@ pub(super) fn geometry(
 }
 
 impl Flames {
-    pub async fn new(gpu: &mut GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
+    pub async fn prepare(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Attach<Self>, String> {
         let preset = FirePreset::Brazier;
         let fuel = FuelField::new(SEED, preset, Quality::Balanced, 1);
         let field = GpuBuffer::zeroed(gpu.renderer(), fuel.bytes.len() as u64, BufferAccess::Read)
@@ -162,26 +162,28 @@ impl Flames {
         p.force_single_pass = true;
         p.side = Side::Double;
         p.vertex_program = Some(Arc::new(program));
-        let lamps = std::array::from_fn(|_| {
-            gpu.scene_mut().insert(NodeKind::Light(Light::Point {
-                color: Color::BLACK,
-                intensity: 0.,
-                distance: RADIUS,
-                decay: 2.,
-            }))
-        });
-        Ok(Self {
-            material: Arc::new(Material::Basic(mat)),
-            source: FireSource::new(preset, SEED),
-            palette: None,
-            params,
-            fuel,
-            field,
-            next: 0.,
-            lamps,
-            emitters: Vec::with_capacity(40),
-            light_sources: Vec::with_capacity(40),
-        })
+        Ok(Box::new(move |gpu| {
+            let lamps = std::array::from_fn(|_| {
+                gpu.scene_mut().insert(NodeKind::Light(Light::Point {
+                    color: Color::BLACK,
+                    intensity: 0.,
+                    distance: RADIUS,
+                    decay: 2.,
+                }))
+            });
+            Ok(Self {
+                material: Arc::new(Material::Basic(mat)),
+                source: FireSource::new(preset, SEED),
+                palette: None,
+                params,
+                fuel,
+                field,
+                next: 0.,
+                lamps,
+                emitters: Vec::with_capacity(40),
+                light_sources: Vec::with_capacity(40),
+            })
+        }))
     }
 
     pub fn set(&mut self, preset: FirePreset, palette: Option<PaletteId>, lit: bool) {
@@ -221,47 +223,55 @@ impl Flames {
         controls.palette = self.palette.unwrap_or(profile.palette);
         self.source.set(controls).map_err(str::to_owned)?;
         let state = self.source.update(t).map_err(str::to_owned)?;
-        if t >= self.next {
-            self.fuel.update(t * profile.speed);
-            self.field
-                .write(gpu.renderer(), 0, &self.fuel.bytes)
-                .map_err(|e| e.to_string())?;
-            self.next = t + UPDATE - (t - self.next).min(UPDATE * 0.6);
-        }
         let lut = state.palette.info();
-        let vector = |v: [f64; 3], w: f64| [v[0] as f32, v[1] as f32, v[2] as f32, w as f32];
-        let [nx, ny, nz] = self.fuel.dimensions;
-        let rows = [
-            [nx as f32, ny as f32, nz as f32, SLICES as f32],
-            [
-                state.aloft[0] as f32,
-                state.aloft[1] as f32,
-                state.power as f32,
-                profile.speed as f32,
-            ],
-            vector(lut.edge, state.soot),
-            vector(lut.body, state.ash),
-            vector(lut.core, self.fuel.radiance),
-            [
-                profile.width.clamp(0.48, 1.45) as f32,
-                profile.height.clamp(0.68, 1.89) as f32,
-                state.radiance as f32,
-                profile.kind as u8 as f32,
-            ],
-        ];
-        let mut bytes = [0; 96];
-        for (v, out) in rows.iter().flatten().zip(bytes.as_chunks_mut::<4>().0) {
-            out.copy_from_slice(&v.to_le_bytes());
+        // The fuel volume is sampled only by resident hearth meshes.
+        // It is a function of absolute time, so it can resume at the
+        // current instant. The source clock, beacons and wildfire still run.
+        if rooms.values().any(|room| room.hearths.flames.is_some()) {
+            if t >= self.next {
+                self.fuel.update(t * profile.speed);
+                self.field
+                    .write(gpu.renderer(), 0, &self.fuel.bytes)
+                    .map_err(|e| e.to_string())?;
+                self.next = t + UPDATE - (t - self.next).min(UPDATE * 0.6);
+            }
+            let vector = |v: [f64; 3], w: f64| [v[0] as f32, v[1] as f32, v[2] as f32, w as f32];
+            let [nx, ny, nz] = self.fuel.dimensions;
+            let rows = [
+                [nx as f32, ny as f32, nz as f32, SLICES as f32],
+                [
+                    state.aloft[0] as f32,
+                    state.aloft[1] as f32,
+                    state.power as f32,
+                    profile.speed as f32,
+                ],
+                vector(lut.edge, state.soot),
+                vector(lut.body, state.ash),
+                vector(lut.core, self.fuel.radiance),
+                [
+                    profile.width.clamp(0.48, 1.45) as f32,
+                    profile.height.clamp(0.68, 1.89) as f32,
+                    state.radiance as f32,
+                    profile.kind as u8 as f32,
+                ],
+            ];
+            let mut bytes = [0; 96];
+            for (v, out) in rows.iter().flatten().zip(bytes.as_chunks_mut::<4>().0) {
+                out.copy_from_slice(&v.to_le_bytes());
+            }
+            self.params
+                .write(gpu.renderer(), 0, &bytes)
+                .map_err(|e| e.to_string())?;
         }
-        self.params
-            .write(gpu.renderer(), 0, &bytes)
-            .map_err(|e| e.to_string())?;
         self.emitters.clear();
         self.emitters.extend_from_slice(&wildfire.emitters);
         self.light_sources.clear();
         self.light_sources.extend_from_slice(&wildfire.lights);
         let power = (state.light * 0.75 + state.power * 0.7) * self.fuel.radiance;
         for room in rooms.values() {
+            if room.beacons.is_empty() && room.hearths.flames.is_none() {
+                continue;
+            }
             let root = gpu
                 .scene()
                 .get(room.root)

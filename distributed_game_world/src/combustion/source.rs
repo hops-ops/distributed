@@ -1433,34 +1433,42 @@ pub fn flow_texture() -> Vec<u8> {
             let grid = (0..n * n * n)
                 .map(|_| rng.next() as f32)
                 .collect::<Vec<_>>();
-            let f = (0..size)
-                .map(|i| smooth(0., 1., (i * n % size) as f64 / size as f64))
-                .collect::<Vec<_>>();
-            let id = (0..size).map(|i| i * n / size).collect::<Vec<_>>();
-            let at = |x: usize, y: usize, z: usize| {
-                f64::from(grid[(z & mask) * n * n + (y & mask) * n + (x & mask)])
-            };
-            for z in 0..size {
-                for y in 0..size {
-                    for x in 0..size {
-                        let [a, b, c] = [id[x], id[y], id[z]];
-                        let u = f[x];
-                        let v = f[y];
-                        let w = f[z];
-                        let low = mix(
-                            mix(at(a, b, c), at(a + 1, b, c), u),
-                            mix(at(a, b + 1, c), at(a + 1, b + 1, c), u),
-                            v,
-                        );
-                        let high = mix(
-                            mix(at(a, b, c + 1), at(a + 1, b, c + 1), u),
-                            mix(at(a, b + 1, c + 1), at(a + 1, b + 1, c + 1), u),
-                            v,
-                        );
-                        let p = (z * size + y) * size + x;
-                        samples[p] = (f64::from(samples[p]) + amp * mix(low, high, w)) as f32;
+            // Trilinear interpolation is separable. Expand each lattice
+            // row in X once, then interpolate those rows into two rolling
+            // XY planes. Keep f64 through the Z mix, rounding to f32 only
+            // at the original octave boundary.
+            let stride = size / n;
+            let axis: [_; FLOW_TEXTURE_SIZE] = std::array::from_fn(|i| {
+                let a = i / stride;
+                let t = smooth(0., 1., (i % stride) as f64 / stride as f64);
+                (a, (a + 1) & mask, t)
+            });
+            let mut rows = vec![[0.; FLOW_TEXTURE_SIZE]; n];
+            let mut expand = |z: usize, plane: &mut [f64]| {
+                let source = &grid[z * n * n..][..n * n];
+                for (row, values) in rows.iter_mut().zip(source.chunks_exact(n)) {
+                    for (out, &(a, b, t)) in row.iter_mut().zip(&axis) {
+                        *out = mix(f64::from(values[a]), f64::from(values[b]), t);
                     }
                 }
+                for (row, &(a, b, t)) in plane.chunks_exact_mut(size).zip(&axis) {
+                    let (lo, hi) = (&rows[a], &rows[b]);
+                    for x in 0..size {
+                        row[x] = mix(lo[x], hi[x], t);
+                    }
+                }
+            };
+            let mut low = vec![0.; size * size];
+            let mut high = vec![0.; size * size];
+            expand(0, &mut low);
+            for (z, block) in samples.chunks_exact_mut(stride * size * size).enumerate() {
+                expand((z + 1) & mask, &mut high);
+                for (plane, &(_, _, w)) in block.chunks_exact_mut(size * size).zip(&axis) {
+                    for ((v, &a), &b) in plane.iter_mut().zip(&low).zip(&high) {
+                        *v = (f64::from(*v) + amp * mix(a, b, w)) as f32;
+                    }
+                }
+                std::mem::swap(&mut low, &mut high);
             }
         }
         for (i, &v) in samples.iter().enumerate() {

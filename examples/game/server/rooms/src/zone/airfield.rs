@@ -309,11 +309,31 @@ mod tests {
                 host.drain_outbound();
             }
         };
-        run(&mut host, 80, PitInput::INTERACT, 0, 0);
-        assert_eq!(host.zone().players[&ids[0]].pilot.phase, Phase::Cold);
+        run(&mut host, 24, PitInput::INTERACT, 0, 0);
+        assert_eq!(host.zone().players[&ids[0]].pilot.phase, Phase::Boarding);
         assert_eq!(host.zone().players[&ids[1]].pilot.phase, Phase::Walk);
-        assert_eq!(host.zone().players[&ids[0]].view().unwrap().motor & 15, 2);
+        let pilot = &host.zone().players[&ids[0]];
+        let view = pilot.view().unwrap();
+        assert_eq!(view.motor & 15, 2);
+        let [motor, tilt, course, door] = pilot.pilot.words();
+        assert_eq!(view.motor, motor);
+        assert_eq!(
+            view.instruments,
+            [tilt.to_le_bytes(), course.to_le_bytes(), door.to_le_bytes()].concat()
+        );
+        assert!(host.zone().players[&ids[1]]
+            .view()
+            .unwrap()
+            .instruments
+            .is_empty());
         assert!(host.zone().fleet.as_ref().unwrap().0[1].occupied);
+        run(&mut host, 56, PitInput::INTERACT, 0, 0);
+        let pilot = &host.zone().players[&ids[0]];
+        assert_eq!(pilot.pilot.phase, Phase::Cold);
+        let view = pilot.view().unwrap();
+        assert_eq!(view.motor & 15, 2);
+        // The approach clears when seated. This stand faces due east.
+        assert!(view.instruments.is_empty());
         run(&mut host, 1, PitInput::ATTACK, 0, 0);
         run(&mut host, 113, 0, 0, 127);
         run(&mut host, 140, 0, 0, -127);

@@ -24,16 +24,26 @@ impl Grid {
     pub async fn new(gpu: &GpuApp) -> Result<Self, String> {
         let parameters = GpuBuffer::zeroed(gpu.renderer(), STORAGE as u64, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
-        let shader = ShaderProgram::new(gpu.renderer(), include_str!("grid.wgsl"), &[&parameters])
-            .await
-            .map_err(|e| e.to_string())?;
+        // The shader receives the original (pre-deformation) position
+        // here. Interpolate depth exactly as the former color attribute.
+        let shader = ShaderProgram::with_projection(
+            gpu.renderer(),
+            include_str!("grid.wgsl"),
+            &[&parameters],
+            &[],
+            "fn project_vertex(s:VertexOut,p:vec3<f32>)->VertexOut {
+                var vertex=s; vertex.color.r=p.y; return vertex;
+            }",
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         let mut material = MeshBasicMaterial::default();
         material.properties.vertex_program = Some(Arc::new(shader));
         material.properties.transparent = true;
         material.properties.force_single_pass = true;
         material.properties.depth_write = false;
         material.properties.side = Side::Double;
-        material.properties.vertex_colors = true;
+        material.properties.vertex_uniforms[0][0] = game_sim::mobpit::drainage::BASIN.level();
         material.properties.fog = true;
         Ok(Self {
             texture: Arc::new(grid_texture()?),

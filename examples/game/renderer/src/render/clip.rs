@@ -1,0 +1,230 @@
+//! Trim complete offscreen strips without changing the resident index
+//! buffer or splitting draws. The shadow map keeps its own light frustum.
+use super::*;
+use distributed_game_three::three_rs_wasm::{geometry::DrawRange, math::Box3};
+mod shadow;
+pub(super) use shadow::Sun;
+
+pub(super) struct View {
+    pub eye: Vector3,
+    pub projection: Matrix4,
+    pub frustum: Frustum,
+}
+
+impl View {
+    pub fn sun(&self, gpu: &GpuApp) -> Result<Sun, String> {
+        let node = gpu.scene().get(gpu.sun_node()).map_err(|e| e.to_string())?;
+        let NodeKind::Light(Light::Directional { target, .. }) = &node.kind else {
+            return Err("expected the directional sun".into());
+        };
+        Ok(Sun::new(
+            self.frustum.planes.map(|p| (p.normal, p.constant)),
+            node.position,
+            *target,
+            node.up,
+            node.shadow.extent,
+        ))
+    }
+
+    // The orbit camera is a scene root. Sample after placing it, including
+    // any shake, since matrix_world still describes the preceding frame.
+    pub fn new(gpu: &GpuApp) -> Result<Self, String> {
+        let camera = gpu
+            .scene()
+            .get(gpu.camera_node())
+            .map_err(|e| e.to_string())?;
+        let NodeKind::Camera(Camera::Perspective(lens)) = &camera.kind else {
+            return Err("expected a perspective camera".into());
+        };
+        let eye = camera.position;
+        let view = Matrix4::from_rotation_translation(camera.quaternion, eye).inverse();
+        let projection = lens.projection_matrix().map_err(|e| e.to_string())? * view;
+        Ok(Self {
+            eye,
+            projection,
+            frustum: Frustum::from_projection(projection),
+        })
+    }
+}
+
+// One row on an unbroken terrain mesh. Compute the actual bounds so
+// holes, cropped caves and irregular basin contours need no special case.
+const STRIP: usize = 160 * 3;
+
+pub(super) struct Surface {
+    pub node: Object3D,
+    bounds: Box3,
+    strips: Vec<Box3>,
+    count: usize,
+}
+
+impl Surface {
+    pub fn mounted(gpu: &GpuApp, node: Object3D) -> Result<Self, String> {
+        let draw = gpu.scene().get(node).map_err(|e| e.to_string())?;
+        let NodeKind::Mesh(mesh) = &draw.kind else {
+            return Err("expected an indexed room mesh".into());
+        };
+        Ok(Self::new(node, &mesh.geometry))
+    }
+
+    pub fn new(node: Object3D, geometry: &BufferGeometry) -> Self {
+        Self::padded(node, geometry, Vector3::ZERO, |y| y)
+    }
+
+    pub fn canopy(node: Object3D, geometry: &BufferGeometry) -> Self {
+        // canopy.wgsl caps leverage at 1.25, gust at 1.13 and flutter
+        // at .175. The bend uniform approaches .76 at extreme winds.
+        Self::padded(node, geometry, Vector3::new(1.5, 0.33, 1.5), |y| y)
+    }
+
+    pub fn water(node: Object3D, geometry: &BufferGeometry, waves: f64) -> Self {
+        // Sheet Y encodes bed depth. Only the shader positions the surface.
+        // In addition to waves, reserve .26 m of rise, .27 m of hull
+        // displacement and .12 m of swash. Held water can reach .125 m
+        // over a bank .38 m above datum. Contacts are added per frame.
+        let padding = Vector3::new(waves * 0.58, waves + 0.8, waves * 0.58);
+        Self::sheet(node, geometry, padding)
+    }
+
+    pub fn sheet(node: Object3D, geometry: &BufferGeometry, padding: Vector3) -> Self {
+        Self::padded(node, geometry, padding, |_| {
+            game_sim::mobpit::drainage::BASIN.level()
+        })
+    }
+
+    pub fn plants(node: Object3D, geometry: &BufferGeometry) -> Self {
+        let Some(Attribute::F32(wind)) = geometry.attributes.get("uv") else {
+            unreachable!("plants have signed compliance");
+        };
+        // cover.wgsl encodes floating organs as -(8 + flex). At maximum
+        // wind, |sway| <= .33 * 1.22 * flex, |shove| <= .87 * flex and
+        // |flutter| <= .33 * .16 * flex. Only floaters follow the stage.
+        let mut flex = 0_f32;
+        let mut lift = 0.;
+        for &[_, value] in wind.array().as_chunks::<2>().0 {
+            if value <= -8. {
+                flex = flex.max(-value - 8.);
+                lift = f64::from(distributed_game_world::ecology::MAX_RISE);
+            } else {
+                flex = flex.max(value.abs());
+            }
+        }
+        let f = f64::from(flex);
+        Self::padded(
+            node,
+            geometry,
+            Vector3::new(1.3 * f, 0.57 * f + lift, 1.1 * f),
+            |y| y,
+        )
+    }
+
+    fn padded(
+        node: Object3D,
+        geometry: &BufferGeometry,
+        padding: Vector3,
+        height: impl Fn(f32) -> f32,
+    ) -> Self {
+        let Some(Attribute::F32(points)) = geometry.attributes.get("position") else {
+            unreachable!("room surfaces have packed positions");
+        };
+        let points = points.array().as_chunks::<3>().0;
+        let indices = geometry.index.as_deref().expect("indexed room surface");
+        let margin = padding + Vector3::splat(0.01);
+        let mut bounds = Box3::default();
+        let strips = indices
+            .chunks(STRIP)
+            .map(|indices| {
+                // Reflect Z exactly as the room root does. Allow for rounding
+                // in the GPU's single precision model and projection matrices.
+                let mut b = Box3::from_points(indices.iter().map(|&i| {
+                    let [x, y, z] = points[i as usize];
+                    Vector3::new(x.into(), height(y).into(), -f64::from(z))
+                }));
+                b.min -= margin;
+                b.max += margin;
+                bounds.expand_by_point(b.min);
+                bounds.expand_by_point(b.max);
+                b
+            })
+            .collect();
+        Self {
+            node,
+            bounds,
+            strips,
+            count: indices.len(),
+        }
+    }
+
+    pub fn trim(&self, gpu: &mut GpuApp, frustum: &Frustum, root: Vector3) -> Result<(), String> {
+        self.trim_moving(gpu, frustum, root, Vector3::ZERO)
+    }
+
+    pub fn trim_plants(
+        &self,
+        gpu: &mut GpuApp,
+        camera: &View,
+        root: Vector3,
+        far: f64,
+    ) -> Result<(), String> {
+        // cover.wgsl discards every fragment at radial distances >= far - 1.
+        // Keep that last metre for rounding. These boxes include wind, water
+        // level and the player's push, including at the edge of a patch.
+        let eye = camera.eye - root;
+        let radius_squared = far * far;
+        self.select(gpu, |b| {
+            eye.distance_squared(eye.clamp(b.min, b.max)) <= radius_squared
+                && camera.frustum.intersects_box(Box3 {
+                    min: b.min + root,
+                    max: b.max + root,
+                })
+        })
+    }
+
+    pub fn shadow(&self, gpu: &mut GpuApp, sun: &Sun, root: Vector3) -> Result<(), String> {
+        let reaches = |b: &Box3| sun.reaches_view(root + b.min, root + b.max);
+        let casts = reaches(&self.bounds) && self.strips.iter().any(reaches);
+        gpu.scene_mut()
+            .get_mut(self.node)
+            .map_err(|e| e.to_string())?
+            .cast_shadow = casts;
+        Ok(())
+    }
+
+    pub fn trim_moving(
+        &self,
+        gpu: &mut GpuApp,
+        frustum: &Frustum,
+        root: Vector3,
+        motion: Vector3,
+    ) -> Result<(), String> {
+        let (min, max) = (root - motion, root + motion);
+        self.select(gpu, |b| {
+            frustum.intersects_box(Box3 {
+                min: b.min + min,
+                max: b.max + max,
+            })
+        })
+    }
+
+    fn select(&self, gpu: &mut GpuApp, visible: impl Fn(&Box3) -> bool) -> Result<(), String> {
+        let mut range = DrawRange {
+            start: 0,
+            count: Some(0),
+        };
+        if !self.strips.is_empty() && visible(&self.bounds) {
+            if let Some(first) = self.strips.iter().position(&visible) {
+                let last = self.strips[first + 1..]
+                    .iter()
+                    .rposition(visible)
+                    .map_or(first, |i| i + first + 1);
+                range.start = first * STRIP;
+                range.count = Some(self.count.min((last + 1) * STRIP) - range.start);
+            }
+        }
+        gpu.scene_mut()
+            .get_mut(self.node)
+            .map_err(|e| e.to_string())?
+            .draw_range = Some(range);
+        Ok(())
+    }
+}

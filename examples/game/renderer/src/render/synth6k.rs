@@ -75,21 +75,15 @@ fn create_atlas(gpu: &GpuApp, format: u32) -> GpuTexture {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     });
-    let gpu_tex = GpuTexture {
+    // Until a complete pack is uploaded, both shaders skip the atlas.
+    GpuTexture {
         texture,
         view,
         sampler: sampler(device),
-    };
-    if format == FORMAT_RGBA8 {
-        let blank = vec![128u8; (SIDE * SIDE * 4) as usize];
-        for layer in 0..ATLAS_LAYERS {
-            write_map(gpu, &gpu_tex, format, layer, &blank);
-        }
     }
-    gpu_tex
 }
 
-fn write_map(gpu: &GpuApp, target: &GpuTexture, format: u32, layer: u32, bytes: &[u8]) {
+fn write_maps(gpu: &GpuApp, target: &GpuTexture, format: u32, bytes: &[u8]) {
     let (bpr, rows) = if format == FORMAT_RGBA8 {
         (SIDE * 4, SIDE)
     } else {
@@ -99,11 +93,7 @@ fn write_map(gpu: &GpuApp, target: &GpuTexture, format: u32, layer: u32, bytes: 
         wgpu::TexelCopyTextureInfo {
             texture: &target.texture,
             mip_level: 0,
-            origin: wgpu::Origin3d {
-                x: 0,
-                y: 0,
-                z: layer,
-            },
+            origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
         },
         bytes,
@@ -115,7 +105,7 @@ fn write_map(gpu: &GpuApp, target: &GpuTexture, format: u32, layer: u32, bytes: 
         wgpu::Extent3d {
             width: SIDE,
             height: SIDE,
-            depth_or_array_layers: 1,
+            depth_or_array_layers: ATLAS_LAYERS,
         },
     );
 }
@@ -148,13 +138,13 @@ impl Maps {
                 self.format_name()
             ));
         }
-        let map = header.map_bytes().map_err(str::to_string)?;
-        let mut offset = synth6k_pack::HEADER_BYTES;
-        for layer in 0..ATLAS_LAYERS {
-            let start = offset;
-            offset += map;
-            write_map(gpu, &self.atlas, self.format, layer, &data[start..offset]);
-        }
+        // parse validated the full, tightly packed layer sequence.
+        write_maps(
+            gpu,
+            &self.atlas,
+            self.format,
+            &data[synth6k_pack::HEADER_BYTES..],
+        );
         self.uploaded = true;
         self.enabled = header.flags & 1 != 0;
         self.bytes = data.len();
