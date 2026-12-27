@@ -890,8 +890,23 @@ mod tests {
 
     #[test]
     fn sides_that_nobody_sees_are_left_out() {
-        let plan = Building::Shop.plan(3, Frame::level([0.; 3]));
-        let (pieces, beside) = (plan.built().pieces, plan.neighbours());
+        // A solid wall across two draw bays has a known outer surface.
+        // The furnished shop also has windows, stairs and freestanding fittings.
+        let mut plan = Plan::new(Frame::level([0.; 3]));
+        let seam = (BAY * 1000.) as i16;
+        for x in -2..2 {
+            for y in 0..4 {
+                for z in 0..4 {
+                    plan.seats.push(Seat::new(
+                        [seam + x * 225, y * 112, z * 75],
+                        [225, 112, 75],
+                        Material::Brick,
+                    ));
+                }
+            }
+        }
+        assert_eq!(parts(&plan).len(), 2);
+        let (mut pieces, beside) = (plan.built().pieces, plan.neighbours());
         let draw = |pieces: &[Piece]| {
             let mut sum = Skin::default();
             for place in parts(&plan) {
@@ -900,13 +915,12 @@ mod tests {
             sum
         };
         let all = draw(&pieces);
-        let sides = all.indices.len() / 6;
-        println!("{} pieces, {sides} sides", pieces.len());
-        assert!(sides < 2 * pieces.len());
-        // Those behind one that is gone show.
-        let (first, rest) = pieces.split_last().unwrap();
-        assert!(!beside[usize::from(first.seat)].is_empty());
-        assert!(draw(rest).indices.len() > all.indices.len());
+        let sides = 6 * 4 * 4;
+        assert_eq!(all.indices.len(), sides * 6);
+        // Removing a brick from the front loses one face and exposes five,
+        // including the side in the neighbouring bay.
+        pieces.retain(|p| p.seat(&plan).at != [seam, 0, 150]);
+        assert_eq!(draw(&pieces).indices.len(), (sides - 1 + 5) * 6);
         // Whoever looks from outside sees no hole: it still is closed around.
         let mut seen: V3 = [0.; 3];
         for t in all.indices.as_chunks::<3>().0 {
