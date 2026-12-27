@@ -1,7 +1,6 @@
-// The light on a face in a house by day: what comes in at its windows and holes,
-// and goes from wall to wall (masonry::daylight::falls). An eye in there is used to
-// it, and sees more in the corners than a picture would. From outside it is dark.
-fn room_light(p:vec3<f32>,n:vec3<f32>)->f32 {
+// How much light falls on a face in a house (masonry::daylight::falls), from the
+// day or, further on in the list, from its lamps.
+fn falls(p:vec3<f32>,n:vec3<f32>,first:i32)->f32 {
     let ground=climate.house[0]; let roof=climate.house[1];
     let lo=vec3(ground.x,ground.w,roof.z);
     let size=vec3(ground.z,ground.y,roof.x)-lo;
@@ -13,18 +12,26 @@ fn room_light(p:vec3<f32>,n:vec3<f32>)->f32 {
         let c=vec3(k&1,(k>>1u)&1,k>>2u);
         let w=select(1.-f,f,c==vec3(1));
         let at=i+c;
-        light+=w.x*w.y*w.z*climate.daylight[at.x+10*(at.y+10*at.z)];
+        light+=w.x*w.y*w.z*climate.light[first+at.x+10*(at.y+10*at.z)];
     }
     let long=length(light.yzw);
     let toward=dot(light.yzw,vec3(n.x,-n.z,n.y))/max(long,1.e-6);
     let one=min(long/max(light.x,1.e-6),1.);
     let even=(1.-one)/(1.+one);
     let sharp=1.+2.*one;
-    let lobe=(sharp+1.)*pow(max(.5+.5*toward,0.),sharp);
+    return light.x*(even+(1.-even)*(sharp+1.)*pow(max(.5+.5*toward,0.),sharp));
+}
+// All light in a house, from this much outside. An eye in there is used to it, and
+// sees more in the corners than a picture would. From outside it is dark by day,
+// and where lamps are on the night is darker than it was.
+fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
     let eye=-(vec4(u.view[3].xyz,0.)*u.view).xyz;
-    let hero=vec3(climate.wonder.z,roof.x-1.,climate.wonder.w);
+    let hero=vec3(climate.wonder.z,climate.house[1].x-1.,climate.wonder.w);
     let used=max(indoors(eye),indoors(hero));
-    return mix(.62,1.45,used)*pow(light.x*(even+(1.-even)*lobe),.62);
+    let on=evening();
+    var light=mix(.62,1.45,used)*(1.-.6*on)*pow(falls(p,n,0),.62)*vec3(1.03,1.,.94)*outside;
+    if on>0. {light+=on*3.*pow(falls(p,n,500),.8)*vec3(1.,.70,.40);}
+    return light;
 }
 // Takes the light of the sky back out of a surface that lies underground, and
 // some of it under the crowns of an old wood. In a house the light of the room
@@ -48,7 +55,7 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     }
     let color=fragment_diffuse.rgb*(1.-result.metalness)*.31830989;
     if house>0. {
-        result.emissive+=house*color*(vec3(1.03,1.,.94)*room*room_light(s.position,n)-sky);
+        result.emissive+=house*color*(room_light(s.position,n,room)-sky);
         return result;
     }
     // Light that the crystals and the lamps throw from wall to wall, or that

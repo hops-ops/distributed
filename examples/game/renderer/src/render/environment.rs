@@ -26,7 +26,7 @@ use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_S
 /// Up to four caves around the hero, as climate.wgsl reads them.
 pub(super) type Caves = [[f32; 4]; 8];
 /// The house closest to the hero and the light in it, as climate.wgsl reads them.
-pub(super) type House = [[f32; 4]; 2 + daylight::ALL];
+pub(super) type House = [[f32; 4]; 2 + 2 * daylight::ALL];
 
 mod deposits;
 mod storm;
@@ -392,7 +392,7 @@ impl Environment {
             cold: 0.,
             wonder: [0.; 4],
             caves: Default::default(),
-            house: [[0.; 4]; 2 + daylight::ALL],
+            house: [[0.; 4]; 2 + 2 * daylight::ALL],
             shelter: None,
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
