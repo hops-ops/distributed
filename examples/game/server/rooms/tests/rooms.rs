@@ -1758,7 +1758,7 @@ fn city_breaches_open_for_players_and_survive_hibernation() {
 fn a_car_changes_blocks_once_then_becomes_another_players_ride_after_sleep() {
     use distributed_game::GameInput;
     use game_sim::mobpit::{
-        street::{Drive, Kind, Parking},
+        street::{Drive, Kind, Parking, Seat},
         PitRoomContext,
     };
 
@@ -1781,18 +1781,28 @@ fn a_car_changes_blocks_once_then_becomes_another_players_ride_after_sleep() {
         market.push_input(client, 1, 1, &command(0, use_key));
     }
     tick(&mut market, &clock);
-    let owners: Vec<_> = [driver, visitor]
+    let drivers: Vec<_> = [driver, visitor]
         .into_iter()
-        .filter(|&(_, id)| market.zone().player_view(id).unwrap().drive != 0)
+        .filter(|&(_, id)| {
+            let p = market.zone().player_view(id).unwrap();
+            p.drive != 0 && Seat::of(p.travel) == Seat::DRIVER
+        })
         .collect();
     assert_eq!(
-        owners.len(),
+        drivers.len(),
         1,
-        "two simultaneous interactions have one winner"
+        "two simultaneous interactions have one driver"
     );
-    let (client, id) = owners[0];
+    let (client, id) = drivers[0];
     let car = Drive(market.zone().player_view(id).unwrap().drive);
     assert_eq!(car.kind(), Some(Kind::Car));
+    // The second rider gets a passenger seat. Leaving it must neither
+    // park the car nor take the wheel away from the first rider.
+    let other = if id == driver.1 { visitor } else { driver };
+    let passenger = market.zone().player_view(other.1).unwrap();
+    assert_eq!(Drive(passenger.drive).id(), car.id());
+    assert!(Seat::of(passenger.travel).passenger());
+    market.disconnect(other.0, true);
     for seq in 2..140 {
         market.push_input(client, seq, seq, &command(127, 0));
         tick(&mut market, &clock);
@@ -1858,6 +1868,18 @@ fn a_car_changes_blocks_once_then_becomes_another_players_ride_after_sleep() {
             &command(0, if seq == 65 { use_key } else { PitInput::ATTACK }),
         );
         tick(&mut north, &clock);
+    }
+    // F starts a dismount. The driver retains the car until both feet
+    // have cleared the doorway.
+    let opening = north.zone().player_view(id).unwrap();
+    assert_eq!(Drive(opening.drive).id(), car.id());
+    assert_ne!(opening.dash, 0);
+    for seq in 66..=130 {
+        north.push_input(joined.client, seq, seq, &command(0, 0));
+        tick(&mut north, &clock);
+        if north.zone().player_view(id).unwrap().drive == 0 {
+            break;
+        }
     }
     let walk = north.zone().player_view(id).unwrap();
     assert_eq!((walk.drive, walk.swing), (0, 0));
