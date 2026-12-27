@@ -291,7 +291,7 @@ impl Plant {
                 tuft: 0.36,
                 droop: 0.,
                 bole: 0.33,
-                bark: [0.21, 0.130, 0.085],
+                bark: [0.36, 0.255, 0.195],
                 leaves: [[0.110, 0.145, 0.078], [0.270, 0.335, 0.165]],
                 ..elm
             },
@@ -299,8 +299,8 @@ impl Plant {
                 tall: [8.5, 13.],
                 reach: 0.20,
                 bole: 0.34,
-                bark: [0.155, 0.115, 0.088],
-                leaves: [[0.095, 0.138, 0.070], [0.250, 0.335, 0.155]],
+                bark: [0.27, 0.220, 0.180],
+                leaves: [[0.080, 0.130, 0.072], [0.205, 0.310, 0.160]],
                 ..elm
             },
             Self::Elm | Self::Fern => elm,
@@ -492,9 +492,13 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
             }
         }
     }
+    // The lowest twigs level out above it, but never into one plane.
+    const EASE: f32 = 0.6;
     for i in start..mesh.materials.len() {
-        if mesh.materials[i] == Surface::Foliage {
-            mesh.positions[3 * i + 1] = mesh.positions[3 * i + 1].max(origin[1] + head);
+        let y = &mut mesh.positions[3 * i + 1];
+        let over = *y - origin[1] - head;
+        if mesh.materials[i] == Surface::Foliage && over < EASE {
+            *y += EASE * (over / EASE - 1.).exp() - over;
         }
     }
     darken(mesh, start);

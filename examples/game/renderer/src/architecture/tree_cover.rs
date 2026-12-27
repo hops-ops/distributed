@@ -4,7 +4,7 @@ use crate::habitat::CoverScars;
 use distributed_game_world::{
     architecture::{
         blend,
-        trees::{COLUMNS, SHEET},
+        trees::{Plant, COLUMNS, SHEET},
         Mesh, Surface,
     },
     botany::Season,
@@ -138,6 +138,11 @@ impl TreeCoverModel {
                 (true, Season::Winter) => 0.0,
                 _ => 1.0,
             };
+            let gold = if tree.plant == Some(Plant::Birch) {
+                0.80
+            } else {
+                0.46
+            };
             let char = f32::from(grade.min(7)) / 7.;
             let foliage = retained * (1. - char).powf(1.16);
             let soot = char.powf(0.85) * 0.90;
@@ -148,15 +153,15 @@ impl TreeCoverModel {
                     if seasonal && visible[i] {
                         let pigment = &mut colors[i * 3..i * 3 + 3];
                         let [r, g, b] = [pigment[0], pigment[1], pigment[2]];
-                        // Warmer base colour in early autumn, with ochre
-                        // through russet variation between whole sprays.
+                        // Autumn runs from ochre to russet, a spray at a time.
+                        // Birches turn yellow only.
                         let tone = match season {
                             Season::Autumn => [
                                 (g * 1.08 + r * 0.25).min(1.),
-                                g * (0.46 + 0.50 * rank),
+                                g * (gold + (0.96 - gold) * rank),
                                 b * 0.62,
                             ],
-                            Season::Spring => [r * 0.8 + 0.18 * g, (g * 1.14).min(1.), b * 0.89],
+                            Season::Spring => [r * 0.92 + 0.14 * g, (g * 1.05).min(1.), b * 0.80],
                             _ => [r, g, b],
                         };
                         pigment.copy_from_slice(&tone);

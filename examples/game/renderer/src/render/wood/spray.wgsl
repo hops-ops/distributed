@@ -117,12 +117,13 @@ struct Fleck {
     inside:f32,
     key:f32,
     middle:vec2<f32>,
-    // How far off its midrib.
-    off:f32,
+    // Where on it, along its midrib and across.
+    at:vec2<f32>,
 }
+// Each is as wide as `size` to both ends, pointed if it is slim.
 fn fleck(p:vec2<f32>,size:f32,slim:f32,lobes:f32)->Fleck{
     let corner=floor(p-.5);
-    var top=Fleck(-1.,0.,p,0.);
+    var top=Fleck(-1.,0.,p,vec2(0.));
     for(var k=0;k<4;k++){
         let cell=corner+vec2(f32(k&1),f32(k>>1u));
         let key=leaf_hash(cell);
@@ -131,8 +132,10 @@ fn fleck(p:vec2<f32>,size:f32,slim:f32,lobes:f32)->Fleck{
         let way=vec2(cos(key*39.),sin(key*39.));
         let d=p-middle;
         let q=vec2(dot(d,way),d.x*way.y-d.y*way.x);
-        let inside=size*(.8+.4*place.x)*(1.-lobes*abs(sin(q.x*8.)))-length(q*vec2(1.,slim));
-        if select(inside>top.inside,key>top.key || top.inside<=0.,inside>0.) {top=Fleck(inside,key,middle,abs(q.y));}
+        let long=size*(.8+.4*place.x);
+        let bend=.5*long*(slim-1./slim);
+        let inside=bend+long/slim-length(vec2(q.x,bend+abs(q.y)*(1.+lobes*(1.-abs(sin(q.x*9.))))));
+        if select(inside>top.inside,key>top.key || top.inside<=0.,inside>0.) {top=Fleck(inside,key,middle,q);}
     }
     return top;
 }
@@ -147,7 +150,7 @@ fn strewn(uv:vec2<f32>,fine:f32,habit:vec4<f32>,conifer:bool)->Twig{
     // Those of a conifer lie along its shoots.
     let lean=select(0.,.72*sign(at.x),conifer);
     let cell=habit.x*exp2(ceil(log2(max(fine*1.5/habit.x,1.))));
-    let leaf=fleck((vec2(at.x,at.y-lean*at.x)+shift)/cell,.62,habit.y,habit.z);
+    let leaf=fleck((vec2(at.x,at.y-lean*at.x)+shift)/cell,.68,habit.y,habit.z);
     // A leaf is there if its tuft is.
     let tuft=fleck(leaf.middle*cell/TUFT,.60,1.,0.);
     let middle=tuft.middle*TUFT-shift;
@@ -155,8 +158,11 @@ fn strewn(uv:vec2<f32>,fine:f32,habit:vec4<f32>,conifer:bool)->Twig{
     let wide=select(max(shoot_length(along,1.15,.78),.35),shoot_length(along,1.05,.60),conifer);
     let whole=tuft.inside-.28*fract(leaf.key*17.3)-.8*max(abs(middle.x)/max(wide,.05)-.75,0.);
     let blade=select(-1.,leaf.inside*cell,whole>0. && along<3.2);
-    let rib=1.-.35*smoothstep(.06,.01,leaf.off)*smoothstep(.16,.05,fine/cell);
-    let tone=clamp(.55*leaf.key+.25*tuft.key+.5*whole,0.,1.)*rib;
+    // It is folded along its midrib, and veins leave that to both sides.
+    let off=abs(leaf.at.y);
+    let vein=min(off,abs(fract((leaf.at.x-.8*off)*6.)-.5)*.16);
+    let fold=(.94+.12*step(0.,leaf.at.y))*(1.-.24*smoothstep(.022,.006,vein)*smoothstep(.12,.04,fine/cell));
+    let tone=clamp(.55*leaf.key+.25*tuft.key+.5*whole,0.,1.)*fold;
     // Near the eye wood shows between the leaves, but does not stick out of them.
     if conifer || fine>.03 || blade>0. || whole<-.12 {return Twig(blade,0.,tone,leaf.key);}
     return Twig(twigs(at,number%64.,habit.w),1.,.5,0.);
@@ -173,10 +179,10 @@ fn spray(uv:vec2<f32>,fine:f32)->Twig{
     }
     var habit=vec4(.125,1.4,0.,.30);
     switch kind {
-        case 2: {habit=vec4(.135,1.6,.22,.27);}
+        case 2: {habit=vec4(.135,1.7,.9,.27);}
         case 3: {habit=vec4(.095,1.35,0.,.23);}
         case 4: {habit=vec4(.070,2.2,0.,.24);}
-        case 5: {habit=vec4(.230,1.2,.25,.42);}
+        case 5: {habit=vec4(.230,1.2,1.,.42);}
         case 6: {habit=vec4(.42,.150,.105,.020);}
         case 7: {habit=vec4(.27,.078,.034,.013);}
         default: {}
