@@ -146,3 +146,47 @@ export class RideTimings {
 		return { ...this.gaps, frames: this.count, stalls: this.stalls };
 	}
 }
+
+type Controls = { mx: number; my: number; buttons: number; shot: number };
+
+/** The room advances once per input. Past the replay limit the next
+ * acknowledgement discards distance that only the client drove. Keep
+ * sampling at the room rate, but taper repeats before that happens. */
+export class DrivePacing {
+	private previous?: Controls;
+	private phase = 0;
+	private readonly capacity: number;
+
+	constructor(capacity: number) {
+		this.capacity = capacity;
+	}
+
+	reset(): void {
+		this.previous = undefined;
+		this.phase = 0;
+	}
+
+	/** Interpolation time for this step, or undefined to hold a duplicate.
+	 * The simulation step and the wire format are always fixed. */
+	interval(input: Controls, pending: number, tickMs: number): number | undefined {
+		const last = this.previous;
+		const changed = !last || input.shot !== 0 || input.buttons !== last.buttons ||
+			Math.abs(input.mx - last.mx) > 4 || Math.abs(input.my - last.my) > 4 ||
+			Math.sign(input.mx) !== Math.sign(last.mx) || Math.sign(input.my) !== Math.sign(last.my);
+		// Full rate through half the queue. Reserve four changes (e.g.
+		// brake, release, turn, straighten) even if replies stop entirely.
+		const reserve = Math.min(4, Math.floor(this.capacity / 4));
+		const rate = Math.min(1, Math.max(0, (this.capacity - reserve - pending) / (this.capacity / 2 - reserve)));
+		if (changed || rate === 1) {
+			this.phase = 0;
+		} else {
+			this.phase += rate;
+			if (this.phase < 1) return undefined;
+			this.phase -= 1;
+		}
+		this.previous = input;
+		// An urgent change always starts immediately. Repeated steps can
+		// interpolate across the longer interval when the server falls behind.
+		return changed ? tickMs : tickMs / Math.max(1 / 6, rate);
+	}
+}

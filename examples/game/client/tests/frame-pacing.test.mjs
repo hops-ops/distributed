@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FramePacing, RideTimings } from '../src/mobpit/frame-pacing.ts';
+import { DrivePacing, FramePacing, RideTimings } from '../src/mobpit/frame-pacing.ts';
 
 function adapter(software = false) {
 	const jobs = [];
@@ -77,4 +77,45 @@ test('driving distinguishes deferred frames, blocked callbacks and late replies 
 	ride.drawn(true, 50_000);
 	assert.equal(ride.stats().queue, 0);
 	assert.equal(ride.stats().stalls, 0);
+});
+
+test('a long drive with no replies leaves room to brake, release and turn without waiting', () => {
+	const tick = 1000 / 30;
+	const drive = new DrivePacing(90);
+	const gas = { mx: 0, my: 127, buttons: 0, shot: 0 };
+	let pending = 0;
+	for (let i = 0; i < 330; i++) {
+		const ms = drive.interval({ ...gas, yaw: i / 10 }, pending, tick);
+		if (i < 45) assert.equal(ms, tick);
+		if (ms !== undefined) {
+			assert.ok(ms >= tick && ms <= 200.001);
+			pending++;
+		}
+	}
+	assert.equal(pending, 86);
+	for (const key of [{ my: 0, buttons: 1 }, { my: 0 }, { mx: -127 }, { mx: 0 }]) {
+		assert.equal(drive.interval({ ...gas, ...key }, pending++, tick), tick);
+	}
+	assert.equal(drive.interval(gas, pending, tick), undefined);
+	assert.equal(drive.interval(gas, 0, tick), tick, 'promptly resumes at full rate');
+	drive.reset();
+	assert.equal(drive.interval(gas, 88, tick), tick, 'another driver starts fresh');
+});
+
+test('a busy authority can drain the replay queue without a burst of stale commands', () => {
+	const drive = new DrivePacing(90);
+	const tick = 1000 / 30;
+	let pending = 75, sent = 0;
+	for (let i = 0; i < 300; i++) {
+		// A slow host processes one input every three frames for ten seconds.
+		if (i % 3 === 0) pending--;
+		const ms = drive.interval({ mx: (i % 3) + 1, my: -127, buttons: 0, shot: 0 }, pending, tick);
+		if (ms !== undefined) {
+			pending++;
+			sent++;
+			if (i > 60) assert.ok(ms > 2 * tick && ms < 4 * tick);
+		}
+	}
+	assert.ok(sent > 90 && sent < 110);
+	assert.ok(pending < 80);
 });

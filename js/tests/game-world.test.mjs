@@ -657,14 +657,19 @@ test('the handoff replay budget includes pending source inputs and keeps the lat
 		zone('z1').send(delta({ creates: [avatar(1, 9)] }));
 		client.sendInput(1);
 		client.sendInput(2);
+		assert.equal(client.pendingInputCount, 2);
 		transfer('z1', 'z2', 0);
 		await scheduler.advance(10);
+		assert.equal(client.pendingInputCount, 2);
 		client.sendInput(2);
 		client.sendInput(2);
 		client.sendInput(3);
+		assert.equal(client.pendingInputCount, 3);
 		zone('z2').send(welcome({ zoneId: 'z2' }));
+		assert.equal(client.pendingInputCount, 3);
 		assert.deepEqual(inputs('z2'), expected.map((dx, i) => [i + 1, dx]));
 		zone('z2').send(delta({ ackSeq: 3, creates: [avatar(1, 5)] }));
+		assert.equal(client.pendingInputCount, 0);
 		assert.equal(metrics[0].replayedInputs, 3);
 	}
 });

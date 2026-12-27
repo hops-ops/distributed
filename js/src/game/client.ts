@@ -317,6 +317,11 @@ export class GameClient<TInput = unknown> {
 		return this.#predictor;
 	}
 
+	/** Commands awaiting acknowledgement, including those carried into a new zone before Welcome. */
+	get pendingInputCount(): number {
+		return (this.#predictor?.pending.length ?? 0) + (this.#carry?.unsent.length ?? 0);
+	}
+
 	/** Simulation pose in the authority's frame, including while awaiting its first Delta. */
 	predicted(): EntityFields | undefined {
 		return this.#predictor?.predicted() ?? this.#carry?.pose?.fields;

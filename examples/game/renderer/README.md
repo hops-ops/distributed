@@ -508,9 +508,11 @@ cuts. The camera stays in the original frame until the room signs the
 transfer. If the next block is unknown the client keeps the current
 room's limits. The server always decides where the car ends up.
 
-Each room accepts 90 outstanding
-inputs. If a transfer takes longer, the client drops repeated steering
-or pedal samples first to keep changes of direction, taps and releases.
+Each room accepts 90 outstanding inputs. When more than 45 commands
+await a reply, the client gradually sends fewer repeated pedal and
+steering samples. It continues to sample the controls at 30 Hz and keeps
+four spaces for changes such as braking and releasing the pedal. If the
+transfer queue fills, it drops repeated controls first.
 
 Press **O** to inspect the GPU queue and the most recent ride. The five
 maxima measure time between animation callbacks, time between submitted

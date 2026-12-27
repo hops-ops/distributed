@@ -12,7 +12,7 @@
  * `tsc` and the default Vite build do not require it, and so Vite dev does
  * not try to transform a file under `public/`.
  */
-import { FramePacing, RideTimings } from './frame-pacing.ts';
+import { DrivePacing, FramePacing, RideTimings } from './frame-pacing.ts';
 import { InputPacer, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
 import { flightControls } from './flight/controls.ts';
@@ -973,9 +973,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		location.replace(destination);
 	};
 
-	const sendCommandFrame = (): void => {
+	const drivePacing = new DrivePacing(PIT_RULES.inputCapacity);
+	const sendCommandFrame = (tickMs: number): void => {
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
 		riding = !!body.drive;
+		if (!riding) drivePacing.reset();
 		if (riding && arms.active) arms.stow();
 		const sample = sampler.sample(body.drive ? 'drive' : 'move');
 		const use = living?.sample();
@@ -1044,7 +1046,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			}
 		}
 		chargeQueued = fireQueued = false;
-		pit.noteArrivalInput(client.sendInput(input));
+		const interval = riding ? drivePacing.interval(input, client.pendingInputCount, tickMs) : tickMs;
+		if (interval !== undefined) pit.noteArrivalInput(client.sendInput(input, interval));
 	};
 
 	const crosshair = document.createElement('div');
@@ -1516,7 +1519,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		hud.row('Kills in this room', String(stats?.kills ?? 0));
 		hud.row('Room tick interval', `${(stats?.tickMs ?? 0).toFixed(1)} ms avg · ${(stats?.tickMaxMs ?? 0).toFixed(1)} max`);
 		hud.row('Prediction', client.predictionEnabled ? 'on (pit_step in the renderer wasm)' : 'off (raw round trip)');
-		hud.row('Pending inputs', String(client.predictor?.pending.length ?? 0));
+		hud.row('Pending inputs', String(client.pendingInputCount));
 		hud.row('Ack seq', String(client.predictor?.lastAck ?? 0));
 		hud.row('Corrections', `${corrections} (last ${lastCorrection.toFixed(3)} m)`);
 		hud.row('Entities drawn / off screen', `${drawn.length} / ${culled}`);
