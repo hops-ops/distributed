@@ -25,7 +25,7 @@ type AtlasOptions = { changed(): void; failed(): void };
 
 /** Bounded, viewport-driven raster cache. Base terrain is immutable. A live
  * raster reuses the cached half-metre bed in the same worker and replaces only
- * its visible water/ice colors, at most one job at a time. */
+ * its visible water, ice and soil, at most one job at a time. */
 export class TerrainMap {
 	private readonly tiles = new Map<string, Tile>();
 	private readonly unavailable = new Set<string>();
@@ -165,7 +165,13 @@ export class TerrainMap {
 	waterAt(seed: number, wx: number, wy: number) {
 		const [x, y] = owner(wx, wy);
 		const live = seed === this.seed ? this.live.get(roomKey(x, y)) : undefined;
-		return waterReading(live, wx - x*SIZE, wy - y*SIZE);
+		const reading = waterReading(live, wx - x*SIZE, wy - y*SIZE);
+		if (live?.earth) {
+			const tile = this.tiles.get(keyOf({ seed, x, y }));
+			const point = tile && surveyPoint(tile.bed, wx - x*SIZE, wy - y*SIZE, live.earth);
+			if (point?.dry) return { level: Math.min(reading.level, point.height), ice: false, live: true };
+		}
+		return reading;
 	}
 	get(seed: number, x: number, y: number): HTMLCanvasElement | undefined {
 		const job = { seed, x, y };
@@ -209,7 +215,8 @@ export class TerrainMap {
 			}
 			return undefined;
 		}
-		const sample = surveyPoint(tile.bed, wx - x * SIZE, wy - y * SIZE);
+		const survey = seed === this.seed ? this.live.get(roomKey(x, y)) : undefined;
+		const sample = surveyPoint(tile.bed, wx - x * SIZE, wy - y * SIZE, survey?.earth);
 		return sample?.height ?? null;
 	}
 	private pump(): void {

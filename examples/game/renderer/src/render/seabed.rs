@@ -38,6 +38,18 @@ impl Beds {
         Ok(())
     }
 
+    pub fn excavate(
+        &mut self,
+        before: &game_sim::mobpit::earth::Excavation,
+        after: &game_sim::mobpit::earth::Excavation,
+    ) {
+        for patch in &mut self.0 {
+            if patch.bed.changed(before, after) {
+                patch.shown = None;
+            }
+        }
+    }
+
     pub fn survey(&mut self, gpu: &mut GpuApp, roots: &mut Vec<Root>) -> Result<(), String> {
         let beds = partition(roots);
         if self.0.iter().map(|p| &p.bed).eq(&beds) {
@@ -75,11 +87,15 @@ struct Change<'a> {
     patch: &'a mut Patch,
     detail: Detail,
     season: Season,
+    cuts: &'a game_sim::mobpit::earth::Excavation,
 }
 
 impl Change<'_> {
     fn apply(self, gpu: &mut GpuApp, plants: &Vegetation) -> Result<(), String> {
-        let batch = self.patch.bed.mesh(self.detail, self.season);
+        let batch = self
+            .patch
+            .bed
+            .surviving(self.detail, self.season, self.cuts);
         let next = if batch.indices.is_empty() {
             None
         } else {
@@ -133,6 +149,7 @@ pub(super) fn advance(
                 patch,
                 detail,
                 season,
+                cuts: &room.cuts,
             };
             if budget.cold {
                 change.apply(gpu, plants)?;

@@ -49,42 +49,40 @@ test('Synth-6K runtime sources stay free of node: imports', async () => {
 	}
 });
 
-test('installSynth6k falls back when WebGPU is missing', async () => {
-	const previous = globalThis.navigator;
-	Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true });
+test('only hardware or explicit software baking requests a device on a cache miss', async (t) => {
+	const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+	t.after(() => {
+		if (previous) Object.defineProperty(globalThis, 'navigator', previous);
+		else delete globalThis.navigator;
+	});
+	// The content hash and cache lookup precede device creation.
+	t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array(16)));
 	const view = {
 		synth6kFormat: () => 'bc7',
 		setSynth6k() { throw new Error('should not upload'); },
 		setSynth6kEnabled() {},
 		synth6kStats: () => '{"enabled":false}'
 	};
-	const result = await installSynth6k(view, new AbortController().signal);
-	assert.equal(result.format, 'fallback');
-	assert.equal(result.enabled, false);
-	assert.equal(synth6kTelemetry().format, 'fallback');
-	Object.defineProperty(globalThis, 'navigator', { value: previous, configurable: true });
-});
-
-test('a cold software adapter only bakes the atlas on explicit request', async (t) => {
-	const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-	t.after(() => Object.defineProperty(globalThis, 'navigator', previous));
-	let requests = 0;
-	const adapter = {
-		info: { isFallbackAdapter: true },
-		async requestDevice() { requests++; throw new Error('reached baker'); }
-	};
-	const gpu = { requestAdapter: async () => adapter };
-	Object.defineProperty(globalThis, 'navigator', { value: { gpu }, configurable: true });
-	t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array(16)));
-	const view = { synth6kFormat: () => 'rgba8' };
-	const { signal } = new AbortController();
-	assert.match((await installSynth6k(view, signal)).reason, /procedural materials/);
-	assert.equal(requests, 0);
-	assert.match((await installSynth6k(view, signal, true)).reason, /reached baker/);
-	assert.equal(requests, 1);
-	adapter.info.isFallbackAdapter = false;
-	assert.match((await installSynth6k(view, signal)).reason, /reached baker/);
-	assert.equal(requests, 2);
+	for (const [software, allow, devices, message] of [
+		[undefined, false, 0, /WebGPU unavailable/],
+		[true, false, 0, /procedural materials/],
+		[true, true, 1, /reached baker/],
+		[false, false, 1, /reached baker/]
+	]) {
+		let requests = 0;
+		const gpu = { requestAdapter: async () => ({
+			info: { isFallbackAdapter: software },
+			async requestDevice() { requests++; throw new Error('reached baker'); }
+		}) };
+		const value = software === undefined ? {} : { gpu };
+		Object.defineProperty(globalThis, 'navigator', { value, configurable: true });
+		const result = await installSynth6k(view, new AbortController().signal, allow);
+		assert.equal(result.format, 'fallback');
+		assert.equal(result.enabled, false);
+		assert.equal(synth6kTelemetry().format, 'fallback');
+		assert.match(result.reason, message);
+		assert.equal(requests, devices);
+	}
 });
 
 test('the baker writes each map into its layer with aligned rows and a checked pack header', () => {

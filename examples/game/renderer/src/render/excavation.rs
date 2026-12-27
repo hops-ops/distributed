@@ -1,0 +1,298 @@
+//! Recut the bed, shoreline, and the surfaces seated on them. Room
+//! identity, actors, broken walls, and the weather stay intact.
+use super::*;
+use game_sim::mobpit::earth::{observe, DryCuts, Excavation};
+
+#[wasm_bindgen]
+impl PitRenderer {
+    /// False while the streamed room is still waiting for its first mesh.
+    #[wasm_bindgen(js_name = observeEarth)]
+    pub fn observe_earth(&self, seed: u32, x: i32, y: i32, cuts: &[u8]) -> Result<bool, String> {
+        let inner = &mut *self.inner.borrow_mut();
+        let Some(room) = inner
+            .rooms
+            .get_mut(&(x, y))
+            .filter(|r| r.context.seed == seed)
+        else {
+            return Ok(false);
+        };
+        let next = Excavation::unpack(cuts).ok_or("Invalid soil runs")?;
+        if next != room.cuts {
+            room.recut(
+                &mut inner.gpu,
+                inner.environment.as_mut(),
+                inner.grid.as_ref(),
+                next,
+            )?;
+            // An otherwise stationary swing or warning can straddle an
+            // edited room boundary. Resurvey on its next visible frame.
+            for body in inner.bodies.values_mut() {
+                body.slam = None;
+                body.strike = Default::default();
+            }
+        }
+        observe(room.context, room.cuts.clone());
+        Ok(true)
+    }
+
+    /// Transient effects are sent separately from the persistent edit so
+    /// crossing a room boundary never replays an explosion.
+    #[wasm_bindgen(js_name = blast)]
+    pub fn blast(&self, rx: i32, ry: i32, x: f32, y: f32, z: f32) -> Result<(), String> {
+        let inner = &mut *self.inner.borrow_mut();
+        let Some(room) = inner.rooms.get(&(rx, ry)) else {
+            return Ok(());
+        };
+        let Some(env) = inner.environment.as_mut() else {
+            return Ok(());
+        };
+        if inner.clock.reduced {
+            return Ok(());
+        }
+        let level = room.stage([x, y]);
+        let submerged = level - z > 0.035;
+        let (height, size, flies) = if submerged {
+            let strength = (4.2 - (level - z) * 0.7).clamp(1., 4.);
+            env.water.impact(&room.context, x, y, z, level, strength);
+            (level, strength * 0.48, ruin::Flies::Spray)
+        } else {
+            (z, 2.18, ruin::Flies::Earth)
+        };
+        let mut blows = vec![ruin::Blow {
+            at: [x, y, height + 0.1],
+            size,
+            normal: [0., 0., 1.],
+            flies,
+            after: 0.,
+        }];
+        // Uneven jets radiate from the impact, each with its own delay
+        // and trajectory. Keep the same bounded pool as collapsing walls.
+        let key = game_sim::grid::mix(
+            room.context.seed,
+            z.to_bits(),
+            x.to_bits() as i32,
+            y.to_bits() as i32,
+        );
+        for i in 0..6u32 {
+            let roll = |n: u32| game_sim::grid::unit(game_sim::grid::hash32(key ^ (3 * i + n)));
+            let (s, c) = ((i as f32 + roll(0) * 0.48) * std::f32::consts::TAU / 6.).sin_cos();
+            let radius = size * (0.28 + 0.36 * roll(1));
+            let height = if submerged {
+                height
+            } else {
+                sample_height(&room.terrain, x + c * radius, y + s * radius)
+                    .clamp(z - 0.18, z + 0.55)
+            };
+            blows.push(ruin::Blow {
+                at: [x + c * radius, y + s * radius, height],
+                size: size * (0.44 + 0.25 * roll(2)),
+                normal: [c * 0.8, s * 0.8, 0.6],
+                flies,
+                after: 0.018 + radius * 0.023,
+            });
+        }
+        env.dust
+            .raise(&mut inner.gpu, room.root, &blows, env.time, |a, b| {
+                sample_height(&room.terrain, a, b)
+            })
+    }
+}
+
+pub(super) struct Masonry {
+    pub surface: clip::Surface,
+    pub footings: crate::architecture::Footings,
+    pub fragments: Option<Object3D>,
+}
+
+impl RoomChunk {
+    /// Update the index buffer only if a slab or a pebble lost support.
+    /// The original buildings, flames, roof survey and wind phase survive.
+    pub(super) fn refresh_supports(
+        &mut self,
+        gpu: &mut GpuApp,
+        env: &Environment,
+    ) -> Result<(), String> {
+        let (Some(batch), Some(group)) = (&mut self.structure, self.landscape) else {
+            return Ok(());
+        };
+        if let Some(reef) = &mut self.reef {
+            reef.excavate(
+                gpu,
+                &self.layout,
+                self.original.as_ref().unwrap_or(&self.terrain),
+                &self.cuts,
+            )?;
+        }
+        if let Some(trees) = &mut self.tree_cover {
+            trees.excavate(&self.cuts);
+        }
+        let node = gpu
+            .scene_mut()
+            .get_mut(batch.surface.node)
+            .map_err(|e| e.to_string())?;
+        if let NodeKind::Mesh(mesh) = &mut node.kind {
+            if let Some(indices) = batch
+                .footings
+                .recut(mesh.geometry.get_index().unwrap_or_default(), &self.cuts)
+            {
+                // Retain the geometry identity so three-rs keeps the vertex
+                // buffers. Its cache checks attribute revisions before the
+                // index. Mark the new draw count even for an equal-size swap.
+                let geometry = Arc::make_mut(&mut mesh.geometry);
+                let count = indices.len() as u32;
+                geometry.set_index(Some(indices));
+                if let Some(Attribute::U32(n)) = geometry.attributes.get_mut("visibleIndices") {
+                    n.array_mut()[0] = count;
+                } else {
+                    geometry.set_attribute(
+                        "visibleIndices",
+                        Attribute::U32(
+                            BufferAttribute::new(vec![count], 1, false)
+                                .map_err(|e| e.to_string())?,
+                        ),
+                    );
+                }
+            }
+        }
+        if let Some(old) = batch.fragments.take() {
+            self.static_surfaces.retain(|s| s.node != old);
+            gpu.dispose(old).map_err(|e| e.to_string())?;
+        }
+        let biome = self.layout.biome;
+        let fragments = crate::architecture::fragments(
+            &self.context,
+            biome,
+            &self.terrain,
+            &self.cuts,
+            &batch.footings,
+        );
+        if fragments.indices.is_empty() {
+            return Ok(());
+        }
+        let tags = crate::architecture::finish_codes(&fragments, biome, &[]);
+        let upland =
+            game_sim::mobpit::upland::upland(self.context.seed, (self.context.x, self.context.y));
+        let uv: Vec<_> = fragments
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[x, _, y]| strata::code(strata::rock(&upland, biome, x, y)))
+            .collect();
+        let len = uv.len();
+        let mut debris = mesh_from(fragments.positions, uv, fragments.indices)?;
+        for attr in ["uv1", "uv2"] {
+            debris.set_attribute(
+                attr,
+                Attribute::F32(
+                    BufferAttribute::new(vec![0.; len], 2, false).map_err(|e| e.to_string())?,
+                ),
+            );
+        }
+        set_layer_colors(&mut debris, &fragments.colors, tags)?;
+        let handle = gpu
+            .spawn_with_material(
+                group,
+                Arc::new(debris),
+                env.finishes.rock(),
+                Default::default(),
+            )
+            .map_err(|e| e.to_string())?;
+        let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
+        node.cast_shadow = true;
+        node.receive_shadow = true;
+        batch.fragments = Some(handle);
+        Ok(())
+    }
+
+    pub(super) fn stage(&self, p: [f32; 2]) -> f32 {
+        self.dry
+            .level(p, self.living.field.at(game_sim::mobpit::living::uv(p)))
+    }
+
+    fn recut(
+        &mut self,
+        gpu: &mut GpuApp,
+        env: Option<&mut Environment>,
+        grid: Option<&water::Grid>,
+        cuts: Excavation,
+    ) -> Result<(), String> {
+        let Some(node) = self.floor else {
+            return Ok(());
+        };
+        let base = self.original.get_or_insert_with(|| self.terrain.clone());
+        self.dry = DryCuts::survey(&cuts, &base.heights);
+        // Beaches can have driftwood spanning several posts. Only a
+        // change to those banks needs the full coastal placement pass.
+        if let Some(coast) = &self.coast {
+            let coastal =
+                |(i, p, _)| self.cuts.depth(i) != cuts.depth(i) && coast.exposure(p) >= 0.25;
+            self.cover_cut |= cuts.posts().any(coastal) || self.cuts.posts().any(coastal);
+        }
+        self.beds.excavate(&self.cuts, &cuts);
+        self.terrain = cuts.surface(base);
+        self.cuts = cuts;
+        let habitat = self
+            .coast
+            .as_ref()
+            .map(|c| (&self.context, &self.layout, c));
+        let mut floor = mesh_from_terrain(&self.terrain, habitat, &self.cuts, &self.dry)?;
+        if let Some(env) = env {
+            water::set_ground_phase(&mut floor, &self.context)?;
+            let bed = self.dry.water_bed(&self.terrain);
+            env.water.shore.recut(&self.context, &bed);
+            if let Some(cascade) = &mut self.waterfall {
+                cascade.recut();
+            }
+            if let Some(sheet) = &mut self.surface {
+                let updated = crate::hydrology::build_with_shore(&self.context, &bed);
+                if *sheet != updated {
+                    *sheet = updated;
+                    env.water.invalidate_surface();
+                }
+            }
+            self.refresh_supports(gpu, env)?;
+            self.grass.excavate(&self.terrain, &self.cuts);
+            if self.cover_cut {
+                self.pending_cover = None;
+            }
+            if self.cover.is_some() {
+                self.clip_roots(gpu, &env.cover)?;
+            }
+        } else if let Some(grid) = grid {
+            if let Some(old) = self.basin.take() {
+                self.static_surfaces.retain(|s| s.node != old);
+                gpu.dispose(old).map_err(|e| e.to_string())?;
+            }
+            let sheet =
+                crate::hydrology::build_surface(&self.context, &self.dry.water_bed(&self.terrain));
+            if !sheet.indices.is_empty() {
+                let geometry = Arc::new(clipped_mesh(sheet.positions, sheet.uvs, sheet.indices)?);
+                let handle = gpu
+                    .spawn_with_material(
+                        self.root,
+                        Arc::clone(&geometry),
+                        Arc::clone(&grid.surface),
+                        Default::default(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
+                node.render_order = -2;
+                node.name = "Basin".into();
+                node.frustum_culled = false;
+                self.static_surfaces
+                    .push(clip::Surface::sheet(handle, &geometry, Vector3::ZERO));
+                self.basin = Some(handle);
+            }
+        }
+        if let Some(surface) = self.static_surfaces.iter_mut().find(|s| s.node == node) {
+            *surface = clip::Surface::new(node, &floor);
+        }
+        let node = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+        node.cast_shadow = node.receive_shadow && terrain_casts_shadow(&self.context, &self.cuts);
+        if let NodeKind::Mesh(mesh) = &mut node.kind {
+            mesh.geometry = Arc::new(floor);
+        }
+        Ok(())
+    }
+}

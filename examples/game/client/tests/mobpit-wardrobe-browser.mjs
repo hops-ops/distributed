@@ -71,16 +71,35 @@ async function expectSelection(page, { look, gear, physique = 0 }) {
 	}, [look, gear, physique]);
 }
 
-test('the fitting room can draw while the world is waiting for its GPU queue', { timeout: 120_000 }, async () => {
+const software = page => page.addInitScript(() => {
+	const frame = window.requestAnimationFrame;
+	const held = [];
+	window.requestAnimationFrame = callback => frame(now => {
+		if (window.holdFrames) held.push(callback);
+		else callback(now);
+	});
+	window.resumeFrames = () => {
+		window.holdFrames = false;
+		for (const callback of held.splice(0)) frame(callback);
+	};
+	const configure = GPUCanvasContext.prototype.configure;
+	GPUCanvasContext.prototype.configure = function (config) {
+		if (this.canvas.id === 'stage' && !config.device.adapterInfo.isFallbackAdapter) {
+			Object.defineProperty(config.device, 'adapterInfo', { value: { isFallbackAdapter: true } });
+		}
+		return configure.call(this, config);
+	};
+});
+
+test('the fitting room draws and saves while the world is waiting for its GPU queue', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Fitting', 'pit.0.0');
+		const { page, errors } = await openPit(h, 'webgpu', 'Fitting', 'pit.0.0', {}, software);
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
 		// Hold only the world's completion notification. Both canvases
 		// still submit their real GPU work, including on hardware adapters.
 		await page.evaluate(() => {
 			const { device } = document.querySelector('#stage').getContext('webgpu').getConfiguration();
-			Object.defineProperty(device, 'adapterInfo', { value: { isFallbackAdapter: true } });
 			device.queue.onSubmittedWorkDone = () => new Promise(resolve => {
 				window.finishWorldFrame = resolve;
 			});
@@ -88,7 +107,22 @@ test('the fitting room can draw while the world is waiting for its GPU queue', {
 		await page.waitForFunction(() => !!window.finishWorldFrame);
 		await page.locator('.vr-launch').click();
 		await page.locator('dialog.vr canvas[data-rendered]').waitFor();
-		await page.evaluate(() => window.finishWorldFrame());
+		// A software compositor can withhold animation callbacks while it
+		// presents. The two fitting inputs must still reach the room.
+		await page.evaluate(() => {
+			const raf = window.requestAnimationFrame;
+			window.requestAnimationFrame = () => 0;
+			window.resumeAnimation = () => { window.requestAnimationFrame = raf; };
+		});
+		await page.getByRole('button', { name: 'Equipment', exact: true }).press('Enter');
+		await page.getByRole('button', { name: 'Training', exact: true }).press('Enter');
+		await page.locator('dialog.vr [data-op=save]').press('Enter');
+		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22 &&
+			!document.querySelector('dialog.vr[open]'), null, { polling: 50, timeout: 9000 });
+		await page.evaluate(() => {
+			window.resumeAnimation();
+			window.finishWorldFrame();
+		});
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
@@ -100,25 +134,6 @@ test('a software adapter draws the creator first and starts terrain after saving
 	try {
 		// Exercise software scheduling on a real WebGPU canvas even in
 		// hardware browser runs. Leave the preview and both queues intact.
-		const software = page => page.addInitScript(() => {
-			const frame = window.requestAnimationFrame;
-			const held = [];
-			window.requestAnimationFrame = callback => frame(now => {
-				if (window.holdFrames) held.push(callback);
-				else callback(now);
-			});
-			window.resumeFrames = () => {
-				window.holdFrames = false;
-				for (const callback of held.splice(0)) frame(callback);
-			};
-			const configure = GPUCanvasContext.prototype.configure;
-			GPUCanvasContext.prototype.configure = function (config) {
-				if (this.canvas.id === 'stage' && !config.device.adapterInfo.isFallbackAdapter) {
-					Object.defineProperty(config.device, 'adapterInfo', { value: { isFallbackAdapter: true } });
-				}
-				return configure.call(this, config);
-			};
-		});
 		const { page, errors } = await openPit(h, 'webgpu', 'Creator', 'pit.0.0',
 			{ creator: 1, world: 'habitats' }, software);
 		const panel = page.locator('dialog.vr');

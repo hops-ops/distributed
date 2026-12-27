@@ -4,7 +4,17 @@ use game_sim::mobpit::roads::{tile_center, TILE, TILES};
 
 mod paving;
 pub(crate) use game_sim::mobpit::roads::RoadNetwork;
-pub(crate) use paving::{emit as pave, Dressing};
+pub(crate) use paving::{Dressing, Footings};
+
+pub(super) fn pave(
+    plan: &SettlementPlan,
+    mesh: &mut Architecture,
+    terrain: &RoomTerrain,
+    palette: &Palette,
+    seed: u32,
+) -> Dressing {
+    paving::emit(&plan.roads, mesh, terrain, palette, seed)
+}
 
 fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
@@ -46,6 +56,85 @@ mod tests {
             ny: n,
             heights,
         }
+    }
+
+    #[test]
+    fn a_crater_breaks_the_road_without_rerouting_the_approaches() {
+        use game_sim::mobpit::{living::Sites, RoomMovement};
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 4,
+            y: 0,
+        };
+        let mut room = RoomMovement::new(ctx);
+        let layout = pit_room(&ctx);
+        let ground = room.terrain();
+        let sites = Sites::new(&ctx, &layout, &ground);
+        let plan = settlement_plan(&ctx, &layout, &ground, &sites, false);
+        let mut mesh = Architecture::default();
+        let mut footings = pave(
+            &plan,
+            &mut mesh,
+            &ground,
+            &Palette::for_region(Region::Meadow),
+            9,
+        )
+        .footings;
+        let [x, y] = [-0.5, 4.5];
+        let point = |&i: &u32| {
+            let i = i as usize * 3;
+            [mesh.positions[i], mesh.positions[i + 2]]
+        };
+        let near = |p: [f32; 2]| distance(p, [x, y]) < 1.3;
+        assert!(mesh.indices.iter().map(point).any(near));
+        assert!(room.excavate([x, y, ground.surface(x, y).unwrap().0]));
+        let after = footings.recut(&mesh.indices, room.cuts()).unwrap();
+        let bed = room.terrain();
+        let rubble = scree::fragments(&ctx, layout.biome, &bed, room.cuts(), &footings);
+        assert!(rubble.materials.contains(&Surface::Rock));
+        assert!(rubble.materials.contains(&Surface::Paving));
+        // The centre of every fracture sits in the new road, even on the
+        // downhill side. Each piece has a low rim and two bevel rings.
+        let mut shards = Architecture::default();
+        let palette = Palette::for_region(Region::Meadow);
+        footings.shards(&mut shards, &bed, &palette, 9);
+        assert!(!shards.indices.is_empty());
+        // Five edges, with two quads and a cap vertex per edge.
+        let (pieces, tail) = shards
+            .positions
+            .as_chunks::<3>()
+            .0
+            .as_chunks::<{ 5 * (4 + 4 + 1) }>();
+        assert!(tail.is_empty());
+        for shard in pieces {
+            let elevations: Vec<_> = shard
+                .iter()
+                .map(|&[x, h, y]| h - bed.surface(x, y).unwrap().0)
+                .collect();
+            assert!(elevations.iter().any(|&d| d < 0.));
+            assert!(elevations.iter().any(|&d| d > 0.));
+        }
+        assert!(!after.iter().map(point).any(near));
+        let far = |indices: &[u32]| {
+            indices
+                .iter()
+                .copied()
+                .filter(|i| {
+                    let [x, z] = point(i);
+                    x.abs().max(z.abs()) > 16.
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!far(&after).is_empty());
+        assert_eq!(far(&mesh.indices), far(&after));
+        assert!(footings.recut(&after, room.cuts()).is_none());
+        assert_eq!(
+            footings.recut(&after, &Default::default()).unwrap(),
+            mesh.indices
+        );
+        let mut repaired = Architecture::default();
+        footings.shards(&mut repaired, &ground, &palette, 9);
+        assert!(repaired.indices.is_empty());
     }
 
     #[test]

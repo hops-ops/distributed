@@ -27,7 +27,7 @@ pub(crate) fn water_depth(ground: f32) -> f32 {
 /// Clipped water triangles in room coordinates. Both shaders supply the
 /// level, so Y stores depth. Grid UVs hold persistent wave phase. Habitats
 /// uses those same two floats for open-water influence and channel flow.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct Water {
     pub positions: Vec<f32>,
     pub uvs: Vec<f32>,

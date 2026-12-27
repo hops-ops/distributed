@@ -81,7 +81,7 @@ impl Survey<'_> {
         let x = (p[0] - f64::from(room.0) * f64::from(ROOM_SIZE)) as f32;
         let y = (-p[1] - f64::from(room.1) * f64::from(ROOM_SIZE)) as f32;
         let bed = chunk.living.support(&chunk.terrain, x, y)?;
-        let level = chunk.living.field.at(living::uv([x, y]));
+        let level = chunk.stage([x, y]);
         Some(Sample {
             room,
             x,

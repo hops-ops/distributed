@@ -623,6 +623,7 @@ fn specimen(
 /// their original individual triangle budgets.
 pub(super) struct GardenPlan {
     patches: Vec<ReefPatch>,
+    removed: Vec<bool>,
     near_weight: usize,
     schools: Vec<School>,
 }
@@ -637,14 +638,36 @@ impl GardenPlan {
         let patches = patches(ctx, layout, terrain, schools);
         let near_weight = patches.iter().map(|p| if p.hero { 5 } else { 2 }).sum();
         Self {
+            removed: vec![false; patches.len()],
             patches,
             near_weight,
             schools: schools.to_vec(),
         }
     }
 
+    /// A colony shares its crust and neighbouring growth. Retire the
+    /// entire island if a triangle supporting any of its feet gives way,
+    /// keeping the draw budget of every other colony unchanged.
+    pub fn excavate(&mut self, cuts: &game_sim::mobpit::earth::Excavation) -> bool {
+        let mut changed = false;
+        for (gone, patch) in self.removed.iter_mut().zip(&self.patches) {
+            let [x, y] = patch.center;
+            // Feet occupy at most 1.7 metres around the survey point.
+            let hit = !cuts.is_empty()
+                && (-3..=3).any(|i| {
+                    (-3..=3).any(|j| {
+                        i * i + j * j <= 13
+                            && cuts.disturbed(x + i as f32 * 0.5, y + j as f32 * 0.5)
+                    })
+                });
+            changed |= *gone != hit;
+            *gone = hit;
+        }
+        changed
+    }
+
     pub fn empty(&self) -> bool {
-        self.patches.is_empty()
+        self.removed.iter().all(|&removed| removed)
     }
 
     pub fn chunk(&self) -> usize {
@@ -691,7 +714,13 @@ impl GardenBuild {
         }
         let near = self.budget > REEF_FAR_TRIANGLES;
         let end = self.next.saturating_add(count).min(plan.patches.len());
-        for &patch in &plan.patches[self.next..end] {
+        for (&patch, &gone) in plan.patches[self.next..end]
+            .iter()
+            .zip(&plan.removed[self.next..end])
+        {
+            if gone {
+                continue;
+            }
             let share = if near {
                 self.budget * if patch.hero { 5 } else { 2 } / plan.near_weight
             } else {
@@ -1442,6 +1471,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn excavating_a_colony_preserves_other_patches_and_reset_restores_both_details() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -16,
+            y: 29,
+        };
+        let layout = pit_room(&ctx);
+        let bed = terrain(&ctx);
+        let school = schools(&ctx, &layout, &bed);
+        let mut plan = GardenPlan::new(&ctx, &layout, &bed, &school);
+        let both = |plan: &GardenPlan| {
+            [REEF_FAR_TRIANGLES, REEF_TRIANGLES]
+                .map(|budget| plan.build(&layout, &bed, budget).positions)
+        };
+        let before = both(&plan);
+        let mut room = game_sim::mobpit::RoomMovement::new(ctx);
+        assert!(plan.patches.iter().any(|p| {
+            let [x, y] = p.center;
+            room.excavate([x, y, bed.surface(x, y).unwrap().0])
+        }));
+        assert!(plan.excavate(room.cuts()));
+        assert!(!plan.excavate(room.cuts()));
+        let after = both(&plan);
+        for (a, b) in before.iter().zip(&after) {
+            assert!(!b.is_empty() && b.len() < a.len());
+        }
+        assert!(plan.excavate(&Default::default()));
+        assert!(before == both(&plan));
     }
 
     #[test]

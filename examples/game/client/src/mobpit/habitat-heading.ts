@@ -38,8 +38,10 @@ export function habitatHeading(signal: AbortSignal, fallback = false, hasClock =
 	let roomX: number | undefined, roomY: number | undefined;
 	const guide = document.createElement('div');
 	guide.className = 'habitat-guide';
+	if (!fallback) guide.classList.add('with-charges');
 	const melee = fallback ? '<kbd>Space</kbd> Strike' : '<kbd>Space</kbd> Combo <kbd>Shift</kbd> Guard';
-	guide.innerHTML = `<kbd>WASD</kbd> Move ${melee} <kbd>R</kbd> Laser <kbd>E</kbd> ${fallback ? 'Dash' : 'Dodge'} <kbd>Q</kbd> <span>Jump</span> ${fallback ? '' : '<kbd>F</kbd> Use <kbd>L</kbd> Find '}<kbd>V</kbd> View ${fallback ? '<kbd>O</kbd> Debug' : '<kbd>B</kbd> World'} <kbd>M</kbd> Map <kbd>H</kbd> Hide`;
+	const ranged = fallback ? '<kbd>R</kbd> Laser' : '<kbd>R</kbd> Laser <kbd>Z</kbd> Blast';
+	guide.innerHTML = `<kbd>WASD</kbd> Move ${melee} ${ranged} <kbd>E</kbd> ${fallback ? 'Dash' : 'Dodge'} <kbd>Q</kbd> <span>Jump</span> ${fallback ? '' : '<kbd>F</kbd> Use <kbd>L</kbd> Find '}<kbd>V</kbd> View ${fallback ? '<kbd>O</kbd> Debug' : '<kbd>B</kbd> World'} <kbd>M</kbd> Map <kbd>H</kbd> Hide`;
 	const jump = guide.querySelector('span')!;
 	document.body.append(header, guide);
 	signal.addEventListener('abort', () => {

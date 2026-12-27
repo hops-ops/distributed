@@ -301,6 +301,31 @@ impl ShoreTile {
             .collect();
         Self { cells }
     }
+    /// Resurvey a deformed bed without resetting foam, drainage or ice
+    /// elsewhere on the tile. A breach can lower the spill point of an
+    /// untouched cell, so recalculate the whole catchment's capacity.
+    pub fn set_ground(&mut self, ground: &[f32], width: usize) {
+        assert_eq!(ground.len(), self.cells.len());
+        for ((cell, &h), storage) in self
+            .cells
+            .iter_mut()
+            .zip(ground)
+            .zip(depression_storage(ground, width))
+        {
+            cell.spill = h + storage;
+            cell.held = cell.held.min(storage);
+            if cell.ground != h {
+                cell.ground = h;
+                cell.held = 0.;
+                cell.film_age = 1000.;
+                cell.high_water = 0.;
+                cell.last_depth = -h;
+                cell.drain = Drainage::default();
+                cell.ice = IceColumn::new(-h, cell.ice.current);
+            }
+        }
+    }
+
     /// Only an intermittently exposed bank needs a historical survey.
     /// Deep beds and ground beyond the maximum runup initialize directly
     /// from the ordinary current step.
@@ -423,6 +448,23 @@ impl ShoreTile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_breach_drains_a_depression_without_erasing_the_rest_of_the_shore() {
+        let mut bed = [0.05, 0.05, 0.05, 0.05, 0., 0.05, 0.05, 0.05, 0.05];
+        let mut shore = ShoreTile::new(&bed, &[0.; 9], 3, 8);
+        shore.seed_history(|_| [0.07; 3]);
+        let before = shore.samples().collect::<Vec<_>>();
+        assert!(before[4][2] > 0.);
+        assert!(before[0][0] > 0.);
+        bed[5] = -0.2;
+        shore.set_ground(&bed, 3);
+        let after = shore.samples().collect::<Vec<_>>();
+        assert_eq!(after[4][2], 0.);
+        assert_eq!(after[0], before[0]);
+        let fresh = ShoreTile::new(&bed, &[0.; 9], 3, 8);
+        assert_eq!(after[5], fresh.samples().nth(5).unwrap());
+    }
+
     #[test]
     fn flood_finds_lowest_rim() {
         let h = [2., 2., 2., 2., 0., 1., 2., 2., 2.];

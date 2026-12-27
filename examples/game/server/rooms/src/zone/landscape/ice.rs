@@ -25,10 +25,102 @@ impl Landscape {
         }
     }
 
+    /// Open the water column above an underwater detonation and any ponds
+    /// it just filled. Cold water needs time to freeze. A bank breach can
+    /// flood a sealed depression several plates away from the impact.
+    pub(super) fn blast_plates(
+        &self,
+        [x, y, z]: [f32; 3],
+        before: &Colliders,
+        movement: &RoomMovement,
+    ) -> u64 {
+        let (Some(old), Some(bed)) = (before.terrain(), movement.ground().terrain()) else {
+            return 0;
+        };
+        let (width, _) = bed.size();
+        let [left, bottom] = bed.min();
+        let high = self.field.0.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        let line = living::ice_line(self.context.seed, self.last_ms as f64 * 0.001);
+        let mut plates = 0;
+        for (i, (&prior, &h)) in old.samples().iter().zip(bed.samples()).enumerate() {
+            if h < rooms::drainage::REEF_FLOOR || h + 0.035 >= high || movement.dry_cuts().sealed(i)
+            {
+                continue;
+            }
+            let a = left + (i % width) as f32 * bed.cell();
+            let b = bottom + (i / width) as f32 * bed.cell();
+            // Each owner publishes its own 8×8 plates. The halo receives
+            // the same timed fractures as those caused by skating.
+            if ![a, b]
+                .into_iter()
+                .all(|p| (-movement::HALF..movement::HALF).contains(&p))
+            {
+                continue;
+            }
+            let horizontal = (a - x).powi(2) + (b - y).powi(2);
+            let sealed = self.dry.sealed(i);
+            if h == prior && !sealed && horizontal > rooms::earth::RADIUS.powi(2) {
+                continue;
+            }
+            let bit = 1u64 << living::ice_cell([a, b]);
+            if plates & bit != 0 {
+                continue;
+            }
+            let level = self.field.at(living::uv([a, b]));
+            if h + 0.035 >= level {
+                continue;
+            }
+            let fresh = sealed || prior + 0.035 >= level;
+            let distance2 = horizontal + (z - level).max(0.).powi(2);
+            if (fresh || distance2 <= rooms::earth::RADIUS.powi(2))
+                && living::IceSite::new(&self.context, [a, b]).fraction(line, level)
+                    >= living::SOLID_COVER
+            {
+                plates |= bit;
+            }
+        }
+        plates
+    }
+
+    pub(in super::super) fn shatter(
+        &mut self,
+        ctx: &mut Ctx<'_, MobPit>,
+        at: [f32; 3],
+        movement: &RoomMovement,
+    ) -> bool {
+        let mut plates = self.blast_plates(at, ctx.colliders(), movement);
+        let before = self.cracks;
+        let until = self.second.saturating_add(CRACK_SECONDS);
+        while plates != 0 {
+            let i = plates.trailing_zeros() as usize;
+            plates &= plates - 1;
+            if self.thaw[i] < until {
+                self.open_plate(i, until);
+                self.publish_fracture(ctx, living::ice_center(i));
+            }
+        }
+        self.cracks != before
+    }
+
+    pub(in super::super) fn publish_fracture(
+        &mut self,
+        ctx: &mut Ctx<'_, MobPit>,
+        point: [f32; 2],
+    ) {
+        let notices = self.fracture_notices(point);
+        if let Some((_, notice)) = notices.first() {
+            let own = ctx.zone_id().to_string();
+            self.send_seam(ctx, own, notice.clone());
+        }
+        for (to, notice) in notices {
+            self.send_seam(ctx, to, notice);
+        }
+    }
+
     /// At most three receivers for a corner. A crossing dash can originate
     /// from the overlap itself, in which case one receiver is the owner.
-    pub(in super::super) fn fracture_notices(&self, state: MoveState) -> Vec<(String, PitMessage)> {
-        let (owner, local) = living::water_owner(&self.context, [state.x, state.y]);
+    pub(super) fn fracture_notices(&self, point: [f32; 2]) -> Vec<(String, PitMessage)> {
+        let (owner, local) = living::water_owner(&self.context, point);
         let plate = Plate::at(owner, local);
         let mut out = Vec::new();
         let Some(slot) = plate.slot((self.context.x, self.context.y)) else {
