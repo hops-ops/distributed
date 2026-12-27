@@ -143,7 +143,13 @@ pub(crate) fn visibility(
     let light = mix(mix(mix(1.1, 0.8, wet), 0.7, tempest), 0.76, mist);
     let near_boss = (1. - f64::from(boss_distance) / 6.).clamp(0., 1.);
     let close = 1. - 0.5 * near_boss;
-    [clear * close, fade * close, light * (1. - 0.2 * near_boss)]
+    // The haze begins sooner near a boss, but what is large stays in sight.
+    let end = clear + fade;
+    [
+        clear * close,
+        end - clear * close,
+        light * (1. - 0.2 * near_boss),
+    ]
 }
 
 #[cfg(test)]
@@ -250,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn fog_and_light_follow_local_conditions_and_preserve_boss_scaling() {
+    fn fog_and_light_follow_local_conditions_and_thicken_near_a_boss() {
         use distributed_game_world::weather::forecast::Preset;
         let at = |preset: Preset, distance| {
             let c = preset.conditions();
@@ -273,7 +279,8 @@ mod tests {
         assert!(approaching.into_iter().zip(storm).all(|(a, b)| a > b));
         let boss = at(Preset::Clear, 0);
         assert_eq!(boss[0], 18.);
-        assert_eq!(boss[1], 35.);
+        // One sees as far as elsewhere, or half a castle would be missing.
+        assert_eq!(boss[0] + boss[1], 106.);
         assert!((boss[2] - 0.88).abs() < 1e-9);
     }
 }
