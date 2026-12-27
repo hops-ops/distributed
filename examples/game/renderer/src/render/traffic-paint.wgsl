@@ -52,6 +52,10 @@ fn worn_paint(p:vec3<f32>,base:vec3<f32>,wear:f32)->vec3<f32> {
 // off the wood or the iron.
 fn weathered(s:VertexOut,coat:vec3<f32>,iron:bool)->vec4<f32>{
     let p=s.local_position;
+    if iron && coat.r>.6 {
+        // Brass, dark where nobody touches it.
+        return vec4(coat*(.10+.10*grains(p,.05).x+.10*grains(p,.006).y),0.);
+    }
     let near=1.-smoothstep(4.,14.,length(s.view_position));
     let blot=grains(p,.17);
     let run=grains(p*vec3(1.,.14,1.),.020);

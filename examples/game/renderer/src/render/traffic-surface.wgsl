@@ -1,22 +1,35 @@
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
+    let reeds=(s.local_position.x+s.local_position.z)/.016;
+    let near=1.-smoothstep(.25,.7,fwidth(reeds));
     if s.uv.x>=128. {
         let finish=u32(s.uv.y/64.);
         let sky=clamp(climate.sun.w,.0,1.);
         m.metalness=0.;
         m.roughness=select(.76,mix(.42,.9,weathered(s,s.color.rgb,true).a),finish==4u);
         m.emissive=vec3(0.);
+        if finish==4u && s.color.r>.6 {
+            // Brass that hands polish.
+            let v=normalize(-s.view_position);
+            let ray=normalize((transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz);
+            m.emissive=s.color.rgb*(.55*across(ray)+.30*evening()*vec3(.9,.6,.32));
+            m.roughness=.34;
+        }
         if finish==7u && fixture_angle(s.uv)==0. {
             m.emissive+=vec3(1.,.72,.38)*(.18+1.7*(1.-sky));
         }
         if finish==3u {
-            // A pane: the street in it, and a lit room behind its curtain.
+            // Reeded glass: the street in it, and behind it what is left of a lit
+            // room, pulled apart sideways by each reed.
             let v=normalize(-s.view_position);
             let facing=abs(dot(v,m.normal));
             let ray=normalize((transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz);
-            let film=grains(s.local_position,.05).x;
-            m.emissive=across(ray)*sheen(facing,2.4)+vec3(.030,.026,.020)*(.5+film)*sky;
-            m.emissive+=evening()*vec3(.70,.40,.17)*(.55+.45*film);
+            let p=s.local_position;
+            let bent=(fract(reeds)-.5)*near;
+            let room=smoothstep(.30,.72,grains(vec3((p.x+p.z)*.8+.34*bent,p.y*.45,4.7),.31).x);
+            let lamp=(.30+1.25*room)*(.45+.55*smoothstep(.7,2.0,p.y))*(1.-.45*near*smoothstep(.36,.5,abs(bent)));
+            m.emissive=across(normalize(ray+vec3(.5*bent,0.,.5*bent)))*sheen(facing,2.4);
+            m.emissive+=(vec3(.115,.100,.078)*sky+evening()*vec3(.86,.56,.30))*lamp;
             m.roughness=.10;
         }
         return m;

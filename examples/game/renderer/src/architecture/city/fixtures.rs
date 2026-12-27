@@ -452,6 +452,35 @@ fn tag(m: &Architecture, uv: &mut Vec<f32>, index: usize, [x, z]: [f32; 2], reve
     }
 }
 
+/// A panel with a moulding around it and a field that stands out in its middle, on
+/// the side `k` of a door.
+fn raised(m: &mut Architecture, u: [f32; 2], h: [f32; 2], (z, k): (f32, f32), dye: Color) {
+    let ring = |[inset, out]: [f32; 2]| {
+        let ([a, b], [low, top]) = ([u[0] + inset, u[1] - inset], [h[0] + inset, h[1] - inset]);
+        let mut ring = [[a, low], [a, top], [b, top], [b, low]].map(|[x, h]| [x, h, z + k * out]);
+        if k < 0. {
+            ring.reverse();
+        }
+        ring
+    };
+    let steps = [
+        [0., 0.],
+        [0.004, 0.016],
+        [0.016, 0.018],
+        [0.03, 0.003],
+        [0.045, 0.003],
+        [0.095, 0.017],
+    ];
+    // Dust lies in the groove, and hands polish what stands out.
+    for (ends, worn) in steps.windows(2).zip([1., 1.25, 0.6, 0.45, 1.1]) {
+        let dye = tint(dye, worn);
+        m.join_as(&ring(ends[0]), &ring(ends[1]), dye, Surface::Timber);
+    }
+    let mut field = ring(steps[5]);
+    field.reverse();
+    m.face_as(&field, dye, Surface::Timber);
+}
+
 fn leaf(m: &mut Architecture, b: Building, rear: bool, left: bool) -> [f32; 2] {
     let side = if left { -1. } else { 1. };
     let z = (b.depth - 0.5 * WALL) * if rear { 1. } else { -1. };
@@ -473,53 +502,40 @@ fn leaf(m: &mut Architecture, b: Building, rear: bool, left: bool) -> [f32; 2] {
     slab(m, [x, 2.328, z], [1.078, 0.125, 0.076], dye, wood);
     for k in [-1., 1.] {
         slab(m, [x + 0.48 * k, 0.841, z], [0.123, 1.52, 0.084], dye, wood);
-        slab(
-            m,
-            [x, 0.12, z + 0.042 * k],
-            [0.825, 0.603, 0.028],
-            tint(dye, 0.78),
-            wood,
-        );
-        slab(
-            m,
-            [x, 0.158, z + 0.061 * k],
-            [0.733, 0.513, 0.018],
-            tint(dye, 1.17),
-            wood,
-        );
+        for u in [x - 0.21, x + 0.21] {
+            raised(
+                m,
+                [u - 0.18, u + 0.18],
+                [0.19, 0.74],
+                (z + 0.036 * k, k),
+                dye,
+            );
+        }
         slab(
             m,
             [x, 0.055, z + 0.047 * k],
             [0.987, 0.097, 0.015],
-            COPPER,
+            BRASS,
             Surface::Metal,
         );
+        // A bar to pull at, on a plate, and the lock under it.
         let latch = side * 0.112;
         slab(
             m,
-            [latch, 0.926, z + 0.048 * k],
-            [0.075, 0.28, 0.018],
-            GOLD,
+            [latch, 0.93, z + 0.045 * k],
+            [0.058, 0.46, 0.008],
+            BRASS,
             Surface::Metal,
         );
-        for h in [0.97, 1.175] {
-            m.limb_as(
-                [latch, h, z + k * 0.054],
-                [latch, h, z + k * 0.111],
-                [0.013; 2],
-                GOLD,
-                6,
-                Surface::Metal,
-            );
+        let at = |h: f32, out: f32| [latch, h, z + k * out];
+        for (from, to, r) in [
+            (at(1.05, 0.045), at(1.05, 0.1), 0.009),
+            (at(1.32, 0.045), at(1.32, 0.1), 0.009),
+            (at(1.015, 0.1), at(1.355, 0.1), 0.012),
+            (at(0.965, 0.045), at(0.965, 0.057), 0.016),
+        ] {
+            m.limb_as(from, to, [r; 2], BRASS, 8, Surface::Metal);
         }
-        m.limb_as(
-            [latch, 0.97, z + k * 0.11],
-            [latch, 1.175, z + k * 0.11],
-            [0.017; 2],
-            GOLD,
-            7,
-            Surface::Metal,
-        );
         for h in [0.83, 2.292] {
             slab(
                 m,
@@ -547,7 +563,7 @@ fn leaf(m: &mut Architecture, b: Building, rear: bool, left: bool) -> [f32; 2] {
             m,
             [x, 0.866, z],
             [0.86, 1.468, 0.025],
-            [0.10, 0.16, 0.19],
+            [0.014, 0.018, 0.019],
             Surface::Roof,
         );
         slab(m, [x, 0.855, z], [0.038, 1.46, 0.052], dye, wood);
