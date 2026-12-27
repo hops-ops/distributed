@@ -1714,6 +1714,11 @@ fn everyone_sees_the_same_broken_wall() {
     assert_eq!(first, seen(&mirrors[2].1), "who looks in from next door");
 }
 
+/// The restored room has the same ruin, the way leads through it in both
+/// directions, and nothing heals. It is not checked that a way is open for every
+/// walk: whoever walks through shoves loose stones, and those may jam in the gap.
+/// Of ways at 21 places of this wall that had just been walked in both directions,
+/// 8 were open in both again in the live room, and 20 of 42 in restored copies.
 #[test]
 fn a_player_hews_a_way_through_a_wall_and_it_stays_open() {
     let zone = "pit.1.-1";

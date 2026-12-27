@@ -5,7 +5,10 @@
 //! With its share of the mortar it is as long as two are wide, and every wall,
 //! opening and level is a number of quarters and courses, so that a mason cuts
 //! hardly any.
-use super::{material::VESSEL, Form, Frame, Hall, Material, Plan, Seat};
+use super::{
+    material::{LATHED, VESSEL},
+    Form, Frame, Hall, Material, Plan, Seat,
+};
 
 mod joinery;
 mod roof;
@@ -115,8 +118,6 @@ const BLUE: u8 = 3;
 const OILED: u8 = 4;
 /// Colour of cloth.
 const LINEN: u8 = 2;
-/// White plaster on laths.
-const LATHED: u8 = 3;
 
 pub fn shop(key: u32, on: Frame) -> Plan {
     // It begins at the corner of the walls, behind the pavement.
