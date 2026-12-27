@@ -174,6 +174,28 @@ impl PitRenderer {
 
 #[wasm_bindgen]
 impl PitRenderer {
+    /// Predict a vehicle at the edge of this room without changing the
+    /// camera origin, moving seats, or taking ownership of the next room.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for malformed state and input buffers.
+    #[wasm_bindgen(js_name = streetStep)]
+    pub fn street_step(
+        &self,
+        state: &[f64],
+        input: &[f64],
+        seed: u32,
+        x: i32,
+        y: i32,
+    ) -> Result<Vec<f64>, JsValue> {
+        let mut inner = self.inner.borrow_mut();
+        let context = PitRoomContext { seed, x, y };
+        crate::step::step_with_neighbour(state, input, context, |target| inner.road_ahead(target))
+            .map(|next| next.to_vec())
+            .map_err(|err| JsValue::from_str(&err.to_string()))
+    }
+
     /// Open a WebGPU device on `canvas` and an empty scene. Fails when the
     /// browser has no WebGPU adapter (`three-rs-wasm` has no WebGL2 fallback).
     ///
@@ -2068,6 +2090,9 @@ struct Inner {
     /// The last news of the walls around, for rooms that are built later.
     news: HashMap<(i32, i32), ruin::News>,
     told: game_sim::mobpit::ruin::PiecesReport,
+    // Replay can alternate between two rooms on every Delta. Keep one
+    // preview separate from pit_step's authority cache.
+    ahead: Option<(PitRoomContext, game_sim::mobpit::RoomMovement)>,
     pending_rooms: Vec<(i32, i32)>,
     terrain_cache: TerrainCache,
     bodies: HashMap<String, Body>,
@@ -2234,6 +2259,7 @@ impl Inner {
             dive_boom: None,
             news: HashMap::new(),
             told: Default::default(),
+            ahead: None,
             rooms: HashMap::new(),
             pending_rooms: Vec::new(),
             terrain_cache: TerrainCache::default(),
@@ -2291,6 +2317,7 @@ impl Inner {
             self.focus = Some((seed, x, y));
             return Ok(());
         }
+        self.ahead = None;
         let old = self.focus;
         // Adjacent rooms share one continuous phase. Distant warps can
         // alias the bounded wave lattice, so discard their local trail.
@@ -2452,6 +2479,23 @@ impl Inner {
 
     /// Show how the walls of some rooms are now. Returns what the hero
     /// collides with, where that changed.
+    fn road_ahead(&mut self, target: PitRoomContext) -> Option<&game_sim::mobpit::RoomMovement> {
+        let key = (target.x, target.y);
+        let room = self.rooms.get(&key).filter(|r| r.context == target)?;
+        let news = self.news.get(&key)?;
+        if self.ahead.as_ref().is_none_or(|(ctx, _)| *ctx != target) {
+            let mut road = game_sim::mobpit::RoomMovement::new(target);
+            road.set_cuts(room.cuts.clone());
+            road.tell(&news.report(target.seed, road.ruin()));
+            self.ahead = Some((target, road));
+        }
+        let (_, road) = self.ahead.as_mut()?;
+        if road.cuts() != &room.cuts {
+            road.set_cuts(room.cuts.clone());
+        }
+        Some(road)
+    }
+
     fn observe_pieces(
         &mut self,
         news: Vec<ruin::News>,
@@ -2460,6 +2504,11 @@ impl Inner {
         let mut changed = None;
         for news in news {
             let at = (news.rx, news.ry);
+            if let Some((ctx, road)) = &mut self.ahead {
+                if at == (ctx.x, ctx.y) {
+                    road.tell(&news.report(ctx.seed, road.ruin()));
+                }
+            }
             if let Some(room) = self.rooms.get_mut(&at) {
                 let mut blows = if let Some(wall) = &mut room.ruin {
                     wall.show(&mut self.gpu, room.root, &stones, &news)?

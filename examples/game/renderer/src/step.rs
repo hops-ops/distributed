@@ -4,7 +4,10 @@
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod airfield;
 
-use game_sim::mobpit::{pit_step, PitInput, PitRoomContext, PitState};
+use game_sim::mobpit::{
+    crossing, into_neighbour, pit_step, PitInput, PitRoomContext, PitState, RoomMovement, PASSAGE,
+    ROOM_SIZE,
+};
 
 /// Numbers in a predicted state: `x y vx vy dash cd z vz air buf held ambient travel drive dents`.
 pub const STEP_STATE_LEN: usize = 15;
@@ -48,23 +51,59 @@ pub fn step_components(
     room_x: i32,
     room_y: i32,
 ) -> Result<[f64; STEP_STATE_LEN], StepError> {
+    step_with_neighbour(
+        state,
+        input,
+        PitRoomContext {
+            seed,
+            x: room_x,
+            y: room_y,
+        },
+        |_| None,
+    )
+}
+
+/// The server hands a vehicle over half a metre beyond the boundary.
+/// At 15 m/s even a 100 ms reply can arrive after the source passage
+/// ends. Predict against the watched block using the same transfer and
+/// collision step as the host. Keep the result in the old coordinate
+/// frame until the real Handoff arrives. Only commands go over the wire.
+pub(crate) fn step_with_neighbour<'a>(
+    state: &[f64],
+    input: &[f64],
+    context: PitRoomContext,
+    neighbour: impl FnOnce(PitRoomContext) -> Option<&'a RoomMovement>,
+) -> Result<[f64; STEP_STATE_LEN], StepError> {
     if state.len() != STEP_STATE_LEN {
         return Err(StepError::StateLength(state.len()));
     }
     if input.len() != STEP_INPUT_LEN {
         return Err(StepError::InputLength(input.len()));
     }
-    let next = pit_step(
-        &unpack_state(state),
-        &unpack_input(input),
-        &PitRoomContext {
-            seed,
-            x: room_x,
-            y: room_y,
-        },
-        0.0,
-    );
-    Ok(pack_state(next))
+    let state = unpack_state(state);
+    let input = unpack_input(input);
+    // After parking in the preview, finish the exit animation there too.
+    // Normal walking and unwatched rooms keep the original prediction.
+    let beyond = state.x.abs().max(state.y.abs()) > 0.5 * ROOM_SIZE + PASSAGE;
+    if state.drive != 0 || beyond {
+        if let Some((dx, dy)) = crossing(state.x, state.y) {
+            let target = PitRoomContext {
+                x: context.x + dx,
+                y: context.y + dy,
+                ..context
+            };
+            if let Some(room) = neighbour(target) {
+                let local = into_neighbour((dx, dy), state);
+                let mut next = pack_state(room.step(local, input));
+                // The local simulation has already applied wire precision.
+                // Quantizing again here would pin the wheels to ±22 m.
+                next[0] += f64::from(dx) * f64::from(ROOM_SIZE);
+                next[1] += f64::from(dy) * f64::from(ROOM_SIZE);
+                return Ok(next);
+            }
+        }
+    }
+    Ok(pack_state(pit_step(&state, &input, &context, 0.)))
 }
 
 fn unpack_state(state: &[f64]) -> PitState {
@@ -221,6 +260,73 @@ mod tests {
             );
             state = direct;
         }
+    }
+
+    #[test]
+    fn a_late_ticket_keeps_the_exact_driving_path_and_hits_the_next_blocks_parked_car() {
+        use game_sim::mobpit::street::{Drive, Parking, Vehicle, WHEELS};
+        use std::f32::consts::FRAC_PI_2;
+
+        let market = PitRoomContext {
+            seed: game_sim::mobpit::DEFAULT_SEED,
+            x: 20,
+            y: -60,
+        };
+        let source = RoomMovement::new(market);
+        let target = PitRoomContext { y: -59, ..market };
+        let mut north = RoomMovement::new(target);
+        let car = PitState {
+            x: 2.06,
+            y: 20.58,
+            vy: 10.,
+            drive: Drive::new(121, FRAC_PI_2, 0.).0,
+            travel: WHEELS,
+            ..PitState::default()
+        };
+        let gas = PitInput {
+            my: 127,
+            ..PitInput::default()
+        };
+        let (_, arrival) = source.onward(car).unwrap();
+        for blocked in [false, true] {
+            if blocked {
+                north.restore_parking(
+                    &Parking(vec![Vehicle {
+                        drive: Drive::new(171, FRAC_PI_2, 0.),
+                        locals: 0,
+                        dents: 0,
+                        x: car.x,
+                        y: -17.4,
+                        z: 0.,
+                    }])
+                    .pack(),
+                );
+            }
+            let mut predicted = pack_state(car);
+            let mut actual = arrival;
+            for _ in 0..18 {
+                predicted = step_with_neighbour(&predicted, &pack_input(gas), market, |to| {
+                    assert_eq!(to, target);
+                    Some(&north)
+                })
+                .unwrap();
+                actual = north.step(actual, gas);
+                let mut transferred = predicted;
+                transferred[1] -= f64::from(ROOM_SIZE);
+                assert!(
+                    matches(transferred, actual),
+                    "{transferred:?} vs {actual:?}"
+                );
+            }
+            if blocked {
+                assert!(predicted[1] <= f64::from(car.y));
+            } else {
+                assert!(predicted[1] > 26., "stopped at the source passage");
+            }
+        }
+        let state = pack_state(car);
+        let unknown = step_with_neighbour(&state, &pack_input(gas), market, |_| None).unwrap();
+        assert!(matches(unknown, source.step(car, gas)));
     }
 
     #[test]

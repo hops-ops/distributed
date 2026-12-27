@@ -87,6 +87,7 @@ const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
 type PitView = HabitatRenderer & PiecesView & EarthView & {
+	streetStep?(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
 	setRange(tick: number, fallen: number): void;
 	setFirearm(json: string): void;
 	firearmStats(): Uint32Array;
@@ -588,7 +589,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				if (needsDoorConfirmation(Number(state.motor ?? 0), next[next.length - 4]!)) return {};
 				return { ...unpackStep(next), ...unpackPilot(next) };
 			}
-			return unpackStep(step(packState(state), packInput(input), hello.seed, room[0], room[1]));
+			const pose = packState(state);
+			const command = packInput(input);
+			// Stay in the source frame until the ticket arrives. The renderer
+			// can already have the next block's parking, walls and craters.
+			if (Math.max(Math.abs(pose[0]!), Math.abs(pose[1]!)) > ROOM_SIZE / 2 && !remounting && view.streetStep) {
+				return unpackStep(view.streetStep(pose, command, hello.seed, room[0], room[1]));
+			}
+			return unpackStep(step(pose, command, hello.seed, room[0], room[1]));
 		} catch (error) {
 			// Prediction can also be called during socket event delivery. Let it
 			// unwind before closing the connection.
