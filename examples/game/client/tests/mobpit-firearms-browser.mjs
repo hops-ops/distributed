@@ -91,6 +91,17 @@ test(
 			);
 			await key('KeyL');
 			await a.locator('.fp-inspect').waitFor({ state: 'visible' });
+			// A workbench preview uses the fitted muzzle without spending a
+			// round, announcing a shot to peers, or changing the serial.
+			await a.locator('[data-fit="4"]').click();
+			const audition = a.locator('[data-act="audition"]');
+			await audition.click();
+			const [report] = await cues(a, 'shot');
+			assert.equal(report.kind, 4 | (1 << 8));
+			assert.equal((await stats(a)).shot, 0);
+			assert.equal((await cues(b, 'shot')).length, 0);
+			await a.evaluate(() => (window.cues.length = 0));
+			await a.locator('[data-fit="0"]:not([aria-pressed=true])').first().click();
 			await a.locator('[data-fit="1"]').click();
 			await a.locator('[data-seed="3"]').click();
 			await a.waitForFunction(() => window.mobpit.firearms().parts === 1 && window.mobpit.firearms().ammo >>> 28 === 3);

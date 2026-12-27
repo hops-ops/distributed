@@ -78,7 +78,7 @@ pinned at `e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e`. It is its own crate,
 `examples/game/renderer` (Rust 1.100, excluded from this repo's workspace
 and built separately for the browser). The [Babylon adapter](../../distributed_game_babylon/)
 and the [Three adapter](../../distributed_game_three/) provide the rendering
-code. Both pages use the same room client, HUD and weather palette.
+code. Both pages use the same room client and weather palette. The [firearms workbench](#first-person-firearms) uses WebGPU.
 
 [Habitats](renderer/README.md#habitats) uses the same live world
 with procedural vegetation, architecture, materials, atmosphere, fire and
@@ -115,6 +115,51 @@ artifact. For a production build with both WebGPU entries, also run
 `examples/game/three_scene/build.sh`, then `WEBGPU=1 npx vite build` from
 the client directory. Use `npm run test:webgpu-parity` there to compare
 the renderers and check the second scene.
+
+### First-person firearms
+
+Build the [renderer](renderer/README.md#pin-and-setup) and start Mob Pit as
+above. Choose **Firearms** in the [grid](http://localhost:5173/mobpit/webgpu/)
+or [habitats](http://localhost:5173/mobpit/webgpu/?world=habitats). Try the
+[100 m range](http://localhost:5173/mobpit/webgpu/?range=1) for a quiet first
+run or [Fathom Yard](http://localhost:5173/mobpit/webgpu/?yard=1&warden=1)
+to play against the Warden. Signed-in players have the same destinations
+under `/pit`. Complete character creation if prompted. Click the scene to
+capture the mouse and enable sound. Drag to look if capture is unavailable.
+
+| While armed | Action |
+|---|---|
+| **1** · **2** · **3** · **4** · **5** | DW-C7 Carbine, DW Fathom, DW Breakwater, DW-9 Striker, Prism Lance |
+| Mouse buttons · **R** | Fire, aim down sights, reload. The Lance vents heat. |
+| **G** · wheel · **H** or **6** | Quick swap, cycle the rack, holster and restore exploration controls |
+| **WASD** · **Space** · **Shift** | Move, jump, sprint or steady a scoped shot |
+| **C** · **Q** / **E** · **M** | Crouch, hold for prone or slide from a sprint. Lean left or right. Hold M by cover to brace. |
+| **V** or middle button | Strike up close, or toggle a brace while aiming near cover |
+| **B** · **K** | Hold and release to throw. Aim for a short toss. K switches between the selected grenade and smoke. |
+| **T** · **L** · **I** | Inspect, open Loadout and Travel, adjust controls and effects volume |
+
+Choose a gun in **Loadout** and drag its preview or use the arrow keys to
+rotate it. Double-click to reset. **Shuffle** generates a build. Record its
+seed to reproduce it. Choose a finish and up to three compatible fittings.
+**Test sound** auditions the fitted gun locally without spending a round.
+**Controls** also has a walkthrough, controller bindings, aim assistance,
+reticle, motion and scope options.
+
+Under **Travel**, the range has moving and stationary steel at 10, 25, 50
+and 100 m and a recoil board to the left. **J** replenishes ammunition and
+**Y** resets your score. At the yard, press **J** for a duel, **N** for
+teams, **U** for free-for-all or **Shift + J** for private Warden practice.
+**Y** changes its tier. Hold **Tab** for standings. A match is first to
+three rounds. **J** leaves a live match. Choose **Mob Pit** under Travel
+to return to your last field room.
+
+For reproducible starts add `?fps=1`, `?weapon=rifle` or
+`?fps=1&walkthrough=1` to the WebGPU URL. Supported weapon names are
+`assault`, `rifle`, `shotgun`, `pistol` and `laser`. See the
+[firearms port](renderer/ports/firearms.md) for generation, sound,
+multiplayer behavior, provenance and checks.
+
+### Signed-in rendering
 
 The signed-in SvelteKit host uses the same adapters. Open
 `/pit?renderer=babylon` to select WebGL. If WebGPU fails during play, the

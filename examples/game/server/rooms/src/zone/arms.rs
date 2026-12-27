@@ -224,6 +224,58 @@ fn surface(world: &Colliders, hit: RayHit) -> Stuff {
 }
 
 impl MobPit {
+    pub(super) fn bash_mob(
+        &mut self,
+        ctx: &mut Ctx<'_, Self>,
+        player: PlayerId,
+        strike: Strike,
+    ) -> bool {
+        use rooms::arms::moves::{STRIKE_ARC, STRIKE_POINTS, STRIKE_REACH};
+        let Some(me) = self.players.get(&player) else {
+            return false;
+        };
+        let [x, y, z] = strike.at;
+        let chest = [x, y, z + practice::Body::of(player, me).pose.height * 0.7];
+        let mut reach = STRIKE_REACH + 0.25;
+        let mut nearest = None;
+        for (index, mob) in self.mobs.iter().enumerate() {
+            if mob.state == MobState::Dead || !mob.within_melee_height(z) {
+                continue;
+            }
+            let radius = tier_stats(mob.tier).3;
+            let (dx, dy) = (mob.x - x, mob.y - y);
+            let d = dx.hypot(dy);
+            if d > radius + reach
+                || d > radius && (dy.atan2(dx) - strike.face).cos() < STRIKE_ARC.cos()
+            {
+                continue;
+            }
+            let top = mob.support.z + mob_height(mob.tier);
+            let h = chest[2].clamp(mob.support.z, top);
+            let edge = (d - radius).max(0.);
+            let range = edge.hypot(h - chest[2]);
+            let scale = edge / d.max(0.001);
+            let at = [x + dx * scale, y + dy * scale, h];
+            if range > reach || range > 0.001 && blocked(ctx.colliders(), chest, at) {
+                continue;
+            }
+            let (s, c) = strike.face.sin_cos();
+            let mut hit = ArmsHit::impact(0, 6, Stuff::Flesh, at, [-c, -s, 0.]);
+            hit.target = mob.id.0;
+            hit.damage = i32::from(STRIKE_POINTS).min(mob.hp.max(0)) as u8;
+            reach = range;
+            nearest = Some((index, hit));
+        }
+        let Some((index, mut hit)) = nearest else {
+            return false;
+        };
+        let by = me.id.0;
+        self.hurt_mob(ctx, Killer::Here(player), index, i32::from(hit.damage));
+        hit.down = self.mobs[index].state == MobState::Dead;
+        ctx.broadcast(&PitEvent::Bash { by, x, y, z, hit });
+        true
+    }
+
     pub(super) fn step_ordnance(&mut self, ctx: &mut Ctx<'_, Self>) {
         let mut ordnance = std::mem::take(&mut self.ordnance);
         ordnance.volleys.retain_mut(|v| {

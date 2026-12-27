@@ -12,7 +12,7 @@ import {
 	WALL_MARKS,
 	BURST_GAP_MS
 } from '../src/mobpit/arms/range.ts';
-import { destination, trainingZone, RANGE_ZONE, YARD_ZONE } from '../src/mobpit/arms/yard-site.ts';
+import { destination, travelUrl, trainingZone, RANGE_ZONE, YARD_ZONE } from '../src/mobpit/arms/yard-site.ts';
 import { neighbourRooms, reachRooms, parseRoom, roomZone } from '../src/mobpit/client.ts';
 import { armed } from '../src/mobpit/arms/command.ts';
 import { BUTTON } from '../src/generated/mobpit/input.ts';
@@ -86,4 +86,14 @@ test('practice cannot watch the world or wake its neighbours in either direction
 		assert.ok(!neighbourRooms(next).includes(zone));
 		assert.ok(!reachRooms([x, y + 1], 15).includes(zone));
 	}
+});
+
+test('travel preserves world and identity and clears the private opponent on leaving', () => {
+	const yard = travelUrl('https://pit.test/pit?name=Pat&world=habitats&zone=pit.8.2&range=1&creator=1', 'yard');
+	assert.equal(trainingZone(yard.searchParams), YARD_ZONE);
+	yard.searchParams.set('warden', '3');
+	const field = travelUrl(yard.href, 'field');
+	assert.equal(field.pathname, '/pit');
+	assert.deepEqual(Object.fromEntries(field.searchParams), { name: 'Pat', world: 'habitats', fps: '1' });
+	assert.equal(trainingZone(field.searchParams), undefined);
 });

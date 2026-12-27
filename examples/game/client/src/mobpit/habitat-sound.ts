@@ -13,7 +13,7 @@ export const CUE = {
     hit: 25, head: 26, down: 27, heart: 28, hurt: 29, fell: 30, call: 31, plate: 32, shoulder: 33, breath: 34
 } as const;
 export type SoundCue = keyof typeof CUE;
-export type Placement = { kind?: number; level?: number; pan?: number; metres?: number; enclosure?: number; blocked?: boolean };
+export type Placement = { kind?: number; level?: number; pan?: number; metres?: number; enclosure?: number; blocked?: boolean; rear?: number };
 type Pending = { time: number; name: SoundCue; options: Placement };
 
 export class HabitatSound {
@@ -153,8 +153,8 @@ export class HabitatSound {
 			if (this.starting && this.queue.length < 16) this.queue.push({ time: performance.now(), name, options });
 			return;
 		}
-		const { kind = 0, level = 1, pan = 0, metres = 0, enclosure = 0, blocked = false } = options;
-		this.node.port.postMessage({ type: 'cue', id: CUE[name], kind, level, pan, metres, enclosure, blocked });
+		const { kind = 0, level = 1, pan = 0, metres = 0, enclosure = 0, blocked = false, rear = 0 } = options;
+		this.node.port.postMessage({ type: 'cue', id: CUE[name], kind, level, pan, metres, enclosure, blocked, rear });
 		this.events++;
 	}
 

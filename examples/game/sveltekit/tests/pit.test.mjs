@@ -14,6 +14,7 @@ import test from 'node:test';
 
 import { chromium } from 'playwright';
 
+import { RANGE_ZONE } from '../../client/src/mobpit/arms/yard-site.ts';
 import { webGpuArgs } from '../../client/tests/helpers/webgpu-launch.mjs';
 import { startCelld } from '../../client/tests/helpers/celld.mjs';
 import { startFleet } from '../../client/tests/helpers/fleet.mjs';
@@ -329,6 +330,22 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		bob = await signIn('bob');
 		await waitForGame(bob);
 		await checkBob();
+		// Signed-in practice visits keep the session, ignore guest zone
+		// overrides and resume the field on leaving the range.
+		if (await bob.evaluate(() => !!window.mobpit.renderer)) {
+			await bob.goto(`${ORIGIN}/pit?range=1&zone=pit.9.9&name=guest`);
+			await bob.waitForFunction(() => window.mobpit?.firearms?.().training.place === 'range' &&
+				window.mobpit?.renderer?.firearmStats()[3] > 1, null, { timeout: 90_000 });
+			assert.equal(await bob.evaluate(() => window.mobpit.pit.room()), RANGE_ZONE);
+			assert.equal(await bob.evaluate(() => window.mobpit.api.last), undefined);
+			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
+			await bob.keyboard.press('KeyL');
+			await bob.locator('nav [data-act=travel]').click();
+			await bob.locator('[data-place=field]').click();
+			await bob.waitForURL(`${ORIGIN}/pit?name=guest&fps=1`);
+			await waitForGame(bob);
+			await checkBob();
+		}
 		assert.deepEqual(errors, []);
 
 	} finally {

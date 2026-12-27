@@ -6,6 +6,8 @@ import { DEFAULT_ZONE, MobPitApi, type MobPitClient } from './client.ts';
 
 export interface PitHost {
 	zone: string;
+	/** This host admits the two named practice destinations. */
+	training?: boolean;
 	ticket: GameTicketSource;
 	contentVersion: string;
 	roomOrigin: string;

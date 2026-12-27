@@ -36,7 +36,7 @@ impl Rack {
             normals.extend([-nx, ny, nz]);
             let albedo = match v.finish as u8 {
                 1 | 6 => [0.36, 0.37, 0.39],
-                2 | 5 => [0.12, 0.13, 0.14],
+                2 | 5 | 19 => [0.12, 0.13, 0.14],
                 3 => paint,
                 4 | 7 => trim,
                 8 => [0.59, 0.32, 0.15],

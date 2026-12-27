@@ -23,7 +23,8 @@ pub enum Part {
     Action,
     Magazine,
     Trigger,
-    Right = 5,
+    Insert,
+    Right,
     Left,
     Brass,
     Flash,
@@ -52,6 +53,7 @@ pub enum Finish {
     Case,
     Flame,
     Shell,
+    Checkering,
 }
 
 #[derive(Default)]

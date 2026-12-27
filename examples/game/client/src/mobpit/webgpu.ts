@@ -36,6 +36,7 @@ import { expedition } from './expedition.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { destination, trainingZone } from './arms/yard-site.ts';
+import type { Particle } from './arms/feedback.ts';
 import { fieldArms } from './arms/field-arms.ts';
 import { HabitatSound } from './habitat-sound.ts';
 import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
@@ -345,6 +346,7 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 
 type Drawn = {
 	k: string;
+	tie?: 'mate' | 'foe' | 'apart';
 	kind: 'player' | 'mob' | 'ghost';
 	avatar?: number;
 	look?: number;
@@ -616,15 +618,15 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		applyMotion();
 		reduceMotion.addEventListener('change', applyMotion, { signal: inputEvents.signal });
 	}
-	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3 }>();
+	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3; look?: Particle }>();
 	let effectSeq = 0;
 	const worldPoint = (zone: string, point: Vec3): Vec3 => {
 		const [rx, ry] = parseRoom(zone) ?? [0, 0];
 		return [point[0] + rx * ROOM_SIZE, point[1] + ry * ROOM_SIZE, point[2]];
 	};
-	function effect(points: Vec3[], color: number, radius: number, ms: number, key = `effect-${effectSeq++}`, normal?: Vec3): string {
+	function effect(points: Vec3[], color: number, radius: number, ms: number, key = `effect-${effectSeq++}`, normal?: Vec3, look?: Particle): string {
 		const born = performance.now();
-		effects.set(key, { points, color, radius, born, until: born + ms, normal });
+		effects.set(key, { points, color, radius, born, until: born + ms, normal, look });
 		return key;
 	}
 	function marker(record: ShotRecord): void {
@@ -690,13 +692,13 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		blocked: () => !!remounting || !!host?.paused(),
 		// Named demo links go straight to play. Account creation and the
 		// normal standalone entry offer a first-time creator.
-		start: params.get('creator') === '1' ? 'open' : !host && params.has('name') ? 'play' : 'create'
+		start: params.get('creator') === '1' ? 'open' : training || (!host && params.has('name')) ? 'play' : 'create'
 	});
 	const paused = () => !!remounting || !!host?.paused() || character.open();
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	const arms = fieldArms({
-		pit, canvas, signal, params, travel: !host, view: () => view, effect, sound: field?.sound ?? new HabitatSound(signal),
+		pit, canvas, signal, params, travel: !host || !!host.training, view: () => view, effect, sound: field?.sound ?? new HabitatSound(signal),
 		audio: field?.audio, paused: () => paused() || !!living?.browsing(),
 		reduced: () => reduceMotion.matches
 	});
@@ -867,10 +869,19 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				(authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);
 			const row = drawnOf(entity, mine);
 			if (row === undefined) continue;
+			if (training && !mine && row.kind === 'player') {
+				const fighter = arms.peer(entity.id);
+				if (fighter.hidden) continue;
+				row.tie = fighter.tie;
+				if (fighter.health !== undefined) {
+					row.hp = fighter.health;
+					row.dead = fighter.health <= 0;
+				}
+			}
 			seen.add(row.k);
 			if (isPlayer(entity)) {
 				const player = playerFields(entity);
-				names.set(row.k, `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
+				names.set(row.k, row.tie === 'mate' ? `◆ ${player.name} · ${row.hp} HP` : `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
 			}
 			const previous = health.get(row.k);
 			if (previous !== undefined && previous.hp > row.hp) hits.push({ row, drop: previous.hp - row.hp });
@@ -926,6 +937,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				culled += 1;
 				continue;
 			}
+			if (!mine && arms.hiddenBySmoke(displayed)) continue;
 			drawn.push(displayed);
 		}
 		const stop = (row: Drawn, duration: number) => {
@@ -1012,7 +1024,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		// Movement follows the network clock even when a frame takes over 50 ms.
 		// Water contacts need the actual interval between these actor samples.
 		const warden = arms.updatePractice(now, dt, me);
-		if (warden && !arms.hiddenBySmoke(warden)) drawn.push(warden);
+		if (warden && !arms.hiddenBySmoke(warden)) {
+			audible.push(warden);
+			drawn.push(warden);
+		}
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		living?.refresh(view, rendered, me, now);
 		stones.refresh(view, rendered, now);
@@ -1023,6 +1038,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				[...effects].map(([id, value]) => ({
 					id,
 					...value,
+					look: value.look && {
+						...value.look,
+						age: value.look.age ?? Math.max(0, (now - value.born) / (value.until - value.born))
+					},
 					opacity: value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1
 				}))
 			)
@@ -1052,7 +1071,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const renderTime = performance.now() - renderStart;
 		activeLabels.clear();
 		for (const row of drawn) {
-			if (row.kind !== 'player' || (row.mine && first) || arms.hiddenBySmoke(row)) continue;
+			if (row.kind !== 'player' || row.tie === 'foe' || (row.mine && first) || arms.hiddenBySmoke(row)) continue;
 			label(row.k, row.rx * ROOM_SIZE + row.x, row.ry * ROOM_SIZE + row.y, row.z + 2.3, names.get(row.k) ?? '', row.mine ? 'me' : '');
 		}
 		if (at !== undefined)

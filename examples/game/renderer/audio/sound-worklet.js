@@ -11,7 +11,7 @@ class HabitatSoundProcessor extends AudioWorkletProcessor {
         this.pendingFrame = null;
       } else if (data?.type === 'cue' && this.guest) {
         this.guest.audio_cue(data.id, data.kind, data.level, data.pan,
-          data.metres, data.enclosure, data.blocked ? 1 : 0);
+          data.metres, data.enclosure, data.blocked ? 1 : 0, data.rear ?? 0);
       } else if (data?.type === 'listener' && this.guest) {
         this.guest.audio_listener(data.wounded, data.suppressed, data.volume);
       } else if (data?.type === 'frame' && data.values instanceof Float32Array) {

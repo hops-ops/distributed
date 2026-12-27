@@ -54,15 +54,6 @@
 	background: #0a191e93;
 	border: 1px solid var(--rail);
 }
-.fp-travel {
-	display: flex;
-	gap: 6px;
-	margin-bottom: 12px;
-}
-.fp-travel button {
-	flex: 1;
-	padding: 8px 9px;
-}
 @media (max-width: 730px), (max-height: 520px) {
 	.fp-training {
 		inset: 12px auto auto 12px;

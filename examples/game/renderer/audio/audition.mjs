@@ -77,7 +77,7 @@ while (pos < frames) {
 	const next = take.length ? Math.round(take[0].time * rate) : frames;
 	if (pos === next) {
 		const c = take.shift();
-		bus.audio_cue(CUE[c.name], c.kind, 1, c.pan, c.metres, c.room, Number(c.wall));
+		bus.audio_cue(CUE[c.name], c.kind, 1, c.pan, c.metres, c.room, Number(c.wall), 0);
 		continue;
 	}
 	const size = bus.audio_render(Math.min(128, next - pos));

@@ -183,3 +183,56 @@ test(
 		}
 	}
 );
+
+test('workbench travels through both practice sites and resumes the actual field room', { timeout: 180_000 }, async () => {
+	const server = await startBrowserPit();
+	try {
+		const field = 'pit.1.0';
+		const { page, errors } = await openPit(server, 'webgpu', 'Tour', field, {
+			debug: '0',
+			s6k: '0',
+			world: 'grid',
+			fps: '1'
+		});
+		await page.waitForFunction(
+			async (target) => {
+				const { pitApi, api } = window.mobpit;
+				return (await pitApi.startRoom(api.guest)) === target;
+			},
+			field,
+			{ polling: 250 }
+		);
+		const principal = await page.evaluate(() => window.mobpit.api.last.principal);
+		for (const [place, zone] of [
+			['range', RANGE_ZONE],
+			['yard', YARD_ZONE],
+			['field', field]
+		]) {
+			await page.keyboard.press('KeyL');
+			await page.locator('nav [data-act="travel"]').click();
+			await page.locator('[data-place="' + place + '"]').click();
+			await page.waitForFunction(
+				(where) =>
+					window.mobpit?.pit?.me()?.predicted &&
+					window.mobpit?.firearms?.().training.place === where &&
+					window.mobpit.renderer.firearmStats()[3] > 1,
+				place,
+				{ timeout: 36_000 }
+			);
+			assert.equal((await info(page)).zone, zone);
+			assert.equal(new URL(page.url()).searchParams.has('zone'), false, 'no stale zone override');
+			assert.equal(await page.evaluate(() => window.mobpit.api.last.principal), principal);
+			await page.waitForFunction(
+				async ([user, expected]) => {
+					const r = await fetch('/dev/mobpit/presence?principal=' + encodeURIComponent(user));
+					return (await r.json()).presence?.zone === expected;
+				},
+				[principal, zone],
+				{ polling: 300 }
+			);
+		}
+		assert.deepEqual(errors, []);
+	} finally {
+		await server.stop();
+	}
+});

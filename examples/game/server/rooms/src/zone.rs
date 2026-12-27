@@ -2188,10 +2188,18 @@ impl MobPit {
             if let Some(timing) = timing {
                 self.practice
                     .bash(ctx, &self.players, player, timing, strike);
+                if self.bash_mob(ctx, player, strike) {
+                    continue;
+                }
             }
             if let Some(ruin) = &mut self.ruin {
                 let force = damage as f32 / ATTACK_DAMAGE as f32;
                 ruin.swing(Killer::Here(player), ctx.colliders(), strike, force);
+            }
+            // A firearm strikes a single exposed body. Only the melee
+            // kit sweeps every mob across the arc of a sword cut.
+            if timing.is_some() {
+                continue;
             }
             for i in 0..self.mobs.len() {
                 let m = &mut self.mobs[i];

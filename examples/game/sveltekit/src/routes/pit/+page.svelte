@@ -30,6 +30,7 @@
    paused: () => statsOpen,
    fail: message => { failure = message; },
    zone: data.zone,
+   training: true,
    contentVersion: data.contentVersion,
    roomOrigin: data.roomsUrls[0].replace(/^ws/, 'http'),
    principal: data.principal,
@@ -67,6 +68,7 @@
   {habitats ? 'Show grid' : 'Explore habitats'}
  </a>
  {#if webgpu}
+  <p>Draw a firearm with 1–5. L opens the loadout, range and yard. I shows the controls. H holsters.</p>
   <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. Hold Q to fly with Skyweave.</p>
  {/if}
  <MyStats />
@@ -75,6 +77,8 @@
 
 <style>
  .player-data { position: fixed; bottom: 12px; right: 12px; z-index: 10; padding: 8px 12px; background: var(--panel); border-radius: 6px; }
+ :global(body.fp-active) .player-data { bottom: auto; top: 12px; }
+ .player-data[open] { max-height: calc(100dvh - 24px); overflow: auto; }
  .player-data p { max-width: 32ch; }
  summary { cursor: pointer; }
  a { color: #ffd166; }

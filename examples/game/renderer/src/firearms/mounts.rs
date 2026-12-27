@@ -12,13 +12,26 @@ impl Shape {
             } else {
                 0.
             };
-            self.block(
-                Alloy,
-                [0., -72. - extra * 0.5, -42.],
-                [24., 63. + extra, 32.],
-                4.,
+            // Keep the magazine and heel plate on the grip axis through
+            // both the short and extended builds.
+            self.rotate(
+                PISTOL_ROOT,
+                Quat::from_rotation_x(PISTOL_RAKE.to_radians()),
+                |m| {
+                    m.block(
+                        Alloy,
+                        [0., -64. - extra * 0.5, -16.],
+                        [20., 82. + extra, 29.],
+                        4.,
+                    );
+                    m.block(Steel, [0., -108. - extra, -16.], [33., 10., 45.], 3.);
+                    m.block(Grip, [0., -113. - extra, -16.], [32., 4., 44.], 1.8);
+                    if extra > 0. {
+                        m.block(Paint, [0., -116., -16.], [29., 24., 39.], 5.);
+                        m.block(Stripe, [0., -123., -16.], [30., 4., 40.], 1.8);
+                    }
+                },
             );
-            self.block(Steel, [0., -103. - extra, -47.], [34., 10., 46.], 3.);
             self.part = Part::Body;
         }
         if s.aperture > 0. {
@@ -60,6 +73,28 @@ impl Shape {
         if self.coarse {
             return;
         }
+        // Recess the bore inside a separate chamfered lip. A dark cap
+        // lies below the crown even when looking along the barrel.
+        let end = s.muzzle
+            + match code(kit.parts, MUZZLE) {
+                1 => 153.,
+                2 => 66.,
+                _ if kit.slot == 2 => 2.,
+                _ => 0.,
+            };
+        let hole = match kit.slot {
+            5 => 8.7,
+            8 => 12.,
+            _ => 4.6,
+        };
+        self.barrel(
+            if kit.slot == 8 { Energy } else { Dark },
+            s.bore,
+            end - 0.1,
+            end + 0.2,
+            hole + 0.2,
+        );
+        self.ring(Steel, s.bore, end - 0.3, hole, hole + 3.1, 2.7);
         // The seed cuts a different rack mark into the back of the receiver.
         let (at, y, width) = match kit.slot {
             2 => (-53.2, 27., 14.),
@@ -68,7 +103,7 @@ impl Shape {
             5 => (-32.2, 17., 22.),
             _ => (-81., 54., 31.),
         };
-        let marks = 3 + ((self.seed >> 5) % 5);
+        let marks = 3 + ((self.seed / 6) % 5);
         self.block(Grip, [0., y, at], [width + 3., 9., 1.2], 0.45);
         for i in 0..marks {
             let x = ((i as f32 + 0.5) / marks as f32 - 0.5) * width;
@@ -242,6 +277,13 @@ impl Shape {
                 16,
             );
             self.lathe(Brass, 0., 0., &[[-20., r + 0.6], [-17., r + 0.6]], 16);
+        }
+        if kit.slot == 5 {
+            self.part = Part::Insert;
+            self.lathe(Shell, 0., 0., &[[-31., 9.5], [30., 9.5], [32., 8.2]], 16);
+            self.barrel(Brass, 0., -32., -20., 9.9);
+            self.barrel(Brass, 0., -34., -31., 10.6);
+            self.barrel(Silver, 0., -34.3, -34., 3.);
         }
         if code(kit.parts, MUZZLE) != 1 {
             self.part = Part::Flash;

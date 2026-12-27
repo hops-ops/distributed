@@ -1,3 +1,4 @@
+import { trainingZone } from '$arena/mobpit/arms/yard-site.ts';
 import { redirect } from '@sveltejs/kit';
 import { loadDistributedLeaderboard } from '@hops-ops/distributed/sveltekit';
 import { XpLeaderboardLeaderboard, type XpLeaderboardData } from '$distributed';
@@ -23,7 +24,9 @@ export const load = async (event) => {
 	// The client starts on the world's live content (its packs are built in).
 	const content = await liveContent();
 	return {
-		zone: joined.zone,
+		// Accept only the two named training destinations. A raw zone
+		// parameter is never used for signed-in admission.
+		zone: trainingZone(event.url.searchParams) ?? joined.zone,
 		contentVersion: content?.version ?? '',
 		roomsUrls: roomsUrls(),
 		principal: joined.principal,

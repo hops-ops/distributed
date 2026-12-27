@@ -491,23 +491,27 @@ pub fn target(moving: bool) -> Mesh {
 mod tests {
     use super::*;
     #[test]
-    fn the_training_material_is_valid_wgsl() {
-        let hooks = concat!(
-            r#"
-            struct VertexOut { local_normal: vec3f, position: vec3f }
-            struct Uniforms { camera:vec4f }
+    fn the_training_and_impact_materials_are_valid_wgsl() {
+        for source in [
+            include_str!("render/training.wgsl"),
+            include_str!("render/particles.wgsl"),
+        ] {
+            let hooks = String::from(
+                r#"
+            struct VertexOut { local_normal: vec3f, position: vec3f, local_position:vec3f, uv:vec2f }
+            struct Uniforms { camera:vec4f, model:mat4x4f, custom:array<vec4f,16> }
             @group(0) @binding(0) var<uniform> u:Uniforms;
             "#,
-            include_str!("render/training.wgsl")
-        );
-        let shader = naga::front::wgsl::parse_str(hooks)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(hooks)));
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&shader)
-        .unwrap();
+            ) + source;
+            let shader = naga::front::wgsl::parse_str(&hooks)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&hooks)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&shader)
+            .unwrap();
+        }
     }
     #[test]
     fn each_training_mesh_fits_a_single_batch_and_uses_valid_indices() {

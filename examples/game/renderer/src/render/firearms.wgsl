@@ -33,6 +33,7 @@ struct Varying {
     // z = 8 mm at the near plane. No foreground vertex writes world depth.
     var clip = vec4f(p.xy * gun.view.y / vec2f(gun.view.x,1.), p.z-8., p.z);
     clip.x += gun.bench.x * p.z;
+    clip.y += gun.bench.z * p.z;
     return Varying(clip,position.xyz,p.xyz,n.xyz,detail,u32(normal.w),part);
 }
 
@@ -141,10 +142,15 @@ fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
         case 6u: {albedo=vec3f(.65,.69,.7); metal=.92; rough=.23;}
         case 7u: {albedo=gun.trim.rgb; metal=.34; rough=.33;}
         case 8u: {
+            // Long growth rings with a finer, distance-filtered grain.
+            let field=grain(p*vec3f(.031,.05,.011)+seed);
             let rings=length(p.xy*vec2f(1.,.69)+vec2f(31.,54.)+sin(p.z*.023)*1.77);
-            let vein=sin(rings*2.4+8.*mottling+brush*3.);
-            albedo=mix(vec3f(.27,.085,.031),vec3f(.64,.343,.134),.52+.26*vein+.22*fine);
-            rough=.39; metal=.02;
+            let vein=sin(rings*.93+field*6.+brush*.84);
+            let grainLine=sin(rings*4.2+4.*mottling)*(1.-smoothstep(.5,1.74,pixel));
+            let shade=.38+.13*vein+.12*grainLine+.22*field+.18*fine;
+            albedo=mix(vec3f(.245,.091,.039),vec3f(.58,.324,.166),shade);
+            albedo*=vec3f(.9,.87,.84)+.38*gun.coating.rgb;
+            rough=.34+.14*field; metal=.02;
         }
         case 9u,10u: {
             let textile = id==9u;
@@ -163,6 +169,12 @@ fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
             if p.z < -80. && p.y>14.+38.*gun.signal.y {glow*=.115;}
         }
         case 18u: {albedo=vec3f(.69,.08,.06); metal=.08; rough=.58;}
+        case 19u: {
+            let d=abs(fract(vec2f(p.y+p.z,p.y-p.z)*.31)-.5);
+            let teeth=(max(d.x,d.y)-.33)*(1.-smoothstep(.58,2.,pixel));
+            albedo=vec3f(.152,.156,.15)*(.95+teeth*2.+.23*fine);
+            rough=.8-.46*teeth; metal=.05;
+        }
         default: {}
     }
     let wear = smoothstep(.57,.83,s.detail.x*.61+brush*.18+mottling*.28)
@@ -208,12 +220,13 @@ fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
     }
     if gun.bench.y > .5 {
         // A lit work surface with faint engraved squares at constant scale.
-        let p=(uv-vec2f(.5+.5*gun.bench.x,.5))*size/size.y;
+        let p=(uv-vec2f(.5+.5*gun.bench.x,.5-.5*gun.bench.z))*size/size.y;
         let spot=exp(-2.85*dot(p,p));
         let tick=abs(fract((coord.xy-.5*size)/36.+.5)-.5);
         let line=1.-smoothstep(.002,.026,min(tick.x,tick.y));
         let paper=vec3f(.042,.081,.107) + vec3f(.187,.238,.22)*spot;
-        let surface=paper+line*.022+(random(vec3f(floor(coord.xy),0.))-.5)*.015;
+        let pad = (p/max(.01,gun.bench.w)-vec2f(.03,.165))*vec2f(5.7,41.);
+        let surface=paper*(1.-.43*exp(-dot(pad,pad)))+line*.022+(random(vec3f(floor(coord.xy),0.))-.5)*.015;
         return vec4f(base.rgb+surface*(1.-base.a),1.);
     }
     return base;

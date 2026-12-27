@@ -263,6 +263,7 @@ pub extern "C" fn audio_cue(
     metres: f32,
     enclosure: f32,
     blocked: u32,
+    rear: f32,
 ) {
     AUDIO.with(|guest| {
         if let Some(bus) = &mut guest.borrow_mut().arms {
@@ -274,6 +275,7 @@ pub extern "C" fn audio_cue(
                 metres,
                 enclosure,
                 blocked: blocked != 0,
+                rear,
             });
         }
     });

@@ -18,6 +18,7 @@ import { leanFit, leanToward, leanWanted, LEAN_REACH } from './lean.ts';
 import { load, save } from './loadout.ts';
 import { gun, isGun, loadoutAt, type GunId } from './loadouts.ts';
 import { focalRatio, verticalFov, zoomedFov } from './look.ts';
+import { CloseStrike } from './close.ts';
 import { MOVES, slideStick } from './moves.ts';
 import { lensShown, opticWanted, surroundFov } from './optic.ts';
 import { Rumble, type Sought } from './pad-aim.ts';
@@ -59,6 +60,8 @@ type Actor = {
 	travel?: number;
 	arms?: number;
 	ammo?: number;
+	face?: number;
+	tie?: 'mate' | 'foe' | 'apart';
 };
 type Options = {
 	travel: boolean;
@@ -104,6 +107,8 @@ export function fieldArms(o: Options) {
 	const kit = load(storage()),
 		settings = armsSettings(),
 		walk = new Walkthrough(storage());
+	const close = new CloseStrike();
+	let latched = false;
 	const stanceKeys = new StanceKeys(),
 		motion = new ViewMotion(),
 		focus = new Focus();
@@ -179,6 +184,7 @@ export function fieldArms(o: Options) {
 	const cue = (name: SoundCue, kind = 0, level = 1, pan = 0) => {
 		if (soundOn()) sound.cue(name, { level, pan, kind, enclosure: fx.enclosure });
 	};
+	const report = (weapon: GunId) => cue('shot', gun(weapon).slot | (codeAt(kit.parts[weapon] ?? 0, 'muzzle') << 8));
 	const fx = feedback({
 		pit,
 		signal,
@@ -190,8 +196,11 @@ export function fieldArms(o: Options) {
 			cue(down ? 'down' : head ? 'head' : 'hit');
 			if (down) rumble.play(activeGamepad(), 'kill');
 		},
-		knock(strength) {
-			if (id) motion.knock(0, strength);
+		hurt(bearing) {
+			if (id) hud.hurt(bearing);
+		},
+		knock(strength, angle) {
+			if (id) motion.knock(angle, strength);
 		}
 	});
 
@@ -204,6 +213,8 @@ export function fieldArms(o: Options) {
 		lean = 0;
 		slide = rest = pin = 0;
 		heldPin = false;
+		close.cancel();
+		latched = false;
 		mounted = sprint = false;
 		turnX = turnY = 0;
 		lastSway = { x: 0, y: 0 };
@@ -219,6 +230,8 @@ export function fieldArms(o: Options) {
 		}
 		if (id === next) return;
 		if (id) previous = id;
+		latched = mounted = false;
+		close.cancel();
 		id = next;
 		play.equip(next);
 		hud.selected(next);
@@ -277,6 +290,11 @@ export function fieldArms(o: Options) {
 					cue('magin');
 				}
 				return seed;
+			},
+			results: () => practice.results(),
+			audition(weapon) {
+				activate();
+				report(weapon);
 			},
 			sound(value) {
 				if (value !== undefined) {
@@ -495,13 +513,23 @@ export function fieldArms(o: Options) {
 			);
 		const obstruction = fx.trace(fx.ear, fwd, 0.65);
 		const restLine: Vec3 = [fx.ear[0], fx.ear[1], fx.ear[2] - 0.32];
-		const brace =
-			keys.mount &&
+		const canBrace =
 			!movingNow &&
 			!air &&
+			!slide &&
 			!gear &&
-			(obstruction < MOVES.mountReach || fx.trace(restLine, fwd, MOVES.mountReach) < MOVES.mountReach);
+			!pin &&
+			(keys.mount || latched || (keys.ads && keys.melee)) &&
+			(obstruction < MOVES.mountReach ||
+				fx.trace(restLine, fwd, MOVES.mountReach) < MOVES.mountReach ||
+				fx.trace(fx.ear, [Math.sin(base.yaw), -Math.cos(base.yaw), 0], MOVES.mountReach) < MOVES.mountReach ||
+				fx.trace(fx.ear, [-Math.sin(base.yaw), Math.cos(base.yaw), 0], MOVES.mountReach) < MOVES.mountReach);
+		if (!canBrace || !keys.ads) latched = false;
+		const toggle = keys.melee && (mounted || (keys.ads && canBrace));
+		if (toggle) latched = !mounted;
+		const brace = canBrace && (latched || keys.mount);
 		if (brace && !mounted) {
+			cue('shoulder', 1);
 			mountYaw = base.yaw;
 			mountPitch = base.pitch;
 		}
@@ -509,6 +537,7 @@ export function fieldArms(o: Options) {
 		wall = ease(wall, wallTarget(obstruction, Infinity, play.ads), STEP, 7);
 		const intent: Intent = {
 			...keys,
+			melee: keys.melee && !toggle,
 			fire: keys.fire && !gear,
 			ads: keys.ads && !gear && !slide,
 			blocked: !!gear,
@@ -529,17 +558,21 @@ export function fieldArms(o: Options) {
 		const { shots, cues } = play.step(STEP, intent);
 		if (holding !== play.breath.holding) cue('breath', play.breath.holding ? 1 : play.breath.gasping ? 2 : 0);
 		if (shouldered !== play.ads > 0.5) cue('shoulder', Number(!shouldered));
-		for (const c of cues) if (c !== 'loaded') cue(c);
+		const eye = scene(fx.ear);
+		if (gear || slide || keys.jump || air || a || !play.bash) close.cancel();
+		else if (cues.includes('bash')) close.begin(time, eye, base.yaw, targets);
+		const { strike, stick } = close.advance(time, eye, base.yaw, targets, cues.includes('bashHit'));
+		if (stick) base = { ...base, ...stick };
+		for (const c of cues) if (c !== 'loaded' && c !== 'bashHit') cue(c);
 		const shot = shots[0];
 		if (shot) {
-			const muzzle = codeAt(kit.parts[shot.weapon] ?? 0, 'muzzle');
-			cue('shot', gun(shot.weapon).slot | (muzzle << 8));
+			report(shot.weapon);
 			rumble.play(activeGamepad(), 'fire');
 			motion.kick(kickStrength(play.gun?.kick.pattern[0]?.[0] ?? 1));
 		}
 		const context = pit.client.authority;
-		if (cues.includes('bashHit')) practice.strike();
-		const clock = context && (shot || cues.includes('bashHit')) ? pit.client.inputContext(context) : undefined;
+		if (strike) practice.strike();
+		const clock = context && (shot || strike) ? pit.client.inputContext(context) : undefined;
 		const delay =
 			clock && context
 				? context.connection.tickTime(clock.clientTick) - context.connection.serverNow() + clock.interpolationDelayMs
@@ -561,14 +594,14 @@ export function fieldArms(o: Options) {
 			id,
 			seed,
 			parts: kit.parts[id] ?? 0,
-			ads: play.ads > 0.5 && !slide,
-			sprint,
+			ads: play.ads > 0.5 && !slide && !stick,
+			sprint: sprint || !!stick,
 			stance: a,
 			sliding: slide > 0,
 			lean,
 			reload: !!play.reload,
 			jump: keys.jump,
-			strike: cues.includes('bashHit'),
+			strike,
 			shot,
 			delay,
 			gear
@@ -616,7 +649,18 @@ export function fieldArms(o: Options) {
 					height: PIT_RULES.mobHeights[row.tier] ?? 1.5,
 					radius: TIERS[row.tier]?.radius ?? 0.32
 				});
-			if (!audio || row.mine || row.airborne) continue;
+			if (id && row.tie === 'foe') {
+				const code = ((row.arms ?? 0) >>> 13) & 3;
+				const stance = code === 2 ? 'prone' : code === 1 ? 'crouched' : 'standing';
+				targets.push({
+					key: row.k,
+					...scene(at),
+					height: code === 2 ? 0.8 : code === 1 ? 1.3 : 1.74,
+					radius: 0.3,
+					pose: { stance, facing: row.face }
+				});
+			}
+			if (!audio || row.mine || row.airborne || row.k === 'range-warden') continue;
 			const last = moving.get(row.k);
 			const delta = last ? Math.hypot(last.x - at[0], last.y - at[1]) : 0;
 			const step = (last?.steps ?? 0) + (delta < 1 ? delta : 0);
@@ -628,7 +672,7 @@ export function fieldArms(o: Options) {
 		if (!id) return;
 		hp = practice.health ?? me.hp;
 		if (hp < lastHp) {
-			motion.knock(Math.PI, Math.min(1, (lastHp - hp) / 24));
+			motion.knock(hud.woundDirection(yaw) ?? Math.PI, Math.min(1, (lastHp - hp) / 24));
 			rumble.play(activeGamepad(), 'hit');
 			cue(me.dead || hp === 0 ? 'fell' : 'hurt');
 		}
@@ -713,6 +757,8 @@ export function fieldArms(o: Options) {
 			ads: play.ads,
 			raise: play.raise,
 			reload: play.reloading,
+			loading: play.reload ? { mag: 0, start: 1, shell: 2, finish: 3 }[play.reload.stage] : 0,
+			emptyReload: !!play.reload?.empty,
 			sprint: sprintMix,
 			bash: play.bash ? play.bash.time / play.bash.length : 0,
 			shotAge: play.time - play.lastShot,
@@ -767,6 +813,7 @@ export function fieldArms(o: Options) {
 			play,
 			hp,
 			bearing: wrap(camera.aimYaw()),
+			warnings: fx.warnings,
 			gap,
 			pose,
 			now,
@@ -784,6 +831,7 @@ export function fieldArms(o: Options) {
 		});
 	}
 	return {
+		peer: practice.peer,
 		get pending() {
 			return practice.pending;
 		},
@@ -808,7 +856,8 @@ export function fieldArms(o: Options) {
 				},
 				!!id
 			);
-			return practice.warden;
+			const rival = practice.warden;
+			return rival ? { ...rival, tie: 'foe' as const } : undefined;
 		},
 		hiddenBySmoke(row: Actor) {
 			return (
@@ -856,6 +905,7 @@ export function fieldArms(o: Options) {
 				grenades: counts.grenades,
 				smoke: counts.smoke,
 				clouds: fx.clouds.live.size,
+				warnings: fx.warnings.length,
 				training: practice.diagnostics(),
 				...fx.stats
 			};

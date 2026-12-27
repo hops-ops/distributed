@@ -15,6 +15,10 @@ pub struct Frame {
     pub ads: f32,
     pub raise: f32,
     pub reload: f32,
+    /// One-shell reload stages. Each has its own progress in `reload`.
+    /// Zero for magazines, otherwise start (1), insert (2), finish (3).
+    pub loading: u8,
+    pub empty_reload: bool,
     pub sprint: f32,
     pub bash: f32,
     pub shot_age: f32,
@@ -87,7 +91,12 @@ impl Frame {
         };
         let stow = 1. - smooth(0., 1., self.raise);
         let sprint = self.sprint * (1. - aims);
-        let reload = pulse(0., 0.22, 0.78, 1., self.reload);
+        let reload = match self.loading {
+            1 => smooth(0., 1., self.reload),
+            2 => 1.,
+            3 => 1. - smooth(0.34, 1., self.reload),
+            _ => pulse(0., 0.22, 0.78, 1., self.reload),
+        };
         let bash = pulse(0., 0.16, 0.23, 1., self.bash);
         let eye = vec3(0., -s.sight, s.relief - s.lens);
         let mut p = hip.lerp(eye, aims);
@@ -109,14 +118,22 @@ impl Frame {
         a += vec3(16., -32., 24.) * armed;
         let model = Mat4::from_rotation_translation(rotation(a), p);
         let mut transforms = [model; 10];
-        let rack = pulse(0.72, 0.84, 0.87, 0.96, self.reload);
+        let rack = if !self.empty_reload {
+            0.
+        } else if self.loading == 3 {
+            pulse(0., 0.23, 0.3, 0.59, self.reload)
+        } else if !shotgun {
+            pulse(0.72, 0.84, 0.87, 0.96, self.reload)
+        } else {
+            0.
+        };
         let cycle = match kit.slot {
             3 => pulse(0.16, 0.4, 0.55, 0.81, age),
             5 => pulse(0.12, 0.27, 0.33, 0.48, age),
             _ => 1. - smooth(0.009, 0.074, age),
         }
         .max(rack)
-        .max(if self.dry && pistol {
+        .max(if (self.dry || self.empty_reload) && pistol {
             1. - smooth(0.75, 0.86, self.reload)
         } else {
             0.
@@ -141,11 +158,40 @@ impl Frame {
             transforms[Part::Left as usize] *= slide;
         }
         let out = pulse(0.13, 0.35, 0.48, 0.70, self.reload);
-        let remove = Mat4::from_translation(vec3(-45., -228., -36.) * out);
+        let movement = if pistol {
+            let path = Quat::from_rotation_x(PISTOL_RAKE.to_radians()) * -Vec3::Y;
+            path * (224. * out) - Vec3::X * (46. * smooth(0.35, 0.9, out))
+        } else if shotgun {
+            Vec3::ZERO
+        } else {
+            vec3(-45., -228., -36.) * out
+        };
+        let remove = Mat4::from_translation(movement);
         transforms[Part::Magazine as usize] *= remove;
-        let reach = pulse(0., 0.15, 0.73, 0.95, self.reload);
+        let reach = if shotgun {
+            reload
+        } else {
+            pulse(0., 0.15, 0.73, 0.95, self.reload)
+        };
+        // The pump stays forward between shells. The support hand lifts
+        // each shell into the loading port and returns for the next one.
+        let seat = smooth(0.12, 0.72, self.reload);
+        let insert = if self.loading == 2 {
+            pulse(0., 0.58, 0.71, 1., self.reload)
+        } else {
+            0.
+        };
+        transforms[Part::Insert as usize] = if self.loading == 2 && self.reload < 0.77 {
+            model
+                * Mat4::from_rotation_translation(
+                    Quat::from_rotation_x(-0.37 * (1. - seat)),
+                    vec3(-35., -105., 47.).lerp(vec3(0., -13., 108.), seat),
+                )
+        } else {
+            Mat4::ZERO
+        };
         let to_mag = if shotgun {
-            vec3(0., -47., -166.)
+            vec3(-31., -100., -250.) + vec3(25., 70., 54.) * insert
         } else if pistol {
             vec3(3., -76., -12.)
         } else {
@@ -196,20 +242,29 @@ impl Frame {
         }
         let mut bench = [0.; 4];
         if self.preview {
-            // Centre the whole build to the right of the workbench. The
+            // Centre the build beside the workbench or above it on narrow screens. The
             // sight picture uses the same buffers, fittings and material.
-            let length = s.muzzle
-                + if pistol { 94. } else { 292. }
-                + if code(kit.parts, MUZZLE) == 1 {
-                    158.
-                } else {
-                    0.
+            let rear = match kit.slot {
+                2 => 78.,
+                3 => 335.,
+                4 => 304.,
+                5 => 320.,
+                _ => 87.,
+            };
+            let length = rear
+                + s.muzzle
+                + match code(kit.parts, MUZZLE) {
+                    1 => 153.,
+                    2 => 66.,
+                    _ => 0.,
                 };
             // Place the camera on the grip axis then shift the projection.
             // A lateral camera offset would enlarge one end of the stock.
             let [panel, yaw, tilt] = self.bench;
             let width = 1. - panel.clamp(0., 0.9);
-            let z = (length * FOCAL / (1.62 * aspect * width).min(1.74)).max(435.);
+            let bottom = (-panel).clamp(0., 0.9);
+            let span = (1.62 * aspect * width).min(1.74 * (1. - bottom));
+            let z = (length * FOCAL / span).max(435.);
             let at = vec3(0., 0., z);
             let drift = if self.reduced {
                 0.
@@ -217,12 +272,13 @@ impl Frame {
                 4. * (0.6 * self.time).sin()
             };
             let q = rotation(vec3(-77. + drift + yaw, 4., -12. + tilt));
-            let centre = vec3(0., -24., length * 0.5 - if pistol { 84. } else { 284. });
-            bench = [1. - width, 1., 0., 0.];
+            let centre = vec3(0., -24., length * 0.5 - rear);
+            bench = [1. - width, 1., bottom, span];
             transforms.fill(Mat4::from_rotation_translation(q, at - q * centre));
             for part in [
                 Part::Right,
                 Part::Left,
+                Part::Insert,
                 Part::Brass,
                 Part::Flash,
                 Part::Grenade,
@@ -255,6 +311,34 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_loading_keeps_the_receiver_raised_and_the_pump_forward() {
+        let at = |loading, reload, empty_reload| {
+            let f = Frame {
+                slot: 5,
+                raise: 1.,
+                shot_age: 3.,
+                loading,
+                reload,
+                empty_reload,
+                ..Frame::default()
+            };
+            let u = f.uniforms(f.kit().unwrap(), 1.6, [0.; 4]);
+            let part = |part: Part| Mat4::from_cols_array_2d(&u.matrices[part as usize]);
+            (part(Part::Body), part(Part::Action), part(Part::Insert))
+        };
+        let (up, _, _) = at(1, 1., true);
+        for t in [0., 0.25, 0.5, 0.75, 1.] {
+            let (body, pump, shell) = at(2, t, true);
+            assert_eq!(up, body);
+            assert_eq!(up, pump);
+            assert_eq!(shell == Mat4::ZERO, t >= 0.77);
+        }
+        assert_eq!(at(3, 0.26, false).1, up);
+        assert_ne!(at(3, 0.26, true).1, up);
+        assert_eq!(at(3, 1., true).0, at(0, 0., false).0);
+    }
 
     #[test]
     fn every_sight_reaches_the_centre_of_the_screen() {
