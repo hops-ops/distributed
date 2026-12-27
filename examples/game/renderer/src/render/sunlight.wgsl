@@ -33,21 +33,25 @@ fn seen(map:i32,at:vec3<f32>,n:vec3<f32>)->f32{
     var hits=0.;
     for(var k=0;k<12;k++){
         way=mat2x2(-.7373688,.6754902,-.6754902,-.7373688)*way;
-        let o=way*reach*(f32(k)+.5)/12.;
+        let o=way*reach*pow((f32(k)+.5)/12.,.7);
         let there=here+deep*dot(o,slope);
         let stands=textureLoad(shadow_atlas,vec2<i32>((uv+o*scale)*size),map,0);
         if stands<there {gap+=there-stands; hits+=1.;}
     }
     if hits==0. {return 1.;}
-    if hits==12. {return 0.;}
-    let soft=clamp(SUN*gap/(hits*deep),.8*texel,reach);
+    // Narrower than the search, or a pixel here and there finds nothing of an edge
+    // that is there, or nothing but it.
+    let soft=clamp(SUN*gap/(hits*deep),.8*texel,.75*reach);
+    if hits==12. && soft<.5*reach {return 0.;}
+    // A wide edge shows its grain.
+    let taps=select(16.,24.,soft>1.5*texel);
     var lit=0.;
-    for(var k=0;k<16;k++){
+    for(var k=0.;k<taps;k+=1.){
         way=mat2x2(-.7373688,.6754902,-.6754902,-.7373688)*way;
-        let o=way*soft*sqrt((f32(k)+.5)/16.);
+        let o=way*soft*sqrt((k+.5)/taps);
         lit+=textureSampleCompareLevel(shadow_atlas,shadow_sampler,uv+o*scale,map,here+deep*dot(o,slope));
     }
-    return lit/16.;
+    return lit/taps;
 }
 fn sunlit(at:vec3<f32>,n:vec3<f32>)->f32{
     if !RECEIVE_SHADOW {return 1.;}
