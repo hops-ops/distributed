@@ -778,6 +778,23 @@ mod tests {
     }
 
     #[test]
+    fn nobody_has_to_aim_at_the_door_of_a_shop() {
+        for (context, room) in rooms().filter(|(_, r)| is(r, Building::Shop)) {
+            let on = room.ruin().unwrap().frames[0];
+            // From the clear ground around it to anywhere behind the door, and
+            // straight in.
+            for to in [2.4, 2.75, 3.1] {
+                for from in [-0.5, 0.8, 2., 3.4, 4.7, 5.9] {
+                    let inside = stroll(&room, &on, [from, -1.6], [to, 0.9]);
+                    assert!(inside[1] > 0.55, "{context:?} {from} to {to}: {inside:?}");
+                }
+                let inside = stroll(&room, &on, [to, -1.6], [to, 1.6]);
+                assert!(inside[1] > 1.2, "{context:?} {to}: {inside:?}");
+            }
+        }
+    }
+
+    #[test]
     fn nobody_gets_caught_on_the_stairs_of_a_shop() {
         let (_, room) = rooms()
             .find(|(_, r)| is(r, Building::Shop))
@@ -785,6 +802,11 @@ mod tests {
         let on = room.ruin().unwrap().frames[0];
         let inside = stroll(&room, &on, [2.75, -0.8], [2.75, 2.]);
         assert!(inside[1] > 1.5, "{inside:?}");
+        // From the door to their foot, between the window and the newel.
+        for y in [0.55, 0.7, 0.85] {
+            let foot = stroll(&room, &on, [2.75, 0.7], [4.65, y]);
+            assert!(foot[0] > 4.4, "{y}: {foot:?}");
+        }
         // Up along the rail, in the middle, and along the wall. A player slides
         // along these only if nothing at all sticks out of them.
         for (from, to) in [(4.6, 3.8), (4.7, 4.7), (4.8, 5.6)] {
