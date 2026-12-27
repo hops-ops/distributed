@@ -423,6 +423,7 @@ mod excavation_tests {
                 host.zone().movement.terrain().surface(7., 0.).unwrap().0 + height,
             ];
             host.zone_mut().ordnance.thrown.live.push(Live {
+                bout: None,
                 player,
                 by: 1,
                 id: 1,
