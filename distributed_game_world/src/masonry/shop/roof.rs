@@ -73,10 +73,10 @@ fn head(row: i16) -> i16 {
 /// How far in from its front the wall may begin that ends at a level, to stay
 /// clear of the battens.
 pub(super) fn over(level: i16) -> i16 {
-    FOOT[0] + (level - FOOT[1] - 80) / 3 * 4
+    FOOT[0] + (level - FOOT[1] - 100) / 3 * 4
 }
 
-/// How high the wall may be so far in.
+/// How high the room below the roof is so far in.
 pub(super) fn level(deep: i16) -> i16 {
     FOOT[1] + 80 + (deep - FOOT[0]) / 4 * 3
 }
@@ -135,14 +135,15 @@ impl Works {
         self.timber(board, Pine);
     }
 
-    /// A board on the cornice, a gutter of iron before it, and a pipe
-    /// down from one of its ends.
+    /// A board on the cornice, up to the lowest batten, or light would get in and out
+    /// between the rafters. A gutter of iron before it, and a pipe down from one of
+    /// its ends.
     pub fn gutters(&mut self) {
         static PIPE: [[f32; 2]; 4] = [[0., 0.8], [0.94, 0.8], [0.95, 1.], [1., 1.]];
         for on in [FRONT, BACK] {
             for x in cuts([2 - VERGE, LONG + VERGE - 2], 1400, 0).windows(2) {
                 for (deep, up, what) in [
-                    ([-70, -45], [0, 132], Pine),
+                    ([-70, -45], [0, 176], Pine),
                     ([-175, -70], [48, 56], Iron),
                     ([-175, -167], [56, 118], Iron),
                 ] {

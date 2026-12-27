@@ -25,10 +25,11 @@ impl Works {
         let ends = [10 * QUARTER, LONG - 10 * QUARTER];
         self.keep(on.space(ends, [0, THICK + PLASTER], [FLOOR, BEAM]));
         let middle = LONG / 2;
-        let door = [middle - 550, middle + 550];
+        // Twice as wide as a player, who then gets in without aiming.
+        let door = [middle - 750, middle + 750];
         // One timber carries the wall from pier to pier, or it would sag and rack
         // the joiner's work, which ends just below. Iron behind the glass helps.
-        let iron = [door[0] - POST - 68, door[1] + POST + 68];
+        let iron = [door[0] - POST, door[1] + POST];
         for x in iron {
             self.column([x, 184], 64, [BASE, BEAM]);
         }
@@ -54,7 +55,10 @@ impl Works {
         self.put(on.space(door, [-300, -60], [0, BASE - 15]), Limestone);
         let head = on.space(door, [30, 118], [FLOOR + DOOR, top]);
         self.put(head, Pine).paint = BLUE;
-        self.leaf_of_door(on, door[0], 118);
+        // It folds to one side, away from the stairs.
+        for i in 0..2 {
+            self.leaf_of_door(on, [door[0] + 44 * i, 118], 740);
+        }
 
         for bay in [
             [ends[0] + 4 + POST, door[0] - POST],
@@ -98,23 +102,28 @@ impl Works {
                 &light([30, 38], 26, [6, 1]),
             );
             // Behind the glass, clear of the iron, the best of what it sells.
-            // On the side of the stairs there is less room.
+            // On the side of the stairs it stands higher than who goes there, on
+            // one leg and nailed to the last post. That leg stands on the stones
+            // of the wall, where there is no floor yet.
             let left = bay[1] < middle;
-            let along = if left {
-                [bay[0], iron[0] - 68]
+            let (along, deep, leg, up) = if left {
+                let along = [bay[0], iron[0] - 68];
+                (along, 540, [490, 535], [FLOOR, cill + 50])
             } else {
-                [iron[1] + 68, bay[1]]
+                let along = [iron[1] + 68, bay[1]];
+                (along, 280, [178, 223], [BASE, FLOOR + 1780])
             };
-            let deep = if left { 540 } else { 280 };
-            let (up, foot) = ([cill + 20, cill + 50], [FLOOR, cill + 20]);
-            self.put(on.space(along, [118, deep], up), Pine).paint = OILED;
-            for x in [along[0] + 20, along[1] - 70] {
-                self.put(on.space([x, x + 45], [deep - 50, deep - 5], foot), Pine);
+            let (under, top) = (up[1] - 30, up[1]);
+            self.put(on.space(along, [118, deep], [under, top]), Pine)
+                .paint = OILED;
+            let legs = [along[0] + 20, along[1] - 70];
+            for x in &legs[..if left { 2 } else { 1 }] {
+                self.put(on.space([*x, x + 45], leg, [up[0], under]), Pine);
             }
-            self.goods(along, [200, up[1]], true);
+            self.goods(along, [200, top], true);
             if left {
-                self.goods(along, [400, up[1]], false);
-                self.goods([along[0] + 120, along[1] - 120], [400, up[1] + 260], false);
+                self.goods(along, [400, top], false);
+                self.goods([along[0] + 120, along[1] - 120], [400, top + 260], false);
             }
         }
 
@@ -252,12 +261,12 @@ impl Works {
 
     /// A door that stands open: its lower half has panels and its upper one
     /// panes. It hangs at a place along a wall, so far in from its front.
-    fn leaf_of_door(&mut self, on: Face, hinge: i16, deep: i16) {
+    fn leaf_of_door(&mut self, on: Face, [hinge, deep]: [i16; 2], long: i16) {
         let at = on.space([hinge; 2], [deep; 2], [0; 2])[0];
         let leaf = Face {
             at: [at[0], at[1]],
             turn: (on.turn + 1) % 4,
-            long: 1080,
+            long,
         };
         let (thick, up) = ([0, 44], [FLOOR + 10, FLOOR + DOOR - 10]);
         let half = up[0] + 850;
@@ -385,7 +394,7 @@ impl Works {
         ] {
             self.put(on.space(along, [90, 200], up), Pine).paint = BLUE;
         }
-        self.leaf_of_door(on, c, 200);
+        self.leaf_of_door(on, [c, 200], 1080);
     }
 
     /// Treads and risers between two strings, and a rail on the open side.
@@ -412,6 +421,8 @@ impl Works {
             let y = foot + GOING * i;
             let z = FLOOR + RISE * i;
             let up = [z, z + RISE - TREAD];
+            // The first one ends at the newel, which is in line with the rail.
+            let x = [if i > 0 { x[0] } else { from + 88 }, x[1]];
             // The first step is one block, which holds the strings as well.
             let thick = if i > 0 { RISER } else { RISER + GOING };
             let riser = [y + NOSE, y + NOSE + thick];
@@ -455,7 +466,9 @@ impl Works {
             ];
             self.put(sheet, Plasterboard).paint = WHITE;
         }
-        // Strings and rail lie along the line through the noses.
+        // Strings and rail lie along the line through the noses. A leaning piece is
+        // felt every few centimetres only: where the rail begins, most of its
+        // balusters are found.
         let line = Frame {
             at: [0, foot, FLOOR + RISE].map(|v| f32::from(v) * 1e-3),
             turn: leans(f32::from(RISE) / f32::from(GOING)),
@@ -464,8 +477,8 @@ impl Works {
         let steep = f32::from(GOING).hypot(f32::from(RISE)) / f32::from(GOING);
         let long = (steep * f32::from(TREADS * GOING)) as i16;
         for (x, up, out, paint) in [
-            ([from, from + BOARD], [60, long - 160], [-200, 45], WHITE),
-            ([from + 40, from + 85], [584, long + 480], [660, 705], 0),
+            ([from, from + BOARD], [190, long - 210], [-200, 45], WHITE),
+            ([from + 40, from + 85], [764, long + 455], [660, 705], 0),
         ] {
             let space = [[x[0], up[0], out[0]], [x[1], up[1], out[1]]];
             let seat = self.lay(space, Pine);
@@ -479,25 +492,29 @@ impl Works {
         // well.
         for i in 0..TREADS - 1 {
             let tread = FLOOR + RISE * (i + 1);
-            for y in [40, 40 + GOING / 2] {
+            // The newel is where the very first would be.
+            for y in [40, 40 + GOING / 2].into_iter().skip(usize::from(i == 0)) {
                 let rail = tread + y * RISE / GOING + (660. * steep) as i16;
-                post([from + 54, foot + GOING * i + y], 28, [tread, rail + 4]);
+                // Let into it a little, as it leans and their tops are level.
+                post([from + 54, foot + GOING * i + y], 28, [tread, rail + 8]);
             }
         }
         let rail = [UPPER + 880, UPPER + 925];
-        for y in (near + 130..far - 60).step_by(140) {
+        for y in (near + 130..far - 140).step_by(140) {
             post([edge - 39, y], 28, [UPPER, rail[0]]);
         }
         for x in (edge + 120..to - 60).step_by(140) {
             post([x, near - 39], 28, [UPPER, rail[0]]);
         }
-        post([from + 5, foot - 80], 80, [FLOOR, FLOOR + 1100]);
+        // The first one stands beside a step, or it would be in the way to them.
+        post([from + 5, foot + 26], 80, [FLOOR, FLOOR + 1200]);
         post([edge - 60, near - 60], 80, [UPPER, UPPER + 1000]);
-        post([edge - 80, far], 80, [UPPER, UPPER + 1050]);
-        post([from + 5, far], 80, [UPPER, UPPER + 1050]);
+        // The last two stand back from the landing, which is hardly wider than a player.
+        post([edge - 80, far - 84], 80, [UPPER, UPPER + 1050]);
+        post([from + 5, far - 84], 80, [UPPER - RISE, UPPER + 1050]);
         let along = [
             [edge - 47, near + 24, rail[0]],
-            [edge - 2, far - 4, rail[1]],
+            [edge - 2, far - 88, rail[1]],
         ];
         self.put(along, Pine);
         self.put(
@@ -552,7 +569,7 @@ impl Works {
     }
 
     /// Globes of milk glass on rods: over the counter, behind the window so that
-    /// the street sees it, and upstairs.
+    /// the street sees it, and upstairs. Too close to a wall they burn it white.
     pub fn lamps(&mut self) {
         static GLOBE: [[f32; 2]; 9] = [
             [0., 0.4],
@@ -567,9 +584,9 @@ impl Works {
         ];
         let joist = |i| [joist_at(i) + JOIST / 2, JOISTS];
         for ([x, top], y, foot) in [
-            (joist(2), 3620, FLOOR + 1600),
-            (joist(1), 380, FLOOR + 1450),
-            (tie(3), 900, UPPER + 1900),
+            (joist(2), 3500, FLOOR + 1750),
+            (joist(1), 1100, FLOOR + 1900),
+            (tie(3), 1800, UPPER + 1900),
         ] {
             let neck = foot + 180;
             self.round([x, y], 90, [foot, neck], Glass, &GLOBE).paint = LIT;
