@@ -5,8 +5,8 @@ use super::works::{leans, Face, Sash, Span, Works};
 use super::{
     cuts, joist_at, Concrete, Form, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard,
     Tile, ARCH, BACK, BASE, BEAM, BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOIST, JOISTS,
-    LINEN, LINTEL, LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RED, RISE, SILL, STEPS, THICK,
-    UPPER, WELL, WHITE,
+    LINEN, LINTEL, LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RED, RISE, SHEETS, SILL, STEPS,
+    THICK, UPPER, WELL, WHITE,
 };
 use crate::masonry::{material::LIT, Frame, DRUM};
 
@@ -305,18 +305,16 @@ impl Works {
         let reach = [a - 3 * QUARTER, b + 3 * QUARTER];
         let ties = on.space(reach, [HALF, THICK - 4], up);
         self.put(ties, Concrete).paint = 1;
-        let board = on.space(
-            [a - QUARTER, b + QUARTER],
-            [HALF, THICK + 40],
-            [SILL, SILL + 25],
-        );
+        // One of them is beside the stairs, where nobody shall catch on it.
+        let flush = THICK + SHEETS[1];
+        let board = on.space([a - QUARTER, b + QUARTER], [HALF, flush], [SILL, SILL + 25]);
         self.put(board, Pine).paint = WHITE;
         self.head(on, [a, b], HEAD, key);
 
         // The box stands on that board and touches no brick.
         let [low, high] = [SILL + 25, HEAD - 44];
         let [c, d] = [a + 24, b - 24];
-        let deep = [HALF + 4, THICK + PLASTER];
+        let deep = [HALF + 4, flush];
         let ends = [a - QUARTER + 4, b + QUARTER - 4];
         for (along, up) in [
             ([ends[0], c], [low, HEAD - 4]),
@@ -405,7 +403,9 @@ impl Works {
         // Each stands on the back of the tread below it. Thin ones would tip.
         const RISER: i16 = 100;
         let foot = far - TREADS * GOING;
-        let x = [from + BOARD, to - BOARD];
+        // Nothing sticks out beside the way up, or a player's shoulders catch on
+        // it. So the steps reach the wall, where no string is to be seen.
+        let x = [from + BOARD, to];
         self.keep([[from, foot - 40, FLOOR], [to, near, JOISTS]]);
         self.keep([[from, near, FLOOR], [to, far, UPPER]]);
         for i in 0..TREADS {
@@ -440,8 +440,10 @@ impl Works {
         let edge = WELL[0][0];
         let board = [[edge - JOIST / 2, near, UPPER - 29], [from, far, UPPER]];
         self.put(board, Pine).paint = OILED;
-        // Beside the well the plaster goes on, where elsewhere the floor is.
+        // Beside the well the plaster goes on, where elsewhere the floor and its
+        // skirting are.
         let wall = LONG - THICK;
+        self.keep([[wall - PLASTER, near, JOISTS], [wall, far, UPPER + 150]]);
         for y in cuts([near, far], 800, 0).windows(2) {
             let bare = (y[1] - y[0]) / 4;
             let up = [JOISTS + COURSE, JOISTS + 2 * COURSE];
@@ -449,7 +451,7 @@ impl Works {
             self.put(batten, Pine);
             let sheet = [
                 [wall - 32, y[0] + 2, JOISTS + 2],
-                [wall - 20, y[1], UPPER + 2],
+                [wall - 20, y[1], UPPER + 150],
             ];
             self.put(sheet, Plasterboard).paint = WHITE;
         }
@@ -463,8 +465,6 @@ impl Works {
         let long = (steep * f32::from(TREADS * GOING)) as i16;
         for (x, up, out, paint) in [
             ([from, from + BOARD], [60, long - 160], [-200, 45], WHITE),
-            // Along the wall it lies below the treads, or shoulders catch on it.
-            ([to - BOARD, to], [60, long - 160], [-300, -112], WHITE),
             ([from + 40, from + 85], [584, long + 480], [660, 705], 0),
         ] {
             let space = [[x[0], up[0], out[0]], [x[1], up[1], out[1]]];
@@ -491,10 +491,10 @@ impl Works {
         for x in (edge + 120..to - 60).step_by(140) {
             post([x, near - 39], 28, [UPPER, rail[0]]);
         }
-        post([from + 22, foot - 80], 80, [FLOOR, FLOOR + 1100]);
+        post([from + 5, foot - 80], 80, [FLOOR, FLOOR + 1100]);
         post([edge - 60, near - 60], 80, [UPPER, UPPER + 1000]);
         post([edge - 80, far], 80, [UPPER, UPPER + 1050]);
-        post([from + 22, far], 80, [UPPER, UPPER + 1050]);
+        post([from + 5, far], 80, [UPPER, UPPER + 1050]);
         let along = [
             [edge - 47, near + 24, rail[0]],
             [edge - 2, far - 4, rail[1]],

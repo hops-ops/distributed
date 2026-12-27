@@ -776,4 +776,20 @@ mod tests {
         let out = stroll(&room, &on, [2., 2.4], [2., 6.4]);
         assert!(out[1] > 5.4, "{out:?}");
     }
+
+    #[test]
+    fn nobody_gets_caught_on_the_stairs_of_a_shop() {
+        let (_, room) = rooms()
+            .find(|(_, r)| is(r, Building::Shop))
+            .expect("a shop");
+        let on = room.ruin().unwrap().frames[0];
+        let inside = stroll(&room, &on, [2.75, -0.8], [2.75, 2.]);
+        assert!(inside[1] > 1.5, "{inside:?}");
+        // Up along the rail, in the middle, and along the wall. A player slides
+        // along these only if nothing at all sticks out of them.
+        for (from, to) in [(4.6, 3.8), (4.7, 4.7), (4.8, 5.6)] {
+            let up = stroll(&room, &on, [from, 0.75], [to, 5.5]);
+            assert!(up[2] > 2.9, "{from}: {up:?}");
+        }
+    }
 }
