@@ -327,6 +327,8 @@ pub struct PitView {
     /// What stands no longer of the room's old wall
     /// (`masonry::wire::pack_damage`).
     pub ruin: Vec<u8>,
+    /// Settled voxel runs beneath this room, empty on untouched ground.
+    pub earth: Vec<u8>,
 }
 
 /// One authoritative four-metre patch in the room's current fireline.
@@ -471,7 +473,7 @@ pub enum PitEvent {
         age: u16,
     },
     /// A volley at launch (step zero) or its later contacts.
-    #[game_event(id = 14)]
+    #[game_event(id = 22)]
     Gunfire {
         /// Launch room for a visiting round. Empty in its own room.
         source: String,
@@ -505,6 +507,9 @@ pub enum PitEvent {
         on: u32,
         hits: Vec<ArmsHit>,
     },
+    /// Live impact only. Joining observers get the settled ground in PitView.
+    #[game_event(id = 14)]
+    Blast { x: f32, y: f32, z: f32 },
     /// Private inventory and edit acknowledgement, addressed to its owner.
     #[game_event(id = 13)]
     Wardrobe {
@@ -942,6 +947,7 @@ pub fn game_surface() -> GameSurface {
         .pure::<RoomsInReachFn>()
         .pure::<LaserPathFn>()
         .pure::<TellPiecesFn>()
+        .pure::<rooms::earth::TellEarthFn>()
         .pure::<RoomTerrainFn>()
         .pure::<FloorPatchFn>()
         .constant("pit_rules", &pit_rules())
@@ -1472,6 +1478,8 @@ struct Snapshot {
     parked: Vec<Parked>,
     #[serde(default)]
     ruin: Option<ruin::SavedRuin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earth: Vec<u8>,
 }
 
 /// A player's place in a room after its slot ended (closed the page, grace
@@ -1542,6 +1550,8 @@ pub struct MobPit {
     pack: ContentPack,
     /// Seeded ground, obstacles and open sides for this activation.
     movement: RoomMovement,
+    /// Cached between impacts for the global view and snapshots.
+    earth: Vec<u8>,
     /// The room's old wall, if it has one.
     ruin: Option<ruin::Ruin>,
     /// Players who just left through a side, for mobs to follow ([`cross`]).
@@ -1819,7 +1829,8 @@ impl MobPit {
         ctx.broadcast(&PitEvent::World(self.world.clone()));
     }
 
-    fn step_players(&mut self, ctx: &mut Ctx<'_, Self>) -> Vec<Swing> {
+    fn step_players(&mut self, ctx: &mut Ctx<'_, Self>) -> (Vec<Swing>, Vec<blast::Charge>) {
+        let mut charges = Vec::new();
         let tick = ctx.tick();
         let mut swings = Vec::new();
         let mut fires = Vec::new();
@@ -1898,14 +1909,7 @@ impl MobPit {
                     p.swing_anim == 0 && p.shot_anim == 0,
                 );
                 let feedback = if self.landscape.tread(p.state, input) {
-                    let notices = self.landscape.fracture_notices(p.state);
-                    if let Some((_, notice)) = notices.first() {
-                        let own = ctx.zone_id().to_string();
-                        self.landscape.send_seam(ctx, own, notice.clone());
-                    }
-                    for (to, notice) in notices {
-                        self.landscape.send_seam(ctx, to, notice);
-                    }
+                    self.landscape.publish_fracture(ctx, [p.state.x, p.state.y]);
                     Some("Ice fractured")
                 } else if let Some((plot, seed)) = input.sowing() {
                     Some(if p.hp > 0 {
@@ -1927,8 +1931,8 @@ impl MobPit {
                     );
                 }
                 let (sx, sy) = (f32::from(input.mx), f32::from(input.my));
-                if input.aims() && input.yaw.is_finite() {
-                    // First person: you face where you look.
+                if (input.aims() || input.charge()) && input.yaw.is_finite() {
+                    // Face the target when placing a charge in orbit view, too.
                     p.face = input.yaw;
                 } else if sx * sx + sy * sy > 20.0 * 20.0 {
                     p.face = sy.atan2(sx);
@@ -1947,29 +1951,33 @@ impl MobPit {
                     p.fire_cd = FIRE_COOLDOWN;
                     p.approach.provoke();
                     p.shot_anim = SHOT_FRAMES;
-                    fires.push(Fire {
-                        player: *id,
-                        shot: input.shot,
-                        client_tick,
-                        delay_ms: input.delay_ms,
-                        // First person: from the eye along the look; else
-                        // level, at waist height, along the yaw.
-                        origin: [
-                            p.state.x,
-                            p.state.y,
-                            p.state.z + if input.aims() { EYE_HEIGHT } else { HIP_HEIGHT },
-                        ],
-                        dir: if input.aims() {
-                            input.aim_dir()
-                        } else {
-                            PitInput {
-                                pitch: 0.0,
-                                ..input
-                            }
-                            .aim_dir()
-                        },
-                        compensated: input.buttons & PitInput::NO_COMP == 0,
-                    });
+                    if input.charge() {
+                        charges.push(blast::Charge::new(*id, p.state, input));
+                    } else {
+                        fires.push(Fire {
+                            player: *id,
+                            shot: input.shot,
+                            client_tick,
+                            delay_ms: input.delay_ms,
+                            // First person: from the eye along the look; else
+                            // level, at waist height, along the yaw.
+                            origin: [
+                                p.state.x,
+                                p.state.y,
+                                p.state.z + if input.aims() { EYE_HEIGHT } else { HIP_HEIGHT },
+                            ],
+                            dir: if input.aims() {
+                                input.aim_dir()
+                            } else {
+                                PitInput {
+                                    pitch: 0.0,
+                                    ..input
+                                }
+                                .aim_dir()
+                            },
+                            compensated: input.buttons & PitInput::NO_COMP == 0,
+                        });
+                    }
                 }
                 if !held && input.attack() && p.swing_cd == 0 {
                     let timing = input.firearm().map(|cmd| ShotTiming {
@@ -2053,7 +2061,7 @@ impl MobPit {
             }
         }
         self.fires = fires;
-        swings
+        (swings, charges)
     }
 
     /// Players past a wall line (through a doorway passage) move to the
@@ -2753,6 +2761,7 @@ impl MobPit {
 mod arms;
 pub use arms::duel::MatchFighter;
 pub use arms::GunLeg;
+mod blast;
 mod condition;
 mod cross;
 mod landscape;
@@ -2858,6 +2867,7 @@ impl Zone for MobPit {
             mobs,
             pillars,
             movement,
+            earth: Vec::new(),
             departed: Vec::new(),
             transfers: TransferIds::default(),
             pending: HashMap::new(),
@@ -3066,7 +3076,7 @@ impl Zone for MobPit {
         }
         self.measure_tick(ctx.now());
         self.landscape.advance(ctx);
-        let swings = self.step_players(ctx);
+        let (swings, charges) = self.step_players(ctx);
         // A tide update or a player's fracture may change support before
         // this tick's melee and movement. Static contact is cached by point.
         self.refresh_mob_supports();
@@ -3076,6 +3086,9 @@ impl Zone for MobPit {
         self.step_duel(ctx, ctx.unix_ms());
         self.step_ordnance(ctx);
         self.practice.record(ctx, &self.players);
+        for charge in charges {
+            self.detonate(ctx, charge);
+        }
         self.resolve_swings(ctx, swings);
         self.advance_ruin(ctx);
         self.step_mobs(ctx);
@@ -3401,6 +3414,7 @@ impl Zone for MobPit {
         let tick = self.tick;
         let snapshot = Snapshot {
             landscape: self.landscape.snapshot(),
+            earth: self.earth.clone(),
             ruin: self.ruin.as_ref().map(ruin::Ruin::save),
             kills: self.kills,
             mobs: self
@@ -3443,6 +3457,11 @@ impl Zone for MobPit {
             return;
         };
         self.landscape.restore(snapshot.landscape);
+        if let Some(cuts) = rooms::earth::Excavation::unpack(&snapshot.earth) {
+            self.movement.set_cuts(cuts);
+            self.earth = snapshot.earth;
+            self.refresh_ground(ctx);
+        }
         if let (Some(ruin), Some(saved)) = (&mut self.ruin, snapshot.ruin) {
             ruin.restore(saved);
         }
@@ -3564,6 +3583,7 @@ impl Project<PitView> for MobPit {
             self,
             PitViewRest {
                 epoch: self.landscape.second,
+                earth: self.earth.clone(),
                 crops: self.landscape.crops(),
                 plantings: self.landscape.plantings(),
                 strike: self.landscape.strike,

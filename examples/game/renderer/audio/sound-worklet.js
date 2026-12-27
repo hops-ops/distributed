@@ -16,6 +16,8 @@ class HabitatSoundProcessor extends AudioWorkletProcessor {
         this.guest.audio_space(data.left, data.right, data.roof);
       } else if (data?.type === 'listener' && this.guest) {
         this.guest.audio_listener(data.wounded, data.suppressed, data.volume);
+      } else if (data?.type === 'blast') {
+        this.guest?.audio_blast(data.distance, data.pan);
       } else if (data?.type === 'frame' && data.values instanceof Float32Array) {
         // Apply one-shot strikes and footfalls as messages arrive, even if more than
         // one control frame reaches the worklet before its next quantum.

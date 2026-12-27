@@ -70,7 +70,7 @@
  </a>
  {#if webgpu}
   <p>Draw a firearm with 1–5. L opens the loadout, range and yard. I shows the controls. H holsters.</p>
-  <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. Hold Q to fly with Skyweave.</p>
+  <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. While holstered, press Z or click the left stick (L3) to blast the ground ahead or aim in first person with V. Hold Q to fly with Skyweave.</p>
  {/if}
  <MyStats />
  <Leaderboard me={data.principal} initial={data.board} />

@@ -435,6 +435,9 @@ impl Live {
             hit.down = room.mobs[i].state == MobState::Dead;
             hits.push(hit);
         }
+        // Test all exposure against the same pre-blast cover. The thrown
+        // event already carries the flash and sound, so only cut the soil.
+        room.excavate_ground(ctx, self.flight.at, Killer::Here(self.player));
         hits
     }
 }

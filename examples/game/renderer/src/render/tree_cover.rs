@@ -108,6 +108,10 @@ impl TreeCover {
         }))
     }
 
+    pub fn excavate(&mut self, cuts: &game_sim::mobpit::earth::Excavation) {
+        self.model.excavate(cuts);
+    }
+
     pub fn needs_update(&self, scars: &CoverScars, season: Season) -> bool {
         self.season != season || !self.model.matches_revision(scars, &self.revision)
     }
