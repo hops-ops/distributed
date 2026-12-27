@@ -14,6 +14,7 @@ pub(crate) struct Sample {
 }
 
 impl Sample {
+    #[cfg(target_arch = "wasm32")]
     pub const CALM: Self = Self {
         rain: 0.,
         snow: 0.,

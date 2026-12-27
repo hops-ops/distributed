@@ -126,8 +126,11 @@ fn straw(c:Cut)->Finish{
         let ring=smoothstep(.0012,.0022,stalk.x)*(1.-smoothstep(.0030,.0042,stalk.x));
         let seen=fine(c,.006);
         var end=mix(vec3(.430,.335,.175),vec3(.045,.030,.014)+vec3(.560,.420,.200)*ring*(.6+.6*stalk.y),seen);
-        end*=.70+.55*slow.x;
-        return Finish(end,.006*ring*seen,vec3(0.),.9,0.);
+        // Handfuls were cut at once, and no two of them end alike.
+        let hand=grains(vec3(q.x*.05,q.yz),.015);
+        let deep=smoothstep(.55,.25,hand.x);
+        end*=(.62+.50*hand.y)*(1.-.55*deep)*mix(.80,1.,seen);
+        return Finish(end,.006*ring*seen+.006*smoothstep(.30,.62,hand.x),vec3(0.),.95,0.);
     }
     // Handfuls that lie over each other, then the stalks in them.
     let bent=.10*(slow.yz-.5);
@@ -156,11 +159,12 @@ fn woven(c:Cut)->Finish{
     let q=c.own;
     let hangs=smoothstep(.7,.9,abs(c.rise.x));
     let sway=grains(vec3(q.x*.5,c.tone*31.,2.),.35)-.5;
-    // A wide one hangs in several folds, which open towards its foot.
-    let folds=max(round(c.half.y/.055),1.);
-    let across=c.on.y/c.half.y+.7*sway.x/folds;
-    let fold=clamp(2.*fract(.5*folds*(across+1.))-1.,-1.,1.);
-    let swell=sqrt(max(1.-fold*fold,.03));
+    let fold=clamp(c.on.y/c.half.y+.7*sway.x,-1.,1.);
+    // A wide one hangs almost flat, in soft waves that begin at its foot.
+    let wide=c.half.y>.08;
+    let wave=grains(vec3(q.x*.16,q.y,c.tone*31.),.13);
+    let foot=mix(.45,1.,smoothstep(-c.half.x,c.half.x,-c.q.x*sign(c.rise.x)));
+    let swell=select(sqrt(max(1.-fold*fold,.03)),1.-foot*smoothstep(.75,.25,wave.x),wide);
     let to=pow(min(abs(c.on)/c.half,vec2(1.)),vec2(4.));
     let full=(1.-to.x)*(1.-to.y);
     var stuffed=(1.-hangs)*(1.-smoothstep(.5,.9,c.up));
@@ -246,7 +250,7 @@ fn woven(c:Cut)->Finish{
     color*=mix(.82,.50+.55*high,near)*(.90+.20*hair.x);
     // Where people walk it is rubbed pale and dusty.
     color=mix(color,color*.75+vec3(.050,.045,.038),.3*smoothstep(.45,.75,slow.y));
-    color*=mix(1.,.45+.55*swell,hangs)*mix(1.,.62+.38*sqrt(full),stuffed);
+    color*=mix(1.,mix(select(.45,.70,wide),1.,swell),hangs)*mix(1.,.62+.38*sqrt(full),stuffed);
     return Finish(color,(.0009*high+.0002*hair.y)*near+.020*swell*hangs+(.045*full+.012*slow.z)*stuffed,vec3(0.),.97,0.);
 }
 // Boots that somebody walks in: greased, creased where they bend, and pale at the
