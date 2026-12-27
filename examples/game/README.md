@@ -624,8 +624,9 @@ swimming where the pool gets deep.
 The room [excavates the voxels](server/sim/src/mobpit/earth.rs) and sends
 the settled depths to players and observers. Their movement, laser sights
 and combat warnings follow the new surface. The map shows the new banks
-and pools. Depths survive room sleep. Only players present at impact see
-the blast and hear it.
+and pools. Depths survive room sleep. For stereo impacts, press **B**,
+open **Play & sound** and enable **Sound**. Joining a room shows the
+crater without replaying the blast or its sound.
 
 To add another explosive, call
 [`MobPit::excavate_ground`](server/rooms/src/zone/blast.rs) from the
