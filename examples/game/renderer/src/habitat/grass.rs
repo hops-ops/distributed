@@ -247,6 +247,31 @@ mod tests {
     }
 
     #[test]
+    fn blades_stand_closer_where_the_lawn_of_a_house_is() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 1,
+            y: 2,
+        };
+        let bed = terrain(&ctx);
+        let layout = pit_room(&ctx);
+        let sites = Sites::new(&ctx, &layout, &bed);
+        let settlement = crate::architecture::settlement_plan(&ctx, &layout, &bed, &sites, false);
+        let fields = FieldPlan::survey(&ctx, &layout, &bed, &sites, &settlement.roads, None);
+        let coast = drainage::coast(ctx.seed, (ctx.x, ctx.y));
+        let survey = Survey::new(&ctx, &layout, &bed, &settlement, &sites, &fields, &coast);
+        let [min, max] = survey.lawn.expect("a house stands here");
+        for tile in &survey.tiles {
+            let index = usize::from(tile.index);
+            let middle = [index % TILES, index / TILES].map(|v| (v as f32 + 0.5) * WIDTH - HALF);
+            let apart = (0..2).map(|k| (min[k] - middle[k]).max(middle[k] - max[k]));
+            assert_eq!(tile.lawn, apart.fold(f32::MIN, f32::max) < WIDTH / 2.);
+        }
+        assert!(survey.tiles.iter().any(|tile| tile.lawn));
+        assert!(survey.tiles.iter().any(|tile| !tile.lawn));
+    }
+
+    #[test]
     fn surveyed_blades_follow_land_around_paving_holes_and_rivers() {
         for (x, y) in [(2, -7), (-9, 3), (4, -4), (6, 8), (10, -7)] {
             let ctx = PitRoomContext {
