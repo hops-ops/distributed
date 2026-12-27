@@ -114,14 +114,17 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 			};
 			Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [controller] });
 		});
-		// Pet controls are intentionally disabled during a respawn countdown.
-		const press = async (...keys) => {
-			if (keys.length) await pad.locator('.pet-cycle:enabled').waitFor();
+		const setPad = async (...keys) => {
 			await pad.evaluate(async keys => {
 				const controller = navigator.getGamepads()[0];
 				controller.buttons.forEach((key, i) => { key.pressed = keys.includes(i); });
 				await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
 			}, keys);
+		};
+		// Pet controls are intentionally disabled during a respawn countdown.
+		const press = async (...keys) => {
+			if (keys.length) await pad.locator('.pet-cycle:enabled').waitFor();
+			await setPad(...keys);
 		};
 		const current = kind => pad.locator(`.pit-companion[data-pet="${kind}"] .pet-cycle:enabled`).waitFor();
 		await press();
@@ -153,10 +156,12 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await pad.keyboard.press('Digit1');
 		await pad.waitForFunction(() => !!window.mobpit.firearms().id);
 		const weapon = await pad.evaluate(() => window.mobpit.firearms().id);
-		await press(15);
+		// The firearm hides the pet controls and owns the pad until holstered.
+		await setPad();
+		await setPad(15);
 		await pad.waitForFunction(old => window.mobpit.firearms().id && window.mobpit.firearms().id !== old, weapon);
-		await press();
-		await press(12);
+		await setPad();
+		await setPad(12);
 		await pad.waitForFunction(() => !window.mobpit.firearms().id);
 		await press(12);
 		await press();

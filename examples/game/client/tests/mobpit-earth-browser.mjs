@@ -56,10 +56,14 @@ async function join(h, name) {
 }
 
 async function holdButton(page, button) {
-	await page.evaluate(index => {
+	await page.evaluate(async index => {
 		const pad = { id: 'test', index: 0, mapping: 'standard', connected: true,
-			axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === index, value: +(i === index) })) };
+			axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
 		Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true });
+		// A button already held when a controller connects is ignored.
+		// Let the field sample neutral before pressing and holding the stick.
+		await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+		pad.buttons[index] = { pressed: true, value: 1 };
 	}, button);
 }
 
