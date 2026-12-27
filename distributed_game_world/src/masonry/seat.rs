@@ -9,19 +9,41 @@ pub enum Form {
     Block,
     /// A stone of an arch: at its foot it is this part of its width along x.
     Wedge(f32),
+    /// Its top leans along x. How high it is at both ends, from 0 to 1.
+    Slope([f32; 2]),
+    /// A block with so many bars up each of its four sides and sharp grooves
+    /// between them, like a triglyph.
+    Bars(u8),
     /// Round about z, like a drum of a column, a capital or a chimney pot.
     Round {
         /// Its radius at some heights, from 0 to 1 both, the lowest first.
         profile: &'static [[f32; 2]],
-        /// How many flutes run up its side.
+        /// How many flutes run up its side: as many on each quarter.
         flutes: u8,
     },
 }
+
+/// How deep a flute is in its middle, as a part of the radius.
+pub const FLUTE: f32 = 0.07;
 
 /// As wide everywhere.
 pub static DRUM: [[f32; 2]; 2] = [[0., 1.], [1., 1.]];
 
 impl Form {
+    /// Whether it fills its box, but for what is carved into its sides.
+    pub fn is_box(&self) -> bool {
+        matches!(self, Self::Block | Self::Bars(_))
+    }
+
+    pub(super) fn is_round(&self) -> bool {
+        matches!(self, Self::Round { .. })
+    }
+
+    /// How high a slope is at a place along it.
+    fn high([a, b]: [f32; 2], x: f32) -> f32 {
+        a + (b - a) * x
+    }
+
     /// How wide something round is at a height.
     fn wide(profile: &[[f32; 2]], z: f32) -> f32 {
         let above = profile.iter().position(|p| p[0] >= z);
@@ -37,8 +59,9 @@ impl Form {
 
     pub fn bend(&self, [x, y, z]: V3) -> V3 {
         match *self {
-            Self::Block => [x, y, z],
+            Self::Block | Self::Bars(_) => [x, y, z],
             Self::Wedge(foot) => [0.5 + (x - 0.5) * (foot + (1. - foot) * z), y, z],
+            Self::Slope(ends) => [x, y, z * Self::high(ends, x)],
             Self::Round { profile, .. } => {
                 // The square becomes a disc, its rim the circle.
                 let r = 0.5 * Self::wide(profile, z);
@@ -55,8 +78,9 @@ impl Form {
     /// Where [`Form::bend`] took a point from.
     pub fn unbend(&self, [x, y, z]: V3) -> V3 {
         match *self {
-            Self::Block => [x, y, z],
+            Self::Block | Self::Bars(_) => [x, y, z],
             Self::Wedge(foot) => [0.5 + (x - 0.5) / (foot + (1. - foot) * z).max(1e-3), y, z],
+            Self::Slope(ends) => [x, y, z / Self::high(ends, x).max(1e-3)],
             Self::Round { profile, .. } => {
                 let r = 0.5 * Self::wide(profile, z).max(1e-3);
                 let (x, y) = ((x - 0.5) / r, (y - 0.5) / r);
@@ -78,11 +102,18 @@ impl Form {
     /// Which part of its box it fills.
     fn fills(&self) -> f32 {
         match *self {
-            Self::Block => 1.,
+            Self::Block | Self::Bars(_) => 1.,
             Self::Wedge(foot) => 0.5 * (1. + foot),
-            Self::Round { profile, .. } => {
+            Self::Slope(ends) => Self::high(ends, 0.5),
+            Self::Round { profile, flutes } => {
                 let round = |i: i32| Self::wide(profile, (i as f32 + 0.5) / 16.).powi(2);
-                std::f32::consts::FRAC_PI_4 * (0..16).map(round).sum::<f32>() / 16.
+                let hollow = if flutes > 0 {
+                    FLUTE * (4. - 1.6 * FLUTE) / 3.
+                } else {
+                    0.
+                };
+                let disc = std::f32::consts::FRAC_PI_4 * (1. - hollow);
+                disc * (0..16).map(round).sum::<f32>() / 16.
             }
         }
     }
