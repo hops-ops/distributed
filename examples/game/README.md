@@ -160,7 +160,15 @@ Under **Travel**, the range has moving and stationary steel at 10, 25, 50
 and 100 m and a recoil board to the left. **J** replenishes ammunition and
 **Y** resets your score. At the yard, press **J** for a duel, **N** for
 teams, **U** for free-for-all or **Shift + J** for private Warden practice.
-**Y** changes the Warden's tier. Hold **Tab** for standings, damage and
+**Y** changes the Warden's tier.
+
+Select your primary, sidearm and grenades in **Loadout** before the first
+countdown ends. Each player match locks those weapons and fittings until
+the results. The room draws the primary at each round start. Use **G** or
+the wheel to switch between the pair. The range and Warden keep the full
+rack available.
+
+Hold **Tab** for standings, damage and
 accuracy. A match is first to three rounds. Press **J** during play to
 concede or at the results screen to request a rematch. Choose **Mob Pit**
 under Travel to return to your last field room.

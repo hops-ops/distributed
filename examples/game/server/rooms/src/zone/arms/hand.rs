@@ -1,7 +1,7 @@
 //! A player's inventory, timers and pose travel across a doorway together.
 //! All countdowns are in thirds of a millisecond. One 30 Hz room tick is
 //! exactly 100 units, so firing the 92 ms automatic never drifts to 100 ms.
-use super::{Ballistics, Command, GameRecord};
+use super::{Ballistics, Command, GameRecord, Loadout};
 use game_sim::mobpit::arms::{
     grenades::POUCH,
     loadouts::{LASER, MAGAZINES, STOCK},
@@ -138,6 +138,11 @@ impl Hands {
         }
     }
 
+    /// Cosmetic changes remain independent of a match's grenade split.
+    pub fn finish(&mut self, word: u16) {
+        self.kit = (self.kit & 0x30) | ((word >> 4) & 15) as u8;
+    }
+
     /// An untouched pouch can be repacked at the bench. Once a charge
     /// has been spent, save the preference until the next real refill.
     pub fn configure(&mut self, word: u16) {
@@ -166,13 +171,40 @@ impl Hands {
         self.pack();
         self.heat = 0;
         self.vent = 0;
-        if let Some(g) = self.gun().filter(|g| g.magazine > 0) {
-            let (mag, reserve) = self.counts(self.slot);
+        self.fill(self.slot, self.parts);
+    }
+
+    fn fill(&mut self, slot: u8, parts: u8) {
+        if let Some(g) = Ballistics::with(slot, parts).filter(|g| g.magazine > 0) {
+            let (mag, reserve) = self.counts(slot);
             let total = mag + reserve;
             let full = g.magazine.min(total);
-            self.set(self.slot, full, total - full);
+            self.set(slot, full, total - full);
         }
     }
+
+    /// The primary is drawn at the mark. Seat both fitted magazines out
+    /// of their own reserves so an extended magazine creates no rounds.
+    pub fn prepare(&mut self, kit: Loadout) {
+        let cmd = Command {
+            slot: kit.primary,
+            parts: kit.parts[0],
+            ..Command::default()
+        };
+        let Some(gun) = Ballistics::with(cmd.slot, cmd.parts) else {
+            return;
+        };
+        self.hold(cmd, 0., gun);
+        self.kit = (self.kit & 15)
+            | match kit.smoke {
+                0 => 1 << 4,
+                2 => 2 << 4,
+                _ => 0,
+            };
+        self.refill();
+        self.fill(kit.sidearm, kit.parts[1]);
+    }
+
     pub fn stow(&mut self) {
         if self.slot == 0 {
             return;
@@ -310,6 +342,31 @@ mod tests {
         assert!(!h.trigger(c, g));
         h.advance(30);
         (c, g)
+    }
+
+    #[test]
+    fn a_round_draws_the_validated_pair_with_full_fitted_magazines() {
+        let mut h = Hands::default();
+        let _ = equip(&mut h, 5, 0);
+        let k = Loadout::read(Command {
+            slot: 4,
+            parts: 64,
+            delay_ms: 64,
+            word: 11 | (2 << 6),
+            ..Command::default()
+        })
+        .unwrap();
+        h.prepare(k);
+        h.finish(0x33);
+        assert_eq!(h.visible() & 15, 4);
+        assert_eq!(h.ammo() >> 28, 3);
+        assert_eq!((h.grenades, h.smoke), (1, 2));
+        for slot in [4, 2] {
+            let (m, r) = h.counts(slot);
+            let i = usize::from(slot - 2);
+            assert_eq!(m, Ballistics::with(slot, 64).unwrap().magazine);
+            assert_eq!(m + r, MAGAZINES[i] + STOCK[i]);
+        }
     }
 
     #[test]

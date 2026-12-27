@@ -79,6 +79,7 @@ type Controls = {
 	stow(): void;
 	fit(id: GunId, parts: number): void;
 	kit: Kit;
+	locked(): boolean;
 	store(): void;
 	pause(on: boolean): void;
 	settings: ArmsSettings;
@@ -257,6 +258,7 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 				seed = actions.seed();
 			line(get('.fp-inspect small'), g.name + '   /   ' + finishes[seed % 6] + '    #' + seed);
 			page.innerHTML = `<div class="fp-rack">${ORDER.map((id, n) => `<button aria-label="${gun(id).name}" aria-pressed="${id === current}" data-id="${id}"><kbd>${n + 1}</kbd>${icon(id)}</button>`).join('')}</div>
+				${actions.locked() ? '<p>Match kit locked until results · G to swap</p>' : ''}
 				<div class="fp-model"><div><small>${g.label}</small><h2>${g.name}</h2></div>${audition}</div>
 				<div class="fp-spec"><span><b>${g.damage[0]}${g.pellets > 1 ? ' × ' + g.pellets : ''}</b>Damage</span><span><b>${Math.round(60 / g.interval)}</b>RPM</span><span><b>${g.zoom}×</b>Zoom</span><span><b>${g.magazine || '∞'}</b>Capacity</span></div>
 				<h3>Finish <span>${finishes[seed % 6]}</span></h3>
@@ -268,6 +270,11 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 				<label>Grenade<select data-kit="grenade"><option value="0">Fragmentation</option><option value="1" ${kit.grenade ? 'selected' : ''}>Sticky</option></select></label>
 				<label>Pouch<select data-kit="smoke">${[0, 1, 2].map((n) => `<option value="${n}" ${kit.smoke === n ? 'selected' : ''}>${POUCH_PLACES - n} explosive · ${n} smoke</option>`).join('')}</select></label>
 				<p>Once you use a charge, pouch changes apply on refill.</p>`;
+			if (actions.locked()) {
+				page.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('[data-fit],[data-kit],[data-id]').forEach((b) => {
+					b.disabled = b.dataset.id !== kit.primary && b.dataset.id !== kit.sidearm;
+				});
+			}
 		} else if (tab === 'travel') {
 			page.innerHTML = `<h3>Destination <span>Here · ${sites[here].name}</span></h3>
 			${(['field', 'range', 'yard'] as const)
@@ -344,7 +351,7 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 	launch.onclick = () => actions.equip(kit.primary);
 	el.addEventListener('click', (e) => {
 		const button = (e.target as Element).closest<HTMLButtonElement>('button');
-		if (!button) return;
+		if (!button || button.disabled) return;
 		const { act, id, fit, seed } = button.dataset;
 		const place = button.dataset.place;
 		if (place === 'yard' || place === 'range' || place === 'field') {
@@ -399,6 +406,7 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 	page.addEventListener('change', (e) => {
 		const target = e.target as HTMLInputElement;
 		const key = target.dataset.kit;
+		if (key && actions.locked()) return;
 		if (key === 'grenade') kit.grenade = target.value === '1' ? 1 : 0;
 		else if (key === 'smoke') kit.smoke = target.value === '2' ? 2 : target.value === '0' ? 0 : 1;
 		else if (key === 'primary' || key === 'sidearm') {
@@ -443,6 +451,9 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 		selected(id: GunId) {
 			if (id !== current) viewer.reset();
 			current = id;
+		},
+		refresh() {
+			if (panel.open) renderPage();
 		},
 		note(text: string, ms = 1400) {
 			message = text;

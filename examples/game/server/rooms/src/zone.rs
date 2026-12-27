@@ -1405,6 +1405,8 @@ struct Player {
     melee: melee::Melee,
     wardrobe: wardrobe::Wardrobe,
     hands: arms::Hands,
+    // Local to this visit. A yard choice never follows a doorway.
+    match_kit: arms::Loadout,
     condition: condition::Condition,
     dead_until: Option<u64>,
     level: u32,
@@ -2679,6 +2681,7 @@ impl MobPit {
                 principal,
                 wardrobe: wardrobe::Wardrobe::new(&name),
                 hands: arms::Hands::default(),
+                match_kit: arms::Loadout::default(),
                 condition: condition::Condition::default(),
                 name,
                 state,

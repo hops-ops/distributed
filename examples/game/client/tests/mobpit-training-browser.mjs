@@ -168,8 +168,30 @@ test(
 				.catch(async (err) => {
 					throw new Error('Duel signup ' + JSON.stringify(await info(a)), { cause: err });
 				});
+			await b.keyboard.press('KeyL');
+			await b.locator('[data-kit="primary"]').selectOption('rifle');
+			await b.locator('[data-kit="sidearm"]').selectOption('laser');
+			await b.locator('[data-kit="grenade"]').selectOption('1');
+			await b.locator('[data-kit="smoke"]').selectOption('2');
+			await b.locator('[data-id="rifle"]').click();
+			await b.locator('[data-fit="64"]').click();
+			await b.keyboard.press('Escape');
+			await b.keyboard.press('Digit3');
 			await b.keyboard.press('KeyJ');
 			for (const p of [a, b]) await p.waitForFunction((live) => window.mobpit.firearms().training.phase === live, LIVE);
+			await b.waitForFunction(() => {
+				const s = window.mobpit.firearms();
+				return s.locked && s.weapon === 'rifle' && (s.arms & 15) === 3 && s.mag === 11 && s.smoke === 2;
+			});
+			await b.keyboard.press('Digit3');
+			assert.equal((await info(b)).weapon, 'rifle');
+			await b.keyboard.press('KeyG');
+			await b.waitForFunction(() => (window.mobpit.firearms().arms & 15) === 8);
+			await b.keyboard.press('KeyL');
+			assert.equal(await b.locator('[data-kit="smoke"]').isDisabled(), true);
+			assert.equal(await b.locator('[data-id="shotgun"]').isDisabled(), true);
+			assert.equal(await b.locator('[data-id="rifle"]').isEnabled(), true);
+			await b.keyboard.press('Escape');
 			await Promise.all([leaveCover(a), leaveCover(b)]);
 			await a.mouse.down({ button: 'right' });
 			await a.waitForFunction(() => window.mobpit.firearms().ads > 0.99);
@@ -195,6 +217,7 @@ test(
 			await a.keyboard.press('KeyJ');
 			await b.waitForFunction((over) => window.mobpit.firearms().training.phase === over, OVER);
 			assert.deepEqual((await info(b)).training.score, [1, 3]);
+			assert.equal((await info(b)).locked, false);
 			await b.locator('.fp-standings').waitFor({ state: 'visible' });
 			const score = await b.locator('.fp-standings tbody tr').filter({ hasText: 'Scout' }).locator('td').allTextContents();
 			assert.equal(score[4], '100');
@@ -206,6 +229,7 @@ test(
 				assert.deepEqual(training.score, [0, 0]);
 				assert.deepEqual(training.results, {});
 			}
+			assert.equal((await info(b)).weapon, 'rifle');
 			assert.deepEqual([...scout.errors, ...hunter.errors], []);
 		} finally {
 			await server.stop();

@@ -10,11 +10,13 @@ export const DUEL = 0,
 	TEAMS = 1,
 	FREE = 2;
 /** What `10 + wish` asks of the ground (duel.rs `LEAVE` to `FORM_FREE`). */
-export const WISH = { leave: 0, ask: 1, practise: 2, teams: 3, free: 4 } as const;
+export const WISH = { leave: 0, ask: 1, practise: 2, teams: 3, free: 4, edit: 5 } as const;
 export type Wish = (typeof WISH)[keyof typeof WISH];
 /** Why the room refused an ask (duel.rs `FULL`, `UNDER_WAY`; PitEvent::MatchRefused). */
 export const FULL = 1,
-	UNDER_WAY = 2;
+	UNDER_WAY = 2,
+	UNFIT = 3,
+	LATE = 4;
 /** Phases (duel.rs). WAITING also covers a match forming. */
 export const WAITING = 0,
 	READY = 1,
@@ -126,6 +128,8 @@ export function refusal(reason: number, limit: number): string {
 	if (reason === FULL)
 		return `The match is full: ${limit} fighters is the most the yard admits. Watch, and ask for the next.`;
 	if (reason === UNDER_WAY) return 'A match is under way. Nobody joins one in progress: watch, and ask for the next.';
+	if (reason === UNFIT) return 'Check the weapons and fittings in Loadout.';
+	if (reason === LATE) return 'Match in progress. Your change is saved for the next match.';
 	return 'The yard refused.';
 }
 

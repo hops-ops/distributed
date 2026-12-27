@@ -132,21 +132,36 @@ impl Practice {
         }
     }
 
-    /// 10..14 in an idle gear word correspond to leave, join, practise,
-    /// form teams and form a free-for-all. A shot never doubles as a vote.
+    /// 10..15 in an idle gear word mean leave, join, practise, teams,
+    /// free-for-all and edit. A shot never doubles as a vote.
     pub fn request(&mut self, id: PlayerId, p: &mut Player, input: PitInput) {
         let Some(cmd) = input.firearm().filter(|_| !input.fire()) else {
             return;
         };
         let action = (cmd.word & 15) as u8;
-        if !(10..=14).contains(&action) {
+        if !(10..=15).contains(&action) {
             return;
         }
         if let Some(g) = &mut self.duel {
-            g.ask(id, action - 10, yard::inside(p.state.x, p.state.y, 0.5));
+            let near = yard::inside(p.state.x, p.state.y, 0.5);
+            if near && matches!(action, 11 | 13..=15) {
+                let Some(kit) = g.selection(id, cmd) else {
+                    return;
+                };
+                p.match_kit = kit;
+                if g.competing(id) {
+                    p.hands.prepare(kit);
+                }
+            }
+            if action != 15 {
+                g.ask(id, action - 10, near);
+            }
         } else if self.lane.is_some() && action == 12 {
             p.hands.refill();
         }
+    }
+    pub fn competing(&self, id: PlayerId) -> bool {
+        self.duel.as_ref().is_some_and(|g| g.competing(id))
     }
     pub fn holding(&self, id: PlayerId) -> bool {
         self.duel.as_ref().is_some_and(|g| g.holding(id))

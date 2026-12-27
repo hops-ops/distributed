@@ -14,7 +14,8 @@ import {
 } from '../src/mobpit/arms/range.ts';
 import { destination, travelUrl, trainingZone, RANGE_ZONE, YARD_ZONE } from '../src/mobpit/arms/yard-site.ts';
 import { neighbourRooms, reachRooms, parseRoom, roomZone } from '../src/mobpit/client.ts';
-import { armed } from '../src/mobpit/arms/command.ts';
+import { matchKit } from '../src/mobpit/arms/loadout.ts';
+import { armed, enlist } from '../src/mobpit/arms/command.ts';
 import { BUTTON } from '../src/generated/mobpit/input.ts';
 import { WISH } from '../src/mobpit/arms/match.ts';
 
@@ -65,7 +66,7 @@ test('practice is opt-in and a roster request cannot be misread as a pellet or a
 		assert.equal(trainingZone(new URLSearchParams(query)), zone);
 		assert.equal(destination(zone), kind);
 	}
-	for (const wish of Object.values(WISH))
+	for (const wish of [WISH.leave, WISH.practise])
 		for (const [smoke, pouch] of [
 			[0, 1],
 			[1, 0],
@@ -82,6 +83,24 @@ test('practice is opt-in and a roster request cannot be misread as a pellet or a
 			assert.equal((frame.shot >> 8) & 3, pouch);
 			assert.ok((frame.shot & 15) > 9);
 		}
+});
+
+test('a single idle command names the fitted pair, explosive and smoke count', () => {
+	const kit = { primary: 'assault', sidearm: 'pistol', parts: { assault: 64, pistol: 64, rifle: 64 }, grenade: 1, smoke: 2 };
+	const moving = { mx: -4, my: 23, buttons: BUTTON.fire | BUTTON.attack, pitch: 0.1, yaw: 0, shot: 75, delayMs: 91 };
+	for (const w of [WISH.ask, WISH.teams, WISH.free, WISH.edit]) {
+		const input = enlist(moving, kit, w + 10);
+		assert.deepEqual([input.mx, input.my], [-4, 23]);
+		assert.equal(input.buttons, BUTTON.aim | (4 * BUTTON.seedOne));
+		assert.equal(input.shot & 1023, (10 + w) | 32 | 128);
+		assert.equal(input.delayMs, 0x4040);
+	}
+	const preferred = { ...kit, sidearm: 'laser', grenade: 0, smoke: 1, parts: { ...kit.parts, assault: 0 } };
+	const pulse = enlist(moving, preferred, 15);
+	assert.equal(pulse.shot & 1023, 15 | 16 | 64);
+	assert.equal(pulse.delayMs, 0);
+	assert.deepEqual(matchKit(0x40400524, preferred), kit);
+	assert.equal(preferred.parts.assault, 0);
 });
 
 test('practice cannot watch the world or wake its neighbours in either direction', () => {

@@ -18,6 +18,7 @@ type Options = {
 	modal(): boolean;
 	current(): GunId | undefined;
 	primary(): GunId;
+	paired(): boolean;
 	equip(id: GunId): void;
 	stow(): void;
 	previous(): void;
@@ -80,6 +81,7 @@ export function controls(o: Options) {
 	};
 	const cycle = (delta: number) => {
 		const last = o.current();
+		if (last && o.paired()) return o.previous();
 		o.equip(last ? ORDER[(ORDER.indexOf(last) + delta + ORDER.length) % ORDER.length] : o.primary());
 	};
 	const key = (e: KeyboardEvent, down: boolean) => {

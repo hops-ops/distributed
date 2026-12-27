@@ -18,6 +18,8 @@ pub mod duel;
 mod practice;
 pub(super) use practice::Practice;
 mod hand;
+mod loadout;
+pub(super) use loadout::Loadout;
 mod thrown;
 pub(super) use hand::Hands;
 
@@ -115,6 +117,14 @@ impl Ordnance {
             p.hands.stow();
             return;
         }
+        if !input.fire() && matches!(cmd.word & 15, 11 | 13..=15) {
+            // The frame carries two weapons and no handling command.
+            return;
+        }
+        let competing = practice.competing(player);
+        if competing && !p.match_kit.permits(cmd, input.fire()) {
+            return;
+        }
         let Some(gun) = Ballistics::with(cmd.slot, cmd.parts) else {
             return;
         };
@@ -133,7 +143,11 @@ impl Ordnance {
         // FIRE needs the whole serial. Idle and utility commands carry
         // the cosmetic seed and pouch selection alongside the action.
         if !input.fire() {
-            p.hands.configure(cmd.word);
+            if competing {
+                p.hands.finish(cmd.word);
+            } else {
+                p.hands.configure(cmd.word);
+            }
         }
         p.hands.hold(cmd, input.pitch, gun);
         if practice.holding(player) {

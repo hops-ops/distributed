@@ -46,6 +46,9 @@ type Options = {
 	note(message: string, ms?: number): void;
 	sound(): void;
 	winningHit(): void;
+	ready(): void;
+	lockKit(word: number): void;
+	unlockKit(): void;
 	store?: Store;
 	seed(): number;
 	params: URLSearchParams;
@@ -309,6 +312,7 @@ export function training(o: Options) {
 		const before = match?.phase;
 		if (r.phase === CLOSED || (r.phase === READY && r.round === 1 && before !== READY)) results.clear();
 		if (r.phase === CLOSED) {
+			o.unlockKit();
 			match = mine = undefined;
 			fighters = [];
 			if (!drill) recap.life();
@@ -319,9 +323,15 @@ export function training(o: Options) {
 		fighters = fightersOf(r, known);
 		mine = fighters.find((f) => f.entity === player() && !f.gone);
 		until = performance.now() + r.ms;
+		if (!mine || r.phase === OVER) o.unlockKit();
 		if (mine) {
 			drill = undefined;
+			if (r.phase === LIVE && before !== LIVE) {
+				const accepted = r.fighters[fighters.indexOf(mine)].kit;
+				o.lockKit(accepted);
+			}
 			if (r.phase === READY && before !== READY) {
+				o.ready();
 				fx.clearRound();
 				const i = fighters.indexOf(mine);
 				waitingForTurn = r.mode === FREE ? undefined : mine.side === 0 ? 0 : Math.PI;
@@ -456,6 +466,15 @@ export function training(o: Options) {
 		action,
 		results: () => log.byTier(),
 		leave,
+		changed() {
+			if (mine && (match?.phase === WAITING || match?.phase === READY) && wish === undefined) wish = WISH.edit;
+		},
+		selection() {
+			if (wish === undefined || wish === WISH.practise || wish === WISH.leave) return;
+			const action = wish + 10;
+			wish = undefined;
+			return action;
+		},
 		get pending() {
 			return wish !== undefined;
 		},

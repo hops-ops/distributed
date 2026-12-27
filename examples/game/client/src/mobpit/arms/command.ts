@@ -2,6 +2,7 @@
 // input pacing and acknowledgements all follow the usual PitInput path.
 import { BUTTON, type PitInput } from '#mobpit';
 import { LOADOUTS, type GunId } from './loadouts.ts';
+import { wireOf, type Kit } from './loadout.ts';
 import type { Shot } from './gunplay.ts';
 import type { Kind } from './thrown.ts';
 
@@ -51,6 +52,21 @@ export function armed(input: PitInput, a: Action): PitInput {
 		pitch: Math.max(-1.5, Math.min(1.5, input.pitch + DEG * (offset?.y ?? 0))),
 		shot: sequence | (stance << 10) | (lean << 12) | (a.reload ? 0x8000 : 0),
 		delayMs: ((a.parts & 255) << 8) | Math.max(0, Math.min(255, Math.round(a.delay)))
+	};
+}
+
+// A join or edit is one idle frame. With no shot or grenade in this frame,
+// the serial can carry the pouch and the delay can carry the second fit.
+export function enlist(input: PitInput, kit: Kit, gear: number): PitInput {
+	const { primary, sidearm, parts, grenade, smoke } = wireOf(kit);
+	return {
+		mx: input.mx,
+		my: input.my,
+		buttons: (input.buttons & BUTTON.explore) | BUTTON.aim | (primary * BUTTON.seedOne),
+		yaw: wrap(input.yaw),
+		pitch: input.pitch,
+		shot: gear | (sidearm === LOADOUTS.laser.slot ? 16 : 0) | (grenade << 5) | (smoke << 6) | (3 << 12),
+		delayMs: (parts[0] << 8) | parts[1]
 	};
 }
 

@@ -68,6 +68,8 @@ pub const MOST: u8 = {
 /// Why an ask was refused, as the one who asked is told.
 pub const FULL: u8 = 1;
 pub const UNDER_WAY: u8 = 2;
+pub const UNFIT: u8 = 3;
+pub const LATE: u8 = 4;
 
 struct Bout {
     mode: u8,
@@ -246,6 +248,8 @@ pub struct MatchFighter {
     pub side: u8,
     pub health: u8,
     pub gone: bool,
+    /// Accepted slots, grenade mix and both part codes (Loadout::word).
+    pub kit: u32,
 }
 
 pub struct Ground {
@@ -303,6 +307,32 @@ impl Ground {
         self.bout
             .as_ref()
             .is_some_and(|b| b.index(player).is_some())
+    }
+
+    pub fn competing(&self, player: PlayerId) -> bool {
+        self.bout
+            .as_ref()
+            .is_some_and(|b| b.phase != OVER && b.index(player).is_some())
+    }
+
+    /// An exact draw repeats round one. Once play has started even that
+    /// repeat's countdown keeps the original pair.
+    fn locked(&self, player: PlayerId) -> bool {
+        self.bout.as_ref().is_some_and(|b| {
+            b.index(player).is_some() && b.phase != OVER && (b.phase != READY || b.live_since != 0)
+        })
+    }
+
+    pub(super) fn selection(&mut self, id: PlayerId, cmd: Command) -> Option<Loadout> {
+        if self.locked(id) {
+            self.refused.push((id, LATE));
+            return None;
+        }
+        let choice = Loadout::read(cmd);
+        if choice.is_none() {
+            self.refused.push((id, UNFIT));
+        }
+        choice
     }
 
     /// A fighter whose round is not live, or who is down in it: at the count,
@@ -655,7 +685,7 @@ impl MobPit {
                 };
                 if ground.place {
                     p.face = face;
-                    p.hands.refill();
+                    p.hands.prepare(p.match_kit);
                 }
             }
         }
@@ -685,6 +715,7 @@ impl MobPit {
                 .get(&id)
                 .map_or((0, String::new()), |p| (p.id.0, p.name.clone()))
         };
+        let kit = |id: PlayerId| self.players.get(&id).map_or(0, |p| p.match_kit.word());
         let limit = ground.limit;
         let event = match (&ground.bout, &ground.forming, ground.waiting) {
             (Some(b), ..) => PitEvent::Duel {
@@ -697,6 +728,7 @@ impl MobPit {
                         side: b.side[i],
                         health: b.health[i],
                         gone: b.gone[i],
+                        kit: kit(b.fighters[i]),
                     })
                     .collect(),
                 names: if named { b.name.clone() } else { Vec::new() },
@@ -723,6 +755,7 @@ impl MobPit {
                                 side,
                                 health: HEALTH,
                                 gone: false,
+                                kit: kit(id),
                             },
                             name,
                         )
@@ -751,6 +784,7 @@ impl MobPit {
                         side: 0,
                         health: HEALTH,
                         gone: false,
+                        kit: kit(w),
                     }],
                     names: vec![name],
                     score: Vec::new(),
@@ -815,6 +849,31 @@ mod tests {
         let mut bout = Bout::new(mode, &roster, 0);
         (bout.phase, bout.until) = (LIVE, 0);
         bout
+    }
+
+    #[test]
+    fn loadout_edits_stop_after_the_first_count_even_on_a_draw() {
+        let mut g = live();
+        let p = PlayerId(1);
+        let ask = Command {
+            slot: 3,
+            word: 15,
+            ..Command::default()
+        };
+        for (phase, started, accepted) in [
+            (READY, 0, true),
+            (LIVE, 10, false),
+            (ROUND, 10, false),
+            (READY, 10, false),
+            (OVER, 10, true),
+        ] {
+            let b = g.bout.as_mut().unwrap();
+            (b.phase, b.live_since) = (phase, started);
+            assert_eq!(g.selection(p, ask).is_some(), accepted);
+            assert_eq!(g.competing(p), phase != OVER);
+            assert!(g.selection(PlayerId(71), ask).is_some());
+        }
+        assert_eq!(g.refused, vec![(p, LATE); 3]);
     }
 
     #[test]

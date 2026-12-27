@@ -54,8 +54,15 @@ are local to the browser. Blocked storage falls back to the current session.
 [Rust decoder](../../server/sim/src/mobpit/arms.rs) share the existing
 16-byte input. An armed input uses the aim flag and a weapon slot in the
 seed bits with no bed action. A shot carries a serial. Between shots the
-same bits carry equipment actions, the peer finish and the pouch mix. The room owns
-ammunition, draw and reload timing, cooldowns, heat, grenade fuses,
+same bits carry equipment actions, the peer finish and the pouch mix. Joining a match or editing its [loadout](../../server/rooms/src/zone/arms/loadout.rs)
+uses a single idle frame. The primary slot and fittings keep their usual
+fields. The sidearm fittings replace the unused interpolation delay. Bits
+4–7 of the serial select the sidearm, grenade and smoke count. The room
+checks both weapons before accepting either. Its match update echoes the
+accepted kit so a last-second edit cannot give a player a different weapon
+from the one the room will fire.
+
+The room owns ammunition, draw and reload timing, cooldowns, heat, grenade fuses,
 damage and scoring. The client authors aim, including recoil and spread,
 and the room generates the shotgun pattern. A confirmed hit drives the
 marker and feedback. Shot sounds play immediately for the shooter and

@@ -7,7 +7,7 @@ import { ROOM_SIZE, TIERS, type MobPitClient, type Vec3 } from '../client.ts';
 import type { HabitatSound, SoundCue } from '../habitat-sound.ts';
 import { armsSettings } from './arms-settings.ts';
 import { codeAt, fitted } from './attachments.ts';
-import { armed, DEG, grenadeWord, height, inventory, ORDER, wrap } from './command.ts';
+import { armed, enlist, DEG, grenadeWord, height, inventory, ORDER, wrap } from './command.ts';
 import { controls } from './controls.ts';
 import { direction, feedback, scene, type Effect } from './feedback.ts';
 import { Emphasis } from './emphasis.ts';
@@ -16,7 +16,7 @@ import { Gunplay, SWAY, type Intent } from './gunplay.ts';
 import { ease, flourishPose, PULLED, smooth, wallTarget } from './hands.ts';
 import { createHud } from './hud.ts';
 import { leanFit, leanToward, leanWanted, LEAN_REACH } from './lean.ts';
-import { load, save } from './loadout.ts';
+import { load, save, matchKit, type Kit } from './loadout.ts';
 import { gun, isGun, loadoutAt, type GunId } from './loadouts.ts';
 import { focalRatio, verticalFov, zoomedFov } from './look.ts';
 import { CloseStrike } from './close.ts';
@@ -115,6 +115,7 @@ export function fieldArms(o: Options) {
 		motion = new ViewMotion(),
 		focus = new Focus();
 	const rumble = new Rumble(() => settings.values.rumble);
+	let preference: Kit | undefined;
 	let play = new Gunplay();
 	play.parts = kit.parts;
 	let id: GunId | undefined,
@@ -226,6 +227,10 @@ export function fieldArms(o: Options) {
 		lastSway = { x: 0, y: 0 };
 	}
 	function equip(next: GunId) {
+		if (preference && next !== kit.primary && next !== kit.sidearm) {
+			hud.note('Match kit locked · G to swap');
+			return;
+		}
 		if (!id) {
 			saved = view().view();
 			view().setView('first');
@@ -273,11 +278,14 @@ export function fieldArms(o: Options) {
 			pause() {
 				reset();
 			},
+			locked: () => !!preference,
 			store() {
+				if (preference) return;
 				save(kit, storage());
+				practice.changed();
 			},
 			fit(current, parts) {
-				if (!fitted(current, parts)) return;
+				if (preference || !fitted(current, parts)) return;
 				kit.parts[current] = parts;
 				const ammo = play.ammo[current],
 					cap = play.gunOf(current).magazine;
@@ -289,6 +297,7 @@ export function fieldArms(o: Options) {
 				if (id === current) play.raise = 0;
 				cue('rack');
 				save(kit, storage());
+				practice.changed();
 			},
 			seed(value) {
 				if (value !== undefined) {
@@ -328,6 +337,29 @@ export function fieldArms(o: Options) {
 		store: storage(),
 		seed: () => seed,
 		sound: () => cue('call'),
+		ready() {
+			if (!id) return;
+			reset();
+			if (id !== kit.primary) play.readyNext();
+			equip(kit.primary);
+			hud.refresh();
+		},
+		lockKit(word) {
+			// Keep the player's own choice for the next match. The room may
+			// already have locked the previous fit when the last edit arrived.
+			preference ??= { ...kit };
+			Object.assign(kit, matchKit(word, preference));
+			play.parts = kit.parts;
+			hud.close();
+			if (id) equip(kit.primary);
+		},
+		unlockKit() {
+			if (!preference) return;
+			Object.assign(kit, preference);
+			play.parts = kit.parts;
+			preference = undefined;
+			hud.refresh();
+		},
 		winningHit: () => emphasis.start(options().viewMotion, reduceFlashes()),
 		note: hud.note
 	});
@@ -342,6 +374,7 @@ export function fieldArms(o: Options) {
 		modal: () => hud.modal,
 		current: () => id,
 		primary: () => kit.primary,
+		paired: () => !!preference,
 		previous: () => equip(id === kit.primary ? kit.sidearm : id === kit.sidearm ? kit.primary : previous),
 		panel: hud.open,
 		navigate: hud.navigate,
@@ -394,6 +427,8 @@ export function fieldArms(o: Options) {
 	if (params.get('walkthrough') === '1') walk.start();
 
 	function step(base: PitInput, body: PlayerFields): PitInput {
+		const selection = practice.selection();
+		if (selection) return enlist(hud.modal || practice.hold ? { ...base, mx: 0, my: 0 } : base, kit, selection);
 		if (!id) {
 			if (!practice.pending) return base;
 			return armed(base, {
@@ -910,6 +945,7 @@ export function fieldArms(o: Options) {
 				id,
 				seed,
 				parts: id ? (kit.parts[id] ?? 0) : 0,
+				locked: !!preference,
 				ads: play.ads,
 				lean,
 				stance: stanceCode(),
