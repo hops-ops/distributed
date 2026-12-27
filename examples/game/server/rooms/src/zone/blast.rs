@@ -92,7 +92,6 @@ impl MobPit {
                 );
             }
         }
-        self.hit_street(ctx, at, 3);
         if let Some(ruin) = &mut self.ruin {
             ruin.shot(by.clone(), charge.from, at);
         }
@@ -103,6 +102,9 @@ impl MobPit {
     /// testing damage against pre-blast cover. The weapon owns its own
     /// transient report, so a grenade can reuse this without a second hit.
     pub(super) fn excavate_ground(&mut self, ctx: &mut Ctx<'_, Self>, at: [f32; 3], by: Killer) {
+        // Even an intact foundation or the body of a parked car can
+        // absorb a direct hit without allowing a terrain cut.
+        self.hit_street(ctx, at, 3);
         if !self.movement.excavate(at) {
             return;
         }
