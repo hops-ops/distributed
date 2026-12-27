@@ -1,6 +1,7 @@
 //! What is in the yard: stairs to the wall walk, a well, a lean-to with a table
 //! and a hearth, and stones that fell out of the breach.
-use super::{curtain::BREACH, *};
+use super::{curtain::BREACH, goods::FLOOR, *};
+use crate::masonry::house::{carpentry::about, chimney::PIPE};
 
 /// The lattice of rough stones (mm), and in its cells how high the blocks are
 /// that they lie on, and how high and deep a row of them is.
@@ -9,8 +10,8 @@ const LOW: i16 = 14;
 const TALL: i16 = 4;
 const ROW: i16 = 5;
 
-/// A cask, widest in the middle.
-static CASK: [[f32; 2]; 5] = [[0., 0.8], [0.25, 0.94], [0.5, 1.], [0.75, 0.94], [1., 0.8]];
+/// The radius of a bucket at both ends.
+static BUCKET: [[f32; 2]; 2] = [[0., 0.84], [1., 1.]];
 
 impl Works {
     pub(super) fn yard(&mut self) {
@@ -195,7 +196,8 @@ impl Works {
         self.put(seat.on(frame));
     }
 
-    /// A ring of stones with a windlass over it, and boards on a part of it.
+    /// A ring of stones with a windlass and a roof over it, and boards on a part
+    /// of it.
     fn well(&mut self, [x, y]: [i16; 2]) {
         const OUT: i16 = 900;
         const IN: i16 = 580;
@@ -217,40 +219,62 @@ impl Works {
                 self.put(seat);
             }
         }
-        let mut oak = |at: V3I, size: V3I| self.put(Seat::new(at, size, Material::Oak));
-        for side in [-1, 1] {
-            oak([x + side * 760 - 70, y - 70, RIM], [140, 140, 1150]);
-        }
-        oak([x - 900, y - 60, RIM + 1150], [1800, 120, 120]);
-        oak([x - 690, y - 70, RIM + 700], [1380, 140, 140]);
+        let plan = &mut self.plan;
+        let on = plan.spot(0, [x, y, RIM], 0.);
+        let mut oak =
+            |at: V3I, size: V3I| plan.seats.push(Seat::new(at, size, Material::Oak).on(on));
         for i in 0..3 {
             let half = [360, 600, 760][usize::from(i as u16)];
-            oak(
-                [x - half, y + 120 + 240 * (2 - i), RIM],
-                [2 * half, 230, 50],
-            );
+            oak([-half, 120 + 240 * (2 - i), 0], [2 * half, 230, 50]);
         }
+        // Two posts carry a drum, and a ridge with a roof of boards on it.
+        for side in [-1, 1] {
+            let post = side * 760 - 70;
+            oak([post, -70, 0], [140, 140, 2080]);
+            oak([post + 20, -710, 1560], [100, 640, 110]);
+            oak([post + 20, 70, 1560], [100, 640, 110]);
+        }
+        oak([-1000, -60, 2080], [2000, 120, 160]);
+        let lean = 0.5 * 0.7_f32;
+        for sign in [-1., 1.] {
+            let (s, c) = lean.sin_cos();
+            // With y up the slope from the eaves, and z out of it.
+            let slope = plan.lattice(on, [0, (-790. * sign) as i16, 1514], [sign * s, 0., 0., c]);
+            let flat = |y: i16, wide: i16| if sign > 0. { y } else { -y - wide };
+            // Notched where they lie on the beams.
+            for x in [-820, 700] {
+                let rafter = Seat::new([x, flat(60, 950), 0], [120, 950, 90], Material::Oak);
+                plan.seats.push(rafter.on(slope));
+            }
+            for row in 0..4 {
+                let at = [-1080, flat(-40 + row * 255, 252), 90];
+                let board = Seat::new(at, [2160, 252, 28], Material::Oak);
+                plan.seats.push(board.on(slope));
+            }
+        }
+        let drum = plan.lattice(on, [0, 0, 850], about(1, FRAC_PI_2));
+        plan.turned(drum, [0, 0, -690], [210, 1380], Material::Oak, PIPE);
+        let iron = |at: V3I, size: V3I| Seat::new(at, size, Material::Iron).on(on);
+        for seat in [
+            iron([830, -18, 832], [100, 36, 36]),
+            iron([894, -18, 560], [36, 36, 272]),
+            Seat::new([930, -20, 556], [170, 40, 40], Material::Oak).on(on),
+        ] {
+            plan.seats.push(seat);
+        }
+        // On a lattice after the drum's, for the thinner of two feels for the other.
+        let chain = plan.spot(on, [-50, 0, -900], 0.);
+        let links = Seat::new([-9, -9, 0], [18, 18, 1655], Material::Iron);
+        plan.seats.push(links.on(chain));
+        let bucket = plan.spot(on, [250, 330, 50], 0.3);
+        plan.cask(bucket, [300, 330], &BUCKET);
     }
 
     /// A roof of boards against the back wall, over a paved floor.
     fn shelter(&mut self, [x, y]: [i16; 2], [long, deep]: [i16; 2]) {
-        const FLOOR: i16 = GRASS + 80;
         const LOW: i16 = FLOOR + 2150;
         const HIGH: i16 = LOW + 1350;
-        for up in [[0, FLOOR / 2], [FLOOR / 2, FLOOR]] {
-            let mut below = Vec::new();
-            for j in 0..4 {
-                let wide = deep / 4;
-                let ends = self.bond([x, x + long], [700, 1300], &below);
-                for &[from, to] in &ends {
-                    let at = [from, y + j * wide, up[0]];
-                    let size = [to - from, wide, up[1] - up[0]];
-
-                    self.put(Seat::new(at, size, STONE));
-                }
-                below = ends.iter().map(|e| e[1]).collect();
-            }
-        }
+        self.pave([x, y], [long, deep]);
         let back = LONG - WALL[1];
         let mut oak = |at: V3I, size: V3I| self.put(Seat::new(at, size, Material::Oak));
         // Posts and a beam in front, and another beam on the wall.
@@ -260,27 +284,6 @@ impl Works {
         }
         oak([x - 100, y + 90, LOW], [long + 200, 200, 220]);
         oak([x - 100, back - 160, HIGH], [long + 200, 160, 220]);
-        // A table, two benches and a stool of stone.
-        let table = [x + 700, y + 1500];
-        for i in 0..2 {
-            oak(
-                [table[0] + 150 + i * 1300, table[1] + 80, FLOOR],
-                [120, 560, 700],
-            );
-        }
-        for i in 0..3 {
-            let from = table[1] + i * 240;
-            oak([table[0], from, FLOOR + 700], [1720, 240, 60]);
-        }
-        for side in [-520, 960] {
-            for i in 0..2 {
-                oak(
-                    [table[0] + 200 + i * 1200, table[1] + side, FLOOR],
-                    [100, 280, 400],
-                );
-            }
-            oak([table[0], table[1] + side, FLOOR + 400], [1720, 280, 60]);
-        }
         // Rafters from the one beam to the other, and boards on them.
         let run = f32::from(back - 160 - y - 90);
         let rise = f32::from(HIGH - LOW);
@@ -301,31 +304,6 @@ impl Works {
         for i in 0..boards {
             oak([-150, -350 + i * 300, 150], [long + 300, 300, 40]);
         }
-        self.hearth([x + long - 1500, y + 1500, FLOOR]);
-        for (dx, dy) in [(4300, 350), (4350, 3050), (3650, 3150)] {
-            let at = [x + dx - 330, y + dy - 330, FLOOR];
-            let cask = Form::Round {
-                profile: &CASK,
-                flutes: 0,
-            };
-            self.put(Seat::new(at, [660, 660, 860], Material::Oak).form(cask));
-        }
-    }
-
-    /// Stones around a fire, with logs in it.
-    fn hearth(&mut self, [x, y, z]: V3I) {
-        for (at, size) in [
-            ([0, 0], [1000, 220]),
-            ([0, 780], [1000, 220]),
-            ([0, 220], [220, 560]),
-            ([780, 220], [220, 560]),
-        ] {
-            let at = [x + at[0], y + at[1], z];
-            self.put(Seat::new(at, [size[0], size[1], 260], STONE));
-        }
-        for i in 0..3 {
-            let at = [x + 220, y + 270 + i * 160, z];
-            self.put(Seat::new(at, [560, 120, 120], Material::Oak));
-        }
+        self.kitchen([x, y], [long, deep]);
     }
 }

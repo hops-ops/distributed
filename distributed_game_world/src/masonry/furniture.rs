@@ -13,9 +13,10 @@ use Material::{Glass, Glasswool, Iron, Oak, Pine, Tile};
 
 type V3I = [i16; 3];
 
-/// What wool is woven to: a red blanket, and linen.
+/// What wool is woven to: a red blanket, and linen. Straw is as light.
 pub const RED: u8 = 1;
 pub const LINEN: u8 = 2;
+pub const STRAW: u8 = 4;
 
 const fn round(profile: &'static [[f32; 2]]) -> Form {
     Form::Round { profile, flutes: 0 }
@@ -159,29 +160,7 @@ impl Plan {
         static WIDENS: [[f32; 2]; 2] = [[0., 0.965], [1., 1.]];
         static NARROWS: [[f32; 2]; 2] = [[0., 1.], [1., 0.965]];
         let radius = 0.5 * f32::from(wide);
-        // One of so many parts of a ring whose outer face is that far out.
-        let part = |plan: &mut Self, i, count: u8, out: f32, thick: f32, up: [i16; 2], of, on_| {
-            let half = PI / f32::from(count);
-            let turn = 2. * half * f32::from(i);
-            let frame = plan.spot(on, [0; 3], turn);
-            let inner = 1. - thick / out;
-            let least = |p: &[[f32; 2]]| p.iter().map(|p| p[1]).fold(1., f32::min);
-            let foot = (out * inner * half.cos() * least(of)).round() as i16;
-            let long = (2. * out * half.sin()).round() as i16;
-            let at = [-long / 2, foot, up[0]];
-            let size = [long, out.round() as i16 - foot, up[1] - up[0]];
-            let seat = Seat::new(at, size, on_);
-            let grid = [seat.grid[0], 1, seat.grid[2]];
-            let form = Form::Stave {
-                half,
-                inner,
-                profile: of,
-            };
-            plan.put(frame, Seat::of(at, size, grid, on_).form(form));
-        };
-        for i in 0..STAVES {
-            part(self, i, STAVES, radius, THICK, [0, tall], profile, Oak);
-        }
+        self.ring(on, STAVES, [radius, THICK], [0, tall], profile, Oak);
         let out = |z: i16| radius * Form::wide(profile, f32::from(z) / f32::from(tall));
         for z in [40, tall - 65] {
             let within = 2. * (out(z).min(out(z + 25)) - THICK) - 2.;
@@ -190,10 +169,38 @@ impl Plan {
         for z in [18, tall / 4, tall * 3 / 4 - HOOP, tall - 18 - HOOP] {
             let narrows = out(z) > out(z + HOOP);
             let of = if narrows { &NARROWS } else { &WIDENS };
-            for i in 0..4 {
-                let out = out(z).max(out(z + HOOP)) + 5.;
-                part(self, i, 4, out, 5., [z, z + HOOP], of, Iron);
-            }
+            let out = out(z).max(out(z + HOOP)) + 5.;
+            self.ring(on, 4, [out, 5.], [z, z + HOOP], of, Iron);
+        }
+    }
+
+    /// So many parts of a ring around z, whose outer face is that far out where
+    /// it is widest.
+    pub(super) fn ring(
+        &mut self,
+        on: u16,
+        count: u8,
+        [out, thick]: [f32; 2],
+        up: [i16; 2],
+        profile: &'static [[f32; 2]],
+        material: Material,
+    ) {
+        let half = PI / f32::from(count);
+        let inner = 1. - thick / out;
+        let least = profile.iter().map(|p| p[1]).fold(1., f32::min);
+        let foot = (out * inner * half.cos() * least).round() as i16;
+        let long = (2. * out * half.sin()).round() as i16;
+        let at = [-long / 2, foot, up[0]];
+        let size = [long, out.round() as i16 - foot, up[1] - up[0]];
+        let grid = Seat::new(at, size, material).grid;
+        let seat = Seat::of(at, size, [grid[0], 1, grid[2]], material).form(Form::Stave {
+            half,
+            inner,
+            profile,
+        });
+        for i in 0..count {
+            let part = self.spot(on, [0; 3], 2. * half * f32::from(i));
+            self.put(part, seat);
         }
     }
 

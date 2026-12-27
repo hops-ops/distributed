@@ -163,9 +163,24 @@ impl Works {
             for i in 0..4 {
                 let plank = [from + i * 290, from + i * 290 + 290];
                 let deep = [wall + 45, wall + 115];
-                let up = [GRASS + 60, GRASS + 2640 - 90 * i];
-                add(sign, plank, deep, up, Material::Oak);
+                let top = GRASS + 2640 - 90 * i;
+                add(sign, plank, deep, [GRASS + 60, top], Material::Oak);
+                // Heads of the nails that hold the boards on their back.
+                for z in [240, 640, 1060, 1640, 2060, 2240].map(|z| GRASS + z) {
+                    let stud = [wall + 115, wall + 135];
+                    let [u, up] = [plank[0] + 120, z].map(|v| [v, v + 50]);
+                    add(sign, u, stud, up, Material::Iron);
+                }
             }
+            // A ring to pull it shut.
+            let ring = [from + 1000, from + 1090];
+            add(
+                sign,
+                ring,
+                [wall + 115, wall + 150],
+                [GRASS + 1160, GRASS + 1300],
+                Material::Iron,
+            );
         }
     }
 

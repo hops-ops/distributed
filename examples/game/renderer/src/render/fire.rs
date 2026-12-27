@@ -335,11 +335,13 @@ impl Flames {
                     },
                 ) in hearths.bowls.iter().enumerate()
                 {
-                    // No wind blows and no rain falls on one in a room.
-                    let sample = if ruin.is_some_and(|r| r.shelters([x, z, up])) {
-                        crate::exposure::Sample::CALM
+                    // No wind blows and no rain falls on one in a room, and no day
+                    // outshines it.
+                    let (sample, seen) = if ruin.is_some_and(|r| r.shelters([x, z, up])) {
+                        (crate::exposure::Sample::CALM, 1.)
                     } else {
-                        exposure.at(&room.context, [x, z])
+                        let seen = 0.25 + 0.75 * sky.sun.night;
+                        (exposure.at(&room.context, [x, z]), seen)
                     };
                     let [wx, wz] = sample.advection;
                     let strength = sample.strength();
@@ -364,6 +366,7 @@ impl Flames {
                         at,
                         distance,
                         intensity: power
+                            * seen
                             * flicker
                             * f64::from(strength * (radius * 1.6).clamp(0.3, 1.2)),
                         wind: (wx.hypot(wz) / (14. * 0.082 * 0.45)).min(1.),

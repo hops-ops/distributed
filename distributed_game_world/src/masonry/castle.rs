@@ -10,6 +10,7 @@ use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 
 mod curtain;
 mod gate;
+mod goods;
 mod tower;
 mod yard;
 use tower::{Meets, Tower};
@@ -66,6 +67,7 @@ pub fn castle(key: u32, on: Frame) -> Plan {
         works.curtain(side);
     }
     works.yard();
+    works.goods();
     works.plan
 }
 

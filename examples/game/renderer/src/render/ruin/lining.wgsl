@@ -1,6 +1,7 @@
 // What is on and in the walls of a house, plasterboard and glass wool, and the
 // sheep's wool on its floor.
 fn lining(c:Cut,kind:i32)->Finish{
+    if kind==11 && c.paint==4 {return straw(c);}
     if kind==11 && c.paint>0 {return woven(c);}
     if kind==11 {return wool(c);}
     let q=c.own;
@@ -114,6 +115,40 @@ fn wool(c:Cut)->Finish{
     let relief=.0046*wave.x+.0020*fold.x+.0007*fluff.x+.0004*(hair.x+across.x);
     return Finish(color,relief*mix(.4,1.,fine(c,.01))+eased(c,.014),vec3(0.),1.,0.);
 }
+// A sheaf: stalks that mostly run along it and cross each other a little, with a
+// band of the same around its waist. Its ends are cut stalks, hollow and dark
+// between.
+fn straw(c:Cut)->Finish{
+    let q=c.own;
+    let slow=grains(q,.11);
+    if c.face==0 {
+        let stalk=strewn(vec3(q.x*.05,q.yz),.0085);
+        let ring=smoothstep(.0012,.0022,stalk.x)*(1.-smoothstep(.0030,.0042,stalk.x));
+        let seen=fine(c,.006);
+        var end=mix(vec3(.430,.335,.175),vec3(.045,.030,.014)+vec3(.560,.420,.200)*ring*(.6+.6*stalk.y),seen);
+        end*=.70+.55*slow.x;
+        return Finish(end,.006*ring*seen,vec3(0.),.9,0.);
+    }
+    // Handfuls that lie over each other, then the stalks in them.
+    let bent=.10*(slow.yz-.5);
+    let lean=vec3(q.x,q.yz+bent*c.q.x);
+    let hand=grains(lean*vec3(.045,1.,1.),.012);
+    let gap=smoothstep(.40,.20,hand.x);
+    let one=detail(c,lean*vec3(.028,1.,1.),.0042);
+    let two=detail(c,vec3(q.x*.040,q.yz+(vec2(-.12,.10)-bent.yx)*c.q.x),.0060);
+    let over=smoothstep(.58,.70,two.x);
+    let high=mix(smoothstep(.30,.66,one.x),1.,over);
+    var color=mix(vec3(.560,.430,.205),vec3(.800,.680,.420),clamp(.55*hand.y+.55*mix(one.y,two.y,over),0.,1.));
+    color*=mix(1.,.38+.62*high,fine(c,.0042));
+    // Some went grey, and it is dark deep between them.
+    color=mix(color,color.ggg*vec3(1.02,1.,.88),.40*slow.y);
+    color*=(.76+.40*slow.x)*(1.-.48*gap);
+    let band=1.-smoothstep(.014,.020,abs(c.q.x));
+    let twist=.5+.5*sin(420.*(atan2(c.q.z,c.q.y)*.14+1.4*c.q.x));
+    color=mix(color,vec3(.440,.310,.130)*(.45+.65*twist),band);
+    let relief=.009*smoothstep(.15,.75,hand.x)*fine(c,.012)+(.0045*high+.0030*over)*fine(c,.006);
+    return Finish(color,mix(relief,.018+.004*twist*fine(c,.012),band),vec3(0.),.88,0.);
+}
 // A flat rug: each thread goes over one and under the next, and the rows are
 // beaten close together. A curtain of the same hangs in round folds, no two alike,
 // and over a cushion it is full in the middle and drawn in at its seams.
@@ -121,7 +156,10 @@ fn woven(c:Cut)->Finish{
     let q=c.own;
     let hangs=smoothstep(.7,.9,abs(c.rise.x));
     let sway=grains(vec3(q.x*.5,c.tone*31.,2.),.35)-.5;
-    let fold=clamp(c.on.y/c.half.y+.7*sway.x,-1.,1.);
+    // A wide one hangs in several folds, which open towards its foot.
+    let folds=max(round(c.half.y/.055),1.);
+    let across=c.on.y/c.half.y+.7*sway.x/folds;
+    let fold=clamp(2.*fract(.5*folds*(across+1.))-1.,-1.,1.);
     let swell=sqrt(max(1.-fold*fold,.03));
     let to=pow(min(abs(c.on)/c.half,vec2(1.)),vec2(4.));
     let full=(1.-to.x)*(1.-to.y);
