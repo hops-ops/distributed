@@ -229,7 +229,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var relief=look.relief;
     rough=look.rough;
     metal=look.metal;
-    let smoke=max(-s.color.b-1.,0.)*(1.-fresh);
+    let smoke=max(-s.color.b-1.,0.)*step(-2.5,s.color.b)*(1.-fresh);
     if smoke>0. {
         let black=smoothstep(.10,.80,smoke+.30*(stone_noise(built,7.)-.5)+.25*(stone_noise(built,45.)-.5));
         color=mix(color,vec3(.017,.015,.013)*(.6+.8*grit),.92*black);
@@ -297,7 +297,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let left=roofed*(1.-indoors(s.position));
     result.emissive-=.80*left*sky;
     // A lamp under each ceiling, where somebody is home.
-    if s.color.b<-1.5 {
+    if s.color.b<-2.5 {
         // Each corner of a floor has a light of its own.
         let own=grains(vec3(s.position.xz,floor(s.color.g/3.12)*7.),3.4);
         let burns=mix(vec3(1.05,.70,.40),vec3(.98,.88,.72),smoothstep(.3,.7,own.y))*(.35+1.5*smoothstep(.25,.75,own.x));

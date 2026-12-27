@@ -148,12 +148,12 @@ impl Works {
         self.lit >> (height / city::STOREY) as u32 & 1 == 1
     }
 
-    /// What the shader calls a room that a place is in: -1, or -2 where it is lit
-    /// in the evening.
+    /// What the shader calls a room that a place is in: -1, or -3 where it is lit
+    /// in the evening. Between -1 and -2 there is soot (`Skin::blacken`).
     fn room(&self, [x, y, z]: Point) -> Option<f32> {
         let [x0, z0, x1, z1, top] = self.hall;
         let inside = (x0..x1).contains(&x) && (z0..z1).contains(&z) && (0. ..top).contains(&y);
-        inside.then(|| if self.is_lit(y) { -2. } else { -1. })
+        inside.then(|| if self.is_lit(y) { -3. } else { -1. })
     }
 
     /// A flame behind glass or paper, and the air that it lights this far around.
