@@ -18,6 +18,8 @@ const STRAY: f32 = 0.26;
 /// Flat strips that stand for a quarter of a circle, and for one flute.
 const SIDES: u8 = 16;
 const HOLLOW: u8 = 4;
+/// Half of the angle that a flat strip of a stone of a ring spans at most.
+const BEND: f32 = 0.055;
 /// Two parts of a profile that meet more steeply than this (radians) have an
 /// edge between them.
 const EDGE: f32 = 0.45;
@@ -100,6 +102,14 @@ impl Run {
                     line.windows(2).map(run).collect()
                 })
             }
+            // Its beds are bent, and what is between them is not.
+            Form::Arc { half, .. } => {
+                let bed = Self {
+                    strips: (half / BEND).ceil().max(1.) as u8,
+                    ..Self::PLAIN
+                };
+                [vec![Self::PLAIN], vec![bed]]
+            }
             _ => [0, 1].map(|_| vec![Self::PLAIN]),
         }
     }
@@ -173,6 +183,12 @@ impl<'a> Dress<'a> {
         let size = self.seat.size.map(|v| 0.5e-3 * f32::from(v));
         let half = |k: usize| match self.seat.form {
             Form::Round { .. } if k < 2 => FAR,
+            // The edges of its beds are bent.
+            Form::Arc { .. } if k == 2 => FAR,
+            Form::Arc { inner, .. } if k == 0 => {
+                let up = voxels[2] / f32::from(self.seat.grid[2]);
+                size[0] * (inner + (1. - inner) * up)
+            }
             Form::Wedge(foot) if k == 0 => {
                 let up = voxels[2] / f32::from(self.seat.grid[2]);
                 size[0] * (foot + (1. - foot) * up)
@@ -374,6 +390,23 @@ impl Dress<'_> {
         let corners = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
         (inside, corners.map(|[i, j]| (on(i, j), 0.)))
     }
+
+    /// The lower or upper side of a whole piece, in parts that are flat.
+    fn flats(&self, side: [Corner; 4]) -> Vec<[Corner; 4]> {
+        let Form::Arc { .. } = self.seat.form else {
+            return vec![side];
+        };
+        let wide = f32::from(self.seat.grid[0]);
+        let lines: Vec<_> = self.runs[1][0].lines().map(|t| t * wide).collect();
+        let part = |x: &[f32]| {
+            let mut part = side;
+            for (corner, x) in part.iter_mut().zip([x[0], x[1], x[1], x[0]]) {
+                corner.0[0] = x;
+            }
+            part
+        };
+        lines.windows(2).map(part).collect()
+    }
 }
 
 /// Of a face: where it is in voxels, and how fresh a break is there.
@@ -423,9 +456,14 @@ impl Skin {
             let (first, from) = (self.positions.len() / 3, self.indices.len());
             for &(axis, side) in shown.iter().filter(|s| s.0 == 2) {
                 let (inside, corners) = dress.whole(plan, piece, axis, side);
-                self.facet(&dress, corners, side, |skin, at, fresh| {
-                    dress.corner(skin, inside, Some(axis), (at, dress.point(at)), fresh)
-                });
+                let mut shared = HashMap::new();
+                for corners in dress.flats(corners) {
+                    self.facet(&dress, corners, side, |skin, at, fresh| {
+                        *shared.entry(at.map(f32::to_bits)).or_insert_with(|| {
+                            dress.corner(skin, inside, Some(axis), (at, dress.point(at)), fresh)
+                        })
+                    });
+                }
             }
             self.smooth(first, from);
         } else {
@@ -553,8 +591,7 @@ impl Skin {
                 }
                 let stray = 2. * unit(cell_key(corner, 11 + k as u32) ^ key) - 1.;
                 let long = seat.material.is_wood() && k == dress.order[0];
-                at + PULL * sum[k] / f32::max(count, 1.)
-                    + stray * if long { 0.46 } else { STRAY }
+                at + PULL * sum[k] / f32::max(count, 1.) + stray * if long { 0.46 } else { STRAY }
             });
             (at, if new > 0 { 0.4 } else { 0. })
         };

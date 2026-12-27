@@ -14,6 +14,16 @@ pub enum Form {
     /// A block with so many bars up each of its four sides and sharp grooves
     /// between them, like a triglyph.
     Bars(u8),
+    /// A stone of a ring, like those of a round tower or of an arch: x goes
+    /// around it, y along its axis and z out from there.
+    Arc {
+        /// Half of the angle that it spans.
+        half: f32,
+        /// The radius within, as a part of the one without.
+        inner: f32,
+        /// By which part of itself the radius without is less where y ends.
+        lean: f32,
+    },
     /// Round about z, like a drum of a column, a capital or a chimney pot.
     Round {
         /// Its radius at some heights, from 0 to 1 both, the lowest first.
@@ -62,6 +72,16 @@ impl Form {
             Self::Block | Self::Bars(_) => [x, y, z],
             Self::Wedge(foot) => [0.5 + (x - 0.5) * (foot + (1. - foot) * z), y, z],
             Self::Slope(ends) => [x, y, z * Self::high(ends, x)],
+            Self::Arc { half, inner, lean } => {
+                let r = inner + (1. - lean * y - inner) * z;
+                let (s, c) = ((2. * x - 1.) * half).sin_cos();
+                let foot = inner * half.cos();
+                [
+                    0.5 + 0.5 * r * s / half.sin(),
+                    y,
+                    (r * c - foot) / (1. - foot),
+                ]
+            }
             Self::Round { profile, .. } => {
                 // The square becomes a disc, its rim the circle.
                 let r = 0.5 * Self::wide(profile, z);
@@ -81,6 +101,16 @@ impl Form {
             Self::Block | Self::Bars(_) => [x, y, z],
             Self::Wedge(foot) => [0.5 + (x - 0.5) / (foot + (1. - foot) * z).max(1e-3), y, z],
             Self::Slope(ends) => [x, y, z / Self::high(ends, x).max(1e-3)],
+            Self::Arc { half, inner, lean } => {
+                let foot = inner * half.cos();
+                let (a, b) = ((2. * x - 1.) * half.sin(), foot + (1. - foot) * z);
+                let deep = 1. - lean * y - inner;
+                [
+                    0.5 + 0.5 * a.atan2(b) / half,
+                    y,
+                    (a.hypot(b) - inner) / deep.max(1e-3),
+                ]
+            }
             Self::Round { profile, .. } => {
                 let r = 0.5 * Self::wide(profile, z).max(1e-3);
                 let (x, y) = ((x - 0.5) / r, (y - 0.5) / r);
@@ -105,6 +135,10 @@ impl Form {
             Self::Block | Self::Bars(_) => 1.,
             Self::Wedge(foot) => 0.5 * (1. + foot),
             Self::Slope(ends) => Self::high(ends, 0.5),
+            Self::Arc { half, inner, lean } => {
+                let out = 1. - lean + lean * lean / 3.;
+                half * (out - inner * inner) / (2. * half.sin() * (1. - inner * half.cos()))
+            }
             Self::Round { profile, flutes } => {
                 let round = |i: i32| Self::wide(profile, (i as f32 + 0.5) / 16.).powi(2);
                 let hollow = if flutes > 0 {
