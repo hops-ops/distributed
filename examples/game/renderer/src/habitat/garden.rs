@@ -329,11 +329,8 @@ fn inspection_sample(
     mesh.append(botany::get_plant_data(&root, Detail::Macro));
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "surveyed crop plots and current inspection/woodland state"
-)]
 /// Box along some lines beside a house, as high as fire left it.
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn append_hedges(
     mesh: &mut Cover,
     lines: impl Iterator<Item = [[f32; 2]; 2]>,
@@ -358,6 +355,10 @@ pub(crate) fn append_hedges(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "surveyed crop plots and current inspection/woodland state"
+)]
 pub(crate) fn append_garden(
     mesh: &mut Cover,
     site: &GardenSite,
