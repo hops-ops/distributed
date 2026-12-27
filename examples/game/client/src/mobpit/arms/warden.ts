@@ -1,5 +1,4 @@
-// The Warden, Fathom Yard's practice opponent (ARMS-REQ-011), as a machine with
-// no scene: no Babylon, no DOM. He is given the yard's cover points, a sight
+// The Warden uses the yard's cover points, a sight
 // test (sight.ts `clear`, so smoke that blocks it blocks him), the player's
 // state, a seed and a time step. He answers with where he stands and faces,
 // how he holds his weapon, what he is doing, the calls he makes and the rounds
@@ -35,7 +34,7 @@ export type Player = {
 	stance: Stance;
 	height: number;
 	facing: number;
-	/** Leaning out of cover (ARMS-REQ-017), -1 full left to 1 full right: he sees and strikes only what it shows. */
+	/** Leaning out of cover, -1 full left to 1 full right: he sees and strikes only what it shows. */
 	lean?: number;
 	health: number;
 	reloading: boolean;
@@ -48,7 +47,7 @@ export type Tier = {
 	rank: string;
 	/** Seconds of unbroken sight before he notices you: he calls and shoulders. */
 	react: number;
-	/** Seconds the weapon is up before the first round of a sighting (ARMS-REQ-011: at least 0.3). */
+	/** Seconds the weapon is up before the first round of a sighting (at least 0.3). */
 	tell: number;
 	/** Scales his aim error. */
 	error: number;
@@ -150,7 +149,7 @@ export function judge(round: Pick<Round, 'from' | 'dir'>, wall: number, p: Playe
 }
 /** What a round of his meets first along a chord: a solid `t` metres on, and if it may pass it, where it leaves and what that costs. */
 export type Wall = (from: V, dir: V, length: number) => { t: number; exit?: number; cost?: number } | undefined;
-/** One of his rounds flown (ARMS-REQ-016): its path, and if it struck the player, where, how far it had flown, when and with what share left. */
+/** One of his rounds flown: its path, and if it struck the player, where, how far it had flown, when and with what share left. */
 export type Flown = { path: V3[]; times: number[]; strike?: Strike; flown: number; time: number; share: number; wall: number };
 
 /**
@@ -380,7 +379,7 @@ export class Warden {
 
 	/** What one of his rounds does to the player where it struck: a first burst never deals more than FIRST_BURST in all. */
 	wound(round: Round, part: Part, distance: number, share = 1) {
-		// `share`: what a round that passed something (a crate) has left to wound with (ARMS-REQ-016).
+		// `share`: what a round that passed something (a crate) has left to wound with.
 		let damage = damageAt(carbine, distance, partClass(part)) * this.tier.harm * share;
 		if (round.cap) {
 			damage = Math.min(damage, Math.max(0, round.cap.left));

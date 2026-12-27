@@ -1,8 +1,5 @@
-// The weapon in the hands (ARMS-REQ-021): the inspect and readying motions,
-// and the share of the world's light it takes. Timing and blends only, in plain arithmetic: no Babylon or DOM import, so
-// node:test can load it (viewmodel.test.mjs).
-// Positions are metres in view space (right, up, forward); angles are degrees
-// (yaw right, pitch muzzle up, roll right), as in viewmodel.ts.
+// Timings for the inspect and ready animations and the cover probe.
+// View coordinates are metres right, up and forward. Angles are degrees.
 
 export type Pose = { dp: [number, number, number]; dr: [number, number, number] };
 /** A motion the hands play with a drawn weapon: turning it over to look at it, or readying it at a match's first draw. */
@@ -71,7 +68,7 @@ export function ease(now: number, target: number, dt: number, rate: number) {
 }
 
 /**
- * The weapon's share of the world's light (ARMS-REQ-021): 1 in the open, `SHADE.roof` with solid
+ * The weapon's share of the world's light: 1 in the open, `SHADE.roof` with solid
  * overhead. It eases at `SHADE.rate` so stepping under a roof does not switch it. The sky is asked
  * every `SHADE.every` seconds along `SHADE.up` metres straight up, not each frame.
  */
@@ -96,7 +93,7 @@ export function skyShare(shade: number) {
 }
 
 /**
- * Close to a wall the weapon is pulled back (ARMS-REQ-021): fully at `full` metres or nearer, none past
+ * Close to a wall the weapon is pulled back: fully at `full` metres or nearer, none past
  * `reach`, smoothly between. Cosmetic: the round still leaves along the aim.
  */
 export const WALL = { reach: 0.6, full: 0.3, rate: 7 } as const;

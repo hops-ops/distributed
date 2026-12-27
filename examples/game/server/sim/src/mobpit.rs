@@ -190,11 +190,21 @@ impl PitInput {
 
     /// The movement part (the Arena's step).
     pub fn movement(self) -> MoveInput {
-        let pace = self.firearm().map_or(1., |command| command.pace());
+        let Some(command) = self.firearm() else {
+            return MoveInput {
+                mx: self.mx,
+                my: self.my,
+                buttons: (self.buttons & Self::DASH) as u8,
+            };
+        };
+        // Normalize before applying stance speed. Otherwise a full stick on
+        // both axes cancels much of the crouch or sighted movement penalty.
+        let (x, y) = (f32::from(self.mx), f32::from(self.my));
+        let pace = command.pace() * (127. / x.hypot(y).max(127.));
         MoveInput {
-            mx: (f32::from(self.mx) * pace).round() as i8,
-            my: (f32::from(self.my) * pace).round() as i8,
-            buttons: (self.buttons & Self::DASH) as u8,
+            mx: (x * pace).round() as i8,
+            my: (y * pace).round() as i8,
+            buttons: 0,
         }
     }
 

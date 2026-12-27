@@ -114,6 +114,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_diagonal_stick_and_the_unarmed_dash_cannot_cancel_a_stance_penalty() {
+        for stance in [CROUCH, PRONE, SPRINT] {
+            let base = PitInput {
+                mx: 127,
+                buttons: PitInput::AIM | PitInput::DASH | (4 * PitInput::SEED_ONE),
+                shot: (u16::from(stance) << 10) | (3 << 12),
+                ..PitInput::default()
+            };
+            let a = base.movement();
+            let b = PitInput { my: -127, ..base }.movement();
+            assert_eq!(b.buttons, 0);
+            assert!((f32::from(a.mx) - f32::from(b.mx).hypot(f32::from(b.my))).abs() < 1.);
+        }
+    }
+
+    #[test]
     fn sliding_keeps_sprint_momentum_and_a_low_eye_without_a_lean() {
         let input = PitInput {
             mx: 127,

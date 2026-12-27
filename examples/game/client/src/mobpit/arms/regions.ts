@@ -1,4 +1,4 @@
-// Where a body can be struck: the capsules of server/sim/src/arms_regions.rs,
+// Where a body can be struck: the capsules of server/sim/src/mobpit/arms/regions.rs,
 // from the same table (regions.json), for the bodies this client judges itself
 // (the Warden and the traveller he fires at) and for what the player's own
 // rounds are drawn to meet. client/tests/regions-cases.json holds rays both
@@ -34,13 +34,13 @@ export type Capsule = { a: V; b: V; radius: number };
 /** A posed body: eight capsules about the soles, their horizontal reach and the highest point. */
 export type Shape = { capsules: Capsule[]; reach: number; top: number };
 /**
- * How a body stands. `lean` (ARMS-REQ-017): -1 full left to 1 full right of the facing, 0 or left out upright.
+ * How a body stands. `lean`: -1 full left to 1 full right of the facing, 0 or left out upright.
  * Later poses (a slide) add optional fields; leaving them out keeps this shape.
  */
 export type Pose = { stance: Stance; height: number; facing: number; lean?: number };
 export type Strike = { t: number; capsule: number; part: Part; along: number };
 
-/** How far a full lean carries the eye, metres: the straight line from where the head stood upright to where it leans. As `arms_regions::LEAN_REACH`. */
+/** How far a full lean carries the eye, metres: the straight line from where the head stood upright to where it leans. As `regions::LEAN_REACH`. */
 export const LEAN_REACH = 0.45;
 /** The capsules a lean carries: the head, the torso and both arms. The legs stay. */
 const UPPER = 4;
@@ -152,7 +152,7 @@ export function meetShape(shape: Shape, feet: V, from: V, dir: V, reach: number)
 	return best;
 }
 
-/** The angle between two vectors, exact for small angles (no `acos` near 1). As `arms_regions::angle`. */
+/** The angle between two vectors, exact for small angles (no `acos` near 1). As `regions::angle`. */
 export function angleBetween(a: V, b: V): number {
 	const x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0];
 	return Math.atan2(Math.hypot(x, y, z), dot(a, b));
@@ -216,7 +216,7 @@ export function nearScene(o: P, d: P, feet: P, pose: { stance: Stance; facing?: 
 /**
  * A ray in scene space (x east, y up, z north) against a posed body standing on `feet`, short of `limit`
  * in the ray's own units. A facing left out turns the body to the ray's origin, as the room turns a walker.
- * A lean (ARMS-REQ-017) leans it as the room does.
+ * A lean leans it as the room does.
  */
 export function strikeScene(o: P, d: P, feet: P, pose: { stance: Stance; facing?: number; lean?: number }, height: number, limit: number): Strike | undefined {
 	const n = Math.hypot(d.x, d.y, d.z);

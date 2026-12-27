@@ -1,11 +1,5 @@
-// Every firearm option and its default (ARMS-REQ-013). One store, kept on this
-// device under one storage key, read by everything that applies an option:
-// the mouse, the thumbstick, the camera, the weapon in the hands and the
-// reticle. No other module holds a default of its own. Plain data with no
-// Babylon or DOM import at load, so node:test can load it: storage and the
-// system's reduced-motion query are passed in, or found on first use.
-// Stored values are untrusted: each is checked against its field and clamped
-// on read, and anything unusable falls back to the default.
+// One versioned preference store supplies the camera, controller, sights
+// and feedback. Validate and clamp each stored value before use.
 
 export const STORAGE_KEY = 'mobpit.arms.settings.v1';
 /** The record's version. A record of any other version is ignored. */
@@ -14,14 +8,14 @@ export const VERSION = 1;
 export type Hold = 'hold' | 'toggle';
 /** Thumbstick response. `standard` is the curve the game drew before this store; `linear` follows the stick; `dynamic` is finer near the centre. */
 export type Curve = 'linear' | 'standard' | 'dynamic';
-/** Camera motion of ARMS-REQ-007: none, bounded and small, or all of it. */
+/** Camera motion: none, bounded and small, or all of it. */
 export type ViewMotion = 'off' | 'reduced' | 'full';
 export type ReticleShape = 'cross' | 'dot' | 'both';
 export type ReticleColour = 'white' | 'yellow' | 'cyan' | 'violet' | 'orange';
 
 /** Every option. Keys are the names consumers read; there are no others. */
 export type ArmsOptions = {
-	// Mouse (ARMS-REQ-005).
+	// Mouse.
 	/** Multiplies the view's turn per mouse count at the hip. 1 is the game's own rate. */
 	sensitivity: number;
 	/** Further multiplier on the mouse behind the sights, on top of the zoom's own scaling. */
@@ -29,11 +23,11 @@ export type ArmsOptions = {
 	invertY: boolean;
 	/** Horizontal field of view at the hip, degrees. */
 	fov: number;
-	// Keyboard and controller alike (ARMS-REQ-005, ARMS-REQ-022).
+	// Keyboard and controller alike.
 	aim: Hold;
 	crouch: Hold;
 	sprint: Hold;
-	// Thumbstick (ARMS-REQ-006).
+	// Thumbstick.
 	/** Inner dead zone as a fraction of full deflection. */
 	deadZone: number;
 	curve: Curve;
@@ -50,13 +44,13 @@ export type ArmsOptions = {
 	/** Turn toward a visible body as the sights come up. */
 	nudge: boolean;
 	rumble: boolean;
-	// View (ARMS-REQ-007, ARMS-REQ-019, ARMS-REQ-021).
+	// View.
 	viewMotion: ViewMotion;
 	reduceFlashes: boolean;
 	depthOfField: boolean;
 	/** A scope draws the magnified world in its optic; off, the flat overlay. */
 	renderedOptic: boolean;
-	// Reticle (ARMS-REQ-013).
+	// Reticle.
 	reticleShape: ReticleShape;
 	/** Length of each arm of the cross, CSS pixels. */
 	reticleSize: number;
@@ -111,7 +105,7 @@ export const KEYS = Object.keys(FIELDS) as OptionKey[];
 
 /**
  * Reticle colours. Chosen to stay apart from one another under protanopia,
- * deuteranopia and tritanopia: `arms-settings.test.mjs` simulates each and
+ * deuteranopia and tritanopia: `mobpit-arms-settings.test.mjs` simulates each and
  * checks every pair. The reticle's dark outline keeps any of them visible on
  * a bright ground.
  */

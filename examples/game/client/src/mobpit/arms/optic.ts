@@ -1,6 +1,5 @@
-// The rendered optic (ARMS-REQ-021): what a scope's lens shows and where it
-// sits, in plain arithmetic with no Babylon or DOM import, so node:test can
-// load it (viewmodel.test.mjs). optic-view.ts draws it.
+// Projection and eye relief for the rendered scope. The second scene
+// pass and the glass surface live in renderer/src/render/firearms.rs.
 //
 // A weapon with an optic carries it as data (loadouts.ts `Gun.optic`): the
 // eyepiece's centre and radius on the model, and how much the view around

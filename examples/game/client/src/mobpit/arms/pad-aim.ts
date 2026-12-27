@@ -1,12 +1,6 @@
-// A thumbstick behind a firearm (ARMS-REQ-006): the player's dead zone, response
-// curve, rates, sights multiplier, invert and turn ramp, and the three bounded
-// assists. Slowdown and following live here and in field-arms.ts; the third,
-// drawing a round onto a body, is the room's (server/rooms/src/zone/arms.rs
-// `DRAW`). The bounds here are hard limits, asserted in client/tests/arms-pad.test.mjs:
-// following adds at most `FOLLOW` of a body's angular motion, and the nudge turns
-// at most `NUDGE.most` toward a body inside `NUDGE.reach`. Assist is for a
-// thumbstick alone: zero with a centred stick and for a mouse. Plain arithmetic,
-// no Babylon or DOM import, so node:test can load it.
+// Gamepad response, slowdown, following and the bounded initial nudge.
+// The client applies these before sending the aim direction to the room.
+// A centred stick and mouse input get no tracking correction.
 import type { ArmsOptions, Curve } from './arms-settings.ts';
 import { nearScene, type Stance } from './regions.ts';
 import { clear } from './sight.ts';
@@ -177,7 +171,7 @@ export type Seen = { key: string; miss: number; distance: number; point: P; ches
  * The body nearest the reticle that the eye can see, within assist's reach: its angle off the view's line measured
  * to its capsules (0 on it), its distance and its chest. Only the three nearest are swept for sight, by sight.ts
  * `clear` (the world, then smoke and every other standing blocker): a body behind smoke is not seen, and assist,
- * following and the nudge give it nothing (ARMS-REQ-015).
+ * following and the nudge give it nothing.
  */
 export function seenFor(eye: P, forward: P, range: number, targets: Iterable<Sought>, sight: (a: P, b: P) => boolean = clear): Seen | undefined {
 	const reach = Math.max(FOLLOW_REACH, NUDGE.reach);

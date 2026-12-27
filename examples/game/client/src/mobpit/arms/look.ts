@@ -1,8 +1,5 @@
-// How the mouse turns the view behind a firearm (ARMS-REQ-005): counts to
-// radians, the field of view the player chose, and hold or toggle for aim,
-// crouch and sprint. Plain arithmetic with no Babylon or DOM import at load,
-// so node:test can load it. Every option is read from ArmsSettings; nothing
-// here holds a default.
+// Mouse counts to radians and hold/toggle controls. Defaults live in
+// arms-settings.ts so the options screen and the input sampler agree.
 import type { Hold } from './arms-settings.ts';
 
 /** Radians of turn per mouse count at sensitivity 1 from the hip: the rate the world has always used. */

@@ -1,10 +1,10 @@
-// Smoke as this client places it (ARMS-REQ-015). The room owns every cloud:
+// Smoke as this client places it. The room owns every cloud:
 // it says when a canister burst and where (PitEvent::Smoke, start), and when
 // the cloud is gone (end), on the same tick to every client; a traveller who
 // arrives while one hangs is told it with its age. The shape is the room's
-// own (server/sim/src/smoke.rs), from the cloud's row of grenades.json, and
+// own (server/sim/src/mobpit/arms/smoke.rs), from the cloud's row of grenades.json, and
 // client/tests/smoke-cases.json holds the room's answers this module must
-// give (smoke.test.mjs). No Babylon or DOM, so node:test can load it.
+// give (mobpit-smoke.test.mjs).
 //
 // A sphere centred `lift` above the burst. The drawn radius grows from nothing,
 // easing out, to 2.5 m in 1.5 s, holds 12 s and is gone at once. The sphere

@@ -23,20 +23,20 @@ export type Intent = {
 	prone?: boolean;
 	/** The hold-breath control is held (Shift or the left stick click behind a scope). */
 	breath?: boolean;
-	/** Inspect was pressed this frame (ARMS-REQ-021). */
+	/** Inspect was pressed this frame. */
 	inspect?: boolean;
-	/** Suppression now, 0 to 1 (ARMS-REQ-023, suppression.ts): a scope sways more under it. Nothing else reads it, so outside a scope it moves nothing. */
+	/** Suppression now, 0 to 1 (suppression.ts): a scope sways more under it. Nothing else reads it, so outside a scope it moves nothing. */
 	suppressed?: number;
 	/** Hands are busy: swimming, climbing, a menu or a grapple. */
 	blocked: boolean;
-	/** The weapon is mounted on cover (ARMS-REQ-022): recoil climbs `MOUNT.kick` as far and the scope sways `MOUNT.sway` as much. */
+	/** The weapon is mounted on cover: recoil climbs `MOUNT.kick` as far and the scope sways `MOUNT.sway` as much. */
 	mounted?: boolean;
-	/** The feet came down from a jump or a fall this frame (ARMS-REQ-022): the cone widens for `MOVES.landing`. */
+	/** The feet came down from a jump or a fall this frame: the cone widens for `MOVES.landing`. */
 	landed?: boolean;
-	/** Sliding (ARMS-REQ-022): fired at the hip only, the cone as wide as in the air. */
+	/** Sliding: fired at the hip only, the cone as wide as in the air. */
 	sliding?: boolean;
 	/**
-	 * Standing at Fathom Range's recoil wall, outside any match (ARMS-REQ-025): a single round leaves along the
+	 * Standing at Fathom Range's recoil wall, outside any match: a single round leaves along the
 	 * sights (no cone, no bloom; a shotgun keeps its pellets' spread), carrying the kick the view has not yet taken, and the kick is the weapon's own pattern without its random part, so two bursts of one
 	 * weapon held alike leave the same marks. Nothing else sets it; a match is never fired this way.
 	 */
@@ -44,15 +44,15 @@ export type Intent = {
 };
 
 /**
- * Mounted on cover (ARMS-REQ-022): the share of the climb and of the sway that is left. The spec halves the climb;
+ * Mounted on cover: the share of the climb and of the sway that is left. The spec halves the climb;
  * "most sway removed" is taken as 85% of it.
  */
 export const MOUNT = { kick: 0.5, sway: 0.15 } as const;
-/** Landing (ARMS-REQ-022): the air's spread added at the touchdown, eased to nothing over `MOVES.landing`. */
+/** Landing: the air's spread added at the touchdown, eased to nothing over `MOVES.landing`. */
 export const LANDING = { spread: 1 } as const;
 
 /**
- * Scope sway (ARMS-REQ-010): how far the scoped rifle's line wanders, in
+ * Scope sway: how far the scoped rifle's line wanders, in
  * degrees, by stance, while the eye is through the scope. Moving scales the
  * stance's own sway up to `moving` at walking pace. A held breath steadies it
  * to `breath` of itself for at most `hold` seconds; the lungs then refill over
@@ -138,7 +138,7 @@ export class Gunplay {
 	/** 0 holstered, 1 ready. While a change of weapon lowers the old one, how far it is still up. */
 	raise = 1;
 	/**
-	 * A change of weapon (ARMS-REQ-021): the weapon in hand goes down for the put-away time of the one
+	 * A change of weapon: the weapon in hand goes down for the put-away time of the one
 	 * the room last knew in hand, `left` of `length` seconds, from `from` of the way up; then `to` rises
 	 * for its draw. Nothing fires, aims or reloads meanwhile.
 	 */
@@ -169,12 +169,12 @@ export class Gunplay {
 	#emptyAt = -9;
 	#pending = { up: 0, side: 0 };
 	#climbed = { up: 0, side: 0 };
-	/** When the feet last came down from a jump or a fall (ARMS-REQ-022). */
+	/** When the feet last came down from a jump or a fall. */
 	#landedAt = -9;
 	#rng = scatter(1);
 
 	/**
-	 * The parts fitted to each firearm (ARMS-REQ-018, attachments.ts), as the room last said it keeps them: its
+	 * The parts fitted to each firearm (attachments.ts), as the room last said it keeps them: its
 	 * parts bytes. Empty outside the yard's room and before the room answers, and every weapon is its own.
 	 */
 	parts: Partial<Record<GunId, number>> = {};
@@ -283,7 +283,7 @@ export class Gunplay {
 		const s = g.spread, aimed = this.ads * this.ads * (3 - 2 * this.ads);
 		const base = s.hip + (s.ads - s.hip) * aimed;
 		const moving = s.move * clamp(intent.speed, 0, 1.6) * (1 - 0.72 * aimed);
-		// A landing costs accuracy for a quarter of a second (ARMS-REQ-022): the air's spread, easing out. A slide is as wide as the air.
+		// A landing costs accuracy for a quarter of a second: the air's spread, easing out. A slide is as wide as the air.
 		const landing = 1 - clamp((this.time - this.#landedAt) / MOVES.landing);
 		const air = intent.airborne || intent.sliding ? s.air * (1 - 0.45 * aimed) : landing > 0 ? s.air * LANDING.spread * landing * (1 - 0.45 * aimed) : 0;
 		const stance = intent.low && !intent.airborne ? s.crouch : 1;
@@ -341,7 +341,7 @@ export class Gunplay {
 		}
 		const breath = b.holding ? SWAY.breath : 1 + SWAY.winded * (1 - b.lungs / SWAY.hold);
 		const aimed = g?.scope ? this.ads * this.ads * (3 - 2 * this.ads) : 0;
-		// Under fire a scope sways more (ARMS-REQ-023): a factor on the sway, so at the hip and on an open sight, where there is none, it adds none.
+		// Under fire a scope sways more: a factor on the sway, so at the hip and on an open sight, where there is none, it adds none.
 		const target = Gunplay.swayFor(intent) * breath * aimed * (1 + SUPPRESSION.sway * clamp(intent.suppressed ?? 0)) * (intent.mounted ? MOUNT.sway : 1);
 		const a = (this.sway.amplitude += (target - this.sway.amplitude) * (1 - Math.exp(-dt * SWAY.settle)));
 		Object.assign(this.sway, swayAt(this.time, a));

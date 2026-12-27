@@ -1,12 +1,5 @@
-// What each firearm control is bound to, on the keyboard and mouse and on a
-// pad: the one table the HUD's key row, the Firearms panel's key line and the
-// walkthrough (ARMS-REQ-025) all read, so none of them can name a control the
-// others do not. The handlers are in `field-arms.ts` (`key`, `button`, `pad`)
-// and `controls.ts` (look and move); `client/tests/walkthrough.test.mjs`
-// holds this table to them by their source.
-//
-// Pad labels are written as an Xbox pad names its buttons; `padLabel`
-// (pad-labels.ts) turns them into a PlayStation pad's where that is the pad in use.
+// The HUD, workbench and walkthrough share this key table.
+// Translate standard gamepad names for PlayStation layouts below.
 
 const sony: Record<string, string> = {
 	A: '✕', B: '○', X: '□', Y: '△', LB: 'L1', RB: 'R1', LT: 'L2', RT: 'R2',
@@ -47,7 +40,7 @@ export const BINDINGS: readonly Binding[] = [
 	{ action: 'crouch', name: 'Crouch · hold prone', keys: { label: 'C', codes: ['KeyC'] }, pad: { label: 'B', buttons: ['b'] } },
 	{ action: 'holster', name: 'Holster', keys: { label: 'H', codes: ['KeyH'] }, pad: { label: '↑', buttons: ['up'] } },
 	{ action: 'throw', name: 'Grenade', keys: { label: 'B hold', codes: ['KeyB'] }, pad: { label: 'LB hold', buttons: ['lb'] }, grenades: true },
-	// The kit's own grenade and its smoke, if it carries any: the other grenade kind is chosen in the loadout (ARMS-REQ-018).
+	// The kit's own grenade and its smoke, if it carries any: the other grenade kind is chosen in the loadout.
 	{ action: 'kind', name: 'Grenade ⇄ smoke', keys: { label: 'K', codes: ['KeyK'] }, pad: { label: 'LB tap', buttons: ['lb'] }, grenades: true }
 ];
 

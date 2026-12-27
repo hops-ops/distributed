@@ -10,13 +10,13 @@ pub const LASER: u8 = 8;
 /// milliseconds between rounds, pellets, damage near and far, falloff start
 /// and end (m), range (m), head and limb percent, milliseconds before a
 /// reload seats its rounds, reflections, heat per shot (permille),
-/// milliseconds to draw it and to put it away (ARMS-REQ-021), and its muzzle
+/// milliseconds to draw it and to put it away, and its muzzle
 /// speed (m/s, 0 for a beam, which arrives at once) and penetration (mm of
-/// timber a round can pass through, ARMS-REQ-016, `ballistics::cost`).
+/// timber a round can pass through, `ballistics::cost`).
 ///
 /// After the firearms, rows headed 100 and up are the attachments
-/// (ARMS-REQ-018, `Attachment`): the same table, read here and by
-/// `client/src/world/arms/attachments.ts`.
+/// (`Attachment`): the same table, read here and by
+/// `client/src/mobpit/arms/attachments.ts`.
 const BALLISTICS: [[i32; 17]; 11] =
     include!("../../../../../client/src/mobpit/arms/ballistics.json");
 /// How many of the table's rows are firearms; the rest are attachments.
@@ -60,7 +60,7 @@ pub struct Ballistics {
     pub draw_ms: u64,
     pub put_away_ms: u64,
     /// Metres a second a round leaves at (0: a beam, judged at once), and the
-    /// millimetres of timber it can pass through (ARMS-REQ-016).
+    /// millimetres of timber it can pass through.
     pub speed: f32,
     pub penetration: f32,
     /// Rounds the magazine holds (0 for a beam, which heats instead).
@@ -95,7 +95,7 @@ impl Ballistics {
             },
         })
     }
-    /// The firearm in `slot` with the parts `parts` names fitted (ARMS-REQ-018): None when the
+    /// The firearm in `slot` with the parts `parts` names fitted: None when the
     /// slot is no firearm, or the parts are not a fit the table allows (`fitted`). Each part
     /// scales what it changes, in place order, whole milliseconds and rounds rounded half up.
     pub fn with(slot: u8, parts: u8) -> Option<Self> {
@@ -140,7 +140,7 @@ fn percent(ms: u64, pct: i32) -> u64 {
     (ms * pct.max(0) as u64 + 50) / 100
 }
 
-/// Where a part is fitted to a firearm (ARMS-REQ-018).
+/// Where a part is fitted to a firearm.
 pub const OPTIC: u8 = 0;
 pub const MUZZLE: u8 = 1;
 pub const GRIP: u8 = 2;
@@ -237,7 +237,7 @@ mod arms {
     }
 
     /// client/tests/attachment-cases.json: what every fit the table allows makes of a firearm, and what it refuses,
-    /// as `client/src/world/arms/attachments.ts` computes them. The room must give the same answers.
+    /// as `client/src/mobpit/arms/attachments.ts` computes them. The room must give the same answers.
     #[test]
     fn the_room_and_client_agree_on_every_attachment() {
         let cases: serde_json::Value = serde_json::from_str(include_str!(

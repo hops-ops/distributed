@@ -1,4 +1,4 @@
-//! Fathom Range (ARMS-REQ-025): a 100 m lane on the plain west of Fathom
+//! Fathom Range: a 100 m lane on the plain west of Fathom
 //! Yard, with still and moving targets at 10, 25, 50 and 100 m and a wall
 //! that keeps the marks of a burst. The table is
 //! `client/src/mobpit/arms/range.json`, read here and by

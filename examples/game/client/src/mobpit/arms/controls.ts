@@ -28,6 +28,7 @@ type Options = {
 	aim(): { yaw: number; pitch: number; ads: number; focal: number };
 	turn(yaw: number, pitch: number): void;
 	gesture(): void;
+	press(at: number): void;
 	note(text: string): void;
 };
 const codes = new Set([
@@ -185,6 +186,7 @@ export function controls(o: Options) {
 				});
 				return;
 			}
+			if (e.button === 0) o.press(e.timeStamp);
 			take('Mouse' + e.button, true);
 		},
 		capture
@@ -279,6 +281,7 @@ export function controls(o: Options) {
 				o.stow();
 				return;
 			}
+			if (pressed(7)) o.press(pad.timestamp || performance.now());
 			const sighted = down(6) || a.ads > 0.5;
 			if (!sighted && (pressed(14) || pressed(15))) cycle(pressed(14) ? -1 : 1);
 			const now = performance.now();

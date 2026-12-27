@@ -57,7 +57,7 @@ cue(9.51, 'pin');
 cue(9.8, 'throw');
 cue(10.17, 'clink', 0, -0.29);
 cue(10.82, 'blast', 0, -0.24, 9, 0.55);
-for (let i = 0; i < 5; i++) cue(12.4 + i * 0.4, 'shot', 8);
+for (let i = 0; i < 5; i++) cue(12.4 + i * 0.4, 'shot', 8 | (Math.round(Math.min(1, (i + 1) * 0.24) * 15) << 10));
 cue(14, 'vent');
 cue(15.7, 'cooled');
 

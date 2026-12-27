@@ -1,6 +1,5 @@
-// Armed movement (ARMS-REQ-022): the numbers the room and this client share,
-// from the same table (moves.json) as server/sim/src/arms_moves.rs, which
-// says what each is. Starting values the owner may change by amending the spec.
+// Shared with server/sim/src/mobpit/arms/moves.rs. Array order and
+// conversions between centimetres, metres and ticks must match.
 import TABLE from './moves.json' with { type: 'json' };
 
 const T = TABLE as number[];
@@ -44,7 +43,7 @@ const ease = (x: number) => {
 	return v * v * (3 - 2 * v);
 };
 
-/** The share of a full stick a slide asks for on its `tick`th input (0 the first). As `arms_moves::slide_stick`. */
+/** The share of a full stick a slide asks for on its `tick`th input (0 the first). As `moves::slide_stick`. */
 export function slideStick(tick: number) {
 	return MOVES.slideStick * (1 - MOVES.slideFade * ease(tick / MOVES.slideTicks));
 }

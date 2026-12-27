@@ -1,6 +1,6 @@
 import type { FireHit } from './recap.ts';
 
-// A match at Fathom Yard as the room tells it (ARMS-REQ-020): one on one, two
+// A match at Fathom Yard as the room tells it: one on one, two
 // teams, or every fighter for themselves, up to the room's limit. No rendering or
 // no DOM: the yard draws it, the world asks who is on whose side, and the tests
 // read it as the room's events would make it.
@@ -108,7 +108,7 @@ export function targetable(tie: Tie | undefined): boolean {
 	return tie !== 'mate';
 }
 
-/** Whether a body's rounds near the traveller are heard as a crack, and felt as suppression (ARMS-REQ-023). */
+/** Whether a body's rounds near the traveller are heard as a crack, and felt as suppression. */
 export function felt(tie: Tie | undefined) {
 	return { crack: tie !== 'apart', suppress: tie !== 'apart' && tie !== 'mate' };
 }

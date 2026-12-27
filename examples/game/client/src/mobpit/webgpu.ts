@@ -70,6 +70,7 @@ type PitView = HabitatRenderer & PiecesView & {
 	setRange(tick: number, fallen: number): void;
 	setFirearm(json: string): void;
 	firearmStats(): Uint32Array;
+	firearmFlash(): boolean;
 	wardrobeCatalog(): string;
 	fittingRoom(canvas: HTMLCanvasElement, reduced: boolean): Promise<FittingRoom>;
 	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
@@ -813,6 +814,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			commandFrames.update(now, sendCommandFrame);
 			return;
 		}
+		arms.perf.begin(performance.now());
 		const elapsedMs = Math.max(0, now - last);
 		const dt = Math.min(elapsedMs, 50) / 1000;
 		last = now;
@@ -1056,6 +1058,9 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		);
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
+		arms.perf.armed = arms.active;
+		if (arms.active && view.firearmFlash()) arms.perf.drawn();
+		arms.perf.end(performance.now());
 		const device = activeDevice;
 		if (device?.adapterInfo?.isFallbackAdapter) {
 			pendingFrame = device;
@@ -1196,6 +1201,11 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		boards: panels.boards,
 		get renderer() { return activeView; },
 		firearms: arms.diagnostics,
+		firearmTiming(reset = false) {
+			const sample = arms.perf.snapshot();
+			if (reset) arms.perf.reset();
+			return sample;
+		},
 		synth6k: () => synth6kTelemetry(),
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),

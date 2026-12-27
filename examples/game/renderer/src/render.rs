@@ -1028,6 +1028,12 @@ impl PitRenderer {
         }
     }
 
+    /// Whether the last foreground pass submitted a muzzle flash.
+    #[wasm_bindgen(js_name = firearmFlash)]
+    pub fn firearm_flash(&self) -> bool {
+        self.inner.borrow().arms.flashed
+    }
+
     /// Slot, triangles, resident builds, foreground draws, lens draws,
     /// held world meshes and resident world builds.
     #[wasm_bindgen(js_name = firearmStats)]

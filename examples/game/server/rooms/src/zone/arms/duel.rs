@@ -1,6 +1,6 @@
 //! A match on Fathom Yard. Two players who each asked for one fight rounds
 //! to three; or more, up to the room's limit, in two teams or every fighter
-//! for themselves (ARMS-REQ-020). Only here does one player's round wound
+//! for themselves. Only here does one player's round wound
 //! another, and the harm belongs to the match: nobody carries it out through
 //! the gate.
 //!
@@ -92,7 +92,7 @@ struct Bout {
     until: u64,
     /// The side that took the last round; the number of sides before any, or for a round nobody took.
     took: u8,
-    /// When the round now live went live: what a grenade belongs to (ARMS-REQ-014).
+    /// When the round now live went live: what a grenade belongs to.
     live_since: u64,
 }
 
@@ -454,7 +454,7 @@ impl Ground {
 
     /// The live round `player` fights in, named by when it went live; None
     /// outside a match or between its rounds. A grenade belongs to the round
-    /// it was pinned in and is gone when that round ends (ARMS-REQ-014).
+    /// it was pinned in and is gone when that round ends.
     pub fn round_of(&self, player: PlayerId) -> Option<u64> {
         self.bout
             .as_ref()
@@ -587,7 +587,7 @@ impl MobPit {
                 _ => {}
             }
         }
-        // The yard is the armoury, and so is its range (ARMS-REQ-025). Coming in through the gate or onto
+        // The yard is the armoury, and so is its range. Coming in through the gate or onto
         // the lane fills every pouch once, and each practice round fills them again. A match looks after its own.
         for id in std::mem::take(&mut ground.drill) {
             if !ground.fighting(id) {

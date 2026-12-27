@@ -1407,6 +1407,7 @@ struct Player {
     hands: arms::Hands,
     // Local to this visit. A yard choice never follows a doorway.
     match_kit: arms::Loadout,
+    stride: arms::Stride,
     condition: condition::Condition,
     dead_until: Option<u64>,
     level: u32,
@@ -1862,6 +1863,16 @@ impl MobPit {
                 }
                 let input = input.controls();
                 self.practice.request(*id, p, input);
+                // An invalid loadout must not buy a faster movement mode, a
+                // bow shot or a melee action before the trigger is checked.
+                if self.practice.competing(*id)
+                    && !input
+                        .firearm()
+                        .is_some_and(|cmd| p.match_kit.permits(cmd, input.fire()))
+                {
+                    continue;
+                }
+                let input = p.stride.judge(&p.state, input);
                 let held = self.practice.holding(*id);
                 p.wardrobe.movement(&mut p.state);
                 p.approach.exploring = input.buttons & PitInput::EXPLORE != 0;
@@ -2682,6 +2693,7 @@ impl MobPit {
                 wardrobe: wardrobe::Wardrobe::new(&name),
                 hands: arms::Hands::default(),
                 match_kit: arms::Loadout::default(),
+                stride: arms::Stride::default(),
                 condition: condition::Condition::default(),
                 name,
                 state,

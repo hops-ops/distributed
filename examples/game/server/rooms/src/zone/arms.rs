@@ -20,8 +20,10 @@ pub(super) use practice::Practice;
 mod hand;
 mod loadout;
 pub(super) use loadout::Loadout;
+mod stride;
 mod thrown;
 pub(super) use hand::Hands;
+pub(super) use stride::Stride;
 
 type Point = [f32; 3];
 const GAP: f32 = 0.002;
@@ -122,9 +124,6 @@ impl Ordnance {
             return;
         }
         let competing = practice.competing(player);
-        if competing && !p.match_kit.permits(cmd, input.fire()) {
-            return;
-        }
         let Some(gun) = Ballistics::with(cmd.slot, cmd.parts) else {
             return;
         };

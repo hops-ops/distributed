@@ -1,12 +1,7 @@
-// The one line-of-sight test of the firearms (ARMS-REQ-006 and after): whether
-// one point can be seen from another. Thumbstick assist asks it every frame for
-// the few bodies near the reticle; sound occlusion and the Warden reuse it, and
-// smoke stands in it (one blocker per cloud, `block`, smoke.ts). It is a thin
-// wrapper over the world's own contact sweep, the same thin sweep a round takes (main.ts `armsCast`, which the playtest's aimer mirrors),
-// plus whatever blockers a caller or a standing effect adds. No Babylon or DOM
-// import, so node:test can load it.
+// Aim assist, the Warden, sound and cover checks share one segment test.
+// Clouds can block sight while letting sound and projectiles pass.
 
-/** A point in scene space: x east, y up, z north. Babylon's Vector3 is one. */
+/** A point in scene space: x east, y up, z north. */
 export type Point = { readonly x: number; readonly y: number; readonly z: number };
 /** The first solid along a ray from `from` along unit `dir`, short of `length`: its distance, or undefined when there is none. */
 export type Cast = (from: Point, dir: Point, length: number) => number | undefined;
@@ -46,7 +41,7 @@ export function reach(from: Point, dir: Point, length: number): number {
 
 /**
  * What a line is tried against. Sight asks both (the default). What only passes through smoke and not walls asks
- * `standing: false`: a sound's muffling, a blast's reach, the open sky above the hands (ARMS-REQ-015: rounds and
+ * `standing: false`: a sound's muffling, a blast's reach, the open sky above the hands (rounds and
  * blasts pass through smoke unchanged). What shows over walls but not through smoke asks `world: false`: a
  * teammate's marker.
  */

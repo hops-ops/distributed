@@ -28,6 +28,9 @@ struct Pass {
     lens: RenderTarget,
     paint: wgpu::BindGroup,
     composite: wgpu::BindGroup,
+    // Only allocated for an enabled reload focus effect. The foreground
+    // cannot sample the same resolved scene it is drawing into.
+    backdrop: Option<wgpu::Texture>,
     models: Vec<Mesh>,
 }
 
@@ -41,6 +44,7 @@ fn bindings(
     sampler: &wgpu::Sampler,
     view: &wgpu::TextureView,
     depth: Option<&wgpu::TextureView>,
+    background: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
     let mut entries = vec![
         wgpu::BindGroupEntry {
@@ -60,6 +64,10 @@ fn bindings(
         entries.push(wgpu::BindGroupEntry {
             binding: 3,
             resource: wgpu::BindingResource::TextureView(depth),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 4,
+            resource: wgpu::BindingResource::TextureView(background.unwrap_or(view)),
         });
     }
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -167,7 +175,7 @@ impl Pass {
         });
         let weapon = pipeline(device, &shader, format, true, view.depth_format());
         let overlay = pipeline(device, &shader, format, false, None);
-        let paint = bindings(device, &weapon, &uniforms, &sampler, &lens.view, None);
+        let paint = bindings(device, &weapon, &uniforms, &sampler, &lens.view, None, None);
         let composite = bindings(
             device,
             &overlay,
@@ -175,6 +183,7 @@ impl Pass {
             &sampler,
             &view.view,
             view.depth_view.as_ref(),
+            None,
         );
         Ok(Self {
             weapon,
@@ -185,6 +194,7 @@ impl Pass {
             lens,
             paint,
             composite,
+            backdrop: None,
             models: Vec::new(),
         })
     }
@@ -247,6 +257,7 @@ impl Pass {
                 &self.sampler,
                 &self.lens.view,
                 None,
+                None,
             );
         }
         let NodeKind::Camera(Camera::Perspective(cam)) = &mut gpu
@@ -274,11 +285,44 @@ impl Pass {
         result.map_err(|e| e.to_string())
     }
 
-    fn draw(&self, renderer: &Renderer, scene: &RenderTarget, mesh: &Mesh, data: &Uniforms) {
+    fn draw(&mut self, renderer: &Renderer, scene: &RenderTarget, index: usize, data: &Uniforms) {
+        let mesh = &self.models[index];
         renderer
             .queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(data));
         let mut encoder = renderer.device.create_command_encoder(&Default::default());
+        if data.focus[3] * self.view.height as f32 >= 0.5 {
+            let size = scene.texture.size();
+            if self.backdrop.as_ref().is_none_or(|b| b.size() != size) {
+                let texture = renderer.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("reload focus"),
+                    size,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: scene.texture.format(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                self.composite = bindings(
+                    &renderer.device,
+                    &self.overlay,
+                    &self.uniforms,
+                    &self.sampler,
+                    &self.view.view,
+                    self.view.depth_view.as_ref(),
+                    Some(&texture.create_view(&Default::default())),
+                );
+                self.backdrop = Some(texture);
+            }
+            if let Some(backdrop) = &self.backdrop {
+                encoder.copy_texture_to_texture(
+                    scene.texture.as_image_copy(),
+                    backdrop.as_image_copy(),
+                    size,
+                );
+            }
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("view weapon"),
@@ -337,6 +381,7 @@ pub(super) struct Arms {
     pass: Option<Pass>,
     pub frames: u32,
     pub scopes: u32,
+    pub flashed: bool,
 }
 
 impl Arms {
@@ -347,6 +392,7 @@ impl Arms {
         sky: f64,
         roof: f64,
     ) -> Result<(), String> {
+        self.flashed = false;
         let f = self.frame;
         let Some(kit) = f.kit().filter(|_| !f.flat) else {
             return gpu.present().map_err(|e| e.to_string());
@@ -363,6 +409,7 @@ impl Arms {
             pass.view
                 .set_size(device, w, h)
                 .map_err(|e| e.to_string())?;
+            pass.backdrop = None;
             pass.composite = bindings(
                 device,
                 &pass.overlay,
@@ -370,6 +417,7 @@ impl Arms {
                 &pass.sampler,
                 &pass.view.view,
                 pass.view.depth_view.as_ref(),
+                None,
             );
         }
         let index = pass.prepare(gpu, kit);
@@ -384,10 +432,9 @@ impl Arms {
             (sky * (1. - 0.55 * roof)) as f32,
         ];
         let data = f.uniforms(kit, w as f32 / h.max(1) as f32, key);
-        gpu.present_with(|renderer, target| {
-            pass.draw(renderer, target, &pass.models[index], &data)
-        })
-        .map_err(|e| e.to_string())?;
+        gpu.present_with(|renderer, target| pass.draw(renderer, target, index, &data))
+            .map_err(|e| e.to_string())?;
+        self.flashed = data.signal[0] > 0.;
         self.frames = self.frames.wrapping_add(1);
         if f.scope > 0. {
             self.scopes = self.scopes.wrapping_add(1);

@@ -1,4 +1,4 @@
-//! Rounds in flight (ARMS-REQ-016): the one gravity step every round takes,
+//! Rounds in flight: the one gravity step every round takes,
 //! in the room and in each client (`client/src/mobpit/arms/flight.ts` mirrors
 //! it, and `client/tests/flight-cases.json` holds the paths both must trace),
 //! and how much of a round is left after it passes through something.
@@ -361,7 +361,7 @@ mod tests {
     }
 
     /// The paths the client's step must trace within 5 cm (`client/tests/flight-cases.json`,
-    /// `field-arms.test.mjs::client_and_room_paths_agree_within_five_centimetres`): each case's
+    /// `mobpit-armory.test.mjs::client_and_room_paths_agree_within_five_centimetres`): each case's
     /// launch, and every point of the room's path to the end of its range, to the tenth of a millimetre.
     /// `FLIGHT_CASES=write` rewrites the file after a deliberate change to the step.
     #[test]

@@ -173,6 +173,9 @@ test(
 			await b.waitForFunction((n) => window.mobpit.firearms().received >= n, result.accepted);
 			const local = await cues(a, 'shot'),
 				remote = await cues(b, 'shot');
+			const timing = await a.evaluate(() => window.mobpit.firearmTiming());
+			assert.ok(timing.frames.count > 0 && timing.first.shot >= 0, JSON.stringify(timing));
+			assert.ok(timing.inputToShot.count > 0 && timing.inputToShot.median >= 0, JSON.stringify(timing));
 			assert.equal(local.length, result.shot, 'one local report per trigger cycle, even with an echo from the room');
 			assert.equal(remote.length, result.accepted, 'one peer report per confirmed shot');
 			assert.ok(local.every((c) => c.metres === 0 && c.pan === 0));

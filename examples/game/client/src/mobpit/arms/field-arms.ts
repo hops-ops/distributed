@@ -7,11 +7,12 @@ import { ROOM_SIZE, TIERS, type MobPitClient, type Vec3 } from '../client.ts';
 import type { HabitatSound, SoundCue } from '../habitat-sound.ts';
 import { armsSettings } from './arms-settings.ts';
 import { codeAt, fitted } from './attachments.ts';
+import { ArmsPerf } from './perf.ts';
 import { armed, enlist, DEG, grenadeWord, height, inventory, ORDER, wrap } from './command.ts';
 import { controls } from './controls.ts';
 import { direction, feedback, scene, type Effect } from './feedback.ts';
 import { Emphasis } from './emphasis.ts';
-import { Focus, focusWanted } from './focus.ts';
+import { Focus, FOCUS, focusWanted, radii } from './focus.ts';
 import { Gunplay, SWAY, type Intent } from './gunplay.ts';
 import { ease, flourishPose, PULLED, smooth, wallTarget } from './hands.ts';
 import { createHud } from './hud.ts';
@@ -108,6 +109,7 @@ export function fieldArms(o: Options) {
 	const kit = load(storage()),
 		settings = armsSettings(),
 		walk = new Walkthrough(storage());
+	const perf = new ArmsPerf();
 	const close = new CloseStrike();
 	const emphasis = new Emphasis();
 	let latched = false;
@@ -187,17 +189,23 @@ export function fieldArms(o: Options) {
 		});
 	};
 	const cue = (name: SoundCue, kind = 0, level = 1, pan = 0) => {
+		if (name === 'reload') perf.first('reload');
 		if (soundOn()) sound.cue(name, { level, pan, kind, enclosure: fx.enclosure });
 	};
-	const report = (weapon: GunId) => cue('shot', gun(weapon).slot | (codeAt(kit.parts[weapon] ?? 0, 'muzzle') << 8));
+	const report = (weapon: GunId, heat = 0) => {
+		const texture = weapon === 'laser' ? Math.round(heat * 15) << 10 : codeAt(kit.parts[weapon] ?? 0, 'muzzle') << 8;
+		cue('shot', gun(weapon).slot | texture);
+	};
 	const fx = feedback({
 		pit,
 		signal,
 		sound,
 		effect: o.effect,
 		reduceFlashes,
+		blast: () => perf.first('blast'),
 		hit(damage, head, down) {
 			if (!id) return;
+			perf.first('hit');
 			hud.hit(damage, head, down);
 			cue(down ? 'down' : head ? 'head' : 'hit');
 			if (down) rumble.play(activeGamepad(), 'kill');
@@ -364,6 +372,7 @@ export function fieldArms(o: Options) {
 		note: hud.note
 	});
 	const input = controls({
+		press: (at) => perf.press(at),
 		training: practice.action,
 		canvas,
 		signal,
@@ -619,7 +628,10 @@ export function fieldArms(o: Options) {
 		for (const c of cues) if (c !== 'loaded' && c !== 'bashHit') cue(c);
 		const shot = shots[0];
 		if (shot) {
-			report(shot.weapon);
+			perf.shot(performance.now());
+			perf.first('shot');
+			if (shot.weapon === 'laser') perf.first('blast');
+			report(shot.weapon, play.heat);
 			rumble.play(activeGamepad(), 'fire');
 			motion.kick(kickStrength(play.gun?.kick.pattern[0]?.[0] ?? 1));
 		}
@@ -787,9 +799,10 @@ export function fieldArms(o: Options) {
 		const fov = lens && g.optic ? surroundFov(hipFov, ads, g.optic) : aimed;
 		const flat = !!g.scope && !lens && ads > 0.92;
 		const focusAt = focus.step({ dt, aimed: ads, reloading: !!play.reload, scope });
-		const blur = focusWanted(opts, { flashes: reduceFlashes(), motion: opts.viewMotion !== 'full' })
-			? Math.max(focusAt.sights, focusAt.reload * 0.42)
-			: 0;
+		const blur =
+			!hud.preview && focusWanted(opts, { flashes: reduceFlashes(), motion: opts.viewMotion !== 'full' })
+				? radii(focusAt, 1)
+				: { sights: 0, reload: 0 };
 		const { dp, dr } = flourishPose(play.flourish, play.weapon);
 		const shakeScale = opts.viewMotion === 'off' ? 0 : opts.viewMotion === 'reduced' ? 0.33 : 1;
 		const lag = (1 - ads) * shakeScale;
@@ -822,7 +835,8 @@ export function fieldArms(o: Options) {
 			time: now / 1000,
 			scope,
 			zoom: g.zoom,
-			blur,
+			blur: blur.sights,
+			focus: [FOCUS.soft, FOCUS.sharp, blur.reload],
 			lean: lean * LEAN_REACH,
 			height: height(stanceCode()),
 			roll: move.roll * DEG,
@@ -891,6 +905,7 @@ export function fieldArms(o: Options) {
 		return (elapsed - shown) * 1000;
 	}
 	return {
+		perf,
 		peer: practice.peer,
 		get pending() {
 			return practice.pending;

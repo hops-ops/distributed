@@ -1,4 +1,4 @@
-// Fathom Range (ARMS-REQ-025) as the client knows it: the same table the room
+// Fathom Range as the client knows it: the same table the room
 // reads (`server/sim/src/mobpit/arms/range.rs`), where each target stands at a room tick,
 // and what the panel says of a hit the room judged. Pure: no scene, no DOM.
 //
@@ -100,7 +100,7 @@ const REGIONS: Record<number, string> = {
 };
 
 /**
- * The panel's line for a hit, every figure the room's own (ARMS-REQ-025): the region it names, the points that round
+ * The panel's line for a hit, every figure the room's own: the region it names, the points that round
  * would take from a person there, the distance it flew to the target (centimetres on the wire, shown to the tenth of a
  * metre) and its time of flight from the muzzle (milliseconds; a lance's beam is instant).
  */
