@@ -332,6 +332,22 @@ impl ShoreAtlas {
         }
     }
 
+    pub(crate) fn recut(&mut self, ctx: &PitRoomContext, terrain: &RoomTerrain) {
+        let Some(room) = self.rooms.iter_mut().flatten().find(|r| r.ctx == *ctx) else {
+            return;
+        };
+        // Keep the atlas slot, cracks, weather, phase and signed currents.
+        // Only a bed survey and a fresh shore step are needed.
+        let bed: Vec<_> = (0..SHORE_CELLS)
+            .map(|i| {
+                let [x, y] = sample_at(i);
+                -super::water_depth(terrain.surface(x, y).map_or(3., |p| p.0))
+            })
+            .collect();
+        room.tile.set_ground(&bed, SHORE_SIZE);
+        room.last_step = None;
+    }
+
     pub(crate) fn register(&mut self, ctx: &PitRoomContext, terrain: &RoomTerrain) {
         self.clock += 1;
         if let Some(room) = self
@@ -663,6 +679,30 @@ fn pack([film, foam, held, ice]: [f32; 4]) -> [u8; 4] {
 mod tests {
     use super::*;
     use game_sim::mobpit::{terrain, DEFAULT_SEED};
+    #[test]
+    fn a_blast_resurveys_the_bed_in_place_without_resetting_the_local_stage_or_cracks() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 5,
+            y: 4,
+        };
+        let mut atlas = ShoreAtlas::new();
+        let mut ground = terrain(&ctx);
+        atlas.register(&ctx, &ground);
+        let field = WaterField([BASIN.level() + 0.05; 4]);
+        atlas.observe(&ctx, field, 0x1234, 130.);
+        let header = atlas.bytes[..4 * SHORE_LOOKUP].to_vec();
+        let current = atlas.rooms[0].as_ref().unwrap().current.clone();
+        ground.heights.fill(-1.);
+        atlas.recut(&ctx, &ground);
+        let tile = atlas.rooms[0].as_ref().unwrap();
+        assert_eq!(tile.observed, Some(130.));
+        assert_eq!(tile.broken, 0x1234);
+        assert_eq!(current, tile.current);
+        assert_eq!(header, atlas.bytes[..4 * SHORE_LOOKUP]);
+        assert!(!tile.tile.has_exposed_bank());
+    }
+
     #[test]
     fn visual_shore_samples_uploaded_headers_and_signed_seam() {
         let mut atlas = ShoreAtlas::new();

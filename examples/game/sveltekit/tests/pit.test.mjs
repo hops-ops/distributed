@@ -159,11 +159,16 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		const errors = [];
 		const rendererWarnings = [];
 		const signIn = async (username) => {
-			const context = await browser.newContext(gpu?.fallback ? { viewport: { width: 800, height: 540 } } : {});
+			// Keep the CSS layout intact and use the same SwiftShader pixel
+			// budget as the WebGPU doorway checks.
+			const context = await browser.newContext(gpu?.fallback ? {
+				viewport: { width: 800, height: 540 }, deviceScaleFactor: 0.25
+			} : {});
 			const p = await context.newPage();
+			if (gpu?.fallback) p.setDefaultNavigationTimeout(90_000);
 			p.on('pageerror', (error) => errors.push(`${username} pageerror: ${error.message}`));
 			p.on('console', (message) => {
-				if (message.type() === 'warning' && message.text().includes('Mob Pit WebGPU renderer failed')) {
+				if (message.type() === 'warning' && /Mob Pit WebGPU renderer failed|Fitting room (unavailable|draw failed)/.test(message.text())) {
 					rendererWarnings.push(`${username}: ${message.text()}`);
 				}
 				// A failed resource is reported with its URL below.
@@ -203,15 +208,28 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		assert.equal((await ticket({ zone: 'pit.3.-1' })).status, 200, 'rejoining a room');
 		assert.equal((await ticket({ zone: 'pit.0.0' }, 'http://evil.example')).status, 403);
 
+		// A SwiftShader draw can stall animation callbacks while the DOM and
+		// room continue running. Check state on the room clock and operate
+		// visible controls by keyboard there. Hardware keeps pointer coverage.
+		const tick = gpu?.fallback ? { polling: 50 } : {};
+		const ready = { ...tick, timeout: gpu?.fallback ? 90_000 : 45_000 };
+		const activate = async control => {
+			if (!gpu?.fallback) return control.click();
+			await control.waitFor();
+			assert.ok(await control.isEnabled());
+			// Pressing a link waits for the navigation to commit. That wait
+			// uses the action timeout, even with a page navigation timeout.
+			await control.press('Enter', { timeout: ready.timeout });
+		};
 		const characters = new Map();
 		const waitForGame = async (p, expectBabylon = false) => {
-			await p.waitForFunction(() => {
-				const game = window.mobpit;
-				return game?.pit.hello() && game.pit.me()?.predicted &&
-					(game.renderer?.triangles() > 0 || game.scene?.getActiveIndices() > 0);
-			}, null, { timeout: gpu?.fallback ? 90_000 : 45_000 }).catch((error) => {
-				throw new Error(`Game did not initialize at ${p.url()}: ${[...rendererWarnings, ...errors].join(' | ')}`, { cause: error });
-			});
+			const report = (step) => (error) => {
+				throw new Error(`${step} at ${p.url()}: ${[...rendererWarnings, ...errors].join(' | ')}`, { cause: error });
+			};
+			// On software adapters the private canvas owns the first frame.
+			// Wait for the player before editing and the world after saving.
+			await p.waitForFunction(() => window.mobpit?.pit.hello() && window.mobpit.pit.me()?.predicted,
+				null, ready).catch(report('Player did not initialize'));
 			const backend = await p.evaluate(() => window.mobpit.renderer?.info() ?? 'babylon');
 			if (expectBabylon) assert.equal(backend, 'babylon');
 			else if (requireGpu || (gpu && !gpu.fallback)) assert.match(backend, /three-rs-wasm.*WebGPU/i);
@@ -222,19 +240,20 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				const panel = p.getByRole('dialog', { name: 'Your character' });
 				await p.waitForSelector('.vr-launch:enabled', { state: 'attached' });
 				if (!characters.has(username)) {
-					await panel.locator('canvas[data-rendered]').waitFor();
+					await panel.locator('canvas[data-rendered]').waitFor({ timeout: ready.timeout })
+						.catch(report('Character preview did not render'));
 					const body = username === 'ana' ? 'Woman' : 'Man';
-					await panel.getByRole('button', { name: 'Body · ' + body, exact: true }).click();
+					await activate(panel.getByRole('button', { name: 'Body · ' + body, exact: true }));
 					const shape = username === 'ana' ? 'Lean' : 'Broad';
-					await panel.getByRole('button', { name: shape, exact: true }).click();
+					await activate(panel.getByRole('button', { name: shape, exact: true }));
 					const seat = panel.locator('[data-field=seat] input');
 					const seatSetting = username === 'ana' ? -7 : -3;
 					assert.equal(await seat.inputValue(), String(seatSetting));
-					await panel.getByRole('button', { name: 'Equipment', exact: true }).click();
-					await panel.getByRole('button', { name: 'Training', exact: true }).click();
-					await panel.getByRole('button', { name: 'Create character' }).click();
-					await panel.waitFor({ state: 'hidden' });
-					await p.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22);
+					await activate(panel.getByRole('button', { name: 'Equipment', exact: true }));
+					await activate(panel.getByRole('button', { name: 'Training', exact: true }));
+					await activate(panel.getByRole('button', { name: 'Create character' }));
+					await panel.waitFor({ state: 'hidden', timeout: ready.timeout }).catch(report('Character save did not finish'));
+					await p.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22, null, tick);
 					const { look, physique } = await p.evaluate(() => window.mobpit.pit.me().fields);
 					assert.equal(look & 1, Number(body === 'Woman'));
 					// A confirmed account retains its own shape across sign-in and room changes.
@@ -244,26 +263,39 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					await p.waitForFunction(({ look, physique }) => {
 						const me = window.mobpit.pit.me()?.fields;
 						return me?.gear === 22 && me.look === look && me.physique === physique;
-					}, characters.get(username));
+					}, characters.get(username), tick);
 					assert.equal(await panel.isVisible(), false, 'the account already has a saved character');
 				}
 			}
+			await p.waitForFunction(() => {
+				const game = window.mobpit;
+				if (!game?.pit.hello() || !game.pit.me()?.predicted) return false;
+				// Meshes can exist before the newly selected habitat is on screen.
+				if (game.renderer) return game.pit.arrival.snapshot()?.status === 'playable' &&
+					game.renderer.triangles() > 0;
+				return game.scene?.getActiveIndices() > 0;
+			}, null, ready).catch(report('World did not render'));
 		};
 		await waitForGame(page);
 		if (await page.evaluate(() => !!window.mobpit.renderer)) {
-			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0);
-			await page.getByRole('button', { name: 'World controls', exact: true }).click();
+			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0, null, ready);
+			await activate(page.getByRole('button', { name: 'World controls', exact: true }));
 			await page.locator('#habitat-controls').waitFor();
-			await page.getByRole('button', { name: 'Close world controls' }).click();
+			await activate(page.getByRole('button', { name: 'Close world controls' }));
 		}
-		await page.reload();
+		// A new document can commit while the software compositor is
+		// still presenting the old habitat. Require a fresh document, the
+		// saved character and rendered geometry before using the HUD.
+		const originalPage = await page.evaluate(() => performance.timeOrigin);
+		await page.reload({ waitUntil: 'commit' });
 		await waitForGame(page);
+		assert.notEqual(await page.evaluate(() => performance.timeOrigin), originalPage);
 		// The SvelteKit player stats use the signed-in GraphQL identity.
-		await page.locator('.player-data summary').click();
+		await activate(page.locator('.player-data summary'));
 		await page.getByTestId('xp').waitFor();
 		assert.ok(Number.isFinite(Number(await page.getByTestId('xp').textContent())));
 		// Opt into the grid using the same session and room.
-		await page.getByRole('link', { name: 'Show grid' }).click();
+		await activate(page.getByRole('link', { name: 'Show grid' }));
 		await page.waitForURL(`${ORIGIN}/pit?world=grid`);
 		await waitForGame(page);
 		assert.equal(await page.textContent('[data-testid=user]'), 'ana');
@@ -297,7 +329,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				const server = client.predictor?.authoritative();
 				return me && server && !me.dead && server.vx === 0 && server.vy === 0
 					&& Math.hypot(me.x - server.x, me.y - server.y) < 0.1;
-			}, null, { timeout: 15_000 });
+			}, null, { ...tick, timeout: 15_000 });
 			return p.evaluate(() => {
 				const { x, y } = window.mobpit.pit.me().fields;
 				return [x, y];
@@ -309,7 +341,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await bob.waitForFunction(([x, y]) => {
 				const me = window.mobpit.pit.me()?.fields;
 				return me && Math.hypot(me.x - x, me.y - y) > 1;
-			}, start, { timeout: 10_000 });
+			}, start, { ...tick, timeout: 10_000 });
 		} finally {
 			await bob.keyboard.up('KeyA');
 		}

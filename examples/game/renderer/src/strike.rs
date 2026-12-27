@@ -2,7 +2,7 @@
 //! are measured from +x in the gameplay plane. GPU local +z points south.
 use game_sim::{
     arena::PLAYER_RADIUS,
-    mobpit::{drainage::BASIN, floor_patch, FloorPatch, PitRoomContext},
+    mobpit::{floor_patch, living, FloorPatch, PitRoomContext},
 };
 use std::f64::consts::{FRAC_PI_3, TAU};
 
@@ -33,6 +33,7 @@ impl Strike {
         x: f32,
         y: f32,
         face: f32,
+        mut level: impl FnMut(PitRoomContext, [f32; 2]) -> f32,
     ) -> Option<(Vec<f32>, Vec<u32>)> {
         if self.heights.is_empty()
             || self.patch.seed != room.seed
@@ -54,16 +55,19 @@ impl Strike {
             return None;
         }
         self.angle = Some(face);
-        Some(self.project(f64::from(face)))
+        Some(self.project(f64::from(face), |a, b| {
+            let (owner, p) = living::water_owner(room, [self.patch.x + a, self.patch.y + b]);
+            level(owner, p)
+        }))
     }
 
-    fn project(&self, face: f64) -> (Vec<f32>, Vec<u32>) {
+    fn project(&self, face: f64, mut level: impl FnMut(f32, f32) -> f32) -> (Vec<f32>, Vec<u32>) {
         let index = |ring: usize, k: usize| 1 + (ring - 1) * (SEGMENTS + 1) + k;
         let mut positions = vec![0.; POINTS * 3];
         let mut valid = [false; POINTS];
         let mut set = |i: usize, x: f32, y: f32, h: f32| {
             valid[i] = h.is_finite() && h >= -100.;
-            let surface = h.max(BASIN.level() + 0.025) + 0.05;
+            let surface = h.max(level(x, y) + 0.025) + 0.05;
             positions[i * 3..i * 3 + 3].copy_from_slice(&[x, surface, -y]);
         };
         set(0, 0., 0., self.heights[0]);
@@ -112,7 +116,7 @@ impl Strike {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game_sim::mobpit::{DEFAULT_SEED, ROOM_SIZE, TERRAIN_HOLE};
+    use game_sim::mobpit::{drainage::BASIN, DEFAULT_SEED, ROOM_SIZE, TERRAIN_HOLE};
 
     #[test]
     fn strike_projects_across_the_submerged_cut_and_turns_in_place() {
@@ -122,23 +126,32 @@ mod tests {
             y: -2,
         };
         let mut marker = Strike::default();
+        let water = |_, _| BASIN.level();
         let half = ROOM_SIZE / 2.;
-        let (west, indices) = marker.update(&room, half, 0., 0.).unwrap();
+        let (west, indices) = marker.update(&room, half, 0., 0., water).unwrap();
         assert_eq!(marker.origin(), [half, 0.]);
         let tip = POINTS - 1 - SEGMENTS / 2;
         assert!((west[tip * 3] - (2.2 + PLAYER_RADIUS)).abs() < 1e-5);
         assert!(west[tip * 3 + 2].abs() < 1e-5);
         assert_eq!(west[tip * 3 + 1], BASIN.level() + 0.075);
         assert!(indices.contains(&(tip as u32)));
-        assert!(marker.update(&room, half - 0.01, 0., 0.).is_none());
+        assert!(marker.update(&room, half - 0.01, 0., 0., water).is_none());
         room.x = 0;
-        assert_eq!(marker.update(&room, -half, 0., 0.).unwrap().0, west);
+        assert_eq!(marker.update(&room, -half, 0., 0., water).unwrap().0, west);
         let (north, _) = marker
-            .update(&room, -half, 0., std::f32::consts::FRAC_PI_2)
+            .update(&room, -half, 0., std::f32::consts::FRAC_PI_2, water)
             .unwrap();
         assert!((north[tip * 3 + 2] + 2.2 + PLAYER_RADIUS).abs() < 1e-5);
         assert!(north[tip * 3 + 1] > west[tip * 3 + 1]);
+        // A sealed crater lies below the river, but has no water sheet.
+        marker.heights.fill(-1.3);
+        let (dry, _) = marker.project(0., |_, _| -4.);
+        assert!(dry.chunks_exact(3).all(|p| (p[1] + 1.25).abs() < 1e-5));
         marker.heights.fill(TERRAIN_HOLE);
-        assert!(marker.project(0.).1.iter().all(|&i| i == 0));
+        assert!(marker
+            .project(0., |_, _| BASIN.level())
+            .1
+            .iter()
+            .all(|&i| i == 0));
     }
 }

@@ -16,7 +16,7 @@ self.onmessage = ({ data: work }: MessageEvent<MapWork | StormWork | FuelWork>) 
 		const { job } = work;
 		if (work.kind === 'live') {
 			// Only the cached half-metre bed crosses the worker boundary; live
-			// levels and broken ice need no new native terrain invocation.
+			// soil cuts, levels and broken ice need no new native terrain invocation.
 			const pixels = rasterTopography(work.bed, work.biome, MAP_TILE_SIZE, work.survey);
 			const reply: MapReply = { kind: 'live', job, signature: work.signature, pixels };
 			self.postMessage(reply, { transfer: [pixels.buffer] });

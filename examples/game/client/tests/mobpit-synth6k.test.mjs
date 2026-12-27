@@ -48,20 +48,37 @@ test('Synth-6K runtime sources stay free of node: imports', async () => {
 	}
 });
 
-test('installSynth6k falls back when WebGPU is missing', async () => {
-	const previous = globalThis.navigator;
-	Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true });
+test('procedural materials need no bake device on missing or software WebGPU', async () => {
+	const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 	const view = {
 		synth6kFormat: () => 'bc7',
 		setSynth6k() { throw new Error('should not upload'); },
 		setSynth6kEnabled() {},
 		synth6kStats: () => '{"enabled":false}'
 	};
-	const result = await installSynth6k(view, new AbortController().signal);
-	assert.equal(result.format, 'fallback');
-	assert.equal(result.enabled, false);
-	assert.equal(synth6kTelemetry().format, 'fallback');
-	Object.defineProperty(globalThis, 'navigator', { value: previous, configurable: true });
+	let requests = 0;
+	const gpu = { requestAdapter: async () => ({
+		info: { isFallbackAdapter: true },
+		features: new Set(),
+		requestDevice() { requests++; throw new Error('test device'); }
+	}) };
+	try {
+		const { signal } = new AbortController();
+		for (const value of [{}, { gpu }]) {
+			Object.defineProperty(globalThis, 'navigator', { value, configurable: true });
+			const result = await installSynth6k(view, signal);
+			assert.equal(result.format, 'fallback');
+			assert.equal(result.enabled, false);
+			assert.equal(synth6kTelemetry().format, 'fallback');
+			assert.equal(requests, 0);
+		}
+		// An explicit s6k=1 still exercises the compute path.
+		await installSynth6k(view, signal, true);
+		assert.equal(requests, 1);
+	} finally {
+		if (previous) Object.defineProperty(globalThis, 'navigator', previous);
+		else delete globalThis.navigator;
+	}
 });
 
 test('material binding pack header matches the renderer layout', () => {
