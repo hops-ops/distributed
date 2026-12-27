@@ -534,6 +534,9 @@ impl Inner {
             field.draw(&mut self.gpu, view, ms)?;
         }
         self.gpu.present().map_err(error)?;
+        // The flight camera bypasses the terrain pass. Publish its actual
+        // projection for arrival, visibility and the instrument overlays.
+        self.view_projection = Some(clip::View::new(&self.gpu)?.projection);
         self.frames = self.gpu.frames();
         Ok(())
     }
