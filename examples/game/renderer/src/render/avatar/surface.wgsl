@@ -37,6 +37,7 @@ fn vesper_key(i:u32)->bool {
 
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
+    m.shadow_position=vec3(1.e6);
     let kind=u.custom[7].x;
     let near=u.custom[7].y;
     let normal=normalize(s.normal);

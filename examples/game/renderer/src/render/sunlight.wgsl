@@ -52,7 +52,8 @@ fn seen(map:i32,at:vec3<f32>,n:vec3<f32>)->f32{
 fn sunlit(at:vec3<f32>,n:vec3<f32>)->f32{
     if !RECEIVE_SHADOW {return 1.;}
     let q=abs((u.shadow_matrices[1]*vec4(at,1.)).xy);
-    let far=smoothstep(.85,.97,max(q.x,q.y));
+    // The airfield has only the first.
+    let far=select(smoothstep(.85,.97,max(q.x,q.y)),1.,textureNumLayers(shadow_atlas)<2u);
     var lit=0.;
     if far<1. {lit+=(1.-far)*seen(1,at,n);}
     if far>0. {lit+=far*seen(0,at,n);}
@@ -70,14 +71,4 @@ fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
     if u.shadow_params[i].x==0. {return dazzle*color;}
     let out=normalize((vec4(s.normal,0.)*u.view).xyz)*select(-1.,1.,fragment_front);
     return dazzle*sunlit(s.position,out)*color;
-}
-// The light that comes through a leaf with this normal from the other side. Against
-// the sun it is brightest. The sky shines through whichever way the leaf hangs.
-fn through_leaf(at:vec3<f32>,n:vec3<f32>)->vec3<f32>{
-    let sun=climate.sun.xyz;
-    let toward=max(dot(normalize(at-u.camera.xyz),sun),0.);
-    let through=max(0.,-dot(n,sun))*(.40+.55*toward*toward*toward);
-    var beam=vec3(0.);
-    if through>.02 {beam=climate.solar.rgb*climate.solar.w*through*sunlit(at,sun);}
-    return beam+mix(vec3(.022,.048,.094),vec3(.56,.62,.48),climate.sun.w);
 }

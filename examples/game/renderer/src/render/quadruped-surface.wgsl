@@ -1,5 +1,6 @@
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
+    m.shadow_position=vec3(1.e6);
     let part=i32(round(s.uv.x));
     let info=u.custom[0];
     let color=pigment;
