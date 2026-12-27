@@ -112,7 +112,7 @@ impl Herd {
         e: &Drawn,
         frame: Frame<'_>,
     ) -> Result<(), String> {
-        let kind = if frame.visible && !e.dead && e.kind == "player" {
+        let kind = if frame.visible && !e.dead && e.kind == ActorKind::Player {
             e.pet
         } else {
             0
@@ -252,7 +252,7 @@ impl Walker {
         (
             Drawn {
                 k: format!("pet/{}/{}", self.kind, owner.k),
-                kind: "companion".into(),
+                kind: ActorKind::Companion,
                 pet: self.kind,
                 rx: owner.rx + rx,
                 ry: owner.ry + ry,

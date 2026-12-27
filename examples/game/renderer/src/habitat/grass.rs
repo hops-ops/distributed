@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 pub(crate) const TILES: usize = 16;
 pub(crate) const WIDTH: f32 = ROOM_SIZE / TILES as f32;
+pub(crate) const HALF_DIAGONAL: f32 = WIDTH * std::f32::consts::FRAC_1_SQRT_2;
 pub(crate) const SIDE: usize = (ROOM_SIZE / TERRAIN_CELL) as usize + 1;
 const CELLS: usize = (SIDE - 1) / TILES;
 pub(crate) const PAGE_BYTES: usize = SIDE * SIDE * 8;
@@ -28,8 +29,8 @@ pub(crate) fn slot(x: i32, y: i32) -> usize {
 
 pub(crate) struct Tile {
     pub index: u8,
-    pub low: f32,
-    pub high: f32,
+    pub height: f32,
+    pub radius: f32,
     pub cover: f32,
 }
 
@@ -144,10 +145,13 @@ impl Survey {
                 }
             }
             if cover > 0 {
+                // The height range is fixed for the life of the page. The
+                // view only adds the current grass length to this bound.
+                let half_height = (high - low) * 0.5 + 0.48;
                 tiles.push(Tile {
                     index: index as u8,
-                    low,
-                    high,
+                    height: (low + high) * 0.5 + 0.48,
+                    radius: HALF_DIAGONAL.hypot(half_height + 0.014),
                     cover: cover as f32 / 255.,
                 });
             }
@@ -274,7 +278,7 @@ mod tests {
                 assert!(count > 500, "pit.{x}.{y} only has {count} turf samples");
             }
             for tile in survey.tiles {
-                assert!(tile.low <= tile.high && tile.cover > 0.);
+                assert!(tile.height.is_finite() && tile.radius >= HALF_DIAGONAL && tile.cover > 0.);
                 assert!(tile.center().into_iter().all(|v| v.abs() < HALF));
             }
         }

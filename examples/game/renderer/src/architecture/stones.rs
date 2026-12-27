@@ -242,6 +242,19 @@ impl Grid {
     /// Put in what is left of a piece and what it lost. Where two parts of one
     /// stone meet, neither lost what the other has.
     fn lay(&mut self, seat: &Seat, piece: &Piece) {
+        if piece.cells == seat.cells && piece.cells.count() == seat.volume() {
+            // Interior cells of an unbroken block fill complete lattice
+            // rows. FULL wins over both chips and previously removed cells.
+            let [x, y, z] = seat.at.map(i32::from);
+            let [width, depth, height] = seat.size.map(i32::from);
+            for k in z..z + height {
+                for j in y..y + depth {
+                    let start = self.number([x, j, k]);
+                    self.cells[start..start + width as usize].fill(FULL);
+                }
+            }
+            return;
+        }
         for i in seat.cells.iter() {
             let at = self.number(seat.cell(i).map(i32::from));
             let now = if piece.cells.has(i) { FULL } else { GONE };
@@ -472,7 +485,9 @@ impl Skin {
         let seat = &plan.seats[usize::from(piece.seat)];
         let oak = seat.material == Material::Oak;
         let mut cells = Grid::of(plan, &[piece]);
-        cells.dent(seat);
+        if piece.cells != seat.cells {
+            cells.dent(seat);
+        }
         let around = around.filter(|_| !oak);
         let look = Look::of(plan, piece);
         self.wrap(plan.frame(piece), &cells, &look, |cell, axis, next| {
@@ -486,20 +501,12 @@ impl Skin {
         let oak = plan.seats[usize::from(piece.seat)].material == Material::Oak;
         let look = Look::of(plan, piece);
         let cells = Grid::of(plan, &[piece]);
-        // What an edge looks like shows in the cells along it.
-        let rim = |n: i32| {
-            if n > 2 {
-                vec![0, 1, n - 1, n]
-            } else {
-                (0..=n).collect()
-            }
-        };
         if let Some(around) = around.filter(|_| !oak) {
-            self.sides(plan, piece, around, &cells, &look, rim);
+            self.sides(plan, piece, around, &cells, &look, true);
             let mortar = Look::mortar(plan);
-            self.sides(plan, piece, around, around, &mortar, |n| vec![0, n]);
+            self.sides(plan, piece, around, around, &mortar, false);
         } else {
-            self.sides(plan, piece, &cells, &cells, &look, rim);
+            self.sides(plan, piece, &cells, &cells, &look, true);
         }
     }
 
@@ -512,8 +519,15 @@ impl Skin {
         around: &Grid,
         cells: &Grid,
         look: &Look,
-        lines: impl Fn(i32) -> Vec<i32>,
+        rim: bool,
     ) {
+        // Mortar needs only the endpoints. Keep a cell of relief along
+        // each exposed edge of a block, without allocating per face.
+        let lines = |n: i32| match (rim, n) {
+            (false, _) | (_, 1) => ([0, n, 0, 0], 2),
+            (_, 2) => ([0, 1, 2, 0], 3),
+            _ => ([0, 1, n - 1, n], 4),
+        };
         let seat = &plan.seats[usize::from(piece.seat)];
         let (lo, size) = (seat.at.map(i32::from), seat.size.map(i32::from));
         for (axis, side) in [0, 1, 2].into_iter().flat_map(|k| [(k, 0), (k, 1)]) {
@@ -533,10 +547,11 @@ impl Skin {
             if !(0..size[a] * size[b]).any(open) {
                 continue;
             }
-            let (across, along) = (lines(size[a]), lines(size[b]));
+            let (across, columns) = lines(size[a]);
+            let (along, rows) = lines(size[b]);
             let first = self.positions.len() as u32 / 3;
-            for &j in &along {
-                for &i in &across {
+            for &j in &along[..rows] {
+                for &i in &across[..columns] {
                     let c = at(i, j);
                     let number = self.corner(plan.frame(piece), c, cells, look) as usize;
                     let mut way = cells.open(c).map(|v| v as f32);
@@ -553,8 +568,8 @@ impl Skin {
                     }
                 }
             }
-            let row = across.len() as u32;
-            for j in 1..along.len() as u32 {
+            let row = columns as u32;
+            for j in 1..rows as u32 {
                 for i in 1..row {
                     let q = first + j * row + i;
                     self.face([q - row - 1, q - row, q, q - 1], side == 1);
@@ -580,36 +595,47 @@ impl Skin {
 
     /// A part of what stands, for those who are near or far. All parts together
     /// are the whole.
-    pub fn part(plan: &Plan, pieces: &[Piece], place: Place, far: bool) -> Self {
-        let mut skin = Self::default();
+    pub fn add_part(&mut self, plan: &Plan, pieces: &[Piece], place: Place, far: bool) {
         let seat = |p: &Piece| &plan.seats[usize::from(p.seat)];
         let block = |p: &Piece| far && p.cells.count() == seat(p).volume();
         // What is next to a stone hides its side, and mortar needs it as well.
-        let mut near = stones(plan, pieces);
-        near.retain(|p| shows_in(seat(p), place));
+        let near = pieces
+            .iter()
+            .filter(|p| seat(p).material != Material::Oak && shows_in(seat(p), place))
+            .collect::<Vec<_>>();
         let cells = near.first().map(|_| Grid::of(plan, &near));
         for piece in pieces.iter().filter(|p| part_of(seat(p)) == place) {
             if block(piece) {
-                skin.block(plan, piece, cells.as_ref());
+                self.block(plan, piece, cells.as_ref());
             } else {
-                skin.stone(plan, piece, cells.as_ref());
+                self.stone(plan, piece, cells.as_ref());
             }
         }
         if let (Some(first), Some(cells)) = (near.first(), &cells) {
-            let mut bare = Grid::new(cells.lo, cells.hi);
-            for piece in near.iter().filter(|p| !block(p)) {
-                bare.lay(seat(piece), piece);
+            // At full detail the occupancy grid is already the mortar
+            // mask. In the distance intact blocks supply their own mortar.
+            let mut damaged = None;
+            if far {
+                for piece in near.iter().filter(|p| !block(p)) {
+                    damaged
+                        .get_or_insert_with(|| Grid::new(cells.lo, cells.hi))
+                        .lay(seat(piece), piece);
+                }
+                if damaged.is_none() {
+                    return;
+                }
             }
+            let bare = damaged.as_ref().unwrap_or(cells);
             let look = Look::mortar(plan);
-            skin.wrap(plan.frame(first), cells, &look, |cell, _, _| {
+            self.wrap(plan.frame(first), cells, &look, |cell, _, _| {
                 let [x, y, _] = cell.map(|v| v.div_euclid(PART));
                 (x, y) == (place.1, place.2) && bare.at(cell) == FULL
             });
         }
-        skin
     }
 
     /// Add another one.
+    #[cfg(target_arch = "wasm32")]
     pub fn join(&mut self, other: &Self) {
         let first = (self.positions.len() / 3) as u32;
         self.positions.extend(&other.positions);
@@ -736,7 +762,7 @@ mod tests {
             let all = Skin::cluster(&plan, &pieces);
             let mut sum = Skin::default();
             for place in parts(&plan) {
-                sum.join(&Skin::part(&plan, &pieces, place, false));
+                sum.add_part(&plan, &pieces, place, false);
             }
             let faces = |skin: &Skin| {
                 let corners = skin.positions.as_chunks::<3>().0;
@@ -789,7 +815,7 @@ mod tests {
             let [near, far] = [false, true].map(|far| {
                 let mut sum = Skin::default();
                 for place in parts(&plan) {
-                    sum.join(&Skin::part(&plan, &pieces, place, far));
+                    sum.add_part(&plan, &pieces, place, far);
                 }
                 sum
             });

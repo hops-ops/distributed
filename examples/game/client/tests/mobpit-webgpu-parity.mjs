@@ -106,18 +106,33 @@ test('Babylon and WebGPU match on seed, camera, floors, corners, crossing and re
 		let captures = await capturePair(tabs, 'floors-join');
 		let error = await imageDifference(tabs[0].page, captures);
 		console.log('connected floors mean RGB error', error.toFixed(2));
-		let readbackError = null;
-		try {
-			const bytes = await tabs[1].page.evaluate(async () => Array.from(await window.mobpit.renderer.readback()));
+		const capture = await tabs[1].page.evaluate(async () => {
+			// Copy before the browser presents the swapchain. Compare both
+			// images here to avoid sending millions of JS numbers to Node.
+			const { renderer } = window.mobpit;
+			const canvas = document.querySelector('#stage');
+			const { width, height } = canvas;
+			const context = new OffscreenCanvas(width, height).getContext('2d');
+			renderer.render(0);
+			context.drawImage(canvas, 0, 0);
+			const bytes = await renderer.readback();
+			const header = new DataView(bytes.buffer, bytes.byteOffset, 8);
+			const pixels = context.getImageData(0, 0, width, height).data;
+			let total = 0;
 			let lit = 0;
-			for (let i = 8; i < bytes.length; i += 64) if (bytes[i] | bytes[i + 1] | bytes[i + 2]) lit++;
-			console.log('webgpu readback lit samples', lit, 'bytes', bytes.length);
-		} catch (failure) {
-			readbackError = String(failure);
-			console.log('webgpu readback failed', readbackError);
-		}
+			for (let i = 0; i < pixels.length; i += 4) {
+				if (pixels[i] | pixels[i + 1] | pixels[i + 2]) lit++;
+				for (let c = 0; c < 3; c++) total += Math.abs(pixels[i + c] - bytes[8 + i + c]);
+			}
+			return {
+				expected: [width, height, pixels.length + 8],
+				actual: [header.getUint32(0, true), header.getUint32(4, true), bytes.length],
+				lit, error: total / (width * height * 3)
+			};
+		});
+		assert.deepEqual(capture.actual, capture.expected);
+		assert.ok(capture.lit > 0 && capture.error < 1, `readback mean RGB error ${capture.error}`);
 		const floorError = error;
-		const floorReadback = readbackError;
 
 		for (const tab of tabs) {
 			await freeze(tab, { x: 16.5, y: 16.5, z: 0 });
@@ -217,7 +232,7 @@ test('Babylon and WebGPU match on seed, camera, floors, corners, crossing and re
 		if (screenshotDir) writeFileSync(join(screenshotDir, 'webgpu-rejoin.png'), await walker.page.screenshot());
 		assert.deepEqual(walker.errors, []);
 		await walker.page.close();
-		assert.ok(floorError < 8, `connected floors: ${floorError.toFixed(2)}; canvas capture or readback ${floorReadback ?? 'ok'}`);
+		assert.ok(floorError < 8, `connected floors: ${floorError.toFixed(2)}`);
 		assert.ok(cornerError < 8, `outside wall corner: ${cornerError.toFixed(2)}`);
 		assert.ok(flickerPeak < flickerMedian * 3 + 4, `depth flicker peak ${flickerPeak.toFixed(2)} vs median ${flickerMedian.toFixed(2)}`);
 	} finally {

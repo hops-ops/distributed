@@ -6,7 +6,7 @@ use distributed_game_world::water::WaterSample;
 use game_sim::{
     arena::HALF,
     mobpit::{
-        drainage::{survey, BASIN},
+        drainage::{survey, survey_square, BASIN},
         PitRoomContext, RoomTerrain, ROOM_SIZE,
     },
 };
@@ -24,13 +24,12 @@ pub(crate) fn water_depth(ground: f32) -> f32 {
     }
 }
 
-/// A batch of upward-facing, clipped water triangles in room coordinates.
-/// UVs identify their persistent wave phase. RGB stores depth, open-water
-/// influence and channel flow, interpolated independently in the shader.
+/// Clipped water triangles in room coordinates. Both shaders supply the
+/// level, so Y stores depth. Grid UVs hold persistent wave phase. Habitats
+/// uses those same two floats for open-water influence and channel flow.
 #[derive(Default, PartialEq)]
 pub(crate) struct Water {
     pub positions: Vec<f32>,
-    pub colors: Vec<f32>,
     pub uvs: Vec<f32>,
     pub indices: Vec<u32>,
 }
@@ -83,39 +82,34 @@ impl Sheet {
 
     pub fn append(&mut self, tile: &Water, dx: i32, dy: i32) {
         let shift = (self.positions.len() / 3) as u32;
-        for (&[x, _, y], &[depth, sea, flow]) in tile
-            .positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .zip(tile.colors.as_chunks::<3>().0)
-        {
+        for &[x, depth, y] in tile.positions.as_chunks::<3>().0 {
             self.positions
                 .extend([x + dx as f32 * ROOM_SIZE, depth, y + dy as f32 * ROOM_SIZE]);
-            self.climate.extend([sea, flow]);
         }
+        self.climate.extend_from_slice(&tile.uvs);
         self.indices.extend(tile.indices.iter().map(|i| *i + shift));
     }
 }
 
 impl Water {
-    fn point(&mut self, ctx: &PitRoomContext, vertex: Vertex) -> u32 {
+    fn point(&mut self, vertex: Vertex, grid: Option<&PitRoomContext>) -> u32 {
         let index = (self.positions.len() / 3) as u32;
-        self.positions.extend([vertex.x, BASIN.level(), vertex.y]);
-        self.colors
-            .extend([vertex.water.depth, vertex.water.sea, vertex.water.flow]);
-        // Stable phase in a bounded 32-room period, including far-away rooms.
-        self.uvs.extend(phase(ctx, vertex.x, vertex.y));
+        self.positions
+            .extend([vertex.x, vertex.water.depth, vertex.y]);
+        self.uvs.extend(match grid {
+            Some(ctx) => phase(ctx, vertex.x, vertex.y),
+            None => [vertex.water.sea, vertex.water.flow],
+        });
         index
     }
 
     fn triangle(
         &mut self,
-        ctx: &PitRoomContext,
         triangle: [(Vertex, Option<u32>); 3],
         limit: f32,
         edge_ids: [usize; 3],
         cuts: &mut [u32],
+        grid: Option<&PitRoomContext>,
     ) {
         // Clip against the shoreline. Fully wet grid triangles reuse the
         // sampled vertices; only the contour adds extra vertices.
@@ -142,7 +136,7 @@ impl Water {
                     } else {
                         b.shore(a, limit)
                     };
-                    *cut = self.point(ctx, point);
+                    *cut = self.point(point, grid);
                 }
                 polygon[count] = *cut;
                 count += 1;
@@ -187,61 +181,128 @@ fn build_inner(ctx: &PitRoomContext, terrain: &RoomTerrain, limit: f32) -> Water
     let (x0, x1) = bounds(terrain.min_x, nx);
     let (y0, y1) = bounds(terrain.min_y, ny);
     let width = x1 - x0 + 1;
-    let mut samples = Vec::with_capacity(width * (y1 - y0 + 1));
+    let vertices = width * (y1 - y0 + 1);
+    let grid_ctx = (limit == 0.).then_some(ctx);
+    // A linear pass through the heights is cheaper than building the
+    // coastal survey and clipping table on dry land or the open sea.
+    let mut wet = 0;
     for row in y0..=y1 {
-        for col in x0..=x1 {
-            let x = terrain.min_x + col as f32 * terrain.cell;
-            let y = terrain.min_y + row as f32 * terrain.cell;
-            let ground = terrain.heights[row * nx + col];
-            // The grid view only shades the column depth. Skip regional
-            // current and exposure noise for the entire 5x5 room window.
-            let mut water = if limit < 0. {
-                hydrology(ctx, x, y)
-            } else {
-                WaterSample {
-                    depth: 0.,
-                    sea: 0.,
-                    flow: 0.,
-                }
-            };
-            water.depth = water_depth(ground);
-            let vertex = Vertex { x, y, water };
-            let index = (ground >= -100.0 && water.depth > limit).then(|| mesh.point(ctx, vertex));
-            samples.push((vertex, index, ground < -100.));
+        let start = row * nx + x0;
+        for &ground in &terrain.heights[start..start + width] {
+            wet += usize::from(water_depth(ground) > limit);
         }
     }
+    if wet == 0 {
+        return mesh;
+    }
+    let full = wet == vertices;
+    // A contour usually crosses two edges of a cell. Leave some room
+    // for cuts so the first bank doesn't double both allocations.
+    let capacity = if full { wet } else { wet + width * 4 };
+    mesh.positions.reserve_exact(capacity * 3);
+    mesh.uvs.reserve_exact(capacity * 2);
+    // Square heightfields and the separate shore simulation use the same
+    // regional noise as the simulation's point queries. Keep irregular fields
+    // on the point path and the depth-only Grid view free of survey work.
+    let axis = (limit < 0. && x0 == y0 && x1 == y1 && terrain.min_x == terrain.min_y).then(|| {
+        (x0..=x1)
+            .map(|i| terrain.min_x + i as f32 * terrain.cell)
+            .collect::<Vec<_>>()
+    });
+    let grid = axis
+        .as_deref()
+        .map(|axis| survey_square(ctx.seed, (ctx.x, ctx.y), axis));
+    let vertex = |col: usize, row: usize, depth: f32| {
+        let x = terrain.min_x + col as f32 * terrain.cell;
+        let y = terrain.min_y + row as f32 * terrain.cell;
+        // The grid view only shades the column depth. Skip regional
+        // current and exposure noise for the entire 5x5 room window.
+        let mut water = if let Some(grid) = &grid {
+            grid(col - x0, row - y0)
+        } else if limit < 0. {
+            hydrology(ctx, x, y)
+        } else {
+            WaterSample {
+                depth,
+                sea: 0.,
+                flow: 0.,
+            }
+        };
+        water.depth = depth;
+        Vertex { x, y, water }
+    };
+    // The interior only needs an index. Reconstruct the four samples
+    // of a mixed cell along the shore instead of caching a full Vertex
+    // for every dry and wet point.
+    let mut samples = Vec::with_capacity(if full { 0 } else { vertices });
+    for row in y0..=y1 {
+        for col in x0..=x1 {
+            let depth = water_depth(terrain.heights[row * nx + col]);
+            let index = (depth > limit).then(|| mesh.point(vertex(col, row, depth), grid_ctx));
+            if !full {
+                samples.push(index);
+            }
+        }
+    }
+    // An entirely flooded tile has no contour and no holes. Reuse exactly
+    // the terrain winding without building an edge-intersection table.
+    if full {
+        mesh.indices.reserve_exact((x1 - x0) * (y1 - y0) * 6);
+        let w = width as u32;
+        for row in 0..y1 - y0 {
+            for col in 0..x1 - x0 {
+                let a = (row * width + col) as u32;
+                mesh.indices
+                    .extend([a, a + w + 1, a + 1, a, a + w, a + w + 1]);
+            }
+        }
+        return mesh;
+    }
+    mesh.indices.reserve_exact(capacity * 6);
     // Each survey point owns the cuts on its east, north and diagonal
     // segments. Two incident triangles reuse the exact same cut index.
     let mut cuts = vec![u32::MAX; 3 * samples.len()];
     for row in 0..y1 - y0 {
         for col in 0..x1 - x0 {
             let i = row * width + col;
-            let corners = [i, i + 1, i + width, i + width + 1].map(|i| samples[i]);
-            if corners.iter().any(|v| v.2) {
+            let corners = [i, i + 1, i + width, i + width + 1];
+            // Most cells are wholly wet or wholly dry. Only fetch the
+            // interpolation data and edge cuts along the actual shoreline.
+            match corners.map(|k| samples[k]) {
+                [None, None, None, None] => continue,
+                [Some(a), Some(b), Some(c), Some(d)] => {
+                    mesh.indices.extend([a, d, b, a, c, d]);
+                    continue;
+                }
+                _ => {}
+            }
+            let x = col + x0;
+            let y = row + y0;
+            let coords = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
+            let ground = coords.map(|(x, y)| terrain.heights[y * nx + x]);
+            if ground.iter().any(|&h| h < -100.) {
                 continue;
             }
-            let [a, b, c, d] = corners.map(|(vertex, index, _)| (vertex, index));
-            // Keep the same diagonal as terrain_mesh, so clipping is exact
-            // over the rendered floor and no triangle can bridge a hole.
-            if [a, b, c, d].iter().all(|v| v.1.is_none()) {
-                continue;
-            }
+            let [a, b, c, d] = [0, 1, 2, 3].map(|k| {
+                let (x, y) = coords[k];
+                (vertex(x, y, water_depth(ground[k])), samples[corners[k]])
+            });
             let east = i * 3;
             let north = east + 1;
             let diagonal = east + 2;
             mesh.triangle(
-                ctx,
                 [a, d, b],
                 limit,
                 [diagonal, north + 3, east],
                 &mut cuts,
+                grid_ctx,
             );
             mesh.triangle(
-                ctx,
                 [a, c, d],
                 limit,
                 [north, east + width * 3, diagonal],
                 &mut cuts,
+                grid_ctx,
             );
         }
     }
@@ -263,11 +324,13 @@ pub(crate) fn shore_field(
 ) -> (Vec<f32>, Vec<f32>) {
     let mut bed = Vec::with_capacity(size * size);
     let mut current = Vec::with_capacity(size * size);
-    for iy in 0..size {
-        for ix in 0..size {
-            let x = (ix as f32 + 0.5) * ROOM_SIZE / size as f32 - HALF;
-            let y = (iy as f32 + 0.5) * ROOM_SIZE / size as f32 - HALF;
-            let sample = hydrology(ctx, x, y);
+    let axis: Vec<_> = (0..size)
+        .map(|i| (i as f32 + 0.5) * ROOM_SIZE / size as f32 - HALF)
+        .collect();
+    let grid = survey_square(ctx.seed, (ctx.x, ctx.y), &axis);
+    for (iy, &y) in axis.iter().enumerate() {
+        for (ix, &x) in axis.iter().enumerate() {
+            let sample = grid(ix, iy);
             let h = terrain.surface(x, y).map_or(3., |(height, _)| height);
             let depth = water_depth(h);
             bed.push(-depth);
@@ -281,6 +344,42 @@ pub(crate) fn shore_field(
 mod tests {
     use super::*;
     use game_sim::mobpit::{pit_room, terrain, DEFAULT_SEED};
+
+    #[test]
+    fn uniform_tiles_skip_clipping_and_keep_the_terrain_diagonal() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 6,
+            y: 8,
+        };
+        let mut field = RoomTerrain {
+            min_x: -1.,
+            min_y: -1.,
+            cell: 1.,
+            nx: 3,
+            ny: 3,
+            heights: vec![BASIN.level() - 1.; 9],
+        };
+        let expected = crate::terrain_mesh::visible_terrain(&field).indices;
+        let grid = build_surface(&ctx, &field);
+        let connected = build_with_shore(&ctx, &field);
+        assert_eq!(grid.indices, expected);
+        assert_eq!(connected.indices, expected);
+        assert_eq!(grid.uvs.len(), 18);
+        assert_eq!(connected.uvs.len(), 18);
+        for (i, &[x, depth, y]) in grid.positions.as_chunks::<3>().0.iter().enumerate() {
+            assert_eq!(depth, 1.);
+            assert_eq!(grid.uvs.as_chunks::<2>().0[i], phase(&ctx, x, y));
+            let sample = hydrology(&ctx, x, y);
+            assert_eq!(
+                connected.uvs.as_chunks::<2>().0[i],
+                [sample.sea, sample.flow]
+            );
+        }
+        field.heights.fill(5.);
+        assert!(build_surface(&ctx, &field).indices.is_empty());
+        assert!(build_with_shore(&ctx, &field).indices.is_empty());
+    }
 
     #[test]
     fn neighboring_triangles_weld_the_intersection_of_their_shared_diagonal() {
@@ -326,16 +425,17 @@ mod tests {
             let origin = phase(&PitRoomContext { x: 0, ..ctx }, 0., 0.);
             for i in start..end {
                 let local = i - start;
-                assert_eq!(merged.positions[i * 3 + 1], water.colors[local * 3]);
-                assert_eq!(
-                    &merged.climate[i * 2..][..2],
-                    &water.colors[local * 3 + 1..][..2]
-                );
+                assert_eq!(merged.positions[i * 3 + 1], water.positions[local * 3 + 1]);
+                assert_eq!(&merged.climate[i * 2..][..2], &water.uvs[local * 2..][..2]);
                 // Mirrors the shader. Interpolation must span the short
                 // distance across -1/0 even if phases differ by one period.
                 for (axis, offset) in [(0, 0), (1, 2)] {
                     let projected = origin[axis] + merged.positions[i * 3 + offset] / ROOM_SIZE;
-                    let old = water.uvs[local * 2 + axis];
+                    let old = phase(
+                        &ctx,
+                        water.positions[local * 3],
+                        water.positions[local * 3 + 2],
+                    )[axis];
                     let delta = projected - old;
                     assert!((delta - (delta / 32.).round() * 32.).abs() <= 4e-6);
                 }
@@ -399,27 +499,21 @@ mod tests {
             let mesh = build_surface(&ctx, &terrain);
             assert!(mesh.indices.len() > 250, "no substantial water in {x}.{y}");
             assert!(mesh.indices.len() < 6 * 80 * 80, "arena flooded in {x}.{y}");
-            assert_eq!(mesh.positions.len(), mesh.colors.len());
             assert_eq!(mesh.positions.len() / 3, mesh.uvs.len() / 2);
             assert!(mesh
                 .indices
                 .iter()
                 .all(|&i| i < (mesh.positions.len() / 3) as u32));
-            assert!(mesh
+            for ([x, depth, y], uv) in mesh
                 .positions
                 .as_chunks::<3>()
                 .0
                 .iter()
-                .all(|v| v[1] == BASIN.level()));
-            for ([x, _, y], [depth, _, _]) in mesh
-                .positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .zip(mesh.colors.as_chunks::<3>().0)
+                .zip(mesh.uvs.as_chunks::<2>().0)
             {
                 assert!(x.abs() <= HALF && y.abs() <= HALF);
                 assert!((0.0..=BASIN.depth + 1e-5).contains(depth));
+                assert_eq!(*uv, phase(&ctx, *x, *y));
             }
         }
     }
@@ -435,8 +529,13 @@ mod tests {
         let dry = build_surface(&ctx, &terrain);
         let extended = build_with_shore(&ctx, &terrain);
         assert!(extended.indices.len() >= dry.indices.len());
-        assert!(extended.colors.as_chunks::<3>().0.iter().any(|p| p[0] < 0.));
-        assert_eq!(extended.colors.len(), extended.positions.len());
+        assert!(extended
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .any(|p| p[1] < 0.));
+        assert_eq!(extended.uvs.len() / 2, extended.positions.len() / 3);
         let (bed, current) = shore_field(&ctx, &terrain, 40);
         assert_eq!(bed.len(), 1600);
         assert_eq!(current.len(), bed.len());

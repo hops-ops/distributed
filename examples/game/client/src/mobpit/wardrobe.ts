@@ -1,3 +1,4 @@
+import { softwareRenderer } from './webgpu-device.ts';
 import { playerFields, type WardrobeEvent } from '#mobpit';
 import type { MobPitClient } from './client.ts';
 import {
@@ -7,8 +8,6 @@ import {
 import './wardrobe.css';
 
 export type FittingRoom = {
-	/** On a software adapter, finish one submission before starting another. */
-	submitted?(): Promise<void>;
 	draw(
 		look: number, gear: number, angle: number, zoom: number, action: number, elapsed: number,
 		light: number, sample: number, condition: number, wear: number, equipped: number, physique: number
@@ -213,7 +212,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	let selected: Selection = { look: catalog.starters[0], gear: catalog.everyday, physique: 0 };
 	let current: WardrobeEvent | undefined;
 	let fitting: FittingRoom | undefined, mounting = false;
-	let busy: Promise<void> | undefined;
+	let previewQueue: GPUQueue | undefined;
+	let pendingPreview: Promise<void> | undefined;
 	let lastDraw = 0;
 	let target = 0, zoom = 0, angle = -0.18, action = 0, hit = 0, hitAt = 0;
 	let pointer: { x: number; initial: number } | undefined;
@@ -347,7 +347,11 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		try {
 			const room = await preview(canvas);
 			if (signal.aborted) room.free();
-			else fitting = room;
+			else {
+				fitting = room;
+				const device = canvas.getContext('webgpu')?.getConfiguration?.()?.device;
+				previewQueue = softwareRenderer(device) ? device?.queue : undefined;
+			}
 		} catch (error) {
 			loading.textContent = 'Preview unavailable. Reopen to retry.';
 			console.warn('Fitting room unavailable', error);
@@ -416,8 +420,9 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 
 	function release() {
 		fitting?.free();
-		// Releasing the stage does not cancel work already sent to its device.
 		fitting = undefined;
+		previewQueue = undefined;
+		// Releasing the stage cannot cancel its last submitted commands.
 		delete canvas.dataset.rendered;
 	}
 
@@ -595,7 +600,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	}, { once: true });
 	return {
 		open: () => panel.open,
-		usingAdapter: () => panel.open || !!busy,
+		usingAdapter: () => panel.open || pendingPreview !== undefined,
+		// The first profile decides whether the creator opens automatically.
 		awaitingProfile: () => auto,
 		take(now: number) {
 			if (!saving) return;
@@ -616,8 +622,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 				const me = pit.me();
 				if (me) name.title = name.textContent = playerFields(me).name;
 			}
-			if (!fitting || busy) return;
-			const elapsed = lastDraw ? Math.max(0, now - lastDraw) : 0;
+			if (!fitting || pendingPreview) return;
+			const elapsed = lastDraw ? now - lastDraw : 0;
 			lastDraw = now;
 			zoom = motion.matches ? target : zoom + (target - zoom) * (1 - Math.exp(-0.016 * elapsed));
 			try {
@@ -628,10 +634,14 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 					Number(light.value), Number(sample.value),
 					live?.condition ?? 0, live?.wear ?? 0, live?.gear ?? 0, selected.physique
 				);
-				if (fitting.submitted) {
-					const submission = busy = fitting.submitted();
-					const done = () => { if (busy === submission) busy = undefined; };
-					void submission.then(done, done);
+				// The private stage owns a separate device. Bound its software
+				// queue independently, including across closing and reopening.
+				if (previewQueue) {
+					const draw = pendingPreview = previewQueue.onSubmittedWorkDone();
+					const done = () => {
+						if (pendingPreview === draw) pendingPreview = undefined;
+					};
+					void draw.then(done, done);
 				}
 				if (action >= 1 && action <= 3) action = 0;
 				loading.hidden = true;

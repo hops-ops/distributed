@@ -54,7 +54,7 @@ impl ReefRenderer {
             node.name = "Rooted coral, algae and kelp garden".into();
             node.receive_shadow = true;
             Some(ReefCover {
-                id,
+                surface: clip::Surface::plants(id, &far),
                 plan,
                 near,
                 build: None,
@@ -69,13 +69,26 @@ impl ReefRenderer {
             let model = model::fish_mesh(school);
             let mut geometry = mesh_from(model.positions, model.uv, model.indices)?;
             set_colors(&mut geometry, model.colors)?;
+            // fish.wgsl clamps the formation even after fleeing a swimmer
+            // or boat. Enclose its full orbit, not just the resting mesh at
+            // the origin. Pitch, roll and heading preserve body length.
+            let motion = school.motion();
+            let travel = (school.radius - motion[1] * 0.97 - 0.025).max(0.42);
+            if let Some(sphere) = &mut geometry.bounding_sphere {
+                let body = sphere.center.length() + sphere.radius;
+                // Up to .165 m vertical motion, .263 lengths of tail beat
+                // and a fin stroke of at most .56 times its radius.
+                sphere.center = Vector3::ZERO;
+                sphere.radius =
+                    f64::from(travel.hypot(0.17) + 0.27 * motion[1]) + 1.57 * body + 0.01;
+            }
             let mut material = Arc::clone(&self.fish);
             let phase = game_sim::grid::unit(school.seed) * std::f32::consts::TAU;
             let params = &mut Arc::make_mut(&mut material)
                 .properties_mut()
                 .vertex_uniforms;
             params[0] = [0., school.radius, phase, school.count as f32];
-            params[1] = school.motion();
+            params[1] = motion;
             params[4][0] = school.below;
             let id = gpu
                 .spawn_with_material(root, Arc::new(geometry), material, Default::default())
@@ -87,7 +100,6 @@ impl ReefRenderer {
                 f64::from(game_sim::mobpit::drainage::BASIN.level() - school.below),
                 f64::from(school.center[1]),
             );
-            node.frustum_culled = false;
             out.push((school, id));
         }
         Ok(RoomReef {
@@ -139,7 +151,7 @@ fn reef_lods(
 }
 
 struct ReefCover {
-    id: Object3D,
+    surface: clip::Surface,
     plan: model::GardenPlan,
     near: Option<Arc<BufferGeometry>>,
     build: Option<model::GardenBuild>,
@@ -184,7 +196,7 @@ impl ReefCover {
         if ready != self.detailed {
             let node = gpu
                 .scene_mut()
-                .get_mut(self.id)
+                .get_mut(self.surface.node)
                 .map_err(|e| e.to_string())?;
             if let NodeKind::Mesh(mesh) = &mut node.kind {
                 mesh.geometry = Arc::clone(if ready {
@@ -192,6 +204,7 @@ impl ReefCover {
                 } else {
                     &self.far
                 });
+                self.surface = clip::Surface::plants(self.surface.node, &mesh.geometry);
             }
             self.detailed = ready;
         }
@@ -252,6 +265,10 @@ pub(super) struct RoomReef {
     cover: Option<ReefCover>,
 }
 impl RoomReef {
+    pub fn surface(&self) -> Option<&clip::Surface> {
+        Some(&self.cover.as_ref().filter(|c| !c.plan.empty())?.surface)
+    }
+
     pub fn excavate(
         &mut self,
         gpu: &mut GpuApp,
@@ -269,7 +286,7 @@ impl RoomReef {
         cover.detailed = false;
         let node = gpu
             .scene_mut()
-            .get_mut(cover.id)
+            .get_mut(cover.surface.node)
             .map_err(|e| e.to_string())?;
         let lods = reef_lods(&cover.plan, layout, bed)?;
         node.visible = lods.is_some();
@@ -277,6 +294,7 @@ impl RoomReef {
             if let NodeKind::Mesh(mesh) = &mut node.kind {
                 mesh.geometry = Arc::clone(&far);
             }
+            cover.surface = clip::Surface::plants(cover.surface.node, &far);
             cover.far = far;
             cover.near = near;
         }

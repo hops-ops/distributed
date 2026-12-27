@@ -47,13 +47,13 @@ impl Tracks {
             return;
         }
         // Under 25 cm is reserved for pads and split hooves in soil.wgsl.
-        let length = if entity.kind == "companion" {
+        let length = if entity.kind == ActorKind::Companion {
             match entity.pet {
                 game_sim::mobpit::companion::CAT => 0.10,
                 game_sim::mobpit::companion::DOG => 0.16,
                 _ => 0.18,
             }
-        } else if entity.kind == "mob" {
+        } else if entity.kind == ActorKind::Mob {
             (mob_radius(entity.tier) as f32 * 0.62).clamp(0.3, 0.9)
         } else {
             0.36

@@ -1,5 +1,4 @@
-// Solve once per blade in a compute pass. Every output slot belongs to
-// exactly one thread. The subsequent draw reads only the projected stems.
+// Solve once per candidate, then draw only the surviving stems.
 @group(0) @binding(1) var<uniform> turf:GrassFrame;
 @group(0) @binding(2) var<storage,read> burn_data:array<u32>;
 @group(0) @binding(3) var<storage,read> meadow:array<vec2<u32>>;
@@ -7,6 +6,11 @@
 @group(0) @binding(5) var<storage,read> footprints:array<u32>;
 @group(0) @binding(6) var<storage,read_write> stems:array<Blade>;
 @group(0) @binding(7) var<storage,read> verge_data:array<u32>;
+struct DrawIndexed {
+    indices: u32, instances: atomic<u32>, first_index: u32,
+    base_vertex: i32, first_instance: u32,
+}
+@group(0) @binding(8) var<storage,read_write> draws:array<DrawIndexed,5>;
 
 fn impression(p:vec2<f32>) -> vec3<f32> {
     if turf.contact.z<=0. {return vec3(0.);}
@@ -19,10 +23,23 @@ fn impression(p:vec2<f32>) -> vec3<f32> {
     return mix(near,far,f.y).xyz;
 }
 
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
-    let id = invocation.x;
-    let batch = patches[id >> 6u];
+// A tile can straddle the near corners of the view. Test each bent ribbon
+// before shading it. Its centreline stays between root and tip in XZ.
+// The bow adds at most .34*t*(1-t) of horizontal reach to Y, and lateral
+// width can grow by up to .52 under the grazing-angle correction.
+fn outside(root:vec3<f32>,tip:vec3<f32>,width:f32)->bool {
+    let bow = vec3(0.,.085*length(tip.xz),0.);
+    let center = vec4(root + .5*(tip+bow),1.);
+    let extent = .5*(abs(tip)+bow);
+    for (var i=0u;i<4u;i++) {
+        let plane = turf.sides[i];
+        let farthest = dot(plane,center) + dot(abs(plane.xyz),extent);
+        if farthest < -1.53*width-.001 {return true;}
+    }
+    return false;
+}
+
+fn grow(id:u32, batch:u32) -> Blade {
     let page = batch >> 24u;
     let tile = (batch >> 16u) & 255u;
     let index = (batch & 0xffc0u) + (id & 63u);
@@ -37,27 +54,25 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     let b = meadow[base+1u];
     let c = meadow[base+81u];
     let d = meadow[base+82u];
-    // A rejected root collapses to a point in the vertex stage.
-    stems[id].root = vec4(0.);
     let h = bitcast<vec4<f32>>(vec4(a.x,b.x,c.x,d.x));
-    if any(h < vec4(-100.)) { return; }
+    if any(h < vec4(-100.)) { return Blade(); }
     let f = coord - vec2<f32>(cell);
     // Same diagonal and linear planes as Heightfield::triangle_plane.
     let slope = select(vec2(h.w-h.z,h.z-h.x),vec2(h.y-h.x,h.w-h.y),f.x>f.y);
     let ground = h.x + dot(f,slope);
     let uv = xy/40.;
     let water = mix(mix(room.levels.x,room.levels.y,uv.x),mix(room.levels.z,room.levels.w,uv.x),uv.y);
-    if ground <= water + .018 { return; }
+    if ground <= water + .018 { return Blade(); }
     let xz = room.origin.xy + (xy-20.)*vec2(1.,-1.);
     let root = vec3(xz.x,ground,xz.y);
     let distance = length(turf.eye.xyz-root);
     let curve = turf.density;
-    if distance>=curve.w { return; }
+    if distance>=curve.w { return Blade(); }
     let phase = room.origin.zw + xy;
     let road = verge_point(xz*vec2(1.,-1.));
     let road_page = verge_page(road.room);
     let road_tile = verge_core(road_page,road.local);
-    if road_tile==255u { return; }
+    if road_tile==255u { return Blade(); }
     let rate = 1./(1.+pow(distance/curve.y,curve.z));
     let ta=unpack4x8unorm(a.y);
     let tb=unpack4x8unorm(b.y);
@@ -93,7 +108,7 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     }
     let count = 6.25 * curve.x * growth * rate;
     let rank = (f32(index)+.5)/max(count,.01);
-    if rank>=1. { return; }
+    if rank>=1. { return Blade(); }
     let bunch = grass_noise(world,2048u);
     let tuft = grass_noise(world,5304u);
     let vigor = smoothstep(.07,.93,bunch*.63+tuft*.37);
@@ -114,7 +129,7 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     }
     let thickness = (1.-smoothstep(.72,1.,rank))*(1.-smoothstep(.76*curve.w,curve.w,distance));
     let live = thickness*(1.-smoothstep(.13,.79,fire))*(1.-smoothstep(.36,1.03,dew.x)*.93);
-    if live<.015 { return; }
+    if live<.015 { return Blade(); }
     let stand = saturate(traits.zw);
     let canopy = grass_canopy(world,stand,ground-water,dew.y,climate.grass,vigor);
     let clump = canopy.clump;
@@ -172,6 +187,9 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     // Negative width identifies a flowering stem to both draw batches.
     let width = select(leaf,-.0029,stalk)
         * min(5.6,inverseSqrt(rate)) * sqrt(live);
+    // Keep stalks whose ears or windblown chaff can enter from off screen.
+    let foot = root-vec3(0.,.013,0.);
+    if !stalk && outside(foot,offset3,width) {return Blade();}
     var tint = grass_green(stand.y,vigor,.72*r.w+.28*clump);
     tint *= mix(vec3(.58,.74,.91),vec3(1.21,1.10,1.04),clump);
     if fine { tint = mix(tint,tint*vec3(.90,.95,1.12)+vec3(.017,.018,.036),1.-stand.x*.75); }
@@ -192,6 +210,43 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
     }
     let twist = select((v.z-.5)*2.2*flex,f32(form),stalk);
     let surface = dry*(1.-dew.x*dew.x)*(1.-smoothstep(.015,.64,heat));
-    stems[id] = Blade(vec4(root-vec3(0.,.013,0.),width),
+    return Blade(vec4(foot,width),
         vec4(offset3,twist),tint,pack2x16unorm(vec2(turns,surface)));
+}
+
+// Pack each tile block in lane order. One global reservation per nonempty
+// block avoids thousands of threads contending for the same draw count.
+var<workgroup> occupied:array<atomic<u32>,2>;
+var<workgroup> first:u32;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
+    let id = invocation.x;
+    let lane = id & 63u;
+    let batch = patches[id >> 6u];
+    let level = (batch >> 1u) & 3u;
+    let blade = grow(id,batch);
+    let bit = 1u << (lane & 31u);
+    let alive = blade.root.w != 0.;
+    if alive { atomicOr(&occupied[lane >> 5u], bit); }
+    workgroupBarrier();
+    let low = atomicLoad(&occupied[0]);
+    let high = atomicLoad(&occupied[1]);
+    if lane==0u {
+        let count = countOneBits(low) + countOneBits(high);
+        if count>0u {
+            first = turf.starts[level] + atomicAdd(&draws[level].instances,count);
+        }
+        // Only the first lane can grow a head.
+        if blade.root.w<0. && level<2u {
+            let head = atomicAdd(&draws[4].instances,1u);
+            stems[arrayLength(&stems)-1u-head] = blade;
+        }
+    }
+    workgroupBarrier();
+    if alive {
+        let prefix = bit - 1u;
+        let rank = select(countOneBits(low & prefix), countOneBits(low) + countOneBits(high & prefix), lane>=32u);
+        stems[first + rank] = blade;
+    }
 }

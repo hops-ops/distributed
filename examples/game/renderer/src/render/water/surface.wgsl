@@ -1,13 +1,16 @@
 // Four independently phased spectral cascades and the room shore history.
+// Header (time, active impacts, wind, hulls), pairs of impact vectors, then hull triples.
 @group(1) @binding(3) var<storage,read> contact_grid: array<vec4<f32>>;
 @group(1) @binding(4) var<storage,read> cloud_pages:array<u32>;
 // Hull coordinates use the frame's floating origin. Spectral coordinates
 // wrap every 32 rooms and would put the boat in the wrong place at a cut.
 fn sea_hulls(point: vec2<f32>) -> HullContactSample {
     var hit = HullContactSample(0., vec2(0.), 0., 0.);
-    let count = u32(contact_grid[HULL_START].x);
+    let count = u32(contact_grid[0].w);
+    if count == 0u { return hit; }
+    let start = 1u + 2u * u32(contact_grid[0].y);
     for (var i = 0u; i < count; i++) {
-        let base = HULL_START + 1u + 3u*i;
+        let base = start + 3u*i;
         let frame = contact_grid[base];
         let delta = point - frame.xy;
         // Largest supported skiff has a pressure footprint under 4 m.
@@ -39,10 +42,10 @@ var<private> sea_stirred:f32;
 fn sea_contacts(p:vec2<f32>)->vec4<f32> {
     sea_stirred=0.;
     var result=vec4(0.0);
-    for(var i=0u;i<16u;i++) {
+    let count = u32(contact_grid[0].y);
+    for(var i=0u;i<count;i++) {
         let e=contact_grid[1u+i*2u];let data=contact_grid[2u+i*2u];
-        let age=contact_grid[0].x-e.z;
-        if age<0.0||age>=3.2||e.w<=0.0 {continue;}
+        let age=e.z;
         let d=sea_delta(p,e.xy);
         // Elliptical metric from water::interaction::ripple. The gradient
         // uses the same metric so the reflected highlights move with the crest.
@@ -96,7 +99,7 @@ fn deform(position: vec3<f32>, normal: vec3<f32>, weather: vec2<f32>) -> vec3<f3
 // Periodic value noise, so both the near-field detail and the sky remain
 // coherent across the phase lattice and floating-origin rebases.
 fn sea_hash(p:vec2<i32>)->f32 {
-    let v=vec2<u32>(((p%4096)+4096)%4096);
+    let v=vec2<u32>(p)&vec2(4095u);
     var h=v.x*1664525u+v.y*1013904223u+0x9e3779b9u;
     h=(h^(h>>16u))*0x7feb352du;h=(h^(h>>15u))*0x846ca68bu;
     return f32(h>>8u)/16777216.0;
@@ -178,10 +181,11 @@ fn sea_cells(p:vec2<f32>)->f32 {
     for(var z=-1;z<=1;z++){for(var x=-1;x<=1;x++){
         let j=i+vec2(x,z);
         let centre=vec2<f32>(j)+vec2(sea_hash(j),sea_hash(j+vec2(123,47)))*0.83+0.085;
-        let d=length(p-centre);
-        if d<first {second=first;first=d;} else {second=min(second,d);}
+        let d=dot(p-centre,p-centre);
+        second=min(second,max(first,d));
+        first=min(first,d);
     }}
-    return second-first;
+    return sqrt(second)-sqrt(first);
 }
 // Water-to-air Fresnel power. The critical angle is evaluated with the
 // inverse refractive index of the above-water branch; TIR retains all light.
@@ -229,6 +233,9 @@ fn sea_under_reflection(v:vec3<f32>,ray:vec3<f32>,fallback:vec3<f32>,detail:f32)
     return fallback;
 }
 fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
+    // The high-water reserve, dry bank and boat cutouts all have zero
+    // coverage. This transparent pass never writes depth.
+    if surface.color.r<=-.38 {return vec4(0.);}
     let p=surface.uv*40.;let t=contact_grid[0].x;
     let stage=water_stage(surface.uv);
     let signed_depth=surface.color.r+stage.x;let sea=surface.color.g;let flow=surface.color.b;
@@ -247,33 +254,40 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let wave=(wave_height*(1.-ice*.95)+(swash+contact.x)*liquid)*(1.-ice*.8);
     let depth=select(signed_depth+wave,max(signed_depth+wave,history.z),history.z>0.001);
     let wade=max(0.0,depth);
+    if wade==0. || hull.exclusion==1. {return vec4(0.);}
     // A displaced corner may move laterally across a steep bank. Use
     // the retained bed depth as a second optical shoreline so the sheet
     // feathers into the actual receiver, including the reserved high-water
     // contour, rather than drawing a hard intersecting triangle.
-    let receiver_depth=viewport_read_depth(water_screen(surface.view_position));
+    let at=water_screen(surface.view_position);
+    let below=(climate.edge.w>.001 || u.camera.y<surface.position.y-.003) && eye.y<.02;
+    let receiver_depth=viewport_read_depth(at);
     let gap=receiver_depth+surface.view_position.z;
     let receiver=surface.view_position*(receiver_depth/max(.001,-surface.view_position.z));
     let bed_gap=dot(u.view[1].xyz,surface.view_position-receiver);
     let receiver_fade=smoothstep(0.,.036,max(bed_gap,gap*.025));
+    if !below && receiver_fade==0. {return vec4(0.);}
     let clipped_edge=smoothstep(-.38,-.32,surface.color.r);
     let downhill=water_downhill(surface.uv,stage.yz);
     let current=water_current(surface.uv);
     let speed=length(current);
     let across=vec2(-current.y,current.x)/max(.05,speed);
     let motion=smoothstep(.015,.38,speed);
-    let transport=transported_noise(p,current,t);
+    // Motion weights every use of this pair of advected noise fields.
+    var transport=0.;
+    if motion>0. {transport=transported_noise(p,current,t);}
     let stream=across*(transport-.5)*motion*2.;
     let hull_gradient=hull.slope*vec2(1.,-1.)*smoothstep(0.,.24,signed_depth);
     let slope=(a.shading.xy+b.shading.xy+c.shading.xy*detail+d.shading.xy*detail*0.75+hull_gradient)*liquid;
-    let fine=vec2(sea_noise(p*6.4+t*0.10),sea_noise(p.yx*6.4-t*0.09))-0.5;
+    var fine=vec2(0.);
+    if detail>0. {fine=vec2(sea_noise(p*6.4+t*0.10),sea_noise(p.yx*6.4-t*0.09))-0.5;}
     var ripples=vec3(0.);
     if rain>0.025 && detail>.05 {ripples=sea_rain(p*3.2,t,rain)*detail*liquid;}
     let normal_local=slope-downhill+ripples.xy*.146+contact.yz*liquid+stream*flow*0.036+fine*detail*(0.04+wind*0.10)*liquid;
     // Rooms are reflected about z when they enter the Y-up render world.
     let n=normalize(vec3(-normal_local.x,1.,normal_local.y));
     let sun=normalize(climate.sun.xyz);let moon=normalize(climate.moon.xyz);
-    if (climate.edge.w>.001 || u.camera.y<surface.position.y-.003) && eye.y<.02 {
+    if below {
         // Snell's window transmits the sky only inside the exit cone. A
         // three-sample roughness average softens its moving wave facets.
         let air_ray=refract(-eye,-n,1.333);
@@ -282,7 +296,6 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         var sky_ray=normalize(vec3(-eye.x,.035,-eye.z));
         if dot(air_ray,air_ray)>.00001 {sky_ray=normalize(air_ray);}
         let sky=sea_sky(sky_ray,sun,moon,daylight,climate.moon.w);
-        let at=water_screen(surface.view_position);
         // Read along the refracted outgoing direction and reject a sample
         // on a nearer submerged object, or one beyond the actual viewport.
         let air_view=(u.view*vec4(sky_ray,0.)).xyz;
@@ -311,7 +324,7 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let reflected=reflect(-eye,n);
     let refracted=refract(-eye,n,1.0/1.333);
     let path=wade/max(0.14,-refracted.y);
-    let bed=water_bed(surface.view_position,refracted,path);
+    let bed=water_bed(surface.view_position,refracted,path,at,gap);
     let transmission=exp(-bed.w*vec3(3.48,1.49,1.08));
     let scatter=mix(vec3(0.021,0.46,0.50),vec3(0.01,0.21,0.36),sea*0.77);
     let lit=mix(.13,.92,daylight)*(1.-.26*climate.air.x);
@@ -365,8 +378,6 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let spectral_foam=clamp(a.displacement.w+b.displacement.w+c.displacement.w*0.7,0.,1.);
     let whorl=mix(sea_noise(p*3.2),transport,motion);
     let pore=sea_noise(p*25.6+whorl*4.1);
-    let web=sea_cells(p*6.4+whorl*0.65);
-    let lace=1.0-smoothstep(0.035,0.22,web);
     let front=wade-0.025+(whorl-0.5)*0.021;
     let bank=exp(-(front*front)/0.000196)*smoothstep(0.0,0.009,wade);
     let filament=(wade-0.055+(whorl-0.5)*0.028)/0.011;
@@ -375,8 +386,14 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let bow=hull.foam*(.86+.75*pore)*smoothstep(.025,.18,wade);
     let current_lace=smoothstep(.54,.76,transport)*motion*flow*(1.-.65*sea)*smoothstep(.025,.24,wade);
     let foam_mass=clamp(spectral_foam*0.58+(history.y*0.65+0.48)*bank+strand*history.y+crest*0.22+abs(contact.x)*2.+bow+current_lace*.66,0.,1.);
-    let foam=foam_mass*mix(0.08+0.92*lace,0.63,foam_mass)*(0.7+0.3*pore)*liquid;
-    color=mix(color,mix(vec3(0.45,0.58,0.57),vec3(0.90,0.97,0.94),pore)*mix(0.33,1.,daylight),foam);
+    var foam=0.;
+    // The nine-cell search only contributes where foam is present.
+    if foam_mass>0. && liquid>0. {
+        let web=sea_cells(p*6.4+whorl*0.65);
+        let lace=1.0-smoothstep(0.035,0.22,web);
+        foam=foam_mass*mix(0.08+0.92*lace,0.63,foam_mass)*(0.7+0.3*pore)*liquid;
+        color=mix(color,mix(vec3(0.45,0.58,0.57),vec3(0.90,0.97,0.94),pore)*mix(0.33,1.,daylight),foam);
+    }
     color+=vec3(.076,.139,.15)*ripples.z*lit;
     // Wakes and footfalls, the lace of a breaking edge and tumbling crests.
     let stir=sea_stirred+hull.foam*1.3+foam*.85+.55*crest+.35*spectral_foam;
