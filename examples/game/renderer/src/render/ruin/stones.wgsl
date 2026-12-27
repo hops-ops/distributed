@@ -37,6 +37,10 @@ struct Cut {
     place:vec3<f32>,
     // Its height in the building, for what was laid down level (m).
     level:f32,
+    // Which side of the piece stood upright (1), and how far this is below its
+    // top on an upright face (m).
+    rise:vec3<f32>,
+    below:f32,
 };
 struct Finish {
     color:vec3<f32>,
@@ -151,6 +155,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let r=cross(dy,out); let t=cross(out,dx);
     let turn=select(-1.,1.,dot(dx,r)>0.);
     let ox=dpdx(on); let oy=dpdy(on);
+    let level=select(s.uv.y,s.color.g,dressed);
+    let miss=abs(dpdx(q)-dpdx(level))+abs(dpdy(q)-dpdy(level));
+    let rise=select(vec3(0.),vec3(1.),miss==vec3(min(miss.x,min(miss.y,miss.z))));
+    let tall=select(select(rise.xy,rise.xz,side==1),rise.yz,side==0);
     frame=mat3x3(normalize(turn*(r*ox.x+t*oy.x)+vec3(1.e-12)),normalize(turn*(r*ox.y+t*oy.y)+vec3(0.,1.e-12,0.)),out);
     // Whoever is in the house sees its room, and not only a hole in its roof.
     let hero=indoors(vec3(climate.wonder.z,climate.house[1].x-1.,climate.wonder.w));
@@ -173,8 +181,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var bed=1.;
     // On a rough piece a corner carries how near an edge it is.
     let gap=select(vec2(.07-.14*s.color.g),s.uv2-abs(on),dressed);
-    let level=select(s.uv.y,s.color.g,dressed);
-    let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,s.position,level);
+    let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,select(built,s.position,dressed),level,rise,dot(tall,s.uv2-on));
     if dressed {
         let material=code%32;
         look=finish(cut,material);
@@ -187,6 +194,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var relief=look.relief;
     rough=look.rough;
     metal=look.metal;
+    // What fell is dusty, and has earth on it, most where it lies on the ground
+    // and below.
+    let fell=smoothstep(.04,.25,abs(s.position.y-level));
+    let low=1.-smoothstep(.05,.45,s.position.y-climate.ground.w);
+    let under=.5-.5*(vec4(out,0.)*u.view).y;
+    let dust=stone_noise(built,45.);
+    color=mix(color,vec3(.400,.360,.300),.55*fell*smoothstep(.35,.65,dust));
+    color=mix(color,vec3(.150,.110,.075)*(.6+.8*grit),.80*fell*smoothstep(.62,.95,max(low,under)+.5*(dust-.5)+.3*(grit-.5)));
     // Moss keeps to the damp foot of the wall and to ledges.
     let settled=deposition(s.position);
     let foot=exp(-1.5*high)*step(.9,bed);
