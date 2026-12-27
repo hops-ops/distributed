@@ -917,6 +917,14 @@ impl PitRenderer {
             .count()
     }
 
+    /// Whether the building in the player's room is there as a whole.
+    pub fn built(&self) -> bool {
+        let inner = self.inner.borrow();
+        let room = inner.focus.and_then(|(_, x, y)| inner.rooms.get(&(x, y)));
+        room.and_then(|room| room.ruin.as_ref())
+            .is_none_or(ruin::Ruin::built)
+    }
+
     /// Number of triangles in the visible meshes intersecting the camera frustum.
     pub fn triangles(&self) -> usize {
         let inner = self.inner.borrow();
