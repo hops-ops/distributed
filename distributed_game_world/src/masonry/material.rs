@@ -246,7 +246,7 @@ impl Bond {
         } else if a.material.is_wood() || b.material.is_wood() {
             &NOTCH
         } else if both(|m| m == Marble) {
-            if a.form.is_round() || b.form.is_round() {
+            if on_top && (a.form.is_round() || b.form.is_round()) {
                 &DRY
             } else if on_top {
                 &DOWELS
