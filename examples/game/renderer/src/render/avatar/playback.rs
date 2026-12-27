@@ -193,7 +193,17 @@ impl Mixer {
             let mut blend = |v: &[f64], w: f64| {
                 if binding.property == Property::Rotation {
                     let q = Quaternion::from_slice(v).normalize();
-                    rotation = rotation.slerp(q, w / (weight + w));
+                    // The first sample has full influence. Take the same
+                    // hemisphere as slerp(identity, q, 1) without trig.
+                    rotation = if weight == 0. {
+                        if q.w < 0. {
+                            -q
+                        } else {
+                            q
+                        }
+                    } else {
+                        rotation.slerp(q, w / (weight + w))
+                    };
                     weight += w;
                 } else {
                     for (out, x) in result.iter_mut().zip(v) {
