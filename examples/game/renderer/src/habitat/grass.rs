@@ -32,6 +32,8 @@ pub(crate) struct Tile {
     pub height: f32,
     pub radius: f32,
     pub cover: f32,
+    /// Whether some of it is mown.
+    pub lawn: bool,
 }
 
 impl Tile {
@@ -44,6 +46,8 @@ impl Tile {
 #[derive(Default)]
 pub(crate) struct Survey {
     pub tiles: Vec<Tile>,
+    /// Lowest and highest x and y of what is mown.
+    pub lawn: Option<[[f32; 2]; 2]>,
     base: Arc<[u8]>,
     pub upload: Option<Arc<[u8]>>,
 }
@@ -103,7 +107,8 @@ impl Survey {
         }
         let base: Arc<[u8]> = bytes.into();
         Self {
-            tiles: Self::tiles(&base),
+            tiles: Self::tiles(&base, clear.lawn),
+            lawn: clear.lawn,
             upload: Some(Arc::clone(&base)),
             base,
         }
@@ -129,11 +134,11 @@ impl Survey {
                 data[at + 4..at + 8].fill(0);
             }
         }
-        self.tiles = Self::tiles(&page);
+        self.tiles = Self::tiles(&page, self.lawn);
         self.upload = Some(page);
     }
 
-    fn tiles(bytes: &[u8]) -> Vec<Tile> {
+    fn tiles(bytes: &[u8], lawn: Option<[[f32; 2]; 2]>) -> Vec<Tile> {
         let mut tiles = Vec::with_capacity(TILES * TILES);
         for index in 0..TILES * TILES {
             let start = (index % TILES + (index / TILES) * SIDE) * CELLS;
@@ -153,7 +158,12 @@ impl Survey {
                 // The height range is fixed for the life of the page. The
                 // view only adds the current grass length to this bound.
                 let half_height = (high - low) * 0.5 + 0.48;
+                let from = [index % TILES, index / TILES].map(|v| v as f32 * WIDTH - HALF);
+                let meets = |[min, max]: [[f32; 2]; 2]| {
+                    (0..2).all(|k| min[k] < from[k] + WIDTH && from[k] < max[k])
+                };
                 tiles.push(Tile {
+                    lawn: lawn.is_some_and(meets),
                     index: index as u8,
                     height: (low + high) * 0.5 + 0.48,
                     radius: HALF_DIAGONAL.hypot(half_height + 0.014),

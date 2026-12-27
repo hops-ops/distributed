@@ -183,11 +183,33 @@ fn fallen_leaves(p:vec2<f32>,wet:f32,detail:f32)->vec4<f32>{
     }
     return vec4(mix(vec3(.19,.115,.060),litter.rgb,detail)*(1.-.35*wet),litter.w*detail);
 }
+// Short blades of grass lying across one another, 4 mm wide: how far up the topmost
+// one is seen, 0 between them to 1 at a tip.
+fn sward(p:vec2<f32>)->f32{
+    var top=0.;
+    for(var k=0;k<4;k++){
+        let turned=array<vec2<f32>,4>(vec2(1.,0.),vec2(.6,.8),vec2(-.8,.6),vec2(.28,-.96))[k];
+        let q=vec2(dot(p,turned),dot(p,vec2(-turned.y,turned.x)))*(10.+1.5*f32(k))+f32(k)*3.7;
+        let tuft=stone_cell(vec3(floor(q.x),41.+f32(k),floor(q.y)),4096.);
+        let a=tuft.x*6.2832;
+        let o=fract(q)-.5;
+        let l=vec2(o.x*cos(a)+o.y*sin(a),o.y*cos(a)-o.x*sin(a));
+        let row=(l.y+.12*(tuft.y-.5)*sin(l.x*5.+tuft.z*6.))*25.;
+        let r=fract(sin(floor(row)*12.9898+tuft.y*78.233)*43758.5453);
+        let t=(l.x+.6)/(.35+.75*r);
+        let across=abs(2.*fract(row)-1.);
+        if t>1. || across>1.-t*t*t {continue;}
+        let whole=1.-smoothstep(.34,.5,max(abs(o.x),abs(o.y)));
+        top=max(top,(.25+.45*t+.3*r)*(1.-.35*across)*whole);
+    }
+    return top;
+}
 fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
     return select(color,dazzle*color,light_type(i)==0.);
 }
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let p=s.uv1*40.;
+    let pixel=max(length(dpdx(p)),length(dpdy(p)));
     let detail=1.-smoothstep(9.,32.,length(s.view_position));
     let soil=textureSample(color_map,color_sampler,p.yx*.675+vec2(.35,.07)).r;
     let fine=textureSample(color_map,color_sampler,p*1.75).r;
@@ -256,6 +278,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let turf=smoothstep(.012,.114,s.color.g-.81*s.color.r)*smoothstep(.10,.34,height);
     var dry=0.;
     if turf>0. {
+        var blades=.5;
+        if pixel<.006 {blades=mix(sward(p),.5,smoothstep(.002,.006,pixel));}
+        inland=mix(inland,s.color.rgb*(1.+.1*mottling)*(1.-.33*damp_variation)*(.35+1.3*blades),.8*turf);
         let canopy=grass_canopy(s.uv1/32.,max(s.uv2,vec2(0.)),height,settled.y,climate.grass,.5);
         let straw=mix(canopy.cured,1.,grass_straw_tint(grass_bleaching(canopy,.5)));
         dry=mix(straw,1.,canopy.litter);

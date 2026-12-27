@@ -61,8 +61,9 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     let blade = blades[turf.starts[u32(p.x)] + vertex_instance_index];
     let reach = length(u.camera.xyz-blade.root.xyz);
     let t = grass_row(uv.y,reach,vec3(turf.near_end,turf.middle_end,turf.far_end));
-    blade_t = t;
     let tip = blade.tip.xyz;
+    // Light gets down to the foot of a short one.
+    blade_t = mix(1.,t,.5+.5*smoothstep(.07,.16,length(tip)));
     let bow = length(tip.xz)*.34;
     let shape = vec3(tip.x*(.18+.82*t),tip.y+bow*(1.-t),tip.z*(.18+.82*t));
     let tangent = normalize(vec3(tip.x*(.18+1.64*t),tip.y+bow*(1.-2.*t),tip.z*(.18+1.64*t)));

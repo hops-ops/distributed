@@ -202,9 +202,17 @@ pub fn wall_pieces(open: u8) -> Vec<WallPiece> {
 }
 
 /// Length of the blades of a lawn (m).
-const LAWN: f32 = 0.14;
+pub const LAWN: f32 = 0.06;
 /// How far around the fence it is mown as well (m).
 const MOWN: f32 = 1.2;
+
+/// Lowest and highest x and y of the lawn around a house.
+pub fn lawn(site: super::ruin::Site) -> Option<[[f32; 2]; 2]> {
+    let [min, max] = site.area();
+    let mown = [min.map(|v| v - MOWN), max.map(|v| v + MOWN)];
+    (site.what == Building::House).then_some(mown)
+}
+
 const MARGIN: f32 = 0.36;
 const FEATHER: f32 = 0.48;
 const REACH: f32 = MARGIN + FEATHER;
@@ -248,8 +256,8 @@ impl Footprint {
 pub struct Clearings<'a> {
     paving: &'a RoadNetwork,
     footprints: Vec<Footprint>,
-    /// Lowest and highest x and y of what is mown.
-    lawn: Option<[[f32; 2]; 2]>,
+    /// What is mown.
+    pub lawn: Option<[[f32; 2]; 2]>,
 }
 
 impl<'a> Clearings<'a> {
@@ -318,18 +326,14 @@ impl<'a> Clearings<'a> {
         Self {
             paving,
             footprints,
-            lawn: sites
-                .ruin
-                .filter(|site| site.what == Building::House)
-                .map(|site| site.area())
-                .map(|[min, max]| [min.map(|v| v - MOWN), max.map(|v| v + MOWN)]),
+            lawn: sites.ruin.and_then(lawn),
         }
     }
 
     /// What is left of a stand where someone keeps it short.
-    pub fn mow(&self, [x, y]: [f32; 2], stand: Stand) -> Stand {
+    pub fn mow(&self, p: [f32; 2], stand: Stand) -> Stand {
         match self.lawn {
-            Some([[x0, y0], [x1, y1]]) if x0 < x && x < x1 && y0 < y && y < y1 => Stand {
+            Some([min, max]) if (0..2).all(|k| min[k] < p[k] && p[k] < max[k]) => Stand {
                 length: stand.length.min(LAWN),
                 straw: 0.4 * stand.straw,
                 ..stand
