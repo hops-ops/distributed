@@ -19,9 +19,6 @@ const GRAVITY: f32 = 9.81;
 const SHEAR: f64 = 0.4;
 /// Where the search for the balance ends, as a part of the weight.
 const CLOSE: f64 = 1e-3;
-/// What is asked for this many times what it bears breaks when the search is ten
-/// times as far from its end.
-const CLEAR: f64 = 1.5;
 /// From this strain on something loose breaks, whatever the rest carries.
 const FAR: f64 = 4.;
 /// How many joints the search for the balance looks at in one go. It takes
@@ -67,6 +64,8 @@ struct Strains {
 struct Bodies {
     /// By piece.
     of: Vec<usize>,
+    /// By piece, its own middle.
+    at: Vec<V3>,
     center: Vec<V3>,
     mass: Vec<f32>,
     count: Vec<u32>,
@@ -78,12 +77,12 @@ struct Bodies {
 impl Bodies {
     /// Single pieces `near` some places, or everywhere if there are none.
     fn new(plan: &Plan, cluster: &Cluster, near: &[V3]) -> Self {
-        let centers: Vec<V3> = cluster.pieces.iter().map(|p| p.center(plan)).collect();
-        let n = centers.len();
+        let at: Vec<V3> = cluster.pieces.iter().map(|p| p.center(plan)).collect();
+        let n = at.len();
         let mut size = GROUP;
         let (cells, groups) = loop {
             let cell = |p: &V3| p.map(|v| (v / size).floor() as i32);
-            let cells: Vec<_> = centers.iter().map(cell).collect();
+            let cells: Vec<_> = at.iter().map(cell).collect();
             let mut groups = HashMap::new();
             for cell in &cells {
                 let next = groups.len();
@@ -101,7 +100,7 @@ impl Bodies {
                 near.iter().any(far)
             };
             let joints = || cluster.joints.iter().map(|j| (j, j.of.map(usize::from)));
-            let mut single: Vec<_> = centers.iter().map(close).collect();
+            let mut single: Vec<_> = at.iter().map(close).collect();
             // A long piece may end there and have its middle elsewhere.
             for (joint, [a, b]) in joints() {
                 if b < n && single[a] != single[b] && close(&joint.center) {
@@ -122,9 +121,10 @@ impl Bodies {
             count: Vec::new(),
             group: Vec::new(),
             groups: groups.len(),
+            at: Vec::new(),
         };
         // The root of a block is its first piece.
-        for (i, (piece, at)) in cluster.pieces.iter().zip(&centers).enumerate() {
+        for (i, (piece, at)) in cluster.pieces.iter().zip(&at).enumerate() {
             let first = find(&mut root, i);
             let body = if first == i {
                 all.center.push([0.; 3]);
@@ -146,6 +146,7 @@ impl Bodies {
         for (center, mass) in all.center.iter_mut().zip(&all.mass) {
             *center = center.map(|v| v / mass);
         }
+        all.at = at;
         all
     }
 }
@@ -675,7 +676,7 @@ impl Search {
                 let [lo, hi] = piece.bounds(plan);
                 let mass = f64::from(piece.mass(plan));
                 let own = Hold {
-                    at: piece.center(plan),
+                    at: self.bodies.at[place],
                     half: 0.5 * f64::from(hi[long] - lo[long]),
                     force: pull.map(|v| f64::from(v) * mass),
                     moment: [0.; 3],
@@ -686,7 +687,7 @@ impl Search {
         let mut joints = Vec::with_capacity(self.springs.len());
         for spring in &self.springs {
             let joint = &cluster.joints[spring.joint];
-            let first = cluster.pieces[usize::from(joint.of[0])].center(plan);
+            let first = self.bodies.at[usize::from(joint.of[0])];
             joints.push((spring.joint, strain(joint, first, still)));
             for (&place, sign) in joint.of.iter().zip([1., -1.]) {
                 let place = usize::from(place);
@@ -732,6 +733,15 @@ impl Load {
         search
     }
 
+    /// Search on for the balance of a cluster that nobody touched, and tell whether
+    /// it is found. Its joints keep it, so that a blow only changes what is near.
+    /// Nothing breaks.
+    pub fn settle(&mut self, plan: &Plan, cluster: &mut Cluster) -> bool {
+        let search = self.search(plan, cluster, &[]);
+        search.tell(&mut cluster.joints);
+        search.left() <= 1.
+    }
+
     /// How much of what it can bear each joint of a standing cluster carries.
     /// Nothing as long as the balance is not found: then ask again.
     pub fn strains(&mut self, plan: &Plan, cluster: &Cluster) -> Option<Vec<f64>> {
@@ -754,8 +764,8 @@ impl Load {
         let (pull, still) = (self.pull, self.still);
         let search = self.search(plan, cluster, &cluster.shaken);
         search.tell(&mut cluster.joints);
-        let left = search.left();
-        if left > 10. {
+        // Until then, what seems too much may be nothing.
+        if search.left() > 1. {
             return None;
         }
         let mut strains = search.strains(plan, cluster, pull, still);
@@ -771,18 +781,16 @@ impl Load {
             known
         });
         let near = std::mem::take(&mut cluster.shaken);
-        let broken = cluster.yields(plan, &strains, if left > 1. { CLEAR } else { 1. }, f64::MAX);
+        let broken = cluster.yields(plan, &strains, f64::MAX);
         if broken > 0 {
             return Some(broken);
         }
-        let stands = left <= 1. && guessed.is_empty();
-        if !stands {
-            cluster.shaken = near;
+        if guessed.is_empty() {
+            return Some(0);
         }
-        if left <= 1. {
-            guessed.into_iter().for_each(|at| cluster.shake(at));
-        }
-        stands.then_some(0)
+        cluster.shaken = near;
+        guessed.into_iter().for_each(|at| cluster.shake(at));
+        None
     }
 }
 
@@ -795,14 +803,14 @@ impl Cluster {
         }
     }
 
-    /// Break what is asked for the most, from some strain on, and tell how much
-    /// that is. What is asked for `far` too much breaks in any case.
-    fn yields(&mut self, plan: &Plan, strains: &Strains, least: f64, far: f64) -> usize {
+    /// Break what is asked for the most of what is too much, and tell how much that
+    /// is. What is asked for `far` too much breaks in any case.
+    fn yields(&mut self, plan: &Plan, strains: &Strains, far: f64) -> usize {
         let all = strains.joints.iter().map(|j| j.1);
         let worst = all
             .chain(strains.pieces.iter().map(|p| p.1))
             .fold(1., f64::max);
-        let gives = |strain: f64| strain > least && strain >= far.min(0.7 * worst);
+        let gives = |strain: f64| strain > 1. && strain >= far.min(0.7 * worst);
         let mut broken = 0;
         // The last ones first, so that the others keep their places.
         for &(joint, _) in strains.joints.iter().rev().filter(|j| gives(j.1)) {
@@ -851,6 +859,7 @@ impl Cluster {
         let mut strains = search.strains(plan, self, pull, false);
         self.joints.truncate(own);
         strains.joints.retain(|j| j.0 < own);
-        search.left() <= 10. && self.yields(plan, &strains, 1., FAR) > 0
+        // It fell, so what is about right will do.
+        search.left() <= 10. && self.yields(plan, &strains, FAR) > 0
     }
 }

@@ -148,7 +148,7 @@ impl Cluster {
 
     /// Put what is left of a piece in its place. The joints around it are as weak
     /// as they were.
-    fn leave(&mut self, plan: &Plan, place: usize, parts: Vec<Piece>) {
+    pub(super) fn leave(&mut self, plan: &Plan, place: usize, parts: Vec<Piece>) {
         // Take it out, with its joints.
         self.pieces.swap_remove(place);
         let (place, last) = (place as u16, self.pieces.len() as u16);
@@ -166,7 +166,10 @@ impl Cluster {
             let other = if a == place { b } else { a };
             let other = if other == last { place } else { other };
             let left = joint.left / (joint.area * joint.bond.toughness);
-            worn.push((other, left, joint.force));
+            // The new part comes first in its joints, and this force is the first
+            // one's.
+            let sign = if a == place { 1. } else { -1. };
+            worn.push((other, left, joint.force.map(|v| sign * v)));
             false
         });
         for part in parts {
@@ -355,8 +358,8 @@ fn shards(seat: &Seat, cells: Cells, hit: V3, key: u32) -> Vec<Cells> {
         let (v, at) = (seat.voxel(i), seat.middle(i));
         let on_rim = wide.iter().any(|&k| v[k] == 0 || v[k] + 1 == seat.grid[k]);
         // Teeth of a few voxels, with gaps between them.
-        let tooth = v[wide[0]] / 3 + 64 * (v[wide[1]] / 3);
-        if on_rim && roll(key ^ 0x66d1, u32::from(tooth)) < 0.38 {
+        let [x, y] = wide.map(|k| u32::from(v[k]) / 3);
+        if on_rim && roll(key ^ 0x66d1, x + 64 * y) < 0.38 {
             rim.put(i);
             continue;
         }

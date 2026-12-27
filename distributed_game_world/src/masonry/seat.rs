@@ -193,6 +193,14 @@ impl Seat {
         std::array::from_fn(|k| (f32::from(self.at[k]) + f32::from(self.size[k]) * unit[k]) * 1e-3)
     }
 
+    /// The middle of all its voxels, on the lattice (m). No form is uneven but
+    /// along x, so one row through it will do.
+    pub(super) fn center(&self) -> V3 {
+        let [n, y, z] = self.grid.map(f32::from);
+        let row = (0..self.grid[0]).map(|x| self.point([f32::from(x) + 0.5, 0.5 * y, 0.5 * z]));
+        row.fold([0.; 3], |sum, p| std::array::from_fn(|k| sum[k] + p[k] / n))
+    }
+
     /// The middle of a voxel, on the lattice (m).
     pub fn middle(&self, i: usize) -> V3 {
         self.point(self.voxel(i).map(|v| f32::from(v) + 0.5))
