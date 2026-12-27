@@ -302,7 +302,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
         result.emissive+=blurred*tint*.31830989*about;
         return result;
     }
-    let gloss=1.-smoothstep(.15,.45,rough);
+    let gloss=1.-smoothstep(.30,.55,rough);
     if gloss>0. {result.emissive+=gloss*mirrored(s,result.normal);}
     result.emissive+=shines;
     return result;
@@ -313,7 +313,9 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let n=normalize((vec4(normal,0.)*u.view).xyz);
     let ray=reflect(eye,n);
     let least=mix(vec3(.04),tint,step(.9,metal));
-    let much=least+(1.-least)*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
+    // What is not polished never becomes a mirror, however flat one looks at it.
+    let dull=rough*step(metal,.9);
+    let much=least+(1.-least)*(1.-dull)*(1.-dull)*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
     var around=overhead(ray);
     if town>0. {around=across(ray);}
     let inside=indoors(s.position);
@@ -322,7 +324,7 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let far=ends(s.position,ray);
     let long=min(far.x,min(far.y,far.z));
     let walls=vec3(.26,.24,.21)*room_light(s.position+.97*long*ray,-sign(ray)*step(far,vec3(long)),outdoors(.6));
-    return much*mix(around,hall(s.position,ray,walls),inside);
+    return much*mix(around,hall(s.position,ray,walls,dull),inside);
 }
 // How wet rain makes a face that looks this far up, and how much water stands on
 // it. It runs down a wall in streaks, and splashes up at its foot.

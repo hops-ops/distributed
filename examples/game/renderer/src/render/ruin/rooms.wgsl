@@ -41,8 +41,9 @@ fn ends(at:vec3<f32>,ray:vec3<f32>)->vec3<f32>{
     return (mix(lo,hi,step(vec3(0.),way))-at)/way;
 }
 // What a ray meets in a hall: its walls, its ceiling or its floor, which are this
-// bright, or what is outside of a window, a door or a hole.
-fn hall(at:vec3<f32>,ray:vec3<f32>,walls:vec3<f32>)->vec3<f32>{
+// bright, or what is outside of a window, a door or a hole. What is not polished
+// draws those out, the more the further away they are.
+fn hall(at:vec3<f32>,ray:vec3<f32>,walls:vec3<f32>,dull:f32)->vec3<f32>{
     let lo=vec3(climate.house[0].x,climate.house[1].z,climate.house[0].y);
     let hi=vec3(climate.house[0].z,climate.house[1].x,climate.house[0].w);
     let way=select(ray,vec3(1.e-4),abs(ray)<vec3(1.e-4));
@@ -51,7 +52,15 @@ fn hall(at:vec3<f32>,ray:vec3<f32>,walls:vec3<f32>)->vec3<f32>{
     let there=(at+way*min(far.x,far.z)-lo)/(hi-lo);
     let west=far.x<far.z;
     let side=select(select(3,2,way.z>0.),select(0,1,way.x>0.),west);
-    let open=smoothstep(.15,.65,wall_open(side,vec2(select(there.x,1.-there.z,west),there.y)));
-    let outside=climate.haze.rgb*mix(vec3(.40,.47,.30),vec3(1.7),smoothstep(-.02,.16,way.y));
+    let on=vec2(select(there.x,1.-there.z,west),there.y);
+    var open=wall_open(side,on);
+    if dull>0. {
+        let long=vec2(0.,2.*dull*dull*min(far.x,far.z)/(hi.y-lo.y));
+        open=.4*open+.3*(wall_open(side,on+long)+wall_open(side,on-long));
+    }
+    // No window reaches the corner, where the next wall begins.
+    open=smoothstep(.15*(1.-dull),.65+.35*dull,open)*smoothstep(.0,.06,min(on.x,1.-on.x));
+    // The eye is used to the room, and it is far brighter there.
+    let outside=climate.haze.rgb*mix(vec3(.60,.70,.45),vec3(2.8),smoothstep(-.02,.16,way.y));
     return mix(walls,outside,open);
 }

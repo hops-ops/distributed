@@ -55,7 +55,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let sky=mix(vec3(.030,.038,.056),vec3(.52,.56,.62),day)*(1.-.45*here);
     var mirror=vec3(0.);
     if here<1. {mirror=mirrored(ray,day);}
-    if here>0. {mirror=mix(mirror,hall(s.position,ray,vec3(.24,.22,.19)*day),here);}
+    if here>0. {mirror=mix(mirror,hall(s.position,ray,vec3(.24,.22,.19)*day,0.),here);}
     var color=mirror*much;
     // The eye is used to the light outside, so a room looks darker from there.
     var cover=much*.5+.03+.30*there*(1.-here)*day;
