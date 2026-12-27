@@ -14,7 +14,7 @@ use distributed_game_world::water::{
         self, HullPose, Impact, Impacts, Priority, Splashes, Walker, WalkerSample, MAX_IMPACTS,
     },
     shore::FoamControls,
-    spectral::{geometry_grid_height, Cell, GeometryFrame, Ocean, SeaState, Spectrum, CELLS},
+    spectral::{geometry_grid_height, Cell, GeometryFrame, Ocean, SeaState, Spectrum, AREA, CELLS},
 };
 use fft::GpuOcean;
 use splash::Spray;
@@ -23,6 +23,21 @@ use crate::hydrology::shore::{ShoreAtlas, PHASE_PERIOD};
 pub(super) const SHORE_SHADER: &str = include_str!("water/shore.wgsl");
 // One header, two vectors per live impact, then three per resolved vessel.
 const CONTACT_BYTES: usize = (1 + MAX_IMPACTS * 2 + 3 * surf::VESSELS) * 16;
+
+// The inverse FFT is unscaled. Every coefficient and its conjugate can
+// contribute their magnitude. Weather multipliers and direction cosines
+// are bounded by one. Only the first three bands deform the mesh.
+fn wave_bound(spectrum: &Spectrum) -> f64 {
+    spectrum
+        .coefficients()
+        .take(3 * AREA)
+        .enumerate()
+        .map(|(i, [a, b, c, d, ..])| {
+            let gain = if i < 2 * AREA { 1. } else { 0.4 };
+            f64::from(a.hypot(b) + c.hypot(d)) * 2. * gain
+        })
+        .sum()
+}
 
 fn encode(bytes: &mut [u8], index: usize, values: [f32; 4]) {
     for (v, b) in values
@@ -133,13 +148,14 @@ impl VisualSurface<'_> {
 
 pub(super) struct WaterRenderer {
     material: Arc<Material>,
-    sheet: Option<Object3D>,
+    sheet: Option<clip::Surface>,
     origin: (i32, i32),
     drawn: Vec<(i32, i32)>,
     visible: Vec<(i32, i32)>,
     pub shore_buffer: GpuBuffer,
     pub(super) wave_buffer: GpuBuffer,
     impact_buffer: GpuBuffer,
+    wave_bound: f64,
     ocean: Ocean,
     gpu_ocean: Option<GpuOcean>,
     reseed_gpu: bool,
@@ -233,6 +249,7 @@ impl WaterRenderer {
             shore_buffer,
             wave_buffer,
             impact_buffer,
+            wave_bound: wave_bound(&ocean.spectrum),
             ocean,
             gpu_ocean,
             reseed_gpu: false,
@@ -262,6 +279,7 @@ impl WaterRenderer {
             self.seed = ctx.seed;
             self.drawn.clear();
             self.ocean = Ocean::new(ctx.seed);
+            self.wave_bound = wave_bound(&self.ocean.spectrum);
             self.uploaded = None;
             self.reseed_gpu = true;
             self.shore = ShoreAtlas::new();
@@ -336,10 +354,17 @@ impl WaterRenderer {
 
     /// The hulls, stern impacts and rider all refer to the pose from this
     /// frame. Upload them after buoyancy has sampled the updated spectrum.
-    pub fn sync_contacts(&self, gpu: &GpuApp, hulls: &[HullDisplacement]) -> Result<(), String> {
+    pub fn sync_contacts(
+        &self,
+        gpu: &mut GpuApp,
+        hulls: &[HullDisplacement],
+        frustum: &Frustum,
+    ) -> Result<(), String> {
         let mut bytes = [0; CONTACT_BYTES];
         let mut impacts = 0;
+        let mut strength = 0.;
         for (age, e) in contact::live_impacts(&self.impacts, self.real_time) {
+            strength += e.strength.abs();
             encode(
                 &mut bytes,
                 1 + impacts * 2,
@@ -373,6 +398,21 @@ impl WaterRenderer {
         self.impact_buffer
             .write(gpu.renderer(), 0, &bytes[..used])
             .map_err(|e| e.to_string())?;
+        if let Some(sheet) = &self.sheet {
+            let origin = gpu
+                .scene()
+                .get(sheet.node)
+                .map_err(|e| e.to_string())?
+                .position;
+            // Each contact adds at most .031 m per unit strength, even
+            // when every packet reaches the same vertex at its crest.
+            sheet.trim_moving(
+                gpu,
+                frustum,
+                origin,
+                Vector3::Y * f64::from(strength * 0.031),
+            )?;
+        }
         Ok(())
     }
     /// three-rs snapshots the framebuffer immediately before each
@@ -409,7 +449,7 @@ impl WaterRenderer {
         self.visible.sort_unstable();
         if self.visible.is_empty() {
             if let Some(sheet) = self.sheet.take() {
-                gpu.dispose(sheet).map_err(|e| e.to_string())?;
+                gpu.dispose(sheet.node).map_err(|e| e.to_string())?;
             }
             self.drawn.clear();
             return Ok(());
@@ -442,27 +482,35 @@ impl WaterRenderer {
             Arc::make_mut(&mut self.material)
                 .properties_mut()
                 .vertex_uniforms[0] = [phase[0], phase[1], ROOM_SIZE, 0.];
-            if let Some(sheet) = self.sheet {
-                let node = gpu.scene_mut().get_mut(sheet).map_err(|e| e.to_string())?;
+            let id = if let Some(sheet) = &self.sheet {
+                let node = gpu
+                    .scene_mut()
+                    .get_mut(sheet.node)
+                    .map_err(|e| e.to_string())?;
                 if let NodeKind::Mesh(mesh) = &mut node.kind {
-                    mesh.geometry = geometry;
+                    mesh.geometry = Arc::clone(&geometry);
                     mesh.materials[0] = Arc::clone(&self.material);
                 }
+                sheet.node
             } else {
                 let sheet = gpu.scene_mut().insert(NodeKind::Mesh(Mesh::new(
-                    geometry,
+                    Arc::clone(&geometry),
                     Arc::clone(&self.material),
                 )));
                 let node = gpu.scene_mut().get_mut(sheet).map_err(|e| e.to_string())?;
                 node.scale.z = -1.;
                 node.name = "Connected water".into();
-                self.sheet = Some(sheet);
-            }
+                sheet
+            };
+            self.sheet = Some(clip::Surface::water(id, &geometry, self.wave_bound));
             self.origin = (x, y);
             self.drawn.clone_from(&self.visible);
         }
-        if let Some(sheet) = self.sheet {
-            let node = gpu.scene_mut().get_mut(sheet).map_err(|e| e.to_string())?;
+        if let Some(sheet) = &self.sheet {
+            let node = gpu
+                .scene_mut()
+                .get_mut(sheet.node)
+                .map_err(|e| e.to_string())?;
             // From below, capture the shore's translucent effects before the
             // surface refracts the view. Otherwise flames and weather paint
             // straight through total internal reflection at grazing angles.

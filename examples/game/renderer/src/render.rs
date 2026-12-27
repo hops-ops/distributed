@@ -3550,7 +3550,8 @@ impl Inner {
                     }
                 }
             }
-            env.water.sync_contacts(&self.gpu, &env.surf.hulls)?;
+            env.water
+                .sync_contacts(&mut self.gpu, &env.surf.hulls, &camera.frustum)?;
             let dry = HashMap::new();
             env.rain.advance(
                 &mut self.gpu,

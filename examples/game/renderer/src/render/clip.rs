@@ -52,7 +52,18 @@ impl Surface {
     }
 
     pub fn new(node: Object3D, geometry: &BufferGeometry) -> Self {
-        Self::padded(node, geometry, Vector3::ZERO)
+        Self::padded(node, geometry, Vector3::ZERO, |y| y)
+    }
+
+    pub fn water(node: Object3D, geometry: &BufferGeometry, waves: f64) -> Self {
+        // Sheet Y encodes bed depth. Only the shader positions the surface.
+        // In addition to waves, reserve .26 m of rise, .27 m of hull
+        // displacement and .12 m of swash. Held water can reach .125 m
+        // over a bank .38 m above datum. Contacts are added per frame.
+        let padding = Vector3::new(waves * 0.58, waves + 0.8, waves * 0.58);
+        Self::padded(node, geometry, padding, |_| {
+            game_sim::mobpit::drainage::BASIN.level()
+        })
     }
 
     pub fn plants(node: Object3D, geometry: &BufferGeometry) -> Self {
@@ -77,10 +88,16 @@ impl Surface {
             node,
             geometry,
             Vector3::new(1.3 * f, 0.57 * f + lift, 1.1 * f),
+            |y| y,
         )
     }
 
-    fn padded(node: Object3D, geometry: &BufferGeometry, padding: Vector3) -> Self {
+    fn padded(
+        node: Object3D,
+        geometry: &BufferGeometry,
+        padding: Vector3,
+        height: impl Fn(f32) -> f32,
+    ) -> Self {
         let Some(Attribute::F32(points)) = geometry.attributes.get("position") else {
             unreachable!("room surfaces have packed positions");
         };
@@ -95,7 +112,7 @@ impl Surface {
                 // in the GPU's single precision model and projection matrices.
                 let mut b = Box3::from_points(indices.iter().map(|&i| {
                     let [x, y, z] = points[i as usize];
-                    Vector3::new(x.into(), y.into(), -f64::from(z))
+                    Vector3::new(x.into(), height(y).into(), -f64::from(z))
                 }));
                 b.min -= margin;
                 b.max += margin;
@@ -113,10 +130,21 @@ impl Surface {
     }
 
     pub fn trim(&self, gpu: &mut GpuApp, frustum: &Frustum, root: Vector3) -> Result<(), String> {
+        self.trim_moving(gpu, frustum, root, Vector3::ZERO)
+    }
+
+    pub fn trim_moving(
+        &self,
+        gpu: &mut GpuApp,
+        frustum: &Frustum,
+        root: Vector3,
+        motion: Vector3,
+    ) -> Result<(), String> {
+        let (min, max) = (root - motion, root + motion);
         let visible = |b: &Box3| {
             frustum.intersects_box(Box3 {
-                min: b.min + root,
-                max: b.max + root,
+                min: b.min + min,
+                max: b.max + max,
             })
         };
         let mut range = DrawRange {
