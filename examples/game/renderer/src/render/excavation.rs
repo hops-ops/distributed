@@ -159,6 +159,7 @@ impl RoomChunk {
             }
         }
         if let Some(old) = batch.fragments.take() {
+            self.static_surfaces.retain(|s| s.node != old);
             gpu.dispose(old).map_err(|e| e.to_string())?;
         }
         let biome = self.layout.biome;
@@ -275,7 +276,7 @@ impl RoomChunk {
             let sheet =
                 crate::hydrology::build_surface(&self.context, &self.dry.water_bed(&self.terrain));
             if !sheet.indices.is_empty() {
-                let geometry = Arc::new(water::WaterRenderer::grid_geometry(sheet)?);
+                let geometry = Arc::new(clipped_mesh(sheet.positions, sheet.uvs, sheet.indices)?);
                 let handle = gpu
                     .spawn_with_material(
                         self.root,
@@ -287,8 +288,9 @@ impl RoomChunk {
                 let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
                 node.render_order = -2;
                 node.name = "Basin".into();
+                node.frustum_culled = false;
                 self.static_surfaces
-                    .push(clip::Surface::new(handle, &geometry));
+                    .push(clip::Surface::sheet(handle, &geometry, Vector3::ZERO));
                 self.basin = Some(handle);
             }
         }

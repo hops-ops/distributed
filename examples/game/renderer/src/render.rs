@@ -112,7 +112,7 @@ pub fn terrain_samples(seed: u32, x: i32, y: i32) -> Vec<f32> {
     terrain(&PitRoomContext { seed, x, y }).heights
 }
 
-/// One predicted tick. State is `x y vx vy dash cd z vz air buf held ambient travel drive`.
+/// One predicted tick. State is `x y vx vy dash cd z vz air buf held ambient travel drive dents`.
 /// Input is `mx my buttons yaw pitch shot delayMs`.
 ///
 /// # Errors
@@ -129,6 +129,18 @@ pub fn pit_step_fields(
     step_components(state, input, seed, room_x, room_y)
         .map(|next| next.to_vec())
         .map_err(|err| JsValue::from_str(&err.to_string()))
+}
+
+/// Predict movement and the local avatar's heading in a reusable frame.
+/// The 15 state values precede the 7 input values. On return slot 15
+/// contains the heading in radians, or NaN when the command didn't turn.
+///
+/// # Errors
+///
+/// A string when the buffer doesn't contain one state and one input.
+#[wasm_bindgen(js_name = pitStepFrame)]
+pub fn pit_step_frame(frame: &mut [f64], seed: u32, x: i32, y: i32) -> Result<(), JsValue> {
+    crate::step::step_frame(frame, seed, x, y).map_err(|err| JsValue::from_str(&err.to_string()))
 }
 
 /// Predict a fixed command against the last known physical airframes.
@@ -320,6 +332,26 @@ impl PitRenderer {
             .borrow_mut()
             .terrain_cache
             .stage((seed, x, y), heights)
+    }
+
+    /// A join or handoff can replay inputs before the next frame moves
+    /// the camera. Both the old window and staged worker results are valid
+    /// sources. Leave a cache miss to pitStepFields' ordinary cold path.
+    #[wasm_bindgen(js_name = primePrediction)]
+    pub fn prime_prediction(&self, seed: u32, x: i32, y: i32) -> bool {
+        let inner = self.inner.borrow();
+        let resident = inner
+            .focus
+            .filter(|&(world, _, _)| world == seed)
+            .and_then(|_| inner.rooms.get(&(x, y)))
+            // RoomMovement applies the latest excavation report itself.
+            // Seeding it from an altered surface would dig each hole twice.
+            .map(|room| room.original.as_ref().unwrap_or(&room.terrain));
+        resident
+            .or_else(|| inner.terrain_cache.get((seed, x, y)))
+            .is_some_and(|floor| {
+                game_sim::mobpit::prime_prediction(PitRoomContext { seed, x, y }, &floor.heights)
+            })
     }
 
     /// # Errors
@@ -920,10 +952,10 @@ impl PitRenderer {
     /// Project a game point onto the CSS canvas, using the last rendered camera.
     pub fn project(&self, x: f64, up: f64, y: f64) -> Vec<f64> {
         let inner = self.inner.borrow();
-        let Some(matrix) = inner.view_projection else {
+        let Some(view) = &inner.presented else {
             return Vec::new();
         };
-        let Some(ndc) = project_point(&matrix, inner.world(x, up, y)) else {
+        let Some(ndc) = project_point(&view.projection, view.local(x, up, y)) else {
             return Vec::new();
         };
         let (width, height) = inner.gpu.css_size();
@@ -934,11 +966,11 @@ impl PitRenderer {
     /// allocating CSS coordinates. Draw conservatively before the first frame.
     pub fn visible(&self, x: f64, up: f64, y: f64, radius: f64) -> bool {
         let inner = self.inner.borrow();
-        let Some(matrix) = inner.view_projection else {
+        let Some(view) = &inner.presented else {
             return true;
         };
-        let center = inner.world(x, up, y);
-        let test = |p| project_point(&matrix, p).is_some();
+        let center = view.local(x, up, y);
+        let test = |p| project_point(&view.projection, p).is_some();
         test(center)
             || test(center + Vector3::X * radius)
             || test(center - Vector3::X * radius)
@@ -1112,10 +1144,10 @@ impl PitRenderer {
     /// Triangle budget in the camera frustum, before GPU grass rejection.
     pub fn triangles(&self) -> usize {
         let inner = self.inner.borrow();
-        let Some(matrix) = inner.view_projection else {
+        let Some(view) = &inner.presented else {
             return 0;
         };
-        let frustum = Frustum::from_projection(matrix);
+        let frustum = Frustum::from_projection(view.projection);
         inner
             .gpu
             .scene()
@@ -2042,6 +2074,19 @@ struct Body {
     raider: crate::raider::Raider,
 }
 
+// setFocus rebases the scene before the next sync. Cull and project using
+// the room offset that belonged to the camera when the frame was drawn.
+struct PresentedView {
+    projection: Matrix4,
+    offset: Vector3,
+}
+
+impl PresentedView {
+    fn local(&self, x: f64, up: f64, y: f64) -> Vector3 {
+        self.offset + Vector3::new(x, up, -y)
+    }
+}
+
 struct Inner {
     clock: life::Clock,
     street: traffic::Street,
@@ -2058,7 +2103,7 @@ struct Inner {
     dive_boom: Option<[f64; 3]>,
     gpu: GpuApp,
     camera: Object3D,
-    view_projection: Option<Matrix4>,
+    presented: Option<PresentedView>,
     box_geom: Arc<BufferGeometry>,
     // The four open sides determine all the wall and post positions.
     grid_walls: HashMap<u8, Arc<BufferGeometry>>,
@@ -2222,7 +2267,7 @@ impl Inner {
         let mut inner = Self {
             gpu,
             camera,
-            view_projection: None,
+            presented: None,
             box_geom,
             grid_walls: HashMap::new(),
             sphere_geom,
@@ -2685,6 +2730,10 @@ impl Inner {
                 .map_err(|e| e.to_string())?;
             if self.environment.is_some() {
                 node.name = "Terrain".into();
+            } else {
+                // Grid has no shadow pass. The clipped strips already
+                // reject off-screen geometry before the renderer uploads it.
+                node.frustum_culled = false;
             }
             node.receive_shadow = self.environment.is_some();
             node.cast_shadow = node.receive_shadow && terrain_casts_shadow(&ctx, &cuts);
@@ -2696,11 +2745,11 @@ impl Inner {
         {
             let sheet = crate::hydrology::build_surface(&ctx, &ground);
             if !sheet.indices.is_empty() {
-                let geometry = Arc::new(water::WaterRenderer::grid_geometry(sheet)?);
+                let geometry = Arc::new(clipped_mesh(sheet.positions, sheet.uvs, sheet.indices)?);
                 let material = Arc::clone(&grid.surface);
                 let handle =
                     self.spawn_material(root, Arc::clone(&geometry), material, Pose::default())?;
-                static_surfaces.push(clip::Surface::new(handle, &geometry));
+                static_surfaces.push(clip::Surface::sheet(handle, &geometry, Vector3::ZERO));
                 let node = self
                     .gpu
                     .scene_mut()
@@ -2708,6 +2757,9 @@ impl Inner {
                     .map_err(|err| err.to_string())?;
                 node.render_order = -2;
                 node.name = "Basin".into();
+                // The flat bounds above use the water level. The geometry's
+                // original Y coordinates carry depth, not world height.
+                node.frustum_culled = false;
                 basin = Some(handle);
             }
         }
@@ -4205,9 +4257,6 @@ impl Inner {
                 .chain(room.structure.iter().map(|m| &m.surface))
                 .chain(room.tree_cover.iter().map(|trees| &trees.surface))
                 .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
-                .chain(&room.cover)
-                .chain(&room.foreground.crowns)
-                .chain(room.beds.surfaces())
             {
                 surface.trim(&mut self.gpu, &camera.frustum, root)?;
             }
@@ -4374,7 +4423,7 @@ impl Inner {
                     &mut self.gpu,
                     &self.rooms,
                     origin,
-                    eye,
+                    &camera,
                     self.follow,
                     self.clock.seconds,
                     &visual,
@@ -4440,6 +4489,10 @@ impl Inner {
             // Use this frame's final light direction, including the temple
             // and the night key. Leave moving debris to three-rs.
             let sun = camera.sun(&self.gpu)?;
+            let plant_limit = match self.gpu.scene().fog {
+                Some(Fog::Linear { far, .. }) => far,
+                _ => f64::INFINITY,
+            };
             for room in self.rooms.values() {
                 let root = self
                     .gpu
@@ -4455,6 +4508,15 @@ impl Inner {
                     .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
                 {
                     surface.shadow(&mut self.gpu, &sun, root)?;
+                }
+                for surface in room
+                    .cover
+                    .iter()
+                    .chain(&room.foreground.crowns)
+                    .chain(room.beds.surfaces())
+                    .chain(room.reef.iter().filter_map(reef::RoomReef::surface))
+                {
+                    surface.trim_plants(&mut self.gpu, &camera, root, plant_limit)?;
                 }
             }
         } else {
@@ -4524,9 +4586,16 @@ impl Inner {
             self.gpu.dispose(group).map_err(|err| err.to_string())?;
         }
         result?;
-        self.view_projection = Some(camera.projection);
-        self.frames = self.gpu.frames();
+        self.record_presentation(camera.projection);
         Ok(())
+    }
+
+    fn record_presentation(&mut self, projection: Matrix4) {
+        self.presented = Some(PresentedView {
+            projection,
+            offset: self.world(0., 0., 0.),
+        });
+        self.frames = self.gpu.frames();
     }
 
     fn update_lods(&mut self, dt: f32, camera: &clip::View) -> Result<(), String> {
@@ -5909,7 +5978,11 @@ fn mesh_from_terrain(
             })
             .collect()
     });
-    let mut geometry = attribute_mesh(mesh.positions, mesh.uvs, mesh.indices)?;
+    let mut geometry = if habitat.is_some() {
+        attribute_mesh(mesh.positions, mesh.uvs, mesh.indices)?
+    } else {
+        clipped_mesh(mesh.positions, mesh.uvs, mesh.indices)?
+    };
     if let Some(colors) = grid_colors {
         set_colors(&mut geometry, colors)?;
     }
@@ -6027,6 +6100,18 @@ fn attribute_mesh(
         .map(|p| p.distance_squared(center))
         .fold(0., f64::max)
         .sqrt();
+    let mut geometry = clipped_mesh(positions, uvs, indices)?;
+    geometry.bounding_sphere = Some(Sphere { center, radius });
+    Ok(geometry)
+}
+
+// Meshes clipped exclusively by Surface use their actual strip bounds,
+// including shader displacement. They don't need a second sphere scan.
+fn clipped_mesh(
+    positions: Vec<f32>,
+    uvs: Vec<f32>,
+    indices: Vec<u32>,
+) -> Result<BufferGeometry, String> {
     let mut geometry = BufferGeometry::default();
     geometry.set_attribute(
         "position",
@@ -6037,7 +6122,6 @@ fn attribute_mesh(
         Attribute::F32(BufferAttribute::new(uvs, 2, false).map_err(|err| err.to_string())?),
     );
     geometry.set_index(Some(indices));
-    geometry.bounding_sphere = Some(Sphere { center, radius });
     Ok(geometry)
 }
 

@@ -446,7 +446,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     s6k_on=u.custom[0].x;
     s6k_tilt=vec3(0.);
     s6k_rough=.78;
-    if s6k_on>0. {
+    if s6k_on!=0. {
         // The atlas has a single mip. Choose the layers and UVs before
         // sampling so a floor and the ground never fetch one another's maps.
         var layer=2;

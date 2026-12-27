@@ -54,7 +54,7 @@ impl ReefRenderer {
             node.name = "Rooted coral, algae and kelp garden".into();
             node.receive_shadow = true;
             Some(ReefCover {
-                id,
+                surface: clip::Surface::plants(id, &far),
                 plan,
                 near,
                 build: None,
@@ -151,7 +151,7 @@ fn reef_lods(
 }
 
 struct ReefCover {
-    id: Object3D,
+    surface: clip::Surface,
     plan: model::GardenPlan,
     near: Option<Arc<BufferGeometry>>,
     build: Option<model::GardenBuild>,
@@ -196,7 +196,7 @@ impl ReefCover {
         if ready != self.detailed {
             let node = gpu
                 .scene_mut()
-                .get_mut(self.id)
+                .get_mut(self.surface.node)
                 .map_err(|e| e.to_string())?;
             if let NodeKind::Mesh(mesh) = &mut node.kind {
                 mesh.geometry = Arc::clone(if ready {
@@ -204,6 +204,7 @@ impl ReefCover {
                 } else {
                     &self.far
                 });
+                self.surface = clip::Surface::plants(self.surface.node, &mesh.geometry);
             }
             self.detailed = ready;
         }
@@ -264,6 +265,10 @@ pub(super) struct RoomReef {
     cover: Option<ReefCover>,
 }
 impl RoomReef {
+    pub fn surface(&self) -> Option<&clip::Surface> {
+        Some(&self.cover.as_ref().filter(|c| !c.plan.empty())?.surface)
+    }
+
     pub fn excavate(
         &mut self,
         gpu: &mut GpuApp,
@@ -281,7 +286,7 @@ impl RoomReef {
         cover.detailed = false;
         let node = gpu
             .scene_mut()
-            .get_mut(cover.id)
+            .get_mut(cover.surface.node)
             .map_err(|e| e.to_string())?;
         let lods = reef_lods(&cover.plan, layout, bed)?;
         node.visible = lods.is_some();
@@ -289,6 +294,7 @@ impl RoomReef {
             if let NodeKind::Mesh(mesh) = &mut node.kind {
                 mesh.geometry = Arc::clone(&far);
             }
+            cover.surface = clip::Surface::plants(cover.surface.node, &far);
             cover.far = far;
             cover.near = near;
         }

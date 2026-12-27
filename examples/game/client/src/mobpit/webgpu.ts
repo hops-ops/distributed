@@ -111,6 +111,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	setFocus(seed: number, x: number, y: number): void;
 	setFramePixels(pixels: number): void;
 	stageTerrain?(seed: number, x: number, y: number, heights: Float32Array): boolean;
+	primePrediction?(seed: number, x: number, y: number): boolean;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
 	lodCounts(): Uint32Array;
 	habitatRooms(): number;
@@ -143,6 +144,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 type RendererGlue = AvatarBindings & FlightGlue & {
 	default: () => Promise<unknown>;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
+	pitStepFrame?(frame: Float64Array, seed: number, x: number, y: number): void;
 	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean): Promise<PitView> };
 };
 
@@ -344,30 +346,36 @@ async function loadRenderer() {
 	}
 }
 
-function packState(state: EntityFields): Float64Array {
-	return new Float64Array([
-		num(state.x),
-		num(state.y),
-		num(state.vx),
-		num(state.vy),
-		num(state.dash),
-		num(state.cd),
-		num(state.z),
-		num(state.vz),
-		num(state.air),
-		num(state.buf),
-		state.held === true ? 1 : 0,
-		num(state.ambient),
-		num(state.travel),
-		// The top bit is a valid skid flag or a crushed corner. Keep
-		// these words unsigned at both JS to Wasm boundaries.
-		num(state.drive) >>> 0,
-		num(state.dents) >>> 0
-	]);
+// The predictor is synchronous, including all pending inputs replayed on
+// a server delta. Reuse one buffer for the whole lifetime of this client.
+function packMotion(frame: Float64Array, state: EntityFields): void {
+	frame[0] = num(state.x);
+	frame[1] = num(state.y);
+	frame[2] = num(state.vx);
+	frame[3] = num(state.vy);
+	frame[4] = num(state.dash);
+	frame[5] = num(state.cd);
+	frame[6] = num(state.z);
+	frame[7] = num(state.vz);
+	frame[8] = num(state.air);
+	frame[9] = num(state.buf);
+	frame[10] = state.held === true ? 1 : 0;
+	frame[11] = num(state.ambient);
+	frame[12] = num(state.travel);
+	// The high bit is a valid skid flag or a crushed corner.
+	frame[13] = num(state.drive) >>> 0;
+	frame[14] = num(state.dents) >>> 0;
 }
 
-function packInput(input: PitInput): Float64Array {
-	return new Float64Array([input.mx, input.my, input.buttons, input.yaw, input.pitch, input.shot, input.delayMs]);
+function packFrame(frame: Float64Array, state: EntityFields, input: PitInput): void {
+	packMotion(frame, state);
+	frame[15] = input.mx;
+	frame[16] = input.my;
+	frame[17] = input.buttons;
+	frame[18] = input.yaw;
+	frame[19] = input.pitch;
+	frame[20] = input.shot;
+	frame[21] = input.delayMs;
 }
 
 function unpackStep(next: Float64Array): Record<string, FieldValue> {
@@ -574,6 +582,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let remounting: { camera: number[]; effects: number[] } | undefined;
 	let reports: Float64Array = new Float64Array();
 	let predictionClient: MobPitClient | undefined;
+	let predictedRoom: { zone: string; seed: number; x: number; y: number } | undefined;
+	const stepFrame = new Float64Array(22);
+	const motion = stepFrame.subarray(0, 15);
+	const packedInput = stepFrame.subarray(15);
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
 		// `pit` is still unset while createMobPitClient runs. Until hello and
 		// the authority room exist, return nothing: the same as the scratch
@@ -581,25 +593,41 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		// handoff (authority already moved) steps in the new room.
 		if (stopped || predictionClient === undefined) return {};
 		const hello = predictionClient.hello();
-		const room = parseRoom(predictionClient.room() ?? '');
-		if (hello === undefined || room === undefined) return {};
+		const zone = predictionClient.room();
+		if (hello === undefined || zone === undefined) return {};
 		try {
+			packFrame(stepFrame, state, input);
 			if (airfield) {
-				const next = glue.flightStepFields(flightState(packState(state), state), packInput(input), reports, hello.seed);
+				const next = glue.flightStepFields(flightState(motion, state), packedInput, reports, hello.seed);
 				if (needsDoorConfirmation(Number(state.motor ?? 0), next[next.length - 4]!)) return {};
 				return { ...unpackStep(next), ...unpackPilot(next) };
 			}
-			const pose = packState(state);
-			const command = packInput(input);
-			// Stay in the source frame until the ticket arrives. The renderer
-			// can already have the next block's parking, walls and craters.
+			if (predictedRoom?.zone !== zone || predictedRoom.seed !== hello.seed) {
+				const room = parseRoom(zone);
+				if (room === undefined) return {};
+				const [x, y] = room;
+				// Reconciliation can arrive before setFocus. Supply only
+				// completed jobs. A miss still runs the exact same Rust step.
+				if (!remounting && view.primePrediction) {
+					terrain?.supply(view, hello.seed, x, y);
+					view.primePrediction(hello.seed, x, y);
+				}
+				predictedRoom = { zone, seed: hello.seed, x, y };
+			}
+			const { x, y } = predictedRoom;
+			// Until the ticket arrives the watched street can already
+			// supply the new room's parking, damaged walls and craters.
 			const previous = num(state.roadPreview);
-			const edge = pose[13] && Math.max(Math.abs(pose[0]!), Math.abs(pose[1]!)) > ROOM_SIZE / 2;
+			const edge = motion[13] && Math.max(Math.abs(motion[0]!), Math.abs(motion[1]!)) > ROOM_SIZE / 2;
 			if ((previous || edge) && !remounting && view.streetStep) {
-				const next = view.streetStep(pose, command, hello.seed, room[0], room[1], previous);
+				const next = view.streetStep(motion, packedInput, hello.seed, x, y, previous);
 				return { ...unpackStep(next), roadPreview: next[15] ?? 0 };
 			}
-			const next = unpackStep(step(pose, command, hello.seed, room[0], room[1]));
+			if (!glue.pitStepFrame) return unpackStep(step(motion, packedInput, hello.seed, x, y));
+			glue.pitStepFrame(stepFrame, hello.seed, x, y);
+			const next = unpackStep(stepFrame);
+			const facing = packedInput[0];
+			if (state.dead !== true && facing !== undefined && Number.isFinite(facing)) next.face = facing;
 			if (previous) next.roadPreview = 0;
 			return next;
 		} catch (error) {
@@ -620,7 +648,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		// aircraft across the apron. Ordinary tick interpolation stays on.
 		...(airfield ? { corrections: { player: {
 			x: { mode: 'snap' as const }, y: { mode: 'snap' as const }, z: { mode: 'snap' as const }
-		} } } : {}),
+		} } } : glue.pitStepFrame ? { corrections: { player: { face: { mode: 'snap' as const } } } } : {}),
 		predict
 	});
 	predictionClient = pit;
@@ -659,7 +687,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		materialJob = new AbortController();
 		const signal = materialJob.signal;
 		requestAnimationFrame(() => {
-			requestAnimationFrame(() => void installSynth6k(target, signal, bake));
+			requestAnimationFrame(() => void installSynth6k(target, signal, choice === '1', bake));
 		});
 	}
 	inputEvents.signal.addEventListener('abort', () => materialJob?.abort(), { once: true });
@@ -1067,6 +1095,22 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	crosshair.textContent = '+';
 	document.body.append(crosshair);
 
+	// A software compositor can withhold animation callbacks for seconds
+	// during the first portrait or terrain submission. Keep sampling at
+	// the room rate. Both callers feed one pacer on the same clock so a
+	// timer and a frame can never spend the same tick twice.
+	let softwareInputTimer = 0;
+	const watchSoftwareInput = () => {
+		clearInterval(softwareInputTimer);
+		if (!softwareAdapter(activeDevice)) return;
+		const pumpInput = () => commandFrames.update(performance.now(), sendCommandFrame);
+		softwareInputTimer = window.setInterval(() => {
+			if (!remounting && !document.hidden) rendererAction(pumpInput);
+		}, commandFrames.intervalMs);
+	};
+	signal.addEventListener('abort', () => clearInterval(softwareInputTimer), { once: true });
+	watchSoftwareInput();
+
 	let last = performance.now();
 	const rideTimings = new RideTimings();
 	document.addEventListener('visibilitychange', () => rideTimings.pause(), { signal });
@@ -1080,7 +1124,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const hits: { row: Drawn; drop: number }[] = [];
 	let firstPlayer: number | undefined;
 	let previewActive = false;
-	const drawFrame = (now: number): void => {
+	const drawFrame = (frameTime: number): void => {
+		const now = softwareAdapter(activeDevice) ? performance.now() : frameTime;
 		const pad = activeGamepad();
 		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() || companions.open() ||
 			document.hidden || !document.hasFocus();
@@ -1104,7 +1149,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		const closingPreview = previewActive && !studio;
 		previewActive = studio;
 		commandFrames.update(now, sendCommandFrame);
-		if (waitingForProfile || studio || closingPreview || !pacing.canRender(activeDevice)) {
+		const covered = character.open() && pit.arrival.snapshot()?.status === 'playable';
+		if (waitingForProfile || studio || closingPreview || (covered && now - last < 100) || !pacing.canRender(activeDevice)) {
 			const owner = pit.me();
 			if (owner) companions.show(playerFields(owner), view.view() === 'first');
 			return;
@@ -1483,7 +1529,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			flight.sound(view);
 			if (state && at && me && crewReady) {
 				approach?.show();
-				const info = glue.flightInstruments(flightState(packState(state), state), reports, seed);
+				packMotion(motion, state);
+				const info = glue.flightInstruments(flightState(motion, state), reports, seed);
 				flight.update(instrumentState(state, info), controls.pad(), first, view.forwardX(), view.forwardY(),
 					(x, y, up) => view.project(at[0] * ROOM_SIZE + x, up, at[1] * ROOM_SIZE + y));
 			}
@@ -1664,6 +1711,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				observeRenderer();
 				pacing = new FramePacing();
 				pixels = 0;
+				watchSoftwareInput();
 				avatarsReady = loadAvatars(view);
 				living?.invalidate();
 				prepareMaterials(view);

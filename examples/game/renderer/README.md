@@ -24,9 +24,29 @@ Mob Pit owns its scene generation, presentation and flat predicted-step ABI.
 | WebGPU meshes, dynamic surfaces, effects and camera | [Renderer](src/render.rs) and its `render/` modules |
 | Browser controls, network and HUD | [WebGPU page](../client/src/mobpit/webgpu.ts), [world controls](../client/src/mobpit/habitats.ts), and [shared panels](../client/src/mobpit/panels.ts) |
 
-The flat WebGPU step ABI passes 13 state values (`x y vx vy dash cd z vz air buf held ambient travel`)
-and seven input values (`mx my buttons yaw pitch shot delayMs`). The shared
-movement step consumes authoritative water support through `ambient`.
+The WebGPU client runs the room's Rust movement step on each local input.
+When the room replies, the SDK applies the confirmed state, drops acknowledged
+inputs and replays the rest. The local avatar turns using the same
+`PitInput::facing` rule as the room. Other players use interpolated snapshots.
+Damage, defense results and equipment changes wait for confirmation.
+
+On software WebGPU, the fitting room gets the adapter until the dialog
+closes. A timer keeps movement and save commands flowing when the browser
+delays animation callbacks. The timer and the renderer use the same input
+pacer, so a tick is sent only once.
+
+At a doorway, the first prediction can reuse terrain already in the renderer
+or supplied by its worker. The cache key includes the seed and both room
+coordinates. Prediction applies the latest known wall damage separately and
+uses the regular seeded generator on a cache miss.
+
+`pitStepFrame` reuses a single buffer with 15 state values
+(`x y vx vy dash cd z vz air buf held ambient travel drive dents`) and seven inputs
+(`mx my buttons yaw pitch shot delayMs`). The step reads confirmed water
+conditions from `ambient`. It writes the next state in place and replaces
+the first input slot with a heading in radians or NaN for no change.
+On a ride, the heading follows the chassis even when braking or reversing.
+The previous `pitStepFields` entry point remains available.
 
 ## Pin and setup
 
@@ -640,7 +660,10 @@ On a cache hit the worker skips baking, so only the upload format applies.
 The baker keeps one atlas in IndexedDB
 (up to 16 MiB plus metadata), keyed by preset contents, format and bake
 revision. When `cached` is true, the worker skipped GPU baking. The demo can
-still generate the maps with storage disabled. Add `&s6k=0` to
+still generate the maps with storage disabled. Software WebGPU adapters
+reuse a cached atlas and otherwise use procedural materials to keep the
+CPU available for rendering. Use `&s6k=1` to opt into a software bake.
+Add `&s6k=0` to
 the meadow URL to compare the underlying procedural materials without
 changing the grass setting. Software WebGPU uses procedural surfaces by
 default to leave CPU time for the world and the character preview.

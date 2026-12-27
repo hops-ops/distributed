@@ -154,12 +154,55 @@ test('WebGPU and Babylon orbit, zoom and presentation agree across the four biom
 							else if (!center) edges++;
 						}
 					}
-					return { edges, outside };
+					// The doorway frame runs setFocus before visibility checks and
+					// before rendering the next camera. The drawn pose is still fixed.
+					const { seed, roomX, roomY } = window.mobpit.pit.hello();
+					const point = [4.5, 1, 4.5];
+					const before = Array.from(renderer.project(...point));
+					renderer.setFocus(seed, roomX + 1, roomY);
+					const after = Array.from(renderer.project(...point));
+					const visible = renderer.visible(...point, 0);
+					renderer.setFocus(seed, roomX, roomY);
+					return { edges, outside, before, after, visible };
 				});
 				assert.ok(result.edges > 0 && result.outside > 0);
+				assert.equal(result.before.length, 2);
+				assert.deepEqual(result.after, result.before, 'projection follows the last rendered camera across a rebase');
+				assert.ok(result.visible, 'a focus change alone cannot cull the visible body');
 			}
 			await Promise.all(tabs.map(({ page }) => page.close()));
 		}
+	} finally {
+		await h.stop();
+	}
+});
+
+test('WebGPU turns the local avatar before the room acknowledges its input', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'LookAhead', 'pit.0.0');
+		const turn = await page.evaluate((aim) => {
+			const { client } = window.mobpit;
+			const before = client.predictor.authoritative();
+			const yaw = before.face > 0 ? -1 : 1;
+			const seq = client.sendInput({ mx: 0, my: 0, buttons: aim, yaw, pitch: 0, shot: 0, delayMs: 0 });
+			// No WebSocket response can run inside this synchronous call.
+			return {
+				seq, yaw, before: before.face, confirmed: client.predictor.authoritative().face,
+				predicted: client.predicted().face, ack: client.predictor.lastAck
+			};
+		}, BUTTON.aim);
+		assert.ok(turn.seq > turn.ack);
+		assert.equal(turn.confirmed, turn.before);
+		assert.equal(turn.predicted, turn.yaw);
+		await page.waitForFunction((seq) => window.mobpit.client.predictor.lastAck >= seq, turn.seq);
+		const [actual, local] = await page.evaluate(() => {
+			const { client } = window.mobpit;
+			return [client.predictor.authoritative().face, client.predicted().face];
+		});
+		assert.ok(Math.abs(actual - turn.yaw) < 2 * Math.PI / 256, 'server angle within one wire step');
+		assert.equal(local, actual);
+		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
 	}

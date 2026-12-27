@@ -610,11 +610,11 @@ impl Inner {
         if let Some(field) = &mut self.airfield {
             field.draw(&mut self.gpu, view, ms)?;
         }
-        self.gpu.present().map_err(error)?;
-        // The flight camera bypasses the terrain pass. Publish its actual
-        // projection for arrival, visibility and the instrument overlays.
-        self.view_projection = Some(clip::View::new(&self.gpu)?.projection);
-        self.frames = self.gpu.frames();
+        let camera = clip::View::new(&self.gpu)?;
+        self.gpu
+            .present_resized(CanvasOutput::Retained)
+            .map_err(error)?;
+        self.record_presentation(camera.projection);
         Ok(())
     }
 }

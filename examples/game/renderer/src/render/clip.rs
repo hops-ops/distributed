@@ -83,6 +83,10 @@ impl Surface {
         // displacement and .12 m of swash. Held water can reach .125 m
         // over a bank .38 m above datum. Contacts are added per frame.
         let padding = Vector3::new(waves * 0.58, waves + 0.8, waves * 0.58);
+        Self::sheet(node, geometry, padding)
+    }
+
+    pub fn sheet(node: Object3D, geometry: &BufferGeometry, padding: Vector3) -> Self {
         Self::padded(node, geometry, padding, |_| {
             game_sim::mobpit::drainage::BASIN.level()
         })
@@ -155,6 +159,27 @@ impl Surface {
         self.trim_moving(gpu, frustum, root, Vector3::ZERO)
     }
 
+    pub fn trim_plants(
+        &self,
+        gpu: &mut GpuApp,
+        camera: &View,
+        root: Vector3,
+        far: f64,
+    ) -> Result<(), String> {
+        // cover.wgsl discards every fragment at radial distances >= far - 1.
+        // Keep that last metre for rounding. These boxes include wind, water
+        // level and the player's push, including at the edge of a patch.
+        let eye = camera.eye - root;
+        let radius_squared = far * far;
+        self.select(gpu, |b| {
+            eye.distance_squared(eye.clamp(b.min, b.max)) <= radius_squared
+                && camera.frustum.intersects_box(Box3 {
+                    min: b.min + root,
+                    max: b.max + root,
+                })
+        })
+    }
+
     pub fn shadow(&self, gpu: &mut GpuApp, sun: &Sun, root: Vector3) -> Result<(), String> {
         let reaches = |b: &Box3| sun.reaches_view(root + b.min, root + b.max);
         let casts = reaches(&self.bounds) && self.strips.iter().any(reaches);
@@ -173,18 +198,21 @@ impl Surface {
         motion: Vector3,
     ) -> Result<(), String> {
         let (min, max) = (root - motion, root + motion);
-        let visible = |b: &Box3| {
+        self.select(gpu, |b| {
             frustum.intersects_box(Box3 {
                 min: b.min + min,
                 max: b.max + max,
             })
-        };
+        })
+    }
+
+    fn select(&self, gpu: &mut GpuApp, visible: impl Fn(&Box3) -> bool) -> Result<(), String> {
         let mut range = DrawRange {
             start: 0,
             count: Some(0),
         };
-        if visible(&self.bounds) {
-            if let Some(first) = self.strips.iter().position(visible) {
+        if !self.strips.is_empty() && visible(&self.bounds) {
+            if let Some(first) = self.strips.iter().position(&visible) {
                 let last = self.strips[first + 1..]
                     .iter()
                     .rposition(visible)

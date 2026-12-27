@@ -45,14 +45,17 @@ export async function walk(page, x, y, z = 0) {
 		} finally {
 			await page.keyboard.up('KeyW');
 		}
-		// The predictor can stop while the room is still processing the
-		// last strides. Let both settle before deciding to stop steering.
-		const settled = await page.waitForFunction(([x, y]) => {
+		// Both positions can be stationary while the server still shows
+		// the previous waypoint. Wait for a command sampled after key-up
+		// before steering again, or a delayed reply can cause an overshoot.
+		const released = await page.evaluate(() => window.mobpit.client.authority.connection.lastSeq);
+		const settled = await page.waitForFunction(([x, y, released]) => {
 			const { pit, client } = window.mobpit;
+			if (!client.predictor || client.predictor.lastAck <= released) return false;
 			const positions = [pit.me()?.fields, client.predictor?.authoritative()];
 			if (!positions.every(p => p && Math.hypot(p.vx, p.vy) < 0.05)) return false;
 			return { near: positions.every(p => Math.hypot(p.x - x, p.y - y) < 0.58) };
-		}, [x, y], { timeout: 6000 });
+		}, [x, y, released], { timeout: 6000 });
 		const { near } = await settled.jsonValue();
 		await settled.dispose();
 		if (near) break;

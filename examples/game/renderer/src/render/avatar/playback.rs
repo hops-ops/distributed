@@ -39,7 +39,11 @@ pub(super) struct Bank {
 }
 
 impl Bank {
-    pub fn new(scene: &Scene, mut clips: Vec<Arc<Clip>>) -> Result<Self, String> {
+    pub fn new(
+        scene: &Scene,
+        nodes: &[Object3D],
+        mut clips: Vec<Arc<Clip>>,
+    ) -> Result<Self, String> {
         let mut bank = Self {
             durations: [0.; ACTIONS],
             timelines: Vec::new(),
@@ -53,15 +57,6 @@ impl Bank {
                 .position(|c| c.name == name)
                 .ok_or("missing player animation")?;
             let clip = Arc::unwrap_or_clone(clips.swap_remove(i));
-            let mut left = HashMap::new();
-            if name == "Slash" {
-                for track in &clip.tracks {
-                    let node = scene.get(track.target).map_err(error)?;
-                    if let Some(finger) = node.name.strip_prefix("left_hand_") {
-                        left.insert(finger, track.target);
-                    }
-                }
-            }
             for track in clip.tracks {
                 let target = track.target;
                 let property = track.property;
@@ -78,9 +73,14 @@ impl Bank {
                     && node.name.starts_with("right_hand_")
                 {
                     // Keep fingers curled around the same hilt in every action.
+                    let left = node.name.replacen("right_", "left_", 1);
+                    let mirror = nodes
+                        .iter()
+                        .copied()
+                        .find(|&id| scene.get(id).is_ok_and(|n| n.name == left));
                     bank.grip.push((
                         target,
-                        left.get(&node.name["right_hand_".len()..]).copied(),
+                        mirror,
                         Quaternion::from_slice(&track.sample(0.).map_err(error)?),
                     ));
                 }

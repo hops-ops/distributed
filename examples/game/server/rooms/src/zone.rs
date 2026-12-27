@@ -2246,14 +2246,11 @@ impl MobPit {
                         },
                     );
                 }
-                let (sx, sy) = (f32::from(input.mx), f32::from(input.my));
-                if (input.aims() || input.charge()) && input.yaw.is_finite() {
-                    // Face the target when placing a charge in orbit view, too.
-                    p.face = input.yaw;
-                } else if sx * sx + sy * sy > 20.0 * 20.0 {
-                    p.face = sy.atan2(sx);
+                if let Some(face) = input.facing() {
+                    p.face = face;
                 }
                 if let Some(ruin) = &mut self.ruin {
+                    let (sx, sy) = (f32::from(input.mx), f32::from(input.my));
                     let walks = sx.hypot(sy) > 20.0;
                     if walks && p.state.vx.hypot(p.state.vy) < 0.3 {
                         let at = [p.state.x, p.state.y, p.state.z];

@@ -48,6 +48,13 @@ impl TerrainCache {
         self.0.push((key, ground));
     }
 
+    pub fn get(&self, key: Focus) -> Option<&RoomTerrain> {
+        self.0
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, terrain)| terrain)
+    }
+
     pub fn take(&mut self, key: Focus) -> Option<RoomTerrain> {
         let index = self.0.iter().position(|(k, _)| *k == key)?;
         Some(self.0.remove(index).1)
@@ -212,6 +219,8 @@ mod tests {
             let key = (seed, x, y);
             let ground = terrain(&PitRoomContext { seed, x, y });
             assert!(cache.stage(key, ground.heights.clone()));
+            assert!(cache.get((seed + 1, x, y)).is_none());
+            assert_eq!(cache.get(key), Some(&ground));
             assert!(cache.take((seed + 1, x, y)).is_none());
             assert!(cache.take((seed, y, x)).is_none());
             assert_eq!(cache.take(key).unwrap(), ground);
