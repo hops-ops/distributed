@@ -149,7 +149,7 @@ impl Shelter {
             let mut all = (0..half).filter(|i| filled(i)[k]);
             let first = all.next().unwrap_or(0);
             let last = all.next_back().unwrap_or(first);
-            ((first + last + 1) / 2).saturating_sub(Self::SIDE / 2)
+            (first + last).div_ceil(2).saturating_sub(Self::SIDE / 2)
         });
         let heights = std::array::from_fn(|i| {
             let [x, y] = [from[0] + i % Self::SIDE, from[1] + i / Self::SIDE];
