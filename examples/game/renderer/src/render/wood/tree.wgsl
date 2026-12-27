@@ -43,9 +43,10 @@ fn scaly(q:vec3<f32>,pigment:vec3<f32>,near:f32,fine:vec3<f32>)->Bark{
     let layer=stone_noise(q*vec3(1.,.7,1.)+7.,900.);
     let warp=(1.3*stone_noise(q,420.)-.65)/fine.x;
     let plate=plates(vec3(q.x+warp,q.y+warp,q.z-warp)*fine);
-    let flat_=smoothstep(.0,.16,plate.x+.10*(grain-.5));
+    // Joints are wide in some places and closed in others, and rusty inside.
+    let flat_=smoothstep(.0,.02+.20*stone_noise(q+3.,150.),plate.x+.10*(grain-.4));
     let flake=smoothstep(.44,.50,layer)+smoothstep(.62,.66,layer);
-    let color=pigment*mix(.15+.01*fine.x,1.,flat_)*(.62+.14*flake+.30*grain)*(.80+.45*plate.y);
+    let color=pigment*mix(vec3(.50,.40,.34)*(.4+.02*fine.x),vec3(1.),flat_)*(.56+.20*flake+.30*grain)*(.80+.45*plate.y);
     return Bark(mix(pigment*.85,color,near),(.007*flat_+.002*flake+.002*grain)*near);
 }
 // White skin with thin dark lines across, black and torn at the foot.
@@ -79,7 +80,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         var skin:Bark;
         switch kind {
             case 3: {skin=papery(q,height,s.color.rgb,near);}
-            case 6: {skin=scaly(q,mix(s.color.rgb,s.color.rgb*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near,vec3(13.,8.,13.));}
+            case 6: {skin=scaly(q,mix(s.color.rgb,s.color.rgb*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near,vec3(12.,4.5,12.));}
             case 7: {skin=scaly(q,s.color.rgb,near,vec3(52.,44.,52.));}
             default: {skin=furrowed(q,s.color.rgb,near);}
         }
@@ -100,7 +101,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         tilt=vec3(fract(key*71.3),fract(key*193.1),fract(key*417.7))-.5;
         // The upper leaves of a tuft are paler, and some turn yellow.
         let green=s.color.rgb*mix(vec3(.45,.46,.42),vec3(1.85,1.75,1.80),leaf.tone);
-        color=mix(mix(green,green*vec3(1.3,1.1,.75),smoothstep(.9,1.,leaf.tone)),vec3(.27,.225,.185),leaf.wood);
+        color=mix(mix(green,green*vec3(1.3,1.1,.75),smoothstep(.9,1.,leaf.tone)),vec3(.150,.136,.122),leaf.wood);
         blade=color*(1.-leaf.wood);
     }
     // No twig grows into a house.

@@ -339,7 +339,7 @@ pub(super) fn build(
             style,
             tone: grid::unit(grid::hash32(b.key ^ 77)),
             coat: ((b.key >> 5) % 6) as u8,
-            paint: [6, 3, 7, 8, 2, 9][(b.key >> 8) as usize % 6],
+            paint: [11, 3, 12, 13, 2, 14][(b.key >> 8) as usize % 6],
             quoins: matches!(style, Style::Brick | Style::Render) && b.key & 16 != 0,
             shutters: b.key % 3 == 1,
             awning: b.key % 5 < 2,
@@ -514,10 +514,13 @@ mod tests {
                         way > 0.9
                             && (low..high).contains(&h)
                             && u.abs() < b.width
-                            && match code {
-                                17 | 18 => (v + b.depth).abs() < 0.001,
-                                22 => detail != Distance::Skyline && (v + b.depth).abs() < 0.2,
-                                _ => false,
+                            && if code == u32::from(of::WINDOW.0) {
+                                detail != Distance::Skyline && (v + b.depth).abs() < 0.2
+                            } else {
+                                [of::BRICKWORK.0, of::RENDER.0]
+                                    .map(u32::from)
+                                    .contains(&code)
+                                    && (v + b.depth).abs() < 0.001
                             }
                     });
                     let panes = area(&works.panes, |i, [x, h, z]| {
@@ -618,7 +621,7 @@ mod tests {
             style: Style::Ashlar,
             tone: 0.,
             coat: 0,
-            paint: 6,
+            paint: 11,
             quoins: false,
             shutters: false,
             awning: false,
@@ -650,7 +653,7 @@ mod tests {
         // How much of the wall of this bay is in the way of a player.
         let bay = |works: &Works| {
             area(&works.solid, |i, [u, h, v]| {
-                works.solid.uv1[2 * i + 1] as u32 % 32 == 17
+                works.solid.uv1[2 * i + 1] as u32 % 32 == u32::from(of::BRICKWORK.0)
                     && (v - y).abs() < 0.3
                     && (u - x).abs() < 0.77
                     && (0.34..2.25).contains(&h)

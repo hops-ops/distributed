@@ -127,7 +127,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let body = s.color.rgb * tip * (1.+detail);
     let indirect = sky*(.87+.25*max(N.y,0.)) + climate.optics.x*.6;
     // Blades throw the light on to one another, so the shaded side is not dark.
-    let light = 1.35*indirect + beam * (1.25*diffuse + 1.5*scatter + vec3(.40,.36,.22));
+    var fires = vec3(0.);
+    for(var i=0u;i<light_count();i++){
+        if light_type(i)!=1. || all(u.light_color[i].rgb<=vec3(0.)) {continue;}
+        let way = u.light_position[i].xyz-s.position;
+        let far = length(way);
+        let fades = saturate(1.-pow(far/u.light_params[i].x,4.));
+        fires += u.light_color[i].rgb*(over_rim(i,s.position)*fades*fades/max(far*far,.01)*(.3+.7*abs(dot(N,way/max(far,.01)))));
+    }
+    let light = .31830989*fires + 1.35*indirect + beam * (1.25*diffuse + 1.5*scatter + vec3(.40,.36,.22));
     let wax = (gleam*(.031+.057*climate.haze.w)+.036*rim*edge) * beam;
     // The game targets an unorm canvas. Convert the leaf radiance here
     // before the renderer mixes it with the display-space valley fog.

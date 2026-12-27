@@ -1337,12 +1337,13 @@ impl Vegetation {
             )
             .map_err(|err| err.to_string())?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("render/climate.wgsl"),
             water::SHORE_SHADER.replace("@binding(1)", "@binding(2)"),
             include_str!("render/stone.wgsl"),
             include_str!("render/leaf.wgsl"),
             include_str!("render/sunlight.wgsl"),
+            include_str!("render/leaflight.wgsl"),
             include_str!("cover.wgsl")
         );
         let program = ShaderProgram::with_surface_texture_types(

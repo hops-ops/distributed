@@ -4,10 +4,10 @@
 //! pulled to where matter is left, so that no cube is seen.
 use super::{cell_key, unit, Skin};
 use distributed_game_world::masonry::{
-    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, FLUTE, POTTERY, V3,
+    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, FLUTE, V3, VESSEL,
 };
 use game_sim::grid::hash32;
-use std::collections::HashMap;
+use std::{collections::HashMap, f32::consts::FRAC_PI_4};
 
 /// No edge of a face is near (m).
 const FAR: f32 = 50.;
@@ -17,9 +17,11 @@ const FAR: f32 = 50.;
 const PULL: f32 = 0.45;
 const FILL: f32 = 0.60;
 const STRAY: f32 = 0.26;
-/// Flat strips that stand for a quarter of a circle, and for one flute.
+/// Flat strips that stand for a quarter of a circle at most, and for one flute.
 const SIDES: u8 = 16;
 const HOLLOW: u8 = 4;
+/// How far a flat strip of something smaller stays within its circle (m).
+const SHORT: f32 = 0.25e-3;
 /// Half of the angle that a flat strip of a stone of a ring spans at most.
 const BEND: f32 = 0.055;
 /// Two parts of a profile that meet more steeply than this (radians) have an
@@ -68,7 +70,11 @@ impl Run {
         match seat.form {
             Form::Round { flutes, .. } => {
                 let (n, strips, sag) = match flutes / 4 {
-                    0 => (1, SIDES, 0.),
+                    0 => {
+                        let radius = 0.5e-3 * f32::from(seat.size[0].max(seat.size[1]));
+                        let half = (2. * SHORT / radius).sqrt();
+                        (1, ((FRAC_PI_4 / half).ceil() as u8).clamp(3, SIDES), 0.)
+                    }
                     n => (n, HOLLOW, FLUTE),
                 };
                 let part = |i: u8| f32::from(i) / f32::from(n);
@@ -202,8 +208,7 @@ impl<'a> Dress<'a> {
         let size = self.seat.size.map(|v| 0.5e-3 * f32::from(v));
         let half = |k: usize| match self.seat.form {
             Form::Round { profile, .. }
-                if (axis, self.seat.material, self.seat.paint) == (2, Material::Tile, POTTERY)
-                    && voxels[2] > 0. =>
+                if axis == 2 && self.seat.paint & VESSEL != 0 && voxels[2] > 0. =>
             {
                 size[k] * profile.last().map_or(1., |p| p[1])
             }

@@ -81,6 +81,7 @@ fn railing(c:Cut)->Finish{
 // Copper turns brown, and green where rain runs. Brass (1) has been gilded.
 fn copper(c:Cut)->Finish{
     let q=c.own;
+    town=1.;
     let slow=grains(q,.42);
     let spot=grains(q,.047);
     let dust=detail(c,q,.0036);

@@ -24,16 +24,27 @@ impl Wall {
         }
     }
 
-    pub fn seat(&self, at: [i16; 3], size: [i16; 3], material: Material) -> Seat {
+    /// A place on the lattice of the house.
+    fn place(&self, a: i16, d: i16) -> [i16; 2] {
         let [x, y] = self.corner;
-        let place = |a: i16, d: i16| match self.turn {
+        match self.turn {
             0 => [x + a, y + d],
             1 => [x - d, y + a],
             2 => [x - a, y - d],
             _ => [x + d, y - a],
-        };
+        }
+    }
+
+    /// Where somebody puts something down, who turns it so far (degrees) from
+    /// looking straight into the room.
+    pub fn spot(&self, [a, d, z]: [i16; 3], turn: i16) -> Spot {
+        let [x, y] = self.place(a, d);
+        ([x, y, z], 90 * i16::from(self.turn) + turn)
+    }
+
+    pub fn seat(&self, at: [i16; 3], size: [i16; 3], material: Material) -> Seat {
         let ([a, d, z], [long, deep, tall]) = (at, size);
-        let [p, q] = [place(a, d), place(a + long, d + deep)];
+        let [p, q] = [self.place(a, d), self.place(a + long, d + deep)];
         let size = |k: usize| (p[k] - q[k]).abs();
         Seat::new(
             [p[0].min(q[0]), p[1].min(q[1]), z],
@@ -62,13 +73,6 @@ impl Wall {
         let from = if self.gabled() { SIX } else { 0 };
         [from, self.long - from]
     }
-}
-
-/// A turn about an axis.
-pub fn about(axis: usize, by: f32) -> [f32; 4] {
-    let mut turn = [0., 0., 0., (0.5 * by).cos()];
-    turn[axis] = (0.5 * by).sin();
-    turn
 }
 
 /// What studs leave free, for a window or a door.

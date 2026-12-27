@@ -5,8 +5,8 @@ use crate::architecture::stones::Skin;
 use distributed_game_world::masonry::{Material, V3};
 
 /// What a part is made of: the number of its material in `stones.wgsl`, and its
-/// paint. Those after the last `Material` are surfaces on which the shader lays
-/// many pieces (`laid.wgsl`).
+/// paint. Those from 26 up are no `Material`, but surfaces on which the shader
+/// lays many pieces (`laid.wgsl`).
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Of(pub u8, pub u8);
 
@@ -30,31 +30,31 @@ pub(super) mod of {
     pub const STONE: Of = Of::new(Limestone, 3);
     pub const GRANITE: Of = Of::new(Granite, 0);
     /// Cast iron under black paint.
-    pub const IRON: Of = Of::new(Iron, 3);
+    pub const IRON: Of = Of::new(Iron, 64);
     pub const PLASTER: Of = Of::new(Plasterboard, 1);
     pub const BRICK: Of = Of::new(Brick, 0);
     pub const SLATE: Of = Of::new(Slate, 0);
     pub const TILE: Of = Of::new(Tile, 0);
     /// A pane that has a street before it.
-    pub const PANE: Of = Of::new(Glass, 2);
+    pub const PANE: Of = Of::new(Glass, 5);
     /// White glass before a flame.
     pub const LAMP: Of = Of::new(Glass, 1);
     /// Paper over hoops, with a flame in it.
-    pub const PAPER: Of = Of::new(Glass, 3);
+    pub const PAPER: Of = Of::new(Glass, 6);
     /// How a lamp lights the air around it.
-    pub const GLOW: Of = Of::new(Glass, 4);
+    pub const GLOW: Of = Of::new(Glass, 7);
     /// Bricks and lime, as a wall is inside.
     pub const CORE: Of = Of::new(Concrete, 1);
-    pub const BRICKWORK: Of = Of(17, 0);
-    pub const ASHLAR: Of = Of(17, 4);
-    pub const RENDER: Of = Of(18, 0);
-    pub const FLOOR: Of = Of(19, 4);
-    pub const PANELS: Of = Of(19, 5);
-    pub const COPPER: Of = Of(20, 0);
-    pub const BRASS: Of = Of(20, 1);
-    pub const SLATES: Of = Of(21, 0);
-    pub const TILES: Of = Of(21, 1);
-    pub const WINDOW: Of = Of(22, 0);
+    pub const BRICKWORK: Of = Of(26, 0);
+    pub const ASHLAR: Of = Of(26, 4);
+    pub const RENDER: Of = Of(27, 0);
+    pub const FLOOR: Of = Of(28, 4);
+    pub const PANELS: Of = Of(28, 5);
+    pub const COPPER: Of = Of(29, 0);
+    pub const BRASS: Of = Of(29, 1);
+    pub const SLATES: Of = Of(30, 0);
+    pub const TILES: Of = Of(30, 1);
+    pub const WINDOW: Of = Of(31, 0);
 
     /// Red, undyed or blue, from 1 on.
     pub const fn cloth(paint: u8) -> Of {
@@ -67,7 +67,7 @@ pub(super) mod of {
 
     /// Boards side by side.
     pub const fn boarded(paint: u8) -> Of {
-        Of(19, paint)
+        Of(28, paint)
     }
 }
 

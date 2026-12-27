@@ -33,26 +33,31 @@ fn seen(map:i32,at:vec3<f32>,n:vec3<f32>)->f32{
     var hits=0.;
     for(var k=0;k<12;k++){
         way=mat2x2(-.7373688,.6754902,-.6754902,-.7373688)*way;
-        let o=way*reach*(f32(k)+.5)/12.;
+        let o=way*reach*pow((f32(k)+.5)/12.,.7);
         let there=here+deep*dot(o,slope);
         let stands=textureLoad(shadow_atlas,vec2<i32>((uv+o*scale)*size),map,0);
         if stands<there {gap+=there-stands; hits+=1.;}
     }
     if hits==0. {return 1.;}
-    if hits==12. {return 0.;}
-    let soft=clamp(SUN*gap/(hits*deep),.8*texel,reach);
+    // Narrower than the search, or a pixel here and there finds nothing of an edge
+    // that is there, or nothing but it.
+    let soft=clamp(SUN*gap/(hits*deep),.8*texel,.75*reach);
+    if hits==12. && soft<.5*reach {return 0.;}
+    // A wide edge shows its grain.
+    let taps=select(16.,24.,soft>1.5*texel);
     var lit=0.;
-    for(var k=0;k<16;k++){
+    for(var k=0.;k<taps;k+=1.){
         way=mat2x2(-.7373688,.6754902,-.6754902,-.7373688)*way;
-        let o=way*soft*sqrt((f32(k)+.5)/16.);
+        let o=way*soft*sqrt((k+.5)/taps);
         lit+=textureSampleCompareLevel(shadow_atlas,shadow_sampler,uv+o*scale,map,here+deep*dot(o,slope));
     }
-    return lit/16.;
+    return lit/taps;
 }
 fn sunlit(at:vec3<f32>,n:vec3<f32>)->f32{
     if !RECEIVE_SHADOW {return 1.;}
     let q=abs((u.shadow_matrices[1]*vec4(at,1.)).xy);
-    let far=smoothstep(.85,.97,max(q.x,q.y));
+    // The airfield has only the first.
+    let far=select(smoothstep(.85,.97,max(q.x,q.y)),1.,textureNumLayers(shadow_atlas)<2u);
     var lit=0.;
     if far<1. {lit+=(1.-far)*seen(1,at,n);}
     if far>0. {lit+=far*seen(0,at,n);}
@@ -63,23 +68,20 @@ fn sun_ray()->vec3<f32>{
     let m=u.shadow_matrices[0];
     return -normalize(vec3(m[0].z,m[1].z,m[2].z));
 }
+// A fire in a bowl shines over its rim, and not on the foot below. Only the light of
+// such a fire reaches so far (`REACH` in fire.rs).
+fn over_rim(i:u32,at:vec3<f32>)->f32{
+    if u.light_params[i].x<12. {return 1.;}
+    let way=at-u.light_position[i].xyz;
+    let far=length(way);
+    return 1.-.97*smoothstep(.38,.80,-way.y/max(far,.01))*smoothstep(.50,.75,far);
+}
 // How much brighter the sun is on a surface to an eye that is used to a room.
 var<private> dazzle:f32=1.;
 fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
+    if light_type(i)==1. {return over_rim(i,s.position)*color;}
     if light_type(i)!=0. || all(color<=vec3(0.)) {return color;}
     if u.shadow_params[i].x==0. {return dazzle*color;}
     let out=normalize((vec4(s.normal,0.)*u.view).xyz)*select(-1.,1.,fragment_front);
     return dazzle*sunlit(s.position,out)*color;
-}
-// The light that comes through a leaf with this normal from the other side. Against
-// the sun it is brightest. The sky shines through whichever way the leaf hangs.
-fn through_leaf(at:vec3<f32>,n:vec3<f32>)->vec3<f32>{
-    let sun=climate.sun.xyz;
-    let toward=max(dot(normalize(at-u.camera.xyz),sun),0.);
-    let through=max(0.,-dot(n,sun))*(.40+.55*toward*toward*toward);
-    var beam=vec3(0.);
-    if through>.02 {beam=climate.solar.rgb*climate.solar.w*through*sunlit(at,sun);}
-    // Rain and storm take as much of the sky's light as in `SkyCycle::air`.
-    let sky=1.-.3*climate.field.z-.2*climate.air.z;
-    return beam+sky*mix(vec3(.022,.048,.094),vec3(.56,.62,.48),climate.sun.w);
 }

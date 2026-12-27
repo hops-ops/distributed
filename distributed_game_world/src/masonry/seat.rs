@@ -1,6 +1,6 @@
 //! Where a piece belongs, how large it is and which form it has, and the voxels
 //! that it is made of.
-use super::{Material, CELL, MOST, V3};
+use super::{goods, material::LIT, Material, CELL, MOST, V3};
 
 /// How a block of voxels is bent into the shape of a piece. All of it is on a
 /// cube from 0 to 1, whatever the size of the piece.
@@ -307,6 +307,26 @@ impl Seat {
     /// Whether it was laid by eye, like what [`Seat::rough`] makes.
     pub(super) fn is_rough(&self) -> bool {
         self.cell().iter().all(|v| (v - CELL).abs() < 1e-4)
+    }
+
+    /// Whether a body gets past it although it stands firm: wool, and what is no
+    /// larger than a hand, like the knob of a door.
+    pub fn gives_way(&self) -> bool {
+        self.material == Material::Glasswool || self.size.iter().all(|&v| v < 100)
+    }
+
+    /// Whether somebody put it down there, and nothing but its weight holds it.
+    pub fn is_loose(&self) -> bool {
+        match self.material {
+            Material::Ceramic | Material::Tin | Material::Food => true,
+            // A picture and a board hang on their wall.
+            Material::Paper => ![goods::PRINT, goods::CHALK].contains(&self.paint),
+            // A bottle, but neither a pane nor a lamp.
+            Material::Glass => self.form.is_round() && self.paint != LIT,
+            // A bread board, a spoon, a log.
+            Material::Pine => self.paint >= goods::CARVED,
+            _ => false,
+        }
     }
 
     /// One voxel thin.
