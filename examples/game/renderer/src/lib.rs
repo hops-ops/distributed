@@ -74,6 +74,9 @@ mod deposits;
 mod region;
 #[cfg(target_arch = "wasm32")]
 mod render;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/clip/shadow.rs"]
+mod shadow;
 #[cfg(any(target_arch = "wasm32", test))]
 mod synth6k_pack;
 #[cfg(any(target_arch = "wasm32", test))]

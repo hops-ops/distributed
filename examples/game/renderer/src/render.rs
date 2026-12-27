@@ -3361,6 +3361,7 @@ impl Inner {
                 .static_surfaces
                 .iter()
                 .chain(&room.structure)
+                .chain(room.tree_cover.iter().map(|trees| &trees.surface))
                 .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
                 .chain(&room.cover)
                 .chain(&room.foreground.crowns)
@@ -3587,6 +3588,25 @@ impl Inner {
             env.cycle.apply(&mut self.gpu, sky.light)?;
             if env.below {
                 temple::Temple::light(&mut self.gpu)?;
+            }
+            // Use this frame's final light direction, including the temple
+            // and the night key. Leave moving debris to three-rs.
+            let sun = camera.sun(&self.gpu)?;
+            for room in self.rooms.values() {
+                let root = self
+                    .gpu
+                    .scene()
+                    .get(room.root)
+                    .map_err(|e| e.to_string())?
+                    .position;
+                for surface in room
+                    .structure
+                    .iter()
+                    .chain(room.tree_cover.iter().map(|trees| &trees.surface))
+                    .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
+                {
+                    surface.shadow(&mut self.gpu, &sun, root)?;
+                }
             }
         } else {
             let hemi = self.gpu.hemi_node();
