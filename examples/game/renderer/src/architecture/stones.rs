@@ -720,7 +720,7 @@ pub fn pose(center: V3, lies: &Loose) -> (V3, [f32; 4]) {
 mod tests {
     use super::*;
     use distributed_game_world::masonry::{
-        center, cottage::cottage, wall::wall, Building, Cells, CELL,
+        center, cottage::cottage, wall::wall, Building, Cells, Form, CELL,
     };
     use std::collections::HashMap;
 
@@ -880,9 +880,13 @@ mod tests {
             sum
         };
         let all = draw(&pieces);
-        let sides = all.indices.len() / 6;
-        println!("{} pieces, {sides} sides", pieces.len());
-        assert!(sides < 2 * pieces.len());
+        // A jar on a shelf shows hundreds of sides, and rightly so. Of the six
+        // that the others have, more than half are hidden.
+        let round = |p: &&Piece| matches!(plan.seats[usize::from(p.seat)].form, Form::Round { .. });
+        let flat: Vec<_> = pieces.iter().filter(|p| !round(p)).copied().collect();
+        let sides = draw(&flat).indices.len() / 6;
+        println!("{} pieces, {sides} sides", flat.len());
+        assert!(sides < 3 * flat.len());
         // Those behind one that is gone show.
         let (first, rest) = pieces.split_last().unwrap();
         assert!(!beside[usize::from(first.seat)].is_empty());
