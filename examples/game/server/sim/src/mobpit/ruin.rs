@@ -798,8 +798,8 @@ mod tests {
                 [2.9, 2.9],
                 [6.5, 3.],
                 [10., 2.9],
-                [10.9, 3.47],
-                [19.1, 3.47],
+                [10.9, 3.5],
+                [19.1, 3.5],
                 [20., 2.9],
                 [27.1, 2.9],
                 [27.1, 6.],
@@ -812,7 +812,7 @@ mod tests {
             }
             assert!((at[2] - 5.5).abs() < 0.05, "{context:?} {at:?}");
             // The rooms below are entered from the yard.
-            for (from, to) in [([6.2, 6.2], [2.9, 2.9]), ([9.9, 7.], [10.6, 2.9])] {
+            for (from, to) in [([6.2, 6.2], [2.9, 2.9]), ([9.3, 7.], [10.6, 2.9])] {
                 let at = stroll(&room, &on, [from[0], from[1], 0.5], to);
                 let off = (at[0] - to[0]).hypot(at[1] - to[1]);
                 assert!(off < 0.3, "{context:?} {to:?} {at:?}");

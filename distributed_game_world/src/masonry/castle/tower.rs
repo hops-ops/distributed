@@ -18,6 +18,8 @@ pub(super) struct Gap {
     pub toward: f32,
     pub half: f32,
     pub up: Span,
+    /// Only a slit outside, with a niche behind it.
+    pub slit: bool,
 }
 
 /// A wall that ends at a tower.
@@ -58,11 +60,12 @@ struct Ring {
 /// What takes the place of some stones of a ring.
 enum Part {
     Open,
+    /// Two thin stones outside, with a loop between them.
+    Slit,
     /// One stone over an opening.
     Lintel,
-    /// One with a flat face that a wall ends at, so far from the middle, and
-    /// what of it is open.
-    Flat(i16, Option<Span>),
+    /// One with a flat face that a wall ends at, so far from the middle.
+    Flat(i16),
     Corbel,
 }
 
@@ -73,14 +76,16 @@ impl Tower {
             toward,
             half: (half / f32::from(self.radius - self.thick)).asin(),
             up,
+            slit: false,
         }
     }
 
     pub fn slit(&self, toward: f32, up: Span) -> Gap {
         Gap {
             toward,
-            half: 75. / f32::from(self.radius),
+            half: 330. / f32::from(self.radius),
             up,
+            slit: true,
         }
     }
 
@@ -103,15 +108,14 @@ impl Tower {
             let out = if low == PLINTH { JUT } else { batter(low) };
             let half = f32::from(wall.half + out);
             let far = Round::new(0, self.radius, wall.half).face();
-            let open = wall.open.filter(|_| (WALK..WALK + 1900).contains(&middle));
-            let flat = Part::Flat(far, open);
-            parts.push((wall.toward, half.atan2(f32::from(far)), flat));
+            parts.push((wall.toward, half.atan2(f32::from(far)), Part::Flat(far)));
         }
         for gap in &self.gaps {
             let [from, to] = gap.up;
             if (from..to).contains(&middle) {
-                parts.push((gap.toward, gap.half, Part::Open));
-            } else if (to..to + 850).contains(&middle) && gap.half > 0.1 {
+                let part = if gap.slit { Part::Slit } else { Part::Open };
+                parts.push((gap.toward, gap.half, part));
+            } else if (to..to + if gap.slit { 450 } else { 850 }).contains(&middle) {
                 parts.push((gap.toward, gap.half + 0.1, Part::Lintel));
             }
         }
@@ -271,7 +275,7 @@ impl Works {
             // What frames an opening is carved as well.
             let half = 0.5 * (stone[1] - stone[0]);
             let frames = |p: &(f32, f32, Part)| match p.2 {
-                Part::Open => (on(&p).abs() - p.1 - half).abs() < 1e-2,
+                Part::Open | Part::Slit => (on(&p).abs() - p.1 - half).abs() < 1e-2,
                 Part::Lintel | Part::Corbel => on(&p).abs() < 1e-2,
                 Part::Flat(..) => false,
             };
@@ -282,35 +286,51 @@ impl Works {
             };
             let seat = match part.map(|p| &p.2) {
                 Some(Part::Open) => continue,
+                Some(Part::Slit) => {
+                    let slit = 60. / f32::from(radii[1]);
+                    let thin = [radii[1] - 280, radii[1]];
+                    for side in [[stone[0], toward - slit], [toward + slit, stone[1]]] {
+                        let seat = self.arc(&hub, side, thin, up, lean);
+                        self.put(seat.paint(CARVED));
+                    }
+                    continue;
+                }
                 Some(Part::Corbel) => {
                     let out = radii[1] + OUT;
                     let lean = -f32::from(OUT - 20) / f32::from(out);
                     self.arc(&hub, stone, [radii[0], out], up, lean)
                 }
-                Some(&Part::Flat(far, open)) => {
+                Some(&Part::Flat(far)) => {
                     let foot = (f32::from(radii[0]) * half.cos()).round() as i16;
                     let wide = (2. * f32::from(far) * half.tan()).round() as i16;
                     let size = [wide, up[1] - up[0], far - foot];
                     let form = Form::Wedge(f32::from(foot) / f32::from(far));
-                    let seat = Seat::new([-wide / 2, up[0], foot], size, STONE)
+                    Seat::new([-wide / 2, up[0], foot], size, STONE)
                         .on(self.toward(&hub, toward, true))
-                        .form(form);
-                    let Some([from, to]) = open else {
-                        self.put(seat);
-                        continue;
-                    };
-                    // What is left on both sides of a door.
-                    let at = |p: V3| (p[0] * 1e3) as i16;
-                    let right = self.cut(seat, |p| at(p) < to);
-                    self.plan.seats.extend(right);
-                    match self.cut(seat, |p| at(p) >= from) {
-                        Some(seat) => seat,
-                        None => continue,
-                    }
+                        .form(form)
                 }
                 Some(Part::Lintel) | None => self.arc(&hub, stone, radii, up, lean),
             };
-            self.put(seat.paint(paint));
+            let seat = seat.paint(paint);
+            let entry = tower.walls.iter().find_map(|w| Some((w.toward, w.open?)));
+            let walk = (WALK..WALK + 1900).contains(&(up[0] / 2 + up[1] / 2));
+            let Some((way, [from, to])) = entry.filter(|e| walk && (e.0 - toward).cos() > 0.5)
+            else {
+                self.put(seat);
+                continue;
+            };
+            // What is left on both sides of the way in from a wall.
+            let axis = hub.on(&self.plan.frames[0]);
+            let frame = self.plan.frames[usize::from(seat.frame)];
+            let across = |p: V3| {
+                let [x, y, _] = axis.find(frame.place(p));
+                ((y * way.cos() - x * way.sin()) * 1e3) as i16
+            };
+            let sides = [
+                self.cut(seat, |p| across(p) < to),
+                self.cut(seat, |p| across(p) >= from),
+            ];
+            self.plan.seats.extend(sides.into_iter().flatten());
         }
     }
 
