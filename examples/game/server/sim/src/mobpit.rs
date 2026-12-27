@@ -21,11 +21,16 @@
 
 use std::cell::RefCell;
 
-pub mod airfield;
+pub mod arms;
+pub mod city;
 pub mod companion;
+use arms::yard;
+pub mod airfield;
 pub mod drainage;
 pub mod earth;
+pub mod encounter;
 mod field_guide;
+pub mod street;
 pub use field_guide::{
     dive_site, field_guide, volcanic_fissure, FieldGuide, FieldGuideFn, SurveyMark,
 };
@@ -132,7 +137,9 @@ impl PitInput {
 
     pub fn fitting(self) -> Option<Fitting> {
         let mask = self.buttons & !Self::EXPLORE;
-        let start = Self::BED_TWO | Self::BED_ONE | Self::NO_COMP;
+        // Both beds and NO_COMP without DIVE are already arena readiness.
+        // Reserve DIVE in both halves of a fitting, even for all-zero gear.
+        let start = Self::BED_TWO | Self::BED_ONE | Self::NO_COMP | Self::DIVE;
         if mask == start || mask == start | Self::AIM {
             let (a, b) = self.fitting_words()?;
             return Some(if mask == start {
@@ -165,6 +172,13 @@ impl PitInput {
         ))
     }
 
+    /// Another exclusive frame: both beds, no seed and NO_COMP alone say
+    /// the player is ready, which starts an arena's run or its next wave.
+    /// Like the wardrobe frame it moves nothing and shares no other action.
+    pub fn ready(self) -> bool {
+        self.buttons & !Self::EXPLORE == Self::BED_ONE | Self::BED_TWO | Self::NO_COMP
+    }
+
     /// Exclusive companion order. The shot word selects recall, hawk,
     /// owl, ability, dog, cat or goat. Never accept a target or power from the client.
     pub fn companion(self) -> Option<u16> {
@@ -172,9 +186,9 @@ impl PitInput {
             .then_some(self.shot)
     }
 
-    /// Strip fitting and companion payloads before any movement or game action reads it.
+    /// Strip the fitting payload before any movement or game action reads it.
     pub fn controls(self) -> Self {
-        if self.fitting().is_some() || self.companion().is_some() {
+        if self.fitting().is_some() || self.ready() || self.companion().is_some() {
             Self {
                 buttons: self.buttons & Self::EXPLORE,
                 ..Self::default()
@@ -199,10 +213,21 @@ impl PitInput {
 
     /// The movement part (the Arena's step).
     pub fn movement(self) -> MoveInput {
+        let Some(command) = self.firearm() else {
+            return MoveInput {
+                mx: self.mx,
+                my: self.my,
+                buttons: (self.buttons & Self::DASH) as u8,
+            };
+        };
+        // Normalize before applying stance speed. Otherwise a full stick on
+        // both axes cancels much of the crouch or sighted movement penalty.
+        let (x, y) = (f32::from(self.mx), f32::from(self.my));
+        let pace = command.pace() * (127. / x.hypot(y).max(127.));
         MoveInput {
-            mx: self.mx,
-            my: self.my,
-            buttons: (self.buttons & Self::DASH) as u8,
+            mx: (x * pace).round() as i8,
+            my: (y * pace).round() as i8,
+            buttons: 0,
         }
     }
 
@@ -304,9 +329,9 @@ pub struct PitState {
     pub vx: f32,
     /// Velocity y.
     pub vy: f32,
-    /// Remaining dash frames.
+    /// Remaining dash frames. On wheels, the boarding clock and direction.
     pub dash: u8,
-    /// Remaining dash cooldown frames.
+    /// Remaining dash cooldown frames. On wheels, signed yaw rate in 1/50 rad/s.
     pub cd: u8,
     /// Foot elevation (m). The bed can lie below zero and ramps above it.
     pub z: f32,
@@ -315,15 +340,19 @@ pub struct PitState {
     /// Ticks since the feet last stood on walkable ground (saturating;
     /// [`JUMPED`] once a jump used the coyote window).
     pub air: u8,
-    /// Jump buffer: ticks a jump press stays wanted ([`JUMP_BUFFER`]).
+    /// Jump buffer ([`JUMP_BUFFER`]). On wheels, signed throttle demand.
     pub buf: u8,
-    /// The jump button was held last tick (a press is its first tick).
+    /// The jump button was held last tick, or the handbrake on wheels.
     pub held: bool,
     /// Published local stage, current and ice support. Prediction keeps
     /// the last sample until the next authoritative correction.
     pub ambient: u32,
     /// Travel mode and interaction edge latch.
     pub travel: u8,
+    /// Zero on foot. See [`street::Drive`] for the compact vehicle state.
+    pub drive: u32,
+    /// Eight local panel damage grades. Zero on foot.
+    pub dents: u32,
 }
 
 impl PitState {
@@ -368,6 +397,7 @@ pub struct RoomMovement {
     sites: living::Sites,
     solids: SkiffClearance,
     ground: Colliders,
+    damage: city::Damage,
     layout: PitRoomLayout,
     original: Option<Heightfield>,
     excavation: earth::Excavation,
@@ -375,11 +405,15 @@ pub struct RoomMovement {
     /// How many of the ground's colliders never change. The stones of the
     /// ruin come after them.
     firm: usize,
-    /// How many there are with what stands of the ruin, and of which damage
-    /// that is.
-    stood: (usize, Option<Vec<u8>>),
+    /// How many there are with what stands of the city and of the ruin, and of
+    /// which damage to either that is.
+    stood: (usize, Option<[Vec<u8>; 2]>),
+    /// City inventory changes independently of the surrounding masonry.
+    parking: street::Parking,
+    curb: usize,
     ruin: Option<Plan>,
     open: u8,
+    sealed: u8,
     portal: Option<portal::Portal>,
 }
 
@@ -390,14 +424,16 @@ impl RoomMovement {
         room
     }
 
-    /// A room without the pieces of its ruin.
+    // Add the breakable pieces last, so an update can replace them without
+    // touching the permanent colliders (including the extra aiming barriers).
     fn permanent(context: PitRoomContext) -> Self {
-        Self::on_ground(context, room_ground(context.seed, (context.x, context.y)))
+        Self::on_ground(context, room_terrain(context.seed, (context.x, context.y)))
     }
 
-    fn on_ground(context: PitRoomContext, ground: Colliders) -> Self {
+    fn on_ground(context: PitRoomContext, field: Heightfield) -> Self {
         let at = (context.x, context.y);
         let layout = pit_room(&context);
+        let ground = room_bed(field, at, &layout.ramps, &layout.platforms);
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
         });
@@ -408,8 +444,11 @@ impl RoomMovement {
             context,
             sites,
             solids: SkiffClearance::new(context, &layout, &sites),
+            damage: city::Damage::default(),
             firm: ground.len(),
             stood: (0, None),
+            parking: street::Parking::default(),
+            curb: 0,
             ground,
             ruin,
             open: layout.open,
@@ -417,7 +456,12 @@ impl RoomMovement {
             original: None,
             excavation: earth::Excavation::default(),
             dry: earth::DryCuts::default(),
-            portal: portal::portal(context.seed, at),
+            sealed: yard::sealed(at),
+            portal: if yard::practice(at) {
+                None
+            } else {
+                portal::portal(context.seed, at)
+            },
         }
     }
 
@@ -428,20 +472,27 @@ impl RoomMovement {
 
     /// Take the stones of the wall as they are now.
     pub fn tell(&mut self, report: &ruin::PiecesReport) {
-        if let Some(plan) = &self.ruin {
-            // What lies around changes far more often than what stands.
-            if self.stood.1.as_ref() != Some(&report.damage) {
-                self.ground.truncate(self.firm);
-                for (solid, base) in report.standing(plan) {
-                    self.ground.push_with_base(solid, base);
-                }
-                self.stood = (self.ground.len(), Some(report.damage.clone()));
+        // What lies around changes far more often than what stands.
+        let stands = [&report.city, &report.damage];
+        if self.stood.1.as_ref().map(|s| s.each_ref()) != Some(stands) {
+            self.ground.truncate(self.firm);
+            self.damage = city::Damage::read(&report.city);
+            if !self.layout.city.is_empty() {
+                street::fixtures(&mut self.ground, &self.damage);
             }
-            self.ground.truncate(self.stood.0);
-            for (solid, base) in report.lying(plan) {
+            add_city(&mut self.ground, &self.layout.city, &self.damage);
+            for (solid, base) in self.ruin.iter().flat_map(|plan| report.standing(plan)) {
                 self.ground.push_with_base(solid, base);
             }
+            self.stood = (self.ground.len(), Some(stands.map(Clone::clone)));
         }
+        self.ground.truncate(self.stood.0);
+        for (solid, base) in self.ruin.iter().flat_map(|plan| report.lying(plan)) {
+            self.ground.push_with_base(solid, base);
+        }
+        self.curb = self.ground.len();
+        self.parking = street::Parking::read(&self.context, &report.parking);
+        self.parking.install(&mut self.ground);
     }
 
     /// This room as far as a client has been told about it.
@@ -473,14 +524,20 @@ impl RoomMovement {
     /// The room that a player has walked on into, and their state there.
     pub fn onward(&self, s: PitState) -> Option<((i32, i32), PitState)> {
         let PitRoomContext { seed, x, y } = self.context;
-        if (x, y) == airfield::ROOM {
+        if yard::practice((x, y)) || (x, y) == airfield::ROOM {
             return None;
         }
         if let Some(step) = crossing(s.x, s.y) {
-            return Some(((x + step.0, y + step.1), into_neighbour(step, s)));
+            let to = (x + step.0, y + step.1);
+            return (!yard::practice(to)).then(|| (to, into_neighbour(step, s)));
         }
         let portal = self.portal?;
         Some((portal.to, portal.through(seed, (x, y), s)?))
+    }
+
+    /// The static layout used to build this room's movement and sight lines.
+    pub fn layout(&self) -> &PitRoomLayout {
+        &self.layout
     }
 
     pub fn sites(&self) -> living::Sites {
@@ -504,7 +561,7 @@ impl RoomMovement {
     /// Reuse the same bed the player stands on, including the overlap.
     pub fn colliders(&self) -> Colliders {
         let PitRoomContext { seed, x, y } = self.context;
-        add_room_solids(seed, (x, y), self.ground.clone(), self.sites)
+        add_room_solids(seed, (x, y), self.ground.clone(), self.sites, &self.layout)
     }
 
     /// A room to cast rays in, as far as a client has been told about it: its
@@ -526,7 +583,9 @@ impl RoomMovement {
         let free = |[x, y]: [f32; 2]| {
             // Low stones it steps over, and it ducks under high ones.
             let body = [z + 0.5, z + 1.5];
-            !self.ground.stops(from, [x, y], 0.8 * r, body, LAYER_PIECE)
+            !self
+                .ground
+                .stops(from, [x, y], 0.8 * r, body, STREET_SOLIDS)
                 && [(0., 0.), (r, 0.), (-r, 0.), (0., r), (0., -r)]
                     .into_iter()
                     .filter_map(|(dx, dy)| Some((bed([x + dx, y + dy])?, dx.abs() + dy.abs())))
@@ -542,7 +601,44 @@ impl RoomMovement {
     }
 
     pub fn step(&self, state: PitState, input: PitInput) -> PitState {
+        let mut out = self.travel(state, input);
+        if self.sealed != 0 && !yard::practice((self.context.x, self.context.y)) {
+            let limit = arena::HALF - arena::PLAYER_RADIUS;
+            if self.sealed & (if out.x > 0. { 1 } else { 2 }) != 0 {
+                (out.x, out.vx) = clamp_axis(out.x, out.vx, limit);
+            }
+            if self.sealed & (if out.y > 0. { 4 } else { 8 }) != 0 {
+                (out.y, out.vy) = clamp_axis(out.y, out.vy, limit);
+            }
+            out = canonicalize(out);
+        }
+        out
+    }
+
+    fn travel(&self, state: PitState, input: PitInput) -> PitState {
         let input = input.controls();
+        if state.drive != 0 || input.buttons & PitInput::INTERACT != 0 {
+            if let Some((next, _)) = self.road_step(state, input) {
+                return next;
+            }
+        }
+        if input.pull() {
+            // A failed grab must neither launch a boat nor suspend the
+            // actor in midair. Keep the edge consumed until F is released.
+            let mut next = self.off_road(
+                state,
+                PitInput {
+                    buttons: input.buttons & PitInput::EXPLORE,
+                    ..input
+                },
+            );
+            next.travel |= living::USING;
+            return next;
+        }
+        self.off_road(state, input)
+    }
+
+    fn off_road(&self, state: PitState, input: PitInput) -> PitState {
         let contact = living::WaterContact::decode(state.ambient);
         let water_at = |p| living::WaterContact {
             level: self.dry.level(p, contact.level),
@@ -555,6 +651,18 @@ impl RoomMovement {
         } else {
             &self.solids.local
         };
+        if yard::practice((self.context.x, self.context.y)) {
+            let mut next = step_among(state, input, &[], &self.ground, 0);
+            // Vaulting the low range rail cannot put a player downrange.
+            if (self.context.x, self.context.y) == yard::RANGE {
+                let limit = arms::range::FIRING_Y + 2.;
+                if next.y > limit {
+                    next.y = limit;
+                    next.vy = 0.;
+                }
+            }
+            return canonicalize(next);
+        }
         let next = step_among(state, controls, circles, &self.ground, self.open);
         let floor = ground(&self.ground, next.x, next.y).0;
         let water = water_at([next.x, next.y]);
@@ -633,8 +741,7 @@ pub fn prime_prediction(context: PitRoomContext, heights: &[f32]) -> bool {
                 .collect();
             let field = Heightfield::from_samples([-edge, -edge], TERRAIN_CELL, n, n, samples)
                 .triangulated();
-            let ground = room_ground_on(context.seed, (context.x, context.y), field);
-            *slot = Some(RoomMovement::on_ground(context, ground).with_known_damage());
+            *slot = Some(RoomMovement::on_ground(context, field).with_known_damage());
         }
     });
     true
@@ -762,13 +869,13 @@ fn stones_block(stones: &Colliders, from: (f32, f32), to: (f32, f32), z: f32) ->
     // The state is on the wire's grid, so what is tested is too.
     let at = |t: f32| [from.0 + dx * t, from.1 + dy * t].map(|v| arena::snap(POS, v));
     let [here, there] = [at(0.0), at(1.0)];
-    let step = stones.ground_below(there, z + STONE_STEP + TOUCH, LAYER_PIECE);
+    let step = stones.ground_below(there, z + STONE_STEP + TOUCH, STREET_SOLIDS);
     let head = z + TALL;
     let up = step.map_or(head, |g| head.max(g.height + TALL));
     let body = [z + STONE_STEP + TOUCH, up];
     // Right below a stone no way leads any closer to it.
-    (1..=steps).any(|i| stones.stops(here, at(i as f32 / steps as f32), SLIM, body, LAYER_PIECE))
-        || up > head && stones.overlaps(there, 0.001, [head, up], LAYER_PIECE)
+    (1..=steps).any(|i| stones.stops(here, at(i as f32 / steps as f32), SLIM, body, STREET_SOLIDS))
+        || up > head && stones.overlaps(there, 0.001, [head, up], STREET_SOLIDS)
 }
 
 /// Whether the move from `(x0, y0)` to `(x1, y1)` with feet at `z` hits
@@ -972,14 +1079,18 @@ pub fn step_among(
     }
     let held = input.jump();
     // Lift follows a real jump. Keep the same horizontal collision sweep
-    // and doorways as a jump. The ceiling is below the wire's 4 m limit.
-    let flying = held && !touching && s.travel & (living::LIFT | living::MODE) == living::LIFT;
+    // and doorways as a jump. Above the lift's service ceiling, ordinary
+    // gravity still applies, even when a floor disappears under the player.
+    const CEILING: f32 = 3.35;
+    let flying = held
+        && !touching
+        && z <= CEILING
+        && s.travel & (living::LIFT | living::MODE) == living::LIFT;
     if touching && vz <= 0.0 && g1 >= z - SNAP_DOWN {
         // Walking (or sliding): the feet follow the ground.
         z = g1;
         vz = 0.0;
     } else {
-        const CEILING: f32 = 3.35;
         if flying {
             let target = ((CEILING - z) * 3.8).clamp(0.0, 4.8);
             vz += (target - vz).clamp(-1.2, 1.5);
@@ -989,11 +1100,11 @@ pub fn step_among(
         // Sweep the head after applying lift so flight also stops under stone.
         let head = s.z + TALL;
         let up = [head, head + vz * arena::DT];
-        if vz > 0.0 && ramps.overlaps([next.x, next.y], SLIM, up, LAYER_PIECE) {
+        if vz > 0.0 && ramps.overlaps([next.x, next.y], SLIM, up, STREET_SOLIDS) {
             vz = 0.0;
         }
         if flying && z + vz * arena::DT >= CEILING {
-            z = z.max(CEILING);
+            z = CEILING;
             vz = 0.;
         } else {
             z += vz * arena::DT;
@@ -1086,7 +1197,7 @@ fn footing(ramps: &Colliders, x: f32, y: f32, z: f32, open: u8) -> (f32, [f32; 3
             && along.abs() > DOOR_HALF
     };
     let mut below = ground(ramps, x, y);
-    if let Some(stone) = ramps.ground_below([x, y], z + STONE_STEP + TOUCH, LAYER_PIECE) {
+    if let Some(stone) = ramps.ground_below([x, y], z + STONE_STEP + TOUCH, STREET_SOLIDS) {
         if stone.height > below.0 {
             below = (stone.height, stone.normal);
         }
@@ -1247,7 +1358,7 @@ pub struct Obstacle {
 }
 
 /// Room patterns, by index ([`PitRoomLayout::pattern`]).
-pub const PATTERNS: [&str; 7] = [
+pub const PATTERNS: [&str; 8] = [
     "pillars",
     "colonnade",
     "ring",
@@ -1255,8 +1366,9 @@ pub const PATTERNS: [&str; 7] = [
     "hall",
     "grove",
     "cavern",
+    "city",
 ];
-/// Patterns drawn by lot. The last one follows from the ground instead.
+/// Patterns drawn by lot. Caverns and cities follow from the site instead.
 const DRAWN: u32 = 6;
 pub const CAVERN: u8 = 6;
 /// Most obstacles a room has.
@@ -1329,6 +1441,12 @@ const KEEP: [(f32, f32, f32); 7] = [
 /// points, the mob homes and the other obstacles (by at least a player's
 /// width), so the floor stays one connected place. Pure and deterministic.
 pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
+    if yard::practice(room) {
+        return (0, vec![]);
+    }
+    if city::block(seed, room).is_some() {
+        return (city::CITY, Vec::new());
+    }
     let h = grid::mix(seed, SALT_OBSTACLE, room.0, room.1);
     let upland = upland::upland(seed, room);
     let wood = wonders::wood(seed, room);
@@ -1646,13 +1764,20 @@ pub const LAYER_BARRIER: u32 = 1 << 4;
 /// The stones of an old wall, standing or fallen ([`ruin`]). They have an
 /// underside, so they are asked for apart from the ground.
 pub const LAYER_PIECE: u32 = 1 << 5;
+/// Parked vehicles stop walkers and shots. Drivers test each parked
+/// footprint by id, since the prediction may still see its own old bay.
+pub const LAYER_PARKED: u32 = 1 << 6;
+/// A standing roadside post, light, hydrant or bin.
+pub const LAYER_FIXTURE: u32 = 1 << 7;
+/// Solid scenery shared by swept melee, laser termination and walking.
+pub const STREET_SOLIDS: u32 = LAYER_PIECE | LAYER_PARKED | LAYER_FIXTURE;
 /// Pieces that give way to a body, but not to a blade or a shot: wool, and
 /// what lies there that is light.
-pub const LAYER_SOFT: u32 = 1 << 6;
+pub const LAYER_SOFT: u32 = 1 << 8;
 /// What a laser meets: everything but the holes' footprints.
 pub const LASER_MASK: u32 = !LAYER_HOLE;
 /// What can be stood on: everything but the laser barrier, and the stones.
-pub const GROUND_MASK: u32 = !(LAYER_BARRIER | LAYER_PIECE | LAYER_SOFT);
+pub const GROUND_MASK: u32 = !(LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT);
 /// How high the laser barrier reaches (m): above any shot's whole range.
 const BARRIER_HEIGHT: f32 = 1000.0;
 /// Height of the room walls and obstacles a laser meets (m).
@@ -1668,6 +1793,9 @@ pub const WALL_THICKNESS: f32 = 0.4;
 /// classic room) and each other. Placed before the room's other
 /// obstacles, which keep clear of them. Pure and deterministic.
 pub fn room_ramps(seed: u32, room: (i32, i32)) -> Vec<Ramp> {
+    if yard::practice(room) {
+        return vec![];
+    }
     if drainage::offshore_room(seed, room) || !settled(seed, room) {
         return Vec::new();
     }
@@ -1829,7 +1957,11 @@ fn clear_of_cross(x: f32, y: f32, r: f32) -> bool {
 /// wide, far enough out to keep clear of the spawn points and the boss's
 /// home. Crossing the room means jumping it. Pure and deterministic.
 pub fn room_holes(seed: u32, room: (i32, i32)) -> Vec<Hole> {
-    if room.0.unsigned_abs() + room.1.unsigned_abs() < 2
+    if yard::practice(room) {
+        return vec![];
+    }
+    if city::block(seed, room).is_some()
+        || room.0.unsigned_abs() + room.1.unsigned_abs() < 2
         || !upland::upland(seed, room).level()
         || wonders::wooded(seed, room)
         || ruin::lot(seed, room).is_some()
@@ -1897,7 +2029,9 @@ pub fn room_holes(seed: u32, room: (i32, i32)) -> Vec<Hole> {
 
 /// Level country with ramps and terraces in it.
 fn settled(seed: u32, room: (i32, i32)) -> bool {
-    upland::upland(seed, room).level() && !wonders::wood(seed, room)
+    city::block(seed, room).is_none()
+        && upland::upland(seed, room).level()
+        && !wonders::wood(seed, room)
 }
 
 /// Seed salt of the shared edges ([`open_sides`]).
@@ -1913,6 +2047,13 @@ const OPEN_PERCENT: u32 = 35;
 /// (that would be a way round the trench).
 fn edge_open(seed: u32, room: (i32, i32), step: (i32, i32)) -> bool {
     let other = (room.0 + step.0, room.1 + step.1);
+    if yard::practice(room) || yard::practice(other) {
+        return false;
+    }
+    if city::block(seed, room).is_some() || city::block(seed, other).is_some() {
+        // The street flows out into the surrounding terrain on every side.
+        return true;
+    }
     let near_entrance = |r: (i32, i32)| r.0.unsigned_abs() + r.1.unsigned_abs() < 2;
     let trench_ends = |r: (i32, i32), along_x: bool| {
         room_holes(seed, r).iter().any(|h| {
@@ -1955,6 +2096,9 @@ pub fn open_sides(seed: u32, room: (i32, i32)) -> u8 {
 /// stepping stones at floor level to hop across on. Pure and
 /// deterministic.
 pub fn room_platforms(seed: u32, room: (i32, i32)) -> Vec<Platform> {
+    if yard::practice(room) {
+        return vec![];
+    }
     if drainage::offshore_room(seed, room) || !settled(seed, room) {
         return Vec::new();
     }
@@ -2049,7 +2193,10 @@ pub fn room_platforms(seed: u32, room: (i32, i32)) -> Vec<Platform> {
 /// The rolling hills of room `room`: none in the entrance; in seven rooms
 /// in ten, two to five bumps 0.5–1.8 m high and 4–9 m across.
 fn room_hills(seed: u32, room: (i32, i32)) -> Vec<Hill> {
-    if room == (0, 0) || drainage::offshore_room(seed, room) || !upland::upland(seed, room).level()
+    if city::block(seed, room).is_some()
+        || room == (0, 0)
+        || drainage::offshore_room(seed, room)
+        || !upland::upland(seed, room).level()
     {
         return Vec::new();
     }
@@ -2128,25 +2275,34 @@ fn ramp_and_platform_circles(seed: u32, room: (i32, i32)) -> Vec<(f32, f32, f32)
 pub fn obstacle_levels(seed: u32, room: (i32, i32)) -> Vec<f32> {
     let upland = upland::upland(seed, room);
     let obstacles = room_obstacles(seed, room).1;
-    footing_levels(seed, room)
-        .into_iter()
-        .zip(obstacles)
-        .map(|(level, o)| level + upland.at(o.x, o.y))
-        .collect()
+    footing_levels(
+        seed,
+        room,
+        &obstacles,
+        &room_hills(seed, room),
+        &ramp_and_platform_circles(seed, room),
+    )
+    .into_iter()
+    .zip(obstacles)
+    .map(|(level, o)| level + upland.at(o.x, o.y))
+    .collect()
 }
 
 /// The same levels over the datum, without the mountain beneath them.
-fn footing_levels(seed: u32, room: (i32, i32)) -> Vec<f32> {
-    let hills = room_hills(seed, room);
-    let flat = ramp_and_platform_circles(seed, room);
-    let obstacles = room_obstacles(seed, room).1;
+fn footing_levels(
+    seed: u32,
+    room: (i32, i32),
+    obstacles: &[Obstacle],
+    hills: &[Hill],
+    flat: &[(f32, f32, f32)],
+) -> Vec<f32> {
     let mut levels: Vec<f32> = obstacles
         .iter()
         .map(|o| {
             if hills.is_empty() {
                 0.0
             } else {
-                hill_height(&hills, &flat, o.x, o.y) * wall_fade(o.x, o.y)
+                hill_height(hills, flat, o.x, o.y) * wall_fade(o.x, o.y)
             }
         })
         .collect();
@@ -2184,7 +2340,7 @@ fn footing_levels(seed: u32, room: (i32, i32)) -> Vec<f32> {
         let r = o.r + 1.;
         let wall = arena::HALF - o.x.abs().max(o.y.abs()) - r;
         let mut limit = (wall * drainage::GRADE + BASIN.minimum()).max(0.);
-        for &(x, y, radius) in &flat {
+        for &(x, y, radius) in flat {
             let reach = (distance(o.x - x, o.y - y) - r - radius).max(0.);
             limit = limit.min(reach * drainage::GRADE);
         }
@@ -2232,6 +2388,18 @@ fn footing_levels(seed: u32, room: (i32, i32)) -> Vec<f32> {
 /// lake beds on both sides of a handoff. Currents and seasonal water levels
 /// change independently of this submerged collision floor.
 pub fn room_terrain(seed: u32, room: (i32, i32)) -> Heightfield {
+    if yard::practice(room) {
+        let edge = arena::HALF + PASSAGE;
+        let n = (edge * 2. / TERRAIN_CELL) as usize + 1;
+        return Heightfield::from_samples(
+            [-edge, -edge],
+            TERRAIN_CELL,
+            n,
+            n,
+            vec![yard::FLOOR; n * n],
+        )
+        .triangulated();
+    }
     let catchment = drainage::Catchment::new(seed, room);
     let edge = arena::HALF + PASSAGE;
     catchment.terrain(edge, TERRAIN_CELL)
@@ -2240,14 +2408,44 @@ pub fn room_terrain(seed: u32, room: (i32, i32)) -> Heightfield {
 /// What a player stands on in room `room`: its ramps and platforms over
 /// its terrain (the predicted step's ground).
 pub fn room_ground(seed: u32, room: (i32, i32)) -> Colliders {
-    room_ground_on(seed, room, room_terrain(seed, room))
+    let mut ground = room_bed(
+        room_terrain(seed, room),
+        room,
+        &room_ramps(seed, room),
+        &room_platforms(seed, room),
+    );
+    add_city(
+        &mut ground,
+        &city::solids(seed, room),
+        &city::Damage::default(),
+    );
+    ground
 }
 
-fn room_ground_on(seed: u32, room: (i32, i32), field: Heightfield) -> Colliders {
-    room_platforms(seed, room)
+fn add_city(ground: &mut Colliders, solids: &[city::CitySolid], damage: &city::Damage) {
+    for p in solids.iter().filter(|p| damage.stands(p.member)) {
+        ground.push_with_base(
+            Collider::aabb([p.x0, p.y0], [p.x1, p.y1], p.top).on_layers(LAYER_PIECE),
+            p.base,
+        );
+    }
+}
+
+fn room_bed(
+    field: Heightfield,
+    room: (i32, i32),
+    ramps: &[Ramp],
+    platforms: &[Platform],
+) -> Colliders {
+    if yard::practice(room) {
+        let mut bed = Colliders::new().with_terrain(field, LAYER_FLOOR);
+        yard::build(room, &mut bed);
+        return bed;
+    }
+    platforms
         .iter()
         .map(Platform::collider)
-        .fold(ramp_colliders(&room_ramps(seed, room)), Colliders::with)
+        .fold(ramp_colliders(ramps), Colliders::with)
         .with_terrain(field, LAYER_FLOOR)
 }
 
@@ -2468,7 +2666,13 @@ pub fn room_colliders(seed: u32, room: (i32, i32)) -> Colliders {
         x: room.0,
         y: room.1,
     });
-    add_room_solids(seed, room, movement.ground, movement.sites)
+    add_room_solids(
+        seed,
+        room,
+        movement.ground,
+        movement.sites,
+        &movement.layout,
+    )
 }
 
 fn add_room_solids(
@@ -2476,7 +2680,19 @@ fn add_room_solids(
     room: (i32, i32),
     mut ground: Colliders,
     sites: living::Sites,
+    layout: &PitRoomLayout,
 ) -> Colliders {
+    if yard::practice(room) {
+        // Only rays travel past the firing apron. No doorway or next
+        // room is needed for a 100 m shot down the gallery.
+        if room == yard::RANGE {
+            ground.push(
+                Collider::aabb([-12., arena::HALF + PASSAGE], [12., 94.], yard::FLOOR)
+                    .on_layers(LAYER_FLOOR),
+            );
+        }
+        return ground;
+    }
     for (p, r, top) in sites.ledge() {
         ground.push(Collider::cylinder(p, r, top).on_layers(LAYER_SOLID));
     }
@@ -2488,26 +2704,26 @@ fn add_room_solids(
     // Use the same triangulated ground as movement and rendering. On flat
     // rooms and across missing samples, keep the original footing level.
     let mut colliders = ground;
-    for (o, footing) in room_obstacles(seed, room)
-        .1
-        .iter()
-        .zip(obstacle_levels(seed, room))
-    {
+    let mut fallback = None;
+    for (index, o) in layout.obstacles.iter().enumerate() {
         let center = [o.x, o.y];
         let level = colliders
             .terrain()
             .and_then(|t| t.height_at(center))
-            .map_or(footing, |(h, _)| h);
+            .map_or_else(
+                || fallback.get_or_insert_with(|| obstacle_levels(seed, room))[index],
+                |(h, _)| h,
+            );
         colliders
             .push(Collider::cylinder(center, o.r, level + OBSTACLE_HEIGHT).on_layers(LAYER_SOLID));
     }
-    for hole in room_holes(seed, room) {
+    for hole in &layout.holes {
         colliders.push(
             Collider::aabb([hole.x0, hole.y0], [hole.x1, hole.y1], 0.0).on_layers(LAYER_HOLE),
         );
     }
     let (h, t, d) = (arena::HALF, WALL_THICKNESS, DOOR_HALF);
-    let open = open_sides(seed, room);
+    let open = layout.open;
     let upland = upland::upland(seed, room);
     // Each wall has its laser barrier on the same footprint. On a slope it
     // is a row of short pieces, each as high as its upper end.
@@ -2538,6 +2754,13 @@ fn add_room_solids(
         let (near, far) = (sign * h, sign * (h + t));
         let (near, far) = (near.min(far), near.max(far));
         let (north_south, east_west) = if sign > 0.0 { (4, 1) } else { (8, 2) };
+        let sealed = yard::sealed(room);
+        if sealed & north_south != 0 {
+            stand(&mut colliders, [-d, near], [d, far]);
+        }
+        if sealed & east_west != 0 {
+            stand(&mut colliders, [near, -d], [far, d]);
+        }
         for (a, b) in [([-h - t, near], [-d, far]), ([d, near], [h + t, far])] {
             // A wall along x (north/south), then the same along y (east/west).
             if open & north_south == 0 {
@@ -2646,7 +2869,7 @@ fn laser_path_in(shot: &LaserShot, colliders: &Colliders) -> Vec<LaserHit> {
     )
     .mask(LASER_MASK);
     let mut trace = collide::bounce(ray, LASER_BOUNCES, |r| colliders.raycast(r));
-    trace.stop_at(colliders, LAYER_BARRIER | LAYER_PIECE | LAYER_SOFT);
+    trace.stop_at(colliders, LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT);
     let mut path: Vec<LaserHit> = trace
         .hits
         .iter()
@@ -2724,6 +2947,8 @@ pub struct PitRoomLayout {
     pub holes: Vec<Hole>,
     /// Its platforms ([`room_platforms`]).
     pub platforms: Vec<Platform>,
+    /// City walls, overhead floors and fittings, including passage clearances.
+    pub city: Vec<city::CitySolid>,
     /// Open sides ([`open_sides`]: [`DOORWAYS`] bits): no wall, the whole
     /// side is a passage.
     pub open: u8,
@@ -2786,12 +3011,11 @@ pub fn boss_room(seed: u32, hood: (i32, i32)) -> (i32, i32) {
             hood.1.wrapping_mul(HOOD_ROOMS).wrapping_add(k / HOOD_ROOMS),
         )
     };
-    let room = pick((h % 9) as i32);
-    if room == (0, 0) {
-        pick(((h % 9) as i32 + 1) % 9)
-    } else {
-        room
+    let mut i = (h % 9) as i32;
+    while pick(i) == (0, 0) || yard::practice(pick(i)) {
+        i = (i + 1) % 9;
     }
+    pick(i)
 }
 
 /// Rooms from `room` to the nearest boss room (Chebyshev, capped at
@@ -2821,6 +3045,7 @@ pub fn pit_room(room: &PitRoomContext) -> PitRoomLayout {
     if at == airfield::ROOM {
         let (hood_x, hood_y) = hood_of(at);
         return PitRoomLayout {
+            city: Vec::new(),
             biome,
             danger: 1,
             mobs: vec![],
@@ -2841,7 +3066,11 @@ pub fn pit_room(room: &PitRoomContext) -> PitRoomLayout {
     let danger = (1 + distance / 3).min(3) as u8;
     let mut mobs = mob_slots(room.seed, at);
     let hood = hood_of(at);
-    let boss = boss_room(room.seed, hood) == at;
+    let training = yard::practice(at);
+    if training {
+        mobs.clear();
+    }
+    let boss = !training && boss_room(room.seed, hood) == at;
     if boss {
         mobs.push(RoomMob {
             tier: BOSS_TIER,
@@ -2865,8 +3094,21 @@ pub fn pit_room(room: &PitRoomContext) -> PitRoomLayout {
         ramps: room_ramps(room.seed, at),
         holes,
         platforms: room_platforms(room.seed, at),
-        open: open_sides(room.seed, at),
-        portals: portal::PortalSite::of(room.seed, at),
+        city: if training {
+            vec![]
+        } else {
+            city::solids(room.seed, at)
+        },
+        open: if training {
+            0
+        } else {
+            open_sides(room.seed, at)
+        },
+        portals: if training {
+            vec![]
+        } else {
+            portal::PortalSite::of(room.seed, at)
+        },
     }
 }
 
@@ -2918,6 +3160,7 @@ fn mob_slots(seed: u32, at: (i32, i32)) -> Vec<RoomMob> {
     // Under a roof they keep to the open floor.
     let upland = upland::upland(seed, at);
     let reach = if upland.enclosed() { 0.55 } else { 1.0 };
+    let city = city::block(seed, at).is_some();
     let yard = ruin::yard(seed, at);
     for i in 0..count {
         let roll = grid::hash32(h ^ (i as u32).wrapping_mul(0x9e37_79b9));
@@ -2939,11 +3182,21 @@ fn mob_slots(seed: u32, at: (i32, i32)) -> Vec<RoomMob> {
             (r, d) if r < 15 + 20 * u32::from(d) => 2,
             _ => 1,
         };
-        mobs.push(RoomMob {
-            tier,
-            x: ring * dx,
-            y: ring * dy,
-        });
+        // Patrol the service lanes behind the row houses. Keep the
+        // market, parking bays and through lanes clear for residents and
+        // riders. A pursuer can still follow a player onto the avenue.
+        let (x, y) = if city {
+            let lane = [8.2, -10.7, 14.6][i / 4];
+            [
+                (lane, 18.89),
+                (-18.89, lane),
+                (-lane, -18.89),
+                (18.89, -lane),
+            ][i % 4]
+        } else {
+            (ring * dx, ring * dy)
+        };
+        mobs.push(RoomMob { tier, x, y });
     }
     mobs
 }
@@ -3095,7 +3348,8 @@ pub fn admissible_with_open(s: &PitState, open: u8) -> bool {
         && s.z.is_finite()
         && s.vz.is_finite()
         && (drainage::REEF_FLOOR - SLACK..=64.0).contains(&s.z)
-        && ((ax <= lim && ay <= lim)
+        && ((s.drive != 0 && s.travel & living::MODE == street::WHEELS && ax <= far && ay <= far)
+            || (ax <= lim && ay <= lim)
             || (ay <= gap(s.x, 1, 2) && ax <= far)
             || (ax <= gap(s.y, 4, 8) && ay <= far))
 }
@@ -3195,7 +3449,7 @@ pub fn reach_rooms(room: (i32, i32), near: u8) -> Vec<(i32, i32)> {
 /// doorways.
 pub fn wake_allowed(from: (i32, i32), to: (i32, i32)) -> bool {
     let doors = from.0.abs_diff(to.0).saturating_add(from.1.abs_diff(to.1));
-    (1..=WAKE_DOORS).contains(&doors)
+    !yard::practice(from) && !yard::practice(to) && (1..=WAKE_DOORS).contains(&doors)
 }
 
 #[cfg(test)]
@@ -3256,7 +3510,7 @@ mod tests {
                     buttons: (bed * PitInput::BED_ONE) | (seed * PitInput::SEED_ONE),
                     ..change
                 };
-                assert!(sow.wardrobe().is_none());
+                assert!(sow.wardrobe().is_none() && !sow.ready());
                 assert_eq!(sow.sowing(), Some(((bed - 1) as usize, seed as u8)));
             }
         }
@@ -3306,12 +3560,55 @@ mod tests {
             s = step_among(s, up, &[], &level, 0);
             assert!(s.z + TALL <= 2.5 + TOUCH, "{s:?}");
         }
-        assert!(s.z + TALL > 2.3);
+        // A blocked lift can finish up to one tick of thrust below the lintel.
+        assert!(2.5 - (s.z + TALL) <= 1.5 * arena::DT + TOUCH, "{s:?}");
         level.truncate(0);
         for _ in 0..60 {
             s = step_among(s, up, &[], &level, 0);
         }
         assert!(s.z > 3.2);
+    }
+
+    #[test]
+    fn a_ready_frame_is_exclusive_and_moves_nothing() {
+        let ready = PitInput {
+            buttons: PitInput::BED_ONE | PitInput::BED_TWO | PitInput::NO_COMP | PitInput::EXPLORE,
+            mx: 90,
+            my: -90,
+            ..Default::default()
+        };
+        let decoded = PitInput::from_payload(&ready.to_payload()).unwrap();
+        assert!(decoded.ready());
+        let both = PitInput {
+            mx: 0,
+            my: 0,
+            ..decoded
+        };
+        assert!(both.ready() && both.fitting().is_none());
+        for phase in [0, PitInput::AIM] {
+            let part = PitInput {
+                buttons: both.buttons | PitInput::DIVE | phase,
+                ..both
+            };
+            assert!(!part.ready() && part.fitting().is_some());
+            assert_eq!(part.controls().buttons, PitInput::EXPLORE);
+        }
+        assert!(!decoded.guard() && decoded.wardrobe().is_none() && decoded.sowing().is_none());
+        assert_eq!(decoded.controls().buttons, PitInput::EXPLORE);
+        assert_eq!(
+            step(PitState::default(), decoded),
+            step(PitState::default(), PitInput::default())
+        );
+        // Guard, the wardrobe and any other action are not a ready frame.
+        for buttons in [
+            PitInput::BED_ONE,
+            PitInput::BED_TWO | PitInput::NO_COMP,
+            PitInput::BED_ONE | PitInput::BED_TWO,
+            ready.buttons | PitInput::ATTACK,
+            ready.buttons | PitInput::SEED_ONE,
+        ] {
+            assert!(!PitInput { buttons, ..ready }.ready(), "{buttons:#x}");
+        }
     }
 
     #[test]
@@ -4883,6 +5180,53 @@ mod tests {
             );
         }
         s
+    }
+
+    #[test]
+    fn the_training_sites_are_isolated_from_doorways_portals_wake_and_bosses() {
+        for site in [yard::ROOM, yard::RANGE] {
+            for seed in 0..32 {
+                assert!(!yard::practice(boss_room(seed, hood_of(site))));
+                assert!(portal::portal(seed, site).is_none());
+                assert!(portal::portal(seed, (site.0 - portal::LAYER, site.1)).is_none());
+            }
+            for (bit, (dx, dy)) in DOORWAYS {
+                let from = (site.0 - dx, site.1 - dy);
+                if yard::practice(from) {
+                    continue;
+                }
+                assert!(!wake_allowed(from, site));
+                assert_eq!(open_sides(DEFAULT_SEED, from) & bit, 0);
+                let movement = RoomMovement::new(PitRoomContext {
+                    seed: DEFAULT_SEED,
+                    x: from.0,
+                    y: from.1,
+                });
+                let mut state = PitState {
+                    x: dx as f32 * 19.5,
+                    y: dy as f32 * 19.5,
+                    z: 45.,
+                    ..Default::default()
+                };
+                let input = PitInput {
+                    mx: (dx * 127) as i8,
+                    my: (dy * 127) as i8,
+                    ..Default::default()
+                };
+                for _ in 0..60 {
+                    state = movement.step(state, input);
+                    assert!(state.x.abs().max(state.y.abs()) < arena::HALF);
+                    assert!(movement.onward(state).is_none());
+                }
+                assert!(movement
+                    .onward(PitState {
+                        x: dx as f32 * 22.,
+                        y: dy as f32 * 22.,
+                        ..state
+                    })
+                    .is_none());
+            }
+        }
     }
 
     #[test]

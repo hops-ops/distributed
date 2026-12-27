@@ -13,7 +13,12 @@ description = "Shared deterministic simulation of the distributed_game demos (se
 path = "src/lib.rs"
 
 [dependencies]
+# Identical transcendental functions for native and Wasm steering.
+libm = "0.2"
 vesper = { path = "../vesper" }
 distributed_game = { path = "../../../../distributed_game" }
 # Only deterministic terrain is needed by the authority and prediction.
 distributed_game_world = { path = "../../../../distributed_game_world", default-features = false }
+
+[dev-dependencies]
+serde_json = "1"

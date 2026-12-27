@@ -7,7 +7,6 @@ use distributed_game_three::three_rs_wasm::texture_gpu::GpuTexture;
 use distributed_game_three::three_rs_wasm::{
     material::{Filter, MeshStandardMaterial, Wrapping},
     math::Vector2,
-    shader::DEFAULT_HOOKS,
     shadow::ShadowProgram,
 };
 use distributed_game_three::{layers::Encoding, wgpu};
@@ -75,7 +74,13 @@ impl Finishes {
             include_str!("magma-state.wgsl"),
             include_str!("sight.wgsl"),
             crate::fissure::LAVA_LEVEL,
-            include_str!("masonry.wgsl")
+            concat!(
+                include_str!("city-window.wgsl"),
+                "\n",
+                include_str!("city.wgsl"),
+                "\n",
+                include_str!("masonry.wgsl")
+            )
         );
         let program = ShaderProgram::with_surface_texture_types(
             gpu.renderer(),
@@ -109,9 +114,26 @@ impl Finishes {
         p.side = Side::Double;
         p.vertex_program = Some(Arc::new(program));
         p.shadow_program = Some(Arc::new(
-            ShadowProgram::new(gpu.renderer(), DEFAULT_HOOKS)
-                .await
-                .map_err(|e| e.to_string())?,
+            ShadowProgram::new(
+                gpu.renderer(),
+                concat!(
+                    "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}\n",
+                    include_str!("city-window.wgsl"),
+                    r#"
+fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    if s.uv.y>127.9 && s.uv.y<137.1 {
+        let role=i32(floor((s.uv.y-127.9)*.5));
+        if role!=3 {
+            let sash=city_sash(city_chart(s.uv,role),role,.004);
+            if sash.cut<0. && (s.uv.x<0. || sash.frame<.5) {discard;}
+        }
+    }
+    return base;
+}"#
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?,
         ));
         mat.energy_conservation = true;
         mat.metalness = 1.;

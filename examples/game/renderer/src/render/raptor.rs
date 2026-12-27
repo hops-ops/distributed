@@ -67,7 +67,7 @@ impl Flock {
         visible: bool,
         dt: f64,
     ) -> Result<(), String> {
-        let kind = if visible && !e.dead && e.kind == ActorKind::Player {
+        let kind = if visible && !e.dead && e.drive == 0 && e.kind == ActorKind::Player {
             e.pet
         } else {
             0

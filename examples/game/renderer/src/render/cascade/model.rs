@@ -1637,7 +1637,9 @@ mod tests {
         let field = WaterField([-0.4; 4]);
         let over_cut = |mesh: &Geometry| {
             mesh.positions
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .any(|p| dry.contains([p[0], p[2]]))
         };
         assert!(over_cut(&ice_mesh(&ctx, &floor, field, &state, 12.)));

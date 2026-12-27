@@ -795,12 +795,12 @@ mod tests {
                 .flat_map(|(_, p)| *p)
                 .collect::<Vec<_>>()
         };
-        let near = |p: &[f32]| (p[0] - x).hypot(p[2] - y) < 1.;
+        let near = |p: &[f32; 3]| (p[0] - x).hypot(p[2] - y) < 1.;
         let before = field(&mut cover, &room);
-        assert!(before.chunks_exact(3).any(near));
+        assert!(before.as_chunks::<3>().0.iter().any(near));
         assert!(room.excavate([x, y, bed.surface(x, y).unwrap().0]));
         let after = field(&mut cover, &room);
-        assert!(!after.chunks_exact(3).any(near));
+        assert!(!after.as_chunks::<3>().0.iter().any(near));
         assert!(!after.is_empty() && after.len() < before.len());
     }
 

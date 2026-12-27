@@ -34,6 +34,18 @@ pub(super) struct Programs {
 }
 
 impl Programs {
+    /// The untextured, double-sided parts in the Vesper wardrobe,
+    /// including cuffs, carried items and the skin visible in open shoes.
+    pub(super) fn accessory(&self) -> Arc<super::Material> {
+        use distributed_game_three::three_rs_wasm::material::MeshStandardMaterial;
+        let mut material = MeshStandardMaterial::default();
+        material.properties.vertex_colors = true;
+        material.properties.side = super::Side::Double;
+        material.properties.vertex_program = Some(Arc::clone(&self.color));
+        material.properties.shadow_program.clone_from(&self.shadow);
+        Arc::new(super::Material::Standard(material))
+    }
+
     pub async fn new(gpu: &super::GpuApp, habitats: bool) -> Result<Self, String> {
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
@@ -232,9 +244,9 @@ pub(super) struct Tick<'a> {
     pub camera_distance: f64,
     pub dt: f64,
     pub reduced: bool,
+    pub wind: super::Vector3,
     /// What a strike that begins now will meet, in the world.
     pub solid: Option<crate::melee::Solid>,
-    pub wind: super::Vector3,
 }
 
 impl Avatar {
@@ -326,6 +338,14 @@ impl Avatar {
         }
     }
 
+    pub(super) fn carry(&mut self, pose: Option<crate::firearms::carry::Carry>) {
+        self.travel.firearm = pose;
+    }
+
+    pub(super) fn heading(&self) -> f64 {
+        self.motion.heading
+    }
+
     pub fn update(
         &mut self,
         scene: &mut Scene,
@@ -339,14 +359,21 @@ impl Avatar {
             camera_distance,
             dt,
             reduced,
-            solid,
             wind,
+            solid,
         } = tick;
         let outfit = Outfit {
             look: entity
                 .look
                 .unwrap_or_else(|| vesper::starter(if self.index == 0 { "Kael" } else { "Lyra" })),
-            kit: Kit(entity.gear.unwrap_or(vesper::EVERYDAY)),
+            kit: {
+                let gear = entity.gear.unwrap_or(vesper::EVERYDAY);
+                if self.travel.firearm.is_some() {
+                    Kit(vesper::SHIELD.set(SWORD.set(gear, 0), 0))
+                } else {
+                    Kit(gear)
+                }
+            },
             physique: entity.physique,
             close: camera_distance
                 < if self.outfit.is_some_and(|o| o.close) {
@@ -354,8 +381,10 @@ impl Avatar {
                 } else {
                     8.
                 },
-            stowed: entity.ride.is_some()
-                || pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5,
+            stowed: entity.pilot.is_some()
+                || entity.drive != 0
+                || entity.reach.is_some()
+                || (pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5),
         };
         self.dress(scene, outfit)?;
         let armed = outfit.kit.has(SWORD);
@@ -383,12 +412,17 @@ impl Avatar {
         );
         let mount = scene.get_mut(self.mount).map_err(error)?;
         mount.position = super::Vector3::ZERO;
-        mount.quaternion = Quaternion::from_rotation_y(self.motion.heading);
+        mount.quaternion =
+            Quaternion::from_rotation_y(if entity.drive != 0 || entity.reach.is_some() {
+                f64::from(entity.face)
+            } else {
+                self.motion.heading
+            });
         let clock = f64::from(pose[0][0]);
         let [_, dead, phase, _] = pose[2].map(f64::from);
         let (attack, time) = self.motion.slash();
         let attack = attack * (1. - dead);
-        let moving = self.motion.moving * (1. - dead);
+        let moving = self.motion.moving * (1. - dead) * (1. - f64::from(entity.tumble));
         let walk = moving * (1. - attack);
         if !entity.held {
             let flying = entity.travel & living::FLYING != 0 && outfit.kit.flight() && !entity.dead;
@@ -444,11 +478,14 @@ impl Avatar {
             .punch_time(self.motion.attack_time.unwrap_or(0.));
         combo.weight = if armed { 0. } else { attack };
         let flying = flight.weight;
-        let hold = entity
-            .ride
-            .map(|s| super::flight::ramp(0.09, 0.26, s.progress));
-        self.mixer
-            .update(&self.wardrobe.template.playback, scene, armed, hold)?;
+        self.mixer.update(
+            &self.wardrobe.template.playback,
+            scene,
+            armed || self.travel.firearm.is_some(),
+            entity
+                .pilot
+                .map(|s| super::flight::ramp(0.09, 0.26, s.progress)),
+        )?;
         self.twist.decode(scene)?;
         self.travel.animate(
             scene,
@@ -458,9 +495,18 @@ impl Avatar {
             flying,
             surface,
         )?;
-        if let Some(ride) = entity.ride {
+        if let Some(ride) = entity.pilot {
             self.travel
-                .board(scene, self.mount, ride, self.motion.heading)?;
+                .board_aircraft(scene, self.mount, ride, self.motion.heading)?;
+        } else if let Some(kind) = game_sim::mobpit::street::Drive(entity.drive).kind() {
+            if !kind.enclosed() {
+                self.travel.ride(scene, kind, entity.ride)?;
+            }
+            if let Some(passage) = entity.passage {
+                self.travel.board(scene, kind, entity.ride, passage)?;
+            }
+        } else if let Some(reach) = entity.reach {
+            self.travel.pull(scene, reach)?;
         }
         self.twist.apply(scene)?;
         self.trail

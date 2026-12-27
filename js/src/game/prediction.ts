@@ -167,12 +167,16 @@ export class Predictor<TInput> {
 		const kind = this.#kind;
 		if (blend === undefined || previous === undefined || kind === undefined) return undefined;
 		const from: Record<string, FieldValue> = { ...endpoint };
-		for (const [name, value] of Object.entries(blend.from)) {
+		for (const { name, type } of kind.fields) {
+			// Discrete fields have no motion to translate. Subtracting a
+			// previous mode or packed flag word can invent an invalid value.
+			const mode = defaultInterpolationMode(type);
+			if (mode === 'step') continue;
+			const value = blend.from[name];
 			const was = previous[name];
 			const next = endpoint[name];
 			if (typeof value !== 'number' || typeof was !== 'number' || typeof next !== 'number') continue;
-			const angle = kind.fields.some((f) => f.name === name && f.type === 'angle');
-			from[name] = angle ? wrapAngle(value + angleDelta(was, next)) : value + (next - was);
+			from[name] = mode === 'angle' ? wrapAngle(value + angleDelta(was, next)) : value + (next - was);
 		}
 		return { ...blend, from };
 	}

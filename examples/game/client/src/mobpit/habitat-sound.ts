@@ -2,10 +2,25 @@
 // main thread only transfers compact environmental state and controls the
 // native output gain. Synthesis and PCM mixing take place in the worklet.
 const ROOT = '/mobpit-renderer/';
-const FRAME_LENGTH = 75;
+export const FRAME_LENGTH = 114;
 const FRAME_INTERVAL = 1000 / 30;
 
+// Keep these IDs in step with renderer/audio/src/arms/cues.rs.
+export const CUE = {
+    shot: 1, dry: 2, equip: 3, reload: 4, magout: 5, magin: 6, shell: 7, rack: 8,
+    vent: 9, cooled: 10, empty: 11, bash: 12, impact: 13, step: 14, land: 15, slide: 16,
+    pin: 17, throw: 18, clink: 19, blast: 20, hiss: 21, ricochet: 22, whiz: 23, bashHit: 24,
+    hit: 25, head: 26, down: 27, heart: 28, hurt: 29, fell: 30, call: 31, plate: 32, shoulder: 33, breath: 34
+} as const;
+export type SoundCue = keyof typeof CUE;
+export type Placement = { kind?: number; level?: number; pan?: number; metres?: number; enclosure?: number; blocked?: boolean; rear?: number };
+type Pending = { time: number; name: SoundCue; options: Placement };
+
 export class HabitatSound {
+	private queue: Pending[] = [];
+	private events = 0;
+	private walls = { left: 0, right: 0, roof: 0 };
+	private listenerState = { wounded: 0, suppressed: 0, volume: 1 };
 	private signal: AbortSignal;
 	private context?: AudioContext;
 	private node?: AudioWorkletNode;
@@ -97,6 +112,12 @@ export class HabitatSound {
 		await ready;
 		if (signal.aborted) return;
 		this.ready = true;
+		this.node?.port.postMessage({ type: 'space', ...this.walls });
+		this.node?.port.postMessage({ type: 'listener', ...this.listenerState });
+		const now = performance.now();
+		for (const cue of this.queue.splice(0)) {
+			if (now - cue.time < 300) this.cue(cue.name, cue.options);
+		}
 		this.lastSent = -Infinity;
 		this.setOutputVolume();
 		this.visibility();
@@ -108,6 +129,7 @@ export class HabitatSound {
 		this.attempt = undefined;
 		this.starting = undefined;
 		this.ready = false;
+		this.queue.length = 0;
 		const node = this.node;
 		const gain = this.gain;
 		const context = this.context;
@@ -129,6 +151,40 @@ export class HabitatSound {
 		if (this.ready && this.context?.state === 'running' && !document.hidden && distance < 48) {
 			this.node?.port.postMessage({ type: 'blast', distance, pan });
 		}
+	}
+
+	get running(): boolean {
+		return this.ready && this.context?.state === 'running';
+	}
+
+	get cueCount(): number { return this.events; }
+
+	/** One port message per cue, independent of the 30 Hz landscape frame. */
+	cue(name: SoundCue, options: Placement = {}): void {
+		if (this.signal.aborted || document.hidden) return;
+		if (!this.running || !this.node) {
+			if (this.starting && this.queue.length < 16) this.queue.push({ time: performance.now(), name, options });
+			return;
+		}
+		const { kind = 0, level = 1, pan = 0, metres = 0, enclosure = 0, blocked = false, rear = 0 } = options;
+		this.node.port.postMessage({ type: 'cue', id: CUE[name], kind, level, pan, metres, enclosure, blocked, rear });
+		this.events++;
+	}
+
+	space(left: number, right: number, roof: number): void {
+		const m = (range: number) => Number.isFinite(range) ? Math.round(range * 10) / 10 : 0;
+		const next = { left: m(left), right: m(right), roof: m(roof) };
+		const last = this.walls;
+		if (next.left === last.left && next.right === last.right && next.roof === last.roof) return;
+		this.walls = next;
+		if (this.ready) this.node?.port.postMessage({ type: 'space', ...next });
+	}
+
+	listener(wounded: number, suppressed: number, volume: number): void {
+		const last = this.listenerState;
+		if (last.wounded === wounded && last.suppressed === suppressed && last.volume === volume) return;
+		this.listenerState = { wounded, suppressed, volume };
+		if (this.ready) this.node?.port.postMessage({ type: 'listener', ...this.listenerState });
 	}
 
 	volume(value: number): void {

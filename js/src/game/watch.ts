@@ -29,7 +29,7 @@
  * player is in that zone's local coordinates (`at(zone)`). Call either
  * every frame; connections throttle it and resend after reconnects.
  */
-import type { GameClient } from './client.js';
+import type { GameClient, GameZoneView } from './client.js';
 import { GameErrorCode } from './messages.js';
 
 /** Per watched zone: connected, (re)connecting, or refused / closed (asleep). */
@@ -78,6 +78,9 @@ export function watchZones(
 	options: WatchZonesOptions = {}
 ): ZoneWatch {
 	const states = new Map<string, WatchState>();
+	// A rejected Hello emits close and rejects connect(). Handle it once
+	// and only for the observer that actually made that request.
+	const opening = new Set<GameZoneView>();
 	/** Per zone: failed attempts in a row and when to try again. */
 	const backoff = new Map<string, { failures: number; at: number }>();
 	const now = options.now ?? (() => Date.now());
@@ -126,24 +129,33 @@ export function watchZones(
 			if (!due) continue;
 			letGo(zone);
 			if (states.get(zone) !== 'asleep') states.set(zone, 'connecting');
+			const requestedNear = near.has(zone);
 			let welcomed: Promise<unknown>;
 			try {
-				welcomed = client.observe(zone, { near: near.has(zone) });
+				welcomed = client.observe(zone, { near: requestedNear });
 			} catch {
 				return; // the client closed
 			}
-			welcomed.then(
-				() => {
+			const observer = client.zone(zone)!;
+			opening.add(observer);
+			const settled = (joined: boolean) => {
+				opening.delete(observer);
+				if (stopped || !wanted.has(zone) || client.zone(zone) !== observer) return;
+				if (joined && observer.connection.state !== 'closed') {
 					backoff.delete(zone);
-					if (wanted.has(zone)) states.set(zone, 'watching');
-				},
-				() => {
-					failed(zone);
-					if (wanted.has(zone)) states.set(zone, 'asleep');
-					// Nothing to show of a sleeping zone.
-					letGo(zone);
+					states.set(zone, 'watching');
+					return;
 				}
-			);
+				states.set(zone, 'asleep');
+				letGo(zone);
+				if (!requestedNear && near.has(zone)) {
+					// The player arrived while a passive Hello was in flight.
+					// There was no open connection on which to send Near.
+					backoff.delete(zone);
+					sync();
+				} else failed(zone);
+			};
+			void welcomed.then(() => settled(true), () => settled(false));
 		}
 	};
 	const offs = [
@@ -156,7 +168,8 @@ export function watchZones(
 			if (wait === 0) queueMicrotask(sync);
 		}),
 		client.on('zoneClosed', (zone) => {
-			if (!wanted.has(zone) || client.zone(zone)?.role !== 'observer') return;
+			const observer = client.zone(zone);
+			if (!wanted.has(zone) || observer?.role !== 'observer' || opening.has(observer)) return;
 			failed(zone);
 			states.set(zone, 'asleep');
 			letGo(zone);

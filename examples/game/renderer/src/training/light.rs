@@ -1,0 +1,130 @@
+//! Orthographic visibility from a fixed afternoon sun. For each covered
+//! cell, store the topmost intersection of that shaft of sunlight with
+//! the room's cover. Generated once, only for the selected practice floor.
+use super::*;
+const SLOPE: [f32; 2] = [0.82, 0.55];
+const SCALE: f32 = 16.;
+const WEST: f32 = -24.;
+const SOUTH: f32 = -24.;
+const WIDTH: usize = 768;
+
+struct Sun {
+    depth: Vec<f32>,
+    rows: usize,
+}
+impl Sun {
+    fn capture(b: yard::Block, depth: &mut [f32], rows: usize) {
+        let low = [b.x - b.w * 0.5, b.y - b.d * 0.5];
+        let high = [b.x + b.w * 0.5, b.y + b.d * 0.5];
+        let bottom = b.z - FLOOR;
+        let top = bottom + b.h;
+        // The ray from [x,0,y] to the sun travels west and south.
+        let lo =
+            |v: f32, min: f32, s: f32| ((v + s * bottom - min) * SCALE).floor().max(0.) as usize;
+        let hi = |v: f32, min: f32, s: f32| ((v + s * top - min) * SCALE).ceil().max(0.) as usize;
+        let columns = lo(low[0], WEST, SLOPE[0])..hi(high[0], WEST, SLOPE[0]).min(WIDTH);
+        for row in lo(low[1], SOUTH, SLOPE[1])..hi(high[1], SOUTH, SLOPE[1]).min(rows) {
+            let y = (row as f32 + 0.5) / SCALE + SOUTH;
+            let entry = bottom.max((y - high[1]) / SLOPE[1]);
+            let exit = top.min((y - low[1]) / SLOPE[1]);
+            for col in columns.clone() {
+                let x = (col as f32 + 0.5) / SCALE + WEST;
+                let near = entry.max((x - high[0]) / SLOPE[0]);
+                let far = exit.min((x - low[0]) / SLOPE[0]);
+                if near < far {
+                    let cell = &mut depth[row * WIDTH + col];
+                    *cell = cell.max(far);
+                }
+            }
+        }
+    }
+    fn for_room(room: (i32, i32)) -> Self {
+        let rows = if room == yard::RANGE { 2048 } else { WIDTH };
+        let mut depth = vec![0.; WIDTH * rows];
+        for b in yard::obstacles(room) {
+            Self::capture(b, &mut depth, rows);
+        }
+        if room == yard::RANGE {
+            Self::capture(
+                yard::Block {
+                    x: 0.,
+                    y: range::FIRING_Y - 0.98,
+                    z: FLOOR + 3.765,
+                    w: 21.,
+                    d: 6.2,
+                    h: 0.17,
+                    kind: yard::BAFFLE,
+                    thickness: 0,
+                    material: 1,
+                },
+                &mut depth,
+                rows,
+            );
+        }
+        Self { depth, rows }
+    }
+}
+
+pub fn field(room: (i32, i32)) -> Vec<f32> {
+    let light = Sun::for_room(room);
+    let mut packed = Vec::with_capacity(8 + light.depth.len());
+    packed.extend([
+        WEST,
+        SOUTH,
+        SCALE,
+        FLOOR,
+        SLOPE[0],
+        SLOPE[1],
+        WIDTH as f32,
+        light.rows as f32,
+    ]);
+    packed.extend(light.depth);
+    // The silver plates sample the static yard only. Reuse the collision
+    // bounds and draw colors, so reflections never reveal a hidden player.
+    // The last word before the bounds is the record count (9 floats each).
+    let start = packed.len();
+    packed.push(0.);
+    if room == yard::ROOM {
+        for b in yard::obstacles(room).filter(|b| b.kind != yard::MIRROR) {
+            packed.extend([b.x - b.w * 0.5, b.z, b.y - b.d * 0.5]);
+            packed.extend([b.x + b.w * 0.5, b.z + b.h, b.y + b.d * 0.5]);
+            packed.extend(pigment(b));
+            packed[start] += 1.;
+        }
+    }
+    packed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shadow_is_cast_downrange_from_cover_and_does_not_reach_the_far_target() {
+        let yard = field(yard::ROOM);
+        let at = |map: &[f32], x: f32, y: f32| {
+            map[8 + ((y - SOUTH) * SCALE) as usize * WIDTH + ((x - WEST) * SCALE) as usize]
+        };
+        assert_eq!(at(&yard, 2.1, 1.), 2.7);
+        assert_eq!(at(&yard, -2., 1.), 0.);
+        let range = field(yard::RANGE);
+        assert!(at(&range, 0., -14.) > 3.8);
+        assert!(at(&range, 0., 84.) == 0.);
+    }
+    #[test]
+    fn plates_reflect_only_the_static_cover_in_the_yard() {
+        let map = field(yard::ROOM);
+        let end = 8 + WIDTH * WIDTH;
+        let boxes = &map[end + 1..];
+        let solids: Vec<_> = yard::obstacles(yard::ROOM)
+            .filter(|b| b.kind != yard::MIRROR)
+            .collect();
+        assert_eq!(map[end], solids.len() as f32);
+        assert_eq!(boxes.len(), solids.len() * 9);
+        for (data, b) in boxes.as_chunks::<9>().0.iter().zip(solids) {
+            assert_eq!(data[3] - data[0], (b.x + b.w * 0.5) - (b.x - b.w * 0.5));
+            assert!(data[4] > data[1] && data[5] > data[2]);
+            assert_eq!(&data[6..], &pigment(b));
+        }
+        assert_eq!(field(yard::RANGE).last(), Some(&0.));
+    }
+}

@@ -86,11 +86,12 @@ export class DevApi {
 
 	/** Mint a single-use admission ticket for `zone`. */
 	async ticket(zone: string, role: 'player' | 'observer' = 'player'): Promise<DevTicket> {
-		// Nearby rooms can request observer tickets before the first player
-		// ticket returns. Share only the guest identity. Each admission still
-		// needs its own single-use ticket for the requested room and role.
+		// A slow first join can overlap all eight neighbour watches. Only
+		// one request may create the guest, or the last observer response
+		// can replace the player's identity in storage. Each room still
+		// needs its own single-use ticket.
 		if (this.#firstTicket) await this.#firstTicket;
-		if (this.#guest !== undefined) return this.#mint(zone, role);
+		if (this.#guest) return this.#mint(zone, role);
 		this.#firstTicket = this.#mint(zone, role);
 		try {
 			return await this.#firstTicket;

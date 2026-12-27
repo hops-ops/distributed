@@ -33,6 +33,10 @@ pub(super) struct News {
     pub rx: i32,
     pub ry: i32,
     damage: Vec<u8>,
+    #[serde(default)]
+    pub city: Vec<u8>,
+    #[serde(default)]
+    pub parking: Vec<u8>,
     loose: Vec<Told>,
 }
 
@@ -58,9 +62,10 @@ impl Told {
 
 impl News {
     /// What a player collides with in this room.
-    pub fn report(&self, seed: u32, plan: &Plan) -> game_sim::mobpit::ruin::PiecesReport {
+    pub fn report(&self, seed: u32, plan: Option<&Plan>) -> game_sim::mobpit::ruin::PiecesReport {
         let mut loose = Vec::new();
         for told in self.loose.iter().filter(|t| t.still) {
+            let Some(plan) = plan else { break };
             if let Some(pieces) = wire::unpack(plan, &told.pieces) {
                 let lies = Loose {
                     at: told.at,
@@ -75,6 +80,8 @@ impl News {
             x: self.rx,
             y: self.ry,
             damage: self.damage.clone(),
+            city: self.city.clone(),
+            parking: self.parking.clone(),
             loose,
         }
     }
@@ -171,6 +178,58 @@ impl Blow {
 
 /// How solid pieces look, and how glass does.
 pub(super) type Looks = [Arc<Material>; 2];
+
+/// A single sound member can span several boxes (for instance the treads).
+/// Dust comes from the changed members, never from the initial snapshot.
+pub(super) fn city_blows(
+    ctx: &PitRoomContext,
+    before: &city::Damage,
+    after: &city::Damage,
+) -> Vec<Blow> {
+    let mut blows = Vec::new();
+    let mut seen = HashSet::new();
+    for b in city::buildings(ctx.seed, (ctx.x, ctx.y)) {
+        b.parts(|part, p| {
+            let grade = after.grade(p.member);
+            if grade <= before.grade(p.member) || !seen.insert(p.member) {
+                return;
+            }
+            let [x, y] = b.point((p.x0 + p.x1) * 0.5, (p.y0 + p.y1) * 0.5);
+            let stone = matches!(part, city::Part::Wall { .. });
+            let normal = if stone {
+                let dx = x - b.center[0];
+                let dy = y - b.center[1];
+                let d = dx.hypot(dy).max(0.1);
+                [dx / d, dy / d, 0.1]
+            } else {
+                [0., 0., 1.]
+            };
+            blows.push(Blow {
+                at: [x, y, (p.base + 1.25).min(p.top)],
+                normal,
+                size: if grade < 3 {
+                    0.37
+                } else if stone {
+                    1.9
+                } else {
+                    1.1
+                },
+                of: Hit::Piece(if stone {
+                    Substance::Limestone
+                } else {
+                    Substance::Oak
+                }),
+                blade: false,
+                after: if b.standing(after, city::level(p.member)) {
+                    0.
+                } else {
+                    p.base * 0.024
+                },
+            });
+        });
+    }
+    blows
+}
 
 struct Stone {
     told: Vec<u8>,
@@ -335,6 +394,12 @@ fn put(
 }
 
 impl Ruin {
+    pub fn has_seat(&self, seat: usize) -> bool {
+        self.standing
+            .iter()
+            .any(|piece| usize::from(piece.seat) == seat)
+    }
+
     pub fn new(plan: Plan) -> Self {
         // Two lattice sections fit the repair budget of one frame. Keep
         // their independent mortar masks but upload their faces together.
@@ -731,7 +796,7 @@ const PUFFS: usize = 28;
 
 /// Dust and chips. A few puffs take turns, in whichever room stone breaks.
 pub(super) struct Dust {
-    material: Arc<Material>,
+    pub(super) material: Arc<Material>,
     cards: Arc<BufferGeometry>,
     /// Oldest first, with when they are gone.
     puffs: std::collections::VecDeque<(Object3D, f32)>,
@@ -850,6 +915,7 @@ pub(super) async fn looks(
     gpu: &GpuApp,
     climate: &GpuBuffer,
     pages: &GpuBuffer,
+    maps: &super::synth6k::Maps,
 ) -> Result<Looks, String> {
     let source = [
         include_str!("climate.wgsl"),
@@ -868,13 +934,15 @@ pub(super) async fn looks(
         include_str!("ruin/iron.wgsl"),
     ]
     .join("\n");
-    let program = ShaderProgram::with_surface(
+    let program = ShaderProgram::with_surface_texture_types(
         gpu.renderer(),
         &source,
         include_str!("cavern.wgsl"),
         "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
         &[climate],
-        &[],
+        &[(&maps.atlas.view, &maps.atlas.sampler)],
+        &[wgpu::TextureViewDimension::D2Array],
+        &[wgpu::TextureSampleType::Float { filterable: true }],
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -887,6 +955,7 @@ pub(super) async fn looks(
     .map_err(|e| e.to_string())?;
     let mut mat = MeshStandardMaterial::default();
     mat.properties.vertex_colors = true;
+    mat.properties.vertex_uniforms[0][0] = 0.;
     mat.properties.vertex_program = Some(Arc::new(program));
     mat.properties.shadow_program = Some(Arc::new(shadow));
 

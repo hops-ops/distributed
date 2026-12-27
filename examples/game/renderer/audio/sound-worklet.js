@@ -11,8 +11,15 @@ class HabitatSoundProcessor extends AudioWorkletProcessor {
         this.pendingFrame = null;
       } else if (data?.type === 'companion' && !this.stopped) {
         this.guest?.audio_companion?.(data.kind, data.action);
-      } else if (data?.type === 'blast') {
-        this.guest?.audio_blast(data.distance, data.pan);
+      } else if (data?.type === 'blast' && !this.stopped) {
+        this.guest?.audio_blast?.(data.distance, data.pan);
+      } else if (data?.type === 'cue' && !this.stopped && this.guest) {
+        this.guest.audio_cue(data.id, data.kind, data.level, data.pan,
+          data.metres, data.enclosure, data.blocked ? 1 : 0, data.rear ?? 0);
+      } else if (data?.type === 'space' && !this.stopped && this.guest) {
+        this.guest.audio_space(data.left, data.right, data.roof);
+      } else if (data?.type === 'listener' && !this.stopped && this.guest) {
+        this.guest.audio_listener(data.wounded, data.suppressed, data.volume);
       } else if (data?.type === 'frame' && data.values instanceof Float32Array) {
         // Apply one-shot strikes and footfalls as messages arrive, even if more than
         // one control frame reaches the worklet before its next quantum.
@@ -27,6 +34,9 @@ class HabitatSoundProcessor extends AudioWorkletProcessor {
       .then(({ instance }) => {
         if (this.stopped) return;
         const guest = instance.exports;
+        if (!guest.audio_cue || !guest.audio_listener || !guest.audio_space) {
+          throw new Error('Outdated Mob Pit audio guest. Reload the page.');
+        }
         if (options.processorOptions.airfield) guest.audio_flight_init(Math.round(sampleRate));
         else guest.audio_init(Math.round(sampleRate), 0xC0FFEE);
         this.frameLength = guest.audio_frame_len();

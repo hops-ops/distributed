@@ -14,6 +14,10 @@ upstream Node Dawn helper. The browser bundle uses `gelatin-synth6k.js`,
 `s6k-baker.js`, `s6k-codec.js` and the compiled WGSL in `compiled-wgsl.js`.
 No WASM, no ML runtime, and no `node:*` imports are required.
 
+The local declaration file `src/gelatin-synth6k.d.ts` points the direct browser
+import at the upstream types in `types/index.d.ts`. Keep it when refreshing
+the vendor directory. Both hosts use these declarations for the WebGPU baker.
+
 ## Presets used by Mob Pit
 
 | Role | File | Tier | Size |

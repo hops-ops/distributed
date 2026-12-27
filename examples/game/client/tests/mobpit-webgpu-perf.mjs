@@ -1,8 +1,18 @@
 /** Opt-in live game benchmark. Use one browser tab and one authority at a time. */
 import assert from 'node:assert/strict';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { DevApi } from '../src/shared/dev-api.ts';
+import { memoryStorage } from './helpers/demo-server.mjs';
+import { market, walk } from './helpers/coppercross.mjs';
+import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+
+const admissionDelay = Number(process.env.MOBPIT_DRIVE_DELAY_MS ?? 0);
+assert.ok(Number.isSafeInteger(admissionDelay) && admissionDelay >= 0, 'invalid drive delay');
+
+const latencyMs = Number(process.env.MOBPIT_DRIVE_LATENCY_MS ?? 0);
+assert.ok(Number.isSafeInteger(latencyMs) && latencyMs >= 0 && latencyMs <= 2000, 'invalid drive latency');
 
 const routes = {
+	drive: [market, { world: 'habitats', season: 'summer', weather: 'clear', hour: '17.28', toward: 'north' }],
 	grid: ['pit.0.0', { toward: 'east' }],
 	crowd: ['pit.0.0', { toward: 'east' }],
 	meadow: ['pit.2.-7', { world: 'habitats', weather: 'clear', hour: '16.4', season: 'summer', toward: 'east', camera: 'close', grass: 'lush' }],
@@ -16,7 +26,43 @@ function distribution(samples) {
 	return { p50: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99) };
 }
 
-async function measure(crowd) {
+// Take the parked red car across the city limits, brake and reverse back
+// along the same lane. The road, room traffic and inputs are all live.
+async function prepareDrive(page) {
+	if (await page.locator('dialog.vr').isVisible()) await page.keyboard.press('Escape');
+	await walk(page, 3.51, 8.68);
+	await page.waitForFunction(() => window.mobpit.renderer.streetRide() === 'Car');
+	await page.keyboard.press('KeyF');
+	await page.waitForFunction(() => {
+		const { client, renderer } = window.mobpit;
+		return (client.predictor.authoritative()?.drive & 255) === 121 && renderer.streetPose()[16] === 1;
+	});
+	if (admissionDelay) {
+		await delayRoomAdmission(page, 'pit.20.-59', admissionDelay, { nextOnly: true, playerOnly: true });
+	}
+	await page.exposeFunction('driveCourse', async () => {
+		for (const key of ['KeyW', 'Space', 'KeyS', 'Space']) {
+			await page.keyboard.down(key);
+			try {
+				await page.waitForFunction(key => {
+					const { renderer, client, pit } = window.mobpit;
+					const p = client.predictor.authoritative();
+					if (!p) return false;
+					if ((p.drive & 255) !== 121) throw new Error('Lost the market car in ' + pit.room());
+					if (key === 'Space') return [p, pit.me()?.fields].every(s => s && Math.hypot(s.vx, s.vy) < 0.09);
+					const north = renderer.streetPose()[1];
+					return key === 'KeyW' ? north >= -2306 : north <= -2386;
+				}, key, { timeout: 60_000 });
+			} finally {
+				await page.keyboard.up(key);
+			}
+		}
+	});
+}
+
+async function measure(name) {
+	const crowd = name === 'crowd';
+	const drive = name === 'drive';
 	const { renderer, pit } = window.mobpit;
 	const canvas = document.querySelector('#stage');
 	const { device } = canvas.getContext('webgpu').getConfiguration();
@@ -66,10 +112,17 @@ async function measure(crowd) {
 		callback(at);
 		if (rendered !== before) frames.push({ at, syncMs, renderMs, cpuMs: performance.now() - start });
 	});
+	const handoffs = [];
+	if (drive) {
+		window.mobpit.client.on('handoffMetrics', ({ to, outcome, durationMs, welcomeMs, replayedInputs }) =>
+			handoffs.push({ to, outcome, ms: Math.round(durationMs), welcomeMs: Math.round(welcomeMs), replayedInputs }));
+		await window.driveCourse();
+	}
 	const deadline = performance.now() + 90_000;
-	while (frames.length < 360 && performance.now() < deadline) await new Promise(raf);
+	while (!drive && frames.length < 360 && performance.now() < deadline) await new Promise(raf);
 	window.requestAnimationFrame = raf;
-	const timings = frames.slice(0, 360);
+	const timings = drive ? frames : frames.slice(0, 360);
+	const ride = drive ? window.mobpit.feel().ride : undefined;
 
 	// Instrument WebGPU only after timing. Hooks live on this disposable page.
 	const calls = {};
@@ -127,14 +180,14 @@ async function measure(crowd) {
 		readback.destroy();
 	}
 	return {
-		timings, calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
+		timings, ...(drive && { handoffs, ride, longestHoldMs: Math.round(ride.hold) }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
 		vendor: adapter?.vendor, architecture: adapter?.architecture, software: adapter?.isFallbackAdapter,
 		directTriangles, grass, indirectTriangles, oceanCompute: renderer.oceanCompute(), avatars: renderer.avatarStats()[0]
 	};
 }
 
 const selected = process.argv.slice(2);
-const names = selected.length ? selected : Object.keys(routes);
+const names = selected.length ? selected : Object.keys(routes).filter(name => name !== 'drive');
 for (const name of names) assert.ok(Object.hasOwn(routes, name), `Unknown route ${name}`);
 const harness = await startBrowserPit();
 try {
@@ -146,11 +199,29 @@ try {
 			return pit.arrival.snapshot()?.status === 'playable' && renderer.avatarStats()[0] > 0;
 		}, null, { timeout: 60_000 });
 		await page.waitForTimeout(1600);
-		const { timings, ...scene } = await page.evaluate(measure, name === 'crowd');
+		if (name === 'drive') await prepareDrive(page);
+		const net = name === 'drive' && latencyMs
+			? new DevApi({ base: harness.server.httpUrl, name: () => 'Perf', storage: memoryStorage() }) : undefined;
+		if (net) await net.setNetSim({ latencyMs, jitterMs: 0, loss: 0 });
+		const { timings, ...scene } = await page.evaluate(measure, name).finally(async () => {
+			if (net) await net.setNetSim({ latencyMs: 0, jitterMs: 0, loss: 0 });
+		});
 		assert.deepEqual(errors, []);
 		assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
 		assert.equal(scene.zone, zone);
-		assert.equal(timings.length, 360);
+		if (name === 'drive') {
+			assert.deepEqual(scene.handoffs.map(h => [h.to, h.outcome]),
+				[-59, -58, -57, -58, -59, -60].map(y => ['pit.20.' + y, 'complete']));
+			assert.ok(timings.length > 1 && scene.ride.frames > 0);
+			scene.latencyMs = latencyMs;
+			if (admissionDelay) {
+				const first = scene.handoffs[0];
+				assert.ok(first.welcomeMs >= admissionDelay - 2, 'the actual player admission was not delayed');
+				const { PIT_RULES } = await import('../src/generated/mobpit/constants.ts');
+				assert.ok(first.replayedInputs <= PIT_RULES.inputCapacity);
+				if (admissionDelay >= 1000) assert.ok(first.replayedInputs > 0);
+			}
+		} else assert.equal(timings.length, 360);
 		assert.ok(scene.calls.beginRenderPass > 0 && scene.avatars > 0);
 		if (name === 'crowd') assert.ok(scene.avatars >= 9, 'expected the local player and eight animated peers');
 		if (name === 'meadow') {

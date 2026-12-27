@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { enter, market, walk } from './helpers/coppercross.mjs';
+
+function damage() {
+	const { client, pit } = window.mobpit;
+	const room = client.render().find(e => e.kind === 4 && e.zoneId === pit.room());
+	const bytes = room?.fields.city_damage;
+	return bytes?.some(v => v !== 0) ? Array.from(bytes) : undefined;
+}
+
+test('Coppercross shares a new entrance, upstairs route and collapse with a late arrival', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await enter(h, 'Builder');
+
+		// Walk into the stone bay west of the compass, well clear of the door.
+		await walk(page, 8.75, 2, 0);
+		await page.evaluate(() => window.mobpit.renderer.setCamera(-Math.PI / 2, 1.42, 4.6));
+		await page.keyboard.down('KeyW');
+		try {
+			await page.waitForFunction(() => {
+				const p = window.mobpit.pit.me().fields;
+				return p.y > 4.51 && p.y < 4.69 && Math.abs(p.vy) < 0.01;
+			});
+			await page.keyboard.press('KeyR');
+			await page.waitForFunction(damage);
+			assert.ok(await page.evaluate(() => window.mobpit.pit.me().fields.y < 5));
+			await page.keyboard.down('Space');
+			await page.waitForFunction(() => window.mobpit.pit.me().fields.y > 6.6);
+		} finally {
+			await page.keyboard.up('Space');
+			await page.keyboard.up('KeyW');
+		}
+
+		// Ascend the short west flight, cross the open gallery and climb
+		// the taller east flight in the opposite direction.
+		await walk(page, 8.75, 8, 0);
+		const map = page.locator('.pit-rooms canvas').first();
+		const floor = label => page.waitForFunction(name =>
+			document.querySelector('.pit-rooms canvas')?.dataset.floor === name, `Guild Hall · ${label}`);
+		await floor('Ground');
+		await walk(page, 6.45, 8, 0);
+		await walk(page, 6.45, 15.42, 2.52);
+		await floor('Gallery');
+		await walk(page, 15.71, 15.42, 2.52);
+		await walk(page, 15.71, 8.86, 5.64);
+		await walk(page, 11, 8.86, 5.64);
+		await floor('Floor I');
+		await page.keyboard.press('KeyM');
+		await page.locator('.pit-rooms.chart-open').waitFor();
+		assert.equal(await map.getAttribute('data-floor'), null);
+		await page.keyboard.press('Escape');
+		await floor('Floor I');
+		assert.equal(await page.evaluate(() => window.mobpit.pit.room()), market);
+		assert.ok(await page.evaluate(() => window.mobpit.client.predictor.active));
+		// A newly admitted player must see and walk through the same bay
+		// without firing or swinging, even while the builder is upstairs.
+		const visitor = await enter(h, 'Visitor');
+		const opening = await page.evaluate(damage);
+		assert.ok(opening);
+		await visitor.page.waitForFunction(damage);
+		assert.deepEqual(await visitor.page.evaluate(damage), opening);
+		await walk(visitor.page, 8.75, 2, 0);
+		await walk(visitor.page, 8.75, 8, 0);
+		// Break the first ceiling from below. The builder must fall, lose
+		// the upstairs map and agree with both the server and the visitor.
+		await visitor.page.keyboard.press('KeyV');
+		await visitor.page.waitForFunction(() => window.mobpit.renderer.view() === 'first');
+		await visitor.page.evaluate(() => window.mobpit.renderer.look(0, -512));
+		for (let shot = 0; shot < 3; shot++) {
+			if (shot) await visitor.page.waitForTimeout(700); // beyond the weapon cooldown
+			await visitor.page.keyboard.press('KeyR');
+		}
+		await page.waitForFunction(() => {
+			const { pit, client } = window.mobpit;
+			return [pit.me()?.fields, client.predictor?.authoritative()].every(p =>
+				p && p.z < 0.04 && p.hp > 0 && Math.hypot(p.x - 11, p.y - 8.86) < 0.8);
+		});
+		await floor('Ground');
+		const collapse = await page.evaluate(damage);
+		assert.notDeepEqual(collapse, opening);
+		assert.deepEqual(await visitor.page.evaluate(damage), collapse);
+		assert.deepEqual([...errors, ...visitor.errors], []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('the market material switch follows the GPU upload and survives a renderer replacement', { timeout: 90_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await enter(h, 'Stonework', market, undefined, { s6k: '1' });
+		const toggle = page.locator('input[name=synth6k]');
+		const uploaded = enabled => page.waitForFunction(enabled => {
+			const { renderer, synth6k } = window.mobpit;
+			const texture = JSON.parse(renderer.synth6kStats());
+			const shown = synth6k();
+			return texture.uploaded && shown.uploaded && texture.format === shown.format &&
+				texture.vram === shown.decodedVram && texture.enabled === enabled && shown.enabled === enabled;
+		}, enabled);
+		await uploaded(true);
+		await page.keyboard.press('KeyB');
+		await page.locator('#land-tab').click();
+		assert.ok(await toggle.isChecked());
+		await toggle.uncheck();
+		await uploaded(false);
+		await page.evaluate(() => window.mobpit.remountRenderer());
+		await uploaded(false);
+		assert.equal(await toggle.isChecked(), false);
+		await toggle.check();
+		await uploaded(true);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('the Guild Hall doors swing both ways and latch after the visitor clears the opening', { timeout: 100_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await enter(h, 'HallVisitor');
+		await walk(page, 11, 2);
+		await page.waitForFunction(() => window.mobpit.renderer.streetPose()[12] === 0);
+		await page.evaluate(() => {
+			window.hallSounds = new Set();
+			const listen = () => {
+				const frame = window.mobpit.renderer.soundFrame();
+				for (const i of [99, 104, 109]) {
+					if (frame[i] && [7, 8].includes(frame[i + 1]) && frame[i + 3] < 5) window.hallSounds.add(frame[i + 1]);
+				}
+				if (window.hallSounds.size < 2) requestAnimationFrame(listen);
+			};
+			listen();
+		});
+		for (const [threshold, beyond] of [[4.23, 8], [5.93, 2]]) {
+			await walk(page, 11, threshold);
+			await page.waitForFunction(() => window.mobpit.renderer.streetPose()[12] > 0);
+			await walk(page, 11, beyond);
+			await page.waitForFunction(() => window.mobpit.renderer.streetPose()[12] === 0);
+		}
+		await page.waitForFunction(() => window.hallSounds.has(7) && window.hallSounds.has(8));
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});

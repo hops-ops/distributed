@@ -328,6 +328,9 @@ mod tests {
                 from: v(f as f64, 0., r as f64),
             };
             assert_eq!(path.hips(0.94), path.from + V::Y * 0.94);
+            assert!(path.yaw() > 1.5);
+            let panel = seat(kind) + v(0.3, 0.4, 0.);
+            assert!(path.hand(1., panel).distance(jamb(kind)) < 1e-5);
             for tick in 0..=100 {
                 path.t = tick as f64 * 0.01;
                 let (left, _) = path.sole(1.);
@@ -345,6 +348,10 @@ mod tests {
             }
             assert!(path.hips(0.94).distance(seat(kind)) < 1e-5);
             assert_eq!(path.door(), 0.);
+            assert_eq!(path.yaw(), 0.);
+            for side in [-1., 1.] {
+                assert!(path.hand(side, panel).distance(panel) < 1e-5);
+            }
         }
     }
 }

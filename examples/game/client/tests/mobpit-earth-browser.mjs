@@ -56,10 +56,14 @@ async function join(h, name) {
 }
 
 async function holdButton(page, button) {
-	await page.evaluate(index => {
+	await page.evaluate(async index => {
 		const pad = { id: 'test', index: 0, mapping: 'standard', connected: true,
-			axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === index, value: +(i === index) })) };
+			axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
 		Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true });
+		// A button already held when a controller connects is ignored.
+		// Let the field sample neutral before pressing and holding the stick.
+		await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+		pad.buttons[index] = { pressed: true, value: 1 };
 	}, button);
 }
 
@@ -84,7 +88,7 @@ test('orbit and first-person charges cut the same road for both players', { time
 		await page.keyboard.press('KeyZ');
 		await page.keyboard.press('KeyM');
 		await page.waitForSelector('.pit-rooms.chart-open', { state: 'detached' });
-		await page.keyboard.press('Digit6');
+		await page.keyboard.press('Digit9');
 		await page.locator('#pit-pet-list').waitFor();
 		await page.keyboard.press('KeyZ');
 		await page.keyboard.press('Escape');
@@ -156,7 +160,7 @@ test('a blast stays in its own room through a real handoff and return', { timeou
 		const predictedFloor = () => page.evaluate(async () => {
 			const { pitStepFields } = await import('/mobpit-renderer/mobpit_renderer.js');
 			const { seed, roomX, roomY } = window.mobpit.pit.hello();
-			let state = new Float64Array(13);
+			let state = new Float64Array(15);
 			state[0] = -0.5;
 			state[1] = 4.5;
 			state[6] = window.earth.ground();

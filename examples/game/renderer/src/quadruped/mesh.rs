@@ -297,7 +297,9 @@ mod tests {
                     assert!(
                         model
                             .uv
-                            .chunks_exact(2)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
                             .any(|uv| uv[0].round() as u8 == joint),
                         "missing joint {joint}"
                     );
@@ -305,8 +307,10 @@ mod tests {
                 for id in PAW..PAW + 4 {
                     let low = model
                         .uv
-                        .chunks_exact(2)
-                        .zip(model.positions.chunks_exact(3))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .zip(model.positions.as_chunks::<3>().0)
                         .filter(|(uv, _)| uv[0].round() as u8 == id)
                         .map(|(_, p)| p[1])
                         .fold(f32::MAX, f32::min);

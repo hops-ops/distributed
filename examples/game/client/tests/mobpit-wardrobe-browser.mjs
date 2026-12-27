@@ -96,33 +96,60 @@ test('the fitting room draws and saves while the world is waiting for its GPU qu
 	try {
 		const { page, errors } = await openPit(h, 'webgpu', 'Fitting', 'pit.0.0', {}, software);
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
-		// Hold only the world's completion notification. Both canvases
-		// still submit their real GPU work, including on hardware adapters.
+		// Hold each completion separately. Both canvases still submit their
+		// real GPU work, including on hardware adapters.
 		await page.evaluate(() => {
-			const { device } = document.querySelector('#stage').getContext('webgpu').getConfiguration();
-			device.queue.onSubmittedWorkDone = () => new Promise(resolve => {
-				window.finishWorldFrame = resolve;
-			});
+			const hold = (device, name) => {
+				const submitted = device.queue.onSubmittedWorkDone.bind(device.queue);
+				device.queue.onSubmittedWorkDone = () => {
+					device.queue.onSubmittedWorkDone = submitted;
+					const done = submitted();
+					return new Promise(resolve => { window[name] = () => resolve(done); });
+				};
+			};
+			hold(document.querySelector('#stage').getContext('webgpu').getConfiguration().device, 'finishWorldFrame');
+			const preview = document.querySelector('dialog.vr canvas').getContext('webgpu');
+			const configured = preview.getConfiguration.bind(preview);
+			preview.getConfiguration = () => {
+				const config = configured();
+				if (config) {
+					preview.getConfiguration = configured;
+					hold(config.device, 'finishPortrait');
+				}
+				return config;
+			};
 		});
 		await page.waitForFunction(() => !!window.finishWorldFrame);
 		await page.locator('.vr-launch').click();
 		await page.locator('dialog.vr canvas[data-rendered]').waitFor();
+		await page.waitForFunction(() => !!window.finishPortrait);
 		// A software compositor can withhold animation callbacks while it
 		// presents. The two fitting inputs must still reach the room.
 		await page.evaluate(() => {
-			const raf = window.requestAnimationFrame;
-			window.requestAnimationFrame = () => 0;
-			window.resumeAnimation = () => { window.requestAnimationFrame = raf; };
+			window.holdFrames = true;
 		});
 		await page.getByRole('button', { name: 'Equipment', exact: true }).press('Enter');
 		await page.getByRole('button', { name: 'Training', exact: true }).press('Enter');
 		await page.locator('dialog.vr [data-op=save]').press('Enter');
 		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22 &&
 			!document.querySelector('dialog.vr[open]'), null, { polling: 50, timeout: 9000 });
-		await page.evaluate(() => {
-			window.resumeAnimation();
+		// Closing the dialog releases the controls. Keep sending input while
+		// the last portrait is pending, without submitting another world draw.
+		const frame = await page.evaluate(() => {
+			const { client, renderer } = window.mobpit;
+			window.inputs = 0;
+			const send = client.sendInput.bind(client);
+			client.sendInput = input => { window.inputs++; return send(input); };
 			window.finishWorldFrame();
+			return renderer.info();
 		});
+		await page.waitForFunction(() => window.inputs >= 4, null, { polling: 50, timeout: 5000 });
+		assert.equal(await page.evaluate(() => window.mobpit.renderer.info()), frame);
+		await page.evaluate(() => {
+			window.resumeFrames();
+			window.finishPortrait();
+		});
+		await page.waitForFunction(before => window.mobpit.renderer.info() !== before, frame);
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
@@ -231,7 +258,7 @@ test('WebGPU fitting stays private, rejects locked equipment and replicates the 
 		assert.notEqual(await sheet('[data-preset]'), await sheet('[data-field=hair] button'));
 		await panel.locator('[data-preset=Ranger]').click();
 		assert.equal(await op('save').isDisabled(), true);
-		assert.match(await panel.locator('.vr-status').textContent(), /5 total kills/);
+		assert.match(await panel.locator('.vr-status').textContent(), /Not yours yet: .+ find it in an arena/);
 		await op('guard').click();
 		await op('fly').click();
 		await expectSelection(peer.page, initial);

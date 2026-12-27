@@ -209,7 +209,8 @@ pub(crate) fn plants_with_garden(
     preset: Option<&str>,
     garden: Option<game_sim::mobpit::living::GardenSite>,
 ) -> Vec<Root> {
-    if layout.pattern == game_sim::mobpit::CAVERN {
+    if layout.pattern == game_sim::mobpit::city::CITY || layout.pattern == game_sim::mobpit::CAVERN
+    {
         return Vec::new();
     }
     let biome = preset.and_then(botany::habitat).unwrap_or(Biome::Auto);

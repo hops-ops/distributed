@@ -774,6 +774,23 @@ mod tests {
     }
 
     #[test]
+    fn whole_rows_fill_exactly_the_same_cells_as_individual_voxels() {
+        let seat = Seat::rough([-4, 3, -1], [3, 2, 2], Material::Granite);
+        let piece = Piece {
+            seat: 0,
+            cells: seat.cells,
+        };
+        let mut grid = Grid::new([-4, 3, -1], [-1, 5, 1]);
+        let mut expected = Grid::new(grid.lo, grid.hi);
+        for i in seat.cells.iter() {
+            let at = expected.number(cell_of(&seat, i));
+            expected.cells[at] = FULL;
+        }
+        grid.lay(&seat, &piece);
+        assert_eq!(grid.cells, expected.cells);
+    }
+
+    #[test]
     fn a_stone_is_closed_and_fills_its_seat() {
         let plan = plan();
         for seat in 0..plan.seats.len() as u16 {
@@ -1027,6 +1044,31 @@ mod tests {
         assert!(far.len() > 20);
         // They stray by up to 0.37.
         assert!(far.iter().all(|&v| v < 0.41), "{far:?}");
+    }
+
+    #[test]
+    fn a_solid_wall_shows_its_outside_alone() {
+        // It runs on in the part beside.
+        let mut plan = Plan::new(Frame::level([0.; 3]));
+        let seam = (BAY * 1000.) as i16;
+        let bricks = (-2..2).flat_map(|x| (0..16).map(move |i| [x, i / 4, i % 4]));
+        plan.seats.extend(bricks.map(|[x, y, z]| {
+            let at = [seam + x * 225, y * 112, z * 75];
+            Seat::new(at, [225, 112, 75], Material::Brick)
+        }));
+        assert_eq!(parts(&plan).len(), 2);
+        let (mut pieces, beside) = (plan.built().pieces, plan.neighbours());
+        let sides = |pieces: &[Piece]| {
+            let mut sum = Skin::default();
+            for place in parts(&plan) {
+                sum.add_part(&plan, &beside, pieces, place, false);
+            }
+            sum.indices.len() / 6
+        };
+        assert_eq!(sides(&pieces), 6 * 4 * 4);
+        // A brick from its front leaves a hole with five sides.
+        pieces.retain(|p| p.seat(&plan).at != [seam, 0, 150]);
+        assert_eq!(sides(&pieces), 6 * 4 * 4 - 1 + 5);
     }
 
     #[test]

@@ -52,7 +52,7 @@ fn hex(bytes: &[u8]) -> String {
 /// A recorded stream: the start state, the context and one payload per frame.
 struct Stream {
     name: String,
-    /// What the client was told of a broken wall or cottage before.
+    /// Starting building damage and parked vehicles reported by the room.
     told: Option<Vec<u8>>,
     earth: Option<Vec<u8>>,
     start: Vec<u8>,
@@ -223,6 +223,128 @@ fn pit_streams() -> Vec<Stream> {
             inputs: pit_frames(random(0x0bad_cafe, 600, 0), 2),
         },
     ];
+    // Replay the same hall at both elevations. The first walker passes
+    // under the gallery, the second takes the steps and hits the back wall.
+    for (route, x, y) in [
+        ("through the guild hall", 11., 3.),
+        ("up the gallery", 6.4, 9.),
+    ] {
+        streams.push(Stream {
+            name: format!("Coppercross {route}"),
+            earth: None,
+            told: None,
+            start: start(x, y),
+            context: context(20, -60),
+            inputs: pit_frames(vec![vec![0, 127, 0]; 96], 20),
+        });
+    }
+    // The driver looks around independently, accelerates, steers, brakes,
+    // reverses and gets off. Exercise every chassis and the parking codec.
+    use game_sim::mobpit::{street, PitInput};
+    let market = PitRoomContext {
+        seed: DEFAULT_SEED,
+        x: 20,
+        y: -60,
+    };
+    let inventory = street::Parking(street::bays(&market));
+    for v in &inventory.0 {
+        let [x, y] = v.point(0., v.drive.kind().unwrap().chassis().width + 0.58);
+        let mut frames = vec![vec![0, 0, PitInput::INTERACT as u8]];
+        for (steps, steer, gas, flags) in [
+            (29, 0i8, 127i8, 0),
+            (9, 71, 127, 0),
+            (7, -61, 0, PitInput::DASH),
+            (26, 0, 0, PitInput::ATTACK),
+            (18, -80, -127, 0),
+            (30, 0, 0, PitInput::ATTACK),
+            (1, 0, 0, PitInput::INTERACT),
+        ] {
+            frames.extend(vec![vec![steer as u8, gas as u8, flags as u8]; steps]);
+        }
+        streams.push(Stream {
+            name: format!("Coppercross ride {}", v.drive.kind().unwrap().name()),
+            earth: None,
+            told: Some(
+                PiecesReport {
+                    seed: DEFAULT_SEED,
+                    x: 20,
+                    y: -60,
+                    parking: inventory.pack(),
+                    ..Default::default()
+                }
+                .encode_context(),
+            ),
+            context: context(20, -60),
+            start: start(x, y),
+            inputs: pit_frames(frames, v.drive.id() as u32),
+        });
+    }
+    // Cross the pavement diagonally onto the apron outside the shops.
+    let drive = street::Drive::new(inventory.0[0].drive.id(), 0.12, 0.);
+    let [u, w] = drive.axis();
+    streams.push(Stream {
+        name: "Coppercross pavement crossing".into(),
+        earth: None,
+        told: Some(
+            PiecesReport {
+                seed: market.seed,
+                x: market.x,
+                y: market.y,
+                parking: street::Parking(inventory.0[1..].to_vec()).pack(),
+                ..Default::default()
+            }
+            .encode_context(),
+        ),
+        context: market.encode_context(),
+        start: state_bytes(&canonicalize(PitState {
+            x: 8.,
+            y: 2.057,
+            vx: 14. * u,
+            vy: 14. * w,
+            drive: drive.0,
+            travel: street::WHEELS,
+            ..Default::default()
+        })),
+        inputs: pit_frames(vec![vec![0, 0, 0]; 21], 121),
+    });
+    // Stacked stairwells, then the same route after removing the floor.
+    use game_sim::mobpit::city;
+    let lots = city::buildings(DEFAULT_SEED, (20, -60));
+    let hall = lots.iter().find(|b| b.trade == city::Trade::Hall).unwrap();
+    let mut damage = city::Damage::default();
+    for _ in 0..3 {
+        assert!(damage.strike(&lots, [11., 11., hall.floor(1) - 0.1], 1));
+    }
+    for (name, level, city) in [
+        ("guild stair", 0, Vec::new()),
+        ("upper stair", 3, Vec::new()),
+        ("falling through a breach", 3, damage.bytes().to_vec()),
+    ] {
+        let flight = hall.stair(level);
+        let [x, y] = hall.point(flight.center(), flight.start + 0.7);
+        streams.push(Stream {
+            name: format!("Coppercross {name}"),
+            earth: None,
+            told: Some(
+                PiecesReport {
+                    seed: DEFAULT_SEED,
+                    x: 20,
+                    y: -60,
+                    city,
+                    ..Default::default()
+                }
+                .encode_context(),
+            ),
+            start: state_bytes(&canonicalize(PitState {
+                x,
+                y,
+                z: flight.base,
+                ..Default::default()
+            })),
+            context: context(20, -60),
+            inputs: pit_frames(vec![vec![0, (-127i8) as u8, 0]; 95], 22),
+        });
+    }
     let mut patterns = std::collections::BTreeSet::new();
     for x in 1..60 {
         let (pattern, _) = room_obstacles(DEFAULT_SEED, (x, 2));
@@ -319,6 +441,52 @@ fn pit_streams() -> Vec<Stream> {
             start: at,
             context: context(room.x, room.y),
             inputs: pit_frames(frames, 9),
+        });
+    }
+    // The loose surface and the dry side of the water line must match
+    // on both sides, including when the asphalt has been torn away.
+    let mut road = game_sim::mobpit::RoomMovement::new(market);
+    assert!(road.excavate([0., 0., 0.]));
+    // A newly observed intact market must also replace the crater in
+    // the shared prediction, targeting and floor caches.
+    for (name, cuts) in [
+        ("Coppercross drive through a dry crater", road.cuts().pack()),
+        (
+            "Coppercross drive after a fresh market observation",
+            Vec::new(),
+        ),
+    ] {
+        streams.push(Stream {
+            name: name.into(),
+            told: Some(
+                PiecesReport {
+                    seed: market.seed,
+                    x: market.x,
+                    y: market.y,
+                    parking: street::Parking::default().pack(),
+                    ..Default::default()
+                }
+                .encode_context(),
+            ),
+            earth: Some(
+                EarthReport {
+                    seed: market.seed,
+                    x: market.x,
+                    y: market.y,
+                    cuts,
+                }
+                .encode_context(),
+            ),
+            context: market.encode_context(),
+            start: state_bytes(&canonicalize(PitState {
+                x: -5.,
+                y: 0.,
+                vx: 8.,
+                drive: street::Drive::new(121, 0., 0.).0,
+                travel: street::WHEELS,
+                ..Default::default()
+            })),
+            inputs: pit_frames(vec![vec![0, 127, 0]; 35], 121),
         });
     }
     for (name, report) in [
@@ -425,6 +593,8 @@ fn broken((x, y): (i32, i32), gone: impl Fn([f32; 3]) -> bool) -> PiecesReport {
         seed: context.seed,
         x: context.x,
         y: context.y,
+        city: Vec::new(),
+        parking: Vec::new(),
         damage: wire::pack_damage(plan, &standing),
         loose,
     }
@@ -445,6 +615,8 @@ fn tell_pieces_args() -> Vec<Vec<u8>> {
                 seed: game_sim::mobpit::DEFAULT_SEED,
                 x,
                 y,
+                city: noise(),
+                parking: noise(),
                 damage: noise(),
                 loose: noise(),
             };
@@ -474,6 +646,7 @@ fn content_cells() -> Vec<(i32, i32)> {
         (1, -1),
         (2, -2),
         (3, -7),
+        (20, -60),
         (-12, 5),
         (999_999, -1_000_000),
         (-1_000_000, 1_000_000),
@@ -492,6 +665,28 @@ fn pit_room_args() -> Vec<Vec<u8>> {
     for seed in [game_sim::mobpit::DEFAULT_SEED, 0xdead_beef] {
         for (x, y) in content_cells() {
             args.push(game_sim::mobpit::PitRoomContext { seed, x, y }.encode_context());
+        }
+    }
+    args
+}
+
+/// Include every orientation and floor count in the market district as
+/// well as empty rooms, other seeds and addresses at the edge of the map.
+fn city_directory_args() -> Vec<Vec<u8>> {
+    use game_sim::mobpit::{PitRoomContext, DEFAULT_SEED};
+    let mut args = pit_room_args();
+    for x in 18..=22 {
+        for y in -62..=-58 {
+            if (x, y) != (20, -60) {
+                args.push(
+                    PitRoomContext {
+                        seed: DEFAULT_SEED,
+                        x,
+                        y,
+                    }
+                    .encode_context(),
+                );
+            }
         }
     }
     args
@@ -687,6 +882,7 @@ pub fn traces() -> Value {
         "pures": [
             pure_trace::<game_sim::mobpit::PitRoomFn>(pit_room_args()),
             pure_trace::<game_sim::mobpit::FieldGuideFn>(pit_room_args()),
+            pure_trace::<game_sim::mobpit::city::CityDirectoryFn>(city_directory_args()),
             pure_trace::<game_sim::mobpit::StormChartFn>(weather_survey_args()),
             pure_trace::<game_sim::mobpit::living::DryFuelFn>(weather_survey_args()),
             pure_trace::<game_sim::mobpit::RoomsInReachFn>(rooms_in_reach_args()),

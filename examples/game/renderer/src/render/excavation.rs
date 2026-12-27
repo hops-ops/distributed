@@ -154,6 +154,10 @@ impl RoomChunk {
                         ),
                     );
                 }
+                // Strip bounds follow index order. Excavation can move a
+                // triangle into another strip, even at the same draw count.
+                batch.surface = clip::Surface::new(batch.surface.node, geometry);
+                node.draw_range = None;
             }
         }
         if let Some(old) = batch.fragments.take() {
@@ -239,6 +243,9 @@ impl RoomChunk {
             .as_ref()
             .map(|c| (&self.context, &self.layout, c));
         let mut floor = mesh_from_terrain(&self.terrain, habitat, &self.cuts, &self.dry)?;
+        // Both the floor and the grid water sheet change bounds and can
+        // change index counts. Never trim the new basin with a retired node.
+        self.static_surfaces.clear();
         if let Some(env) = env {
             water::set_ground_phase(&mut floor, &self.context)?;
             let bed = self.dry.water_bed(&self.terrain);
@@ -254,6 +261,9 @@ impl RoomChunk {
                 }
             }
             self.refresh_supports(gpu, env)?;
+            // City asphalt is a single slab. Split it around disturbed cells
+            // on the next budgeted masonry update, retaining loose fragments.
+            self.refresh |= !self.layout.city.is_empty() && self.landscape.is_some();
             self.grass.excavate(&self.terrain, &self.cuts);
             if self.cover_cut {
                 self.pending_cover = None;
@@ -263,7 +273,6 @@ impl RoomChunk {
             }
         } else if let Some(grid) = grid {
             if let Some(old) = self.basin.take() {
-                self.static_surfaces.retain(|s| s.node != old);
                 gpu.dispose(old).map_err(|e| e.to_string())?;
             }
             let sheet =
@@ -287,9 +296,7 @@ impl RoomChunk {
                 self.basin = Some(handle);
             }
         }
-        if let Some(surface) = self.static_surfaces.iter_mut().find(|s| s.node == node) {
-            *surface = clip::Surface::new(node, &floor);
-        }
+        self.static_surfaces.push(clip::Surface::new(node, &floor));
         let node = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
         node.cast_shadow = node.receive_shadow && terrain_casts_shadow(&self.context, &self.cuts);
         if let NodeKind::Mesh(mesh) = &mut node.kind {

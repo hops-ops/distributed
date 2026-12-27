@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DrivePacing, FramePacing, RideTimings, softwareAdapter } from '../src/mobpit/frame-pacing.ts';
+
+function adapter(software = false) {
+	const jobs = [];
+	const device = {
+		adapterInfo: { isFallbackAdapter: software },
+		queue: { onSubmittedWorkDone: () => new Promise((done, lost) => jobs.push({ done, lost })) }
+	};
+	return { device, jobs };
+}
+
+test('the world and portrait recognize software devices reported by name only', () => {
+	for (const adapterInfo of [
+		{ architecture: 'swiftshader' }, { description: 'Vulkan (SwiftShader Device)' },
+		{ vendor: 'Mesa', architecture: 'llvmpipe' }, { description: 'Software Adapter' }
+	]) {
+		const { device } = adapter();
+		device.adapterInfo = adapterInfo;
+		assert.ok(softwareAdapter(device));
+		const pacing = new FramePacing();
+		assert.ok(pacing.canRender(device));
+		pacing.submitted();
+		assert.equal(pacing.canRender(device), false);
+		assert.ok(pacing.softwareBusy);
+	}
+	assert.equal(softwareAdapter(), false);
+});
+
+test('hardware can overlap two frames, software one, and old completions cannot release a replacement', async () => {
+	const pacing = new FramePacing();
+	const gpu = adapter();
+	for (let i = 0; i < 2; i++) {
+		assert.ok(pacing.canRender(gpu.device));
+		pacing.submitted();
+	}
+	assert.equal(pacing.canRender(gpu.device), false);
+	assert.equal(pacing.softwareBusy, false);
+	gpu.jobs[0].done();
+	await Promise.resolve();
+	assert.ok(pacing.canRender(gpu.device));
+	const next = adapter(true);
+	assert.ok(pacing.canRender(next.device));
+	pacing.submitted();
+	gpu.jobs[1].done();
+	await Promise.resolve();
+	assert.equal(pacing.canRender(next.device), false);
+	assert.equal(pacing.softwareBusy, true);
+	next.jobs[0].lost();
+	await Promise.resolve();
+	assert.ok(pacing.canRender(next.device));
+	assert.equal(pacing.stats().inFlight, 0);
+	assert.equal(pacing.softwareBusy, false);
+});
+
+test('a single missed frame leaves the resolution alone, sustained pressure lowers it and spare capacity recovers', async t => {
+	let time = 200;
+	t.mock.method(performance, 'now', () => time);
+	const pacing = new FramePacing();
+	const { device } = adapter();
+	device.queue.onSubmittedWorkDone = () => Promise.resolve();
+	const sample = async elapsed => {
+		assert.ok(pacing.canRender(device));
+		pacing.submitted();
+		time += elapsed;
+		await Promise.resolve();
+	};
+	const pixels = pacing.pixels;
+	await sample(4200);
+	for (let i=0; i<110; i++) await sample(17);
+	assert.equal(pacing.pixels, pixels);
+	for (let i=0; i<40; i++) await sample(51);
+	assert.ok(pacing.pixels < pixels);
+	for (let i=0; i<400; i++) await sample(10);
+	assert.ok(pacing.pixels >= pixels);
+});
+
+test('driving distinguishes deferred frames, blocked callbacks and late replies without counting time in a hidden tab', () => {
+	const ride = new RideTimings();
+	ride.drawn(true, 0);
+	for (let t = 10; t <= 300; t += 10) ride.begin(t, 1);
+	ride.drawn(true, 304);
+	ride.completed(-100, 450);
+	ride.completed(0, 288);
+	assert.deepEqual(ride.stats(), { frame: 10, draw: 304, cpu: 4, queue: 288, reply: 290, hold: 0, frames: 2, stalls: 1 });
+	ride.begin(310, 2);
+	ride.drawn(true, 330);
+	ride.pause();
+	ride.begin(30_000, 15);
+	ride.drawn(true, 30_010);
+	ride.completed(330, 30_000);
+	ride.begin(34_000, 16);
+	ride.drawn(true, 34_020);
+	ride.drawn(false, 34_040);
+	assert.deepEqual(ride.stats(), { frame: 4000, draw: 4010, cpu: 20, queue: 288, reply: 4000, hold: 0, frames: 5, stalls: 2 });
+	ride.drawn(true, 50_000);
+	assert.equal(ride.stats().queue, 0);
+	assert.equal(ride.stats().stalls, 0);
+});
+
+test('only repeated positions at road speed count as a stuck car', () => {
+	const ride = new RideTimings();
+	const submit = (ms, north, speed) => {
+		ride.drawn(true, ms);
+		ride.position(2, north, 0, speed);
+	};
+	submit(10, 22, 0);
+	submit(4000, 22, 0);
+	submit(4100, 22, -5);
+	submit(4120, 21.96, -5);
+	assert.equal(ride.stats().hold, 0);
+	submit(4210, 21.958, -5);
+	submit(4450, 21.96, -5);
+	assert.equal(ride.stats().hold, 330);
+	ride.pause();
+	submit(9000, 21.96, -5);
+	assert.equal(ride.stats().hold, 330);
+	ride.drawn(false, 9100);
+	submit(9300, 21.96, 6);
+	assert.equal(ride.stats().hold, 0);
+});
+
+test('a long drive with no replies leaves room to brake, release and turn without waiting', () => {
+	const tick = 1000 / 30;
+	const drive = new DrivePacing(90);
+	const gas = { mx: 0, my: 127, buttons: 0, shot: 0 };
+	let pending = 0;
+	for (let i = 0; i < 330; i++) {
+		const ms = drive.interval({ ...gas, yaw: i / 10 }, pending, tick);
+		if (i < 45) assert.equal(ms, tick);
+		if (ms !== undefined) {
+			assert.ok(ms >= tick && ms <= 200.001);
+			pending++;
+		}
+	}
+	assert.equal(pending, 86);
+	for (const key of [{ my: 0, buttons: 1 }, { my: 0 }, { mx: -127 }, { mx: 0 }]) {
+		assert.equal(drive.interval({ ...gas, ...key }, pending++, tick), tick);
+	}
+	assert.equal(drive.interval(gas, pending, tick), undefined);
+	assert.equal(drive.interval(gas, 0, tick), tick, 'promptly resumes at full rate');
+	drive.reset();
+	assert.equal(drive.interval(gas, 88, tick), tick, 'another driver starts fresh');
+});
+
+test('a busy authority can drain the replay queue without a burst of stale commands', () => {
+	const drive = new DrivePacing(90);
+	const tick = 1000 / 30;
+	let pending = 75, sent = 0;
+	for (let i = 0; i < 300; i++) {
+		// A slow host processes one input every three frames for ten seconds.
+		if (i % 3 === 0) pending--;
+		const ms = drive.interval({ mx: (i % 3) + 1, my: -127, buttons: 0, shot: 0 }, pending, tick);
+		if (ms !== undefined) {
+			pending++;
+			sent++;
+			if (i > 60) assert.ok(ms > 2 * tick && ms < 4 * tick);
+		}
+	}
+	assert.ok(sent > 90 && sent < 110);
+	assert.ok(pending < 80);
+});

@@ -3,7 +3,7 @@
 //! happens to them is up to the authority of the room.
 use super::{
     drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE, LAYER_SOFT,
-    LAYER_SOLID, SLIM, STONE_STEP, TALL, TOUCH,
+    LAYER_SOLID, SLIM, STONE_STEP, STREET_SOLIDS, TALL, TOUCH,
 };
 use crate::grid;
 use distributed_game::collide::{Collider, Colliders, Ray, RayHit};
@@ -85,6 +85,9 @@ fn kind(seed: u32, room: (i32, i32)) -> Option<Building> {
 /// The building of a room. It is there first: hills, rocks and everything else
 /// keep clear of it. An old wall stands where they left room for one.
 pub fn building(seed: u32, room: (i32, i32)) -> Option<Site> {
+    if let Some(local) = super::city::block(seed, room) {
+        return super::city::cottage(local);
+    }
     lot(seed, room).filter(|_| {
         !super::drainage::offshore_room(seed, room) && super::wonders::look(seed, room).is_none()
     })
@@ -93,6 +96,30 @@ pub fn building(seed: u32, room: (i32, i32)) -> Option<Site> {
 /// Dry and level ground for a building. What keeps one away may depend on the
 /// trenches of a room, and those make way for this.
 pub(super) fn lot(seed: u32, room: (i32, i32)) -> Option<Site> {
+    // Ramps, trenches, homes and obstacles all reserve the same footprint.
+    // A dry-site survey can sample hundreds of points. Cache failed lots
+    // as well, since those check the most candidates.
+    type Lot = ((u32, (i32, i32)), Option<Site>);
+    thread_local! {
+        static LOTS: [std::cell::Cell<Option<Lot>>; 16] = const {
+            [const { std::cell::Cell::new(None) }; 16]
+        };
+    }
+    let key = (seed, room);
+    let index = (room.0.rem_euclid(4) + 4 * room.1.rem_euclid(4)) as usize;
+    LOTS.with(|lots| {
+        if let Some((found, site)) = lots[index].get() {
+            if found == key {
+                return site;
+            }
+        }
+        let site = survey_lot(seed, room);
+        lots[index].set(Some((key, site)));
+        site
+    })
+}
+
+fn survey_lot(seed: u32, room: (i32, i32)) -> Option<Site> {
     let what = kind(seed, room).filter(|&what| what != Building::Wall)?;
     if !super::settled(seed, room)
         || super::portal::temple(room)
@@ -341,7 +368,7 @@ pub fn lands(solids: &Colliders, strike: Strike) -> Option<Landing> {
         let way = [c * pitch.cos(), s * pitch.cos(), pitch.sin()];
         let far = (reach / pitch.cos()).clamp(reach, DOWN);
         let from = [at[0] - s * side, at[1] + c * side, at[2] + up];
-        let ray = Ray::new(from, way, far).mask(LAYER_PIECE | LAYER_SOFT | LAYER_SOLID);
+        let ray = Ray::new(from, way, far).mask(STREET_SOLIDS | LAYER_SOFT | LAYER_SOLID);
         let hit = solids.raycast(&ray)?;
         Some(Landing { hit, way })
     };
@@ -393,6 +420,10 @@ pub struct PiecesReport {
     pub damage: Vec<u8>,
     /// Stones that lie still ([`wire::pack_loose`]).
     pub loose: Vec<u8>,
+    /// Damage to the city buildings in the same room.
+    pub city: Vec<u8>,
+    /// The current parked vehicles, empty for the original layout.
+    pub parking: Vec<u8>,
 }
 
 impl PiecesReport {
@@ -459,6 +490,8 @@ mod tests {
             y: context.y,
             damage: wire::pack_damage(&plan, &standing),
             loose: Vec::new(),
+            city: Vec::new(),
+            parking: Vec::new(),
         });
         (room, [x, y, z])
     }
@@ -564,6 +597,8 @@ mod tests {
             y: context.y,
             damage: wire::pack_damage(&plan, &standing),
             loose: Vec::new(),
+            city: Vec::new(),
+            parking: Vec::new(),
         };
         let strikes = (0..60).map(|i| {
             let x = x0 + (x1 - x0) * i as f32 / 59.;
@@ -771,6 +806,8 @@ mod tests {
             y: context.y,
             damage: wire::pack_damage(&plan, &standing),
             loose: Vec::new(),
+            city: Vec::new(),
+            parking: Vec::new(),
         });
         (room, on)
     }

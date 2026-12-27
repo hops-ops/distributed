@@ -169,10 +169,10 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			<span class="habitat-note" role="status" id="habitat-audio-status"></span>
 			<dl class="field-keys">
 				<dt>U</dt><dd>Customize your character and equip earned gear</dd>
-				<dt>4 / 5</dt><dd>Cycle companions or use their ability</dd>
-				<dt>6 / 7</dt><dd>Choose a pet or focus the camera on your dog, cat or goat</dd>
-				<dt>8</dt><dd>Change your dog, cat or goat’s coat</dd>
-				<dt>D-pad</dt><dd>Left and right cycle pets, up uses their ability, down toggles the close camera</dd>
+				<dt>7 / 8</dt><dd>Cycle companions or use their ability</dd>
+				<dt>9 / 0</dt><dd>Choose a pet or focus the camera on your dog, cat or goat</dd>
+				<dt>−</dt><dd>Change your dog, cat or goat’s coat</dd>
+				<dt>D-pad</dt><dd>With firearms holstered, left and right cycle pets, up uses the ability, down toggles the close camera</dd>
 				<dt>Space</dt><dd>Hold for a three-strike fist or sword combo</dd>
 				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). On a controller, click the left stick (L3).</dd>
 				<dt>Q</dt><dd>Jump or hold to fly with Skyweave boxers</dd>
@@ -346,6 +346,12 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	}, { signal });
 	document.body.append(panel);
 	let renderer: HabitatRenderer | undefined;
+	if (params.get('s6k') === '0') {
+		panel.querySelector<HTMLInputElement>('[name=synth6k]')!.closest('label')!.remove();
+		panel.querySelector('#habitat-synth6k-status')!.remove();
+	} else {
+		bindSynth6kControls(panel, () => renderer, signal);
+	}
 	const cloudShape = cloudControls(panel.querySelector<HTMLDetailsElement>('.habitat-clouds')!, formation, params, signal, remember);
 	formation.addEventListener('change', () => cloudShape.update(renderer), { signal });
 	const region = regionControls(panel.querySelector<HTMLElement>('.region-panel')!, signal);
@@ -494,6 +500,9 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	}, { once: true });
 	return {
 		blast(distance: number, pan: number) { sound.blast(distance, pan); },
+		sound,
+		/** The play panel and the field controls share one worklet and volume. */
+		audio,
 		detach() {
 			library.detach();
 			region.detach();
@@ -511,7 +520,6 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		exploring: () => explore.checked,
 		weather(live: number, view: HabitatRenderer, info?: ExpeditionInfo) {
 			if (renderer !== view) {
-				bindSynth6kControls(panel, view, signal);
 				if (!populated) {
 					populated = true;
 					const [sources, colors] = JSON.parse(view.fireCatalog()) as [string[], string[]];
@@ -541,7 +549,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				if (image) view.setConcept(image.metadata, image.side, image.packed);
 				apply();
 			}
-			sound.update(view);
+			if (audio.checked) sound.update(view);
 			if (rate.value !== '0') {
 				const now = view.solarHour();
 				sun.valueAsNumber = now;

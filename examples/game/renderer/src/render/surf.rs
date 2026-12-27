@@ -360,6 +360,15 @@ impl Batch {
     }
 }
 impl Surf {
+    pub(super) fn batches(&self) -> [Object3D; 4] {
+        [
+            self.crest.node,
+            self.spray.node,
+            self.swash.node,
+            self.trail.node,
+        ]
+    }
+
     pub async fn new(
         gpu: &mut GpuApp,
         climate: &GpuBuffer,

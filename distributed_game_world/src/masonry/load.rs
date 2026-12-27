@@ -864,3 +864,31 @@ impl Cluster {
         search.left() <= 10. && self.yields(plan, &strains, FAR) > 0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_joint_beside_the_middle_of_two_pieces_moves_and_turns_both() {
+        let joint = Spring {
+            joint: 0,
+            force: [0.; 6],
+            of: [0, 1],
+            arm: [[1., 2., -1.], [-2., 1., 1.]],
+            across: [1., 0., 0.],
+            push: 2.,
+            slide: 3.,
+            turn: [[5., 0., 0.], [0., 6., 0.], [0., 0., 7.]],
+        };
+        // Its ends move by (0, 5, 8) and (-1, -2, 10).
+        let x = [[1., 2., 3., 2., -1., 1.], [-2., 1., 5., -1., 3., 2.]];
+        let pull = joint.pull(&x);
+        assert_eq!(pull, [-2., -21., 6., -15., 24., 7.]);
+        let mut held = [[0.; 6]; 2];
+        joint.add(pull, &mut held);
+        let [a, b] = held;
+        assert_eq!(a, [2., 21., -6., 24., -20., 10.]);
+        assert_eq!(b, [-2., -21., 6., 12., 34., 51.]);
+    }
+}

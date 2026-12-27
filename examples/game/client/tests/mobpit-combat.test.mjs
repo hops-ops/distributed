@@ -45,6 +45,45 @@ test('standard gamepad LT guards, RB attacks and background tabs release the pad
 	assert.equal(pitButtons(sampler.sample(), foot, false, false), BUTTON.attack);
 });
 
+test('driving preserves full lock and throttle together, then returns to a unit walking vector', () => {
+	const target = new EventTarget();
+	const sampler = new InputSampler(target, undefined, 'melee');
+	for (const key of ['KeyA', 'KeyW', 'ShiftLeft']) keys(target, key);
+	const car = sampler.sample('drive');
+	assert.deepEqual([car.x, car.y], [-1, 1]);
+	assert.equal(pitButtons(car, { ...foot, travel: 5 }, false, false), BUTTON.dash);
+	const walking = sampler.sample();
+	assert.ok(Math.abs(Math.hypot(walking.x, walking.y) - 1) < 1e-7);
+	assert.ok(walking.guard && !walking.alt);
+	sampler.dispose();
+});
+
+test('standard pad can take a ride, steer and meter either pedal without guard or fire', t => {
+	const target = new EventTarget();
+	const sampler = new InputSampler(target, undefined, 'melee');
+	const pad = { mapping: 'standard', connected: true, axes: [-0.92, 0.09], buttons: { 3: { pressed: true } } };
+	Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] });
+	t.after(() => { delete navigator.getGamepads; sampler.dispose(); });
+	assert.equal(pitButtons(sampler.sample(), foot, false, false, { interact: false }), BUTTON.interact);
+	assert.ok(sampler.usingPad);
+	pad.buttons = {};
+	pad.axes = [0, 0];
+	sampler.sample('drive');
+	assert.ok(sampler.usingPad);
+	pad.axes = [-0.92, -0.38];
+	assert.equal(sampler.sample('drive').y, 0, 'diagonal steering never presses a pedal');
+	keys(target, 'KeyW');
+	assert.equal(sampler.usingPad, false);
+	pad.buttons = { 7: { value: 0.67 } };
+	const gas = sampler.sample('drive');
+	assert.deepEqual([gas.x, gas.y, gas.fire, gas.guard], [-0.92, 0.67, false, false]);
+	pad.buttons[6] = { value: 0.88 };
+	const braking = sampler.sample('drive');
+	assert.deepEqual([braking.x, braking.y, braking.fire, braking.guard], [-0.92, -0.88, false, false]);
+	target.dispatchEvent(new Event('blur'));
+	assert.equal(sampler.sample('drive').y, 0);
+});
+
 test('dodge uses camera aim through the last movement frame, preserving travel and exploration', () => {
 	const target = new EventTarget();
 	const sampler = new InputSampler(target, undefined, 'melee');
@@ -68,6 +107,12 @@ test('dodge uses camera aim through the last movement frame, preserving travel a
 test('use and planting own their command frames even with guard held', () => {
 	const guard = { guard: true };
 	assert.equal(pitButtons(guard, foot, false, false, { interact: true }), BUTTON.interact);
+	const occupied = { interact: true, occupied: true };
+	assert.equal(pitButtons(guard, foot, false, false, occupied), BUTTON.interact | BUTTON.seedOne);
+	assert.equal(pitButtons({}, foot, false, false, occupied), BUTTON.interact);
+	// Shift can be released after keydown but before the next command tick.
+	assert.equal(pitButtons({}, foot, false, false, { ...occupied, pull: true }), BUTTON.interact | BUTTON.seedOne);
+	assert.equal(pitButtons(guard, { ...foot, travel: 6 }, false, false, occupied), BUTTON.interact);
 	const sowing = BUTTON.seedTwo | BUTTON.bedTwo;
 	assert.equal(pitButtons({ ...guard, action: true, alt: true }, foot, true, true, { sowing }),
 		sowing | BUTTON.aim | BUTTON.explore);

@@ -85,7 +85,7 @@ pub fn look(seed: u32, (x, y): (i32, i32)) -> Option<Look> {
     if let Some(cave) = super::upland::upland(seed, (x, y)).cave() {
         return cave.neon().then_some(Look::Neon);
     }
-    if super::portal::temple((x, y)) {
+    if super::city::block(seed, (x, y)).is_some() || super::portal::temple((x, y)) {
         return None;
     }
     let roll = |x, y| grid::mix(seed, LOOK, x, y);
@@ -112,7 +112,10 @@ const LOOK: u32 = 28255;
 /// An old wood, a few rooms of trees so tall that their crowns meet overhead.
 /// Nobody built in it, and no walls divide it.
 pub fn wood(seed: u32, room: (i32, i32)) -> bool {
-    wooded(seed, room) && !super::drainage::offshore_room(seed, room) && look(seed, room).is_none()
+    super::city::block(seed, room).is_none()
+        && wooded(seed, room)
+        && !super::drainage::offshore_room(seed, room)
+        && look(seed, room).is_none()
 }
 
 /// Where an old wood stands unless the sea or a drawn room is in its place,

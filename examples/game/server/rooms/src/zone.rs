@@ -11,7 +11,7 @@
 //! | 3 `pillar` | 100 + i | x y r (global) |
 //! | 4 `pit`    | 900 | pending committed backlog tickMs tickMaxMs kills (global) |
 //!
-//! The room's mobs come from its seeded layout ([`pit_room`]: tiers and
+//! The room's mobs come from its seeded layout ([`rooms::pit_room`]: tiers and
 //! homes); the rest of a room is the Arena floor with a doorway in the
 //! middle of each wall. The rooms tile one continuous world (room `(x, y)`
 //! at `(x, y) × ROOM_SIZE`): a doorway is a passage the predicted step walks
@@ -61,13 +61,17 @@ use distributed_game::{
 };
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
 use game_sim::mobpit::airfield as flight;
-use game_sim::mobpit::ruin::Strike;
 use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
-    self as rooms, admissible_with_open, borough_of, hood_of, pair_shard, parse_room, pit_room,
-    pit_world, room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn, PitRoomContext,
-    PitRoomFn, RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, BOSS_TIER,
+    self as rooms, admissible_with_open, borough_of, hood_of, pair_shard, parse_room, pit_world,
+    room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn, PitRoomContext, PitRoomFn,
+    RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, BOSS_TIER,
     GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR, LAYER_PIECE,
+};
+use game_sim::mobpit::{
+    city,
+    ruin::Strike,
+    street::{Drive, Vehicle},
 };
 use game_sim::vesper::SWORD;
 use mobpit_crawler::{level_floor, KillReceipt, RecordKillInput};
@@ -147,6 +151,14 @@ pub struct PlayerView {
     #[correct(snap)]
     #[from(state.travel)]
     pub travel: u8,
+    /// Vehicle identity, heading, steering and signals.
+    #[correct(snap)]
+    #[from(state.drive)]
+    pub drive: u32,
+    /// Collision damage follows the vehicle across changes of driver.
+    #[correct(snap)]
+    #[from(state.dents)]
+    pub dents: u32,
     /// Display name.
     #[priority(0.2)]
     #[correct(replace)]
@@ -169,15 +181,9 @@ pub struct PlayerView {
     /// Waiting to respawn.
     #[correct(replace)]
     pub dead: bool,
-    /// Bow animation frames left (a ranged shot was loosed).
+    /// Low to high bytes hold the bow animation, melee combo and defence.
     #[correct(replace)]
-    pub shot: u8,
-    /// Melee strike 1–3 through recovery, or 0 outside the chain.
-    #[correct(replace)]
-    pub combo: u8,
-    /// Guard (1), parry window (2), blocked (3), parried (4), dodged (5), or 0.
-    #[correct(replace)]
-    pub defense: u8,
+    pub combat: u32,
     /// Confirmed Vesper appearance and the equipped slots. Owners can
     /// preview other choices locally, but peers only see committed changes.
     #[correct(replace)]
@@ -209,6 +215,18 @@ pub struct PlayerView {
     /// Keeping these together leaves room for all 32 change bits.
     #[correct(snap)]
     pub instruments: Vec<u8>,
+}
+
+impl PlayerView {
+    pub fn shot(&self) -> u8 {
+        self.combat as u8
+    }
+    pub fn combo(&self) -> u8 {
+        (self.combat >> 8) as u8
+    }
+    pub fn defense(&self) -> u8 {
+        (self.combat >> 16) as u8
+    }
 }
 
 /// A mob (dead mobs are not replicated).
@@ -301,6 +319,16 @@ pub struct PillarView {
     pub r: f32,
 }
 
+/// PlayerView already uses all 32 change bits. A separate row for each
+/// equipped player lets the usual delta stream elide holstered weapons.
+#[derive(Debug, Clone, PartialEq, Replicated)]
+#[replicated(kind = "hands", id = 9, global)]
+pub struct HandsView {
+    pub owner: u32,
+    /// Publish pose and ammunition together, even on a weapon swap.
+    pub weapon: Vec<u8>,
+}
+
 /// Room numbers for the HUD (global), projected from the zone itself.
 #[derive(Debug, Clone, PartialEq, Replicated)]
 #[replicated(kind = "pit", id = 4, global, of = MobPit)]
@@ -330,6 +358,19 @@ pub struct PitView {
     pub tick_max_ms: f32,
     /// Mobs killed in this room (kept across hibernation).
     pub kills: u32,
+    /// Where an arena's run stands, as an index into the generated
+    /// `RUN_PHASES`. Zero in a room that is not an arena.
+    pub run: u8,
+    /// The current wave, from 1.
+    pub wave: u8,
+    /// Wave mobs still standing.
+    pub left: u8,
+    /// Quarter seconds until the announced wave arrives or the breather ends.
+    pub wait: u8,
+    /// Victories in a row in this arena: each makes the waves bigger.
+    pub depth: u8,
+    /// The mob slots the announced wave will wake, as a mask.
+    pub spawns: u16,
     /// Active firebrand paths, empty when no embers are in flight.
     pub airborne: String,
     /// Persistent species, remaining sow windows and fresh seedlings.
@@ -339,6 +380,14 @@ pub struct PitView {
     /// What stands no longer of the room's old wall
     /// (`masonry::wire::pack_damage`).
     pub ruin: Vec<u8>,
+    /// Two bits of damage per addressable city member.
+    pub city_damage: Vec<u8>,
+    /// Compact curb inventory. An occupied vehicle rides in its player's row.
+    pub parking: Vec<u8>,
+    /// Changes to the crowd's timetable and short-lived street impacts.
+    pub street: Vec<u8>,
+    /// Sparse vehicle interactions by player entity. See seating::cabins.
+    pub cabins: Vec<u8>,
     /// Settled voxel runs beneath this room, empty on untouched ground.
     pub earth: Vec<u8>,
 }
@@ -399,12 +448,129 @@ pub struct Profile {
     pub source: String,
 }
 
+/// One surface or body a round met.
+#[derive(Debug, Clone, Copy, Default, PartialEq, GameRecord)]
+pub struct ArmsHit {
+    /// Which round of the volley.
+    pub round: u8,
+    /// 0 spent in the air · 1 solid · 2 water · 3 reflected here · 4 walker
+    /// · 5 player · 6 mob · 7 left the surface or body before it, which it
+    /// passed through (ARMS-REQ-016). A round goes on after a hit of kind 7 and
+    /// after a reflection; any other kind is where it ended.
+    pub kind: u8,
+    /// 0 torso · 1 head · 2 limb of a body without regions (a creature) ·
+    /// 3 left arm · 4 right arm · 5 left leg · 6 right leg
+    /// (`game_sim::mobpit::arms::regions::Part`).
+    pub zone: u8,
+    /// What the round struck (`game_sim::mobpit::arms::surface::Stuff`): 0 stone · 1 metal
+    /// · 2 wood · 3 earth · 4 water · 5 flesh. Always flesh on a body, water
+    /// for kind 2, stone for anything untagged; 0 in the air. Never above 5.
+    pub material: u8,
+    /// Points taken.
+    pub damage: u8,
+    /// The body went down.
+    pub down: bool,
+    /// Walker route id, player entity or mob entity.
+    pub target: u32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub nx: f32,
+    pub ny: f32,
+    pub nz: f32,
+}
 /// Mob Pit's events.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitEvent {
+    /// Scores and round clock are independent of a player's PvE health.
+    #[game_event(id = 20)]
+    Duel {
+        phase: u8,
+        round: u8,
+        mode: u8,
+        fighters: Vec<MatchFighter>,
+        names: Vec<String>,
+        score: Vec<u8>,
+        took: u8,
+        ms: u32,
+        limit: u8,
+    },
+    #[game_event(id = 21)]
+    MatchRefused { reason: u8, limit: u8 },
+    /// Synchronise moving range targets. One bit per fallen silhouette.
+    #[game_event(id = 22)]
+    RangeState { tick: u32, fallen: u8 },
+    #[game_event(id = 23)]
+    RangeHit {
+        by: u32,
+        shot: u16,
+        round: u8,
+        target: u8,
+        zone: u8,
+        damage: u8,
+        down: bool,
+        distance: u16,
+        time: u16,
+    },
+
+    /// A close strike in a match. Its health stays on the board.
+    #[game_event(id = 24)]
+    Bash {
+        by: u32,
+        x: f32,
+        y: f32,
+        z: f32,
+        hit: ArmsHit,
+    },
     /// Live impact only. Joining observers get the settled ground in PitView.
-    #[game_event(id = 14)]
+    #[game_event(id = 16)]
     Blast { x: f32, y: f32, z: f32 },
+    /// Start or end of a smoke cloud. Send its current age to late arrivals.
+    #[game_event(id = 19)]
+    Smoke {
+        by: u32,
+        cloud: u16,
+        what: u8,
+        x: f32,
+        y: f32,
+        z: f32,
+        age: u16,
+    },
+    /// A volley at launch (step zero) or its later contacts.
+    #[game_event(id = 17)]
+    Gunfire {
+        /// Launch room for a visiting round. Empty in its own room.
+        source: String,
+        by: u32,
+        shot: u16,
+        slot: u8,
+        parts: u8,
+        step: u8,
+        x: f32,
+        y: f32,
+        z: f32,
+        dx: f32,
+        dy: f32,
+        dz: f32,
+        hits: Vec<ArmsHit>,
+    },
+    /// Grenade state changes. Clients integrate between these with the shared gravity step.
+    #[game_event(id = 18)]
+    Thrown {
+        by: u32,
+        grenade: u16,
+        kind: u8,
+        what: u8,
+        step: u16,
+        x: f32,
+        y: f32,
+        z: f32,
+        vx: f32,
+        vy: f32,
+        vz: f32,
+        on: u32,
+        hits: Vec<ArmsHit>,
+    },
     /// Private inventory and edit acknowledgement, addressed to its owner.
     #[game_event(id = 13)]
     Wardrobe {
@@ -413,6 +579,35 @@ pub enum PitEvent {
         physique: u32,
         revision: u32,
         rank: u8,
+        status: String,
+        /// What may be worn: a mask over the shared item list, from rank
+        /// and from loot.
+        owned: u16,
+    },
+    /// A run in this arena ended, to each of its fighters.
+    #[game_event(id = 14)]
+    Run {
+        /// 1 victory · 2 wipe.
+        outcome: u8,
+        /// Waves cleared.
+        waves: u8,
+        /// Victories in a row before this run.
+        depth: u8,
+        /// This fighter's kills in the run.
+        kills: u16,
+        /// Damage this fighter dealt in the run.
+        damage: u32,
+        /// Items this fighter picked up in the run.
+        loot: u8,
+    },
+    /// An item this player walked over: `picked` at once, then `owned` (new),
+    /// `kept` (it had one) or `failed` when its Crawler answered.
+    #[game_event(id = 15)]
+    Loot {
+        /// Index into the shared item list.
+        item: u8,
+        /// 0 common · 1 uncommon · 2 rare · 3 epic.
+        rarity: u8,
         status: String,
     },
     /// An action on the landscape was acknowledged by the room.
@@ -634,6 +829,9 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
+    /// A firearm chord crossing a shared edge on behalf of its shooter.
+    #[game_event(id = 19)]
+    GunLeg(GunLeg),
     /// A contact face from the cardinal room identified by the envelope.
     #[game_event(id = 17)]
     FireContact(crate::seams::FireContact),
@@ -703,6 +901,8 @@ pub enum PitMessage {
         marks: u32,
         cloth: u32,
         armor: u32,
+        /// Items picked up, a mask over the shared item list.
+        loot: u16,
         pieces: WearBank,
     },
     /// The tiers above the room, read from their cells (off the tick).
@@ -837,6 +1037,7 @@ pub fn game_surface() -> GameSurface {
         .predict::<PitStep>()
         .pure::<PitRoomFn>()
         .pure::<FieldGuideFn>()
+        .pure::<city::CityDirectoryFn>()
         .pure::<StormChartFn>()
         .pure::<rooms::living::DryFuelFn>()
         .pure::<RoomsInReachFn>()
@@ -855,6 +1056,13 @@ pub fn game_surface() -> GameSurface {
         .constant("airfield_zone", &room_zone(flight::ROOM))
         .constant("content_packs", &content_packs())
         .constant("gate_room", &GATE_ROOM.to_string())
+        .constant(
+            "run_phases",
+            &game_sim::mobpit::encounter::PHASES
+                .map(String::from)
+                .to_vec(),
+        )
+        .constant("arena", &arena_rules())
 }
 
 /// Input bit: attack (bit 0 is the Arena's dash).
@@ -873,6 +1081,8 @@ const SWING_FRAMES: u8 = 6;
 pub const PLAYER_HP: i32 = 100;
 /// Inputs a player may bank (one per tick).
 const MAX_CREDITS: u32 = 4;
+/// Three seconds of input at 30 Hz, shared by the room and the predictor.
+pub(crate) const INPUT_CAPACITY: u8 = 90;
 /// Bound the work for one player after a stall or a slow doorway transfer.
 const MAX_INPUTS_PER_ADVANCE: u32 = 8;
 /// Interest radius (m): mobs and players farther away are not replicated
@@ -1037,6 +1247,8 @@ pub struct MobTier {
 /// Mob Pit rules the client draws with (generated `PIT_RULES`).
 #[derive(Debug, Clone, PartialEq, GameRecord)]
 pub struct PitRules {
+    /// Number of unacknowledged inputs that fit in a room.
+    pub input_capacity: u8,
     /// Every tier.
     pub tiers: Vec<MobTier>,
     /// `state` names by value.
@@ -1071,9 +1283,61 @@ fn floor_at(ground: &Colliders, x: f32, y: f32) -> f32 {
         .map_or(0.0, |g| g.height)
 }
 
+/// What a page needs to draw an arena (generated `ARENA`).
+#[derive(Debug, Clone, PartialEq, GameRecord)]
+pub struct ArenaRules {
+    /// Waves in a run.
+    pub waves: u8,
+    /// Where the rune lies, room-local.
+    pub rune_x: f32,
+    pub rune_y: f32,
+    /// Standing this near the rune starts a run or readies the next wave.
+    pub rune_radius: f32,
+    /// Walking this near a drop picks it up.
+    pub pickup_radius: f32,
+    /// The nearest arena to the entrance of the default world.
+    pub nearest: String,
+    /// What can lie on an arena's floor, in the order a drop, a pickup and
+    /// the wardrobe's `owned` mask name it.
+    pub items: Vec<ArenaItem>,
+}
+
+/// One thing a wave can drop: a choice of a wardrobe slot.
+#[derive(Debug, Clone, PartialEq, GameRecord)]
+pub struct ArenaItem {
+    /// The wardrobe slot's key.
+    pub slot: String,
+    /// The choice of that slot.
+    pub choice: u8,
+    /// 0 common · 1 uncommon · 2 rare · 3 epic.
+    pub rarity: u8,
+}
+
+/// The `ARENA` constant.
+pub fn arena_rules() -> ArenaRules {
+    use game_sim::mobpit::encounter as rules;
+    ArenaRules {
+        waves: rules::WAVES,
+        rune_x: rules::RUNE.0,
+        rune_y: rules::RUNE.1,
+        rune_radius: rules::RUNE_RADIUS,
+        pickup_radius: rules::PICKUP_RADIUS,
+        nearest: game_sim::mobpit::room_zone(rules::NEAREST),
+        items: (0u8..)
+            .zip(game_sim::vesper::ITEMS)
+            .map(|(item, (slot, choice))| ArenaItem {
+                slot: slot.key.into(),
+                choice: *choice as u8,
+                rarity: encounter::rarity(item),
+            })
+            .collect(),
+    }
+}
+
 /// The `PIT_RULES` constant.
 pub fn pit_rules() -> PitRules {
     PitRules {
+        input_capacity: INPUT_CAPACITY,
         tiers: TIERS
             .iter()
             .map(|&tier| {
@@ -1168,7 +1432,7 @@ impl Mob {
 /// The previous doorway record is still accepted from in-flight tickets.
 #[derive(GameRecord)]
 struct Doorway {
-    state: MoveState,
+    state: transfer::Motion,
     credits: InputCreditState,
 }
 
@@ -1265,6 +1529,21 @@ struct ConditionHandoff {
     condition: condition::Ticket,
 }
 
+/// Preserve existing tickets verbatim for undamaged vehicles and walkers.
+#[derive(GameRecord)]
+struct VehicleHandoff {
+    fight: MeleeHandoff,
+    dents: u32,
+    wardrobe: Option<wardrobe::Ticket>,
+    condition: condition::Ticket,
+}
+
+#[derive(GameRecord)]
+struct ArmedHandoff {
+    actor: seating::Handoff,
+    hands: arms::Hands,
+}
+
 /// Only the player can request quiet exploration. An accepted attack
 /// overrides it for five seconds, even across a room change.
 const ALERT_TICKS: u8 = 150;
@@ -1297,9 +1576,16 @@ struct Player {
     face: f32,
     swing_cd: u8,
     swing_anim: u8,
+    pull: Option<(u16, u64)>,
+    /// Residents riding with this driver. Kept out of predicted movement.
+    locals: u8,
     melee: melee::Melee,
     wardrobe: wardrobe::Wardrobe,
     pet: companion::Companion,
+    hands: arms::Hands,
+    // Local to this visit. A yard choice never follows a doorway.
+    match_kit: arms::Loadout,
+    stride: arms::Stride,
     condition: condition::Condition,
     dead_until: Option<u64>,
     level: u32,
@@ -1312,6 +1598,8 @@ struct Player {
     leaving: bool,
     /// Told it must reload at the entrance (it runs older content).
     told_stale: bool,
+    /// Passenger admission can precede the independent driver handoff.
+    waiting_for_driver: Option<u64>,
 }
 
 impl Player {
@@ -1368,6 +1656,13 @@ struct Snapshot {
     ruin: Option<ruin::SavedRuin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     earth: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    city_damage: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parking: Vec<u8>,
+    /// An arena's run and what lies on its floor.
+    #[serde(default)]
+    encounter: Option<encounter::Saved>,
 }
 
 /// A player's place in a room after its slot ended (closed the page, grace
@@ -1433,6 +1728,8 @@ pub struct MobPit {
     awake_reported: bool,
     /// Ranged shots of this tick, resolved after the players stepped.
     fires: Vec<Fire>,
+    ordnance: arms::Ordnance,
+    practice: arms::Practice,
     /// The content pack of the room's content version.
     pack: ContentPack,
     /// Seeded ground, obstacles and open sides for this activation.
@@ -1441,10 +1738,16 @@ pub struct MobPit {
     earth: Vec<u8>,
     /// The room's old wall, if it has one.
     ruin: Option<ruin::Ruin>,
+    buildings: Vec<city::Building>,
+    city_damage: city::Damage,
+    city_changed: bool,
+    street: traffic::Street,
     /// Players who just left through a side, for mobs to follow ([`cross`]).
     departed: Vec<cross::Departed>,
     /// Crossings started by this activation.
     transfers: TransferIds,
+    /// The run of an arena room and what it dropped ([`encounter`]).
+    encounter: encounter::Encounter,
 }
 
 /// Who killed a mob: a player in this room, or a shooter next door whose
@@ -1463,6 +1766,7 @@ enum Killer {
 /// A melee swing with the position at the exact consumed command.
 struct Swing {
     player: PlayerId,
+    timing: Option<ShotTiming>,
     strike: Strike,
     damage: i32,
 }
@@ -1478,7 +1782,15 @@ struct Fire {
     compensated: bool,
 }
 
-fn spawn_state(player: PlayerId, ground: &Colliders) -> MoveState {
+fn spawn_state(player: PlayerId, ground: &Colliders, room: (i32, i32)) -> MoveState {
+    if let Some([x, y, z]) = rooms::arms::yard::spawn(room) {
+        return MoveState {
+            x,
+            y,
+            z,
+            ..MoveState::default()
+        };
+    }
     let (x, y) = spawn_point(player);
     rooms::canonicalize(MoveState {
         x,
@@ -1736,19 +2048,44 @@ impl MobPit {
         // InputCredits accounts for dropped ticks. Cooldowns use the same
         // elapsed time so a shot or swing after a stall is still answered.
         let elapsed = u8::try_from(ctx.dropped_ticks().saturating_add(1)).unwrap_or(u8::MAX);
+        let mut passes = Vec::new();
+        let mut cabins = seating::Cabins::read(&self.players);
+        let mut traffic: Vec<_> = self
+            .players
+            .iter()
+            .filter_map(|(id, p)| Vehicle::of(p.state).map(|v| (*id, v)))
+            .collect();
         for (id, p) in &mut self.players {
             p.melee.advance(elapsed);
             p.swing_cd = p.swing_cd.saturating_sub(elapsed);
             p.fire_cd = p.fire_cd.saturating_sub(elapsed);
             p.shot_anim = p.shot_anim.saturating_sub(1);
             p.swing_anim = p.swing_anim.saturating_sub(1);
+            p.pull = p.pull.filter(|&(_, until)| {
+                ctx.tick() < until
+                    && !p.leaving
+                    && p.dead_until.is_none()
+                    && p.state.drive == 0
+                    && p.swing_anim == 0
+                    && p.state.vx.hypot(p.state.vy) < 1.
+            });
             if let Some(until) = p.dead_until {
+                // A vehicle survives its driver. Never drop the only copy on respawn.
+                if p.state.drive != 0 {
+                    self.movement
+                        .transfer_vehicle(p.state, MoveState::default(), &mut p.locals);
+                    ctx.set_colliders(self.movement.colliders());
+                    p.state.drive = 0;
+                    p.state.dents = 0;
+                    p.state.travel = 0;
+                }
                 // Dead: inputs are consumed but ignored.
                 let _ = ctx.take_inputs(*id, ConsumePolicy::Drain);
                 if tick >= until {
-                    p.state = spawn_state(*id, self.movement.ground());
+                    p.state = spawn_state(*id, self.movement.ground(), self.room.room);
                     p.hp = PLAYER_HP;
                     p.condition.revive(ctx.unix_ms());
+                    p.hands = arms::Hands::default();
                     p.dead_until = None;
                     p.approach.alert = 0;
                 }
@@ -1759,6 +2096,10 @@ impl MobPit {
             }
             p.approach.step();
             while let Some(input) = self.credits.take_next(ctx, *id) {
+                // The room may drain multiple funded 30 Hz frames after a
+                // stall. Advance weapon timers once for each of those frames,
+                // exactly as on the predicting client, never from client time.
+                p.hands.advance(1);
                 let client_tick = input.client_tick;
                 let input = input.input;
                 if let Some(part) = input.fitting() {
@@ -1771,7 +2112,22 @@ impl MobPit {
                 if let Some(order) = input.companion() {
                     p.pet.order(order);
                 }
+                if input.ready() {
+                    self.encounter.ask(*id);
+                }
                 let input = input.controls();
+                self.practice.request(*id, p, input);
+                // An invalid loadout must not buy a faster movement mode, a
+                // bow shot or a melee action before the trigger is checked.
+                if self.practice.competing(*id)
+                    && !input
+                        .firearm()
+                        .is_some_and(|cmd| p.match_kit.permits(cmd, input.fire()))
+                {
+                    continue;
+                }
+                let input = p.stride.judge(&p.state, input);
+                let held = self.practice.holding(*id);
                 p.wardrobe.movement(&mut p.state);
                 p.approach.exploring = input.buttons & PitInput::EXPLORE != 0;
                 // Same step as the Wasm predictor, with the room already prepared.
@@ -1779,7 +2135,93 @@ impl MobPit {
                     && p.state.travel & rooms::living::USING == 0;
                 p.state.ambient = self.landscape.ambient(p.state);
                 let before = p.state;
-                p.state = self.movement.step(p.state, input);
+                if !held {
+                    let mut collision = None;
+                    if before.drive == 0 && input.pull() {
+                        if action {
+                            cabins.request_pull(*id);
+                        }
+                        // Only the initial edge can request a pull. Holding this
+                        // chord must not board, attack or interact with a crop.
+                        p.state = self.movement.step(before, input);
+                        continue;
+                    }
+                    if let Some(seated) = (action && before.drive == 0)
+                        .then(|| cabins.board(before, self.movement.parking()))
+                        .flatten()
+                    {
+                        p.state = seated;
+                    } else if cabins.waiting(before, &self.street.alighting) {
+                        p.state.vx = 0.;
+                        p.state.vy = 0.;
+                        p.state.drive |= 1 << 29;
+                        p.state.buf = 0;
+                        p.state.cd = 0;
+                    } else if let Some((next, impact)) = (before.drive != 0)
+                        .then(|| self.movement.road_step(before, input))
+                        .flatten()
+                    {
+                        p.state = next;
+                        collision = impact;
+                    } else {
+                        p.state = self.movement.step(before, input);
+                    }
+                    if before.drive != 0 || p.state.drive != 0 {
+                        // Other driven vehicles are authoritative, just as other
+                        // players are. Test the same footprints as parked traffic.
+                        if let Some(v) = Vehicle::of(p.state) {
+                            let from = Vehicle::of(before);
+                            if let Some(&(other, hull)) = traffic
+                                .iter()
+                                .find(|(other, hull)| other != id && v.blocked_by(from, *hull))
+                            {
+                                if let Some(body) = from {
+                                    let crash = traffic::bump(body, hull, p.state);
+                                    passes
+                                        .push(traffic::Pass::collision(*id, other, before, crash));
+                                }
+                                p.state = rooms::canonicalize(MoveState {
+                                    vx: -before.vx * 0.12,
+                                    vy: -before.vy * 0.12,
+                                    buf: 0,
+                                    cd: 0,
+                                    ..before
+                                });
+                            } else if from.is_some() {
+                                passes.push(traffic::Pass::moving(*id, before, p.state, collision));
+                            }
+                        }
+                        if self
+                            .movement
+                            .transfer_vehicle(before, p.state, &mut p.locals)
+                        {
+                            ctx.set_colliders(self.movement.colliders());
+                        }
+                        cabins.update(*id, p.state, p.locals);
+                        traffic.retain(|(who, _)| who != id);
+                        if let Some(v) = Vehicle::of(p.state) {
+                            traffic.push((*id, v));
+                        }
+                        p.face = Drive(if p.state.drive != 0 {
+                            p.state.drive
+                        } else {
+                            before.drive
+                        })
+                        .yaw();
+                        p.melee = melee::Melee::default();
+                        p.hands.stow();
+                        p.shot_anim = 0;
+                        p.swing_anim = 0;
+                        // Stop consuming commands on the departing side. A
+                        // quick driver can clear the overlap in a few inputs.
+                        if self.movement.onward(p.state).is_some() {
+                            break;
+                        }
+                        // Pedals, brakes and steering cannot also fire a weapon,
+                        // plant a crop, roll or interact with the landscape.
+                        continue;
+                    }
+                }
                 if before.dash == 0
                     && p.state.dash > 0
                     && before.air == 0
@@ -1826,7 +2268,10 @@ impl MobPit {
                         ruin.shove(ctx.colliders(), at, sy.atan2(sx));
                     }
                 }
-                if input.fire() && p.fire_cd == 0 {
+                self.ordnance
+                    .command(ctx, (*id, p), input, client_tick, &self.practice);
+                // A rejected firearm input must never become a free bow shot.
+                if !held && input.firearm().is_none() && input.fire() && p.fire_cd == 0 {
                     p.fire_cd = FIRE_COOLDOWN;
                     p.approach.provoke();
                     p.shot_anim = SHOT_FRAMES;
@@ -1858,8 +2303,16 @@ impl MobPit {
                         });
                     }
                 }
-                if input.attack() && p.swing_cd == 0 {
-                    p.swing_cd = SWING_COOLDOWN;
+                if !held && input.attack() && p.swing_cd == 0 {
+                    let timing = input.firearm().map(|cmd| ShotTiming {
+                        client_tick,
+                        interp_delay: Duration::from_millis(u64::from(cmd.delay_ms)),
+                    });
+                    p.swing_cd = if timing.is_some() {
+                        (rooms::arms::moves::STRIKE_REST_MS * 30).div_ceil(1000) as u8
+                    } else {
+                        SWING_COOLDOWN
+                    };
                     p.approach.provoke();
                     p.swing_anim = SWING_FRAMES;
                     let kit = p.wardrobe.kit();
@@ -1872,6 +2325,7 @@ impl MobPit {
                         sword: kit.has(SWORD),
                     };
                     swings.push(Swing {
+                        timing,
                         player: *id,
                         strike,
                         damage,
@@ -1934,6 +2388,9 @@ impl MobPit {
                 m.target = None;
             }
         }
+        self.step_riders(ctx);
+        self.resolve_traffic(ctx, passes);
+        cabins.finish(self, ctx);
         self.fires = fires;
         (swings, charges)
     }
@@ -1959,7 +2416,7 @@ impl MobPit {
             // neighbour's frame (a jump carries on).
             let carried = PlayerHandoff {
                 doorway: Doorway {
-                    state,
+                    state: state.into(),
                     credits: self.credits.snapshot(player),
                 },
                 combat: PlayerCombat::carried(p),
@@ -1977,8 +2434,14 @@ impl MobPit {
             }
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
-                if p.pet.bond != companion::Bond::default() {
-                    let actor = companion::Actor {
+                let armed = p.hands != arms::Hands::default();
+                let with_companion = p.pet.bond != companion::Bond::default();
+                if armed
+                    || with_companion
+                    || p.locals != 0
+                    || (state.drive != 0 && state.dents != 0)
+                {
+                    let actor = VehicleHandoff {
                         fight: MeleeHandoff {
                             seam: SeamHandoff {
                                 player: carried,
@@ -1988,17 +2451,43 @@ impl MobPit {
                         },
                         wardrobe: p.wardrobe.ticket(),
                         condition: p.condition.ticket(),
-                        reserved: 0,
+                        dents: state.dents,
                     };
-                    ctx.handoff(
-                        player,
-                        &target,
-                        &companion::Handoff {
+                    if armed || with_companion || p.locals != 0 {
+                        let riding = companion::Handoff {
                             actor,
                             bond: p.pet.bond,
-                        },
-                    )
-                    .is_ok()
+                        };
+                        if armed {
+                            let actor = seating::Handoff {
+                                riding,
+                                locals: p.locals,
+                            };
+                            ctx.handoff(
+                                player,
+                                &target,
+                                &ArmedHandoff {
+                                    actor,
+                                    hands: p.hands,
+                                },
+                            )
+                            .is_ok()
+                        } else if p.locals != 0 {
+                            ctx.handoff(
+                                player,
+                                &target,
+                                &seating::Handoff {
+                                    riding,
+                                    locals: p.locals,
+                                },
+                            )
+                            .is_ok()
+                        } else {
+                            ctx.handoff(player, &target, &riding).is_ok()
+                        }
+                    } else {
+                        ctx.handoff(player, &target, &actor).is_ok()
+                    }
                 } else if let Some(wardrobe) = p.wardrobe.ticket() {
                     ctx.handoff(
                         player,
@@ -2074,14 +2563,33 @@ impl MobPit {
     fn resolve_swings(&mut self, ctx: &mut Ctx<'_, Self>, swings: Vec<Swing>) {
         for Swing {
             player,
+            timing,
             strike,
             damage,
         } in swings
         {
             let ([x, y, z], (fy, fx)) = (strike.at, strike.face.sin_cos());
-            if let Some(ruin) = &mut self.ruin {
-                let force = damage as f32 / ATTACK_DAMAGE as f32;
-                ruin.swing(Killer::Here(player), ctx.colliders(), strike, force);
+            if let Some(timing) = timing {
+                self.practice
+                    .bash(ctx, &self.players, player, timing, strike);
+                if self.bash_mob(ctx, player, strike) {
+                    continue;
+                }
+            }
+            if !self.buildings.is_empty() || self.ruin.is_some() {
+                if let Some(landing) = rooms::ruin::lands(ctx.colliders(), strike) {
+                    let force = damage as f32 / ATTACK_DAMAGE as f32;
+                    if !self.hit_street(ctx, landing.hit.point, if force >= 1.5 { 2 } else { 1 }) {
+                        if let Some(ruin) = &mut self.ruin {
+                            ruin.blow(Killer::Here(player), landing, force);
+                        }
+                    }
+                }
+            }
+            // A firearm strikes a single exposed body. Only the melee
+            // kit sweeps every mob across the arc of a sword cut.
+            if timing.is_some() {
+                continue;
             }
             for i in 0..self.mobs.len() {
                 let m = &mut self.mobs[i];
@@ -2111,6 +2619,7 @@ impl MobPit {
     /// dies and the kill is a fact).
     fn hurt_mob(&mut self, ctx: &mut Ctx<'_, Self>, killer: Killer, i: usize, damage: i32) {
         let m = &mut self.mobs[i];
+        let dealt = damage.min(m.hp);
         m.hp -= damage;
         if let Killer::Here(player) = killer {
             if matches!(m.state, MobState::Idle | MobState::Return) {
@@ -2129,8 +2638,11 @@ impl MobPit {
                 };
             m.target = None;
             m.follow = None;
+            self.encounter.struck(&killer, &self.mobs[i], dealt);
             self.emit_kill(ctx, killer, i);
             self.visitor_fell(ctx, i);
+        } else {
+            self.encounter.struck(&killer, &self.mobs[i], dealt);
         }
     }
 
@@ -2176,7 +2688,7 @@ impl MobPit {
                             .is_some_and(|m| m.state != MobState::Dead)
                     })
                 });
-                trace.stop_at(ctx.colliders(), LAYER_BARRIER | LAYER_PIECE);
+                trace.stop_at(ctx.colliders(), LAYER_BARRIER | rooms::STREET_SOLIDS);
                 let path = trace
                     .hits
                     .iter()
@@ -2210,11 +2722,13 @@ impl MobPit {
         {
             let target = path.first().map_or(at, |p| [p.x, p.y, p.z]);
             self.landscape.laser(fire.origin, target, &self.movement);
-            if let Some(ruin) = self.ruin.as_mut().filter(|_| mob.is_none()) {
-                // It ends where it meets a stone, straight or by a bounce.
-                let last = path.len().checked_sub(2).map(|i| &path[i]);
-                let from = last.map_or(fire.origin, |p| [p.x, p.y, p.z]);
-                ruin.shot(Killer::Here(fire.player), from, at);
+            if mob.is_none() && !self.hit_street(ctx, at, 2) {
+                if let Some(ruin) = self.ruin.as_mut() {
+                    // It ends where it meets a stone, straight or by a bounce.
+                    let last = path.len().checked_sub(2).map(|i| &path[i]);
+                    let from = last.map_or(fire.origin, |p| [p.x, p.y, p.z]);
+                    ruin.shot(Killer::Here(fire.player), from, at);
+                }
             }
             if let Some(id) = mob {
                 self.hurt_mob(
@@ -2293,6 +2807,8 @@ impl MobPit {
         let invasion = self.event() == "invasion";
         let pace = if self.event() == "frenzy" { 1.4 } else { 1.0 } * self.pack.mob_pace;
         let aggro = if invasion { AGGRO * 2.0 } else { AGGRO };
+        // A wave comes for the players wherever they stand in its arena.
+        let hunting = self.encounter.hunting();
         // Mobs whose target just left through a side follow it; visitors
         // find the player they came after (it crosses at the same time).
         self.pick_follows(tick, &living);
@@ -2308,12 +2824,31 @@ impl MobPit {
                 pack_hp(tier, difficulty, &self.pack),
                 damage(tier, difficulty),
             );
+            let m = &self.mobs[i];
+            let eye = [m.x, m.y, m.support.z + mob_height(m.tier) * 0.8];
+            let visible = |id: &PlayerId| {
+                self.players.get(id).is_some_and(|p| {
+                    !self.ordnance.obscured(
+                        tick,
+                        eye,
+                        [p.state.x, p.state.y, p.state.z + EYE_HEIGHT],
+                    )
+                })
+            };
             let target_pos = |t: Option<PlayerId>| {
+                // A chase can outlive the target's handoff. Only test
+                // smoke against bodies still active in this room.
                 t.and_then(|t| living.iter().find(|(id, _, _)| *id == t))
+                    .filter(|(id, _, _)| visible(id))
                     .map(|(_, x, y)| (*x, *y))
             };
             let m = &mut self.mobs[i];
             let from = [m.x, m.y];
+            let (aggro, leash) = if hunting && !m.guest {
+                (f32::INFINITY, f32::INFINITY)
+            } else {
+                (aggro, LEASH)
+            };
             let stride = speed * pace * m.support.pace * dt;
             m.difficulty = difficulty;
             m.hp_pct = self.pack.mob_hp_pct;
@@ -2325,7 +2860,7 @@ impl MobPit {
                     let due = tick >= m.respawn_at
                         || (invasion
                             && m.tier != BOSS_TIER
-                            && tick + RESPAWN_TICKS >= m.respawn_at + 30);
+                            && tick + RESPAWN_TICKS >= m.respawn_at.saturating_add(30));
                     if due && !(m.tier == BOSS_TIER && boss_down) {
                         m.generation += 1;
                         m.hp = max_hp;
@@ -2338,6 +2873,7 @@ impl MobPit {
                 MobState::Idle => {
                     let nearest = living
                         .iter()
+                        .filter(|(id, _, _)| visible(id))
                         .map(|(id, x, y)| (*id, dist((m.x, m.y), (*x, *y))))
                         .filter(|(_, d)| *d < aggro)
                         .min_by(|a, b| a.1.total_cmp(&b.1));
@@ -2355,7 +2891,7 @@ impl MobPit {
                     }
                 }
                 MobState::Chase => match target_pos(m.target) {
-                    Some((tx, ty)) if dist(m.home, (m.x, m.y)) < LEASH => {
+                    Some((tx, ty)) if dist(m.home, (m.x, m.y)) < leash => {
                         let reach = radius + PLAYER_RADIUS + 0.6;
                         if dist((m.x, m.y), (tx, ty)) <= reach {
                             m.state = MobState::Windup;
@@ -2494,8 +3030,8 @@ impl MobPit {
         p.hp -= damage;
         if p.hp <= 0 {
             p.hp = 0;
-            p.state.vx = 0.0;
-            p.state.vy = 0.0;
+            p.state.vx = 0.;
+            p.state.vy = 0.;
             p.dead_until = Some(self.tick + PLAYER_RESPAWN_TICKS);
             p.melee = melee::Melee::default();
             for m in &mut self.mobs {
@@ -2556,6 +3092,9 @@ impl MobPit {
                 principal,
                 wardrobe: wardrobe::Wardrobe::new(&name),
                 pet: Default::default(),
+                hands: arms::Hands::default(),
+                match_kit: arms::Loadout::default(),
+                stride: arms::Stride::default(),
                 condition: condition::Condition::default(),
                 name,
                 state,
@@ -2564,6 +3103,8 @@ impl MobPit {
                 face: combat.face,
                 swing_cd: combat.swing_cd,
                 swing_anim: combat.swing_anim,
+                pull: None,
+                locals: 0,
                 melee: melee::Melee::default(),
                 dead_until: None,
                 level: combat.level,
@@ -2573,16 +3114,20 @@ impl MobPit {
                 approach: Approach::default(),
                 leaving: false,
                 told_stale: false,
+                waiting_for_driver: None,
             },
         );
         self.greet(ctx, player);
     }
 
     /// Tell the player which entity it controls and where it is.
-    fn greet(&self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
+    fn greet(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
+        self.greet_duel();
         let Some(p) = self.players.get(&player) else {
             return;
         };
+        self.ordnance.greet(ctx, player);
+        self.practice.greet(ctx, player);
         let (entity, state) = (p.id, p.state);
         ctx.set_view(player, View::new(state.x, state.y, self.interest_radius()));
         ctx.send(
@@ -2605,16 +3150,22 @@ impl MobPit {
     }
 }
 
-mod airfield;
+mod arms;
 mod blast;
 mod companion;
+pub use arms::duel::MatchFighter;
+pub use arms::GunLeg;
+mod airfield;
 mod condition;
 mod cross;
+mod encounter;
 mod landscape;
 mod melee;
 #[cfg(test)]
 mod mob_support_tests;
 mod ruin;
+mod seating;
+mod traffic;
 mod transfer;
 mod wardrobe;
 
@@ -2632,6 +3183,9 @@ impl Zone for MobPit {
             PitView,
             FirePatchView,
             LooseView,
+            encounter::LootView,
+            seating::RiderView,
+            HandsView,
             airfield::AircraftView
         ]
     }
@@ -2641,6 +3195,7 @@ impl Zone for MobPit {
             .each(|z: &Self| &z.players)
             .each(|z: &Self| &z.mobs)
             .each(|z: &Self| &z.pillars)
+            .each(|z: &Self| &z.encounter.drops)
             .one(|z: &Self| z)
     }
 
@@ -2660,6 +3215,20 @@ impl Zone for MobPit {
                 },
             );
         }
+        for p in self.players.values() {
+            if p.dead_until.is_none() && p.state.drive == 0 && p.hands.visible() != 0 {
+                out.add(
+                    0x20000 + p.id.0,
+                    &HandsView {
+                        owner: p.id.0,
+                        weapon: p.hands.weapon(),
+                    },
+                );
+            }
+        }
+        for rider in &self.street.alighting {
+            rider.replicate(out);
+        }
         for (id, stone) in self.ruin.iter().flat_map(ruin::Ruin::views) {
             out.add(id, &stone);
         }
@@ -2671,12 +3240,12 @@ impl Zone for MobPit {
             x: room.room.0,
             y: room.room.1,
         };
-        let layout = pit_room(&context);
-        let pillars = Pillar::of(&layout.obstacles);
         let movement = RoomMovement::new(context);
-        let landscape = landscape::Landscape::new(context, &layout, &movement, ctx.unix_ms());
+        let layout = movement.layout();
+        let pillars = Pillar::of(&layout.obstacles);
+        let landscape = landscape::Landscape::new(context, layout, &movement, ctx.unix_ms());
         ctx.set_colliders(movement.colliders());
-        let mobs = layout
+        let mut mobs: Vec<Mob> = layout
             .mobs
             .iter()
             .enumerate()
@@ -2709,10 +3278,16 @@ impl Zone for MobPit {
                 mob
             })
             .collect();
+        let encounter = encounter::Encounter::new(room.seed, room.room, &layout.holes, &mut mobs);
         Self {
+            encounter,
             room,
             fleet: (room.room == flight::ROOM).then(airfield::Fleet::default),
             ruin: movement.ruin().map(ruin::Ruin::new),
+            buildings: city::buildings(context.seed, (context.x, context.y)),
+            city_damage: city::Damage::default(),
+            city_changed: false,
+            street: traffic::Street::new(&context, !layout.city.is_empty()),
             landscape,
             players: BTreeMap::new(),
             credits: InputCredits::new(MAX_CREDITS).with_handoff(MAX_INPUTS_PER_ADVANCE),
@@ -2747,6 +3322,8 @@ impl Zone for MobPit {
             },
             awake_reported: false,
             fires: Vec::new(),
+            ordnance: Default::default(),
+            practice: arms::Practice::for_room(room.room),
             pack: content_pack(ctx.content_version()),
         }
     }
@@ -2768,7 +3345,11 @@ impl Zone for MobPit {
                     std::f32::consts::FRAC_PI_2,
                 )
             } else {
-                (spawn_state(player, self.movement.ground()), PLAYER_HP, 0.0)
+                (
+                    spawn_state(player, self.movement.ground(), self.room.room),
+                    PLAYER_HP,
+                    0.0,
+                )
             }
         });
         self.admit(ctx, player, state, PlayerCombat::fresh(hp, face));
@@ -2790,6 +3371,7 @@ impl Zone for MobPit {
                     p.name = name;
                 }
                 p.swing_anim = 0;
+                p.hands.new_session();
                 self.greet(ctx, player);
             }
             _ => {
@@ -2809,8 +3391,14 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let ((state, credits, combat, approach, fractures, melee), ticket, condition, bond) =
-            transfer::unpack(&carried);
+        let (
+            (state, credits, combat, approach, fractures, melee),
+            ticket,
+            condition,
+            bond,
+            locals,
+            hands,
+        ) = transfer::unpack(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
         if let Some(budget) = credits {
@@ -2830,11 +3418,15 @@ impl Zone for MobPit {
             })
             .map(|s| {
                 rooms::canonicalize(MoveState {
-                    buf: s.buf.min(rooms::JUMP_BUFFER),
+                    buf: if s.drive == 0 {
+                        s.buf.min(rooms::JUMP_BUFFER)
+                    } else {
+                        s.buf
+                    },
                     ..s
                 })
             })
-            .unwrap_or_else(|| spawn_state(player, self.movement.ground()));
+            .unwrap_or_else(|| spawn_state(player, self.movement.ground(), self.room.room));
         // Admission can trail departure by several water updates. Keep
         // the signed motion and travel mode but start prediction with
         // this room's live stage, current and support under the hull.
@@ -2861,7 +3453,12 @@ impl Zone for MobPit {
             if self.fleet.is_none() {
                 p.pet.bond = bond;
             }
+            if let Some(v) = Vehicle::of(at) {
+                p.locals =
+                    locals & v.drive.kind().unwrap().seats() & !rooms::street::Seat::DRIVER.mask();
+            }
             p.melee = melee;
+            p.hands = hands;
             if let Some(ticket) = ticket {
                 p.wardrobe.arrive(ctx, player, ticket);
             }
@@ -2872,11 +3469,29 @@ impl Zone for MobPit {
         }
     }
 
-    fn on_leave(&mut self, _ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
+    fn on_leave(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
         self.credits.remove(player);
-        let left = self.players.remove(&player);
+        if let Some(g) = self.practice.duel.as_deref_mut() {
+            g.leave(player);
+        }
+        let mut left = self.players.remove(&player);
         if let (Some(fleet), Some(p)) = (&mut self.fleet, &left) {
             fleet.release(p);
+        }
+        if reason != LeaveReason::Handoff {
+            if let Some(p) = left.as_mut().filter(|p| p.state.drive != 0 && !p.leaving) {
+                let walk = self
+                    .movement
+                    .leave_vehicle(p.state)
+                    .unwrap_or_else(|| spawn_state(player, self.movement.ground(), self.room.room));
+                self.movement.transfer_vehicle(p.state, walk, &mut p.locals);
+                ctx.set_colliders(self.movement.colliders());
+                p.state = walk;
+            }
+        }
+        // The last one out ends a run, unless it is only reconnecting.
+        if self.players.is_empty() && reason != LeaveReason::Rejoined {
+            self.encounter.abandon(&mut self.mobs);
         }
         // Its place is kept unless it moved on (a doorway) or is rejoining.
         if !matches!(reason, LeaveReason::Handoff | LeaveReason::Rejoined) {
@@ -2958,9 +3573,13 @@ impl Zone for MobPit {
         for charge in charges {
             self.detonate(ctx, charge);
         }
+        self.step_duel(ctx, ctx.unix_ms());
+        self.step_ordnance(ctx);
+        self.practice.record(ctx, &self.players);
         self.resolve_swings(ctx, swings);
         self.step_companions(ctx);
         self.advance_ruin(ctx);
+        self.step_encounter(ctx);
         self.step_mobs(ctx);
         for (id, p) in &mut self.players {
             if !p.leaving {
@@ -2974,6 +3593,11 @@ impl Zone for MobPit {
     }
 
     fn on_zone_message(&mut self, ctx: &mut Ctx<'_, Self>, from: &ZoneSender, message: PitMessage) {
+        if rooms::arms::yard::practice(self.room.room)
+            || parse_room(&from.zone).is_some_and(rooms::arms::yard::practice)
+        {
+            return;
+        }
         match message {
             PitMessage::SeamView { .. } => {}
             PitMessage::FireContact(packet) => self.landscape.receive_contact(ctx, from, packet),
@@ -3057,6 +3681,7 @@ impl Zone for MobPit {
                 marks,
                 cloth,
                 armor,
+                loot,
                 pieces,
             } => {
                 let Some(id) = self.player_by_principal(&principal) else {
@@ -3095,6 +3720,7 @@ impl Zone for MobPit {
                             physique,
                             kills,
                             revision,
+                            loot,
                         },
                     );
                     p.wardrobe.movement(&mut p.state);
@@ -3150,6 +3776,7 @@ impl Zone for MobPit {
             | PitMessage::Ember { .. }
             | PitMessage::FireContact(_)
             | PitMessage::FireDouse { .. }
+            | PitMessage::GunLeg(_)
             | PitMessage::LaserLeg { .. }
             | PitMessage::MobArrive { .. }
             | PitMessage::MobBeat { .. }
@@ -3170,6 +3797,10 @@ impl Zone for MobPit {
         }
         if settlement.is::<mobpit_crawler::SaveCharacterInput>() {
             self.settle_character(ctx, settlement);
+            return;
+        }
+        if settlement.is::<mobpit_crawler::LootItemInput>() {
+            self.settle_loot(ctx, settlement);
             return;
         }
         // The host's own lifecycle facts (presence) are not kills.
@@ -3301,6 +3932,18 @@ impl Zone for MobPit {
             landscape: self.landscape.snapshot(),
             earth: self.earth.clone(),
             ruin: self.ruin.as_ref().map(ruin::Ruin::save),
+            city_damage: self.city_damage.bytes().to_vec(),
+            parking: {
+                let mut parked = self.movement.parking().clone();
+                for p in self.players.values().filter(|p| !p.leaving) {
+                    parked.put(p.state, p.locals);
+                }
+                if self.buildings.is_empty() && parked.0.is_empty() {
+                    Vec::new()
+                } else {
+                    parked.pack()
+                }
+            },
             kills: self.kills,
             mobs: self
                 .mobs
@@ -3325,7 +3968,15 @@ impl Zone for MobPit {
                 // Connected players too, newest: a crash after this
                 // snapshot brings them back here.
                 let mut parked = self.parked.clone();
-                for p in self.players.values().filter_map(Self::parked_of) {
+                for p in self.players.values().filter_map(|player| {
+                    let mut pos = Self::parked_of(player)?;
+                    if player.state.drive != 0 {
+                        let walk = self.movement.leave_vehicle(player.state)?;
+                        pos.x = walk.x;
+                        pos.y = walk.y;
+                    }
+                    Some(pos)
+                }) {
                     parked.retain(|q| q.principal != p.principal);
                     parked.push(p);
                 }
@@ -3333,6 +3984,7 @@ impl Zone for MobPit {
                 parked.drain(..excess);
                 parked
             },
+            encounter: self.encounter.snapshot(),
         };
         serde_json::to_vec(&snapshot).ok()
     }
@@ -3350,6 +4002,9 @@ impl Zone for MobPit {
             self.earth = snapshot.earth;
             self.refresh_ground(ctx);
         }
+        self.city_damage = city::Damage::read(&snapshot.city_damage);
+        self.movement.restore_parking(&snapshot.parking);
+        self.city_changed = !self.buildings.is_empty() || !snapshot.parking.is_empty();
         if let (Some(ruin), Some(saved)) = (&mut self.ruin, snapshot.ruin) {
             ruin.restore(saved);
         }
@@ -3377,7 +4032,7 @@ impl Zone for MobPit {
             } else if saved.dead {
                 m.state = MobState::Dead;
                 m.hp = 0;
-                m.respawn_at = tick + saved.respawn_in;
+                m.respawn_at = tick.saturating_add(saved.respawn_in);
             } else {
                 // Back home-side where it stood, calm again.
                 m.x = saved.x;
@@ -3387,6 +4042,9 @@ impl Zone for MobPit {
                     .clamp(1, pack_hp(m.tier, mobpit_tiers::MAX_TIER, &self.pack));
                 m.state = MobState::Return;
             }
+        }
+        if let Some(saved) = snapshot.encounter {
+            self.encounter.restore(saved, &mut self.mobs);
         }
         self.refresh_mob_supports();
     }
@@ -3418,9 +4076,12 @@ impl Project<PlayerView> for Player {
                 swing: self.swing_anim,
                 level: self.level.min(u32::from(u16::MAX)) as u16,
                 dead: self.dead_until.is_some(),
-                shot: self.shot_anim,
-                combo: self.melee.combo,
-                defense: self.melee.defense(),
+                combat: u32::from_le_bytes([
+                    self.shot_anim,
+                    self.melee.combo,
+                    self.melee.defense(),
+                    0,
+                ]),
                 look: self.wardrobe.current.look,
                 gear: self.wardrobe.current.gear,
                 physique: self.wardrobe.current.physique,
@@ -3475,6 +4136,7 @@ impl Entity for MobPit {
 impl Project<PitView> for MobPit {
     fn view(&self) -> Option<PitView> {
         let clamp16 = |n: usize| n.min(65_535) as u16;
+        let [run, wave, left, wait, depth, spawns] = self.encounter.view(&self.mobs);
         Some(PitView::project(
             self,
             PitViewRest {
@@ -3487,6 +4149,10 @@ impl Project<PitView> for MobPit {
                 cracks_hi: (self.landscape.cracks >> 32) as u32,
                 woodland: self.landscape.woods.visible.clone(),
                 fireline: self.landscape.woods.fireline().to_owned(),
+                city_damage: self.city_damage.bytes().to_vec(),
+                parking: self.movement.parking_bytes(),
+                street: self.street.packet(),
+                cabins: seating::cabins(&self.players),
                 ruin: self
                     .ruin
                     .as_ref()
@@ -3499,6 +4165,12 @@ impl Project<PitView> for MobPit {
                 tick_ms: self.tick_ms,
                 tick_max_ms: self.tick_max_ms,
                 kills: self.kills,
+                run: run as u8,
+                wave: wave as u8,
+                left: left as u8,
+                wait: wait as u8,
+                depth: depth as u8,
+                spawns,
             },
         ))
     }
@@ -3529,6 +4201,7 @@ impl MobPit {
     /// Stones and beams fall, on whoever stands there.
     fn advance_ruin(&mut self, ctx: &mut Ctx<'_, Self>) {
         let Some(ruin) = &mut self.ruin else {
+            self.settle_ruin(ctx);
             return;
         };
         let players = self.players.iter();
@@ -3569,10 +4242,27 @@ impl MobPit {
         self.settle_ruin(ctx);
     }
 
-    /// Let everything in the room collide with the stones as they are now.
+    fn hit_city(&mut self, at: [f32; 3], force: u8) -> bool {
+        let hit = self.city_damage.strike(&self.buildings, at, force);
+        self.city_changed |= hit;
+        hit
+    }
+
+    /// Publish the two systems together. A falling stone must never reset
+    /// a breach across the street, nor a broken window rebuild a cottage.
     fn settle_ruin(&mut self, ctx: &mut Ctx<'_, Self>) {
-        if let Some(news) = self.ruin.as_mut().and_then(ruin::Ruin::news) {
-            self.movement.tell(&news);
+        let changed = std::mem::take(&mut self.city_changed);
+        let news = self.ruin.as_mut().and_then(ruin::Ruin::news);
+        if changed || news.is_some() {
+            let mut report = news.unwrap_or_else(|| {
+                self.ruin
+                    .as_ref()
+                    .map(ruin::Ruin::report)
+                    .unwrap_or_default()
+            });
+            report.city = self.city_damage.bytes().to_vec();
+            report.parking = self.movement.parking_bytes();
+            self.movement.tell(&report);
             ctx.set_colliders(self.movement.colliders());
         }
     }

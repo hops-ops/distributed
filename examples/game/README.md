@@ -78,7 +78,7 @@ pinned at `e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e`. It is its own crate,
 `examples/game/renderer` (Rust 1.100, excluded from this repo's workspace
 and built separately for the browser). The [Babylon adapter](../../distributed_game_babylon/)
 and the [Three adapter](../../distributed_game_three/) provide the rendering
-code. Both pages use the same room client, HUD and weather palette.
+code. Both pages use the same room client and weather palette. The [firearms workbench](#first-person-firearms) uses WebGPU.
 
 **Flying at Kestrel Sound** requires WebGPU. Build the renderer with
 `(cd examples/game/renderer && ./build.sh)`, then run
@@ -107,6 +107,17 @@ opens the seed collection. Choose **Field guide** in the atlas for
 [interactive routes](http://localhost:5173/guide/) or see the
 [world guide](renderer/README.md#habitats) for controls and verification.
 
+In [Coppercross](renderer/README.md#walking-coppercross), the world keeps
+running while you explore furnished shops and climb the guild hall's six
+upper floors. The minimap switches to a floor plan as you enter. The
+buildings share their damage across players and room restores. Outside,
+residents walk to the crossings in Vesper street clothes. Open **M** and
+point at a parked ride. Press **F** beside a door to drive or join a
+stopped car, then press **F** again at a stop to step out. **Shift + F**
+pulls an occupant out. Vehicles can cross the sidewalk and continue
+into the countryside. The [driving guide](renderer/README.md#driving-and-skating) covers all seven
+rides and where to find them.
+
 ```sh
 examples/game/renderer/build.sh          # wasm-pack → client/public/mobpit-renderer/
 examples/game/run.sh mobpit
@@ -126,6 +137,93 @@ artifact. For a production build with both WebGPU entries, also run
 `examples/game/three_scene/build.sh`, then `WEBGPU=1 npx vite build` from
 the client directory. Use `npm run test:webgpu-parity` there to compare
 the renderers and check the second scene.
+
+### Sharing Coppercross
+
+The original city code and procedural assets in this example use the
+[MIT license](renderer/LICENSE). Start with the [building and street
+plan](server/sim/src/mobpit/city.rs) and [vehicle simulation](server/sim/src/mobpit/street.rs).
+They share the same seed, geometry and damage state with the browser.
+The [room interactions](server/rooms/src/zone/traffic.rs), [architecture](renderer/src/architecture/city.rs),
+[vehicle meshes](renderer/src/traffic.rs), [WebGPU effects](renderer/src/render/traffic.rs),
+[road sound synthesis](renderer/audio/src/road.rs) and Coppercross browser tests are
+part of that work. No purchased city models or vehicle recordings are required.
+
+Keep the [renderer and material credits](renderer/README.md#pin-and-setup),
+[world shader notices](../../distributed_game_world/THIRD_PARTY_NOTICES.md)
+and [Vesper motion attribution](renderer/vesper/THIRD_PARTY_LICENSES.md) with the demo.
+The city license covers the new city work only. The existing
+[JavaScript SDK](../../js/README.md) is still marked UNLICENSED.
+
+### First-person firearms
+
+Build the [renderer](renderer/README.md#pin-and-setup) and start Mob Pit as
+above. Choose **Firearms** in the [grid](http://localhost:5173/mobpit/webgpu/)
+or [habitats](http://localhost:5173/mobpit/webgpu/?world=habitats). Try the
+[100 m range](http://localhost:5173/mobpit/webgpu/?range=1) for a quiet first
+run or [Fathom Yard](http://localhost:5173/mobpit/webgpu/?yard=1&warden=1)
+to play against the Warden. Signed-in players have the same destinations
+under `/pit`. Complete character creation if prompted. Click the scene to
+capture the mouse and enable sound. Drag to look if capture is unavailable.
+
+| While armed | Action |
+|---|---|
+| **1** · **2** · **3** · **4** · **5** | DW-C7 Carbine, DW Fathom, DW Breakwater, DW-9 Striker, Prism Lance |
+| Mouse buttons · **R** | Fire, aim down sights, reload. The Lance vents heat. |
+| **G** · wheel · **H** or **6** | Quick swap, cycle the rack, holster and restore exploration controls |
+| **WASD** · **Space** · **Shift** | Move, jump, sprint or steady a scoped shot |
+| **C** · **Q** / **E** · **M** | Crouch, hold for prone or slide from a sprint. Lean left or right. Hold M by cover to brace. |
+| **V** or middle button | Strike up close, or toggle a brace while aiming near cover |
+| **B** · **K** | Hold and release to throw. Aim for a short toss. K switches between the selected grenade and smoke. |
+| **T** · **L** · **I** | Inspect, open Loadout and Travel, adjust controls and effects volume |
+
+Choose a gun in **Loadout** and drag its preview or use the arrow keys to
+rotate it. Zoom with the wheel, a pinch or **+** / **−**. Hold **Shift**
+while dragging or pressing the arrows to pan. Double-click or press **Home**
+to reset. **Shuffle** generates a build. Record its seed to reproduce it.
+Choose a finish and up to three compatible fittings. The three grenade
+pockets can carry up to two smoke canisters. Changes to a partially spent
+pouch take effect on refill. **Test sound** auditions the fitted gun locally
+without spending a round. **Controls** has a walkthrough, controller
+bindings, aim assistance, reticle, flash reduction, motion and scope options.
+
+In the field, fragmentation and sticky grenades cut into loose soil after the
+room resolves damage against cover. Smoke leaves the ground intact. The
+range and yard keep fixed floors for repeatable practice. Holster with **H**
+to use the field's **Z** or left-stick impact charge.
+
+With a standard gamepad, press **View** / **Share** for Loadout. Use the
+bumpers to switch tabs, the D-pad to move between controls, **A** to
+select, **X** to audition and **B** to return. In the preview, rotate with
+the right stick, pan with the left, zoom with the triggers and click the
+right stick to reset. In play, tap the left bumper to change grenades or
+hold it to throw. Press D-pad down for the **J** action or hold the left
+bumper and press down to start Warden practice.
+
+Under **Travel**, the range has moving and stationary steel at 10, 25, 50
+and 100 m and a recoil board to the left. **J** replenishes ammunition and
+**Y** resets your score. At the yard, press **J** for a duel, **N** for
+teams, **U** for free-for-all or **Shift + J** for private Warden practice.
+**Y** changes the Warden's tier.
+
+Select your primary, sidearm and grenades in **Loadout** before the first
+countdown ends. Each player match locks those weapons and fittings until
+the results. The room draws the primary at each round start. Use **G** or
+the wheel to switch between the pair. The range and Warden keep the full
+rack available.
+
+Hold **Tab** for standings, damage and
+accuracy. A match is first to three rounds. Press **J** during play to
+concede or at the results screen to request a rematch. Choose **Mob Pit**
+under Travel to return to your last field room.
+
+For reproducible starts add `?fps=1`, `?weapon=rifle` or
+`?fps=1&walkthrough=1` to the WebGPU URL. Supported weapon names are
+`assault`, `rifle`, `shotgun`, `pistol` and `laser`. See the
+[firearms port](renderer/ports/firearms.md) for generation, sound,
+multiplayer behavior, provenance and checks.
+
+### Signed-in rendering
 
 The signed-in SvelteKit host uses the same adapters. Open
 `/pit?renderer=babylon` to select WebGL. If WebGPU fails during play, the
@@ -584,18 +682,18 @@ to guard, or press just before a slam to parry. Use **E** with a movement
 direction to dodge. The room resolves hits and carries combo and defense
 timers through doorways.
 
-**Companions in WebGPU.** Press **6** or click **Pets** above the XP
-bar to choose a companion or recall it. **4** cycles through all five
-and recall. Press **5** or click the ability to use it. There is one
+**Companions in WebGPU.** Press **9** or click **Pets** above the XP
+bar to choose a companion or recall it. **7** cycles through all five
+and recall. Press **8** or click the ability to use it. There is one
 12-second cooldown across all companions, including after a switch.
-In third person, press **7** to focus on your dog, cat or goat.
-Drag to orbit, then press **7** or **Escape** to return to the player.
-Press **8** to cycle the active animal's coat, or select a swatch in
+In third person, press **0** to focus on your dog, cat or goat.
+Drag to orbit, then press **0** or **Escape** to return to the player.
+Press **minus** to cycle the active animal's coat, or select a swatch in
 **Pets**. Bramble has sable, black and tan, and frost coats. Miso has
 ginger, silver and tuxedo. Flint has chestnut, ivory and slate.
 Each animal keeps its own coat after a switch, recall or login.
 Changing a coat leaves combat, cooldowns and your shared level alone.
-On a standard controller, press left or right on the D-pad to cycle,
+With weapons holstered, press left or right on the D-pad to cycle,
 up to use the ability, and down to toggle the close camera.
 
 | Companion | Automatic attack at level 1 | Ability at level 1 | Unlock at level 2 |
@@ -613,16 +711,15 @@ The room checks the path, target and floor again at contact. A wall,
 a missed strike or a doorway crossing can break contact. Guard ends
 if you recall Bramble or switch companions.
 
-All five share your Crawler's XP and level. Kills and damage count
+All five share your Crawler's XP and level. Kills, loot and damage count
 toward your character. Each level through 13 adds one damage to automatic
 attacks and two damage or healing to Stoop, Mend, Pounce and Charge.
 Your choice and the cooldown persist with your character.
 
 Birds settle on your shoulder when you stop. Ground animals follow on foot,
 paddle through deep water and rest or graze when you linger. Companions
-wait while you respawn or visit Kestrel Sound. Your saved companion
-rejoins you when you leave the airfield. Other WebGPU players see the
-same companion. Enable **Sound** in Habitats to hear calls and attacks. The
+wait while you drive or respawn. Other WebGPU players see the same
+companion. Enable **Sound** in Habitats to hear calls and attacks. The
 Babylon page has no companion controls or models.
 
 **Jumping** is part of the predicted step: Mob Pit's state is the Arena
@@ -791,9 +888,10 @@ of the doorway) the watcher of the room behind it says it is **near**
 (`watchZones(...).setNear`, the protocol's `Near` message — no reconnect):
 the room wakes and keeps ticking although nobody is in it, and is let go
 only beyond 19 m (`wakeRelease`: 8 m of hysteresis), so you see it live
-before you step through. Both thresholds stay below the 20 m from the
-middle of the room to any doorway: at most **two** rooms are kept awake
-(the two doorways of a corner) and none from the middle. The rule is shared
+before you step through. A moving ride looks one second ahead along its
+velocity, stopping at the first room edge. At cruising speed this gives
+the next block time to wake before the car arrives. At most **two** rooms
+are kept awake. A stationary player in the centre wakes none. The rule is shared
 Rust (`game_sim::mobpit::rooms_in_reach`, a `#[game_pure]` the pages run as
 WASM). The minimap draws a room kept awake with a solid cyan border (dashed:
 watched only). Off: every neighbour is a passive watcher, as before.

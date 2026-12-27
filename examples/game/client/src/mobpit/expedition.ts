@@ -58,6 +58,8 @@ export type ExpeditionInfo = {
 type Scene = {
 	observeLife(packet: string): void;
 	worldInfo(): string;
+	streetRide(): string | undefined;
+	streetPose(): Float64Array;
 	setCamera(alpha: number, beta: number, radius: number): void;
 	forwardX(): number;
 	forwardY(): number;
@@ -75,7 +77,7 @@ function landmark(place: Place, info: ExpeditionInfo): string {
 	if (frozen > 0.24) return 'Icy falls';
 	return flow > 0.67 ? 'Swollen falls' : flow < 0.26 ? 'Spring trickle' : 'Waterfall';
 }
-type Player = { rx: number; ry: number; x: number; y: number; dead: boolean };
+type Player = { rx: number; ry: number; x: number; y: number; dead: boolean; vx?: number; vy?: number; drive?: number; dash?: number; travel?: number };
 
 export function expedition(params: URLSearchParams, signal: AbortSignal, catalogue: () => string, paused?: () => boolean) {
 	const layer = document.createElement('div');
@@ -89,6 +91,14 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 			<div class="field-temperature"><i></i></div>
 		</div>
 		<div class="field-depth" hidden></div>
+		<div class="field-wheels" hidden>
+			<div><strong></strong><span></span><output></output><small>km/h</small></div>
+			<div class="wheel-gauge"><i></i></div>
+			<div class="wheel-keys">
+				<div><b>W S</b> <em></em></div><div><b>A D</b> Steer</div>
+				<div><b>Space</b> Brake</div><div><b>E</b> Handbrake</div>
+			</div>
+		</div>
 		<button class="field-use" type="button" hidden></button>
 		<button class="field-dive" type="button" hidden>Hold to dive</button>`;
 	document.body.append(layer);
@@ -100,6 +110,18 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 	const reading = work.querySelector('output')!;
 	const gauge = work.querySelector('i')!;
 	const depth = layer.querySelector<HTMLElement>('.field-depth')!;
+	const panel = layer.querySelector<HTMLElement>('.field-wheels')!;
+	const rideName = panel.querySelector('strong')!;
+	const pedals = panel.querySelector('em')!;
+	const speed = panel.querySelector('output')!;
+	const gear = panel.querySelector('span')!;
+	const needle = panel.querySelector('i')!;
+	const controls = panel.querySelector<HTMLElement>('.wheel-keys')!;
+	const keys = controls.querySelectorAll('b');
+	const keyboard = Array.from(keys, b => b.textContent);
+	const controller = ['RT LT', 'Left stick', 'X', 'B'];
+	let padHints = false;
+	const handbrake = panel.querySelector<HTMLElement>('.wheel-keys > :last-child')!;
 	const dive = layer.querySelector<HTMLButtonElement>('.field-dive')!;
 	const bearing = layer.querySelector<HTMLElement>('.field-bearing')!;
 	const arrow = bearing.querySelector('svg')!;
@@ -121,10 +143,11 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 	let current = '';
 	let f = false;
 	let tap = false;
+	let pull = false;
 	let dash = false;
 	let x = false;
 	let hold = false;
-	function reset() { f = tap = dash = x = hold = false; }
+	function reset() { f = tap = pull = dash = x = hold = false; }
 	function announce(text: string) {
 		message.textContent = text;
 		message.hidden = false;
@@ -141,7 +164,10 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 	}
 	window.addEventListener('keydown', e => {
 		if (paused?.() || !habitatShortcut(e)) return;
-		if (e.code === 'KeyF') f = tap = true;
+		if (e.code === 'KeyF') {
+			f = tap = true;
+			pull = e.shiftKey;
+		}
 		if (e.code === 'KeyX') x = true;
 		if (e.code === 'KeyL') next();
 		if (e.code === 'KeyI' && !document.querySelector('.pit-rooms.chart-open')) seeds.open();
@@ -151,9 +177,9 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 		if (e.code === 'KeyX') x = false;
 	}, { signal });
 	window.addEventListener('blur', reset, { signal });
-	use.addEventListener('click', () => {
+	use.addEventListener('click', e => {
 		if (info?.mode === 4) dash = true;
-		else tap = true;
+		else { tap = true; pull = e.shiftKey; }
 		use.blur();
 	});
 	dive.addEventListener('pointerdown', e => {
@@ -188,13 +214,15 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 			const blocked = paused?.() || seeds.browsing();
 			const sowing = seeds.take();
 			if (blocked || sowing) reset();
-			const result = { interact: f || tap, dive: x || hold, dash, sowing: blocked ? 0 : sowing };
+			const result = { pull, interact: f || tap, dive: x || hold, dash, sowing: blocked ? 0 : sowing };
 			tap = dash = false;
+			if (!f) pull = false;
 			return result;
 		},
 		read() { return info; },
-		refresh(view: Scene, rendered: readonly RenderedEntity[], me: Player | undefined, now: number) {
+		refresh(view: Scene, rendered: readonly RenderedEntity[], me: Player | undefined, now: number, usingPad: boolean) {
 			if (me === undefined) {
+				panel.hidden = true;
 				seeds.update(undefined, '', true);
 				return;
 			}
@@ -222,8 +250,8 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 					if (!isPit(row) || row.stale) continue;
 					const at = parseRoom(row.zoneId);
 					if (!at) continue;
-					const { epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne, fireline } = pitFields(row);
-					frames.push({ rx: at[0], ry: at[1], epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne, fireline, firePatches: patches.get(row.zoneId) });
+					const { epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne, fireline, street } = pitFields(row);
+					frames.push({ rx: at[0], ry: at[1], epoch, strike, cracksLo, cracksHi, crops, plantings, workshop, woodland, airborne, fireline, street: [...(street ?? [])], firePatches: patches.get(row.zoneId) });
 				}
 				const packet = JSON.stringify(frames);
 				if (packet !== previous || now - refreshed > 1250) {
@@ -245,7 +273,47 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 					turn = false;
 					if (message.hidden && !me.dead) announce('No nearby fire in sight');
 				}
-				const action = info.action ?? '';
+				const ride = view.streetRide();
+				const enclosed = ride === 'Car' || ride === 'Truck';
+				const skates = ride === 'Inline skates';
+				const driving = !!me.drive && !!ride && !me.dead;
+				const seats = enclosed ? view.streetPose()[18] : 0;
+				const seat = driving ? (me.travel ?? 0) >>> 6 : 0;
+				const inMotion = driving && !!me.dash;
+				const passenger = seat !== 0;
+				const capacity = ride === 'Truck' ? 3 : 15;
+				const metres = Math.hypot(me.vx ?? 0, me.vy ?? 0);
+				panel.hidden = !driving;
+				if (driving) {
+					if (padHints !== usingPad) {
+						padHints = usingPad;
+						keys.forEach((b, i) => { b.textContent = (usingPad ? controller : keyboard)[i]; });
+					}
+					const angle = (((me.drive ?? 0) >>> 8) & 16383) * Math.PI / 8192;
+					const forward = Math.cos(angle) * (me.vx ?? 0) + Math.sin(angle) * (me.vy ?? 0);
+					const push = skates || ride === 'Skateboard';
+					pedals.textContent = push ? 'Push / reverse' : ride === 'Bicycle' ? 'Pedal / reverse' : 'Drive / reverse';
+					gear.hidden = !enclosed;
+					rideName.textContent = passenger ? (seat > 1 ? 'Rear seat' : 'Passenger') : ride;
+					controls.hidden = passenger;
+					speed.textContent = String(Math.round(metres * 3.6)).padStart(2, '0');
+					gear.textContent = forward < -0.15 ? 'R' : forward > 0.15 ? 'D' : 'P';
+					panel.classList.toggle('braking', !!((me.drive ?? 0) & (1 << 29)));
+					needle.style.transform = 'scaleX(' + Math.min(1, metres / 16).toFixed(3) + ')';
+					handbrake.hidden = !enclosed;
+				}
+				let action = info.action ?? '';
+				if (driving) {
+					if (inMotion) action = ((me.dash ?? 0) & 64) ? 'Pulled out' : ((me.dash ?? 0) & 128) ? 'Getting out' : 'Getting in';
+					else if (metres > 0.65) action = '';
+					else action = enclosed ? 'F  Get out' : skates ? 'F  Remove skates' : 'F  Get off';
+				} else if (seats) {
+					const chord = usingPad ? 'LT + Y' : 'Shift + F';
+					const choice = !(seats & 1) ? 'F  Drive' : seats === capacity ? 'Full' : 'F  Ride along';
+					action = choice + ' · ' + chord + '  Pull out';
+				} else if (ride) {
+					action = skates ? 'F  Put on inline skates' : (enclosed ? 'F  Drive ' : 'F  Ride ') + ride.toLowerCase();
+				}
 				work.hidden = !info.smithing || !info.stage || me.dead;
 				if (!work.hidden) {
 					const cooling = info.stage === 2 || info.stage === 5;
@@ -257,9 +325,10 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 					gauge.style.transform = 'scaleX(' + info.heat.toFixed(3) + ')';
 				}
 				use.hidden = !action || me.dead || info.mode === 2;
-				use.textContent = action.replace('X  Dive    F  Board skiff', 'F  Board skiff');
+				action = action.replace('X  Dive    F  Board skiff', 'F  Board skiff');
+				use.disabled = !action.startsWith('F ') && info.mode !== 4;
+				use.textContent = ride && usingPad ? action.replace(/^F /, 'Y ') : action;
 				if (target !== 'tree' && info.orchard && action.includes('figs')) use.textContent += ' · ' + info.orchard;
-				use.disabled = !use.textContent.startsWith('F ') && info.mode !== 4;
 				dive.hidden = info.depth <= PIT_WORLD.diveDepthMm / 1000 || me.dead || info.mode === 3 || info.mode === 4;
 				dive.textContent = info.mode === 2 ? 'Release X to surface' : 'X  Hold to dive';
 				depth.hidden = info.depth < 0.15 || me.dead;

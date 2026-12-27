@@ -146,7 +146,11 @@ mod tests {
         // A sealed crater lies below the river, but has no water sheet.
         marker.heights.fill(-1.3);
         let (dry, _) = marker.project(0., |_, _| -4.);
-        assert!(dry.chunks_exact(3).all(|p| (p[1] + 1.25).abs() < 1e-5));
+        assert!(dry
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .all(|p| (p[1] + 1.25).abs() < 1e-5));
         marker.heights.fill(TERRAIN_HOLE);
         assert!(marker
             .project(0., |_, _| BASIN.level())

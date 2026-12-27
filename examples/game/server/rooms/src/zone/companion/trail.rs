@@ -74,7 +74,7 @@ fn stations(s: MoveState, face: f32, heel: f32) -> [Point; 3] {
 impl Field<'_> {
     /// Sweep in increments smaller than the smallest paw capsule. The room
     /// bed includes stairs and ramps, whereas the ray world adds walls,
-    /// loose stones, pillars and the sides of doorways.
+    /// parked cars, loose stones, pillars and the sides of doorways.
     fn walk(&self, from: Point, to: Point, size: Size) -> Point {
         let ground = self.movement.ground();
         let mut prev = from;
@@ -92,7 +92,7 @@ impl Field<'_> {
                     next,
                     size.radius,
                     [z + size.height * 0.24, z + size.height],
-                    rooms::LAYER_SOLID,
+                    rooms::LAYER_SOLID | rooms::STREET_SOLIDS,
                 )
                 || self.movement.tread(prev, next, size.radius) != next
             {

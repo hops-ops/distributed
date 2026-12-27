@@ -54,6 +54,18 @@ fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
     if on>0. {light+=on*pow(falls(p,n,500),.8)*LAMP;}
     return light;
 }
+// All light in a shop of the city. By day what comes in at its front goes from wall
+// to wall, and little of it gets into the corners. Lanterns light the aisle.
+fn aisle(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
+    let ground=climate.house[0]; let roof=climate.house[1];
+    let lo=vec3(ground.x,roof.z,ground.y); let hi=vec3(ground.z,roof.x,ground.w);
+    let low=exp(-3.*max(p-lo,vec3(0.)))*(1.-n);
+    let high=exp(-3.*max(hi-p,vec3(0.)))*(1.+n);
+    let open=(1.-.30*low)*(1.-.30*high);
+    let day=open.x*open.y*open.z*(1.5+.18*n.y);
+    let far=p.xz-.5*(ground.xy+ground.zw);
+    return vec3(1.08,1.,.90)*day*outside+vec3(2.26,1.22,.60)*(.32+.68*exp(-.068*dot(far,far)));
+}
 // What the sky and the ground outside throw on a face, all of the sky if it looks
 // straight up (1).
 fn outdoors(up:f32)->vec3<f32> {
@@ -80,6 +92,10 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     let sky=outdoors(n.y*.5+.5);
     let color=fragment_diffuse.rgb*(1.-result.metalness)*.31830989;
     if house>0. {
+        if climate.house[1].w<0. {
+            result.emissive+=house*color*(aisle(s.position,n,outdoors(.6))-sky);
+            return result;
+        }
         dazzle=mix(1.,2.6,house*used_to()*climate.sun.w);
         result.emissive+=house*color*(room_light(s.position,n,outdoors(.6))-sky);
         return result;

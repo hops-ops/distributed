@@ -1,0 +1,187 @@
+use super::*;
+
+fn run(
+    rate: u32,
+    block: usize,
+    slot: u32,
+    pan: f32,
+    distance: f32,
+    wall: bool,
+) -> (Vec<f32>, Vec<f32>) {
+    let mut mixer = Mixer::new(rate, 1234);
+    mixer.cue(Cue {
+        id: 1,
+        kind: slot,
+        gain: 1.,
+        pan,
+        metres: distance,
+        enclosure: 0.65,
+        blocked: wall,
+        rear: 0.,
+    });
+    let mut l = vec![0.; rate as usize];
+    let mut r = l.clone();
+    for (a, b) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+        mixer.render(a, b);
+    }
+    (l, r)
+}
+fn power(values: &[f32]) -> f32 {
+    values.iter().map(|x| x * x).sum::<f32>() / values.len() as f32
+}
+
+#[test]
+fn reports_have_transients_bodies_space_and_independent_timelines() {
+    for rate in [44100, 48000, 96000] {
+        let mut takes = Vec::new();
+        for slot in [2, 3, 4, 5, 8] {
+            let (l, r) = run(rate, 128, slot, 0., 0., false);
+            let pair = run(rate, 503, slot, 0., 0., false);
+            assert!(l == pair.0 && r == pair.1);
+            assert!(l.iter().chain(&r).all(|v| v.is_finite() && v.abs() < 0.99));
+            let n = rate as usize / 100;
+            let attack = power(&l[..n]);
+            let body = power(&l[n..n * 6]);
+            let tail = power(&l[n * 10..n * 35]);
+            assert!(
+                attack > 0.006 && body > 0.00015 && tail > 1e-7 && attack > tail * 4.,
+                "rate {rate}, gun {slot}, powers {attack} {body} {tail}"
+            );
+            assert_ne!(l, r);
+            assert!(takes.iter().all(|v| v != &l));
+            takes.push(l);
+        }
+    }
+}
+
+#[test]
+fn shots_vary_in_a_burst_and_the_lance_breaks_up_with_heat() {
+    let mut mixer = Mixer::new(48000, 1234);
+    let mut attack = || {
+        let mut l = [0.; 512];
+        let mut r = l;
+        mixer.cue(Cue {
+            id: 1,
+            kind: 4,
+            gain: 1.,
+            pan: 0.,
+            metres: 0.,
+            enclosure: 0.,
+            blocked: false,
+            rear: 0.,
+        });
+        mixer.render(&mut l, &mut r);
+        // Compare the direct attacks with no previous shot leaking in.
+        mixer.voices.clear();
+        l
+    };
+    let first = attack();
+    let next = attack();
+    let high = |s: &[f32]| s.windows(2).map(|p| p[1] - p[0]).collect::<Vec<_>>();
+    let a = high(&first);
+    let b = high(&next);
+    // Moving the start of a repeated noise sample would still correlate
+    // strongly at short lags.
+    for skip in 0..64 {
+        let pairs = a.iter().zip(b.iter().skip(skip));
+        let cross = pairs.map(|(a, b)| a * b).sum::<f32>() / a.len() as f32;
+        assert!(cross.abs() < 0.5 * (power(&a) * power(&b)).sqrt());
+    }
+    let cold = run(48000, 128, 8, 0., 0., false).0;
+    let hot = run(48000, 128, 8 | (15 << 10), 0., 0., false).0;
+    let edge = |s: &[f32]| power(&high(&s[2400..4800]));
+    assert!(edge(&hot) > edge(&cold) * 1.4);
+}
+
+#[test]
+fn reports_have_direction_and_distance_and_cover_takes_the_top_off() {
+    let (l, r) = run(48000, 128, 4, 0.8, 0., false);
+    let (far, other) = run(48000, 128, 4, 0.8, 50., false);
+    let (wall, _) = run(48000, 128, 4, 0.8, 0., true);
+    let (muted, _) = run(48000, 128, 260, 0.8, 0., false);
+    assert!(power(&r) > power(&l) * 4.);
+    assert!(
+        power(&l) + power(&r) > (power(&far) + power(&other)) * 6.
+            && power(&l) > power(&muted) * 3.
+    );
+    let bright = |signal: &[f32]| {
+        signal
+            .windows(2)
+            .map(|w| (w[1] - w[0]).powi(2))
+            .sum::<f32>()
+    };
+    assert!(bright(&l) > bright(&wall) * 8.);
+}
+
+#[test]
+fn overlapping_events_remain_bounded_and_release_all_voices() {
+    let mut mixer = Mixer::new(44100, 1);
+    for id in (1..=34).cycle().take(180) {
+        mixer.cue(Cue {
+            id,
+            kind: 5,
+            pan: 0.,
+            gain: 1.5,
+            metres: 0.,
+            enclosure: 1.,
+            blocked: false,
+            rear: 0.,
+        });
+    }
+    assert_eq!(mixer.voices.len(), VOICES);
+    for _ in 0..1800 {
+        let mut l = [0.; 128];
+        let mut r = [0.; 128];
+        mixer.render(&mut l, &mut r);
+        assert!(l.iter().chain(&r).all(|v| v.is_finite() && v.abs() < 0.99));
+    }
+    assert_eq!(mixer.tail, 0);
+    assert!(mixer.voices.is_empty());
+}
+
+#[test]
+fn the_range_ring_arrives_after_the_shot_and_the_hinge_follows_the_plate() {
+    let play = |kind| {
+        let mut mixer = Mixer::new(48000, 123);
+        mixer.cue(Cue {
+            id: 32,
+            kind,
+            gain: 1.,
+            metres: 100.,
+            pan: -0.37,
+            enclosure: 0.11,
+            blocked: false,
+            rear: 0.,
+        });
+        let mut l = vec![0.; 48000];
+        let mut r = vec![0.; 48000];
+        for (l, r) in l.chunks_mut(128).zip(r.chunks_mut(128)) {
+            mixer.render(l, r);
+        }
+        l
+    };
+    let ring = play(0);
+    let down = play(2);
+    let start = (48000.0_f32 * 100. / 343.).round() as usize;
+    assert!(ring[..start].iter().all(|x| *x == 0.));
+    assert!(power(&ring[start..start + 5000]) > 1e-5);
+    assert_eq!(&ring[..start + 5000], &down[..start + 5000]);
+    assert!(
+        power(&down[start + 11520..start + 15500])
+            > power(&ring[start + 11520..start + 15500]) * 3.
+    );
+}
+
+#[test]
+fn the_far_ear_is_delayed_across_quantum_boundaries() {
+    for rate in [8_000, 44_100, 48_000, 96_000, 192_000] {
+        let (l, r) = run(rate, 128, 4, 1., 6., false);
+        let first = |track: &[f32]| track.iter().position(|x| x.abs() > 1e-9).unwrap();
+        let delay = (0.00060 * rate as f32).round() as usize;
+        assert_eq!(first(&l), first(&r) + delay, "right at {rate}");
+        let (left, right) = run(rate, 16, 4, -1., 6., false);
+        assert_eq!(first(&right), first(&left) + delay, "left at {rate}");
+        let (a, b) = run(rate, 13, 4, 1., 6., false);
+        assert!(a == l && b == r, "delay changed with quantum at {rate}");
+    }
+}

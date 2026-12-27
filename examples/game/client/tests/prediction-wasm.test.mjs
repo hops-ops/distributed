@@ -47,7 +47,10 @@ function nativeTraces() {
 	return JSON.parse(String(out));
 }
 
-const traces = nativeTraces();
+// A performance-only replay needs no native world survey. The parity
+// cases still compare every call against a single fresh native recording.
+let recording;
+const traces = () => recording ??= nativeTraces();
 const DT = Math.fround(1 / 30);
 
 /** Every generated surface with a predicted step. */
@@ -60,13 +63,13 @@ const surfaces = readdirSync(GENERATED)
 
 test('every predicting demo has a compiled step and a native trace', () => {
 	assert.deepEqual(surfaces.map((s) => s.name).sort(), ['mobpit']);
-	assert.equal(traces.abi, 1);
+	assert.equal(traces().abi, 1);
 	for (const { name, predict } of surfaces) {
 		assert.ok(existsSync(new URL(`${name}/wasm/${name}.wasm`, GENERATED)), `${name}: run \`run.sh gen\``);
-		assert.ok(traces.steps.some((s) => s.export === predict.export), `${name}: trace for ${predict.export}`);
+		assert.ok(traces().steps.some((s) => s.export === predict.export), `${name}: trace for ${predict.export}`);
 	}
 	assert.deepEqual(
-		traces.steps.map((s) => s.export).sort(),
+		traces().steps.map((s) => s.export).sort(),
 		[...new Set(surfaces.map((s) => s.predict.export))].sort(),
 		'every traced step is some surface\'s step'
 	);
@@ -76,7 +79,7 @@ for (const { name, predict } of surfaces) {
 	test(`${name}: WASM ${predict.export} matches the native step bit for bit`, async () => {
 		const module = await PredictModule.load(new URL(`${name}/wasm/${name}.wasm`, GENERATED));
 		assert.ok(module.steps.includes(predict.export));
-		const trace = traces.steps.find((s) => s.export === predict.export);
+		const trace = traces().steps.find((s) => s.export === predict.export);
 		assert.equal(trace.kind, predict.kind);
 		let frames = 0;
 		for (const stream of trace.streams) {
@@ -97,7 +100,7 @@ for (const { name, predict } of surfaces) {
 		const generated = await import(`../src/generated/${name}/index.ts`);
 		const prediction = generated[`create${name[0].toUpperCase()}${name.slice(1)}Prediction`]();
 		await prediction.ready;
-		const trace = traces.steps.find((s) => s.export === predict.export);
+		const trace = traces().steps.find((s) => s.export === predict.export);
 		for (const stream of trace.streams.slice(0, 2)) {
 			if (generated.PREDICT_CONTEXT !== undefined) {
 				// The recorded context, decoded with the generated layout.
@@ -121,15 +124,18 @@ const pureSurfaces = readdirSync(GENERATED)
 test('every pure function has a native trace and every trace a surface', () => {
 	assert.deepEqual(pureSurfaces.map((s) => s.name), ['mobpit']);
 	const declared = pureSurfaces.flatMap((s) => s.pures.map((p) => p.export)).sort();
-	assert.deepEqual(traces.pures.map((p) => p.export).sort(), declared);
+	assert.deepEqual(traces().pures.map((p) => p.export).sort(), declared);
 });
 
 for (const { name, pures } of pureSurfaces) {
 	for (const pure of pures) {
 		test(`${name}: WASM ${pure.export} matches the native function bit for bit`, async () => {
-			const module = await PredictModule.load(new URL(`${name}/wasm/${name}.wasm`, GENERATED));
+			// Native pure traces run before the movement streams. Loading by
+			// URL here would reuse the driver's final parking and crater report.
+			// Give each trace fresh memory and keep it for every call in order.
+			const module = await PredictModule.load(readFileSync(new URL(`${name}/wasm/${name}.wasm`, GENERATED)));
 			assert.ok(module.pures.includes(pure.export));
-			const trace = traces.pures.find((p) => p.export === pure.export);
+			const trace = traces().pures.find((p) => p.export === pure.export);
 			for (const [i, call] of trace.calls.entries()) {
 				assert.equal(toHex(module.call(pure.export, fromHex(call.arg))), call.output, `call ${i}`);
 			}
@@ -143,7 +149,7 @@ test('mobpit: the generated pitRoom wrapper decodes what the native generation e
 	const pures = generated.createMobpitPures();
 	await pures.ready;
 	const { arg, output } = pureType(generated, 'mobpit', 'pit_room');
-	const trace = traces.pures.find((p) => p.export === 'pit_room');
+	const trace = traces().pures.find((p) => p.export === 'pit_room');
 	for (const call of trace.calls.slice(0, 12)) {
 		const value = pures.pitRoom(decodeValue(arg, fromHex(call.arg)));
 		assert.equal(toHex(encodeValue(output, value)), call.output);

@@ -11,11 +11,50 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { PIT_WORLD } from '../src/generated/mobpit/index.ts';
-import { createMobPitClient, MobPitApi } from '../src/mobpit/client.ts';
+import { KIND, PIT_WORLD } from '../src/generated/mobpit/index.ts';
+import { createMobPitClient, MobPitApi, pitHandoffFrame, wakePoint, withoutHomeCopies } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { eventually, memoryStorage, sleep, until } from './helpers/demo-server.mjs';
 import { startPit, walkTo } from './helpers/mobpit.mjs';
+
+test('a ticket rebases the predicted drive exactly once and releases the watched block', () => {
+	const pose = { x: 1.5, y: 27.25, drive: 121, roadPreview: 2 };
+	assert.deepEqual(pitHandoffFrame(pose, 'pit.20.-60', 'pit.20.-59'),
+		{ x: 1.5, y: -12.75, drive: 121, roadPreview: 0 });
+	assert.equal(pose.roadPreview, 2);
+});
+
+test('a delayed observer cannot put the driver back at the entrance while the ticket is in flight', () => {
+	const player = (zoneId, id, drive, travel, y, predicted = false) => ({
+		key: `${zoneId}:${id}`, zoneId, id, kind: KIND.player, fields: { drive, travel, y }, predicted
+	});
+	const zone = 'pit.20.-58';
+	const entry = player(zone, 1004, 121, 5, 19.47);
+	const driving = player(zone, 1004, 0x80000079, 5, 6.33, true);
+	const passenger = player(zone, 1005, 121, 5 | (2 << 6), 6.33);
+	const nextBlock = player('pit.20.-59', 1004, 121, 5, 7);
+	const differentCar = player(zone, 1006, 122, 5, 15);
+	const others = [passenger, nextBlock, differentCar];
+	for (const pair of [[entry, driving], [driving, entry]]) {
+		assert.deepEqual(withoutHomeCopies([...pair, ...others]), [driving, ...others]);
+	}
+	assert.deepEqual(withoutHomeCopies([entry, ...others]), [entry, ...others]);
+});
+
+test('a ride wakes ahead of its velocity only as far as the first boundary', () => {
+	for (const [drive, x, y, vx, vy, expected] of [
+		[0, 0, 0, 5, -3, [0, 0]],             // on foot
+		[121, 2, 6, 0, 0, [2, 6]],            // parked
+		[121, 0, 0, 0, 15, [0, 15]],          // northbound
+		[121, 2, -9, 0, -4, [2, -13]],        // reversing
+		[121, 16, 7, 8, 12, [20, 13]],        // sliding across the east edge
+		[121, 5, -21, 2, -8, [5, -21]],       // already handing off
+		[121, 5, 19, 2, -8, [7, 11]]          // arriving
+	]) {
+		const { x: a, y: b } = wakePoint({ drive, x, y, vx, vy });
+		assert.deepEqual([a, b], expected);
+	}
+});
 
 /** Keep sending idle frames for `ms` (the room keeps simulating us). */
 async function idle(pit, ms, seen) {

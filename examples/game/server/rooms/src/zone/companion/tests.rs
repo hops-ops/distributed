@@ -232,13 +232,15 @@ fn mend_never_overheals_or_resets_on_switch_or_recall() {
     let p = &h.room.zone().players[&h.player];
     let bond = p.pet.bond;
     assert!(bond.cooldown > 0);
+    // Include the inventory mask and a pending fitting in the same handoff.
+    let outfit_bytes = [3, 22, 40, 7, 4, 3, 1, 5, 9, 80];
     let ticket = Handoff {
-        actor: Actor {
+        actor: VehicleHandoff {
             fight: MeleeHandoff {
                 seam: SeamHandoff {
                     player: PlayerHandoff {
                         doorway: Doorway {
-                            state: p.state,
+                            state: p.state.into(),
                             credits: InputCredits::new(4).snapshot(h.player),
                         },
                         combat: PlayerCombat::carried(p),
@@ -248,18 +250,16 @@ fn mend_never_overheals_or_resets_on_switch_or_recall() {
                 },
                 melee: p.melee,
             },
-            wardrobe: Some(
-                distributed_game::codec::from_bytes(&[3, 22, 40, 7, 4, 1, 5, 9, 80]).unwrap(),
-            ),
+            wardrobe: Some(distributed_game::codec::from_bytes(&outfit_bytes).unwrap()),
             condition: Default::default(),
-            reserved: 0,
+            dents: 0,
         },
         bond,
     };
-    let (arrival, outfit, condition, carried) = transfer::unpack(&to_bytes(&ticket));
+    let (arrival, outfit, condition, carried, _, _) = transfer::unpack(&to_bytes(&ticket));
     assert_eq!(carried, bond);
     assert_eq!(arrival.0, Some(p.state));
-    assert_eq!(to_bytes(&outfit.unwrap()), [3, 22, 40, 7, 4, 1, 5, 9, 80]);
+    assert_eq!(to_bytes(&outfit.unwrap()), outfit_bytes);
     assert!(condition.is_some());
     assert_eq!(
         transfer::unpack(&to_bytes(&ticket.actor.fight)).3,

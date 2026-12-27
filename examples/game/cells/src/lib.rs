@@ -71,8 +71,8 @@ use distributed_game::world::content_rollout::{CONTENT_ADMIN_ROLE, CONTENT_ROLLO
 use distributed_game::world::zone_activity::ZONE_ACTIVITY_KIND;
 use distributed_game::FactStamp;
 use mobpit_crawler::{
-    Crawler, MobKilledArgs, RecordKill, SaveCharacter, SaveCompanion, SaveCondition, CRAWLER_KIND,
-    MOB_KILLED_EVENT, PRESENCE_KIND,
+    Crawler, LootItem, MobKilledArgs, RecordKill, SaveCharacter, SaveCompanion, SaveCondition,
+    CRAWLER_KIND, MOB_KILLED_EVENT, PRESENCE_KIND,
 };
 use mobpit_tiers::{
     mount_borough, mount_city, mount_hood, Borough, BoroughRead, City, CityRead, Hood, HoodRead,
@@ -137,6 +137,10 @@ pub struct PresenceChange {
 pub struct PlayerPresence {
     entity: Entity,
     current: Option<PresenceChange>,
+    /// The last regular room while visiting the yard or range. Presence
+    /// and observer authorization must still report the actual location.
+    #[serde(default)]
+    return_room: Option<String>,
 }
 
 #[sourced(
@@ -149,6 +153,15 @@ impl PlayerPresence {
     fn changed(&mut self, principal: String, change: PresenceChange) {
         if self.entity.id().is_empty() {
             self.entity.set_id(principal);
+        }
+        if mobpit_rooms::parse_room(&change.zone).is_some_and(mobpit_rooms::training_room) {
+            if let Some(previous) = self.current.as_ref().filter(|p| {
+                mobpit_rooms::parse_room(&p.zone).is_some_and(|r| !mobpit_rooms::training_room(r))
+            }) {
+                self.return_room = Some(previous.zone.clone());
+            }
+        } else {
+            self.return_room = None;
         }
         self.current = Some(change);
     }
@@ -286,7 +299,10 @@ async fn read_crawler(cell: &AggregateCell<Crawler>) -> std::result::Result<Valu
 
 async fn read_presence(cell: &AggregateCell<PlayerPresence>) -> std::result::Result<Value, String> {
     let presence = cell.load().await.map_err(|error| error.to_string())?;
-    Ok(json!({ "current": presence.and_then(|p| p.current) }))
+    Ok(json!({
+        "current": presence.as_ref().and_then(|p| p.current.as_ref()),
+        "returnRoom": presence.as_ref().and_then(|p|p.return_room.as_ref()),
+    }))
 }
 
 fn outbox(env: &Env) -> CelldOutbox {
@@ -333,6 +349,7 @@ impl DurableObject for CrawlerCell {
                 .mount(SaveCharacter)
                 .mount(SaveCompanion)
                 .mount(SaveCondition)
+                .mount(LootItem)
         });
         Self { cell, env }
     }

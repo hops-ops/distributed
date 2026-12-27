@@ -112,7 +112,7 @@ pub fn settlement_recipes(
             },
         })
         .collect();
-    if layout.pattern == super::CAVERN {
+    if layout.pattern == super::city::CITY || layout.pattern == super::CAVERN {
         return sites
             .iter()
             .map(|site| match site.kind {

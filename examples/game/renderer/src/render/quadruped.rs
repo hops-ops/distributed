@@ -112,7 +112,7 @@ impl Herd {
         e: &Drawn,
         frame: Frame<'_>,
     ) -> Result<(), String> {
-        let kind = if frame.visible && !e.dead && e.kind == ActorKind::Player {
+        let kind = if frame.visible && !e.dead && e.drive == 0 && e.kind == ActorKind::Player {
             e.pet
         } else {
             0

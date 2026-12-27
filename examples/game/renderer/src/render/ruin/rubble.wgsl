@@ -43,7 +43,7 @@ fn rubble(c:Cut,kind:i32)->Finish{
     }
     // The hammer took off one flake after the other, and each left a flat scar.
     let flake=strewn((q+.030*(dent-.5))*vec3(.7,1.,.7),.055);
-    let tilt=(flake.yzw-.5)*mix(.12,.45,r.w);
+    var tilt=(flake.yzw-.5)*mix(.12,.45,r.w);
     color*=(.84+.32*lump.y)*(.95+.10*flake.y);
     color*=1.+.30*(dent.y-.5)+.44*(grit.y-.5)+.40*(sand.y-.5);
     // Rain left a pale crust on some.
@@ -55,7 +55,23 @@ fn rubble(c:Cut,kind:i32)->Finish{
     // The inside of a stone is clean.
     color=mix(color,core*(.80+.25*grit.x+.25*sand.x),.90*c.fresh);
     relief+=c.fresh*(.012*lump.y+.010*dent.y+.004*grit.y);
-    return Finish(color,relief,tilt,.92,0.);
+    var rough=.92;
+    if u.custom[0].x>0. {
+        // The maps have one level, and stay on a stone after it cracks or falls.
+        let uv=c.own.xy*.55+c.own.zz*.18;
+        let map=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,12,0.);
+        let bump=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,13,0.);
+        let dressed=mix(s6k_srgb(map.rgb),color,.22);
+        color=mix(color,dressed*(.78+.22*bump.b),.86*(1.-.35*c.fresh));
+        rough=mix(rough,clamp(map.a,.34,.94),.8);
+        tilt+=vec3(bump.xy*2.-1.,0.)*.7;
+    }
+    return Finish(color,relief,tilt,rough,0.);
+}
+fn s6k_srgb(c:vec3<f32>)->vec3<f32>{
+    let lo=c/12.92;
+    let hi=pow((c+vec3(.055))/1.055,vec3(2.4));
+    return select(hi,lo,c<=vec3(.04045));
 }
 // Lime with coarse sand, washed out here and there. The mason pushed splinters
 // of stone into it where the gap was wide.

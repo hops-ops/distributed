@@ -1,0 +1,126 @@
+.fp-training {
+	position: absolute;
+	inset: max(25px, env(safe-area-inset-top)) auto auto 2.2vw;
+	max-width: min(310px, 31vw);
+	padding: 13px 21px 14px 17px;
+	border-inline-start: 3px solid var(--mint);
+	background: linear-gradient(100deg, #0b181eea, #0c1c21b5 72%, #101f2299);
+	font-size: 13px;
+	color: var(--bone);
+	text-shadow: 0 1px 4px #0007;
+}
+.fp-training strong,
+.fp-training small {
+	display: block;
+	text-transform: uppercase;
+	font-size: 10px;
+	letter-spacing: 0.14em;
+	font-weight: 700;
+}
+.fp-training strong {
+	color: var(--mint);
+}
+.fp-training b {
+	display: block;
+	margin: 4px 0 3px;
+	line-height: 1.24;
+	font-size: clamp(16px, 1.5vw, 22px);
+	letter-spacing: -0.02em;
+}
+.fp-training p {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	line-height: 1.62;
+	margin: 0 0 8px;
+}
+.fp-training:has(.fp-standings:not([hidden])) {
+	width: min(465px, 94vw);
+	max-width: none;
+	background: #081619e8;
+}
+.fp-standings {
+	margin: 12px 0;
+	width: 100%;
+	border-collapse: collapse;
+	font:
+		600 clamp(10px, 1.6vw, 12px)/1.6 ui-monospace,
+		monospace;
+	text-align: right;
+}
+.fp-standings th {
+	font:
+		700 10px/1.8 system-ui,
+		sans-serif;
+	color: var(--fine);
+	text-transform: uppercase;
+}
+.fp-standings :is(td, th) {
+	padding: 3px;
+	border-top: 1px solid var(--rail);
+}
+.fp-standings :is(td, th):first-child {
+	text-align: left;
+	white-space: nowrap;
+	max-width: clamp(60px, 24vw, 160px);
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.fp-standings td:last-child {
+	color: var(--gold);
+}
+.fp-standings tr.self {
+	color: var(--mint);
+	background: #64dbcb14;
+}
+@media (max-width: 380px) {
+	.fp-standings :is(td, th):nth-child(2) {
+		display: none;
+	}
+}
+@media (max-height: 615px) {
+	.fp-standings :is(td, th) {
+		padding-block: 0;
+		line-height: 1.35;
+	}
+}
+.fp-training small {
+	font-size: 10px;
+	color: var(--gold);
+	letter-spacing: 0.062em;
+	white-space: pre-wrap;
+}
+.fp-training svg:not([hidden]) {
+	display: block;
+	max-width: 100%;
+	width: 176px;
+	margin: 13px auto;
+	background: #0a191e93;
+	border: 1px solid var(--rail);
+}
+@media (max-width: 730px), (max-height: 520px) {
+	.fp-training {
+		inset: 12px auto auto 12px;
+		max-width: 34vw;
+		padding: 7px 11px;
+		font-size: 10px;
+	}
+	.fp-training strong,
+	.fp-training small {
+		font-size: 8px;
+	}
+	.fp-training b {
+		font-size: 14px;
+	}
+	.fp-training p {
+		margin: 0 0 4px;
+		line-height: 1.4;
+	}
+	.fp-training svg:not([hidden]) {
+		width: 88px;
+		margin: 5px auto;
+	}
+}
+.fp-training[hidden],
+.fp-training svg[hidden] {
+	display: none;
+}

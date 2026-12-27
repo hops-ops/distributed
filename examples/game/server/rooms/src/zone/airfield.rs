@@ -8,7 +8,7 @@ const STAND_BASE: u32 = 920;
 pub(super) const RADIUS: f32 = sim::LIMIT * 3.;
 
 #[derive(Debug, Clone, PartialEq, Replicated, Serialize, Deserialize)]
-#[replicated(kind = "aircraft", id = 7, global)]
+#[replicated(kind = "aircraft", id = 10, global)]
 pub struct AircraftView {
     pub slot: u8,
     pub x: f32,

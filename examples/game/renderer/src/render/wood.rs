@@ -14,7 +14,7 @@ pub(super) struct Wood {
     /// For the geometry of `trees::tree` under `spray_uv`.
     pub tree: Arc<Material>,
     /// The mist, and what floats in it.
-    air: Vec<Object3D>,
+    pub(super) air: Vec<Object3D>,
     /// The rooms around the hero's that are part of a wood, as `wooded` in
     /// climate.wgsl reads them: a bit each, five by five from the south-west.
     pub near: [f32; 4],

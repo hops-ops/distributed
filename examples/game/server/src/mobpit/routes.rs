@@ -184,7 +184,13 @@ async fn start(State(dev): State<Dev>, Json(request): Json<StartRequest>) -> Jso
         .as_deref()
         .and_then(|token| guests::verify_guest_token(&dev.key, token));
     let last = match principal {
-        Some(principal) => dev.world.last_room(&principal).await,
+        Some(principal) => dev
+            .world
+            .cells()
+            .resume_room(&principal)
+            .await
+            .ok()
+            .flatten(),
         None => None,
     };
     Json(json!({

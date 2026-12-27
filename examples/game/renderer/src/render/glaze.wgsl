@@ -89,6 +89,9 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
         let spill=exp(-2.10*h)*(.70+.23*undulation)*(.42+.80*molten.state.y)*source;
         result.emissive+=vec3(1.36,.202,.017)*spill*(.56+.64*craft_detail.w);
     }
+    if paved && (finish_code(s)&CITY)!=0 {
+        result.emissive=(result.emissive+road_light.rgb)*(1.-road_light.w);
+    }
     result.emissive+=growth_light;
     if s.uv1.x>.001 {
         for(var i=0u;i<light_count();i++){

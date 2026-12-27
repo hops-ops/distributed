@@ -218,8 +218,7 @@ impl FittingRoom {
         equipped: u32,
         physique: u32,
     ) -> Result<(), JsValue> {
-        if !vesper::allowed(look, gear, vesper::MAX_RANK) || !angle.is_finite() || !zoom.is_finite()
-        {
+        if !vesper::allowed(look, gear, u16::MAX) || !angle.is_finite() || !zoom.is_finite() {
             return Err(js("Invalid fitting"));
         }
         let dt = elapsed_ms.clamp(0., 66.);

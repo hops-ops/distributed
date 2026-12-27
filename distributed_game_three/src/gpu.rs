@@ -96,6 +96,7 @@ pub enum CanvasOutput {
 /// Mounted WebGPU renderer. Games keep one of these for the page lifetime.
 pub struct GpuApp {
     canvas: HtmlCanvasElement,
+    max_pixels: Option<u32>,
     css_size: (f64, f64),
     renderer: Renderer,
     surface: wgpu::Surface<'static>,
@@ -128,9 +129,23 @@ impl GpuApp {
         canvas: HtmlCanvasElement,
         config: RendererConfig,
     ) -> Result<Self, GpuError> {
+        Self::mount_with_pixel_limit(canvas, config, None).await
+    }
+
+    /// Mount with an optional backing pixel ceiling. CSS dimensions, input
+    /// coordinates and camera projection still span the full visible canvas.
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::mount`].
+    pub async fn mount_with_pixel_limit(
+        canvas: HtmlCanvasElement,
+        config: RendererConfig,
+        max_pixels: Option<u32>,
+    ) -> Result<Self, GpuError> {
         config.validate().map_err(|err| GpuError(err.to_string()))?;
         console_error_panic_hook::set_once();
-        let (css_size, (width, height)) = canvas_size(&canvas);
+        let (css_size, (width, height)) = canvas_size(&canvas, max_pixels);
         canvas.set_width(width);
         canvas.set_height(height);
         let renderer = Renderer::new().await.map_err(|err| {
@@ -220,6 +235,7 @@ impl GpuApp {
         let follow = camera.follow();
         Ok(Self {
             canvas,
+            max_pixels,
             css_size,
             renderer,
             surface,
@@ -472,6 +488,12 @@ impl GpuApp {
         self.css_size
     }
 
+    /// Colour format of the offscreen scene, before the presentation blit.
+    #[must_use]
+    pub fn target_format(&self) -> wgpu::TextureFormat {
+        self.target.texture.format()
+    }
+
     /// Compile a custom output shader against this device.
     ///
     /// # Errors
@@ -531,6 +553,12 @@ impl GpuApp {
             .map_err(|err| GpuError(err.to_string()))
     }
 
+    /// Adjust the backing resolution on the next resize or present.
+    /// Pass `None` to follow the full display density again.
+    pub fn set_pixel_limit(&mut self, max_pixels: Option<u32>) {
+        self.max_pixels = max_pixels;
+    }
+
     /// Match the drawing buffer to the canvas CSS size.
     ///
     /// # Errors
@@ -547,8 +575,44 @@ impl GpuApp {
     ///
     /// [`GpuError`] when the device rejects the frame.
     pub fn present(&mut self) -> Result<(), GpuError> {
+        self.present_with(|_, _| {})
+    }
+
+    /// Present with an optional pass over the scene's resolved color. The
+    /// callback runs before the display blit, on the same device and queue.
+    /// This lets a game composite a cockpit or a view weapon with independent
+    /// depth without putting foreground geometry in world-space culling.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the device rejects the frame.
+    pub fn present_with(
+        &mut self,
+        pass: impl FnOnce(&Renderer, &RenderTarget),
+    ) -> Result<(), GpuError> {
         self.resize()?;
-        self.present_resized(CanvasOutput::Retained)
+        self.present_resized_with(pass)
+    }
+
+    /// Render the scene into an auxiliary target with the specified camera.
+    /// Neither the surface nor the presentation counter is touched.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] for a stale camera or a device error.
+    pub fn render_to(&mut self, camera: GpuNode, target: &RenderTarget) -> Result<(), GpuError> {
+        self.renderer
+            .render(&mut self.scene, camera, target)
+            .map_err(|err| GpuError(err.to_string()))
+    }
+
+    /// Read the last composited frame, preserving the game camera and passes.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the target cannot be copied.
+    pub fn read_presented(&self) -> Result<PendingReadback, GpuError> {
+        begin_target_copy(&self.renderer, &self.target)
     }
 
     /// Resize if needed, place the camera, draw and present.
@@ -627,6 +691,26 @@ impl GpuApp {
     ///
     /// [`GpuError`] when acquiring the canvas or drawing the scene fails.
     pub fn present_resized(&mut self, output: CanvasOutput) -> Result<(), GpuError> {
+        self.draw_and_blit(output, |_, _| {})
+    }
+
+    /// Composite a foreground pass into a retained frame after resizing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a GPU error if the canvas or scene cannot be rendered.
+    pub fn present_resized_with(
+        &mut self,
+        pass: impl FnOnce(&Renderer, &RenderTarget),
+    ) -> Result<(), GpuError> {
+        self.draw_and_blit(CanvasOutput::Retained, pass)
+    }
+
+    fn draw_and_blit(
+        &mut self,
+        output: CanvasOutput,
+        pass: impl FnOnce(&Renderer, &RenderTarget),
+    ) -> Result<(), GpuError> {
         let frame = self
             .surface
             .get_current_texture()
@@ -647,6 +731,7 @@ impl GpuApp {
         self.target.options.store_multisampled_depth_buffer = true;
         result?;
         if !direct {
+            pass(&self.renderer, &self.target);
             // Both targets use the same format (or its sRGB view). The scene
             // already produced display values, so no output shader is needed.
             let mut encoder = self
@@ -706,7 +791,7 @@ impl GpuApp {
     }
 
     fn resize(&mut self) -> Result<(), GpuError> {
-        let (css_size, (width, height)) = canvas_size(&self.canvas);
+        let (css_size, (width, height)) = canvas_size(&self.canvas, self.max_pixels);
         self.css_size = css_size;
         if width == self.configuration.width && height == self.configuration.height {
             return Ok(());
@@ -1023,14 +1108,18 @@ fn adapter_label(adapter: &wgpu::Adapter) -> String {
     )
 }
 
-fn canvas_size(canvas: &HtmlCanvasElement) -> ((f64, f64), (u32, u32)) {
+fn canvas_size(canvas: &HtmlCanvasElement, max_pixels: Option<u32>) -> ((f64, f64), (u32, u32)) {
     let ratio = web_sys::window()
         .map(|window| window.device_pixel_ratio())
         .unwrap_or(1.0);
-    let width = f64::from(canvas.client_width());
-    let height = f64::from(canvas.client_height());
-    let pixels = |css: f64| (css.max(1.) * ratio).round().max(1.) as u32;
-    ((width, height), (pixels(width), pixels(height)))
+    let width = canvas.client_width();
+    let height = canvas.client_height();
+    let pixels = crate::config::canvas_size(
+        [width.max(1) as u32, height.max(1) as u32],
+        ratio,
+        max_pixels,
+    );
+    ((f64::from(width), f64::from(height)), pixels.into())
 }
 
 fn to_three(v: Vec3) -> Vector3 {

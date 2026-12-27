@@ -12,22 +12,31 @@
  * `tsc` and the default Vite build do not require it, and so Vite dev does
  * not try to transform a file under `public/`.
  */
+import { DrivePacing, FramePacing, RideTimings, softwareAdapter } from './frame-pacing.ts';
 import { InputPacer, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
 import { flightControls } from './flight/controls.ts';
 import { flightState, instrumentState, needsDoorConfirmation, stands, unpackPilot, words, type FlightGlue } from './flight/state.ts';
 import { flightDisplay, flightArrival } from './flight/display.ts';
 import {
+	ARENA,
 	AIRFIELD_ZONE, aircraftFields, isAircraft,
 	BUTTON,
 	PATTERNS,
 	PIT_WORLD,
 	pitFields,
 	PIT_RULES,
+	RUN_PHASES,
+	isLoot,
 	isMob,
 	isPillar,
 	isPit,
 	isPlayer,
+	isHands,
+	handsFields,
+	isRider,
+	riderFields,
+	lootFields,
 	mobFields,
 	playerFields,
 	type PitInput
@@ -35,16 +44,23 @@ import {
 import { avatarIndex, avatarLoader, avatarPreparation, type AvatarBindings } from './avatars.ts';
 import { prepareTerrain } from './terrain-preparation.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
-import { read, type Catalog } from './outfit.ts';
-import { softwareRenderer } from './webgpu-device.ts';
+import { itemName, read, wearing, type Catalog } from './outfit.ts';
+import { rarity, readyFrame } from './encounter.ts';
 import { companionHud } from './companion.ts';
+import { FieldPad } from './field-pad.ts';
 import { petCoat, petKind } from './companion-input.ts';
+import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
 import { canSkipIdle } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
+import { destination, trainingZone } from './arms/yard-site.ts';
+import type { Particle } from './arms/feedback.ts';
+import { fieldArms } from './arms/field-arms.ts';
+import { weaponState } from './arms/command.ts';
+import { HabitatSound } from './habitat-sound.ts';
 import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
 import { host, pitSession } from './host.ts';
 import { Hud } from '../shared/hud.ts';
@@ -73,6 +89,11 @@ const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
 type PitView = HabitatRenderer & PiecesView & EarthView & {
+	streetStep?(state: Float64Array, input: Float64Array, seed: number, x: number, y: number, previous: number): Float64Array;
+	setRange(tick: number, fallen: number): void;
+	setFirearm(json: string): void;
+	firearmStats(): Uint32Array;
+	firearmFlash(): boolean;
 	wardrobeCatalog(): string;
 	fittingRoom(canvas: HTMLCanvasElement, reduced: boolean): Promise<FittingRoom>;
 	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
@@ -91,6 +112,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	visible?(x: number, up: number, y: number, radius: number): boolean;
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
+	setFramePixels(pixels: number): void;
 	stageTerrain?(seed: number, x: number, y: number, heights: Float32Array): boolean;
 	primePrediction?(seed: number, x: number, y: number): boolean;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
@@ -100,6 +122,9 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	grassStats?(): Uint32Array;
 	landscapeStats(): Float32Array;
 	skiffStats(): Float64Array;
+	streetRide(): string | undefined;
+	streetStats(): Uint32Array;
+	streetPose(): Float64Array;
 	triangles(): number;
 	built(): boolean;
 	sync(json: string, elapsedMs: number): void;
@@ -124,15 +149,17 @@ type RendererGlue = AvatarBindings & FlightGlue & {
 	default: () => Promise<unknown>;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
 	pitStepFrame?(frame: Float64Array, seed: number, x: number, y: number): void;
-	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean, airfield?: boolean): Promise<PitView> };
+	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean): Promise<PitView> };
 };
 
 const params = new URLSearchParams(location.search);
-const forcedZone = host?.zone ?? params.get('zone') ?? undefined;
+const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? undefined;
 const airfield = forcedZone === AIRFIELD_ZONE;
-const habitats = !airfield && (host?.habitats ?? (params.get('world') === 'habitats'));
+const practiceIndex = { field: 0, yard: 1, range: 2 }[destination(forcedZone)];
+const training = practiceIndex !== 0;
+const habitats = !airfield && !training && (host?.habitats ?? (params.get('world') === 'habitats'));
 const closeOrbit = habitats && params.get('camera') === 'close';
-let initialYaw = host || airfield ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
+let initialYaw = host || airfield || training ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
 const storedName = (() => {
 	try {
 		return localStorage.getItem('game-demos.name') ?? undefined;
@@ -143,7 +170,7 @@ const storedName = (() => {
 const name = params.get('name') ?? storedName;
 const pinContent = !host && params.has('old');
 const WAKE_KEY = 'game-demos.mobpit.wake';
-const wakeInitial = (() => {
+const wakeInitial = !training && (() => {
 	try {
 		return localStorage.getItem(WAKE_KEY) !== 'off';
 	} catch {
@@ -309,7 +336,7 @@ async function loadRenderer() {
 		if (start) terrain?.prime({ seed: PIT_WORLD.defaultSeed, x: start[0], y: start[1] });
 		const prepare = avatarPreparation(glue, gluePath, inputEvents.signal);
 		const loadAvatars = avatarLoader(inputEvents.signal, () => activeView, prepare);
-		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, airfield);
+		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield);
 		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
@@ -339,17 +366,20 @@ function packMotion(frame: Float64Array, state: EntityFields): void {
 	frame[10] = state.held === true ? 1 : 0;
 	frame[11] = num(state.ambient);
 	frame[12] = num(state.travel);
+	// The high bit is a valid skid flag or a crushed corner.
+	frame[13] = num(state.drive) >>> 0;
+	frame[14] = num(state.dents) >>> 0;
 }
 
 function packFrame(frame: Float64Array, state: EntityFields, input: PitInput): void {
 	packMotion(frame, state);
-	frame[13] = input.mx;
-	frame[14] = input.my;
-	frame[15] = input.buttons;
-	frame[16] = input.yaw;
-	frame[17] = input.pitch;
-	frame[18] = input.shot;
-	frame[19] = input.delayMs;
+	frame[15] = input.mx;
+	frame[16] = input.my;
+	frame[17] = input.buttons;
+	frame[18] = input.yaw;
+	frame[19] = input.pitch;
+	frame[20] = input.shot;
+	frame[21] = input.delayMs;
 }
 
 function unpackStep(next: Float64Array): Record<string, FieldValue> {
@@ -366,13 +396,16 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 		buf: next[9] ?? 0,
 		held: (next[10] ?? 0) !== 0,
 		ambient: next[11] ?? 0,
-		travel: next[12] ?? 0
+		travel: next[12] ?? 0,
+		drive: next[13] ?? 0,
+		dents: next[14] ?? 0
 	};
 }
 
 type Drawn = {
 	k: string;
-	kind: 'player' | 'mob' | 'ghost' | 'aircraft';
+	tie?: 'mate' | 'foe' | 'apart';
+	kind: 'player' | 'mob' | 'ghost' | 'resident' | 'aircraft';
 	slot?: number;
 	flight?: number[];
 	destination?: number[];
@@ -385,9 +418,13 @@ type Drawn = {
 	pet_offset?: number;
 	pet_focus?: boolean;
 	pet_level?: number;
+	/** A mob that is a person: the seed of its look and kit. */
+	raider?: number;
 	physique?: number;
 	condition?: number;
 	wear?: number;
+	arms?: number;
+	ammo?: number;
 	rx: number;
 	ry: number;
 	x: number;
@@ -399,6 +436,9 @@ type Drawn = {
 	dead: boolean;
 	hp: number;
 	swing?: number;
+	pulling?: number;
+	locals?: number;
+	tumble?: number;
 	combo?: number;
 	defense?: number;
 	shot?: number;
@@ -406,6 +446,12 @@ type Drawn = {
 	vz?: number;
 	airborne?: boolean;
 	travel?: number;
+	drive?: number;
+	pending_exit?: number;
+	approach?: number;
+	dents?: number;
+	throttle?: number;
+	hand?: boolean;
 	ambient?: number;
 	vx?: number;
 	vy?: number;
@@ -416,7 +462,18 @@ type Drawn = {
 	interest?: number;
 };
 
-function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
+/** FNV-1a of a short string. */
+function hashOf(text: string): number {
+	let hash = 2166136261;
+	for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+	return hash >>> 0;
+}
+
+/**
+ * `wave` is the run of the entity's room when that room is an arena in a
+ * run: its own mobs are that wave's raiders, each a person of its own.
+ */
+function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; wave: number }): Drawn | undefined {
 	if (entity.stale || isPit(entity) || isPillar(entity)) return undefined;
 	const room = parseRoom(entity.zoneId);
 	if (room === undefined) return undefined;
@@ -430,6 +487,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		return {
 			k: entity.key,
 			kind: 'mob',
+			raider: wave !== undefined && mob.from === 0 ? hashOf(`${entity.key}:${wave.depth}:${wave.wave}`) : undefined,
 			rx: room[0],
 			ry: room[1],
 			x: mob.x,
@@ -444,6 +502,20 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 			state: mob.state,
 			tele: mob.tele,
 			teleRadius: TIERS[mob.tier || 1]?.tele ?? 1
+		};
+	}
+	if (isRider(entity)) {
+		const rider = riderFields(entity);
+		return {
+			k: 'rider/' + rider.handle,
+			kind: 'resident',
+			avatar: rider.look & 1, look: rider.look, gear: rider.gear, physique: rider.physique,
+			rx: room[0], ry: room[1], x: rider.x, y: rider.y, z: rider.z,
+			vx: rider.vx, vy: rider.vy, face: rider.face, tumble: rider.tumble / 255,
+			drive: rider.drive >>> 0, dents: rider.dents >>> 0,
+			travel: rider.drive ? 5 | ((rider.handle >>> 8) << 6) : 0,
+			dash: rider.dash, approach: rider.approach,
+			tier: 0, mine: false, dead: false, hp: 100
 		};
 	}
 	if (!isPlayer(entity)) return undefined;
@@ -474,15 +546,20 @@ function drawnOf(entity: RenderedEntity, mine: boolean): Drawn | undefined {
 		dead: player.dead,
 		hp: player.hp,
 		travel: player.travel,
-		ambient: mine || player.travel ? player.ambient : undefined,
+		drive: (player.drive >>> 0) || undefined,
+		dents: (player.dents >>> 0) || undefined,
+		approach: player.drive && player.dash ? player.cd | (player.buf << 8) : undefined,
+		throttle: player.drive && !player.dash ? (player.buf << 24 >> 24) / 127 : undefined,
+		hand: player.drive ? player.held : undefined,
+		ambient: mine || player.travel || player.drive ? player.ambient : undefined,
 		vx: player.vx,
 		vy: player.vy,
 		airborne: player.air > 0,
 		vz: player.vz,
 		dash: player.dash,
-		shot: player.shot,
-		combo: player.combo,
-		defense: player.defense,
+		shot: player.combat & 255,
+		combo: (player.combat >>> 8) & 255,
+		defense: (player.combat >>> 16) & 255,
 		swing: player.swing
 	};
 }
@@ -510,9 +587,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let reports: Float64Array = new Float64Array();
 	let predictionClient: MobPitClient | undefined;
 	let predictedRoom: { zone: string; seed: number; x: number; y: number } | undefined;
-	const stepFrame = new Float64Array(20);
-	const motion = stepFrame.subarray(0, 13);
-	const packedInput = stepFrame.subarray(13);
+	const stepFrame = new Float64Array(22);
+	const motion = stepFrame.subarray(0, 15);
+	const packedInput = stepFrame.subarray(15);
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
 		// The room drains inputs without stepping a dead player. Keep the SDK's
 		// acknowledgments and replay queue intact until it reports a respawn.
@@ -545,11 +622,20 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				predictedRoom = { zone, seed: hello.seed, x, y };
 			}
 			const { x, y } = predictedRoom;
+			// Until the ticket arrives the watched street can already
+			// supply the new room's parking, damaged walls and craters.
+			const previous = num(state.roadPreview);
+			const edge = motion[13] && Math.max(Math.abs(motion[0]!), Math.abs(motion[1]!)) > ROOM_SIZE / 2;
+			if ((previous || edge) && !remounting && view.streetStep) {
+				const next = view.streetStep(motion, packedInput, hello.seed, x, y, previous);
+				return { ...unpackStep(next), roadPreview: next[15] ?? 0 };
+			}
 			if (!glue.pitStepFrame) return unpackStep(step(motion, packedInput, hello.seed, x, y));
 			glue.pitStepFrame(stepFrame, hello.seed, x, y);
 			const next = unpackStep(stepFrame);
-			const facing = stepFrame[13];
+			const facing = packedInput[0];
 			if (facing !== undefined && Number.isFinite(facing)) next.face = facing;
+			if (previous) next.roadPreview = 0;
 			return next;
 		} catch (error) {
 			// Prediction can also be called during socket event delivery. Let it
@@ -578,7 +664,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host || airfield ? undefined : 'WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · 6 choose a pet, 4 cycle, 5 ability, 7 close camera, 8 coat · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. D-pad left/right cycle pets, up uses the ability and down toggles the close camera.',
+		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
 		client,
 		...hudOptions
 	});
@@ -590,7 +676,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	credits.rel = 'noopener';
 	credits.style.color = 'inherit';
 	hud.root.append(credits);
-	if (!host && !airfield && !habitats) {
+	if (!host && !training && !airfield && !habitats) {
 		const strip = document.createElement('a');
 		strip.className = 'ks-link';
 		strip.href = `/mobpit/webgpu/?world=habitats&zone=${AIRFIELD_ZONE}`;
@@ -598,14 +684,21 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		hud.root.prepend(strip);
 	}
 	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds(), !!host) : undefined;
-	function installMaterials(target: PitView) {
+	let materialJob: AbortController | undefined;
+	function prepareMaterials(target: PitView) {
 		const choice = params.get('s6k');
 		if (!habitats || choice === '0') return;
-		requestAnimationFrame(() => requestAnimationFrame(() => {
-			if (!stopped && target === activeView) void installSynth6k(target, inputEvents.signal, choice === '1');
-		}));
+		// The world and portrait already share the CPU on a software adapter.
+		// Keep the extra texture bake off that queue unless requested.
+		const bake = choice === '1' || !softwareAdapter(activeDevice);
+		materialJob = new AbortController();
+		const signal = materialJob.signal;
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() => void installSynth6k(target, signal, choice === '1', bake));
+		});
 	}
-	installMaterials(view);
+	inputEvents.signal.addEventListener('abort', () => materialJob?.abort(), { once: true });
+	prepareMaterials(view);
 	let debug = host ? params.has('debug') : habitats || airfield ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
@@ -618,6 +711,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		false,
 		(on) =>
 			rendererAction(() => {
+				if (document.body.classList.contains('fp-active')) return;
 				view.setView(on ? 'first' : 'third');
 				if (!on && document.pointerLockElement === canvas) document.exitPointerLock();
 			}),
@@ -713,16 +807,26 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		applyMotion();
 		reduceMotion.addEventListener('change', applyMotion, { signal: inputEvents.signal });
 	}
-	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3 }>();
+	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3; opacity?: number; look?: Particle }>();
 	let effectSeq = 0;
 	const worldPoint = (zone: string, point: Vec3): Vec3 => {
 		const [rx, ry] = parseRoom(zone) ?? [0, 0];
 		return [point[0] + rx * ROOM_SIZE, point[1] + ry * ROOM_SIZE, point[2]];
 	};
-	function effect(points: Vec3[], color: number, radius: number, ms: number, key = `effect-${effectSeq++}`, normal?: Vec3): string {
+	function effect(points: Vec3[], color: number, radius: number, ms: number, key = `effect-${effectSeq++}`, normal?: Vec3, look?: Particle): string {
 		const born = performance.now();
-		effects.set(key, { points, color, radius, born, until: born + ms, normal });
+		effects.set(key, { points, color, radius, born, until: born + ms, normal, look });
 		return key;
+	}
+	/** A mark that lasts for as long as it is asked for each frame: an
+	 * arena's rune, its portals and what lies on its floor. One point with
+	 * a normal is a disc, one without is a ball, two are a beam whose shape
+	 * must stay the same under its key. */
+	function mark(key: string, points: Vec3[], color: number, radius: number, opacity: number, normal?: Vec3): void {
+		const now = performance.now();
+		const held = effects.get(key);
+		const born = held !== undefined && held.color === color && held.radius === radius ? held.born : now;
+		effects.set(key, { points, color, radius, born, until: now + 200, normal, opacity });
 	}
 	function marker(record: ShotRecord): void {
 		const p = (pt: Vec3) => worldPoint(record.zone, pt);
@@ -769,6 +873,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const crossing = new Map<string, { row: Drawn; until: number }>();
 	const slides = new Map<string, { from: Drawn; born: number }>();
 	const killed = new Map<string, number>();
+	/** Raiders that fell: they lie where they died for a moment. */
+	const fallen = new Map<string, { row: Drawn; until: number }>();
 	pit.on('kill', (event, zone) => {
 		const key = `${zone}:${event.mob}`;
 		const now = performance.now();
@@ -801,7 +907,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		blocked: () => !!remounting || !!host?.paused() || (airfield && !!(Number((client.predicted() ?? pit.me()?.fields)?.motor) & 15)),
 		// Named demo links go straight to play. Account creation and the
 		// normal standalone entry offer a first-time creator.
-		start: params.get('creator') === '1' ? 'open' : airfield || (!host && params.has('name')) ? 'play' : 'create'
+		start: params.get('creator') === '1' ? 'open' : airfield || training || (!host && params.has('name')) ? 'play' : 'create'
 	});
 	const paused = () => !!remounting || !!host?.paused() || character.open();
 	const controls = airfield ? flightControls(signal, paused) : undefined;
@@ -811,19 +917,58 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	let priorOrbit: Float64Array | undefined;
 	const companions = companionHud(panels.xpPanel, signal,
-		() => airfield || paused() || !!living?.browsing(), () => client.authority?.connection.canSendInput() ?? false);
-	const sampler = new InputSampler(window, () => paused() || !!living?.browsing() || companions.open(), 'melee');
+		(): boolean => airfield || paused() || arms.modal || !!living?.browsing(), () => client.authority?.connection.canSendInput() ?? false);
+	const arena = encounterHud({
+		stack: panels.top,
+		pit,
+		signal,
+		blocked: () => paused() || !!living?.browsing(),
+		worn: (item) => {
+			const mine = character.current();
+			return mine !== undefined && wearing(catalog.slots, mine.gear, item) === mine.gear;
+		},
+		equip: (item) => {
+			const mine = character.current();
+			return mine !== undefined && character.equip(wearing(catalog.slots, mine.gear, item), `${itemName(item)} equipped`);
+		}
+	});
+	// Floor heights under the rune and the mob slots of the current room.
+	const arenaFloor = { room: '', heights: new Map<string, number>() };
+	const floorAt = (zone: string, seed: number, room: readonly [number, number], x: number, y: number): number => {
+		if (arenaFloor.room !== `${seed}:${zone}`) {
+			arenaFloor.room = `${seed}:${zone}`;
+			arenaFloor.heights.clear();
+		}
+		const key = `${x},${y}`;
+		let height = arenaFloor.heights.get(key);
+		if (height === undefined) {
+			height = pit.pures.floorPatch({ seed, roomX: room[0], roomY: room[1], x, y, radius: 0, rings: 1, segments: 4 })[0] ?? 0;
+			arenaFloor.heights.set(key, height);
+		}
+		return height;
+	};
+	const lootSeen = new Map<string, number>();
+	let riding = false;
+	const arms = fieldArms({
+		pit, canvas, signal, params: airfield ? new URLSearchParams() : params,
+		travel: !airfield && (!host || !!host.training), view: () => view, effect,
+		sound: field?.sound ?? new HabitatSound(signal),
+		audio: field?.audio, paused: (): boolean => airfield || riding || paused() || !!living?.browsing() || companions.open(),
+		reduced: () => reduceMotion.matches
+	});
+	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing() || companions.open(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
 	let chargeQueued = false;
-	let padChargeHeld = false;
+	const fieldPad = new FieldPad();
+	window.addEventListener('blur', () => fieldPad.reset(), { signal });
 	let fireQueued = false;
 	let lastFireAt = 0;
 	window.addEventListener(
 		'keydown',
 		(event) => {
-			if (paused() || companions.open() || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
+			if (arms.active || arms.pending || paused() || companions.open() || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
 				event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
 			if (event.code === 'KeyR') fireQueued = true;
@@ -837,7 +982,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		'pointerdown',
 		(event) =>
 			rendererAction(() => {
-				if (event.button !== 0) return;
+				if (arms.active || event.button !== 0) return;
 				if (view.view() === 'first') {
 					if (document.pointerLockElement !== canvas) {
 						Promise.resolve(canvas.requestPointerLock?.()).catch(() => {});
@@ -863,7 +1008,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		'mousemove',
 		(event) =>
 			rendererAction(() => {
-				if (view.view() !== 'first' || document.pointerLockElement !== canvas) return;
+				if (arms.active || view.view() !== 'first' || document.pointerLockElement !== canvas) return;
 				view.look(event.movementX, event.movementY);
 			}),
 		{ signal }
@@ -877,32 +1022,40 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	};
 
 	let lastOrdinaryInput = -Infinity;
-	const sendCommandFrame = (): void => {
-		const sample = sampler.sample();
-		const travel = living?.sample();
-		if (sample.fire) fireQueued = true;
-		const pad = activeGamepad();
-		const down = pad?.mapping === 'standard' && pad.buttons[PAD.l3]?.pressed === true;
-		if (down && !padChargeHeld && document.hasFocus()) chargeQueued = true;
-		padChargeHeld = down;
-		const move = cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
+	const exploreIdle: PitInput = {
+		mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
+	};
+	const drivePacing = new DrivePacing(PIT_RULES.inputCapacity);
+	const sendCommandFrame = (tickMs: number): void => {
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
+		riding = !!body.drive;
+		if (!riding) drivePacing.reset();
+		if (riding && arms.active) arms.stow();
+		const sample = sampler.sample(body.drive ? 'drive' : 'move');
+		const use = living?.sample();
+		// Resolve the chord against the latest rendered seats. The slower
+		// expedition HUD can still be showing a passenger's last frame.
+		const travel = use && !body.drive && (use.interact || sample.interact)
+			? { ...use, occupied: !!view.streetPose()[18] } : use;
+		if (sample.fire && !sample.interact) fireQueued = true;
+		// Drivers send steering and pedal axes in chassis space. Rotating
+		// the camera to check a cross street must leave the tyres alone.
+		const move = body.drive ? sample : cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
 		let input: PitInput = {
 			mx: toAxis(move.x),
 			my: toAxis(move.y),
-			buttons: pitButtons(sample, body, view.view() === 'first', !!field?.exploring(), travel),
+			buttons: pitButtons(sample, body, view.view() === 'first', field?.exploring() ?? params.get('explore') === '1', travel),
 			yaw: view.aimYaw(),
 			pitch: view.aimPitch(),
 			shot: 0,
 			delayMs: 0
 		};
 		const now = performance.now();
+		const fitting = character.take(now);
 		if (character.open()) {
 			chargeQueued = fireQueued = false;
 			clickFrom = undefined;
-			pit.noteArrivalInput(client.sendInput(character.take(now) ?? {
-				mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
-			}));
+			pit.noteArrivalInput(client.sendInput(fitting ?? exploreIdle));
 			return;
 		}
 		if (controls) {
@@ -910,14 +1063,21 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			pit.noteArrivalInput(client.sendInput(controls.command(sample, move, body.motor)));
 			return;
 		}
-		// A companion order owns its input frame, like a fitting.
-		const order = companions.take(!!field?.exploring());
-		if (order !== undefined) {
+		// Fittings, arena readiness and companion orders each own one input frame.
+		const explore = !!field?.exploring();
+		const exclusive = fitting ?? (arena.takeReady() ? readyFrame(explore) : companions.take(explore));
+		if (exclusive !== undefined) {
 			chargeQueued = fireQueued = false;
-			pit.noteArrivalInput(client.sendInput(order));
+			pit.noteArrivalInput(client.sendInput(exclusive));
 			return;
 		}
-		if (paused() || travel?.sowing || living?.browsing() || companions.open()) chargeQueued = fireQueued = false;
+		if (!body.drive && (arms.active || arms.pending)) {
+			chargeQueued = fireQueued = false;
+			clickFrom = undefined;
+			pit.noteArrivalInput(client.sendInput(arms.step(input, body)));
+			return;
+		}
+		if (body.drive || sample.interact || travel?.interact || paused() || travel?.sowing || living?.browsing() || companions.open()) chargeQueued = fireQueued = false;
 		const ready = now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30;
 		if (chargeQueued && (travel?.interact || document.querySelector('.pit-rooms.chart-open'))) chargeQueued = false;
 		if (chargeQueued && ready) {
@@ -936,9 +1096,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			}
 		}
 		chargeQueued = fireQueued = false;
-		if (canSkipIdle(body, input, client.predictor?.pending, now - lastOrdinaryInput) &&
+		const interval = riding ? drivePacing.interval(input, client.pendingInputCount, tickMs) : tickMs;
+		if (interval === undefined) return;
+		if (!riding && canSkipIdle(body, input, client.predictor?.pending, now - lastOrdinaryInput) &&
 			client.authority?.connection.canSendInput()) return;
-		const seq = client.sendInput(input);
+		const seq = client.sendInput(input, interval);
 		if (seq !== undefined) lastOrdinaryInput = now;
 		pit.noteArrivalInput(seq);
 	};
@@ -952,71 +1114,79 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	// during the first portrait or terrain submission. Keep sampling at
 	// the room rate. Both callers feed one pacer on the same clock so a
 	// timer and a frame can never spend the same tick twice.
-	let inputTimer = 0;
+	let softwareInputTimer = 0;
 	const watchSoftwareInput = () => {
-		clearInterval(inputTimer);
-		if (!softwareRenderer(activeDevice)) return;
+		clearInterval(softwareInputTimer);
+		if (!softwareAdapter(activeDevice)) return;
 		const pumpInput = () => commandFrames.update(performance.now(), sendCommandFrame);
-		inputTimer = window.setInterval(() => {
+		softwareInputTimer = window.setInterval(() => {
 			if (!remounting && !document.hidden) rendererAction(pumpInput);
 		}, commandFrames.intervalMs);
 	};
-	signal.addEventListener('abort', () => clearInterval(inputTimer), { once: true });
+	signal.addEventListener('abort', () => clearInterval(softwareInputTimer), { once: true });
 	watchSoftwareInput();
 
 	let last = performance.now();
+	const rideTimings = new RideTimings();
+	document.addEventListener('visibilitychange', () => rideTimings.pause(), { signal });
+	let pacing = new FramePacing();
+	let pixels = 0;
 	let lastStats = -Infinity;
 	const drawn: Drawn[] = [];
+	const audible: Drawn[] = [];
 	const seen = new Set<string>();
 	const names = new Map<string, string>();
 	const hits: { row: Drawn; drop: number }[] = [];
-	let pendingFrame: GPUDevice | undefined;
 	let firstPlayer: number | undefined;
 	let previewActive = false;
 	const drawFrame = (frameTime: number): void => {
-		companions.pollPad();
+		const now = softwareAdapter(activeDevice) ? performance.now() : frameTime;
+		const pad = activeGamepad();
+		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() || companions.open() ||
+			document.hidden || !document.hasFocus();
+		const action = fieldPad.read(pad, blocked);
+		if (action === 'blast') chargeQueued = true;
+		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
 		if (remounting) return;
-		// The private fitting room has its own canvas and device. A slow
-		// world submission must never block opening or drawing the preview.
-		const device = activeDevice;
-		const software = softwareRenderer(device);
-		// A queued animation timestamp can predate the last timer tick.
-		const now = software ? performance.now() : frameTime;
+		if (!document.hidden) rideTimings.begin(performance.now(), client.predictor?.lastAck);
+		// The fitting room has its own canvas and GPU queue. A cold terrain
+		// frame on a software adapter can block the first preview for a minute.
 		character.draw(now);
-		// Both canvases share the software adapter. Its first habitat pass
-		// can stall animation callbacks, so keep that queue clear until the
-		// creator closes. Still sample commands and send fittings as usual.
+		const software = softwareAdapter(activeDevice);
 		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
-		// Allow a cold cell to wake, but still allow play if the profile
-		// never arrives. Give the save confirmation a frame to paint.
-		const waitingForProfile = software && (firstPlayer === undefined ||
-			(character.awaitingProfile() && now - firstPlayer < 30_000));
-		// Uploading terrain while the last portrait is still running can
-		// block the main thread in writeBuffer, even after a successful save.
-		const usingAdapter = !!software && character.usingAdapter();
-		const closingPreview = previewActive && !usingAdapter;
-		previewActive = usingAdapter;
+		// A cold room may take time to deliver the account. Allow play
+		// even if the profile never arrives.
+		const waitingForProfile = software && character.awaitingProfile() &&
+			(firstPlayer === undefined || now - firstPlayer < 30_000);
+		// The studio timer may still be driving this tick. Yield back to
+		// the browser to present the save before submitting the landscape.
+		const studio = software && character.usingAdapter();
+		const closingPreview = previewActive && !studio;
+		previewActive = studio;
+		commandFrames.update(now, sendCommandFrame);
 		const covered = character.open() && pit.arrival.snapshot()?.status === 'playable';
-		if ((pendingFrame && pendingFrame === device) || waitingForProfile || previewActive ||
-			closingPreview || (covered && now - last < 100)) {
-			// Acknowledgements and actions can arrive between world draws.
+		if (waitingForProfile || studio || closingPreview || (covered && now - last < 100) || !pacing.canRender(activeDevice)) {
 			const owner = pit.me();
 			if (owner) companions.show(playerFields(owner), view.view() === 'first');
-			commandFrames.update(now, sendCommandFrame);
 			return;
 		}
+		if (habitats && pixels !== pacing.pixels) {
+			pixels = pacing.pixels;
+			view.setFramePixels(pixels);
+		}
+		arms.perf.begin(performance.now());
 		const elapsedMs = Math.max(0, now - last);
 		const dt = Math.min(elapsedMs, 50) / 1000;
 		last = now;
+		arms.pad(dt);
 		const stick = rightStick();
-		if (!character.open() && (stick.x !== 0 || stick.y !== 0)) {
+		if (!arms.active && !character.open() && (stick.x !== 0 || stick.y !== 0)) {
 			if (view.view() === 'first') {
 				view.look((stick.x * STICK_YAW * dt) / LOOK_PX.first, (-stick.y * STICK_PITCH * dt) / LOOK_PX.first);
 			} else {
 				view.look((stick.x * STICK_YAW * dt) / LOOK_PX.orbit, (-stick.y * STICK_PITCH * dt) / LOOK_PX.orbit);
 			}
 		}
-		commandFrames.update(now, sendCommandFrame);
 		const here = pit.room();
 		if (!airfield && here === AIRFIELD_ZONE) return enterAirfield();
 		const hello = pit.hello();
@@ -1054,25 +1224,71 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		const authority = client.authority;
 		if (airfield) reports = stands(rendered, hello && `${here}:${hello.entity}`);
 		drawn.length = 0;
+		audible.length = 0;
 		seen.clear();
 		names.clear();
 		hits.length = 0;
 		let me: Drawn | undefined;
 		let culled = 0;
+		let predicting = false;
+		const equipment = new Map<string, Map<number, ReturnType<typeof handsFields>>>();
+		const cabins = new Map<string, Map<number, { pulling: number; locals: number }>>();
+		const waves = new Map<string, { depth: number; wave: number }>();
+		for (const entity of rendered) {
+			if (entity.stale) continue;
+			if (entity.predicted) predicting = true;
+			if (isHands(entity)) {
+				const hands = handsFields(entity);
+				let zone = equipment.get(entity.zoneId);
+				if (!zone) equipment.set(entity.zoneId, zone = new Map());
+				zone.set(hands.owner, hands);
+				continue;
+			}
+			if (!isPit(entity)) continue;
+			const run = pitFields(entity);
+			if (run.cabins?.length) {
+				const seats = new Map<number, { pulling: number; locals: number }>();
+				const data = new DataView(run.cabins.buffer, run.cabins.byteOffset, run.cabins.byteLength);
+				for (let i = 0; i + 7 <= data.byteLength; i += 7) {
+					seats.set(data.getUint32(i, true), { pulling: data.getUint16(i + 4, true), locals: data.getUint8(i + 6) });
+				}
+				cabins.set(entity.zoneId, seats);
+			}
+			if (run.run) waves.set(entity.zoneId, { depth: run.depth, wave: run.wave });
+		}
 		for (const entity of rendered) {
 			const mine =
 				entity.predicted ||
-				(authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);
-			const row = drawnOf(entity, mine);
+				(!predicting && authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);
+			const row = drawnOf(entity, mine, waves.get(entity.zoneId));
 			if (row === undefined) continue;
+			if (training && !mine && row.kind === 'player') {
+				const fighter = arms.peer(entity.id);
+				if (fighter.hidden) continue;
+				row.tie = fighter.tie;
+				if (fighter.health !== undefined) {
+					row.hp = fighter.health;
+					row.dead = fighter.health <= 0;
+				}
+			}
 			seen.add(row.k);
+			fallen.delete(row.k);
 			if (isPlayer(entity)) {
 				const player = playerFields(entity);
+				const hands = equipment.get(entity.zoneId)?.get(entity.id);
+				if (hands && !player.drive && !player.dead) {
+					Object.assign(row, weaponState(hands.weapon));
+				}
+				const cabin = cabins.get(entity.zoneId)?.get(entity.id);
+				if (cabin) {
+					row.pulling = cabin.pulling;
+					row.locals = cabin.locals;
+				}
 				if (mine) {
 					companions.show(player, view.view() === 'first');
 					field?.companion(petKind(player.pet), player.petStatus);
 				}
-				names.set(row.k, `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
+				names.set(row.k, row.tie === 'mate' ? `◆ ${player.name} · ${row.hp} HP` : `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
 			}
 			const previous = health.get(row.k);
 			if (previous !== undefined && previous.hp > row.hp) hits.push({ row, drop: previous.hp - row.hp });
@@ -1107,6 +1323,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				me = displayed;
 				if (me.defense === 4 && previous && previous.row.defense !== 4 && !reduceMotion.matches) trauma.add(0.24);
 			}
+			// Footsteps, grenade anchors and assist need the replicated bodies
+			// even when a player turns the camera away.
+			audible.push(displayed);
 			const x = displayed.rx * ROOM_SIZE + displayed.x;
 			const y = displayed.ry * ROOM_SIZE + displayed.y;
 			// Test several points around the body so it remains visible at the viewport edge.
@@ -1115,6 +1334,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				culled += 1;
 				continue;
 			}
+			if (!mine && arms.hiddenBySmoke(displayed)) continue;
 			drawn.push(displayed);
 		}
 		const stop = (row: Drawn, duration: number) => {
@@ -1157,7 +1377,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			const row = previous.row;
 			if (row.kind === 'mob' && !killed.has(key) && Math.max(Math.abs(row.x), Math.abs(row.y)) > ROOM_SIZE / 2 - 3)
 				crossing.set(key, { row, until: now + 500 });
+			if (row.raider !== undefined && killed.has(key))
+				fallen.set(key, { row: { ...row, dead: true, hp: 0, state: 0, tele: 0, held: false }, until: now + 1600 });
 			health.delete(key);
+		}
+		for (const [key, value] of fallen) {
+			if (now >= value.until) fallen.delete(key);
+			else drawn.push(value.row);
 		}
 		for (const [key, value] of crossing) {
 			if (now >= value.until) crossing.delete(key);
@@ -1170,6 +1396,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		let ghostGap: number | undefined;
 		if (authoritative !== undefined && authority !== undefined) {
 			const g = playerFields({ fields: authoritative });
+			// A predicted step onto the pavement can lead the parking patch by
+			// several seconds. Keep the stopped chassis while the server still
+			// has this player at the wheel.
+			if (me) me.pending_exit = !me.drive && g.drive ? g.drive & 255 : undefined;
 			const [rx, ry] = parseRoom(authority.zoneId) ?? [0, 0];
 			if (me !== undefined) ghostGap = Math.hypot((rx - me.rx) * ROOM_SIZE + g.x - me.x, (ry - me.ry) * ROOM_SIZE + g.y - me.y);
 			if (ghostOn && (me === undefined || Math.hypot(ghostGap ?? 0, g.z - me.z) > (first ? 0.8 : 0.02)))
@@ -1213,34 +1443,92 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		const renderStart = performance.now();
 		// Movement follows the network clock even when a frame takes over 50 ms.
 		// Water contacts need the actual interval between these actor samples.
+		const warden = arms.updatePractice(now, dt, me);
+		if (warden && !arms.hiddenBySmoke(warden)) {
+			audible.push(warden);
+			drawn.push(warden);
+		}
 		if (flight && me) me.destination = flight.destination();
 		view.sync(JSON.stringify(drawn), elapsedMs);
-		living?.refresh(view, rendered, me, now);
-		stones.refresh(view, rendered, now);
+		const slow = airfield ? 0 : arms.frame(now, dt, me, audible, elapsedMs / 1000);
+		living?.refresh(view, rendered, me, now, sampler.usingPad);
+		stones.refresh(view, rendered, now, here, seed);
+		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
+		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
+		arena.update(stats, me?.dead ?? false);
+		// The arena in the world: its rune, the announced wave's portals and
+		// what its waves left on the floor.
+		const glow = reduceMotion.matches ? 0.8 : 0.6 + 0.3 * Math.sin(now / 150);
+		const up: Vec3 = [0, 0, 1];
+		if (here !== undefined && at !== undefined && stats?.run && roomLayout !== undefined && lastRoom === here && pit.pures.loaded()) {
+			const phase = RUN_PHASES[stats.run];
+			const on = (x: number, y: number, lift: number): Vec3 => worldPoint(here, [x, y, floorAt(here, seed, at, x, y) + lift]);
+			const open = phase !== 'telegraph' && phase !== 'active';
+			mark('arena-rune', [on(ARENA.runeX, ARENA.runeY, 0.05)], open ? 0x7fe7ff : 0x3d5a66, ARENA.runeRadius, open ? glow : 0.35, up);
+			if (phase === 'telegraph')
+				for (const [i, slot] of roomLayout.mobs.entries()) {
+					if (!((stats.spawns >>> i) & 1)) continue;
+					mark(`arena-portal-${i}`, [on(slot.x, slot.y, 0.05)], 0xff7a3d, 1.1, glow, up);
+					mark(`arena-rise-${i}`, [on(slot.x, slot.y, 0.05), on(slot.x, slot.y, 3.4)], 0xffb070, 0.07, glow);
+				}
+		}
+		const floorLoot: { key: string; point: Vec3; item: number; rarity: number }[] = [];
+		for (const entity of rendered) {
+			if (!isLoot(entity) || entity.stale) continue;
+			const loot = lootFields(entity);
+			const color = rarity(loot.rarity).color;
+			const point = worldPoint(entity.zoneId, [loot.x, loot.y, loot.z + 0.06]);
+			const seenAt = lootSeen.get(entity.key) ?? now;
+			lootSeen.set(entity.key, seenAt);
+			mark(`loot-disc:${entity.key}`, [point], color, 0.55, loot.landed ? 0.75 : 0.35, up);
+			if (loot.landed) {
+				mark(`loot-beam:${entity.key}`, [point, [point[0], point[1], point[2] + 7]], color, 0.09, glow);
+				floorLoot.push({ key: entity.key, point, item: loot.item, rarity: loot.rarity });
+			} else {
+				// It pops out in a short arc before it can be taken.
+				const t = Math.min(1, (now - seenAt) / 500);
+				mark(`loot-pop:${entity.key}`, [[point[0], point[1], point[2] + 0.3 + 1.5 * Math.sin(Math.PI * t)]], color, 0.16, 1);
+			}
+		}
+		for (const key of lootSeen.keys()) if (!effects.has(`loot-disc:${key}`)) lootSeen.delete(key);
 		if (effects.size) {
 			// Send the final empty array when the last effect expires.
-			for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
+			for (const [key, value] of effects) {
+				// Let the round-winning impact linger locally. Keep canisters
+				// and smoke on the same clock as their gameplay effects.
+				if (slow > 0 && (value.points.length > 1 || value.look?.kind === 'fragments' || value.look?.kind === 'mark')) {
+					value.born += slow;
+					value.until += slow;
+				}
+				if (now >= value.until) effects.delete(key);
+			}
 			view.effects(
 				JSON.stringify(
 					Array.from(effects, ([id, value]) => ({
 						id,
 						...value,
-						opacity: value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1
+						look: value.look && {
+							...value.look,
+							age: value.look.age ?? Math.max(0, (now - value.born) / (value.until - value.born))
+						},
+						opacity: value.opacity ?? (value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1)
 					}))
 				)
 			);
 		}
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
-		if (device && (airfield || software)) {
-			pendingFrame = device;
-			const release = () => {
-				if (pendingFrame === device) pendingFrame = undefined;
-			};
-			// Device loss is handled by observeRenderer. A completion from an
-			// old device must leave the replacement's frame alone.
-			void device.queue.onSubmittedWorkDone().then(release, release);
+		const submitted = performance.now();
+		arms.perf.armed = arms.active;
+		if (arms.active && view.firearmFlash()) arms.perf.drawn();
+		arms.perf.end(submitted);
+		if (!document.hidden) {
+			rideTimings.drawn(!!me?.drive, submitted);
+			if (me?.drive) rideTimings.position(
+				me.rx * ROOM_SIZE + me.x, me.ry * ROOM_SIZE + me.y, me.vx ?? 0, me.vy ?? 0
+			);
 		}
+		pacing.submitted(submitted, rideTimings.completed);
 		if (arrival?.status === 'pending') {
 			pit.reportArrivalFrame({
 				attempt: arrival.id,
@@ -1274,7 +1562,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		}
 		activeLabels.clear();
 		for (const row of drawn) {
-			if (row.kind !== 'player' || (row.mine && first)) continue;
+			if (row.kind !== 'player' || row.tie === 'foe' || (row.mine && first) || arms.hiddenBySmoke(row)) continue;
 			label(row.k, row.rx * ROOM_SIZE + row.x, row.ry * ROOM_SIZE + row.y, row.z + 2.3, names.get(row.k) ?? '', row.mine ? 'me' : '');
 		}
 		if (at !== undefined)
@@ -1293,6 +1581,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 					'door'
 				);
 			}
+		for (const loot of floorLoot)
+			label(`loot:${loot.key}`, loot.point[0], loot.point[1], loot.point[2] + 1.5, itemName(loot.item), `loot r${loot.rarity}`);
 		for (const [key, p] of popups) {
 			if (now >= p.until) {
 				popups.delete(key);
@@ -1313,7 +1603,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				el.remove();
 				labelNodes.delete(key);
 			}
-		crosshair.style.display = first ? '' : 'none';
+		crosshair.style.display = first && !arms.active ? '' : 'none';
 		if (!character.open()) hud.frame({ entities: rendered.length });
 		panels.update(now, rendered, me, first);
 		showCombat(me, !!read(me?.gear ?? catalog.everyday, sword));
@@ -1325,8 +1615,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		// map, combat feedback and first-playable reporting at frame rate.
 		if (now - lastStats < 250) return;
 		lastStats = now;
-		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
-		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
 		hud.row('You', host ? host.name : api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);
 		hud.row('Facts pending (zone)', String(stats?.pending ?? 0));
 		hud.row('Facts saved (zone)', String(stats?.committed ?? 0));
@@ -1334,7 +1622,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		hud.row('Kills in this room', String(stats?.kills ?? 0));
 		hud.row('Room tick interval', `${(stats?.tickMs ?? 0).toFixed(1)} ms avg · ${(stats?.tickMaxMs ?? 0).toFixed(1)} max`);
 		hud.row('Prediction', client.predictionEnabled ? 'on (pit_step in the renderer wasm)' : 'off (raw round trip)');
-		hud.row('Pending inputs', String(client.predictor?.pending.length ?? 0));
+		hud.row('Pending inputs', String(client.pendingInputCount));
 		hud.row('Ack seq', String(client.predictor?.lastAck ?? 0));
 		hud.row('Corrections', `${corrections} (last ${lastCorrection.toFixed(3)} m)`);
 		hud.row('Entities drawn / off screen', `${drawn.length} / ${culled}`);
@@ -1348,6 +1636,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				hud.row('Grass near / mid / far / horizon', [near, mid, far, horizon].join(' / '));
 				hud.row('Grass geometry', `${triangles} candidate triangles · ${calls} draws · ${tiles} tiles · ${clipped} clipped`);
 			}
+		}
+		if (debug) {
+			const ride = rideTimings.stats();
+			if (ride.frames) {
+				hud.row('Ride maxima (ms)', `frame ${ride.frame.toFixed(0)} · draw ${ride.draw.toFixed(0)} · CPU ${ride.cpu.toFixed(0)} · queue ${ride.queue.toFixed(0)} · ack ${ride.reply.toFixed(0)} · hold ${ride.hold.toFixed(0)}`);
+			}
+			const { inFlight, latency, skipped } = pacing.stats();
+			hud.row('GPU queue', `${canvas.width}×${canvas.height} · ${inFlight} in flight · ${latency.toFixed(1)} ms · ${skipped} deferred`);
 		}
 		hud.row('Frame CPU', `entities ${loopTime.toFixed(2)} ms · render ${renderTime.toFixed(2)} ms`);
 		hud.row('Ghost gap', ghostGap === undefined ? '—' : `${ghostGap.toFixed(2)} m`);
@@ -1377,9 +1673,20 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		hud.row('First playable frame', pit.arrivalStatus());
 		hud.row('Renderer', view.info());
 	};
+	// Chromium may withhold animation callbacks while presenting a slow
+	// software frame on either canvas. A save still needs input frames
+	// even while the first portrait is waiting for the GPU.
+	let inputTimer = 0;
+	signal.addEventListener('abort', () => clearTimeout(inputTimer), { once: true });
 	const frame = (now: number): void => {
 		rendererAction(() => drawFrame(now));
-		if (!stopped) animationFrame = requestAnimationFrame(frame);
+		if (stopped) return;
+		const studio = character.usingAdapter() && softwareAdapter(activeDevice);
+		if (!remounting && !document.hidden && (pacing.softwareBusy || studio)) {
+			inputTimer = window.setTimeout(() => frame(performance.now()), commandFrames.intervalMs);
+		} else {
+			animationFrame = requestAnimationFrame(frame);
+		}
 	};
 	animationFrame = requestAnimationFrame(frame);
 
@@ -1391,6 +1698,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		rooms: panels.rooms,
 		boards: panels.boards,
 		get renderer() { return activeView; },
+		firearms: arms.diagnostics,
+		firearmTiming(reset = false) {
+			const sample = arms.perf.snapshot();
+			if (reset) arms.perf.reset();
+			return sample;
+		},
 		synth6k: () => synth6kTelemetry(),
 		preparation: () => terrain?.stats(),
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
@@ -1402,6 +1715,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			const camera = Array.from(view.cameraState());
 			const mode = view.view(), yaw = view.aimYaw(), pitch = view.aimPitch();
 			remounting = { camera, effects: Array.from(view.effectStats()) };
+			materialJob?.abort();
 			field?.detach();
 			await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
 			try {
@@ -1409,7 +1723,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				terrain?.prime();
 				view.dispose();
 				releaseRenderer();
-				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, airfield);
+				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield);
 				activeView = view;
 				if (stopped) { releaseRenderer(); return; }
 				view.setCamera(camera[0], camera[1], camera[2]);
@@ -1418,10 +1732,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				view.setLod(lodOn);
 				if (!field) view.setReducedMotion(reduceMotion.matches);
 				observeRenderer();
+				pacing = new FramePacing();
+				pixels = 0;
 				watchSoftwareInput();
 				avatarsReady = loadAvatars(view);
 				living?.invalidate();
-				installMaterials(view);
+				prepareMaterials(view);
 			} catch (error) {
 				recover(error);
 				throw error;
@@ -1431,6 +1747,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			return view.info();
 		},
 		feel: () => ({
+			pacing: pacing.stats(),
+			ride: rideTimings.stats(),
 			trauma: trauma.value,
 			world: living?.read(),
 			hitStops: [...health.values()].filter((h) => h.stopUntil > performance.now()).length,
@@ -1455,7 +1773,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			return enterAirfield();
 		}
 		await pit.connectForArrival(zone);
-		if (!stopped) hud.row('Status', 'connected');
+		if (stopped) return;
+		// Mobs start targeting on join. Apply quiet exploration before the
+		// first animation callback, which may wait on terrain or GPU work.
+		// A real sampled command still has to confirm the controls are ready.
+		if (field?.exploring()) client.sendInput(exploreIdle);
+		hud.row('Status', 'connected');
 	})().catch((error: unknown) => {
 		if (!stopped) hud.row('Status', `failed: ${String(error)}`);
 		if (!stopped && airfield) {

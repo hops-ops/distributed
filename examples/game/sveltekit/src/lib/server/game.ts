@@ -1,3 +1,4 @@
+import { destination } from '$arena/mobpit/arms/yard-site.ts';
 import { env } from '$env/dynamic/private';
 import type { RequestEvent } from '@sveltejs/kit';
 import { createGameTicketHandler } from '@hops-ops/distributed/sveltekit/game/server';
@@ -18,7 +19,7 @@ export function isRoom(zone: string | undefined): zone is string {
  * secret (`CELLD_URL`, `DISTRIBUTED_INTERNAL_SECRET`). Undefined when the
  * player never played, or celld is not configured or unreachable.
  */
-export async function lastRoom(principal: string): Promise<string | undefined> {
+export async function lastRoom(principal: string, resume = false): Promise<string | undefined> {
 	const base = env.CELLD_URL;
 	const secret = env.DISTRIBUTED_INTERNAL_SECRET;
 	if (!base || !secret) return undefined;
@@ -28,8 +29,9 @@ export async function lastRoom(principal: string): Promise<string | undefined> {
 			signal: AbortSignal.timeout(2000)
 		});
 		if (!response.ok) return undefined;
-		const body = (await response.json()) as { current?: { zone?: unknown } | null };
-		const zone = body.current?.zone;
+		const body = (await response.json()) as { current?: { zone?: unknown } | null; returnRoom?: unknown };
+		const current = body.current?.zone;
+		const zone = resume && typeof current === 'string' && destination(current) !== 'field' ? body.returnRoom : current;
 		return typeof zone === 'string' && isRoom(zone) ? zone : undefined;
 	} catch {
 		return undefined;
@@ -84,13 +86,15 @@ export const tickets = createGameTicketHandler({
 	// when a doorway room in reach was refused WAKE_DENIED).
 	rateLimit: { max: 120, windowMs: 60_000 },
 	getSession: (event: RequestEvent) => event.locals.auth(),
-	zone: async ({ requested, principal }) => (isRoom(requested) ? requested : ((await lastRoom(principal)) ?? ENTRANCE)),
+	zone: async ({ requested, principal }) => (isRoom(requested) ? requested : ((await lastRoom(principal, true)) ?? ENTRANCE)),
 	// Proximity wake: an observer ticket may wake (and keep awake) only a
 	// room within two doorways of the room the player was last seen in
 	// (one doorway of slack: the next room's watchers are asked for right
 	// after a doorway, before the presence record follows).
 	wake: async ({ principal, zone }) => {
-		const from = parseRoom(await lastRoom(principal));
+		const current = await lastRoom(principal);
+		if (destination(current) !== 'field' || destination(zone) !== 'field') return false;
+		const from = parseRoom(current);
 		const to = parseRoom(zone);
 		if (from === undefined || to === undefined) return false;
 		const doors = Math.abs(from[0] - to[0]) + Math.abs(from[1] - to[1]);

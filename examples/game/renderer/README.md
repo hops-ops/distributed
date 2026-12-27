@@ -20,6 +20,7 @@ Mob Pit owns its scene generation, presentation and flat predicted-step ABI.
 | Room watches, handoff bridge, input pacing and arrival | [Mob Pit client](../client/src/mobpit/client.ts) |
 | World weather, water, combustion and botany | [Shared world crate](../../../distributed_game_world), with renderer-free authority code and presentation kernels |
 | Terrain and landmarks, chart and laser queries | Generated Rust pures, including `pit_room`, `terrain`, `field_guide`, `storm_chart`, `floor_patch` and `laser_path` |
+| [Procedural firearms](ports/firearms.md), optics, training environments and sound effects | [Geometry and rig](src/firearms.rs), [WebGPU passes](src/render/firearms.rs), [range and yard](src/training.rs), [audio guest](audio/src/arms.rs) |
 | WebGPU meshes, dynamic surfaces, effects and camera | [Renderer](src/render.rs) and its `render/` modules |
 | Browser controls, network and HUD | [WebGPU page](../client/src/mobpit/webgpu.ts), [world controls](../client/src/mobpit/habitats.ts), and [shared panels](../client/src/mobpit/panels.ts) |
 
@@ -39,11 +40,12 @@ or supplied by its worker. The cache key includes the seed and both room
 coordinates. Prediction applies the latest known wall damage separately and
 uses the regular seeded generator on a cache miss.
 
-`pitStepFrame` reuses a single buffer with 13 state values
-(`x y vx vy dash cd z vz air buf held ambient travel`) and seven inputs
+`pitStepFrame` reuses a single buffer with 15 state values
+(`x y vx vy dash cd z vz air buf held ambient travel drive dents`) and seven inputs
 (`mx my buttons yaw pitch shot delayMs`). The step reads confirmed water
 conditions from `ambient`. It writes the next state in place and replaces
 the first input slot with a heading in radians or NaN for no change.
+On a ride, the heading follows the chassis even when braking or reversing.
 The previous `pitStepFields` entry point remains available.
 
 ## Pin and setup
@@ -60,11 +62,18 @@ Build from `examples/game/renderer` with Rust, `wasm-pack` and the
 ./build.sh
 ```
 
-The script produces the WebGPU module, separate Wasm audio guest and offline
-material packs and seed illustrations in the ignored client and SvelteKit static directories. It
-runs the material authoring example natively. Preserve the
-[third-party notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md)
-when distributing those files.
+The script produces the WebGPU module, separate Wasm audio guest, offline
+material packs and seed illustrations in the ignored client and SvelteKit
+static directories. It runs the material authoring example natively.
+
+The renderer and its procedural city assets use the [MIT license](LICENSE).
+Both browser hosts include the license and the [world shader
+notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md).
+Keep the [Vesper credits](vesper/THIRD_PARTY_LICENSES.md), including
+the attribution for adapted 100STYLE motion, with the characters.
+The optional Synth-6K surfaces have a separate [MIT license](../client/public/synth6k/LICENSE)
+and [CC0 source list](../client/public/synth6k/PROVENANCE.md).
+Keep the [FPS lab notice](FPS-LAB-LICENSE.txt) with the renderer too.
 
 Start the game services and client from `examples/game`.
 
@@ -156,7 +165,7 @@ bits identify its visible coat. Only the active animal's coat travels in
 snapshots. [The private roster](../server/crawler/src/companions.rs)
 stores all three coat choices as base-three digits in the same save byte
 as the active species. Switching, recalling and crossing a doorway preserve
-each animal's look. In the pet menu, choose a swatch or press **8** to cycle
+each animal's look. In the pet menu, choose a swatch or press **minus** to cycle
 the current animal's coat.
 
 [Quadrupeds](src/quadruped.rs) use original, species-specific lofts and
@@ -164,7 +173,7 @@ rest skeletons. Each frame the stride solver fits four feet to the terrain.
 The colour and shadow passes use the same joints. Players share two mesh
 resolutions per species. Only the near mesh carries individual guard hairs.
 The environment uses the animal's location for wakes, grass, contact shadows
-and footprints. In third person, **7** moves the orbit to the animal and
+and footprints. In third person, **0** moves the orbit to the animal and
 **Escape** restores the player's camera.
 
 [Companion audio](audio/src/companion.rs) combines synthesized wings,
@@ -387,6 +396,7 @@ shader, then use the rule where the renderer builds or draws a room.
 | [Portal and temple](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.-1&weather=clear&season=summer&hour=10.5) | A window onto another map, with mirrored floors and folding walls | `portal.rs`, `temple.rs` | `temple/` |
 | [Mason's wall](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.1.-1&weather=clear&season=summer&hour=9.5) | Stones that come out one at a time, and a wall that falls when too few are left | `ruin.rs` | `ruin/` |
 | [Mason's cottage](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-2&weather=clear&season=summer&hour=9.5) | A house of stone and oak that keeps the rain out, until its walls no longer carry the roof | `ruin.rs` | `ruin/` |
+| [Coppercross](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&weather=clear&season=summer&hour=16.5&toward=north) | A destructible market city with walkable interiors, residents and seven ways to ride | [Street plan](../server/sim/src/mobpit/city.rs), [architecture](src/architecture/city.rs), [driving](../server/sim/src/mobpit/street.rs) | [city.wgsl](src/render/city.wgsl), [traffic.wgsl](src/render/traffic.wgsl) |
 
 A mountain, a cavern or the temple changes the ground itself. Movement,
 collision and the picture all read its height from `upland.rs`. A portal
@@ -402,6 +412,163 @@ which stones are gone and where the others lie. It draws them as smooth stones
 and straight timbers, never as cubes, and walks against the same shapes as the
 authority. From more than 12 m away a whole piece is drawn as only its visible
 sides, which looks the same with about a sixth of the triangles.
+
+### Walking Coppercross
+
+Start at the market in `pit.20.-60`. The gold compass northeast of the
+crossroads marks the guild hall. Walk in, turn left and go up the short
+flight. Cross the gallery at the back of the hall and take the stairs on
+the right. On each landing, walk around the railing toward the back of
+the building to climb again. The hall has six full floors above the gallery.
+Press **V** to look around in first person or **Y** to watch dusk fall.
+
+The compass switches to a north-up floor plan as you enter. The label
+matches the brass number on the landing. **UP** and **DN** mark the
+ends of usable flights. A broken flight loses its markers. Press **M**
+for the street map and **Escape** to return to the floor plan.
+
+Every shop and inn has a front door, a back door into a lane and a stairwell
+on the left as you enter from the street. Look for the open book, crossed
+needles and tankard on the hanging signs. The floors, furniture, windows
+and street share one space. You can look down from the gallery, walk
+straight through the ground floor or shoot through both doorways.
+
+To make another entrance, face the stonework beside the front door, fire
+with **R** and strike it up close with **Space**. A broken section opens
+for everyone. Stairs, stock and furnishings can break too. Bring down
+enough load-bearing wall or destroy the floor joists and the unsupported
+storeys collapse. Rubble from these buildings is visual. The mason's cottage
+southwest of the crossroads uses individual stones and beams with physics.
+
+The default seed places 153 multistorey buildings and the cottage across
+25 streamed rooms. The generator surveys a five-by-five site every 80
+rooms, avoiding the starting region, mountains and open sea. The street
+continues across each open room edge. Perimeter gates lead into the country.
+
+The server, browser predictor and renderer share the seeded Rust plan.
+Each room stores two damage bits per member, up to 512 bytes for a ruined
+block and zero for an intact one. The room restores damage from its
+snapshot. WebGPU draws the street and buildings in a shared mesh. Nearby
+rooms include the interiors, stair cuts, window reveals and shop displays.
+Farther out, the same plan supplies street facades and a simpler skyline.
+In clear weather the view reaches 76 m in the center and tapers to 49 m at
+the edge of town. This uses the existing room window.
+WGSL shades the paving, brick courses, timber, glazing, stock and fabric.
+The buildings, road furniture and vehicles use procedural geometry.
+The atlas thumbnail comes from the running demo.
+
+### Driving and skating
+
+Open **M** at the market. Point or tap to identify a building or a parked
+ride. Amber marks cars and trucks. Mint marks the lighter rides. The map
+shows the live inventory in rooms you can see. On the default seed there
+are 123 rides across the district. All seven kinds start at the market.
+
+| From the market crossroads | Where to look |
+|---|---|
+| North | Red car on the right beside the guild hall, inline skates on the left |
+| East | Bicycle and moped on the south curb, occupied green car on the north curb |
+| South | Motorcycle on the west side, skateboard on the east side |
+| West | Delivery truck along the north curb |
+
+Stand beside a ride and press **F**. Your character steps to the door or
+saddle before the controls engage. **W** accelerates, pedals or pushes.
+Release to coast. **S** slows you down and then reverses. Steer with
+**A** and **D** while looking around. **V** switches between the chase
+camera and the view from your seat. Hold **Space** to brake. **E** or
+**Shift** pulls the handbrake in a car or truck.
+
+Stop and tap **F** again. The person steps out on a clear side and the
+vehicle stays where it stopped. If both sides and ends are obstructed,
+move to a spot with room to get off. The receiving room saves parked
+vehicles, including their heading, elevation and damage, through room
+sleep. Anyone can take the wheel from there.
+
+A car seats four and a truck seats two. Approach a stopped, occupied cab
+and press **F** for a free seat. Stand behind the front door to favour the
+rear bench. The driver waits for the last door to close. Passengers can
+look around and leave at a stop. They travel with the driver across room
+boundaries. To pull someone out, stand beside their door and press
+**Shift + F**. The room checks the reach, speed and landing first.
+
+To try this alone, walk east from the crossroads past the guild hall.
+The green car by the north curb has a driver and someone in the back.
+Stand by the front left door on the road side and press **Shift + F**.
+The driver steps out, recovers and walks away. Press **F** after the
+door closes. The rear passenger stays in the car while you drive,
+even if you park it in another block. Other cars and trucks have a
+mix of empty and occupied seats.
+
+On a standard gamepad, use **Y / Triangle** to get on or off and steer
+with the left stick. **LT + Y** pulls an occupant out. Squeeze **RT** for
+power or **LT** to brake and reverse. **X / Square** applies the brakes
+and **B / Circle** pulls the handbrake.
+
+For a first drive, take the red car north past the guild hall. Try a
+low-speed turn at the next crossing, or keep going into the countryside.
+You can drive across pavements, yards and room boundaries. Rocks, steep
+slopes, deep water and walls still matter. The bike and motorcycle lean,
+the skateboard carves and the inline skates alternate strides. Enable
+sound under **B → Play & sound** to hear the engine change gear, tyres
+on different surfaces, bicycle freewheels, skate wheels, door latches
+and impacts.
+
+The Rust simulation and WebAssembly predictor share steering, powered
+and braked tyre forces, limited lateral grip, drag and the effect of slopes.
+Braking hard can lock the wheels. The handbrake locks the rear axle while
+the fronts keep turning. On dirt, adding power can spin the driven wheels.
+Pairs of ruts and skid marks follow the tyres across room boundaries and
+fade within 24 seconds. The ruts use shaded relief and leave the collision
+surface unchanged. A blast can break through the asphalt and leave a
+physical crater. The wheels then run on loose soil. Parked vehicles settle
+with the bed, and intact foundations keep their support.
+
+A glancing blow can scrape one panel. A harder crash buckles neighbouring
+panels, pulls the steering off line and can cost engine power. Impacts can
+shove other vehicles, knock over street furniture, break a water pipe or
+damage a wall. Steering, wheel spin, hinged doors and cranks share a pose
+with the hands and feet of the Vesper rig. The chassis rolls above the
+tyre contact points. The inside front wheel takes the tighter turn.
+
+The street population uses the bundled open-source Vesper generator and
+fitted clothing. A block seed selects outfits, faces, builds and routes.
+Up to twelve nearby walkers follow the world clock, wait at crossings
+and recover from impacts. Players and combatants hit by vehicles also
+take damage and knockback.
+
+When a city loads, the renderer submits a single invisible triangle for
+each material used along the road to the forest and shore. These draws
+let the GPU compile the pipelines before the first drive. The temporary
+meshes are released after submission. The client samples controls at the
+room tick rate even when the GPU queue is full. Hardware can have two
+frames in flight. A software adapter gets one.
+
+When you drive, the client looks ahead along your velocity for up to one
+second, stopping at the first room edge. This wakes the next room early,
+including when you reverse or slide. While the transfer is pending,
+the car can use the watched block's walls, parked vehicles and terrain
+cuts. If the street appears before the first observer packet, prediction
+uses its seeded walls and parking until the live report arrives. The camera
+stays in the original frame until the room signs the transfer. If the next
+block is missing, the client keeps the current room's limits. The server
+always decides where the car ends up.
+
+Each room accepts 90 outstanding inputs. When more than 45 commands
+await a reply, the client gradually sends fewer repeated pedal and
+steering samples. It continues to sample the controls at 30 Hz and keeps
+four spaces for changes such as braking and releasing the pedal. If the
+transfer queue fills, it drops repeated controls first.
+
+Press **O** to inspect the GPU queue and the most recent ride. The
+maxima measure time between animation callbacks, time between submitted
+frames, CPU time through submission, time until the queue signals completion
+and time between acknowledged inputs. The last reading, `hold`, measures
+how long the car stayed in place while the simulation reported at least
+2 m/s of motion. The page also exposes these in
+`window.mobpit.feel().ride` in milliseconds. Switching tabs suspends the
+measurements.
+
+### Excavation
 
 Try two **Z** shots from the [riverbank](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.5.4&toward=west&hour=10.5&weather=clear&season=summer&grass=lush).
 The first strips away paving and grass and exposes the soil. Cut through a
@@ -436,12 +603,12 @@ their own, with one WGSL file for each and no game around them.
 
 | Key | Action |
 |---|---|
-| WASD | Move, swim, steer or row the skiff |
+| WASD | Move, swim, row the skiff or drive a street vehicle |
 | E / Q | Dodge while moving, dash or break thin ice, jump or hold to fly with Skyweave |
 | U | Open or close character creation and equipment |
-| F | Interact, harvest, douse, operate a workshop, board or leave a skiff |
+| F | Interact, harvest, douse, operate a workshop, board or leave a skiff, take or park a ride |
 | X | Hold to dive in deep water, release to surface |
-| Space | Strike or hold to chain three punches or sword attacks |
+| Space | Strike on foot or brake while riding |
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
 | Z or L3 (left stick click) | Fire an impact charge five metres ahead, or at the crosshair in first person |
@@ -449,7 +616,7 @@ their own, with one WGSL file for each and no game around them.
 | I | Browse seeds, choose a variety or replant a harvested bed |
 | L | Point to the next landmark, including surveyed diving pools and nearby wildfires |
 | B / T / Y | World controls, cycle local weather, change solar hour |
-| M or minimap | Chart terrain, water, ice and wildfire. Zoom with + or −. Close with M or Escape. |
+| M or minimap | Find streets and parked rides or chart water, ice and wildfire. Zoom with + or −. Close with M or Escape. |
 
 The **B** panel offers three tabs.
 
@@ -488,8 +655,12 @@ Look for separate blades around the player's legs. In the browser console,
 The GPU drops stems outside the view or excluded by the terrain, density
 and weather before drawing. The game never waits for those counts.
 `window.mobpit.synth6k()` reports the separate terrain and stone texture
-upload. When `uploaded` is true, the atlas is resident. The `format` field
-identifies the actual upload format. The baker keeps one atlas in IndexedDB
+upload. Once `uploaded` is true, compare the surfaces using **B → Land →
+Synth-6K PBR maps**. The switch keeps your choice if WebGPU restarts.
+`format` reports the renderer’s atlas format. `bakerCompression` lists
+the compression formats available to the device that baked the maps.
+On a cache hit the worker skips baking, so only the upload format applies.
+The baker keeps one atlas in IndexedDB
 (up to 16 MiB plus metadata), keyed by preset contents, format and bake
 revision. When `cached` is true, the worker skipped GPU baking. The demo can
 still generate the maps with storage disabled. Software WebGPU adapters
@@ -497,10 +668,10 @@ reuse a cached atlas and otherwise use procedural materials to keep the
 CPU available for rendering. Use `&s6k=1` to opt into a software bake.
 Add `&s6k=0` to
 the meadow URL to compare the underlying procedural materials without
-changing the grass setting. Software adapters use those procedural
-materials by default to keep the character preview and terrain
-responsive. Add `&s6k=1` to run the bake on a software
-adapter too. The plain grid route omits both layers.
+changing the grass setting. Software WebGPU uses procedural surfaces by
+default to leave CPU time for the world and the character preview.
+Use `&s6k=1` to opt into the texture bake on those devices.
+The plain grid route omits both layers.
 
 Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
 with the margins of the water. Exposed leaves bleach from the tips. Cured
@@ -616,7 +787,7 @@ coverage and detailed implementation limits.
 | Solar atmosphere, clouds, spatial rain and snow, lightning and tornadoes | [Weather](ports/weather.md), [precipitation](ports/precipitation.md), [storms](ports/storm.md) |
 | Spectral waves, drainage, shore wetness, breaking surf, ice, underwater optics and vessel wakes | [Water](ports/water.md) |
 | Wildfire, aged lightning scars, ember handoff, lava, ash and metalworking | [Fire](ports/fire.md), [fuel and burnout measurements](ports/fire-behavior.md), [seams](ports/seams.md) |
-| Rust stereo weather, thunder, water and workshop audio in an AudioWorklet | [Sound](ports/sound.md) |
+| Rust stereo weather, thunder, water, workshop and street audio in an AudioWorklet | [Sound](ports/sound.md) |
 
 See [port evaluation](ports/evaluation.md) for integration coverage, performance
 measurements and remaining limits. GPU-accelerated waves, volumetric clouds,
@@ -713,23 +884,39 @@ CELLD_BIN="$(../../../scripts/celld.sh check)" \
   npm run test:webgpu
 ```
 
-The suite checks 35 atlas starts, signed-world exploration without admission,
-landmark and storm launches, controls, sound opt-in, worker and storage
-fallbacks, and a playable arrival after each of twelve doorway crossings
-including a delayed Welcome. It exercises a flooded WebGL 2 crossing and an
-actual WebGPU device loss, compares predicted and authoritative motion, and
-checks remount and effect reuse. With the same environment, `npm run test:streaming`
-checks WebGPU arrivals and repeated handoffs. Run `npm run test:fallback`
-separately for worker caching, unavailable workers and renderer recovery. `npm run test:webgpu-parity` runs the grid comparison and the
-[Three scene example](../three_scene/). Tests use ordinary game inputs and
-real authority sessions.
+The suite checks 37 atlas starts, exploration without admission, landmarks,
+storms, controls, opt-in sound and a flooded WebGL 2 crossing. It compares
+the moving server ghost with the authoritative replica across twelve
+doorways, delaying one Welcome by 500 ms to catch accumulated input lag.
+Tests also cover persistent storage, renderer recovery, device loss,
+remounting and effect reuse. The city tests climb the guild hall and
+verify shared damage. The traffic tests drive all seven rides and follow
+a car between players across a live block boundary.
+
+With the same environment, run `npm run test:streaming` for WebGPU arrivals
+and repeated handoffs. Run `npm run test:fallback` for worker caching,
+unavailable workers and renderer recovery. Use `npm run test:webgpu-parity`
+for the grid comparison and the [Three scene example](../three_scene/).
 
 To measure the WebGPU client with the same environment, run `npm run perf:webgpu`
 in the client directory. Select routes with `npm run perf:webgpu -- grid crowd meadow sea storm`.
+Use `npm run perf:webgpu -- drive` to take the market car to the shore and
+reverse back. This measures the entire trip across six room transfers.
+The report includes frame intervals, the longest GPU and server delays,
+each transfer time and the number of inputs replayed by the next room.
+`ride.draw` measures the longest gap between drawings. `longestHoldMs`
+measures the longest span of repeated drawings with the chassis stationary
+to within one centimetre while predicted speed is at least 2 m/s.
+Use `MOBPIT_DRIVE_LATENCY_MS=150 npm run perf:webgpu -- drive` to delay
+room traffic throughout the drive. To test a slow first crossing, run
+`MOBPIT_DRIVE_DELAY_MS=11000 npm run perf:webgpu -- drive`. Only the first
+driver admission is delayed. The benchmark still requires the same car
+to make all six crossings and checks the replay against room capacity.
+
 The `crowd` scene adds eight synthetic Vesper players around the local player
 on the client. It exercises the renderer with a single authority connection.
-Each headless 1440×810 run waits for the player model and a playable frame,
-warms up, then reports 360 submitted frames as JSON. `cpuMs` covers the game
+Each headless 1440×810 run waits for the player model and a playable frame.
+The five stationary routes report 360 submitted frames each after warmup. `cpuMs` covers the game
 callback, `syncMs` and `renderMs` measure the two Wasm calls within it, and `intervalMs`
 includes display pacing. GPU work continues asynchronously. The benchmark
 counts WebGPU calls, buffer upload bytes and direct triangles across all passes per frame in a
