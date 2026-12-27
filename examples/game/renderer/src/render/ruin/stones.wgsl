@@ -202,7 +202,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let n=normalize(out+(u.view*vec4(look.tilt,0.)).xyz);
     let lean=turn*(dpdxFine(relief)*r+dpdyFine(relief)*t)/max(abs(dot(dx,r)),1.e-12);
     face=normalize(n-lean*min(1.,1.6/max(length(lean),1.e-6)));
-    let snow=settled.x*smoothstep(.35,.80,s.local_normal.y+.12*grit);
+    // It hangs over the thin lower edges of shingles and slates.
+    let lip=select(0.,1.-smoothstep(.004,.008,dot(s.uv2,abs(climbs))),dressed && s.local_normal.y>-.8);
+    let snow=settled.x*smoothstep(.35,.80,s.local_normal.y+.12*grit+1.4*lip);
     rough=mix(rough,.80,snow);
     return vec4(mix(color,vec3(.79,.87,.95),.94*snow),1.);
 }
