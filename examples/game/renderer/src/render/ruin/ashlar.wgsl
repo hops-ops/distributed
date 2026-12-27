@@ -8,7 +8,8 @@ fn granite(c:Cut,q:vec3<f32>)->f32{
     return (.86+.22*smoothstep(.42,.70,large.x)+.16*(middle.y-.5)+.14*(small.y-.5))*(1.-.36*mica);
 }
 // Big stones that masons squared: sandstone, granite and limestone. Each came
-// from another bed, was dressed by another hand, and has weathered since.
+// from another bed, was dressed by another hand, and has weathered since. Paint 1
+// is a finer limestone, for what is carved: jambs, arches and copings.
 fn ashlar(c:Cut,kind:i32)->Finish{
     let q=c.own;
     let old=1.-c.fresh;
@@ -19,6 +20,8 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     let sand=grains(q,.0026);
     let grit=detail(c,q.yxz,.0062);
     let sharp=fine(c,.0032);
+    let carved=kind==3 && c.paint==1;
+    let coarse=select(1.,.35,carved);
 
     // Corners and edges have flaked off, on some much more than on others.
     let flake=smoothstep(.58,.80,lump.x)*.020*r.z;
@@ -29,11 +32,13 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     if kind==0 {color=mix(color,vec3(.380,.270,.200),.7*step(.88,r.y));}
     if kind==1 {color=mix(vec3(.300,.265,.225),vec3(.330,.325,.315),r.x);}
     if kind==3 {color=mix(vec3(.440,.405,.330),vec3(.520,.505,.455),r.x);}
+    if carved {color=mix(vec3(.510,.485,.415),vec3(.570,.555,.500),r.x);}
     var core=color*1.15;
     // One bed is paler than the next, and whole stretches of a wall weathered
     // alike.
     let zone=grains(c.place,3.4);
-    color*=mix(.64,1.26,r.w)*(.76+.48*smoothstep(.25,.75,zone.x));
+    let differ=select(vec2(.64,1.26),vec2(.86,1.12),kind==3);
+    color*=mix(differ.x,differ.y,r.w)*(.76+.48*smoothstep(.25,.75,zone.x));
     color=mix(color,vec3(dot(color,vec3(.3,.6,.1)))*vec3(1.05,1.,.92),.75*step(.62,fract(c.tone*71.3+.3*zone.y)));
     var relief=0.;
     if kind==1 {
@@ -51,11 +56,11 @@ fn ashlar(c:Cut,kind:i32)->Finish{
         color*=1.+.42*(sand.x-.5)*sharp;
         color=mix(color,color*vec3(1.06,.95,.80),smoothstep(.45,.85,broad.y+.25*(bed.x-.5))*f32(kind!=3));
     }
-    color*=(.80+.40*broad.x)*(.86+.28*lump.y)*(.88+.24*dent.y)*(.84+.32*grit.y);
-    relief+=.0075*broad.z+.0050*lump.y+.0022*dent.z*fine(c,.015)+.0020*grit.x+.0006*sand.x*sharp;
+    color*=mix(1.,(.80+.40*broad.x)*(.86+.28*lump.y)*(.88+.24*dent.y)*(.84+.32*grit.y),coarse);
+    relief+=coarse*(.0075*broad.z+.0050*lump.y+.0022*dent.z*fine(c,.015)+.0020*grit.x+.0006*sand.x*sharp);
 
     // What tool the mason had, and how much of that the weather left.
-    let left=smoothstep(.36,.66,broad.x*.6+lump.z*.4)*old;
+    let left=smoothstep(.36,.66,broad.x*.6+lump.z*.4)*old*coarse;
     if r.z<.40 {
         // The point: a pit for each blow.
         let blow=strewn(q,.017);
@@ -76,7 +81,7 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     relief+=.0045*margin*smoothstep(.022,.040,joint.edge+.008*(dent.y-.5)+.008*(lump.y-.5));
 
     // Pits where softer grains fell out.
-    let hole=pocks(c,q,.030,smoothstep(.35,.75,lump.z)*select(.9,.3,kind==1))*old;
+    let hole=pocks(c,q,.030,smoothstep(.35,.75,lump.z)*select(.9*coarse,.3,kind==1))*old;
     color*=1.-min(.45,110.*hole);
     relief-=hole;
 
