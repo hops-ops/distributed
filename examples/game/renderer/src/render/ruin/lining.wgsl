@@ -172,8 +172,8 @@ fn woven(c:Cut)->Finish{
     // Creases, where somebody sat, or as it was thrown there: narrow, and most of
     // the cloth is smooth.
     let bend=grains(q,.21);
-    let valley=abs(grains(vec3(q.xy+.07*(bend.xy-.5),q.z)*vec3(.22,1.,1.),.085).x-.5);
-    let creased=(1.-smoothstep(.0,.085,valley))*smoothstep(.42,.66,bend.z);
+    let valley=abs(grains(vec3(q.xy+.12*(bend.xy-.5),q.z)*vec3(.5,1.,1.),.17).x-.5);
+    let creased=(1.-smoothstep(.0,.045,valley))*smoothstep(.55,.74,bend.z);
     let bent=.0012*(grains(q,.022).xy-.5);
     let at=(q.xy+bent)/vec2(.0062,.0034);
     let row=floor(at.y);
