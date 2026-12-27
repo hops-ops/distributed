@@ -17,9 +17,14 @@ const NICHE: i16 = 400;
 /// above it stand on a part of it.
 pub(super) const FLAT: i16 = (WALL[1] - WALL[0]) / 2 + 200;
 /// Too wide for a joint, and too narrow to see through.
-pub(super) const GAP: i16 = 40;
+pub(super) const GAP: i16 = 12;
+/// Rough stones touch from further away.
+const ROUGH: i16 = 40;
 /// Half of how wide the foot of the wall is gone at the breach.
 pub(super) const BREACH: i16 = 3400;
+/// Half of how wide the way out of a tower onto the walk is where it ends. Beside
+/// it the parapet meets the tower.
+const JAMB: i16 = 840;
 /// The parapet of the walk.
 const PARAPET: Span = [2000, 2380];
 
@@ -373,7 +378,7 @@ impl Works {
         });
         let parapet = Run {
             gap: GAP,
-            clear: Some(LINE - PARAPET[1]),
+            clear: Some(JAMB),
             ..*run
         };
         self.battlement(&parapet, PARAPET, WALK, narrows, below);
@@ -402,7 +407,7 @@ impl Works {
         let frame = self.frame(base);
         let gone = fallen(up, [300; 2]);
         let snap = |v: i16| v / CELLS * CELLS;
-        let whole = [snap(gone[0] - 700), snap(ends[1])];
+        let whole = [snap(gone[0] - 700), snap(ends[1] - ROUGH)];
         let count = 10;
         let level = |row: i16| (up[1] - up[0]) / CELLS * row / count;
         let mut below = Vec::new();
