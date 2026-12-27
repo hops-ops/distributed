@@ -7,6 +7,7 @@ fn roofing(c:Cut,kind:i32)->Finish{
     let spot=detail(c,q,.021);
     let grit=detail(c,q,.0021);
     let k=vec3(fract(c.tone*5.3),fract(c.tone*17.9),fract(c.tone*41.3));
+    let out=1.-c.inside;
     var look:Finish;
     if kind==13 {
         // It was split by hand, so its face is wavy, and here and there a thin
@@ -25,11 +26,14 @@ fn roofing(c:Cut,kind:i32)->Finish{
         look.relief-=.0030*flake*fine(c,.006);
         look.color=mix(look.color,vec3(.200,.212,.222)*(.7+.6*grit.z),.5*flake*fine(c,.006));
     } else {
-        look.color=mix(vec3(.330,.125,.070),vec3(.490,.235,.135),k.x);
-        look.color=mix(look.color,vec3(.235,.088,.052),.8*step(.78,k.y));
+        look.color=mix(vec3(.300,.150,.092),vec3(.470,.290,.190),k.x);
+        look.color=mix(look.color,vec3(.215,.110,.074),.8*step(.78,k.y));
         // Sand of the mould, and where flames licked it.
         look.color*=.80+.26*slow.x+.26*(grit.x-.5)+.16*(spot.x-.5);
         look.color=mix(look.color,vec3(.170,.085,.060),.34*smoothstep(.55,.95,slow.y+.25*k.z));
+        // Clay is rough, so dust and dead lichen stay on it, on some more than
+        // on others.
+        look.color=mix(look.color,vec3(.215,.190,.150),out*mix(.15,.60,k.z)*smoothstep(.30,.65,.6*slow.y+.4*spot.y));
         look.relief=.0008*grit.y*fine(c,.003)+.0006*spot.y;
         // It sagged a little when it dried.
         if c.face==2 && c.half.y<1. {look.relief-=.055*c.on.y*c.on.y;}
@@ -37,8 +41,7 @@ fn roofing(c:Cut,kind:i32)->Finish{
         look.relief+=eased(c,.004);
     }
     // Years of rain: soot, and crusts that grow in rings.
-    let out=1.-c.inside;
-    look.color=mix(look.color,vec3(.055,.052,.046),.26*out*smoothstep(.44,.80,.6*slow.z+.5*spot.z));
+    look.color=mix(look.color,vec3(.055,.052,.046),select(.26,.45,kind==14)*out*smoothstep(.42,.76,.6*slow.z+.5*spot.z));
     let crust=lichen(c,q,.16*smoothstep(.35,.75,slow.x));
     look.color=mix(look.color,crust.rgb,.60*crust.a*fine(c,.02));
     return weathered(c,look,slow,spot,grit);
