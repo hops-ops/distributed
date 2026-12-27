@@ -517,7 +517,9 @@ marks sealed depressions as dry.
 
 With the demo built, run
 `cd client && node --test tests/mobpit-earth-browser.mjs` from the game
-directory to check two WebGPU players against a fresh room.
+directory to check two WebGPU players, a late join and a doorway round
+trip. The original cuts must return with the player and the neighbouring
+room must stay intact.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.

@@ -672,11 +672,18 @@ trench. In first person (**V**), aim at the ground with the crosshair
 within 22 m. The first solid surface stops the charge. Cover shields mobs,
 loose stones can lose their support and the laser shares the cooldown.
 
+To open a river channel, enter [Wildflower Meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&toward=west&hour=14.5&weather=clear&season=summer&grass=lush)
+in a fresh room. Fire once beside the blue tower. Stay in place and turn
+about 60° right. Fire into the strip of land between the crater and the
+river. Both cuts fill from the river. Wade in and the player starts
+swimming where the pool gets deep.
+
 The room [excavates the voxels](server/sim/src/mobpit/earth.rs) and sends
 the settled depths to players and observers. Their movement, laser sights
 and combat warnings follow the new surface. The map shows the new banks
-and pools. Depths survive room sleep. Only players present at impact see
-the blast and hear it.
+and pools. Depths survive room sleep. For stereo impacts, press **B**,
+open **Play & sound** and enable **Sound**. Joining a room shows the
+crater without replaying the blast or its sound.
 
 To add another explosive, call
 [`MobPit::excavate_ground`](server/rooms/src/zone/blast.rs) from the

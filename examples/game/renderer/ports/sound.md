@@ -51,6 +51,16 @@ Pass the nearest audible fire sources in order of relevance. The mixer keeps up 
 
 The host should only create or resume the browser audio context from an authorized gesture. It supplies the listener-relative distances and pans, schedules the generated PCM, and turns weather updates and combat/combustion events into the calls above. `WeatherMixer::render` and `FireSynth::render` are also exposed independently for numerical verification and host-specific mixing. `render_fire_sound` produces finite stereo PCM, supports scored bursts and equal-power loop crossfades, and bounds the output allocation.
 
+### Impact charges
+
+In WebGPU Habitats, press **B**, open **Play & sound**, enable **Sound**
+and press **B** to return to play. Fire with **Z** or **L3**. A live
+impact within 48 m sends the distance and camera-relative pan to
+[`audio_blast`](../audio/src/lib.rs). The worklet plays a sharp impact
+and delays the low rumble by the travel time of sound at 343 m/s.
+The persistent terrain report carries no sound, so returning to an
+excavated room stays quiet.
+
 ## Source coverage
 
 | Feature | Port |
