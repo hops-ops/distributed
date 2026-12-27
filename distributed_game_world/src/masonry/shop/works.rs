@@ -162,13 +162,6 @@ impl Works {
         self.plan.seats.last_mut().expect("it was just laid")
     }
 
-    /// Another lattice, on that of the building.
-    pub fn lattice(&mut self, frame: Frame) -> u16 {
-        let frames = &mut self.plan.frames;
-        frames.push(frame.on(&frames[0]));
-        frames.len() as u16 - 1
-    }
-
     /// What is left of a space along an axis, between all that reaches into it.
     pub fn free(&self, [lo, hi]: Space, axis: usize) -> Vec<Span> {
         let meets = |[from, to]: &&Space| (0..3).all(|k| from[k] < hi[k] && lo[k] < to[k]);
@@ -333,7 +326,7 @@ impl Works {
                 at: [middle * 1e-3, 0., low * 1e-3],
                 turn: [0., (0.5 * turn).sin(), 0., (0.5 * turn).cos()],
             };
-            let on = self.lattice(frame.on(&on.frame()));
+            let on = self.plan.lattice(frame.on(&on.frame()));
             let seat = Seat::new(at, size, if key { Limestone } else { Brick });
             self.plan
                 .seats

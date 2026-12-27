@@ -80,11 +80,26 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         color=mix(color,vec3(.42,.60,.54)*glow,.55*rim);
         cover=max(cover,.55*rim);
     }
+    // A jar is clear, a bottle of wine green and one of oil golden. One looks
+    // through the more glass the nearer to its outline.
+    let ware=(i32(round(s.uv1.y))%8192)/32;
+    if ware>1 {
+        let tinted=select(select(vec3(.300,.270,.050),vec3(.022,.050,.018),ware==3),vec3(.62,.68,.64),ware==2);
+        let along=pow(1.-facing,2.5);
+        color=mix(tinted*lit*(.45+.9*along),mirror,clamp(much,0.,1.));
+        cover=mix(select(.80,.07,ware==2),.90,max(along,much));
+        let up=q.x/max(s.uv2.x,.001);
+        if ware==3 && side<3 && up>-.62 && up<-.02 {
+            let word=step(.35,grains(vec3(q.x*1.,own.yz*.6),.007).x)*step(abs(up+.22),.09);
+            color=mix(vec3(.62,.57,.45),vec3(.16,.04,.03),.8*word)*lit*(.35+.65*facing);
+            cover=1.;
+        }
+    }
     // Only the closest house has light of its own in its rooms. In the others one
     // sees no more than that somebody is home.
     let home=abs(s.position.xz-.5*(climate.house[0].xy+climate.house[0].zw))-.5*abs(climate.house[0].zw-climate.house[0].xy);
     let away_=evening()*smoothstep(.3,.6,max(home.x,home.y))*step(1.5,f32(side))*step(f32(side),2.5);
-    if away_>0. {
+    if away_>0. && ware==0 {
         let lamp=grains(s.position,2.6).x;
         let things=grains(s.position*vec3(1.,.7,1.),.34).x;
         let warm=LAMP*.36*(.50+.75*smoothstep(.25,.75,lamp))*(1.-.45*smoothstep(.48,.62,things));
@@ -117,7 +132,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     color=mix(color,SNOW*lit*1.3,snow);
     cover=max(cover,snow);
     // A lamp is of white glass.
-    if (i32(round(s.uv1.y))%8192)/32==1 {
+    if ware==1 {
         color=mix(vec3(.95,.93,.88)*day,vec3(4.,3.1,1.9),evening())*(.7+.3*facing);
         cover=1.;
     }

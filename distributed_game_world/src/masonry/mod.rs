@@ -13,6 +13,7 @@ mod castle;
 mod contact;
 pub mod cottage;
 pub mod daylight;
+mod goods;
 mod house;
 mod load;
 mod material;
@@ -25,7 +26,7 @@ pub mod wire;
 pub use building::Building;
 pub use contact::Joint;
 pub use load::Load;
-pub use material::{Bond, Breaks, Material, Traits, MORTAR, POTTERY};
+pub use material::{Bond, Breaks, Material, Traits, MORTAR, VESSEL};
 pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
 pub use strike::Blow;
 
@@ -94,6 +95,13 @@ impl Frame {
     }
 }
 
+/// A turn about an axis.
+fn about(axis: usize, by: f32) -> [f32; 4] {
+    let mut turn = [0., 0., 0., (0.5 * by).cos()];
+    turn[axis] = (0.5 * by).sin();
+    turn
+}
+
 /// What is built, before anything happened to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -122,6 +130,12 @@ impl Plan {
             seats: Vec::new(),
             halls: Vec::new(),
         }
+    }
+
+    /// Another lattice, on the first one: its number.
+    fn lattice(&mut self, frame: Frame) -> u16 {
+        self.frames.push(frame.on(&self.frames[0]));
+        self.frames.len() as u16 - 1
     }
 
     pub fn frame(&self, piece: &Piece) -> &Frame {

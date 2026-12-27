@@ -24,6 +24,61 @@ fn cut(plan: &Plan, all: &mut Cluster, out: impl Fn(V3) -> bool) {
     }
 }
 
+/// Go along a way through a building, from this height on (m): how high it ends.
+/// Nothing may stand in it but what gives way to a body.
+pub(super) fn walk(plan: &Plan, way: &[[f32; 2]], ground: f32) -> f32 {
+    // Somebody this wide and tall, who steps this high (m).
+    let [wide, tall, step] = [0.34, 1.7, 0.36];
+    let pieces = plan.built().pieces;
+    let firm = pieces.iter().filter(|p| !p.seat(plan).gives_way());
+    let boxes: Vec<_> = firm
+        .flat_map(|p| p.boxes(plan, &Frame::level([0.; 3])))
+        .collect();
+    let mut feet = ground;
+    for leg in way.windows(2) {
+        for i in 0..=100 {
+            let at: [f32; 2] =
+                std::array::from_fn(|k| leg[0][k] + (leg[1][k] - leg[0][k]) * i as f32 / 100.);
+            let off = |[lo, hi]: &[V3; 2]| {
+                let away = |k: usize| (lo[k] - at[k]).max(at[k] - hi[k]).max(0.);
+                away(0).hypot(away(1))
+            };
+            let below = boxes
+                .iter()
+                .filter(|b| off(b) == 0. && b[1][2] < feet + step);
+            feet = below.map(|b| b[1][2]).fold(ground, f32::max);
+            let hits = |b: &&[V3; 2]| {
+                off(b) < wide && b[1][2] > feet + step + 0.02 && b[0][2] < feet + tall
+            };
+            let hit = boxes.iter().find(hits);
+            assert!(hit.is_none(), "{at:?} at {feet} m: {hit:?}");
+        }
+    }
+    feet
+}
+
+#[test]
+fn one_walks_through_the_house() {
+    let plan = Building::House.plan(5, Frame::level([0.; 3]));
+    // In at the door, into the kitchen and once around the island.
+    let kitchen = [
+        [3.5, 4.6],
+        [4.0, 5.0],
+        [5.5, 5.0],
+        [5.55, 8.4],
+        [7.35, 8.4],
+        [7.35, 5.3],
+        [5.5, 5.0],
+    ];
+    // And past the table and the chairs to the sofa and the far corner.
+    let living = [[3.5, 4.6], [2.85, 5.9], [2.6, 6.4], [2.6, 7.6], [1.6, 7.6]];
+    let level = 1e-3 * f32::from(plan.halls[0].from[2]);
+    for way in [&kitchen[..], &living[..]] {
+        let feet = walk(&plan, way, level);
+        assert!((feet - level).abs() < 0.03, "{feet}");
+    }
+}
+
 /// From nothing, which takes a shop of thousands of bricks many calls.
 fn strains(plan: &Plan, all: &Cluster) -> Vec<f64> {
     let mut load = Load::default();
@@ -553,14 +608,26 @@ fn every_building_fits_and_stands() {
         let mut all = plan.built();
         let (pieces, joints) = (all.pieces.len(), all.joints.len());
         let built = begin.elapsed();
-        assert!(all.shed(true).is_empty(), "{what:?}: something floats");
-        let worst = strains(&plan, &all).into_iter().fold(0., f64::max);
+        if let Some(loose) = all.shed(true).first() {
+            let seat = loose.pieces[0].seat(&plan);
+            panic!("{what:?}: {seat:?} floats at {:?}", plan.box_of(seat));
+        }
+        let strains = strains(&plan, &all).into_iter().zip(&all.joints);
+        let (worst, joint) = strains
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("it has joints");
         let mass = plan.built().mass(&plan) * 1e-3;
         println!(
             "{what:?}: {pieces} pieces, {joints} joints, {mass:.0} t, worst {worst:.2}, {built:?} {:?}",
             begin.elapsed()
         );
-        assert!(worst < 0.95, "{what:?}: {worst}");
+        assert!(
+            worst < 0.95,
+            "{what:?}: {worst} {:?}",
+            joint
+                .of
+                .map(|i| all.pieces.get(usize::from(i)).map(|p| p.seat(&plan)))
+        );
     }
 }
 
