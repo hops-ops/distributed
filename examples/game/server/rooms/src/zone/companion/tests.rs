@@ -20,9 +20,8 @@ fn order(shot: u16) -> PitInput {
 }
 
 impl Hunt {
-    fn new(level: u32) -> Self {
+    fn join(zone: &str) -> Self {
         let clock = ManualClock::new();
-        let zone = "pit.0.0";
         let mut room = ZoneHost::<MobPit>::new(
             zone,
             HostConfig::default(),
@@ -32,9 +31,19 @@ impl Hunt {
         let claims = TicketClaims::new("keeper", zone, u64::MAX, "hunt", Role::Player);
         let client = room.join(&claims, 0, "").unwrap().client;
         let player = *room.zone().players.keys().next().unwrap();
-        let (x, y) = room.zone().player_position(player).unwrap();
-        let pit = room.zone_mut();
-        pit.players.get_mut(&player).unwrap().level = level;
+        Self {
+            clock,
+            room,
+            client,
+            player,
+        }
+    }
+
+    fn new(level: u32) -> Self {
+        let mut hunt = Self::join("pit.0.0");
+        let (x, y) = hunt.room.zone().player_position(hunt.player).unwrap();
+        let pit = hunt.room.zone_mut();
+        pit.players.get_mut(&hunt.player).unwrap().level = level;
         pit.place_mob(1, x + 1.2, y);
         for m in pit.mobs.iter_mut().skip(1) {
             m.state = MobState::Dead;
@@ -44,12 +53,7 @@ impl Hunt {
         victim.state = MobState::Recover;
         victim.timer = 200;
         victim.hp = 60;
-        Self {
-            clock,
-            room,
-            client,
-            player,
-        }
+        hunt
     }
 
     fn tick(&mut self, input: PitInput) -> PlayerView {
@@ -69,6 +73,19 @@ impl Hunt {
                 ..Default::default()
             });
         }
+    }
+}
+
+#[test]
+fn a_reserved_room_never_admits_an_assisting_companion() {
+    for room in [
+        rooms::arms::yard::ROOM,
+        rooms::arms::yard::RANGE,
+        flight::ROOM,
+    ] {
+        let mut hunt = Hunt::join(&room_zone(room));
+        assert_eq!(hunt.tick(order(4)).pet, 0);
+        assert_eq!(hunt.tick(order(3)).pet_status, 0);
     }
 }
 
@@ -256,7 +273,8 @@ fn mend_never_overheals_or_resets_on_switch_or_recall() {
         },
         bond,
     };
-    let (arrival, outfit, condition, carried) = transfer::unpack(&to_bytes(&ticket));
+    let (arrival, outfit, condition, carried, unarmed) = transfer::unpack(&to_bytes(&ticket));
+    assert_eq!(unarmed, arms::Hands::default());
     assert_eq!(carried, bond);
     assert_eq!(arrival.0, Some(p.state));
     assert_eq!(to_bytes(&outfit.unwrap()), [3, 22, 40, 7, 4, 1, 5, 9, 80]);
@@ -265,8 +283,17 @@ fn mend_never_overheals_or_resets_on_switch_or_recall() {
         transfer::unpack(&to_bytes(&ticket.actor.fight)).3,
         Bond::default()
     );
+    let mut hands = arms::Hands::default();
+    hands.grenades = 0;
+    let armed = ArmedHandoff {
+        actor: ticket,
+        hands,
+    };
+    let (position, _, _, bonded, weapons) = transfer::unpack(&to_bytes(&armed));
+    assert_eq!(position.0, Some(p.state));
+    assert_eq!((bonded, weapons), (bond, hands));
     let old = BirdHandoff {
-        actor: ticket.actor,
+        actor: armed.actor.actor,
         kind: OWL,
         cooldown: 190,
         recovery: 35,

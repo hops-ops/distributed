@@ -1,0 +1,415 @@
+//! The part matrices for one draw. Positions are millimetres in the
+//! common frame. A moving part and the hand operating it share a transform.
+use super::*;
+use glam::{vec3, Mat4};
+use serde::Deserialize;
+
+#[derive(Default, Clone, Copy, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Frame {
+    pub slot: u8,
+    pub parts: u8,
+    pub seed: u32,
+    pub hip_fov: f32,
+    pub fov: f32,
+    pub ads: f32,
+    pub raise: f32,
+    pub reload: f32,
+    /// One-shell reload stages. Each has its own progress in `reload`.
+    /// Zero for magazines, otherwise start (1), insert (2), finish (3).
+    pub loading: u8,
+    pub empty_reload: bool,
+    pub sprint: f32,
+    pub bash: f32,
+    pub shot_age: f32,
+    pub heat: f32,
+    pub time: f32,
+    pub scope: f32,
+    pub zoom: f32,
+    pub blur: f32,
+    /// Near/far thresholds relative to the aiming point, and the
+    /// reload blur radius as a fraction of screen height.
+    pub focus: [f32; 3],
+    pub lean: f32,
+    pub height: f32,
+    pub roll: f32,
+    pub throwable: f32,
+    pub release: f32,
+    pub kind: u8,
+    pub reduced: bool,
+    pub no_flash: bool,
+    pub dry: bool,
+    pub preview: bool,
+    pub bench: [f32; 3],
+    pub inspection: [f32; 3],
+    pub flat: bool,
+    pub shift: [f32; 3],
+    pub turn: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(bytemuck::Pod, bytemuck::Zeroable, Clone, Copy)]
+pub struct Uniforms {
+    matrices: [[[f32; 4]; 4]; Part::COUNT],
+    pub view: [f32; 4],
+    pub light: [f32; 4],
+    pub signal: [f32; 4],
+    pub glass: [f32; 4],
+    pub coating: [f32; 4],
+    pub finish: [f32; 4],
+    pub bench: [f32; 4],
+    pub inspection: [f32; 4],
+    pub focus: [f32; 4],
+}
+
+pub const FOCAL: f32 = 2.2460368; // 1/tan(48°/2) as in the lab
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+fn pulse(a: f32, b: f32, c: f32, d: f32, x: f32) -> f32 {
+    smooth(a, b, x) * (1. - smooth(c, d, x))
+}
+fn rotation(angles: Vec3) -> Quat {
+    let a = angles * std::f32::consts::PI / 180.;
+    Quat::from_rotation_y(a.x) * Quat::from_rotation_x(-a.y) * Quat::from_rotation_z(-a.z)
+}
+fn pivot(at: Vec3, turn: Quat) -> Mat4 {
+    Mat4::from_rotation_translation(turn, at - turn * at)
+}
+
+impl Frame {
+    pub fn kit(self) -> Option<Kit> {
+        Kit::checked(self.slot, self.parts, self.seed)
+    }
+
+    pub fn uniforms(self, kit: Kit, aspect: f32, light: [f32; 4]) -> Uniforms {
+        let s = kit.sockets();
+        let pistol = kit.slot == 2;
+        let shotgun = kit.slot == 5;
+        let rifle = kit.slot == 3;
+        let aims = smooth(0., 1., self.ads);
+        let age = self.shot_age;
+        let (hip, angles, recoil) = match kit.slot {
+            2 => (vec3(96., -110., 396.), vec3(-5., 2., -3.), [32., 6.5, 2.5]),
+            3 => (vec3(129., -155., 448.), vec3(-6., 3., -4.), [60., 9., 3.]),
+            4 => (vec3(126., -153., 427.), vec3(-6., 3., -4.), [22., 3.2, 1.2]),
+            5 => (vec3(118., -127., 418.), vec3(-5., 3., -4.), [75., 12., 4.]),
+            _ => (vec3(132., -148., 421.), vec3(-6., 4., -4.), [12., 1.6, 0.8]),
+        };
+        let stow = 1. - smooth(0., 1., self.raise);
+        let sprint = self.sprint * (1. - aims);
+        let reload = match self.loading {
+            1 => smooth(0., 1., self.reload),
+            2 => 1.,
+            3 => 1. - smooth(0.34, 1., self.reload),
+            _ => pulse(0., 0.22, 0.78, 1., self.reload),
+        };
+        let bash = pulse(0., 0.16, 0.23, 1., self.bash);
+        let eye = vec3(0., -s.sight, s.relief - s.lens);
+        let mut p = hip.lerp(eye, aims);
+        let mut a = angles * (1. - aims);
+        p += vec3(5., -255., -86.) * stow + vec3(-41., -75., -58.) * sprint;
+        a += vec3(-9., -35., 24.) * stow + vec3(-23., -17., 28.) * sprint;
+        p += vec3(-42., if pistol { 83. } else { 52. }, -14.) * reload;
+        a += vec3(-15., 11., 36.) * reload;
+        p += vec3(-105., 75., 112.) * bash;
+        a += vec3(-49., 14., 28.) * bash;
+        let kick = if self.reduced { 0.2 } else { 1. } * (1. - smooth(0.008, 0.19, age));
+        p.z -= recoil[0] * kick;
+        a.y += recoil[1] * kick * (1. - aims * 0.69);
+        a.z += recoil[2] * kick;
+        p += Vec3::from(self.shift);
+        a += Vec3::from(self.turn);
+        let releasing = self.release > 0. && self.release < 1.;
+        let armed = if releasing {
+            1. - smooth(0.38, 1., self.release)
+        } else {
+            self.throwable
+        };
+        p += vec3(42., -276., 16.) * armed;
+        a += vec3(16., -32., 24.) * armed;
+        let model = Mat4::from_rotation_translation(rotation(a), p);
+        let mut transforms = [model; Part::COUNT];
+        let rack = if !self.empty_reload {
+            0.
+        } else if self.loading == 3 {
+            pulse(0., 0.23, 0.3, 0.59, self.reload)
+        } else if !shotgun {
+            pulse(0.72, 0.84, 0.87, 0.96, self.reload)
+        } else {
+            0.
+        };
+        let cycle = match kit.slot {
+            3 => pulse(0.16, 0.4, 0.55, 0.81, age),
+            5 => pulse(0.12, 0.27, 0.33, 0.48, age),
+            _ => 1. - smooth(0.009, 0.074, age),
+        }
+        .max(rack)
+        .max(if (self.dry || self.empty_reload) && pistol {
+            1. - smooth(0.75, 0.86, self.reload)
+        } else {
+            0.
+        });
+        let travel = match kit.slot {
+            2 => 27.,
+            3 => 55.,
+            5 => 85.,
+            _ => 40.,
+        };
+        let mut slide = Mat4::from_translation(-Vec3::Z * cycle * travel);
+        if rifle {
+            slide *= pivot(
+                vec3(0., 40., 0.),
+                Quat::from_rotation_z(1.17 * pulse(0.1, 0.22, 0.8, 0.94, age)),
+            );
+        }
+        transforms[Part::Action as usize] *= slide;
+        transforms[Part::Trigger as usize] *=
+            pivot(vec3(0., 0., 20.), Quat::from_rotation_x(0.21 * kick));
+        if shotgun {
+            transforms[Part::Left as usize] *= slide;
+        }
+        let out = pulse(0.13, 0.35, 0.48, 0.70, self.reload);
+        let movement = if pistol {
+            let path = Quat::from_rotation_x(PISTOL_RAKE.to_radians()) * -Vec3::Y;
+            path * (224. * out) - Vec3::X * (46. * smooth(0.35, 0.9, out))
+        } else if shotgun {
+            Vec3::ZERO
+        } else {
+            vec3(-45., -228., -36.) * out
+        };
+        let remove = Mat4::from_translation(movement);
+        transforms[Part::Magazine as usize] *= remove;
+        let reach = if shotgun {
+            reload
+        } else {
+            pulse(0., 0.15, 0.73, 0.95, self.reload)
+        };
+        // The pump stays forward between shells. The support hand lifts
+        // each shell into the loading port and returns for the next one.
+        let seat = smooth(0.12, 0.72, self.reload);
+        let insert = if self.loading == 2 {
+            pulse(0., 0.58, 0.71, 1., self.reload)
+        } else {
+            0.
+        };
+        transforms[Part::Insert as usize] = if self.loading == 2 && self.reload < 0.77 {
+            model
+                * Mat4::from_rotation_translation(
+                    Quat::from_rotation_x(-0.37 * (1. - seat)),
+                    vec3(-35., -105., 47.).lerp(vec3(0., -13., 108.), seat),
+                )
+        } else {
+            Mat4::ZERO
+        };
+        let to_mag = if shotgun {
+            vec3(-31., -100., -250.) + vec3(25., 70., 54.) * insert
+        } else if pistol {
+            vec3(3., -76., -12.)
+        } else {
+            vec3(10., -93., 83. - s.support)
+        };
+        transforms[Part::Left as usize] *= Mat4::from_translation(to_mag * reach) * remove;
+        if rifle {
+            let cycle = pulse(0.1, 0.24, 0.76, 0.94, age);
+            transforms[Part::Right as usize] *=
+                Mat4::from_translation(vec3(29., 112., -77.) * cycle);
+        }
+        let eject = age
+            - if shotgun {
+                0.25
+            } else if rifle {
+                0.37
+            } else {
+                0.
+            };
+        let case = if (0.0..0.54).contains(&eject) && !self.reduced {
+            Mat4::from_rotation_translation(
+                Quat::from_rotation_y(32. * eject) * Quat::from_rotation_x(12. * eject),
+                vec3(
+                    28. + 1770. * eject,
+                    39. + 1120. * eject - 4905. * eject * eject,
+                    59. - 320. * eject,
+                ),
+            )
+        } else {
+            Mat4::ZERO
+        };
+        transforms[Part::Brass as usize] *= case;
+        let flash = if self.reduced || self.no_flash || code(kit.parts, MUZZLE) == 1 {
+            0.
+        } else {
+            1. - smooth(0.012, 0.068, age)
+        };
+        if flash <= 0. {
+            transforms[Part::Flash as usize] = Mat4::ZERO;
+        }
+        let t = self.release;
+        let mut hand = Mat4::ZERO;
+        let mut body = Mat4::ZERO;
+        if armed > 0. {
+            // Throw from the shoulder, then let the open glove follow
+            // through and drop out of the bottom of the picture.
+            let reach = if releasing { smooth(0., 0.48, t) } else { 0. };
+            let drop = if releasing { smooth(0.3, 0.84, t) } else { 0. };
+            let amount = if self.reduced { 0.36 } else { 1. };
+            let at = vec3(-107., -312. + 241. * armed, 355.)
+                + vec3(83., 98., 195.) * reach * amount
+                - Vec3::Y * drop * 327.;
+            let angle = Quat::from_rotation_z(0.21 - 0.5 * reach)
+                * Quat::from_rotation_x(0.18 + 0.89 * reach);
+            hand = Mat4::from_rotation_translation(angle, at);
+            if !releasing || t < 0.21 {
+                body = hand;
+            }
+            if !releasing || t < 0.72 {
+                transforms[Part::Left as usize] = Mat4::ZERO;
+            }
+        }
+        let uncurl = if releasing { smooth(0.11, 0.42, t) } else { 0. };
+        transforms[Part::Grenade as usize] = body;
+        transforms[Part::Palm as usize] = hand;
+        transforms[Part::Fingers as usize] =
+            hand * pivot(vec3(-45., 0., 1.), Quat::from_rotation_y(-0.9 * uncurl));
+        transforms[Part::Thumb as usize] =
+            hand * pivot(vec3(-46., -12., -27.), Quat::from_rotation_y(0.66 * uncurl));
+        let mut bench = [0.; 4];
+        if self.preview {
+            // Centre the build beside the workbench or above it on narrow screens. The
+            // sight picture uses the same buffers, fittings and material.
+            let rear = match kit.slot {
+                2 => 78.,
+                3 => 335.,
+                4 => 304.,
+                5 => 320.,
+                _ => 87.,
+            };
+            let length = rear
+                + s.muzzle
+                + match code(kit.parts, MUZZLE) {
+                    1 => 153.,
+                    2 => 66.,
+                    _ => 0.,
+                };
+            // Place the camera on the grip axis then shift the projection.
+            // A lateral camera offset would enlarge one end of the stock.
+            let [panel, yaw, tilt] = self.bench;
+            let width = 1. - panel.clamp(0., 0.9);
+            let bottom = (-panel).clamp(0., 0.9);
+            let span = (1.62 * aspect * width).min(1.74 * (1. - bottom));
+            let z = (length * FOCAL / span).max(435.);
+            let at = vec3(0., 0., z);
+            let drift = if self.reduced {
+                0.
+            } else {
+                4. * (0.6 * self.time).sin()
+            };
+            let q = rotation(vec3(-77. + drift + yaw, 4., -12. + tilt));
+            let centre = vec3(0., -24., length * 0.5 - rear);
+            bench = [1. - width, 1., bottom, span];
+            transforms.fill(Mat4::from_rotation_translation(q, at - q * centre));
+            for part in [
+                Part::Right,
+                Part::Left,
+                Part::Insert,
+                Part::Brass,
+                Part::Flash,
+                Part::Grenade,
+                Part::Palm,
+                Part::Fingers,
+                Part::Thumb,
+            ] {
+                transforms[part as usize] = Mat4::ZERO;
+            }
+        }
+        let (base, accent) = kit.finish();
+        Uniforms {
+            matrices: transforms.map(|m| m.to_cols_array_2d()),
+            view: [aspect, FOCAL, self.time, self.ads],
+            light: if self.preview {
+                [-0.49, 0.74, -0.53, 1.53]
+            } else {
+                light
+            },
+            signal: if self.preview {
+                [0., self.heat, 0., 0.]
+            } else {
+                [flash, self.heat, self.scope, self.blur]
+            },
+            bench,
+            inspection: if self.preview {
+                let [x, y, zoom] = self.inspection;
+                [x, y, zoom.clamp(1., 4.), 0.]
+            } else {
+                [0., 0., 1., 0.]
+            },
+            focus: [
+                model.transform_point3(vec3(0., s.sight, s.lens)).z.max(8.),
+                self.focus[0],
+                self.focus[1],
+                if self.preview { 0. } else { self.focus[2] },
+            ],
+            glass: [s.sight, s.aperture, s.bore, kit.slot as f32],
+            coating: [base[0], base[1], base[2], (kit.seed % 997) as f32],
+            finish: [accent[0], accent[1], accent[2], self.kind as f32],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_loading_keeps_the_receiver_raised_and_the_pump_forward() {
+        let at = |loading, reload, empty_reload| {
+            let f = Frame {
+                slot: 5,
+                raise: 1.,
+                shot_age: 3.,
+                loading,
+                reload,
+                empty_reload,
+                ..Frame::default()
+            };
+            let u = f.uniforms(f.kit().unwrap(), 1.6, [0.; 4]);
+            let part = |part: Part| Mat4::from_cols_array_2d(&u.matrices[part as usize]);
+            (part(Part::Body), part(Part::Action), part(Part::Insert))
+        };
+        let (up, _, _) = at(1, 1., true);
+        for t in [0., 0.25, 0.5, 0.75, 1.] {
+            let (body, pump, shell) = at(2, t, true);
+            assert_eq!(up, body);
+            assert_eq!(up, pump);
+            assert_eq!(shell == Mat4::ZERO, t >= 0.77);
+        }
+        assert_eq!(at(3, 0.26, false).1, up);
+        assert_ne!(at(3, 0.26, true).1, up);
+        assert_eq!(at(3, 1., true).0, at(0, 0., false).0);
+    }
+
+    #[test]
+    fn every_sight_reaches_the_centre_of_the_screen() {
+        for (slot, parts) in [(2, 0), (3, 0), (3, 2), (4, 0), (4, 1), (5, 0), (8, 0)] {
+            let frame = Frame {
+                slot,
+                parts,
+                ads: 1.,
+                raise: 1.,
+                shot_age: 2.,
+                ..Frame::default()
+            };
+            let kit = frame.kit().unwrap();
+            let s = kit.sockets();
+            let uniforms = frame.uniforms(kit, 1.6, [0.; 4]);
+            assert!((uniforms.focus[0] - s.relief).abs() < 0.01);
+            let m = Mat4::from_cols_array_2d(&uniforms.matrices[0]);
+            let eye = m.transform_point3(vec3(0., s.sight, s.lens));
+            assert!(
+                eye.distance(Vec3::Z * s.relief) < 0.01,
+                "slot {slot}: {eye:?}"
+            );
+        }
+    }
+}

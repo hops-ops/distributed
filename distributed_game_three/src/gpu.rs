@@ -459,6 +459,12 @@ impl GpuApp {
         self.css_size
     }
 
+    /// Colour format of the offscreen scene, before the presentation blit.
+    #[must_use]
+    pub fn target_format(&self) -> wgpu::TextureFormat {
+        self.target.texture.format()
+    }
+
     /// Compile a custom output shader against this device.
     ///
     /// # Errors
@@ -534,8 +540,35 @@ impl GpuApp {
     ///
     /// [`GpuError`] when the device rejects the frame.
     pub fn present(&mut self) -> Result<(), GpuError> {
+        self.present_with(|_, _| {})
+    }
+
+    /// Present with an optional pass over the scene's resolved color. The
+    /// callback runs before the display blit, on the same device and queue.
+    /// This lets a game composite a cockpit or a view weapon with independent
+    /// depth without putting foreground geometry in world-space culling.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the device rejects the frame.
+    pub fn present_with(
+        &mut self,
+        pass: impl FnOnce(&Renderer, &RenderTarget),
+    ) -> Result<(), GpuError> {
         self.resize()?;
-        self.present_resized(CanvasOutput::Retained)
+        self.present_resized_with(pass)
+    }
+
+    /// Render the scene into an auxiliary target with the specified camera.
+    /// Neither the surface nor the presentation counter is touched.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] for a stale camera or a device error.
+    pub fn render_to(&mut self, camera: GpuNode, target: &RenderTarget) -> Result<(), GpuError> {
+        self.renderer
+            .render(&mut self.scene, camera, target)
+            .map_err(|err| GpuError(err.to_string()))
     }
 
     /// Resize if needed, place the camera, draw and present.
@@ -591,6 +624,26 @@ impl GpuApp {
     ///
     /// [`GpuError`] when acquiring the canvas or drawing the scene fails.
     pub fn present_resized(&mut self, output: CanvasOutput) -> Result<(), GpuError> {
+        self.draw_and_blit(output, |_, _| {})
+    }
+
+    /// Composite a foreground pass into a retained frame after resizing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a GPU error if the canvas or scene cannot be rendered.
+    pub fn present_resized_with(
+        &mut self,
+        pass: impl FnOnce(&Renderer, &RenderTarget),
+    ) -> Result<(), GpuError> {
+        self.draw_and_blit(CanvasOutput::Retained, pass)
+    }
+
+    fn draw_and_blit(
+        &mut self,
+        output: CanvasOutput,
+        pass: impl FnOnce(&Renderer, &RenderTarget),
+    ) -> Result<(), GpuError> {
         let frame = self
             .surface
             .get_current_texture()
@@ -611,6 +664,7 @@ impl GpuApp {
         self.target.options.store_multisampled_depth_buffer = true;
         result.map_err(|err| GpuError(err.to_string()))?;
         if !direct {
+            pass(&self.renderer, &self.target);
             // Both targets use the same format (or its sRGB view). The scene
             // already produced display values, so no output shader is needed.
             let mut encoder = self

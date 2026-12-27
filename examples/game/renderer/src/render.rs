@@ -24,6 +24,7 @@ use distributed_game_world::architecture::FireBowl;
 use distributed_game_world::botany::{self, Detail, Root, Season};
 use distributed_game_world::water::coast::Coast;
 use game_sim::arena::{HALF, PLAYER_RADIUS};
+use game_sim::mobpit::arms::{range, yard};
 use game_sim::mobpit::{
     pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain, DOOR_HALF,
     ROOM_SIZE, WALL_HEIGHT,
@@ -50,6 +51,7 @@ mod environment;
 mod excavation;
 mod finishes;
 mod fire;
+mod firearms;
 mod flight;
 mod foreground;
 mod foundry;
@@ -57,6 +59,8 @@ mod grass;
 mod grotto;
 mod growth;
 mod look;
+mod particles;
+mod replica;
 mod synth6k;
 use crate::habitat::focus as close_plants;
 mod life;
@@ -190,10 +194,16 @@ impl PitRenderer {
         canvas: HtmlCanvasElement,
         habitats: bool,
         airfield: Option<bool>,
+        training: Option<u8>,
     ) -> Result<PitRenderer, JsValue> {
-        let inner = Inner::mount(canvas.clone(), habitats, airfield.unwrap_or(false))
-            .await
-            .map_err(|err| JsValue::from_str(&err))?;
+        let inner = Inner::mount(
+            canvas.clone(),
+            habitats,
+            airfield.unwrap_or(false),
+            training.unwrap_or(0),
+        )
+        .await
+        .map_err(|err| JsValue::from_str(&err))?;
         let inner = Rc::new(RefCell::new(inner));
         let listeners = listen(&canvas, &inner)?;
         Ok(Self {
@@ -328,6 +338,16 @@ impl PitRenderer {
         // The habitat cycle writes its own scene fog and light from the
         // current spatial front or local preview during the frame.
         if inner.environment.is_some() {
+            return;
+        }
+        if let Some((_, x, y)) = inner.focus.filter(|&(_, x, y)| yard::practice((x, y))) {
+            inner.sky = Sky {
+                color: palette(0x9bbfca),
+                tint: palette(0xe3f5ff),
+                clear_m: if (x, y) == yard::RANGE { 94. } else { 21. },
+                fade_m: if (x, y) == yard::RANGE { 54. } else { 63. },
+                light: 1.07,
+            };
             return;
         }
         let k = 1.0 - (-dt_ms / 600.0).exp();
@@ -1073,6 +1093,67 @@ impl PitRenderer {
         )
     }
 
+    /// Update the foreground pose, or clear it when the weapon is stowed.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed frames without changing the rendered pose.
+    #[wasm_bindgen(js_name = setFirearm)]
+    pub fn set_firearm(&self, json: &str) -> Result<(), JsValue> {
+        let mut inner = self.inner.borrow_mut();
+        if json.is_empty() {
+            inner.arms = Default::default();
+        } else {
+            inner.arms.frame =
+                serde_json::from_str(json).map_err(|err| JsValue::from_str(&err.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Rewindable gallery positions use the very same fractional room
+    /// tick as the server. One shared mesh per finish, no per-tick rebuild.
+    #[wasm_bindgen(js_name=setRange)]
+    pub fn set_range(&self, tick: f64, fallen: u8) {
+        if !tick.is_finite() {
+            return;
+        }
+        let mut view = self.inner.borrow_mut();
+        let Inner { rooms, gpu, .. } = &mut *view;
+        let Some(room) = rooms.get(&yard::RANGE) else {
+            return;
+        };
+        for (i, &handle) in room.targets.iter().enumerate() {
+            let [x, y, z] = range::target(i).feet(tick);
+            if let Ok(node) = gpu.scene_mut().get_mut(handle) {
+                node.position = Vector3::new(x.into(), z.into(), y.into());
+                node.visible = fallen & (1 << i) == 0;
+            }
+        }
+    }
+
+    /// Whether the last foreground pass submitted a muzzle flash.
+    #[wasm_bindgen(js_name = firearmFlash)]
+    pub fn firearm_flash(&self) -> bool {
+        self.inner.borrow().arms.flashed
+    }
+
+    /// Slot, triangles, resident builds, foreground draws, lens draws,
+    /// held world meshes and resident world builds.
+    #[wasm_bindgen(js_name = firearmStats)]
+    pub fn firearm_stats(&self) -> Vec<u32> {
+        let scene = self.inner.borrow();
+        let mut stats = scene.arms.stats();
+        stats.push(
+            scene
+                .bodies
+                .values()
+                .filter(|b| b.firearm.carry.is_some())
+                .count() as u32,
+        );
+        stats.push(scene.rack.len() as u32);
+        stats
+    }
+
     /// Offscreen RGBA8 of the current camera. Width and height are the first
     /// eight bytes, little-endian, then tightly packed pixels.
     ///
@@ -1234,6 +1315,7 @@ impl Vegetation {
 }
 
 struct RoomChunk {
+    targets: Vec<Object3D>,
     floor: Option<Object3D>,
     basin: Option<Object3D>,
     original: Option<RoomTerrain>,
@@ -1713,6 +1795,7 @@ struct Body {
     bird: Option<raptor::Bird>,
     walker: Option<quadruped::Walker>,
     avatar: Option<avatar::Avatar>,
+    firearm: replica::Replica,
     root: Object3D,
     mesh: Object3D,
     nose: Option<Object3D>,
@@ -1770,7 +1853,9 @@ struct Inner {
     airfield: Option<flight::World>,
     sky: Sky,
     rock: Arc<Material>,
+    training: Option<Arc<Material>>,
     fog_program: Arc<ShaderProgram>,
+    particles: particles::Particles,
     avatar_program: avatar::Programs,
     flock: raptor::Flock,
     herd: quadruped::Herd,
@@ -1807,6 +1892,8 @@ struct Inner {
     distance: f64,
     orbit_pending: Vector3,
     first_person: bool,
+    arms: firearms::Arms,
+    rack: replica::Rack,
     look_yaw: f64,
     look_pitch: f64,
     dragging: Option<(i32, i32, i32)>,
@@ -1818,6 +1905,7 @@ impl Inner {
         canvas: HtmlCanvasElement,
         habitats: bool,
         airfield: bool,
+        practice: u8,
     ) -> Result<Self, String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
@@ -1837,10 +1925,11 @@ impl Inner {
         let mut gpu = GpuApp::mount(canvas, config)
             .await
             .map_err(|err| err.to_string())?;
-        let (flock, herd, avatar_program, fog_program) = futures_util::try_join!(
+        let (flock, herd, avatar_program, particles, fog_program) = futures_util::try_join!(
             raptor::Flock::new(&gpu, habitats),
             quadruped::Herd::new(&gpu, habitats),
             avatar::Programs::new(&gpu, habitats || airfield),
+            particles::Particles::new(&gpu),
             async {
                 gpu.compile_output_shader(RADIAL_FOG)
                     .await
@@ -1850,8 +1939,41 @@ impl Inner {
         )?;
         let mut rock = MeshPhongMaterial::default();
         rock.properties.vertex_colors = true;
-        rock.properties.vertex_program = Some(Arc::clone(&fog_program));
+        // The grid needs radial fog. In Habitats, replicas use the standard
+        // Phong depth pass so a held weapon can cast and receive shadows.
+        if !habitats {
+            rock.properties.vertex_program = Some(Arc::clone(&fog_program));
+        }
         rock.specular = Color::BLACK;
+        let training = if matches!(practice, 1 | 2) {
+            let room = if practice == 1 {
+                yard::ROOM
+            } else {
+                yard::RANGE
+            };
+            let field = crate::training::light::field(room);
+            let light = GpuBuffer::new(
+                gpu.renderer(),
+                bytemuck::cast_slice(&field),
+                BufferAccess::Read,
+            )
+            .map_err(|err| err.to_string())?;
+            let program = ShaderProgram::new(
+                gpu.renderer(),
+                include_str!("render/training.wgsl"),
+                &[&light],
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            let mut surface = MeshBasicMaterial::default();
+            surface.properties.vertex_colors = true;
+            surface.properties.vertex_program = Some(Arc::new(program));
+            surface.properties.side = Side::Double;
+            surface.properties.fog = false;
+            Some(Arc::new(Material::Basic(surface)))
+        } else {
+            None
+        };
         let camera = gpu.camera_node();
         let hemi = gpu.hemi_node();
         let sun = gpu.sun_node();
@@ -1895,7 +2017,9 @@ impl Inner {
             airfield: field,
             sky: Sky::default(),
             rock: Arc::new(Material::Phong(rock)),
+            training,
             fog_program,
+            particles,
             avatar_program,
             flock,
             herd,
@@ -1951,6 +2075,8 @@ impl Inner {
             },
             orbit_pending: Vector3::ZERO,
             first_person: false,
+            arms: Default::default(),
+            rack: Default::default(),
             look_yaw: std::f64::consts::FRAC_PI_2,
             look_pitch: 0.0,
             dragging: None,
@@ -2159,6 +2285,44 @@ impl Inner {
         Ok(changed)
     }
 
+    fn training_mesh(&mut self, root: Object3D, room: (i32, i32)) -> Result<Vec<Object3D>, String> {
+        let material = self.training.as_ref().unwrap_or(&self.rock).clone();
+        let geometry =
+            |m: distributed_game_world::architecture::Mesh| -> Result<Arc<BufferGeometry>, String> {
+                let uv = vec![0.; m.positions.len() / 3 * 2];
+                let mut geo = mesh_from(m.positions, uv, m.indices)?;
+                set_colors(&mut geo, m.colors)?;
+                Ok(Arc::new(geo))
+            };
+        self.spawn_material(
+            root,
+            geometry(crate::training::build(room, self.training.is_some()))?,
+            Arc::clone(&material),
+            Pose::default(),
+        )?;
+        let mut targets = Vec::new();
+        if room == yard::RANGE {
+            let fixed = geometry(crate::training::target(false))?;
+            let moving = geometry(crate::training::target(true))?;
+            for i in 0..range::TARGETS {
+                let target = range::target(i);
+                let [x, y, z] = target.feet(0.);
+                let shape = if target.moving() { &moving } else { &fixed };
+                let pose = Pose {
+                    position: Vector3::new(x.into(), z.into(), y.into()),
+                    ..Pose::default()
+                };
+                targets.push(self.spawn_material(
+                    root,
+                    Arc::clone(shape),
+                    Arc::clone(&material),
+                    pose,
+                )?);
+            }
+        }
+        Ok(targets)
+    }
+
     fn build_room(&mut self, seed: u32, x: i32, y: i32) -> Result<RoomChunk, String> {
         let ctx = PitRoomContext { seed, x, y };
         let layout = pit_room(&ctx);
@@ -2197,10 +2361,14 @@ impl Inner {
             material.specular = Color::BLACK;
             Arc::new(Material::Phong(material))
         };
+        let training = yard::practice((x, y));
+        let mut targets = Vec::new();
         let mut floor_node = None;
         let mut basin = None;
         let temple = game_sim::mobpit::portal::temple((x, y));
-        if let Some(env) = self.environment.as_ref().filter(|_| temple) {
+        if training {
+            targets = self.training_mesh(root, (x, y))?;
+        } else if let Some(env) = self.environment.as_ref().filter(|_| temple) {
             env.temple.halls(&mut self.gpu, root, &ctx)?;
         } else {
             let mut floor = mesh_from_terrain(
@@ -2232,7 +2400,11 @@ impl Inner {
             node.receive_shadow = self.environment.is_some();
             node.cast_shadow = node.receive_shadow && terrain_casts_shadow(&ctx, &cuts);
         }
-        if let Some(grid) = self.grid.as_ref().filter(|_| self.environment.is_none()) {
+        if let Some(grid) = self
+            .grid
+            .as_ref()
+            .filter(|_| !training && self.environment.is_none())
+        {
             let sheet = crate::hydrology::build_surface(&ctx, &ground);
             if !sheet.indices.is_empty() {
                 let geometry = Arc::new(clipped_mesh(sheet.positions, sheet.uvs, sheet.indices)?);
@@ -2255,7 +2427,7 @@ impl Inner {
         }
 
         let open = layout.open;
-        if self.environment.is_none() {
+        if !training && self.environment.is_none() {
             let walls = match self.grid_walls.entry(open) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
@@ -2265,10 +2437,40 @@ impl Inner {
             let geometry = Arc::clone(walls);
             self.spawn(root, geometry, scale_hex(biome, 0.55), Pose::default())?;
         }
-        for side in [-1.0, 1.0] {
+        let sealed = yard::sealed((x, y));
+        if !training && sealed != 0 {
+            for (bit, (dx, dy)) in game_sim::mobpit::DOORWAYS {
+                if sealed & bit == 0 {
+                    continue;
+                }
+                let edge = f64::from(HALF) + 0.24;
+                let height = sample_height(&ground, dx as f32 * HALF, dy as f32 * HALF);
+                // Close the opening that would otherwise invite a handoff
+                // into a separate practice site, including over the water.
+                self.block(
+                    root,
+                    scale_hex(biome, 0.55),
+                    Pose {
+                        position: Vector3::new(
+                            f64::from(dx) * edge,
+                            f64::from(height),
+                            f64::from(dy) * edge,
+                        ),
+                        scale: if dx == 0 {
+                            Vector3::new(5.1, 8., 0.48)
+                        } else {
+                            Vector3::new(0.48, 8., 5.1)
+                        },
+                        ..Default::default()
+                    },
+                )?;
+            }
+        }
+        for side in [-1.0, 1.0].into_iter().filter(|_| !training) {
             let open_across = open & (if side > 0.0 { 4 } else { 8 }) != 0;
             let open_along = open & (if side > 0.0 { 1 } else { 2 }) != 0;
             if self.environment.is_none()
+                && sealed & (if side > 0. { 4 } else { 8 }) == 0
                 && !open_across
                 && sample_height(&ground, 0., side as f32 * HALF) >= 0.
             {
@@ -2283,6 +2485,7 @@ impl Inner {
                 )?;
             }
             if self.environment.is_none()
+                && sealed & (if side > 0. { 1 } else { 2 }) == 0
                 && !open_along
                 && sample_height(&ground, side as f32 * HALF, 0.) >= 0.
             {
@@ -2416,6 +2619,7 @@ impl Inner {
             ruin = Some(wall);
         }
         Ok(RoomChunk {
+            targets,
             floor: floor_node,
             basin,
             original: None,
@@ -2707,6 +2911,7 @@ impl Inner {
                 entity.k.clone(),
                 Body {
                     avatar: None,
+                    firearm: Default::default(),
                     bird: None,
                     walker: None,
                     root,
@@ -2760,7 +2965,12 @@ impl Inner {
         let skinned = player && near && !hide;
         // First person, distant peers and the asset-loading fallback all
         // share this older blade. Respect the same confirmed hand slot.
-        let sword = Kit(entity.gear.unwrap_or_default()).has(SWORD);
+        let held = crate::firearms::carry::Carry::read(entity.arms, entity.ammo)
+            .filter(|_| !mob && !ghost && !entity.dead);
+        let sword = held.is_none()
+            && !(hide && self.arms.frame.slot != 0)
+            && Kit(entity.gear.unwrap_or_default()).has(SWORD);
+        body.firearm.animate(held.filter(|_| !hide), dt_ms / 1000.);
         if skinned && body.avatar.is_none() {
             if let Some(models) = &self.avatars {
                 body.avatar = Some(models.spawn(
@@ -2780,6 +2990,7 @@ impl Inner {
             }
         }
         if let Some(avatar) = &mut body.avatar {
+            avatar.carry(body.firearm.carry);
             avatar.visible = skinned;
             self.gpu
                 .scene_mut()
@@ -3070,13 +3281,26 @@ impl Inner {
             }
         }
         let face = entity.face as f64;
+        let heading = body
+            .avatar
+            .as_ref()
+            .filter(|a| a.visible)
+            .map_or(face, avatar::Avatar::heading);
+        body.firearm.place(
+            self.gpu.scene_mut(),
+            &mut self.rack,
+            body.root,
+            heading,
+            &self.rock,
+            detailed,
+        )?;
         if let Some(nose) = body.nose {
             let node = self
                 .gpu
                 .scene_mut()
                 .get_mut(nose)
                 .map_err(|err| err.to_string())?;
-            node.visible = !hide && !entity.dead && !skinned;
+            node.visible = !hide && !entity.dead && !skinned && held.is_none();
             node.position = Vector3::new(face.cos() * 0.5, 1.3, -face.sin() * 0.5);
             node.quaternion = Quaternion::from_rotation_y(face);
         }
@@ -3328,7 +3552,13 @@ impl Inner {
                 continue;
             };
             let kind = row.kind();
-            let key = (row.color, row.radius.to_bits(), row.born.to_bits());
+            let key = if let Some(look) = &row.look {
+                // One retained slot for the whole growth of a smoke cloud
+                // (and the entire flight of a canister).
+                (row.color, look.kind as u64, 0)
+            } else {
+                (row.color, row.radius.to_bits(), row.born.to_bits())
+            };
             let opacity = opacity_step(row.opacity);
             let origin = self.world(first[0], first[2], first[1]);
             let mut effect = match self.effects.remove(&row.id) {
@@ -3348,7 +3578,13 @@ impl Inner {
                 self.configure_effect(&mut effect.slot, &row, opacity)?;
                 // Only the birth of an impact can disturb the water. Rebases
                 // and changes in an existing disc's opacity are presentation.
-                if kind == EffectKind::Spark && effect.key.is_none() {
+                if kind == EffectKind::Spark
+                    && effect.key.is_none()
+                    && row
+                        .look
+                        .as_ref()
+                        .is_none_or(|l| l.kind == particles::Kind::Fragments)
+                {
                     let rx = (first[0] / f64::from(ROOM_SIZE)).round() as i32;
                     let ry = (first[1] / f64::from(ROOM_SIZE)).round() as i32;
                     if let (Some(env), Some(room)) =
@@ -3383,6 +3619,14 @@ impl Inner {
                     }
                 }
                 effect.opacity = opacity;
+            }
+            if let (Some(look), Some(&handle)) = (&row.look, effect.slot.meshes.first()) {
+                let node = self
+                    .gpu
+                    .scene_mut()
+                    .get_mut(handle)
+                    .map_err(|err| err.to_string())?;
+                look.update(node, row.radius);
             }
             self.gpu
                 .scene_mut()
@@ -3440,14 +3684,39 @@ impl Inner {
         row: &EffectRow,
         opacity: u8,
     ) -> Result<(), String> {
-        let material = if slot.kind == EffectKind::Marker {
+        let material = if let Some(look) = &row.look {
+            self.particles.material(row, look)
+        } else if slot.kind == EffectKind::Marker {
             self.lit_overlay(row.color, 1.0)
         } else {
             self.overlay_material(row.color, opacity)
         };
         let geometry = match slot.kind {
             EffectKind::Beam => Arc::clone(&self.beam_geom),
+            EffectKind::Spark
+                if row
+                    .look
+                    .as_ref()
+                    .is_some_and(|l| l.kind == particles::Kind::Fragments) =>
+            {
+                Arc::clone(&self.particles.fragments)
+            }
             EffectKind::Spark => Arc::clone(&self.spark_geom),
+            EffectKind::Marker
+                if row.look.as_ref().is_some_and(|l| {
+                    matches!(l.kind, particles::Kind::Cloud | particles::Kind::Blast)
+                }) =>
+            {
+                Arc::clone(&self.particles.volume)
+            }
+            EffectKind::Marker
+                if row
+                    .look
+                    .as_ref()
+                    .is_some_and(|l| l.kind == particles::Kind::Canister) =>
+            {
+                Arc::clone(&self.particles.canister)
+            }
             EffectKind::Marker => Arc::clone(&self.sphere_geom),
         };
         let mut poses = Vec::new();
@@ -3477,7 +3746,7 @@ impl Inner {
                 let normal = Vector3::new(n[0], n[2], -n[1]).normalize_or_zero();
                 if normal.length_squared() > 0.0 {
                     (
-                        normal * 0.02,
+                        normal * (if row.look.is_some() { 0.006 } else { 0.02 }),
                         Quaternion::from_rotation_arc(Vector3::Y, normal),
                     )
                 } else {
@@ -3515,6 +3784,8 @@ impl Inner {
                 node.scale = scale;
                 node.quaternion = rotation;
                 if let NodeKind::Mesh(mesh) = &mut node.kind {
+                    // A recycled spark slot may hold a disc or a dart bundle.
+                    mesh.geometry = Arc::clone(&geometry);
                     mesh.materials[0] = Arc::clone(&material);
                 }
             }
@@ -3875,19 +4146,30 @@ impl Inner {
         } else {
             CanvasOutput::Direct
         };
-        self.present_frame(output, camera.projection)
+        if self.first_person {
+            self.arms
+                .present(&mut self.gpu, self.camera, sky.light, self.roofed, output)?;
+            self.record_frame(camera.projection);
+            Ok(())
+        } else {
+            self.present_frame(output, camera.projection)
+        }
     }
 
     fn present_frame(&mut self, output: CanvasOutput, projection: Matrix4) -> Result<(), String> {
         self.gpu
             .present_resized(output)
             .map_err(|err| err.to_string())?;
+        self.record_frame(projection);
+        Ok(())
+    }
+
+    fn record_frame(&mut self, projection: Matrix4) {
         self.presented = Some(PresentedView {
             projection,
             offset: self.world(0., 0., 0.),
         });
         self.frames = self.gpu.frames();
-        Ok(())
     }
 
     fn update_lods(&mut self, dt: f32, camera: &clip::View) -> Result<(), String> {
@@ -4053,6 +4335,8 @@ impl Inner {
     }
 
     fn place_camera(&mut self, dt_ms: f64) -> Result<(), String> {
+        let frame = self.arms.frame;
+        let armed = self.first_person && frame.kit().is_some();
         let (width, height) = (self.gpu.size().0, self.gpu.size().1);
         if let NodeKind::Camera(Camera::Perspective(camera)) = &mut self
             .gpu
@@ -4062,7 +4346,9 @@ impl Inner {
             .kind
         {
             camera.aspect = (width as f64) / (height as f64).max(1.0);
-            camera.fov = if self.first_person {
+            camera.fov = if armed {
+                f64::from(frame.fov.clamp(0.04, 2.5))
+            } else if self.first_person {
                 1.2_f64
             } else if self.environment.is_some() {
                 0.93
@@ -4093,7 +4379,17 @@ impl Inner {
         };
         if self.first_person {
             self.dive_boom = None;
-            let eye = target + Vector3::new(0.0, EYE - 1.2 - self.diving * 0.88, 0.0);
+            let (height, lean) = if armed {
+                (f64::from(frame.height), f64::from(frame.lean))
+            } else {
+                (EYE, 0.)
+            };
+            let eye = target
+                + Vector3::new(
+                    self.look_yaw.sin() * lean,
+                    height - 1.2 - self.diving * 0.88,
+                    self.look_yaw.cos() * lean,
+                );
             let flat = self.look_pitch.cos();
             let dir = Vector3::new(
                 self.look_yaw.cos() * flat,
@@ -4166,7 +4462,9 @@ impl Inner {
             .get_mut(self.camera)
             .map_err(|err| err.to_string())?;
         camera.position += camera.quaternion * Vector3::new(self.shake.x, self.shake.y, 0.0);
-        camera.quaternion *= Quaternion::from_rotation_z(self.shake.z);
+        camera.quaternion *= Quaternion::from_rotation_z(
+            self.shake.z - if armed { f64::from(frame.roll) } else { 0. },
+        );
         Ok(())
     }
 
@@ -4530,6 +4828,7 @@ struct EffectRow {
     born: f64,
     opacity: f64,
     normal: Option<[f64; 3]>,
+    look: Option<particles::Look>,
 }
 impl EffectRow {
     fn kind(&self) -> EffectKind {
@@ -4586,6 +4885,10 @@ struct Drawn {
     look: Option<u32>,
     #[serde(default)]
     gear: Option<u32>,
+    #[serde(default)]
+    arms: u32,
+    #[serde(default)]
+    ammo: u32,
     #[serde(default)]
     physique: u32,
     #[serde(default)]

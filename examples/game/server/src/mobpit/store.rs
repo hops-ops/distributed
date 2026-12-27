@@ -223,6 +223,21 @@ impl CrawlerCells {
         Ok(self.get(PRESENCE_KIND, principal).await?["current"].take())
     }
 
+    /// Training is opt-in. Leaving a practice site resumes the regular
+    /// room where the visit began. Wake grants keep using current presence.
+    pub async fn resume_room(&self, principal: &str) -> Result<Option<String>, String> {
+        let body = self.get(PRESENCE_KIND, principal).await?;
+        let room = [&body["current"]["zone"], &body["returnRoom"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .find(|zone| {
+                mobpit_rooms::parse_room(zone)
+                    .is_some_and(|room| !mobpit_rooms::training_room(room))
+            })
+            .map(str::to_owned);
+        Ok(room)
+    }
+
     /// State and kill history of `principal`'s cell.
     pub async fn crawler(&self, principal: &str) -> Result<CrawlerView, String> {
         let body = self.get(CRAWLER_KIND, principal).await?;

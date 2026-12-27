@@ -623,6 +623,84 @@ fn a_reload_takes_over_the_same_body() {
     assert_eq!(room.zone().stats().players, 1);
 }
 
+// Draw, fire and repeat that serial for several ticks as if the input
+// were retransmitted. There should be exactly one launch.
+fn single_shot(
+    room: &mut ZoneHost<MobPit>,
+    clock: &ManualClock,
+    client: ClientId,
+    slot: u8,
+    serial: u16,
+    yaw: f32,
+) -> PitEvent {
+    let mut launch = None;
+    for seq in 1..=35 {
+        let trigger = if seq >= 30 { PitInput::FIRE } else { 0 };
+        let input = PitInput {
+            buttons: PitInput::AIM | (u16::from(slot) * PitInput::SEED_ONE) | trigger,
+            shot: (3 << 12) | if trigger != 0 { serial } else { 0 },
+            yaw,
+            ..Default::default()
+        };
+        room.push_input(
+            client,
+            seq,
+            room.tick() as u32,
+            &distributed_game::GameInput::to_payload(&input),
+        );
+        for event in events(&tick(room, clock)) {
+            if let PitEvent::Gunfire { shot, step: 0, .. } = event {
+                assert_eq!(shot, serial);
+                assert!(launch.replace(event).is_none(), "duplicate launch");
+            }
+        }
+    }
+    launch.expect("the room accepted the shot")
+}
+
+#[test]
+fn a_fresh_ticket_for_the_same_body_can_fire_with_the_new_pages_shot_numbers() {
+    let clock = ManualClock::new();
+    let mut room = host("pit.-29325.-49066", &clock);
+    let mut slot = None;
+    for shot in [42, 1] {
+        let (client, player) = join(&mut room, "ana");
+        assert_eq!(*slot.get_or_insert(player), player);
+        tick(&mut room, &clock);
+        single_shot(&mut room, &clock, client, 4, shot, 0.);
+        room.disconnect(client, false);
+        tick(&mut room, &clock);
+    }
+}
+
+#[test]
+fn the_lance_banks_from_the_yard_plate_but_stops_at_a_steel_container() {
+    use game_sim::mobpit::arms::loadouts::LASER;
+    for (x, y, yaw, mirror) in [
+        (-3., 12.5, 1.765_f32.atan2(3.), true),
+        (-15., 0., 0., false),
+    ] {
+        let clock = ManualClock::new();
+        let mut room = host("pit.-29324.-49066", &clock);
+        let (client, player) = join(&mut room, "ana");
+        tick(&mut room, &clock);
+        room.zone_mut().place_player(player, x, y);
+        let PitEvent::Gunfire { hits, .. } = single_shot(&mut room, &clock, client, LASER, 1, yaw)
+        else {
+            unreachable!();
+        };
+        assert_eq!(hits[0].material, 1, "expected metal: {hits:?}");
+        if mirror {
+            assert_eq!(hits[0].kind, 3, "the plate should reflect: {hits:?}");
+            assert!(hits[0].x.abs() < 0.02);
+            assert!(hits[1].x > hits[0].x && hits[1].y < hits[0].y, "{hits:?}");
+        } else {
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].kind, 1);
+        }
+    }
+}
+
 #[test]
 fn a_content_reload_repeats_the_player_greeting_on_token_resume() {
     let clock = ManualClock::new();

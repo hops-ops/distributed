@@ -326,6 +326,14 @@ impl Avatar {
         }
     }
 
+    pub(super) fn carry(&mut self, pose: Option<crate::firearms::carry::Carry>) {
+        self.travel.firearm = pose;
+    }
+
+    pub(super) fn heading(&self) -> f64 {
+        self.motion.heading
+    }
+
     pub fn update(
         &mut self,
         scene: &mut Scene,
@@ -346,7 +354,14 @@ impl Avatar {
             look: entity
                 .look
                 .unwrap_or_else(|| vesper::starter(if self.index == 0 { "Kael" } else { "Lyra" })),
-            kit: Kit(entity.gear.unwrap_or(vesper::EVERYDAY)),
+            kit: {
+                let gear = entity.gear.unwrap_or(vesper::EVERYDAY);
+                if self.travel.firearm.is_some() {
+                    Kit(vesper::SHIELD.set(SWORD.set(gear, 0), 0))
+                } else {
+                    Kit(gear)
+                }
+            },
             physique: entity.physique,
             close: camera_distance
                 < if self.outfit.is_some_and(|o| o.close) {
@@ -447,8 +462,12 @@ impl Avatar {
         let hold = entity
             .ride
             .map(|s| super::flight::ramp(0.09, 0.26, s.progress));
-        self.mixer
-            .update(&self.wardrobe.template.playback, scene, armed, hold)?;
+        self.mixer.update(
+            &self.wardrobe.template.playback,
+            scene,
+            armed || self.travel.firearm.is_some(),
+            hold,
+        )?;
         self.twist.decode(scene)?;
         self.travel.animate(
             scene,

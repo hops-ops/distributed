@@ -20,7 +20,7 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		};
 		// Admission can precede the first HUD frame or the peer's first snapshot.
 		await selection(0);
-		await page.keyboard.press('Digit4');
+		await page.keyboard.press('Digit9');
 		await selection(1);
 		const call = page.locator('.pit-companion button').first();
 		assert.match(await call.textContent(), /Ember/);
@@ -38,13 +38,13 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await selection(2);
 		assert.match(await call.textContent(), /Rime/);
 		for (const [kind, name] of [[3, /Bramble/], [4, /Miso/], [5, /Flint/]]) {
-			await page.keyboard.press('Digit4');
+			await page.keyboard.press('Digit9');
 			await selection(kind);
 			assert.match(await call.textContent(), name);
 			await peer.page.waitForFunction(kind => window.mobpit.client.render().some(e =>
 				e.fields.name === 'Scout' && e.fields.pet === kind && e.fields.pet_offset !== 0), kind);
 		}
-		await page.keyboard.press('Digit4');
+		await page.keyboard.press('Digit9');
 		await selection(0);
 		await page.getByRole('button', { name: 'Choose companion' }).click();
 		await page.getByRole('button', { name: /Miso · Cat/ }).click();
@@ -62,7 +62,7 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await selection(3);
 		// Guard is usable even if the nearest enemy has followed Walker
 		// out of range. Stoop and Pounce hit live targets in the room tests.
-		await page.keyboard.press('Digit5');
+		await page.keyboard.press('Digit0');
 		// A room snapshot can arrive between draws. Check the rendered button
 		// and its cooldown together while the peer observes the same cast.
 		await Promise.all([
@@ -73,6 +73,16 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		]);
 
 		await page.keyboard.press('Digit8');
+		await selection(3, 1);
+
+		// Draw both sidearms while travelling with Bramble. Neither an equip
+		// nor a companion shortcut during gunplay should change the bond.
+		for (const [key, slot] of [['Digit4', 2], ['Digit5', 8]]) {
+			await page.keyboard.press(key);
+			await page.waitForFunction(slot => (window.mobpit.firearms().arms & 15) === slot, slot);
+			await page.keyboard.press('Digit9');
+		}
+		await page.keyboard.press('KeyH');
 		await selection(3, 1);
 
 		// On a phone the map and wardrobe sit under the popover. Check
@@ -215,7 +225,7 @@ test('pet orders and the character preview still work while the world frame is p
 			window.resumeTerrain();
 			return window.mobpit.renderer.info();
 		});
-		await page.keyboard.press('Digit4');
+		await page.keyboard.press('Digit9');
 		await page.locator('.pit-companion[data-pet="4"]').waitFor();
 		assert.equal(await page.evaluate(() => window.mobpit.renderer.info()), frame);
 		await page.evaluate(() => window.resumePortrait());

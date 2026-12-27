@@ -1,3 +1,4 @@
+import { trainingZone } from '$arena/mobpit/arms/yard-site.ts';
 import { redirect } from '@sveltejs/kit';
 import { loadDistributedLeaderboard } from '@hops-ops/distributed/sveltekit';
 import { XpLeaderboardLeaderboard, type XpLeaderboardData } from '$distributed';
@@ -23,11 +24,11 @@ export const load = async (event) => {
 	}
 	// The client starts on the world's live content (its packs are built in).
 	const content = await liveContent();
-	// Only the dedicated, public field and the entrance are selectable.
+	// Select only named practice destinations, the airfield or the entrance.
 	// Arbitrary zone parameters still cannot replace the authenticated join.
 	const airfield = event.url.searchParams.get('airfield');
-	const zone = airfield === '1' ? AIRFIELD_ZONE
-		: airfield === '0' && joined.zone === AIRFIELD_ZONE ? ENTRANCE : joined.zone;
+	const zone = trainingZone(event.url.searchParams) ?? (airfield === '1' ? AIRFIELD_ZONE
+		: airfield === '0' && joined.zone === AIRFIELD_ZONE ? ENTRANCE : joined.zone);
 	return {
 		zone,
 		contentVersion: content?.version ?? '',

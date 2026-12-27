@@ -1,0 +1,291 @@
+// Real authority and WebGPU. Aim the camera like a relative pointer, then
+// let the ordinary controls, command sampler, physics and HUD do the rest.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { LIVE, ROUND, OVER } from '../src/mobpit/arms/match.ts';
+import { RANGE_ZONE, YARD_ZONE } from '../src/mobpit/arms/yard-site.ts';
+
+const info = (page) =>
+	page.evaluate(() => {
+		const { pit, renderer, firearms } = window.mobpit;
+		const { x, y, z } = pit.me().fields;
+		return { x, y, z, zone: pit.room(), gpu: Array.from(renderer.firearmStats()), ...firearms() };
+	});
+
+async function open(server, name, place) {
+	const tab = await openPit(server, 'webgpu', name, 'pit.0.0', { debug: '0', s6k: '0', world: 'grid', [place]: '1' });
+	const { page } = tab;
+	await page.waitForFunction(
+		(where) => {
+			const a = window.mobpit.firearms();
+			return a.training.place === where && !!a.arms && window.mobpit.renderer.firearmStats()[3] > 2;
+		},
+		place,
+		{ timeout: 30000 }
+	);
+	assert.equal((await info(page)).zone, place === 'range' ? RANGE_ZONE : YARD_ZONE);
+	return tab;
+}
+
+function aim(page, x, y, z) {
+	return page.evaluate(
+		([x, y, z]) => {
+			const { renderer: r, pit } = window.mobpit;
+			const me = pit.me().fields;
+			const yaw = Math.atan2(y - me.y, x - me.x);
+			const pitch = Math.atan2(z - me.z - 1.5, Math.hypot(x - me.x, y - me.y));
+			r.look((r.aimYaw() - yaw) / 0.0025, (r.aimPitch() - pitch) / 0.0025);
+		},
+		[x, y, z]
+	);
+}
+
+async function fire(page, duration) {
+	await page.mouse.down();
+	try {
+		await page.waitForTimeout(duration);
+	} finally {
+		await page.mouse.up();
+	}
+}
+
+async function capturePointer(page) {
+	await page.mouse.click(640, 350);
+	await page.waitForFunction(
+		() => document.pointerLockElement || document.querySelector('.fp-interact')?.textContent.includes('Drag')
+	);
+}
+
+async function strafeToBoard(page) {
+	await aim(page, 0, 84, 3.5);
+	await page.keyboard.down('a');
+	try {
+		await page.waitForFunction(() => window.mobpit.pit.me().fields.x < -6.15, null, { timeout: 15000 });
+	} finally {
+		await page.keyboard.up('a');
+	}
+	await page.waitForTimeout(350);
+}
+
+test('the generated range scores live fire at 10 and 100 metres and groups wall strikes', { timeout: 160000 }, async () => {
+	const server = await startBrowserPit();
+	try {
+		const { page, errors } = await open(server, 'Scout', 'range');
+		await capturePointer(page);
+		await page.mouse.down({ button: 'right' });
+		await page.waitForFunction(() => window.mobpit.firearms().ads > 0.98);
+		await aim(page, -3.5, -6, 3.22);
+		await fire(page, 450);
+		await page.waitForFunction(() => window.mobpit.firearms().training.hits > 0);
+		const near = await info(page);
+		assert.equal(near.training.last.target, 0);
+		assert.ok(near.training.last.damage > 0);
+		await page.mouse.up({ button: 'right' });
+		await page.keyboard.press('Digit2');
+		await page.waitForFunction(() => (window.mobpit.firearms().arms & 15) === 3);
+		await page.waitForTimeout(550);
+		await page.mouse.down({ button: 'right' });
+		await page.keyboard.down('Shift');
+		await page.waitForFunction(() => window.mobpit.firearms().ads > 0.99 && window.mobpit.renderer.firearmStats()[4] > 1);
+		for (let n = 0; n < 5; n++) {
+			await aim(page, 0, 84, 3.24);
+			await fire(page, 130);
+			await page.waitForTimeout(1160);
+			if ((await info(page)).training.last?.target === 6) break;
+		}
+		const far = await info(page);
+		assert.equal(far.training.last.target, 6, JSON.stringify(far.training));
+		assert.ok(Math.abs(far.training.last.distance - 10000) < 60);
+		assert.ok(far.training.last.time > 100 && far.training.last.time < 180);
+		await page.keyboard.up('Shift');
+		await page.mouse.up({ button: 'right' });
+		await page.keyboard.press('KeyJ');
+		await page.keyboard.press('Digit1');
+		await page.waitForFunction(() => (window.mobpit.firearms().arms & 15) === 4);
+		await page.keyboard.press('KeyY');
+		await page.waitForFunction(() => window.mobpit.firearms().training.hits === 0);
+		await strafeToBoard(page);
+		await aim(page, -6.5, -1, 3.2);
+		await fire(page, 630);
+		await page.waitForFunction(() => window.mobpit.firearms().training.marks >= 2);
+		await page.keyboard.press('KeyY');
+		await page.waitForFunction(() => window.mobpit.firearms().training.marks === 0);
+		assert.equal((await info(page)).training.hits, 0);
+		const pouch = async (n) => {
+			await page.keyboard.press('KeyL');
+			await page.locator('[data-kit="smoke"]').selectOption(String(n));
+			await page.keyboard.press('Escape');
+		};
+		await pouch(2);
+		await page.waitForFunction(() => window.mobpit.firearms().smoke === 2);
+		assert.equal((await info(page)).grenades, 1);
+		await page.keyboard.down('KeyB');
+		await page.locator('.fp-fuse').waitFor({ state: 'visible' });
+		await page.keyboard.up('KeyB');
+		await page.waitForFunction(() => window.mobpit.firearms().grenades === 0);
+		await pouch(0);
+		await page.keyboard.press('KeyJ');
+		await page.waitForFunction(() => window.mobpit.firearms().grenades === 3);
+		assert.equal((await info(page)).smoke, 0);
+		assert.deepEqual(errors, []);
+	} finally {
+		await server.stop();
+	}
+});
+
+async function leaveCover(page) {
+	const { x } = await info(page);
+	await aim(page, x, 12, 3.5);
+	await page.keyboard.down('w');
+	try {
+		await page.waitForFunction(() => window.mobpit.pit.me().fields.y > 9.32, null, { timeout: 18000 });
+	} finally {
+		await page.keyboard.up('w');
+	}
+}
+
+test(
+	'the Warden can be left for a duel with another player, a death recap and a concession',
+	{ timeout: 185000 },
+	async () => {
+		const server = await startBrowserPit();
+		try {
+			const scout = await open(server, 'Scout', 'yard');
+			const a = scout.page;
+			await a.keyboard.press('Shift+KeyJ');
+			await a.waitForFunction(() => window.mobpit.firearms().training.warden?.shots[1] > 0, null, { timeout: 30000 });
+			const drill = await info(a);
+			assert.ok(drill.received > 0 && drill.gpu[6] > 0);
+			await a.keyboard.press('KeyJ');
+			await a.waitForFunction(() => !window.mobpit.firearms().training.warden);
+			const hunter = await open(server, 'Hunter', 'yard');
+			const b = hunter.page;
+			await capturePointer(a);
+			await a.keyboard.press('KeyJ');
+			await a
+				.waitForFunction(() => window.mobpit.firearms().training.fighters.length === 1, null, { timeout: 15000 })
+				.catch(async (err) => {
+					throw new Error('Duel signup ' + JSON.stringify(await info(a)), { cause: err });
+				});
+			await b.keyboard.press('KeyL');
+			await b.locator('[data-kit="primary"]').selectOption('rifle');
+			await b.locator('[data-kit="sidearm"]').selectOption('laser');
+			await b.locator('[data-kit="grenade"]').selectOption('1');
+			await b.locator('[data-kit="smoke"]').selectOption('2');
+			await b.locator('[data-id="rifle"]').click();
+			await b.locator('[data-fit="64"]').click();
+			await b.keyboard.press('Escape');
+			await b.keyboard.press('Digit3');
+			await b.keyboard.press('KeyJ');
+			for (const p of [a, b]) await p.waitForFunction((live) => window.mobpit.firearms().training.phase === live, LIVE);
+			await b.waitForFunction(() => {
+				const s = window.mobpit.firearms();
+				return s.locked && s.weapon === 'rifle' && (s.arms & 15) === 3 && s.mag === 11 && s.smoke === 2;
+			});
+			await b.keyboard.press('Digit3');
+			assert.equal((await info(b)).weapon, 'rifle');
+			await b.keyboard.press('KeyG');
+			await b.waitForFunction(() => (window.mobpit.firearms().arms & 15) === 8);
+			await b.keyboard.press('KeyL');
+			assert.equal(await b.locator('[data-kit="smoke"]').isDisabled(), true);
+			assert.equal(await b.locator('[data-id="shotgun"]').isDisabled(), true);
+			assert.equal(await b.locator('[data-id="rifle"]').isEnabled(), true);
+			await b.keyboard.press('Escape');
+			await Promise.all([leaveCover(a), leaveCover(b)]);
+			await a.mouse.down({ button: 'right' });
+			await a.waitForFunction(() => window.mobpit.firearms().ads > 0.99);
+			const { x, y, z } = await info(b);
+			for (let i = 0; i < 10; i++) {
+				await aim(a, x, y, z + 1.26);
+				await fire(a, 210);
+				await a.waitForTimeout(150);
+				if ((await info(a)).training.phase !== LIVE) break;
+			}
+			await a.mouse.up({ button: 'right' });
+			await b.waitForFunction(
+				(round) => window.mobpit.firearms().training.phase === round && !!window.mobpit.firearms().training.recap,
+				ROUND
+			);
+			const recap = (await info(b)).training.recap;
+			assert.equal(recap.name, 'Scout');
+			assert.equal(recap.taken, 100);
+			assert.ok(recap.distance > 29 && recap.distance < 32);
+			assert.deepEqual((await info(a)).training.score, [1, 0]);
+			assert.equal((await info(a)).emphases, 1);
+			assert.equal((await info(b)).emphases, 0);
+			await a.keyboard.press('KeyJ');
+			await b.waitForFunction((over) => window.mobpit.firearms().training.phase === over, OVER);
+			assert.deepEqual((await info(b)).training.score, [1, 3]);
+			assert.equal((await info(b)).locked, false);
+			await b.locator('.fp-standings').waitFor({ state: 'visible' });
+			const score = await b.locator('.fp-standings tbody tr').filter({ hasText: 'Scout' }).locator('td').allTextContents();
+			assert.equal(score[4], '100');
+			assert.ok(parseInt(score[2]) > 0 && parseInt(score[2]) <= 100);
+			for (const p of [a, b]) await p.keyboard.press('KeyJ');
+			for (const p of [a, b]) {
+				await p.waitForFunction((live) => window.mobpit.firearms().training.phase === live, LIVE);
+				const { training } = await info(p);
+				assert.deepEqual(training.score, [0, 0]);
+				assert.deepEqual(training.results, {});
+			}
+			assert.equal((await info(b)).weapon, 'rifle');
+			assert.deepEqual([...scout.errors, ...hunter.errors], []);
+		} finally {
+			await server.stop();
+		}
+	}
+);
+
+test('workbench travels through both practice sites and resumes the actual field room', { timeout: 180_000 }, async () => {
+	const server = await startBrowserPit();
+	try {
+		const field = 'pit.1.0';
+		const { page, errors } = await openPit(server, 'webgpu', 'Tour', field, {
+			debug: '0',
+			s6k: '0',
+			world: 'grid',
+			fps: '1'
+		});
+		await page.waitForFunction(
+			async (target) => {
+				const { pitApi, api } = window.mobpit;
+				return (await pitApi.startRoom(api.guest)) === target;
+			},
+			field,
+			{ polling: 250 }
+		);
+		const principal = await page.evaluate(() => window.mobpit.api.last.principal);
+		for (const [place, zone] of [
+			['range', RANGE_ZONE],
+			['yard', YARD_ZONE],
+			['field', field]
+		]) {
+			await page.keyboard.press('KeyL');
+			await page.locator('nav [data-act="travel"]').click();
+			await page.locator('[data-place="' + place + '"]').click();
+			await page.waitForFunction(
+				(where) =>
+					window.mobpit?.pit?.me()?.predicted &&
+					window.mobpit?.firearms?.().training.place === where &&
+					window.mobpit.renderer.firearmStats()[3] > 1,
+				place,
+				{ timeout: 36_000 }
+			);
+			assert.equal((await info(page)).zone, zone);
+			assert.equal(new URL(page.url()).searchParams.has('zone'), false, 'no stale zone override');
+			assert.equal(await page.evaluate(() => window.mobpit.api.last.principal), principal);
+			await page.waitForFunction(
+				async ([user, expected]) => {
+					const r = await fetch('/dev/mobpit/presence?principal=' + encodeURIComponent(user));
+					return (await r.json()).presence?.zone === expected;
+				},
+				[principal, zone],
+				{ polling: 300 }
+			);
+		}
+		assert.deepEqual(errors, []);
+	} finally {
+		await server.stop();
+	}
+});

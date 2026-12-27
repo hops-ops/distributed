@@ -103,6 +103,10 @@ impl MobPit {
     /// testing damage against pre-blast cover. The weapon owns its own
     /// transient report, so a grenade can reuse this without a second hit.
     pub(super) fn excavate_ground(&mut self, ctx: &mut Ctx<'_, Self>, at: [f32; 3], by: Killer) {
+        // Training has fixed floors and cover for both sides of a match.
+        if rooms::arms::yard::practice(self.room.room) {
+            return;
+        }
         if !self.movement.excavate(at) {
             // Ice can give way over bedrock. Only support changes in that case.
             if self.landscape.shatter(ctx, at, &self.movement) {
@@ -138,6 +142,53 @@ mod tests {
         };
         let [x, _, z] = charge.impact(&solids).unwrap();
         assert!((x + 2.5).abs() < 0.001 && z > 0.5);
+    }
+
+    #[test]
+    fn a_live_grenade_cuts_field_soil_after_its_fuse_but_smoke_and_practice_leave_it_intact() {
+        let (x, y) = rooms::arms::yard::ROOM;
+        let yard = format!("pit.{x}.{y}");
+        for (zone, action, cuts) in [
+            ("pit.0.0", 5, true),
+            ("pit.0.0", 6, false),
+            (&yard, 5, false),
+        ] {
+            let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
+            let config = RoomConfig::for_zone(zone, rooms::DEFAULT_SEED).unwrap();
+            let mut room = ZoneHost::<MobPit>::new(
+                zone,
+                HostConfig::default(),
+                Arc::new(clock.clone()),
+                config,
+            );
+            let claims = TicketClaims::new("thrower", zone, u64::MAX, "pin", Role::Player);
+            let client = room.join(&claims, 0, "").unwrap().client;
+            let player = *room.zone().players.keys().next().unwrap();
+            room.zone_mut().place_player(player, 7., 0.);
+            // Release a sticky or smoke canister straight into the floor.
+            let throw = PitInput {
+                buttons: PitInput::AIM | (2 * PitInput::SEED_ONE),
+                shot: (3 << 12) | action,
+                pitch: -1.5,
+                ..Default::default()
+            };
+            room.push_input(client, 1, 1, &throw.to_payload());
+            for tick in 1..=100 {
+                clock.advance(Duration::from_micros(33_334));
+                room.advance();
+                room.drain_outbound();
+                if tick == 1 {
+                    let hands = room.zone().players[&player].hands;
+                    assert_eq!(hands.grenades + hands.smoke, 2);
+                    assert!(room.zone().earth.is_empty());
+                }
+            }
+            assert_eq!(
+                !room.zone().earth.is_empty(),
+                cuts,
+                "{zone} action {action}"
+            );
+        }
     }
 
     #[test]

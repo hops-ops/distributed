@@ -205,8 +205,9 @@ pub struct PlayerView {
     /// Airfield controls, only nonzero on the islands.
     #[correct(snap)]
     pub motor: u32,
-    /// Attitude, course and boarding as three little-endian words while flying.
-    /// Keeping these together leaves room for all 32 change bits.
+    /// Pilots and shooters never use their instruments together. Length tags
+    /// the little-endian words: 12 bytes for attitude, course and boarding,
+    /// 8 for weapon pose and ammunition, or empty when neither is active.
     #[correct(snap)]
     pub instruments: Vec<u8>,
 }
@@ -399,9 +400,126 @@ pub struct Profile {
     pub source: String,
 }
 
+/// One surface or body a round met.
+#[derive(Debug, Clone, Copy, Default, PartialEq, GameRecord)]
+pub struct ArmsHit {
+    /// Which round of the volley.
+    pub round: u8,
+    /// 0 spent in the air · 1 solid · 2 water · 3 reflected here · 4 walker
+    /// · 5 player · 6 mob · 7 left the surface or body before it, which it
+    /// passed through (ARMS-REQ-016). A round goes on after a hit of kind 7 and
+    /// after a reflection; any other kind is where it ended.
+    pub kind: u8,
+    /// 0 torso · 1 head · 2 limb of a body without regions (a creature) ·
+    /// 3 left arm · 4 right arm · 5 left leg · 6 right leg
+    /// (`game_sim::mobpit::arms::regions::Part`).
+    pub zone: u8,
+    /// What the round struck (`game_sim::mobpit::arms::surface::Stuff`): 0 stone · 1 metal
+    /// · 2 wood · 3 earth · 4 water · 5 flesh. Always flesh on a body, water
+    /// for kind 2, stone for anything untagged; 0 in the air. Never above 5.
+    pub material: u8,
+    /// Points taken.
+    pub damage: u8,
+    /// The body went down.
+    pub down: bool,
+    /// Walker route id, player entity or mob entity.
+    pub target: u32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub nx: f32,
+    pub ny: f32,
+    pub nz: f32,
+}
 /// Mob Pit's events.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitEvent {
+    /// Scores and round clock are independent of a player's PvE health.
+    #[game_event(id = 17)]
+    Duel {
+        phase: u8,
+        round: u8,
+        mode: u8,
+        fighters: Vec<MatchFighter>,
+        names: Vec<String>,
+        score: Vec<u8>,
+        took: u8,
+        ms: u32,
+        limit: u8,
+    },
+    #[game_event(id = 18)]
+    MatchRefused { reason: u8, limit: u8 },
+    /// Synchronise moving range targets. One bit per fallen silhouette.
+    #[game_event(id = 19)]
+    RangeState { tick: u32, fallen: u8 },
+    #[game_event(id = 20)]
+    RangeHit {
+        by: u32,
+        shot: u16,
+        round: u8,
+        target: u8,
+        zone: u8,
+        damage: u8,
+        down: bool,
+        distance: u16,
+        time: u16,
+    },
+
+    /// A close strike in a match. Its health stays on the board.
+    #[game_event(id = 21)]
+    Bash {
+        by: u32,
+        x: f32,
+        y: f32,
+        z: f32,
+        hit: ArmsHit,
+    },
+    /// Start or end of a smoke cloud. Send its current age to late arrivals.
+    #[game_event(id = 16)]
+    Smoke {
+        by: u32,
+        cloud: u16,
+        what: u8,
+        x: f32,
+        y: f32,
+        z: f32,
+        age: u16,
+    },
+    /// A volley at launch (step zero) or its later contacts.
+    #[game_event(id = 22)]
+    Gunfire {
+        /// Launch room for a visiting round. Empty in its own room.
+        source: String,
+        by: u32,
+        shot: u16,
+        slot: u8,
+        parts: u8,
+        step: u8,
+        x: f32,
+        y: f32,
+        z: f32,
+        dx: f32,
+        dy: f32,
+        dz: f32,
+        hits: Vec<ArmsHit>,
+    },
+    /// Grenade state changes. Clients integrate between these with the shared gravity step.
+    #[game_event(id = 15)]
+    Thrown {
+        by: u32,
+        grenade: u16,
+        kind: u8,
+        what: u8,
+        step: u16,
+        x: f32,
+        y: f32,
+        z: f32,
+        vx: f32,
+        vy: f32,
+        vz: f32,
+        on: u32,
+        hits: Vec<ArmsHit>,
+    },
     /// Live impact only. Joining observers get the settled ground in PitView.
     #[game_event(id = 14)]
     Blast { x: f32, y: f32, z: f32 },
@@ -634,6 +752,9 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
+    /// A firearm chord crossing a shared edge on behalf of its shooter.
+    #[game_event(id = 19)]
+    GunLeg(GunLeg),
     /// A contact face from the cardinal room identified by the envelope.
     #[game_event(id = 17)]
     FireContact(crate::seams::FireContact),
@@ -1265,6 +1386,12 @@ struct ConditionHandoff {
     condition: condition::Ticket,
 }
 
+#[derive(GameRecord)]
+struct ArmedHandoff {
+    actor: companion::Handoff,
+    hands: arms::Hands,
+}
+
 /// Only the player can request quiet exploration. An accepted attack
 /// overrides it for five seconds, even across a room change.
 const ALERT_TICKS: u8 = 150;
@@ -1299,6 +1426,10 @@ struct Player {
     swing_anim: u8,
     melee: melee::Melee,
     wardrobe: wardrobe::Wardrobe,
+    hands: arms::Hands,
+    // Local to this visit. A yard choice never follows a doorway.
+    match_kit: arms::Loadout,
+    stride: arms::Stride,
     pet: companion::Companion,
     condition: condition::Condition,
     dead_until: Option<u64>,
@@ -1344,6 +1475,12 @@ pub struct RoomConfig {
 }
 
 impl RoomConfig {
+    // Keep the account's companion at home during flights and practice.
+    // In particular, a pet must not heal or guard one side of a duel.
+    fn allows_companions(self) -> bool {
+        self.room != flight::ROOM && !rooms::arms::yard::practice(self.room)
+    }
+
     /// The room of zone `pit.<x>.<y>` in world `seed`.
     pub fn for_zone(zone_id: &str, seed: u32) -> Option<Self> {
         parse_room(zone_id).map(|room| Self { room, seed })
@@ -1433,6 +1570,8 @@ pub struct MobPit {
     awake_reported: bool,
     /// Ranged shots of this tick, resolved after the players stepped.
     fires: Vec<Fire>,
+    ordnance: arms::Ordnance,
+    practice: arms::Practice,
     /// The content pack of the room's content version.
     pack: ContentPack,
     /// Seeded ground, obstacles and open sides for this activation.
@@ -1463,6 +1602,7 @@ enum Killer {
 /// A melee swing with the position at the exact consumed command.
 struct Swing {
     player: PlayerId,
+    timing: Option<ShotTiming>,
     strike: Strike,
     damage: i32,
 }
@@ -1478,7 +1618,15 @@ struct Fire {
     compensated: bool,
 }
 
-fn spawn_state(player: PlayerId, ground: &Colliders) -> MoveState {
+fn spawn_state(player: PlayerId, ground: &Colliders, room: (i32, i32)) -> MoveState {
+    if let Some([x, y, z]) = rooms::arms::yard::spawn(room) {
+        return MoveState {
+            x,
+            y,
+            z,
+            ..MoveState::default()
+        };
+    }
     let (x, y) = spawn_point(player);
     rooms::canonicalize(MoveState {
         x,
@@ -1746,9 +1894,10 @@ impl MobPit {
                 // Dead: inputs are consumed but ignored.
                 let _ = ctx.take_inputs(*id, ConsumePolicy::Drain);
                 if tick >= until {
-                    p.state = spawn_state(*id, self.movement.ground());
+                    p.state = spawn_state(*id, self.movement.ground(), self.room.room);
                     p.hp = PLAYER_HP;
                     p.condition.revive(ctx.unix_ms());
+                    p.hands = arms::Hands::default();
                     p.dead_until = None;
                     p.approach.alert = 0;
                 }
@@ -1759,6 +1908,10 @@ impl MobPit {
             }
             p.approach.step();
             while let Some(input) = self.credits.take_next(ctx, *id) {
+                // The room may drain multiple funded 30 Hz frames after a
+                // stall. Advance weapon timers once for each of those frames,
+                // exactly as on the predicting client, never from client time.
+                p.hands.advance(1);
                 let client_tick = input.client_tick;
                 let input = input.input;
                 if let Some(part) = input.fitting() {
@@ -1768,10 +1921,22 @@ impl MobPit {
                     fleet.command(self.room.seed, p, input.controls());
                     continue;
                 }
-                if let Some(order) = input.companion() {
+                if let Some(order) = input.companion().filter(|_| self.room.allows_companions()) {
                     p.pet.order(order);
                 }
                 let input = input.controls();
+                self.practice.request(*id, p, input);
+                // An invalid loadout must not buy a faster movement mode, a
+                // bow shot or a melee action before the trigger is checked.
+                if self.practice.competing(*id)
+                    && !input
+                        .firearm()
+                        .is_some_and(|cmd| p.match_kit.permits(cmd, input.fire()))
+                {
+                    continue;
+                }
+                let input = p.stride.judge(&p.state, input);
+                let held = self.practice.holding(*id);
                 p.wardrobe.movement(&mut p.state);
                 p.approach.exploring = input.buttons & PitInput::EXPLORE != 0;
                 // Same step as the Wasm predictor, with the room already prepared.
@@ -1779,7 +1944,9 @@ impl MobPit {
                     && p.state.travel & rooms::living::USING == 0;
                 p.state.ambient = self.landscape.ambient(p.state);
                 let before = p.state;
-                p.state = self.movement.step(p.state, input);
+                if !held {
+                    p.state = self.movement.step(p.state, input);
+                }
                 if before.dash == 0
                     && p.state.dash > 0
                     && before.air == 0
@@ -1826,7 +1993,10 @@ impl MobPit {
                         ruin.shove(ctx.colliders(), at, sy.atan2(sx));
                     }
                 }
-                if input.fire() && p.fire_cd == 0 {
+                self.ordnance
+                    .command(ctx, *id, p, input, client_tick, &self.practice);
+                // A rejected firearm input must never become a free bow shot.
+                if !held && input.firearm().is_none() && input.fire() && p.fire_cd == 0 {
                     p.fire_cd = FIRE_COOLDOWN;
                     p.approach.provoke();
                     p.shot_anim = SHOT_FRAMES;
@@ -1858,8 +2028,16 @@ impl MobPit {
                         });
                     }
                 }
-                if input.attack() && p.swing_cd == 0 {
-                    p.swing_cd = SWING_COOLDOWN;
+                if !held && input.attack() && p.swing_cd == 0 {
+                    let timing = input.firearm().map(|cmd| ShotTiming {
+                        client_tick,
+                        interp_delay: Duration::from_millis(u64::from(cmd.delay_ms)),
+                    });
+                    p.swing_cd = if timing.is_some() {
+                        (rooms::arms::moves::STRIKE_REST_MS * 30).div_ceil(1000) as u8
+                    } else {
+                        SWING_COOLDOWN
+                    };
                     p.approach.provoke();
                     p.swing_anim = SWING_FRAMES;
                     let kit = p.wardrobe.kit();
@@ -1872,6 +2050,7 @@ impl MobPit {
                         sword: kit.has(SWORD),
                     };
                     swings.push(Swing {
+                        timing,
                         player: *id,
                         strike,
                         damage,
@@ -1977,7 +2156,7 @@ impl MobPit {
             }
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
-                if p.pet.bond != companion::Bond::default() {
+                if p.hands != arms::Hands::default() || p.pet.bond != companion::Bond::default() {
                     let actor = companion::Actor {
                         fight: MeleeHandoff {
                             seam: SeamHandoff {
@@ -1990,15 +2169,23 @@ impl MobPit {
                         condition: p.condition.ticket(),
                         reserved: 0,
                     };
-                    ctx.handoff(
-                        player,
-                        &target,
-                        &companion::Handoff {
-                            actor,
-                            bond: p.pet.bond,
-                        },
-                    )
-                    .is_ok()
+                    let ticket = companion::Handoff {
+                        actor,
+                        bond: p.pet.bond,
+                    };
+                    if p.hands == arms::Hands::default() {
+                        ctx.handoff(player, &target, &ticket).is_ok()
+                    } else {
+                        ctx.handoff(
+                            player,
+                            &target,
+                            &ArmedHandoff {
+                                actor: ticket,
+                                hands: p.hands,
+                            },
+                        )
+                        .is_ok()
+                    }
                 } else if let Some(wardrobe) = p.wardrobe.ticket() {
                     ctx.handoff(
                         player,
@@ -2074,14 +2261,27 @@ impl MobPit {
     fn resolve_swings(&mut self, ctx: &mut Ctx<'_, Self>, swings: Vec<Swing>) {
         for Swing {
             player,
+            timing,
             strike,
             damage,
         } in swings
         {
             let ([x, y, z], (fy, fx)) = (strike.at, strike.face.sin_cos());
+            if let Some(timing) = timing {
+                self.practice
+                    .bash(ctx, &self.players, player, timing, strike);
+                if self.bash_mob(ctx, player, strike) {
+                    continue;
+                }
+            }
             if let Some(ruin) = &mut self.ruin {
                 let force = damage as f32 / ATTACK_DAMAGE as f32;
                 ruin.swing(Killer::Here(player), ctx.colliders(), strike, force);
+            }
+            // A firearm strikes a single exposed body. Only the melee
+            // kit sweeps every mob across the arc of a sword cut.
+            if timing.is_some() {
+                continue;
             }
             for i in 0..self.mobs.len() {
                 let m = &mut self.mobs[i];
@@ -2308,8 +2508,22 @@ impl MobPit {
                 pack_hp(tier, difficulty, &self.pack),
                 damage(tier, difficulty),
             );
+            let m = &self.mobs[i];
+            let eye = [m.x, m.y, m.support.z + mob_height(m.tier) * 0.8];
+            let visible = |id: &PlayerId| {
+                self.players.get(id).is_some_and(|p| {
+                    !self.ordnance.obscured(
+                        tick,
+                        eye,
+                        [p.state.x, p.state.y, p.state.z + EYE_HEIGHT],
+                    )
+                })
+            };
             let target_pos = |t: Option<PlayerId>| {
+                // A chase can outlive the target's handoff. Only test
+                // smoke against bodies still active in this room.
                 t.and_then(|t| living.iter().find(|(id, _, _)| *id == t))
+                    .filter(|(id, _, _)| visible(id))
                     .map(|(_, x, y)| (*x, *y))
             };
             let m = &mut self.mobs[i];
@@ -2338,6 +2552,7 @@ impl MobPit {
                 MobState::Idle => {
                     let nearest = living
                         .iter()
+                        .filter(|(id, _, _)| visible(id))
                         .map(|(id, x, y)| (*id, dist((m.x, m.y), (*x, *y))))
                         .filter(|(_, d)| *d < aggro)
                         .min_by(|a, b| a.1.total_cmp(&b.1));
@@ -2555,6 +2770,9 @@ impl MobPit {
                 id: entity,
                 principal,
                 wardrobe: wardrobe::Wardrobe::new(&name),
+                hands: arms::Hands::default(),
+                match_kit: arms::Loadout::default(),
+                stride: arms::Stride::default(),
                 pet: Default::default(),
                 condition: condition::Condition::default(),
                 name,
@@ -2579,10 +2797,13 @@ impl MobPit {
     }
 
     /// Tell the player which entity it controls and where it is.
-    fn greet(&self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
+    fn greet(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
+        self.greet_duel();
         let Some(p) = self.players.get(&player) else {
             return;
         };
+        self.ordnance.greet(ctx, player);
+        self.practice.greet(ctx, player);
         let (entity, state) = (p.id, p.state);
         ctx.set_view(player, View::new(state.x, state.y, self.interest_radius()));
         ctx.send(
@@ -2606,6 +2827,9 @@ impl MobPit {
 }
 
 mod airfield;
+mod arms;
+pub use arms::duel::MatchFighter;
+pub use arms::GunLeg;
 mod blast;
 mod companion;
 mod condition;
@@ -2747,6 +2971,8 @@ impl Zone for MobPit {
             },
             awake_reported: false,
             fires: Vec::new(),
+            ordnance: Default::default(),
+            practice: arms::Practice::for_room(room.room),
             pack: content_pack(ctx.content_version()),
         }
     }
@@ -2768,7 +2994,11 @@ impl Zone for MobPit {
                     std::f32::consts::FRAC_PI_2,
                 )
             } else {
-                (spawn_state(player, self.movement.ground()), PLAYER_HP, 0.0)
+                (
+                    spawn_state(player, self.movement.ground(), self.room.room),
+                    PLAYER_HP,
+                    0.0,
+                )
             }
         });
         self.admit(ctx, player, state, PlayerCombat::fresh(hp, face));
@@ -2790,6 +3020,7 @@ impl Zone for MobPit {
                     p.name = name;
                 }
                 p.swing_anim = 0;
+                p.hands.new_session();
                 self.greet(ctx, player);
             }
             _ => {
@@ -2809,7 +3040,7 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let ((state, credits, combat, approach, fractures, melee), ticket, condition, bond) =
+        let ((state, credits, combat, approach, fractures, melee), ticket, condition, bond, hands) =
             transfer::unpack(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
@@ -2834,7 +3065,7 @@ impl Zone for MobPit {
                     ..s
                 })
             })
-            .unwrap_or_else(|| spawn_state(player, self.movement.ground()));
+            .unwrap_or_else(|| spawn_state(player, self.movement.ground(), self.room.room));
         // Admission can trail departure by several water updates. Keep
         // the signed motion and travel mode but start prediction with
         // this room's live stage, current and support under the hull.
@@ -2858,10 +3089,11 @@ impl Zone for MobPit {
         self.admit(ctx, player, at, combat);
         if let Some(p) = self.players.get_mut(&player) {
             p.approach = approach;
-            if self.fleet.is_none() {
+            if self.room.allows_companions() {
                 p.pet.bond = bond;
             }
             p.melee = melee;
+            p.hands = hands;
             if let Some(ticket) = ticket {
                 p.wardrobe.arrive(ctx, player, ticket);
             }
@@ -2874,6 +3106,9 @@ impl Zone for MobPit {
 
     fn on_leave(&mut self, _ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
         self.credits.remove(player);
+        if let Some(g) = self.practice.duel.as_deref_mut() {
+            g.leave(player);
+        }
         let left = self.players.remove(&player);
         if let (Some(fleet), Some(p)) = (&mut self.fleet, &left) {
             fleet.release(p);
@@ -2955,11 +3190,16 @@ impl Zone for MobPit {
         // Shots first, against the history up to the previous tick (what
         // the shooters were shown), then the melee swings.
         self.resolve_fires(ctx);
+        self.step_duel(ctx, ctx.unix_ms());
+        self.step_ordnance(ctx);
+        self.practice.record(ctx, &self.players);
         for charge in charges {
             self.detonate(ctx, charge);
         }
         self.resolve_swings(ctx, swings);
-        self.step_companions(ctx);
+        if self.room.allows_companions() {
+            self.step_companions(ctx);
+        }
         self.advance_ruin(ctx);
         self.step_mobs(ctx);
         for (id, p) in &mut self.players {
@@ -2974,6 +3214,11 @@ impl Zone for MobPit {
     }
 
     fn on_zone_message(&mut self, ctx: &mut Ctx<'_, Self>, from: &ZoneSender, message: PitMessage) {
+        if rooms::arms::yard::practice(self.room.room)
+            || parse_room(&from.zone).is_some_and(rooms::arms::yard::practice)
+        {
+            return;
+        }
         match message {
             PitMessage::SeamView { .. } => {}
             PitMessage::FireContact(packet) => self.landscape.receive_contact(ctx, from, packet),
@@ -3064,9 +3309,7 @@ impl Zone for MobPit {
                 };
                 if let Some(p) = self.players.get_mut(&id) {
                     p.level = p.level.max(level);
-                    // The flight room uses island coordinates and has no
-                    // combat floor. Keep the account's selection for home.
-                    if self.fleet.is_none() {
+                    if self.room.allows_companions() {
                         p.pet.load(
                             companion,
                             companion_stamp,
@@ -3150,6 +3393,7 @@ impl Zone for MobPit {
             | PitMessage::Ember { .. }
             | PitMessage::FireContact(_)
             | PitMessage::FireDouse { .. }
+            | PitMessage::GunLeg(_)
             | PitMessage::LaserLeg { .. }
             | PitMessage::MobArrive { .. }
             | PitMessage::MobBeat { .. }
@@ -3406,13 +3650,15 @@ impl Project<PlayerView> for Player {
             self,
             PlayerViewRest {
                 motor,
-                instruments: if [attitude, course, boarding] == [0; 3] {
-                    Vec::new()
-                } else {
+                instruments: if [attitude, course, boarding] != [0; 3] {
                     [attitude, course, boarding]
                         .into_iter()
                         .flat_map(u32::to_le_bytes)
                         .collect()
+                } else if motor == 0 && self.dead_until.is_none() {
+                    self.hands.weapon()
+                } else {
+                    Vec::new()
                 },
                 hp: self.hp.clamp(0, 255) as u8,
                 swing: self.swing_anim,

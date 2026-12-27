@@ -169,7 +169,8 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			<span class="habitat-note" role="status" id="habitat-audio-status"></span>
 			<dl class="field-keys">
 				<dt>U</dt><dd>Customize your character and equip earned gear</dd>
-				<dt>4 / 5</dt><dd>Cycle companions or use their ability</dd>
+				<dt>1–5 / H</dt><dd>Draw or holster a firearm. While armed, use L for your loadout or I for controls.</dd>
+				<dt>9 / 0</dt><dd>With your weapon holstered, cycle companions or use their ability</dd>
 				<dt>6 / 7</dt><dd>Choose a pet or focus the camera on your dog, cat or goat</dd>
 				<dt>8</dt><dd>Change your dog, cat or goat’s coat</dd>
 				<dt>D-pad</dt><dd>Left and right cycle pets, up uses their ability, down toggles the close camera</dd>
@@ -493,6 +494,9 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		document.body.classList.remove('habitat-play', 'habitat-hidden');
 	}, { once: true });
 	return {
+		sound,
+		/** The play panel and the field controls share one worklet and volume. */
+		audio,
 		blast(distance: number, pan: number) { sound.blast(distance, pan); },
 		detach() {
 			library.detach();
@@ -541,7 +545,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				if (image) view.setConcept(image.metadata, image.side, image.packed);
 				apply();
 			}
-			sound.update(view);
+			if (audio.checked) sound.update(view);
 			if (rate.value !== '0') {
 				const now = view.solarHour();
 				sun.valueAsNumber = now;

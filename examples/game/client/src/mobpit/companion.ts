@@ -43,7 +43,7 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 	const row = document.createElement('div');
 	row.className = 'pit-companion';
 	row.innerHTML = `
-		<button type="button" class="pet-cycle" aria-keyshortcuts="4">${icon(species[0].icon)}<span></span><kbd>4</kbd></button>
+		<button type="button" class="pet-cycle" aria-keyshortcuts="9">${icon(species[0].icon)}<span></span><kbd>9</kbd></button>
 		<button type="button" class="pet-choose" aria-label="Choose companion" aria-controls="pit-pet-list" aria-expanded="false"
 			title="Choose a companion (6)" aria-keyshortcuts="6">${icon(paw)}<span>Pets</span></button>
 		<div id="pit-pet-list" role="group" aria-label="Companions" hidden>
@@ -67,7 +67,7 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 				<button type="button" data-kind="0">Recall companion</button>
 			</div>
 		</div>
-		<button type="button" class="pet-power" aria-keyshortcuts="5"><span></span><kbd>5</kbd></button>`;
+		<button type="button" class="pet-power" aria-keyshortcuts="0"><span></span><kbd>0</kbd></button>`;
 	parent.prepend(row);
 	const call = row.querySelector<HTMLButtonElement>('.pet-cycle')!;
 	const list = row.querySelector<HTMLDivElement>('#pit-pet-list')!;
@@ -144,8 +144,8 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 		}
 		if (event.repeat) return;
 		if (!list.hidden && ['Escape', 'KeyH', 'KeyB', 'KeyO', 'KeyM'].includes(event.code)) menu(false);
-		if (event.code === 'Digit4') cycle();
-		if (event.code === 'Digit5') cast();
+		if (event.code === 'Digit9') cycle();
+		if (event.code === 'Digit0') cast();
 		if (event.code === 'Digit6') menu(list.hidden);
 		if (event.code === 'Digit7') portrait();
 		if (event.code === 'Digit8') recolor(((orders.coat ?? coat) + 1) % swatches.length);
@@ -164,8 +164,8 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 	const hints = (pad: boolean) => {
 		if (padHints === pad) return;
 		padHints = pad;
-		cycleKey.textContent = pad ? '↔' : '4';
-		powerKey.textContent = pad ? '↑' : '5';
+		cycleKey.textContent = pad ? '↔' : '9';
+		powerKey.textContent = pad ? '↑' : '0';
 		cameraKey.textContent = pad ? '↓' : '7';
 	};
 	window.addEventListener('keydown', () => hints(false), { signal });

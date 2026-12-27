@@ -15,6 +15,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { AIRFIELD_ZONE, KIND } from '../src/lib/generated/mobpit/index.ts';
 
+import { RANGE_ZONE } from '../../client/src/mobpit/arms/yard-site.ts';
 import { webGpuArgs } from '../../client/tests/helpers/webgpu-launch.mjs';
 import { startCelld } from '../../client/tests/helpers/celld.mjs';
 import { startFleet } from '../../client/tests/helpers/fleet.mjs';
@@ -328,7 +329,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0, null, ready);
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
 			await page.locator('.pit-companion[data-pet="3"][data-appearance="11"]').waitFor();
-			await page.keyboard.press('Digit4');
+			await page.keyboard.press('Digit9');
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4, null, tick);
 			await page.keyboard.press('Digit6');
 			await activate(page.getByRole('button', { name: 'Recall companion' }));
@@ -408,6 +409,30 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		bob = await signIn('bob');
 		await waitForGame(bob);
 		await checkBob();
+		// Signed-in practice visits keep the session, ignore guest zone
+		// overrides and resume the field on leaving the range.
+		if (await bob.evaluate(() => !!window.mobpit.renderer)) {
+			await bob.goto(`${ORIGIN}/pit?range=1&zone=pit.9.9&name=guest`, { waitUntil: 'commit' });
+			await bob.waitForFunction(() => window.mobpit?.firearms?.().training.place === 'range' &&
+				window.mobpit?.renderer?.firearmStats()[3] > 1, null, { ...tick, timeout: 90_000 });
+			assert.equal(await bob.evaluate(() => window.mobpit.pit.room()), RANGE_ZONE);
+			assert.equal(await bob.evaluate(() => window.mobpit.renderer.habitatRooms()), 0);
+			const primary = await bob.evaluate(() => window.mobpit.firearms().weapon);
+			assert.equal(await bob.evaluate(() => window.mobpit.api.last), undefined);
+			assert.equal(await bob.textContent('[data-testid=user]'), 'bob');
+			await bob.keyboard.press('KeyL');
+			await activate(bob.locator('nav [data-act=travel]'));
+			await activate(bob.locator('[data-place=field]'));
+			await bob.waitForURL(`${ORIGIN}/pit?name=guest&fps=1`, { waitUntil: 'commit' });
+			await waitForGame(bob);
+			await checkBob();
+			await bob.waitForFunction((weapon) => {
+				const { renderer, firearms } = window.mobpit;
+				const arm = firearms();
+				return renderer.habitatRooms() > 0 && renderer.firearmStats()[3] > 1 &&
+					arm.training.place === 'field' && arm.weapon === weapon && (arm.arms & 15) !== 0;
+			}, primary, { ...tick, timeout: 90_000 });
+		}
 		assert.deepEqual(errors, []);
 
 	} finally {
