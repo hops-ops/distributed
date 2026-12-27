@@ -3,7 +3,6 @@
 use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
 use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
-    animation::{AnimationMixer, Clip, LoopMode, Property},
     gltf::{import_animated, AnimatedGltf},
     scene::Scene,
     shadow::ShadowProgram,
@@ -12,15 +11,19 @@ use game_sim::{
     mobpit::living,
     vesper::{self, Kit, SWORD},
 };
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::{
+    f64::consts::{FRAC_PI_2, TAU},
+    rc::Rc,
+};
 mod dynamics;
+mod keys;
 mod package;
 mod patterns;
+mod playback;
 mod template;
 mod trail;
 mod travel;
 
-use std::rc::Rc;
 use template::{Template, Wardrobe};
 
 #[derive(Clone)]
@@ -97,56 +100,12 @@ impl Models {
         // heading and, on water, the pitch and roll of the hull.
         scene.get_mut(model).map_err(error)?.quaternion = Quaternion::from_rotation_y(FRAC_PI_2);
         let (wardrobe, nodes) = self.0[index].bind(scene, model, program, shadows)?;
-        let mut mixer = AnimationMixer::default();
-        let mut face = Clip {
-            name: "Face".into(),
-            tracks: Vec::new(),
-        };
-        let mut clips = wardrobe.clips();
-        let mut grip = Vec::new();
-        for name in CLIPS {
-            let index = clips
-                .iter()
-                .position(|c| c.name == name)
-                .ok_or("missing player animation")?;
-            let mut body = Arc::unwrap_or_clone(clips.swap_remove(index));
-            // Give eyes and morphs a clock independent of footstep phase.
-            let (expression, joints) = body.tracks.into_iter().partition(|track| {
-                track.property == Property::Weights
-                    || scene
-                        .get(track.target)
-                        .is_ok_and(|n| matches!(n.name.as_str(), "left_eye" | "right_eye"))
-            });
-            body.tracks = joints;
-            if name == "Slash" {
-                // The sword uses one fixed hilt. Preserve its actual finger
-                // curl while walking, hovering or guarding with the shield.
-                for track in &body.tracks {
-                    if track.property == Property::Rotation
-                        && scene
-                            .get(track.target)
-                            .is_ok_and(|j| j.name.starts_with("right_hand_"))
-                    {
-                        let v = track.sample(0.).map_err(error)?;
-                        grip.push((track.target, Quaternion::from_xyzw(v[0], v[1], v[2], v[3])));
-                    }
-                }
-            }
-            if name == "Idle" {
-                face.tracks = expression;
-            }
-            let action = mixer.play(Arc::new(body)).map_err(error)?;
-            if name == "Slash" {
-                mixer.actions[action].looping = LoopMode::Once;
-            }
-        }
-        mixer.play(Arc::new(face)).map_err(error)?;
+        let mixer = wardrobe.mixer();
         let travel = travel::Travel::new(scene, &nodes)?;
         let twist = crate::twist::Rig::new(scene, &nodes)?;
         Ok(Avatar {
             mount,
             model,
-            grip,
             outfit: None,
             wardrobe,
             flight: 0.,
@@ -266,7 +225,6 @@ fn validate(data: AnimatedGltf) -> Result<Rc<Template>, String> {
 pub(super) struct Avatar {
     pub mount: Object3D,
     model: Object3D,
-    grip: Vec<(Object3D, Quaternion)>,
     outfit: Option<Outfit>,
     wardrobe: Wardrobe,
     pub(super) flight: f64,
@@ -274,7 +232,7 @@ pub(super) struct Avatar {
     twist: crate::twist::Rig,
     trail: trail::Trail,
     performance: crate::performance::Performance,
-    mixer: AnimationMixer,
+    mixer: playback::Mixer,
     motion: crate::locomotion::Motion,
     travel: travel::Travel,
     /// What the last strike met, in the world.
@@ -471,17 +429,15 @@ impl Avatar {
                 attack,
             );
         }
-        let [idle, gait, slash, combo, flight, face] = &mut self.mixer.actions[..] else {
-            unreachable!()
-        };
-        idle.time = clock + phase / TAU * idle.clip.duration();
+        let [idle, gait, slash, combo, flight, face] = &mut self.mixer.actions;
+        idle.time = clock + phase / TAU * idle.duration;
         face.time = idle.time;
         flight.weight = self.flight * (1. - dead) * (1. - attack);
         // Sample the authored hover when stationary, then the lift and
         // bank keys as horizontal speed increases. The room supplies Z.
         flight.time = 0.16 + 2.37 * self.lean + (0.14 + 0.5 * self.lean) * (clock * 1.8).sin();
         idle.weight = (1. - walk - attack).max(0.) * (1. - self.flight);
-        gait.time = self.motion.phase * gait.clip.duration();
+        gait.time = self.motion.phase * gait.duration;
         gait.weight = walk * (1. - self.flight);
         slash.time = time;
         slash.weight = if armed { attack } else { 0. };
@@ -491,14 +447,8 @@ impl Avatar {
             .punch_time(self.motion.attack_time.unwrap_or(0.));
         combo.weight = if armed { 0. } else { attack };
         let flying = flight.weight;
-        self.mixer.update(scene, 0.).map_err(error)?;
-        if armed {
-            for &(id, rot) in &self.grip {
-                let node = scene.get_mut(id).map_err(error)?;
-                node.quaternion = rot;
-                node.matrix_world_needs_update = true;
-            }
-        }
+        self.mixer
+            .update(&self.wardrobe.template.playback, scene, armed)?;
         self.twist.decode(scene)?;
         self.travel.animate(
             scene,
