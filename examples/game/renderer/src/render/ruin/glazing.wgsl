@@ -106,5 +106,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let snow=.94*settled.x*smoothstep(.35,.80,s.local_normal.y);
     color=mix(color,vec3(.79,.87,.95)*lit*1.3,snow);
     cover=max(cover,snow);
+    // A lamp is of white glass.
+    if (i32(round(s.uv1.y))%8192)/32==1 {
+        color=mix(vec3(.80,.78,.72)*lit,vec3(4.,3.1,1.9),evening());
+        cover=1.;
+    }
     return vec4(color,clamp(cover,0.,1.))*clear;
 }

@@ -239,7 +239,8 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
     result.metalness=metal;
     result.normal=face*select(-1.,1.,dot(s.normal,input.normal)>=0.);
-    result.roughness=rough;
+    // The moon is brighter here than a real one, and would glare on a floor.
+    result.roughness=max(rough,.55*(1.-climate.sun.w));
     result=without_sky(s,result,.6);
     let gloss=clamp(1.-rough/.45,0.,1.);
     if gloss>0. {result.emissive+=gloss*gloss*mirrored(s,result.normal);}

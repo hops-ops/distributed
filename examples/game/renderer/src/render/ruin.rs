@@ -9,7 +9,10 @@ use distributed_game_three::{
     wgpu,
 };
 use distributed_game_world::masonry::{
-    center, daylight::Daylight, moved, wire, Breaks, Cells, Frame, Hall, Loose, Material::Glass,
+    center,
+    daylight::{Daylight, ALL},
+    moved, wire, Breaks, Cells, Frame, Hall, Loose,
+    Material::Glass,
     Piece, Plan, V3,
 };
 use std::collections::BTreeSet;
@@ -459,17 +462,20 @@ impl Ruin {
         halls.min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1)
     }
 
-    /// The light in a hall, as a part of what there is on the whole. A cellar
-    /// stays darker than a room.
+    /// The light in a hall. That of the day is a part of what there is on the
+    /// whole, but a cellar stays darker than a room.
     pub fn daylight(&mut self, hall: usize) -> impl Iterator<Item = [f32; 4]> + '_ {
         let (light, stale) = &mut self.light[hall];
         if std::mem::take(stale) {
             let hall = &self.plan.halls[hall];
             *light = Some(Daylight::of(&self.plan, &self.standing, hall, light.take()));
         }
-        let all = light.iter().flat_map(|l| &l.light);
-        let mean = all.clone().map(|l| l[0]).sum::<f32>() / all.clone().count() as f32;
-        all.map(move |l| l.map(|v| v / mean.max(0.008)))
+        let (day, evening) = light
+            .as_ref()
+            .map_or((&[][..], &[][..]), |l| l.light.split_at(ALL));
+        let mean = day.iter().map(|l| l[0]).sum::<f32>() / ALL as f32;
+        let day = day.iter().map(move |l| l.map(|v| v / mean.max(0.008)));
+        day.chain(evening.iter().copied())
     }
 
     /// Whether something this wide would grow into the wall as it was built.

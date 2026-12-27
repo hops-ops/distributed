@@ -28,9 +28,9 @@ struct Climate {
     // to, then the height of its eaves, how much of its roof is left, the height
     // of its floor, and how steep its ceiling is.
     house: array<vec4<f32>,2>,
-    // How much daylight there is at places in it, and where it comes from
-    // (masonry::Daylight).
-    daylight: array<vec4<f32>,500>,
+    // How much light there is at places in it and where it comes from: that of the
+    // day, then that of its lamps (masonry::Daylight).
+    light: array<vec4<f32>,1000>,
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
@@ -66,6 +66,8 @@ fn underground(p:vec3<f32>)->f32 {
     return deep;
 }
 
+// How far the lamps in the houses are turned on.
+fn evening()->f32 {return 1.-smoothstep(.20,.60,climate.sun.w);}
 // How far a place lies in a house, between its walls and under what is left of
 // its roof (masonry::Hall).
 fn indoors(p:vec3<f32>)->f32 {
