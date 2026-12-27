@@ -2949,7 +2949,7 @@ impl Inner {
                 entity.k.clear();
                 entity.k.push_str("controlled");
             }
-            if entity.kind == ActorKind::Other {
+            if matches!(entity.kind, ActorKind::Other | ActorKind::Aircraft) {
                 continue;
             }
             self.upsert(entity, elapsed_ms)?;
@@ -5098,6 +5098,7 @@ impl EffectRow {
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum ActorKind {
+    Aircraft,
     Player,
     Resident,
     Companion,

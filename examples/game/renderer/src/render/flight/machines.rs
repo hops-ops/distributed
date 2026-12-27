@@ -11,7 +11,7 @@ pub(super) struct Sample {
 
 impl Sample {
     pub fn read(e: &Drawn) -> Option<Self> {
-        let pilot = if e.kind == "aircraft" && e.slot > 0 && usize::from(e.slot) <= COUNT {
+        let pilot = if e.kind == ActorKind::Aircraft && e.slot > 0 && usize::from(e.slot) <= COUNT {
             Pilot {
                 slot: e.slot,
                 yaw: e.face,
