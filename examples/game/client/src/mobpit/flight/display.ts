@@ -2,6 +2,7 @@ import { HabitatSound } from '../habitat-sound.ts';
 import type { Instruments } from './state.ts';
 import { padPressed } from '../../shared/input.ts';
 import { approachHint, course, hoverCue, nextDestination, waypoints, type Course } from './navigation.ts';
+import { flightFeedback } from './feedback.ts';
 import './flight.css';
 
 const typeName = (slot: number) => slot % 2 ? 'K-61' : 'NX 42';
@@ -216,6 +217,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 		if (!(mark % 15)) tick.textContent = ({ 0: 'N', 90: 'E', 180: 'S', 270: 'W' } as Record<number, string>)[direction] ?? digits(direction);
 		tape.append(tick);
 	}
+	const feedback = flightFeedback();
 	let listing = '';
 	let show = true;
 	let next = 0;
@@ -269,6 +271,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			const up = padPressed(12);
 			if (up && !padNext) cycle();
 			padNext = up;
+			feedback(s, pad && !root.hidden);
 			if (!show) return;
 			const route = flying && (selected || s.air) ? course(s, next) : undefined;
 			const [key, text] = guidance(s, pad, route, hasFlown);

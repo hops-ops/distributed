@@ -149,14 +149,18 @@ sparks and sword trails.
 Choose **Airfield** in the atlas or enter `pit.428.-106` in the WebGPU client.
 The signed SvelteKit route is `/pit?airfield=1`. The flight scene requires
 WebGPU. Sound starts on a key or pointer gesture. Use the speaker icon to mute
-or enable it when playing with a gamepad.
+or enable it when playing with a gamepad. Controllers with dual rumble give
+brief feedback when you grab a door, step up, start, lift off, stall or land.
+The system's reduced motion preference also disables these pulses.
 
 You arrive on foot between two pairs of aircraft. The **K-61** is on the
 left pad and the **NX 42** is at the threshold to your right. More aircraft
 are parked west of the pads. Walk to the marked step beside the right-hand
 door and stand still. Hold the indicated button until the door opens. Your
 character pulls it open, climbs onto the skid or step and settles into the
-seat. An occupied seat stays with its pilot until they land and get out.
+seat. Switch to first person on foot before boarding to see the step and
+inside pull from the pilot's point of view. An occupied seat stays with its
+pilot until they land and get out.
 
 | Action | Keyboard and mouse | Standard gamepad |
 |---|---|---|
@@ -226,9 +230,11 @@ a steep or fast impact returns the pilot to the apron on foot.
 - [WebGPU](src/render/flight.rs) handles the cockpit gauges and moving map,
   livery, runway markings, atmosphere, ground materials, forest instances,
   canopy shadows, approach lighting, rotor exposure, downwash and FFT sea.
-  A [compute pass](src/render/flight/horizon.wgsl) traces the sun and sky
-  visibility at each terrain sample once per field. Ground, grass, trees
-  and aircraft share that shading. A compact uniform block supplies the
+  One indexed 8 × 8 tile repeats over the land. The vertex shader reads
+  each instance's grid coordinates, height and slope. A [compute pass](src/render/flight/horizon.wgsl)
+  traces the sun and sky visibility and computes normals once per field.
+  The ground, grass, trees and aircraft share that shading. A compact
+  uniform block supplies the
   moving aircraft transforms and instruments. The [Wasm worklet](audio/src/flight.rs)
   synthesizes engine, airflow and mechanical sounds from those same aircraft.
 - The [browser scenario](../client/tests/mobpit-flight-browser.mjs) drives
