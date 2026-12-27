@@ -1,29 +1,33 @@
-# Distributed 5.0.0
+### What's changed in v5.13.0
 
-**Upgrading from v4?** Read the [migration guide](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md)
-before deploying. Keep the Rust framework, the CLI and the JavaScript client
-on the same version.
+* feat(game): preview a pull request's Mob Pit with the preview:mobpit label (#535) (by @patrickleet)
 
-- **Commands and projections.** Typed commands use a shared command ledger.
-  Projections own read model writes. Snapshot projections use source versions
-  to ignore older inputs, and stream-ordered projections stop on an ordering
-  violation.
-- **GraphQL and TypeScript.** Run authorized queries inside an application-owned
-  SQLx transaction. The [query client](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/guides/query-client.md)
-  runs generated queries over HTTP, including during SvelteKit server rendering.
-- **Operations.** Use `distributed projections stopped`, `distributed outbox failed`
-  and `distributed dead-letters list` to investigate delivery failures. A failed
-  outbox row holds later messages in its stream until you requeue or discard it.
-- **Games and leaderboards.** `distributed_game` and `distributed_game_macros`
-  support authoritative multiplayer zones. Leaderboards have moved to
-  `distributed_leaderboard`.
+  * feat(game): preview a pull request's Mob Pit with the preview:mobpit label
 
-## Before upgrading
+  A labelled pull request gets its own running Mob Pit on the cluster at
+  https://mobpit-pr-<number>.distributed.ops.com.ai, behind the platform
+  sign-in, and loses it when the label or the pull request goes.
 
-Plan a broker cutover. The v4 and v5 wire formats cannot share a broker.
-Review [storage migration 0020](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md#storage)
-before upgrading an existing database. It clears projector receipts and
-releases stopped partitions. Stream-ordered projections that cannot tolerate
-reapplying inputs need a rebuild.
+  - deploy/preview: the demo as `run.sh mobpit` starts it, in one container
+    (celld dev, the gateway in dev mode, Vite), built with the branch's own
+    steps.
+  - preview-mobpit workflow: defined on main, builds the pull request's tree
+    and pushes ghcr.io/hops-ops/mobpit-preview:sha-<head>. A change to the
+    recipe is built and started from its own branch.
+  - examples/game/.gitops/preview: the chart Argo CD's ApplicationSet
+    installs per pull request (namespace, pod, fences, route to the sign-in
+    router). The ApplicationSet and the router live in
+    hops-ops/distributed-prod-env.
 
-[Full comparison with v4.12.3](https://github.com/hops-ops/distributed/compare/v4.12.3...v5.0.0)
+  Implements [[tasks/mobpit-preview-environments]]
+
+  * test(game): a player joins a room in the preview image's check
+
+  The check opened the page and read the gateway. It now also joins the
+  entrance room through Vite (ticket and WebSocket), the path a browser
+  takes behind the sign-in router.
+
+  Implements [[tasks/mobpit-preview-environments]]
+
+
+See full diff: [v5.12.0...v5.13.0](https://github.com/hops-ops/distributed/compare/v5.12.0...v5.13.0)
