@@ -587,6 +587,8 @@ and recall. Press **5** or click the ability to use it. There is one
 12-second cooldown across all companions, including after a switch.
 In third person, press **7** to focus on your dog, cat or goat.
 Drag to orbit, then press **7** or **Escape** to return to the player.
+On a standard controller, press left or right on the D-pad to cycle,
+up to use the ability, and down to toggle the close camera.
 
 | Companion | Automatic attack at level 1 | Ability at level 1 | Unlock at level 2 |
 | --- | --- | --- | --- |

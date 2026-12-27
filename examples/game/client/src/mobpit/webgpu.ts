@@ -526,7 +526,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host ? undefined : 'WASD move · F use or ride · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. Y boards or parks a ride. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
+		hint: host ? undefined : 'WASD move · F use or ride · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · 6 choose a pet, 4 cycle, 5 ability, 7 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. Y boards or parks a ride. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
 		client,
 		...hudOptions
 	});
@@ -748,7 +748,8 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	let priorOrbit: Float64Array | undefined;
-	const companions = companionHud(panels.xpPanel, signal, () => paused() || !!living?.browsing());
+	const companions = companionHud(panels.xpPanel, signal,
+		() => paused() || !!living?.browsing(), () => client.authority?.connection.canSendInput() ?? false);
 	const arena = encounterHud({
 		stack: panels.top,
 		pit,
@@ -779,7 +780,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		return height;
 	};
 	const lootSeen = new Map<string, number>();
-	const sampler = new InputSampler(window, () => paused() || !!living?.browsing(), 'melee');
+	const sampler = new InputSampler(window, () => paused() || !!living?.browsing() || companions.open(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
@@ -864,7 +865,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			pit.noteArrivalInput(client.sendInput(exclusive));
 			return;
 		}
-		if (body.drive || paused() || travel?.sowing || living?.browsing()) fireQueued = false;
+		if (body.drive || paused() || travel?.sowing || living?.browsing() || companions.open()) fireQueued = false;
 		if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
 			// AIM also determines eye vs hip origin for simultaneous shots.
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);
@@ -887,6 +888,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	let lastTriangleSample = 0;
 	let pendingFrame: RendererDevice | undefined;
 	const drawFrame = (now: number): void => {
+		companions.pollPad();
 		if (remounting) return;
 		// A software adapter can stall the main thread if we keep submitting
 		// while it is still drawing. Keep sampling controls at the network

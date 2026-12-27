@@ -171,6 +171,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<dt>U</dt><dd>Customize your character and equip earned gear</dd>
 				<dt>4 / 5</dt><dd>Cycle companions or use their ability</dd>
 				<dt>6 / 7</dt><dd>Choose a pet or focus the camera on your dog, cat or goat</dd>
+				<dt>D-pad</dt><dd>Left and right cycle pets, up uses their ability, down toggles the close camera</dd>
 				<dt>Space</dt><dd>Hold for a three-strike fist or sword combo</dd>
 				<dt>Q</dt><dd>Jump or hold to fly with Skyweave boxers</dd>
 				<dt>Shift</dt><dd>Face your attacker and hold to block. Press just before impact to parry.</dd>
