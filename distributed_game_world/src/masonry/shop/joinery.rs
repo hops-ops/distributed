@@ -4,9 +4,9 @@ use super::roof::tie;
 use super::works::{leans, Face, Sash, Span, Works};
 use super::{
     cuts, joist_at, Concrete, Form, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard,
-    Tile, ARCH, BACK, BASE, BEAM, BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOIST, JOISTS,
-    LATHED, LINEN, LINTEL, LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RED, RISE, SHEETS, SILL,
-    STEPS, THICK, UPPER, WELL, WHITE,
+    ARCH, BACK, BASE, BEAM, BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOIST, JOISTS, LATHED,
+    LINEN, LINTEL, LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RISE, SHEETS, SILL, STEPS, THICK,
+    UPPER, WELL, WHITE,
 };
 use crate::masonry::{material::LIT, Frame, DRUM};
 
@@ -120,11 +120,7 @@ impl Works {
             for x in &legs[..if left { 2 } else { 1 }] {
                 self.put(on.space([*x, x + 45], leg, [up[0], under]), Pine);
             }
-            self.goods(along, [200, top], true);
-            if left {
-                self.goods(along, [400, top], false);
-                self.goods([along[0] + 120, along[1] - 120], [400, top + 260], false);
-            }
+            self.window_goods(along, top, left);
         }
 
         // The board with the name, between two brackets and below a cornice.
@@ -247,7 +243,7 @@ impl Works {
                     at: [left + x, -35., f32::from(foot) + z].map(|v| v * 1e-3),
                     turn: [0., half.sin(), 0., half.cos()],
                 };
-                let on = self.lattice(frame);
+                let on = self.plan.lattice(frame);
                 let long = (to_x - x).hypot(to_z - z) as i16;
                 let side = thick as i16 / 2;
                 // Thin ones lie a little deeper.
@@ -473,7 +469,7 @@ impl Works {
             at: [0, foot, FLOOR + RISE].map(|v| f32::from(v) * 1e-3),
             turn: leans(f32::from(RISE) / f32::from(GOING)),
         };
-        let on = self.lattice(line);
+        let on = self.plan.lattice(line);
         let steep = f32::from(GOING).hypot(f32::from(RISE)) / f32::from(GOING);
         let long = (steep * f32::from(TREADS * GOING)) as i16;
         for (x, up, out, paint) in [
@@ -521,35 +517,6 @@ impl Works {
             [[edge + 24, near - 47, rail[0]], [to, near - 2, rail[1]]],
             Pine,
         );
-    }
-
-    /// What stands on a shelf: jars, or boxes of tea.
-    fn goods(&mut self, along: Span, [y, z]: [i16; 2], jars: bool) {
-        static JAR: Form = Form::Round {
-            profile: &[
-                [0., 0.7],
-                [0.08, 0.9],
-                [0.5, 1.],
-                [0.72, 0.9],
-                [0.8, 0.62],
-                [0.81, 0.76],
-                [0.9, 0.7],
-                [1., 0.2],
-            ],
-            flutes: 0,
-        };
-        let [wide, high] = if jars { [130, 230] } else { [210, 260] };
-        let n = (along[1] - along[0]) / (wide + 20);
-        for i in 0..n {
-            let x = along[0] + ((along[1] - along[0]) / n * (2 * i + 1) - wide) / 2;
-            let lo = [x, y - wide / 2, z];
-            let space = [lo, [lo[0] + wide, lo[1] + wide, z + high]];
-            if jars {
-                self.put(space, Tile).form = JAR;
-            } else {
-                self.put(space, Pine).paint = [RED, WHITE, OILED][i as usize % 3];
-            }
-        }
     }
 
     /// A chest of thin boards, in which tea comes.
@@ -629,10 +596,7 @@ impl Works {
                 let along = [bay[0] + 30, bay[1]];
                 self.put([[along[0], y[0], z], [along[1], y[1], z + 25]], Pine)
                     .paint = WHITE;
-                if i < 5 {
-                    let jars = (k + i as usize).is_multiple_of(2);
-                    self.goods(along, [behind - 150, z + 25], jars);
-                }
+                self.stock([k as i16, i], [(along[0] + along[1]) / 2, z + 25]);
             }
         }
         // The stock is upstairs.

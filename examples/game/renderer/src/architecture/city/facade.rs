@@ -288,7 +288,7 @@ impl Shop<'_> {
         let [deep, wide] = FRAME;
         let (x, sill) = (hole.x, hole.sill);
         let depth = [z, z + deep];
-        let of = [of::painted(1), of::painted(6), of::painted(2), of::IRON][usize::from(frame)];
+        let of = [of::painted(1), of::painted(11), of::painted(2), of::IRON][usize::from(frame)];
         self.bar(
             [
                 [x - hole.half, sill + 0.5 * wide],

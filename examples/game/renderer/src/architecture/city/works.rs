@@ -5,8 +5,8 @@ use crate::architecture::stones::Skin;
 use distributed_game_world::masonry::{Material, V3};
 
 /// What a part is made of: the number of its material in `stones.wgsl`, and its
-/// paint. Those after the last `Material` are surfaces on which the shader lays
-/// many pieces (`laid.wgsl`).
+/// paint. Those from 26 up are no `Material`, but surfaces on which the shader
+/// lays many pieces (`laid.wgsl`).
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Of(pub u8, pub u8);
 
@@ -37,16 +37,16 @@ pub(super) mod of {
     pub const PANE: Of = Of::new(Glass, 0);
     /// Bricks and lime, as a wall is inside.
     pub const CORE: Of = Of::new(Concrete, 1);
-    pub const BRICKWORK: Of = Of(17, 0);
-    pub const ASHLAR: Of = Of(17, 4);
-    pub const RENDER: Of = Of(18, 0);
-    pub const FLOOR: Of = Of(19, 4);
-    pub const PANELS: Of = Of(19, 5);
-    pub const COPPER: Of = Of(20, 0);
-    pub const BRASS: Of = Of(20, 1);
-    pub const SLATES: Of = Of(21, 0);
-    pub const TILES: Of = Of(21, 1);
-    pub const WINDOW: Of = Of(22, 0);
+    pub const BRICKWORK: Of = Of(26, 0);
+    pub const ASHLAR: Of = Of(26, 4);
+    pub const RENDER: Of = Of(27, 0);
+    pub const FLOOR: Of = Of(28, 4);
+    pub const PANELS: Of = Of(28, 5);
+    pub const COPPER: Of = Of(29, 0);
+    pub const BRASS: Of = Of(29, 1);
+    pub const SLATES: Of = Of(30, 0);
+    pub const TILES: Of = Of(30, 1);
+    pub const WINDOW: Of = Of(31, 0);
 
     pub const fn painted(paint: u8) -> Of {
         Of::new(Pine, paint)
@@ -54,7 +54,7 @@ pub(super) mod of {
 
     /// Boards side by side.
     pub const fn boarded(paint: u8) -> Of {
-        Of(19, paint)
+        Of(28, paint)
     }
 }
 

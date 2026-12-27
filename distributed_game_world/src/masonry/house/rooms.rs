@@ -1,17 +1,19 @@
 //! What is within: plasterboard, floors, a kitchen, and some furniture.
-use super::*;
+use super::{goods::KILIM, *};
 use crate::masonry::{
-    material::{LIT, POTTERY},
+    material::{BRASS, CHROME, LIT, STEEL},
     Form,
 };
-use Material::{Glass, Glasswool, Iron, Tile, Worktop};
+use Material::{Glass, Glasswool, Iron, Worktop};
 
 /// Faces of the plasterboard on an outer wall and beyond the inner one, as
 /// depths.
-const FACE: i16 = SIX + THIN;
+pub const FACE: i16 = SIX + THIN;
 /// Along the kitchen's wall: the middle of the sink, and the range.
 pub const SINK: i16 = 4298;
-const RANGE: [i16; 2] = [2488, 3248];
+pub const RANGE: [i16; 2] = [2488, 3248];
+/// How high the bar at its door is over the floor.
+pub const RANGE_BAR: i16 = 670;
 /// Where the kitchen's cabinets begin, and the corner that they end in.
 const UNITS: [i16; 2] = [1288, DEEP - FACE];
 const FRIDGE: [i16; 2] = [500, 1250];
@@ -20,7 +22,17 @@ const FRIDGE: [i16; 2] = [500, 1250];
 const OPEN: i16 = FACE + SHEET[0];
 const HALF: i16 = 18 * SHEET[1] / 3;
 
-static STUFFED: [[f32; 2]; 4] = [[0., 0.82], [0.2, 0.98], [0.75, 1.], [1., 0.8]];
+static STUFFED: [[f32; 2]; 9] = [
+    [0., 0.84],
+    [0.02, 0.91],
+    [0.06, 0.95],
+    [0.14, 0.98],
+    [0.5, 1.],
+    [0.86, 0.98],
+    [0.94, 0.95],
+    [0.98, 0.91],
+    [1., 0.84],
+];
 /// A cushion that stands on its edge.
 const SOFT: Form = Form::Round {
     profile: &STUFFED,
@@ -153,8 +165,8 @@ const UPPERS: i16 = 330;
 const SIDE: i16 = 18;
 const FRONT: i16 = 19;
 /// Top of the cabinets, and of the granite on them.
-const COUNTER: i16 = LEVEL + 870;
-const SLAB: i16 = 30;
+pub const COUNTER: i16 = LEVEL + 870;
+pub const SLAB: i16 = 30;
 /// How thick the granite on the wall is.
 const SPLASH: i16 = 12;
 
@@ -162,7 +174,7 @@ const SPLASH: i16 = 12;
 struct Kitchen<'a> {
     wall: &'a Wall,
     paint: u8,
-    seats: Vec<Seat>,
+    plan: &'a mut Plan,
 }
 
 impl Kitchen<'_> {
@@ -172,14 +184,28 @@ impl Kitchen<'_> {
             Iron => CLEAN,
             _ => 0,
         };
-        self.seats
-            .push(self.wall.seat(at, size, material).paint(paint));
+        let seat = self.wall.seat(at, size, material).paint(paint);
+        self.plan.seats.push(seat);
     }
 
-    /// Sheet iron with enamel on it.
-    fn enamel(&mut self, at: [i16; 3], size: [i16; 3]) {
-        self.seats
-            .push(self.wall.seat(at, size, Iron).paint(ENAMEL));
+    /// Iron with enamel on it, or rubbed bright.
+    fn iron(&mut self, at: [i16; 3], size: [i16; 3], paint: u8) {
+        let seat = self.wall.seat(at, size, Iron).paint(paint);
+        self.plan.seats.push(seat);
+    }
+
+    /// A bar to pull at, on two feet.
+    fn bar(&mut self, [a, d, z]: [i16; 3], [wide, tall]: [i16; 2]) {
+        const OUT: i16 = 32;
+        const THICK: i16 = 20;
+        self.iron([a, d + OUT, z], [wide, THICK, tall], CHROME);
+        let ends = |long: i16| match long {
+            THICK => [0, 0],
+            _ => [40, long - THICK - 40],
+        };
+        for (x, y) in ends(wide).into_iter().zip(ends(tall)) {
+            self.iron([a + x, d, z + y], [THICK, OUT, THICK], CHROME);
+        }
     }
 
     /// A frame around a panel, which lies a little deeper.
@@ -195,11 +221,11 @@ impl Kitchen<'_> {
         }
         let panel = [b - a, 9, high - low - 2 * WIDE];
         self.add([a, d, low + WIDE], panel, Pine);
-        self.knob([knob[0], d + FRONT, knob[1]]);
+        self.knob([knob[0], d + FRONT, knob[1]], BRASS);
     }
 
-    fn knob(&mut self, [a, d, z]: [i16; 3]) {
-        self.add([a - 14, d, z - 14], [28, 24, 28], Iron);
+    fn knob(&mut self, at: [i16; 3], paint: u8) {
+        goods::knob(self.plan, self.wall.spot(at, 0), 32, paint);
     }
 
     /// Two sides and what is between them, open at the front.
@@ -222,7 +248,7 @@ impl Kitchen<'_> {
         if doors == 0 {
             for [z, tall] in [[foot, 300], [foot + 304, 260], [foot + 568, 198]] {
                 self.add([a + 2, d, z], [b - a - 4, FRONT, tall], Pine);
-                self.knob([(a + b) / 2, d + FRONT, z + tall / 2]);
+                self.knob([(a + b) / 2, d + FRONT, z + tall / 2], BRASS);
             }
         }
         self.doors([a, b], up, d, doors, up[1] - 90);
@@ -259,7 +285,7 @@ impl Kitchen<'_> {
             let [a, d, _] = on.find(p).map(|v| v * 1e3);
             !hole || (a - f32::from(SINK)).abs() > 240. || !(210. ..617.).contains(&d)
         };
-        self.seats.extend(cladding::trimmed(seat, keep));
+        self.plan.seats.extend(cladding::trimmed(seat, keep));
         // More of it is glued to the wall, up to the cabinets or the window. It
         // does not rest on the other.
         let foot = COUNTER + SLAB + 2;
@@ -271,27 +297,20 @@ impl Kitchen<'_> {
     fn sink(&mut self) {
         let ([a, b], [from, to], thin) = ([SINK - 258, SINK + 258], [195, 633], 4);
         let foot = COUNTER - 180;
-        self.add([a, from, foot], [b - a, to - from, thin], Iron);
+        self.iron([a, from, foot], [b - a, to - from, thin], STEEL);
         let (z, tall) = (foot + thin, 180 - thin);
         for a in [a, b - thin] {
-            self.add([a, from, z], [thin, to - from, tall], Iron);
+            self.iron([a, from, z], [thin, to - from, tall], STEEL);
         }
         for d in [from, to - thin] {
-            self.add([a + thin, d, z], [b - a - 2 * thin, thin, tall], Iron);
-        }
-        let top = COUNTER + SLAB;
-        self.add([SINK - 35, 175, top], [70, 38, 10], Iron);
-        self.add([SINK - 8, 183, top + 10], [16, 16, 150], Iron);
-        self.add([SINK - 8, 183, top + 160], [16, 180, 16], Iron);
-        for a in [SINK - 110, SINK + 80] {
-            self.add([a, 176, top], [30, 30, 45], Iron);
+            self.iron([a + thin, d, z], [b - a - 2 * thin, thin, tall], STEEL);
         }
     }
 
     /// A range of sheet iron with a hood over it.
     fn range(&mut self) {
         let [a, b] = RANGE;
-        let (thin, deep, top) = (4, BASES + FRONT + 40, COUNTER + SLAB - 6);
+        let (thin, deep, top) = (4, BASES + FRONT + 40, COUNTER + SLAB - 10);
         let front = FACE + deep - thin;
         for a in [a, b - thin] {
             self.add([a, FACE, LEVEL], [thin, deep, top - LEVEL], Iron);
@@ -300,7 +319,9 @@ impl Kitchen<'_> {
         let a = a + thin;
         self.add([a, FACE, LEVEL], [within, thin, top - LEVEL], Iron);
         for (low, high) in [(60, 250), (256, 720), (726, top - LEVEL)] {
-            self.add([a, front, LEVEL + low], [within, thin, high - low], Iron);
+            // Its edges are turned in, so what is on it finds hold.
+            let at = [a, front - 6, LEVEL + low];
+            self.iron(at, [within, 6 + thin, high - low], STEEL);
         }
         // Its door has a window and a bar, and its top is one pane.
         self.add(
@@ -308,29 +329,25 @@ impl Kitchen<'_> {
             [within - 180, 6, 260],
             Glass,
         );
-        self.add(
-            [a + 40, front + thin, LEVEL + 670],
-            [within - 80, 30, 24],
-            Iron,
-        );
-        self.add([RANGE[0], FACE, top], [b - RANGE[0], deep, 6], Glass);
-        self.add([RANGE[0], FACE, top + 6], [b - RANGE[0], 40, 130], Iron);
+        self.bar([a + 40, front + thin, LEVEL + RANGE_BAR], [within - 80, 20]);
+        self.add([RANGE[0], FACE, top], [b - RANGE[0], deep, 10], Glass);
+        self.add([RANGE[0], FACE, top + 10], [b - RANGE[0], 40, 130], Iron);
         for i in 0..5 {
-            self.knob([a + 110 + i * 130, front + thin, LEVEL + 800]);
+            self.knob([a + 110 + i * 130, front + thin, LEVEL + 800], CHROME);
         }
         let (low, high) = (LEVEL + 1500, LEVEL + 1620);
         let out = 480;
         for a in [RANGE[0], b - thin] {
-            self.add([a, FACE, low], [thin, out, high - low], Iron);
+            self.iron([a, FACE, low], [thin, out, high - low], STEEL);
         }
-        self.add(
+        self.iron(
             [a, FACE + out - thin, low],
             [within, thin, high - low],
-            Iron,
+            STEEL,
         );
-        self.add([RANGE[0], FACE, high], [b - RANGE[0], out, thin], Iron);
+        self.iron([RANGE[0], FACE, high], [b - RANGE[0], out, thin], STEEL);
         self.upper(RANGE, [high + thin, UPPER[1]], 2);
-        let foot = top + 138;
+        let foot = top + 142;
         self.add(
             [RANGE[0], FACE, foot],
             [b - RANGE[0], SPLASH, low - 2 - foot],
@@ -343,17 +360,22 @@ impl Kitchen<'_> {
         let ([a, b], thin, deep) = (FRIDGE, 3, 640);
         let (foot, high) = (LEVEL + 20, LEVEL + 1750);
         for a in [a, b - thin] {
-            self.enamel([a, FACE, LEVEL], [thin, deep, high - LEVEL]);
+            self.iron([a, FACE, LEVEL], [thin, deep, high - LEVEL], STEEL);
         }
         let (a, within) = (a + thin, b - a - 2 * thin);
-        self.enamel([a, FACE, LEVEL], [within, thin, high - LEVEL]);
-        self.enamel([a, FACE + thin, high - thin], [within, deep - thin, thin]);
+        self.iron([a, FACE, LEVEL], [within, thin, high - LEVEL], STEEL);
+        self.iron(
+            [a, FACE + thin, high - thin],
+            [within, deep - thin, thin],
+            STEEL,
+        );
         let split = LEVEL + 1220;
         for [z, top] in [[foot, split - 4], [split + 4, high - thin]] {
             self.add([a, FACE + deep - 40, z], [within, 30, top - z], Plywood);
-            self.enamel([a, FACE + deep - 10, z], [within, thin, top - z]);
-            let z = if z == foot { top - 560 } else { z + 60 };
-            self.add([a + 40, FACE + deep - 10 + thin, z], [24, 40, 300], Iron);
+            self.iron([a, FACE + deep - 10, z], [within, thin, top - z], STEEL);
+            let long = if z == foot { 760 } else { 340 };
+            let z = if z == foot { top - 40 - long } else { z + 40 };
+            self.bar([a + 45, FACE + deep - 10 + thin, z], [20, long]);
         }
         self.upper(FRIDGE, [high + 60, UPPER[1]], 2);
     }
@@ -362,11 +384,11 @@ impl Kitchen<'_> {
 /// From where to where the cabinets on the wall go.
 const UPPER: [i16; 2] = [LEVEL + 1370, LEVEL + 2130];
 
-pub fn kitchen(wall: &Wall) -> Vec<Seat> {
+pub fn kitchen(plan: &mut Plan, wall: &Wall) {
     let mut all = Kitchen {
         wall,
         paint: WHITE,
-        seats: Vec::new(),
+        plan,
     };
     let sink = [SINK - 450, SINK + 450];
     all.base([sink[1] + 600, UNITS[1]], 1);
@@ -388,25 +410,23 @@ pub fn kitchen(wall: &Wall) -> Vec<Seat> {
     all.upper([next, RANGE[0]], UPPER, 2);
     all.upper([UNITS[0], next], UPPER, 2);
     all.fridge();
-    // Jars next to the range.
-    for (i, [wide, tall]) in [[150, 210], [125, 170], [105, 130]].into_iter().enumerate() {
-        let at = [RANGE[0] - 190 - 170 * i as i16, FACE + 90, COUNTER + SLAB];
-        let jar = wall.seat(at, [wide, wide, tall], Tile);
-        all.seats.push(jar.form(chimney::POT).paint(POTTERY));
-    }
-    all.seats
+}
+
+/// Where the back of the island is. A metre is left to the other cabinets, and
+/// more to the inner wall.
+pub fn middle(right: &Wall) -> Wall {
+    let [x, y] = right.corner;
+    Wall::new([x - 1685, y + 2300], 1, 1400, SIX)
 }
 
 /// The same cabinets in the middle of the kitchen, with a board at their backs.
-pub fn island(right: &Wall) -> Vec<Seat> {
+pub fn island(plan: &mut Plan, right: &Wall) {
     const LONG: i16 = 1400;
-    let [x, y] = right.corner;
-    // A metre is left to the others, and more to the inner wall.
-    let wall = &Wall::new([x - 1685, y + 2300], 1, LONG, SIX);
+    let wall = &middle(right);
     let mut all = Kitchen {
         wall,
         paint: BLUE,
-        seats: Vec::new(),
+        plan,
     };
     for [a, long] in carpentry::parts([0, LONG], 2) {
         all.base([a, a + long], 2);
@@ -415,9 +435,6 @@ pub fn island(right: &Wall) -> Vec<Seat> {
     all.add([0, FACE - SIDE, LEVEL], back, Plywood);
     let slab = [LONG + 60, 45 + BASES + FRONT + 40, SLAB];
     all.add([-30, FACE - 45, COUNTER], slab, Worktop);
-    let bowl = wall.seat([850, FACE + 180, COUNTER + SLAB], [300, 300, 95], Tile);
-    all.seats.push(bowl.form(chimney::BOWL).paint(POTTERY));
-    all.seats
 }
 
 /// Lamps over the table and the island, and one that stands between the sofa and
@@ -451,9 +468,13 @@ pub fn lamps(front: &Wall) -> Vec<Seat> {
     out
 }
 
-/// A table with two benches, chairs at the stove, pictures, a rug, and shelves
-/// with books.
-pub fn furniture(key: u32, front: &Wall, inner: &Wall) -> Vec<Seat> {
+/// Where the shelves for books begin along the inner wall and in from it, and how
+/// high each is.
+pub const SHELVES: [i16; 2] = [4650, FOUR + THIN + CASING + 3];
+pub const LEVELS: [i16; 6] = [60, 420, 780, 1140, 1500, 1875];
+
+/// A table with two benches, chairs at the stove, a rug, and shelves.
+pub fn furniture(front: &Wall, inner: &Wall) -> Vec<Seat> {
     let mut out = Vec::new();
     let mut add = |[a, d, z]: [i16; 3], size, paint| {
         out.push(front.seat([a, d, LEVEL + z], size, Pine).paint(paint));
@@ -500,59 +521,10 @@ pub fn furniture(key: u32, front: &Wall, inner: &Wall) -> Vec<Seat> {
             add([a + TWO, d, 180], [deep - 2 * TWO, 22, 30], STAIN);
         }
     }
-    // Logs, next to the hearth.
-    for i in 0..8 {
-        let [row, place] = [i / 3, i % 3];
-        let at = [
-            4080 + place * 9,
-            chimney::HEARTH[1] + 40 + place * 96 + row * 48,
-            row * 92,
-        ];
-        add(at, [400, 92, 92], 0);
-    }
-    for (i, [a, long]) in carpentry::parts([2350, 3950], 13).enumerate() {
-        let strip = front.seat([a, 4090, LEVEL], [long, 950, 12], Glasswool);
-        out.push(strip.paint(WOVEN[[0, 1, 0, 2][i % 4]]));
-    }
-    let on = LEVEL + tall + 30;
-    for ([a, d], [wide, high]) in [
-        ([720, 380], [260, 85]),
-        ([1180, 200], [85, 100]),
-        ([430, 600], [85, 100]),
-    ] {
-        let seat = front.seat([at[0] + a, at[1] + d, on], [wide, wide, high], Tile);
-        out.push(seat.form(chimney::BOWL).paint(POTTERY));
-    }
-    for ([a, z], [wide, high], [frame, paint]) in [
-        ([2130, 1330], [420, 540], [0, BLUE]),
-        ([2640, 1450], [330, 420], [STAIN, RED]),
-    ] {
-        let d = FOUR + THIN;
-        let mut add = |[x, y]: [i16; 2], [long, tall]: [i16; 2], [on, thick]: [i16; 2], paint| {
-            let at = [a + x, d + on, LEVEL + z + y];
-            out.push(inner.seat(at, [long, thick, tall], Pine).paint(paint));
-        };
-        const EDGE: i16 = 35;
-        for x in [0, wide - EDGE] {
-            add([x, 0], [EDGE, high], [0, 22], frame);
-        }
-        let within = [wide - 2 * EDGE, high - 2 * EDGE];
-        for y in [0, high - EDGE] {
-            add([EDGE, y], [within[0], EDGE], [0, 22], frame);
-        }
-        add([EDGE, EDGE], within, [0, 6], WHITE);
-        let inner = within.map(|v| v - 110);
-        for (i, [y, tall]) in carpentry::parts([0, inner[1]], 2).enumerate() {
-            add(
-                [EDGE + 55, EDGE + 55 + y],
-                [inner[0], tall],
-                [6, 4],
-                [FLOOR, paint][i],
-            );
-        }
-    }
+    let rug = front.seat([2320, 4080, LEVEL], [1700, 960, 12], Glasswool);
+    out.push(rug.paint(KILIM));
     // Shelves of bare boards against the inner wall, behind its skirting.
-    let (face, a, wide, deep) = (FOUR + THIN + CASING + 3, 4650, 1000, 280);
+    let ([a, face], wide, deep) = (SHELVES, 1000, 280);
     let mut add = |[x, d, z]: [i16; 3], size, material, paint| {
         let at = [a + x, face + d, LEVEL + z];
         out.push(inner.seat(at, size, material).paint(paint));
@@ -560,26 +532,8 @@ pub fn furniture(key: u32, front: &Wall, inner: &Wall) -> Vec<Seat> {
     for x in [0, wide - 25] {
         add([x, 0, 0], [25, deep, 1900], Pine, 0);
     }
-    let levels = [60, 420, 780, 1140, 1500, 1875];
-    for z in levels {
+    for z in LEVELS {
         add([25, 0, z], [wide - 50, deep, 25], Pine, 0);
-    }
-    let mut rolls = 0;
-    let mut roll = |from: i16, to: i16| {
-        rolls += 1;
-        from + (super::super::roll(key, rolls) * f32::from(to + 1 - from)) as i16
-    };
-    for z in &levels[1..5] {
-        let mut x = 25 + roll(0, 60);
-        let end = roll(500, wide - 50);
-        while x < end {
-            let size = [roll(28, 62), roll(150, 215), roll(200, 290)];
-            let paint = [RED, BLUE, WHITE, STAIN, 0][roll(0, 4) as usize];
-            if x + size[0] < wide - 25 {
-                add([x, 10, z + 25], size, Pine, paint);
-            }
-            x += size[0];
-        }
     }
     out
 }

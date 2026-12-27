@@ -11,7 +11,7 @@ const FREE: i16 = JAMB - 6;
 pub const BESIDE: i16 = WIDE - FREE;
 /// What is left above an opening for its trim.
 pub const ABOVE: i16 = 95;
-const SILL: i16 = 40;
+pub const SILL: i16 = 40;
 
 /// Trim on one side of a wall: at which depth, how thick, from which height,
 /// and how high it is above the opening.
