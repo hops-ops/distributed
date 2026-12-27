@@ -124,13 +124,13 @@ fn plume(uv:vec2<f32>,phase:f32,t:f32,weather:vec4<f32>)->vec4<f32>{
     let trail=exp(-pow(abs(bent+smoke.y*.91)/width,2.))*smoothstep(.30,1.0,p.y)*(1.-smoothstep(1.2,2.55,p.y));
     let opacity=fire.edge.w*.26*trail*clamp(.48+smoke.w*1.95,0.,1.);
     var sparks=0.;
-    for(var i=0;i<13;i++){
+    for(var i=0;i<17;i++){
         let seed=fract(phase*.272+f32(i)*.618033);
         let age=fract(t*(.51+.29*seed)+seed*8.71);
         let y=age*(1.1+seed*.93)-.19;
         let x=.29*sin(seed*86.)+.18*sin(3.*t+7.*age+seed*19.)*age+wind*y*y*.38;
-        let d=length((p-vec2(x,y))*vec2(1.,.48));
-        sparks+=exp(-d*d*4300.)*(1.-age);
+        let d=length((p-vec2(x,y))*vec2(1.,.40));
+        sparks+=exp(-d*d*26000.)*(1.-age);
     }
     let glow=clamp(sparks*fire.body.w*1.24,.0,1.);
     let soot=mix(vec3(.047,.055,.071),vec3(.24,.21,.20),climate.sun.w);

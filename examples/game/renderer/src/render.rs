@@ -1595,10 +1595,12 @@ impl RoomChunk {
         let plan = self.settlement.as_ref().expect("surveyed settlement");
         let (hearths, mut masonry, tree_cover) = env.room(gpu, group, self, plan)?;
         if let Some(old) = self.structure.take() {
-            // Only city blocks take this path. They have no separate
-            // tree canopy or hearth draw. Street trees are in the batch.
+            // Only city blocks take this path. They have no hearth draw.
             debug_assert!(!self.layout.city.is_empty());
-            debug_assert!(self.tree_cover.is_none() && self.hearths.flames.is_none());
+            debug_assert!(self.hearths.flames.is_none());
+            if let Some(trees) = self.tree_cover.take() {
+                gpu.dispose(trees.surface.node).map_err(|e| e.to_string())?;
+            }
             // Loose soil is separate from the block and its detail level.
             masonry.fragments = old.fragments;
             for node in old.nodes() {

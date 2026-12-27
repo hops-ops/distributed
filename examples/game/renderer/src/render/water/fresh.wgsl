@@ -1,0 +1,66 @@
+// Ponds and brooks. They are brown and olive from what rots and floats in them,
+// clear only as far as an arm reaches, and calm enough to be a mirror.
+// Light is linear in here.
+
+// How much of each colour a metre of it takes away, and what it gives back.
+const PEAT=vec3<f32>(1.75,1.60,3.2);
+const SILT=vec3<f32>(.021,.022,.007);
+
+// Value noise and its slope. `n` cells fill the 1280 m after which the phase repeats.
+fn pond_noise(p:vec2<f32>,n:i32)->vec3<f32> {
+    let q=p*f32(n)/1280.;
+    let i=vec2<i32>(floor(q)); let f=q-floor(q);
+    let t=f*f*(3.-2.*f); let dt=6.*f*(1.-f);
+    let j=((i%n)+n)%n; let k=(j+1)%n;
+    let a=sea_hash(j); let b=sea_hash(vec2(k.x,j.y)); let c=sea_hash(vec2(j.x,k.y)); let d=sea_hash(k);
+    let e=a-b-c+d;
+    return vec3(a+(b-a)*t.x+(c-a)*t.y+e*t.x*t.y,vec2(b-a+e*t.y,c-a+e*t.x)*dt);
+}
+// How the surface leans. Gusts roughen patches of a pond and leave the rest smooth.
+// Over the stones of a brook ripples stand in one place, and only their crests tremble.
+fn pond_slope(p:vec2<f32>,short:vec2<f32>,shortest:vec2<f32>,current:vec2<f32>,wade:f32,pixel:f32,t:f32)->vec2<f32> {
+    let wind=clamp(climate.field.y,0.,1.);
+    let blow=climate.wind.xy*vec2(1.,-1.)*t*.12;
+    let gust=smoothstep(.54,.80,.65*pond_noise(p-blow,192).x+.35*pond_noise(p-blow*1.3,704).x+.22*wind);
+    let ruffled=(short*.22*(1.-smoothstep(.10,.50,pixel))+shortest*.45*(1.-smoothstep(.02,.12,pixel)))*(.04+(.25+.6*wind)*gust);
+    let speed=length(current);
+    let runs=smoothstep(.06,.55,speed);
+    if runs<=0. {return ruffled;}
+    let shallow=1.-smoothstep(.12,.60,wade);
+    let sway=.05*vec2(sin(t*2.3+p.x*3.),cos(t*1.9+p.y*3.));
+    let wide=pond_noise(p+sway-current*t*.04,2560).yz*(1.-smoothstep(.15,.5,pixel));
+    let close=pond_noise(p-sway,7936).yz*(1.-smoothstep(.05,.16,pixel));
+    return ruffled+runs*(.045*wide+(.03+.09*shallow)*close);
+}
+// What a calm surface mirrors: the trees and banks behind it, looked up in the picture
+// in even steps on the screen, or the sky where they do not reach.
+fn pond_mirror(v:vec3<f32>,ray:vec3<f32>,sky:vec3<f32>)->vec3<f32> {
+    let dir=(u.view*vec4(ray,0.)).xyz;
+    // Stop short of the plane of the eye.
+    let reach=min(90.,select(90.,(-.12-v.z)/dir.z,dir.z>0.));
+    if reach<.05 {return sky;}
+    let foot=water_screen(v); let end=v+dir*reach;
+    let way=water_screen(end)-foot;
+    // Where it leaves the picture.
+    let off=max((vec2(0.)-foot)/way,(vec2(1.)-foot)/way);
+    let last=min(1.,min(off.x,off.y));
+    let near=1./-v.z; let far=1./-end.z;
+    var before=0.;
+    for(var i=1;i<=22;i++) {
+        let now=last*f32(i)/22.;
+        let deep=1./mix(near,far,now);
+        let behind=deep-viewport_read_depth(foot+way*now);
+        if behind>0. && behind<.35+.6*(deep-1./mix(near,far,before)) {
+            var a=before; var b=now;
+            for(var j=0;j<4;j++) {
+                let m=.5*(a+b);
+                if 1./mix(near,far,m)>viewport_read_depth(foot+way*m) {b=m;} else {a=m;}
+            }
+            let at=foot+way*b;
+            let edge=min(at,1.-at);
+            return mix(sky,linear(viewport_read_color(at)),smoothstep(0.,.07,min(edge.x,edge.y)));
+        }
+        before=now;
+    }
+    return sky;
+}

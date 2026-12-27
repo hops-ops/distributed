@@ -78,6 +78,10 @@ impl Finishes {
             concat!(
                 include_str!("city.wgsl"),
                 "\n",
+                include_str!("ruin/cut.wgsl"),
+                "\n",
+                include_str!("hewn.wgsl"),
+                "\n",
                 include_str!("masonry.wgsl")
             )
         );

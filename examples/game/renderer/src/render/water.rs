@@ -213,7 +213,7 @@ impl WaterRenderer {
             GpuBuffer::zeroed(gpu.renderer(), CONTACT_BYTES as u64, BufferAccess::Read)
                 .map_err(|e| e.to_string())?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             include_str!("aurora.wgsl"),
             panorama::shader(4),
@@ -222,6 +222,7 @@ impl WaterRenderer {
             include_str!("water/optics.wgsl"),
             include_str!("water/spectrum.wgsl"),
             include_str!("water/hull.wgsl"),
+            include_str!("water/fresh.wgsl"),
             include_str!("water/surface.wgsl")
         );
         let seed = game_sim::mobpit::DEFAULT_SEED;

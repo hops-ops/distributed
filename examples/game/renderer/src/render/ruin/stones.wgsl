@@ -330,6 +330,18 @@ fn soot(c:Cut)->f32{
     let stain=smoothstep(.55,.85,grains(c.place*vec3(1.,.8,1.),2.7).x);
     return max(max(.48*run,.55*runs),.50*stain)*(1.-c.inside);
 }
+// How dark algae made a high wall: long ragged curtains, side by side, that hang
+// from its top and thin out toward the ground.
+fn curtain(c:Cut)->f32{
+    let high=smoothstep(1.6,6.2,c.high);
+    if high<=0. || c.inside>.99 {return 0.;}
+    let bend=grains(c.place,.8);
+    let along=vec3(c.place.x+c.place.z,.05*c.place.y,c.place.x-c.place.z)+.10*(bend-.5);
+    let wide=grains(along,.55).x;
+    let narrow=grains(along.yzx,.13).x;
+    let rag=grains(c.place*vec3(1.,.22,1.),.045).x;
+    return high*smoothstep(.66,.98,.46*wide+.46*narrow+.16*rag+.38*high)*(1.-c.inside);
+}
 // Crusts of lichen: discs that each grew around the place where it began, and
 // where many met, ragged patches. The last number is how much they cover.
 fn lichen(c:Cut,q:vec3<f32>,much:f32)->vec4<f32>{

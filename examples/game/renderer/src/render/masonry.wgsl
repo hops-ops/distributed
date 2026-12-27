@@ -197,9 +197,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         masonry=rock.color*mix(vec3(1.),hue,.45);
         craft_detail.b=rock.rough;
     }
+    let squared=id<4 && !paved && (finish_code(s)&CITY)==0 && !use_finish(s,id);
+    if squared {
+        rock=hewn(s.local_position,s.local_normal.y,s.color.rgb,id,.7*max(length(dx),length(dy)));
+        masonry=rock.color;
+        craft_detail.b=rock.rough;
+    }
     let broken=stone_face(normalize(n+.75*(u.view*vec4(rock.tilt*vec3(1.,1.,-1.),0.)).xyz),s.view_position,rock.relief,1.);
-    craft_normal=select(craft_normal,broken,natural);
-    if climate.region_stone.w>0. && raw_craft(s)<11 {
+    craft_normal=select(craft_normal,broken,natural || squared);
+    if climate.region_stone.w>0. && raw_craft(s)<11 && !squared {
         var dye=climate.region_stone.rgb;
         if id==5 { dye=climate.region_timber.rgb; }
         if id>=6 { dye=climate.region_accent.rgb; }

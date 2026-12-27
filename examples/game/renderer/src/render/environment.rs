@@ -8,6 +8,7 @@ use distributed_game_three::wgpu;
 use distributed_game_world::architecture::Surface;
 use distributed_game_world::masonry::daylight;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
+use game_sim::mobpit::meadow::Clearings;
 
 const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<crate::region::Swatches>()
@@ -828,8 +829,9 @@ impl Environment {
         let slot = address.slot();
         if self.verge_rooms[slot] != Some(address) {
             let trodden = crate::habitat::trodden(ctx);
+            let clear = Clearings::new(&room.layout, &plan.roads, &room.living.sites);
             let page = verge_page(address, self.verge_generation, |point| {
-                plan.roads.covers(point) || trodden(point)
+                plan.roads.covers(point) || trodden(point) || clear.taken(point)
             });
             let bytes = if page[ROAD_HEADER - 4..ROAD_HEADER] == [0; 4] {
                 &page[..ROAD_HEADER]

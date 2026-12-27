@@ -268,7 +268,13 @@ pub(super) fn emit(
         length: frame.length - jamb,
         ..frame
     };
-    coast.rock(mesh, &rock_frame, seam_sign);
+    if coast.sea > 0.25 {
+        coast.rock(mesh, &rock_frame, seam_sign);
+        return;
+    }
+    let first = mesh.materials.len();
+    coast.drystone(mesh, &rock_frame, seam_sign);
+    record_finish(first..mesh.materials.len(), coast.biome);
 }
 
 #[cfg(test)]
