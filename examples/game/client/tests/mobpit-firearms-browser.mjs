@@ -60,10 +60,11 @@ test(
 	async () => {
 		const server = await startBrowserPit();
 		try {
-			const open = (name) =>
-				openPit(server, 'webgpu', name, 'pit.0.0', { world: 'grid', explore: '1', debug: '0', s6k: '0' }, listen);
-			const scout = await open('Scout'),
-				hunter = await open('Hunter');
+			// Only Habitats draws the held weapon into the sun's shadow map.
+			const open = (name, world) =>
+				openPit(server, 'webgpu', name, 'pit.0.0', { world, explore: '1', debug: '0', s6k: '0' }, listen);
+			const scout = await open('Scout', 'habitats'),
+				hunter = await open('Hunter', 'grid');
 			const a = hunter.page,
 				b = scout.page;
 			const key = (code) => a.keyboard.press(code);

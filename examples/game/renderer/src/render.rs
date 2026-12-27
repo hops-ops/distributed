@@ -1930,7 +1930,11 @@ impl Inner {
         )?;
         let mut rock = MeshPhongMaterial::default();
         rock.properties.vertex_colors = true;
-        rock.properties.vertex_program = Some(Arc::clone(&fog_program));
+        // The grid needs radial fog. In Habitats, replicas use the standard
+        // Phong depth pass so a held weapon can cast and receive shadows.
+        if !habitats {
+            rock.properties.vertex_program = Some(Arc::clone(&fog_program));
+        }
         rock.specular = Color::BLACK;
         let training = if matches!(practice, 1 | 2) {
             let room = if practice == 1 {
