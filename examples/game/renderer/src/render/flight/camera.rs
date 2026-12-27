@@ -128,15 +128,23 @@ impl Rig {
                 let (head, gaze, down) = ride.path().view();
                 let seated = ramp(0.79, 1., t);
                 fov = if rotor { 83. } else { 85. };
-                let look = gaze + (v.look - base.look) * seated;
+                // Follow the pilot's glance at the starter. Free look is
+                // additive and motion reduction keeps the usual eyeline.
+                let start = if v.reduced {
+                    0.
+                } else {
+                    ride.ignition.reach * ramp(0.837, 0.993, t)
+                };
+                let look = gaze + (v.look - base.look) * seated + start * 0.316;
                 // Lift and lean forward a little over the glare shield
                 // when lining up the runway. Keep the pedals and map in
                 // reach of look-down without cropping the sky at cruise.
                 let scan = if rotor { 0. } else { ramp(9., 25., speed) };
-                let pitch = down + (v.tilt - base.tilt) * seated - 0.017 * scan;
+                let pitch = down + (v.tilt - base.tilt) * seated - 0.017 * scan - 0.359 * start;
                 let inertia = self.acceleration * (-0.046 / (17. + self.acceleration.length()));
                 let neck = (Q::from_rotation_y(look) * V::X - V::X) * (0.061 * seated)
-                    + V::new(0.071, 0.062, 0.) * scan;
+                    + V::new(0.071, 0.062, 0.) * scan
+                    + V::new(0.036, -0.019, -0.025) * start;
                 let eye = craft.at + ride.rotation * (head + neck + inertia + V::Y * sway);
                 let lean = if v.reduced {
                     0.

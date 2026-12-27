@@ -42,6 +42,7 @@ pub enum Part {
     Rudder,
     Stick,
     Collective,
+    Starter,
     Interior,
 }
 
@@ -111,6 +112,7 @@ pub fn pivot(kind: Kind, part: Part) -> V {
         (_, Part::Flaps) => v(-0.55, 2.255, 0.),
         (_, Part::PortAileron | Part::StarboardAileron) => v(-0.55, 2.285, 0.),
         (Kind::Helicopter, Part::Collective) => seat(kind) + v(-0.16, -0.204, -0.305),
+        (_, Part::Starter) => cabin::starter(kind),
         (_, Part::Stick) => seat(kind) + v(0.41, -0.35, 0.),
         _ => V::ZERO,
     }
@@ -214,6 +216,7 @@ mod tests {
                 Part::Door,
                 Part::DoorGlass,
                 Part::Interior,
+                Part::Starter,
                 Part::Glass,
                 Part::Hull,
                 Part::Rotor,

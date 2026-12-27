@@ -31,6 +31,7 @@ pub(super) fn ramp(start: f64, end: f64, t: f64) -> f64 {
 #[derive(Clone, Copy)]
 pub(super) struct Ride {
     pub pilot: Pilot,
+    pub ignition: aviation::boarding::Ignition,
     pub rotation: Q,
     pub progress: f64,
 }

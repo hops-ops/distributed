@@ -3,6 +3,39 @@
 //! animation plays in reverse on departure, including the step to ground.
 use super::{hinge, seat, v, Kind, V};
 
+/// The selector springs back to RUN once the starter has caught. Use
+/// replicated shaft speed so observers see the same sequence, including a
+/// cancelled start. Both engines pass through this range before idle.
+#[derive(Clone, Copy, Default)]
+pub struct Ignition {
+    pub reach: f64,
+    pub angle: f64,
+}
+
+impl Ignition {
+    pub fn at(pilot: game_sim::mobpit::airfield::Pilot) -> Self {
+        use game_sim::mobpit::airfield::Phase;
+        let speed = f64::from(pilot.rpm);
+        let (reach, angle) = match pilot.phase {
+            Phase::Boarding | Phase::Cold | Phase::Exiting => (1., 0.),
+            Phase::Running => (
+                1. - ramp(20., 56., speed),
+                1.28 * ramp(0., 14., speed) - 0.49 * ramp(16., 26., speed),
+            ),
+            Phase::Stopping => (1. - ramp(18., 58., speed), 0.79 * ramp(0., 18., speed)),
+            _ => (0., 0.),
+        };
+        Self { reach, angle }
+    }
+
+    pub fn lerp(self, other: Self, t: f64) -> Self {
+        Self {
+            reach: self.reach + (other.reach - self.reach) * t,
+            angle: self.angle + (other.angle - self.angle) * t,
+        }
+    }
+}
+
 fn ramp(a: f64, b: f64, t: f64) -> f64 {
     let u = ((t - a) / (b - a)).clamp(0., 1.);
     u * u * (3. - 2. * u)
@@ -205,6 +238,29 @@ impl Climb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pilot_holds_the_selector_through_start_and_returns_to_the_controls_by_idle() {
+        use game_sim::mobpit::airfield::{Phase, Pilot};
+        let ignition = |phase, rpm| {
+            Ignition::at(Pilot {
+                phase,
+                rpm,
+                ..Pilot::default()
+            })
+        };
+        let cold = ignition(Phase::Cold, 0);
+        let start = ignition(Phase::Running, 15);
+        let idle = ignition(Phase::Running, 58);
+        assert_eq!(cold.reach, 1.);
+        assert_eq!(cold.angle, 0.);
+        assert_eq!(start.reach, 1.);
+        assert!(start.angle > idle.angle && idle.angle > 0.);
+        assert_eq!(idle.reach, 0.);
+        assert_eq!(ignition(Phase::Stopping, 18).reach, 1.);
+        assert_eq!(ignition(Phase::Stopping, 0).angle, 0.);
+        assert_eq!(cold.lerp(idle, 0.5).reach, 0.5);
+    }
     #[test]
     fn the_pilot_turns_into_the_seat_after_reaching_around_the_door() {
         for (kind, rear) in [(Kind::Helicopter, -0.10), (Kind::Plane, -0.50)] {

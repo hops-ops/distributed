@@ -3,6 +3,51 @@
 //! directly from the pilot packet, without a canvas or per-frame textures.
 use super::*;
 
+fn panel(kind: Kind) -> V {
+    match kind {
+        Kind::Helicopter => v(1.195, 1.218, 0.),
+        Kind::Plane => v(0.775, 1.242, 0.),
+    }
+}
+
+/// Centre of the rotary switch. The pilot grips the raised selector.
+pub(super) fn starter(kind: Kind) -> V {
+    panel(kind) + v(-0.095, -0.218, -0.068)
+}
+
+fn switch(kind: Kind, frame: &mut Airframe, dash: &mut Surface) {
+    let grip = starter(kind);
+    let face = grip + V::X * 0.071;
+    dash.cylinder(face + V::X * 0.024, face, 0.051, 32, SEAL);
+    dash.cylinder(face, face - V::X * 0.004, 0.037, 32, ALLOY);
+    for (angle, paint) in [(0_f64, PAINT), (0.79, GREEN), (1.28, CAUTION)] {
+        let (s, c) = angle.sin_cos();
+        let index = face + v(-0.003, 0.044 * c, 0.044 * s);
+        dash.disc(index, -V::X, 0.004, 8, paint);
+    }
+    let mut key = Surface::default();
+    key.lathe(
+        face,
+        -V::X,
+        &[
+            [0.004, 0.022],
+            [0.009, 0.024],
+            [0.017, 0.024],
+            [0.022, 0.018],
+            [0.048, 0.018],
+            [0.052, 0.029],
+            [0.06, 0.031],
+            [0.064, 0.028],
+        ],
+        28,
+        RUBBER,
+    );
+    key.disc(grip + V::X * 0.007, -V::X, 0.028, 28, RUBBER);
+    key.block(grip - V::X * 0.003, v(0.026, 0.059, 0.015), STRIPE);
+    key.block(grip + v(-0.017, 0.019, 0.), v(0.003, 0.014, 0.004), PAINT);
+    frame.add(Part::Starter, key);
+}
+
 pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
     let heli = kind == Kind::Helicopter;
     let seat = seat(kind);
@@ -62,11 +107,7 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
         }
         start.x -= 1.1;
     }
-    let dash = if heli {
-        v(1.195, 1.218, 0.)
-    } else {
-        v(0.775, 1.242, 0.)
-    };
+    let dash = panel(kind);
     let w = if heli { 0.74 } else { 0.576 };
     m.block(dash + v(0.116, -0.055, 0.), v(0.24, 0.505, 2. * w), TRIM);
     m.block(
@@ -174,8 +215,12 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
     let b = V::Z * 0.077;
     let r = q - V::X * 0.019;
     m.panel([r - a - b, r - a + b, r + a + b, r + a - b], STATUS);
+    switch(kind, frame, &mut m);
     for i in 0..11 {
         let z = (i as f64 - 5.) * 0.06 + 0.088;
+        if (z - starter(kind).z).abs() < 0.075 {
+            continue;
+        }
         let base = dash + v(-0.008, -0.22, z);
         m.cylinder(base, base - V::X * 0.016, 0.015, 8, ALLOY);
         m.pipe(

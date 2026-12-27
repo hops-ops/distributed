@@ -1,9 +1,11 @@
 use super::*;
+use aviation::boarding::Ignition;
 use game_sim::mobpit::airfield::{Stand, FULL};
 
 #[derive(Clone, Copy)]
 pub(super) struct Sample {
     pub pilot: Pilot,
+    ignition: Ignition,
     pub at: V,
     pub velocity: V,
     pub progress: f64,
@@ -22,6 +24,7 @@ impl Sample {
         };
         (pilot.slot > 0).then_some(Self {
             pilot,
+            ignition: Ignition::at(pilot),
             at: V::new(e.x.into(), e.z.into(), -f64::from(e.y)),
             velocity: V::new(e.vx.into(), e.vz.into(), -f64::from(e.vy)),
             progress: f64::from(pilot.boarding()),
@@ -33,6 +36,7 @@ impl Sample {
     pub fn ride(self) -> Ride {
         Ride {
             pilot: self.pilot,
+            ignition: self.ignition,
             rotation: Q::from_rotation_y(f64::from(self.pilot.yaw))
                 * Q::from_rotation_z(f64::from(self.pilot.pitch))
                 * Q::from_rotation_x(f64::from(self.pilot.bank)),
@@ -117,6 +121,7 @@ impl Aircraft {
             at: V::new(home.x.into(), home.z.into(), -f64::from(home.y)),
             velocity: V::ZERO,
             progress: 0.,
+            ignition: Ignition::default(),
             pilot: Pilot {
                 slot: home.slot,
                 yaw: home.heading,
@@ -151,6 +156,7 @@ impl Aircraft {
         if self.missing < 200. && old.at.distance(new.at) < 10. && old.occupied() && new.occupied()
         {
             let t = 1. - (-ms.max(0.) / 44.).exp();
+            new.ignition = old.ignition.lerp(new.ignition, t);
             new.at = old.at.lerp(new.at, t);
             new.velocity = old.velocity.lerp(new.velocity, t);
             let p = &mut new.pilot;
@@ -278,7 +284,7 @@ impl Aircraft {
                 Part::TailDisc => drive > 3.3,
                 Part::Rotor => !blur,
                 Part::TailRotor => drive <= 3.3,
-                Part::Stick | Part::Collective | Part::Interior => dist < 85.,
+                Part::Stick | Part::Collective | Part::Starter | Part::Interior => dist < 85.,
                 _ => true,
             };
             if !node.visible {
@@ -299,6 +305,7 @@ impl Aircraft {
                 Part::PortAileron => Q::from_rotation_z(bank * 0.31),
                 Part::StarboardAileron => Q::from_rotation_z(-bank * 0.31),
                 Part::Elevator => Q::from_rotation_z(-pitch * 0.85),
+                Part::Starter => Q::from_rotation_x(ride.ignition.angle),
                 Part::Collective => Q::from_rotation_z(aviation::lever_angle(p.power)),
                 Part::Stick => Q::from_rotation_z(pitch * 0.76) * Q::from_rotation_x(bank * 0.42),
                 _ => continue,
