@@ -62,8 +62,9 @@ fn brick(c:Cut,kind:i32)->Finish{
     let grown=lichen(c,q,.55*smoothstep(.50,.75,.7*wall.y+.3*r.y+.2*c.up));
     color=mix(color,grown.rgb,grown.a);
 
-    // Inside it is lighter, and full of grit.
-    let core=mix(vec3(.420,.285,.215),vec3(.500,.365,.285),dent.x)*(.70+.40*sand.x+.25*grit.x);
+    // Inside it is raw and red, and full of grit.
+    let crumb=mix(vec3(.430,.190,.115),vec3(.520,.265,.165),dent.x)*(.62+.45*sand.x+.35*grit.x);
+    let core=mix(crumb,vec3(.590,.500,.400),.55*smoothstep(.66,.80,grit.y));
     color=mix(color,core,.92*c.fresh);
     relief+=c.fresh*(.007*lump.x+.004*dent.x+.0015*grit.x);
     return Finish(color,relief,(r.xyz-.5)*.07*old,rough,0.);

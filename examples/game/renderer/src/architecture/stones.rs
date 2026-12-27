@@ -1154,24 +1154,30 @@ mod tests {
     fn a_board_on_a_wall_looks_into_the_room_with_one_side() {
         let plan = Building::House.plan(3, Frame::level([0.; 3]));
         let hall = &plan.halls[0];
-        let near = |s: &Seat| {
+        let thin = |s: &Seat| {
             let [lo, hi] = plan.box_of(s);
-            // It lines the outer wall in front or behind.
-            let [from, to] = [hall.from[1], hall.to[1]].map(|v| f32::from(v) * 1e-3);
-            hi[1] - lo[1] < 0.05 && (lo[1] - from < 0.2 || to - hi[1] < 0.2)
+            let wide = |k: &usize| hi[*k] - lo[*k];
+            let axis = (0..3).min_by(|a, b| wide(a).total_cmp(&wide(b)))?;
+            (axis < 2 && wide(&axis) < 0.05).then_some(axis)
         };
-        let boards = (0..plan.seats.len() as u16).filter(|&i| {
+        // Those of the outer walls and of the one between the rooms, not of the ceiling.
+        let boards = (0..plan.seats.len() as u16).filter_map(|i| {
             let seat = &plan.seats[usize::from(i)];
-            seat.material == Material::Plasterboard && near(seat)
+            let axis = thin(seat).filter(|_| seat.material == Material::Plasterboard)?;
+            Some((i, axis))
         });
+        let mut within = 0;
         let mut seen = 0;
-        for board in boards {
+        for (board, axis) in boards {
+            let [lo, hi] = plan.box_of(&plan.seats[usize::from(board)]);
+            let [from, to] = [hall.from[axis], hall.to[axis]].map(|v| f32::from(v) * 1e-3);
+            within += i32::from(lo[axis] - from > 0.5 && to - hi[axis] > 0.5);
             let skin = Skin::cluster(&plan, &[plan.whole(board)]);
             let normals = skin.normals.as_chunks::<3>().0.iter();
             let faces = normals.zip(skin.colors.as_chunks::<4>().0);
             // y of the room is z of the picture.
             let sides = [-1., 1.].map(|way| {
-                let side = faces.clone().filter(|(n, _)| n[2] * way > 0.9);
+                let side = faces.clone().filter(|(n, _)| n[2 * axis] * way > 0.9);
                 side.map(|(_, c)| c[2] < 0.).collect::<Vec<_>>()
             });
             let inside = sides.map(|s| (s.iter().all(|&v| v), s.iter().any(|&v| v)));
@@ -1184,7 +1190,7 @@ mod tests {
             );
             seen += 1;
         }
-        assert!(seen > 4, "{seen} boards");
+        assert!(seen > 12 && within > 4, "{seen} boards, {within} within");
     }
 
     #[test]
