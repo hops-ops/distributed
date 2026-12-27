@@ -411,7 +411,8 @@ impl Ruin {
         Some(piece.seat(&self.plan).material)
     }
 
-    /// Corners of all faces of what stands, across from the first one last.
+    /// Corners of all faces of what stands, across from the first one last. Like
+    /// those of its mesh they are along x, up and along y.
     pub fn faces(&self) -> impl Iterator<Item = [V3; 4]> + '_ {
         self.standing.iter().flat_map(|piece| {
             let (ends, frame) = (piece.bounds(&self.plan), self.plan.frame(piece));
@@ -422,7 +423,7 @@ impl Ruin {
                     at[(axis + 1) % 3] = ends[i & 1][(axis + 1) % 3];
                     at[(axis + 2) % 3] = ends[i >> 1][(axis + 2) % 3];
                     let [x, y, z] = frame.place(at);
-                    [x, z, -y]
+                    [x, z, y]
                 })
             })
         })
