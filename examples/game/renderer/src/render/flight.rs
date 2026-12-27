@@ -181,6 +181,7 @@ impl World {
                     include_str!("flight/grid.wgsl"),
                     include_str!("flight/chart.wgsl"),
                     include_str!("water/spectrum.wgsl"),
+                    include_str!("flight/lighting.wgsl"),
                     include_str!("flight/coast.wgsl")
                 ),
                 &[
@@ -209,6 +210,7 @@ impl World {
                 concat!(
                     include_str!("flight/grid.wgsl"),
                     include_str!("flight/chart.wgsl"),
+                    include_str!("flight/lighting.wgsl"),
                     include_str!("flight/grass.wgsl")
                 ),
                 &[&frame, &chart.posts],
@@ -221,6 +223,7 @@ impl World {
                     include_str!("flight/grid.wgsl"),
                     include_str!("flight/chart.wgsl"),
                     include_str!("flight/instruments.wgsl"),
+                    include_str!("flight/lighting.wgsl"),
                     include_str!("flight/paint.wgsl")
                 ),
                 &[&frame, &chart.posts],

@@ -62,8 +62,8 @@ impl Airframe {
         let mut glass = Surface::default();
         fuselage::skin(kind, &mut frame, &mut hull, &mut glass);
         match kind {
-            Kind::Helicopter => helicopter::build(&mut frame, &mut hull),
-            Kind::Plane => plane::build(&mut frame, &mut hull),
+            Kind::Helicopter => helicopter::build(&mut frame, &mut hull, &mut glass),
+            Kind::Plane => plane::build(&mut frame, &mut hull, &mut glass),
         }
         cabin::fit(kind, &mut frame);
         frame.add(Part::Hull, hull);

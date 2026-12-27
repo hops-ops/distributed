@@ -235,13 +235,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let aa=clamp(foot*.50,.001,.28);
     let grain=mix(value2(p*133.)*.72+spark(floor(p*375.))*.28,.5,smoothstep(.003,.023,aa));
     if s.uv.x>34.5 {
-        return vec4(veil(ocean(s,grain,foot),s.position),1.);
+        let lamps=airfieldLights(s.position);
+        return vec4(veil(ocean(s,grain,foot)*(.46+.54*lamps.x)+lamps.y*GOLD*.67,s.position),1.);
     }
     let viewDirection=normalize(u.camera.xyz-s.position);
     var n=normalize(s.local_normal);
     let leaf=treeCover(s.position.xz);
     let reliefLight=ridgeLight(s.position);
-    let visible=sunlit(s.position,n)*(1.-.941*leaf)*reliefLight.x;
+    let lamps=airfieldLights(s.position);
+    let visible=sunlit(s.position,n)*(1.-.941*leaf)*reliefLight.x*lamps.x;
     let area=rectangle(p-vec2(-9.,-3.),vec2(35.,19.))<0.;
     let east=rectangle(p-vec2(2340.,0.),vec2(270.,10.))<0.;
     let strip=rectangle(p-vec2(216.,0.),vec2(216.,8.))<0. || east;
@@ -328,6 +330,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             rgb*=1.-.43*exp(-fall-.87*abs(plane.site.y-s.position.y));
         }
     }
+    rgb+=lamps.y*(.47+.72*color)*GOLD;
     rgb+=(spark(s.clip.xy)-.5)*.011;
     return vec4(veil(rgb,s.position),1.);
 }

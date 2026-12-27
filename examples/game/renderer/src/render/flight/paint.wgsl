@@ -1,4 +1,52 @@
+// A small screen-facing halo sits on each lens. Keep the cards in
+// aircraft space so the airframe and other aircraft still occlude them.
+fn lensCard(at:vec3<f32>,n:vec3<f32>,lamp:f32,st:AirframeState)->vec3<f32>{
+    if st.engine.z<.015 {return at;}
+    let camera=aircraftFrame(u.camera.xyz-st.site.xyz,st);
+    let look=camera-at;
+    let d=length(look);
+    let right=vec3(u.view[0].x,u.view[1].x,u.view[2].x);
+    let up=vec3(u.view[0].y,u.view[1].y,u.view[2].y);
+    let offset=right*sign(n.x)+up*sign(n.y);
+    let width=select(.324,.691,lamp==42.)+min(1.5,.016*d);
+    return at+aircraftFrame(offset,st)*width+look*(.078/max(.1,d));
+}
+
+fn beacon(phase:f32)->f32{
+    return mix(pow(max(0.,cos(phase)),22.),.259,flight.clock.y);
+}
+
+fn glow(s:VertexOut,tint:vec3<f32>,st:AirframeState,tail:u32)->vec4<f32>{
+    if st.engine.z<.015 || (f32(tail)==flight.clock.z && flight.clock.w>.5){discard;}
+    let ray=u.camera.xyz-s.position;
+    let distance=length(ray);
+    let direction=aircraftFrame(ray/max(distance,.001),st);
+    let landing=s.uv.x==42.;
+    let flash=s.uv.x==43.;
+    let pulse=beacon(flight.clock.x*5.2+f32(tail));
+    let beam=smoothstep(.622,.987,direction.x-.208*direction.y);
+    let source=select(select(.364,.079+.876*pulse,flash),beam,landing);
+    let fade=1.-smoothstep(151.,781.,distance);
+    let q=s.uv1;
+    let r=dot(q,q);
+    let core=exp(-r*43.);
+    let halo=exp(-r*5.2);
+    let star=exp(-abs(q.x)*4.6-abs(q.y)*45.);
+    let alpha=(1.5*core+.39*halo+.47*star)*source*fade*smoothstep(.014,.093,st.engine.z);
+    let lens=tint+core*vec3(.372,.307,.256);
+    return vec4(lens,min(alpha,.958));
+}
+
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
+    if uv.x>=40. {return lensCard(p,n,uv.x,flight.craft[u32(u.custom[0].x)-1u]);}
+    // Under load the articulated blades rise from the rotating
+    // cuffs. Bend the swept surface in hub space with the same power.
+    if uv.x==16. && p.y>2.86 && (u32(u.custom[0].x)%2u)==1u {
+        let fan=flight.craft[u32(u.custom[0].x)-1u];
+        let span=p.xz+vec2(.18,0.);
+        let flap=.011*dot(span,vec2(-fan.engine.x,fan.engine.y));
+        return p+vec3(0.,rotorCone(fan)*length(span)/5.19+flap,0.);
+    }
     if uv.x==32. {
         let k=max(0.,p.x-48.);
         let t=clockTime()*4.8-k*3.;
@@ -11,6 +59,29 @@ fn reflectSky(d:vec3<f32>)->vec3<f32>{
     let sky=mirroredSky(u.camera.xyz,d);
     return mix(sea,sky,smoothstep(-.13,.068,d.y));
 }
+// Low-frequency environment for the curved canopy. Use the aircraft's
+// position to reflect the local waterline and colours in the lower panes.
+fn canopyLight(p:vec3<f32>,ray:vec3<f32>,sky:vec3<f32>,st:AirframeState)->vec3<f32>{
+    let h=clamp(p.y-st.air.z,.1,230.);
+    let projected=p.xz+ray.xz*(h/max(.107,-ray.y));
+    let xy=projected*vec2(1.,-1.);
+    let rise=chartHeight(xy);
+    let wave=value2(xy*.064);
+    let tarmac=(all(abs(xy-vec2(180.,0.))<vec2(224.,18.)) ||
+        all(abs(xy-vec2(2340.,0.))<vec2(276.,21.)) ||
+        all(abs(xy-vec2(603.,510.))<vec2(10.,174.)));
+    let water=mix(vec3(.084,.193,.261),vec3(.404,.56,.606),.31+.47*wave);
+    let grass=mix(vec3(.104,.153,.109),vec3(.248,.284,.151),wave);
+    let ground=select(grass,vec3(.298,.312,.333)*(.81+.39*wave),tarmac);
+    let below=mix(water,ground,smoothstep(-4.4,-2.,rise));
+    let shore=1.-smoothstep(-.166,.07,ray.y);
+    let edge=mix(sky,below,shore*.89);
+    let land=chartHeight((p.xz+ray.xz*395.)*vec2(1.,-1.));
+    let woods=1.-smoothstep(land-6.,land+11.,p.y+ray.y*395.);
+    let dark=vec3(.092,.166,.185)+.028*wave;
+    return mix(edge,dark,woods*(1.-shore)*.674);
+}
+
 // Sweep a blade's real chord over the shutter interval in rotor space.
 // Vary the leading edge, white band and painted tip separately. Phase is
 // measured against the rotating cuffs, including during spool-down.
@@ -35,10 +106,10 @@ fn rotorExposure(s:VertexOut,st:AirframeState,heli:bool)->vec4<f32>{
     let band=stripe(r-select(select(.829,.873,tail),.877,main),select(.021,.011,main),.009);
     let rim=stripe(r-.990,.005,.009);
     let mask=smoothstep(select(.109,.138,main),select(.146,.147,main),r);
-    let edge=.151*tip+.092*band+.121*rim;
-    let solid=select(.172,.294,main);
+    let edge=(.032*tip+.034*band+.037*rim)*(.451+.65*streak);
+    let solid=select(.134,.199,main);
     let exposure=mix(solid,.73,clamp(.45*chord/blur,0.,1.));
-    let shutter=.037+streak*exposure+near*.121+trailing*.087+.135*(1.-r);
+    let shutter=.012+streak*exposure+near*.183+trailing*.068+.106*(1.-r);
     let opacity=mask*(shutter+edge)*(.94+.26*grazing);
     let n=flightNormal(s);
     let glint=clamp(dot(normalize(u.camera.xyz-s.position),reflect(-SUN,n)),0.,1.);
@@ -100,7 +171,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let view=normalize(u.camera.xyz-p);
     let n=flightNormal(s);
     let aa=clamp(.48*length(fwidth(local)),.00023,.23);
-    let shadow=sunlit(p,n)*cloudShadow(p)*ridgeLight(p).x;
+    if tag>=40 {return glow(s,s.color.rgb,st,tail);}
+    var shadow=sunlit(p,n)*cloudShadow(p)*ridgeLight(p).x;
+    if heli && st.engine.z>.434 {
+        shadow*=rotorShade(aircraftFrame(p-st.site.xyz,st),aircraftFrame(SUN,st),st);
+    }
     let cosine=clamp(dot(n,view),0.,1.);
     let incident=reflect(-view,n);
     let reflection=reflectSky(incident);
@@ -136,10 +211,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if tag==8 {
         let inside=flight.clock.z==f32(tail) && flight.clock.w>0.;
         let gradient=smoothstep(.91,2.2,local.y);
-        let color=reflection*vec3(.654,.862,1.)*(.782+gradient*.36);
-        let outer=mix(vec3(.017,.051,.076),color,.46+.53*fresnel);
+        let scene=canopyLight(p,incident,reflection,st);
+        let color=scene*vec3(.795,.926,1.)*(.922+gradient*.28);
+        let outer=mix(vec3(.017,.051,.076),color,.574+.413*fresnel);
         let highlight=pow(glint,167.)*.78*shadow;
-        let alpha=select(.492+fresnel*.44,.039+.113*fresnel,inside);
+        let alpha=select(.443+fresnel*.51,.032+.111*fresnel,inside);
         return vec4(veil(outer+GOLD*highlight,p),alpha);
     }
     if tag==33 {
@@ -155,11 +231,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if tag>=12 && tag<=15 {
         let powered=tail==0u || st.engine.z>.015;
         let light=select(.33+.43*dotSun*shadow,1.16,powered);
-        let pulse=pow(max(0.,cos(flight.clock.x*5.2+f32(tail))),22.);
-        let beacon=select(1.,.34+1.54*pulse,tag==15);
+        let pulse=beacon(flight.clock.x*5.2+f32(tail));
+        let blink=select(1.,.34+1.54*pulse,tag==15 && powered);
         let lens=reflection*(fresnel*.57+pow(glint,48.)*.716);
         let core=select(.0, .24, powered);
-        return vec4(veil(rgb*(light*beacon+core)+lens,p),1.);
+        return vec4(veil(rgb*(light*blink+core)+lens,p),1.);
     }
     var gloss=.038;
     var smoothness=68.;
@@ -273,9 +349,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let ground=mix(vec3(.425,.408,.391),vec3(.62,.714,.804),n.y*.5+.5);
     let skylight=ground*(.835+.165*shadow);
     let direct=vec3(.763,.628,.436)*dotSun*shadow;
-    let spec=gloss*(.67+fresnel*4.3);
+    let spec=gloss*(.76+fresnel*5.191);
     let lobe=gloss*(pow(glint,11.)*.99+pow(glint,smoothness)*5.7+pow(glint,531.)*4.45);
-    let reflected=mix(rgb*(skylight+direct),reflection*1.17,clamp(spec,0.,.83));
+    let reflected=mix(rgb*(skylight+direct),reflection*1.27,clamp(spec,0.,.83));
     var result=reflected+lobe*vec3(1.,.921,.759)*shadow;
     if tail>0u {
         // Contact occlusion around the skid, belly and the wing root.

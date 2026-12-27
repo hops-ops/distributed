@@ -3,6 +3,16 @@
 use super::*;
 use game_sim::mobpit::airfield::islands::{EAST, EAST_HEIGHT, NORTH, NORTH_HEIGHT, STRIP};
 
+/// The card's corner passes in the normal attribute and the lens colour
+/// in the same material as its solid housing. The vertex shader expands
+/// it towards the eye in the aircraft's local space.
+pub(super) fn halo(glass: &mut Surface, center: V, lens: Paint) {
+    let paint = Paint(lens.0, lens.1 + 28.);
+    let corners = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]];
+    let ids = corners.map(|[x, y]| glass.point(center, v(x, y, 0.), paint, [x as f32, y as f32]));
+    glass.join(ids, false);
+}
+
 pub(super) fn approaches(m: &mut Surface) -> Surface {
     let mut lights = Surface::default();
     for (bounds, height) in [(STRIP, 0.), (EAST, EAST_HEIGHT), (NORTH, NORTH_HEIGHT)] {

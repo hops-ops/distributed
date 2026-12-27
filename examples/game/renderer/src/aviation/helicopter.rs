@@ -2,7 +2,7 @@
 //! pitch links and blade cuffs turn about a single offset mast.
 use super::*;
 
-pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
+pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) {
     let kind = Kind::Helicopter;
     let hub = pivot(kind, Part::Rotor);
     let tail = pivot(kind, Part::TailRotor);
@@ -87,7 +87,9 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
         0.13,
         INK,
     );
-    m.oval(v(-6.86, 3.316, 0.), v(0.105, 0.052, 0.067), 12, BEACON);
+    let beacon = v(-6.86, 3.316, 0.);
+    m.oval(beacon, v(0.105, 0.052, 0.067), 12, BEACON);
+    lights::halo(glass, beacon, BEACON);
     m.line(
         &[v(-6.54, 1.4, 0.), v(-6.95, 0.75, 0.), v(-7.24, 0.77, 0.)],
         0.025,
@@ -183,12 +185,10 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
         }
         let light = v(-1.57, 1.1, side * 0.928);
         m.oval(light, v(0.152, 0.081, 0.086), 12, INK);
-        m.oval(
-            light + v(0.091, 0., 0.031 * side),
-            v(0.082, 0.055, 0.074),
-            12,
-            if side > 0. { GREEN } else { RED },
-        );
+        let lens = light + v(0.091, 0., 0.031 * side);
+        let color = if side > 0. { GREEN } else { RED };
+        m.oval(lens, v(0.082, 0.055, 0.074), 12, color);
+        lights::halo(glass, lens, color);
         m.line(
             &[
                 v(2.17, 1.003, side * 0.555),
@@ -202,7 +202,9 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
     // Compact gimballed landing lamp under the chin.
     m.oval(v(1.914, 0.507, 0.), v(0.254, 0.182, 0.192), 16, INK);
     m.cylinder(v(2.075, 0.47, 0.), v(2.16, 0.45, 0.), 0.113, 20, ALLOY);
-    m.disc(v(2.164, 0.449, 0.), v(1., -0.23, 0.), 0.09, 20, WHITE);
+    let lamp = v(2.164, 0.449, 0.);
+    m.disc(lamp, v(1., -0.23, 0.), 0.09, 20, WHITE);
+    lights::halo(glass, lamp, WHITE);
     m.pipe(v(0.95, 2.233, -0.31), v(0.86, 2.67, -0.31), 0.012, SEAL);
     m.lathe(
         hub,
