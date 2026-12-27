@@ -29,6 +29,11 @@ inputs and replays the rest. The local avatar turns using the same
 `PitInput::facing` rule as the room. Other players use interpolated snapshots.
 Damage, defense results and equipment changes wait for confirmation.
 
+On software WebGPU, the fitting room gets the adapter until the dialog
+closes. A timer keeps movement and save commands flowing when the browser
+delays animation callbacks. The timer and the renderer use the same input
+pacer, so a tick is sent only once.
+
 At a doorway, the first prediction can reuse terrain already in the renderer
 or supplied by its worker. The cache key includes the seed and both room
 coordinates. Prediction applies the latest known wall damage separately and

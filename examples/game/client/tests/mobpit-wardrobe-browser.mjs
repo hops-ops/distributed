@@ -101,6 +101,16 @@ test('a software adapter draws the creator first and starts terrain after saving
 		// Exercise software scheduling on a real WebGPU canvas even in
 		// hardware browser runs. Leave the preview and both queues intact.
 		const software = page => page.addInitScript(() => {
+			const frame = window.requestAnimationFrame;
+			const held = [];
+			window.requestAnimationFrame = callback => frame(now => {
+				if (window.holdFrames) held.push(callback);
+				else callback(now);
+			});
+			window.resumeFrames = () => {
+				window.holdFrames = false;
+				for (const callback of held.splice(0)) frame(callback);
+			};
 			const configure = GPUCanvasContext.prototype.configure;
 			GPUCanvasContext.prototype.configure = function (config) {
 				if (this.canvas.id === 'stage' && !config.device.adapterInfo.isFallbackAdapter) {
@@ -115,8 +125,16 @@ test('a software adapter draws the creator first and starts terrain after saving
 		await panel.locator('canvas[data-rendered]').waitFor();
 		await panel.getByRole('button', { name: 'Lean', exact: true }).click();
 		assert.equal(await page.evaluate(() => window.mobpit.renderer.triangles()), 0);
-		await panel.locator('[data-op=save]').click();
-		await panel.waitFor({ state: 'hidden' });
+		// A software compositor can stop delivering animation callbacks
+		// while the network and input events still run. The save takes
+		// multiple commands and the panel closes on the server reply.
+		await page.evaluate(() => {
+			window.holdFrames = true;
+			document.querySelector('dialog.vr [data-op=save]').click();
+		});
+		await page.waitForFunction(() => !document.querySelector('dialog.vr').open, null,
+			{ polling: 50, timeout: 10_000 });
+		await page.evaluate(() => window.resumeFrames());
 		await page.waitForFunction(() => window.mobpit.renderer.triangles() > 0 &&
 			window.mobpit.pit.arrival.snapshot()?.status === 'playable');
 		assert.deepEqual(errors, []);

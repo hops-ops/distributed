@@ -814,6 +814,22 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	crosshair.textContent = '+';
 	document.body.append(crosshair);
 
+	// A software compositor can withhold animation callbacks for seconds
+	// during the first portrait or terrain submission. Keep sampling at
+	// the room rate. Both callers feed one pacer on the same clock so a
+	// timer and a frame can never spend the same tick twice.
+	let inputTimer = 0;
+	const watchSoftwareInput = () => {
+		clearInterval(inputTimer);
+		if (!activeDevice?.adapterInfo?.isFallbackAdapter) return;
+		const pumpInput = () => commandFrames.update(performance.now(), sendCommandFrame);
+		inputTimer = window.setInterval(() => {
+			if (!remounting && !document.hidden) rendererAction(pumpInput);
+		}, commandFrames.intervalMs);
+	};
+	signal.addEventListener('abort', () => clearInterval(inputTimer), { once: true });
+	watchSoftwareInput();
+
 	let last = performance.now();
 	let lastStats = -Infinity;
 	const drawn: Drawn[] = [];
@@ -823,12 +839,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let pendingFrame: GPUDevice | undefined;
 	let firstPlayer: number | undefined;
 	let previewVisible = false;
-	const drawFrame = (now: number): void => {
+	const drawFrame = (frameTime: number): void => {
 		if (remounting) return;
 		// The private fitting room has its own canvas and device. A slow
 		// world submission must never block opening or drawing the preview.
 		const device = activeDevice;
 		const software = device?.adapterInfo?.isFallbackAdapter;
+		// A queued animation timestamp can predate the last timer tick.
+		const now = software ? performance.now() : frameTime;
 		character.draw(now);
 		// Both canvases share the software adapter. Its first habitat pass
 		// can stall animation callbacks, so keep that queue clear until the
@@ -1219,6 +1237,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				view.setLod(lodOn);
 				if (!field) view.setReducedMotion(reduceMotion.matches);
 				observeRenderer();
+				watchSoftwareInput();
 				avatarsReady = loadAvatars(view);
 				living?.invalidate();
 				installMaterials(view);
