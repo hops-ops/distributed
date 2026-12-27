@@ -2,8 +2,6 @@
 // (`Cut`), and the file of its material how that looks (`Finish`). Then rain,
 // moss and snow lie on all of them alike. A pattern belongs to the piece, so it
 // stays on it when it falls.
-@group(1) @binding(1) var s6k_atlas:texture_2d_array<f32>;
-@group(1) @binding(2) var s6k_atlas_smp:sampler;
 struct Cut {
     // Where on the piece, from its middle: along its longest, its second and
     // its thinnest side (m).
@@ -239,7 +237,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let lip=select(0.,1.-smoothstep(.004,.008,dot(s.uv2,abs(climbs))),dressed && outward.y>-.8);
     let snow=settled.x*smoothstep(.35,.80,outward.y+.12*grit+1.4*lip);
     rough=mix(rough,.80,snow);
-    return vec4(mix(color,vec3(.79,.87,.95),.94*snow),1.);
+    return vec4(mix(color,SNOW,.94*snow),1.);
 }
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;

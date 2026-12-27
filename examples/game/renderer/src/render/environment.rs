@@ -263,7 +263,7 @@ impl Environment {
             foundry::FoundryFx::new(gpu),
             temple::Temple::new(gpu, &field),
             grotto::Grotto::new(gpu, &field),
-            ruin::looks(gpu, &field, &pages, &synth6k),
+            ruin::looks(gpu, &field, &pages),
             ruin::Dust::new(gpu, &field),
             vista::Vista::new(gpu, &field),
             star::StarFx::new(gpu, &field, &pages),
@@ -981,6 +981,5 @@ impl Environment {
 
     fn stamp_synth6k(&mut self) {
         self.synth6k.stamp(Arc::make_mut(&mut self.ground));
-        self.synth6k.stamp(Arc::make_mut(&mut self.stones[0]));
     }
 }

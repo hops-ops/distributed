@@ -276,14 +276,14 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // out the individual shoots, retaining the larger patches and litter.
     // Only the green fraction of the surveyed soil can turn to thatch.
     let turf=smoothstep(.012,.114,s.color.g-.81*s.color.r)*smoothstep(.10,.34,height);
-    var dry=0.;
     if turf>0. {
         var blades=.5;
         if pixel<.006 {blades=mix(sward(p),.5,smoothstep(.002,.006,pixel));}
-        inland=mix(inland,s.color.rgb*(1.+.1*mottling)*(1.-.33*damp_variation)*(.35+1.3*blades),.8*turf);
+        let green=regional_color(dot(s.color.rgb,vec3(.213,.715,.072))*vec3(.75,1.14,.30),climate.region_canopy.rgb,.72);
+        inland=mix(inland,green*(.35+1.3*blades)*relief*(1.+.1*mottling)*(1.-.33*damp_variation),.8*turf);
         let canopy=grass_canopy(s.uv1/32.,max(s.uv2,vec2(0.)),height,settled.y,climate.grass,.5);
         let straw=mix(canopy.cured,1.,grass_straw_tint(grass_bleaching(canopy,.5)));
-        dry=mix(straw,1.,canopy.litter);
+        let dry=mix(straw,1.,canopy.litter);
         let light=dot(inland,vec3(.24,.68,.08));
         let thatch=light*mix(vec3(1.32,.85,.35),vec3(1.66,1.15,.54),canopy.clump);
         inland=mix(inland,thatch,turf*dry*(1.-.22*detail));
@@ -468,8 +468,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     }
     frost=max(frost,summit_snow(p,s.position.y,s.local_normal.y)*step(underground(s.position),.02));
     soil_weather=vec2(frost,wet);
-    let powder=mix(vec3(.46,.61,.76),vec3(.85,.91,.97),.29+.63*lee)
-        *(.77+.16*relief+.09*drift)*(1.-.22*pressed.z);
+    let powder=SNOW*(.76+.12*lee+.10*relief+.09*drift)*(1.-.22*pressed.z);
     var shaded=mix(ground,powder,frost*.92);
     s6k_on=u.custom[0].x;
     s6k_tilt=vec3(0.);
@@ -478,11 +477,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         // The atlas has a single mip. Choose the layers and UVs before
         // sampling so a floor and the ground never fetch one another's maps.
         var layer=2;
-        if turf>.35 { layer=0; }
-        else if dune>.35 || pale>.35 { layer=1; }
+        if dune>.35 || pale>.35 { layer=1; }
         else if moss_hint(s) { layer=3; }
         if bare>.45 { layer=4; }
-        if frost>.45 { layer=5; }
         let floor_tile=cobble.z>.2;
         let uv=p*.18*select(1.,1.35,floor_tile);
         let alb=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,select(layer,14,floor_tile),0.);
@@ -490,20 +487,16 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let luma=vec3(.2126,.7152,.0722);
         let tint=shaded/max(dot(shaded,luma),.08);
         var mapped=s6k_srgb(alb.rgb)*mix(vec3(1.),tint,.28)*mix(.72,1.08,nrm.b);
-        // Keep the atlas grain as the grass cures. Reapplying its green
-        // pigment here would erase the straw just beyond the blade cutoff.
-        if layer==0 && !floor_tile {
-            mapped=mix(mapped,tint*dot(mapped,luma),dry);
-        }
         // The scan of bare ground is of red clay that dried out. It lends its cracks
         // to the earth that is here, but not its colour.
         if layer==2 && !floor_tile {mapped=mix(mapped,tint*dot(mapped,luma)*.85,.80);}
-        // No scan shows earth that is trodden: that keeps its own colour.
+        // No scan shows earth that is trodden, and turf and snow are drawn above.
         let trodden=smoothstep(.10,.55,verge);
-        shaded=mix(shaded,mapped,.82*(1.-.55*frost)*(1.-trodden));
+        s6k_on=(1.-frost)*(1.-turf*(1.-bare));
+        shaded=mix(shaded,mapped,.82*s6k_on*(1.-trodden));
         s6k_tilt=vec3(nrm.xy*2.-1.,0.);
         s6k_rough=clamp(alb.a,.28,.96);
-        shaded*=mix(1.,nrm.b,.55);
+        shaded*=mix(1.,nrm.b,.55*s6k_on);
     }
     // The second UV stores negative cut depth in place of living straw.
     // Draw fractured turf, a humus seam, iron-rich subsoil and coarse till

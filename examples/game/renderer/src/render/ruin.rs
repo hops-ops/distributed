@@ -915,7 +915,6 @@ pub(super) async fn looks(
     gpu: &GpuApp,
     climate: &GpuBuffer,
     pages: &GpuBuffer,
-    maps: &super::synth6k::Maps,
 ) -> Result<Looks, String> {
     let source = [
         include_str!("climate.wgsl"),
@@ -934,15 +933,13 @@ pub(super) async fn looks(
         include_str!("ruin/iron.wgsl"),
     ]
     .join("\n");
-    let program = ShaderProgram::with_surface_texture_types(
+    let program = ShaderProgram::with_surface(
         gpu.renderer(),
         &source,
         include_str!("cavern.wgsl"),
         "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
         &[climate],
-        &[(&maps.atlas.view, &maps.atlas.sampler)],
-        &[wgpu::TextureViewDimension::D2Array],
-        &[wgpu::TextureSampleType::Float { filterable: true }],
+        &[],
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -955,7 +952,6 @@ pub(super) async fn looks(
     .map_err(|e| e.to_string())?;
     let mut mat = MeshStandardMaterial::default();
     mat.properties.vertex_colors = true;
-    mat.properties.vertex_uniforms[0][0] = 0.;
     mat.properties.vertex_program = Some(Arc::new(program));
     mat.properties.shadow_program = Some(Arc::new(shadow));
 
