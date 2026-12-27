@@ -65,6 +65,9 @@ pub struct Traits {
     pub voxel: [i16; 2],
 }
 
+/// The paint of glass that shines in the evening.
+pub const LIT: u8 = 1;
+
 impl Material {
     pub const ALL: [Self; 17] = [
         Self::Sandstone,

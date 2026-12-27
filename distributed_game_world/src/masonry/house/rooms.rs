@@ -1,6 +1,6 @@
 //! What is within: plasterboard, floors, a kitchen, and some furniture.
 use super::*;
-use crate::masonry::Form;
+use crate::masonry::{material::LIT, Form};
 use Material::{Glass, Glasswool, Iron, Tile, Worktop};
 
 /// Faces of the plasterboard on an outer wall and beyond the inner one, as
@@ -417,25 +417,34 @@ pub fn island(right: &Wall) -> Vec<Seat> {
     all.seats
 }
 
-/// A lamp over the table and one over the island: a shade on a rod.
+/// Lamps over the table and the island, and one that stands between the sofa and
+/// the shelves: each is a rod, a shade, and a bulb below that.
 pub fn lamps(front: &Wall) -> Vec<Seat> {
     const RODS: i16 = 450;
+    const SHADES: i16 = 160;
+    const BULBS: i16 = 50;
     let mut out = Vec::new();
-    for [a, d] in [[1550, 1475], [6415, 3000]] {
-        let round = |wide: i16, z: i16, tall: i16, material| {
-            front.seat(
-                [a - wide / 2, d - wide / 2, z],
-                [wide, wide, tall],
-                material,
-            )
-        };
+    let mut add = |[a, d]: [i16; 2], wide: i16, [z, top]: [i16; 2], material| {
+        let at = [a - wide / 2, d - wide / 2, z];
+        let seat = front.seat(at, [wide, wide, top - z], material);
+        out.push(match material {
+            Iron => seat.paint(CLEAN),
+            Glass => seat.paint(LIT).form(chimney::BOWL),
+            _ => seat.paint(WHITE).form(chimney::SHADE),
+        });
+    };
+    for at in [[1550, 1475], [6415, 3000]] {
         let rod = CEILING - 25 - RODS;
-        out.push(round(120, CEILING - 25, 25, Iron).paint(CLEAN));
-        out.push(round(14, rod, RODS, Iron).paint(CLEAN));
-        let shade = round(360, rod - 160, 160, Pine).form(chimney::SHADE);
-        out.push(shade.paint(WHITE));
-        out.push(round(100, rod - 210, 50, Glass).form(chimney::BOWL));
+        add(at, 120, [CEILING - 25, CEILING], Iron);
+        add(at, 14, [rod, CEILING - 25], Iron);
+        add(at, 360, [rod - SHADES, rod], Pine);
+        add(at, 100, [rod - SHADES - BULBS, rod - SHADES], Glass);
     }
+    let (at, rod) = ([4405, 5770], LEVEL + 1400);
+    add(at, 260, [LEVEL, LEVEL + 20], Iron);
+    add(at, 20, [LEVEL + 20, rod], Iron);
+    add(at, 100, [rod, rod + BULBS], Glass);
+    add(at, 290, [rod + BULBS, rod + BULBS + SHADES], Pine);
     out
 }
 
