@@ -252,16 +252,21 @@ fn build_inner(ctx: &PitRoomContext, terrain: &RoomTerrain, limit: f32) -> Water
     for row in 0..y1 - y0 {
         for col in 0..x1 - x0 {
             let i = row * width + col;
-            let corners = [i, i + 1, i + width, i + width + 1].map(|i| samples[i]);
-            if corners.iter().any(|v| v.2) {
+            let corners = [i, i + 1, i + width, i + width + 1];
+            // Most cells are wholly wet or wholly dry. Only fetch the
+            // interpolation data and edge cuts along the actual shoreline.
+            match corners.map(|k| samples[k].1) {
+                [None, None, None, None] => continue,
+                [Some(a), Some(b), Some(c), Some(d)] => {
+                    mesh.indices.extend([a, d, b, a, c, d]);
+                    continue;
+                }
+                _ => {}
+            }
+            if corners.iter().any(|&k| samples[k].2) {
                 continue;
             }
-            let [a, b, c, d] = corners.map(|(vertex, index, _)| (vertex, index));
-            // Keep the same diagonal as terrain_mesh, so clipping is exact
-            // over the rendered floor and no triangle can bridge a hole.
-            if [a, b, c, d].iter().all(|v| v.1.is_none()) {
-                continue;
-            }
+            let [a, b, c, d] = corners.map(|k| (samples[k].0, samples[k].1));
             let east = i * 3;
             let north = east + 1;
             let diagonal = east + 2;
