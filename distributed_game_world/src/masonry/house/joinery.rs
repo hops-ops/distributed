@@ -140,7 +140,7 @@ pub fn blind(wall: &Wall, o: &Opening) -> Vec<Seat> {
     let mut out = vec![board([a, d, top], [b - a, 36, HEAD])];
     let foot = top - COUNT * STEP;
     for a in [a + 150, b - 180] {
-        out.push(board([a, d + 8, foot], [30, 10, top - foot]));
+        out.push(board([a, d, foot], [40, 18, top - foot]));
     }
     let slats = (0..COUNT).map(|i| foot + i * STEP);
     out.extend(slats.map(|z| board([a, d + 18, z], [b - a, 4, STEP - 2])));
