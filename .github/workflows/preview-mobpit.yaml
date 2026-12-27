@@ -97,6 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --detach --name preview --publish 127.0.0.1:5173:5173 \
+            --sysctl net.ipv6.conf.all.disable_ipv6=0 \
             --env MOBPIT_PREVIEW_HOST=mobpit-pr-0.distributed.ops.com.ai mobpit-preview:check
           trap 'docker logs preview 2>&1 | tail -80' EXIT
           for _ in $(seq 1 120); do
@@ -106,6 +107,8 @@ jobs:
           done
           # The page, as the sign-in router asks for it.
           curl -fsS -o /dev/null -H 'Host: mobpit-pr-0.distributed.ops.com.ai' http://127.0.0.1:5173/mobpit/webgpu/
+          # The cluster's pods have IPv6 addresses only: the page answers there.
+          docker exec preview curl -fsS -o /dev/null 'http://[::1]:5173/mobpit/'
           # The gateway behind the page: its rooms and its counters.
           curl -fsS http://127.0.0.1:5173/dev/mobpit/rooms | head -c 300
           curl -fsS http://127.0.0.1:5173/dev/mobpit/stats | head -c 300

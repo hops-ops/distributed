@@ -442,8 +442,8 @@ How it is put together:
   cluster. Its pod has no service account token, no secret and no volume
   but its own scratch space, runs as an ordinary user, and is limited to 2
   CPUs and 4 GiB. The chart's NetworkPolicy allows it to be reached only
-  from the router and to reach only DNS and the public internet; that
-  policy has an effect only where the cluster enforces NetworkPolicies.
+  from the router and to reach nothing but DNS; that policy has an effect
+  only where the cluster enforces NetworkPolicies.
 
 A change to `deploy/preview/` is checked from its own branch: the same
 workflow builds the image there and starts it once.
