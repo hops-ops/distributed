@@ -5,7 +5,7 @@
 const TAPS=12;
 // How far a thing keeps the light off (m), on the screen at most so many pixels.
 const REACH=.55;
-const WIDEST=88.;
+const WIDEST=120.;
 
 fn occlusion_away(p:vec2<i32>)->f32 {
     let last=vec2<i32>(textureDimensions(frame_depth))-1;
