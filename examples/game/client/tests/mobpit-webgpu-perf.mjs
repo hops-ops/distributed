@@ -4,6 +4,7 @@ import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const routes = {
 	grid: ['pit.0.0', { toward: 'east' }],
+	crowd: ['pit.0.0', { toward: 'east' }],
 	meadow: ['pit.2.-7', { world: 'habitats', weather: 'clear', hour: '16.4', season: 'summer', toward: 'east', camera: 'close', grass: 'lush' }],
 	sea: ['pit.6.8', { world: 'habitats', weather: 'clear', hour: '15.39', toward: 'north', sea: 'windsea', clouds: 'cloudStreets' }],
 	storm: ['pit.22.-16', { world: 'habitats', weather: 'storm', hour: '15.39', toward: 'north' }]
@@ -15,16 +16,42 @@ function distribution(samples) {
 	return { p50: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99) };
 }
 
-async function measure() {
+async function measure(crowd) {
 	const { renderer, pit } = window.mobpit;
 	const canvas = document.querySelector('#stage');
 	const { device } = canvas.getContext('webgpu').getConfiguration();
 	const adapter = device.adapterInfo;
 	const raf = window.requestAnimationFrame.bind(window);
+	const sync = renderer.sync.bind(renderer);
 	const render = renderer.render.bind(renderer);
 	const frames = [];
 	let rendered = 0;
+	let syncMs = 0;
 	let renderMs = 0;
+	renderer.sync = (json, dt) => {
+		if (crowd) {
+			// This is a renderer stress test. Only the local player joins
+			// the authority. Add two rows of independent rigs on the client.
+			const rows = JSON.parse(json);
+			const me = rows.find(row => row.mine);
+			if (me) {
+				for (let i = 0; i < 8; i++) {
+					rows.push({
+						k: `perf-${i}`, kind: 'player', avatar: i % 2, hp: 100,
+						rx: me.rx, ry: me.ry, x: me.x + (i % 4 - 1.5) * 1.75,
+						y: me.y + (i < 4 ? 2.5 : -2.5), z: me.z, face: i
+					});
+				}
+				json = JSON.stringify(rows);
+			}
+		}
+		const start = performance.now();
+		sync(json, dt);
+		syncMs = performance.now() - start;
+	};
+	if (crowd) {
+		for (let i = 0; i < 60; i++) await new Promise(raf);
+	}
 	renderer.render = dt => {
 		const start = performance.now();
 		render(dt);
@@ -37,7 +64,7 @@ async function measure() {
 		const before = rendered;
 		const start = performance.now();
 		callback(at);
-		if (rendered !== before) frames.push({ at, renderMs, cpuMs: performance.now() - start });
+		if (rendered !== before) frames.push({ at, syncMs, renderMs, cpuMs: performance.now() - start });
 	});
 	const deadline = performance.now() + 90_000;
 	while (frames.length < 360 && performance.now() < deadline) await new Promise(raf);
@@ -63,6 +90,12 @@ async function measure() {
 			const original = type.prototype[method];
 			type.prototype[method] = function (...args) {
 				calls[method] = (calls[method] ?? 0) + 1;
+				if (method === 'writeBuffer') {
+					const [, , data, offset = 0, size] = args;
+					const unit = data.BYTES_PER_ELEMENT ?? 1;
+					const bytes = size == null ? data.byteLength - offset * unit : size * unit;
+					calls.bufferBytes = (calls.bufferBytes ?? 0) + bytes;
+				}
 				if (method === 'drawIndexed' || method === 'draw') triangles += args[0] * (args[1] ?? 1) / 3;
 				if (method === 'drawIndexedIndirect') indirect.push(args);
 				return original.apply(this, args);
@@ -113,12 +146,13 @@ try {
 			return pit.arrival.snapshot()?.status === 'playable' && renderer.avatarStats()[0] > 0;
 		}, null, { timeout: 60_000 });
 		await page.waitForTimeout(1600);
-		const { timings, ...scene } = await page.evaluate(measure);
+		const { timings, ...scene } = await page.evaluate(measure, name === 'crowd');
 		assert.deepEqual(errors, []);
 		assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
 		assert.equal(scene.zone, zone);
 		assert.equal(timings.length, 360);
 		assert.ok(scene.calls.beginRenderPass > 0 && scene.avatars > 0);
+		if (name === 'crowd') assert.ok(scene.avatars >= 9, 'expected the local player and eight animated peers');
 		if (name === 'meadow') {
 			assert.ok(scene.grass[4] > 0, 'expected lush grass');
 			assert.ok(scene.calls.drawIndexedIndirect > 0 && scene.calls.drawIndexedIndirect <= 5, 'expected at most five grass draws');
@@ -127,6 +161,7 @@ try {
 		console.log(JSON.stringify({
 			name, browser: harness.browser.version(), frames: timings.length, ...scene,
 			cpuMs: distribution(timings.map(f => f.cpuMs)),
+			syncMs: distribution(timings.map(f => f.syncMs)),
 			renderMs: distribution(timings.map(f => f.renderMs)),
 			intervalMs: distribution(timings.slice(1).map((f, i) => f.at - timings[i].at))
 		}));

@@ -1,7 +1,7 @@
 //! A validated Vesper scene is immutable. New players need their own joint
 //! transforms and animated face, but only the wardrobe pieces they equip.
 use super::super::{Attribute, Matrix4};
-use super::{error, patterns, Arc, Clip, NodeKind, Object3D, Outfit, Programs, Scene};
+use super::{error, patterns, playback, Arc, NodeKind, Object3D, Outfit, Programs, Scene};
 use distributed_game_three::three_rs_wasm::{gltf::GltfInstance, scene::Node};
 use std::{
     collections::{HashMap, HashSet},
@@ -13,7 +13,7 @@ pub(super) struct Template {
     nodes: Vec<Object3D>,
     meshes: Vec<Object3D>,
     animated: Vec<Object3D>,
-    clips: Vec<Arc<Clip>>,
+    pub playback: playback::Bank,
     pub patterns: patterns::Patterns,
 }
 
@@ -51,12 +51,13 @@ impl Template {
             }
             nodes.push(id);
         }
+        let playback = playback::Bank::new(&scene, instance.clips)?;
         Ok(Rc::new(Self {
             scene,
             nodes,
             meshes: instance.meshes,
             animated,
-            clips: instance.clips,
+            playback,
             patterns: Default::default(),
         }))
     }
@@ -137,18 +138,8 @@ pub(super) struct Wardrobe {
 }
 
 impl Wardrobe {
-    pub fn clips(&self) -> Vec<Arc<Clip>> {
-        self.template
-            .clips
-            .iter()
-            .map(|clip| {
-                let mut clip = (**clip).clone();
-                for track in &mut clip.tracks {
-                    track.target = self.bound[&track.target];
-                }
-                Arc::new(clip)
-            })
-            .collect()
+    pub fn mixer(&self) -> playback::Mixer {
+        self.template.playback.bind(&self.bound)
     }
 
     fn part(&mut self, scene: &mut Scene, source: Object3D) -> Result<Object3D, String> {

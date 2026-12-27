@@ -37,6 +37,27 @@ pub fn survey(seed: u32, room: (i32, i32), x: f32, y: f32) -> WaterSample {
     drained(field, upland::upland(seed, room).mountain(x, y)).water
 }
 
+/// Sample the same room coordinates as [`survey`] at `(axis[column], axis[row])`.
+/// An ordered in-room axis lets shore textures and water meshes share the
+/// terrain generator's lattice rows across an entire square.
+pub fn survey_square(
+    seed: u32,
+    room: (i32, i32),
+    axis: &[f32],
+) -> impl Fn(usize, usize) -> WaterSample + '_ {
+    let regular = !axis.is_empty()
+        && axis.is_sorted()
+        && axis[0] >= -arena::HALF
+        && axis[axis.len() - 1] <= arena::HALF
+        && room.0 < i32::MAX
+        && room.1 < i32::MAX;
+    let grid = regular.then(|| SurveyGrid::new(seed, room, axis));
+    move |column, row| match &grid {
+        Some(grid) => grid.sample(column, row).water,
+        None => survey(seed, room, axis[column], axis[row]),
+    }
+}
+
 /// High ground sheds its water.
 fn drained(mut field: water::Survey, height: f32) -> water::Survey {
     if height > 0. {
@@ -693,6 +714,35 @@ impl Catchment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn water_mesh_and_shore_squares_match_point_samples_including_edges() {
+        let mesh: Vec<_> = (0..=80)
+            .map(|i| i as f32 * TERRAIN_CELL - arena::HALF)
+            .collect();
+        let shore: Vec<_> = (0..40).map(|i| i as f32 + 0.5 - arena::HALF).collect();
+        for (seed, room) in [
+            (DEFAULT_SEED, (2, -7)),
+            (DEFAULT_SEED, (6, 8)),
+            (0, (-32, 32)),
+            (42, (536870911, -536870912)),
+        ] {
+            for axis in [mesh.as_slice(), &shore, &[1., 0., -1.]] {
+                let grid = survey_square(seed, room, axis);
+                for (j, &y) in axis.iter().enumerate() {
+                    for (i, &x) in axis.iter().enumerate() {
+                        let expected = survey(seed, room, x, y);
+                        let actual = grid(i, j);
+                        assert_eq!(
+                            [actual.depth, actual.sea, actual.flow].map(f32::to_bits),
+                            [expected.depth, expected.sea, expected.flow].map(f32::to_bits),
+                            "seed {seed} room {room:?} at ({x},{y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn cached_survey_is_bit_identical_on_the_full_halo() {
