@@ -68,8 +68,8 @@ fn underground(p:vec3<f32>)->f32 {
     return deep;
 }
 
-// How far the lamps in the houses are turned on.
-fn evening()->f32 {return 1.-smoothstep(.20,.60,climate.sun.w);}
+// How far the lamps in the houses are turned on, at dusk or in a storm.
+fn evening()->f32 {return 1.-smoothstep(.20,.60,climate.sun.w*(1.-.65*climate.air.z));}
 const LAMP=3.*vec3(1.,.70,.40);
 fn glow(cell:vec2<i32>)->f32 {
     let i=cell.x+24*cell.y;

@@ -109,5 +109,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if kind<1.5 || kind>3.5 {
         opacity*=1.-smoothstep(.02,.20,climate.edge.w);
     }
+    // Neither falls through a roof. Beads run off its edge.
+    if kind<3.5 || kind>4.5 {
+        opacity*=(1.-indoors(s.position))*(1.-sheltered(s.position));
+    }
     return vec4(color,clamp(opacity,0.,.96));
 }

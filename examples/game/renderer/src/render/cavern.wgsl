@@ -29,7 +29,10 @@ fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
     let hero=vec3(climate.wonder.z,climate.house[1].x-1.,climate.wonder.w);
     let used=max(indoors(eye),indoors(hero));
     let on=evening();
-    var light=mix(.62,1.85,used)*(1.-.6*on)*pow(falls(p,n,0),.65)*vec3(1.03,1.,.95)*outside;
+    // Clouds spread the light of the sun over the ground outside. Less of that comes
+    // in, and least of all from under a storm.
+    let dull=(1.-.25*climate.air.x)*(1.-mix(.6,.3,used)*climate.air.z);
+    var light=mix(.62,1.85,used)*dull*(1.-.6*on)*pow(falls(p,n,0),.65)*vec3(1.03,1.,.95)*outside;
     if on>0. {light+=on*pow(falls(p,n,500),.8)*LAMP;}
     return light;
 }
