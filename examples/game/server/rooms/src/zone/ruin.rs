@@ -1258,7 +1258,9 @@ impl Ruin {
                 let ([lo, hi], z) = (grown(self.loose[id].bounds, 0.03), self.loose[id].at[2]);
                 self.loose.values().any(|r| {
                     let [from, to] = r.bounds;
-                    r.at[2] > z && (0..3).all(|k| from[k] < hi[k] && lo[k] < to[k])
+                    let [x, y, up] = [0, 1, 2].map(|k| hi[k].min(to[k]) - lo[k].max(from[k]));
+                    // What is higher up a slope leans on its side.
+                    r.at[2] > z && up > 0. && up < x.min(y)
                 })
             };
             // A whole roof that comes down on all the others is no gravel.
@@ -2200,6 +2202,7 @@ mod tests {
                 let (stay, gone): (Vec<_>, Vec<_>) = whole.into_iter().partition(of_it);
                 ruin.standing = Cluster::of(&plan, stay, Default::default());
                 ruin.standing.shaken = gone.iter().map(|p| p.center(&plan)).collect();
+                ruin.shed(|_, _| [0.; 3]);
                 let from = on.place([x, y, 0.5]);
                 pit.place_player(me, from[0], from[1]);
                 let dir = turned(on.turn, [way[0], way[1], 0.]);
