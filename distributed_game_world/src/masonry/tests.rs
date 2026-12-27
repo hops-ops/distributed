@@ -24,9 +24,10 @@ fn cut(plan: &Plan, all: &mut Cluster, out: impl Fn(V3) -> bool) {
     }
 }
 
+/// From nothing, which takes a house of thousands of boards many calls.
 fn strains(plan: &Plan, all: &Cluster) -> Vec<f64> {
     let mut load = Load::default();
-    let found = (0..20).find_map(|_| load.strains(plan, all));
+    let found = (0..100).find_map(|_| load.strains(plan, all));
     found.expect("a balance")
 }
 
