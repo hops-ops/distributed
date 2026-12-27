@@ -121,6 +121,18 @@ pub fn pit_step_fields(
         .map_err(|err| JsValue::from_str(&err.to_string()))
 }
 
+/// Predict movement and the local avatar's heading in a reusable frame.
+/// The 13 state values precede the 7 input values. On return slot 13
+/// contains the heading in radians, or NaN when the command didn't turn.
+///
+/// # Errors
+///
+/// A string when the buffer doesn't contain one state and one input.
+#[wasm_bindgen(js_name = pitStepFrame)]
+pub fn pit_step_frame(frame: &mut [f64], seed: u32, x: i32, y: i32) -> Result<(), JsValue> {
+    crate::step::step_frame(frame, seed, x, y).map_err(|err| JsValue::from_str(&err.to_string()))
+}
+
 #[wasm_bindgen]
 pub struct PitRenderer {
     inner: Rc<RefCell<Inner>>,

@@ -113,6 +113,7 @@ type PitView = HabitatRenderer & PiecesView & {
 type RendererGlue = AvatarBindings & {
 	default: () => Promise<unknown>;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
+	pitStepFrame?(frame: Float64Array, seed: number, x: number, y: number): void;
 	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean): Promise<PitView> };
 };
 
@@ -303,26 +304,29 @@ async function loadRenderer() {
 	}
 }
 
-function packState(state: EntityFields): Float64Array {
-	return new Float64Array([
-		num(state.x),
-		num(state.y),
-		num(state.vx),
-		num(state.vy),
-		num(state.dash),
-		num(state.cd),
-		num(state.z),
-		num(state.vz),
-		num(state.air),
-		num(state.buf),
-		state.held === true ? 1 : 0,
-		num(state.ambient),
-		num(state.travel)
-	]);
-}
-
-function packInput(input: PitInput): Float64Array {
-	return new Float64Array([input.mx, input.my, input.buttons, input.yaw, input.pitch, input.shot, input.delayMs]);
+// The predictor is synchronous, including all pending inputs replayed on
+// a server delta. Reuse one buffer for the whole lifetime of this client.
+function packFrame(frame: Float64Array, state: EntityFields, input: PitInput): void {
+	frame[0] = num(state.x);
+	frame[1] = num(state.y);
+	frame[2] = num(state.vx);
+	frame[3] = num(state.vy);
+	frame[4] = num(state.dash);
+	frame[5] = num(state.cd);
+	frame[6] = num(state.z);
+	frame[7] = num(state.vz);
+	frame[8] = num(state.air);
+	frame[9] = num(state.buf);
+	frame[10] = state.held === true ? 1 : 0;
+	frame[11] = num(state.ambient);
+	frame[12] = num(state.travel);
+	frame[13] = input.mx;
+	frame[14] = input.my;
+	frame[15] = input.buttons;
+	frame[16] = input.yaw;
+	frame[17] = input.pitch;
+	frame[18] = input.shot;
+	frame[19] = input.delayMs;
 }
 
 function unpackStep(next: Float64Array): Record<string, FieldValue> {
@@ -457,6 +461,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let remounting: { camera: number[]; effects: number[] } | undefined;
 	let predictionClient: MobPitClient | undefined;
 	let predictedRoom: { zone: string; seed: number; x: number; y: number } | undefined;
+	const stepFrame = new Float64Array(20);
+	const motion = stepFrame.subarray(0, 13);
+	const controls = stepFrame.subarray(13);
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
 		// `pit` is still unset while createMobPitClient runs. Until hello and
 		// the authority room exist, return nothing: the same as the scratch
@@ -479,7 +486,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				}
 				predictedRoom = { zone, seed: hello.seed, x, y };
 			}
-			return unpackStep(step(packState(state), packInput(input), hello.seed, predictedRoom.x, predictedRoom.y));
+			packFrame(stepFrame, state, input);
+			const { x, y } = predictedRoom;
+			if (!glue.pitStepFrame) return unpackStep(step(motion, controls, hello.seed, x, y));
+			glue.pitStepFrame(stepFrame, hello.seed, x, y);
+			const next = unpackStep(stepFrame);
+			const facing = stepFrame[13];
+			if (state.dead !== true && facing !== undefined && Number.isFinite(facing)) next.face = facing;
+			return next;
 		} catch (error) {
 			// Prediction can also be called during socket event delivery. Let it
 			// unwind before closing the connection.
@@ -491,6 +505,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		...connection,
 		pinContent,
 		wake: wakeInitial,
+		predictFacing: !!glue.pitStepFrame,
 		predict
 	});
 	predictionClient = pit;

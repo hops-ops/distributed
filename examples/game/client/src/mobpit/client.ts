@@ -408,6 +408,8 @@ export type MobPitClientOptions = Readonly<{
 		input: pit.PitInput,
 		dtMs: number
 	) => Readonly<Record<string, FieldValue>>;
+	/** Replay pending turns when the custom step includes the avatar heading. */
+	predictFacing?: boolean;
 }>;
 
 export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
@@ -441,6 +443,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 				return pitHandoffFrame(fields, from, to, portal?.rise);
 			},
 			handoffPose: 'interpolated',
+			...(options.predictFacing ? { corrections: { player: { face: { mode: 'snap' as const } } } } : {}),
 			...(options.predict === undefined ? {} : { predict: options.predict })
 		}
 	});

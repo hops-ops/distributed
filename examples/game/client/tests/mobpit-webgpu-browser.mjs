@@ -165,6 +165,37 @@ test('WebGPU and Babylon orbit, zoom and presentation agree across the four biom
 	}
 });
 
+test('WebGPU turns the local avatar before the room acknowledges its input', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'LookAhead', 'pit.0.0');
+		const turn = await page.evaluate((aim) => {
+			const { client } = window.mobpit;
+			const before = client.predictor.authoritative();
+			const yaw = before.face > 0 ? -1 : 1;
+			const seq = client.sendInput({ mx: 0, my: 0, buttons: aim, yaw, pitch: 0, shot: 0, delayMs: 0 });
+			// No WebSocket response can run inside this synchronous call.
+			return {
+				seq, yaw, before: before.face, confirmed: client.predictor.authoritative().face,
+				predicted: client.predicted().face, ack: client.predictor.lastAck
+			};
+		}, BUTTON.aim);
+		assert.ok(turn.seq > turn.ack);
+		assert.equal(turn.confirmed, turn.before);
+		assert.equal(turn.predicted, turn.yaw);
+		await page.waitForFunction((seq) => window.mobpit.client.predictor.lastAck >= seq, turn.seq);
+		const [actual, local] = await page.evaluate(() => {
+			const { client } = window.mobpit;
+			return [client.predictor.authoritative().face, client.predicted().face];
+		});
+		assert.ok(Math.abs(actual - turn.yaw) < 2 * Math.PI / 256, 'server angle within one wire step');
+		assert.equal(local, actual);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
 /** The browser pages observe the real boss fight and the same live content protocol. */
 test('multiplayer boss fight and content rollout are visible in WebGPU and Babylon', { timeout: 240_000 }, async () => {
 	const h = await startBrowserPit();

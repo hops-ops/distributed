@@ -221,6 +221,19 @@ impl PitInput {
         self.buttons & Self::AIM != 0
     }
 
+    /// Direction supplied by a movement command after stripping any
+    /// fitting payload. An idle stick leaves the last heading unchanged.
+    pub fn facing(self) -> Option<f32> {
+        let (x, y) = (f32::from(self.mx), f32::from(self.my));
+        if self.aims() && self.yaw.is_finite() {
+            Some(self.yaw)
+        } else if x * x + y * y > 20. * 20. {
+            Some(y.atan2(x))
+        } else {
+            None
+        }
+    }
+
     /// The unit aim direction `[x, y, z]` (z up), from yaw and pitch.
     /// Server-side only (trig is not part of the predicted step).
     pub fn aim_dir(self) -> [f32; 3] {
