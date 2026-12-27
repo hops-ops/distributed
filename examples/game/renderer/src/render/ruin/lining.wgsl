@@ -71,9 +71,6 @@ fn wool(c:Cut)->Finish{
     let fluff=detail(c,p*vec3(.60,1.,1.)+.006*(fold.zxy-.5),.0034);
     let hair=detail(c,p*vec3(.06,1.,1.)+.006*(fold-.5),.0014);
     let across=detail(c,p.yxz*vec3(.07,1.,1.)+.02*(wave-.5),.0015);
-    // Loose threads stand out at its rim.
-    let ragged=.0045*wave.y+.0060*hair.x*across.y*2.;
-    if c.edge<ragged*fine(c,.004) {discard;}
     let high=.36*wave.x+.26*fold.x+.20*fluff.x+.10*hair.x+.08*across.x;
     var color=mix(vec3(.720,.360,.365),vec3(.900,.600,.560),smoothstep(.24,.72,high));
     // Threads that came loose are nearly white, and the binder is brown.
@@ -84,8 +81,11 @@ fn wool(c:Cut)->Finish{
         let layer=grains(vec3(q.xy*.12,q.z+.010*slow.x),.0060);
         color*=.62+.66*layer.x;
     }
+    // It has no edges, and light shines through the threads at its rim.
+    let rim=1.-smoothstep(.0,.014,c.edge+.012*(fold.y-.5));
+    color=mix(color,vec3(.900,.700,.660),.35*rim);
     let relief=.0046*wave.x+.0020*fold.x+.0007*fluff.x+.0004*(hair.x+across.x);
-    return Finish(color,relief*mix(.4,1.,fine(c,.01)),vec3(0.),1.,0.);
+    return Finish(color,relief*mix(.4,1.,fine(c,.01))+eased(c,.014),vec3(0.),1.,0.);
 }
 // A flat rug: each thread goes over one and under the next, and the rows are
 // beaten close together.
