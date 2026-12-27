@@ -293,12 +293,14 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     result.emissive-=.85*max(hollow,pit)*(sky+result.emissive-input.emissive);
     if metal>.4 {
         // The rougher it is, the more a brush draws out what it mirrors.
-        let smear=1.1*rough*rough*(u.view*vec4(0.,1.,0.,0.)).xyz;
+        let smear=2.4*rough*rough*(u.view*vec4(0.,1.,0.,0.)).xyz;
         // And the more of it is only the light that comes from everywhere.
         let blurred=.6*smoothstep(.10,.32,rough);
         let n=(vec4(result.normal,0.)*u.view).xyz;
         let about=mix(outdoors(up),room_light(s.position,n,outdoors(.6)),indoors(s.position));
-        for(var k=-3;k<4;k++) {result.emissive+=.143*metal*(1.-blurred)*mirrored(s,normalize(result.normal+(f32(k)+brush)*smear));}
+        // One ray is enough where it is polished.
+        let more=select(0,1,rough>.12);
+        for(var k=-more;k<=more;k++) {result.emissive+=metal*(1.-blurred)/f32(1+2*more)*mirrored(s,normalize(result.normal+(f32(k)+brush)*smear));}
         // Where dust lies on it that much less of it is metal.
         result.emissive+=metal*blurred*tint*.31830989*about;
         return result;
@@ -315,8 +317,7 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let ray=reflect(eye,n);
     let least=mix(vec3(.04),tint,step(.4,metal));
     // What is not polished never becomes a mirror, however flat one looks at it.
-    let dull=rough*step(metal,.4);
-    let much=least+(1.-least)*(1.-dull)*(1.-dull)*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
+    let much=least+(1.-least)*(1.-rough)*(1.-rough)*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
     var around=overhead(ray);
     if town>0. {around=across(ray);}
     let inside=indoors(s.position);
@@ -325,7 +326,7 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let far=ends(s.position,ray);
     let long=min(far.x,min(far.y,far.z));
     let walls=vec3(.26,.24,.21)*room_light(s.position+.97*long*ray,-sign(ray)*step(far,vec3(long)),outdoors(.6));
-    return much*mix(around,hall(s.position,ray,walls,dull),inside);
+    return much*mix(around,hall(s.position,ray,walls,rough),inside);
 }
 // How wet rain makes a face that looks this far up, and how much water stands on
 // it. It runs down a wall in streaks, and splashes up at its foot.
