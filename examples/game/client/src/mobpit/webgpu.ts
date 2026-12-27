@@ -157,13 +157,13 @@ function showStatus(message: string): void {
 
 // WebGPU types aren't in the DOM library used by this client. The configured
 // canvas exposes the actual device that wgpu created, without requesting another.
-type RendererDevice = EventTarget & {
+export type RendererDevice = EventTarget & {
 	adapterInfo?: { isFallbackAdapter?: boolean };
 	queue: { onSubmittedWorkDone(): Promise<void> };
 	lost: Promise<{ message: string }>;
 	destroy(): void;
 };
-type RendererContext = { getConfiguration?(): { device: RendererDevice } | null; unconfigure(): void };
+export type RendererContext = { getConfiguration?(): { device: RendererDevice } | null; unconfigure(): void };
 const inputEvents = new AbortController();
 const approach = airfield ? flightArrival(inputEvents.signal) : undefined;
 let activeContext: RendererContext | undefined;
@@ -840,12 +840,23 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	let last = performance.now();
 	let lastTriangleSample = 0;
 	let pendingFrame: RendererDevice | undefined;
+	let firstPlayer: number | undefined;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
-		// A dense flight scene or a software adapter can queue frames faster
-		// than the GPU presents. Keep sampling controls at the network
-		// rate, but measure render time from the last frame we actually drew.
-		if (pendingFrame && pendingFrame === activeDevice) {
+		// The private fitting room has its own canvas and device. A slow
+		// world submission must never block opening or drawing the preview.
+		const device = activeDevice;
+		const software = device?.adapterInfo?.isFallbackAdapter;
+		character.draw(now);
+		// Both canvases share the software adapter. Its first habitat pass
+		// can stall animation callbacks, so keep that queue clear until the
+		// creator closes. Still sample commands and send fittings as usual.
+		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
+		// A profile normally arrives with the player. A missing profile
+		// must not prevent play indefinitely.
+		const waitingForProfile = software && character.awaitingProfile() &&
+			(firstPlayer === undefined || now - firstPlayer < 5000);
+		if ((pendingFrame && pendingFrame === device) || waitingForProfile || (software && character.open())) {
 			commandFrames.update(now, sendCommandFrame);
 			return;
 		}
@@ -1063,8 +1074,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		);
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
-		const device = activeDevice;
-		if (device && (airfield || device.adapterInfo?.isFallbackAdapter)) {
+		if (device && (airfield || software)) {
 			pendingFrame = device;
 			const release = () => {
 				if (pendingFrame === device) pendingFrame = undefined;
@@ -1084,7 +1094,6 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			});
 		}
 		const renderTime = performance.now() - renderStart;
-		character.draw(elapsedMs);
 		if (flight && controls) {
 			const state = client.predicted() ?? pit.me()?.fields;
 			if (!paused()) hud.frame({ entities: rendered.length });
@@ -1207,9 +1216,19 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		hud.row('Renderer', view.info());
 		hud.row('View', view.view());
 	};
+	// Chromium may withhold animation callbacks while presenting a slow
+	// software frame. Keep the input clock running until the queue drains.
+	let inputTimer = 0;
+	signal.addEventListener('abort', () => clearTimeout(inputTimer), { once: true });
 	const frame = (now: number): void => {
 		rendererAction(() => drawFrame(now));
-		if (!stopped) animationFrame = requestAnimationFrame(frame);
+		if (stopped) return;
+		const drawing = pendingFrame && pendingFrame === activeDevice;
+		if (!document.hidden && activeDevice?.adapterInfo?.isFallbackAdapter && (drawing || character.open())) {
+			inputTimer = window.setTimeout(() => frame(performance.now()), commandFrames.intervalMs);
+		} else {
+			animationFrame = requestAnimationFrame(frame);
+		}
 	};
 	animationFrame = requestAnimationFrame(frame);
 
