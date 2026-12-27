@@ -100,7 +100,7 @@ pub(super) fn advance(
     }
     let mut next: Option<Change<'_>> = None;
     for (&(x, y), room) in rooms {
-        let Some((_, season)) = room.foliage else {
+        let Some((_, season, _)) = room.foliage else {
             continue;
         };
         if room.beds.0.is_empty() {

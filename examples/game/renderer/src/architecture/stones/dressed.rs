@@ -11,9 +11,11 @@ use std::collections::HashMap;
 
 /// No edge of a face is near (m).
 const FAR: f32 = 50.;
-/// How far the corners of a break are pulled in, and how far they stray, in
+/// How far the corners of a break go to the matter that sticks out there, how
+/// far into a hollow, which makes a scoop of it, and how far they stray: in
 /// voxels.
 const PULL: f32 = 0.45;
+const FILL: f32 = 0.60;
 const STRAY: f32 = 0.26;
 /// Flat strips that stand for a quarter of a circle, and for one flute.
 const SIDES: u8 = 16;
@@ -150,7 +152,7 @@ struct Dress<'a> {
     /// Axes of the lattice, the longest one of the piece first.
     order: [usize; 3],
     middle: V3,
-    /// Kind and paint, in `Skin::uv1`.
+    /// Kind, and paint or flutes, in `Skin::uv1`.
     code: f32,
     tone: f32,
 }
@@ -162,6 +164,11 @@ impl<'a> Dress<'a> {
         order.sort_by_key(|&k| -seat.size[k]);
         let half = seat.grid.map(|n| 0.5 * f32::from(n));
         let high = f32::from(seat.grid[2]);
+        // The shader finds the hollows of a shaft from how many it has.
+        let paint = match seat.form {
+            Form::Round { flutes, .. } if flutes > 0 => flutes,
+            _ => seat.paint,
+        };
         Self {
             seat,
             frame: plan.frame(piece),
@@ -172,7 +179,7 @@ impl<'a> Dress<'a> {
             },
             order,
             middle: seat.point(half),
-            code: f32::from(seat.material as u8) + 32. * f32::from(seat.paint),
+            code: f32::from(seat.material as u8) + 32. * f32::from(paint),
             tone: unit(hash32(u32::from(piece.seat) ^ 0x51ed_270b)),
         }
     }
@@ -570,28 +577,37 @@ impl Skin {
         let key = hash32(u32::from(piece.seat));
         // Where a corner went, and how fresh the break is next to it.
         let place = |corner: [i32; 3]| -> Corner {
-            let (mut none, mut new, mut sum, mut count) = (0, 0, [0.; 3], 0.);
+            let mut new = 0;
+            // Of what is left around it and of what is gone: how much, and where.
+            let mut around = [([0.; 3], 0.); 2];
             for i in 0..8 {
                 let side: [i32; 3] = std::array::from_fn(|k| (i >> k & 1) - 1);
                 let cell = std::array::from_fn(|k| corner[k] + side[k]);
-                none += i32::from(gone(cell));
                 new += i32::from(lost(cell));
-                if left(cell) {
-                    count += 1.;
+                if within_grid(cell) {
+                    let (sum, count): &mut (V3, f32) = &mut around[usize::from(gone(cell))];
+                    *count += 1.;
                     for (sum, side) in sum.iter_mut().zip(side) {
                         *sum += side as f32 + 0.5;
                     }
                 }
             }
+            let [(left, whole), (void, none)] = around;
+            let on_side = |k: usize| corner[k] == 0 || corner[k] == grid[k];
+            // A break is as wide on a side of the piece as what went.
+            let hollow = whole > none && !(0..3).any(on_side);
             let at = std::array::from_fn(|k| {
                 let at = corner[k] as f32;
                 // What was a side of the piece still is one.
-                if none == 0 || corner[k] == 0 || corner[k] == grid[k] {
+                if none == 0. || on_side(k) {
                     return at;
                 }
                 let stray = 2. * unit(cell_key(corner, 11 + k as u32) ^ key) - 1.;
                 let long = seat.material.is_wood() && k == dress.order[0];
-                at + PULL * sum[k] / f32::max(count, 1.) + stray * if long { 0.46 } else { STRAY }
+                if hollow && !long {
+                    return at + FILL * void[k] / none + 0.5 * STRAY * stray;
+                }
+                at + PULL * left[k] / f32::max(whole, 1.) + stray * if long { 0.46 } else { STRAY }
             });
             (at, if new > 0 { 0.4 } else { 0. })
         };

@@ -234,6 +234,7 @@ fn unsafe_tiles(
                 || reserved(layout, x, z)
                 || roads.covers(p)
                 || sites.garden.is_some_and(|g| garden_reserved(g, x, z))
+                || sites.ruin.is_some_and(|r| !r.clear(p, 0.75))
                 || circles
                     .iter()
                     .any(|(q, r, _)| (x - q[0]).hypot(z - q[1]) < r + 0.75)
@@ -423,6 +424,13 @@ impl FieldPlan {
 
     pub(crate) fn contains(&self, p: [f32; 2], margin: f32) -> bool {
         self.parcels.iter().any(|r| r.contains(p, margin))
+    }
+
+    /// Keep only some of the crops.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&Root) -> bool) {
+        for parcel in &mut self.parcels {
+            parcel.roots.retain(&keep);
+        }
     }
 
     /// The field's cached crowns and geometry remain in the ordinary cover

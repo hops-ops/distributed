@@ -248,6 +248,10 @@ pub(super) struct Ruin {
     far: bool,
     /// The ground that it was built on: lowest and highest x and y.
     ground: Vec<[[f32; 2]; 2]>,
+    /// The same of what fell and lies still, and how often that changed. Nothing
+    /// grows there.
+    pub rubble: Vec<[[f32; 2]; 2]>,
+    pub heaps: u32,
     loose: BTreeMap<u32, Stone>,
     batches: Vec<Batch>,
     /// Whether any news came yet. What broke before that raises no dust.
@@ -351,6 +355,8 @@ impl Ruin {
             plan,
             far: true,
             damage: Vec::new(),
+            rubble: Vec::new(),
+            heaps: 0,
             loose: BTreeMap::new(),
             batches: Vec::new(),
             told: false,
@@ -470,10 +476,12 @@ impl Ruin {
 
     /// Whether something this wide would grow into the wall as it was built.
     pub fn covers(&self, at: [f32; 2], radius: f32) -> bool {
-        let near = |[lo, hi]: &[[f32; 2]; 2]| {
-            (0..2).all(|k| (lo[k] - radius..hi[k] + radius).contains(&at[k]))
-        };
-        self.ground.iter().any(near)
+        self.ground.iter().any(|b| holds(b, at, radius))
+    }
+
+    /// Whether a fallen stone lies at a point of the ground.
+    pub fn buries(&self, at: [f32; 2]) -> bool {
+        self.rubble.iter().any(|b| holds(b, at, 0.1))
     }
 
     /// Where another loose stone goes: with others that are new as well, or
@@ -613,11 +621,25 @@ impl Ruin {
         for batch in self.batches.iter_mut().filter(|b| b.stale) {
             batch.draw(gpu, parent, looks, &self.loose)?;
         }
+        // Plants take long to grow anew: once, when everything came to rest.
+        if news.loose.iter().all(|t| t.still) {
+            let boxes = self.loose.values().flat_map(|s| s.lies.boxes(plan));
+            let rubble: Vec<_> = boxes.map(|b| b.map(|[x, y, _]| [x, y])).collect();
+            if self.rubble != rubble {
+                self.rubble = rubble;
+                self.heaps += 1;
+            }
+        }
         if !std::mem::replace(&mut self.told, true) {
             blows.clear();
         }
         Ok(blows)
     }
+}
+
+/// Whether a point lies in a rectangle, or no further than a `radius` beside it.
+fn holds([lo, hi]: &[[f32; 2]; 2], at: [f32; 2], radius: f32) -> bool {
+    (0..2).all(|k| (lo[k] - radius..hi[k] + radius).contains(&at[k]))
 }
 
 /// For each hall how much is left of what was built above its ceiling.
