@@ -121,9 +121,9 @@ pub fn shop(key: u32, on: Frame) -> Plan {
     let walls = Frame::level([0., f32::from(PAVED) * 1e-3, 0.]);
     let mut works = Works::new(walls.on(&on));
     works.front();
-    // Openings in the front begin at a multiple of three quarters, and are one
-    // more long. So a course ends there in a short side or in three quarters.
-    for (at, blind) in [(9, 400), (36, 0), (63, 640)] {
+    // Openings in the front begin at a multiple of six quarters, and are four
+    // more long. So every other course ends there with a whole brick.
+    for (at, blind) in [(12, 400), (36, 0), (60, 640)] {
         works.window(FRONT, at * QUARTER, true, blind);
     }
     for (at, blind) in [(12, 0), (60, 500)] {
@@ -133,8 +133,8 @@ pub fn shop(key: u32, on: Frame) -> Plan {
     works.back_door();
     works.frame();
     works.stairs();
-    works.chimney();
     works.timbers();
+    works.chimney();
     works.plaster();
     works.masonry();
     works.floors(key);
@@ -152,6 +152,9 @@ pub fn shop(key: u32, on: Frame) -> Plan {
     });
     plan
 }
+
+/// How wide a joist is. Pegs hold what is this thick, and nails only a board.
+const JOIST: i16 = HALF;
 
 /// Where the joists lie that go from the front to the back.
 fn joist_at(i: i16) -> i16 {
@@ -175,23 +178,28 @@ impl Works {
         let [well, _] = WELL;
         let up = [JOISTS, JOISTS + 2 * COURSE];
         let mut joist = |x: i16, [from, to]: Span| {
-            self.timber([[x, from, up[0]], [x + QUARTER, to, up[1]]], Oak);
+            self.timber([[x, from, up[0]], [x + JOIST, to, up[1]]], Oak);
         };
         let walls = [HALF, DEEP - HALF];
         for i in 0..8 {
             joist(joist_at(i), walls);
         }
-        joist(well[0] - QUARTER, walls);
-        joist(THICK, [HALF, BREAST[0][1]]);
-        joist(THICK, [BREAST[1][1], DEEP - HALF]);
-        // Around the well.
-        let ends = [WELL[0][1] - QUARTER, WELL[1][1]];
+        joist(well[0] - JOIST, walls);
+        // Half a brick away from the corner, which would hang over its end.
+        joist(THICK + HALF, [HALF, BREAST[0][1]]);
+        joist(THICK + HALF, [BREAST[1][1], DEEP - HALF]);
+        // Those around the well carry the whole width of a floor board. The stairs
+        // end before the far one and carry nothing of the floor.
+        let ends = [
+            [WELL[0][1] - BOARD, WELL[0][1]],
+            [WELL[1][1] + 80, WELL[1][1] + BOARD],
+        ];
         for x in [6, 12].map(|q| well[0] + q * QUARTER) {
-            joist(x, [HALF, ends[0]]);
-            joist(x, [ends[1] + QUARTER, DEEP - HALF]);
+            joist(x, [HALF, ends[0][0]]);
+            joist(x, [ends[1][1], DEEP - HALF]);
         }
         for y in ends {
-            let space = [[well[0], y, up[0]], [LONG - HALF, y + QUARTER, up[1]]];
+            let space = [[well[0], y[0], up[0]], [LONG - HALF, y[1], up[1]]];
             self.timber(space, Oak);
         }
         let y = 24 * QUARTER;
@@ -260,20 +268,20 @@ impl Works {
         let fire = [4 * QUARTER, breast.long - 4 * QUARTER];
         let mantel = 15 * COURSE;
         self.keep(breast.space(fire, [0, HALF], [BASE, mantel]));
-        self.arch(
-            breast,
-            fire,
-            [0, HALF],
-            [mantel, mantel + 3 * COURSE],
-            false,
-        );
+        let rests = [fire[0] - HALF, fire[1] + HALF];
+        let stone = breast.space(rests, [0, HALF], [mantel, mantel + 2 * COURSE]);
+        self.put(stone, Limestone);
         for course in BASE / COURSE..BREAST[1][2] / COURSE {
-            self.ring(BREAST, course, true);
+            // Free of the stones at the foot of the wall, which carry more.
+            let [mut lo, hi] = BREAST;
+            lo[0] += if course < PLINTH { 2 } else { 0 };
+            self.ring([lo, hi], course, true);
         }
         let [mut lo, mut hi] = BREAST;
         (lo[0], lo[2], hi[2]) = (lo[0] + 4, 0, BASE);
         self.put([lo, hi], Concrete);
-        let hearth = breast.space(fire, [0, BREAST[1][0] - THICK - 4], [BASE, FLOOR]);
+        let free = [fire[0] + 2, fire[1] - 2];
+        let hearth = breast.space(free, [0, BREAST[1][0] - THICK - 4], [BASE, FLOOR]);
         self.put(hearth, Limestone);
         // The floor stays clear of it, and settles on its own.
         let [mut lo, mut hi] = BREAST;
@@ -332,8 +340,12 @@ impl Works {
 
     /// Stones in a row, each about as long as the last one.
     fn blocks(&mut self, on: Face, reach: Span, deep: Span, up: Span, step: Span, what: Material) {
+        // Large ones settle each on its own, and so their joints stay open.
+        let open = i16::from(what == Limestone);
         for ends in cuts(reach, step[0], step[1]).windows(2) {
-            let seat = self.put(on.space([ends[0], ends[1]], deep, up), what);
+            self.keep(on.space([ends[0], ends[1]], deep, up));
+            let along = [ends[0] + open, ends[1] - open];
+            let seat = self.lay(on.space(along, deep, up), what);
             // Not cast, but rubble and lime.
             seat.paint = (what == Concrete).into();
         }
@@ -371,7 +383,10 @@ impl Works {
                 [HALF, on.long - HALF]
             };
             let up = [BAND, BAND + COURSE];
-            self.blocks(on, reach, [-OUT, HALF], up, [560, 280], Limestone);
+            // The core behind it settles more than the bricks below it.
+            // Its joints lie over those of the bricks, or slivers would carry.
+            let step = [10 * QUARTER, 4 * QUARTER - reach[0]];
+            self.blocks(on, reach, [-OUT, HALF - 2], up, step, Limestone);
         }
         // Under the eaves bricks step out, the first ones like teeth.
         for on in [FRONT, BACK] {
@@ -389,18 +404,30 @@ impl Works {
         // The inner half of a wall hides behind plaster. Rubble in lime does for it, between the
         // courses of bricks that tie both halves together. They also end where
         // timbers and openings do.
-        const ENDS: [i16; 6] = [BEAM, JOISTS, SILL, HEAD, HEAD + LINTEL, TOP];
+        const ENDS: [i16; 8] = [
+            BEAM,
+            JOISTS,
+            JOISTS + 2 * COURSE,
+            SILL - 2 * COURSE,
+            SILL,
+            HEAD,
+            HEAD + LINTEL,
+            TOP,
+        ];
         for on in WALLS {
             let mut from = PLINTH;
             for course in PLINTH..=TOP / COURSE {
                 let ties = (course + i16::from(on.turn % 2)) % TIES == 1;
-                if !ties && !ENDS.contains(&(course * COURSE)) {
+                // The lower storey carries the most. A high stone would sink less
+                // there than the bricks before it.
+                let high = course < BEAM / COURSE && course - from == 3;
+                if !ties && !high && !ENDS.contains(&(course * COURSE)) {
                     continue;
                 }
                 let up = [from * COURSE, course * COURSE];
                 if up[0] < up[1] {
                     for gap in self.gaps(on, [THICK, on.long - THICK], [HALF, THICK], up) {
-                        let step = [2 * THICK, THICK * (from / TIES % 2)];
+                        let step = [3 * THICK, 3 * HALF * (from / TIES % 2)];
                         self.blocks(on, gap, [HALF, THICK], up, step, Concrete);
                     }
                 }
@@ -421,7 +448,7 @@ impl Works {
             // Gables carry no more than the roof, and are half as thick.
             if on.turn % 2 == 1 {
                 for course in TOP / COURSE.. {
-                    let from = roof::over((course + 1) * COURSE).max(0);
+                    let from = roof::over((course + 1) * COURSE).max(HALF);
                     if from + HALF > on.long / 2 {
                         break;
                     }
@@ -443,27 +470,31 @@ impl Works {
             };
             let reach = [end, on.long - end];
             let mut row = |deep: Span, up: Span, long: i16, what: Material| {
+                let hidden = deep[1] == SHEETS[0];
                 let deep = deep.map(|v| THICK + v);
                 // Timbers in the wall stay bare.
                 for [a, b] in self.gaps(on, reach, [THICK - 4, deep[1]], up) {
                     // It touches none of them, and so it carries nothing.
                     for ends in cuts([a + 2, b - 2], long, 0).windows(2) {
-                        let space = on.space([ends[0], ends[1]], deep, up);
-                        self.lay(space, what).paint = WHITE;
+                        // What is hidden holds the middle only: a long one
+                        // would bend with the wall.
+                        let bare = if hidden { (ends[1] - ends[0]) / 4 } else { 0 };
+                        let along = [ends[0] + bare, ends[1] - bare];
+                        self.lay(on.space(along, deep, up), what).paint = WHITE;
                     }
                 }
             };
             for [from, to] in [
                 [FLOOR + 150, GIRDER],
                 [GIRDER, JOISTS],
-                [UPPER + 150, SILL - 2],
-                [SILL - 2, HEAD],
+                [UPPER + 150, SILL],
+                [SILL, HEAD],
                 [HEAD, HEAD + LINTEL],
                 [HEAD + LINTEL, TOP],
             ] {
                 let middle = (from + to) / 2;
                 row([0, SHEETS[0]], [middle - 40, middle + 40], 1200, Pine);
-                row(SHEETS, [from, to], 1200, Plasterboard);
+                row(SHEETS, [from + 2, to - 2], 1200, Plasterboard);
             }
             for floor in [FLOOR, UPPER] {
                 row([0, PLASTER], [floor + 4, floor + 150], 1200, Pine);
@@ -528,12 +559,13 @@ impl Works {
                 }
             }
         }
-        // Boards across the joists. Neighbours end on different ones.
+        // Boards across the joists. Neighbours end on different ones, but all of
+        // them on the one that carries the well.
         for i in 0..(DEEP - 2 * THICK) / BOARD {
             let y = THICK + BOARD * i;
-            let joist = |n: i16| joist_at(n) + QUARTER / 2;
-            let ends = [2, 0, 3, 1][i as usize % 4];
-            let x = [inside[0], joist(ends), joist(ends + 4), inside[1]];
+            let joist = |n: i16| joist_at(n) + JOIST / 2;
+            let ends = [2, 4, 3][i as usize % 3];
+            let x = [inside[0], joist(ends), WELL[0][0], inside[1]];
             for x in x.windows(2) {
                 let [near, far] = [y.max(FREE), (y + BOARD).min(DEEP - FREE)];
                 let space = [[x[0], near, UPPER - 25], [x[1], far, UPPER]];

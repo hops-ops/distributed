@@ -11,9 +11,14 @@ use Material::{Iron, Oak, Pine, Slate};
 /// It rises by three where it goes in by four.
 pub(super) const PITCH: f32 = 0.75;
 /// Where the undersides of the rafters cross the tops of the plates.
-const FOOT: [i16; 2] = [HALF, TOP + COURSE];
+/// The chimney has pockets for the ties beside it, and so all lie on a course.
+const FOOT: [i16; 2] = [HALF, TOP + 2 * COURSE];
 /// Heights over the undersides of the rafters: tops of these and of the battens.
 const RAFTER: i16 = 112;
+/// How wide rafters and ties are. Pegs hold oak that is this thick.
+const WIDE: i16 = 112;
+/// Ties are wider, or they would roll under the rafter that hangs on their side.
+const TIE: i16 = 160;
 const BATTEN: i16 = RAFTER + 36;
 /// How high over the foot, and how far up the slope, the two sides meet.
 const RIDGE: i16 = (DEEP / 2 - FOOT[0]) / 4 * 3;
@@ -34,19 +39,25 @@ const VERGE: i16 = 40;
 const OVER: i16 = VERGE + 45;
 
 /// Pairs of rafters.
-const PAIRS: i16 = 12;
+const PAIRS: i16 = 8;
+/// Slates in a row.
+const SLATES: i16 = (LONG + 2 * OVER) / SLATE[0];
+/// From one pair of rafters to the next: two slates.
+const APART: i16 = 2 * ((LONG + 2 * OVER) / SLATES);
 
-/// Where they lie, from beside one gable to beside the other.
+/// Where they lie, from beside one gable to beside the other. The rest lie below
+/// the edges of slates, and so none of these twists much where battens end.
 fn rafter(i: i16) -> i16 {
-    let all = i32::from(LONG - 2 * (THICK + 40) - QUARTER);
-    THICK + 40 + (all * i32::from(i) / i32::from(PAIRS - 1)) as i16
+    let from = LONG / 2 + (2 * i + 1 - PAIRS) * APART / 2 - WIDE / 2;
+    let beside = THICK + 40;
+    from.clamp(beside, LONG - beside - WIDE)
 }
 
-/// Where the battens of a row end, on a rafter each.
-fn lengths(row: i16) -> [i16; 4] {
-    let ends = [[4, 8], [3, 7], [5, 9]][row as usize % 3];
-    let [a, b] = ends.map(|i| rafter(i) + QUARTER / 2);
-    [-VERGE, a, b, LONG + VERGE]
+/// Where the battens of a row end, on a rafter each. In one length they would
+/// break where the rafters settle.
+fn lengths(row: i16) -> [i16; 5] {
+    let [a, b, c] = [2, 3 + row % 2, 5].map(|i| rafter(i) + WIDE / 2);
+    [-VERGE, a, b, c, LONG + VERGE]
 }
 
 /// How far up a row of slates ends.
@@ -82,33 +93,41 @@ impl Works {
         self.lattice(lies.on(&slope).on(&on.frame()))
     }
 
-    /// Plates on the walls, ties from one to the other beside every second pair
-    /// of rafters, and purlins through the gables, which carry all pairs
-    /// halfway up and the boards at the ends.
+    /// Plates on the walls, and beside each pair of rafters what holds it: a tie
+    /// from plate to plate, a post on this under either rafter's middle, and a
+    /// short tie high up, which carries the ridge. All are pegged to the sides of
+    /// the rafters, where they meet over their whole width.
     pub fn timbers(&mut self) {
         for on in [FRONT, BACK] {
-            for x in [HALF, LONG / 2, LONG - HALF].windows(2) {
-                let deep = [FOOT[0] - QUARTER, FOOT[0] + QUARTER];
-                self.put(on.space([x[0], x[1]], deep, [TOP, FOOT[1]]), Oak);
+            // In one length. Rafters on two would settle apart where these meet.
+            // They hold on to the gables, which settle less.
+            let deep = [FOOT[0] - QUARTER, THICK];
+            self.put(on.space([HALF, LONG - HALF], deep, [TOP, FOOT[1]]), Oak);
+        }
+        let (middle, top) = (DEEP / 2, FOOT[1] + RAFTER);
+        let ridge = FOOT[1] + RIDGE;
+        for i in 0..PAIRS {
+            let x = [rafter(i) + WIDE, rafter(i) + WIDE + TIE];
+            let mut beam = |y: Span, up: Span| {
+                self.put([[x[0], y[0], up[0]], [x[1], y[1], up[1]]], Oak);
+            };
+            if x[0] < STACK[1][0] {
+                beam([80, STACK[0][1] + HALF], [FOOT[1], top]);
+                beam([STACK[1][1] - HALF, DEEP - 80], [FOOT[1], top]);
+            } else {
+                beam([80, DEEP - 80], [FOOT[1], top]);
+                beam([middle - 300, middle + 300], [ridge - 190, ridge - 78]);
             }
-            let up = FOOT[1] + 12 * COURSE;
-            let deep = FOOT[0] + 4 * COURSE * 4;
-            let deep = [deep, deep + HALF];
-            let along = [-VERGE, LONG + VERGE];
-            self.timber(on.space(along, deep, [up - 2 * COURSE, up]), Oak);
+            let y = FOOT[0] + 16 * COURSE;
+            for y in [y, DEEP - y - HALF] {
+                beam([y, y + HALF], [top, level(FOOT[0] + 16 * COURSE) + 30]);
+            }
         }
-        for i in (1..PAIRS - 1).step_by(2) {
-            let x = rafter(i) + QUARTER;
-            let lo = [x, 80, FOOT[1]];
-            self.put([lo, [x + 50, DEEP - 80, FOOT[1] + RAFTER]], Pine);
-        }
-        let y = DEEP / 2;
-        let top = FOOT[1] + RIDGE;
-        let ridge = [
-            [STACK[1][0] + 36, y - 14, top - 19],
-            [LONG + VERGE, y + 14, top + 209],
+        let board = [
+            [STACK[1][0] + 36, middle - 14, ridge - 78],
+            [LONG + VERGE, middle + 14, ridge + 213],
         ];
-        self.put(ridge, Pine);
+        self.timber(board, Pine);
     }
 
     /// A board on the cornice, a gutter of iron before it, and a pipe
@@ -116,25 +135,25 @@ impl Works {
     pub fn gutters(&mut self) {
         static PIPE: [[f32; 2]; 4] = [[0., 0.8], [0.94, 0.8], [0.95, 1.], [1., 1.]];
         for on in [FRONT, BACK] {
-            for x in cuts([2 - VERGE, LONG + VERGE - 2], 1900, 0).windows(2) {
+            for x in cuts([2 - VERGE, LONG + VERGE - 2], 1400, 0).windows(2) {
                 for (deep, up, what) in [
-                    ([-70, -45], [0, 92], Pine),
-                    ([-175, -70], [8, 16], Iron),
-                    ([-175, -167], [16, 78], Iron),
+                    ([-70, -45], [0, 132], Pine),
+                    ([-175, -70], [48, 56], Iron),
+                    ([-175, -167], [56, 118], Iron),
                 ] {
                     let up = up.map(|v| TOP + v);
                     self.put(on.space([x[0], x[1]], deep, up), what).paint = WHITE;
                 }
             }
             for i in 0..3 {
-                let long = (TOP - BASE) / 3;
+                let long = (TOP + 40 - BASE) / 3;
                 let from = BASE + 18 + long * i;
                 let pipe = on.space([60, 136], [-160, -84], [from, from + long - 10]);
                 self.put(pipe, Iron).form = Form::Round {
                     profile: &PIPE,
                     flutes: 0,
                 };
-                let holds = [from + long - 400, from + long - 280];
+                let holds = [from + long - 440, from + long - 320];
                 self.put(on.space([78, 118], [-84, 0], holds), Iron);
             }
         }
@@ -160,18 +179,22 @@ impl Works {
             };
             for i in 0..PAIRS {
                 let x = rafter(i);
-                lay(slope, [[x, -125, 0], [x + QUARTER, APEX[0], RAFTER]], Pine);
+                lay(slope, [[x, -125, 0], [x + WIDE, APEX[0], RAFTER]], Oak);
             }
             // The lowest batten is higher, or the first slates would tip over it.
-            for x in lengths(0).windows(2) {
-                lay(slope, [[x[0], -125, RAFTER], [x[1], -75, BATTEN + 8]], Pine);
-            }
-            // Under the head of each row. A short one lies higher there.
+            let mut battens = vec![([-125, -75], BATTEN + 8)];
+            // Under the head of each row. A short one lies higher there, and the
+            // last one holds the ends of the rafters.
             for i in -1..ROWS {
                 let on = head(i);
                 let top = BATTEN + (i * SHOWS + SLATE[1] - on) / (SHOWS / THIN);
-                for x in lengths(i + 1).windows(2) {
-                    let up = [EDGE + on - 50, EDGE + on];
+                let wide = if i == ROWS - 1 { 118 } else { 50 };
+                battens.push(([EDGE + on - wide, EDGE + on], top));
+            }
+            // Slabs of slate along the ridge have one of their own.
+            battens.push(([APEX[1] + 2, SLOPE + 30], 173));
+            for (i, (up, top)) in (0..).zip(battens) {
+                for x in lengths(i).windows(2) {
                     lay(slope, [[x[0], up[0], RAFTER], [x[1], up[1], top]], Pine);
                 }
             }
@@ -190,7 +213,7 @@ impl Works {
                 Pine,
             );
             let all = LONG + 2 * OVER;
-            let n = all / SLATE[0];
+            let n = SLATES;
             for i in -1..ROWS {
                 // Short ones lie below the first row.
                 let up = if i < 0 {
@@ -212,16 +235,7 @@ impl Works {
                     );
                 }
             }
-            // Slabs of slate along the ridge on a batten of their own, and a board
-            // along each gable.
-            for x in lengths(0).windows(2) {
-                lay(
-                    slope,
-                    [[x[0], APEX[1] + 2, RAFTER], [x[1], SLOPE + 30, 173]],
-                    Pine,
-                );
-            }
-            for x in cuts([-OVER, LONG + OVER], 900, 0).windows(2) {
+            for x in cuts([-OVER, LONG + OVER], APART, APART / 2).windows(2) {
                 lay(
                     slope,
                     [[x[0], SLOPE - 130, 173], [x[1], SLOPE + 112, 188]],
@@ -243,7 +257,7 @@ impl Works {
             turn: [0., along, 0., along],
         };
         let on = self.lattice(roll);
-        for x in cuts([STACK[1][0], LONG + OVER], 1200, 0).windows(2) {
+        for x in cuts([STACK[1][0] + 12, LONG + OVER], 1200, 0).windows(2) {
             let seat = self.lay([[-35, -35, x[0]], [35, 35, x[1]]], Slate);
             seat.frame = on;
             seat.form = Form::Round {
