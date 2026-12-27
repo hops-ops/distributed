@@ -74,44 +74,85 @@ pub fn stand(
     stand
 }
 
-// Average the same upward triangle faces on both sides of the room edge.
-// Every visible vertex has a sample apron in the authoritative bed. Include
-// the apron faces in the normal even though the neighboring room draws them.
-// A cut cell contributes no faces, just as in visible_terrain.
-pub fn vertex_normal(terrain: &RoomTerrain, row: usize, col: usize) -> [f32; 3] {
-    let nx = usize::from(terrain.nx);
-    let ny = usize::from(terrain.ny);
-    let mut normal = [0.0f32; 3];
-    for j in row.saturating_sub(1)..=row.min(ny - 2) {
-        for i in col.saturating_sub(1)..=col.min(nx - 2) {
-            let start = j * nx + i;
-            let [a, b, c, d] =
-                [start, start + 1, start + nx, start + nx + 1].map(|k| terrain.heights[k]);
-            if [a, b, c, d].iter().any(|&h| h < -100.0) {
-                continue;
-            }
-            let corner = (row - j) * 2 + col - i;
-            // Same top-left to bottom-right diagonal and winding as the
-            // index buffer. Divide each cross product by the common cell
-            // spacing, preserving area weights without a redundant factor.
-            if corner != 2 {
-                normal[0] += a - b;
-                normal[1] += terrain.cell;
-                normal[2] += b - d;
-            }
-            if corner != 1 {
-                normal[0] += c - d;
-                normal[1] += terrain.cell;
-                normal[2] += a - c;
-            }
-        }
+// A cut cell contributes no faces. Use the same diagonal and winding as
+// the index buffer. Divide both cross products by the common cell spacing
+// to preserve area weights without a redundant factor.
+fn faces(terrain: &RoomTerrain, start: usize, nx: usize) -> Option<[[f32; 3]; 2]> {
+    let [a, b, c, d] = [start, start + 1, start + nx, start + nx + 1].map(|k| terrain.heights[k]);
+    if [a, b, c, d].iter().any(|&h| h < -100.) {
+        return None;
     }
+    Some([[a - b, terrain.cell, b - d], [c - d, terrain.cell, a - c]])
+}
+
+fn contribute(normal: &mut [f32; 3], face: [f32; 3]) {
+    for k in 0..3 {
+        normal[k] += face[k];
+    }
+}
+
+fn unit(normal: [f32; 3]) -> [f32; 3] {
     let length = normal.iter().map(|v| v * v).sum::<f32>().sqrt();
     if length > 0.0 {
         normal.map(|v| v / length)
     } else {
         [0.0, 1.0, 0.0]
     }
+}
+
+/// Average the same upward triangle faces on both sides of the room edge.
+/// Every visible vertex has a sample apron in the authoritative bed. Include
+/// the apron faces in the normal even though the neighboring room draws them.
+pub fn vertex_normal(terrain: &RoomTerrain, row: usize, col: usize) -> [f32; 3] {
+    let nx = usize::from(terrain.nx);
+    let ny = usize::from(terrain.ny);
+    let mut normal = [0.0f32; 3];
+    for j in row.saturating_sub(1)..=row.min(ny - 2) {
+        for i in col.saturating_sub(1)..=col.min(nx - 2) {
+            let Some([upper, lower]) = faces(terrain, j * nx + i, nx) else {
+                continue;
+            };
+            let corner = (row - j) * 2 + col - i;
+            if corner != 2 {
+                contribute(&mut normal, upper);
+            }
+            if corner != 1 {
+                contribute(&mut normal, lower);
+            }
+        }
+    }
+    unit(normal)
+}
+
+/// Calculate the normals of an entire heightfield, including its apron.
+/// Visiting each cell once in row order adds the faces in exactly the
+/// order used by [`vertex_normal`] at each incident vertex.
+pub fn vertex_normals(terrain: &RoomTerrain) -> Vec<[f32; 3]> {
+    let nx = usize::from(terrain.nx);
+    let ny = usize::from(terrain.ny);
+    if nx < 2 || ny < 2 || terrain.heights.len() < nx * ny {
+        return Vec::new();
+    }
+    let mut normals = vec![[0.; 3]; nx * ny];
+    for row in 0..ny - 1 {
+        let start = row * nx;
+        let (top, bottom) = normals[start..].split_at_mut(nx);
+        for col in 0..nx - 1 {
+            let Some([upper, lower]) = faces(terrain, start + col, nx) else {
+                continue;
+            };
+            contribute(&mut top[col], upper);
+            contribute(&mut top[col], lower);
+            contribute(&mut top[col + 1], upper);
+            contribute(&mut bottom[col], lower);
+            contribute(&mut bottom[col + 1], upper);
+            contribute(&mut bottom[col + 1], lower);
+        }
+    }
+    for n in &mut normals {
+        *n = unit(*n);
+    }
+    normals
 }
 
 /// Footing rectangle relative to the owner of a room wall.
@@ -309,6 +350,31 @@ impl<'a> Clearings<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batched_normals_match_point_queries_on_the_apron_and_around_holes() {
+        let mut bed = RoomTerrain {
+            min_x: -6.,
+            min_y: -2.,
+            cell: 0.5,
+            nx: 25,
+            ny: 9,
+            heights: (0..225).map(|i| (i as f32 * 0.643).sin()).collect(),
+        };
+        for hole in [0, 94, 137, 224] {
+            bed.heights[hole] = -1000.;
+        }
+        let batch = vertex_normals(&bed);
+        assert_eq!(batch.len(), bed.heights.len());
+        for (i, normal) in batch.iter().enumerate() {
+            let expected = vertex_normal(&bed, i / 25, i % 25);
+            assert_eq!(
+                normal.map(f32::to_bits),
+                expected.map(f32::to_bits),
+                "vertex {i}"
+            );
+        }
+    }
 
     #[test]
     fn footing_feather_preserves_the_turf_outside_its_edge() {

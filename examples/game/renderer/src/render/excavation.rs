@@ -99,7 +99,7 @@ impl PitRenderer {
 }
 
 pub(super) struct Masonry {
-    pub node: Object3D,
+    pub surface: clip::Surface,
     pub footings: crate::architecture::Footings,
     pub fragments: Option<Object3D>,
 }
@@ -128,7 +128,7 @@ impl RoomChunk {
         }
         let node = gpu
             .scene_mut()
-            .get_mut(batch.node)
+            .get_mut(batch.surface.node)
             .map_err(|e| e.to_string())?;
         if let NodeKind::Mesh(mesh) = &mut node.kind {
             if let Some(indices) = batch
@@ -152,6 +152,10 @@ impl RoomChunk {
                         ),
                     );
                 }
+                // Strip bounds follow index order. Excavation can move a
+                // triangle into another strip, even at the same draw count.
+                batch.surface = clip::Surface::new(batch.surface.node, geometry);
+                node.draw_range = None;
             }
         }
         if let Some(old) = batch.fragments.take() {

@@ -36,19 +36,74 @@ impl View {
 const STRIP: usize = 160 * 3;
 
 pub(super) struct Surface {
-    node: Object3D,
+    pub node: Object3D,
     bounds: Box3,
     strips: Vec<Box3>,
     count: usize,
 }
 
 impl Surface {
+    pub fn mounted(gpu: &GpuApp, node: Object3D) -> Result<Self, String> {
+        let draw = gpu.scene().get(node).map_err(|e| e.to_string())?;
+        let NodeKind::Mesh(mesh) = &draw.kind else {
+            return Err("expected an indexed room mesh".into());
+        };
+        Ok(Self::new(node, &mesh.geometry))
+    }
+
     pub fn new(node: Object3D, geometry: &BufferGeometry) -> Self {
+        Self::padded(node, geometry, Vector3::ZERO, |y| y)
+    }
+
+    pub fn water(node: Object3D, geometry: &BufferGeometry, waves: f64) -> Self {
+        // Sheet Y encodes bed depth. Only the shader positions the surface.
+        // In addition to waves, reserve .26 m of rise, .27 m of hull
+        // displacement and .12 m of swash. Held water can reach .125 m
+        // over a bank .38 m above datum. Contacts are added per frame.
+        let padding = Vector3::new(waves * 0.58, waves + 0.8, waves * 0.58);
+        Self::padded(node, geometry, padding, |_| {
+            game_sim::mobpit::drainage::BASIN.level()
+        })
+    }
+
+    pub fn plants(node: Object3D, geometry: &BufferGeometry) -> Self {
+        let Some(Attribute::F32(wind)) = geometry.attributes.get("uv") else {
+            unreachable!("plants have signed compliance");
+        };
+        // cover.wgsl encodes floating organs as -(8 + flex). At maximum
+        // wind, |sway| <= .33 * 1.22 * flex, |shove| <= .87 * flex and
+        // |flutter| <= .33 * .16 * flex. Only floaters follow the stage.
+        let mut flex = 0_f32;
+        let mut lift = 0.;
+        for &[_, value] in wind.array().as_chunks::<2>().0 {
+            if value <= -8. {
+                flex = flex.max(-value - 8.);
+                lift = f64::from(distributed_game_world::ecology::MAX_RISE);
+            } else {
+                flex = flex.max(value.abs());
+            }
+        }
+        let f = f64::from(flex);
+        Self::padded(
+            node,
+            geometry,
+            Vector3::new(1.3 * f, 0.57 * f + lift, 1.1 * f),
+            |y| y,
+        )
+    }
+
+    fn padded(
+        node: Object3D,
+        geometry: &BufferGeometry,
+        padding: Vector3,
+        height: impl Fn(f32) -> f32,
+    ) -> Self {
         let Some(Attribute::F32(points)) = geometry.attributes.get("position") else {
             unreachable!("room surfaces have packed positions");
         };
         let points = points.array().as_chunks::<3>().0;
         let indices = geometry.index.as_deref().expect("indexed room surface");
+        let margin = padding + Vector3::splat(0.01);
         let mut bounds = Box3::default();
         let strips = indices
             .chunks(STRIP)
@@ -57,10 +112,10 @@ impl Surface {
                 // in the GPU's single precision model and projection matrices.
                 let mut b = Box3::from_points(indices.iter().map(|&i| {
                     let [x, y, z] = points[i as usize];
-                    Vector3::new(x.into(), y.into(), -f64::from(z))
+                    Vector3::new(x.into(), height(y).into(), -f64::from(z))
                 }));
-                b.min -= Vector3::splat(0.01);
-                b.max += Vector3::splat(0.01);
+                b.min -= margin;
+                b.max += margin;
                 bounds.expand_by_point(b.min);
                 bounds.expand_by_point(b.max);
                 b
@@ -75,10 +130,21 @@ impl Surface {
     }
 
     pub fn trim(&self, gpu: &mut GpuApp, frustum: &Frustum, root: Vector3) -> Result<(), String> {
+        self.trim_moving(gpu, frustum, root, Vector3::ZERO)
+    }
+
+    pub fn trim_moving(
+        &self,
+        gpu: &mut GpuApp,
+        frustum: &Frustum,
+        root: Vector3,
+        motion: Vector3,
+    ) -> Result<(), String> {
+        let (min, max) = (root - motion, root + motion);
         let visible = |b: &Box3| {
             frustum.intersects_box(Box3 {
-                min: b.min + root,
-                max: b.max + root,
+                min: b.min + min,
+                max: b.max + max,
             })
         };
         let mut range = DrawRange {

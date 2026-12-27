@@ -950,7 +950,7 @@ impl Environment {
                 flames,
             },
             excavation::Masonry {
-                node: handle,
+                surface: clip::Surface::mounted(gpu, handle)?,
                 footings,
                 fragments: None,
             },

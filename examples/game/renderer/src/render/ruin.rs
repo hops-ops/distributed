@@ -199,7 +199,9 @@ impl Batch {
         material: &Arc<Material>,
         loose: &BTreeMap<u32, Stone>,
     ) -> Result<(), String> {
-        drop_node(gpu, &mut self.node)?;
+        if let Some(old) = self.node.take() {
+            gpu.dispose(old).map_err(|e| e.to_string())?;
+        }
         let mut skin = Skin::default();
         let mut joint = Vec::new();
         for (i, id) in self.stones.iter().enumerate() {
@@ -234,7 +236,7 @@ impl Batch {
 /// Some of what stands.
 struct Part {
     place: stones::Place,
-    node: Option<Object3D>,
+    surface: Option<clip::Surface>,
     stale: bool,
 }
 
@@ -305,13 +307,6 @@ fn put(
     Ok(Some(node))
 }
 
-fn drop_node(gpu: &mut GpuApp, node: &mut Option<Object3D>) -> Result<(), String> {
-    match node.take() {
-        Some(node) => gpu.scene_mut().dispose(node).map_err(|e| e.to_string()),
-        None => Ok(()),
-    }
-}
-
 impl Ruin {
     pub fn has_seat(&self, seat: usize) -> bool {
         self.standing
@@ -322,7 +317,7 @@ impl Ruin {
     pub fn new(plan: Plan) -> Self {
         let part = |place| Part {
             place,
-            node: None,
+            surface: None,
             stale: true,
         };
         let standing = wire::unpack_damage(&plan, &[]);
@@ -346,6 +341,12 @@ impl Ruin {
             batches: Vec::new(),
             told: false,
         }
+    }
+
+    // Moving stones have joints and can leave the bounds of their original
+    // wall. Only standing sections have stable room-space strip bounds.
+    pub fn surfaces(&self) -> impl Iterator<Item = &clip::Surface> {
+        self.parts.iter().filter_map(|p| p.surface.as_ref())
     }
 
     /// Draw some of what stands anew where it changed, or where the `eye`, in the
@@ -376,7 +377,9 @@ impl Ruin {
             }
         }
         for part in self.parts.iter_mut().filter(|p| p.stale).take(2) {
-            drop_node(gpu, &mut part.node)?;
+            if let Some(old) = part.surface.take() {
+                gpu.dispose(old.node).map_err(|e| e.to_string())?;
+            }
             let skin = Skin::part(
                 &self.plan,
                 &self.beside,
@@ -384,7 +387,9 @@ impl Ruin {
                 part.place,
                 self.far,
             );
-            part.node = put(gpu, parent, material, skin, &[])?;
+            part.surface = put(gpu, parent, material, skin, &[])?
+                .map(|node| clip::Surface::mounted(gpu, node))
+                .transpose()?;
             part.stale = false;
         }
         Ok(())

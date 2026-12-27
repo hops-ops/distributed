@@ -1401,7 +1401,7 @@ struct RoomChunk {
     // The latest prepared detail can be one frame ahead of the GPU.
     foliage: Option<(Detail, Season)>,
     pending_cover: Option<foreground::Prepared>,
-    cover: Option<Object3D>,
+    cover: Option<clip::Surface>,
     root: Object3D,
     terrain: RoomTerrain,
     lods: Vec<props::Prop>,
@@ -1515,7 +1515,7 @@ impl RoomChunk {
             debug_assert!(self.tree_cover.is_none() && self.hearths.flames.is_none());
             // Loose soil is separate from the block and its detail level.
             masonry.fragments = old.fragments;
-            gpu.dispose(old.node).map_err(|e| e.to_string())?;
+            gpu.dispose(old.surface.node).map_err(|e| e.to_string())?;
         }
         self.structure = Some(masonry);
         self.tree_cover = tree_cover;
@@ -1716,7 +1716,7 @@ impl RoomChunk {
             Detail::Far
         } else {
             if let Some(old) = self.cover.take() {
-                gpu.dispose(old).map_err(|e| e.to_string())?;
+                gpu.dispose(old.node).map_err(|e| e.to_string())?;
             }
             if self.foliage.take().is_some() {
                 self.beds.clear(gpu)?;
@@ -1953,7 +1953,7 @@ impl RoomChunk {
             }
         }
         if let Some(old) = self.cover.take() {
-            gpu.dispose(old).map_err(|e| e.to_string())?;
+            gpu.dispose(old.node).map_err(|e| e.to_string())?;
         }
         self.foreground.clear(gpu)?;
         let Some(prepared) = self.pending_cover.take() else {
@@ -4088,7 +4088,15 @@ impl Inner {
                 .get(room.root)
                 .map_err(|e| e.to_string())?
                 .position;
-            for surface in &room.static_surfaces {
+            for surface in room
+                .static_surfaces
+                .iter()
+                .chain(room.structure.iter().map(|m| &m.surface))
+                .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
+                .chain(&room.cover)
+                .chain(&room.foreground.crowns)
+                .chain(room.beds.surfaces())
+            {
                 surface.trim(&mut self.gpu, &camera.frustum, root)?;
             }
             if let Some(wall) = &mut room.ruin {
@@ -4275,7 +4283,8 @@ impl Inner {
                     }
                 }
             }
-            env.water.sync_contacts(&self.gpu, &env.surf.hulls)?;
+            env.water
+                .sync_contacts(&mut self.gpu, &env.surf.hulls, &camera.frustum)?;
             let dry = HashMap::new();
             env.rain.advance(
                 &mut self.gpu,
@@ -5852,6 +5861,20 @@ fn attribute_mesh(
     uvs: Vec<f32>,
     indices: Vec<u32>,
 ) -> Result<BufferGeometry, String> {
+    use distributed_game_three::three_rs_wasm::math::{Box3, Sphere};
+    // These meshes have plain, unmorphed XYZ positions. Compute the same
+    // sphere directly from the packed slice. The generic attribute path
+    // materializes two temporary vectors of double-precision positions.
+    let points = positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[x, y, z]| Vector3::new(f64::from(x), f64::from(y), f64::from(z)));
+    let center = Box3::from_points(points.clone()).center();
+    let radius = points
+        .map(|p| p.distance_squared(center))
+        .fold(0., f64::max)
+        .sqrt();
     let mut geometry = BufferGeometry::default();
     geometry.set_attribute(
         "position",
@@ -5862,9 +5885,7 @@ fn attribute_mesh(
         Attribute::F32(BufferAttribute::new(uvs, 2, false).map_err(|err| err.to_string())?),
     );
     geometry.set_index(Some(indices));
-    geometry
-        .compute_bounding_sphere()
-        .map_err(|err| err.to_string())?;
+    geometry.bounding_sphere = Some(Sphere { center, radius });
     Ok(geometry)
 }
 
