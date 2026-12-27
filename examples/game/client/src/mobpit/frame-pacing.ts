@@ -3,9 +3,18 @@
  * on a hardware adapter. A completion covers the entire frame, shadows,
  * postprocessing and blit. */
 type Device = {
-	adapterInfo?: { isFallbackAdapter?: boolean };
+	adapterInfo?: { isFallbackAdapter?: boolean; vendor?: string; architecture?: string; description?: string };
 	queue: { onSubmittedWorkDone(): Promise<void> };
 };
+
+// Some browsers identify the software device by name only. Both the world
+// and the separate fitting room must agree on how much work to submit.
+const SOFTWARE = /swiftshader|llvmpipe|software/i;
+export function softwareAdapter(device?: Device): boolean {
+	const info = device?.adapterInfo;
+	return !!info && (!!info.isFallbackAdapter || SOFTWARE.test(info.architecture ?? '') ||
+		SOFTWARE.test(info.vendor ?? '') || SOFTWARE.test(info.description ?? ''));
+}
 
 // Initial ceiling matches the WebGPU mount. Only sustained pressure
 // lowers it. A smaller canvas always renders at native pixel density.
@@ -34,14 +43,14 @@ export class FramePacing {
 			this.slow = this.fast = this.samples = this.blocked = 0;
 			this.latency = this.longest = this.frames = this.skipped = 0;
 		}
-		if (!device || this.outstanding < (device.adapterInfo?.isFallbackAdapter ? 1 : 2)) return true;
+		if (!device || this.outstanding < (softwareAdapter(device) ? 1 : 2)) return true;
 		this.blocked++;
 		this.skipped++;
 		return false;
 	}
 
 	get softwareBusy(): boolean {
-		return this.outstanding > 0 && !!this.device?.adapterInfo?.isFallbackAdapter;
+		return this.outstanding > 0 && softwareAdapter(this.device);
 	}
 
 	get pixels(): number { return PIXELS[this.level]; }

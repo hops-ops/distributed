@@ -12,7 +12,7 @@
  * `tsc` and the default Vite build do not require it, and so Vite dev does
  * not try to transform a file under `public/`.
  */
-import { DrivePacing, FramePacing, RideTimings } from './frame-pacing.ts';
+import { DrivePacing, FramePacing, RideTimings, softwareAdapter } from './frame-pacing.ts';
 import { InputPacer, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
 import { flightControls } from './flight/controls.ts';
@@ -1079,7 +1079,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		// The fitting room has its own canvas and GPU queue. A cold terrain
 		// frame on a software adapter can block the first preview for a minute.
 		character.draw(now);
-		const software = activeDevice?.adapterInfo?.isFallbackAdapter;
+		const software = softwareAdapter(activeDevice);
 		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
 		// Give a missing profile five seconds after joining before drawing
 		// anyway. Keep sending edits and accepting orders during a long frame.
@@ -1591,14 +1591,16 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		hud.row('Renderer', view.info());
 	};
 	// Chromium may withhold animation callbacks while presenting a slow
-	// software frame. Keep polling input until that submission completes.
+	// software frame on either canvas. A save still needs input frames
+	// even while the first portrait is waiting for the GPU.
 	let inputTimer = 0;
 	signal.addEventListener('abort', () => clearTimeout(inputTimer), { once: true });
 	const frame = (now: number): void => {
 		rendererAction(() => drawFrame(now));
 		if (stopped) return;
-		if (!remounting && !document.hidden && pacing.softwareBusy) {
-			inputTimer = window.setTimeout(() => frame(performance.now()), 1000 / 30);
+		const studio = character.open() && softwareAdapter(activeDevice);
+		if (!remounting && !document.hidden && (pacing.softwareBusy || studio)) {
+			inputTimer = window.setTimeout(() => frame(performance.now()), commandFrames.intervalMs);
 		} else {
 			animationFrame = requestAnimationFrame(frame);
 		}

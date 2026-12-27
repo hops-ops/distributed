@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DrivePacing, FramePacing, RideTimings } from '../src/mobpit/frame-pacing.ts';
+import { DrivePacing, FramePacing, RideTimings, softwareAdapter } from '../src/mobpit/frame-pacing.ts';
 
 function adapter(software = false) {
 	const jobs = [];
@@ -10,6 +10,23 @@ function adapter(software = false) {
 	};
 	return { device, jobs };
 }
+
+test('the world and portrait recognize software devices reported by name only', () => {
+	for (const adapterInfo of [
+		{ architecture: 'swiftshader' }, { description: 'Vulkan (SwiftShader Device)' },
+		{ vendor: 'Mesa', architecture: 'llvmpipe' }, { description: 'Software Adapter' }
+	]) {
+		const { device } = adapter();
+		device.adapterInfo = adapterInfo;
+		assert.ok(softwareAdapter(device));
+		const pacing = new FramePacing();
+		assert.ok(pacing.canRender(device));
+		pacing.submitted();
+		assert.equal(pacing.canRender(device), false);
+		assert.ok(pacing.softwareBusy);
+	}
+	assert.equal(softwareAdapter(), false);
+});
 
 test('hardware can overlap two frames, software one, and old completions cannot release a replacement', async () => {
 	const pacing = new FramePacing();

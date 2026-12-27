@@ -1,5 +1,6 @@
 import { playerFields, type WardrobeEvent } from '#mobpit';
 import type { MobPitClient } from './client.ts';
+import { softwareAdapter } from './frame-pacing.ts';
 import {
 	choose, cutHair, features, figures, finds, fittingFrames, haircut, itemIndex, itemName, measure, presets, read,
 	requiredRank, sculpt, styles, unowned,
@@ -356,7 +357,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			else {
 				fitting = room;
 				const device = canvas.getContext('webgpu')?.getConfiguration?.()?.device;
-				previewQueue = device?.adapterInfo?.isFallbackAdapter ? device.queue : undefined;
+				previewQueue = device && softwareAdapter(device) ? device.queue : undefined;
 			}
 		} catch (error) {
 			loading.textContent = 'Preview unavailable. Reopen to retry.';
