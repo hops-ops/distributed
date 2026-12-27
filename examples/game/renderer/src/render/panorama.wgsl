@@ -30,31 +30,41 @@ fn murk()->f32 {return climate.air.y*climate.air.y*4.+climate.field.z*.5+climate
 fn blue_hour(sun:f32)->vec3<f32> {
     return vec3(.011,.030,.085)*smoothstep(-.30,-.10,sun)*(1.-smoothstep(-.07,.06,sun));
 }
+// The dust low over the place where the sun went down glows for a while.
+fn ember(ray:vec3<f32>)->vec3<f32> {
+    let sun=climate.sun.xyz;
+    let k=.5+.5*dot(ray.xz,sun.xz)/max(length(ray.xz)*length(sun.xz),1.e-5);
+    let late=smoothstep(-.24,-.04,sun.y)*(1.-smoothstep(-.04,.10,sun.y));
+    return late*k*k*k*k*vec3(1.75,.82,.12)*exp(-ray.y*6.);
+}
 // The clear sky, paler where one looks through more dust, or what a grey day
 // makes of it.
 fn air(ray:vec3<f32>)->vec3<f32> {
     let y=max(ray.y,0.);
     let c=daylight(ray); let c2=c*c;
-    let clear=c2/(1.02-c2)*climate.gain.rgb+vec3(.0020,.0040,.0115)+blue_hour(climate.sun.y);
+    let clear=c2/(1.02-c2)*climate.gain.rgb
+        +vec3(.0020,.0040,.0115)+vec3(.0040,.0100,.0290)*climate.optics.w+blue_hour(climate.sun.y);
     let dust=mix(.85,.52,climate.sun.w)*exp(-y*mix(4.4,6.,climate.sun.w))+.15*exp(-y*40.);
-    return mix(clear,horizon(ray),1.-(1.-dust)*(1.-climate.glow.w));
+    return mix(clear,horizon(ray),1.-(1.-dust)*(1.-climate.glow.w))+ember(vec3(ray.x,y,ray.z))*(1.-climate.glow.w);
 }
 
 fn cloud_texel(i:vec2<i32>,base:u32)->vec4<f32> {
     let address=clamp(i.y,0,CLOUD_SIZE.y-1)*CLOUD_SIZE.x+(i.x+CLOUD_SIZE.x)%CLOUD_SIZE.x;
-    return unpack4x8unorm(sky_pages[base+u32(address)]);
+    let texel=unpack4x8unorm(sky_pages[base+u32(address)]);
+    return vec4(texel.rgb*texel.a,texel.a);
 }
 fn cloud_page(i:vec2<i32>,f:vec2<f32>,base:u32)->vec4<f32> {
     return mix(mix(cloud_texel(i,base),cloud_texel(i+vec2(1,0),base),f.x),
         mix(cloud_texel(i+vec2(0,1),base),cloud_texel(i+vec2(1,1),base),f.x),f.y);
 }
 // How much of the sun and of the sky reaches the cloud, how thin it is, and
-// how much it hides. The colours are weighted by the last.
+// how much it hides.
 fn cloud_sample(ray:vec3<f32>)->vec4<f32> {
-    let p=vec2((atan2(ray.x,-ray.z)*.159154943+.5),sqrt(max(.0,ray.y)))*vec2<f32>(CLOUD_SIZE)-.5;
+    let p=vec2((atan2(ray.x,-ray.z)*.159154943+.5),sqrt(asin(clamp(ray.y,0.,1.))*.636619772))*vec2<f32>(CLOUD_SIZE)-.5;
     let i=vec2<i32>(floor(p));
     let f=fract(p);
-    return mix(cloud_page(i,f,u32(climate.dome.x)),cloud_page(i,f,u32(climate.dome.y)),climate.dome.z);
+    let field=mix(cloud_page(i,f,u32(climate.dome.x)),cloud_page(i,f,u32(climate.dome.y)),climate.dome.z);
+    return vec4(field.rgb/max(field.a,.001),field.a);
 }
 fn cloudy(ray:vec3<f32>,behind:vec3<f32>)->vec3<f32> {
     if ray.y<=.001 {return behind;}
@@ -68,7 +78,7 @@ fn cloudy(ray:vec3<f32>,behind:vec3<f32>)->vec3<f32> {
     let edge=field.b*(.9*pow(mu,9.)+2.4*pow(mu,90.));
     var light=beam*(2.5*field.r*(1.+.35*pow(mu,5.))+edge);
     light+=climate.gain.w*mix(vec3(.55,.80,1.55),mix(vec3(.92,.98,1.08),vec3(.80,.96,1.16),storm),climate.sun.w)
-        *mix(.42+.62*field.g,.16+field.g,max(storm,climate.field.z))*(1.-.35*storm);
+        *mix(.42+.62*field.g,.16+field.g,smoothstep(.6,.9,climate.air.x))*(1.-.35*storm);
     light+=vec3(.030,.042,.066)*climate.optics.w*(.3+field.r+field.g+4.*pow(max(0.,dot(ray,climate.moon.xyz)),21.)*field.b);
     let lamp=max(0.,dot(ray,climate.strike.xyz));
     light+=vec3(.64,.79,1.)*climate.optics.x*(.21+1.83*pow(lamp,16.));

@@ -185,7 +185,7 @@ fn density(p:vec3<f32>,h:f32,fine:bool)->f32 {
     if fine {
         // Rain clouds sag.
         let sag=drifting(p,2u);
-        low+=smoothstep(.75,.98,sky.conditions.x)*(.95*sag.y+.4*sag.x);
+        low+=smoothstep(.6,.95,sky.conditions.x)*(.95*sag.y+.4*sag.x);
         let curl=drifting(p,3u);
         let fray=drifting(p+40.*vec3(curl,curl.x),4u);
         mass+=.36*curl.x+.20*fray.x;
@@ -363,15 +363,17 @@ fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
         trans-=ice;
     }
     let opacity=1.-trans;
-    return vec4(vec3(brightness,height,rim)/max(.00001,opacity),opacity);
+    // The rays stop just short of black, and the sun would still shine through.
+    return vec4(vec3(brightness,height,rim)/max(.00001,opacity),min(1.,opacity/.98));
 }
 @compute @workgroup_size(8,8,1)
 fn main(@builtin(global_invocation_id) id:vec3<u32>){
     let x=id.x+u32(sky.output.x);
     let uv=(vec2<f32>(f32(x),f32(id.y))+.5)/sky.output.zw;
     let angle=(uv.x-.5)*6.283185307;
-    let y=uv.y*uv.y;
-    let l=sqrt(max(.0,1.-y*y));
+    let up=1.570796327*uv.y*uv.y;
+    let y=sin(up);
+    let l=cos(up);
     let ray=vec3(sin(angle)*l,y,-cos(angle)*l);
     let offset=fract(52.9829189*fract(dot(vec2<f32>(f32(x),f32(id.y)),vec2(.06711056,.00583715))));
     var bits=x*1664525u+id.y*1013904223u+0x9e3779b9u;

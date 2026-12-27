@@ -109,8 +109,9 @@ fn blue_hour(sun: f64) -> f64 {
     smooth(-0.30, -0.10, sun) * (1. - smooth(-0.07, 0.06, sun))
 }
 
-/// Starlight and glow of the air, just over the horizon.
+/// Starlight and the glow of the air just over the horizon, and what the moon adds.
 const NIGHT: Vector3 = Vector3::new(0.0040, 0.0075, 0.018);
+const MOONLIT: Vector3 = Vector3::new(0.0050, 0.0110, 0.028);
 
 fn smooth(from: f64, to: f64, x: f64) -> f64 {
     let t = ((x - from) / (to - from)).clamp(0., 1.);
@@ -232,14 +233,15 @@ impl SkyCycle {
         let dusk = 1. - smooth(-0.13, 0., up);
         let gain = Vector3::new(1.15, 1.46, 1.62)
             .lerp(Vector3::new(1.3, 1.6, 2.3), low)
-            .lerp(Vector3::new(3.1, 4.8, 4.2), dusk)
+            .lerp(Vector3::new(2.5, 5.2, 4.7), dusk)
             * (3. - 2. * smooth(-0.12, -0.04, up))
             * smooth(-0.31, -0.12, up);
         // The blue hour (panorama.wgsl) and the glow of the night.
-        let blue = Vector3::new(0.008, 0.018, 0.05) * blue_hour(up);
+        let night =
+            NIGHT + s.moonlight * MOONLIT + Vector3::new(0.008, 0.018, 0.05) * blue_hour(up);
         // More dust than the table has makes it pale.
         let edge = |from_sun| {
-            let light = daylight(0.03, up, from_sun) * gain + blue + NIGHT;
+            let light = daylight(0.03, up, from_sun) * gain + night;
             shown(light.lerp(Vector3::splat(light.dot(LUMA)), 0.3 * s.daylight))
         };
         let [toward, away] = [edge(0.9), edge(-0.6)];

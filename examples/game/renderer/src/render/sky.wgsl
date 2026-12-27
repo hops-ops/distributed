@@ -32,7 +32,7 @@ fn stars(ray:vec3<f32>,moon:f32)->vec3<f32>{
     let band=dot(ray,vec3(.48,.45,.76))+.17*dust;
     light+=vec3(.11,.15,.27)*dust*exp(-band*band*15.);
     let crater=sky_noise(p*310.)*.12;
-    light+=vec3(.72,.85,1.)*((1.-crater)*smoothstep(.99958,.99966,moon)+.36*pow(moon,360.)+.15*pow(moon,48.));
+    light+=vec3(.72,.85,1.)*((1.-crater)*smoothstep(.99985,.99989,moon)+.36*pow(moon,700.)+.15*pow(moon,48.));
     return light*smoothstep(.01,.15,ray.y);
 }
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
@@ -57,7 +57,14 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let bands=(arc+vec3(.012,0.,-.012))*vec3(85.,92.,84.);
     light+=climate.optics.y*day*exp(-bands*bands)*.28;
     light=ranges(r,light);
+    if r.y<.010 {
+        // The plain from the last room to the woods, with paler and darker meadows.
+        let away=r.xz/max(-r.y,.003);
+        let meadow=billow(away*.10)-.45+.5*(billow(away*.031+7.)-.45);
+        let plain=linear(far_land(r))*(1.+.9*meadow*smoothstep(-.004,-.010,r.y));
+        light=mix(plain,light,smoothstep(0.,.010,r.y));
+    }
     // Not even the finest steps of the screen may show in it.
     let grain=(sky_rand(s.clip.xy)+sky_rand(s.clip.yx+17.)-1.)/255.;
-    return vec4(shown(max(mix(linear(far_land(r)),light,smoothstep(-.002,.010,r.y)),vec3(0.)))+grain,1.);
+    return vec4(shown(max(light,vec3(0.)))+grain,1.);
 }

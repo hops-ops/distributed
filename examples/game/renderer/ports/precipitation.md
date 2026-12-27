@@ -18,9 +18,11 @@ The MIT-licensed [AllWeatherJS 0.3.0 at 8e715ffa6f6e8761f96f9fff88a0ad16f54db00a
 
 `src/render/rain.rs` samples the streamed terrain, ramps and platforms, including wet surfaces at the current catchment water level. Impact contacts use the actual surveyed ground or water surface. Architecture triangles populate a quarter-metre roof grid, and nearby exposed roof slopes and botanical leaf triangles receive capillary runoff. The precipitation and runoff solvers retain absolute world positions through floating-origin changes. A single instanced GPU batch renders up to 7,200 active rain streaks, snowflakes, impact rings and attached or falling droplets. Roof coverage and the nearest runoff contacts supply shelter, drip and gutter sound controls. The room cache retires unloaded tiles and limits active runoff to six nearby rooms.
 
-The WebGPU cloud pass marches a reduced periodic noise atlas and weather
-coverage in `cumulus.wgsl` and updates a bounded three-page panorama shared by
-the sky and water. The moving front builds a rolled shelf, feeder towers,
+The WebGPU cloud pass marches a reduced periodic noise atlas in
+`cumulus.wgsl` and updates a bounded three-page panorama. `panorama.rs` keeps
+it in one buffer with the light of the clear air and the mountains that
+`mountains.wgsl` surveys once for each world, and the sky, water, lightning
+and the fallen star all read that buffer. The moving front builds a rolled shelf, feeder towers,
 anvil, rotating deck and broken shower curtains in signed world coordinates.
 The cloudscape chooser adds towering anvils, lenticular banks, cloud streets
 and rotating storm bands. Local rain and snow slots enter and leave the pools

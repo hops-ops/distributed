@@ -66,8 +66,10 @@ fn ranges(ray:vec3<f32>,behind:vec3<f32>)->vec3<f32> {
     let h=max(high,.004);
     let path=r*(thick*1.9*(1.-exp(-h/1.9))+(.08+murk())*.08*(1.-exp(-h/.08)))/h;
     let through=exp(-path);
-    // After sunset the air down here lies in the shadow of the earth.
-    let shade=mix(.35,1.,smoothstep(-.06,.22,sun.y));
-    let veil=horizon(ray)*mix(vec3(.74,.86,1.)*shade,vec3(1.),1.-through);
+    // After sunset the air down here lies in the shadow of the earth, and only
+    // the blue above still lights it.
+    let day=smoothstep(-.06,.22,sun.y);
+    let haze=linear(climate.haze.rgb+sunward(ray)*day);
+    let veil=haze*mix(vec3(.74,.86,1.)*mix(.35,1.,day),vec3(1.),1.-through);
     return mix(behind,lit*through+veil*(1.-through),solid);
 }
