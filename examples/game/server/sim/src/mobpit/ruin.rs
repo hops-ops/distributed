@@ -400,12 +400,12 @@ impl PiecesReport {
         (self.seed, self.x, self.y) == (ctx.seed, ctx.x, ctx.y)
     }
 
-    pub(super) fn solids(&self, plan: &Plan) -> Vec<(Collider, f32)> {
-        solids(
-            plan,
-            &wire::unpack_damage(plan, &self.damage),
-            &wire::unpack_loose(plan, &self.loose),
-        )
+    pub(super) fn standing(&self, plan: &Plan) -> Vec<(Collider, f32)> {
+        solids(plan, &wire::unpack_damage(plan, &self.damage), &[])
+    }
+
+    pub(super) fn lying(&self, plan: &Plan) -> Vec<(Collider, f32)> {
+        solids(plan, &[], &wire::unpack_loose(plan, &self.loose))
     }
 }
 

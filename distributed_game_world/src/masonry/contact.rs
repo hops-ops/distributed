@@ -73,7 +73,12 @@ pub(super) fn between(plan: &Plan, of: [&Piece; 2], places: [u16; 2]) -> Option<
         };
         let gap = seats.iter().any(|s| s.is_rough());
         let behind = if gap { [BEHIND, GAP] } else { [BEHIND; 2] };
-        feel(plan, from, behind, there).and_then(|faces| joint(plan, from, &faces))
+        let [lo, hi] = seat.ends().map(|p| p.map(|v| 1e-3 * f32::from(v)));
+        let close = |p: V3, far: f32| {
+            let p = its.find(own.place(p));
+            (0..3).all(|k| p[k] > lo[k] - far && p[k] < hi[k] + far)
+        };
+        feel(plan, from, behind, there, close).and_then(|faces| joint(plan, from, &faces))
     }?;
     // Whether two timbers lie side by side.
     let [a, b] = seats.map(|s| plan.along(s, s.long()));
@@ -207,13 +212,23 @@ fn flush([a, b]: [&Piece; 2], [s, t]: [&Seat; 2]) -> Option<Faces> {
 }
 
 /// The faces of a piece behind which something is `there`, on the axis across
-/// which most of them are.
-fn feel(plan: &Plan, piece: &Piece, behind: [f32; 2], there: impl Fn(V3) -> bool) -> Option<Faces> {
+/// which most of them are. `close` tells whether that may be within some metres
+/// of a point.
+fn feel(
+    plan: &Plan,
+    piece: &Piece,
+    behind: [f32; 2],
+    there: impl Fn(V3) -> bool,
+    close: impl Fn(V3, f32) -> bool,
+) -> Option<Faces> {
     let seat = piece.seat(plan);
     let cell = seat.cell();
+    // From the middle of a voxel to what is behind its corners, with something to
+    // spare for a bent one.
+    let reach = GAP + 0.75 * dot(cell, cell).sqrt();
     // Their area, which way that looks, and the faces.
     let mut found: [(f32, V3, Vec<Patch>); 3] = Default::default();
-    for i in piece.cells.iter() {
+    for i in piece.cells.iter().filter(|&i| close(seat.middle(i), reach)) {
         let v = seat.voxel(i);
         for axis in 0..3 {
             let across = [(axis + 1) % 3, (axis + 2) % 3];
@@ -232,6 +247,9 @@ fn feel(plan: &Plan, piece: &Piece, behind: [f32; 2], there: impl Fn(V3) -> bool
                         on[k] += (place[i] as f32 + 0.5) / parts[i];
                     }
                     let p = seat.point(on);
+                    if !close(p, GAP) {
+                        continue;
+                    }
                     // Straight out of it, whichever way that is once it is bent.
                     on[axis] += 0.02 * (2. * f32::from(side) - 1.);
                     let out = if seat.form.is_box() {

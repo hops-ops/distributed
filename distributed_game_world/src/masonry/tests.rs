@@ -613,3 +613,67 @@ fn a_column_without_a_drum_comes_down_drum_by_drum() {
     println!("{:.0}% stand", 100. * left);
     assert!(left > 0.7, "{left}");
 }
+
+/// A blow that takes nothing off leaves every joint with the load that it had,
+/// whichever of its two pieces was struck.
+#[test]
+fn what_is_left_of_a_piece_carries_on() {
+    let plan = Building::Cottage.plan(3, Frame::level([0.; 3]));
+    let mut all = plan.built();
+    let mut load = Load::default();
+    assert!((0..50).any(|_| load.part(&plan, &mut all) == Some(0)));
+    // What each piece feels from each other one (N, Nm).
+    let felt = |all: &Cluster| -> std::collections::BTreeMap<[u16; 2], [i64; 6]> {
+        let seat = |p: u16| all.pieces.get(usize::from(p)).map_or(GROUND, |p| p.seat);
+        let one = |j: &Joint| {
+            let [a, b] = j.of.map(seat);
+            [([a, b], 1.), ([b, a], -1.)].map(|(of, s)| (of, j.force.map(|v| (s * v * 1e3) as i64)))
+        };
+        all.joints.iter().flat_map(one).collect()
+    };
+    let was = felt(&all);
+    assert!(was.values().flatten().any(|v| v.abs() > 1_000_000));
+    for seat in 0..plan.seats.len() as u16 {
+        if let Some(place) = all.pieces.iter().position(|p| p.seat == seat) {
+            let piece = all.pieces[place];
+            all.leave(&plan, place, vec![piece]);
+            // Not only in the end: struck from both sides, a wrong sign is gone.
+            assert!(felt(&all) == was, "{seat}");
+        }
+    }
+}
+
+#[test]
+fn a_building_learns_what_it_carries_and_keeps_that() {
+    let plan = Building::Shop.plan(5, Frame::level([0.; 3]));
+    let mut all = plan.built();
+    let joints = all.joints.len();
+    let mut load = Load::default();
+    assert!((0..200).any(|_| load.settle(&plan, &mut all)), "a balance");
+    assert_eq!(all.joints.len(), joints);
+    // Who asks again has the answer at once.
+    assert!(Load::default().settle(&plan, &mut all));
+    // So has who strikes a stone out: only what is near has to give.
+    let at = all.pieces[all.joints[joints / 2].of[0] as usize].center(&plan);
+    all.shake(at);
+    let calls = (1..100).find(|_| Load::default().part(&plan, &mut all) == Some(0));
+    assert_eq!(calls, Some(1));
+}
+
+/// The middle of a whole piece is where the middles of its voxels are on average.
+#[test]
+fn a_whole_piece_has_the_middle_of_its_voxels() {
+    for what in Building::ALL {
+        let plan = what.plan(5, Frame::level([0.; 3]));
+        for seat in &plan.seats {
+            let mut sum = [0_f64; 3];
+            for i in 0..seat.volume() {
+                let at = seat.middle(i);
+                sum = std::array::from_fn(|k| sum[k] + f64::from(at[k]));
+            }
+            let mean = sum.map(|v| (v / seat.volume() as f64) as f32);
+            let off = (0..3).map(|k| (mean[k] - seat.center()[k]).abs());
+            assert!(off.fold(0., f32::max) < 1e-3, "{what:?}: {seat:?} {mean:?}");
+        }
+    }
+}

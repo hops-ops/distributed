@@ -148,7 +148,7 @@ impl Cluster {
 
     /// Put what is left of a piece in its place. The joints around it are as weak
     /// as they were.
-    fn leave(&mut self, plan: &Plan, place: usize, parts: Vec<Piece>) {
+    pub(super) fn leave(&mut self, plan: &Plan, place: usize, parts: Vec<Piece>) {
         // Take it out, with its joints.
         self.pieces.swap_remove(place);
         let (place, last) = (place as u16, self.pieces.len() as u16);
@@ -166,7 +166,10 @@ impl Cluster {
             let other = if a == place { b } else { a };
             let other = if other == last { place } else { other };
             let left = joint.left / (joint.area * joint.bond.toughness);
-            worn.push((other, left, joint.force));
+            // The new part comes first in its joints, and this force is the first
+            // one's.
+            let sign = if a == place { 1. } else { -1. };
+            worn.push((other, left, joint.force.map(|v| sign * v)));
             false
         });
         for part in parts {

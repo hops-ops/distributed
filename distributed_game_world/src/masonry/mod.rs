@@ -215,9 +215,8 @@ impl Piece {
     /// Its centre of mass, as it was built.
     pub fn center(&self, plan: &Plan) -> V3 {
         let seat = self.seat(plan);
-        if seat.form.is_box() && self.cells.count() == seat.volume() {
-            let middle = seat.grid.map(|n| 0.5 * f32::from(n));
-            return plan.frame(self).place(seat.point(middle));
+        if self.cells.count() == seat.volume() {
+            return plan.frame(self).place(seat.center());
         }
         let mut sum = [0.; 3];
         for i in self.cells.iter() {
@@ -232,8 +231,12 @@ impl Piece {
     /// The box around its voxels, on its lattice (m).
     pub fn bounds(&self, plan: &Plan) -> [V3; 2] {
         let seat = self.seat(plan);
-        let all = self.within(seat, [[0; 3], seat.grid]);
-        all.map_or([[0.; 3]; 2], |(ends, _)| around(seat, ends))
+        let all = [[0; 3], seat.grid];
+        if self.cells.count() == seat.volume() {
+            return around(seat, all);
+        }
+        let some = self.within(seat, all);
+        some.map_or([[0.; 3]; 2], |(ends, _)| around(seat, ends))
     }
 
     /// How far its voxels reach in some of its grid, and how many there are.
@@ -303,18 +306,36 @@ impl Piece {
         if seat.form.is_box() {
             return None;
         }
-        let mut corners = HashSet::new();
-        for i in self.cells.iter() {
-            let v = seat.voxel(i);
-            corners.extend(
-                (0..8).map(|c| -> [u8; 3] { std::array::from_fn(|k| v[k] + (c >> k & 1)) }),
-            );
-        }
-        // Those within one of its layers hold nothing.
-        let outer = |c: &[u8; 3]| (0..2).any(|k| c[k] == 0 || c[k] == seat.grid[k]);
         let whole = self.cells.count() == seat.volume();
-        let corners = corners.into_iter().filter(|c| !whole || outer(c));
-        Some(corners.map(|c| seat.point(c.map(f32::from))).collect())
+        let holds = |c: &[u8; 3]| {
+            if whole {
+                // Those within one of its layers hold nothing.
+                return (0..2).any(|k| c[k] == 0 || c[k] == seat.grid[k]);
+            }
+            (0..8).any(|n| {
+                let v: [u8; 3] = std::array::from_fn(|k| c[k].wrapping_sub(n >> k & 1));
+                (0..3).all(|k| v[k] < seat.grid[k]) && self.cells.has(seat.index(v))
+            })
+        };
+        let [nx, ny, nz] = seat.grid;
+        let corners = (0..=nz).flat_map(|z| (0..=ny).map(move |y| (y, z)));
+        let corners = corners.flat_map(|(y, z)| (0..=nx).map(move |x| [x, y, z]));
+        let corners = corners.filter(holds).map(|c| seat.point(c.map(f32::from)));
+        let corners: Vec<_> = corners.collect();
+        // Those that reach the farthest 24 ways are enough.
+        let farthest = |i: usize| {
+            let turn = std::f32::consts::TAU / 12. * ((i / 2) as f32 + 0.5);
+            let way = [turn.cos(), turn.sin(), [1., -1.][i % 2]];
+            let far = |p: &V3| -> f32 {
+                let part = |k: usize| way[k] * p[k] / f32::from(seat.size[k]);
+                (0..3).map(part).sum()
+            };
+            (0..corners.len()).max_by(|&a, &b| far(&corners[a]).total_cmp(&far(&corners[b])))
+        };
+        let mut few: Vec<_> = (0..24).filter_map(farthest).collect();
+        few.sort_unstable();
+        few.dedup();
+        Some(few.into_iter().map(|i| corners[i]).collect())
     }
 
     /// Upright boxes that hold it after `moved` took it from where it was
