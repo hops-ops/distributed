@@ -17,6 +17,8 @@ struct Grain {
 // `q.x` runs along the grain. `heart` is where the middle of the trunk was, and
 // `years` how many rings there are to a metre.
 fn grain(c:Cut,q:vec3<f32>,heart:vec2<f32>,years:f32)->Grain{
+    // Under paint it only shows from close by.
+    if c.paint>0 && c.paint<4 && fine(c,.0065)<=0. {return Grain(.36,0.,9.,0.,vec3(.5),vec3(.5));}
     var g:Grain;
     let sway=grains(vec3(q.x*.55+c.tone*40.,c.tone*17.,3.),1.)-.5;
     let pith=q.yz-heart-vec2(.050,.034)*sway.xy;
@@ -46,7 +48,7 @@ fn grain(c:Cut,q:vec3<f32>,heart:vec2<f32>,years:f32)->Grain{
     let sharp=max(.07,.8*blur);
     g.late=mix(.36,smoothstep(.22,.88,ring)*(1.-smoothstep(1.-sharp,1.,ring))*strong,1.-smoothstep(.30,.75,blur));
     g.fibre=detail(c,vec3(c.own.x*.030,c.own.yz),.0014);
-    g.streak=grains(vec3(c.own.x*.045,c.own.yz),.0065);
+    g.streak=detail(c,vec3(c.own.x*.045,c.own.yz),.0065);
     return g;
 }
 fn heartwood(tone:f32,far:f32)->vec2<f32>{return (vec2(fract(tone*31.7),fract(tone*17.3))-.5)*far;}
@@ -127,7 +129,7 @@ fn stamp(at:vec2<f32>,cell:f32,sheet:bool)->f32{
 }
 // What carpenters and mills leave on a board that nobody will see.
 fn marks(c:Cut,sheet:bool)->f32{
-    if c.face!=2 || c.half.x<.4 {return 0.;}
+    if c.face!=2 || c.half.x<.4 || fine(c,.004)<=0. {return 0.;}
     let r=roll(vec3(c.tone*991.,3.,c.tone*313.));
     let worn=.35+.65*smoothstep(.35,.6,stone_noise(c.own,9000.));
     // It reads the right way round on every face.
@@ -161,9 +163,10 @@ fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
     color*=1.-.10*g.late*fine(c,.005);
     let rim=1.-smoothstep(.001,.007,c.edge);
     let foot=exp(-max(c.low,0.)/.010);
-    let flake=grains(vec3(c.own.x*.25,c.own.yz),.011);
+    let flake=detail(c,vec3(c.own.x*.25,c.own.yz),.011);
     // It comes off where a board has stayed wet, not everywhere.
-    let weak=smoothstep(.50,.78,grains(c.own*vec3(.5,1.,1.),.30).y)*out;
+    var weak=0.;
+    if out>0. {weak=smoothstep(.50,.78,grains(c.own*vec3(.5,1.,1.),.30).y)*out;}
     let thin=.27*flake.x+.17*flake.y+.33*blot.z+.13*g.fibre.x+.10*g.late+out*.16*foot+.05*rim+.12*weak-.012;
     let bare=smoothstep(.735,.760,thin)*fine(c,.03);
     // Bare wood outside turns grey.
@@ -213,7 +216,7 @@ fn lumber(c:Cut,kind:i32)->Finish{
             board*=mix(1.,.62,.80*g.late)*(1.+.30*(g.streak.x-.5)+.22*(g.fibre.x-.5));
             board=mix(board,board*vec3(.42,.34,.28)*(.8+.5*fract(g.core*3.)),g.knot);
             let worn=smoothstep(.45,.75,g.streak.z);
-            let scratch=smoothstep(.80,.86,grains(vec3(c.own.x*.10+c.own.y*.02,c.own.yz),.0016).z)*fine(c,.002);
+            let scratch=smoothstep(.80,.86,detail(c,vec3(c.own.x*.10+c.own.y*.02,c.own.yz),.0016).z);
             board=mix(board,board*1.10+.012,.5*worn+.5*scratch);
             look=Finish(board,.4*wood.a-.00005*scratch,vec3(0.),.20+.16*worn+.05*g.fibre.x,0.);
         }
@@ -263,7 +266,7 @@ fn veneer(c:Cut,g:Grain)->vec4<f32>{
     color*=1.+.18*(g.streak.x-.5)+.20*(g.fibre.x-.5);
     color*=.94+.12*slow.y;
     // Lathe checks: short splits along the grain.
-    let check=smoothstep(.80,.90,grains(vec3(c.own.x*.06,c.own.yz),.0022).y)*fine(c,.0014);
+    let check=smoothstep(.80,.90,detail(c,vec3(c.own.x*.06,c.own.yz),.0022).y);
     color*=1.-.30*check;
     // Where a knot fell out, the mill set a boat of sound wood in.
     let cell=floor(c.own.xy/vec2(.62,.41));
