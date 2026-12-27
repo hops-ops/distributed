@@ -10,7 +10,7 @@
 use std::future::Future;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use distributed_game::protocol::{error, kick, ClientMessage, Hello, ServerMessage};
+use distributed_game::protocol::{close, error, kick, ClientMessage, Hello, ServerMessage};
 use distributed_game::ticket::TicketKey;
 use distributed_game::{ClientMirror, Role, TicketClaims, TicketExtensions, PROTOCOL_VERSION};
 use futures_util::{SinkExt, StreamExt};
@@ -34,7 +34,8 @@ pub struct Target<A> {
 #[derive(Debug, PartialEq)]
 enum Got {
     Message(ServerMessage),
-    Closed,
+    /// With this close code, if any.
+    Closed(Option<u16>),
 }
 
 fn now() -> u64 {
@@ -83,7 +84,10 @@ async fn next(ws: &mut Ws, within: Duration) -> Got {
                     Ok(message) => return Got::Message(message),
                 }
             }
-            Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) | Ok(None) => return Got::Closed,
+            Ok(Some(Ok(Message::Close(frame)))) => {
+                return Got::Closed(frame.map(|f| u16::from(f.code)))
+            }
+            Ok(Some(Err(_))) | Ok(None) => return Got::Closed(None),
             Ok(Some(Ok(_))) => continue,
         }
     }
@@ -91,13 +95,26 @@ async fn next(ws: &mut Ws, within: Duration) -> Got {
 
 const ANSWER: Duration = Duration::from_secs(15);
 
+/// The next message is an Error with this code.
+async fn answers_error(ws: &mut Ws, what: &str) -> u32 {
+    match next(ws, ANSWER).await {
+        Got::Message(ServerMessage::Error { code, .. }) => code,
+        other => panic!("{what}: expected an Error, got {other:?}"),
+    }
+}
+
+/// The socket is closed as refused, with nothing more to say.
+async fn closed_as_refused(ws: &mut Ws, what: &str) {
+    let got = next(ws, ANSWER).await;
+    assert_eq!(got, Got::Closed(Some(close::REFUSED)), "{what}");
+}
+
 async fn refused(target_base: &str, zone: &str, first: ClientMessage) -> u32 {
     let mut ws = connect(target_base, zone).await;
     send(&mut ws, first).await;
-    match next(&mut ws, ANSWER).await {
-        Got::Message(ServerMessage::Error { code, .. }) => code,
-        other => panic!("{zone}: expected an Error, got {other:?}"),
-    }
+    let code = answers_error(&mut ws, zone).await;
+    closed_as_refused(&mut ws, zone).await;
+    code
 }
 
 async fn joins(base: &str, zone: &str, ticket: &str) -> Ws {
@@ -167,6 +184,20 @@ where
         error::BAD_MESSAGE
     );
     assert!(!awake(zone.to_string()).await);
+    // Text is a protocol violation.
+    let mut text = connect(&base, zone).await;
+    let _ = text.send(Message::text("hello")).await;
+    assert_eq!(
+        answers_error(&mut text, "text first").await,
+        error::BAD_MESSAGE
+    );
+    closed_as_refused(&mut text, "text first").await;
+
+    // A zone no target hosts. Its name makes the Error longer than a close
+    // reason may be (123 bytes): the socket is closed all the same.
+    let nowhere = format!("cave-{}", "a".repeat(120));
+    let ticket_there = key.sign(&claims(&nowhere, "nowhere"));
+    refused(&base, &nowhere, hello(&ticket_there)).await;
 
     // Single use: the same ticket joins once.
     let mut first = joins(&base, zone, &ticket).await;
@@ -176,17 +207,36 @@ where
         "replayed ticket"
     );
 
-    // Silence after the upgrade: closed at the Hello deadline. The server
+    // Silence after the upgrade: closed at the Hello deadline, without an
+    // Error, which a client would take as final. The server
     // arms its timer before the upgrade response reaches us, so the clock
     // starts before `connect`: a lower bound on the server's start.
     let started = Instant::now();
     let mut silent = connect(&base, zone).await;
     let got = next(&mut silent, hello_timeout + Duration::from_secs(10)).await;
-    assert!(
-        matches!(got, Got::Closed | Got::Message(ServerMessage::Error { .. })),
-        "{got:?}"
-    );
+    assert_eq!(got, Got::Closed(Some(1000)));
     assert!(started.elapsed() >= hello_timeout, "closed early");
+
+    // After the Welcome an unreadable or unexpected message is answered,
+    // and the player stays in; text ends the connection.
+    let _ = first.send(Message::binary(vec![0x7f])).await;
+    assert_eq!(
+        answers_error(&mut first, "unreadable").await,
+        error::BAD_MESSAGE
+    );
+    send(&mut first, hello(&ticket)).await;
+    assert_eq!(
+        answers_error(&mut first, "second Hello").await,
+        error::BAD_MESSAGE
+    );
+    let bo = TicketClaims {
+        principal: "bo".into(),
+        ..claims(zone, "text")
+    };
+    let mut text = joins(&base, zone, &key.sign(&bo)).await;
+    let _ = text.send(Message::text("hello")).await;
+    assert_eq!(answers_error(&mut text, "text").await, error::BAD_MESSAGE);
+    closed_as_refused(&mut text, "text").await;
 
     // Every message after the Welcome is rate limited: a flood of Pings
     // (not inputs) is kicked.
@@ -197,8 +247,9 @@ where
         match next(&mut first, ANSWER).await {
             Got::Message(ServerMessage::Kick { code, .. }) => break Some(code),
             Got::Message(_) => continue,
-            Got::Closed => break None,
+            Got::Closed(_) => break None,
         }
     };
     assert_eq!(kicked, Some(kick::RATE_LIMITED));
+    closed_as_refused(&mut first, "flood").await;
 }

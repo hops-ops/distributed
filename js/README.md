@@ -972,6 +972,12 @@ Delta (`complete`), a subsequent transfer before that Delta (`forwarded`),
 or failure (`failed`, with a reason). Both times use the local scheduler.
 `replayedInputs` counts commands resent or flushed at Welcome.
 
+A zone that restarted, moved or fell asleep under its players closes with
+`GameCloseCode.RESTARTED` (4012; celld itself says 1012 when a node stops or
+crashes): the connection rejoins at once with a fresh ticket. After any other
+close it presents its reconnect token first. `REFUSED` (4008) follows an
+Error or Kick, which says why.
+
 `Kick(RELOAD)` and handshake
 `VERSION_MISMATCH` emit `reloadRequired`; supply `reloadContent` (or call
 `connection.resumeAfterReload(version)`) to rejoin with the new content.

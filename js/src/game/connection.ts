@@ -11,9 +11,9 @@ import { ClockSync, type ClockSyncOptions } from './clock.js';
 import { Emitter } from './emitter.js';
 import {
 	encodeClientMessage,
-	GAME_CLOSE_RESTARTED,
 	GAME_PROTOCOL_VERSION,
 	GameClientMirror,
+	GameCloseCode,
 	GameErrorCode,
 	GameFeature,
 	GameKickCode,
@@ -506,7 +506,7 @@ export class GameConnection {
 
 	/** Simulate an abrupt transport loss (tests, "airplane mode" toggles). */
 	dropTransport(): void {
-		this.#attempt?.socket.close(4000, 'dropped by client');
+		this.#attempt?.socket.close(GameCloseCode.DROPPED, 'dropped by client');
 	}
 
 	#setState(state: GameConnectionState): void {
@@ -608,7 +608,7 @@ export class GameConnection {
 			// Deltas are relative to everything sent before: after a decode
 			// failure the mirror is unusable. Drop and resynchronize.
 			this.#emitter.emit('protocolError', error);
-			attempt.socket.close(1002, 'protocol error');
+			attempt.socket.close(GameCloseCode.DROPPED, 'protocol error');
 			return;
 		}
 		switch (message.type) {
@@ -676,7 +676,7 @@ export class GameConnection {
 					// one, e.g. a restarted zone refusing a void token).
 					this.#attempt = undefined;
 					attempt.socket.close(1000, 'refused');
-					this.#onSocketClosed(attempt, 1008, message.message);
+					this.#onSocketClosed(attempt, GameCloseCode.REFUSED, message.message);
 				}
 				break;
 		}
@@ -744,9 +744,10 @@ export class GameConnection {
 			this.#disconnectedAt = this.#scheduler.now();
 			this.#failedAttempts = 0;
 		}
-		if (code === GAME_CLOSE_RESTARTED) {
-			// The zone restarted or moved: its sessions are gone. Rejoin now
-			// with a fresh ticket instead of presenting a void token.
+		if (code === GameCloseCode.RESTARTED || code === 1012) {
+			// The zone's sessions are gone: it said so, or celld did (1012, when
+			// the zone's node stops or crashes). Rejoin now with a fresh ticket
+			// instead of presenting a void token.
 			this.#reconnectToken = '';
 		}
 		if (attempt.redirect !== undefined) {
