@@ -71,6 +71,30 @@ async function expectSelection(page, { look, gear, physique = 0 }) {
 	}, [look, gear, physique]);
 }
 
+test('the fitting room can draw while the world is waiting for its GPU queue', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'Fitting', 'pit.0.0');
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		// Hold only the world's completion notification. Both canvases
+		// still submit their real GPU work, including on hardware adapters.
+		await page.evaluate(() => {
+			const { device } = document.querySelector('#stage').getContext('webgpu').getConfiguration();
+			Object.defineProperty(device, 'adapterInfo', { value: { isFallbackAdapter: true } });
+			device.queue.onSubmittedWorkDone = () => new Promise(resolve => {
+				window.finishWorldFrame = resolve;
+			});
+		});
+		await page.waitForFunction(() => !!window.finishWorldFrame);
+		await page.locator('.vr-launch').click();
+		await page.locator('dialog.vr canvas[data-rendered]').waitFor();
+		await page.evaluate(() => window.finishWorldFrame());
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
 test('WebGPU fitting stays private, rejects locked equipment and replicates the saved character', { timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
 	try {

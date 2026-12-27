@@ -818,12 +818,26 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const names = new Map<string, string>();
 	const hits: { row: Drawn; drop: number }[] = [];
 	let pendingFrame: GPUDevice | undefined;
+	let firstPlayer: number | undefined;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
-		// A software adapter can stall the main thread if we keep submitting
-		// while it is still drawing. Keep sampling controls at the network
-		// rate, but measure render time from the last frame we actually drew.
-		if (pendingFrame && pendingFrame === activeDevice) {
+		// The private fitting room has its own canvas and device. A slow
+		// world submission must never block opening or drawing the preview.
+		const device = activeDevice;
+		const software = device?.adapterInfo?.isFallbackAdapter;
+		const preparing = software && character.preparing();
+		character.draw(now);
+		// The two devices still share a software adapter. Wait for the
+		// local player before compiling a world frame. If its profile is
+		// missing, stop reserving the adapter for the creator after 5 s.
+		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
+		const waitForPreview = software && (firstPlayer === undefined ||
+			(preparing && (character.open() || now - firstPlayer < 5000)));
+		// Only blurred edges of the world are visible behind the dialog.
+		// Keep sampling controls and sending edits at the network rate.
+		const covered = character.open() && pit.arrival.snapshot()?.status === 'playable';
+		if ((pendingFrame && pendingFrame === device) || waitForPreview ||
+			(covered && (software || now - last < 100))) {
 			commandFrames.update(now, sendCommandFrame);
 			return;
 		}
@@ -1034,8 +1048,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		}
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
-		const device = activeDevice;
-		if (device?.adapterInfo?.isFallbackAdapter) {
+		if (device && software) {
 			pendingFrame = device;
 			const release = () => {
 				if (pendingFrame === device) pendingFrame = undefined;
@@ -1098,7 +1111,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			}
 		crosshair.style.display = first ? '' : 'none';
 		if (!character.open()) hud.frame({ entities: rendered.length });
-		character.draw(elapsedMs);
 		panels.update(now, rendered, me, first);
 		showCombat(me, !!read(me?.gear ?? catalog.everyday, sword));
 		field?.flight(!!read(me?.gear ?? catalog.everyday, baseLayer));
