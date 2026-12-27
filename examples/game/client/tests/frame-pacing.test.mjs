@@ -63,7 +63,7 @@ test('driving distinguishes deferred frames, blocked callbacks and late replies 
 	ride.drawn(true, 304);
 	ride.completed(-100, 450);
 	ride.completed(0, 288);
-	assert.deepEqual(ride.stats(), { frame: 10, draw: 304, cpu: 4, queue: 288, reply: 290, frames: 2, stalls: 1 });
+	assert.deepEqual(ride.stats(), { frame: 10, draw: 304, cpu: 4, queue: 288, reply: 290, hold: 0, frames: 2, stalls: 1 });
 	ride.begin(310, 2);
 	ride.drawn(true, 330);
 	ride.pause();
@@ -73,10 +73,32 @@ test('driving distinguishes deferred frames, blocked callbacks and late replies 
 	ride.begin(34_000, 16);
 	ride.drawn(true, 34_020);
 	ride.drawn(false, 34_040);
-	assert.deepEqual(ride.stats(), { frame: 4000, draw: 4010, cpu: 20, queue: 288, reply: 4000, frames: 5, stalls: 2 });
+	assert.deepEqual(ride.stats(), { frame: 4000, draw: 4010, cpu: 20, queue: 288, reply: 4000, hold: 0, frames: 5, stalls: 2 });
 	ride.drawn(true, 50_000);
 	assert.equal(ride.stats().queue, 0);
 	assert.equal(ride.stats().stalls, 0);
+});
+
+test('only repeated positions at road speed count as a stuck car', () => {
+	const ride = new RideTimings();
+	const submit = (ms, north, speed) => {
+		ride.drawn(true, ms);
+		ride.position(2, north, 0, speed);
+	};
+	submit(10, 22, 0);
+	submit(4000, 22, 0);
+	submit(4100, 22, -5);
+	submit(4120, 21.96, -5);
+	assert.equal(ride.stats().hold, 0);
+	submit(4210, 21.958, -5);
+	submit(4450, 21.96, -5);
+	assert.equal(ride.stats().hold, 330);
+	ride.pause();
+	submit(9000, 21.96, -5);
+	assert.equal(ride.stats().hold, 330);
+	ride.drawn(false, 9100);
+	submit(9300, 21.96, 6);
+	assert.equal(ride.stats().hold, 0);
 });
 
 test('a long drive with no replies leaves room to brake, release and turn without waiting', () => {

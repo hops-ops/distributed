@@ -71,20 +71,6 @@ async function measure(name) {
 	const sync = renderer.sync.bind(renderer);
 	const render = renderer.render.bind(renderer);
 	const frames = [];
-	// A waiting room transfer can pin the vehicle even when the browser
-	// continues to draw. Measure only repeated submissions at road speed.
-	let anchor;
-	let longestHoldMs = 0;
-	function recordProgress(at) {
-		const car = pit.me()?.fields;
-		if (!car?.drive || Math.hypot(car.vx, car.vy) < 2) {
-			anchor = undefined;
-			return;
-		}
-		const [x, y] = renderer.streetPose();
-		if (!anchor || Math.hypot(x - anchor.x, y - anchor.y) >= 0.01) anchor = { at, x, y };
-		else longestHoldMs = Math.max(longestHoldMs, at - anchor.at);
-	}
 	let rendered = 0;
 	let syncMs = 0;
 	let renderMs = 0;
@@ -124,10 +110,7 @@ async function measure(name) {
 		const before = rendered;
 		const start = performance.now();
 		callback(at);
-		if (rendered !== before) {
-			frames.push({ at, syncMs, renderMs, cpuMs: performance.now() - start });
-			if (drive) recordProgress(at);
-		}
+		if (rendered !== before) frames.push({ at, syncMs, renderMs, cpuMs: performance.now() - start });
 	});
 	const handoffs = [];
 	if (drive) {
@@ -197,7 +180,7 @@ async function measure(name) {
 		readback.destroy();
 	}
 	return {
-		timings, ...(drive && { handoffs, ride, longestHoldMs: Math.round(longestHoldMs) }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
+		timings, ...(drive && { handoffs, ride, longestHoldMs: Math.round(ride.hold) }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
 		vendor: adapter?.vendor, architecture: adapter?.architecture, software: adapter?.isFallbackAdapter,
 		directTriangles, grass, indirectTriangles, oceanCompute: renderer.oceanCompute(), avatars: renderer.avatarStats()[0]
 	};

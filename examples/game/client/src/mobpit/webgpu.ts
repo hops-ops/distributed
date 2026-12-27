@@ -1424,7 +1424,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		const arrival = pit.arrival.snapshot();
 		view.render(dt * 1000);
 		const submitted = performance.now();
-		if (!document.hidden) rideTimings.drawn(!!me?.drive, submitted);
+		if (!document.hidden) {
+			rideTimings.drawn(!!me?.drive, submitted);
+			if (me?.drive) rideTimings.position(
+				me.rx * ROOM_SIZE + me.x, me.ry * ROOM_SIZE + me.y, me.vx ?? 0, me.vy ?? 0
+			);
+		}
 		pacing.submitted(submitted, rideTimings.completed);
 		if (arrival?.status === 'pending') {
 			pit.reportArrivalFrame({
@@ -1537,7 +1542,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		if (debug) {
 			const ride = rideTimings.stats();
 			if (ride.frames) {
-				hud.row('Ride maxima (ms)', `frame ${ride.frame.toFixed(0)} · draw ${ride.draw.toFixed(0)} · CPU ${ride.cpu.toFixed(0)} · queue ${ride.queue.toFixed(0)} · ack ${ride.reply.toFixed(0)}`);
+				hud.row('Ride maxima (ms)', `frame ${ride.frame.toFixed(0)} · draw ${ride.draw.toFixed(0)} · CPU ${ride.cpu.toFixed(0)} · queue ${ride.queue.toFixed(0)} · ack ${ride.reply.toFixed(0)} · hold ${ride.hold.toFixed(0)}`);
 			}
 			const { inFlight, latency, skipped } = pacing.stats();
 			hud.row('GPU queue', `${canvas.width}×${canvas.height} · ${inFlight} in flight · ${latency.toFixed(1)} ms · ${skipped} deferred`);

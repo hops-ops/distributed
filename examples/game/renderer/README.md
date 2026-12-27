@@ -514,10 +514,12 @@ steering samples. It continues to sample the controls at 30 Hz and keeps
 four spaces for changes such as braking and releasing the pedal. If the
 transfer queue fills, it drops repeated controls first.
 
-Press **O** to inspect the GPU queue and the most recent ride. The five
+Press **O** to inspect the GPU queue and the most recent ride. The
 maxima measure time between animation callbacks, time between submitted
 frames, CPU time through submission, time until the queue signals completion
-and time between acknowledged inputs. The page also exposes these in
+and time between acknowledged inputs. The last reading, `hold`, measures
+how long the car stayed in place while the simulation reported at least
+2 m/s of motion. The page also exposes these in
 `window.mobpit.feel().ride` in milliseconds. Switching tabs suspends the
 measurements.
 

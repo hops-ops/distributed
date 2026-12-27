@@ -96,10 +96,14 @@ export class RideTimings {
 	private gaps = { frame: 0, draw: 0, cpu: 0, queue: 0, reply: 0 };
 	private count = 0;
 	private stalls = 0;
+	private hold = 0;
+	private movingSince?: number;
+	private x = 0;
+	private y = 0;
 
 	pause(): void {
 		this.callback = this.draw = this.reply = undefined;
-		this.ack = undefined;
+		this.ack = this.movingSince = undefined;
 		this.since = Infinity;
 	}
 
@@ -121,7 +125,7 @@ export class RideTimings {
 			this.active = driving;
 			if (driving) {
 				this.gaps = { frame: 0, draw: 0, cpu: 0, queue: 0, reply: 0 };
-				this.count = this.stalls = 0;
+				this.count = this.stalls = this.hold = 0;
 			}
 		}
 		if (!driving) return;
@@ -136,6 +140,21 @@ export class RideTimings {
 		this.draw = end;
 	}
 
+	/** A car can run up against the prediction limit while frames keep
+	 * arriving. Track consecutive draws at the same world position with
+	 * at least 2 m/s of reported speed, ignoring a genuine stop. */
+	position(x: number, y: number, vx: number, vy: number): void {
+		if (!this.active || this.draw === undefined || vx * vx + vy * vy < 4) {
+			this.movingSince = undefined;
+		} else if (this.movingSince === undefined || (x - this.x) ** 2 + (y - this.y) ** 2 >= 0.0001) {
+			this.x = x;
+			this.y = y;
+			this.movingSince = this.draw;
+		} else {
+			this.hold = Math.max(this.hold, this.draw - this.movingSince);
+		}
+	}
+
 	// Work submitted before boarding or a visibility change can finish
 	// during a later ride. Only time submissions from this uninterrupted leg.
 	readonly completed = (start: number, elapsed: number): void => {
@@ -143,7 +162,7 @@ export class RideTimings {
 	};
 
 	stats() {
-		return { ...this.gaps, frames: this.count, stalls: this.stalls };
+		return { ...this.gaps, hold: this.hold, frames: this.count, stalls: this.stalls };
 	}
 }
 
