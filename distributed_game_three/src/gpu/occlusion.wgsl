@@ -49,8 +49,10 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
         let v=occlusion_place(p+vec2<i32>(round(vec2(cos(angle),sin(angle))*share*wide)))-here;
         let far=dot(v,v);
         let fall=max(reach*reach-far,0.)/(reach*reach);
-        // Flat ground is not dark, as coarse as its depth may be.
-        dark+=fall*fall*fall*max(dot(v,n)-.004-.0016*here.z,0.)*reach/(far+.0004);
+        // How high it stands over the surface, not how close it is: a wall takes
+        // half of the light from its own foot, and never all. Flat ground is not
+        // dark, as coarse as its depth may be.
+        dark+=fall*max(dot(v,n)-.004-.0016*here.z,0.)/sqrt(far+1.e-6);
     }
     let open=mix(max(1.-params[1].z*dark/f32(TAPS),.001),1.,smoothstep(haze.x,haze.y,here.z));
     // What is as thin as a pixel, like the side of a small ledge, has no plane to
