@@ -5,6 +5,7 @@ use super::{grid, tint, Architecture, Color, PitRoomContext, Point, Surface, GOL
 use game_sim::mobpit::city::{self, Building, CitySolid, Damage, Part, Trade, DOOR, WALL};
 use std::ops::Range;
 
+mod daylight;
 mod facade;
 mod fittings;
 pub(crate) mod fixtures;
@@ -13,6 +14,8 @@ mod street;
 mod works;
 mod wreck;
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) use daylight::light;
 use facade::Style;
 pub(crate) use street::lights;
 use works::{of, Of};
@@ -80,8 +83,8 @@ const DYES: [Color; 6] = [
     [0.182, 0.243, 0.073],
 ];
 
-/// Centre of the hanging lantern, shared with the local light pool.
-pub(crate) fn lamp_height(b: Building, level: u8) -> f32 {
+/// Centre of the hanging lantern.
+fn lamp_height(b: Building, level: u8) -> f32 {
     let drop = if b.trade == Trade::Hall && level == 0 {
         2.05
     } else {

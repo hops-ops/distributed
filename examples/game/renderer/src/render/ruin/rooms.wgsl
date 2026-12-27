@@ -36,7 +36,7 @@ fn wall_open(side:i32,on:vec2<f32>)->f32{
 // floor in y, and at a wall in z.
 fn ends(at:vec3<f32>,ray:vec3<f32>)->vec3<f32>{
     let lo=vec3(climate.house[0].x,climate.house[1].z,climate.house[0].y);
-    let hi=vec3(climate.house[0].z,climate.house[1].x,climate.house[0].w);
+    let hi=vec3(climate.house[0].z,ceiling(),climate.house[0].w);
     let way=select(ray,vec3(1.e-4),abs(ray)<vec3(1.e-4));
     return (mix(lo,hi,step(vec3(0.),way))-at)/way;
 }
@@ -45,7 +45,7 @@ fn ends(at:vec3<f32>,ray:vec3<f32>)->vec3<f32>{
 // draws those out, the more the further away they are.
 fn hall(at:vec3<f32>,ray:vec3<f32>,walls:vec3<f32>,dull:f32)->vec3<f32>{
     let lo=vec3(climate.house[0].x,climate.house[1].z,climate.house[0].y);
-    let hi=vec3(climate.house[0].z,climate.house[1].x,climate.house[0].w);
+    let hi=vec3(climate.house[0].z,ceiling(),climate.house[0].w);
     let way=select(ray,vec3(1.e-4),abs(ray)<vec3(1.e-4));
     let far=ends(at,ray);
     if far.y<min(far.x,far.z) {return walls*select(vec3(.45,.30,.18),vec3(1.),way.y>0.);}

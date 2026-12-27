@@ -114,7 +114,7 @@ impl Shop<'_> {
                 self.works.flame(lamp, 1.1);
             }
             if self.state.near() {
-                self.lantern([u, 1.83, z + 0.43], 0.79);
+                self.room_lamp([u, 1.83, z + 0.43], 0.79);
             }
         }
         self.block([0., 2.57, z + 0.04], [2. * DOOR + 0.55, 0.21, 0.62], of);

@@ -107,6 +107,8 @@ pub(crate) struct Works {
     pub solid: Skin,
     pub panes: Skin,
     pub lamps: Vec<Lamp>,
+    /// What lights the rooms: by day windows and holes, in the evening lanterns.
+    pub rooms: Vec<Lamp>,
     /// Between the walls of the house that is built now: x, y, x, y, and where
     /// its roof is.
     pub(super) hall: [f32; 5],

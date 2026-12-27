@@ -115,6 +115,17 @@ impl Shop<'_> {
         }
     }
 
+    /// A lantern that lights the room it is in.
+    pub(super) fn room_lamp(&mut self, [x, y, z]: Point, k: f32) {
+        self.lantern([x, y, z], k);
+        self.works.rooms.push(Lamp {
+            at: self.point([x, y + 0.14 * k, z]),
+            out: [0.; 2],
+            half: [0.1 * k, 0.14 * k],
+            power: 1.6 * k.powi(3),
+        });
+    }
+
     /// The stretch of a downpipe on one storey, a hand before the wall.
     pub(super) fn downpipe(&mut self, x: f32, [low, top]: [f32; 2], z: f32) {
         let v = z - 0.16;

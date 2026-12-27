@@ -964,7 +964,7 @@ impl Environment {
         let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
         node.cast_shadow = true;
         node.receive_shadow = true;
-        let lamps = works.lamps;
+        let (lamps, rooms) = (works.lamps, works.rooms);
         let [works, panes] = [(false, works.solid), (true, works.panes)]
             .map(|(clear, skin)| ruin::put(gpu, root, &self.stones, clear, skin, &[]));
         let works = works?
@@ -978,6 +978,8 @@ impl Environment {
                 works,
                 panes,
                 lamps,
+                rooms,
+                light: None,
                 footings,
                 fragments: None,
             },
