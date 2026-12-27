@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+
+// Use both scene configurations. The shadow pass is only present in Habitats.
+test('summon, swap and recall follow the owner on both WebGPU clients', { timeout: 180_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const [owner, peer] = await Promise.all([
+			openPit(h, 'webgpu', 'Scout', 'pit.0.0', { world: 'habitats', camera: 'close' }),
+			openPit(h, 'webgpu', 'Walker', 'pit.0.0')
+		]);
+		const { page } = owner;
+		const selection = async (kind, coat = 0) => {
+			const appearance = kind | coat << 3;
+			await page.locator(`.pit-companion[data-pet="${kind}"][data-appearance="${appearance}"]`).waitFor();
+			await peer.page.waitForFunction(expected =>
+				window.mobpit.client.render().some(e => e.fields.name === 'Scout' && e.fields.pet === expected), appearance);
+			assert.equal(await peer.page.evaluate(() => window.mobpit.pit.me().fields.pet), 0);
+		};
+		// Admission can precede the first HUD frame or the peer's first snapshot.
+		await selection(0);
+		await page.keyboard.press('Digit4');
+		await selection(1);
+		const call = page.locator('.pit-companion button').first();
+		assert.match(await call.textContent(), /Ember/);
+		const start = await page.evaluate(() => window.mobpit.pit.me().fields);
+		await page.keyboard.down('KeyW');
+		try {
+			await page.waitForFunction(({x, y}) => {
+				const me = window.mobpit.pit.me().fields;
+				return me.pet === 1 && Math.hypot(me.x - x, me.y - y) > 0.5;
+			}, start);
+		} finally {
+			await page.keyboard.up('KeyW');
+		}
+		await call.click();
+		await selection(2);
+		assert.match(await call.textContent(), /Rime/);
+		for (const [kind, name] of [[3, /Bramble/], [4, /Miso/], [5, /Flint/]]) {
+			await page.keyboard.press('Digit4');
+			await selection(kind);
+			assert.match(await call.textContent(), name);
+			await peer.page.waitForFunction(kind => window.mobpit.client.render().some(e =>
+				e.fields.name === 'Scout' && e.fields.pet === kind && e.fields.pet_offset !== 0), kind);
+		}
+		await page.keyboard.press('Digit4');
+		await selection(0);
+		await page.getByRole('button', { name: 'Choose companion' }).click();
+		await page.getByRole('button', { name: /Miso · Cat/ }).click();
+		await selection(4);
+		const orbit = await page.evaluate(() => window.mobpit.cameraState().slice(0, 3));
+		await page.keyboard.press('Digit7');
+		await page.waitForFunction(() => Math.abs(window.mobpit.cameraState()[2] - 3.05) < 0.001);
+		assert.equal(await page.locator('.pet-camera').getAttribute('aria-pressed'), 'true');
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(prior => prior.every((v, i) =>
+			Math.abs(v - window.mobpit.cameraState()[i]) < 0.001), orbit);
+		await page.keyboard.press('Digit6');
+		await page.keyboard.press('ArrowUp');
+		await page.keyboard.press('Enter');
+		await selection(3);
+		// Guard is usable even if the nearest enemy has followed Walker
+		// out of range. Stoop and Pounce hit live targets in the room tests.
+		await page.keyboard.press('Digit5');
+		// A room snapshot can arrive between draws. Check the rendered button
+		// and its cooldown together while the peer observes the same cast.
+		await Promise.all([
+			page.waitForFunction(() => (window.mobpit.pit.me().fields.pet_status >> 8 & 15) > 0 &&
+				document.querySelector('.pit-companion[data-pet="3"] .pet-power')?.disabled),
+			peer.page.waitForFunction(() => window.mobpit.client.render()
+				.some(e => e.fields.name === 'Scout' && (e.fields.pet_status >> 8 & 15) > 0))
+		]);
+
+		await page.keyboard.press('Digit8');
+		await selection(3, 1);
+
+		// On a phone the map and wardrobe sit under the popover. Check
+		// which element receives a tap, including the right edge of a row.
+		await page.setViewportSize({ width: 360, height: 640 });
+		await page.keyboard.press('Digit6');
+		const list = page.locator('#pit-pet-list');
+		await list.getByRole('button', { name: 'Frost coat' }).click();
+		await selection(3, 2);
+		assert.equal(await list.getByRole('button', { name: 'Frost coat' }).getAttribute('aria-pressed'), 'true');
+		assert.equal(await list.evaluate(list => {
+			const box = list.getBoundingClientRect();
+			if (box.top < 0 || box.right > innerWidth || list.scrollWidth > list.clientWidth) return false;
+			return [...list.querySelectorAll('header, button')].every(item => {
+				const r = item.getBoundingClientRect();
+				const y = r.y + r.height / 2;
+				return y < box.top || y >= box.bottom || item.contains(document.elementFromPoint(r.right - 8, y));
+			});
+		}), true);
+		await page.keyboard.press('KeyM');
+		await page.keyboard.press('Digit6');
+		assert.equal(await page.locator('.pet-choose').getAttribute('aria-expanded'), 'false');
+		await page.keyboard.press('KeyM');
+		await page.keyboard.press('Digit6');
+		await page.getByRole('button', { name: 'Recall companion' }).click();
+		await selection(0);
+
+		// A second player uses only a standard D-pad. Hold the first press
+		// across several frames and slide diagonally without cycling again.
+		const pad = peer.page;
+		await pad.bringToFront();
+		await pad.evaluate(() => {
+			const controller = {
+				id: 'Pet bindings', index: 0, mapping: 'standard', connected: true,
+				buttons: Array.from({ length: 17 }, () => ({ value: 0, pressed: false })),
+				axes: [0, 0, 0, 0]
+			};
+			Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [controller] });
+		});
+		// Walker is in the combat scene and can die while scouting.
+		// Controls are intentionally disabled during the respawn countdown.
+		const press = async (...keys) => {
+			if (keys.length) await pad.locator('.pet-cycle:enabled').waitFor();
+			await pad.evaluate(async keys => {
+				const controller = navigator.getGamepads()[0];
+				controller.buttons.forEach((key, i) => { key.pressed = keys.includes(i); });
+				await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+			}, keys);
+		};
+		const current = kind => pad.locator(`.pit-companion[data-pet="${kind}"] .pet-cycle:enabled`).waitFor();
+		await press();
+		await press(14);
+		await current(5);
+		await press(14, 12);
+		await press(14);
+		await current(5);
+		for (const kind of [4, 3]) {
+			await press();
+			await press(14);
+			await current(kind);
+		}
+		await press();
+		await press(12);
+		await pad.waitForFunction(() => (window.mobpit.pit.me().fields.pet_status >> 12 & 7) > 0);
+		await press();
+		await press(13);
+		assert.equal(await pad.locator('.pet-camera').getAttribute('aria-pressed'), 'true');
+		await press();
+		await press(15);
+		await current(4);
+		await page.waitForFunction(() => window.mobpit.client.render().some(e =>
+			e.fields.name === 'Walker' && e.fields.pet === 4));
+		assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.pet), 0);
+		assert.deepEqual([...owner.errors, ...peer.errors], []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('pet orders and the character preview still work while the world frame is pending', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'Fern', 'pit.0.0', { world: 'habitats' });
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		// Delay the world's completion signal only. The browser still draws
+		// both canvases and sends all pet commands to the real room.
+		await page.evaluate(() => {
+			const gpu = document.querySelector('#stage').getContext('webgpu').getConfiguration().device;
+			Object.defineProperty(gpu, 'adapterInfo', { value: { isFallbackAdapter: true } });
+			const queue = gpu.queue;
+			const complete = queue.onSubmittedWorkDone.bind(queue);
+			queue.onSubmittedWorkDone = () => {
+				queue.onSubmittedWorkDone = complete;
+				return new Promise(resolve => { window.resumeTerrain = resolve; });
+			};
+		});
+		await page.waitForFunction(() => !!window.resumeTerrain);
+		// Close World controls and use the pet shortcut before the browser
+		// has a chance to move focus away from the hidden panel on a paint.
+		await page.getByRole('button', { name: 'World controls', exact: true }).press('Enter');
+		const opened = await page.getByRole('button', { name: 'Close world controls' }).evaluate(close => {
+			close.focus();
+			close.click();
+			document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: '6', code: 'Digit6', bubbles: true }));
+			return !document.querySelector('#pit-pet-list').hidden;
+		});
+		assert.ok(opened, 'the closed world panel must release the next pet shortcut immediately');
+		await page.getByRole('button', { name: /Bramble · Dog/ }).click();
+		await page.locator('.pit-companion[data-pet="3"]').waitFor();
+		await page.keyboard.press('Digit8');
+		await page.locator('.pit-companion[data-appearance="11"]').waitFor();
+		// The portrait has a second device. Let its real draw begin, then
+		// keep the final notification pending after the dialog closes.
+		await page.evaluate(() => {
+			const preview = document.querySelector('dialog.vr canvas').getContext('webgpu');
+			const configured = preview.getConfiguration.bind(preview);
+			preview.getConfiguration = () => {
+				const config = configured();
+				if (config) {
+					preview.getConfiguration = configured;
+					const { device } = config;
+					Object.defineProperty(device, 'adapterInfo', { value: { architecture: 'swiftshader' } });
+					const submitted = device.queue.onSubmittedWorkDone.bind(device.queue);
+					device.queue.onSubmittedWorkDone = () => {
+						device.queue.onSubmittedWorkDone = submitted;
+						const draw = submitted();
+						return new Promise(resolve => { window.resumePortrait = () => resolve(draw); });
+					};
+				}
+				return config;
+			};
+		});
+		await page.keyboard.press('KeyU');
+		await page.locator('dialog.vr canvas[data-rendered]').waitFor();
+		await page.waitForFunction(() => !!window.resumePortrait);
+		await page.keyboard.press('Escape');
+		await page.locator('dialog.vr').waitFor({ state: 'hidden' });
+		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11);
+		const frame = await page.evaluate(() => {
+			window.resumeTerrain();
+			return window.mobpit.renderer.info();
+		});
+		await page.keyboard.press('Digit4');
+		await page.locator('.pit-companion[data-pet="4"]').waitFor();
+		assert.equal(await page.evaluate(() => window.mobpit.renderer.info()), frame);
+		await page.evaluate(() => window.resumePortrait());
+		await page.waitForFunction(previous => window.mobpit.renderer.info() !== previous, frame);
+		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});

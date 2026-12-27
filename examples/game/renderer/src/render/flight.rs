@@ -610,8 +610,7 @@ impl Inner {
         if let Some(field) = &mut self.airfield {
             field.draw(&mut self.gpu, view, ms)?;
         }
-        self.gpu.present().map_err(error)?;
-        self.frames = self.gpu.frames();
-        Ok(())
+        let camera = clip::View::new(&self.gpu)?;
+        self.present_frame(CanvasOutput::Retained, camera.projection)
     }
 }

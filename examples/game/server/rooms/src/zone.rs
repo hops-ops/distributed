@@ -192,15 +192,23 @@ pub struct PlayerView {
     /// Only the currently visible garments and equipment.
     #[correct(replace)]
     pub wear: u32,
+    /// Low three bits select recall, hawk, owl, dog, cat or goat.
+    /// Upper bits select the active animal's coat only.
+    #[correct(replace)]
+    pub pet: u8,
+    /// Action and ticks, cooldown and guard seconds, heading and locomotion.
+    #[correct(replace)]
+    pub pet_status: u32,
+    /// Dive target or position relative to the owner. See companion::GroundPose.
+    #[correct(replace)]
+    pub pet_offset: u32,
     /// Airfield controls, only nonzero on the islands.
     #[correct(snap)]
     pub motor: u32,
+    /// Attitude, course and boarding as three little-endian words while flying.
+    /// Keeping these together leaves room for all 32 change bits.
     #[correct(snap)]
-    pub attitude: u32,
-    #[correct(snap)]
-    pub course: u32,
-    #[correct(snap)]
-    pub boarding: u32,
+    pub instruments: Vec<u8>,
 }
 
 /// A mob (dead mobs are not replicated).
@@ -687,6 +695,9 @@ pub enum PitMessage {
         look: u32,
         gear: u32,
         physique: u32,
+        companion: u8,
+        companion_stamp: u64,
+        companion_ready_ms: u64,
         wear_version: u32,
         marked_ms: u64,
         marks: u32,
@@ -1288,6 +1299,7 @@ struct Player {
     swing_anim: u8,
     melee: melee::Melee,
     wardrobe: wardrobe::Wardrobe,
+    pet: companion::Companion,
     condition: condition::Condition,
     dead_until: Option<u64>,
     level: u32,
@@ -1752,11 +1764,14 @@ impl MobPit {
                 if let Some(part) = input.fitting() {
                     p.wardrobe.fit(ctx, *id, part);
                 }
-                let input = input.controls();
                 if let Some(fleet) = &mut self.fleet {
-                    fleet.command(self.room.seed, p, input);
+                    fleet.command(self.room.seed, p, input.controls());
                     continue;
                 }
+                if let Some(order) = input.companion() {
+                    p.pet.order(order);
+                }
+                let input = input.controls();
                 p.wardrobe.movement(&mut p.state);
                 p.approach.exploring = input.buttons & PitInput::EXPLORE != 0;
                 // Same step as the Wasm predictor, with the room already prepared.
@@ -1800,14 +1815,11 @@ impl MobPit {
                         },
                     );
                 }
-                let (sx, sy) = (f32::from(input.mx), f32::from(input.my));
-                if (input.aims() || input.charge()) && input.yaw.is_finite() {
-                    // Face the target when placing a charge in orbit view, too.
-                    p.face = input.yaw;
-                } else if sx * sx + sy * sy > 20.0 * 20.0 {
-                    p.face = sy.atan2(sx);
+                if let Some(face) = input.facing() {
+                    p.face = face;
                 }
                 if let Some(ruin) = &mut self.ruin {
+                    let (sx, sy) = (f32::from(input.mx), f32::from(input.my));
                     let walks = sx.hypot(sy) > 20.0;
                     if walks && p.state.vx.hypot(p.state.vy) < 0.3 {
                         let at = [p.state.x, p.state.y, p.state.z];
@@ -1965,7 +1977,29 @@ impl MobPit {
             }
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
-                if let Some(wardrobe) = p.wardrobe.ticket() {
+                if p.pet.bond != companion::Bond::default() {
+                    let actor = companion::Actor {
+                        fight: MeleeHandoff {
+                            seam: SeamHandoff {
+                                player: carried,
+                                fractures,
+                            },
+                            melee: p.melee,
+                        },
+                        wardrobe: p.wardrobe.ticket(),
+                        condition: p.condition.ticket(),
+                        reserved: 0,
+                    };
+                    ctx.handoff(
+                        player,
+                        &target,
+                        &companion::Handoff {
+                            actor,
+                            bond: p.pet.bond,
+                        },
+                    )
+                    .is_ok()
+                } else if let Some(wardrobe) = p.wardrobe.ticket() {
                     ctx.handoff(
                         player,
                         &target,
@@ -2454,6 +2488,7 @@ impl MobPit {
         if p.dead_until.is_some() {
             return;
         }
+        let damage = p.pet.guarded_damage(damage);
         p.condition
             .strike(ctx.unix_ms(), p.wardrobe.kit(), sector, damage);
         p.hp -= damage;
@@ -2520,6 +2555,7 @@ impl MobPit {
                 id: entity,
                 principal,
                 wardrobe: wardrobe::Wardrobe::new(&name),
+                pet: Default::default(),
                 condition: condition::Condition::default(),
                 name,
                 state,
@@ -2571,6 +2607,7 @@ impl MobPit {
 
 mod airfield;
 mod blast;
+mod companion;
 mod condition;
 mod cross;
 mod landscape;
@@ -2772,7 +2809,7 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let ((state, credits, combat, approach, fractures, melee), ticket, condition) =
+        let ((state, credits, combat, approach, fractures, melee), ticket, condition, bond) =
             transfer::unpack(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
@@ -2821,6 +2858,9 @@ impl Zone for MobPit {
         self.admit(ctx, player, at, combat);
         if let Some(p) = self.players.get_mut(&player) {
             p.approach = approach;
+            if self.fleet.is_none() {
+                p.pet.bond = bond;
+            }
             p.melee = melee;
             if let Some(ticket) = ticket {
                 p.wardrobe.arrive(ctx, player, ticket);
@@ -2919,6 +2959,7 @@ impl Zone for MobPit {
             self.detonate(ctx, charge);
         }
         self.resolve_swings(ctx, swings);
+        self.step_companions(ctx);
         self.advance_ruin(ctx);
         self.step_mobs(ctx);
         for (id, p) in &mut self.players {
@@ -3008,6 +3049,9 @@ impl Zone for MobPit {
                 look,
                 gear,
                 physique,
+                companion,
+                companion_stamp,
+                companion_ready_ms,
                 wear_version,
                 marked_ms,
                 marks,
@@ -3020,6 +3064,16 @@ impl Zone for MobPit {
                 };
                 if let Some(p) = self.players.get_mut(&id) {
                     p.level = p.level.max(level);
+                    // The flight room uses island coordinates and has no
+                    // combat floor. Keep the account's selection for home.
+                    if self.fleet.is_none() {
+                        p.pet.load(
+                            companion,
+                            companion_stamp,
+                            companion_ready_ms,
+                            ctx.unix_ms(),
+                        );
+                    }
                     p.condition.load(
                         condition::Record {
                             wear_version,
@@ -3107,6 +3161,9 @@ impl Zone for MobPit {
     }
 
     fn on_fact_settled(&mut self, ctx: &mut Ctx<'_, Self>, settlement: FactSettlement) {
+        if settlement.is::<mobpit_crawler::SaveCompanionInput>() {
+            return;
+        }
         if settlement.is::<mobpit_crawler::SaveConditionInput>() {
             self.settle_condition(ctx, settlement);
             return;
@@ -3343,14 +3400,20 @@ impl Entity for Player {
 
 impl Project<PlayerView> for Player {
     fn view(&self) -> Option<PlayerView> {
+        let (pet_status, pet_offset) = self.pet.pose(self.state);
         let [motor, attitude, course, boarding] = self.pilot.words();
         Some(PlayerView::project(
             self,
             PlayerViewRest {
                 motor,
-                attitude,
-                course,
-                boarding,
+                instruments: if [attitude, course, boarding] == [0; 3] {
+                    Vec::new()
+                } else {
+                    [attitude, course, boarding]
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes)
+                        .collect()
+                },
                 hp: self.hp.clamp(0, 255) as u8,
                 swing: self.swing_anim,
                 level: self.level.min(u32::from(u16::MAX)) as u16,
@@ -3363,6 +3426,9 @@ impl Project<PlayerView> for Player {
                 physique: self.wardrobe.current.physique,
                 condition: self.condition.body(),
                 wear: self.condition.visible(self.wardrobe.kit()),
+                pet: self.pet.bond.visible(),
+                pet_status,
+                pet_offset,
             },
         ))
     }

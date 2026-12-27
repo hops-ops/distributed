@@ -65,12 +65,19 @@ impl Grotto {
             }
             Ok::<_, String>(Arc::new(Material::Basic(mat)))
         };
+        let (rock, gem, cap, pool, shaft) = futures_util::try_join!(
+            make(include_str!("grotto/rock.wgsl"), Over::Opaque),
+            make(include_str!("grotto/gem.wgsl"), Over::Opaque),
+            make(include_str!("grotto/cap.wgsl"), Over::Opaque),
+            make(include_str!("grotto/pool.wgsl"), Over::Water),
+            make(include_str!("grotto/shaft.wgsl"), Over::Light),
+        )?;
         Ok(Self {
-            rock: make(include_str!("grotto/rock.wgsl"), Over::Opaque).await?,
-            gem: make(include_str!("grotto/gem.wgsl"), Over::Opaque).await?,
-            cap: make(include_str!("grotto/cap.wgsl"), Over::Opaque).await?,
-            pool: make(include_str!("grotto/pool.wgsl"), Over::Water).await?,
-            shaft: make(include_str!("grotto/shaft.wgsl"), Over::Light).await?,
+            rock,
+            gem,
+            cap,
+            pool,
+            shaft,
         })
     }
 

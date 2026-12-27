@@ -555,6 +555,15 @@ mod tests {
         assert_eq!(before, lands(&solids, strikes[30]).map(point));
         room.tell(&report);
         super::super::tell_pieces(&report);
+        // A doorway can deliver the report before the first input replay.
+        // A cached terrain grid must never restore the missing stones.
+        assert!(super::super::prime_prediction(
+            context,
+            &room.terrain().heights
+        ));
+        super::super::PREDICTED_ROOM.with_borrow(|slot| {
+            assert_eq!(slot.as_ref().unwrap().ground().len(), room.ground().len());
+        });
         let solids = room.colliders();
         let after: Vec<_> = strikes
             .iter()

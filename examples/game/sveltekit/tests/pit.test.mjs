@@ -278,11 +278,18 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			}, null, ready).catch(report('World did not render'));
 		};
 		await waitForGame(page);
-		if (await page.evaluate(() => !!window.mobpit.renderer)) {
+		const companion = await page.evaluate(() => !!window.mobpit.renderer);
+		if (companion) {
 			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0, null, ready);
 			await activate(page.getByRole('button', { name: 'World controls', exact: true }));
 			await page.locator('#habitat-controls').waitFor();
 			await activate(page.getByRole('button', { name: 'Close world controls' }));
+			await page.locator('#habitat-controls').waitFor({ state: 'hidden' });
+			await activate(page.getByRole('button', { name: 'Choose companion' }));
+			await activate(page.getByRole('button', { name: /Bramble · Dog/ }));
+			await page.locator('.pit-companion[data-pet="3"]').waitFor();
+			await page.keyboard.press('Digit8');
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
 		}
 		// A new document can commit while the software compositor is
 		// still presenting the old habitat. Require a fresh document, the
@@ -291,6 +298,11 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		await page.reload({ waitUntil: 'commit' });
 		await waitForGame(page);
 		assert.notEqual(await page.evaluate(() => performance.timeOrigin), originalPage);
+		if (companion) {
+			// Restored from the account on a new page without a guest identity.
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
+			await page.locator('.pit-companion[data-pet="3"][data-appearance="11"]').waitFor();
+		}
 		// The SvelteKit player stats use the signed-in GraphQL identity.
 		await activate(page.locator('.player-data summary'));
 		await page.getByTestId('xp').waitFor();
@@ -307,11 +319,20 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					client.render().filter(e => e.kind === kind).length === 4;
 			}, KIND.aircraft, { ...tick, timeout: 90_000 });
 			assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.motor & 15), 0);
+			assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.pet), 0, 'Bramble waits at home');
+			assert.equal(await page.locator('.pit-companion').isVisible(), false);
 			assert.equal(await page.textContent('[data-testid=user]'), 'ana');
 			await activate(page.getByRole('link', { name: /Leave field/ }));
 			await page.waitForURL(`${ORIGIN}/pit?airfield=0`);
 			await waitForGame(page);
 			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0, null, ready);
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
+			await page.locator('.pit-companion[data-pet="3"][data-appearance="11"]').waitFor();
+			await page.keyboard.press('Digit4');
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4, null, tick);
+			await page.keyboard.press('Digit6');
+			await activate(page.getByRole('button', { name: 'Recall companion' }));
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 0, null, tick);
 			await activate(page.locator('.player-data summary'));
 		}
 		// Opt into the grid using the same session and room.

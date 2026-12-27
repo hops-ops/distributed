@@ -33,6 +33,7 @@ use distributed_game_world::sound::{
 };
 use std::cell::RefCell;
 
+mod companion;
 mod flight;
 mod forge;
 mod layout;
@@ -64,6 +65,7 @@ struct Guest {
     seen_strikes: Vec<u32>,
     last_splash: u16,
     forge: forge::ForgeMixer,
+    pet: companion::Voice,
 }
 
 impl Guest {
@@ -77,6 +79,7 @@ impl Guest {
             seen_strikes: Vec::new(),
             last_splash: 0,
             forge: forge::ForgeMixer::new(),
+            pet: companion::Voice::new(48000),
         }
     }
     fn init(&mut self, rate: u32, seed: u32) {
@@ -88,6 +91,7 @@ impl Guest {
         self.seen_strikes.clear();
         self.last_splash = 0;
         self.forge = forge::ForgeMixer::new();
+        self.pet = companion::Voice::new(rate.clamp(8000, 192000));
     }
     fn apply(&mut self) {
         if let Some(mixer) = &mut self.aircraft {
@@ -216,6 +220,7 @@ impl Guest {
             mixer.render(left, right);
         } else if let Some(synth) = self.synth.as_mut() {
             synth.render(left, right);
+            self.pet.mix(left, right);
         } else {
             left.fill(0.);
             right.fill(0.);
@@ -226,6 +231,12 @@ impl Guest {
 
 thread_local! {
     static AUDIO:RefCell<Guest> = const {RefCell::new(Guest::empty())};
+}
+
+/// Edge-triggered separately from the continuous environment frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_companion(kind: u32, action: u32) {
+    AUDIO.with(|guest| guest.borrow_mut().pet.cue(kind, action));
 }
 
 #[unsafe(no_mangle)]
