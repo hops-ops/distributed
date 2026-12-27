@@ -375,8 +375,8 @@ impl Ruin {
         if far != self.far {
             self.far = far;
             // What is dressed looks the same from there.
-            for part in self.parts.iter_mut().filter(|p| p.place.0 != u16::MAX) {
-                part.stale = true;
+            for part in &mut self.parts {
+                part.stale |= part.places.iter().any(|place| place.0 != u16::MAX);
             }
         }
         if let Some(part) = self.parts.iter_mut().find(|p| p.stale) {
