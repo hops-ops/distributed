@@ -11,9 +11,7 @@ use distributed_game_three::{
 use distributed_game_world::masonry::{
     center,
     daylight::{Daylight, ALL},
-    moved, wire, Breaks, Building, Cells, Frame, Hall, Loose,
-    Material::Glass,
-    Piece, Plan, V3,
+    moved, wire, Breaks, Building, Cells, Frame, Hall, Loose, Piece, Plan, V3,
 };
 use std::collections::BTreeSet;
 
