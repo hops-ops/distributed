@@ -1796,6 +1796,52 @@ fn everyone_sees_the_same_broken_wall() {
     assert_eq!(first, seen(&mirrors[2].1), "who looks in from next door");
 }
 
+/// Each join takes a number, and players are known by theirs.
+#[test]
+fn a_stone_is_seen_however_many_came_before() {
+    let clock = ManualClock::new();
+    let mut room = host("pit.1.-1", &clock);
+    let context = game_sim::mobpit::PitRoomContext {
+        seed: DEFAULT_SEED,
+        x: 1,
+        y: -1,
+    };
+    let sites = game_sim::mobpit::RoomMovement::new(context).sites();
+    let [[x, y], _] = sites.ruin.expect("a wall").area();
+    for _ in 0..995 {
+        join(&mut room, "guest");
+    }
+    let mason = join(&mut room, "mason");
+    for i in 0..20 {
+        join(&mut room, &format!("guest {i}"));
+    }
+    room.zone_mut().place_player(mason.1, x + 6., y - 0.6);
+    let mut mirror = distributed_game::ClientMirror::new();
+    for seq in 1..400 {
+        let input = PitInput {
+            yaw: std::f32::consts::FRAC_PI_2,
+            pitch: -0.3,
+            buttons: PitInput::ATTACK | PitInput::AIM,
+            ..PitInput::default()
+        };
+        let input = distributed_game::GameInput::to_payload(&input);
+        room.push_input(mason.0, seq, seq, &input);
+        room.zone_mut().set_player_hp(mason.1, 100);
+        for out in tick(&mut room, &clock) {
+            match out {
+                Outbound::Frame { client, frame } if client == mason.0 => {
+                    mirror.apply(&frame).expect("a frame");
+                }
+                _ => {}
+            }
+        }
+    }
+    observe(&mut room, &clock, mason.0, &mut mirror);
+    let loose = ruin(&room).1;
+    assert!(loose > 3, "{loose}");
+    assert_eq!(seen(&mirror).len() - 1, loose);
+}
+
 /// The restored room has the same ruin, the way leads through it in both
 /// directions, and nothing heals. It is not checked that a way is open for every
 /// walk: whoever walks through shoves loose stones, and those may jam in the gap.

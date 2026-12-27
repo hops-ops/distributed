@@ -24,7 +24,8 @@ use std::{
     sync::Arc,
 };
 
-pub(super) const LOOSE_ENTITY_BASE: u32 = 2000;
+/// Above players, who count up from 1000, and what they ride and hold.
+pub(super) const LOOSE_ENTITY_BASE: u32 = 0x40000;
 /// Wire types of a loose stone's place and turn.
 pub const LOOSE_POS: FieldType = FieldType::quant_centered(32.0, 16);
 pub const LOOSE_TURN: FieldType = FieldType::quant_centered(1.01, 13);
