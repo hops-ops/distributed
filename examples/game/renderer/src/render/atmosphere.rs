@@ -233,7 +233,7 @@ impl SkyCycle {
         let dusk = 1. - smooth(-0.13, 0., up);
         let gain = Vector3::new(1.15, 1.46, 1.62)
             .lerp(Vector3::new(1.3, 1.6, 2.3), low)
-            .lerp(Vector3::new(2.5, 5.2, 4.7), dusk)
+            .lerp(Vector3::new(1.95, 5.2, 4.7), dusk)
             * (3. - 2. * smooth(-0.12, -0.04, up))
             * smooth(-0.31, -0.12, up);
         // The blue hour (panorama.wgsl) and the glow of the night.
