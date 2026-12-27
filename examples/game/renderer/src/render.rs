@@ -2063,6 +2063,10 @@ impl Inner {
                 .map_err(|e| e.to_string())?;
             if self.environment.is_some() {
                 node.name = "Terrain".into();
+            } else {
+                // Grid has no shadow pass. The clipped strips already
+                // reject off-screen geometry before the renderer uploads it.
+                node.frustum_culled = false;
             }
             node.receive_shadow = self.environment.is_some();
             // Crags and the rock around a cave stand in the sun's way.
@@ -2072,11 +2076,11 @@ impl Inner {
         if let Some(grid) = self.grid.as_ref().filter(|_| self.environment.is_none()) {
             let sheet = crate::hydrology::build_surface(&ctx, &ground);
             if !sheet.indices.is_empty() {
-                let geometry = Arc::new(water::WaterRenderer::grid_geometry(sheet)?);
+                let geometry = Arc::new(clipped_mesh(sheet.positions, sheet.uvs, sheet.indices)?);
                 let material = Arc::clone(&grid.surface);
                 let handle =
                     self.spawn_material(root, Arc::clone(&geometry), material, Pose::default())?;
-                static_surfaces.push(clip::Surface::new(handle, &geometry));
+                static_surfaces.push(clip::Surface::sheet(handle, &geometry, Vector3::ZERO));
                 let node = self
                     .gpu
                     .scene_mut()
@@ -2084,6 +2088,9 @@ impl Inner {
                     .map_err(|err| err.to_string())?;
                 node.render_order = -2;
                 node.name = "Basin".into();
+                // The flat bounds above use the water level. The geometry's
+                // original Y coordinates carry depth, not world height.
+                node.frustum_culled = false;
             }
         }
 
@@ -4885,7 +4892,11 @@ fn mesh_from_terrain(
         }
         (colors, turf)
     });
-    let mut geometry = attribute_mesh(mesh.positions, mesh.uvs, mesh.indices)?;
+    let mut geometry = if habitat.is_some() {
+        attribute_mesh(mesh.positions, mesh.uvs, mesh.indices)?
+    } else {
+        clipped_mesh(mesh.positions, mesh.uvs, mesh.indices)?
+    };
     geometry.set_attribute(
         "normal",
         Attribute::F32(BufferAttribute::new(mesh.normals, 3, false).map_err(|e| e.to_string())?),
@@ -5000,6 +5011,18 @@ fn attribute_mesh(
         .map(|p| p.distance_squared(center))
         .fold(0., f64::max)
         .sqrt();
+    let mut geometry = clipped_mesh(positions, uvs, indices)?;
+    geometry.bounding_sphere = Some(Sphere { center, radius });
+    Ok(geometry)
+}
+
+// Meshes clipped exclusively by Surface use their actual strip bounds,
+// including shader displacement. They don't need a second sphere scan.
+fn clipped_mesh(
+    positions: Vec<f32>,
+    uvs: Vec<f32>,
+    indices: Vec<u32>,
+) -> Result<BufferGeometry, String> {
     let mut geometry = BufferGeometry::default();
     geometry.set_attribute(
         "position",
@@ -5010,7 +5033,6 @@ fn attribute_mesh(
         Attribute::F32(BufferAttribute::new(uvs, 2, false).map_err(|err| err.to_string())?),
     );
     geometry.set_index(Some(indices));
-    geometry.bounding_sphere = Some(Sphere { center, radius });
     Ok(geometry)
 }
 

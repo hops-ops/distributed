@@ -83,6 +83,10 @@ impl Surface {
         // displacement and .12 m of swash. Held water can reach .125 m
         // over a bank .38 m above datum. Contacts are added per frame.
         let padding = Vector3::new(waves * 0.58, waves + 0.8, waves * 0.58);
+        Self::sheet(node, geometry, padding)
+    }
+
+    pub fn sheet(node: Object3D, geometry: &BufferGeometry, padding: Vector3) -> Self {
         Self::padded(node, geometry, padding, |_| {
             game_sim::mobpit::drainage::BASIN.level()
         })

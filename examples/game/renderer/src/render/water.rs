@@ -7,7 +7,7 @@ mod fft;
 mod grid;
 pub(super) use grid::Grid;
 mod splash;
-use crate::hydrology::{self, Sheet, Water};
+use crate::hydrology::{self, Sheet};
 use distributed_game_world::water::{
     boats::{vessel_pose, HullDisplacement},
     interaction::{
@@ -483,11 +483,7 @@ impl WaterRenderer {
                     batch.append(tile, rx - x, ry - y);
                 }
             }
-            let geometry = Arc::new(attribute_mesh(
-                batch.positions,
-                batch.climate,
-                batch.indices,
-            )?);
+            let geometry = Arc::new(clipped_mesh(batch.positions, batch.climate, batch.indices)?);
             let phase = hydrology::phase(
                 &PitRoomContext {
                     seed: self.seed,
@@ -517,6 +513,9 @@ impl WaterRenderer {
                 )));
                 let node = gpu.scene_mut().get_mut(sheet).map_err(|e| e.to_string())?;
                 node.scale.z = -1.;
+                // Surface::water bounds the displaced waves. A sphere
+                // around the encoded bed depth cannot do that.
+                node.frustum_culled = false;
                 node.name = "Connected water".into();
                 sheet
             };
@@ -543,11 +542,6 @@ impl WaterRenderer {
         Ok(())
     }
 
-    pub(super) fn grid_geometry(water: Water) -> Result<BufferGeometry, String> {
-        let mut geometry = attribute_mesh(water.positions, water.uvs, water.indices)?;
-        set_colors(&mut geometry, water.colors)?;
-        Ok(geometry)
-    }
     pub fn begin_contacts(&mut self, elapsed_ms: f64) {
         self.contacts.advance(elapsed_ms);
         let now = self.contacts.now();
