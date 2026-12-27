@@ -164,8 +164,8 @@ fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
     let flake=grains(vec3(c.own.x*.25,c.own.yz),.011);
     // It comes off where a board has stayed wet, not everywhere.
     let weak=smoothstep(.50,.78,grains(c.own*vec3(.5,1.,1.),.30).y)*out;
-    let thin=.41*flake.x+.35*blot.z+.12*g.fibre.x+.10*g.late+out*.16*foot+.05*rim+.13*weak-.012;
-    let bare=smoothstep(.755,.785,thin)*fine(c,.03);
+    let thin=.27*flake.x+.17*flake.y+.33*blot.z+.13*g.fibre.x+.10*g.late+out*.16*foot+.05*rim+.12*weak-.012;
+    let bare=smoothstep(.735,.760,thin)*fine(c,.03);
     // Bare wood outside turns grey.
     let grey=vec3(.370,.335,.285)*(.72+.56*g.fibre.x)*(1.-.30*g.late);
     color=mix(color,mix(wood.rgb*.85,grey,.80*out),bare);
