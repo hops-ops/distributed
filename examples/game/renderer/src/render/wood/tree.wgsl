@@ -92,7 +92,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         color=mix(vec3(.085,.062,.045),mix(green,green*vec3(1.35,1.12,.80),smoothstep(.86,1.,tone)),1.-wood);
         blade=color*(1.-wood);
     }
-    if cover<=0. || dither<sight_mask(vec2(0.),0.,s.view_position) {discard;}
+    // No twig grows into a house.
+    if cover<=0. || indoors(s.position)>.5 || dither<sight_mask(vec2(0.),0.,s.view_position) {discard;}
     face=stone_face(normalize(s.normal),s.view_position,relief,1.);
     let up=smoothstep(.30,.85,s.local_normal.y*select(-1.,1.,s.local_normal.y>0. || bark));
     color*=1.-.30*deposits.y*select(.4,1.,bark);
@@ -126,7 +127,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     // Sunlight is thrown from leaf to leaf, and comes out on that side of the crown.
     let lump=.5+.5*dot(outward,climate.sun.xyz);
     let beam=climate.solar.rgb*climate.solar.w;
-    result.emissive+=blade*(vec3(1.30,1.10,.50)*through_leaf(s.position,n)
-        +vec3(1.13,1.,.70)*beam*(.24+.50*lump*lump));
+    result.emissive+=blade*(vec3(.92,.80,.58)*through_leaf(s.position,n)
+        +vec3(.95,.90,.80)*beam*(.16+.34*lump*lump));
     return without_sky(s,result,.6);
 }
