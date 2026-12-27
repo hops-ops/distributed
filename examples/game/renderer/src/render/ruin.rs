@@ -363,7 +363,7 @@ fn mesh(skin: Skin, extra: &[Extra]) -> Result<Arc<BufferGeometry>, String> {
     Ok(Arc::new(mesh))
 }
 
-fn put(
+pub(super) fn put(
     gpu: &mut GpuApp,
     parent: Object3D,
     looks: &Looks,
@@ -932,6 +932,8 @@ pub(super) async fn looks(
         include_str!("ruin/lining.wgsl"),
         include_str!("ruin/roofing.wgsl"),
         include_str!("ruin/iron.wgsl"),
+        include_str!("ruin/laid.wgsl"),
+        include_str!("ruin/street.wgsl"),
     ]
     .join("\n");
     let program = ShaderProgram::with_surface(

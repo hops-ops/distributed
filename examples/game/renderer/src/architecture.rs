@@ -484,7 +484,7 @@ pub(crate) fn build_styled(
 ) -> (Architecture, Vec<u8>) {
     let sites = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
     let plan = settlement_plan(ctx, layout, terrain, &sites, style.is_some());
-    let (mesh, tags, _) = finish_parts(ctx, layout, terrain, &plan, style, None);
+    let (mesh, tags, ..) = finish_parts(ctx, layout, terrain, &plan, style, None);
     (mesh, tags)
 }
 
@@ -512,7 +512,7 @@ pub(crate) fn build_living_with_plan(
     plan: &SettlementPlan,
     style: Option<&BuildingStyle>,
 ) -> (Architecture, Vec<u8>, Architecture) {
-    let (mesh, tags, trees, _) = build_stonework(ctx, layout, terrain, plan, style);
+    let (mesh, tags, trees, ..) = build_stonework(ctx, layout, terrain, plan, style);
     (mesh, tags, trees)
 }
 
@@ -523,10 +523,11 @@ pub(crate) fn build_stonework(
     terrain: &RoomTerrain,
     plan: &SettlementPlan,
     style: Option<&BuildingStyle>,
-) -> (Architecture, Vec<u8>, Architecture, Dressing) {
+) -> (Architecture, Vec<u8>, Architecture, Dressing, city::Works) {
     let mut trees = Architecture::default();
-    let (mesh, tags, dressing) = finish_parts(ctx, layout, terrain, plan, style, Some(&mut trees));
-    (mesh, tags, trees, dressing)
+    let (mesh, tags, dressing, works) =
+        finish_parts(ctx, layout, terrain, plan, style, Some(&mut trees));
+    (mesh, tags, trees, dressing, works)
 }
 
 fn finish_parts(
@@ -536,13 +537,14 @@ fn finish_parts(
     plan: &SettlementPlan,
     style: Option<&BuildingStyle>,
     trees: Option<&mut Architecture>,
-) -> (Architecture, Vec<u8>, Dressing) {
+) -> (Architecture, Vec<u8>, Dressing, city::Works) {
     let mut overrides = Vec::new();
-    let (mesh, dressing) = assemble(ctx, layout, terrain, plan, style, trees, |range, stone| {
-        if stone != layout.biome {
-            overrides.push((range, stone));
-        }
-    });
+    let (mesh, dressing, works) =
+        assemble(ctx, layout, terrain, plan, style, trees, |range, stone| {
+            if stone != layout.biome {
+                overrides.push((range, stone));
+            }
+        });
     let mut tags = finish_codes(&mesh, layout.biome, &[]);
     for (range, stone) in overrides {
         for code in &mut tags[range] {
@@ -561,7 +563,7 @@ fn finish_parts(
             *code |= GROWTH;
         }
     }
-    (mesh, tags, dressing)
+    (mesh, tags, dressing, works)
 }
 
 pub(crate) struct SettlementPlan {
@@ -657,7 +659,7 @@ fn assemble(
     style: Option<&BuildingStyle>,
     mut trees: Option<&mut Architecture>,
     mut record_finish: impl FnMut(std::ops::Range<usize>, u8),
-) -> (Architecture, Dressing) {
+) -> (Architecture, Dressing, city::Works) {
     debug_assert_eq!(plan.authored, style.is_some());
     let mut mesh = Architecture::default();
     let mut rng = Random::new(grid::mix(ctx.seed, 7219, ctx.x, ctx.y));
@@ -674,7 +676,7 @@ fn assemble(
         );
     }
     if temple((ctx.x, ctx.y)) {
-        return (mesh, Dressing::default());
+        return (mesh, Dressing::default(), city::Works::default());
     }
     // The rock around a cave stands where its walls would.
     let mut pieces = wall_pieces(layout.open);
@@ -743,8 +745,8 @@ fn assemble(
         }
     }
     if layout.pattern == game_sim::mobpit::city::CITY {
-        city::build(&mut mesh, ctx, &plan.city, &plan.cuts, record_finish);
-        return (mesh, Dressing::default());
+        let works = city::build(&mut mesh, ctx, &plan.city, &plan.cuts, record_finish);
+        return (mesh, Dressing::default(), works);
     }
     let visual_region = region(layout.biome);
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
@@ -844,7 +846,7 @@ fn assemble(
     // A small corner shoal may be the only solid surface in open sea.
     // Preserve it for collision without erecting a chain of burning hearths.
     if offshore_room(ctx.seed, (ctx.x, ctx.y)) {
-        return (mesh, dressing);
+        return (mesh, dressing, city::Works::default());
     }
     // The rare layout with fewer than two obstacles still has corner posts.
     // These small wall-top dishes are outside the traversal area.
@@ -874,7 +876,7 @@ fn assemble(
             radius: 0.14,
         });
     }
-    (mesh, dressing)
+    (mesh, dressing, city::Works::default())
 }
 
 /// Outcrops spread over the floor of a crystal hollow. Tall ones keep to the

@@ -51,23 +51,13 @@ impl Shop<'_> {
                 v[1] *= garden;
             }
             // A cast-iron grate around the trunk.
-            self.block([x, 0.016, z], [0.988, 0.036, 0.95], INK, Surface::Metal);
+            self.block([x, 0.016, z], [0.988, 0.036, 0.95], of::IRON);
             for i in -4..=4 {
-                self.block(
-                    [x + i as f32 * 0.103, 0.052, z],
-                    [0.044, 0.019, 0.89],
-                    tint(STONE, 0.39),
-                    Surface::Metal,
-                );
+                let bar = [0.044, 0.019, 0.89];
+                self.block([x + i as f32 * 0.103, 0.052, z], bar, of::IRON);
             }
         } else {
-            self.beam(
-                [x, 0., z],
-                [x, 3.91, z - 0.54],
-                0.153,
-                WOOD,
-                Surface::Timber,
-            );
+            self.beam([x, 0., z], [x, 3.91, z - 0.54], 0.153, of::WOOD);
             for i in 0..6 {
                 let (s, c) = (i as f32 * 2.4).sin_cos();
                 let leaf = tint(
@@ -95,105 +85,70 @@ impl Shop<'_> {
             }
         }
         if grade > 0 {
-            self.block(
-                [x, 1.11, z],
-                [0.39, 0.12, 0.36],
-                tint(OAK, 1.3),
-                Surface::Timber,
-            );
+            self.block([x, 1.11, z], [0.39, 0.12, 0.36], of::painted(0));
         }
     }
 
-    pub(super) fn stockpile(&mut self, p: CitySolid, timber: Color) {
+    pub(super) fn stockpile(&mut self, p: CitySolid) {
         let (x, z) = ((p.x0 + p.x1) * 0.5, (p.y0 + p.y1) * 0.5);
         if self.b.trade == Trade::Inn {
             for (u, v, k) in [(x - 0.17, z, 0.302), (x + 0.31, z + 0.107, 0.159)] {
                 let h = k * 3.;
-                let at = self.point([u, 0.012, v]);
-                self.m.lathe_as(
-                    at,
-                    &[
-                        (0., 0.84 * k, timber),
-                        (h * 0.37, k, OAK),
-                        (h * 0.69, k, OAK),
-                        (h, 0.84 * k, timber),
-                    ],
-                    12,
-                    0.,
-                    0.,
-                    Surface::Timber,
-                );
+                let at = [u, 0.012, v];
+                let staves = [[0., 0.84], [0.37, 1.], [0.69, 1.], [1., 0.84]];
+                self.turn(at, &staves.map(|[a, r]| [h * a, k * r]), 16, of::WOOD);
                 for (a, r) in [(0.08, 0.93), (0.44, 1.02), (0.87, 0.94)] {
-                    self.m.lathe_as(
-                        at,
-                        &[(h * a, r * k, INK), (h * (a + 0.056), r * k, INK)],
-                        12,
-                        0.,
-                        0.,
-                        Surface::Metal,
-                    );
+                    let hoop = [a, a + 0.056].map(|a| [h * a, r * k]);
+                    self.turn(at, &hoop, 16, of::IRON);
                 }
             }
             return;
         }
         for (y, w) in [(0.022, 0.931), (0.483, 0.802)] {
-            self.block([x, y, z], [w, 0.446, 0.621], timber, Surface::Timber);
+            self.block([x, y, z], [w, 0.446, 0.621], of::WOOD);
             for x in [x - w * 0.5 + 0.05, x + w * 0.5 - 0.05] {
-                self.block([x, y, z], [0.083, 0.457, 0.679], OAK, Surface::Timber);
+                self.block([x, y, z], [0.083, 0.457, 0.679], of::BOARD);
             }
             for h in [y + 0.046, y + 0.378] {
-                self.block([x, h, z - 0.32], [w, 0.063, 0.056], OAK, Surface::Timber);
+                self.block([x, h, z - 0.32], [w, 0.063, 0.056], of::BOARD);
             }
             self.beam(
                 [x - w * 0.42, y + 0.082, z - 0.331],
                 [x + w * 0.42, y + 0.4, z - 0.331],
                 0.047,
-                OAK,
-                Surface::Timber,
+                of::BOARD,
             );
         }
     }
 
     pub(super) fn door(&mut self, front: bool, z: f32, top: f32, hall: bool) {
-        let c = if hall { STONE } else { WOOD };
+        let of = if hall {
+            of::ASHLAR
+        } else {
+            of::painted(self.paint)
+        };
         for side in [-1., 1.] {
             let u = side * (DOOR + 0.082);
-            self.block([u, 0., z + 0.08], [0.177, 2.7, 0.52], c, Surface::Timber);
-            self.block([u, 0., z + 0.06], [0.25, 0.32, 0.59], INK, Surface::Masonry);
-            self.block(
-                [u, 2.36, z + 0.057],
-                [0.27, 0.21, 0.59],
-                OAK,
-                Surface::Timber,
-            );
+            self.block([u, 0., z + 0.08], [0.177, 2.7, 0.52], of);
+            self.block([u, 0., z + 0.06], [0.25, 0.32, 0.59], of::GRANITE);
+            self.block([u, 2.36, z + 0.057], [0.27, 0.21, 0.59], of::BOARD);
             if self.state.near() {
                 self.lantern([u, 1.82, z - 0.267], 0.87);
                 self.lantern([u, 1.83, z + 0.43], 0.79);
             }
         }
-        self.block(
-            [0., 2.57, z + 0.04],
-            [2. * DOOR + 0.55, 0.21, 0.62],
-            c,
-            Surface::Timber,
-        );
+        self.block([0., 2.57, z + 0.04], [2. * DOOR + 0.55, 0.21, 0.62], of);
         self.block(
             [0., 2.775, z - 0.073],
             [2. * DOOR + 0.71, 0.066, 0.46],
-            OAK,
-            Surface::Timber,
+            of::BOARD,
         );
         if !front {
             return;
         }
         if hall {
             let h = (top + 2.78) * 0.5;
-            self.block(
-                [0., h - 0.945, z],
-                [1.96, 1.89, 0.26],
-                COPPER,
-                Surface::Metal,
-            );
+            self.block([0., h - 0.945, z], [1.96, 1.89, 0.26], of::COPPER);
             // A brass compass over the hall doors, repeated in the runner.
             let at = |r: f32, t: f32| [r * t.cos(), h + r * t.sin(), z - 0.145];
             for i in 0..8 {
@@ -212,26 +167,11 @@ impl Shop<'_> {
         } else {
             // A swinging double-sided trade sign with two short chains.
             let x = -DOOR - 0.065;
-            self.block(
-                [x, 2.837, z - 0.94],
-                [0.065, 0.078, 1.98],
-                INK,
-                Surface::Metal,
-            );
+            self.block([x, 2.837, z - 0.94], [0.065, 0.078, 1.98], of::IRON);
             for dz in [-1.24, -1.79] {
-                self.block(
-                    [x, 2.583, z + dz],
-                    [0.035, 0.263, 0.035],
-                    INK,
-                    Surface::Metal,
-                );
+                self.block([x, 2.583, z + dz], [0.035, 0.263, 0.035], of::IRON);
             }
-            self.block(
-                [x, 1.915, z - 1.515],
-                [0.071, 0.709, 0.87],
-                OAK,
-                Surface::Timber,
-            );
+            self.block([x, 1.915, z - 1.515], [0.071, 0.709, 0.87], of::BOARD);
             for dir in [-1., 1.] {
                 let (a, b) = (z - 1.515 - dir * 0.38, z - 1.515 + dir * 0.38);
                 let u = x + dir * 0.039;
@@ -298,7 +238,7 @@ impl Shop<'_> {
         }
         if self.state.near() {
             for u in [x(0), x(n)] {
-                self.beam([u, 2.073, z], [u, 2.414, front], 0.035, INK, Surface::Metal);
+                self.beam([u, 2.073, z], [u, 2.414, front], 0.035, of::IRON);
             }
         }
     }
@@ -308,17 +248,11 @@ impl Shop<'_> {
         let x = (a + b) * 0.5;
         let length = (b - a) * 0.66;
         let h = 0.739;
-        self.block(
-            [x, h - 0.2, z - 0.133],
-            [length, 0.199, 0.245],
-            WOOD,
-            Surface::Timber,
-        );
+        self.block([x, h - 0.2, z - 0.133], [length, 0.199, 0.245], of::WOOD);
         self.block(
             [x, h - 0.04, z - 0.147],
             [length + 0.05, 0.051, 0.263],
-            OAK,
-            Surface::Timber,
+            of::BOARD,
         );
         for i in 0..19 {
             let key = grid::hash32(self.b.key ^ i);
@@ -360,46 +294,48 @@ impl Shop<'_> {
         self.block(
             [0., h - 0.06, 0.],
             [2. * w + 0.43, 0.15, 2. * d + 0.43],
-            INK,
-            Surface::Timber,
+            of::IRON,
         );
         if b.trade == Trade::Hall {
-            for (r, y, c) in [(4., 0.09, COPPER), (3.17, 0.97, GOLD), (2.86, 1.27, INK)] {
-                self.block([0., h + y, 0.], [r * 2., 1., r * 2.], c, Surface::Metal);
+            for (r, y, of) in [
+                (4., 0.09, of::COPPER),
+                (3.17, 0.97, of::BRASS),
+                (2.86, 1.27, of::COPPER),
+            ] {
+                self.block([0., h + y, 0.], [r * 2., 1., r * 2.], of);
             }
-            self.m.lathe_as(
-                self.point([0., h + 2.27, 0.]),
-                &[
-                    (0., 2.81, COPPER),
-                    (1.7, 2.43, COPPER),
-                    (2.7, 1.83, COPPER),
-                    (3.6, 0.65, GOLD),
-                    (4.31, 0.41, GOLD),
-                    (6.89, 0.05, GOLD),
-                ],
+            let foot = [0., h + 2.27, 0.];
+            let dome = [
+                [0., 2.81],
+                [0.9, 2.68],
+                [1.7, 2.43],
+                [2.3, 2.12],
+                [2.8, 1.75],
+                [3.2, 1.3],
+                [3.6, 0.65],
+            ];
+            self.turn(foot, &dome, 32, of::COPPER);
+            self.turn(
+                foot,
+                &[[3.55, 0.65], [4.31, 0.41], [6.89, 0.05]],
                 16,
-                0.,
-                0.,
-                Surface::Metal,
+                of::BRASS,
             );
             for i in 0..8 {
-                let t = TAU * i as f32 / 8.;
-                self.beam(
-                    [2.76 * t.sin(), h + 2.38, 2.76 * t.cos()],
-                    [0.57 * t.sin(), h + 5.91, 0.57 * t.cos()],
-                    0.12,
-                    GOLD,
-                    Surface::Metal,
-                );
+                let (s, c) = (TAU * i as f32 / 8.).sin_cos();
+                for ends in dome.windows(2) {
+                    let [p, q] = [ends[0], ends[1]].map(|[y, r]| [r * s, foot[1] + y, r * c]);
+                    self.beam(p, q, 0.09, of::BRASS);
+                }
             }
             return;
         }
         let rise = 1.71 + grid::unit(grid::hash32(b.key ^ 761)) * 1.49;
-        let coat = match (b.key >> 4) % 4 {
-            0 => [0.402, 0.106, 0.039],
-            1 => [0.174, 0.213, 0.245],
-            2 => [0.323, 0.136, 0.073],
-            _ => [0.125, 0.211, 0.211],
+        let slates = (b.key >> 4) % 2 == 1;
+        let (cover, ridge) = if slates {
+            (of::SLATES, of::SLATE)
+        } else {
+            (of::TILES, of::TILE)
         };
         let foot = ring([0., h + 0.074, 0.], w + 0.183, d + 0.183);
         let gable = b.key % 3 == 2;
@@ -410,60 +346,79 @@ impl Shop<'_> {
         );
         for i in 0..4 {
             let j = (i + 1) % 4;
-            let first = self.m.materials.len();
-            if gable && i % 2 == 0 {
-                self.panel(
-                    [foot[i], cap[i], cap[j], foot[j]],
-                    self.wall,
-                    Surface::Masonry,
-                );
-                for k in [i, j] {
-                    self.beam(foot[k], cap[k], 0.13, WOOD, Surface::Timber);
-                }
-                self.beam(
-                    [(foot[i][0] + foot[j][0]) * 0.5, h + 0.1, foot[i][2]],
-                    cap[i],
-                    0.114,
-                    WOOD,
-                    Surface::Timber,
-                );
+            let corners = [foot[i], cap[i], cap[j], foot[j]];
+            // Along the eaves, and up the slope from them.
+            let way = |a: Point, b: Point| -> Point { std::array::from_fn(|k| b[k] - a[k]) };
+            let long = |v: Point| v.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let eaves = way(foot[i], foot[j]);
+            let wide = long(eaves);
+            let out = way(foot[i], cap[i]);
+            let on = |p: Point| {
+                let v = way(foot[i], p);
+                let u = (0..3).map(|k| v[k] * eaves[k]).sum::<f32>() / wide;
+                [u - 0.5 * wide, (long(v).powi(2) - u * u).max(0.).sqrt(), 0.]
+            };
+            let slope = on(cap[i])[1];
+            let normal = {
+                let n: Point = std::array::from_fn(|k| {
+                    let (a, b) = ((k + 1) % 3, (k + 2) % 3);
+                    eaves[a] * out[b] - eaves[b] * out[a]
+                });
+                let far = long(n) * if n[1] < 0. { -1. } else { 1. };
+                n.map(|v| v / far)
+            };
+            let steep = gable && i % 2 == 0;
+            let of = if steep {
+                of::RENDER.with(self.coat)
             } else {
-                self.panel([foot[i], cap[i], cap[j], foot[j]], coat, Surface::Roof);
-                self.tag(first, TILES, 0);
+                cover
+            };
+            // A gable stands on the eaves, so it faces the way they do.
+            let normal = if steep {
+                let away = 0.5 * (foot[i][2] + foot[j][2]);
+                [0., 0., away.signum()]
+            } else {
+                normal
+            };
+            let shape = corners.map(|p| (self.point(p), [on(p)[0], on(p)[1] - 0.5 * slope, 0.]));
+            let normal = self.way(normal);
+            self.works.face(
+                of,
+                &shape,
+                normal,
+                (2, [0.5 * wide, 0.5 * slope]),
+                (self.tone, 0.),
+            );
+            if steep {
+                for k in [i, j] {
+                    self.beam(foot[k], cap[k], 0.17, of::OAK);
+                }
+                let middle = [(foot[i][0] + foot[j][0]) * 0.5, h + 0.1, foot[i][2]];
+                self.beam(middle, cap[i], 0.15, of::OAK);
             }
         }
-        self.block(
-            [0., h + rise - 0.034, 0.],
-            if gable {
-                [0.187, 0.137, d * 2. + 0.39]
+        // Along the ridge lie caps, one over the end of the next.
+        let (long, half) = if gable {
+            (2. * d + 0.39, true)
+        } else {
+            (1.26 * w, false)
+        };
+        let caps = (long / 0.34).round();
+        for i in 0..caps as i32 {
+            let at = long * ((i as f32 + 0.5) / caps - 0.5);
+            let (p, size) = if half {
+                ([0., h + rise - 0.03, at], [0.24, 0.07, long / caps + 0.03])
             } else {
-                [1.26 * w, 0.137, 0.19]
-            },
-            coat,
-            Surface::Roof,
-        );
+                ([at, h + rise - 0.03, 0.], [long / caps + 0.03, 0.07, 0.24])
+            };
+            self.block(p, size, ridge);
+        }
         let (x, z) = (0.56 * w, 0.53 * d);
-        self.block(
-            [x, h + 0.09, z],
-            [0.683, rise + 0.31, 0.573],
-            tint(STONE, 0.63),
-            Surface::Masonry,
-        );
-        self.block(
-            [x, h + rise + 0.4, z],
-            [0.789, 0.142, 0.68],
-            INK,
-            Surface::Masonry,
-        );
+        self.block([x, h + 0.09, z], [0.683, rise + 0.31, 0.573], of::BRICKWORK);
+        self.block([x, h + rise + 0.4, z], [0.789, 0.142, 0.68], of::STONE);
         for side in [-1., 1.] {
-            self.m.lathe_as(
-                self.point([x + side * 0.157, h + rise + 0.54, z]),
-                &[(0., 0.11, WOOD), (0.293, 0.103, WOOD), (0.355, 0.143, INK)],
-                6,
-                0.,
-                0.,
-                Surface::Masonry,
-            );
+            let pot = [[0., 0.11], [0.293, 0.095], [0.31, 0.125], [0.355, 0.125]];
+            self.turn([x + side * 0.157, h + rise + 0.54, z], &pot, 12, of::TILE);
         }
     }
 
@@ -482,11 +437,14 @@ impl Shop<'_> {
             rng = grid::hash32(rng.wrapping_add(1));
             grid::unit(rng)
         };
-        let course: f32 = if self.b.trade == Trade::Hall {
-            1. / 2.76
+        let hall = self.b.trade == Trade::Hall;
+        // A block of the hall, or a brick: how high it is, and its bed.
+        let (high, bed, of) = if hall {
+            (0.306, 0.312, of::STONE)
         } else {
-            1. / 5.75
+            (0.065, city::STOREY / 42., of::BRICK)
         };
+        let mut teeth = Vec::new();
         for (edge, sign) in [(a, 1.), (b, -1.)] {
             if edge.abs() >= limit - 0.01
                 || !damage.stands((i32::from(p.member) - sign as i32) as u16)
@@ -496,35 +454,42 @@ impl Shop<'_> {
             let above_door =
                 side.is_multiple_of(2) && level == 0 && (edge.abs() - DOOR).abs() < 0.01;
             let mut y = if above_door { 2.58 } else { p.base };
-            while y < p.top - 0.07 {
-                let w = 0.04 + 0.123 * draw();
-                let h = (course * 0.95).min(p.top - y);
-                let color = tint(self.wall, 0.54 + 0.58 * draw());
-                let dz = z + 0.5 * WALL;
-                let bottom = ring([edge + sign * w * 0.32, y, dz], 0.56 * w, 0.132);
-                let mut top = ring([edge + sign * w * 0.32, y + h, dz], 0.56 * w, 0.134);
-                for v in &mut top {
-                    if (v[0] - edge) * sign > 0. {
-                        v[0] += sign * (draw() - 0.5) * 0.065;
-                        v[1] -= draw() * h * 0.4;
-                    }
+            while y < p.top - high {
+                // Every other row was bonded into what fell out.
+                let odd = (y / bed).round() as i32 % 2 == 1;
+                for deep in [0.25, 0.75] {
+                    let w = if odd { 0.02 } else { 0.05 } + 0.11 * draw();
+                    let at = [edge + sign * 0.5 * w, y, z + deep * WALL];
+                    teeth.push((at, [w, high * (0.9 + 0.1 * draw()), 0.46 * WALL]));
                 }
-                let lower = bottom.map(|v| self.point(v));
-                let upper = top.map(|v| self.point(v));
-                self.m.join(&lower, &upper, color);
-                self.m.top(&upper, color);
-                self.m.face_as(&lower, tint(color, 0.7), Surface::Masonry);
-                y += course;
+                y += bed;
             }
         }
+        let mut splinters = Vec::new();
         if self.b.covered(damage, level) {
             for i in 0..7 {
                 let x = a + (i as f32 + 0.5) * (b - a) / 7.;
                 let drop = 0.047 + 0.18 * draw();
                 let end = [x + 0.18 * (draw() - 0.5), p.top - drop, z + WALL * draw()];
-                self.beam([x, p.top, z + 0.14], end, 0.049, OAK, Surface::Timber);
+                splinters.push(([x, p.top, z + 0.14], end));
             }
         }
+        for (at, size) in teeth {
+            self.shard(at, size, [draw() * 0.06, 0.04 * draw()], of);
+        }
+        for (from, to) in splinters {
+            self.beam(from, to, 0.05, of::painted(0));
+        }
+    }
+
+    /// Something that broke, turned by the first angle and tilted by the second.
+    fn shard(&mut self, [x, y, z]: Point, size: Point, [yaw, tilt]: [f32; 2], of: Of) {
+        let ((s, c), (u, v)) = (yaw.sin_cos(), tilt.sin_cos());
+        let axes = [[c * v, u, s * v], [-c * u, v, -s * u], [-s, 0., c]].map(|a| self.way(a));
+        let lift = 0.5 * (size[1] * v + size[0] * u);
+        let middle = self.point([x, y + lift, z]);
+        self.works
+            .block(middle, size.map(|v| 0.5 * v), axes, of, 0.5, |_, _| true);
     }
 
     pub(super) fn rubble(&mut self, [x, y, z]: Point, span: f32, key: u32, side: Option<u8>) {
@@ -544,7 +509,7 @@ impl Shop<'_> {
             });
         }
         let collapse = side.is_none();
-        let count = if collapse { 96 } else { 19 };
+        let count = if collapse { 160 } else { 42 };
         let mut key = key;
         let mut draw = || {
             key = grid::hash32(key.wrapping_add(1));
@@ -559,34 +524,23 @@ impl Shop<'_> {
                 .filter(|p| (p.x0..=p.x1).contains(&u) && (p.y0..=p.y1).contains(&v))
                 .map(|p| p.top)
                 .fold(0_f32, f32::max);
-            let w = if collapse {
-                0.35 + draw() * 0.85
+            // Bricks, whole and broken, lumps of the wall, and blocks of the hall.
+            let k = 0.45 + 0.55 * draw();
+            let (size, of) = if collapse && i % 3 == 0 {
+                ([0.5 * k, 0.3 * k, 0.4 * k], of::CORE)
+            } else if self.b.trade == Trade::Hall {
+                ([0.42 * k, 0.2, 0.25], of::STONE)
             } else {
-                0.089 + draw() * 0.32
+                ([0.215 * k, 0.065, 0.102], of::BRICK)
             };
-            let lift = if collapse {
-                0.069 + draw() * 0.22
-            } else {
-                0.035 + draw() * 0.088
-            };
-            let low = ring([xx, y + 0.013, zz], w * 0.52, w * 0.35);
-            let mut high = ring(
-                [xx + w * 0.15, y + lift, zz - w * 0.03],
-                w * 0.34,
-                w * 0.208,
-            );
-            high[0][1] += 0.12 * draw();
-            let color = tint(self.wall, 0.39 + draw() * 0.59);
-            let (a, b) = (low.map(|p| self.point(p)), high.map(|p| self.point(p)));
-            self.m.join(&a, &b, color);
-            self.m.top(&b, color);
+            let lean = [TAU * draw(), 0.3 * draw() * draw()];
+            self.shard([xx, y + 0.01, zz], size, lean, of);
             if collapse && i % 9 == 0 {
                 self.beam(
                     [xx - 0.98, y + 0.11, zz - 0.41],
                     [xx + 0.89, y + 0.23, zz + draw()],
-                    0.139,
-                    WOOD,
-                    Surface::Timber,
+                    0.16,
+                    of::WOOD,
                 );
             }
         }

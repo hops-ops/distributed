@@ -9,7 +9,8 @@ fn granite(c:Cut,q:vec3<f32>)->f32{
 }
 // Big stones that masons squared: sandstone, granite and limestone. Each came
 // from another bed, was dressed by another hand, and has weathered since. Paint 1
-// is a finer limestone, for what is carved: jambs, arches and copings.
+// is a finer limestone, for what is carved: jambs, arches and copings. Paint 3 was
+// sawn for a house in a town, with sharp edges and thin joints.
 fn ashlar(c:Cut,kind:i32)->Finish{
     let q=c.own;
     let old=1.-c.fresh;
@@ -20,13 +21,15 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     let sand=grains(q,.0026);
     let grit=detail(c,q.yxz,.0062);
     let sharp=fine(c,.0032);
-    let carved=kind==3 && c.paint==1;
+    let sawn=kind==3 && c.paint==3;
+    let carved=sawn||(kind==3 && c.paint==1);
     let coarse=select(1.,.35,carved);
 
     // Corners and edges have flaked off, on some much more than on others.
-    let flake=smoothstep(.58,.80,lump.x)*.020*r.z;
-    let worn=mix(.008,.042,r.x*r.x);
-    let joint=mortar(c,.0028+.0060*r.y*lump.z+.0040*(dent.x-.5)*fine(c,.012)+flake,.020,worn);
+    let sharper=select(1.,.22,sawn);
+    let flake=smoothstep(.58,.80,lump.x)*.020*r.z*sharper;
+    let worn=mix(.008,.042,r.x*r.x)*sharper;
+    let joint=mortar(c,.0028+.0060*r.y*lump.z*sharper+.0040*(dent.x-.5)*fine(c,.012)+flake,.020,worn);
 
     var color=mix(vec3(.420,.345,.245),vec3(.440,.385,.300),r.x);
     if kind==0 {color=mix(color,vec3(.380,.270,.200),.7*step(.88,r.y));}
@@ -98,7 +101,7 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     // Thin joints of lime, washed out here and there.
     let lime=mix(vec3(.120,.110,.092),vec3(.440,.410,.345),smoothstep(.38,.70,broad.z+.3*(dent.x-.5)));
     color=mix(color,lime*(.75+.5*sand.y),joint.fill*old);
-    relief+=joint.relief*old;
+    relief=relief*(1.-joint.fill)+joint.relief*old;
 
     // A break is clean, and lighter than what stood in the weather.
     core*=(.78+.44*sand.x)*(.85+.30*dent.x);

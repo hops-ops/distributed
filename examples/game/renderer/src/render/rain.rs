@@ -2,6 +2,7 @@
 //! contacts remain in absolute room space; only their GPU upload is rebased.
 //! Roofs are rasterized once from the actual streamed architecture batch.
 use super::*;
+use crate::architecture::stones::Skin;
 use crate::exposure::SurfaceRain;
 use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_world::{
@@ -287,19 +288,27 @@ impl Patch {
 
 /// Select exposed sloped roof triangles, distributed across structures. A
 /// drainage chart ends at a true low eave, rather than an interior roof tile.
-fn roofs(structures: &Architecture) -> (RoofGrid, Vec<Patch>) {
+fn roofs(structures: &Architecture, built: &Skin) -> (RoofGrid, Vec<Patch>) {
+    fn triangles<'a>(
+        positions: &'a [f32],
+        indices: &'a [u32],
+    ) -> impl Iterator<Item = (u32, [Vector3; 3])> + 'a {
+        let positions = positions.as_chunks::<3>().0;
+        let corners = indices.as_chunks::<3>().0.iter();
+        corners.map(|ids| (ids[0], ids.map(|i| point(positions[i as usize]))))
+    }
     let mut grid = RoofGrid::empty();
-    let positions = structures.positions.as_chunks::<3>().0;
     let mut candidates = Vec::new();
-    for ids in structures.indices.as_chunks::<3>().0 {
-        let p = ids.map(|i| point(positions[i as usize]));
+    let grown = triangles(&structures.positions, &structures.indices)
+        .map(|(i, p)| (p, structures.materials[i as usize] == Surface::Foliage));
+    let built = triangles(&built.positions, &built.indices).map(|(_, p)| (p, false));
+    for (p, foliage) in grown.chain(built) {
         let [a, b, c] = p;
         let normal = (b - a).cross(c - a);
         let area = normal.length() * 0.5;
         if area < 0.0001 || normal.y.abs() < 1e-5 || p.iter().all(|p| p.y < 0.12) {
             continue;
         }
-        let foliage = structures.materials[ids[0] as usize] == Surface::Foliage;
         grid.triangle(p, if foliage { 0.55 } else { 1. });
         let vertical = normal.y.abs() / (area * 2.);
         // A folded leaf has a smaller catchment than a slope of slate.
@@ -769,9 +778,10 @@ impl Rain {
         ctx: &PitRoomContext,
         layout: &PitRoomLayout,
         structures: &Architecture,
+        built: &Skin,
     ) {
         let key = (ctx.x, ctx.y);
-        let (roof, roof_patches) = roofs(structures);
+        let (roof, roof_patches) = roofs(structures, built);
         self.tiles.insert(
             key,
             Tile {
@@ -799,7 +809,7 @@ impl Rain {
         let Some(tile) = self.tiles.get_mut(&(ctx.x, ctx.y)) else {
             return;
         };
-        let (tree_roof, tree_patches) = roofs(trees);
+        let (tree_roof, tree_patches) = roofs(trees, &Skin::default());
         tile.roof = tile.static_roof.clone();
         for (roof, canopy) in tile.roof.cells.iter_mut().zip(tree_roof.cells) {
             if canopy.height > roof.height {
