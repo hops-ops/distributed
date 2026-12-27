@@ -283,15 +283,15 @@ fn grid(x: usize, y: usize) -> Result<BufferGeometry, String> {
     attribute_mesh(positions, uv, indices)
 }
 impl Batch {
-    async fn new(
-        gpu: &mut GpuApp,
+    async fn prepare(
+        gpu: &GpuApp,
         bindings: &[&GpuBuffer],
         mut geometry: BufferGeometry,
         shader: &str,
         capacity: usize,
         bytes: usize,
         order: i32,
-    ) -> Result<Self, String> {
+    ) -> Result<Attach<Self>, String> {
         let buffer = GpuBuffer::zeroed(gpu.renderer(), bytes as u64, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
         let source = format!("{}\n{}", include_str!("climate.wgsl"), shader);
@@ -309,24 +309,26 @@ impl Batch {
         p.fog = true;
         p.vertex_program = Some(Arc::new(shader));
         geometry.instance_count = Some(capacity as u32);
-        let root = gpu.insert_group();
-        let node = gpu
-            .spawn_with_material(
-                root,
-                Arc::new(geometry),
-                Arc::new(Material::Basic(mat)),
-                Default::default(),
-            )
-            .map_err(|e| e.to_string())?;
-        let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
-        item.frustum_culled = false;
-        item.visible = false;
-        item.render_order = order;
-        Ok(Self {
-            node,
-            buffer,
-            bytes: Vec::with_capacity(bytes),
-        })
+        Ok(Box::new(move |gpu| {
+            let root = gpu.insert_group();
+            let node = gpu
+                .spawn_with_material(
+                    root,
+                    Arc::new(geometry),
+                    Arc::new(Material::Basic(mat)),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+            item.frustum_culled = false;
+            item.visible = false;
+            item.render_order = order;
+            Ok(Self {
+                node,
+                buffer,
+                bytes: Vec::with_capacity(bytes),
+            })
+        }))
     }
     fn push(&mut self, data: &[f32]) {
         for v in data {
@@ -374,53 +376,57 @@ impl Surf {
                 shader,
             )
         };
-        let crest = Batch::new(
-            gpu,
-            &[climate, shore, spectrum],
-            grid(41, 41)?,
-            &wave_sheet(include_str!("surf/crest.wgsl")),
-            CRESTS,
-            CRESTS * CREST_BYTES,
-            1,
-        )
-        .await?;
-        let spray = Batch::new(
-            gpu,
-            &[climate, shore, spectrum],
-            environment::cards([[0., 0., 0.]])?,
-            &wave_sheet(include_str!("surf/spray.wgsl")),
-            // Each droplet is its own instance but all drops from a
-            // breaker share a single surveyed strand in storage.
-            CRESTS * SPRAY,
-            CRESTS * CREST_BYTES,
-            5,
-        )
-        .await?;
-        let swash = Batch::new(
-            gpu,
-            &[climate],
-            grid(PATCH_X, PATCH_Y)?,
-            include_str!("surf/swash.wgsl"),
-            PATCHES,
-            PATCHES * PATCH_X * PATCH_Y * 32,
-            1,
-        )
-        .await?;
-        let trail = Batch::new(
-            gpu,
-            &[climate, shore, spectrum],
-            grid(45, 5)?,
-            &format!(
-                "{}\n{}\n{}",
-                super::water::SHORE_SHADER,
-                include_str!("water/spectrum.wgsl"),
-                include_str!("surf/wake.wgsl")
+        let crest = wave_sheet(include_str!("surf/crest.wgsl"));
+        let spray = wave_sheet(include_str!("surf/spray.wgsl"));
+        let wake = [
+            super::water::SHORE_SHADER,
+            include_str!("water/spectrum.wgsl"),
+            include_str!("surf/wake.wgsl"),
+        ]
+        .join("\n");
+        let waves = [climate, shore, spectrum];
+        let conditions = [climate];
+        let (crest, spray, swash, trail) = futures_util::try_join!(
+            Batch::prepare(
+                gpu,
+                &waves,
+                grid(41, 41)?,
+                &crest,
+                CRESTS,
+                CRESTS * CREST_BYTES,
+                1,
             ),
-            TRAIL,
-            TRAIL * WAKE_BYTES,
-            1,
-        )
-        .await?;
+            Batch::prepare(
+                gpu,
+                &waves,
+                environment::cards([[0., 0., 0.]])?,
+                &spray,
+                // Each droplet is its own instance but all drops from a
+                // breaker share a single surveyed strand in storage.
+                CRESTS * SPRAY,
+                CRESTS * CREST_BYTES,
+                5,
+            ),
+            Batch::prepare(
+                gpu,
+                &conditions,
+                grid(PATCH_X, PATCH_Y)?,
+                include_str!("surf/swash.wgsl"),
+                PATCHES,
+                PATCHES * PATCH_X * PATCH_Y * 32,
+                1,
+            ),
+            Batch::prepare(
+                gpu,
+                &waves,
+                grid(45, 5)?,
+                &wake,
+                TRAIL,
+                TRAIL * WAKE_BYTES,
+                1,
+            ),
+        )?;
+        let (crest, spray, swash, trail) = (crest(gpu)?, spray(gpu)?, swash(gpu)?, trail(gpu)?);
         let mut material = MeshStandardMaterial::default();
         material.properties.vertex_colors = true;
         material.properties.side = Side::Double;

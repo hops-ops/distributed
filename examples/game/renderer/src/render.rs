@@ -86,6 +86,10 @@ use crate::terrain_mesh::visible_terrain;
 use crate::wall_layout::wall_pieces;
 use environment::Environment;
 
+/// Compile independent effects against a shared device, then attach their
+/// nodes in a fixed order. These closures live only during GPU startup.
+type Attach<T> = Box<dyn FnOnce(&mut GpuApp) -> Result<T, String>>;
+
 const EYE: f64 = 1.6;
 
 #[wasm_bindgen(start)]
@@ -1128,15 +1132,12 @@ impl PitRenderer {
     ///
     /// A string when the target cannot be copied.
     pub async fn readback(&self) -> Result<Vec<u8>, JsValue> {
-        let pending = {
-            let mut inner = self.inner.borrow_mut();
-            if inner.first_person && inner.arms.frame.kit().is_some() {
-                inner.gpu.read_presented()
-            } else {
-                inner.gpu.begin_readback()
-            }
-        }
-        .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        let pending = self
+            .inner
+            .borrow_mut()
+            .gpu
+            .begin_presented_readback()
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
         pending
             .finish()
             .await

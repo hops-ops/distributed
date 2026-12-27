@@ -57,7 +57,7 @@ pub async fn prepare_expanded_avatars(data: Vec<u8>) -> Result<AvatarLibrary, Js
     let a = validate(import_animated_decoded(&kael, &[a_bin], &textures[..cut]).map_err(error)?)?;
     pause().await?;
     let b = validate(import_animated_decoded(&lyra, &[b_bin], &textures[cut..]).map_err(error)?)?;
-    Ok(AvatarLibrary(Rc::new(Models([a, b], Default::default()))))
+    Ok(AvatarLibrary(Rc::new(Models([a, b]))))
 }
 
 fn glb_length(data: &[u8]) -> Result<usize, JsValue> {

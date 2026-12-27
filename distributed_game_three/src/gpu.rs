@@ -100,6 +100,7 @@ pub struct GpuApp {
     surface: wgpu::Surface<'static>,
     configuration: wgpu::SurfaceConfiguration,
     target: RenderTarget,
+    retained_frame: bool,
     scene: Scene,
     camera_node: Object3D,
     box_geom: Arc<BufferGeometry>,
@@ -237,6 +238,7 @@ impl GpuApp {
             input: OrbitInput::new(),
             follow,
             frames: 0,
+            retained_frame: false,
             hemi,
             sun,
             device,
@@ -624,12 +626,25 @@ impl GpuApp {
     pub fn begin_readback(&mut self) -> Result<PendingReadback, GpuError> {
         self.resize()?;
         self.place_camera()?;
-        // A previous present may have aliased the canvas texture over the
-        // offscreen colour attachment. Read the owned target, not the canvas.
-        self.target.restore_color();
-        self.renderer
-            .render(&mut self.scene, self.camera_node, &self.target)
-            .map_err(|err| GpuError(err.to_string()))?;
+        self.retained_frame = false;
+        self.begin_presented_readback()
+    }
+
+    /// Capture the presented view for games that place their own camera.
+    /// Copy a retained colour target as-is. A direct resolve used the
+    /// canvas, so replay that view into the owned target without changing
+    /// the camera or advancing the scene.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the draw or copy fails.
+    pub fn begin_presented_readback(&mut self) -> Result<PendingReadback, GpuError> {
+        if !self.retained_frame {
+            self.target.restore_color();
+            self.renderer
+                .render(&mut self.scene, self.camera_node, &self.target)
+                .map_err(|err| GpuError(err.to_string()))?;
+        }
         begin_target_copy(&self.renderer, &self.target)
     }
 
@@ -670,6 +685,7 @@ impl GpuApp {
             output == CanvasOutput::Direct && self.target.alias_color(&frame.texture).is_ok();
         self.target.options.store_multisampled_color_buffer = !direct;
         self.target.options.store_multisampled_depth_buffer = !direct;
+        self.retained_frame = false;
         let result = self
             .renderer
             .render(&mut self.scene, self.camera_node, &self.target);
@@ -692,6 +708,7 @@ impl GpuApp {
                 self.target.texture.size(),
             );
             self.renderer.queue.submit([encoder.finish()]);
+            self.retained_frame = true;
         }
         frame.present();
         self.frames = self.frames.wrapping_add(1);
@@ -744,6 +761,7 @@ impl GpuApp {
         }
         self.canvas.set_width(width);
         self.canvas.set_height(height);
+        self.retained_frame = false;
         self.target
             .set_size(&self.renderer.device, width, height)
             .map_err(|err| GpuError(err.to_string()))?;
@@ -929,7 +947,6 @@ pub fn listen_orbit(
 /// [`GpuApp`] borrow is released.
 pub struct PendingReadback {
     buffer: wgpu::Buffer,
-    queue: wgpu::Queue,
     width: u32,
     height: u32,
     stride: u32,
@@ -943,41 +960,50 @@ impl PendingReadback {
     ///
     /// [`GpuError`] when the map fails or times out.
     pub async fn finish(self) -> Result<Vec<u8>, GpuError> {
-        let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
-        self.queue.on_submitted_work_done(move || {
-            let _ = done_tx.send(());
-        });
-        wait_channel(&done_rx)
-            .await
-            .map_err(|_| GpuError("readback copy timed out".to_owned()))?;
-        yield_timeout().await;
-        let (sender, receiver) = futures_channel_oneshot();
-        self.buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = sender.send(result.map_err(|err| err.to_string()));
+        // Mapping waits for previous GPU uses of this buffer, including the
+        // copy above. Waiting for the whole queue first adds a round trip.
+        let window = web_sys::window();
+        let mut timer = None;
+        let ready = js_sys::Promise::new(&mut |resolve, reject| {
+            timer = window.as_ref().and_then(|w| {
+                w.set_timeout_with_callback_and_timeout_and_arguments_0(&reject, 2_000)
+                    .ok()
             });
-        receiver
-            .wait()
-            .await
-            .map_err(|_| GpuError("readback map cancelled".to_owned()))?
-            .map_err(|err| GpuError(format!("readback map failed ({:?}): {err}", self.format)))?;
+            self.buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = match result {
+                        Ok(()) => resolve.call0(&JsValue::UNDEFINED),
+                        Err(err) => {
+                            reject.call1(&JsValue::UNDEFINED, &JsValue::from_str(&err.to_string()))
+                        }
+                    };
+                });
+        });
+        let result = wasm_bindgen_futures::JsFuture::from(ready).await;
+        if let (Some(w), Some(handle)) = (window, timer) {
+            w.clear_timeout_with_handle(handle);
+        }
+        result.map_err(|err| {
+            let reason = err.as_string().unwrap_or_else(|| "timed out".into());
+            GpuError(format!("readback map failed ({:?}): {reason}", self.format))
+        })?;
         let slice = self.buffer.slice(..);
         let mapped = slice.get_mapped_range();
-        let mut pixels = Vec::with_capacity((self.width * self.height * 4) as usize + 8);
-        pixels.extend(self.width.to_le_bytes());
-        pixels.extend(self.height.to_le_bytes());
+        let width = self.width as usize * 4;
+        let mut pixels = Vec::with_capacity(width * self.height as usize + 8);
+        pixels.extend_from_slice(&self.width.to_le_bytes());
+        pixels.extend_from_slice(&self.height.to_le_bytes());
         let bgra = matches!(
             self.format,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
         );
         for row in mapped.chunks_exact(self.stride as usize) {
-            for texel in row[..(self.width * 4) as usize].as_chunks::<4>().0 {
-                if bgra {
-                    pixels.extend([texel[2], texel[1], texel[0], texel[3]]);
-                } else {
-                    pixels.extend(texel);
-                }
+            pixels.extend_from_slice(&row[..width]);
+        }
+        if bgra {
+            for texel in pixels[8..].as_chunks_mut::<4>().0 {
+                texel.swap(0, 2);
             }
         }
         drop(mapped);
@@ -1030,56 +1056,11 @@ fn begin_target_copy(
     renderer.queue.submit([encoder.finish()]);
     Ok(PendingReadback {
         buffer,
-        queue: renderer.queue.clone(),
         width,
         height,
         stride,
         format,
     })
-}
-
-fn futures_channel_oneshot() -> (std::sync::mpsc::SyncSender<Result<(), String>>, MapReceiver) {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    (sender, MapReceiver { receiver })
-}
-
-struct MapReceiver {
-    receiver: std::sync::mpsc::Receiver<Result<(), String>>,
-}
-
-impl MapReceiver {
-    async fn wait(self) -> Result<Result<(), String>, ()> {
-        for _ in 0..120 {
-            match self.receiver.try_recv() {
-                Ok(result) => return Ok(result),
-                Err(std::sync::mpsc::TryRecvError::Empty) => yield_timeout().await,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(()),
-            }
-        }
-        Err(())
-    }
-}
-
-async fn wait_channel<T>(receiver: &std::sync::mpsc::Receiver<T>) -> Result<T, ()> {
-    for _ in 0..120 {
-        match receiver.try_recv() {
-            Ok(value) => return Ok(value),
-            Err(std::sync::mpsc::TryRecvError::Empty) => yield_timeout().await,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(()),
-        }
-    }
-    Err(())
-}
-
-async fn yield_timeout() {
-    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-        if let Some(window) = web_sys::window() {
-            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 16);
-        } else {
-            let _ = resolve.call0(&wasm_bindgen::JsValue::NULL);
-        }
-    });
-    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
 fn adapter_label(adapter: &wgpu::Adapter) -> String {

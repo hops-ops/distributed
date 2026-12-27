@@ -198,22 +198,31 @@ impl WaterRenderer {
             include_str!("water/hull.wgsl"),
             include_str!("water/surface.wgsl")
         );
-        let program = ShaderProgram::with_projection(
-            gpu.renderer(),
-            &shader,
-            &[
-                field,
-                &shore_buffer,
-                &wave_buffer,
-                &impact_buffer,
-                clouds,
-                relief,
-            ],
-            &[],
-            include_str!("water/project.wgsl"),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        let seed = game_sim::mobpit::DEFAULT_SEED;
+        let ocean = Ocean::new(seed);
+        // FFT support is optional. A validation failure retains CPU waves.
+        let (program, gpu_ocean, spray) = futures_util::try_join!(
+            async {
+                ShaderProgram::with_projection(
+                    gpu.renderer(),
+                    &shader,
+                    &[
+                        field,
+                        &shore_buffer,
+                        &wave_buffer,
+                        &impact_buffer,
+                        clouds,
+                        relief,
+                    ],
+                    &[],
+                    include_str!("water/project.wgsl"),
+                )
+                .await
+                .map_err(|e| e.to_string())
+            },
+            async { Ok(GpuOcean::new(gpu, &wave_buffer, &ocean.spectrum).await.ok()) },
+            Spray::prepare(gpu, field),
+        )?;
         let mut mat = MeshBasicMaterial::default();
         mat.properties.vertex_program = Some(Arc::new(program));
         mat.properties.transparent = true;
@@ -222,9 +231,6 @@ impl WaterRenderer {
         mat.properties.side = Side::Double;
         mat.properties.fog = true;
         let material = Arc::new(Material::Basic(mat));
-        let seed = game_sim::mobpit::DEFAULT_SEED;
-        let ocean = Ocean::new(seed);
-        let gpu_ocean = GpuOcean::new(gpu, &wave_buffer, &ocean.spectrum).await.ok();
         let mut result = Self {
             material,
             sheet: None,
@@ -252,7 +258,7 @@ impl WaterRenderer {
             footfall: Footfall::default(),
             contact_origin: None,
             splashes: Splashes::default(),
-            spray: Spray::new(gpu, field).await?,
+            spray: spray(gpu)?,
             reduced_motion: false,
         };
         result.advance(gpu, 0., 0.25, 0., 0.)?;

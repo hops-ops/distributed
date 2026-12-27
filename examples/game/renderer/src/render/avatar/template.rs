@@ -1,0 +1,204 @@
+//! A validated Vesper scene is immutable. New players need their own joint
+//! transforms and animated face, but only the wardrobe pieces they equip.
+use super::super::{Attribute, Matrix4};
+use super::{error, patterns, Arc, Clip, NodeKind, Object3D, Outfit, Programs, Scene};
+use distributed_game_three::three_rs_wasm::{gltf::GltfInstance, scene::Node};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
+
+pub(super) struct Template {
+    scene: Scene,
+    nodes: Vec<Object3D>,
+    meshes: Vec<Object3D>,
+    animated: Vec<Object3D>,
+    clips: Vec<Arc<Clip>>,
+    pub patterns: patterns::Patterns,
+}
+
+impl Template {
+    pub fn new(mut scene: Scene, instance: GltfInstance) -> Result<Rc<Self>, String> {
+        let mut required: HashSet<_> = instance
+            .clips
+            .iter()
+            .flat_map(|clip| clip.tracks.iter().map(|track| track.target))
+            .collect();
+        for &id in &instance.meshes {
+            let part = scene.get_mut(id).map_err(error)?;
+            compact_skin(part)?;
+            if let Some(skin) = &part.skin {
+                required.extend(&skin.joints);
+            }
+        }
+        let animated = instance
+            .meshes
+            .iter()
+            .copied()
+            .filter(|id| required.contains(id))
+            .collect();
+        let mut nodes = Vec::new();
+        for id in instance.nodes {
+            let node = scene.get(id).map_err(error)?;
+            // The importer puts each standalone garment under a separate
+            // identity group. Keep every transformed, joint or tracked group.
+            if node.parent().is_none()
+                && node.matrix == Matrix4::IDENTITY
+                && !required.contains(&id)
+                && matches!(node.children(), [child] if matches!(scene.get(*child).map_err(error)?.kind, NodeKind::Mesh(_)))
+            {
+                continue;
+            }
+            nodes.push(id);
+        }
+        Ok(Rc::new(Self {
+            scene,
+            nodes,
+            meshes: instance.meshes,
+            animated,
+            clips: instance.clips,
+            patterns: Default::default(),
+        }))
+    }
+
+    pub fn bind(
+        self: &Rc<Self>,
+        scene: &mut Scene,
+        model: Object3D,
+        program: &Programs,
+        shadows: bool,
+    ) -> Result<(Wardrobe, Vec<Object3D>), String> {
+        let mut bound = HashMap::with_capacity(self.nodes.len() + self.animated.len());
+        let mut nodes = Vec::with_capacity(self.nodes.len());
+        for &source in &self.nodes {
+            let id = scene.insert_node(self.scene.get(source).map_err(error)?.clone());
+            bound.insert(source, id);
+            nodes.push(id);
+        }
+        for (&source, &id) in self.nodes.iter().zip(&nodes) {
+            let parent = self.scene.get(source).map_err(error)?.parent();
+            scene
+                .add(parent.map_or(model, |p| bound[&p]), id)
+                .map_err(error)?;
+        }
+        let mut wardrobe = Wardrobe {
+            template: self.clone(),
+            model,
+            bound,
+            program: program.clone(),
+            shadows,
+            shown: Vec::new(),
+        };
+        for &source in &self.animated {
+            wardrobe.part(scene, source)?;
+        }
+        Ok((wardrobe, nodes))
+    }
+}
+
+/// A shoe or earring uses a fraction of the full rig. Keep the four joint
+/// indices per vertex in the same order, but upload only referenced matrices.
+fn compact_skin(part: &mut Node) -> Result<(), String> {
+    let (Some(skin), NodeKind::Mesh(mesh)) = (&mut part.skin, &mut part.kind) else {
+        return Ok(());
+    };
+    if skin.joints.len() != skin.inverse_bind_matrices.len() {
+        return Err("invalid Vesper bind matrices".into());
+    }
+    let geometry = Arc::make_mut(&mut mesh.geometry);
+    let Some(Attribute::U16(indices)) = geometry.attributes.get_mut("skinIndex") else {
+        return Err("missing Vesper skin indices".into());
+    };
+    let mut used = Vec::new();
+    let mut slots = vec![None; skin.joints.len()];
+    for index in indices.array_mut() {
+        let old = usize::from(*index);
+        let slot = slots.get_mut(old).ok_or("invalid Vesper joint")?;
+        *index = *slot.get_or_insert_with(|| {
+            used.push(old);
+            (used.len() - 1) as u16
+        });
+    }
+    skin.joints = used.iter().map(|&i| skin.joints[i]).collect();
+    skin.inverse_bind_matrices = used
+        .iter()
+        .map(|&i| skin.inverse_bind_matrices[i])
+        .collect();
+    Ok(())
+}
+
+pub(super) struct Wardrobe {
+    pub template: Rc<Template>,
+    model: Object3D,
+    bound: HashMap<Object3D, Object3D>,
+    program: Programs,
+    shadows: bool,
+    pub shown: Vec<Object3D>,
+}
+
+impl Wardrobe {
+    pub fn clips(&self) -> Vec<Arc<Clip>> {
+        self.template
+            .clips
+            .iter()
+            .map(|clip| {
+                let mut clip = (**clip).clone();
+                for track in &mut clip.tracks {
+                    track.target = self.bound[&track.target];
+                }
+                Arc::new(clip)
+            })
+            .collect()
+    }
+
+    fn part(&mut self, scene: &mut Scene, source: Object3D) -> Result<Object3D, String> {
+        if let Some(&id) = self.bound.get(&source) {
+            return Ok(id);
+        }
+        let mut node = self.template.scene.get(source).map_err(error)?.clone();
+        let parent = node
+            .parent()
+            .and_then(|p| self.bound.get(&p).copied())
+            .unwrap_or(self.model);
+        if let Some(skin) = &mut node.skin {
+            for joint in &mut skin.joints {
+                *joint = self.bound[joint];
+            }
+        }
+        node.visible = false;
+        node.cast_shadow = self.shadows;
+        node.receive_shadow = self.shadows;
+        if let NodeKind::Mesh(m) = &mut node.kind {
+            let properties = Arc::make_mut(&mut m.materials[0]).properties_mut();
+            properties.vertex_program = Some(self.program.color.clone());
+            properties.shadow_program.clone_from(&self.program.shadow);
+            // Both WebGPU views use 4x MSAA. Keep depth writes and let the
+            // mask cover individual samples along a strand.
+            if node.name.starts_with("Flyaways_") {
+                properties.alpha_to_coverage = true;
+                properties.alpha_test = 0.11;
+            } else if node.name == "Brows" || node.name.starts_with("Hairline_") {
+                properties.alpha_to_coverage = true;
+            }
+        }
+        let id = scene.insert_node(node);
+        scene.add(parent, id).map_err(error)?;
+        self.bound.insert(source, id);
+        Ok(id)
+    }
+
+    pub fn equip(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
+        for id in self.shown.drain(..) {
+            scene.get_mut(id).map_err(error)?.visible = false;
+        }
+        let template = self.template.clone();
+        for &source in &template.meshes {
+            if outfit.visible(&template.scene.get(source).map_err(error)?.name) {
+                let id = self.part(scene, source)?;
+                scene.get_mut(id).map_err(error)?.visible = true;
+                self.shown.push(id);
+            }
+        }
+        Ok(())
+    }
+}
