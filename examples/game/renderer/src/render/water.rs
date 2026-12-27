@@ -323,12 +323,12 @@ impl WaterRenderer {
                 prepared: std::cell::OnceCell::new(),
             });
         }
-        if self
-            .shore
-            .advance(dt, self.real_time, self.state, self.controls, &self.impacts)
-        {
+        let uploads =
+            self.shore
+                .advance(dt, self.real_time, self.state, self.controls, &self.impacts);
+        for range in uploads.ranges() {
             self.shore_buffer
-                .write(gpu.renderer(), 0, self.shore.occupied_bytes())
+                .write(gpu.renderer(), range.start as u64, &self.shore.bytes[range])
                 .map_err(|e| e.to_string())?;
         }
         Ok(())

@@ -12,7 +12,7 @@ use game_sim::mobpit::{
     drainage::BASIN,
     living::{self, CurrentSite, IceSite},
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 
 const SHORE_SIZE: usize = 40;
 const SHORE_SLOTS: usize = 49;
@@ -28,6 +28,7 @@ const CURRENT_NODES: usize = CURRENT_SIZE * CURRENT_SIZE;
 const ROOM_HEADER: usize = 8 + CURRENT_NODES;
 const SHORE_LOOKUP: usize = ROOM_HEADERS + SHORE_SLOTS * ROOM_HEADER;
 const SHORE_CELLS: usize = SHORE_SIZE * SHORE_SIZE;
+const _: () = assert!(SHORE_SLOTS < 64);
 pub(crate) const PHASE_PERIOD: f32 = 32. * ROOM_SIZE;
 const SHORE_STEP: f32 = 0.1;
 const ICE_BAND: f32 = 0.25;
@@ -149,7 +150,8 @@ impl RoomShore {
     /// surveys check only the sites close enough to cross the shared solid
     /// threshold. The checked prefix never shrinks until the next rebuild,
     /// so a site that thawed and then refroze is still reconsidered.
-    fn update_ice(&mut self, line: f32, field: WaterField, full: bool, alpha: &mut [u8]) -> bool {
+    /// Return affected cells in the same 8×8 mask used by cracked ice.
+    fn update_ice(&mut self, line: f32, field: WaterField, full: bool) -> u64 {
         let bound = ice_change(self.ice_reference.0, line, self.ice_reference.1, field);
         if full || bound >= ICE_BAND || !bound.is_finite() {
             self.ice_reference = (line, field);
@@ -170,25 +172,22 @@ impl RoomShore {
                 }
                 self.ice_band.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
             }
-            return true;
+            return u64::MAX;
         }
         self.ice_checked = self.ice_checked.max(
             self.ice_band
                 .partition_point(|&(_, limit)| limit <= bound + 1e-5),
         );
+        let mut changed = 0;
         for &(i, _) in &self.ice_band[..self.ice_checked] {
             let i = usize::from(i);
             let cover = self.ice_sites[i].cover(line, field.at(sample_uv(i)));
             if self.support[i] != cover {
                 self.support[i] = cover;
-                alpha[i * 4 + 3] = if self.broken & cell_bit(i) != 0 {
-                    0
-                } else {
-                    cover.max(self.thermal[i])
-                };
+                changed |= cell_bit(i);
             }
         }
-        false
+        changed
     }
 }
 
@@ -202,11 +201,49 @@ pub(crate) struct VisualShore {
     pub flow: f32,
 }
 
+/// The header spans the phase lookup, weather and a small velocity grid
+/// per room. Each tile after it holds 6,400 bytes of independent history.
+/// Staggered ticks normally touch just one or two tiles per frame.
+#[derive(Default)]
+pub(crate) struct Uploads {
+    header: Option<Range<usize>>,
+    tiles: u64,
+}
+
+impl Uploads {
+    fn header(&mut self, word: usize, count: usize) {
+        let start = 4 * word;
+        let end = 4 * (word + count);
+        let span = self.header.get_or_insert(start..end);
+        span.start = span.start.min(start);
+        span.end = span.end.max(end);
+    }
+
+    fn tile(&mut self, slot: usize) {
+        self.tiles |= 1 << slot;
+    }
+
+    pub fn ranges(self) -> impl Iterator<Item = Range<usize>> {
+        let mut tiles = self.tiles;
+        // Coalesce adjacent slots, including the full initial window.
+        self.header.into_iter().chain(std::iter::from_fn(move || {
+            if tiles == 0 {
+                return None;
+            }
+            let first = tiles.trailing_zeros();
+            let end = first + (tiles >> first).trailing_ones();
+            tiles &= u64::MAX << end;
+            let offset = |i: u32| 4 * (SHORE_LOOKUP + i as usize * SHORE_CELLS);
+            Some(offset(first)..offset(end))
+        }))
+    }
+}
+
 pub(crate) struct ShoreAtlas {
     rooms: Vec<Option<RoomShore>>,
     clock: u64,
     pub(crate) bytes: Vec<u8>,
-    dirty: bool,
+    dirty: Uploads,
     weather: Option<ShoreWeather>,
 }
 
@@ -216,7 +253,12 @@ impl ShoreAtlas {
             rooms: (0..SHORE_SLOTS).map(|_| None).collect(),
             clock: 0,
             bytes: vec![0; 4 * (SHORE_LOOKUP + SHORE_SLOTS * SHORE_CELLS)],
-            dirty: true,
+            // A world change reuses the GPU allocation. Clear all old
+            // phase addresses before any of the new rooms are sampled.
+            dirty: Uploads {
+                header: Some(0..4 * SHORE_LOOKUP),
+                tiles: 0,
+            },
             weather: None,
         }
     }
@@ -235,7 +277,8 @@ impl ShoreAtlas {
         }
     }
 
-    pub(crate) fn occupied_bytes(&self) -> &[u8] {
+    #[cfg(test)]
+    fn occupied_bytes(&self) -> &[u8] {
         // Registration fills the first empty slot and evictions replace
         // in place. No data beyond the occupied prefix needs uploading.
         let n = self.rooms.iter().take_while(|room| room.is_some()).count();
@@ -426,7 +469,8 @@ impl ShoreAtlas {
                 ctx.seed ^ (ctx.x as u32).rotate_left(7) ^ (ctx.y as u32).rotate_left(19),
             )),
         });
-        self.dirty = true;
+        self.dirty.header(0, header + ROOM_HEADER);
+        self.dirty.tile(slot);
     }
     pub(crate) fn set_weather(&mut self, weather: Option<ShoreWeather>) {
         self.weather = weather;
@@ -447,7 +491,7 @@ impl ShoreAtlas {
         let Some(room) = self.rooms[slot].as_mut().filter(|r| r.ctx == *ctx) else {
             return;
         };
-        let changed = room.broken ^ cracks;
+        let mut changed = room.broken ^ cracks;
         room.broken = cracks;
         let level = WaterField(field.0.map(|l| l - BASIN.level()));
         let history = room
@@ -474,7 +518,7 @@ impl ShoreAtlas {
                 let offset = 4 * (ROOM_HEADERS + slot * ROOM_HEADER + i);
                 self.bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
             }
-            self.dirty = true;
+            self.dirty.header(ROOM_HEADERS + slot * ROOM_HEADER, 4);
         }
         let current_epoch = (seconds * 4.).floor() as u64;
         let quarter_changed = room.current_epoch != current_epoch;
@@ -493,7 +537,8 @@ impl ShoreAtlas {
                 let offset = 4 * (ROOM_HEADERS + slot * ROOM_HEADER + 4 + i);
                 self.bytes[offset..offset + 4].copy_from_slice(&cold.to_le_bytes());
             }
-            self.dirty = true;
+            self.dirty
+                .header(ROOM_HEADERS + slot * ROOM_HEADER + 4, ROOM_HEADER - 4);
         }
         // The initial sample is immediate. Thereafter each room gets a
         // deterministic phase within the same four-second weather cadence.
@@ -502,14 +547,9 @@ impl ShoreAtlas {
         if refreshed {
             room.epoch = epoch;
         }
-        let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS);
-        let ice_refreshed = (refreshed || quarter_changed)
-            && room.update_ice(
-                living::ice_line(ctx.seed, survey_time),
-                field,
-                refreshed,
-                &mut self.bytes[start..start + 4 * SHORE_CELLS],
-            );
+        if refreshed || quarter_changed {
+            changed |= room.update_ice(living::ice_line(ctx.seed, survey_time), field, refreshed);
+        }
         if history {
             for (i, sample) in room.tile.samples().enumerate() {
                 let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS + i);
@@ -521,16 +561,15 @@ impl ShoreAtlas {
                 };
                 self.bytes[start..start + 4].copy_from_slice(&packed);
             }
-            self.dirty = true;
-        }
-        if ice_refreshed || changed != 0 {
+            self.dirty.tile(slot);
+        } else if changed != 0 {
             // Open leads update the GPU's alpha immediately, independent
             // of the slower shore simulation. Thermal ice is retained in
             // a separate byte so thaw/crack changes can also restore it.
             let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS);
             for (i, (&support, &thermal)) in room.support.iter().zip(&room.thermal).enumerate() {
                 let bit = cell_bit(i);
-                if ice_refreshed || changed & bit != 0 {
+                if changed & bit != 0 {
                     self.bytes[start + i * 4 + 3] = if cracks & bit != 0 {
                         0
                     } else {
@@ -538,7 +577,7 @@ impl ShoreAtlas {
                     };
                 }
             }
-            self.dirty = true;
+            self.dirty.tile(slot);
         }
     }
 
@@ -549,7 +588,7 @@ impl ShoreAtlas {
         state: SeaState,
         controls: FoamControls,
         impacts: &Impacts,
-    ) -> bool {
+    ) -> Uploads {
         // Resident rooms each target 10 Hz, but with independent phase
         // offsets. An ordinary 60 Hz frame advances approximately one
         // sixth of the resident shore tiles, instead of all 25 in a burst.
@@ -563,7 +602,7 @@ impl ShoreAtlas {
             let value = value.to_le_bytes();
             if self.bytes[offset..offset + 4] != value {
                 self.bytes[offset..offset + 4].copy_from_slice(&value);
-                dirty = true;
+                dirty.header(WEATHER + i, 1);
             }
         }
         for (slot, room) in self.rooms.iter_mut().enumerate() {
@@ -581,7 +620,7 @@ impl ShoreAtlas {
                     (due.min(2), last + due as f32 * interval)
                 }
             };
-            dirty = true;
+            dirty.tile(slot);
             // Nine front samples per room/tick capture the lateral cells
             // without a transcendental rain evaluation for all 1600 sites.
             let rain = self.weather.map(|weather| weather.grid(&room.ctx));
@@ -775,13 +814,16 @@ mod tests {
 
         let mut atlas = ShoreAtlas::new();
         atlas.set_weather(Some(weather));
-        assert!(atlas.advance(
-            0.,
-            0.,
-            SeaState::HARBOR,
-            FoamControls::default(),
-            &Impacts::default()
-        ));
+        assert!(atlas
+            .advance(
+                0.,
+                0.,
+                SeaState::HARBOR,
+                FoamControls::default(),
+                &Impacts::default()
+            )
+            .ranges()
+            .any(|r| r.contains(&(WEATHER * 4))));
         let read = |bytes: &[u8], i: usize| {
             f32::from_le_bytes(
                 bytes[(WEATHER + i) * 4..(WEATHER + i + 1) * 4]
@@ -798,7 +840,10 @@ mod tests {
             rain: 0.45,
             ..SeaState::HARBOR
         };
-        assert!(atlas.advance(0., 0., state, FoamControls::default(), &Impacts::default()));
+        assert!(atlas
+            .advance(0., 0., state, FoamControls::default(), &Impacts::default())
+            .ranges()
+            .any(|r| r.contains(&((WEATHER + 5) * 4))));
         assert_eq!(read(&atlas.bytes, 4), 0.);
         assert_eq!(read(&atlas.bytes, 5), 0.45);
     }
@@ -813,13 +858,16 @@ mod tests {
         };
         let ground = terrain(&centre);
         atlas.register(&centre, &ground);
-        assert!(atlas.advance(
-            0.11,
-            0.11,
-            SeaState::HARBOR,
-            FoamControls::default(),
-            &Impacts::default()
-        ));
+        assert!(atlas
+            .advance(
+                0.11,
+                0.11,
+                SeaState::HARBOR,
+                FoamControls::default(),
+                &Impacts::default()
+            )
+            .ranges()
+            .any(|r| r.contains(&(SHORE_LOOKUP * 4))));
         let start = 4 * SHORE_LOOKUP;
         let data = atlas.occupied_bytes()[start..].to_vec();
         assert!(data.iter().any(|&x| x != 0));
@@ -1001,12 +1049,35 @@ mod tests {
         assert_eq!(atlas.bytes[start + frozen * 4 + 3], support[frozen]);
         let impacts = Impacts::default();
         let controls = FoamControls::default();
-        atlas.advance(0., 0., SeaState::HARBOR, controls, &impacts);
+        // Replay the actual writes against a reused GPU allocation. A
+        // frame must always leave an exact copy of the occupied prefix.
+        let mut gpu = vec![0xaa; atlas.bytes.len()];
+        let mut upload = |atlas: &mut ShoreAtlas, dt, time| {
+            let updates = atlas.advance(dt, time, SeaState::HARBOR, controls, &impacts);
+            let mut end = 0;
+            let mut total = 0;
+            for range in updates.ranges() {
+                assert!(range.start >= end && !range.is_empty());
+                assert_eq!((range.start | range.end) % 4, 0);
+                total += range.len();
+                end = range.end;
+                gpu[range.clone()].copy_from_slice(&atlas.bytes[range]);
+            }
+            let expected = atlas.occupied_bytes();
+            assert_eq!(
+                expected.iter().zip(&gpu).position(|(a, b)| a != b),
+                None,
+                "stale byte at {time}s"
+            );
+            total
+        };
+        assert_eq!(upload(&mut atlas, 0., 0.), atlas.occupied_bytes().len());
+        assert_eq!(upload(&mut atlas, 0., 0.), 0);
         let before = atlas.bytes[start + frozen * 4 + 3];
         let bit = cell_bit(frozen);
         let previous = atlas.rooms[slot].as_ref().unwrap().last_step;
         atlas.observe(&centre, field, bit, 100.);
-        assert!(atlas.advance(0., 0., SeaState::HARBOR, controls, &impacts));
+        assert_eq!(upload(&mut atlas, 0., 0.), SHORE_CELLS * 4);
         assert_eq!(atlas.rooms[slot].as_ref().unwrap().last_step, previous);
         assert_eq!(atlas.bytes[start + frozen * 4 + 3], 0);
         atlas.observe(&centre, field, 0, 100.);
@@ -1015,13 +1086,10 @@ mod tests {
         let mut maximum = 0;
         for frame in 1..=60 {
             let previous: Vec<_> = atlas.rooms.iter().flatten().map(|r| r.last_step).collect();
-            atlas.advance(
-                1. / 60.,
-                frame as f32 / 60.,
-                SeaState::HARBOR,
-                controls,
-                &impacts,
-            );
+            let t = frame as f32 / 60.;
+            let now = 100. + f64::from(t);
+            atlas.observe(&centre, living::water_field(&centre, now), 0, now);
+            let bytes = upload(&mut atlas, 1. / 60., t);
             let changed = atlas
                 .rooms
                 .iter()
@@ -1031,6 +1099,7 @@ mod tests {
                 .count();
             total += changed;
             maximum = maximum.max(changed);
+            assert!(bytes <= (changed + 1) * SHORE_CELLS * 4 + ROOM_HEADER * 4);
         }
         // Each room gets ten simulation samples per second. A frame never
         // recreates the previous synchronized 25-room burst.
