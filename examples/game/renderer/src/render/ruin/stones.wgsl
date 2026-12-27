@@ -318,6 +318,10 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
         for(var k=-3;k<4;k++) {result.emissive+=.143*metal*(1.-blurred)*mirrored(s,normalize(result.normal+(f32(k)+brush)*smear));}
         // Where dust lies on it that much less of it is metal.
         result.emissive+=metal*blurred*tint*.31830989*about;
+        if town>0. {
+            let ray=reflect((vec4(s.view_position,0.)*u.view).xyz,n);
+            result.emissive+=(1.-roofed)*metal*tint*gleam(s.position,normalize(ray),.3);
+        }
         return result;
     }
     let gloss=1.-smoothstep(.30,.55,rough);
@@ -337,7 +341,7 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let dull=rough*step(metal,.4);
     let much=least+(1.-least)*(1.-dull)*(1.-dull)*pow(1.-facing,5.);
     var around=overhead(ray);
-    if town>0. {around=across(ray,1.)+gleam(s.position,ray,.3);}
+    if town>0. {around=across(ray,1.);}
     let inside=indoors(s.position);
     // From the street one sees no sky in the floor of a room.
     if inside<=0. {return much*around*(1.-.8*roofed);}
