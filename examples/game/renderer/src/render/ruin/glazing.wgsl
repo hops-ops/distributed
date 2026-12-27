@@ -1,7 +1,6 @@
 // Window glass, laid over what is behind it: the sky that it mirrors, the more
 // the flatter one looks at it, its dirt, and green where one looks into its
 // edges. It has a pass of its own, after the water and before the rain.
-@group(1) @binding(1) var<storage,read> cloud_pages:array<u32>;
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 // What a ray meets that leaves a pane outside: clouds, hills, or the trees and
 // the grass around the house.

@@ -842,7 +842,6 @@ pub(super) async fn looks(
     gpu: &GpuApp,
     climate: &GpuBuffer,
     pages: &GpuBuffer,
-    relief: &GpuBuffer,
 ) -> Result<Looks, String> {
     let source = [
         include_str!("climate.wgsl"),
@@ -887,8 +886,7 @@ pub(super) async fn looks(
         include_str!("climate.wgsl"),
         include_str!("sight.wgsl"),
         include_str!("aurora.wgsl"),
-        clouds::PANORAMA,
-        &environment::ranges(2),
+        &panorama::shader(1),
         include_str!("water/sky.wgsl"),
         include_str!("wood/light.wgsl"),
         include_str!("ruin/cut.wgsl"),
@@ -906,7 +904,7 @@ pub(super) async fn looks(
             let haze=smoothstep(u.fog_params.y,u.fog_params.z,deep);
             return vec4(max(c.rgb-haze*u.fog_color.rgb,vec3(0.)),c.a*(1.-haze));
         }",
-        &[climate, pages, relief],
+        &[climate, pages],
         &[],
     )
     .await

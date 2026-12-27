@@ -256,7 +256,7 @@ impl Environment {
             foundry::FoundryFx::new(gpu),
             temple::Temple::new(gpu, &field),
             grotto::Grotto::new(gpu, &field),
-            ruin::looks(gpu, &field, &clouds.atlas, &relief),
+            ruin::looks(gpu, &field, &pages),
             ruin::Dust::new(gpu, &field),
             vista::Vista::new(gpu, &field),
             star::StarFx::new(gpu, &field, &pages),
