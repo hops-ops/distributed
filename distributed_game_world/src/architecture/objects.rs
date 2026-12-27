@@ -840,78 +840,12 @@ pub(super) fn tree_for_region(
     form
 }
 
-pub(super) fn crystal(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Random) {
-    mesh.lathe_tagged(
-        origin,
-        &[
-            (-0.04, r * 0.98, palette.stone, Surface::Masonry),
-            (0.15, r * 0.98, palette.stone, Surface::Masonry),
-            (0.26, r * 0.85, GOLD, Surface::Metal),
-            (0.43, r * 0.79, palette.stone, Surface::Masonry),
-        ],
-        10,
-        0.,
-        0.,
-    );
-    let glint = [0.31, 0.89, 0.86];
-    let angle = rng.range(0., TAU);
-    for i in 0..5 {
-        let (s, c) = (angle + TAU * i as f32 / 5.).sin_cos();
-        let main = i == 0;
-        let pos = if main {
-            origin
-        } else {
-            add(origin, [r * 0.53 * c, 0., r * 0.53 * s])
-        };
-        let h = if main { 2.4 } else { rng.range(1.18, 1.81) };
-        let width = r * if main { 0.44 } else { 0.24 };
-        let lower = add(pos, [0., 0.39, 0.]);
-        let upper = add(pos, [c * r * 0.12, h - width * 0.62, s * r * 0.12]);
-        mesh.limb_as(
-            lower,
-            upper,
-            [width * 0.81, width],
-            TEAL,
-            6,
-            Surface::Crystal,
-        );
-        let tip = add(upper, [c * r * 0.10, width * 0.62, s * r * 0.10]);
-        mesh.limb_as(upper, tip, [width, 0.018], glint, 6, Surface::Crystal);
-    }
-}
-
-/// A spray of bare crystals pushing out of the ground, `height` to its tallest
-/// tip. The host decides where a visitor may walk.
-pub fn outcrop(mesh: &mut Mesh, origin: Point, height: f32, seed: u32) {
-    let mut rng = Random::new(seed);
-    let turn = rng.range(0., TAU);
-    let count = 4 + (rng.range(0., 3.)) as usize;
-    for i in 0..count {
-        let (s, c) = (turn + TAU * i as f32 / count as f32 + rng.range(-0.3, 0.3)).sin_cos();
-        // The tallest stands nearly upright and the rest lean out from it.
-        let (long, lean) = if i == 0 {
-            (height, 0.08)
-        } else {
-            (height * rng.range(0.34, 0.74), rng.range(0.22, 0.62))
-        };
-        let width = 0.05 + long * rng.range(0.085, 0.125);
-        let foot = add(origin, [c * width * 0.9, -0.12, s * width * 0.9]);
-        let reach = |t: f32| add(foot, [c * lean * long * t, long * t, s * lean * long * t]);
-        let (body, shoulder) = (reach(0.78), reach(1.));
-        let hue = rng.range(0., 1.);
-        let color = std::array::from_fn(|k| {
-            [0.10, 0.74, 0.80][k] * (1. - hue) + [0.52, 0.30, 0.92][k] * hue
-        });
-        mesh.limb_as(
-            foot,
-            body,
-            [width * 0.86, width],
-            color,
-            6,
-            Surface::Crystal,
-        );
-        mesh.limb_as(body, shoulder, [width, 0.012], color, 6, Surface::Crystal);
-    }
+/// Crystals on a low rock that they have broken out of.
+pub(super) fn crystal(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, seed: u32) {
+    let half = [r * 0.98, 0.55, r * 0.92];
+    let center = add(origin, [0., -0.08, 0.]);
+    geology::stone(mesh, center, half, 0.2, 10, palette.rock, seed);
+    outcrop(mesh, add(origin, [0., 0.38, 0.]), 2.1, seed ^ 0x51);
 }
 
 #[cfg(test)]

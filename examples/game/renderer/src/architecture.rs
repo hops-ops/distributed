@@ -974,13 +974,9 @@ mod tests {
         let (ctx, layout, mesh, bare) = tags(4, -4);
         assert!(!wonders::living_stone(&ctx) && bare.iter().all(|tag| tag & GROWTH == 0));
         let heart = &layout.obstacles[wonders::crystal_hollow(&ctx, &layout).unwrap()];
-        let far = mesh
-            .materials
-            .iter()
-            .zip(mesh.positions.as_chunks::<3>().0)
-            .filter(|(m, p)| {
-                **m == Surface::Crystal && (p[0] - heart.x).hypot(p[2] - heart.y) > heart.r + 1.
-            });
+        let far = mesh.shards.iter().filter(|shard| {
+            (shard.foot[0] - heart.x).hypot(shard.foot[2] - heart.y) > heart.r + 1.
+        });
         assert!(far.count() > 500);
     }
 

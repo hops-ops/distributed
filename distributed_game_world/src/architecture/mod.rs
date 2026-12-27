@@ -8,14 +8,15 @@ pub mod foundry;
 pub mod geology;
 mod objects;
 mod rock;
+mod shard;
 mod structures;
 pub mod trees;
 pub use crate::settlement::{
     plan, plan_settlement, ObjectKind, ObjectSite, Recipe, Region, SiteSurvey,
 };
 pub use deck::PavedDeck;
-pub use objects::outcrop;
 pub use rock::rock_cut;
+pub use shard::{outcrop, Shard};
 pub use structures::{gateway, portal_ring, BuildingStyle, RoofForm};
 
 impl Recipe {
@@ -51,7 +52,7 @@ impl Recipe {
                     mesh, origin, radius, region, &palette, &mut rng,
                 ));
             }
-            Self::Crystal => objects::crystal(mesh, origin, radius, &palette, &mut rng),
+            Self::Crystal => objects::crystal(mesh, origin, radius, &palette, seed),
             Self::Altar => objects::altar(mesh, origin, radius, &palette),
             Self::Pagoda | Self::Watchtower | Self::Sunspire | Self::Pavilion => {
                 structures::temple(mesh, origin, radius, region, self, &mut rng, facing)
@@ -223,6 +224,8 @@ pub struct Mesh {
     pub materials: Vec<Surface>,
     pub indices: Vec<u32>,
     pub hearths: Vec<FireBowl>,
+    /// Crystals, which are not among the faces above.
+    pub shards: Vec<Shard>,
     pub placements: Vec<Placement>,
     /// Glass vertices of each glazed window, excluding its timberwork.
     /// A renderer can project the whole opening as one view into a room.
@@ -608,7 +611,7 @@ mod tests {
             (Recipe::Column, &[Masonry, Foliage][..]),
             (Recipe::Boulder, &[Rock]),
             (Recipe::Tree, &[Timber, Foliage]),
-            (Recipe::Crystal, &[Masonry, Metal, Crystal]),
+            (Recipe::Crystal, &[Rock]),
             (Recipe::Altar, &[Masonry, Timber, Metal, Rock]),
             (
                 Recipe::Pagoda,

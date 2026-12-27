@@ -104,6 +104,7 @@ pub(super) struct Environment {
     pub wood: wood::Wood,
     pub temple: temple::Temple,
     pub grotto: grotto::Grotto,
+    pub shards: Arc<Material>,
     pub stones: ruin::Looks,
     pub dust: ruin::Dust,
     /// Whether the hero is down in the temple, out of the weather.
@@ -279,6 +280,7 @@ impl Environment {
             foundry_fx,
             temple,
             grotto,
+            shards,
             stones,
             dust,
             vista,
@@ -293,6 +295,7 @@ impl Environment {
             foundry::FoundryFx::new(gpu),
             temple::Temple::new(gpu, &field),
             grotto::Grotto::new(gpu, &field),
+            shards::material(gpu, &field),
             ruin::looks(gpu, &field, &pages),
             ruin::Dust::new(gpu, &field),
             vista::Vista::new(gpu, &field),
@@ -444,6 +447,7 @@ impl Environment {
             wood: wood(gpu)?,
             temple,
             grotto,
+            shards,
             stones,
             dust,
             trails: traffic::trails::Trails::new(gpu, &field).await?,
@@ -964,6 +968,7 @@ impl Environment {
         let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
         node.cast_shadow = true;
         node.receive_shadow = true;
+        shards::put(gpu, root, &self.shards, &structures.shards)?;
         let lamps = works.lamps;
         let [works, panes] = [(false, works.solid), (true, works.panes)]
             .map(|(clear, skin)| ruin::put(gpu, root, &self.stones, clear, skin, &[]));
