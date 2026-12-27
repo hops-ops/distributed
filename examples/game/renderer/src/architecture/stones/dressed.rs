@@ -4,7 +4,7 @@
 //! pulled to where matter is left, so that no cube is seen.
 use super::{cell_key, unit, Skin};
 use distributed_game_world::masonry::{
-    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, FLUTE, V3, VESSEL,
+    turned, Cells, Form, Frame, Piece, Plan, Seat, FLUTE, V3, VESSEL,
 };
 use game_sim::grid::hash32;
 use std::{collections::HashMap, f32::consts::FRAC_PI_4};
@@ -727,7 +727,7 @@ pub(super) fn buried(
     let covers = |&other: &u16| -> i64 {
         let it = &plan.seats[usize::from(other)];
         let hides = it.frame == seat.frame
-            && it.material != Material::Glass
+            && !it.is_clear()
             && it.cells.count() == it.volume()
             && whole[usize::from(other)];
         let [lo, hi] = it.ends().map(|p| p.map(i32::from));
