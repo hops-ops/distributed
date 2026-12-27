@@ -1006,14 +1006,16 @@ impl Ruin {
     pub fn advance(&mut self, floor: &Colliders, bodies: &[Body]) -> Vec<Fall> {
         let moving = self.loose.values().filter(|r| r.moving > 0).count();
         for _ in 0..if moving < FEW { GOES } else { 1 } {
-            if !self.standing.shaken.is_empty() {
+            // Before all of it is in balance once, the search near a hit would put
+            // too much on what is there.
+            if !self.settled {
+                self.settled = self.load.settle(&self.plan, &mut self.standing);
+            } else if !self.standing.shaken.is_empty() {
                 let broken = self.load.part(&self.plan, &mut self.standing);
                 if broken.is_some_and(|n| n > 0) {
                     self.shed(|_, _| [0.; 3]);
                     break;
                 }
-            } else if moving == 0 && !self.settled {
-                self.settled = self.load.settle(&self.plan, &mut self.standing);
             }
         }
         let still = self.loose.values().all(|r| r.moving == 0);
@@ -1652,6 +1654,25 @@ mod tests {
         let wide: Vec<f32> = wide.collect();
         println!("{wide:.2?}");
         assert!(wide.len() > 5 && wide.iter().all(|&w| w < 0.65));
+    }
+
+    /// A room that just woke knows nothing of its balance yet.
+    #[test]
+    fn a_blow_costs_a_building_as_much_right_after_it_woke() {
+        let plan = Building::Cottage.plan(5, Frame::level([0.; 3]));
+        let parted = |calm: usize| {
+            let mut ruin = Ruin::new(&plan);
+            let whole = ruin.standing.joints.len();
+            for _ in 0..calm {
+                ruin.advance(&flat(), &[]);
+            }
+            ruin.hit([6.4, 1.2, 1.5], [-1., 0., 0.], LASER);
+            settle(&mut ruin);
+            whole - ruin.standing.joints.len()
+        };
+        let [woken, calm] = [0, 100].map(parted);
+        assert!((5..25).contains(&calm), "{calm}");
+        assert!(woken.abs_diff(calm) < 5, "{woken} {calm}");
     }
 
     #[test]
