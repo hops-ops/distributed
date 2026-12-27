@@ -677,3 +677,41 @@ fn a_whole_piece_has_the_middle_of_its_voxels() {
         }
     }
 }
+
+/// A charge breaks what is beside it. Further away its pressure only breaks a
+/// pane.
+#[test]
+fn a_charge_breaks_panes_where_stones_stand() {
+    let at = |x: i16, material| {
+        let deep = if material == Material::Glass { 4 } else { 200 };
+        Seat::new([x, 0, 0], [500, deep, 400], material)
+    };
+    let plan = Plan {
+        frames: vec![Frame::level([0.; 3])],
+        seats: vec![
+            at(0, Material::Granite),
+            at(500, Material::Glass),
+            at(1000, Material::Sandstone),
+            at(1500, Material::Sandstone),
+        ],
+        halls: Vec::new(),
+    };
+    let after = |far: f32| {
+        let mut all = plan.built();
+        let blow = Blow {
+            at: [1., -far, 0.2],
+            work: 90.,
+        };
+        all.blast(&plan, blow, 7);
+        let whole = |s: u16| all.pieces.contains(&plan.whole(s));
+        (all.joints.len(), [0, 1, 2, 3].map(whole))
+    };
+    let (joints, _) = after(100.);
+    assert_eq!(joints, plan.built().joints.len());
+    // The pane is gone, and with it what held it.
+    let (left, whole) = after(2.8);
+    assert_eq!(whole, [true, false, true, true]);
+    assert!(left < joints);
+    // Nothing holds on to anything.
+    assert_eq!(after(0.3).0, 0);
+}

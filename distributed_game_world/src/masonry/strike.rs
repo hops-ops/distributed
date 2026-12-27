@@ -24,6 +24,8 @@ const CHIP: f32 = 8.;
 /// how uneven a crack through a stone is, in voxels.
 const JAGGED: f32 = 1.4;
 const UNEVEN: f32 = 0.35;
+/// Nothing is closer than this to what goes off (m).
+const CLOSEST: f32 = 0.3;
 
 impl Breaks {
     /// Which part of a blow goes into a piece that is held firmly.
@@ -133,6 +135,46 @@ impl Cluster {
         if parts != [piece] {
             self.shake(blow.at);
             self.leave(plan, place, parts);
+        }
+    }
+
+    /// Something goes off at a place. Its pressure goes into all joints and pieces
+    /// around, less of it further away: `work` is what it does on a square metre
+    /// one metre away. Ask [`Cluster::shed`] afterwards.
+    pub fn blast(&mut self, plan: &Plan, blow: Blow, key: u32) {
+        let does = |far: f32| blow.work / far.max(CLOSEST).powi(2);
+        for i in (0..self.joints.len()).rev() {
+            let joint = &mut self.joints[i];
+            joint.left -= does(apart(joint.center, blow.at)) * joint.area;
+            if joint.left <= 0. {
+                self.part(i);
+            }
+        }
+        for place in (0..self.pieces.len()).rev() {
+            let piece = self.pieces[place];
+            let (seat, frame) = (piece.seat(plan), plan.frame(&piece));
+            let on = frame.find(blow.at);
+            let [lo, hi] = seat.ends().map(|p| p.map(|v| 1e-3 * f32::from(v)));
+            let near: V3 = std::array::from_fn(|k| on[k].clamp(lo[k], hi[k]));
+            let does = does(apart(near, on));
+            if does < seat.material.traits().toughness {
+                continue;
+            }
+            // Its widest side faces the blow.
+            let [_, a, b] = {
+                let mut size = seat.size.map(|v| 1e-3 * f32::from(v));
+                size.sort_by(f32::total_cmp);
+                size
+            };
+            let own = Blow {
+                at: frame.place(near),
+                work: does * a * b,
+            };
+            let parts = crack(plan, piece, own, key ^ place as u32);
+            if parts != [piece] {
+                self.shake(blow.at);
+                self.leave(plan, place, parts);
+            }
         }
     }
 
