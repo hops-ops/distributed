@@ -76,8 +76,8 @@ const STONE: Cut = Cut {
 };
 /// It shows only where two stones leave a gap.
 const FILL: Cut = Cut {
-    face: 0.020,
-    edge: 0.030,
+    face: 0.014,
+    edge: 0.024,
     split: 0.,
     torn: 0.052,
     rough: 0.004,
