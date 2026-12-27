@@ -192,11 +192,10 @@ fn lumber(c:Cut,kind:i32)->Finish{
         let seam=joint(c,.0015);
         return Finish(wood.rgb*(1.-.5*seam),wood.a-.002*seam,vec3(0.),.80,0.);
     }
-    var look:Finish;
     let g=grain(c,c.q,heartwood(c.tone,.20),select(240.,190.,c.paint==4));
     var wood=pine(c,g);
     if kind==9 {wood=veneer(c,g);}
-    look=Finish(wood.rgb,wood.a,vec3(0.),.72,0.);
+    var look=Finish(wood.rgb,wood.a,vec3(0.),.72,0.);
     switch c.paint {
         case 0: {
             look.color*=1.-.85*marks(c,kind==9);
