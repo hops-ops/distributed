@@ -152,14 +152,17 @@ fn nails(c:Cut,gap:f32,high:f32,size:f32)->vec2<f32>{
 // A coat of paint on a board. Rain and hands wear it off where it stands out.
 fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
     var coat=vec3(.755,.745,.700);
-    if c.paint==2 {coat=mix(vec3(.275,.055,.046),vec3(.345,.076,.063),fract(c.tone*5.3));}
+    if c.paint==2 {coat=mix(vec3(.270,.088,.095),vec3(.345,.116,.124),fract(c.tone*5.3));}
     if c.paint==3 {coat=vec3(.082,.128,.168);}
     let out=1.-c.inside;
     let brush=detail(c,vec3(c.own.x*.02,c.own.yz),.0026);
     let blot=grains(vec3(c.own.x*.35,c.own.yz),.090);
-    // Sun and rain take the colour out of it, and soot settles.
     var color=coat*(.93+.14*brush.x)*(1.+.22*(blot.x-.5));
-    color=mix(color,color*.80+vec3(.045),out*.55*smoothstep(.45,.80,blot.y));
+    // Old paint turns to chalk in the sun. Rain washes it off, but not right
+    // below a lap or the eaves.
+    var dry=smoothstep(1.4,2.7,c.high);
+    if c.paint==2 {dry=max(dry,smoothstep(.055,.095,c.low));}
+    color=mix(color,color*.80+vec3(.045,.043,.041),out*(.12+.26*dry+.45*smoothstep(.45,.80,blot.y)));
     color*=1.-.10*g.late*fine(c,.005);
     let rim=1.-smoothstep(.001,.007,c.edge);
     let foot=exp(-max(c.low,0.)/.010);
