@@ -30,7 +30,8 @@ pub(super) type House = [[f32; 4]; HOUSE];
 const HOUSE: usize = 2
     + 2 * daylight::ALL
     + daylight::GLOW * daylight::GLOW / 4
-    + daylight::WALLS[0] * daylight::WALLS[1];
+    + daylight::WALLS[0] * daylight::WALLS[1]
+    + daylight::ALL / 2;
 
 mod deposits;
 mod storm;

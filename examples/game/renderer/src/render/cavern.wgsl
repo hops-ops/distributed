@@ -1,3 +1,9 @@
+// How much of the light on the way between two places in a room is that of the
+// second one. If a wall stands between them, it is all of the one on this side.
+fn past(at:f32,wall:i32)->f32 {
+    let stands=climate.light[1720+wall/4][wall%4];
+    return select(at,step(stands,at),stands<=1.);
+}
 // How much light falls on a face in a house (masonry::daylight::falls), from the
 // day or, further on in the list, from its lamps.
 fn falls(p:vec3<f32>,n:vec3<f32>,first:i32)->f32 {
@@ -5,14 +11,18 @@ fn falls(p:vec3<f32>,n:vec3<f32>,first:i32)->f32 {
     let lo=vec3(ground.x,ground.w,roof.z);
     let size=vec3(ground.z,ground.y,roof.x)-lo;
     let most=vec3(10.,10.,5.);
-    let q=clamp((p.xzy-lo)/size*most-.5,vec3(0.),most-1.001);
+    // Of the air before it, so that it is on the right side of its wall.
+    let q=clamp((p.xzy+.12*n.xzy-lo)/size*most-.5,vec3(0.),most-1.001);
     let i=vec3<i32>(q); let f=q-vec3<f32>(i);
     var light=vec4(0.);
-    for(var k=0;k<8;k++) {
-        let c=vec3(k&1,(k>>1u)&1,k>>2u);
-        let w=select(1.-f,f,c==vec3(1));
-        let at=i+c;
-        light+=w.x*w.y*w.z*climate.light[first+at.x+10*(at.y+10*at.z)];
+    for(var k=0;k<2;k++) {
+        let at=i.x+10*(i.y+10*(i.z+k));
+        let here=first+at;
+        let east=past(f.x,at);
+        let north=mix(past(f.y,500+at),past(f.y,501+at),east);
+        let a=mix(climate.light[here],climate.light[here+1],east);
+        let b=mix(climate.light[here+10],climate.light[here+11],past(f.x,at+10));
+        light+=select(1.-f.z,f.z,k==1)*mix(a,b,north);
     }
     let long=length(light.yzw);
     let toward=dot(light.yzw,vec3(n.x,-n.z,n.y))/max(long,1.e-6);

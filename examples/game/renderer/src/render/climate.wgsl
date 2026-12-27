@@ -33,9 +33,10 @@ struct Climate {
     house: array<vec4<f32>,2>,
     // How much light there is at places in it and where it comes from: that of the
     // day, then that of its lamps, then how much of that falls out on 24×24 places
-    // of the ground, and how open 48×12 places of each wall are, four in each
+    // of the ground, how open 48×12 places of each wall are, and where walls stand
+    // between the places along x and then along y, four in each
     // (masonry::Daylight).
-    light: array<vec4<f32>,1720>,
+    light: array<vec4<f32>,1970>,
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
     companions: array<vec4<f32>,16>, // four animals, four vectors each
     deposits: vec4<f32>, // live clock, fraction between the two samples

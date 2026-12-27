@@ -29,6 +29,9 @@ const OPENINGS: usize = 128;
 /// How much light a wall, a floor or a chair throws back.
 const BACK: f32 = 0.55;
 
+/// Nothing stands between two places.
+const OPEN: f32 = 2.;
+
 /// How bright a lamp is a metre away, if light from all around is 1.
 const LAMP: f32 = 1.;
 
@@ -43,6 +46,9 @@ pub struct Daylight {
     /// How much light of the lamps falls out through the openings, at places on
     /// the ground, the first ones along x.
     pub glow: Vec<f32>,
+    /// How far along the way from each place to the next one along x a wall stands
+    /// (0 to 1), or [`OPEN`], and the same along y.
+    pub apart: Vec<f32>,
     /// How open the walls in the west, east, south and north are, for what mirrors
     /// their windows: at places along x or y, and then upward.
     pub walls: Vec<f32>,
@@ -207,10 +213,12 @@ impl Daylight {
             }
         }
         let openings = openings(&dark, [lo, hi], gable);
-        if let Some(before) = before.filter(|b| b.openings == openings && b.lamps == lamps) {
+        let places: Vec<V3> = Self::places([lo, hi]).collect();
+        let apart = apart(&dark, &places);
+        let same = |b: &Self| b.openings == openings && b.lamps == lamps && b.apart == apart;
+        if let Some(before) = before.filter(same) {
             return before;
         }
-        let places: Vec<V3> = Self::places([lo, hi]).collect();
         let mut day = vec![[0.; 4]; ALL];
         for &(at, normal, open) in &openings {
             for (light, place) in day.iter_mut().zip(&places) {
@@ -325,6 +333,7 @@ impl Daylight {
         });
         Self {
             glow: glow.collect(),
+            apart,
             walls: walls.collect(),
             openings,
             lamps,
@@ -364,6 +373,28 @@ fn around(count: usize) -> impl Iterator<Item = V3> {
         let r = (1. - z * z).sqrt();
         [r * c, r * s, z]
     })
+}
+
+/// Where walls stand between places of [`Daylight::apart`]. Those reach up to the
+/// ceiling, and furniture does not.
+fn apart(dark: &Dark, places: &[V3]) -> Vec<f32> {
+    let floor = PLACES[0] * PLACES[1];
+    let wall = |i: usize, k: usize| {
+        let next = [1, PLACES[0]][k];
+        if i / next % PLACES[k] + 1 == PLACES[k] {
+            return OPEN;
+        }
+        let [a, b] = [places[i], places[i + next]];
+        let way: V3 = std::array::from_fn(|k| b[k] - a[k]);
+        let (left, gone) = dark.follow(a, way);
+        if left > 0. {
+            return OPEN;
+        }
+        0.5 * (gone + 1. - dark.follow(b, way.map(|v| -v)).1)
+    };
+    let all = (0..2)
+        .flat_map(|k| (0..ALL).map(move |i| wall(ALL - floor + i % floor, k).max(wall(i, k))));
+    all.collect()
 }
 
 /// Where light gets in through the walls and the roof of a hall.
@@ -462,6 +493,30 @@ mod tests {
             assert!((after[side] - before[side]).abs() < 0.01, "{side}");
             assert!((0.05..0.5).contains(&before[side]), "{before:?}");
         }
+    }
+
+    #[test]
+    fn a_wall_within_keeps_the_light_of_two_rooms_apart() {
+        let mut plan = Building::House.plan(5, Frame::level([0.; 3]));
+        let of = |plan: &Plan| {
+            let all: Vec<_> = (0..plan.seats.len())
+                .map(|s| plan.whole(s as u16))
+                .collect();
+            Daylight::of(plan, &all, &plan.halls[0], None)
+        };
+        let walls = |light: &Daylight| light.apart.iter().filter(|&&v| v != OPEN).count();
+        let light = of(&plan);
+        assert!(walls(&light) >= 20, "{}", walls(&light));
+        assert!(light
+            .apart
+            .iter()
+            .all(|&v| v == OPEN || (0. ..=1.).contains(&v)));
+        // A cottage is one room.
+        assert_eq!(walls(&within(|_| true)), 0);
+        plan.seats
+            .iter_mut()
+            .for_each(|s| s.material = Material::Glass);
+        assert_eq!(walls(&of(&plan)), 0);
     }
 
     #[test]
