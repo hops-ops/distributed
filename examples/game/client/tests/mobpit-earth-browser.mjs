@@ -2,37 +2,74 @@
  * transient effect, persistent replica and both Wasm prediction surfaces. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { BUTTON } from '../src/generated/mobpit/index.ts';
+import { alignWithDoorway, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+
+const road = 'pit.4.0';
+const software = process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1';
+const pageOptions = { viewport: { width: 640, height: 360 }, deviceScaleFactor: software ? 0.25 : 1 };
+const timeout = software ? 240_000 : 150_000;
 
 async function join(h, name) {
-	const tab = await openPit(h, 'webgpu', name, 'pit.4.0',
-		{ world: 'habitats', season: 'summer', weather: 'fair', hour: '15', grass: 'lush' });
+	const tab = await openPit(h, 'webgpu', name, road,
+		{ world: 'habitats', season: 'summer', weather: 'fair', hour: '15', grass: 'lush' },
+		p => p.setDefaultTimeout(software ? 90_000 : 60_000), pageOptions);
 	const { page } = tab;
 	await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable'
-		&& window.mobpit.renderer.grassStats()[4] > 0);
-	await page.evaluate(() => {
+		&& window.mobpit.client.authority?.connection.canSendInput() && window.mobpit.renderer.grassStats()[4] > 0);
+	await page.evaluate(chargeMask => {
 		const { renderer, client, pit } = window.mobpit;
 		const { seed, roomX, roomY } = pit.hello();
-		const shots = [];
+		// Count the actual outbound commands too. A server cooldown could
+		// hide an extra input from a held key or a chart shortcut.
+		const shots = [], sent = { frames: 0, charges: 0 };
+		const send = client.sendInput.bind(client);
+		client.sendInput = (input, dt) => {
+			sent.frames++;
+			if ((input.buttons & chargeMask) === chargeMask) sent.charges++;
+			return send(input, dt);
+		};
 		pit.on('blast', b => shots.push(b));
+		const cuts = () => client.render().find(row => !row.stale && row.kind === 4 && row.zoneId === pit.room())?.fields.earth;
+		const chart = () => {
+			const { roomX, roomY } = pit.hello();
+			return JSON.parse(renderer.chartSurvey()).find(t => t.x === roomX && t.y === roomY);
+		};
 		window.earth = {
-			shots,
+			shots, sent,
+			survey: () => {
+				const data = cuts(), tile = chart();
+				if (data && tile) return { cuts: Array.from(data), posts: tile.earth ?? [], shots };
+			},
 			chartDepth: () => {
-				const tile = JSON.parse(renderer.chartSurvey()).find(t => t.x === roomX && t.y === roomY);
 				const { minX, minY, cell, nx } = pit.pures.terrain({ seed, x: roomX, y: roomY });
 				const index = ((4.5 - minY) / cell) * nx + (-0.5 - minX) / cell;
-				return Math.abs(tile.earth.find(([k]) => k === index)[1]);
+				return Math.abs(chart().earth.find(([k]) => k === index)[1]);
 			},
 			ground: () => pit.pures.floorPatch({ seed, roomX, roomY, x: -0.5, y: 4.5, radius: 0, rings: 1, segments: 4 })[0],
-			report: () => Array.from(client.render().find(row => !row.stale && row.kind === 4 && row.zoneId === pit.room())?.fields.earth ?? [])
+			report: () => Array.from(cuts() ?? [])
 		};
 		// Face west from the first spawn, across five metres of forest road.
 		renderer.setCamera(0, 0.83, 8);
-	});
+	}, BUTTON.fire | BUTTON.bedTwo);
 	return tab;
 }
 
-test('orbit and first-person charges cut the same road for both players', { timeout: 120_000 }, async () => {
+async function holdButton(page, button) {
+	await page.evaluate(index => {
+		const pad = { id: 'test', index: 0, mapping: 'standard', connected: true,
+			axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === index, value: +(i === index) })) };
+		Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true });
+	}, button);
+}
+
+async function checkCharges(page, expected) {
+	const current = await page.evaluate(() => window.earth.sent.frames);
+	await page.waitForFunction(start => window.earth.sent.frames >= start + 16, current);
+	assert.equal(await page.evaluate(() => window.earth.sent.charges), expected);
+}
+
+test('orbit and first-person charges cut the same road for both players', { timeout: 2 * timeout }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const first = await join(h, 'Dig');
@@ -47,7 +84,8 @@ test('orbit and first-person charges cut the same road for both players', { time
 		await page.keyboard.press('KeyZ');
 		await page.keyboard.press('KeyM');
 		await page.waitForSelector('.pit-rooms.chart-open', { state: 'detached' });
-		await page.waitForTimeout(650);
+		await holdButton(page, 12); // D-pad Up is free for companion orders.
+		await checkCharges(page, 0);
 		assert.deepEqual(await page.evaluate(() => window.earth.shots), []);
 		await page.keyboard.down('KeyZ');
 		try {
@@ -55,7 +93,7 @@ test('orbit and first-person charges cut the same road for both players', { time
 			// An auto-repeat keydown must not trigger another blast after cooldown.
 			await page.waitForTimeout(650);
 			await page.keyboard.down('KeyZ');
-			await page.waitForTimeout(450);
+			await checkCharges(page, 1);
 		} finally {
 			await page.keyboard.up('KeyZ');
 		}
@@ -72,7 +110,7 @@ test('orbit and first-person charges cut the same road for both players', { time
 		assert.deepEqual(await late.page.evaluate(() => window.earth.report()), report);
 		assert.deepEqual(await late.page.evaluate(() => window.earth.shots), []);
 		assert.equal(await late.page.evaluate(() => window.earth.chartDepth()), lost);
-		// Aim down at the player's feet using the controller. Leave D-pad Up held
+		// Aim down at the player's feet using the controller. Leave L3 held
 		// for longer than cooldown and check the live observer also updates.
 		await late.page.bringToFront();
 		await late.page.keyboard.press('KeyV');
@@ -81,21 +119,57 @@ test('orbit and first-person charges cut the same road for both players', { time
 			const { renderer, pit } = window.mobpit;
 			renderer.look(0, 1.15 / 0.0025);
 			const { x, y } = pit.me().fields;
-			const pad = { id: 'test', index: 0, mapping: 'standard', connected: true,
-				axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === 12, value: +(i === 12) })) };
-			Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true });
 			return { x, y };
 		});
+		await holdButton(late.page, 10);
 		await late.page.waitForFunction(n => window.earth.shots.length && window.earth.report().length > n, report.length);
 		const update = await late.page.evaluate(() => window.earth.report());
 		await page.waitForFunction(n => window.earth.shots.length > 1 && window.earth.report().length === n, update.length);
 		assert.deepEqual(await page.evaluate(() => window.earth.report()), update);
-		await late.page.waitForTimeout(650);
+		await checkCharges(late.page, 1);
 		const live = await late.page.evaluate(() => window.earth.shots);
 		assert.equal(live.length, 1);
 		assert.ok(Math.hypot(live[0].x - source.x, live[0].y - source.y) < 1.45);
 		assert.deepEqual(await page.evaluate(() => window.earth.shots.slice(1)), live);
 		assert.deepEqual([...first.errors, ...late.errors], []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('a blast stays in its own room through a real handoff and return', { timeout }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await join(h, 'DigAndReturn');
+		await page.keyboard.press('KeyZ');
+		await page.waitForFunction(() => window.earth.survey()?.posts.length > 0);
+		const saved = await page.evaluate(() => window.earth.survey());
+		assert.ok(saved.cuts.length > 0);
+		assert.equal(saved.shots.length, 1);
+		// Turn north, with A and D aligned to the east-west passage.
+		await page.evaluate(() => window.mobpit.renderer.setCamera(-Math.PI / 2, 0.84, 8));
+		for (const [target, key] of [['pit.5.0', 'KeyD'], [road, 'KeyA']]) {
+			await alignWithDoorway(page, software ? 90_000 : 15_000);
+			await page.keyboard.down(key);
+			try {
+				// Release just past the 20.5 m handoff line. Holding a movement key
+				// until Welcome can queue a run across the entire next room.
+				await page.waitForFunction(({ zone, sign }) => {
+					const { pit } = window.mobpit;
+					return pit.room() === zone || sign * pit.me()?.fields.x > 21.5;
+				}, { zone: target, sign: key === 'KeyD' ? 1 : -1 });
+			} finally {
+				await page.keyboard.up(key);
+			}
+			await page.waitForFunction(zone => {
+				const { pit, client } = window.mobpit;
+				return pit.room() === zone && pit.arrival.snapshot()?.status === 'playable'
+					&& client.predictor.active && !!window.earth.survey();
+			}, target);
+			const actual = await page.evaluate(() => window.earth.survey());
+			assert.deepEqual(actual, target === road ? saved : { cuts: [], posts: [], shots: saved.shots });
+		}
+		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
 	}

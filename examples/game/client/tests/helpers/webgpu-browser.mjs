@@ -142,9 +142,7 @@ export async function openPit(harness, renderer, name, zone, params = {}, before
 	await page.goto(`${harness.url}${path}?${query}`);
 	await page.waitForFunction(
 		() =>
-			(window.mobpit?.pit?.hello() && window.mobpit?.pit?.me()?.predicted) || document.querySelector('#webgpu-status')?.hidden === false,
-		null,
-		{ timeout: 30_000 }
+			(window.mobpit?.pit?.hello() && window.mobpit?.pit?.me()?.predicted) || document.querySelector('#webgpu-status')?.hidden === false
 	);
 	const failure = await page.evaluate(() => {
 		const status = document.querySelector('#webgpu-status');

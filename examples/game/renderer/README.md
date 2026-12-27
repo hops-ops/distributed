@@ -447,7 +447,7 @@ their own, with one WGSL file for each and no game around them.
 | Space | Strike on foot or brake while riding |
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
-| Z or D-pad Up | Fire an impact charge five metres ahead, or at the crosshair in first person |
+| Z or L3 (left stick click) | Fire an impact charge five metres ahead, or at the crosshair in first person |
 | V / H / O | First person or orbit, hide the interface, diagnostics |
 | I | Browse seeds, choose a variety or replant a harvested bed |
 | L | Point to the next landmark, including surveyed diving pools and nearby wildfires |
