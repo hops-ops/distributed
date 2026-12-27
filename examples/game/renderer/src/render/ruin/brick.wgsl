@@ -50,7 +50,7 @@ fn brick(c:Cut,kind:i32)->Finish{
     lime*=1.+.60*(grit.x-.5)+.60*(sand.y-.5);
     let smear=(1.-joint.fill)*(1.-smoothstep(.0,.005,joint.edge+.016*(dent.x-.30)+.010*(lump.x-.5)))*fine(c,.006);
     color=mix(color,lime,max(joint.fill,.65*smear)*old);
-    relief+=joint.relief*old+(.0007*grit.x+.0005*sand.y)*joint.fill;
+    relief=relief*(1.-joint.fill)+joint.relief*old+(.0007*grit.x+.0005*sand.y)*joint.fill;
 
     // Salt that came out white, soot, and lichen.
     color=mix(color,vec3(.560,.535,.490),.42*smoothstep(.50,.80,wall.z*.7+.3*lump.x)*(.4+.6*grit.z)*old*(1.-c.inside));

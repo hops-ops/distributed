@@ -43,11 +43,7 @@ fn pavement(s:VertexOut)->bool{return (finish_code(s)&PAVEMENT)!=0;}
 fn raw_craft(s:VertexOut)->i32{
     let code=finish_code(s);
     if (code&CITY)!=0 && (code&PAVEMENT)==0 {
-        let kind=code&7;
-        if (code&31)>=24 { return 9; }
-        if kind==5 || kind==7 { return 5; }
-        if kind==6 { return 6; }
-        return 0;
+        return select(5,9,(code&31)>=24);
     }
     return code&~(PAVEMENT|GROWTH|CITY);
 }
@@ -265,25 +261,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             }
         } else {
             let code=finish_code(s)&31;
-            let kind=code&7;
             if code>=24 {
                 masonry=city_weave(s.uv,code,masonry,window_pixel);
-            } else if kind==7 {
-                masonry=city_stock(s.uv,s.color.rgb,window_pixel)*(1.-.25*f32(code>>3));
-            } else if kind==6 {
-                let xz=select(s.local_position.xz,s.local_position.zx,bearing.x>bearing.z);
-                var tile=xz*vec2(3.76,4.7);
-                tile.x+=.5*floor(tile.y);
-                let glint=magma_hash(floor(tile)).x;
-                let edge=city_joint(tile,.022,window_pixel*4.);
-                masonry=mix(masonry,s.color.rgb,.6)*(.69+.52*glint)*(1.-.54*edge)*(.77+.32*fract(tile.y));
-            } else if kind==5 {
-                masonry=city_timber(s.uv,masonry,window_pixel,code>>3);
             } else {
-                let bay=city_wall(s.uv,code,window_pixel,masonry,s.color.rgb,s.local_position,s.local_normal,s.view_position);
-                growth_light+=bay.rgb*bay.a;
-                masonry=bay.rgb*(1.-bay.a*.81);
+                masonry=city_stock(s.uv,s.color.rgb,window_pixel)*(1.-.25*f32(code>>3));
             }
+            // Rugs and shelves are in rooms, and those are dark until one is there.
+            if code<=24 {masonry*=mix(.3,1.,indoors(s.position));}
         }
     }
     // A pane reflects the outside and transmits the light behind it.

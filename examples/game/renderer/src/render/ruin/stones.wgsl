@@ -60,6 +60,9 @@ var<private> metal:f32;
 // How deep it lies between what stands out around it, out of the light of the
 // sky (0 to 1).
 var<private> hollow:f32=0.;
+// Light that comes out of it, and whether it stands in a street and mirrors that.
+var<private> shines:vec3<f32>;
+var<private> town:f32=0.;
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 // 1 within `wide` of the edge of a face, and less where that is finer than a
 // pixel.
@@ -135,6 +138,12 @@ fn finish(c:Cut,material:i32)->Finish{
         case 5,6: {return brick(c,material);}
         case 10,11: {return lining(c,material);}
         case 13,14,15: {return roofing(c,material);}
+        case 17: {return masonry(c);}
+        case 18: {return stucco(c);}
+        case 19: {return boards(c);}
+        case 20: {return copper(c);}
+        case 21: {return roof(c);}
+        case 22: {return window(c);}
         default: {return iron(c);}
     }
 }
@@ -190,7 +199,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let material=code%32;
         look=finish(cut,material);
         // No cushions grow on boards, and roofs have moss of their own.
-        bed=select(select(.35,0.,material>=8),1.,material==0||material==1||material==3||material==5||material==6);
+        bed=select(select(.35,0.,material>=8),1.,material==0||material==1||material==3||material==5||material==6||material==17);
     } else {
         look=rubble(cut,code);
         bed=select(1.,.8,code==3);
@@ -253,12 +262,16 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let up=dot(result.normal,(u.view*vec4(0.,1.,0.,0.)).xyz)*.5+.5;
     let sky=fragment_diffuse.rgb*(1.-metal)*.31830989*outdoors(up);
     result=without_sky(s,result,.6);
+    // Little of the day gets into a room, and the eye is used to the street as
+    // long as one stands there.
+    result.emissive-=.80*smoothstep(.6,1.,-s.color.b)*(1.-indoors(s.position))*sky;
     dazzle*=into_joint();
     // Less of it gets into a joint that is deep for its width.
     let pit=ditch.fill*ditch.deep/max(ditch.deep+4.*ditch.wide,1.e-5);
     result.emissive-=.85*max(hollow,pit)*(sky+result.emissive-input.emissive);
     let gloss=1.-smoothstep(.15,.45,rough);
     if gloss>0. {result.emissive+=gloss*mirrored(s,result.normal);}
+    result.emissive+=shines;
     return result;
 }
 // What a polished face shows of the sky, or of a room and its bright windows.
@@ -267,7 +280,8 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let n=normalize((vec4(normal,0.)*u.view).xyz);
     let ray=reflect(eye,n);
     let much=.04+.96*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
-    let around=overhead(ray);
+    var around=overhead(ray);
+    if town>0. {around=across(ray);}
     let inside=indoors(s.position);
     if inside<=0. {return much*around;}
     // White walls, and a ceiling that is bright over a lamp.
