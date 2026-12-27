@@ -381,6 +381,38 @@ pub fn trellis_crop_mesh(root: &Root, path: &super::SupportPath, detail: Detail)
     mesh
 }
 
+/// The figs of a tree whose crown is drawn elsewhere: one hangs from each of these
+/// `twigs` while there is fruit for it.
+pub fn figs(root: &Root, twigs: &[Vec3], detail: Detail) -> Mesh {
+    let mut mesh = Mesh::default();
+    let tree = Root {
+        yaw: 0.,
+        slope: [0.; 2],
+        ..*root
+    };
+    let info = tree.species.info();
+    let lift = |color| pigment(color).map(|v| v * 0.26 + v.sqrt() * 0.74);
+    let mut painter = Painter {
+        mesh: &mut mesh,
+        root: &tree,
+        detail,
+        h: tree.height,
+        stretch: 1.,
+        leaf: lift(info.green),
+        tip: lift(info.gold),
+        accent: lift(info.accent),
+        phase: tree.position[0] * 0.72 + tree.position[2] * 0.61,
+        flexibility: info.flex * tree.exposure,
+    };
+    for (key, &twig) in (0..).zip(twigs) {
+        if painter.rnd(key + 232) < tree.state.fruit {
+            let from = mul(sub(twig, tree.position), tree.height.recip());
+            painter.fig(from, key as f32 * 2.399, key, pigment(0x806c53));
+        }
+    }
+    mesh
+}
+
 /// Cold-water kelp is a long leathery blade field on flexible stipes. The
 /// holdfast sits at the supplied submerged terrain point and every frond
 /// stays within the sampled water column. The seeded stand is independent
@@ -763,12 +795,13 @@ impl Painter<'_> {
         } else {
             1.
         };
-        let arch = bend * (0.2 * width + 0.06 * span.abs());
+        // A long one hangs over under its own weight.
+        let hang = bend * (0.2 * width + 0.2 * (span.abs() - 3. * width).max(0.));
+        let arch = bend * (0.2 * width + 0.06 * span.abs()) + 0.6 * hang;
         for row in 0..=rows {
             let t = row as f32 / rows as f32;
             let curve = (PI * t).sin();
-            let height =
-                rise * t * (1.55 - 0.55 * t) + arch * curve - 0.2 * bend * width * t * t * t;
+            let height = rise * t * (1.55 - 0.55 * t) + arch * curve - hang * t * t * t;
             let center = radial(base, angle + 0.06 * t * t, span * t, height);
             for column in 0..=columns {
                 let u = 2. * column as f32 / columns as f32 - 1.;
@@ -1167,17 +1200,24 @@ impl Painter<'_> {
     }
     fn fern(&mut self) {
         let spread = match self.root.species {
-            Species::Bracken => 1.23,
-            Species::RoyalFern => 0.91,
-            _ => 0.69,
+            Species::Bracken => 0.84,
+            Species::RoyalFern => 0.72,
+            _ => 0.62,
         };
         let n = self.count([4, 5, 6, 8, 11]);
         for frond in 0..n {
             let rank = frond as f32 / n as f32;
             let long = spread * (0.6 + 0.42 * self.rnd(frond as u32 + 101));
             let color = mix(self.leaf, self.tip, 0.42 * rank);
-            let rise = 0.96 - 0.42 * rank;
-            self.leaf([0.; 3], frond as f32 * 2.399, long, rise, 0.2 * long, color);
+            let rise = 0.72 - 0.34 * rank;
+            self.leaf(
+                [0.; 3],
+                frond as f32 * 2.399,
+                long,
+                rise,
+                0.14 * long,
+                color,
+            );
         }
     }
     fn cattail_head(&mut self, p: Vec3, color: Rgb, angle: f32) {
@@ -1327,7 +1367,8 @@ impl Painter<'_> {
             Recipe::Maize => {
                 self.stem([0., 0., 0.], [0., 0.92, 0.], 0.025, self.leaf, Organ::Stem);
                 for j in 0..self.count([3, 4, 6, 8, 11]) {
-                    let t = j as f32 / 10.;
+                    // At every tier the leaves cover the whole stalk.
+                    let t = (0.5 + 0.618 * j as f32).fract();
                     self.leaf(
                         [0., 0.1 + 0.73 * t, 0.],
                         j as f32 * 2.5,
@@ -1609,29 +1650,22 @@ impl Painter<'_> {
                 }
             }
             Recipe::Horsetail => {
-                let stalks = self.count([1, 2, 2, 3, 4]);
-                for j in 0..stalks {
-                    let a = j as f32 * 2.399;
-                    let center = radial([0., 0., 0.], a, 0.16, 0.);
-                    self.stem(
-                        center,
-                        add(center, [0., 0.96, 0.]),
-                        0.025,
-                        self.leaf,
-                        Organ::Stem,
-                    );
-                    for row in 0..self.count([2, 3, 4, 6, 8]) {
-                        let h = (row as f32 + 1.) * 0.105;
-                        let n = self.count([3, 4, 5, 8, 11]);
-                        for k in 0..n {
-                            self.leaf(
-                                add(center, [0., h, 0.]),
-                                k as f32 * TAU / n as f32,
-                                0.28 * (1. - h * 0.56),
-                                0.14,
-                                0.012,
-                                self.tip,
-                            );
+                let rows = self.count([3, 4, 6, 8, 11]);
+                let around = self.count([4, 5, 5, 6, 9]);
+                for j in 0..self.count([1, 2, 2, 3, 4]) {
+                    let tall = 0.96 - 0.3 * self.rnd(j as u32 + 71);
+                    let lean = 0.16 * tall;
+                    let foot = radial([0.; 3], j as f32 * 2.399, 0.10, 0.);
+                    let at = |t: f32| radial(foot, j as f32 * 2.399, lean * t * t, tall * t);
+                    self.stem(foot, at(0.5), 0.009, self.leaf, Organ::Stem);
+                    self.stem(at(0.5), at(1.), 0.006, self.leaf, Organ::Stem);
+                    // Whorls of thin branches, the upper ones shorter.
+                    for row in 0..rows {
+                        let t = 0.14 + 0.82 * row as f32 / rows as f32;
+                        let long = 0.24 * (1.08 - t).powf(0.7);
+                        for k in 0..around {
+                            let a = (k as f32 + 0.5 * (row % 2) as f32) * TAU / around as f32;
+                            self.leaf(at(t), a, long, 0.3 * long, 0.011, self.tip);
                         }
                     }
                 }
@@ -1651,7 +1685,7 @@ impl Painter<'_> {
                     self.leaf(foot, a, 0.92, 0.04, 0.46, self.leaf);
                 }
             }
-            Recipe::StrapFern => self.tuft(0.13, 0.97, 0.72),
+            Recipe::StrapFern => self.tuft(0.055, 0.85, 0.62),
             Recipe::Rosette => {
                 let wide = if self.root.species == Species::Stonecrop {
                     0.22
@@ -1671,9 +1705,10 @@ impl Painter<'_> {
                 }
             }
             Recipe::Broadleaf => {
-                self.stem([0., 0., 0.], [0., 1., 0.], 0.024, self.leaf, Organ::Stem);
+                self.stem([0., 0., 0.], [0., 0.94, 0.], 0.011, self.leaf, Organ::Stem);
                 for j in 0..self.count([3, 4, 5, 8, 11]) {
-                    let t = j as f32 / 10.;
+                    // At every tier the leaves cover the whole stalk.
+                    let t = (0.5 + 0.618 * j as f32).fract();
                     self.leaf(
                         [0., 0.1 + 0.75 * t, 0.],
                         j as f32 * 2.399,

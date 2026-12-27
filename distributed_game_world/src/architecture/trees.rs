@@ -16,6 +16,8 @@ pub enum Plant {
     Oak,
     Birch,
     Acacia,
+    /// The low tree of an orchard.
+    Fig,
     Pine,
     Spruce,
     Fern,
@@ -119,6 +121,16 @@ fn sheet(
                 .extend([a, a + 1, a + across + 1, a, a + across + 1, a + across]);
         }
     }
+}
+
+/// Points on the stems of all sprays, where fruit can hang.
+pub fn twigs(mesh: &Mesh) -> Vec<Point> {
+    let leaves = (0..mesh.materials.len()).filter(|&i| mesh.materials[i] == Surface::Foliage);
+    leaves
+        .skip(2 * COLUMNS + COLUMNS / 2)
+        .step_by(SHEET)
+        .map(|i| [0, 1, 2].map(|axis| mesh.positions[3 * i + axis]))
+        .collect()
 }
 
 /// A fern at `origin`: a ring of fronds about `long` metres long that rise and
@@ -240,6 +252,18 @@ impl Plant {
                 bark: [0.19, 0.145, 0.10],
                 leaves: [[0.105, 0.130, 0.048], [0.215, 0.250, 0.088]],
                 ..elm
+            },
+            Self::Fig => Habit {
+                tall: [4.4, 5.6],
+                fork: 0.42,
+                limbs: 6,
+                reach: 0.28,
+                ends: [0.74, 0.94],
+                spray: 0.22,
+                tumble: 0.5,
+                bole: 0.38,
+                bark: [0.215, 0.200, 0.175],
+                leaves: [[0.080, 0.122, 0.036], [0.165, 0.240, 0.062]],
             },
             Self::Pine => Habit {
                 tall: [8., 12.],
@@ -412,6 +436,13 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
             bough(mesh, axis(0.74 + 0.26 * t), a, long, 0.05 * r * (1.2 - t));
         }
     }
+    // Whoever walks below keeps the lowest leaves out of the way.
+    let head = origin[1] + if plant == Plant::Ancient { 2.25 } else { 1.95 };
+    for i in start..mesh.materials.len() {
+        if mesh.materials[i] == Surface::Foliage {
+            mesh.positions[3 * i + 1] = mesh.positions[3 * i + 1].max(head);
+        }
+    }
     darken(mesh, start);
     place(mesh, start, origin, r, plant);
 }
@@ -446,21 +477,22 @@ fn darken(mesh: &mut Mesh, start: usize) {
 mod tests {
     use super::*;
 
-    const TREES: [Plant; 7] = [
+    const TREES: [Plant; 8] = [
         Plant::Ancient,
         Plant::Elm,
         Plant::Oak,
         Plant::Birch,
         Plant::Acacia,
+        Plant::Fig,
         Plant::Pine,
         Plant::Spruce,
     ];
 
     #[test]
     fn crowns_spread_above_a_head_and_feet_keep_to_their_site() {
-        for (seed, plant) in (0..140).zip(TREES.into_iter().cycle()) {
+        for (seed, plant) in (0..160).zip(TREES.into_iter().cycle()) {
             let old = plant == Plant::Ancient;
-            let r = if old { 0.95 } else { 0.45 } + 0.4 * (seed as f32 / 140.);
+            let r = if old { 0.95 } else { 0.45 } + 0.4 * (seed as f32 / 160.);
             let origin = [3., 0.4, -2.];
             let mut mesh = Mesh::default();
             tree(&mut mesh, plant, origin, r, seed);
@@ -492,6 +524,31 @@ mod tests {
             }
             assert!(wide.contains(&reach), "{plant:?} {seed}: {reach}");
             assert_eq!(sectors, u8::MAX, "bare side on {plant:?} {seed}");
+        }
+    }
+
+    #[test]
+    fn figs_hang_in_the_crown_as_many_as_there_is_fruit() {
+        use crate::botany::{figs, Detail, Root, Species};
+        for seed in 0..12 {
+            let origin = [3., 0.4, -2.];
+            let mut mesh = Mesh::default();
+            tree(&mut mesh, Plant::Fig, origin, 0.49, seed);
+            let twigs = twigs(&mesh);
+            let mut root = Root::new(Species::Fig, origin, seed);
+            root.height = 3.3;
+            let mut hang = |fruit| {
+                root.state.fruit = fruit;
+                figs(&root, &twigs, Detail::Near).positions
+            };
+            assert!(hang(0.).is_empty());
+            let (some, all) = (hang(0.4), hang(1.));
+            assert!(!some.is_empty() && some.len() < all.len());
+            for p in all.as_chunks::<3>().0 {
+                let near = |q: &Point| (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f32>();
+                let gap = twigs.iter().map(near).fold(f32::MAX, f32::min).sqrt();
+                assert!(gap < 0.45 && p[1] > origin[1] + 1.4, "{seed}: {p:?} {gap}");
+            }
         }
     }
 

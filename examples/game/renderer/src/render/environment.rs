@@ -854,7 +854,7 @@ impl Environment {
         // A late observer gets the same joints as someone here at impact.
         let terrain = room.original.as_ref().unwrap_or(&room.terrain);
         let scars = &room.living.scars;
-        let (mut structures, mut tags, trees, dressing) =
+        let (mut structures, mut tags, mut trees, dressing) =
             architecture::build_stonework(ctx, layout, terrain, plan, self.style.as_ref());
         if let Some(site) = room.living.sites.garden {
             crate::habitat::append_garden_structure(&mut structures, &site, terrain, Detail::Near);
@@ -862,6 +862,10 @@ impl Environment {
             tags.extend_from_slice(
                 &architecture::finish_codes(&structures, layout.biome, &[])[start..],
             );
+        }
+        if let Some(site) = room.living.sites.tree {
+            let root = crate::habitat::bearing_tree(ctx, terrain, site);
+            super::tree_cover::orchard(&mut trees, &root);
         }
         self.rain.register(ctx, layout, &structures);
         let trees = super::tree_cover::TreeCover::new(

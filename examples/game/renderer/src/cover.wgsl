@@ -153,7 +153,8 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let exposure=smoothstep(.02,.29,flex)*terrestrial;
     let settled=deposition(s.position);
     var frost=settled.x*exposure*(.51+.49*up);
-    if carved {frost=settled.x*smoothstep(.50,1.05,up+.3*leaf_noise(s.local_position.xz*31.))*select(.3,1.,fragment_front);}
+    // On a leaf it lies in lumps, and slides off where the leaf is steep.
+    if carved {frost=settled.x*smoothstep(.95,1.20,.72*up+.62*leaf_noise(s.local_position.xz*29.)+.18*leaf_noise(s.local_position.xz*110.))*select(.2,1.,fragment_front);}
     let autumn=(1.-smoothstep(.10,.25,abs(breeze.motion.z-.5)))*.28*terrestrial;
     let wet=settled.y*.12;
     // Preserve flower, fruit, aquatic and char cues over the landscape dye.

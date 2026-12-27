@@ -129,7 +129,8 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let q=(v-out*.40)*5.6+.5*step(0.,x);
             let i=floor(q);
             let start=clamp((i+.5)/5.6/LONG,0.,1.);
-            let long=.97*blade_width(start,.05,.60,.75)*(.90+.16*leaf_hash(vec2(i,key)));
+            // The foot of the stalk is bare, and the end runs out into a point.
+            let long=.97*blade_width(start,.14,.62,.95)*(.88+.18*leaf_hash(vec2(i,key)));
             let k=out/max(long,.02);
             let across=fract(q)-.5;
             let lobe=fract(out*11.-abs(across)*1.1)-.5;

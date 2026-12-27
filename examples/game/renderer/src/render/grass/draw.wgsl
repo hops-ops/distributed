@@ -94,7 +94,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let t = s.uv.y;
     let side = abs(s.uv.x);
     let V = normalize(u.camera.xyz-s.position);
-    let L = climate.sun.xyz;
+    // The moon takes over from the sun, as in atmosphere.rs.
+    let L = select(climate.sun.xyz,climate.moon.xyz,climate.moon.w>.55);
     var N = normalize(s.local_normal);
     if dot(N,V)<0. {N = -N;}
     // Sky light, self-occlusion and a thin translucent margin. Preserve
@@ -115,7 +116,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             }
         }
     }
-    let beam = (day*climate.solar.rgb + evening*climate.optics.w*vec3(.19,.26,.41))*shadow;
+    // Weak enough that a meadow at night is as dark as the stones around it.
+    let beam = (day*climate.solar.rgb + evening*climate.optics.w*vec3(.10,.11,.16))*shadow;
     let scatter = vec3(1.18,1.,.50)*through*(.54+rim*.68);
     let spine = 1.-smoothstep(.005,.15,side);
     let edge = smoothstep(.76,.99,side);

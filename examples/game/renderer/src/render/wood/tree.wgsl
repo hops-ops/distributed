@@ -57,8 +57,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         var skin:Bark;
         switch kind {
             case 3: {skin=papery(q,height,s.color.rgb,near);}
-            case 5: {skin=scaly(q,mix(s.color.rgb,s.color.rgb*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near);}
-            case 6: {skin=scaly(q,s.color.rgb,near);}
+            case 6: {skin=scaly(q,mix(s.color.rgb,s.color.rgb*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near);}
+            case 7: {skin=scaly(q,s.color.rgb,near);}
             default: {skin=furrowed(q,s.color.rgb,near);}
         }
         let grain=stone_noise(q*vec3(1.,.4,1.),1700.);
