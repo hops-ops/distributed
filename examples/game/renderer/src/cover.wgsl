@@ -89,7 +89,7 @@ fn leaf_skin(s:VertexOut,shape:i32,pigment:vec3<f32>,p:vec2<f32>,number:f32,fine
     // clipped hedge stays green.
     let year=breeze.motion.z;
     let spent=.45*(1.-smoothstep(.12,.25,abs(year-.5)))+1.75*(1.-smoothstep(.12,.25,abs(year-.75)));
-    let age=1.5*fract(key*3.)-select(1.42-spent,1.65,shape==12)+dry;
+    let age=1.5*fract(key*3.)-select(select(1.42,1.62,divided)-spent,1.65,shape==12)+dry;
     color=mix(color,color*vec3(1.8,1.25,.7),smoothstep(.0,.45,age));
     color=mix(color,mix(vec3(.150,.105,.052),vec3(.205,.150,.098),smoothstep(.5,1.,spent))*(.5+speck),smoothstep(.45,.70,age));
     color=mix(color,vec3(.10,.055,.028),smoothstep(.80,.88,speck)*step(.55,key)*.8);

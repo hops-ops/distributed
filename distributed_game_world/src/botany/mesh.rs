@@ -2350,6 +2350,9 @@ fn generate(mesh: &mut Mesh, root: &Root, detail: Detail) {
         )
     {
         ramp(0.22, 0.91, root.state.maturity)
+    } else if matches!(info.recipe, Recipe::Fern | Recipe::StrapFern) {
+        // Fronds stay green until the frost.
+        0.
     } else {
         ramp(0.66, 1., root.state.maturity) * 0.36
     };

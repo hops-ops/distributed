@@ -187,6 +187,9 @@ struct Habit {
     tufts: [usize; 2],
     /// The radius of a tuft as a share of `reach`.
     tuft: f32,
+    /// How far tufts gather around the ends of the limbs, with sky between them,
+    /// from the even spread of 0.
+    billow: f32,
     /// How far a spray bends down.
     droop: f32,
     /// Half the width of the stem, as a share of the radius of its site.
@@ -202,11 +205,12 @@ impl Plant {
             tall: [6.4, 9.6],
             fork: 0.24,
             foot: 0.24,
-            reach: 0.37,
+            reach: 0.42,
             waist: 0.42,
             limbs: 6,
-            tufts: [22, 8],
-            tuft: 0.42,
+            tufts: [26, 7],
+            tuft: 0.35,
+            billow: 0.45,
             droop: 0.5,
             bole: 0.40,
             bark: [0.33, 0.275, 0.21],
@@ -220,7 +224,8 @@ impl Plant {
                 reach: 0.52,
                 waist: 0.30,
                 limbs: 7,
-                tuft: 0.34,
+                tuft: 0.30,
+                billow: 0.3,
                 bole: 0.44,
                 // Beech, oak and the odd one that turns early.
                 leaves: match (rng.sample() * 8.) as u32 {
@@ -234,8 +239,10 @@ impl Plant {
                 tall: [7., 10.],
                 fork: 0.22,
                 foot: 0.23,
-                reach: 0.40,
-                waist: 0.38,
+                reach: 0.50,
+                waist: 0.36,
+                tuft: 0.30,
+                billow: 0.5,
                 droop: 0.3,
                 bole: 0.42,
                 bark: [0.30, 0.26, 0.205],
@@ -251,10 +258,11 @@ impl Plant {
                 limbs: 7,
                 tufts: [26, 7],
                 tuft: 0.44,
+                billow: 0.15,
                 droop: 2.2,
                 bole: 0.29,
                 bark: [0.62, 0.60, 0.54],
-                leaves: [[0.205, 0.235, 0.140], [0.500, 0.550, 0.340]],
+                leaves: [[0.165, 0.205, 0.130], [0.400, 0.480, 0.310]],
             },
             Self::Acacia => Habit {
                 tall: [5.2, 7.2],
@@ -265,6 +273,7 @@ impl Plant {
                 limbs: 5,
                 tufts: [20, 8],
                 tuft: 0.30,
+                billow: 0.35,
                 droop: 0.,
                 bole: 0.34,
                 bark: [0.34, 0.27, 0.195],
@@ -277,6 +286,8 @@ impl Plant {
                 reach: 0.48,
                 waist: 0.40,
                 tufts: [16, 8],
+                tuft: 0.42,
+                billow: 0.2,
                 bole: 0.38,
                 bark: [0.36, 0.34, 0.30],
                 leaves: [[0.110, 0.165, 0.060], [0.255, 0.360, 0.125]],
@@ -286,9 +297,11 @@ impl Plant {
                 tall: [8., 12.],
                 fork: 0.42,
                 foot: 0.42,
-                reach: 0.27,
-                waist: 0.45,
-                tuft: 0.36,
+                reach: 0.36,
+                waist: 0.35,
+                tufts: [24, 7],
+                tuft: 0.32,
+                billow: 0.55,
                 droop: 0.,
                 bole: 0.33,
                 bark: [0.35, 0.280, 0.230],
@@ -427,6 +440,7 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
         let wide = tall * habit.reach;
         // Great limbs rise steeply, then level out under the light.
         let mut forks = Vec::new();
+        let mut ends = vec![axis(0.88)];
         for i in 0..habit.limbs {
             let k = i as f32 / habit.limbs as f32;
             let a = turn + 2.4 * i as f32;
@@ -441,6 +455,7 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
             let points = [0., 0.2, 0.45, 0.72, 1.].map(at);
             let radii = [1., 0.78, 0.55, 0.33, 0.14].map(|w| w * thick);
             curved_limb(mesh, &points, &radii, 6, bark);
+            ends.push(points[4]);
             forks.extend(points.into_iter().zip(radii).skip(1));
         }
         forks.extend([0.5, 0.58, 0.7, 0.82, 0.88, 0.95].map(|t| (axis(t), taper(t))));
@@ -467,6 +482,9 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
             let out = (wide * bulge * (1. - far * far).sqrt() - 0.9 * size).max(0.);
             let trunk = axis((low + (high - low) * k) / tall);
             let at = add(trunk, polar(a, out * rng.range(0.75, 1.1), 0.));
+            let far = |p: &Point| (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f32>();
+            let end = ends.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+            let at = blend(at, *end.expect("a stem has a top"), habit.billow);
 
             let gap = |p: Point| {
                 let [x, y, z] = add(at, scaled(p, -1.));
@@ -580,7 +598,7 @@ mod tests {
             let (head, wide) = if old {
                 (2.2, 6. ..10.)
             } else {
-                (1.9, 1.2..5.6)
+                (1.9, 1.2..6.2)
             };
             let (mut reach, mut sectors) = (0_f32, 0_u8);
             for (i, p) in mesh.positions.as_chunks::<3>().0.iter().enumerate() {
