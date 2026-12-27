@@ -822,10 +822,10 @@ impl PitRenderer {
     /// Project a game point onto the CSS canvas, using the last rendered camera.
     pub fn project(&self, x: f64, up: f64, y: f64) -> Vec<f64> {
         let inner = self.inner.borrow();
-        let Some(matrix) = inner.view_projection else {
+        let Some(view) = &inner.presented else {
             return Vec::new();
         };
-        let Some(ndc) = project_point(&matrix, inner.world(x, up, y)) else {
+        let Some(ndc) = project_point(&view.projection, view.local(x, up, y)) else {
             return Vec::new();
         };
         let (width, height) = inner.gpu.css_size();
@@ -836,11 +836,11 @@ impl PitRenderer {
     /// allocating CSS coordinates. Draw conservatively before the first frame.
     pub fn visible(&self, x: f64, up: f64, y: f64, radius: f64) -> bool {
         let inner = self.inner.borrow();
-        let Some(matrix) = inner.view_projection else {
+        let Some(view) = &inner.presented else {
             return true;
         };
-        let center = inner.world(x, up, y);
-        let test = |p| project_point(&matrix, p).is_some();
+        let center = view.local(x, up, y);
+        let test = |p| project_point(&view.projection, p).is_some();
         test(center)
             || test(center + Vector3::X * radius)
             || test(center - Vector3::X * radius)
@@ -1014,10 +1014,10 @@ impl PitRenderer {
     /// Triangle budget in the camera frustum, before GPU grass rejection.
     pub fn triangles(&self) -> usize {
         let inner = self.inner.borrow();
-        let Some(matrix) = inner.view_projection else {
+        let Some(view) = &inner.presented else {
             return 0;
         };
-        let frustum = Frustum::from_projection(matrix);
+        let frustum = Frustum::from_projection(view.projection);
         inner
             .gpu
             .scene()
@@ -1726,6 +1726,19 @@ struct Body {
     slam: Option<SlamArea>,
 }
 
+// setFocus rebases the scene before the next sync. Cull and project using
+// the room offset that belonged to the camera when the frame was drawn.
+struct PresentedView {
+    projection: Matrix4,
+    offset: Vector3,
+}
+
+impl PresentedView {
+    fn local(&self, x: f64, up: f64, y: f64) -> Vector3 {
+        self.offset + Vector3::new(x, up, -y)
+    }
+}
+
 struct Inner {
     clock: life::Clock,
     vessels: Vec<surf::VesselFrame>,
@@ -1741,7 +1754,7 @@ struct Inner {
     dive_boom: Option<[f64; 3]>,
     gpu: GpuApp,
     camera: Object3D,
-    view_projection: Option<Matrix4>,
+    presented: Option<PresentedView>,
     box_geom: Arc<BufferGeometry>,
     // The four open sides determine all the wall and post positions.
     grid_walls: HashMap<u8, Arc<BufferGeometry>>,
@@ -1860,7 +1873,7 @@ impl Inner {
         let mut inner = Self {
             gpu,
             camera,
-            view_projection: None,
+            presented: None,
             box_geom,
             grid_walls: HashMap::new(),
             sphere_geom,
@@ -3809,10 +3822,17 @@ impl Inner {
         } else {
             CanvasOutput::Direct
         };
+        self.present_frame(output, camera.projection)
+    }
+
+    fn present_frame(&mut self, output: CanvasOutput, projection: Matrix4) -> Result<(), String> {
         self.gpu
             .present_resized(output)
             .map_err(|err| err.to_string())?;
-        self.view_projection = Some(camera.projection);
+        self.presented = Some(PresentedView {
+            projection,
+            offset: self.world(0., 0., 0.),
+        });
         self.frames = self.gpu.frames();
         Ok(())
     }

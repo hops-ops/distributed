@@ -154,9 +154,21 @@ test('WebGPU and Babylon orbit, zoom and presentation agree across the four biom
 							else if (!center) edges++;
 						}
 					}
-					return { edges, outside };
+					// The doorway frame runs setFocus before visibility checks and
+					// before rendering the next camera. The drawn pose is still fixed.
+					const { seed, roomX, roomY } = window.mobpit.pit.hello();
+					const point = [4.5, 1, 4.5];
+					const before = Array.from(renderer.project(...point));
+					renderer.setFocus(seed, roomX + 1, roomY);
+					const after = Array.from(renderer.project(...point));
+					const visible = renderer.visible(...point, 0);
+					renderer.setFocus(seed, roomX, roomY);
+					return { edges, outside, before, after, visible };
 				});
 				assert.ok(result.edges > 0 && result.outside > 0);
+				assert.equal(result.before.length, 2);
+				assert.deepEqual(result.after, result.before, 'projection follows the last rendered camera across a rebase');
+				assert.ok(result.visible, 'a focus change alone cannot cull the visible body');
 			}
 			await Promise.all(tabs.map(({ page }) => page.close()));
 		}
