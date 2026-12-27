@@ -4,6 +4,7 @@
 use super::*;
 
 mod trail;
+use mobpit_crawler::companions as coats;
 use rooms::companion::*;
 use trail::{Field, Trail};
 
@@ -15,7 +16,7 @@ const MANUAL_PRIORITY: u16 = 6;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, GameRecord)]
 pub(super) struct Bond {
-    pub kind: u8,
+    pub roster: u8,
     pub cooldown: u16,
     recovery: u8,
     stamp: u64,
@@ -23,13 +24,21 @@ pub(super) struct Bond {
 }
 
 impl Bond {
+    pub fn visible(self) -> u8 {
+        coats::visible(self.roster)
+    }
+
+    fn kind(self) -> u8 {
+        coats::kind(self.roster)
+    }
+
     pub fn validated(mut self) -> Self {
-        if self.kind > GOAT {
-            self.kind = 0;
+        if !coats::valid(self.roster) {
+            self.roster = 0;
         }
         self.cooldown = self.cooldown.min(SPECIAL);
         self.recovery = self.recovery.min(75);
-        self.guard = if self.kind == DOG {
+        self.guard = if self.kind() == DOG {
             self.guard.min(PROTECTION).min(self.cooldown.min(255) as u8)
         } else {
             0
@@ -57,7 +66,7 @@ impl Handoff {
             Some(Self {
                 actor: old.actor,
                 bond: Bond {
-                    kind: old.kind,
+                    roster: old.kind,
                     cooldown: old.cooldown,
                     recovery: old.recovery,
                     stamp: old.stamp,
@@ -104,9 +113,12 @@ pub(super) struct Companion {
 }
 
 impl Companion {
-    pub fn load(&mut self, kind: u8, stamp: u64, ready_ms: u64, now: u64) {
-        if stamp > self.bond.stamp && !self.dirty && kind <= GOAT {
-            self.switch(kind);
+    pub fn load(&mut self, roster: u8, stamp: u64, ready_ms: u64, now: u64) {
+        if stamp > self.bond.stamp && !self.dirty && coats::valid(roster) {
+            if coats::kind(roster) != self.bond.kind() {
+                self.switch(coats::kind(roster));
+            }
+            self.bond.roster = roster;
             self.bond.stamp = stamp;
         }
         let left = ready_ms
@@ -122,7 +134,7 @@ impl Companion {
         let now = ctx.unix_ms();
         self.bond.stamp = now.max(self.bond.stamp.saturating_add(1));
         let change = mobpit_crawler::SaveCompanionInput {
-            kind: self.bond.kind,
+            kind: self.bond.roster,
             stamp: self.bond.stamp,
             ready_ms: if self.bond.cooldown == 0 {
                 0
@@ -158,24 +170,31 @@ impl Companion {
     fn switch(&mut self, kind: u8) {
         self.land();
         self.trail = None;
-        self.bond.kind = kind;
+        self.bond.roster = coats::select(self.bond.roster, kind);
         self.bond.guard = 0;
         self.requested = false;
     }
 
     pub fn order(&mut self, order: u16) {
         if let Some(kind) = selection(order) {
-            if kind != self.bond.kind {
+            if kind != self.bond.kind() {
                 self.switch(kind);
                 self.dirty = true;
             }
-        } else if order == 3 && self.bond.kind != 0 {
+        } else if order == 3 && self.bond.kind() != 0 {
             self.requested = true;
+        } else if order >> 8 == 1 {
+            // An absolute, species-specific coat order never calls a pet or
+            // resets its guard, movement, attack, cooldown or target.
+            if let Some(next) = coats::recolor(self.bond.roster, order as u8) {
+                self.bond.roster = next;
+                self.dirty = true;
+            }
         }
     }
 
     pub fn guarded_damage(&self, damage: i32) -> i32 {
-        if self.bond.kind == DOG && self.bond.guard > 0 {
+        if self.bond.kind() == DOG && self.bond.guard > 0 {
             (damage + 1) / 2
         } else {
             damage
@@ -221,7 +240,7 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
     let pet = &mut p.pet;
     let request = std::mem::take(&mut pet.requested);
     let ticks = elapsed.min(255) as u8;
-    let kind = pet.bond.kind;
+    let kind = pet.bond.kind();
     pet.bond.cooldown = pet.bond.cooldown.saturating_sub(elapsed);
     pet.bond.recovery = pet.bond.recovery.saturating_sub(ticks);
     pet.bond.guard = pet.bond.guard.saturating_sub(ticks);
@@ -394,7 +413,7 @@ impl MobPit {
                 solids: ctx.colliders(),
             };
             if let Some(hit) = step(p, &self.mobs, &field, elapsed) {
-                hits.push((id, hit, p.pet.bond.kind, p.level));
+                hits.push((id, hit, p.pet.bond.kind(), p.level));
             }
             p.pet.save(ctx, id);
         }

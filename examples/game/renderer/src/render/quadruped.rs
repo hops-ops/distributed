@@ -182,7 +182,7 @@ impl Herd {
         } else {
             frame.feet(e, w.heading, w.offset, scale)
         };
-        let pose = w.gait.sample(Stride {
+        let mut pose = w.gait.sample(Stride {
             dt: dt as f32,
             speed: step.speed,
             level: e.pet_level,
@@ -192,6 +192,10 @@ impl Herd {
             reduced: frame.reduced,
             ground,
         });
+
+        // The 16 pose rows are full. A level is an integer, so the two
+        // exact fractional bits select a coat without duplicating geometry.
+        pose[0][1] += 0.25 * f32::from(e.pet_coat.min(2));
 
         // Use the same pose as the mesh, so a swinging pad or a pounce
         // loosens its contact shadow immediately.

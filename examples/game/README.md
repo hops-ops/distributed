@@ -587,6 +587,11 @@ and recall. Press **5** or click the ability to use it. There is one
 12-second cooldown across all companions, including after a switch.
 In third person, press **7** to focus on your dog, cat or goat.
 Drag to orbit, then press **7** or **Escape** to return to the player.
+Press **8** to cycle the active animal's coat, or select a swatch in
+**Pets**. Bramble has sable, black and tan, and frost coats. Miso has
+ginger, silver and tuxedo. Flint has chestnut, ivory and slate.
+Each animal keeps its own coat after a switch, recall or login.
+Changing a coat leaves combat, cooldowns and your shared level alone.
 On a standard controller, press left or right on the D-pad to cycle,
 up to use the ability, and down to toggle the close camera.
 

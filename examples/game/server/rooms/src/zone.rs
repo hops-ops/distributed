@@ -203,7 +203,8 @@ pub struct PlayerView {
     /// Only the currently visible garments and equipment.
     #[correct(replace)]
     pub wear: u32,
-    /// 0 recalled, 1 hawk, 2 owl, 3 dog, 4 cat, 5 goat.
+    /// Low three bits select recall, hawk, owl, dog, cat or goat.
+    /// Upper bits select the active animal's coat only.
     #[correct(replace)]
     pub pet: u8,
     /// Action and ticks, cooldown and guard seconds, heading and locomotion.
@@ -3611,7 +3612,7 @@ impl Project<PlayerView> for Player {
                 physique: self.wardrobe.current.physique,
                 condition: self.condition.body(),
                 wear: self.condition.visible(self.wardrobe.kit()),
-                pet: self.pet.bond.kind,
+                pet: self.pet.bond.visible(),
                 pet_status,
                 pet_offset,
             },

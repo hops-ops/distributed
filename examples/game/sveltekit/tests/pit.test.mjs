@@ -254,13 +254,16 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		if (companion) {
 			await page.keyboard.press('Digit6');
 			await page.getByRole('button', { name: /Bramble · Dog/ }).click();
-			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 3);
+			await page.locator('.pit-companion[data-pet="3"]').waitFor();
+			await page.keyboard.press('Digit8');
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11);
 		}
 		await page.reload();
 		await waitForGame(page);
 		if (companion) {
 			// Restored from the account on a new page without a guest identity.
-			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 3);
+			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11);
+			await page.locator('.pit-companion[data-pet="3"][data-appearance="11"]').waitFor();
 			await page.keyboard.press('Digit4');
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4);
 			await page.keyboard.press('Digit6');

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 // Use both scene configurations. The shadow pass is only present in Habitats.
-test('summon, swap and recall follow the owner on both WebGPU clients', { timeout: 120_000 }, async () => {
+test('summon, swap and recall follow the owner on both WebGPU clients', { timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const [owner, peer] = await Promise.all([
@@ -11,10 +11,11 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 			openPit(h, 'webgpu', 'Walker', 'pit.0.0')
 		]);
 		const { page } = owner;
-		const selection = async kind => {
-			await page.locator(`.pit-companion[data-pet="${kind}"]`).waitFor();
-			await peer.page.waitForFunction(kind =>
-				window.mobpit.client.render().some(e => e.fields.name === 'Scout' && e.fields.pet === kind), kind);
+		const selection = async (kind, coat = 0) => {
+			const appearance = kind | coat << 3;
+			await page.locator(`.pit-companion[data-pet="${kind}"][data-appearance="${appearance}"]`).waitFor();
+			await peer.page.waitForFunction(expected =>
+				window.mobpit.client.render().some(e => e.fields.name === 'Scout' && e.fields.pet === expected), appearance);
 			assert.equal(await peer.page.evaluate(() => window.mobpit.pit.me().fields.pet), 0);
 		};
 		// Admission can precede the first HUD frame or the peer's first snapshot.
@@ -67,11 +68,17 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await peer.page.waitForFunction(() => window.mobpit.client.render()
 			.some(e => e.fields.name === 'Scout' && (e.fields.pet_status >> 8 & 15) > 0));
 
+		await page.keyboard.press('Digit8');
+		await selection(3, 1);
+
 		// On a phone the map and wardrobe sit under the popover. Check
 		// which element receives a tap, including the right edge of a row.
 		await page.setViewportSize({ width: 360, height: 640 });
 		await page.keyboard.press('Digit6');
 		const list = page.locator('#pit-pet-list');
+		await list.getByRole('button', { name: 'Frost coat' }).click();
+		await selection(3, 2);
+		assert.equal(await list.getByRole('button', { name: 'Frost coat' }).getAttribute('aria-pressed'), 'true');
 		assert.equal(await list.evaluate(list => {
 			const box = list.getBoundingClientRect();
 			if (box.top < 0 || box.right > innerWidth || list.scrollWidth > list.clientWidth) return false;

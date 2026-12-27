@@ -396,7 +396,7 @@ mod tests {
         assert!(kit.is_some());
 
         let mut bond = super::super::companion::Bond::default();
-        bond.kind = 2;
+        bond.roster = 2;
         bond.cooldown = 211;
         let carried = super::super::companion::Handoff {
             actor: ticket,
