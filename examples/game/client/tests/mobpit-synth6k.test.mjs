@@ -65,6 +65,28 @@ test('installSynth6k falls back when WebGPU is missing', async () => {
 	Object.defineProperty(globalThis, 'navigator', { value: previous, configurable: true });
 });
 
+test('a cold software adapter only bakes the atlas on explicit request', async (t) => {
+	const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+	t.after(() => Object.defineProperty(globalThis, 'navigator', previous));
+	let requests = 0;
+	const adapter = {
+		info: { isFallbackAdapter: true },
+		async requestDevice() { requests++; throw new Error('reached baker'); }
+	};
+	const gpu = { requestAdapter: async () => adapter };
+	Object.defineProperty(globalThis, 'navigator', { value: { gpu }, configurable: true });
+	t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array(16)));
+	const view = { synth6kFormat: () => 'rgba8' };
+	const { signal } = new AbortController();
+	assert.match((await installSynth6k(view, signal)).reason, /procedural materials/);
+	assert.equal(requests, 0);
+	assert.match((await installSynth6k(view, signal, true)).reason, /reached baker/);
+	assert.equal(requests, 1);
+	adapter.info.isFallbackAdapter = false;
+	assert.match((await installSynth6k(view, signal)).reason, /reached baker/);
+	assert.equal(requests, 2);
+});
+
 test('the baker writes each map into its layer with aligned rows and a checked pack header', () => {
 	for (const [format, code, bytes] of [['rgba8', 0, 512 * 512 * 4], ['bc7', 1, 128 * 128 * 16], ['astc', 2, 128 * 128 * 16]]) {
 		const { header, size, bytesPerRow, offset, valid } = atlasLayout(format);

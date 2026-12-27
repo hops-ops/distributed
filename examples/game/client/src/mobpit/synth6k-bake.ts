@@ -42,10 +42,15 @@ export function atlasLayout(format: Format) {
 	return { header, bytesPerRow, size, offset, valid };
 }
 
-async function bake(presets: Uint8Array[], format: Format, signal?: AbortSignal) {
+async function bake(presets: Uint8Array[], format: Format, allowSoftware: boolean, signal?: AbortSignal) {
 	const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
 		?? await navigator.gpu.requestAdapter();
 	if (!adapter) throw new Error('No WebGPU adapter');
+	// An atlas cache hit is still useful on a CPU adapter. On a miss,
+	// compiling and running 16 maps competes with both visible canvases.
+	if (adapter.info?.isFallbackAdapter && !allowSoftware) {
+		throw new Error('Using procedural materials on a software adapter (s6k=1 to bake)');
+	}
 	// An uncaptured error on the game's device would trigger renderer recovery.
 	const requiredFeatures: GPUFeatureName[] = [];
 	if (format === 'bc7') requiredFeatures.push('texture-compression-bc');
@@ -94,7 +99,7 @@ async function bake(presets: Uint8Array[], format: Format, signal?: AbortSignal)
 	}
 }
 
-export async function prepareAtlas(wanted: string, signal?: AbortSignal): Promise<Atlas> {
+export async function prepareAtlas(wanted: string, signal?: AbortSignal, allowSoftware = false): Promise<Atlas> {
 	const format: Format = wanted.startsWith('bc7') ? 'bc7' : wanted.startsWith('astc') ? 'astc' : 'rgba8';
 	const presets = await Promise.all(PRESETS.map(async file => {
 		const response = await fetch('/synth6k/presets/' + file, { signal });
@@ -126,7 +131,7 @@ export async function prepareAtlas(wanted: string, signal?: AbortSignal): Promis
 		const packed = await cache.get(key, true, async () => {
 			signal?.throwIfAborted();
 			const start = performance.now();
-			const data = await bake(presets, format, signal);
+			const data = await bake(presets, format, allowSoftware, signal);
 			bakeMs = Math.round((performance.now() - start) * 10) / 10;
 			return data;
 		});

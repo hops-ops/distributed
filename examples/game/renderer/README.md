@@ -320,7 +320,10 @@ upload. When `uploaded` is true, the atlas is resident. The `format` field
 identifies the actual upload format. The baker keeps one atlas in IndexedDB
 (up to 16 MiB plus metadata), keyed by preset contents, format and bake
 revision. When `cached` is true, the worker skipped GPU baking. The demo can
-still generate the maps with storage disabled. Add `&s6k=0` to
+still generate the maps with storage disabled. Software WebGPU adapters
+reuse a cached atlas and otherwise use procedural materials to keep the
+CPU available for rendering. Use `&s6k=1` to opt into a software bake.
+Add `&s6k=0` to
 the meadow URL to compare the underlying procedural materials without
 changing the grass setting. The plain grid route omits both layers.
 

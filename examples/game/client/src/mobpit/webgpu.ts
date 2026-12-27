@@ -527,11 +527,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	credits.style.color = 'inherit';
 	hud.root.append(credits);
 	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds()) : undefined;
-	if (habitats && params.get('s6k') !== '0') {
-		requestAnimationFrame(() => {
-			requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));
-		});
+	function installMaterials(target: PitView) {
+		const choice = params.get('s6k');
+		if (!habitats || choice === '0') return;
+		requestAnimationFrame(() => requestAnimationFrame(() => {
+			if (!stopped && target === activeView) void installSynth6k(target, inputEvents.signal, choice === '1');
+		}));
 	}
+	installMaterials(view);
 	let debug = host ? params.has('debug') : habitats ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
@@ -819,25 +822,27 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const hits: { row: Drawn; drop: number }[] = [];
 	let pendingFrame: GPUDevice | undefined;
 	let firstPlayer: number | undefined;
+	let previewVisible = false;
 	const drawFrame = (now: number): void => {
 		if (remounting) return;
 		// The private fitting room has its own canvas and device. A slow
 		// world submission must never block opening or drawing the preview.
 		const device = activeDevice;
 		const software = device?.adapterInfo?.isFallbackAdapter;
-		const preparing = software && character.preparing();
 		character.draw(now);
-		// The two devices still share a software adapter. Wait for the
-		// local player before compiling a world frame. If its profile is
-		// missing, stop reserving the adapter for the creator after 5 s.
+		// Both canvases share the software adapter. Its first habitat pass
+		// can stall animation callbacks, so keep that queue clear until the
+		// creator closes. Still sample commands and send fittings as usual.
 		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
-		const waitForPreview = software && (firstPlayer === undefined ||
-			(preparing && (character.open() || now - firstPlayer < 5000)));
-		// Only blurred edges of the world are visible behind the dialog.
-		// Keep sampling controls and sending edits at the network rate.
+		// Allow a cold cell to wake, but still allow play if the profile
+		// never arrives. Give the save confirmation a frame to paint.
+		const waitingForProfile = software && (firstPlayer === undefined ||
+			(character.awaitingProfile() && now - firstPlayer < 30_000));
+		const closingPreview = previewVisible && !character.open();
+		previewVisible = !!software && character.open();
 		const covered = character.open() && pit.arrival.snapshot()?.status === 'playable';
-		if ((pendingFrame && pendingFrame === device) || waitForPreview ||
-			(covered && (software || now - last < 100))) {
+		if ((pendingFrame && pendingFrame === device) || waitingForProfile || previewVisible ||
+			closingPreview || (covered && now - last < 100)) {
 			commandFrames.update(now, sendCommandFrame);
 			return;
 		}
@@ -1216,11 +1221,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				observeRenderer();
 				avatarsReady = loadAvatars(view);
 				living?.invalidate();
-				if (habitats && params.get('s6k') !== '0') {
-					requestAnimationFrame(() => {
-						requestAnimationFrame(() => void installSynth6k(view, inputEvents.signal));
-					});
-				}
+				installMaterials(view);
 			} catch (error) {
 				recover(error);
 				throw error;

@@ -95,6 +95,36 @@ test('the fitting room can draw while the world is waiting for its GPU queue', {
 	}
 });
 
+test('a software adapter draws the creator first and starts terrain after saving', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		// Exercise software scheduling on a real WebGPU canvas even in
+		// hardware browser runs. Leave the preview and both queues intact.
+		const software = page => page.addInitScript(() => {
+			const configure = GPUCanvasContext.prototype.configure;
+			GPUCanvasContext.prototype.configure = function (config) {
+				if (this.canvas.id === 'stage' && !config.device.adapterInfo.isFallbackAdapter) {
+					Object.defineProperty(config.device, 'adapterInfo', { value: { isFallbackAdapter: true } });
+				}
+				return configure.call(this, config);
+			};
+		});
+		const { page, errors } = await openPit(h, 'webgpu', 'Creator', 'pit.0.0',
+			{ creator: 1, world: 'habitats' }, software);
+		const panel = page.locator('dialog.vr');
+		await panel.locator('canvas[data-rendered]').waitFor();
+		await panel.getByRole('button', { name: 'Lean', exact: true }).click();
+		assert.equal(await page.evaluate(() => window.mobpit.renderer.triangles()), 0);
+		await panel.locator('[data-op=save]').click();
+		await panel.waitFor({ state: 'hidden' });
+		await page.waitForFunction(() => window.mobpit.renderer.triangles() > 0 &&
+			window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
 test('WebGPU fitting stays private, rejects locked equipment and replicates the saved character', { timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
 	try {

@@ -600,9 +600,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	return {
 		open: () => panel.open,
 		// The first profile decides whether the creator opens automatically.
-		// Once open, let its first draw finish before filling a software GPU
-		// with terrain. A failed preview must still let the game draw.
-		preparing: () => auto || (panel.open && (mounting || (!!fitting && !lastDraw))),
+		awaitingProfile: () => auto,
 		take(now: number) {
 			if (!saving) return;
 			if (!frames.length) {

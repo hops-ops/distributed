@@ -50,23 +50,24 @@ function fallbackTelemetry(reason: string): Synth6kTelemetry {
 	};
 }
 
-async function loadAtlas(format: string, signal: AbortSignal): Promise<Atlas | { reason: string }> {
+async function loadAtlas(format: string, signal: AbortSignal, allowSoftware: boolean): Promise<Atlas | { reason: string }> {
 	try {
 		return await runAssetWorker<Atlas | { reason: string }>(
-			new Worker(new URL('./synth6k-worker.ts', import.meta.url), { type: 'module' }), format, signal
+			new Worker(new URL('./synth6k-worker.ts', import.meta.url), { type: 'module' }), { format, allowSoftware }, signal
 		);
 	} catch {
 		// Some browsers expose WebGPU only on the page.
 		signal.throwIfAborted();
 		const { prepareAtlas } = await import('./synth6k-bake.ts');
-		return prepareAtlas(format, signal);
+		return prepareAtlas(format, signal, allowSoftware);
 	}
 }
 
 let generation = 0;
 export async function installSynth6k(
 	view: Synth6kTarget,
-	signal: AbortSignal
+	signal: AbortSignal,
+	allowSoftware = false
 ): Promise<Synth6kTelemetry> {
 	const current = ++generation;
 	const started = performance.now();
@@ -77,7 +78,7 @@ export async function installSynth6k(
 	}
 	try {
 		signal.throwIfAborted();
-		const result = await loadAtlas(view.synth6kFormat(), signal);
+		const result = await loadAtlas(view.synth6kFormat(), signal, allowSoftware);
 		if (current !== generation || signal.aborted) return last;
 		if ('reason' in result) {
 			last = fallbackTelemetry(result.reason);
