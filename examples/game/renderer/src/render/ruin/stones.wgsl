@@ -200,9 +200,16 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let fell=smoothstep(.04,.25,abs(s.position.y-level));
     let low=1.-smoothstep(.05,.45,s.position.y-climate.ground.w);
     let under=.5-.5*(vec4(out,0.)*u.view).y;
-    let dust=stone_noise(built,45.);
-    color=mix(color,vec3(.400,.360,.300),.55*fell*smoothstep(.35,.65,dust));
-    color=mix(color,vec3(.150,.110,.075)*(.6+.8*grit),.80*fell*smoothstep(.62,.95,max(low,under)+.5*(dust-.5)+.3*(grit-.5)));
+    let spot=stone_noise(built,45.)-.5+.4*grit;
+    // Less of it stays on wood and iron.
+    let kind=code%32;
+    let hold=select(.55,.25,dressed && (kind==2||kind==8||kind==9||kind==16));
+    let dust=hold*fell*smoothstep(-.3,.3,spot);
+    let earth=.80*fell*smoothstep(.77,1.1,max(low,under)+.6*spot);
+    color=mix(color,vec3(.400,.360,.300),dust);
+    color=mix(color,vec3(.150,.110,.075)*(.6+.8*grit),earth);
+    rough=mix(rough,.95,max(dust,earth));
+    metal*=1.-max(dust,earth);
     // Moss keeps to the damp foot of the wall and to ledges.
     let settled=deposition(s.position);
     let room=(1.-fresh)*(1.-inside)*bed;
