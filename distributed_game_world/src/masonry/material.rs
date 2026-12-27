@@ -195,6 +195,12 @@ pub static WEDGED: Bond = bond(1.2e3, 1.2e3, 0.4, 1e6, 3.);
 pub static BOLTS: Bond = bond(900e3, 900e3, 0.3, 20e6, 2500.);
 
 impl Bond {
+    /// Whether one piece could hang from the other by it. A dry stone only bears
+    /// what lies on it.
+    pub fn lifts(&self) -> bool {
+        *self != DRY && *self != DOWELS
+    }
+
     /// Between two pieces that touch: one lies on the other, or not. Nothing
     /// holds timbers that only lie side by side.
     pub(super) fn between(
