@@ -229,7 +229,8 @@ impl Finishes {
         // separately animated steel tools keep their own thermal materials.
         for handle in rooms.values().flat_map(|room| {
             room.structure
-                .into_iter()
+                .iter()
+                .map(|surface| surface.node)
                 .chain(room.foundry.as_ref().map(|foundry| foundry.foundation))
         }) {
             let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;

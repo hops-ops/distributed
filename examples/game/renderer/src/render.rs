@@ -1177,7 +1177,7 @@ struct RoomChunk {
     vents: Vec<magma::Cut>,
     /// Light from a black hole, a crystal hollow or the lamps of the temple.
     beacons: Vec<fire::Beacon>,
-    structure: Option<Object3D>,
+    structure: Option<clip::Surface>,
     tree_cover: Option<tree_cover::TreeCover>,
     avalanche: Option<crate::fissure::Avalanche>,
     placements: Vec<Root>,
@@ -1309,7 +1309,7 @@ impl RoomChunk {
                 &self.terrain,
             )?);
             self.hearths = hearths;
-            self.structure = Some(masonry);
+            self.structure = Some(clip::Surface::mounted(gpu, masonry)?);
             self.landscape = Some(group);
         }
         if let Some(trees) = &mut self.tree_cover {
@@ -3360,6 +3360,8 @@ impl Inner {
             for surface in room
                 .static_surfaces
                 .iter()
+                .chain(&room.structure)
+                .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
                 .chain(&room.cover)
                 .chain(&room.foreground.crowns)
                 .chain(room.beds.surfaces())

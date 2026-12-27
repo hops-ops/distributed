@@ -43,6 +43,14 @@ pub(super) struct Surface {
 }
 
 impl Surface {
+    pub fn mounted(gpu: &GpuApp, node: Object3D) -> Result<Self, String> {
+        let draw = gpu.scene().get(node).map_err(|e| e.to_string())?;
+        let NodeKind::Mesh(mesh) = &draw.kind else {
+            return Err("expected an indexed room mesh".into());
+        };
+        Ok(Self::new(node, &mesh.geometry))
+    }
+
     pub fn new(node: Object3D, geometry: &BufferGeometry) -> Self {
         Self::padded(node, geometry, Vector3::ZERO)
     }
