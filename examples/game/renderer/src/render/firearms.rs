@@ -1,7 +1,7 @@
 //! Draw the view weapon and hands in a single indexed pass. The magnifier
 //! is a second, square render of the same world, only while looking through
 //! glass. Both passes share Mob Pit's device, scene and presentation.
-use super::{Camera, GpuApp, NodeKind, Object3D, Vector3};
+use super::{Camera, CanvasOutput, GpuApp, NodeKind, Object3D, Vector3};
 use crate::firearms::{
     pose::{Frame, Uniforms, FOCAL},
     Kit, Vertex,
@@ -391,11 +391,12 @@ impl Arms {
         camera: Object3D,
         sky: f64,
         roof: f64,
+        output: CanvasOutput,
     ) -> Result<(), String> {
         self.flashed = false;
         let f = self.frame;
         let Some(kit) = f.kit().filter(|_| !f.flat) else {
-            return gpu.present().map_err(|e| e.to_string());
+            return gpu.present_resized(output).map_err(|e| e.to_string());
         };
         if self.pass.is_none() {
             self.pass = Some(Pass::new(gpu)?);
@@ -432,7 +433,7 @@ impl Arms {
             (sky * (1. - 0.55 * roof)) as f32,
         ];
         let data = f.uniforms(kit, w as f32 / h.max(1) as f32, key);
-        gpu.present_with(|renderer, target| pass.draw(renderer, target, index, &data))
+        gpu.present_resized_with(|renderer, target| pass.draw(renderer, target, index, &data))
             .map_err(|e| e.to_string())?;
         self.flashed = data.signal[0] > 0.;
         self.frames = self.frames.wrapping_add(1);

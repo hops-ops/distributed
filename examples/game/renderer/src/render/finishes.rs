@@ -230,7 +230,7 @@ impl Finishes {
         for handle in rooms.values().flat_map(|room| {
             room.structure
                 .iter()
-                .map(|m| m.node)
+                .map(|m| m.surface.node)
                 .chain(room.foundry.as_ref().map(|foundry| foundry.foundation))
         }) {
             let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;

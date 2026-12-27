@@ -1,5 +1,4 @@
 import { playerFields, type WardrobeEvent } from '#mobpit';
-import { rendererContext, type RendererDevice } from './webgpu-device.ts';
 import type { MobPitClient } from './client.ts';
 import {
 	choose, cutHair, features, figures, finds, fittingFrames, haircut, measure, presets, read, requiredRank, sculpt, styles,
@@ -212,7 +211,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	let selected: Selection = { look: catalog.starters[0], gear: catalog.everyday, physique: 0 };
 	let current: WardrobeEvent | undefined;
 	let fitting: FittingRoom | undefined, mounting = false;
-	let previewQueue: RendererDevice['queue'] | undefined;
+	let previewQueue: GPUQueue | undefined;
 	let pendingPreview: Promise<void> | undefined;
 	let lastDraw = 0;
 	let target = 0, zoom = 0, angle = -0.18, action = 0, hit = 0, hitAt = 0;
@@ -349,7 +348,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			if (signal.aborted) room.free();
 			else {
 				fitting = room;
-				const device = rendererContext(canvas)?.getConfiguration?.()?.device;
+				const device = canvas.getContext('webgpu')?.getConfiguration?.()?.device;
 				previewQueue = device?.adapterInfo?.isFallbackAdapter ? device.queue : undefined;
 			}
 		} catch (error) {
@@ -601,7 +600,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	return {
 		open: () => panel.open,
 		usingAdapter: () => panel.open || pendingPreview !== undefined,
-		// The first profile decides whether to show the creator.
+		// The first profile decides whether the creator opens automatically.
 		awaitingProfile: () => auto,
 		take(now: number) {
 			if (!saving) return;

@@ -24,9 +24,28 @@ Mob Pit owns its scene generation, presentation and flat predicted-step ABI.
 | WebGPU meshes, dynamic surfaces, effects and camera | [Renderer](src/render.rs) and its `render/` modules |
 | Browser controls, network and HUD | [WebGPU page](../client/src/mobpit/webgpu.ts), [world controls](../client/src/mobpit/habitats.ts), and [shared panels](../client/src/mobpit/panels.ts) |
 
-The flat WebGPU step ABI passes 13 state values (`x y vx vy dash cd z vz air buf held ambient travel`)
-and seven input values (`mx my buttons yaw pitch shot delayMs`). The shared
-movement step consumes authoritative water support through `ambient`.
+The WebGPU client runs the room's Rust movement step on each local input.
+When the room replies, the SDK applies the confirmed state, drops acknowledged
+inputs and replays the rest. The local avatar turns using the same
+`PitInput::facing` rule as the room. Other players use interpolated snapshots.
+Damage, defense results and equipment changes wait for confirmation.
+
+On software WebGPU, the fitting room gets the adapter until the dialog
+closes. A timer keeps movement and save commands flowing when the browser
+delays animation callbacks. The timer and the renderer use the same input
+pacer, so a tick is sent only once.
+
+At a doorway, the first prediction can reuse terrain already in the renderer
+or supplied by its worker. The cache key includes the seed and both room
+coordinates. Prediction applies the latest known wall damage separately and
+uses the regular seeded generator on a cache miss.
+
+`pitStepFrame` reuses a single buffer with 13 state values
+(`x y vx vy dash cd z vz air buf held ambient travel`) and seven inputs
+(`mx my buttons yaw pitch shot delayMs`). The step reads confirmed water
+conditions from `ambient`. It writes the next state in place and replaces
+the first input slot with a heading in radians or NaN for no change.
+The previous `pitStepFields` entry point remains available.
 
 ## Pin and setup
 
@@ -80,12 +99,22 @@ Z (`-game_y`). Rooms share a two-metre simulation overlap, while drawn terrain
 and walls end at the room edges. The 5×5 renderer window maintains a floating
 origin and defers expensive non-urgent uploads. At a gate the outer row begins
 80 m away and streams into view as the player moves. Nearby terrain remains
-resident through the handoff. See [room_window.rs](src/room_window.rs).
+resident through the handoff. A worker uses the same compiled Wasm module
+to prepare height samples during GPU startup and then along the four edges.
+The client retains up to 25 grids for device recovery and 20 for crossings.
+Only ready samples for the exact world seed and room coordinates are passed
+to the renderer. It generates missing terrain synchronously and keeps one
+window of staged or recently evicted grids for quick reversals. See
+[room_window.rs](src/room_window.rs) and
+[terrain-preparation.ts](../client/src/mobpit/terrain-preparation.ts).
 
 ### Vesper players
 
 The WebGPU client loads [two gameplay GLBs](vesper/README.md) in a shared
-Zstandard download from `/mobpit-renderer/vesper/`. Run `./build.sh` with
+Zstandard download from `/mobpit-renderer/vesper/`. A short-lived worker
+uses the already compiled renderer module to expand the bundle during GPU
+startup. If the browser blocks the worker, the page expands it in small
+steps. A renderer remount reuses the imported models. Run `./build.sh` with
 the client's Node version (22.18 or newer) to bundle the models and copy
 them and the notices to both browser hosts. New characters wear a T-shirt, jeans and
 sneakers. Press **U** or click **Character** to change the body, face, hair,
@@ -422,9 +451,18 @@ levels, scorch and the season affect the standing grass.
 
 On a first visit, select **Create character** to close the fitting room.
 Look for separate blades around the player's legs. In the browser console,
-`window.mobpit.renderer.grassStats()[4]` reports the grass triangle count.
+`window.mobpit.renderer.grassStats()[4]` reports the candidate triangle budget.
+The GPU drops stems outside the view or excluded by the terrain, density
+and weather before drawing. The game never waits for those counts.
 `window.mobpit.synth6k()` reports the separate terrain and stone texture
-upload. When `uploaded` is true, the atlas is resident. Add `&s6k=0` to
+upload. When `uploaded` is true, the atlas is resident. The `format` field
+identifies the actual upload format. The baker keeps one atlas in IndexedDB
+(up to 16 MiB plus metadata), keyed by preset contents, format and bake
+revision. When `cached` is true, the worker skipped GPU baking. The demo can
+still generate the maps with storage disabled. Software WebGPU adapters
+reuse a cached atlas and otherwise use procedural materials to keep the
+CPU available for rendering. Use `&s6k=1` to opt into a software bake.
+Add `&s6k=0` to
 the meadow URL to compare the underlying procedural materials without
 changing the grass setting. Software adapters use those procedural
 materials by default to keep the character preview and terrain
@@ -465,12 +503,15 @@ even when contact is disabled. Grass never changes movement or the hit area.
 | Normal (default) | 740 | 36 m |
 | Lush | 980 | 37 m |
 
-**O** shows the four detail counts, submitted triangles, draws, visible tiles
-and clipped workgroups. These counts include candidates rejected by the
-[compute pass](src/render/grass/grow.wgsl). It prioritizes nearby tiles and
-caps work at 6,144 groups of 64 per frame. Four ribbon meshes and one seed
-head mesh share the result. Off skips dispatch and drawing, keeping about
-19.4 MiB of GPU buffers allocated for switching density without reloading.
+**O** shows the four candidate counts, triangle budget, draws, visible tiles
+and clipped workgroups. The budget includes candidates rejected by the
+[compute pass](src/render/grass/grow.wgsl). The renderer prioritizes nearby
+tiles and caps work at 6,144 groups of 64 per frame. Each group packs its
+surviving blades in lane order. The GPU supplies the instance counts for
+four ribbon meshes and one seed head mesh through indexed indirect draws.
+This avoids vertex work for rejected blades and a CPU wait for the counts.
+Off skips dispatch and drawing, keeping about 19.7 MiB of GPU buffers
+allocated for switching density without reloading.
 The grid and WebGL 2 paths retain their existing ground cover.
 
 The [Grassworks demo](https://grassworks.techredux.co/) provided visual
@@ -649,6 +690,20 @@ checks WebGPU arrivals and repeated handoffs. Run `npm run test:fallback`
 separately for worker caching, unavailable workers and renderer recovery. `npm run test:webgpu-parity` runs the grid comparison and the
 [Three scene example](../three_scene/). Tests use ordinary game inputs and
 real authority sessions.
+
+To measure the WebGPU client with the same environment, run `npm run perf:webgpu`
+in the client directory. Select routes with `npm run perf:webgpu -- grid crowd meadow sea storm`.
+The `crowd` scene adds eight synthetic Vesper players around the local player
+on the client. It exercises the renderer with a single authority connection.
+Each headless 1440×810 run waits for the player model and a playable frame,
+warms up, then reports 360 submitted frames as JSON. `cpuMs` covers the game
+callback, `syncMs` and `renderMs` measure the two Wasm calls within it, and `intervalMs`
+includes display pacing. GPU work continues asynchronously. The benchmark
+counts WebGPU calls, buffer upload bytes and direct triangles across all passes per frame in a
+separate sample. It reads back the final grass draw arguments as
+`indirectTriangles` after timing. `oceanCompute` identifies whether the GPU
+is running the spectral ocean. Compare repeated runs on
+the same adapter, viewport and build profile. Live mobs and weather can vary.
 
 For a longer water route run `npm run test:webgpu-channel` with the same
 environment. It boards a skiff in Open Channel, steers north two rooms and

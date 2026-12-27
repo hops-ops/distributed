@@ -1,9 +1,10 @@
 // Match fallback-water.ts on the unlit combat grid. UVs encode the site
-// in room units and the red channel is metres of water over the bed.
+// in room units. The projection hook forwards the original Y (column
+// depth) to shade() in red. The sheet itself is always at basin level.
 @group(1) @binding(0) var<storage,read> grid_conditions: array<vec4<f32>>;
 
 fn deform(position:vec3<f32>, normal:vec3<f32>, uv:vec2<f32>) -> vec3<f32> {
-    return position;
+    return vec3(position.x,u.custom[0].x,position.z);
 }
 
 fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
