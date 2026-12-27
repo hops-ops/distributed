@@ -733,41 +733,39 @@ fn arch(
     stone: Color,
     broken: bool,
 ) {
-    let count = 15;
-    for i in 0..count {
-        if broken && (5..=9).contains(&i) {
-            continue;
-        }
-        let a = PI * i as f32 / count as f32 + 0.007;
-        let b = PI * (i + 1) as f32 / count as f32 - 0.007;
+    // One stone from `a` to `b`, or the mortar that stands back between two.
+    let mut wedge = |[a, b]: [f32; 2], back: f32, color: Color| {
         let at = |r: f32, theta: f32, z: f32| {
             frame.point([r * theta.cos(), spring + r * theta.sin(), z])
         };
-        let front = [
-            at(inner, a, depth / 2.),
-            at(outer, a, depth / 2.),
-            at(outer, b, depth / 2.),
-            at(inner, b, depth / 2.),
-        ];
-        let back = [
-            at(inner, a, -depth / 2.),
-            at(outer, a, -depth / 2.),
-            at(outer, b, -depth / 2.),
-            at(inner, b, -depth / 2.),
-        ];
-        let color = if i == count / 2 {
-            tint(stone, 1.18)
-        } else {
-            tint(stone, 0.83 + (i % 4) as f32 * 0.08)
+        let side = |z| {
+            let (inner, outer) = (inner + back, outer - back);
+            [
+                at(inner, a, z),
+                at(outer, a, z),
+                at(outer, b, z),
+                at(inner, b, z),
+            ]
         };
+        let front = side(depth / 2. - back);
+        let back = side(back - depth / 2.);
         mesh.face(&front, color);
         mesh.face(&[back[3], back[2], back[1], back[0]], color);
         for k in 0..4 {
             let j = (k + 1) % 4;
-            mesh.face(
-                &[front[k], back[k], back[j], front[j]],
-                tint(color, if k == 1 { 1.1 } else { 0.76 }),
-            );
+            mesh.face(&[front[k], back[k], back[j], front[j]], color);
+        }
+    };
+    const COUNT: usize = 15;
+    const JOINT: f32 = 0.007;
+    let step = PI / COUNT as f32;
+    let whole = |i: usize| i < COUNT && !(broken && (5..=9).contains(&i));
+    for i in (0..COUNT).filter(|&i| whole(i)) {
+        let (a, b) = (step * i as f32, step * (i + 1) as f32);
+        let color = tint(stone, 0.86 + 0.07 * ((i * 7) % 5) as f32);
+        wedge([a + JOINT, b - JOINT], 0., color);
+        if whole(i + 1) {
+            wedge([b - 2. * JOINT, b + 2. * JOINT], 0.012, tint(stone, 0.4));
         }
     }
 }
