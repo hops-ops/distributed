@@ -387,19 +387,19 @@ impl Ruin {
     }
 
     /// The light in a hall. That of the day is a part of what there is on the
-    /// whole, but a cellar stays darker than a room.
+    /// whole, but a cellar stays darker than a room. Last comes what falls out of it.
     pub fn daylight(&mut self, hall: usize) -> impl Iterator<Item = [f32; 4]> + '_ {
         let (light, stale) = &mut self.light[hall];
         if std::mem::take(stale) {
             let hall = &self.plan.halls[hall];
             *light = Some(Daylight::of(&self.plan, &self.standing, hall, light.take()));
         }
-        let (day, evening) = light
-            .as_ref()
-            .map_or((&[][..], &[][..]), |l| l.light.split_at(ALL));
+        let all = light.as_ref();
+        let (day, evening) = all.map_or((&[][..], &[][..]), |l| l.light.split_at(ALL));
+        let glow = all.map_or(&[][..], |l| l.glow.as_chunks().0);
         let mean = day.iter().map(|l| l[0]).sum::<f32>() / ALL as f32;
         let day = day.iter().map(move |l| l.map(|v| v / mean.max(0.008)));
-        day.chain(evening.iter().copied())
+        day.chain(evening.iter().chain(glow).copied())
     }
 
     /// Whether something this wide would grow into the wall as it was built.
