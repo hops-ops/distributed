@@ -22,6 +22,8 @@ pub struct Joint {
     pub(super) reach: V3,
     /// Work that it still takes to part it (J).
     pub left: f32,
+    /// Force and moment that it passes on, on the axes of the room (N, Nm).
+    pub(super) force: [f64; 6],
 }
 
 /// Some of a contact: its middle and its size along each axis of the lattice,
@@ -38,8 +40,10 @@ struct Faces {
 /// How far apart two faces of one lattice may be that touch (mm).
 const FLUSH: i32 = 1;
 /// How finely a face is felt out, and how far behind it something may be (m).
+/// Where something was laid by eye a gap may be wider.
 const FINE: f32 = 0.06;
-const BEHIND: [f32; 2] = [0.008, 0.035];
+const BEHIND: f32 = 0.008;
+const GAP: f32 = 0.035;
 
 /// The joint between two pieces, if they touch and something holds them.
 pub(super) fn between(plan: &Plan, of: [&Piece; 2], places: [u16; 2]) -> Option<Joint> {
@@ -65,7 +69,9 @@ pub(super) fn between(plan: &Plan, of: [&Piece; 2], places: [u16; 2]) -> Option<
             let p = its.find(own.place(p));
             seat.find(p).is_some_and(|i| to.cells.has(i))
         };
-        feel(plan, from, there).and_then(|faces| joint(plan, from, &faces))
+        let gap = seats.iter().any(|s| s.is_rough());
+        let behind = if gap { [BEHIND, GAP] } else { [BEHIND; 2] };
+        feel(plan, from, behind, there).and_then(|faces| joint(plan, from, &faces))
     }?;
     // Whether two timbers lie side by side.
     let [a, b] = seats.map(|s| plan.along(s, s.long()));
@@ -195,7 +201,7 @@ fn flush([a, b]: [&Piece; 2], [s, t]: [&Seat; 2]) -> Option<Faces> {
 
 /// The faces of a piece behind which something is `there`, on the axis across
 /// which most of them are.
-fn feel(plan: &Plan, piece: &Piece, there: impl Fn(V3) -> bool) -> Option<Faces> {
+fn feel(plan: &Plan, piece: &Piece, behind: [f32; 2], there: impl Fn(V3) -> bool) -> Option<Faces> {
     let seat = piece.seat(plan);
     let cell = seat.cell();
     // Their area, which way that looks, and the faces.
@@ -232,7 +238,7 @@ fn feel(plan: &Plan, piece: &Piece, there: impl Fn(V3) -> bool) -> Option<Faces>
                         d.map(|v| v / long)
                     };
                     let probe = |far: f32| there(std::array::from_fn(|k| p[k] + far * out[k]));
-                    if BEHIND.into_iter().any(probe) {
+                    if behind.into_iter().any(probe) {
                         let mut size = [0.; 3];
                         for (i, &k) in across.iter().enumerate() {
                             size[k] = cell[k] / parts[i];
@@ -302,6 +308,7 @@ fn joint(plan: &Plan, piece: &Piece, faces: &Faces) -> Option<Joint> {
         moment: [spread[1] + spread[2], spread[2], spread[1]],
         reach,
         left: 0.,
+        force: [0.; 6],
     })
 }
 
@@ -311,6 +318,7 @@ impl Joint {
             of,
             bond,
             left: self.area * bond.toughness,
+            force: [0.; 6],
             ..self
         }
     }

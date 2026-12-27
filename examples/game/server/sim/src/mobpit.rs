@@ -1558,10 +1558,13 @@ pub const LAYER_BARRIER: u32 = 1 << 4;
 /// The stones of an old wall, standing or fallen ([`ruin`]). They have an
 /// underside, so they are asked for apart from the ground.
 pub const LAYER_PIECE: u32 = 1 << 5;
+/// Pieces that give way to a body, but not to a blade or a shot: wool, and
+/// what lies there that is light.
+pub const LAYER_SOFT: u32 = 1 << 6;
 /// What a laser meets: everything but the holes' footprints.
 pub const LASER_MASK: u32 = !LAYER_HOLE;
 /// What can be stood on: everything but the laser barrier, and the stones.
-pub const GROUND_MASK: u32 = !(LAYER_BARRIER | LAYER_PIECE);
+pub const GROUND_MASK: u32 = !(LAYER_BARRIER | LAYER_PIECE | LAYER_SOFT);
 /// How high the laser barrier reaches (m): above any shot's whole range.
 const BARRIER_HEIGHT: f32 = 1000.0;
 /// Height of the room walls and obstacles a laser meets (m).
@@ -2536,7 +2539,7 @@ fn laser_path_in(shot: &LaserShot, colliders: &Colliders) -> Vec<LaserHit> {
     )
     .mask(LASER_MASK);
     let mut trace = collide::bounce(ray, LASER_BOUNCES, |r| colliders.raycast(r));
-    trace.stop_at(colliders, LAYER_BARRIER | LAYER_PIECE);
+    trace.stop_at(colliders, LAYER_BARRIER | LAYER_PIECE | LAYER_SOFT);
     let mut path: Vec<LaserHit> = trace
         .hits
         .iter()

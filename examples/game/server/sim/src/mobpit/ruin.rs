@@ -2,12 +2,14 @@
 //! The rules here are where they stand and what their pieces block. What
 //! happens to them is up to the authority of the room.
 use super::{
-    drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE, LAYER_SOLID, SLIM,
-    STONE_STEP, TALL, TOUCH,
+    drainage::BASIN, living::Sites, PitRoomContext, PitRoomLayout, LAYER_PIECE, LAYER_SOFT,
+    LAYER_SOLID, SLIM, STONE_STEP, TALL, TOUCH,
 };
 use crate::grid;
 use distributed_game::collide::{Collider, Colliders, Ray, RayHit};
-use distributed_game_world::masonry::{wire, Building, Frame, Loose, Piece, Plan, CELL, V3};
+use distributed_game_world::masonry::{
+    wire, Building, Firm, Frame, Loose, Material, Piece, Plan, CELL, V3,
+};
 use std::f32::consts::FRAC_1_SQRT_2;
 
 const RUIN: u32 = 28_403;
@@ -251,26 +253,36 @@ pub fn plan(
     Some(site.what.plan(key, site.frame(high - site.what.depth())))
 }
 
+/// What is lighter than this gives way to a body where it lies (kg).
+const LIGHT: f32 = 2.;
 /// What the pieces block. One that lies askew blocks a little less than the
 /// boxes around it.
 pub fn solids(plan: &Plan, standing: &[Piece], loose: &[Loose]) -> Vec<(Collider, f32)> {
-    let block = |[lo, hi]: [[f32; 3]; 2]| {
-        (
-            Collider::aabb([lo[0], lo[1]], [hi[0], hi[1]], hi[2]).on_layers(LAYER_PIECE),
-            lo[2],
-        )
+    let block = |layer: u32| {
+        move |[lo, hi]: [V3; 2]| {
+            let solid = Collider::aabb([lo[0], lo[1]], [hi[0], hi[1]], hi[2]);
+            (solid.on_layers(layer), lo[2])
+        }
     };
-    let still = Frame::level([0.; 3]);
-    let stand = |piece: &Piece| piece.boxes(plan, &still);
-    let mut out: Vec<_> = standing.iter().flat_map(stand).map(block).collect();
+    let soft = |p: &Piece| plan.seats[usize::from(p.seat)].material == Material::Glasswool;
+    let (wool, hard): (Vec<_>, Vec<_>) = standing.iter().partition(|p| soft(p));
+    let mut out = Vec::new();
+    for (pieces, layer) in [(hard, LAYER_PIECE), (wool, LAYER_SOFT)] {
+        let firm = Firm::of(plan, pieces);
+        out.extend(firm.iter().flat_map(|f| f.boxes(plan)).map(block(layer)));
+    }
     for lying in loose {
-        out.extend(lying.boxes(plan).into_iter().map(|[lo, hi]| {
+        let mass: f32 = lying.pieces.iter().map(|p| p.mass(plan)).sum();
+        let light = mass < LIGHT || lying.pieces.iter().all(soft);
+        let less = |[lo, hi]: [V3; 2]| {
             let less = |k: usize| 0.08 * (hi[k] - lo[k]);
-            block([
+            [
                 [lo[0] + less(0), lo[1] + less(1), lo[2]],
                 [hi[0] - less(0), hi[1] - less(1), hi[2] - less(2)],
-            ])
-        }));
+            ]
+        };
+        let layer = if light { LAYER_SOFT } else { LAYER_PIECE };
+        out.extend(lying.boxes(plan).into_iter().map(less).map(block(layer)));
     }
     out
 }
@@ -320,7 +332,7 @@ pub fn lands(solids: &Colliders, strike: Strike) -> Option<Landing> {
         let way = [c * pitch.cos(), s * pitch.cos(), pitch.sin()];
         let far = (reach / pitch.cos()).clamp(reach, DOWN);
         let from = [at[0] - s * side, at[1] + c * side, at[2] + up];
-        let ray = Ray::new(from, way, far).mask(LAYER_PIECE | LAYER_SOLID);
+        let ray = Ray::new(from, way, far).mask(LAYER_PIECE | LAYER_SOFT | LAYER_SOLID);
         let hit = solids.raycast(&ray)?;
         Some(Landing { hit, way })
     };
@@ -392,7 +404,7 @@ impl PiecesReport {
 mod tests {
     use super::super::{PitInput, PitState, RoomMovement, DEFAULT_SEED, GRAVITY, JUMP_SPEED};
     use super::*;
-    use distributed_game_world::masonry::{cottage as house, Seat};
+    use distributed_game_world::masonry::{cottage as house, Form, Seat};
 
     fn rooms() -> impl Iterator<Item = (PitRoomContext, RoomMovement)> {
         (-6..=6)
@@ -568,6 +580,54 @@ mod tests {
         }
         assert_ne!(after[30], before, "it goes into the hole");
         assert!(after.iter().flatten().count() > 40);
+    }
+
+    /// So that a room with a large building is no slower than others.
+    #[test]
+    fn a_wall_is_a_few_boxes_and_as_solid_as_its_pieces() {
+        let mut most = 0.;
+        for what in Building::ALL {
+            let plan = what.plan(3, Frame::level([0.; 3]));
+            let pieces = plan.built().pieces;
+            let mut all = Colliders::new();
+            let solids = solids(&plan, &pieces, &[]);
+            let count = solids.len();
+            for (solid, base) in solids {
+                all.push_with_base(solid, base);
+            }
+            for piece in &pieces {
+                let c = piece.center(&plan);
+                let hits = [LAYER_PIECE, LAYER_SOFT].map(|layer| {
+                    all.overlaps([c[0], c[1]], 0.001, [c[2] - 0.001, c[2] + 0.001], layer)
+                });
+                let soft = piece.seat(&plan).material == Material::Glasswool;
+                let whole = piece.seat(&plan).form == Form::Block;
+                assert!(!whole || hits[usize::from(soft)], "{what:?} {piece:?}");
+            }
+            println!("{what:?}: {} pieces, {count} boxes", pieces.len());
+            most = f32::max(most, pieces.len() as f32 / count as f32);
+        }
+        assert!(most > 5., "{most}");
+    }
+
+    #[test]
+    fn wool_stops_a_blade_and_no_body() {
+        let mut plan = Plan::new(Frame::level([-0.5, 0.5, 0.]));
+        plan.seats
+            .push(Seat::new([0, 0, 0], [1000, 100, 2400], Material::Glasswool));
+        let mut all = Colliders::new();
+        for (solid, base) in solids(&plan, &plan.built().pieces, &[]) {
+            all.push_with_base(solid, base);
+        }
+        assert!(!super::super::stones_block(&all, (0., 0.), (0., 1.), 0.));
+        let strike = Strike {
+            at: [0.; 3],
+            face: std::f32::consts::FRAC_PI_2,
+            pitch: None,
+            cut: 2,
+            sword: true,
+        };
+        assert!(lands(&all, strike).is_some());
     }
 
     /// Else its maker stays there for good, whatever they do.

@@ -8,7 +8,10 @@ use distributed_game_three::{
     },
     wgpu,
 };
-use distributed_game_world::masonry::{center, moved, wire, Frame, Hall, Loose, Piece, Plan, V3};
+use distributed_game_world::masonry::{
+    center, moved, wire, Breaks, Cells, Frame, Hall, Loose, Piece, Plan, V3,
+};
+use std::collections::BTreeSet;
 
 /// How many loose stones are drawn as one.
 const BATCH: usize = 32;
@@ -71,26 +74,77 @@ impl News {
     }
 }
 
-/// Where stone broke or fell hard just now, or where a blow lands.
-#[derive(Default)]
+/// What flies out of a blow, for dust.wgsl.
+enum Bits {
+    Chips,
+    Sparks,
+    Splinters,
+    Shards,
+    Tufts,
+}
+
+/// Where something broke or fell hard just now, or where a blow lands.
 pub(super) struct Blow {
     /// Room-local, z up.
     pub at: V3,
     /// How far its dust goes (m).
     pub size: f32,
-    /// Out of what was hit, and what flies along that with the dust.
+    /// Out of what was hit.
     pub normal: V3,
-    pub flies: Flies,
+    pub of: Substance,
+    /// A blade strikes sparks from stone and iron.
+    pub blade: bool,
     /// In how many seconds.
     pub after: f32,
 }
 
-#[derive(Clone, Copy, Default)]
-pub(super) enum Flies {
-    #[default]
-    Chips,
-    Sparks,
-    Splinters,
+impl Blow {
+    fn new(at: V3, size: f32, of: Substance) -> Self {
+        Self {
+            at,
+            size,
+            normal: [0.; 3],
+            of,
+            blade: false,
+            after: 0.,
+        }
+    }
+
+    /// Colour of the dust and how thick it is, and colour of the bits and what
+    /// they are, for dust.wgsl.
+    fn looks(&self) -> [[f32; 4]; 2] {
+        use Substance::*;
+        let ([r, g, b], thick, [u, v, w], bits) = match self.of {
+            Sandstone => ([0.76, 0.69, 0.57], 1., [0.55, 0.45, 0.33], Bits::Chips),
+            Granite | Worktop => ([0.66, 0.65, 0.64], 0.8, [0.42, 0.41, 0.40], Bits::Chips),
+            Limestone => ([0.79, 0.76, 0.69], 1., [0.66, 0.61, 0.51], Bits::Chips),
+            Marble => ([0.88, 0.87, 0.85], 0.9, [0.82, 0.81, 0.78], Bits::Chips),
+            Concrete => ([0.70, 0.69, 0.67], 1.1, [0.50, 0.49, 0.47], Bits::Chips),
+            Slate => ([0.45, 0.47, 0.50], 0.4, [0.20, 0.22, 0.25], Bits::Chips),
+            Brick | Tile => ([0.71, 0.50, 0.41], 1., [0.50, 0.20, 0.12], Bits::Chips),
+            Oak => (
+                [0.60, 0.49, 0.36],
+                0.35,
+                [0.44, 0.30, 0.17],
+                Bits::Splinters,
+            ),
+            Pine | Plywood => (
+                [0.80, 0.68, 0.50],
+                0.35,
+                [0.78, 0.58, 0.34],
+                Bits::Splinters,
+            ),
+            Plasterboard => ([0.95, 0.94, 0.92], 1.4, [0.90, 0.89, 0.86], Bits::Chips),
+            Glasswool => ([0.90, 0.80, 0.52], 0.2, [0.88, 0.72, 0.34], Bits::Tufts),
+            Glass => ([1.; 3], 0., [0.72, 0.88, 0.84], Bits::Shards),
+            Shingle => ([0.33, 0.32, 0.31], 0.5, [0.13, 0.13, 0.13], Bits::Chips),
+            Iron => ([0.40, 0.30, 0.24], 0.15, [0.20, 0.15, 0.12], Bits::Chips),
+        };
+        let sparks =
+            self.blade && matches!(bits, Bits::Chips) && !matches!(self.of, Plasterboard | Shingle);
+        let bits = if sparks { Bits::Sparks } else { bits };
+        [[r, g, b, thick], [u, v, w, f32::from(bits as u8)]]
+    }
 }
 
 struct Stone {
@@ -323,24 +377,21 @@ impl Ruin {
         Ok(())
     }
 
-    /// Whether it is wood that is at a point of the room.
-    pub fn wood(&self, at: V3) -> bool {
-        let there = |piece: &Piece, at: V3| {
+    /// What is at a point of the room.
+    pub fn substance(&self, at: V3) -> Option<Substance> {
+        let there = |piece: &&Piece, at: V3| {
             let at = self.plan.frame(piece).find(at);
             let [lo, hi] = piece.bounds(&self.plan);
-            piece.seat(&self.plan).material.is_wood()
-                && (0..3).all(|k| (lo[k] - 0.03..hi[k] + 0.03).contains(&at[k]))
+            (0..3).all(|k| (lo[k] - 0.03..hi[k] + 0.03).contains(&at[k]))
         };
         let lies = |stone: &Stone| {
-            let Loose {
-                at: to,
-                turn,
-                pieces,
-            } = &stone.lies;
-            let built = moved(&self.plan, pieces, *to, *turn).find(at);
-            pieces.iter().any(|p| there(p, built))
+            let lies = &stone.lies;
+            let built = moved(&self.plan, &lies.pieces, lies.at, lies.turn).find(at);
+            lies.pieces.iter().find(|p| there(p, built)).copied()
         };
-        self.standing.iter().any(|p| there(p, at)) || self.loose.values().any(lies)
+        let stands = self.standing.iter().find(|p| there(p, at)).copied();
+        let piece = stands.or_else(|| self.loose.values().find_map(lies))?;
+        Some(piece.seat(&self.plan).material)
     }
 
     /// Corners of all faces of what stands, across from the first one last.
@@ -412,33 +463,39 @@ impl Ruin {
         if self.damage != news.damage {
             self.damage.clone_from(&news.damage);
             let standing = wire::unpack_damage(plan, &news.damage);
-            let before = std::mem::replace(&mut self.standing, standing);
-            let differs = |a: &[Piece], b: &[Piece]| -> Vec<usize> {
-                let gone = a.iter().filter(|p| !b.contains(p));
-                gone.map(|p| usize::from(p.seat)).collect()
-            };
-            let mut changed = differs(&before, &self.standing);
-            changed.extend(differs(&self.standing, &before));
-            // What was behind them shows now.
-            let behind: Vec<_> = changed.iter().flat_map(|&s| &self.beside[s]).collect();
-            changed.extend(behind.into_iter().map(|&s| usize::from(s)));
-            changed.sort_unstable();
-            changed.dedup();
-            for piece in before.iter().filter(|p| !self.standing.contains(p)) {
-                // Chipped where it stands, or out of its seat.
-                let mut lost = *piece;
-                for left in self.standing.iter().filter(|p| p.seat == piece.seat) {
-                    left.cells.iter().for_each(|i| lost.cells.take(i));
-                }
-                let count = lost.cells.count();
-                if count > 0 {
-                    blows.push(Blow {
-                        at: lost.center(plan),
-                        size: 0.22 + 0.05 * (count as f32).sqrt(),
-                        ..Default::default()
-                    });
+            let now: BTreeSet<Piece> = standing.iter().copied().collect();
+            let before: BTreeSet<Piece> = self.standing.iter().copied().collect();
+            self.standing = standing;
+            // Chipped where it stands, or out of its seat.
+            let mut lost: BTreeMap<u16, Cells> = BTreeMap::new();
+            for piece in before.difference(&now) {
+                let lost = lost.entry(piece.seat).or_default();
+                piece.cells.iter().for_each(|i| lost.put(i));
+            }
+            for piece in now.difference(&before) {
+                let lost = lost.entry(piece.seat).or_default();
+                piece.cells.iter().for_each(|i| lost.take(i));
+            }
+            for (&seat, &cells) in lost.iter().filter(|(_, c)| c.count() > 0) {
+                let of = plan.seats[usize::from(seat)].material;
+                // A pane goes to bits everywhere at once.
+                let spots = if of.traits().breaks == Breaks::Shatters {
+                    4
+                } else {
+                    1
+                };
+                let all: Vec<_> = cells.iter().collect();
+                for some in all.chunks(all.len().div_ceil(spots)) {
+                    let mut cells = Cells::default();
+                    some.iter().for_each(|&i| cells.put(i));
+                    let size = 0.22 + 0.05 * (some.len() as f32).sqrt();
+                    blows.push(Blow::new(Piece { seat, cells }.center(plan), size, of));
                 }
             }
+            let mut changed: BTreeSet<usize> = lost.keys().map(|&s| usize::from(s)).collect();
+            // What was behind them shows now.
+            let behind = lost.keys().flat_map(|&s| &self.beside[usize::from(s)]);
+            changed.extend(behind.map(|&s| usize::from(s)));
             self.dry = dry(plan, &self.standing);
             for part in &mut self.parts {
                 let shows = |&seat: &usize| stones::shows_in(plan, &plan.seats[seat], part.place);
@@ -454,6 +511,9 @@ impl Ruin {
             .collect();
         for id in gone {
             if let Some(stone) = self.loose.remove(&id) {
+                // It broke, or was too small to matter any longer.
+                let of = stone.lies.pieces[0].seat(plan).material;
+                blows.push(Blow::new(stone.lies.at, 0.25, of));
                 // Its joint makes it vanish: to draw the batch anew takes long.
                 let batch = &mut self.batches[stone.slot / BATCH];
                 batch.stones[stone.slot % BATCH] = None;
@@ -494,11 +554,9 @@ impl Ruin {
             let step: V3 = std::array::from_fn(|k| lies.at[k] - stone.lies.at[k]);
             if stone.step[2] < -0.035 && step[2] > 0.4 * stone.step[2] {
                 // It fell, and does not any more.
-                blows.push(Blow {
-                    at: lies.at,
-                    size: 0.30 + 0.03 * (lies.pieces.len() as f32).min(12.),
-                    ..Default::default()
-                });
+                let size = 0.30 + 0.03 * (lies.pieces.len() as f32).min(12.);
+                let of = lies.pieces[0].seat(plan).material;
+                blows.push(Blow::new(lies.at, size, of));
             }
             stone.step = step;
             stone.lies = lies;
@@ -629,7 +687,8 @@ impl Dust {
                 .vertex_uniforms;
             uniforms[0] = [now + blow.after, blow.size, z - ground(x, y), key];
             let [nx, ny, nz] = blow.normal;
-            uniforms[1] = [nx, nz, ny, f32::from(blow.flies as u8)];
+            uniforms[1] = [nx, nz, ny, 0.];
+            [uniforms[2], uniforms[3]] = blow.looks();
             let node = gpu
                 .spawn_with_material(room, Arc::clone(&self.cards), material, Default::default())
                 .map_err(|e| e.to_string())?;

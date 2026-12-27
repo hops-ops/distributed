@@ -2,7 +2,7 @@
 //! blow or a weight in the game meets. They keep the order of the real ones.
 use super::Seat;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Material {
     /// Soft and quick to dress: most of an old wall.
@@ -103,7 +103,7 @@ impl Material {
         match self {
             Self::Sandstone => row!(2250., 110., 1., 5e6, Chunks, [70, 70]),
             Self::Granite => row!(2650., 280., 1., 14e6, Chunks, [70, 70]),
-            Self::Oak => row!(720., 110., 20., 60e6, Splinters, [70, 70]),
+            Self::Oak => row!(720., 150., 20., 60e6, Splinters, [70, 70]),
             Self::Limestone => row!(2350., 130., 1., 7e6, Chunks, [90, 90]),
             Self::Marble => row!(2700., 170., 1., 11e6, Chunks, [90, 90]),
             Self::Brick => row!(1900., 70., 1., 4e6, Chunks, [37, 37]),
@@ -153,6 +153,8 @@ pub struct Bond {
     pub crush: f32,
     /// Work that parts it (J/m²).
     pub toughness: f32,
+    /// How stiff it is, as a part of the others.
+    pub stiff: f32,
 }
 
 const fn bond(tension: f32, cohesion: f32, friction: f32, crush: f32, toughness: f32) -> Bond {
@@ -162,6 +164,7 @@ const fn bond(tension: f32, cohesion: f32, friction: f32, crush: f32, toughness:
         friction,
         crush,
         toughness,
+        stiff: 1.,
     }
 }
 
@@ -183,8 +186,11 @@ pub static NOTCH: Bond = bond(160e3, 160e3, 0.6, 1.4e6, 120.);
 pub static HOOK: Bond = bond(14e3, 26e3, 0.5, 2e6, 14.);
 /// Silicone, putty, or paper tape over a joint.
 pub static PUTTY: Bond = bond(30e3, 30e3, 0.2, 2e6, 12.);
-/// Squeezed in between two others.
-pub static WEDGED: Bond = bond(1.2e3, 1.2e3, 0.4, 1e6, 3.);
+/// Wool, squeezed in between two others. It gives way, and carries only itself.
+pub static WEDGED: Bond = Bond {
+    stiff: 1e-3,
+    ..bond(1.2e3, 1.2e3, 0.4, 1e6, 3.)
+};
 /// Iron let into stone or wood.
 pub static BOLTS: Bond = bond(900e3, 900e3, 0.3, 20e6, 2500.);
 
