@@ -461,7 +461,8 @@ impl Works {
         let long = (steep * f32::from(TREADS * GOING)) as i16;
         for (x, up, out, paint) in [
             ([from, from + BOARD], [60, long - 160], [-200, 45], WHITE),
-            ([to - BOARD, to], [60, long - 160], [-200, 45], WHITE),
+            // Along the wall it lies below the treads, or shoulders catch on it.
+            ([to - BOARD, to], [60, long - 160], [-300, -112], WHITE),
             ([from + 40, from + 85], [584, long + 480], [660, 705], 0),
         ] {
             let space = [[x[0], up[0], out[0]], [x[1], up[1], out[1]]];
