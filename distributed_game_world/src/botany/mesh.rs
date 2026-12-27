@@ -8,6 +8,7 @@ use std::f32::consts::{PI, TAU};
 
 mod marine;
 mod organs;
+mod pond;
 pub use marine::reef_crust;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +73,20 @@ pub enum LeafShape {
     Twig = 12,
     /// No leaf, but the dark body of a clipped hedge behind them.
     Body = 13,
+    /// Cattail, reed and iris: long, with ribs from end to end.
+    Strap = 14,
+    /// The brown head of a cattail, and the wool that comes out of it.
+    Velvet = 15,
+    Wool = 16,
+    /// The flowers of a reed.
+    Plume = 17,
+    /// Water lily: round, with a notch.
+    Pad = 18,
+    Petal = 19,
+    /// Duckweed: many small ones in a patch.
+    Lentils = 20,
+    /// A round stalk.
+    Cane = 21,
 }
 
 /// Double-sided triangle geometry, with world-local metre positions. The
@@ -1093,9 +1108,7 @@ impl Painter<'_> {
         let narrow = matches!(
             self.root.species.info().recipe,
             Recipe::Grass
-                | Recipe::Reed
                 | Recipe::Straw
-                | Recipe::Cattail
                 | Recipe::Wheat
                 | Recipe::Barley
                 | Recipe::Oats
@@ -1224,46 +1237,6 @@ impl Painter<'_> {
             );
         }
     }
-    fn cattail_head(&mut self, p: Vec3, color: Rgb, angle: f32) {
-        let n = self.count([4, 5, 6, 7, 10]) as u32;
-        let stride = n + 1;
-        let base = self.point(
-            add(p, [0., -0.028, 0.]),
-            shade(color, 0.72),
-            Organ::Head,
-            [0.5 / n as f32, 0.],
-        );
-        let first = (self.mesh.positions.len() / 3) as u32;
-        for (ring, (h, r)) in [(0., 0.034), (0.135, 0.037)].into_iter().enumerate() {
-            let v = (h + 0.028) / 0.19;
-            for j in 0..n {
-                let a = angle + j as f32 * TAU / n as f32;
-                self.point(
-                    radial(p, a, r, h),
-                    shade(color, 0.87 + 0.20 * a.cos().abs()),
-                    Organ::Head,
-                    [j as f32 / n as f32, v],
-                );
-            }
-            self.mesh.uv_copy(first + ring as u32 * stride, [1., v]);
-        }
-        let top = self.point(
-            add(p, [0., 0.162, 0.]),
-            shade(color, 1.19),
-            Organ::Head,
-            [0.5 / n as f32, 1.],
-        );
-        for j in 0..n {
-            let k = j + 1;
-            let lower_pole = self.mesh.pole(base, j, n);
-            self.mesh.tri(lower_pole, first + j, first + k);
-            self.mesh
-                .quad(first + j, first + j + stride, first + k + stride, first + k);
-            let upper_pole = self.mesh.pole(top, j, n);
-            self.mesh
-                .tri(upper_pole, first + k + stride, first + j + stride);
-        }
-    }
     // Fine tillers and folded low mats. The blade count matches the ordinary
     // tuft at every tier; species differ in proportions and leaf habit.
     fn pasture(&mut self) {
@@ -1307,19 +1280,11 @@ impl Painter<'_> {
     fn grass(&mut self, recipe: Recipe) {
         match recipe {
             Recipe::Grass => self.pasture(),
-            Recipe::Straw
-            | Recipe::Reed
-            | Recipe::Wheat
-            | Recipe::Barley
-            | Recipe::Oats
-            | Recipe::Millet
-            | Recipe::Cattail => {
-                let reed = matches!(recipe, Recipe::Reed | Recipe::Cattail);
-                self.tuft(
-                    if reed { 0.045 } else { 0.032 },
-                    if reed { 0.84 } else { 0.46 },
-                    0.44,
-                );
+            Recipe::Cattail => self.cattail(),
+            Recipe::Reed if self.root.species == Species::Reeds => self.reeds(),
+            Recipe::Reed => self.sedge(self.root.species == Species::Rush),
+            Recipe::Straw | Recipe::Wheat | Recipe::Barley | Recipe::Oats | Recipe::Millet => {
+                self.tuft(0.032, 0.46, 0.44);
                 let n = self.count([1, 1, 2, 2, 4]);
                 for j in 0..n {
                     let a = j as f32 * 2.399;
@@ -1331,19 +1296,8 @@ impl Painter<'_> {
                         0.007,
                         self.leaf,
                     );
-                    let head = if recipe == Recipe::Cattail {
-                        pigment(0x814220)
-                    } else {
-                        self.tip
-                    };
-                    let r = if recipe == Recipe::Cattail {
-                        0.055
-                    } else {
-                        0.035
-                    };
-                    if recipe == Recipe::Cattail {
-                        self.cattail_head(top, head, a);
-                    } else if recipe == Recipe::Oats || recipe == Recipe::Straw {
+                    let head = self.tip;
+                    if recipe == Recipe::Oats || recipe == Recipe::Straw {
                         let buds = self.count([1, 2, 2, 3, 8]);
                         for k in 0..buds {
                             let t = k as f32 / buds as f32;
@@ -1351,20 +1305,8 @@ impl Painter<'_> {
                             self.stem(top, p, 0.004, head, Organ::Awn);
                             self.sphere(p, [0.023, 0.045, 0.023], head, Organ::Kernel);
                         }
-                    } else if matches!(recipe, Recipe::Wheat | Recipe::Barley | Recipe::Millet) {
-                        self.cereal_head(top, a, recipe, head);
-                    } else if recipe == Recipe::Reed
-                        && self.root.species != Species::Reeds
-                        && self.detail >= Detail::Near
-                    {
-                        self.spike(top, 0.13, r, head, false);
                     } else {
-                        self.sphere(
-                            add(top, [0., 0.043, 0.]),
-                            [r, if recipe == Recipe::Millet { 0.13 } else { 0.16 }, r],
-                            head,
-                            Organ::Head,
-                        );
+                        self.cereal_head(top, a, recipe, head);
                     }
                 }
             }
@@ -1391,6 +1333,10 @@ impl Painter<'_> {
     fn flowers(&mut self, recipe: Recipe) {
         if recipe == Recipe::Pea {
             self.pulse();
+            return;
+        }
+        if recipe == Recipe::Iris {
+            self.iris();
             return;
         }
         if recipe == Recipe::Rose && self.root.species != Species::Dahlia {
@@ -1421,7 +1367,7 @@ impl Painter<'_> {
         let bloom = self.root.state.bloom(0.5);
         let seeded = self.root.state.seed_head();
         let stalks = match recipe {
-            Recipe::Sunflower | Recipe::Iris => 1,
+            Recipe::Sunflower => 1,
             Recipe::Umbel | Recipe::Spike | Recipe::Teasel => self.count([1, 1, 1, 2, 3]),
             _ => self.count([1, 1, 2, 3, 4]),
         };
@@ -1574,17 +1520,6 @@ impl Painter<'_> {
                             );
                         }
                     }
-                }
-                Recipe::Iris => {
-                    self.bloom(top, 0.23 * radius, 3, 0.53, self.accent, pigment(0xf59128));
-                    self.bloom(
-                        add(top, [0., 0.043, 0.]),
-                        0.13,
-                        3,
-                        0.42,
-                        shade(self.accent, 1.15),
-                        self.accent,
-                    );
                 }
                 Recipe::Rose => {
                     self.bloom(
@@ -1881,77 +1816,21 @@ impl Painter<'_> {
     }
     fn water(&mut self, recipe: Recipe) {
         match recipe {
-            Recipe::Pad | Recipe::Arrowhead => {
-                let species = self.root.species;
-                let lily = matches!(species, Species::WhiteWaterLily | Species::YellowPondLily);
-                let n = self.count([2, 3, 4, 5, 7]);
-                for j in 0..n {
+            Recipe::Pad => self.pads(),
+            Recipe::Arrowhead => {
+                for j in 0..self.count([2, 3, 4, 5, 7]) {
                     let a = j as f32 * 2.399;
-                    let center = radial(
-                        [0., 0., 0.],
-                        a,
-                        (if lily { 0.57 } else { 0.43 }) * (0.55 + 0.65 * self.rnd(j as u32 + 48)),
-                        if recipe == Recipe::Arrowhead {
-                            0.46
-                        } else {
-                            0.045
-                        },
-                    );
-                    if recipe == Recipe::Arrowhead {
-                        self.stem([0., 0., 0.], center, 0.016, self.leaf, Organ::Stem);
-                        self.leaf(center, a, 0.27, 0.24, 0.16, self.leaf);
-                        self.leaf(center, a + 2.1, 0.14, -0.09, 0.08, self.leaf);
-                        self.leaf(center, a - 2.1, 0.14, -0.09, 0.08, self.leaf);
-                    } else {
-                        let rings = self.count([6, 7, 8, 12, 18]);
-                        let r = (if lily { 0.62 } else { 0.33 })
-                            * (0.69 + 0.46 * self.rnd(j as u32 + 86));
-                        let root =
-                            self.point(center, shade(self.leaf, 0.92), Organ::Leaf, [0.5, 0.5]);
-                        let first = (self.mesh.positions.len() / 3) as u32;
-                        for i in 0..=rings {
-                            let t = a + 0.21 + (TAU - 0.42) * i as f32 / rings as f32;
-                            self.point(
-                                radial(
-                                    center,
-                                    t,
-                                    r * (0.94 + 0.06 * (t * 5. + a).sin()),
-                                    0.018 + 0.021 * (t * 3.).cos(),
-                                ),
-                                shade(self.leaf, 1.06 + 0.14 * t.sin().abs()),
-                                Organ::Leaf,
-                                disk_uv(t - a, 0.94 + 0.06 * (t * 5. + a).sin()),
-                            );
-                        }
-                        for i in 0..rings as u32 {
-                            self.mesh.tri(root, first + i + 1, first + i);
-                        }
-                    }
+                    let r = 0.43 * (0.55 + 0.65 * self.rnd(j as u32 + 48));
+                    let center = radial([0., 0., 0.], a, r, 0.46);
+                    self.stem([0., 0., 0.], center, 0.016, self.leaf, Organ::Stem);
+                    self.leaf(center, a, 0.27, 0.24, 0.16, self.leaf);
+                    self.leaf(center, a + 2.1, 0.14, -0.09, 0.08, self.leaf);
+                    self.leaf(center, a - 2.1, 0.14, -0.09, 0.08, self.leaf);
                 }
-                if self.root.species.info().has(SpeciesInfo::BLOOMS)
-                    && self.root.state.bloom(0.5) > 0.03
-                {
-                    let h = if lily { 0.18 } else { 0.28 };
-                    let p = [0., h, 0.];
+                if self.root.state.bloom(0.5) > 0.03 {
+                    let p = [0., 0.28, 0.];
                     self.stem([0., 0., 0.], p, 0.025, self.leaf, Organ::Stem);
-                    self.bloom(
-                        p,
-                        if lily { 0.39 } else { 0.17 },
-                        if lily { 12 } else { 5 },
-                        0.28,
-                        self.accent,
-                        pigment(0xffca26),
-                    );
-                    if lily && self.detail >= Detail::Mid {
-                        self.bloom(
-                            add(p, [0., 0.16, 0.]),
-                            0.30,
-                            8,
-                            0.34,
-                            shade(self.accent, 1.11),
-                            pigment(0xffd041),
-                        );
-                    }
+                    self.bloom(p, 0.17, 5, 0.28, self.accent, pigment(0xffca26));
                 }
             }
             Recipe::Pondweed => {
@@ -2773,10 +2652,6 @@ mod tests {
                 });
                 check_chart(&mesh, sides, rings, 2, 0, 1, true);
             }
-            let mesh = painted(Species::Cattail, detail, |p| {
-                p.cattail_head(center, color, 1.23)
-            });
-            check_chart(&mesh, sides, 2, 1, 0, 1 + 2 * (sides + 1), true);
         }
         for (detail, sides) in [(Detail::Stand, 3), (Detail::Far, 4), (Detail::Mid, 5)] {
             let mesh = painted(Species::Lavender, detail, |p| {
@@ -2786,7 +2661,7 @@ mod tests {
         }
 
         let head = painted(Species::Cattail, Detail::Near, |p| {
-            p.cattail_head(center, color, 1.23)
+            p.cattail_head([center, [0.13, 0.7, 0.04]], false)
         });
         let fruit = painted(Species::Tomato, Detail::Macro, |p| {
             p.sphere(center, [0.17, 0.24, 0.19], color, Organ::Fruit);

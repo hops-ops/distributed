@@ -14,6 +14,8 @@ var<private> vein_relief:f32;
 // A leaf that is cut out of a strip has a normal of its own.
 var<private> carved:bool;
 var<private> leaf_normal:vec3<f32>;
+var<private> leaf_rough:f32;
+var<private> leaf_thin:f32;
 // Each face of a rooted plant has the same upper ID. Zero is untracked.
 fn plant_tag(s:VertexOut)->u32 {return u32(round(s.color.a))-1u;}
 fn organ_id(s:VertexOut)->i32 {return i32(plant_tag(s)&7u);}
@@ -106,11 +108,23 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     tissue=textureSample(organ_maps,organ_sampler,chart,id);
     let p=vec2(2.*chart.x-1.,chart.y*LONG);
     let dx=dpdx(p); let dy=dpdy(p);
-    let size=sqrt(length(cross(dpdx(s.view_position),dpdy(s.view_position)))/max(abs(dx.x*dy.y-dx.y*dy.x),1.e-9));
+    let vx=dpdx(s.view_position); let vy=dpdy(s.view_position);
+    let area=dx.x*dy.y-dx.y*dy.x;
+    let size=sqrt(length(cross(vx,vy))/max(abs(area),1.e-9));
     var skin=vec4(base.rgb,1.);
     leaf_relief=0.;
+    // Those of box and privet shine.
+    leaf_rough=select(.62,.40,shape==12); leaf_thin=1.;
     if carved {
-        skin=leaf_skin(s,shape,base.rgb,p,at.x,max(length(dx),length(dy)),size);
+        let fine=max(length(dx),length(dy));
+        if shape>BODY {
+            let half=length(vx*dy.y-vy*dx.y)/max(abs(area),1.e-9);
+            let facing=abs(dot(normalize(s.normal),normalize(s.view_position)));
+            let pond=pond_skin(shape,base.rgb,p,leaf_hash(vec2(at.x,round(s.uv.x*37.))),fine,half,facing,fragment_front);
+            skin=pond.color; leaf_relief=pond.relief; leaf_rough=pond.rough; leaf_thin=pond.thin;
+        } else {
+            skin=leaf_skin(s,shape,base.rgb,p,at.x,fine,size);
+        }
         tissue=vec4(.5);
     }
     let high=leaf_noise(s.local_position.xz*13.);
@@ -119,7 +133,7 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let settled=deposition(s.position);
     // On a clipped hedge it lies in lumps. Few of the leaves reach out of it.
     var lump=0.;
-    if shape>=12 && settled.x>0. {
+    if (shape==12 || shape==BODY) && settled.x>0. {
         lump=smoothstep(.3,.6,settled.x*(1.-smoothstep(.02,.12,s.uv.x+.12*high-.03)));
         if shape==BODY {
             carved=lump>.5;
@@ -181,7 +195,7 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let wet=settled.y*.12;
     // Preserve flower, fruit, aquatic and char cues over the landscape dye.
     var leaf=skin.rgb;
-    if climate.region_stone.w>0. && terrestrial>.5 && (blade || carved || id==5) {
+    if climate.region_stone.w>0. && terrestrial>.5 && (blade || (carved && shape!=PETAL && shape!=VELVET && shape!=WOOL) || id==5) {
         let cue=select(climate.region_canopy.rgb,climate.region_timber.rgb,id==5);
         leaf=regional_color(leaf,cue,.60);
     }
