@@ -865,9 +865,11 @@ mod tests {
                 for round in 0..3 {
                     let skin = Skin::cluster(&plan, &[piece]);
                     let is = volume(&skin);
-                    let should = match round {
-                        0 => piece.mass(&plan) / it.material.traits().density,
-                        _ => piece.cells.iter().map(holds).sum(),
+                    // Some stones of a vault are built with a corner cut off.
+                    let should = if piece.cells.count() == it.volume() {
+                        piece.mass(&plan) / it.material.traits().density
+                    } else {
+                        piece.cells.iter().map(holds).sum()
                     };
                     assert!(closed(&skin), "{what:?} {seat} {round}");
                     let share = is / should;

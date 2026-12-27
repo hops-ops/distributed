@@ -20,13 +20,12 @@ pub(crate) use distributed_game_world::botany::Mesh as Cover;
 use distributed_game_world::{
     botany::{self, Biome, Placement, Recipe, Root, SiteSample, Species},
     ecology::woodland::{Scar, CELLS},
-    masonry::Building,
 };
 use game_sim::{
     arena::HALF,
     grid,
     mobpit::{
-        living::GardenSite, ruin, PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, ROOM_SIZE,
+        living::GardenSite, PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, ROOM_SIZE,
     },
 };
 
@@ -55,8 +54,11 @@ pub(crate) fn coastal_soil(
 
 /// Whether so many walk at a place that no grass grows there: in the yard of a
 /// castle. Some is left at the foot of its walls.
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn trodden(ctx: &PitRoomContext) -> impl Fn([f32; 2]) -> bool + '_ {
-    let castle = ruin::building(ctx.seed, (ctx.x, ctx.y)).filter(|s| s.what == Building::Castle);
+    use distributed_game_world::masonry::Building::Castle;
+    let building = game_sim::mobpit::ruin::building(ctx.seed, (ctx.x, ctx.y));
+    let castle = building.filter(|it| it.what == Castle);
     let yard = castle.map(|site| site.area());
     move |[x, y]| {
         yard.is_some_and(|[from, to]| {
