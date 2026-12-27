@@ -2826,10 +2826,14 @@ impl MobPit {
             let m = &self.mobs[i];
             let eye = [m.x, m.y, m.support.z + mob_height(m.tier) * 0.8];
             let visible = |id: &PlayerId| {
-                let p = &self.players[id];
-                !self
-                    .ordnance
-                    .obscured(tick, eye, [p.state.x, p.state.y, p.state.z + EYE_HEIGHT])
+                // A wave can retain a target for a tick after a handoff.
+                self.players.get(id).is_some_and(|p| {
+                    !self.ordnance.obscured(
+                        tick,
+                        eye,
+                        [p.state.x, p.state.y, p.state.z + EYE_HEIGHT],
+                    )
+                })
             };
             let target_pos = |t: Option<PlayerId>| {
                 t.filter(visible)
