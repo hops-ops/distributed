@@ -4,9 +4,10 @@ use crate::wall_layout::{wall_pieces, WallPiece};
 #[cfg(test)]
 use distributed_game_world::architecture::Region;
 use distributed_game_world::architecture::{
-    add, blend, gateway, old_growth, portal_ring, rock_cut, tint, BuildingStyle, Color, FireBowl,
-    Mesh as Architecture, Palette, PavedDeck, Point, Random, Recipe, Surface, BRONZE, DEEP_TEAL,
-    GOLD, TEAL,
+    add, blend, gateway, portal_ring, rock_cut, tint,
+    trees::{self, Plant},
+    BuildingStyle, Color, FireBowl, Mesh as Architecture, Palette, PavedDeck, Point, Random,
+    Recipe, Surface, BRONZE, DEEP_TEAL, GOLD, TEAL,
 };
 #[cfg(any(test, target_arch = "wasm32"))]
 use game_sim::mobpit::DWELLING_FOUNDATION_LOOK;
@@ -736,11 +737,12 @@ fn assemble(
         let facing = roads.approaches()[i];
         if recipe == Recipe::Tree {
             if let Some(trees) = trees.as_deref_mut() {
-                if wood {
-                    old_growth::old_tree(trees, origin, o.r, key);
-                    continue;
-                }
-                recipe.emit_facing(trees, origin, o.r, visual_region, key, facing);
+                let plant = if wood {
+                    Plant::Ancient
+                } else {
+                    Plant::of(visual_region, &mut Random::new(key))
+                };
+                trees::tree(trees, plant, origin, o.r, key);
                 continue;
             }
         }
@@ -933,7 +935,7 @@ fn ferns(
         }
         if let Some((ground, _)) = terrain.surface(x, y) {
             if crate::hydrology::water_depth(ground) < -0.12 {
-                old_growth::fern(mesh, [x, ground, y], 0.7 + 0.6 * roll(4), id);
+                trees::fern(mesh, [x, ground, y], 0.7 + 0.6 * roll(4), id);
             }
         }
     }

@@ -3,173 +3,40 @@
 //! ribs, separate leaflets and skin.
 use super::*;
 
-#[derive(Clone, Copy)]
-enum Margin {
-    Ruffled,
-    Toothed,
-    Lobed,
-    Fine,
+impl Species {
+    /// The shape that is cut out of the strip of a leaf.
+    pub(in crate::botany) fn leaf(self) -> PlantTexture {
+        use Species::*;
+        match self {
+            Kale | Savoy | Lettuce | Endive | RedCabbage | Cabbage | Cauliflower | Kohlrabi
+            | BrusselsSprouts | Chard | Beet | Beetroot | FodderBeet | Horseradish | Sorrel
+            | Rhubarb | Spinach | GoodKingHenry | Orache | Turnip | Swede | Mullein | Tobacco
+            | Woad | Bugloss => PlantTexture::Wavy,
+            Nettle | Sage | Dahlia | Sunflower | JerusalemArtichoke | Hollyhock | Teasel
+            | FullersTeasel | Blueberry => PlantTexture::Toothed,
+            Plantain | WildGarlic | CornSalad => PlantTexture::Ribbed,
+            Dandelion | Chicory | Poppy | BrownKnapweed | Cornflower | Thistle | Artichoke
+            | Radish | GardenRadish | OilRadish | Mustard | Charlock | Rapeseed | OxeyeDaisy => {
+                PlantTexture::Jagged
+            }
+            Ivy | BostonIvy | VirginiaCreeper | Cucumber | Pumpkin | Fig | Hops | HouseVine
+            | Vineyard | Gooseberry | RedCurrant | Hemp | UprightGeranium | TrailingPelargonium => {
+                PlantTexture::Hand
+            }
+            WhiteClover | RedClover | CrimsonClover | Alfalfa | Soybean | Bean | Strawberry
+            | Raspberry | Bramble | Clematis => PlantTexture::Clover,
+            Carrot | WildCarrot | Yarrow | Dill | Parsley | Chervil | Caraway | Coriander
+            | Chamomile | Phacelia => PlantTexture::Feather,
+            Potato | Tomato | Parsnip | Lovage | Skirret | Meadowsweet | GreatBurnet | Lentil
+            | Vetch | Sainfoin | Pea | FieldBean | ShrubRose | ClimbingRose => PlantTexture::Pairs,
+            WallFern | OstrichFern | Bracken | RoyalFern | WoodFern => PlantTexture::Frond,
+            Butterbur => PlantTexture::Round,
+            _ => PlantTexture::Oval,
+        }
+    }
 }
 
 impl Painter<'_> {
-    /// A pleated central rib and a continuous, species-dependent margin.
-    /// The same chart spans the petiole, lamina and tip; the edge corrugation
-    /// remains geometric when viewed in silhouette or illuminated from below.
-    fn lamina(
-        &mut self,
-        base: Vec3,
-        a: f32,
-        [span, rise, width]: [f32; 3],
-        color: Rgb,
-        margin: Margin,
-    ) {
-        let rows = self.count([2, 2, 3, 5, 9]);
-        let start = self.point(base, shade(color, 0.68), Organ::Leaf, [0.5, 0.]);
-        let mut last = [start; 3];
-        for j in 1..rows {
-            let t = j as f32 / rows as f32;
-            let phase = a * 3.7 + t * TAU;
-            let envelope = (std::f32::consts::PI * t).sin().powf(0.72);
-            let serration = match margin {
-                Margin::Ruffled => 0.89 + 0.15 * (phase * 3.1).sin(),
-                Margin::Toothed => 0.88 + 0.16 * if j % 2 == 0 { -1. } else { 1. },
-                Margin::Lobed => 0.75 + 0.25 * (phase * 1.7).cos(),
-                Margin::Fine => 0.9 + 0.06 * phase.sin(),
-            };
-            let w = width * envelope * serration * (1.18 - 0.26 * t);
-            let center = radial(
-                base,
-                a + t * 0.08 * a.sin(),
-                span * t,
-                rise * t + width * envelope * 0.31,
-            );
-            let edge_drop = width * envelope * (0.13 + 0.11 * phase.sin());
-            let side = mul(ray(a + TAU * 0.25), w);
-            let left = add(
-                add(center, side),
-                [0., -edge_drop * (1. + 0.3 * phase.cos()), 0.],
-            );
-            let right = add(
-                sub(center, side),
-                [0., -edge_drop * (1. - 0.3 * phase.cos()), 0.],
-            );
-            let row = [
-                self.point(left, shade(color, 0.86 + 0.17 * t), Organ::Leaf, [0., t]),
-                self.point(center, shade(color, 1.06 + 0.11 * t), Organ::Leaf, [0.5, t]),
-                self.point(right, shade(color, 0.93 + 0.16 * t), Organ::Leaf, [1., t]),
-            ];
-            for i in 0..2 {
-                if j == 1 {
-                    self.mesh.tri(start, row[i], row[i + 1]);
-                } else {
-                    self.mesh.quad(last[i], row[i], row[i + 1], last[i + 1]);
-                }
-            }
-            last = row;
-        }
-        let tip = self.point(
-            radial(base, a + 0.08 * a.sin(), span, rise),
-            shade(color, 1.12),
-            Organ::Leaf,
-            [0.5, 1.],
-        );
-        self.mesh.tri(last[0], tip, last[1]);
-        self.mesh.tri(last[1], tip, last[2]);
-    }
-
-    /// A branched rachis. At field distance the terminal and two outer
-    /// leaflets are sufficient. Close specimens add the smaller lower pairs.
-    fn compound_leaf(&mut self, base: Vec3, a: f32, span: f32, rise: f32, width: f32, color: Rgb) {
-        let pairs = self.count([1, 1, 1, 2, 3]);
-        let end = radial(base, a, span * 0.72, rise * 0.86);
-        let bow = [0., width * 0.24, 0.];
-        self.stem_curve(base, end, bow, width * 0.036, color);
-        for j in 0..pairs {
-            let t = (j as f32 + 1.) / (pairs as f32 + 1.);
-            let p = self.stem_anchor(base, end, bow, t);
-            let length = span * (0.38 - 0.11 * t);
-            for side in [-1., 1.] {
-                let az = a + side * (0.92 + 0.37 * (1. - t));
-                if self.detail >= Detail::Macro {
-                    self.lamina(
-                        p,
-                        az,
-                        [length, rise * 0.15, width * 0.46],
-                        color,
-                        Margin::Toothed,
-                    );
-                } else {
-                    self.basic_leaf(p, az, length, rise * 0.15, width * 0.46, color);
-                }
-            }
-        }
-        self.basic_leaf(end, a, span * 0.34, rise * 0.13, width * 0.54, color);
-    }
-
-    /// Use compound foliage and divided leaves on the species bearing them,
-    /// reserving the costlier folded margins for inspectable specimens.
-    pub(super) fn species_leaf(
-        &mut self,
-        base: Vec3,
-        a: f32,
-        span: f32,
-        rise: f32,
-        width: f32,
-        color: Rgb,
-    ) -> bool {
-        use Species::*;
-        let species = self.root.species;
-        if self.detail >= Detail::Near
-            && matches!(
-                species,
-                Potato
-                    | Tomato
-                    | Carrot
-                    | Parsnip
-                    | Parsley
-                    | Chervil
-                    | Lovage
-                    | Caraway
-                    | Coriander
-                    | WildCarrot
-                    | Yarrow
-                    | Raspberry
-                    | Bramble
-                    | Strawberry
-                    | FieldBean
-                    | Pea
-                    | Lentil
-                    | Alfalfa
-                    | Vetch
-                    | Sainfoin
-                    | Soybean
-                    | Bean
-                    | ShrubRose
-                    | ClimbingRose
-            )
-        {
-            self.compound_leaf(base, a, span, rise, width, color);
-            return true;
-        }
-        if self.detail < Detail::Near {
-            return false;
-        }
-        let margin = match species {
-            Kale | Savoy | Lettuce | Endive | RedCabbage | Cabbage | Chard | Beet | Beetroot
-            | FodderBeet | Horseradish => Margin::Ruffled,
-            Nettle | Radish | GardenRadish | Turnip | Dandelion | Chicory | Poppy
-            | BrownKnapweed => Margin::Toothed,
-            Ivy | BostonIvy | Cucumber | Pumpkin | Fig | Hops | HouseVine | Vineyard
-            | VirginiaCreeper | Gooseberry | RedCurrant | Hemp | Nasturtium | UprightGeranium
-            | TrailingPelargonium => Margin::Lobed,
-            Sorrel | Spinach | Orache | GoodKingHenry | Flax | Weld | Tobacco | BellPepper
-            | Blueberry | Mullein | Plantain => Margin::Fine,
-            _ => return false,
-        };
-        self.lamina(base, a, [span, rise, width], color, margin);
-        true
-    }
-
     /// Broad algae tissue curves upward in overlapping fluted lobes; the
     /// outer rim folds back towards the base on scroll algae, while a reef
     /// rose opens into several more upright ruffled cups.
@@ -373,22 +240,7 @@ impl Painter<'_> {
                 let petiole = radial(node, a, 0.062, 0.028);
                 self.stem(node, petiole, 0.005, stem, Organ::Stem);
                 let color = mix(self.leaf, self.tip, i as f32 / points.len() as f32 * 0.54);
-                match species {
-                    Species::Bean => {
-                        // Beans have three distinct leaflets on one petiole.
-                        for (azimuth, length, width) in
-                            [(-0.96, 0.15, 0.051), (0., 0.20, 0.065), (0.96, 0.15, 0.051)]
-                        {
-                            self.basic_leaf(petiole, a + azimuth, length, 0.022, width, color);
-                        }
-                    }
-                    Species::Tomato => {
-                        self.compound_leaf(petiole, a, 0.29, 0.035, 0.10, color);
-                    }
-                    _ => {
-                        self.lamina(petiole, a, [0.24, 0.031, 0.12], color, Margin::Lobed);
-                    }
-                }
+                self.leaf(petiole, a, 0.26, 0.033, 0.12, color);
             }
             if !i.is_multiple_of(2) || (!leaf && !ready) {
                 continue;
@@ -441,74 +293,6 @@ impl Painter<'_> {
                     shade(self.accent, 0.60),
                 );
             }
-        }
-    }
-
-    /// Sculpt the hand-shaped fig lamina around a folded central rib. The
-    /// lobes remain discernible at field distance; nearby leaves add the
-    /// intervening smaller lobes and valleys.
-    fn fig_leaf(&mut self, p: Vec3, a: f32, span: f32, tilt: f32, roll: f32, color: Rgb) {
-        let width = span * 0.48;
-        let flat = ray(a + TAU * 0.25);
-        let side = [flat[0] * roll.cos(), roll.sin(), flat[2] * roll.cos()];
-        // The blade arches out of its petiole before the distal lobes
-        // curl down. Rolling the lamina gives the leaf spray volume even
-        // in the side view of a low-spreading orchard crown.
-        let axis = |t: f32| {
-            radial(
-                p,
-                a,
-                span * t,
-                tilt * t + 0.13 * span * (std::f32::consts::PI * t).sin() - 0.10 * span * t.powi(3),
-            )
-        };
-        let point = |t: f32, w: f32| {
-            let fold = width * w.abs() * (0.14 + 0.18 * t);
-            add(add(axis(t), [0., -fold, 0.]), mul(side, width * w))
-        };
-        let ridge = self.point(
-            add(axis(0.43), [0., width * 0.18, 0.]),
-            shade(color, 1.10),
-            Organ::Leaf,
-            [0.5, 0.43],
-        );
-        let outline: &[(f32, f32)] = if self.detail >= Detail::Near {
-            &[
-                (0., 0.),
-                (0.12, -0.55),
-                (0.31, -1.),
-                (0.43, -0.39),
-                (0.68, -0.72),
-                (0.72, -0.22),
-                (1., 0.),
-                (0.70, 0.25),
-                (0.66, 0.76),
-                (0.42, 0.38),
-                (0.29, 1.),
-                (0.12, 0.57),
-            ]
-        } else {
-            &[
-                (0., 0.),
-                (0.30, -1.),
-                (0.47, -0.34),
-                (1., 0.),
-                (0.43, 0.39),
-                (0.29, 1.),
-            ]
-        };
-        let first = self.mesh.positions.len() as u32 / 3;
-        for &(t, w) in outline {
-            self.point(
-                point(t, w),
-                shade(color, 0.84 + 0.22 * t + 0.045 * w),
-                Organ::Leaf,
-                [0.5 + w * 0.5, t],
-            );
-        }
-        for i in 0..outline.len() as u32 {
-            self.mesh
-                .tri(ridge, first + i, first + (i + 1) % outline.len() as u32);
         }
     }
 
@@ -638,14 +422,14 @@ impl Painter<'_> {
                         } else {
                             -0.67 + 1.28 * self.rnd(leaf_key + 0x19)
                         };
-                    let roll = (self.rnd(leaf_key + 0x109) - 0.5) * 1.2;
                     self.stem(anchor, p, 0.0022, mix(bark, self.leaf, 0.38), Organ::Stem);
-                    self.fig_leaf(
+                    // A third of its length is the stalk.
+                    self.leaf(
                         p,
                         az,
-                        span,
+                        1.3 * span,
                         tilt,
-                        roll,
+                        0.65 * span,
                         mix(
                             shade(self.leaf, if inner { 0.91 } else { 1. }),
                             self.tip,
@@ -839,11 +623,7 @@ impl Painter<'_> {
                 self.leaf
             };
             self.stem([0., 0., 0.], p, 0.014, color, Organ::Stem);
-            if matches!(species, Carrot | Parsnip) && self.detail == Detail::Mid {
-                self.compound_leaf(p, a, span * 0.75, rise * 0.59, width, self.leaf);
-            } else {
-                self.leaf(p, a, span * 0.75, rise * 0.59, width, self.leaf);
-            }
+            self.leaf(p, a, span * 0.75, rise * 0.59, width, self.leaf);
         }
     }
 
@@ -964,7 +744,7 @@ impl Painter<'_> {
                     let c = radial(p, az, 0.12, 0.08);
                     self.stem(p, c, 0.008, self.leaf, Organ::Stem);
                     for h in 0..n {
-                        self.basic_leaf(
+                        self.leaf(
                             c,
                             az + h as f32 * TAU / n as f32,
                             span,
@@ -973,10 +753,8 @@ impl Painter<'_> {
                             self.leaf,
                         );
                     }
-                } else if self.detail >= Detail::Mid && species != FieldBean {
-                    self.compound_leaf(p, az, span, 0.09, 0.063, self.leaf);
                 } else {
-                    self.basic_leaf(p, az, span, 0.09, 0.073, self.leaf);
+                    self.leaf(p, az, span, 0.09, 0.073, self.leaf);
                 }
                 if climbing && self.detail >= Detail::Near && k % 2 == 1 {
                     let from = radial(p, az, span, 0.10);
@@ -1451,7 +1229,7 @@ impl Painter<'_> {
         {
             let p = add(at, [0., radii[1] * 0.94, 0.]);
             for i in 0..5 {
-                self.basic_leaf(
+                self.leaf(
                     p,
                     i as f32 * TAU / 5.,
                     radii[0] * 0.82,

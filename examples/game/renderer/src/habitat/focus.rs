@@ -119,8 +119,8 @@ impl Catalogue {
         self.spans.get(i).map_or(0, |&(_, id)| id)
     }
 
-    /// The low three bits select one of eight tissue maps. The higher bits
-    /// tag the entire plant. Both values are exactly representable in f32.
+    /// The low five bits select a tissue map or the shape of a leaf. The higher
+    /// bits tag the entire plant. Both values are exactly representable in f32.
     pub fn tags<'a>(&'a self, maps: &'a [PlantTexture]) -> impl Iterator<Item = u32> + 'a {
         let mut spans = self.spans.iter();
         let mut span = spans.next();
@@ -128,7 +128,7 @@ impl Catalogue {
             if span.is_some_and(|s| i >= s.0) {
                 span = spans.next();
             }
-            span.map_or(0, |s| s.1 << 3) | (*map as u32)
+            span.map_or(0, |s| s.1 << 5) | (*map as u32)
         })
     }
 
@@ -250,12 +250,12 @@ mod tests {
                 let tags = catalogue.tags(&batch.maps).collect::<Vec<_>>();
                 assert_eq!(tags.len(), batch.positions.len() / 3);
                 for (i, tag) in tags.iter().enumerate() {
-                    assert_eq!(*tag & 7, batch.maps[i] as u32);
-                    assert_eq!(*tag >> 3, catalogue.id_at(i));
+                    assert_eq!(*tag & 31, batch.maps[i] as u32);
+                    assert_eq!(*tag >> 5, catalogue.id_at(i));
                     assert_eq!((*tag as f32 + 1.) as u32, *tag + 1);
                 }
                 for tri in batch.indices.as_chunks::<3>().0 {
-                    let [a, b, c] = tri.map(|v| tags[v as usize] >> 3);
+                    let [a, b, c] = tri.map(|v| tags[v as usize] >> 5);
                     assert!(a == b && b == c);
                 }
                 let patch = catalogue.compose(view(0., 0.), &[]);

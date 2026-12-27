@@ -46,14 +46,13 @@ fn use_finish(s:VertexOut,id:i32)->bool{
     return id<4 && u.custom[0].x>.5 && (u.custom[0].z<.5 || raw_craft(s)>=13);
 }
 
+fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let id=craft(s);
     let paved=pavement(s);
     let flag=paved;
     let layer=select(id,4,id>=11 || (flag && id!=6)); // the cuts share basalt
-    let projected=vec2(s.uv.x,select(s.uv.y,s.uv1.x,tree_batch()));
-    let lamina=s.local_position.xz+vec2(.46,-.78)*s.local_position.y;
-    var uv=select(projected,lamina*1.87,tree_batch() && id==8)*select(vec2(1.),vec2(1.35,.75),id==5);
+    var uv=s.uv*select(vec2(1.),vec2(1.35,.75),id==5);
     var strata=.5;
     var crust=.5;
     let paver_p=s.local_position.xz+vec2(.16,-.25)*s.local_position.y;
@@ -186,12 +185,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         if id>=6 { dye=climate.region_accent.rgb; }
         if id==8 { dye=climate.region_canopy.rgb; }
         masonry=regional_color(masonry,dye,select(.77,.44,id==7 || id==10));
-    }
-    if tree_batch() && id==8 {
-        // Dapple the small folded sprays in local space. This pattern
-        // stays attached to their model when a room changes render origin.
-        let texture_light=magma_noise(lamina*6.7);
-        masonry*=.86+.29*texture_light;
     }
     if use_finish(s,id) {
         let pigment=base.rgb/max(s.color.rgb,vec3(.015));

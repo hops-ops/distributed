@@ -7,9 +7,9 @@ mod deck;
 pub mod foundry;
 pub mod geology;
 mod objects;
-pub mod old_growth;
 mod rock;
 mod structures;
+pub mod trees;
 pub use crate::settlement::{
     plan, plan_settlement, ObjectKind, ObjectSite, Recipe, Region, SiteSurvey,
 };
@@ -42,12 +42,12 @@ impl Recipe {
         let start = mesh.positions.len() / 3;
         let palette = Palette::for_region(region);
         let mut rng = Random::new(seed);
-        let mut crown = None;
+        let mut plant = None;
         match self {
             Self::Column => objects::column(mesh, origin, radius, &palette, &mut rng),
             Self::Boulder => geology::boulder(mesh, origin, radius, palette.rock, seed),
             Self::Tree => {
-                crown = Some(objects::tree_for_region(
+                plant = Some(objects::tree_for_region(
                     mesh, origin, radius, region, &palette, &mut rng,
                 ));
             }
@@ -66,7 +66,7 @@ impl Recipe {
             center: [origin[0], origin[2]],
             radius,
             elevation: origin[1],
-            crown,
+            plant,
         });
     }
 }
@@ -176,14 +176,6 @@ pub struct FireBowl {
     pub radius: f32,
 }
 
-/// Leaf retention through a winter. This is determined when the tree is
-/// generated, including mixed stands in a single forest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Crown {
-    Deciduous,
-    Evergreen,
-}
-
 /// A complete asset can be faded or highlighted inside a batched mesh.
 /// Vertex indices refer to triples, not individual components.
 #[derive(Clone, Debug, PartialEq)]
@@ -193,7 +185,8 @@ pub struct Placement {
     pub radius: f32,
     /// Local height of the footing, independent of the room waterline.
     pub elevation: f32,
-    pub crown: Option<Crown>,
+    /// What grows here, if anything does.
+    pub plant: Option<trees::Plant>,
 }
 
 /// Authored surface role, independent of the region's vertex pigments.

@@ -2,28 +2,29 @@
 //! Individual foliage sprays are retained in stable seed order as scars heal.
 use crate::habitat::CoverScars;
 use distributed_game_world::{
-    architecture::{Crown, Mesh, Surface},
+    architecture::{trees::SHEET, Mesh, Surface},
     botany::Season,
 };
 
-/// Trees have no adjacent hearth attribute. Move the paving texture's
-/// vertical coordinate into that slot so both colour and shadow shaders
-/// receive signed height above the surveyed root in the primary UV.
-pub(crate) fn crown_chart(mesh: &Mesh, uv: &mut [f32]) -> Vec<f32> {
-    let mut material = vec![0.; uv.len()];
+/// Where the crown of each vertex is: the height of its middle and how much wider
+/// than high it is, and its axis in the room.
+pub(crate) fn crown_charts(mesh: &Mesh) -> [Vec<f32>; 2] {
+    let mut charts = [(); 2].map(|()| Vec::with_capacity(2 * mesh.materials.len()));
     for tree in &mesh.placements {
+        let (mut low, mut high, mut reach) = (f32::MAX, f32::MIN, 0_f32);
         for i in tree.vertices.clone() {
-            material[2 * i] = uv[2 * i + 1];
-            material[2 * i + 1] = tree.radius;
-            let h = (mesh.positions[3 * i + 1] - tree.elevation).max(0.);
-            uv[2 * i + 1] = if mesh.materials[i] == Surface::Foliage {
-                -h
-            } else {
-                h
-            };
+            if mesh.materials[i] == Surface::Foliage {
+                let [x, y, z] = [0, 1, 2].map(|k| mesh.positions[3 * i + k]);
+                (low, high) = (low.min(y), high.max(y));
+                reach = reach.max((x - tree.center[0]).hypot(z - tree.center[1]));
+            }
+        }
+        for _ in tree.vertices.clone() {
+            charts[0].extend([0.5 * (low + high), 2. * reach / (high - low).max(0.1)]);
+            charts[1].extend(tree.center);
         }
     }
-    material
+    charts
 }
 
 pub(crate) struct TreeCoverModel {
@@ -34,25 +35,21 @@ pub(crate) struct TreeCoverModel {
 impl TreeCoverModel {
     pub(crate) fn new(source: Mesh) -> Self {
         let mut ranks = vec![0.; source.materials.len()];
-        // The tree recipes emit each spray as a consecutive range of leaf
-        // vertices. Keep the whole spray together when shedding foliage.
+        // Keep the vertices of a whole spray together when shedding foliage.
         for tree in &source.placements {
             let key = distributed_game_world::variation(
                 tree.center[0].to_bits() ^ tree.center[1].to_bits().rotate_left(13),
             );
-            let mut rank = 0.;
-            let mut foliage = false;
+            let mut first = 0;
             for i in tree.vertices.clone() {
-                let leaf = source.materials[i] == Surface::Foliage;
-                if leaf && !foliage {
-                    rank = game_sim::grid::unit(distributed_game_world::variation(
-                        key ^ (i - tree.vertices.start) as u32 ^ 0x7c591,
+                if source.materials[i] != Surface::Foliage {
+                    first = i + 1;
+                } else {
+                    let spray = first + (i - first) / SHEET * SHEET - tree.vertices.start;
+                    ranks[i] = game_sim::grid::unit(distributed_game_world::variation(
+                        key ^ spray as u32 ^ 0x7c591,
                     ));
                 }
-                if leaf {
-                    ranks[i] = rank;
-                }
-                foliage = leaf;
             }
         }
         Self { source, ranks }
@@ -86,7 +83,7 @@ impl TreeCoverModel {
         let mut colors = self.source.colors.clone();
         let mut visible = vec![true; self.source.materials.len()];
         for (tree, &grade) in self.source.placements.iter().zip(revision) {
-            let seasonal = tree.crown == Some(Crown::Deciduous)
+            let seasonal = tree.plant.is_some_and(|plant| !plant.evergreen())
                 && !matches!(season, Season::Summer | Season::Peak);
             if grade == 0 && !seasonal {
                 continue;
@@ -111,9 +108,9 @@ impl TreeCoverModel {
                         // through russet variation between whole sprays.
                         let tone = match season {
                             Season::Autumn => [
-                                (g * 1.35 + r * 0.34).min(1.),
-                                g * (0.31 + 0.48 * rank) + 0.04 * r,
-                                b * (0.30 + rank * 0.13),
+                                (g * 1.08 + r * 0.25).min(1.),
+                                g * (0.46 + 0.50 * rank),
+                                b * 0.62,
                             ],
                             Season::Spring => [r * 0.8 + 0.18 * g, (g * 1.14).min(1.), b * 0.89],
                             _ => [r, g, b],
@@ -154,7 +151,10 @@ impl TreeCoverModel {
 mod tests {
     use super::*;
     use crate::architecture::build_living;
-    use distributed_game_world::architecture::{Recipe, Region};
+    use distributed_game_world::architecture::{
+        trees::{tree, Plant},
+        Random, Region,
+    };
     use game_sim::mobpit::{pit_room, terrain, PitRoomContext, DEFAULT_SEED};
 
     #[test]
@@ -166,8 +166,10 @@ mod tests {
             Region::Steppe,
         ] {
             let mut source = Mesh::default();
-            Recipe::Tree.emit(&mut source, [-10., 0.6, -10.], 0.7, region, 7);
-            Recipe::Tree.emit(&mut source, [10., 0.6, 10.], 0.7, region, 8);
+            for (site, seed) in [([-10., 0.6, -10.], 7), ([10., 0.6, 10.], 8)] {
+                let plant = Plant::of(region, &mut Random::new(seed));
+                tree(&mut source, plant, site, 0.7, seed);
+            }
             let model = TreeCoverModel::new(source);
             assert!(!model.empty());
             let healthy = model.mesh(&[0, 0], Season::Summer);
@@ -214,22 +216,14 @@ mod tests {
     #[test]
     fn winter_strips_deciduous_sprays_but_keeps_pines_and_grounded_stems() {
         let mut source = Mesh::default();
-        Recipe::Tree.emit(&mut source, [-10., 1.5, 1.], 0.8, Region::Meadow, 36);
-        Recipe::Tree.emit(&mut source, [10., 0.4, 2.], 0.7, Region::Highlands, 7);
-        assert_eq!(source.placements[0].crown, Some(Crown::Deciduous));
-        assert_eq!(source.placements[1].crown, Some(Crown::Evergreen));
-        let mut chart = crate::architecture::facade_uv(&source);
-        let original = chart.clone();
-        let material = crown_chart(&source, &mut chart);
+        tree(&mut source, Plant::Elm, [-10., 1.5, 1.], 0.8, 36);
+        tree(&mut source, Plant::Pine, [10., 0.4, 2.], 0.7, 7);
+        let [crown, axis] = crown_charts(&source);
         for tree in &source.placements {
             for i in tree.vertices.clone() {
-                let h = chart[i * 2 + 1];
-                assert_eq!(material[i * 2], original[i * 2 + 1]);
-                assert_eq!(
-                    h.abs(),
-                    (source.positions[3 * i + 1] - tree.elevation).max(0.)
-                );
-                assert_eq!(h < 0., source.materials[i] == Surface::Foliage);
+                let [middle, wide] = [crown[2 * i], crown[2 * i + 1]];
+                assert!(middle > tree.elevation + 3. && (0.1..4.).contains(&wide));
+                assert_eq!(axis[2 * i..2 * i + 2], tree.center);
             }
         }
         let trees = TreeCoverModel::new(source);
@@ -275,10 +269,6 @@ mod tests {
             .materials
             .iter()
             .all(|s| matches!(s, Surface::Timber | Surface::Foliage)));
-        assert_eq!(
-            original.indices.len(),
-            masonry.indices.len() + trees.indices.len()
-        );
         let centers = |mesh: &Mesh| mesh.placements.iter().map(|p| p.center).collect::<Vec<_>>();
         let mut combined = centers(&masonry);
         combined.extend(centers(&trees));

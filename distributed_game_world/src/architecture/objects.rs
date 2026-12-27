@@ -1,4 +1,4 @@
-use super::*;
+use super::{trees::Plant, *};
 
 pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Random) {
     let stone = tint(palette.stone, rng.range(0.84, 1.09));
@@ -317,14 +317,6 @@ pub(super) fn curved_limb(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CrownForm {
-    Acacia,
-    Oak,
-    Birch,
-    Elm,
-}
-
 // Rounded perimeter, raised midrib and curled shoulders give each blade
 // a layered silhouette from both below and above. Oak has broader lobes;
 // birch tapers to a fine point, and acacia keeps the narrow leaflet shape.
@@ -334,15 +326,15 @@ fn canopy_leaf(
     angle: f32,
     dimensions: [f32; 3],
     color: Color,
-    form: CrownForm,
+    form: Plant,
 ) {
     let [length, width, pitch] = dimensions;
     let (s, c) = angle.sin_cos();
     let (base_width, tip_width) = match form {
-        CrownForm::Acacia => (0.72, 0.61),
-        CrownForm::Oak => (0.90, 0.82),
-        CrownForm::Birch => (0.99, 0.43),
-        CrownForm::Elm => (0.82, 0.71),
+        Plant::Acacia => (0.72, 0.61),
+        Plant::Oak => (0.90, 0.82),
+        Plant::Birch => (0.99, 0.43),
+        _ => (0.82, 0.71),
     };
     let boundary = [
         [-0.50, 0., 0.01, 0.72],
@@ -367,14 +359,14 @@ fn canopy_leaf(
     };
     for (i, p) in boundary.into_iter().enumerate() {
         emit(p);
-        if form == CrownForm::Oak && i == 1 {
+        if form == Plant::Oak && i == 1 {
             emit([-0.055, 0.59, -0.09, 0.91]);
-        } else if form == CrownForm::Oak && i == 4 {
+        } else if form == Plant::Oak && i == 4 {
             emit([-0.053, -0.56, -0.10, 0.90]);
         }
     }
     emit([-0.035, 0., 0.43, 1.08]);
-    let sides = if form == CrownForm::Oak { 8 } else { 6 };
+    let sides = if form == Plant::Oak { 8 } else { 6 };
     for i in 0..sides {
         mesh.indices
             .extend([index + i, index + (i + 1) % sides, index + sides]);
@@ -382,7 +374,7 @@ fn canopy_leaf(
 }
 
 struct BroadCanopy {
-    form: CrownForm,
+    form: Plant,
     colors: [Color; 2],
 }
 
@@ -439,9 +431,9 @@ impl BroadCanopy {
                 Surface::Foliage,
             );
             let width = match self.form {
-                CrownForm::Acacia => 0.30,
-                CrownForm::Birch => 0.40,
-                CrownForm::Oak | CrownForm::Elm => 0.48,
+                Plant::Acacia => 0.30,
+                Plant::Birch => 0.40,
+                _ => 0.48,
             };
             for (j, t) in [0.13, 0.38, 0.65].into_iter().enumerate() {
                 for side in [-1., 1.] {
@@ -639,28 +631,22 @@ pub(super) fn tree_for_region(
     region: Region,
     palette: &Palette,
     rng: &mut Random,
-) -> super::Crown {
-    if region == Region::Highlands || (region == Region::Forest && rng.sample() < 0.19) {
+) -> Plant {
+    let form = Plant::of(region, rng);
+    if form.evergreen() {
         conifer(mesh, origin, r, palette, rng);
-        return super::Crown::Evergreen;
+        return form;
     }
     let variety = rng.sample();
-    let form = match region {
-        Region::Steppe => CrownForm::Acacia,
-        Region::Forest if variety < 0.72 => CrownForm::Oak,
-        Region::Forest => CrownForm::Birch,
-        Region::Meadow if variety > 0.78 => CrownForm::Birch,
-        _ => CrownForm::Elm,
-    };
     let (height, spread, crown_depth, leaf_scale) = match form {
-        CrownForm::Acacia => (rng.range(4.5, 5.8), rng.range(2.25, 3.00), 0.34, 0.22),
-        CrownForm::Oak => (rng.range(6.1, 7.7), rng.range(2.05, 2.65), 0.59, 0.24),
-        CrownForm::Birch => (rng.range(6.4, 7.9), rng.range(1.60, 2.10), 0.67, 0.23),
-        CrownForm::Elm => (rng.range(5.1, 6.8), rng.range(1.95, 2.55), 0.49, 0.24),
+        Plant::Acacia => (rng.range(4.5, 5.8), rng.range(2.25, 3.00), 0.34, 0.22),
+        Plant::Oak => (rng.range(6.1, 7.7), rng.range(2.05, 2.65), 0.59, 0.24),
+        Plant::Birch => (rng.range(6.4, 7.9), rng.range(1.60, 2.10), 0.67, 0.23),
+        _ => (rng.range(5.1, 6.8), rng.range(1.95, 2.55), 0.49, 0.24),
     };
     let lean = rng.range(0., TAU);
     let (s, c) = lean.sin_cos();
-    let crook = if form == CrownForm::Birch {
+    let crook = if form == Plant::Birch {
         rng.range(0.16, 0.39)
     } else {
         rng.range(0.28, 0.71)
@@ -668,12 +654,12 @@ pub(super) fn tree_for_region(
     let lower = add(origin, [c * crook * 0.38, height * 0.37, s * crook * 0.38]);
     let fork = add(origin, [c * crook, height * 0.59, s * crook]);
     let top = add(origin, [c * crook * 1.12, height, s * crook * 1.12]);
-    let trunk = if form == CrownForm::Birch {
+    let trunk = if form == Plant::Birch {
         tint([0.79, 0.76, 0.65], rng.range(0.93, 1.08))
     } else {
         tint(BARK, rng.range(0.86, 1.17))
     };
-    let slender = if form == CrownForm::Birch { 0.84 } else { 1. };
+    let slender = if form == Plant::Birch { 0.84 } else { 1. };
     curved_limb(
         mesh,
         &[origin, lower, fork, top],
@@ -689,18 +675,18 @@ pub(super) fn tree_for_region(
     roots(mesh, origin, r, trunk, lean, rng);
 
     let colors = match form {
-        CrownForm::Acacia => [[0.24, 0.38, 0.13], [0.62, 0.72, 0.26]],
-        CrownForm::Oak => [[0.12, 0.32, 0.18], [0.39, 0.66, 0.24]],
-        CrownForm::Birch => [[0.19, 0.40, 0.17], [0.72, 0.85, 0.35]],
-        CrownForm::Elm if variety < 0.18 => [[0.47, 0.29, 0.10], [0.95, 0.67, 0.20]],
-        CrownForm::Elm if variety < 0.27 => [[0.51, 0.25, 0.23], [0.95, 0.65, 0.57]],
+        Plant::Acacia => [[0.24, 0.38, 0.13], [0.62, 0.72, 0.26]],
+        Plant::Oak => [[0.12, 0.32, 0.18], [0.39, 0.66, 0.24]],
+        Plant::Birch => [[0.19, 0.40, 0.17], [0.72, 0.85, 0.35]],
+        Plant::Elm if variety < 0.18 => [[0.47, 0.29, 0.10], [0.95, 0.67, 0.20]],
+        Plant::Elm if variety < 0.27 => [[0.51, 0.25, 0.23], [0.95, 0.65, 0.57]],
         _ => [
             blend(palette.leaves, [0.14, 0.32, 0.10], 0.53),
             blend(palette.leaves, [0.68, 0.86, 0.29], 0.34),
         ],
     };
     let crown = BroadCanopy { form, colors };
-    let branches = if form == CrownForm::Oak || form == CrownForm::Birch {
+    let branches = if form == Plant::Oak || form == Plant::Birch {
         4
     } else {
         4 + (rng.sample() * 2.) as usize
@@ -710,12 +696,12 @@ pub(super) fn tree_for_region(
         let a = lean + TAU * i as f32 / branches as f32 + rng.range(-0.29, 0.29);
         let (s, c) = a.sin_cos();
         let (start, taper, y) = match form {
-            CrownForm::Birch => (
+            Plant::Birch => (
                 add(fork, scaled(add(top, scaled(fork, -1.)), 0.48 * tier)),
                 1. - tier * 0.36,
                 height * (0.72 + 0.23 * tier + rng.range(-0.04, 0.02)),
             ),
-            CrownForm::Acacia => (
+            Plant::Acacia => (
                 if i % 2 == 0 { lower } else { fork },
                 1.,
                 height * rng.range(0.79, 0.93),
@@ -786,11 +772,11 @@ pub(super) fn tree_for_region(
     }
     // The leader disappears into a compact central spray. Acacia has a
     // low umbrella; the taller forms retain an offset, lifted crown top.
-    let summit = if form == CrownForm::Acacia { 1 } else { 2 };
+    let summit = if form == Plant::Acacia { 1 } else { 2 };
     for j in 0..summit {
         let a = lean + j as f32 * TAU / 2.4;
         let (s, c) = a.sin_cos();
-        let distance = if form == CrownForm::Birch { 0.20 } else { 0.29 };
+        let distance = if form == Plant::Birch { 0.20 } else { 0.29 };
         let tip = add(top, [c * spread * distance, -0.21, s * spread * distance]);
         curved_limb(mesh, &[top, tip], &[r * 0.04, 0.014], 3, trunk);
         crown.spray(
@@ -805,7 +791,7 @@ pub(super) fn tree_for_region(
             rng,
         );
     }
-    super::Crown::Deciduous
+    form
 }
 
 pub(super) fn crystal(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Random) {
@@ -900,7 +886,7 @@ mod tree_tests {
                     &Palette::for_region(region),
                     &mut Random::new(seed),
                 );
-                if crown == super::super::Crown::Evergreen {
+                if crown.evergreen() {
                     continue;
                 }
                 broadleaf += 1;

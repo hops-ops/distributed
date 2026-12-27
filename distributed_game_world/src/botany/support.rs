@@ -293,61 +293,18 @@ fn attached_crown(root: &Root, normal: Vec3, tangent: Vec3, detail: Detail) -> M
     }
     let species = root.species;
     let info = species.info();
-    let tone = |p| pigment(p).map(|c| c * 0.26 + c.sqrt() * 0.74);
     let color = super::mix(
         shade(
-            tone(info.green),
+            pigment(info.green),
             (0.83 + root.vigor * 0.24) * (1. - root.state.wetness * 0.17),
         ),
-        tone(0x30251c),
+        pigment(0x30251c),
         root.state.char * 0.81,
     );
     let phase = unit(root.seed ^ 0x63ae) * TAU;
     let up = cross(normal, tangent);
     let count = detail.pick([1, 2, 2, 3, 4]);
-    // A pleated, palmately lobed leaf sits slightly above the stone. The
-    // petiole and all lobes share the same seeded node and flex chart.
-    let lamina = |mesh: &mut Mesh, p: Vec3, forward: Vec3, span: f32, width: f32, lobed: bool| {
-        let side = cross(normal, forward);
-        let ridge = mesh.point(
-            add(add(p, mul(forward, span * 0.43)), mul(normal, span * 0.09)),
-            shade(color, 1.10),
-            phase,
-            0.023,
-            Organ::Leaf,
-            (PlantTexture::Leaf, [0.5, 0.43]),
-        );
-        let contour: &[(f32, f32)] = if lobed {
-            &[
-                (0., 0.),
-                (0.18, -0.71),
-                (0.47, -1.),
-                (0.50, -0.39),
-                (1., 0.),
-                (0.48, 0.41),
-                (0.42, 1.),
-                (0.17, 0.68),
-            ]
-        } else {
-            &[(0., 0.), (0.32, -1.), (1., 0.), (0.38, 1.)]
-        };
-        let first = mesh.positions.len() as u32 / 3;
-        for &(t, w) in contour {
-            let p = add(add(p, mul(forward, span * t)), mul(side, width * w));
-            let p = add(p, mul(normal, span * t * (0.04 + 0.07 * (1. - w.abs()))));
-            mesh.point(
-                p,
-                shade(color, 0.87 + 0.22 * t + 0.05 * w),
-                phase,
-                0.023 * t,
-                Organ::Leaf,
-                (PlantTexture::Leaf, [0.5 + w * 0.5, t]),
-            );
-        }
-        for i in 0..contour.len() as u32 {
-            mesh.tri(ridge, first + i, first + (i + 1) % contour.len() as u32);
-        }
-    };
+    let rows = detail.pick([1, 1, 2, 3, 4]);
     for i in 0..count {
         let key = root.seed ^ (i as u32).wrapping_mul(0x81b5_294d);
         if unit(key ^ 8) > growth {
@@ -368,29 +325,25 @@ fn attached_crown(root: &Root, normal: Vec3, tangent: Vec3, detail: Detail) -> M
             PlantTexture::Stem,
         );
         let span = root.height * (0.42 + 0.18 * unit(key ^ 33)) * (0.72 + 0.28 * growth);
-        if species == Species::VirginiaCreeper {
-            let side = cross(normal, forward);
-            for offset in [-0.92_f32, 0., 0.92] {
-                let axis = add(mul(forward, offset.cos()), mul(side, offset.sin()));
-                lamina(
-                    &mut mesh,
-                    base,
-                    axis,
-                    span * (1. - offset.abs() * 0.23),
-                    span * 0.22,
-                    false,
+        // The leaf stands a little off the stone and bends back to it.
+        let side = mul(cross(forward, normal), 0.55 * span);
+        let first = mesh.maps.len();
+        for row in 0..=rows {
+            let t = row as f32 / rows as f32;
+            let off = span * (0.06 + 0.24 * t * (1.3 - t) + 0.05 * (angle * 5.).sin() * t);
+            let middle = add(add(base, mul(forward, span * t)), mul(normal, off));
+            for u in [-1., 1.] {
+                mesh.point(
+                    add(middle, mul(side, u)),
+                    shade(color, 0.87 + 0.22 * t),
+                    phase,
+                    0.023 * t,
+                    Organ::Leaf,
+                    (PlantTexture::Leaf, [0.5 + 0.5 * u, t]),
                 );
             }
-        } else {
-            lamina(
-                &mut mesh,
-                base,
-                forward,
-                span,
-                span * if species == Species::Ivy { 0.52 } else { 0.59 },
-                true,
-            );
         }
+        mesh.strip(first, [rows, 1], species.leaf(), angle * 7.3);
     }
     mesh
 }
