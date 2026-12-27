@@ -25,7 +25,7 @@ const HALF: i16 = 370;
 /// How high a step is and how wide, and how far the floor reaches out from
 /// below the entablature.
 const RISE: i16 = 280;
-const TREAD: i16 = 300;
+const TREAD: i16 = 390;
 const LEDGE: i16 = 100;
 /// The highest ground, and the floor.
 const GRASS: i16 = 400;
@@ -65,6 +65,8 @@ const ROOM: [[i16; 2]; 2] = [
     [along(1) - WALL / 2, along(1) - WALL / 2],
     [along(FRONT - 2) + WALL / 2, along(FLANK - 2) + WALL / 2],
 ];
+/// How long its stones are.
+const ASHLAR: i16 = 1240;
 /// Across which axis the wall with the door stands.
 const DOOR: i16 = along(2);
 const GATE: i16 = 1860;
@@ -75,7 +77,7 @@ const LOST: i16 = along(2);
 const GABLE: i16 = 400;
 
 /// Beside the steps there lies a pavement.
-const PAVED: i16 = 2100;
+const PAVED: i16 = 1860;
 
 /// Length and depth (m).
 pub const SIZE: [f32; 2] = [
@@ -537,16 +539,20 @@ fn room(site: &mut Site) {
     let [[x0, y0], [x1, y1]] = ROOM;
     let middle = LONG[0] / 2;
     let top = ROOF + plane(x0);
-    // A tall course at the foot. One joint is level with the beams.
-    let stand = FLOOR + 900;
+    // Slabs stand upright at the foot. One joint is level with the beams.
+    let stand = FLOOR + 1040;
     let even = |from: i16, to: i16, n: i16| {
         (0..n)
             .map(move |i| [i, i + 1].map(|i| from + (to - from) / n * i + (to - from) % n * i / n))
     };
     let courses = [[FLOOR, stand]]
         .into_iter()
-        .chain(even(stand, BEAM, 8))
+        .chain(even(stand, BEAM, 7))
         .chain(even(BEAM, top, 4));
+    // The courses over the door, over the porch and below the roof.
+    const LINTEL: usize = 5;
+    const PORCH: usize = 8;
+    const LAST: usize = 11;
     let gate = [middle - GATE / 2, middle + GATE / 2];
     // Two beams lie across the walls: one above the porch, and one that bears
     // the ridge. Two more go on from the walls to the gables.
@@ -554,18 +560,19 @@ fn room(site: &mut Site) {
     let porch = [y0, y0 + WALL];
     let sides = [x0, x1 - WALL];
     for (i, rows) in courses.enumerate() {
-        let shift = if i % 2 == 0 { 0 } else { STEP / 2 };
+        // No joint of the course on the lintel is near an end of it.
+        let shift = if i % 2 == 0 { ASHLAR / 2 } else { 0 };
         let gaps = match i {
-            9 => vec![porch],
-            12 => vec![porch, [tie - 125, tie + 125], [y1 - WALL, y1]],
+            PORCH => vec![porch],
+            LAST => vec![porch, [tie - 125, tie + 125], [y1 - WALL, y1]],
             _ => vec![],
         };
         let ends = gaps.iter().flatten().copied();
         let ends: Vec<_> = [y0].into_iter().chain(ends).chain([y1]).collect();
         for part in ends.as_chunks::<2>().0.iter().filter(|p| p[0] < p[1]) {
-            for [a, b] in cuts(*part, shift, STEP) {
+            for [a, b] in cuts(*part, shift, ASHLAR) {
                 for x in sides {
-                    if i == 12 {
+                    if i == LAST {
                         site.under([[x, x + WALL], [a, b]], rows[0], FOOT - 40, Marble);
                     } else {
                         site.block([[x, a, rows[0]], [x + WALL, b, rows[1]]], Marble);
@@ -574,46 +581,46 @@ fn room(site: &mut Site) {
             }
         }
         let inner = [x0 + WALL, x1 - WALL];
-        for [a, b] in cuts(inner, middle + shift, STEP) {
+        for [a, b] in cuts(inner, middle + shift, ASHLAR) {
             site.block([[a, y1 - WALL, rows[0]], [b, y1, rows[1]]], Marble);
         }
         // One long stone lies over the door.
         let over = [gate[0] - STEP / 2, gate[1] + STEP / 2];
         let parts = match i {
-            0..6 => vec![[inner[0], gate[0]], [gate[1], inner[1]]],
-            6 => vec![[inner[0], over[0]], [over[1], inner[1]]],
+            0..LINTEL => vec![[inner[0], gate[0]], [gate[1], inner[1]]],
+            LINTEL => vec![[inner[0], over[0]], [over[1], inner[1]]],
             _ => vec![inner],
         };
         let y = DOOR - WALL / 2;
         for [a, b] in parts
             .into_iter()
-            .flat_map(|p| cuts(p, middle + shift, STEP))
+            .flat_map(|p| cuts(p, middle + shift, ASHLAR))
         {
             site.block([[a, y, rows[0]], [b, y + WALL, rows[1]]], Marble);
         }
         // A frame around the door, cut like the wall, with a small cornice.
         let [out, face] = [y - 50, y];
-        if i < 6 {
+        if i < LINTEL {
             for x in [gate[0] - 200, gate[1]] {
                 site.block([[x, out, rows[0]], [x + 200, face, rows[1]]], Marble);
             }
-        } else if i == 6 {
+        } else if i == LINTEL {
             let [a, b] = [gate[0] - 200, gate[1] + 200];
             let top = rows[0] + 200;
             site.block([[a, out, rows[0]], [b, face, top]], Marble);
             site.block([[a - 70, out - 90, top], [b + 70, face, top + 80]], Marble);
         }
         match i {
-            6 => site.block(
+            LINTEL => site.block(
                 [[over[0], y, rows[0]], [over[1], y + WALL, rows[1]]],
                 Marble,
             ),
-            9 => {
+            PORCH => {
                 for [a, b] in cuts([x0, x1], along(0), 2 * STEP) {
                     site.block([[a, porch[0], rows[0]], [b, porch[1], rows[1]]], Marble);
                 }
             }
-            12 => {
+            LAST => {
                 site.block([[x0, tie - 125, rows[0]], [x1, tie + 125, rows[1]]], Oak);
             }
             _ => {}
@@ -765,15 +772,15 @@ fn fallen(site: &mut Site) {
         }
     }
     let ground = f32::from(PAVING);
-    let mut at = [f32::from(edge) + 700., f32::from(LOST) + 260.];
-    let mut turn = -0.2;
+    let mut at = [f32::from(edge) + 640., f32::from(LOST) + 260.];
+    let mut turn = -0.14;
     let (drums, top): (Vec<_>, Vec<_>) = column().skip(1).partition(|(_, at)| {
         // The capital is above the shaft.
         at[2] < HIGH - PILLOW - PLATE
     });
     for (i, (seat, _)) in drums.into_iter().enumerate() {
         let [wide, _, high] = seat.size.map(f32::from);
-        turn = f32::clamp(turn + 0.16 * (site.roll(31) - 0.35), -0.2, 0.1);
+        turn = f32::clamp(turn + 0.16 * (site.roll(31) - 0.35), -0.14, 0.1);
         // It lies on its side, which is thinner at the far end.
         let lean = 0.5 * wide * (1. - thin(i + 2) / thin(i + 1)) / high;
         let half = seat.size[0] / 2;
@@ -792,7 +799,9 @@ fn fallen(site: &mut Site) {
     // The capital came down on its head.
     let high = f32::from(PILLOW + PLATE);
     let (sin, cos) = turn.sin_cos();
-    let on = [at[0] - 560. * sin, at[1] + 560. * cos, ground + high];
+    // Neither on the steps nor beside the pavement.
+    let x = (at[0] - 560. * sin).clamp(f32::from(edge) + 640., f32::from(edge + PAVED) - 640.);
+    let on = [x, at[1] + 560. * cos, ground + high];
     for (seat, [x, y, z]) in top {
         let up = z - (HIGH - PILLOW - PLATE);
         let seat = Seat {

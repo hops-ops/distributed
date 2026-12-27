@@ -33,6 +33,8 @@ struct Run {
     /// parts of the radius of something round, in metres of a block.
     deep: [f32; 2],
     sag: f32,
+    /// How far along the side it is moved at both ends (m).
+    aside: [f32; 2],
     /// Flat strips that stand for its curve.
     strips: u8,
 }
@@ -43,6 +45,7 @@ impl Run {
         ends: [0., 1.],
         deep: [0.; 2],
         sag: 0.,
+        aside: [0.; 2],
         strips: 1,
     };
 
@@ -72,9 +75,9 @@ impl Run {
                 [0, 1].map(|_| {
                     let run = |i| Self {
                         ends: [part(i), part(i + 1)],
-                        deep: [0.; 2],
                         sag,
                         strips,
+                        ..Self::PLAIN
                     };
                     (0..n).map(run).collect()
                 })
@@ -82,26 +85,33 @@ impl Run {
             Form::Bars(n) => {
                 let size = [1, 0].map(|k| 1e-3 * f32::from(seat.size[k]));
                 // A bar is as wide as a groove, and half of one is at each end.
-                // There two sides meet, so it is as deep on both.
+                // There two sides meet: at a corner that lies as far in from
+                // both.
                 let step = size.map(|v| 0.25 * v / f32::from(n));
                 let end = 0.5 * step[0].min(step[1]);
+                // Two grooves at the back of each other leave some between them.
+                let deep = [0, 1].map(|k| step[k].min(0.4 * size[1 - k]));
                 [0, 1].map(|k| {
-                    let mut line = vec![(end, end), (step[k], 0.)];
+                    let mut line = vec![(0., end), (step[k], 0.)];
                     for i in 0..n {
                         let from = step[k] * f32::from(4 * i + 1);
                         line.push((from + 2. * step[k], 0.));
-                        line.push((from + 3. * step[k], step[k]));
+                        line.push((from + 3. * step[k], deep[k]));
                         line.push((from + 4. * step[k], 0.));
                     }
                     // The last groove is the half one.
                     line.truncate(line.len() - 2);
-                    line.push((size[k] - end, end));
+                    line.push((size[k], end));
                     let run = |w: &[(f32, f32)]| Self {
                         ends: [w[0].0 / size[k], w[1].0 / size[k]],
                         deep: [w[0].1, w[1].1],
                         ..Self::PLAIN
                     };
-                    line.windows(2).map(run).collect()
+                    let mut runs: Vec<_> = line.windows(2).map(run).collect();
+                    let last = runs.len() - 1;
+                    runs[0].aside[0] = end;
+                    runs[last].aside[1] = -end;
+                    runs
                 })
             }
             // Its beds are bent, and what is between them is not.
@@ -244,6 +254,7 @@ impl<'a> Dress<'a> {
             }
         } else {
             p[axis] += deep * (1. - 2. * f32::from(side));
+            p[1 - axis] += Run::lerp(run.aside, t);
         }
         p
     }

@@ -740,6 +740,7 @@ mod tests {
     fn real_room_parcels_preserve_terrain_routes_sites_and_seasonal_budget() {
         for (x, y, id) in [
             (3, 4, "rootBed"),
+            (-3, 2, "medieval"),
             (-12, 18, "vegetables"),
             (0, 2, "medieval"),
             (-1, -2, "saxonGarden"),
@@ -781,6 +782,7 @@ mod tests {
                     assert!(!reserved(&layout, px, pz));
                     assert!(!roads.covers([px, pz]));
                     assert!(sites.garden.is_none_or(|g| !garden_reserved(g, px, pz)));
+                    assert!(sites.ruin.is_none_or(|r| r.clear([px, pz], 0.)));
                     assert!(sites
                         .cylinders()
                         .chain(sites.ledge())

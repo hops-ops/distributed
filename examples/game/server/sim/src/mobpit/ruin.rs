@@ -917,4 +917,27 @@ mod tests {
         let out = stroll(&room, &on, [2., 2.4, 0.5], [2., 6.4]);
         assert!(out[1] > 5.4, "{out:?}");
     }
+
+    #[test]
+    fn a_temple_is_entered_up_its_steps() {
+        let (_, room) = rooms()
+            .find(|(_, r)| is(r, Building::Temple))
+            .expect("a temple");
+        let on = room.ruin().unwrap().frames[0];
+        // From the front between two columns and through the door, then onto the
+        // floor from a side and from the back. A frame ends anywhere before a
+        // step.
+        for off in [0., 0.03, 0.06, 0.09, 0.12, 0.15] {
+            for (from, to) in [
+                ([4.836, -2. - off], [4.836, 6.4]),
+                ([-2. - off, 4.836], [1.3, 4.836]),
+                ([4.836, 13.5 + off], [4.836, 10.4]),
+            ] {
+                let at = stroll(&room, &on, [from[0], from[1], 0.5], to);
+                let far = (at[0] - to[0]).hypot(at[1] - to[1]);
+                assert!(far < 0.3, "{from:?} {to:?} {at:?}");
+                assert!((at[2] - 1.24).abs() < 0.02, "{at:?}");
+            }
+        }
+    }
 }
