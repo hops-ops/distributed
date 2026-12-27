@@ -52,8 +52,44 @@ fn sunward(ray:vec3<f32>)->vec3<f32> {
     return climate.glow.rgb*(k*k*k-.3);
 }
 fn hazy(ray:vec3<f32>)->vec3<f32> {return climate.haze.rgb+sunward(ray);}
-// What the ground fades into, which is as far as rooms are built.
-fn far_land(ray:vec3<f32>)->vec3<f32> {return climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);}
+// How much the weather adds to the clear air, for each kilometre.
+fn murk()->f32 {return climate.air.y*climate.air.y*4.+climate.field.z*.5+climate.heat.x*.8+climate.air.z*.2;}
+fn sky_rand(p:vec2<f32>)->f32 {
+    var a=fract(p.xyx*vec3(.1031,.1030,.0973));
+    a+=dot(a,a.yzx+33.33);
+    return fract((a.x+a.y)*a.z);
+}
+fn sky_noise(p:vec2<f32>)->f32 {
+    let i=floor(p); let f=fract(p); let h=f*f*(3.-2.*f);
+    return mix(mix(sky_rand(i),sky_rand(i+vec2(1.,0.)),h.x),
+               mix(sky_rand(i+vec2(0.,1.)),sky_rand(i+vec2(1.)),h.x),h.y);
+}
+// What the ground fades into, and the plain from there to the mountains: paler
+// and darker meadows, and rows of trees, each twice as near as the last one.
+fn far_land(ray:vec3<f32>)->vec3<f32> {
+    let plain=climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);
+    let r=normalize(ray);
+    if r.y>=0. || r.y<-.10 {return plain;}
+    let away=r.xz/max(-r.y,.003);
+    let size=vec3(.03,.1,.3);
+    let fields=vec3(sky_noise(away*size.x+7.),sky_noise(away*size.y),sky_noise(away*size.z))-.5;
+    // Toward the horizon first the small ones get too thin for the screen.
+    let wide=smoothstep(vec3(0.),size*.006,vec3(r.y*r.y));
+    let seen=exp(-2.*murk());
+    var shade=vec3(1.+.7*seen*dot(fields*wide,vec3(.5,.3,.2))*smoothstep(-.10,-.07,r.y));
+    let to=normalize(r.xz);
+    for(var k=0u;k<5u;k++) {
+        let near=f32(1u<<k);
+        let place=to+19.*near;
+        let foot=-.0040*near*(.75+.5*sky_noise(place*4.));
+        let grove=smoothstep(.42,.62,sky_noise(place*7.+5.));
+        let crown=.55*sky_noise(place*min(400.,1200./near))+.45*sky_noise(place*min(700.,3000./near));
+        let top=foot+.0028*pow(near,.75)*grove*(.35+crown);
+        let trees=grove*smoothstep(foot-.0010,foot,r.y)*(1.-smoothstep(top-.0008,top+.0008,r.y));
+        shade*=mix(vec3(1.),vec3(.55,.63,.61),trees*(.45+.1*f32(k))*seen);
+    }
+    return plain*shade;
+}
 
 // Broad occlusion underneath the ribcage and closer, darker contacts
 // underneath each pad. The pads are in the animal's animated local frame.

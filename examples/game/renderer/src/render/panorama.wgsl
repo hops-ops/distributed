@@ -24,8 +24,6 @@ fn daylight(ray:vec3<f32>)->vec3<f32> {
 }
 // What the haze looks like in a direction, just over the horizon.
 fn horizon(ray:vec3<f32>)->vec3<f32> {return linear(hazy(ray));}
-// How much the weather adds to the clear air, for each kilometre.
-fn murk()->f32 {return climate.air.y*climate.air.y*4.+climate.field.z*.5+climate.heat.x*.8+climate.air.z*.2;}
 // What the ozone leaves of the light after sunset, too faint for the table.
 fn blue_hour(sun:f32)->vec3<f32> {
     return vec3(.011,.030,.085)*smoothstep(-.30,-.10,sun)*(1.-smoothstep(-.07,.06,sun));
