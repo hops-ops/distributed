@@ -2310,7 +2310,9 @@ impl Inner {
     fn sync(&mut self, json: &str, elapsed_ms: f64) -> Result<(), String> {
         let mut drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
         if let Some(field) = &mut self.airfield {
-            field.sync(&mut drawn, elapsed_ms);
+            if let Some(yaw) = field.sync(&mut drawn, elapsed_ms) {
+                self.face_pilot_door(yaw);
+            }
         }
         self.vessels.clear();
         if let Some(env) = &mut self.environment {

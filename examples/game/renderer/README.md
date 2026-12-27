@@ -193,10 +193,15 @@ also select either pad. The display only gives guidance. You fly the route.
 straight on runway 09. Rotate at 34 kt, climb to about 65 m above the
 field and release the elevator to trim out. Throttle holds its last
 setting. East Channel lies straight ahead on a plateau 24 m above the
-starting runway. Use the distance and alignment cues to reduce power,
-then descend with power down and down elevator. The low-speed flare
-assist eases the nose up close to the deck. Hold the brake through
-rollout, wait for a full stop and hold the door button to shut down.
+starting runway. Use the distance and alignment cues to reduce power
+and ease the nose down. Look for a green threshold and four approach
+lights on the left. Two red and two white mark the descent path for
+these short strips. More red means low, more white means high. The
+lights change with your viewing angle, so check them from the seat.
+
+The low-speed flare assist eases the nose up close to the deck. Hold
+the brake through rollout, wait for a full stop and hold the door
+button to shut down.
 The aircraft remains where you left it, available to another pilot.
 The shorter North Strip runs north–south. A stall costs height and
 a steep or fast impact returns the pilot to the apron on foot.
@@ -220,10 +225,12 @@ a steep or fast impact returns the pilot to the apron on foot.
   the same hinges and pivots. There are no imported aircraft or scenery assets.
 - [WebGPU](src/render/flight.rs) handles the cockpit gauges and moving map,
   livery, runway markings, atmosphere, ground materials, forest instances,
-  canopy shadows, rotor exposure, downwash and FFT sea. A compact uniform
-  block supplies the moving aircraft transforms and instruments. Flight
-  audio uses the [Wasm worklet](audio/src/flight.rs) to synthesize the
-  mechanical and airflow sounds from those same aircraft.
+  canopy shadows, approach lighting, rotor exposure, downwash and FFT sea.
+  A [compute pass](src/render/flight/horizon.wgsl) traces the sun and sky
+  visibility at each terrain sample once per field. Ground, grass, trees
+  and aircraft share that shading. A compact uniform block supplies the
+  moving aircraft transforms and instruments. The [Wasm worklet](audio/src/flight.rs)
+  synthesizes engine, airflow and mechanical sounds from those same aircraft.
 - The [browser scenario](../client/tests/mobpit-flight-browser.mjs) drives
   a keyboard and an emulated standard controller through real room inputs.
   Run `node --test tests/mobpit-flight-browser.mjs` from the client

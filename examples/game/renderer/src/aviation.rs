@@ -13,6 +13,7 @@ pub mod boarding;
 mod cabin;
 mod fuselage;
 mod helicopter;
+mod lights;
 pub mod mesh;
 mod plane;
 pub mod scenery;
@@ -275,7 +276,11 @@ mod tests {
         assert_eq!(coast.coords.len(), scenery::CHART_SAMPLES * 2);
         validate(&scenery::water());
         validate(&scenery::tuft());
-        validate(&scenery::airport());
+        let (airport, approach) = scenery::airport();
+        validate(&airport);
+        validate(&approach);
+        // Four slope lights and nine inset threshold lights on each end.
+        assert_eq!(approach.indices.len(), 6 * (4 + 9) * 6);
         validate(&scenery::fir());
         assert!(scenery::trees(DEFAULT_SEED).len() > 1200);
         assert!(coast.indices.len() < 2_000_000);

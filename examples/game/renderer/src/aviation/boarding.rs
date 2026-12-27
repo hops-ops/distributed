@@ -178,6 +178,37 @@ impl Climb {
 mod tests {
     use super::*;
     #[test]
+    fn the_pilot_turns_into_the_seat_after_reaching_around_the_door() {
+        for (kind, rear) in [(Kind::Helicopter, -0.10), (Kind::Plane, -0.50)] {
+            let mut path = Climb {
+                kind,
+                t: 0.,
+                from: V::ZERO,
+            };
+            let pin = hinge(kind);
+            let controls = seat(kind) + v(0.36, 0.2, 0.);
+            assert!(path.yaw() > 1.49);
+            let mut previous = path.hand(-1., controls);
+            for i in 1..=100 {
+                path.t = i as f64 / 100.;
+                let hand = path.hand(-1., controls);
+                assert!(hand.distance(previous) < 0.16);
+                if (25..=29).contains(&i) {
+                    // Undo the door swing. The knuckles clear the rear seal.
+                    let (s, c) = (1.22 * path.door()).sin_cos();
+                    let delta = hand - pin;
+                    assert!(pin.x + c * delta.x - s * delta.z < rear - 0.05);
+                }
+                previous = hand;
+            }
+            assert!(path.yaw().abs() < 1e-5);
+            for side in [-1., 1.] {
+                assert!(path.hand(side, controls).distance(controls) < 1e-5);
+            }
+        }
+    }
+
+    #[test]
     fn both_steps_support_the_pilot_while_the_door_is_open() {
         for kind in [Kind::Helicopter, Kind::Plane] {
             let [f, r] = kind.door();

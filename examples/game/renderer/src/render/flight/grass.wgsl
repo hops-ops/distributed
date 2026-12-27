@@ -59,8 +59,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let t=clamp(.81*value2(p.xz*.059)+s.color.r*.17+s.color.g*.09,0.,1.);
     let wet=mix(vec3(.055,.173,.088),vec3(.591,.532,.239),t);
     let leaf=wet*(.498+h*.57+close*.095)+vec3(.086,.122,.037)*h;
-    let light=sunlit(p,vec3(0.,1.,0.))*cloudShadow(p);
+    let sky=ridgeLight(p);
+    let light=sunlit(p,vec3(0.,1.,0.))*cloudShadow(p)*sky.x;
     let transmission=pow(clamp(dot(normalize(p-u.camera.xyz),SUN),0.,1.),5.);
     let rim=vec3(.416,.313,.071)*h*h*transmission*light;
-    return vec4(veil(leaf*(vec3(.41,.483,.626)+light*vec3(.667,.552,.327))+rim,p),1.);
+    return vec4(veil(leaf*(vec3(.41,.483,.626)*sky.y+light*vec3(.667,.552,.327))+rim,p),1.);
 }

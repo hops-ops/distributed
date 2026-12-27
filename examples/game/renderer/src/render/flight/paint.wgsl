@@ -100,7 +100,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let view=normalize(u.camera.xyz-p);
     let n=flightNormal(s);
     let aa=clamp(.48*length(fwidth(local)),.00023,.23);
-    let shadow=sunlit(p,n)*cloudShadow(p);
+    let shadow=sunlit(p,n)*cloudShadow(p)*ridgeLight(p).x;
     let cosine=clamp(dot(n,view),0.,1.);
     let incident=reflect(-view,n);
     let reflection=reflectSky(incident);

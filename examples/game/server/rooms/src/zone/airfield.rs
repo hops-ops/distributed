@@ -52,7 +52,12 @@ impl Fleet {
         // The input queue is consumed in player id order. Committing each
         // claim here makes it visible to every later input in this tick.
         match sim::step(seed, &self.0, s, p, input) {
-            Some(Change::Park(v)) => self.0[usize::from(v.slot - 1)] = v,
+            Some(Change::Park(v)) => {
+                self.0[usize::from(v.slot - 1)] = v;
+                // The last climbing pose is looking back at the door.
+                let (sin, cos) = sim::direction(v.heading);
+                player.face = cos.atan2(-sin);
+            }
             Some(Change::Recover(slot)) => self.recover(slot),
             Some(Change::Claim(_)) | None => {}
         }
@@ -289,6 +294,9 @@ mod tests {
         let parked = host.zone().fleet.as_ref().unwrap().0[1];
         assert!(!parked.occupied);
         assert_eq!(parked.x, stop.x);
+        let exiting = &host.zone().players[&ids[0]];
+        let (sin, cos) = sim::direction(exiting.face);
+        assert!((parked.x - exiting.state.x) * cos + (parked.y - exiting.state.y) * sin > 1.);
         let bytes = host.hibernate_state().unwrap();
         let mut restored = field(&clock);
         restored.restore(&bytes, "");

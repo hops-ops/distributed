@@ -117,19 +117,24 @@ impl Rig {
                 V::ZERO
             };
             self.acceleration = self.acceleration.lerp(acceleration, 1. - (-dt * 4.5).exp());
-            let board_at = craft.at + ride.rotation * V::new(0.18, 1.21, 0.79);
+            let board_at = craft.at + ride.rotation * V::new(0.18, 1.146, 0.79);
             // Stay aft of the helicopter door, and ahead of the plane's
             // starboard wing strut so the step, rail and pilot stay in view.
             let offset = if rotor { -2.55 } else { 0.41 };
-            let board_eye = craft.at + ride.rotation * V::new(offset, 1.92, 4.35);
+            let board_eye = craft.at + ride.rotation * V::new(offset, 1.92, 4.48);
             let board_pitch = if rotor { 0.17 } else { 0.105 };
             if v.first && t >= 0.978 {
                 cockpit = true;
-                fov = 83.;
+                fov = if rotor { 83. } else { 85. };
                 let look = v.look - base.look;
-                let pitch = v.tilt - base.tilt - 0.203;
+                // Lift and lean forward a little over the glare shield
+                // when lining up the runway. Keep the pedals and map in
+                // reach of look-down without cropping the sky at cruise.
+                let scan = if rotor { 0. } else { ramp(9., 25., speed) };
+                let pitch = v.tilt - base.tilt - 0.203 - 0.017 * scan;
                 let inertia = self.acceleration * (-0.046 / (17. + self.acceleration.length()));
-                let neck = Q::from_rotation_y(look) * V::X * 0.061 - V::X * 0.061;
+                let neck = Q::from_rotation_y(look) * V::X * 0.061 - V::X * 0.061
+                    + V::new(0.071, 0.062, 0.) * scan;
                 let eye = craft.at
                     + ride.rotation * (aviation::eye(ride.kind()) + neck + inertia + V::Y * sway);
                 let lean = if v.reduced {

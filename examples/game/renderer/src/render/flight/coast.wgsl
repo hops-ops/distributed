@@ -226,7 +226,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let normal=flightNormal(s);
     var n=select(-normal,normal,normal.y>=0.);
     let leaf=treeCover(s.position.xz);
-    let visible=sunlit(s.position,n)*(1.-.941*leaf);
+    let reliefLight=ridgeLight(s.position);
+    let visible=sunlit(s.position,n)*(1.-.941*leaf)*reliefLight.x;
     let area=rectangle(p-vec2(-9.,-3.),vec2(35.,19.))<0.;
     let east=rectangle(p-vec2(2340.,0.),vec2(270.,10.))<0.;
     let strip=rectangle(p-vec2(216.,0.),vec2(216.,8.))<0. || east;
@@ -258,20 +259,28 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let large=billow((p+bend)*.035);
         let crown=billow((p+bend)*.254);
         let moss=billow(p*.81+crown*3.);
-        let cut=p+vec2(.881,-1.531)*height+bend;
-        let stratum=vec2(dot(cut,vec2(.88,.48)),dot(cut,vec2(-.48,.88)));
-        let slab=billow(stratum*vec2(.093,.289)+vec2(.12,1.)*crown);
-        let cracks=abs(value2(stratum*.23+slab*.24)-.5);
-        let fissure=1.-smoothstep(.003,.048+min(.1,foot*.123),cracks);
-        let grainRock=abs(2.*slab-1.)+.23*(moss-.5);
-        let ridge=.192*grainRock-.17*fissure*(1.-smoothstep(.48,1.9,foot));
+        // Two oblique projections retain texture on sheer faces. Fold
+        // broad tilted strata, then fracture them on a smaller scale.
+        let ledge=p+bend+height*vec2(.437,-.812);
+        let stratum=vec2(dot(ledge,vec2(.88,.48)),dot(ledge,vec2(-.48,.88)));
+        let weather=billow((p.yx+height*vec2(.513,1.411))*.324+2.*crown);
+        let slab=billow(stratum*vec2(.136,.367)+vec2(.38,1.)*(crown*1.671+weather*.398));
+        let tooth=billow(stratum*vec2(.732,.462)+slab);
+        let mineral=abs(slab-.5)*1.42+.57*abs(tooth-.51);
+        let seam=(1.-smoothstep(.023,.136,min(abs(tooth-.38),abs(slab-.52))))*weather;
+        let sharp=1.-smoothstep(.16,1.74,foot);
+        let grainRock=mineral+.291*(moss-.5);
+        let ridge=.167*grainRock+sharp*(.214*(tooth-.47)+.22*(weather-.5)-.111*seam);
         let cliff=smoothstep(.051,.256,(1.-n.y)+.128*(crown-.5)+.133*(basin-.5));
         let alpine=smoothstep(127.,188.,height+68.*(basin-.53));
         let slope=max(cliff,alpine);
-        let meadow=mix(vec3(.122,.224,.127),vec3(.504,.483,.197),smoothstep(.213,.79,.55*basin+.45*large));
-        let fescue=meadow*(.68+.39*crown+.195*moss)+vec3(.042,.066,.026)*smoothstep(.56,.83,moss);
-        let rock=mix(vec3(.121,.148,.168),vec3(.498,.441,.366),smoothstep(.16,.76,large*.53+slab*.47));
-        let stone=max(vec3(.051),rock+ridge+vec3(.089,.064,.029)*(crown-.55));
+        let meadow=mix(vec3(.093,.212,.127),vec3(.482,.459,.213),smoothstep(.187,.814,.56*basin+.44*large));
+        let heather=smoothstep(.33,.72,weather*.54+tooth*.46);
+        let fescue=meadow*(.62+.38*crown+.181*moss+.152*heather)+vec3(.058,.089,.027)*smoothstep(.56,.83,moss);
+        let rock=mix(vec3(.148,.177,.198),vec3(.479,.442,.387),smoothstep(.22,.748,large*.54+slab*.46));
+        let lichen=vec3(.267,.291,.164)*(.57+.63*moss);
+        let stain=smoothstep(.55,.739,(weather+.223*basin+.368*moss)*.646);
+        let stone=max(vec3(.06),mix(rock,lichen,.74*stain)+ridge+vec3(.09,.06,.029)*(crown-.55));
         let salt=smoothstep(-3.9,-2.35,height+.49*slab);
         let beach=mix(vec3(.286,.261,.216),vec3(.641,.536,.397),salt)*(.78+.28*crown+.19*moss);
         let shingle=mix(beach,stone,smoothstep(.035,.244,(1.-n.y)+.151*(large-.46)));
@@ -281,12 +290,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let cap=snow*smoothstep(.649,.946,n.y+.167*(slab-.5));
         color=mix(color,vec3(.821,.871,.909),cap);
         color*=.987+.215*(grain-.5);
-        let facet=vec2(crown-.5,slab-.5)*(.174+slope*.55);
-        n=normalize(n+vec3(facet.x,0.,facet.y));
+        let facet=vec2(crown-.5,slab-.5)*(.212+slope*.79)+vec2(weather-.5,tooth-.5)*sharp*(.31+slope*.6);
+        n=normalize(n+vec3(facet.x,(crown-tooth)*slope*.39,facet.y));
     }
     let diffuse=max(0.,dot(n,SUN));
     let bank=cloudShadow(s.position);
-    let occlusion=(1.-smoothstep(.1,18.,s.uv1.y)*.32)*(1.-.217*leaf);
+    let occlusion=reliefLight.y*(1.-.216*leaf);
     let ambient=vec3(.446,.558,.677)*(.63+.37*n.y)*occlusion;
     let direct=vec3(1.16,.952,.696)*bank*visible*diffuse;
     let glint=pow(max(0.,dot(reflect(-viewDirection,n),SUN)),23.)*.091;
