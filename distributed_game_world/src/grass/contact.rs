@@ -129,7 +129,13 @@ impl Imprint {
             changed |= self.scroll(offset);
         }
 
-        for (row, &(lo, hi)) in self.cells.chunks_exact_mut(SIZE).zip(&self.spans) {
+        for (row, &(lo, hi)) in self
+            .cells
+            .as_chunks_mut::<SIZE>()
+            .0
+            .iter_mut()
+            .zip(&self.spans)
+        {
             if lo < hi {
                 for cell in &mut row[lo..hi] {
                     cell.recover(dt / RECOVERY_SECONDS);
