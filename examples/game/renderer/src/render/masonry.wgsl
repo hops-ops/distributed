@@ -252,7 +252,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     if (finish_code(s)&CITY)!=0 {
         if paved {
-            masonry=street(s.local_position.xz,apron,masonry);
+            let look=s.position-u.camera.xyz;
+            let slant=look.xz*vec2(1.,sign(u.model[2].z))/max(-look.y,.05*length(look.xz)+.01);
+            masonry=street(s.local_position.xz,apron,masonry,slant);
             if abs(s.position.y)<.18 {
                 road_light=street_contacts(s.position.xz);
                 if climate.contacts[0].z>.5 {

@@ -11,16 +11,25 @@ fn city_box(p:vec2<f32>,wh:vec2<f32>,aa:f32)->f32 {
     return 1.-smoothstep(-aa,aa,max(d.x,d.y));
 }
 
+// How far out in the road a place is, from the edge of its kerb.
+fn kerbside(p:vec2<f32>)->f32 {return length(max(vec2(4.06)-abs(p),vec2(0.)))-1.;}
+
 // A six-metre carriageway in the heritage quarter. The radius at each
 // corner matches street::KERB. Distance is measured in metres so markings,
 // aggregate and cast joints keep their scale even from a sixth-floor window.
-fn street(p:vec2<f32>,apron:vec2<f32>,c:vec3<f32>)->vec3<f32>{
+// The ground is flat, but one looks down on a road that lies lower than what people
+// walk on: `slant` is how far the eye's ray goes aside for each metre down.
+fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
     let aa=max(.001,.52*max(apron.x,apron.y));
+    const STEP=.065;
+    let out=kerbside(at);
+    let low=kerbside(at+slant*STEP);
+    let p=select(at,at+slant*STEP,out>0.);
     let q=select(p,p.yx,abs(p.x)>abs(p.y));
     let lane=abs(q.x);
     let along=abs(q.y);
-    let r=length(max(vec2(4.06)-abs(p),vec2(0.)))-1.;
-    let road=smoothstep(-aa,aa,r);
+    let r=select(out,max(low,0.),out>0.);
+    let road=smoothstep(-aa,aa,out);
     let grit=magma_hash(floor(p*114.));
     let fines=(grit.x-.5)*(1.-smoothstep(.002,.014,aa));
     let stone=(magma_noise(p*32.7)-.5)*(1.-smoothstep(.008,.058,aa));
@@ -45,9 +54,16 @@ fn street(p:vec2<f32>,apron:vec2<f32>,c:vec3<f32>)->vec3<f32>{
     cement*=1.-.51*joint-.065*groove+.074*lip-.38*chip-.28*smoothstep(.54,.87,dirt);
     // Faint dark fans under roof edges and a wider gutter at the lip.
     cement*=1.-.29*smoothstep(4.35,5.72,lane);
+    // Moss in the joints that nobody walks on, chewing gum, and what was spilt.
+    cement=mix(cement,vec3(.085,.105,.045),.75*joint*smoothstep(.42,.62,weather)*smoothstep(4.4,5.6,lane));
+    let spat=magma_hash(floor(p*3.1)+7.);
+    let gum=city_line(length(fract(p*3.1)-.2-.6*spat)/3.1,.007+.010*spat.y,aa)*step(.62,magma_hash(floor(p*3.1)+31.).x)*(1.-smoothstep(.004,.016,aa));
+    cement*=1.-.42*gum-.20*smoothstep(.60,.74,magma_noise(p*.93+19.))*smoothstep(.35,.6,porous);
     let kerb=city_line(r+.073,.106,aa);
     let saw=city_line(fract(along*1.25)-.5,.012,aa*1.25);
-    cement=mix(cement,vec3(.645,.609,.543)*(.91+.19*weather-.46*saw+.15*stone),kerb);
+    // Granite, rubbed dark by tyres along its edge.
+    let granite=vec3(.500,.485,.460)*(.80+.30*casting.y+.19*weather-.46*saw+.40*stone+.30*fines);
+    cement=mix(cement,granite*(1.-.30*exp(-abs(r)/.03)),kerb);
     // Rolled asphalt. The tar between the two tyre tracks retains its
     // colour. Polished wheel paths and old utility patches catch the rain.
     let tracks=city_line(abs(lane-1.49)-.766,.153,.18)*smoothstep(3.5,6.3,along);
@@ -83,7 +99,14 @@ fn street(p:vec2<f32>,apron:vec2<f32>,c:vec3<f32>)->vec3<f32>{
     let iron=city_box(vec2(grate_at,r-.154),vec2(.382,.148),aa);
     let grill=city_line(fract(grate_at*11.)-.5,.207,11.*aa)*city_line(r-.154,.106,aa);
     wearing*=1.-.19*gutter-.40*city_line(r,.028,aa)-.135*city_line(r-.282,.017,aa);
+    // Rain leaves its silt along the kerb, most in the corners.
+    let silt=exp(-r/(.07+.16*cloud))*smoothstep(.25,.65,.6*weather+.5*porous);
+    wearing=mix(wearing,vec3(.120,.098,.068)*(.75+.5*stone+.4*fines),.85*silt);
     wearing=mix(wearing,vec3(.153,.141,.127)*(1.-.88*grill),iron);
+    // The side of the kerb, darker toward the road.
+    let side=1.-smoothstep(-aa,aa,low);
+    let deep=clamp(out/max(out-low,.001),0.,1.);
+    wearing=mix(wearing,mix(granite*.62,vec3(.095,.080,.060),.25+.65*deep*deep),side);
     return mix(cement,wearing,road);
 }
 
