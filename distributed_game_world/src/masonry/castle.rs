@@ -69,6 +69,21 @@ pub fn castle(key: u32, on: Frame) -> Plan {
     works.plan
 }
 
+/// The ground that lies within its walls or below a tower (m). Grass grows up to
+/// them from outside.
+pub fn covers() -> Vec<[[f32; 2]; 2]> {
+    let square = |middle: [i16; 2], half: [i16; 2]| {
+        [-1, 1].map(|s| [0, 1].map(|k| 0.001 * f32::from(middle[k] + s * half[k])))
+    };
+    let wide = RADIUS + BATTER;
+    let ends = [LINE, LONG - LINE];
+    let towers = ends.map(|x| ends.map(|y| square([x, y], [wide; 2])));
+    let walls = square([LONG / 2; 2], [LONG / 2 - WALL[0] + BATTER; 2]);
+    let gate = [gate::BESIDE + gate::RADIUS, gate::RADIUS].map(|v| v + BATTER);
+    let gate = square([LONG / 2, LINE], gate);
+    towers.concat().into_iter().chain([walls, gate]).collect()
+}
+
 /// Heights of courses about so high: the largest stones at the foot, smaller
 /// ones higher up, and a thin course now and then.
 fn courses([from, to]: Span, about: i16) -> Vec<Span> {
