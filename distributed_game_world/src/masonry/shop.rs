@@ -13,7 +13,7 @@ mod roof;
 mod tests;
 mod works;
 use works::{Face, Space, Span, Works, TIES};
-use Material::{Brick, Concrete, Glass, Iron, Limestone, Oak, Pine, Plasterboard, Tile};
+use Material::{Brick, Concrete, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard, Tile};
 
 /// A quarter of the length of a brick, half of it, and its height (mm).
 const QUARTER: i16 = 62;
@@ -24,8 +24,10 @@ const THICK: i16 = 2 * HALF;
 
 const LONG: i16 = 88 * QUARTER;
 const DEEP: i16 = 80 * QUARTER;
-/// Length and depth (m).
-pub const SIZE: [f32; 2] = [LONG as f32 * 1e-3, DEEP as f32 * 1e-3];
+/// How far the pavement reaches out before the front.
+const PAVED: i16 = 900;
+/// Length and depth, with that (m).
+pub const SIZE: [f32; 2] = [LONG as f32 * 1e-3, (DEEP + PAVED) as f32 * 1e-3];
 pub const EAVES: f32 = 0.2;
 /// The ground lies a step below the walls.
 pub const DEPTH: f32 = (BASE - 80) as f32 * 1e-3;
@@ -111,19 +113,23 @@ const WHITE: u8 = 1;
 const RED: u8 = 2;
 const BLUE: u8 = 3;
 const OILED: u8 = 4;
+/// Colour of cloth.
+const LINEN: u8 = 2;
 
 pub fn shop(key: u32, on: Frame) -> Plan {
-    let mut works = Works::new(on);
+    // It begins at the corner of the walls, behind the pavement.
+    let walls = Frame::level([0., f32::from(PAVED) * 1e-3, 0.]);
+    let mut works = Works::new(walls.on(&on));
     works.front();
     // Openings in the front begin at a multiple of three quarters, and are one
     // more long. So a course ends there in a short side or in three quarters.
-    for at in [9, 36, 63] {
-        works.window(FRONT, at * QUARTER, true);
+    for (at, blind) in [(9, 400), (36, 0), (63, 640)] {
+        works.window(FRONT, at * QUARTER, true, blind);
     }
-    for at in [12, 60] {
-        works.window(BACK, at * QUARTER, false);
+    for (at, blind) in [(12, 0), (60, 500)] {
+        works.window(BACK, at * QUARTER, false, blind);
     }
-    works.window(RIGHT, 32 * QUARTER, false);
+    works.window(RIGHT, 32 * QUARTER, false, 0);
     works.back_door();
     works.frame();
     works.stairs();
@@ -132,6 +138,7 @@ pub fn shop(key: u32, on: Frame) -> Plan {
     works.plaster();
     works.masonry();
     works.floors(key);
+    works.pavement(key);
     works.roof();
     works.gutters();
     works.fittings();
@@ -326,7 +333,9 @@ impl Works {
     /// Stones in a row, each about as long as the last one.
     fn blocks(&mut self, on: Face, reach: Span, deep: Span, up: Span, step: Span, what: Material) {
         for ends in cuts(reach, step[0], step[1]).windows(2) {
-            self.put(on.space([ends[0], ends[1]], deep, up), what);
+            let seat = self.put(on.space([ends[0], ends[1]], deep, up), what);
+            // Not cast, but rubble and lime.
+            seat.paint = (what == Concrete).into();
         }
     }
 
@@ -377,7 +386,7 @@ impl Works {
                 self.blocks(on, [0, LONG], [-out, HALF], up, [THICK, HALF * i], Brick);
             }
         }
-        // The inner half of a wall hides behind plaster. Rough blocks do for it, between the
+        // The inner half of a wall hides behind plaster. Rubble in lime does for it, between the
         // courses of bricks that tie both halves together. They also end where
         // timbers and openings do.
         const ENDS: [i16; 6] = [BEAM, JOISTS, SILL, HEAD, HEAD + LINTEL, TOP];
@@ -392,7 +401,7 @@ impl Works {
                 if up[0] < up[1] {
                     for gap in self.gaps(on, [THICK, on.long - THICK], [HALF, THICK], up) {
                         let step = [2 * THICK, THICK * (from / TIES % 2)];
-                        self.blocks(on, gap, [HALF, THICK], up, step, Limestone);
+                        self.blocks(on, gap, [HALF, THICK], up, step, Concrete);
                     }
                 }
                 from = course + i16::from(ties);
@@ -436,8 +445,9 @@ impl Works {
             let mut row = |deep: Span, up: Span, long: i16, what: Material| {
                 let deep = deep.map(|v| THICK + v);
                 // Timbers in the wall stay bare.
-                for gap in self.gaps(on, reach, [THICK - 4, deep[1]], up) {
-                    for ends in cuts(gap, long, 0).windows(2) {
+                for [a, b] in self.gaps(on, reach, [THICK - 4, deep[1]], up) {
+                    // It touches none of them, and so it carries nothing.
+                    for ends in cuts([a + 2, b - 2], long, 0).windows(2) {
                         let space = on.space([ends[0], ends[1]], deep, up);
                         self.lay(space, what).paint = WHITE;
                     }
@@ -446,8 +456,8 @@ impl Works {
             for [from, to] in [
                 [FLOOR + 150, GIRDER],
                 [GIRDER, JOISTS],
-                [UPPER + 150, SILL],
-                [SILL, HEAD],
+                [UPPER + 150, SILL - 2],
+                [SILL - 2, HEAD],
                 [HEAD, HEAD + LINTEL],
                 [HEAD + LINTEL, TOP],
             ] {
@@ -457,6 +467,27 @@ impl Works {
             }
             for floor in [FLOOR, UPPER] {
                 row([0, PLASTER], [floor + 4, floor + 150], 1200, Pine);
+            }
+        }
+    }
+
+    /// Flagstones before the front, as deep as its foundations.
+    fn pavement(&mut self, key: u32) {
+        let mut rolls = 900;
+        for (deep, long) in [([-PAVED, -304], 760), ([-302, -OUT - 2], 520)] {
+            let mut x = 0;
+            while x < LONG {
+                rolls += 1;
+                let next = x + long + (super::roll(key, rolls) * 260.) as i16 - 130;
+                let next = if next > LONG - 300 { LONG } else { next };
+                for [a, b] in self.gaps(FRONT, [x, next], deep, [0, BASE - 60]) {
+                    let sunk = (super::roll(key, rolls + 50) * 8.) as i16;
+                    self.put(
+                        FRONT.space([a + 2, b - 2], deep, [0, BASE - 60 - sunk]),
+                        Limestone,
+                    );
+                }
+                x = next;
             }
         }
     }

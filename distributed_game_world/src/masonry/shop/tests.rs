@@ -2,8 +2,9 @@
 use super::*;
 use std::collections::BTreeSet;
 
+/// So that the walls begin at 0.
 const HERE: Frame = Frame {
-    at: [0.; 3],
+    at: [0., -1e-3 * PAVED as f32, 0.],
     turn: [0., 0., 0., 1.],
 };
 
@@ -43,7 +44,10 @@ fn one_walks_in_and_up_the_stairs() {
     let [wide, tall, step] = [0.34, 1.7, 0.36];
     let plan = shop(7, HERE);
     let pieces = plan.built().pieces;
-    let boxes: Vec<_> = pieces.iter().flat_map(|p| p.boxes(&plan, &HERE)).collect();
+    let boxes: Vec<_> = pieces
+        .iter()
+        .flat_map(|p| p.boxes(&plan, &Frame::level([0.; 3])))
+        .collect();
     let mut feet = f32::from(BASE) * 1e-3;
     // From the street through the door, up, around the well and to the front.
     let way = [
