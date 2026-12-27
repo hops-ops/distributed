@@ -2438,14 +2438,19 @@ impl MobPit {
             let m = &self.mobs[i];
             let eye = [m.x, m.y, m.support.z + mob_height(m.tier) * 0.8];
             let visible = |id: &PlayerId| {
-                let p = &self.players[id];
-                !self
-                    .ordnance
-                    .obscured(tick, eye, [p.state.x, p.state.y, p.state.z + EYE_HEIGHT])
+                self.players.get(id).is_some_and(|p| {
+                    !self.ordnance.obscured(
+                        tick,
+                        eye,
+                        [p.state.x, p.state.y, p.state.z + EYE_HEIGHT],
+                    )
+                })
             };
             let target_pos = |t: Option<PlayerId>| {
-                t.filter(visible)
-                    .and_then(|t| living.iter().find(|(id, _, _)| *id == t))
+                // A chase can outlive the target's handoff. Only test
+                // smoke against bodies still active in this room.
+                t.and_then(|t| living.iter().find(|(id, _, _)| *id == t))
+                    .filter(|(id, _, _)| visible(id))
                     .map(|(_, x, y)| (*x, *y))
             };
             let m = &mut self.mobs[i];
@@ -2918,6 +2923,7 @@ impl Zone for MobPit {
                     p.name = name;
                 }
                 p.swing_anim = 0;
+                p.hands.new_session();
                 self.greet(ctx, player);
             }
             _ => {

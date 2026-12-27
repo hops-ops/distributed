@@ -46,7 +46,11 @@ are local to the browser. Blocked storage falls back to the current session.
 - [Practice geometry](../src/training.rs) and the room use shared
   dimensions. The server tracks the moving targets, rewind, hit regions,
   player matches and score. The Warden runs locally, uses the yard's cover
-  and keeps a local scorecard. Training does not award exploration XP.
+  and keeps a local scorecard. The [harbour](../src/training/harbour.rs)
+  is part of the same mesh as the lane. The [steel plates](../src/render/training.wgsl)
+  reflect the sun, sky, ground and static obstacles using the collision
+  bounds. They never expose the position of another player behind cover.
+  Training does not award exploration XP.
   The presence cell remembers the last field room across practice visits.
 - [Particles](../src/render/particles.wgsl) use pooled scene meshes. The
   same smoke and impacts are visible through the scope. Smoke blocks
@@ -67,8 +71,7 @@ accepted kit so a last-second edit cannot give a player a different weapon
 from the one the room will fire.
 
 The room owns ammunition, draw and reload timing, cooldowns, heat,
-grenade fuses,
-damage and scoring. The client authors aim, including recoil and spread,
+grenade fuses, damage and scoring. The client authors aim, including recoil and spread,
 and the room generates the shotgun pattern. A confirmed hit drives the
 marker and feedback. Shot sounds play immediately for the shooter and
 on confirmation for other listeners.
@@ -78,6 +81,11 @@ funded movement inputs. It limits how quickly a player can change
 stance, checks slide entry speed and bounds the slide against the same
 curve the client uses. Both sides normalize movement before applying
 the stance penalty.
+
+The client wraps the shot number once, when encoding the 10-bit serial.
+A new ticket for the same body starts a fresh sequence. Token reconnects
+and doorway transfers keep the sequence. Neither path refills magazines
+or clears the room's cadence and heat checks.
 
 The room frame is metres east, north and up. Room origins are 40 m apart.
 [Room combat](../../server/rooms/src/zone/arms.rs) carries a round's
@@ -104,9 +112,12 @@ The engine crossfades these paths as the listener moves. Distant reports
 lose high frequencies, walls attenuate them and a suppressor shortens
 their reach. A plate's ring
 travels back from its position at 343 m/s. Listener cues stay clear as
-incoming rounds and low health muffle the world. An AudioWorklet runs the
-mix independently of frame rate. No recording, music or network sound
-service is required.
+incoming rounds and low health muffle the world. At the training grounds
+[wind and breaking water](../../client/src/mobpit/arms/harbour.ts) use the
+existing habitat soundscape. The shore holds its bearing as you turn. The
+workbench fades it out so you can audition the fittings. An AudioWorklet
+runs the mix independently of frame rate. No recording, music or network
+sound service is required.
 
 From `examples/game` after `./renderer/build.sh`, render a 21-second
 stereo audition through the actual guest. Use a new filename each time.

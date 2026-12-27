@@ -59,7 +59,17 @@ export const LANDING = { spread: 1 } as const;
  * `refill` seconds from empty, and until they are full the sway is worse than
  * at rest, by up to `winded` again when empty.
  */
-export const SWAY = { standing: 0.42, crouched: 0.24, prone: 0.1, moving: 1.2, breath: 0.15, hold: 4, refill: 5, winded: 0.9, settle: 6 } as const;
+export const SWAY = {
+	standing: 0.42,
+	crouched: 0.24,
+	prone: 0.1,
+	moving: 1.2,
+	breath: 0.15,
+	hold: 4,
+	refill: 5,
+	winded: 0.9,
+	settle: 6
+} as const;
 export type Breath = {
 	/** Seconds of held breath left. */
 	lungs: number;
@@ -90,8 +100,19 @@ export type Shot = {
 };
 
 export type Cue =
-	| 'dry' | 'equip' | 'reload' | 'magout' | 'magin' | 'shell' | 'rack' | 'loaded'
-	| 'vent' | 'cooled' | 'bash' | 'bashHit' | 'empty';
+	| 'dry'
+	| 'equip'
+	| 'reload'
+	| 'magout'
+	| 'magin'
+	| 'shell'
+	| 'rack'
+	| 'loaded'
+	| 'vent'
+	| 'cooled'
+	| 'bash'
+	| 'bashHit'
+	| 'empty';
 
 export type Reload = {
 	/** Seconds into the current stage and its length. */
@@ -121,7 +142,8 @@ export function scatter(seed: number) {
 export function pattern(seed: number, count: number, radius: number) {
 	const next = scatter(seed);
 	return Array.from({ length: count }, () => {
-		const r = radius * Math.sqrt(next()), a = 2 * Math.PI * next();
+		const r = radius * Math.sqrt(next()),
+			a = 2 * Math.PI * next();
 		return { x: r * Math.cos(a), y: r * Math.sin(a) };
 	});
 }
@@ -129,8 +151,11 @@ export function pattern(seed: number, count: number, radius: number) {
 export class Gunplay {
 	weapon: LoadoutId = 'fists';
 	readonly ammo: Record<GunId, { mag: number; reserve: number }> = {
-		pistol: { mag: 12, reserve: 48 }, rifle: { mag: 8, reserve: 32 }, assault: { mag: 30, reserve: 90 },
-		shotgun: { mag: 6, reserve: 24 }, laser: { mag: 0, reserve: 0 }
+		pistol: { mag: 12, reserve: 48 },
+		rifle: { mag: 8, reserve: 32 },
+		assault: { mag: 30, reserve: 90 },
+		shotgun: { mag: 6, reserve: 24 },
+		laser: { mag: 0, reserve: 0 }
 	};
 	time = 0;
 	/** 0 at the hip, 1 on the sights. */
@@ -280,12 +305,18 @@ export class Gunplay {
 	cone(intent: Pick<Intent, 'speed' | 'airborne' | 'low' | 'sliding'>) {
 		const g = this.gun;
 		if (!g) return 0;
-		const s = g.spread, aimed = this.ads * this.ads * (3 - 2 * this.ads);
+		const s = g.spread,
+			aimed = this.ads * this.ads * (3 - 2 * this.ads);
 		const base = s.hip + (s.ads - s.hip) * aimed;
 		const moving = s.move * clamp(intent.speed, 0, 1.6) * (1 - 0.72 * aimed);
 		// A landing costs accuracy for a quarter of a second: the air's spread, easing out. A slide is as wide as the air.
 		const landing = 1 - clamp((this.time - this.#landedAt) / MOVES.landing);
-		const air = intent.airborne || intent.sliding ? s.air * (1 - 0.45 * aimed) : landing > 0 ? s.air * LANDING.spread * landing * (1 - 0.45 * aimed) : 0;
+		const air =
+			intent.airborne || intent.sliding
+				? s.air * (1 - 0.45 * aimed)
+				: landing > 0
+					? s.air * LANDING.spread * landing * (1 - 0.45 * aimed)
+					: 0;
 		const stance = intent.low && !intent.airborne ? s.crouch : 1;
 		return Math.max(0, (base + moving + this.bloom * (1 - 0.78 * aimed)) * stance + air);
 	}
@@ -295,14 +326,16 @@ export class Gunplay {
 	viewKick(dt: number) {
 		const g = this.gun;
 		const k = 1 - Math.exp(-dt * 42);
-		let up = this.#pending.up * k, side = this.#pending.side * k;
+		let up = this.#pending.up * k,
+			side = this.#pending.side * k;
 		this.#pending.up -= up;
 		this.#pending.side -= side;
 		this.#climbed.up += up;
 		this.#climbed.side += side;
 		if (g && this.time - this.lastShot > Math.max(0.09, g.interval * 1.35)) {
 			const r = 1 - Math.exp(-dt * g.kick.recover);
-			const du = this.#climbed.up * r, ds = this.#climbed.side * r;
+			const du = this.#climbed.up * r,
+				ds = this.#climbed.side * r;
 			this.#climbed.up -= du;
 			this.#climbed.side -= ds;
 			up -= du;
@@ -327,7 +360,8 @@ export class Gunplay {
 
 	/** Breath and sway for this step. Only a scoped weapon on its sights sways or lets the breath be held. */
 	#breathe(dt: number, intent: Intent, g: Gun | undefined) {
-		const b = this.breath, scoped = !!g?.scope && this.ads > 0.5;
+		const b = this.breath,
+			scoped = !!g?.scope && this.ads > 0.5;
 		b.holding = !!intent.breath && scoped && !b.gasping && b.lungs > 0;
 		if (b.holding) {
 			b.lungs = Math.max(0, b.lungs - dt);
@@ -342,7 +376,12 @@ export class Gunplay {
 		const breath = b.holding ? SWAY.breath : 1 + SWAY.winded * (1 - b.lungs / SWAY.hold);
 		const aimed = g?.scope ? this.ads * this.ads * (3 - 2 * this.ads) : 0;
 		// Under fire a scope sways more: a factor on the sway, so at the hip and on an open sight, where there is none, it adds none.
-		const target = Gunplay.swayFor(intent) * breath * aimed * (1 + SUPPRESSION.sway * clamp(intent.suppressed ?? 0)) * (intent.mounted ? MOUNT.sway : 1);
+		const target =
+			Gunplay.swayFor(intent) *
+			breath *
+			aimed *
+			(1 + SUPPRESSION.sway * clamp(intent.suppressed ?? 0)) *
+			(intent.mounted ? MOUNT.sway : 1);
 		const a = (this.sway.amplitude += (target - this.sway.amplitude) * (1 - Math.exp(-dt * SWAY.settle)));
 		Object.assign(this.sway, swayAt(this.time, a));
 	}
@@ -361,7 +400,8 @@ export class Gunplay {
 	}
 
 	#advanceReload(dt: number, intent: Intent, cues: Cue[]) {
-		const r = this.reload, g = this.gun;
+		const r = this.reload,
+			g = this.gun;
 		if (!r || !g || !isGun(this.weapon)) return;
 		const a = this.ammo[this.weapon];
 		r.time += dt;
@@ -388,7 +428,8 @@ export class Gunplay {
 			return;
 		}
 		const s = g.singly!;
-		if (r.stage === 'start' && p >= 1) Object.assign(r, { stage: 'shell', time: 0, length: s.shell, marks: 0, loaded: false });
+		if (r.stage === 'start' && p >= 1)
+			Object.assign(r, { stage: 'shell', time: 0, length: s.shell, marks: 0, loaded: false });
 		else if (r.stage === 'shell') {
 			if (p >= g.loaded && !r.loaded) {
 				a.mag++;
@@ -399,9 +440,12 @@ export class Gunplay {
 			}
 			if (p >= 1) {
 				const more = a.mag < g.magazine && a.reserve > 0 && !intent.fire && this.time - this.#fireAt > BUFFER;
-				Object.assign(r, more
-					? { time: 0, length: s.shell, marks: 0, loaded: false }
-					: { stage: 'finish', time: 0, length: s.finish, marks: 0, loaded: true });
+				Object.assign(
+					r,
+					more
+						? { time: 0, length: s.shell, marks: 0, loaded: false }
+						: { stage: 'finish', time: 0, length: s.finish, marks: 0, loaded: true }
+				);
 			}
 		} else if (r.stage === 'finish') {
 			if (r.empty) mark(1, 0.3, 'rack');
@@ -410,7 +454,8 @@ export class Gunplay {
 	}
 
 	step(dt: number, intent: Intent) {
-		const shots: Shot[] = [], cues: Cue[] = [];
+		const shots: Shot[] = [],
+			cues: Cue[] = [];
 		const from = this.time;
 		this.time += dt;
 		if (intent.landed) this.#landedAt = this.time;
@@ -424,7 +469,11 @@ export class Gunplay {
 		if (intent.melee) this.#meleeAt = this.time;
 		this.raise = Math.min(1, this.raise + drawing / (g?.draw ?? 0.3));
 		// The trigger, the sights, a reload or a strike cut a flourish in the frame they come.
-		if (this.flourish && (intent.fire || intent.ads || intent.reload || intent.melee || intent.sprint || intent.blocked || !g)) this.flourish = undefined;
+		if (
+			this.flourish &&
+			(intent.fire || intent.ads || intent.reload || intent.melee || intent.sprint || intent.blocked || !g)
+		)
+			this.flourish = undefined;
 		if (!g || !isGun(this.weapon) || intent.blocked) {
 			this.ads = Math.max(0, this.ads - dt / 0.12);
 			this.bloom = 0;
@@ -445,7 +494,12 @@ export class Gunplay {
 				cues.push('bashHit');
 			}
 			if (this.bash.time >= this.bash.length) this.bash = undefined;
-		} else if (this.time - this.#meleeAt < BUFFER && this.raise >= 1 && !this.stow && !(this.reload && !this.reload.loaded && this.reload.stage === 'mag' && this.reload.time / this.reload.length > 0.25)) {
+		} else if (
+			this.time - this.#meleeAt < BUFFER &&
+			this.raise >= 1 &&
+			!this.stow &&
+			!(this.reload && !this.reload.loaded && this.reload.stage === 'mag' && this.reload.time / this.reload.length > 0.25)
+		) {
 			this.#meleeAt = -9;
 			this.reload = undefined;
 			this.bash = { time: 0, length: 0.52, landed: false };
@@ -464,14 +518,24 @@ export class Gunplay {
 		}
 
 		// Reload on request, or by itself shortly after the last round.
-		const wantsReload = this.time - this.#reloadAt < BUFFER || (a.mag === 0 && a.reserve > 0 && !g.heat &&
-			this.time - this.#emptyAt > 0.22 && (!intent.fire || this.time - this.lastShot > 0.4));
+		const wantsReload =
+			this.time - this.#reloadAt < BUFFER ||
+			(a.mag === 0 &&
+				a.reserve > 0 &&
+				!g.heat &&
+				this.time - this.#emptyAt > 0.22 &&
+				(!intent.fire || this.time - this.lastShot > 0.4));
 		if (wantsReload && !this.reload && !this.bash && this.raise >= 1 && this.startReload(cues)) this.#reloadAt = -9;
 		if (this.reload || this.bash) this.flourish = undefined;
 		// Once the rounds are in, the trigger cuts the rest of the motion.
 		const r = this.reload;
-		if (r && (pressed || (g.automatic && intent.fire)) && a.mag > 0 && (r.loaded || r.stage === 'start' || r.stage === 'shell') &&
-			(r.stage !== 'mag' || r.loaded)) {
+		if (
+			r &&
+			(pressed || (g.automatic && intent.fire)) &&
+			a.mag > 0 &&
+			(r.loaded || r.stage === 'start' || r.stage === 'shell') &&
+			(r.stage !== 'mag' || r.loaded)
+		) {
 			this.reload = undefined;
 			this.#next = Math.max(this.#next, this.time);
 		}
@@ -482,7 +546,8 @@ export class Gunplay {
 		this.#breathe(dt, intent, g);
 
 		if (this.time - this.lastShot > g.kick.reset) this.burst = 0;
-		if (this.time - this.lastShot > Math.max(0.1, g.interval * 1.2)) this.bloom = Math.max(0, this.bloom - g.spread.settle * dt);
+		if (this.time - this.lastShot > Math.max(0.1, g.interval * 1.2))
+			this.bloom = Math.max(0, this.bloom - g.spread.settle * dt);
 
 		// Inspect from a weapon at rest; readying when a match's first draw is up.
 		if (this.ready && !this.reload && !this.flourish && this.ads < 0.05 && !intent.fire && !intent.ads) {
@@ -508,7 +573,9 @@ export class Gunplay {
 				this.#next = this.time + 0.2;
 				break;
 			}
-			const id = (this.shotId = (this.shotId % 0xffff) + 1);
+			// Only the command encoder wraps IDs, on the wire's 1..1023
+			// interval. An earlier 16-bit wrap would repeat the last 63.
+			const id = ++this.shotId;
 			// A shotgun's pellets keep their spread: that is its pattern, not its kick.
 			const cone = intent.pattern && g.pellets === 1 ? 0 : this.cone(intent);
 			const pellets = pattern(id, g.pellets, cone);
@@ -535,7 +602,8 @@ export class Gunplay {
 				this.#emptyAt = this.time;
 				cues.push('empty');
 			}
-			const k = g.kick, n = k.pattern.length;
+			const k = g.kick,
+				n = k.pattern.length;
 			const step = k.pattern[this.burst < n ? this.burst : k.loop + ((this.burst - k.loop) % Math.max(1, n - k.loop))];
 			const scale = (1 + (g.kick.ads - 1) * this.ads) * (intent.low ? 0.86 : 1) * (intent.mounted ? MOUNT.kick : 1);
 			const jitter = intent.pattern ? 0 : k.jitter;
