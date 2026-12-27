@@ -493,7 +493,7 @@ fn tower(m: &mut Surface, base: V) {
         (10.76, 3.64, PAINT),
         (14., 4.19, INK),
         (14.31, 4.28, STRIPE),
-        (14.62, 3.14, DARK),
+        (14.62, 3140. / 1000., DARK),
     ] {
         m.cylinder(base + y * h, base + y * (h + 0.33), r, 12, paint);
     }

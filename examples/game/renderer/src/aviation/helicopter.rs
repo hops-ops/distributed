@@ -143,7 +143,7 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface) {
                 v(1.81, 0.061, z),
                 v(2.12, 0.103, z),
                 v(2.29, 0.20, z),
-                v(2.405, 0.318, z),
+                v(2.405, 318. / 1000., z),
             ],
             0.059,
             DARK,

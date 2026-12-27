@@ -505,7 +505,11 @@ impl World {
             self.own.map_or(0., |i| (i + 1) as f32),
             f32::from(cockpit),
         ]);
-        for (v, info) in self.fleet.iter_mut().zip(words[4..].chunks_exact_mut(16)) {
+        for (v, info) in self
+            .fleet
+            .iter_mut()
+            .zip(words[4..].as_chunks_mut::<16>().0)
+        {
             v.animate(gpu, eye, self.seed, dt, info)?;
         }
         let bytes = words.map(f32::to_le_bytes);

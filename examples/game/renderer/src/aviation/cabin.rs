@@ -104,7 +104,7 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
     }
     // Central moving map with a dark rubber glare hood and pushbuttons.
     let nav = dash + v(-0.037, 0.016, -0.135);
-    m.block(nav, v(0.077, 0.318, 0.421), SEAL);
+    m.block(nav, v(0.077, 318. / 1000., 0.421), SEAL);
     let p = nav - v(0.041, 0., 0.);
     let u = V::Z * 0.182;
     let a = V::Y * 0.126;
