@@ -80,7 +80,7 @@
   {#if webgpu}<a href="/pit?airfield=1" data-sveltekit-reload>Fly at Kestrel Sound</a>{/if}
  {/if}
  {#if webgpu && !atField}
-  <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. Hold Q to fly with Skyweave.</p>
+  <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. Press Z or click the left stick (L3) to blast the ground ahead or aim in first person with V. Hold Q to fly with Skyweave.</p>
  {/if}
  <MyStats />
  <Leaderboard me={data.principal} initial={data.board} />

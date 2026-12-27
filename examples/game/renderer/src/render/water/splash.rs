@@ -89,7 +89,7 @@ impl Spray {
             let Some((ground, _)) = room.terrain.surface(local[0], local[1]) else {
                 continue;
             };
-            let level = room.living.field.at(game_sim::mobpit::living::uv(local));
+            let level = room.stage(local);
             let ring = p.kind == SplashKind::Ring;
             // A droplet may arc onto the shore, but its reentry ring
             // appears only where it actually intersects the water.

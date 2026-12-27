@@ -6,7 +6,7 @@ use distributed_game_world::{
 use game_sim::{
     arena::HALF,
     grid,
-    mobpit::{drainage::BASIN, living, PitRoomContext, RoomTerrain, ROOM_SIZE},
+    mobpit::{drainage::BASIN, earth::DryCuts, living, PitRoomContext, RoomTerrain, ROOM_SIZE},
 };
 use std::f32::consts::TAU;
 
@@ -1073,6 +1073,7 @@ pub(super) fn ice_mesh_with_partition(
     ctx: &PitRoomContext,
     plates: &[FracturePlate],
     terrain: &RoomTerrain,
+    dry: &DryCuts,
     field: WaterField,
     state: &IceState,
     seconds: f64,
@@ -1081,8 +1082,11 @@ pub(super) fn ice_mesh_with_partition(
     if !state.occupied() || terrain.nx < 2 || terrain.ny < 2 {
         return mesh;
     }
+    // Clip both ice and water to the sealed bed. The collision floor
+    // itself can be below the river level in a completely dry crater.
+    let bed = dry.water_bed(terrain);
     let surface = IceSurface {
-        terrain,
+        terrain: &bed,
         field,
         state,
     };
@@ -1205,7 +1209,15 @@ fn ice_mesh(
     state: &IceState,
     seconds: f64,
 ) -> Geometry {
-    ice_mesh_with_partition(ctx, &fractures(ctx), terrain, field, state, seconds)
+    ice_mesh_with_partition(
+        ctx,
+        &fractures(ctx),
+        terrain,
+        &DryCuts::default(),
+        field,
+        state,
+        seconds,
+    )
 }
 
 #[cfg(test)]
@@ -1480,7 +1492,15 @@ mod tests {
         let count = plates.len();
         let placement_time = start.elapsed();
         let start = Instant::now();
-        let left = ice_mesh_with_partition(&ctx, plates, &terrain, field, &state, 12.);
+        let left = ice_mesh_with_partition(
+            &ctx,
+            plates,
+            &terrain,
+            &DryCuts::default(),
+            field,
+            &state,
+            12.,
+        );
         let mesh_time = start.elapsed();
         let pointer = plates.as_ptr();
         assert_eq!(survey.plates(&ctx).as_ptr(), pointer);
@@ -1595,6 +1615,39 @@ mod tests {
         warm.cover.fill(living::SOLID_COVER - 0.025);
         assert!(warm.phase_changed(&state));
         assert!(ice_mesh(&ctx, &bed, field, &warm, 22.).indices.is_empty());
+    }
+
+    #[test]
+    fn a_sealed_crater_beside_the_masons_wall_cannot_carry_floating_ice() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 3,
+            y: 9,
+        };
+        let mut room = game_sim::mobpit::RoomMovement::new(ctx);
+        assert!(room.excavate([6.44, 8.94, 0.076]));
+        let floor = room.terrain();
+        let dry = room.dry_cuts();
+        let state = IceState {
+            thickness: [0.044; 64],
+            broken: 0,
+            sides: [0; 4],
+            cover: vec![1.; COVER_RES * COVER_RES],
+        };
+        let field = WaterField([-0.4; 4]);
+        let over_cut = |mesh: &Geometry| {
+            mesh.positions
+                .chunks_exact(3)
+                .any(|p| dry.contains([p[0], p[2]]))
+        };
+        assert!(over_cut(&ice_mesh(&ctx, &floor, field, &state, 12.)));
+        let clipped =
+            ice_mesh_with_partition(&ctx, &fractures(&ctx), &floor, dry, field, &state, 12.);
+        assert!(!over_cut(&clipped));
+        assert!(
+            !clipped.indices.is_empty(),
+            "the adjacent stream still freezes"
+        );
     }
 
     #[test]

@@ -81,6 +81,7 @@ for (const { name, predict } of surfaces) {
 		let frames = 0;
 		for (const stream of trace.streams) {
 			if (stream.told) module.call('tell_pieces', fromHex(stream.told));
+			if (stream.earth) module.call('tell_earth', fromHex(stream.earth));
 			let state = fromHex(stream.start);
 			const context = fromHex(stream.context);
 			stream.inputs.forEach((input, i) => {

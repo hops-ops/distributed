@@ -37,6 +37,7 @@ import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { read, type Catalog } from './outfit.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
+import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
@@ -45,7 +46,7 @@ import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
 import { arrivalBearing, BIOME_LIGHT, roomSkyAt } from './presentation.ts';
-import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
+import { activeGamepad, cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import {
 	createMobPitClient,
 	DEFAULT_ZONE,
@@ -66,7 +67,7 @@ const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
-type PitView = HabitatRenderer & PiecesView & {
+type PitView = HabitatRenderer & PiecesView & EarthView & {
 	wardrobeCatalog(): string;
 	fittingRoom(canvas: HTMLCanvasElement, reduced: boolean): Promise<FittingRoom>;
 	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
@@ -520,7 +521,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host || airfield ? undefined : 'WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, B / LB to dodge, A to jump, R3 for first person and View for lag compensation.',
+		hint: host || airfield ? undefined : 'WASD move · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation.',
 		client,
 		...hudOptions
 	});
@@ -679,6 +680,20 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			if (v.hit !== undefined) trauma.add(0.3);
 		});
 	}
+	pit.on('blast', ({ x, y, z }, zone) => {
+		const room = parseRoom(zone);
+		if (!room || remounting || stopped) return;
+		if (habitats) view.blast(room[0], room[1], x, y, z);
+		else if (!reduceMotion.matches) effect([worldPoint(zone, [x, y, z])], 0xffad43, 1.1, 480, undefined, [0, 0, 1]);
+		const here = parseRoom(pit.room() ?? '');
+		if (!here) return;
+		const me = playerFields({ fields: client.predicted() ?? {} });
+		const dx = (room[0] - here[0]) * ROOM_SIZE + x - me.x;
+		const dy = (room[1] - here[1]) * ROOM_SIZE + y - me.y;
+		const distance = Math.hypot(dx, dy, z - me.z);
+		if (!reduceMotion.matches) trauma.add(0.56 * Math.max(0, 1 - distance / 17));
+		field?.blast(distance, (dx * view.forwardY() - dy * view.forwardX()) / Math.max(1, distance));
+	});
 	pit.on('beam', (b, zone) => {
 		const points = [[b.x, b.y, b.z] as Vec3, ...b.path.map((h): Vec3 => [h.x, h.y, h.z]), [b.endX, b.endY, b.endZ] as Vec3];
 		effect(
@@ -734,17 +749,25 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	const controls = airfield ? flightControls(signal, paused) : undefined;
 	const flight = airfield ? flightDisplay(canvas, signal, !!host) : undefined;
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
+	const ground = earthUpdates(report => pit.pures.loaded() && pit.pures.tellEarth(report));
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	const sampler = new InputSampler(window, () => paused() || !!living?.browsing(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
+	let chargeQueued = false;
+	let padChargeHeld = false;
 	let fireQueued = false;
 	let lastFireAt = 0;
 	window.addEventListener(
 		'keydown',
 		(event) => {
-			if (!paused() && event.code === 'KeyR' && !event.repeat) fireQueued = true;
+			if (paused() || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
+				event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
+				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
+			if (event.code === 'KeyR') fireQueued = true;
+			if (event.code === 'KeyZ' && !event.defaultPrevented && !(event.target instanceof HTMLSelectElement)
+				&& !living?.browsing() && !document.querySelector('.pit-rooms.chart-open')) chargeQueued = true;
 		},
 		{ signal }
 	);
@@ -796,6 +819,10 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		const sample = sampler.sample();
 		const travel = living?.sample();
 		if (sample.fire) fireQueued = true;
+		const pad = activeGamepad();
+		const down = pad?.mapping === 'standard' && pad.buttons[PAD.l3]?.pressed === true;
+		if (down && !padChargeHeld && document.hasFocus()) chargeQueued = true;
+		padChargeHeld = down;
 		const move = cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
 		let input: PitInput = {
@@ -809,7 +836,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		};
 		const now = performance.now();
 		if (character.open()) {
-			fireQueued = false;
+			chargeQueued = fireQueued = false;
 			clickFrom = undefined;
 			pit.noteArrivalInput(client.sendInput(character.take(now) ?? {
 				mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
@@ -817,12 +844,20 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			return;
 		}
 		if (controls) {
-			fireQueued = false;
+			chargeQueued = fireQueued = false;
 			pit.noteArrivalInput(client.sendInput(controls.command(sample, move, body.motor)));
 			return;
 		}
-		if (paused() || travel?.sowing || living?.browsing()) fireQueued = false;
-		if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
+		if (paused() || travel?.sowing || living?.browsing()) chargeQueued = fireQueued = false;
+		const ready = now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30;
+		if (chargeQueued && (travel?.interact || document.querySelector('.pit-rooms.chart-open'))) chargeQueued = false;
+		if (chargeQueued && ready) {
+			// Guard and dodge also set AIM, but only the first-person
+			// crosshair should override the five-metre orbit target.
+			input = { ...input, buttons: (input.buttons & ~(BUTTON.bedOne | BUTTON.aim)) |
+				BUTTON.bedTwo | BUTTON.fire | (view.view() === 'first' ? BUTTON.aim : 0) };
+			lastFireAt = now;
+		} else if (fireQueued && ready) {
 			// AIM also determines eye vs hip origin for simultaneous shots.
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);
 			if (shot !== undefined) {
@@ -831,7 +866,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				marker(shot.record);
 			}
 		}
-		fireQueued = false;
+		chargeQueued = fireQueued = false;
 		pit.noteArrivalInput(client.sendInput(input));
 	};
 
@@ -910,6 +945,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		view.setTint(pit.content().pack.tint);
 		const loopStart = performance.now();
 		const rendered = withoutHomeCopies(client.render());
+		ground(view, seed, here, rendered);
 		const authority = client.authority;
 		if (airfield) reports = stands(rendered, hello && `${here}:${hello.entity}`);
 		const drawn: Drawn[] = [];

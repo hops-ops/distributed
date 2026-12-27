@@ -340,6 +340,32 @@ and straight timbers, never as cubes, and walks against the same shapes as the
 authority. From more than 12 m away a whole piece is drawn as only its visible
 sides, which looks the same with about a sixth of the triangles.
 
+Try two **Z** shots from the [riverbank](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.5.4&toward=west&hour=10.5&weather=clear&season=summer&grass=lush).
+The first strips away paving and grass and exposes the soil. Cut through a
+bank or reach the water table at −2 m and the connected hollow floods.
+You can walk down into a dry cut and swim out of a deep one.
+
+[Loose earth](../server/sim/src/mobpit/earth.rs) has up to 32 layers of
+50 × 50 × 10 cm voxels. Unsupported soil settles after every impact, so
+the result is a single walkable surface without tunnels or overhangs.
+Bedrock, crags, caverns, temple floors, foundations and the two-metre
+overlap at each room edge stay solid. The room replicates runs of missing
+layers. The renderer rebuilds the bed, clips paving and vegetation, and
+surveys the new shoreline. Dust, clods and spray play only on live hits.
+Floating ice is clipped to the same shoreline. A charge can break the
+ice above it even at bedrock. In freezing weather the newly flooded
+part of a cut uses the same 44-second thaw as a broken ice plate.
+The plant shader checks a 2 KiB visibility mask for the room so each
+uprooted plant disappears as a whole. An intact room keeps the same
+placement and wind phase. The chart samples the edited triangles and
+marks sealed depressions as dry.
+
+With the demo built, run
+`cd client && node --test tests/mobpit-earth-browser.mjs` from the game
+directory to check two WebGPU players, a late join and a doorway round
+trip. The original cuts must return with the player and the neighbouring
+room must stay intact.
+
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.
 
@@ -355,11 +381,12 @@ their own, with one WGSL file for each and no game around them.
 | Space | Strike or hold to chain three punches or sword attacks |
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
+| Z or L3 (left stick click) | Fire an impact charge five metres ahead, or at the crosshair in first person |
 | V / H / O | First person or orbit, hide the interface, diagnostics |
 | I | Browse seeds, choose a variety or replant a harvested bed |
 | L | Point to the next landmark, including surveyed diving pools and nearby wildfires |
 | B / T / Y | World controls, cycle local weather, change solar hour |
-| M or minimap | Chart water, ice and wildfire. Zoom with + or −. Close with M or Escape. |
+| M or minimap | Chart terrain, water, ice and wildfire. Zoom with + or −. Close with M or Escape. |
 
 The **B** panel offers three tabs.
 
