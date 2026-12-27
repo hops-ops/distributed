@@ -15,6 +15,8 @@ use distributed_game_world::masonry::{
 /// How many loose stones are drawn as one.
 const BATCH: usize = 32;
 
+/// How far from the walls of a house plants begin (m).
+const YARD: f32 = 1.;
 /// From how far away nobody can tell the two shapes of a part apart (m), and
 /// how much closer one has to come for the finer one.
 const FAR: f64 = 12.;
@@ -274,8 +276,17 @@ impl Ruin {
         };
         let ground = standing.iter().filter(lowest);
         let ground = ground.flat_map(|p| p.boxes(&plan, &still));
+        // Nor does anything grow below a floor.
+        let halls = plan.halls.iter().map(|hall| {
+            let ends = [hall.from, hall.to].map(|p| p.map(|v| f32::from(v) * 1e-3));
+            let [p, q] = ends.map(|p| plan.frames[0].place(p));
+            [f32::min, f32::max].map(|end| std::array::from_fn(|k| end(p[k], q[k])))
+        });
         Self {
-            ground: ground.map(|b| b.map(|[x, y, _]| [x, y])).collect(),
+            ground: ground
+                .chain(halls)
+                .map(|b| b.map(|[x, y, _]: V3| [x, y]))
+                .collect(),
             parts: stones::parts(&plan).into_iter().map(part).collect(),
             standing,
             beside: plan.neighbours(),
@@ -386,6 +397,9 @@ impl Ruin {
 
     /// Whether something this wide would grow into the wall as it was built.
     pub fn covers(&self, at: [f32; 2], radius: f32) -> bool {
+        // Who lives in rooms keeps the way around them free.
+        let yard = if self.plan.halls.is_empty() { 0. } else { YARD };
+        let radius = radius + yard;
         let near = |[lo, hi]: &[[f32; 2]; 2]| {
             (0..2).all(|k| (lo[k] - radius..hi[k] + radius).contains(&at[k]))
         };

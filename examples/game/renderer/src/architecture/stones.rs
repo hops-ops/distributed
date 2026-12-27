@@ -729,9 +729,14 @@ mod tests {
     }
 
     /// The volume that a closed surface holds, which is negative if it is
-    /// inside out.
+    /// inside out. It is measured from one of its corners, as a thin bar far
+    /// from the origin would get lost in the rounding.
     fn volume(skin: &Skin) -> f32 {
         let p = skin.positions.as_chunks::<3>().0;
+        let p: Vec<V3> = p
+            .iter()
+            .map(|q| std::array::from_fn(|k| q[k] - p[0][k]))
+            .collect();
         let six: f32 = skin
             .indices
             .as_chunks::<3>()
