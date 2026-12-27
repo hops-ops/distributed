@@ -2053,9 +2053,7 @@ impl Inner {
                 node.name = "Terrain".into();
             }
             node.receive_shadow = self.environment.is_some();
-            // Crags and the rock around a cave stand in the sun's way.
-            node.cast_shadow = self.environment.is_some()
-                && !game_sim::mobpit::upland::upland(seed, (x, y)).level();
+            node.cast_shadow = node.receive_shadow && terrain_casts_shadow(&ctx, &cuts);
         }
         if let Some(grid) = self.grid.as_ref().filter(|_| self.environment.is_none()) {
             let sheet = crate::hydrology::build_surface(&ctx, &ground);
@@ -4782,6 +4780,12 @@ fn set_colors(mesh: &mut BufferGeometry, colors: Vec<f32>) -> Result<(), String>
         Attribute::F32(BufferAttribute::new(colors, 3, false).map_err(|err| err.to_string())?),
     );
     Ok(())
+}
+
+// A crater rim can shade its floor and anyone inside it, even on a plain.
+// Keep untouched level rooms out of the sun's depth pass.
+fn terrain_casts_shadow(ctx: &PitRoomContext, cuts: &game_sim::mobpit::earth::Excavation) -> bool {
+    !cuts.is_empty() || !game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y)).level()
 }
 
 fn mesh_from_terrain(

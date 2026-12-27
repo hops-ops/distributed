@@ -281,6 +281,7 @@ impl RoomChunk {
             }
         }
         let node = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+        node.cast_shadow = node.receive_shadow && terrain_casts_shadow(&self.context, &self.cuts);
         if let NodeKind::Mesh(mesh) = &mut node.kind {
             mesh.geometry = Arc::new(floor);
         }
