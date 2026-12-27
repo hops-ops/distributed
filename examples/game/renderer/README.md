@@ -533,12 +533,14 @@ separately for worker caching, unavailable workers and renderer recovery. `npm r
 real authority sessions.
 
 To measure the WebGPU client with the same environment, run `npm run perf:webgpu`
-in the client directory. Select routes with `npm run perf:webgpu -- grid meadow sea storm`.
+in the client directory. Select routes with `npm run perf:webgpu -- grid crowd meadow sea storm`.
+The `crowd` scene adds eight synthetic Vesper players around the local player
+on the client. It exercises the renderer with a single authority connection.
 Each headless 1440×810 run waits for the player model and a playable frame,
 warms up, then reports 360 submitted frames as JSON. `cpuMs` covers the game
-callback, `renderMs` measures the Wasm render call within it, and `intervalMs`
+callback, `syncMs` and `renderMs` measure the two Wasm calls within it, and `intervalMs`
 includes display pacing. GPU work continues asynchronously. The benchmark
-counts WebGPU calls and direct triangles across all passes per frame in a
+counts WebGPU calls, buffer upload bytes and direct triangles across all passes per frame in a
 separate sample. It reads back the final grass draw arguments as
 `indirectTriangles` after timing. `oceanCompute` identifies whether the GPU
 is running the spectral ocean. Compare repeated runs on
