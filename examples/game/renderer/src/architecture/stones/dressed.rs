@@ -424,6 +424,23 @@ fn norm(v: V3) -> V3 {
     v.map(|v| v / far)
 }
 
+/// How much the inner corner of a break on a side across `axis` is one of the
+/// steps of an edge that runs aslant, from 0 to 1: whether the edge turns around
+/// a corner that sticks out at both ends of it. Such a corner comes out as far
+/// as the others go in, and the steps are gone.
+fn step(corner: [i32; 3], axis: usize, void: V3, gone: impl Fn([i32; 3]) -> bool) -> f32 {
+    let way = void.map(|v| if v > 0. { 1 } else { -1 });
+    let turns = |along: usize, across: usize| {
+        let mut next: [i32; 3] = std::array::from_fn(|k| corner[k] + (way[k] - 1) / 2);
+        next[along] += way[along];
+        let on = gone(next);
+        next[across] -= way[across];
+        on && gone(next)
+    };
+    let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+    0.5 * (f32::from(turns(a, b)) + f32::from(turns(b, a)))
+}
+
 impl Skin {
     /// A piece, or what is left of it, without the sides of its box that
     /// something `buries`.
@@ -566,8 +583,13 @@ impl Skin {
             }
             let [(left, whole), (void, none)] = around;
             let on_side = |k: usize| corner[k] == 0 || corner[k] == grid[k];
-            // A break is as wide on a side of the piece as what went.
-            let hollow = whole > none && !(0..3).any(on_side);
+            let side = (0..3).find(|&k| on_side(k));
+            // On a side of the piece a break is as wide as what went.
+            let hollow = whole > none && side.is_none();
+            let step = match side {
+                Some(axis) if (whole, none) == (3., 1.) => step(corner, axis, void, gone),
+                _ => 0.,
+            };
             let at = std::array::from_fn(|k| {
                 let at = corner[k] as f32;
                 // What was a side of the piece still is one.
@@ -579,7 +601,12 @@ impl Skin {
                 if hollow && !long {
                     return at + FILL * void[k] / none + 0.5 * STRAY * stray;
                 }
-                at + PULL * left[k] / f32::max(whole, 1.) + stray * if long { 0.46 } else { STRAY }
+                let to = if step > 0. {
+                    step * void[k]
+                } else {
+                    left[k] / f32::max(whole, 1.)
+                };
+                at + PULL * to + stray * if long { 0.46 } else { STRAY }
             });
             (at, if new > 0 { 0.4 } else { 0. })
         };

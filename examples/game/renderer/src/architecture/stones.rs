@@ -930,6 +930,37 @@ mod tests {
     }
 
     #[test]
+    fn a_break_that_runs_aslant_has_no_steps() {
+        let mut plan = Plan::new(Frame::level([0.; 3]));
+        let seat = Seat::new([0; 3], [1200, 1200, 200], Material::Marble);
+        plan.seats.push(seat);
+        let mut piece = plan.whole(0);
+        let n = u32::from(seat.grid[0]);
+        assert!(n > 6 && seat.grid[0] == seat.grid[1]);
+        let past = |i: &usize| {
+            let [x, y, _] = seat.voxel(*i).map(u32::from);
+            x + y >= n
+        };
+        for i in (0..seat.volume()).filter(past) {
+            piece.cells.take(i);
+        }
+        let skin = Skin::cluster(&plan, &[piece]);
+        assert!(closed(&skin));
+        // In voxels past the middle of the steps, for the edge on both faces. The
+        // last step on each end has no other beyond it.
+        let voxel = 1.2 / n as f32;
+        let edge = skin.positions.as_chunks::<3>().0.iter().filter(|p| {
+            let inside = |v: f32| (1.6 * voxel..1.2 - 1.6 * voxel).contains(&v);
+            !(1e-3..0.2 - 1e-3).contains(&p[1]) && inside(p[0]) && inside(p[2])
+        });
+        let off = edge.map(|p| ((p[0] + p[2]) / voxel - n as f32 - 0.5) / 2_f32.sqrt());
+        let far: Vec<_> = off.filter(|v| *v > -1.).map(f32::abs).collect();
+        assert!(far.len() > 20);
+        // They stray by up to 0.37.
+        assert!(far.iter().all(|&v| v < 0.41), "{far:?}");
+    }
+
+    #[test]
     fn sides_that_nobody_sees_are_left_out() {
         let plan = Building::Shop.plan(3, Frame::level([0.; 3]));
         let (pieces, beside) = (plan.built().pieces, plan.neighbours());
