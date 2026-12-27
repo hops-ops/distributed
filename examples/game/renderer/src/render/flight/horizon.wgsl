@@ -2,17 +2,27 @@
 // below which a ridge blocks the sun, plus a short-range sky view factor.
 // Both the trees and the ground use this chart. The samples on the apron
 // are still the very same heights as those used for wheel contact.
-@group(0) @binding(0) var<storage,read_write> litChart:array<vec2<f32>>;
-fn axisMetres(grid:vec2<f32>)->vec2<f32>{
-    let i=abs(grid);
-    let excess=max(i-334.,vec2(0.));
-    return sign(grid)*(min(i,vec2(234.))*6.+max(i-234.,vec2(0.))*18.+1.24*excess*excess);
+@group(0) @binding(0) var<storage,read_write> litChart:array<SurveyPost>;
+@group(0) @binding(1) var<storage,read> samples:array<f32>;
+fn groundAt(i:u32)->f32{return samples[i];}
+
+// Centred differences across both variable-pitch seams. Every patch
+// sharing a border reads the same packed slope from this single post.
+fn slopeAt(cell:vec2<u32>)->u32{
+    let i=vec2<i32>(cell);
+    let a=vec2<u32>(max(i-1,vec2(0)));
+    let b=min(cell+1u,vec2(760u));
+    let step=axisMetres(vec2<f32>(b)-380.)-axisMetres(vec2<f32>(a)-380.);
+    let row=cell.y*761u;
+    let dx=groundAt(row+b.x)-groundAt(row+a.x);
+    let dy=groundAt(b.y*761u+cell.x)-groundAt(a.y*761u+cell.x);
+    return pack2x16float(vec2(-dx,dy)/step);
 }
 @compute @workgroup_size(8,8)
 fn main(@builtin(global_invocation_id) pos:vec3<u32>){
     if any(pos.xy>=vec2(761u)){return;}
     let i=pos.x+pos.y*761u;
-    let ground=chart[i].x;
+    let ground=groundAt(i);
     let xy=axisMetres(vec2<f32>(pos.xy)-380.);
     var line=ground-24.;
     var sky=1.;
@@ -40,5 +50,5 @@ fn main(@builtin(global_invocation_id) pos:vec3<u32>){
         sky=clamp(1.-.143*cover,.43,1.);
     }
     let light=pack2x16float(vec2(line,sky));
-    litChart[i]=vec2(ground,bitcast<f32>(light));
+    litChart[i]=SurveyPost(ground,light,slopeAt(pos.xy));
 }

@@ -271,9 +271,10 @@ mod tests {
 
     #[test]
     fn island_mesh_and_airport_fit_the_gpu_batches() {
-        let coast = scenery::coast(DEFAULT_SEED);
-        validate(&coast);
-        assert_eq!(coast.coords.len(), scenery::CHART_SAMPLES * 2);
+        let tile = scenery::patch();
+        validate(&tile);
+        assert_eq!(tile.points.len() / 3, 81);
+        assert_eq!(tile.indices.len(), 8 * 8 * 6);
         validate(&scenery::water());
         validate(&scenery::tuft());
         let (airport, approach) = scenery::airport();
@@ -282,7 +283,29 @@ mod tests {
         // Four slope lights and nine inset threshold lights on each end.
         assert_eq!(approach.indices.len(), 6 * (4 + 9) * 6);
         validate(&scenery::fir());
-        assert!(scenery::trees(DEFAULT_SEED).len() > 1200);
-        assert!(coast.indices.len() < 2_000_000);
+    }
+
+    #[test]
+    fn dry_tiles_cover_the_entire_collision_forest_without_duplicates() {
+        use game_sim::mobpit::airfield::islands::*;
+        let mut data = scenery::survey(DEFAULT_SEED);
+        assert_eq!(data.posts.len(), scenery::CHART_SAMPLES);
+        assert!((1..scenery::PATCHES).contains(&data.patches.len()));
+        assert!(data.trees.len() > 1200);
+        let mut all = Vec::new();
+        for i in -GROVE_RADIUS..GROVE_RADIUS {
+            for j in -GROVE_RADIUS..GROVE_RADIUS {
+                if let Some([x, y, h, r]) = pine(DEFAULT_SEED, i, j) {
+                    all.push([x, h, -y, r]);
+                }
+            }
+        }
+        let order = |tree: &[f32; 4]| tree.map(f32::to_bits);
+        all.sort_unstable_by_key(order);
+        data.trees.sort_unstable_by_key(order);
+        assert_eq!(all.len(), data.trees.len());
+        for (expected, actual) in all.into_iter().zip(data.trees) {
+            assert_eq!(expected, actual);
+        }
     }
 }

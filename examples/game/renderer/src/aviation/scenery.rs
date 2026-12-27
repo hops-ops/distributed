@@ -5,44 +5,75 @@ use super::*;
 use game_sim::mobpit::airfield::islands::*;
 mod headlands;
 
-// Keep the pitch and bounds in sync with the chart address in chart.wgsl.
-const N: i32 = COAST;
-pub const CHART_SAMPLES: usize = (2 * N + 1) as usize * (2 * N + 1) as usize;
+// 760 cells per axis. One 9 by 9 vertex grid supplies every dry patch,
+// with a one-post overlap at the edge for a watertight triangle seam.
+const SIDE: usize = 2 * COAST as usize + 1;
+const TILE: usize = 8;
+pub const PATCHES: usize = ((SIDE - 1) / TILE).pow(2);
+pub const CHART_SAMPLES: usize = SIDE * SIDE;
+const _: () = assert!((SIDE - 1).is_multiple_of(TILE));
 
-pub fn coast(seed: u32) -> Surface {
-    let axis = |i: i32| axis(i - N);
-    let side = (N * 2 + 1) as u32;
-    let mut heights = Vec::with_capacity((side * side) as usize);
-    for y in 0..=2 * N {
-        for x in 0..=2 * N {
-            heights.push(post(seed, axis(x), axis(y)));
+/// The only CPU samples are collision data the pilot can interact with.
+/// WebGPU expands the shared grid, generates normals and horizon lighting,
+/// and populates the grass, canopy shadows and visible tree geometry.
+pub struct Survey {
+    pub posts: Vec<f32>,
+    pub patches: Vec<u32>,
+    pub trees: Vec<[f32; 4]>,
+}
+
+pub fn survey(seed: u32) -> Survey {
+    let metres = |i: usize| axis(i as i32 - COAST);
+    let mut posts = Vec::with_capacity(CHART_SAMPLES);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            posts.push(post(seed, metres(x), metres(y)));
         }
     }
-    let h = |x: i32, y: i32| {
-        heights[(y.clamp(0, N * 2) as u32 * side + x.clamp(0, N * 2) as u32) as usize]
+    let mut patches = Vec::with_capacity(PATCHES);
+    let mut trees = Vec::new();
+    // Within the grove both the 6 m and 18 m charts have patch
+    // boundaries on whole 8 m planting cells. Each cell belongs to
+    // exactly one patch. No scatter work on the open sea.
+    let edge = |i: usize| {
+        let radius = GROVE_RADIUS as f32;
+        let slot = (metres(i) / GROVE).clamp(-radius, radius);
+        debug_assert_eq!(slot.fract(), 0.);
+        slot as i32
     };
+    for y in (0..SIDE - 1).step_by(TILE) {
+        for x in (0..SIDE - 1).step_by(TILE) {
+            let dry = (y..=y + TILE).any(|row| {
+                let start = row * SIDE + x;
+                posts[start..=start + TILE].iter().any(|&h| h >= SEA)
+            });
+            if !dry {
+                continue;
+            }
+            patches.push(x as u32 | (y as u32) << 16);
+            for j in edge(y)..edge(y + TILE) {
+                for i in edge(x)..edge(x + TILE) {
+                    if let Some([a, b, h, r]) = pine(seed, i, j) {
+                        trees.push([a, h, -b, r]);
+                    }
+                }
+            }
+        }
+    }
+    Survey {
+        posts,
+        patches,
+        trees,
+    }
+}
+
+pub fn patch() -> Surface {
     let mut m = Surface::default();
-    for y in 0..=2 * N {
-        for x in 0..=2 * N {
-            let dx = (h(x + 1, y) - h(x - 1, y)) / (axis(x + 1) - axis(x - 1));
-            let dy = (h(x, y + 1) - h(x, y - 1)) / (axis(y + 1) - axis(y - 1));
-            let height = h(x, y);
-            let id = m.point(
-                v(axis(x) as f64, height as f64, -axis(y) as f64),
-                v(-f64::from(dx), 1., f64::from(dy)),
-                PAINT,
-                [height, 0.],
-            );
-            // The ocean is a single independent sheet intersecting the
-            // land. Avoid submitting submerged triangles to the rasterizer.
-            if x > 0
-                && y > 0
-                && height
-                    .max(h(x - 1, y))
-                    .max(h(x, y - 1))
-                    .max(h(x - 1, y - 1))
-                    >= SEA
-            {
+    let side = TILE as u32 + 1;
+    for y in 0..=TILE {
+        for x in 0..=TILE {
+            let id = m.point(v(x as f64, 0., y as f64), V::Y, PAINT, [0., 0.]);
+            if x > 0 && y > 0 {
                 m.indices
                     .extend([id - side - 1, id - side, id - 1, id - 1, id - side, id]);
             }
@@ -64,18 +95,6 @@ pub fn water() -> Surface {
         Paint(0x244853, 35.),
     );
     sea
-}
-
-pub fn trees(seed: u32) -> Vec<[f32; 4]> {
-    let mut trees = Vec::new();
-    for i in -GROVE_RADIUS..GROVE_RADIUS {
-        for j in -GROVE_RADIUS..GROVE_RADIUS {
-            if let Some([x, y, h, r]) = pine(seed, i, j) {
-                trees.push([x, h, -y, r]);
-            }
-        }
-    }
-    trees
 }
 
 /// A clump of overlapping ribbons. The tip bends away from the root,

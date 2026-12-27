@@ -148,9 +148,8 @@ pub(super) struct World {
     shade: sea::TreeShade,
     trees: Object3D,
     grass: Object3D,
-    root: Object3D,
-    land: Option<Object3D>,
-    ground: Program,
+    land: Object3D,
+    ready: bool,
     sky: Object3D,
     fleet: Vec<Aircraft>,
     own: Option<usize>,
@@ -179,17 +178,25 @@ impl World {
             .material(
                 gpu,
                 concat!(
+                    include_str!("flight/grid.wgsl"),
                     include_str!("flight/chart.wgsl"),
                     include_str!("water/spectrum.wgsl"),
                     include_str!("flight/coast.wgsl")
                 ),
-                &[&frame, &chart.posts, &sea.waves, &shade.atlas],
+                &[
+                    &frame,
+                    &chart.posts,
+                    &sea.waves,
+                    &shade.atlas,
+                    &chart.patches,
+                ],
             )
             .await?;
         let trees_program = clouds
             .material(
                 gpu,
                 concat!(
+                    include_str!("flight/grid.wgsl"),
                     include_str!("flight/chart.wgsl"),
                     include_str!("flight/forest.wgsl")
                 ),
@@ -200,6 +207,7 @@ impl World {
             .material(
                 gpu,
                 concat!(
+                    include_str!("flight/grid.wgsl"),
                     include_str!("flight/chart.wgsl"),
                     include_str!("flight/grass.wgsl")
                 ),
@@ -210,6 +218,7 @@ impl World {
             .material(
                 gpu,
                 concat!(
+                    include_str!("flight/grid.wgsl"),
                     include_str!("flight/chart.wgsl"),
                     include_str!("flight/instruments.wgsl"),
                     include_str!("flight/paint.wgsl")
@@ -247,6 +256,19 @@ impl World {
             &ground,
             Pass::default(),
         )?;
+        let mut tile = geometry(scenery::patch())?;
+        tile.instance_count = Some(scenery::PATCHES as u32);
+        let land = spawn(
+            gpu,
+            root,
+            Arc::new(tile),
+            &ground,
+            Pass {
+                instanced: true,
+                ..Pass::default()
+            },
+        )?;
+        gpu.scene_mut().get_mut(land).map_err(error)?.instance_count = Some(0);
         let mut clump = geometry(scenery::tuft())?;
         clump.instance_count = Some(2 * 128 * 128);
         let grass = spawn(
@@ -336,9 +358,8 @@ impl World {
             shade,
             trees,
             grass,
-            root,
-            land: None,
-            ground,
+            land,
+            ready: false,
             sky,
             fleet,
             own: None,
@@ -351,27 +372,17 @@ impl World {
         })
     }
     pub fn build(&mut self, gpu: &mut GpuApp, seed: u32) -> Result<(), String> {
-        if self.land.is_some() && self.seed == seed {
+        if self.ready && self.seed == seed {
             return Ok(());
         }
-        if let Some(old) = self.land.take() {
-            gpu.scene_mut().dispose(old).map_err(error)?;
-        }
         self.sea.seed(gpu, seed)?;
-        self.seed = seed;
-        let coast = scenery::coast(seed);
-        // The moving map and sea reflections see exactly the samples
-        // used to build the mesh, including depths below the water line.
-        self.chart.bake(gpu, &coast.coords)?;
-        let terrain = geometry(coast)?;
-        self.land = Some(spawn(
-            gpu,
-            self.root,
-            Arc::new(terrain),
-            &self.ground,
-            Pass::default(),
-        )?);
-        let trees = scenery::trees(seed);
+        let survey = scenery::survey(seed);
+        self.chart.bake(gpu, &survey)?;
+        gpu.scene_mut()
+            .get_mut(self.land)
+            .map_err(error)?
+            .instance_count = Some(survey.patches.len() as u32);
+        let trees = survey.trees;
         if trees.len() > TREES {
             return Err("airfield forest exceeds instance capacity".into());
         }
@@ -390,6 +401,8 @@ impl World {
             .get_mut(self.trees)
             .map_err(error)?
             .instance_count = Some(trees.len() as u32);
+        self.seed = seed;
+        self.ready = true;
         Ok(())
     }
 

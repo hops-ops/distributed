@@ -1,6 +1,21 @@
 // The runway paint is measured in metres on the same deck that carries
 // the gear. No coplanar decals, floating pads or distant z fighting.
-fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
+@group(1) @binding(4) var<storage,read> patches:array<u32>;
+var<private> slopeNormal:vec3<f32>;
+
+fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
+    slopeNormal=n;
+    if uv.x>34.5 {return p;} // the independent FFT water sheet
+    let base=patches[vertex_instance_index];
+    let at=vec2(base&65535u,base>>16u)+vec2<u32>(p.xz);
+    let xy=axisMetres(vec2<f32>(at)-380.);
+    let post=chart[at.y*761u+at.x];
+    let slope=unpack2x16float(post.slope);
+    slopeNormal=normalize(vec3(slope.x,1.,slope.y));
+    return vec3(xy.x,post.height,-xy.y);
+}
+
+fn transform_vertex_normal(n:vec3<f32>)->vec3<f32>{return slopeNormal;}
 
 fn rectangle(p:vec2<f32>,r:vec2<f32>)->f32 {
     let q=abs(p)-r;
@@ -161,7 +176,7 @@ fn coastMirror(xz:vec2<f32>,ray:vec3<f32>)->vec3<f32>{
         var d=7.;
         for(var i=0;i<11;i++){
             let xy=(xz+d*ray.xz)*vec2(1.,-1.);
-            let z=chart[chartIndex(chartCell(xy))].x+4.;
+            let z=groundAt(chartIndex(chartCell(xy)))+4.;
             skyline=max(skyline,(z-1.)/d);
             d=d*1.59+2.;
         }
@@ -214,7 +229,7 @@ fn ocean(s:VertexOut,grain:f32,foot:f32)->vec3<f32>{
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let p=s.position.xz*vec2(1.,-1.);
-    let height=s.uv1.x;
+    let height=s.position.y;
     let r=distance(u.camera.xyz,s.position);
     let foot=length(fwidth(p));
     let aa=clamp(foot*.50,.001,.28);
@@ -223,8 +238,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         return vec4(veil(ocean(s,grain,foot),s.position),1.);
     }
     let viewDirection=normalize(u.camera.xyz-s.position);
-    let normal=flightNormal(s);
-    var n=select(-normal,normal,normal.y>=0.);
+    var n=normalize(s.local_normal);
     let leaf=treeCover(s.position.xz);
     let reliefLight=ridgeLight(s.position);
     let visible=sunlit(s.position,n)*(1.-.941*leaf)*reliefLight.x;
