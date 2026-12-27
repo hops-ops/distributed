@@ -23,7 +23,8 @@ class HabitatSoundProcessor extends AudioWorkletProcessor {
       .then(({ instance }) => {
         if (this.stopped) return;
         const guest = instance.exports;
-        guest.audio_init(Math.round(sampleRate), 0xC0FFEE);
+        if (options.processorOptions.airfield) guest.audio_flight_init(Math.round(sampleRate));
+        else guest.audio_init(Math.round(sampleRate), 0xC0FFEE);
         this.frameLength = guest.audio_frame_len();
         if (this.frameLength !== options.processorOptions.frameLength) {
           throw new Error('Audio controls and mixer versions differ. Reload the page.');

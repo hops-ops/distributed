@@ -33,6 +33,7 @@ use distributed_game_world::sound::{
 };
 use std::cell::RefCell;
 
+mod flight;
 mod forge;
 mod layout;
 pub use layout::FRAME_LEN;
@@ -56,6 +57,7 @@ fn id_half(v: f32) -> u32 {
 
 struct Guest {
     synth: Option<Soundscape>,
+    aircraft: Option<flight::Mixer>,
     frame: [f32; FRAME_LEN],
     left: [f32; MAX_FRAMES],
     right: [f32; MAX_FRAMES],
@@ -68,6 +70,7 @@ impl Guest {
     const fn empty() -> Self {
         Self {
             synth: None,
+            aircraft: None,
             frame: [0.; FRAME_LEN],
             left: [0.; MAX_FRAMES],
             right: [0.; MAX_FRAMES],
@@ -77,6 +80,7 @@ impl Guest {
         }
     }
     fn init(&mut self, rate: u32, seed: u32) {
+        self.aircraft = None;
         self.synth = Some(Soundscape::new(rate, seed));
         self.frame.fill(0.);
         self.left.fill(0.);
@@ -86,6 +90,10 @@ impl Guest {
         self.forge = forge::ForgeMixer::new();
     }
     fn apply(&mut self) {
+        if let Some(mixer) = &mut self.aircraft {
+            mixer.update(&self.frame);
+            return;
+        }
         let Some(synth) = self.synth.as_mut() else {
             return;
         };
@@ -204,7 +212,9 @@ impl Guest {
     fn render(&mut self, count: usize) -> usize {
         let count = count.min(MAX_FRAMES);
         let (left, right) = (&mut self.left[..count], &mut self.right[..count]);
-        if let Some(synth) = self.synth.as_mut() {
+        if let Some(mixer) = &mut self.aircraft {
+            mixer.render(left, right);
+        } else if let Some(synth) = self.synth.as_mut() {
             synth.render(left, right);
         } else {
             left.fill(0.);
@@ -221,6 +231,15 @@ thread_local! {
 #[unsafe(no_mangle)]
 pub extern "C" fn audio_init(sample_rate: u32, seed: u32) {
     AUDIO.with(|guest| guest.borrow_mut().init(sample_rate, seed));
+}
+/// Select the aircraft mixer when the airfield starts its own worklet.
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_flight_init(sample_rate: u32) {
+    AUDIO.with(|guest| {
+        let mut guest = guest.borrow_mut();
+        *guest = Guest::empty();
+        guest.aircraft = Some(flight::Mixer::new(sample_rate));
+    });
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn audio_frame_len() -> u32 {

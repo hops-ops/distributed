@@ -1,0 +1,53 @@
+fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
+
+// Integrate optical thickness from the viewer up through the cumulus.
+// Ray offsets, the sun path and the shadow on the ground are all in metres.
+fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    let d=normalize(s.position-u.camera.xyz);
+    let mu=clamp(dot(SUN,d),0.,1.);
+    let h=max(.038,d.y);
+    let wind=vec2(-.00451,.00191)*clockTime();
+    let high=(d.xz*vec2(1.64,6.81))/(h+.135)+wind;
+    let hair=billow(high+billow(high*.59));
+    let cirrus=smoothstep(.456,.79,hair)*.26*smoothstep(.037,.28,h);
+    let atm=mix(twilight(d),vec3(1.,.956,.854),cirrus);
+    let grain=spark(s.clip.xy)-.5;
+    var see=1.;
+    var clouds=vec3(0.);
+    if d.y>.052 {
+        let ray=d.xz/h;
+        let eye=u.camera.xz+ray*(790.-u.camera.y);
+        let through=ray*20.;
+        let jitter=grain*.496;
+        let glow=pow(mu,7.1);
+        let grazing=pow(mu,59.);
+        let scatter=vec3(.38,.489,.627);
+        for(var i=0u;i<24u;i++){
+            let row=f32(i);
+            let at=eye+through*(row+jitter);
+            let cell=cloudLayer(at,i);
+            if cell.x>.004 {
+                let y=(row+.5)/24.;
+                let optical=cell.x*(.497/max(.198,h));
+                let opacity=1.-exp(-optical);
+                let edge=cell.y*(1.-cell.x*.61);
+                let occlusion=.55+.59*cell.z+.34*y;
+                let blue=scatter*occlusion;
+                let energy=.456*cell.y+.303*cell.z+.16*y;
+                let rim=(.162+.388*glow+.43*grazing)*edge;
+                let mist=blue+vec3(1.,.862,.621)*(energy+rim);
+                let backlit=mist*(.891+.169*glow);
+                clouds+=min(backlit,vec3(1.14,1.083,1.034))*see*opacity;
+                see*=1.-opacity;
+                if see<.005 {break;}
+            }
+        }
+    }
+    let fade=smoothstep(.063,.286,h);
+    var rgb=mix(atm,clouds+see*atm,fade);
+    let angle=length(d-SUN);
+    let disc=stripe(angle,.011,.0015);
+    let corona=.0036/(.0052+angle*angle)+.234*exp(-angle*6.);
+    rgb+=GOLD*(corona+disc)*(.222+.778*see);
+    return vec4(rgb+grain*.01,1.);
+}

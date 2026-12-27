@@ -1,0 +1,251 @@
+//! A procedural sound field in the AudioWorklet. Each tail number keeps its
+//! own free-running shaft angle. A passing aircraft can cross either ear
+//! without restarting the mixer, including during pilot handovers.
+use super::{bounded, layout, FRAME_LEN};
+use std::f32::consts::TAU;
+
+fn noise(state: &mut u32) -> f32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    (*state >> 8) as f32 * (2. / 16777216.) - 1.
+}
+
+fn approach(value: &mut f32, desired: f32, alpha: f32) -> f32 {
+    *value += (desired - *value) * alpha;
+    *value
+}
+
+#[derive(Default)]
+struct Motor {
+    shaft: f32,
+    core: f32,
+    rpm: f32,
+    torque: f32,
+    volume: f32,
+    balance: f32,
+    smooth: f32,
+    buffeting: f32,
+    roughness: f32,
+    phase: u8,
+    door: f32,
+    grounded: bool,
+    impact: f32,
+    latch: f32,
+    // Shaft, torque, proximity, pan, Doppler and rolling noise.
+    aim: [f32; 6],
+}
+
+impl Motor {
+    fn update(&mut self, values: &[f32]) {
+        let rpm = bounded(values[0], 0., 1.);
+        let load = bounded(values[1], 0., 1.);
+        let distance = bounded(values[2], 0., 2000.);
+        let pan = bounded(values[3], -1., 1.);
+        let radial = bounded(values[4], -81., 81.);
+        let phase = bounded(values[5], 0., 6.) as u8;
+        let door = bounded(values[6], 0., 1.);
+        let grounded = values[7] > 0.;
+        let speed = bounded(values[8], 0., 78.);
+        let focus = values[9] > 0.;
+        let volume = if focus {
+            1.
+        } else {
+            (18. / (18. + distance)).powi(2)
+        };
+        let doppler = if focus { 1. } else { 343. / (343. + radial) };
+        if self.phase != phase && phase == 6 {
+            self.impact = 1.;
+        } else if !self.grounded && grounded && phase == 3 {
+            self.impact = 0.29;
+        }
+        if (self.door < 0.10 && door >= 0.10)
+            || (self.door > 0.04 && door <= 0.04)
+            || (self.phase == 2 && phase == 3)
+        {
+            self.latch = 1.;
+        }
+        self.phase = phase;
+        self.door = door;
+        self.grounded = grounded;
+        let engine = if phase == 6 { 0. } else { rpm };
+        let rolling = if grounded { (speed / 28.).min(1.) } else { 0. };
+        self.aim = [
+            engine,
+            load,
+            volume,
+            if focus { 0. } else { pan },
+            doppler,
+            rolling,
+        ];
+    }
+
+    fn sample(&mut self, dt: f32, rotor: bool, random: f32) -> [f32; 2] {
+        let [rpm, power, volume, pan, doppler, wheel] = self.aim;
+        let speed = approach(&mut self.rpm, rpm, dt * 35.);
+        let load = approach(&mut self.torque, power, dt * 23.);
+        let gain = approach(&mut self.volume, volume, dt * 22.);
+        let pan = approach(&mut self.balance, pan, dt * 20.);
+        if gain < 0.001
+            || (speed < 0.001 && self.impact < 0.0001 && self.latch < 0.0001 && wheel == 0.)
+        {
+            return [0.; 2];
+        }
+        let fan = approach(&mut self.smooth, random, (dt * 3520.).min(1.));
+        let rumble = approach(&mut self.buffeting, fan, dt * 470.);
+        let breath = approach(&mut self.roughness, rumble, dt * 38.);
+        let rpm = if rotor { 5.86 } else { 36.75 };
+        let hz = rpm * speed * doppler * (1. + (0.008 + 0.145 * (1. - speed)) * breath);
+        self.shaft = (self.shaft + hz * dt).fract();
+        let angle = self.shaft * TAU;
+        let voice = if rotor {
+            // Four pressure fronts. The advancing and retreating edges have
+            // opposite polarity. The turbine spools independently of blade load.
+            self.core = (self.core + dt * doppler * (223. + 1215. * speed + 109. * load)).fract();
+            let compressor = self.core * TAU;
+            let hit = angle * 4. + (angle * 2.).sin() * 0.053;
+            let chop = (hit.sin() * 0.5 + 0.5).powi(8);
+            let thump = chop * hit.cos() * (0.558 + 0.44 * load)
+                + 0.068 * (2. * hit).sin()
+                + 0.03 * (5. * hit).sin();
+            let tail = 0.021 * (angle * 20. + 0.27 * angle.sin()).sin();
+            let hot = 0.012 * compressor.sin()
+                + 0.006 * (compressor * 2.).sin()
+                + 0.017 * (angle * 51.).sin();
+            let blade =
+                thump * (0.36 + 0.77 * speed) + tail + (rumble - breath) * (0.73 + 1.7 * chop);
+            blade + hot + 0.029 * (random - fan) + fan * (0.135 + 0.109 * load)
+        } else {
+            // A six-cylinder four-stroke fires three times per turn. Amplitude
+            // and idle roughness follow manifold load, even before the roll.
+            let firing = angle * 3. + 0.15 * angle.sin() + breath * (2.1 - load);
+            let pressure = 0.129 * firing.sin()
+                + 0.075 * (2. * firing + 0.31).sin()
+                + 0.04 * (4. * firing).sin();
+            let case =
+                0.052 * angle.sin() + 0.044 * (angle * 2.).sin() + 0.028 * (angle * 5.).sin();
+            let buzz = 0.021 * (firing * 7. + 0.35 * (3. * angle).sin()).sin();
+            (case + pressure + buzz + fan * 0.146 + rumble * 0.466) * (0.8 + 0.27 * load)
+        };
+        let impact = (rumble * 4.6 + fan * 0.66 + 0.135 * random) * self.impact;
+        let handle = (fan * 0.69 + random * 0.081 + rumble * 1.48) * self.latch;
+        self.impact *= 1. - dt * 5.2;
+        self.latch *= 1. - dt * 40.;
+        let wheels = if rotor {
+            0.
+        } else {
+            wheel * (rumble * 1.28 + fan * 0.11)
+        };
+        let tone = voice * speed.sqrt() * (0.77 + 0.23 * load) + wheels + impact + handle;
+        let sample = tone * gain;
+        [sample * (1. - pan * 0.75), sample * (1. + pan * 0.75)]
+    }
+}
+
+pub(super) struct Mixer {
+    dt: f32,
+    motor: [Motor; 4],
+    random: u32,
+    cabin: f32,
+    target: f32,
+    wind: f32,
+    airflow: f32,
+    stereo: [[f32; 3]; 2],
+    step: f32,
+    stride: f32,
+    foot: f32,
+    heel: f32,
+}
+
+impl Mixer {
+    pub fn new(rate: u32) -> Self {
+        Self {
+            dt: 1. / (rate.clamp(8000, 192000) as f32),
+            motor: Default::default(),
+            random: 0x3d6b8a1,
+            cabin: 0.,
+            target: 0.,
+            wind: 0.,
+            airflow: 0.,
+            stereo: Default::default(),
+            step: 0.,
+            stride: 0.,
+            foot: 0.,
+            heel: 0.,
+        }
+    }
+    pub fn update(&mut self, frame: &[f32; FRAME_LEN]) {
+        self.target = bounded(frame[0], 0., 1.);
+        self.airflow = bounded(frame[1], 0., 1.);
+        self.stride = bounded(frame[2], 0., 8.);
+        for (i, motor) in self.motor.iter_mut().enumerate() {
+            let a = layout::ENGINE_START + layout::ENGINE_WIDTH * i;
+            motor.update(&frame[a..a + layout::ENGINE_WIDTH]);
+        }
+    }
+    pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let dt = self.dt;
+        for (l, r) in left.iter_mut().zip(right) {
+            let mut mix = [0.; 2];
+            for (id, motor) in self.motor.iter_mut().enumerate() {
+                let [a, b] = motor.sample(dt, id % 2 == 0, noise(&mut self.random));
+                mix[0] += a;
+                mix[1] += b;
+            }
+            self.step += dt * self.stride / (0.69 + self.stride * 0.13);
+            if self.step >= 1. {
+                self.step -= 1.;
+                self.foot = 1.;
+            }
+            let footstep =
+                approach(&mut self.heel, noise(&mut self.random), dt * 1_531.) * 0.55 * self.foot;
+            self.foot *= 1. - dt * 25.;
+            let cabin = approach(&mut self.cabin, self.target, dt * 11.);
+            let air = approach(&mut self.wind, self.airflow, dt * 5.);
+            for (side, buf) in [l, r].into_iter().enumerate() {
+                let [pass, low, rush] = &mut self.stereo[side];
+                let wind = approach(rush, noise(&mut self.random), dt * 2060.);
+                let deep = approach(low, wind, dt * 313.);
+                let outside =
+                    mix[side] + footstep + (0.051 + air * 0.395) * (wind * 0.55 + deep * 1.76);
+                let inside = approach(pass, outside, (dt * 4291.).min(1.));
+                let out = outside * (1. - 0.89 * cabin) + inside * 0.54 * cabin;
+                *buf = out / (1. + 0.71 * out.abs());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn running_engines_have_distinct_pulses_stereo_placement_and_cabin_attenuation() {
+        fn clip(slot: usize, inside: bool) -> Vec<f32> {
+            let mut mixer = Mixer::new(48000);
+            let mut f = [0.; FRAME_LEN];
+            f[0] = f32::from(inside);
+            let ix = layout::ENGINE_START + slot * layout::ENGINE_WIDTH;
+            f[ix..ix + 10].copy_from_slice(&[1., 0.8, 1., 0.71, 0., 3., 0., 0., 11., 0.]);
+            mixer.update(&f);
+            let mut left = vec![0.; 24000];
+            let mut right = left.clone();
+            mixer.render(&mut left, &mut right);
+            assert!(left
+                .iter()
+                .chain(&right)
+                .all(|x| x.is_finite() && x.abs() <= 1.));
+            assert!(energy(&right) > energy(&left) * 1.5);
+            right
+        }
+        fn energy(v: &[f32]) -> f32 {
+            v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32
+        }
+        let turbine = clip(0, false);
+        let prop = clip(1, false);
+        assert!(energy(&turbine) > 0.002);
+        assert!(energy(&prop) > 0.002);
+        assert!(energy(&clip(1, true)) < energy(&prop) * 0.81);
+        assert!(turbine.iter().zip(&prop).any(|(x, y)| (x - y).abs() > 0.3));
+    }
+}
