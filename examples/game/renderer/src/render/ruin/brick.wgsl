@@ -68,18 +68,31 @@ fn brick(c:Cut,kind:i32)->Finish{
     relief+=c.fresh*(.007*lump.x+.004*dent.x+.0015*grit.x);
     return Finish(color,relief,(r.xyz-.5)*.07*old,rough,0.);
 }
-// What old walls have inside: rubble and broken bricks in lime.
+// What old walls have inside: broken bricks, more or less in courses, in more
+// lime than the front would show.
 fn rubble_core(c:Cut)->Finish{
     let q=c.own;
     let lump=grains(q,.045);
-    let grit=grains(q.zxy,.0042);
-    let stone=strewn(q,.085);
-    let bare=1.-smoothstep(.026,.034,stone.x+.022*(lump.x-.5));
-    let lime=vec3(.500,.455,.370)*(.78+.30*lump.y+.24*grit.x);
-    var rock=mix(vec3(.300,.270,.225),vec3(.450,.400,.315),stone.y);
-    rock=mix(rock,vec3(.330,.180,.130),step(.70,stone.z))*(.80+.40*grit.y);
-    let color=mix(lime,rock,bare)*(1.-.35*smoothstep(.022,.036,stone.x)*bare);
-    return Finish(color,.007*bare*lump.z+.004*lump.x+.0012*grit.x*fine(c,.004),vec3(0.),.95,0.);
+    let dent=detail(c,q.yzx,.014);
+    let grit=detail(c,q.zxy,.0042);
+    let bend=.016*(lump.xy-.5)+.006*(dent.xy-.5);
+    let row=(c.high+bend.x)/.075;
+    let r=roll(vec3(floor(row),floor(c.tone*97.),5.));
+    let along=(c.place.x+c.place.z+bend.y)/mix(.105,.190,r.x)+7.*r.y;
+    let own=roll(vec3(floor(along),floor(row),floor(c.tone*89.)));
+    // No two are as long, and lime is all there is where one is missing.
+    let across=(.5-abs(fract(along)-.5))*.13-.012*own.x;
+    let bed=(.5-abs(fract(row)-.5))*.075-.006*own.y;
+    let edge=min(across,bed)-.05*step(.88,own.z);
+    let bare=smoothstep(.002,.008,edge-.012*smoothstep(.50,.80,lump.z));
+    let lime=vec3(.500,.455,.370)*(.72+.34*lump.y+.18*dent.z+.30*grit.x);
+    var clay=mix(vec3(.350,.215,.160),vec3(.245,.150,.120),own.x);
+    clay=mix(clay,vec3(.400,.270,.180),step(.75,own.y))*(.62+.40*dent.y+.40*grit.y);
+    // Lime sticks to them, and a shadow lies where they stand back.
+    clay=mix(clay,lime,.55*smoothstep(.52,.74,.6*dent.x+.4*lump.y));
+    let color=mix(lime*(1.-.40*smoothstep(-.006,.002,edge)),clay,bare);
+    let relief=.010*bare*(.4+own.z)+.007*lump.x+.004*dent.x+.0012*grit.x;
+    return Finish(color,relief,(own-.5)*.22*bare,.95,0.);
 }
 fn concrete(c:Cut)->Finish{
     if c.paint>0 {return rubble_core(c);}
