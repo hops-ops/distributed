@@ -3363,9 +3363,6 @@ impl Inner {
                 .chain(&room.structure)
                 .chain(room.tree_cover.iter().map(|trees| &trees.surface))
                 .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
-                .chain(&room.cover)
-                .chain(&room.foreground.crowns)
-                .chain(room.beds.surfaces())
             {
                 surface.trim(&mut self.gpu, &camera.frustum, root)?;
             }
@@ -3592,6 +3589,10 @@ impl Inner {
             // Use this frame's final light direction, including the temple
             // and the night key. Leave moving debris to three-rs.
             let sun = camera.sun(&self.gpu)?;
+            let plant_limit = match self.gpu.scene().fog {
+                Some(Fog::Linear { far, .. }) => far,
+                _ => f64::INFINITY,
+            };
             for room in self.rooms.values() {
                 let root = self
                     .gpu
@@ -3606,6 +3607,15 @@ impl Inner {
                     .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
                 {
                     surface.shadow(&mut self.gpu, &sun, root)?;
+                }
+                for surface in room
+                    .cover
+                    .iter()
+                    .chain(&room.foreground.crowns)
+                    .chain(room.beds.surfaces())
+                    .chain(room.reef.iter().filter_map(reef::RoomReef::surface))
+                {
+                    surface.trim_plants(&mut self.gpu, &camera, root, plant_limit)?;
                 }
             }
         } else {

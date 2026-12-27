@@ -71,7 +71,7 @@ impl ReefRenderer {
                 node.name = "Rooted coral, algae and kelp garden".into();
                 node.receive_shadow = true;
                 Some(ReefCover {
-                    id,
+                    surface: clip::Surface::plants(id, &far),
                     plan,
                     near,
                     build: None,
@@ -147,7 +147,7 @@ fn cover_geometry(reef: habitat::Cover) -> Result<Arc<BufferGeometry>, String> {
 }
 
 struct ReefCover {
-    id: Object3D,
+    surface: clip::Surface,
     plan: model::GardenPlan,
     near: Option<Arc<BufferGeometry>>,
     build: Option<model::GardenBuild>,
@@ -192,7 +192,7 @@ impl ReefCover {
         if ready != self.detailed {
             let node = gpu
                 .scene_mut()
-                .get_mut(self.id)
+                .get_mut(self.surface.node)
                 .map_err(|e| e.to_string())?;
             if let NodeKind::Mesh(mesh) = &mut node.kind {
                 mesh.geometry = Arc::clone(if ready {
@@ -200,6 +200,7 @@ impl ReefCover {
                 } else {
                     &self.far
                 });
+                self.surface = clip::Surface::plants(self.surface.node, &mesh.geometry);
             }
             self.detailed = ready;
         }
@@ -260,6 +261,10 @@ pub(super) struct RoomReef {
     cover: Option<ReefCover>,
 }
 impl RoomReef {
+    pub fn surface(&self) -> Option<&clip::Surface> {
+        Some(&self.cover.as_ref()?.surface)
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "room survey, live water and actual actor/hull contacts"
