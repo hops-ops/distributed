@@ -5,8 +5,8 @@ use crate::hydrology::water_depth;
 use distributed_game_world::{
     architecture::{Mesh as Architecture, Surface},
     botany::{
-        self, Detail, Harvest, HedgeShape, Organ, PlantTexture, Recipe, Root, Season, Species,
-        SupportPath,
+        self, Detail, Harvest, HedgeShape, LeafShape, Organ, PlantTexture, Recipe, Root, Season,
+        Species, SupportPath,
     },
 };
 use game_sim::mobpit::{
@@ -176,8 +176,8 @@ fn seedling(root: &Root) -> Cover {
     let size = (root.height * root.state.growth).clamp(0.016, 0.21);
     let slender = matches!(root.species.info().recipe, Recipe::Allium)
         || matches!(root.species, Asparagus | Carrot | Parsnip);
-    let green = botany::pigment(root.species.info().green)
-        .map(|v| v.sqrt() * (0.97 - 0.62 * root.state.char));
+    let green =
+        botany::pigment(root.species.info().green).map(|v| 1.3 * v * (1. - 0.64 * root.state.char));
     let leaves = if root.state.growth > 0.22 { 4 } else { 2 };
     for i in 0..leaves {
         let angle = root.yaw + i as f32 * std::f32::consts::PI + (i / 2) as f32 * 1.23;
@@ -186,42 +186,25 @@ fn seedling(root: &Root) -> Cover {
         let radius = length * if slender { 0.055 } else { 0.21 };
         let reach = length * if slender { 0.38 } else { 0.85 };
         let rise = length * if slender { 1.0 } else { 0.48 };
-        let point = |t: f32, side: f32, fold: f32| {
+        let point = |t: f32, side: f32| {
             [
                 root.position[0] + cos * reach * t - sin * side * radius,
-                root.position[1] + rise * t.sqrt() - fold * radius * 0.24,
+                root.position[1] + rise * t.sqrt(),
                 root.position[2] + sin * reach * t + cos * side * radius,
             ]
         };
-        let first = mesh.organs.len() as u32;
-        for (t, side, fold, uv) in [
-            (0., 0., 0., [0.5, 0.]),
-            (0.42, -1., 1., [0., 0.42]),
-            (0.42, 0., 0., [0.5, 0.42]),
-            (0.42, 1., 1., [1., 0.42]),
-            (1., 0., 0., [0.5, 1.]),
-        ] {
-            mesh.positions.extend(point(t, side, fold));
-            mesh.colors.extend(green.map(|v| v * (0.85 + 0.15 * t)));
-            mesh.wind.extend([angle, 0.006 * t]);
-            mesh.organs.push(Organ::Leaf);
-            mesh.maps.push(PlantTexture::Leaf);
-            mesh.texcoords.extend(uv);
+        let first = mesh.organs.len();
+        for t in [0., 0.5, 1.] {
+            for side in [-1., 1.] {
+                mesh.positions.extend(point(t, side));
+                mesh.colors.extend(green.map(|v| v * (0.85 + 0.15 * t)));
+                mesh.wind.extend([angle, 0.006 * t]);
+                mesh.organs.push(Organ::Leaf);
+                mesh.maps.push(PlantTexture::Leaf);
+                mesh.texcoords.extend([0.5 + 0.5 * side, t]);
+            }
         }
-        mesh.indices.extend([
-            first,
-            first + 2,
-            first + 1,
-            first,
-            first + 3,
-            first + 2,
-            first + 1,
-            first + 2,
-            first + 4,
-            first + 2,
-            first + 3,
-            first + 4,
-        ]);
+        mesh.strip(first, [2, 1], LeafShape::Oval, angle);
     }
     mesh
 }

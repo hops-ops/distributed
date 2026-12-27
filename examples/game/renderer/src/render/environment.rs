@@ -848,7 +848,7 @@ impl Environment {
             ctx,
             trees,
             (scars, self.cycle.plant_season()),
-            [self.finishes.rock(), Arc::clone(&self.wood.tree)],
+            Arc::clone(&self.wood.tree),
             &mut self.rain,
         )?;
         let mut radiance: Vec<f32> = structures

@@ -15,8 +15,8 @@ mod support;
 pub use catalog::{Species, BIOMES, CATALOG, SURFACES};
 pub use contact::{Actor, Contact, ContactController};
 pub use mesh::{
-    get_plant_data, get_plant_map, kelp_mesh, reef_crust, trellis_crop_mesh, Mesh, Organ, PlantMap,
-    PlantTexture,
+    get_plant_data, get_plant_map, kelp_mesh, reef_crust, trellis_crop_mesh, LeafShape, Mesh,
+    Organ, PlantMap, PlantTexture,
 };
 pub use planting::{
     bed_plan, cell_seed, field_rows, garden_seed_species, habitat, habitats, lagoon_plan, scatter,
@@ -457,10 +457,16 @@ mod tests {
         assert_eq!(mesh.positions.len() / 3, mesh.organs.len());
         assert_eq!(mesh.positions.len() / 3, mesh.maps.len());
         assert_eq!(mesh.positions.len() / 3 * 2, mesh.texcoords.len());
-        assert!(mesh
-            .texcoords
-            .iter()
-            .all(|v| v.is_finite() && (0. ..=1.).contains(v)));
+        for (uv, &map) in mesh.texcoords.as_chunks::<2>().0.iter().zip(&mesh.maps) {
+            // A strip is moved by twice the number and the shape of its leaf.
+            let [number, shape] = uv.map(|v| (v / 2. + 0.25).floor());
+            assert!(number < 32. && shape <= LeafShape::Round as u8 as f32);
+            assert!(number == 0. || shape > 0.);
+            assert!(shape == 0. || map == PlantTexture::Leaf);
+            assert!([uv[0] - 2. * number, uv[1] - 2. * shape]
+                .iter()
+                .all(|v| (0. ..=1.).contains(v)));
+        }
         assert_eq!(mesh.indices.len() % 3, 0);
         assert!(mesh
             .indices
@@ -519,32 +525,36 @@ mod tests {
         assert_eq!(CATALOG.iter().filter(|i| i.submerged()).count(), 16);
     }
     #[test]
-    fn folded_leaf_uvs_are_local_and_follow_the_ridge() {
+    fn a_leaf_is_a_strip_that_keeps_its_number_at_every_tier() {
         let root = Root::new(Species::Stonecrop, [0.; 3], 713);
         let mesh = get_plant_data(&root, Detail::Macro);
         valid(&mesh);
-        let p = mesh.positions.as_chunks::<3>().0;
         let uv = mesh.texcoords.as_chunks::<2>().0;
-        // The first folded leaf has a base, two shoulders, a tip, two
-        // tapered edges and a raised centre point shared by four faces.
-        assert_eq!(&mesh.maps[..7], &[PlantTexture::Leaf; 7]);
-        assert_eq!(
-            &uv[..7],
-            &[
-                [0.5, 0.],
-                [0., 0.43],
-                [1., 0.43],
-                [0.5, 1.],
-                [0.215, 0.74],
-                [0.785, 0.74],
-                [0.5, 0.43],
-            ]
-        );
-        for axis in [0, 2] {
-            assert!((p[6][axis] - (p[1][axis] + p[2][axis]) * 0.5).abs() < 1e-6);
+        assert!(mesh.maps.iter().all(|&m| m == PlantTexture::Leaf));
+        let [number, shape] = uv[0];
+        assert_eq!(shape, 2. * LeafShape::Oval as u8 as f32);
+        for (i, uv) in uv[..12].iter().enumerate() {
+            assert_eq!(uv[0] - number, (i % 2) as f32);
+            assert!((uv[1] - shape - (i / 2) as f32 / 5.).abs() < 1e-6);
         }
-        assert!(p[6][1] > (p[1][1] + p[2][1]) * 0.5);
-        assert_eq!(&mesh.indices[..6], &[0, 1, 6, 0, 6, 2]);
+        // Its upper side faces up.
+        assert!(mesh.normals().as_chunks::<3>().0[..6]
+            .iter()
+            .all(|n| n[1] > 0.));
+        let numbers = |detail| {
+            let mesh = get_plant_data(&root, detail);
+            let mut all = mesh
+                .texcoords
+                .iter()
+                .step_by(2)
+                .map(|u| (u / 2. + 0.25) as u32)
+                .collect::<Vec<_>>();
+            all.dedup();
+            all
+        };
+        let far = numbers(Detail::Far);
+        assert!(far.len() > 2);
+        assert_eq!(far, numbers(Detail::Macro)[..far.len()]);
         let moved = Root {
             yaw: root.yaw + 1.7,
             position: [13., 7., -9.],
@@ -845,7 +855,8 @@ mod tests {
             }
             leaf_range[0] = leaf_range[0].min(point[1]);
             leaf_range[1] = leaf_range[1].max(point[1]);
-            if *uv != [0.5, 0.] {
+            // The foot of its midrib.
+            if uv.map(|v| v % 2.) != [0.5, 0.] {
                 continue;
             }
             // The leaf starts at its own petiole, and their sway chart

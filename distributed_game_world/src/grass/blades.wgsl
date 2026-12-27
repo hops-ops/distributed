@@ -56,9 +56,10 @@ fn grass_form(override_form:u32, straw:f32, shade:f32, clump:f32, tuft:f32, vari
 // Living leaves and hollow, weathered stems respond differently to
 // species and regional pigment. These are linear reflectances.
 fn grass_green(shade:f32, vigor:f32, hue:f32) -> vec3<f32> {
-    let fresh = mix(vec3(.047,.177,.016), vec3(.197,.387,.039), hue);
-    let glade = mix(fresh, vec3(.034,.133,.049), shade*.74);
-    return glade * mix(vec3(.64,.79,.83),vec3(1.19,1.14,.93),vigor);
+    // Meadows are olive: they reflect about two thirds as much red as green.
+    let fresh = mix(vec3(.080,.148,.021), vec3(.262,.345,.056), hue);
+    let glade = mix(fresh, vec3(.052,.104,.033), shade*.74);
+    return glade * mix(vec3(.70,.77,.80),vec3(1.19,1.10,.93),vigor);
 }
 
 fn grass_straw(hue:f32, clump:f32)->vec3<f32> {

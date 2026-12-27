@@ -99,7 +99,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if dot(N,V)<0. {N = -N;}
     // Sky light, self-occlusion and a thin translucent margin. Preserve
     // the soil's directional shadows from architecture, rocks and actors.
-    let occlusion = .13 + .87*smoothstep(.0,.84,t);
+    let occlusion = .20 + .80*smoothstep(.0,.75,t);
     let diffuse = .27+.73*max(0.,dot(N,L));
     let through = max(0.,dot(-N,L));
     let rim = pow(max(0.,dot(-V,L)),5.);
@@ -120,10 +120,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let spine = 1.-smoothstep(.005,.15,side);
     let edge = smoothstep(.76,.99,side);
     let detail = s.color.a*(.20*edge+.16*spine-.09*side);
-    let tip = mix(vec3(.51,.68,.69),vec3(1.28,1.15,.81),t);
+    let tip = mix(vec3(.61,.68,.60),vec3(1.24,1.14,.84),t);
     let body = s.color.rgb * tip * (1.+detail);
     let indirect = sky*(.87+.25*max(N.y,0.)) + climate.optics.x*.6;
-    let light = indirect + beam * (diffuse + scatter);
+    // Blades throw the light on to one another, so the shaded side is not dark.
+    let light = 1.35*indirect + beam * (1.25*diffuse + 1.5*scatter + vec3(.40,.36,.22));
     let wax = (gleam*(.031+.057*climate.haze.w)+.036*rim*edge) * beam;
     // The game targets an unorm canvas. Convert the leaf radiance here
     // before the renderer mixes it with the display-space valley fog.

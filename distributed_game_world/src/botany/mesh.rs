@@ -4,7 +4,7 @@ use super::{
     mix, pigment, ramp, shade, unit, Detail, Harvest, Recipe, Rgb, Root, Season, Species,
     SpeciesInfo, Strand, Vec3,
 };
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 mod marine;
 mod organs;
@@ -43,6 +43,33 @@ pub enum PlantTexture {
     Fern = 7,
 }
 
+/// What a renderer cuts out of the strip of a leaf. The chart of a strip is moved
+/// across by twice the number of the leaf, and along by twice its shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LeafShape {
+    Oval = 1,
+    /// Dock: long, with waves at the edge.
+    Wavy = 2,
+    /// Nettle.
+    Toothed = 3,
+    /// Plantain, with ribs from end to end.
+    Ribbed = 4,
+    /// Dandelion: lobes that point back.
+    Jagged = 5,
+    /// Ivy and vine.
+    Hand = 6,
+    Clover = 7,
+    /// Yarrow and carrot: divided twice.
+    Feather = 8,
+    /// Vetch and rose: leaflets in pairs.
+    Pairs = 9,
+    /// The frond of a fern.
+    Frond = 10,
+    /// Butterbur: a wide round leaf on a stalk.
+    Round = 11,
+}
+
 /// Double-sided triangle geometry, with world-local metre positions. The
 /// two wind attributes hold a phase and metre compliance; negative compliance
 /// indicates underwater motion. Organ tags identify harvestable components.
@@ -78,6 +105,23 @@ impl Mesh {
         self.maps.push(material.0);
         self.texcoords.extend(material.1.map(|v| v.clamp(0., 1.)));
         index
+    }
+    /// Makes a leaf of the rows of vertices from `first` on. Every leaf of a plant
+    /// has a number, the same one at every tier.
+    pub fn strip(&mut self, first: usize, [rows, columns]: [usize; 2], shape: LeafShape, key: f32) {
+        let number = 2. * key.rem_euclid(32.).floor();
+        for uv in self.texcoords.as_chunks_mut::<2>().0[first..].iter_mut() {
+            uv[0] += number;
+            uv[1] += 2. * shape as u8 as f32;
+        }
+        self.maps[first..].fill(PlantTexture::Leaf);
+        let across = columns as u32 + 1;
+        for row in 0..rows as u32 {
+            for column in 0..columns as u32 {
+                let a = first as u32 + row * across + column;
+                self.quad(a, a + 1, a + across + 1, a + across);
+            }
+        }
     }
     // Keep boundary positions, pigment and wind attributes identical even
     // if the texture chart needs separate vertices at the same point.
@@ -701,71 +745,44 @@ impl Painter<'_> {
             }
         }
     }
-    // A small petiole tapers into a rounded elliptical blade with a pointed
-    // tip. The folded centre leaf ridge catches light from both directions.
-    fn leaf(&mut self, a: Vec3, angle: f32, span: f32, rise: f32, width: f32, color: Rgb) {
-        if !self.species_leaf(a, angle, span, rise, width, color) {
-            self.basic_leaf(a, angle, span, rise, width, color);
-        }
-    }
-    fn basic_leaf(&mut self, a: Vec3, angle: f32, span: f32, rise: f32, width: f32, color: Rgb) {
-        let shoulder = radial(a, angle, span * 0.43, rise * 0.68 + width * 0.18);
-        let tip = radial(a, angle + 0.055, span, rise - width * 0.09);
-        let side = mul(ray(angle + TAU * 0.25), width);
-        let root = self.point(a, shade(color, 0.81), Organ::Leaf, [0.5, 0.]);
-        let l = self.point(
-            add(shoulder, side),
-            shade(color, 0.91),
-            Organ::Leaf,
-            [0., 0.43],
-        );
-        let r = self.point(sub(shoulder, side), color, Organ::Leaf, [1., 0.43]);
-        let t = self.point(tip, shade(color, 1.12), Organ::Leaf, [0.5, 1.]);
-        if self.detail >= Detail::Mid && width > span.abs() * 0.14 {
-            // Narrow outer shoulders avoid the old square-cut leaf tips.
-            let edge = radial(a, angle, span * 0.74, rise * 0.99);
-            let ltip = self.point(
-                add(edge, mul(side, 0.57)),
-                shade(color, 1.02),
-                Organ::Leaf,
-                [0.215, 0.74],
-            );
-            let rtip = self.point(
-                sub(edge, mul(side, 0.57)),
-                shade(color, 1.10),
-                Organ::Leaf,
-                [0.785, 0.74],
-            );
-            if self.detail >= Detail::Near {
-                let ridge = self.point(
-                    add(shoulder, [0., width * 0.34, 0.]),
-                    shade(color, 1.15),
-                    Organ::Leaf,
-                    [0.5, 0.43],
-                );
-                self.mesh.tri(root, l, ridge);
-                self.mesh.tri(root, ridge, r);
-                self.mesh.quad(ridge, l, ltip, t);
-                self.mesh.quad(ridge, t, rtip, r);
-            } else {
-                self.mesh.quad(root, l, ltip, t);
-                self.mesh.quad(root, t, rtip, r);
-            }
-        } else if self.detail >= Detail::Near {
-            let ridge = self.point(
-                add(shoulder, [0., width * 0.29, 0.]),
-                shade(color, 1.13),
-                Organ::Leaf,
-                [0.5, 0.43],
-            );
-            self.mesh.tri(root, l, ridge);
-            self.mesh.tri(root, ridge, r);
-            self.mesh.tri(t, ridge, l);
-            self.mesh.tri(t, r, ridge);
+    /// A leaf is a strip that rises and bends over. A renderer cuts the outline
+    /// and the veins of the species out of it.
+    fn leaf(&mut self, base: Vec3, angle: f32, span: f32, rise: f32, width: f32, color: Rgb) {
+        // The folds of a small leaf are too fine to be seen.
+        let small = width * self.root.height < 0.06;
+        let [rows, columns] = if small {
+            [self.count([1, 1, 2, 2, 5]), 1]
         } else {
-            self.mesh.tri(root, l, r);
-            self.mesh.tri(l, t, r);
+            [self.count([1, 2, 3, 4, 7]), self.count([1, 1, 1, 2, 2])]
+        };
+        let first = self.mesh.maps.len();
+        let turn = angle * 7.3;
+        // What floats lies flat.
+        let bend = if self.root.species.info().floating() {
+            0.05
+        } else {
+            1.
+        };
+        let arch = bend * (0.2 * width + 0.06 * span.abs());
+        for row in 0..=rows {
+            let t = row as f32 / rows as f32;
+            let curve = (PI * t).sin();
+            let height =
+                rise * t * (1.55 - 0.55 * t) + arch * curve - 0.2 * bend * width * t * t * t;
+            let center = radial(base, angle + 0.06 * t * t, span * t, height);
+            for column in 0..=columns {
+                let u = 2. * column as f32 / columns as f32 - 1.;
+                // Both halves rise from the midrib, and their edges are wavy.
+                let edge = u.abs() * curve * (0.12 + 0.2 * (t * 8. + 2. * u + turn).sin())
+                    + 0.22 * u * turn.sin();
+                let side = mul(ray(angle + TAU * 0.25), u * width);
+                let tone = shade(color, 0.84 + 0.26 * t);
+                let at = add(add(center, side), [0., edge * bend * width, 0.]);
+                self.point(at, tone, Organ::Leaf, [0.5 + 0.5 * u, t]);
+            }
         }
+        let shape = self.root.species.leaf();
+        self.mesh.strip(first, [rows, columns], shape, turn);
     }
     /// Low-cost grass blade with an upright spring and a bowed, narrow tip.
     /// The upper segment trails the initial rise instead of ending as a
@@ -1035,41 +1052,6 @@ impl Painter<'_> {
                 .tri(center, first + ((i + 1) % n) as u32, first + i as u32);
         }
     }
-    /// Rounded Petasites foliage, with a shallow basal sinus and radial
-    /// ribs. Preserve its distinctive broad blade even at field detail.
-    fn butterbur_leaf(&mut self, p: Vec3, angle: f32, radius: f32, color: Rgb) {
-        let n = self.count([8, 10, 12, 16, 22]);
-        let center = self.point(
-            add(p, [0., radius * 0.08, 0.]),
-            shade(color, 0.77),
-            Organ::Leaf,
-            [0.5, 0.5],
-        );
-        let first = (self.mesh.positions.len() / 3) as u32;
-        for i in 0..n {
-            let t = i as f32 * TAU / n as f32;
-            let sinus = 1. - 0.25 * ramp(0.68, 1., -t.cos());
-            let edge = (0.92 + 0.055 * (t * 7.).cos() + 0.025 * (t * 3.).sin()) * sinus;
-            let offset = add(
-                mul(ray(angle), t.cos() * radius * edge * 1.04),
-                mul(ray(angle + TAU * 0.25), t.sin() * radius * edge),
-            );
-            self.point(
-                add(
-                    add(p, offset),
-                    [0., radius * (0.04 * (t * 5.).sin() - 0.10), 0.],
-                ),
-                shade(color, 0.84 + 0.22 * (t * 3.).sin().abs()),
-                Organ::Leaf,
-                disk_uv(t, edge),
-            );
-        }
-        for i in 0..n {
-            self.mesh
-                .tri(center, first + ((i + 1) % n) as u32, first + i as u32);
-        }
-    }
-
     fn tuft(&mut self, wide: f32, tall: f32, spread: f32) {
         let narrow = matches!(
             self.root.species.info().recipe,
@@ -1184,57 +1166,18 @@ impl Painter<'_> {
         }
     }
     fn fern(&mut self) {
-        let species = self.root.species;
-        let n = self.count([2, 3, 4, 5, 7]);
-        let pinnae = self.count([2, 3, 4, 7, 10]);
-        let spread = if species == Species::Bracken {
-            1.23
-        } else if species == Species::RoyalFern {
-            0.91
-        } else {
-            0.69
+        let spread = match self.root.species {
+            Species::Bracken => 1.23,
+            Species::RoyalFern => 0.91,
+            _ => 0.69,
         };
+        let n = self.count([4, 5, 6, 8, 11]);
         for frond in 0..n {
-            let a = frond as f32 * 2.399;
-            let r = spread * (0.6 + 0.42 * self.rnd(frond as u32 + 101));
-            let rise = 0.96 - frond as f32 / n as f32 * 0.42;
-            let at = |t: f32| radial([0., 0., 0.], a, t * r, rise * (2. * t - t * t));
-            let segments = self.count([1, 2, 2, 3, 4]);
-            for j in 0..segments {
-                self.stem(
-                    at(j as f32 / segments as f32),
-                    at((j + 1) as f32 / segments as f32),
-                    0.01,
-                    self.leaf,
-                    Organ::Stem,
-                );
-            }
-            for j in 0..pinnae {
-                let t = (j as f32 + 1.) / (pinnae as f32 + 1.);
-                let p = at(t);
-                let w = 0.24 * (1. - 0.78 * t);
-                let col = mix(self.leaf, self.tip, t * 0.42);
-                for sign in [-1., 1.] {
-                    if self.detail >= Detail::Near {
-                        self.leaf(p, a + sign * 1.03, w, 0.055, w * 0.24, col);
-                    } else {
-                        let l = self.point(p, shade(col, 0.7), Organ::Leaf, [0.5, 0.]);
-                        let r = self.point(
-                            at((t + 0.75 / (pinnae + 1) as f32).min(1.)),
-                            col,
-                            Organ::Leaf,
-                            [1., 0.45],
-                        );
-                        let tip = self.point(
-                            radial(p, a + sign * 1.03, w, 0.031),
-                            shade(col, 1.16),
-                            Organ::Leaf,
-                            [0.5, 1.],
-                        );
-                        self.mesh.tri(l, r, tip);
-                    }
-                }
-            }
+            let rank = frond as f32 / n as f32;
+            let long = spread * (0.6 + 0.42 * self.rnd(frond as u32 + 101));
+            let color = mix(self.leaf, self.tip, 0.42 * rank);
+            let rise = 0.96 - 0.42 * rank;
+            self.leaf([0.; 3], frond as f32 * 2.399, long, rise, 0.2 * long, color);
         }
     }
     fn cattail_head(&mut self, p: Vec3, color: Rgb, angle: f32) {
@@ -1704,7 +1647,8 @@ impl Painter<'_> {
                         0.47 + 0.39 * self.rnd(j as u32 + 331),
                     );
                     self.stem([0., 0., 0.], top, 0.019, self.leaf, Organ::Stem);
-                    self.butterbur_leaf(top, a, 0.46, self.leaf);
+                    let foot = radial(top, a, -0.31, 0.);
+                    self.leaf(foot, a, 0.92, 0.04, 0.46, self.leaf);
                 }
             }
             Recipe::StrapFern => self.tuft(0.13, 0.97, 0.72),
@@ -2382,8 +2326,19 @@ fn generate(mesh: &mut Mesh, root: &Root, detail: Detail) {
     .max(root.state.drought.clamp(0., 1.) * 0.86);
     let age = ripening.max(dry).clamp(0., 1.);
     let lift = |rgb| pigment(rgb).map(|v| v * 0.26 + v.sqrt() * 0.74);
-    let green = lift(info.green);
-    let gold = lift(info.gold);
+    // Leaves are dark. What grows under water, and every flower, has to glow.
+    let foliage = |rgb| {
+        if info.submerged() {
+            lift(rgb)
+        } else {
+            let [r, g, b] = pigment(rgb);
+            // Green ones are olive. Red cabbage stays red, and autumn gold.
+            let olive = if g > r.max(b) { 0.75 } else { 0.6 };
+            mix([r, g, b], [0.66 * g, g, 0.32 * g], olive).map(|v| 0.85 * v)
+        }
+    };
+    let green = foliage(info.green);
+    let gold = foliage(info.gold);
     let wet = 1. - 0.18 * root.state.wetness.clamp(0., 1.);
     let char = root.state.char.clamp(0., 1.);
     let soot = pigment(0x2c2520);

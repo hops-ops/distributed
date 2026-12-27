@@ -1,8 +1,20 @@
 // Thin pigment admits angled sunlight. Coral, pods and the stone substrate
 // keep a denser response. Surface rain briefly sharpens the reflected sky.
+// A cut leaf: the sun and the sky shine through it, and it has a little wax.
+fn leaf_surface(s:VertexOut,input:LitSurface)->LitSurface{
+    var result=input;
+    let side=select(-1.,1.,dot(s.normal,input.normal)>=0.);
+    result.normal=leaf_normal*side;
+    result.metalness=0.;
+    result.roughness=.62-.30*max(climate.haze.w,select(0.,.8,s.uv.y<0.));
+    let n=(transpose(u.view)*vec4(result.normal,0.)).xyz;
+    result.emissive=leaf_pigment*vec3(1.22,1.02,.90)*through_leaf(s.position,n);
+    return result;
+}
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
     let id=organ_id(s);
+    if carved {return leaf_surface(s,input);}
     let leaf=id==0 || id==7;
     let petal=id==1;
     let pad=id==2;

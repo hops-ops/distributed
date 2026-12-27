@@ -11,6 +11,9 @@ struct VegetationMotion {
 @group(1) @binding(5) var organ_sampler:sampler;
 var<private> tissue:vec4<f32>;
 var<private> vein_relief:f32;
+// A leaf that is cut out of a strip has a normal of its own.
+var<private> carved:bool;
+var<private> leaf_normal:vec3<f32>;
 // Each face of a rooted plant has the same upper ID. Zero is untracked.
 fn plant_tag(s:VertexOut)->u32 {return u32(round(s.color.a))-1u;}
 fn organ_id(s:VertexOut)->i32 {return i32(plant_tag(s)&7u);}
@@ -55,11 +58,58 @@ fn deform(position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     return position + vec3(sway + shove.x, lift - 0.12 * sway - push * 0.51, 0.42 * sway + flutter + shove.y);
 }
 
+var<private> leaf_relief:f32;
+// Its pigment without the snow on it, which no light comes through.
+var<private> leaf_pigment:vec3<f32>;
+// The colour of a leaf and how much of the pixel it covers. At `p` of its chart a
+// pixel is so `fine`, and half the width of the leaf is so many metres.
+fn leaf_skin(s:VertexOut,shape:i32,pigment:vec3<f32>,p:vec2<f32>,number:f32,fine:f32,size:f32)->vec4<f32>{
+    let key=leaf_hash(vec2(number,round(s.uv.x*37.)));
+    let near=1.-smoothstep(.10,.45,fine);
+    let leaf=cut_leaf(shape,p,key*9.);
+    let blotch=leaf_noise(p*1.4+key*61.);
+    let speck=leaf_noise(p*5.3+key*23.);
+    // Snails eat holes in some leaves.
+    let whole=min(leaf.inside,(.80+.25*fract(key*7.)-blotch)*.7);
+    let cover=mix(clamp(whole/fine+.5,0.,1.),.62,smoothstep(.7,1.6,fine));
+    if cover<=0. {return vec4(0.);}
+    leaf_relief=size*near*(.05*leaf.quilt-.03*leaf.vein+.05*blotch+.01*speck);
+    var color=pigment*(.95+.50*blotch+.30*fract(key*5.))*mix(1.,.80+.30*leaf.quilt,near);
+    // The fronds of ferns are thin and let more light through than they throw back.
+    if shape==10 {color*=vec3(.94,.84,.86);}
+    color=mix(color,color*vec3(1.55,1.30,1.25)+.012,leaf.vein*(.25+.35*near));
+    // Old leaves turn yellow from the rim, and then brown.
+    // A leaf that is divided finely dries leaflet by leaflet, the tip first.
+    let divided=shape>=8 && shape<=10;
+    let dry=select(.6*(blotch-.5)+.35*(1.-smoothstep(0.,.35,leaf.inside)),.6*(p.y/LONG-.5)+.4*(speck-.5),divided);
+    let age=1.5*fract(key*3.)-1.05+dry;
+    color=mix(color,color*vec3(1.8,1.25,.7),smoothstep(.0,.45,age));
+    color=mix(color,vec3(.150,.105,.052)*(.5+speck),smoothstep(.45,.70,age));
+    color=mix(color,vec3(.10,.055,.028),smoothstep(.80,.88,speck)*step(.55,key)*.8);
+    if !fragment_front {
+        color=mix(color,vec3(dot(color,vec3(.25,.65,.1)))*vec3(1.,1.12,.86),.45)*1.35;
+    }
+    return vec4(color,cover);
+}
 fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let id=organ_id(s);
     let distance=length(s.view_position);
     let detail=1.-smoothstep(4.,18.,distance);
+    let at=floor(s.uv1*.5+.25);
+    let shape=i32(at.y);
+    carved=shape>0;
     tissue=textureSample(organ_maps,organ_sampler,clamp(s.uv1,vec2(0.),vec2(1.)),id);
+    let p=vec2(2.*(s.uv1.x-2.*at.x)-1.,(s.uv1.y-2.*at.y)*LONG);
+    let dx=dpdx(p); let dy=dpdy(p);
+    let size=sqrt(length(cross(dpdx(s.view_position),dpdy(s.view_position)))/max(abs(dx.x*dy.y-dx.y*dy.x),1.e-9));
+    var skin=vec4(base.rgb,1.);
+    leaf_relief=0.;
+    if carved {
+        skin=leaf_skin(s,shape,base.rgb,p,at.x,max(length(dx),length(dy)),size);
+        tissue=vec4(.5);
+    }
+    leaf_normal=stone_face(normalize(s.normal),s.view_position,leaf_relief,1.);
+    if skin.a<=0. {discard;}
     let plant=plant_tag(s)>>3u;
     if plant!=0u {
         // One bit per rooted plant or strip of furrow. The low two bits
@@ -76,7 +126,7 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let blossom=id==1;
     let pad=id==2;
     let mineral=id==3 || id==4;
-    let blade=id==7 || id==0;
+    let blade=!carved && (id==7 || id==0);
     let midrib=max(0.,1.-abs(s.uv1.x-.5)*22.);
     let rim=smoothstep(.71,1.,abs(s.uv1.x*2.-1.));
     let vein=select(tissue.r*.48+tissue.b*.45+midrib*.40,tissue.g,pad);
@@ -102,12 +152,13 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     // their original pigment. A little of the green shows through the snow.
     let exposure=smoothstep(.02,.29,flex)*terrestrial;
     let settled=deposition(s.position);
-    let frost=settled.x*exposure*(.51+.49*up);
+    var frost=settled.x*exposure*(.51+.49*up);
+    if carved {frost=settled.x*smoothstep(.50,1.05,up+.3*leaf_noise(s.local_position.xz*31.))*select(.3,1.,fragment_front);}
     let autumn=(1.-smoothstep(.10,.25,abs(breeze.motion.z-.5)))*.28*terrestrial;
     let wet=settled.y*.12;
     // Preserve flower, fruit, aquatic and char cues over the landscape dye.
-    var leaf=base.rgb;
-    if climate.region_stone.w>0. && terrestrial>.5 && (blade || id==5) {
+    var leaf=skin.rgb;
+    if climate.region_stone.w>0. && terrestrial>.5 && (blade || carved || id==5) {
         let cue=select(climate.region_canopy.rgb,climate.region_timber.rgb,id==5);
         leaf=regional_color(leaf,cue,.60);
     }
@@ -115,6 +166,8 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let winter=mix(color,color*vec3(.61,.74,.80),settled.x*terrestrial);
     let tip=select(0.,smoothstep(.38,.98,s.uv1.y),blade);
     let young=mix(vec3(.78,.89,.84),vec3(1.24,1.13,.92),tip);
+    if carved {vein_relief=0.;}
     let tissue_color=winter*(1.+vein_relief)*mix(vec3(1.),young,select(0.,.64,blade));
-    return vec4(mix(tissue_color,vec3(.73,.84,.92),.73*frost),1.);
+    leaf_pigment=tissue_color*(1.-frost);
+    return vec4(mix(tissue_color,select(vec3(.73,.84,.92),vec3(.80,.86,.92),carved),select(.73,.95,carved)*frost),skin.a);
 }
