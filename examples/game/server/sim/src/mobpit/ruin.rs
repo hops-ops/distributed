@@ -697,9 +697,10 @@ mod tests {
         (room, on)
     }
 
-    /// Walk from one place of a cottage toward another one.
-    fn stroll(room: &RoomMovement, on: &Frame, from: [f32; 2], to: [f32; 2]) -> V3 {
-        let [a, b] = [from, to].map(|[x, y]| on.place([x, y, 0.5]));
+    /// Walk from one place of a building toward another one, on the lattice of
+    /// that.
+    fn stroll(room: &RoomMovement, on: &Frame, from: V3, to: [f32; 2]) -> V3 {
+        let [a, b] = [from, [to[0], to[1], from[2]]].map(|p| on.place(p));
         let way = [b[0] - a[0], b[1] - a[1]];
         let far = way[0].hypot(way[1]);
         let mut s = PitState {
@@ -715,6 +716,9 @@ mod tests {
                 ..PitInput::default()
             };
             s = room.step(s, input);
+            if (b[0] - s.x).hypot(b[1] - s.y) < 0.1 {
+                break;
+            }
         }
         on.find([s.x, s.y, s.z])
     }
@@ -748,7 +752,7 @@ mod tests {
         let door = plan.seats.iter().find(step).expect("a step");
         let x = (f32::from(door.at[0]) + 0.5 * f32::from(door.size[0])) * 1e-3;
         let floor = f32::from(house::FLOOR) * CELL;
-        let inside = stroll(&room, &on, [x, -1.6], [x, 2.4]);
+        let inside = stroll(&room, &on, [x, -1.6, 0.5], [x, 2.4]);
         assert!(inside[1] > 1.9, "{inside:?}");
         assert!((inside[2] - floor).abs() < 0.02, "{inside:?}");
         // Along the room and against each wall.
@@ -758,7 +762,7 @@ mod tests {
             ([-1., 2.4], 0, 0.),
             ([x, d + 1.], 1, d),
         ] {
-            let there = stroll(&room, &on, [x, 2.4], to);
+            let there = stroll(&room, &on, [x, 2.4, 0.5], to);
             assert!(
                 (there[k] - most).abs() < 1.2 && (there[k] - most).abs() > 0.35,
                 "{there:?}"
@@ -766,14 +770,37 @@ mod tests {
         }
         // Not through the wall beside the door, nor through a window.
         for x in [0.6, 4.3, 5.6] {
-            assert!(stroll(&room, &on, [x, -1.6], [x, 2.4])[1] < 0., "{x}");
+            assert!(stroll(&room, &on, [x, -1.6, 0.5], [x, 2.4])[1] < 0., "{x}");
         }
     }
 
     #[test]
     fn a_way_out_can_be_hewn_through_a_cottage() {
         let (room, on) = cottage(|[x, y, z]| y > 3.9 && (x - 2.).abs() < 0.8 && z < 1.9 && z > 0.);
-        let out = stroll(&room, &on, [2., 2.4], [2., 6.4]);
+        let out = stroll(&room, &on, [2., 2.4, 0.5], [2., 6.4]);
         assert!(out[1] > 5.4, "{out:?}");
+    }
+
+    #[test]
+    fn a_temple_is_entered_up_its_steps() {
+        let (_, room) = rooms()
+            .find(|(_, r)| is(r, Building::Temple))
+            .expect("a temple");
+        let on = room.ruin().unwrap().frames[0];
+        // From the front between two columns and through the door, then onto the
+        // floor from a side and from the back. A frame ends anywhere before a
+        // step.
+        for off in [0., 0.03, 0.06, 0.09, 0.12, 0.15] {
+            for (from, to) in [
+                ([4.836, -2. - off], [4.836, 6.4]),
+                ([-2. - off, 4.836], [1.3, 4.836]),
+                ([4.836, 13.5 + off], [4.836, 10.4]),
+            ] {
+                let at = stroll(&room, &on, [from[0], from[1], 0.5], to);
+                let far = (at[0] - to[0]).hypot(at[1] - to[1]);
+                assert!(far < 0.3, "{from:?} {to:?} {at:?}");
+                assert!((at[2] - 1.24).abs() < 0.02, "{at:?}");
+            }
+        }
     }
 }

@@ -2800,7 +2800,7 @@ fn mob_slots(seed: u32, at: (i32, i32)) -> Vec<RoomMob> {
                 x * x + y * y < r * r
             })
         };
-        while ring > 6. && (upland.craggy(ring * dx, ring * dy, 0.8) || built(ring)) {
+        while ring > 6. && upland.craggy(ring * dx, ring * dy, 0.8) || ring > 5. && built(ring) {
             ring -= 0.5;
         }
         // Elites only where it is dangerous; brutes grow with danger.
