@@ -24,6 +24,7 @@ use std::cell::RefCell;
 pub mod arms;
 pub mod city;
 pub mod companion;
+use arms::yard;
 pub mod drainage;
 pub mod earth;
 pub mod encounter;
@@ -385,6 +386,7 @@ pub struct RoomMovement {
     curb: usize,
     ruin: Option<Plan>,
     open: u8,
+    sealed: u8,
     portal: Option<portal::Portal>,
 }
 
@@ -422,7 +424,12 @@ impl RoomMovement {
             original: None,
             excavation: earth::Excavation::default(),
             dry: earth::DryCuts::default(),
-            portal: portal::portal(context.seed, at),
+            sealed: yard::sealed(at),
+            portal: if yard::practice(at) {
+                None
+            } else {
+                portal::portal(context.seed, at)
+            },
         }
     }
 
@@ -478,8 +485,12 @@ impl RoomMovement {
     /// The room that a player has walked on into, and their state there.
     pub fn onward(&self, s: PitState) -> Option<((i32, i32), PitState)> {
         let PitRoomContext { seed, x, y } = self.context;
+        if yard::practice((x, y)) {
+            return None;
+        }
         if let Some(step) = crossing(s.x, s.y) {
-            return Some(((x + step.0, y + step.1), into_neighbour(step, s)));
+            let to = (x + step.0, y + step.1);
+            return (!yard::practice(to)).then(|| (to, into_neighbour(step, s)));
         }
         let portal = self.portal?;
         Some((portal.to, portal.through(seed, (x, y), s)?))
@@ -551,6 +562,21 @@ impl RoomMovement {
     }
 
     pub fn step(&self, state: PitState, input: PitInput) -> PitState {
+        let mut out = self.travel(state, input);
+        if self.sealed != 0 && !yard::practice((self.context.x, self.context.y)) {
+            let limit = arena::HALF - arena::PLAYER_RADIUS;
+            if self.sealed & (if out.x > 0. { 1 } else { 2 }) != 0 {
+                (out.x, out.vx) = clamp_axis(out.x, out.vx, limit);
+            }
+            if self.sealed & (if out.y > 0. { 4 } else { 8 }) != 0 {
+                (out.y, out.vy) = clamp_axis(out.y, out.vy, limit);
+            }
+            out = canonicalize(out);
+        }
+        out
+    }
+
+    fn travel(&self, state: PitState, input: PitInput) -> PitState {
         let input = input.controls();
         if state.drive != 0 || input.buttons & PitInput::INTERACT != 0 {
             if let Some((next, _)) = self.road_step(state, input) {
@@ -586,6 +612,18 @@ impl RoomMovement {
         } else {
             &self.solids.local
         };
+        if yard::practice((self.context.x, self.context.y)) {
+            let mut next = step_among(state, input, &[], &self.ground, 0);
+            // Vaulting the low range rail cannot put a player downrange.
+            if (self.context.x, self.context.y) == yard::RANGE {
+                let limit = arms::range::FIRING_Y + 2.;
+                if next.y > limit {
+                    next.y = limit;
+                    next.vy = 0.;
+                }
+            }
+            return canonicalize(next);
+        }
         let next = step_among(state, controls, circles, &self.ground, self.open);
         let floor = ground(&self.ground, next.x, next.y).0;
         let water = water_at([next.x, next.y]);
@@ -1340,6 +1378,9 @@ const KEEP: [(f32, f32, f32); 7] = [
 /// points, the mob homes and the other obstacles (by at least a player's
 /// width), so the floor stays one connected place. Pure and deterministic.
 pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
+    if yard::practice(room) {
+        return (0, vec![]);
+    }
     if city::block(seed, room).is_some() {
         return (city::CITY, Vec::new());
     }
@@ -1686,6 +1727,9 @@ pub const WALL_THICKNESS: f32 = 0.4;
 /// classic room) and each other. Placed before the room's other
 /// obstacles, which keep clear of them. Pure and deterministic.
 pub fn room_ramps(seed: u32, room: (i32, i32)) -> Vec<Ramp> {
+    if yard::practice(room) {
+        return vec![];
+    }
     if drainage::offshore_room(seed, room) || !settled(seed, room) {
         return Vec::new();
     }
@@ -1847,6 +1891,9 @@ fn clear_of_cross(x: f32, y: f32, r: f32) -> bool {
 /// wide, far enough out to keep clear of the spawn points and the boss's
 /// home. Crossing the room means jumping it. Pure and deterministic.
 pub fn room_holes(seed: u32, room: (i32, i32)) -> Vec<Hole> {
+    if yard::practice(room) {
+        return vec![];
+    }
     if city::block(seed, room).is_some()
         || room.0.unsigned_abs() + room.1.unsigned_abs() < 2
         || !upland::upland(seed, room).level()
@@ -1934,6 +1981,9 @@ const OPEN_PERCENT: u32 = 35;
 /// (that would be a way round the trench).
 fn edge_open(seed: u32, room: (i32, i32), step: (i32, i32)) -> bool {
     let other = (room.0 + step.0, room.1 + step.1);
+    if yard::practice(room) || yard::practice(other) {
+        return false;
+    }
     if city::block(seed, room).is_some() || city::block(seed, other).is_some() {
         // The street flows out into the surrounding terrain on every side.
         return true;
@@ -1980,6 +2030,9 @@ pub fn open_sides(seed: u32, room: (i32, i32)) -> u8 {
 /// stepping stones at floor level to hop across on. Pure and
 /// deterministic.
 pub fn room_platforms(seed: u32, room: (i32, i32)) -> Vec<Platform> {
+    if yard::practice(room) {
+        return vec![];
+    }
     if drainage::offshore_room(seed, room) || !settled(seed, room) {
         return Vec::new();
     }
@@ -2269,6 +2322,18 @@ fn footing_levels(
 /// lake beds on both sides of a handoff. Currents and seasonal water levels
 /// change independently of this submerged collision floor.
 pub fn room_terrain(seed: u32, room: (i32, i32)) -> Heightfield {
+    if yard::practice(room) {
+        let edge = arena::HALF + PASSAGE;
+        let n = (edge * 2. / TERRAIN_CELL) as usize + 1;
+        return Heightfield::from_samples(
+            [-edge, -edge],
+            TERRAIN_CELL,
+            n,
+            n,
+            vec![yard::FLOOR; n * n],
+        )
+        .triangulated();
+    }
     let catchment = drainage::Catchment::new(seed, room);
     let edge = arena::HALF + PASSAGE;
     catchment.terrain(edge, TERRAIN_CELL)
@@ -2301,6 +2366,11 @@ fn add_city(ground: &mut Colliders, solids: &[city::CitySolid], damage: &city::D
 }
 
 fn room_bed(seed: u32, room: (i32, i32), ramps: &[Ramp], platforms: &[Platform]) -> Colliders {
+    if yard::practice(room) {
+        let mut bed = Colliders::new().with_terrain(room_terrain(seed, room), LAYER_FLOOR);
+        yard::build(room, &mut bed);
+        return bed;
+    }
     platforms
         .iter()
         .map(Platform::collider)
@@ -2541,6 +2611,17 @@ fn add_room_solids(
     sites: living::Sites,
     layout: &PitRoomLayout,
 ) -> Colliders {
+    if yard::practice(room) {
+        // Only rays travel past the firing apron. No doorway or next
+        // room is needed for a 100 m shot down the gallery.
+        if room == yard::RANGE {
+            ground.push(
+                Collider::aabb([-12., arena::HALF + PASSAGE], [12., 94.], yard::FLOOR)
+                    .on_layers(LAYER_FLOOR),
+            );
+        }
+        return ground;
+    }
     for (p, r, top) in sites.ledge() {
         ground.push(Collider::cylinder(p, r, top).on_layers(LAYER_SOLID));
     }
@@ -2602,6 +2683,13 @@ fn add_room_solids(
         let (near, far) = (sign * h, sign * (h + t));
         let (near, far) = (near.min(far), near.max(far));
         let (north_south, east_west) = if sign > 0.0 { (4, 1) } else { (8, 2) };
+        let sealed = yard::sealed(room);
+        if sealed & north_south != 0 {
+            stand(&mut colliders, [-d, near], [d, far]);
+        }
+        if sealed & east_west != 0 {
+            stand(&mut colliders, [near, -d], [far, d]);
+        }
         for (a, b) in [([-h - t, near], [-d, far]), ([d, near], [h + t, far])] {
             // A wall along x (north/south), then the same along y (east/west).
             if open & north_south == 0 {
@@ -2852,12 +2940,11 @@ pub fn boss_room(seed: u32, hood: (i32, i32)) -> (i32, i32) {
             hood.1.wrapping_mul(HOOD_ROOMS).wrapping_add(k / HOOD_ROOMS),
         )
     };
-    let room = pick((h % 9) as i32);
-    if room == (0, 0) {
-        pick(((h % 9) as i32 + 1) % 9)
-    } else {
-        room
+    let mut i = (h % 9) as i32;
+    while pick(i) == (0, 0) || yard::practice(pick(i)) {
+        i = (i + 1) % 9;
     }
+    pick(i)
 }
 
 /// Rooms from `room` to the nearest boss room (Chebyshev, capped at
@@ -2888,7 +2975,11 @@ pub fn pit_room(room: &PitRoomContext) -> PitRoomLayout {
     let danger = (1 + distance / 3).min(3) as u8;
     let mut mobs = mob_slots(room.seed, at);
     let hood = hood_of(at);
-    let boss = boss_room(room.seed, hood) == at;
+    let training = yard::practice(at);
+    if training {
+        mobs.clear();
+    }
+    let boss = !training && boss_room(room.seed, hood) == at;
     if boss {
         mobs.push(RoomMob {
             tier: BOSS_TIER,
@@ -2912,9 +3003,21 @@ pub fn pit_room(room: &PitRoomContext) -> PitRoomLayout {
         ramps: room_ramps(room.seed, at),
         holes,
         platforms: room_platforms(room.seed, at),
-        city: city::solids(room.seed, at),
-        open: open_sides(room.seed, at),
-        portals: portal::PortalSite::of(room.seed, at),
+        city: if training {
+            vec![]
+        } else {
+            city::solids(room.seed, at)
+        },
+        open: if training {
+            0
+        } else {
+            open_sides(room.seed, at)
+        },
+        portals: if training {
+            vec![]
+        } else {
+            portal::PortalSite::of(room.seed, at)
+        },
     }
 }
 
@@ -3255,7 +3358,7 @@ pub fn reach_rooms(room: (i32, i32), near: u8) -> Vec<(i32, i32)> {
 /// doorways.
 pub fn wake_allowed(from: (i32, i32), to: (i32, i32)) -> bool {
     let doors = from.0.abs_diff(to.0).saturating_add(from.1.abs_diff(to.1));
-    (1..=WAKE_DOORS).contains(&doors)
+    !yard::practice(from) && !yard::practice(to) && (1..=WAKE_DOORS).contains(&doors)
 }
 
 #[cfg(test)]
@@ -4957,6 +5060,53 @@ mod tests {
             );
         }
         s
+    }
+
+    #[test]
+    fn the_training_sites_are_isolated_from_doorways_portals_wake_and_bosses() {
+        for site in [yard::ROOM, yard::RANGE] {
+            for seed in 0..32 {
+                assert!(!yard::practice(boss_room(seed, hood_of(site))));
+                assert!(portal::portal(seed, site).is_none());
+                assert!(portal::portal(seed, (site.0 - portal::LAYER, site.1)).is_none());
+            }
+            for (bit, (dx, dy)) in DOORWAYS {
+                let from = (site.0 - dx, site.1 - dy);
+                if yard::practice(from) {
+                    continue;
+                }
+                assert!(!wake_allowed(from, site));
+                assert_eq!(open_sides(DEFAULT_SEED, from) & bit, 0);
+                let movement = RoomMovement::new(PitRoomContext {
+                    seed: DEFAULT_SEED,
+                    x: from.0,
+                    y: from.1,
+                });
+                let mut state = PitState {
+                    x: dx as f32 * 19.5,
+                    y: dy as f32 * 19.5,
+                    z: 45.,
+                    ..Default::default()
+                };
+                let input = PitInput {
+                    mx: (dx * 127) as i8,
+                    my: (dy * 127) as i8,
+                    ..Default::default()
+                };
+                for _ in 0..60 {
+                    state = movement.step(state, input);
+                    assert!(state.x.abs().max(state.y.abs()) < arena::HALF);
+                    assert!(movement.onward(state).is_none());
+                }
+                assert!(movement
+                    .onward(PitState {
+                        x: dx as f32 * 22.,
+                        y: dy as f32 * 22.,
+                        ..state
+                    })
+                    .is_none());
+            }
+        }
     }
 
     #[test]

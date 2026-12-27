@@ -27,6 +27,7 @@ struct Live {
     resting: bool,
     bounces: u8,
     step: u16,
+    bout: Option<u64>,
     pinned: u64,
     lit: Option<u64>,
     on: u32,
@@ -95,6 +96,7 @@ impl Pouch {
         action: u16,
         eye: Point,
         dir: Point,
+        bout: Option<u64>,
     ) -> bool {
         let tick = ctx.tick();
         let mut held = self
@@ -128,6 +130,7 @@ impl Pouch {
                 resting: false,
                 bounces: 0,
                 step: 0,
+                bout,
                 pinned: tick,
                 lit: (!g.lit_on_sticking).then_some(tick),
                 on: 0,
@@ -169,6 +172,10 @@ impl Pouch {
             false
         });
         self.live.retain_mut(|a| {
+            if a.bout != room.practice.round(a.player) {
+                ctx.broadcast(&a.event(GONE, Vec::new()));
+                return false;
+            }
             if a.holding
                 && (tick.saturating_sub(a.updated) > 6
                     || millis(tick, a.pinned) > 8000
@@ -306,6 +313,33 @@ impl Live {
     fn blast(&self, room: &mut MobPit, ctx: &mut Ctx<'_, MobPit>) -> Vec<ArmsHit> {
         let at = along(self.flight.at, [0., 0., 1.], grenades::LIFT);
         let mut hits = Vec::new();
+        if let Some(g) = room.practice.duel.as_deref_mut() {
+            for (&id, p) in &room.players {
+                if !g.blasted(self.player, id) {
+                    continue;
+                }
+                let b = practice::Body::of(id, p);
+                let Some((d, part)) =
+                    grenades::exposure(at, b.feet, &b.pose.shape(), self.g.radius, |from, to| {
+                        !blocked(ctx.colliders(), from, to)
+                    })
+                else {
+                    continue;
+                };
+                let push = Ray::new(at, delta(b.feet, at), 1.).dir;
+                let mut hit = ArmsHit::impact(0, 5, Stuff::Flesh, b.feet, push);
+                hit.target = b.entity;
+                hit.zone = part as u8;
+                (hit.damage, hit.down) = g.blast(
+                    self.player,
+                    id,
+                    self.g.harm(d),
+                    ctx.unix_ms(),
+                    [push[0] * 4., push[1] * 4.],
+                );
+                hits.push(hit);
+            }
+        }
         for i in 0..room.mobs.len() {
             let m = &room.mobs[i];
             if m.state == MobState::Dead {

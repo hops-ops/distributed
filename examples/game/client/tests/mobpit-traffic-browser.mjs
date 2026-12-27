@@ -137,6 +137,8 @@ test('a car crosses a live boundary and a second driver takes the parked car', {
 		assert.equal(await page.evaluate(() => window.mobpit.client.predictor.active), true);
 		// Only the destination has this car now. A fresh browser gets the
 		// parked coordinates from the room without a local boarding history.
+		// The first browser need not be present to keep the vehicle parked.
+		await page.close();
 		// Delay only incoming state for the return driver's exit. The
 		// predictor, input stream, animation and real room all keep ticking.
 		const other = await enter(h, 'ReturnTrip', north,

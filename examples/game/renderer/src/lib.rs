@@ -26,6 +26,9 @@ mod raptor;
 mod quadruped;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod training;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod room_window;
 
 #[cfg(any(target_arch = "wasm32", test))]

@@ -467,6 +467,46 @@ pub struct ArmsHit {
 /// Mob Pit's events.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitEvent {
+    /// Scores and round clock are independent of a player's PvE health.
+    #[game_event(id = 20)]
+    Duel {
+        phase: u8,
+        round: u8,
+        mode: u8,
+        fighters: Vec<MatchFighter>,
+        names: Vec<String>,
+        score: Vec<u8>,
+        took: u8,
+        ms: u32,
+        limit: u8,
+    },
+    #[game_event(id = 21)]
+    MatchRefused { reason: u8, limit: u8 },
+    /// Synchronise moving range targets. One bit per fallen silhouette.
+    #[game_event(id = 22)]
+    RangeState { tick: u32, fallen: u8 },
+    #[game_event(id = 23)]
+    RangeHit {
+        by: u32,
+        shot: u16,
+        round: u8,
+        target: u8,
+        zone: u8,
+        damage: u8,
+        down: bool,
+        distance: u16,
+        time: u16,
+    },
+
+    /// A close strike in a match. Its health stays on the board.
+    #[game_event(id = 24)]
+    Bash {
+        by: u32,
+        x: f32,
+        y: f32,
+        z: f32,
+        hit: ArmsHit,
+    },
     /// Live impact only. Joining observers get the settled ground in PitView.
     #[game_event(id = 16)]
     Blast { x: f32, y: f32, z: f32 },
@@ -1661,6 +1701,7 @@ pub struct MobPit {
     /// Ranged shots of this tick, resolved after the players stepped.
     fires: Vec<Fire>,
     ordnance: arms::Ordnance,
+    practice: arms::Practice,
     /// The content pack of the room's content version.
     pack: ContentPack,
     /// Seeded ground, obstacles and open sides for this activation.
@@ -1697,6 +1738,7 @@ enum Killer {
 /// A melee swing with the position at the exact consumed command.
 struct Swing {
     player: PlayerId,
+    timing: Option<ShotTiming>,
     strike: Strike,
     damage: i32,
 }
@@ -1712,7 +1754,15 @@ struct Fire {
     compensated: bool,
 }
 
-fn spawn_state(player: PlayerId, ground: &Colliders) -> MoveState {
+fn spawn_state(player: PlayerId, ground: &Colliders, room: (i32, i32)) -> MoveState {
+    if let Some([x, y, z]) = rooms::arms::yard::spawn(room) {
+        return MoveState {
+            x,
+            y,
+            z,
+            ..MoveState::default()
+        };
+    }
     let (x, y) = spawn_point(player);
     rooms::canonicalize(MoveState {
         x,
@@ -1960,7 +2010,6 @@ impl MobPit {
             .collect();
         for (id, p) in &mut self.players {
             p.melee.advance(elapsed);
-            p.hands.advance(elapsed);
             p.swing_cd = p.swing_cd.saturating_sub(elapsed);
             p.fire_cd = p.fire_cd.saturating_sub(elapsed);
             p.shot_anim = p.shot_anim.saturating_sub(1);
@@ -1986,7 +2035,7 @@ impl MobPit {
                 // Dead: inputs are consumed but ignored.
                 let _ = ctx.take_inputs(*id, ConsumePolicy::Drain);
                 if tick >= until {
-                    p.state = spawn_state(*id, self.movement.ground());
+                    p.state = spawn_state(*id, self.movement.ground(), self.room.room);
                     p.hp = PLAYER_HP;
                     p.condition.revive(ctx.unix_ms());
                     p.hands = arms::Hands::default();
@@ -2000,6 +2049,10 @@ impl MobPit {
             }
             p.approach.step();
             while let Some(input) = self.credits.take_next(ctx, *id) {
+                // The room may drain multiple funded 30 Hz frames after a
+                // stall. Advance weapon timers once for each of those frames,
+                // exactly as on the predicting client, never from client time.
+                p.hands.advance(1);
                 let client_tick = input.client_tick;
                 let input = input.input;
                 if let Some(part) = input.fitting() {
@@ -2012,6 +2065,8 @@ impl MobPit {
                     self.encounter.ask(*id);
                 }
                 let input = input.controls();
+                self.practice.request(*id, p, input);
+                let held = self.practice.holding(*id);
                 p.wardrobe.movement(&mut p.state);
                 p.approach.exploring = input.buttons & PitInput::EXPLORE != 0;
                 // Same step as the Wasm predictor, with the room already prepared.
@@ -2019,89 +2074,92 @@ impl MobPit {
                     && p.state.travel & rooms::living::USING == 0;
                 p.state.ambient = self.landscape.ambient(p.state);
                 let before = p.state;
-                let mut collision = None;
-                if before.drive == 0 && input.pull() {
-                    if action {
-                        cabins.request_pull(*id);
-                    }
-                    // Only the initial edge can request a pull. Holding this
-                    // chord must not board, attack or interact with a crop.
-                    p.state = self.movement.step(before, input);
-                    continue;
-                }
-                if let Some(seated) = (action && before.drive == 0)
-                    .then(|| cabins.board(before, self.movement.parking()))
-                    .flatten()
-                {
-                    p.state = seated;
-                } else if cabins.waiting(before, &self.street.alighting) {
-                    p.state.vx = 0.;
-                    p.state.vy = 0.;
-                    p.state.drive |= 1 << 29;
-                    p.state.buf = 0;
-                    p.state.cd = 0;
-                } else if let Some((next, impact)) = (before.drive != 0)
-                    .then(|| self.movement.road_step(before, input))
-                    .flatten()
-                {
-                    p.state = next;
-                    collision = impact;
-                } else {
-                    p.state = self.movement.step(before, input);
-                }
-                if before.drive != 0 || p.state.drive != 0 {
-                    // Other driven vehicles are authoritative, just as other
-                    // players are. Test the same footprints as parked traffic.
-                    if let Some(v) = Vehicle::of(p.state) {
-                        let from = Vehicle::of(before);
-                        if let Some(&(other, hull)) = traffic
-                            .iter()
-                            .find(|(other, hull)| other != id && v.blocked_by(from, *hull))
-                        {
-                            if let Some(body) = from {
-                                let crash = traffic::bump(body, hull, p.state);
-                                passes.push(traffic::Pass::collision(*id, other, before, crash));
-                            }
-                            p.state = rooms::canonicalize(MoveState {
-                                vx: -before.vx * 0.12,
-                                vy: -before.vy * 0.12,
-                                buf: 0,
-                                cd: 0,
-                                ..before
-                            });
-                        } else if from.is_some() {
-                            passes.push(traffic::Pass::moving(*id, before, p.state, collision));
+                if !held {
+                    let mut collision = None;
+                    if before.drive == 0 && input.pull() {
+                        if action {
+                            cabins.request_pull(*id);
                         }
+                        // Only the initial edge can request a pull. Holding this
+                        // chord must not board, attack or interact with a crop.
+                        p.state = self.movement.step(before, input);
+                        continue;
                     }
-                    if self
-                        .movement
-                        .transfer_vehicle(before, p.state, &mut p.locals)
+                    if let Some(seated) = (action && before.drive == 0)
+                        .then(|| cabins.board(before, self.movement.parking()))
+                        .flatten()
                     {
-                        ctx.set_colliders(self.movement.colliders());
-                    }
-                    cabins.update(*id, p.state, p.locals);
-                    traffic.retain(|(who, _)| who != id);
-                    if let Some(v) = Vehicle::of(p.state) {
-                        traffic.push((*id, v));
-                    }
-                    p.face = Drive(if p.state.drive != 0 {
-                        p.state.drive
+                        p.state = seated;
+                    } else if cabins.waiting(before, &self.street.alighting) {
+                        p.state.vx = 0.;
+                        p.state.vy = 0.;
+                        p.state.drive |= 1 << 29;
+                        p.state.buf = 0;
+                        p.state.cd = 0;
+                    } else if let Some((next, impact)) = (before.drive != 0)
+                        .then(|| self.movement.road_step(before, input))
+                        .flatten()
+                    {
+                        p.state = next;
+                        collision = impact;
                     } else {
-                        before.drive
-                    })
-                    .yaw();
-                    p.melee = melee::Melee::default();
-                    p.hands.stow();
-                    p.shot_anim = 0;
-                    p.swing_anim = 0;
-                    // Stop consuming commands on the departing side. A
-                    // quick driver can clear the overlap in a few inputs.
-                    if self.movement.onward(p.state).is_some() {
-                        break;
+                        p.state = self.movement.step(before, input);
                     }
-                    // Pedals, brakes and steering cannot also fire a weapon,
-                    // plant a crop, roll or interact with the landscape.
-                    continue;
+                    if before.drive != 0 || p.state.drive != 0 {
+                        // Other driven vehicles are authoritative, just as other
+                        // players are. Test the same footprints as parked traffic.
+                        if let Some(v) = Vehicle::of(p.state) {
+                            let from = Vehicle::of(before);
+                            if let Some(&(other, hull)) = traffic
+                                .iter()
+                                .find(|(other, hull)| other != id && v.blocked_by(from, *hull))
+                            {
+                                if let Some(body) = from {
+                                    let crash = traffic::bump(body, hull, p.state);
+                                    passes
+                                        .push(traffic::Pass::collision(*id, other, before, crash));
+                                }
+                                p.state = rooms::canonicalize(MoveState {
+                                    vx: -before.vx * 0.12,
+                                    vy: -before.vy * 0.12,
+                                    buf: 0,
+                                    cd: 0,
+                                    ..before
+                                });
+                            } else if from.is_some() {
+                                passes.push(traffic::Pass::moving(*id, before, p.state, collision));
+                            }
+                        }
+                        if self
+                            .movement
+                            .transfer_vehicle(before, p.state, &mut p.locals)
+                        {
+                            ctx.set_colliders(self.movement.colliders());
+                        }
+                        cabins.update(*id, p.state, p.locals);
+                        traffic.retain(|(who, _)| who != id);
+                        if let Some(v) = Vehicle::of(p.state) {
+                            traffic.push((*id, v));
+                        }
+                        p.face = Drive(if p.state.drive != 0 {
+                            p.state.drive
+                        } else {
+                            before.drive
+                        })
+                        .yaw();
+                        p.melee = melee::Melee::default();
+                        p.hands.stow();
+                        p.shot_anim = 0;
+                        p.swing_anim = 0;
+                        // Stop consuming commands on the departing side. A
+                        // quick driver can clear the overlap in a few inputs.
+                        if self.movement.onward(p.state).is_some() {
+                            break;
+                        }
+                        // Pedals, brakes and steering cannot also fire a weapon,
+                        // plant a crop, roll or interact with the landscape.
+                        continue;
+                    }
                 }
                 if before.dash == 0
                     && p.state.dash > 0
@@ -2162,11 +2220,11 @@ impl MobPit {
                 if let Some(command) = input.firearm() {
                     // A rejected firearm input must never become a free bow shot.
                     self.ordnance
-                        .command(ctx, *id, p, input, client_tick, command);
+                        .command(ctx, *id, p, input, client_tick, command, &self.practice);
                 } else {
                     p.hands.stow();
                 }
-                if input.firearm().is_none() && input.fire() && p.fire_cd == 0 {
+                if !held && input.firearm().is_none() && input.fire() && p.fire_cd == 0 {
                     p.fire_cd = FIRE_COOLDOWN;
                     p.approach.provoke();
                     p.shot_anim = SHOT_FRAMES;
@@ -2198,8 +2256,16 @@ impl MobPit {
                         });
                     }
                 }
-                if input.attack() && p.swing_cd == 0 {
-                    p.swing_cd = SWING_COOLDOWN;
+                if !held && input.attack() && p.swing_cd == 0 {
+                    let timing = input.firearm().map(|cmd| ShotTiming {
+                        client_tick,
+                        interp_delay: Duration::from_millis(u64::from(cmd.delay_ms)),
+                    });
+                    p.swing_cd = if timing.is_some() {
+                        (rooms::arms::moves::STRIKE_REST_MS * 30).div_ceil(1000) as u8
+                    } else {
+                        SWING_COOLDOWN
+                    };
                     p.approach.provoke();
                     p.swing_anim = SWING_FRAMES;
                     let kit = p.wardrobe.kit();
@@ -2212,6 +2278,7 @@ impl MobPit {
                         sword: kit.has(SWORD),
                     };
                     swings.push(Swing {
+                        timing,
                         player: *id,
                         strike,
                         damage,
@@ -2445,11 +2512,16 @@ impl MobPit {
     fn resolve_swings(&mut self, ctx: &mut Ctx<'_, Self>, swings: Vec<Swing>) {
         for Swing {
             player,
+            timing,
             strike,
             damage,
         } in swings
         {
             let ([x, y, z], (fy, fx)) = (strike.at, strike.face.sin_cos());
+            if let Some(timing) = timing {
+                self.practice
+                    .bash(ctx, &self.players, player, timing, strike);
+            }
             if !self.buildings.is_empty() || self.ruin.is_some() {
                 if let Some(landing) = rooms::ruin::lands(ctx.colliders(), strike) {
                     let force = damage as f32 / ATTACK_DAMAGE as f32;
@@ -2982,11 +3054,13 @@ impl MobPit {
     }
 
     /// Tell the player which entity it controls and where it is.
-    fn greet(&self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
+    fn greet(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId) {
+        self.greet_duel();
         let Some(p) = self.players.get(&player) else {
             return;
         };
         self.ordnance.greet(ctx, player);
+        self.practice.greet(ctx, player);
         let (entity, state) = (p.id, p.state);
         ctx.set_view(player, View::new(state.x, state.y, VIEW_RADIUS));
         ctx.send(
@@ -3012,6 +3086,7 @@ impl MobPit {
 mod arms;
 mod blast;
 mod companion;
+pub use arms::duel::MatchFighter;
 pub use arms::GunLeg;
 mod condition;
 mod cross;
@@ -3175,6 +3250,7 @@ impl Zone for MobPit {
             awake_reported: false,
             fires: Vec::new(),
             ordnance: Default::default(),
+            practice: arms::Practice::for_room(room.room),
             pack: content_pack(ctx.content_version()),
         }
     }
@@ -3185,9 +3261,13 @@ impl Zone for MobPit {
             .player(player)
             .map(|p| p.principal.clone())
             .unwrap_or_default();
-        let (state, hp, face) = self
-            .unpark(&principal)
-            .unwrap_or_else(|| (spawn_state(player, self.movement.ground()), PLAYER_HP, 0.0));
+        let (state, hp, face) = self.unpark(&principal).unwrap_or_else(|| {
+            (
+                spawn_state(player, self.movement.ground(), self.room.room),
+                PLAYER_HP,
+                0.0,
+            )
+        });
         self.admit(ctx, player, state, PlayerCombat::fresh(hp, face));
     }
 
@@ -3261,7 +3341,7 @@ impl Zone for MobPit {
                     ..s
                 })
             })
-            .unwrap_or_else(|| spawn_state(player, self.movement.ground()));
+            .unwrap_or_else(|| spawn_state(player, self.movement.ground(), self.room.room));
         // Admission can trail departure by several water updates. Keep
         // the signed motion and travel mode but start prediction with
         // this room's live stage, current and support under the hull.
@@ -3297,13 +3377,16 @@ impl Zone for MobPit {
 
     fn on_leave(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
         self.credits.remove(player);
+        if let Some(g) = self.practice.duel.as_deref_mut() {
+            g.leave(player);
+        }
         let mut left = self.players.remove(&player);
         if reason != LeaveReason::Handoff {
             if let Some(p) = left.as_mut().filter(|p| p.state.drive != 0 && !p.leaving) {
                 let walk = self
                     .movement
                     .leave_vehicle(p.state)
-                    .unwrap_or_else(|| spawn_state(player, self.movement.ground()));
+                    .unwrap_or_else(|| spawn_state(player, self.movement.ground(), self.room.room));
                 self.movement.transfer_vehicle(p.state, walk, &mut p.locals);
                 ctx.set_colliders(self.movement.colliders());
                 p.state = walk;
@@ -3386,7 +3469,9 @@ impl Zone for MobPit {
         for charge in charges {
             self.detonate(ctx, charge);
         }
+        self.step_duel(ctx, ctx.unix_ms());
         self.step_ordnance(ctx);
+        self.practice.record(ctx, &self.players);
         self.resolve_swings(ctx, swings);
         self.step_companions(ctx);
         self.advance_ruin(ctx);
@@ -3404,6 +3489,11 @@ impl Zone for MobPit {
     }
 
     fn on_zone_message(&mut self, ctx: &mut Ctx<'_, Self>, from: &ZoneSender, message: PitMessage) {
+        if rooms::arms::yard::practice(self.room.room)
+            || parse_room(&from.zone).is_some_and(rooms::arms::yard::practice)
+        {
+            return;
+        }
         match message {
             PitMessage::SeamView { .. } => {}
             PitMessage::FireContact(packet) => self.landscape.receive_contact(ctx, from, packet),

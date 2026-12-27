@@ -47,6 +47,8 @@ export type Frame = {
 };
 
 type Controls = {
+	place(): import('./yard-site.ts').Destination;
+	travel?: (place: import('./yard-site.ts').Destination) => void;
 	equip(id: GunId): void;
 	stow(): void;
 	fit(id: GunId, parts: number): void;
@@ -207,7 +209,18 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 				<h3>Fittings <span>${PLACES.filter((p) => codeAt(parts, p)).length} / 3</span></h3>
 				${PLACES.map((place) => socket(place, parts)).join('') || '<p>Integral optic and power cell</p>'}
 				<h3>Quick swap</h3>${kitPicker('primary', PRIMARIES)}${kitPicker('sidearm', SIDEARMS)}
-				<label>Grenade<select data-kit="grenade"><option value="0">Fragmentation</option><option value="1" ${kit.grenade ? 'selected' : ''}>Sticky</option></select></label>`;
+				${
+					actions.travel
+						? `<h3>Travel</h3><div class="fp-travel">${(['range', 'yard', 'field'] as const)
+								.filter((place) => place !== actions.place())
+								.map(
+									(place) =>
+										`<button data-place="${place}">${place === 'field' ? 'Return to Mob Pit' : place === 'yard' ? 'Fathom Yard' : '100 m range'}</button>`
+								)
+								.join('')}</div>`
+						: ''
+				}
+                <label>Grenade<select data-kit="grenade"><option value="0">Fragmentation</option><option value="1" ${kit.grenade ? 'selected' : ''}>Sticky</option></select></label>`;
 		} else {
 			page.innerHTML = `<h3>Field sound</h3><label>Effects volume<span><input type="range" data-volume min="0" max="100" value="${Math.round(actions.sound() * 100)}"><output>${Math.round(actions.sound() * 100)}%</output></span></label>
 			<h3>Bindings</h3><div class="fp-bindings">${BINDINGS.map((b) => `<span>${b.name}</span><kbd>${b.keys.label}</kbd><kbd>${b.pad.label}</kbd>`).join('')}
@@ -253,6 +266,12 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 		const button = (e.target as Element).closest<HTMLButtonElement>('button');
 		if (!button) return;
 		const { act, id, fit, seed } = button.dataset;
+		const place = button.dataset.place;
+		if (place === 'yard' || place === 'range' || place === 'field') {
+			actions.store();
+			actions.travel?.(place);
+			return;
+		}
 		if (act === 'close') close();
 		else if (act === 'bench' || act === 'controls') open(act);
 		else if (act === 'stow') actions.stow();

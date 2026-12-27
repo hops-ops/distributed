@@ -710,7 +710,7 @@ impl Sites {
         layout: &PitRoomLayout,
         ground: impl Fn(f32, f32) -> Option<f32>,
     ) -> Self {
-        if layout.pattern == super::CAVERN {
+        if layout.pattern == super::CAVERN || super::arms::yard::practice((ctx.x, ctx.y)) {
             return Self::default();
         }
         if layout.pattern == super::city::CITY {

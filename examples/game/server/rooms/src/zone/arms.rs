@@ -14,6 +14,9 @@ use rooms::arms::{
 
 mod crossing;
 pub use crossing::GunLeg;
+pub mod duel;
+mod practice;
+pub(super) use practice::Practice;
 mod hand;
 mod thrown;
 pub(super) use hand::Hands;
@@ -56,6 +59,7 @@ struct Volley {
     origin: Point,
     dir: Point,
     time: Duration,
+    bout: Option<u64>,
     rounds: Vec<Round>,
 }
 
@@ -96,6 +100,7 @@ impl Ordnance {
         input: PitInput,
         client_tick: u32,
         mut cmd: Command,
+        practice: &Practice,
     ) {
         if !input.yaw.is_finite()
             || !input.pitch.is_finite()
@@ -128,6 +133,9 @@ impl Ordnance {
             p.hands.finish = ((cmd.word >> 4) % 12) as u8;
         }
         p.hands.hold(cmd, input.pitch, gun);
+        if practice.holding(player) {
+            return;
+        }
         let dir = input.aim_dir();
         if self.thrown.command(
             ctx,
@@ -136,6 +144,7 @@ impl Ordnance {
             if input.fire() { 0 } else { cmd.word & 15 },
             origin,
             dir,
+            practice.round(player),
         ) {
             return;
         }
@@ -178,6 +187,7 @@ impl Ordnance {
             origin,
             dir,
             time,
+            bout: practice.round(player),
             step: 0,
             rounds,
         });
@@ -218,6 +228,11 @@ impl MobPit {
     pub(super) fn step_ordnance(&mut self, ctx: &mut Ctx<'_, Self>) {
         let mut ordnance = std::mem::take(&mut self.ordnance);
         ordnance.volleys.retain_mut(|v| {
+            if let Killer::Here(id) = v.killer {
+                if v.bout != self.practice.round(id) {
+                    return false;
+                }
+            }
             let mut hits = Vec::new();
             let mut rounds = std::mem::take(&mut v.rounds);
             rounds.retain_mut(|r| self.sweep(ctx, v, r, &mut hits));
@@ -283,8 +298,49 @@ impl MobPit {
                         .get(id.saturating_sub(1) as usize)
                         .is_some_and(|m| m.state != MobState::Dead)
             });
+            let training = rooms::arms::yard::practice(self.room.room);
+            if training {
+                if let Killer::Here(id) = v.killer {
+                    let tick = ctx.rewind().latest().map_or(ctx.tick() as f64, |f| {
+                        f.tick() as f64 - f.time().saturating_sub(v.time).as_secs_f64() * 30.
+                    });
+                    if let Some(contact) = self.practice.contact(
+                        id,
+                        &ray,
+                        hit.map_or(left, |h| h.distance),
+                        r.passed,
+                        tick,
+                    ) {
+                        let dist = contact.strike.t;
+                        let end = ray.at(dist);
+                        r.distance += dist;
+                        left -= dist;
+                        let target = contact.id;
+                        let event = self.practice.shoot(ctx, v, r, contact, &ray);
+                        hits.push(event);
+                        if event.kind == 4 || !r.pierce.through(Some(BODY)) {
+                            return false;
+                        }
+                        r.passed[usize::from(r.pierce.passed - 1)] = target;
+                        hits.push(ArmsHit::impact(
+                            r.number,
+                            7,
+                            Stuff::Flesh,
+                            along(end, dir, GAP),
+                            dir,
+                        ));
+                        if left <= GAP {
+                            return !beam && r.distance < v.gun.range;
+                        }
+                        from = along(end, dir, GAP);
+                        left -= GAP;
+                        r.distance += GAP;
+                        continue;
+                    }
+                }
+            }
             let end = hit.map_or_else(|| ray.at(left), |h| h.point);
-            if let Some(exit) = crossing::leaving(from, end) {
+            if let Some(exit) = crossing::leaving(from, end).filter(|_| !training) {
                 if beam && leg == 0 {
                     self.landscape.laser(from, exit.point, &self.movement);
                 }
@@ -306,7 +362,8 @@ impl MobPit {
                 if beam
                     || r.distance >= v.gun.range - 0.001
                     || end[0].abs() > movement::HALF
-                    || end[1].abs() > movement::HALF
+                    || (end[1].abs() > movement::HALF && self.room.room != rooms::arms::yard::RANGE)
+                    || end[1] > 94.
                 {
                     hits.push(ArmsHit::impact(r.number, 0, Stuff::Stone, end, [0.; 3]));
                     return false;
@@ -315,7 +372,16 @@ impl MobPit {
             };
             r.distance += hit.distance;
             left -= hit.distance;
-            let stuff = surface(ctx.colliders(), hit);
+            let block = match hit.target {
+                Target::Static(i) if training => {
+                    rooms::arms::yard::obstacles(self.room.room).nth(i)
+                }
+                _ => None,
+            };
+            let stuff = block.map_or_else(
+                || surface(ctx.colliders(), hit),
+                |b| rooms::arms::yard::surface(b.kind).stuff,
+            );
             let mut event = ArmsHit::impact(r.number, 1, stuff, hit.point, hit.normal);
             if let Target::Entity(id) = hit.target {
                 let i = id as usize - 1;
@@ -345,7 +411,29 @@ impl MobPit {
                     dir,
                 ));
             } else {
+                if let Some(b) = block.filter(|b| b.thickness != 0) {
+                    let cost = rooms::arms::ballistics::cost(rooms::arms::yard::surface(b.kind));
+                    if r.pierce.through(cost) {
+                        // Crossing two boards consumes energy once. Trace
+                        // again from the far face, including on a short chord.
+                        let through = b.exit_distance(end, dir);
+                        hits.push(event);
+                        if r.distance + through >= v.gun.range {
+                            return false;
+                        }
+                        from = along(end, dir, through + GAP);
+                        r.distance += through + GAP;
+                        left -= through + GAP;
+                        hits.push(ArmsHit::impact(r.number, 7, stuff, from, dir));
+                        if left <= GAP {
+                            r.flight.at = from;
+                            return !beam;
+                        }
+                        continue;
+                    }
+                }
                 let absorbs = match hit.target {
+                    _ if block.is_some_and(|b| b.kind == rooms::arms::yard::MIRROR) => false,
                     Target::Static(i) => ctx
                         .colliders()
                         .get(i)

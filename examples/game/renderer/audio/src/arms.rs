@@ -210,6 +210,7 @@ impl Mixer {
             1 if (c.kind >> 8) & 3 == 1 => 5.6,
             1 => 14.,
             20 => 20.,
+            32 => 17.,
             _ => 3.,
         };
         let mut level = bounded(c.gain, 0., 1.5)
@@ -235,7 +236,13 @@ impl Mixer {
             pan,
             pitch,
             room,
-            delay: (distance - 60.).max(0.) / 343.,
+            // The hit marker is immediate. Sound from a steel plate has
+            // to travel back from the target, even on the short lanes.
+            delay: if c.id == 32 {
+                distance / 343.
+            } else {
+                (distance - 60.).max(0.) / 343.
+            },
             cutoff: 1. - (-TAU * cutoff / rate).exp(),
             dry: matches!(c.id, 25..=30),
         };

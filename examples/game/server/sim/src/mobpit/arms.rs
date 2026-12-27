@@ -9,9 +9,11 @@ pub mod ballistics;
 pub mod grenades;
 pub mod loadouts;
 pub mod moves;
+pub mod range;
 pub mod regions;
 pub mod smoke;
 pub mod surface;
+pub mod yard;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Command {

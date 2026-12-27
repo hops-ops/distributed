@@ -135,6 +135,24 @@ impl Hands {
         }
     }
 
+    /// A locker visit or a round start. Preserve the drawn weapon and
+    /// its cadence. A refill must never double as a trigger reset.
+    pub fn refill(&mut self) {
+        let stock = Self::default();
+        self.magazines = stock.magazines;
+        self.reserves = stock.reserves;
+        self.reload = 0;
+        self.grenades = stock.grenades;
+        self.smoke = stock.smoke;
+        self.heat = 0;
+        self.vent = 0;
+        if let Some(g) = self.gun().filter(|g| g.magazine > 0) {
+            let (mag, reserve) = self.counts(self.slot);
+            let total = mag + reserve;
+            let full = g.magazine.min(total);
+            self.set(self.slot, full, total - full);
+        }
+    }
     pub fn stow(&mut self) {
         if self.slot == 0 {
             return;
@@ -309,6 +327,35 @@ mod tests {
         assert_eq!(h.counts(4), (8, 90));
         h.advance(2);
         assert_eq!(h.counts(4), (30, 68));
+    }
+
+    #[test]
+    fn draining_batched_commands_keeps_every_due_round_and_no_extra_ones() {
+        for batch in [1, 2, 4, 12, 30] {
+            let mut h = Hands::default();
+            let (mut c, g) = equip(&mut h, 4, 0);
+            let mut shots = 0;
+            for commands in (0..30).collect::<Vec<u32>>().chunks(batch) {
+                for &frame in commands {
+                    h.advance(1);
+                    // The client draws one shot for each elapsed 92 ms.
+                    if frame * 100 >= shots * 276 {
+                        c.word += 1;
+                        assert!(h.trigger(c, g), "frame {frame}, batch {batch}");
+                        assert!(!h.trigger(
+                            Command {
+                                word: c.word + 1,
+                                ..c
+                            },
+                            g
+                        ));
+                        shots += 1;
+                    }
+                }
+            }
+            assert_eq!(shots, 11);
+            assert_eq!(h.counts(4), (19, 90));
+        }
     }
 
     #[test]

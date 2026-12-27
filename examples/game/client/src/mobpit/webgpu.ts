@@ -49,6 +49,7 @@ import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
+import { destination, trainingZone } from './arms/yard-site.ts';
 import { fieldArms } from './arms/field-arms.ts';
 import { HabitatSound } from './habitat-sound.ts';
 import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
@@ -79,6 +80,7 @@ const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
 type PitView = HabitatRenderer & PiecesView & EarthView & {
+	setRange(tick: number, fallen: number): void;
 	setFirearm(json: string): void;
 	firearmStats(): Uint32Array;
 	wardrobeCatalog(): string;
@@ -133,14 +135,16 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 type RendererGlue = AvatarBindings & {
 	default: () => Promise<unknown>;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
-	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean): Promise<PitView> };
+	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number): Promise<PitView> };
 };
 
 const params = new URLSearchParams(location.search);
-const forcedZone = host?.zone ?? params.get('zone') ?? undefined;
-const habitats = host?.habitats ?? (params.get('world') === 'habitats');
+const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? undefined;
+const practiceIndex = { field: 0, yard: 1, range: 2 }[destination(forcedZone)];
+const training = practiceIndex !== 0;
+const habitats = !training && (host?.habitats ?? (params.get('world') === 'habitats'));
 const closeOrbit = habitats && params.get('camera') === 'close';
-let initialYaw = host ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
+let initialYaw = host || training ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
 const storedName = (() => {
 	try {
 		return localStorage.getItem('game-demos.name') ?? undefined;
@@ -151,7 +155,7 @@ const storedName = (() => {
 const name = params.get('name') ?? storedName;
 const pinContent = !host && params.has('old');
 const WAKE_KEY = 'game-demos.mobpit.wake';
-const wakeInitial = (() => {
+const wakeInitial = !training && (() => {
 	try {
 		return localStorage.getItem(WAKE_KEY) !== 'off';
 	} catch {
@@ -309,7 +313,7 @@ async function loadRenderer() {
 		if (start) terrain?.prime({ seed: PIT_WORLD.defaultSeed, x: start[0], y: start[1] });
 		const prepare = avatarPreparation(glue, gluePath, inputEvents.signal);
 		const loadAvatars = avatarLoader(inputEvents.signal, () => activeView, prepare);
-		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
+		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex);
 		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
@@ -837,7 +841,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const lootSeen = new Map<string, number>();
 	let riding = false;
 	const arms = fieldArms({
-		pit, canvas, signal, params, view: () => view, effect, sound: field?.sound ?? new HabitatSound(signal),
+		pit, canvas, signal, params, travel: !host, view: () => view, effect, sound: field?.sound ?? new HabitatSound(signal),
 		audio: field?.audio, paused: () => riding || paused() || !!living?.browsing(),
 		reduced: () => reduceMotion.matches
 	});
@@ -943,7 +947,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			pit.noteArrivalInput(client.sendInput(exclusive));
 			return;
 		}
-		if (!body.drive && arms.active) {
+		if (!body.drive && (arms.active || arms.pending)) {
 			chargeQueued = fireQueued = false;
 			clickFrom = undefined;
 			pit.noteArrivalInput(client.sendInput(arms.step(input, body)));
@@ -1250,6 +1254,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		const renderStart = performance.now();
 		// Movement follows the network clock even when a frame takes over 50 ms.
 		// Water contacts need the actual interval between these actor samples.
+		const warden = arms.updatePractice(now, dt, me);
+		if (warden && !arms.hiddenBySmoke(warden)) drawn.push(warden);
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		arms.frame(now, dt, me, audible);
 		living?.refresh(view, rendered, me, now, sampler.usingPad);
@@ -1469,7 +1475,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				terrain?.prime();
 				view.dispose();
 				releaseRenderer();
-				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats);
+				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex);
 				activeView = view;
 				if (stopped) { releaseRenderer(); return; }
 				view.setCamera(camera[0], camera[1], camera[2]);

@@ -34,6 +34,9 @@ impl Shape {
             self.part = Part::Body;
         }
         self.block(Alloy, [0., 21., 280.], [29., 8., 300.], 3.);
+        if !self.coarse {
+            self.carbine_details(n, spacing);
+        }
         self.block(Stripe, [0., 40., 430.], [42., 43., 7.], 3.);
         self.barrel(Steel, 40., -265., -44., 15.);
         self.loft(
@@ -68,6 +71,89 @@ impl Shape {
         );
         for f in [533., 543., 553., 563.] {
             self.barrel(Dark, 40., f, f + 4., 12.3);
+        }
+    }
+
+    fn carbine_details(&mut self, slots: u32, spacing: f32) {
+        // Split heat shield over the open cage. The stiffeners share the
+        // cage pitch. Stepping the profile keeps the gas line visible.
+        let pitch = 2. + 0.7 * ((self.seed / 3) % 4) as f32;
+        self.block(Alloy, [0., 40., 132.], [43., 43., 12.], 4.);
+        for side in [-1., 1.] {
+            let x = side * 20.;
+            for i in 0..slots {
+                let z = 136. + spacing * (i as f32 + 0.5);
+                for sign in [-1., 1.] {
+                    let y = 40. + sign * (16. - pitch);
+                    self.block(Alloy, [x, y, z], [4., pitch + 3., spacing - 3.], 1.25);
+                    self.link(
+                        Paint,
+                        [x, y, z - 0.5 * spacing + 2.],
+                        [x, 40. + sign * 4., z - 0.5 * spacing + 10.],
+                        2.6,
+                        2.5,
+                    );
+                }
+            }
+            // An inset enamel badge and indexing marks at the selector.
+            self.block(Steel, [x * 0.98, -5., 81.], [2.7, 19., 51.], 1.1);
+            self.block(Dark, [x * 1.05, -5., 81.], [1., 14., 46.], 0.45);
+            for i in 0..3 {
+                let at = [side * 21.65, -5., 66. + 7. * i as f32];
+                self.rotate(at, Quat::from_rotation_x(-0.48), |s| {
+                    s.block(Stripe, at, [1.25, 11., 4.], 0.4)
+                });
+            }
+            self.block(Silver, [side * 21.6, -5., 93.], [1., 1.7, 15.], 0.42);
+            self.link(Dark, [side * 18., 9., -6.], [x, 9., -6.], 7., 6.6);
+            self.link(Alloy, [side * 21., 9., -6.], [side * 22., 4., 10.], 5., 3.6);
+            self.link(Silver, [side * 21., 9., -6.], [side * 23., 9., -6.], 2., 2.);
+            self.block(Ruby, [side * 18., 17., 0.], [1.4, 3., 3.], 0.6);
+            self.block(Stripe, [side * 19., 13., 51.], [2.4, 4., 16.], 1.);
+            self.block(Grip, [side * 20., 13., 51.], [3., 9., 10.], 1.);
+        }
+        self.pins(21.4, &[[40., 132.], [40., 428.]]);
+        // Stock, ribbed cheek pad, and the rear swivel.
+        self.loft(
+            Paint,
+            [Vec3::X, Vec3::Y],
+            &[
+                [0., -2., -289., 23., 63.],
+                [0., -2., -281., 24., 64.],
+                [0., 3., -265., 23., 59.],
+                [0., 16., -211., 22., 42.],
+                [0., 30., -148., 19., 26.],
+            ],
+            0.46,
+            20,
+        );
+        self.block(Grip, [0., -5., -297.], [43., 131., 14.], 6.);
+        for i in 0..10 {
+            self.block(Dark, [0., -59. + 12. * i as f32, -303.], [37., 6., 6.], 2.);
+        }
+        self.block(Paint, [0., 49., -177.], [48., 27., 146.], 7.);
+        self.block(Grip, [0., 60., -183.], [42., 11., 122.], 4.);
+        for i in 0..6 {
+            self.block(Grip, [0., 48., -223. + i as f32 * 9.], [49., 16., 5.], 2.);
+        }
+        self.block(Stripe, [0., 49., -121.], [48.8, 27.6, 5.], 2.4);
+        self.pins(
+            23.6,
+            &[[39., -269.], [-32., -272.], [5., -236.], [49., -141.]],
+        );
+        for side in [-1., 1.] {
+            self.block(Grip, [side * 23., 4., -209.], [4., 22., 65.], 2.);
+            self.block(Dark, [side * 25., 4., -209.], [1.6, 14., 54.], 0.7);
+            self.block(Steel, [side * 26., 4., -199.], [2., 20., 7.], 0.9);
+        }
+        for i in 0..4 {
+            self.barrel(
+                Alloy,
+                40.,
+                -104. + 10. * i as f32,
+                -99. + 10. * i as f32,
+                16.,
+            );
         }
     }
 

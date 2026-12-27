@@ -199,7 +199,7 @@ impl Cabins {
                     p.state = pit
                         .movement
                         .leave_vehicle(p.state)
-                        .unwrap_or_else(|| spawn_state(id, pit.movement.ground()));
+                        .unwrap_or_else(|| spawn_state(id, pit.movement.ground(), pit.room.room));
                 }
             }
             ctx.set_view(id, View::new(p.state.x, p.state.y, VIEW_RADIUS));

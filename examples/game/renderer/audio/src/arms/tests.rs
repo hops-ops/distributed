@@ -73,7 +73,7 @@ fn reports_have_direction_and_distance_and_cover_takes_the_top_off() {
 #[test]
 fn overlapping_events_remain_bounded_and_release_all_voices() {
     let mut mixer = Mixer::new(44100, 1);
-    for id in (1..=31).cycle().take(180) {
+    for id in (1..=34).cycle().take(180) {
         mixer.cue(Cue {
             id,
             kind: 5,
@@ -93,4 +93,36 @@ fn overlapping_events_remain_bounded_and_release_all_voices() {
     }
     assert_eq!(mixer.tail, 0);
     assert!(mixer.voices.is_empty());
+}
+
+#[test]
+fn the_range_ring_arrives_after_the_shot_and_the_hinge_follows_the_plate() {
+    let play = |kind| {
+        let mut mixer = Mixer::new(48000, 123);
+        mixer.cue(Cue {
+            id: 32,
+            kind,
+            gain: 1.,
+            metres: 100.,
+            pan: -0.37,
+            enclosure: 0.11,
+            blocked: false,
+        });
+        let mut l = vec![0.; 48000];
+        let mut r = vec![0.; 48000];
+        for (l, r) in l.chunks_mut(128).zip(r.chunks_mut(128)) {
+            mixer.render(l, r);
+        }
+        l
+    };
+    let ring = play(0);
+    let down = play(2);
+    let start = (48000.0_f32 * 100. / 343.).round() as usize;
+    assert!(ring[..start].iter().all(|x| *x == 0.));
+    assert!(power(&ring[start..start + 5000]) > 1e-5);
+    assert_eq!(&ring[..start + 5000], &down[..start + 5000]);
+    assert!(
+        power(&down[start + 11520..start + 15500])
+            > power(&ring[start + 11520..start + 15500]) * 3.
+    );
 }
