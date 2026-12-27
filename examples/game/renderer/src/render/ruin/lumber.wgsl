@@ -277,9 +277,10 @@ fn lumber(c:Cut,kind:i32)->Finish{
     // Where it broke the fibres stand out, pale and of many lengths.
     if c.fresh>.01 {
         let torn=grains(vec3(c.own.x*.07,c.own.yz),.0052);
-        let pale=mix(vec3(.420,.255,.120),vec3(.760,.590,.385),smoothstep(.15,.85,torn.x))*(.88+.24*g.fibre.x);
-        look.color=mix(look.color,pale,.92*c.fresh);
-        look.relief+=.0055*c.fresh*torn.x*fine(c,.012);
+        let hair=detail(c,vec3(c.own.x*.05,c.own.yz),.0016);
+        let pale=mix(vec3(.500,.330,.175),vec3(.790,.640,.440),smoothstep(.12,.50,torn.x))*(.74+.50*hair.x);
+        look.color=mix(look.color,pale,.95*c.fresh);
+        look.relief+=(.0060*torn.x*fine(c,.012)+.0012*hair.x*fine(c,.004))*c.fresh;
         look.rough=mix(look.rough,.88,c.fresh);
     }
     return look;

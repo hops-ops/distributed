@@ -187,6 +187,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         // would show the cells that it is made of.
         let flat_=normalize(cross(dx,dy));
         out=normalize(mix(flat_*sign(dot(flat_,out)),out,.15+.85*smoothstep(0.,.3,s.color.a)));
+    } else if s.color.a>.4 && (code%32==2 || code%32==8 || code%32==9) {
+        // And splinters are flat.
+        let flat_=normalize(cross(dx,dy));
+        out=normalize(mix(out,flat_*sign(dot(flat_,out)),.75*smoothstep(.4,.7,s.color.a)));
     }
     let r=cross(dy,out); let t=cross(out,dx);
     let turn=select(-1.,1.,dot(dx,r)>0.);
@@ -243,11 +247,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let low=1.-smoothstep(.05,.45,s.position.y-climate.ground.w);
     let under=.5-.5*(vec4(out,0.)*u.view).y;
     let spot=stone_noise(built,45.)-.5+.4*grit;
-    // Less of it stays on wood and iron.
+    // Less of it stays on wood and iron, and hardly any on cloth.
     let kind=code%32;
-    let hold=select(.55,.25,dressed && (kind==2||kind==8||kind==9||(kind>=16&&kind<26)));
+    let smooth_=dressed && (kind==2||kind==8||kind==9||(kind>=16&&kind<26));
+    let cloth=dressed && kind==11 && code%8192>=32;
+    let hold=select(select(.55,.25,smooth_),.08,cloth);
     let dust=hold*fell*smoothstep(-.3,.3,spot);
-    let earth=.80*fell*smoothstep(.77,1.1,max(low,under)+.6*spot);
+    let earth=.80*fell*smoothstep(.77,1.1,max(low,under)+.6*spot)*(1.-indoors(s.position));
     color=mix(color,vec3(.400,.360,.300),dust);
     color=mix(color,vec3(.150,.110,.075)*(.6+.8*grit),earth);
     rough=mix(rough,.95,max(dust,earth));

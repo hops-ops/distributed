@@ -3,7 +3,9 @@
 //! shader. Where something broke off, the voxels below show: their corners are
 //! pulled to where matter is left, so that no cube is seen.
 use super::{cell_key, unit, Skin};
-use distributed_game_world::masonry::{turned, Cells, Form, Frame, Piece, Plan, Seat, FLUTE, V3};
+use distributed_game_world::masonry::{
+    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, FLUTE, V3,
+};
 use game_sim::grid::hash32;
 use std::{collections::HashMap, f32::consts::FRAC_PI_4};
 
@@ -15,6 +17,13 @@ const FAR: f32 = 50.;
 const PULL: f32 = 0.45;
 const FILL: f32 = 0.60;
 const STRAY: f32 = 0.26;
+/// Into how many parts an edge of a break is broken, and how far those stray
+/// (voxels), across all of it or along the grain of wood.
+const FRAYS: u32 = 4;
+const FRAY: f32 = 0.34;
+const SPLINTER: f32 = 0.9;
+/// The most that a wall between two rooms is wide between its boards (mm).
+const STUD: i16 = 160;
 /// Flat strips that stand for a quarter of a circle at most, and for one flute.
 const SIDES: u8 = 16;
 const HOLLOW: u8 = 4;
@@ -165,6 +174,8 @@ struct Dress<'a> {
     rows: Vec<f32>,
     /// Axes of the lattice, the longest one of the piece first.
     order: [usize; 3],
+    /// Which side is the [`back`] of a board.
+    back: Option<(usize, u8)>,
     middle: V3,
     /// Kind, and paint or flutes, in `Skin::uv1`.
     code: f32,
@@ -195,6 +206,7 @@ impl<'a> Dress<'a> {
                 _ => vec![0., high],
             },
             order,
+            back: back(plan, seat, order[2]),
             middle: seat.point(half),
             code: f32::from(seat.material as u8) + 32. * f32::from(paint),
             tone: unit(hash32(u32::from(piece.seat) ^ 0x51ed_270b)),
@@ -412,8 +424,49 @@ impl<'a> Dress<'a> {
 }
 
 impl Dress<'_> {
+    /// Corners between two at the rim of a break, as nothing breaks along a
+    /// straight line, and wood in splinters. Both faces that meet there get the
+    /// same ones.
+    fn frays(&self, [a, b]: [Corner; 2], out: &mut Vec<Corner>) {
+        let rims = |c: &Corner| [0, 1, 2].map(|k| self.rim(c.0, k));
+        let (p, q) = (rims(&a), rims(&b));
+        let on = (0..3).filter(|&k| p[k].is_some() && p[k] == q[k]);
+        if a.1.min(b.1) <= 0. || on.count() != 1 || self.seat.form != Form::Block {
+            return;
+        }
+        let turned = a.0.map(f32::to_bits) > b.0.map(f32::to_bits);
+        let ends = if turned { [b, a] } else { [a, b] };
+        let key = ends
+            .iter()
+            .flat_map(|c| c.0)
+            .fold(7, |key, v| hash32(key ^ v.to_bits()));
+        let wood = self.seat.material.is_wood();
+        let part = |i: u32| {
+            let roll = |k: u32| unit(hash32(key ^ (16 * i + k))) - 0.5;
+            let t = (i as f32 + 0.5 * roll(3)) / FRAYS as f32;
+            let at = std::array::from_fn(|k| {
+                let at = ends[0].0[k] + (ends[1].0[k] - ends[0].0[k]) * t;
+                let far = match (wood, k == self.order[0]) {
+                    _ if p[k].is_some() && p[k] == q[k] => return at,
+                    (true, true) => SPLINTER,
+                    (true, false) => 0.,
+                    (false, _) => FRAY,
+                };
+                let to = at + far * roll(k as u32);
+                to.clamp(0.02, f32::from(self.seat.grid[k]) - 0.02)
+            });
+            (at, a.1.min(b.1))
+        };
+        let parts = (1..FRAYS).map(part);
+        if turned {
+            out.extend(parts.rev());
+        } else {
+            out.extend(parts);
+        }
+    }
+
     /// One side of a whole piece: whether it is in a hall, and its corners.
-    fn whole(&self, plan: &Plan, piece: &Piece, axis: usize, side: u8) -> (bool, [Corner; 4]) {
+    fn whole(&self, plan: &Plan, axis: usize, side: u8) -> (bool, [Corner; 4]) {
         let grid = self.seat.grid.map(f32::from);
         let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
         let on = |i: f32, j: f32| {
@@ -422,9 +475,7 @@ impl Dress<'_> {
             (at[a], at[b]) = (i * grid[a], j * grid[b]);
             at
         };
-        let mut out = [0.; 3];
-        out[axis] = 2. * f32::from(side) - 1.;
-        let inside = within(plan, piece, self.seat.point(on(0.5, 0.5)), out);
+        let inside = within(plan, self, self.seat.point(on(0.5, 0.5)), (axis, side));
         let corners = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
         (inside, corners.map(|[i, j]| (on(i, j), 0.)))
     }
@@ -450,12 +501,34 @@ impl Dress<'_> {
 /// Of a face: where it is in voxels, and how fresh a break is there.
 type Corner = (V3, f32);
 
+/// The side of a board across its thin axis where another one lines the other
+/// face of the same wall, with only studs between them.
+fn back(plan: &Plan, seat: &Seat, thin: usize) -> Option<(usize, u8)> {
+    if seat.material != Material::Plasterboard {
+        return None;
+    }
+    let [lo, hi] = seat.ends();
+    let opposite = |it: &Seat| {
+        let [a, b] = it.ends();
+        let covers = (0..3).all(|k| k == thin || a[k] < hi[k] && b[k] > lo[k]);
+        let gaps = [(lo, b), (a, hi)].map(|(to, from)| to[thin].saturating_sub(from[thin]));
+        let near = gaps.iter().position(|gap| (1..=STUD).contains(gap));
+        near.filter(|_| covers && it.frame == seat.frame && it.material == seat.material)
+    };
+    let side = plan.seats.iter().find_map(opposite)?;
+    Some((thin, side as u8))
+}
+
 /// Whether a face looks into one of the halls. The back of a board that lines a
 /// wall does not, although a hall begins between the studs.
-fn within(plan: &Plan, piece: &Piece, at: V3, out: V3) -> bool {
-    let frame = plan.frame(piece);
-    let out = turned(frame.turn, out);
-    let p = frame.place(at);
+fn within(plan: &Plan, dress: &Dress, at: V3, (axis, side): (usize, u8)) -> bool {
+    if dress.back == Some((axis, side)) {
+        return false;
+    }
+    let mut out = [0.; 3];
+    out[axis] = 2. * f32::from(side) - 1.;
+    let out = turned(dress.frame.turn, out);
+    let p = dress.frame.place(at);
     let p = plan.frames[0].find(std::array::from_fn(|k| p[k] + 0.09 * out[k]));
     plan.halls.iter().any(|hall| hall.holds(p))
 }
@@ -500,12 +573,12 @@ impl Skin {
             let shown: Vec<_> = shown.filter(|&(k, side)| !buries(k, side)).collect();
             // Those that lie flat need what the others do not: their normals.
             for &(axis, side) in shown.iter().filter(|s| s.0 < 2) {
-                let (inside, corners) = dress.whole(plan, piece, axis, side);
-                self.side(&dress, inside, axis, side, corners);
+                let (inside, corners) = dress.whole(plan, axis, side);
+                self.side(&dress, inside, axis, side, &corners);
             }
             let (first, from) = (self.positions.len() / 3, self.indices.len());
             for &(axis, side) in shown.iter().filter(|s| s.0 == 2) {
-                let (inside, corners) = dress.whole(plan, piece, axis, side);
+                let (inside, corners) = dress.whole(plan, axis, side);
                 let mut shared = HashMap::new();
                 for corners in dress.flats(corners) {
                     self.facet(&dress, corners, side, |skin, at, fresh| {
@@ -523,8 +596,18 @@ impl Skin {
 
     /// Some of a side across x or across y, on the flat strips that stand for
     /// it.
-    fn side(&mut self, dress: &Dress, inside: bool, axis: usize, side: u8, of: [Corner; 4]) {
-        let of = of.map(|(at, fresh)| [dress.along(axis, at[1 - axis]), at[2], fresh]);
+    fn side(&mut self, dress: &Dress, inside: bool, axis: usize, side: u8, of: &[Corner]) {
+        let of = of
+            .iter()
+            .map(|(at, fresh)| [dress.along(axis, at[1 - axis]), at[2], *fresh]);
+        let mut of: Vec<V3> = of.collect();
+        if of.len() > 4 {
+            // Around its middle, as its rim goes in and out.
+            let count = of.len() as f32;
+            let middle = std::array::from_fn(|k| of.iter().map(|p| p[k]).sum::<f32>() / count);
+            of.push(of[0]);
+            of.insert(0, middle);
+        }
         let far = |k: usize| {
             let along = of.iter().map(|p| p[k]);
             along.fold([f32::MAX, f32::MIN], |[a, b], v| [a.min(v), b.max(v)])
@@ -584,8 +667,10 @@ impl Skin {
     ) {
         let mut around = Vec::with_capacity(4);
         for i in 0..4 {
-            around.push(corners[i]);
-            dress.bends([corners[i], corners[(i + 1) % 4]], &mut around);
+            let edge = [corners[i], corners[(i + 1) % 4]];
+            around.push(edge[0]);
+            dress.bends(edge, &mut around);
+            dress.frays(edge, &mut around);
         }
         let mut numbers: Vec<_> = around.iter().map(|&(at, f)| put(self, at, f)).collect();
         if numbers.len() > 4 {
@@ -674,9 +759,7 @@ impl Skin {
                 if left(next) || rim && buries(axis, side) {
                     continue;
                 }
-                let mut out = [0.; 3];
-                out[axis] = 2. * f32::from(side) - 1.;
-                let inside = within(plan, piece, seat.middle(i), out);
+                let inside = within(plan, dress, seat.middle(i), (axis, side));
                 let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
                 let corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(|[i, j]| {
                     let mut c = cell;
@@ -686,7 +769,12 @@ impl Skin {
                     place(c)
                 });
                 if rim && axis < 2 {
-                    self.side(dress, inside, axis, side, corners);
+                    let mut around = Vec::with_capacity(4);
+                    for i in 0..4 {
+                        around.push(corners[i]);
+                        dress.frays([corners[i], corners[(i + 1) % 4]], &mut around);
+                    }
+                    self.side(dress, inside, axis, side, &around);
                 } else {
                     flat.push((corners, axis, side, inside, rim, lost(next)));
                 }

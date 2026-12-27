@@ -54,19 +54,23 @@ fn lining(c:Cut,kind:i32)->Finish{
     if c.fresh<=.01 {return look;}
     // Within it is gypsum. The paper tears farther than that breaks.
     let chalk=grains(q,.011);
-    let torn=smoothstep(.10,.30,c.fresh+.18*(chalk.z-.5))*(1.-smoothstep(.45,.75,c.fresh));
-    var gypsum=vec3(.690,.685,.670)*(.82+.30*chalk.x);
-    gypsum*=1.-.35*smoothstep(.62,.80,chalk.y);
-    look.color=mix(look.color,gypsum,smoothstep(.30,.62,c.fresh));
-    look.color=mix(look.color,vec3(.470,.400,.310)*(.80+.40*fuzz.z),select(.75,0.,c.paint==3)*torn);
+    let torn=smoothstep(.10,.16,c.fresh+.10*(chalk.z-.5));
+    var gypsum=vec3(.760,.755,.735)*(.84+.18*chalk.x+.10*fuzz.y);
+    // Foam left small holes in it.
+    gypsum*=1.-min(.45,260.*pocks(c,q,.0045,.75));
+    let ply=mix(vec3(.610,.560,.470),vec3(.700,.670,.600),fuzz.y)*(.80+.32*fuzz.z);
+    look.color=mix(look.color,ply,select(.9,0.,c.paint==3)*torn);
+    look.color=mix(look.color,gypsum,smoothstep(.34,.56,c.fresh+.25*(chalk.y-.5)));
     look.relief+=c.fresh*(.0075*chalk.x+.0012*fuzz.x)*fine(c,.012);
     look.rough=mix(look.rough,.97,c.fresh);
     return look;
 }
 // Plaster in an old house was pressed between laths, thin strips of split wood
-// that are nailed on level, and curls over them on their back.
+// that are nailed on level, and curls over them on their back. They stay on the
+// wall when it falls, and leave their grain in the lime.
 fn laths(c:Cut)->Finish{
     const PITCH:f32=.046;
+    let fell=smoothstep(.04,.10,abs(c.place.y-c.level));
     let along=dot(c.own,1.-c.rise);
     let row=floor(c.level/PITCH);
     let r=roll(vec3(row,floor((along+.37*row)/1.2),floor(c.tone*97.)));
@@ -82,11 +86,13 @@ fn laths(c:Cut)->Finish{
     let rim=.0190-abs(up)-.0150*smoothstep(.30,.78,lump.x)+.0030*(crumb.x-.5);
     let bare=smoothstep(-.0008,.0008,rim);
     var lime=vec3(.560,.525,.455)*(.62+.42*lump.x+.24*crumb.y);
-    // Where little came through one looks into the gap.
-    lime*=mix(.22,1.,smoothstep(.16,.42,lump.x));
-    wood*=1.-.55*(1.-smoothstep(0.,.0055,rim));
+    // Where little came through one looks into the gap, and where much did it
+    // broke off, and is clean there.
+    lime=mix(lime*mix(.22,1.,smoothstep(.16,.42,lump.x)),vec3(.650,.625,.565)*(.74+.30*crumb.y+.16*lump.y),fell);
+    let print=vec3(.560,.525,.460)*(.84+.16*grain.x+.10*crumb.x)*(1.-.12*smoothstep(.60,.80,grain.y));
+    let strip=mix(wood,print,fell)*(1.-mix(.55,.22,fell)*(1.-smoothstep(0.,.0055,rim)));
     let bulge=.0080*sqrt(clamp(lump.x-.14,0.,1.))+.0009*crumb.x;
-    return Finish(mix(lime,wood,bare),mix(bulge-.002,.0012*grain.x+.0010*r.z,bare)*fine(c,.02),vec3(0.),.95,0.);
+    return Finish(mix(lime,strip,bare),mix(bulge-.002*(1.-fell),.0012*grain.x+.0010*r.z*(1.-fell),bare)*fine(c,.02),vec3(0.),.95,0.);
 }
 // Threads of glass that were blown on a belt in layers, and hold air. They lie in
 // long soft waves. Light goes far into it, so it has no hard shadows.
