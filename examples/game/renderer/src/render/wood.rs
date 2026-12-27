@@ -28,6 +28,7 @@ impl Wood {
             include_str!("sight.wgsl"),
             include_str!("leaf.wgsl"),
             include_str!("sunlight.wgsl"),
+            include_str!("leaflight.wgsl"),
             include_str!("wood/spray.wgsl"),
             include_str!("wood/tree.wgsl"),
         ]
