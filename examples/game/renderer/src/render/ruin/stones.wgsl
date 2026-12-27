@@ -277,13 +277,14 @@ fn soot(c:Cut)->f32{
     let wide=mix(.05,.36,r.z*r.z)*(.45+1.1*bend.y)*(.5+.5*min(down*3.,1.));
     let far=abs(fract(along)-.2-.6*r.x)*2.1;
     let run=step(.45,more.x)*smoothstep(0.,.14,down)*(1.-smoothstep(.25+.3*more.y,.98-.45*r.y,down))*(1.-smoothstep(.1,1.,far/wide+.5*(grains(c.place*vec3(1.,.25,1.),.05).x-.5)));
-    // And narrow runs side by side, longest where most water comes down.
-    let thin=grains(vec3(c.place.x+c.place.z,.035*c.place.y,c.place.x-c.place.z)+.05*(bend-.5),.13);
-    let rag=grains(c.place*vec3(1.,.22,1.),.024).x;
-    let wet=smoothstep(.40,.66,grains(c.place*vec3(1.,.30,1.),1.9).x);
-    let runs=smoothstep(.50,.66,thin.x+.20*(bend.z-.5)+.22*(rag-.5))*wet;
+    // And narrow runs side by side, frayed by the grain of the stone, that end
+    // where the water did.
+    let thin=grains(vec3(c.place.x+c.place.z,.05*c.place.y,c.place.x-c.place.z)+.07*(bend-.5),.11);
+    let rag=grains(c.place*vec3(1.,.45,1.),.030).x+.6*grains(c.place,.009).y;
+    let wet=smoothstep(.44,.70,grains(c.place*vec3(1.,.55,1.),1.3).x);
+    let runs=smoothstep(.44,.80,thin.x+.25*(bend.z-.5)+.30*(rag-.8))*wet;
     let stain=smoothstep(.55,.85,grains(c.place*vec3(1.,.8,1.),2.7).x);
-    return max(max(.48*run,.74*runs),.50*stain)*(1.-c.inside);
+    return max(max(.48*run,.55*runs),.50*stain)*(1.-c.inside);
 }
 // Crusts of lichen: discs that each grew around the place where it began, and
 // where many met, ragged patches. The last number is how much they cover.
