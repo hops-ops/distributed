@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { avatarIndex, avatarLoader } from '../src/mobpit/avatars.ts';
+import { avatarIndex, avatarLoader, avatarPreparation } from '../src/mobpit/avatars.ts';
 
 test('replicated player names select the same avatar independent of zone and entity keys', () => {
 	assert.equal(avatarIndex('Kael'), 0);
@@ -99,4 +99,47 @@ test('an unsupported bundle falls back to both portable GLBs', async t => {
 	assert.equal(await load(view), true);
 	assert.equal(request.mock.callCount(), 3);
 	assert.equal(view.setAvatars.mock.callCount(), 1);
+});
+
+test('avatar expansion overlaps mount, releases its worker and retains a local fallback', async t => {
+	const original = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+	t.after(() => {
+		if (original) Object.defineProperty(globalThis, 'Worker', original);
+		else delete globalThis.Worker;
+	});
+	const compressed = Uint8Array.of(9);
+	const expanded = Uint8Array.of(1, 2);
+	const requests = t.mock.method(globalThis, 'fetch', async () => new Response(compressed));
+	const module = {};
+	const jobs = [];
+	globalThis.Worker = class {
+		postMessage(request) {
+			assert.equal(request.module, module);
+			assert.deepEqual(request.bytes, compressed);
+			jobs.push(this);
+		}
+		terminate = t.mock.fn();
+	};
+	for (const mode of ['success', 'blocked', 'abort']) {
+		const controller = new AbortController();
+		const view = {};
+		const models = { install: t.mock.fn(), free: t.mock.fn() };
+		const prepareAvatars = t.mock.fn(async () => models);
+		const prepareExpandedAvatars = t.mock.fn(async () => models);
+		const prepare = avatarPreparation({ rendererModule: () => module, prepareAvatars, prepareExpandedAvatars },
+			'https://demo.invalid/renderer.js', controller.signal);
+		const load = avatarLoader(controller.signal, () => view, prepare);
+		await new Promise(setImmediate);
+		const worker = jobs.shift();
+		assert.ok(worker, 'work starts while the GPU is mounting');
+		if (mode === 'abort') controller.abort();
+		else worker.onmessage({ data: mode === 'blocked' ? { error: 'unavailable' } : { value: expanded } });
+		assert.equal(await load(view), mode !== 'abort');
+		await new Promise(setImmediate);
+		assert.equal(worker.terminate.mock.callCount(), 1);
+		assert.deepEqual(prepareAvatars.mock.calls.map(call => call.arguments[0]), mode === 'blocked' ? [compressed] : []);
+		assert.deepEqual(prepareExpandedAvatars.mock.calls.map(call => call.arguments[0]), mode === 'success' ? [expanded] : []);
+		controller.abort();
+	}
+	assert.equal(requests.mock.callCount(), 3);
 });

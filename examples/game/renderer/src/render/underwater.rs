@@ -52,68 +52,66 @@ fn material(shader: ShaderProgram, depth_test: bool) -> Material {
 }
 
 impl Underwater {
-    pub async fn new(gpu: &mut GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
+    pub async fn prepare(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Attach<Self>, String> {
         let frame = GpuBuffer::zeroed(gpu.renderer(), (VECTORS * 16) as u64, BufferAccess::Uniform)
             .map_err(|e| e.to_string())?;
-        let source = format!(
-            "{}\n{}\n{}",
-            include_str!("climate.wgsl"),
-            include_str!("underwater/column.wgsl"),
-            include_str!("underwater/composite.wgsl")
-        );
-        let shader = ShaderProgram::new(gpu.renderer(), &source, &[climate, &frame])
-            .await
-            .map_err(|e| e.to_string())?;
-        let root = gpu.insert_group();
-        let composite = gpu
-            .spawn_with_material(
-                root,
-                Arc::new(environment::cards([[0., 0., 0.]])?),
-                Arc::new(material(shader, false)),
-                Default::default(),
-            )
-            .map_err(|e| e.to_string())?;
-        let node = gpu
-            .scene_mut()
-            .get_mut(composite)
-            .map_err(|e| e.to_string())?;
-        node.frustum_culled = false;
-        node.render_order = 16;
-        node.visible = false;
-        let source = format!(
-            "{}\n{}\n{}",
-            include_str!("climate.wgsl"),
-            include_str!("underwater/column.wgsl"),
-            include_str!("underwater/particles.wgsl")
-        );
-        let shader = ShaderProgram::new(gpu.renderer(), &source, &[climate, &frame])
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut batch = environment::cards([[0., 0., 0.]])?;
-        batch.instance_count = Some(PARTICLES);
-        let particles = gpu
-            .spawn_with_material(
-                root,
-                Arc::new(batch),
-                Arc::new(material(shader, true)),
-                Default::default(),
-            )
-            .map_err(|e| e.to_string())?;
-        let node = gpu
-            .scene_mut()
-            .get_mut(particles)
-            .map_err(|e| e.to_string())?;
-        node.frustum_culled = false;
-        // Particles have their own optical extinction, so the opaque depth
-        // of the bed never incorrectly absorbs nearby plankton or bubbles.
-        node.render_order = 17;
-        node.visible = false;
-        Ok(Self {
-            frame,
-            composite,
-            particles,
-            time: 0.,
-        })
+        let compile = async |effect: &str| {
+            let source = [
+                include_str!("climate.wgsl"),
+                include_str!("underwater/column.wgsl"),
+                effect,
+            ]
+            .join("\n");
+            ShaderProgram::new(gpu.renderer(), &source, &[climate, &frame]).await
+        };
+        let (column, motes) = futures_util::try_join!(
+            compile(include_str!("underwater/composite.wgsl")),
+            compile(include_str!("underwater/particles.wgsl")),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Box::new(move |gpu| {
+            let root = gpu.insert_group();
+            let composite = gpu
+                .spawn_with_material(
+                    root,
+                    Arc::new(environment::cards([[0., 0., 0.]])?),
+                    Arc::new(material(column, false)),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            let node = gpu
+                .scene_mut()
+                .get_mut(composite)
+                .map_err(|e| e.to_string())?;
+            node.frustum_culled = false;
+            node.render_order = 16;
+            node.visible = false;
+            let mut batch = environment::cards([[0., 0., 0.]])?;
+            batch.instance_count = Some(PARTICLES);
+            let particles = gpu
+                .spawn_with_material(
+                    root,
+                    Arc::new(batch),
+                    Arc::new(material(motes, true)),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            let node = gpu
+                .scene_mut()
+                .get_mut(particles)
+                .map_err(|e| e.to_string())?;
+            node.frustum_culled = false;
+            // Particles have their own optical extinction, so the opaque depth
+            // of the bed never incorrectly absorbs nearby plankton or bubbles.
+            node.render_order = 17;
+            node.visible = false;
+            Ok(Self {
+                frame,
+                composite,
+                particles,
+                time: 0.,
+            })
+        }))
     }
 
     pub fn advance(
