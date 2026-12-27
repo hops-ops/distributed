@@ -29,7 +29,7 @@ fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
     let hero=vec3(climate.wonder.z,climate.house[1].x-1.,climate.wonder.w);
     let used=max(indoors(eye),indoors(hero));
     let on=evening();
-    var light=mix(.62,1.45,used)*(1.-.6*on)*pow(falls(p,n,0),.62)*vec3(1.03,1.,.94)*outside;
+    var light=mix(.62,1.85,used)*(1.-.6*on)*pow(falls(p,n,0),.65)*vec3(1.03,1.,.95)*outside;
     if on>0. {light+=on*pow(falls(p,n,500),.8)*LAMP;}
     return light;
 }
