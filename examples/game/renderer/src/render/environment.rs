@@ -16,7 +16,9 @@ const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<Caves>()
     + size_of::<House>()
     + size_of::<[f32; 4]>()
-    + deposits::SIZE;
+    + deposits::SIZE
+    + SHELTER_BYTES;
+const SHELTER_BYTES: usize = 16 + rain::Shelter::SIDE * rain::Shelter::SIDE;
 
 mod verge;
 use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_SLOTS};
@@ -51,6 +53,8 @@ pub(super) struct Environment {
     pub wonder: [f32; 4],
     pub caves: Caves,
     pub house: House,
+    /// The map of its roofs, and which way its room lies.
+    pub shelter: Option<((i32, i32), [f32; 2])>,
     pub fire: fire::Flames,
     pub wildfire: wildfire::Wildfire,
     pub magma: magma::Magma,
@@ -389,6 +393,7 @@ impl Environment {
             wonder: [0.; 4],
             caves: Default::default(),
             house: [[0.; 4]; 2 + daylight::ALL],
+            shelter: None,
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
@@ -620,7 +625,19 @@ impl Environment {
         for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
             dst.copy_from_slice(&v.to_le_bytes());
         }
-        bytes[FIELD_BYTES - deposits::SIZE..].copy_from_slice(self.deposits.bytes());
+        let (_, rest) = bytes.split_at_mut(FIELD_BYTES - deposits::SIZE - SHELTER_BYTES);
+        let (deposits, shelter) = rest.split_at_mut(deposits::SIZE);
+        deposits.copy_from_slice(self.deposits.bytes());
+        let over = self
+            .shelter
+            .and_then(|(room, away)| Some((self.rain.shelter(room)?, away)));
+        if let Some((map, away)) = over {
+            let head = [map.from[0] + away[0], map.from[1] - away[1], 1.];
+            for (v, dst) in head.iter().zip(shelter.as_chunks_mut::<4>().0) {
+                *dst = v.to_le_bytes();
+            }
+            shelter[16..].copy_from_slice(&map.heights);
+        }
         self.field
             .write(gpu.renderer(), 0, &bytes)
             .map_err(|e| e.to_string())?;

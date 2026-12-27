@@ -34,6 +34,8 @@ struct Climate {
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
+    shelter: vec4<f32>, // where the map of that house's roofs begins, whether there is one
+    roofs: array<vec4<u32>,256>, // 64×64 heights, half a metre apart (rain::Shelter)
 };
 @group(1) @binding(0) var<uniform> climate: Climate;
 
@@ -101,8 +103,23 @@ fn deposit_node(cell:vec2<u32>)->vec2<f32> {
     let values=unpack4x8unorm(climate.weather_pages[i/4u][i%4u]);
     return mix(values.xy,values.zw,climate.deposits.y);
 }
+// How far a place lies below a roof without walls, like a porch or a colonnade.
+fn roof_over(cell:vec2<i32>,y:f32)->f32 {
+    if any(cell<vec2(0)) || any(cell>vec2(63)) {return 0.;}
+    let i=u32(cell.x+64*cell.y);
+    let high=(climate.roofs[i/16u][(i/4u)%4u]>>(8u*(i%4u)))&255u;
+    return smoothstep(.5,.8,f32(high)/12.-2.-y);
+}
+fn sheltered(p:vec3<f32>)->f32 {
+    if climate.shelter.z<.5 {return 0.;}
+    let q=vec2(p.x-climate.shelter.x,-p.z-climate.shelter.y)*2.-.5;
+    if any(q<vec2(-1.)) || any(q>vec2(64.)) {return 0.;}
+    let i=vec2<i32>(floor(q)); let f=q-floor(q);
+    return mix(mix(roof_over(i,p.y),roof_over(i+vec2(1,0),p.y),f.x),
+        mix(roof_over(i+vec2(0,1),p.y),roof_over(i+vec2(1),p.y),f.x),f.y);
+}
 fn deposition(position:vec3<f32>)->vec2<f32> {
-    let open=(1.-underground(position))*(1.-indoors(position));
+    let open=(1.-underground(position))*(1.-indoors(position))*(1.-.95*sheltered(position));
     if climate.deposits.x<.5 { return vec2(climate.ground.x,climate.haze.w)*open; }
     let p=clamp(vec2(position.x,-position.z)*.1+10.,vec2(0.),vec2(20.));
     let i=min(vec2<u32>(p),vec2(19u));

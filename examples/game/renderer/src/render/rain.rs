@@ -123,6 +123,50 @@ impl RoofGrid {
     }
 }
 
+/// A map of the roofs of a building for climate.wgsl: how high they are, in
+/// twelfths of a metre from 2 m below the ground, or 0 where there is none.
+pub(super) struct Shelter {
+    /// Where it begins in its room (m).
+    pub from: [f32; 2],
+    pub heights: [u8; Self::SIDE * Self::SIDE],
+}
+impl Shelter {
+    pub const SIDE: usize = 64;
+
+    /// Cells twice as wide as those of a grid, around the middle of what is in it.
+    /// A wall on its own shelters nothing, so a cell needs a roof all over.
+    fn of(grid: &RoofGrid) -> Self {
+        let high = |x: usize, y: usize| grid.cells[y * ROOF_WIDTH + x].height;
+        let half = ROOF_WIDTH / 2;
+        let filled = |i: &usize| {
+            let (a, b) = (2 * i, 2 * i + 1);
+            let any = |of: &dyn Fn(usize, usize) -> f32| {
+                (0..ROOF_WIDTH).any(|j| of(a, j).max(of(b, j)).is_finite())
+            };
+            [any(&high), any(&|i, j| high(j, i))]
+        };
+        let from = [0, 1].map(|k| {
+            let mut all = (0..half).filter(|i| filled(i)[k]);
+            let first = all.next().unwrap_or(0);
+            let last = all.next_back().unwrap_or(first);
+            ((first + last + 1) / 2).saturating_sub(Self::SIDE / 2)
+        });
+        let heights = std::array::from_fn(|i| {
+            let [x, y] = [from[0] + i % Self::SIDE, from[1] + i / Self::SIDE];
+            if x.max(y) >= half {
+                return 0;
+            }
+            let all = (0..4).map(|k| high(2 * x + k % 2, 2 * y + k / 2));
+            let least = all.fold(f32::MAX, f32::min);
+            ((least + 2.) * 12.).round().clamp(0., 255.) as u8
+        });
+        Self {
+            from: from.map(|v| (ROOF_MIN + 2. * ROOF_CELL * v as f64) as f32),
+            heights,
+        }
+    }
+}
+
 #[derive(Default)]
 struct GroundShapes {
     platforms: Vec<Platform>,
@@ -345,24 +389,25 @@ struct Tile {
     roof_patches: Vec<Patch>,
     static_patches: Vec<Patch>,
     /// What stands of a wall or a cottage, and the damage that it shows.
-    ruin: Option<(Vec<u8>, RoofGrid)>,
+    ruin: Option<(Vec<u8>, RoofGrid, Shelter)>,
     pool: Option<SurfacePool>,
 }
 impl Tile {
     fn roof(&self, p: Vector2) -> Option<RoofSample> {
-        let ruin = self.ruin.as_ref().and_then(|(_, grid)| grid.sample(p));
+        let ruin = self.ruin.as_ref().and_then(|(_, grid, _)| grid.sample(p));
         let other = self.roof.sample(p);
         let higher = |a: &RoofSample, b: &RoofSample| a.height.total_cmp(&b.height);
         ruin.into_iter().chain(other).max_by(higher)
     }
     fn shelter(&mut self, ruin: &ruin::Ruin) {
-        if self.ruin.as_ref().is_none_or(|(d, _)| *d != ruin.damage) {
+        if self.ruin.as_ref().is_none_or(|(d, ..)| *d != ruin.damage) {
             let mut grid = RoofGrid::empty();
             for [a, b, c, d] in ruin.faces() {
                 grid.triangle([a, b, c].map(point), 1.);
                 grid.triangle([b, c, d].map(point), 1.);
             }
-            self.ruin = Some((ruin.damage.clone(), grid));
+            let shelter = Shelter::of(&grid);
+            self.ruin = Some((ruin.damage.clone(), grid, shelter));
         }
     }
     fn ensure_pool(&mut self, room: &RoomChunk, listener: Vector3) -> Result<(), String> {
@@ -738,6 +783,11 @@ impl Rain {
                 pool: None,
             },
         );
+    }
+
+    /// The roofs of what was built in a room.
+    pub(super) fn shelter(&self, room: RoomKey) -> Option<&Shelter> {
+        Some(&self.tiles.get(&room)?.ruin.as_ref()?.2)
     }
 
     /// On an actual tree-scar transition rasterize only the living tree
