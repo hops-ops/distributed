@@ -95,8 +95,7 @@ impl Ordnance {
     pub fn command(
         &mut self,
         ctx: &mut Ctx<'_, MobPit>,
-        player: PlayerId,
-        p: &mut Player,
+        (player, p): (PlayerId, &mut Player),
         input: PitInput,
         client_tick: u32,
         mut cmd: Command,
@@ -139,8 +138,7 @@ impl Ordnance {
         let dir = input.aim_dir();
         if self.thrown.command(
             ctx,
-            player,
-            p,
+            (player, p),
             if input.fire() { 0 } else { cmd.word & 15 },
             origin,
             dir,

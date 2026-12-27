@@ -91,8 +91,7 @@ impl Pouch {
     pub fn command(
         &mut self,
         ctx: &mut Ctx<'_, MobPit>,
-        player: PlayerId,
-        p: &mut Player,
+        (player, p): (PlayerId, &mut Player),
         action: u16,
         eye: Point,
         dir: Point,

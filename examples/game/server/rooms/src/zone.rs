@@ -2266,8 +2266,14 @@ impl MobPit {
                 }
                 if let Some(command) = input.firearm() {
                     // A rejected firearm input must never become a free bow shot.
-                    self.ordnance
-                        .command(ctx, *id, p, input, client_tick, command, &self.practice);
+                    self.ordnance.command(
+                        ctx,
+                        (*id, p),
+                        input,
+                        client_tick,
+                        command,
+                        &self.practice,
+                    );
                 } else {
                     p.hands.stow();
                 }

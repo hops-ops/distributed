@@ -810,7 +810,7 @@ mod tests {
     fn fought(mode: u8, ids: &[PlayerId]) -> Bout {
         let roster: Vec<_> = ids
             .iter()
-            .map(|&id| (id, id.0 as u32, format!("f{}", id.0)))
+            .map(|&id| (id, id.0, format!("f{}", id.0)))
             .collect();
         let mut bout = Bout::new(mode, &roster, 0);
         (bout.phase, bout.until) = (LIVE, 0);
@@ -1018,8 +1018,10 @@ mod tests {
     fn teams_and_free_for_all_score() {
         // Teams fill alternately in joining order.
         let ids: Vec<_> = (1..=5).map(PlayerId).collect();
-        let mut g = Ground::default();
-        g.bout = Some(fought(TEAMS, &ids));
+        let mut g = Ground {
+            bout: Some(fought(TEAMS, &ids)),
+            ..Ground::default()
+        };
         let b = g.bout.as_ref().unwrap();
         assert_eq!(
             (&b.side[..], &b.mark[..], b.sides()),
@@ -1070,8 +1072,10 @@ mod tests {
 
         // Free-for-all: every fighter is a side; the last standing takes the round.
         let ids: Vec<_> = (1..=4).map(PlayerId).collect();
-        let mut g = Ground::default();
-        g.bout = Some(fought(FREE, &ids));
+        let mut g = Ground {
+            bout: Some(fought(FREE, &ids)),
+            ..Ground::default()
+        };
         assert_eq!(g.bout.as_ref().unwrap().sides(), 4);
         assert!(ids
             .iter()
@@ -1122,8 +1126,10 @@ mod tests {
     #[test]
     fn teammates_cannot_wound_each_other() {
         let ids: Vec<_> = (1..=4).map(PlayerId).collect();
-        let mut g = Ground::default();
-        g.bout = Some(fought(TEAMS, &ids));
+        let mut g = Ground {
+            bout: Some(fought(TEAMS, &ids)),
+            ..Ground::default()
+        };
         // 1 and 3 are one team, 2 and 4 the other.
         for (a, b) in [(1, 3), (3, 1), (2, 4), (4, 2)] {
             assert!(
