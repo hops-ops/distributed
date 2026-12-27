@@ -56,6 +56,7 @@ import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { destination, trainingZone } from './arms/yard-site.ts';
+import type { Particle } from './arms/feedback.ts';
 import { fieldArms } from './arms/field-arms.ts';
 import { HabitatSound } from './habitat-sound.ts';
 import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
@@ -390,6 +391,7 @@ function unpackStep(next: Float64Array): Record<string, FieldValue> {
 
 type Drawn = {
 	k: string;
+	tie?: 'mate' | 'foe' | 'apart';
 	kind: 'player' | 'mob' | 'ghost' | 'resident' | 'aircraft';
 	slot?: number;
 	flight?: number[];
@@ -746,15 +748,15 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		applyMotion();
 		reduceMotion.addEventListener('change', applyMotion, { signal: inputEvents.signal });
 	}
-	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3; opacity?: number }>();
+	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3; opacity?: number; look?: Particle }>();
 	let effectSeq = 0;
 	const worldPoint = (zone: string, point: Vec3): Vec3 => {
 		const [rx, ry] = parseRoom(zone) ?? [0, 0];
 		return [point[0] + rx * ROOM_SIZE, point[1] + ry * ROOM_SIZE, point[2]];
 	};
-	function effect(points: Vec3[], color: number, radius: number, ms: number, key = `effect-${effectSeq++}`, normal?: Vec3): string {
+	function effect(points: Vec3[], color: number, radius: number, ms: number, key = `effect-${effectSeq++}`, normal?: Vec3, look?: Particle): string {
 		const born = performance.now();
-		effects.set(key, { points, color, radius, born, until: born + ms, normal });
+		effects.set(key, { points, color, radius, born, until: born + ms, normal, look });
 		return key;
 	}
 	/** A mark that lasts for as long as it is asked for each frame: an
@@ -846,7 +848,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		blocked: () => !!remounting || !!host?.paused() || (airfield && !!(Number((client.predicted() ?? pit.me()?.fields)?.motor) & 15)),
 		// Named demo links go straight to play. Account creation and the
 		// normal standalone entry offer a first-time creator.
-		start: params.get('creator') === '1' ? 'open' : airfield || (!host && params.has('name')) ? 'play' : 'create'
+		start: params.get('creator') === '1' ? 'open' : airfield || training || (!host && params.has('name')) ? 'play' : 'create'
 	});
 	const paused = () => !!remounting || !!host?.paused() || character.open();
 	const controls = airfield ? flightControls(signal, paused) : undefined;
@@ -889,7 +891,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const lootSeen = new Map<string, number>();
 	let riding = false;
 	const arms = fieldArms({
-		pit, canvas, signal, params, travel: !host, view: () => view, effect, sound: field?.sound ?? new HabitatSound(signal),
+		pit, canvas, signal, params, travel: !host || !!host.training, view: () => view, effect, sound: field?.sound ?? new HabitatSound(signal),
 		audio: field?.audio, paused: (): boolean => airfield || riding || paused() || !!living?.browsing() || companions.open(),
 		reduced: () => reduceMotion.matches
 	});
@@ -1148,6 +1150,15 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				(authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);
 			const row = drawnOf(entity, mine, waves.get(entity.zoneId));
 			if (row === undefined) continue;
+			if (training && !mine && row.kind === 'player') {
+				const fighter = arms.peer(entity.id);
+				if (fighter.hidden) continue;
+				row.tie = fighter.tie;
+				if (fighter.health !== undefined) {
+					row.hp = fighter.health;
+					row.dead = fighter.health <= 0;
+				}
+			}
 			seen.add(row.k);
 			fallen.delete(row.k);
 			if (isPlayer(entity)) {
@@ -1166,7 +1177,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 					companions.show(player, view.view() === 'first');
 					field?.companion(petKind(player.pet), player.petStatus);
 				}
-				names.set(row.k, `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
+				names.set(row.k, row.tie === 'mate' ? `◆ ${player.name} · ${row.hp} HP` : `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
 			}
 			const previous = health.get(row.k);
 			if (previous !== undefined && previous.hp > row.hp) hits.push({ row, drop: previous.hp - row.hp });
@@ -1212,6 +1223,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				culled += 1;
 				continue;
 			}
+			if (!mine && arms.hiddenBySmoke(displayed)) continue;
 			drawn.push(displayed);
 		}
 		const stop = (row: Drawn, duration: number) => {
@@ -1321,10 +1333,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		// Movement follows the network clock even when a frame takes over 50 ms.
 		// Water contacts need the actual interval between these actor samples.
 		const warden = arms.updatePractice(now, dt, me);
-		if (warden && !arms.hiddenBySmoke(warden)) drawn.push(warden);
+		if (warden && !arms.hiddenBySmoke(warden)) {
+			audible.push(warden);
+			drawn.push(warden);
+		}
 		if (flight && me) me.destination = flight.destination();
 		view.sync(JSON.stringify(drawn), elapsedMs);
-		arms.frame(now, dt, me, audible);
+		const slow = arms.frame(now, dt, me, audible, elapsedMs / 1000);
 		living?.refresh(view, rendered, me, now, sampler.usingPad);
 		stones.refresh(view, rendered, now, here, seed);
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
@@ -1367,12 +1382,24 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		for (const key of lootSeen.keys()) if (!effects.has(`loot-disc:${key}`)) lootSeen.delete(key);
 		if (effects.size) {
 			// Send the final empty array when the last effect expires.
-			for (const [key, value] of effects) if (now >= value.until) effects.delete(key);
+			for (const [key, value] of effects) {
+				// Let the round-winning impact linger locally. Keep canisters
+				// and smoke on the same clock as their gameplay effects.
+				if (slow > 0 && (value.points.length > 1 || value.look?.kind === 'fragments' || value.look?.kind === 'mark')) {
+					value.born += slow;
+					value.until += slow;
+				}
+				if (now >= value.until) effects.delete(key);
+			}
 			view.effects(
 				JSON.stringify(
 					Array.from(effects, ([id, value]) => ({
 						id,
 						...value,
+						look: value.look && {
+							...value.look,
+							age: value.look.age ?? Math.max(0, (now - value.born) / (value.until - value.born))
+						},
 						opacity: value.opacity ?? (value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1)
 					}))
 				)
@@ -1415,7 +1442,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		}
 		activeLabels.clear();
 		for (const row of drawn) {
-			if (row.kind !== 'player' || (row.mine && first) || arms.hiddenBySmoke(row)) continue;
+			if (row.kind !== 'player' || row.tie === 'foe' || (row.mine && first) || arms.hiddenBySmoke(row)) continue;
 			label(row.k, row.rx * ROOM_SIZE + row.x, row.ry * ROOM_SIZE + row.y, row.z + 2.3, names.get(row.k) ?? '', row.mine ? 'me' : '');
 		}
 		if (at !== undefined)

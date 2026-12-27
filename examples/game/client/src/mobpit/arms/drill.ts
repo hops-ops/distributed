@@ -7,7 +7,7 @@ import { fit } from './attachments.ts';
 import { type feedback, scene } from './feedback.ts';
 import { distance, type V3 } from './flight.ts';
 import { damageAt, isGun, loadoutAt } from './loadouts.ts';
-import { LIVE, READY, ROUND, OVER } from './match.ts';
+import { LIVE, READY, ROUND, OVER, Tally } from './match.ts';
 import { MOVES } from './moves.ts';
 import { type Fire } from './recap.ts';
 import { meetShape, partClass, PART_ZONE, regions, type Part } from './regions.ts';
@@ -16,7 +16,7 @@ import { BURST, exposure, grenade, harm, kindOf, LIFT, SMOKE } from './thrown.ts
 import { flyRound, TIERS, Warden, WardenLog, type Player, type V } from './warden.ts';
 import { NODES, YARD, YARD_ZONE } from './yard-site.ts';
 
-const ID = 0x3fffffff;
+export const WARDEN = 0x3fffffff;
 const triple = (p: V): V3 => [p.x, p.y, p.z];
 export const world = ([x, y, z]: V3): V3 => [YARD.zoneX * ROOM_SIZE + x, YARD.zoneY * ROOM_SIZE + y, z];
 const unblocked = (a: V3, b: V3) => solid(scene(world(a)), scene(world(b)));
@@ -29,6 +29,7 @@ type Options = {
 	entity: number;
 	tally(f: Fire): void;
 	ready(): void;
+	finished(won: boolean): void;
 };
 type Score = [number, number];
 const contact = (at: V3, target: number, damage: number, part: Part, down: boolean): ArmsHit => ({
@@ -51,8 +52,13 @@ export class Drill {
 	readonly options: Options;
 	readonly brain: Warden;
 	readonly scores: Score = [0, 0];
-	readonly shots: Score = [0, 0];
-	readonly hits: Score = [0, 0];
+	readonly stats = [new Tally(), new Tally()];
+	get shots(): Score {
+		return [this.stats[0].shots, this.stats[1].shots];
+	}
+	get hits(): Score {
+		return [this.stats[0].hits, this.stats[1].hits];
+	}
 	readonly name: string;
 	phase = READY;
 	round = 1;
@@ -66,7 +72,6 @@ export class Drill {
 	#foot = 0;
 	#fired = false;
 	#facing = 0;
-	#struck = new Set<number>();
 	constructor(options: Options, p: Player) {
 		this.options = options;
 		this.brain = new Warden({ nodes: NODES, floor: YARD.floor, sight, seed: options.seed, tier: options.tier });
@@ -79,7 +84,6 @@ export class Drill {
 		this.phase = READY;
 		this.left = 2.5;
 		this.#sinceHurt = this.#foot = this.#flash = 0;
-		this.#struck.clear();
 		this.#fired = false;
 		this.brain.place(p);
 	}
@@ -98,16 +102,17 @@ export class Drill {
 				hits: this.hits,
 				at: Date.now()
 			});
+			this.options.finished(side === 0);
 		} else {
 			this.phase = ROUND;
 			this.left = 3.2;
 		}
 	}
-	#hit(at: V3, points: number, part: Part, fire: Fire, shot = false) {
+	#hit(at: V3, points: number, part: Part, fire: Fire, serial?: number, pellet?: number) {
 		const damage = Math.min(this.brain.hp, Math.max(1, Math.round(points)));
 		const down = this.brain.hurt(damage, part);
-		const h = contact(at, ID, damage, part, down);
-		if (shot) this.hits[0]++;
+		const h = contact(at, WARDEN, damage, part, down);
+		this.stats[0].wound(h, serial, pellet);
 		this.options.fx.contacts(YARD_ZONE, [h], true);
 		this.options.tally({ ...fire, hits: [h] });
 		if (down) this.#finish(0);
@@ -116,18 +121,18 @@ export class Drill {
 	// order. A pass through a crate resumes at its exit, at reduced power.
 	shot(g: GunfireEvent) {
 		if (this.phase !== LIVE || g.by !== this.options.entity) return;
-		if (g.step === 0) {
-			this.shots[0]++;
-			this.#fired = true;
-			this.#struck.delete(g.shot);
-		}
 		const weapon = loadoutAt(g.slot);
 		if (!isGun(weapon)) return;
 		const kit = fit(weapon, g.parts);
+		if (g.step === 0) {
+			this.stats[0].fired(g.shot, kit.pellets);
+			this.#fired = true;
+		}
 		const b = this.brain;
 		const shape = regions('standing', 1.74, b.face);
 		const paths = new Map<number, { p: V3; d: number; power: number }>();
 		for (const h of g.hits) {
+			if (this.stats[0].landed(g.shot, h.round)) continue;
 			const path = paths.get(h.round) ?? { p: triple(g), d: 0, power: 1 };
 			const q = triple(h),
 				n = distance(q, path.p);
@@ -138,8 +143,7 @@ export class Drill {
 				if (met) {
 					const at = path.p.map((x, i) => x + dir[i] * met.t) as V3;
 					const points = damageAt(kit, path.d + met.t, partClass(met.part)) * path.power;
-					this.#hit(at, points, met.part, g, !this.#struck.has(g.shot));
-					this.#struck.add(g.shot);
+					this.#hit(at, points, met.part, g, g.shot, h.round);
 					paths.delete(h.round);
 					continue;
 				}
@@ -220,7 +224,8 @@ export class Drill {
 		}
 		for (const r of out.rounds) {
 			this.#flash = 0.09;
-			this.shots[1]++;
+			const serial = this.stats[1].shots + 1;
+			this.stats[1].fired(serial, 1);
 			const path = flyRound(
 				r,
 				(from, dir, length) => {
@@ -235,9 +240,9 @@ export class Drill {
 			if (met) {
 				const damage = Math.min(this.health, b.wound(r, met.part, path.flown, path.share));
 				this.health -= damage;
-				this.hits[1]++;
 				this.#sinceHurt = 0;
 				hit = contact(q, entity, Math.round(damage), met.part, this.health <= 0);
+				this.stats[1].wound(hit, serial);
 			} else hit = { ...contact(q, 0, 0, 'torso', false), kind: 1, material: 0 };
 			const report: GunfireEvent = {
 				...r.from,
@@ -248,8 +253,8 @@ export class Drill {
 				slot: 4,
 				source: '',
 				parts: 0,
-				shot: this.shots[1],
-				by: ID,
+				shot: serial,
+				by: WARDEN,
 				hits: [hit]
 			};
 			fx.gunfire(report, YARD_ZONE);

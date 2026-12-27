@@ -47,6 +47,7 @@ test('every option has a default inside its range, and the hold defaults are hol
 	assert.equal(d.viewMotion, 'full');
 	assert.equal(defaults(true).viewMotion, 'reduced');
 	assert.equal(defaults(true).depthOfField, false);
+	assert.equal(defaults(true).reduceFlashes, true);
 });
 
 test('defaults clamp and survive reload', () => {

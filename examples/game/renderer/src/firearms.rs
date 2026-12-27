@@ -89,6 +89,9 @@ impl Kit {
     }
 }
 
+const PISTOL_RAKE: f32 = 17.;
+const PISTOL_ROOT: [f32; 3] = [0., 2., -16.];
+
 impl Shape {
     fn grip(&mut self, rake: f32, base: f32, finish: Finish) {
         let root = [0., base, -16.];
@@ -110,6 +113,24 @@ impl Shape {
                 24,
             );
             s.block(Grip, [0., base - 96., -17.], [31., 6., 44.], 2.);
+            // Inset grip scales. Keep the pads under the fingertips.
+            for side in [-1., 1.] {
+                s.block(Alloy, [side * 14., base - 58., -16.], [4.8, 66., 32.], 2.35);
+                s.block(
+                    Checkering,
+                    [side * 15.4, base - 58., -16.],
+                    [3., 60., 28.],
+                    1.49,
+                );
+                if !s.coarse {
+                    let badge = [side * 17., base - 55., -16.];
+                    s.rotate(badge, Quat::from_rotation_x(0.68), |m| {
+                        m.block(Steel, badge, [1., 12., 12.], 0.4);
+                        m.block(Stripe, [side * 17.45, base - 55., -16.], [0.7, 7., 7.], 0.3);
+                    });
+                }
+            }
+            s.pins(16.8, &[[base - 36., -21.], [base - 80., -11.]]);
             if !s.coarse {
                 for i in 0..9 {
                     s.block(
@@ -297,8 +318,8 @@ mod tests {
 
     #[test]
     fn each_seed_is_repeatable_and_changes_the_geometry() {
-        let generate = |seed| {
-            Kit::checked(4, 0, seed)
+        let generate = |slot, seed| {
+            Kit::checked(slot, 0, seed)
                 .unwrap()
                 .build(false)
                 .vertices
@@ -306,8 +327,15 @@ mod tests {
                 .map(|v| v.position)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(generate(9), generate(9));
-        assert_ne!(generate(9), generate(10));
+        for slot in [2, 3, 4, 5, 8] {
+            let base = generate(slot, 0);
+            assert!(base == generate(slot, 0), "non-deterministic slot {slot}");
+            assert!(base == generate(slot, 5), "paint moved hardware {slot}");
+            assert!(base != generate(slot, 6), "identical patterns {slot}");
+            assert!(generate(slot, u32::MAX)
+                .iter()
+                .all(|p| Vec3::from(*p).is_finite()));
+        }
     }
 }
 

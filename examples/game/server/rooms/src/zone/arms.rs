@@ -18,6 +18,8 @@ pub mod duel;
 mod practice;
 pub(super) use practice::Practice;
 mod hand;
+mod loadout;
+pub(super) use loadout::Loadout;
 mod thrown;
 pub(super) use hand::Hands;
 
@@ -98,9 +100,12 @@ impl Ordnance {
         (player, p): (PlayerId, &mut Player),
         input: PitInput,
         client_tick: u32,
-        mut cmd: Command,
         practice: &Practice,
     ) {
+        let Some(mut cmd) = input.firearm() else {
+            p.hands.stow();
+            return;
+        };
         if !input.yaw.is_finite()
             || !input.pitch.is_finite()
             || !matches!(
@@ -109,6 +114,14 @@ impl Ordnance {
             )
         {
             p.hands.stow();
+            return;
+        }
+        if !input.fire() && matches!(cmd.word & 15, 11 | 13..=15) {
+            // The frame carries two weapons and no handling command.
+            return;
+        }
+        let competing = practice.competing(player);
+        if competing && !p.match_kit.permits(cmd, input.fire()) {
             return;
         }
         let Some(gun) = Ballistics::with(cmd.slot, cmd.parts) else {
@@ -127,9 +140,13 @@ impl Ordnance {
             origin = eye;
         }
         // FIRE needs the whole serial. Idle and utility commands carry
-        // the cosmetic seed in their otherwise unused high bits.
+        // the cosmetic seed and pouch selection alongside the action.
         if !input.fire() {
-            p.hands.finish = ((cmd.word >> 4) % 12) as u8;
+            if competing {
+                p.hands.finish(cmd.word);
+            } else {
+                p.hands.configure(cmd.word);
+            }
         }
         p.hands.hold(cmd, input.pitch, gun);
         if practice.holding(player) {
@@ -140,8 +157,7 @@ impl Ordnance {
             ctx,
             (player, p),
             if input.fire() { 0 } else { cmd.word & 15 },
-            origin,
-            dir,
+            Ray::new(origin, dir, 1.),
             practice.round(player),
         ) {
             return;
@@ -223,6 +239,58 @@ fn surface(world: &Colliders, hit: RayHit) -> Stuff {
 }
 
 impl MobPit {
+    pub(super) fn bash_mob(
+        &mut self,
+        ctx: &mut Ctx<'_, Self>,
+        player: PlayerId,
+        strike: Strike,
+    ) -> bool {
+        use rooms::arms::moves::{STRIKE_ARC, STRIKE_POINTS, STRIKE_REACH};
+        let Some(me) = self.players.get(&player) else {
+            return false;
+        };
+        let [x, y, z] = strike.at;
+        let chest = [x, y, z + practice::Body::of(player, me).pose.height * 0.7];
+        let mut reach = STRIKE_REACH + 0.25;
+        let mut nearest = None;
+        for (index, mob) in self.mobs.iter().enumerate() {
+            if mob.state == MobState::Dead || !mob.within_melee_height(z) {
+                continue;
+            }
+            let radius = tier_stats(mob.tier).3;
+            let (dx, dy) = (mob.x - x, mob.y - y);
+            let d = dx.hypot(dy);
+            if d > radius + reach
+                || d > radius && (dy.atan2(dx) - strike.face).cos() < STRIKE_ARC.cos()
+            {
+                continue;
+            }
+            let top = mob.support.z + mob_height(mob.tier);
+            let h = chest[2].clamp(mob.support.z, top);
+            let edge = (d - radius).max(0.);
+            let range = edge.hypot(h - chest[2]);
+            let scale = edge / d.max(0.001);
+            let at = [x + dx * scale, y + dy * scale, h];
+            if range > reach || range > 0.001 && blocked(ctx.colliders(), chest, at) {
+                continue;
+            }
+            let (s, c) = strike.face.sin_cos();
+            let mut hit = ArmsHit::impact(0, 6, Stuff::Flesh, at, [-c, -s, 0.]);
+            hit.target = mob.id.0;
+            hit.damage = i32::from(STRIKE_POINTS).min(mob.hp.max(0)) as u8;
+            reach = range;
+            nearest = Some((index, hit));
+        }
+        let Some((index, mut hit)) = nearest else {
+            return false;
+        };
+        let by = me.id.0;
+        self.hurt_mob(ctx, Killer::Here(player), index, i32::from(hit.damage));
+        hit.down = self.mobs[index].state == MobState::Dead;
+        ctx.broadcast(&PitEvent::Bash { by, x, y, z, hit });
+        true
+    }
+
     pub(super) fn step_ordnance(&mut self, ctx: &mut Ctx<'_, Self>) {
         let mut ordnance = std::mem::take(&mut self.ordnance);
         ordnance.volleys.retain_mut(|v| {

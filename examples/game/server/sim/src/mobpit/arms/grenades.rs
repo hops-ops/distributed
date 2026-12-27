@@ -102,7 +102,7 @@ impl Grenade {
     /// Points a blast takes from a part `distance` metres from its centre:
     /// `centre` there, falling in a straight line to nothing at `radius`.
     pub fn harm(&self, distance: f32) -> u8 {
-        if distance.partial_cmp(&self.radius) != Some(std::cmp::Ordering::Less) {
+        if !distance.is_finite() || distance >= self.radius {
             return 0;
         }
         let share = 1. - distance.max(0.) / self.radius;

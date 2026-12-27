@@ -59,6 +59,7 @@ mod grass;
 mod grotto;
 mod growth;
 mod look;
+mod particles;
 mod replica;
 mod synth6k;
 use crate::habitat::focus as close_plants;
@@ -2042,6 +2043,7 @@ struct Inner {
     rock: Arc<Material>,
     training: Option<Arc<Material>>,
     fog_program: Arc<ShaderProgram>,
+    particles: particles::Particles,
     avatar_program: avatar::Programs,
     flock: raptor::Flock,
     herd: quadruped::Herd,
@@ -2111,10 +2113,11 @@ impl Inner {
         let mut gpu = GpuApp::mount_with_pixel_limit(canvas, config, habitats.then_some(2_304_000))
             .await
             .map_err(|err| err.to_string())?;
-        let (flock, herd, avatar_program, fog_program) = futures_util::try_join!(
+        let (flock, herd, avatar_program, particles, fog_program) = futures_util::try_join!(
             raptor::Flock::new(&gpu, habitats),
             quadruped::Herd::new(&gpu, habitats),
             avatar::Programs::new(&gpu, habitats || airfield),
+            particles::Particles::new(&gpu),
             async {
                 gpu.compile_output_shader(RADIAL_FOG)
                     .await
@@ -2200,6 +2203,7 @@ impl Inner {
             rock: Arc::new(Material::Phong(rock)),
             training,
             fog_program,
+            particles,
             avatar_program,
             flock,
             herd,
@@ -3836,7 +3840,13 @@ impl Inner {
                 continue;
             };
             let kind = row.kind();
-            let key = (row.color, row.radius.to_bits(), row.born.to_bits());
+            let key = if let Some(look) = &row.look {
+                // One retained slot for the whole growth of a smoke cloud
+                // (and the entire flight of a canister).
+                (row.color, look.kind as u64, 0)
+            } else {
+                (row.color, row.radius.to_bits(), row.born.to_bits())
+            };
             let opacity = opacity_step(row.opacity);
             let origin = self.world(first[0], first[2], first[1]);
             let mut effect = match self.effects.remove(&row.id) {
@@ -3856,7 +3866,13 @@ impl Inner {
                 self.configure_effect(&mut effect.slot, &row, opacity)?;
                 // Only the birth of an impact can disturb the water. Rebases
                 // and changes in an existing disc's opacity are presentation.
-                if kind == EffectKind::Spark && effect.key.is_none() {
+                if kind == EffectKind::Spark
+                    && effect.key.is_none()
+                    && row
+                        .look
+                        .as_ref()
+                        .is_none_or(|l| l.kind == particles::Kind::Fragments)
+                {
                     let rx = (first[0] / f64::from(ROOM_SIZE)).round() as i32;
                     let ry = (first[1] / f64::from(ROOM_SIZE)).round() as i32;
                     if let (Some(env), Some(room)) =
@@ -3891,6 +3907,14 @@ impl Inner {
                     }
                 }
                 effect.opacity = opacity;
+            }
+            if let (Some(look), Some(&handle)) = (&row.look, effect.slot.meshes.first()) {
+                let node = self
+                    .gpu
+                    .scene_mut()
+                    .get_mut(handle)
+                    .map_err(|err| err.to_string())?;
+                look.update(node, row.radius);
             }
             self.gpu
                 .scene_mut()
@@ -3948,14 +3972,39 @@ impl Inner {
         row: &EffectRow,
         opacity: u8,
     ) -> Result<(), String> {
-        let material = if slot.kind == EffectKind::Marker {
+        let material = if let Some(look) = &row.look {
+            self.particles.material(row, look)
+        } else if slot.kind == EffectKind::Marker {
             self.lit_overlay(row.color, 1.0)
         } else {
             self.overlay_material(row.color, opacity)
         };
         let geometry = match slot.kind {
             EffectKind::Beam => Arc::clone(&self.beam_geom),
+            EffectKind::Spark
+                if row
+                    .look
+                    .as_ref()
+                    .is_some_and(|l| l.kind == particles::Kind::Fragments) =>
+            {
+                Arc::clone(&self.particles.fragments)
+            }
             EffectKind::Spark => Arc::clone(&self.spark_geom),
+            EffectKind::Marker
+                if row.look.as_ref().is_some_and(|l| {
+                    matches!(l.kind, particles::Kind::Cloud | particles::Kind::Blast)
+                }) =>
+            {
+                Arc::clone(&self.particles.volume)
+            }
+            EffectKind::Marker
+                if row
+                    .look
+                    .as_ref()
+                    .is_some_and(|l| l.kind == particles::Kind::Canister) =>
+            {
+                Arc::clone(&self.particles.canister)
+            }
             EffectKind::Marker => Arc::clone(&self.sphere_geom),
         };
         let mut poses = Vec::new();
@@ -3985,7 +4034,7 @@ impl Inner {
                 let normal = Vector3::new(n[0], n[2], -n[1]).normalize_or_zero();
                 if normal.length_squared() > 0.0 {
                     (
-                        normal * 0.02,
+                        normal * (if row.look.is_some() { 0.006 } else { 0.02 }),
                         Quaternion::from_rotation_arc(Vector3::Y, normal),
                     )
                 } else {
@@ -4023,6 +4072,8 @@ impl Inner {
                 node.scale = scale;
                 node.quaternion = rotation;
                 if let NodeKind::Mesh(mesh) = &mut node.kind {
+                    // A recycled spark slot may hold a disc or a dart bundle.
+                    mesh.geometry = Arc::clone(&geometry);
                     mesh.materials[0] = Arc::clone(&material);
                 }
             }
@@ -5091,6 +5142,7 @@ struct EffectRow {
     born: f64,
     opacity: f64,
     normal: Option<[f64; 3]>,
+    look: Option<particles::Look>,
 }
 impl EffectRow {
     fn kind(&self) -> EffectKind {

@@ -1,15 +1,40 @@
 import { FIELDS, KEYS, RETICLE_COLOURS, type ArmsSettings, type Field, type OptionKey } from './arms-settings.ts';
-import { BINDINGS, type Device, glyph } from './bindings.ts';
+import { BINDINGS, type Device, glyph, padLabel } from './bindings.ts';
 import { codeAt, describe, fit, fitted, partsFor, PLACES, withCode, type Place } from './attachments.ts';
 import { ORDER } from './command.ts';
-import { type Kit, PRIMARIES, SIDEARMS } from './loadout.ts';
+import { type Kit, POUCH_PLACES, PRIMARIES, SIDEARMS } from './loadout.ts';
 import { gun, type GunId } from './loadouts.ts';
+import { inspection } from './inspection.ts';
+import { panelPad } from './panel-pad.ts';
 import type { Gunplay } from './gunplay.ts';
-import { KIND_NAMES, type Kind } from './thrown.ts';
+import { grenade, KIND_NAMES, type Kind } from './thrown.ts';
 import type { Card } from './walkthrough.ts';
 import './hud.css';
+import type { Warning } from './feedback.ts';
 
-type Tab = 'bench' | 'controls';
+import type { Destination } from './yard-site.ts';
+import type { WardenLog } from './warden.ts';
+
+type Tab = 'bench' | 'controls' | 'travel';
+const sites = {
+	field: {
+		name: 'Mob Pit',
+		path: 'M3 40 17 13 23 22 30 9 49 40H3Zm8-15 6 3 6-6m3-4 6 6 4-5M18 40l7-13 8 13',
+		detail: 'Explore the world and hunt mobs. Resume in your last room.'
+	},
+	range: {
+		name: '100 m range',
+		path: 'M26 7a19 19 0 1 0 .01 0M26 15a11 11 0 1 0 .01 0M26 2v11m0 26v11M2 26h11m26 0h11M26 24a2 2 0 1 0 .01 0',
+		detail: 'Steel plates, moving targets and a recoil board. J to refill, Y to reset.'
+	},
+	yard: {
+		name: 'Fathom Yard',
+		path: 'M3 40V24h25v16H3Zm5-3V27m5 10V27m5 10V27m5 10V27m5-3v-7h20v23H28m5-3V20m5 17V20m5 17V20M10 24V10h18v14m-13-3v-8m7 8v-8',
+		detail: 'J for a duel, N for teams or U for free-for-all. Hold Tab for scores.'
+	}
+} as const;
+
+const audition = `<button type="button" data-act="audition"><svg aria-hidden="true" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.6" fill="none"><path d="M2 7h3l4-4v14l-4-4H2zM12 6q4 4 0 8M15 3q7 7 0 14"/></svg>Test sound</button>`;
 const finishes = ['Tide', 'Dune', 'Cobalt', 'Ember', 'Lichen', 'Chalk'];
 const colours = ['#386568', '#917252', '#446391', '#a64637', '#708344', '#e6e9dd'];
 const mountName = { optic: 'Optic', muzzle: 'Muzzle', grip: 'Grip', magazine: 'Magazine' };
@@ -30,6 +55,7 @@ export type Frame = {
 	play: Gunplay;
 	hp: number;
 	bearing: number;
+	warnings: readonly Warning[];
 	gap: number;
 	pose: string;
 	now: number;
@@ -47,17 +73,20 @@ export type Frame = {
 };
 
 type Controls = {
-	place(): import('./yard-site.ts').Destination;
-	travel?: (place: import('./yard-site.ts').Destination) => void;
+	place(): Destination;
+	travel?: (place: Destination) => void;
 	equip(id: GunId): void;
 	stow(): void;
 	fit(id: GunId, parts: number): void;
 	kit: Kit;
+	locked(): boolean;
 	store(): void;
 	pause(on: boolean): void;
 	settings: ArmsSettings;
 	seed(number?: number): number;
 	sound(value?: number): number;
+	audition(id: GunId): void;
+	results(): ReturnType<WardenLog['byTier']>;
 	tutorial(): void;
 };
 
@@ -71,10 +100,12 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 	const el = document.createElement('div');
 	el.className = 'fp';
 	el.innerHTML = `
-		<button class="fp-launch" type="button" title="Equip primary weapon">${icon('assault')} Firearms <kbd>1</kbd></button>
+		<button class="fp-launch" type="button" title="Equip primary weapon">${icon(actions.kit.primary)} Firearms <kbd>${ORDER.indexOf(actions.kit.primary) + 1}</kbd></button>
 		<section class="fp-field" hidden>
 			<div class="fp-haze"></div><div class="fp-scope" hidden></div>
+			<div class="fp-threats" aria-hidden="true"></div>
 			<div class="fp-compass"><b></b> <span></span></div>
+			<div class="fp-fuse" hidden><b></b><i></i></div>
 			<div class="fp-reticle"><i></i><i></i><i></i><i></i><b></b></div>
 			<div class="fp-hit" hidden><i></i><i></i><i></i><i></i><b></b></div>
 			<div class="fp-state" role="status"></div>
@@ -94,14 +125,14 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 			</div>
 		</section>
 		<dialog class="fp-panel" aria-label="Firearms">
-			<nav><button data-act="bench">Loadout</button><button data-act="controls">Controls</button>
+			<nav><button data-act="bench">Loadout</button>${actions.travel ? '<button data-act="travel">Travel</button>' : ''}<button data-act="controls">Controls</button>
 			<button type="button" data-act="close" aria-label="Close">×</button></nav>
 			<div class="fp-page"></div>
-			<div class="fp-inspect" tabindex="0" aria-label="Rotate firearm with arrow keys or by dragging">
+			<div class="fp-inspect" tabindex="0" aria-label="Rotate with arrows, zoom with plus or minus, pan with Shift and arrows, reset with Home">
 				<small></small>
-				<span>Drag to rotate <b>·</b> Double-click to reset</span>
+				<span>Drag to rotate <b>·</b> Scroll to zoom <b>·</b> Double-click to reset</span>
 			</div>
-			<footer><button type="button" data-act="close">Back to pit <kbd>Esc</kbd></button></footer>
+			<footer><button type="button" data-act="close"><span></span><kbd>Esc</kbd></button></footer>
 		</dialog>`;
 	document.body.append(el);
 	const get = <T extends HTMLElement = HTMLElement>(s: string) => el.querySelector<T>(s)!;
@@ -110,28 +141,7 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 	const panel = get<HTMLDialogElement>('.fp-panel');
 	const page = get('.fp-page');
 	const inspect = get('.fp-inspect');
-	let yaw = 0,
-		tilt = 0;
-	const rotate = (x: number, y: number) => {
-		yaw = (yaw + x) % 360;
-		tilt = Math.min(90, Math.max(-90, tilt + y));
-	};
-	inspect.onpointerdown = (e) => inspect.setPointerCapture(e.pointerId);
-	inspect.onpointermove = (e) => {
-		if (inspect.hasPointerCapture(e.pointerId)) rotate(-e.movementX * 0.55, e.movementY * 0.55);
-	};
-	inspect.ondblclick = () => {
-		yaw = 0;
-		tilt = 0;
-	};
-	inspect.onkeydown = (e) => {
-		if (!e.key.startsWith('Arrow')) return;
-		e.preventDefault();
-		rotate(
-			e.key === 'ArrowLeft' ? -10 : e.key === 'ArrowRight' ? 10 : 0,
-			e.key === 'ArrowUp' ? -10 : e.key === 'ArrowDown' ? 10 : 0
-		);
-	};
+	const viewer = inspection(inspect);
 	const reticle = get('.fp-reticle'),
 		marker = get('.fp-hit'),
 		prompt = get('.fp-interact');
@@ -147,7 +157,35 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 	const guide = get('.fp-guide'),
 		haze = get('.fp-haze'),
 		scope = get('.fp-scope');
-	const pouch = get('.fp-pouch');
+	const pouch = get('.fp-pouch'),
+		fuse = get('.fp-fuse'),
+		seconds = get('.fp-fuse b');
+	const threats = get('.fp-threats');
+	const alerts: HTMLElement[] = [];
+	const wounds: { arc: HTMLElement; bearing: number; time: number }[] = [];
+	const rotation = (bearing: number, yaw: number) => bearing + yaw - Math.PI / 2;
+	function threatsAt(f: Frame) {
+		while (wounds.length && f.now - wounds[0].time > 900) wounds.shift()!.arc.remove();
+		for (const { arc, bearing, time } of wounds) {
+			arc.style.transform = `rotate(${rotation(bearing, f.bearing)}rad)`;
+			arc.style.opacity = String(Math.min(1, (900 - f.now + time) / 600));
+		}
+		while (alerts.length > f.warnings.length) alerts.pop()!.remove();
+		for (const [i, w] of f.warnings.entries()) {
+			if (!alerts[i]) {
+				const el = document.createElement('div');
+				el.className = 'fp-danger';
+				el.innerHTML =
+					'<svg viewBox="0 0 28 32" fill="currentColor"><path d="M14 0 7 6h14zM9 9h9v5l5 3 1 8-4 6H8l-4-6 1-8 4-3zM19 9h3l5 10-2 1-5-9z"/></svg>';
+				alerts.push(el);
+				threats.append(el);
+			}
+			const angle = rotation(w.bearing, f.bearing);
+			const el = alerts[i];
+			el.style.transform = `rotate(${angle}rad) translateY(clamp(-135px,-17vmin,-60px))`;
+			el.classList.toggle('near', w.distance < 4);
+		}
+	}
 	let current: GunId = actions.kit.primary;
 	let last: GunId | undefined;
 	let tab: Tab = 'bench';
@@ -156,6 +194,23 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 		expires = 0;
 	let lastGuide = '';
 	let showKeys = true;
+	let device: Device = 'keyboard';
+	function prompts(next: Device) {
+		if (next === device) return;
+		device = next;
+		const label = (key: string, button: string) => (next === 'keyboard' ? key : padLabel(button, next));
+		line(get('.fp-keys [data-act=bench] kbd'), label('L', 'View'));
+		line(get('.fp-keys [data-act=controls] kbd'), label('I', 'Menu'));
+		line(get('.fp-keys [data-act=stow] kbd'), label('H', '↑'));
+		line(get('.fp-panel footer kbd'), label('Esc', 'B'));
+		line(
+			get('.fp-inspect span'),
+			label(
+				'Drag to rotate   ·   Scroll to zoom   ·   Double-click to reset',
+				'RS rotate   ·   LT / RT zoom   ·   X listen   ·   LB / RB tabs'
+			)
+		);
+	}
 	const { settings, kit } = actions;
 
 	function option(key: OptionKey) {
@@ -192,16 +247,19 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 	function renderPage(reset = false) {
 		const top = reset ? 0 : page.scrollTop;
 		panel
-			.querySelectorAll('nav button')
+			.querySelectorAll('nav button:not(:last-child)')
 			.forEach((b) => b.setAttribute('aria-pressed', String(b.getAttribute('data-act') === tab)));
 		panel.dataset.tab = tab;
+		const here = actions.place();
+		line(get('.fp-panel footer span'), 'Back to ' + sites[here].name);
 		if (tab === 'bench') {
 			const parts = kit.parts[current] ?? 0,
 				g = fit(current, parts),
 				seed = actions.seed();
 			line(get('.fp-inspect small'), g.name + '   /   ' + finishes[seed % 6] + '    #' + seed);
 			page.innerHTML = `<div class="fp-rack">${ORDER.map((id, n) => `<button aria-label="${gun(id).name}" aria-pressed="${id === current}" data-id="${id}"><kbd>${n + 1}</kbd>${icon(id)}</button>`).join('')}</div>
-				<small>${g.label}</small><h2>${g.name}</h2>
+				${actions.locked() ? '<p>Match kit locked until results · G to swap</p>' : ''}
+				<div class="fp-model"><div><small>${g.label}</small><h2>${g.name}</h2></div>${audition}</div>
 				<div class="fp-spec"><span><b>${g.damage[0]}${g.pellets > 1 ? ' × ' + g.pellets : ''}</b>Damage</span><span><b>${Math.round(60 / g.interval)}</b>RPM</span><span><b>${g.zoom}×</b>Zoom</span><span><b>${g.magazine || '∞'}</b>Capacity</span></div>
 				<h3>Finish <span>${finishes[seed % 6]}</span></h3>
 				<div class="fp-finishes">${colours.map((c, i) => `<button style="--paint:${c}" data-seed="${i}" aria-label="${finishes[i]}" aria-pressed="${i === seed % 6}"></button>`).join('')}</div>
@@ -209,23 +267,44 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 				<h3>Fittings <span>${PLACES.filter((p) => codeAt(parts, p)).length} / 3</span></h3>
 				${PLACES.map((place) => socket(place, parts)).join('') || '<p>Integral optic and power cell</p>'}
 				<h3>Quick swap</h3>${kitPicker('primary', PRIMARIES)}${kitPicker('sidearm', SIDEARMS)}
-				${
-					actions.travel
-						? `<h3>Travel</h3><div class="fp-travel">${(['range', 'yard', 'field'] as const)
-								.filter((place) => place !== actions.place())
-								.map(
-									(place) =>
-										`<button data-place="${place}">${place === 'field' ? 'Return to Mob Pit' : place === 'yard' ? 'Fathom Yard' : '100 m range'}</button>`
-								)
-								.join('')}</div>`
-						: ''
-				}
-                <label>Grenade<select data-kit="grenade"><option value="0">Fragmentation</option><option value="1" ${kit.grenade ? 'selected' : ''}>Sticky</option></select></label>`;
+				<label>Grenade<select data-kit="grenade"><option value="0">Fragmentation</option><option value="1" ${kit.grenade ? 'selected' : ''}>Sticky</option></select></label>
+				<label>Pouch<select data-kit="smoke">${[0, 1, 2].map((n) => `<option value="${n}" ${kit.smoke === n ? 'selected' : ''}>${POUCH_PLACES - n} explosive · ${n} smoke</option>`).join('')}</select></label>
+				<p>Once you use a charge, pouch changes apply on refill.</p>`;
+			if (actions.locked()) {
+				page.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('[data-fit],[data-kit],[data-id]').forEach((b) => {
+					b.disabled = b.dataset.id !== kit.primary && b.dataset.id !== kit.sidearm;
+				});
+			}
+		} else if (tab === 'travel') {
+			page.innerHTML = `<h3>Destination <span>Here · ${sites[here].name}</span></h3>
+			${(['field', 'range', 'yard'] as const)
+				.map((place) => {
+					const { name, path, detail } = sites[place];
+					const selected = here === place;
+					return `<button type="button" class="fp-route" data-place="${place}" ${selected ? 'aria-current="location" disabled' : ''}>
+					<svg viewBox="0 0 52 52" fill="none" stroke-width="1.6" stroke="currentColor" aria-hidden="true"><path d="${path}"/></svg>
+					<span><strong>${name}</strong>${detail}</span><b aria-hidden="true">${selected ? '●' : '→'}</b></button>`;
+				})
+				.join('')}
+			<h3>Warden practice <span>Solo · Fathom Yard</span></h3>
+			<p>Press <kbd>Y</kbd> to pick a tier. <kbd>Shift + J</kbd> starts a match. Press <kbd>J</kbd> to leave.</p>
+			<table class="fp-record" aria-label="Warden practice results on this device"><thead><tr><th>Tier</th><th>Won</th><th>Lost</th><th>Accuracy</th></tr></thead><tbody>
+			${actions
+				.results()
+				.map(
+					(r) =>
+						`<tr><th>${r.rank}</th><td>${r.won}</td><td>${r.lost}</td><td>${r.played ? Math.round(100 * r.yours) + '%' : '—'}</td></tr>`
+				)
+				.join('')}
+			</tbody></table>`;
 		} else {
 			page.innerHTML = `<h3>Field sound</h3><label>Effects volume<span><input type="range" data-volume min="0" max="100" value="${Math.round(actions.sound() * 100)}"><output>${Math.round(actions.sound() * 100)}%</output></span></label>
-			<h3>Bindings</h3><div class="fp-bindings">${BINDINGS.map((b) => `<span>${b.name}</span><kbd>${b.keys.label}</kbd><kbd>${b.pad.label}</kbd>`).join('')}
+			<div class="fp-audio"><span>${gun(current).name}</span>${audition}</div>
+			<h3>Bindings</h3><div class="fp-bindings">${BINDINGS.map((b) => `<span>${b.name}</span><kbd>${b.keys.label}</kbd><kbd>${padLabel(b.pad.label, device)}</kbd>`).join('')}
 			<span>Jump</span><kbd>Space</kbd><kbd>A</kbd><span>Sprint / breath</span><kbd>Shift</kbd><kbd>L3</kbd>
-			<span>Inspect</span><kbd>T</kbd><kbd>↓</kbd><span>Brace</span><kbd>M</kbd><kbd>RB</kbd></div>
+			<span>Inspect</span><kbd>T</kbd><kbd>${padLabel('RB', device)}</kbd><span>Brace</span><kbd>M</kbd><kbd>${padLabel('LT + RS click', device)}</kbd>
+			<span>Loadout</span><kbd>L</kbd><kbd>${padLabel('View', device)}</kbd><span>Duel / refill</span><kbd>J</kbd><kbd>↓</kbd>
+			<span>Warden practice</span><kbd>Shift + J</kbd><kbd>${padLabel('LB + ↓', device)}</kbd></div>
 			<button type="button" data-act="tutorial">Practice the controls</button>
 			${(['both', 'mouse', 'stick', 'view', 'reticle'] as const)
 				.map(
@@ -239,7 +318,15 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 				.join('')}
 			<button data-act="reset">Reset controls</button>`;
 		}
+		previewAvailability();
 		page.scrollTop = top;
+	}
+	function previewAvailability() {
+		const b = page.querySelector<HTMLButtonElement>('[data-act=audition]');
+		if (b) {
+			b.disabled = !actions.sound();
+			b.title = b.disabled ? 'Turn up effects volume in Controls' : 'Preview the fitted weapon without firing';
+		}
 	}
 	function close() {
 		if (!panel.open) return;
@@ -264,7 +351,7 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 	launch.onclick = () => actions.equip(kit.primary);
 	el.addEventListener('click', (e) => {
 		const button = (e.target as Element).closest<HTMLButtonElement>('button');
-		if (!button) return;
+		if (!button || button.disabled) return;
 		const { act, id, fit, seed } = button.dataset;
 		const place = button.dataset.place;
 		if (place === 'yard' || place === 'range' || place === 'field') {
@@ -273,8 +360,10 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 			return;
 		}
 		if (act === 'close') close();
-		else if (act === 'bench' || act === 'controls') open(act);
-		else if (act === 'stow') actions.stow();
+		else if (act === 'audition') actions.audition(current);
+		else if (act === 'bench' || act === 'controls' || act === 'travel') {
+			if (!panel.open || tab !== act) open(act);
+		} else if (act === 'stow') actions.stow();
 		else if (act === 'tutorial') {
 			close();
 			actions.tutorial();
@@ -285,7 +374,8 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 			actions.seed(crypto.getRandomValues(new Uint32Array(1))[0]);
 			renderPage();
 		} else if (seed !== undefined) {
-			actions.seed((actions.seed() - (actions.seed() % 6) + Number(seed)) >>> 0);
+			const next = actions.seed() - (actions.seed() % 6) + Number(seed);
+			actions.seed(next > 0xffffffff ? next - 6 : next);
 			renderPage();
 		} else if (id) {
 			actions.equip(id as GunId);
@@ -309,16 +399,20 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 			if (output && f.kind === 'range') line(output, String(v) + f.unit);
 		} else if (target.hasAttribute('data-volume')) {
 			actions.sound(target.valueAsNumber / 100);
+			previewAvailability();
 			if (output) line(output, target.value + '%');
 		}
 	});
 	page.addEventListener('change', (e) => {
 		const target = e.target as HTMLInputElement;
 		const key = target.dataset.kit;
+		if (key && actions.locked()) return;
 		if (key === 'grenade') kit.grenade = target.value === '1' ? 1 : 0;
+		else if (key === 'smoke') kit.smoke = target.value === '2' ? 2 : target.value === '0' ? 0 : 1;
 		else if (key === 'primary' || key === 'sidearm') {
 			kit[key] = target.value as GunId;
 			if (kit.primary === kit.sidearm) kit.sidearm = 'pistol';
+			launch.innerHTML = `${icon(kit.primary)} Firearms <kbd>${ORDER.indexOf(kit.primary) + 1}</kbd>`;
 		} else if (target.hasAttribute('data-number'))
 			actions.seed(Math.min(4294967295, Math.max(0, target.valueAsNumber)) >>> 0);
 		else return;
@@ -337,6 +431,10 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 	return {
 		open,
 		close,
+		navigate: panelPad(panel, page, viewer),
+		get inspection() {
+			return viewer.projection;
+		},
 		get modal() {
 			return panel.open;
 		},
@@ -344,14 +442,34 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 			return panel.open && tab === 'bench';
 		},
 		get bench() {
-			return [panel.getBoundingClientRect().right / Math.max(1, window.innerWidth), yaw, tilt];
+			const rect = panel.getBoundingClientRect();
+			// A negative fraction docks the inspector above the workbench in portrait mode.
+			const edge =
+				window.innerWidth <= 650 ? rect.top / Math.max(1, window.innerHeight) - 1 : rect.right / window.innerWidth;
+			return [edge, ...viewer.rotation];
 		},
 		selected(id: GunId) {
+			if (id !== current) viewer.reset();
 			current = id;
+		},
+		refresh() {
+			if (panel.open) renderPage();
 		},
 		note(text: string, ms = 1400) {
 			message = text;
 			expires = performance.now() + ms;
+		},
+		hurt(bearing: number) {
+			const time = performance.now();
+			if (wounds.length >= 6) wounds.shift()!.arc.remove();
+			const arc = document.createElement('div');
+			arc.className = 'fp-wound';
+			threats.append(arc);
+			wounds.push({ arc, bearing, time });
+		},
+		woundDirection(yaw: number) {
+			const last = wounds.at(-1);
+			if (last && performance.now() - last.time < 300) return rotation(last.bearing, yaw);
 		},
 		hit(damage: number, head: boolean, down: boolean) {
 			until = performance.now() + 310;
@@ -384,16 +502,20 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 			line(pose, f.pose);
 			health.style.width = pct(f.hp / 100);
 			life.classList.toggle('low', f.hp < 30);
-			line(
-				pouch,
-				`${glyph('throw', f.device)}   ${KIND_NAMES[f.grenade]}  × ${f.count}${f.fuse ? '   ' + f.fuse.toFixed(1) + 's' : ''}`
-			);
+			line(pouch, `${glyph('throw', f.device)}   ${KIND_NAMES[f.grenade]}  × ${f.count}`);
 			const degree = Math.round((450 - (f.bearing * 180) / Math.PI) % 360) % 360;
 			line(needle, ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(degree / 45) % 8]);
 			line(heading, String(degree).padStart(3, '0') + '°');
 			line(state, f.now < expires ? message : f.status);
+			threatsAt(f);
 			marker.hidden = f.now > until;
 			scope.hidden = !f.flat;
+			fuse.hidden = !f.fuse;
+			if (f.fuse) {
+				line(seconds, f.fuse.toFixed(1) + 's');
+				fuse.style.setProperty('--time', pct(f.fuse / grenade(0).fuse));
+				fuse.classList.toggle('urgent', f.fuse < 1.2);
+			}
 			reticle.hidden = p.ads > 0.58 || !!p.flourish || p.raise < 0.93 || f.hp <= 0 || !!f.fuse;
 			reticle.dataset.shape = s.reticleShape;
 			reticle.style.setProperty('--t', s.reticleThickness + 'px');
@@ -402,6 +524,7 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 			reticle.style.color = RETICLE_COLOURS[s.reticleColour];
 			haze.style.opacity = String(f.smoke ? 1 : f.suppressed);
 			haze.classList.toggle('smoke', f.smoke);
+			prompts(f.device);
 			if (showKeys !== !f.locked) {
 				showKeys = !f.locked;
 				get('.fp-keys').hidden = !showKeys;

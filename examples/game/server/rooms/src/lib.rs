@@ -18,7 +18,8 @@ pub mod seams;
 pub mod zone;
 
 pub use game_sim::mobpit::{
-    parse_room, pit_room, room_zone, PitRoomContext, PitRoomLayout, DEFAULT_SEED, DOOR_HALF,
+    arms::yard::practice as training_room, parse_room, pit_room, room_zone, PitRoomContext,
+    PitRoomLayout, DEFAULT_SEED, DOOR_HALF,
 };
 pub use zone::*;
 

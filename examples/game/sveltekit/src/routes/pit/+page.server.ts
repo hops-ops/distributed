@@ -1,3 +1,4 @@
+import { trainingZone } from '$arena/mobpit/arms/yard-site.ts';
 import { redirect } from '@sveltejs/kit';
 import { loadDistributedLeaderboard } from '@hops-ops/distributed/sveltekit';
 import { XpLeaderboardLeaderboard, type XpLeaderboardData } from '$distributed';
@@ -29,7 +30,9 @@ export const load = async (event) => {
 	const zone = airfield === '1' ? AIRFIELD_ZONE
 		: airfield === '0' && joined.zone === AIRFIELD_ZONE ? ENTRANCE : joined.zone;
 	return {
-		zone,
+		// Accept only the two named training destinations. A raw zone
+		// parameter is never used for signed-in admission.
+		zone: trainingZone(event.url.searchParams) ?? zone,
 		contentVersion: content?.version ?? '',
 		roomsUrls: roomsUrls(),
 		principal: joined.principal,

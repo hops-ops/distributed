@@ -20,9 +20,11 @@ const listen = (page) => {
 	page.on('pageerror', (e) => console.error(e.message));
 	return page.addInitScript(() => {
 		window.cues = [];
+		window.spaces = [];
 		const post = MessagePort.prototype.postMessage;
 		MessagePort.prototype.postMessage = function (data, ...rest) {
 			if (data?.type === 'cue') window.cues.push(data);
+			if (data?.type === 'space') window.spaces.push(data);
 			return post.call(this, data, ...rest);
 		};
 	});
@@ -90,7 +92,36 @@ test(
 				})
 			);
 			await key('KeyL');
-			await a.locator('.fp-inspect').waitFor({ state: 'visible' });
+			const model = a.locator('.fp-inspect');
+			await model.waitFor({ state: 'visible' });
+			await model.hover();
+			await a.mouse.wheel(0, -400);
+			await a.waitForFunction(() => window.mobpit.firearms().inspection?.[2] > 1.2);
+			await model.press('Shift+ArrowRight');
+			assert.ok((await stats(a)).inspection[0] > 0);
+			await model.press('Home');
+			assert.deepEqual(
+				(await stats(a)).inspection.map((x) => x || 0),
+				[0, 0, 1]
+			);
+			// Picking any of the six finishes works at the unsigned seed boundary.
+			await a.locator('[data-number]').fill('4294967295');
+			await a.locator('[data-number]').press('Tab');
+			await a.locator('[data-seed="5"]').click();
+			await a.waitForFunction(() => window.mobpit.firearms().seed === 4294967291);
+			await a.locator('[data-number]').fill('0');
+			await a.locator('[data-number]').press('Tab');
+			// A workbench preview uses the fitted muzzle without spending a
+			// round, announcing a shot to peers, or changing the serial.
+			await a.locator('[data-fit="4"]').click();
+			const audition = a.locator('[data-act="audition"]');
+			await audition.click();
+			const [report] = await cues(a, 'shot');
+			assert.equal(report.kind, 4 | (1 << 8));
+			assert.equal((await stats(a)).shot, 0);
+			assert.equal((await cues(b, 'shot')).length, 0);
+			await a.evaluate(() => (window.cues.length = 0));
+			await a.locator('[data-fit="0"]:not([aria-pressed=true])').first().click();
 			await a.locator('[data-fit="1"]').click();
 			await a.locator('[data-seed="3"]').click();
 			await a.waitForFunction(() => window.mobpit.firearms().parts === 1 && window.mobpit.firearms().ammo >>> 28 === 3);
@@ -188,3 +219,82 @@ test(
 		}
 	}
 );
+
+// The browser exposes one standard controller. Keep every press and release
+// visible to the game for two rendered frames, even under a slow GPU.
+async function pressPad(page, ...keys) {
+	for (const held of [keys, []]) {
+		const before = await page.evaluate((held) => {
+			Object.defineProperty(navigator, 'getGamepads', {
+				configurable: true,
+				value: () => [
+					{
+						connected: true,
+						mapping: 'standard',
+						id: 'Test controller',
+						index: 0,
+						axes: [0, 0, 0, 0],
+						buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: held.includes(i), value: +held.includes(i) }))
+					}
+				]
+			});
+			return window.mobpit.renderer.firearmStats()[3];
+		}, held);
+		await page.waitForFunction((before) => window.mobpit.renderer.firearmStats()[3] >= before + 2, before);
+	}
+}
+
+test('a standard gamepad can fit, audition and take a weapon to practice without firing', { timeout: 150000 }, async () => {
+	const server = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(
+			server,
+			'webgpu',
+			'Bench',
+			'pit.0.0',
+			{ yard: '1', debug: '0', s6k: '0', world: 'grid' },
+			listen
+		);
+		await page.waitForFunction(() => window.mobpit.renderer.firearmStats()[3] > 2);
+		await page.keyboard.press('KeyJ');
+		await page.waitForFunction(() => window.mobpit.firearms().training.fighters.length === 1);
+		await pressPad(page, 13);
+		await page.waitForFunction(() => window.mobpit.firearms().training.fighters.length === 0);
+		await page.waitForFunction(() => window.spaces.some((s) => s.left > 0 && s.right > 0));
+		await pressPad(page, 8);
+		assert.equal(await page.locator('.fp-panel[open]').getAttribute('data-tab'), 'bench');
+		await pressPad(page, 15);
+		await pressPad(page, 0);
+		assert.equal((await stats(page)).id, 'rifle');
+		await pressPad(page, 13);
+		await pressPad(page, 13);
+		await pressPad(page, 15);
+		await pressPad(page, 0);
+		assert.equal((await stats(page)).seed, 1);
+		await pressPad(page, 7);
+		assert.ok((await stats(page)).inspection[2] > 1);
+		await pressPad(page, 11);
+		assert.equal((await stats(page)).inspection[2], 1);
+		await pressPad(page, 2);
+		assert.equal((await cues(page, 'shot')).at(-1)?.kind, 3);
+		assert.equal((await stats(page)).shot, 0);
+		await pressPad(page, 5);
+		assert.equal(await page.locator('.fp-panel').getAttribute('data-tab'), 'travel');
+		await pressPad(page, 5);
+		assert.equal(await page.locator('.fp-panel').getAttribute('data-tab'), 'controls');
+		const volume = page.locator('[data-volume]');
+		const before = Number(await volume.inputValue());
+		await pressPad(page, 14);
+		assert.equal(Number(await volume.inputValue()), before - 1);
+		await pressPad(page, 1);
+		assert.equal((await stats(page)).modal, false);
+		assert.equal((await stats(page)).stance, 0);
+		await pressPad(page, 4, 13);
+		await page.waitForFunction(() => !!window.mobpit.firearms().training.warden);
+		assert.equal((await stats(page)).grenades, 2);
+		assert.equal((await stats(page)).smoke, 1);
+		assert.deepEqual(errors, []);
+	} finally {
+		await server.stop();
+	}
+});

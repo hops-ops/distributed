@@ -17,6 +17,7 @@ fn run(
         metres: distance,
         enclosure: 0.65,
         blocked: wall,
+        rear: 0.,
     });
     let mut l = vec![0.; rate as usize];
     let mut r = l.clone();
@@ -56,11 +57,14 @@ fn reports_have_transients_bodies_space_and_independent_timelines() {
 #[test]
 fn reports_have_direction_and_distance_and_cover_takes_the_top_off() {
     let (l, r) = run(48000, 128, 4, 0.8, 0., false);
-    let (far, _) = run(48000, 128, 4, 0.8, 50., false);
+    let (far, other) = run(48000, 128, 4, 0.8, 50., false);
     let (wall, _) = run(48000, 128, 4, 0.8, 0., true);
     let (muted, _) = run(48000, 128, 260, 0.8, 0., false);
     assert!(power(&r) > power(&l) * 4.);
-    assert!(power(&l) > power(&far) * 6. && power(&l) > power(&muted) * 3.);
+    assert!(
+        power(&l) + power(&r) > (power(&far) + power(&other)) * 6.
+            && power(&l) > power(&muted) * 3.
+    );
     let bright = |signal: &[f32]| {
         signal
             .windows(2)
@@ -82,6 +86,7 @@ fn overlapping_events_remain_bounded_and_release_all_voices() {
             metres: 0.,
             enclosure: 1.,
             blocked: false,
+            rear: 0.,
         });
     }
     assert_eq!(mixer.voices.len(), VOICES);
@@ -107,6 +112,7 @@ fn the_range_ring_arrives_after_the_shot_and_the_hinge_follows_the_plate() {
             pan: -0.37,
             enclosure: 0.11,
             blocked: false,
+            rear: 0.,
         });
         let mut l = vec![0.; 48000];
         let mut r = vec![0.; 48000];
@@ -125,4 +131,18 @@ fn the_range_ring_arrives_after_the_shot_and_the_hinge_follows_the_plate() {
         power(&down[start + 11520..start + 15500])
             > power(&ring[start + 11520..start + 15500]) * 3.
     );
+}
+
+#[test]
+fn the_far_ear_is_delayed_across_quantum_boundaries() {
+    for rate in [8_000, 44_100, 48_000, 96_000, 192_000] {
+        let (l, r) = run(rate, 128, 4, 1., 6., false);
+        let first = |track: &[f32]| track.iter().position(|x| x.abs() > 1e-9).unwrap();
+        let delay = (0.00060 * rate as f32).round() as usize;
+        assert_eq!(first(&l), first(&r) + delay, "right at {rate}");
+        let (left, right) = run(rate, 16, 4, -1., 6., false);
+        assert_eq!(first(&right), first(&left) + delay, "left at {rate}");
+        let (a, b) = run(rate, 13, 4, 1., 6., false);
+        assert!(a == l && b == r, "delay changed with quantum at {rate}");
+    }
 }

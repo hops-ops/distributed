@@ -1,7 +1,8 @@
-import type { DuelEvent, RangeHitEvent } from '#mobpit';
+import type { ArmsHit, GunfireEvent, DuelEvent, RangeHitEvent } from '#mobpit';
 import type { MobPitClient } from '../client.ts';
 import { wrap } from './command.ts';
-import { Drill } from './drill.ts';
+import { Drill, WARDEN } from './drill.ts';
+import { loadoutAt, gun, isGun } from './loadouts.ts';
 import type { feedback } from './feedback.ts';
 import {
 	CLOSED,
@@ -12,6 +13,10 @@ import {
 	ROUND,
 	WAITING,
 	WISH,
+	TEAMS,
+	Tally,
+	decides,
+	felt,
 	fightersOf,
 	modeName,
 	refusal,
@@ -40,6 +45,10 @@ type Options = {
 	view(): View;
 	note(message: string, ms?: number): void;
 	sound(): void;
+	winningHit(): void;
+	ready(): void;
+	lockKit(word: number): void;
+	unlockKit(): void;
 	store?: Store;
 	seed(): number;
 	params: URLSearchParams;
@@ -55,7 +64,9 @@ export function training(o: Options) {
 	const el = document.createElement('aside');
 	el.className = 'fp-training';
 	el.hidden = true;
-	el.innerHTML = `<strong></strong><b></b><p></p><div class="fp-standings" hidden></div>
+	el.innerHTML = `<strong></strong><b></b><p></p><table class="fp-standings" aria-label="Match statistics" hidden>
+		<thead><tr><th>Fighter</th><th>HP</th><th>Acc.</th><th>Heads</th><th>Dmg</th><th>Wins</th></tr></thead>
+		<tbody></tbody></table>
     <svg viewBox="-150 -240 300 240" role="img" aria-label="Current and previous group on the recoil wall" hidden>
     <path fill="none" stroke="#9bafb847" d="M-150 -120H150 M0 0V-240"/><g></g></svg>
     <small></small>`;
@@ -69,6 +80,7 @@ export function training(o: Options) {
 		chart = get('svg');
 	const log = new WardenLog(o.store);
 	const recap = new Recap();
+	const results = new Map<number, Tally>();
 	const known = new Map<number, string>();
 	const marks = new WallMarks();
 	let match: DuelEvent | undefined,
@@ -98,11 +110,51 @@ export function training(o: Options) {
 	const player = () => pit.hello()?.entity;
 	const here = () => destination(pit.room());
 	const local = (zone: string) => pit.room() === zone;
+	// Warden practice is private. During a real round, bystanders
+	// cannot obscure the sight picture or mask a fighter's footsteps.
+	function present(id: number) {
+		if (id === player()) return true;
+		if (drill) return false;
+		return !mine || !match || match.phase === WAITING || fighters.some((f) => f.entity === id && !f.gone);
+	}
+	fx.audience(present, (id) => felt(drill || match?.phase !== LIVE ? undefined : tieOf(fighters, player(), id)));
 	const tally = (f: Fire) => {
 		const id = player();
 		if (!me || id === undefined) return;
-		recap.heard(f, id, me, (i) => (i === 0x3fffffff ? drill?.name : known.get(i)), performance.now());
+		if (
+			f.by === id &&
+			f.hits.some(
+				(h) => h.kind === 5 && h.down && h.target !== id && (drill ? h.target === WARDEN : decides(fighters, id, h.target))
+			)
+		)
+			o.winningHit();
+		recap.heard(f, id, me, (i) => (i === WARDEN ? drill?.name : known.get(i)), performance.now());
 	};
+	function score(by: number, hits: readonly ArmsHit[], fire?: GunfireEvent) {
+		if (match?.phase !== LIVE) return;
+		const shooter = fighters.find((f) => f.entity === by && !f.gone);
+		if (!shooter) return;
+		let row = results.get(by);
+		if (!row) {
+			row = new Tally();
+			results.set(by, row);
+		}
+		if (fire?.step === 0) {
+			const id = loadoutAt(fire.slot);
+			if (isGun(id)) row.fired(fire.shot, gun(id).pellets);
+		}
+		for (const hit of hits) {
+			if (fighters.some((f) => f.entity === hit.target && f.side !== shooter.side)) row.wound(hit, fire?.shot, hit.round);
+		}
+	}
+	function setTier(next: number) {
+		tier = Math.max(0, Math.min(TIERS.length - 1, next));
+		try {
+			o.store?.setItem('mobpit.arms.tier', String(tier));
+		} catch {
+			/* session only */
+		}
+	}
 	const request = (w: Wish) => {
 		wish = w;
 		o.sound();
@@ -110,6 +162,7 @@ export function training(o: Options) {
 	function start() {
 		const entity = player();
 		if (!me || entity === undefined || mine || here() !== 'yard') return;
+		fx.clearRound();
 		drill = new Drill(
 			{
 				fx,
@@ -118,6 +171,9 @@ export function training(o: Options) {
 				tier,
 				seed: o.seed() || 0x738ba2,
 				tally,
+				finished(won) {
+					setTier(tier + (won ? 1 : -1));
+				},
 				ready() {
 					recap.life();
 					request(WISH.practise);
@@ -130,6 +186,7 @@ export function training(o: Options) {
 		if (mine) request(WISH.leave);
 		if (drill) {
 			drill = undefined;
+			fx.clearRound();
 			recap.life();
 			o.note('Practice ended');
 		}
@@ -159,16 +216,22 @@ export function training(o: Options) {
 			return false;
 		}
 		if (code === 'KeyY' && !mine && !drill) {
-			tier = (tier + 1) % TIERS.length;
-			try {
-				o.store?.setItem('mobpit.arms.tier', String(tier));
-			} catch {
-				/* session only */
-			}
+			setTier((tier + 1) % TIERS.length);
 			o.note('Warden ' + TIERS[tier].rank);
 			return true;
 		}
 		if (!['KeyJ', 'KeyN', 'KeyU'].includes(code)) return false;
+		if (drill?.phase === OVER && code === 'KeyJ') {
+			start();
+			return true;
+		}
+		if (mine && match?.phase === OVER) {
+			if (code === 'KeyJ') {
+				request(WISH.ask);
+				o.note('Rematch requested');
+			}
+			return true;
+		}
 		if (mine || drill) {
 			if (code === 'KeyJ') leave();
 			return true;
@@ -223,17 +286,23 @@ export function training(o: Options) {
 		}
 		if (zone !== YARD_ZONE) return;
 		if (drill) drill.shot(r);
-		else if (mine) tally(r);
+		else {
+			score(r.by, r.hits, r);
+			if (mine) tally(r);
+		}
 	});
 	pit.on('thrown', (r, zone) => {
 		if (zone !== YARD_ZONE || !local(zone)) return;
 		if (drill) drill.blast(r);
-		else if (mine && r.hits.length) tally({ ...r, slot: 0, weapon: 'Grenade' });
+		else if (r.hits.length) {
+			score(r.by, r.hits);
+			if (mine) tally({ ...r, slot: 0, weapon: 'Grenade' });
+		}
 	});
 	pit.on('bash', (r, zone) => {
-		if (zone !== YARD_ZONE || !local(zone)) return;
-		tally({ ...r, slot: 0, hits: [r.hit], weapon: 'Bash' });
-		fx.contacts(zone, [r.hit], r.by === player());
+		if (zone !== YARD_ZONE || !local(zone) || drill || !present(r.by)) return;
+		score(r.by, [r.hit]);
+		if (mine) tally({ ...r, slot: 0, hits: [r.hit], weapon: 'Bash' });
 	});
 	pit.on('matchRefused', (r, zone) => {
 		if (local(zone)) o.note(refusal(r.reason, r.limit), 3500);
@@ -241,10 +310,12 @@ export function training(o: Options) {
 	pit.on('duel', (r, zone) => {
 		if (zone !== YARD_ZONE || !local(zone)) return;
 		const before = match?.phase;
+		if (r.phase === CLOSED || (r.phase === READY && r.round === 1 && before !== READY)) results.clear();
 		if (r.phase === CLOSED) {
+			o.unlockKit();
 			match = mine = undefined;
 			fighters = [];
-			recap.life();
+			if (!drill) recap.life();
 			known.clear();
 			return;
 		}
@@ -252,9 +323,16 @@ export function training(o: Options) {
 		fighters = fightersOf(r, known);
 		mine = fighters.find((f) => f.entity === player() && !f.gone);
 		until = performance.now() + r.ms;
+		if (!mine || r.phase === OVER) o.unlockKit();
 		if (mine) {
 			drill = undefined;
+			if (r.phase === LIVE && before !== LIVE) {
+				const accepted = r.fighters[fighters.indexOf(mine)].kit;
+				o.lockKit(accepted);
+			}
 			if (r.phase === READY && before !== READY) {
+				o.ready();
+				fx.clearRound();
 				const i = fighters.indexOf(mine);
 				waitingForTurn = r.mode === FREE ? undefined : mine.side === 0 ? 0 : Math.PI;
 				if (r.mode === FREE && i >= 0) waitingForTurn = NaN;
@@ -294,25 +372,50 @@ export function training(o: Options) {
 		}
 		text(foot, 'J   Refill      Y   Reset      L   Travel');
 	}
+	let lastBoard = '';
+	function showResults() {
+		const rows = drill
+			? [
+					{ label: 'You', me: true, hp: drill.health, rounds: drill.scores[0], tally: drill.stats[0] },
+					{ label: drill.name, me: false, hp: drill.brain.hp, rounds: drill.scores[1], tally: drill.stats[1] }
+				]
+			: match
+				? standings(match.mode, fighters, match.score, player()).map((r) => ({
+						label: (match!.mode === TEAMS ? (r.side ? 'E · ' : 'W · ') : '') + r.name,
+						me: r.me,
+						hp: r.gone ? -1 : r.health,
+						rounds: r.rounds,
+						tally: results.get(r.entity)
+					}))
+				: [];
+		const signature = JSON.stringify(rows);
+		if (signature === lastBoard) return;
+		lastBoard = signature;
+		const body = board.querySelector('tbody')!;
+		body.replaceChildren();
+		for (const { label, me, hp, rounds, tally } of rows) {
+			const tr = body.insertRow();
+			if (me) tr.className = 'self';
+			for (const value of [
+				label,
+				hp < 0 ? 'Out' : Math.ceil(hp),
+				tally?.accuracy ?? '—',
+				tally?.heads ?? 0,
+				tally?.damage ?? 0,
+				rounds
+			]) {
+				tr.insertCell().textContent = String(value);
+			}
+		}
+	}
+
 	function yard(now: number) {
 		const phase = drill?.phase ?? match?.phase;
 		const left = drill?.left ?? (until - now) / 1000;
 		const score = drill?.scores ?? match?.score ?? [];
 		const sides = drill ? ['You', drill.name] : match ? sideNames(match.mode, fighters) : [];
-		const summary = !!((match && tab) || (match && phase === OVER && !drill));
-		board.hidden = !summary;
-		if (summary && match) {
-			const rows = standings(match.mode, fighters, score, player());
-			text(
-				board,
-				rows
-					.map(
-						(r) =>
-							`${r.me ? '›' : ' '} ${r.name}     ${r.gone ? 'Out' : r.health ? Math.ceil(r.health) + ' HP' : 'Down'}   /   ${r.rounds}`
-					)
-					.join('\n')
-			);
-		}
+		board.hidden = phase === undefined || (!tab && phase !== OVER);
+		if (!board.hidden) showResults();
 		if (phase === undefined) {
 			text(title, 'Fathom Yard');
 			text(info, 'First to three');
@@ -348,11 +451,30 @@ export function training(o: Options) {
 		} else if (score.length <= 2) {
 			text(desc, sides.map((s, i) => s + '   ' + (score[i] ?? 0)).join('      /      '));
 		} else text(desc, mine ? `${mine.name}    /    ${score[mine.side] ?? 0} rounds` : `${fighters.length} fighters`);
-		text(foot, drill ? 'J   Leave practice' : (mine ? 'J   Leave      ' : 'Watching      ') + 'Tab   Scores');
+		text(
+			foot,
+			drill
+				? phase === OVER
+					? `J   Rematch   ·   Warden ${TIERS[tier].rank}`
+					: 'J   Leave practice      Tab   Scores'
+				: mine && phase === OVER
+					? 'J   Rematch'
+					: (mine ? 'J   Leave      ' : 'Watching      ') + 'Tab   Scores'
+		);
 	}
 	return {
 		action,
+		results: () => log.byTier(),
 		leave,
+		changed() {
+			if (mine && (match?.phase === WAITING || match?.phase === READY) && wish === undefined) wish = WISH.edit;
+		},
+		selection() {
+			if (wish === undefined || wish === WISH.practise || wish === WISH.leave) return;
+			const action = wish + 10;
+			wish = undefined;
+			return action;
+		},
 		get pending() {
 			return wish !== undefined;
 		},
@@ -373,8 +495,10 @@ export function training(o: Options) {
 		get pattern() {
 			return here() === 'range' && !!me && atWall(me.x, me.y);
 		},
-		tie(id: number) {
-			return drill ? 'apart' : tieOf(fighters, player(), id);
+		peer(id: number) {
+			const fighter = fighters.find((f) => f.entity === id && !f.gone);
+			const tie = tieOf(fighters, player(), id);
+			return { tie, health: fighter?.health, hidden: !present(id) };
 		},
 		strike() {
 			if (me) drill?.bash(me);
@@ -407,7 +531,10 @@ export function training(o: Options) {
 			}
 			if (drill) {
 				drill.step(dt, p);
-				if (drill.finished) drill = undefined;
+				if (drill.finished) {
+					drill = undefined;
+					fx.clearRound();
+				}
 			}
 			yard(now);
 		},
@@ -424,6 +551,7 @@ export function training(o: Options) {
 				score: match ? Array.from(match.score) : undefined,
 				me: mine,
 				fighters,
+				results: Object.fromEntries(results),
 				recap: recap.card,
 				warden: drill?.diagnostics()
 			};

@@ -2,6 +2,7 @@
 // input pacing and acknowledgements all follow the usual PitInput path.
 import { BUTTON, type PitInput } from '#mobpit';
 import { LOADOUTS, type GunId } from './loadouts.ts';
+import { wireOf, type Kit } from './loadout.ts';
 import type { Shot } from './gunplay.ts';
 import type { Kind } from './thrown.ts';
 
@@ -16,6 +17,7 @@ export type Action = {
 	id: GunId;
 	parts: number;
 	seed: number;
+	smoke?: 0 | 1 | 2;
 	ads: boolean;
 	sprint: boolean;
 	stance: number;
@@ -36,7 +38,9 @@ export function armed(input: PitInput, a: Action): PitInput {
 	// Seven is unused by the seven signed lean steps. During a slide the player cannot lean.
 	const lean = a.sliding ? 7 : Math.round(Math.max(-1, Math.min(1, a.lean)) * 3) + 3;
 	// The peer mesh uses a compact seed with the same six finishes.
-	const sequence = a.shot ? serial(a.shot.id) : a.gear | ((a.seed % 12) << 4);
+	// Code zero keeps the default split for existing profiles.
+	const pouch = a.smoke === 0 ? 1 : a.smoke === 2 ? 2 : 0;
+	const sequence = a.shot ? serial(a.shot.id) : a.gear | ((a.seed % 12) << 4) | (pouch << 8);
 	// Only the centre of the shotgun pattern goes over the wire. The room
 	// sweeps each pellet using the serial as the pattern seed.
 	const offset = a.shot?.pellets.length === 1 ? a.shot.pellets[0] : undefined;
@@ -48,6 +52,21 @@ export function armed(input: PitInput, a: Action): PitInput {
 		pitch: Math.max(-1.5, Math.min(1.5, input.pitch + DEG * (offset?.y ?? 0))),
 		shot: sequence | (stance << 10) | (lean << 12) | (a.reload ? 0x8000 : 0),
 		delayMs: ((a.parts & 255) << 8) | Math.max(0, Math.min(255, Math.round(a.delay)))
+	};
+}
+
+// A join or edit is one idle frame. With no shot or grenade in this frame,
+// the serial can carry the pouch and the delay can carry the second fit.
+export function enlist(input: PitInput, kit: Kit, gear: number): PitInput {
+	const { primary, sidearm, parts, grenade, smoke } = wireOf(kit);
+	return {
+		mx: input.mx,
+		my: input.my,
+		buttons: (input.buttons & BUTTON.explore) | BUTTON.aim | (primary * BUTTON.seedOne),
+		yaw: wrap(input.yaw),
+		pitch: input.pitch,
+		shot: gear | (sidearm === LOADOUTS.laser.slot ? 16 : 0) | (grenade << 5) | (smoke << 6) | (3 << 12),
+		delayMs: (parts[0] << 8) | parts[1]
 	};
 }
 

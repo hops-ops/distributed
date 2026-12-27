@@ -1583,6 +1583,8 @@ struct Player {
     wardrobe: wardrobe::Wardrobe,
     pet: companion::Companion,
     hands: arms::Hands,
+    // Local to this visit. A yard choice never follows a doorway.
+    match_kit: arms::Loadout,
     condition: condition::Condition,
     dead_until: Option<u64>,
     level: u32,
@@ -2265,19 +2267,9 @@ impl MobPit {
                         ruin.shove(ctx.colliders(), at, sy.atan2(sx));
                     }
                 }
-                if let Some(command) = input.firearm() {
-                    // A rejected firearm input must never become a free bow shot.
-                    self.ordnance.command(
-                        ctx,
-                        (*id, p),
-                        input,
-                        client_tick,
-                        command,
-                        &self.practice,
-                    );
-                } else {
-                    p.hands.stow();
-                }
+                self.ordnance
+                    .command(ctx, (*id, p), input, client_tick, &self.practice);
+                // A rejected firearm input must never become a free bow shot.
                 if !held && input.firearm().is_none() && input.fire() && p.fire_cd == 0 {
                     p.fire_cd = FIRE_COOLDOWN;
                     p.approach.provoke();
@@ -2579,6 +2571,9 @@ impl MobPit {
             if let Some(timing) = timing {
                 self.practice
                     .bash(ctx, &self.players, player, timing, strike);
+                if self.bash_mob(ctx, player, strike) {
+                    continue;
+                }
             }
             if !self.buildings.is_empty() || self.ruin.is_some() {
                 if let Some(landing) = rooms::ruin::lands(ctx.colliders(), strike) {
@@ -2589,6 +2584,11 @@ impl MobPit {
                         }
                     }
                 }
+            }
+            // A firearm strikes a single exposed body. Only the melee
+            // kit sweeps every mob across the arc of a sword cut.
+            if timing.is_some() {
+                continue;
             }
             for i in 0..self.mobs.len() {
                 let m = &mut self.mobs[i];
@@ -3087,6 +3087,7 @@ impl MobPit {
                 wardrobe: wardrobe::Wardrobe::new(&name),
                 pet: Default::default(),
                 hands: arms::Hands::default(),
+                match_kit: arms::Loadout::default(),
                 condition: condition::Condition::default(),
                 name,
                 state,

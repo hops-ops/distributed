@@ -318,6 +318,7 @@ pub extern "C" fn audio_cue(
     metres: f32,
     enclosure: f32,
     blocked: u32,
+    rear: f32,
 ) {
     AUDIO.with(|guest| {
         if let Some(bus) = &mut guest.borrow_mut().arms {
@@ -329,7 +330,18 @@ pub extern "C" fn audio_cue(
                 metres,
                 enclosure,
                 blocked: blocked != 0,
+                rear,
             });
+        }
+    });
+}
+
+/// Distance to the listener's side walls and roof in metres. Zero means open.
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_space(left: f32, right: f32, roof: f32) {
+    AUDIO.with(|guest| {
+        if let Some(bus) = &mut guest.borrow_mut().arms {
+            bus.space([left, right, roof]);
         }
     });
 }

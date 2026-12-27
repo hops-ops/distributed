@@ -1,6 +1,17 @@
 use super::*;
 
 impl Shape {
+    // The six palette swatches share a physical pattern. The first
+    // variation bit also fits in the room's compact peer finish. The
+    // remaining digits control the finer cuts on the foreground model.
+    fn pattern(&self) -> u32 {
+        self.seed / 6
+    }
+
+    fn sport(&self) -> bool {
+        self.pattern() & 1 != 0
+    }
+
     pub(super) fn carbine(&mut self) {
         self.grip(22., 0., Grip);
         self.block(Paint, [0., 10., 34.], [36., 35., 156.], 6.);
@@ -12,7 +23,7 @@ impl Shape {
         // Open cage. The barrel and gas line are visible through the slots.
         self.barrel(Steel, 40., 115., 555., 10.5);
         self.lathe(Silver, 0., 53., &[[112., 2.], [409., 2.]], 12);
-        let n = 7 + (self.seed % 3);
+        let n = 6 + (self.pattern() % 5);
         let spacing = 288. / n as f32;
         for side in [-1., 1.] {
             self.block(Alloy, [side * 18., 40., 280.], [6., 8., 296.], 2.);
@@ -36,6 +47,7 @@ impl Shape {
         self.block(Alloy, [0., 21., 280.], [29., 8., 300.], 3.);
         if !self.coarse {
             self.carbine_details(n, spacing);
+            self.stamp(18.5, 41., -4., 37.);
         }
         self.block(Stripe, [0., 40., 430.], [42., 43., 7.], 3.);
         self.barrel(Steel, 40., -265., -44., 15.);
@@ -77,7 +89,7 @@ impl Shape {
     fn carbine_details(&mut self, slots: u32, spacing: f32) {
         // Split heat shield over the open cage. The stiffeners share the
         // cage pitch. Stepping the profile keeps the gas line visible.
-        let pitch = 2. + 0.7 * ((self.seed / 3) % 4) as f32;
+        let pitch = 2. + 0.7 * ((self.pattern() / 5) % 4) as f32;
         self.block(Alloy, [0., 40., 132.], [43., 43., 12.], 4.);
         for side in [-1., 1.] {
             let x = side * 20.;
@@ -127,6 +139,13 @@ impl Shape {
             0.46,
             20,
         );
+        if self.sport() {
+            // Sloped recoil pad and contrasting cheek spine.
+            let at = [0., 38., -244.];
+            self.rotate(at, Quat::from_rotation_x(0.34), |s| {
+                s.block(Paint, at, [51., 23., 87.], 8.)
+            });
+        }
         self.block(Grip, [0., -5., -297.], [43., 131., 14.], 6.);
         for i in 0..10 {
             self.block(Dark, [0., -59. + 12. * i as f32, -303.], [37., 6., 6.], 2.);
@@ -158,7 +177,7 @@ impl Shape {
     }
 
     pub(super) fn pistol(&mut self) {
-        self.grip(17., 2., Grip);
+        self.grip(PISTOL_RAKE, PISTOL_ROOT[1], Grip);
         self.block(Grip, [0., 5., 49.], [30., 24., 177.], 5.);
         self.block(Alloy, [0., 6., 116.], [32., 19., 58.], 3.);
         for f in [98., 110., 122., 134.] {
@@ -167,23 +186,40 @@ impl Shape {
         self.pins(15., &[[8., -8.], [8., 32.]]);
         self.barrel(Silver, 26.5, 22., 165., 9.);
         self.part = Part::Action;
-        self.block(Paint, [0., 27., 56.], [31., 27., 211.], 4.);
+        self.block(
+            Paint,
+            [0., 27., 56.],
+            [31., 27., 211.],
+            if self.sport() { 7. } else { 3. },
+        );
+        let grooves = 5 + self.pattern() % 5;
+        let angle = if self.sport() { -0.34 } else { 0.22 };
+        if self.sport() {
+            for i in 0..4 {
+                let p = [0., 40.5, 80. + i as f32 * 13.];
+                self.block(Dark, p, [15., 1., 8.], 0.4);
+                self.block(Silver, [p[0], p[1] + 0.46, p[2] + 0.5], [8., 0.5, 5.], 0.2);
+            }
+        }
         self.block(Grip, [0., 27., -50.], [25., 21., 3.], 1.4);
         self.block(Steel, [0., 27., -52.], [20., 14., 2.], 0.8);
         self.block(Silver, [0., 39.5, 50.], [19., 4., 39.], 1.6);
         for s in [-1., 1.] {
             self.block(Alloy, [s * 15., 18., 56.], [3., 6., 196.], 1.);
-            for i in 0..7 {
+            for i in 0..grooves {
                 for f in [-41., 113.] {
-                    let p = [s * 15.5, 28., f + i as f32 * 5.];
-                    self.rotate(p, Quat::from_rotation_x(0.22), |m| {
+                    let p = [s * 15.5, 28., f + i as f32 * 32. / (grooves - 1) as f32];
+                    self.rotate(p, Quat::from_rotation_x(angle), |m| {
                         m.block(Steel, p, [2., 16., 2.6], 0.6)
                     });
                 }
             }
+            self.block(Alloy, [s * 15.7, 28., 50.], [1.2, 13., 37.], 0.5);
+            self.block(Stripe, [s * 15.8, 28., 73.], [1., 12., 3.], 0.4);
             self.block(Steel, [s * 9., 45., -36.], [10., 11., 13.], 1.2);
             self.lathe(Lamp, s * 8.7, 47., &[[-43., 1.45], [-42., 1.45]], 12);
         }
+        self.stamp(16.3, 28., 50., 32.);
         self.block(Alloy, [0., 41., -36.], [23., 4., 12.], 1.);
         self.block(Steel, [0., 44., 147.], [5., 8., 11.], 1.);
         self.lathe(Ruby, 0., 46., &[[140., 1.6], [142., 1.6]], 12);
@@ -212,7 +248,27 @@ impl Shape {
             32,
         );
         self.block(Grip, [0., -12., -326.], [48., 142., 18.], 8.);
-        self.block(Leather, [0., 42., -183.], [54., 41., 130.], 17.);
+        let pad = if self.sport() { 151. } else { 111. };
+        self.block(Leather, [0., 42., -183.], [54., 41., pad], 15.);
+        for side in [-1., 1.] {
+            // Padded leather with contrasting saddle stitching.
+            self.block(Paint, [side * 24., 31., -184.], [7., 14., pad - 12.], 3.);
+            self.block(
+                Brass,
+                [side * 27.3, 31., -183. - pad * 0.36],
+                [2., 7., 7.],
+                0.95,
+            );
+            if !self.coarse {
+                let stitches = 12 + self.pattern() % 6;
+                for i in 0..stitches {
+                    let f = -183. + (i as f32 / stitches as f32 - 0.5) * (pad - 34.);
+                    self.block(Stripe, [side * 27., 43.5, f], [1.2, 1.1, 4.], 0.4);
+                }
+            }
+        }
+        self.block(Paint, [0., 16., 339.], [40., 44., 38.], 7.);
+        self.block(Stripe, [0., 16., 321.], [40.5, 44.5, 4.], 1.9);
         self.block(Brass, [0., 16., 365.], [40., 44., 7.], 3.);
         self.lathe(
             Steel,
@@ -229,6 +285,7 @@ impl Shape {
             ],
             32,
         );
+        self.stamp(27.5, 31., -177., 52.);
         self.pins(23., &[[1., 56.], [1., 136.], [10., 237.]]);
         self.part = Part::Action;
         self.barrel(Silver, 40., -72., 31., 14.);
@@ -238,9 +295,11 @@ impl Shape {
         self.part = Part::Body;
         self.rail(53., -42., 17);
         self.barrel(Brass, 40., 724., 729., 11.);
-        for i in 0..6 {
-            let f = 734. + 10. * i as f32;
-            self.barrel(Alloy, 40., f, f + 7., 11.);
+        let bands = 4 + self.pattern() % 5;
+        let step = 60. / bands as f32;
+        for i in 0..bands {
+            let f = 734. + step * i as f32;
+            self.barrel(Alloy, 40., f, f + step * 0.7, 11.);
         }
     }
 
@@ -261,7 +320,27 @@ impl Shape {
         );
         self.block(Leather, [0., -34., -311.], [45., 126., 17.], 8.);
         self.block(Steel, [0., 12., 70.], [43., 78., 192.], 10.);
-        self.block(Alloy, [0., 35., 77.], [45., 26., 126.], 6.);
+        self.stamp(21.5, -10., 79., 67.);
+        self.block(Paint, [0., 35., 77.], [45., 26., 126.], 6.);
+        for sign in [-1., 1.] {
+            self.block(Grip, [sign * 22., 28., 77.], [3., 19., 70.], 1.);
+            self.block(Steel, [sign * 23.5, 28., 86.], [1.6, 16., 47.], 0.7);
+            self.block(Stripe, [sign * 22., 4., 74.], [2., 4., 111.], 0.8);
+        }
+        if self.sport() {
+            // Perforated shroud bridges the two barrel clamps.
+            for sign in [-1., 1.] {
+                for y in [25., 43.] {
+                    self.block(Paint, [sign * 13., y, 544.], [5., 6., 126.], 2.);
+                }
+                for i in 0..8 {
+                    let p = [sign * 13., 34., 491. + i as f32 * 15.];
+                    self.rotate(p, Quat::from_rotation_x(-0.36), |m| {
+                        m.block(Paint, p, [5., 22., 6.], 2.)
+                    });
+                }
+            }
+        }
         self.pins(21., &[[1., 2.], [1., 109.], [15., 142.]]);
         self.block(Brass, [0., 17., -29.], [38., 50., 6.], 2.);
         self.barrel(Alloy, 36., 158., 698., 12.);
@@ -286,9 +365,21 @@ impl Shape {
             0.75,
             24,
         );
-        for i in 0..15 {
-            let f = 236. + 10.5 * i as f32;
-            self.barrel(if i % 7 == 0 { Brass } else { Leather }, 3., f, f + 3., 29.);
+        let ribs = 10 + self.pattern() % 8;
+        let pitch = 154. / ribs as f32;
+        for i in 0..ribs {
+            let f = 236. + pitch * i as f32;
+            self.barrel(
+                if i == 0 || i + 1 == ribs {
+                    Brass
+                } else {
+                    Leather
+                },
+                3.,
+                f,
+                f + pitch * 0.35,
+                29.,
+            );
         }
         self.part = Part::Body;
         for f in [485., 603.] {
@@ -300,6 +391,7 @@ impl Shape {
         self.grip(17., 0., Grip);
         self.block(Alloy, [0., 28., 115.], [48., 75., 342.], 10.);
         self.block(Paint, [0., 30., -42.], [61., 85., 74.], 12.);
+        self.stamp(30.5, 24., -42., 46.);
         self.block(Dark, [0., 32., -79.], [48., 55., 5.], 2.);
         for i in 0..5 {
             self.block(
@@ -311,23 +403,40 @@ impl Shape {
         }
         self.barrel(Energy, 40., 225., 478., 16.);
         self.barrel(Silver, 40., 240., 469., 11.);
-        for i in 0..8 {
-            let f = 280. + 21. * i as f32;
-            self.barrel(Steel, 40., f, f + 8., 25.);
-            self.barrel(Brass, 40., f, f + 2., 26.);
+        let coils = 6 + self.pattern() % 5;
+        let step = 167. / coils as f32;
+        for i in 0..coils {
+            let f = 280. + step * i as f32;
+            let r = if self.sport() {
+                22. + 6. * (std::f32::consts::PI * i as f32 / (coils - 1) as f32).sin()
+            } else {
+                25.
+            };
+            self.barrel(Steel, 40., f, f + step * 0.41, r);
+            self.barrel(Brass, 40., f, f + 2., r + 1.);
         }
         self.barrel(Paint, 40., 449., 484., 31.);
         self.barrel(Energy, 40., 477., 481., 32.);
         for sign in [-1., 1.] {
             self.block(Energy, [sign * 25., 25., 120.], [6., 18., 275.], 2.);
+            let tilt = if self.sport() { 0.25 } else { -0.31 };
             for i in 0..4 {
                 let p = [sign * 29., 32., 21. + 66. * i as f32];
-                self.rotate(p, Quat::from_rotation_x(-0.31), |s| {
-                    s.block(Paint, p, [15., 69., 49.], 7.)
+                self.rotate(p, Quat::from_rotation_x(tilt), |s| {
+                    s.block(Paint, p, [15., 69., 49.], 7.);
+                    s.block(Alloy, [sign * 36., p[1] - 4., p[2]], [2., 29., 27.], 0.8);
+                    for j in 0..3 {
+                        s.block(
+                            Energy,
+                            [sign * 37., p[1] - 13. + j as f32 * 8., p[2]],
+                            [2., 3., 16.],
+                            0.8,
+                        );
+                    }
                 });
             }
             self.block(Brass, [sign * 27., 52., 326.], [8., 12., 269.], 4.);
         }
-        self.pins(36., &[[47., 23.], [47., 89.], [47., 155.], [47., 221.]]);
+        self.pins(36., &[[47., 21.], [47., 87.], [47., 153.], [47., 219.]]);
     }
 }

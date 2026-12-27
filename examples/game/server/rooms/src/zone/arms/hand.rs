@@ -1,12 +1,14 @@
 //! A player's inventory, timers and pose travel across a doorway together.
 //! All countdowns are in thirds of a millisecond. One 30 Hz room tick is
 //! exactly 100 units, so firing the 92 ms automatic never drifts to 100 ms.
-use super::{Ballistics, Command, GameRecord};
+use super::{Ballistics, Command, GameRecord, Loadout};
 use game_sim::mobpit::arms::{
     grenades::POUCH,
     loadouts::{LASER, MAGAZINES, STOCK},
     CROUCH, SEQUENCE, SLIDE, SPRINT,
 };
+
+const POUCH_SIZE: u8 = POUCH.stock + POUCH.smoke;
 
 #[derive(Clone, Copy, Debug, GameRecord, PartialEq)]
 pub(crate) struct Hands {
@@ -23,7 +25,8 @@ pub(crate) struct Hands {
     vent: u16,
     cooling: u16,
     pose: u32,
-    pub finish: u8,
+    // Lower four bits are the peer finish, next two the requested pouch.
+    kit: u8,
     pub grenades: u8,
     pub smoke: u8,
 }
@@ -44,7 +47,7 @@ impl Default for Hands {
             vent: 0,
             cooling: 0,
             pose: 0,
-            finish: 0,
+            kit: 0,
             grenades: POUCH.stock,
             smoke: POUCH.smoke,
         }
@@ -65,8 +68,8 @@ impl Hands {
             return Self::default();
         }
         let mut state = self;
-        state.smoke = self.smoke.min(POUCH.smoke);
-        state.grenades = self.grenades.min(POUCH.stock);
+        state.smoke = self.smoke.min(POUCH_SIZE - 1);
+        state.grenades = self.grenades.min(POUCH_SIZE - state.smoke);
         state.heat = self.heat.min(3000);
         state.last &= SEQUENCE;
         for slot in 2..=5 {
@@ -135,6 +138,29 @@ impl Hands {
         }
     }
 
+    /// Cosmetic changes remain independent of a match's grenade split.
+    pub fn finish(&mut self, word: u16) {
+        self.kit = (self.kit & 0x30) | ((word >> 4) & 15) as u8;
+    }
+
+    /// An untouched pouch can be repacked at the bench. Once a charge
+    /// has been spent, save the preference until the next real refill.
+    pub fn configure(&mut self, word: u16) {
+        self.kit = ((word & SEQUENCE) >> 4) as u8;
+        if self.smoke + self.grenades == POUCH_SIZE {
+            self.pack();
+        }
+    }
+
+    fn pack(&mut self) {
+        self.smoke = match self.kit >> 4 {
+            1 => 0,
+            2 => 2,
+            _ => POUCH.smoke,
+        };
+        self.grenades = POUCH_SIZE - self.smoke;
+    }
+
     /// A locker visit or a round start. Preserve the drawn weapon and
     /// its cadence. A refill must never double as a trigger reset.
     pub fn refill(&mut self) {
@@ -142,17 +168,43 @@ impl Hands {
         self.magazines = stock.magazines;
         self.reserves = stock.reserves;
         self.reload = 0;
-        self.grenades = stock.grenades;
-        self.smoke = stock.smoke;
+        self.pack();
         self.heat = 0;
         self.vent = 0;
-        if let Some(g) = self.gun().filter(|g| g.magazine > 0) {
-            let (mag, reserve) = self.counts(self.slot);
+        self.fill(self.slot, self.parts);
+    }
+
+    fn fill(&mut self, slot: u8, parts: u8) {
+        if let Some(g) = Ballistics::with(slot, parts).filter(|g| g.magazine > 0) {
+            let (mag, reserve) = self.counts(slot);
             let total = mag + reserve;
             let full = g.magazine.min(total);
-            self.set(self.slot, full, total - full);
+            self.set(slot, full, total - full);
         }
     }
+
+    /// The primary is drawn at the mark. Seat both fitted magazines out
+    /// of their own reserves so an extended magazine creates no rounds.
+    pub fn prepare(&mut self, kit: Loadout) {
+        let cmd = Command {
+            slot: kit.primary,
+            parts: kit.parts[0],
+            ..Command::default()
+        };
+        let Some(gun) = Ballistics::with(cmd.slot, cmd.parts) else {
+            return;
+        };
+        self.hold(cmd, 0., gun);
+        self.kit = (self.kit & 15)
+            | match kit.smoke {
+                0 => 1 << 4,
+                2 => 2 << 4,
+                _ => 0,
+            };
+        self.refill();
+        self.fill(kit.sidearm, kit.parts[1]);
+    }
+
     pub fn stow(&mut self) {
         if self.slot == 0 {
             return;
@@ -270,7 +322,7 @@ impl Hands {
             | (u32::from(self.heat) * 255 / 3000) << 16
             | u32::from(self.grenades) << 24
             | u32::from(self.smoke) << 26
-            | u32::from(self.finish % 12) << 28
+            | u32::from((self.kit & 15) % 12) << 28
     }
 }
 
@@ -290,6 +342,55 @@ mod tests {
         assert!(!h.trigger(c, g));
         h.advance(30);
         (c, g)
+    }
+
+    #[test]
+    fn a_round_draws_the_validated_pair_with_full_fitted_magazines() {
+        let mut h = Hands::default();
+        let _ = equip(&mut h, 5, 0);
+        let k = Loadout::read(Command {
+            slot: 4,
+            parts: 64,
+            delay_ms: 64,
+            word: 11 | (2 << 6),
+            ..Command::default()
+        })
+        .unwrap();
+        h.prepare(k);
+        h.finish(0x33);
+        assert_eq!(h.visible() & 15, 4);
+        assert_eq!(h.ammo() >> 28, 3);
+        assert_eq!((h.grenades, h.smoke), (1, 2));
+        for slot in [4, 2] {
+            let (m, r) = h.counts(slot);
+            let i = usize::from(slot - 2);
+            assert_eq!(m, Ballistics::with(slot, 64).unwrap().magazine);
+            assert_eq!(m + r, MAGAZINES[i] + STOCK[i]);
+        }
+    }
+
+    #[test]
+    fn pouch_preference_survives_a_doorway_without_replacing_spent_charges() {
+        for (code, smoke) in [(0, 1), (1, 0), (2, 2), (3, 1)] {
+            let mut h = Hands::default();
+            h.configure((code << 8) | (11 << 4) | 12);
+            assert_eq!((h.grenades, h.smoke), (3 - smoke, smoke));
+            assert_eq!(h.ammo() >> 28, 11);
+            assert_eq!((h.ammo() >> 26) & 3, u32::from(smoke));
+            h.grenades -= 1;
+            h.configure(2 << 8);
+            let bytes = distributed_game::codec::to_bytes(&h);
+            h = distributed_game::codec::from_bytes::<Hands>(&bytes)
+                .unwrap()
+                .checked();
+            assert_eq!((h.grenades, h.smoke), (2 - smoke, smoke));
+            h.refill();
+            assert_eq!((h.grenades, h.smoke), (1, 2));
+            h.smoke = u8::MAX;
+            h.grenades = u8::MAX;
+            h = h.checked();
+            assert_eq!((h.grenades, h.smoke), (1, 2));
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub(super) struct Paint<'a> {
     pub mix: &'a mut Mixer,
     pub level: f32,
     pub pan: f32,
+    pub angle: f32,
     pub pitch: f32,
     pub room: f32,
     pub delay: f32,
@@ -68,6 +69,11 @@ impl Paint<'_> {
             send: send * (0.075 + 0.175 * self.room),
             dry: self.dry,
             priority: peak * (if self.dry { 5. } else { 1. }),
+            far_ear: usize::from(self.angle < 0.),
+            lag: per(0.00060 * self.angle.abs()),
+            shadow: 0.,
+            shadow_cut: 1.
+                - (-std::f32::consts::TAU * 16500. / ((1. + 5. * self.angle.abs()) * sr)).exp(),
         });
     }
 

@@ -1,10 +1,6 @@
-// A traveller's loadout for Fathom Yard (ARMS-REQ-018): a primary, a sidearm,
-// a grenade kind, how many smoke canisters, and the parts on each firearm.
-// Kept on this device beside the firearm settings, versioned, and sent to the
-// room whenever the traveller arrives in the yard's room or changes it there:
-// the room checks it against the table and its answer, never this, is what
-// the weapons carry (`fitted`). Everything is open to everyone.
-import { LOADOUTS, GUN_IDS, type GunId } from './loadouts.ts';
+// The yard accepts a pair and a shared pouch on entry to a match.
+// Device preferences survive a late edit and the end of a match.
+import { LOADOUTS, loadoutAt, GUN_IDS, type GunId } from './loadouts.ts';
 import { fitted } from './attachments.ts';
 
 export const KEY = 'mobpit.arms.loadout.v1';
@@ -35,7 +31,9 @@ export function valid(raw: unknown): Kit {
 	let sidearm = SIDEARMS.includes(r.sidearm as GunId) ? (r.sidearm as GunId) : DEFAULT.sidearm;
 	if (sidearm === primary) sidearm = 'pistol';
 	const parts: Partial<Record<GunId, number>> = {};
-	for (const [id, byte] of Object.entries(r.parts ?? {})) if (GUN_IDS.includes(id as GunId) && Number.isInteger(byte) && fitted(id as GunId, byte as number)) parts[id as GunId] = byte as number;
+	for (const [id, byte] of Object.entries(r.parts ?? {}))
+		if (GUN_IDS.includes(id as GunId) && Number.isInteger(byte) && fitted(id as GunId, byte as number))
+			parts[id as GunId] = byte as number;
 	return {
 		primary,
 		sidearm,
@@ -47,7 +45,26 @@ export function valid(raw: unknown): Kit {
 
 /** The wire's fields: room slots and each chosen firearm's parts. */
 export function wireOf(k: Kit) {
-	return { primary: LOADOUTS[k.primary].slot, sidearm: LOADOUTS[k.sidearm].slot, grenade: k.grenade, smoke: k.smoke, parts: [k.parts[k.primary] ?? 0, k.parts[k.sidearm] ?? 0] as [number, number] };
+	return {
+		primary: LOADOUTS[k.primary].slot,
+		sidearm: LOADOUTS[k.sidearm].slot,
+		grenade: k.grenade,
+		smoke: k.smoke,
+		parts: [k.parts[k.primary] ?? 0, k.parts[k.sidearm] ?? 0] as [number, number]
+	};
+}
+
+/** The accepted kit in MatchFighter. Keep the other three guns' fittings for later. */
+export function matchKit(word: number, previous: Kit): Kit {
+	const primary = loadoutAt(word & 15);
+	const sidearm = loadoutAt((word >>> 4) & 15);
+	return valid({
+		primary,
+		sidearm,
+		grenade: (word >>> 8) & 1,
+		smoke: (word >>> 9) & 3,
+		parts: { ...previous.parts, [primary]: (word >>> 16) & 255, [sidearm]: word >>> 24 }
+	});
 }
 
 type KeyValue = { getItem(key: string): string | null; setItem(key: string, value: string): void };

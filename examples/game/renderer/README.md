@@ -20,6 +20,7 @@ Mob Pit owns its scene generation, presentation and flat predicted-step ABI.
 | Room watches, handoff bridge, input pacing and arrival | [Mob Pit client](../client/src/mobpit/client.ts) |
 | World weather, water, combustion and botany | [Shared world crate](../../../distributed_game_world), with renderer-free authority code and presentation kernels |
 | Terrain and landmarks, chart and laser queries | Generated Rust pures, including `pit_room`, `terrain`, `field_guide`, `storm_chart`, `floor_patch` and `laser_path` |
+| [Procedural firearms](ports/firearms.md), optics, training environments and sound effects | [Geometry and rig](src/firearms.rs), [WebGPU passes](src/render/firearms.rs), [range and yard](src/training.rs), [audio guest](audio/src/arms.rs) |
 | WebGPU meshes, dynamic surfaces, effects and camera | [Renderer](src/render.rs) and its `render/` modules |
 | Browser controls, network and HUD | [WebGPU page](../client/src/mobpit/webgpu.ts), [world controls](../client/src/mobpit/habitats.ts), and [shared panels](../client/src/mobpit/panels.ts) |
 
@@ -52,6 +53,7 @@ Keep the [Vesper credits](vesper/THIRD_PARTY_LICENSES.md), including
 the attribution for adapted 100STYLE motion, with the characters.
 The optional Synth-6K surfaces have a separate [MIT license](../client/public/synth6k/LICENSE)
 and [CC0 source list](../client/public/synth6k/PROVENANCE.md).
+Keep the [FPS lab notice](FPS-LAB-LICENSE.txt) with the renderer too.
 
 Start the game services and client from `examples/game`.
 

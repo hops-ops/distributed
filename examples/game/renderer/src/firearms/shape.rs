@@ -23,11 +23,19 @@ pub enum Part {
     Action,
     Magazine,
     Trigger,
-    Right = 5,
+    Insert,
+    Right,
     Left,
     Brass,
     Flash,
     Grenade,
+    Palm,
+    Fingers,
+    Thumb,
+}
+
+impl Part {
+    pub const COUNT: usize = Self::Thumb as usize + 1;
 }
 
 #[derive(Clone, Copy)]
@@ -52,6 +60,8 @@ pub enum Finish {
     Case,
     Flame,
     Shell,
+    Checkering,
+    Stamp,
 }
 
 #[derive(Default)]
@@ -90,6 +100,37 @@ impl Shape {
             part: self.part as u8 as f32,
             detail: [rim, self.variation],
         });
+    }
+
+    /// A decimal build number on the receiver, read from either side.
+    /// Each quad carries its own digit and local UV. The shader draws the
+    /// strokes, so changing paint cannot change the topology or depth.
+    pub(super) fn stamp(&mut self, half: f32, y: f32, z: f32, width: f32) {
+        if self.coarse {
+            return;
+        }
+        let pitch = width / 10.4;
+        for (i, ch) in format!("{:010}", self.seed).bytes().enumerate() {
+            let offset = i as f32 - 4.5 + if i < 5 { -0.2 } else { 0.2 };
+            for sign in [-1., 1.] {
+                let start = self.vertices.len() as u32;
+                for [u, v] in [[0., 0.], [0., 1.], [1., 1.], [1., 0.]] {
+                    self.vertices.push(Vertex {
+                        position: [
+                            sign * (half + 0.075),
+                            y + (v - 0.5) * pitch * 1.55,
+                            z + sign * (offset + (u - 0.5) * 0.93) * pitch,
+                        ],
+                        normal: [sign, 0., 0.],
+                        finish: Finish::Stamp as u8 as f32,
+                        part: self.part as u8 as f32,
+                        detail: [u + 2. * f32::from(ch - b'0'), v],
+                    });
+                }
+                self.indices
+                    .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
+            }
+        }
     }
 
     fn strip(&mut self, start: u32, n: u32) {

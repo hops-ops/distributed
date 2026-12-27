@@ -9,11 +9,14 @@ use super::{bounded, MAX_FRAMES};
 use std::f32::consts::TAU;
 
 mod cues;
+mod returns;
 #[cfg(test)]
 mod tests;
 use cues::Paint;
 
 const VOICES: usize = 96;
+// 0.60 ms at the highest supported rate (192 kHz), rounded up.
+const MAX_DELAY: usize = 116;
 type Stereo = [f32; 2];
 
 fn random(state: &mut u32) -> f32 {
@@ -54,6 +57,10 @@ struct Voice {
     send: f32,
     dry: bool,
     priority: f32,
+    far_ear: usize,
+    lag: usize,
+    shadow: f32,
+    shadow_cut: f32,
 }
 
 impl Voice {
@@ -146,7 +153,11 @@ pub(super) struct Mixer {
     seed: u32,
     voices: Vec<Voice>,
     work: Vec<Mix>,
+    // Per-voice delay offsets share one preallocated stereo accumulation
+    // buffer, including carry between AudioWorklet quanta.
+    delayed: Vec<Stereo>,
     room: Room,
+    returns: returns::Returns,
     tail: usize,
     low: Stereo,
     shelf: f32,
@@ -169,6 +180,8 @@ pub(super) struct Cue {
     pub metres: f32,
     pub enclosure: f32,
     pub blocked: bool,
+    /// Fraction of the source direction behind the listener.
+    pub rear: f32,
 }
 
 impl Mixer {
@@ -179,7 +192,9 @@ impl Mixer {
             seed: seed.max(1),
             voices: Vec::with_capacity(VOICES),
             work: vec![Mix::default(); MAX_FRAMES],
+            delayed: vec![[0.; 2]; MAX_FRAMES + MAX_DELAY],
             room: Room::new(rate),
+            returns: returns::Returns::new(rate),
             tail: 0,
             low: [0.; 2],
             shelf: 1.,
@@ -198,6 +213,10 @@ impl Mixer {
         let db = (-10. * bounded(injured, 0., 1.) - 6. * bounded(suppressed, 0., 1.)).max(-12.);
         self.target = 10_f32.powf(db / 20.);
         self.volume = bounded(volume, 0., 1.);
+    }
+
+    pub fn space(&mut self, distances: [f32; 3]) {
+        self.returns.probe(distances, self.tail == 0);
     }
 
     pub fn cue(&mut self, c: Cue) {
@@ -219,11 +238,12 @@ impl Mixer {
             } else {
                 reference / distance.max(reference)
             };
+        let rear = bounded(c.rear, 0., 1.);
         let cutoff = if c.blocked {
             level *= 0.6;
             650.
         } else {
-            18000. / (1. + distance * 0.022)
+            18000. / (1. + distance * 0.022 + rear * 3.3)
         };
         if level < 0.001 {
             return;
@@ -233,7 +253,10 @@ impl Mixer {
         let mut paint = Paint {
             mix: self,
             level,
-            pan,
+            // Spatial voices reach the far ear later and darker. Keep a
+            // little crossfeed even when a sound is directly to one side.
+            pan: if distance > 0. { pan * 0.86 } else { pan },
+            angle: if distance > 0. { pan } else { 0. },
             pitch,
             room,
             // The hit marker is immediate. Sound from a steel plate has
@@ -270,19 +293,28 @@ impl Mixer {
         }
         let work = &mut self.work[..left.len()];
         work.fill(Mix::default());
+        let delayed = &mut self.delayed;
         self.voices.retain_mut(|v| {
             let skip = v.wait.min(work.len());
             v.wait -= skip;
             let count = (work.len() - skip).min(v.remaining);
-            for mix in &mut work[skip..skip + count] {
+            for (j, mix) in work[skip..skip + count].iter_mut().enumerate() {
                 let x = v.sample();
                 let [l, r] = v.lr.map(|g| x * g);
                 if v.dry {
                     mix.ears[0] += l;
                     mix.ears[1] += r;
                 } else {
-                    mix.direct[0] += l;
-                    mix.direct[1] += r;
+                    if v.lag == 0 {
+                        mix.direct[0] += l;
+                        mix.direct[1] += r;
+                    } else {
+                        let near = 1 - v.far_ear;
+                        let pair = [l, r];
+                        mix.direct[near] += pair[near];
+                        v.shadow += v.shadow_cut * (pair[v.far_ear] - v.shadow);
+                        delayed[skip + j + v.lag][v.far_ear] += v.shadow;
+                    }
                     mix.room[0] += l * v.send;
                     mix.room[1] += r * v.send;
                 }
@@ -293,14 +325,16 @@ impl Mixer {
             }
             v.remaining > 0
         });
-        for ((mix, l), r) in work.iter().zip(left).zip(right) {
+        for (n, ((mix, l), r)) in work.iter().zip(left).zip(right).enumerate() {
+            let direct = [mix.direct[0] + delayed[n][0], mix.direct[1] + delayed[n][1]];
+            let early = self.returns.step(direct);
             let wet = self.room.step(mix.room);
             self.shelf += (self.target - self.shelf) * self.glide;
             self.level += (self.volume - self.level) * self.glide;
             self.duck += (self.send - self.duck) * self.glide.min(1.) * 7.;
             self.send *= self.restore;
             for (i, out) in [l, r].into_iter().enumerate() {
-                let sample = mix.direct[i] + wet[i];
+                let sample = direct[i] + early[i] + wet[i];
                 self.low[i] += (sample - self.low[i]) * self.cut;
                 let voice = self.low[i] + (sample - self.low[i]) * self.shelf;
                 let input =
@@ -314,6 +348,8 @@ impl Mixer {
                 };
             }
         }
+        delayed.copy_within(work.len()..work.len() + MAX_DELAY, 0);
+        delayed[MAX_DELAY..MAX_DELAY + work.len()].fill([0.; 2]);
         if self.voices.is_empty() {
             self.tail = self.tail.saturating_sub(work.len());
         }

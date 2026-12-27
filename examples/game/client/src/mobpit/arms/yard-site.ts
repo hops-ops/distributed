@@ -10,17 +10,22 @@ export const destination = (zone?: string): Destination =>
 	zone === YARD_ZONE ? 'yard' : zone === RANGE_ZONE ? 'range' : 'field';
 
 // Keep the selected world, named guest and accessibility options when returning.
-export function visit(place: Destination) {
-	const url = new URL(location.href);
+export function travelUrl(href: string, place: Destination) {
+	const url = new URL(href);
 	const p = url.searchParams;
 	p.delete('yard');
 	p.delete('range');
 	p.delete('warden');
 	p.delete('creator');
 	if (place !== 'field') p.set(place, '1');
-	if (destination(p.get('zone') ?? undefined) !== 'field') p.delete('zone');
+	// A pinned entry zone becomes stale after walking through a doorway.
+	p.delete('zone');
 	p.set('fps', '1');
-	location.assign(url);
+	return url;
+}
+
+export function visit(place: Destination) {
+	location.assign(travelUrl(location.href, place));
 }
 
 // Cover points in the original design's metre grid. Mirror them across
