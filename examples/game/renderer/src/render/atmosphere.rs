@@ -244,7 +244,7 @@ impl SkyCycle {
                     .lerp(palette(0x96caff).0, s.night),
             );
             *intensity = std::f64::consts::PI
-                * (1.54 * s.sunlight + 0.41 * cloud + 0.48 * s.moonlight + 0.56 * self.flash())
+                * (1.30 * s.sunlight + 0.41 * cloud + 0.48 * s.moonlight + 0.56 * self.flash())
                 * light.max(0.83);
         }
         if let NodeKind::Light(Light::Hemisphere {
@@ -265,8 +265,9 @@ impl SkyCycle {
                     .lerp(palette(0x678ccd).0, s.night),
             );
             *ground = Color(palette(0x8c7164).0.lerp(palette(0x3b496e).0, s.night));
+            // Shade is about half as bright as the sun on a wall, as in a photo.
             *intensity = std::f64::consts::PI
-                * (0.27 + 0.98 * s.ambient + 0.21 * cloud + 0.55 * self.flash());
+                * (0.24 + 1.44 * s.ambient + 0.42 * cloud + 0.55 * self.flash());
         }
         Ok(())
     }

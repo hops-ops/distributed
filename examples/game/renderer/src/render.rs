@@ -1668,6 +1668,7 @@ impl Inner {
         let config = RendererConfig {
             fov: 0.8_f64.to_degrees(),
             samples: 4,
+            photographic: habitats,
             srgb: false,
             lighting,
             orbit_distance: 20.0,

@@ -30,6 +30,8 @@ use crate::mesh::MeshData;
 use crate::scene::Transform;
 use crate::THREE_RS_REV;
 
+mod photo;
+
 /// GPU / scene failure as a string the page can show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuError(pub String);
@@ -89,6 +91,7 @@ pub struct GpuApp {
     surface: wgpu::Surface<'static>,
     configuration: wgpu::SurfaceConfiguration,
     target: RenderTarget,
+    photo: Option<photo::Photo>,
     scene: Scene,
     camera_node: Object3D,
     box_geom: Arc<BufferGeometry>,
@@ -136,7 +139,7 @@ impl GpuApp {
         let mut configuration = surface
             .get_default_config(&renderer.adapter, width, height)
             .ok_or_else(|| GpuError("WebGPU canvas surface is unavailable".to_owned()))?;
-        let target_format = if config.srgb {
+        let shown_format = if config.srgb {
             configuration.view_formats = vec![configuration.format.add_srgb_suffix()];
             configuration.format.add_srgb_suffix()
         } else {
@@ -149,7 +152,11 @@ impl GpuApp {
             height,
             RenderTargetOptions {
                 samples: config.samples.max(1),
-                format: target_format,
+                format: if config.photographic {
+                    photo::FORMAT
+                } else {
+                    shown_format
+                },
                 // The sRGB view format encodes once. Encoding in the shader as
                 // well would bake sRGB into an sRGB target.
                 encode_srgb: false,
@@ -158,6 +165,11 @@ impl GpuApp {
         )
         .map_err(|err| GpuError(err.to_string()))?;
         target.set_canvas(true);
+        let photo = if config.photographic {
+            Some(photo::Photo::new(&renderer, &target, shown_format).await?)
+        } else {
+            None
+        };
 
         let mut scene = Scene::new();
         scene.background = Color::from_hex(config.background);
@@ -201,6 +213,7 @@ impl GpuApp {
             surface,
             configuration,
             target,
+            photo,
             scene,
             camera_node,
             box_geom,
@@ -546,16 +559,32 @@ impl GpuApp {
         // A previous present may have aliased the canvas texture over the
         // offscreen colour attachment. Read the owned target, not the canvas.
         self.target.restore_color();
+        self.draw()?;
+        begin_target_copy(&self.renderer, self.drawn())
+    }
+
+    fn draw(&mut self) -> Result<(), GpuError> {
         self.renderer
             .render(&mut self.scene, self.camera_node, &self.target)
             .map_err(|err| GpuError(err.to_string()))?;
-        begin_target_copy(&self.renderer, &self.target)
+        let camera = self
+            .scene
+            .get(self.camera_node)
+            .map_err(|err| GpuError(err.to_string()))?;
+        if let (Some(photo), NodeKind::Camera(Camera::Perspective(camera))) =
+            (&mut self.photo, &camera.kind)
+        {
+            photo.take(&self.renderer, camera, self.scene.fog.as_ref(), &self.target)?;
+        }
+        Ok(())
+    }
+
+    fn drawn(&self) -> &RenderTarget {
+        self.photo.as_ref().map_or(&self.target, |p| &p.done)
     }
 
     fn draw_and_blit(&mut self) -> Result<(), GpuError> {
-        self.renderer
-            .render(&mut self.scene, self.camera_node, &self.target)
-            .map_err(|err| GpuError(err.to_string()))?;
+        self.draw()?;
         let frame = self
             .surface
             .get_current_texture()
@@ -570,7 +599,7 @@ impl GpuApp {
             ..Default::default()
         });
         self.renderer.blit_with_tone_mapping(
-            &self.target,
+            self.drawn(),
             &view,
             format,
             self.scene.exposure,
