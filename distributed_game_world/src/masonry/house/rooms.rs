@@ -1,4 +1,5 @@
 //! What is within: plasterboard, floors, a kitchen, and some furniture.
+use super::super::material::LIT;
 use super::*;
 use Material::{Glass, Glasswool, Iron, Tile, Worktop};
 
@@ -426,7 +427,8 @@ pub fn lamps(front: &Wall) -> Vec<Seat> {
         out.push(round(14, rod, RODS, Iron).paint(CLEAN));
         let shade = round(360, rod - 160, 160, Pine).form(chimney::SHADE);
         out.push(shade.paint(WHITE));
-        out.push(round(100, rod - 210, 50, Glass).form(chimney::BOWL));
+        let bulb = round(100, rod - 210, 50, Glass).form(chimney::BOWL);
+        out.push(bulb.paint(LIT));
     }
     out
 }
