@@ -157,13 +157,14 @@ fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
     let out=1.-c.inside;
     let brush=detail(c,vec3(c.own.x*.02,c.own.yz),.0026);
     let blot=grains(vec3(c.own.x*.35,c.own.yz),.090);
-    var color=coat*(.93+.14*brush.x)*(1.+.22*(blot.x-.5));
+    // Within the house it stays even.
+    var color=coat*(1.+mix(.05,.14,out)*(brush.x-.5))*(1.+mix(.04,.22,out)*(blot.x-.5));
     // Old paint turns to chalk in the sun. Rain washes it off, but not right
     // below a lap or the eaves.
     var dry=smoothstep(1.4,2.7,c.high);
     if c.paint==2 {dry=max(dry,smoothstep(.055,.095,c.low));}
     color=mix(color,color*.80+vec3(.045,.043,.041),out*(.12+.26*dry+.45*smoothstep(.45,.80,blot.y)));
-    color*=1.-.10*g.late*fine(c,.005);
+    color*=1.-mix(.03,.10,out)*g.late*fine(c,.005);
     let rim=1.-smoothstep(.001,.007,c.edge);
     let foot=exp(-max(c.low,0.)/.014);
     let flake=detail(c,vec3(c.own.x*.25,c.own.yz),.011);
