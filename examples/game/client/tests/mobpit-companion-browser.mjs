@@ -170,7 +170,16 @@ test('pet orders and the character preview still work while the world frame is p
 			};
 		});
 		await page.waitForFunction(() => !!window.resumeTerrain);
-		await page.getByRole('button', { name: 'Choose companion' }).click();
+		// Close World controls and use the pet shortcut before the browser
+		// has a chance to move focus away from the hidden panel on a paint.
+		await page.getByRole('button', { name: 'World controls', exact: true }).press('Enter');
+		const opened = await page.getByRole('button', { name: 'Close world controls' }).evaluate(close => {
+			close.focus();
+			close.click();
+			document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: '6', code: 'Digit6', bubbles: true }));
+			return !document.querySelector('#pit-pet-list').hidden;
+		});
+		assert.ok(opened, 'the closed world panel must release the next pet shortcut immediately');
 		await page.getByRole('button', { name: /Bramble · Dog/ }).click();
 		await page.locator('.pit-companion[data-pet="3"]').waitFor();
 		await page.keyboard.press('Digit8');

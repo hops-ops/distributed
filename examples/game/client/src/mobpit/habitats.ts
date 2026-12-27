@@ -354,9 +354,13 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 
 	function show(on: boolean) {
 		if (on && document.pointerLockElement) document.exitPointerLock();
+		// Until the next paint a hidden control can still receive keydown.
+		// Return focus before the panel can swallow the next game shortcut.
+		const returnFocus = !on && panel.contains(document.activeElement);
 		panel.hidden = !on;
 		compass.setAttribute('aria-expanded', String(on));
-		compass.blur();
+		if (returnFocus) compass.focus({ preventScroll: true });
+		else compass.blur();
 	}
 	function hide(value: boolean) {
 		hidden = value;
