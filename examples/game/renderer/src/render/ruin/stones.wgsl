@@ -170,9 +170,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var built=vec3(s.uv.x,s.uv.y,s.uv1.x);
     if dressed {built+=vec3(tone*17.3,fract(tone*7.3)*13.,fract(tone*3.7)*11.);}
     let grit=stone_grit(built,away);
-    let damp=stone_noise(select(built,s.position,dressed),60.);
     // A break is only as fresh as the noise lets it be near its rim.
-    let fresh=smoothstep(.30,.62,s.color.a+.35*(stone_noise(built,900.)-.5));
+    var fresh=0.;
+    if s.color.a>.12 {fresh=smoothstep(.30,.62,s.color.a+.35*(stone_noise(built,900.)-.5));}
     let high=max(select(s.uv.y,s.color.g,dressed)-climate.ground.w,0.);
     var look:Finish;
     // How well moss takes hold.
@@ -205,13 +205,17 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     color=mix(color,vec3(.150,.110,.075)*(.6+.8*grit),.80*fell*smoothstep(.62,.95,max(low,under)+.5*(dust-.5)+.3*(grit-.5)));
     // Moss keeps to the damp foot of the wall and to ledges.
     let settled=deposition(s.position);
-    let foot=exp(-1.5*high)*step(.9,bed);
-    let corner=select(s.color.g,0.,dressed);
-    let moss=smoothstep(.56,.74,.64*damp+.24*foot+.13*up+.16*grit+.10*corner)*(1.-fresh)*(1.-inside)*bed;
-    color=mix(color,mix(vec3(.060,.085,.022),vec3(.165,.215,.062),stone_noise(built,1500.)),.82*moss);
-    relief+=.012*moss*close;
-    rough=mix(rough,.95,moss);
-    metal*=1.-moss;
+    let room=(1.-fresh)*(1.-inside)*bed;
+    if room>0. {
+        let damp=stone_noise(select(built,s.position,dressed),60.);
+        let foot=exp(-1.5*high)*step(.9,bed);
+        let corner=select(s.color.g,0.,dressed);
+        let moss=smoothstep(.56,.74,.64*damp+.24*foot+.13*up+.16*grit+.10*corner)*room;
+        color=mix(color,mix(vec3(.060,.085,.022),vec3(.165,.215,.062),stone_noise(built,1500.)),.82*moss);
+        relief+=.012*moss*close;
+        rough=mix(rough,.95,moss);
+        metal*=1.-moss;
+    }
     color*=1.-.38*settled.y;
     rough=mix(rough,.42,.75*settled.y);
     let n=normalize(out+(u.view*vec4(look.tilt,0.)).xyz);
