@@ -187,7 +187,28 @@ test('pet orders and the character preview still work while the world frame is p
 		await page.locator('.pit-companion[data-pet="3"]').waitFor();
 		await page.keyboard.press('Minus');
 		await page.locator('.pit-companion[data-appearance="11"]').waitFor();
+		// Keep the portrait's final submission pending through the save,
+		// independently of the world queue. The portrait still draws.
+		await page.evaluate(() => {
+			const preview = document.querySelector('dialog.vr canvas').getContext('webgpu');
+			const configured = preview.getConfiguration.bind(preview);
+			preview.getConfiguration = () => {
+				const config = configured();
+				if (!config) return config;
+				preview.getConfiguration = configured;
+				const { device } = config;
+				Object.defineProperty(device, 'adapterInfo', { value: { architecture: 'swiftshader' } });
+				const submitted = device.queue.onSubmittedWorkDone.bind(device.queue);
+				device.queue.onSubmittedWorkDone = () => {
+					device.queue.onSubmittedWorkDone = submitted;
+					const draw = submitted();
+					return new Promise(resolve => { window.resumePortrait = () => resolve(draw); });
+				};
+				return config;
+			};
+		});
 		await page.keyboard.press('KeyU');
+		await page.waitForFunction(() => !!window.resumePortrait);
 		await page.locator('dialog.vr canvas[data-rendered]').waitFor();
 		// A software compositor can also withhold animation callbacks.
 		// Save through the same keys and room messages as a real player.
@@ -202,11 +223,16 @@ test('pet orders and the character preview still work while the world frame is p
 		await panel.locator('[data-op=save]').press('Enter');
 		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.gear === 22 &&
 			!document.querySelector('dialog.vr[open]'), null, { polling: 50, timeout: 9000 });
-		await page.evaluate(() => {
+		const frame = await page.evaluate(() => {
 			window.resumeAnimation();
 			window.resumeTerrain();
+			return window.mobpit.renderer.info();
 		});
-		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11);
+		await page.keyboard.press('Digit7');
+		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 4);
+		assert.equal(await page.evaluate(() => window.mobpit.renderer.info()), frame);
+		await page.evaluate(() => window.resumePortrait());
+		await page.waitForFunction(old => window.mobpit.renderer.info() !== old, frame);
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

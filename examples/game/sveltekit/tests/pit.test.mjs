@@ -219,7 +219,8 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			if (!gpu?.fallback) return control.click();
 			await control.waitFor();
 			assert.ok(await control.isEnabled());
-			await control.press('Enter');
+			// Pressing a link also waits for the navigation to commit.
+			await control.press('Enter', { timeout: ready.timeout });
 		};
 		const characters = new Map();
 		const waitForGame = async (p, expectBabylon = false, room = 'pit.0.0') => {
@@ -270,8 +271,11 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			}
 			await p.waitForFunction(() => {
 				const game = window.mobpit;
-				return game?.pit.hello() && game.pit.me()?.predicted &&
-					(game.renderer?.triangles() > 0 || game.scene?.getActiveIndices() > 0);
+				if (!game?.pit.hello() || !game.pit.me()?.predicted) return false;
+				// Geometry can be ready before the player and room reach the screen.
+				if (game.renderer) return game.pit.arrival.snapshot()?.status === 'playable' &&
+					game.renderer.triangles() > 0;
+				return game.scene?.getActiveIndices() > 0;
 			}, null, ready).catch(report('World did not render'));
 		};
 		await waitForGame(page);

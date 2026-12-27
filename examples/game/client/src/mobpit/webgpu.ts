@@ -1071,7 +1071,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const names = new Map<string, string>();
 	const hits: { row: Drawn; drop: number }[] = [];
 	let firstPlayer: number | undefined;
-	let previewVisible = false;
+	let previewActive = false;
 	const drawFrame = (now: number): void => {
 		const pad = activeGamepad();
 		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() || companions.open() ||
@@ -1092,10 +1092,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			(firstPlayer === undefined || now - firstPlayer < 30_000);
 		// The studio timer may still be driving this tick. Yield back to
 		// the browser to present the save before submitting the landscape.
-		const closingPreview = previewVisible && !character.open();
-		previewVisible = software && character.open();
+		const studio = software && character.usingAdapter();
+		const closingPreview = previewActive && !studio;
+		previewActive = studio;
 		commandFrames.update(now, sendCommandFrame);
-		if (waitingForProfile || previewVisible || closingPreview || !pacing.canRender(activeDevice)) {
+		if (waitingForProfile || studio || closingPreview || !pacing.canRender(activeDevice)) {
 			const owner = pit.me();
 			if (owner) companions.show(playerFields(owner), view.view() === 'first');
 			return;
@@ -1607,7 +1608,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const frame = (now: number): void => {
 		rendererAction(() => drawFrame(now));
 		if (stopped) return;
-		const studio = character.open() && softwareAdapter(activeDevice);
+		const studio = character.usingAdapter() && softwareAdapter(activeDevice);
 		if (!remounting && !document.hidden && (pacing.softwareBusy || studio)) {
 			inputTimer = window.setTimeout(() => frame(performance.now()), commandFrames.intervalMs);
 		} else {
