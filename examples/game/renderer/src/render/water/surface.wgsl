@@ -1,13 +1,16 @@
 // Four independently phased spectral cascades and the room shore history.
+// Header (time, active impacts, wind, hulls), pairs of impact vectors, then hull triples.
 @group(1) @binding(3) var<storage,read> contact_grid: array<vec4<f32>>;
 @group(1) @binding(4) var<storage,read> cloud_pages:array<u32>;
 // Hull coordinates use the frame's floating origin. Spectral coordinates
 // wrap every 32 rooms and would put the boat in the wrong place at a cut.
 fn sea_hulls(point: vec2<f32>) -> HullContactSample {
     var hit = HullContactSample(0., vec2(0.), 0., 0.);
-    let count = u32(contact_grid[HULL_START].x);
+    let count = u32(contact_grid[0].w);
+    if count == 0u { return hit; }
+    let start = 1u + 2u * u32(contact_grid[0].y);
     for (var i = 0u; i < count; i++) {
-        let base = HULL_START + 1u + 3u*i;
+        let base = start + 3u*i;
         let frame = contact_grid[base];
         let delta = point - frame.xy;
         // Largest supported skiff has a pressure footprint under 4 m.
@@ -39,10 +42,10 @@ var<private> sea_stirred:f32;
 fn sea_contacts(p:vec2<f32>)->vec4<f32> {
     sea_stirred=0.;
     var result=vec4(0.0);
-    for(var i=0u;i<16u;i++) {
+    let count = u32(contact_grid[0].y);
+    for(var i=0u;i<count;i++) {
         let e=contact_grid[1u+i*2u];let data=contact_grid[2u+i*2u];
-        let age=contact_grid[0].x-e.z;
-        if age<0.0||age>=3.2||e.w<=0.0 {continue;}
+        let age=e.z;
         let d=sea_delta(p,e.xy);
         // Elliptical metric from water::interaction::ripple. The gradient
         // uses the same metric so the reflected highlights move with the crest.
