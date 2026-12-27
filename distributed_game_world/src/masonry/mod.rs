@@ -13,6 +13,7 @@ mod castle;
 mod contact;
 pub mod cottage;
 pub mod daylight;
+mod goods;
 mod house;
 mod load;
 mod material;
@@ -25,7 +26,7 @@ pub mod wire;
 pub use building::Building;
 pub use contact::Joint;
 pub use load::Load;
-pub use material::{Bond, Breaks, Material, Traits, MORTAR, POTTERY};
+pub use material::{Bond, Breaks, Material, Traits, MORTAR, VESSEL};
 pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
 pub use strike::Blow;
 
@@ -94,6 +95,13 @@ impl Frame {
     }
 }
 
+/// A turn about an axis.
+fn about(axis: usize, by: f32) -> [f32; 4] {
+    let mut turn = [0., 0., 0., (0.5 * by).cos()];
+    turn[axis] = (0.5 * by).sin();
+    turn
+}
+
 /// What is built, before anything happened to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -122,6 +130,12 @@ impl Plan {
             seats: Vec::new(),
             halls: Vec::new(),
         }
+    }
+
+    /// Another lattice, on the first one: its number.
+    fn lattice(&mut self, frame: Frame) -> u16 {
+        self.frames.push(frame.on(&self.frames[0]));
+        self.frames.len() as u16 - 1
     }
 
     pub fn frame(&self, piece: &Piece) -> &Frame {
@@ -640,12 +654,12 @@ impl Cluster {
             }
         }
         *self = parts.remove(0);
-        // What only lay on each other falls apart, like the drums of a column, and
-        // plaster comes off its laths.
+        // What only lay on each other falls apart, like the drums of a column or a
+        // cup and its table, and plaster comes off its laths.
+        let falls = [&material::DRY, &material::LAID, &material::KEYS];
         let mut apart = Vec::new();
         for mut part in parts {
-            part.joints
-                .retain(|j| ![&material::DRY, &material::KEYS].contains(&j.bond));
+            part.joints.retain(|j| !falls.contains(&j.bond));
             apart.extend(part.shed(false));
             apart.push(part);
         }

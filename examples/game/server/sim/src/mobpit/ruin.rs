@@ -7,9 +7,7 @@ use super::{
 };
 use crate::grid;
 use distributed_game::collide::{Collider, Colliders, Ray, RayHit};
-use distributed_game_world::masonry::{
-    wire, Building, Firm, Frame, Loose, Material, Piece, Plan, CELL, V3,
-};
+use distributed_game_world::masonry::{wire, Building, Firm, Frame, Loose, Piece, Plan, CELL, V3};
 use std::f32::consts::FRAC_1_SQRT_2;
 
 const RUIN: u32 = 28_403;
@@ -300,10 +298,10 @@ pub fn solids(plan: &Plan, standing: &[Piece], loose: &[Loose]) -> Vec<(Collider
             (solid.on_layers(layer), lo[2])
         }
     };
-    let soft = |p: &Piece| plan.seats[usize::from(p.seat)].material == Material::Glasswool;
-    let (wool, hard): (Vec<_>, Vec<_>) = standing.iter().partition(|p| soft(p));
+    let soft = |p: &Piece| p.seat(plan).gives_way();
+    let (easy, hard): (Vec<_>, Vec<_>) = standing.iter().partition(|p| soft(p));
     let mut out = Vec::new();
-    for (pieces, layer) in [(hard, LAYER_PIECE), (wool, LAYER_SOFT)] {
+    for (pieces, layer) in [(hard, LAYER_PIECE), (easy, LAYER_SOFT)] {
         let firm = Firm::of(plan, pieces);
         out.extend(firm.iter().flat_map(|f| f.boxes(plan)).map(block(layer)));
     }
@@ -444,7 +442,7 @@ impl PiecesReport {
 mod tests {
     use super::super::{PitInput, PitState, RoomMovement, DEFAULT_SEED, GRAVITY, JUMP_SPEED};
     use super::*;
-    use distributed_game_world::masonry::{cottage as house, Seat};
+    use distributed_game_world::masonry::{cottage as house, Material, Seat};
 
     fn rooms() -> impl Iterator<Item = (PitRoomContext, RoomMovement)> {
         (-6..=6)
@@ -654,7 +652,7 @@ mod tests {
                     all.overlaps([c[0], c[1]], 0.001, [c[2] - 0.001, c[2] + 0.001], layer)
                 });
                 let seat = piece.seat(&plan);
-                let soft = seat.material == Material::Glasswool;
+                let soft = seat.gives_way();
                 // The middle of a worktop with a sink in it is empty.
                 let whole = seat.form.is_box() && piece.cells.count() == seat.volume();
                 assert!(!whole || hits[usize::from(soft)], "{what:?} {piece:?}");

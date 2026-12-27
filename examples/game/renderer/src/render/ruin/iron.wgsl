@@ -2,7 +2,7 @@
 // slate. Rust begins where rain stands.
 fn iron(c:Cut)->Finish{
     let q=c.own;
-    if c.paint>0 {return enamel(c);}
+    if c.paint>0 {return tin(c);}
     let blow=strewn(q,.017);
     let slow=grains(q,.060);
     let pit=mix(vec3(.5),grains(q,.0030),fine(c,.004));

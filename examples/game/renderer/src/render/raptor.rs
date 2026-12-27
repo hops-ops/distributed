@@ -26,6 +26,8 @@ impl Flock {
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
             concat!(
+                include_str!("sunlight.wgsl"),
+                "\n",
                 include_str!("raptor.wgsl"),
                 "\n",
                 include_str!("raptor-color.wgsl")

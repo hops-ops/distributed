@@ -61,8 +61,9 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     let blade = blades[turf.starts[u32(p.x)] + vertex_instance_index];
     let reach = length(u.camera.xyz-blade.root.xyz);
     let t = grass_row(uv.y,reach,vec3(turf.near_end,turf.middle_end,turf.far_end));
-    blade_t = t;
     let tip = blade.tip.xyz;
+    // Light gets down to the foot of a short one.
+    blade_t = mix(1.,t,.5+.5*smoothstep(.07,.16,length(tip)));
     let bow = length(tip.xz)*.34;
     let shape = vec3(tip.x*(.18+.82*t),tip.y+bow*(1.-t),tip.z*(.18+.82*t));
     let tangent = normalize(vec3(tip.x*(.18+1.64*t),tip.y+bow*(1.-2.*t),tip.z*(.18+1.64*t)));
@@ -126,7 +127,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let body = s.color.rgb * tip * (1.+detail);
     let indirect = sky*(.87+.25*max(N.y,0.)) + climate.optics.x*.6;
     // Blades throw the light on to one another, so the shaded side is not dark.
-    let light = 1.35*indirect + beam * (1.25*diffuse + 1.5*scatter + vec3(.40,.36,.22));
+    var fires = vec3(0.);
+    for(var i=0u;i<light_count();i++){
+        if light_type(i)!=1. || all(u.light_color[i].rgb<=vec3(0.)) {continue;}
+        let way = u.light_position[i].xyz-s.position;
+        let far = length(way);
+        let fades = saturate(1.-pow(far/u.light_params[i].x,4.));
+        fires += u.light_color[i].rgb*(over_rim(i,s.position)*fades*fades/max(far*far,.01)*(.3+.7*abs(dot(N,way/max(far,.01)))));
+    }
+    let light = .31830989*fires + 1.35*indirect + beam * (1.25*diffuse + 1.5*scatter + vec3(.40,.36,.22));
     let wax = (gleam*(.031+.057*climate.haze.w)+.036*rim*edge) * beam;
     // The game targets an unorm canvas. Convert the leaf radiance here
     // before the renderer mixes it with the display-space valley fog.

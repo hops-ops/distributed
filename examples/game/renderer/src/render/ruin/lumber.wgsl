@@ -18,7 +18,7 @@ struct Grain {
 // `years` how many rings there are to a metre.
 fn grain(c:Cut,q:vec3<f32>,heart:vec2<f32>,years:f32)->Grain{
     // Under paint it only shows from close by.
-    if c.paint>0 && c.paint<4 && fine(c,.0065)<=0. {return Grain(.36,0.,9.,0.,vec3(.5),vec3(.5));}
+    if ((c.paint>0 && c.paint<4) || c.paint>10) && fine(c,.0065)<=0. {return Grain(.36,0.,9.,0.,vec3(.5),vec3(.5));}
     var g:Grain;
     let sway=grains(vec3(q.x*.55+c.tone*40.,c.tone*17.,3.),1.)-.5;
     let pith=q.yz-heart-vec2(.050,.034)*sway.xy;
@@ -149,11 +149,14 @@ fn nails(c:Cut,gap:f32,high:f32,size:f32)->vec2<f32>{
     let run=(1.-smoothstep(.002,.005,to))*step(up,0.);
     return vec2(head*fine(c,1.6*size),run*exp(up*9.)*fine(c,.008));
 }
+// What shop fronts are painted with: green, ochre, black and olive.
+const STREET=array<vec3<f32>,4>(vec3(.035,.085,.060),vec3(.480,.270,.075),vec3(.035,.036,.040),vec3(.130,.140,.070));
 // A coat of paint on a board. Rain and hands wear it off where it stands out.
 fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
     var coat=vec3(.755,.745,.700);
     if c.paint==2 {coat=mix(vec3(.270,.088,.095),vec3(.345,.116,.124),fract(c.tone*5.3));}
     if c.paint==3 {coat=vec3(.082,.128,.168);}
+    if c.paint>10 {coat=STREET[min(c.paint,14)-11];}
     let out=1.-c.inside;
     let brush=detail(c,vec3(c.own.x*.02,c.own.yz),.0026);
     let blot=grains(vec3(c.own.x*.35,c.own.yz),.090);
@@ -213,8 +216,8 @@ fn lumber(c:Cut,kind:i32)->Finish{
                 look.color=mix(look.color,vec3(.20,.19,.18),.8*nail.x);
             }
         }
-        case 1,2,3: {look=painted(c,wood,g);}
-        case 4: {
+        case 1,2,3,11,12,13,14: {look=painted(c,wood,g);}
+        case 4,6: {
             // Oiled, and walked on.
             let k=fract(c.tone*5.3);
             var board=mix(vec3(.400,.232,.112),vec3(.500,.312,.162),k);
@@ -226,9 +229,18 @@ fn lumber(c:Cut,kind:i32)->Finish{
             board=mix(board,board*1.10+.012,.5*worn+.5*scratch);
             look=Finish(board,.4*wood.a-.00005*scratch,vec3(0.),.20+.16*worn+.05*g.fibre.x,0.);
         }
+        case 7: {
+            // A split log: bark at its back, and else as the axe left it.
+            let bark=select(0.,1.,c.face==2 && c.q.z>0.);
+            let rift=strewn(vec3(c.own.x*.22,c.own.yz),.011);
+            let torn=grains(vec3(c.own.x*.05,c.own.yz),.0045);
+            let pale=wood.rgb*(.62+.40*torn.x)*mix(1.,.80,g.late);
+            let rind=mix(vec3(.050,.040,.032),vec3(.185,.150,.115),rift.x/.011*.8)*(.7+.6*torn.y);
+            look=Finish(mix(pale,rind,bark),mix(.0022*torn.x*fine(c,.006),.007*rift.x/.011*fine(c,.010),bark),vec3(0.),.93,0.);
+        }
         default: {
             // Stained like cherry, and waxed.
-            var board=mix(vec3(.265,.092,.036),vec3(.345,.140,.060),fract(c.tone*5.3));
+            var board=mix(vec3(.205,.088,.041),vec3(.285,.130,.064),fract(c.tone*5.3));
             board*=mix(1.10,.68,.85*g.late)*(1.+.40*(g.streak.x-.5)+.30*(g.fibre.x-.5));
             board=mix(board,board*.35,g.knot);
             let worn=(1.-smoothstep(.0008,.0045,c.edge+.004*(g.streak.y-.4)))*fine(c,.004);

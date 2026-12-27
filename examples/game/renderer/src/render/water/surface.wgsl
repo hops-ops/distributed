@@ -232,10 +232,11 @@ fn sea_under_reflection(v:vec3<f32>,ray:vec3<f32>,fallback:vec3<f32>,detail:f32)
     return fallback;
 }
 fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
+    let p=surface.uv*40.;let t=contact_grid[0].x;
+    let pixel=max(length(dpdx(p)),length(dpdy(p)));
     // The high-water reserve, dry bank and boat cutouts all have zero
     // coverage. This transparent pass never writes depth.
     if surface.color.r<=-.38 {return vec4(0.);}
-    let p=surface.uv*40.;let t=contact_grid[0].x;
     let stage=water_stage(surface.uv);
     let signed_depth=surface.color.r+stage.x;let sea=surface.color.g;let flow=surface.color.b;
     let history=shore_sample(surface.uv);
@@ -277,12 +278,15 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     if motion>0. {transport=transported_noise(p,current,t);}
     let stream=across*(transport-.5)*motion*2.;
     let hull_gradient=hull.slope*vec2(1.,-1.)*smoothstep(0.,.24,signed_depth);
-    let slope=(a.shading.xy+b.shading.xy+c.shading.xy*detail+d.shading.xy*detail*0.75+hull_gradient)*liquid;
+    let fresh=1.-smoothstep(.02,.30,sea);
+    let waves=mix(a.shading.xy+b.shading.xy+c.shading.xy*detail+d.shading.xy*detail*.75,
+        pond_slope(p,c.shading.xy,d.shading.xy,current,wade,pixel,t),fresh);
+    let slope=(waves+hull_gradient)*liquid;
     var fine=vec2(0.);
     if detail>0. {fine=vec2(sea_noise(p*6.4+t*0.10),sea_noise(p.yx*6.4-t*0.09))-0.5;}
     var ripples=vec3(0.);
     if rain>0.025 && detail>.05 {ripples=sea_rain(p*3.2,t,rain)*detail*liquid;}
-    let normal_local=slope-downhill+ripples.xy*.146+contact.yz*liquid+stream*flow*0.036+fine*detail*(0.04+wind*0.10)*liquid;
+    let normal_local=slope-downhill+ripples.xy*.146+contact.yz*liquid+stream*flow*0.036+fine*detail*(0.04+wind*0.10)*liquid*(1.-fresh);
     // Rooms are reflected about z when they enter the Y-up render world.
     let n=normalize(vec3(-normal_local.x,1.,normal_local.y));
     let sun=normalize(climate.sun.xyz);let moon=normalize(climate.moon.xyz);
@@ -307,13 +311,13 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
             looking_out=mix(sky,viewport_read_color(warped),.69*valid*water_edge(at));
         }
         let shimmer=sea_noise(p*1.76+vec2(t*.12,-t*.09))*.19+.91;
-        let haze=mix(vec3(.028,.17,.24),vec3(.10,.38,.42),.24+.71*daylight);
+        let haze=mix(mix(vec3(.028,.17,.24),vec3(.10,.38,.42),.24+.71*daylight),vec3(.13,.14,.06)*(.2+.8*daylight),fresh);
         let underside=haze*shimmer;
         let mirror_ray=reflect(-eye,-n);
         let mirrored=sea_under_reflection(surface.view_position,mirror_ray,underside,detail);
         let glint=pow(max(0.,dot(sky_ray,sun)),42.)*climate.solar.w;
         let caustic=sea_noise(p*4.3+vec2(t*.13,-t*.09));
-        let glow=vec3(.015,.095,.13)*(.30+.70*caustic)*daylight;
+        let glow=mix(vec3(.015,.095,.13),vec3(.07,.07,.03),fresh)*(.30+.70*caustic)*daylight;
         var underwater=mix(mirrored+glow,looking_out+climate.solar.rgb*glint*.14,transmitted);
         underwater+=sea_plankton(p,sea_stirred+hull.foam,t)*(1.-ice);
         let lit_ice=mix(underwater,vec3(.23,.42,.47)*(.32+.68*daylight),ice);
@@ -324,27 +328,39 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let refracted=refract(-eye,n,1.0/1.333);
     let path=wade/max(0.14,-refracted.y);
     let bed=water_bed(surface.view_position,refracted,path,at,gap);
-    let transmission=exp(-bed.w*vec3(3.48,1.49,1.08));
-    let scatter=mix(vec3(0.021,0.46,0.50),vec3(0.01,0.21,0.36),sea*0.77);
     let lit=mix(.13,.92,daylight)*(1.-.26*climate.air.x);
-    var body=bed.rgb*transmission+scatter*(1.-transmission)*lit;
-    body+=vec3(.021,.065,.078)*smoothstep(.002,.27,bed.w)*daylight;
-    // A soft, spreading silt plume dissipates into the current.
-    let plume=contact.w*(0.5+0.6*sea_noise(p*6.4-t*0.12));
-    body=mix(body,vec3(0.37,0.53,0.34)*lit,.36*(1.-exp(-plume)));
+    let direct=clamp(climate.solar.w,0.,1.);
+    let backdrop=sea_sky(reflected,sun,moon,daylight,climate.moon.w);
     let sun_ray=refract(-sun,n,1./1.333);
     let focus=sea_caustic(p+sun_ray.xz*wade/max(0.22,-sun_ray.y),t)*(.7+.3*sea_noise(p*.8+vec2(t*.08,-t*.06)));
     let jacobian=a.shading.z*b.shading.z*c.shading.z;
-    let concentration=clamp(1.0/max(0.22,jacobian),0.0,3.6);
-    let caustic=(focus*0.44+0.14*(concentration-1.0))*exp(-wade*2.4)*smoothstep(0.,0.023,wade)*detail*liquid;
-    // Tight caustic folds require directional sunlight. The diffuse sky
-    // still lights the submerged bed, but an opaque storm canopy cannot
-    // produce equally bright focused patterns.
-    let direct=clamp(climate.solar.w,0.,1.);
-    body+=climate.solar.rgb*vec3(0.46,0.92,0.67)*max(0.,caustic)*daylight*(.08+.92*direct);
-    let backdrop=sea_sky(reflected,sun,moon,daylight,climate.moon.w);
-    let sky=water_reflection(surface.view_position,reflected,backdrop,detail*liquid);
-    var color=mix(body,sky,.085+.915*f);
+    // A soft, spreading silt plume dissipates into the current.
+    let plume=.36*(1.-exp(-contact.w*(0.5+0.6*sea_noise(p*6.4-t*0.12))));
+    var color=vec3(0.); var sky=backdrop;
+    if fresh<1. {
+        let transmission=exp(-bed.w*vec3(3.48,1.49,1.08));
+        let scatter=mix(vec3(0.021,0.46,0.50),vec3(0.01,0.21,0.36),sea*0.77);
+        var body=bed.rgb*transmission+scatter*(1.-transmission)*lit;
+        body+=vec3(.021,.065,.078)*smoothstep(.002,.27,bed.w)*daylight;
+        body=mix(body,vec3(0.37,0.53,0.34)*lit,plume);
+        let concentration=clamp(1.0/max(0.22,jacobian),0.0,3.6);
+        let caustic=(focus*0.44+0.14*(concentration-1.0))*exp(-wade*2.4)*smoothstep(0.,0.023,wade)*detail*liquid;
+        // Tight caustic folds require directional sunlight. The diffuse sky
+        // still lights the submerged bed, but an opaque storm canopy cannot
+        // produce equally bright focused patterns.
+        body+=climate.solar.rgb*vec3(0.46,0.92,0.67)*max(0.,caustic)*daylight*(.08+.92*direct);
+        sky=water_reflection(surface.view_position,reflected,backdrop,detail*liquid);
+        color=mix(body,sky,.085+.915*f);
+    }
+    if fresh>0. {
+        // The light has come down through the water before the eye looks through it.
+        let through=exp(-PEAT*(bed.w+wade));
+        let glint=1.+.9*direct*(focus-.25)*smoothstep(0.,.06,wade)*detail*(.35+.65*motion);
+        let silt=mix(SILT,vec3(.115,.078,.040),plume)*lit*lit;
+        let body=linear(bed.rgb)*through*glint+silt*(1.-through*(1.-plume));
+        let mirrored=pond_mirror(surface.view_position,reflected,linear(backdrop));
+        color=mix(color,shown(mix(body,mirrored,f)),fresh);
+    }
     // Physically motivated rough specular surface: spectral slopes carry
     // roughness into the far field as unresolved capillary waves fade out.
     let halfvector=normalize(eye+sun);
@@ -353,7 +369,7 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let nh=max(0.,dot(n,halfvector));let a2=rough*rough;
     let lobe=a2/(3.14159*pow(max(0.0001,nh*nh*(a2-1.)+1.),2.));
     let spec=clamp(lobe*f*dot(n,sun),0.,1.1)*(0.55+0.45*detail);
-    color+=climate.solar.rgb*spec*direct*liquid;
+    color+=climate.solar.rgb*spec*direct*liquid*(1.-fresh);
     let moon_half=normalize(eye+moon);
     color+=vec3(0.45,0.59,1.)*pow(max(0.,dot(n,moon_half)),120.)*climate.moon.w*0.32*liquid;
     // A fluctuating trail below each nearby lantern follows the wave
@@ -374,17 +390,17 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     // Aerated wave crests plus the two independent foam stores. Coherent
     // lacelike cells and fine pores preserve actual history rather than
     // drawing a fixed white border along the generated coastline.
-    let spectral_foam=clamp(a.displacement.w+b.displacement.w+c.displacement.w*0.7,0.,1.);
+    let spectral_foam=clamp(a.displacement.w+b.displacement.w+c.displacement.w*0.7,0.,1.)*(1.-fresh);
     let whorl=mix(sea_noise(p*3.2),transport,motion);
     let pore=sea_noise(p*25.6+whorl*4.1);
     let front=wade-0.025+(whorl-0.5)*0.021;
-    let bank=exp(-(front*front)/0.000196)*smoothstep(0.0,0.009,wade);
+    let bank=exp(-(front*front)/0.000196)*smoothstep(0.0,0.009,wade)*(1.-fresh);
     let filament=(wade-0.055+(whorl-0.5)*0.028)/0.011;
     let strand=exp(-filament*filament)*0.25;
     let crest=smoothstep(0.68,0.98,1.0-jacobian)*sea;
     let bow=hull.foam*(.86+.75*pore)*smoothstep(.025,.18,wade);
-    let current_lace=smoothstep(.54,.76,transport)*motion*flow*(1.-.65*sea)*smoothstep(.025,.24,wade);
-    let foam_mass=clamp(spectral_foam*0.58+(history.y*0.65+0.48)*bank+strand*history.y+crest*0.22+abs(contact.x)*2.+bow+current_lace*.66,0.,1.);
+    let current_lace=smoothstep(.54,.76,transport)*motion*flow*(1.-.65*sea)*smoothstep(.025,.24,wade)*mix(1.,smoothstep(.9,1.6,speed),fresh);
+    let foam_mass=clamp(spectral_foam*0.58+(history.y*0.65+0.48)*bank+strand*history.y*(1.-fresh)+crest*0.22+abs(contact.x)*2.+bow+current_lace*.66,0.,1.);
     var foam=0.;
     // The nine-cell search only contributes where foam is present.
     if foam_mass>0. && liquid>0. {
@@ -393,7 +409,7 @@ fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         foam=foam_mass*mix(0.08+0.92*lace,0.63,foam_mass)*(0.7+0.3*pore)*liquid;
         color=mix(color,mix(vec3(0.45,0.58,0.57),vec3(0.90,0.97,0.94),pore)*mix(0.33,1.,daylight),foam);
     }
-    color+=vec3(.076,.139,.15)*ripples.z*lit;
+    color+=vec3(.076,.139,.15)*ripples.z*lit*(1.-.8*fresh);
     // Wakes and footfalls, the lace of a breaking edge and tumbling crests.
     let stir=sea_stirred+hull.foam*1.3+foam*.85+.55*crest+.35*spectral_foam;
     color+=sea_plankton(p,stir*smoothstep(0.,.05,wade),t)*liquid;

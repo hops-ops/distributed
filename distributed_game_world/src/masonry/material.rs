@@ -33,6 +33,16 @@ pub enum Material {
     /// Asphalt on a roof.
     Shingle,
     Iron,
+    /// Fired and glazed: cups, plates and jars. Most of it is hollow.
+    Ceramic,
+    /// Sheets of metal, drawn into pots, tins and bins.
+    Tin,
+    /// Books, newspapers, cartons and bags.
+    Paper,
+    /// Fruit and bread.
+    Food,
+    /// What grows in a pot.
+    Leaf,
 }
 
 /// How something comes apart.
@@ -72,11 +82,20 @@ pub struct Traits {
 pub const LIT: u8 = 1;
 /// The paint of plasterboard that is old plaster on laths.
 pub const LATHED: u8 = 3;
-/// The paint of a round piece of clay that is hollow and open at its top, like a cup.
-pub const POTTERY: u8 = 1;
+/// Added to the paint of something round that is hollow and open at its top, like
+/// a cup.
+pub const VESSEL: u8 = 128;
+/// Of iron and of tin: brushed steel, chrome, brass, copper, and the dial of a
+/// clock. From the last one on they are lacquered, with a label.
+pub const STEEL: u8 = 3;
+pub const CHROME: u8 = 4;
+pub const BRASS: u8 = 5;
+pub const COPPER: u8 = 6;
+pub const DIAL: u8 = 7;
+pub const LACQUER: u8 = 8;
 
 impl Material {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 22] = [
         Self::Sandstone,
         Self::Granite,
         Self::Oak,
@@ -94,6 +113,11 @@ impl Material {
         Self::Tile,
         Self::Shingle,
         Self::Iron,
+        Self::Ceramic,
+        Self::Tin,
+        Self::Paper,
+        Self::Food,
+        Self::Leaf,
     ];
 
     pub const fn traits(self) -> &'static Traits {
@@ -128,6 +152,11 @@ impl Material {
             Self::Tile => row!(2000., 60., 1., 9e6, Chunks, [55, 55]),
             Self::Shingle => row!(1100., 260., 1., 5e6, Tears, [90, 90]),
             Self::Iron => row!(7800., 1e6, 1., 250e6, Tears, [40, 40]),
+            Self::Ceramic => row!(1100., 12., 1., 20e6, Shatters, [22, 22]),
+            Self::Tin => row!(600., 4e4, 1., 100e6, Tears, [25, 25]),
+            Self::Paper => row!(650., 6e3, 1., 5e6, Tears, [30, 30]),
+            Self::Food => row!(700., 60., 1., 1e6, Crumbles, [20, 20]),
+            Self::Leaf => row!(300., 300., 1., 10e6, Tears, [40, 40]),
         }
     }
 
@@ -184,6 +213,10 @@ pub static MORTAR: Bond = bond(22e3, 32e3, 0.6, 1.4e6, 26.);
 pub static CEMENT: Bond = bond(60e3, 90e3, 0.7, 6e6, 34.);
 /// Drums set on each other without mortar. Their weight holds them.
 pub static DRY: Bond = bond(3e3, 6e3, 0.65, 12e6, 10.);
+/// What somebody put down. It lies there as long as something is under it, and any
+/// blow takes it away. It is so light that the search for the balance ends before
+/// it knows what weighs on it, so that is never too much.
+pub static LAID: Bond = bond(1e6, 1e6, 0.5, 12e6, 4.);
 /// Blocks set dry on each other, with iron dowels between them. Those keep them
 /// from sliding: nothing but its weight keeps a block from being lifted, and a
 /// beam does not hang from what lies on it.
@@ -192,7 +225,8 @@ pub static DOWELS: Bond = bond(12e3, 120e3, 0.7, 12e6, 60.);
 pub static CRAMPS: Bond = bond(45e3, 120e3, 0.7, 12e6, 60.);
 /// The big stones of a castle, with cramps set in lead and thin joints.
 pub static LEAD: Bond = bond(100e3, 200e3, 0.7, 12e6, 60.);
-/// Oak pegs through two timbers. They hold alike in every direction.
+/// Oak pegs through two timbers, and what stands deep in a pot. They hold alike in
+/// every direction.
 pub static PEGS: Bond = bond(420e3, 420e3, 0.3, 6e6, 900.);
 /// Nails through a board or a stud. They slide out more easily than they shear.
 pub static NAILS: Bond = bond(60e3, 110e3, 0.3, 6e6, 260.);
@@ -224,7 +258,7 @@ impl Bond {
     /// Whether one piece could hang from the other by it. A dry stone only bears
     /// what lies on it.
     pub fn lifts(&self) -> bool {
-        *self != DRY && *self != DOWELS
+        ![&DRY, &DOWELS, &LAID].contains(&self)
     }
 
     /// Between two pieces that touch: one lies on the other, or not. Nothing
@@ -239,10 +273,28 @@ impl Bond {
         let any = |m: Material| a.material == m || b.material == m;
         let both = |is: fn(Material) -> bool| is(a.material) && is(b.material);
         let roofing = |m: Material| matches!(m, Slate | Tile | Shingle);
-        Some(if [a, b].iter().any(|s| s.breaks() == Breaks::Flakes) {
-            &KEYS
+        // A spoon or an apple in its pot or bowl.
+        let within = |a: &Seat, b: &Seat| a.paint & VESSEL != 0 && b.form.is_round();
+        let ware = both(|m| m == Ceramic) || both(|m| m == Tin);
+        Some(if both(|m| m == Leaf) {
+            return None;
+        } else if any(Leaf) {
+            &PEGS
         } else if any(Glasswool) {
             &WEDGED
+        } else if ware && !on_top {
+            // A handle or a spout is one with what it is on.
+            &BOLTS
+        } else if (a.is_loose() || b.is_loose()) && on_top {
+            if within(a, b) || within(b, a) {
+                &PEGS
+            } else {
+                &LAID
+            }
+        } else if a.is_loose() || b.is_loose() {
+            return None;
+        } else if [a, b].iter().any(|s| s.breaks() == Breaks::Flakes) {
+            &KEYS
         } else if any(Glass) || any(Worktop) {
             &PUTTY
         } else if any(Iron) {

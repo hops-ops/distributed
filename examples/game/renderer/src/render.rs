@@ -74,6 +74,7 @@ mod rain;
 mod reef;
 mod ruin;
 mod seabed;
+mod shade;
 mod star;
 mod surf;
 mod temple;
@@ -1335,12 +1336,13 @@ impl Vegetation {
             )
             .map_err(|err| err.to_string())?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("render/climate.wgsl"),
             water::SHORE_SHADER.replace("@binding(1)", "@binding(2)"),
             include_str!("render/stone.wgsl"),
             include_str!("render/leaf.wgsl"),
             include_str!("render/sunlight.wgsl"),
+            include_str!("render/leaflight.wgsl"),
             include_str!("cover.wgsl")
         );
         let program = ShaderProgram::with_surface_texture_types(
@@ -1594,13 +1596,17 @@ impl RoomChunk {
         let plan = self.settlement.as_ref().expect("surveyed settlement");
         let (hearths, mut masonry, tree_cover) = env.room(gpu, group, self, plan)?;
         if let Some(old) = self.structure.take() {
-            // Only city blocks take this path. They have no separate
-            // tree canopy or hearth draw. Street trees are in the batch.
+            // Only city blocks take this path. They have no hearth draw.
             debug_assert!(!self.layout.city.is_empty());
-            debug_assert!(self.tree_cover.is_none() && self.hearths.flames.is_none());
+            debug_assert!(self.hearths.flames.is_none());
+            if let Some(trees) = self.tree_cover.take() {
+                gpu.dispose(trees.surface.node).map_err(|e| e.to_string())?;
+            }
             // Loose soil is separate from the block and its detail level.
             masonry.fragments = old.fragments;
-            gpu.dispose(old.surface.node).map_err(|e| e.to_string())?;
+            for node in old.nodes() {
+                gpu.dispose(node).map_err(|e| e.to_string())?;
+            }
         }
         self.structure = Some(masonry);
         self.tree_cover = tree_cover;
@@ -2541,12 +2547,7 @@ impl Inner {
         env: &environment::Environment,
         rooms: &HashMap<(i32, i32), RoomChunk>,
     ) -> Result<(), String> {
-        fn walk(
-            gpu: &mut GpuApp,
-            node: Object3D,
-            ground: &Arc<Material>,
-            stones: &Arc<Material>,
-        ) -> Result<(), String> {
+        fn walk(gpu: &mut GpuApp, node: Object3D, ground: &Arc<Material>) -> Result<(), String> {
             let children = gpu
                 .scene()
                 .get(node)
@@ -2559,19 +2560,15 @@ impl Inner {
                     if let NodeKind::Mesh(mesh) = &mut item.kind {
                         mesh.materials[0] = Arc::clone(ground);
                     }
-                } else if item.name == "Stones" {
-                    if let NodeKind::Mesh(mesh) = &mut item.kind {
-                        mesh.materials[0] = Arc::clone(stones);
-                    }
                 }
             }
             for child in children {
-                walk(gpu, child, ground, stones)?;
+                walk(gpu, child, ground)?;
             }
             Ok(())
         }
         for room in rooms.values() {
-            walk(gpu, room.root, &env.ground, &env.stones[0])?;
+            walk(gpu, room.root, &env.ground)?;
         }
         Ok(())
     }
@@ -4304,7 +4301,7 @@ impl Inner {
             for surface in room
                 .static_surfaces
                 .iter()
-                .chain(room.structure.iter().map(|m| &m.surface))
+                .chain(room.structure.iter().flat_map(|m| m.surfaces()))
                 .chain(room.tree_cover.iter().map(|trees| &trees.surface))
                 .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
             {
@@ -4556,6 +4553,7 @@ impl Inner {
             if env.below {
                 temple::Temple::light(&mut self.gpu)?;
             }
+            env.shade.follow(&mut self.gpu, &camera)?;
             // Use this frame's final light direction, including the temple
             // and the night key. Leave moving debris to three-rs.
             let sun = camera.sun(&self.gpu)?;
@@ -4573,7 +4571,7 @@ impl Inner {
                 for surface in room
                     .structure
                     .iter()
-                    .map(|m| &m.surface)
+                    .flat_map(|m| m.surfaces())
                     .chain(room.tree_cover.iter().map(|trees| &trees.surface))
                     .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
                 {

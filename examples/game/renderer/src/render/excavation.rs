@@ -102,8 +102,21 @@ impl PitRenderer {
 
 pub(super) struct Masonry {
     pub surface: clip::Surface,
+    /// What is built of pieces, and its panes, which cast no shadow.
+    pub works: Option<clip::Surface>,
+    pub panes: Option<Object3D>,
     pub footings: crate::architecture::Footings,
     pub fragments: Option<Object3D>,
+}
+
+impl Masonry {
+    pub fn surfaces(&self) -> impl Iterator<Item = &clip::Surface> {
+        std::iter::once(&self.surface).chain(&self.works)
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = Object3D> + '_ {
+        self.surfaces().map(|s| s.node).chain(self.panes)
+    }
 }
 
 impl RoomChunk {

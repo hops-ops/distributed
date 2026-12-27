@@ -11,6 +11,9 @@ const SLICES: usize = 12;
 const LAMPS: usize = 4;
 const SEED: u32 = 40913;
 const RADIUS: f64 = 11.;
+/// The same for a fire in a bowl, whose rim keeps its light off what is below
+/// (`over_rim` in sunlight.wgsl, which knows it by this).
+const REACH: f64 = 14.;
 const UPDATE: f64 = 1. / 30.;
 
 #[derive(Clone, Copy)]
@@ -150,16 +153,23 @@ impl Flames {
             BufferAccess::Read,
         )
         .map_err(|e| e.to_string())?;
-        let program =
-            ShaderProgram::new(gpu.renderer(), &shader, &[climate, &params, &field, &flow])
-                .await
-                .map_err(|e| e.to_string())?;
+        let program = ShaderProgram::with_surface(
+            gpu.renderer(),
+            &shader,
+            "fn transform_surface(s:VertexOut,l:LitSurface)->LitSurface{return l;}",
+            super::ruin::CLEARED,
+            &[climate, &params, &field, &flow],
+            &[],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         let mut mat = MeshBasicMaterial::default();
         let p = &mut mat.properties;
         p.transparent = true;
         p.depth_write = false;
         p.vertex_colors = true;
         p.force_single_pass = true;
+        p.blending = Some(super::ruin::over());
         p.side = Side::Double;
         p.vertex_program = Some(Arc::new(program));
         Ok(Box::new(move |gpu| {
@@ -269,7 +279,9 @@ impl Flames {
         self.light_sources.extend_from_slice(&wildfire.lights);
         let power = (state.light * 0.75 + state.power * 0.7) * self.fuel.radiance;
         for room in rooms.values() {
-            if room.beacons.is_empty() && room.hearths.flames.is_none() {
+            let forge = room.foundry.as_ref().map(|foundry| &foundry.lamp);
+            let forge = forge.filter(|lamp| lamp.power > 0.);
+            if room.beacons.is_empty() && room.hearths.flames.is_none() && forge.is_none() {
                 continue;
             }
             let root = gpu
@@ -277,7 +289,8 @@ impl Flames {
                 .get(room.root)
                 .map_err(|e| e.to_string())?
                 .position;
-            for (i, beacon) in room.beacons.iter().chain(&room.city_lights).enumerate() {
+            let steady = room.beacons.iter().chain(&room.city_lights).chain(forge);
+            for (i, beacon) in steady.enumerate() {
                 let [x, up, z] = beacon.at.map(f64::from);
                 let at = root + Vector3::new(x, up, -z);
                 self.light_sources.push(Emitter {
@@ -347,7 +360,7 @@ impl Flames {
             .sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance).then(a.id.cmp(&b.id)));
         let last = self.light_sources.get(LAMPS).map_or(20., |s| s.distance);
         let tint = palette(lut.light).0;
-        let warm = Color(tint * tint);
+        let warm = Color(tint);
         for (slot, handle) in self.lamps.iter().enumerate() {
             let n = gpu
                 .scene_mut()
@@ -355,18 +368,29 @@ impl Flames {
                 .map_err(|e| e.to_string())?;
             let mut glow = 0.;
             let mut tint = warm;
+            let mut reach = RADIUS;
             if let Some(lamp) = self.light_sources.get(slot) {
                 let fade = ((last.min(20.) - lamp.distance) * 0.42).clamp(0., 1.);
-                glow = lamp.intensity * fade * (9.7 + 3. * sky.sun.night);
+                let night = sky.sun.night;
+                let bowl = lamp.tint.is_none() && lamp.drive.is_none();
+                (glow, reach) = if bowl {
+                    (lamp.intensity * fade * (9. + 30. * night), REACH)
+                } else {
+                    (lamp.intensity * fade * (9.7 + 3. * night), RADIUS)
+                };
                 n.position = lamp.at;
                 tint = lamp.tint.unwrap_or(warm);
             }
             if let NodeKind::Light(Light::Point {
-                color, intensity, ..
+                color,
+                intensity,
+                distance,
+                ..
             }) = &mut n.kind
             {
                 *intensity = glow;
                 *color = tint;
+                *distance = reach;
             }
         }
         Ok(())

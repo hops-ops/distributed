@@ -460,7 +460,7 @@ mod tests {
         for (uv, &map) in mesh.texcoords.as_chunks::<2>().0.iter().zip(&mesh.maps) {
             // A strip is moved by twice the number and the shape of its leaf.
             let [number, shape] = uv.map(|v| (v / 2. + 0.25).floor());
-            assert!(number < 32. && shape <= LeafShape::Round as u8 as f32);
+            assert!(number < 32. && shape <= LeafShape::Body as u8 as f32);
             assert!(number == 0. || shape > 0.);
             assert!(shape == 0. || map == PlantTexture::Leaf);
             assert!([uv[0] - 2. * number, uv[1] - 2. * shape]
@@ -826,6 +826,12 @@ mod tests {
         let mut spring = Root::new(Species::GrapeHyacinth, [0.; 3], 713);
         spring.state.season = Season::Summer;
         assert_eq!(get_plant_data(&spring, Detail::Mid).triangle_count(), 0);
+        for (species, stays) in [(Species::Nettle, false), (Species::HartsTongue, true)] {
+            let mut herb = Root::new(species, [0.; 3], 713);
+            herb.state.season = Season::Winter;
+            let leaves = get_plant_data(&herb, Detail::Mid).triangle_count();
+            assert_eq!(leaves > 0, stays);
+        }
     }
     #[test]
     fn mature_fig_holds_real_produce_and_cold_water_kelp_stays_submerged() {

@@ -465,10 +465,10 @@ pub struct Palette {
 }
 pub const PALETTES: [Palette; 14] = [
     Palette {
-        edge: [1.86, 0.043, 0.001],
-        body: [5.2, 0.887, 0.031],
-        core: [9.5, 4.8, 1.06],
-        light: 0xff8935,
+        edge: [1.35, 0.26, 0.012],
+        body: [3.9, 1.15, 0.075],
+        core: [9.5, 5.2, 1.45],
+        light: 0xffa95c,
     },
     Palette {
         edge: [0.014, 0.055, 1.3],

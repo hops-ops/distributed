@@ -70,6 +70,8 @@ pub(crate) fn trodden(ctx: &PitRoomContext) -> impl Fn([f32; 2]) -> bool + '_ {
 
 /// Dry linear pigment of dune sand.
 const DUNE: [f32; 3] = [0.80, 0.55, 0.31];
+/// And that of a lawn, which hides the soil.
+const LAWN: [f32; 3] = [0.21, 0.32, 0.085];
 
 /// The terrain outlives the nearby blade pages. Bake the same straw and
 /// shade traits while the coastal survey already has the site's climate,
@@ -80,6 +82,8 @@ pub(crate) fn coastal_samples<'a>(
     positions: &'a [f32],
     coast: &'a distributed_game_world::water::coast::Coast,
 ) -> impl Iterator<Item = ([f32; 3], [f32; 2], f32)> + 'a {
+    let lawn = game_sim::mobpit::ruin::building(ctx.seed, (ctx.x, ctx.y))
+        .and_then(game_sim::mobpit::meadow::lawn);
     let footings: Vec<_> = layout
         .obstacles
         .iter()
@@ -150,6 +154,10 @@ pub(crate) fn coastal_samples<'a>(
             let color: [f32; 3] = std::array::from_fn(|i| color[i] + (DUNE[i] - color[i]) * dune);
             // Clearance, salt and grade only affect blade count and length.
             let stand = distributed_game_world::grass::Stand::survey(environment, [0.; 2], 1., 0.);
+            let p = [x, y];
+            if lawn.is_some_and(|[min, max]| (0..2).all(|k| min[k] < p[k] && p[k] < max[k])) {
+                return (LAWN, [0.4 * stand.straw, stand.shade], 0.);
+            }
             (color, [stand.straw, stand.shade], dune)
         })
 }
