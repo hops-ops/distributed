@@ -28,7 +28,7 @@ fn pond_slope(p:vec2<f32>,short:vec2<f32>,shortest:vec2<f32>,current:vec2<f32>,w
     if runs<=0. {return ruffled;}
     let shallow=1.-smoothstep(.12,.60,wade);
     let sway=.05*vec2(sin(t*2.3+p.x*3.),cos(t*1.9+p.y*3.));
-    let wide=pond_noise(p+sway-current*t*.04,2560).yz*(1.-smoothstep(.15,.5,pixel));
+    let wide=pond_noise(p+sway,2560).yz*(1.-smoothstep(.15,.5,pixel));
     let close=pond_noise(p-sway,7936).yz*(1.-smoothstep(.05,.16,pixel));
     return ruffled+runs*(.045*wide+(.03+.09*shallow)*close);
 }
@@ -50,7 +50,7 @@ fn pond_mirror(v:vec3<f32>,ray:vec3<f32>,sky:vec3<f32>)->vec3<f32> {
         let now=last*f32(i)/22.;
         let deep=1./mix(near,far,now);
         let behind=deep-viewport_read_depth(foot+way*now);
-        if behind>0. && behind<.35+.6*(deep-1./mix(near,far,before)) {
+        if behind>0. && behind<.25+1.05*(deep-1./mix(near,far,before)) {
             var a=before; var b=now;
             for(var j=0;j<4;j++) {
                 let m=.5*(a+b);
