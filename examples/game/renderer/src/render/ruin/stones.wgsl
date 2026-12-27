@@ -291,15 +291,16 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     // Less of it gets into a joint that is deep for its width.
     let pit=ditch.fill*ditch.deep/max(ditch.deep+4.*ditch.wide,1.e-5);
     result.emissive-=.85*max(hollow,pit)*(sky+result.emissive-input.emissive);
-    if metal>.9 {
+    if metal>.4 {
         // The rougher it is, the more a brush draws out what it mirrors.
         let smear=1.1*rough*rough*(u.view*vec4(0.,1.,0.,0.)).xyz;
         // And the more of it is only the light that comes from everywhere.
         let blurred=.6*smoothstep(.10,.32,rough);
         let n=(vec4(result.normal,0.)*u.view).xyz;
         let about=mix(outdoors(up),room_light(s.position,n,outdoors(.6)),indoors(s.position));
-        for(var k=-3;k<4;k++) {result.emissive+=.143*(1.-blurred)*mirrored(s,normalize(result.normal+(f32(k)+brush)*smear));}
-        result.emissive+=blurred*tint*.31830989*about;
+        for(var k=-3;k<4;k++) {result.emissive+=.143*metal*(1.-blurred)*mirrored(s,normalize(result.normal+(f32(k)+brush)*smear));}
+        // Where dust lies on it that much less of it is metal.
+        result.emissive+=metal*blurred*tint*.31830989*about;
         return result;
     }
     let gloss=1.-smoothstep(.30,.55,rough);
@@ -312,9 +313,9 @@ fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
     let eye=normalize((vec4(s.view_position,0.)*u.view).xyz);
     let n=normalize((vec4(normal,0.)*u.view).xyz);
     let ray=reflect(eye,n);
-    let least=mix(vec3(.04),tint,step(.9,metal));
+    let least=mix(vec3(.04),tint,step(.4,metal));
     // What is not polished never becomes a mirror, however flat one looks at it.
-    let dull=rough*step(metal,.9);
+    let dull=rough*step(metal,.4);
     let much=least+(1.-least)*(1.-dull)*(1.-dull)*pow(1.-clamp(-dot(eye,n),0.,1.),5.);
     var around=overhead(ray);
     if town>0. {around=across(ray);}
