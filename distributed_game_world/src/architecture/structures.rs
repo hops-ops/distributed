@@ -245,7 +245,7 @@ fn podium(mesh: &mut Mesh, origin: Point, radius: f32, stone: Color) {
             (0.14, radius * 0.98, tint(stone, 0.64), Surface::Masonry),
             (0.20, radius * 0.92, stone, Surface::Masonry),
             (0.36, radius * 0.92, stone, Surface::Masonry),
-            (0.40, radius * 0.88, GOLD, Surface::Metal),
+            (0.40, radius * 0.88, stone, Surface::Masonry),
             (0.47, radius * 0.84, tint(stone, 1.08), Surface::Masonry),
         ],
         16,
@@ -769,25 +769,6 @@ fn arch(
                 tint(color, if k == 1 { 1.1 } else { 0.76 }),
             );
         }
-        // A narrow inset strip follows the inner lip of each carved block.
-        for side in [-1., 1.] {
-            let z = side * (depth * 0.5 + 0.002);
-            let middle = inner + (outer - inner) * 0.16;
-            mesh.face_as(
-                &[
-                    at(inner, a, z),
-                    at(middle, a, z),
-                    at(middle, b, z),
-                    at(inner, b, z),
-                ],
-                if i % 3 == 1 { TEAL } else { GOLD },
-                if i % 3 == 1 {
-                    Surface::Roof
-                } else {
-                    Surface::Metal
-                },
-            );
-        }
     }
 }
 
@@ -827,12 +808,11 @@ pub(super) fn ruin(
                 tint(stone, rng.range(0.78, 1.08)),
             );
         }
-        frame.block_as(
+        frame.block(
             mesh,
             [x, spring - 0.13, 0.],
-            [width * 1.10, 0.07, depth * 1.06],
-            GOLD,
-            Surface::Metal,
+            [width * 1.10, 0.11, depth * 1.06],
+            stone,
         );
     }
     arch(mesh, frame, spring, [inner, outer], depth, stone, true);
@@ -880,13 +860,7 @@ pub fn gateway(
     for side in [-1., 1.] {
         let x = side * (inner + outer) / 2.;
         let width = outer - inner;
-        frame.block_as(
-            mesh,
-            [x, 1.49, 0.],
-            [width, 0.17, depth],
-            GOLD,
-            Surface::Metal,
-        );
+        frame.block(mesh, [x, 1.49, 0.], [width, 0.165, depth], stone);
         for i in 0..7 {
             frame.block(
                 mesh,
@@ -895,30 +869,9 @@ pub fn gateway(
                 tint(stone, 0.87 + (i % 3) as f32 * 0.075),
             );
         }
-        frame.block_as(
-            mesh,
-            [x, 3.83, 0.],
-            [width, 0.07, depth],
-            TEAL,
-            Surface::Roof,
-        );
+        frame.block(mesh, [x, 3.83, 0.], [width, 0.066, depth], stone);
     }
     arch(mesh, frame, spring, [inner, outer], depth, stone, false);
-    // A tiny gilt crown marks the peak without further widening the gate.
-    let y = spring + outer;
-    for sign in [-1., 1.] {
-        let z = sign * (depth * 0.5 - 0.001);
-        mesh.face_as(
-            &[
-                frame.point([-0.17, y - 0.16, z]),
-                frame.point([0., y + 0.20, z]),
-                frame.point([0.17, y - 0.16, z]),
-                frame.point([0., y - 0.34, z]),
-            ],
-            GOLD,
-            Surface::Metal,
-        );
-    }
 }
 
 /// The ring of a portal: two stacks of heavy blocks and a round top, clear

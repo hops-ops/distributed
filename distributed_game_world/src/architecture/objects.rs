@@ -69,16 +69,28 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
         }
         return;
     }
-    let pedestal = [
-        (-0.04, r * 0.98, stone, Surface::Masonry),
-        (0.14, r * 0.98, stone, Surface::Masonry),
-        (0.21, r * 0.88, tint(stone, 1.15), Surface::Masonry),
-        (0.39, r * 0.88, stone, Surface::Masonry),
-        (0.44, r * 0.91, shadow, Surface::Masonry),
-        (0.50, r * 0.91, GOLD, Surface::Metal),
-        (0.57, r * 0.67, stone, Surface::Masonry),
-    ];
-    mesh.lathe_tagged(origin, &pedestal, 12, angle, 0.);
+    let mut lay = |side: &[(f32, f32)], stones| {
+        let side: Vec<_> = side.iter().map(|&(y, part)| (y, r * part)).collect();
+        course(mesh, origin, &side, stones, stone);
+    };
+    lay(
+        &[(-0.04, 0.98), (0.17, 0.98), (0.19, 0.965), (0.19, 0.78)],
+        8,
+    );
+    lay(
+        &[(0.19, 0.86), (0.37, 0.86), (0.39, 0.845), (0.39, 0.60)],
+        7,
+    );
+    lay(
+        &[
+            (0.39, 0.70),
+            (0.43, 0.745),
+            (0.50, 0.745),
+            (0.55, 0.70),
+            (0.57, 0.63),
+        ],
+        4,
+    );
     mesh.lathe(
         origin,
         &[
@@ -91,38 +103,24 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
         angle,
         0.15,
     );
-    mesh.lathe_tagged(
+    mesh.lathe(
         origin,
         &[
-            (1.93, r * 0.60, stone, Surface::Masonry),
-            (1.99, r * 0.69, stone, Surface::Masonry),
-            (2.04, r * 0.69, BRONZE, Surface::Metal),
-            (2.15, r * 0.73, TEAL, Surface::Roof),
-            (2.19, r * 0.75, GOLD, Surface::Metal),
-            (2.30, r * 0.96, stone, Surface::Masonry),
-            (2.36, r * 0.96, stone, Surface::Masonry),
-            (2.4, r * 0.86, tint(stone, 1.07), Surface::Masonry),
+            (1.93, r * 0.58, stone),
+            (1.97, r * 0.64, stone),
+            (2.02, r * 0.64, stone),
+            (2.05, r * 0.60, stone),
+            (2.10, r * 0.61, stone),
+            (2.17, r * 0.68, stone),
+            (2.25, r * 0.83, stone),
+            (2.28, r * 0.95, stone),
+            (2.38, r * 0.95, stone),
+            (2.4, r * 0.93, stone),
         ],
-        12,
+        36,
         angle,
         0.,
     );
-    // Bright inset cartouches on the lower pedestal, and small creeping vines.
-    for k in 0..6 {
-        let a = angle + TAU / 24. + k as f32 * TAU / 6.;
-        let (s, c) = a.sin_cos();
-        let at = |u: f32, y: f32| add(origin, [r * 0.86 * c - u * s, y, r * 0.86 * s + u * c]);
-        mesh.face_as(
-            &[
-                at(-r * 0.10, 0.30),
-                at(0., 0.23),
-                at(r * 0.10, 0.30),
-                at(0., 0.39),
-            ],
-            TEAL,
-            Surface::Roof,
-        );
-    }
     for _ in 0..2 {
         let a = rng.range(0., TAU);
         for j in 0..8 {
@@ -146,46 +144,121 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
     }
 }
 
+/// Blocks laid in a ring with open joints. `side` climbs the outside and may
+/// turn in over the top, as (height, radius).
+fn course(mesh: &mut Mesh, origin: Point, side: &[(f32, f32)], stones: usize, stone: Color) {
+    const JOINT: f32 = 0.004;
+    const WORN: f32 = 0.013;
+    let reach = side.iter().fold(0_f32, |far, (_, r)| far.max(*r));
+    let arc = TAU / stones as f32;
+    let steps = (48 / stones).max(2);
+    // Each block falls back toward the joints at its ends.
+    let mut across = vec![(JOINT / reach, WORN)];
+    let first = (JOINT + WORN) / reach;
+    across.extend((0..=steps).map(|k| (first + (arc - 2. * first) * k as f32 / steps as f32, 0.)));
+    across.push((arc - JOINT / reach, WORN));
+    let bed: Vec<_> = side
+        .iter()
+        .map(|&(y, r)| (y, r - 0.02, tint(stone, 0.35)))
+        .collect();
+    mesh.lathe(origin, &bed, 36, 0., 0.);
+    for i in 0..stones {
+        let turn = arc * (i as f32 + 0.5 * (stones % 2) as f32);
+        let paint = tint(stone, 0.84 + 0.07 * ((i * 7 + stones) % 5) as f32);
+        let at = |(y, r): (f32, f32), (a, back): (f32, f32)| {
+            let (s, c) = (turn + a).sin_cos();
+            add(origin, [(r - back) * c, y, (r - back) * s])
+        };
+        for rise in side.windows(2) {
+            for along in across.windows(2) {
+                mesh.face(
+                    &[
+                        at(rise[0], along[0]),
+                        at(rise[1], along[0]),
+                        at(rise[1], along[1]),
+                        at(rise[0], along[1]),
+                    ],
+                    paint,
+                );
+            }
+        }
+    }
+}
+
 pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
-    let stone = palette.stone;
-    mesh.lathe_tagged(
-        origin,
-        &[
-            (-0.04, r * 0.99, stone, Surface::Masonry),
-            (0.16, r * 0.99, stone, Surface::Masonry),
-            (0.25, r * 0.85, stone, Surface::Masonry),
-            (0.40, r * 0.85, tint(stone, 0.83), Surface::Masonry),
-            (0.46, r * 0.82, GOLD, Surface::Metal),
-            (0.57, r * 0.68, stone, Surface::Masonry),
-            (1.58, r * 0.53, stone, Surface::Masonry),
-            (1.65, r * 0.59, stone, Surface::Masonry),
-            (1.72, r * 0.63, DEEP_TEAL, Surface::Roof),
-            (1.81, r * 0.64, TEAL, Surface::Roof),
-            (1.86, r * 0.68, GOLD, Surface::Metal),
-            (1.91, r * 0.55, BRONZE, Surface::Metal),
-        ],
-        12,
-        TAU / 24.,
-        0.,
+    const IRON: Color = [0.25, 0.21, 0.18];
+    let mut lay = |side: &[(f32, f32)], stones| {
+        let side: Vec<_> = side.iter().map(|&(y, part)| (y, r * part)).collect();
+        course(mesh, origin, &side, stones, palette.stone);
+    };
+    lay(
+        &[(-0.04, 0.99), (0.15, 0.99), (0.17, 0.975), (0.17, 0.78)],
+        10,
     );
-    // A hollow hammered bowl. The reversed inward slope leads to a dark bed
-    // of coals, where the renderer places the animated flames.
-    mesh.lathe_tagged(
-        origin,
-        &[
-            (1.88, r * 0.46, BRONZE, Surface::Metal),
-            (2.03, r * 0.53, BRONZE, Surface::Metal),
-            (2.22, r * 0.76, tint(GOLD, 0.78), Surface::Metal),
-            (2.28, r * 0.83, GOLD, Surface::Metal),
-            (2.36, r * 0.83, GOLD, Surface::Metal),
-            (2.36, r * 0.70, tint(GOLD, 1.12), Surface::Metal),
-            (2.18, r * 0.49, BRONZE, Surface::Metal),
-            (2.09, r * 0.29, [0.19, 0.09, 0.035], Surface::Rock),
-        ],
-        12,
-        0.,
-        0.,
+    lay(
+        &[(0.17, 0.86), (0.33, 0.86), (0.35, 0.845), (0.35, 0.60)],
+        9,
     );
+    lay(
+        &[
+            (0.35, 0.70),
+            (0.39, 0.735),
+            (0.45, 0.735),
+            (0.49, 0.70),
+            (0.51, 0.655),
+        ],
+        6,
+    );
+    for (k, stones) in [7, 6, 7].into_iter().enumerate() {
+        let foot = 0.51 + 0.33 * k as f32;
+        let wide = 0.64 - 0.022 * k as f32;
+        lay(
+            &[
+                (foot, wide - 0.010),
+                (foot + 0.012, wide),
+                (foot + 0.318, wide - 0.022),
+                (foot + 0.33, wide - 0.032),
+            ],
+            stones,
+        );
+    }
+    lay(
+        &[
+            (1.50, 0.565),
+            (1.54, 0.60),
+            (1.60, 0.665),
+            (1.63, 0.70),
+            (1.78, 0.70),
+            (1.80, 0.685),
+            (1.80, 0.28),
+        ],
+        5,
+    );
+    // An iron bowl on a foot, its rim rolled over. The reversed inward slope
+    // leads to the bed of coals, where the renderer places the flames.
+    let bowl = [
+        (1.79, 0.34),
+        (1.83, 0.34),
+        (1.86, 0.23),
+        (1.93, 0.21),
+        (1.98, 0.30),
+        (2.05, 0.47),
+        (2.13, 0.62),
+        (2.22, 0.74),
+        (2.30, 0.815),
+        (2.335, 0.845),
+        (2.36, 0.84),
+        (2.368, 0.81),
+        (2.35, 0.775),
+        (2.24, 0.66),
+        (2.14, 0.49),
+    ];
+    let mut bowl: Vec<_> = bowl
+        .into_iter()
+        .map(|(y, part)| (y, r * part, IRON, Surface::Metal))
+        .collect();
+    bowl.push((2.09, r * 0.29, [0.19, 0.09, 0.035], Surface::Rock));
+    mesh.lathe_tagged(origin, &bowl, 48, 0., 0.);
     // Three charred billets nest above the coals just below the rim.
     for j in 0..3 {
         let (s, c) = (TAU * j as f32 / 3. + 0.43).sin_cos();
@@ -211,33 +284,6 @@ pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
         origin: add(origin, [0., 2.256, 0.]),
         radius: r * 0.68,
     });
-    for j in 0..8 {
-        let (s, c) = (TAU * j as f32 / 8.).sin_cos();
-        let at = |u: f32, y: f32, relief: f32| {
-            let radius = r * (0.68 - (y - 0.57) * 0.15 / 1.01 + relief);
-            add(origin, [radius * c - u * s, y, radius * s + u * c])
-        };
-        mesh.face_as(
-            &[
-                at(0., 0.79, 0.002),
-                at(r * 0.10, 1.06, 0.002),
-                at(0., 1.35, 0.002),
-                at(-r * 0.10, 1.06, 0.002),
-            ],
-            DEEP_TEAL,
-            Surface::Roof,
-        );
-        mesh.face_as(
-            &[
-                at(0., 0.94, 0.011),
-                at(r * 0.054, 1.06, 0.011),
-                at(0., 1.20, 0.011),
-                at(-r * 0.054, 1.06, 0.011),
-            ],
-            GOLD,
-            Surface::Metal,
-        );
-    }
 }
 
 fn roots(mesh: &mut Mesh, origin: Point, r: f32, trunk: Color, angle: f32, rng: &mut Random) {

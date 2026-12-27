@@ -7,7 +7,7 @@ use distributed_game_world::architecture::{
     add, blend, gateway, portal_ring, rock_cut, tint,
     trees::{self, Plant},
     BuildingStyle, Color, FireBowl, Mesh as Architecture, Palette, PavedDeck, Point, Random,
-    Recipe, Surface, BRONZE, DEEP_TEAL, GOLD, TEAL,
+    Recipe, Surface, BRONZE, DEEP_TEAL, GOLD,
 };
 #[cfg(any(test, target_arch = "wasm32"))]
 use game_sim::mobpit::DWELLING_FOUNDATION_LOOK;
@@ -30,6 +30,7 @@ mod boundary;
 pub(crate) mod cavity;
 pub(crate) mod city;
 mod coastal;
+mod drystone;
 mod grotto;
 pub(crate) mod halls;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -153,21 +154,18 @@ impl WallFrame {
                 left = right;
             }
         }
-        mesh.with_surface(Surface::Metal, |mesh| {
-            self.block(mesh, [0., 1.145, 0.], [len, 0.041, d - 0.02], BRONZE, 0.006);
-        });
-        mesh.with_surface(Surface::Roof, |mesh| {
+        // A plain band, set back below the coping.
+        let count = (len / 1.4).ceil();
+        for i in 0..count as usize {
+            let wide = len / count;
             self.block(
                 mesh,
-                [0., 1.186, 0.],
-                [len - 0.008, 0.15, d - 0.031],
-                DEEP_TEAL,
-                0.008,
-            )
-        });
-        mesh.with_surface(Surface::Metal, |mesh| {
-            self.block(mesh, [0., 1.336, 0.], [len, 0.042, d - 0.015], GOLD, 0.005);
-        });
+                [wide * (i as f32 + 0.5) - 0.5 * len, 1.145, 0.],
+                [wide - 0.008, 0.228, d - 0.045],
+                tint(stone, rng.range(0.78, 1.05)),
+                0.012,
+            );
+        }
         self.block(
             mesh,
             [0., 1.378, 0.],
@@ -176,42 +174,6 @@ impl WallFrame {
             0.025,
         );
 
-        // Inlaid diamond-and-chevron frieze on both faces. It lies outside
-        // the recessed turquoise course but within the cornice's footprint.
-        let n = (len / 0.69).floor() as usize;
-        for i in 0..n {
-            let x = len * ((i as f32 + 0.5) / n as f32 - 0.5);
-            for side in [-1., 1.] {
-                let z = side * (d * 0.5 - 0.006);
-                let face = if i % 3 == 0 { GOLD } else { TEAL };
-                let diamond = [
-                    [x - 0.11, 1.261, z],
-                    [x, 1.207, z],
-                    [x + 0.11, 1.261, z],
-                    [x, 1.315, z],
-                ];
-                mesh.face_as(
-                    &diamond.map(|p| self.point(p)),
-                    face,
-                    if i % 3 == 0 {
-                        Surface::Metal
-                    } else {
-                        Surface::Roof
-                    },
-                );
-                let chevron = [
-                    [x + 0.19, 1.216, z],
-                    [x + 0.27, 1.261, z],
-                    [x + 0.19, 1.305, z],
-                    [x + 0.23, 1.261, z],
-                ];
-                mesh.face_as(
-                    &chevron.map(|p| self.point(p)),
-                    tint(GOLD, 0.76),
-                    Surface::Metal,
-                );
-            }
-        }
         for _ in 0..(len / 3.5).ceil() as usize {
             let x = rng.range(-len * 0.45, len * 0.45);
             // A spread of moss on the cap, trailing small leaves over the edge.
@@ -365,12 +327,13 @@ impl WallFrame {
             stone,
             0.02,
         );
-        mesh.with_surface(Surface::Metal, |mesh| {
-            self.block(mesh, [0., 1.28, 0.], [d, 0.07, d], GOLD, 0.01);
-        });
-        mesh.with_surface(Surface::Roof, |mesh| {
-            self.block(mesh, [0., 1.35, 0.], [d - 0.01, 0.13, d - 0.01], TEAL, 0.01);
-        });
+        self.block(
+            mesh,
+            [0., 1.28, 0.],
+            [d - 0.02, 0.19, d - 0.02],
+            tint(stone, 0.86),
+            0.012,
+        );
         self.block(mesh, [0., 1.48, 0.], [d, 0.12, d], stone, 0.02);
     }
 }
@@ -1140,8 +1103,8 @@ mod tests {
             assert_eq!(mesh.indices, repeated.indices);
             assert_eq!(mesh.colors, repeated.colors);
             assert_eq!(mesh.hearths, repeated.hearths);
-            assert!(mesh.positions.len() <= 225_000);
-            assert!(mesh.indices.len() <= 145_000);
+            assert!(mesh.positions.len() <= 440_000);
+            assert!(mesh.indices.len() <= 330_000);
             assert_eq!(mesh.positions.len(), mesh.colors.len());
             let uv = facade_uv(&mesh);
             assert_eq!(uv.len() * 3, mesh.positions.len() * 2);
@@ -1172,12 +1135,12 @@ mod tests {
                     y,
                 };
                 let mesh = build(&ctx, &pit_room(&ctx), &terrain(&ctx));
-                assert!(mesh.positions.len() <= 225_000);
-                assert!(mesh.indices.len() <= 145_000);
+                assert!(mesh.positions.len() <= 440_000);
+                assert!(mesh.indices.len() <= 330_000);
                 triangles += mesh.indices.len() / 3;
             }
         }
-        assert!(triangles <= 820_000);
+        assert!(triangles <= 1_900_000);
     }
 
     #[test]
