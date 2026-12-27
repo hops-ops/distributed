@@ -87,7 +87,9 @@ fn clay(tone:f32)->vec3<f32>{
 // .5), 0 on it.
 fn hit(c:Cut)->f32{return f32((c.paint>>4)&3);}
 fn parted(p:vec2<f32>,tone:f32)->f32{
-    return .75*grains(vec3(p,tone*43.),1.5).x+.25*grains(vec3(p,tone*43.+9.),.31).x-.5;
+    let q=vec3(p,tone*43.);
+    // The finer it looks, the more often it turns.
+    return .66*grains(q,1.5).x+.22*grains(q+9.,.31).x+.09*grains(q+5.,.082).x+.03*grains(q+3.,.021).x-.5;
 }
 // How open the joint around a piece is: a crack runs where the next one lies on
 // its other side, so it steps from joint to joint.
@@ -164,12 +166,18 @@ fn masonry(surface:Cut)->Finish{
     }
     one.paint=select(fired+select(2,4,c.high<.45),i32(!sawn(c.paint)),stone);
     var open=0.; var gone=0.; var loose=0.;
-    let lot=roll(one.own*7.);
-    if hit(c)>0. && bond<FAN {
-        open=gaping(c,one);
-        // Pieces beside a crack have split, or fallen out.
-        loose=hit(c)*(1.-smoothstep(.01,.10,abs(parted(c.on-one.q.xy,c.tone))));
-        gone=step(lot.x,.13*loose);
+    let lot=roll(vec3(floor(one.tone*4093.),5.,floor(surface.tone*61.)));
+    // Where a wall was torn off, those along the edge are as loose as at a crack.
+    one.fresh=0.;
+    if hit(c)+c.fresh>0. && bond<FAN {
+        if hit(c)>0. {
+            open=gaping(c,one);
+            // Pieces beside a crack have split, or fallen out.
+            loose=hit(c)*(1.-smoothstep(.01,.10,abs(parted(c.on-one.q.xy,c.tone))));
+        }
+        loose=max(loose,.9*c.fresh);
+        // Blocks are too heavy for that, and only break.
+        gone=step(lot.x,.09*loose)*f32(!stone);
         one.fresh=max(one.fresh,step(lot.y,.30*loose)*smoothstep(.42,.50,grains(one.own,.07).x));
     }
     var look:Finish;
@@ -182,7 +190,7 @@ fn masonry(surface:Cut)->Finish{
     if loose+open>0. {
         look.tilt+=(frame*vec3(.09*loose*(lot.yz-.5),0.));
         // What lies behind it: old lime in the shade of the piece above.
-        let behind=vec3(.200,.170,.135)*(.5+grains(one.own,.02).x)*(.10+.75*smoothstep(.0,.05,one.half.y-one.q.y));
+        let behind=vec3(.310,.260,.205)*(.5+grains(one.own,.02).x)*(.25+.60*smoothstep(.0,.05,one.half.y-one.q.y));
         look.color=mix(mix(look.color,behind,gone),vec3(.014,.012,.010),.94*open);
         look.relief-=.030*max(gone,open)*fine(c,.03);
     }

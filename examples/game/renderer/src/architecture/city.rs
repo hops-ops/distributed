@@ -11,6 +11,7 @@ pub(crate) mod fixtures;
 mod signs;
 mod street;
 mod works;
+mod wreck;
 
 use facade::Style;
 pub(crate) use street::lights;
@@ -649,7 +650,7 @@ mod tests {
         };
         let lots = city::buildings(ctx.seed, (ctx.x, ctx.y));
         let hall = lots.iter().find(|b| b.trade == Trade::Hall).unwrap();
-        let [x, y] = hall.point(-2.15, -hall.depth);
+        let [x, y] = hall.point(-2.3, -hall.depth);
         // How much of the wall of this bay is in the way of a player.
         let bay = |works: &Works| {
             area(&works.solid, |i, [u, h, v]| {

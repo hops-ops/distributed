@@ -1,13 +1,33 @@
 // What only the houses of a town have: render, copper, and windows seen from so
 // far that nobody can tell how deep their bars are.
 
+// What a wall falls to in the end: lime, sand, and crumbs of brick.
+fn crumbs(c:Cut)->Finish{
+    let q=c.own;
+    let cloud=grains(q,.38);
+    let dent=detail(c,q,.030);
+    let sand=detail(c,q,.0025);
+    var color=mix(vec3(.420,.375,.305),vec3(.330,.215,.160),smoothstep(.35,.70,.7*cloud.x+.3*dent.x));
+    var relief=.012*dent.y+.0010*sand.y;
+    for(var i=0;i<2;i++) {
+        let size=select(.052,.017,i==1);
+        let one=grains(q+7.*f32(i),size);
+        let chip=smoothstep(.60,.64,one.x+.16*(dent.z-.5))*fine(c,.3*size);
+        color=mix(color,mix(vec3(.300,.165,.115),vec3(.460,.420,.345),smoothstep(.45,.6,one.y))*(.7+.5*one.z),.45*chip);
+        relief+=.12*size*chip;
+    }
+    return Finish(color*(.62+.76*sand.x),relief,vec3(0.),.95,0.);
+}
 // Lime render, floated by hand and washed with colour every few years. Rain
 // takes it off again, soot sticks to it, and where it got damp behind it falls
 // off the bricks.
 fn stucco(c:Cut)->Finish{
-    // What it was laid on: bricks, or laths between the posts of a frame.
+    if c.paint>=128 {return crumbs(c);}
+    // What it was laid on: bricks, or laths between the posts of a frame. No rain
+    // and no soot got there.
     var under=c;
     under.paint=c.paint&112;
+    under.inside=1.;
     if cornered(c) {return masonry(under);}
     const WASH=array<vec3<f32>,6>(vec3(.540,.385,.195),vec3(.610,.545,.420),vec3(.350,.385,.290),
         vec3(.340,.375,.375),vec3(.640,.490,.250),vec3(.520,.300,.200));
@@ -41,7 +61,7 @@ fn stucco(c:Cut)->Finish{
     color=mix(color,vec3(.160,.135,.100),out*.70*foot*(.35+.9*cloud.x));
     var look=Finish(color,relief,vec3(0.),.94,0.);
     // Where it is gone.
-    let weak=.58*grains(q,.92).x+.26*grains(q.yzx,.21).x+.10*hand.z+.06*dent.x+.10*foot+.075*shaken+.02*hit(c);
+    let weak=.58*grains(q,.92).x+.26*grains(q.yzx,.21).x+.10*hand.z+.06*dent.x+.10*foot+.075*shaken+.02*hit(c)+.30*c.fresh;
     let edge=weak-mix(.735,.665,fract(c.tone*5.1));
     let gone=smoothstep(-.0015,.0015+.05*c.pixel,edge)*out;
     // Its rim shows clean lime.
@@ -86,9 +106,12 @@ fn copper(c:Cut)->Finish{
     let spot=grains(q,.047);
     let dust=detail(c,q,.0036);
     if c.paint==1 {
-        let worn=smoothstep(.52,.78,.6*slow.x+.3*spot.x+.1*dust.x);
+        var worn=smoothstep(.52,.78,.6*slow.x+.3*spot.x+.1*dust.x);
+        // Gold leaf, on what is as thin as a letter.
+        let leaf=c.half.y<.03;
+        if leaf {worn*=.2;}
         let color=mix(vec3(.780,.520,.175),vec3(.250,.165,.075),worn)*(.88+.24*spot.y);
-        return Finish(color,.0006*spot.z*fine(c,.02),vec3(0.),mix(.30,.62,worn),mix(.92,.55,worn));
+        return Finish(color,.0006*spot.z*fine(c,.02),vec3(0.),mix(.30,.62,worn),select(mix(.92,.55,worn),.45,leaf));
     }
     let runs=grains(vec3(c.place.x+c.place.z,.10*c.place.y,c.place.x-c.place.z),.13).x;
     let green=smoothstep(.20,.46,.40*slow.x+.35*runs+.25*spot.x+.10*c.up);
@@ -135,7 +158,8 @@ fn window(c:Cut)->Finish{
     // Into the room: its walls, its floor and its ceiling.
     let ray=vec3(-c.eye.xy,max(c.eye.z,.02));
     let start=vec3(on.x+1.2*(key.x-.5),on.y+half.y+.72,0.);
-    let room=vec3(2.1,2.9,3.6);
+    // A hall is as high as its windows.
+    let room=vec3(2.1,max(2.9,2.*half.y+1.),3.6);
     let way=select(ray,vec3(1.e-4),abs(ray)<vec3(1.e-4));
     let ends=vec3((sign(way.x)*room.x-start.x)/way.x,(select(0.,room.y,way.y>0.)-start.y)/way.y,room.z/way.z);
     let far=min(ends.x,min(ends.y,ends.z));
@@ -155,12 +179,12 @@ fn window(c:Cut)->Finish{
     let day=.055+.30*exp(-1.3*hit.z);
     var inside=paper*day;
     let lit=evening()*home;
-    let lamp=hit-vec3(0.,2.1,1.7);
+    let lamp=hit-vec3(0.,room.y-.8,1.7);
     // Each room has a light of its own: a bright one, or a small one in a corner.
     let burns=mix(vec3(1.05,.70,.40),vec3(.98,.88,.72),key.z)*(.55+1.5*key.x*key.x);
     var light=paper*burns*2.1/(.30+dot(lamp,lamp));
     // Its shade, and the ceiling over it.
-    let shade=vec3(0.,2.0,1.7)-start;
+    let shade=vec3(0.,room.y-.9,1.7)-start;
     let off=shade-way*max(dot(shade,way)/dot(way,way),0.);
     let bulb=(1.-smoothstep(.13,.16+c.pixel,length(off*vec3(1.,1.4,1.))))*step(shade.z/way.z,far);
     light=mix(light,burns*2.6,bulb);

@@ -87,7 +87,7 @@ pub(super) const fn worse(grade: u8) -> u8 {
 /// Where the places on a card that turns to the eye begin, far off any pane.
 const CARD: f32 = 1000.;
 /// A half extent that no edge of a face comes near.
-const FAR: f32 = 50.;
+pub(super) const FAR: f32 = 50.;
 
 /// What shines into a street in the evening: a lamp, or a window of a lit room.
 #[derive(Clone, Copy)]
@@ -180,7 +180,7 @@ impl Works {
         self.bent(of, corners, &smooth, (across, half), (tone, fresh));
     }
 
-    fn bent(
+    pub(super) fn bent(
         &mut self,
         of: Of,
         corners: &[Corner],

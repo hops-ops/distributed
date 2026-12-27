@@ -31,7 +31,8 @@ fn tyre_paint(uv:vec3<f32>,distance:f32)->vec3<f32> {
     let near=1.-smoothstep(4.,11.,distance);
     let detail=mix(.154+.032*ridge+.112*codes,.213-.077*groove-.055*tread,edge);
     let balance=1.-smoothstep(.036,.065,length(dir-vec2(.698,.32)));
-    let rubber=mix(vec3(.148,.156,.168),vec3(detail*.89,detail*.94,detail),near);
+    // Rubber greys, and the road's dust stays in its grooves.
+    let rubber=mix(vec3(.066,.063,.060),.42*detail*vec3(1.,.96,.90)+.030*groove*vec3(1.,.88,.72),near);
     return mix(rubber,vec3(.83,.659,.28),balance*near);
 }
 fn worn_paint(p:vec3<f32>,base:vec3<f32>,wear:f32)->vec3<f32> {
@@ -111,7 +112,27 @@ fn weathered(s:VertexOut,coat:vec3<f32>,iron:bool)->vec4<f32>{
     color=mix(color,vec3(.105,.090,.065),.6*foot*(.4+.8*blot.z));
     return vec4(color,bare);
 }
+// What a road throws up, and what rain leaves behind when it dries.
+fn grime(p:vec3<f32>,enclosed:bool)->f32 {
+    let blot=grains(p,.19);
+    // Only the box of a truck is so high that rain runs down it.
+    let run=grains(p*vec3(1.,.10,1.),.045).x*smoothstep(1.5,1.6,p.y);
+    let speck=grains(p,.011);
+    let splash=exp(-max(p.y-.16,0.)/.13)*f32(enclosed);
+    return clamp(splash*(.45+.75*blot.x)+.16*smoothstep(.35,.75,.5*blot.y+.5*max(run,blot.z)),0.,.8)*(.70+.5*speck.x);
+}
+var<private> snow=0.;
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    let up=abs(normalize(cross(dpdx(s.position),dpdy(s.position))).y);
+    let bare=livery(s,base);
+    // It settles on what lies flat, but not on the seats.
+    let p=s.local_position-select(vec3(-.25,.88,0.),vec3(1.98,1.4,0.),u.custom[0].x>1.5);
+    let cabin=s.uv.x<128. && u.custom[2].x>.1 && all(abs(p)<select(vec3(1.2,.55,.69),vec3(.75,.8,.8),u.custom[0].x>1.5));
+    let lumps=grains(s.position,.13).x;
+    snow=deposition(s.position).x*smoothstep(.55,.85,up+.35*(lumps-.5))*f32(!cabin);
+    return mix(bare,vec4(SNOW*(.90+.14*lumps),1.),.95*snow);
+}
+fn livery(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if s.uv.x>=128. {
         let pivot=fract(s.uv/64.)*64.-32.;
         let radius=select(0.,.17,fixture_slot(s.uv)<8u && fixture_angle(s.uv)==0.);
@@ -158,8 +179,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         return vec4(vec3(.069,.078,.097)+mesh*.13,1.);
     }
     if finish==12 {return vec4(tyre_paint(s.color.rgb,length(s.view_position)),1.);}
-    if u.custom[8].w>.5 && (finish==1 || finish==2 || finish==0) {
-        return vec4(worn_paint(s.local_position,base.rgb,panel_wear(s.local_position)),base.a);
+    if finish<=2 {
+        // Under its clear coat a colour is deeper.
+        var color=select(base.rgb,.75*pow(base.rgb,vec3(1.3)),finish==1);
+        if u.custom[8].w>.5 {color=worn_paint(s.local_position,color,panel_wear(s.local_position));}
+        return vec4(mix(color,vec3(.150,.132,.108),grime(s.local_position,u.custom[2].x>.1)),base.a);
     }
     if finish==9 {return vec4(registration(s.color.rg,u32(abs(u.custom[2].w))),1.);}
     if finish==4 || finish==5 || finish==6 || finish==8 || finish==10 {

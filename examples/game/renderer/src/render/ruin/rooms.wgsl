@@ -71,18 +71,19 @@ fn sheen(facing:f32,more:f32)->f32{
     return min(more*2.*once/(1.+once),1.35);
 }
 // What a pane mirrors in a street: the houses on its other side, and the sky
-// over their roofs.
-fn across(ray:vec3<f32>)->vec3<f32>{
+// over their roofs. On something bent (1) their edges and windows run together.
+fn across(ray:vec3<f32>,bent:f32)->vec3<f32>{
     let flat_=max(length(ray.xz),1.e-4);
     let turn=atan2(ray.x,ray.z)*5.;
-    let house=roll(vec3(floor(turn),1.,2.));
+    let house=mix(roll(vec3(floor(turn),1.,2.)),vec3(.5),.85*bent);
     let up=ray.y/flat_;
     let top=.42+.35*house.x;
     let day=.06+.55*climate.sun.w;
     let wall=mix(vec3(.260,.170,.125),vec3(.400,.350,.270),house.y)*day;
     let holes=max(smoothstep(.16,.24,abs(fract(turn*3.)-.5)),smoothstep(.20,.30,abs(fract(up*5.)-.5)));
-    let front=mix(wall*.55,wall,max(holes,step(up,.02)));
+    let front=mix(wall*.55,wall,max(max(holes,step(up,.02)),bent));
     let ground=vec3(.200,.195,.185)*day;
-    let below=mix(ground,front,smoothstep(-.02,.0,up));
-    return mix(below,overhead(ray),smoothstep(top-.01,top+.01,up));
+    let below=mix(ground,front,smoothstep(-.02-.1*bent,.0,up));
+    let soft=.01+.09*bent;
+    return mix(below,overhead(ray),smoothstep(top-soft,top+soft,up));
 }

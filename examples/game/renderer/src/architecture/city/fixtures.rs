@@ -614,6 +614,18 @@ fn leaf(m: &mut Architecture, b: Building, rear: bool, left: bool) -> [f32; 2] {
             slab(m, [x, h, z], [0.863, 0.045, 0.054], dye, wood);
         }
     }
+    if left {
+        // It covers the gap between both leaves.
+        for k in [-1., 1.] {
+            slab(
+                m,
+                [0., 0.05, z + 0.043 * k],
+                [0.045, 2.39, 0.016],
+                dye,
+                wood,
+            );
+        }
+    }
     for h in [0.25, 1.18, 2.05] {
         m.limb_as(
             [1.085 * side, h, z],
