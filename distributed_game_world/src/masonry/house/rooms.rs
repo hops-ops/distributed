@@ -635,13 +635,9 @@ pub fn bare(left: &Wall, seats: &mut Vec<Seat>) {
     });
 }
 
-/// What waits in the corner that is not done: studs, plasterboard and wool.
+/// What waits in the corner that is not done: studs and wool.
 pub fn supplies(front: &Wall) -> Vec<Seat> {
     let mut out = Vec::new();
-    for i in 0..3 {
-        let at = [FACE + 60, DEEP - FACE - 60 - SHEET[1], LEVEL + i * THIN];
-        out.push(front.seat(at, [1100, SHEET[1], THIN], Plasterboard));
-    }
     for i in 0..5 {
         let at = [
             FACE + 1300 + i % 3 * (FOUR + 12),
@@ -677,16 +673,20 @@ pub fn pipes(left: &Wall) -> Vec<Seat> {
     out
 }
 
-/// Two sheets of plasterboard that lean on the studs, on their own lattice.
+/// Three sheets of plasterboard that lean on the studs, on their own lattice.
 pub fn leaning(left: &Wall) -> (Frame, Vec<Seat>) {
     const BY: f32 = 0.17;
-    let (tall, thick) = (SHEET[1], 2 * THIN);
+    let (tall, thick) = (SHEET[1], 3 * THIN);
     let foot = f32::from(SIX) + f32::from(tall) * BY.sin() + f32::from(thick) * BY.cos();
     let frame = Frame {
         at: [1.68, foot * 1e-3, f32::from(LEVEL + 5) * 1e-3],
         turn: about(0, std::f32::consts::FRAC_PI_2 + BY),
     };
     let sheet = |a: i16, w: i16, tall: i16| Seat::new([a, 0, w], [860, tall, THIN], Plasterboard);
-    let sheets = vec![sheet(0, THIN, tall), sheet(70, 0, tall - 180)];
+    let sheets = vec![
+        sheet(0, 2 * THIN, tall),
+        sheet(70, THIN, tall - 180),
+        sheet(-40, 0, tall / 2),
+    ];
     (frame.on(&left.frame()), sheets)
 }

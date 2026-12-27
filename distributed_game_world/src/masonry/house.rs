@@ -258,6 +258,7 @@ pub fn house(key: u32, on: Frame) -> Plan {
     rooms::island(&mut plan, right);
     things::kitchen(&mut plan, &walls, inner, &openings[1][0]);
     things::living(&mut plan, &walls, inner);
+    things::work(&mut plan, front);
     things::books(&mut plan, key, inner);
     things::entrance(&mut plan, front, &openings[0][1]);
     plan

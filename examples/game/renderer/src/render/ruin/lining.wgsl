@@ -191,6 +191,11 @@ fn woven(c:Cut)->Finish{
         let jute=mix(vec3(.300,.225,.135),vec3(.560,.450,.300),.55*weave+.45*sag.x)*(.85+.25*slow.x);
         return Finish(mix(jute,vec3(.045,.040,.038),.75*print),.030*sag.x+.010*sag.y+.0009*weave*fine(c,.0048),vec3(0.),1.,0.);
     }
+    if c.paint==13 {
+        // Canvas over a floor, with drops of what was put on a wall.
+        let drop=strewn(q,.050);
+        color=mix(vec3(.560,.525,.440),vec3(.720,.710,.680),step(drop.x,.010*drop.y*drop.y));
+    }
     if c.paint==12 {
         // Squares of old cloth, sewn together and quilted along their seams.
         const WIDE:f32=.165;
