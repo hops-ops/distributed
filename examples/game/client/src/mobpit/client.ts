@@ -155,7 +155,9 @@ const HOME_STEP: Readonly<Record<number, readonly [number, number]>> = { 1: [1, 
  */
 export function withoutHomeCopies<T extends RenderedEntity>(rendered: readonly T[]): T[] {
 	const hidden = new Set<string>();
+	let rider: T | undefined;
 	for (const e of rendered) {
+		if (e.predicted && pit.isPlayer(e) && e.fields.drive) rider = e;
 		if (!pit.isMob(e) || e.stale) continue;
 		const from = pit.mobFields(e).from;
 		const step = HOME_STEP[from >>> 16];
@@ -163,7 +165,17 @@ export function withoutHomeCopies<T extends RenderedEntity>(rendered: readonly T
 		if (step === undefined || room === undefined) continue;
 		hidden.add(`${roomZone(room[0] + step[0], room[1] + step[1])}:${from & 0xffff}`);
 	}
-	return hidden.size === 0 ? [...rendered] : rendered.filter((e) => !(pit.isMob(e) && hidden.has(e.key)));
+	if (!rider && !hidden.size) return [...rendered];
+	// While a ticket is in flight the destination observer can already see
+	// our seat at the entrance. Prefer the moving prediction regardless of
+	// feed order. The drive word also packs damage, skid and heading.
+	const vehicle = Number(rider?.fields.drive) & 255;
+	const seat = Number(rider?.fields.travel) >>> 6;
+	return rendered.filter((e) => {
+		if (pit.isMob(e)) return !hidden.has(e.key);
+		if (!rider || e === rider || e.zoneId !== rider.zoneId || !pit.isPlayer(e)) return true;
+		return (Number(e.fields.drive) & 255) !== vehicle || (Number(e.fields.travel) >>> 6) !== seat;
+	});
 }
 
 export function neighbourRooms(zone: string): string[] {

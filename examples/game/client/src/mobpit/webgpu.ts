@@ -1136,11 +1136,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		audible.length = 0;
 		let me: Drawn | undefined;
 		let culled = 0;
+		let predicting = false;
 		const equipment = new Map<string, Map<number, ReturnType<typeof handsFields>>>();
 		const cabins = new Map<string, Map<number, { pulling: number; locals: number }>>();
 		const waves = new Map<string, { depth: number; wave: number }>();
 		for (const entity of rendered) {
 			if (entity.stale) continue;
+			if (entity.predicted) predicting = true;
 			if (isHands(entity)) {
 				const hands = handsFields(entity);
 				let zone = equipment.get(entity.zoneId);
@@ -1163,7 +1165,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		for (const entity of rendered) {
 			const mine =
 				entity.predicted ||
-				(authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);
+				(!predicting && authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);
 			const row = drawnOf(entity, mine, waves.get(entity.zoneId));
 			if (row === undefined) continue;
 			if (training && !mine && row.kind === 'player') {

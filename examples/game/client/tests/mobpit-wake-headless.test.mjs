@@ -11,8 +11,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { PIT_WORLD } from '../src/generated/mobpit/index.ts';
-import { createMobPitClient, MobPitApi, pitHandoffFrame, wakePoint } from '../src/mobpit/client.ts';
+import { KIND, PIT_WORLD } from '../src/generated/mobpit/index.ts';
+import { createMobPitClient, MobPitApi, pitHandoffFrame, wakePoint, withoutHomeCopies } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { eventually, memoryStorage, sleep, until } from './helpers/demo-server.mjs';
 import { startPit, walkTo } from './helpers/mobpit.mjs';
@@ -22,6 +22,23 @@ test('a ticket rebases the predicted drive exactly once and releases the watched
 	assert.deepEqual(pitHandoffFrame(pose, 'pit.20.-60', 'pit.20.-59'),
 		{ x: 1.5, y: -12.75, drive: 121, roadPreview: 0 });
 	assert.equal(pose.roadPreview, 2);
+});
+
+test('a delayed observer cannot put the driver back at the entrance while the ticket is in flight', () => {
+	const player = (zoneId, id, drive, travel, y, predicted = false) => ({
+		key: `${zoneId}:${id}`, zoneId, id, kind: KIND.player, fields: { drive, travel, y }, predicted
+	});
+	const zone = 'pit.20.-58';
+	const entry = player(zone, 1004, 121, 5, 19.47);
+	const driving = player(zone, 1004, 0x80000079, 5, 6.33, true);
+	const passenger = player(zone, 1005, 121, 5 | (2 << 6), 6.33);
+	const nextBlock = player('pit.20.-59', 1004, 121, 5, 7);
+	const differentCar = player(zone, 1006, 122, 5, 15);
+	const others = [passenger, nextBlock, differentCar];
+	for (const pair of [[entry, driving], [driving, entry]]) {
+		assert.deepEqual(withoutHomeCopies([...pair, ...others]), [driving, ...others]);
+	}
+	assert.deepEqual(withoutHomeCopies([entry, ...others]), [entry, ...others]);
 });
 
 test('a ride wakes ahead of its velocity only as far as the first boundary', () => {
