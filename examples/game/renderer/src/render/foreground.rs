@@ -105,7 +105,7 @@ impl Foreground {
         self.last = None;
         if self.keys.iter().any(|&id| self.catalogue.hidden(id)) {
             if let Some(old) = self.crowns.take() {
-                gpu.dispose(old).map_err(|e| e.to_string())?;
+                gpu.dispose(old.node).map_err(|e| e.to_string())?;
             }
             self.keys.clear();
             self.triangles = 0;
