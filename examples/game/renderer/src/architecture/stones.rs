@@ -899,6 +899,43 @@ mod tests {
 
     /// All parts together are the whole without the faces that nobody sees.
     #[test]
+    fn a_board_on_a_wall_looks_into_the_room_with_one_side() {
+        let plan = Building::House.plan(3, Frame::level([0.; 3]));
+        let hall = &plan.halls[0];
+        let near = |s: &Seat| {
+            let [lo, hi] = plan.box_of(s);
+            // It lines the outer wall in front or behind.
+            let [from, to] = [hall.from[1], hall.to[1]].map(|v| f32::from(v) * 1e-3);
+            hi[1] - lo[1] < 0.05 && (lo[1] - from < 0.2 || to - hi[1] < 0.2)
+        };
+        let boards = (0..plan.seats.len() as u16).filter(|&i| {
+            let seat = &plan.seats[usize::from(i)];
+            seat.material == Material::Plasterboard && near(seat)
+        });
+        let mut seen = 0;
+        for board in boards {
+            let skin = Skin::cluster(&plan, &[plan.whole(board)]);
+            let normals = skin.normals.as_chunks::<3>().0.iter();
+            let faces = normals.zip(skin.colors.as_chunks::<4>().0);
+            // y of the room is z of the picture.
+            let sides = [-1., 1.].map(|way| {
+                let side = faces.clone().filter(|(n, _)| n[2] * way > 0.9);
+                side.map(|(_, c)| c[2] < 0.).collect::<Vec<_>>()
+            });
+            let inside = sides.map(|s| (s.iter().all(|&v| v), s.iter().any(|&v| v)));
+            assert!(
+                matches!(
+                    inside,
+                    [(true, true), (false, false)] | [(false, false), (true, true)]
+                ),
+                "{board}: {inside:?}"
+            );
+            seen += 1;
+        }
+        assert!(seen > 4, "{seen} boards");
+    }
+
+    #[test]
     fn parts_make_the_whole() {
         for plan in [plan(), house()] {
             let mut pieces: Vec<Piece> = plan.built().pieces;
