@@ -130,6 +130,12 @@ impl Trail {
         trail
     }
 
+    /// A charge can change the bed without moving the animal.
+    pub fn ground_changed(&mut self, field: &Field<'_>) {
+        self.contact = None;
+        self.settle(field);
+    }
+
     fn settle(&mut self, field: &Field<'_>) {
         self.support = field.landscape.mob_support(
             field.movement.ground(),

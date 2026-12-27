@@ -51,6 +51,7 @@ import { FieldPad } from './field-pad.ts';
 import { petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
+import { canSkipIdle } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
@@ -1012,6 +1013,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		location.replace(destination);
 	};
 
+	let lastOrdinaryInput = -Infinity;
 	const exploreIdle: PitInput = {
 		mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
 	};
@@ -1087,7 +1089,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		}
 		chargeQueued = fireQueued = false;
 		const interval = riding ? drivePacing.interval(input, client.pendingInputCount, tickMs) : tickMs;
-		if (interval !== undefined) pit.noteArrivalInput(client.sendInput(input, interval));
+		if (interval === undefined) return;
+		if (!riding && canSkipIdle(body, input, client.predictor?.pending, now - lastOrdinaryInput) &&
+			client.authority?.connection.canSendInput()) return;
+		const seq = client.sendInput(input, interval);
+		if (seq !== undefined) lastOrdinaryInput = now;
+		pit.noteArrivalInput(seq);
 	};
 
 	const crosshair = document.createElement('div');

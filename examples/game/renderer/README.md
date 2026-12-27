@@ -291,6 +291,9 @@ a steep or fast impact returns the pilot to the apron on foot.
 - [Fleet ownership](../server/rooms/src/zone/airfield.rs) transfers between
   a parked room entity and its pilot. A player's four additional state
   words encode engine and phase, attitude, course and approach to the door.
+  To fit the 32-field player update mask alongside companions, the room
+  sends the engine word in `motor` and the last three as little-endian
+  bytes in `instruments`. An empty byte string means all three are zero.
   The client predicts flight and the interaction meter. A room snapshot
   confirms ownership changes and shutdown. Parked positions survive room
   sleep. A reconnect within grace keeps the existing seat.

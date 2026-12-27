@@ -403,6 +403,19 @@ fn shock(origin: &Mob, other: &Mob, solids: &Colliders) -> bool {
 }
 
 impl MobPit {
+    pub(super) fn refresh_companion_supports(&mut self, solids: &Colliders) {
+        let field = Field {
+            movement: &self.movement,
+            landscape: &self.landscape,
+            solids,
+        };
+        for player in self.players.values_mut() {
+            if let Some(trail) = &mut player.pet.trail {
+                trail.ground_changed(&field);
+            }
+        }
+    }
+
     pub(super) fn step_companions(&mut self, ctx: &mut Ctx<'_, Self>) {
         let elapsed = u16::try_from(ctx.dropped_ticks().saturating_add(1)).unwrap_or(u16::MAX);
         let mut hits = Vec::new();

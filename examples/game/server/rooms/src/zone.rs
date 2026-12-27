@@ -2104,6 +2104,10 @@ impl MobPit {
                 if let Some(part) = input.fitting() {
                     p.wardrobe.fit(ctx, *id, part);
                 }
+                if let Some(fleet) = &mut self.fleet {
+                    fleet.command(self.room.seed, p, input.controls());
+                    continue;
+                }
                 if let Some(order) = input.companion() {
                     p.pet.order(order);
                 }
@@ -2111,10 +2115,6 @@ impl MobPit {
                     self.encounter.ask(*id);
                 }
                 let input = input.controls();
-                if let Some(fleet) = &mut self.fleet {
-                    fleet.command(self.room.seed, p, input);
-                    continue;
-                }
                 self.practice.request(*id, p, input);
                 let held = self.practice.holding(*id);
                 p.wardrobe.movement(&mut p.state);
@@ -3437,7 +3437,9 @@ impl Zone for MobPit {
         self.admit(ctx, player, at, combat);
         if let Some(p) = self.players.get_mut(&player) {
             p.approach = approach;
-            p.pet.bond = bond;
+            if self.fleet.is_none() {
+                p.pet.bond = bond;
+            }
             if let Some(v) = Vehicle::of(at) {
                 p.locals =
                     locals & v.drive.kind().unwrap().seats() & !rooms::street::Seat::DRIVER.mask();
@@ -3674,12 +3676,16 @@ impl Zone for MobPit {
                 };
                 if let Some(p) = self.players.get_mut(&id) {
                     p.level = p.level.max(level);
-                    p.pet.load(
-                        companion,
-                        companion_stamp,
-                        companion_ready_ms,
-                        ctx.unix_ms(),
-                    );
+                    // The flight room uses island coordinates and has no
+                    // combat floor. Keep the account's selection for home.
+                    if self.fleet.is_none() {
+                        p.pet.load(
+                            companion,
+                            companion_stamp,
+                            companion_ready_ms,
+                            ctx.unix_ms(),
+                        );
+                    }
                     p.condition.load(
                         condition::Record {
                             wear_version,

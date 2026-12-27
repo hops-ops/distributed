@@ -63,10 +63,14 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		// Guard is usable even if the nearest enemy has followed Walker
 		// out of range. Stoop and Pounce hit live targets in the room tests.
 		await page.keyboard.press('Digit8');
-		await page.waitForFunction(() => (window.mobpit.pit.me().fields.pet_status >> 8 & 15) > 0);
-		assert.equal(await page.locator('.pit-companion button').last().isDisabled(), true);
-		await peer.page.waitForFunction(() => window.mobpit.client.render()
-			.some(e => e.fields.name === 'Scout' && (e.fields.pet_status >> 8 & 15) > 0));
+		// A room snapshot can arrive between draws. Check the rendered button
+		// and its cooldown together while the peer observes the same cast.
+		await Promise.all([
+			page.waitForFunction(() => (window.mobpit.pit.me().fields.pet_status >> 8 & 15) > 0 &&
+				document.querySelector('.pit-companion[data-pet="3"] .pet-power')?.disabled),
+			peer.page.waitForFunction(() => window.mobpit.client.render()
+				.some(e => e.fields.name === 'Scout' && (e.fields.pet_status >> 8 & 15) > 0))
+		]);
 
 		await page.keyboard.press('Minus');
 		await selection(3, 1);
