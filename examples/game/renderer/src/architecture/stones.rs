@@ -287,8 +287,7 @@ impl Grid {
         if piece.cells == seat.cells && piece.cells.count() == seat.volume() {
             // Interior cells of an unbroken block fill complete lattice
             // rows. FULL wins over both chips and previously removed cells.
-            let [x, y, z] = seat.at.map(i32::from);
-            let [width, depth, height] = seat.size.map(i32::from);
+            let [[x, y, z], [width, depth, height]] = spans(seat);
             for k in z..z + height {
                 for j in y..y + depth {
                     let start = self.number([x, j, k]);
@@ -758,6 +757,23 @@ mod tests {
             })
             .sum();
         six / 6.
+    }
+
+    #[test]
+    fn whole_rows_fill_exactly_the_same_cells_as_individual_voxels() {
+        let seat = Seat::rough([-4, 3, -1], [3, 2, 2], Material::Granite);
+        let piece = Piece {
+            seat: 0,
+            cells: seat.cells,
+        };
+        let mut grid = Grid::new([-4, 3, -1], [-1, 5, 1]);
+        let mut expected = Grid::new(grid.lo, grid.hi);
+        for i in seat.cells.iter() {
+            let at = expected.number(cell_of(&seat, i));
+            expected.cells[at] = FULL;
+        }
+        grid.lay(&seat, &piece);
+        assert_eq!(grid.cells, expected.cells);
     }
 
     #[test]
