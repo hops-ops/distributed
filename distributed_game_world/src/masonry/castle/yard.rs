@@ -14,20 +14,76 @@ impl Works {
     }
 
     /// What fell out of the breach lies on both sides of the wall, but not in
-    /// the way through.
+    /// the way through: the core in heaps at its foot, and blocks on those and
+    /// around them.
     fn ruins(&mut self) {
-        for i in 0..16 {
-            let x = if i % 2 == 0 {
-                [24_000, 25_400]
-            } else {
-                [28_800, 29_300]
-            };
-            let far = 2900 + i / 4 * 1200 + self.roll(0, 300);
-            let sign = if i % 4 < 2 { 1 } else { -1 };
-            let at = [self.roll(x[0], x[1]), LONG / 2 + sign * far];
-            let size = [[620, 1050], [520, 620], [400, 480]].map(|[a, b]| self.roll(a, b));
-            let lean = [0.7, 0.7, PI].map(|most| most * (self.chance() - 0.5));
-            self.fallen(at, size, lean);
+        let faces = [LONG - WALL[1] - BATTER, LONG - WALL[0] + BATTER];
+        // More came down next to the broken tower.
+        for (y, wide) in [(11_400, 1500), (19_700, 2200)] {
+            self.heap([faces[0], y], -1, wide);
+            self.heap([faces[1], y], 1, wide.min(1700));
+        }
+        for sign in [-1, 1] {
+            // Some rolled into the yard, and some lie along the wall.
+            let rolled = (0..4).map(|k| ([20_800, 23_300], 3200 + 1200 * k));
+            let along = [[24_000, 25_400], [28_800, 29_300]].map(|x| (x, 7600));
+            for (x, far) in rolled.chain(along) {
+                let far = far + self.roll(0, 800);
+                let [x, y] = [self.roll(x[0], x[1]), LONG / 2 + sign * far];
+                self.fallen([x, y, GRASS]);
+                // What it lies on, for it is only the ground that carries.
+                let foot = [360, 360, GRASS + 60];
+                self.put(Seat::new([x - 180, y - 180, 0], foot, STONE));
+            }
+        }
+    }
+
+    /// Half a cone of rough stones against a wall, toward a side of it.
+    fn heap(&mut self, [x, y]: [i16; 2], sign: i16, wide: i16) {
+        const CELLS: i16 = 70;
+        const LOW: i16 = 14;
+        const TALL: i16 = 4;
+        const ROW: i16 = 5;
+        let [middle, near] = [y, x + sign * (CELLS + 20)].map(|v| v / CELLS);
+        let mut below = Vec::new();
+        for layer in 0..4 {
+            let reach = wide / CELLS - layer * 6;
+            if reach < 8 {
+                break;
+            }
+            let mut ends = Vec::new();
+            for row in 0..reach / ROW {
+                // A half circle, ragged at its rim.
+                let far = f32::from(reach * reach - row * row * ROW * ROW).sqrt() as i16;
+                let from = near + sign * row * ROW + if sign < 0 { -ROW } else { 0 };
+                if layer == 0 {
+                    // It lies on blocks, for the ground may be lower.
+                    for side in [-far - 2, 0] {
+                        let at = [from, middle + side, 0].map(|v| v * CELLS);
+                        let size = [ROW, far + 2, LOW].map(|v| v * CELLS);
+                        self.put(Seat::new(at, size, STONE));
+                    }
+                }
+                let along = [middle - far, middle + far].map(|v| (v + self.roll(-2, 2)) * CELLS);
+                for [a, b] in self.bond(along, [280, 600], &below) {
+                    let [a, b] = [a, b].map(|v| v / CELLS);
+                    ends.push(b * CELLS);
+                    if b - a < 3 {
+                        continue;
+                    }
+                    let at = [from, a, LOW + layer * TALL];
+                    let of = self.fieldstone();
+                    self.put(Seat::rough(at, [ROW, b - a, TALL], of));
+                }
+            }
+            below = ends;
+            // Blocks of the faces lie on top of it.
+            let top = (LOW + (layer + 1) * TALL) * CELLS;
+            let side = reach * CELLS / 3;
+            let off = [x + sign * side, y + self.roll(-side, side)];
+            if layer > 0 {
+                self.fallen([off[0], off[1], top]);
+            }
         }
     }
 
@@ -44,7 +100,7 @@ impl Works {
             let top = WALK - (steps - 1 - i) * RISE;
             let up = [top - RISE, top];
             // The foot of the wall and its walk reach out.
-            let over = if up[0] < PLINTH {
+            let over = if up[0] < PLINTH + BAND {
                 BATTER
             } else if up[1] > WALK - SLAB {
                 LEDGE
@@ -61,8 +117,11 @@ impl Works {
         }
     }
 
-    /// A stone that lies askew, half sunk into the ground.
-    fn fallen(&mut self, [x, y]: [i16; 2], size: [i16; 3], lean: V3) {
+    /// A block of a wall that lies askew, and has sunk a little into what is at
+    /// a level below it.
+    fn fallen(&mut self, [x, y, z]: V3I) {
+        let size = [[620, 1050], [520, 620], [400, 480]].map(|[a, b]| self.roll(a, b));
+        let lean = [0.7, 0.7, PI].map(|most| most * (self.chance() - 0.5));
         let [a, b, c] = lean.map(|v| (0.5 * v).sin_cos());
         let about = |axis: usize, (s, c): (f32, f32)| {
             let mut turn = [0., 0., 0., c];
@@ -70,15 +129,12 @@ impl Works {
             Frame { at: [0.; 3], turn }
         };
         let turned = about(0, a).on(&about(1, b)).on(&about(2, c));
-        let up = GRASS + size[2] / 2 - 120;
+        let up = z + size[2] / 2 - 120;
         let frame = self.frame(Frame {
             at: [x, y, up].map(|v| f32::from(v) * 1e-3),
             ..turned
         });
         self.put(Seat::new(size.map(|v| -v / 2), size, STONE).on(frame));
-        // What it lies on, for it is only the ground that carries.
-        let foot = [360, 360, GRASS + 60];
-        self.put(Seat::new([x - 180, y - 180, 0], foot, STONE));
     }
 
     /// A ring of stones with a windlass over it, and boards on a part of it.

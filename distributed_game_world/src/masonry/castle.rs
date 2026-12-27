@@ -21,10 +21,15 @@ pub const DEPTH: f32 = 1.;
 
 /// What all of it is built of.
 const STONE: Material = Material::Limestone;
+/// The paint of a finer and paler one, for what frames an opening or stands out.
+const CARVED: u8 = 1;
 const LONG: i16 = 30_000;
 /// Levels of the highest ground, the upper end of the plinth and the wall walk.
 const GRASS: i16 = 1000;
 const PLINTH: i16 = 1960;
+/// How high the band of carved stones over it is, and how far that stands out.
+const BAND: i16 = 170;
+const JUT: i16 = 100;
 const WALK: i16 = 5500;
 /// The course that the walk lies on.
 const SLAB: i16 = 430;
@@ -64,24 +69,26 @@ pub fn castle(key: u32, on: Frame) -> Plan {
     works.plan
 }
 
-/// Heights of courses about so high. They become lower as they go up, but no
-/// two are quite alike.
+/// Heights of courses about so high: the largest stones at the foot, smaller
+/// ones higher up, and a thin course now and then.
 fn courses([from, to]: Span, about: i16) -> Vec<Span> {
     let all = f32::from(to - from);
-    let count = (all / f32::from(about)).round().max(1.);
-    let level = |i: f32| {
-        let part = i / count;
-        let stray = if i < count { (2.4 * i).sin() } else { 0. };
-        from + (all * (part * (1.07 - 0.07 * part) + 0.08 * stray / count)).round() as i16
-    };
-    let rows = 0..count as u16;
-    rows.map(|i| [level(f32::from(i)), level(f32::from(i) + 1.)])
-        .collect()
+    let count = (all / f32::from(about)).round().max(1.) as u16;
+    let mut sum = 0.;
+    let mut levels = vec![0.];
+    for i in 0..count {
+        let thin = if count > 4 && i % 4 == 2 { 0.6 } else { 1. };
+        sum += thin * (1.25 - 0.5 * f32::from(i) / f32::from(count));
+        levels.push(sum);
+    }
+    let level = |v: f32| from + (all * v / sum).round() as i16;
+    let pairs = levels.windows(2);
+    pairs.map(|v| [level(v[0]), level(v[1])]).collect()
 }
 
-/// The courses between the plinth and the walk.
+/// The courses between the plinth with its band and the walk.
 fn body() -> Vec<Span> {
-    courses([PLINTH, WALK - SLAB], 455)
+    courses([PLINTH + BAND, WALK - SLAB], 455)
 }
 
 /// How much further out than the wall above it the plinth is at a level.

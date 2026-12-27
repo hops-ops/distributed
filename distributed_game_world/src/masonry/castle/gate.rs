@@ -9,6 +9,8 @@ const BESIDE: i16 = 4400;
 const TOP: i16 = 8350;
 /// The upper end of the wall over the gate.
 const SILL: i16 = TOP - 490;
+/// How high the corbels below its parapet are.
+const CORBEL: i16 = 760;
 /// The walls over the front arch and the back one, and the slot between them.
 const FRONT: Span = [2000, 2650];
 const BACK: Span = [2950, 4200];
@@ -23,7 +25,7 @@ impl Works {
             let [gate, wall] = if sign > 0. { [0., PI] } else { [PI, 0.] };
             // The walk over the gate begins behind the slot.
             let from = BACK[0] - LINE;
-            let to = thick - 330;
+            let to = thick - 230;
             let open = if sign > 0. { [from, to] } else { [-to, -from] };
             let mut tower = Tower {
                 at: [at, LINE],
@@ -75,7 +77,7 @@ impl Works {
         let arch = Arch {
             at: middle,
             half: 1300,
-            spring: body()[2][0],
+            spring: body()[1][0],
             ring: 680,
         };
         let run = Run {
@@ -89,12 +91,13 @@ impl Works {
         let lower = [
             courses([0, GRASS], 500),
             courses([GRASS, PLINTH], 480),
+            vec![[PLINTH, PLINTH + BAND]],
             body(),
         ]
         .concat();
         let block = |w: &Self, s| w.block(0, s, STONE);
         let rings = [[FRONT[0] - 40, FRONT[1]], [BACK[0], BACK[1] + 40]];
-        for (deep, high, ring) in [(FRONT, SILL - 900, rings[0]), (BACK, WALK, rings[1])] {
+        for (deep, high, ring) in [(FRONT, SILL - CORBEL, rings[0]), (BACK, WALK, rings[1])] {
             let mut below = Vec::new();
             let mut rows = lower.clone();
             rows.push([WALK - SLAB, WALK]);
@@ -103,15 +106,21 @@ impl Works {
             }
             for up in rows {
                 let mut holes = Vec::new();
-                // A window, so that less lies on the arch, and a stone over it.
-                if (WALK..WALK + 1300).contains(&up[0]) {
-                    let half = if up[0] < WALK + 900 { 400 } else { 620 };
+                let mut deep = deep;
+                if high > WALK && up[0] >= WALK - SLAB {
+                    // A window of two lights, so that less lies on the arch, and
+                    // one stone over it in a course that ties the towers.
+                    let (half, post) = if up[1] < high {
+                        (620, 70)
+                    } else {
+                        deep[1] = BACK[0];
+                        (900, 900)
+                    };
                     holes.push([middle - half, middle + half]);
-                    if half == 620 {
-                        self.put(self.block(0, [holes[0], deep, up], STONE));
-                    }
+                    let along = [middle - post, middle + post];
+                    self.put(self.block(0, [along, deep, up], STONE).paint(CARVED));
                 }
-                self.course(&run, [deep, up], [650, 1200], &holes, &mut below, block);
+                self.course(&run, [deep, up], [800, 1300], &holes, &mut below, block);
             }
             self.arch(0, &arch, ring);
         }
@@ -125,7 +134,39 @@ impl Works {
             self.course(&piers, [slot, up], [650, 1200], &[hole], &mut below, block);
         }
         self.portcullis(middle, wide);
+        self.doors(middle, arch.half);
         self.machicolation(middle, &piers);
+    }
+
+    /// Two leaves of oak that stand open against the wall on the side of the yard,
+    /// on straps of iron, and beside each a torch in its bracket.
+    fn doors(&mut self, middle: i16, half: i16) {
+        let wall = BACK[1];
+        let mut add = |sign: i16, [a, b]: Span, v: Span, z: Span, of| {
+            let ends = [middle + sign * a, middle + sign * b];
+            let u = [ends[0].min(ends[1]), ends[0].max(ends[1])];
+            let seat = self.block(0, [u, v, z], of);
+            self.put(seat);
+        };
+        for sign in [-1, 1] {
+            let from = half + 30;
+            for z in [GRASS + 450, GRASS + 1450] {
+                let strap = [wall, wall + 45];
+                add(
+                    sign,
+                    [from, from + 1170],
+                    strap,
+                    [z, z + 90],
+                    Material::Iron,
+                );
+            }
+            for i in 0..4 {
+                let plank = [from + i * 290, from + i * 290 + 290];
+                let deep = [wall + 45, wall + 115];
+                let up = [GRASS + 60, GRASS + 2640 - 90 * i];
+                add(sign, plank, deep, up, Material::Oak);
+            }
+        }
     }
 
     /// A grid of oak shod with iron, held by the piers beside its slot.
@@ -160,11 +201,11 @@ impl Works {
         let at = [-5, -3, -1, 1, 3, 5].map(|i| middle + i * 470);
         let holes = at.map(|u| [u - 150, u + 150]);
         let block = |w: &Self, s| w.block(0, s, STONE);
-        let reach = [FRONT[0] - 220, FRONT[0] - 400];
-        for (up, front) in courses([SILL - 900, SILL], 450).into_iter().zip(reach) {
+        let reach = [FRONT[0] - 200, FRONT[0] - 340];
+        for (up, front) in courses([SILL - CORBEL, SILL], 380).into_iter().zip(reach) {
             for along in holes {
                 let seat = self.block(0, [along, [front, BACK[0]], up], STONE);
-                self.put(seat);
+                self.put(seat.paint(CARVED));
             }
             // Its weight behind the wall is as much as that in front.
             let deep = [FRONT[0], BACK[0]];
