@@ -1,11 +1,108 @@
-// Window glass and wrought iron.
-fn glazing(c:Cut,kind:i32)->Finish{
-    let q=c.own;
-    if kind==12 {
-        let edge=joint(c,.004);
-        return Finish(mix(vec3(.060,.085,.090),vec3(.250,.420,.380),max(edge,c.fresh)),0.,vec3(0.),.04,0.);
+// Window glass, laid over what is behind it: the sky that it mirrors, the more
+// the flatter one looks at it, its dirt, and green where one looks into its
+// edges. It has a pass of its own, after the water and before the rain.
+@group(1) @binding(1) var<storage,read> cloud_pages:array<u32>;
+fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
+// What a ray meets that leaves a pane outside: clouds, hills, or the trees and
+// the grass around the house.
+fn mirrored(ray:vec3<f32>,day:f32)->vec3<f32>{
+    let around=ray.xz/max(length(ray.xz),1.e-4);
+    let crowns=grains(vec3(around*3.,1.),.22).x*.6+grains(vec3(around*3.,2.),.055).x*.4;
+    let slope=ray.y/max(length(ray.xz),1.e-4);
+    let leaf=grains(vec3(around*3.,slope*2.),.030).x;
+    let wood=vec3(.060,.085,.036)*(.45+.9*leaf);
+    let grass=vec3(.150,.180,.080);
+    let light=.10+.75*day*(.45+.55*climate.solar.w);
+    let ground=mix(wood,grass,smoothstep(-.02,-.10,slope))*light+climate.haze.rgb*.10;
+    let over=smoothstep(-.012,.012,slope-.03-.24*crowns);
+    if over<=0. {return ground;}
+    let sky=sea_sky(ray,climate.sun.xyz,climate.moon.xyz,climate.sun.w,climate.moon.w);
+    return mix(ground,min(sky,vec3(1.6)),over);
+}
+fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    let side=i32(round(s.uv1.y))/8192-1;
+    let q=vec3(s.uv,s.uv1.x);
+    let tone=s.color.r;
+    let own=q+vec3(tone*17.3,fract(tone*7.3)*13.,fract(tone*3.7)*11.);
+    let on=select(select(q.xy,q.xz,side==1),q.yz,side==0);
+    let up=uphill(on,s.position.y);
+    let gap=s.uv2-abs(on);
+    let pixel=max(length(fwidth(s.view_position))*.7,1.e-5);
+    let clear=1.-max(opened(s),sight_fog(s.view_position));
+    if clear<=0. {discard;}
+
+    let eye=normalize((vec4(s.view_position,0.)*u.view).xyz);
+    let flat_=normalize((vec4(s.normal,0.)*u.view).xyz);
+    let a=normalize(cross(flat_,vec3(.13,.31,.94))); let b=cross(flat_,a);
+    // Old panes were blown and rolled out, so they wave, and no two sit alike in
+    // their putty.
+    let wave=grains(own*vec3(1.,.45,1.),.085)-.5;
+    var lean=.020*wave.xy+.030*(roll(vec3(tone*991.,5.,1.)).xy-.5);
+    let torn=grains(own,.0032);
+    if side==3 {lean=1.4*(torn.xy-.5);}
+    let n=normalize(flat_+a*lean.x+b*lean.y);
+    let facing=clamp(-dot(eye,n),.02,1.);
+    let once=.04+.96*pow(1.-facing,5.);
+    // Both of its faces mirror, and more than they would, since the picture has
+    // no light brighter than white.
+    let much=1.35*2.*once/(1.+once);
+    let ray=reflect(eye,n);
+
+    let day=climate.sun.w;
+    let here=indoors(s.position-eye*.20);
+    let there=indoors(s.position+eye*.20);
+    let beam=sunbeam(s.position)*(1.-underground(s.position));
+    let sun=climate.solar.rgb*climate.solar.w*beam;
+    let sky=mix(vec3(.030,.038,.056),vec3(.52,.56,.62),day)*(1.-.45*here);
+    var mirror=vec3(0.);
+    if here<1. {mirror=mirrored(ray,day);}
+    if here>0. {mirror=mix(mirror,hall(s.position,ray,day),here);}
+    var color=mirror*much;
+    // The eye is used to the light outside, so a room looks dark from there.
+    var cover=much*.5+.03+.64*there*(1.-here)*day;
+
+    // Dust sticks to the putty, and most where rain dries last.
+    let film=grains(own,.040);
+    let low=dot(on,up)+dot(s.uv2,abs(up));
+    let corner=exp(-(max(gap.x,0.)+max(gap.y,0.))/.022);
+    let dirt=clamp(.050*film.x*film.y+.30*corner*(.4+film.x)+.20*exp(-min(gap.x,gap.y)/.0040)+.10*exp(-low/.030)*film.z,0.,.6)*step(1.5,f32(side))*step(f32(side),2.5);
+    let lit=sky+.55*sun*abs(dot(flat_,climate.sun.xyz));
+    color=mix(color,vec3(.40,.365,.300)*lit,dirt);
+    cover=max(cover,dirt);
+
+    // Into an edge one looks far through the glass, and that is green.
+    let rim=smoothstep(.12,.40,s.color.a);
+    let glow=lit*1.5+.4*sun;
+    if side<2 || side==3 {
+        let deep=mix(vec3(.070,.260,.190),vec3(.55,.74,.68),select(.12,.65*torn.z,side==3));
+        color=mix(deep*glow,mirror,.35*much);
+        cover=.78;
+    } else {
+        color=mix(color,vec3(.42,.60,.54)*glow,.55*rim);
+        cover=max(cover,.55*rim);
     }
-    let rust=smoothstep(.45,.70,.6*stone_noise(q,220.)+.4*stone_noise(q,1100.));
-    let color=mix(vec3(.130,.130,.135),vec3(.260,.115,.055),rust);
-    return Finish(color,.0014*stone_noise(q,1300.),vec3(0.),mix(.48,.92,rust),.85*(1.-rust));
+    // Drops, each a small lens that shows the world upside down. Large ones run
+    // down and leave a trail of small ones.
+    let rain=climate.field.z*(1.-here);
+    if rain>.03 && side==2 && pixel<.0030 {
+        for(var k=0;k<2;k++) {
+            let wide=select(.0075,.019,k==1);
+            let cell=on/wide+roll(vec3(tone*31.,f32(k),2.)).xy;
+            let r=roll(vec3(floor(cell),tone*97.+f32(k)));
+            let to=(fract(cell)-.22-.56*r.xy)*wide;
+            let size=wide*(.05+.15*r.x*r.y);
+            let drop=step(fract(r.z*7.3),.45*min(rain*1.6,1.))*(1.-smoothstep(size-.5*pixel,size+.5*pixel,length(to)))*(1.-smoothstep(.0015,.0030,pixel));
+            let bright=smoothstep(-.7,.7,-dot(to,up)/size);
+            color=mix(color,mix(vec3(.05,.06,.04),climate.haze.rgb,bright),.50*drop);
+            cover=mix(cover,.55,drop);
+        }
+    }
+    // The sun itself.
+    let toward=max(dot(ray,climate.sun.xyz),0.);
+    color+=sun*(9.*pow(toward,1400.)+.8*pow(toward,120.))*(much+.04);
+    let settled=deposition(s.position);
+    let snow=.94*settled.x*smoothstep(.35,.80,s.local_normal.y);
+    color=mix(color,vec3(.79,.87,.95)*lit*1.3,snow);
+    cover=max(cover,snow);
+    return vec4(color,clamp(cover,0.,1.))*clear;
 }

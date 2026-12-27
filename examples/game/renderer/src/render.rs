@@ -1879,10 +1879,10 @@ impl Inner {
         Ok(())
     }
 
-    fn stones(&mut self) -> Arc<Material> {
+    fn stones(&mut self) -> ruin::Looks {
         match &self.environment {
-            Some(environment) => Arc::clone(&environment.stones),
-            None => self.material(0x9c8a70),
+            Some(environment) => environment.stones.clone(),
+            None => [0x9c8a70, 0x9fb8b4].map(|color| self.material(color)),
         }
     }
 

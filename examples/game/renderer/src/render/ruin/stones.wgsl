@@ -127,7 +127,7 @@ fn finish(c:Cut,material:i32)->Finish{
         case 5,6: {return brick(c,material);}
         case 10,11: {return lining(c,material);}
         case 13,14,15: {return roofing(c,material);}
-        default: {return glazing(c,material);}
+        default: {return iron(c);}
     }
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
