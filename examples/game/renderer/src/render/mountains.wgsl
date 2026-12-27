@@ -3,6 +3,9 @@
 // sees there: which way the ground faces, how far off it is, how deep it lies
 // between its neighbours and how high the sun has to stand to reach it.
 // Lengths are kilometres, x runs east and y south.
+// A compiler puts `ground` in wherever it is called, and it is long. Without a
+// graphics card the whole took a minute to compile with eight calls. Each stage
+// has one, in a loop.
 struct Survey {seed:u32, stage:u32}
 @group(0) @binding(0) var<uniform> survey:Survey;
 @group(0) @binding(1) var<storage,read_write> sky_pages:array<u32>;
@@ -53,8 +56,13 @@ fn gullies(p:vec2<f32>,slope:vec2<f32>,salt:u32)->vec3<f32> {
 // Woods stand on the plain, a dozen metres high.
 fn woods(p:vec2<f32>)->f32 {
     let r=length(p);
-    let stand=swell(p*.9,81u).x+.5*swell(p*2.3,82u).x+.25*swell(p*8.,83u).x;
-    let crowns=.62+.55*swell(p*70.,84u).x+.45*swell(p*160.,85u).x+.35*swell(p*23.,86u).x;
+    // How often each swell comes, and its share in where woods stand and in their crowns.
+    var octaves=array(vec3(.9,1.,0.),vec3(2.3,.5,0.),vec3(8.,.25,0.),vec3(70.,0.,.55),vec3(160.,0.,.45),vec3(23.,0.,.35));
+    var stand=0.; var crowns=.62;
+    for(var k=0u;k<6u;k++) {
+        let high=swell(p*octaves[k].x,81u+k).x;
+        stand+=octaves[k].y*high; crowns+=octaves[k].z*high;
+    }
     return .015*crowns*smoothstep(.02,.07,stand)*smoothstep(.55,.62,r)*(1.-smoothstep(4.,6.,r));
 }
 // Height over the plain.
@@ -118,17 +126,24 @@ fn look_out(column:i32) {
         var at=f32(k);
         var seen=steps_up(post(column,k),distance_of(at));
         if seen>top-2. && k+1<RINGS && steps_up(post(column,k+1),distance_of(at+1.))<seen {
-            // A crest, which rarely lies on a ring.
+            // A crest, which rarely lies on a ring: seven times two places
+            // between a and b, then the middle of what is left.
             var a=at-1.; var b=at+1.;
-            for(var j=0;j<7;j++) {
-                let c=mix(a,b,.382); let d=mix(a,b,.618);
-                let rc=distance_of(c); let rd=distance_of(d);
-                let way=way_of(f32(column));
-                if steps_up(ground(way*rc),rc)<steps_up(ground(way*rd),rd) {a=c;} else {b=d;}
+            var before=0.;
+            for(var j=0;j<15;j++) {
+                let c=mix(a,b,select(select(.618,.382,(j&1)==0),.5,j==14));
+                let r=distance_of(c);
+                let up=steps_up(ground(way_of(f32(column))*r),r);
+                if j==14 {
+                    if up>seen {seen=up; at=c;}
+                } else if (j&1)==0 {
+                    before=up;
+                } else if before<up {
+                    a=mix(a,b,.382);
+                } else {
+                    b=c;
+                }
             }
-            let r=distance_of(.5*(a+b));
-            let crest=steps_up(ground(way_of(f32(column))*r),r);
-            if crest>seen {seen=crest; at=.5*(a+b);}
         }
         while line<RIDGE_SIZE.y && f32(line)<seen {
             sky_pages[base+u32(line*RIDGE_SIZE.x)]=bitcast<u32>(distance_of(at));
@@ -150,14 +165,21 @@ fn examine(at:vec2<i32>) {
     if r<=0. {sky_pages[more]=0u; return;}
     let way=way_of(f32(at.x));
     var before=r*pow(NEAR/FAR,1.9/f32(RINGS-1));
-    for(var k=0;k<5;k++) {
+    // Five times closer to where the ground reaches this step, then its height
+    // there and a little to the east and south.
+    var e=0.; var here=0.; var grade=vec2(0.);
+    for(var k=0;k<8;k++) {
         let half=.5*(before+r);
-        if steps_up(ground(way*half),half)<f32(at.y) {before=half;} else {r=half;}
+        if k==5 {e=max(.012,r*.0016);}
+        let high=ground(select(way*r+vec2(select(0.,e,k==6),select(0.,e,k==7)),way*half,k<5));
+        switch k {
+            case 5: {here=high;}
+            case 6: {grade.x=high-here;}
+            case 7: {grade.y=high-here;}
+            default: {if steps_up(high,half)<f32(at.y) {before=half;} else {r=half;}}
+        }
     }
     let p=way*r;
-    let e=max(.012,r*.0016);
-    let here=ground(p);
-    let grade=vec2(ground(p+vec2(e,0.)),ground(p+vec2(0.,e)))-here;
     let normal=normalize(vec3(-grade.x,e,-grade.y));
     var around=0.;
     for(var k=0;k<12;k++) {
