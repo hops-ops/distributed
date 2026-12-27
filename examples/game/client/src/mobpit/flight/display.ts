@@ -13,7 +13,7 @@ const put = (e: HTMLElement, value: string) => {
 };
 type Project = (x: number, y: number, up: number) => Float64Array;
 
-function guidance(s: Instruments, pad: boolean, route: Course | undefined): [string, string] {
+function guidance(s: Instruments, pad: boolean, route: Course | undefined, hasFlown: boolean): [string, string] {
 	const use = pad ? 'Y' : 'F';
 	const lift = pad ? 'RT' : 'Space';
 	const lower = pad ? 'LT' : 'Shift';
@@ -44,7 +44,7 @@ function guidance(s: Instruments, pad: boolean, route: Course | undefined): [str
 		if (s.height < 5 && s.climb <= 0 && heli) return [lower, 'Lower onto the skids'];
 		return ['', ''];
 	}
-	if (s.ticks > 0) return [use, 'Hold to shut down and exit'];
+	if (s.ticks > 0 || (hasFlown && s.speed < .42)) return [use, 'Hold to shut down and exit'];
 	if (heli) return [lift, 'Raise collective to lift off'];
 	if (s.speed >= .42 && s.power < .18) return ['B', 'Brake to a stop'];
 	if (s.speed >= 17) return [lift, 'Rotate   ·   Ease the nose up'];
@@ -221,6 +221,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	let next = 0;
 	let selected = false;
 	let lastSlot = 0;
+	let hasFlown = false;
 	let padNext = false;
 	const toggle = () => {
 		show = !show;
@@ -263,12 +264,14 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 				next = heli ? 2 : 3;
 				selected = false;
 			}
+			// Keep the landing prompt when the overlay is toggled during a flight.
+			hasFlown = s.phase === 3 && (s.air || hasFlown);
 			const up = padPressed(12);
 			if (up && !padNext) cycle();
 			padNext = up;
 			if (!show) return;
 			const route = flying && (selected || s.air) ? course(s, next) : undefined;
-			const [key, text] = guidance(s, pad, route);
+			const [key, text] = guidance(s, pad, route, hasFlown);
 			prompt.hidden = !text;
 			button.hidden = !key;
 			put(button, key);

@@ -2721,8 +2721,7 @@ impl Inner {
             );
             // A negative diameter enables an eye cutaway for other actors.
             // In first person a nearby enemy is the target, never an obstacle.
-            if entity.mine && self.first_person && entity.ride.is_some_and(|s| s.progress >= 0.978)
-            {
+            if entity.mine && self.first_person && entity.ride.is_some() {
                 // The pilot's own hands and lap remain visible. Only cut the
                 // skin around the eyes in the colour pass, preserving shadows.
                 pose[3][3] = 0.16;

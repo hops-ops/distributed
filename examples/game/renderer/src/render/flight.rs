@@ -472,7 +472,9 @@ impl World {
             .map_or(self.walker, |i| self.fleet[i].pose.velocity);
         values[0] = self.own.map_or(0., |i| {
             let seat = self.fleet[i].pose;
-            f32::from(first && seat.progress >= 0.978) * (1. - seat.ride().door() as f32)
+            f32::from(first)
+                * ramp(0.46, 0.69, seat.progress) as f32
+                * (1. - seat.ride().door() as f32)
         });
         values[1] = (motion.length() / 58.).min(1.) as f32;
         values[2] = if self.own.is_none() {

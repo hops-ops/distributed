@@ -55,6 +55,34 @@ impl Climb {
         mouth * (1. - ramp(0.445, 0.771, self.t))
     }
 
+    pub fn duck(self) -> f64 {
+        ramp(0.24, 0.40, self.t) * (1. - ramp(0.59, 0.82, self.t))
+    }
+
+    /// Follow the head over the tread and under the top seal. The
+    /// pilot looks down at the latch, through the opening and back at
+    /// the inside pull. The return trip follows this same curve.
+    pub fn view(self) -> (V, f64, f64) {
+        let t = self.t;
+        let duck = self.duck();
+        let yaw = self.yaw();
+        let shoulder = 0.09 + 0.214 * duck;
+        let head = self.hips(0.94)
+            + v(
+                shoulder * yaw.cos(),
+                0.68 - 0.092 * duck,
+                -shoulder * yaw.sin(),
+            );
+        let settle = ramp(0.61, 0.94, t);
+        let latch = ramp(0., 0.146, t) * (1. - ramp(0.185, 0.36, t));
+        let step = ramp(0.20, 0.39, t) * (1. - ramp(0.47, 0.73, t));
+        let pull = ramp(0.608, 0.794, t) * (1. - ramp(0.835, 1., t));
+        let look =
+            yaw - if self.heli() { 0.447 } else { 0.189 } * latch - 0.305 * step - 0.666 * pull;
+        let pitch = -0.203 - 0.355 * latch - 0.406 * step - 0.286 * pull;
+        (head.lerp(super::eye(self.kind), settle), look, pitch)
+    }
+
     pub fn hips(self, standing: f64) -> V {
         let t = self.t;
         let seat = seat(self.kind);
@@ -205,6 +233,37 @@ mod tests {
             for side in [-1., 1.] {
                 assert!(path.hand(side, controls).distance(controls) < 1e-5);
             }
+        }
+    }
+
+    #[test]
+    fn the_eye_camera_crosses_the_open_door_before_sitting() {
+        for kind in [Kind::Helicopter, Kind::Plane] {
+            let [f, r] = kind.door();
+            let mut path = Climb {
+                kind,
+                t: 0.,
+                from: v(f.into(), 0., r.into()),
+            };
+            let mut prev = path.view();
+            let mut crossings = 0;
+            let side = hinge(kind).z;
+            for step in 1..=100 {
+                path.t = f64::from(step) / 100.;
+                let next = path.view();
+                assert!(prev.0.distance(next.0) < 0.12);
+                assert!((prev.1 - next.1).abs() < 0.13);
+                if prev.0.z > side && next.0.z <= side {
+                    crossings += 1;
+                    assert_eq!(path.door(), 1.);
+                    assert!(next.0.y < 1.89 && next.0.y > 1.39);
+                    assert!(next.0.x > jamb(kind).x + 0.1 && next.0.x < hinge(kind).x - 0.1);
+                }
+                prev = next;
+            }
+            assert_eq!(crossings, 1);
+            assert!(prev.0.distance(super::super::eye(kind)) < 1e-8);
+            assert!(prev.1.abs() < 1e-8 && (prev.2 + 0.203).abs() < 1e-8);
         }
     }
 

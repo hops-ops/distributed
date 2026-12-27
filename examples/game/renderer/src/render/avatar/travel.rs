@@ -313,7 +313,7 @@ impl Travel {
         let t = ride.progress;
         let path = ride.path();
         let climb = ramp(0.4, 0.85, t);
-        let duck = ramp(0.24, 0.40, t) * (1. - ramp(0.59, 0.82, t));
+        let duck = path.duck();
         let turning = ramp(0., 0.17, t);
         let local = Q::from_rotation_y(path.yaw());
         let waist = self.rest.y * self.stature[1];
