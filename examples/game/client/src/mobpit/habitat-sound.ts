@@ -17,7 +17,10 @@ export class HabitatSound {
 	private lastSent = -Infinity;
 	private seenStrikes = new Set<number>();
 
-	constructor(signal: AbortSignal) {
+	private airfield: boolean;
+
+	constructor(signal: AbortSignal, airfield = false) {
+		this.airfield = airfield;
 		this.signal = signal;
 		signal.addEventListener('abort', () => this.stop(), { once: true });
 		document.addEventListener('visibilitychange', () => this.visibility(), { signal });
@@ -64,7 +67,7 @@ export class HabitatSound {
 			numberOfInputs: 0,
 			numberOfOutputs: 1,
 			outputChannelCount: [2],
-			processorOptions: { wasmBytes, frameLength: FRAME_LENGTH },
+			processorOptions: { wasmBytes, frameLength: FRAME_LENGTH, airfield: this.airfield },
 		});
 		this.node = node;
 		this.gain = gain;
@@ -159,7 +162,7 @@ export class HabitatSound {
 		// Retain the event history across user stop/start cycles; the Rust
 		// mixer additionally de-duplicates IDs throughout a worklet session.
 		const id = frame[10];
-		if (Number.isFinite(id) && id > 0 && Number.isFinite(frame[14]) && frame[14] > 0) {
+		if (!this.airfield && Number.isFinite(id) && id > 0 && Number.isFinite(frame[14]) && frame[14] > 0) {
 			if (this.seenStrikes.has(id)) frame[10] = 0;
 			else this.seenStrikes.add(id);
 		}

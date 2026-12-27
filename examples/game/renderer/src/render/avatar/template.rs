@@ -51,7 +51,7 @@ impl Template {
             }
             nodes.push(id);
         }
-        let playback = playback::Bank::new(&scene, instance.clips)?;
+        let playback = playback::Bank::new(&scene, &nodes, instance.clips)?;
         Ok(Rc::new(Self {
             scene,
             nodes,

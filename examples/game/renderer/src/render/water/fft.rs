@@ -3,7 +3,7 @@
 use super::*;
 use distributed_game_world::water::spectral::{Spectrum, AREA, CASCADES, N};
 
-pub(super) struct GpuOcean {
+pub(in crate::render) struct GpuOcean {
     modes: GpuBuffer,
     params: GpuBuffer,
     history: [GpuBuffer; 2],

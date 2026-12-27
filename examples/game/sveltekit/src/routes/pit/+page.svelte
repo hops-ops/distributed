@@ -3,6 +3,7 @@
  import { onMount } from 'svelte';
  import { beforeNavigate } from '$app/navigation';
  import { gameTicketSource } from '@hops-ops/distributed/sveltekit/game';
+ import { AIRFIELD_ZONE } from '#mobpit';
  import { setPitHost } from '$arena/mobpit/host.ts';
  import '$arena/shared/style.css';
  import '$arena/mobpit/style.css';
@@ -10,7 +11,8 @@
  import Leaderboard from '$lib/pit/Leaderboard.svelte';
 
  let { data } = $props();
- const habitats = $derived(page.url.searchParams.get('world') !== 'grid');
+ const atField = $derived(data.zone === AIRFIELD_ZONE);
+ const habitats = $derived(!atField && page.url.searchParams.get('world') !== 'grid');
  let webgpu = $state(false);
  let statsOpen = $state(false);
  let failure = $state('');
@@ -41,6 +43,10 @@
   });
   const babylon = new URL(location.href).searchParams.get('renderer') === 'babylon'
    || !import.meta.env.MOBPIT_WEBGPU || !('gpu' in navigator);
+  if (atField && babylon) {
+   failure = 'Kestrel Sound requires WebGPU. Choose Return to Mob Pit under Player stats.';
+   return;
+  }
   webgpu = !babylon;
   const entry = babylon ? import('$arena/mobpit/main.ts') : import('$arena/mobpit/webgpu.ts');
   void entry.then(module => {
@@ -68,12 +74,18 @@
 <p id="webgpu-status" class="webgpu-status" hidden></p>
 {#if failure}<p class="webgpu-status" role="alert">{failure}</p>{/if}
 
-<details class="player-data" bind:open={statsOpen}>
+<details class="player-data" class:airfield={atField} bind:open={statsOpen}>
  <summary>Player stats</summary>
- <a href={habitats ? '/pit?world=grid' : '/pit'} data-sveltekit-reload>
-  {habitats ? 'Show grid' : 'Explore habitats'}
- </a>
- {#if webgpu}
+ {#if atField}
+  <a href="/pit?airfield=0" data-sveltekit-reload>Return to Mob Pit</a>
+  <p>Hold F at a pilot door, start with R and switch cameras with V. Land and stop before holding F to get out.</p>
+ {:else}
+  <a href={habitats ? '/pit?world=grid' : '/pit'} data-sveltekit-reload>
+   {habitats ? 'Show grid' : 'Explore habitats'}
+  </a>
+  {#if webgpu}<a href="/pit?airfield=1" data-sveltekit-reload>Fly at Kestrel Sound</a>{/if}
+ {/if}
+ {#if webgpu && !atField}
   <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. Press Z or click the left stick (L3) to blast the ground ahead or aim in first person with V. Hold Q to fly with Skyweave.</p>
  {/if}
  <MyStats />
@@ -86,6 +98,8 @@
  @media (min-width: 1121px) {
   :global(.habitat-play) .player-data { bottom: 64px; right: 30px; }
  }
+ .player-data.airfield { bottom: auto; top: 93px; max-height: calc(100vh - 125px); overflow: auto; }
+ .player-data a { display: block; margin-top: 6px; }
  .player-data p { max-width: 32ch; }
  summary { cursor: pointer; }
  a { color: #ffd166; }
