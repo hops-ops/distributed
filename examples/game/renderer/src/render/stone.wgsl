@@ -105,7 +105,9 @@ fn stone_bed(q:vec3<f32>,code:vec2<f32>)->vec4<f32>{
         case 3: {
             let column=stone_noise(q*vec3(1.,.02,1.),64.);
             color=mix(vec3(.050,.052,.060),vec3(.150,.146,.150),.55*column+.45*tone.x);
-            color=mix(color,vec3(.26,.135,.070),.62*smoothstep(.56,.80,.6*streak+.4*warp));
+            // Rust, where water has stood in the cracks.
+            let rust=stone_noise(q.zxy*vec3(1.,1.,.4),190.);
+            color=mix(color,vec3(.215,.135,.085),.50*smoothstep(.56,.80,.35*streak+.25*warp+.40*rust));
         }
         default: {
             // Pale, and flushed with pink where the feldspar gathers. Water
@@ -213,7 +215,7 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     let fertile=array(-.05,-.13,0.,.05)[kind];
     let lichen=smoothstep(.58,.66,.55*grain+.45*warp+.16*open-.05+.20*grit+fertile);
     var crust=mix(vec3(.43,.43,.27),vec3(.55,.53,.46),small.z);
-    if kind==SLATE || kind==BASALT {crust=mix(vec3(.46,.47,.42),vec3(.58,.33,.08),step(.62,small.z));}
+    if kind==SLATE || kind==BASALT {crust=mix(vec3(.46,.47,.42),vec3(.42,.30,.12),step(.80,small.z));}
     color=mix(color,crust,.42*lichen);
     let moss=smoothstep(.62,.72,.5*warp+.5*grain+.26*open+.24*grit+fertile)*open;
     color=mix(color,vec3(.115,.155,.055)*(1.+1.1*grit),.8*moss);

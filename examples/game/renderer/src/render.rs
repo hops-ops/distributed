@@ -1603,7 +1603,9 @@ impl RoomChunk {
             }
             // Loose soil is separate from the block and its detail level.
             masonry.fragments = old.fragments;
-            gpu.dispose(old.surface.node).map_err(|e| e.to_string())?;
+            for node in old.nodes() {
+                gpu.dispose(node).map_err(|e| e.to_string())?;
+            }
         }
         self.structure = Some(masonry);
         self.tree_cover = tree_cover;
@@ -4298,7 +4300,7 @@ impl Inner {
             for surface in room
                 .static_surfaces
                 .iter()
-                .chain(room.structure.iter().map(|m| &m.surface))
+                .chain(room.structure.iter().flat_map(|m| m.surfaces()))
                 .chain(room.tree_cover.iter().map(|trees| &trees.surface))
                 .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
             {
@@ -4568,7 +4570,7 @@ impl Inner {
                 for surface in room
                     .structure
                     .iter()
-                    .map(|m| &m.surface)
+                    .flat_map(|m| m.surfaces())
                     .chain(room.tree_cover.iter().map(|trees| &trees.surface))
                     .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
                 {

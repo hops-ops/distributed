@@ -18,7 +18,7 @@ struct Grain {
 // `years` how many rings there are to a metre.
 fn grain(c:Cut,q:vec3<f32>,heart:vec2<f32>,years:f32)->Grain{
     // Under paint it only shows from close by.
-    if c.paint>0 && c.paint<4 && fine(c,.0065)<=0. {return Grain(.36,0.,9.,0.,vec3(.5),vec3(.5));}
+    if c.paint>0 && c.paint!=4 && c.paint!=5 && fine(c,.0065)<=0. {return Grain(.36,0.,9.,0.,vec3(.5),vec3(.5));}
     var g:Grain;
     let sway=grains(vec3(q.x*.55+c.tone*40.,c.tone*17.,3.),1.)-.5;
     let pith=q.yz-heart-vec2(.050,.034)*sway.xy;
@@ -149,11 +149,14 @@ fn nails(c:Cut,gap:f32,high:f32,size:f32)->vec2<f32>{
     let run=(1.-smoothstep(.002,.005,to))*step(up,0.);
     return vec2(head*fine(c,1.6*size),run*exp(up*9.)*fine(c,.008));
 }
+// What shop fronts are painted with: green, ochre, black and olive.
+const STREET=array<vec3<f32>,4>(vec3(.035,.085,.060),vec3(.480,.270,.075),vec3(.035,.036,.040),vec3(.130,.140,.070));
 // A coat of paint on a board. Rain and hands wear it off where it stands out.
 fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
     var coat=vec3(.755,.745,.700);
     if c.paint==2 {coat=mix(vec3(.270,.088,.095),vec3(.345,.116,.124),fract(c.tone*5.3));}
     if c.paint==3 {coat=vec3(.082,.128,.168);}
+    if c.paint>5 {coat=STREET[min(c.paint,9)-6];}
     let out=1.-c.inside;
     let brush=detail(c,vec3(c.own.x*.02,c.own.yz),.0026);
     let blot=grains(vec3(c.own.x*.35,c.own.yz),.090);
@@ -213,7 +216,7 @@ fn lumber(c:Cut,kind:i32)->Finish{
                 look.color=mix(look.color,vec3(.20,.19,.18),.8*nail.x);
             }
         }
-        case 1,2,3: {look=painted(c,wood,g);}
+        case 1,2,3,6,7,8,9: {look=painted(c,wood,g);}
         case 4: {
             // Oiled, and walked on.
             let k=fract(c.tone*5.3);

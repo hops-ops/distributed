@@ -5,9 +5,15 @@ use super::{grid, tint, Architecture, Color, PitRoomContext, Point, Surface, GOL
 use game_sim::mobpit::city::{self, Building, CitySolid, Damage, Part, Trade, DOOR, WALL};
 use std::ops::Range;
 
+mod facade;
 mod fittings;
 pub(crate) mod fixtures;
 mod street;
+mod works;
+
+use facade::Style;
+pub(crate) use works::Works;
+use works::{of, Of};
 
 #[derive(Clone, Default)]
 pub(crate) struct State {
@@ -53,13 +59,6 @@ impl State {
 // Mirrored in city.wgsl. The low three bits select a surface, the next two
 // its condition. The fourth bank holds woven fabric and hanging signs.
 pub(super) const BAYS: u8 = 128;
-const BRICK: u8 = 0;
-const SHOP: u8 = 1;
-const HALL: u8 = 2;
-const PLAIN: u8 = 3;
-const LIME: u8 = 4;
-const BOARDS: u8 = 5;
-const TILES: u8 = 6;
 const STOCK: u8 = 7;
 const RUNNER: u8 = 24;
 const STREET: u8 = BAYS | super::PAVEMENT;
@@ -125,12 +124,21 @@ pub(crate) fn boxes(parts: &[CitySolid], damage: &Damage) -> Architecture {
 }
 
 struct Shop<'a> {
+    /// What is woven, grows or glows. All else is built.
     m: &'a mut Architecture,
     trees: &'a mut Architecture,
+    works: &'a mut Works,
     b: Building,
     state: &'a State,
     dye: Color,
-    wall: Color,
+    style: Style,
+    /// Its own number, for what no two houses have alike.
+    tone: f32,
+    /// The colour of its render, and the paint of its joinery.
+    coat: u8,
+    paint: u8,
+    quoins: bool,
+    shutters: bool,
     finish: &'a mut dyn FnMut(Range<usize>, u8),
 }
 
@@ -139,15 +147,35 @@ impl Shop<'_> {
         let [x, z] = self.b.point(x, z);
         [x, h, z]
     }
-    fn block(&mut self, p: Point, mut size: Point, c: Color, s: Surface) {
+    /// A piece that stands on `p`, with the sides of it that are `shown`.
+    fn piece(
+        &mut self,
+        [x, h, z]: Point,
+        size: Point,
+        of: Of,
+        shown: impl Fn(usize, bool) -> bool,
+    ) {
+        let middle = self.point([x, h + 0.5 * size[1], z]);
+        let axes = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(|a| self.way(a));
+        let half = size.map(|v| 0.5 * v);
+        self.works.block(middle, half, axes, of, 0., shown);
+    }
+    fn block(&mut self, p: Point, size: Point, of: Of) {
+        self.piece(p, size, of, |axis, far| axis != 1 || far || p[1] > 0.08);
+    }
+    fn beam(&mut self, a: Point, b: Point, thick: f32, of: Of) {
+        let (a, b) = (self.point(a), self.point(b));
+        self.works.beam(a, b, thick, of);
+    }
+    fn turn(&mut self, foot: Point, profile: &[[f32; 2]], sides: usize, of: Of) {
+        let foot = self.point(foot);
+        self.works.turned(foot, profile, sides, of);
+    }
+    fn cloth(&mut self, p: Point, mut size: Point, c: Color) {
         if self.b.turn % 2 == 1 {
             size.swap(0, 2);
         }
-        slab(self.m, self.point(p), size, c, s);
-    }
-    fn beam(&mut self, a: Point, b: Point, r: f32, c: Color, s: Surface) {
-        self.m
-            .limb_as(self.point(a), self.point(b), [r; 2], c, 4, s);
+        slab(self.m, self.point(p), size, c, Surface::Fabric);
     }
     fn panel<const N: usize>(&mut self, points: [Point; N], c: Color, s: Surface) {
         let face = points.map(|p| self.point(p));
@@ -156,258 +184,12 @@ impl Shop<'_> {
     fn tag(&mut self, first: usize, role: u8, grade: u8) {
         (self.finish)(first..self.m.materials.len(), BAYS + role + 8 * grade);
     }
-    fn glass(&mut self, pts: [Point; 4], color: Color, role: u8, grade: u8) {
-        let first = self.m.materials.len();
-        self.panel(pts, color, Surface::Masonry);
-        self.tag(first, role, grade);
-    }
-    fn surface(&mut self, p: CitySolid, c: Color, s: Surface) {
+    fn solid(&mut self, p: CitySolid, of: Of) {
         self.block(
             [(p.x0 + p.x1) * 0.5, p.base, (p.y0 + p.y1) * 0.5],
             [p.x1 - p.x0, p.top - p.base, p.y1 - p.y0],
-            c,
-            s,
+            of,
         );
-    }
-
-    /// Turn a bay to the front elevation temporarily. These extents are
-    /// exactly the collision box even for the two shortened side walls.
-    fn wall(&mut self, p: CitySolid, side: u8, door: bool, grade: u8) {
-        let (a, b, d) = match side {
-            0 => (p.x0, p.x1, -p.y0),
-            1 => (p.y0, p.y1, p.x1),
-            2 => (-p.x1, -p.x0, p.y1),
-            _ => (-p.y1, -p.y0, -p.x0),
-        };
-        let turn = self.b.turn;
-        self.b.turn = (turn + side) % 4;
-        let l = city::level(p.member);
-        let (x, w, z, h, top) = ((a + b) * 0.5, b - a, -d, p.base, p.top);
-        let back = z + WALL;
-        let ground = l == 0;
-        let hall = self.b.trade == Trade::Hall;
-        let brick = self.b.key & 4 == 0;
-        let role = if door {
-            PLAIN
-        } else if ground && hall {
-            HALL
-        } else if ground && side == 0 {
-            SHOP
-        } else if side % 2 == 1 && (p.member.is_multiple_of(3) || (ground && side == 1)) {
-            PLAIN
-        } else if brick || ground {
-            BRICK
-        } else {
-            LIME
-        };
-        let wall = if ground && !hall {
-            tint(self.wall, 0.79)
-        } else {
-            self.wall
-        };
-        if grade == 3 {
-            // Torn headers, broken brick ends and timber sit on the surviving
-            // deck, never in the opening at player height.
-            if self.state.near() {
-                self.breach(p, side, a, b, z);
-            }
-            if !door && !self.state.skyline() {
-                self.rubble([x, h, z + 0.08], w, u32::from(p.member), Some(side));
-            }
-            self.b.turn = turn;
-            return;
-        }
-        self.glass(
-            [[a, h, z], [a, top, z], [b, top, z], [b, h, z]],
-            wall,
-            role,
-            grade,
-        );
-        if self.state.skyline() {
-            self.b.turn = turn;
-            return;
-        }
-        if self.state.near() {
-            self.glass(
-                [[b, h, back], [b, top, back], [a, top, back], [a, h, back]],
-                tint(STONE, 0.84),
-                role,
-                grade,
-            );
-        }
-        if self.state.near() || !self.state.damage.bytes().is_empty() {
-            // Jambs and soffits are visible through a doorway or a breach.
-            for (x, z0, z1) in [(a, back, z), (b, z, back)] {
-                self.panel(
-                    [[x, h, z0], [x, top, z0], [x, top, z1], [x, h, z1]],
-                    wall,
-                    Surface::Masonry,
-                );
-            }
-            if door {
-                self.panel(
-                    [[a, h, z], [b, h, z], [b, h, back], [a, h, back]],
-                    WOOD,
-                    Surface::Timber,
-                );
-            }
-            if !self.b.covered(&self.state.damage, l) {
-                self.panel(
-                    [[a, top, back], [b, top, back], [b, top, z], [a, top, z]],
-                    STONE,
-                    Surface::Masonry,
-                );
-            }
-        }
-        if ground {
-            if door {
-                self.door(side == 0, z, top, hall);
-            } else {
-                self.block(
-                    [x, 0., z],
-                    [w, 0.36, 0.21],
-                    tint(STONE, 0.61),
-                    Surface::Masonry,
-                );
-                self.block(
-                    [a + 0.09, 0.34, z],
-                    [0.18, top - 0.34, 0.19],
-                    if hall { STONE } else { WOOD },
-                    Surface::Timber,
-                );
-                if self.state.near() {
-                    self.block([x, 0.03, back], [w, 0.58, 0.09], WOOD, Surface::Timber);
-                    self.block([x, 0.605, back], [w, 0.065, 0.16], OAK, Surface::Timber);
-                    self.block(
-                        [a + 0.08, 0., back],
-                        [0.16, top, 0.15],
-                        WOOD,
-                        Surface::Timber,
-                    );
-                }
-                if side == 0 && !hall {
-                    self.canopy(a, b, z);
-                    if self.state.near() && a.abs().max(b.abs()) > self.b.width - 0.02 {
-                        self.goods(a, b, z);
-                    }
-                }
-            }
-        }
-        if role != PLAIN {
-            let (width, sill) = match role {
-                SHOP => (0.81, 0.23),
-                HALL => (0.61, 0.16),
-                _ => (0.53, 0.245),
-            };
-            let y = h + (top - h) * sill;
-            let sill_width = w * width + 0.16;
-            if self.state.near() || side == 0 {
-                self.block(
-                    [x, y - 0.12, z - 0.063],
-                    [sill_width, 0.119, 0.25],
-                    STONE,
-                    Surface::Masonry,
-                );
-            }
-            if self.state.near() {
-                self.block(
-                    [x, y - 0.08, back + 0.045],
-                    [sill_width, 0.08, 0.18],
-                    OAK,
-                    Surface::Timber,
-                );
-                let lintel = h
-                    + (top - h)
-                        * if role == HALL {
-                            0.89
-                        } else if role == SHOP {
-                            0.85
-                        } else {
-                            0.818
-                        };
-                // A single sash sits on the street face. Connect the two
-                // sides of the opening with a deep sill and curved reveals.
-                let half = 0.5 * w * width;
-                let arched = role == HALL || (role != SHOP && h < city::STOREY + 0.01);
-                let rise = if arched {
-                    0.5 * width * (lintel - y)
-                } else {
-                    0.
-                };
-                let spring = lintel - rise;
-                let shade = tint(wall, 0.57);
-                let mut reveal = |a: [f32; 2], b: [f32; 2]| {
-                    self.panel(
-                        [
-                            [a[0], a[1], z],
-                            [a[0], a[1], back],
-                            [b[0], b[1], back],
-                            [b[0], b[1], z],
-                        ],
-                        shade,
-                        Surface::Masonry,
-                    );
-                };
-                reveal([x - half, y], [x + half, y]);
-                reveal([x - half, spring], [x - half, y]);
-                reveal([x + half, y], [x + half, spring]);
-                if arched {
-                    let at = |i: f32| {
-                        let (s, c) = (std::f32::consts::PI * i / 8.).sin_cos();
-                        [x + half * c, spring + rise * s]
-                    };
-                    for i in 0..8 {
-                        reveal(at(i as f32), at((i + 1) as f32));
-                    }
-                } else {
-                    reveal([x + half, lintel], [x - half, lintel]);
-                }
-                let trim = if role == SHOP { INK } else { tint(STONE, 0.89) };
-                self.block(
-                    [x, lintel, z],
-                    [sill_width, 0.11, 0.17],
-                    trim,
-                    Surface::Masonry,
-                );
-                for sign in [-1., 1.] {
-                    let edge = x + sign * (sill_width * 0.5 - 0.045);
-                    self.block(
-                        [edge, y, z],
-                        [0.09, lintel - y, 0.145],
-                        trim,
-                        Surface::Timber,
-                    );
-                    if l > 0 && self.b.key % 3 == 1 && side.is_multiple_of(2) && w > 1.85 {
-                        let shutter = w * 0.125;
-                        self.block(
-                            [edge + sign * (shutter * 0.5 + 0.05), y + 0.035, z - 0.055],
-                            [shutter, lintel - y - 0.09, 0.08],
-                            tint(self.dye, 0.71),
-                            Surface::Timber,
-                        );
-                    }
-                }
-            }
-        }
-        // Half-timbered houses and stone townhouses have different rhythms.
-        if !ground && !brick && !hall && self.b.key & 8 != 0 {
-            self.block(
-                [a + 0.055, h, z],
-                [0.11, top - h, 0.12],
-                WOOD,
-                Surface::Timber,
-            );
-            if self.state.near() && role == PLAIN {
-                self.beam(
-                    [a + 0.08, h, z - 0.03],
-                    [b - 0.08, top, z - 0.03],
-                    0.094,
-                    WOOD,
-                    Surface::Timber,
-                );
-            }
-        }
-        self.b.turn = turn;
     }
 
     fn assemble(&mut self) {
@@ -427,20 +209,14 @@ impl Shop<'_> {
             if grade == 3 {
                 return;
             }
-            let timber = tint(WOOD, 1. - 0.25 * f32::from(grade));
             match part {
-                Part::Deck | Part::Gallery if near => {
-                    let start = self.m.materials.len();
-                    self.surface(p, OAK, Surface::Timber);
-                    self.tag(start, BOARDS, grade);
-                }
+                Part::Deck | Part::Gallery if near => self.solid(p, of::FLOOR),
                 Part::Stair if near => {
-                    self.surface(p, timber, Surface::Timber);
+                    self.solid(p, of::WOOD);
                     self.block(
                         [(p.x0 + p.x1) * 0.5, p.top - 0.055, (p.y0 + p.y1) * 0.5],
                         [p.x1 - p.x0 + 0.035, 0.056, p.y1 - p.y0 + 0.044],
-                        OAK,
-                        Surface::Timber,
+                        of::BOARD,
                     );
                     if (p.top - b.floor(level + 1)).abs() < 0.01
                         || (p.top - city::GALLERY).abs() < 0.01
@@ -453,13 +229,13 @@ impl Shop<'_> {
                         self.balustrade(f);
                     }
                 }
-                Part::Rail if near => self.rail(p, timber),
-                Part::Settle if near => self.settle(p, timber),
-                Part::Counter if near => self.counter(p, timber),
-                Part::Partition if near => self.partition(p, timber),
+                Part::Rail if near => self.rail(p),
+                Part::Settle if near => self.settle(p),
+                Part::Counter if near => self.counter(p),
+                Part::Partition if near => self.partition(p),
                 Part::Shelves if near => self.shelves(p, grade),
                 Part::StreetTree if !self.state.skyline() => self.tree(p, grade),
-                Part::Goods if near => self.stockpile(p, timber),
+                Part::Goods if near => self.stockpile(p),
                 _ => {}
             }
         });
@@ -473,20 +249,19 @@ impl Shop<'_> {
             }
             if b.covered(damage, l) {
                 let h = b.floor(l + 1);
-                // Each deck has one skirt around its rim. A shallow lip
-                // casts a real shadow across the row below.
-                let trim = if l == 0 || b.key & 8 != 0 {
-                    WOOD
-                } else {
-                    tint(STONE, 0.76)
+                // A course that stands out around each deck casts a shadow
+                // across the row below.
+                let of = match self.style {
+                    Style::Timbered => of::OAK,
+                    Style::Brick if l > 0 => of::BRICKWORK,
+                    _ => of::ASHLAR,
                 };
-                let w = b.width + 0.105;
-                let d = b.depth + 0.105;
-                let bottom = ring([0., h - 0.219, 0.], w, d).map(|p| self.point(p));
-                let top = bottom.map(|[x, _, z]| [x, h + 0.018, z]);
-                self.m.join_as(&bottom, &top, trim, Surface::Timber);
+                for side in 0..4 {
+                    self.turned(side, |s| s.course(side, h, of));
+                }
                 if !near {
-                    self.m.top_as(&top, OAK, Surface::Timber);
+                    let deck = [2. * b.width, 0.02, 2. * b.depth];
+                    self.block([0., h - 0.02, 0.], deck, of::FLOOR);
                 }
                 if l == b.floors {
                     self.crown();
@@ -503,7 +278,8 @@ pub(super) fn build(
     state: &State,
     cuts: &game_sim::mobpit::earth::Excavation,
     mut finish: impl FnMut(Range<usize>, u8),
-) {
+) -> Works {
+    let mut works = Works::default();
     let first = m.materials.len();
     street::pave(m, cuts);
     finish(first..m.materials.len(), STREET);
@@ -518,87 +294,65 @@ pub(super) fn build(
             Trade::Inn => DYES[0],
             Trade::Cloth => DYES[(b.key as usize >> 8) % 6],
         };
-        let wall = if b.trade == Trade::Hall {
-            STONE
+        let style = if b.trade == Trade::Hall {
+            Style::Ashlar
         } else if b.key & 4 == 0 {
-            [
-                [0.59, 0.212, 0.115],
-                [0.57, 0.338, 0.191],
-                [0.43, 0.215, 0.143],
-            ][(b.key as usize >> 5) % 3]
+            Style::Brick
+        } else if b.key & 8 != 0 {
+            Style::Timbered
         } else {
-            [
-                [0.76, 0.536, 0.31],
-                [0.71, 0.64, 0.51],
-                [0.45, 0.535, 0.427],
-                [0.38, 0.474, 0.496],
-                [0.91, 0.711, 0.436],
-                [0.73, 0.417, 0.289],
-            ][(b.key as usize >> 5) % 6]
+            Style::Render
         };
+        let ([x, z], [w, d]) = (b.center, [b.width, b.depth]);
+        let [w, d] = if b.turn % 2 == 1 { [d, w] } else { [w, d] };
+        let [w, d] = [w, d].map(|v| v - 0.16);
+        works.hall = [x - w, z - d, x + w, z + d, b.roof()];
         Shop {
             m,
             trees,
+            works: &mut works,
             b,
             state,
             dye,
-            wall,
+            style,
+            tone: grid::unit(grid::hash32(b.key ^ 77)),
+            coat: ((b.key >> 5) % 6) as u8,
+            paint: [6, 3, 7, 8, 2, 9][(b.key >> 8) as usize % 6],
+            quoins: matches!(style, Style::Brick | Style::Render) && b.key & 16 != 0,
+            shutters: b.key % 3 == 1,
             finish: &mut finish,
         }
         .assemble();
     }
+    works
 }
 
-/// Give both sides of each window a stable seed and a unit-square chart,
-/// even after an earlier section of the same wall has been demolished.
-pub(crate) fn charts(m: &Architecture, tags: &[u8], uv: &mut [f32], near: bool) {
-    let mut inside = false;
+/// Give each woven face and each shelf a unit square of its own.
+pub(crate) fn charts(m: &Architecture, tags: &[u8], uv: &mut [f32]) {
     let points = m.positions.as_chunks::<3>().0;
     let mut i = 0;
     while i < tags.len() {
-        let tag = tags[i];
-        if !(BAYS..STREET).contains(&tag)
-            || (tag < BAYS + RUNNER && matches!(tag & 7, BOARDS | TILES))
-        {
+        if !(BAYS..STREET).contains(&tags[i]) {
             i += 1;
             continue;
         }
         let [a, _, c, _] = points[i..i + 4] else {
             unreachable!()
         };
-        // Seed a sash by its station along the elevation. Across the
-        // thickness of a wall only its normal coordinate changes. Lower
-        // floors have arched heads, upper floors have level lintels.
-        let along_x = (a[0] - c[0]).abs() > 0.01;
-        let k = if along_x { 0 } else { 2 };
-        let tile = grid::mix(
+        let along = if (a[0] - c[0]).abs() > 0.01 { 0 } else { 2 };
+        let own = grid::mix(
             71,
             (a[1] * 5.) as u32,
-            ((a[k] + c[k]) * 3.).round() as i32,
-            k as i32,
-        ) % 128;
-        let arch = a[1] < city::STOREY + 0.01;
-        let u = 2. * (tile + u32::from(arch) * 128) as f32;
-        // Wall faces come in exterior/interior pairs at high detail.
-        // Reverse the interior chart and mark it with a negative u so
-        // its plaster opening won't draw a second set of glazing bars.
-        let wall = tag < BAYS + RUNNER && tag & 7 <= LIME;
-        let paired = near && wall;
-        let mut chart = if paired && inside {
-            [-u - 1., 0., -u - 1., 1., -u, 1., -u, 0.]
-        } else if tag == BAYS + RUNNER && a[1] == c[1] {
+            ((a[along] + c[along]) * 3.).round() as i32,
+            along as i32,
+        );
+        let u = 2. * (own % 128) as f32;
+        // A rug begins at another corner than what hangs.
+        let chart = if a[1] == c[1] {
             [u, 0., u + 1., 0., u + 1., 1., u, 1.]
         } else {
             [u, 0., u, 1., u + 1., 1., u + 1., 0.]
         };
-        // The depth pass only has UVs. Put each wall profile in a
-        // separate strip above the metre-scale charts of ordinary meshes.
-        if wall {
-            for v in chart.iter_mut().skip(1).step_by(2) {
-                *v += 128. + 2. * f32::from(tag & 7);
-            }
-        }
-        inside ^= paired;
         uv[i * 2..i * 2 + 8].copy_from_slice(&chart);
         i += 4;
     }
@@ -609,30 +363,50 @@ mod tests {
     use super::*;
     use game_sim::mobpit::{living::Sites, pit_room, terrain, DEFAULT_SEED};
 
-    fn street(ctx: PitRoomContext, state: State) -> (Architecture, Vec<u8>) {
+    fn street(ctx: PitRoomContext, state: State) -> (Architecture, Vec<u8>, Works) {
         let layout = pit_room(&ctx);
         let bed = terrain(&ctx);
         let sites = Sites::new(&ctx, &layout, &bed);
         let mut plan = super::super::settlement_plan(&ctx, &layout, &bed, &sites, false);
         plan.city = state;
-        let (mesh, tags, _) = super::super::finish_parts(&ctx, &layout, &bed, &plan, None, None);
+        let (mesh, tags, _, works) =
+            super::super::finish_parts(&ctx, &layout, &bed, &plan, None, None);
         let mut uv = super::super::facade_uv(&mesh);
-        charts(&mesh, &tags, &mut uv, plan.city.near());
+        charts(&mesh, &tags, &mut uv);
         assert!(mesh.positions.iter().chain(&uv).all(|x| x.is_finite()));
         assert_eq!(tags.len(), mesh.materials.len());
         assert_eq!(tags.iter().filter(|&&t| t == STREET).count(), 4);
         for (i, &tag) in tags.iter().enumerate() {
-            if (BAYS..STREET).contains(&tag) && !matches!(tag & 7, BOARDS | TILES) {
+            if (BAYS..STREET).contains(&tag) {
                 assert_eq!(uv[2 * i].fract(), 0.);
-                let v = if tag < BAYS + RUNNER && tag & 7 <= LIME {
-                    uv[2 * i + 1] - 128. - 2. * f32::from(tag & 7)
-                } else {
-                    uv[2 * i + 1]
-                };
-                assert!(matches!(v, 0.0 | 1.0));
+                assert!(matches!(uv[2 * i + 1], 0.0 | 1.0));
             }
         }
-        (mesh, tags)
+        for skin in [&works.solid, &works.panes] {
+            let vertices = skin.positions.len() / 3;
+            let all = [&skin.normals, &skin.uv, &skin.uv1, &skin.uv2, &skin.colors];
+            let wide = all.map(|v| v.len() as f32 / vertices.max(1) as f32);
+            assert!(vertices == 0 || wide == [3., 2., 2., 2., 4.]);
+            assert!(all.iter().all(|v| v.iter().all(|x| x.is_finite())));
+            let at =
+                |v: &[f32], i: u32| -> Point { std::array::from_fn(|k| v[3 * i as usize + k]) };
+            for ids in skin.indices.as_chunks::<3>().0 {
+                let [a, b, c] = ids.map(|i| at(&skin.positions, i));
+                let [u, v] = [b, c].map(|p| -> Point { std::array::from_fn(|k| p[k] - a[k]) });
+                let n = at(&skin.normals, ids[0]);
+                let out: f32 = (0..3)
+                    .map(|i| {
+                        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                        n[i] * (u[j] * v[k] - u[k] * v[j])
+                    })
+                    .sum();
+                assert!(
+                    out > -1e-6,
+                    "a face looks away from its normal: {a:?} {n:?}"
+                );
+            }
+        }
+        (mesh, tags, works)
     }
 
     #[test]
@@ -661,53 +435,95 @@ mod tests {
         }
     }
 
+    /// The area of the triangles picked by a corner and by their middle, in m2.
+    fn area(skin: &crate::architecture::stones::Skin, pick: impl Fn(usize, Point) -> bool) -> f32 {
+        let at = |i: u32| -> Point { std::array::from_fn(|k| skin.positions[3 * i as usize + k]) };
+        let triangles = skin.indices.as_chunks::<3>().0.iter();
+        triangles
+            .map(|ids| {
+                let [a, b, c] = ids.map(at);
+                if !pick(
+                    ids[0] as usize,
+                    std::array::from_fn(|k| (a[k] + b[k] + c[k]) / 3.),
+                ) {
+                    return 0.;
+                }
+                let [u, v] = [b, c].map(|p| -> Point { std::array::from_fn(|k| p[k] - a[k]) });
+                let n: Point = std::array::from_fn(|i| {
+                    let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                    u[j] * v[k] - u[k] * v[j]
+                });
+                0.5 * n.iter().map(|v| v * v).sum::<f32>().sqrt()
+            })
+            .sum()
+    }
+
     #[test]
-    fn each_bay_gets_an_exterior_and_a_matching_indoor_chart() {
+    fn a_front_has_no_gap_between_its_wall_and_its_windows() {
         for (x, y) in [(20, -60), (21, -60), (22, -62)] {
             let ctx = PitRoomContext {
                 x,
                 y,
                 seed: DEFAULT_SEED,
             };
-            let mut bays = 0;
-            for b in city::buildings(DEFAULT_SEED, (x, y)) {
-                b.parts(|part, _| bays += usize::from(matches!(part, Part::Wall { .. })));
-            }
             for detail in [Distance::Interior, Distance::Street, Distance::Skyline] {
-                let near = detail == Distance::Interior;
-                let (m, tags) = street(
+                let (m, tags, works) = street(
                     ctx,
                     State {
                         detail,
                         ..Default::default()
                     },
                 );
-                let faces = tags
-                    .iter()
-                    .filter(|&&tag| (BAYS..=BAYS + LIME).contains(&tag))
-                    .count();
-                assert_eq!(faces, if near { bays * 8 } else { bays * 4 });
-                if near {
-                    let mut uv = vec![0.; tags.len() * 2];
-                    charts(&m, &tags, &mut uv, true);
-                    let windows = (0..tags.len())
-                        .filter(|&i| (BAYS..=BAYS + LIME).contains(&tags[i]))
-                        .step_by(4)
-                        .map(|i| uv[2 * i])
-                        .collect::<Vec<_>>();
-                    for pair in windows.as_chunks::<2>().0 {
-                        assert_eq!(pair[0], -pair[1] - 1., "glazing differs across the wall");
-                    }
+                let near = detail == Distance::Interior;
+                for b in city::buildings(DEFAULT_SEED, (x, y)) {
+                    // The front of the first floor, up to the course over it.
+                    let normal = {
+                        let ([x, z], [u, v]) = (b.point(0., -1.), b.center);
+                        [x - u, 0., z - v]
+                    };
+                    let [low, high] = [b.floor(1), b.floor(2) - city::JOIST];
+                    let skin = &works.solid;
+                    let faces = area(skin, |i, [x, h, z]| {
+                        let [u, v] = b.local(x, z);
+                        let code = skin.uv1[2 * i + 1] as u32 % 32;
+                        let way: f32 = (0..3).map(|k| normal[k] * skin.normals[3 * i + k]).sum();
+                        way > 0.9
+                            && (low..high).contains(&h)
+                            && u.abs() < b.width
+                            && match code {
+                                17 | 18 => (v + b.depth).abs() < 0.001,
+                                22 => detail != Distance::Skyline && (v + b.depth).abs() < 0.2,
+                                _ => false,
+                            }
+                    });
+                    let panes = area(&works.panes, |i, [x, h, z]| {
+                        let [u, v] = b.local(x, z);
+                        let way: f32 = (0..3)
+                            .map(|k| normal[k] * works.panes.normals[3 * i + k])
+                            .sum();
+                        way > 0.9
+                            && (low..high).contains(&h)
+                            && u.abs() < b.width
+                            && (v + b.depth).abs() < 0.2
+                    });
+                    let whole = 2. * b.width * (high - low);
+                    let open = whole - faces - panes;
+                    assert!(
+                        open.abs() < 0.01 * whole,
+                        "{detail:?}: {open} of {whole} m2"
+                    );
                 }
-                let triangles = m.indices.len() / 3;
-                eprintln!("room {x}/{y}, {detail:?}: {triangles} triangles, {bays} bays");
+                let count = |skin: &crate::architecture::stones::Skin| skin.indices.len() / 3;
+                let triangles = m.indices.len() / 3 + count(&works.solid) + count(&works.panes);
+                eprintln!("room {x}/{y}, {detail:?}: {triangles} triangles");
                 let budget = match detail {
-                    Distance::Interior => 98_000,
-                    Distance::Street => 23_000,
-                    Distance::Skyline => 3_000,
+                    Distance::Interior => 120_000,
+                    Distance::Street => 30_000,
+                    Distance::Skyline => 8_000,
                 };
                 assert!(triangles < budget);
                 assert_eq!(tags.contains(&(BAYS + STOCK)), near);
+                assert_eq!(works.panes.indices.is_empty(), !near);
             }
         }
     }
@@ -767,18 +583,24 @@ mod tests {
         for _ in 0..3 {
             assert!(state.damage.strike(&lots, [x, z, b.floor(2) - 0.08], 2));
         }
-        let mut m = Architecture::default();
+        let mut works = Works::default();
         Shop {
             b,
-            m: &mut m,
+            m: &mut Architecture::default(),
             trees: &mut Architecture::default(),
+            works: &mut works,
             state: &state,
             dye: COPPER,
-            wall: STONE,
+            style: Style::Ashlar,
+            tone: 0.,
+            coat: 0,
+            paint: 6,
+            quoins: false,
+            shutters: false,
             finish: &mut |_, _| {},
         }
         .rubble([0., b.floor(2), 0.], b.width * 1.86, b.key, None);
-        let heights = m.positions.iter().skip(1).step_by(3).copied();
+        let heights = works.solid.positions.iter().skip(1).step_by(3).copied();
         assert!(heights.clone().any(|h| h > b.floor(1)));
         assert!(heights.clone().all(|h| h < b.floor(1) + 0.5));
         // Some fragments fall on through the open stairwell.
@@ -798,23 +620,32 @@ mod tests {
         };
         let lots = city::buildings(ctx.seed, (ctx.x, ctx.y));
         let hall = lots.iter().find(|b| b.trade == Trade::Hall).unwrap();
-        let (_, whole) = street(ctx, state.clone());
-        let count = |tags: &[u8]| tags.iter().filter(|&&t| t == BAYS + HALL).count();
         let [x, y] = hall.point(-2.15, -hall.depth);
+        // How much of the wall of this bay is in the way of a player.
+        let bay = |works: &Works| {
+            area(&works.solid, |i, [u, h, v]| {
+                works.solid.uv1[2 * i + 1] as u32 % 32 == 17
+                    && (v - y).abs() < 0.3
+                    && (u - x).abs() < 0.77
+                    && (0.34..2.25).contains(&h)
+            })
+        };
+        let whole = bay(&street(ctx, state.clone()).2);
         assert!(state.damage.strike(&lots, [x, y, 1.3], 1));
-        let (_, cracked) = street(ctx, state.clone());
-        assert_eq!(cracked.iter().filter(|&&t| t == BAYS + HALL + 8).count(), 8);
+        let cracked = street(ctx, state.clone()).2;
+        assert!((bay(&cracked) - whole).abs() < 0.01 * whole);
         assert!(state.damage.strike(&lots, [x, y, 1.3], 2));
-        let (breached, gone) = street(ctx, state);
-        assert_eq!(count(&whole) - count(&gone), 8);
-        assert!(!gone.contains(&(BAYS + HALL + 8)));
-        // Fractured brickwork stays at the two jambs and the header.
-        // Both faces, the sill, trim and pane must leave headroom clear.
+        let breached = street(ctx, state).2;
+        assert_eq!(bay(&breached), 0.);
+        // Broken blocks stay at the two jambs and the header. Both faces, the
+        // sill, the trim and the panes must leave the way clear.
         let mut exposed = false;
-        for &[u, h, v] in breached.positions.as_chunks::<3>().0 {
-            if (v - y).abs() < 0.39 && (0.34..2.25).contains(&h) {
-                assert!((u - x).abs() > 0.77, "blocked by {u} {h} {v}");
-                exposed |= u < x && (u - x).abs() < 1.32;
+        for skin in [&breached.solid, &breached.panes] {
+            for &[u, h, v] in skin.positions.as_chunks::<3>().0 {
+                if (v - y).abs() < 0.39 && (0.34..2.25).contains(&h) {
+                    assert!((u - x).abs() > 0.77, "blocked by {u} {h} {v}");
+                    exposed |= u < x && (u - x).abs() < 1.32;
+                }
             }
         }
         assert!(exposed);
