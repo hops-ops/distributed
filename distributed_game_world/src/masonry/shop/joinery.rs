@@ -43,7 +43,7 @@ impl Works {
             for x in [ends[0], ends[1] - POST] {
                 // Beside the piers they line all of the opening.
                 let door = x + POST == door[0] || x == door[1];
-                let deep = [30, if door { 118 } else { THICK }];
+                let deep = [30, if door { 118 } else { THICK + PLASTER }];
                 let post = on.space([x, x + POST], deep, [BASE + 60, top]);
                 self.put(post, Pine).paint = BLUE;
             }
@@ -148,11 +148,13 @@ impl Works {
     /// Letters of wood on the board over the front: thick strokes down, thin
     /// ones across, and a serif where one ends.
     fn sign(&mut self, text: &str, foot: i16) {
-        const THICK: f32 = 40.;
+        const THICK: f32 = 34.;
         const THIN: f32 = 12.;
+        /// Painters of signs draw letters wide, to be read from across the street.
+        const WIDE: f32 = 1.3;
         // Between two letters, and between two words.
-        const APART: f32 = 20.;
-        const SPACE: f32 = 70.;
+        const APART: f32 = 42.;
+        const SPACE: f32 = 60.;
         // How wide each is, and its strokes: from where to where, along and up
         // twice, and how wide.
         type Letter = (f32, &'static [[f32; 5]]);
@@ -223,11 +225,12 @@ impl Works {
                 _ => (SPACE, &[]),
             }
         };
-        let long: f32 = text.chars().map(|c| letter(c).0 + APART).sum();
+        let long: f32 = text.chars().map(|c| WIDE * letter(c).0 + APART).sum();
         let mut left = 0.5 * (f32::from(LONG) - long + APART);
         for of in text.chars() {
             let (wide, strokes) = letter(of);
             for &[x, z, to_x, to_z, thick] in strokes {
+                let [x, to_x] = [x, to_x].map(|v| WIDE * v);
                 let half = 0.5 * (to_x - x).atan2(to_z - z);
                 let frame = Frame {
                     at: [left + x, -35., f32::from(foot) + z].map(|v| v * 1e-3),
@@ -241,7 +244,7 @@ impl Works {
                 let stroke = self.lay([[-side, -out, 0], [side, 0, long]], Pine);
                 (stroke.frame, stroke.paint) = (on, WHITE);
             }
-            left += wide + APART;
+            left += WIDE * wide + APART;
         }
     }
 
@@ -410,21 +413,25 @@ impl Works {
             // The first step is one block, which holds the strings as well.
             let thick = if i > 0 { RISER } else { RISER + GOING };
             let riser = [y + NOSE, y + NOSE + thick];
-            self.put([[x[0], riser[0], up[0]], [x[1], riser[1], up[1]]], Pine);
+            self.put([[x[0], riser[0], up[0]], [x[1], riser[1], up[1]]], Pine)
+                .paint = WHITE;
             let behind = (riser[0] + RISER + GOING).min(far + 78);
-            self.put([[x[0], y, up[1]], [x[1], behind, z + RISE]], Pine);
+            self.put([[x[0], y, up[1]], [x[1], behind, z + RISE]], Pine)
+                .paint = OILED;
         }
         // The last riser hangs on the floor above. That sinks with the walls, and
         // so posts of their own carry the stairs, at half their height and below
         // the last tread.
         let up = [FLOOR + RISE * TREADS + 2, UPPER - 31];
         let riser = [far + NOSE, far + 80];
-        self.put([[x[0], riser[0], up[0]], [x[1], riser[1], up[1]]], Pine);
+        self.put([[x[0], riser[0], up[0]], [x[1], riser[1], up[1]]], Pine)
+            .paint = WHITE;
         for i in [TREADS / 2, TREADS - 1] {
             let y = foot + GOING * i + NOSE + RISER + 10;
             let up = [FLOOR, FLOOR + RISE * (i + 1) - TREAD];
             for x in [x[0] + 10, x[1] - 90] {
-                self.put([[x, y, up[0]], [x + 80, y + 80, up[1]]], Pine);
+                self.put([[x, y, up[0]], [x + 80, y + 80, up[1]]], Pine)
+                    .paint = WHITE;
             }
         }
         // One board goes along the edge of the well and carries the rail.
@@ -520,7 +527,7 @@ impl Works {
             if jars {
                 self.put(space, Tile).form = JAR;
             } else {
-                self.put(space, Pine).paint = [BLUE, RED, OILED][i as usize % 3];
+                self.put(space, Pine).paint = [RED, WHITE, OILED][i as usize % 3];
             }
         }
     }
@@ -543,7 +550,7 @@ impl Works {
 
     /// A counter, and shelves on the wall behind it.
     pub fn fittings(&mut self) {
-        let (x, y) = ([760, 2960], [3360, 3880]);
+        let (x, y) = ([760, 3000], [3360, 3880]);
         let top = FLOOR + 920;
         // Upright boards between a plinth and the top.
         for x in [x[0], (x[0] + x[1]) / 2 - 20, x[1] - 40] {
