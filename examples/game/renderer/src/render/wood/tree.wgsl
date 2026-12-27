@@ -35,7 +35,8 @@ fn furrowed(q:vec3<f32>,pigment:vec3<f32>,near:f32)->Bark{
     let color=mean*mix(.30,1.40,crest*(.55+.50*grain))*(.82+.36*plate.y);
     return Bark(mix(mean,color,near),(.016*crest+.005*grain)*near);
 }
-// Thin scales over one another, `fine` of them to a metre.
+// Thin scales over one another, `fine` of them to a metre: the finer, the shallower
+// the joints.
 fn scaly(q:vec3<f32>,pigment:vec3<f32>,near:f32,fine:vec3<f32>)->Bark{
     if near<=0. {return Bark(pigment*.85,0.);}
     let grain=stone_noise(q,2600.);
@@ -44,7 +45,7 @@ fn scaly(q:vec3<f32>,pigment:vec3<f32>,near:f32,fine:vec3<f32>)->Bark{
     let plate=plates(vec3(q.x+warp,q.y+warp,q.z-warp)*fine);
     let flat_=smoothstep(.0,.16,plate.x+.10*(grain-.5));
     let flake=smoothstep(.44,.50,layer)+smoothstep(.62,.66,layer);
-    let color=pigment*mix(.28,1.,flat_)*(.62+.14*flake+.30*grain)*(.80+.45*plate.y);
+    let color=pigment*mix(.15+.01*fine.x,1.,flat_)*(.62+.14*flake+.30*grain)*(.80+.45*plate.y);
     return Bark(mix(pigment*.85,color,near),(.007*flat_+.002*flake+.002*grain)*near);
 }
 // White skin with thin dark lines across, black and torn at the foot.
@@ -79,12 +80,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         switch kind {
             case 3: {skin=papery(q,height,s.color.rgb,near);}
             case 6: {skin=scaly(q,mix(s.color.rgb,s.color.rgb*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near,vec3(13.,8.,13.));}
-            case 7: {skin=scaly(q,s.color.rgb,near,vec3(32.,27.,32.));}
+            case 7: {skin=scaly(q,s.color.rgb,near,vec3(52.,44.,52.));}
             default: {skin=furrowed(q,s.color.rgb,near);}
         }
         let grain=stone_noise(q*vec3(1.,.4,1.),1700.);
         let damp=stone_noise(q,30.)*.8+.45*exp(-height*1.1)+.42*s.local_normal.y-select(.22,.10,kind==0);
-        let moss=smoothstep(.50,.74,damp+.18*(grain-.5));
+        // None is left on charred bark.
+        let moss=smoothstep(.50,.74,damp+.18*(grain-.5))*smoothstep(.03,.08,s.color.g);
         color=mix(skin.color,mix(vec3(.060,.085,.024),vec3(.230,.290,.080),grain),moss*.85);
         relief=skin.relief+.018*moss*grain*near;
     } else {

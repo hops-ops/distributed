@@ -101,11 +101,12 @@ fn needled(across_:f32,along_:f32,key:f32,habit:vec4<f32>,fine:f32)->Twig{
     let off=(fract(foot)-.5)*habit.x*.81+.02*sin(t*6.+shoot.x*2.7);
     // Twigs of a shoot get shorter to its tip.
     let beside=abs(off);
-    let twig=(t-beside*.75)/habit.y+.5*step(0.,off);
+    // They stand at uneven distances and bend.
+    let twig=(t-beside*(.75+.5*beside/habit.x))/habit.y+.5*step(0.,off)+.30*sin(t*17.+shoot.x*4.1);
     let j=floor(twig);
     let id=vec2(j+40.*step(0.,off),shoot.x+shoot.y*17.3);
     let left=long-(j+.5)*habit.y;
-    let reach=min(left*.55,habit.x*.62)*(.60+.55*leaf_hash(id));
+    let reach=min(left*.50,habit.x*.52)*(.25+.95*leaf_hash(id));
     let axis=abs(fract(twig)-.5)*habit.y*.80;
     let u_=beside*1.25;
     let thick=habit.z*(.75+.5*leaf_hash(id+3.));
@@ -194,7 +195,7 @@ fn spray(uv:vec2<f32>,fine:f32)->Twig{
         case 4: {habit=vec4(.070,2.2,0.,.24);}
         case 5: {habit=vec4(.230,1.2,1.,.42);}
         case 6: {habit=vec4(.42,.150,.105,.020);}
-        case 7: {habit=vec4(.27,.078,.034,.013);}
+        case 7: {habit=vec4(.32,.046,.0135,.009);}
         default: {}
     }
     // Half of the sprays bear leaves only.

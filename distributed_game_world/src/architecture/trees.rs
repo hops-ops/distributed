@@ -299,8 +299,8 @@ impl Plant {
                 tall: [8.5, 13.],
                 reach: 0.20,
                 bole: 0.34,
-                bark: [0.27, 0.220, 0.180],
-                leaves: [[0.080, 0.130, 0.072], [0.205, 0.310, 0.160]],
+                bark: [0.32, 0.280, 0.245],
+                leaves: [[0.078, 0.125, 0.080], [0.190, 0.285, 0.175]],
                 ..elm
             },
             Self::Elm | Self::Fern => elm,
@@ -327,8 +327,11 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
     let tall = (habit.tall[0] + stout * (habit.tall[1] - habit.tall[0])) * rng.range(0.94, 1.06);
     let lean = tall * rng.range(0.008, 0.04);
     let bow = rng.range(-0.02, 0.02) * tall;
+    // Where a limb leaves the stem, that turns the other way.
+    let crook = if plant.evergreen() { 0. } else { 0.05 * tall };
     let axis = |t: f32| {
-        let side = polar(turn + 1.6, bow * (PI * t.max(0.)).sin(), 0.);
+        let bent = crook * (t - habit.fork).max(0.) * (13. * t + turn).sin();
+        let side = polar(turn + 1.6, bow * (PI * t.max(0.)).sin() + bent, 0.);
         add(add(origin, side), polar(turn, lean * t, tall * t))
     };
     // Whoever walks below keeps the lowest leaves out of the way.
@@ -344,8 +347,10 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
         0.2,
         0.33,
         0.46,
-        0.74,
-        0.97,
+        0.58,
+        0.70,
+        0.82,
+        0.95,
     ];
     let taper = |t: f32| {
         let wide = habit.bole * r * (1. - t.max(0.)).powf(0.8);
@@ -375,13 +380,16 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
 
     if plant.evergreen() {
         // Below the living boughs the dead ones stay on for years.
-        for i in 0..7 {
-            let up = 2.3 + 0.22 * i as f32 * rng.range(0.8, 1.2);
+        for i in 0..14 {
+            let up = 2.1 + 0.12 * i as f32 * rng.range(0.8, 1.2);
             let foot = axis(up / tall);
             let a = turn + 2.4 * i as f32;
-            let long = rng.range(0.3, 1.1);
-            let end = add(foot, polar(a, long, long * rng.range(-0.15, 0.2)));
-            curved_limb(mesh, &[foot, end], &[0.022, 0.005], 3, tint(bark, 0.9));
+            let long = rng.range(0.2, 1.1);
+            let sag = long * rng.range(0.05, 0.3);
+            let bend = add(foot, polar(a, 0.55 * long, -sag));
+            let end = add(foot, polar(a + rng.range(-0.3, 0.3), long, -0.8 * sag));
+            let widths = [0.014, 0.009, 0.003];
+            curved_limb(mesh, &[foot, bend, end], &widths, 3, tint(bark, 1.15));
         }
     }
     if plant == Plant::Spruce {
@@ -435,7 +443,7 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
             curved_limb(mesh, &points, &radii, 6, bark);
             forks.extend(points.into_iter().zip(radii).skip(1));
         }
-        forks.extend([0.5, 0.6, 0.7, 0.8, 0.9, 0.97].map(|t| (axis(t), taper(t))));
+        forks.extend([0.5, 0.58, 0.7, 0.82, 0.88, 0.95].map(|t| (axis(t), taper(t))));
 
         // Tufts of twigs fill the outline of the crown. The bough of each one
         // leaves the nearest limb below it.
