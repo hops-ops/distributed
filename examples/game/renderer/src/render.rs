@@ -5133,6 +5133,8 @@ struct Drawn {
     #[serde(default)]
     pet: u8,
     #[serde(default)]
+    pet_coat: u8,
+    #[serde(default)]
     pet_status: u32,
     #[serde(default)]
     pet_offset: u32,

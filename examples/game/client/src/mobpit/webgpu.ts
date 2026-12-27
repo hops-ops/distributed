@@ -47,6 +47,8 @@ import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { itemName, read, wearing, type Catalog } from './outfit.ts';
 import { rarity, readyFrame } from './encounter.ts';
 import { companionHud } from './companion.ts';
+import { FieldPad } from './field-pad.ts';
+import { petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
 import { expedition } from './expedition.ts';
@@ -395,6 +397,7 @@ type Drawn = {
 	look?: number;
 	gear?: number;
 	pet?: number;
+	pet_coat?: number;
 	pet_status?: number;
 	pet_offset?: number;
 	pet_focus?: boolean;
@@ -508,7 +511,8 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 		avatar: player.look === undefined ? avatarIndex(player.name) : player.look & 1,
 		look: player.look,
 		gear: player.gear,
-		pet: player.pet || undefined,
+		pet: petKind(player.pet) || undefined,
+		pet_coat: petCoat(player.pet) || undefined,
 		pet_status: player.petStatus || undefined,
 		pet_offset: player.petOffset || undefined,
 		pet_level: player.pet ? player.level : undefined,
@@ -851,7 +855,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	let priorOrbit: Float64Array | undefined;
 	const companions = companionHud(panels.xpPanel, signal,
-		() => airfield || paused() || !!living?.browsing(), () => client.authority?.connection.canSendInput() ?? false);
+		(): boolean => airfield || paused() || arms.modal || !!living?.browsing(), () => client.authority?.connection.canSendInput() ?? false);
 	const arena = encounterHud({
 		stack: panels.top,
 		pit,
@@ -885,7 +889,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let riding = false;
 	const arms = fieldArms({
 		pit, canvas, signal, params, travel: !host, view: () => view, effect, sound: field?.sound ?? new HabitatSound(signal),
-		audio: field?.audio, paused: () => airfield || riding || paused() || !!living?.browsing() || companions.open(),
+		audio: field?.audio, paused: (): boolean => airfield || riding || paused() || !!living?.browsing() || companions.open(),
 		reduced: () => reduceMotion.matches
 	});
 	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing() || companions.open(), 'melee');
@@ -893,13 +897,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
 	let chargeQueued = false;
-	let padChargeHeld = false;
+	const fieldPad = new FieldPad();
+	window.addEventListener('blur', () => fieldPad.reset(), { signal });
 	let fireQueued = false;
 	let lastFireAt = 0;
 	window.addEventListener(
 		'keydown',
 		(event) => {
-			if (arms.active || paused() || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
+			if (arms.active || paused() || companions.open() || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
 				event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
 			if (event.code === 'KeyR') fireQueued = true;
@@ -966,10 +971,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		// Drivers send steering and pedal axes in chassis space. Rotating
 		// the camera to check a cross street must leave the tyres alone.
 		const move = body.drive ? sample : cameraRelative(sample, { x: view.forwardX(), y: view.forwardY() });
-		const pad = activeGamepad();
-		const down = pad?.mapping === 'standard' && pad.buttons[PAD.l3]?.pressed === true;
-		if (down && !padChargeHeld && document.hasFocus()) chargeQueued = true;
-		padChargeHeld = down;
 		let input: PitInput = {
 			mx: toAxis(move.x),
 			my: toAxis(move.y),
@@ -1047,7 +1048,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const names = new Map<string, string>();
 	const hits: { row: Drawn; drop: number }[] = [];
 	const drawFrame = (now: number): void => {
-		companions.pollPad(arms.modal || arms.active || arms.pending);
+		const pad = activeGamepad();
+		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() || companions.open() ||
+			document.hidden || !document.hasFocus();
+		const action = fieldPad.read(pad, blocked);
+		if (action === 'blast') chargeQueued = true;
+		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
 		if (remounting) return;
 		if (!document.hidden) rideTimings.begin(performance.now(), client.predictor?.lastAck);
 		commandFrames.update(now, sendCommandFrame);
@@ -1157,7 +1163,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				}
 				if (mine) {
 					companions.show(player, view.view() === 'first');
-					field?.companion(player.pet, player.petStatus);
+					field?.companion(petKind(player.pet), player.petStatus);
 				}
 				names.set(row.k, `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);
 			}

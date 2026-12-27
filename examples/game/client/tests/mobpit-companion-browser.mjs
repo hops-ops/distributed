@@ -3,18 +3,19 @@ import test from 'node:test';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 // Use both scene configurations. The shadow pass is only present in Habitats.
-test('summon, swap and recall follow the owner on both WebGPU clients', { timeout: 120_000 }, async () => {
+test('summon, swap and recall follow the owner on both WebGPU clients', { timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const [owner, peer] = await Promise.all([
 			openPit(h, 'webgpu', 'Scout', 'pit.0.0', { world: 'habitats', camera: 'close' }),
-			openPit(h, 'webgpu', 'Walker', 'pit.0.0')
+			openPit(h, 'webgpu', 'Walker', 'pit.0.0', { world: 'grid', explore: '1' })
 		]);
 		const { page } = owner;
-		const selection = async kind => {
-			await page.locator(`.pit-companion[data-pet="${kind}"]`).waitFor();
-			await peer.page.waitForFunction(kind =>
-				window.mobpit.client.render().some(e => e.fields.name === 'Scout' && e.fields.pet === kind), kind);
+		const selection = async (kind, coat = 0) => {
+			const appearance = kind | coat << 3;
+			await page.locator(`.pit-companion[data-pet="${kind}"][data-appearance="${appearance}"]`).waitFor();
+			await peer.page.waitForFunction(expected =>
+				window.mobpit.client.render().some(e => e.fields.name === 'Scout' && e.fields.pet === expected), appearance);
 			assert.equal(await peer.page.evaluate(() => window.mobpit.pit.me().fields.pet), 0);
 		};
 		// Admission can precede the first HUD frame or the peer's first snapshot.
@@ -67,11 +68,17 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await peer.page.waitForFunction(() => window.mobpit.client.render()
 			.some(e => e.fields.name === 'Scout' && (e.fields.pet_status >> 8 & 15) > 0));
 
+		await page.keyboard.press('Minus');
+		await selection(3, 1);
+
 		// On a phone the map and wardrobe sit under the popover. Check
 		// which element receives a tap, including the right edge of a row.
 		await page.setViewportSize({ width: 360, height: 640 });
 		await page.keyboard.press('Digit9');
 		const list = page.locator('#pit-pet-list');
+		await list.getByRole('button', { name: 'Frost coat' }).click();
+		await selection(3, 2);
+		assert.equal(await list.getByRole('button', { name: 'Frost coat' }).getAttribute('aria-pressed'), 'true');
 		assert.equal(await list.evaluate(list => {
 			const box = list.getBoundingClientRect();
 			if (box.top < 0 || box.right > innerWidth || list.scrollWidth > list.clientWidth) return false;
@@ -89,11 +96,13 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await page.getByRole('button', { name: 'Recall companion' }).click();
 		await selection(0);
 
-		// A second player uses only a standard D-pad. Hold the first press
+		// A second player uses only a standard gamepad. Hold the first press
 		// across several frames and slide diagonally without cycling again.
 		const pad = peer.page;
 		await pad.bringToFront();
 		await pad.evaluate(() => {
+			window.petBlasts = [];
+			window.mobpit.pit.on('blast', blast => window.petBlasts.push(blast));
 			const controller = {
 				id: 'Pet bindings', index: 0, mapping: 'standard', connected: true,
 				buttons: Array.from({ length: 17 }, () => ({ value: 0, pressed: false })),
@@ -101,8 +110,7 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 			};
 			Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [controller] });
 		});
-		// Walker is in the combat scene and can die while scouting.
-		// Controls are intentionally disabled during the respawn countdown.
+		// Pet controls are intentionally disabled during a respawn countdown.
 		const press = async (...keys) => {
 			if (keys.length) await pad.locator('.pet-cycle:enabled').waitFor();
 			await pad.evaluate(async keys => {
@@ -135,6 +143,21 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await page.waitForFunction(() => window.mobpit.client.render().some(e =>
 			e.fields.name === 'Walker' && e.fields.pet === 4));
 		assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.pet), 0);
+		// Draw a firearm. Right now changes weapons and Up holsters it.
+		// Neither can change the current companion or blast the floor.
+		await press();
+		await pad.keyboard.press('Digit1');
+		await pad.waitForFunction(() => !!window.mobpit.firearms().id);
+		const weapon = await pad.evaluate(() => window.mobpit.firearms().id);
+		await press(15);
+		await pad.waitForFunction(old => window.mobpit.firearms().id && window.mobpit.firearms().id !== old, weapon);
+		await press();
+		await press(12);
+		await pad.waitForFunction(() => !window.mobpit.firearms().id);
+		await press(12);
+		await press();
+		await current(4);
+		assert.deepEqual(await pad.evaluate(() => window.petBlasts), []);
 		assert.deepEqual([...owner.errors, ...peer.errors], []);
 	} finally {
 		await h.stop();

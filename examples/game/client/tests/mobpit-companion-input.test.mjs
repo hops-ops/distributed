@@ -54,3 +54,28 @@ test('a cast cannot replay on reconnect, change pets or override a pending selec
 	assert.equal(orders.take(13, true, false).shot, 3);
 	assert.equal(orders.take(1000, true, false), undefined);
 });
+
+test('a coat binds to the current species, gives way to a cast and expires on switch', () => {
+	const orders = new CompanionOrders();
+	orders.recolor(2, 1, 0);
+	orders.recolor(4, 3, 0);
+	assert.equal(orders.take(0, true, false), undefined);
+	orders.recolor(4, 1, 1);
+	orders.recolor(4, 2, 2);
+	orders.cast(4);
+	assert.equal(orders.take(3, true, false).shot, 3);
+	assert.equal(orders.take(4, true, false).shot, 0x114);
+	orders.observe(4, false);
+	assert.equal(orders.choice, 4);
+	assert.equal(orders.coat, 2);
+	orders.observe(20, false);
+	assert.equal(orders.choice, undefined);
+	orders.choose(4, 12);
+	orders.recolor(3, 1, 15);
+	assert.equal(orders.take(16, true, false).shot, 5);
+	orders.observe(12, false);
+	assert.equal(orders.choice, undefined);
+	orders.recolor(4, 0, 20);
+	orders.observe(5, false);
+	assert.equal(orders.take(22, true, false), undefined);
+});

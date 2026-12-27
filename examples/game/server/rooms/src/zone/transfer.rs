@@ -417,7 +417,9 @@ mod tests {
         assert!(kit.is_some());
 
         let mut bond = super::super::companion::Bond::default();
-        bond.kind = 2;
+        // A mounted goat with all three alternate coats saved. Keep the
+        // entire roster private while sending only the current look.
+        bond.roster = (26 << 3) | 5;
         bond.cooldown = 211;
         let carried = super::super::companion::Handoff {
             actor: ticket,
@@ -429,13 +431,17 @@ mod tests {
             riding: carried,
             locals: 10,
         };
-        let (with_riders, _, _, bird, seats, _) = unpack(&to_bytes(&car));
-        assert_eq!((with_riders.0, bird, seats), (Some(state), bond, 10));
+        let (with_riders, _, _, passenger_pet, seats, _) = unpack(&to_bytes(&car));
+        assert_eq!(
+            (with_riders.0, passenger_pet, seats),
+            (Some(state), bond, 10)
+        );
         let mut hands = super::super::arms::Hands::default();
         hands.grenades = 0;
         let armed = super::super::ArmedHandoff { actor: car, hands };
-        let (mounted, _, _, bird, seats, carried_hands) = unpack(&to_bytes(&armed));
-        assert_eq!((mounted.0, bird, seats), (Some(state), bond, 10));
+        let (mounted, _, _, mounted_pet, seats, carried_hands) = unpack(&to_bytes(&armed));
+        assert_eq!((mounted.0, mounted_pet, seats), (Some(state), bond, 10));
+        assert_eq!(mounted_pet.visible(), 5 | (2 << 3));
         assert_eq!(carried_hands, hands);
         assert_eq!(companion, bond);
         assert_eq!(arrival.0, Some(state));

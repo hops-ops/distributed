@@ -59,18 +59,24 @@ test('ground attacks grant XP and the active companion keeps its cooldown throug
 		await until(() => pit.me()?.predicted && pit.profile(), 12_000, 'player admission');
 		order(5);
 		await until(() => pit.me()?.fields.pet === 4 && pit.me()?.fields.pet_offset, 5_000, 'cat at heel');
+		order(0x10c);
+		await until(() => pit.me()?.fields.pet === 12, 5_000, 'silver cat');
 		order(3);
 		await until(() => (pit.me()?.fields.pet_status >> 8 & 15) > 0, 5_000, 'pounce launched');
 		await until(() => pit.profile()?.kills, 12_000, 'pounce and follow-up landed');
 		assert.deepEqual([pit.profile().xp, pit.profile().kills], [10, 1]);
 		order(6);
 		await until(() => pit.me()?.fields.pet === 5, 5_000, 'goat at heel');
+		order(0x115);
+		await until(() => pit.me()?.fields.pet === 21, 5_000, 'slate goat');
 		const cooldown = () => (pit.me()?.fields.pet_status >> 8) & 15;
 		const before = cooldown();
 		assert.ok(before > 0);
 		assert.equal((await walkThroughDoor(pit, [1, 0])).room, 'pit.1.0');
-		await until(() => pit.me()?.fields.pet === 5 && pit.me()?.fields.pet_offset, 5_000, 'companion arrived');
+		await until(() => pit.me()?.fields.pet === 21 && pit.me()?.fields.pet_offset, 5_000, 'slate goat arrived');
 		assert.ok(cooldown() > 0 && cooldown() < before);
+		order(5);
+		await until(() => pit.me()?.fields.pet === 12, 5_000, 'cat retained its own coat at the next room');
 	} finally {
 		pit.client.close();
 		await server.stop();

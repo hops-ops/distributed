@@ -269,7 +269,7 @@ fn mend_never_overheals_or_resets_on_switch_or_recall() {
     assert_eq!(
         transfer::unpack(&to_bytes(&old)).3,
         Bond {
-            kind: OWL,
+            roster: OWL,
             cooldown: 190,
             recovery: 35,
             stamp: 601,
@@ -432,6 +432,61 @@ fn a_wall_between_pet_and_target_stops_a_charge_and_the_splash() {
 }
 
 #[test]
+fn a_follower_steps_out_of_the_owners_feet_and_does_not_cut_through_a_turn() {
+    use distributed_game::collide::Collider;
+    let h = Hunt::new(1);
+    let room = h.room.zone();
+    let mut hall = Colliders::new();
+    // The rolling floor dips below zero, low enough for a cat to slip
+    // underneath a wall built at sea level.
+    for y in [3.60, 5.08] {
+        hall.push_with_base(Collider::aabb([1., y], [8., y + 0.32], 3.), -2.);
+    }
+    let empty = Colliders::new();
+    let field = Field {
+        movement: &room.movement,
+        landscape: &room.landscape,
+        solids: &empty,
+    };
+    let passage = Field {
+        solids: &hall,
+        ..field
+    };
+    for kind in [DOG, CAT, GOAT] {
+        let mut owner = MoveState {
+            x: 4.5,
+            y: 4.5,
+            ..Default::default()
+        };
+        // Both flanks are blocked. A clear spot behind the owner is preferable
+        // to planting all four feet inside the player's boots.
+        let mut pet = Trail::start(&passage, owner, 0., kind);
+        for _ in 0..25 {
+            pet.follow(&passage, owner, 0., 1);
+        }
+        let [dx, dy, _] = pet.pose(owner, 0).offset;
+        assert!(
+            dx < -0.8 && dy.abs() < 0.1,
+            "pet {kind} in passage: {dx}, {dy}"
+        );
+        // The owner backs onto the animal. It should make room again.
+        owner.x += dx;
+        for _ in 0..30 {
+            pet.follow(&passage, owner, 0., 1);
+        }
+        assert!(pet.pose(owner, 0).offset[0] < -0.8);
+        // Turning in place swaps the local notion of left and right.
+        // Take the closer side instead of running through the player.
+        let mut pet = Trail::start(&field, owner, 0., kind);
+        for _ in 0..30 {
+            pet.follow(&field, owner, std::f32::consts::PI, 1);
+            let [dx, dy, _] = pet.pose(owner, 0).offset;
+            assert!(dx.hypot(dy) > 0.78, "pet {kind} cut across the owner");
+        }
+    }
+}
+
+#[test]
 fn a_fast_owner_rounds_a_wall_and_the_pet_uses_the_gap() {
     use distributed_game::collide::Collider;
     let h = Hunt::new(1);
@@ -543,4 +598,59 @@ fn failed_offensive_orders_report_a_miss_without_spending_the_ability() {
         assert_eq!(hit.pet_status as u8 >> 5, action);
         assert_eq!(hit.pet_status >> 8 & 15, 12);
     }
+}
+
+#[test]
+fn a_coat_is_specific_to_the_active_pet_and_cannot_restart_guard() {
+    let mut h = Hunt::new(1);
+    h.tick(order(4));
+    let start = h.tick(order(3));
+    for (elapsed, (request, expected)) in [
+        (0x113, 19), // pale dog
+        (0x10c, 19), // stale cat order
+        (0x11b, 19), // unknown dog coat
+        (0x113, 19), // duplicate
+        (0x20b, 19), // reserved prefix
+        (0x10b, 11), // black dog
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let view = h.tick(order(request));
+        assert_eq!(view.pet, expected);
+        assert_eq!(
+            view.pet_status as u8,
+            start.pet_status as u8 - (elapsed as u8 + 1)
+        );
+        let pet = &h.room.zone().players[&h.player].pet;
+        assert_eq!(pet.bond.guard, PROTECTION - (elapsed as u8 + 1));
+        assert_eq!(pet.bond.cooldown, SPECIAL - (elapsed as u16 + 1));
+    }
+    assert_eq!(h.tick(order(5)).pet, CAT);
+    assert_eq!(h.tick(order(0x114)).pet, CAT + 16);
+    assert_eq!(h.tick(order(0)).pet, 0);
+    assert_eq!(h.tick(order(0x10b)).pet, 0);
+    assert_eq!(h.tick(order(4)).pet, DOG + 8);
+    assert_eq!(h.tick(order(5)).pet, CAT + 16);
+    let player = &h.room.zone().players[&h.player];
+    let mut restored = Companion::default();
+    restored.load(player.pet.bond.roster, 12, 0, 0);
+    assert_eq!(restored.bond.visible(), CAT + 16);
+    restored.order(4);
+    assert_eq!(restored.bond.visible(), DOG + 8);
+    restored.order(0x103);
+    assert_eq!(restored.bond.visible(), DOG);
+}
+
+#[test]
+fn changing_coat_mid_pounce_keeps_contact_and_attack_damage() {
+    let mut h = Hunt::new(1);
+    h.tick(order(5));
+    h.tick(order(3));
+    h.wait(6);
+    let at = h.tick(order(0x10c));
+    assert_eq!(at.pet, CAT + 8);
+    assert_eq!(at.pet_status as u8 >> 5, POUNCE);
+    h.wait(CONTACT - 7);
+    assert_eq!(h.room.zone().mobs[0].hp, 60 - 26);
 }

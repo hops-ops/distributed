@@ -60,9 +60,15 @@ fn toward([x, y]: Point, to: Point, t: f32) -> Point {
     [x + t * (to[0] - x), y + t * (to[1] - y)]
 }
 
-fn station(s: MoveState, face: f32, side: f32) -> Point {
+/// Two heel positions and a single-file position for narrow passages.
+fn stations(s: MoveState, face: f32, heel: f32) -> [Point; 3] {
     let (sin, cos) = face.sin_cos();
-    [s.x + sin * side - cos * 0.36, s.y - cos * side - sin * 0.36]
+    let flank = |side: f32| [s.x + sin * side - cos * 0.36, s.y - cos * side - sin * 0.36];
+    [
+        flank(heel),
+        flank(-heel),
+        [s.x - cos * heel, s.y - sin * heel],
+    ]
 }
 
 impl Field<'_> {
@@ -107,8 +113,7 @@ impl Trail {
     pub fn start(field: &Field<'_>, s: MoveState, face: f32, kind: u8) -> Self {
         let size = Size::of(kind);
         let home = [s.x, s.y];
-        let at = [size.heel, -size.heel]
-            .map(|side| station(s, face, side))
+        let at = stations(s, face, size.heel)
             .into_iter()
             .find(|&p| field.open(home, p, size))
             .unwrap_or(home);
@@ -179,21 +184,33 @@ impl Trail {
         let home = [s.x, s.y];
         let dt = f32::from(elapsed.min(9)) * movement::DT;
         let open = |point| field.open(self.at, point, self.size);
-        let spot = station(s, face, self.size.heel);
+        // An about-face swaps the two sides. Stay on the nearer side
+        // instead of passing through the owner's legs on every turn.
+        let mut spots = stations(s, face, self.size.heel);
+        if distance(self.at, spots[1]) < distance(self.at, spots[0]) {
+            spots.swap(0, 1);
+        }
         // At rest, refresh water and ice but avoid sweeping the whole
         // formation on every tick in a room full of stationary players.
-        if distance(self.at, spot) < 0.016 {
+        if distance(self.at, spots[0]) < 0.016 {
             self.speed = 0.;
             self.heading = face;
             self.settle(field);
             return;
         }
         // Never choose a formation point through a wall from the player.
-        let target = if open(spot) && field.open(home, spot, self.size) {
+        // Try the other side and then the space directly behind when
+        // close. A distant animal need only sweep the first approach
+        // before resorting to the owner's trail around obstructions.
+        let d = distance(self.at, home);
+        let count = if d < 2.5 { spots.len() } else { 1 };
+        let target = if let Some(spot) = spots
+            .into_iter()
+            .take(count)
+            .find(|&p| field.open(home, p, self.size) && open(p))
+        {
             spot
         } else if open(home) {
-            // Single file through a narrow entrance.
-            let d = distance(self.at, home);
             toward(self.at, home, (1. - 0.82 / d.max(0.01)).max(0.))
         } else {
             self.steps

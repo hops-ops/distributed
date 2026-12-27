@@ -27,6 +27,7 @@
 //!   the read-model service (`mobpit_service`, GraphQL `@live`) and by the
 //!   zone server (its crawler list).
 
+pub mod companions;
 pub mod stats;
 
 use distributed::domain_event::DomainState;
@@ -127,6 +128,7 @@ pub struct Crawler {
     /// Items picked up, a mask over [`vesper::ITEMS`].
     pub loot: u16,
     pub pieces: [u32; 4],
+    /// Active species and all three coat choices, encoded by [`companions`].
     #[serde(default)]
     pub companion: u8,
     #[serde(default)]
@@ -185,7 +187,7 @@ impl Crawler {
         #[principal] principal: &str,
         input: SaveCompanionInput,
     ) -> Result<CompanionReceipt, String> {
-        if input.kind > 5 || input.stamp == 0 {
+        if !companions::valid(input.kind) || input.stamp == 0 {
             return Err("invalid companion".into());
         }
         if input.stamp > self.companion_stamp || input.ready_ms > self.companion_ready_ms {
@@ -523,6 +525,7 @@ impl Crawler {
 )]
 #[fact(command = SAVE_COMPANION)]
 pub struct SaveCompanionInput {
+    /// Full private roster byte, including the coats of recalled companions.
     pub kind: u8,
     pub stamp: u64,
     pub ready_ms: u64,
@@ -530,6 +533,7 @@ pub struct SaveCompanionInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, distributed::command::CommandOutput)]
 pub struct CompanionReceipt {
+    /// Latest accepted roster, encoded as in [`SaveCompanionInput::kind`].
     pub kind: u8,
     pub stamp: u64,
     pub ready_ms: u64,
@@ -687,7 +691,7 @@ mod tests {
     #[test]
     fn every_companion_choice_can_be_saved_but_an_unknown_one_cannot() {
         let mut c = Crawler::default();
-        for kind in [1, 2, 3, 4, 5, 0, 6, 255] {
+        for kind in [1, 2, 3, 4, 5, 213, 0, 6, 7, 216, 255] {
             let result = c.save_companion(
                 "keeper",
                 SaveCompanionInput {
@@ -696,8 +700,9 @@ mod tests {
                     ready_ms: 0,
                 },
             );
-            assert_eq!(result.is_ok(), kind <= 5);
-            assert_eq!(c.companion, if kind <= 5 { kind } else { 0 });
+            let allowed = kind <= 5 || kind == 213;
+            assert_eq!(result.is_ok(), allowed);
+            assert_eq!(c.companion, if allowed { kind } else { 0 });
         }
     }
 
