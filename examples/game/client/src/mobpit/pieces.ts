@@ -18,8 +18,8 @@ const STILL = 100;
 
 type Block = { ruin: Uint8Array; city: Uint8Array; parking: Uint8Array; loose: string };
 
-function unchanged(a: Uint8Array, b: Uint8Array): boolean {
-	if (a.length !== b.length) return false;
+export function sameBytes(a: Uint8Array | undefined, b: Uint8Array): boolean {
+	if (!a || a.length !== b.length) return false;
 	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
 	return true;
 }
@@ -73,7 +73,7 @@ export function pieces(tell: (report: PiecesReport) => void) {
 				const state = stones ? JSON.stringify(stones) : '';
 				const last = sent.get(row.zoneId);
 				if (!(crossing && row.zoneId === here) && last && last.loose === state &&
-					unchanged(last.ruin, ruin) && unchanged(last.city, cityDamage) && unchanged(last.parking, parking)) continue;
+					sameBytes(last.ruin, ruin) && sameBytes(last.city, cityDamage) && sameBytes(last.parking, parking)) continue;
 				sent.set(row.zoneId, { ruin: ruin.slice(), city: cityDamage.slice(), parking: parking.slice(), loose: state });
 				news.push(JSON.stringify({ rx: at[0], ry: at[1], damage: [...ruin], city: [...cityDamage], parking: [...parking], loose: stones ?? [] }));
 			}

@@ -17,7 +17,7 @@ import {
 	type Ramp
 } from '#mobpit';
 import { drawFloor, drawStreet, floorAt, parkedRides, rideNear, type ParkedRide } from './map-city.ts';
-import { cityStanding } from './pieces.ts';
+import { cityStanding, sameBytes } from './pieces.ts';
 import { host } from './host.ts';
 import { surveyableRoom } from './map-topography.ts';
 import { mapView } from './map-view.ts';
@@ -236,12 +236,6 @@ export function createMobPitPanels(options: {
 	let miniMe: MiniDot | undefined;
 	const damage = new Map<string, Uint8Array>();
 	const parked = new Map<string, Uint8Array>();
-	// Perspective and map markers are live. Only invalidate the stationary
-	// background when the wall damage or parked vehicles actually change.
-	function changed(before: Uint8Array | undefined, now: Uint8Array) {
-		return before === undefined || (before !== now &&
-			(before.length !== now.length || before.some((byte, i) => byte !== now[i])));
-	}
 	type Box = { x0: number; y0: number; x1: number; y1: number };
 	type MiniLayout = {
 		biome: number;
@@ -747,12 +741,14 @@ export function createMobPitPanels(options: {
 				const roomState = pitFields(entity);
 				const zone = entity.zoneId;
 				unseen.delete(zone);
-				if (changed(damage.get(zone), roomState.cityDamage)) {
-					damage.set(zone, roomState.cityDamage);
+				// Replica byte buffers can be reused. Snapshot changed rooms so
+				// the stationary map also notices an in-place parking update.
+				if (!sameBytes(damage.get(zone), roomState.cityDamage)) {
+					damage.set(zone, roomState.cityDamage.slice());
 					roomRevision++;
 				}
-				if (changed(parked.get(zone), roomState.parking)) {
-					parked.set(zone, roomState.parking);
+				if (!sameBytes(parked.get(zone), roomState.parking)) {
+					parked.set(zone, roomState.parking.slice());
 					if (roomState.parking.length) parking.set(zone, parkedRides(roomState.parking));
 					else parking.delete(zone);
 					roomRevision++;
