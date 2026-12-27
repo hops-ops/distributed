@@ -100,7 +100,9 @@ fn streetlight(p:vec3<f32>,n:vec3<f32>)->vec3<f32> {
         let edge=1.-far/256.;
         sum+=flame_color(lamp.xyz)*lamp.w*much*edge*edge*max(.92*dot(n,ray)+.08,0.)/(far+.3+size);
     }
-    return on*sum*.31830989;
+    // Light that has gone from wall to wall and through the wet air is everywhere.
+    let stray=vec3(.034,.024,.015)*(.6+.4*n.y)*step(1.,climate.lamps[0].x);
+    return on*(sum*.31830989+stray);
 }
 // What a wet street shows of them, where the eye's ray goes off along `ray`. Each
 // ripple leans a little, which draws a light out toward the eye.

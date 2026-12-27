@@ -118,6 +118,9 @@ impl Shop<'_> {
             }
         }
         self.block([0., 2.57, z + 0.04], [2. * DOOR + 0.55, 0.21, 0.62], of);
+        // The head of the frame, down to the leaves.
+        let frame = of::painted(if hall { 2 } else { self.paint });
+        self.block([0., 2.456, z + 0.14], [2. * DOOR, 0.12, 0.2], frame);
         self.block([0., 2.775, z - 0.073], [2. * DOOR + 0.71, 0.066, 0.46], cap);
         if !front {
             return;

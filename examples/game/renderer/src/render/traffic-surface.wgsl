@@ -1,7 +1,7 @@
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
     let reeds=(s.local_position.x+s.local_position.z)/.016;
-    let near=1.-smoothstep(.25,.7,fwidth(reeds));
+    let near=1.-smoothstep(.12,.34,fwidth(reeds));
     if s.uv.x>=128. {
         let finish=u32(s.uv.y/64.);
         let sky=clamp(climate.sun.w,.0,1.);

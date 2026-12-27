@@ -46,7 +46,13 @@ impl Shop<'_> {
                 ]
             };
             for ends in strokes(letter) {
-                self.strip(ends.map(at), 0.15 * high, [z - 0.012, z], of::BRASS);
+                let [p, q] = ends.map(at);
+                // They run a little into each other.
+                let way = [q[0] - p[0], q[1] - p[1]];
+                let more = 0.06 * high / way[0].hypot(way[1]);
+                let [p, q] =
+                    [(p, -more), (q, more)].map(|(p, k)| [p[0] + k * way[0], p[1] + k * way[1]]);
+                self.strip([p, q], 0.15 * high, [z - 0.012, z], of::BRASS);
             }
         }
     }
