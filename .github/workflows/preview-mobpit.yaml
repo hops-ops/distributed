@@ -109,3 +109,8 @@ jobs:
           # The gateway behind the page: its rooms and its counters.
           curl -fsS http://127.0.0.1:5173/dev/mobpit/rooms | head -c 300
           curl -fsS http://127.0.0.1:5173/dev/mobpit/stats | head -c 300
+          echo
+          # A player joins the entrance room: a ticket and the room's
+          # WebSocket, both through Vite, as the page gets them.
+          docker cp deploy/preview/join.mjs preview:/tmp/join.mjs
+          docker exec --workdir /src/examples/game/client preview node /tmp/join.mjs http://127.0.0.1:5173
