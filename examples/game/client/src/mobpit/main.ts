@@ -80,6 +80,7 @@ import {
 } from '#mobpit';
 import { cityStanding } from './pieces.ts';
 import { host, pitSession } from './host.ts';
+import { waitsForRoom } from './idle-input.ts';
 import { Hud } from '../shared/hud.ts';
 import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import { easeOutCubic, Pool, Trauma, tween } from '../shared/feel.ts';
@@ -1126,6 +1127,7 @@ window.addEventListener('pointerup', (e) => {
 });
 
 function sendCommandFrame(): void {
+	if (waitsForRoom(playerFields({ fields: client.predicted() ?? {} }), client.pendingInputCount)) return;
 	const s = sampler.sample();
 	// RT held fires at the fire cooldown.
 	if (s.fire) fireQueued = true;

@@ -327,9 +327,11 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 						g.setCamera(-Math.PI / 2, 1.13, 10.8);
 						aligned = true;
 					}
-					if (y > size / 2 - 2) {
+					// The bed rises out of the water 6 m past the finish. A player
+					// who still waits for the second room there walks on to it.
+					if (y > size / 2 - 2 && y < 2 * size - 14) {
 						const frame = g.renderer.soundFrame();
-						window.passage.push({ room, y, z: p.z, mode: p.travel & 7, air: p.air, waiting: !g.client.predictor.active, step: frame[40], depth: frame[42], map: reading.textContent });
+						window.passage.push({ at: performance.now(), room, y, z: p.z, mode: p.travel & 7, air: p.air, waiting: !g.client.predictor.active, step: frame[40], depth: frame[42], map: reading.textContent });
 					}
 				}
 				if (!window.crossed) requestAnimationFrame(sample);
@@ -364,8 +366,14 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 		for (const i of [0, 1]) {
 			const last = passage.findLast(row => row.room === i);
 			const first = passage.find(row => row.room === i + 1);
-			assert.ok(Math.abs(last.y - first.y) < 1, 'continuous world position at the gate');
 			assert.ok(Math.abs(last.z - first.z) < 0.16, 'authority change preserves bed elevation');
+		}
+		// However long a room or a frame takes, the player only runs on or waits.
+		for (let i = 1; i < passage.length; i++) {
+			const moved = passage[i].y - passage[i - 1].y;
+			const seconds = (passage[i].at - passage[i - 1].at) / 1000;
+			assert.ok(moved > -0.3 && moved < 1 + 10 * seconds,
+				`moved ${moved.toFixed(2)} m in ${seconds.toFixed(2)} s at ${passage[i].y.toFixed(1)} m`);
 		}
 		const dry = passage.find(row => row.z >= PIT_WORLD.waterLevel || row.air !== 0 || row.mode !== 0);
 		assert.equal(dry, undefined, 'no dry sill or airborne frame along the flooded passage');
