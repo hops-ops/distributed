@@ -964,7 +964,7 @@ fn roof(site: &mut Site) {
         // Another one covers each joint, and lies on only one of the two: it
         // would pry them apart.
         let low = -(RAKE + 36) - (i32::from(foot) * LEAN as i32 / i32::from(row)) as i16;
-        for [_, y] in cuts([-150, LONG[1] - RIM], RIM, tile) {
+        for [_, y] in cuts([-150, LONG[1] - RIM + tile], RIM, tile) {
             for (frame, y) in [(3, y - 150), (4, -y)] {
                 let more = if y.abs() <= RIM { 0. } else { 2200. };
                 let cover = Seat::new([y, foot, low - 60], [150, row, 60], Tile);
