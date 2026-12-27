@@ -21,7 +21,9 @@
 
 use std::cell::RefCell;
 
+pub mod airfield;
 pub mod drainage;
+pub mod earth;
 mod field_guide;
 pub use field_guide::{
     dive_site, field_guide, volcanic_fissure, FieldGuide, FieldGuideFn, SurveyMark,
@@ -72,6 +74,7 @@ pub struct PitInput {
     /// A sow request uses the high seven bits for the one-based seed
     /// and bed. Both codes must be present in the same command frame.
     /// Bed one with the seed code zero is reserved for [`PitInput::guard`].
+    /// Bed two and no seed with FIRE requests an impact charge.
     /// Bed two, no seed and NO_COMP alone select a stationary wardrobe frame.
     #[buttons(
         dash,
@@ -211,6 +214,12 @@ impl PitInput {
         self.buttons & Self::JUMP != 0
     }
 
+    /// Fire with the otherwise unused second bed and no seeds launches
+    /// a ground charge. A guard, fitting or sow command cannot set it.
+    pub fn charge(self) -> bool {
+        self.fire() && self.buttons & !(Self::SEED_ONE - 1) == Self::BED_TWO
+    }
+
     /// A ranged shot this frame.
     pub fn fire(self) -> bool {
         self.buttons & Self::FIRE != 0
@@ -330,7 +339,7 @@ impl PitState {
     }
 }
 
-/// Immutable movement geometry of one room. Each live authority keeps its
+/// Resident movement geometry of one room. Each live authority keeps its
 /// own copy. Sharing a last-room cache between zones in one worker would
 /// regenerate the entire terrain every time their input ticks interleave.
 pub struct RoomMovement {
@@ -338,6 +347,10 @@ pub struct RoomMovement {
     sites: living::Sites,
     solids: SkiffClearance,
     ground: Colliders,
+    layout: PitRoomLayout,
+    original: Option<Heightfield>,
+    excavation: earth::Excavation,
+    dry: earth::DryCuts,
     /// How many of the ground's colliders never change. The stones of the
     /// ruin come after them.
     firm: usize,
@@ -372,6 +385,10 @@ impl RoomMovement {
             ground,
             ruin,
             open: layout.open,
+            layout,
+            original: None,
+            excavation: earth::Excavation::default(),
+            dry: earth::DryCuts::default(),
             portal: portal::portal(context.seed, at),
         }
     }
@@ -393,11 +410,13 @@ impl RoomMovement {
 
     /// This room as far as a client has been told about it.
     fn told(context: PitRoomContext) -> Self {
-        Self::permanent(context).with_known_pieces()
+        Self::permanent(context).with_known_damage()
     }
 
     /// The pieces as this client was last told, or as they were built.
-    fn with_known_pieces(mut self) -> Self {
+    fn with_known_damage(mut self) -> Self {
+        let context = self.context;
+        earth::known(&context, |cuts| self.set_cuts(cuts.clone()));
         TOLD.with_borrow(|report| {
             if report.of(&self.context) {
                 self.tell(report);
@@ -418,6 +437,9 @@ impl RoomMovement {
     /// The room that a player has walked on into, and their state there.
     pub fn onward(&self, s: PitState) -> Option<((i32, i32), PitState)> {
         let PitRoomContext { seed, x, y } = self.context;
+        if (x, y) == airfield::ROOM {
+            return None;
+        }
         if let Some(step) = crossing(s.x, s.y) {
             return Some(((x + step.0, y + step.1), into_neighbour(step, s)));
         }
@@ -455,7 +477,7 @@ impl RoomMovement {
         let mut room = Self::permanent(context);
         room.ground = room.colliders();
         room.firm = room.ground.len();
-        room.with_known_pieces()
+        room.with_known_damage()
     }
 
     /// Where a creature of radius `r` gets to that sets out for `to`. It never
@@ -485,9 +507,13 @@ impl RoomMovement {
 
     pub fn step(&self, state: PitState, input: PitInput) -> PitState {
         let input = input.controls();
-        let water = living::WaterContact::decode(state.ambient);
+        let contact = living::WaterContact::decode(state.ambient);
+        let water_at = |p| living::WaterContact {
+            level: self.dry.level(p, contact.level),
+            ..contact
+        };
         let bed = ground(&self.ground, state.x, state.y).0;
-        let controls = water.controls(state, input, bed);
+        let controls = water_at([state.x, state.y]).controls(state, input, bed);
         let circles = if state.travel & living::MODE == living::BOAT {
             self.solids.at([state.x, state.y])
         } else {
@@ -495,6 +521,7 @@ impl RoomMovement {
         };
         let next = step_among(state, controls, circles, &self.ground, self.open);
         let floor = ground(&self.ground, next.x, next.y).0;
+        let water = water_at([next.x, next.y]);
         let boarding = state.travel & living::MODE != living::BOAT
             && state.travel & living::USING == 0
             && input.buttons & PitInput::INTERACT != 0
@@ -2292,7 +2319,22 @@ pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
                     if grounds.len() >= GROUNDS_KEPT {
                         grounds.remove(0);
                     }
-                    grounds.push((key, room_ground(patch.seed, (rx, ry))));
+                    let mut ground = room_ground(patch.seed, (rx, ry));
+                    earth::known(
+                        &PitRoomContext {
+                            seed: patch.seed,
+                            x: rx,
+                            y: ry,
+                        },
+                        |cuts| {
+                            if let Some(field) = ground.terrain() {
+                                let field = cuts.field(field);
+                                ground =
+                                    std::mem::take(&mut ground).with_terrain(field, LAYER_FLOOR);
+                            }
+                        },
+                    );
+                    grounds.push((key, ground));
                     grounds.len() - 1
                 }
             };
@@ -2708,6 +2750,25 @@ pub fn boss_distance(seed: u32, room: (i32, i32)) -> u8 {
 pub fn pit_room(room: &PitRoomContext) -> PitRoomLayout {
     let at = (room.x, room.y);
     let biome = grid::biome(room.seed, at, (grid::CELL / 2.0, grid::CELL / 2.0));
+    if at == airfield::ROOM {
+        let (hood_x, hood_y) = hood_of(at);
+        return PitRoomLayout {
+            biome,
+            danger: 1,
+            mobs: vec![],
+            boss: false,
+            hood_x,
+            hood_y,
+            boss_distance: BOSS_DISTANCE_MAX,
+            pattern: 0,
+            obstacles: vec![],
+            ramps: vec![],
+            holes: vec![],
+            platforms: vec![],
+            open: 0,
+            portals: vec![],
+        };
+    }
     let distance = room.x.unsigned_abs().saturating_add(room.y.unsigned_abs());
     let danger = (1 + distance / 3).min(3) as u8;
     let mut mobs = mob_slots(room.seed, at);

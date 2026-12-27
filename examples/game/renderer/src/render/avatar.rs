@@ -144,7 +144,18 @@ impl Models {
                             .is_ok_and(|j| j.name.starts_with("right_hand_"))
                     {
                         let v = track.sample(0.).map_err(error)?;
-                        grip.push((track.target, Quaternion::from_xyzw(v[0], v[1], v[2], v[3])));
+                        let right = scene.get(track.target).map_err(error)?;
+                        let name = right.name.replacen("right_", "left_", 1);
+                        let left = instance
+                            .nodes
+                            .iter()
+                            .copied()
+                            .find(|&id| scene.get(id).is_ok_and(|n| n.name == name));
+                        grip.push((
+                            track.target,
+                            left,
+                            Quaternion::from_xyzw(v[0], v[1], v[2], v[3]),
+                        ));
                     }
                 }
             }
@@ -283,7 +294,7 @@ fn validate(data: AnimatedGltf) -> Result<AnimatedGltf, String> {
 pub(super) struct Avatar {
     pub mount: Object3D,
     model: Object3D,
-    grip: Vec<(Object3D, Quaternion)>,
+    grip: Vec<(Object3D, Option<Object3D>, Quaternion)>,
     outfit: Option<Outfit>,
     patterns: patterns::Patterns,
     pub(super) flight: f64,
@@ -422,7 +433,8 @@ impl Avatar {
                 } else {
                     8.
                 },
-            stowed: pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5,
+            stowed: entity.ride.is_some()
+                || pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5,
         };
         self.dress(scene, outfit)?;
         let armed = outfit.kit.has(SWORD);
@@ -448,8 +460,9 @@ impl Avatar {
             dt,
             length,
         );
-        scene.get_mut(self.mount).map_err(error)?.quaternion =
-            Quaternion::from_rotation_y(self.motion.heading);
+        let mount = scene.get_mut(self.mount).map_err(error)?;
+        mount.position = super::Vector3::ZERO;
+        mount.quaternion = Quaternion::from_rotation_y(self.motion.heading);
         let clock = f64::from(pose[0][0]);
         let [_, dead, phase, _] = pose[2].map(f64::from);
         let (attack, time) = self.motion.slash();
@@ -513,11 +526,20 @@ impl Avatar {
         combo.weight = if armed { 0. } else { attack };
         let flying = flight.weight;
         self.mixer.update(scene, 0.).map_err(error)?;
-        if armed {
-            for &(id, rot) in &self.grip {
+        if armed || entity.ride.is_some() {
+            let hold = entity
+                .ride
+                .map(|s| super::flight::ramp(0.09, 0.26, s.progress));
+            for &(id, mirror, rot) in &self.grip {
                 let node = scene.get_mut(id).map_err(error)?;
-                node.quaternion = rot;
+                node.quaternion = node.quaternion.slerp(rot, hold.unwrap_or(1.));
                 node.matrix_world_needs_update = true;
+                if let (Some(hand), Some(amount)) = (mirror, hold) {
+                    let other = scene.get_mut(hand).map_err(error)?;
+                    let pose = Quaternion::from_xyzw(rot.x, -rot.y, -rot.z, rot.w);
+                    other.quaternion = other.quaternion.slerp(pose, amount);
+                    other.matrix_world_needs_update = true;
+                }
             }
         }
         self.twist.decode(scene)?;
@@ -529,6 +551,10 @@ impl Avatar {
             flying,
             surface,
         )?;
+        if let Some(ride) = entity.ride {
+            self.travel
+                .board(scene, self.mount, ride, self.motion.heading)?;
+        }
         self.twist.apply(scene)?;
         self.trail
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;

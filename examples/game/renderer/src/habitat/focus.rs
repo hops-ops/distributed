@@ -3,6 +3,7 @@
 //! roots, without touching wind coefficients, surface IDs or growth state.
 use super::{botany, Cover, PitRoomContext, Recipe, Root, Species};
 use botany::{Detail, PlantTexture};
+use game_sim::mobpit::earth::Excavation;
 
 const MAX_CROWNS: usize = 20;
 const MAX_TRIS: usize = 4800;
@@ -23,8 +24,21 @@ struct Specimen {
     vertices: usize,
 }
 
+// The resident 5 x 5 window never aliases a page, even across signed
+// room boundaries. A single bit hides a whole plant or a furrow segment.
+// Slot, ordinal, substitution column and tissue fit exactly in f32.
+const SIDE: i32 = 5;
+const ROOTS: usize = 1 << 14;
+pub(crate) const PAGE: usize = ROOTS / 8;
+pub(crate) const BYTES: usize = PAGE * (SIDE * SIDE) as usize;
+const _: () = assert!(BYTES * 8 * 4 * 8 < 1 << 24);
+
 #[derive(Default)]
 pub(crate) struct Catalogue {
+    slot: usize,
+    column: u32,
+    anchors: Vec<([f32; 2], u32)>,
+    hidden: Vec<u8>,
     spans: Vec<(usize, u32)>,
     specimens: Vec<Specimen>,
     end: usize,
@@ -77,13 +91,65 @@ pub(crate) fn write_mask(mask: &mut Mask, id: u32) {
 }
 
 impl Catalogue {
-    /// Called from the generator once per emitted root, before garden rows
-    /// and the other independently detailed surfaces join the batch.
-    pub fn record(&mut self, ctx: &PitRoomContext, root: &Root, vertices: usize) {
-        if vertices == 0 {
+    pub fn room(ctx: &PitRoomContext) -> Self {
+        Self {
+            slot: (ctx.x.rem_euclid(SIDE) + SIDE * ctx.y.rem_euclid(SIDE)) as usize,
+            column: (ctx.x & 1) as u32 + 2 * (ctx.y & 1) as u32,
+            ..Default::default()
+        }
+    }
+
+    pub fn offset(&self) -> usize {
+        self.slot * PAGE
+    }
+
+    /// All vertices of a plant carry a common address in the ordinary
+    /// tissue tag. A four-corner cell loses support at any of its corners.
+    pub fn anchor(&mut self, end: usize, at: &[[f32; 2]]) -> u32 {
+        if end <= self.end {
+            return 0;
+        }
+        let next = self.spans.len() + 1;
+        debug_assert!(next < ROOTS, "room exceeded the cover address space");
+        if next >= ROOTS {
+            return 0;
+        }
+        let id = (((self.slot * ROOTS + next) as u32) << 2) | self.column;
+        self.anchors.extend(at.iter().map(|&p| (p, id)));
+        self.spans.push((end, id));
+        self.end = end;
+        id
+    }
+
+    pub fn excavate(&mut self, cuts: &Excavation) -> &[u8] {
+        self.hidden.resize(PAGE, 0);
+        self.hidden.fill(0);
+        if !cuts.is_empty() {
+            for &([x, z], id) in &self.anchors {
+                if cuts.disturbed(x, z) {
+                    let bit = (id >> 2) as usize % ROOTS;
+                    self.hidden[bit / 8] |= 1 << (bit % 8);
+                }
+            }
+        }
+        &self.hidden
+    }
+
+    pub fn hidden(&self, id: u32) -> bool {
+        let bit = (id >> 2) as usize % ROOTS;
+        self.hidden
+            .get(bit / 8)
+            .is_some_and(|b| b & (1 << (bit % 8)) != 0)
+    }
+
+    /// Register the whole plant, including roots that do not get a
+    /// close-up mesh. They still lose their footing in a crater.
+    pub fn record(&mut self, root: &Root, vertices: usize, near: bool) {
+        let [x, _, z] = root.position;
+        let id = self.anchor(self.end + vertices, &[[x, z]]);
+        if id == 0 || !near {
             return;
         }
-        self.end += vertices;
         let info = root.species.info();
         let eligible = root.species != Species::Fig
             && root.pebble.is_none()
@@ -95,19 +161,13 @@ impl Catalogue {
             && root.state.growth > 0.12
             && root.height >= 0.10
             && self.specimens.len() < 8192;
-        let id = if eligible {
-            let column = (ctx.x & 1) as u32 + 2 * (ctx.y & 1) as u32;
-            let id = ((self.specimens.len() as u32 + 1) << 2) | column;
+        if eligible {
             self.specimens.push(Specimen {
                 root: *root,
                 id,
                 vertices,
             });
-            id
-        } else {
-            0
-        };
-        self.spans.push((self.end, id));
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -135,6 +195,9 @@ impl Catalogue {
     pub fn compose(&self, view: View, previous: &[u32]) -> DetailPatch {
         let mut choices = Vec::new();
         for s in &self.specimens {
+            if self.hidden(s.id) {
+                continue;
+            }
             let distance = view.distance(&s.root);
             if distance > MAX_DIST_M {
                 continue;
@@ -216,6 +279,58 @@ mod tests {
     }
 
     #[test]
+    fn cover_pages_match_the_shader_in_a_signed_window_and_remove_complete_roots() {
+        let mut offsets = std::collections::BTreeSet::new();
+        for x in -3..=1 {
+            for y in -1..=3 {
+                let ctx = PitRoomContext {
+                    x,
+                    y,
+                    seed: DEFAULT_SEED,
+                };
+                let offset = Catalogue::room(&ctx).offset();
+                assert!(offset + PAGE <= BYTES && offsets.insert(offset));
+            }
+        }
+        let ctx = PitRoomContext {
+            x: 4,
+            y: 0,
+            seed: DEFAULT_SEED,
+        };
+        let mut room = game_sim::mobpit::RoomMovement::new(ctx);
+        let (x, z) = (-0.5, 4.5);
+        let h = room.terrain().surface(x, z).unwrap().0;
+        assert!(room.excavate([x, z, h]));
+        let roots: Vec<_> = (0..42)
+            .map(|i| {
+                Root::new(
+                    Species::OstrichFern,
+                    [if i % 2 == 0 { x } else { 8. }, h, z],
+                    i,
+                )
+            })
+            .collect();
+        for detail in [Detail::Mid, Detail::Near] {
+            let (mesh, mut cat) = grow_cover(&roots, detail, &ctx);
+            let offset = cat.offset();
+            let page = cat.excavate(room.cuts()).to_vec();
+            let tags = cat.tags(&mesh.maps).collect::<Vec<_>>();
+            assert!(page.contains(&0) && page.iter().any(|b| *b != 0));
+            for (&([a, _], id), &(_, tag)) in cat.anchors.iter().zip(&cat.spans) {
+                assert_eq!(id, tag);
+                let bit = (id >> 2) as usize;
+                let word = bit / 32 * 4 - offset;
+                let bits = u32::from_le_bytes(page[word..word + 4].try_into().unwrap());
+                assert_eq!(bits & (1 << (bit % 32)) != 0, a == x);
+                assert_eq!(cat.hidden(id), a == x);
+            }
+            assert!(cat.compose(view(x, z), &[]).keys.is_empty());
+            assert!(cat.excavate(&Default::default()).iter().all(|v| *v == 0));
+            assert_eq!(cat.tags(&mesh.maps).collect::<Vec<_>>(), tags);
+        }
+    }
+
+    #[test]
     fn one_native_crown_replaces_each_selected_root_even_at_signed_corners() {
         let mut mask = [[0; 4]; ROWS];
         let mut keys = Vec::new();
@@ -269,7 +384,12 @@ mod tests {
                 for id in patch.keys {
                     write_mask(&mut mask, id);
                     keys.push(id);
-                    visible += catalogue.specimens[(id >> 2) as usize - 1].vertices;
+                    visible += catalogue
+                        .specimens
+                        .iter()
+                        .find(|s| s.id == id)
+                        .unwrap()
+                        .vertices;
                 }
                 assert!(patch.mesh.positions.len() > visible * 3);
                 assert_eq!(catalogue.id_at(tags.len()), 0);
@@ -312,7 +432,13 @@ mod tests {
         let looking = cat.compose(east, &[]);
         assert!(!looking.keys.is_empty());
         for k in looking.keys {
-            let point = cat.specimens[(k >> 2) as usize - 1].root.position;
+            let point = cat
+                .specimens
+                .iter()
+                .find(|s| s.id == k)
+                .unwrap()
+                .root
+                .position;
             assert!(point[0] >= 4.15);
         }
         let patch = cat.compose(view(4.5, 4.5), &[]);

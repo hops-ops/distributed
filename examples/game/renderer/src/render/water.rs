@@ -16,7 +16,7 @@ use distributed_game_world::water::{
     shore::FoamControls,
     spectral::{geometry_grid_height, Cell, GeometryFrame, Ocean, SeaState, Spectrum, CELLS},
 };
-use fft::GpuOcean;
+pub(super) use fft::GpuOcean;
 use splash::Spray;
 
 use crate::hydrology::shore::{ShoreAtlas, PHASE_PERIOD};
@@ -253,6 +253,13 @@ impl WaterRenderer {
         result.advance(gpu, 0., 0.25, 0., 0.)?;
         Ok(result)
     }
+
+    /// The assembled sheet spans all visible rooms. Rebuild it only if
+    /// recutting the ground actually changed a tile in that sheet.
+    pub fn invalidate_surface(&mut self) {
+        self.drawn.clear();
+    }
+
     pub fn register(&mut self, ctx: &PitRoomContext, terrain: &RoomTerrain) {
         if self.seed != ctx.seed {
             self.seed = ctx.seed;
@@ -488,7 +495,7 @@ impl WaterRenderer {
             return;
         }
         let water_at = |x, y| GroundWater {
-            level: room.living.field.at(game_sim::mobpit::living::uv([x, y])),
+            level: room.stage([x, y]),
             bed: room.living.support(&room.terrain, x, y),
         };
         let center = water_at(entity.x, entity.y);

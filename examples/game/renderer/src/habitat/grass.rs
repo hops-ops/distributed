@@ -11,6 +11,7 @@ use game_sim::{
         PitRoomContext, PitRoomLayout, RoomTerrain, ROOM_SIZE, TERRAIN_CELL,
     },
 };
+use std::sync::Arc;
 
 pub(crate) const TILES: usize = 16;
 pub(crate) const WIDTH: f32 = ROOM_SIZE / TILES as f32;
@@ -42,7 +43,8 @@ impl Tile {
 #[derive(Default)]
 pub(crate) struct Survey {
     pub tiles: Vec<Tile>,
-    pub upload: Option<Vec<u8>>,
+    base: Arc<[u8]>,
+    pub upload: Option<Arc<[u8]>>,
 }
 
 impl Survey {
@@ -93,6 +95,39 @@ impl Survey {
                 );
             }
         }
+        let base: Arc<[u8]> = bytes.into();
+        Self {
+            tiles: Self::tiles(&base),
+            upload: Some(Arc::clone(&base)),
+            base,
+        }
+    }
+
+    /// The packed meadow is just 8 bytes per sample. Keep its dry-season
+    /// survey and touch only the blades uprooted by the room's edits.
+    pub(crate) fn excavate(
+        &mut self,
+        terrain: &RoomTerrain,
+        cuts: &game_sim::mobpit::earth::Excavation,
+    ) {
+        if self.base.is_empty() {
+            return;
+        }
+        let mut page = Arc::clone(&self.base);
+        if !cuts.is_empty() {
+            let data = Arc::make_mut(&mut page);
+            for (i, [x, y], _) in cuts.posts() {
+                let [col, row] = [x, y].map(|a| ((a + HALF) / TERRAIN_CELL) as usize);
+                let at = (row * SIDE + col) * 8;
+                data[at..at + 4].copy_from_slice(&terrain.heights[i].to_le_bytes());
+                data[at + 4..at + 8].fill(0);
+            }
+        }
+        self.tiles = Self::tiles(&page);
+        self.upload = Some(page);
+    }
+
+    fn tiles(bytes: &[u8]) -> Vec<Tile> {
         let mut tiles = Vec::with_capacity(TILES * TILES);
         for index in 0..TILES * TILES {
             let start = (index % TILES + (index / TILES) * SIDE) * CELLS;
@@ -117,10 +152,7 @@ impl Survey {
                 });
             }
         }
-        Self {
-            tiles,
-            upload: Some(bytes),
-        }
+        tiles
     }
 }
 
@@ -139,6 +171,56 @@ mod tests {
             assert_eq!(pages, (0..MAX_ROOMS).collect());
             assert_eq!(slot(x - 2, y), slot(x + 3, y));
         }
+    }
+
+    #[test]
+    fn a_charge_clips_the_grass_page_only_above_excavated_posts() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 2,
+            y: -7,
+        };
+        let bed = terrain(&ctx);
+        let layout = pit_room(&ctx);
+        let sites = Sites::new(&ctx, &layout, &bed);
+        let settlement = crate::architecture::settlement_plan(&ctx, &layout, &bed, &sites, false);
+        let fields = FieldPlan::survey(&ctx, &layout, &bed, &sites, &settlement.roads, None);
+        let coast = drainage::coast(ctx.seed, (ctx.x, ctx.y));
+        let mut page = Survey::new(&ctx, &layout, &bed, &settlement, &sites, &fields, &coast);
+        let before = page.upload.take().unwrap();
+        let position = |i: usize| [i % SIDE, i / SIDE].map(|n| n as f32 * TERRAIN_CELL - HALF);
+        let mut room = game_sim::mobpit::RoomMovement::new(ctx);
+        let (i, root) = before
+            .chunks_exact(8)
+            .enumerate()
+            .find(|(i, p)| p[4] > 100 && position(*i).iter().all(|v| v.abs() < 15.))
+            .unwrap();
+        let [x, y] = position(i);
+        assert!(room.excavate([x, y, f32::from_le_bytes(root[..4].try_into().unwrap())]));
+        let lowered = room.terrain();
+        page.excavate(&lowered, room.cuts());
+        let after = page.upload.take().unwrap();
+        let mut scraped = 0;
+        for (i, (a, b)) in before
+            .chunks_exact(8)
+            .zip(after.chunks_exact(8))
+            .enumerate()
+        {
+            let [x, y] = position(i);
+            if room.cuts().vertex_depth(x, y) > 0. {
+                assert_eq!(b[4..], [0; 4]);
+                assert_eq!(
+                    f32::from_le_bytes(b[..4].try_into().unwrap()),
+                    lowered.surface(x, y).unwrap().0
+                );
+                scraped += usize::from(a[4] > 0);
+            } else {
+                assert_eq!(a, b);
+            }
+        }
+        assert!(scraped > 0);
+        page.excavate(&bed, &Default::default());
+        assert_eq!(page.upload.unwrap(), before);
     }
 
     #[test]

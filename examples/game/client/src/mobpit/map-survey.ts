@@ -13,6 +13,8 @@ export type RoomSurvey = {
 	readonly levels: WaterLevels;
 	/** 8×8 load-bearing ice cells, west to east and south to north. */
 	readonly ice: string;
+	/** Post index → metres removed, negative for a sealed depression. */
+	earth?: { key: string; cuts: Map<number, number> };
 	burns?: Burn[];
 } & Partial<Record<SiteKind, SurveyPoint | null>>;
 export type WaterReading = { level: number; ice: boolean; live: boolean };
@@ -42,7 +44,14 @@ export function parseRoomSurveys(json: string): RoomSurvey[] | undefined {
 			!Array.isArray(levels) || levels.length !== 4 || !levels.every(finite) ||
 			typeof ice !== 'string' || !/^[01]{64}$/.test(ice)) continue;
 		const survey: RoomSurvey = { x, y, levels: [levels[0]!, levels[1]!, levels[2]!, levels[3]!], ice };
-		const { burns } = entry as Record<string, unknown>;
+		const { burns, earth } = entry as Record<string, unknown>;
+		// Compute the cache key just once at survey time. Unchanged rooms
+		// keep sharing the original worker tile.
+		if (Array.isArray(earth) && earth.length > 0 && earth.length <= 8192 &&
+			earth.every(post => Array.isArray(post) && post.length === 2 && Number.isInteger(post[0]) &&
+				post[0] >= 0 && post[0] < 8192 && finite(post[1]) && Math.abs(post[1]) <= 3.21)) {
+			survey.earth = { key: JSON.stringify(earth), cuts: new Map(earth) };
+		}
 		if (Array.isArray(burns) && burns.length <= 100) {
 			for (const cell of burns) {
 				if (!Array.isArray(cell)) continue;
@@ -77,7 +86,7 @@ export function iceAt(survey: RoomSurvey, x: number, y: number): boolean {
 /** A one-centimetre raster key avoids remaking textures for imperceptible
  * changes; pointer and passage readings still use the exact live levels. */
 export function rasterKey(survey: RoomSurvey): string {
-	return survey.levels.map(v => Math.round(v * 100)).join(':') + ':' + survey.ice;
+	return survey.levels.map(v => Math.round(v * 100)).join(':') + ':' + survey.ice + (survey.earth?.key ?? '');
 }
 
 export function waterReading(survey: RoomSurvey | undefined, x: number, y: number): WaterReading {
