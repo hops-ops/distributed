@@ -153,6 +153,8 @@ pub struct Bond {
     pub crush: f32,
     /// Work that parts it (J/m²).
     pub toughness: f32,
+    /// How stiff it is, as a part of the others.
+    pub stiff: f32,
 }
 
 const fn bond(tension: f32, cohesion: f32, friction: f32, crush: f32, toughness: f32) -> Bond {
@@ -162,6 +164,7 @@ const fn bond(tension: f32, cohesion: f32, friction: f32, crush: f32, toughness:
         friction,
         crush,
         toughness,
+        stiff: 1.,
     }
 }
 
@@ -179,12 +182,19 @@ pub static NAILS: Bond = bond(60e3, 110e3, 0.3, 6e6, 260.);
 pub static SCREWS: Bond = bond(30e3, 45e3, 0.3, 3e6, 90.);
 /// A timber let into stone, or a board nailed down on it.
 pub static NOTCH: Bond = bond(160e3, 160e3, 0.6, 1.4e6, 120.);
-/// A single nail, or a nib over a batten.
-pub static HOOK: Bond = bond(14e3, 26e3, 0.5, 2e6, 14.);
+/// Slates, tiles and shingles hang on a nail or a hook. They shift a little, so
+/// the roof does not lean on them.
+pub static HOOK: Bond = Bond {
+    stiff: 0.1,
+    ..bond(14e3, 26e3, 0.5, 2e6, 14.)
+};
 /// Silicone, putty, or paper tape over a joint.
 pub static PUTTY: Bond = bond(30e3, 30e3, 0.2, 2e6, 12.);
-/// Squeezed in between two others.
-pub static WEDGED: Bond = bond(1.2e3, 1.2e3, 0.4, 1e6, 3.);
+/// Wool, squeezed in between two others. It gives way, and carries only itself.
+pub static WEDGED: Bond = Bond {
+    stiff: 1e-3,
+    ..bond(1.2e3, 1.2e3, 0.4, 1e6, 3.)
+};
 /// Iron let into stone or wood.
 pub static BOLTS: Bond = bond(900e3, 900e3, 0.3, 20e6, 2500.);
 

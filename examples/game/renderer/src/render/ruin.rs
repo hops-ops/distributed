@@ -1,14 +1,16 @@
 //! The pieces of an old wall or a cottage: parts of what stands, and batches of
 //! what came loose. Their shapes are `architecture::stones`.
 use super::*;
-use crate::architecture::stones::{self, Skin};
+use crate::architecture::stones::{self, Skin, CLEAR};
 use distributed_game_three::{
     three_rs_wasm::{
         deformation, material::MeshStandardMaterial, math::Matrix4, shadow::ShadowProgram,
     },
     wgpu,
 };
-use distributed_game_world::masonry::{center, moved, wire, Frame, Hall, Loose, Piece, Plan, V3};
+use distributed_game_world::masonry::{
+    center, moved, wire, Frame, Hall, Loose, Material::Glass, Piece, Plan, V3,
+};
 
 /// How many loose stones are drawn as one.
 const BATCH: usize = 32;
@@ -93,9 +95,12 @@ pub(super) enum Flies {
     Splinters,
 }
 
+/// How solid pieces look, and how glass does.
+pub(super) type Looks = [Arc<Material>; 2];
+
 struct Stone {
     told: Vec<u8>,
-    skin: Skin,
+    skins: [Skin; 2],
     /// Its centre of mass, as it was built.
     center: V3,
     lies: Loose,
@@ -109,7 +114,7 @@ struct Stone {
 /// joint that carries it, so what moves is a matrix.
 struct Batch {
     joints: Vec<Object3D>,
-    node: Option<Object3D>,
+    nodes: [Option<Object3D>; 2],
     /// Which stones, by joint.
     stones: [Option<u32>; BATCH],
     stale: bool,
@@ -126,7 +131,7 @@ impl Batch {
         }
         Ok(Self {
             joints,
-            node: None,
+            nodes: [None; 2],
             stones: [None; BATCH],
             stale: false,
         })
@@ -136,35 +141,32 @@ impl Batch {
         &mut self,
         gpu: &mut GpuApp,
         parent: Object3D,
-        material: &Arc<Material>,
+        looks: &Looks,
         loose: &BTreeMap<u32, Stone>,
     ) -> Result<(), String> {
-        drop_node(gpu, &mut self.node)?;
-        let mut skin = Skin::default();
-        let mut joint = Vec::new();
-        for (i, id) in self.stones.iter().enumerate() {
-            let Some(stone) = id.and_then(|id| loose.get(&id)) else {
-                continue;
-            };
-            skin.join(&stone.skin);
-            joint.resize(skin.positions.len() / 3, [i as f32, 0., 0., 0.]);
-        }
-        let weight = vec![[1., 0., 0., 0.]; joint.len()];
-        self.node = put(
-            gpu,
-            parent,
-            material,
-            skin,
-            &[("skinIndex", joint), ("skinWeight", weight)],
-        )?;
-        if let Some(node) = self.node {
-            let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
-            item.skin = Some(deformation::Skin {
-                joints: self.joints.clone(),
-                inverse_bind_matrices: vec![Matrix4::IDENTITY; BATCH],
-            });
-            // Its bounds are those of the wall that the stones were in.
-            item.frustum_culled = false;
+        for (clear, node) in self.nodes.iter_mut().enumerate() {
+            drop_node(gpu, node)?;
+            let mut skin = Skin::default();
+            let mut joint = Vec::new();
+            for (i, id) in self.stones.iter().enumerate() {
+                let Some(stone) = id.and_then(|id| loose.get(&id)) else {
+                    continue;
+                };
+                skin.join(&stone.skins[clear]);
+                joint.resize(skin.positions.len() / 3, [i as f32, 0., 0., 0.]);
+            }
+            let weight = vec![[1., 0., 0., 0.]; joint.len()];
+            let extra = [("skinIndex", joint), ("skinWeight", weight)];
+            *node = put(gpu, parent, looks, clear == 1, skin, &extra)?;
+            if let Some(node) = *node {
+                let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+                item.skin = Some(deformation::Skin {
+                    joints: self.joints.clone(),
+                    inverse_bind_matrices: vec![Matrix4::IDENTITY; BATCH],
+                });
+                // Its bounds are those of the wall that the stones were in.
+                item.frustum_culled = false;
+            }
         }
         self.stale = false;
         Ok(())
@@ -223,7 +225,8 @@ fn mesh(skin: Skin, extra: &[Extra]) -> Result<Arc<BufferGeometry>, String> {
 fn put(
     gpu: &mut GpuApp,
     parent: Object3D,
-    material: &Arc<Material>,
+    looks: &Looks,
+    clear: bool,
     skin: Skin,
     extra: &[Extra],
 ) -> Result<Option<Object3D>, String> {
@@ -234,14 +237,18 @@ fn put(
         .spawn_with_material(
             parent,
             mesh(skin, extra)?,
-            Arc::clone(material),
+            Arc::clone(&looks[usize::from(clear)]),
             Default::default(),
         )
         .map_err(|e| e.to_string())?;
     let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
-    item.name = "Stones".into();
-    item.cast_shadow = true;
+    item.name = if clear { "Panes" } else { "Stones" }.into();
+    item.cast_shadow = !clear;
     item.receive_shadow = true;
+    if clear {
+        // After water and fire, before rain and dust.
+        item.render_order = 7;
+    }
     Ok(Some(node))
 }
 
@@ -289,7 +296,7 @@ impl Ruin {
         &mut self,
         gpu: &mut GpuApp,
         parent: Object3D,
-        material: &Arc<Material>,
+        looks: &Looks,
         eye: Vector3,
     ) -> Result<(), String> {
         let out = |[lo, hi]: &[[f32; 2]; 2]| {
@@ -304,7 +311,7 @@ impl Ruin {
         if far != self.far {
             self.far = far;
             // What is dressed looks the same from there.
-            for part in self.parts.iter_mut().filter(|p| p.place.0 != u16::MAX) {
+            for part in self.parts.iter_mut().filter(|p| p.place.0 < CLEAR) {
                 part.stale = true;
             }
         }
@@ -317,7 +324,7 @@ impl Ruin {
                 part.place,
                 self.far,
             );
-            part.node = put(gpu, parent, material, skin, &[])?;
+            part.node = put(gpu, parent, looks, part.place.0 == CLEAR, skin, &[])?;
             part.stale = false;
         }
         Ok(())
@@ -404,7 +411,7 @@ impl Ruin {
         &mut self,
         gpu: &mut GpuApp,
         parent: Object3D,
-        material: &Arc<Material>,
+        looks: &Looks,
         news: &News,
     ) -> Result<Vec<Blow>, String> {
         let plan = &self.plan;
@@ -478,9 +485,11 @@ impl Ruin {
                 let batch = &mut self.batches[slot / BATCH];
                 batch.stones[slot % BATCH] = Some(told.id);
                 batch.stale = true;
+                let glass = |p: &Piece| p.seat(plan).material == Glass;
+                let (panes, solid): (Vec<_>, Vec<_>) = lies.pieces.iter().partition(|p| glass(p));
                 let stone = Stone {
                     told: told.pieces.clone(),
-                    skin: Skin::cluster(plan, &lies.pieces),
+                    skins: [solid, panes].map(|pieces| Skin::cluster(plan, &pieces)),
                     center: center(plan, &lies.pieces),
                     lies: lies.clone(),
                     step: [0.; 3],
@@ -510,7 +519,7 @@ impl Ruin {
             item.scale = Vector3::new(1., 1., 1.);
         }
         for batch in self.batches.iter_mut().filter(|b| b.stale) {
-            batch.draw(gpu, parent, material, &self.loose)?;
+            batch.draw(gpu, parent, looks, &self.loose)?;
         }
         if !std::mem::replace(&mut self.told, true) {
             blows.clear();
@@ -566,15 +575,7 @@ impl Dust {
         let p = &mut mat.properties;
         p.transparent = true;
         p.vertex_colors = true;
-        let over = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        };
-        p.blending = Some(wgpu::BlendState {
-            color: over,
-            alpha: over,
-        });
+        p.blending = Some(over());
         p.depth_write = false;
         p.force_single_pass = true;
         p.side = Side::Double;
@@ -653,15 +654,31 @@ impl Dust {
     }
 }
 
-pub(super) async fn material(
+/// Laid over what is there, with its alpha in its colour already.
+fn over() -> wgpu::BlendState {
+    let over = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    };
+    wgpu::BlendState {
+        color: over,
+        alpha: over,
+    }
+}
+
+pub(super) async fn looks(
     gpu: &GpuApp,
     climate: &GpuBuffer,
-    maps: &super::synth6k::Maps,
-) -> Result<Arc<Material>, String> {
+    pages: &GpuBuffer,
+    relief: &GpuBuffer,
+) -> Result<Looks, String> {
     let source = [
         include_str!("climate.wgsl"),
         include_str!("stone.wgsl"),
         include_str!("sight.wgsl"),
+        include_str!("ruin/cut.wgsl"),
+        include_str!("ruin/rooms.wgsl"),
         include_str!("ruin/stones.wgsl"),
         include_str!("ruin/rubble.wgsl"),
         include_str!("ruin/ashlar.wgsl"),
@@ -670,18 +687,16 @@ pub(super) async fn material(
         include_str!("ruin/lumber.wgsl"),
         include_str!("ruin/lining.wgsl"),
         include_str!("ruin/roofing.wgsl"),
-        include_str!("ruin/glazing.wgsl"),
+        include_str!("ruin/iron.wgsl"),
     ]
     .join("\n");
-    let program = ShaderProgram::with_surface_texture_types(
+    let program = ShaderProgram::with_surface(
         gpu.renderer(),
         &source,
         include_str!("cavern.wgsl"),
         "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
         &[climate],
-        &[(&maps.atlas.view, &maps.atlas.sampler)],
-        &[wgpu::TextureViewDimension::D2Array],
-        &[wgpu::TextureSampleType::Float { filterable: true }],
+        &[],
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -694,8 +709,44 @@ pub(super) async fn material(
     .map_err(|e| e.to_string())?;
     let mut mat = MeshStandardMaterial::default();
     mat.properties.vertex_colors = true;
-    mat.properties.vertex_uniforms[0][0] = 0.;
     mat.properties.vertex_program = Some(Arc::new(program));
     mat.properties.shadow_program = Some(Arc::new(shadow));
-    Ok(Arc::new(Material::Standard(mat)))
+
+    let source = [
+        include_str!("climate.wgsl"),
+        include_str!("sight.wgsl"),
+        include_str!("aurora.wgsl"),
+        clouds::PANORAMA,
+        &environment::ranges(2),
+        include_str!("water/sky.wgsl"),
+        include_str!("wood/light.wgsl"),
+        include_str!("ruin/cut.wgsl"),
+        include_str!("ruin/rooms.wgsl"),
+        include_str!("ruin/glazing.wgsl"),
+    ]
+    .join("\n");
+    let program = ShaderProgram::with_surface(
+        gpu.renderer(),
+        &source,
+        "fn transform_surface(s:VertexOut,l:LitSurface)->LitSurface{return l;}",
+        // The haze was mixed in as if nothing were seen through it.
+        "fn transform_output(c:vec4<f32>)->vec4<f32>{
+            let deep=-fragment_surface.view_position.z;
+            let haze=smoothstep(u.fog_params.y,u.fog_params.z,deep);
+            return vec4(max(c.rgb-haze*u.fog_color.rgb,vec3(0.)),c.a*(1.-haze));
+        }",
+        &[climate, pages, relief],
+        &[],
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut clear = MeshBasicMaterial::default();
+    let p = &mut clear.properties;
+    p.vertex_colors = true;
+    p.transparent = true;
+    p.blending = Some(over());
+    p.depth_write = false;
+    p.force_single_pass = true;
+    p.vertex_program = Some(Arc::new(program));
+    Ok([Material::Standard(mat), Material::Basic(clear)].map(Arc::new))
 }
