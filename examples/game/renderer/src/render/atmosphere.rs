@@ -264,7 +264,8 @@ impl SkyCycle {
             .lerp(Vector3::new(0.18, 0.145, 0.075), 0.8 * f64::from(cured))
             .lerp(Vector3::new(0.62, 0.66, 0.72), 0.9 * f64::from(self.frost));
         let land = shown(shade * linear(haze) + meadow * lit);
-        let thick = (c.fog + 0.8 * c.snow + 0.6 * c.rain).min(1.);
+        // Nothing is left of the horizon in fog.
+        let thick = (smooth(0., 0.8, c.fog) + 0.8 * c.snow + 0.6 * c.rain).min(1.);
         Air {
             haze,
             land: land.lerp(haze, thick),
