@@ -94,6 +94,16 @@ impl Environment {
         let mut tree = plant.clone();
         tree.set_attribute("uv2", uv()?);
         let (plant, tree) = (Arc::new(plant), Arc::new(tree));
+        let wall = crate::architecture::stones::Skin {
+            positions: vec![0.; 3],
+            normals: vec![0., 1., 0.],
+            uv: vec![0.; 2],
+            uv1: vec![0.; 2],
+            uv2: vec![0.; 2],
+            colors: vec![1.; 4],
+            indices: vec![0; 3],
+        };
+        let wall = ruin::mesh(wall, &[])?;
         let root = gpu.scene_mut().insert(NodeKind::Group);
         gpu.scene_mut()
             .get_mut(root)
@@ -109,6 +119,7 @@ impl Environment {
             (&traffic::glazing(&self.traffic), &surface, false, true),
             (&self.water.material, &sheet, false, false),
             (&self.wood.tree, &tree, true, true),
+            (&self.fronts[0], &wall, true, true),
             (&self.cascades.rock, &surface, false, true),
             (&self.cascades.curtain, &surface, false, false),
             (&self.cascades.pool, &surface, false, false),

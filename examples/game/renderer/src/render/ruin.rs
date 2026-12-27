@@ -360,7 +360,7 @@ pub(super) struct Ruin {
 /// Four numbers for each corner, by name.
 type Extra<'a> = (&'a str, Vec<[f32; 4]>);
 
-fn mesh(skin: Skin, extra: &[Extra]) -> Result<Arc<BufferGeometry>, String> {
+pub(super) fn mesh(skin: Skin, extra: &[Extra]) -> Result<Arc<BufferGeometry>, String> {
     let mut mesh = attribute_mesh(skin.positions, skin.uv, skin.indices)?;
     let extra = extra
         .iter()
