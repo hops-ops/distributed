@@ -2,7 +2,6 @@
 // through curved space. If it escapes, it looks up the rendered scene where it
 // now points, so the arch, the hills and the stars are what gets distorted.
 // Lengths are in horizon radii once a ray is inside the proxy.
-@group(1) @binding(1) var<storage,read> cloud_pages:array<u32>;
 const INNER=2.6;
 const OUTER=7.6;
 const REACH=11.;

@@ -1,43 +1,79 @@
-// The caller binds cloud_pages. Climate contains page offsets, not textures
-// tied to a particular camera, so reflected rays use the same cloud shapes.
-const DOME_SIZE=vec2(1024,192);
-fn cloud_texel(i:vec2<i32>,base:u32)->vec4<f32>{
-    let address=clamp(i.y,0,DOME_SIZE.y-1)*DOME_SIZE.x+(i.x+DOME_SIZE.x)%DOME_SIZE.x;
-    return unpack4x8unorm(cloud_pages[base+u32(address)]);
+// All there is to see in the sky along a ray: the air, the clouds and the
+// mountains. The dome draws it, water mirrors it and the fallen star bends it.
+// The caller binds sky_pages (clouds.rs). Climate holds offsets into it instead
+// of textures of one camera, so all of them see the same clouds.
+// Light is linear in here. `shown` is how the frame keeps it.
+fn shown(light:vec3<f32>)->vec3<f32> {return sqrt(light/(1.+.4*light));}
+fn linear(color:vec3<f32>)->vec3<f32> {let c=color*color; return c/(1.-min(.4*c,vec3(.9)));}
+
+// The build script integrates Rayleigh, aerosol and ozone paths including
+// multiple scattering. Warp coordinates toward twilight and the solar disc.
+fn air_row(i:u32,u:vec2<f32>)->vec3<f32> {
+    let a=mix(unpack4x8unorm(sky_pages[i]),unpack4x8unorm(sky_pages[i+1u]),u.x);
+    let b=mix(unpack4x8unorm(sky_pages[i+40u]),unpack4x8unorm(sky_pages[i+41u]),u.x);
+    return mix(a,b,u.y).rgb;
 }
-fn cloud_page(i:vec2<i32>,f:vec2<f32>,base:u32)->vec4<f32>{
+fn daylight(ray:vec3<f32>)->vec3<f32> {
+    let sun=climate.sun.xyz;
+    let az=clamp(dot(ray.xz,sun.xz)/max(.00001,length(ray.xz)*length(sun.xz)),-1.,1.);
+    let uv=clamp(vec3(39.*sqrt(max(0.,ray.y)),12.+32.*sign(sun.y)*sqrt(abs(sun.y)),15.*sqrt(.5-.5*az)),vec3(0.),vec3(39.,44.,15.));
+    let ijk=min(vec3<u32>(uv),vec3<u32>(38u,43u,14u));
+    let f=uv-vec3<f32>(ijk);
+    let i=AIR_START+ijk.x+40u*ijk.y+1800u*ijk.z;
+    return mix(air_row(i,f.xy),air_row(i+1800u,f.xy),f.z);
+}
+// What the haze looks like in a direction, just over the horizon.
+fn horizon(ray:vec3<f32>)->vec3<f32> {return linear(hazy(ray));}
+// How much the weather adds to the clear air, for each kilometre.
+fn murk()->f32 {return climate.air.y*climate.air.y*4.+climate.field.z*.5+climate.heat.x*.8+climate.air.z*.2;}
+// What the ozone leaves of the light after sunset, too faint for the table.
+fn blue_hour(sun:f32)->vec3<f32> {
+    return vec3(.011,.030,.085)*smoothstep(-.30,-.10,sun)*(1.-smoothstep(-.07,.06,sun));
+}
+// The clear sky, paler where one looks through more dust, or what a grey day
+// makes of it.
+fn air(ray:vec3<f32>)->vec3<f32> {
+    let y=max(ray.y,0.);
+    let c=daylight(ray); let c2=c*c;
+    let clear=c2/(1.02-c2)*climate.gain.rgb+vec3(.0020,.0040,.0115)+blue_hour(climate.sun.y);
+    let dust=mix(.85,.52,climate.sun.w)*exp(-y*mix(4.4,6.,climate.sun.w))+.15*exp(-y*40.);
+    return mix(clear,horizon(ray),1.-(1.-dust)*(1.-climate.glow.w));
+}
+
+fn cloud_texel(i:vec2<i32>,base:u32)->vec4<f32> {
+    let address=clamp(i.y,0,CLOUD_SIZE.y-1)*CLOUD_SIZE.x+(i.x+CLOUD_SIZE.x)%CLOUD_SIZE.x;
+    return unpack4x8unorm(sky_pages[base+u32(address)]);
+}
+fn cloud_page(i:vec2<i32>,f:vec2<f32>,base:u32)->vec4<f32> {
     return mix(mix(cloud_texel(i,base),cloud_texel(i+vec2(1,0),base),f.x),
         mix(cloud_texel(i+vec2(0,1),base),cloud_texel(i+vec2(1,1),base),f.x),f.y);
 }
-fn cloud_sample(ray:vec3<f32>)->vec4<f32>{
-    let p=vec2((atan2(ray.x,-ray.z)*.159154943+.5),sqrt(max(.0,ray.y)))*vec2<f32>(DOME_SIZE)-.5;
+// How much of the sun and of the sky reaches the cloud, how thin it is, and
+// how much it hides. The colours are weighted by the last.
+fn cloud_sample(ray:vec3<f32>)->vec4<f32> {
+    let p=vec2((atan2(ray.x,-ray.z)*.159154943+.5),sqrt(max(.0,ray.y)))*vec2<f32>(CLOUD_SIZE)-.5;
     let i=vec2<i32>(floor(p));
     let f=fract(p);
     return mix(cloud_page(i,f,u32(climate.dome.x)),cloud_page(i,f,u32(climate.dome.y)),climate.dome.z);
 }
-fn cloudy(ray:vec3<f32>,clear_sky:vec3<f32>)->vec3<f32>{
-    if ray.y<=.001{return clear_sky;}
+fn cloudy(ray:vec3<f32>,behind:vec3<f32>)->vec3<f32> {
+    if ray.y<=.001 {return behind;}
     let field=cloud_sample(ray);
-    let shade=field.r;
-    let top=field.g;
-    let rain=climate.field.z;
+    if field.a<.004 {return behind;}
+    let sun=climate.sun.xyz;
+    let mu=max(0.,dot(sun,ray));
     let storm=climate.air.z;
-    let sunset=climate.air.w;
-    let mu=max(0.,dot(climate.sun.xyz,ray));
-    let forward=pow(mu,16.);
-    let sun=mix(vec3(1.,.964,.881),vec3(1.,.588,.29),sunset);
-    let rotary=smoothstep(3.5,4.,climate.dome.w);
-    let bottom=mix(mix(vec3(.347,.481,.673),vec3(.433,.262,.342),sunset),vec3(.18,.27,.40),rotary*.73);
-    var cloud=mix(bottom,sun,clamp(.09+.78*shade+.18*top,.0,1.));
-    cloud*=1.-.41*rain-.24*storm-.22*rotary;
-    let rim=.29*forward+.51*pow(mu,76.)+.45*pow(mu,410.);
-    cloud+=sun*rim*(1.-rain)*(.19+shade+field.b);
-    let lunar=pow(max(0.,dot(ray,climate.moon.xyz)),21.);
-    let night=vec3(.056,.081,.138)+vec3(.113,.149,.208)*(top+lunar*1.33);
-    cloud=mix(cloud,night,climate.moon.w);
+    // They still catch the sun when it has set for the ground.
+    let beam=climate.solar.rgb*smoothstep(-.075,.09,sun.y)*(1.-.6*storm)*(1.-.6*climate.field.z);
+    let edge=field.b*(.9*pow(mu,9.)+2.4*pow(mu,90.));
+    var light=beam*(2.5*field.r*(1.+.35*pow(mu,5.))+edge);
+    light+=climate.gain.w*mix(vec3(.55,.80,1.55),mix(vec3(.92,.98,1.08),vec3(.80,.96,1.16),storm),climate.sun.w)
+        *mix(.42+.62*field.g,.16+field.g,max(storm,climate.field.z))*(1.-.35*storm);
+    light+=vec3(.030,.042,.066)*climate.optics.w*(.3+field.r+field.g+4.*pow(max(0.,dot(ray,climate.moon.xyz)),21.)*field.b);
     let lamp=max(0.,dot(ray,climate.strike.xyz));
-    cloud+=vec3(.64,.79,1.)*climate.optics.x*(.21+1.83*pow(lamp,16.));
-    let haze=1.-smoothstep(.025,.42,ray.y);
-    cloud=mix(cloud,climate.haze.rgb,haze*.43);
-    return mix(clear_sky,cloud,field.a*smoothstep(.006,.057,ray.y));
+    light+=vec3(.64,.79,1.)*climate.optics.x*(.21+1.83*pow(lamp,16.));
+    // The far ones stand behind as much air as the mountains.
+    let away=1./(ray.y+.012);
+    let through=exp(-away*(vec3(.034,.043,.056)+.3*murk()*(1.+.02*away*away)));
+    return mix(behind,light*through+horizon(ray)*(1.-through),field.a);
 }

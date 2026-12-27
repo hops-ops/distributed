@@ -15,6 +15,9 @@ struct Climate {
     dome: vec4<f32>, // two panorama pages, interpolation, authored formation
     grass: vec4<f32>, // drying, autumn curing, winter litter, flowering
     wonder: vec4<f32>, // aurora and plankton where the hero stands, hero XZ
+    gain: vec4<f32>, // exposure of the clear sky RGB, light from all of the sky
+    glow: vec4<f32>, // how much brighter haze is toward the sun RGB, how much hides the clear sky
+    land: vec4<f32>, // the ground far off RGB
     region_stone: vec4<f32>, // normalized pigment RGB, optional material strength
     region_earth: vec4<f32>,
     region_timber: vec4<f32>,
@@ -39,6 +42,16 @@ struct Climate {
     roofs: array<vec4<u32>,256>, // 64×64 heights, half a metre apart (rain::Shelter)
 };
 @group(1) @binding(0) var<uniform> climate: Climate;
+
+// The air is brighter on the side of a low sun.
+fn sunward(ray:vec3<f32>)->vec3<f32> {
+    let sun=climate.sun.xz;
+    let k=.5+.5*dot(ray.xz,sun)/max(length(ray.xz)*length(sun),1.e-5);
+    return climate.glow.rgb*(k*k*k-.3);
+}
+fn hazy(ray:vec3<f32>)->vec3<f32> {return climate.haze.rgb+sunward(ray);}
+// What the ground fades into, which is as far as rooms are built.
+fn far_land(ray:vec3<f32>)->vec3<f32> {return climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);}
 
 // Mix pigments at the material stage. This retains the surface lighting,
 // local shade, wet film, season and snow cover from the generated world.

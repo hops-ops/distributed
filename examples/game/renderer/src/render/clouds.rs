@@ -3,21 +3,18 @@
 //! a third in strips. No frame reads a partially computed map.
 use super::*;
 use crate::sky_model::{cloudscape, CloudProfile};
-use distributed_game_three::three_rs_wasm::{compute::ComputeKernel, material::Wrapping};
+use distributed_game_three::three_rs_wasm::compute::ComputeKernel;
 use distributed_game_world::weather::clouds::Cloudscape;
 
-const WIDTH: u32 = 1024;
-const HEIGHT: u32 = 192;
-const STRIPS: u32 = 8;
-const PIXELS: u32 = WIDTH * HEIGHT;
+const WIDTH: u32 = panorama::CLOUDS[0];
+const HEIGHT: u32 = panorama::CLOUDS[1];
+const PIXELS: u32 = panorama::PAGE;
+const STRIPS: u32 = 32;
 const SECONDS: f32 = 1. / 90.;
-const PROFILE: usize = 12 + crate::sky_model::GRAIN_PHASES;
+const PROFILE: usize = 11 + crate::sky_model::PERIODS.len();
 const CAPTURE_VECTORS: usize = PROFILE + 1;
 
-pub(super) const PANORAMA: &str = include_str!("panorama.wgsl");
-
 pub(super) struct Clouds {
-    pub atlas: GpuBuffer,
     params: GpuBuffer,
     compute: ComputeKernel,
     stripe: u32,
@@ -49,27 +46,9 @@ pub(super) fn atlas() -> Result<Texture, String> {
     texture.flip_y = false;
     Ok(texture)
 }
-fn coverage() -> Result<Texture, String> {
-    let source = &super::atmosphere::CLOUD_COVER;
-    let rgba = source
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .flat_map(|&[r, g]| [r, g, 0, 255])
-        .collect();
-    let mut texture = Texture::from_rgba(256, 256, rgba, false).map_err(|e| e.to_string())?;
-    texture.flip_y = false;
-    texture.wrap_s = Wrapping::Repeat;
-    texture.wrap_t = Wrapping::Repeat;
-    Ok(texture)
-}
-
 impl Clouds {
-    pub async fn new(gpu: &GpuApp) -> Result<Self, String> {
+    pub async fn new(gpu: &GpuApp, pages: &GpuBuffer) -> Result<Self, String> {
         let renderer = gpu.renderer();
-        let output =
-            GpuBuffer::zeroed(renderer, u64::from(3 * PIXELS * 4), BufferAccess::ReadWrite)
-                .map_err(|e| e.to_string())?;
         let params = GpuBuffer::zeroed(
             renderer,
             (CAPTURE_VECTORS * 16) as u64,
@@ -79,23 +58,15 @@ impl Clouds {
         let grain = renderer
             .upload_texture(&Arc::new(atlas()?))
             .map_err(|e| e.to_string())?;
-        let mask = renderer
-            .upload_texture(&Arc::new(coverage()?))
-            .map_err(|e| e.to_string())?;
         let compute = ComputeKernel::with_sampled_textures(
             renderer,
             include_str!("cumulus.wgsl"),
-            &[&params, &output],
-            &[(&grain.view, &grain.sampler), (&mask.view, &mask.sampler)],
+            &[&params, &panorama::writable(pages)],
+            &[(&grain.view, &grain.sampler)],
         )
         .await
         .map_err(|e| e.to_string())?;
-        let atlas = GpuBuffer {
-            access: BufferAccess::Read,
-            buffer: output.buffer.clone(),
-        };
         Ok(Self {
-            atlas,
             params,
             compute,
             stripe: 0,
@@ -154,40 +125,41 @@ impl Clouds {
                     w.conditions.snow as f32,
                     w.conditions.storm as f32,
                 ];
-                self.capture[2] = sky.sun.sun.extend(sky.sun.sunset).as_vec4().to_array();
-                self.capture[4..].fill([0.; 4]);
-                let (cover, grain) =
-                    crate::sky_model::background(observer.to_array(), w.flow.to_array(), self.seed);
-                self.capture[1] = cover;
-                self.capture[12..PROFILE].copy_from_slice(&grain);
+                self.capture[1] = sky.sun.sun.extend(sky.sun.sunset).as_vec4().to_array();
+                self.capture[3..].fill([0.; 4]);
+                self.capture[11..PROFILE].copy_from_slice(&crate::sky_model::drift(
+                    observer.to_array(),
+                    w.flow.to_array(),
+                    self.seed,
+                ));
                 self.capture[PROFILE] = [1., 478., 1. / 478., 0.];
-                self.capture[6][0] = observer.y as f32;
+                self.capture[5][0] = observer.y as f32;
                 if let Some(storm) = storm {
                     // Keep the background weather independent of the front.
                     // The lower pass samples the authored moving shelf in
                     // absolute storm coordinates, relative to this capture.
                     self.capture[0] = [0.43, 0., 0., 0.];
-                    self.capture[4] = [
+                    self.capture[3] = [
                         (storm.front[0] - observer.x) as f32,
                         (storm.front[1] - observer.z) as f32,
                         storm.width,
                         storm.strength,
                     ];
-                    self.capture[5] = [
+                    self.capture[4] = [
                         storm.heading[0] as f32,
                         storm.heading[1] as f32,
                         storm.rain,
                         storm.tornado.map_or(70., |t| t.cloud_base as f32),
                     ];
                     let [advection, angle] = crate::sky_model::storm(storm.elapsed);
-                    self.capture[6] = [
+                    self.capture[5] = [
                         observer.y as f32,
                         advection,
                         angle,
                         u8::from(storm.live_temperature) as f32,
                     ];
                     if storm.live_temperature {
-                        self.capture[11][2..].copy_from_slice(
+                        self.capture[10][2..].copy_from_slice(
                             &crate::sky_model::storm_noise_origin(
                                 [observer.x, observer.z],
                                 storm.heading,
@@ -197,7 +169,7 @@ impl Clouds {
                     }
                     if let Some(vortex) = storm.tornado {
                         let deck = vortex.cloud_vortex();
-                        self.capture[7] = [
+                        self.capture[6] = [
                             (deck.center.x - observer.x) as f32,
                             (deck.center.y - observer.z) as f32,
                             (deck.radius * 0.55) as f32,
@@ -219,30 +191,30 @@ impl Clouds {
                             self.seed ^ 0x934b_7712,
                         ));
                         self.capture[0][0] = self.capture[0][0].max(cover);
-                        self.capture[8] = [
+                        self.capture[7] = [
                             f32::from(self.art),
                             c.axis.x as f32,
                             c.axis.y as f32,
                             c.spacing as f32,
                         ];
-                        self.capture[9] = [
+                        self.capture[8] = [
                             (across / c.spacing).rem_euclid(64.) as f32,
                             (along / c.spacing).rem_euclid(64.) as f32,
                             seed,
                             w.elapsed.rem_euclid(4096.) as f32,
                         ];
-                        self.capture[10] = [
+                        self.capture[9] = [
                             c.development as f32,
                             c.streets as f32,
                             c.shelf as f32,
                             c.cirrus as f32,
                         ];
-                        self.capture[11][..2]
+                        self.capture[10][..2]
                             .copy_from_slice(&[c.ripples as f32, c.stratus as f32]);
                     }
                 }
             }
-            self.capture[3] = [
+            self.capture[2] = [
                 (self.stripe * WIDTH / STRIPS) as f32,
                 (self.target * PIXELS) as f32,
                 WIDTH as f32,
@@ -269,7 +241,7 @@ impl Clouds {
                 self.stripe = 0;
                 self.previous = self.current;
                 self.current = self.target;
-                self.page_art[self.current as usize] = self.capture[8][0];
+                self.page_art[self.current as usize] = self.capture[7][0];
                 self.target = (self.target + 1) % 3;
                 self.ready = true;
             }

@@ -69,12 +69,13 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     result.emissive+=deep*(fragment_diffuse.rgb*bounce-(1.-keep)*color*sky);
     return result;
 }
-// The haze has been mixed in by depth, as bright as the sky. The air of a cave
-// is dark.
+// The haze has been mixed in by depth, in one colour. It is brighter toward a
+// low sun, and the air of a cave is dark.
 fn cave_air(c:vec4<f32>)->vec4<f32> {
     if climate.caves[0].z>1.5 {return c;} // the haze of the temple is its own
     let s=fragment_surface;
     let fog=smoothstep(u.fog_params.y,u.fog_params.z,-s.view_position.z);
     if fog<=0. {return c;}
-    return vec4(c.rgb-.94*fog*underground(s.position)*u.fog_color.rgb,c.a);
+    let air=far_land(s.position-u.camera.xyz)*(1.-.94*underground(s.position));
+    return vec4(c.rgb+fog*(air-u.fog_color.rgb),c.a);
 }

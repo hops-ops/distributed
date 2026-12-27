@@ -10,23 +10,17 @@ const HEIGHT: f32 = 5.1;
 pub(super) struct StarFx(Arc<Material>);
 
 impl StarFx {
-    pub async fn new(
-        gpu: &GpuApp,
-        climate: &GpuBuffer,
-        clouds: &GpuBuffer,
-        relief: &GpuBuffer,
-    ) -> Result<Self, String> {
+    pub async fn new(gpu: &GpuApp, climate: &GpuBuffer, sky: &GpuBuffer) -> Result<Self, String> {
         let source = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             include_str!("aurora.wgsl"),
-            clouds::PANORAMA,
-            environment::ranges(2),
+            panorama::shader(1),
             include_str!("water/sky.wgsl"),
             include_str!("water/optics.wgsl"),
             include_str!("star.wgsl"),
         );
-        let program = ShaderProgram::new(gpu.renderer(), &source, &[climate, clouds, relief])
+        let program = ShaderProgram::new(gpu.renderer(), &source, &[climate, sky])
             .await
             .map_err(|e| e.to_string())?;
         let mut mat = MeshBasicMaterial::default();

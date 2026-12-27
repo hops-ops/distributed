@@ -1,6 +1,5 @@
 // Four independently phased spectral cascades and the room shore history.
 @group(1) @binding(3) var<storage,read> contact_grid: array<vec4<f32>>;
-@group(1) @binding(4) var<storage,read> cloud_pages:array<u32>;
 // Hull coordinates use the frame's floating origin. Spectral coordinates
 // wrap every 32 rooms and would put the boat in the wrong place at a cut.
 fn sea_hulls(point: vec2<f32>) -> HullContactSample {

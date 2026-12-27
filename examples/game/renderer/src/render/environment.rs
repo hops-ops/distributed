@@ -6,7 +6,6 @@ use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
 use distributed_game_three::wgpu;
 use distributed_game_world::architecture::Surface;
-use distributed_game_world::horizon;
 use distributed_game_world::masonry::daylight;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
 
@@ -81,7 +80,7 @@ pub(super) struct Environment {
     verge_generation: u32,
     deposits: deposits::Deposits,
     sky: Object3D,
-    relief: GpuBuffer,
+    mountains: mountains::Mountains,
     pub rain: rain::Rain,
     pub surf: super::surf::Surf,
     lightning: lightning::Lightning,
@@ -109,34 +108,18 @@ fn tile(data: Vec<u8>) -> Result<Arc<Texture>, String> {
     Ok(Arc::new(texture))
 }
 
-pub(super) fn ranges(binding: u32) -> String {
-    format!("@group(1) @binding({binding}) var<storage,read> ridge_map:array<u32>;\nconst RIDGE_SIZE=vec2({},{});\nconst RIDGE_TOP={};\n{}",horizon::COLUMNS,horizon::ROWS,horizon::TOP,include_str!("ranges.wgsl"))
-}
-
-async fn dome(
-    gpu: &GpuApp,
-    field: &GpuBuffer,
-    clouds: &GpuBuffer,
-    relief: &GpuBuffer,
-) -> Result<Arc<Material>, String> {
+async fn dome(gpu: &GpuApp, field: &GpuBuffer, pages: &GpuBuffer) -> Result<Arc<Material>, String> {
     let mut mat = MeshBasicMaterial::default();
     let p = &mut mat.properties;
-    let lut = GpuBuffer::new(
-        gpu.renderer(),
-        &atmosphere::DAYLIGHT_TABLE,
-        BufferAccess::Read,
-    )
-    .map_err(|e| e.to_string())?;
     let source = format!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         include_str!("climate.wgsl"),
         include_str!("aurora.wgsl"),
-        clouds::PANORAMA,
-        ranges(3),
+        panorama::shader(1),
         include_str!("sky.wgsl")
     );
     p.vertex_program = Some(Arc::new(
-        ShaderProgram::new(gpu.renderer(), &source, &[field, &lut, clouds, relief])
+        ShaderProgram::new(gpu.renderer(), &source, &[field, pages])
             .await
             .map_err(|e| e.to_string())?,
     ));
@@ -234,14 +217,8 @@ impl Environment {
         let orm = paint(maps.orm)?;
         ground.metallic_roughness_map = Some(Arc::clone(&orm));
         ground.occlusion_map = Some(orm);
-        let clouds = clouds::Clouds::new(gpu).await?;
-        let relief = GpuBuffer::zeroed(
-            gpu.renderer(),
-            (horizon::COLUMNS * horizon::ROWS * 4) as u64,
-            BufferAccess::Read,
-        )
-        .map_err(|e| e.to_string())?;
-        let water = water::WaterRenderer::new(gpu, &field, &clouds.atlas, &relief).await?;
+        let pages = panorama::buffer(gpu)?;
+        let water = water::WaterRenderer::new(gpu, &field, &pages).await?;
         let cover = Vegetation::new(gpu, &field, &water.shore_buffer).await?;
         let magma = magma::Magma::new(gpu, &field).await?;
         let finishes = finishes::Finishes::new(gpu, &field, &magma.params).await?;
@@ -348,9 +325,9 @@ impl Environment {
                 .map_err(|e| e.to_string())?,
         ));
         let fire = fire::Flames::new(gpu, &field).await?;
-        let dome = dome(gpu, &field, &clouds.atlas, &relief).await?;
+        let dome = dome(gpu, &field, &pages).await?;
         let rain = rain::Rain::new(gpu, &field).await?;
-        let lightning = lightning::Lightning::new(gpu, &field, &clouds.atlas).await?;
+        let lightning = lightning::Lightning::new(gpu, &field, &pages).await?;
         let tornado = storm::Tornado::new(gpu, &field).await?;
         let underwater = underwater::Underwater::new(gpu, &field).await?;
         let surf =
@@ -386,7 +363,7 @@ impl Environment {
             dust: ruin::Dust::new(gpu, &field).await?,
             below: false,
             vista: vista::Vista::new(gpu, &field).await?,
-            star: star::StarFx::new(gpu, &field, &clouds.atlas, &relief).await?,
+            star: star::StarFx::new(gpu, &field, &pages).await?,
             cascades,
             reef: reef::ReefRenderer::new(gpu, &field).await?,
             style: None,
@@ -407,11 +384,11 @@ impl Environment {
             verge_seed: 0,
             verge_generation: 1,
             sky,
-            relief,
+            mountains: mountains::Mountains::new(gpu, &pages).await?,
             rain,
             surf,
             lightning,
-            clouds,
+            clouds: clouds::Clouds::new(gpu, &pages).await?,
             tornado,
             storm: None,
             underwater,
@@ -441,9 +418,7 @@ impl Environment {
         self.verge_focus = None;
         self.clouds.set_seed(seed);
         self.magma.set_seed(gpu, seed)?;
-        self.relief
-            .write(gpu.renderer(), 0, &horizon::relief(seed))
-            .map_err(|e| e.to_string())
+        self.mountains.survey(gpu, seed)
     }
 
     pub fn set_clouds(&mut self, index: u8) {
@@ -534,6 +509,7 @@ impl Environment {
             };
             self.cycle.sun = weather.clock.light(weather.conditions);
         }
+        self.cycle.frost = self.air.frost;
         self.cycle.scene_sky(sky, boss_distance, dt);
         let c = self.cycle.weather.conditions;
         let instant = c.rain as f32;
@@ -570,12 +546,8 @@ impl Environment {
         ];
         values[1] = [self.air.snow, a, b, c];
         values[2] = [d, e, distance, 0.];
-        values[3] = [
-            sky.color.0.x as f32,
-            sky.color.0.y as f32,
-            sky.color.0.z as f32,
-            self.air.wetness,
-        ];
+        let wetness = f64::from(self.air.wetness);
+        values[3] = self.cycle.air().haze.extend(wetness).as_vec4().to_array();
         values[4] = [
             self.air.frost,
             self.wave_phase,
