@@ -234,6 +234,7 @@ fn unsafe_tiles(
                 || reserved(layout, x, z)
                 || roads.covers(p)
                 || sites.garden.is_some_and(|g| garden_reserved(g, x, z))
+                || sites.ruin.is_some_and(|r| !r.clear(p, 0.75))
                 || circles
                     .iter()
                     .any(|(q, r, _)| (x - q[0]).hypot(z - q[1]) < r + 0.75)
