@@ -3525,7 +3525,7 @@ impl Inner {
                     &mut self.gpu,
                     &self.rooms,
                     origin,
-                    eye,
+                    &camera,
                     self.follow,
                     self.clock.seconds,
                     &visual,

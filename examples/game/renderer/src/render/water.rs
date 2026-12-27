@@ -79,6 +79,7 @@ struct UploadedWaves {
 
 pub(super) struct VisualSurface<'a> {
     state: SeaState,
+    wave_bound: f64,
     frame: Option<&'a UploadedWaves>,
     spectrum: &'a Spectrum,
     cells: Option<&'a [Cell]>,
@@ -91,6 +92,23 @@ pub(super) struct VisualSurface<'a> {
 impl VisualSurface<'_> {
     pub fn state(&self) -> SeaState {
         self.state
+    }
+
+    /// A surface decal follows the same three spectral bands as the sheet.
+    /// Include the entire possible excursion, even when the FFT lives on
+    /// the GPU. The remaining margin covers tide, foam and rounding.
+    pub fn visible(&self, frustum: &Frustum, center: [f32; 2], half: [f32; 2], rise: f32) -> bool {
+        let center = Vector3::new(
+            center[0].into(),
+            game_sim::mobpit::drainage::BASIN.level().into(),
+            center[1].into(),
+        );
+        let [x, z] = half.map(|r| f64::from(r) + self.wave_bound * 0.58 + 0.05);
+        let extent = Vector3::new(x, self.wave_bound + 0.5, z);
+        frustum.intersects_box(distributed_game_three::three_rs_wasm::math::Box3 {
+            min: center - extent,
+            max: center + extent + Vector3::Y * f64::from(rise),
+        })
     }
 
     fn spectrum(&self, point: [f32; 2], depth: f32, ice: f32) -> f32 {
@@ -725,6 +743,7 @@ impl WaterRenderer {
 
     pub fn visual_surface(&self) -> VisualSurface<'_> {
         VisualSurface {
+            wave_bound: self.wave_bound,
             frame: self.uploaded.as_ref().filter(|frame| frame.gpu),
             spectrum: &self.ocean.spectrum,
             cells: self

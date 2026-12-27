@@ -130,7 +130,7 @@ impl Strand {
     }
 }
 // The folded lip has an overhang, but the slower hull responds to its
-// broad supporting ridge. Share each visible crest's moving center,
+// broad supporting ridge. Share each active crest's moving center,
 // curved face, span and height with the nine-point buoyancy fit.
 #[derive(Clone, Copy)]
 struct CrestSupport {
@@ -143,6 +143,14 @@ struct CrestSupport {
     seed: f32,
 }
 impl CrestSupport {
+    fn half_extents(self) -> [f32; 2] {
+        // crest-common.wgsl: Catmull-Rom's absolute weights sum to at
+        // most 1.25. Bend and lip turbulence add at most .186 + .043.
+        let across = 1.5 * self.width + self.lean.abs();
+        let [x, z] = self.direction.map(f32::abs);
+        [x * across + z * self.length, z * across + x * self.length]
+    }
+
     fn height_at(self, at: [f32; 2]) -> f32 {
         let d = [at[0] - self.center[0], at[1] - self.center[1]];
         let along = (-d[0] * self.direction[1] + d[1] * self.direction[0]) / self.length;
@@ -569,7 +577,7 @@ impl Surf {
         gpu: &mut GpuApp,
         rooms: &HashMap<RoomKey, RoomChunk>,
         origin: (u32, i32, i32),
-        eye: Vector3,
+        camera: &clip::View,
         listener: Vector3,
         seconds: f64,
         visual: &water::VisualSurface<'_>,
@@ -578,6 +586,7 @@ impl Surf {
         vessels: &[VesselFrame],
     ) -> Result<(), String> {
         let dt = dt.clamp(0., 0.1);
+        let eye = camera.eye;
         let sea = visual.state();
         self.clock += f64::from(dt);
         self.impacts.clear();
@@ -607,9 +616,10 @@ impl Surf {
                 && (p.site.point[0] - shift.x - eye.x).hypot(p.site.point[1] - shift.z - eye.z)
                     < 55.
         });
-        let mut count = 0;
+        let mut crest_count = 0;
+        let mut spray_count = 0;
         let mut support = [None; CRESTS];
-        for Strand { site, bed } in &self.sites {
+        for (slot, Strand { site, bed }) in support.iter_mut().zip(&self.sites) {
             let Some(sample) = survey.at(site.point) else {
                 continue;
             };
@@ -655,6 +665,37 @@ impl Surf {
                 site.point[0] + f64::from(site.direction[0] * state.offset),
                 site.point[1] + f64::from(site.direction[1] * state.offset),
             ];
+            let crest = CrestSupport {
+                center: [(moving[0] - shift.x) as f32, (moving[1] - shift.z) as f32],
+                direction: site.direction,
+                width: model.half_width,
+                length: site.length,
+                height: state.height,
+                lean: site.peel * model.travel,
+                seed: site.seed,
+            };
+            // Preserve the moving support and collapse history even for a
+            // boat behind the camera. Both shaders fade out under water.
+            *slot = Some(crest);
+            if alpha == 0. || eye.y < f64::from(sample.level) - 0.07 {
+                continue;
+            }
+            // Profile height <= 1.25 and surface detail <= 1.167.
+            let sheet = visual.visible(
+                &camera.frustum,
+                crest.center,
+                crest.half_extents(),
+                state.height * 1.5,
+            );
+            // Spray is airborne and may outlive the visible lip. Bound
+            // parcel age from peel(), launch [.48,.78] and span <= .56 s.
+            let spread = site.peel.abs() + 0.023;
+            let spray = !reduced_motion
+                && state.phase + spread >= 0.48
+                && (state.phase - spread - 0.78) * model.period <= 0.56;
+            if !sheet && !spray {
+                continue;
+            }
             // Use a local phase coordinate. Addressing spectrum and shore
             // storage from the floating render origin loses the roll at a
             // doorway; a global f32 would also lose metres in distant rooms.
@@ -686,28 +727,23 @@ impl Surf {
                 site.peel,
                 model.travel,
             ];
-            for batch in [&mut self.crest, &mut self.spray] {
+            let push = |batch: &mut Batch| {
                 batch.push(&values);
                 for row in bed {
                     batch.push(row);
                 }
+            };
+            if sheet {
+                push(&mut self.crest);
+                crest_count += 1;
             }
-            if !vessels.is_empty() {
-                support[count] = Some(CrestSupport {
-                    center: [(moving[0] - shift.x) as f32, (moving[1] - shift.z) as f32],
-                    direction: site.direction,
-                    width: model.half_width,
-                    length: site.length,
-                    height: state.height,
-                    lean: site.peel * model.travel,
-                    seed: site.seed,
-                });
+            if spray {
+                push(&mut self.spray);
+                spray_count += SPRAY;
             }
-            count += 1;
         }
-        self.crest.draw(gpu, count)?;
-        self.spray
-            .draw(gpu, if reduced_motion { 0 } else { count * SPRAY })?;
+        self.crest.draw(gpu, crest_count)?;
+        self.spray.draw(gpu, spray_count)?;
         self.swash_clock += dt;
         if self.swash_clock >= 1. / 14. {
             let elapsed = self.swash_clock.min(0.15);
@@ -954,6 +990,7 @@ impl Surf {
         if reduced_motion {
             self.wakes.clear();
         }
+        let mut wake_count = 0;
         self.wakes.retain_mut(|drift| {
             let Some(wake) = drift.advance(self.clock, |point| {
                 let s = survey.at(point).filter(|s| s.level - s.bed > 0.035)?;
@@ -974,14 +1011,25 @@ impl Surf {
             let Some(r) = wake.sample(self.clock) else {
                 return false;
             };
+            // Advect every live ring. Only survey its 32 edge depths if
+            // the displaced strip could contribute to this view.
+            let center = [
+                (wake.position[0] - shift.x) as f32,
+                (wake.position[1] - shift.z) as f32,
+            ];
+            let outer = (r.radius + r.wavelength * 0.5).max(0.07);
+            if !visual.visible(&camera.frustum, center, [outer; 2], r.amplitude) {
+                return true;
+            }
+            wake_count += 1;
             let phase = [
                 (wake.position[0] + 20.).rem_euclid(1280.) as f32,
                 (-wake.position[1] + 20.).rem_euclid(1280.) as f32,
             ];
             let header = [
-                (wake.position[0] - shift.x) as f32,
+                center[0],
                 wake.level,
-                (wake.position[1] - shift.z) as f32,
+                center[1],
                 r.radius,
                 wake.heading,
                 r.wavelength,
@@ -1012,7 +1060,7 @@ impl Surf {
             }
             true
         });
-        self.trail.draw(gpu, self.wakes.len())?;
+        self.trail.draw(gpu, wake_count)?;
         Ok(())
     }
 }
