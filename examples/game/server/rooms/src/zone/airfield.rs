@@ -173,7 +173,12 @@ impl Fleet {
         }
         // If a different pilot has flown off with the only transport
         // on an outlying island, reconnect at the terminal on foot.
-        if x.hypot(y) > 200. && !self.0.iter().any(|v| (v.x - x).hypot(v.y - y) < 160.) {
+        if x.hypot(y) > 200.
+            && !self
+                .0
+                .iter()
+                .any(|v| !v.occupied && (v.x - x).hypot(v.y - y) < 160.)
+        {
             return None;
         }
         Some(MoveState {
@@ -260,6 +265,9 @@ mod tests {
         fleet.prepare_apron();
         assert_eq!(fleet.0[3], HOME[3]);
         assert_eq!(fleet.0[1].x, 2128.);
+        assert!(fleet.resume(seed, &place).is_some());
+        fleet.0[1].occupied = true;
+        assert!(fleet.resume(seed, &place).is_none());
         fleet.recover(2);
         assert!(fleet.resume(seed, &place).is_none());
     }

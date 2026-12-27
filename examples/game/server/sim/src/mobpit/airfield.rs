@@ -260,7 +260,8 @@ impl Pilot {
         })
     }
     /// Test the actual step before letting the pilot cut power. The same
-    /// check runs again on spin-down in case a neighbour has taxied up.
+    /// check runs on spin-down and throughout the climb down in case
+    /// a neighbour taxis up to the door.
     pub fn exit_point(self, seed: u32, s: PitState, stands: &[Stand]) -> Option<[f32; 2]> {
         if !s.grounded() || speed(s) >= 0.42 {
             return None;
@@ -509,6 +510,13 @@ fn advance(
                     p.phase = Phase::Cold;
                 }
             }
+        }
+        Phase::Exiting if p.exit_point(seed, *s, stands).is_none() => {
+            // Retreat along the same path without releasing the aircraft.
+            // One held interaction must not immediately start a second exit.
+            p.phase = Phase::Boarding;
+            p.ticks = BOARD.saturating_sub(p.ticks);
+            s.travel |= super::living::USING;
         }
         Phase::Exiting => {
             p.ticks += 1;

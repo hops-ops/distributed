@@ -1084,6 +1084,7 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			});
 		}
 		const renderTime = performance.now() - renderStart;
+		character.draw(elapsedMs);
 		if (flight && controls) {
 			const state = client.predicted() ?? pit.me()?.fields;
 			if (!paused()) hud.frame({ entities: rendered.length });
@@ -1146,7 +1147,6 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			}
 		crosshair.style.display = first ? '' : 'none';
 		if (!character.open()) hud.frame({ entities: rendered.length });
-		character.draw(elapsedMs);
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
 		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
 		hud.row('You', host ? host.name : api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);

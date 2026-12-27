@@ -68,7 +68,7 @@ impl Test {
 }
 
 #[test]
-fn blocked_step_keeps_the_engine_running_and_is_checked_again_on_spin_down() {
+fn a_blocked_step_prevents_shutdown_or_reverses_the_climb_down() {
     for slot in [1, 2] {
         let mut t = Test::board(slot);
         t.advance(92, IDLE);
@@ -94,6 +94,18 @@ fn blocked_step_keeps_the_engine_running_and_is_checked_again_on_spin_down() {
         t.advance(52, IDLE);
         assert_eq!(t.p.phase, Phase::Cold);
         t.fleet[3] = neighbour;
+        t.advance(usize::from(HOLD + BOARD), hold);
+        assert_eq!(t.p.phase, Phase::Exiting);
+        let progress = t.p.boarding();
+        t.fleet[3] = obstruction;
+        t.advance(1, hold);
+        assert_eq!(t.p.phase, Phase::Boarding);
+        assert!((t.p.boarding() - progress).abs() < 1e-6);
+        assert!(t.fleet[usize::from(slot - 1)].occupied);
+        t.fleet[3] = neighbour;
+        t.advance(90, hold);
+        assert_eq!(t.p.phase, Phase::Cold);
+        t.advance(1, IDLE);
         t.advance(90, hold);
         assert_eq!(t.p.phase, Phase::Walk);
         assert!((t.s.x - clear[0]).abs() < 0.02 && (t.s.y - clear[1]).abs() < 0.02);

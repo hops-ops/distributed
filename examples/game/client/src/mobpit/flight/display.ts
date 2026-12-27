@@ -343,7 +343,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 					const slot = s.anchors[i], x = s.anchors[i+1], y = s.anchors[i+2], z = s.anchors[i+3];
 					const d = Math.hypot(x - s.x, y - s.y);
 					if (d > 19 && slot !== s.closest || s.anchors[i+4]) continue;
-					const pt = project(x, z + .28, y);
+					const pt = project(x, y, z + .28);
 					const marker = markers[slot - 1];
 					if (!marker || pt.length !== 2 || pt[0] < 65 || pt[0] > canvas.clientWidth - 65) continue;
 					visible.add(slot);

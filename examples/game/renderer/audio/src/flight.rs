@@ -111,13 +111,21 @@ impl Motor {
         let load = approach(&mut self.torque, power, dt * 23.);
         let gain = approach(&mut self.volume, volume, dt * 22.);
         let pan = approach(&mut self.balance, pan, dt * 20.);
-        if gain < 0.001
-            || (speed < 0.001
-                && self.impact < 0.0001
-                && self.latch < 0.0001
-                && self.step < 0.0001
-                && self.tire < 0.0001
-                && wheel == 0.)
+        // Discard distant contacts while inaudible. Keep new local
+        // transients during the initial gain ramp.
+        if gain < 0.001 && volume < 0.001 {
+            self.impact = 0.;
+            self.latch = 0.;
+            self.step = 0.;
+            self.tire = 0.;
+            return [0.; 2];
+        }
+        if speed < 0.001
+            && self.impact < 0.0001
+            && self.latch < 0.0001
+            && self.step < 0.0001
+            && self.tire < 0.0001
+            && wheel == 0.
         {
             return [0.; 2];
         }
@@ -300,6 +308,26 @@ mod tests {
         engine.impact = 0.;
         engine.update(&v);
         assert_eq!(engine.impact, 0.);
+    }
+
+    #[test]
+    fn a_distant_contact_does_not_play_when_the_listener_approaches() {
+        let mut engine = Motor {
+            impact: 1.,
+            latch: 1.,
+            step: 1.,
+            tire: 1.,
+            ..Default::default()
+        };
+        let mut frame = [0.; layout::ENGINE_WIDTH];
+        frame[2] = 1000.;
+        engine.update(&frame);
+        assert_eq!(engine.sample(1. / 48000., false, 0.5), [0.; 2]);
+        frame[2] = 1.;
+        engine.update(&frame);
+        for _ in 0..16 {
+            assert_eq!(engine.sample(1. / 48000., false, 0.5), [0.; 2]);
+        }
     }
 
     #[test]
