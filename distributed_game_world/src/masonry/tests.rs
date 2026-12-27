@@ -420,6 +420,7 @@ fn what_is_bent_can_be_bent_back() {
             inner: 0.6,
             lean: 0.1,
         },
+        Form::Point(0.7),
         Form::Round {
             profile: &DRUM,
             flutes: 20,

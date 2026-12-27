@@ -1512,6 +1512,15 @@ impl RoomChunk {
                     exposed_bank,
                 );
             }
+            if let (Some(site), Some(ruin)) = (self.living.sites.ruin, &self.ruin) {
+                habitat::append_hedges(
+                    &mut batch,
+                    ruin.hedges(site.what),
+                    &self.terrain,
+                    detail,
+                    &self.living.scars,
+                );
+            }
             if let Some(garden) = &self.living.sites.garden {
                 habitat::append_garden(
                     &mut batch,

@@ -24,6 +24,9 @@ pub enum Form {
         /// By which part of itself the radius without is less where y ends.
         lean: f32,
     },
+    /// A picket: from this part of its height on it narrows along x to a blunt
+    /// point.
+    Point(f32),
     /// Round about z, like a drum of a column, a capital or a chimney pot.
     Round {
         /// Its radius at some heights, from 0 to 1 both, the lowest first.
@@ -54,6 +57,16 @@ impl Form {
         a + (b - a) * x
     }
 
+    /// How wide something with straight sides is along x at a height.
+    pub fn across(&self, z: f32) -> f32 {
+        const BLUNT: f32 = 0.1;
+        match *self {
+            Self::Wedge(foot) => foot + (1. - foot) * z,
+            Self::Point(from) => 1. - (1. - BLUNT) * ((z - from) / (1. - from)).max(0.),
+            _ => 1.,
+        }
+    }
+
     /// How wide something round is at a height.
     fn wide(profile: &[[f32; 2]], z: f32) -> f32 {
         let above = profile.iter().position(|p| p[0] >= z);
@@ -70,7 +83,7 @@ impl Form {
     pub fn bend(&self, [x, y, z]: V3) -> V3 {
         match *self {
             Self::Block | Self::Bars(_) => [x, y, z],
-            Self::Wedge(foot) => [0.5 + (x - 0.5) * (foot + (1. - foot) * z), y, z],
+            Self::Wedge(_) | Self::Point(_) => [0.5 + (x - 0.5) * self.across(z), y, z],
             Self::Slope(ends) => [x, y, z * Self::high(ends, x)],
             Self::Arc { half, inner, lean } => {
                 let r = inner + (1. - lean * y - inner) * z;
@@ -99,7 +112,7 @@ impl Form {
     pub fn unbend(&self, [x, y, z]: V3) -> V3 {
         match *self {
             Self::Block | Self::Bars(_) => [x, y, z],
-            Self::Wedge(foot) => [0.5 + (x - 0.5) / (foot + (1. - foot) * z).max(1e-3), y, z],
+            Self::Wedge(_) | Self::Point(_) => [0.5 + (x - 0.5) / self.across(z).max(1e-3), y, z],
             Self::Slope(ends) => [x, y, z / Self::high(ends, x).max(1e-3)],
             Self::Arc { half, inner, lean } => {
                 let foot = inner * half.cos();
@@ -134,6 +147,7 @@ impl Form {
         match *self {
             Self::Block | Self::Bars(_) => 1.,
             Self::Wedge(foot) => 0.5 * (1. + foot),
+            Self::Point(from) => from + 0.5 * (1. - from) * (1. + self.across(1.)),
             Self::Slope(ends) => Self::high(ends, 0.5),
             Self::Arc { half, inner, lean } => {
                 let out = 1. - lean + lean * lean / 3.;

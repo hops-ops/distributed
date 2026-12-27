@@ -11,6 +11,9 @@ const IN: i16 = 800;
 /// The landing, along the front and away from it.
 const LANDING: [i16; 2] = [2200, 4700];
 const DEPTH: i16 = 1100;
+const STEP: i16 = 240;
+/// How far all of it comes out from the studs.
+pub const REACH: i16 = THIN + TRIM + DEPTH + 3 * STEP;
 /// Top of its beams, just below the soffit.
 const BEAMS: i16 = row(22) - 18;
 /// The underside of its rafters over the outer faces of its beams.
@@ -34,7 +37,7 @@ pub fn steps(front: &Wall) -> Vec<Seat> {
     };
     step(DEPTH, LANDING, DECK);
     for i in 1..4 {
-        step(240, [2700, 4200], DECK - 170 * i);
+        step(STEP, [2700, 4200], DECK - 170 * i);
     }
     out
 }

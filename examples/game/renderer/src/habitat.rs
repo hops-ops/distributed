@@ -12,7 +12,7 @@ pub(crate) use fields::{profile as field_profile, FieldPlan};
 pub(crate) use garden::append_garden;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use garden::{
-    append_garden, append_garden_structure, garden_plot_name, garden_seed_name,
+    append_garden, append_garden_structure, append_hedges, garden_plot_name, garden_seed_name,
 };
 
 use crate::hydrology::water_depth;

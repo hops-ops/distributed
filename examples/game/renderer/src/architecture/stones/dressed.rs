@@ -185,6 +185,7 @@ impl<'a> Dress<'a> {
             runs: Run::of(seat),
             rows: match seat.form {
                 Form::Round { profile, .. } => profile.iter().map(|p| high * p[0]).collect(),
+                Form::Point(from) => vec![0., high * from, high],
                 _ => vec![0., high],
             },
             order,
@@ -206,10 +207,7 @@ impl<'a> Dress<'a> {
                 let up = voxels[2] / f32::from(self.seat.grid[2]);
                 size[0] * (inner + (1. - inner) * up)
             }
-            Form::Wedge(foot) if k == 0 => {
-                let up = voxels[2] / f32::from(self.seat.grid[2]);
-                size[0] * (foot + (1. - foot) * up)
-            }
+            form if k == 0 => size[0] * form.across(voxels[2] / f32::from(self.seat.grid[2])),
             _ => size[k],
         };
         let mut others = self.order.into_iter().filter(|&k| k != axis);

@@ -141,7 +141,7 @@ impl Cluster {
         let piece = self.pieces[place];
         let seat = piece.seat(plan);
         self.shake(piece.center(plan));
-        let key = u32::from(piece.seat) ^ 0x3a9f << piece.cells.count() % 13;
+        let key = u32::from(piece.seat) ^ (0x3a9f << (piece.cells.count() % 13));
         let halves = across(seat, piece.cells, at, key);
         self.leave(plan, place, parts(seat, piece.seat, &halves));
     }

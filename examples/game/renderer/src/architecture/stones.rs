@@ -843,11 +843,32 @@ mod tests {
             let seats: Vec<_> = (0..plan.seats.len() as u16).collect();
             for &seat in seats.iter().filter(dressed).step_by(7) {
                 let mut piece = plan.whole(seat);
-                let density = plan.seats[usize::from(seat)].material.traits().density;
+                let it = &plan.seats[usize::from(seat)];
+                // What a voxel holds, bent as it is: the top of a lamp shade is
+                // less than half of it, although its voxels weigh the same.
+                let holds = |i: usize| {
+                    let middle = it.voxel(i).map(|v| f32::from(v) + 0.5);
+                    let [a, b, c] = [0, 1, 2].map(|k| {
+                        let [p, q] = [-0.5, 0.5].map(|by| {
+                            let mut at = middle;
+                            at[k] += by;
+                            it.point(at)
+                        });
+                        V3::from(std::array::from_fn(|i| q[i] - p[i]))
+                    });
+                    (a[0] * (b[1] * c[2] - b[2] * c[1])
+                        + a[1] * (b[2] * c[0] - b[0] * c[2])
+                        + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                        .abs()
+                };
                 let mut before = f32::MAX;
                 for round in 0..3 {
                     let skin = Skin::cluster(&plan, &[piece]);
-                    let (is, should) = (volume(&skin), piece.mass(&plan) / density);
+                    let is = volume(&skin);
+                    let should = match round {
+                        0 => piece.mass(&plan) / it.material.traits().density,
+                        _ => piece.cells.iter().map(holds).sum(),
+                    };
                     assert!(closed(&skin), "{what:?} {seat} {round}");
                     let share = is / should;
                     // Its grooves take 15 % of a thin row of pegs.
@@ -862,15 +883,17 @@ mod tests {
                     let mut far = far.map(|n| n.iter().map(|v| v * v).sum::<f32>());
                     assert!(far.all(|v| (v - 1.).abs() < 1e-3));
                     before = is;
-                    let n = plan.seats[usize::from(seat)].volume();
+                    let n = it.volume();
                     if n < 6 {
                         break;
                     }
                     // A corner, then the half of it.
                     let gone = if round == 0 { n / 6 } else { n / 2 };
+                    let had = piece.cells.count();
                     (0..gone).for_each(|i| piece.cells.take(i));
-                    // A board cut along a roof may have been no larger than that.
-                    if piece.cells.count() == 0 {
+                    // A board cut along a roof may have been no larger than that,
+                    // or had nothing there.
+                    if [0, had].contains(&piece.cells.count()) {
                         break;
                     }
                 }

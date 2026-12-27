@@ -11,7 +11,7 @@ use distributed_game_three::{
 use distributed_game_world::masonry::{
     center,
     daylight::{Daylight, ALL},
-    moved, wire, Breaks, Cells, Frame, Hall, Loose,
+    moved, wire, Breaks, Building, Cells, Frame, Hall, Loose,
     Material::Glass,
     Piece, Plan, V3,
 };
@@ -481,6 +481,15 @@ impl Ruin {
         let mean = day.iter().map(|l| l[0]).sum::<f32>() / ALL as f32;
         let day = day.iter().map(move |l| l.map(|v| v / mean.max(0.008)));
         day.chain(evening.iter().chain(glow).copied())
+    }
+
+    /// Where the hedges of a building like this one stand in the room.
+    pub fn hedges(&self, what: Building) -> impl Iterator<Item = [[f32; 2]; 2]> + '_ {
+        let place = |[x, y]: [f32; 2]| {
+            let [x, y, _] = self.plan.frames[0].place([x, y, 0.]);
+            [x, y]
+        };
+        what.hedges().iter().map(move |line| line.map(place))
     }
 
     /// Whether something this wide would grow into the wall as it was built.

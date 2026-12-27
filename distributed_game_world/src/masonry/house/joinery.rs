@@ -136,7 +136,7 @@ pub fn blind(wall: &Wall, o: &Opening) -> Vec<Seat> {
     let d = 30 + 2 * THICK + 8;
     let [a, b] = [o.along[0] + JAMB + 2, o.along[1] - JAMB - 2];
     let top = o.up[1] - JAMB - HEAD;
-    let board = |at, size| wall.seat(at, size, Pine).paint(STAIN);
+    let board = |at, size| wall.seat(at, size, Pine).paint(WHITE);
     let mut out = vec![board([a, d, top], [b - a, 36, HEAD])];
     let foot = top - COUNT * STEP;
     for a in [a + 150, b - 180] {
@@ -144,6 +144,30 @@ pub fn blind(wall: &Wall, o: &Opening) -> Vec<Seat> {
     }
     let slats = (0..COUNT).map(|i| foot + i * STEP);
     out.extend(slats.map(|z| board([a, d + 18, z], [b - a, 4, STEP - 2])));
+    out
+}
+
+/// Curtains of wool down to the floor, on a pole in front of the trim.
+pub fn curtains(wall: &Wall, o: &Opening) -> Vec<Seat> {
+    const FOLD: [i16; 2] = [74, 30];
+    const FOLDS: i16 = 4;
+    const POLE: i16 = 26;
+    let ([a, b], face) = (o.along, SIX + THIN);
+    let (d, top) = (face + 64, o.up[1] - JAMB + WIDE + 30);
+    let ends = [a - BESIDE - 200, b + BESIDE + 200];
+    let pole = [ends[1] - ends[0], POLE, POLE];
+    let mut out = vec![wall.seat([ends[0], d + 10, top], pole, Pine).paint(WHITE)];
+    for a in [ends[0], ends[1] - 14] {
+        let bracket = wall.seat([a, face, top - 44], [14, d + 10 - face, 70], Material::Iron);
+        out.push(bracket.paint(CLEAN));
+    }
+    for a in [ends[0] + 20, ends[1] - 20 - FOLDS * FOLD[0]] {
+        out.extend((0..FOLDS).map(|i| {
+            let at = [a + i * FOLD[0], d + i % 2 * 14, LEVEL];
+            let size = [FOLD[0], FOLD[1], top - LEVEL];
+            wall.seat(at, size, Material::Glasswool).paint(WOVEN[0])
+        }));
+    }
     out
 }
 
