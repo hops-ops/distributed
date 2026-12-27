@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createMobpitPures, PIT_WORLD } from '../src/generated/mobpit/index.ts';
 import { pieces } from '../src/mobpit/pieces.ts';
 
 function block(zoneId) {
@@ -46,4 +47,21 @@ test('falling and removed pieces still reach the predictor while parked', () => 
 	sync.refresh(view, [room, stone], 16, room.zoneId, 1);
 	sync.refresh(view, [room], 32, room.zoneId, 1);
 	assert.deepEqual(updates, [[4], [2], []]);
+});
+
+test('the same aiming cache sees a parked car leave and return to the market', async () => {
+	const walls = createMobpitPures();
+	await walls.ready;
+	const seed = PIT_WORLD.defaultSeed;
+	const shot = { seed, roomX: 20, roomY: -60, x: 4.5, y: 4.5, z: 0.6, dx: -0.38268343, dy: 0.9238795, dz: 0 };
+	const empty = new Uint8Array();
+	const report = { seed, x: 20, y: -60, damage: empty, city: empty, loose: empty };
+	const parked = walls.laserPath(shot);
+	assert.ok(parked[0].y > 8 && parked[0].y < 9);
+	// An explicit v1 inventory with zero rows clears the bays. No inventory
+	// means the default local vehicles are present again.
+	walls.tellPieces({ ...report, parking: Uint8Array.of(1) });
+	assert.ok(walls.laserPath(shot)[0].y > 10);
+	walls.tellPieces({ ...report, parking: empty });
+	assert.deepEqual(walls.laserPath(shot), parked);
 });

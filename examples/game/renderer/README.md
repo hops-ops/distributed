@@ -502,7 +502,13 @@ frames in flight. A software adapter gets one.
 
 When you drive, the client looks ahead along your velocity for up to one
 second, stopping at the first room edge. This wakes the next room early,
-including when you reverse or slide. Each room accepts 90 outstanding
+including when you reverse or slide. While the transfer is pending,
+the car can use the watched block's walls, parked vehicles and terrain
+cuts. The camera stays in the original frame until the room signs the
+transfer. If the next block is unknown the client keeps the current
+room's limits. The server always decides where the car ends up.
+
+Each room accepts 90 outstanding
 inputs. If a transfer takes longer, the client drops repeated steering
 or pedal samples first to keep changes of direction, taps and releases.
 

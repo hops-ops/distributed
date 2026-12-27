@@ -127,7 +127,10 @@ test('every pure function has a native trace and every trace a surface', () => {
 for (const { name, pures } of pureSurfaces) {
 	for (const pure of pures) {
 		test(`${name}: WASM ${pure.export} matches the native function bit for bit`, async () => {
-			const module = await PredictModule.load(new URL(`${name}/wasm/${name}.wasm`, GENERATED));
+			// Native pure traces run before the movement streams. Loading by
+			// URL here would reuse the driver's final parking and crater report.
+			// Give each trace fresh memory and keep it for every call in order.
+			const module = await PredictModule.load(readFileSync(new URL(`${name}/wasm/${name}.wasm`, GENERATED)));
 			assert.ok(module.pures.includes(pure.export));
 			const trace = traces.pures.find((p) => p.export === pure.export);
 			for (const [i, call] of trace.calls.entries()) {
