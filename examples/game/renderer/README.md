@@ -57,6 +57,7 @@ Start the game services and client from `examples/game`.
 - [Interactive field guide](http://localhost:5173/guide/)
 - [Babylon grid](http://localhost:5173/mobpit/)
 - [WebGPU grid](http://localhost:5173/mobpit/webgpu/)
+- [Kestrel Sound airfield](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.428.-106)
 - [Habitats](http://localhost:5173/mobpit/webgpu/?world=habitats&weather=live)
 
 With services already running, use `npm run dev` in `examples/game/client`.
@@ -142,6 +143,84 @@ Blue sparks mark a block and gold marks a parry. Reduced motion hides
 sparks and sword trails.
 
 <a id="habitats-experiment"></a>
+
+## Kestrel Sound
+
+Choose **Airfield** in the atlas or enter `pit.428.-106` in the WebGPU client.
+The signed SvelteKit route is `/pit?airfield=1`. The flight scene requires
+WebGPU. Sound starts on a key or pointer gesture. Use the speaker icon to mute
+or enable it when playing with a gamepad.
+
+You arrive on foot between two pairs of aircraft. The **K-61** is on the
+left pad and the **NX 42** is at the threshold to your right. More aircraft
+are parked west of the pads. Walk to the marked step beside the right-hand
+door and stand still. Hold the indicated button until the door opens. Your
+character pulls it open, climbs onto the skid or step and settles into the
+seat. An occupied seat stays with its pilot until they land and get out.
+
+| Action | Keyboard and mouse | Standard gamepad |
+|---|---|---|
+| Walk to an aircraft | W A S D | Left stick |
+| Board at the step, or shut down and climb out at rest | Hold F | Hold Y |
+| Start engine | R | X |
+| Helicopter cyclic | W A S D | Left stick |
+| Helicopter climb / descend | Space / Shift | RT / LT |
+| Plane power up / down | W / S | Left stick up / down |
+| Plane steer on ground, bank in air | A / D | Left stick left / right |
+| Plane elevator up / down | Space / Shift | RT / LT |
+| Pedals left / right | Q / E | LB / RB |
+| Wheel brake | B | B |
+| Chase / cockpit, third / first person on foot | V | R3 |
+| Orbit / look around | Drag, or click for mouse look in first person | Right stick |
+| Cycle navigation target | M | D-pad up |
+| Hide / show flight display | H | |
+
+**First helicopter trip.** Wait for rotor speed, raise collective and
+clear the roofline. Releasing the triggers holds altitude once the climb
+settles. Release the cyclic to slow to a hover. Follow the bearing to
+Relay Peak, leaving clearance above the trees. Slow before the ridge,
+hover over the painted H and lower onto the skids. Cape Light is a second
+landing site by the lighthouse.
+
+**First plane trip.** Start the engine, apply full throttle and keep
+straight on runway 09. Rotate at 34 kt, climb to about 65 m above the
+field and release the elevator to trim out. Throttle holds its last
+setting. East Channel lies straight ahead on a plateau 24 m above the
+starting runway. Use the distance and alignment cues to reduce power,
+then descend with power down and down elevator. The low-speed flare
+assist eases the nose up close to the deck. Hold the brake through
+rollout, wait for a full stop and hold the door button to shut down.
+The aircraft remains where you left it, available to another pilot.
+The shorter North Strip runs north–south. A stall costs height and
+a steep or fast impact returns the pilot to the apron on foot.
+
+### Room and renderer
+
+- The [shared simulation](../server/sim/src/mobpit/airfield.rs) runs at
+  30 Hz in both the room and the WebAssembly predictor. One authority covers
+  the island chain. Terrain collision, runway elevations, building and tree
+  placement and aircraft doors all use the same metre coordinates.
+- [Fleet ownership](../server/rooms/src/zone/airfield.rs) transfers between
+  a parked room entity and its pilot. A player's four additional state
+  words encode engine and phase, attitude, course and approach to the door.
+  The client predicts flight and the interaction meter. A room snapshot
+  confirms ownership changes and shutdown. Parked positions survive room
+  sleep. A reconnect within grace keeps the existing seat.
+- [Procedural surfaces](src/aviation.rs) generate the aircraft sections,
+  door and glazing, controls, flight decks and airport. Rigid parts share
+  indexed geometry between tail numbers. The player uses Mob Pit's existing
+  Vesper wardrobe and skeleton, with the grip, reach and climb solved against
+  the same hinges and pivots. There are no imported aircraft or scenery assets.
+- [WebGPU](src/render/flight.rs) handles the cockpit gauges and moving map,
+  livery, runway markings, atmosphere, ground materials, forest instances,
+  canopy shadows, rotor exposure, downwash and FFT sea. A compact uniform
+  block supplies the moving aircraft transforms and instruments. Flight
+  audio uses the [Wasm worklet](audio/src/flight.rs) to synthesize the
+  mechanical and airflow sounds from those same aircraft.
+- The [browser scenario](../client/tests/mobpit-flight-browser.mjs) drives
+  a keyboard and an emulated standard controller through real room inputs.
+  Run `node --test tests/mobpit-flight-browser.mjs` from the client
+  directory with the [WebGPU browser prerequisites](#verification).
 
 ## Habitats
 

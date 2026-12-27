@@ -59,7 +59,7 @@ function options(select: HTMLSelectElement, choices: string[], wanted: string | 
 	select.value = wanted && choices.includes(wanted) ? wanted : fallback;
 }
 
-export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHome: () => void, browseSeeds: () => void) {
+export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHome: () => void, browseSeeds: () => void, signedIn = false) {
 	const heading = habitatHeading(signal);
 	const { compass, button, clock } = heading;
 	const panel = document.createElement('section');
@@ -181,7 +181,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<dt>H</dt><dd>Hide the interface</dd>
 			</dl>
 		</section>
-		<footer><a href="/">← Home</a><button type="button">Reset</button></footer>`;
+		<footer><a href="/">← Home</a><a href="${signedIn ? '/pit?airfield=1' : '/mobpit/webgpu/?world=habitats&zone=pit.428.-106'}">Airfield ↗</a><button type="button">Reset</button></footer>`;
 	const tabs = [...panel.querySelectorAll<HTMLButtonElement>('[role=tab]')];
 	const sections = tabs.map(tab => panel.querySelector<HTMLElement>('#' + tab.getAttribute('aria-controls'))!);
 	function selectSection(index: number) {
