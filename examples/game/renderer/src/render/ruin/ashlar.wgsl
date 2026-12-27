@@ -1,30 +1,94 @@
-// Big stones that masons squared: sandstone, granite and limestone. A narrow
-// margin is dressed smooth around each face, and the middle keeps the marks of
-// the point.
+// How feldspar, quartz and black mica change its colour, a few millimetres each.
+fn granite(c:Cut,q:vec3<f32>)->f32{
+    let salt=detail(c,q.yzx,.0042);
+    let pepper=detail(c,q.zxy,.0030);
+    return (.78+.44*smoothstep(.25,.75,.6*salt.x+.4*pepper.y))*(1.-.50*smoothstep(.62,.80,pepper.x))*(.90+.20*salt.y);
+}
+// Big stones that masons squared: sandstone, granite and limestone. Each came
+// from another bed, was dressed by another hand, and has weathered since.
 fn ashlar(c:Cut,kind:i32)->Finish{
     let q=c.own;
-    let size=select(select(2.1,1.7,kind==3),1.3,kind==1);
-    let rock=bedrock(q*size,vec2(select(0.,1.,kind!=1),0.),vec3(0.,c.up*.8,0.),c.away*size,0.);
-    let grey=dot(rock.color,vec3(.2126,.7152,.0722));
-    let pick=fract(c.tone*5.1);
-    var own=mix(vec3(.560,.430,.285),vec3(.600,.525,.410),pick);
-    if kind==1 {own=vec3(.46,.45,.44)*mix(.80,1.18,pick);}
-    if kind==3 {own=mix(vec3(.620,.585,.500),vec3(.700,.675,.600),pick);}
-    var color=mix(own*(.50+1.10*grey),rock.color,select(.10,.30,kind==1));
-    var relief=rock.relief*.22;
-    // Marks of the point within the margin.
-    let within=smoothstep(.030,.046,c.edge);
-    let peck=stone_noise(q+vec3(0.,.35*q.x,0.),1500.)-.5;
-    relief+=(.0060*within+.0050*within*peck)*(1.-c.fresh);
-    color*=1.+.10*peck*within*fine(c,.03);
-    // Fine joints, and dirt along them.
-    let seam=joint(c,.004)*(1.-c.fresh);
-    relief-=.010*seam;
-    color*=1.-.62*seam;
-    color*=1.-.16*(1.-smoothstep(.0,.06,c.edge))*(1.-c.fresh);
-    let grain=stone_noise(q,1300.);
-    let core=own*(1.02+.34*(grain-.5));
-    color=mix(color,core,.85*c.fresh);
-    relief+=c.fresh*(.020*stone_noise(q,420.)+.010*grain);
-    return Finish(color,relief,rock.tilt*.15,mix(rock.rough,.92,c.fresh),0.);
+    let old=1.-c.fresh;
+    let r=fract(c.tone*vec4(5.1,9.7,13.3,31.7));
+    let broad=grains(q,.23);
+    let lump=grains(q.yzx,.055);
+    let dent=grains(q.zxy,.013);
+    let sand=grains(q,.0026);
+    let grit=detail(c,q.yxz,.0062);
+    let sharp=fine(c,.0032);
+
+    // Corners and edges have flaked off, on some much more than on others.
+    let flake=smoothstep(.58,.80,lump.x)*.020*r.z;
+    let worn=mix(.008,.042,r.x*r.x);
+    let joint=mortar(c,.0028+.0060*r.y*lump.z+.0040*(dent.x-.5)*fine(c,.012)+flake,.020,worn);
+
+    var color=mix(vec3(.420,.345,.245),vec3(.440,.385,.300),r.x);
+    if kind==0 {color=mix(color,vec3(.380,.270,.200),.7*step(.88,r.y));}
+    if kind==1 {color=mix(vec3(.300,.265,.225),vec3(.330,.325,.315),r.x);}
+    if kind==3 {color=mix(vec3(.440,.405,.330),vec3(.520,.505,.455),r.x);}
+    color*=mix(.74,1.20,r.w);
+    var core=color*1.25;
+    var relief=0.;
+    if kind==1 {
+        let mixed=granite(c,q);
+        color*=mixed;
+        core*=mixed;
+        relief+=.0012*mixed;
+        // Iron out of the mica stained it along the edges.
+        color=mix(color,color*vec3(1.10,.98,.84),smoothstep(.40,.85,broad.y+.35*(1.-smoothstep(0.,.07,joint.edge))));
+    } else {
+        // The beds in which it was laid down.
+        let bed=grains(vec3(q.x*.09,c.level+.05*broad.x+.3*c.tone,q.z*.09)+.004*lump,mix(.012,.030,r.z));
+        color*=1.+(.34*(bed.x-.5)+.14*(bed.y-.5))*mix(1.,.45,f32(kind==3));
+        relief+=.0040*(bed.x-.5)*r.w;
+        color*=1.+.42*(sand.x-.5)*sharp;
+        color=mix(color,color*vec3(1.06,.95,.80),smoothstep(.45,.85,broad.y+.25*(bed.x-.5))*f32(kind!=3));
+    }
+    color*=(.80+.40*broad.x)*(.86+.28*lump.y)*(.88+.24*dent.y)*(.84+.32*grit.y);
+    relief+=.0075*broad.z+.0050*lump.y+.0022*dent.z*fine(c,.015)+.0020*grit.x+.0006*sand.x*sharp;
+
+    // What tool the mason had, and how much of that the weather left.
+    let left=smoothstep(.36,.66,broad.x*.6+lump.z*.4)*old;
+    if r.z<.40 {
+        // The point: a pit for each blow.
+        let blow=strewn(q,.017);
+        let pit=1.-smoothstep(.10,.52,blow.x/.017);
+        relief-=.0034*pit*left*fine(c,.014);
+        color*=1.-.20*pit*left*fine(c,.014);
+    } else if r.z<.60 {
+        // The broad chisel: furrows, one row beside the other.
+        let slant=select(-1.,1.,r.w>.5)*mix(.35,1.1,r.y);
+        let row=floor((c.on.x+slant*c.on.y)/.11);
+        let cut=(c.on.y-slant*c.on.x)/.0125+.8*lump.x+3.*fract(row*.37);
+        let furrow=abs(fract(cut)-.5)*2.;
+        relief-=.0019*furrow*left*fine(c,.011);
+        color*=1.-.14*furrow*left*fine(c,.011);
+    }
+    // Some have a margin dressed smooth, to set the straightedge on.
+    let margin=step(.70,r.y)*step(.13,min(c.half.x,c.half.y))*old;
+    relief+=.0045*margin*smoothstep(.022,.040,joint.edge+.008*(dent.y-.5)+.008*(lump.y-.5));
+
+    // Pits where softer grains fell out.
+    let hole=pocks(c,q,.030,smoothstep(.35,.75,lump.z)*select(.9,.3,kind==1))*old;
+    color*=1.-min(.45,110.*hole);
+    relief-=hole;
+
+    // Weather: soot in streaks, clean edges, lichen.
+    let dirt=soot(c);
+    let crust=mix(vec3(.105,.100,.088),vec3(.200,.195,.170),lump.y);
+    color=mix(color,color*.35+.55*crust,.78*dirt*(.55+.45*dent.y)*old);
+    let grown=lichen(c,q,.12+.70*smoothstep(.36,.72,.6*broad.y+.4*r.y+.30*c.up));
+    color=mix(color,grown.rgb,grown.a);
+    relief+=.0009*grown.a;
+
+    // Thin joints of lime, washed out here and there.
+    let lime=mix(vec3(.120,.110,.092),vec3(.440,.410,.345),smoothstep(.38,.70,broad.z+.3*(dent.x-.5)));
+    color=mix(color,lime*(.75+.5*sand.y),joint.fill*old);
+    relief+=joint.relief*old;
+
+    // A break is clean, and lighter than what stood in the weather.
+    core*=(.78+.44*sand.x)*(.85+.30*dent.x);
+    color=mix(color,core,.92*c.fresh);
+    relief+=c.fresh*(.016*lump.x+.006*dent.x+.001*sand.y);
+    return Finish(color,relief,vec3(0.),mix(.92,.88,f32(kind==1)),0.);
 }
