@@ -45,7 +45,7 @@ import { avatarIndex, avatarLoader, avatarPreparation, type AvatarBindings } fro
 import { prepareTerrain } from './terrain-preparation.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { itemName, read, wearing, type Catalog } from './outfit.ts';
-import { rarity, readyFrame } from './encounter.ts';
+import { castOf, rarity, readyFrame } from './encounter.ts';
 import { companionHud } from './companion.ts';
 import { FieldPad } from './field-pad.ts';
 import { petCoat, petKind } from './companion-input.ts';
@@ -419,6 +419,8 @@ type Drawn = {
 	pet_level?: number;
 	/** A mob that is a person: the seed of its look and kit. */
 	raider?: number;
+	/** A mob that is a monster: 0 a stalker, 1 a mauler. */
+	beast?: { kind: number; seed: number };
 	physique?: number;
 	condition?: number;
 	wear?: number;
@@ -470,7 +472,7 @@ function hashOf(text: string): number {
 
 /**
  * `wave` is the run of the entity's room when that room is an arena in a
- * run: its own mobs are that wave's raiders, each a person of its own.
+ * run: its own mobs are that wave's cast, raiders and monsters, each one of its own.
  */
 function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; wave: number }): Drawn | undefined {
 	if (entity.stale || isPit(entity) || isPillar(entity)) return undefined;
@@ -483,10 +485,16 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 	}
 	if (isMob(entity)) {
 		const mob = mobFields(entity);
+		const seed = wave !== undefined && mob.from === 0 ? hashOf(`${entity.key}:${wave.depth}:${wave.wave}`) : undefined;
+		// Mobs are numbered as they spawn: the number at the end of the key.
+		const slot = Number(entity.key.slice(entity.key.lastIndexOf(':') + 1));
+		// Monsters are of the living world: the grid view has raiders only.
+		const cast = seed === undefined ? undefined : habitats ? castOf(wave!.wave, Number.isInteger(slot) ? slot : seed) : 'raider';
 		return {
 			k: entity.key,
 			kind: 'mob',
-			raider: wave !== undefined && mob.from === 0 ? hashOf(`${entity.key}:${wave.depth}:${wave.wave}`) : undefined,
+			raider: cast === 'raider' ? seed : undefined,
+			beast: cast === 'stalker' || cast === 'mauler' ? { kind: cast === 'mauler' ? 1 : 0, seed: seed! } : undefined,
 			rx: room[0],
 			ry: room[1],
 			x: mob.x,
@@ -1376,8 +1384,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			const row = previous.row;
 			if (row.kind === 'mob' && !killed.has(key) && Math.max(Math.abs(row.x), Math.abs(row.y)) > ROOM_SIZE / 2 - 3)
 				crossing.set(key, { row, until: now + 500 });
-			if (row.raider !== undefined && killed.has(key))
-				fallen.set(key, { row: { ...row, dead: true, hp: 0, state: 0, tele: 0, held: false }, until: now + 1600 });
+			if ((row.raider !== undefined || row.beast !== undefined) && killed.has(key))
+				fallen.set(key, {
+					row: { ...row, dead: true, hp: 0, state: 0, tele: 0, held: false },
+					// A monster takes longer to go down than a person.
+					until: now + (row.beast === undefined ? 1600 : 2600)
+				});
 			health.delete(key);
 		}
 		for (const [key, value] of fallen) {

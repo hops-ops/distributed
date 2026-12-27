@@ -45,6 +45,7 @@ mod raptor;
 pub(crate) use cascade::static_cliff;
 mod clouds;
 mod compute;
+mod creature;
 #[path = "render/underwater/camera.rs"]
 mod dive_camera;
 mod environment;
@@ -279,6 +280,13 @@ impl PitRenderer {
             player.count(&mut stats);
         }
         stats.to_vec()
+    }
+
+    /// How many monsters are in the scene.
+    #[wasm_bindgen(js_name = creatureCount)]
+    pub fn creature_count(&self) -> u32 {
+        let inner = self.inner.borrow();
+        inner.bodies.values().filter(|b| b.beast.is_some()).count() as u32
     }
 
     /// The controlled or nearest usable ride. The simulation checks actual
@@ -2055,6 +2063,8 @@ struct Appearance {
     tier: u8,
     color: u32,
     model: usize,
+    /// The monster drawn in the body's place: its kind and seed.
+    beast: Option<(u8, u32)>,
 }
 
 struct Body {
@@ -2078,6 +2088,7 @@ struct Body {
     lod_level: Option<usize>,
     slam: Option<SlamArea>,
     raider: crate::raider::Raider,
+    beast: Option<creature::Beast>,
 }
 
 // setFocus rebases the scene before the next sync. Cull and project using
@@ -3119,18 +3130,33 @@ impl Inner {
             0xf2a65a
         };
         let model = usize::from(entity.avatar == 1);
+        // The grid view keeps its boxes: a monster needs the living world.
+        let beast = match (&entity.beast, &mut self.environment) {
+            (Some(beast), Some(env)) if creature => Some(env.creatures.get(
+                if beast.kind == 1 {
+                    crate::creature::Kind::Mauler
+                } else {
+                    crate::creature::Kind::Stalker
+                },
+                beast.seed,
+            )?),
+            _ => None,
+        };
         let appearance = Some(Appearance {
             kind: entity.kind,
             tier: entity.tier,
             color,
             model,
             person,
+            beast: entity.beast.as_ref().map(|b| (b.kind, b.seed)),
         });
         let rebuild = self
             .bodies
             .get(&entity.k)
             .is_none_or(|body| body.appearance != appearance);
-        let height = if creature {
+        let height = if let Some(model) = &beast {
+            f64::from(model.creature.form.height)
+        } else if creature {
             mob_height(entity.tier)
         } else {
             1.8
@@ -3313,6 +3339,7 @@ impl Inner {
                     lod_level: (creature && (detailed || entity.tier >= 3)).then_some(0),
                     slam: None,
                     raider: crate::raider::Raider::default(),
+                    beast: None,
                     strike: crate::strike::Strike::default(),
                 },
             );
@@ -3353,6 +3380,14 @@ impl Inner {
             );
             [entity.vx, entity.vy] = shown.velocity;
             (entity.swing, entity.combo) = (shown.swing, shown.combo);
+        }
+        if let (Some(model), None, Some(env)) = (beast, &body.beast, &self.environment) {
+            body.beast = Some(creature::Beast::spawn(
+                self.gpu.scene_mut(),
+                body.root,
+                model,
+                &env.hide,
+            )?);
         }
         // Keep the inexpensive procedural representation beyond the last
         // LOD boundary, with hysteresis to avoid churn near that boundary.
@@ -3462,8 +3497,11 @@ impl Inner {
             .map_err(|err| err.to_string())?;
         mesh.cast_shadow = detailed;
         mesh.receive_shadow = detailed;
-        mesh.visible =
-            !hide && !skinned && entity.pilot.is_none() && !driving.is_some_and(|d| d.enclosed());
+        mesh.visible = !hide
+            && !skinned
+            && entity.pilot.is_none()
+            && body.beast.is_none()
+            && !driving.is_some_and(|d| d.enclosed());
         mesh.quaternion = rotation;
         let animation = if detailed || player {
             let mut pose = body.motion.sample(
@@ -3885,6 +3923,26 @@ impl Inner {
             } else {
                 body.slam = None;
             }
+        }
+        if let (Some(beast), Some(pose)) = (&mut body.beast, animation) {
+            let scene = self.gpu.scene_mut();
+            let mount = scene.get_mut(beast.mount).map_err(|e| e.to_string())?;
+            mount.quaternion = rotation;
+            mount.visible = !hide;
+            beast.update(
+                scene,
+                body.motion.distance,
+                eye.distance(position) as f32,
+                crate::creature::Drive {
+                    phase: 0.,
+                    moving: pose[0][2],
+                    clock: pose[0][0],
+                    charge: pose[1][3],
+                    swing: pose[1][2],
+                    dead: pose[2][1],
+                    flash: pose[3][0],
+                },
+            )?;
         }
         if let Some((bar, fill)) = body.bar {
             let target = if entity.dead {
@@ -5339,6 +5397,13 @@ enum ActorKind {
     Other,
 }
 
+#[derive(Deserialize)]
+struct Beast {
+    /// 0 a stalker, 1 a mauler.
+    kind: u8,
+    seed: u32,
+}
+
 #[derive(Default, Deserialize)]
 struct Drawn {
     #[serde(default)]
@@ -5372,6 +5437,9 @@ struct Drawn {
     /// A mob that is a person: the seed of its look and kit.
     #[serde(default)]
     raider: Option<u32>,
+    /// A mob that is a monster of the living world.
+    #[serde(default)]
+    beast: Option<Beast>,
     #[serde(default)]
     arms: u32,
     #[serde(default)]

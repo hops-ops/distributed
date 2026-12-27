@@ -67,3 +67,18 @@ export function summary(run: RunEvent): { won: boolean; title: string; rows: [st
 		]
 	};
 }
+
+/** What a mob of an arena's wave is drawn as. */
+export type Cast = 'raider' | 'stalker' | 'mauler';
+
+/**
+ * The cast of a wave, by the order its mobs were spawned in: a pack of
+ * stalkers first, then raiders running with them, then raiders with maulers.
+ * Looks only: every mob of a wave fights alike until the director sends
+ * archetypes of its own.
+ */
+export function castOf(wave: number, slot: number): Cast {
+	if (wave <= 1) return 'stalker';
+	if (wave === 2) return slot % 2 === 0 ? 'raider' : 'stalker';
+	return (['mauler', 'raider', 'stalker'] as const)[slot % 3];
+}

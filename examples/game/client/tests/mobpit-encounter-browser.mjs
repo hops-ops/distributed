@@ -128,7 +128,12 @@ test('WebGPU arena: banner, Enter, loot on the floor, Quick Equip seen by a peer
 	let hunter;
 	let fighting;
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'Kael', zone);
+		// The living world: its waves are monsters as well as raiders.
+		const { page, errors } = await openPit(h, 'webgpu', 'Kael', zone, { world: 'habitats', weather: 'clear', hour: '14' });
+		// The page skips what is off screen and the camera sits close behind
+		// the player, so part of a wave is usually behind it. This test counts
+		// the bodies of a wave, not what is in view: K draws them all.
+		await page.keyboard.press('k');
 		const banner = page.locator('.pit-run');
 		const toast = page.locator('.pit-loot');
 		const card = page.locator('.pit-card');
@@ -193,10 +198,19 @@ test('WebGPU arena: banner, Enter, loot on the floor, Quick Equip seen by a peer
 			await phase('active');
 			assert.match(await banner.locator('span').textContent(), /^\d+ left$/);
 			if (wave === 1) {
-				// A wave is people: more bodies with a face and a kit than
-				// the two players in the room.
-				await page.waitForFunction(() => window.mobpit.renderer.avatarStats()[0] > 2, null, { timeout: 15_000 });
+				// The first wave is a pack of monsters, each a skinned body
+				// of its own.
+				await page.waitForFunction(() => window.mobpit.renderer.creatureCount() > 2, null, { timeout: 15_000 });
 				await screenshot(page, 'arena-3-wave');
+			}
+			if (wave === 2) {
+				// Raiders run with the monsters: more bodies with a face
+				// and a kit than the two players in the room.
+				await page.waitForFunction(
+					() => window.mobpit.renderer.avatarStats()[0] > 2 && window.mobpit.renderer.creatureCount() > 0,
+					null,
+					{ timeout: 15_000 }
+				);
 			}
 			await phase(wave < ARENA.waves ? 'breather' : 'victory');
 

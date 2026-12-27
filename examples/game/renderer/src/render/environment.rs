@@ -42,6 +42,9 @@ pub(super) struct Environment {
     pub grass: grass::Grass,
     pub ground: Arc<Material>,
     pub armor: Arc<Material>,
+    /// What a monster's meshes are made of, and the monsters meshed so far.
+    pub hide: Arc<Material>,
+    pub creatures: creature::Models,
     pub traffic: Arc<Material>,
     pub(super) road_prepared: bool,
     pub trails: traffic::trails::Trails,
@@ -267,6 +270,7 @@ impl Environment {
             reef,
             dome,
             traffic,
+            hide,
         ) = futures_util::try_join!(
             cascade::CascadeRenderer::new(gpu, &field),
             Vegetation::new(gpu, &field, &water.shore_buffer),
@@ -281,6 +285,7 @@ impl Environment {
             reef::ReefRenderer::new(gpu, &field),
             dome(gpu, &field, &clouds.atlas, &relief),
             traffic::material(gpu, &field),
+            creature::material(gpu, &field),
         )?;
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
         let verge = GpuBuffer::zeroed(gpu.renderer(), ROAD_BYTES as u64, BufferAccess::Read)
@@ -460,6 +465,8 @@ impl Environment {
             submerged: None,
             ground: Arc::new(Material::Standard(ground)),
             armor: Arc::new(Material::Standard(armor)),
+            hide,
+            creatures: creature::Models::default(),
             traffic,
             road_prepared: false,
             warning: Arc::new(Material::Basic(warning)),
