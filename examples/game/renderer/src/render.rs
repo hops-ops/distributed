@@ -4581,7 +4581,11 @@ impl Inner {
                 *intensity = std::f64::consts::PI * 0.6 * sky.light;
             }
         }
-        let warmup = if let Some(env) = &mut self.environment {
+        let warmup = if self.environment.as_ref().is_some_and(|e| !e.shot_prepared)
+            && !self.rooms.is_empty()
+        {
+            Some(self.prepare_shot()?)
+        } else if let Some(env) = &mut self.environment {
             // A car parked outside the district may be the next visit's
             // starting point. Prepare the route there as well as in town.
             if !env.road_prepared

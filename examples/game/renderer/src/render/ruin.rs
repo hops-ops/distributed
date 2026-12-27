@@ -10,13 +10,16 @@ use distributed_game_three::{
 };
 use distributed_game_world::masonry::{
     center,
-    daylight::{Daylight, ALL},
+    daylight::{Dawn, Daylight, ALL},
     moved, wire, Breaks, Building, Cells, Frame, Hall, Loose, Piece, Plan, V3,
 };
 use std::collections::BTreeSet;
 
 /// How many loose stones are drawn as one.
 const BATCH: usize = 32;
+
+/// From how many places of a hall one looks for its light in a frame.
+const LOOKS: usize = 50;
 
 /// How far from the walls of a house plants begin (m).
 const YARD: f32 = 1.;
@@ -318,14 +321,22 @@ struct Part {
     stale: bool,
 }
 
+/// The light in a hall.
+struct Light {
+    now: Option<Daylight>,
+    /// What is worked out to take its place.
+    next: Option<Dawn>,
+    /// Whether something broke since that was begun.
+    stale: bool,
+}
+
 pub(super) struct Ruin {
     pub plan: Plan,
     /// For each seat those that touch it.
     beside: Vec<Vec<u16>>,
     /// For each hall how much is left of what keeps it dry.
     dry: Vec<f32>,
-    /// The light in each, and whether it may have changed.
-    light: Vec<(Option<Daylight>, bool)>,
+    light: Vec<Light>,
     pub damage: Vec<u8>,
     standing: Vec<Piece>,
     parts: Vec<Part>,
@@ -443,7 +454,15 @@ impl Ruin {
             standing,
             beside: plan.neighbours(),
             dry: vec![1.; plan.halls.len()],
-            light: vec![(None, true); plan.halls.len()],
+            light: plan
+                .halls
+                .iter()
+                .map(|_| Light {
+                    now: None,
+                    next: None,
+                    stale: true,
+                })
+                .collect(),
             plan,
             far: true,
             damage: Vec::new(),
@@ -469,8 +488,9 @@ impl Ruin {
     }
 
     /// Draw some of what stands anew where it changed, or where the `eye`, in the
-    /// frame of `parent`, came close or went away. A whole wall is more than a frame has time for, and
-    /// until then a stone that came out of it is drawn twice in one place.
+    /// frame of `parent`, came close or went away, and then find some of the new light.
+    /// A whole wall is more than a frame has time for, and until then a stone that came
+    /// out of it is drawn twice in one place.
     pub fn mend(
         &mut self,
         gpu: &mut GpuApp,
@@ -508,6 +528,19 @@ impl Ruin {
                 .map(|node| clip::Surface::mounted(gpu, node))
                 .transpose()?;
             part.stale = false;
+        } else if let Some(i) = self.light.iter().position(|l| l.stale || l.next.is_some()) {
+            let light = &mut self.light[i];
+            if let Some(next) = &mut light.next {
+                if let Some(now) = next.advance(LOOKS) {
+                    light.now = Some(now);
+                    light.next = None;
+                }
+            } else {
+                let next = Dawn::new(&self.plan, &self.standing, &self.plan.halls[i]);
+                let stays = light.now.as_ref().is_some_and(|l| l.stays(&next));
+                light.next = (!stays).then_some(next);
+                light.stale = false;
+            }
         }
         Ok(())
     }
@@ -569,12 +602,13 @@ impl Ruin {
     /// whole, but a cellar stays darker than a room. Then comes what falls out of it,
     /// how open its walls are, and where others stand within it.
     pub fn daylight(&mut self, hall: usize) -> impl Iterator<Item = [f32; 4]> + '_ {
-        let (light, stale) = &mut self.light[hall];
-        if std::mem::take(stale) {
+        let light = &mut self.light[hall];
+        if light.now.is_none() {
+            // Someone is in there already.
             let hall = &self.plan.halls[hall];
-            *light = Some(Daylight::of(&self.plan, &self.standing, hall, light.take()));
+            light.now = Some(Daylight::of(&self.plan, &self.standing, hall));
         }
-        let all = light.as_ref();
+        let all = light.now.as_ref();
         let (day, evening) = all.map_or((&[][..], &[][..]), |l| l.light.split_at(ALL));
         let glow = all.map_or(&[][..], |l| l.glow.as_chunks().0);
         let walls = all.map_or(&[][..], |l| l.walls.as_chunks().0);
@@ -673,7 +707,7 @@ impl Ruin {
             let behind = lost.keys().flat_map(|&s| &self.beside[usize::from(s)]);
             changed.extend(behind.map(|&s| usize::from(s)));
             self.dry = dry(plan, &self.standing);
-            self.light.iter_mut().for_each(|l| l.1 = true);
+            self.light.iter_mut().for_each(|l| l.stale = true);
             for part in &mut self.parts {
                 let shows = |&seat: &usize| {
                     part.places

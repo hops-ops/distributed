@@ -26,6 +26,9 @@ const STEP: f32 = 2. * CELL;
 /// The most places at which light is taken to come in.
 const OPENINGS: usize = 128;
 
+/// How many ways one looks from a place.
+const RAYS: usize = 32;
+
 /// How much light a wall, a floor or a chair throws back.
 const BACK: f32 = 0.55;
 
@@ -56,6 +59,30 @@ pub struct Daylight {
 
 /// Where light gets in: its middle, which way is out, and how large it is.
 type Opening = (V3, V3, f32);
+
+/// The light in a hall while it is worked out. A frame of a game has no time for
+/// all of it.
+pub struct Dawn {
+    dark: Dark,
+    /// Corners of the hall.
+    ends: [V3; 2],
+    places: Vec<V3>,
+    openings: Vec<Opening>,
+    lamps: Vec<V3>,
+    apart: Vec<f32>,
+    /// What was seen, at the first places.
+    seen: Vec<Seen>,
+}
+
+/// What is seen from a place.
+struct Seen {
+    /// Light of the day and of the lamps that comes straight from there.
+    first: [[f32; 4]; 2],
+    /// The place at the end of each ray [`around`] that ends on something.
+    meets: [Option<usize>; RAYS],
+    /// Those close by, and how much each counts here.
+    beside: Vec<(usize, f32)>,
+}
 
 /// What keeps light out: for each cell which part of a ray along x, y and z
 /// ends there.
@@ -168,7 +195,7 @@ impl Dark {
     }
 }
 
-impl Daylight {
+impl Dawn {
     /// Where each place is in the box of a hall.
     fn places([lo, hi]: [V3; 2]) -> impl Iterator<Item = V3> {
         (0..ALL).map(move |i| {
@@ -183,9 +210,8 @@ impl Daylight {
         })
     }
 
-    /// The light in a hall with these pieces around it. Most blows open nothing,
-    /// and what it was `before` still holds.
-    pub fn of(plan: &Plan, standing: &[Piece], hall: &Hall, before: Option<Self>) -> Self {
+    /// Find where light gets into a hall with these pieces around it.
+    pub fn new(plan: &Plan, standing: &[Piece], hall: &Hall) -> Self {
         let ends =
             [hall.from, hall.to].map(|p| plan.frames[0].place(p.map(|v| f32::from(v) * 1e-3)));
         let lo: V3 = std::array::from_fn(|k| ends[0][k].min(ends[1][k]));
@@ -212,88 +238,110 @@ impl Daylight {
                 lamps.push(piece.center(plan));
             }
         }
-        let openings = openings(&dark, [lo, hi], gable);
         let places: Vec<V3> = Self::places([lo, hi]).collect();
-        let apart = apart(&dark, &places);
-        let same = |b: &Self| b.openings == openings && b.lamps == lamps && b.apart == apart;
-        if let Some(before) = before.filter(same) {
-            return before;
+        Self {
+            openings: openings(&dark, [lo, hi], gable),
+            apart: apart(&dark, &places),
+            dark,
+            ends: [lo, hi],
+            places,
+            lamps,
+            seen: Vec::with_capacity(ALL),
         }
-        let mut day = vec![[0.; 4]; ALL];
-        for &(at, normal, open) in &openings {
-            for (light, place) in day.iter_mut().zip(&places) {
-                let way: V3 = std::array::from_fn(|k| at[k] - place[k]);
-                let far = way.iter().map(|v| v * v).sum::<f32>();
-                let long = far.sqrt().max(1e-3);
-                let ray = way.map(|v| v / long);
-                let facing: f32 = (0..3).map(|k| ray[k] * normal[k]).sum();
-                if facing <= 0. {
-                    continue;
-                }
-                // Of all that is seen from there, this much is the opening.
-                let part = open * facing / (4. * std::f32::consts::PI * far + 2. * open);
-                let sees = part * outside(ray[2]) * dark.follow(*place, way).0;
-                add(light, sees, ray);
+    }
+
+    /// Look around from this many more places, and tell the light once that was
+    /// done from all of them.
+    pub fn advance(&mut self, places: usize) -> Option<Daylight> {
+        for i in self.seen.len()..ALL.min(self.seen.len() + places) {
+            self.seen.push(self.look(i));
+        }
+        (self.seen.len() == ALL).then(|| self.light())
+    }
+
+    fn look(&self, i: usize) -> Seen {
+        let (dark, place) = (&self.dark, self.places[i]);
+        let to = |p: V3| -> V3 { std::array::from_fn(|k| p[k] - place[k]) };
+        let mut day = [0.; 4];
+        for &(at, normal, open) in &self.openings {
+            let way = to(at);
+            let far = way.iter().map(|v| v * v).sum::<f32>();
+            let long = far.sqrt().max(1e-3);
+            let ray = way.map(|v| v / long);
+            let facing: f32 = (0..3).map(|k| ray[k] * normal[k]).sum();
+            if facing <= 0. {
+                continue;
             }
+            // Of all that is seen from there, this much is the opening.
+            let part = open * facing / (4. * std::f32::consts::PI * far + 2. * open);
+            let sees = part * outside(ray[2]) * dark.follow(place, way).0;
+            add(&mut day, sees, ray);
         }
-        let mut evening = vec![[0.; 4]; ALL];
-        for &lamp in &lamps {
-            for (light, place) in evening.iter_mut().zip(&places) {
-                let way: V3 = std::array::from_fn(|k| place[k] - lamp[k]);
-                let far = way.iter().map(|v| v * v).sum::<f32>().max(0.04);
-                let sees = LAMP / far * dark.follow(lamp, way).0;
-                add(light, sees, way.map(|v| -v / far.sqrt()));
-            }
+        let mut evening = [0.; 4];
+        for &lamp in &self.lamps {
+            let way = to(lamp).map(|v| -v);
+            let far = way.iter().map(|v| v * v).sum::<f32>().max(0.04);
+            let sees = LAMP / far * dark.follow(lamp, way).0;
+            add(&mut evening, sees, way.map(|v| -v / far.sqrt()));
         }
-        // The walls, floor and ceiling throw it on, a few times.
-        let ways: Vec<V3> = around(32).collect();
-        let size: V3 = std::array::from_fn(|k| hi[k] - lo[k]);
+        let size = self.size();
         let far = size.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let closest = |p: V3| {
-            let of: [usize; 3] = std::array::from_fn(|k| {
-                let at = (p[k] - lo[k]) / size[k] * PLACES[k] as f32;
-                (at as usize).min(PLACES[k] - 1)
-            });
-            of[0] + PLACES[0] * (of[1] + PLACES[1] * of[2])
-        };
-        let mut meets = Vec::with_capacity(ALL * ways.len());
-        for place in &places {
-            for ray in &ways {
-                let way = ray.map(|v| v * far);
-                let (left, gone) = dark.follow(*place, way);
-                let there = std::array::from_fn(|k| place[k] + way[k] * gone);
-                meets.push((left == 0.).then(|| closest(there)));
-            }
+        let mut meets = [None; RAYS];
+        for (meets, ray) in meets.iter_mut().zip(around(RAYS)) {
+            let way = ray.map(|v| v * far);
+            let (left, gone) = dark.follow(place, way);
+            let there = std::array::from_fn(|k| place[k] + way[k] * gone);
+            *meets = (left == 0.).then(|| self.closest(there));
         }
         // Few rays leave streaks, which go away with some light of the places beside.
-        let beside: Vec<Vec<(usize, f32)>> = (0..ALL)
-            .map(|i| {
-                let much = |j: usize| {
-                    let way: V3 = std::array::from_fn(|k| places[j][k] - places[i][k]);
-                    let steps: V3 =
-                        std::array::from_fn(|k| way[k].abs() / size[k] * PLACES[k] as f32);
-                    let near = steps.iter().all(|&s| s < 1.5);
-                    (near && dark.follow(places[i], way).0 > 0.5)
-                        .then(|| (j, 0.4_f32.powf(steps.iter().sum())))
-                };
-                (0..ALL).filter_map(much).collect()
-            })
-            .collect();
+        let much = |j: usize| {
+            let way = to(self.places[j]);
+            let steps: V3 = std::array::from_fn(|k| way[k].abs() / size[k] * PLACES[k] as f32);
+            let near = steps.iter().all(|&s| s < 1.5);
+            (near && dark.follow(place, way).0 > 0.5).then(|| (j, 0.4_f32.powf(steps.iter().sum())))
+        };
+        Seen {
+            first: [day, evening],
+            meets,
+            beside: (0..ALL).filter_map(much).collect(),
+        }
+    }
+
+    fn size(&self) -> V3 {
+        std::array::from_fn(|k| self.ends[1][k] - self.ends[0][k])
+    }
+
+    /// The place closest to a point.
+    fn closest(&self, p: V3) -> usize {
+        let size = self.size();
+        let of: [usize; 3] = std::array::from_fn(|k| {
+            let at = (p[k] - self.ends[0][k]) / size[k] * PLACES[k] as f32;
+            (at as usize).min(PLACES[k] - 1)
+        });
+        of[0] + PLACES[0] * (of[1] + PLACES[1] * of[2])
+    }
+
+    /// Put together what was seen from everywhere.
+    fn light(&self) -> Daylight {
+        let ([lo, hi], size) = (self.ends, self.size());
+        // The walls, floor and ceiling throw it on, a few times.
+        let ways: Vec<V3> = around(RAYS).collect();
         let mut light = Vec::with_capacity(2 * ALL);
-        for first in [day, evening] {
+        for of in 0..2 {
+            let first: Vec<_> = self.seen.iter().map(|s| s.first[of]).collect();
             let mut all = first.clone();
             for _ in 0..3 {
                 let last = std::mem::replace(&mut all, first.clone());
-                for (light, meets) in all.iter_mut().zip(meets.chunks(ways.len())) {
-                    for (ray, meets) in ways.iter().zip(meets) {
+                for (light, seen) in all.iter_mut().zip(&self.seen) {
+                    for (ray, meets) in ways.iter().zip(seen.meets) {
                         if let Some(there) = meets {
-                            let on = falls(&last[*there], ray.map(|v| -v));
-                            add(light, BACK * on / ways.len() as f32, *ray);
+                            let on = falls(&last[there], ray.map(|v| -v));
+                            add(light, BACK * on / RAYS as f32, *ray);
                         }
                     }
                 }
             }
-            light.extend(beside.iter().map(|beside| {
+            light.extend(self.seen.iter().map(|Seen { beside, .. }| {
                 let whole: f32 = beside.iter().map(|b| b.1).sum();
                 let mut mean = [0.; 4];
                 for &(j, much) in beside {
@@ -303,10 +351,11 @@ impl Daylight {
             }));
         }
         // What gets out spreads from there as from a lit pane.
-        let panes: Vec<(V3, V3, f32)> = openings
+        let panes: Vec<(V3, V3, f32)> = self
+            .openings
             .iter()
             .map(|&(at, out, open)| {
-                let there = &light[ALL + closest(at)];
+                let there = &light[ALL + self.closest(at)];
                 (at, out, open * falls(there, out.map(|v| -v)))
             })
             .collect();
@@ -329,16 +378,29 @@ impl Daylight {
             for (j, on, all) in [(1 - k, on[0], WALLS[0]), (2, on[1], WALLS[1])] {
                 at[j] = lo[j] + size[j] * (on as f32 + 0.5) / all as f32;
             }
-            dark.through(at, k, out * WALL)
+            self.dark.through(at, k, out * WALL)
         });
-        Self {
+        Daylight {
             glow: glow.collect(),
-            apart,
             walls: walls.collect(),
-            openings,
-            lamps,
+            apart: self.apart.clone(),
+            openings: self.openings.clone(),
+            lamps: self.lamps.clone(),
             light,
         }
+    }
+}
+
+impl Daylight {
+    /// The light in a hall with these pieces around it.
+    pub fn of(plan: &Plan, standing: &[Piece], hall: &Hall) -> Self {
+        let light = Dawn::new(plan, standing, hall).advance(ALL);
+        light.expect("it was looked at from everywhere")
+    }
+
+    /// Whether it will be the same. Most blows open nothing.
+    pub fn stays(&self, next: &Dawn) -> bool {
+        self.openings == next.openings && self.lamps == next.lamps && self.apart == next.apart
     }
 }
 
@@ -445,7 +507,7 @@ mod tests {
                 left.push(plan.whole(s as u16));
             }
         }
-        Daylight::of(&plan, &left, &plan.halls[0], None)
+        Daylight::of(&plan, &left, &plan.halls[0])
     }
 
     #[test]
@@ -502,7 +564,7 @@ mod tests {
             let all: Vec<_> = (0..plan.seats.len())
                 .map(|s| plan.whole(s as u16))
                 .collect();
-            Daylight::of(plan, &all, &plan.halls[0], None)
+            Daylight::of(plan, &all, &plan.halls[0])
         };
         let walls = |light: &Daylight| light.apart.iter().filter(|&&v| v != OPEN).count();
         let light = of(&plan);
@@ -526,5 +588,24 @@ mod tests {
             true
         });
         assert_eq!(glass, within(|_| false));
+    }
+
+    #[test]
+    fn it_does_not_matter_in_how_many_steps_it_is_worked_out() {
+        let plan = Building::House.plan(5, Frame::level([0.; 3]));
+        let mut all: Vec<_> = (0..plan.seats.len())
+            .map(|s| plan.whole(s as u16))
+            .collect();
+        let hall = &plan.halls[0];
+        let whole = Daylight::of(&plan, &all, hall);
+        let mut dawn = Dawn::new(&plan, &all, hall);
+        assert!(whole.stays(&dawn));
+        let steps = std::iter::from_fn(|| Some(dawn.advance(70))).take(8);
+        let steps: Vec<_> = steps.collect();
+        assert!(steps[..7].iter().all(Option::is_none));
+        assert_eq!(steps[7].as_ref(), Some(&whole));
+        // It is another one without a wall.
+        all.retain(|p| plan.box_of(p.seat(&plan))[1][0] > 1.);
+        assert!(!whole.stays(&Dawn::new(&plan, &all, hall)));
     }
 }
