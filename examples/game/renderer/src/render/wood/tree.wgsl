@@ -5,6 +5,8 @@ var<private> bark:bool;
 var<private> blade:vec3<f32>;
 var<private> crown:vec3<f32>;
 var<private> snow:f32;
+// How a leaf hangs, unlike the others.
+var<private> tilt:vec3<f32>;
 
 struct Bark {color:vec3<f32>,relief:f32}
 // Furrows run up the stem and join; plates between them are cracked.
@@ -67,30 +69,17 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         color=mix(skin.color,mix(vec3(.036,.052,.014),vec3(.120,.160,.042),grain),moss*.85);
         relief=skin.relief+.018*moss*grain*near;
     } else {
-        let fern=kind==FERN;
-        let far=smoothstep(.75,1.25,fine/select(.034,.02,fern)+.3*(dither-.5));
-        var wood=0.;
-        var tone=0.;
-        if far>.5 && !bare(kind) {
-            // From afar a spray is a cloud of clusters no smaller than a few pixels.
-            let cell=exp2(ceil(log2(clamp(fine*1.7,.08,1.))));
-            let cloud=clusters(s.uv,cell);
-            cover=clamp(cloud.x*cell/fine+.5,0.,1.);
-            tone=cloud.y;
-            if fern {
-                let k=clamp((s.uv.y-.1)/.9,0.,1.);
-                cover=step(abs(s.uv.x-8.*floor(s.uv.x*.125+.5)),.80*pow(sin(3.1416*pow(k,.62)),.75));
-            }
-        } else {
-            let leaf=spray(s.uv,fine);
-            cover=clamp(leaf.inside/fine+select(.5,.3,bare(kind)),0.,1.);
-            wood=leaf.wood;
-            tone=leaf.tone;
-        }
-        // Leaves differ: some are paler, some turn yellow.
-        let green=s.color.rgb*mix(.70,1.90,tone);
-        color=mix(vec3(.085,.062,.045),mix(green,green*vec3(1.35,1.12,.80),smoothstep(.86,1.,tone)),1.-wood);
-        blade=color*(1.-wood);
+        // Each distance has leaves of its own size, and one fades into the next.
+        let leaf=spray(s.uv,fine*(.85+.3*dither));
+        let key=leaf.key;
+        // A sheet that is seen from its edge would be a streak.
+        let facing=abs(dot(normalize(s.normal),normalize(s.view_position)));
+        cover=clamp(leaf.inside/fine+select(.5,.3,bare(kind)),0.,1.)*step(fract(key*7.7)*.35,facing);
+        tilt=vec3(fract(key*71.3),fract(key*193.1),fract(key*417.7))-.5;
+        // The upper leaves of a tuft are paler, and some turn yellow.
+        let green=s.color.rgb*mix(vec3(.45,.46,.42),vec3(1.85,1.75,1.80),leaf.tone);
+        color=mix(mix(green,green*vec3(1.3,1.1,.75),smoothstep(.9,1.,leaf.tone)),vec3(.13,.10,.075),leaf.wood);
+        blade=color*(1.-leaf.wood);
     }
     // No twig grows into a house.
     if cover<=0. || indoors(s.position)>.5 || dither<sight_mask(vec2(0.),0.,s.view_position) {discard;}
@@ -115,19 +104,22 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
         return without_sky(s,result,.5);
     }
     // Each leaf hangs a little differently, unless snow covers it, and all of them together look out of
-    // the crown: that is what gives it its round shape in the sun.
-    let key=floor(s.uv*vec2(9.,9.));
-    let tilt=(vec3(leaf_hash(key),leaf_hash(key+11.),leaf_hash(key+23.))-.5)*(1.-snow);
-    let outward=normalize(crown*vec3(1.,s.uv1.y,1.)+vec3(0.,.001,0.));
+    // their tuft: that is what gives a crown its round billows in the sun.
+    let hang=1.2*tilt*(1.-snow);
+    // The sun gets a little way into a crown, past some leaves further than past others.
+    let past=select(.55,1.3,plant_kind(s.uv)==0)*(1.+1.4*tilt.x)*step(0.,climate.sun.y);
+    result.shadow_position+=past*climate.sun.xyz;
+    // Rooms are drawn mirrored.
+    let outward=normalize((u.model*vec4(crown+vec3(0.,.001,0.),0.)).xyz);
     let round=(u.view*vec4(outward,0.)).xyz;
     let own=normalize(s.normal)*side;
-    result.normal=normalize(own*.55+round*select(1.,0.,plant_kind(s.uv)==FERN)+.70*tilt);
-    result.roughness=.60;
-    let n=(transpose(u.view)*vec4(own+.7*tilt,0.)).xyz;
+    result.normal=normalize(own*.55+round*select(1.,0.,plant_kind(s.uv)==FERN)+hang);
+    result.roughness=.42;
+    let n=(transpose(u.view)*vec4(own+hang,0.)).xyz;
     // Sunlight is thrown from leaf to leaf, and comes out on that side of the crown.
     let lump=.5+.5*dot(outward,climate.sun.xyz);
     let beam=climate.solar.rgb*climate.solar.w;
-    result.emissive+=blade*(vec3(.92,.80,.58)*through_leaf(s.position,n)
-        +vec3(.95,.90,.80)*beam*(.16+.34*lump*lump));
+    result.emissive+=blade*(vec3(1.2,1.25,1.)*through_leaf(result.shadow_position,n)
+        +vec3(.90,.95,.70)*beam*(.04+.14*lump*lump));
     return without_sky(s,result,.6);
 }
