@@ -283,6 +283,12 @@ impl Works {
         let free = [fire[0] + 2, fire[1] - 2];
         let hearth = breast.space(free, [0, BREAST[1][0] - THICK - 4], [BASE, FLOOR]);
         self.put(hearth, Limestone);
+        // A plate of cast iron keeps the fire off the wall.
+        let deep = BREAST[1][0] - THICK;
+        self.put(
+            breast.space(free, [deep - 24, deep - 4], [FLOOR, mantel - 4]),
+            Iron,
+        );
         // The floor stays clear of it, and settles on its own.
         let [mut lo, mut hi] = BREAST;
         (lo[1], hi[0], hi[1]) = (lo[1] - 4, hi[0] + 4, hi[1] + 4);
@@ -487,6 +493,7 @@ impl Works {
             for [from, to] in [
                 [FLOOR + 150, GIRDER],
                 [GIRDER, JOISTS],
+                [JOISTS, UPPER - 30],
                 [UPPER + 150, SILL],
                 [SILL, HEAD],
                 [HEAD, HEAD + LINTEL],
