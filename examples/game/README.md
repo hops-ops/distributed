@@ -422,12 +422,16 @@ players and progress live in the pod and start empty on every commit.
 How it is put together:
 
 - **Image** (`.github/workflows/preview-mobpit.yaml`). On the label and on
-  every later commit the workflow builds the pull request's tree with main's
-  `deploy/preview/Dockerfile` and pushes
-  `ghcr.io/hops-ops/mobpit-preview:sha-<head commit>`. The workflow and the
-  recipe are main's, so a branch needs neither. The build uses the branch's
-  own steps (`scripts/celld.sh install`, `./run.sh build`,
-  `renderer/build.sh`) and takes a full compile. Only branches of this
+  every later commit the workflow builds `deploy/preview/Dockerfile`,
+  starts the container once (the page, the gateway, a player joining a
+  room) and only then pushes
+  `ghcr.io/hops-ops/mobpit-preview:sha-<head commit>`. An image that does
+  not start is a failed check, and the previous commit keeps running. What
+  is built is the pull request merged with its base, so a branch behind
+  main still gets main's recipe and workflow; a branch stacked on another
+  needs them somewhere in its stack. The build uses the checkout's own
+  steps (`scripts/celld.sh install`, `./run.sh build`, `renderer/build.sh`)
+  and takes a full compile, about 15 minutes. Only branches of this
   repository are built.
 - **Deploy**, by GitOps. Argo CD's ApplicationSet `mobpit-previews` (in
   `hops-ops/distributed-prod-env`) lists the pull requests that carry the
@@ -442,11 +446,11 @@ How it is put together:
   cluster. Its pod has no service account token, no secret and no volume
   but its own scratch space, runs as an ordinary user, and is limited to 2
   CPUs and 4 GiB. The chart's NetworkPolicy allows it to be reached only
-  from the router and to reach only DNS and the public internet; that
-  policy has an effect only where the cluster enforces NetworkPolicies.
+  from the router and to reach nothing but DNS; that policy has an effect
+  only where the cluster enforces NetworkPolicies.
 
-A change to `deploy/preview/` is checked from its own branch: the same
-workflow builds the image there and starts it once.
+To check a change to `deploy/preview/` or the workflow, label its pull
+request: the image is built and started from that branch.
 
 ## SvelteKit
 

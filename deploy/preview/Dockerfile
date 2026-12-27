@@ -4,10 +4,10 @@
 # mode (guest names, no sign-in of its own) and Vite in front, all built from
 # the checkout in the build context.
 #
-# The context is a pull request's tree; this file and the entrypoint come from
-# main (.github/workflows/preview-mobpit.yaml), so a branch gets a preview
-# without carrying either. The steps are the branch's own: `scripts/celld.sh
-# install` for its pinned celld, `run.sh build` for what the page loads.
+# The context is a pull request merged with its base
+# (.github/workflows/preview-mobpit.yaml). The steps are the checkout's own:
+# `scripts/celld.sh install` for its pinned celld, `run.sh build` for what the
+# page loads.
 FROM rust:1.99-trixie AS build
 COPY --from=node:24-trixie /usr/local/bin/node /usr/local/bin/node
 COPY --from=node:24-trixie /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
@@ -38,7 +38,7 @@ RUN apt-get update && \
     mkdir /data && chown node:node /data
 COPY --from=build /usr/local/bin/celld /usr/local/bin/game-demos /usr/local/bin/
 COPY --from=build --chown=node:node /src /src
-COPY --from=entrypoint entrypoint.sh /usr/local/bin/mobpit-preview
+COPY --from=build /src/deploy/preview/entrypoint.sh /usr/local/bin/mobpit-preview
 USER node
 ENV MOBPIT_DATA_DIR=/data
 EXPOSE 5173
