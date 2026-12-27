@@ -83,6 +83,7 @@ type PitView = HabitatRenderer & PiecesView & {
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
 	stageTerrain?(seed: number, x: number, y: number, heights: Float32Array): boolean;
+	primePrediction?(seed: number, x: number, y: number): boolean;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
 	lodCounts(): Uint32Array;
 	habitatRooms(): number;
@@ -455,6 +456,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let avatarsReady = loadAvatars(view);
 	let remounting: { camera: number[]; effects: number[] } | undefined;
 	let predictionClient: MobPitClient | undefined;
+	let predictedRoom: { zone: string; seed: number; x: number; y: number } | undefined;
 	const predict = (state: EntityFields, input: PitInput, _dtMs: number): Record<string, FieldValue> => {
 		// `pit` is still unset while createMobPitClient runs. Until hello and
 		// the authority room exist, return nothing: the same as the scratch
@@ -462,10 +464,22 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		// handoff (authority already moved) steps in the new room.
 		if (stopped || predictionClient === undefined) return {};
 		const hello = predictionClient.hello();
-		const room = parseRoom(predictionClient.room() ?? '');
-		if (hello === undefined || room === undefined) return {};
+		const zone = predictionClient.room();
+		if (hello === undefined || zone === undefined) return {};
 		try {
-			return unpackStep(step(packState(state), packInput(input), hello.seed, room[0], room[1]));
+			if (predictedRoom?.zone !== zone || predictedRoom.seed !== hello.seed) {
+				const room = parseRoom(zone);
+				if (room === undefined) return {};
+				const [x, y] = room;
+				// Reconciliation can arrive before setFocus. Supply only
+				// completed jobs. A miss still runs the exact same Rust step.
+				if (!remounting && view.primePrediction) {
+					terrain?.supply(view, hello.seed, x, y);
+					view.primePrediction(hello.seed, x, y);
+				}
+				predictedRoom = { zone, seed: hello.seed, x, y };
+			}
+			return unpackStep(step(packState(state), packInput(input), hello.seed, predictedRoom.x, predictedRoom.y));
 		} catch (error) {
 			// Prediction can also be called during socket event delivery. Let it
 			// unwind before closing the connection.

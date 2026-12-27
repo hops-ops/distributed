@@ -355,8 +355,11 @@ impl RoomMovement {
 
     /// A room without the pieces of its ruin.
     fn permanent(context: PitRoomContext) -> Self {
+        Self::on_ground(context, room_ground(context.seed, (context.x, context.y)))
+    }
+
+    fn on_ground(context: PitRoomContext, ground: Colliders) -> Self {
         let at = (context.x, context.y);
-        let ground = room_ground(context.seed, at);
         let layout = pit_room(&context);
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
@@ -549,6 +552,31 @@ pub fn tell_pieces(report: &ruin::PiecesReport) -> bool {
         });
     }
     TOLD.set(report.clone());
+    true
+}
+
+/// Reuse the client's deterministic floor samples for the first predicted
+/// input in a new room. The caller owns the (seed, x, y) cache key. Only
+/// the floor comes from that cache. Walls, ramps and recent piece reports
+/// go through the same path as a cold prediction. Never used by an authority.
+pub fn prime_prediction(context: PitRoomContext, heights: &[f32]) -> bool {
+    let edge = arena::HALF + PASSAGE;
+    let n = (2. * edge / TERRAIN_CELL) as usize + 1;
+    if heights.len() != n * n || !heights.iter().all(|h| h.is_finite()) {
+        return false;
+    }
+    PREDICTED_ROOM.with_borrow_mut(|slot| {
+        if slot.as_ref().is_none_or(|room| room.context != context) {
+            let samples = heights
+                .iter()
+                .map(|&h| if h == TERRAIN_HOLE { HOLE } else { h })
+                .collect();
+            let field = Heightfield::from_samples([-edge, -edge], TERRAIN_CELL, n, n, samples)
+                .triangulated();
+            let ground = room_ground_on(context.seed, (context.x, context.y), field);
+            *slot = Some(RoomMovement::on_ground(context, ground).with_known_pieces());
+        }
+    });
     true
 }
 
@@ -2149,11 +2177,15 @@ pub fn room_terrain(seed: u32, room: (i32, i32)) -> Heightfield {
 /// What a player stands on in room `room`: its ramps and platforms over
 /// its terrain (the predicted step's ground).
 pub fn room_ground(seed: u32, room: (i32, i32)) -> Colliders {
+    room_ground_on(seed, room, room_terrain(seed, room))
+}
+
+fn room_ground_on(seed: u32, room: (i32, i32), field: Heightfield) -> Colliders {
     room_platforms(seed, room)
         .iter()
         .map(Platform::collider)
         .fold(ramp_colliders(&room_ramps(seed, room)), Colliders::with)
-        .with_terrain(room_terrain(seed, room), LAYER_FLOOR)
+        .with_terrain(field, LAYER_FLOOR)
 }
 
 /// Room `room`'s terrain samples, for the page to draw ([`room_terrain`]).
@@ -3595,6 +3627,35 @@ mod tests {
             0,
             "the entrance is classic"
         );
+    }
+
+    #[test]
+    fn primed_prediction_replays_the_same_inputs_as_the_authority() {
+        for (seed, x, y) in [(DEFAULT_SEED, 2, -7), (DEFAULT_SEED, 6, 9), (17, 6, 9)] {
+            let context = PitRoomContext { seed, x, y };
+            let authority = RoomMovement::new(context);
+            let mut floor = authority.terrain();
+            assert!(!prime_prediction(context, &[]));
+            assert!(prime_prediction(context, &floor.heights));
+            floor.heights[0] = f32::NAN;
+            assert!(!prime_prediction(context, &floor.heights));
+            PREDICTED_ROOM.with_borrow(|cached| {
+                let room = cached.as_ref().unwrap();
+                assert_eq!(room.context, context);
+                assert_eq!(room.ground().terrain(), authority.ground().terrain());
+            });
+            let mut state = PitState::default();
+            for tick in 0..60 {
+                let input = PitInput {
+                    mx: 96,
+                    my: if tick < 30 { 64 } else { -64 },
+                    ..PitInput::default()
+                };
+                let predicted = pit_step(&state, &input, &context, 1. / 30.);
+                state = authority.step(state, input);
+                assert_eq!(predicted, state);
+            }
+        }
     }
 
     #[test]

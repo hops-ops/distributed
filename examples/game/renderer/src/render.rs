@@ -102,7 +102,7 @@ pub fn terrain_samples(seed: u32, x: i32, y: i32) -> Vec<f32> {
     terrain(&PitRoomContext { seed, x, y }).heights
 }
 
-/// One predicted tick. State is `x y vx vy dash cd z vz air buf held`.
+/// One predicted tick. State is `x y vx vy dash cd z vz air buf held ambient travel`.
 /// Input is `mx my buttons yaw pitch shot delayMs`.
 ///
 /// # Errors
@@ -217,6 +217,24 @@ impl PitRenderer {
             .borrow_mut()
             .terrain_cache
             .stage((seed, x, y), heights)
+    }
+
+    /// A join or handoff can replay inputs before the next frame moves
+    /// the camera. Both the old window and staged worker results are valid
+    /// sources. Leave a cache miss to pitStepFields' ordinary cold path.
+    #[wasm_bindgen(js_name = primePrediction)]
+    pub fn prime_prediction(&self, seed: u32, x: i32, y: i32) -> bool {
+        let inner = self.inner.borrow();
+        let resident = inner
+            .focus
+            .filter(|&(world, _, _)| world == seed)
+            .and_then(|_| inner.rooms.get(&(x, y)))
+            .map(|room| &room.terrain);
+        resident
+            .or_else(|| inner.terrain_cache.get((seed, x, y)))
+            .is_some_and(|floor| {
+                game_sim::mobpit::prime_prediction(PitRoomContext { seed, x, y }, &floor.heights)
+            })
     }
 
     /// # Errors
