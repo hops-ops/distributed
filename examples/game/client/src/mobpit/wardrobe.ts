@@ -7,6 +7,8 @@ import {
 import './wardrobe.css';
 
 export type FittingRoom = {
+	/** On a software adapter, finish one submission before starting another. */
+	submitted?(): Promise<void>;
 	draw(
 		look: number, gear: number, angle: number, zoom: number, action: number, elapsed: number,
 		light: number, sample: number, condition: number, wear: number, equipped: number, physique: number
@@ -211,6 +213,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	let selected: Selection = { look: catalog.starters[0], gear: catalog.everyday, physique: 0 };
 	let current: WardrobeEvent | undefined;
 	let fitting: FittingRoom | undefined, mounting = false;
+	let busy: FittingRoom | undefined;
+	let lastDraw = 0;
 	let target = 0, zoom = 0, angle = -0.18, action = 0, hit = 0, hitAt = 0;
 	let pointer: { x: number; initial: number } | undefined;
 	let frames: ReturnType<typeof fittingFrames> = [];
@@ -361,6 +365,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 		notice.hidden = true;
 		selected = { look: current.look, gear: current.gear, physique: current.physique };
 		name.textContent = '';
+		lastDraw = 0;
 		feedback = '';
 		angle = -0.18;
 		zoom = action = hit = 0;
@@ -411,7 +416,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 
 	function release() {
 		fitting?.free();
-		fitting = undefined;
+		fitting = busy = undefined;
 		delete canvas.dataset.rendered;
 	}
 
@@ -589,6 +594,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	}, { once: true });
 	return {
 		open: () => panel.open,
+		// A failed preview must leave the world and the controls available.
+		preparing: () => auto || (panel.open && (mounting || (!!fitting && !lastDraw))),
 		take(now: number) {
 			if (!saving) return;
 			if (!frames.length) {
@@ -599,7 +606,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			}
 			return frames.shift();
 		},
-		draw(elapsed: number) {
+		draw(now: number) {
 			// A session menu or a renderer recovery can overlap the first
 			// profile read. Wait until both input and the player are ready.
 			if (auto && current && pit.me()) open(false);
@@ -608,7 +615,9 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 				const me = pit.me();
 				if (me) name.title = name.textContent = playerFields(me).name;
 			}
-			if (!fitting) return;
+			if (!fitting || busy) return;
+			const elapsed = lastDraw ? Math.max(0, now - lastDraw) : 0;
+			lastDraw = now;
 			zoom = motion.matches ? target : zoom + (target - zoom) * (1 - Math.exp(-0.016 * elapsed));
 			try {
 				const me = pit.me();
@@ -618,9 +627,14 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 					Number(light.value), Number(sample.value),
 					live?.condition ?? 0, live?.wear ?? 0, live?.gear ?? 0, selected.physique
 				);
+				if (fitting.submitted) {
+					const stage = busy = fitting;
+					const done = () => { if (busy === stage) busy = undefined; };
+					void fitting.submitted().then(done, done);
+				}
 				if (action >= 1 && action <= 3) action = 0;
 				loading.hidden = true;
-				canvas.dataset.rendered = 'true';
+				if (!canvas.dataset.rendered) canvas.dataset.rendered = 'true';
 			} catch (error) {
 				release();
 				loading.hidden = false;

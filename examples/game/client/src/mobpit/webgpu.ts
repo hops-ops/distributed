@@ -686,7 +686,15 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 				avatarsReady = loadAvatars(view);
 				if (!await avatarsReady) throw new Error('Character models unavailable');
 			}
-			return view.fittingRoom(canvas, reduceMotion.matches);
+			const stage = await view.fittingRoom(canvas, reduceMotion.matches);
+			const ctx = canvas.getContext('webgpu') as RendererContext | null;
+			const device = ctx?.getConfiguration?.()?.device;
+			if (!device?.adapterInfo?.isFallbackAdapter) return stage;
+			return {
+				draw: stage.draw.bind(stage),
+				free: () => stage.free(),
+				submitted: () => device.queue.onSubmittedWorkDone()
+			};
 		},
 		blocked: () => !!remounting || !!host?.paused(),
 		// Named demo links go straight to play. Account creation and the
@@ -807,15 +815,27 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 	let last = performance.now();
 	let lastTriangleSample = 0;
 	let pendingFrame: RendererDevice | undefined;
+	let firstPlayer: number | undefined;
 	const drawFrame = (now: number): void => {
 		companions.pollPad();
 		if (remounting) return;
-		// A software adapter can stall the main thread if we keep submitting
-		// while it is still drawing. Keep sampling controls at the network
-		// rate, but measure render time from the last frame we actually drew.
-		if (pendingFrame && pendingFrame === activeDevice) {
-			commandFrames.update(now, sendCommandFrame);
-			return;
+		// A cold terrain frame can take longer than character creation on
+		// SwiftShader. Give the preview its own frame before starting terrain.
+		const software = !!activeDevice?.adapterInfo?.isFallbackAdapter;
+		const preparing = software && character.preparing();
+		character.draw(now);
+		if (software) {
+			if (firstPlayer === undefined && pit.me()) firstPlayer = now;
+			const waiting = firstPlayer === undefined ||
+				(preparing && (character.open() || now - firstPlayer < 5000));
+			const covered = character.open() && pit.arrival.snapshot()?.status === 'playable';
+			if (waiting || covered || pendingFrame === activeDevice) {
+				// Acknowledgements and actions can arrive between world draws.
+				const owner = pit.me();
+				if (owner) companions.show(playerFields(owner), view.view() === 'first');
+				commandFrames.update(now, sendCommandFrame);
+				return;
+			}
 		}
 		const elapsedMs = Math.max(0, now - last);
 		const dt = Math.min(elapsedMs, 50) / 1000;
@@ -1106,7 +1126,6 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 			}
 		crosshair.style.display = first ? '' : 'none';
 		if (!character.open()) hud.frame({ entities: rendered.length });
-		character.draw(elapsedMs);
 		const statsEntity = rendered.find((e) => isPit(e) && e.zoneId === here);
 		const stats = statsEntity === undefined ? undefined : pitFields(statsEntity);
 		hud.row('You', host ? host.name : api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);
@@ -1167,9 +1186,18 @@ function start(step: RendererGlue['pitStepFields'], initial: PitView, glue: Rend
 		hud.row('Renderer', view.info());
 		hud.row('View', view.view());
 	};
+	// Chromium may withhold animation callbacks while presenting a slow
+	// software frame. Keep the input clock running until the queue drains.
+	let inputTimer = 0;
+	signal.addEventListener('abort', () => clearTimeout(inputTimer), { once: true });
 	const frame = (now: number): void => {
 		rendererAction(() => drawFrame(now));
-		if (!stopped) animationFrame = requestAnimationFrame(frame);
+		if (stopped) return;
+		if (!document.hidden && pendingFrame && pendingFrame === activeDevice) {
+			inputTimer = window.setTimeout(() => frame(performance.now()), 1000 / 30);
+		} else {
+			animationFrame = requestAnimationFrame(frame);
+		}
 	};
 	animationFrame = requestAnimationFrame(frame);
 

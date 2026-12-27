@@ -151,3 +151,37 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await h.stop();
 	}
 });
+
+test('pet orders and the character preview still work while the world frame is pending', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'Fern', 'pit.0.0', { world: 'habitats' });
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		// Delay the world's completion signal only. The browser still draws
+		// both canvases and sends all pet commands to the real room.
+		await page.evaluate(() => {
+			const gpu = document.querySelector('#stage').getContext('webgpu').getConfiguration().device;
+			Object.defineProperty(gpu, 'adapterInfo', { value: { isFallbackAdapter: true } });
+			const queue = gpu.queue;
+			const complete = queue.onSubmittedWorkDone.bind(queue);
+			queue.onSubmittedWorkDone = () => {
+				queue.onSubmittedWorkDone = complete;
+				return new Promise(resolve => { window.resumeTerrain = resolve; });
+			};
+		});
+		await page.waitForFunction(() => !!window.resumeTerrain);
+		await page.getByRole('button', { name: 'Choose companion' }).click();
+		await page.getByRole('button', { name: /Bramble · Dog/ }).click();
+		await page.locator('.pit-companion[data-pet="3"]').waitFor();
+		await page.keyboard.press('Digit8');
+		await page.locator('.pit-companion[data-appearance="11"]').waitFor();
+		await page.keyboard.press('KeyU');
+		await page.locator('dialog.vr canvas[data-rendered]').waitFor();
+		await page.keyboard.press('Escape');
+		await page.evaluate(() => window.resumeTerrain());
+		await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
