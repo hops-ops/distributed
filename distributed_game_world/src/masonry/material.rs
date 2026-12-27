@@ -44,8 +44,11 @@ pub enum Breaks {
     Splinters,
     /// All of it at once, into shards.
     Shatters,
-    /// To dust where it is hit, and what is left falls in rags.
+    /// To dust where it is hit. Cracks run from there to its edges, and paper holds
+    /// what is between them.
     Crumbles,
+    /// Off what it was laid on, in plates.
+    Flakes,
     /// It tears and never cracks.
     Tears,
 }
@@ -67,6 +70,8 @@ pub struct Traits {
 
 /// The paint of glass that shines in the evening.
 pub const LIT: u8 = 1;
+/// The paint of plasterboard that is old plaster on laths.
+pub const LATHED: u8 = 3;
 /// The paint of a round piece of clay that is hollow and open at its top, like a cup.
 pub const POTTERY: u8 = 1;
 
@@ -201,6 +206,10 @@ pub static HOOK: Bond = Bond {
     stiff: 0.1,
     ..bond(14e3, 26e3, 0.5, 2e6, 14.)
 };
+/// Old plaster on its laths.
+pub static KEYS: Bond = bond(30e3, 45e3, 0.3, 3e6, 200.);
+/// The paper on a cracked sheet.
+pub static PAPER: Bond = bond(60e3, 60e3, 0., 3e6, 800.);
 /// Silicone, putty, or paper tape over a joint.
 pub static PUTTY: Bond = bond(30e3, 30e3, 0.2, 2e6, 12.);
 /// Wool, squeezed in between two others. It gives way, and carries only itself.
@@ -230,7 +239,9 @@ impl Bond {
         let any = |m: Material| a.material == m || b.material == m;
         let both = |is: fn(Material) -> bool| is(a.material) && is(b.material);
         let roofing = |m: Material| matches!(m, Slate | Tile | Shingle);
-        Some(if any(Glasswool) {
+        Some(if [a, b].iter().any(|s| s.breaks() == Breaks::Flakes) {
+            &KEYS
+        } else if any(Glasswool) {
             &WEDGED
         } else if any(Glass) || any(Worktop) {
             &PUTTY

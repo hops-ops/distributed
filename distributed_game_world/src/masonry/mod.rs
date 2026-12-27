@@ -640,10 +640,12 @@ impl Cluster {
             }
         }
         *self = parts.remove(0);
-        // What only lay on each other falls apart, like the drums of a column.
+        // What only lay on each other falls apart, like the drums of a column, and
+        // plaster comes off its laths.
         let mut apart = Vec::new();
         for mut part in parts {
-            part.joints.retain(|j| *j.bond != material::DRY);
+            part.joints
+                .retain(|j| ![&material::DRY, &material::KEYS].contains(&j.bond));
             apart.extend(part.shed(false));
             apart.push(part);
         }

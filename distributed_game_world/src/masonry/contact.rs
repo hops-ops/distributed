@@ -1,6 +1,8 @@
 //! Where pieces touch, and the joints there.
 use super::Material::Oak;
-use super::{cross, dot, turned, Bond, Piece, Plan, Seat, GROUND, MORTAR, NEAR, V3};
+use super::{
+    cross, dot, material::PAPER, turned, Bond, Breaks, Piece, Plan, Seat, GROUND, MORTAR, NEAR, V3,
+};
 
 /// What is between two pieces that touch, or below one on the ground.
 #[derive(Clone, Copy, Debug)]
@@ -50,8 +52,9 @@ const GAP: f32 = 0.035;
 /// The joint between two pieces, if they touch and something holds them.
 pub(super) fn between(plan: &Plan, of: [&Piece; 2], places: [u16; 2]) -> Option<Joint> {
     let seats = of.map(|p| p.seat(plan));
-    // Parts of one stone have a crack between them.
-    if of[0].seat == of[1].seat || !near(plan, seats[0], seats[1]) {
+    // Parts of one stone have a crack between them. In a sheet paper goes over it.
+    let cracked = of[0].seat == of[1].seat;
+    if cracked && seats[0].breaks() != Breaks::Crumbles || !near(plan, seats[0], seats[1]) {
         return None;
     }
     let same = seats[0].frame == seats[1].frame;
@@ -84,12 +87,16 @@ pub(super) fn between(plan: &Plan, of: [&Piece; 2], places: [u16; 2]) -> Option<
     let [a, b] = seats.map(|s| plan.along(s, s.long()));
     let same = dot(a, b).abs() > 0.9;
     let oak = seats.iter().all(|s| s.material == Oak);
-    let bond = Bond::between(
-        seats[0],
-        seats[1],
-        joint.axes[0][2].abs() > 0.7,
-        oak && same && dot(a, joint.axes[0]).abs() < 0.7,
-    )?;
+    let bond = if cracked {
+        &PAPER
+    } else {
+        Bond::between(
+            seats[0],
+            seats[1],
+            joint.axes[0][2].abs() > 0.7,
+            oak && same && dot(a, joint.axes[0]).abs() < 0.7,
+        )?
+    };
     let [a, b] = of.map(|p| p.center(plan)[2]);
     Some(Joint {
         lies: (!bond.lifts()).then_some(usize::from(a < b)),

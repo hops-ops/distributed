@@ -2,6 +2,7 @@
 //! lands on. The rest goes into the piece, which comes apart in the way of its
 //! material.
 use super::{roll, Breaks, Cells, Cluster, Joint, Piece, Plan, Seat, V3};
+use std::collections::BTreeMap;
 
 /// Something that hits.
 #[derive(Clone, Copy, Debug)]
@@ -24,6 +25,13 @@ const CHIP: f32 = 8.;
 /// how uneven a crack through a stone is, in voxels.
 const JAGGED: f32 = 1.4;
 const UNEVEN: f32 = 0.35;
+/// About how wide a plate of old plaster is (m), and the work that takes it off
+/// its laths (J/m²).
+const PLATE: f32 = 0.3;
+const LOOSE: f32 = 100.;
+/// Work that surely cracks a sheet (J), and voxels that are too few for that.
+const CRACKS: f32 = 150.;
+const SHEET: usize = 24;
 /// Nothing is closer than this to what goes off (m).
 const CLOSEST: f32 = 0.3;
 
@@ -33,7 +41,8 @@ impl Breaks {
         match self {
             Self::Chunks => 0.3,
             Self::Splinters => 0.45,
-            Self::Shatters | Self::Crumbles => 1.,
+            Self::Crumbles | Self::Flakes => 0.85,
+            Self::Shatters => 1.,
             Self::Tears => 0.5,
         }
     }
@@ -42,7 +51,7 @@ impl Breaks {
     const fn bite(self) -> f32 {
         match self {
             Self::Chunks => 0.02,
-            Self::Splinters => 0.03,
+            Self::Splinters | Self::Flakes => 0.03,
             Self::Crumbles => 0.1,
             Self::Tears | Self::Shatters => 0.15,
         }
@@ -52,7 +61,7 @@ impl Breaks {
 /// Less than this many voxels of something is gravel. Halves of something small
 /// are not, nor is a shard of glass that is seen.
 pub(super) fn gravel(seat: &Seat) -> usize {
-    if seat.material.traits().breaks == Breaks::Shatters {
+    if seat.breaks() == Breaks::Shatters {
         return 3;
     }
     let one: f32 = seat.cell().iter().product();
@@ -116,7 +125,7 @@ impl Cluster {
     /// held by nothing now.
     pub fn strike(&mut self, plan: &Plan, place: usize, blow: Blow, key: u32) {
         let piece = self.pieces[place];
-        let takes = piece.seat(plan).material.traits().breaks.takes();
+        let takes = piece.seat(plan).breaks().takes();
         let feels: Vec<f32> = self.joints.iter().map(|j| j.feels(blow.at)).collect();
         // Far from all joints everything goes into the piece.
         let all = feels.iter().sum::<f32>() + FIRM;
@@ -178,6 +187,23 @@ impl Cluster {
         }
     }
 
+    /// Old plaster that comes down, in plates.
+    pub fn flake(self, plan: &Plan) -> Vec<Self> {
+        let [piece] = self.pieces[..] else {
+            return vec![self];
+        };
+        let seat = piece.seat(plan);
+        if seat.breaks() != Breaks::Flakes {
+            return vec![self];
+        }
+        let parts = parts(seat, piece.seat, &plates(seat, piece.cells));
+        let alone = |piece| Self {
+            pieces: vec![piece],
+            ..Self::default()
+        };
+        parts.into_iter().map(alone).collect()
+    }
+
     /// Break a piece across its longest side, so far along it on its lattice.
     pub(super) fn snap(&mut self, plan: &Plan, place: usize, at: f32) {
         let piece = self.pieces[place];
@@ -232,7 +258,7 @@ impl Cluster {
 fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
     let seat = piece.seat(plan);
     let hit = plan.frame(&piece).find(blow.at);
-    let traits = seat.material.traits();
+    let (traits, breaks) = (seat.material.traits(), seat.breaks());
     let (long, cell) = (seat.long(), seat.cell());
     // Work that opens each side of a voxel.
     let opens: V3 = std::array::from_fn(|k| {
@@ -240,17 +266,13 @@ fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
         cell[(k + 1) % 3] * cell[(k + 2) % 3] * traits.toughness * grain
     });
     // How firmly a voxel is held by others.
-    let chip = if traits.breaks == Breaks::Chunks {
-        CHIP
-    } else {
-        1.
-    };
+    let chip = if breaks == Breaks::Chunks { CHIP } else { 1. };
     let held = |cells: &Cells, i: usize| -> f32 {
         let around = beside(seat, i).filter(|&(_, next)| cells.has(next));
         chip * around.map(|(k, _)| opens[k]).sum::<f32>()
     };
     let wide = (0..3).filter(|&k| k != long).map(|k| cell[k]);
-    let bite = traits.breaks.bite() + 0.5 * wide.fold(0., f32::max);
+    let bite = breaks.bite() + 0.5 * wide.fold(0., f32::max);
     let mut near: Vec<(f32, usize)> = piece
         .cells
         .iter()
@@ -277,10 +299,33 @@ fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
         left.take(i);
         off.put(i);
     }
-    let sets = match traits.breaks {
+    let sets = match breaks {
         // In one tuft or rag, which hangs on until it falls.
         Breaks::Tears => vec![left, off],
         Breaks::Shatters if off.count() > 0 => shards(seat, piece.cells, hit, key),
+        // Whole plates of it come off around it, as far as the work goes.
+        Breaks::Flakes => {
+            let far = |plate: &Cells| {
+                let all = plate.iter().map(|i| apart(seat.middle(i), hit));
+                all.fold(f32::MAX, f32::min)
+            };
+            let [a, b] = faces(seat);
+            let one = cell[a] * cell[b] * LOOSE;
+            let (mut stays, mut plates) = (left, plates(seat, left));
+            plates.sort_by(|a, b| far(a).total_cmp(&far(b)));
+            plates.retain(|plate| {
+                work -= plate.count() as f32 * one;
+                if work > 0. {
+                    plate.iter().for_each(|i| stays.take(i));
+                }
+                work > 0.
+            });
+            plates.push(stays);
+            plates
+        }
+        Breaks::Crumbles if left.count() >= SHEET && roll(key, 1) < blow.work / CRACKS => {
+            sectors(seat, left, hit, key)
+        }
         // What comes off is dust and splinters.
         Breaks::Crumbles | Breaks::Shatters => vec![left],
         Breaks::Chunks | Breaks::Splinters => {
@@ -296,7 +341,7 @@ fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
             };
             let odds = blow.work / (count as f32 * opens[long]);
             let luck = roll(key, 1);
-            let goes = if traits.breaks == Breaks::Splinters {
+            let goes = if breaks == Breaks::Splinters {
                 // Fibres hold until most of them are cut.
                 let whole = slice(&seat.cells, thin) as f32;
                 odds > 0.3 + 0.6 * luck && count as f32 <= (0.35 + 0.3 * luck) * whole
@@ -337,7 +382,7 @@ fn across(seat: &Seat, cells: Cells, at: f32, key: u32) -> [Cells; 2] {
     let (long, cell) = (seat.long(), seat.cell());
     let sides = [(long + 1) % 3, (long + 2) % 3];
     let size = sides.map(|k| f32::from(seat.grid[k]) * cell[k]);
-    let fibrous = seat.material.traits().breaks == Breaks::Splinters;
+    let fibrous = seat.breaks() == Breaks::Splinters;
     let lean = [2, 3].map(|k| 0.7 * (roll(key, k) - 0.5));
     let mut halves = [Cells::default(); 2];
     let (mut first, mut last) = (f32::MAX, f32::MIN);
@@ -377,11 +422,53 @@ fn along(seat: &Seat, cells: Cells, hit: V3) -> [Cells; 2] {
     halves
 }
 
+/// The two sides of a sheet that are not its thickness.
+fn faces(seat: &Seat) -> [usize; 2] {
+    let thin = (0..3).min_by_key(|&k| seat.size[k]).unwrap_or(0);
+    [(thin + 1) % 3, (thin + 2) % 3]
+}
+
+/// Old plaster in the plates that it comes off in. It is cracked all over long
+/// before anyone hits it.
+fn plates(seat: &Seat, cells: Cells) -> Vec<Cells> {
+    let mut plates: BTreeMap<[i32; 2], Cells> = BTreeMap::new();
+    for i in cells.iter() {
+        let at = faces(seat).map(|k| seat.middle(i)[k] / PLATE);
+        let [a, b] = at.map(|v| v.floor() as i32);
+        // Each voxel belongs to the closest of some points strewn over the wall.
+        let around = (0..9).map(|n| [a + n % 3 - 1, b + n / 3 - 1]);
+        let far = |of: &[i32; 2]| {
+            let key = (of[0] ^ of[1] << 12) as u32;
+            let off = [0, 1].map(|k| of[k] as f32 + roll(key, k as u32) - at[k]);
+            off[0].hypot(off[1])
+        };
+        let of = around.min_by(|a, b| far(a).total_cmp(&far(b)));
+        plates.entry(of.unwrap_or_default()).or_default().put(i);
+    }
+    plates.into_values().collect()
+}
+
+/// The parts of a sheet between cracks that run from where it was hit to its
+/// edges.
+fn sectors(seat: &Seat, cells: Cells, hit: V3, key: u32) -> Vec<Cells> {
+    let count = 3 + usize::from(roll(key, 2) < 0.5);
+    // Where each crack goes, as a part of a turn.
+    let first = roll(key, 3);
+    let crack = |n: usize| (n as f32 + 0.6 * roll(key, 4 + n as u32)) / count as f32;
+    let mut sets = vec![Cells::default(); count];
+    for i in cells.iter() {
+        let [x, y] = faces(seat).map(|k| seat.middle(i)[k] - hit[k]);
+        let turn = (y.atan2(x) / std::f32::consts::TAU + first).rem_euclid(1.);
+        let before = (0..count).filter(|&n| crack(n) < turn).count();
+        sets[before % count].put(i);
+    }
+    sets
+}
+
 /// What is left of a pane: some of its rim, which stays where it is held, and a
 /// few splinters that fall. All the rest is too small to follow.
 fn shards(seat: &Seat, cells: Cells, hit: V3, key: u32) -> Vec<Cells> {
-    let thin = (0..3).min_by_key(|&k| seat.size[k]).unwrap_or(0);
-    let wide = [(thin + 1) % 3, (thin + 2) % 3];
+    let wide = faces(seat);
     let mut rim = Cells::default();
     // Each falls from between where it was hit and a corner.
     let mut fall = vec![Cells::default(); 4];

@@ -1,5 +1,5 @@
 //! How each material comes apart, in numbers.
-use super::*;
+use super::{material::LATHED, *};
 
 /// What a sword gives (J).
 const SWORD: f32 = 38.;
@@ -192,15 +192,83 @@ fn a_brick_stays_whole_or_snaps_in_halves() {
     assert!((60..140).contains(&halves));
 }
 
+/// Cracks go from the hole to the edges. What is between them hangs on its
+/// screws and on its paper, until a blow tears that.
 #[test]
-fn a_hole_in_plasterboard_is_as_large_as_what_hit_it() {
-    for key in 0..20 {
-        let (plan, left) = once(Material::Plasterboard, [1219, 13, 2438], key);
-        let all = plan.whole(0).mass(&plan);
-        let hole = (1. - left.iter().map(|p| p.mass(&plan)).sum::<f32>() / all) * 1.219 * 2.438;
-        println!("{hole:.3} m², {} parts", left.len());
-        assert!((0.01..0.12).contains(&hole) && left.len() == 1);
+fn a_sheet_cracks_around_a_hole_as_large_as_what_hit_it() {
+    let plan = stud_wall();
+    let mut cracked = 0;
+    for key in 0..40 {
+        let mut all = plan.built();
+        let at = [0.6, -0.013, 1.2];
+        let hit = all.piece_at(&plan, at, 0.05).unwrap();
+        let sheet = all.pieces[hit].seat;
+        let whole = plan.whole(sheet).mass(&plan);
+        all.strike(&plan, hit, Blow { at, work: 60. }, key);
+        let fell = all.shed(true);
+        let parts = all.pieces.iter().filter(|p| p.seat == sheet);
+        let mass: Vec<_> = parts.map(|p| p.mass(&plan) / whole).collect();
+        let hole = (1. - mass.iter().sum::<f32>()) * 1.219 * 2.438;
+        println!("{hole:.3} m² gone, {mass:.2?} stay, {} fell", fell.len());
+        assert!((0.01..0.12).contains(&hole) && fell.is_empty());
+        let on_paper = all.joints.iter().filter(|j| *j.bond == material::PAPER);
+        if mass.len() > 1 {
+            assert!(on_paper.count() + 1 >= mass.len());
+            // Built again from what was saved, it hangs together as before.
+            let again = Cluster::of(&plan, all.pieces.clone(), all.parted.clone());
+            assert_eq!(again.joints.len(), all.joints.len());
+            assert!(mass.iter().all(|&m| m < 0.7), "{mass:?}");
+            cracked += 1;
+        }
     }
+    println!("{cracked} of 40 cracked");
+    assert!((8..32).contains(&cracked));
+}
+
+/// Old plaster on a batten, like in the shop.
+fn plaster() -> Plan {
+    let mut sheet = Seat::new([0, 20, 50], [1200, 12, 1600], Material::Plasterboard);
+    sheet.paint = LATHED;
+    plan(vec![
+        Seat::new([0, -100, 0], [1200, 100, 1700], Material::Oak),
+        Seat::new([300, 0, 760], [600, 20, 80], Material::Pine),
+        sheet,
+    ])
+}
+
+/// How wide each part is that came down (m).
+fn wide(plan: &Plan, fell: Vec<Cluster>) -> Vec<f32> {
+    let fell = fell.into_iter().flat_map(|c| c.flake(plan));
+    let long = fell.map(|c| {
+        let [lo, hi] = c.pieces[0].bounds(plan);
+        f32::max(hi[0] - lo[0], hi[2] - lo[2])
+    });
+    long.collect()
+}
+
+#[test]
+fn old_plaster_comes_off_in_plates() {
+    let plan = plaster();
+    for key in 0..20 {
+        let mut all = plan.built();
+        let at = [0.3, 0.032, 1.1];
+        let hit = all.piece_at(&plan, at, 0.05).unwrap();
+        all.strike(&plan, hit, Blow { at, work: SWORD }, key);
+        let some = wide(&plan, all.shed(true));
+        println!("{some:.2?}");
+        assert!((1..8).contains(&some.len()));
+        assert!(some.iter().all(|w| (0.1..0.56).contains(w)), "{some:?}");
+    }
+    // When its batten gives way, all of it comes down.
+    let mut all = plan.built();
+    let batten = all
+        .joints
+        .iter()
+        .position(|j| j.of == [1, 0] || j.of == [0, 1]);
+    all.part(batten.unwrap());
+    let rest = wide(&plan, all.shed(true));
+    println!("{rest:.2?}");
+    assert!(rest.len() > 12);
 }
 
 #[test]

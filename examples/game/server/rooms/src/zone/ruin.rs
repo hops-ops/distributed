@@ -708,7 +708,8 @@ impl Ruin {
 
     /// Whatever hangs on nothing now comes out of the wall.
     fn shed(&mut self, speed: impl Fn(&Plan, &Cluster) -> V3) {
-        for cluster in self.standing.shed(true) {
+        let fell = self.standing.shed(true).into_iter();
+        for cluster in fell.flat_map(|c| c.flake(&self.plan)).collect::<Vec<_>>() {
             self.calm = 0;
             let mut speed = speed(&self.plan, &cluster);
             // A chunk of the wall topples. A single stone tumbles, and not
@@ -851,8 +852,9 @@ impl Ruin {
                 // What is thin gives way where it is broken.
                 let place = self.standing.piece_at(&self.plan, hit.point, 0.06);
                 if let Some(piece) = place.map(|i| self.standing.pieces[i]) {
-                    let breaks = piece.seat(&self.plan).material.traits().breaks;
-                    let thin = matches!(breaks, Breaks::Crumbles | Breaks::Shatters);
+                    let breaks = piece.seat(&self.plan).breaks();
+                    let thin =
+                        matches!(breaks, Breaks::Crumbles | Breaks::Flakes | Breaks::Shatters);
                     if thin && piece != self.plan.whole(piece.seat) {
                         self.hit(hit.point, way, [LEAN, 0.]);
                     }
@@ -1635,6 +1637,23 @@ mod tests {
     }
 
     /// A quarter of a large building loses all that it stands on.
+    #[test]
+    fn the_plaster_of_a_shop_comes_down_in_plates() {
+        let plan = Building::Shop.plan(5, Frame::level([0.; 3]));
+        let mut ruin = Ruin::new(&plan);
+        let plaster = |p: &Piece| p.seat(&plan).breaks() == Breaks::Flakes;
+        let sheet = plan.built().pieces.into_iter().find(plaster);
+        ruin.blast(Killer::Nobody, sheet.expect("it is lined").center(&plan));
+        let loose = ruin.loose.values().flat_map(|r| &r.cluster.pieces);
+        let wide = loose.filter(|p| plaster(p)).map(|p| {
+            let [lo, hi] = p.bounds(&plan);
+            (0..3).map(|k| hi[k] - lo[k]).fold(0., f32::max)
+        });
+        let wide: Vec<f32> = wide.collect();
+        println!("{wide:.2?}");
+        assert!(wide.len() > 5 && wide.iter().all(|&w| w < 0.65));
+    }
+
     #[test]
     fn a_large_ruin_lies_still_before_long() {
         for what in [Building::Temple, Building::Castle] {
