@@ -85,17 +85,19 @@ fn concrete(c:Cut)->Finish{
     // Water ran down it: it left dirt, lime, and rust from the iron inside.
     let run=grains(c.place*vec3(1.,.07,1.),.060);
     let far=grains(c.place*vec3(1.,.5,1.),1.1);
-    color*=1.-(.34*smoothstep(.42,.74,.5*run.x+.5*far.x)+.40*soot(c))*(.6+.4*dent.y)*old;
+    color*=1.-.44*smoothstep(.42,.74,.5*run.x+.5*far.x)*(.6+.4*dent.y)*old;
     color=mix(color,vec3(.560,.545,.505),.40*smoothstep(.54,.76,.5*run.y+.5*far.y)*old);
     color=mix(color,color*vec3(1.02,.76,.52),.70*smoothstep(.60,.78,.5*run.z+.5*far.z)*old);
     let seam=joint(c,.0025)*old;
     color*=1.-.55*seam;
     var relief=.0014*lump.y+.0007*dent.y*fine(c,.02)+.0004*grain.x*fine(c,.006)+.0002*sand.x*fine(c,.003)+.0013*fin-hole-.004*seam;
     // Gravel shows where it broke.
-    let stone=strewn(q,.021);
-    let pebble=1.-smoothstep(.0085,.0105,stone.x+.002*(dent.x-.5));
-    let core=mix(vec3(.420,.405,.370)*(.8+.4*sand.x),mix(vec3(.210,.200,.190),vec3(.460,.400,.330),stone.y),pebble);
-    color=mix(color,core,.92*c.fresh);
-    relief+=c.fresh*(.006*lump.x+.005*pebble+.001*sand.x);
+    if c.fresh>0. {
+        let stone=strewn(q,.021);
+        let pebble=1.-smoothstep(.0085,.0105,stone.x+.002*(dent.x-.5));
+        let core=mix(vec3(.420,.405,.370)*(.8+.4*sand.x),mix(vec3(.210,.200,.190),vec3(.460,.400,.330),stone.y),pebble);
+        color=mix(color,core,.92*c.fresh);
+        relief+=c.fresh*(.006*lump.x+.005*pebble+.001*sand.x);
+    }
     return Finish(color,relief,vec3(0.),.92,0.);
 }

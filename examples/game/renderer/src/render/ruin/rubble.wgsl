@@ -18,10 +18,10 @@ fn rubble(c:Cut,kind:i32)->Finish{
     var relief=.0110*lump.x+.0060*dent.x+.0030*grit.x+.0008*sand.x;
     if kind==1 {
         // From buff to a warm grey, and now and then a red one.
-        color=mix(vec3(.410,.360,.285),vec3(.530,.500,.430),r.x);
-        color=mix(color,vec3(.385,.380,.360),step(.55,r.y));
+        color=mix(vec3(.385,.355,.302),vec3(.505,.485,.435),r.x);
+        color=mix(color,vec3(.340,.350,.352)*(.8+.5*r.x),step(.70,r.y));
         color=mix(color,vec3(.360,.300,.268),step(.92,r.z));
-        core=mix(vec3(.590,.480,.340),vec3(.640,.560,.440),r.x);
+        core=mix(vec3(.560,.480,.365),vec3(.620,.560,.460),r.x);
         // Few still show the layers that they were laid down in.
         let bed=detail(c,vec3(q.x*.20,q.y+.030*lump.y,q.z*.20),.024);
         color*=1.+.22*(bed.x-.5)*step(.90,r.w)+.10*(bed.y-.5);
@@ -62,14 +62,14 @@ fn pointing(c:Cut)->Finish{
     let dent=detail(c,q.yzx,.014);
     let grit=detail(c,q.zxy,.0045);
     let sand=detail(c,q.yxz,.0017);
-    var color=mix(vec3(.215,.205,.185),vec3(.345,.330,.300),.6*lump.x+.4*dent.x);
+    var color=mix(vec3(.330,.322,.300),vec3(.480,.468,.435),.6*lump.x+.4*dent.x);
     color*=1.+.50*(grit.x-.5)+.60*(sand.x-.5);
     let hollow=smoothstep(.55,.80,.6*lump.y+.4*dent.y);
     color*=1.-.45*hollow;
-    let chip=strewn((q+.010*(dent-.5))*vec3(.45,1.,.45),.040);
-    let there=step(.50,chip.w)*(1.-smoothstep(.0125,.0145,chip.x+.004*(grit.y-.5)));
-    color=mix(color,mix(vec3(.250,.245,.235),vec3(.440,.425,.385),chip.y)*(.7+.6*grit.z),there);
+    let chip=strewn((q+.010*(dent-.5))*vec3(.26,1.,.26),.030);
+    let there=step(.66,chip.w)*(1.-smoothstep(.0085,.0105,chip.x+.004*(grit.y-.5)));
+    color=mix(color,mix(vec3(.300,.300,.295),vec3(.500,.480,.430),chip.y)*(.8+.4*grit.z),there);
     color*=1.-.45*soot(c)*(1.-c.fresh);
-    let relief=.006*lump.x+.0035*dent.x+.0012*grit.x+.0006*sand.x+.009*there-.006*hollow;
-    return Finish(color,relief,(chip.yzw-.5)*.8*there,.96,0.);
+    let relief=.006*lump.x+.0035*dent.x+.0012*grit.x+.0006*sand.x+.0030*there-.006*hollow;
+    return Finish(color,relief,(chip.yzw-.5)*.35*there,.96,0.);
 }
