@@ -256,6 +256,7 @@ impl Footprint {
 pub struct Clearings<'a> {
     paving: &'a RoadNetwork,
     footprints: Vec<Footprint>,
+    building: Vec<Footprint>,
     /// What is mown.
     pub lawn: Option<[[f32; 2]; 2]>,
 }
@@ -318,16 +319,24 @@ impl<'a> Clearings<'a> {
 
         // It grows up to the walls.
         let covers = sites.ruin.into_iter().flat_map(|site| site.covers());
-        footprints.extend(covers.map(|[min, max]| Footprint::Rect {
+        let building = covers.map(|[min, max]| Footprint::Rect {
             min: min.map(|v| v + MARGIN + EXTRA),
             max: max.map(|v| v - MARGIN - EXTRA),
-        }));
+        });
 
         Self {
             paving,
             footprints,
+            building: building.collect(),
             lawn: sites.ruin.and_then(lawn),
         }
+    }
+
+    /// Whether something other than a building takes up the square of paving
+    /// around a place. The ground beside it is worn.
+    pub fn taken(&self, p: [f32; 2]) -> bool {
+        let mut all = self.footprints.iter();
+        all.any(|footprint| footprint.distance(p) < 0.5 * TILE)
     }
 
     /// What is left of a stand where someone keeps it short.
@@ -347,7 +356,7 @@ impl<'a> Clearings<'a> {
             return 0.;
         }
         let mut distance = REACH;
-        for footprint in &self.footprints {
+        for footprint in self.footprints.iter().chain(&self.building) {
             distance = distance.min(footprint.distance(p) - EXTRA);
             if distance <= MARGIN {
                 return 0.;
