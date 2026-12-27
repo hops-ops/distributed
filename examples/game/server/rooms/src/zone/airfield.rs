@@ -75,8 +75,10 @@ impl Fleet {
         let i = usize::from(slot - 1);
         // Another pilot may have parked in this aircraft's original bay.
         // Recovery pads south of the strip are on the level terrace and
-        // can never block a departure down the centreline.
-        let alternate = [48., 74., 100., 126.].map(|x| Stand {
+        // can never block a departure down the centreline. Space the
+        // pads strictly more than twice the clearance apart so even
+        // a tail parked midway between pads can exclude at most one.
+        let alternate = [48., 80., 112., 144.].map(|x| Stand {
             x,
             y: -18.,
             heading: 0.,
@@ -197,6 +199,28 @@ mod tests {
             Arc::new(clock.clone()),
             RoomConfig::for_zone(&zone, rooms::DEFAULT_SEED).unwrap(),
         )
+    }
+
+    #[test]
+    fn a_tail_between_two_recovery_bays_cannot_block_both() {
+        let mut fleet = Fleet::default();
+        // Occupy the primary bay and the two midpoints that used to
+        // simultaneously disqualify all four alternates.
+        fleet.0[0] = Stand { slot: 1, ..HOME[1] };
+        for (i, x) in [(2, 61.), (3, 113.)] {
+            fleet.0[i] = Stand {
+                x,
+                y: -18.,
+                ..HOME[i]
+            };
+        }
+        fleet.recover(2);
+        let bay = fleet.0[1];
+        assert_eq!(bay.z, islands::terrain(rooms::DEFAULT_SEED, bay.x, bay.y));
+        assert!(fleet
+            .0
+            .iter()
+            .all(|v| v.slot == 2 || (v.x - bay.x).hypot(v.y - bay.y) > 13.));
     }
 
     #[test]
