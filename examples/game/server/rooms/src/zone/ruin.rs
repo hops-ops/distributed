@@ -1972,7 +1972,9 @@ mod tests {
     #[test]
     fn a_sleep_heals_no_joint() {
         let mut ruin = ruin();
-        ruin.blast(Killer::Nobody, [1.5, -0.6, 0.1]);
+        // Leaves some 25 lumps with worn joints. How many exactly depends on
+        // how the machine rounds sines.
+        ruin.blast(Killer::Nobody, [2.5, -0.6, 0.1]);
         settle(&mut ruin);
         let worn = |r: &Ruin| r.save().worn.into_iter().rev().collect::<BTreeMap<_, _>>();
         let before = worn(&ruin);
