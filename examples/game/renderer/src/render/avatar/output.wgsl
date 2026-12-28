@@ -1,18 +1,13 @@
-// The pit's unorm canvas takes display RGB. glTF PBR yields linear light.
-// Undo the renderer's axial fog so the avatar can join the room's radial
-// fog in display space, once, without bright silhouettes in the distance.
+// The pit's unorm canvas takes display RGB. glTF PBR yields linear light, and
+// the renderer has mixed its fog into that. Here it is taken out, and mixed in
+// again as display RGB, in the colour of what is behind.
 fn transform_output(value:vec4<f32>)->vec4<f32>{
     let p=fragment_surface.view_position;
-    var linear=value.rgb;
-    var haze=0.;
-    if u.fog_params.x==1. {
-        let near=u.fog_params.y;
-        let far=u.fog_params.z;
-        let axial=smoothstep(near,far,-p.z);
-        haze=clamp((length(p)-near)/(far-near),0.,1.);
-        if axial>=.99999 || haze>=1. {return vec4(u.fog_color.rgb,value.a);}
-        linear=(linear-u.fog_color.rgb*axial)/(1.-axial);
-    }
+    let fog=select(0.,smoothstep(u.fog_params.y,u.fog_params.z,-p.z),u.fog_params.x==1.);
+    var haze=vec3(0.);
+    if fog>0. {haze=air_at(fragment_surface.position,u.fog_params.z);}
+    if fog>=.99999 {return vec4(haze,value.a);}
+    var linear=(value.rgb-u.fog_color.rgb*fog)/(1.-fog);
     // Positive cutaway distances belong to the local pilot.
     if u.custom[3].w>0. {
         let material=u.custom[7].x;
@@ -52,5 +47,5 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     if kind==5. {coverage=smoothstep(.07,.81,vesper_coverage);}
     if kind==6. && u.custom[8].w==1. {coverage=1.-.48*u.custom[7].y;}
     if kind==7. {coverage=.62;}
-    return vec4(mix(hit,u.fog_color.rgb,haze),coverage);
+    return vec4(mix(hit,haze,fog),coverage);
 }

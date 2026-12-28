@@ -1,18 +1,11 @@
-// The game canvas is display RGB. Apply the room's radial haze after
-// mapping bright cloud and snow reflections into the display range.
+// The game canvas is display RGB. Take the renderer's fog out of the light, and
+// mix it in after bright cloud and snow reflections are in the display range.
 fn transform_output(c:vec4<f32>)->vec4<f32>{
-    var light=c.rgb;
-    var fog=0.;
-    if u.fog_params.x==1. {
-        let p=fragment_surface.view_position;
-        let near=u.fog_params.y;
-        let far=u.fog_params.z;
-        let axial=smoothstep(near,far,-p.z);
-        fog=clamp((length(p)-near)/(far-near),0.,1.);
-        if axial>=.99999 || fog>=1. {return vec4(u.fog_color.rgb,c.a);}
-        light=(light-u.fog_color.rgb*axial)/(1.-axial);
-    }
-    light=max(light,vec3(0.));
+    let fog=select(0.,smoothstep(u.fog_params.y,u.fog_params.z,-fragment_surface.view_position.z),u.fog_params.x==1.);
+    var haze=vec3(0.);
+    if fog>0. {haze=air_at(fragment_surface.position,u.fog_params.z);}
+    if fog>=.99999 {return vec4(haze,c.a);}
+    let light=max((c.rgb-u.fog_color.rgb*fog)/(1.-fog),vec3(0.));
     let rgb=srgb_output(light/(1.+.43*light));
-    return vec4(mix(rgb,u.fog_color.rgb,fog),c.a);
+    return vec4(mix(rgb,haze,fog),c.a);
 }
