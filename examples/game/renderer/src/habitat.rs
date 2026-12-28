@@ -706,10 +706,14 @@ pub(crate) fn apply_ecology(
     apply_damage(root, (1. - scar.char * 1.35).max(0.), scar);
 }
 
-/// Most tufts and rosettes of a meadow have died back to the ground in winter.
+/// Most tufts and rosettes of a meadow have died back to the ground in winter. Pebbles,
+/// driftwood and what covers a stone are roots as well, and stay.
 pub(crate) fn withered(root: &Root) -> bool {
     root.state.season == botany::Season::Winter
         && !root.state.cultivated
+        && root.pebble.is_none()
+        && root.strand.is_none()
+        && root.surface.is_none()
         && matches!(
             root.species.info().recipe,
             Recipe::Grass | Recipe::Straw | Recipe::Rosette | Recipe::StrapFern
@@ -766,6 +770,21 @@ mod tests {
         assert_eq!(left(Species::Meadow, Season::Autumn, false), 400);
         assert_eq!(left(Species::Meadow, Season::Winter, true), 400);
         assert_eq!(left(Species::ShrubRose, Season::Winter, false), 400);
+    }
+
+    #[test]
+    fn stones_and_driftwood_lie_there_in_winter_too() {
+        for seed in (0..400).map(grid::hash32) {
+            let lying = [
+                Root::shale([0.; 3], 0.1, seed),
+                Root::driftwood([0.; 3], 1., seed),
+                Root::surface_cover(0, [0.; 3], 0.2, seed),
+            ];
+            for mut root in lying.map(Option::unwrap) {
+                root.state.season = botany::Season::Winter;
+                assert!(!withered(&root), "{root:?}");
+            }
+        }
     }
 
     #[test]

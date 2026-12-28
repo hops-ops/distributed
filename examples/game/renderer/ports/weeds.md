@@ -14,7 +14,7 @@ The reusable implementation is in `distributed_game_world/src/botany.rs` and its
 | `lagoon-plan.js`, `lagoon-reef.js`, `reef-*.js`, `aquatics.js` | `lagoon_plan`, aquatic site gating, clustered coral/algal species, floating pads and emergent shore plants. Procedural ribbons, feather and fork algae, cushion sponge, table and brain coral, reef rose, sea fan, anemone, sea star and sea cucumber. |
 | `seasons.js`, `produce.js`, `roots.js`, `garden-*.js` | `PlantState`, `Root::pick`, growth, maturity, cut height, wet and drought pigment, seasons, fruit or head removal, underground root cutaways and regrowth. |
 | `climber-plan.js`, `climbing.js`, `vine-form.js`, `hop-plan.js`, `hedge-plan.js` | `SupportPath`, `train_climber`, `climber_mesh`, `vine_plan`, `hop_plan`, `hedge_mesh`. Guide sampling, openings, growth fraction, root and trellis layouts, clipped box, round, cone and ball hedges. |
-| `surface-field.js`, `surface-net.js`, `surface-geometry.js` | `Colony::from_mesh`, `Colony::edit`, `Colony::advance`, `Colony::mesh`, `Root::surface_cover`. Weld surface positions across UV seams, propagate through connected triangle edges, paint, scrape, wear, change moisture, grow six surface species and generate shoots or crust plates. |
+| `surface-field.js`, `surface-net.js`, `surface-geometry.js` | `Root::surface_cover` grows six surface species as patches of shoots or crust plates. Colonies that spread over a mesh are not ported: moss and lichen on walls and rocks are part of their shaders. |
 | `surface-map.js`, `tissue.js`, `reef-skin.js`, texture generators | `get_plant_map` produces all thirteen named semantic RGBA8 channel sets, seeded and caller-owned. |
 | `contacts.js`, `contact-node.js`, `surface.js` | `ContactController`, `ObstacleMask`, stable actor order, motion trails, teleport reset, obstacle clearance and taper. Mob Pit's shared WGSL cover shader bends foliage around the player's swept path. |
 
@@ -29,7 +29,7 @@ their native detailed crowns, capped at 4,800 extra triangles per room.
 The camera and player share a 5.6 m search radius. First person prioritises
 the viewing direction. The host uses species-specific distance thresholds,
 visible growth and the original seeded roots. Floating pads, submerged
-plants, surface colonies, the orchard tree and decorative strands keep
+plants, surface cover, the orchard tree and decorative strands keep
 their own geometry paths. Dormancy, char and regrowth survive the switch.
 
 A move of 1.15 m or a substantial first-person turn can refresh a patch
@@ -55,11 +55,7 @@ lichen and weathering. A continuous woody path survives density
 changes. The foliage allocation covers up to three sites and 5,000 triangles
 per near room or 1,800 at middle distance. Ivy retains evergreen foliage
 while deciduous creepers shed leaves in winter and retain their woody stems.
-Far rooms omit the detailed climbers. Separate moss and lichen colonies use
-a seeded surface graph, humidity, shade and age to spread through neighboring
-points. Their near and middle budgets are 2,500 and 900 triangles respectively,
-including species-specific crusts and shoots. The chosen substrate determines
-the species, while humidity changes its pigment.
+Far rooms omit the detailed climbers.
 
 The native lamina generator adds pleated margins, serrations, lobes, divided
 leaflets and rachises at inspectable tiers. Heritage cereal heads distinguish
@@ -175,8 +171,8 @@ trees retain their woody branches and shed seeded leaf clusters. Settlement
 trees use a dedicated room batch with immutable healthy geometry and selective
 crown indices and soot pigment during recovery. The surviving canopy casts real
 shadows and supplies the tree portion of the cached rain interception grid.
-Wall creepers retain their attached stems, stone colonies recolonize their
-original surfaces, and thin ash patches reveal scorched dry earth between crowns.
+Wall creepers retain their attached stems, and thin ash patches reveal
+scorched dry earth between crowns.
 
 ## Deep reefs
 
@@ -233,11 +229,11 @@ near foliage and coral branches readable when the player enters them.
 
 ## Reference examples and verification
 
-Visual references inspected from the source were the [hayfield](https://maxliebscher.github.io/WeedsJS/plants.html?site=hayfield), [primeval woodland](https://maxliebscher.github.io/WeedsJS/plants.html?site=primeval), [lagoon](https://maxliebscher.github.io/WeedsJS/plants.html?site=lagoon), [coral garden](https://maxliebscher.github.io/WeedsJS/plants.html?site=coralGarden), the [climbers](https://maxliebscher.github.io/WeedsJS/climbers.html) and [moss](https://maxliebscher.github.io/WeedsJS/moss.html). The native tests check all catalog entries and every tier for finite seeded geometry, all biome presets and bed plans, signed hash fixtures sampled directly from upstream `seed.js`, root identity after masking, submerged canopy clearance, harvest and regrowth, connected-surface colony propagation, guides and hedge profiles, contact ordering and trails, and material-map channel generation. Mob Pit tests verify adjacent terrain color seams, rooted geometry, repeatable placement, water-height tracking of floating pads, route and field clearance, aquatic exclusions and bounded batch size. Garden tests cover winter produce and trellises across 31 seeds, root inspection, and fruit visibility in recovering plots. Authority tests cover shared harvest timers, sleep and the published scar gate. Succession tests follow the quantized burn bands to their seeded end state and check wet and dry weather on the same cohort.
+Visual references inspected from the source were the [hayfield](https://maxliebscher.github.io/WeedsJS/plants.html?site=hayfield), [primeval woodland](https://maxliebscher.github.io/WeedsJS/plants.html?site=primeval), [lagoon](https://maxliebscher.github.io/WeedsJS/plants.html?site=lagoon), [coral garden](https://maxliebscher.github.io/WeedsJS/plants.html?site=coralGarden), the [climbers](https://maxliebscher.github.io/WeedsJS/climbers.html) and [moss](https://maxliebscher.github.io/WeedsJS/moss.html). The native tests check all catalog entries and every tier for finite seeded geometry, all biome presets and bed plans, signed hash fixtures sampled directly from upstream `seed.js`, root identity after masking, submerged canopy clearance, harvest and regrowth, guides and hedge profiles, contact ordering and trails, and material-map channel generation. Mob Pit tests verify adjacent terrain color seams, rooted geometry, repeatable placement, water-height tracking of floating pads, route and field clearance, aquatic exclusions and bounded batch size. Garden tests cover winter produce and trellises across 31 seeds, root inspection, and fruit visibility in recovering plots. Authority tests cover shared harvest timers, sleep and the published scar gate. Succession tests follow the quantized burn bands to their seeded end state and check wet and dry weather on the same cohort.
 
 ## Native adaptations
 
-Native recipes preserve botanical families, ecology, organ distinctions and profile metadata through independently generated mesh topology, stand silhouettes and texture pixels. Native fields use deterministic room strata, mixed-detail batches and organ-level primitives. Live Mob Pit weather and actor contact drive GPU deformation, and precipitation uses selected real leaf triangles for runoff. Walking through vegetation bends nearby foliage along the player’s swept path. The room adapter uses the native harvest, growth and damage state for planted crops and burn scars. Direct mowing (`PlantState::mow`), individual organ picking (`Root::pick`), hedge shaping and colony painting, wear or scraping are reusable authoring APIs. The upstream interactive mowing, drag-contact, climber and moss labs, tile-instance streamer, and local GLB-model editor remain separate applications. The live game exposes harvesting, fire damage and dousing, root inspection and automatic surface growth through its own room controls. Players can replant entire beds. Single-stem placement and custom hedge or surface edits are native authoring operations. Marine animals and fish schools serve as environmental life.
+Native recipes preserve botanical families, ecology, organ distinctions and profile metadata through independently generated mesh topology, stand silhouettes and texture pixels. Native fields use deterministic room strata, mixed-detail batches and organ-level primitives. Live Mob Pit weather and actor contact drive GPU deformation, and precipitation uses selected real leaf triangles for runoff. Walking through vegetation bends nearby foliage along the player’s swept path. The room adapter uses the native harvest, growth and damage state for planted crops and burn scars. Direct mowing (`PlantState::mow`), individual organ picking (`Root::pick`) and hedge shaping are reusable authoring APIs. The upstream interactive mowing, drag-contact, climber and moss labs, tile-instance streamer, and local GLB-model editor remain separate applications. The live game exposes harvesting, fire damage and dousing and root inspection through its own room controls. Players can replant entire beds. Single-stem placement and custom hedge edits are native authoring operations. Marine animals and fish schools serve as environmental life.
 
 ```bash
 cargo test -p distributed_game_world --lib botany::
