@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ARENA, BUTTON, RUN_PHASES } from '#mobpit';
-import { rarity, readyFrame, runLines, summary } from '../src/mobpit/encounter.ts';
+import { castOf, rarity, readyFrame, runLines, summary } from '../src/mobpit/encounter.ts';
 import { choose, fittingFrames, itemIndex, itemName, read, unowned, wardrobeFrame, wearing } from '../src/mobpit/outfit.ts';
 
 // The wardrobe slots as the renderer's catalog lays them out. Only the keys
@@ -70,4 +70,19 @@ test('every arena item has a name, a rarity and a place in the wardrobe', () => 
 	assert.deepEqual(unowned(slots, choose(0, slots[0], 0), 0), []);
 	assert.equal(rarity(9).name, 'Epic');
 	assert.equal(rarity(-1).name, 'Common');
+});
+
+test('a run opens with a pack of monsters and mixes raiders in from the second wave', () => {
+	const cast = (wave, size) => Array.from({ length: size }, (_, slot) => castOf(wave, slot));
+	assert.deepEqual(cast(1, 3), ['stalker', 'stalker', 'stalker']);
+	assert.deepEqual(cast(2, 4), ['raider', 'stalker', 'raider', 'stalker']);
+	assert.deepEqual(cast(3, 5), ['mauler', 'raider', 'stalker', 'mauler', 'raider']);
+	// Mobs keep their numbers across a zone's life: any run of them is mixed.
+	for (let first = 0; first < 6; first++) {
+		const seen = new Set(Array.from({ length: 3 }, (_, i) => castOf(3, first + i)));
+		assert.deepEqual([...seen].sort(), ['mauler', 'raider', 'stalker']);
+		assert.equal(new Set([castOf(2, first), castOf(2, first + 1)]).size, 2);
+	}
+	// Deeper arenas keep the last wave's cast.
+	assert.equal(castOf(7, 0), 'mauler');
 });

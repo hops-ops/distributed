@@ -685,7 +685,10 @@ examples/game/
                              mobpit-neighbours-headless (passive watchers), mobpit-wake-headless (proximity wake: doorway rooms in reach wake and release, corners never, toggle off), mobpit-ranged-headless (lag-compensated arrows), mobpit-events-headless, mobpit-content-headless (live content rollout),
                              mobpit-respawn-headless (a respawn is a cut), mobpit-doorway-bow-headless
                              (a bow fight, then doorways into a sleeping room: exact, no jump),
-                             mobpit-bosses-headless (hood → borough → city) (+ helpers/demo-server.mjs,
+                             mobpit-bosses-headless (hood → borough → city),
+                             mobpit-encounter-headless (an arena run: waves, a drop owned and worn, cold restart),
+                             mobpit-encounter (the banner's words, the ownership mask and the cast of a wave),
+                             mobpit-encounter-browser (WebGPU: the run on the page in the living world, monsters and raiders; `npm run test:webgpu`) (+ helpers/demo-server.mjs,
                              helpers/mobpit.mjs, helpers/celld.mjs for
                              a per-test `celld dev`)
 ```
@@ -840,6 +843,61 @@ To add another explosive, call
 room after resolving damage against the original cover. Pass the actual
 centre of the blast, including its height. An airburst only removes soil
 within reach. The weapon sends its own sound and impact event.
+
+<a id="arenas"></a>
+**Arenas** (`game_sim::mobpit::encounter`, `server/rooms/src/zone/encounter.rs`).
+About one room in seven is an arena, chosen by the seed: never within two
+rooms of the entrance, never a boss room, and only where the middle of the
+room is clear. The nearest is `pit.1.3`, a forest clearing:
+[open it in the living world](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.1.3&weather=clear&hour=14)
+(the generated client has it as `ARENA.nearest`). An arena is quiet until
+someone steps onto the **rune** in its middle and stands there (0.8 s: the
+fight and its loot cross it, so walking over it asks for nothing) or presses
+**Enter**. Then the room runs three waves of raiders (3, 4 and 5): portals
+mark where each wave arrives 1.2 s before it does, the wave hunts every
+player in the room wherever they stand and never leaves through a doorway,
+and 8 s of rest follow each wave unless someone readies sooner. Each cleared
+wave drops one item a few steps from where its last raider fell. Walk over
+it to pick it up: the room asks your Crawler (`crawler.loot_item`, a keyed
+fact, so a pickup is yours exactly once), and the item is yours from then
+on, in every room and after a restart. **J** on the pickup toast wears it at
+once, which is the wardrobe's ordinary save, so the others in the room see
+it. Clearing the third wave is a victory and the next run is one raider
+larger per wave (`depth`, kept while the room sleeps); a run ends in a wipe
+when no player in the room is alive or the last one leaves, and starts again
+from the first size. Either way every player who stood in the run gets a
+card with waves, kills, damage and loot. The run is the room's own state
+(replicated in its `pit` view: `run`, `wave`, `left`, `wait`, `depth`,
+`spawns`), so the page draws it and decides nothing.
+
+A **raider** is a room's ordinary tier-1 mob, drawn on the WebGPU page as a
+person: `vesper::raider(seed)` gives each one a body, a face and a kit from
+the same choices a player has (always a sword, in its side's dark reds and
+blacks), seeded by the room, the slot, the depth and the wave, so everyone
+in the room sees the same crowd and no two waves look alike. The room still
+replicates only where a mob is and how far its wind-up has come;
+`renderer/src/raider.rs` turns that into a walk and a cut that lands as the
+red warning on the ground closes. A raider that falls lies where it fell
+for a moment. Outside an arena the mobs are the stone guardians they were.
+
+In the living world a wave is **monsters** as well as raiders
+(`castOf` in `client/src/mobpit/encounter.ts`): a pack of stalkers first,
+then raiders running with stalkers, then raiders with maulers. A monster is
+generated, not modelled (`renderer/src/creature.rs`): a skeleton of 21
+bones, a skin grown around it as one smooth surface (a distance field of
+muscles, joints, brows, lips and toes, meshed with surface nets and bound
+to the bones by distance), horns, teeth, claws and spines as curved cones,
+and a gait computed from its legs (a trot whose feet stay planted, a crouch
+as its blow winds up, a lunge and a bite as the warning closes, a roll onto
+its flank when it dies). `renderer/src/render/creature.rs` skins it on the
+GPU and `render/hide.wgsl` paints it per pixel: stripes, rosettes or a
+saddle over a pale belly, and fur drawn as up to ten shells of scattered
+locks that thin out with distance. A **stalker** is lean with swept horns,
+sabre fangs and a long tail; a **mauler** is heavy in the shoulder with
+tusks and back plates. A seed picks the size, the build, the coat and the
+eyes, so a pack is not one animal five times. The cast is looks only: every
+mob of a wave still fights alike, and the plain grid view has raiders only.
+This is the first slice: no ranged or elite waves yet.
 
 **Crossing rooms** (`server/rooms/src/zone/cross.rs`). A mob chasing you
 when you leave follows you through the same side, and a mob you shoot
