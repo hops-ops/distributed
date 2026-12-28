@@ -447,8 +447,8 @@ pub fn vine_plan(length: f32, rows: u16, row_spacing: f32, seed: u32, lyre: bool
     plan
 }
 
-// Low colonies use separate radial plates, feather fans and branching
-// shoots, sharing their pigment and growth semantics with the mesh graph.
+/// Low cushions. Their ragged rim and the shoots in them are cut out of a patch that
+/// bulges in the middle.
 pub(crate) fn surface_patch(
     mesh: &mut Mesh,
     root: &Root,
@@ -471,160 +471,26 @@ pub(crate) fn surface_patch(
         root.state.char.clamp(0., 1.) * 0.86,
     );
     let r = radius * growth.sqrt();
-    let base = add(root.position, [0., 0.015, 0.]);
-    let center = mesh.point(
-        add(base, [0., p.height * 0.4, 0.]),
-        color,
-        0.,
-        0.,
-        Organ::Tissue,
-        (PlantTexture::Surface, [0.5, 0.5]),
-    );
-    let count = match detail {
-        Detail::Stand => 4,
-        Detail::Far => 5,
-        Detail::Mid => 7,
-        Detail::Near => 9,
-        Detail::Macro => 13,
+    let cells = match detail {
+        Detail::Stand | Detail::Far => 1,
+        Detail::Mid => 2,
+        Detail::Near => 4,
+        Detail::Macro => 6,
     };
-    let first = (mesh.positions.len() / 3) as u32;
-    for j in 0..count {
-        let a = j as f32 * TAU / count as f32;
-        let fraction = 0.72 + 0.31 * unit(root.seed ^ j as u32);
-        let reach = r * fraction;
-        let v = add(base, [a.cos() * reach, 0.001, a.sin() * reach]);
-        mesh.point(
-            v,
-            shade(color, 0.54 + 0.30 * unit(root.seed ^ j as u32 ^ 0xdfe)),
-            0.,
-            0.,
-            Organ::Tissue,
-            (
-                PlantTexture::Surface,
-                [
-                    0.5 + 0.5 * a.cos() * fraction,
-                    0.5 + 0.5 * a.sin() * fraction,
-                ],
-            ),
-        );
-    }
-    for j in 0..count {
-        mesh.tri(center, first + j as u32, first + ((j + 1) % count) as u32);
-    }
-    if detail < Detail::Mid {
-        return;
-    }
-    let n = if detail >= Detail::Near { 7 } else { 4 };
-    for j in 0..n {
-        let a = j as f32 * 2.399;
-        let reach = r * (0.2 + 0.52 * unit(root.seed ^ j as u32 ^ 317));
-        let at = add(base, [a.cos() * reach, 0.008, a.sin() * reach]);
-        match profile {
-            3 | 4 => {
-                // Broken golden or silver crust plates with lighter rims.
-                let k = mesh.point(
-                    add(at, [0., 0.003, 0.]),
-                    shade(color, 1.35),
-                    0.,
-                    0.,
-                    Organ::Tissue,
-                    (PlantTexture::Surface, [0.5, 0.5]),
-                );
-                let first = (mesh.positions.len() / 3) as u32;
-                for i in 0..5 {
-                    let angle = i as f32 * TAU / 5.;
-                    mesh.point(
-                        add(at, [r * 0.19 * angle.cos(), 0., r * 0.19 * angle.sin()]),
-                        shade(color, 1.03),
-                        0.,
-                        0.,
-                        Organ::Tissue,
-                        (
-                            PlantTexture::Surface,
-                            [0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin()],
-                        ),
-                    );
-                }
-                for i in 0..5 {
-                    mesh.tri(k, first + i, first + (i + 1) % 5);
-                }
-            }
-            5 => {
-                let tip = add(at, [0., p.height * 2.2, 0.]);
-                stick(mesh, at, tip, p.height * 0.16, color, PlantTexture::Surface);
-                for k in 0..3 {
-                    let angle = k as f32 * TAU / 3. + a;
-                    stick(
-                        mesh,
-                        add(at, [0., p.height, 0.]),
-                        add(
-                            tip,
-                            [
-                                angle.cos() * p.height,
-                                p.height * 0.66,
-                                angle.sin() * p.height,
-                            ],
-                        ),
-                        p.height * 0.11,
-                        shade(color, 1.14),
-                        PlantTexture::Surface,
-                    );
-                }
-            }
-            _ => {
-                let leaves = if profile == 0 {
-                    4
-                } else if profile == 1 {
-                    5
-                } else {
-                    7
-                };
-                let root_idx = mesh.point(
-                    at,
-                    shade(color, 0.61),
-                    0.,
-                    0.,
-                    Organ::Leaf,
-                    (PlantTexture::Surface, [0.5, 0.5]),
-                );
-                for k in 0..leaves {
-                    let angle = k as f32 * TAU / leaves as f32 + a;
-                    let reach = p.height * if profile == 1 { 2.3 } else { 1.15 };
-                    let tip = mesh.point(
-                        add(at, [angle.cos() * reach, p.height, angle.sin() * reach]),
-                        shade(color, 1.18),
-                        0.,
-                        0.,
-                        Organ::Leaf,
-                        (
-                            PlantTexture::Surface,
-                            [0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin()],
-                        ),
-                    );
-                    let side = mesh.point(
-                        add(
-                            at,
-                            [
-                                angle.cos() * reach * 0.35 - angle.sin() * reach * 0.25,
-                                p.height * 0.32,
-                                angle.sin() * reach * 0.35 + angle.cos() * reach * 0.25,
-                            ],
-                        ),
-                        color,
-                        0.,
-                        0.,
-                        Organ::Leaf,
-                        (
-                            PlantTexture::Surface,
-                            [
-                                0.5 + 0.5 * (angle.cos() * 0.35 - angle.sin() * 0.25),
-                                0.5 + 0.5 * (angle.sin() * 0.35 + angle.cos() * 0.25),
-                            ],
-                        ),
-                    );
-                    mesh.tri(root_idx, side, tip);
-                }
-            }
+    let first = mesh.maps.len();
+    for row in 0..=cells {
+        for column in 0..=cells {
+            let [u, v] = [column, row].map(|i| 2. * i as f32 / cells as f32 - 1.);
+            let high = 0.012 + p.height * (1. - 0.5 * (u * u + v * v));
+            mesh.point(
+                add(root.position, [v * r, high, u * r]),
+                color,
+                0.,
+                0.,
+                Organ::Leaf,
+                (PlantTexture::Leaf, [0.5 + 0.5 * u, 0.5 + 0.5 * v]),
+            );
         }
     }
+    mesh.strip(first, [cells; 2], LeafShape::Moss, (root.seed % 32) as f32);
 }

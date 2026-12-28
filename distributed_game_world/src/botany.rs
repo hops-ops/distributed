@@ -462,7 +462,7 @@ mod tests {
         for (uv, &map) in mesh.texcoords.as_chunks::<2>().0.iter().zip(&mesh.maps) {
             // A strip is moved by twice the number and the shape of its leaf.
             let [number, shape] = uv.map(|v| (v / 2. + 0.25).floor());
-            assert!(number < 32. && shape <= LeafShape::Ivy as u8 as f32);
+            assert!(number < 32. && shape <= LeafShape::Moss as u8 as f32);
             assert!(number == 0. || shape > 0.);
             assert!(shape == 0. || map == PlantTexture::Leaf);
             assert!([uv[0] - 2. * number, uv[1] - 2. * shape]
