@@ -54,46 +54,27 @@ pub fn stone(
             [x * yc - z * ys, d[1] * r * half[1], x * ys + z * yc],
         )
     };
-    // A worn stone has no edges, so its faces share their corners.
-    let smooth = worn > 0.5;
+    // Its faces share their corners: weather takes the edge off even a fresh block.
     let first = mesh.materials.len() as u32;
     let corner = |ring: usize, side: usize| first + (ring * sides + side % sides) as u32;
-    if smooth {
-        for i in 0..(fine + 1) * sides {
-            mesh.positions.extend(at(i / sides, i % sides));
-            mesh.colors.extend(color);
-            mesh.materials.push(Surface::Rock);
-        }
+    for i in 0..(fine + 1) * sides {
+        mesh.positions.extend(at(i / sides, i % sides));
+        mesh.colors.extend(color);
+        mesh.materials.push(Surface::Rock);
     }
     for ring in 0..fine {
         for side in 0..sides {
             let next = side + 1;
-            if smooth {
-                let (a, b) = (corner(ring, side), corner(ring, next));
-                let (c, d) = (corner(ring + 1, side), corner(ring + 1, next));
-                let faces = if ring % 2 == 0 {
-                    [[a, b, c], [b, d, c]]
-                } else {
-                    [[a, b, d], [a, d, c]]
-                };
-                let (top, foot) = (usize::from(ring == 0), usize::from(ring + 1 < fine) + 1);
-                mesh.indices.extend(faces[top..foot].iter().flatten());
-                continue;
-            }
-            let (a, b) = (at(ring, side), at(ring, next));
-            let (c, d) = (at(ring + 1, side), at(ring + 1, next));
+            let (a, b) = (corner(ring, side), corner(ring, next));
+            let (c, d) = (corner(ring + 1, side), corner(ring + 1, next));
             let faces = if ring % 2 == 0 {
                 [[a, b, c], [b, d, c]]
             } else {
                 [[a, b, d], [a, d, c]]
             };
-            for (i, face) in faces.iter().enumerate() {
-                // The rings at the poles close to a point.
-                if (ring == 0 && i == 0) || (ring + 1 == fine && i == 1) {
-                    continue;
-                }
-                mesh.face_as(face, color, Surface::Rock);
-            }
+            // The rings at the poles close to a point.
+            let (top, foot) = (usize::from(ring == 0), usize::from(ring + 1 < fine) + 1);
+            mesh.indices.extend(faces[top..foot].iter().flatten());
         }
     }
 }
