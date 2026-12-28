@@ -300,6 +300,15 @@ pub trait Zone: Sized + Send + 'static {
         }
     }
 
+    /// Send one observer snapshot every N patches (default 1). A zone may
+    /// use the observer's focus to slow down distant views. The first patch
+    /// and explicit snapshots always go through. Between snapshots the
+    /// host coalesces due entity updates. Unchanged views at a reduced
+    /// rate send no redundant snapshots. Events are separate.
+    fn observer_patch_stride(&self, _view: View, _rates: crate::UpdateRates) -> u32 {
+        1
+    }
+
     /// Where this zone sits in the world: the world position of its local
     /// (0, 0), for zones whose positions are local to a place in one
     /// continuous world (a grid of rooms, map tiles). Sent in Welcome, so a

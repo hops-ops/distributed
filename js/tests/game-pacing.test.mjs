@@ -225,6 +225,13 @@ test('inputs that a stalled network held up do not stay in the queue of the room
 	assert.ok(stalled.at(-1).sent >= 29, `full pace again: ${JSON.stringify(stalled)}`);
 });
 
+test('a deep input queue drains promptly after a two second stall', async () => {
+	const story = await play({ seconds: 11, network: t => t < 2100 || t > 4100 });
+	assert.ok(story[3].pending > 40 && story.every(s => s.sent >= 14), JSON.stringify(story));
+	assert.ok(story[9].pending <= story[1].pending + 2, JSON.stringify(story));
+	assert.ok(story[10].sent >= 29, JSON.stringify(story));
+});
+
 test('a longer way to the room, or one that answers rarely, is no queue', async () => {
 	const least = (story) => Math.min(...story.map(({ sent }) => sent));
 	const farther = await play({ seconds: 12, away: (t) => (t < 4_050 ? 40 : 200) });
