@@ -712,7 +712,7 @@ pub(crate) fn withered(root: &Root) -> bool {
     root.state.season == botany::Season::Winter
         && !root.state.cultivated
         && root.pebble.is_none()
-        && root.strand.is_none()
+        && root.strand != Some(botany::Strand::Driftwood)
         && root.surface.is_none()
         && matches!(
             root.species.info().recipe,
@@ -767,6 +767,16 @@ mod tests {
         };
         let meadow = left(Species::Meadow, Season::Winter, false);
         assert!((100..180).contains(&meadow), "{meadow}");
+        // So does what grows along the coast.
+        let mut hay = Root::new(Species::Hay, [0.; 3], 0);
+        hay.state.season = Season::Winter;
+        hay.strand = Some(botany::Strand::Fringe);
+        let coast = (0..400).filter(|&seed| {
+            hay.seed = grid::hash32(seed);
+            !withered(&hay)
+        });
+        let coast = coast.count();
+        assert!((100..180).contains(&coast), "{coast}");
         assert_eq!(left(Species::Meadow, Season::Autumn, false), 400);
         assert_eq!(left(Species::Meadow, Season::Winter, true), 400);
         assert_eq!(left(Species::ShrubRose, Season::Winter, false), 400);
