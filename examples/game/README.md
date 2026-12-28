@@ -719,8 +719,10 @@ laser, **Z** / L3 (click the left stick) fire an impact charge in WebGPU,
 overlay, **P** prediction, **G** server ghost (see the network panel
 under [Run](#run)).
 
-The WebGPU client opens the [character creator](renderer/vesper/README.md#character-creator)
-on a new account. Press **U** during play to change appearance and equipment.
+The WebGPU client loads your character before joining the room. If loading
+fails, choose **Retry**. New accounts open the [character creator](renderer/vesper/README.md#character-creator)
+automatically. Returning players wear their saved outfit. Press **U** during
+play to change appearance and equipment.
 Start in a T-shirt, jeans and sneakers. Try five builds and adjust shoulders,
 chest, waist, belly, hip width, seat depth, thighs and arms separately.
 Choose from 16 haircuts and 20 outfits. The first five committed kills

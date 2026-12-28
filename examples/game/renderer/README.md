@@ -122,7 +122,10 @@ The WebGPU client loads [two gameplay GLBs](vesper/README.md) in a shared
 Zstandard download from `/mobpit-renderer/vesper/`. A short-lived worker
 uses the already compiled renderer module to expand the bundle during GPU
 startup. If the browser blocks the worker, the page expands it in small
-steps. A renderer remount reuses the imported models. Run `./build.sh` with
+steps. If the bundle fails, the client requests the same two GLBs individually.
+It joins the room only after installing Vesper. If installation fails, **Retry**
+repeats the load on the same renderer. A remount reuses the imported models.
+Run `./build.sh` with
 the client's Node version (22.18 or newer) to bundle the models and copy
 them and the notices to both browser hosts. New characters wear a T-shirt, jeans and
 sneakers. Press **U** or click **Character** to change the body, face, hair,
@@ -141,9 +144,8 @@ poses stop advancing. The HUD links to [credits](vesper/THIRD_PARTY_LICENSES.md)
 Travel uses the same stroke and rowing phases as the water simulation. First person
 hides only the local rig and shows the camera-space blade when equipped. The
 server ghost stays separate. Close views have extra hair, brow and eyelash
-detail, with transitions at 8 m in and 10 m out. With LOD enabled, distant peers use the existing
-lightweight actor beyond the 45 m boundary with hysteresis. That actor also
-covers startup and missing assets.
+detail, with transitions at 8 m in and 10 m out. Distant players keep their
+Vesper rig and confirmed outfit at every level of detail.
 
 For a two-client check, follow [Verification](#verification) and run
 `node --test --test-concurrency=1 tests/mobpit-avatars-browser.mjs tests/mobpit-wardrobe-browser.mjs tests/mobpit-wardrobe-headless.test.mjs` from the client directory

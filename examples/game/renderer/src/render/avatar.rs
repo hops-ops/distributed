@@ -351,6 +351,10 @@ impl Avatar {
         Ok(())
     }
 
+    pub(super) fn blade_visible(&self) -> bool {
+        self.visible && self.outfit.is_some_and(|o| o.kit.has(SWORD) && !o.stowed)
+    }
+
     pub fn count(&self, stats: &mut [u32; 12]) {
         if self.visible {
             stats[0] += 1;

@@ -5,7 +5,7 @@ use game_sim::mobpit::{drainage::BASIN, ROOM_SIZE};
 pub(crate) type Uniforms = [[f32; 4]; 6];
 
 /// Shared mechanical stroke in the skiff's local frame (+X bow, +Y up).
-/// Its phase and effort also drive the rider's two-bone arm pose in gait.wgsl.
+/// Its phase and effort also drive the Vesper rider's arm pose.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Rowing {
     pub phase: f32,

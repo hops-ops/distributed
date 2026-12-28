@@ -547,7 +547,15 @@ impl PitRenderer {
             .vessels
             .iter()
             .find(|v| v.controlled)
-            .and_then(|v| env.surf.skiff_stats(&inner.gpu, v))
+            .and_then(|v| {
+                let blade = inner
+                    .bodies
+                    .get("controlled")?
+                    .avatar
+                    .as_ref()?
+                    .blade_visible();
+                env.surf.skiff_stats(&inner.gpu, v, blade)
+            })
             .unwrap_or_default()
     }
 
@@ -2095,10 +2103,10 @@ fn apply_pose(mesh: &mut Mesh, pose: &crate::pose::Uniforms) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Appearance {
     kind: ActorKind,
-    person: bool,
+    mine: bool,
     tier: u8,
     color: u32,
-    model: usize,
+    model: Option<usize>,
 }
 
 struct Body {
@@ -2107,8 +2115,7 @@ struct Body {
     avatar: Option<avatar::Avatar>,
     firearm: replica::Replica,
     root: Object3D,
-    mesh: Object3D,
-    nose: Option<Object3D>,
+    visual: Object3D,
     blade: Option<Object3D>,
     swing: Option<Object3D>,
     strike: crate::strike::Strike,
@@ -3184,35 +3191,27 @@ impl Inner {
         let mob = entity.kind == ActorKind::Mob;
         let ghost = entity.kind == ActorKind::Ghost;
         // A raider is a mob to the room and a person to look at.
-        let person = !mob || entity.raider.is_some();
+        let person = !ghost && (!mob || entity.raider.is_some());
         if let Some(seed) = entity.raider.filter(|_| mob) {
             let (look, gear) = game_sim::vesper::raider(seed);
             (entity.look, entity.gear, entity.avatar) = (Some(look), Some(gear), (look & 1) as u8);
         }
         let creature = mob && !person;
         let detailed = self.environment.is_some() && !ghost;
-        let color = if mob && person {
-            0xb5443c
-        } else if detailed && mob {
+        let color = if !creature {
+            0
+        } else if detailed {
             mob_color(entity.tier)
-        } else if mob {
-            mix_hex(mob_color(entity.tier), self.tint)
-        } else if ghost {
-            0xffffff
-        } else if entity.dead && !detailed {
-            0x555555
-        } else if entity.mine {
-            0x6cc4ff
         } else {
-            0xf2a65a
+            mix_hex(mob_color(entity.tier), self.tint)
         };
         let model = usize::from(entity.avatar == 1);
         let appearance = Some(Appearance {
             kind: entity.kind,
+            mine: entity.mine,
             tier: entity.tier,
             color,
-            model,
-            person,
+            model: person.then_some(model),
         });
         let rebuild = self
             .bodies
@@ -3230,89 +3229,97 @@ impl Inner {
                     .dispose(previous.root)
                     .map_err(|err| err.to_string())?;
             }
-            let root = self.gpu.scene_mut().insert(NodeKind::Group);
-            let (geometry, scale) = if let Some(env) = self.environment.as_mut().filter(|_| !ghost)
-            {
-                (
-                    if creature {
-                        Arc::clone(&env.guardian(entity.tier, 0).shape)
-                    } else {
-                        env.actor(color)?
-                    },
-                    Vector3::ONE,
+            // Every person has exactly one rig. Only the diagnostic ghost
+            // and non-human mobs use the simple geometry path.
+            let models = if person {
+                Some(
+                    self.avatars
+                        .as_ref()
+                        .ok_or("Vesper characters are not installed")?,
                 )
-            } else if creature {
-                let r = mob_radius(entity.tier);
-                if entity.tier >= 3 {
+            } else {
+                None
+            };
+            let root = self.gpu.scene_mut().insert(NodeKind::Group);
+            let (visual, avatar) = if let Some(models) = models {
+                let avatar = models.spawn(
+                    self.gpu.scene_mut(),
+                    root,
+                    model,
+                    detailed || self.airfield.is_some(),
+                    &self.avatar_program,
+                )?;
+                (avatar.mount, Some(avatar))
+            } else {
+                let (geometry, material, scale) = if ghost {
+                    let mut mat = MeshBasicMaterial::default();
+                    mat.properties.color = palette(0xa3c4d6);
+                    mat.properties.opacity = 0.16;
+                    mat.properties.depth_write = false;
+                    mat.properties.transparent = true;
+                    mat.properties.wireframe = true;
+                    mat.properties.vertex_program = Some(Arc::clone(&self.fog_program));
+                    (
+                        Arc::clone(&self.capsule_geom),
+                        Arc::new(Material::Basic(mat)),
+                        Vector3::ONE,
+                    )
+                } else if let Some(env) = &mut self.environment {
+                    (
+                        Arc::clone(&env.guardian(entity.tier, 0).shape),
+                        Arc::clone(&env.idols[0]),
+                        Vector3::ONE,
+                    )
+                } else if entity.tier >= 3 {
                     (
                         Arc::clone(&self.mob_round[usize::from(entity.tier == 4)][0]),
+                        self.material(color),
                         Vector3::ONE,
                     )
                 } else {
+                    let diameter = mob_radius(entity.tier) * 2.;
                     (
                         Arc::clone(&self.box_geom),
-                        Vector3::new(r * 2.0, height, r * 2.0),
+                        self.material(color),
+                        Vector3::new(diameter, height, diameter),
                     )
-                }
-            } else {
-                (Arc::clone(&self.capsule_geom), Vector3::ONE)
-            };
-            let material = if ghost {
-                let mut mat = MeshBasicMaterial::default();
-                mat.properties.color = palette(0xa3c4d6);
-                mat.properties.opacity = 0.16;
-                mat.properties.depth_write = false;
-                mat.properties.transparent = true;
-                mat.properties.wireframe = true;
-                mat.properties.vertex_program = Some(Arc::clone(&self.fog_program));
-                Arc::new(Material::Basic(mat))
-            } else if let Some(env) = &self.environment {
-                Arc::clone(if creature { &env.idols[0] } else { &env.armor })
-            } else {
-                self.material(color)
-            };
-            let mesh = self.spawn_material(
-                root,
-                geometry,
-                material,
-                Pose {
-                    scale,
-                    position: Vector3::new(0.0, if detailed { 0. } else { height / 2.0 }, 0.0),
-                    ..Pose::default()
-                },
-            )?;
-            let (nose, blade, swing) = if person && !ghost && self.airfield.is_none() {
-                let mat = self.material(0xe8eef7);
-                let nose = if detailed {
-                    None
-                } else {
-                    Some(self.spawn_material(
-                        root,
-                        Arc::clone(&self.box_geom),
-                        Arc::clone(&mat),
-                        Pose {
-                            scale: Vector3::new(0.35, 0.15, 0.2),
-                            ..Pose::default()
-                        },
-                    )?)
                 };
-                let (blade_geom, blade_mat, pose) = if let Some(env) = &self.environment {
+                let mesh = self.spawn_material(
+                    root,
+                    geometry,
+                    material,
+                    Pose {
+                        scale,
+                        position: Vector3::new(0.0, if detailed { 0. } else { height / 2.0 }, 0.0),
+                        ..Pose::default()
+                    },
+                )?;
+                (mesh, None)
+            };
+            // Third-person equipment is part of Vesper's outfit. Only
+            // the local camera needs a separate first-person sword.
+            let blade = if entity.mine && person && self.airfield.is_none() {
+                let (geometry, material, pose) = if let Some(env) = &self.environment {
                     (
-                        Arc::clone(&env.sword),
+                        Arc::clone(&env.view_sword),
                         Arc::clone(&env.armor),
                         Pose::default(),
                     )
                 } else {
                     (
                         Arc::clone(&self.box_geom),
-                        mat,
+                        self.material(0xe8eef7),
                         Pose {
                             scale: Vector3::new(1.6, 0.08, 0.14),
                             ..Pose::default()
                         },
                     )
                 };
-                let blade = self.spawn_material(root, blade_geom, blade_mat, pose)?;
+                Some(self.spawn_material(root, geometry, material, pose)?)
+            } else {
+                None
+            };
+            let swing = if entity.kind == ActorKind::Player && self.airfield.is_none() {
                 let swing_mat = self.lit_overlay(0x4da3ff, 0.3);
                 let swing = self.spawn_material(
                     root,
@@ -3320,9 +3327,9 @@ impl Inner {
                     swing_mat,
                     Pose::default(),
                 )?;
-                (nose, Some(blade), Some(swing))
+                Some(swing)
             } else {
-                (None, None, None)
+                None
             };
             let tele = if mob && detailed {
                 let mat = Arc::clone(&self.environment.as_ref().expect("habitat renderer").warning);
@@ -3386,13 +3393,12 @@ impl Inner {
             self.bodies.insert(
                 entity.k.clone(),
                 Body {
-                    avatar: None,
+                    avatar,
                     bird: None,
                     firearm: Default::default(),
                     walker: None,
                     root,
-                    mesh,
-                    nose,
+                    visual,
                     blade,
                     swing,
                     tele,
@@ -3451,18 +3457,17 @@ impl Inner {
             [entity.vx, entity.vy] = shown.velocity;
             (entity.swing, entity.combo) = (shown.swing, shown.combo);
         }
-        // Keep the inexpensive procedural representation beyond the last
-        // LOD boundary, with hysteresis to avoid churn near that boundary.
-        let player = person && !ghost && self.avatars.is_some();
+        // Distance limits companion detail, never a player's identity.
         let near = entity.mine
             || lod_level(
-                if body.avatar.is_some() { 1 } else { 2 },
+                if body.bird.is_some() || body.walker.is_some() {
+                    1
+                } else {
+                    2
+                },
                 eye.distance(position),
                 self.lod,
             ) < 2;
-        let skinned = player && near && !hide;
-        // First person, distant peers and the asset-loading fallback all
-        // share this older blade. Respect the same confirmed hand slot.
         let held = crate::firearms::carry::Carry::read(entity.arms, entity.ammo).filter(|_| {
             !mob && !ghost && !entity.dead && driving.is_none() && entity.reach.is_none()
         });
@@ -3472,32 +3477,9 @@ impl Inner {
             && !(hide && self.arms.frame.slot != 0)
             && Kit(entity.gear.unwrap_or_default()).has(SWORD);
         body.firearm.animate(held.filter(|_| !hide), dt_ms / 1000.);
-        if skinned && body.avatar.is_none() {
-            if let Some(models) = &self.avatars {
-                body.avatar = Some(models.spawn(
-                    self.gpu.scene_mut(),
-                    body.root,
-                    model,
-                    detailed || self.airfield.is_some(),
-                    &self.avatar_program,
-                )?);
-            }
-        } else if !near {
-            if let Some(avatar) = body.avatar.take() {
-                self.gpu
-                    .scene_mut()
-                    .dispose(avatar.mount)
-                    .map_err(|e| e.to_string())?;
-            }
-        }
         if let Some(avatar) = &mut body.avatar {
             avatar.carry(body.firearm.carry);
-            avatar.visible = skinned;
-            self.gpu
-                .scene_mut()
-                .get_mut(avatar.mount)
-                .map_err(|e| e.to_string())?
-                .visible = skinned;
+            avatar.visible = !hide;
         }
         let mut vessel = None;
         if detailed {
@@ -3513,12 +3495,7 @@ impl Inner {
                     let water = game_sim::mobpit::living::WaterContact::decode(entity.ambient);
                     vessel = Some(surf::VesselFrame {
                         rider: body.root,
-                        mesh: body
-                            .avatar
-                            .as_ref()
-                            .filter(|a| a.visible)
-                            .map_or(body.mesh, |a| a.mount),
-                        blade: body.blade.filter(|_| sword && !hide && !skinned),
+                        mesh: body.visual,
                         rowing: crate::pose::Rowing::default(),
                         controlled: entity.mine,
                         position,
@@ -3555,19 +3532,16 @@ impl Inner {
         let mesh = self
             .gpu
             .scene_mut()
-            .get_mut(body.mesh)
+            .get_mut(body.visual)
             .map_err(|err| err.to_string())?;
-        mesh.cast_shadow = detailed;
-        mesh.receive_shadow = detailed;
-        // A guardian that fell is but its stones.
         let gone = creature && entity.dead;
-        mesh.visible = !gone
-            && !hide
-            && !skinned
-            && entity.pilot.is_none()
-            && !driving.is_some_and(|d| d.enclosed());
-        mesh.quaternion = rotation;
-        let animation = if detailed || player {
+        mesh.visible = !hide && !gone;
+        if !person {
+            mesh.cast_shadow = detailed;
+            mesh.receive_shadow = detailed;
+            mesh.quaternion = rotation;
+        }
+        let animation = if detailed || person {
             let mut pose = body.motion.sample(
                 crate::pose::Sample {
                     travel: entity.travel & game_sim::mobpit::living::MODE,
@@ -3609,7 +3583,7 @@ impl Inner {
                     -1.
                 };
             }
-            if detailed && !skinned {
+            if detailed && creature {
                 if let NodeKind::Mesh(m) = &mut mesh.kind {
                     apply_pose(m, &pose);
                 }
@@ -3889,65 +3863,39 @@ impl Inner {
             &self.rock,
             detailed,
         )?;
-        if let Some(nose) = body.nose {
-            let node = self
-                .gpu
-                .scene_mut()
-                .get_mut(nose)
-                .map_err(|err| err.to_string())?;
-            node.visible = !hide && !entity.dead && !skinned && held.is_none();
-            node.position = Vector3::new(face.cos() * 0.5, 1.3, -face.sin() * 0.5);
-            node.quaternion = Quaternion::from_rotation_y(face);
-        }
         if let Some(blade) = body.blade {
-            let sweep = if entity.swing > 0 {
-                ((6.0 - entity.swing as f64) / 6.0) * 2.0 * std::f64::consts::PI / 3.0
-                    - std::f64::consts::PI / 3.0
-            } else {
-                -std::f64::consts::PI / 2.5
-            };
-            let a = face + sweep;
             let node = self
                 .gpu
                 .scene_mut()
                 .get_mut(blade)
                 .map_err(|err| err.to_string())?;
-            node.visible = sword && !entity.dead && !skinned;
-            if let Some(mut pose) = animation.filter(|_| detailed) {
-                // Both hands hold the oars until the attack actually starts.
-                node.visible &= vessel.is_none() || pose[1][2] >= 0.;
-                if hide {
+            node.visible = hide && sword && !entity.dead;
+            if node.visible {
+                if let Some(mut pose) = animation.filter(|_| detailed) {
                     let diving = entity.travel & game_sim::mobpit::living::MODE
                         == game_sim::mobpit::living::DIVE;
-                    // A diver keeps the blade out of view while swimming,
-                    // then draws it for the same animated combat swing.
-                    node.visible &= !diving || pose[1][2] >= 0.;
+                    // Keep both hands on the oars, or swimming, until a swing.
+                    node.visible = !(diving || vessel.is_some()) || pose[1][2] >= 0.;
                     let pivot = Vector3::new(0., EYE - 0.88 * self.diving, 0.);
                     pose[5][1] = self.diving as f32;
                     node.quaternion = Quaternion::from_rotation_y(self.look_yaw)
                         * Quaternion::from_rotation_z(self.look_pitch);
                     node.position = pivot - node.quaternion * pivot;
                     node.frustum_culled = false;
-                    pose[3][3] = 1.;
-                } else {
-                    node.position = Vector3::ZERO;
-                    node.quaternion = Quaternion::from_rotation_y(face);
-                    node.frustum_culled = true;
-                }
-                node.receive_shadow = !hide;
-                node.cast_shadow = !hide;
-                if let NodeKind::Mesh(m) = &mut node.kind {
-                    if let Some(env) = &self.environment {
-                        let geometry = if hide { &env.view_sword } else { &env.sword };
-                        if !Arc::ptr_eq(&m.geometry, geometry) {
-                            m.geometry = Arc::clone(geometry);
-                        }
+                    if let NodeKind::Mesh(m) = &mut node.kind {
+                        apply_pose(m, &pose);
                     }
-                    apply_pose(m, &pose);
+                } else {
+                    let sweep = if entity.swing > 0 {
+                        ((6.0 - entity.swing as f64) / 6.0) * 2.0 * std::f64::consts::PI / 3.0
+                            - std::f64::consts::PI / 3.0
+                    } else {
+                        -std::f64::consts::PI / 2.5
+                    };
+                    let a = face + sweep;
+                    node.position = Vector3::new(a.cos() * 0.8, 1.0, -a.sin() * 0.8);
+                    node.quaternion = Quaternion::from_rotation_y(a);
                 }
-            } else {
-                node.position = Vector3::new(a.cos() * 0.8, 1.0, -a.sin() * 0.8);
-                node.quaternion = Quaternion::from_rotation_y(a);
             }
         }
         if let Some(swing) = body.swing {
@@ -3956,8 +3904,7 @@ impl Inner {
                 .scene_mut()
                 .get_mut(swing)
                 .map_err(|err| err.to_string())?;
-            // A raider's reach is its red warning, never a player's arc.
-            node.visible = entity.swing > 0 && !entity.dead && !mob;
+            node.visible = entity.swing > 0 && !entity.dead;
             if node.visible {
                 let context = PitRoomContext {
                     seed: self.focus.map(|f| f.0).unwrap_or(0),

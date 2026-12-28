@@ -35,7 +35,6 @@ pub(crate) struct VesselFrame {
     // distinguishes a recycled node from its previous occupant.
     pub rider: Object3D,
     pub mesh: Object3D,
-    pub blade: Option<Object3D>,
     pub rowing: Rowing,
     pub controlled: bool,
     pub position: Vector3,
@@ -468,7 +467,12 @@ impl Surf {
             impacts: Vec::with_capacity(16),
         })
     }
-    pub fn skiff_stats(&self, gpu: &GpuApp, v: &VesselFrame) -> Option<Vec<f64>> {
+    pub fn skiff_stats(
+        &self,
+        gpu: &GpuApp,
+        v: &VesselFrame,
+        blade_visible: bool,
+    ) -> Option<Vec<f64>> {
         let boat = self.boats.get(&v.rider)?;
         let scene = gpu.scene();
         let hull = scene.get(boat.node).ok()?;
@@ -511,11 +515,7 @@ impl Surf {
             f64::from(v.rowing.effort),
             f64::from(contact.sample(nose).height),
             f64::from(contact.sample(center).exclusion),
-            f64::from(
-                v.blade
-                    .and_then(|id| scene.get(id).ok())
-                    .is_some_and(|blade| blade.visible),
-            ),
+            f64::from(blade_visible),
         ])
     }
     pub fn impacts(&self) -> &[SurfImpact] {
@@ -933,9 +933,6 @@ impl Surf {
                 .get_mut(vessel.mesh)
                 .map_err(|e| e.to_string())?
                 .quaternion = attitude;
-            if let Some(blade) = vessel.blade {
-                scene.get_mut(blade).map_err(|e| e.to_string())?.quaternion = attitude;
-            }
             for (i, (side, id)) in [-1., 1.].into_iter().zip(boat.oars).enumerate() {
                 let oar = scene.get_mut(id).map_err(|e| e.to_string())?;
                 oar.quaternion = boat::rotation(vessel.rowing, side);
