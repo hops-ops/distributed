@@ -680,6 +680,7 @@ impl Environment {
             .get(gpu.camera_node())
             .map_err(|e| e.to_string())?
             .position;
+        values[17][3] = eye.y as f32;
         // The underwater compositor and wave underside share the camera's
         // actual position against the surveyed free surface.
         values[2][3] = self

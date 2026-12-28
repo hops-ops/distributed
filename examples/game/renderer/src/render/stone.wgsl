@@ -105,7 +105,9 @@ fn stone_bed(q:vec3<f32>,code:vec2<f32>,steep:f32)->vec4<f32>{
         }
         case 3: {
             let column=stone_noise(q*vec3(1.,.02,1.),64.);
-            color=mix(vec3(.050,.052,.060),vec3(.150,.146,.150),.55*column+.45*tone.x);
+            color=mix(vec3(.085,.088,.098),vec3(.215,.208,.206),.55*column+.45*tone.x);
+            // Lichen, where the rain runs seldom.
+            color=mix(color,vec3(.340,.335,.285),.55*smoothstep(.55,.75,.6*warp+.4*stone_noise(q.yzx,150.))*(1.-streak));
             // Rust, where water has stood in the cracks.
             let rust=stone_noise(q.zxy*vec3(1.,1.,.4),190.);
             color=mix(color,vec3(.215,.135,.085),.50*smoothstep(.56,.80,.35*streak+.25*warp+.40*rust));
