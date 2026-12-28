@@ -889,6 +889,8 @@ mod tests {
         for what in Building::ALL {
             let plan = what.plan(5, Frame::level([0.; 3]));
             let mut all = plan.built();
+            // What nothing holds has no balance, and the search would go on for ever.
+            assert!(all.shed(true).is_empty(), "{what:?}");
             let load = Load::default();
             let mut search = Search::new(&plan, &all, &[], load.pull);
             let [found, exact] = [1., 1e-3].map(|close| {

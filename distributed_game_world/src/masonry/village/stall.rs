@@ -2,7 +2,11 @@
 //! for sale on it.
 use super::roof::gable;
 use super::*;
-use crate::masonry::goods::{CLAY, CREAM, STONE};
+use crate::masonry::{
+    furniture::{round, JUG},
+    goods::{CLAY, CREAM, STONE},
+    house::chimney::BOWL,
+};
 use Material::{Ceramic, Glasswool, Oak, Pine, Sandstone};
 
 /// How thick the posts are.
@@ -21,17 +25,20 @@ const SPAR: i16 = 50;
 /// Paint of canvas: undyed, and with stripes of madder, of weld and of woad.
 const CANVAS: u8 = 20;
 
-static JUG: [[f32; 2]; 7] = [
-    [0., 0.52],
-    [0.10, 0.62],
-    [0.38, 1.],
-    [0.58, 0.94],
-    [0.78, 0.50],
-    [0.90, 0.46],
-    [1., 0.58],
-];
-static CROCK: [[f32; 2]; 5] = [[0., 0.74], [0.3, 0.98], [0.75, 1.], [0.9, 0.86], [1., 0.96]];
-static BOWL: [[f32; 2]; 4] = [[0., 0.38], [0.15, 0.42], [0.7, 0.88], [1., 1.]];
+const CROCK: Form = round(&[
+    [0., 0.74],
+    [0.06, 0.82],
+    [0.16, 0.91],
+    [0.3, 0.975],
+    [0.5, 1.],
+    [0.68, 0.985],
+    [0.8, 0.935],
+    [0.87, 0.885],
+    [0.91, 0.875],
+    [0.95, 0.91],
+    [0.98, 0.955],
+    [1., 0.96],
+]);
 
 pub fn stall(yard: &mut Yard, village: Village) {
     let [long, deep] = village.size.map(|v| v * MM);
@@ -194,10 +201,10 @@ fn counter(yard: &mut Yard, [long, _]: [i16; 2]) {
 fn wares(yard: &mut Yard, [long, deep]: [i16; 2]) {
     let mut x = 40;
     while x < long - 230 {
-        let (profile, wide, tall): (&'static [[f32; 2]], _, _) = match yard.roll([0, 5]) {
-            0..=2 => (&JUG, [150, 200], [240, 330]),
-            3 => (&CROCK, [190, 240], [190, 260]),
-            _ => (&BOWL, [220, 290], [80, 110]),
+        let (form, wide, tall) = match yard.roll([0, 5]) {
+            0..=2 => (JUG, [150, 200], [240, 330]),
+            3 => (CROCK, [190, 240], [190, 260]),
+            _ => (BOWL, [220, 290], [80, 110]),
         };
         let [wide, tall] = [yard.roll(wide), yard.roll(tall)];
         let y = if yard.chance() < 0.5 {
@@ -212,7 +219,7 @@ fn wares(yard: &mut Yard, [long, deep]: [i16; 2]) {
                 [usize::from(yard.chance() < 0.6) + usize::from(yard.chance() < 0.4)];
             let seat = yard.put(0, seat, Ceramic);
             seat.paint = VESSEL + glaze;
-            seat.form = Form::Round { profile, flutes: 0 };
+            seat.form = form;
         }
         x += wide + yard.roll([12, 60]);
     }

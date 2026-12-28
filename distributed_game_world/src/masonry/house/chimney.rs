@@ -108,7 +108,16 @@ pub const PIPE: Form = Form::Round {
     flutes: 0,
 };
 
-static WIDENS: [[f32; 2]; 4] = [[0., 0.5], [0.1, 0.62], [0.5, 0.9], [1., 1.]];
+static WIDENS: [[f32; 2]; 8] = [
+    [0., 0.48],
+    [0.06, 0.49],
+    [0.1, 0.58],
+    [0.2, 0.72],
+    [0.35, 0.84],
+    [0.55, 0.93],
+    [0.8, 0.985],
+    [1., 1.],
+];
 pub const BOWL: Form = Form::Round {
     profile: &WIDENS,
     flutes: 0,
