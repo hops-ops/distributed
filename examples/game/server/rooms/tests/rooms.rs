@@ -1581,6 +1581,49 @@ fn observe(
 }
 
 #[test]
+fn distant_watches_keep_their_baseline_and_resume_at_full_rate_at_the_door() {
+    let clock = ManualClock::new();
+    let mut room = host("pit.0.0", &clock);
+    let (player, _) = join(&mut room, "walker");
+    let claims = TicketClaims::new("ana", room.zone_id(), u64::MAX, "ana-w", Role::Observer);
+    let watcher = room.join(&claims, 0, "").expect("observe").client;
+    let mut mirror = distributed_game::ClientMirror::new();
+    let mut seq = 0;
+    // 20 Hz for a player or a nearby watch, then 10 and 5 Hz. A corner
+    // just outside both side bands is far by its diagonal distance.
+    for (x, y, expected) in [
+        (-40., 0., 5),
+        (-35., 0., 10),
+        (-34., 34., 5),
+        (-25., 0., 20),
+    ] {
+        room.observer_focus(watcher, x, y);
+        let mut counts = (0, 0);
+        for i in 0..20 {
+            seq += 1;
+            room.push_input(player, seq, seq, &encode_bot_input([-0.3, 0.]));
+            clock.advance(Duration::from_millis(50));
+            let patch = room.advance();
+            counts.0 += patch.frames.iter().filter(|f| f.client == player).count();
+            let sent = patch.frames.iter().any(|f| f.client == watcher);
+            if i == 0 && (seq == 1 || expected == 20) {
+                assert!(sent, "first snapshot and first near patch are immediate");
+            }
+            counts.1 += usize::from(sent);
+            for out in room.drain_outbound() {
+                if let Outbound::Frame { client, frame } = out {
+                    if client == watcher {
+                        mirror.apply(&frame).expect("valid observer baseline");
+                    }
+                }
+            }
+        }
+        assert_eq!(counts, (20, expected), "focus {x},{y}");
+    }
+    assert!(!mob_positions(&mirror).is_empty());
+}
+
+#[test]
 fn a_player_next_door_sees_this_room_from_where_it_stands() {
     let clock = ManualClock::new();
     let mut room = host("pit.0.0", &clock);

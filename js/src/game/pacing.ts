@@ -118,8 +118,8 @@ export type InputPacerOptions = Readonly<{
 	/**
 	 * Inputs that wait in the zone's queue (`() => client.waitingInputs`). It
 	 * consumes as many as a client sends, so those that came late would wait
-	 * for good, and all later ones behind them. While some do, one input in
-	 * eight is left out.
+	 * for good, and all later ones behind them. Slow by 1/8 for short queues
+	 * and up to 1/2 for a persistent backlog of half a second or more.
 	 */
 	waiting?: () => number;
 }>;
@@ -155,10 +155,13 @@ export class InputPacer {
 	/** Call every frame with a monotonic time; returns the inputs sent. */
 	update(now: number, send: (dtMs: number) => void): number {
 		if (this.#last === undefined) this.#last = now;
-		const pace = this.#waiting?.() ? 7 / 8 : 1;
+		const interval = this.intervalMs;
+		const waiting = this.#waiting?.() ?? 0;
+		// Aim to clear excess commands over the next second,
+		// capped so that the player can still steer and send actions.
+		const pace = waiting > 0 ? 1 - Math.min(0.5, Math.max(0.125, waiting * interval / 1000)) : 1;
 		this.#acc += pace * Math.max(0, now - this.#last);
 		this.#last = now;
-		const interval = this.intervalMs;
 		let sent = 0;
 		// Tolerate float drift from summing frame times.
 		while (this.#acc >= interval - 1e-6 && sent < this.#maxPerUpdate) {

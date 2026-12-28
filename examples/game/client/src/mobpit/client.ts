@@ -50,6 +50,7 @@
  * fact is only *queued*) → `saved` (to the killer, when the durable cell
  * commit settled) → `profile`.
  */
+import { cacheRoomLayouts } from './room-layout.ts';
 import { destination } from './arms/yard-site.ts';
 import {
 	PlayableArrival,
@@ -618,7 +619,8 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		if (zoneId === typed.client.authority?.zoneId && kill.killer === hello.get()?.entity) unsaved.set(kill.key, kill);
 	});
 	typed.on('saved', (saved) => unsaved.delete(saved.key));
-	const pures = pit.createMobpitPures();
+	const wasm = pit.createMobpitPures();
+	const pures = { ...wasm, pitRoom: cacheRoomLayouts(wasm.pitRoom) };
 
 	// ---- ranged: predicted hits, verdicts ----
 	const shots = new Map<number, ShotRecord>();

@@ -562,7 +562,7 @@ impl<Z: Zone> ZoneHost<Z> {
     /// greets a new observer with it).
     pub fn patch_now(&mut self) {
         if !self.core.clients.is_empty() {
-            self.patch();
+            self.patch(true);
         }
     }
 

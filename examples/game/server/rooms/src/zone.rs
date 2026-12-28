@@ -3563,6 +3563,17 @@ impl Zone for MobPit {
         ctx.set_view(observer, View::new(0.0, 0.0, WATCH_RADIUS));
     }
 
+    fn observer_patch_stride(&self, view: View, rates: distributed_game::UpdateRates) -> u32 {
+        if self.fleet.is_some() {
+            return 1;
+        }
+        // Distance to the closest point of the room, including its corners.
+        // Inside the near band a doorway is already at full player cadence.
+        let half = rooms::ROOM_SIZE / 2.0;
+        let distance = view.distance(view.x.clamp(-half, half), view.y.clamp(-half, half));
+        rates.interval(distance, view.radius)
+    }
+
     /// Room `(x, y)` is centred at world `(x, y) × ROOM_SIZE`: clients focus
     /// the rooms they watch from the player's position by themselves.
     fn origin(&self) -> Option<Origin> {

@@ -320,7 +320,12 @@ impl EncodedWorld {
     /// revision, changed ones get one update record from their state here,
     /// shared by every client that has it. Update rates count patches along
     /// this chain, so build every patch after the first with `next`.
-    pub fn next(mut self, schema: &EntitySchema, view: &WorldView, interest: &InterestConfig) -> Self {
+    pub fn next(
+        mut self,
+        schema: &EntitySchema,
+        view: &WorldView,
+        interest: &InterestConfig,
+    ) -> Self {
         let mut world = Self::with_capacity(0, interest);
         world.patch = self.patch.wrapping_add(1);
         // The buffers move along the chain.
@@ -470,6 +475,7 @@ struct Slot {
 pub struct ClientReplica {
     slots: IdMap<u32, Slot>,
     builds: u32,
+    skipped: u32,
     scratch: DeltaScratch,
 }
 
@@ -499,6 +505,24 @@ impl ClientReplica {
     /// Forget everything (e.g. after reconnect the client gets fresh creates).
     pub fn reset(&mut self) {
         self.slots.clear();
+        self.builds = 0;
+        self.skipped = 0;
+    }
+
+    /// Defer an observer snapshot without advancing its sent baseline.
+    /// Always deliver the first patch after joining or resetting.
+    pub(crate) fn skip_patch(&mut self, stride: u32) -> bool {
+        if self.builds == 0 || self.skipped + 1 >= stride {
+            return false;
+        }
+        self.skipped += 1;
+        true
+    }
+
+    /// An observer has no input acknowledgements. Once it has a baseline
+    /// it can keep displaying it until the next change, including removals.
+    pub(crate) fn unchanged(&self, stats: &DeltaStats) -> bool {
+        self.builds > 1 && stats.creates == 0 && stats.updates == 0 && stats.removes == 0
     }
 
     /// Ids the client currently knows.
@@ -523,6 +547,7 @@ impl ClientReplica {
     ) -> (Vec<u8>, DeltaStats) {
         self.builds = self.builds.wrapping_add(1);
         let stamp = self.builds;
+        let skipped = std::mem::take(&mut self.skipped);
         let radius = view.radius.max(0.0);
         let stay_radius = radius * (1.0 + interest.leave_margin.max(0.0));
         let DeltaScratch {
@@ -593,7 +618,10 @@ impl ClientReplica {
                     }
                     if !e.global && !kind.every_patch {
                         let every = interest.update_rates.interval(d, radius);
-                        if every > 1 && !world.patch.wrapping_add(e.id).is_multiple_of(every) {
+                        // Include any entity due on an intervening patch.
+                        // Checking only this patch can starve an id whose
+                        // phase never coincides with the observer's stride.
+                        if every > 1 && world.patch.wrapping_add(e.id) % every > skipped {
                             // Held: keeps its accumulated priority.
                             held += 1;
                             continue;
@@ -1124,6 +1152,54 @@ mod tests {
             }
             world = Some(next);
         }
+    }
+
+    #[test]
+    fn slower_observer_receives_all_staggered_phases_and_the_last_removal() {
+        let schema = schema();
+        let interest = InterestConfig::default();
+        let view = View::new(0., 0., 10.);
+        let mut replica = ClientReplica::new();
+        let mut previous: Option<EncodedWorld> = None;
+        for patch in 0..=12 {
+            let mut scene = WorldView::default();
+            if patch < 8 {
+                for id in 1..=4 {
+                    scene.push(EntityState::new(
+                        id,
+                        2,
+                        9.,
+                        0.,
+                        vec![
+                            FieldValue::F(9.),
+                            FieldValue::F(0.),
+                            FieldValue::Str(patch.to_string()),
+                        ],
+                    ));
+                }
+            }
+            let mut world = match previous.take() {
+                Some(w) => w.next(&schema, &scene, &interest),
+                None => EncodedWorld::build(&schema, &scene, &interest),
+            };
+            if !replica.skip_patch(4) {
+                let (_, stats) =
+                    replica.build_delta(&schema, &mut world, &interest, &view, 4096, patch, 0);
+                match patch {
+                    0 => assert_eq!(stats.creates, 4),
+                    4 => assert_eq!(stats.updates, 4),
+                    8 => assert_eq!(stats.removes, 4),
+                    12 => (),
+                    _ => panic!("unexpected delivery on patch {patch}"),
+                }
+                assert_eq!(replica.unchanged(&stats), patch == 12);
+            } else {
+                assert_ne!(patch % 4, 0);
+            }
+            previous = Some(world);
+        }
+        replica.reset();
+        assert!(!replica.skip_patch(4));
     }
 
     #[test]
