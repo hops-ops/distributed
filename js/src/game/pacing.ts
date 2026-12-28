@@ -115,16 +115,14 @@ export type InputPacerOptions = Readonly<{
 	tickRate?: () => number | undefined;
 	/** Most inputs sent by one `update` (after a stall the backlog is dropped). Default 4. */
 	maxPerUpdate?: number;
-	/** Inputs that wait in the zone's queue (`() => client.waitingInputs`). */
+	/**
+	 * Inputs that wait in the zone's queue (`() => client.waitingInputs`). It
+	 * consumes as many as a client sends, so those that came late would wait
+	 * for good, and all later ones behind them. While some do, one input in
+	 * eight is left out.
+	 */
 	waiting?: () => number;
 }>;
-
-/**
- * A zone consumes as many inputs per second as a client sends, so those that
- * came late would wait in its queue for good, and every later one behind them.
- * While more than this many wait, the pacer sends an eighth fewer.
- */
-const WAITING = 1;
 
 /**
  * Fires `send` once per input interval from a render loop: call
@@ -157,7 +155,7 @@ export class InputPacer {
 	/** Call every frame with a monotonic time; returns the inputs sent. */
 	update(now: number, send: (dtMs: number) => void): number {
 		if (this.#last === undefined) this.#last = now;
-		const pace = (this.#waiting?.() ?? 0) > WAITING ? 7 / 8 : 1;
+		const pace = this.#waiting?.() ? 7 / 8 : 1;
 		this.#acc += pace * Math.max(0, now - this.#last);
 		this.#last = now;
 		const interval = this.intervalMs;

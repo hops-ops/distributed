@@ -214,7 +214,7 @@ test('inputs that a stalled network held up do not stay in the queue of the room
 
 	const stalled = await play({ seconds: 8, network: (t) => t < 2_100 || t > 2_600 });
 	assert.ok(stalled[2].pending > usual + 5, `held up: ${JSON.stringify(stalled)}`);
-	assert.ok(stalled.at(-1).pending <= usual + 2, `still waiting: ${JSON.stringify(stalled)}`);
+	assert.ok(stalled.at(-1).pending <= usual + 1, `still waiting: ${JSON.stringify(stalled)}`);
 	assert.ok(stalled.at(-1).sent >= 29, `full pace again: ${JSON.stringify(stalled)}`);
 });
 
