@@ -7,6 +7,11 @@ on:
   workflow_call:
 
 env:
+  # Git waits forever for a download that stalls. With a limit it gives up,
+  # and cargo tries again if it uses git's own client.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   CARGO_TERM_COLOR: always
   # File and line in backtraces, without the full debug info that makes up
   # most of a dev build's link time and cache size.
