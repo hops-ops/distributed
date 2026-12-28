@@ -49,6 +49,9 @@ mod discharge;
 mod outlook;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod skyline;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod strike;
 
 #[cfg(any(target_arch = "wasm32", test))]

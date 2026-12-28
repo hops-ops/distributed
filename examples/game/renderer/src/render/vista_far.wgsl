@@ -7,5 +7,5 @@ fn ahead(p:vec3<f32>)->f32{return max(abs(p.x),abs(p.z));}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if ahead(s.position)<REACH-7.9 {discard;}
     let n=normalize(s.local_normal)*vec3(1.,1.,-1.);
-    return vec4(vista(s.uv1*40.,s.uv,s.position.y,n,length(s.view_position),s.position-u.camera.xyz),1.);
+    return vec4(vista(s.uv1*40.,s.uv,s.position.y,n,s.position-u.camera.xyz),1.);
 }

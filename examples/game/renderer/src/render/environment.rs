@@ -1,6 +1,6 @@
 //! One set of environmental GPU resources per device. Rooms own their meshes.
 use super::*;
-use crate::{actors, architecture};
+use crate::{actors, architecture, skyline::Rims};
 use distributed_game_three::three_rs_wasm::material::{Filter, MeshStandardMaterial, Wrapping};
 use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
@@ -18,6 +18,7 @@ const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<traffic::Contacts>()
     + size_of::<quadruped::Contacts>()
     + size_of::<Lamps>()
+    + size_of::<Rims>()
     + size_of::<[f32; 4]>()
     + deposits::SIZE
     + SHELTER_BYTES;
@@ -717,6 +718,7 @@ impl Environment {
             .chain(self.contacts)
             .chain(self.companions.into_iter().flatten())
             .chain(self.lamps)
+            .chain(self.vista.rims(eye))
             .flatten();
         for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
             dst.copy_from_slice(&v.to_le_bytes());
