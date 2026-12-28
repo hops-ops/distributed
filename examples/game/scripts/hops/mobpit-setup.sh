@@ -37,7 +37,6 @@ if command -v docker >/dev/null; then
 	cp "$REPO/deploy/workerd.Dockerfile" "$ctx/Dockerfile"
 	log "building mobpit-cells:local"
 	docker build \
-		--build-arg ZONE_DEV_SETTINGS=1 \
 		--build-arg CELLD_QUEUE_RELAY_MESH=1 \
 		-t mobpit-cells:local "$ctx"
 	if k get namespace "${NAMESPACE}-workerd" >/dev/null 2>&1; then

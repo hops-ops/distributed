@@ -86,3 +86,21 @@ spec:
       value: "16"
     - name: ZONE_UPDATE_RATES
       value: "1"
+    - name: ZONE_DEV_SETTINGS
+      value: "0"
+    - name: ZONE_TICK_HZ
+      value: "30"
+    - name: ZONE_PATCH_HZ
+      value: "20"
+    - name: ZONE_PERSIST_MS
+      value: "60000"
+    - name: ZONE_DORMANT_AFTER_MS
+      value: "10000"
+    - name: ZONE_HIBERNATE_AFTER_MS
+      value: "10000"
+    - name: ZONE_FACT_SERVICE
+      value: "mobpit-rooms"
+    - name: ZONE_CONTENT_ROLLOUT
+      value: "world"
+    - name: OUTBOX_DRAIN_INTERVAL_MS
+      value: "5000"

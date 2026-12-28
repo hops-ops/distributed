@@ -1,6 +1,7 @@
 // Write a workerd-ready wrangler.json from the cells wrangler.jsonc.
-// workerd serve needs no_bundle and a prebuilt main; secrets come from the
-// process environment (WorkerdStack spec.env), not from inlined vars.
+// workerd serve needs no_bundle and a prebuilt main. Runtime values come from
+// WorkerdStack spec.env via secrets.required; they must not also appear in vars
+// or workerd rejects the duplicate binding.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -10,6 +11,25 @@ if (!source || !target) {
   process.exit(1);
 }
 
+const runtimeSecrets = [
+  'DISTRIBUTED_INTERNAL_SECRET',
+  'GAME_TICKET_SECRET',
+  'CELLD_QUEUE_RELAY_URL',
+  'ZONE_MAX_PLAYERS',
+  'ZONE_WORLD_PUSH',
+  'ZONE_FACT_BATCH',
+  'ZONE_UPDATE_RATES',
+  'ZONE_DEV_SETTINGS',
+  'ZONE_TICK_HZ',
+  'ZONE_PATCH_HZ',
+  'ZONE_PERSIST_MS',
+  'ZONE_DORMANT_AFTER_MS',
+  'ZONE_HIBERNATE_AFTER_MS',
+  'ZONE_FACT_SERVICE',
+  'ZONE_CONTENT_ROLLOUT',
+  'OUTBOX_DRAIN_INTERVAL_MS',
+];
+
 const text = readFileSync(source, 'utf8')
   .split('\n')
   .filter((line) => !line.trimStart().startsWith('//'))
@@ -17,21 +37,12 @@ const text = readFileSync(source, 'utf8')
 const config = JSON.parse(text);
 config.no_bundle = true;
 config.vars ??= {};
-if (process.env.ZONE_DEV_SETTINGS) config.vars.ZONE_DEV_SETTINGS = process.env.ZONE_DEV_SETTINGS;
-if (process.env.ZONE_MAX_PLAYERS) config.vars.ZONE_MAX_PLAYERS = process.env.ZONE_MAX_PLAYERS;
 if (process.env.CELLD_QUEUE_RELAY_MESH) {
   config.vars.CELLD_QUEUE_RELAY_MESH = process.env.CELLD_QUEUE_RELAY_MESH;
 }
-config.secrets = {
-  required: [
-    'DISTRIBUTED_INTERNAL_SECRET',
-    'GAME_TICKET_SECRET',
-    'CELLD_QUEUE_RELAY_URL',
-    'ZONE_MAX_PLAYERS',
-    'ZONE_WORLD_PUSH',
-    'ZONE_FACT_BATCH',
-    'ZONE_UPDATE_RATES',
-  ],
-};
+for (const key of runtimeSecrets) {
+  delete config.vars[key];
+}
+config.secrets = { required: runtimeSecrets };
 mkdirSync(dirname(target), { recursive: true });
 writeFileSync(target, `${JSON.stringify(config, null, 2)}\n`);

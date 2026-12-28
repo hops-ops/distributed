@@ -69,10 +69,28 @@ spec:
           name: mobpit
           key: GAME_TICKET_SECRET
     - name: ZONE_MAX_PLAYERS
-      value: {{ .Values.rooms.maxPlayers | default "32" | quote }}
+      value: {{ index .Values.worker.vars "ZONE_MAX_PLAYERS" | default (.Values.rooms.maxPlayers | default "32") | quote }}
     - name: ZONE_WORLD_PUSH
       value: {{ index .Values.worker.vars "ZONE_WORLD_PUSH" | default "1" | quote }}
     - name: ZONE_FACT_BATCH
       value: {{ index .Values.worker.vars "ZONE_FACT_BATCH" | default "16" | quote }}
     - name: ZONE_UPDATE_RATES
       value: {{ index .Values.worker.vars "ZONE_UPDATE_RATES" | default "1" | quote }}
+    - name: ZONE_DEV_SETTINGS
+      value: {{ index .Values.worker.vars "ZONE_DEV_SETTINGS" | default "1" | quote }}
+    - name: ZONE_TICK_HZ
+      value: {{ index .Values.worker.vars "ZONE_TICK_HZ" | default "30" | quote }}
+    - name: ZONE_PATCH_HZ
+      value: {{ index .Values.worker.vars "ZONE_PATCH_HZ" | default "20" | quote }}
+    - name: ZONE_PERSIST_MS
+      value: {{ index .Values.worker.vars "ZONE_PERSIST_MS" | default "60000" | quote }}
+    - name: ZONE_DORMANT_AFTER_MS
+      value: {{ index .Values.worker.vars "ZONE_DORMANT_AFTER_MS" | default "10000" | quote }}
+    - name: ZONE_HIBERNATE_AFTER_MS
+      value: {{ index .Values.worker.vars "ZONE_HIBERNATE_AFTER_MS" | default "10000" | quote }}
+    - name: ZONE_FACT_SERVICE
+      value: {{ index .Values.worker.vars "ZONE_FACT_SERVICE" | default "mobpit-rooms" | quote }}
+    - name: ZONE_CONTENT_ROLLOUT
+      value: {{ index .Values.worker.vars "ZONE_CONTENT_ROLLOUT" | default "world" | quote }}
+    - name: OUTBOX_DRAIN_INTERVAL_MS
+      value: {{ index .Values.worker.vars "OUTBOX_DRAIN_INTERVAL_MS" | default "5000" | quote }}

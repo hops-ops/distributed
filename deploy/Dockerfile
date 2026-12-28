@@ -66,7 +66,7 @@ WORKDIR /src
 COPY --from=cells-build /src/examples/game/cells/build ./build
 COPY --from=cells-build /src/examples/game/cells/wrangler.jsonc ./wrangler.jsonc
 COPY deploy/workerd-wrangler.mjs ./workerd-wrangler.mjs
-ENV ZONE_DEV_SETTINGS=0 CELLD_QUEUE_RELAY_MESH=1
+ENV CELLD_QUEUE_RELAY_MESH=1
 RUN node workerd-wrangler.mjs wrangler.jsonc /out/wrangler.json && \
     cp -a build /out/build
 FROM docker.io/cloudflare/workerd:1.20261223.1 AS mobpit-cells

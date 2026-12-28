@@ -10,10 +10,11 @@ data:
     set -euo pipefail
     k() { kubectl --insecure-skip-tls-verify=false "$@"; }
     copy_secret() {
-      k get namespace "$WORKLOAD_NAMESPACE" >/dev/null
+      k get namespace "$WORKLOAD_NAMESPACE" >/dev/null || return 1
       local internal ticket
-      internal="$(k -n "$NAMESPACE" get secret mobpit -o jsonpath='{.data.DISTRIBUTED_INTERNAL_SECRET}')"
-      ticket="$(k -n "$NAMESPACE" get secret mobpit -o jsonpath='{.data.GAME_TICKET_SECRET}')"
+      internal="$(k -n "$NAMESPACE" get secret mobpit -o jsonpath='{.data.DISTRIBUTED_INTERNAL_SECRET}')" || return 1
+      ticket="$(k -n "$NAMESPACE" get secret mobpit -o jsonpath='{.data.GAME_TICKET_SECRET}')" || return 1
+      [ -n "$internal" ] && [ -n "$ticket" ] || return 1
       k -n "$WORKLOAD_NAMESPACE" create secret generic mobpit \
         --from-literal=DISTRIBUTED_INTERNAL_SECRET="$(printf '%s' "$internal" | base64 -d)" \
         --from-literal=GAME_TICKET_SECRET="$(printf '%s' "$ticket" | base64 -d)" \
@@ -22,18 +23,19 @@ data:
     rebuild() {
       command -v docker >/dev/null || return 0
       [ -S /var/run/docker.sock ] || return 0
-      local ctx
+      local ctx status=0
       ctx="$(mktemp -d)"
-      cp "$CELLS/wrangler.jsonc" "$ctx/"
-      cp -a "$CELLS/build" "$ctx/build"
-      cp "$REPO/deploy/workerd-wrangler.mjs" "$ctx/"
-      cp "$REPO/deploy/workerd.Dockerfile" "$ctx/Dockerfile"
-      docker build \
-        --build-arg ZONE_DEV_SETTINGS=1 \
-        --build-arg ZONE_MAX_PLAYERS="${ZONE_MAX_PLAYERS:-}" \
-        --build-arg CELLD_QUEUE_RELAY_MESH=1 \
-        -t "$IMAGE" "$ctx"
+      cp "$CELLS/wrangler.jsonc" "$ctx/" || status=1
+      cp -a "$CELLS/build" "$ctx/build" || status=1
+      cp "$REPO/deploy/workerd-wrangler.mjs" "$ctx/" || status=1
+      cp "$REPO/deploy/workerd.Dockerfile" "$ctx/Dockerfile" || status=1
+      if [ "$status" -eq 0 ]; then
+        docker build \
+          --build-arg CELLD_QUEUE_RELAY_MESH=1 \
+          -t "$IMAGE" "$ctx" || status=1
+      fi
       rm -rf "$ctx"
+      return "$status"
     }
     rollout() {
       k -n "$WORKLOAD_NAMESPACE" rollout restart "deployment/workerd" >/dev/null
@@ -47,11 +49,14 @@ data:
       fi
       if [ -f "$CELLS/build/worker/shim.mjs" ] && [ "$stamp" != "$last" ]; then
         echo "cells build $stamp"
-        rebuild || echo "image rebuild skipped or failed; serving the setup image" >&2
-        if rollout; then
-          last="$stamp"
+        if rebuild; then
+          if rollout; then
+            last="$stamp"
+          else
+            echo "workerd rollout failed; retrying" >&2
+          fi
         else
-          echo "workerd rollout failed; retrying" >&2
+          echo "image rebuild failed; retrying" >&2
         fi
       fi
       sleep 3

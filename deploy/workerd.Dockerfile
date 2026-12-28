@@ -10,12 +10,8 @@ WORKDIR /src
 COPY wrangler.jsonc ./wrangler.jsonc
 COPY build ./build
 COPY workerd-wrangler.mjs ./workerd-wrangler.mjs
-ARG ZONE_DEV_SETTINGS=1
-ARG ZONE_MAX_PLAYERS=
 ARG CELLD_QUEUE_RELAY_MESH=1
-ENV ZONE_DEV_SETTINGS=${ZONE_DEV_SETTINGS} \
-    ZONE_MAX_PLAYERS=${ZONE_MAX_PLAYERS} \
-    CELLD_QUEUE_RELAY_MESH=${CELLD_QUEUE_RELAY_MESH}
+ENV CELLD_QUEUE_RELAY_MESH=${CELLD_QUEUE_RELAY_MESH}
 RUN node workerd-wrangler.mjs wrangler.jsonc /out/wrangler.json && \
     cp -a build /out/build
 
