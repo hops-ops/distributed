@@ -46,7 +46,7 @@ export async function startDemo(demo, { env = {}, port = 0 } = {}) {
 export async function until(predicate, timeoutMs = 10_000, what = 'condition') {
 	const start = Date.now();
 	while (!predicate()) {
-		if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+		if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${typeof what === 'function' ? what() : what}`);
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	}
 }
@@ -57,7 +57,7 @@ export async function eventually(probe, timeoutMs = 10_000, what = 'condition') 
 	for (;;) {
 		const value = await probe();
 		if (value) return value;
-		if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+		if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${typeof what === 'function' ? what() : what}`);
 		await new Promise((resolve) => setTimeout(resolve, 50));
 	}
 }

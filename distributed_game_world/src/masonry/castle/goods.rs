@@ -128,7 +128,7 @@ impl Works {
         let plan = &mut self.plan;
         let back = y + deep;
         let table = plan.spot(0, [x + 1700, y + 1700, FLOOR], 0.05);
-        plan.table(table, [1900, 760, 740]);
+        plan.table(table, [1900, 760, 740], [80, 3], (Oak, 0));
         for (at, wide, form) in [
             ([-620, 90], [190, 250], JUG),
             ([-380, -140], [95, 105], MUG),
@@ -170,7 +170,7 @@ impl Works {
         let bar = Seat::new([-440, -18, 1300], [880, 36, 36], Iron);
         plan.seats.push(bar.on(hearth));
         let hook = plan.part(hearth, [0, 0, 1300], [0., 0., 0., 1.]);
-        plan.kettle(hook, 330, [260, 190]);
+        plan.cauldron(hook, 330, [260, 190]);
     }
 
     /// Strips of cloth that hang from a pole on two irons. The wall is where x

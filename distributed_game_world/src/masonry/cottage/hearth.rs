@@ -134,7 +134,7 @@ pub fn fire(plan: &mut Plan) {
     );
     plan.seats.push(bar);
     let hook = plan.spot(0, [x, y, mm(HEAD) - 60], 1.2);
-    plan.kettle(hook, 160, [260, 190]);
+    plan.cauldron(hook, 160, [260, 190]);
     let front = mm(STACK[0][1]);
     for (y, size) in [
         (BREAST[0] * 70 + 130, [230, 300]),

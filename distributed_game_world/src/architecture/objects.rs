@@ -157,9 +157,11 @@ fn course(mesh: &mut Mesh, origin: Point, side: &[(f32, f32)], stones: usize, st
     let first = (JOINT + WORN) / reach;
     across.extend((0..=steps).map(|k| (first + (arc - 2. * first) * k as f32 / steps as f32, 0.)));
     across.push((arc - JOINT / reach, WORN));
+    // The dark behind the joints, also below a flat top.
+    let top = side.iter().fold(f32::MIN, |top, (y, _)| top.max(*y));
     let bed: Vec<_> = side
         .iter()
-        .map(|&(y, r)| (y, r - 0.02, tint(stone, 0.35)))
+        .map(|&(y, r)| (y.min(top - 0.02), r - 0.02, tint(stone, 0.35)))
         .collect();
     mesh.lathe(origin, &bed, 36, 0., 0.);
     for i in 0..stones {
@@ -187,6 +189,7 @@ fn course(mesh: &mut Mesh, origin: Point, side: &[(f32, f32)], stones: usize, st
 
 pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
     const IRON: Color = [0.25, 0.21, 0.18];
+    const SOOT: Color = [0.022, 0.019, 0.017];
     let mut lay = |side: &[(f32, f32)], stones| {
         let side: Vec<_> = side.iter().map(|&(y, part)| (y, r * part)).collect();
         course(mesh, origin, &side, stones, palette.stone);
@@ -236,7 +239,7 @@ pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
     );
     // An iron bowl on a foot, its rim rolled over. The reversed inward slope
     // leads to the bed of coals, where the renderer places the flames.
-    let bowl = [
+    let iron = [
         (1.79, 0.34),
         (1.83, 0.34),
         (1.86, 0.23),
@@ -249,15 +252,12 @@ pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
         (2.335, 0.845),
         (2.36, 0.84),
         (2.368, 0.81),
-        (2.35, 0.775),
-        (2.24, 0.66),
-        (2.14, 0.49),
     ];
-    let mut bowl: Vec<_> = bowl
-        .into_iter()
-        .map(|(y, part)| (y, r * part, IRON, Surface::Metal))
+    let sooty = [(2.35, 0.775), (2.24, 0.66), (2.14, 0.49), (2.09, 0.)];
+    let bowl: Vec<_> = (iron.map(|at| (at, IRON)).into_iter())
+        .chain(sooty.map(|at| (at, SOOT)))
+        .map(|((y, part), color)| (y, r * part, color, Surface::Metal))
         .collect();
-    bowl.push((2.09, r * 0.29, [0.19, 0.09, 0.035], Surface::Rock));
     mesh.lathe_tagged(origin, &bowl, 48, 0., 0.);
     // Three charred billets nest above the coals just below the rim.
     for j in 0..3 {
@@ -267,16 +267,8 @@ pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
             end(-0.47, 2.21),
             end(0.41, 2.32),
             [0.066, 0.051],
-            [0.12, 0.065, 0.033],
+            SOOT,
             6,
-            Surface::Timber,
-        );
-        mesh.limb_as(
-            end(-0.41, 2.263),
-            end(0.35, 2.368),
-            [0.016, 0.009],
-            [0.44, 0.09, 0.021],
-            4,
             Surface::Timber,
         );
     }

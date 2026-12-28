@@ -991,7 +991,24 @@ fn a_jump_clears_a_mobs_slam() {
 #[test]
 fn a_laser_hits_the_mob_it_was_aimed_at_and_bounces_off_obstacles() {
     let clock = ManualClock::new();
-    let mut room = host("pit.0.0", &clock);
+    // A crystal stands in its middle, where nobody ever builds.
+    let at = (-1, -4);
+    let mut room = host(&format!("pit.{}.{}", at.0, at.1), &clock);
+    let radius = 1.5;
+    // What a level shot meets of the room itself, as the page works it out.
+    let walls = |x: f32, y: f32, z: f32, yaw: f32| {
+        game_sim::mobpit::laser_path(&game_sim::mobpit::LaserShot {
+            seed: DEFAULT_SEED,
+            room_x: at.0,
+            room_y: at.1,
+            x,
+            y,
+            z: z + mobpit_rooms::HIP_HEIGHT,
+            dx: yaw.cos(),
+            dy: yaw.sin(),
+            dz: 0.0,
+        })
+    };
     let (client, player) = join(&mut room, "ana");
     for _ in 0..3 {
         tick(&mut room, &clock);
@@ -1002,7 +1019,11 @@ fn a_laser_hits_the_mob_it_was_aimed_at_and_bounces_off_obstacles() {
         .zone()
         .mob_positions()
         .into_iter()
-        .filter(|m| m.3)
+        .filter(|m| {
+            let wall = walls(me.x, me.y, me.z, (m.2 - me.y).atan2(m.1 - me.x));
+            let far = |x: f32, y: f32| (x - me.x).hypot(y - me.y);
+            m.3 && wall.first().is_none_or(|w| far(w.x, w.y) > far(m.1, m.2))
+        })
         .min_by(|a, b| {
             let d = |m: &(u32, f32, f32, bool)| (m.1 - me.x).powi(2) + (m.2 - me.y).powi(2);
             d(a).total_cmp(&d(b))
@@ -1052,8 +1073,8 @@ fn a_laser_hits_the_mob_it_was_aimed_at_and_bounces_off_obstacles() {
         !verdicts[1].2 && verdicts[1].3 == 0.0,
         "uncompensated: no rewind"
     );
-    // Straight into the central pillar (0, 0, r 2.5): it bounces straight
-    // back off its surface, the normal facing the shooter.
+    // Straight into the crystal: it bounces straight back off its surface, the
+    // normal facing the shooter.
     let fire = |room: &mut ZoneHost<MobPit>, seq: u32, n: u16, yaw: f32| {
         room.push_input(
             client,
@@ -1085,11 +1106,11 @@ fn a_laser_hits_the_mob_it_was_aimed_at_and_bounces_off_obstacles() {
     };
     let to_centre = (0.0 - me.y).atan2(0.0 - me.x);
     let (_, path) = fire(&mut room, 3, 9, to_centre);
-    let first = path.first().expect("met the pillar");
-    let from_centre = (first.x * first.x + first.y * first.y).sqrt();
+    let first = path.first().expect("met the crystal");
+    let off = first.x.hypot(first.y);
     assert!(
-        (from_centre - 2.5).abs() < 0.2,
-        "met the pillar: {from_centre} {path:?}"
+        (off - radius).abs() < 0.2,
+        "met the crystal: {off} {path:?}"
     );
     let back = [me.x - first.x, me.y - first.y];
     let len = (back[0] * back[0] + back[1] * back[1]).sqrt();
@@ -1097,8 +1118,8 @@ fn a_laser_hits_the_mob_it_was_aimed_at_and_bounces_off_obstacles() {
         (first.nx * back[0] + first.ny * back[1]) / len > 0.99,
         "the normal faces the shooter: {first:?}"
     );
-    // A bank shot: off the pillar into a mob it could not see straight
-    // on. Find the aim with the room's own static path (the page's pure).
+    // A bank shot: off the crystal into a mob it could not see straight
+    // on.
     let me = room.zone().player_state(player).expect("in").0;
     let mobs: Vec<(u32, f32, f32)> = room
         .zone()
@@ -1115,29 +1136,21 @@ fn a_laser_hits_the_mob_it_was_aimed_at_and_bounces_off_obstacles() {
     let bank = (-400..=400)
         .map(|i| to_centre + i as f32 * 0.001)
         .find_map(|yaw| {
-            let path = game_sim::mobpit::laser_path(&game_sim::mobpit::LaserShot {
-                seed: DEFAULT_SEED,
-                x: me.x,
-                y: me.y,
-                z: me.z + mobpit_rooms::HIP_HEIGHT,
-                dx: yaw.cos(),
-                dy: yaw.sin(),
-                ..Default::default()
-            });
+            let path = walls(me.x, me.y, me.z, yaw);
             let (p0, p1) = (path.first()?, path.get(1)?);
-            let on_pillar = ((p0.x * p0.x + p0.y * p0.y).sqrt() - 2.5).abs() < 0.2;
+            let on_crystal = (p0.x.hypot(p0.y) - radius).abs() < 0.2;
             // Clear on the way in, dead on the way out.
             let target = mobs
                 .iter()
                 .copied()
                 .find(|&m| near(p0.x, p0.y, p1.x, p1.y, m) < 0.15)?;
             let clear_in = mobs.iter().all(|&m| near(me.x, me.y, p0.x, p0.y, m) > 1.5);
-            (on_pillar && clear_in).then_some((yaw, target.0))
+            (on_crystal && clear_in).then_some((yaw, target.0))
         });
-    let (yaw, target) = bank.expect("an aim that banks off the pillar into a mob");
+    let (yaw, target) = bank.expect("an aim that banks off the crystal into a mob");
     let (hit, path) = fire(&mut room, 4, 10, yaw);
     assert_eq!(hit, Some(target), "bank shot: {path:?}");
-    assert_eq!(path.len(), 2, "pillar, then the mob: {path:?}");
+    assert_eq!(path.len(), 2, "crystal, then the mob: {path:?}");
 }
 
 /// The page draws the shot before the room says what it met.
@@ -1664,26 +1677,17 @@ fn ruin(room: &ZoneHost<MobPit>) -> (usize, usize) {
     )
 }
 
-/// The kinds of the pit and of what came out of a wall.
-const PIT: u16 = 4;
+/// The kinds of the parts of a building and of what came out of it.
+const RUIN: u16 = 11;
 const LOOSE: u16 = 6;
 
-/// What a client knows of the room's wall.
+/// What a client knows of the room's building.
 fn seen(
     mirror: &distributed_game::ClientMirror,
 ) -> std::collections::BTreeMap<u32, Vec<distributed_game::schema::FieldValue>> {
-    let schema = MobPit::schema();
-    let ruin = |f: &distributed_game::schema::FieldDef| f.name == "ruin";
-    let place = schema.get(PIT).unwrap().fields.iter().position(ruin);
-    mirror
-        .entities
-        .iter()
-        .filter_map(|(&id, e)| match e.kind {
-            LOOSE => Some((id, e.fields.clone())),
-            PIT => Some((id, vec![e.fields[place.unwrap()].clone()])),
-            _ => None,
-        })
-        .collect()
+    let of_it = mirror.entities.iter();
+    let of_it = of_it.filter(|(_, e)| [RUIN, LOOSE].contains(&e.kind));
+    of_it.map(|(&id, e)| (id, e.fields.clone())).collect()
 }
 
 #[test]
@@ -1700,7 +1704,7 @@ fn a_winter_blast_breaks_the_wall_and_a_second_cut_floods_the_dry_hollow() {
     room.zone_mut().place_player(player, 4.5, 4.5);
     let view = |r: &ZoneHost<MobPit>| Project::<PitView>::view(r.zone()).unwrap();
     let before = view(&room);
-    assert!(before.earth.is_empty() && before.ruin.is_empty());
+    assert!(before.earth.is_empty() && before.ruin == 0);
     let charge = PitInput {
         buttons: PitInput::FIRE | PitInput::BED_TWO,
         // Aim at the end stone (6.44, 8.94) from the rise south of it.
@@ -1710,7 +1714,7 @@ fn a_winter_blast_breaks_the_wall_and_a_second_cut_floods_the_dry_hollow() {
     room.push_input(client, 1, 1, &charge.to_payload());
     tick(&mut room, &clock);
     let hit = view(&room);
-    assert!(!hit.earth.is_empty() && !hit.ruin.is_empty());
+    assert!(!hit.earth.is_empty() && hit.ruin > 0);
     assert_eq!(hit.cracks_lo | hit.cracks_hi, 0);
 
     // Open the bank to the east. Even the north end of the first cut,
@@ -1766,7 +1770,7 @@ fn everyone_sees_the_same_broken_wall() {
     };
     watch(&mut room, &mut mirrors, 5);
     let whole = seen(&mirrors[0].1);
-    assert_eq!(whole.len(), 1, "a pit and nothing loose");
+    assert!(whole.is_empty(), "nothing broken and nothing loose");
     for seq in 1..400 {
         // In first person a swing goes where the player looks.
         let input = PitInput {
@@ -1790,7 +1794,8 @@ fn everyone_sees_the_same_broken_wall() {
     }
     watch(&mut room, &mut mirrors, 30);
     let first = seen(&mirrors[0].1);
-    assert_eq!(first.len() - 1, ruin(&room).1, "all that is loose");
+    let loose = mirrors[0].1.entities.values().filter(|e| e.kind == LOOSE);
+    assert_eq!(loose.count(), ruin(&room).1, "all that is loose");
     assert!(first.len() > 3 && first != whole);
     assert_eq!(first, seen(&mirrors[1].1), "who comes late");
     assert_eq!(first, seen(&mirrors[2].1), "who looks in from next door");
@@ -1839,7 +1844,127 @@ fn a_stone_is_seen_however_many_came_before() {
     observe(&mut room, &clock, mason.0, &mut mirror);
     let loose = ruin(&room).1;
     assert!(loose > 3, "{loose}");
-    assert_eq!(seen(&mirror).len() - 1, loose);
+    let seen = mirror.entities.values().filter(|e| e.kind == LOOSE);
+    assert_eq!(seen.count(), loose);
+}
+
+/// The hex of all parts of the building that a client knows.
+fn told(mirror: &distributed_game::ClientMirror) -> String {
+    use distributed_game::schema::FieldValue;
+    let parts = mirror.entities.values().filter(|e| e.kind == RUIN);
+    let bytes = parts.flat_map(|e| match &e.fields[..] {
+        [FieldValue::Bytes(damage)] => damage.clone(),
+        other => panic!("{other:?}"),
+    });
+    bytes.map(|b| format!("{b:02x}")).collect()
+}
+
+/// All of its damage would go to everybody, twenty times a second.
+#[test]
+fn a_shot_at_a_broken_castle_tells_only_what_it_broke() {
+    use distributed_game::collide::{Ray, Target};
+    use distributed_game::ClientMirror;
+    use distributed_game_world::masonry::wire;
+    use game_sim::mobpit::{LASER_MASK, LAYER_PIECE};
+    let zone = "pit.-2.2";
+    let clock = ManualClock::new();
+    let context = game_sim::mobpit::PitRoomContext {
+        seed: DEFAULT_SEED,
+        x: -2,
+        y: 2,
+    };
+    let mut movement = game_sim::mobpit::RoomMovement::new(context);
+    movement.tell(&Default::default());
+    let castle = movement.ruin().expect("a castle");
+    // A bit is off each of its stones.
+    let mut standing = castle.built().pieces;
+    for piece in standing.iter_mut().filter(|p| p.cells.count() > 9) {
+        let first = piece.cells.iter().next().expect("a voxel");
+        piece.cells.take(first);
+    }
+    let damage = wire::pack_damage(castle, &standing).concat();
+    let mut room = host(zone, &clock);
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&room.hibernate_state().unwrap()).unwrap();
+    let hex: String = damage.iter().map(|b| format!("{b:02x}")).collect();
+    saved["ruin"]["standing"] = hex.into();
+    room.restore(&serde_json::to_vec(&saved).unwrap(), "");
+
+    // How many bytes of parts of it a client gets in so many ticks.
+    let watch = |room: &mut ZoneHost<MobPit>, client, mirror: &mut ClientMirror, ticks| {
+        let mut bytes = 0;
+        for _ in 0..ticks {
+            for out in tick(room, &clock) {
+                let Outbound::Frame { client: to, frame } = out else {
+                    continue;
+                };
+                if to != client {
+                    continue;
+                }
+                if let ServerMessage::Delta(delta) = mirror.apply(&frame).expect("a frame") {
+                    let new = delta.creates.iter().map(|e| e.id);
+                    let ids = new.chain(delta.updates.iter().map(|e| e.id));
+                    let parts = ids.filter(|id| mirror.entities[id].kind == RUIN);
+                    let long = |id| match &mirror.entities[&id].fields[0] {
+                        distributed_game::schema::FieldValue::Bytes(damage) => damage.len(),
+                        other => panic!("{other:?}"),
+                    };
+                    bytes += parts.map(long).sum::<usize>();
+                }
+            }
+        }
+        bytes
+    };
+    let (mason, player) = join(&mut room, "mason");
+    let mut known = ClientMirror::new();
+    let all = watch(&mut room, mason, &mut known, 300);
+    assert!(damage.len() > 10_000 && all >= damage.len(), "{all}");
+
+    // Two metres from a stone, with nothing in between.
+    let aim = PitInput {
+        yaw: std::f32::consts::FRAC_PI_2,
+        pitch: -0.2,
+        buttons: PitInput::FIRE | PitInput::AIM,
+        ..PitInput::default()
+    };
+    let solids = movement.colliders();
+    let clear = castle.built().pieces.iter().any(|p| {
+        let [x, y, _] = p.center(castle);
+        room.zone_mut().place_player(player, x, y - 2.);
+        let me = room.zone().player_state(player).expect("in").0;
+        let eye = [me.x, me.y, me.z + mobpit_rooms::EYE_HEIGHT];
+        let hit = solids.raycast(&Ray::new(eye, aim.aim_dir(), 3.).mask(LASER_MASK));
+        let stone = |i| solids.get(i).is_some_and(|c| c.layers == LAYER_PIECE);
+        hit.is_some_and(|h| h.distance > 1. && matches!(h.target, Target::Static(i) if stone(i)))
+    });
+    assert!(clear, "a stone to shoot at");
+    let news = (1..600).find_map(|seq| {
+        let input = PitInput {
+            shot: seq as u16,
+            ..aim
+        };
+        let input = distributed_game::GameInput::to_payload(&input);
+        room.push_input(mason, seq, room.tick() as u32, &input);
+        room.zone_mut().set_player_hp(player, 100);
+        let news = watch(&mut room, mason, &mut known, 1);
+        (news > 0).then_some(news)
+    });
+    let news = news.expect("something broke");
+    println!("{} bytes of damage, {news} for a shot", damage.len());
+    assert!(news < damage.len() / 10, "{news} of {}", damage.len());
+
+    // Who comes late or comes back has all of it.
+    let (late, _) = join(&mut room, "late");
+    let mut theirs = ClientMirror::new();
+    watch(&mut room, late, &mut theirs, 300);
+    let token = known.welcome.as_ref().unwrap().reconnect_token.clone();
+    room.disconnect(mason, false);
+    let back = room.reconnect(&token, 0).expect("back").client;
+    watch(&mut room, back, &mut known, 300);
+    let now: serde_json::Value = serde_json::from_slice(&room.hibernate_state().unwrap()).unwrap();
+    for mirror in [&theirs, &known] {
+        assert_eq!(told(mirror), now["ruin"]["standing"].as_str().unwrap());
+    }
 }
 
 /// The restored room has the same ruin, the way leads through it in both

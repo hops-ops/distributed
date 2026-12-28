@@ -25,6 +25,7 @@ pub(crate) use works::{Lamp, Works};
 pub(crate) struct State {
     pub damage: Damage,
     detail: Distance,
+    winter: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,7 +47,7 @@ impl State {
 
     /// Distance is to the closest point on the block. Overlap each
     /// threshold so reversing a metre doesn't rebuild the entire block.
-    pub(crate) fn update_detail(&mut self, distance: f64) -> bool {
+    pub(crate) fn update(&mut self, distance: f64, winter: bool) -> bool {
         let inside = if self.near() { 12. } else { 8. };
         let outside = if self.skyline() { 42. } else { 49. };
         let next = if distance < inside {
@@ -56,8 +57,8 @@ impl State {
         } else {
             Distance::Street
         };
-        let changed = next != self.detail;
-        self.detail = next;
+        let changed = next != self.detail || winter != self.winter;
+        (self.detail, self.winter) = (next, winter);
         changed
     }
 }
@@ -73,7 +74,7 @@ const INK: Color = [0.053, 0.068, 0.072];
 #[cfg(target_arch = "wasm32")]
 const OAK: Color = [0.52, 0.279, 0.123];
 const COPPER: Color = [0.087, 0.307, 0.27];
-const LAMP: Color = [1., 0.53, 0.16];
+const LAMP: Color = [0.80, 0.74, 0.62];
 const DYES: [Color; 6] = [
     [0.46, 0.056, 0.032],
     [0.061, 0.183, 0.29],
@@ -248,8 +249,12 @@ impl Shop<'_> {
                 _ => {}
             }
         });
+        // The boards on the ground outlast all that stood on them.
+        let [w, d] = [b.width, b.depth].map(|v| 2. * (v - 0.7 * WALL));
+        self.block([0., 0., 0.], [w, 0.022, d], of::FLOOR);
         for l in 0..=b.floors {
             if !b.standing(damage, l) {
+                self.stumps(b.floor(l));
                 self.rubble([0., b.floor(l), 0.], b.width * 1.86, b.key, None);
                 break;
             }
@@ -327,6 +332,8 @@ pub(super) fn build(
         let [w, d] = if b.turn % 2 == 1 { [d, w] } else { [w, d] };
         let [w, d] = [w, d].map(|v| v - 0.16);
         works.hall = [x - w, z - d, x + w, z + d, b.roof()];
+        let tone = grid::unit(grid::hash32(b.key ^ 77));
+        works.tone = tone;
         // The hall, shops, and most of the flats over them.
         works.lit = if b.trade == Trade::Hall {
             !0
@@ -341,7 +348,7 @@ pub(super) fn build(
             state,
             dye,
             style,
-            tone: grid::unit(grid::hash32(b.key ^ 77)),
+            tone,
             coat: ((b.key >> 5) % 6) as u8,
             paint: [11, 3, 12, 13, 2, 14][(b.key >> 8) as usize % 6],
             quoins: matches!(style, Style::Brick | Style::Render) && b.key & 16 != 0,
@@ -416,6 +423,20 @@ mod tests {
             let wide = all.map(|v| v.len() as f32 / vertices.max(1) as f32);
             assert!(vertices == 0 || wide == [3., 2., 2., 2., 4.]);
             assert!(all.iter().all(|v| v.iter().all(|x| x.is_finite())));
+            for code in skin.uv1.iter().skip(1).step_by(2) {
+                use distributed_game_world::masonry::Material::*;
+                let [material, paint] = [*code as u32 % 32, *code as u32 / 32 % 256];
+                // `village.wgsl` is not in the program of a town (`ruin::looks`).
+                let village = [
+                    (Oak, 15..16),
+                    (Pine, 15..16),
+                    (Plasterboard, 4..5),
+                    (Glasswool, 20..25),
+                ]
+                .into_iter()
+                .any(|(of, paints)| of as u32 == material && paints.contains(&paint));
+                assert!(!village, "material {material} with paint {paint}");
+            }
             let at =
                 |v: &[f32], i: u32| -> Point { std::array::from_fn(|k| v[3 * i as usize + k]) };
             for ids in skin.indices.as_chunks::<3>().0 {
@@ -597,7 +618,7 @@ mod tests {
             (14., true, Distance::Street),
             (10., false, Distance::Street),
         ] {
-            assert_eq!(state.update_detail(distance), changed);
+            assert_eq!(state.update(distance, false), changed);
             assert_eq!(state.detail, detail);
         }
     }

@@ -7,7 +7,7 @@
 //! A joint keeps what it passes on. After a change only what is near is out of
 //! balance, and that is where the search looks at single pieces. Further away
 //! they move in blocks.
-use super::{find, Breaks, Cluster, Joint, Piece, Plan, CELL, GROUND, MORTAR, V3};
+use super::{find, Breaks, Cluster, Form, Joint, Piece, Plan, CELL, GROUND, MORTAR, V3};
 use std::collections::HashMap;
 
 /// Displacement and rotation of a piece, or force and moment on it.
@@ -421,18 +421,15 @@ impl Spring {
     }
 }
 
-/// How much of what it can bear a joint is asked for. `inner` is the centre of
-/// its first piece.
-fn strain(joint: &Joint, inner: V3, still: bool) -> f64 {
+/// How much of what it can bear a joint is asked for.
+fn strain(joint: &Joint, still: bool) -> f64 {
     let area = f64::from(joint.area);
     let [_, u, v] = joint.reach.map(f64::from);
     let of = joint.moment.map(f64::from);
     // Force and moment along its own axes.
     let axes = joint.axes.map(|a| a.map(f64::from));
     let [force, moment] = halves(joint.force).map(|v| axes.map(|a| along(v, a)));
-    let arm = std::array::from_fn(|k| f64::from(joint.center[k] - inner[k]));
-    let away = if along(arm, axes[0]) >= 0. { 1. } else { -1. };
-    let pressure = -away * force[0] / area;
+    let pressure = -force[0] / area;
     let bent = moment[1].abs() * v / of[1] + moment[2].abs() * u / of[2];
     let slide = force[1].hypot(force[2]) / area + moment[0].abs() * u.hypot(v) / of[0];
     let bond = joint.bond;
@@ -468,7 +465,12 @@ fn bend(plan: &Plan, piece: &Piece, holds: &[Hold]) -> (f64, f32) {
     let middle = frame.place(seat.point(seat.grid.map(|n| 0.5 * f32::from(n))));
     let cell = seat.cell().map(f64::from);
     let half = 0.5 * cell[long] * f64::from(seat.grid[long]);
-    let bends = f64::from(seat.material.traits().bends);
+    // An open section is as much weaker as it is lighter.
+    let part = match seat.form {
+        Form::Rolled(_) => seat.form.fills(),
+        _ => 1.,
+    };
+    let bends = f64::from(seat.material.traits().bends * part);
     if piece.cells.count() == seat.volume() {
         // Most carry far less than would matter, wherever that is.
         let [a, b] = across.map(|k| cell[k] * f64::from(seat.grid[k]));
@@ -649,6 +651,8 @@ impl Search {
             // A thin board gives, and leaves the weight to what it is nailed to.
             let gives = match seat.breaks() {
                 Breaks::Tears => true,
+                // A sheet bends out of the way, a beam does not.
+                Breaks::Folds => seat.gives(),
                 Breaks::Splinters | Breaks::Crumbles | Breaks::Flakes => seat.is_board(),
                 Breaks::Chunks | Breaks::Shatters => false,
             };
@@ -673,8 +677,7 @@ impl Search {
         let mut joints = Vec::with_capacity(self.springs.len());
         for spring in &self.springs {
             let joint = &cluster.joints[spring.joint];
-            let first = self.bodies.at[usize::from(joint.of[0])];
-            joints.push((spring.joint, strain(joint, first, still)));
+            joints.push((spring.joint, strain(joint, still)));
             for (&place, sign) in joint.of.iter().zip([1., -1.]) {
                 let place = usize::from(place);
                 if let Some(holds) = holds.get_mut(&place) {

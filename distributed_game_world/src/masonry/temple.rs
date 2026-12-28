@@ -5,8 +5,15 @@
 //! The first lattice begins at a corner of the entablature. The frieze sets all
 //! places along it: every second triglyph is above a column, and the last one
 //! is at the corner. So the columns stand closer there, as they do in Greece.
-use super::{roll, Form, Frame, Hall, Material, Plan, Seat, V3};
+use super::{
+    material::{STATUARY, VOLUTE},
+    roll, Form, Frame, Hall, Material, Plan, Relief, Seat, DRUM, V3,
+};
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 use Material::{Limestone, Marble, Oak, Tile};
+
+mod offerings;
+mod statue;
 
 /// Lower diameter of a column (mm). Its height is five and a half of these.
 const WIDE: i16 = 800;
@@ -279,7 +286,7 @@ impl Site {
         let Form::Round { flutes: 1.., .. } = seat.form else {
             return seat;
         };
-        let (sin, cos) = (std::f32::consts::TAU * self.roll(23)).sin_cos();
+        let (sin, cos) = (TAU * self.roll(23)).sin_cos();
         let up = if self.roll(24) < 0.5 { 0. } else { 1. };
         let on = [0.5 + 0.5 * cos, 0.5 + 0.5 * sin, up];
         let at = std::array::from_fn(|k| seat.at[k] + (f32::from(seat.size[k]) * on[k]) as i16);
@@ -370,6 +377,7 @@ pub fn temple(key: u32, on: Frame) -> Plan {
         ionic(&mut site, [along(i), along(1)]);
     }
     fallen(&mut site);
+    offerings::all(&mut site);
     site.plan
 }
 
@@ -627,6 +635,7 @@ fn room(site: &mut Site) {
         }
     }
     site.plan.halls.push(Hall {
+        frame: 0,
         from: [x0 + WALL, DOOR + WALL / 2, FLOOR],
         to: [x1 - WALL, y1 - WALL, top],
         pitch: PITCH,
@@ -661,36 +670,18 @@ static LEAVES: [[f32; 2]; 6] = [
     [0.85, 1.],
     [1., 0.98],
 ];
-/// A scroll from its front to its back: rings around an eye at both ends, and a
-/// waist that leaves room for the leaves.
-static SCROLL: [[f32; 2]; 27] = [
-    [0., 0.20],
-    [0.012, 0.24],
-    [0.024, 0.24],
-    [0.025, 0.46],
-    [0.036, 0.50],
-    [0.048, 0.50],
-    [0.049, 0.74],
-    [0.060, 0.78],
-    [0.072, 0.78],
-    [0.073, 0.98],
-    [0.085, 1.],
+/// A scroll from its front to its back, with a waist that leaves room for the
+/// leaves.
+static SCROLL: [[f32; 2]; 9] = [
+    [0., 0.98],
+    [0.02, 1.],
     [0.25, 0.98],
     [0.38, 0.82],
     [0.50, 0.76],
     [0.62, 0.82],
     [0.75, 0.98],
-    [0.915, 1.],
-    [0.927, 0.98],
-    [0.928, 0.78],
-    [0.940, 0.78],
-    [0.951, 0.74],
-    [0.952, 0.50],
-    [0.964, 0.50],
-    [0.975, 0.46],
-    [0.976, 0.24],
-    [0.988, 0.24],
-    [1., 0.20],
+    [0.98, 1.],
+    [1., 0.98],
 ];
 
 /// A slender column in the porch: nine times as high as it is wide, with a
@@ -725,21 +716,20 @@ fn ionic(site: &mut Site, [x, y]: [i16; 2]) {
     put(site, [390, 500, 170], Form::Block);
     put(site, [400, 560, 55], Form::Block);
     // The scrolls hang at the sides of the block, let into it a little. Nothing
-    // lies on them.
-    for side in [-1., 1.] {
-        let seat = Seat::new([-115, -115, 0], [230, 230, 500], Marble);
+    // lies on them. They wind away from each other: one is the other turned
+    // about.
+    for (side, turn) in [(-1., 0.), (1., PI)] {
+        let seat = Seat::new([-115, -115, 0], [230, 230, 500], Marble).paint(VOLUTE);
         let at = [
             f32::from(x) + side * 290.,
-            f32::from(y - 250),
+            f32::from(y) + side * 250.,
             f32::from(BEAM - 55 - 10 - 115),
         ];
-        let turn = [0., std::f32::consts::FRAC_PI_2, 0.];
-        site.lie(seat.form(round(&SCROLL, 0)), at, turn);
+        site.lie(seat.form(round(&SCROLL, 0)), at, [0., FRAC_PI_2, turn]);
     }
 }
 
-/// The base in the room. The god that stood on it was carried off long ago, and
-/// only the tablet with the name is left.
+/// The god in the room, on a base with a tablet that has the name.
 fn base(site: &mut Site) {
     let [x, y] = [LONG[0] / 2, ROOM[1][1] - WALL - 880];
     let mut from = FLOOR;
@@ -760,6 +750,9 @@ fn base(site: &mut Site) {
         [x + 450, y - 420, FLOOR + 870],
     ];
     site.block(tablet, Marble);
+    for seat in statue::stones([x, y, from]) {
+        site.add(seat, 0.);
+    }
 }
 
 /// The lost column lies in its drums beside the steps, like dominoes, among some
@@ -791,8 +784,8 @@ fn fallen(site: &mut Site) {
         let seat = site.chipped(seat);
         let foot = [at[0], at[1], ground + 0.5 * wide - 1.];
         // Its lattice has a corner between two quarters, where it would not lie.
-        let roll = std::f32::consts::FRAC_PI_2 + 0.36 * (site.roll(32) - 0.5);
-        site.lie(seat, foot, [roll, std::f32::consts::FRAC_PI_2 + lean, turn]);
+        let roll = FRAC_PI_2 + 0.36 * (site.roll(32) - 0.5);
+        site.lie(seat, foot, [roll, FRAC_PI_2 + lean, turn]);
         let far = high + 90. + 60. * site.roll(33);
         at = [at[0] - far * turn.sin(), at[1] + far * turn.cos()];
     }
@@ -808,7 +801,7 @@ fn fallen(site: &mut Site) {
             at: [x, y, up],
             ..seat
         };
-        site.lie(seat, on, [0., std::f32::consts::PI, turn + 0.5]);
+        site.lie(seat, on, [0., PI, turn + 0.5]);
     }
     // Two halves of a beam, and what stood on it.
     let x = f32::from(edge);
@@ -831,7 +824,7 @@ fn fallen(site: &mut Site) {
     site.lie(
         bars,
         [x + 1500., 700., ground + f32::from(HALF)],
-        [0., std::f32::consts::FRAC_PI_2, 0.4],
+        [0., FRAC_PI_2, 0.4],
     );
 }
 
@@ -858,7 +851,7 @@ fn roof(site: &mut Site) {
             at: [0.; 3],
             turn: [0., sign * s, 0., c],
         };
-        const HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
+        const HALF: f32 = FRAC_1_SQRT_2;
         let over = Frame {
             at: [0.; 3],
             turn: [HALF, sign * HALF, 0., 0.],

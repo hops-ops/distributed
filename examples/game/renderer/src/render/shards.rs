@@ -26,16 +26,10 @@ pub(super) async fn material(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Ma
             return without_sky(s,result,.24);
         }"
     );
-    let program = ShaderProgram::with_surface(
-        gpu.renderer(),
-        &source,
-        surface,
-        "fn transform_output(c:vec4<f32>)->vec4<f32>{return cave_air(c);}",
-        &[climate],
-        &[],
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let program =
+        ShaderProgram::with_surface(gpu.renderer(), &source, surface, AIR, &[climate], &[])
+            .await
+            .map_err(|e| e.to_string())?;
     let shadow = ShadowProgram::new(
         gpu.renderer(),
         "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}

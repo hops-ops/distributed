@@ -2,11 +2,14 @@
 //! buffer or splitting draws. The shadow map keeps its own light frustum.
 use super::*;
 use distributed_game_three::three_rs_wasm::{geometry::DrawRange, math::Box3};
+mod holes;
 mod shadow;
+pub(super) use holes::Holes;
 pub(super) use shadow::Sun;
 
 pub(super) struct View {
     pub eye: Vector3,
+    ahead: Vector3,
     pub projection: Matrix4,
     pub frustum: Frustum,
 }
@@ -26,6 +29,17 @@ impl View {
         ))
     }
 
+    /// Where it opens what is in its way to a hero so far ahead, or 0 in the
+    /// first person, if fog hides everything from `fog` on.
+    pub fn holes(&self, hero: f64, fog: f64) -> Holes {
+        Holes {
+            eye: self.eye,
+            ahead: self.ahead,
+            hero,
+            fog,
+        }
+    }
+
     // The orbit camera is a scene root. Sample after placing it, including
     // any shake, since matrix_world still describes the preceding frame.
     pub fn new(gpu: &GpuApp) -> Result<Self, String> {
@@ -41,6 +55,7 @@ impl View {
         let projection = lens.projection_matrix().map_err(|e| e.to_string())? * view;
         Ok(Self {
             eye,
+            ahead: camera.quaternion * Vector3::NEG_Z,
             projection,
             frustum: Frustum::from_projection(projection),
         })
@@ -50,6 +65,9 @@ impl View {
 // One row on an unbroken terrain mesh. Compute the actual bounds so
 // holes, cropped caves and irregular basin contours need no special case.
 const STRIP: usize = 160 * 3;
+
+/// The order of what is drawn before the ground and all that has none.
+const FIRST: i32 = -1000;
 
 pub(super) struct Surface {
     pub node: Object3D,
@@ -153,6 +171,30 @@ impl Surface {
             strips,
             count: indices.len(),
         }
+    }
+
+    /// Draw it before what it hides, and what is close first. The GPU skips what
+    /// lies behind something else, unless that may have holes, so it gets the
+    /// second look only where it can have some.
+    pub fn arrange(
+        &self,
+        gpu: &mut GpuApp,
+        holes: &Holes,
+        root: Vector3,
+        looks: [&Arc<Material>; 2],
+    ) -> Result<(), String> {
+        let (min, max) = (root + self.bounds.min, root + self.bounds.max);
+        let open = holes.reach((min + max) * 0.5, (max - min).length() * 0.5);
+        let far = holes.eye.distance(holes.eye.clamp(min, max));
+        let node = gpu
+            .scene_mut()
+            .get_mut(self.node)
+            .map_err(|e| e.to_string())?;
+        node.render_order = FIRST + far as i32;
+        if let NodeKind::Mesh(mesh) = &mut node.kind {
+            mesh.materials[0] = Arc::clone(looks[usize::from(open)]);
+        }
+        Ok(())
     }
 
     pub fn trim(&self, gpu: &mut GpuApp, frustum: &Frustum, root: Vector3) -> Result<(), String> {

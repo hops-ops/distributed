@@ -3,7 +3,7 @@ use super::{
     drainage::BASIN,
     living::Sites,
     roads::{RoadNetwork, TILE},
-    PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, ROOM_SIZE, WALL_THICKNESS,
+    ruin, PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, ROOM_SIZE, WALL_THICKNESS,
 };
 use crate::{arena::HALF, grid};
 use distributed_game_world::{grass::Stand, masonry::Building, water::coast::Coast, Site};
@@ -262,14 +262,21 @@ pub struct Clearings<'a> {
 }
 
 impl<'a> Clearings<'a> {
-    pub fn new(layout: &PitRoomLayout, paving: &'a RoadNetwork, sites: &Sites) -> Self {
-        // Every settlement recipe, including a promoted authored house,
-        // fits within its authoritative site. This footprint also contains
-        // the buttress roots and the plinths below monuments and hearths.
+    /// `village` has what is built of pieces on the plot of each obstacle.
+    pub fn new(
+        layout: &PitRoomLayout,
+        village: &[Option<ruin::Site>],
+        paving: &'a RoadNetwork,
+        sites: &Sites,
+    ) -> Self {
+        // This footprint also contains the buttress roots and the plinths
+        // below hearths.
         let mut footprints: Vec<_> = layout
             .obstacles
             .iter()
-            .map(|o| Footprint::Circle {
+            .enumerate()
+            .filter(|&(i, _)| !matches!(village.get(i), Some(Some(_))))
+            .map(|(_, o)| Footprint::Circle {
                 center: [o.x, o.y],
                 radius: o.r,
             })
@@ -318,7 +325,8 @@ impl<'a> Clearings<'a> {
         );
 
         // It grows up to the walls.
-        let covers = sites.ruin.into_iter().flat_map(|site| site.covers());
+        let all = village.iter().chain([&sites.ruin]).flatten();
+        let covers = all.flat_map(|site| site.covers());
         let building = covers.map(|[min, max]| Footprint::Rect {
             min: min.map(|v| v + MARGIN + EXTRA),
             max: max.map(|v| v - MARGIN - EXTRA),

@@ -2,6 +2,7 @@
 use super::{
     drainage::BASIN,
     living::{Sites, EMBARK_DEPTH, SKIFF_CLEARANCE_RADIUS},
+    ruin::Site,
     PitRoomContext, PitRoomLayout, RoomTerrain, DOOR_HALF, DWELLING_FOUNDATION_LOOK,
 };
 use crate::{
@@ -88,16 +89,8 @@ fn site_surveys(terrain: &RoomTerrain, sites: &[ObjectSite]) -> Vec<SiteSurvey> 
         .collect()
 }
 
-/// Select the exact reserved sites and authored facade promotion before
-/// building the road network, vegetation masks or mesh. The world location
-/// hint can ask the same questions for an unstreamed tile.
-pub fn settlement_recipes(
-    ctx: &PitRoomContext,
-    layout: &PitRoomLayout,
-    terrain: &RoomTerrain,
-    authored_style: bool,
-) -> Vec<Recipe> {
-    let sites: Vec<_> = layout
+fn object_sites(layout: &PitRoomLayout) -> Vec<ObjectSite> {
+    layout
         .obstacles
         .iter()
         .map(|o| ObjectSite {
@@ -111,7 +104,40 @@ pub fn settlement_recipes(
                 _ => ObjectKind::Column,
             },
         })
-        .collect();
+        .collect()
+}
+
+/// A solid site where a facade can be tried out: cover on dry ground that one
+/// gets to. Trees, crystals, hearths and buildings stay what they are.
+pub fn preview_site(
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    recipes: &[Recipe],
+) -> Option<usize> {
+    let sites = object_sites(layout);
+    let surveys = site_surveys(terrain, &sites);
+    (0..sites.len())
+        .filter(|&i| {
+            matches!(recipes[i], Recipe::Column | Recipe::Boulder)
+                && sites[i].radius >= 0.8
+                && surveys[i].dry_fraction >= 0.78
+                && surveys[i].slope < 0.5
+        })
+        .max_by(|&a, &b| {
+            let order = sites[a].radius.total_cmp(&sites[b].radius);
+            order.then(b.cmp(&a))
+        })
+}
+
+/// Select what stands on the reserved sites before building the road network,
+/// vegetation masks or mesh. The world location hint can ask the same questions
+/// for an unstreamed tile.
+pub fn settlement_recipes(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+) -> Vec<Recipe> {
+    let sites = object_sites(layout);
     if layout.pattern == super::city::CITY || layout.pattern == super::CAVERN {
         return sites
             .iter()
@@ -143,41 +169,6 @@ pub fn settlement_recipes(
     let star = super::wonders::fallen_star(ctx, layout);
     if let Some(i) = star {
         recipes[i] = Recipe::RuinedArch;
-    }
-    // Preview the facade on one existing solid site when there is no
-    // residential foundation nearby. Keep the original collision radius,
-    // regional canopy, crystals and hearths; use ordinary cover or a
-    // secondary building on dry accessible ground.
-    if authored_style && !recipes.contains(&Recipe::House) {
-        let eligible = |i: usize, site: &ObjectSite| {
-            site.radius >= 0.8
-                && surveys[i].dry_fraction >= 0.78
-                && surveys[i].slope < 0.5
-                && !matches!(site.kind, ObjectKind::Tree | ObjectKind::Crystal)
-                && !matches!(recipes[i], Recipe::Crystal | Recipe::Altar)
-                && star != Some(i)
-        };
-        let mut candidates = sites
-            .iter()
-            .enumerate()
-            .filter(|(i, s)| eligible(*i, s))
-            .map(|(i, s)| {
-                let preference = match recipes[i] {
-                    Recipe::Column
-                    | Recipe::Boulder
-                    | Recipe::Pavilion
-                    | Recipe::Colonnade
-                    | Recipe::Guildhall
-                    | Recipe::Market => 4.,
-                    _ => 1.,
-                };
-                (i, preference + s.radius.min(3.5))
-            })
-            .collect::<Vec<_>>();
-        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
-        if let Some(&(i, _)) = candidates.first() {
-            recipes[i] = Recipe::House;
-        }
     }
     recipes
 }
@@ -782,11 +773,19 @@ impl RoadNetwork {
                 append(&mut network, &mut segments, &approach, 0.95);
             }
         }
+        let village = super::village::sites(layout, recipes, ground);
         for (i, (o, recipe)) in layout.obstacles.iter().zip(recipes).enumerate() {
             if !recipe.building() {
                 continue;
             }
             let center = [o.x, o.y];
+            // One gets to a door from the front.
+            let before = |p: [f32; 2], d: f32| {
+                village[i].is_none_or(|site| {
+                    let [dx, dy] = Site::facing(site.turn);
+                    (p[0] - o.x) * dx + (p[1] - o.y) * dy > 0.86 * d
+                })
+            };
             let mut candidates = samples
                 .iter()
                 .enumerate()
@@ -794,7 +793,7 @@ impl RoadNetwork {
                 .filter_map(|(node, _)| {
                     let p = point(node);
                     let d = distance(p, center);
-                    if d < o.r + 0.4 || d > o.r + 1.65 {
+                    if d < o.r + 0.4 || d > o.r + 1.65 || !before(p, d) {
                         return None;
                     }
                     let path_distance = network
@@ -1072,10 +1071,9 @@ mod tests {
         ctx: &PitRoomContext,
         layout: &PitRoomLayout,
         terrain: &RoomTerrain,
-        authored: bool,
     ) -> (Vec<Recipe>, RoadNetwork) {
         let sites = Sites::new(ctx, layout, terrain);
-        let recipes = settlement_recipes(ctx, layout, terrain, authored);
+        let recipes = settlement_recipes(ctx, layout, terrain);
         let roads = RoadNetwork::for_room(layout, terrain, &recipes, &sites);
         (recipes, roads)
     }
@@ -1259,7 +1257,7 @@ mod tests {
             let layout = pit_room(&ctx);
             let terrain = terrain(&ctx);
             let start = std::time::Instant::now();
-            let (_, road) = settlement(&ctx, &layout, &terrain, false);
+            let (_, road) = settlement(&ctx, &layout, &terrain);
             eprintln!(
                 "pit.{x}.{y}: {:?} plan, landings {:?}",
                 start.elapsed(),
@@ -1369,7 +1367,7 @@ mod tests {
                 y: z,
             };
             let bed_a = terrain(&a);
-            let road_a = settlement(&a, &pit_room(&a), &bed_a, false).1;
+            let road_a = settlement(&a, &pit_room(&a), &bed_a).1;
             for (dx, dz) in [(1, 0), (0, 1)] {
                 let b = PitRoomContext {
                     x: x + dx,
@@ -1377,7 +1375,7 @@ mod tests {
                     ..a
                 };
                 let bed_b = terrain(&b);
-                let road_b = settlement(&b, &pit_room(&b), &bed_b, false).1;
+                let road_b = settlement(&b, &pit_room(&b), &bed_b).1;
                 for i in 0..TILES {
                     let lateral = -HALF + (i as f32 + 0.5) * TILE;
                     let (p, q) = if dx == 1 {

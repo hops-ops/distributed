@@ -1,6 +1,137 @@
-//! Bent sheet metal, sill returns and glazing. Side panels follow both
-//! tyre arches. Axles use the same centres as the driving model.
+//! The body of a car is one sheet around an outline, open over its wheels, and its
+//! windows and roof stand on that. The axles are those of the driving model.
 use super::*;
+
+/// Half the width of a car's body, and half its length without the bow of its ends.
+const WIDE: f32 = 0.885;
+const LONG: f32 = 2.03;
+/// The arches over its wheels.
+const ARCH: [f32; 2] = [0.33, 0.384];
+/// Where the sheet of a side begins.
+const SILL: f32 = 0.2;
+/// Where its windows begin, and how high they are.
+const BELT: f32 = 0.879;
+const PANE: f32 = 0.511;
+/// How round the edge between its sides and its top is.
+const EDGE: f32 = 0.05;
+/// The row where that edge begins, and the one where it ends.
+const RIM: usize = 7;
+const LAST: usize = RIM + 3;
+/// The sheet from below to that edge: its share of the height of a side, and at an
+/// end how high it is and how far out. The first four make the bumper.
+const SHEET: [[f32; 3]; RIM + 1] = [
+    [0., 0.185, -0.055],
+    [0.05, 0.215, -0.005],
+    [0.16, 0.29, 0.036],
+    [0.5, 0.49, 0.036],
+    [0.6, 0.515, 0.012],
+    [0.66, 0.525, -0.002],
+    [0.82, 0.62, 0.],
+    [1., 0.7, -0.008],
+];
+/// Where the ribs of an end stand, from its middle to the corner.
+const ENDS: [f32; 9] = [0., 0.2, 0.4, 0.55, 0.68, 0.78, 0.86, 0.92, 0.96];
+
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// How high the bonnet, the sides and the lid of the boot reach.
+fn top(x: f32, z: f32) -> f32 {
+    0.862 - 0.0147 * x - 0.018 * x * x + 0.05 * (1. - (z / WIDE).powi(2))
+}
+
+/// An upright line over the sheet of a body: where it stands in the outline that one
+/// sees from above, which way is out there, and where the sheet begins.
+#[derive(Clone, Copy)]
+struct Rib {
+    at: [f32; 2],
+    out: [f32; 2],
+    foot: f32,
+}
+
+impl Rib {
+    // The outline is between an oval and a box.
+    fn new(at: [f32; 2], foot: f32) -> Self {
+        let [a, b] = [0, 1].map(|i| (at[i] / [LONG, WIDE][i]).powi(7) / [LONG, WIDE][i]);
+        let long = a.hypot(b);
+        Self {
+            at,
+            out: [a / long, b / long],
+            foot,
+        }
+    }
+
+    fn side(x: f32, side: f32, foot: f32) -> Self {
+        let z = WIDE * (1. - (x / LONG).powi(8)).powf(0.125);
+        Self::new([x, side * z], foot)
+    }
+
+    fn end(end: f32, share: f32) -> Self {
+        let x = LONG * (1. - share.powi(8)).powf(0.125) + 0.09 * (1. - share * share);
+        Self::new([end * x, WIDE * share], SHEET[0][1])
+    }
+
+    fn point(&self, y: f32, out: f32) -> P {
+        [
+            self.at[0] + out * self.out[0],
+            y,
+            self.at[1] + out * self.out[1],
+        ]
+    }
+
+    fn row(&self, row: usize) -> P {
+        let [x, z] = self.at;
+        let rim = top(x, z) - EDGE;
+        let [share, mut y, mut out] = SHEET[row.min(RIM)];
+        // Behind the arches begin the ends.
+        if x.abs() < 1.68 {
+            y = mix(self.foot, rim, share);
+            let round = if y > 0.5 { 0.28 } else { 0.2 } * (y - 0.5).powi(2);
+            // The edge of an arch is rolled.
+            let lip = if self.foot >= ARCH[0] { 0.012 } else { 0. };
+            out = lip * (1. - 12. * share).max(0.) - round;
+        }
+        if row >= RIM {
+            y = rim;
+        }
+        let (s, c) = (PI / 6. * row.saturating_sub(RIM) as f32).sin_cos();
+        self.point(y + EDGE * s, out - EDGE * (1. - c))
+    }
+
+    /// The place on the sheet that is as high as `y`, and `lift` over it.
+    fn place(&self, y: f32, lift: f32) -> P {
+        let i = (1..LAST).find(|&i| self.row(i)[1] >= y).unwrap_or(LAST);
+        let (a, b) = (self.row(i - 1), self.row(i));
+        let t = (y - a[1]) / (b[1] - a[1]);
+        let [x, z] = [0, 2].map(|i| mix(a[i], b[i], t));
+        [x + lift * self.out[0], y, z + lift * self.out[1]]
+    }
+}
+
+/// A line up a pillar or a pane: where it begins and ends as seen from above, which
+/// way is out, and what follows behind it.
+struct Post {
+    low: [f32; 2],
+    high: [f32; 2],
+    out: [f32; 2],
+    skin: Enamel,
+    part: u8,
+}
+
+/// Where the rear window of a car begins and ends.
+fn tail(wagon: bool) -> [f32; 2] {
+    if wagon {
+        [-1.88, -1.62]
+    } else {
+        [-1.52, -0.912]
+    }
+}
+
+/// The part of the front door on this side. The rear one is two further.
+fn leaf(side: f32) -> u8 {
+    16 + u8::from(side > 0.)
+}
 
 impl Model {
     fn wheels(&mut self, kind: Kind, width: f32) {
@@ -48,158 +179,239 @@ impl Model {
         }
     }
 
-    fn car_side(&mut self, side: f32, paint: Enamel, wagon: bool) {
+    /// The sheet of one side, from the middle of the nose to the middle of the tail.
+    fn sheet(&mut self, side: f32, paint: Enamel, wagon: bool) {
         let axle = Kind::Car.chassis().axles * 0.5;
-        let mut stations = vec![[-2.097, 0.235, 0.704], [-1.909, 0.183, 0.835]];
-        for x in [-axle, axle] {
-            stations.push([x - 0.395, 0.181, 0.871]);
-            for j in 0..=10 {
-                let (s, c) = (PI * j as f32 / 10.).sin_cos();
-                stations.push([x - 0.384 * c, 0.33 + 0.384 * s, 0.882]);
-            }
-            stations.push([x + 0.395, 0.181, 0.871]);
-        }
-        // Split the belt and skin at the B-pillar and front hinge.
-        stations.splice(15..15, [[-0.23, 0.181, 0.871], [0.853, 0.181, 0.871]]);
-        let tag = 16 + u8::from(side > 0.);
-        stations.extend([[1.88, 0.185, 0.834], [2.098, 0.262, 0.69]]);
-        let mut prev: Option<[P; 6]> = None;
-        for [x, y, width] in stations {
-            let top = 0.827 + 0.035 * (1. - x * 0.42) - 0.027 * x.powi(2);
-            let row = [
-                [x, y, side * (width - 0.107)],
-                [x, y, side * width],
-                [x, 0.69 * y + 0.31 * top, side * (width + 0.007)],
-                [x, top - 0.027, side * (width - 0.009)],
-                [x, top + 0.018, side * (width - 0.051)],
-                [x, top + 0.057, 0.],
-            ];
-            if let Some(last) = prev {
-                let leaf = last[0][0] >= -0.896 && x <= 0.854;
-                if leaf {
-                    self.part = if x <= -0.23 { tag + 2 } else { tag };
-                }
-                for i in 0..if leaf { 4 } else { 5 } {
-                    self.face(
-                        &[last[i], row[i], row[i + 1], last[i + 1]],
-                        if i == 0 { TYRE } else { paint },
-                    );
-                }
-                self.part = 0;
-                if self.near && (y > 0.32 || last[1][1] > 0.32) {
-                    // Two connected strips wrap the arch. A narrow
-                    // rolled lip throws a highlight above the rubber seal.
-                    let lip = |p: P, scale: f32, offset: f32| {
-                        let centre = p[0].signum() * axle;
-                        [
-                            centre + (p[0] - centre) * scale,
-                            0.33 + (p[1] - 0.33) * scale,
-                            side * (0.886 + offset),
-                        ]
-                    };
-                    for (a, b, c, d, skin) in [
-                        (0.994, 1.059, 0., 0.011, BLACK),
-                        (1.059, 1.089, 0.011, 0.005, paint),
-                    ] {
-                        self.face(
-                            &[
-                                lip(last[1], a, c),
-                                lip(row[1], a, c),
-                                lip(row[1], b, d),
-                                lip(last[1], b, d),
-                            ],
-                            skin,
-                        );
-                    }
-                }
-            }
-            prev = Some(row);
-        }
-        // A black gasket behind the complete side light. The two pieces
-        // of glass are slightly inset inside the body-coloured pillars.
-        let z = |width| side * width;
-        let rear = if wagon { -1.744 } else { -1.52 };
-        let high = if wagon { -1.505 } else { -0.912 };
-        let a = [rear, 0.879, z(0.813)];
-        let b = [high, 1.371, z(0.672)];
-        let c = [0.30, 1.397, z(0.667)];
-        let d = [0.993, 0.878, z(0.809)];
-        let lower = [-0.226, 0.879, z(0.812)];
-        let upper = [-0.27, 1.389, z(0.67)];
-        let quarter = [-1.133, 0.879, z(0.813)];
-        let quarter_top = if wagon { [-1.044, 1.379, z(0.678)] } else { b };
-        if wagon {
-            self.face(&[a, b, quarter_top, quarter], GLASS);
+        let ends: &[f32] = if self.near {
+            &ENDS
         } else {
-            self.face(&[a, b, quarter], GLASS);
+            &[0., 0.55, 0.78, 0.92]
+        };
+        let steps = if self.near { 10 } else { 5 };
+        let mut ribs: Vec<_> = ends.iter().map(|s| Rib::end(1., side * s)).collect();
+        for x in [axle, -axle] {
+            if x < 0. {
+                ribs.extend([0.853, 0.3, -0.23, -0.56].map(|x| Rib::side(x, side, SILL)));
+            }
+            ribs.push(Rib::side(x + 0.395, side, SILL));
+            for j in 0..=steps {
+                let (s, c) = (PI * j as f32 / steps as f32).sin_cos();
+                let [y, r] = ARCH;
+                ribs.push(Rib::side(x + r * c, side, y + r * s));
+            }
+            ribs.push(Rib::side(x - 0.395, side, SILL));
         }
-        for (from, to, r) in [
-            (a, b, 0.052),
-            (b, c, 0.046),
-            (c, d, 0.047),
-            (a, quarter, 0.03),
-        ] {
-            self.beam(from, to, r, paint);
+        ribs.extend(ends.iter().rev().map(|s| Rib::end(-1., side * s)));
+        let rows: &[usize] = if self.near {
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, LAST]
+        } else {
+            &[0, 2, 3, 5, RIM, LAST]
+        };
+        let bumper = if wagon { BLACK } else { paint };
+        let [rear, _] = tail(wagon);
+        for (a, b) in ribs.iter().zip(&ribs[1..]) {
+            let [front, back] = [a.at[0], b.at[0]];
+            if front < 0.854 && back > -0.896 {
+                self.part = leaf(side) + 2 * u8::from(front < -0.229);
+            }
+            let ahead = front.abs().min(back.abs()) > 1.68;
+            let inner = [a, b].map(|r| r.point(r.foot, -0.107));
+            self.face(&[inner[0], inner[1], b.row(0), a.row(0)], TYRE);
+            for w in rows.windows(2) {
+                let skin = match w[0] {
+                    0..=3 if ahead => bumper,
+                    4 if ahead => TYRE,
+                    _ => paint,
+                };
+                self.face(&[a.row(w[0]), b.row(w[0]), b.row(w[1]), a.row(w[1])], skin);
+            }
+            let edge = [a.row(LAST), b.row(LAST)];
+            if front < 0.854 && back > rear + 0.2 {
+                let sill = edge.map(|[x, _, _]| [x, BELT, side * 0.812]);
+                let skin = if self.part > 0 { TYRE } else { paint };
+                self.face(&[edge[0], edge[1], sill[1], sill[0]], skin);
+            } else {
+                let across = |k: f32| edge.map(|[x, _, z]| [x, top(x, z * k), z * k]);
+                let mut last = edge;
+                for &k in if self.near {
+                    &[0.8, 0.5, 0.][..]
+                } else {
+                    &[0.]
+                } {
+                    let next = across(k);
+                    self.face(&[last[0], last[1], next[1], next[0]], paint);
+                    last = next;
+                }
+            }
+            self.part = 0;
         }
-        self.beam(lower, upper, 0.043, BLACK);
-        self.beam(
-            [rear, 0.859, z(0.839)],
-            [-1.133, 0.859, z(0.839)],
-            0.013,
-            CHROME,
-        );
-        // Window, weather seals, outer lip, inner card and handle all
-        // belong to the same leaf. The jamb and sill stay on the car.
-        self.part = tag + 2;
-        self.face(&[quarter, quarter_top, upper, lower], GLASS);
-        self.beam(quarter, lower, 0.031, paint);
-        self.beam(quarter, quarter_top, 0.022, BLACK);
-        self.beam(quarter_top, upper, 0.022, BLACK);
-        self.beam(upper, lower, 0.024, BLACK);
-        self.beam(
-            [-1.133, 0.859, z(0.839)],
-            [-0.23, 0.859, z(0.836)],
-            0.013,
-            CHROME,
-        );
-        self.face(
+    }
+
+    /// One half of the windows, the pillars between them and the roof.
+    fn glasshouse(&mut self, side: f32, paint: Enamel, wagon: bool) {
+        let [rear, back] = tail(wagon);
+        let door = leaf(side);
+        let steps = if self.near { 5 } else { 2 };
+        let mut posts = Vec::new();
+        let post = |low, high, out, skin, part| Post {
+            low,
+            high,
+            out,
+            skin,
+            part,
+        };
+        // Half a screen and the corner beside it, whose radius is given.
+        let screen = |end: f32, x: [f32; 2], r: [f32; 2]| {
+            let wide = [0.812 - r[0], 0.655 - r[1]];
+            let mut row: Vec<_> = [(0., GLASS), (0.5, GLASS), (0.965, BLACK)]
+                .map(|(k, skin)| {
+                    let at = |i: usize| [x[i] + end * 0.03 * (1. - k * k), side * k * wide[i]];
+                    post(at(0), at(1), [end, 0.], skin, 0)
+                })
+                .into();
+            row.extend((0..=steps).map(|j| {
+                let (s, c) = (FRAC_PI_2 * j as f32 / steps as f32).sin_cos();
+                let at = |i: usize| [x[i] - end * r[i] * (1. - c), side * (wide[i] + r[i] * s)];
+                post(at(0), at(1), [end * c, side * s], paint, 0)
+            }));
+            row
+        };
+        posts.extend(screen(1., [0.993, 0.30], [0.1, 0.09]));
+        // The rubber around a pane belongs to its door.
+        let last = posts.last_mut().unwrap();
+        (last.skin, last.part) = (BLACK, door);
+        let panes: &[(f32, f32, Enamel, u8)] = &[
+            (0.868, 0.185, GLASS, door),
+            (-0.205, -0.25, BLACK, door),
+            (-0.23, -0.275, BLACK, door + 2),
+            (-0.255, -0.3, GLASS, door + 2),
+        ];
+        let behind: &[(f32, f32, Enamel, u8)] = if wagon {
             &[
-                [-0.895, 0.475, z(0.877)],
-                [-1.133, 0.869, z(0.835)],
-                [-0.895, 0.858, z(0.834)],
-            ],
-            paint,
-        );
-        self.part = tag;
-        self.face(&[lower, upper, c, d], GLASS);
-        self.beam(lower, d, 0.03, paint);
-        self.beam(lower, upper, 0.024, BLACK);
-        self.beam(upper, c, 0.022, BLACK);
-        self.beam(c, d, 0.024, BLACK);
-        self.beam(
-            [-0.23, 0.859, z(0.836)],
-            [1.021, 0.859, z(0.833)],
-            0.013,
-            CHROME,
-        );
+                (-1.108, -1.02, BLACK, door + 2),
+                (-1.133, -1.044, paint, 0),
+                (-1.18, -1.09, BLACK, 0),
+                (-1.205, -1.115, GLASS, 0),
+                (-1.62, -1.42, BLACK, 0),
+            ]
+        } else {
+            &[(-1.108, -0.77, BLACK, door + 2), (-1.133, -0.795, paint, 0)]
+        };
+        posts.extend(panes.iter().chain(behind).map(|&(low, high, skin, part)| {
+            let [low, high] = [[low, side * 0.812], [high, side * 0.655]];
+            post(low, high, [0., side], skin, part)
+        }));
+        let round = if wagon { [0.2, 0.14] } else { [0.16, 0.1] };
+        let mut end = screen(-1., [rear, back], round);
+        end.reverse();
+        // Turned around, what followed a line now comes before it.
+        for i in 0..end.len() - 1 {
+            end[i].skin = end[i + 1].skin;
+        }
+        posts.extend(end);
+
+        // They begin a little below the edge of the sheet that they stand in.
+        const FOOT: f32 = -0.12;
+        let rows: &[f32] = if self.near {
+            &[FOOT, 0.045, 0.35, 0.65, 0.955, 1.]
+        } else {
+            &[FOOT, 1.]
+        };
+        let place = |p: &Post, h: f32| {
+            let [x, z] =
+                [0, 1].map(|i| mix(p.low[i], p.high[i], h) + p.out[i] * 0.088 * h * (1. - h));
+            [x, BELT + h * PANE, z]
+        };
+        // The roof bends in over the rain channel and rises toward its middle.
+        let middle = (back + 0.3) * 0.5;
+        let roof = |p: &Post, [inset, k, rise]: [f32; 3]| {
+            let [x, z] = [0, 1].map(|i| p.high[i] - inset * p.out[i]);
+            [middle + (x - middle) * k, BELT + PANE + rise, z * k]
+        };
+        let bends: &[[f32; 3]] = if self.near {
+            &[
+                [0., 1., 0.],
+                [0.004, 1., 0.022],
+                [0.03, 1., 0.046],
+                [0.075, 1., 0.06],
+                [0.075, 0.6, 0.078],
+                [0.075, 0.2, 0.084],
+            ]
+        } else {
+            &[[0., 1., 0.], [0.03, 1., 0.046], [0.075, 0.5, 0.08]]
+        };
+        for (a, b) in posts.iter().zip(&posts[1..]) {
+            self.part = a.part;
+            for w in rows.windows(2) {
+                let seal = self.near && (w[0] == FOOT || w[1] == 1.);
+                let skin = if a.skin.1 == GLASS.1 && seal {
+                    BLACK
+                } else {
+                    a.skin
+                };
+                self.face(
+                    &[
+                        place(a, w[0]),
+                        place(b, w[0]),
+                        place(b, w[1]),
+                        place(a, w[1]),
+                    ],
+                    skin,
+                );
+            }
+            self.part = 0;
+            for w in bends.windows(2) {
+                self.face(
+                    &[roof(a, w[0]), roof(b, w[0]), roof(b, w[1]), roof(a, w[1])],
+                    paint,
+                );
+            }
+        }
+        let last = bends[bends.len() - 1];
+        let lid: Vec<_> = posts.iter().map(|p| roof(p, last)).collect();
+        self.face(&lid, paint);
+    }
+
+    /// What is fastened to a side: sills, mouldings, handles, the mirror and the rails.
+    fn fittings(&mut self, side: f32, paint: Enamel, wagon: bool) {
+        let z = |width| side * width;
+        let tag = leaf(side);
+        // Behind the arch the rear door reaches as far as its window.
+        self.part = tag + 2;
+        let cut = |i: usize| -0.895 - 0.238 * i as f32 / 3.;
+        for i in 0..3 {
+            let up = |i: usize, k: usize| {
+                let foot = 0.475 + 0.325 * i as f32 / 3.;
+                Rib::side(cut(i), side, SILL).place(mix(foot, 0.8, k as f32 / 4.), 0.003)
+            };
+            for k in 0..4 {
+                self.face(
+                    &[up(i, k), up(i + 1, k), up(i + 1, k + 1), up(i, k + 1)],
+                    paint,
+                );
+            }
+        }
         self.part = 0;
+        self.block([0., 0.215, z(0.845)], [1.78, 0.07, 0.048], TRIM);
+        self.block([1.01, 0.72, z(0.866)], [0.082, 0.032, 0.02], AMBER);
         if self.near {
             self.block([-0.226, 0.553, z(0.778)], [0.072, 0.639, 0.102], BLACK);
             for (piece, l, r) in [(tag, -0.228, 0.851), (tag + 2, -0.893, -0.232)] {
                 self.part = piece;
-                self.door_card(l, r, 0.252, 0.828, z(0.812));
+                self.door_card(l, r, 0.252, 0.828, z(0.8));
             }
-            self.part = 0;
+            for (piece, x, len) in [(tag, 0.311, 1.076), (tag + 2, -0.561, 0.659)] {
+                self.part = piece;
+                self.block([x, 0.43, z(0.889)], [len, 0.05, 0.02], BLACK);
+            }
+            for x in [-1.033, -0.05] {
+                self.part = if x < -0.5 { tag + 2 } else { tag };
+                self.block([x, 0.765, z(0.868)], [0.156, 0.037, 0.018], TYRE);
+                self.block([x, 0.774, z(0.884)], [0.139, 0.021, 0.016], BLACK);
+            }
         }
-        self.block([0., 0.225, z(0.864)], [1.78, 0.107, 0.048], TRIM);
         self.part = tag;
-        // Exterior mirror, door cuts, pull handles and a side repeater.
-        self.beam(
-            [0.802, 0.919, z(0.802)],
-            [0.786, 0.959, z(0.957)],
-            0.025,
-            BLACK,
-        );
+        self.beam([0.802, 0.9, z(0.80)], [0.786, 0.95, z(0.9)], 0.025, BLACK);
         self.loft_at(
             z(0.938),
             &[
@@ -213,137 +425,89 @@ impl Model {
         self.block([0.685, 0.966, z(0.938)], [0.016, 0.088, 0.170], BLACK);
         self.block([0.676, 0.966, z(0.938)], [0.006, 0.075, 0.150], SILVER);
         self.part = 0;
-        self.block([1.01, 0.73, z(0.877)], [0.142, 0.041, 0.028], AMBER);
         if wagon {
-            self.beam(
-                [-1.034, 0.882, z(0.825)],
-                [-1.084, 1.383, z(0.688)],
-                0.026,
-                BLACK,
-            );
-            self.beam(
-                [-1.39, 1.471, z(0.542)],
-                [0.082, 1.493, z(0.542)],
-                0.022,
-                SILVER,
-            );
-        }
-        if self.near {
-            for (piece, x, len) in [(tag, 0.311, 1.076), (tag + 2, -0.561, 0.659)] {
-                self.part = piece;
-                self.block([x, 0.384, z(0.891)], [len, 0.046, 0.017], TRIM);
-                self.block([x, 0.401, z(0.902)], [len, 0.009, 0.008], SILVER);
-            }
-            self.part = tag + 2;
-            self.beam(
-                [-1.186, 0.792, z(0.883)],
-                [-0.892, 0.484, z(0.896)],
-                0.006,
-                TRIM,
-            );
-            self.beam(
-                [-0.892, 0.484, z(0.896)],
-                [-0.881, 0.249, z(0.883)],
-                0.006,
-                TRIM,
-            );
-            self.part = tag;
-            for k in [-0.23, 0.853] {
-                self.beam([k, 0.285, z(0.883)], [k, 0.827, z(0.88)], 0.007, TRIM);
-            }
-            for x in [-1.033, -0.05] {
-                self.part = if x < -0.5 { tag + 2 } else { tag };
-                self.block([x, 0.765, z(0.884)], [0.156, 0.037, 0.025], BLACK);
-                self.block([x, 0.774, z(0.901)], [0.139, 0.021, 0.016], CHROME);
-            }
-            for x in [0.148, 0.256] {
-                self.beam(
-                    [x, 0.91, z(0.82)],
-                    [x - 0.41, 1.343, z(0.688)],
-                    0.008,
-                    Enamel(0x475865, 3),
-                );
+            let rail = |x, y| [x, y, z(0.545)];
+            self.beam(rail(-1.5, 1.49), rail(0.08, 1.49), 0.014, BLACK);
+            for x in [-1.48, -0.7, 0.06] {
+                self.beam(rail(x, 1.42), rail(x, 1.49), 0.014, BLACK);
             }
         }
-        self.part = 0;
     }
 
     pub(super) fn car(&mut self, paint: Enamel, variant: usize) {
         self.wheels(Kind::Car, 0.218);
-        self.block([0., 0.232, 0.], [4.072, 0.177, 1.255], TYRE);
-        for x in [-1.5, 1.5] {
+        self.block([0., 0.232, 0.], [3.9, 0.12, 1.255], TYRE);
+        for x in [-1.45, 1.45] {
             self.block([x, 0.501, 0.], [1.036, 0.328, 1.284], BLACK);
         }
-        self.block([0., 0.287, 0.], [2.026, 0.085, 1.731], TYRE);
+        self.block([0., 0.267, 0.], [1.78, 0.085, 1.7], TYRE);
         let wagon = matches!(variant, 0 | 4 | 5 | 9);
-        let rear = if wagon { -1.744 } else { -1.52 };
-        let high = if wagon { -1.505 } else { -0.912 };
-        self.screen([0.993, 0.877, 0.811], [0.30, 1.397, 0.667]);
-        self.screen([rear, 0.879, 0.813], [high, 1.371, 0.672]);
-        self.loft(
-            &[
-                [
-                    (high + 0.30) * 0.5,
-                    1.37,
-                    (0.30 - high) * 0.5 + 0.037,
-                    0.692,
-                    0.128,
-                ],
-                [
-                    (high + 0.30) * 0.5,
-                    1.425,
-                    (0.30 - high) * 0.5 + 0.021,
-                    0.659,
-                    0.179,
-                ],
-                [
-                    (high + 0.30) * 0.5,
-                    1.469,
-                    (0.30 - high) * 0.5 - 0.137,
-                    0.549,
-                    0.215,
-                ],
-            ],
-            paint,
-        );
         for side in [-1., 1.] {
-            self.car_side(side, paint, wagon);
+            self.sheet(side, paint, wagon);
+            self.glasshouse(side, paint, wagon);
+            self.fittings(side, paint, wagon);
         }
         self.car_ends(paint, wagon);
+        let [rear, back] = tail(wagon);
         if self.near {
-            // The blade rests against the glazed tailgate, clear of the
-            // shelf and below the high stop light.
             if wagon {
-                let back = |h: f32, z| [rear + (high - rear) * h - 0.019, 0.889 + h * 0.501, z];
-                self.beam(back(0.074, -0.032), back(0.22, 0.25), 0.021, BLACK);
-                self.beam(back(0.18, 0.048), back(0.259, 0.52), 0.013, TYRE);
-                self.block(back(0.888, 0.), [0.023, 0.037, 0.338], Enamel(0x70151a, 11));
+                let on = |h: f32, z| [mix(rear, back, h) - 0.055, BELT + h * PANE, z];
+                self.beam(on(0.074, -0.032), on(0.15, 0.4), 0.012, TYRE);
+                self.block(on(0.93, 0.), [0.023, 0.03, 0.338], Enamel(0x70151a, 11));
             }
             self.beam(
-                [high + 0.237, 1.419, 0.],
-                [high + 0.06, 1.721, 0.],
-                0.009,
+                [back + 0.237, 1.45, 0.],
+                [back + 0.06, 1.721, 0.],
+                0.006,
                 BLACK,
             );
         }
         if variant == 2 {
             self.block([-0.22, 1.526, 0.], [0.271, 0.154, 0.532], HEAD);
-            for side in [-0.897, 0.897] {
+            for side in [-1., 1.] {
                 for i in 0..14 {
-                    self.part = 16 + u8::from(side > 0.) + 2 * u8::from(i < 5);
-                    self.block(
-                        [
-                            -0.817 + i as f32 * 0.124,
-                            0.497 + 0.054 * (i % 2) as f32,
-                            side,
-                        ],
-                        [0.121, 0.058, 0.012],
+                    self.part = leaf(side) + 2 * u8::from(i < 5);
+                    let x = -0.878 + i as f32 * 0.124;
+                    let y = 0.518 + 0.054 * (i % 2) as f32;
+                    let at = |x, y| Rib::side(x, side, SILL).place(y, 0.003);
+                    let up = y + 0.058;
+                    self.face(
+                        &[at(x, y), at(x + 0.121, y), at(x + 0.121, up), at(x, up)],
                         BLACK,
                     );
                 }
             }
         }
         self.part = 0;
+    }
+
+    /// Something that lies on the sheet of an end and follows it around the corner,
+    /// between two shares of its width and two heights.
+    pub(super) fn patch(
+        &mut self,
+        end: f32,
+        wide: [f32; 2],
+        high: [f32; 2],
+        lift: f32,
+        skin: Enamel,
+    ) {
+        // Its corners are cut, and where the sheet bends it bends too.
+        let cut = (0.3 * (high[1] - high[0])).min(0.02);
+        let inner = [wide[0] + cut / WIDE, wide[1] - cut / WIDE];
+        let mut at: Vec<f32> = ENDS.iter().flat_map(|&s| [-s, s]).collect();
+        at.retain(|s| (inner[0]..inner[1]).contains(s));
+        at.extend(wide.into_iter().chain(inner));
+        at.sort_by(f32::total_cmp);
+        at.dedup();
+        let lift = if self.near { lift } else { lift + 0.012 };
+        let row = |s: f32| {
+            let cut = if wide.contains(&s) { cut } else { 0. };
+            [high[0] + cut, high[1] - cut].map(|y| Rib::end(end, s).place(y, lift))
+        };
+        for w in at.windows(2) {
+            let (a, b) = (row(w[0]), row(w[1]));
+            self.face(&[a[0], b[0], b[1], a[1]], skin);
+        }
     }
 
     // At junction distance the cab and box are still clearly visible.

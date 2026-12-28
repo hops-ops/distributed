@@ -2,7 +2,11 @@ fn sight_fog(v:vec3<f32>)->f32{
     // A fully fogged crown or arch must reveal the skyline behind it.
     // Stop occluding the dome before its fragments flatten to the fog tint.
     let end=u.fog_params.z;
-    return smoothstep(end-9.,end-1.,length(v));
+    return smoothstep(end-5.,end-1.,length(v));
+}
+// Whether this pixel shows what is behind a thing that goes out of sight.
+fn faded(s:VertexOut)->bool{
+    return fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))))<sight_fog(s.view_position);
 }
 
 // Occlude by the footprint of a whole object in a batched room, including

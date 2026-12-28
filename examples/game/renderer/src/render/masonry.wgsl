@@ -305,5 +305,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         film=deposits.y*up*vec2(1.,smoothstep(.54,.66,magma_noise(paver_p*1.1)+.12*(crust-.5)));
         film_tilt=dripped(s.position.xz,max(length(dx),length(dy)));
     }
-    return vec4(mix(masonry*(1.-rain),SNOW*(.8+.2*albedo.a),frost)*(1.-road_light.w)*paw_shade(s.position),1.);
+    let burnt=burn(s.position,s.position);
+    growth_light+=vec3(2.2,.29,.019)*burnt.y;
+    masonry=scorched(mix(masonry*(1.-rain),SNOW*(.8+.2*albedo.a),frost),burnt.x);
+    return vec4(masonry*(1.-road_light.w)*paw_shade(s.position),1.);
 }

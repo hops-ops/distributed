@@ -61,6 +61,8 @@ var<private> metal:f32;
 var<private> tint:vec3<f32>;
 // Which of its lines a brush left there (-1 to 1).
 var<private> brush:f32=0.;
+// Which way the face climbed when it was built, along both of its sides.
+var<private> ascent:vec2<f32>=vec2(0.);
 // How deep it lies between what stands out around it, out of the light of the
 // sky (0 to 1).
 var<private> hollow:f32=0.;
@@ -155,6 +157,9 @@ fn finish(cut:Cut,material:i32)->Finish{
         case 19: {look=paper(c);}
         case 20: {look=food(c);}
         case 21: {look=leaf(c);}
+        case 22: {look=powder(c);}
+        case 24: {look=poured(c);}
+        case 25: {look=steel(c);}
         case 26,27,28,29,30,31: {look=front(c,material);}
         default: {look=iron(c);}
     }
@@ -164,7 +169,11 @@ fn finish(cut:Cut,material:i32)->Finish{
 }
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
-    let code=i32(round(s.uv1.y));
+    // From afar the sides of a rough piece are flat, and marked below 0
+    // (`Skin::slab`).
+    let mark=i32(round(s.uv1.y));
+    let plain=mark<0;
+    let code=select(mark,-1-mark,plain);
     let dressed=code>=8192;
     let away=length(s.view_position);
     let pixel=max(length(fwidth(s.view_position))*.7,1.e-5);
@@ -177,7 +186,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // How the place on the face changes with the place in the view.
     let dx=dpdx(v); let dy=dpdy(v);
     var out=normalize(s.normal);
-    if code<2 {
+    if !dressed && code%32<2 {
         // A rough stone was split, so it has flat sides. Where it broke, they
         // would show the cells that it is made of.
         let flat_=normalize(cross(dx,dy));
@@ -196,7 +205,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let tall=select(select(rise.xy,rise.xz,side==1),rise.yz,side==0);
     frame=mat3x3(normalize(turn*(r*ox.x+t*oy.x)+vec3(1.e-12)),normalize(turn*(r*ox.y+t*oy.y)+vec3(0.,1.e-12,0.)),out);
     let climbs=uphill(on,s.color.g);
-    if dither<opened(s) {discard;}
+    ascent=climbs;
+    // Not in the material without holes: `ruin::solid`.
+    if ALPHA_MASK && dither<opened(s) {discard;}
 
     let tone=s.color.r; let up=max(s.color.b,0.);
     let inside=1.-smoothstep(-.6,0.,s.color.b);
@@ -206,23 +217,40 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // A break is only as fresh as the noise lets it be near its rim.
     var fresh=0.;
     if s.color.a>.12 {fresh=smoothstep(.30,.62,s.color.a+.35*(stone_noise(built,900.)-.5));}
+    hollow=.7*max(-s.color.a,0.);
     let high=max(select(s.uv.y,s.color.g,dressed)-climate.ground.w,0.);
     var look:Finish;
     // How well moss takes hold.
     var bed=1.;
-    // On a rough piece a corner carries how near an edge it is.
-    let gap=select(vec2(.07-.14*s.color.g),s.uv2-abs(on),dressed);
+    // On a rough piece a corner carries how near an edge it is, or where it is
+    // on a flat side and half of that. The stones on those have round corners.
+    let gap=select(s.uv2,-s.color.ga,plain)-abs(select(on,s.uv2,plain));
+    var edge=min(gap.x,gap.y);
+    if plain {
+        let bend=.95*min(-s.color.g,-s.color.a);
+        if edge<bend {edge=bend-length(max(bend-gap,vec2(0.)));}
+        edge=min(edge,.07);
+    } else if !dressed {
+        edge=.07-.14*s.color.g;
+    }
     let steep=length(climbs);
     let over=select((dot(on,climbs)+dot(s.uv2,abs(climbs)))/max(steep,.1),50.,steep<.1);
-    let cut=Cut(q,built,on,s.uv2,side,min(gap.x,gap.y),tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,select(built,s.position,dressed),level,rise,dot(tall,s.uv2-on),over);
+    let cut=Cut(q,built,on,s.uv2,side,edge,tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,select(built,s.position,dressed),level,rise,dot(tall,s.uv2-on),over);
     if dressed {
         let material=code%32;
         look=finish(cut,material);
         // No cushions grow on boards, and roofs have moss of their own.
         bed=select(select(.35,0.,material>=8),1.,material==0||material==1||material==3||material==5||material==6||material==26);
     } else {
-        look=rubble(cut,code);
-        bed=select(1.,.8,code==3);
+        look=rubble(cut,code%32);
+        if plain {
+            // Its joints, of which no two are as deep but where three stones meet,
+            // and the shade on its bumps.
+            let joint=min(1.,.024/pixel)*(1.-smoothstep(0.,1.4*max(pixel,.024),cut.edge));
+            look.color=.97*mix(look.color,vec3(.150,.146,.135),mix(.25+.65*fract(tone*7.7),.95,smoothstep(0.,.02,-cut.edge))*joint);
+            hollow*=.5;
+        }
+        bed=select(1.,.8,code%32==3);
     }
     var color=look.color;
     var relief=look.relief;
@@ -239,20 +267,22 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // What fell is dusty, and has earth on it, most where it lies on the ground
     // and below.
     let fell=smoothstep(.04,.25,abs(s.position.y-level));
-    let low=1.-smoothstep(.05,.45,s.position.y-climate.ground.w);
-    let under=.5-.5*(vec4(out,0.)*u.view).y;
-    let spot=stone_noise(built,45.)-.5+.4*grit;
-    // Less of it stays on wood and iron, and hardly any on cloth.
-    let kind=code%32;
-    let smooth_=dressed && (kind==2||kind==8||kind==9||(kind>=16&&kind<26));
-    let cloth=dressed && kind==11 && code%8192>=32;
-    let hold=select(select(.55,.25,smooth_),.08,cloth);
-    let dust=hold*fell*smoothstep(-.3,.3,spot);
-    let earth=.80*fell*smoothstep(.77,1.1,max(low,under)+.6*spot)*(1.-indoors(s.position));
-    color=mix(color,vec3(.400,.360,.300),dust);
-    color=mix(color,vec3(.150,.110,.075)*(.6+.8*grit),earth);
-    rough=mix(rough,.95,max(dust,earth));
-    metal*=1.-max(dust,earth);
+    if fell>0. {
+        let low=1.-smoothstep(.05,.45,s.position.y-climate.ground.w);
+        let under=.5-.5*(vec4(out,0.)*u.view).y;
+        let spot=stone_noise(built,45.)-.5+.4*grit;
+        // Less of it stays on wood and iron, and hardly any on cloth.
+        let kind=code%32;
+        let smooth_=dressed && (kind==2||kind==8||kind==9||(kind>=16&&kind<26));
+        let cloth=dressed && kind==11 && code%8192>=32;
+        let hold=select(select(.55,.25,smooth_),.08,cloth);
+        let dust=hold*fell*smoothstep(-.3,.3,spot);
+        let earth=.80*fell*smoothstep(.77,1.1,max(low,under)+.6*spot)*(1.-indoors(s.position));
+        color=mix(color,vec3(.400,.360,.300),dust);
+        color=mix(color,vec3(.150,.110,.075)*(.6+.8*grit),earth);
+        rough=mix(rough,.95,max(dust,earth));
+        metal*=1.-max(dust,earth);
+    }
     // Moss keeps to the damp foot of the wall and to ledges.
     let outward=transpose(mat3x3(u.view[0].xyz,u.view[1].xyz,u.view[2].xyz))*normalize(s.normal);
     // No snow gets into a room of the city.
@@ -261,12 +291,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if room>0. {
         let damp=stone_noise(select(built,s.position,dressed),60.);
         let foot=exp(-1.5*high)*step(.9,bed);
-        let corner=select(s.color.g,0.,dressed);
+        let corner=select(max(s.color.g,0.),0.,dressed);
         let moss=smoothstep(.56,.74,.64*damp+.24*foot+.13*up+.16*grit+.10*corner)*room;
-        color=mix(color,mix(vec3(.060,.085,.022),vec3(.165,.215,.062),stone_noise(built,1500.)),.82*moss);
-        relief+=.012*moss*close;
-        rough=mix(rough,.95,moss);
-        metal*=1.-moss;
+        if moss>0. {
+            color=mix(color,mix(vec3(.060,.085,.022),vec3(.165,.215,.062),stone_noise(built,1500.)),.82*moss);
+            relief+=.012*moss*close;
+            rough=mix(rough,.95,moss);
+            metal*=1.-moss;
+        }
     }
     let rain=rained(cut,outward.y,settled.y);
     let drinks=rain.x*(1.-metal)*smoothstep(.25,.70,rough);
@@ -281,8 +313,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let lip=select(0.,1.-smoothstep(.004,.008,dot(s.uv2,abs(climbs))),dressed && outward.y>-.8);
     let snow=settled.x*smoothstep(.35,.80,outward.y+.12*grit+1.4*lip);
     rough=mix(rough,.80,snow);
-    return vec4(mix(color,SNOW,.94*snow),1.);
+    color=mix(color,SNOW,.94*snow);
+    let burnt=burn(s.position,built);
+    color=scorched(color,burnt.x);
+    rough=mix(rough,.92,burnt.x);
+    metal*=1.-burnt.x;
+    glows=burnt.y;
+    return vec4(color,select(1.,powder_hides(q.xy,s.color.a,pixel),code%32==22 && dressed));
 }
+var<private> glows:f32;
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
     result.metalness=metal;
@@ -327,7 +366,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     }
     let gloss=1.-smoothstep(.30,.55,rough);
     if gloss>0. {result.emissive+=gloss*mirrored(s,result.normal);}
-    result.emissive+=shines;
+    result.emissive+=shines+glows*mix(vec3(1.7,.20,.02),vec3(5.,2.6,.9),glows);
     return result;
 }
 // What a polished face shows of the sky, or of a room and its bright windows.
@@ -366,6 +405,7 @@ fn rained(c:Cut,up:f32,wet:f32)->vec2<f32>{
 // Each begins somewhere in its storey, under a ledge or a leak, and thins out
 // further down.
 fn soot(c:Cut)->f32{
+    if c.inside>.99 {return 0.;}
     let bend=grains(c.place,.55);
     let along=(c.place.x+c.place.z+.11*(bend.x-.5))/2.1;
     let up=c.high/3.1;
@@ -374,11 +414,11 @@ fn soot(c:Cut)->f32{
     let down=1.-fract(up)-.45*r.y;
     let wide=mix(.05,.36,r.z*r.z)*(.45+1.1*bend.y)*(.5+.5*min(down*3.,1.));
     let far=abs(fract(along)-.2-.6*r.x)*2.1;
-    let run=step(.45,more.x)*smoothstep(0.,.14,down)*(1.-smoothstep(.25+.3*more.y,.98-.45*r.y,down))*(1.-smoothstep(.1,1.,far/wide+.5*(grains(c.place*vec3(1.,.25,1.),.05).x-.5)));
+    let run=step(.45,more.x)*smoothstep(0.,.14,down)*(1.-smoothstep(.25+.3*more.y,.98-.45*r.y,down))*(1.-smoothstep(.1,1.,far/wide+.5*(detail(c,c.place*vec3(1.,.25,1.),.05).x-.5)));
     // And narrow runs side by side, frayed by the grain of the stone, that end
     // where the water did.
     let thin=grains(vec3(c.place.x+c.place.z,.05*c.place.y,c.place.x-c.place.z)+.07*(bend-.5),.11);
-    let rag=grains(c.place*vec3(1.,.45,1.),.030).x+.6*grains(c.place,.009).y;
+    let rag=detail(c,c.place*vec3(1.,.45,1.),.030).x+.6*detail(c,c.place,.009).y;
     let wet=smoothstep(.44,.70,grains(c.place*vec3(1.,.55,1.),1.3).x);
     let runs=smoothstep(.44,.80,thin.x+.25*(bend.z-.5)+.30*(rag-.8))*wet;
     let stain=smoothstep(.55,.85,grains(c.place*vec3(1.,.8,1.),2.7).x);

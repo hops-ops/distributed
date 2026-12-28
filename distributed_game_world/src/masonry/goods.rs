@@ -6,7 +6,7 @@ use super::{
     material::{BRASS, CHROME, CLEAN, DIAL, ENAMEL, LACQUER, LIT, STEEL, VESSEL},
     Form, Frame, Material, Plan, Seat,
 };
-use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use Material::{Ceramic, Food, Glass, Glasswool, Iron, Leaf, Paper, Pine, Tin};
 
 /// The middle of the foot of something on the first lattice (mm), and how far it
@@ -19,6 +19,8 @@ pub const COBALT: u8 = 2;
 pub const GREEN: u8 = 3;
 pub const STONE: u8 = 4;
 pub const CLAY: u8 = 5;
+/// Black, with a red band around it that has a key pattern.
+pub const ATTIC: u8 = 6;
 const TEA: u8 = 8;
 const SOIL: u8 = 16;
 /// Of pine: something carved and oiled, and a log. Both lie about.
@@ -73,6 +75,11 @@ fn lattice((at, turn): Spot) -> Frame {
         at: at.map(|v| 1e-3 * f32::from(v)),
         turn: about(2, f32::from(turn).to_radians()),
     }
+}
+
+/// The lattice of something at a spot.
+pub fn stand(plan: &mut Plan, spot: Spot) -> u16 {
+    plan.lattice(lattice(spot))
 }
 
 /// The spot that is so far beside another one and before it, turned alike.
@@ -213,6 +220,31 @@ pub fn bowl(plan: &mut Plan, spot: Spot, [wide, high]: [i16; 2], glaze: u8) {
     ];
     let mut on = Thing::new(plan, spot);
     on.round(profile, wide, [0, high], Ceramic, glaze + VESSEL);
+}
+
+/// A jar for wine or oil with two handles at its neck.
+pub fn amphora(plan: &mut Plan, spot: Spot, [wide, high]: [i16; 2], glaze: u8) {
+    let profile: Profile = &[
+        [0., 0.44],
+        [0.04, 0.46],
+        [0.06, 0.34],
+        [0.18, 0.58],
+        [0.34, 0.90],
+        [0.48, 1.],
+        [0.59, 0.90],
+        [0.67, 0.58],
+        [0.70, 0.42],
+        [0.75, 0.38],
+        [0.90, 0.38],
+        [0.94, 0.52],
+        [1., 0.54],
+    ];
+    let mut on = Thing::new(plan, spot);
+    on.round(profile, wide, [0, high], Ceramic, glaze + VESSEL);
+    for turn in [FRAC_PI_2, -FRAC_PI_2] {
+        let at = [wide * 19 / 100, high * 13 / 16];
+        on.handle(turn, at, high / 5, wide / 15, (Ceramic, glaze));
+    }
 }
 
 /// A straight pot, for spoons or a bin.
@@ -486,7 +518,7 @@ pub fn flowers(plan: &mut Plan, spot: Spot, glaze: u8) {
 
 /// Split logs in a pile, so many side by side below, and one less in each row on
 /// them. Every other one lies on its bark.
-pub fn logs(plan: &mut Plan, spot: Spot, count: i16) {
+pub fn billets(plan: &mut Plan, spot: Spot, count: i16) {
     const SIZE: [i16; 3] = [118, 380, 92];
     for row in 0..count / 2 {
         for i in 0..count - 2 * row {
@@ -561,56 +593,6 @@ pub fn boots(plan: &mut Plan, spot: Spot) {
             profile: shaft,
             flutes: 0,
         };
-    }
-}
-
-/// A low table, or a stool with a round seat.
-pub fn table(plan: &mut Plan, spot: Spot, [long, deep, tall]: [i16; 3], paint: u8) {
-    const LEG: i16 = 42;
-    let mut on = Thing::new(plan, spot);
-    let (a, d) = (long / 2 - 30, deep / 2 - 30);
-    for x in [-a, a - LEG] {
-        for y in [-d, d - LEG] {
-            on.block([x, y, 0], [LEG, LEG, tall - 28], Pine, paint);
-        }
-        let rail = [18, 2 * d - 2 * LEG, 60];
-        on.block([x + 12, LEG - d, tall - 88], rail, Pine, paint);
-    }
-    for y in [-d + 12, d - 30] {
-        let rail = [2 * a - 2 * LEG, 18, 60];
-        on.block([LEG - a, y, tall - 88], rail, Pine, paint);
-    }
-    on.block(
-        [-long / 2, -deep / 2, tall - 28],
-        [long, deep, 28],
-        Pine,
-        paint,
-    );
-}
-
-pub fn stool(plan: &mut Plan, spot: Spot, tall: i16, paint: u8) {
-    let mut on = Thing::new(plan, spot);
-    let seat: Profile = &[[0., 0.90], [0.3, 1.], [0.8, 1.], [1., 0.95]];
-    on.round(seat, 340, [tall, tall + 34], Pine, paint);
-    let leg: Profile = &[[0., 0.70], [0.5, 1.], [1., 0.70]];
-    // How far its feet stand out under the ends of its legs.
-    let out = tall / 7;
-    for i in 0..4 {
-        let turn = FRAC_PI_2 * (i as f32 + 0.5);
-        let mut lean = on.leaning(turn, [110 + out, 0], -f32::from(out) / f32::from(tall));
-        lean.round(leg, 36, [0, tall + 5], Pine, paint);
-    }
-    // Two pairs of rungs, one pair above the other. What came last is felt out, and
-    // the ends of a rung find the leg.
-    let mut on = Thing::new(plan, spot);
-    for (x, up) in [(true, tall / 3), (false, tall / 3 + 40)] {
-        // Where the legs are at that height.
-        let far = (f32::from(110 + out - up / 7) * FRAC_1_SQRT_2) as i16;
-        for side in [-far - 2, far - 20] {
-            let (at, size) = ([side, 10 - far, up], [22, 2 * far - 20, 22]);
-            let turned = |v: [i16; 3]| if x { v } else { [v[1], v[0], v[2]] };
-            on.block(turned(at), turned(size), Pine, paint);
-        }
     }
 }
 

@@ -58,9 +58,11 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
     let roof = roof();
     let mut plan = Plan {
         frames: vec![on, roof.on(&on)],
+        ground: vec![0],
         seats: Vec::new(),
         // The boards of the roof lie ten cells above the walls here.
         halls: vec![Hall {
+            frame: 0,
             from: [THICK, THICK, FLOOR].map(|v| v * 70),
             to: [LONG - THICK, DEEP - THICK, LEVELS[4] + 10].map(|v| v * 70),
             pitch: 1.,

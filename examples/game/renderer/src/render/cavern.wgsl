@@ -130,7 +130,10 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     let n=transpose(mat3x3(u.view[0].xyz,u.view[1].xyz,u.view[2].xyz))*result.normal;
     let house=indoors(s.position+.12*n);
     let deep=max(cave,.30*wooded(s.position));
-    result.emissive+=(1.-house)*fragment_diffuse.rgb*(lamplight(s.position)+(1.-roofed)*streetlight(s.position,n));
+    var thrown=lamplight(s.position);
+    // Indoors nobody has to ask every lamp of the town.
+    if max(house,roofed)<1. {thrown+=(1.-roofed)*streetlight(s.position,n);}
+    result.emissive+=(1.-house)*fragment_diffuse.rgb*thrown;
     if max(deep,house)<=0. {return result;}
     let sky=outdoors(n.y*.5+.5);
     let color=fragment_diffuse.rgb*(1.-result.metalness)*.31830989;
@@ -145,14 +148,4 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     if cave>0. {bounce=vec3(.15,.21,.29);}
     result.emissive+=deep*(fragment_diffuse.rgb*bounce-(1.-keep)*color*sky);
     return result;
-}
-// The haze has been mixed in by depth, in one colour. It is brighter toward a
-// low sun, and the air of a cave is dark.
-fn cave_air(c:vec4<f32>)->vec4<f32> {
-    if climate.caves[0].z>1.5 {return c;} // the haze of the temple is its own
-    let s=fragment_surface;
-    let fog=smoothstep(u.fog_params.y,u.fog_params.z,-s.view_position.z);
-    if fog<=0. {return c;}
-    let air=far_land(s.position-u.camera.xyz)*(1.-.94*underground(s.position));
-    return vec4(c.rgb+fog*(air-u.fog_color.rgb),c.a);
 }

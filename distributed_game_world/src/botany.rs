@@ -7,13 +7,16 @@
 
 mod catalog;
 mod contact;
+mod creeper;
 mod mesh;
 mod planting;
 mod succession;
 mod support;
+mod weeds;
 
 pub use catalog::{Species, BIOMES, CATALOG, SURFACES};
 pub use contact::{Actor, Contact, ContactController};
+pub use creeper::{creep, creeper_mesh, feet, Joint};
 pub use mesh::{
     figs, get_plant_data, get_plant_map, kelp_mesh, reef_crust, trellis_crop_mesh, LeafShape, Mesh,
     Organ, PlantMap, PlantTexture,
@@ -25,9 +28,10 @@ pub use planting::{
 };
 pub use succession::{forest_succession, Succession};
 pub use support::{
-    attached_climber_mesh, climber_mesh, hedge_mesh, hop_plan, train_climber, trained_climber_mesh,
-    vine_plan, Colony, ColonyCell, ColonyEdit, HedgeShape, SupportPath, SurfacePoint, TrellisPlan,
+    climber_mesh, hedge_mesh, hop_plan, train_climber, trained_climber_mesh, vine_plan, Colony,
+    ColonyCell, ColonyEdit, HedgeShape, SupportPath, SurfacePoint, TrellisPlan,
 };
+pub use weeds::{weeds, weeds_mesh, Weed};
 
 pub type Vec3 = [f32; 3];
 pub type Rgb = [f32; 3];
@@ -460,7 +464,7 @@ mod tests {
         for (uv, &map) in mesh.texcoords.as_chunks::<2>().0.iter().zip(&mesh.maps) {
             // A strip is moved by twice the number and the shape of its leaf.
             let [number, shape] = uv.map(|v| (v / 2. + 0.25).floor());
-            assert!(number < 32. && shape <= LeafShape::Cane as u8 as f32);
+            assert!(number < 32. && shape <= LeafShape::Ivy as u8 as f32);
             assert!(number == 0. || shape > 0.);
             assert!(shape == 0. || map == PlantTexture::Leaf);
             assert!([uv[0] - 2. * number, uv[1] - 2. * shape]
@@ -523,6 +527,34 @@ mod tests {
         let animal_count = CATALOG.iter().filter(|i| i.animal).count();
         assert_eq!(animal_count, 7);
         assert_eq!(CATALOG.iter().filter(|i| i.submerged()).count(), 16);
+    }
+    #[test]
+    fn a_flower_is_no_wider_on_a_taller_plant() {
+        for (species, widest) in [
+            (Species::Poppy, 0.045),
+            (Species::OxeyeDaisy, 0.03),
+            (Species::Cornflower, 0.025),
+            (Species::RedClover, 0.03),
+        ] {
+            for taller in [1., 2.] {
+                let mut root = Root::new(species, [0.; 3], 713);
+                root.height *= taller;
+                let mesh = get_plant_data(&root, Detail::Near);
+                let point = |i: u32| {
+                    let at = i as usize * 3;
+                    [0, 1, 2].map(|k| mesh.positions[at + k])
+                };
+                let faces = mesh.indices.as_chunks::<3>().0.iter();
+                let longest = faces
+                    .filter(|face| mesh.organs[face[0] as usize] == Organ::Flower)
+                    .map(|&[a, b, _]| {
+                        let [a, b] = [point(a), point(b)];
+                        (a[0] - b[0]).hypot(a[2] - b[2])
+                    })
+                    .fold(0., f32::max);
+                assert!(longest > 0. && longest < widest, "{species:?} {longest}");
+            }
+        }
     }
     #[test]
     fn a_leaf_is_a_strip_that_keeps_its_number_at_every_tier() {

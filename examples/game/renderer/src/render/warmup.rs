@@ -12,7 +12,7 @@ fn triangle() -> Result<BufferGeometry, String> {
     attribute_mesh(vec![0.; 3], vec![0.; 2], vec![0; 3])
 }
 
-/// Draw a material under `root` for as long as that lasts.
+/// Draw a material under `root`, for as long as that stays.
 fn prepare(
     gpu: &mut GpuApp,
     root: Object3D,
@@ -39,8 +39,10 @@ fn prepare(
 
 impl Inner {
     /// What a shot brings into the picture: its beam, the marks where it lands,
-    /// and dust in a room, whose frame runs the other way along z.
-    pub(super) fn prepare_shot(&mut self) -> Result<Object3D, String> {
+    /// and dust and powder in a room, whose frame runs the other way along z. It
+    /// stays there with nothing to see, as each number of lights that shine takes
+    /// a pipeline of its own.
+    pub(super) fn prepare_shot(&mut self) -> Result<(), String> {
         let [solid, fading] = [OPACITY_STEPS, 1].map(|o| self.overlay_material(0, o));
         let lit = self.lit_overlay(0, 1.0);
         let marks = [
@@ -59,9 +61,25 @@ impl Inner {
             set_colors(&mut card, vec![1.; 3])?;
             let dust = &env.dust.material;
             prepare(gpu, root, dust, &Arc::new(card), [false, true], MIRRORED)?;
+            // A guardian that comes between the player and the camera, too small to see.
+            let (open, statue) = (&env.idols[1], &env.guardian(1, 2).shape);
+            prepare(gpu, root, open, statue, [false, true], 1e-5 * MIRRORED)?;
+            let powder = &env.stones[ruin::POWDER];
+            // One face without any size.
+            let nothing = crate::architecture::stones::Skin {
+                positions: vec![0.; 3],
+                normals: vec![0., 1., 0.],
+                uv: vec![0.; 2],
+                uv1: vec![0.; 2],
+                uv2: vec![0.; 2],
+                colors: vec![0.; 4],
+                indices: vec![0; 3],
+            };
+            let dressed = ruin::mesh(nothing, &[])?;
+            prepare(gpu, root, powder, &dressed, [false, true], MIRRORED)?;
             env.shot_prepared = true;
         }
-        Ok(root)
+        Ok(())
     }
 }
 

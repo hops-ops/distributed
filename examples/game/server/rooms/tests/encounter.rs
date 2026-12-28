@@ -135,6 +135,22 @@ fn win(
     seen
 }
 
+/// The oldest drop, and a place from where one reaches it but no other.
+fn next_drop(room: &Room) -> ([f32; 2], u8) {
+    let drops = room.zone().drops();
+    let (&(x, y, item, _), others) = drops.split_first().expect("a drop on the floor");
+    let beside = (0..16).map(|i| {
+        let (s, c) = (std::f32::consts::TAU * i as f32 / 16.0).sin_cos();
+        [x + 0.9 * c, y + 0.9 * s]
+    });
+    let near = |p: [f32; 2]| {
+        let far = others.iter().map(|o| (o.0 - p[0]).hypot(o.1 - p[1]));
+        far.fold(f32::MAX, f32::min)
+    };
+    let at = beside.max_by(|a, b| near(*a).total_cmp(&near(*b)));
+    (at.expect("a place"), item)
+}
+
 fn loot_facts(room: &mut Room) -> Vec<Fact> {
     room.take_emitted_facts()
         .into_iter()
@@ -270,7 +286,7 @@ fn a_drop_is_owned_once_its_crawler_says_so_and_can_then_be_worn() {
     let mut seq = 0;
     win(&mut room, &clock, who, &mut seq);
     room.take_emitted_facts();
-    let (x, y, item, _) = *room.zone().drops().first().expect("a drop on the floor");
+    let ([x, y], item) = next_drop(&room);
     let wear = |gear: u32| PitInput {
         buttons: PitInput::BED_TWO | PitInput::NO_COMP,
         mx: (gear & 0x7f) as i8,
@@ -355,7 +371,7 @@ fn a_drop_is_owned_once_its_crawler_says_so_and_can_then_be_worn() {
 
     // The next drop is a fact of its own. Its Crawler says the item was the
     // player's already: kept, not owned a second time.
-    let (x, y, next, _) = *room.zone().drops().first().expect("another drop");
+    let ([x, y], next) = next_drop(&room);
     room.zone_mut().place_player(who.1, x, y);
     for _ in 0..20 {
         tick(&mut room, &clock);

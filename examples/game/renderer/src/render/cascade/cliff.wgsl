@@ -10,6 +10,7 @@ fn cliff_noise(p:vec2<f32>)->f32{
 }
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    if faded(s) {discard;}
     let p=s.local_position;
     let q=p.xz+vec2(.54,-.81)*p.y;
     let moss=.66*cliff_noise(q*2.75)+.34*cliff_noise(q*14.);

@@ -60,9 +60,16 @@ fn thrown_back(swing: f32) -> f32 {
     swing.min(STOP * (1. - 0.9 * back * (2. - back)))
 }
 
+/// The side of the foot that went furthest ahead last, by gait_leg_angles of gait.wgsl.
+fn leading(stride: f32) -> f32 {
+    stride.cos().signum()
+}
+
 pub(crate) struct Motion {
     last: Option<[f64; 2]>,
     pub distance: f32,
+    /// The side (-1 or 1) of a foot that just came down in front.
+    pub landed: Option<f32>,
     stride: f32,
     movement: f32,
     phase: f32,
@@ -74,7 +81,7 @@ pub(crate) struct Motion {
     /// Something solid is in the way of this swing.
     pub met: bool,
     charge: f32,
-    hp: f32,
+    pub hp: f32,
     flash: f32,
     modes: [f32; 4],
     stroke: f32,
@@ -110,6 +117,7 @@ impl Motion {
         Self {
             last: None,
             distance: 0.,
+            landed: None,
             stride: 0.,
             movement: 0.,
             phase,
@@ -155,6 +163,7 @@ impl Motion {
             self.flash *= (-dt * 23.).exp();
         }
         self.hp = s.hp;
+        self.landed = None;
         if !s.held {
             self.clock += dt;
             // Reject corrections and respawns. Avoid pumping the torso with
@@ -166,8 +175,11 @@ impl Motion {
             };
             let pace = (travel / (dt * 3.).max(0.001)).min(1.);
             self.movement += (pace - self.movement) * (1. - (-dt * 13.).exp());
+            let before = leading(self.stride);
             self.stride =
                 (self.stride + travel * (4.8 / s.height).clamp(2., 4.1)) % std::f32::consts::TAU;
+            let now = leading(self.stride);
+            self.landed = (now != before && self.movement > 0.5).then_some(now);
             let blend = 1. - (-dt * 9.5).exp();
             for (weight, target) in self.modes.iter_mut().zip(targets) {
                 *weight += (target - *weight) * blend;
@@ -281,6 +293,21 @@ mod tests {
         assert!((v[2][3] - 0.52).abs() < 1e-5);
         assert_eq!(actor.sample(step(0.), 33.)[0][1], v[0][1]);
         assert_eq!(actor.distance, 0.);
+    }
+
+    #[test]
+    fn a_walker_puts_down_one_foot_after_the_other() {
+        let mut actor = Motion::new("giant", 100.);
+        let mut landed = Vec::new();
+        for i in 0..240 {
+            actor.sample(step(-19. + 0.05 * i as f32), 16.);
+            landed.extend(actor.landed);
+        }
+        assert!(landed.len() > 6);
+        assert!(landed.windows(2).all(|two| two[0] == -two[1]));
+        actor.sample(step(-7.), 16.);
+        actor.sample(step(-7.), 16.);
+        assert_eq!(actor.landed, None);
     }
 
     #[test]

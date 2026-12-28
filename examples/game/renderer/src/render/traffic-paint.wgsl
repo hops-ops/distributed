@@ -121,6 +121,34 @@ fn grime(p:vec3<f32>,enclosed:bool)->f32 {
     let splash=exp(-max(p.y-.16,0.)/.13)*f32(enclosed);
     return clamp(splash*(.45+.75*blot.x)+.16*smoothstep(.35,.75,.5*blot.y+.5*max(run,blot.z)),0.,.8)*(.70+.5*speck.x);
 }
+// The gaps around the doors, the bonnet, the lid of the boot and that of the tank.
+fn gaps(p:vec3<f32>,away:f32)->f32 {
+    let z=abs(p.z);
+    var d=1.;
+    if p.y<.86 && z>.70 {
+        let back=-.895-.238*clamp((p.y-.475)/.325,0.,1.);
+        d=min(abs(p.x+.23),min(abs(p.x-.853),.85*abs(p.x-back)));
+        if p.y<.21 {d=1.;}
+        if p.z>0. {d=min(d,abs(length(p.xy-vec2(-1.72,.71))-.065));}
+    }
+    if p.x>.95 && p.y>.70 {d=min(d,abs(z-.74+.07*(p.x-1.)));}
+    if p.x>1.9 && z<.67 {d=min(d,abs(p.y-.712));}
+    if p.x< -1.5 && p.y>.53 && p.y<.878 {d=min(d,abs(z-.62));}
+    let pixel=.0015*away;
+    return clamp(1.+(.002-d)/pixel,0.,1.)*min(1.,.007/pixel);
+}
+// Pillars and roof have a lining on the inside. They bulge all around the middle of
+// the cabin, so what points away from there is their outside.
+fn lined(s:VertexOut)->bool {
+    let truck=u.custom[0].x>1.5;
+    let p=s.local_position;
+    let from_middle=p-select(vec3(-.35,1.1,0.),vec3(1.98,1.8,0.),truck);
+    let above=p.y>select(.90,1.29,truck) && abs(p.z)<.85 && abs(from_middle.x)<select(1.6,.9,truck);
+    let way=(transpose(u.model)*vec4(s.position-u.camera.xyz,0.)).xyz;
+    let n=s.local_normal;
+    return above && u.custom[2].x>.1 && dot(n,from_middle)*dot(n,way)>0.;
+}
+var<private> lining=false;
 var<private> snow=0.;
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let up=abs(normalize(cross(dpdx(s.position),dpdy(s.position))).y);
@@ -154,6 +182,8 @@ fn livery(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             carved=-(vec3(to.x,0.,to.y)/far*over+vec3(0.,up,0.))/step;
             return vec4(here.rgb,base.a);
         }
+        // No globe of milk glass survives the fall of its lamp.
+        if finish==7u && fixture_angle(s.uv)!=0. {discard;}
         if finish==2u || finish==4u {return vec4(weathered(s,base.rgb,finish==4u).rgb,base.a);}
         return base;
     }
@@ -183,7 +213,13 @@ fn livery(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         // Under its clear coat a colour is deeper.
         var color=select(base.rgb,.75*pow(base.rgb,vec3(1.3)),finish==1);
         if u.custom[8].w>.5 {color=worn_paint(s.local_position,color,panel_wear(s.local_position));}
-        return vec4(mix(color,vec3(.150,.132,.108),grime(s.local_position,u.custom[2].x>.1)),base.a);
+        color=mix(color,vec3(.150,.132,.108),grime(s.local_position,u.custom[2].x>.1));
+        lining=finish==1 && lined(s);
+        if lining {return vec4(vec3(.235,.225,.205),base.a);}
+        if finish==1 && u.custom[2].x>.1 && u.custom[0].x<1.5 {
+            color*=1.-.93*gaps(s.local_position,length(s.view_position));
+        }
+        return vec4(color,base.a);
     }
     if finish==9 {return vec4(registration(s.color.rg,u32(abs(u.custom[2].w))),1.);}
     if finish==4 || finish==5 || finish==6 || finish==8 || finish==10 {

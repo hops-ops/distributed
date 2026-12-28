@@ -72,7 +72,8 @@ fn stucco(c:Cut)->Finish{
     color=mix(color,vec3(.160,.135,.100),out*.70*foot*(.35+.9*cloud.x));
     var look=Finish(color,relief,vec3(0.),.94,0.);
     // Where it is gone.
-    let weak=.58*grains(q,.92).x+.26*grains(q.yzx,.21).x+.10*hand.z+.06*dent.x+.10*foot+.075*shaken+.02*hit(c)+.30*c.fresh;
+    let thin=.58*grains(q,.92).x+.26*grains(q.yzx,.21).x;
+    let weak=thin+.10*hand.z+.06*dent.x+.10*foot+.075*shaken+.02*hit(c)+.30*c.fresh;
     let edge=weak-mix(.735,.665,fract(c.tone*5.1));
     let gone=smoothstep(-.0015,.0015+.05*c.pixel,edge)*out;
     // Its rim shows clean lime.
@@ -82,7 +83,7 @@ fn stucco(c:Cut)->Finish{
         if (c.paint&8)!=0 {wall=lathing(under);} else {wall=masonry(under);}
         // The coat keeps the light off the bricks right below it.
         let above=.58*grains(q+vec3(0.,.018,0.),.92).x+.26*grains(q.yzx+vec3(.018,0.,0.),.21).x;
-        let shade=smoothstep(.0,.020,.58*grains(q,.92).x+.26*grains(q.yzx,.21).x-above)*(1.-smoothstep(.004,.022,edge));
+        let shade=smoothstep(.0,.020,thin-above)*(1.-smoothstep(.004,.022,edge));
         hollow=max(hollow,.7*gone*shade*fine(c,.03));
         look.color=mix(look.color,mix(wall.color,vec3(.520,.480,.400),.30*cloud.x)*(1.-.45*shade*fine(c,.03)),gone);
         look.relief=mix(look.relief,wall.relief-.016,gone);

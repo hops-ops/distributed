@@ -27,5 +27,5 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         let line=1.-smoothstep(.02,.19,abs(s.uv.y-sheen.w));
         m.emissive+=sheen.rgb*(line*.92+edge*.42+.08);
     }
-    return m;
+    return without_sky(s,m,.48);
 }

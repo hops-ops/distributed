@@ -2,6 +2,7 @@
 //! through two arches, with a portcullis drawn up into the slot between them.
 use super::curtain::{Arch, Round, Run, Way, FLAT, GAP};
 use super::*;
+use crate::masonry::furniture::leaf;
 
 pub(super) const RADIUS: i16 = 2300;
 /// From the middle of the way in to those of the towers.
@@ -138,49 +139,13 @@ impl Works {
         self.machicolation(middle, &piers);
     }
 
-    /// Two leaves of oak that stand open against the wall on the side of the yard,
-    /// on straps of iron.
+    /// Two leaves that stand open against the wall on the side of the yard.
     fn doors(&mut self, middle: i16, half: i16) {
-        let wall = BACK[1];
-        let mut add = |sign: i16, [a, b]: Span, v: Span, z: Span, of| {
-            let ends = [middle + sign * a, middle + sign * b];
-            let u = [ends[0].min(ends[1]), ends[0].max(ends[1])];
-            let seat = self.block(0, [u, v, z], of);
-            self.put(seat);
-        };
         for sign in [-1, 1] {
-            let from = half + 30;
-            for z in [GRASS + 450, GRASS + 1450] {
-                let strap = [wall, wall + 45];
-                add(
-                    sign,
-                    [from, from + 1170],
-                    strap,
-                    [z, z + 90],
-                    Material::Iron,
-                );
+            let hinge = [middle + sign * (half + 30), BACK[1], GRASS + 60];
+            for seat in leaf(hinge, sign, [1160, 2580], 90, 0) {
+                self.put(seat);
             }
-            for i in 0..4 {
-                let plank = [from + i * 290, from + i * 290 + 290];
-                let deep = [wall + 45, wall + 115];
-                let top = GRASS + 2640 - 90 * i;
-                add(sign, plank, deep, [GRASS + 60, top], Material::Oak);
-                // Heads of the nails that hold the boards on their back.
-                for z in [240, 640, 1060, 1640, 2060, 2240].map(|z| GRASS + z) {
-                    let stud = [wall + 115, wall + 135];
-                    let [u, up] = [plank[0] + 120, z].map(|v| [v, v + 50]);
-                    add(sign, u, stud, up, Material::Iron);
-                }
-            }
-            // A ring to pull it shut.
-            let ring = [from + 1000, from + 1090];
-            add(
-                sign,
-                ring,
-                [wall + 115, wall + 150],
-                [GRASS + 1160, GRASS + 1300],
-                Material::Iron,
-            );
         }
     }
 

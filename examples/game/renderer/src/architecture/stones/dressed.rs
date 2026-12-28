@@ -4,13 +4,17 @@
 //! pulled to where matter is left, so that no cube is seen.
 use super::{cell_key, unit, Skin};
 use distributed_game_world::masonry::{
-    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, FLUTE, V3,
+    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, AROUND, FLUTE, UP, V3,
 };
 use game_sim::grid::hash32;
 use std::{collections::HashMap, f32::consts::FRAC_PI_4};
 
+mod bars;
+mod distant;
+mod rolled;
+
 /// No edge of a face is near (m).
-const FAR: f32 = 50.;
+pub(super) const FAR: f32 = 50.;
 /// How far the corners of a break go to the matter that sticks out there, how
 /// far into a hollow, which makes a scoop of it, and how far they stray: in
 /// voxels.
@@ -31,6 +35,9 @@ const HOLLOW: u8 = 4;
 const SHORT: f32 = 0.25e-3;
 /// Half of the angle that a flat strip of a stone of a ring spans at most.
 const BEND: f32 = 0.055;
+/// The same two from far away.
+const SHORT_AFAR: f32 = 12e-3;
+const BEND_AFAR: f32 = 0.30;
 /// Two parts of a profile that meet more steeply than this (radians) have an
 /// edge between them.
 const EDGE: f32 = 0.45;
@@ -73,15 +80,23 @@ impl Run {
     }
 
     /// What is carved into the sides of a piece across x and across y.
-    fn of(seat: &Seat) -> [Vec<Self>; 2] {
+    fn of(seat: &Seat, far: bool) -> [Vec<Self>; 2] {
+        let (short, bend) = if far {
+            (SHORT_AFAR, BEND_AFAR)
+        } else {
+            (SHORT, BEND)
+        };
         match seat.form {
             Form::Round { flutes, .. } => {
                 let (n, strips, sag) = match flutes / 4 {
                     0 => {
                         let radius = 0.5e-3 * f32::from(seat.size[0].max(seat.size[1]));
-                        let half = (2. * SHORT / radius).sqrt();
-                        (1, ((FRAC_PI_4 / half).ceil() as u8).clamp(3, SIDES), 0.)
+                        let half = (2. * short / radius).sqrt();
+                        let least = if far { 1 } else { 3 };
+                        let strips = (FRAC_PI_4 / half).ceil() as u8;
+                        (1, strips.clamp(least, SIDES), 0.)
                     }
+                    n if far => (n, 1, 0.),
                     n => (n, HOLLOW, FLUTE),
                 };
                 let part = |i: u8| f32::from(i) / f32::from(n);
@@ -95,6 +110,12 @@ impl Run {
                     (0..n).map(run).collect()
                 })
             }
+            Form::Carved(_) => [0, 1].map(|_| {
+                vec![Self {
+                    strips: (AROUND / 4) as u8,
+                    ..Self::PLAIN
+                }]
+            }),
             Form::Bars(n) => {
                 let size = [1, 0].map(|k| 1e-3 * f32::from(seat.size[k]));
                 // A bar is as wide as a groove, and half of one is at each end.
@@ -130,7 +151,7 @@ impl Run {
             // Its beds are bent, and what is between them is not.
             Form::Arc { half, .. } | Form::Stave { half, .. } => {
                 let bed = Self {
-                    strips: (half / BEND).ceil().max(1.) as u8,
+                    strips: (half / bend).ceil().max(1.) as u8,
                     ..Self::PLAIN
                 };
                 [vec![Self::PLAIN], vec![bed]]
@@ -183,7 +204,7 @@ struct Dress<'a> {
 }
 
 impl<'a> Dress<'a> {
-    fn of(plan: &'a Plan, piece: &Piece) -> Self {
+    fn of(plan: &'a Plan, piece: &Piece, far: bool) -> Self {
         let seat = piece.seat(plan);
         let mut order = [0, 1, 2];
         order.sort_by_key(|&k| -seat.size[k]);
@@ -197,12 +218,13 @@ impl<'a> Dress<'a> {
         Self {
             seat,
             frame: plan.frame(piece),
-            runs: Run::of(seat),
+            runs: Run::of(seat, far),
             rows: match seat.form {
                 Form::Round { profile, .. } | Form::Stave { profile, .. } => {
                     profile.iter().map(|p| high * p[0]).collect()
                 }
                 Form::Point(from) => vec![0., high * from, high],
+                Form::Carved(_) => (0..UP).map(|i| high * i as f32 / (UP - 1) as f32).collect(),
                 _ => vec![0., high],
             },
             order,
@@ -211,6 +233,14 @@ impl<'a> Dress<'a> {
             code: f32::from(seat.material as u8) + 32. * f32::from(paint),
             tone: unit(hash32(u32::from(piece.seat) ^ 0x51ed_270b)),
         }
+    }
+
+    /// Whether it is steel that has one section all along it, and is straight.
+    fn rolled(&self) -> bool {
+        let long = usize::from(self.seat.grid[self.seat.long()]);
+        let straight = self.seat.form == Form::Block && self.seat.volume() == long;
+        matches!(self.seat.form, Form::Rolled(_))
+            || straight && self.seat.material == Material::Steel
     }
 
     /// Half of what a face across `axis` measures at a height, in the order of
@@ -222,7 +252,9 @@ impl<'a> Dress<'a> {
             Form::Round { profile, .. } if axis == 2 && self.seat.is_hollow() && voxels[2] > 0. => {
                 size[k] * profile.last().map_or(1., |p| p[1])
             }
+            // One does not see where a statue was put together.
             Form::Round { .. } if k < 2 => FAR,
+            Form::Carved(_) => FAR,
             // The edges of its beds are bent.
             Form::Arc { .. } if k == 2 => FAR,
             Form::Arc { inner, .. } if k == 0 => {
@@ -234,11 +266,17 @@ impl<'a> Dress<'a> {
                 let out = if voxels[1] > 0. { 1. } else { inner };
                 size[0] * out * Form::wide(profile, voxels[2] / f32::from(self.seat.grid[2]))
             }
-            form if k == 0 => size[0] * form.across(voxels[2] / f32::from(self.seat.grid[2])),
+            form if k < 2 => size[k] * form.across(k, voxels[2] / f32::from(self.seat.grid[2])),
             _ => size[k],
         };
         let mut others = self.order.into_iter().filter(|&k| k != axis);
         std::array::from_fn(|_| others.next().map_or(FAR, half))
+    }
+
+    /// Whether something at a place on it that looks this way sees a hall.
+    fn looks_in(&self, plan: &Plan, at: V3, out: V3) -> bool {
+        let (p, out) = (self.frame.place(at), turned(self.frame.turn, out));
+        plan.shelters(std::array::from_fn(|k| p[k] + 0.09 * out[k]))
     }
 
     /// Where along a side across `axis` some voxels are, as a part of it. On
@@ -246,7 +284,7 @@ impl<'a> Dress<'a> {
     fn along(&self, axis: usize, voxels: f32) -> f32 {
         let part = voxels / f32::from(self.seat.grid[1 - axis]);
         match self.seat.form {
-            Form::Round { .. } => {
+            Form::Round { .. } | Form::Carved(_) => {
                 let sine = (2. * part - 1.) * std::f32::consts::FRAC_1_SQRT_2;
                 0.5 + sine.asin() * std::f32::consts::FRAC_2_PI
             }
@@ -257,7 +295,7 @@ impl<'a> Dress<'a> {
     /// A place on a side in voxels, some part along it and so many voxels up.
     fn voxels(&self, axis: usize, side: u8, part: f32, up: f32) -> V3 {
         let part = match self.seat.form {
-            Form::Round { .. } => {
+            Form::Round { .. } | Form::Carved(_) => {
                 let sine = ((part - 0.5) * std::f32::consts::FRAC_PI_2).sin();
                 0.5 + sine * std::f32::consts::FRAC_1_SQRT_2
             }
@@ -347,7 +385,13 @@ impl<'a> Dress<'a> {
 
     /// Which way a side looks at a part of one of its runs.
     fn normal(&self, axis: usize, side: u8, run: &Run, t: f32, row: usize, up: f32) -> V3 {
-        let on = |t: f32| self.surface(axis, side, run, t.clamp(0., 1.), up);
+        // A side that nothing divides goes on around its corners.
+        let [least, most] = if run.ends == [0., 1.] {
+            [-1., 2.]
+        } else {
+            [0., 1.]
+        };
+        let on = |t: f32| self.surface(axis, side, run, t.clamp(least, most), up);
         let (p, q) = (on(t - 0.02), on(t + 0.02));
         let across: V3 = std::array::from_fn(|k| q[k] - p[k]);
         let high = if let Form::Round { .. } = self.seat.form {
@@ -358,11 +402,15 @@ impl<'a> Dress<'a> {
             [sin * x / far, sin * y / far, cos]
         } else {
             let at = |z: f32| self.surface(axis, side, run, t, z);
-            // The bend of a stave is smooth.
+            // The bend of a stave is smooth, and so are folds.
             let next = |row: usize| self.rows[row.min(self.rows.len() - 1)];
             let (low, top) = match self.seat.form {
-                Form::Stave { .. } if up <= self.rows[row] => (next(row.max(1) - 1), next(row + 1)),
-                Form::Stave { .. } if up >= self.rows[row + 1] => (next(row), next(row + 2)),
+                Form::Stave { .. } | Form::Carved(_) if up <= self.rows[row] => {
+                    (next(row.max(1) - 1), next(row + 1))
+                }
+                Form::Stave { .. } | Form::Carved(_) if up >= self.rows[row + 1] => {
+                    (next(row), next(row + 2))
+                }
                 _ => (next(row), next(row + 1)),
             };
             let (p, q) = (at(low), at(top));
@@ -394,7 +442,15 @@ impl<'a> Dress<'a> {
         skin.uv1.extend([c, self.code + 8192. * face]);
         skin.uv2.extend(half);
         let up = if inside { -1. } else { 0. };
-        skin.colors.extend([self.tone, z, up, fresh]);
+        // Where it is not broken, less than 0: how deep it lies in a fold.
+        let deep = match self.seat.form {
+            Form::Carved(relief) if fresh == 0. && axis.is_some_and(|k| k < 2) => {
+                let [x, y] = [0, 1].map(|k| p[k] - self.middle[k]);
+                relief.hollow([x, y], at[2] / f32::from(self.seat.grid[2]))
+            }
+            _ => 0.,
+        };
+        skin.colors.extend([self.tone, z, up, fresh - deep]);
         number
     }
 
@@ -522,18 +578,12 @@ fn back(plan: &Plan, seat: &Seat, thin: usize) -> Option<(usize, u8)> {
 /// Whether a face looks into one of the halls. The back of a board that lines a
 /// wall does not, although a hall begins between the studs.
 fn within(plan: &Plan, dress: &Dress, at: V3, (axis, side): (usize, u8)) -> bool {
-    if dress.back == Some((axis, side)) {
-        return false;
-    }
     let mut out = [0.; 3];
     out[axis] = 2. * f32::from(side) - 1.;
-    let out = turned(dress.frame.turn, out);
-    let p = dress.frame.place(at);
-    let p = plan.frames[0].find(std::array::from_fn(|k| p[k] + 0.09 * out[k]));
-    plan.halls.iter().any(|hall| hall.holds(p))
+    dress.back != Some((axis, side)) && dress.looks_in(plan, at, out)
 }
 
-fn cross(u: V3, v: V3) -> V3 {
+pub(super) fn cross(u: V3, v: V3) -> V3 {
     [
         u[1] * v[2] - u[2] * v[1],
         u[2] * v[0] - u[0] * v[2],
@@ -541,7 +591,7 @@ fn cross(u: V3, v: V3) -> V3 {
     ]
 }
 
-fn norm(v: V3) -> V3 {
+pub(super) fn norm(v: V3) -> V3 {
     let far = v.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
     v.map(|v| v / far)
 }
@@ -566,15 +616,23 @@ fn step(corner: [i32; 3], axis: usize, void: V3, gone: impl Fn([i32; 3]) -> bool
 impl Skin {
     /// A piece, or what is left of it, without the sides of its box that
     /// something `buries`.
-    pub(super) fn dress(&mut self, plan: &Plan, piece: &Piece, buries: impl Fn(usize, u8) -> bool) {
-        let dress = Dress::of(plan, piece);
-        if piece.cells.count() == dress.seat.volume() {
+    pub(super) fn dress(
+        &mut self,
+        plan: &Plan,
+        piece: &Piece,
+        far: bool,
+        buries: impl Fn(usize, u8) -> bool,
+    ) {
+        let dress = Dress::of(plan, piece, far);
+        if dress.rolled() {
+            self.rolled(plan, piece, &dress);
+        } else if piece.cells.count() == dress.seat.volume() {
             let shown = (0..3).flat_map(|k| [(k, 0), (k, 1)]);
             let shown: Vec<_> = shown.filter(|&(k, side)| !buries(k, side)).collect();
             // Those that lie flat need what the others do not: their normals.
             for &(axis, side) in shown.iter().filter(|s| s.0 < 2) {
                 let (inside, corners) = dress.whole(plan, axis, side);
-                self.side(&dress, inside, axis, side, &corners);
+                self.side(plan, &dress, inside, axis, side, &corners);
             }
             let (first, from) = (self.positions.len() / 3, self.indices.len());
             for &(axis, side) in shown.iter().filter(|s| s.0 == 2) {
@@ -591,12 +649,23 @@ impl Skin {
             self.smooth(first, from);
         } else {
             self.broken(plan, piece, &dress, buries);
+            if dress.seat.material == Material::Reinforced {
+                self.bars(plan, piece);
+            }
         }
     }
 
     /// Some of a side across x or across y, on the flat strips that stand for
     /// it.
-    fn side(&mut self, dress: &Dress, inside: bool, axis: usize, side: u8, of: &[Corner]) {
+    fn side(
+        &mut self,
+        plan: &Plan,
+        dress: &Dress,
+        inside: bool,
+        axis: usize,
+        side: u8,
+        of: &[Corner],
+    ) {
         let of = of
             .iter()
             .map(|(at, fresh)| [dress.along(axis, at[1 - axis]), at[2], *fresh]);
@@ -634,15 +703,31 @@ impl Skin {
                         let [m, n] = on.map(|t| dress.normal(axis, side, run, t, row, up));
                         let mix = |a: V3, b: V3| std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
                         let at = dress.voxels(axis, side, part, up);
-                        let number = dress.corner(self, inside, Some(axis), (at, mix(p, q)), fresh);
-                        let [x, y, up] = turned(dress.frame.turn, norm(mix(m, n)));
+                        let (p, out) = (mix(p, q), norm(mix(m, n)));
+                        // Something round turns from the room to the wall.
+                        let inside = match dress.seat.form {
+                            Form::Round { .. } => dress.looks_in(plan, p, out),
+                            _ => inside,
+                        };
+                        let number = dress.corner(self, inside, Some(axis), (at, p), fresh);
+                        let [x, y, up] = turned(dress.frame.turn, out);
                         self.normals.extend([x, up, y]);
                         if !inside {
                             self.colors[4 * number as usize + 2] = up.max(0.);
                         }
                         number
                     });
-                    let numbers: Vec<_> = numbers.collect();
+                    let mut numbers: Vec<_> = numbers.collect();
+                    // The edge between its two triangles goes along a fold.
+                    let alike = |a: usize, b: usize| {
+                        let [p, q] = [a, b].map(|i| 3 * numbers[i] as usize);
+                        (0..3)
+                            .map(|k| self.normals[p + k] * self.normals[q + k])
+                            .sum::<f32>()
+                    };
+                    if numbers.len() == 4 && alike(1, 3) > alike(0, 2) + 1e-3 {
+                        numbers.rotate_left(1);
+                    }
                     self.fan(&numbers, side == 1);
                 }
             }
@@ -774,7 +859,7 @@ impl Skin {
                         around.push(corners[i]);
                         dress.frays([corners[i], corners[(i + 1) % 4]], &mut around);
                     }
-                    self.side(dress, inside, axis, side, &around);
+                    self.side(plan, dress, inside, axis, side, &around);
                 } else {
                     flat.push((corners, axis, side, inside, rim, lost(next)));
                 }

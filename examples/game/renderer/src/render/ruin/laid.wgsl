@@ -6,7 +6,9 @@
 // How high a course of bricks is, and one of blocks, as in city/facade.rs (m).
 const COURSE:f32=3.12/42.;
 const ROW:f32=3.12/10.;
-// How pieces lie: around an arch, or as a flat one. Otherwise in courses.
+// How pieces lie: one by itself, around an arch, or as a flat one. Otherwise in
+// courses.
+const ONE:i32=1;
 const FAN:i32=2;
 const FLAT:i32=3;
 
@@ -107,9 +109,14 @@ fn masonry(surface:Cut)->Finish{
     var c=surface;
     var stone=(c.paint&12)!=0;
     let bond=c.paint&3;
+    if bond==ONE {
+        c.paint=0;
+        var own=brick(c,5);
+        own.color*=clay(c.tone);
+        return own;
+    }
     let share=1.-smoothstep(.40,.95,c.pixel/select(COURSE,ROW,stone));
-    let far=afar(c,stone);
-    if share<=0. {return far;}
+    if share<=0. {return afar(c,stone);}
     var one:Cut;
     var fired=0;
     if bond>=FAN {
@@ -194,7 +201,7 @@ fn masonry(surface:Cut)->Finish{
         look.color=mix(mix(look.color,behind,gone),vec3(.014,.012,.010),.94*open);
         look.relief-=.030*max(gone,open)*fine(c,.03);
     }
-    look.color=mix(far.color,look.color,share);
+    if share<1. {look.color=mix(afar(surface,(surface.paint&12)!=0).color,look.color,share);}
     return look;
 }
 // Thin strips of split wood, nailed to the posts of a frame to hold render.
@@ -253,5 +260,8 @@ fn roof(c:Cut)->Finish{
     look.color*=1.-.62*shade;
     look.tilt+=.05*(r-.5);
     look.color=mix(mean,look.color,share);
+    // What tilts within a pixel spreads the sun's glare.
+    look.rough=mix(.80,look.rough,share);
+    look.tilt*=share;
     return look;
 }

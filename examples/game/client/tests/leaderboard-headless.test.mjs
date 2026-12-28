@@ -42,13 +42,17 @@ test('board pushes match the cells and rebuild is identical', { timeout: 600_000
 		await until(
 			() => pit.unsaved.size === 0 && pit.profile()?.kills === kills.length,
 			10_000,
-			`settled profile ${JSON.stringify(pit.profile())} for ${kills.length} kills`
+			() => `settled profile ${JSON.stringify(pit.profile())} for ${kills.length} kills`
 		);
 		const profile = pit.profile();
 
 		// The board follows the cells (via the projected crawler list).
 		const row = (b, board) => b[board].find((r) => r.member === me);
-		await until(() => row(watcher.board(), 'kills')?.score === profile.kills, 20_000, 'board kills');
+		await until(
+			() => row(watcher.board(), 'kills')?.score === profile.kills,
+			20_000,
+			() => `board kills: ${JSON.stringify({ board: row(watcher.board(), 'kills'), then: profile, now: pit.profile() })}`
+		);
 		assert.equal(row(watcher.board(), 'kills').name, 'Ranker');
 		assert.equal(row(watcher.board(), 'xp').score, profile.xp);
 		// The crawler list (and so the rebuild) is a projection of the cells'

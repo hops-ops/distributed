@@ -158,6 +158,23 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let l=select(side,end_,end_.x>side.x);
             return Leaf(max(l.x,min(stalk*.6,2.7-v)),(1.-smoothstep(.01,.05,l.y))*.8,1.-smoothstep(0.,.3,l.y));
         }
+        case IVY: { // five points, from where the stalk ends
+            let q=vec2(out,v-1.);
+            var inside=-1.; var line=q.x;
+            for(var i=0;i<5;i++) {
+                let a=IVY_RIM[i]; let b=IVY_RIM[i+1];
+                // Between the lines from the end of the stalk to both.
+                if (q.y+.28)*a.x<=q.x*(a.y+.28) && q.x*(b.y+.28)<=(q.y+.28)*b.x+1.e-5 {
+                    let way=normalize(b-a);
+                    inside=way.x*(a.y-q.y)-way.y*(a.x-q.x);
+                }
+                if i%2==0 {
+                    let rib=normalize(a+vec2(0.,.28)); let on=q+vec2(0.,.28);
+                    line=min(line,select(1.,abs(rib.x*on.y-rib.y*on.x),dot(rib,on)>0.));
+                }
+            }
+            return Leaf(max(inside,min(.05-out,-.2-q.y)),1.-smoothstep(.012,.045,line),.45+.55*smoothstep(0.,.18,line));
+        }
         default: { // oval, with a point
             let w=.92*blade_width(y,.05,.80,.85);
             let f=feathered(x,v,2.6,.70);
@@ -167,3 +184,5 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
 }
 // How long a leaf is in halves of its width.
 const LONG=3.4;
+const IVY:i32=22;
+const IVY_RIM=array(vec2(0.,.97),vec2(.30,.36),vec2(.74,.25),vec2(.56,-.10),vec2(.51,-.46),vec2(0.,-.36));

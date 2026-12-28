@@ -15,7 +15,7 @@ mod roof;
 #[cfg(test)]
 mod tests;
 mod things;
-mod works;
+pub(super) mod works;
 use works::{Face, Space, Span, Works, TIES};
 use Material::{Brick, Concrete, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard, Tile};
 
@@ -152,6 +152,7 @@ pub fn shop(key: u32, on: Frame) -> Plan {
     // From the plaster of one wall to that of the other.
     let inside = THICK + SHEETS[1];
     plan.halls.push(Hall {
+        frame: 0,
         from: [inside, inside, FLOOR],
         to: [LONG - inside, DEEP - inside, roof::level(inside)],
         pitch: roof::PITCH,

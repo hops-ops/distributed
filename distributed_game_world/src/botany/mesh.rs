@@ -87,6 +87,8 @@ pub enum LeafShape {
     Lentils = 20,
     /// A round stalk.
     Cane = 21,
+    /// Ivy: five points around the end of the stalk. As long as it is wide.
+    Ivy = 22,
 }
 
 /// Double-sided triangle geometry, with world-local metre positions. The
@@ -128,12 +130,7 @@ impl Mesh {
     /// Makes a leaf of the rows of vertices from `first` on. Every leaf of a plant
     /// has a number, the same one at every tier.
     pub fn strip(&mut self, first: usize, [rows, columns]: [usize; 2], shape: LeafShape, key: f32) {
-        let number = 2. * key.rem_euclid(32.).floor();
-        for uv in self.texcoords.as_chunks_mut::<2>().0[first..].iter_mut() {
-            uv[0] += number;
-            uv[1] += 2. * shape as u8 as f32;
-        }
-        self.maps[first..].fill(PlantTexture::Leaf);
+        self.leaf(first, shape, key);
         let across = columns as u32 + 1;
         for row in 0..rows as u32 {
             for column in 0..columns as u32 {
@@ -141,6 +138,15 @@ impl Mesh {
                 self.quad(a, a + 1, a + across + 1, a + across);
             }
         }
+    }
+    /// The same for vertices whose faces are still to come.
+    pub(crate) fn leaf(&mut self, first: usize, shape: LeafShape, key: f32) {
+        let number = 2. * key.rem_euclid(32.).floor();
+        for uv in self.texcoords.as_chunks_mut::<2>().0[first..].iter_mut() {
+            uv[0] += number;
+            uv[1] += 2. * shape as u8 as f32;
+        }
+        self.maps[first..].fill(PlantTexture::Leaf);
     }
     // Keep boundary positions, pigment and wind attributes identical even
     // if the texture chart needs separate vertices at the same point.
@@ -459,6 +465,30 @@ pub fn kelp_mesh(position: Vec3, height: f32, water_depth: f32, seed: u32, detai
     };
     painter.kelp();
     mesh
+}
+
+/// Half the width of a flower head, umbel or spike in metres. It follows the
+/// kind and not the height: a daisy of the lawn is as wide as tall chamomile.
+fn head(species: Species) -> f32 {
+    use Species::*;
+    match species {
+        Sunflower => 0.13,
+        Pumpkin | Artichoke | Dahlia => 0.05,
+        Hollyhock | FloweringRush => 0.045,
+        JerusalemArtichoke => 0.04,
+        Poppy | ShrubRose | TrailingPelargonium | UprightGeranium => 0.036,
+        WildCarrot | Dill | Lovage | Meadowsweet => 0.036,
+        Rapeseed | Mustard | OilRadish | Woad | Charlock | Lupin => 0.03,
+        Calendula | Yarrow | Caraway | Chervil | Parsley | Coriander => 0.028,
+        OxeyeDaisy | Nasturtium => 0.025,
+        FullersTeasel | Teasel | WildGarlic => 0.022,
+        Dandelion | Cucumber | Thistle | Corncockle | MarshMarigold => 0.02,
+        Cornflower | BrownKnapweed | Chicory | Phacelia | Mullein | Bugloss => 0.019,
+        WoodAnemone | RedClover | CrimsonClover | Potato => 0.015,
+        Lavender | GreatBurnet | Vetch => 0.008,
+        Lentil | Soybean => 0.004,
+        _ => 0.012,
+    }
 }
 
 fn add(a: Vec3, b: Vec3) -> Vec3 {
@@ -1150,7 +1180,7 @@ impl Painter<'_> {
         }
     }
     fn spike(&mut self, p: Vec3, h: f32, w: f32, color: Rgb, flowers: bool) {
-        if flowers && self.detail <= Detail::Mid {
+        if flowers && self.detail <= Detail::Near {
             // Joined whorls of tiny flowers along one stalk, with a narrow
             // tapered crown. Shared rings avoid detached gem-like buds.
             let sides = self.count([3, 4, 5, 7, 8]) as u32;
@@ -1198,20 +1228,19 @@ impl Painter<'_> {
             }
             return;
         }
-        let n = self.count([1, 2, 3, 5, 8]);
+        let n = if flowers {
+            (h / w).ceil().min(24.) as usize
+        } else {
+            self.count([1, 2, 3, 5, 8])
+        };
         for j in 0..n {
             let t = (j as f32 + 0.6) / n as f32;
             let r = w * (1. - 0.57 * t);
             let at = add(p, [0., h * t, 0.]);
-            if flowers && self.detail >= Detail::Near {
+            if flowers {
                 self.bloom(at, r, 4, 0.42, color, shade(color, 0.59));
             } else {
-                self.sphere(
-                    at,
-                    [r, h / n as f32 * 0.52, r],
-                    color,
-                    if flowers { Organ::Flower } else { Organ::Head },
-                );
+                self.sphere(at, [r, h / n as f32 * 0.52, r], color, Organ::Head);
             }
         }
     }
@@ -1330,6 +1359,10 @@ impl Painter<'_> {
             _ => unreachable!(),
         }
     }
+    /// The radius of a flower head as a share of the plant's height.
+    fn head(&self) -> f32 {
+        head(self.root.species) / self.root.height
+    }
     fn flowers(&mut self, recipe: Recipe) {
         if recipe == Recipe::Pea {
             self.pulse();
@@ -1368,14 +1401,17 @@ impl Painter<'_> {
         let seeded = self.root.state.seed_head();
         let stalks = match recipe {
             Recipe::Sunflower => 1,
-            Recipe::Umbel | Recipe::Spike | Recipe::Teasel => self.count([1, 1, 1, 2, 3]),
-            _ => self.count([1, 1, 2, 3, 4]),
+            Recipe::Umbel | Recipe::Spike | Recipe::Teasel => self.count([1, 1, 1, 2, 4]),
+            _ => self.count([1, 1, 2, 3, 8]),
         };
+        let size = self.head();
         for j in 0..stalks {
             let a = j as f32 * 2.399;
-            let h = 0.62 + 0.34 * self.rnd(j as u32 + 241);
-            let top = radial([0., 0., 0.], a, if stalks > 1 { 0.19 } else { 0.06 }, h);
-            let start = radial([0., 0., 0.], a, 0.035, 0.);
+            let h = 0.72 + 0.28 * self.rnd(j as u32 + 241);
+            // A plant is a loose patch, not a bunch.
+            let out = 0.06 + 0.4 * (j as f32 / stalks as f32).sqrt();
+            let top = radial([0., 0., 0.], a, out, h);
+            let start = radial([0., 0., 0.], a, 0.6 * out, 0.);
             let bow = radial([0., 0., 0.], a + 0.44, -0.068, 0.10);
             self.stem_curve(
                 start,
@@ -1384,11 +1420,11 @@ impl Painter<'_> {
                 if recipe == Recipe::Sunflower {
                     0.017
                 } else {
-                    0.008
+                    0.005
                 },
-                self.leaf,
+                self.tip,
             );
-            if !basal {
+            if !basal && j < 2 {
                 self.leaf(
                     self.stem_anchor(start, top, bow, 0.35),
                     a + 1.17,
@@ -1427,38 +1463,26 @@ impl Painter<'_> {
                         self.fan(p, a, [0.034, 1.], 0, [0.95, 0.91, 0.79], Organ::Awn);
                     }
                 } else {
-                    self.sphere(top, [0.055, 0.085, 0.055], self.tip, Organ::Fruit);
+                    let seeds = [0.4, 0.6, 0.4].map(|r| r * size);
+                    self.sphere(top, seeds, self.tip, Organ::Fruit);
                 }
                 continue;
             }
-            let radius = (0.4 + 0.6 * bloom).max(0.35);
+            let radius = size * (0.4 + 0.6 * bloom);
             match recipe {
-                Recipe::Poppy => {
-                    self.bloom(top, 0.20 * radius, 4, 0.58, self.accent, pigment(0x251b32))
-                }
-                Recipe::Daisy => {
-                    self.bloom(top, 0.18 * radius, 12, 0.20, self.accent, pigment(0xeeb51f))
-                }
+                Recipe::Poppy => self.bloom(top, radius, 4, 0.58, self.accent, pigment(0x251b32)),
+                Recipe::Daisy => self.bloom(top, radius, 12, 0.20, self.accent, pigment(0xeeb51f)),
                 Recipe::Sunflower => {
-                    self.bloom(top, 0.29 * radius, 15, 0.23, self.accent, pigment(0x634025))
+                    self.bloom(top, radius, 15, 0.23, self.accent, pigment(0x634025))
                 }
-                Recipe::Cornflower => self.bloom(
-                    top,
-                    0.15 * radius,
-                    9,
-                    0.26,
-                    self.accent,
-                    shade(self.accent, 0.46),
-                ),
+                Recipe::Cornflower => {
+                    self.bloom(top, radius, 9, 0.26, self.accent, shade(self.accent, 0.46))
+                }
                 Recipe::Dandelion => {
-                    self.bloom(top, 0.16 * radius, 14, 0.25, self.accent, pigment(0xf8bb23))
+                    self.bloom(top, radius, 14, 0.25, self.accent, pigment(0xf8bb23))
                 }
                 Recipe::Clove => {
-                    let r = if self.root.species == Species::GreatBurnet {
-                        0.055
-                    } else {
-                        0.09
-                    };
+                    let r = size;
                     self.sphere(
                         top,
                         [
@@ -1488,52 +1512,43 @@ impl Painter<'_> {
                     }
                 }
                 Recipe::Umbel => {
-                    let n = self.count([3, 4, 5, 7, 10]);
+                    // Rays of equal height carry one flat plate of florets.
+                    let n = self.count([3, 4, 5, 7, 16]);
                     for k in 0..n {
-                        let a = k as f32 * TAU / n as f32;
-                        let p = radial(top, a, 0.19, 0.065 + 0.03 * self.rnd(k as u32 + 197));
-                        self.stem(top, p, 0.007, self.leaf, Organ::Stem);
-                        self.bloom(p, 0.061, 5, 0.43, self.accent, pigment(0xefca4d));
+                        let out = size * ((k as f32 + 0.5) / n as f32).sqrt();
+                        let p = radial(top, k as f32 * 2.399, out, 0.5 * size);
+                        self.stem(top, p, 0.05 * size, self.leaf, Organ::Stem);
+                        let florets = 0.9 * size / (n as f32).sqrt();
+                        self.bloom(p, florets, 5, 0.43, self.accent, pigment(0xefca4d));
                     }
                 }
                 Recipe::Spike | Recipe::Teasel => {
-                    self.spike(
-                        add(top, [0., -0.13, 0.]),
-                        0.27,
-                        if recipe == Recipe::Teasel {
-                            0.074
-                        } else {
-                            0.077
-                        },
-                        self.accent,
-                        true,
-                    );
+                    let long = if recipe == Recipe::Teasel {
+                        3. * size
+                    } else {
+                        0.27
+                    };
+                    let foot = add(top, [0., -0.5 * long, 0.]);
+                    self.spike(foot, long, size, self.accent, true);
                     if recipe == Recipe::Teasel && self.detail >= Detail::Near {
                         for k in 0..6 {
                             self.leaf(
-                                add(top, [0., -0.1, 0.]),
+                                foot,
                                 k as f32 * TAU / 6.,
-                                0.14,
-                                0.09,
-                                0.013,
+                                2. * size,
+                                1.4 * size,
+                                0.2 * size,
                                 self.leaf,
                             );
                         }
                     }
                 }
                 Recipe::Rose => {
-                    self.bloom(
-                        top,
-                        0.19 * radius,
-                        8,
-                        0.46,
-                        self.accent,
-                        shade(self.accent, 0.56),
-                    );
+                    self.bloom(top, radius, 8, 0.46, self.accent, shade(self.accent, 0.56));
                     if self.detail >= Detail::Mid {
                         self.bloom(
-                            add(top, [0., 0.055, 0.]),
-                            0.123 * radius,
+                            add(top, [0., 0.29 * radius, 0.]),
+                            0.65 * radius,
                             5,
                             0.52,
                             shade(self.accent, 1.12),
@@ -1560,9 +1575,15 @@ impl Painter<'_> {
                     }
                 }
                 Recipe::FourPetal => {
-                    self.bloom(top, 0.12 * radius, 4, 0.47, self.accent, pigment(0xf7d763))
+                    let n = self.count([1, 1, 2, 3, 8]);
+                    for k in 0..n {
+                        let out = ((k as f32 + 0.5) / n as f32).sqrt();
+                        let p = radial(top, k as f32 * 2.399, radius * out, -radius * out);
+                        let petals = radius / (n as f32).sqrt();
+                        self.bloom(p, petals, 4, 0.47, self.accent, pigment(0xf7d763));
+                    }
                 }
-                _ => self.bloom(top, 0.15 * radius, 5, 0.41, self.accent, pigment(0xffd64d)),
+                _ => self.bloom(top, radius, 5, 0.41, self.accent, pigment(0xffd64d)),
             }
         }
     }
@@ -1752,15 +1773,11 @@ impl Painter<'_> {
                 self.leaf(end, a + 0.78, 0.19, 0.074, 0.055, self.tip);
             }
             if ornamental && !winter && self.root.state.bloom(0.53) > 0.08 {
-                let r = if species == Species::ShrubRose {
-                    0.13
-                } else {
-                    0.16
-                };
+                let r = self.head();
                 self.bloom(end, r, 7, 0.46, self.accent, shade(self.accent, 0.63));
                 if self.detail >= Detail::Mid && species == Species::ShrubRose {
                     self.bloom(
-                        add(end, [0., 0.026, 0.]),
+                        add(end, [0., 0.2 * r, 0.]),
                         r * 0.59,
                         5,
                         0.45,
@@ -1774,7 +1791,7 @@ impl Painter<'_> {
             {
                 let fruit_pos = self.stem_anchor(start, end, bow, 0.89);
                 if self.root.state.maturity < 0.42 {
-                    self.bloom(end, 0.082, 5, 0.45, self.accent, pigment(0xf1d046));
+                    self.bloom(end, self.head(), 5, 0.45, self.accent, pigment(0xf1d046));
                 } else if self.root.species.info().harvest == Harvest::Pick
                     || recipe == Recipe::Vine
                     || species == Species::RedCurrant
@@ -1830,7 +1847,7 @@ impl Painter<'_> {
                 if self.root.state.bloom(0.5) > 0.03 {
                     let p = [0., 0.28, 0.];
                     self.stem([0., 0., 0.], p, 0.025, self.leaf, Organ::Stem);
-                    self.bloom(p, 0.17, 5, 0.28, self.accent, pigment(0xffca26));
+                    self.bloom(p, self.head(), 5, 0.28, self.accent, pigment(0xffca26));
                 }
             }
             Recipe::Pondweed => {

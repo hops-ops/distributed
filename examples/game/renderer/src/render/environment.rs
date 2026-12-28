@@ -12,7 +12,7 @@ use game_sim::mobpit::meadow::Clearings;
 
 const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<crate::region::Swatches>()
-    + tracks::PRINTS * 16
+    + (tracks::PRINTS + burns::BURNS) * 16
     + size_of::<Caves>()
     + size_of::<House>()
     + size_of::<traffic::Contacts>()
@@ -70,13 +70,17 @@ pub(crate) use storm::StormFrame;
 pub(crate) use underwater::UnderwaterFrame;
 
 pub(super) struct Environment {
-    actors: HashMap<(bool, u8, u32, usize), Arc<BufferGeometry>>,
+    actors: HashMap<u32, Arc<BufferGeometry>>,
+    /// By tier, and by how close one is.
+    guardians: Vec<Vec<guardians::Statue>>,
     pub sword: Arc<BufferGeometry>,
     pub view_sword: Arc<BufferGeometry>,
     pub cover: Vegetation,
     pub grass: grass::Grass,
     pub ground: Arc<Material>,
     pub armor: Arc<Material>,
+    /// What the guardians are of, and that of one that may stand in the way.
+    pub idols: [Arc<Material>; 2],
     pub traffic: Arc<Material>,
     pub(super) road_prepared: bool,
     pub(super) shot_prepared: bool,
@@ -107,15 +111,18 @@ pub(super) struct Environment {
     pub grotto: grotto::Grotto,
     pub shards: Arc<Material>,
     pub stones: ruin::Looks,
+    /// Those of them that the view does not open.
+    pub solid: Arc<Material>,
     pub fronts: ruin::Looks,
     pub dust: ruin::Dust,
     /// Whether the hero is down in the temple, out of the weather.
     pub below: bool,
     pub vista: vista::Vista,
     pub tracks: tracks::Tracks,
+    pub burns: burns::Burns,
     pub finishes: finishes::Finishes,
     pub synth6k: synth6k::Maps,
-    field: GpuBuffer,
+    pub field: GpuBuffer,
     verge: GpuBuffer,
     verge_rooms: [Option<VergeAddress>; ROAD_SLOTS * ROAD_SLOTS],
     verge_focus: Option<VergeAddress>,
@@ -338,9 +345,10 @@ impl Environment {
         armor.properties.side = Side::Double;
         let gait = include_str!("gait.wgsl");
         let shader = format!(
-            "{}\n{}\n{gait}\n{}",
+            "{}\n{}\n{gait}\n{}\n{}",
             include_str!("climate.wgsl"),
             include_str!("sunlight.wgsl"),
+            include_str!("cutaway.wgsl"),
             include_str!("armor.wgsl")
         );
         let depth =
@@ -356,7 +364,7 @@ impl Environment {
                             "\n",
                             include_str!("sediment.wgsl")
                         ),
-                        include_str!("vista_near.wgsl"),
+                        concat!(include_str!("air.wgsl"), include_str!("vista_near.wgsl")),
                         &[&field, &water.shore_buffer, &wildfire.scorch, &verge],
                         &[
                             (&gravel.view, &gravel.sampler),
@@ -384,7 +392,7 @@ impl Environment {
                             "\n",
                             include_str!("armor-surface.wgsl")
                         ),
-                        "fn transform_output(c:vec4<f32>)->vec4<f32>{return cave_air(c);}",
+                        AIR,
                         &[&field],
                         &[],
                     )
@@ -398,6 +406,7 @@ impl Environment {
         ground.properties.shadow_program = Some(Arc::new(ground_shadow));
         armor.properties.vertex_program = Some(Arc::new(program));
         armor.properties.shadow_program = Some(Arc::new(armor_shadow));
+        let idols = guardians::looks(gpu, &field, gait).await?;
         let mut warning = MeshBasicMaterial::default();
         warning.properties.vertex_colors = true;
         warning.properties.transparent = true;
@@ -443,13 +452,23 @@ impl Environment {
         let shade = shade::Shade::new(gpu)?;
         Ok(Self {
             actors: HashMap::new(),
+            // It takes too long to carve one while somebody plays.
+            guardians: (1..=4)
+                .map(|tier| {
+                    (0..3)
+                        .map(|lod| guardians::Statue::new(tier, lod))
+                        .collect()
+                })
+                .collect::<Result<_, _>>()?,
             foundry_fx,
             tracks: tracks::Tracks::default(),
+            burns: burns::Burns::default(),
             looks: looks(gpu)?,
             wood: wood(gpu)?,
             temple,
             grotto,
             shards,
+            solid: Arc::new(ruin::solid(&stones[0])),
             stones,
             fronts,
             dust,
@@ -491,6 +510,7 @@ impl Environment {
             submerged: None,
             ground: Arc::new(Material::Standard(ground)),
             armor: Arc::new(Material::Standard(armor)),
+            idols,
             traffic,
             road_prepared: false,
             shot_prepared: false,
@@ -682,6 +702,7 @@ impl Environment {
         let mut bytes = [0; FIELD_BYTES];
         let region = self.finishes.region.unwrap_or_default();
         self.tracks.advance(dt);
+        self.burns.advance(dt);
         let prints = self
             .tracks
             .uniforms(origin)
@@ -691,6 +712,7 @@ impl Environment {
             .chain(&region)
             .copied()
             .chain(prints.take(tracks::PRINTS))
+            .chain(self.burns.uniforms(origin))
             .chain(self.caves)
             .chain(self.house)
             .chain([self.wood.near])
@@ -728,24 +750,18 @@ impl Environment {
         Ok(())
     }
 
-    pub fn actor(
-        &mut self,
-        mob: bool,
-        tier: u8,
-        color: u32,
-        lod: usize,
-    ) -> Result<Arc<BufferGeometry>, String> {
-        let key = (mob, tier, color, lod);
-        if let Some(g) = self.actors.get(&key) {
+    /// The plain figure of a person.
+    pub fn actor(&mut self, color: u32) -> Result<Arc<BufferGeometry>, String> {
+        if let Some(g) = self.actors.get(&color) {
             return Ok(Arc::clone(g));
         }
-        let g = actor_geometry(if lod == 0 {
-            actors::build(mob, tier, color)
-        } else {
-            actors::build_detail(mob, tier, color, lod)
-        })?;
-        self.actors.insert(key, Arc::clone(&g));
+        let g = actor_geometry(actors::adventurer(color))?;
+        self.actors.insert(color, Arc::clone(&g));
         Ok(g)
+    }
+
+    pub fn guardian(&self, tier: u8, lod: usize) -> &guardians::Statue {
+        &self.guardians[usize::from(tier.clamp(1, 4)) - 1][lod]
     }
 
     /// Fixed visual controls are uniform. Live weather and the travelling
@@ -867,7 +883,8 @@ impl Environment {
         let slot = address.slot();
         if self.verge_rooms[slot] != Some(address) {
             let trodden = crate::habitat::trodden(ctx);
-            let clear = Clearings::new(&room.layout, &plan.roads, &room.living.sites);
+            let clear =
+                Clearings::new(&room.layout, &plan.village, &plan.roads, &room.living.sites);
             let page = verge_page(address, self.verge_generation, |point| {
                 plan.roads.covers(point) || trodden(point) || clear.taken(point)
             });
@@ -974,8 +991,8 @@ impl Environment {
         node.receive_shadow = true;
         shards::put(gpu, root, &self.shards, &structures.shards)?;
         let (lamps, rooms) = (works.lamps, works.rooms);
-        let [works, panes] = [(false, works.solid), (true, works.panes)]
-            .map(|(clear, skin)| ruin::put(gpu, root, &self.fronts, clear, skin, &[]));
+        let [works, panes] = [(ruin::SOLID, works.solid), (ruin::PANES, works.panes)]
+            .map(|(look, skin)| ruin::put(gpu, root, &self.fronts, look, skin, &[]));
         let works = works?
             .map(|node| clip::Surface::mounted(gpu, node))
             .transpose()?;

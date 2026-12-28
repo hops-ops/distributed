@@ -46,11 +46,15 @@ impl Programs {
         Arc::new(super::Material::Standard(material))
     }
 
-    pub async fn new(gpu: &super::GpuApp, habitats: bool) -> Result<Self, String> {
+    /// Without a `climate` nobody knows of rooms, caves and street lamps.
+    pub async fn new(
+        gpu: &super::GpuApp,
+        shadows: bool,
+        climate: Option<&super::GpuBuffer>,
+    ) -> Result<Self, String> {
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
             concat!(
-                include_str!("homeless.wgsl"),
                 include_str!("sunlight.wgsl"),
                 "\n",
                 include_str!("avatar/deform.wgsl"),
@@ -61,15 +65,15 @@ impl Programs {
                 "\n",
                 include_str!("avatar/condition.wgsl")
             ),
-            include_str!("avatar/surface.wgsl"),
+            &[super::around(climate), include_str!("avatar/surface.wgsl")].join("\n"),
             include_str!("avatar/output.wgsl"),
-            &[],
+            climate.as_slice(),
             &[],
         )
         .await
         .map_err(error)?;
         // The depth and color passes must agree on the final silhouette.
-        let shadow = if habitats {
+        let shadow = if shadows {
             Some(Arc::new(
                 ShadowProgram::new(
                     gpu.renderer(),

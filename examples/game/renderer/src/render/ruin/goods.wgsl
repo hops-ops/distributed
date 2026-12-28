@@ -37,6 +37,27 @@ fn opal(c:Cut)->Finish{
     shines=mix(vec3(.16,.158,.150)*climate.sun.w,vec3(1.10,.80,.46)*(.7+2.*pow(max(c.eye.z,0.),4.)),on);
     return Finish(vec3(.640,.630,.600)*(1.-.8*on),0.,vec3(0.),.08,0.);
 }
+// Red clay under black gloss: a key pattern in a band where it is widest, two
+// lines below that, and rays from the foot.
+fn attic(c:Cut,clay:vec3<f32>)->vec4<f32>{
+    let tall=c.low+c.below;
+    let band=.15*tall;
+    let at=vec2(stands(c).x,c.low-.47*tall);
+    let cell=band/8.;
+    let soft=fine(c,cell);
+    let to=vec2(at.x/cell,at.y/cell-1.);
+    var bare=step(0.,at.y)*step(at.y,band);
+    var key=array<i32,6>(63,1,29,21,17,31);
+    if to.y>=0. && to.y<6. {
+        let ink=f32((key[i32(to.y)]>>u32(floor(fract(to.x/6.)*6.)))&1);
+        bare=mix(.42,1.-ink,soft);
+    }
+    bare=max(bare,covers(c,abs(c.low-.41*tall),.0035));
+    bare=max(bare,covers(c,abs(c.low-.38*tall),.0018));
+    let ray=abs(fract(at.x/(.09*tall))-.5)*.09*tall;
+    bare=max(bare,covers(c,ray,.030*tall*(1.-smoothstep(.06*tall,.24*tall,c.low))-.0005)*step(c.low,.24*tall));
+    return vec4(mix(vec3(.020,.017,.016),clay,bare),bare);
+}
 fn ceramic(c:Cut)->Finish{
     let q=c.own;
     let slow=grains(q,.045);
@@ -62,7 +83,11 @@ fn ceramic(c:Cut)->Finish{
     let line=select(.0035,.30*(c.low+c.below)+.006*(slow.z-.5),kind==4);
     let dry=max(select(0.,1.-smoothstep(line,line+.0012+c.pixel,c.low),c.low<9.),step(4.5,f32(kind)));
     let color=mix(glaze,bare,dry);
-    let look=Finish(color,.00025*slow.z*(1.-dry)-.0004*dry+.0001*grit.y,vec3(0.),mix(.10+.06*slow.z,.86,dry),0.);
+    var look=Finish(color,.00025*slow.z*(1.-dry)-.0004*dry+.0001*grit.y,vec3(0.),mix(.10+.06*slow.z,.86,dry),0.);
+    if kind==6 {
+        let paint=attic(c,vec3(.470,.190,.085)*(.80+.4*slow.y));
+        look=Finish(paint.xyz,.0001*grit.y,vec3(0.),mix(.20+.10*slow.z,.62,paint.w),0.);
+    }
     return Finish(mix(look.color,vec3(.760,.700,.610)*(.85+.3*grit.x),c.fresh),look.relief+.0012*grit.z*c.fresh,vec3(0.),mix(look.rough,.9,c.fresh),0.);
 }
 // Polished or brushed. The lines of a brush run level, so what a face mirrors is
@@ -163,6 +188,7 @@ fn lacquer(c:Cut)->Finish{
 }
 fn tin(c:Cut)->Finish{
     if c.paint==7 {return dial(c);}
+    if c.paint>11 {return barrel(c);}
     if c.paint>7 {return lacquer(c);}
     if c.paint>2 {return bright(c);}
     return enamel(c);

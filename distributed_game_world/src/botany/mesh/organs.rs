@@ -286,7 +286,7 @@ impl Painter<'_> {
                 self.stem(node, at, 0.003, stem, Organ::Stem);
                 self.bloom(
                     at,
-                    0.031,
+                    self.head(),
                     if species == Species::Bean { 3 } else { 5 },
                     0.5,
                     self.accent,
@@ -602,7 +602,14 @@ impl Painter<'_> {
                     self.leaf(p, a, 0.29, 0.03, 0.11, self.leaf);
                 }
                 if self.root.state.bloom(j as f32 * 0.11 + 0.15) > 0.24 {
-                    self.bloom(tip, 0.085, 5, 0.40, pigment(0xe5dde9), pigment(0xe6c040));
+                    self.bloom(
+                        tip,
+                        self.head(),
+                        5,
+                        0.40,
+                        pigment(0xe5dde9),
+                        pigment(0xe6c040),
+                    );
                 }
             }
             return;
@@ -778,7 +785,7 @@ impl Painter<'_> {
                     self.spike(
                         top,
                         if species == Lupin { 0.31 } else { 0.17 },
-                        if species == Alfalfa { 0.055 } else { 0.081 },
+                        self.head(),
                         self.accent,
                         true,
                     );
@@ -791,7 +798,7 @@ impl Painter<'_> {
                         self.stem(p, at, 0.0037, self.leaf, Organ::Stem);
                         self.bloom(
                             at,
-                            0.086 * (0.61 + 0.39 * bloom),
+                            self.head() * (0.61 + 0.39 * bloom),
                             3,
                             0.53,
                             self.accent,

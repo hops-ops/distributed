@@ -160,6 +160,7 @@ pub fn house(key: u32, on: Frame) -> Plan {
     // is still within, and in front of the siding no longer.
     let ([x, y], within) = (FROM, 60);
     plan.halls.push(Hall {
+        frame: 0,
         from: [x + within, y + within, LEVEL],
         to: [x + LONG - within, y + DEEP - within, TOP],
         pitch: RISE,

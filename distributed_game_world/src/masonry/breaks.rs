@@ -7,6 +7,7 @@ const SWORD: f32 = 38.;
 fn plan(seats: Vec<Seat>) -> Plan {
     Plan {
         frames: vec![Frame::level([0.; 3])],
+        ground: vec![0],
         seats,
         halls: Vec::new(),
     }

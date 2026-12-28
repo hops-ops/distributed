@@ -1,7 +1,10 @@
 //! The light in a hall: by day what comes in through its windows, its door and
 //! every hole that was struck into it, in the evening that of its lamps, and what
 //! the walls throw on from there.
-use super::{material::LIT, turned, Hall, Material, Piece, Plan, V3};
+use super::{
+    material::{FIRESIDE, LIT},
+    turned, Hall, Material, Piece, Plan, V3,
+};
 
 /// At how many places it is known, along x, along y and upward.
 pub const PLACES: [usize; 3] = [10, 10, 5];
@@ -212,8 +215,7 @@ impl Dawn {
 
     /// Find where light gets into a hall with these pieces around it.
     pub fn new(plan: &Plan, standing: &[Piece], hall: &Hall) -> Self {
-        let ends =
-            [hall.from, hall.to].map(|p| plan.frames[0].place(p.map(|v| f32::from(v) * 1e-3)));
+        let ends = plan.ends(hall);
         let lo: V3 = std::array::from_fn(|k| ends[0][k].min(ends[1][k]));
         let hi: V3 = std::array::from_fn(|k| ends[0][k].max(ends[1][k]));
         let gable = 0.5 * hall.pitch * (hi[0] - lo[0]).min(hi[1] - lo[1]);
@@ -241,7 +243,7 @@ impl Dawn {
             let seat = piece.seat(plan);
             if seat.material != Material::Glass {
                 dark.fill(plan, piece);
-            } else if seat.paint == LIT {
+            } else if [LIT, FIRESIDE].contains(&seat.paint) {
                 lamps.push(piece.center(plan));
             }
         }

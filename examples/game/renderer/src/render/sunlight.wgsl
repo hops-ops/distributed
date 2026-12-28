@@ -69,12 +69,13 @@ fn sun_ray()->vec3<f32>{
     return -normalize(vec3(m[0].z,m[1].z,m[2].z));
 }
 // A fire in a bowl shines over its rim, and not on the foot below. Only the light of
-// such a fire reaches so far (`REACH` in fire.rs).
+// such a fire reaches so far (`REACH` in fire.rs). Its flames are a metre wide: what is
+// among them is dark before them.
 fn over_rim(i:u32,at:vec3<f32>)->f32{
     if u.light_params[i].x<12. {return 1.;}
     let way=at-u.light_position[i].xyz;
     let far=length(way);
-    return 1.-.97*smoothstep(.38,.80,-way.y/max(far,.01))*smoothstep(.50,.75,far);
+    return smoothstep(.55,1.2,far)*(1.-.97*smoothstep(.38,.80,-way.y/max(far,.01))*smoothstep(.50,.75,far));
 }
 // How much brighter the sun is on a surface to an eye that is used to a room.
 var<private> dazzle:f32=1.;

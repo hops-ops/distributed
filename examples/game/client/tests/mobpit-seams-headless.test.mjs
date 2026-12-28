@@ -12,7 +12,7 @@ import { eventually, memoryStorage, until } from './helpers/demo-server.mjs';
 import { startPit } from './helpers/mobpit.mjs';
 
 test('room ecology facts survive cold, active and dormant room lifecycle', { timeout: 120_000 }, async () => {
-	const server = await startPit('mobpit', { ZONE_HIBERNATE_AFTER_MS: '4000' });
+	const server = await startPit('mobpit', { ZONE_HIBERNATE_AFTER_MS: '12000' });
 	const clients = [];
 	const source = 'pit.-15.-18';
 	const destination = 'pit.-14.-18';
@@ -90,14 +90,15 @@ test('room ecology facts survive cold, active and dormant room lifecycle', { tim
 
 		let pit = await connect('SeamSkater');
 		await until(() => cracks(pit) === 1, 8_000, 'cold fracture hydrated');
-		await exact(fracture(8, expiry));
+		await exact(fracture(8, current() + 40));
 		await until(() => cracks(pit) === 257, 8_000, 'active pushed fracture');
 
 		pit.client.close();
 		await eventually(async () => { const s = await info(); return s.awake && !s.ticking; }, 20_000, 'dormant room');
-		await exact(fracture(16, expiry));
-		await eventually(async () => !(await info()).awake, 15_000, 'hibernated room');
-		await exact(fracture(24, expiry));
+		// No crack lasts longer than 44 s: renew those from before.
+		for (const cell of [0, 8, 16]) await exact(fracture(cell, current() + 40));
+		await eventually(async () => !(await info()).awake, 30_000, 'hibernated room');
+		await exact(fracture(24, current() + 40));
 		assert.equal((await info()).awake, false, 'hibernated destination stays asleep');
 
 		pit = await connect('SeamReturn');

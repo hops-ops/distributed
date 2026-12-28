@@ -276,6 +276,19 @@
 .label.door {
 	color: #4dd0e1;
 }
+/* What the room said of a shot, in the middle of where it went. */
+.label.verdict {
+	translate: 0 50%;
+	padding: 0;
+	background: none;
+	color: rgba(255, 255, 255, 0.65);
+	font: 13px/1 monospace;
+	text-shadow: 0 0 3px #000;
+}
+.label.verdict.hit {
+	color: #fff;
+	font-size: 26px;
+}
 
 .pit-event {
 	padding: 8px 16px;

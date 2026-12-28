@@ -248,3 +248,25 @@ fn stone_face(n:vec3<f32>,at:vec3<f32>,relief:f32,strength:f32)->vec3<f32>{
     let steep=length(tilt);
     return normalize(n-tilt*strength*min(1.,1.6/max(steep,1.e-6)));
 }
+// How much a laser charred a place, and how hot that still is. `built` is the same
+// place where it does not move.
+fn burn(at:vec3<f32>,built:vec3<f32>)->vec2<f32>{
+    var most=vec2(0.);
+    for(var i=0;i<24;i++){
+        let mark=climate.burns[i];
+        if mark.w<=0. {break;}
+        // A face may lie a little deeper than where the room says that it was hit.
+        let far=max(distance(at,mark.xyz)-.04,0.);
+        if far>.13 {continue;}
+        let age=mark.w-1.;
+        let fray=.05*(stone_noise(built,1100.)-.5)+.03*(stone_noise(built,3600.)-.5);
+        let char_=(1.-smoothstep(.0,.09,far+fray))*(1.-smoothstep(90.,120.,age));
+        most=max(most,vec2(char_,(1.-smoothstep(.0,.025+.03*exp(-2.*age),far+.6*fray))*exp(-1.7*age)));
+    }
+    return most;
+}
+// It is black there, and brown around it.
+fn scorched(color:vec3<f32>,much:f32)->vec3<f32>{
+    let brown=color*mix(vec3(1.),vec3(.40,.25,.15),smoothstep(0.,.45,much));
+    return mix(brown,vec3(.016,.014,.013),.93*smoothstep(.40,.80,much));
+}

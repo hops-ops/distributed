@@ -1,6 +1,6 @@
 @group(1) @binding(1) var<uniform> turf:GrassFrame;
 @group(1) @binding(2) var<storage,read> blades:array<Blade>;
-@group(1) @binding(3) var<storage,read> heads:array<array<vec4<f32>,3>>;
+@group(1) @binding(3) var<storage,read> heads:array<array<vec4<f32>,8>>;
 var<private> blade_tint:vec4<f32>;
 var<private> blade_normal:vec3<f32>;
 var<private> blade_t:f32;
@@ -30,6 +30,16 @@ fn grass_chaff(p:vec3<f32>,light:f32,blade:Blade,axis:vec3<f32>,size:f32)->vec3<
     return center + (pivot*p.x+spin*(p.y-.013)+blade_normal*p.z)*extent;
 }
 
+// The petals of a buttercup, an ox-eye daisy, a head of clover, a poppy and a
+// cornflower, and what is in their middle.
+const PETALS:array<vec3<f32>,5> = array(vec3(.86,.61,.012),vec3(.78,.79,.76),vec3(.50,.085,.23),
+    vec3(.80,.030,.010),vec3(.055,.115,.74));
+const HEART:array<vec3<f32>,5> = array(vec3(.60,.47,.03),vec3(.82,.47,.012),vec3(.50,.085,.23),
+    vec3(.022,.018,.020),vec3(.10,.035,.27));
+
+// How far a head has given way to a dot of its colour, this far from the eye.
+fn grass_dot(reach:f32)->f32 {return smoothstep(8.,11.5,reach);}
+
 // The spike is instanced along the tangent of its parent stem. Its position
 // follows even a completely flattened footprint without a second wind solve.
 fn grass_spike(p:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
@@ -39,19 +49,26 @@ fn grass_spike(p:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let angle = unpack2x16unorm(blade.finish).x*6.2831853;
     let a = normalize(cross(axis,vec3(cos(angle),.015,sin(angle)))+vec3(.00001));
     let b = cross(axis,a);
-    let fade = 1.-smoothstep(8.,11.5,length(u.camera.xyz-blade.root.xyz));
+    let fade = 1.-grass_dot(length(u.camera.xyz-blade.root.xyz));
     let size = (.98+.27*cos(angle*3.))*clamp(-blade.root.w/.0029,0.,1.)*fade;
     blade_t = 1.;
-    if uv.y<0. {return grass_chaff(p,uv.x,blade,axis,size);}
     let form = u32(blade.tip.w);
+    if uv.y<0. {return grass_chaff(p,uv.x,blade,axis,select(size,0.,form>2u));}
     let flower = heads[u32(uv.y)][form];
     let transverse = a*flower.x+b*flower.z;
+    let there = blade.root.xyz+end+(transverse+axis*flower.y)*size;
+    if form>2u {
+        // A ball of florets, or petals round a shallow cup.
+        blade_normal = normalize(select(axis*.012-transverse*.45,transverse+axis*(flower.y-.009),form==5u));
+        blade_tint = vec4(select(PETALS[form-3u],HEART[form-3u],flower.w<0.)*abs(flower.w),-1.);
+        return there;
+    }
     blade_normal = normalize(transverse+axis*.004);
     let shell = select(select(vec3(.88,.67,.29),vec3(.75,.43,.19),form==1u),vec3(.66,.61,.275),form==2u);
     let hull = mix(blade.pigment.rgb,shell,.60);
     blade_t = .83+.17*min(1.,flower.y*7.7);
     blade_tint = vec4(hull*flower.w,0.);
-    return blade.root.xyz+end+(transverse+axis*flower.y)*size;
+    return there;
 }
 
 // The root is fixed to its triangle. Curl increases toward the tip. The
@@ -60,8 +77,12 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     if p.y>=0. {return grass_spike(p,uv);}
     let blade = blades[turf.starts[u32(p.x)] + vertex_instance_index];
     let reach = length(u.camera.xyz-blade.root.xyz);
-    let t = grass_row(uv.y,reach,vec3(turf.near_end,turf.middle_end,turf.far_end));
+    var t = grass_row(uv.y,reach,vec3(turf.near_end,turf.middle_end,turf.far_end));
     let tip = blade.tip.xyz;
+    // From further off, a flower is a dot on its stem, then a dot.
+    let dot_size = select(0.,grass_dot(reach),blade.root.w<0. && blade.tip.w>2.5);
+    let head = dot_size>0. && (uv.y>=.75 || reach>=turf.middle_end);
+    if dot_size>0. && uv.y<1. && (head || uv.y>=.5) {t = 1.-min(.3,8.*abs(blade.root.w)/length(tip));}
     // Light gets down to the foot of a short one.
     blade_t = mix(1.,t,.5+.5*smoothstep(.07,.16,length(tip)));
     let bow = length(tip.xz)*.34;
@@ -76,7 +97,8 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     let flat = side / max(.001,length(side));
     let align = dot(edge,flat);
     let lateral = edge + flat * select(-1.,1.,align>=0.) * (.52-.50*abs(align));
-    let profile = select((1.-t)*(.90+.97*t),1.-t*.2,blade.root.w<0.);
+    var profile = select((1.-t)*(.90+.97*t),1.-t*.2,blade.root.w<0.);
+    if head {profile = mix(profile,select(5.,9.,blade.tip.w==6.),dot_size);}
     let offset = lateral * abs(blade.root.w) * profile * uv.x;
     blade_normal = normalize(cross(edge,tangent)+edge*(uv.x*.32));
     // The last green stays at the crown. Dry tips become a pale, fibrous
@@ -88,6 +110,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     let sheath = mix(vec3(1.),vec3(.84,.54,.39),dry*(1.-t)*(1.-t));
     let pigment = mix(blade.pigment*sheath,paper,bleaching*.85);
     blade_tint = vec4(pigment,1.-smoothstep(3.,14.,reach));
+    if head {blade_tint = vec4(mix(pigment,PETALS[u32(blade.tip.w)-3u],dot_size),-1.);}
     return blade.root.xyz + shape*t + offset;
 }
 
@@ -106,7 +129,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let through = max(0.,dot(-N,L));
     let rim = pow(max(0.,dot(-V,L)),5.);
     let gleam = pow(max(0.,dot(N,normalize(V+L+vec3(.00001)))),19.);
-    let sky = mix(vec3(.022,.048,.094),vec3(.26,.365,.45),climate.sun.w);
+    let sky = mix(vec3(.022,.048,.094),vec3(.26,.365,.45),skylight());
     let evening = 1.-climate.sun.w;
     let day = climate.solar.w;
     var shadow = 1.;
@@ -122,8 +145,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let scatter = vec3(1.18,1.,.50)*through*(.54+rim*.68);
     let spine = 1.-smoothstep(.005,.15,side);
     let edge = smoothstep(.76,.99,side);
-    let detail = s.color.a*(.20*edge+.16*spine-.09*side);
-    let tip = mix(vec3(.61,.68,.60),vec3(1.24,1.14,.84),t);
+    let detail = max(s.color.a,0.)*(.20*edge+.16*spine-.09*side);
+    let tip = select(mix(vec3(.61,.68,.60),vec3(1.24,1.14,.84),t),vec3(1.),s.color.a<0.);
     let body = s.color.rgb * tip * (1.+detail);
     let indirect = sky*(.87+.25*max(N.y,0.)) + climate.optics.x*.6;
     // Blades throw the light on to one another, so the shaded side is not dark.

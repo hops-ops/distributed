@@ -112,8 +112,9 @@ fn geometry(ctx: &PitRoomContext, hearths: &[FireBowl]) -> Result<BufferGeometry
         return Err("fire batch exceeds material weather slots".into());
     }
     // Back-to-front, so an opaque rim or log can occlude individual layers.
-    // One halo and one particle quad surround each stack of volume slices.
-    let mut anchors = Vec::with_capacity(hearths.len() * (SLICES + 2));
+    // One halo and one particle quad surround each stack of volume slices, and the
+    // embers lie below it.
+    let mut anchors = Vec::with_capacity(hearths.len() * (SLICES + 3));
     let mut colors = Vec::with_capacity(anchors.capacity() * 12);
     for (
         i,
@@ -135,6 +136,7 @@ fn geometry(ctx: &PitRoomContext, hearths: &[FireBowl]) -> Result<BufferGeometry
             }
         };
         layer(0., 0.);
+        layer(0., 1.5);
         for k in 0..SLICES {
             layer((k as f32 + 0.5) / SLICES as f32, 0.5);
         }
@@ -142,7 +144,7 @@ fn geometry(ctx: &PitRoomContext, hearths: &[FireBowl]) -> Result<BufferGeometry
     }
     let mut mesh = environment::cards(anchors)?;
     let sites = (0..hearths.len())
-        .flat_map(|i| std::iter::repeat_n([i as f32, 0.], (SLICES + 2) * 4))
+        .flat_map(|i| std::iter::repeat_n([i as f32, 0.], (SLICES + 3) * 4))
         .flatten()
         .collect();
     mesh.set_attribute(

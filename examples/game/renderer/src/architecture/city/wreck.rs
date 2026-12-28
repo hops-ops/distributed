@@ -1,6 +1,6 @@
 //! What a bay leaves behind when it is knocked out: torn edges, broken timbers,
 //! and a heap below them.
-use super::facade::COURSE;
+use super::facade::{Front, COURSE};
 use super::works::FAR;
 use super::*;
 use std::f32::consts::TAU;
@@ -203,6 +203,31 @@ impl Shop<'_> {
             .block(middle, size.map(|v| 0.5 * v), axes, of, 0.5, |_, _| true);
     }
 
+    /// The lowest courses of the walls outlast the storey that came down, some of them.
+    pub(super) fn stumps(&mut self, floor: f32) {
+        let of = if self.b.trade == Trade::Hall {
+            of::ASHLAR
+        } else {
+            of::BRICKWORK
+        };
+        let mut draw = dice(self.b.key);
+        for side in 0..4 {
+            self.turned(side, |s| {
+                let Front { wide, z, .. } = s.front(side);
+                let mut u = -wide;
+                while u < wide {
+                    let end = (u + 0.25 + 0.9 * draw()).min(wide);
+                    let high = COURSE * (5. * draw()).floor();
+                    let foot = [0.5 * (u + end), floor, z + 0.5 * WALL];
+                    if high > 0. {
+                        s.block(foot, [end - u, high, WALL], of);
+                    }
+                    u = end;
+                }
+            });
+        }
+    }
+
     /// What fell from around `at` lies within `span` along the wall of a `side`, or
     /// all over the lot.
     pub(super) fn rubble(&mut self, [x, y, z]: Point, span: f32, key: u32, side: Option<u8>) {
@@ -239,14 +264,19 @@ impl Shop<'_> {
         };
         let coat = matches!(self.style, Style::Render | Style::Timbered);
         let count = match (collapse, near) {
+            (true, true) => 900,
             (true, _) => 260,
             (_, true) => 150,
             _ => 34,
         };
         for i in 0..count {
-            // Most lies close to where the wall stood.
+            // Most lies close to where the wall stood, or in the middle of the lot.
             let far = draw() + draw() - 1.;
-            let (xx, zz) = (x + 1.1 * span * (draw() - 0.5), z + deep * far);
+            let mut along = draw();
+            if collapse {
+                along = 0.5 * (along + draw());
+            }
+            let (xx, zz) = (x + 1.1 * span * (along - 0.5), z + deep * far);
             let [u, v] = self.b.point(xx, zz);
             let mut y = floors
                 .iter()
@@ -268,6 +298,16 @@ impl Shop<'_> {
                     let from = [xx - way[0], y + 0.04, zz - way[2]];
                     let to = [xx + way[0], y + 0.05 + way[1], zz + way[2]];
                     self.beam(from, to, 0.03 + 0.1 * k * draw(), of::WOOD);
+                    continue;
+                }
+                5 | 7 if collapse => ([0.3 * k, 0.014, 0.2], self.cover().1),
+                6 if collapse && i < 260 => {
+                    // A joist lies across the heap, one end higher than the other.
+                    let (s, c) = (TAU * draw()).sin_cos();
+                    let half = 0.7 + 1.1 * draw();
+                    let ends = [(-half, 0.1), (half, 0.1 + 0.3 * draw())];
+                    let [from, to] = ends.map(|(r, up)| [xx + r * c, y + up, zz + r * s]);
+                    self.beam(from, to, 0.13, of::WOOD);
                     continue;
                 }
                 _ => ([whole.0[0] * k, whole.0[1], whole.0[2]], whole.1),

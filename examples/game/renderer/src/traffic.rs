@@ -49,6 +49,40 @@ pub(crate) struct Layer {
     pub indices: Vec<u32>,
 }
 
+impl Layer {
+    /// Faces that meet at less than about 55 degrees are one bent sheet. The others
+    /// meet at an edge. Mirrored halves are wound the other way around, so only the
+    /// line of a normal counts, not where it points.
+    pub fn normals(&self) -> Vec<f32> {
+        let at = self.positions.as_chunks::<3>().0;
+        let mut own = vec![Vector3::ZERO; at.len()];
+        for &[i, j, k] in self.indices.as_chunks::<3>().0 {
+            let [p, q, r] = [i, j, k].map(|i| v(at[i as usize]));
+            for i in [i, j, k] {
+                own[i as usize] += (q - p).cross(r - p);
+            }
+        }
+        let place = |p: &P| p.map(|c| (c * 5000.).round() as i32);
+        let mut meet = std::collections::HashMap::<_, Vec<_>>::new();
+        for (p, &n) in at.iter().zip(&own) {
+            meet.entry(place(p)).or_default().push(n);
+        }
+        at.iter()
+            .zip(own)
+            .flat_map(|(p, n)| {
+                let n = n.normalize_or(Vector3::Y);
+                let bent = meet[&place(p)]
+                    .iter()
+                    .map(|&m| (m, n.dot(m.normalize_or_zero())))
+                    .filter(|(_, along)| along.abs() > 0.57)
+                    .map(|(m, along)| m * along.signum())
+                    .sum::<Vector3>();
+                a(bent.normalize_or(n))
+            })
+            .collect()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Model {
     pub body: Layer,
@@ -272,11 +306,11 @@ impl Model {
             }
             prev = end;
         }
-        let hub = if open { radius * 0.079 } else { radius * 0.212 };
+        let (hub, deep) = if open { (0.079, 0.53) } else { (0.19, 0.44) };
         self.tube(
-            [x, y, z - width * 0.53],
-            [x, y, z + width * 0.53],
-            hub,
+            [x, y, z - width * deep],
+            [x, y, z + width * deep],
+            radius * hub,
             n / 2,
             SILVER,
         );
@@ -381,6 +415,38 @@ mod tests {
                     assert!(x < glass, "{kind:?} dashboard at {x}, {y} beyond {glass}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_bent_sheet_is_round_and_a_box_has_edges() {
+        let normals = |build: fn(&mut Model)| {
+            let mut m = Model::default();
+            build(&mut m);
+            let normals = m.body.normals();
+            let at = m.body.positions.as_chunks::<3>().0;
+            let all = at.iter().zip(normals.as_chunks::<3>().0);
+            all.map(|(&p, &n)| (p, n)).collect::<Vec<_>>()
+        };
+        // The second face is wound the other way around, as a mirrored one is.
+        for (_, n) in normals(|m| {
+            m.face(
+                &[[0., 0., 0.], [1., 0.5, 0.], [1., 0.5, 1.], [0., 0., 1.]],
+                CHROME,
+            );
+            m.face(
+                &[[0., 0., 0.], [-1., 0.5, 0.], [-1., 0.5, 1.], [0., 0., 1.]],
+                CHROME,
+            );
+        })
+        .into_iter()
+        .filter(|(p, _)| p[0] == 0.)
+        {
+            assert!(n[1].abs() > 0.999, "{n:?}");
+        }
+        for (p, n) in normals(|m| m.block([0.; 3], [2.; 3], CHROME)) {
+            let long = n.map(f32::abs).into_iter().fold(0., f32::max);
+            assert!(long > 0.999, "{n:?} at {p:?}");
         }
     }
 

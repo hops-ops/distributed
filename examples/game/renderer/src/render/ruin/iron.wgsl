@@ -3,6 +3,7 @@
 fn iron(c:Cut)->Finish{
     let q=c.own;
     if c.paint==64 {return railing(c);}
+    if c.paint==65 {return bronze(c);}
     if c.paint>0 {return tin(c);}
     let blow=strewn(q,.017);
     let slow=grains(q,.060);
@@ -17,6 +18,27 @@ fn iron(c:Cut)->Finish{
     color=mix(color,vec3(.330,.330,.335),.8*c.fresh);
     let relief=(.0009*blow.x/.017)*fine(c,.012)+.0004*rust*pit.z*fine(c,.004)+eased(c,.0022);
     return Finish(color,relief,vec3(0.),mix(.44+.12*pit.y,.93,rust),.35*(1.-rust));
+}
+// Bronze that is green with age, and brown where it is not.
+fn bronze(c:Cut)->Finish{
+    let slow=grains(c.own,.048);
+    let pit=detail(c,c.own,.0019);
+    let green=.45+.55*smoothstep(.30,.62,.62*slow.x+.38*pit.x);
+    var color=mix(vec3(.052,.036,.022),vec3(.125,.083,.042),slow.y);
+    color=mix(color,mix(vec3(.165,.215,.165),vec3(.400,.445,.360),.55*pit.y+.45*slow.z),.92*green);
+    let rub=(1.-smoothstep(.0004,.0026,c.edge+.0018*(slow.y-.5)))*fine(c,.004);
+    color=mix(color,vec3(.330,.225,.105),.55*rub);
+    color=mix(color,vec3(.700,.480,.250),.8*c.fresh);
+    let relief=.0005*pit.z*green+eased(c,.0024);
+    let far=length(c.on);
+    // Only what is round has no edge: this is a bowl full of ashes.
+    if c.face==2 && c.rise.z>.5 && c.half.x>9. && far<.27 {
+        let crumb=strewn(c.own,.012);
+        let burnt=step(.72,crumb.w)*fine(c,.010);
+        let ash=mix(vec3(.330,.315,.295)*(.70+.6*slow.x),vec3(.030,.027,.025),burnt);
+        return Finish(ash*smoothstep(.30,.24,far),.004*crumb.y*fine(c,.010)-.010*smoothstep(.27,.24,far),vec3(0.),.96,0.);
+    }
+    return Finish(color,relief,vec3(0.),mix(.36+.12*pit.y,.88,green)-.3*rub,.6*max(1.-green,c.fresh));
 }
 // Iron that is painted black every ten years. It rusts first where two pieces
 // meet and rain stands, in pinholes that run out below.

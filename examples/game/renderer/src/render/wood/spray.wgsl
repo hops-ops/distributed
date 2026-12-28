@@ -53,33 +53,72 @@ fn shoot_length(start:f32,wide:f32,top:f32)->f32{
     let k=clamp(start/3.2,0.,1.);
     return wide*pow(max(sin(3.1416*pow(k*.90+.07,top)),0.),.7);
 }
-// How far inside of the wood: a stem from which shoots leave to both sides in turn,
-// so far apart. No twig is straight, and no two run side by side for long.
+// How far inside of the wood between the leaves: a stem from which shoots leave to both
+// sides in turn, so far apart. No twig is straight, and no two run side by side for long.
 fn twigs(at:vec2<f32>,key:f32,apart:f32)->f32{
     let sway=vec2(leaf_noise(at*1.3+key*5.),leaf_noise(at*1.3-key*3.))-.5;
     let along=at.y+.24*sway.y;
     let bent=at.x+.20*sway.x*min(at.y,1.)+.02*sin(along*5.+key)*min(along,1.);
     let side=step(0.,bent);
     let out=abs(bent);
-    let stem=min(.013-.0035*along-out,select(2.4,3.05,winter())-along);
+    let stem=min(.013-.0035*along-out,2.4-along);
     let foot=(along-out*.9)/apart+.5*side;
     let i=floor(foot);
     let start=(i-.5*side+.5)*apart;
     let t=out*1.345;
     let long=min(shoot_length(start,1.62,.75)*(.45+.70*leaf_hash(vec2(i*2.+side,key))),(3.16-start)*1.45);
-    // Short shoots bear leaves only: without them they are too fine to be seen.
-    let short=winter() && leaf_hash(vec2(i*2.+side,key)+31.)<.40;
     // Leaves hide the ends of the others.
-    if short || start<.08 || t>long*select(.6,1.,winter()) {return stem;}
+    if start<.08 || t>long*.6 {return stem;}
     let off=(fract(foot)-.5)*apart*.743;
-    let shoot=max(stem,.0055*(1.2-t/max(long,.1))-abs(off));
-    if !winter() {return shoot;}
-    // Twigs leave a shoot in turn too, and get shorter to its tip.
-    let beside=abs(off);
-    let twig=(t-beside*.9)/(.42*apart)+.5*step(0.,off);
-    let id=vec2(floor(twig)+40.*step(0.,off),i*2.+side+key*17.3);
-    let reach=min((long-t)*.6,apart*.37)*(1.7*leaf_hash(id)-.6);
-    return max(shoot,min(.0032-abs(fract(twig)-.5)*.42*apart*.74,reach-beside));
+    return max(stem,.0055*(1.2-t/max(long,.1))-abs(off));
+}
+// How much thicker the snow on them makes twigs.
+var<private> load:f32=0.;
+// How far inside of a round piece of wood is a place `off` its middle. Where it would be
+// finer than a pixel it is drawn as wide as one, and more than as many fewer are left:
+// from afar a crown is a lace of some dark lines, and not a grey mist.
+fn thin(half_:f32,off:f32,fine:f32,key:f32)->f32{
+    let half=half_+load;
+    let wide=max(half,.5*fine);
+    return wide*clamp(12.*(pow(max(half,0.)/wide,1.5)-key),-1.,1.)-off;
+}
+// The same for a spray in winter. Its shoots leave the stem at a narrow angle and bend
+// upward. There are two sets of them, so that they cross.
+fn lace(at:vec2<f32>,key:f32,apart:f32,fine:f32)->f32{
+    let sway=vec2(leaf_noise(at*1.3+key*5.),leaf_noise(at*1.3-key*3.))-.5;
+    let along=at.y+.24*sway.y;
+    let bent=at.x+(.30*sway.x+.07*sin(along*2.3+key))*min(at.y,1.);
+    let side=step(0.,bent);
+    let out=abs(bent);
+    var inside=min(thin(.013-.0035*along,out,fine,0.),3.05-along);
+    for(var k=0.;k<2.;k+=1.){
+        let wide=apart*(1.5+.5*k);
+        let climb=1.05+.55*k;
+        let foot=(along-out*(climb+.6*out))/wide+.5*side+.31*k;
+        let i=floor(foot);
+        let start=(i-.5*side+.5-.31*k)*wide;
+        if start<.05 {continue;}
+        let id=vec2(i*2.+side+50.*k,key);
+        let own=leaf_hash(id+31.);
+        let long=min(shoot_length(start,1.75,.75)*(.35+.75*leaf_hash(id)),(3.1-start)*1.2);
+        // The way along the shoot, and off it.
+        let steep=climb+1.2*out;
+        let slope=1./sqrt(1.+steep*steep);
+        let beyond=(fract(foot)-.5-.45*(leaf_hash(id+11.)-.5))*wide*slope;
+        let t=out/slope+beyond*steep;
+        let off=beyond+.022*sin(t*7.+own*40.)*clamp(t,0.,1.);
+        let beside=abs(off);
+        let shoot=thin(.0062*(1.15-t/max(long,.1)),beside,fine,own);
+        // Twigs leave that at uneven distances.
+        let gap=wide*(.24+.30*own);
+        let twig=(t-beside*1.5)/gap+.5*step(0.,off);
+        let one=vec2(floor(twig)+40.*step(0.,off),id.x+key*17.3);
+        let reach=min((long-t)*.9,wide*slope*.62)*min(2.2*leaf_hash(one)-.6,1.);
+        let middle=abs(fract(twig)-.5-.5*(leaf_hash(one+5.)-.5))*gap*.55;
+        let fork=thin(.0036,middle,fine,max(own,leaf_hash(one+7.)));
+        inside=max(inside,min(max(shoot,min(fork,reach-beside)),long-t));
+    }
+    return inside;
 }
 // Shoots of a conifer, each with twigs in a fishbone, and needles all around the
 // twigs that point forward. The habit: how far shoots stand apart, how far twigs
@@ -198,9 +237,9 @@ fn spray(uv:vec2<f32>,fine:f32)->Twig{
         case 7: {habit=vec4(.32,.046,.0135,.009);}
         default: {}
     }
-    // Half of the sprays bear leaves only.
-    if bare(kind) && leaf_hash(vec2(key,3.))<.5 {return Twig(-1.,1.,.5,0.);}
-    if bare(kind) {return Twig(twigs(vec2(uv.x-8.*number,uv.y),key,habit.w),1.,.5,0.);}
+    // Some sprays bear leaves only.
+    if bare(kind) && leaf_hash(vec2(key,3.))<.4 {return Twig(-1.,1.,.5,0.);}
+    if bare(kind) {return Twig(lace(vec2(uv.x-8.*number,uv.y),key,habit.w,fine),1.,.5,0.);}
     if kind<6 {return strewn(uv,fine,habit,false);}
     if fine<.034 {return needled(uv.x-8.*number,uv.y,key,habit,fine);}
     return strewn(uv,fine,vec4(.10,2.7,0.,0.),true);

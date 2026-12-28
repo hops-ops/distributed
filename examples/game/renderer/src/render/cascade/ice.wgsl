@@ -26,6 +26,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     return p;
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    if faded(s) {discard;}
     let n=normalize(s.normal);let v=normalize(-s.view_position);
     let glint=pow(clamp(1.-abs(dot(n,v)),0.,1.),2.3);
     let daylight=0.42+0.58*climate.sun.w;

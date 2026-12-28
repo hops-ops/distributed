@@ -65,9 +65,8 @@ import {
 	PIT_RULES,
 	PIT_WORLD,
 	isMob,
-	isLoot,
-	isPillar,
 	isPit,
+	isPlayer,
 	mobFields,
 	PATTERNS,
 	pitFields,
@@ -78,7 +77,7 @@ import {
 	type Ramp,
 	type RoomTerrain
 } from '#mobpit';
-import { cityStanding } from './pieces.ts';
+import { cityStanding, ruins, whole } from './pieces.ts';
 import { host, pitSession } from './host.ts';
 import { waitsForRoom } from './idle-input.ts';
 import { Hud } from '../shared/hud.ts';
@@ -1430,18 +1429,22 @@ stage.onFrame((now, dtMs) => {
 				if (changed) {
 					chunk.damage = city.slice();
 					for (const { member, instance } of chunk.city) instance.setEnabled(cityStanding(city, member));
+					toldCity = undefined;
 				}
-				if (here === entity.zoneId && (changed || toldCity !== here)) {
+				if (here === entity.zoneId && toldCity !== here) {
 					const [x, y] = chunk.room;
-					pit.pures.tellPieces({ seed: chunk.seed, x, y, damage: fields.ruin, city, parking: fields.parking, loose: new Uint8Array() });
-					toldCity = here;
+					const parts = ruins(rendered).get(here) ?? [];
+					if (parts.length >= fields.ruin) {
+						pit.pures.tellPieces({ seed: chunk.seed, x, y, damage: whole(parts), city, parking: fields.parking, loose: new Uint8Array() });
+						toldCity = here;
+					}
 				}
 			}
 			continue;
 		}
-		// Pillars are static: every room's are drawn with its chunk. An
-		// arena's loot is drawn by the WebGPU page only.
-		if (isPillar(entity) || isLoot(entity)) continue;
+		// Pillars are static: every room's are drawn with its chunk. All else is
+		// drawn by the WebGPU page only.
+		if (!isMob(entity) && !isPlayer(entity)) continue;
 		// Yours: predicted, or the SDK's hold of it during a doorway handoff.
 		const mine =
 			entity.predicted || (authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);
