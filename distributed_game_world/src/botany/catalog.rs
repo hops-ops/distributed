@@ -6343,8 +6343,6 @@ pub static SURFACES: &[SurfaceInfo] = &[
         high: 0xacc948,
         dry: 0x8c7139,
         height: 0.042,
-        speed: 0.82,
-        thirst: 0.44,
     },
     SurfaceInfo {
         id: "featherMoss",
@@ -6355,8 +6353,6 @@ pub static SURFACES: &[SurfaceInfo] = &[
         high: 0x73ad43,
         dry: 0x977044,
         height: 0.023,
-        speed: 1.18,
-        thirst: 0.39,
     },
     SurfaceInfo {
         id: "starMoss",
@@ -6367,8 +6363,6 @@ pub static SURFACES: &[SurfaceInfo] = &[
         high: 0x8ebe3b,
         dry: 0xb78036,
         height: 0.022,
-        speed: 1.0,
-        thirst: 0.43,
     },
     SurfaceInfo {
         id: "silverLichen",
@@ -6379,8 +6373,6 @@ pub static SURFACES: &[SurfaceInfo] = &[
         high: 0xd4d8c6,
         dry: 0xbfb8a4,
         height: 0.0032,
-        speed: 0.42,
-        thirst: 0.09,
     },
     SurfaceInfo {
         id: "goldenLichen",
@@ -6391,8 +6383,6 @@ pub static SURFACES: &[SurfaceInfo] = &[
         high: 0xf5bd29,
         dry: 0xc38932,
         height: 0.0037,
-        speed: 0.49,
-        thirst: 0.11,
     },
     SurfaceInfo {
         id: "reindeerLichen",
@@ -6403,7 +6393,5 @@ pub static SURFACES: &[SurfaceInfo] = &[
         high: 0xc2ceb0,
         dry: 0xbfb491,
         height: 0.017,
-        speed: 0.62,
-        thirst: 0.19,
     },
 ];

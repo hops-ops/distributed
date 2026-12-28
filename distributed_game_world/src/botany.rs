@@ -28,8 +28,8 @@ pub use planting::{
 };
 pub use succession::{forest_succession, Succession};
 pub use support::{
-    climber_mesh, hedge_mesh, hop_plan, train_climber, trained_climber_mesh, vine_plan, Colony,
-    ColonyCell, ColonyEdit, HedgeShape, SupportPath, SurfacePoint, TrellisPlan,
+    climber_mesh, hedge_mesh, hop_plan, train_climber, trained_climber_mesh, vine_plan, HedgeShape,
+    SupportPath, TrellisPlan,
 };
 pub use weeds::{weeds, weeds_mesh, Weed};
 
@@ -214,8 +214,6 @@ pub struct SurfaceInfo {
     pub high: u32,
     pub dry: u32,
     pub height: f32,
-    pub speed: f32,
-    pub thirst: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -929,45 +927,13 @@ mod tests {
         assert!(underwater.wind.as_chunks::<2>().0.iter().any(|w| w[1] < 0.));
     }
     #[test]
-    fn all_surface_forms_produce_mesh_and_colony_grows_across_welded_seam() {
+    fn all_surface_forms_produce_mesh() {
         for (i, s) in SURFACES.iter().enumerate() {
             let root = Root::surface_cover(i as u8, [0.; 3], 0.3, 713).unwrap();
             let near = get_plant_data(&root, Detail::Near);
             valid(&near);
             assert!(near.triangle_count() > 0, "{}", s.id);
         }
-        let p = |x, z| SurfacePoint {
-            position: [x, 0., z],
-            normal: [0., 1., 0.],
-        };
-        let mut c = Colony::from_mesh(
-            &[
-                p(0., 0.),
-                p(1., 0.),
-                p(1., 1.),
-                p(1., 0.),
-                p(1., 1.),
-                p(2., 1.),
-            ],
-            &[0, 1, 2, 3, 4, 5],
-        );
-        assert_eq!(c.points.len(), 4);
-        c.edit(
-            [0., 0., 0.],
-            0.45,
-            ColonyEdit::Paint {
-                species: 1,
-                amount: 0.8,
-            },
-        );
-        for _ in 0..12 {
-            c.advance(0.5, 0.8);
-        }
-        assert!(c.cells[3].cover > 0.05);
-        let mesh = c.mesh(Detail::Near, 713);
-        valid(&mesh);
-        c.edit([2., 0., 1.], 0.5, ColonyEdit::Scrape(1.));
-        assert_eq!(c.cells[3].cover, 0.);
     }
     #[test]
     fn guided_climbers_and_formal_hedges_respect_supports() {

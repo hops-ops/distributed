@@ -2035,17 +2035,6 @@ impl RoomChunk {
                 );
             }
             if matches!(detail, Detail::Near | Detail::Mid) {
-                crate::climbers::append_surface_colonies(
-                    &mut batch,
-                    &self.context,
-                    &self.layout,
-                    &self.terrain,
-                    detail,
-                    season,
-                    self.living.humidity,
-                    self.living.age,
-                    &self.living.scars,
-                );
                 crate::climbers::append(
                     &mut batch,
                     &self.context,
