@@ -148,7 +148,7 @@ impl<Z: Zone> ZoneHost<Z> {
         view
     }
 
-    pub(super) fn patch(&mut self) {
+    pub(super) fn patch(&mut self, force: bool) {
         let view = &mut self.view;
         view.clear();
         self.entities.project(&self.zone, view);
@@ -163,25 +163,37 @@ impl<Z: Zone> ZoneHost<Z> {
         let tick = core.tick as u32;
         let budget = core.config.byte_budget;
         for (client, slot) in core.clients.iter_mut() {
-            let (view, ack) = match slot.viewer {
+            let (view, ack, sparse) = match slot.viewer {
                 Viewer::Player(p) => match core.players.get(&p) {
-                    Some(player) => (player.view, player.inputs.last_processed()),
+                    Some(player) => (player.view, player.inputs.last_processed(), false),
                     None => continue,
                 },
-                Viewer::Observer(o) => match core.observers.get(&o) {
-                    Some(observer) => (observer.view, 0),
-                    None => continue,
-                },
+                Viewer::Observer(o) => {
+                    let Some(observer) = core.observers.get(&o) else {
+                        continue;
+                    };
+                    let stride = self
+                        .zone
+                        .observer_patch_stride(observer.view, interest.update_rates);
+                    let sparse = !force && stride > 1;
+                    if sparse && slot.replica.skip_patch(stride) {
+                        continue;
+                    }
+                    (observer.view, 0, sparse)
+                }
             };
             let (frame, stats) = slot.replica.build_delta(
                 &self.schema,
                 &mut world,
-                &core.config.interest,
+                interest,
                 &view,
                 budget,
                 tick,
                 ack,
             );
+            if sparse && slot.replica.unchanged(&stats) {
+                continue;
+            }
             self.pending.frames.push(FrameStats {
                 client: *client,
                 bytes: frame.len(),
@@ -250,7 +262,7 @@ impl<Z: Zone> ZoneHost<Z> {
 
         let patch_interval = rate_to_step(self.core.config.patch_rate);
         if self.core.tier == Tier::Hot && !self.core.clients.is_empty() && now >= self.next_patch {
-            self.patch();
+            self.patch(false);
             report.patched = true;
             self.next_patch = if now - self.next_patch >= patch_interval {
                 now + patch_interval
