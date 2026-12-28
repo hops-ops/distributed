@@ -35,6 +35,45 @@ impl PitRenderer {
         Ok(true)
     }
 
+    /// A laser met something at a place of a room that looks along the normal: it
+    /// is charred there for a while, and smokes.
+    #[expect(clippy::too_many_arguments, reason = "a room, a place and a normal")]
+    pub fn burn(
+        &self,
+        rx: i32,
+        ry: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        nx: f32,
+        ny: f32,
+        nz: f32,
+    ) -> Result<(), String> {
+        let inner = &mut *self.inner.borrow_mut();
+        let (Some(room), Some(env)) = (inner.rooms.get(&(rx, ry)), &mut inner.environment) else {
+            return Ok(());
+        };
+        let corner = Vector3::new(rx.into(), 0., -f64::from(ry)) * f64::from(ROOM_SIZE);
+        env.burns
+            .mark(corner + Vector3::new(x.into(), z.into(), -f64::from(y)));
+        if inner.clock.reduced {
+            return Ok(());
+        }
+        let blow = ruin::Blow {
+            at: [x, y, z],
+            size: 0.16,
+            normal: [nx, ny, nz],
+            of: ruin::Hit::Burn,
+            blade: false,
+            after: 0.,
+            weight: 0.,
+        };
+        env.dust
+            .raise(&mut inner.gpu, room.root, &[blow], env.time, |a, b| {
+                sample_height(&room.terrain, a, b)
+            })
+    }
+
     /// Transient effects are sent separately from the persistent edit so
     /// crossing a room boundary never replays an explosion.
     #[wasm_bindgen(js_name = blast)]
@@ -65,6 +104,7 @@ impl PitRenderer {
             of,
             blade: false,
             after: 0.,
+            weight: 0.,
         }];
         // Uneven jets radiate from the impact, each with its own delay
         // and trajectory. Keep the same bounded pool as collapsing walls.
@@ -91,6 +131,7 @@ impl PitRenderer {
                 of,
                 blade: false,
                 after: 0.018 + radius * 0.023,
+                weight: 0.,
             });
         }
         env.dust

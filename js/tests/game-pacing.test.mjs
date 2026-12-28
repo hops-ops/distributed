@@ -159,7 +159,8 @@ async function play({ seconds, roomRate = 30, patchRate = 20, away = () => 40, n
 		if (!open(scheduler.time)) held.push(m);
 		else if (m.type === 'Input') queue.push(m.seq);
 		else if (m.type === 'Ping') {
-			later(away(scheduler.time), () => room.send({ type: 'Pong', clientTime: m.clientTime, serverTime: 10_000 + scheduler.time }));
+			const pong = { type: 'Pong', clientTime: m.clientTime, serverTime: 10_000 + scheduler.time };
+			later(away(scheduler.time), () => room.send(pong));
 		}
 	};
 	network.onMessage = (conn, m) => {

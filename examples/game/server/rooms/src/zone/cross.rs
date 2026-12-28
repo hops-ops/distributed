@@ -843,6 +843,7 @@ fn guest_slot(id: EntityId) -> Mob {
         visit: None,
         away: None,
         follow: None,
+        round: 0.,
     }
 }
 

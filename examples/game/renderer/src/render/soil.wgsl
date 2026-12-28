@@ -556,7 +556,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         shaded=mix(shaded,turned,ruts.z)+.17*ruts.w*soil;
         tyre_slope=ruts.xyz;
     }
-    return vec4(shaded*paw_shade(s.position),1.);
+    let burnt=burn(s.position,s.position);
+    cinders=max(cinders,burnt);
+    return vec4(scorched(shaded,burnt.x)*paw_shade(s.position),1.);
 }
 // The colour runs evenly from vertex to vertex. Without the spots its limit is a straight line.
 fn moss_hint(s:VertexOut,spots:f32)->bool{

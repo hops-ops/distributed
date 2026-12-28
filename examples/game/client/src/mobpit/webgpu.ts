@@ -108,11 +108,13 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	setLod(on: boolean): void;
 	shake(x: number, y: number, roll: number): void;
 	struck(): number;
+	burn(rx: number, ry: number, x: number, y: number, z: number, nx: number, ny: number, nz: number): void;
 	project(x: number, up: number, y: number): Float64Array;
 	visible?(x: number, up: number, y: number, radius: number): boolean;
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
 	setFramePixels(pixels: number): void;
+	spareShaders(): void;
 	stageTerrain?(seed: number, x: number, y: number, heights: Float32Array): boolean;
 	primePrediction?(seed: number, x: number, y: number): boolean;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
@@ -687,10 +689,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let materialJob: AbortController | undefined;
 	function prepareMaterials(target: PitView) {
 		const choice = params.get('s6k');
+		const software = softwareAdapter(activeDevice);
+		if (software) target.spareShaders();
 		if (!habitats || choice === '0') return;
 		// The world and portrait already share the CPU on a software adapter.
 		// Keep the extra texture bake off that queue unless requested.
-		const bake = choice === '1' || !softwareAdapter(activeDevice);
+		const bake = choice === '1' || !software;
 		materialJob = new AbortController();
 		const signal = materialJob.signal;
 		requestAnimationFrame(() => {
@@ -828,10 +832,33 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		const born = held !== undefined && held.color === color && held.radius === radius ? held.born : now;
 		effects.set(key, { points, color, radius, born, until: now + 200, normal, opacity });
 	}
+	/** A laser went from point to point: it chars what it met there, and sparks fly
+	 * back to where it came from. */
+	function burn(zone: string, [from, ...path]: Vec3[]): void {
+		const room = parseRoom(zone);
+		if (!habitats || !room || remounting || stopped) return;
+		for (const at of path) {
+			const way = from.map((v, k) => v - at[k]);
+			const far = Math.max(Math.hypot(...way), 1e-3);
+			view.burn(room[0], room[1], ...at, way[0] / far, way[1] / far, way[2] / far);
+			from = at;
+		}
+	}
+	/** What the room said of the last shot, and where that went. */
+	let said: { at: Vec3; hit: boolean; until: number } | undefined;
 	function marker(record: ShotRecord): void {
 		const p = (pt: Vec3) => worldPoint(record.zone, pt);
 		const start = p([record.origin[0], record.origin[1], record.origin[2] - 0.3]);
 		const points = [start, ...record.path.map((h) => p(h.point))];
+		if (habitats) {
+			effect(points, 0xff3b5c, 0.008, 180);
+			pit.verdict(record.id).then((v) => {
+				const hit = v.hit !== undefined;
+				said = { at: p([v.x, v.y, v.z]), hit, until: performance.now() + 450 };
+				if (hit) trauma.add(0.3);
+			});
+			return;
+		}
 		effect(points, 0xff3b5c, 0.05, 220);
 		for (const h of record.path) if (h.normal !== undefined) effect([p(h.point)], 0xffe28a, 0.22, 700, undefined, h.normal);
 		const key = effect([p(record.point)], 0xffd166, 0.175, 4000);
@@ -856,13 +883,20 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		if (!reduceMotion.matches) trauma.add(0.56 * Math.max(0, 1 - distance / 17));
 		field?.blast(distance, (dx * view.forwardY() - dy * view.forwardX()) / Math.max(1, distance));
 	});
+	pit.on('shot', (v, zone) => {
+		const from = pit.shots.get(v.shot)?.origin;
+		if (!from) return;
+		const path = v.path.map((h): Vec3 => [h.x, h.y, h.z]);
+		burn(zone, [from, ...path, ...(v.hit !== undefined ? [[v.x, v.y, v.z] as Vec3] : [])]);
+	});
 	pit.on('beam', (b, zone) => {
 		const points = [[b.x, b.y, b.z] as Vec3, ...b.path.map((h): Vec3 => [h.x, h.y, h.z]), [b.endX, b.endY, b.endZ] as Vec3];
+		burn(zone, b.hit !== undefined ? points : points.slice(0, -1));
 		effect(
 			points.map((p) => worldPoint(zone, p)),
-			b.hit !== undefined ? 0x3ddc84 : 0xff8a8a,
-			0.04,
-			440
+			habitats ? 0xff3b5c : b.hit !== undefined ? 0x3ddc84 : 0xff8a8a,
+			habitats ? 0.008 : 0.04,
+			habitats ? 180 : 440
 		);
 	});
 
@@ -873,7 +907,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const crossing = new Map<string, { row: Drawn; until: number }>();
 	const slides = new Map<string, { from: Drawn; born: number }>();
 	const killed = new Map<string, number>();
-	/** Raiders that fell: they lie where they died for a moment. */
+	/** Mobs that fell. A raider lies where it died for a moment; the stones of a guardian stay with the renderer. */
 	const fallen = new Map<string, { row: Drawn; until: number }>();
 	pit.on('kill', (event, zone) => {
 		const key = `${zone}:${event.mob}`;
@@ -1056,7 +1090,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		};
 		const now = performance.now();
 		const fitting = character.take(now);
-		if (character.open()) {
+		// Nobody may hurt a player who cannot see the place yet.
+		const arrival = pit.arrival.snapshot();
+		if (character.open() || (arrival?.status === 'pending' && arrival.kind !== 'handoff')) {
 			chargeQueued = fireQueued = false;
 			clickFrom = undefined;
 			pit.noteArrivalInput(client.sendInput(fitting ?? exploreIdle));
@@ -1158,9 +1194,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		character.draw(now);
 		const software = softwareAdapter(activeDevice);
 		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
-		// A cold room may take time to deliver the account. Allow play
-		// even if the profile never arrives.
-		const waitingForProfile = software && character.awaitingProfile() &&
+		// The first picture keeps a software adapter busy for minutes, and one can
+		// only play once a picture has all that takes. A cold room may take time to
+		// deliver the account. Allow play even if the profile never arrives.
+		const joining = pit.arrival.snapshot();
+		const steers = joining?.status !== 'pending' || joining.kind === 'handoff' || joining.readyAt.controls !== undefined;
+		const incomplete = software && (character.awaitingProfile() || !steers) &&
 			(firstPlayer === undefined || now - firstPlayer < 30_000);
 		// The studio timer may still be driving this tick. Yield back to
 		// the browser to present the save before submitting the landscape.
@@ -1168,8 +1207,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		const closingPreview = previewActive && !studio;
 		previewActive = studio;
 		commandFrames.update(now, sendCommandFrame);
-		const covered = character.open() && pit.arrival.snapshot()?.status === 'playable';
-		if (waitingForProfile || studio || closingPreview || (covered && now - last < 100) || !pacing.canRender(activeDevice)) {
+		const covered = character.open() && joining?.status === 'playable';
+		if (incomplete || studio || closingPreview || (covered && now - last < 100) || !pacing.canRender(activeDevice)) {
 			const owner = pit.me();
 			if (owner) companions.show(playerFields(owner), view.view() === 'first');
 			return;
@@ -1381,7 +1420,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			const row = previous.row;
 			if (row.kind === 'mob' && !killed.has(key) && Math.max(Math.abs(row.x), Math.abs(row.y)) > ROOM_SIZE / 2 - 3)
 				crossing.set(key, { row, until: now + 500 });
-			if (row.raider !== undefined && killed.has(key))
+			if (killed.has(key))
 				fallen.set(key, { row: { ...row, dead: true, hp: 0, state: 0, tele: 0, held: false }, until: now + 1600 });
 			health.delete(key);
 		}
@@ -1587,6 +1626,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			}
 		for (const loot of floorLoot)
 			label(`loot:${loot.key}`, loot.point[0], loot.point[1], loot.point[2] + 1.5, itemName(loot.item), `loot r${loot.rarity}`);
+		if (said && now < said.until) label('verdict', said.at[0], said.at[1], said.at[2], said.hit ? '×' : '○', said.hit ? 'verdict hit' : 'verdict');
 		for (const [key, p] of popups) {
 			if (now >= p.until) {
 				popups.delete(key);

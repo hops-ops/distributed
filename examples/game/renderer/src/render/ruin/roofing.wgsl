@@ -20,7 +20,7 @@ fn roofing(c:Cut,kind:i32)->Finish{
         look.color=mix(look.color,vec3(.095,.118,.098),step(.86,k.z));
         look.color*=(.78+.22*slow.x+.16*grit.x+.10*vein.x)*(1.-.10*lost);
         look.relief=-.0009*lost*fine(c,.006)+.0011*sheet.y+.0004*vein.y*fine(c,.008)+.00012*grit.y;
-        look.rough=.36+.16*slow.y;
+        look.rough=.50+.16*slow.y;
         // Its edges were struck off with a knife, and flaked.
         let flake=1.-smoothstep(.0,.0050,c.edge-.016*spot.y*spot.z*vein.z*2.);
         look.relief-=.0030*flake*fine(c,.006);

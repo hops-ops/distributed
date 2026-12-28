@@ -62,7 +62,7 @@ impl Survey {
         fields: &FieldPlan,
         coast: &Coast,
     ) -> Self {
-        let clear = Clearings::new(layout, &settlement.roads, sites);
+        let clear = Clearings::new(layout, &settlement.village, &settlement.roads, sites);
         // Read the same vertices and apron normals as visible_terrain.
         // surface() rejects a whole cut quad, including its valid corners.
         // Reject those quads once in the compute pass instead of enlarging
@@ -284,7 +284,7 @@ mod tests {
         let layout = pit_room(&ctx);
         let sites = Sites::new(&ctx, &layout, &bed);
         let settlement = crate::architecture::settlement_plan(&ctx, &layout, &bed, &sites, false);
-        let clear = Clearings::new(&layout, &settlement.roads, &sites);
+        let clear = Clearings::new(&layout, &settlement.village, &settlement.roads, &sites);
         let garden = sites.garden.expect("a garden");
         assert!(clear.taken(garden.center));
         let side = 2 * HALF as usize;

@@ -106,7 +106,8 @@ impl Works {
         sack(plan, floor(1260, 3150, 0), [290, 400]);
         round_table(plan, floor(1180, 2330, 0), [620, 720]);
         for (x, y) in [(1240, 1760), (1560, 2680)] {
-            stool(plan, floor(x, y, 30), 430, STAINED);
+            let at = stand(plan, floor(x, y, 30));
+            plan.stool(at, 430, (Pine, STAINED));
         }
         let table = |x: i16, y: i16, turn: i16| ([1180 + x, 2330 + y, FLOOR + 720], turn);
         teapot(plan, table(20, 60, 60), COBALT);
@@ -140,20 +141,23 @@ impl Works {
         let plan = &mut self.plan;
         let wall = BACK.at[1] - THICK - PLASTER - 12;
         bed(plan, on(2400, wall, 180), QUILT);
-        table(plan, on(1620, wall - 200, 0), [420, 380, 540], STAINED);
+        let at = stand(plan, on(1620, wall - 200, 0));
+        plan.table(at, [420, 380, 540], [42, 1], (Pine, STAINED));
         let beside = |x: i16, y: i16, turn: i16| ([1620 + x, wall - 200 + y, UPPER + 540], turn);
         lamp(plan, beside(-60, 30, 0), GREEN);
         pile(plan, beside(85, -95, 100), 2);
 
         let front = THICK + PLASTER + 12;
-        table(plan, on(2300, front + 290, 0), [1250, 560, 740], OILED);
+        let at = stand(plan, on(2300, front + 290, 0));
+        plan.table(at, [1250, 560, 740], [42, 1], (Pine, OILED));
         let desk = |x: i16, y: i16, turn: i16| ([2300 + x, front + 290 + y, UPPER + 740], turn);
         lamp(plan, desk(-470, -90, 0), COBALT);
         newspaper(plan, desk(20, 60, 80));
         mug(plan, desk(330, 40, 40), STONE, true);
         pile(plan, desk(470, -120, 20), 4);
         pot(plan, desk(-250, -170, 0), [85, 100], (Material::Tin, STEEL));
-        stool(plan, on(2320, front + 860, 10), 440, STAINED);
+        let at = stand(plan, on(2320, front + 860, 10));
+        plan.stool(at, 440, (Pine, STAINED));
 
         blades(plan, on(560, 560, 0), [300, 290], CLAY);
         let rug = [[1250, 1650, UPPER], [2950, 2610, UPPER + 12]];

@@ -88,26 +88,24 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         panel=vec3(wheel_rotate(panel.xy-pivot,-u.custom[1].y)+pivot,panel.z);
     }
     let view=normalize(-s.view_position);
-    // Sample a continuous pressed crown across the two mirrored halves
-    // of the bonnet and boot. The roof has a shallower arch of its own.
-    if finish==1 && enclosed && !truck {
-        let crown=.919-.0147*panel.x-.027*panel.x*panel.x-.051*abs(panel.z);
-        let deck=(panel.x>.96 || panel.x< -1.33) && abs(panel.y-crown)<.014 && abs(panel.z)<.806;
-        let cap=abs(panel.y-1.469)<.003 && abs(panel.z)<.55;
-        if deck || cap {
-            let dx=select(.0147+.054*panel.x,.074*(panel.x+.46),cap);
-            let dz=select(.125,.21,cap)*panel.z;
-            let slope=wheel_rotate(vec2(dx,1.),u.custom[1].y);
-            let n=vec3(slope.x,wheel_rotate(vec2(slope.y,dz),-u.custom[1].z));
-            m.normal=normalize((u.view*u.model*vec4(n,0.)).xyz);
+    // The sheet is bent, not folded, except where something hit it. Its normals turn
+    // with the door and the body.
+    let part=i32(round(s.uv.x));
+    m.normal*=select(-1.,1.,dot(m.normal,view)>0.);
+    let door=part>=16 && part<=19;
+    if part==0 || door {
+        var n=s.local_normal;
+        if door {
+            let side=select(-1.,1.,part%2==1);
+            let swung=wheel_rotate(n.xz,-side*u.custom[10][u32(part-16)]);
+            n=vec3(swung.x,n.y,swung.y);
         }
-    }
-    // Doors and wings lean out as far as a line under the windows.
-    let turned=transpose(u.view*u.model);
-    var side=(turned*vec4(m.normal,0.)).xyz;
-    if finish==1 && enclosed && !truck && panel.y<.85 && abs(side.y)<.6 {
-        side.y+=.75*(panel.y-.58)+3.4*max(panel.y-.70,0.);
-        m.normal=normalize((u.view*u.model*vec4(side,0.)).xyz);
+        let pitched=wheel_rotate(n.xy,u.custom[1].y);
+        n=vec3(pitched.x,wheel_rotate(vec2(pitched.y,n.z),-u.custom[1].z));
+        n=normalize((u.view*u.model*vec4(n,0.)).xyz);
+        n*=select(-1.,1.,dot(n,m.normal)>0.);
+        let dented=select(0.,smoothstep(.1,.4,panel_wear(panel)),u.custom[8].w>.5);
+        m.normal=normalize(mix(n,m.normal,dented));
     }
     let facing=abs(dot(m.normal,view));
     let glare=pow(1.-min(facing,1.),3.);
@@ -121,7 +119,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     m.roughness=.73-.16*wet;
     m.metalness=.04;
     m.emissive=.022*s.color.rgb;
-    if finish==1 {
+    if finish==1 && !lining {
         // Colour under a clear coat, dull where dirt lies on it.
         let dirt=grime(s.local_position,enclosed);
         m.roughness=mix(.20,.80,dirt);

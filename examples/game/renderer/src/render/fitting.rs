@@ -64,7 +64,7 @@ impl PitRenderer {
             ..RendererConfig::default()
         };
         let mut gpu = GpuApp::mount(canvas, config).await.map_err(js)?;
-        let programs = avatar::Programs::new(&gpu, false).await.map_err(js)?;
+        let programs = avatar::Programs::new(&gpu, false, None).await.map_err(js)?;
         let stage = gpu
             .compile_output_shader(include_str!("fitting.wgsl"))
             .await

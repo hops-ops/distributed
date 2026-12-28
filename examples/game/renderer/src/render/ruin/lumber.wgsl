@@ -14,11 +14,13 @@ struct Grain {
     fibre:vec3<f32>,
     streak:vec3<f32>,
 };
+// Paint of a board that has none and stands in the weather.
+const GREY:i32=15;
 // `q.x` runs along the grain. `heart` is where the middle of the trunk was, and
 // `years` how many rings there are to a metre.
 fn grain(c:Cut,q:vec3<f32>,heart:vec2<f32>,years:f32)->Grain{
     // Under paint it only shows from close by.
-    if ((c.paint>0 && c.paint<4) || c.paint>10) && fine(c,.0065)<=0. {return Grain(.36,0.,9.,0.,vec3(.5),vec3(.5));}
+    if ((c.paint>0 && c.paint<4) || (c.paint>10 && c.paint!=GREY)) && fine(c,.0065)<=0. {return Grain(.36,0.,9.,0.,vec3(.5),vec3(.5));}
     var g:Grain;
     let sway=grains(vec3(q.x*.55+c.tone*40.,c.tone*17.,3.),1.)-.5;
     let pith=q.yz-heart-vec2(.050,.034)*sway.xy;
@@ -122,7 +124,7 @@ fn pine(c:Cut,g:Grain)->vec4<f32>{
     knot*=1.-.6*(1.-smoothstep(.0,.22,g.core));
     color=mix(color,knot,g.knot);
     relief+=.0005*g.knot*fine(c,.01);
-    if c.face==0 {
+    if c.face==0 && c.paint!=GREY {
         // Its end: the saw tore the fibres, and it split where it dried.
         let turn=atan2(c.q.z-.5,c.q.y+.3);
         let split=smoothstep(.80,.88,grains(vec3(turn*9.,c.tone*30.,length(c.q.yz)*4.),.35).x)*fine(c,.003);
@@ -217,13 +219,17 @@ fn painted(c:Cut,wood:vec4<f32>,g:Grain)->Finish{
 // Sawn lumber, plywood and squared oak.
 fn lumber(c:Cut,kind:i32)->Finish{
     if kind==2 {
-        let wood=oak(c);
+        var wood=oak(c);
+        if c.paint==GREY {wood=silvered(c,wood);}
         let seam=joint(c,.0015);
         return Finish(wood.rgb*(1.-.5*seam),wood.a-.002*seam,vec3(0.),.80,0.);
     }
     if c.paint==8 {return firewood(c);}
     if c.paint==9 {return charred(c);}
-    let g=grain(c,c.q,heartwood(c.tone,.20),select(240.,190.,c.paint==4));
+    // A log has its heart in the middle.
+    let log=c.half.y>40.;
+    let heart=heartwood(c.tone,select(.20,.03,log));
+    let g=grain(c,c.q,heart,select(240.,190.,c.paint==4));
     var wood=pine(c,g);
     if kind==9 {wood=veneer(c,g);}
     var look=Finish(wood.rgb,wood.a,vec3(0.),.72,0.);
@@ -236,6 +242,7 @@ fn lumber(c:Cut,kind:i32)->Finish{
             }
         }
         case 1,2,3,11,12,13,14: {look=painted(c,wood,g);}
+        case GREY: {look=greyed(c,wood,g,heart);}
         case 4,6: {
             // Oiled, and walked on.
             let k=fract(c.tone*5.3);

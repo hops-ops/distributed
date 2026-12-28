@@ -50,7 +50,8 @@ pub fn kitchen(plan: &mut Plan, walls: &[Wall; 4], inner: &Wall, window: &Openin
     for (d, turn) in [(120, 20), (530, -8)] {
         // At its end, where nobody has to get past.
         let ([x, y, _], turn) = on(1640, d, turn);
-        stool(plan, ([x, y, LEVEL], turn), 640, FLOOR);
+        let at = stand(plan, ([x, y, LEVEL], turn));
+        plan.stool(at, 640, (Pine, FLOOR));
     }
     clock(plan, front.spot([5830, FACE, LEVEL + 1850], 0));
     for a in [3300, 3820, 4340] {
@@ -108,13 +109,14 @@ pub fn living(plan: &mut Plan, [front, _, back, _]: &[Wall; 4], inner: &Wall) {
 
     const LOW: [i16; 3] = [900, 440, 400];
     let floor = on([0, 0], 0);
-    goods::table(plan, floor(3300, 4560, 0), LOW, FLOOR);
+    let at = stand(plan, floor(3300, 4560, 0));
+    plan.table(at, LOW, [42, 1], (Pine, FLOOR));
     let low = on([3300, 4560], LOW[2]);
     pile(plan, low(-240, 20, 12), 3);
     mug(plan, low(60, -90, 40), STONE, true);
     newspaper(plan, low(250, 10, 78));
     blades(plan, floor(2060, 5640, 0), [310, 290], STONE);
-    logs(plan, floor(4290, chimney::HEARTH[1] + 330, 90), 5);
+    billets(plan, floor(4290, chimney::HEARTH[1] + 330, 90), 5);
     for d in chimney::HEARTH.map(|d| d + if d < 3364 { 315 } else { 85 }) {
         let mut on = Thing::new(plan, floor(3215, d, 3));
         let (at, size) = ([-190, -190, 452], [380, 380, 48]);

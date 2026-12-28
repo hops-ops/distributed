@@ -1,7 +1,7 @@
 //! All that can be built. Each kind has a file of its own. It lays its pieces
 //! on a lattice in millimetres that begins at a corner: x runs along the front,
 //! y goes in from it, and level 0 is the foot of its foundations.
-use super::{castle, cottage, house, shop, temple, wall, Frame, Plan, CELL};
+use super::{castle, cottage, house, shop, temple, wall, workshop, Frame, Plan, Village, CELL};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Building {
@@ -17,16 +17,22 @@ pub enum Building {
     Temple,
     /// Big stones around a yard.
     Castle,
+    /// Concrete with bars in it below a roof of steel.
+    Workshop,
+    /// One of the small ones that stand together.
+    Village(Village),
 }
 
 impl Building {
-    pub const ALL: [Self; 6] = [
+    /// Those that stand alone.
+    pub const ALL: [Self; 7] = [
         Self::Wall,
         Self::Cottage,
         Self::House,
         Self::Shop,
         Self::Temple,
         Self::Castle,
+        Self::Workshop,
     ];
 
     /// How long and how deep it is (m).
@@ -39,6 +45,8 @@ impl Building {
             Self::Shop => shop::SIZE,
             Self::Temple => temple::SIZE,
             Self::Castle => castle::SIZE,
+            Self::Workshop => workshop::SIZE,
+            Self::Village(village) => village.size(),
         }
     }
 
@@ -50,6 +58,8 @@ impl Building {
             Self::House => house::EAVES,
             Self::Shop => shop::EAVES,
             Self::Temple => temple::EAVES,
+            Self::Workshop => workshop::EAVES,
+            Self::Village(village) => village.eaves(),
         }
     }
 
@@ -64,6 +74,8 @@ impl Building {
             Self::Shop => shop::DEPTH,
             Self::Temple => temple::DEPTH,
             Self::Castle => castle::DEPTH,
+            Self::Workshop => workshop::DEPTH,
+            Self::Village(_) => Village::DEPTH,
         }
     }
 
@@ -79,10 +91,11 @@ impl Building {
     /// (m). The rest of its lot is lawn.
     pub fn covers(self) -> Vec<[[f32; 2]; 2]> {
         match self {
-            // The old wall stands in the grass.
+            // An old wall stands in the grass, and so does an arch.
             Self::Wall => Vec::new(),
             Self::House => house::COVERS.to_vec(),
             Self::Castle => castle::covers(),
+            Self::Village(village) if village.is_open() => Vec::new(),
             _ => vec![[[0.; 2], self.size()]],
         }
     }
@@ -96,6 +109,8 @@ impl Building {
             Self::Shop => shop::shop(key, on),
             Self::Temple => temple::temple(key, on),
             Self::Castle => castle::castle(key, on),
+            Self::Workshop => workshop::workshop(key, on),
+            Self::Village(village) => village.plan(key, on),
         }
     }
 }

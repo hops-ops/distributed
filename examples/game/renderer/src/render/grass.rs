@@ -16,6 +16,8 @@ const WORKGROUP: usize = 64;
 const GROUPS: usize = 6144;
 const _: () = assert!(WORKGROUP == 64);
 const CAPACITY: usize = WORKGROUP * GROUPS;
+/// The most flowering heads that one workgroup grows, as in grow.wgsl.
+const HEADS: usize = 2;
 // drawIndexedIndirect takes five 32-bit words. The compute pass fills
 // instance_count for each ribbon level and the flowering heads.
 const COMMAND_BYTES: usize = 5 * 4;
@@ -84,7 +86,7 @@ fn geometry(position: Vec<f32>, uv: Vec<f32>, indices: Vec<u32>) -> Result<Buffe
 }
 
 /// Share the index list across all seed heads. The second coordinate of
-/// each vertex addresses a row of three local positions and their lighting.
+/// each vertex addresses a row of a local position per head and their lighting.
 /// Negative values still designate the detached windblown husk.
 fn flowers(gpu: &GpuApp) -> Result<(BufferGeometry, GpuBuffer, u32), String> {
     let heads = Form::ALL.map(Spike::grow);
@@ -167,9 +169,9 @@ impl Grass {
         let meadow = buffer(PAGE_BYTES * MAX_ROOMS, BufferAccess::Read)?;
         let blocks = buffer(GROUPS * 4, BufferAccess::Read)?;
         let tracks = buffer(SIZE * SIZE * 4, BufferAccess::Read)?;
-        // Candidate ranges bound the survivors for each level. At most one
-        // stalk per group also writes a head, growing from the other end.
-        let stems = buffer((CAPACITY + GROUPS) * 48, BufferAccess::ReadWrite)?;
+        // Candidate ranges bound the survivors for each level. A few stalks
+        // per group also write a head, growing from the other end.
+        let stems = buffer((CAPACITY + HEADS * GROUPS) * 48, BufferAccess::ReadWrite)?;
         let commands = buffer(COMMAND_BYTES * COMMANDS, BufferAccess::ReadWrite)?;
         let common = [
             include_str!("climate.wgsl"),
@@ -278,7 +280,7 @@ impl Grass {
         }
         let level = geometry.indirect_offset / COMMAND_BYTES;
         Some(if level == BLADE_ROWS.len() {
-            (self.stats[0] + self.stats[1]) / WORKGROUP as u32
+            (self.stats[0] + self.stats[1]) * HEADS as u32 / WORKGROUP as u32
         } else {
             self.stats[level]
         })
@@ -289,7 +291,7 @@ impl Grass {
             self.footprint.clear();
         }
         self.quality = quality.min(3);
-        self.form = if usize::from(form) <= Form::ALL.len() {
+        self.form = if usize::from(form) <= Form::GRASSES.len() {
             form
         } else {
             0
@@ -500,7 +502,7 @@ impl Grass {
         }
         // Only one root per workgroup can bear a spike. The near and
         // middle batches are contiguous at the beginning of the blade array.
-        let ears = (self.stats[0] + self.stats[1]) / WORKGROUP as u32;
+        let ears = (self.stats[0] + self.stats[1]) * HEADS as u32 / WORKGROUP as u32;
         let object = gpu
             .scene_mut()
             .get_mut(self.spike)

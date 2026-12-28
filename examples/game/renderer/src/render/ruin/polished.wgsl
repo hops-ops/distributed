@@ -4,7 +4,9 @@ fn polished(c:Cut,kind:i32)->Finish{
     let q=c.own;
     let old=1.-c.fresh;
     let out=1.-c.inside;
-    let r=fract(c.tone*vec4(5.1,9.7,13.3,31.7));
+    // All stones of a statue are of the same white block.
+    let white=c.paint==1;
+    let r=select(fract(c.tone*vec4(5.1,9.7,13.3,31.7)),vec4(.35,.5,.2,.9),white);
     let broad=grains(q,.34);
     let lump=grains(q.yzx,.060);
     let dent=grains(q.zxy,.012);
@@ -12,8 +14,8 @@ fn polished(c:Cut,kind:i32)->Finish{
     let flake=smoothstep(.64,.84,lump.x)*.016*r.z;
     let joint=mortar(c,.0012+.0016*(dent.x-.4)*fine(c,.012)+flake,.007,mix(.004,.014,r.x));
 
-    // Cream, as iron in it rusts, and grey where it is still pure.
-    var color=mix(vec3(.620,.570,.480),vec3(.640,.628,.600),.7*r.x+.3*broad.x);
+    // Honey, as iron in it rusts, and white where it is still pure.
+    var color=mix(vec3(.660,.585,.465),vec3(.690,.655,.590),.7*r.x+.3*broad.x);
     color*=mix(.93,1.05,r.w);
     // Mica lies in nearly level sheets, some of them bent a little. Few of the
     // veins are wider than a line.
@@ -23,7 +25,8 @@ fn polished(c:Cut,kind:i32)->Finish{
     let own=roll(vec3(floor(layer),floor(c.tone*991.),2.));
     let vein=covers(c,abs(fract(layer)-.5)*.090,.0004+.0022*own.x*sheet.z)*step(.45,own.y)*smoothstep(.35,.65,broad.z);
     color*=.94+.12*sheet.z;
-    color=mix(color,vec3(.400,.405,.395),.45*smoothstep(.55,.90,sheet.x)*own.z+.50*vein);
+    color=mix(color,vec3(.470,.460,.420),(.35*smoothstep(.55,.90,sheet.x)*own.z+.50*vein)*select(1.,.12,white));
+    if white {color=mix(color,vec3(.800,.735,.625)*(.86+.22*lump.x),.75);}
 
     // Rain runs on over the joints, and so do its stains: they follow the place
     // in the building. Only what fell keeps its own.
@@ -33,34 +36,48 @@ fn polished(c:Cut,kind:i32)->Finish{
     let run=grains(at*(1.-.96*down),.045);
     let wide=grains(at*(1.-.96*down),.16);
     let zone=grains(at*(1.-.5*down),.95);
-    let dirt=step(.0001,c.below)*out*smoothstep(.60,.82,zone.x)*smoothstep(.46,.66,.5*run.z+.5*wide.x);
-    color=mix(color,color*vec3(.95,.87,.74),.55*out*smoothstep(.40,.75,.7*zone.y+.3*run.y));
+    let dirt=step(.0001,c.below)*out*smoothstep(.42,.80,zone.x)*smoothstep(.34,.74,.4*run.z+.6*wide.x);
+    color=mix(color,color*vec3(1.,.85,.64),.50*out*smoothstep(.35,.75,.6*zone.y+.4*run.y));
     // Where no rain gets, soot and gypsum grew to a crust, and it flakes off.
     let flaked=smoothstep(.36,.54,.50*wide.x+.20*lump.z+.18*dent.x+.12*sugar.y);
     color=mix(color,color*vec3(.80,.69,.55),.55*flaked*smoothstep(.50,.80,zone.z)*out*old);
-    color=mix(color,vec3(.150,.132,.110),.78*flaked*dirt*(.55+.45*dent.y)*old);
+    color=mix(color,color*vec3(.40,.35,.29),.85*flaked*dirt*(.55+.45*dent.y)*old);
     // The paint of something round is how many flutes run up it, as many on each
     // quarter. Dirt stays in their hollows.
-    if c.paint>0 && c.below>0. {
+    if c.paint>=4 && c.below>0. {
         let around=abs(c.q*(1.-c.rise));
         let least=around.x+around.y+around.z-max(around.x,max(around.y,around.z));
         let flute=fract((.5+.6366*asin(least/length(around)))*f32(c.paint/4));
         let hollow=4.*flute*(1.-flute);
         color*=1.-.34*hollow*hollow*(.45+.55*lump.z)*old;
     }
+    // And in the folds of a robe.
+    color=mix(color,color*vec3(.62,.50,.36),.7*smoothstep(.05,.75,hollow+.35*(lump.z-.5))*old);
+    // A scroll winds down from its top around an eye, between raised rims. It is
+    // 230 mm wide.
+    var wound=0.;
+    if c.paint==2 && c.face==0 {
+        let far=length(c.on)/.115;
+        let turn=fract(log(far)/log(.6)+atan2(c.on.y,c.on.x)/6.2832+.25);
+        let across=max(turn-.24,0.)/.76;
+        wound=4.*across*(1.-across)*smoothstep(.17,.21,far)*(1.-smoothstep(.88,.94,far))*old;
+        color*=1.-.30*wound;
+        hollow=max(hollow,.35*wound);
+    }
     // It lets a little light through, most of it at an edge.
     color*=1.+.10*(1.-smoothstep(0.,.03,joint.edge))*old;
 
     // The rain took its polish, grain by grain, and opened pits.
-    let hole=pocks(c,q,.045,.5*smoothstep(.45,.75,lump.z))*out;
+    let open=max(out,select(0.,.9,white));
+    let hole=pocks(c,q,.045,.5*smoothstep(.45,.75,lump.z))*open;
     color*=(1.+.16*(sugar.x-.5)*fine(c,.003))*(.93+.14*lump.y)*(1.-min(.35,60.*hole));
-    var relief=.0030*broad.x+.0022*lump.y+.0009*dent.y*out*fine(c,.013)+.0003*sugar.x*out*fine(c,.003)-.6*hole;
+    var relief=.0030*broad.x+.0022*lump.y+.0009*dent.y*open*fine(c,.013)+.0003*sugar.x*open*fine(c,.003)-.6*hole-.014*wound*fine(c,.010);
     color=mix(color,vec3(.160,.145,.120),.75*joint.fill*old);
     relief+=joint.relief*old;
     // It breaks in a few wide curves, and each is as matt as sugar.
     color=mix(color,vec3(.640,.632,.610)*(.74+.52*sugar.x),.92*c.fresh);
     relief+=c.fresh*(.024*broad.y+.0016*lump.x+.0003*sugar.x);
-    return Finish(color,relief,vec3(0.),mix(mix(.30,.66,out),1.,c.fresh),0.);
+    return Finish(color,relief,vec3(0.),mix(mix(.52,.70,out),1.,c.fresh),0.);
 }
 // The two crystals closest to a place, and how much of the pixel is the first.
 struct Crystals {one:vec3<f32>,two:vec3<f32>,share:f32};

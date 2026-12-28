@@ -1,7 +1,7 @@
 // Bricks that were thrown into a mould by hand and fired in a clamp, and
 // concrete. Half of each joint belongs to the brick on either side. An odd paint
 // is one that lay close to the fire. Half of it, up to 3, is how much black rain
-// ran over it.
+// ran over it. From 8 on they are of the red clay that villages burnt.
 fn brick(c:Cut,kind:i32)->Finish{
     if kind==6 {return concrete(c);}
     let q=c.own;
@@ -13,7 +13,7 @@ fn brick(c:Cut,kind:i32)->Finish{
     let grit=detail(c,q.zxy,.0038);
     let sand=detail(c,q.yxz,.0014);
     // Its edges wore off, more on soft ones, and here and there one broke.
-    let chip=.009*smoothstep(.66,.86,grains(q.zyx,.021).x)*r.z;
+    let chip=.009*smoothstep(.66,.86,detail(c,q.zyx,.021).x)*r.z;
     let ragged=.0060*(lump.x-.5)+.0024*(dent.x-.5)+.0016*(grit.x-.5);
     let joint=mortar(c,.0050+ragged+chip,mix(.0012,.0070,wall.x*wall.x*1.6),mix(.004,.012,r.x));
 
@@ -22,6 +22,7 @@ fn brick(c:Cut,kind:i32)->Finish{
     color=mix(color,vec3(.430,.290,.190),.8*step(.90,r.z));
     color=mix(color,vec3(.215,.145,.125),.8*step(.86,r.w));
     color*=mix(.78,1.20,r.x);
+    if c.paint>7 {color*=vec3(1.30,1.06,.92);}
     // One end lay closer to the fire.
     let scorch=smoothstep(.35,1.1,r.w*c.on.x/max(c.half.x,.01)+.8*(lump.y-.3));
     color=mix(color,vec3(.150,.115,.105),.45*scorch);
@@ -57,7 +58,7 @@ fn brick(c:Cut,kind:i32)->Finish{
     color*=(1.-.55*soot(c)*(.6+.4*dent.y)*old)*(.84+.32*smoothstep(.25,.75,grains(c.place,3.1).x));
     // Under a sill or at the foot of a wall more ran down, in streaks.
     let ran=grains(vec3(c.place.x+c.place.z,.10*c.high,0.),.085);
-    let black=f32(c.paint/2)/3.*smoothstep(.30,.68,.60*ran.x+.40*wall.x);
+    let black=f32((c.paint/2)&3)/3.*smoothstep(.30,.68,.60*ran.x+.40*wall.x);
     color*=1.-.58*black*old*(1.-c.inside);
     let grown=lichen(c,q,.55*smoothstep(.50,.75,.7*wall.y+.3*r.y+.2*c.up));
     color=mix(color,grown.rgb,grown.a);
@@ -100,7 +101,8 @@ fn rubble_core(c:Cut)->Finish{
     return Finish(color,relief,(own-.5)*.22*bare,.95,0.);
 }
 fn concrete(c:Cut)->Finish{
-    if c.paint>0 {return rubble_core(c);}
+    if c.paint==1 {return rubble_core(c);}
+    if c.paint==2 {return cinder(c);}
     let q=c.own;
     let old=1.-c.fresh;
     let lump=grains(q,.12);

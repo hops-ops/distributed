@@ -95,7 +95,7 @@ impl Finishes {
                 "\n",
                 include_str!("glaze.wgsl")
             ),
-            "fn transform_output(c:vec4<f32>)->vec4<f32>{return cave_air(c);}",
+            AIR,
             &[field, molten, &growth.cells],
             &[
                 (&pigment.view, &pigment.sampler),

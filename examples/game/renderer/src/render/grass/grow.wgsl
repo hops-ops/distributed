@@ -156,11 +156,21 @@ fn grow(id:u32, batch:u32) -> Blade {
     let order = (255.*v.z+.5)/256.;
     let cured = smoothstep(1.-band,1.+band,order+share);
     let dry = max(cured,grass_bleaching(canopy,v.z))*select(1.,.4,mown);
-    // A flowering culm always occupies the first lane of a workgroup.
-    let stalk = !mown && (index & 63u)==0u && v.w < climate.grass.w * (.045+.38*clump) * (1.-dew.x) * (1.-.89*shoulder);
+    // A flowering culm always occupies the first lane of a workgroup, and a
+    // small flower the first of either half. Those stand in drifts, mostly of
+    // one kind: buttercups where it is moist, daisies and clover where not.
+    // Poppies have fields of their own, with cornflowers in between.
+    let ripe = select(climate.grass.w*(1.-dew.x)*(1.-.89*shoulder),0.,mown || (index & 31u)!=0u);
+    let field = grass_noise(world,29u)+.14*(r.y-.5);
+    let drift = max(smoothstep(.16,.56,.75*grass_noise(world,131u)+.25*tuft),1.8*smoothstep(.54,.66,field));
+    let bloom = 1.-v.w < ripe*drift*(1.-.7*stand.x)*(1.-.3*stand.y)*(1.-.8*climate.grass.y) && fire<.05;
+    let kind = grass_noise(world,47u)+.30*(r.y-.5)-.14*stand.y;
+    let stalk = bloom || ((index & 32u)==0u && v.w < ripe*(.045+.38*clump));
+    let flower = select(3u+u32(kind>.44)+u32(kind>.58),6u+u32(v.x>.7),field>.58);
+    let head = select(form,flower,bloom);
     let tall = smoothstep(.87,1.,r.x) * .28 * (1.-shoulder);
     let scale = select(select(1.,.61+.44*vigor,fine),1.18,oat);
-    var length_m = scale * traits.y * select(.70+.49*r.x+tall,1.49+.32*r.x,stalk) * (.62+.58*vigor+.20*clump) * (.53+.47*verge)
+    var length_m = scale * traits.y * select(.70+.49*r.x+tall,select(1.49+.32*r.x,1.36+.3*r.x,bloom),stalk) * (.62+.58*vigor+.20*clump) * (.53+.47*verge)
         * (1.-min(.34,.70*canopy.litter)) * turf.contact.w * mix(.44,1.,sqrt(live)) * mix(1.,.36+.51*smoothstep(.27,.84,tuft),shoulder);
     if mown {length_m=LAWN*(.8+.3*r.x)*turf.contact.w*mix(.44,1.,sqrt(live));}
     let turns = fract(r.y+.0035*v.y);
@@ -206,9 +216,9 @@ fn grow(id:u32, batch:u32) -> Blade {
     let foot = root-vec3(0.,.013,0.);
     if !stalk && outside(foot,offset3,width) {return Blade();}
     var tint = grass_green(stand.y,vigor,.72*r.w+.28*clump);
-    tint *= mix(vec3(.58,.74,.91),vec3(1.21,1.10,1.04),clump);
-    if fine { tint = mix(tint,tint*vec3(.90,.95,1.12)+vec3(.017,.018,.036),1.-stand.x*.75); }
-    if oat { tint *= vec3(.69,.89,1.26); }
+    tint *= mix(vec3(.66,.76,.72),vec3(1.21,1.10,1.0),clump);
+    if fine { tint = mix(tint,tint*vec3(.95,.98,1.)+vec3(.020,.020,.016),1.-stand.x*.75); }
+    if oat { tint *= vec3(.80,.94,.96); }
     if mown {
         // The mower lays the grass away from the eye in one row and towards it in the next.
         let row = select(-1.,1.,fract(xy.x*.9)<.5);
@@ -219,7 +229,7 @@ fn grow(id:u32, batch:u32) -> Blade {
     // bleached stems green again. Wet straw still darkens in the rain.
     let fibre = grass_straw(r.w,.76*clump+.24*tuft);
     tint = mix(tint,fibre,grass_straw_tint(dry));
-    if stalk { tint = mix(tint,fibre,.68); }
+    if stalk && !bloom { tint = mix(tint,fibre,.68); }
     tint *= (1.-dew.y*.23)*(1.-.78*fire)*(.79+.36*v.y);
     // Snow stays on what bends over. The rest is bleached.
     tint = mix(tint,.55*tint+vec3(.215,.165,.100),buried);
@@ -230,7 +240,7 @@ fn grow(id:u32, batch:u32) -> Blade {
         let lit = smoothstep(.012,.64,heat);
         tint = mix(tint,vec3(.82,.28,.035)*(.60+.78*tuft),lit);
     }
-    let twist = select((v.z-.5)*2.2*flex,f32(form),stalk);
+    let twist = select((v.z-.5)*2.2*flex,f32(head),stalk);
     let surface = dry*(1.-dew.x*dew.x)*(1.-smoothstep(.015,.64,heat));
     return Blade(vec4(foot,width),
         vec4(offset3,twist),tint,pack2x16unorm(vec2(turns,surface)));
@@ -259,11 +269,11 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
         if count>0u {
             first = turf.starts[level] + atomicAdd(&draws[level].instances,count);
         }
-        // Only the first lane can grow a head.
-        if blade.root.w<0. && level<2u {
-            let head = atomicAdd(&draws[4].instances,1u);
-            stems[arrayLength(&stems)-1u-head] = blade;
-        }
+    }
+    // Only the first lane of either half can grow a head.
+    if blade.root.w<0. && level<2u {
+        let head = atomicAdd(&draws[4].instances,1u);
+        stems[arrayLength(&stems)-1u-head] = blade;
     }
     workgroupBarrier();
     if alive {

@@ -8,6 +8,8 @@ fn leaf_surface(s:VertexOut,input:LitSurface)->LitSurface{
     result.normal=leaf_normal*side;
     result.metalness=0.;
     result.roughness=leaf_rough*(1.-.48*max(climate.haze.w,select(0.,.8,s.uv.y<0.)));
+    // A thin leaf that is seen from its edge is no mirror.
+    result.roughness=mix(1.,result.roughness,smoothstep(0.,.45,dot(result.normal,normalize(-s.view_position))));
     let n=(transpose(u.view)*vec4(result.normal,0.)).xyz;
     result.emissive=leaf_pigment*vec3(1.22,1.02,.90)*leaf_thin*through_leaf(s.position,n);
     return result;
@@ -29,7 +31,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let edge=pow(1.-facing,3.);
     let translucence=select(select(.025,.16,leaf||pad),.24,petal);
     let transmission=clamp(.33-dot(world_n,climate.sun.xyz),0.,1.);
-    let lit=climate.solar.rgb*(.14+.86*climate.sun.w)*transmission;
+    let lit=climate.solar.rgb*climate.solar.w*transmission;
     let thin=translucence*(1.-.31*tissue.r)*(.44+.56*facing);
     let fresnel=climate.haze.rgb*(.11+.89*climate.sun.w)*edge;
     result.roughness=clamp(.77-.25*wet-.18*wax+vein_relief*.23,.24,.91);

@@ -8,7 +8,10 @@ use super::{
     LINEN, LINTEL, LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RISE, SHEETS, SILL, STEPS, THICK,
     UPPER, WELL, WHITE,
 };
-use crate::masonry::{material::LIT, Frame, DRUM};
+use crate::masonry::{
+    material::{BRASS, LIT},
+    Frame, DRUM,
+};
 
 /// Clear height of the doors.
 const DOOR: i16 = 2100;
@@ -152,7 +155,7 @@ impl Works {
         }
     }
 
-    /// Letters of wood on the board over the front: thick strokes down, thin
+    /// Brass letters on the board over the front: thick strokes down, thin
     /// ones across, and a serif where one ends.
     fn sign(&mut self, text: &str, foot: i16) {
         const THICK: f32 = 34.;
@@ -160,8 +163,8 @@ impl Works {
         /// Painters of signs draw letters wide, to be read from across the street.
         const WIDE: f32 = 1.3;
         // Between two letters, and between two words.
-        const APART: f32 = 42.;
-        const SPACE: f32 = 60.;
+        const APART: f32 = 105.;
+        const SPACE: f32 = 150.;
         // How wide each is, and its strokes: from where to where, along and up
         // twice, and how wide.
         type Letter = (f32, &'static [[f32; 5]]);
@@ -248,8 +251,8 @@ impl Works {
                 let side = thick as i16 / 2;
                 // Thin ones lie a little deeper.
                 let out = if thick == THICK { 18 } else { 14 };
-                let stroke = self.lay([[-side, -out, 0], [side, 0, long]], Pine);
-                (stroke.frame, stroke.paint) = (on, WHITE);
+                let stroke = self.lay([[-side, -out, 0], [side, 0, long]], Iron);
+                (stroke.frame, stroke.paint) = (on, BRASS);
             }
             left += WIDE * wide + APART;
         }

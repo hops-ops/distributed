@@ -101,10 +101,6 @@ impl Shop<'_> {
         let b = self.b;
         let (w, d, y, top) = (b.width, b.depth, b.floor(level), b.floor(level + 1));
         let hall = b.trade == Trade::Hall;
-        if level == 0 {
-            let size = [2. * (w - 0.7 * WALL), 0.022, 2. * (d - 0.7 * WALL)];
-            self.block([0., 0., 0.], size, of::FLOOR);
-        }
         let rug = if hall && level == 0 {
             1.05
         } else if level > 0 {

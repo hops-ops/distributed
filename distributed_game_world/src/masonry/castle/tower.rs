@@ -381,6 +381,7 @@ impl Works {
         // The room below it.
         let half = radius - tower.thick;
         self.plan.halls.push(Hall {
+            frame: 0,
             from: [at[0] - half, at[1] - half, GRASS],
             to: [at[0] + half, at[1] + half, top - 50],
             pitch: 0.,

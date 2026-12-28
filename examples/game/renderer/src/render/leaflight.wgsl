@@ -8,5 +8,5 @@ fn through_leaf(at:vec3<f32>,n:vec3<f32>)->vec3<f32>{
     if through>.02 {beam=climate.solar.rgb*climate.solar.w*through*sunlit(at,sun);}
     // Rain and storm take as much of the sky's light as in `SkyCycle::air`.
     let sky=1.-.3*climate.field.z-.2*climate.air.z;
-    return beam+sky*mix(vec3(.022,.048,.094),vec3(.56,.62,.48),climate.sun.w);
+    return beam+sky*mix(vec3(.022,.048,.094),vec3(.56,.62,.48),skylight());
 }

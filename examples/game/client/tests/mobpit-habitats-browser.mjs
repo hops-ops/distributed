@@ -361,8 +361,10 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 		assert.ok(arrivals[0].welcomeMs >= 840, `first flooded gate took ${arrivals[0].welcomeMs} ms`);
 		assert.ok(arrivals[0].replayedInputs > 0, 'replayed commands sampled while crossing');
 		const waiting = passage.filter(row => row.room === 1 && row.waiting);
-		assert.ok(waiting.length >= 2 && waiting.at(-1).y - waiting[0].y > 1, 'advanced on the submerged bed before admission');
-		assert.ok(new Set(waiting.map(row => row.step).filter(id => id > 0)).size >= 2, 'continued producing wet footfalls');
+		const waded = waiting.length < 2 ? 0 : waiting.at(-1).y - waiting[0].y;
+		assert.ok(waded > 1, `advanced ${waded.toFixed(1)} m on the submerged bed before admission`);
+		const footfalls = new Set(waiting.map(row => row.step).filter(id => id > 0)).size;
+		assert.ok(footfalls >= Math.max(1, Math.floor(waded / 2.5)), `continued producing wet footfalls: ${footfalls} in ${waded.toFixed(1)} m`);
 		const contacts = new Set(passage.map(row => row.step).filter(id => id > 0));
 		const metres = passage.at(-1).y - passage[0].y;
 		assert.ok(contacts.size >= metres / 2.5 && contacts.size <= metres + 1,

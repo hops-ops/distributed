@@ -377,9 +377,9 @@ pub struct PitView {
     pub plantings: u32,
     /// Sparse fire revision, quarter-second time and current membership.
     pub fireline: String,
-    /// What stands no longer of the room's old wall
-    /// (`masonry::wire::pack_damage`).
-    pub ruin: Vec<u8>,
+    /// How many parts of the room's building are told ([`RuinView`]). Who comes
+    /// late gets them over some patches.
+    pub ruin: u16,
     /// Two bits of damage per addressable city member.
     pub city_damage: Vec<u8>,
     /// Compact curb inventory. An occupied vehicle rides in its player's row.
@@ -398,6 +398,16 @@ pub struct PitView {
 pub struct FirePatchView {
     /// The versioned patch state, including its authoritative time.
     pub data: String,
+}
+
+/// What stands no longer of a part of the room's building. Each blow changes one
+/// or two of them, and nobody is sent the others again.
+#[derive(Debug, Clone, PartialEq, Replicated)]
+#[replicated(kind = "ruin", id = 11, global)]
+pub struct RuinView {
+    /// One of what `masonry::wire::pack_damage` makes. Put together in the order of
+    /// their ids they are the damage of all.
+    pub damage: Vec<u8>,
 }
 
 /// Stones that came out of a wall together. They move as one.
@@ -1397,6 +1407,9 @@ struct Mob {
     away: Option<cross::Away>,
     /// Following a player who left through a side ([`cross`]).
     follow: Option<cross::Follow>,
+    /// To which side it walks around what stands in its way: 1 is left, and 0 if it
+    /// goes straight on.
+    round: f32,
 }
 
 impl Mob {
@@ -2964,8 +2977,7 @@ impl MobPit {
                     }
                 }
             }
-            let m = &mut self.mobs[i];
-            [m.x, m.y] = self.movement.tread(from, [m.x, m.y], radius);
+            self.mobs[i].tread(&self.movement, from, radius);
             // Mobs stay in their room (open sides have no wall to stop them).
             self.mobs[i].settle_horizontal(ctx.colliders(), radius);
         }
@@ -3158,6 +3170,7 @@ pub use arms::GunLeg;
 mod airfield;
 mod condition;
 mod cross;
+mod detour;
 mod encounter;
 mod landscape;
 mod melee;
@@ -3183,6 +3196,7 @@ impl Zone for MobPit {
             PitView,
             FirePatchView,
             LooseView,
+            RuinView,
             encounter::LootView,
             seating::RiderView,
             HandsView,
@@ -3229,6 +3243,9 @@ impl Zone for MobPit {
         for rider in &self.street.alighting {
             rider.replicate(out);
         }
+        for (id, part) in self.ruin.iter().flat_map(ruin::Ruin::parts) {
+            out.add(id, &part);
+        }
         for (id, stone) in self.ruin.iter().flat_map(ruin::Ruin::views) {
             out.add(id, &stone);
         }
@@ -3273,6 +3290,7 @@ impl Zone for MobPit {
                     visit: None,
                     away: None,
                     follow: None,
+                    round: 0.,
                 };
                 mob.refresh_support(&landscape, movement.ground());
                 mob
@@ -4153,10 +4171,7 @@ impl Project<PitView> for MobPit {
                 parking: self.movement.parking_bytes(),
                 street: self.street.packet(),
                 cabins: seating::cabins(&self.players),
-                ruin: self
-                    .ruin
-                    .as_ref()
-                    .map_or_else(Vec::new, |r| r.damage.clone()),
+                ruin: clamp16(self.ruin.iter().flat_map(ruin::Ruin::parts).count()),
                 airborne: self.landscape.airborne(),
                 workshop: self.landscape.forge.encode(),
                 pending: clamp16(self.pending.len()),

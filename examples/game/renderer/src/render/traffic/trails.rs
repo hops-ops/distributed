@@ -239,5 +239,6 @@ pub(in crate::render) fn debris(hit: incident::Incident) -> Option<ruin::Blow> {
         // Steel strikes sparks, as a blade does.
         blade: of == Iron,
         after: 0.,
+        weight: 0.,
     })
 }

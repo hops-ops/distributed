@@ -1,5 +1,5 @@
 use super::{wall::wall, *};
-use std::time::Instant;
+use std::{sync::LazyLock, time::Instant};
 
 /// Everyday wall of the tests: 8.4 m long, 3 m high.
 fn plan(key: u32) -> Plan {
@@ -242,7 +242,7 @@ fn nothing_is_lost_on_the_wire() {
 
 fn survives_the_wire(plan: &Plan) {
     let mut all = plan.built();
-    assert!(wire::pack_damage(plan, &all.pieces).is_empty());
+    assert!(wire::pack_damage(plan, &all.pieces).concat().is_empty());
     let mut loose = Vec::new();
     for i in 0..60 {
         let at = [6. * roll(5, i), 0., 0.2 + 2.4 * roll(6, i)];
@@ -272,7 +272,7 @@ fn survives_the_wire(plan: &Plan) {
         p.sort_by_key(|p| (p.seat, p.cells.0));
         p
     };
-    let data = wire::pack_damage(plan, &all.pieces);
+    let data = wire::pack_damage(plan, &all.pieces).concat();
     println!("{} bytes of damage", data.len());
     assert_eq!(
         sorted(wire::unpack_damage(plan, &data)),
@@ -470,6 +470,8 @@ fn what_lies_askew_has_short_boxes() {
 #[test]
 fn what_is_bent_can_be_bent_back() {
     static VASE: [[f32; 2]; 4] = [[0., 0.7], [0.3, 1.], [0.8, 0.4], [1., 0.6]];
+    static LEAVES: LazyLock<Relief> =
+        LazyLock::new(|| Relief::of(|turn, up| 0.7 + 0.2 * up + 0.1 * (5. * turn).sin()));
     let forms = [
         Form::Block,
         Form::Wedge(0.8),
@@ -486,6 +488,7 @@ fn what_is_bent_can_be_bent_back() {
             profile: &VASE,
         },
         Form::Point(0.7),
+        Form::Spire(0.8),
         Form::Round {
             profile: &DRUM,
             flutes: 20,
@@ -494,6 +497,7 @@ fn what_is_bent_can_be_bent_back() {
             profile: &VASE,
             flutes: 0,
         },
+        Form::Carved(&LEAVES),
     ];
     for form in forms {
         for i in 0..1000 {
@@ -512,6 +516,7 @@ fn what_is_bent_can_be_bent_back() {
 fn a_stud_stands_nailed_on_its_plate() {
     let plan = Plan {
         frames: vec![Frame::level([0.; 3])],
+        ground: vec![0],
         seats: vec![
             Seat::new([0, 0, 0], [2400, 140, 38], Material::Pine),
             Seat::new([400, 0, 38], [38, 140, 2360], Material::Pine),
@@ -587,61 +592,73 @@ fn an_arch_of_wedges_carries_itself() {
 /// place.
 #[test]
 fn every_building_fits_and_stands() {
-    let begin = std::time::Instant::now();
     for what in Building::ALL {
-        let plan = what.plan(5, Frame::level([0.; 3]));
-        let seats: Vec<_> = (0..plan.seats.len() as u16).collect();
-        assert!(seats.len() < 1 << 15, "{what:?}");
-        plan.meet(&seats, |a, b| {
-            let [a, b] = [a, b].map(|i| &plan.seats[usize::from(i)]);
-            if a.frame != b.frame || a.form != Form::Block || b.form != Form::Block {
-                return;
-            }
-            let ([p, q], [r, s]) = (a.ends(), b.ends());
-            let deep = (0..3).map(|k| q[k].min(s[k]) - p[k].max(r[k])).min();
-            // A stone that is cut to fit shares its box with others.
-            let whole = [a, b].iter().all(|s| s.cells.count() == s.volume());
-            assert!(!whole || deep <= Some(1), "{what:?}: {a:?} {b:?}");
-        });
-        let ([long, deep], out) = (what.size(), what.eaves() + 0.12);
-        for seat in &plan.seats {
-            let [lo, hi] = plan.box_of(seat);
-            assert!(
-                lo[0] > -out && lo[1] > -out && lo[2] > -0.01,
-                "{what:?}: {seat:?}"
-            );
-            assert!(
-                hi[0] < long + out && hi[1] < deep + out,
-                "{what:?}: {seat:?}"
-            );
+        fits_and_stands(what, 5);
+    }
+}
+
+#[test]
+fn every_village_building_fits_and_stands() {
+    for what in Village::all().map(Building::Village) {
+        for key in 5..8 {
+            fits_and_stands(what, key);
         }
-        // What one mesh of flames can draw.
-        let fires = plan.fires(&plan.seats).len();
-        assert!(fires <= 16, "{what:?}: {fires} fires");
-        let mut all = plan.built();
-        let (pieces, joints) = (all.pieces.len(), all.joints.len());
-        let built = begin.elapsed();
-        if let Some(loose) = all.shed(true).first() {
-            let seat = loose.pieces[0].seat(&plan);
-            panic!("{what:?}: {seat:?} floats at {:?}", plan.box_of(seat));
+    }
+}
+
+fn fits_and_stands(what: Building, key: u32) {
+    let begin = Instant::now();
+    let plan = what.plan(key, Frame::level([0.; 3]));
+    let seats: Vec<_> = (0..plan.seats.len() as u16).collect();
+    assert!(seats.len() < 1 << 15, "{what:?}");
+    plan.meet(&seats, |a, b| {
+        let [a, b] = [a, b].map(|i| &plan.seats[usize::from(i)]);
+        if a.frame != b.frame || a.form != Form::Block || b.form != Form::Block {
+            return;
         }
-        let strains = strains(&plan, &all).into_iter().zip(&all.joints);
-        let (worst, joint) = strains
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .expect("it has joints");
-        let mass = plan.built().mass(&plan) * 1e-3;
-        println!(
-            "{what:?}: {pieces} pieces, {joints} joints, {mass:.0} t, worst {worst:.2}, {built:?} {:?}",
-            begin.elapsed()
+        let ([p, q], [r, s]) = (a.ends(), b.ends());
+        let deep = (0..3).map(|k| q[k].min(s[k]) - p[k].max(r[k])).min();
+        // A stone that is cut to fit shares its box with others.
+        let whole = [a, b].iter().all(|s| s.cells.count() == s.volume());
+        assert!(!whole || deep <= Some(1), "{what:?}: {a:?} {b:?}");
+    });
+    let ([long, deep], out) = (what.size(), what.eaves() + 0.12);
+    for seat in &plan.seats {
+        let [lo, hi] = plan.box_of(seat);
+        assert!(
+            lo[0] > -out && lo[1] > -out && lo[2] > -0.01,
+            "{what:?}: {seat:?}"
         );
         assert!(
-            worst < 0.95,
-            "{what:?}: {worst} {:?}",
-            joint
-                .of
-                .map(|i| all.pieces.get(usize::from(i)).map(|p| p.seat(&plan)))
+            hi[0] < long + out && hi[1] < deep + out,
+            "{what:?}: {seat:?}"
         );
     }
+    // What one mesh of flames can draw.
+    let fires = plan.fires(&plan.seats).len();
+    assert!(fires <= 16, "{what:?}: {fires} fires");
+    let mut all = plan.built();
+    let (pieces, joints) = (all.pieces.len(), all.joints.len());
+    let built = begin.elapsed();
+    let floats: Vec<_> = all.shed(true).into_iter().flat_map(|c| c.pieces).collect();
+    let seats = floats.iter().map(|p| p.seat(&plan));
+    let seats: Vec<_> = seats.map(|s| (s.frame, s.material, s.at, s.size)).collect();
+    assert!(seats.is_empty(), "{what:?}, {}: {seats:?}", seats.len());
+    let strains = strains(&plan, &all);
+    let most = (0..strains.len()).max_by(|&a, &b| strains[a].total_cmp(&strains[b]));
+    let most = most.expect("a joint");
+    let worst = strains[most];
+    let seats = all.joints[most].of.map(|i| {
+        let piece = all.pieces.get(usize::from(i))?;
+        let s = piece.seat(&plan);
+        Some((s.frame, s.material, s.at, s.size))
+    });
+    let mass = plan.built().mass(&plan) * 1e-3;
+    println!(
+        "{what:?}: {pieces} pieces, {joints} joints, {mass:.0} t, worst {worst:.2}, {built:?} {:?}",
+        begin.elapsed()
+    );
+    assert!(worst < 0.95, "{what:?}: {worst} between {seats:?}");
 }
 
 /// The drums of a column in the middle of the left flank of a temple, the lowest
@@ -768,6 +785,7 @@ fn a_charge_breaks_panes_where_stones_stand() {
     };
     let plan = Plan {
         frames: vec![Frame::level([0.; 3])],
+        ground: vec![0],
         seats: vec![
             at(0, Material::Granite),
             at(500, Material::Glass),

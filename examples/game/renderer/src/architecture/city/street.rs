@@ -1,7 +1,8 @@
 //! Street-side joinery, roof silhouettes and the wreckage of a fallen bay.
+use super::works::FAR;
 use super::*;
 use distributed_game_world::architecture::trees::{self, Plant};
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 /// The light of a flame behind glass.
 const FLAME: f32 = 4.;
@@ -229,7 +230,7 @@ impl Shop<'_> {
             of::BOARD,
         );
         // Geraniums: round leaves with a notch where their stalk is, and over them
-        // heads of small flowers.
+        // heads of small flowers. In winter ivy takes their place.
         let mut key = self.b.key;
         let mut draw = || {
             key = grid::hash32(key.wrapping_add(1));
@@ -252,10 +253,18 @@ impl Shop<'_> {
             let u = plant + 0.14 * out * s;
             let at = [u, h + up * (0.75 + 0.5 * draw()), v - 0.15 * out * c];
             if !head {
-                let green = tint([0.085, 0.185, 0.045], 0.45 + 0.75 * up / 0.2 + 0.3 * draw());
+                let leaf = if self.state.winter {
+                    [0.040, 0.075, 0.030]
+                } else {
+                    [0.085, 0.185, 0.045]
+                };
+                let green = tint(leaf, 0.45 + 0.75 * up / 0.2 + 0.3 * draw());
                 let way = [1.1 * out * s, 1., -1.1 * out * c - 0.25];
                 let disc = round(at, way, 0.030 + 0.020 * draw(), 0.35);
                 self.panel(disc, green, Surface::Foliage);
+                continue;
+            }
+            if self.state.winter {
                 continue;
             }
             let turn = TAU * draw();
@@ -280,6 +289,15 @@ impl Shop<'_> {
         }
     }
 
+    /// What its roof is laid with, and a piece of it.
+    pub(super) fn cover(&self) -> (Of, Of) {
+        if (self.b.key >> 4) % 2 == 1 {
+            (of::SLATES, of::SLATE)
+        } else {
+            (of::TILES, of::TILE)
+        }
+    }
+
     pub(super) fn crown(&mut self) {
         let b = self.b;
         let (w, d, h) = (b.width, b.depth, b.roof());
@@ -290,15 +308,30 @@ impl Shop<'_> {
         for side in 0..sides {
             self.turned(side, |s| {
                 let [long, z] = if side % 2 == 0 { [w, d] } else { [d, w] };
-                for (y, deep) in [(-0.035, 0.1), (0.055, 0.13)] {
-                    let high = if deep > 0.12 { 0.022 } else { 0.09 };
-                    let v = -z - 0.17 - 0.5 * deep;
-                    s.mount(
-                        [0., h + y, v],
-                        [2. * (long + 0.17 + deep), high, deep],
-                        of::IRON,
-                    );
+                // Half a pipe, mitred at the corners, and the bead along its lip.
+                let row = |i: i32| {
+                    let (y, out) = (PI * i as f32 / 5.).sin_cos();
+                    (0.17 + 0.07 * (1. - out), h + 0.05 - 0.07 * y, [0., -y, out])
+                };
+                for i in 0..5 {
+                    let ((a, low, n), (b, top, m)) = (row(i), row(i + 1));
+                    let at = |k: f32, out: f32, y: f32| {
+                        let p = [k * (long + out), y, -z - out];
+                        (s.point(p), [p[0], p[1], 0.])
+                    };
+                    let corners = [
+                        at(-1., a, low),
+                        at(1., a, low),
+                        at(1., b, top),
+                        at(-1., b, top),
+                    ];
+                    let normals = [n, n, m, m].map(|n| s.way(n));
+                    let tone = s.tone;
+                    s.works
+                        .bent(of::IRON, &corners, &normals, (2, [FAR; 2]), (tone, 0.));
                 }
+                let bead = [2. * (long + 0.32), 0.022, 0.022];
+                s.mount([0., h + 0.039, -z - 0.31], bead, of::IRON);
             });
         }
         if b.trade == Trade::Hall {
@@ -336,12 +369,7 @@ impl Shop<'_> {
             return;
         }
         let rise = 1.71 + grid::unit(grid::hash32(b.key ^ 761)) * 1.49;
-        let slates = (b.key >> 4) % 2 == 1;
-        let (cover, ridge) = if slates {
-            (of::SLATES, of::SLATE)
-        } else {
-            (of::TILES, of::TILE)
-        };
+        let (cover, ridge) = self.cover();
         let foot = ring([0., h + 0.074, 0.], w + 0.183, d + 0.183);
         let gable = b.key % 3 == 2;
         let cap = ring(

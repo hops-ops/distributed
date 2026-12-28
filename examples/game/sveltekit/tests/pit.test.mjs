@@ -66,8 +66,8 @@ function start(command, args, options, ready) {
 }
 
 test('authenticated WebGPU room and live read models for two players', { timeout: 900_000 }, async () => {
-	// A software renderer translates every shader again on each page: up to 90
-	// seconds for each of the five here. A timeout should say where they went.
+	// A software renderer translates every shader again on each of the five pages
+	// here, for minutes in all. A timeout should say where they went.
 	const began = performance.now();
 	const step = (name) => console.log(`${((performance.now() - began) / 1000).toFixed(1).padStart(6)} s  ${name}`);
 	// The leaderboard is the Redis board the services write and
@@ -287,6 +287,13 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				return game.scene?.getActiveIndices() > 0;
 			}, null, ready).catch(report('World did not render'));
 			step(`world drawn by ${backend.split(' ')[0]}`);
+			// A software renderer still translates the shaders of that picture, for
+			// longer than the next click may take.
+			if (gpu?.fallback && backend !== 'babylon') {
+				await p.evaluate(() => document.querySelector('canvas#stage').getContext('webgpu')
+					.getConfiguration().device.queue.onSubmittedWorkDone());
+				step('shaders translated');
+			}
 		};
 		await waitForGame(page);
 		const companion = await page.evaluate(() => !!window.mobpit.renderer);

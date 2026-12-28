@@ -1,9 +1,11 @@
 // What is on and in the walls of a house, plasterboard and glass wool, and the
 // sheep's wool on its floor.
 fn lining(c:Cut,kind:i32)->Finish{
+    if kind==11 && c.paint>19 {return canvas(c);}
     if kind==11 && c.paint==13 {return straw(c);}
     if kind==11 && c.paint>0 {return woven(c);}
     if kind==11 {return wool(c);}
+    if c.paint==4 {return daub(c);}
     let q=c.own;
     let slow=grains(q,.45);
     var fuzz=vec3(.5);

@@ -9,7 +9,7 @@ use distributed_game_world::architecture::{
     BuildingStyle, Color, FireBowl, Mesh as Architecture, Palette, PavedDeck, Point, Random,
     Recipe, Surface, BRONZE, DEEP_TEAL, GOLD,
 };
-#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg(test)]
 use game_sim::mobpit::DWELLING_FOUNDATION_LOOK;
 use game_sim::{
     arena::HALF,
@@ -17,7 +17,7 @@ use game_sim::{
     mobpit::{
         drainage::{offshore_room, BASIN},
         portal::{portal, temple, Portal, OPENING, SPRING},
-        roads::{region, settlement_recipes},
+        roads::{preview_site, region, settlement_recipes},
         temple::UNLISTED_LOOK,
         upland::upland,
         Obstacle, PitRoomContext, PitRoomLayout, Platform, Ramp, RoomTerrain, DOOR_HALF,
@@ -533,38 +533,39 @@ pub(crate) struct SettlementPlan {
     pub(crate) city: city::State,
     pub(crate) cuts: game_sim::mobpit::earth::Excavation,
     recipes: Vec<Recipe>,
+    /// What is built of pieces on the plot of each obstacle.
+    pub(crate) village: Vec<Option<game_sim::mobpit::ruin::Site>>,
     pub(crate) roads: RoadNetwork,
     pub(crate) authored: bool,
-    preview_roads: bool,
+    /// The solid site on which a facade is tried out.
+    preview: Option<usize>,
 }
 
 impl SettlementPlan {
-    /// Fuel can reuse the canonical routes directly. An authored preview
-    /// can still show an approach to a building promoted from a solid site.
+    /// Fuel can reuse the canonical routes directly. A preview has an approach
+    /// of its own.
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn canonical_roads(&self) -> Option<&RoadNetwork> {
-        (!self.preview_roads).then_some(&self.roads)
+        self.preview.is_none().then_some(&self.roads)
     }
 
-    /// Use the final recipes, including a house adapted to a dry secondary
-    /// site. The original obstacle kind alone cannot identify these houses.
+    /// Where somebody finds a house, or the facade that is tried out.
     pub(crate) fn homes<'a>(
         &'a self,
         layout: &'a PitRoomLayout,
     ) -> impl Iterator<Item = [f32; 2]> + 'a {
-        recipe_homes(&self.recipes, layout)
+        (0..)
+            .zip(&layout.obstacles)
+            .zip(&self.recipes)
+            .filter(|((i, _), recipe)| {
+                if self.authored {
+                    self.preview == Some(*i)
+                } else {
+                    **recipe == Recipe::House
+                }
+            })
+            .map(|((_, o), _)| [o.x, o.y])
     }
-}
-
-fn recipe_homes<'a>(
-    recipes: &'a [Recipe],
-    layout: &'a PitRoomLayout,
-) -> impl Iterator<Item = [f32; 2]> + 'a {
-    recipes
-        .iter()
-        .zip(&layout.obstacles)
-        .filter(|(recipe, _)| **recipe == Recipe::House)
-        .map(|(_, obstacle)| [obstacle.x, obstacle.y])
 }
 
 pub(crate) fn settlement_plan(
@@ -572,33 +573,24 @@ pub(crate) fn settlement_plan(
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
     living: &game_sim::mobpit::living::Sites,
-    authored_style: bool,
+    authored: bool,
 ) -> SettlementPlan {
-    let mut recipes = settlement_recipes(ctx, layout, terrain, false);
-    let mut roads = RoadNetwork::for_room(layout, terrain, &recipes, living);
-    let mut preview_roads = false;
-    if authored_style && !recipes.contains(&Recipe::House) {
-        let preview = settlement_recipes(ctx, layout, terrain, true);
-        // A restyled building can keep its existing doorstep and approach.
-        // A facade promoted from an isolated solid site still needs the
-        // preview's own direct approach to the rest of the settlement.
-        preview_roads = recipes
-            .iter()
-            .zip(&preview)
-            .zip(roads.approaches())
-            .any(|((base, preview), approach)| base != preview && approach.is_none());
-        if preview_roads {
-            roads = RoadNetwork::for_room(layout, terrain, &preview, living);
-        }
-        recipes = preview;
+    let recipes = settlement_recipes(ctx, layout, terrain);
+    let preview = authored
+        .then(|| preview_site(layout, terrain, &recipes))
+        .flatten();
+    let mut served = recipes.clone();
+    if let Some(i) = preview {
+        served[i] = Recipe::House;
     }
     SettlementPlan {
         city: city::State::default(),
         cuts: Default::default(),
+        village: game_sim::mobpit::village::sites(layout, &recipes, terrain),
+        roads: RoadNetwork::for_room(layout, terrain, &served, living),
         recipes,
-        roads,
-        authored: authored_style,
-        preview_roads,
+        authored,
+        preview,
     }
 }
 
@@ -742,7 +734,7 @@ fn assemble(
                 continue;
             }
         }
-        if let Some(style) = style.filter(|_| recipe == Recipe::House) {
+        if let Some(style) = style.filter(|_| plan.preview == Some(i)) {
             let first = mesh.materials.len();
             style.emit(&mut mesh, origin, o.r, facing.unwrap_or(0.), key);
             record_finish(
@@ -750,7 +742,7 @@ fn assemble(
                 AUTHORED_MASONRY + layout.biome.min(3),
             );
         } else {
-            recipe.emit_facing(&mut mesh, origin, o.r, visual_region, key, facing);
+            recipe.emit(&mut mesh, origin, o.r, visual_region, key);
         }
     }
     scree::scatter(
@@ -1321,11 +1313,13 @@ mod tests {
             assert_eq!(plan.recipes, recipes);
             let homes: Vec<_> = plan.homes(&layout).collect();
             assert!(!homes.is_empty());
-            for (recipe, obstacle) in recipes.iter().zip(&layout.obstacles) {
-                assert_eq!(
-                    homes.contains(&[obstacle.x, obstacle.y]),
+            for (i, (recipe, obstacle)) in recipes.iter().zip(&layout.obstacles).enumerate() {
+                let home = if authored {
+                    plan.preview == Some(i)
+                } else {
                     *recipe == Recipe::House
-                );
+                };
+                assert_eq!(homes.contains(&[obstacle.x, obstacle.y]), home);
             }
             assert_eq!(plan.roads.approaches(), roads.approaches());
             for y in -40..40 {
@@ -1387,22 +1381,20 @@ mod tests {
         );
         let ctx = PitRoomContext {
             seed: DEFAULT_SEED,
-            x: 7,
-            y: 3,
+            x: 1,
+            y: -4,
         };
         let layout = pit_room(&ctx);
         let ground = terrain(&ctx);
         let (base, tags, trees) = build_living(&ctx, &layout, &ground, None);
         let (authored, authored_tags, authored_trees) =
             build_living(&ctx, &layout, &ground, Some(&style));
-        let (_, roads) = settlement(&ctx, &layout, &ground, true);
+        let sites = game_sim::mobpit::living::Sites::new(&ctx, &layout, &ground);
+        let plan = settlement_plan(&ctx, &layout, &ground, &sites, true);
         let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
-        for (i, o) in layout
-            .obstacles
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.look == DWELLING_FOUNDATION_LOOK)
         {
+            let i = plan.preview.expect("a solid site");
+            let o = &layout.obstacles[i];
             let mut expected = Architecture::default();
             let key = grid::hash32(seed ^ (i as u32).wrapping_mul(0x9e37_79b9));
             let origin = [o.x, height(&ground, o.x, o.y), o.y];
@@ -1410,7 +1402,7 @@ mod tests {
                 &mut expected,
                 origin,
                 o.r,
-                roads.approaches()[i].unwrap_or(0.),
+                plan.roads.approaches()[i].unwrap_or(0.),
                 key,
             );
             let find = |mesh: &Architecture| {
@@ -1490,10 +1482,8 @@ mod tests {
                         _ => {}
                     }
                 }
-                let (custom, _) = settlement(&ctx, &layout, &ground, true);
-                if custom.contains(&Recipe::House) {
-                    authored += 1;
-                }
+                let recipes = settlement_recipes(&ctx, &layout, &ground);
+                authored += usize::from(preview_site(&layout, &ground, &recipes).is_some());
             }
         }
         assert!(
@@ -1504,18 +1494,17 @@ mod tests {
             civil[2] || civil[3],
             "Missing larger civic architecture: {civil:?}"
         );
+        // Only a stone or a column gives way to one, and not every room has any.
         assert!(
-            authored >= 18,
+            authored >= 12,
             "Only {authored} sampled rooms support supplied facades"
         );
     }
 
     #[test]
-    fn concept_previews_use_existing_clear_solid_sites_and_preserve_trees() {
-        let mut promoted = 0;
-        let mut trees = 0;
-        let mut kept_routes = 0;
-        let mut preview_routes = 0;
+    fn a_concept_preview_uses_a_clear_solid_site_and_leaves_the_rest() {
+        let mut previews = 0;
+        let mut served = 0;
         for y in -4..=0 {
             for x in -3..=1 {
                 let ctx = PitRoomContext {
@@ -1525,73 +1514,49 @@ mod tests {
                 };
                 let layout = pit_room(&ctx);
                 let ground = terrain(&ctx);
-                let (regional, original_roads) = settlement(&ctx, &layout, &ground, false);
                 let sites = game_sim::mobpit::living::Sites::new(&ctx, &layout, &ground);
-                let plan = settlement_plan(&ctx, &layout, &ground, &sites, true);
-                let roads = &plan.roads;
-                let authored = &plan.recipes;
-                let mut changes = 0;
-                for (i, obstacle) in layout.obstacles.iter().enumerate() {
-                    if obstacle.look == 2 {
-                        trees += 1;
-                        assert_eq!(regional[i], authored[i]);
-                    }
-                    if regional[i] == authored[i] {
-                        continue;
-                    }
-                    changes += 1;
-                    promoted += 1;
-                    if original_roads.approaches()[i].is_some() {
-                        assert!(plan.canonical_roads().is_some());
-                        assert_eq!(roads.tiles(), original_roads.tiles());
-                        kept_routes += 1;
-                    } else {
-                        assert!(plan.canonical_roads().is_none());
-                        assert!(roads.approaches()[i].is_some());
-                        preview_routes += 1;
-                    }
-                    assert_eq!(authored[i], Recipe::House);
-                    assert!(matches!(obstacle.look, 0 | 1));
-                    assert!(!matches!(regional[i], Recipe::Altar | Recipe::Crystal));
-                    assert!(obstacle.r >= 0.8);
-                    let mut style = BuildingStyle::regional(
-                        region(layout.biome),
-                        obstacle.r,
-                        &mut Random::new(99),
-                    );
-                    style.height = 8.;
-                    style.frontage = 2.4;
-                    style.columns = 6;
-                    let origin = [
-                        obstacle.x,
-                        height(&ground, obstacle.x, obstacle.y),
-                        obstacle.y,
-                    ];
-                    let mut mesh = Architecture::default();
-                    style.emit(
-                        &mut mesh,
-                        origin,
-                        obstacle.r,
-                        roads.approaches()[i].unwrap_or(0.),
-                        99,
-                    );
-                    assert_eq!(mesh.placements[0].center, [obstacle.x, obstacle.y]);
-                    assert_eq!(mesh.placements[0].radius, obstacle.r);
-                    assert!(mesh
-                        .positions
-                        .as_chunks::<3>()
-                        .0
-                        .iter()
-                        .filter(|p| p[1] <= origin[1] + game_sim::mobpit::OBSTACLE_HEIGHT)
-                        .all(
-                            |p| (p[0] - obstacle.x).hypot(p[2] - obstacle.y) <= obstacle.r + 0.015
-                        ));
-                }
-                assert!(changes <= usize::from(!regional.contains(&Recipe::House)));
+                let plan = |authored| settlement_plan(&ctx, &layout, &ground, &sites, authored);
+                let (regional, plan) = (plan(false), plan(true));
+                assert!(regional.canonical_roads().is_some());
+                assert_eq!(regional.recipes, plan.recipes);
+                assert_eq!(plan.canonical_roads().is_none(), plan.preview.is_some());
+                let Some(i) = plan.preview else { continue };
+                previews += 1;
+                served += usize::from(plan.roads.approaches()[i].is_some());
+                let obstacle = &layout.obstacles[i];
+                assert!(matches!(plan.recipes[i], Recipe::Column | Recipe::Boulder));
+                assert!(obstacle.r >= 0.8);
+                let mut style =
+                    BuildingStyle::regional(region(layout.biome), obstacle.r, &mut Random::new(99));
+                style.height = 8.;
+                style.frontage = 2.4;
+                style.columns = 6;
+                let origin = [
+                    obstacle.x,
+                    height(&ground, obstacle.x, obstacle.y),
+                    obstacle.y,
+                ];
+                let mut mesh = Architecture::default();
+                style.emit(
+                    &mut mesh,
+                    origin,
+                    obstacle.r,
+                    plan.roads.approaches()[i].unwrap_or(0.),
+                    99,
+                );
+                assert_eq!(mesh.placements[0].center, [obstacle.x, obstacle.y]);
+                assert_eq!(mesh.placements[0].radius, obstacle.r);
+                assert!(mesh
+                    .positions
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|p| p[1] <= origin[1] + game_sim::mobpit::OBSTACLE_HEIGHT)
+                    .all(|p| (p[0] - obstacle.x).hypot(p[2] - obstacle.y) <= obstacle.r + 0.015));
             }
         }
-        assert!(kept_routes > 0 && preview_routes > 0);
-        assert!(promoted > 0 && trees > 0);
+        println!("{previews} previews, {served} with a road");
+        assert!(previews > 0 && served > 0);
     }
 
     #[test]

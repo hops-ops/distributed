@@ -17,12 +17,13 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     let r=fract(c.tone*vec4(5.1,9.7,13.3,31.7));
     let broad=grains(q,.23);
     let lump=grains(q.yzx,.055);
-    let dent=grains(q.zxy,.013);
-    let sand=grains(q,.0026);
+    let dent=detail(c,q.zxy,.013);
+    let sand=detail(c,q,.0026);
     let grit=detail(c,q.yxz,.0062);
     let sharp=fine(c,.0032);
     let sawn=kind==3 && c.paint==3;
-    let carved=sawn||(kind==3 && c.paint==1);
+    let ochre=kind==0 && c.paint==9;
+    let carved=sawn||ochre||(kind==3 && c.paint==1);
     // Feet wear a floor smooth where people walk. Elsewhere it keeps its dirt.
     let floor_=c.inside*smoothstep(.7,.9,c.up);
     let path=grains(c.place,1.1);
@@ -40,11 +41,12 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     if kind==1 {color=mix(vec3(.300,.265,.225),vec3(.330,.325,.315),r.x);}
     if kind==3 {color=mix(vec3(.440,.405,.330),vec3(.520,.505,.455),r.x);}
     if carved {color=mix(vec3(.510,.485,.415),vec3(.570,.555,.500),r.x);}
+    if ochre {color=mix(vec3(.530,.430,.300),vec3(.600,.510,.385),r.x);}
     var core=color*1.15;
     // One bed is paler than the next, and whole stretches of a wall weathered
     // alike.
     let zone=grains(c.place,2.9);
-    let differ=select(vec2(.74,1.20),vec2(.88,1.10),kind==3);
+    let differ=select(vec2(.74,1.20),vec2(.88,1.10),kind==3||ochre);
     color*=mix(differ.x,differ.y,r.w)*(.80+.40*smoothstep(.25,.75,zone.x));
     // Iron rusted in some stretches, and others went grey.
     color=mix(color,vec3(dot(color,vec3(.3,.6,.1)))*vec3(1.05,1.,.92),.70*smoothstep(.50,.72,.75*zone.y+.25*fract(c.tone*71.3)));

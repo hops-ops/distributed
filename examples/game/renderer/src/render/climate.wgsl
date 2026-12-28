@@ -24,6 +24,9 @@ struct Climate {
     region_canopy: vec4<f32>,
     region_accent: vec4<f32>,
     prints: array<vec4<f32>,64>, // footprints: XZ, heading, length in cm + freshness
+    // Where a laser burnt something: XYZ, and one more than how long ago (s), the
+    // latest one first, 0 after the last.
+    burns: array<vec4<f32>,24>,
     // The caves nearest to the hero: middle XZ and whether there is one, then
     // the height, slopes and bend of the ledge (mobpit::cavern::Cave::plane).
     caves: array<vec4<f32>,8>,
@@ -59,11 +62,14 @@ fn sunward(ray:vec3<f32>)->vec3<f32> {
     let k=.5+.5*dot(ray.xz,sun)/max(length(ray.xz)*length(sun),1.e-5);
     return climate.glow.rgb*(k*k*k-.3);
 }
-// What a mirror shows that way: the sky, grey under clouds, or the ground far off.
+// The sky, grey under clouds, without its details.
+fn heaven(ray:vec3<f32>)->vec3<f32> {
+    let high=mix(vec3(.20,.34,.62)*(.06+.94*climate.sun.w),climate.haze.rgb,smoothstep(.35,.85,climate.air.x));
+    return mix(climate.haze.rgb,high,smoothstep(0.,.6,ray.y));
+}
+// What a mirror shows that way: the sky, or the ground far off.
 fn overhead(ray:vec3<f32>)->vec3<f32> {
-    let day=.06+.94*climate.sun.w;
-    let high=mix(vec3(.20,.34,.62)*day,climate.haze.rgb,smoothstep(.35,.85,climate.air.x));
-    return mix(vec3(.10,.11,.06)*day,mix(climate.haze.rgb,high,smoothstep(0.,.6,ray.y)),smoothstep(-.05,.10,ray.y));
+    return mix(vec3(.10,.11,.06)*(.06+.94*climate.sun.w),heaven(ray),smoothstep(-.05,.10,ray.y));
 }
 fn hazy(ray:vec3<f32>)->vec3<f32> {return climate.haze.rgb+sunward(ray);}
 // How much the weather adds to the clear air, for each kilometre.
@@ -103,6 +109,14 @@ fn far_land(ray:vec3<f32>)->vec3<f32> {
         shade*=mix(vec3(1.),vec3(.55,.63,.61),trees*(.45+.1*f32(k))*seen);
     }
     return plain*shade;
+}
+// What a thing fades into that is far off: the plain, over the horizon the
+// mountains, blue with air until the weather hides them, and then the sky.
+fn behind(ray:vec3<f32>)->vec3<f32> {
+    let up=normalize(ray).y;
+    let slopes=hazy(ray)*mix(vec3(1.),vec3(.46,.62,.70),exp(-6.*murk()));
+    let over=mix(slopes,heaven(normalize(ray))+sunward(ray),smoothstep(.12,.24,up));
+    return mix(far_land(ray),over,smoothstep(0.,.02,up));
 }
 
 // Broad occlusion underneath the ribcage and closer, darker contacts
@@ -157,6 +171,13 @@ fn underground(p:vec3<f32>)->f32 {
     return deep;
 }
 
+// How much of the light of a sky by day is left: some of it stays for an hour after the
+// sun is down, as in `SkyCycle::apply`.
+fn skylight()->f32 {
+    let high=climate.sun.y;
+    let blue=smoothstep(-.30,-.10,high)*(1.-smoothstep(-.07,.06,high));
+    return min(1.,(1.-climate.moon.w)*(.82+.18*climate.sun.w)+.41*blue);
+}
 // How far the lamps in the houses are turned on, at dusk or in a storm.
 fn evening()->f32 {return 1.-smoothstep(.20,.60,climate.sun.w*(1.-.65*climate.air.z));}
 // An eye gets used to how yellow they are, but not quite.

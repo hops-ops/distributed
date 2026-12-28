@@ -8,10 +8,10 @@ use super::{
 use distributed_game::collide::Collider;
 use std::sync::OnceLock;
 
-type Circle = (f32, f32, f32);
+pub(super) type Circle = (f32, f32, f32);
 
 impl PitRoomLayout {
-    fn movement_circles<'a>(
+    pub(super) fn movement_circles<'a>(
         &'a self,
         sites: &'a living::Sites,
     ) -> impl Iterator<Item = (f32, f32, f32)> + 'a {
@@ -29,7 +29,7 @@ impl PitRoomLayout {
 pub struct SkiffClearance {
     context: PitRoomContext,
     open: u8,
-    pub(super) local: Vec<Circle>,
+    local: Vec<Circle>,
     overlap: OnceLock<Vec<Circle>>,
     supports: Vec<Collider>,
 }

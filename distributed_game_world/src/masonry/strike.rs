@@ -1,7 +1,7 @@
 //! What a blow does. Some of its work goes into what holds the piece that it
 //! lands on. The rest goes into the piece, which comes apart in the way of its
 //! material.
-use super::{roll, Breaks, Cells, Cluster, Joint, Piece, Plan, Seat, V3};
+use super::{roll, Breaks, Cells, Cluster, Form, Joint, Piece, Plan, Seat, V3};
 use std::collections::BTreeMap;
 
 /// Something that hits.
@@ -43,7 +43,7 @@ impl Breaks {
             Self::Splinters => 0.45,
             Self::Crumbles | Self::Flakes => 0.85,
             Self::Shatters => 1.,
-            Self::Tears => 0.5,
+            Self::Tears | Self::Folds => 0.5,
         }
     }
 
@@ -53,7 +53,7 @@ impl Breaks {
             Self::Chunks => 0.02,
             Self::Splinters | Self::Flakes => 0.03,
             Self::Crumbles => 0.1,
-            Self::Tears | Self::Shatters => 0.15,
+            Self::Tears | Self::Folds | Self::Shatters => 0.15,
         }
     }
 }
@@ -96,29 +96,16 @@ impl Joint {
 impl Cluster {
     /// The piece that has the voxel closest to a point, no further than `far`.
     pub fn piece_at(&self, plan: &Plan, point: V3, far: f32) -> Option<usize> {
-        self.pieces
-            .iter()
-            .enumerate()
-            .filter_map(|(i, piece)| {
-                let (seat, on) = (piece.seat(plan), plan.frame(piece).find(point));
-                // To a box, given by its middle and half of its size.
-                let to = |middle: V3, half: V3| {
-                    let on =
-                        |k: usize| on[k] - on[k].clamp(middle[k] - half[k], middle[k] + half[k]);
-                    apart(std::array::from_fn(on), [0.; 3])
-                };
-                let half = seat.size.map(|v| 0.5e-3 * f32::from(v));
-                let middle = std::array::from_fn(|k| 1e-3 * f32::from(seat.at[k]) + half[k]);
-                if to(middle, half) > far {
-                    return None;
-                }
-                let half = seat.cell().map(|v| 0.5 * v);
-                let near = |i| to(seat.middle(i), half);
-                let d = piece.cells.iter().map(near).fold(f32::MAX, f32::min);
-                (d <= far).then_some((i, d))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
+        closest(plan, &self.near(plan, point, far), point, far).map(|(place, _)| place)
+    }
+
+    /// The pieces with their seat no further than `far` from a point, by their
+    /// places. To look for several around there takes only one search through a
+    /// whole building.
+    pub fn near(&self, plan: &Plan, point: V3, far: f32) -> Vec<(usize, Piece)> {
+        let near = |(_, p): &(usize, Piece)| away(p.seat(plan), plan.frame(p).find(point)) <= far;
+        let pieces = self.pieces.iter().copied().enumerate();
+        pieces.filter(near).collect()
     }
 
     /// Hit the piece at a place. Ask [`Cluster::shed`] afterwards what is
@@ -126,16 +113,7 @@ impl Cluster {
     pub fn strike(&mut self, plan: &Plan, place: usize, blow: Blow, key: u32) {
         let piece = self.pieces[place];
         let takes = piece.seat(plan).breaks().takes();
-        let feels: Vec<f32> = self.joints.iter().map(|j| j.feels(blow.at)).collect();
-        // Far from all joints everything goes into the piece.
-        let all = feels.iter().sum::<f32>() + FIRM;
-        let takes = 1. - (1. - takes) * (1. - FIRM / all);
-        for i in (0..self.joints.len()).rev() {
-            self.joints[i].left -= blow.work * (1. - takes) * feels[i] / (all - FIRM).max(1e-9);
-            if self.joints[i].left <= 0. {
-                self.part(i);
-            }
-        }
+        let takes = self.loosen(blow, takes);
         let own = Blow {
             work: blow.work * takes,
             ..blow
@@ -145,6 +123,31 @@ impl Cluster {
             self.shake(blow.at);
             self.leave(plan, place, parts);
         }
+    }
+
+    /// It falls on something with one of its pieces. That is blunt: it cuts no
+    /// steel, which bends, but it tears bolts.
+    pub fn fall(&mut self, plan: &Plan, place: usize, blow: Blow, key: u32) {
+        if self.pieces[place].seat(plan).breaks() == Breaks::Folds {
+            self.loosen(blow, 0.);
+        } else {
+            self.strike(plan, place, blow, key);
+        }
+    }
+
+    /// The joints take their share of a blow. Tell what is left for the piece that
+    /// it lands on, which `takes` so much of it: far from all joints everything.
+    fn loosen(&mut self, blow: Blow, takes: f32) -> f32 {
+        let feels: Vec<f32> = self.joints.iter().map(|j| j.feels(blow.at)).collect();
+        let all = feels.iter().sum::<f32>() + FIRM;
+        let takes = 1. - (1. - takes) * (1. - FIRM / all);
+        for i in (0..self.joints.len()).rev() {
+            self.joints[i].left -= blow.work * (1. - takes) * feels[i] / (all - FIRM).max(1e-9);
+            if self.joints[i].left <= 0. {
+                self.part(i);
+            }
+        }
+        takes
     }
 
     /// Something goes off at a place. Its pressure goes into all joints and pieces
@@ -254,16 +257,55 @@ impl Cluster {
     }
 }
 
+/// How far a point is from a box, given by its middle and half of its size.
+fn off(point: V3, middle: V3, half: V3) -> f32 {
+    let on = |k: usize| point[k] - point[k].clamp(middle[k] - half[k], middle[k] + half[k]);
+    apart(std::array::from_fn(on), [0.; 3])
+}
+
+/// How far a point on its lattice is from a seat.
+fn away(seat: &Seat, point: V3) -> f32 {
+    let half = seat.size.map(|v| 0.5e-3 * f32::from(v));
+    let middle = std::array::from_fn(|k| 1e-3 * f32::from(seat.at[k]) + half[k]);
+    off(point, middle, half)
+}
+
+/// The one of [`Cluster::near`] that has the voxel closest to a point, no further
+/// than `far`.
+pub fn closest(
+    plan: &Plan,
+    near: &[(usize, Piece)],
+    point: V3,
+    far: f32,
+) -> Option<(usize, Piece)> {
+    let to = |&(place, piece): &(usize, Piece)| {
+        let (seat, on) = (piece.seat(plan), plan.frame(&piece).find(point));
+        if away(seat, on) > far {
+            return None;
+        }
+        let half = seat.cell().map(|v| 0.5 * v);
+        let cells = piece.cells.iter().map(|i| off(on, seat.middle(i), half));
+        let d = cells.fold(f32::MAX, f32::min);
+        (d <= far).then_some(((place, piece), d))
+    };
+    let all = near.iter().filter_map(to);
+    all.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(it, _)| it)
+}
+
 /// What a blow leaves of a piece.
 fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
     let seat = piece.seat(plan);
     let hit = plan.frame(&piece).find(blow.at);
     let (traits, breaks) = (seat.material.traits(), seat.breaks());
     let (long, cell) = (seat.long(), seat.cell());
-    // Work that opens each side of a voxel.
+    // Work that opens each side of a voxel. Most of what is rolled is hollow.
+    let metal = match seat.form {
+        Form::Rolled(_) => seat.form.fills(),
+        _ => 1.,
+    };
     let opens: V3 = std::array::from_fn(|k| {
         let grain = if k == long { traits.grain } else { 1. };
-        cell[(k + 1) % 3] * cell[(k + 2) % 3] * traits.toughness * grain
+        cell[(k + 1) % 3] * cell[(k + 2) % 3] * metal * traits.toughness * grain
     });
     // How firmly a voxel is held by others.
     let chip = if breaks == Breaks::Chunks { CHIP } else { 1. };
@@ -301,7 +343,7 @@ fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
     }
     let sets = match breaks {
         // In one tuft or rag, which hangs on until it falls.
-        Breaks::Tears => vec![left, off],
+        Breaks::Tears | Breaks::Folds => vec![left, off],
         Breaks::Shatters if off.count() > 0 => shards(seat, piece.cells, hit, key),
         // Whole plates of it come off around it, as far as the work goes.
         Breaks::Flakes => {
@@ -505,7 +547,7 @@ fn shards(seat: &Seat, cells: Cells, hit: V3, key: u32) -> Vec<Cells> {
 }
 
 /// Everything in these sets that hangs together, but for gravel.
-fn parts(seat: &Seat, of: u16, sets: &[Cells]) -> Vec<Piece> {
+pub(super) fn parts(seat: &Seat, of: u16, sets: &[Cells]) -> Vec<Piece> {
     let mut out = Vec::new();
     for set in sets {
         let mut left = *set;

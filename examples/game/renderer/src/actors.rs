@@ -1,4 +1,4 @@
-//! Articulated sun wardens and guardians, authored feet-first and facing +X.
+//! Articulated sun wardens, authored feet-first and facing +X.
 //! Layered metal plates, textile folds and gemstone details are native facets.
 //! Negative UV.x identifies rigid joints and deformable cloth for the host.
 use std::f32::consts::TAU;
@@ -12,7 +12,6 @@ pub(crate) struct Actor {
     pub indices: Vec<u32>,
     pub uv: Vec<f32>,
     segment: Segment,
-    lod: usize,
 }
 
 /// All geometry on one part uses the same code, including edge trims.
@@ -52,7 +51,6 @@ impl Default for Actor {
             indices: vec![],
             uv: vec![],
             segment: Segment::Torso,
-            lod: 0,
         }
     }
 }
@@ -68,9 +66,6 @@ const LEATHER: u32 = 0x654338;
 const LINEN: u32 = 0xb79971;
 const COPPER: u32 = 0xba6945;
 const RUBY: u32 = 0xbb5c47;
-const MOSS: u32 = 0x61794b;
-const STONE: u32 = 0x677772;
-const LIGHT_STONE: u32 = 0x8d9684;
 const EYE: u32 = 0xb6fff0;
 const SCARAB_EYE: u32 = 0xd9ff79;
 const GUARDIAN_EYE: u32 = 0xffc96f;
@@ -132,11 +127,6 @@ impl Actor {
     }
 
     fn loft_rings(&mut self, rings: &[Ring], sides: usize, color: u32, caps: bool) {
-        let sides = match self.lod {
-            0 => sides,
-            1 => (sides * 3).div_ceil(4).max(4).min(sides),
-            _ => (sides * 2).div_ceil(3).max(4).min(sides),
-        };
         let point = |ring: Ring, i: usize| {
             let (centre, radius) = ring;
             let (s, c) = (i as f32 * TAU / sides as f32).sin_cos();
@@ -248,14 +238,6 @@ impl Actor {
         );
     }
 
-    fn scale(&mut self, radius: f32, height: f32) {
-        for p in self.positions.as_chunks_mut::<3>().0 {
-            p[0] *= radius;
-            p[1] *= height;
-            p[2] *= radius;
-        }
-    }
-
     // A carved circular sun medallion facing +X, with a ring of gold rays.
     fn sun(&mut self, centre: Vec3, radius: f32, color: u32) {
         let [x, y, z] = centre;
@@ -275,7 +257,7 @@ impl Actor {
     }
 }
 
-fn adventurer(accent: u32) -> Actor {
+pub(crate) fn adventurer(accent: u32) -> Actor {
     let mut a = Actor::default();
     let hex = [
         [0.15, 0.],
@@ -836,472 +818,6 @@ fn adventurer(accent: u32) -> Actor {
     a
 }
 
-fn guardian(tier: u8, accent: u32, lod: usize) -> Actor {
-    let mut a = Actor {
-        lod,
-        ..Actor::default()
-    };
-    if tier <= 1 {
-        // A moss-covered temple scarab. Four articulated feet, a layered
-        // chitin-like stone carapace and the bright carved eye mask.
-        for (row, x) in [-0.50, 0.52].into_iter().enumerate() {
-            for (col, side) in [-1., 1.].into_iter().enumerate() {
-                let z = side * 0.69;
-                a.part(match (row, col) {
-                    (0, 0) => Segment::RearLeftLeg,
-                    (0, 1) => Segment::RearRightLeg,
-                    (1, 0) => Segment::FrontLeftLeg,
-                    _ => Segment::FrontRightLeg,
-                });
-                a.rock([x * 0.79, 0.34, z * 0.82], [0.26, 0.18, 0.22], 6, STONE);
-                a.rock([x, 0.22, z], [0.26, 0.14, 0.22], 6, LIGHT_STONE);
-                if lod == 0 {
-                    a.rock([x * 1.04, 0.24, z * 1.07], [0.13, 0.085, 0.12], 5, BRASS);
-                }
-                a.part(match (row, col) {
-                    (0, 0) => Segment::RearLeftPaw,
-                    (0, 1) => Segment::RearRightPaw,
-                    (1, 0) => Segment::FrontLeftPaw,
-                    _ => Segment::FrontRightPaw,
-                });
-                a.loft(
-                    &[
-                        ([x + 0.045, 0., z], [0.23, 0.22]),
-                        ([x + 0.02, 0.12, z], [0.25, 0.21]),
-                        ([x - 0.025, 0.19, z], [0.17, 0.16]),
-                    ],
-                    6,
-                    DARK,
-                );
-            }
-        }
-        a.part(Segment::Torso);
-        a.rock([-0.20, 0.49, 0.], [0.76, 0.32, 0.79], 8, STONE);
-        a.loft(
-            &[
-                ([-0.23, 0.58, 0.], [0.70, 0.75]),
-                ([-0.26, 0.79, 0.], [0.64, 0.70]),
-                ([-0.30, 0.94, 0.], [0.40, 0.48]),
-                ([-0.32, 0.985, 0.], [0.11, 0.16]),
-            ],
-            9,
-            0x637f49,
-        );
-        // Segmented back plates with transverse golden seams and a raised
-        // scarab rune visible from the overhead chase view.
-        for j in 0..4 {
-            let x = -0.76 + j as f32 * 0.32;
-            let w = 0.59 - 0.09 * ((j as f32 - 1.4).abs());
-            let y = 0.89 - 0.07 * (j as f32 - 1.4).abs();
-            a.face(
-                &[
-                    [x, y, -w],
-                    [x + 0.055, y + 0.02, -w * 0.77],
-                    [x + 0.065, y + 0.075, 0.],
-                    [x + 0.04, y + 0.02, w * 0.77],
-                    [x, y, w],
-                    [x - 0.02, y + 0.065, 0.],
-                ],
-                BRASS,
-                0.88,
-            );
-        }
-        a.face(
-            &[
-                [-0.54, 1.0, 0.],
-                [-0.30, 1.0, 0.15],
-                [-0.05, 0.97, 0.],
-                [-0.30, 1.0, -0.15],
-            ],
-            SCARAB_EYE,
-            0.93,
-        );
-        a.rock([0.56, 0.64, 0.], [0.41, 0.25, 0.44], 8, LIGHT_STONE);
-        a.plate(
-            0.92,
-            [0.68, 0.],
-            &[
-                [0.14, 0.],
-                [0.103, 0.34],
-                [-0.10, 0.32],
-                [-0.15, 0.],
-                [-0.10, -0.32],
-                [0.103, -0.34],
-            ],
-            0.055,
-            DARK,
-            BRASS,
-        );
-        for side in [-1., 1.] {
-            // Raised compound eyes wrap toward the shoulder, remaining
-            // visible while this low scarab wades or turns its broad shell.
-            a.face(
-                &[
-                    [0.987, 0.745, side * 0.075],
-                    [0.956, 0.78, side * 0.24],
-                    [0.82, 0.755, side * 0.365],
-                    [0.864, 0.682, side * 0.33],
-                    [0.98, 0.699, side * 0.12],
-                ],
-                DARK,
-                1.,
-            );
-            a.rock(
-                [0.972, 0.736, side * 0.21],
-                [0.057, 0.047, 0.085],
-                6,
-                SCARAB_EYE,
-            );
-            a.face(
-                &[
-                    [0.947, 0.755, side * 0.265],
-                    [0.842, 0.738, side * 0.368],
-                    [0.855, 0.701, side * 0.355],
-                    [0.959, 0.706, side * 0.272],
-                ],
-                SCARAB_EYE,
-                0.93,
-            );
-            a.loft(
-                &[
-                    ([0.85, 0.47, side * 0.28], [0.17, 0.12]),
-                    ([0.97, 0.59, side * 0.34], [0.095, 0.072]),
-                    ([1.075, 0.69, side * 0.28], [0.012, 0.022]),
-                ],
-                6,
-                BRASS,
-            );
-        }
-        if lod < 2 {
-            a.sun([1.0, 0.83, 0.], 0.068, accent);
-        }
-        a.scale(0.5, 0.9);
-        return a;
-    }
-
-    // Three humanoid tiers: the compact stone guardian, lean jackal
-    // sentinel, and the wide sun-crowned giant. Material and shape
-    // progression can be read even with overhead health bars hidden.
-    let boss = tier >= 4;
-    let jackal = tier == 3;
-    let body_color = if boss {
-        0x4d4a46
-    } else if jackal {
-        0x476e79
-    } else {
-        STONE
-    };
-    let shoulder_color = if boss {
-        GOLD
-    } else if jackal {
-        0x416f87
-    } else {
-        MOSS
-    };
-    let torso = if jackal { 0.48 } else { 0.64 };
-    let eye = if boss {
-        BOSS_EYE
-    } else if jackal {
-        EYE
-    } else {
-        GUARDIAN_EYE
-    };
-    for side in [-1., 1.] {
-        let z = side * if jackal { 0.30 } else { 0.42 };
-        a.part(if side < 0. {
-            Segment::LeftBoot
-        } else {
-            Segment::RightBoot
-        });
-        a.loft(
-            &[
-                ([0.155, 0., z], [0.33, 0.27]),
-                ([0.17, 0.105, z], [0.35, 0.30]),
-                ([-0.052, 0.23, z], [0.18, 0.20]),
-            ],
-            7,
-            DARK,
-        );
-        if lod == 0 {
-            a.plate(
-                0.43,
-                [0.070, z],
-                &[
-                    [0.043, 0.],
-                    [0.029, 0.20],
-                    [-0.045, 0.20],
-                    [-0.051, 0.],
-                    [-0.045, -0.20],
-                    [0.029, -0.20],
-                ],
-                0.035,
-                body_color,
-                BRASS,
-            );
-        }
-        a.rock([-0.03, 0.239, z], [0.23, 0.16, 0.22], 6, body_color);
-        if lod < 2 {
-            a.plate(
-                0.185,
-                [0.29, z],
-                &[
-                    [0.091, 0.],
-                    [0.041, 0.155],
-                    [-0.071, 0.112],
-                    [-0.100, 0.],
-                    [-0.071, -0.112],
-                    [0.041, -0.155],
-                ],
-                0.04,
-                LIGHT_STONE,
-                BRASS,
-            );
-        }
-        a.part(if side < 0. {
-            Segment::LeftThigh
-        } else {
-            Segment::RightThigh
-        });
-        a.rock([-0.032, 0.406, z * 0.82], [0.25, 0.13, 0.26], 6, body_color);
-        if lod == 0 {
-            a.strap([-0.035, 0.39, z * 0.89], [0.22, 0.23], 0.035, BRASS);
-        }
-
-        let arm = side * if jackal { 0.61 } else { 0.76 };
-        a.part(if side < 0. {
-            Segment::LeftArm
-        } else {
-            Segment::RightArm
-        });
-        a.rock([0.035, 0.55, arm], [0.26, 0.15, 0.22], 7, body_color);
-        a.rock(
-            [0.015, 0.69, arm * 0.87],
-            [0.32, 0.135, 0.31],
-            7,
-            shoulder_color,
-        );
-        if lod < 2 {
-            a.plate(
-                0.282,
-                [0.687, arm * 0.89],
-                &[
-                    [0.066, 0.],
-                    [0.039, 0.185],
-                    [-0.055, 0.144],
-                    [-0.085, 0.],
-                    [-0.055, -0.144],
-                    [0.039, -0.185],
-                ],
-                0.036,
-                body_color,
-                BRASS,
-            );
-        }
-        a.part(if side < 0. {
-            Segment::LeftHand
-        } else {
-            Segment::RightHand
-        });
-        a.rock([0.13, 0.397, arm], [0.29, 0.13, 0.23], 7, LIGHT_STONE);
-        if lod == 0 {
-            a.strap([0.155, 0.347, arm], [0.26, 0.24], 0.032, BRASS);
-        }
-        a.rock([0.21, 0.279, arm], [0.28, 0.105, 0.25], 7, DARK);
-        // Twin knuckle marks and a glowing inset line on each gauntlet.
-        if lod < 2 {
-            a.plate(
-                0.47,
-                [0.291, arm],
-                &[
-                    [0.042, 0.],
-                    [0.014, 0.148],
-                    [-0.042, 0.092],
-                    [-0.042, -0.092],
-                    [0.014, -0.148],
-                ],
-                0.028,
-                shoulder_color,
-                BRASS,
-            );
-        }
-    }
-    a.part(Segment::Torso);
-    a.loft(
-        &[
-            ([-0.01, 0.38, 0.], [0.35, torso * 0.63]),
-            ([-0.07, 0.49, 0.], [0.51, torso]),
-            ([-0.035, 0.68, 0.], [0.52, torso]),
-            ([-0.02, 0.75, 0.], [0.27, 0.30]),
-        ],
-        8,
-        body_color,
-    );
-    a.strap([-0.01, 0.446, 0.], [0.42, torso * 0.82], 0.055, BRASS);
-    let chest = [
-        [0.142, 0.],
-        [0.094, torso * 0.72],
-        [-0.095, torso * 0.57],
-        [-0.149, 0.],
-        [-0.095, -torso * 0.57],
-        [0.094, -torso * 0.72],
-    ];
-    a.plate(
-        0.46,
-        [0.602, 0.],
-        &chest,
-        0.073,
-        if boss { 0xba8040 } else { body_color },
-        BRASS,
-    );
-    a.plate(
-        0.536,
-        [0.61, 0.],
-        &[[0.083, 0.], [0., 0.12], [-0.083, 0.], [0., -0.12]],
-        0.029,
-        eye,
-        DARK,
-    );
-    if lod < 2 {
-        a.sun([0.575, 0.61, 0.], if boss { 0.17 } else { 0.13 }, accent);
-    }
-    if lod < 2 {
-        a.plate(-0.48, [0.60, 0.], &chest, 0.048, shoulder_color, BRASS);
-    }
-    // A ringed helmet with dark brow, long jackal muzzle or broad stone
-    // visor, and luminous apertures facing the player.
-    let y = if jackal { 0.812 } else { 0.821 };
-    a.rock(
-        [0.02, y, 0.],
-        [0.33, 0.119, if jackal { 0.28 } else { 0.36 }],
-        8,
-        body_color,
-    );
-    a.plate(
-        0.325,
-        [y, 0.],
-        &[
-            [0.075, 0.],
-            [0.058, 0.29],
-            [-0.051, 0.26],
-            [-0.080, 0.],
-            [-0.051, -0.26],
-            [0.058, -0.29],
-        ],
-        0.04,
-        DARK,
-        BRASS,
-    );
-    if jackal {
-        a.rock([0.40, y - 0.023, 0.], [0.32, 0.065, 0.18], 6, body_color);
-        a.rock([0.665, y - 0.021, 0.], [0.057, 0.046, 0.141], 6, DARK);
-    }
-    let eye_x = 0.395;
-    for side in [-1., 1.] {
-        a.face(
-            &[
-                [eye_x - 0.016, y + 0.058, side * 0.263],
-                [eye_x + 0.030, y + 0.029, side * 0.047],
-                [eye_x + 0.027, y - 0.008, side * 0.050],
-                [eye_x - 0.021, y + 0.009, side * 0.267],
-            ],
-            DARK,
-            1.,
-        );
-        a.face(
-            &[
-                [eye_x, y + 0.047, side * 0.23],
-                [eye_x + 0.034, y + 0.024, side * 0.066],
-                [eye_x + 0.033, y - 0.005, side * 0.074],
-                [eye_x, y + 0.013, side * 0.243],
-            ],
-            eye,
-            1.,
-        );
-        // Lit side fins break the mask silhouette even in a profile view.
-        a.face(
-            &[
-                [eye_x - 0.004, y + 0.039, side * 0.233],
-                [0.260, y + 0.046, side * 0.312],
-                [0.236, y + 0.015, side * 0.329],
-                [eye_x - 0.002, y + 0.009, side * 0.242],
-            ],
-            eye,
-            0.90,
-        );
-        if lod < 2 {
-            a.rock(
-                [0.19, y - 0.052, side * 0.27],
-                [0.12, 0.049, 0.054],
-                5,
-                BRASS,
-            );
-        }
-        if jackal || boss {
-            // Tall gilded ears versus the boss's massive crown flanges.
-            a.loft(
-                &[
-                    ([-0.08, 0.87, side * 0.24], [0.13, 0.12]),
-                    ([-0.12, 0.939, side * 0.32], [0.083, 0.079]),
-                    ([-0.23, 1., side * 0.38], [0.012, 0.014]),
-                ],
-                5,
-                GOLD,
-            );
-        } else {
-            a.loft(
-                &[
-                    ([0.035, 0.867, side * 0.23], [0.102, 0.100]),
-                    ([0.14, 0.951, side * 0.39], [0.038, 0.043]),
-                ],
-                5,
-                BRASS,
-            );
-        }
-    }
-    a.plate(
-        0.23,
-        [0.904, 0.],
-        &[[0.037, 0.], [0., 0.065], [-0.037, 0.], [0., -0.065]],
-        0.035,
-        TEAL,
-        GOLD,
-    );
-    if boss {
-        let fins = if lod >= 2 { 5 } else { 7 };
-        for i in 0..fins {
-            let angle = (i as f32 / (fins - 1) as f32 - 0.5) * 2.52;
-            let (s, c) = angle.sin_cos();
-            a.loft(
-                &[
-                    ([-0.26, 0.75, s * 0.36], [0.10, 0.11]),
-                    ([-0.33, 0.79 + 0.12 * c, s * 0.58], [0.068, 0.085]),
-                    ([-0.38, 0.889 + 0.111 * c, s * 0.79], [0.014, 0.02]),
-                ],
-                5,
-                GOLD,
-            );
-        }
-    }
-    let (radius, height) = match tier {
-        2 => (0.70, 1.5),
-        3 => (0.8, 2.),
-        _ => (1.2, 2.8),
-    };
-    a.scale(radius, height);
-    a
-}
-
-pub(crate) fn build(mob: bool, tier: u8, color: u32) -> Actor {
-    build_detail(mob, tier, color, 0)
-}
-pub(crate) fn build_detail(mob: bool, tier: u8, color: u32, lod: usize) -> Actor {
-    if mob {
-        guardian(tier, color, lod)
-    } else {
-        adventurer(color)
-    }
-}
-
 /// The equipped sunward blade, longitudinal axis +X and grip centred at
 /// x = -0.46. The reach remains identical to the combat presentation.
 pub(crate) fn sword() -> Actor {
@@ -1575,31 +1091,8 @@ mod tests {
     }
 
     #[test]
-    fn guardian_detail_tiers_keep_lit_eyes_at_a_reduced_geometry_cost() {
-        for tier in 1..=4 {
-            let meshes = [0, 1, 2].map(|lod| build_detail(true, tier, GOLD, lod));
-            let tris = meshes.each_ref().map(|a| a.indices.len() / 3);
-            assert!(
-                tris[0] > tris[1] && tris[1] > tris[2],
-                "tier {tier}: {tris:?}"
-            );
-            assert!(tris[2] * 100 < tris[0] * 76, "tier {tier}: {tris:?}");
-            for mesh in meshes {
-                let highest_eye = mesh
-                    .positions
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .zip(mesh.uv.as_chunks::<2>().0)
-                    .filter_map(|(p, uv)| (uv[1] == Finish::Signal as u8 as f32).then_some(p[1]))
-                    .fold(0_f32, f32::max);
-                assert!(highest_eye > if tier == 1 { 0.66 } else { 1.0 });
-            }
-        }
-    }
-    #[test]
     fn adventurer_has_two_jointed_steel_skate_runners() {
-        let actor = build(false, 0, GOLD);
+        let actor = adventurer(GOLD);
         for part in [Segment::LeftSkate, Segment::RightSkate] {
             let tagged: Vec<_> = actor
                 .positions
@@ -1615,51 +1108,39 @@ mod tests {
         }
     }
     #[test]
-    fn all_actors_have_foot_origins_and_bounded_geometry() {
-        for (mob, tier, height) in [
-            (false, 0, 1.8),
-            (true, 1, 0.9),
-            (true, 2, 1.5),
-            (true, 3, 2.0),
-            (true, 4, 2.8),
-        ] {
-            let a = build(mob, tier, GOLD);
-            assert_eq!(a.positions.len(), a.colors.len());
-            assert_eq!(a.positions.len() / 3, a.uv.len() / 2);
-            assert!(a.positions.iter().all(|p| p.is_finite()));
-            assert!(a
-                .uv
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .all(|p| p[0] < 0. && (0. ..=7.).contains(&p[1])));
-            for tri in a.indices.as_chunks::<3>().0 {
-                let tags = tri.map(|i| a.uv[i as usize * 2]);
-                assert_eq!(tags[0], tags[1]);
-                assert_eq!(tags[0], tags[2]);
-            }
-            assert!(
-                a.indices.len() / 3 <= 1500,
-                "tier {tier} has {} triangles",
-                a.indices.len() / 3
-            );
-            assert!(a
-                .indices
-                .iter()
-                .all(|&i| (i as usize) < a.positions.len() / 3));
-            let (low, high) = a
-                .positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .zip(a.uv.as_chunks::<2>().0)
-                .filter(|(_, uv)| uv[0] > -(Segment::LeftSkate as u8 as f32))
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), (p, _)| {
-                    (min.min(p[1]), max.max(p[1]))
-                });
-            assert!(low.abs() < 1e-6);
-            assert!(high <= height + 0.01 && high > height * 0.9);
-            assert!(a.colors.iter().all(|c| (0.0..=1.0).contains(c)));
+    fn adventurer_has_a_foot_origin_and_bounded_geometry() {
+        let a = adventurer(GOLD);
+        assert_eq!(a.positions.len(), a.colors.len());
+        assert_eq!(a.positions.len() / 3, a.uv.len() / 2);
+        assert!(a.positions.iter().all(|p| p.is_finite()));
+        assert!(a
+            .uv
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|p| p[0] < 0. && (0. ..=7.).contains(&p[1])));
+        for tri in a.indices.as_chunks::<3>().0 {
+            let tags = tri.map(|i| a.uv[i as usize * 2]);
+            assert_eq!(tags[0], tags[1]);
+            assert_eq!(tags[0], tags[2]);
         }
+        assert!(a.indices.len() / 3 <= 1500);
+        assert!(a
+            .indices
+            .iter()
+            .all(|&i| (i as usize) < a.positions.len() / 3));
+        let (low, high) = a
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(a.uv.as_chunks::<2>().0)
+            .filter(|(_, uv)| uv[0] > -(Segment::LeftSkate as u8 as f32))
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), (p, _)| {
+                (min.min(p[1]), max.max(p[1]))
+            });
+        assert!(low.abs() < 1e-6);
+        assert!(high <= 1.81 && high > 1.62);
+        assert!(a.colors.iter().all(|c| (0.0..=1.0).contains(c)));
     }
 }

@@ -10,7 +10,7 @@ use super::{
     material::{AGED, LIT, VESSEL},
     Form, Frame, Material, Plan, Seat,
 };
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use Material::{Ceramic, Glass, Glasswool, Iron, Oak, Pine};
 
 type V3I = [i16; 3];
@@ -53,6 +53,56 @@ pub static CASK: [[f32; 2]; 7] = [
     [1., 0.82],
 ];
 pub static BUTT: [[f32; 2]; 2] = [[0., 1.], [1., 0.84]];
+
+/// A leaf of a gate that stands open against a wall, along x to one side of its
+/// hinge: four planks on two straps, with the heads of the nails that hold them,
+/// and a ring. Each plank is so much lower than the one before it.
+pub(super) fn leaf(
+    [x, y, z]: V3I,
+    sign: i16,
+    [wide, tall]: [i16; 2],
+    drop: i16,
+    paint: u8,
+) -> Vec<Seat> {
+    const PLANKS: i16 = 4;
+    let mut all = Vec::new();
+    let mut add =
+        |[from, long]: [i16; 2], [out, deep]: [i16; 2], [up, high]: [i16; 2], material, paint| {
+            let at = [x + (sign * from).min(sign * (from + long)), y + out, z + up];
+            all.push(Seat::new(at, [long, deep, high], material).paint(paint));
+        };
+    for up in [tall * 3 / 20, tall * 7 / 10] {
+        add([0, wide], [0, 45], [up, 90], Iron, paint);
+    }
+    let plank = wide / PLANKS;
+    for i in 0..PLANKS {
+        add(
+            [i * plank, plank],
+            [45, 70],
+            [0, tall - i * drop],
+            Pine,
+            AGED,
+        );
+        for k in 0..6 {
+            let up = tall * (2 * k + 1) / 13;
+            add(
+                [i * plank + plank / 2 - 25, 50],
+                [115, 20],
+                [up, 50],
+                Iron,
+                paint,
+            );
+        }
+    }
+    add(
+        [wide - 170, 90],
+        [115, 35],
+        [tall * 6 / 13, 140],
+        Iron,
+        paint,
+    );
+    all
+}
 
 impl Plan {
     /// A lattice on another one, turned and then moved (mm).
@@ -101,32 +151,38 @@ impl Plan {
         self.put(on, seat.form(form).paint(paint));
     }
 
-    /// Boards on four legs, with rails between those.
-    pub(super) fn table(&mut self, on: u16, [long, deep, tall]: V3I) {
-        const LEG: i16 = 80;
-        const TOP: i16 = 40;
-        const RAIL: i16 = 100;
-        let under = tall - TOP;
-        let (x, y) = (long / 2 - 110, deep / 2 - 60);
-        for a in [-x, x - LEG] {
-            for b in [-y, y - LEG] {
-                self.oak(on, [a, b, 0], [LEG, LEG, under]);
+    /// Boards on four legs of some thickness, with rails between those.
+    pub(super) fn table(
+        &mut self,
+        on: u16,
+        [long, deep, tall]: V3I,
+        [leg, boards]: [i16; 2],
+        (material, paint): (Material, u8),
+    ) {
+        let (top, wide, high) = (14 + leg / 3, leg / 2 - 3, leg * 5 / 4);
+        let under = tall - top;
+        let [x, y] = [long, deep].map(|v| v / 2 - leg * 3 / 4);
+        let aside = (leg - wide) / 2;
+        let mut add = |at: V3I, size: V3I| {
+            self.put(on, Seat::new(at, size, material).paint(paint));
+        };
+        for a in [-x, x - leg] {
+            for b in [-y, y - leg] {
+                add([a, b, 0], [leg, leg, under]);
             }
-            self.oak(
-                on,
-                [a + 20, LEG - y, under - RAIL],
-                [40, 2 * (y - LEG), RAIL],
+            add(
+                [a + aside, leg - y, under - high],
+                [wide, 2 * (y - leg), high],
             );
         }
-        for b in [-y, y - LEG] {
-            self.oak(
-                on,
-                [LEG - x, b + 20, under - RAIL],
-                [2 * (x - LEG), 40, RAIL],
+        for b in [-y, y - leg] {
+            add(
+                [leg - x, b + aside, under - high],
+                [2 * (x - leg), wide, high],
             );
         }
-        for [b, wide] in parts([-deep / 2, deep / 2], 3) {
-            self.oak(on, [-long / 2, b, under], [long, wide, TOP]);
+        for [b, wide] in parts([-deep / 2, deep / 2], boards) {
+            add([-long / 2, b, under], [long, wide, top]);
         }
     }
 
@@ -145,15 +201,32 @@ impl Plan {
         self.oak(on, [-long / 2, -deep / 2, under], [long, deep, THICK]);
     }
 
-    /// A round seat on three legs.
-    pub(super) fn stool(&mut self, on: u16, [wide, tall]: [i16; 2]) {
-        const LEG: i16 = 46;
-        for i in 0..3 {
-            let (s, c) = (TAU / 3. * i as f32).sin_cos();
-            let [x, y] = [c, s].map(|v| (0.32 * v * f32::from(wide)) as i16 - LEG / 2);
-            self.oak(on, [x, y, 0], [LEG, LEG, tall - 45]);
+    /// A round seat on four legs that stand apart, with rungs between them.
+    pub(super) fn stool(&mut self, on: u16, tall: i16, (material, paint): (Material, u8)) {
+        const SEAT: Form = round(&[[0., 0.90], [0.3, 1.], [0.8, 1.], [1., 0.95]]);
+        const LEG: Form = round(&[[0., 0.70], [0.5, 1.], [1., 0.70]]);
+        let of = |at: V3I, size: V3I| Seat::new(at, size, material).paint(paint);
+        self.put(on, of([-170, -170, tall], [340, 340, 34]).form(SEAT));
+        // How far its feet stand out under the ends of its legs.
+        let out = tall / 7;
+        for i in 0..4 {
+            let side = self.spot(on, [0; 3], FRAC_PI_2 * (i as f32 + 0.5));
+            let lean = about(0, f32::from(out) / f32::from(tall));
+            let leg = self.part(side, [0, 110 + out, 0], lean);
+            self.put(leg, of([-18, -18, 0], [36, 36, tall + 5]).form(LEG));
         }
-        self.turned(on, [0, 0, tall - 45], [wide, 45], Oak, PIPE);
+        // Two pairs of rungs, one pair above the other. What came last is felt out,
+        // and the ends of a rung find the leg.
+        let on = self.spot(on, [0; 3], 0.);
+        for (x, up) in [(true, tall / 3), (false, tall / 3 + 40)] {
+            // Where the legs are at that height.
+            let far = (f32::from(110 + out - up / 7) * FRAC_1_SQRT_2) as i16;
+            for side in [-far - 2, far - 20] {
+                let turned = |v: V3I| if x { v } else { [v[1], v[0], v[2]] };
+                let (at, size) = ([side, 10 - far, up], [22, 2 * far - 20, 22]);
+                self.put(on, of(turned(at), turned(size)));
+            }
+        }
     }
 
     /// Staves around two heads, held together by hoops of iron.
@@ -239,7 +312,7 @@ impl Plan {
     }
 
     /// A pot with a lid, which hangs by a chain from the origin.
-    pub(super) fn kettle(&mut self, on: u16, chain: i16, [wide, tall]: [i16; 2]) {
+    pub(super) fn cauldron(&mut self, on: u16, chain: i16, [wide, tall]: [i16; 2]) {
         let rim = -chain - wide / 2;
         self.turned(on, [0, 0, rim - tall], [wide, tall], Iron, POT);
         self.turned(on, [0, 0, rim], [wide * 9 / 10, 22], Iron, SHADE);

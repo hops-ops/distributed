@@ -6,7 +6,7 @@
 //!
 //! Lengths are in metres, z is up, and strengths are in SI units.
 use crate::variation;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod building;
 mod castle;
@@ -18,18 +18,27 @@ mod goods;
 mod house;
 mod load;
 mod material;
+mod relief;
 mod seat;
 mod shop;
 mod strike;
 mod temple;
+mod ties;
+mod touch;
+mod village;
 pub mod wall;
 pub mod wire;
+mod workshop;
 pub use building::Building;
 pub use contact::Joint;
 pub use load::Load;
 pub use material::{Bond, Breaks, Material, Traits, BARK, BURNING, MORTAR, VESSEL};
+pub use relief::{Relief, AROUND, UP};
 pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
-pub use strike::Blow;
+pub use strike::{closest, Blow};
+pub use ties::{ties, Rod, Tie};
+pub use touch::{Hold, Touch};
+pub use village::Village;
 
 pub type V3 = [f32; 3];
 
@@ -106,16 +115,21 @@ fn about(axis: usize, by: f32) -> [f32; 4] {
 /// What is built, before anything happened to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
-    /// The lattices. The ground lies below level 0 of the first one.
+    /// The lattices.
     pub frames: Vec<Frame>,
+    /// Those of them that stand on the ground, which lies below their level 0:
+    /// one for each building.
+    pub ground: Vec<u16>,
     pub seats: Vec<Seat>,
     /// The rooms between its walls that a roof keeps dry.
     pub halls: Vec<Hall>,
 }
 
-/// A room, on the first lattice (mm).
+/// A room (mm).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hall {
+    /// Which of [`Plan::frames`] it is on.
+    pub frame: u16,
     pub from: [i16; 3],
     pub to: [i16; 3],
     /// How steeply its ceiling rises from `to` toward the middle of its longer
@@ -139,9 +153,41 @@ impl Plan {
     pub fn new(on: Frame) -> Self {
         Self {
             frames: vec![on],
+            ground: vec![0],
             seats: Vec::new(),
             halls: Vec::new(),
         }
+    }
+
+    /// Put another building beside this one.
+    pub fn join(&mut self, other: Self) {
+        let first = self.frames.len() as u16;
+        self.frames.extend(other.frames);
+        self.ground.extend(other.ground.iter().map(|on| first + on));
+        self.seats
+            .extend(other.seats.into_iter().map(|s| s.on(first + s.frame)));
+        self.halls.extend(other.halls.into_iter().map(|hall| Hall {
+            frame: first + hall.frame,
+            ..hall
+        }));
+    }
+
+    /// Where a hall begins and ends in the room (m).
+    pub fn ends(&self, hall: &Hall) -> [V3; 2] {
+        let on = &self.frames[usize::from(hall.frame)];
+        [hall.from, hall.to].map(|p| on.place(p.map(|v| f32::from(v) * 1e-3)))
+    }
+
+    /// Whether a place in the room is in one of the halls.
+    pub fn shelters(&self, at: V3) -> bool {
+        self.halls
+            .iter()
+            .any(|hall| hall.holds(self.frames[usize::from(hall.frame)].find(at)))
+    }
+
+    /// Whether a seat lies on the ground.
+    pub fn is_lowest(&self, seat: &Seat) -> bool {
+        seat.at[2] <= 0 && self.ground.contains(&seat.frame)
     }
 
     /// Another lattice, on the first one: its number.
@@ -327,7 +373,7 @@ impl Piece {
             let thin = size.iter().copied().fold(f32::MAX, f32::min);
             let gone = (voxels - count) as f32 * cell.iter().product::<f32>() / thin;
             // What is round is cut into slices, which are closer to it.
-            let round = matches!(seat.form, Form::Round { .. });
+            let round = seat.form.is_round();
             let slice = seat.grid[0].div_ceil(3);
             let long = if round && hi[0] - lo[0] > slice {
                 Some((0, slice))
@@ -447,7 +493,8 @@ impl Firm {
         let (mut blocks, mut out) = (Vec::new(), Vec::new());
         for piece in pieces {
             let seat = piece.seat(plan);
-            if seat.form.is_box() && piece.cells.count() == seat.volume() {
+            let solid = seat.form.is_box() && !matches!(seat.form, Form::Rolled(_));
+            if solid && piece.cells.count() == seat.volume() {
                 blocks.push(((seat.frame, seat.material), seat.ends()));
             } else {
                 out.push(Self::Piece(*piece));
@@ -608,6 +655,22 @@ impl Cluster {
             gaps.remove(&self.seats(joint));
         }
         gaps
+    }
+
+    /// How much blows have left of the joints, out of 255. For [`Self::wear`].
+    pub fn worn(&self) -> impl Iterator<Item = ([u16; 2], u8)> + '_ {
+        let left = |j: &Joint| (255. * j.left / (j.area * j.bond.toughness)).round() as u8;
+        let all = self.joints.iter().map(move |j| (self.seats(j), left(j)));
+        all.filter(|&(_, left)| left < 255)
+    }
+
+    /// Wear joints that are like new.
+    pub fn wear(&mut self, worn: &BTreeMap<[u16; 2], u8>) {
+        for i in 0..self.joints.len() {
+            if let Some(&left) = worn.get(&self.seats(&self.joints[i])) {
+                self.joints[i].left *= f32::from(left) / 255.;
+            }
+        }
     }
 
     /// Part what stands from all that lost what it lay on. No weight has to be

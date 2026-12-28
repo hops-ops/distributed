@@ -32,7 +32,6 @@ pub(super) mod of {
     /// Cast iron under black paint.
     pub const IRON: Of = Of::new(Iron, 64);
     pub const PLASTER: Of = Of::new(Plasterboard, 1);
-    pub const BRICK: Of = Of::new(Brick, 0);
     pub const SLATE: Of = Of::new(Slate, 0);
     pub const TILE: Of = Of::new(Tile, 0);
     /// A pane that has a street before it.
@@ -46,6 +45,8 @@ pub(super) mod of {
     /// Bricks and lime, as a wall is inside.
     pub const CORE: Of = Of::new(Concrete, 1);
     pub const BRICKWORK: Of = Of(26, 0);
+    /// One by itself.
+    pub const BRICK: Of = Of(26, 1);
     pub const ASHLAR: Of = Of(26, 4);
     pub const RENDER: Of = Of(27, 0);
     pub const FLOOR: Of = Of(28, 4);
@@ -114,6 +115,8 @@ pub(crate) struct Works {
     pub(super) hall: [f32; 5],
     /// Where somebody has a light on in the evening, a bit for each floor.
     pub(super) lit: u32,
+    /// The tone of its walls.
+    pub(super) tone: f32,
 }
 
 /// A corner of a face: where it is, and where on its piece.
@@ -236,7 +239,11 @@ impl Works {
     ) {
         let mut order = [0, 1, 2];
         order.sort_by(|&a, &b| half[b].total_cmp(&half[a]));
-        let own = tone(middle);
+        let mut own = tone(middle);
+        if of.0 == of::BRICKWORK.0 {
+            // From the same kiln as those of the walls: `clay` in laid.wgsl.
+            own = ((self.tone * 7.3).fract() + (7. * own).floor()) / 7.3;
+        }
         for (across, k) in order.into_iter().enumerate() {
             let mut sides = order.into_iter().filter(|&o| o != k);
             let (a, b) = (sides.next().unwrap(), sides.next().unwrap());

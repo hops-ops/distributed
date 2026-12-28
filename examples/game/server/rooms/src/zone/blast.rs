@@ -136,7 +136,9 @@ mod tests {
 
     #[test]
     fn pillar_stops_the_charge_before_the_ground_behind_it() {
-        let solids = rooms::room_colliders(rooms::DEFAULT_SEED, (0, 0));
+        // A crystal stands in its middle, where nobody ever builds.
+        let solids = rooms::room_colliders(rooms::DEFAULT_SEED, (0, -6));
+        let radius = 1.5;
         let charge = Charge {
             player: PlayerId(1),
             from: [-5., 0., EYE_HEIGHT],
@@ -144,7 +146,7 @@ mod tests {
             first_person: true,
         };
         let [x, _, z] = charge.impact(&solids).unwrap();
-        assert!((x + 2.5).abs() < 0.001 && z > 0.5);
+        assert!((x + radius).abs() < 0.001 && z > 0.5, "{x} {z}");
     }
 
     #[test]

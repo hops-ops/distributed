@@ -128,15 +128,7 @@ impl BuildingStyle {
             origin,
             angle: if facing.is_finite() { facing } else { 0. },
         };
-        residential(
-            mesh,
-            frame,
-            radius,
-            self.bounded(),
-            Recipe::House,
-            false,
-            &mut Random::new(seed),
-        );
+        residential(mesh, frame, radius, self.bounded(), &mut Random::new(seed));
         mesh.placements.push(Placement {
             vertices: start..mesh.materials.len(),
             center: [origin[0], origin[2]],
@@ -158,8 +150,8 @@ struct Bays {
 }
 
 impl Bays {
-    fn new(half_width: f32, desired: u8, door: bool, vernacular: bool, columns: bool) -> Self {
-        let slots = desired + u8::from(!vernacular && door);
+    fn new(half_width: f32, desired: u8, door: bool, columns: bool) -> Self {
+        let slots = desired + u8::from(door);
         let count = slots.min((half_width * 2. / 0.32).floor().max(1.) as u8);
         let spacing = 1.65 * half_width / count as f32;
         // Make room for columns in the intervening wall piers.
@@ -178,10 +170,6 @@ impl Bays {
 
     fn is_door(self, bay: u8) -> bool {
         self.door && bay == self.count / 2
-    }
-
-    fn door_center(self) -> Option<f32> {
-        self.door.then(|| self.center(self.count / 2))
     }
 
     fn outer_half(self) -> f32 {
@@ -444,13 +432,7 @@ fn rectangular_roof(
     );
 }
 
-fn roof_for_style(
-    mesh: &mut Mesh,
-    frame: Frame,
-    half: [f32; 2],
-    eave: f32,
-    style: BuildingStyle,
-) -> f32 {
+fn roof_for_style(mesh: &mut Mesh, frame: Frame, half: [f32; 2], eave: f32, style: BuildingStyle) {
     let [x, z] = half;
     match style.roof {
         RoofForm::Gabled | RoofForm::Hipped | RoofForm::Spire => {
@@ -474,9 +456,6 @@ fn roof_for_style(
                     0.,
                     Surface::Metal,
                 );
-                eave + rise + 0.31
-            } else {
-                eave + rise
             }
         }
         RoofForm::Terraced | RoofForm::Dome => {
@@ -527,7 +506,6 @@ fn roof_for_style(
                     0.,
                     Surface::Metal,
                 );
-                top + 0.19
             } else {
                 frame.block(
                     mesh,
@@ -553,202 +531,14 @@ fn roof_for_style(
                         );
                     }
                 }
-                eave + 0.465
             }
         }
-    }
-}
-
-fn market_awning(
-    mesh: &mut Mesh,
-    frame: Frame,
-    half: [f32; 2],
-    radius: f32,
-    eave: f32,
-    style: BuildingStyle,
-) {
-    let [x, z] = half;
-    let projection = radius * 0.32;
-    let high = eave - 0.18;
-    let low = high - 0.22;
-    for j in 0..8 {
-        let a = -x + 2. * x * j as f32 / 8.;
-        let b = -x + 2. * x * (j + 1) as f32 / 8.;
-        let c = if j % 2 == 0 {
-            [0.72, 0.19, 0.10]
-        } else {
-            [0.94, 0.82, 0.51]
-        };
-        mesh.face_as(
-            &[
-                frame.point([a, high, z]),
-                frame.point([a, low, z + projection]),
-                frame.point([b, low, z + projection]),
-                frame.point([b, high, z]),
-            ],
-            c,
-            Surface::Fabric,
-        );
-        mesh.face_as(
-            &[
-                frame.point([a, low, z + projection]),
-                frame.point([a, low - 0.13, z + projection]),
-                frame.point([b, low - 0.13, z + projection]),
-                frame.point([b, low, z + projection]),
-            ],
-            tint(c, 0.89),
-            Surface::Fabric,
-        );
-    }
-    // Counter and crates stay inside the stall's collision circle.
-    frame.block_as(
-        mesh,
-        [0., 0.28, z + projection * 0.55],
-        [x * 1.76, 0.37, projection * 0.64],
-        tint(style.trim, 0.78),
-        Surface::Timber,
-    );
-    frame.block_as(
-        mesh,
-        [0., 0.65, z + projection * 0.55],
-        [x * 1.84, 0.075, projection * 0.75],
-        tint(style.wall, 0.84),
-        Surface::Timber,
-    );
-    for i in 0..3 {
-        let r = projection * 0.22;
-        let at = frame.point([x * (i as f32 - 1.) * 0.52, 0.725, z + projection * 0.55]);
-        let pigment = [[0.75, 0.34, 0.12], [0.27, 0.53, 0.43], [0.93, 0.65, 0.23]][i];
-        mesh.lathe_as(
-            at,
-            &[
-                (0., r * 0.76, style.trim),
-                (r * 0.44, r, pigment),
-                (r * 0.90, r * 0.91, pigment),
-                (r * 1.05, r * 0.85, GOLD),
-            ],
-            6,
-            frame.angle,
-            0.,
-            Surface::Masonry,
-        );
-    }
-    for sign in [-1., 1.] {
-        let top = frame.point([sign * x * 0.95, low, z + projection]);
-        let bottom = frame.point([sign * x * 0.95, 0.23, z + projection]);
-        mesh.limb_as(bottom, top, [0.028, 0.028], style.trim, 5, Surface::Timber);
     }
 }
 
 /// Real shafts, plinths and capitals engage the front wall. Their centers
 /// lie between the visible window bays, and their circular projection
 /// remains inside the original collision circle.
-/// A small site makes a trading stand with a broad canopy and wares on a
-/// continuous counter. Its full-size supports still mark the collision circle.
-fn market_stall(mesh: &mut Mesh, frame: Frame, radius: f32, region: Region, style: BuildingStyle) {
-    let (x, z) = (radius * 0.70, radius * 0.54);
-    let eave = 2.15;
-    let peak = 2.47;
-    let plinth = [
-        (-0.22, radius * 0.96, tint(style.wall, 0.70)),
-        (0.09, radius * 0.96, style.wall),
-        (0.14, radius * 0.92, tint(style.wall, 1.08)),
-    ];
-    mesh.lathe(frame.origin, &plinth, 12, frame.angle, 0.);
-    for u in [-1., 1.] {
-        for v in [-1., 1.] {
-            let foot = frame.point([u * x * 0.84, 0.14, v * z * 0.84]);
-            let top = frame.point([u * x * 0.84, eave, v * z * 0.84]);
-            mesh.limb_as(foot, top, [0.055, 0.045], style.trim, 6, Surface::Timber);
-        }
-    }
-    for sign in [-1., 1.] {
-        frame.block_as(
-            mesh,
-            [0., eave - 0.10, sign * z * 0.84],
-            [x * 1.84, 0.10, 0.09],
-            style.trim,
-            Surface::Timber,
-        );
-    }
-    let colors = [cloth_color(region), [0.92, 0.79, 0.52]];
-    for j in 0..8 {
-        let a = -x + 2. * x * j as f32 / 8.;
-        let b = a + x * 0.25;
-        let color = colors[j % 2];
-        mesh.face_as(
-            &[
-                frame.point([a, peak, 0.]),
-                frame.point([a, eave, z]),
-                frame.point([b, eave, z]),
-                frame.point([b, peak, 0.]),
-            ],
-            color,
-            Surface::Fabric,
-        );
-        mesh.face_as(
-            &[
-                frame.point([b, peak, 0.]),
-                frame.point([b, eave, -z]),
-                frame.point([a, eave, -z]),
-                frame.point([a, peak, 0.]),
-            ],
-            tint(color, 0.92),
-            Surface::Fabric,
-        );
-        mesh.face_as(
-            &[
-                frame.point([a, eave, z]),
-                frame.point([a, eave - 0.14, z]),
-                frame.point([b, eave - 0.14, z]),
-                frame.point([b, eave, z]),
-            ],
-            tint(color, 0.85),
-            Surface::Fabric,
-        );
-    }
-    // One continuous counter, a full-width lower cupboard and shelves at
-    // the back occupy the stand, with small containers above them.
-    frame.block_as(
-        mesh,
-        [0., 0.14, z * 0.10],
-        [1.76 * x, 0.87, z * 1.15],
-        tint(style.trim, 0.86),
-        Surface::Timber,
-    );
-    frame.block_as(
-        mesh,
-        [0., 1.01, z * 0.10],
-        [1.90 * x, 0.09, z * 1.30],
-        tint(style.wall, 0.94),
-        Surface::Timber,
-    );
-    frame.block_as(
-        mesh,
-        [0., 0.14, -z * 0.73],
-        [1.76 * x, 1.26, z * 0.28],
-        style.trim,
-        Surface::Timber,
-    );
-    for i in 0..3 {
-        let at = frame.point([x * (i as f32 - 1.) * 0.52, 1.10, z * 0.16]);
-        let r = (radius * 0.12).clamp(0.07, 0.18);
-        let pigment = [[0.77, 0.34, 0.13], [0.22, 0.49, 0.43], [0.89, 0.61, 0.22]][i];
-        mesh.lathe(
-            at,
-            &[
-                (0., r * 0.64, style.trim),
-                (r * 0.35, r, pigment),
-                (r * 1.1, r * 0.87, pigment),
-                (r * 1.2, r * 0.91, GOLD),
-            ],
-            8,
-            frame.angle,
-            0.,
-        );
-    }
-}
-
 fn facade_columns(
     mesh: &mut Mesh,
     frame: Frame,
@@ -833,117 +623,16 @@ fn facade_columns(
     );
 }
 
-/// Timber stays in the apron under the glazing. On the street wall its
-/// two rail fields terminate at the door jambs, even for an off-center bay.
-fn under_window_rails(
-    mesh: &mut Mesh,
-    frame: Frame,
-    [width, depth]: [f32; 2],
-    [base, height]: [f32; 2],
-    edge: f32,
-    bays: Bays,
-    style: BuildingStyle,
-) {
-    let y = base + height * 0.23;
-    let thickness = (edge * 0.58).min(height * 0.07);
-    let intervals = if let Some(x) = bays.door_center() {
-        let clear = bays.outer_half() + thickness * 0.25;
-        [[-width, x - clear], [x + clear, width]]
-    } else {
-        [[-width, width], [0., 0.]]
-    };
-    for [lo, hi] in intervals {
-        let span = hi - lo;
-        if span <= thickness * 2. {
-            continue;
-        }
-        frame.block_as(
-            mesh,
-            [(lo + hi) * 0.5, y, depth],
-            [span, thickness, edge * 0.48],
-            style.trim,
-            Surface::Timber,
-        );
-        // The diagonal feet bear on the sole plate. A short door post
-        // closes each rail against the jamb instead of hanging in plaster.
-        frame.block_as(
-            mesh,
-            [(lo + hi) * 0.5, base, depth],
-            [span, thickness, edge * 0.52],
-            tint(style.trim, 0.85),
-            Surface::Timber,
-        );
-        if let Some(door) = bays.door_center() {
-            let jamb = if hi < door {
-                hi - thickness * 0.5
-            } else {
-                lo + thickness * 0.5
-            };
-            frame.block_as(
-                mesh,
-                [jamb, base, depth],
-                [thickness, y - base + thickness, edge * 0.56],
-                style.trim,
-                Surface::Timber,
-            );
-        }
-        let r = (thickness * 0.36).min(span * 0.06);
-        // The short knees support the rail from below, with enough margin
-        // for the brace's thickness at either end of a narrow rail field.
-        for sign in [-1., 1.] {
-            let mid = (lo + hi) * 0.5;
-            let lower = frame.point([
-                mid + sign * (span * 0.5 - r * 1.5),
-                base + thickness * 0.65,
-                depth + r * 0.4,
-            ]);
-            let upper = frame.point([mid + sign * span * 0.27, y + r * 0.5, depth + r * 0.4]);
-            mesh.limb_as(lower, upper, [r, r], style.trim, 4, Surface::Timber);
-        }
-    }
-}
-
-fn residential(
-    mesh: &mut Mesh,
-    frame: Frame,
-    radius: f32,
-    style: BuildingStyle,
-    recipe: Recipe,
-    vernacular: bool,
-    rng: &mut Random,
-) {
+fn residential(mesh: &mut Mesh, frame: Frame, radius: f32, style: BuildingStyle, rng: &mut Random) {
     // Use an inscribed rectangle with room for projecting frame and sill.
-    let scale = match recipe {
-        Recipe::Market => 0.70,
-        Recipe::House if vernacular => 0.85,
-        _ => 0.88,
-    };
-    let extent = (radius - 0.08).max(radius * 0.65) * scale;
+    let extent = (radius - 0.08).max(radius * 0.65) * 0.88;
     let z = extent / (style.frontage * style.frontage + 1.).sqrt();
     let x = z * style.frontage;
     let half = [x, z];
-    if vernacular && recipe == Recipe::House {
-        mesh.lathe(
-            frame.origin,
-            &[
-                (-0.34, radius * 0.98, tint(style.wall, 0.64)),
-                (0.025, radius * 0.98, tint(style.wall, 0.79)),
-                (0.09, radius * 0.96, tint(style.wall, 0.87)),
-            ],
-            16,
-            frame.angle,
-            0.,
-        );
-    }
-    let footing = if vernacular {
-        (radius * 0.48).max(0.34)
-    } else {
-        0.34
-    };
     frame.block(
         mesh,
-        [0., -footing, 0.],
-        [2.12 * x, footing + 0.12, 2.12 * z],
+        [0., -0.34, 0.],
+        [2.12 * x, 0.46, 2.12 * z],
         tint(style.wall, 0.67),
     );
     frame.block(
@@ -965,7 +654,7 @@ fn residential(
             [2. * x, floor_height, 2. * z],
             tint(style.wall, rng.range(0.96, 1.05)),
         );
-        if floor > 0 || recipe == Recipe::Guildhall {
+        if floor > 0 {
             frame.block_as(
                 mesh,
                 [0., base - 0.055, 0.],
@@ -1010,18 +699,7 @@ fn residential(
             // get a separate entrance bay on the ground floor.
             let door = floor == 0 && side == 0;
             let columns = door && style.columns > 0;
-            let bays = Bays::new(width, desired, door, vernacular, columns);
-            if vernacular && recipe == Recipe::House && style.frontage > 1.40 {
-                under_window_rails(
-                    mesh,
-                    f,
-                    [width, depth],
-                    [base, floor_height],
-                    edge,
-                    bays,
-                    style,
-                );
-            }
+            let bays = Bays::new(width, desired, door, columns);
             for bay in 0..bays.count {
                 let door = bays.is_door(bay);
                 let sill = base + floor_height * if door { 0.04 } else { 0.34 };
@@ -1037,65 +715,24 @@ fn residential(
             }
         }
     }
-    if vernacular && matches!(recipe, Recipe::House | Recipe::Guildhall) {
-        let bays = Bays::new(x, style.window_bays, true, vernacular, style.columns > 0);
-        let door_x = bays.door_center().expect("street wall has a door");
-        let width = bays.spacing * 1.05;
-        let end = ((radius * 0.94).powi(2) - (door_x.abs() + width * 0.5).powi(2))
-            .max(z * z)
-            .sqrt();
-        let length = (end - z).max(0.02);
-        // A stone landing spans the remaining part of the house's reserved
-        // circle and meets the street at its approach. The upper step comes
-        // up to the entrance sill without extending past the footprint.
-        frame.block(
-            mesh,
-            [door_x, -0.10, z + length * 0.5],
-            [width, 0.22, length],
-            tint(style.wall, 0.82),
-        );
-        frame.block(
-            mesh,
-            [door_x, 0.12, z + length * 0.23],
-            [width * 0.94, 0.13, length * 0.46],
-            tint(style.wall, 1.04),
-        );
-    }
     let eave = y + height;
-    let street_bays = Bays::new(x, style.window_bays, true, vernacular, style.columns > 0);
+    let street_bays = Bays::new(x, style.window_bays, true, style.columns > 0);
     facade_columns(mesh, frame, half, floor_height, style, street_bays);
     // A photographed triangular roofline belongs to the street facade.
-    // Rotate the authored gable's ridge so its end faces the entrance;
-    // ordinary regional cottages still use their long, street-side eaves.
-    let (roof_frame, roof_half) = if !vernacular && style.roof == RoofForm::Gabled {
+    // Rotate the gable's ridge so its end faces the entrance.
+    let (roof_frame, roof_half) = if style.roof == RoofForm::Gabled {
         (frame.turn(FRAC_PI_2), [z, x])
     } else {
         (frame, half)
     };
-    let peak = roof_for_style(
+    roof_for_style(
         mesh,
         roof_frame,
         roof_half,
         eave,
         BuildingStyle { height, ..style },
     );
-    if recipe == Recipe::Guildhall {
-        sun_finial(mesh, frame, peak, (radius * 0.15).clamp(0.16, 0.38));
-    }
-    if recipe == Recipe::Market {
-        market_awning(
-            mesh,
-            frame,
-            half,
-            radius,
-            (y + floor_height).min(2.3),
-            style,
-        );
-    }
-    if radius > 1.45
-        && recipe != Recipe::Market
-        && !matches!(style.roof, RoofForm::Dome | RoofForm::Spire)
-    {
+    if radius > 1.45 && !matches!(style.roof, RoofForm::Dome | RoofForm::Spire) {
         frame.block(
             mesh,
             [x * 0.55, eave - 0.15, -z * 0.35],
@@ -1109,139 +746,6 @@ fn residential(
             style.trim,
         );
     }
-    if matches!(recipe, Recipe::Market | Recipe::Guildhall) {
-        let lamp = frame.point([x * 0.62, y + floor_height * 0.58, z + 0.07]);
-        lantern(mesh, lamp, 0.60);
-    }
-}
-
-pub(super) fn civil_building(
-    mesh: &mut Mesh,
-    frame: Frame,
-    radius: f32,
-    region: Region,
-    recipe: Recipe,
-    rng: &mut Random,
-) {
-    let mut style = BuildingStyle::regional(region, radius, rng);
-    // Vernacular roof pitches, proportions and local pigments distinguish
-    // cottages from ceremonial buildings and from one another.
-    if recipe == Recipe::House {
-        let wood = matches!(region, Region::Forest | Region::Meadow);
-        style.frontage = rng.range(1.38, 1.95);
-        style.window_bays = (radius * 1.65).round().clamp(2., 5.) as u8;
-        // The 2.4 m collision cylinder reaches the eaves of the ordinary
-        // dwelling. Its pitched roof and attic remain decorative skyline.
-        style.storeys = 1;
-        style.height = 2.15;
-        style.columns = if radius > 3.1 && rng.sample() > 0.7 {
-            2
-        } else {
-            0
-        };
-        if wood {
-            style.roof = if rng.sample() >= 0.36 {
-                RoofForm::Gabled
-            } else {
-                RoofForm::Hipped
-            };
-            style.roof_rise = rng.range(0.34, 0.56);
-            let wood_roofs = [[0.41, 0.20, 0.10], [0.35, 0.31, 0.22], roof_color(region)];
-            style.roof_color = tint(
-                wood_roofs[(rng.sample() * 3.).floor() as usize],
-                rng.range(0.90, 1.08),
-            );
-            style.wall = blend(style.wall, [0.89, 0.78, 0.56], 0.32);
-        } else if region == Region::Steppe {
-            // Modest adobe homes have shaded flat roofs, with domed roofs
-            // reserved primarily for the civic skyline.
-            style.roof = if radius >= 1.6 && rng.sample() > 0.84 {
-                RoofForm::Dome
-            } else {
-                RoofForm::Terraced
-            };
-        }
-    }
-    if recipe == Recipe::Market && radius < 2.0 {
-        market_stall(mesh, frame, radius, region, style);
-        return;
-    }
-    match recipe {
-        Recipe::Market => {
-            style.height = 1.58 + radius.min(2.) * 0.22;
-            style.storeys = 1;
-            style.frontage = 1.8;
-            style.window_bays = 2;
-            style.columns = 0;
-        }
-        Recipe::Guildhall => {
-            style.height = (radius * 2.0 + 1.5).min(7.0);
-            style.storeys = if radius >= 2.3 { 3 } else { 2 };
-            style.window_bays = 3;
-            style.columns = 4;
-            style.frontage = 1.35;
-        }
-        _ => {}
-    }
-    residential(mesh, frame, radius, style, recipe, true, rng);
-    if recipe == Recipe::Guildhall {
-        let y = (0.25 + style.height.clamp(1.50, radius * 2.5 + 2.)) * 0.54;
-        let z = (radius - 0.08).max(radius * 0.65) * 0.88
-            / (style.frontage * style.frontage + 1.).sqrt();
-        banner(
-            mesh,
-            frame,
-            [0., y, z + 0.07],
-            [(radius * 0.56).min(0.75), y.min(1.40)],
-            cloth_color(region),
-        );
-    }
-}
-
-pub(super) fn colonnade(
-    mesh: &mut Mesh,
-    frame: Frame,
-    radius: f32,
-    region: Region,
-    rng: &mut Random,
-) {
-    let style = BuildingStyle::regional(region, radius, rng);
-    let x = radius * 0.68;
-    let z = radius * 0.40;
-    let base = 0.23;
-    frame.block(
-        mesh,
-        [0., -0.22, 0.],
-        [2.15 * x, 0.45, 2.15 * z],
-        tint(style.wall, 0.76),
-    );
-    // Rear wall and engaged pillars frame a sheltered market loggia.
-    frame.block(
-        mesh,
-        [0., base, -z * 0.69],
-        [2. * x, 1.85, z * 0.42],
-        style.wall,
-    );
-    for i in [-1., 0., 1.] {
-        let p = frame.point([i * x * 0.79, base, z * 0.65]);
-        let r = (radius * 0.15).min(0.20);
-        mesh.lathe(
-            p,
-            &[
-                (0., r * 1.25, style.wall),
-                (0.12, r * 1.1, style.wall),
-                (0.19, r * 0.82, GOLD),
-                (1.66, r * 0.70, style.wall),
-                (1.77, r * 1.12, style.wall),
-                (1.85, r * 1.25, GOLD),
-            ],
-            8,
-            frame.angle,
-            0.04,
-        );
-    }
-    frame.block(mesh, [0., 2.08, 0.], [2.15 * x, 0.18, 2.15 * z], style.wall);
-    roof_for_style(mesh, frame, [x, z], 2.26, style);
 }
 
 #[cfg(test)]
@@ -1263,56 +767,30 @@ mod tests {
         let floor_height = 2.15;
         for width in [0.20, 0.42, 0.8, 1.15, 2.55] {
             let depth = width * 0.60;
-            let edge = (width * 0.12f32).clamp(0.035, 0.13);
             for desired in 1..=6 {
-                for vernacular in [true, false] {
-                    let bays = Bays::new(width, desired, true, vernacular, true);
-                    let door = bays.door_center().unwrap();
-                    let mut braces = Mesh::default();
-                    under_window_rails(
-                        &mut braces,
-                        FRAME,
-                        [width, depth],
-                        [base, floor_height],
-                        edge,
-                        bays,
-                        style,
-                    );
-                    // No triangle may span the door, or reach the lowest
-                    // point of the projecting window sills.
-                    for tri in braces.indices.as_chunks::<3>().0 {
-                        let points = tri.map(|i| braces.positions.as_chunks::<3>().0[i as usize]);
-                        let lo = points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
-                        let hi = points
-                            .iter()
-                            .map(|p| p[0])
-                            .fold(f32::NEG_INFINITY, f32::max);
-                        assert!(hi <= door - bays.outer_half() || lo >= door + bays.outer_half());
-                        assert!(points.iter().all(|p| p[1] < base + floor_height * 0.31));
+                let bays = Bays::new(width, desired, true, true);
+                let mut columns = Mesh::default();
+                facade_columns(
+                    &mut columns,
+                    FRAME,
+                    [width, depth],
+                    floor_height,
+                    style,
+                    bays,
+                );
+                for tri in columns.indices.as_chunks::<3>().0 {
+                    let points = tri.map(|i| columns.positions.as_chunks::<3>().0[i as usize]);
+                    if points.iter().all(|p| p[1] >= base + floor_height * 0.90) {
+                        continue; // The frieze spans above the lintels.
                     }
-                    let mut columns = Mesh::default();
-                    facade_columns(
-                        &mut columns,
-                        FRAME,
-                        [width, depth],
-                        floor_height,
-                        style,
-                        bays,
-                    );
-                    for tri in columns.indices.as_chunks::<3>().0 {
-                        let points = tri.map(|i| columns.positions.as_chunks::<3>().0[i as usize]);
-                        if points.iter().all(|p| p[1] >= base + floor_height * 0.90) {
-                            continue; // The frieze spans above the lintels.
-                        }
-                        let lo = points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
-                        let hi = points
-                            .iter()
-                            .map(|p| p[0])
-                            .fold(f32::NEG_INFINITY, f32::max);
-                        for bay in 0..bays.count {
-                            let x = bays.center(bay);
-                            assert!(hi <= x - bays.outer_half() || lo >= x + bays.outer_half());
-                        }
+                    let lo = points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+                    let hi = points
+                        .iter()
+                        .map(|p| p[0])
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    for bay in 0..bays.count {
+                        let x = bays.center(bay);
+                        assert!(hi <= x - bays.outer_half() || lo >= x + bays.outer_half());
                     }
                 }
             }

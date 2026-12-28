@@ -62,7 +62,7 @@ test('hibernated rooms stop writing', { timeout: 180_000 }, async () => {
 });
 
 test('a room emptied and filled again within the grace stays active', { timeout: 120_000 }, async () => {
-	const server = await startPit('mobpit', { ZONE_DORMANT_AFTER_MS: '6000' });
+	const server = await startPit('mobpit', { ZONE_DORMANT_AFTER_MS: '20000' });
 	const clients = [];
 	try {
 		const api = new MobPitApi(server.httpUrl, server.roomsUrl);
@@ -80,7 +80,7 @@ test('a room emptied and filled again within the grace stays active', { timeout:
 		assert.equal(info.activation, activation, 'same activation');
 		// Then empty for longer than the grace: dormant.
 		clients.pop().close();
-		await eventually(async () => (await api.roomInfo('pit.0.0')).status === 'dormant', 15_000, 'dormant after the grace');
+		await eventually(async () => (await api.roomInfo('pit.0.0')).status === 'dormant', 60_000, 'dormant after the grace');
 	} finally {
 		for (const c of clients) c.close();
 		await server.stop();

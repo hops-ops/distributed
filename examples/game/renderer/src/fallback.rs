@@ -1,7 +1,7 @@
 //! GPU-independent mesh exports for the optional Babylon habitat renderer.
 //! They use the same room survey, architecture and botany as WebGPU and
 //! never mount or request a WebGPU device.
-use crate::{actors, architecture, habitat, terrain_mesh};
+use crate::{actors, architecture, guardian, habitat, terrain_mesh};
 use distributed_game_world::{
     architecture::{foundry, Mesh as Architecture, Region},
     botany::Detail,
@@ -187,7 +187,23 @@ pub fn fallback_room(
 /// The same original wardens and guardians, authored with feet at y=0.
 #[wasm_bindgen(js_name = fallbackActor)]
 pub fn fallback_actor(mob: bool, tier: u8, accent: u32) -> HabitatMesh {
-    let actor = actors::build(mob, tier, accent);
+    if mob {
+        let skin = guardian::build(tier, 1).skin;
+        let corners = skin.uv.as_chunks::<2>().0.iter();
+        let open = skin.colors.as_chunks::<4>().0;
+        return HabitatMesh {
+            colors: corners
+                .zip(open)
+                .flat_map(|(uv, [open, ..])| {
+                    guardian::paint(tier, uv[1].round() as usize % 8)
+                        .map(|c| c * (0.3 + 0.7 * open))
+                })
+                .collect(),
+            positions: skin.positions,
+            indices: skin.indices,
+        };
+    }
+    let actor = actors::adventurer(accent);
     HabitatMesh {
         positions: actor.positions,
         colors: actor.colors,

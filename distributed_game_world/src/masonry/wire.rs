@@ -5,6 +5,10 @@ use super::{Loose, Piece, Plan, MOST};
 /// Set in a seat's number where the voxels follow.
 const WORN: u16 = 1 << 15;
 
+/// So many seats, one after the other, are a part of a building. Most blows
+/// change one or two, and all else may stay as it is.
+pub const PART: usize = 64;
+
 fn bytes(plan: &Plan, seat: u16) -> Option<usize> {
     Some(plan.seats.get(usize::from(seat))?.volume().div_ceil(8))
 }
@@ -78,17 +82,18 @@ pub fn unpack_loose(plan: &Plan, mut data: &[u8]) -> Vec<Loose> {
     out
 }
 
-/// What of the plan stands no longer as it was built: each such seat, then the
-/// pieces still in it.
-pub fn pack_damage(plan: &Plan, standing: &[Piece]) -> Vec<u8> {
-    let mut left = vec![Vec::new(); plan.seats.len()];
-    for piece in standing {
-        left[usize::from(piece.seat)].push(*piece);
-    }
-    let mut out = Vec::new();
-    for (seat, pieces) in left.iter().enumerate() {
-        let seat = seat as u16;
-        if pieces[..] != [plan.whole(seat)] {
+/// What of the plan stands no longer as it was built, for each [`PART`]: each such
+/// seat, then the pieces still in it. Put together they are the damage of all.
+pub fn pack_damage(plan: &Plan, standing: &[Piece]) -> Vec<Vec<u8>> {
+    let mut left = standing.to_vec();
+    left.sort_by_key(|p| p.seat);
+    let mut left = &left[..];
+    let mut out = vec![Vec::new(); plan.seats.len().div_ceil(PART)];
+    for seat in 0..plan.seats.len() as u16 {
+        let (pieces, rest) = left.split_at(left.iter().take_while(|p| p.seat == seat).count());
+        left = rest;
+        if pieces != [plan.whole(seat)] {
+            let out = &mut out[usize::from(seat) / PART];
             out.extend(seat.to_le_bytes());
             out.push(pieces.len() as u8);
             out.extend(pack(plan, pieces));
@@ -99,22 +104,24 @@ pub fn pack_damage(plan: &Plan, standing: &[Piece]) -> Vec<u8> {
 
 /// The pieces that stand, from [`pack_damage`]. Nothing is damaged where the
 /// bytes make no sense.
-pub fn unpack_damage(plan: &Plan, data: &[u8]) -> Vec<Piece> {
-    let mut left: Vec<Vec<Piece>> = (0..plan.seats.len() as u16)
-        .map(|seat| vec![plan.whole(seat)])
-        .collect();
-    let mut data = data;
+pub fn unpack_damage(plan: &Plan, mut data: &[u8]) -> Vec<Piece> {
+    let whole = |seats: std::ops::Range<u16>| seats.map(|seat| plan.whole(seat));
+    let (mut left, mut next) = (Vec::with_capacity(plan.seats.len()), 0);
     while let [a, b, count, rest @ ..] = data {
         let seat = u16::from_le_bytes([*a, *b]);
-        let Some(long) = bytes(plan, seat) else { break };
+        let Some(long) = bytes(plan, seat).filter(|_| seat >= next) else {
+            break;
+        };
         // Parts of a stone are never whole, so they are all of one length.
         let worn = rest.get(1).is_some_and(|high| high & 0x80 != 0);
         let long = usize::from(*count) * if worn { 2 + long } else { 2 };
         let Some(pieces) = rest.get(..long).and_then(|d| unpack(plan, d)) else {
             break;
         };
-        left[usize::from(seat)] = pieces;
-        data = &rest[long..];
+        left.extend(whole(next..seat));
+        left.extend(pieces);
+        (next, data) = (seat + 1, &rest[long..]);
     }
-    left.into_iter().flatten().collect()
+    left.extend(whole(next..plan.seats.len() as u16));
+    left
 }

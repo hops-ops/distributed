@@ -132,12 +132,10 @@ function inspectSurface(room) {
 /** A wet bank must leave the foundations dry, level and consistent with the
  * collider used by the actual Rust laser query. */
 function inspectFoundations(room) {
-	let highest;
 	for (const obstacle of room.layout.obstacles) {
 		const base = at(room, obstacle.x, obstacle.y)?.height;
 		if (base === undefined) continue;
 		assert.ok(base >= waterline, `${roomName(room)} submerged obstacle at ${obstacle.x}, ${obstacle.y}`);
-		if (!highest || base > highest.base) highest = { obstacle, base };
 		for (let i = 0; i < 8; i++) {
 			const angle = (i + 0.5) * Math.PI / 4;
 			const reach = obstacle.r + 0.3;
@@ -153,12 +151,11 @@ function inspectFoundations(room) {
 			report.maxPadVariation = Math.max(report.maxPadVariation, variation);
 		}
 		report.pads += 1;
-	}
-	if (highest) {
-		const { obstacle, base } = highest;
+		// Cover has a collider of one height. A building has one for each of its
+		// pieces: from above one meets those, or the ground below an arch.
 		const hit = pures.laserPath({ seed: room.seed, roomX: room.x, roomY: room.y, x: obstacle.x, y: obstacle.y, z: base + WORLD.obstacleHeight + 1, dx: 0, dy: 0, dz: -1 })[0];
-		assert.ok(hit && Math.abs(hit.z - base - WORLD.obstacleHeight) < 0.001, `${roomName(room)} obstacle collider above ${obstacle.x}, ${obstacle.y}: ${hit?.z}, expected ${base + WORLD.obstacleHeight}`);
-		report.colliderProbes += 1;
+		assert.ok(hit?.z > base - 0.001, `${roomName(room)} nothing solid at ${obstacle.x}, ${obstacle.y}: ${hit?.z}, ground at ${base}`);
+		if (Math.abs(hit.z - base - WORLD.obstacleHeight) < 0.001) report.colliderProbes += 1;
 	}
 }
 
@@ -376,6 +373,7 @@ console.log(`Water passages (${sweep ? 'full + sweep' : full ? 'full' : 'quick'}
 console.log(`${report.channels} continuous 10m channels, ${report.wetSeams} flooded doorway centres, ${report.passages} handoffs, ${report.longerApproaches} longer entry/exit walks, ${report.bankWalks} bank-to-bank spawn walks, ${report.wetFrames.toLocaleString('en-US')} submerged movement frames.`);
 console.log(`${report.wetCells.toLocaleString('en-US')} walkable wet cells (maximum grade ${report.steepestWetGrade.toFixed(3)}), ${report.surfaceProbes} matching floor queries (maximum error ${report.maxSurfaceError.toFixed(6)}m).`);
 assert.ok(report.swimFrames > 0 && report.floatingHandoffs > 0, 'survey must cover swimming between rooms');
+assert.ok(report.colliderProbes > 0, 'survey must cover obstacles of the usual height');
 console.log(`${report.swimFrames.toLocaleString('en-US')} swimming frames, ${report.floatingHandoffs} swimming handoffs, maximum flotation error ${report.maxFloatError.toFixed(6)}m.`);
 console.log(`${report.pads.toLocaleString('en-US')} dry obstacle pads (maximum variation ${report.maxPadVariation.toFixed(4)}m), ${report.colliderProbes} matching obstacle raycasts. Maximum moving floor error ${report.maxGroundError.toFixed(6)}m.`);
 console.log(`PASS in ${((performance.now() - began) / 1000).toFixed(2)}s.`);

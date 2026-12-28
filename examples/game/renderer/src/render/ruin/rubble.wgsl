@@ -6,8 +6,9 @@ fn rubble(c:Cut,kind:i32)->Finish{
         return Finish(wood.rgb*(1.-.22*smoothstep(.049,.018,c.edge)*old),wood.a,vec3(0.),.84,0.);
     }
     if kind==2 {return pointing(c);}
-    // Every stone came from another part of the quarry.
-    let r=fract(c.tone*vec4(5.1,9.7,13.3,3.7));
+    // Every stone came from another part of the quarry, unless all are from one bed.
+    var r=fract(c.tone*vec4(5.1,9.7,13.3,3.7));
+    if c.paint%8==1 {r=vec4(.40+.25*r.x,.5*r.yz,r.w);}
     let q=c.own+vec3(c.tone*17.,r.y*9.,r.w*23.);
     let lump=grains(q,.075);
     let dent=detail(c,q.yzx,.021);
@@ -25,6 +26,12 @@ fn rubble(c:Cut,kind:i32)->Finish{
         color=mix(color,vec3(.340,.350,.352)*(.8+.5*r.x),step(.70,r.y));
         color=mix(color,vec3(.360,.300,.268),step(.92,r.z));
         core=mix(vec3(.560,.480,.365),vec3(.620,.560,.460),r.x);
+        if c.paint>=8 {
+            // That of the steppe has more iron in it.
+            color=mix(vec3(.430,.300,.180),vec3(.690,.545,.360),r.x);
+            color=mix(color,vec3(.480,.265,.165),step(.80,r.z));
+            core=mix(vec3(.620,.450,.270),vec3(.680,.540,.360),r.x);
+        }
         // Few still show the layers that they were laid down in.
         let bed=detail(c,vec3(q.x*.20,q.y+.030*lump.y,q.z*.20),.024);
         color*=1.+.22*(bed.x-.5)*step(.90,r.w)+.10*(bed.y-.5);

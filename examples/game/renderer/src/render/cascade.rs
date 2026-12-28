@@ -2,7 +2,10 @@
 //! are prepared from the surveyed collision terrain; only their animated
 //! water, mist and seasonal ice state is updated while resident.
 use super::*;
-use distributed_game_three::three_rs_wasm::material::{Filter, MeshStandardMaterial, Wrapping};
+use distributed_game_three::three_rs_wasm::{
+    material::{Filter, MeshStandardMaterial, Wrapping},
+    shader::DEFAULT_SURFACE,
+};
 use distributed_game_world::{
     ecology::WaterField,
     water::ice::{CascadeHistory, DriftContact, FrozenCascade},
@@ -68,10 +71,22 @@ async fn program(
     source: &str,
     transparent: bool,
 ) -> Result<Arc<Material>, String> {
-    let source = format!("{}\n{}", include_str!("climate.wgsl"), source);
-    let shader = ShaderProgram::new(gpu.renderer(), &source, &[climate])
-        .await
-        .map_err(|e| e.to_string())?;
+    let source = [
+        include_str!("climate.wgsl"),
+        include_str!("sight.wgsl"),
+        source,
+    ]
+    .join("\n");
+    let shader = ShaderProgram::with_surface(
+        gpu.renderer(),
+        &source,
+        DEFAULT_SURFACE,
+        AIR,
+        &[climate],
+        &[],
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let mut material = MeshBasicMaterial::default();
     material.properties.vertex_program = Some(Arc::new(shader));
     material.properties.vertex_colors = true;
@@ -176,14 +191,22 @@ impl CascadeRenderer {
         props.transparent = true;
         props.depth_write = false;
         let mut rock = MeshStandardMaterial::default();
-        let cliff = format!(
-            "{}\n{}",
+        let cliff = [
             include_str!("climate.wgsl"),
-            include_str!("cascade/cliff.wgsl")
-        );
-        let stone = ShaderProgram::new(gpu.renderer(), &cliff, &[climate])
-            .await
-            .map_err(|e| e.to_string())?;
+            include_str!("sight.wgsl"),
+            include_str!("cascade/cliff.wgsl"),
+        ]
+        .join("\n");
+        let stone = ShaderProgram::with_surface(
+            gpu.renderer(),
+            &cliff,
+            DEFAULT_SURFACE,
+            AIR,
+            &[climate],
+            &[],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         rock.properties.vertex_program = Some(Arc::new(stone));
         rock.properties.vertex_colors = true;
         rock.properties.side = Side::Double;

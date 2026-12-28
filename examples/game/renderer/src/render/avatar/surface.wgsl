@@ -168,5 +168,5 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.emissive+=incident*reflectance*(1.-.71*m.roughness)*max(leather,max(coat,m.metalness));
         }
     }
-    return m;
+    return without_sky(s,m,.48);
 }

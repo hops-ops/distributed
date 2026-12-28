@@ -7,7 +7,10 @@ use super::{
 };
 use crate::grid;
 use distributed_game::collide::{Collider, Colliders, Ray, RayHit};
-use distributed_game_world::masonry::{wire, Building, Firm, Frame, Loose, Piece, Plan, CELL, V3};
+use distributed_game_world::masonry::{
+    wire::{self, PART},
+    Building, Firm, Frame, Loose, Piece, Plan, CELL, V3,
+};
 use std::f32::consts::FRAC_1_SQRT_2;
 
 const RUIN: u32 = 28_403;
@@ -23,6 +26,11 @@ pub struct Site {
 }
 
 impl Site {
+    /// Which way a front looks that is turned by so many quarters.
+    pub fn facing(turn: u8) -> [f32; 2] {
+        [[0., -1.], [1., 0.], [0., 1.], [-1., 0.]][usize::from(turn % 4)]
+    }
+
     /// The ground that it covers: lowest and highest x and y.
     pub fn area(&self) -> [[f32; 2]; 2] {
         let mut half = self.what.size().map(|v| 0.5 * v);
@@ -49,6 +57,17 @@ impl Site {
         dx * dx + dy * dy > r * r
     }
 
+    /// Lowest and highest ground below and beside it.
+    pub fn relief(&self, ground: impl Fn(f32, f32) -> Option<f32>) -> Option<[f32; 2]> {
+        relief(self.area(), ground)
+    }
+
+    /// Its pieces, as they were laid. The same key gives the same ones.
+    fn plan(&self, key: u32, ground: impl Fn(f32, f32) -> Option<f32>) -> Option<Plan> {
+        let [_, high] = self.relief(ground)?;
+        Some(self.what.plan(key, self.frame(high - self.what.depth())))
+    }
+
     /// The lattice of its pieces, with level 0 at a height.
     fn frame(&self, level: f32) -> Frame {
         const HALF: f32 = FRAC_1_SQRT_2;
@@ -70,6 +89,7 @@ fn kind(seed: u32, room: (i32, i32)) -> Option<Building> {
         ((1, 1), ..) => Building::Shop,
         ((-3, 2), ..) => Building::Temple,
         ((-2, 2), ..) => Building::Castle,
+        ((2, 2), ..) => Building::Workshop,
         (_, 0, _) => Building::Wall,
         (_, 1, _) => Building::Cottage,
         (_, 2, 0..=2) => Building::House,
@@ -275,16 +295,25 @@ fn relief([from, to]: [[f32; 2]; 2], ground: impl Fn(f32, f32) -> Option<f32>) -
     Some(found)
 }
 
-/// The pieces of what stands in a room, as they were laid.
+/// The pieces of all that stands in a room, as they were laid: of what it has a
+/// lot for, and then of its [`village`](super::village::sites).
 pub fn plan(
     ctx: &PitRoomContext,
     sites: &Sites,
+    village: &[Option<Site>],
     ground: impl Fn(f32, f32) -> Option<f32>,
 ) -> Option<Plan> {
-    let site = sites.ruin?;
-    let [_, high] = relief(site.area(), ground)?;
     let key = grid::mix(ctx.seed, RUIN + 1, ctx.x, ctx.y);
-    Some(site.what.plan(key, site.frame(high - site.what.depth())))
+    let small = (1..)
+        .zip(village)
+        .map(|(i, site)| (grid::hash32(key ^ i), site));
+    let mut plans = [(key, &sites.ruin)]
+        .into_iter()
+        .chain(small)
+        .filter_map(|(key, site)| site.as_ref()?.plan(key, &ground));
+    let mut all = plans.next()?;
+    plans.for_each(|plan| all.join(plan));
+    Some(all)
 }
 
 /// What is lighter than this gives way to a body where it lies (kg).
@@ -424,13 +453,33 @@ pub struct PiecesReport {
     pub parking: Vec<u8>,
 }
 
+/// What stands of each [`PART`] of a building, and its [`solids`].
+pub(super) type Stands = Vec<(Vec<Piece>, Vec<(Collider, f32)>)>;
+
 impl PiecesReport {
     pub(super) fn of(&self, ctx: &PitRoomContext) -> bool {
         (self.seed, self.x, self.y) == (ctx.seed, ctx.x, ctx.y)
     }
 
-    pub(super) fn standing(&self, plan: &Plan) -> Vec<(Collider, f32)> {
-        solids(plan, &wire::unpack_damage(plan, &self.damage), &[])
+    /// The [`solids`] of what stands. The parts that stand as they `did` keep
+    /// theirs: to make all of them takes long.
+    pub(super) fn standing<'a>(
+        &self,
+        plan: &Plan,
+        did: &'a mut Stands,
+    ) -> impl Iterator<Item = (Collider, f32)> + 'a {
+        did.resize_with(plan.seats.len().div_ceil(PART), Default::default);
+        let all = wire::unpack_damage(plan, &self.damage);
+        let mut left = &all[..];
+        for (part, (did, blocks)) in did.iter_mut().enumerate() {
+            let here = left.partition_point(|p| usize::from(p.seat) / PART <= part);
+            let (stands, rest) = left.split_at(here);
+            left = rest;
+            if *did != stands {
+                (*did, *blocks) = (stands.to_vec(), solids(plan, stands, &[]));
+            }
+        }
+        did.iter().flat_map(|(_, blocks)| blocks).copied()
     }
 
     pub(super) fn lying(&self, plan: &Plan) -> Vec<(Collider, f32)> {
@@ -486,7 +535,7 @@ mod tests {
             seed: context.seed,
             x: context.x,
             y: context.y,
-            damage: wire::pack_damage(&plan, &standing),
+            damage: wire::pack_damage(&plan, &standing).concat(),
             loose: Vec::new(),
             city: Vec::new(),
             parking: Vec::new(),
@@ -530,6 +579,37 @@ mod tests {
             println!("{what:?} {at:?}");
             assert!((1..30).contains(&at.len()));
         }
+    }
+
+    /// Every blow is news to the room and to all who are in it.
+    #[test]
+    fn a_blow_makes_only_the_part_that_it_hits_anew() {
+        let (context, mut room) = rooms().find(|(_, r)| is(r, Building::Shop)).unwrap();
+        let plan = room.ruin().unwrap().clone();
+        let mut standing = plan.built().pieces;
+        standing.remove(3 * PART + 5);
+        let news = PiecesReport {
+            seed: context.seed,
+            x: context.x,
+            y: context.y,
+            damage: wire::pack_damage(&plan, &standing).concat(),
+            ..PiecesReport::default()
+        };
+        let made = |room: &RoomMovement| -> Vec<_> {
+            room.stands
+                .iter()
+                .map(|(_, blocks)| blocks.as_ptr())
+                .collect()
+        };
+        let before = made(&room);
+        room.tell(&news);
+        let anew = before.iter().zip(made(&room)).map(|(a, b)| *a != b);
+        let anew: Vec<_> = anew.enumerate().filter(|(_, anew)| *anew).collect();
+        assert_eq!(anew, [(3, true)]);
+        // Whoever comes later finds the same.
+        let mut late = RoomMovement::new(context);
+        late.tell(&news);
+        assert_eq!(late.ground, room.ground);
     }
 
     #[test]
@@ -593,7 +673,7 @@ mod tests {
             seed: context.seed,
             x: context.x,
             y: context.y,
-            damage: wire::pack_damage(&plan, &standing),
+            damage: wire::pack_damage(&plan, &standing).concat(),
             loose: Vec::new(),
             city: Vec::new(),
             parking: Vec::new(),
@@ -802,7 +882,7 @@ mod tests {
             seed: context.seed,
             x: context.x,
             y: context.y,
-            damage: wire::pack_damage(&plan, &standing),
+            damage: wire::pack_damage(&plan, &standing).concat(),
             loose: Vec::new(),
             city: Vec::new(),
             parking: Vec::new(),
@@ -839,7 +919,10 @@ mod tests {
     #[test]
     fn a_building_stands_level_and_clear() {
         for (context, room) in rooms().filter(|r| !is_wall(r)) {
-            let site = room.sites().ruin.unwrap();
+            // Those of a village stand on its plots.
+            let Some(site) = room.sites().ruin else {
+                continue;
+            };
             // Who lives in a castle is within its walls.
             let castle = site.what == Building::Castle;
             let height = |x, y| Some(room.ground().terrain()?.height_at([x, y])?.0);

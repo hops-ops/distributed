@@ -3,11 +3,35 @@ import test from 'node:test';
 import { createMobpitPures, PIT_WORLD } from '../src/generated/mobpit/index.ts';
 import { pieces } from '../src/mobpit/pieces.ts';
 
-function block(zoneId) {
-	return { zoneId, kind: 4, fields: {
-		ruin: Uint8Array.of(1), city_damage: Uint8Array.of(2), parking: Uint8Array.of(3)
-	} };
+function block(zoneId, ruin = 0) {
+	return { zoneId, id: 900, kind: 4, fields: { ruin, city_damage: Uint8Array.of(2), parking: Uint8Array.of(3) } };
 }
+
+test('a building is told only with all of its parts, to who comes late as to who comes back', () => {
+	const calls = [], fallen = [];
+	const view = { observePieces: packet => { const [room] = JSON.parse(packet); calls.push(room.damage); fallen.push(room.loose.length); } };
+	const sync = pieces(() => assert.fail('no changes to prediction'));
+	const room = block('pit.-2.2', 2);
+	const part = (id, ...damage) => ({ zoneId: room.zoneId, id, kind: 11, fields: { damage: Uint8Array.from(damage) } });
+	const frame = (now, ...parts) => sync.refresh(view, [room, ...parts], now, room.zoneId, 1);
+	frame(0);
+	frame(100, part(7, 7, 7));
+	assert.deepEqual(calls, []);
+	frame(200, part(7, 7, 7), part(2, 2));
+	assert.deepEqual(calls, [[2, 7, 7]]);
+	// A new connection starts with none of them.
+	frame(300);
+	frame(400, part(2, 2));
+	frame(500, part(2, 2), part(7, 7, 7));
+	assert.equal(calls.length, 1);
+	// Another part is hit. What falls does not wait for it.
+	room.fields.ruin = 3;
+	const stone = { zoneId: room.zoneId, id: 100, kind: 6, fields: { pieces: Uint8Array.of(1), still: false, x: 0, y: 0, z: 2, qx: 0, qy: 0, qz: 0, qw: 1 } };
+	frame(600, part(2, 2), part(7, 7, 7), stone);
+	assert.deepEqual([calls.at(-1), fallen.at(-1)], [[2, 7, 7], 1]);
+	frame(700, part(2, 2), part(5, 5), part(7, 7, 7), stone);
+	assert.deepEqual([calls.at(-1), fallen.at(-1)], [[2, 5, 7, 7], 1]);
+});
 
 test('unchanged blocks stay cached on long drives and are restored on a handoff or remount', () => {
 	const calls = [];

@@ -1,6 +1,6 @@
 //! What pieces are made of, and what holds them together. Strengths are what a
 //! blow or a weight in the game meets. They keep the order of the real ones.
-use super::Seat;
+use super::{Form, Seat};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -43,6 +43,10 @@ pub enum Material {
     Food,
     /// What grows in a pot.
     Leaf,
+    /// Concrete that was cast around bars of steel. It cracks, and hangs on them.
+    Reinforced = 24,
+    /// Rolled to beams, angles, bars and sheets. It folds.
+    Steel = 25,
 }
 
 /// How something comes apart.
@@ -61,6 +65,9 @@ pub enum Breaks {
     Flakes,
     /// It tears and never cracks.
     Tears,
+    /// It bends for good where it is asked for too much, and is cut only where it
+    /// is hit.
+    Folds,
 }
 
 pub struct Traits {
@@ -85,6 +92,10 @@ pub const LIT: u8 = 1;
 pub const BARK: u8 = 8;
 pub const BURNING: u8 = 9;
 pub const AGED: u8 = 10;
+/// Paints of marble: white without veins, for a statue, and one that has a spiral
+/// cut into its ends. What is fluted has the number of its flutes instead.
+pub const STATUARY: u8 = 1;
+pub const VOLUTE: u8 = 2;
 /// The paint of plasterboard that is old plaster on laths.
 pub const LATHED: u8 = 3;
 /// Added to the paint of something round that is hollow and open at its top, like
@@ -101,9 +112,19 @@ pub const BRASS: u8 = 5;
 pub const COPPER: u8 = 6;
 pub const DIAL: u8 = 7;
 pub const LACQUER: u8 = 8;
+/// Old bronze, green with age. That of an iron railing is one less.
+pub const BRONZE: u8 = 65;
+/// Of tin: the shade of a lamp, which hangs, and from the last one on drums that
+/// had different colours once.
+pub const SHADE: u8 = 12;
+pub const DRUM: u8 = 13;
+/// Of glass: a pane that nobody washed for long, and that of a stove with a fire
+/// in it.
+pub const GRIME: u8 = 8;
+pub const FIRESIDE: u8 = 9;
 
 impl Material {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::Sandstone,
         Self::Granite,
         Self::Oak,
@@ -126,6 +147,8 @@ impl Material {
         Self::Paper,
         Self::Food,
         Self::Leaf,
+        Self::Reinforced,
+        Self::Steel,
     ];
 
     pub const fn traits(self) -> &'static Traits {
@@ -165,6 +188,9 @@ impl Material {
             Self::Paper => row!(650., 6e3, 1., 5e6, Tears, [30, 30]),
             Self::Food => row!(700., 60., 1., 1e6, Crumbles, [20, 20]),
             Self::Leaf => row!(300., 300., 1., 10e6, Tears, [40, 40]),
+            // Bars take the pull that would snap the concrete.
+            Self::Reinforced => row!(2400., 160., 1., 10e6, Chunks, [100, 100]),
+            Self::Steel => row!(7800., 8e4, 1., 250e6, Folds, [80, 120]),
         }
     }
 
@@ -219,6 +245,12 @@ const fn bond(tension: f32, cohesion: f32, friction: f32, crush: f32, toughness:
 pub static MORTAR: Bond = bond(22e3, 32e3, 0.6, 1.4e6, 26.);
 /// What younger brickwork is laid in.
 pub static CEMENT: Bond = bond(60e3, 90e3, 0.7, 6e6, 34.);
+/// The same between a frame that was poured and the blocks that fill it, which
+/// leave the weight to it.
+pub static INFILL: Bond = Bond {
+    stiff: 0.03,
+    ..bond(60e3, 90e3, 0.7, 6e6, 34.)
+};
 /// Drums set on each other without mortar. Their weight holds them.
 pub static DRY: Bond = bond(3e3, 6e3, 0.65, 12e6, 10.);
 /// What somebody put down. It lies there as long as something is under it, and any
@@ -248,12 +280,23 @@ pub static HOOK: Bond = Bond {
     stiff: 0.1,
     ..bond(14e3, 26e3, 0.5, 2e6, 14.)
 };
+/// The same nails in a thin board, which gives more than a batten does. On a steep
+/// roof the upper rows would pull themselves off otherwise.
+pub static TACKS: Bond = Bond {
+    stiff: 0.05,
+    ..HOOK
+};
 /// Old plaster on its laths.
 pub static KEYS: Bond = bond(30e3, 45e3, 0.3, 3e6, 200.);
 /// The paper on a cracked sheet.
 pub static PAPER: Bond = bond(60e3, 60e3, 0., 3e6, 800.);
 /// Silicone, putty, or paper tape over a joint.
 pub static PUTTY: Bond = bond(30e3, 30e3, 0.2, 2e6, 12.);
+/// The same around a pane in a frame of steel, which moves more than that bears.
+pub static GLAZED: Bond = Bond {
+    stiff: 1e-2,
+    ..bond(30e3, 30e3, 0.2, 2e6, 12.)
+};
 /// Wool, squeezed in between two others. It gives way, and carries only itself.
 pub static WEDGED: Bond = Bond {
     stiff: 1e-3,
@@ -261,6 +304,17 @@ pub static WEDGED: Bond = Bond {
 };
 /// Iron let into stone or wood.
 pub static BOLTS: Bond = bond(900e3, 900e3, 0.3, 20e6, 2500.);
+/// Concrete poured onto concrete, with bars through both. It breaks beside such a
+/// joint before it breaks there.
+pub static CAST: Bond = bond(20e6, 20e6, 0.8, 60e6, 9e3);
+/// Rivets through two members of steel.
+pub static RIVETS: Bond = bond(60e6, 60e6, 0.3, 250e6, 16e3);
+/// Hooks around a purlin, with a washer on the sheet. They shift, so that a sheet
+/// carries only itself.
+pub static CLIPS: Bond = Bond {
+    stiff: 1e-3,
+    ..bond(90e3, 90e3, 0.3, 20e6, 900.)
+};
 
 impl Bond {
     /// Whether one piece could hang from the other by it. A dry stone only bears
@@ -301,19 +355,35 @@ impl Bond {
             }
         } else if a.is_loose() || b.is_loose() {
             return None;
+        } else if any(Glass) && any(Steel) {
+            &GLAZED
         } else if [a, b].iter().any(|s| s.breaks() == Breaks::Flakes) {
             &KEYS
         } else if any(Glass) || any(Worktop) {
             &PUTTY
-        } else if any(Iron) {
+        } else if both(|m| m == Steel) {
+            let sheet = |s: &Seat| s.form != Form::Block && s.gives();
+            match (sheet(a), sheet(b)) {
+                (true, true) => return None,
+                (false, false) => &RIVETS,
+                _ => &CLIPS,
+            }
+        } else if any(Iron) || any(Steel) {
             &BOLTS
+        } else if both(|m| m == Reinforced) {
+            &CAST
         } else if both(|m| m == Tile) && on_top {
             // One that covers the joint between two others.
             &HOOK
         } else if both(roofing) {
             return None;
         } else if roofing(a.material) || roofing(b.material) {
-            &HOOK
+            let thin = |s: &Seat| !roofing(s.material) && s.size.iter().any(|&v| v < 30);
+            if thin(a) || thin(b) {
+                &TACKS
+            } else {
+                &HOOK
+            }
         } else if any(Plasterboard) {
             if both(|m| m == Plasterboard) {
                 &PUTTY
@@ -343,6 +413,8 @@ impl Bond {
             }
         } else if any(Limestone) && both(Material::is_stone) {
             &LEAD
+        } else if any(Reinforced) && both(|m| matches!(m, Brick | Concrete | Reinforced)) {
+            &INFILL
         } else if both(|m| matches!(m, Brick | Concrete)) {
             &CEMENT
         } else {

@@ -88,10 +88,10 @@ fn leaf_skin(s:VertexOut,shape:i32,pigment:vec3<f32>,p:vec2<f32>,number:f32,fine
     let divided=shape>=8 && shape<=10;
     let dry=select(.6*(blotch-.5)+.35*(1.-smoothstep(0.,.35,leaf.inside)),.6*(p.y/LONG-.5)+.4*(speck-.5),divided);
     // Few do in summer, half of them in autumn. Frost leaves them brown. A
-    // clipped hedge stays green.
+    // clipped hedge and ivy stay green.
     let year=breeze.motion.z;
     let spent=.45*(1.-smoothstep(.12,.25,abs(year-.5)))+1.75*(1.-smoothstep(.12,.25,abs(year-.75)));
-    let age=1.5*fract(key*3.)-select(select(1.42,1.62,divided)-spent,1.65,shape==12)+dry;
+    let age=1.5*fract(key*3.)-select(select(1.42,1.62,divided)-spent,1.65,shape==12 || shape==IVY)+dry;
     color=mix(color,color*vec3(1.8,1.25,.7),smoothstep(.0,.45,age));
     color=mix(color,mix(vec3(.150,.105,.052),vec3(.205,.150,.098),smoothstep(.5,1.,spent))*(.5+speck),smoothstep(.45,.70,age));
     color=mix(color,vec3(.10,.055,.028),smoothstep(.80,.88,speck)*step(.55,key)*.8);
@@ -117,10 +117,10 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     var skin=vec4(base.rgb,1.);
     leaf_relief=0.;
     // Those of box and privet shine.
-    leaf_rough=select(.62,.40,shape==12); leaf_thin=1.;
+    leaf_rough=select(.62,select(.40,.44,shape==IVY),shape==12 || shape==IVY); leaf_thin=select(1.,.55,shape==IVY);
     if carved {
         let fine=max(length(dx),length(dy));
-        if shape>BODY {
+        if shape>BODY && shape!=IVY {
             let half=length(vx*dy.y-vy*dx.y)/max(abs(area),1.e-9);
             let facing=abs(dot(normalize(s.normal),normalize(s.view_position)));
             let pond=pond_skin(shape,base.rgb,p,leaf_hash(vec2(at.x,round(s.uv.x*37.))),fine,half,facing,fragment_front);
@@ -174,7 +174,7 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let edge=select(rim,tissue.a,pad);
     let rib=select(.0,vein*.26+edge*.12-.1,blade||pad);
     vein_relief=(cells+fold+rib)*detail;
-    let fade=smoothstep(u.fog_params.z-9.,u.fog_params.z-1.,distance);
+    let fade=smoothstep(u.fog_params.z-5.,u.fog_params.z-1.,distance);
     // Keep low orbits readable on a steep riverbank. Open only the narrow
     // cone between the eye and the avatar, leaving plants at its feet intact.
     let between=smoothstep(.50,1.42,climate.edge.z+s.view_position.z);

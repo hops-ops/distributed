@@ -8,16 +8,21 @@ use distributed_game_world::masonry::{
     turned, Frame, Hall, Loose, Material, Piece, Plan, Seat, CELL, V3,
 };
 use game_sim::grid::hash32;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-mod dressed;
+pub(crate) mod dressed;
+pub(crate) mod litter;
+
+/// For the shader a face that looked into a hall and is under the sky now. Down to
+/// -1 it is as dark as a hall that one looks into from the street.
+const OPEN: f32 = -0.6;
 
 /// What a surface is of, in `Skin::uv1`.
 const MORTAR: f32 = 2.;
-fn kind(material: Material) -> f32 {
-    match material {
+fn kind(seat: &Seat) -> f32 {
+    match seat.material {
         Material::Granite => 0.,
-        Material::Sandstone => 1.,
+        Material::Sandstone => 1. + 32. * f32::from(seat.paint),
         _ => 3.,
     }
 }
@@ -121,16 +126,96 @@ pub(crate) fn part_of(plan: &Plan, seat: &Seat) -> Place {
     (first, x, y, z)
 }
 
-/// All parts of something, with those that have only mortar in them.
-pub(crate) fn parts(plan: &Plan) -> BTreeSet<Place> {
-    let mut all: BTreeSet<_> = plan.seats.iter().map(|s| part_of(plan, s)).collect();
-    for seat in plan.seats.iter().filter(|s| rubble(s)) {
-        let [at, size] = spans(seat);
-        let ends = |k: usize| [at[k], at[k] + size[k] - 1].map(|v| v.div_euclid(PART));
-        let [x, y] = [ends(0), ends(1)];
-        all.extend(x.iter().flat_map(|&x| y.map(|y| (seat.frame, x, y, 0))));
+/// From how far away a part is seen, and so how it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd)]
+pub(crate) enum Range {
+    Near,
+    /// Whole stones are blocks with rounded edges, and what is dressed has none.
+    Far,
+    /// All that is whole is flat sides.
+    Distant,
+}
+
+/// From how far away nobody can tell a shape from the finer one (m), and how much
+/// closer one has to come for that.
+const FAR: f32 = 12.;
+const DISTANT: f32 = 22.;
+const BACK: f32 = 2.;
+
+impl Range {
+    /// The one from which an eye at x, up and y sees something, after this one.
+    pub fn next(self, area: Area, [x, up, y]: V3) -> Self {
+        let [lo, hi] = area;
+        let beside = |k: usize, v: f32| (lo[k] - v).max(v - hi[k]).max(0.);
+        let far = beside(0, x).hypot(beside(1, y)).hypot(up);
+        let beyond = |from: f32, range: Self| far > if self >= range { from - BACK } else { from };
+        if beyond(DISTANT, Self::Distant) {
+            Self::Distant
+        } else if beyond(FAR, Self::Far) {
+            Self::Far
+        } else {
+            Self::Near
+        }
+    }
+}
+
+/// The lowest and highest x and y of something in a room.
+pub(crate) type Area = [[f32; 2]; 2];
+
+/// The area around two of them.
+pub(crate) fn around([a, b]: Area, [p, q]: Area) -> Area {
+    let end = |k: usize| [a[k].min(p[k]), b[k].max(q[k])];
+    let [x, y] = [end(0), end(1)];
+    [[x[0], y[0]], [x[1], y[1]]]
+}
+
+/// All parts of something, with those that have only mortar in them, and the area
+/// of what shows in each.
+pub(crate) fn parts(plan: &Plan) -> BTreeMap<Place, Area> {
+    let mut all = BTreeMap::new();
+    for seat in &plan.seats {
+        let mut places = BTreeSet::from([part_of(plan, seat)]);
+        if rubble(seat) {
+            let [at, size] = spans(seat);
+            let ends = |k: usize| [at[k], at[k] + size[k] - 1].map(|v| v.div_euclid(PART));
+            let [x, y] = [ends(0), ends(1)];
+            places.extend(x.iter().flat_map(|&x| y.map(|y| (seat.frame, x, y, 0))));
+        }
+        let own = plan.box_of(seat).map(|[x, y, _]| [x, y]);
+        for place in places {
+            let area = all.entry(place).or_insert(own);
+            *area = around(*area, own);
+        }
     }
     all
+}
+
+/// One or two of them that are drawn together.
+pub(crate) type Pair = Vec<(Place, Area)>;
+
+/// Those in each quarter of the room, and apart from them those that light goes
+/// through.
+pub(crate) fn quarters(plan: &Plan) -> Vec<Vec<Pair>> {
+    let mut quarters = BTreeMap::<_, Vec<_>>::new();
+    let places = Vec::from_iter(parts(plan));
+    // Two lattice sections fit the repair budget of one frame. Keep
+    // their independent mortar masks but upload their faces together.
+    let alike = places.chunk_by(|a, b| a.0 .0 == b.0 .0);
+    for pair in alike.flat_map(|alike| alike.chunks(2)) {
+        let [lo, hi] = pair.iter().fold(pair[0].1, |all, p| around(all, p.1));
+        let side = [0, 1].map(|k| lo[k] + hi[k] > 0.);
+        let quarter = quarters.entry((pair[0].0 .0 == CLEAR, side));
+        quarter.or_default().push(pair.to_vec());
+    }
+    quarters.into_values().collect()
+}
+
+/// Which of `n` parts is next, of those that are `due`. The `last` one waits for
+/// all others, so that a part which changes all the time does not hold them up.
+pub(crate) fn turn(last: &mut usize, n: usize, due: impl Fn(usize) -> bool) -> Option<usize> {
+    let next = (1..=n).map(|i| (*last + i) % n).find(|&i| due(i))?;
+    *last = next;
+    Some(next)
 }
 
 /// Whether what happens to a piece shows in a part: it is drawn there, or its
@@ -175,7 +260,8 @@ struct Look<'a> {
     shift: V3,
     /// Along which axis its grain runs.
     grain: Option<usize>,
-    /// Where it is out of the weather.
+    /// Its lattice, and the halls: on that one it is out of the weather there.
+    frame: u16,
     halls: &'a [Hall],
 }
 
@@ -191,21 +277,24 @@ impl<'a> Look<'a> {
         }
         Self {
             cut: if oak { &TIMBER } else { &STONE },
-            kind: kind(seat.material),
+            kind: kind(seat),
             tone: unit(key),
             shift,
             grain: oak.then_some(seat.long()),
-            halls: if seat.frame == 0 { &plan.halls } else { &[] },
+            frame: seat.frame,
+            halls: &plan.halls,
         }
     }
 
-    fn mortar(plan: &'a Plan) -> Self {
+    /// What is between stones that lie around a piece.
+    fn mortar(plan: &'a Plan, piece: &Piece) -> Self {
         Self {
             cut: &FILL,
             kind: MORTAR,
             tone: 0.5,
             shift: [0.; 3],
             grain: None,
+            frame: piece.seat(plan).frame,
             halls: &plan.halls,
         }
     }
@@ -527,10 +616,11 @@ impl Skin {
         // The faces of its walls are in it as well.
         let within = |hall: &Hall| {
             let near = |k: usize| f32::from(hall.from[k] + hall.to[k]) * 5e-4 - at[k];
-            hall.holds(std::array::from_fn(|k| match k {
-                2 => at[k],
-                _ => at[k] + near(k).signum() * near(k).abs().min(0.05),
-            }))
+            hall.frame == look.frame
+                && hall.holds(std::array::from_fn(|k| match k {
+                    2 => at[k],
+                    _ => at[k] + near(k).signum() * near(k).abs().min(0.05),
+                }))
         };
         let inside = look.halls.iter().any(within);
         let up = if inside { -1. } else { 0. };
@@ -562,7 +652,7 @@ impl Skin {
         let cells = Grid::of(plan, &[piece]);
         if let Some(around) = around.filter(|_| !oak) {
             self.sides(plan, piece, around, &cells, &look, true);
-            let mortar = Look::mortar(plan);
+            let mortar = Look::mortar(plan, piece);
             self.sides(plan, piece, around, around, &mortar, false);
         } else {
             self.sides(plan, piece, &cells, &cells, &look, true);
@@ -647,7 +737,8 @@ impl Skin {
                 let high = up - c;
                 let far = (x - a).hypot(y - b) - reach;
                 let part = 1.6 - 1.1 * far / (0.3 + 0.4 * high.max(0.));
-                part.clamp(0., 1.) * (1.4 - 0.8 * high).clamp(0., 1.)
+                // It rises: little of it gets on what the fire stands on.
+                part.clamp(0., 1.) * (1.4 - 0.8 * high).min(1.5 + 4. * high).clamp(0., 1.)
             };
             if color[2] == -1. {
                 color[2] -= fires.iter().map(soot).fold(0., f32::max);
@@ -662,20 +753,27 @@ impl Skin {
             if rough(piece.seat(plan)) {
                 skin.stone(plan, piece, None);
             } else {
-                skin.dress(plan, piece, |_, _| false);
+                skin.dress(plan, piece, false, |_, _| false);
             }
         }
         let stones = stones(plan, pieces);
         if let [first, _, ..] = stones[..] {
             let cells = Grid::of(plan, &stones);
-            let look = Look::mortar(plan);
+            let look = Look::mortar(plan, first);
             skin.wrap(plan.frame(first), &cells, &look, |_, _, _| true);
         }
         skin.blacken(plan);
         skin
     }
 
-    /// A part of what stands, for those who are near or far. All parts together
+    /// Out of the hall that some of it faced: it looks the same, but the sky shines
+    /// on it.
+    pub fn leave_hall(&mut self) {
+        let looks_in = self.colors.iter_mut().skip(2).step_by(4);
+        looks_in.for_each(|up| *up = up.max(OPEN));
+    }
+
+    /// A part of what stands, for those who are in some range. All parts together
     /// are the whole. `beside` has for each seat those that touch it.
     pub fn add_part(
         &mut self,
@@ -683,8 +781,9 @@ impl Skin {
         beside: &[Vec<u16>],
         pieces: &[Piece],
         place: Place,
-        far: bool,
+        range: Range,
     ) {
+        let (far, distant) = (range > Range::Near, range == Range::Distant);
         let seat = |p: &Piece| p.seat(plan);
         let is_whole = |p: &Piece| p.cells.count() == seat(p).volume();
         let own = pieces.iter().filter(|p| part_of(plan, seat(p)) == place);
@@ -695,9 +794,12 @@ impl Skin {
             }
             for piece in own {
                 let near = &beside[usize::from(piece.seat)];
-                self.dress(plan, piece, |axis, side| {
+                let buries = |axis: usize, side: u8| {
                     dressed::buried(plan, seat(piece), near, &whole, axis, side)
-                });
+                };
+                if !far || !self.outline(plan, piece, distant, buries) {
+                    self.dress(plan, piece, distant, buries);
+                }
             }
             return;
         }
@@ -707,6 +809,9 @@ impl Skin {
         near.retain(|p| shows_in(plan, seat(p), place));
         let cells = near.first().map(|_| Grid::of(plan, &near));
         for piece in own {
+            if distant && self.slab(plan, piece, cells.as_ref()) {
+                continue;
+            }
             if block(piece) {
                 self.block(plan, piece, cells.as_ref());
             } else {
@@ -718,7 +823,8 @@ impl Skin {
             // mask. In the distance intact blocks supply their own mortar.
             let mut damaged = None;
             if far {
-                for piece in near.iter().filter(|p| !block(p)) {
+                let bare = |p: &&&Piece| !(block(p) || distant && p.cells == seat(p).cells);
+                for piece in near.iter().filter(bare) {
                     damaged
                         .get_or_insert_with(|| Grid::new(cells.lo, cells.hi))
                         .lay(seat(piece), piece);
@@ -728,7 +834,7 @@ impl Skin {
                 }
             }
             let bare = damaged.as_ref().unwrap_or(cells);
-            let look = Look::mortar(plan);
+            let look = Look::mortar(plan, first);
             self.wrap(plan.frame(first), cells, &look, |cell, _, _| {
                 let [x, y, _] = cell.map(|v| v.div_euclid(PART));
                 (x, y) == (place.1, place.2) && bare.at(cell) == FULL
@@ -907,6 +1013,11 @@ mod tests {
                 let it = &plan.seats[usize::from(seat)];
                 // What a voxel holds, bent as it is: the top of a lamp shade is
                 // less than half of it, although its voxels weigh the same.
+                // Of what is rolled a voxel is only partly steel.
+                let steel = match it.form {
+                    Form::Rolled(_) => it.form.fills(),
+                    _ => 1.,
+                };
                 let holds = |i: usize| {
                     let middle = it.voxel(i).map(|v| f32::from(v) + 0.5);
                     let [a, b, c] = [0, 1, 2].map(|k| {
@@ -921,6 +1032,7 @@ mod tests {
                         + a[1] * (b[2] * c[0] - b[0] * c[2])
                         + a[2] * (b[0] * c[1] - b[1] * c[0]))
                         .abs()
+                        * steel
                 };
                 let mut before = f32::MAX;
                 for round in 0..3 {
@@ -1083,8 +1195,8 @@ mod tests {
         let (mut pieces, beside) = (plan.built().pieces, plan.neighbours());
         let sides = |pieces: &[Piece]| {
             let mut sum = Skin::default();
-            for place in parts(&plan) {
-                sum.add_part(&plan, &beside, pieces, place, false);
+            for place in parts(&plan).into_keys() {
+                sum.add_part(&plan, &beside, pieces, place, Range::Near);
             }
             sum.indices.len() / 6
         };
@@ -1100,8 +1212,8 @@ mod tests {
         let (pieces, beside) = (plan.built().pieces, plan.neighbours());
         let draw = |pieces: &[Piece]| {
             let mut sum = Skin::default();
-            for place in parts(&plan) {
-                sum.add_part(&plan, &beside, pieces, place, false);
+            for place in parts(&plan).into_keys() {
+                sum.add_part(&plan, &beside, pieces, place, Range::Near);
             }
             sum
         };
@@ -1219,6 +1331,28 @@ mod tests {
         assert!(seen > 12 && within > 4, "{seen} boards, {within} within");
     }
 
+    /// Or a stone of a tower would lie in the yard as dark as its room was.
+    #[test]
+    fn what_left_its_hall_looks_the_same_under_the_sky() {
+        let plan = Building::House.plan(5, Frame::level([0.; 3]));
+        let faces = |skin: &Skin| -> Vec<f32> {
+            let colors = skin.colors.as_chunks::<4>().0;
+            colors.iter().map(|c| c[2]).collect()
+        };
+        let mut skin = Skin::cluster(&plan, &plan.built().pieces);
+        let before = faces(&skin);
+        skin.leave_hall();
+        let after = faces(&skin);
+        assert!(before.contains(&-1.) && before.iter().any(|&up| up >= 0.));
+        for (before, after) in before.into_iter().zip(after) {
+            assert_eq!(after, if before < 0. { OPEN } else { before });
+        }
+        let hall = &plan.halls[0];
+        let middle: V3 = std::array::from_fn(|k| 5e-4 * f32::from(hall.from[k] + hall.to[k]));
+        assert!(plan.shelters(middle));
+        assert!(!plan.shelters([middle[0], middle[1], -5.]));
+    }
+
     #[test]
     fn parts_make_the_whole() {
         for plan in [plan(), house()] {
@@ -1229,8 +1363,8 @@ mod tests {
             pieces.retain(|p| p.seat % 23 != 5 && rough(p.seat(&plan)));
             let all = Skin::cluster(&plan, &pieces);
             let mut sum = Skin::default();
-            for place in parts(&plan) {
-                sum.add_part(&plan, &beside, &pieces, place, false);
+            for place in parts(&plan).into_keys() {
+                sum.add_part(&plan, &beside, &pieces, place, Range::Near);
             }
             let faces = |skin: &Skin| {
                 let corners = skin.positions.as_chunks::<3>().0;
@@ -1281,10 +1415,10 @@ mod tests {
             pieces.retain(|p| p.seat % 23 != 5 && rough(p.seat(&plan)));
             // A broken one keeps its shape.
             pieces[7].cells.take(0);
-            let [near, far] = [false, true].map(|far| {
+            let [near, far] = [Range::Near, Range::Far].map(|range| {
                 let mut sum = Skin::default();
-                for place in parts(&plan) {
-                    sum.add_part(&plan, &beside, &pieces, place, far);
+                for place in parts(&plan).into_keys() {
+                    sum.add_part(&plan, &beside, &pieces, place, range);
                 }
                 sum
             });
@@ -1312,6 +1446,120 @@ mod tests {
             for k in 0..3 {
                 let share = area(&far, k) / area(&near, k);
                 assert!((0.8..1.).contains(&share), "{share} along {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_part_is_in_one_quarter() {
+        let plan = plan();
+        let quarters = quarters(&plan);
+        assert!(quarters.len() > 1);
+        let mut all: Vec<_> = quarters.into_iter().flatten().flatten().collect();
+        all.sort_unstable_by_key(|part| part.0);
+        assert_eq!(all, Vec::from_iter(parts(&plan)));
+    }
+
+    #[test]
+    fn a_part_that_changes_all_the_time_does_not_hold_up_the_others() {
+        let mut due = [true; 4];
+        let mut last = 0;
+        for _ in 0..4 {
+            let next = turn(&mut last, 4, |i| due[i]).unwrap();
+            due[next] = next == 2;
+        }
+        assert_eq!(due, [false, false, true, false]);
+        assert_eq!(turn(&mut last, 4, |i| due[i]), Some(2));
+        assert_eq!(turn(&mut last, 4, |_| false), None);
+    }
+
+    #[test]
+    fn one_has_to_come_closer_for_the_finer_shape_than_to_go_away() {
+        let area = [[-1., -1.], [1., 1.]];
+        let from = |x: f32, last: Range| last.next(area, [1. + x, 0., 0.]);
+        assert_eq!(from(11., Range::Near), Range::Near);
+        assert_eq!(from(11., Range::Far), Range::Far);
+        assert_eq!(from(9., Range::Distant), Range::Near);
+        assert_eq!(from(21., Range::Far), Range::Far);
+        assert_eq!(from(21., Range::Distant), Range::Distant);
+        assert_eq!(from(23., Range::Near), Range::Distant);
+        // Up in the air as well.
+        assert_eq!(Range::Near.next(area, [0., 13., 0.]), Range::Far);
+    }
+
+    /// What stands in a room with a village.
+    fn village(x: i32, y: i32) -> Plan {
+        use game_sim::mobpit::{self, living::Sites, roads, ruin, village, PitRoomContext};
+        let seed = mobpit::DEFAULT_SEED;
+        let ctx = PitRoomContext { seed, x, y };
+        let (layout, ground) = (mobpit::pit_room(&ctx), mobpit::terrain(&ctx));
+        let recipes = roads::settlement_recipes(&ctx, &layout, &ground);
+        let sites = Sites::new(&ctx, &layout, &ground);
+        let village = village::sites(&layout, &recipes, &ground);
+        let level = |x, y| Some(ground.surface(x, y)?.0);
+        ruin::plan(&ctx, &sites, &village, level).expect("a village")
+    }
+
+    #[test]
+    fn the_outline_of_a_piece_is_closed_and_as_large_as_the_piece() {
+        for (x, y) in [(-1, -10), (4, -11), (-4, -5)] {
+            let plan = village(x, y);
+            let (mut cut, mut kept) = (0, 0);
+            for piece in plan.built().pieces {
+                let seat = piece.seat(&plan);
+                if seat.form != Form::Block {
+                    continue;
+                }
+                let mut skin = Skin::default();
+                let done = if rough(seat) {
+                    skin.slab(&plan, &piece, None)
+                } else {
+                    skin.outline(&plan, &piece, true, |_, _| false)
+                };
+                let whole = seat.cells.count() == seat.volume();
+                assert!(done || !whole, "{seat:?}");
+                cut += usize::from(!whole);
+                kept += usize::from(!whole && done);
+                let covers = matches!(
+                    seat.material,
+                    Material::Slate | Material::Tile | Material::Shingle
+                );
+                // Of some only the sides that one sees are drawn.
+                if !done || covers || seat.size.iter().any(|&mm| mm < 60) {
+                    continue;
+                }
+                assert!(closed(&skin), "{seat:?}");
+                let cell: f32 = seat.cell().iter().product();
+                let share = volume(&skin) / (cell * seat.cells.count() as f32);
+                // A rough one stands back 2 mm, which is 12 % of a single cell.
+                assert!((0.87..1.35).contains(&share), "{share} of {seat:?}");
+            }
+            assert!(kept * 20 >= cut * 19, "{kept} of {cut} in {x} {y}");
+        }
+    }
+
+    #[test]
+    fn a_village_has_fewer_faces_from_afar_and_the_same_outline() {
+        let plan = village(-1, -10);
+        let (pieces, beside) = (plan.built().pieces, plan.neighbours());
+        let [near, far, distant] = [Range::Near, Range::Far, Range::Distant].map(|range| {
+            let mut sum = Skin::default();
+            for place in parts(&plan).into_keys() {
+                sum.add_part(&plan, &beside, &pieces, place, range);
+            }
+            sum
+        });
+        assert!(far.indices.len() * 2 < near.indices.len());
+        assert!(distant.indices.len() * 12 < near.indices.len());
+        for coarse in [far, distant] {
+            assert_eq!(coarse.normals.len(), coarse.positions.len());
+            assert!(coarse.normals.iter().all(|v| v.is_finite()));
+            for k in 0..3 {
+                let [a, b] = [&near, &coarse].map(|skin| {
+                    let along = skin.positions.iter().skip(k).step_by(3);
+                    along.fold([f32::MAX, f32::MIN], |[lo, hi], &v| [lo.min(v), hi.max(v)])
+                });
+                assert!((0..2).all(|i| (a[i] - b[i]).abs() < 0.05), "{a:?} {b:?}");
             }
         }
     }

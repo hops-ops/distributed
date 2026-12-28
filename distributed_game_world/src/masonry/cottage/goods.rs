@@ -21,7 +21,7 @@ pub fn goods(plan: &mut Plan) {
 
     // A table below the window at the front.
     let table = plan.spot(0, [4560, near + 480, floor], 0.03);
-    plan.table(table, [1500, 760, 740]);
+    plan.table(table, [1500, 760, 740], [80, 3], (Oak, 0));
     for (x, y, size, form) in [
         (-420, 60, [190, 250], JUG),
         (-190, -120, [92, 100], MUG),
@@ -39,7 +39,7 @@ pub fn goods(plan: &mut Plan) {
         ([1200, 1400], 0.2),
     ] {
         let stool = plan.spot(0, [at[0], at[1], floor], turn);
-        plan.stool(stool, [340, 450]);
+        plan.stool(stool, 450, (Oak, 0));
     }
     let bench = plan.spot(0, [3080, back - 170, floor], 0.02);
     plan.bench(bench, [1250, 270, 430]);
