@@ -53,11 +53,16 @@ fn rafter(i: i16) -> i16 {
     from.clamp(beside, LONG - beside - WIDE)
 }
 
+/// The middle of a tie, and how high its underside lies.
+pub(super) fn tie(i: i16) -> [i16; 2] {
+    [rafter(i) + WIDE + TIE / 2, FOOT[1]]
+}
+
 /// Where the battens of a row end, on a rafter each. In one length they would
 /// break where the rafters settle.
-fn lengths(row: i16) -> [i16; 5] {
-    let [a, b, c] = [2, 3 + row % 2, 5].map(|i| rafter(i) + WIDE / 2);
-    [-VERGE, a, b, c, LONG + VERGE]
+fn lengths(row: i16) -> [i16; 4] {
+    let [a, b] = [2 + row % 2, 4 + row % 2].map(|i| rafter(i) + WIDE / 2);
+    [-VERGE, a, b, LONG + VERGE]
 }
 
 /// How far up a row of slates ends.
@@ -68,10 +73,10 @@ fn head(row: i16) -> i16 {
 /// How far in from its front the wall may begin that ends at a level, to stay
 /// clear of the battens.
 pub(super) fn over(level: i16) -> i16 {
-    FOOT[0] + (level - FOOT[1] - 80) / 3 * 4
+    FOOT[0] + (level - FOOT[1] - 100) / 3 * 4
 }
 
-/// How high the wall may be so far in.
+/// How high the room below the roof is so far in.
 pub(super) fn level(deep: i16) -> i16 {
     FOOT[1] + 80 + (deep - FOOT[0]) / 4 * 3
 }
@@ -90,7 +95,7 @@ impl Works {
             at: [0., up * 1e-3, out * 1e-3],
             turn: [-sin, 0., 0., cos],
         };
-        self.lattice(lies.on(&slope).on(&on.frame()))
+        self.plan.lattice(lies.on(&slope).on(&on.frame()))
     }
 
     /// Plates on the walls, and beside each pair of rafters what holds it: a tie
@@ -130,14 +135,15 @@ impl Works {
         self.timber(board, Pine);
     }
 
-    /// A board on the cornice, a gutter of iron before it, and a pipe
-    /// down from one of its ends.
+    /// A board on the cornice, up to the lowest batten, or light would get in and out
+    /// between the rafters. A gutter of iron before it, and a pipe down from one of
+    /// its ends.
     pub fn gutters(&mut self) {
         static PIPE: [[f32; 2]; 4] = [[0., 0.8], [0.94, 0.8], [0.95, 1.], [1., 1.]];
         for on in [FRONT, BACK] {
             for x in cuts([2 - VERGE, LONG + VERGE - 2], 1400, 0).windows(2) {
                 for (deep, up, what) in [
-                    ([-70, -45], [0, 132], Pine),
+                    ([-70, -45], [0, 176], Pine),
                     ([-175, -70], [48, 56], Iron),
                     ([-175, -167], [56, 118], Iron),
                 ] {
@@ -256,7 +262,7 @@ impl Works {
             at: [0, DEEP / 2, FOOT[1] + RIDGE + 248].map(|v| f32::from(v) * 1e-3),
             turn: [0., along, 0., along],
         };
-        let on = self.lattice(roll);
+        let on = self.plan.lattice(roll);
         for x in cuts([STACK[1][0] + 12, LONG + OVER], 1200, 0).windows(2) {
             let seat = self.lay([[-35, -35, x[0]], [35, 35, x[1]]], Slate);
             seat.frame = on;

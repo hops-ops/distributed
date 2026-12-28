@@ -1,60 +1,75 @@
-// The CPU survey encodes an azimuthal tangent, up component, exposure
-// and normalized distance. Neighbouring samples wrap around north.
-fn spur(i:vec2<i32>)->vec4<f32>{
-    let x=(i.x+RIDGE_SIZE.x)%RIDGE_SIZE.x;
-    let y=clamp(i.y,0,RIDGE_SIZE.y-1);
-    return unpack4x8unorm(ridge_map[u32(x+y*RIDGE_SIZE.x)]);
+// The mountains as mountains.wgsl surveyed them, in the light of this moment.
+fn spur(i:vec2<i32>)->vec2<u32> {
+    let at=RIDGE_START+u32((i.x+RIDGE_SIZE.x)%RIDGE_SIZE.x+clamp(i.y,0,RIDGE_SIZE.y-1)*RIDGE_SIZE.x);
+    return vec2(sky_pages[at],sky_pages[at+u32(RIDGE_SIZE.x*RIDGE_SIZE.y)]);
 }
-
-fn ranges(ray:vec3<f32>,background:vec3<f32>)->vec3<f32>{
+// Whether the sun clears the ground that stands before it.
+fn sunlit(walls:u32,sun:vec3<f32>)->f32 {
+    let flat=max(length(sun.xz),1.e-4);
+    let d=sun.xz/flat;
+    let from_noon=atan2(-dot(d,vec2(.5,.8660254)),dot(d,vec2(-.8660254,.5)));
+    let at=clamp((from_noon-SUN_SIDES.x)/(SUN_SIDES.y-SUN_SIDES.x),0.,2.999);
+    let k=6u*u32(at);
+    let high=mix(f32((walls>>k)&63u),f32((walls>>(k+6u))&63u),fract(at))*(1.2/63.);
+    return smoothstep(-.06,.08,sun.y/flat-high);
+}
+fn ranges(ray:vec3<f32>,behind:vec3<f32>)->vec3<f32> {
     let flat=length(ray.xz);
-    if ray.y<=0. || ray.y>=RIDGE_TOP*flat {return background;}
-    let direction=ray.xz/flat;
+    if ray.y<=0. || ray.y>=RIDGE_TOP*flat {return behind;}
     let slope=ray.y/flat;
-    let uv=vec2(atan2(direction.x,-direction.y)*.159154943+.5,slope/RIDGE_TOP);
-    let coord=uv*vec2<f32>(RIDGE_SIZE)-.5;
-    let i=vec2<i32>(floor(coord));
-    let f=fract(coord);
-    let a=spur(i);
-    let b=spur(i+vec2(1,0));
-    let c=spur(i+vec2(0,1));
-    let d=spur(i+vec2(1,1));
-    let spectrum=vec4(a.w,b.w,c.w,d.w);
+    let at=vec2(atan2(ray.x,-ray.z)*.159154943+.5,slope/RIDGE_TOP)*vec2<f32>(RIDGE_SIZE)-.5;
+    let i=vec2<i32>(floor(at)); let f=fract(at);
+    let posts=array(spur(i),spur(i+vec2(1,0)),spur(i+vec2(0,1)),spur(i+vec2(1)));
     let weights=vec4(1.-f.x,f.x,1.-f.x,f.x)*vec4(1.-f.y,1.-f.y,f.y,f.y);
-    let coverage=dot(weights,step(vec4(.01),spectrum));
-    if coverage<.001{return background;}
-    let field=mix(mix(a,b,f.x),mix(c,d,f.x),f.y)/coverage;
-    let tangent=2.*field.x-1.;
-    let up=field.y;
-    let across=vec2(-direction.y,direction.x);
-    let face=across*tangent-direction*sqrt(max(0.,1.-tangent*tangent-up*up));
-    let normal=normalize(vec3(face.x,up,face.y));
-    let r=field.w;
-    let alt=slope*r;
-    let rock=field.z;
+    var solid=0.; var field=vec4(0.); var more=vec2(0.);
     let sun=climate.sun.xyz;
-    let dusk=climate.air.w;
-    let clouds=climate.air.x;
+    for(var k=0;k<4;k++) {
+        let post=posts[k];
+        if post.x==0u {continue;}
+        let w=weights[k]*f32(post.y>>29u)/7.;
+        solid+=w;
+        field+=w*unpack4x8unorm(post.x);
+        more+=w*vec2(sunlit(post.y,sun),f32((post.y>>24u)&31u)/31.);
+    }
+    if solid<.003 {return behind;}
+    field/=solid; more/=solid;
+    let turned=field.xy*2.-1.;
+    let up=sqrt(max(.0,1.-dot(turned,turned)));
+    let n=vec3(turned.x,up,turned.y);
+    let r=field.z*46.;
+    let high=slope*r+r*r/12742.;
+    let deep=field.w; let grain=more.y;
+
+    // Wood up to the tree line, then pasture, scree and bare rock.
+    let trees=smoothstep(1.28,1.08,high+.34*(grain-.5)+.25*(.5-deep))*max(smoothstep(.50,.66,up+.2*(grain-.5)),smoothstep(.04,.02,high));
+    let green=smoothstep(1.85,1.45,high+.5*(grain-.5))*smoothstep(.62,.80,up+.12*(grain-.5));
+    let bare=mix(vec3(.150,.140,.132),vec3(.255,.238,.220),clamp(grain*1.3-.15+.3*(deep-.5),0.,1.));
+    let cured=climate.grass.y;
+    var stone=mix(bare,mix(vec3(.088,.118,.040),vec3(.21,.165,.07),.8*cured),green);
+    stone=mix(stone,mix(vec3(.018,.036,.014),vec3(.040,.066,.022),grain),trees);
+    // Snow stays longest in the gullies, on ledges and on the shaded side.
+    let line=mix(1.3+.8*cos(6.2831853*(climate.optics.z-.32)),0.,climate.ground.x);
+    let kept=high+.75*(deep-.5)+.22*(grain-.5)-.35*max(0.,dot(n,vec3(-.72,0.,.42)));
+    let snow=smoothstep(line-.09,line+.13,kept)*smoothstep(.40,.60,up+.35*(deep-.5)+.10*(grain-.5));
+    let ground=mix(stone,vec3(.80,.84,.90),snow*(1.-.55*trees));
+
     let night=climate.moon.w;
-    let light=max(0.,dot(normal,sun));
-    let moon=max(0.,dot(normal,climate.moon.xyz));
-    let snow_line=.178-.115*climate.ground.x;
-    let catchment=alt+.082*(rock-.5)+.082*(up-.65)-.008*light;
-    let snow=smoothstep(snow_line-.022,snow_line+.012,catchment)*smoothstep(.38,.78,up);
-    let bare=smoothstep(.031,.119,alt+.024*(rock-.5));
-    let pine=mix(vec3(.042,.135,.171),vec3(.082,.193,.203),rock);
-    let crag=vec3(.162,.195,.266)*(.67+.63*rock);
-    let stone=mix(pine,crag,bare);
-    let base=mix(stone,vec3(.57,.679,.85),snow);
-    let ambient=base*vec3(.69,.78,1.)*(.44+.37*up);
-    let beam=mix(vec3(1.,.922,.791),vec3(1.,.481,.242),dusk);
-    let colour=ambient+beam*mix(stone,vec3(.83,.78,.73),snow)*light*(1.-clouds*.88)*1.3;
-    let alpine=mix(colour,vec3(.011,.028,.052)+base*.22*(moon+.12),night);
-    let mist=clamp(.08+.44*r+.46*climate.air.y+.21*clouds+.22*climate.field.z,.0,1.);
-    let low=1.-smoothstep(.028,.136+max(.0,r-.4)*.08,slope);
-    let haze=climate.haze.rgb;
-    let solar=pow(max(0.,dot(ray,sun)),17.)*(1.-night);
-    let haze_lit=mix(haze,haze*vec3(1.18,.89,.73),solar);
-    let mountain=mix(alpine+climate.optics.x*.36,haze_lit,mix(mist,.99,low*.86));
-    return mix(background,mountain,coverage*smoothstep(0.,.042,slope));
+    let beam=climate.solar.rgb*climate.solar.w*2.7*more.x*max(0.,dot(n,sun));
+    let open=1.-.75*smoothstep(.45,.95,deep);
+    let above=climate.gain.w*mix(vec3(.55,.80,1.55),mix(vec3(1.),vec3(.72,.95,1.45),climate.solar.w),climate.sun.w);
+    let moon=vec3(.09,.13,.21)*climate.optics.w*max(0.,dot(n,climate.moon.xyz));
+    let lit=ground*(beam+above*open*(.55+.45*up)+moon+vec3(1.2,1.4,1.7)*climate.optics.x);
+
+    // Air lies between, thickest over the plain. It takes the blue out of what
+    // comes through, and shines in the colour of the sky behind it.
+    let thick=vec3(.026,.036,.053)+murk();
+    let h=max(high,.004);
+    let path=r*(thick*1.9*(1.-exp(-h/1.9))+(.08+murk())*.08*(1.-exp(-h/.08)))/h;
+    let through=exp(-path);
+    // After sunset the air down here lies in the shadow of the earth, and only
+    // the blue above still lights it.
+    let day=smoothstep(-.06,.22,sun.y);
+    let haze=linear(climate.haze.rgb+sunward(ray)*day);
+    let veil=haze*mix(vec3(.74,.86,1.)*mix(.35,1.,day),vec3(1.),1.-through);
+    return mix(behind,lit*through+veil*(1.-through),solid);
 }

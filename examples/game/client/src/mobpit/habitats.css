@@ -7,8 +7,8 @@
 	content: '';
 	position: fixed;
 	inset: 0;
-	background: radial-gradient(ellipse at 0 0, #071b24aa, transparent 35%),
-		linear-gradient(transparent 76%, #04141d8c);
+	background: radial-gradient(ellipse at 0 0, #071b2470, transparent 28%),
+		linear-gradient(transparent 88%, #04141d59);
 	pointer-events: none;
 	z-index: 1;
 }

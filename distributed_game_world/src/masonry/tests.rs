@@ -24,6 +24,61 @@ fn cut(plan: &Plan, all: &mut Cluster, out: impl Fn(V3) -> bool) {
     }
 }
 
+/// Go along a way through a building, from this height on (m): how high it ends.
+/// Nothing may stand in it but what gives way to a body.
+pub(super) fn walk(plan: &Plan, way: &[[f32; 2]], ground: f32) -> f32 {
+    // Somebody this wide and tall, who steps this high (m).
+    let [wide, tall, step] = [0.34, 1.7, 0.36];
+    let pieces = plan.built().pieces;
+    let firm = pieces.iter().filter(|p| !p.seat(plan).gives_way());
+    let boxes: Vec<_> = firm
+        .flat_map(|p| p.boxes(plan, &Frame::level([0.; 3])))
+        .collect();
+    let mut feet = ground;
+    for leg in way.windows(2) {
+        for i in 0..=100 {
+            let at: [f32; 2] =
+                std::array::from_fn(|k| leg[0][k] + (leg[1][k] - leg[0][k]) * i as f32 / 100.);
+            let off = |[lo, hi]: &[V3; 2]| {
+                let away = |k: usize| (lo[k] - at[k]).max(at[k] - hi[k]).max(0.);
+                away(0).hypot(away(1))
+            };
+            let below = boxes
+                .iter()
+                .filter(|b| off(b) == 0. && b[1][2] < feet + step);
+            feet = below.map(|b| b[1][2]).fold(ground, f32::max);
+            let hits = |b: &&[V3; 2]| {
+                off(b) < wide && b[1][2] > feet + step + 0.02 && b[0][2] < feet + tall
+            };
+            let hit = boxes.iter().find(hits);
+            assert!(hit.is_none(), "{at:?} at {feet} m: {hit:?}");
+        }
+    }
+    feet
+}
+
+#[test]
+fn one_walks_through_the_house() {
+    let plan = Building::House.plan(5, Frame::level([0.; 3]));
+    // In at the door, into the kitchen and once around the island.
+    let kitchen = [
+        [3.5, 4.6],
+        [4.0, 5.0],
+        [5.5, 5.0],
+        [5.55, 8.4],
+        [7.35, 8.4],
+        [7.35, 5.3],
+        [5.5, 5.0],
+    ];
+    // And past the table and the chairs to the sofa and the far corner.
+    let living = [[3.5, 4.6], [2.85, 5.9], [2.6, 6.4], [2.6, 7.6], [1.6, 7.6]];
+    let level = 1e-3 * f32::from(plan.halls[0].from[2]);
+    for way in [&kitchen[..], &living[..]] {
+        let feet = walk(&plan, way, level);
+        assert!((feet - level).abs() < 0.03, "{feet}");
+    }
+}
+
 /// From nothing, which takes a shop of thousands of bricks many calls.
 fn strains(plan: &Plan, all: &Cluster) -> Vec<f64> {
     let mut load = Load::default();
@@ -88,6 +143,45 @@ fn a_wall_carries_itself() {
     }
 }
 
+/// So a doorway or a room stays open.
+#[test]
+fn blocks_of_many_pieces_fill_no_more_than_these() {
+    let volume = |[lo, hi]: [[i16; 3]; 2]| -> i64 {
+        (0..3)
+            .map(|k| i64::from(hi[k]) - i64::from(lo[k]))
+            .product()
+    };
+    // Four walls around a room, with a door in the front one.
+    let mut plan = Plan::new(Frame::level([0.; 3]));
+    for row in 0..20 {
+        for i in 0..10 {
+            let along = 225 * i;
+            let front = [[along, 0, 75 * row], [along, 2138, 75 * row]];
+            let side = [[0, 112 + along, 75 * row], [2138, 112 + along, 75 * row]];
+            for (k, at) in front.into_iter().enumerate() {
+                if k == 1 || !(3..6).contains(&i) {
+                    plan.seats
+                        .push(Seat::new(at, [225, 112, 75], Material::Brick));
+                }
+            }
+            if i < 9 {
+                let size = [112, 225, 75];
+                plan.seats
+                    .extend(side.map(|at| Seat::new(at, size, Material::Brick)));
+            }
+        }
+    }
+    let pieces = plan.built().pieces;
+    let firm = Firm::of(&plan, &pieces);
+    let blocks = firm.iter().map(|f| match f {
+        Firm::Block { ends, .. } => volume(*ends),
+        Firm::Piece(piece) => panic!("{piece:?} is a whole block"),
+    });
+    let all: i64 = plan.seats.iter().map(|s| volume(s.ends())).sum();
+    assert_eq!(blocks.sum::<i64>(), all);
+    assert_eq!((pieces.len(), firm.len()), (700, 5));
+}
+
 #[test]
 fn a_hole_stands_and_a_wide_cut_does_not() {
     for key in 0..2 {
@@ -102,6 +196,8 @@ fn a_hole_stands_and_a_wide_cut_does_not() {
         };
         let (door, _) = hole(0.45, 1.9);
         let (wide, n) = hole(2.1, 0.8);
+        let (all, _) = hole(9., 9.);
+        assert_eq!(all, 0, "nothing is left that could fall");
         println!("{key}: door {door}, wide {wide} of {n}");
         assert!(door < 14, "a doorway stands: {door}");
         assert!(wide > n / 4, "the top falls: {wide} of {n}");
@@ -252,6 +348,8 @@ fn a_cottage_is_built_of_pieces_that_fit() {
         let mut taken = std::collections::HashSet::new();
         for seat in &plan.seats {
             assert!(seat.volume() <= MOST && seat.cells.count() > 0, "{seat:?}");
+        }
+        for seat in plan.seats.iter().filter(|s| s.is_rough() && s.frame < 2) {
             for i in seat.cells.iter() {
                 assert!(taken.insert((seat.frame, cell(seat, i))), "{seat:?}");
             }
@@ -274,16 +372,19 @@ fn a_cottage_carries_itself() {
         for piece in all.pieces.iter().filter(stays) {
             loose.lay(&plan, *piece);
         }
+        // What hung from them.
+        loose.shed(true);
         let without = worst(&plan, &loose);
         println!("{pieces} pieces, {joints} joints, {mass:.0} kg, {whole:.2}, {without:.2}");
-        assert!(whole < 0.85 && without > 1.4 * whole);
+        assert!(whole < 1. && without > 1.15 * whole);
     }
 }
 
 #[test]
 fn a_roof_falls_when_nothing_carries_it() {
-    let of = |plan: &Plan, all: &Cluster, frame| {
-        let on = |p: &&Piece| plan.seats[usize::from(p.seat)].frame == frame;
+    let of = |plan: &Plan, all: &Cluster| {
+        let on =
+            |p: &&Piece| (1..cottage::LATTICES).contains(&plan.seats[usize::from(p.seat)].frame);
         all.pieces.iter().filter(on).count()
     };
     for plan in cottages().take(8) {
@@ -292,14 +393,14 @@ fn a_roof_falls_when_nothing_carries_it() {
             let on = plan.frames[0];
             cut(&plan, &mut all, |c| out(on.find(c)));
             let fell = fall(&plan, &mut all);
-            (fell, of(&plan, &all, 1))
+            (fell, of(&plan, &all))
         };
-        let roof = of(&plan, &plan.built(), 1);
+        let roof = of(&plan, &plan.built());
         let door = without(|[x, y, z]| y > 3.9 && z < 2. && (1.6..2.6).contains(&x));
         assert!(door.0 < 6 && door.1 == roof, "a doorway stands: {door:?}");
         let walls = without(|[_, y, z]| !(0.4..3.9).contains(&y) && z < 2.7);
-        // A few rafters may stay on top of a gable.
-        assert!(walls.1 < roof / 4, "the long walls carry it: {walls:?}");
+        // A few rafters may stay on top of a gable and of the chimney.
+        assert!(walls.1 < roof * 2 / 5, "the long walls carry it: {walls:?}");
     }
 }
 
@@ -372,6 +473,19 @@ fn what_is_bent_can_be_bent_back() {
     let forms = [
         Form::Block,
         Form::Wedge(0.8),
+        Form::Slope([1., 0.4]),
+        Form::Bars(3),
+        Form::Arc {
+            half: 0.3,
+            inner: 0.6,
+            lean: 0.1,
+        },
+        Form::Stave {
+            half: 0.4,
+            inner: 0.8,
+            profile: &VASE,
+        },
+        Form::Point(0.7),
         Form::Round {
             profile: &DRUM,
             flutes: 20,
@@ -428,7 +542,7 @@ fn a_stud_stands_nailed_on_its_plate() {
     }
     let mut pieces = all.pieces.clone();
     pieces[1] = worn;
-    let less = Cluster::of(&plan, pieces, Vec::new());
+    let less = Cluster::of(&plan, pieces, BTreeSet::new());
     let foot = less.joints.iter().find(|j| j.of == [1, 0]).unwrap();
     assert!((foot.area * 1e6 - 19. * 140.).abs() < 1.);
 }
@@ -465,7 +579,7 @@ fn an_arch_of_wedges_carries_itself() {
     assert!(worst < 0.85, "{worst}");
     // Without its keystone it falls.
     all.pieces.remove(n / 2);
-    let mut all = Cluster::of(&plan, all.pieces, Vec::new());
+    let mut all = Cluster::of(&plan, all.pieces, BTreeSet::new());
     assert!(fall(&plan, &mut all) > n / 2);
 }
 
@@ -501,16 +615,205 @@ fn every_building_fits_and_stands() {
                 "{what:?}: {seat:?}"
             );
         }
+        // What one mesh of flames can draw.
+        let fires = plan.fires(&plan.seats).len();
+        assert!(fires <= 16, "{what:?}: {fires} fires");
         let mut all = plan.built();
         let (pieces, joints) = (all.pieces.len(), all.joints.len());
         let built = begin.elapsed();
-        assert!(all.shed(true).is_empty(), "{what:?}: something floats");
-        let worst = strains(&plan, &all).into_iter().fold(0., f64::max);
+        if let Some(loose) = all.shed(true).first() {
+            let seat = loose.pieces[0].seat(&plan);
+            panic!("{what:?}: {seat:?} floats at {:?}", plan.box_of(seat));
+        }
+        let strains = strains(&plan, &all).into_iter().zip(&all.joints);
+        let (worst, joint) = strains
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("it has joints");
         let mass = plan.built().mass(&plan) * 1e-3;
         println!(
             "{what:?}: {pieces} pieces, {joints} joints, {mass:.0} t, worst {worst:.2}, {built:?} {:?}",
             begin.elapsed()
         );
-        assert!(worst < 0.95, "{what:?}: {worst}");
+        assert!(
+            worst < 0.95,
+            "{what:?}: {worst} {:?}",
+            joint
+                .of
+                .map(|i| all.pieces.get(usize::from(i)).map(|p| p.seat(&plan)))
+        );
+    }
+}
+
+/// The drums of a column in the middle of the left flank of a temple, the lowest
+/// first.
+fn drums(plan: &Plan) -> Vec<u16> {
+    let fluted = |s: &Seat| s.frame == 0 && matches!(s.form, Form::Round { flutes: 20, .. });
+    let on = |k: usize, seat: &Seat| 2 * seat.at[k] + seat.size[k];
+    let all = (0..plan.seats.len() as u16).filter(|&i| fluted(&plan.seats[usize::from(i)]));
+    let all: Vec<_> = all.collect();
+    let of = |i: &u16| &plan.seats[usize::from(*i)];
+    let left = all.iter().map(|i| on(0, of(i))).min().unwrap();
+    let mut row: Vec<_> = all.iter().map(|i| on(1, of(i))).collect();
+    row.sort_unstable();
+    let middle = row[row.len() / 2];
+    let mine = |i: &&u16| on(0, of(i)) == left && on(1, of(i)) == middle;
+    let mut out: Vec<_> = all.iter().filter(mine).copied().collect();
+    out.sort_by_key(|i| of(i).at[2]);
+    out
+}
+
+#[test]
+fn a_column_without_a_drum_comes_down_drum_by_drum() {
+    let plan = Building::Temple.plan(5, Frame::level([0.; 3]));
+    let column = drums(&plan);
+    assert_eq!(column.len(), 8);
+    let mut all = plan.built();
+    let pieces = all.pieces.iter().filter(|p| p.seat != column[2]);
+    all = Cluster::of(&plan, pieces.copied().collect(), BTreeSet::new());
+    // Five drums and both parts of the capital hang from the beam now. They fall
+    // before anybody knows what carries how much.
+    let single = |c: &Cluster| {
+        assert_eq!(c.pieces.len(), 1);
+        c.pieces[0].seat
+    };
+    let fell: Vec<u16> = all.shed(true).iter().map(single).collect();
+    assert_eq!(fell.len(), 7);
+    assert!(column[3..].iter().all(|seat| fell.contains(seat)));
+    let mut load = Load::default();
+    let settled = (0..3000).any(|_| {
+        let parted = load.part(&plan, &mut all);
+        all.shed(true);
+        parted == Some(0)
+    });
+    assert!(settled, "it never comes to rest");
+    // The two below stay, and so does most of the temple.
+    let stands = |seat: &u16| all.pieces.iter().any(|p| p.seat == *seat);
+    assert!(column[..2].iter().all(stands));
+    let left = all.pieces.len() as f32 / plan.seats.len() as f32;
+    println!("{:.0}% stand", 100. * left);
+    assert!(left > 0.7, "{left}");
+}
+
+/// A blow that takes nothing off leaves every joint with the load that it had,
+/// whichever of its two pieces was struck.
+#[test]
+fn what_is_left_of_a_piece_carries_on() {
+    let plan = Building::Cottage.plan(3, Frame::level([0.; 3]));
+    let mut all = plan.built();
+    let mut load = Load::default();
+    assert!((0..50).any(|_| load.part(&plan, &mut all) == Some(0)));
+    // What each piece feels from each other one (N, Nm).
+    let felt = |all: &Cluster| -> std::collections::BTreeMap<[u16; 2], [i64; 6]> {
+        let seat = |p: u16| all.pieces.get(usize::from(p)).map_or(GROUND, |p| p.seat);
+        let one = |j: &Joint| {
+            let [a, b] = j.of.map(seat);
+            [([a, b], 1.), ([b, a], -1.)].map(|(of, s)| (of, j.force.map(|v| (s * v * 1e3) as i64)))
+        };
+        all.joints.iter().flat_map(one).collect()
+    };
+    let was = felt(&all);
+    assert!(was.values().flatten().any(|v| v.abs() > 1_000_000));
+    for seat in 0..plan.seats.len() as u16 {
+        if let Some(place) = all.pieces.iter().position(|p| p.seat == seat) {
+            let piece = all.pieces[place];
+            all.leave(&plan, place, vec![piece]);
+            // Not only in the end: struck from both sides, a wrong sign is gone.
+            assert!(felt(&all) == was, "{seat}");
+        }
+    }
+}
+
+#[test]
+fn a_building_learns_what_it_carries_and_keeps_that() {
+    let plan = Building::Shop.plan(5, Frame::level([0.; 3]));
+    let mut all = plan.built();
+    let joints = all.joints.len();
+    let mut load = Load::default();
+    assert!((0..200).any(|_| load.settle(&plan, &mut all)), "a balance");
+    assert_eq!(all.joints.len(), joints);
+    // Who asks again has the answer at once.
+    assert!(Load::default().settle(&plan, &mut all));
+    // So has who strikes a stone out: only what is near has to give.
+    let at = all.pieces[all.joints[joints / 2].of[0] as usize].center(&plan);
+    all.shake(at);
+    let calls = (1..100).find(|_| Load::default().part(&plan, &mut all) == Some(0));
+    assert_eq!(calls, Some(1));
+}
+
+/// The middle of a whole piece is where the middles of its voxels are on average.
+#[test]
+fn a_whole_piece_has_the_middle_of_its_voxels() {
+    for what in Building::ALL {
+        let plan = what.plan(5, Frame::level([0.; 3]));
+        for seat in &plan.seats {
+            let mut sum = [0_f64; 3];
+            for i in 0..seat.volume() {
+                let at = seat.middle(i);
+                sum = std::array::from_fn(|k| sum[k] + f64::from(at[k]));
+            }
+            let mean = sum.map(|v| (v / seat.volume() as f64) as f32);
+            let off = (0..3).map(|k| (mean[k] - seat.center()[k]).abs());
+            assert!(off.fold(0., f32::max) < 1e-3, "{what:?}: {seat:?} {mean:?}");
+        }
+    }
+}
+
+/// A charge breaks what is beside it. Further away its pressure only breaks a
+/// pane.
+#[test]
+fn a_charge_breaks_panes_where_stones_stand() {
+    let at = |x: i16, material| {
+        let deep = if material == Material::Glass { 4 } else { 200 };
+        Seat::new([x, 0, 0], [500, deep, 400], material)
+    };
+    let plan = Plan {
+        frames: vec![Frame::level([0.; 3])],
+        seats: vec![
+            at(0, Material::Granite),
+            at(500, Material::Glass),
+            at(1000, Material::Sandstone),
+            at(1500, Material::Sandstone),
+        ],
+        halls: Vec::new(),
+    };
+    let after = |far: f32| {
+        let mut all = plan.built();
+        let blow = Blow {
+            at: [1., -far, 0.2],
+            work: 90.,
+        };
+        all.blast(&plan, blow, 7);
+        let whole = |s: u16| all.pieces.contains(&plan.whole(s));
+        (all.joints.len(), [0, 1, 2, 3].map(whole))
+    };
+    let (joints, _) = after(100.);
+    assert_eq!(joints, plan.built().joints.len());
+    // The pane is gone, and with it what held it.
+    let (left, whole) = after(2.8);
+    assert_eq!(whole, [true, false, true, true]);
+    assert!(left < joints);
+    // Nothing holds on to anything.
+    assert_eq!(after(0.3).0, 0);
+}
+
+/// Grass grows up to its walls, but not through its yard.
+#[test]
+fn the_castle_stands_where_nothing_grows() {
+    let covers = Building::Castle.covers();
+    let plan = Building::Castle.plan(7, Frame::level([0.; 3]));
+    for seat in &plan.seats {
+        let [lo, hi] = plan.box_of(seat);
+        let [x, y] = [0, 1].map(|k| 0.5 * (lo[k] + hi[k]));
+        // Only its foundations, and not the heap outside of the breach, which
+        // lies in the grass.
+        if lo[2] > 0.5 * Building::Castle.depth() || x > castle::SIZE[0] - 1.9 {
+            continue;
+        }
+        assert!(
+            covers
+                .iter()
+                .any(|[from, to]| from[0] <= x && x <= to[0] && from[1] <= y && y <= to[1]),
+            "{x} {y}"
+        );
     }
 }

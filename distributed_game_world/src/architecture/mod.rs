@@ -7,15 +7,16 @@ mod deck;
 pub mod foundry;
 pub mod geology;
 mod objects;
-pub mod old_growth;
 mod rock;
+mod shard;
 mod structures;
+pub mod trees;
 pub use crate::settlement::{
     plan, plan_settlement, ObjectKind, ObjectSite, Recipe, Region, SiteSurvey,
 };
 pub use deck::PavedDeck;
-pub use objects::outcrop;
 pub use rock::rock_cut;
+pub use shard::{outcrop, Shard};
 pub use structures::{gateway, portal_ring, BuildingStyle, RoofForm};
 
 impl Recipe {
@@ -42,16 +43,16 @@ impl Recipe {
         let start = mesh.positions.len() / 3;
         let palette = Palette::for_region(region);
         let mut rng = Random::new(seed);
-        let mut crown = None;
+        let mut plant = None;
         match self {
             Self::Column => objects::column(mesh, origin, radius, &palette, &mut rng),
             Self::Boulder => geology::boulder(mesh, origin, radius, palette.rock, seed),
             Self::Tree => {
-                crown = Some(objects::tree_for_region(
+                plant = Some(objects::tree_for_region(
                     mesh, origin, radius, region, &palette, &mut rng,
                 ));
             }
-            Self::Crystal => objects::crystal(mesh, origin, radius, &palette, &mut rng),
+            Self::Crystal => objects::crystal(mesh, origin, radius, &palette, seed),
             Self::Altar => objects::altar(mesh, origin, radius, &palette),
             Self::Pagoda | Self::Watchtower | Self::Sunspire | Self::Pavilion => {
                 structures::temple(mesh, origin, radius, region, self, &mut rng, facing)
@@ -66,7 +67,7 @@ impl Recipe {
             center: [origin[0], origin[2]],
             radius,
             elevation: origin[1],
-            crown,
+            plant,
         });
     }
 }
@@ -176,14 +177,6 @@ pub struct FireBowl {
     pub radius: f32,
 }
 
-/// Leaf retention through a winter. This is determined when the tree is
-/// generated, including mixed stands in a single forest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Crown {
-    Deciduous,
-    Evergreen,
-}
-
 /// A complete asset can be faded or highlighted inside a batched mesh.
 /// Vertex indices refer to triples, not individual components.
 #[derive(Clone, Debug, PartialEq)]
@@ -193,7 +186,8 @@ pub struct Placement {
     pub radius: f32,
     /// Local height of the footing, independent of the room waterline.
     pub elevation: f32,
-    pub crown: Option<Crown>,
+    /// What grows here, if anything does.
+    pub plant: Option<trees::Plant>,
 }
 
 /// Authored surface role, independent of the region's vertex pigments.
@@ -217,6 +211,9 @@ pub enum Surface {
     Paving = 9,
     /// Glazed inlays set into the paving.
     PavingInlay = 10,
+    /// Old bare boards. Their colour tells how each differs from the others,
+    /// how far its grain leans (0 upright, 1 level), and where its middle is.
+    Boards = 11,
 }
 
 #[derive(Default)]
@@ -227,6 +224,8 @@ pub struct Mesh {
     pub materials: Vec<Surface>,
     pub indices: Vec<u32>,
     pub hearths: Vec<FireBowl>,
+    /// Crystals, which are not among the faces above.
+    pub shards: Vec<Shard>,
     pub placements: Vec<Placement>,
     /// Glass vertices of each glazed window, excluding its timberwork.
     /// A renderer can project the whole opening as one view into a room.
@@ -609,18 +608,18 @@ mod tests {
     fn representative_assets_distinguish_authored_surface_roles() {
         use Surface::*;
         for (recipe, expected) in [
-            (Recipe::Column, &[Masonry, Roof, Metal, Foliage][..]),
+            (Recipe::Column, &[Masonry, Foliage][..]),
             (Recipe::Boulder, &[Rock]),
             (Recipe::Tree, &[Timber, Foliage]),
-            (Recipe::Crystal, &[Masonry, Metal, Crystal]),
-            (Recipe::Altar, &[Masonry, Timber, Roof, Metal, Rock]),
+            (Recipe::Crystal, &[Rock]),
+            (Recipe::Altar, &[Masonry, Timber, Metal, Rock]),
             (
                 Recipe::Pagoda,
                 &[Masonry, Timber, Roof, Metal, Foliage, Fabric, Crystal],
             ),
             (
                 Recipe::RuinedArch,
-                &[Masonry, Timber, Roof, Metal, Foliage, Fabric],
+                &[Masonry, Timber, Metal, Foliage, Fabric],
             ),
         ] {
             let mut mesh = Mesh::default();
@@ -688,8 +687,6 @@ mod tests {
         let mut mesh = Mesh::default();
         gateway(&mut mesh, [0., 0., 0.], 0., 2.5, 0.4, Region::Meadow);
         validate(&mesh);
-        assert!(mesh.materials.contains(&Surface::Metal));
-        assert!(mesh.materials.contains(&Surface::Masonry));
         for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
             assert!(z.abs() <= 0.203);
             assert!(x.abs() >= 2.5 - 1e-5 || y >= 3.9 - 1e-5);

@@ -216,17 +216,18 @@ pub(in crate::render) fn debris(hit: incident::Incident) -> Option<ruin::Blow> {
     if hit.speed < 1.75 || hit.kind < incident::METAL {
         return None;
     }
-    let flies = match hit.kind {
-        incident::STONE => ruin::Flies::Chips,
-        incident::DOOR => ruin::Flies::Splinters,
+    use distributed_game_world::masonry::Material::{Iron, Limestone, Oak};
+    let of = match hit.kind {
+        incident::STONE => Limestone,
+        incident::DOOR => Oak,
         k if k >= incident::FIXTURE
             && FITTINGS
                 .get((k - incident::FIXTURE) as usize)
                 .is_some_and(|f| f.0 == Fitting::Utility) =>
         {
-            ruin::Flies::Splinters
+            Oak
         }
-        _ => ruin::Flies::Sparks,
+        _ => Iron,
     };
     let [a, b] = hit.way;
     let n = a.hypot(b).max(0.01);
@@ -234,7 +235,9 @@ pub(in crate::render) fn debris(hit: incident::Incident) -> Option<ruin::Blow> {
         at: hit.at,
         size: (hit.speed * 0.078).clamp(0.21, 1.05),
         normal: [-a / n * 0.866, -b / n * 0.866, 0.5],
-        flies,
+        of: ruin::Hit::Piece(of),
+        // Steel strikes sparks, as a blade does.
+        blade: of == Iron,
         after: 0.,
     })
 }

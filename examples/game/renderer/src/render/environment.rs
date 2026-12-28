@@ -6,8 +6,9 @@ use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
 use distributed_game_three::wgpu;
 use distributed_game_world::architecture::Surface;
-use distributed_game_world::horizon;
+use distributed_game_world::masonry::daylight;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
+use game_sim::mobpit::meadow::Clearings;
 
 const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<crate::region::Swatches>()
@@ -16,16 +17,50 @@ const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<House>()
     + size_of::<traffic::Contacts>()
     + size_of::<quadruped::Contacts>()
+    + size_of::<Lamps>()
     + size_of::<[f32; 4]>()
-    + deposits::SIZE;
+    + deposits::SIZE
+    + SHELTER_BYTES;
+const SHELTER_BYTES: usize = 16 + rain::Shelter::SIDE * rain::Shelter::SIDE;
 
 mod verge;
 use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_SLOTS};
 
 /// Up to four caves around the hero, as climate.wgsl reads them.
 pub(super) type Caves = [[f32; 4]; 8];
-/// The house closest to the hero, as climate.wgsl reads it.
-pub(super) type House = [[f32; 4]; 2];
+/// The house closest to the hero and the light in it, as climate.wgsl reads them.
+pub(super) type House = [[f32; 4]; HOUSE];
+const HOUSE: usize = 2
+    + 2 * daylight::ALL
+    + daylight::GLOW * daylight::GLOW / 4
+    + daylight::WALLS[0] * daylight::WALLS[1]
+    + daylight::ALL / 2;
+
+/// How many lamps there are, and for each where it is, its light, which way it
+/// shines, and half of its size, as climate.wgsl reads them.
+pub(super) type Lamps = [[f32; 4]; 1 + 2 * LAMPS];
+const LAMPS: usize = 40;
+
+/// The lamps of a town that give an eye the most light, in the scene's axes.
+pub(super) fn lamps(all: impl Iterator<Item = Lamp>, eye: Vector3) -> Lamps {
+    let eye = [eye.x, eye.y, eye.z].map(|v| v as f32);
+    let share = |l: &Lamp| {
+        let far = (0..3).map(|k| (l.at[k] - eye[k]).powi(2)).sum::<f32>();
+        l.power / (far + 9.)
+    };
+    let mut all: Vec<_> = all.map(|l| (share(&l), l)).collect();
+    all.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    // The last ones fade in and out, or one would see them take turns.
+    let least = all.get(LAMPS).map_or(0., |l| l.0);
+    let mut rows = [[0.; 4]; _];
+    rows[0][0] = all.len().min(LAMPS) as f32;
+    for (to, (share, l)) in rows[1..].as_chunks_mut::<2>().0.iter_mut().zip(all) {
+        let near = (3. * (1. - least / share)).clamp(0., 1.);
+        let ([x, y, z], [u, v], [wide, high]) = (l.at, l.out, l.half);
+        *to = [[x, y, z, near * l.power], [u, v, wide, high]];
+    }
+    rows
+}
 
 mod deposits;
 mod storm;
@@ -44,6 +79,7 @@ pub(super) struct Environment {
     pub armor: Arc<Material>,
     pub traffic: Arc<Material>,
     pub(super) road_prepared: bool,
+    pub(super) shot_prepared: bool,
     pub trails: traffic::trails::Trails,
     pub warning: Arc<Material>,
     pub water: water::WaterRenderer,
@@ -55,7 +91,10 @@ pub(super) struct Environment {
     pub wonder: [f32; 4],
     pub caves: Caves,
     pub house: House,
+    /// The map of its roofs, and which way its room lies.
+    pub shelter: Option<((i32, i32), [f32; 2])>,
     pub contacts: traffic::Contacts,
+    pub lamps: Lamps,
     pub companions: quadruped::Contacts,
     pub fire: fire::Flames,
     pub wildfire: wildfire::Wildfire,
@@ -66,7 +105,9 @@ pub(super) struct Environment {
     pub wood: wood::Wood,
     pub temple: temple::Temple,
     pub grotto: grotto::Grotto,
-    pub stones: Arc<Material>,
+    pub shards: Arc<Material>,
+    pub stones: ruin::Looks,
+    pub fronts: ruin::Looks,
     pub dust: ruin::Dust,
     /// Whether the hero is down in the temple, out of the weather.
     pub below: bool,
@@ -81,8 +122,9 @@ pub(super) struct Environment {
     verge_seed: u32,
     verge_generation: u32,
     deposits: deposits::Deposits,
+    pub shade: shade::Shade,
     sky: Object3D,
-    relief: GpuBuffer,
+    mountains: mountains::Mountains,
     pub rain: rain::Rain,
     pub surf: super::surf::Surf,
     lightning: lightning::Lightning,
@@ -110,34 +152,18 @@ fn tile(data: Vec<u8>) -> Result<Arc<Texture>, String> {
     Ok(Arc::new(texture))
 }
 
-pub(super) fn ranges(binding: u32) -> String {
-    format!("@group(1) @binding({binding}) var<storage,read> ridge_map:array<u32>;\nconst RIDGE_SIZE=vec2({},{});\nconst RIDGE_TOP={};\n{}",horizon::COLUMNS,horizon::ROWS,horizon::TOP,include_str!("ranges.wgsl"))
-}
-
-async fn dome(
-    gpu: &GpuApp,
-    field: &GpuBuffer,
-    clouds: &GpuBuffer,
-    relief: &GpuBuffer,
-) -> Result<Arc<Material>, String> {
+async fn dome(gpu: &GpuApp, field: &GpuBuffer, pages: &GpuBuffer) -> Result<Arc<Material>, String> {
     let mut mat = MeshBasicMaterial::default();
     let p = &mut mat.properties;
-    let lut = GpuBuffer::new(
-        gpu.renderer(),
-        &atmosphere::DAYLIGHT_TABLE,
-        BufferAccess::Read,
-    )
-    .map_err(|e| e.to_string())?;
     let source = format!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         include_str!("climate.wgsl"),
         include_str!("aurora.wgsl"),
-        clouds::PANORAMA,
-        ranges(3),
+        panorama::shader(1),
         include_str!("sky.wgsl")
     );
     p.vertex_program = Some(Arc::new(
-        ShaderProgram::new(gpu.renderer(), &source, &[field, &lut, clouds, relief])
+        ShaderProgram::new(gpu.renderer(), &source, &[field, pages])
             .await
             .map_err(|e| e.to_string())?,
     ));
@@ -234,21 +260,17 @@ impl Environment {
         let orm = paint(maps.orm)?;
         ground.metallic_roughness_map = Some(Arc::clone(&orm));
         ground.occlusion_map = Some(orm);
+        let pages = panorama::buffer(gpu)?;
         let grain = gpu
             .renderer()
             .upload_texture(&Arc::new(clouds::atlas()?))
             .map_err(|e| e.to_string())?;
-        let (clouds, magma) = futures_util::try_join!(
-            clouds::Clouds::new(gpu, &grain),
+        let (clouds, mountains, magma) = futures_util::try_join!(
+            clouds::Clouds::new(gpu, &pages, &grain),
+            mountains::Mountains::new(gpu, &pages),
             magma::Magma::new(gpu, &field),
         )?;
-        let relief = GpuBuffer::zeroed(
-            gpu.renderer(),
-            (horizon::COLUMNS * horizon::ROWS * 4) as u64,
-            BufferAccess::Read,
-        )
-        .map_err(|e| e.to_string())?;
-        let water = water::WaterRenderer::new(gpu, &field, &clouds.atlas, &relief).await?;
+        let water = water::WaterRenderer::new(gpu, &field, &pages).await?;
         let synth6k = synth6k::Maps::new(gpu);
         // Each compiler starts its own validation before yielding. Submit
         // independent programs together so one device round trip can resolve
@@ -260,7 +282,8 @@ impl Environment {
             foundry_fx,
             temple,
             grotto,
-            stones,
+            shards,
+            [stones, fronts],
             dust,
             vista,
             star,
@@ -274,12 +297,13 @@ impl Environment {
             foundry::FoundryFx::new(gpu),
             temple::Temple::new(gpu, &field),
             grotto::Grotto::new(gpu, &field),
-            ruin::material(gpu, &field, &synth6k),
+            shards::material(gpu, &field),
+            ruin::looks(gpu, &field, &pages),
             ruin::Dust::new(gpu, &field),
             vista::Vista::new(gpu, &field),
-            star::StarFx::new(gpu, &field, &clouds.atlas, &relief),
+            star::StarFx::new(gpu, &field, &pages),
             reef::ReefRenderer::new(gpu, &field),
-            dome(gpu, &field, &clouds.atlas, &relief),
+            dome(gpu, &field, &pages),
             traffic::material(gpu, &field),
         )?;
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
@@ -287,7 +311,7 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
         let bank = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             distributed_game_world::grass::CANOPY,
             water::SHORE_SHADER,
@@ -295,6 +319,7 @@ impl Environment {
             include_str!("grass/verge.wgsl"),
             include_str!("stone.wgsl"),
             include_str!("soil.wgsl"),
+            include_str!("sunlight.wgsl"),
             include_str!("vista.wgsl")
         );
         let gravel = gpu
@@ -313,8 +338,9 @@ impl Environment {
         armor.properties.side = Side::Double;
         let gait = include_str!("gait.wgsl");
         let shader = format!(
-            "{}\n{gait}\n{}",
+            "{}\n{}\n{gait}\n{}",
             include_str!("climate.wgsl"),
+            include_str!("sunlight.wgsl"),
             include_str!("armor.wgsl")
         );
         let depth =
@@ -382,7 +408,7 @@ impl Environment {
         let (fire, rain, lightning, tornado, underwater, looks, wood) = futures_util::try_join!(
             fire::Flames::prepare(gpu, &field),
             rain::Rain::prepare(gpu, &field),
-            lightning::Lightning::prepare(gpu, &field, &clouds.atlas),
+            lightning::Lightning::prepare(gpu, &field, &pages),
             storm::Tornado::prepare(gpu, &field, &grain),
             underwater::Underwater::prepare(gpu, &field),
             look::Looks::prepare(gpu, &field),
@@ -414,6 +440,7 @@ impl Environment {
         light.shadow.radius = 1.6;
         light.shadow.far = 160.;
         light.position = Vector3::new(-53., 58., -36.);
+        let shade = shade::Shade::new(gpu)?;
         Ok(Self {
             actors: HashMap::new(),
             foundry_fx,
@@ -422,7 +449,9 @@ impl Environment {
             wood: wood(gpu)?,
             temple,
             grotto,
+            shards,
             stones,
+            fronts,
             dust,
             trails: traffic::trails::Trails::new(gpu, &field).await?,
             below: false,
@@ -434,8 +463,10 @@ impl Environment {
             cold: 0.,
             wonder: [0.; 4],
             caves: Default::default(),
-            house: Default::default(),
+            house: [[0.; 4]; HOUSE],
+            shelter: None,
             contacts: traffic::EMPTY,
+            lamps: [[0.; 4]; _],
             companions: quadruped::EMPTY,
             sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
@@ -449,7 +480,7 @@ impl Environment {
             verge_seed: 0,
             verge_generation: 1,
             sky,
-            relief,
+            mountains,
             rain,
             surf,
             lightning,
@@ -462,6 +493,7 @@ impl Environment {
             armor: Arc::new(Material::Standard(armor)),
             traffic,
             road_prepared: false,
+            shot_prepared: false,
             warning: Arc::new(Material::Basic(warning)),
             water,
             fire,
@@ -469,6 +501,7 @@ impl Environment {
             magma,
             finishes,
             synth6k,
+            shade,
             hearth: Hearth::default(),
             weather: 3,
             air: Atmosphere::default(),
@@ -485,9 +518,7 @@ impl Environment {
         self.verge_focus = None;
         self.clouds.set_seed(seed);
         self.magma.set_seed(gpu, seed)?;
-        self.relief
-            .write(gpu.renderer(), 0, &horizon::relief(seed))
-            .map_err(|e| e.to_string())
+        self.mountains.survey(gpu, seed)
     }
 
     pub fn set_clouds(&mut self, index: u8) {
@@ -578,6 +609,7 @@ impl Environment {
             };
             self.cycle.sun = weather.clock.light(weather.conditions);
         }
+        self.cycle.frost = self.air.frost;
         self.cycle.scene_sky(sky, boss_distance, dt);
         let c = self.cycle.weather.conditions;
         let instant = c.rain as f32;
@@ -614,12 +646,8 @@ impl Environment {
         ];
         values[1] = [self.air.snow, a, b, c];
         values[2] = [d, e, distance, 0.];
-        values[3] = [
-            sky.color.0.x as f32,
-            sky.color.0.y as f32,
-            sky.color.0.z as f32,
-            self.air.wetness,
-        ];
+        let wetness = f64::from(self.air.wetness);
+        values[3] = self.cycle.air().haze.extend(wetness).as_vec4().to_array();
         values[4] = [
             self.air.frost,
             self.wave_phase,
@@ -668,11 +696,24 @@ impl Environment {
             .chain([self.wood.near])
             .chain(self.contacts)
             .chain(self.companions.into_iter().flatten())
+            .chain(self.lamps)
             .flatten();
         for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
             dst.copy_from_slice(&v.to_le_bytes());
         }
-        bytes[FIELD_BYTES - deposits::SIZE..].copy_from_slice(self.deposits.bytes());
+        let (_, rest) = bytes.split_at_mut(FIELD_BYTES - deposits::SIZE - SHELTER_BYTES);
+        let (deposits, shelter) = rest.split_at_mut(deposits::SIZE);
+        deposits.copy_from_slice(self.deposits.bytes());
+        let over = self
+            .shelter
+            .and_then(|(room, away)| Some((self.rain.shelter(room)?, away)));
+        if let Some((map, away)) = over {
+            let head = [map.from[0] + away[0], map.from[1] - away[1], 1.];
+            for (v, dst) in head.iter().zip(shelter.as_chunks_mut::<4>().0) {
+                *dst = v.to_le_bytes();
+            }
+            shelter[16..].copy_from_slice(&map.heights);
+        }
         self.field
             .write(gpu.renderer(), 0, &bytes)
             .map_err(|e| e.to_string())?;
@@ -825,8 +866,10 @@ impl Environment {
         };
         let slot = address.slot();
         if self.verge_rooms[slot] != Some(address) {
+            let trodden = crate::habitat::trodden(ctx);
+            let clear = Clearings::new(&room.layout, &plan.roads, &room.living.sites);
             let page = verge_page(address, self.verge_generation, |point| {
-                plan.roads.covers(point)
+                plan.roads.covers(point) || trodden(point) || clear.taken(point)
             });
             let bytes = if page[ROAD_HEADER - 4..ROAD_HEADER] == [0; 4] {
                 &page[..ROAD_HEADER]
@@ -847,7 +890,7 @@ impl Environment {
         // A late observer gets the same joints as someone here at impact.
         let terrain = room.original.as_ref().unwrap_or(&room.terrain);
         let scars = &room.living.scars;
-        let (mut structures, mut tags, trees, dressing) =
+        let (mut structures, mut tags, mut trees, dressing, works) =
             architecture::build_stonework(ctx, layout, terrain, plan, self.style.as_ref());
         if let Some(site) = room.living.sites.garden {
             crate::habitat::append_garden_structure(&mut structures, &site, terrain, Detail::Near);
@@ -856,14 +899,18 @@ impl Environment {
                 &architecture::finish_codes(&structures, layout.biome, &[])[start..],
             );
         }
-        self.rain.register(ctx, layout, &structures);
+        if let Some(site) = room.living.sites.tree {
+            let root = crate::habitat::bearing_tree(ctx, terrain, site);
+            super::tree_cover::orchard(&mut trees, &root);
+        }
+        self.rain.register(ctx, layout, &structures, &works.solid);
         let trees = super::tree_cover::TreeCover::new(
             gpu,
             root,
             ctx,
             trees,
             (scars, self.cycle.plant_season()),
-            [self.finishes.rock(), Arc::clone(&self.wood.tree)],
+            Arc::clone(&self.wood.tree),
             &mut self.rain,
         )?;
         let mut radiance: Vec<f32> = structures
@@ -893,9 +940,7 @@ impl Environment {
             }
         }
         let mut uv = architecture::facade_uv(&structures);
-        if !layout.city.is_empty() {
-            architecture::city::charts(&structures, &tags, &mut uv, plan.city.near());
-        }
+        architecture::city::charts(&structures, &tags, &mut uv);
         let upland = game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y));
         let points = structures.positions.as_chunks::<3>().0;
         let uvs = uv.as_chunks_mut::<2>().0.iter_mut();
@@ -927,30 +972,23 @@ impl Environment {
         let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
         node.cast_shadow = true;
         node.receive_shadow = true;
-        let flames = if !structures.hearths.is_empty() {
-            let geom = fire::geometry(ctx, &structures.hearths)?;
-            let fire = gpu
-                .spawn_with_material(
-                    root,
-                    Arc::new(geom),
-                    Arc::clone(&self.fire.material),
-                    Default::default(),
-                )
-                .map_err(|e| e.to_string())?;
-            let node = gpu.scene_mut().get_mut(fire).map_err(|e| e.to_string())?;
-            node.render_order = 3;
-            node.frustum_culled = false;
-            Some(fire)
-        } else {
-            None
-        };
+        shards::put(gpu, root, &self.shards, &structures.shards)?;
+        let (lamps, rooms) = (works.lamps, works.rooms);
+        let [works, panes] = [(false, works.solid), (true, works.panes)]
+            .map(|(clear, skin)| ruin::put(gpu, root, &self.fronts, clear, skin, &[]));
+        let works = works?
+            .map(|node| clip::Surface::mounted(gpu, node))
+            .transpose()?;
+        let panes = panes?;
         Ok((
-            fire::Hearths {
-                bowls: structures.hearths,
-                flames,
-            },
+            fire::Hearths::kindled(gpu, root, ctx, structures.hearths, &self.fire.material)?,
             excavation::Masonry {
                 surface: clip::Surface::mounted(gpu, handle)?,
+                works,
+                panes,
+                lamps,
+                rooms,
+                light: None,
                 footings,
                 fragments: None,
             },
@@ -979,6 +1017,5 @@ impl Environment {
 
     fn stamp_synth6k(&mut self) {
         self.synth6k.stamp(Arc::make_mut(&mut self.ground));
-        self.synth6k.stamp(Arc::make_mut(&mut self.stones));
     }
 }

@@ -6,6 +6,7 @@ use crate::discharge::Flash;
 use crate::room_memory::{Flights, Snapshot};
 use crate::storm_contact::{self, Contact, ContactGrid, ContactHistory};
 use distributed_game_world::{
+    botany::{Species, SpeciesInfo},
     ecology::{
         woodland::{FireView, Scar},
         Front, WaterField,
@@ -295,6 +296,16 @@ impl RoomLife {
         let scar = self.scars.at([root.position[0], root.position[2]]);
         let age = if forest { self.stand_age } else { self.age };
         habitat::apply_ecology(root, season, forest, age, self.humidity, scar);
+        // What dies back in winter leaves a few dead stalks.
+        let wild = !root.state.cultivated && root.species.info().has(SpeciesInfo::DORMANT);
+        let rank = game_sim::grid::unit(root.seed ^ 0x178);
+        if season == Season::Winter && wild && rank < 0.4 {
+            root.species = Species::DryStems;
+            root.variant = (root.seed % u32::from(root.species.info().variants)) as u8;
+            root.height = 0.2 + 0.6 * rank;
+            root.state.maturity = 0.98;
+            root.state.fruit = 0.;
+        }
     }
 
     pub fn broken(&self, p: [f32; 2]) -> bool {
@@ -545,6 +556,7 @@ impl Clock {
             bed,
             clarity: (0.54 + 0.41 * water.sea - 0.24 * water.flow).clamp(0.12, 1.),
             temperature: 1. - sky,
+            sea: water.sea,
             flow: [contact.velocity[0], -contact.velocity[1]],
             reduced_motion: self.reduced,
         })

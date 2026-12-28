@@ -2,6 +2,7 @@
 //! the crystals and the mushrooms that light it. The skin lies on the ground
 //! of the rules wherever that can be walked on and is free elsewhere.
 use super::grotto::roof_top;
+use distributed_game_world::architecture::Shard;
 use game_sim::{
     grid,
     mobpit::{cavern::Cave, PitRoomLayout, RoomTerrain},
@@ -39,6 +40,22 @@ impl Skin {
         self.uv.extend(uv);
         self.uv1.extend(uv1);
         (self.positions.len() / 3 - 1) as u32
+    }
+
+    /// Every corner has all that a shader must know of its crystal: the foot, the axis,
+    /// how wide and tall it is, and its hue in steps of two metres.
+    pub fn shard(&mut self, shard: &Shard) {
+        let wide = shard.wide + 2. * (shard.hue.clamp(0., 1.) * 31.).round();
+        let [x, y, z] = shard.axis;
+        for face in shard.faces() {
+            let first = (self.positions.len() / 3) as u32;
+            for &p in &face {
+                self.vertex(p, shard.foot, [wide, shard.tall.copysign(y)], [x, z]);
+            }
+            let last = first + face.len() as u32 - 1;
+            self.indices
+                .extend((first + 1..last).flat_map(|k| [first, k, k + 1]));
+        }
     }
 
     /// Rings of `sides` points each, joined to a tube.
@@ -348,8 +365,7 @@ fn dripstone(rock: &mut Skin, foot: V3, long: f32, r: f32, down: bool, key: u32)
     rock.tube(first, sides, rings);
 }
 
-/// Seven six-sided crystals. Each vertex carries the foot, the axis, the width
-/// and the length of its own, from which the shader knows all of its faces.
+/// Seven crystals.
 fn grow(gems: &mut Skin, cluster: &Cluster) {
     let Cluster { at, size, out, key } = *cluster;
     let east = unit(cross(out, [0.31, 0.17, 0.93]));
@@ -368,31 +384,13 @@ fn grow(gems: &mut Skin, cluster: &Cluster) {
         let away = add(mul(east, c), mul(north, s));
         let (s, c) = lean.sin_cos();
         let axis = add(mul(out, c), mul(away, s));
-        let side = add(mul(away, c), mul(out, -s));
-        let third = cross(axis, side);
-        let corner = |i: u32, up: f32| {
-            let (s, c) = ((i as f32 + 0.5) * TAU / 6.).sin_cos();
-            let out = wide / 0.866_025;
-            let flat = add(mul(side, c * out), mul(third, s * out));
-            add(at, add(flat, mul(axis, up)))
-        };
-        let shoulder = tall - 1.74 * wide;
-        let tip = add(at, mul(axis, tall));
-        for i in 0..6 {
-            let (a, b) = (corner(i, -0.5 * size), corner(i + 1, -0.5 * size));
-            let (c, d) = (corner(i + 1, shoulder), corner(i, shoulder));
-            for face in [vec![a, b, c, d], vec![d, c, tip]] {
-                let points: Vec<u32> = face
-                    .iter()
-                    .map(|&p| {
-                        gems.vertex(p, at, [wide, tall.copysign(axis[1])], [axis[0], axis[2]])
-                    })
-                    .collect();
-                for k in 1..points.len() - 1 {
-                    gems.indices.extend([points[0], points[k], points[k + 1]]);
-                }
-            }
-        }
+        gems.shard(&Shard {
+            foot: at,
+            axis,
+            wide,
+            tall,
+            hue: 0.,
+        });
     }
 }
 

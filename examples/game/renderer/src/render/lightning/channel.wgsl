@@ -11,7 +11,6 @@ struct Discharge {
     event:vec4<f32>, // segment count, age, cloud height, strength
 }
 @group(1) @binding(1) var<uniform> discharge:Discharge;
-@group(1) @binding(2) var<storage,read> cloud_pages:array<u32>;
 @group(1) @binding(3) var<storage,read> lightning_segments:array<ChannelSegment>;
 
 fn side_of(axis:vec3<f32>,eye:vec3<f32>)->vec3<f32>{
@@ -53,48 +52,14 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     return at+joined*uv.x*width*miter;
 }
 
-// Same horizon profile as the sky dome's ridges(). The procedural hills are
-// drawn in the background shader and have no physical depth attachment.
-fn bolt_hash(p:vec2<f32>)->f32 {
-    var a=fract(p.xyx*vec3(.1031,.1030,.0973));
-    a+=dot(a,a.yzx+33.33);
-    return fract((a.x+a.y)*a.z);
-}
-fn bolt_noise(p:vec2<f32>)->f32 {
-    let i=floor(p);let f=fract(p);let h=f*f*(3.-2.*f);
-    return mix(mix(bolt_hash(i),bolt_hash(i+vec2(1.,0.)),h.x),mix(bolt_hash(i+vec2(0.,1.)),bolt_hash(i+vec2(1.)),h.x),h.y);
-}
-fn bolt_billow(p:vec2<f32>)->f32 {
-    let q=mat2x2<f32>(1.64,1.27,-1.27,1.64);
-    let b=q*p;let c=q*b;let d=q*c;
-    return .51*bolt_noise(p)+.255*bolt_noise(b)+.134*bolt_noise(c)+.067*bolt_noise(d)+.034*bolt_noise(q*d);
-}
-fn mountain_visibility(ray:vec3<f32>,distance_to_channel:f32)->f32 {
-    if ray.y>.34{return 1.;}
-    let p=ray.xz/max(length(ray.xz),.001);
-    let valley=1.-smoothstep(.89,1.,dot(p,normalize(vec2(.04,-1.))));
-    var ridge=0.;
-    for(var i=0;i<3;i++){
-        let t=f32(i);
-        let q=p*(2.45+t*.95)+vec2(68.+t*7.,191.+t*103.);
-        let mass=bolt_noise(q);let spur=bolt_billow(q*2.63);let spur2=bolt_noise(q*15.);
-        let relief=mass*.53+spur*.44+spur2*.03;
-        let height=((.003+.266*relief)*(.54+.76*valley)-.042*t+(.009-.002*t)*bolt_noise(q*36.));
-        ridge=max(ridge,height);
-    }
-    // The procedural mountain profiles are a distant backdrop. The closer
-    // strikes remain in front of that backdrop; only far channels can be
-    // hidden by its ridges. Low-lying ground contacts disappear into mist.
-    let behind=smoothstep(1750.,2300.,distance_to_channel);
-    return smoothstep(-.015,.065,ray.y)*mix(1.,smoothstep(ridge-.0016,ridge+.003,ray.y),behind);
-}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let line=lightning_segments[s.instance_index];
     let arrival=mix(line.a.w,line.b.w,s.uv.y);
     let age=discharge.event.y;
     let ray=normalize(s.position-u.camera.xyz);
     let directed=discharge.event.w<0.;
-    let visible=select(mountain_visibility(ray,distance(s.position,u.camera.xyz)),1.,directed);
+    // The mountains stand behind it, and mist hides where it meets the ground.
+    let visible=select(smoothstep(-.015,.065,ray.y),1.,directed);
     let cloud=cloud_sample(ray);
     // The root starts inside the actual cloud layer. The below-cloud path
     // remains sharp while cloud-embedded branches are scattered and muted.

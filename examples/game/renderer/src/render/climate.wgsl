@@ -15,6 +15,9 @@ struct Climate {
     dome: vec4<f32>, // two panorama pages, interpolation, authored formation
     grass: vec4<f32>, // drying, autumn curing, winter litter, flowering
     wonder: vec4<f32>, // aurora and plankton where the hero stands, hero XZ
+    gain: vec4<f32>, // exposure of the clear sky RGB, light from all of the sky
+    glow: vec4<f32>, // how much brighter haze is toward the sun RGB, how much hides the clear sky
+    land: vec4<f32>, // the ground far off RGB
     region_stone: vec4<f32>, // normalized pigment RGB, optional material strength
     region_earth: vec4<f32>,
     region_timber: vec4<f32>,
@@ -28,16 +31,79 @@ struct Climate {
     // to, then the height of its eaves, how much of its roof is left, the height
     // of its floor and the roof pitch. Negative marks a flat city ceiling.
     house: array<vec4<f32>,2>,
+    // How much light there is at places in it and where it comes from: that of the
+    // day, then that of its lamps, then how much of that falls out on 24×24 places
+    // of the ground, how open 48×12 places of each wall are, and where walls stand
+    // between the places along x and then along y, four in each
+    // (masonry::Daylight).
+    light: array<vec4<f32>,1970>,
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
     // Road contacts in camera-relative room coordinates. Counts, then
     // two vectors per vehicle and one per person, then 32 paired tyre paths
     // with a midpoint and freshness followed by the two wheel paths.
     contacts: array<vec4<f32>,145>,
     companions: array<vec4<f32>,16>, // four animals, four vectors each
+    // The lamps and lit windows of a town that give the eye the most light. How many, then for each where it
+    // is, how much light it sends out, which way (XZ), and half of its width and height.
+    lamps: array<vec4<f32>,81>,
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
+    shelter: vec4<f32>, // where the map of that house's roofs begins, whether there is one
+    roofs: array<vec4<u32>,256>, // 64×64 heights, half a metre apart (rain::Shelter)
 };
 @group(1) @binding(0) var<uniform> climate: Climate;
+
+// The air is brighter on the side of a low sun.
+fn sunward(ray:vec3<f32>)->vec3<f32> {
+    let sun=climate.sun.xz;
+    let k=.5+.5*dot(ray.xz,sun)/max(length(ray.xz)*length(sun),1.e-5);
+    return climate.glow.rgb*(k*k*k-.3);
+}
+// What a mirror shows that way: the sky, grey under clouds, or the ground far off.
+fn overhead(ray:vec3<f32>)->vec3<f32> {
+    let day=.06+.94*climate.sun.w;
+    let high=mix(vec3(.20,.34,.62)*day,climate.haze.rgb,smoothstep(.35,.85,climate.air.x));
+    return mix(vec3(.10,.11,.06)*day,mix(climate.haze.rgb,high,smoothstep(0.,.6,ray.y)),smoothstep(-.05,.10,ray.y));
+}
+fn hazy(ray:vec3<f32>)->vec3<f32> {return climate.haze.rgb+sunward(ray);}
+// How much the weather adds to the clear air, for each kilometre.
+fn murk()->f32 {return climate.air.y*climate.air.y*4.+climate.field.z*.5+climate.heat.x*.8+climate.air.z*.2;}
+fn sky_rand(p:vec2<f32>)->f32 {
+    var a=fract(p.xyx*vec3(.1031,.1030,.0973));
+    a+=dot(a,a.yzx+33.33);
+    return fract((a.x+a.y)*a.z);
+}
+fn sky_noise(p:vec2<f32>)->f32 {
+    let i=floor(p); let f=fract(p); let h=f*f*(3.-2.*f);
+    return mix(mix(sky_rand(i),sky_rand(i+vec2(1.,0.)),h.x),
+               mix(sky_rand(i+vec2(0.,1.)),sky_rand(i+vec2(1.)),h.x),h.y);
+}
+// What the ground fades into, and the plain from there to the mountains: paler
+// and darker meadows, and rows of trees, each twice as near as the last one.
+fn far_land(ray:vec3<f32>)->vec3<f32> {
+    let plain=climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);
+    let r=normalize(ray);
+    if r.y>=0. || r.y<-.10 {return plain;}
+    let away=r.xz/max(-r.y,.003);
+    let size=vec3(.03,.1,.3);
+    let fields=vec3(sky_noise(away*size.x+7.),sky_noise(away*size.y),sky_noise(away*size.z))-.5;
+    // Toward the horizon first the small ones get too thin for the screen.
+    let wide=smoothstep(vec3(0.),size*.006,vec3(r.y*r.y));
+    let seen=exp(-2.*murk());
+    var shade=vec3(1.+.7*seen*dot(fields*wide,vec3(.5,.3,.2))*smoothstep(-.10,-.07,r.y));
+    let to=normalize(r.xz);
+    for(var k=0u;k<5u;k++) {
+        let near=f32(1u<<k);
+        let place=to+19.*near;
+        let foot=-.0040*near*(.75+.5*sky_noise(place*4.));
+        let grove=smoothstep(.42,.62,sky_noise(place*7.+5.));
+        let crown=.55*sky_noise(place*min(400.,1200./near))+.45*sky_noise(place*min(700.,3000./near));
+        let top=foot+.0028*pow(near,.75)*grove*(.35+crown);
+        let trees=grove*smoothstep(foot-.0010,foot,r.y)*(1.-smoothstep(top-.0008,top+.0008,r.y));
+        shade*=mix(vec3(1.),vec3(.55,.63,.61),trees*(.45+.1*f32(k))*seen);
+    }
+    return plain*shade;
+}
 
 // Broad occlusion underneath the ribcage and closer, darker contacts
 // underneath each pad. The pads are in the animal's animated local frame.
@@ -91,6 +157,31 @@ fn underground(p:vec3<f32>)->f32 {
     return deep;
 }
 
+// How far the lamps in the houses are turned on, at dusk or in a storm.
+fn evening()->f32 {return 1.-smoothstep(.20,.60,climate.sun.w*(1.-.65*climate.air.z));}
+// An eye gets used to how yellow they are, but not quite.
+const LAMP=3.*vec3(1.,.78,.53);
+fn glow(cell:vec2<i32>)->f32 {
+    let i=cell.x+24*cell.y;
+    return climate.light[1000+i/4][i%4];
+}
+// What a white face outside throws back of their light that falls out through
+// windows, doors and holes, within four metres of the walls.
+fn lamplight(p:vec3<f32>)->vec3<f32> {
+    let ground=climate.house[0];
+    let size=vec2(ground.z,ground.y)-ground.xw;
+    let wide=abs(size);
+    let on=evening()*(1.-smoothstep(1.5,3.5,p.y-climate.house[1].z));
+    if on<=0. || wide.x<=0. {return vec3(0.);}
+    let q=((p.xz-ground.xw)*sign(size)+4.)/(wide+8.)*24.-.5;
+    if any(q<=vec2(0.)) || any(q>=vec2(23.)) {return vec3(0.);}
+    let i=vec2<i32>(q); let f=q-floor(q);
+    let much=mix(mix(glow(i),glow(i+vec2(1,0)),f.x),mix(glow(i+vec2(0,1)),glow(i+vec2(1)),f.x),f.y);
+    return 1.7*on*much*LAMP*.31830989;
+}
+// Where the room under that roof ends. In a building of the city the pitch is the
+// ceiling of one storey, below zero (RoomChunk::shelter).
+fn ceiling()->f32 {return select(climate.house[1].x,-climate.house[1].w,climate.house[1].w<0.);}
 // How far a place lies in a house, between its walls and under what is left of
 // its roof (masonry::Hall).
 fn indoors(p:vec3<f32>)->f32 {
@@ -128,8 +219,43 @@ fn deposit_node(cell:vec2<u32>)->vec2<f32> {
     let values=unpack4x8unorm(climate.weather_pages[i/4u][i%4u]);
     return mix(values.xy,values.zw,climate.deposits.y);
 }
+// How far a place lies below a roof without walls, like a porch or a colonnade.
+fn roof_over(cell:vec2<i32>,y:f32)->f32 {
+    if any(cell<vec2(0)) || any(cell>vec2(63)) {return 0.;}
+    let i=u32(cell.x+64*cell.y);
+    let high=(climate.roofs[i/16u][(i/4u)%4u]>>(8u*(i%4u)))&255u;
+    return smoothstep(.5,.8,f32(high)/12.-2.-y);
+}
+fn sheltered(p:vec3<f32>)->f32 {
+    if climate.shelter.z<.5 {return 0.;}
+    let q=vec2(p.x-climate.shelter.x,-p.z-climate.shelter.y)*2.-.5;
+    if any(q<vec2(-1.)) || any(q>vec2(64.)) {return 0.;}
+    let i=vec2<i32>(floor(q)); let f=q-floor(q);
+    return mix(mix(roof_over(i,p.y),roof_over(i+vec2(1,0),p.y),f.x),
+        mix(roof_over(i+vec2(0,1),p.y),roof_over(i+vec2(1),p.y),f.x),f.y);
+}
+// How raindrops tilt standing water at a place of the ground: each cell of 16 cm
+// is hit again and again, and a ring runs out from there.
+fn dripped(p:vec2<f32>,pixel:f32)->vec2<f32> {
+    let seen=climate.field.z*(1.-smoothstep(.006,.02,pixel));
+    if seen<=0. {return vec2(0.);}
+    var tilt=vec2(0.);
+    for(var k=0;k<2;k++) {
+        let q=p*6.2+f32(k)*vec2(3.37,7.61);
+        let own=fract(sin(dot(floor(q),vec2(127.1,311.7)))*43758.5453);
+        let clock=climate.field.x*1.3+own;
+        let hit=fract(sin((floor(clock)+own)*vec2(78.233,39.425))*24634.6345);
+        let to=fract(q)-.5-.4*(hit-.5);
+        let away=max(length(to),1.e-4);
+        let run=away-.42*fract(clock);
+        tilt+=to/away*sin(70.*run)*exp(-520.*run*run)*(1.-fract(clock));
+    }
+    return .35*seen*tilt;
+}
+// Snow is all but white. What is blue about it is the light of the sky.
+const SNOW=vec3<f32>(.86,.89,.92);
 fn deposition(position:vec3<f32>)->vec2<f32> {
-    let open=(1.-underground(position))*(1.-indoors(position));
+    let open=(1.-underground(position))*(1.-indoors(position))*(1.-.95*sheltered(position));
     if climate.deposits.x<.5 { return vec2(climate.ground.x,climate.haze.w)*open; }
     let p=clamp(vec2(position.x,-position.z)*.1+10.,vec2(0.),vec2(20.));
     let i=min(vec2<u32>(p),vec2(19u));

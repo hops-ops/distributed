@@ -30,6 +30,8 @@ use crate::mesh::MeshData;
 use crate::scene::Transform;
 use crate::THREE_RS_REV;
 
+mod photo;
+
 /// GPU / scene failure as a string the page can show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuError(pub String);
@@ -100,6 +102,7 @@ pub struct GpuApp {
     surface: wgpu::Surface<'static>,
     configuration: wgpu::SurfaceConfiguration,
     target: RenderTarget,
+    photo: Option<photo::Photo>,
     retained_frame: bool,
     scene: Scene,
     camera_node: Object3D,
@@ -162,7 +165,7 @@ impl GpuApp {
             .get_default_config(&renderer.adapter, width, height)
             .ok_or_else(|| GpuError("WebGPU canvas surface is unavailable".to_owned()))?;
         configuration.usage |= wgpu::TextureUsages::COPY_DST;
-        let target_format = if config.srgb {
+        let shown_format = if config.srgb {
             configuration.view_formats = vec![configuration.format.add_srgb_suffix()];
             configuration.format.add_srgb_suffix()
         } else {
@@ -175,7 +178,11 @@ impl GpuApp {
             height,
             RenderTargetOptions {
                 samples: config.samples.max(1),
-                format: target_format,
+                format: if config.photographic {
+                    photo::FORMAT
+                } else {
+                    shown_format
+                },
                 // The sRGB view format encodes once. Encoding in the shader as
                 // well would bake sRGB into an sRGB target.
                 encode_srgb: false,
@@ -184,6 +191,11 @@ impl GpuApp {
         )
         .map_err(|err| GpuError(err.to_string()))?;
         target.set_canvas(true);
+        let photo = if config.photographic {
+            Some(photo::Photo::new(&renderer, &target, shown_format).await?)
+        } else {
+            None
+        };
 
         let mut scene = Scene::new();
         scene.background = Color::from_hex(config.background);
@@ -229,6 +241,7 @@ impl GpuApp {
             surface,
             configuration,
             target,
+            photo,
             scene,
             camera_node,
             box_geom,
@@ -641,11 +654,34 @@ impl GpuApp {
     pub fn begin_presented_readback(&mut self) -> Result<PendingReadback, GpuError> {
         if !self.retained_frame {
             self.target.restore_color();
-            self.renderer
-                .render(&mut self.scene, self.camera_node, &self.target)
-                .map_err(|err| GpuError(err.to_string()))?;
+            self.draw()?;
         }
-        begin_target_copy(&self.renderer, &self.target)
+        begin_target_copy(&self.renderer, self.drawn())
+    }
+
+    fn draw(&mut self) -> Result<(), GpuError> {
+        self.renderer
+            .render(&mut self.scene, self.camera_node, &self.target)
+            .map_err(|err| GpuError(err.to_string()))?;
+        let camera = self
+            .scene
+            .get(self.camera_node)
+            .map_err(|err| GpuError(err.to_string()))?;
+        if let (Some(photo), NodeKind::Camera(Camera::Perspective(camera))) =
+            (&mut self.photo, &camera.kind)
+        {
+            photo.take(
+                &self.renderer,
+                camera,
+                self.scene.fog.as_ref(),
+                &self.target,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn drawn(&self) -> &RenderTarget {
+        self.photo.as_ref().map_or(&self.target, |p| &p.done)
     }
 
     /// Present after the caller has run [`Self::resize_to_canvas`] and placed
@@ -681,19 +717,19 @@ impl GpuApp {
             .map_err(|err| GpuError(err.to_string()))?;
         // three-rs keys its viewport snapshot, including the depth pipeline,
         // by source texture. Keep that texture stable for refractive scenes.
+        // A photo is developed from the whole frame and its depth.
+        let once = output == CanvasOutput::Direct;
         let direct =
-            output == CanvasOutput::Direct && self.target.alias_color(&frame.texture).is_ok();
-        self.target.options.store_multisampled_color_buffer = !direct;
+            once && self.photo.is_none() && self.target.alias_color(&frame.texture).is_ok();
+        self.target.options.store_multisampled_color_buffer = !once;
         self.target.options.store_multisampled_depth_buffer = !direct;
         self.retained_frame = false;
-        let result = self
-            .renderer
-            .render(&mut self.scene, self.camera_node, &self.target);
+        let result = self.draw();
         // Restore even on error, before dropping the acquired canvas texture.
         self.target.restore_color();
         self.target.options.store_multisampled_color_buffer = true;
         self.target.options.store_multisampled_depth_buffer = true;
-        result.map_err(|err| GpuError(err.to_string()))?;
+        result?;
         if !direct {
             pass(&self.renderer, &self.target);
             // Both targets use the same format (or its sRGB view). The scene
@@ -702,10 +738,11 @@ impl GpuApp {
                 .renderer
                 .device
                 .create_command_encoder(&Default::default());
+            let drawn = &self.drawn().texture;
             encoder.copy_texture_to_texture(
-                self.target.texture.as_image_copy(),
+                drawn.as_image_copy(),
                 frame.texture.as_image_copy(),
-                self.target.texture.size(),
+                drawn.size(),
             );
             self.renderer.queue.submit([encoder.finish()]);
             self.retained_frame = true;

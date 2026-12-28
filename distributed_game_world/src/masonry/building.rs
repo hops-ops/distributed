@@ -67,6 +67,26 @@ impl Building {
         }
     }
 
+    /// Where hedges are clipped beside it: from and to, on its lattice (m).
+    pub fn hedges(self) -> &'static [[[f32; 2]; 2]] {
+        match self {
+            Self::House => &house::HEDGES,
+            _ => &[],
+        }
+    }
+
+    /// The ground that it covers: lowest and highest x and y, on its lattice
+    /// (m). The rest of its lot is lawn.
+    pub fn covers(self) -> Vec<[[f32; 2]; 2]> {
+        match self {
+            // The old wall stands in the grass.
+            Self::Wall => Vec::new(),
+            Self::House => house::COVERS.to_vec(),
+            Self::Castle => castle::covers(),
+            _ => vec![[[0.; 2], self.size()]],
+        }
+    }
+
     /// Build one on a lattice. The same key gives the same pieces.
     pub fn plan(self, key: u32, on: Frame) -> Plan {
         match self {

@@ -165,7 +165,6 @@ tonic = { version = "0.14", default-features = false, features = ["router", "tra
 rsa = "0.9"
 rand = "0.8"
 
-# Exercise the masonry load solver at the same optimization level as the
-# game server. Full-size buildings need many passes under coverage.
-[profile.test.package.distributed_game_world]
-opt-level = 3
+# Whole houses take a quarter of an hour to test without it.
+[profile.dev.package]
+distributed_game_world = { opt-level = 3 }

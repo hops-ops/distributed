@@ -157,7 +157,11 @@ impl Wardrobe {
             }
         }
         node.visible = false;
-        node.cast_shadow = self.shadows;
+        // What is in a face or flat on it does not change the outline of the shadow.
+        let flat = [
+            "Eyes", "Mouth", "Lash", "Brow", "Hairline", "Roots", "Flyaways",
+        ];
+        node.cast_shadow = self.shadows && !flat.iter().any(|part| node.name.starts_with(part));
         node.receive_shadow = self.shadows;
         if let NodeKind::Mesh(m) = &mut node.kind {
             let properties = Arc::make_mut(&mut m.materials[0]).properties_mut();
