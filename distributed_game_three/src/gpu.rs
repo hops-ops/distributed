@@ -488,10 +488,11 @@ impl GpuApp {
         self.css_size
     }
 
-    /// Colour format of the offscreen scene, before the presentation blit.
+    /// Colour format of the finished picture, which a pass of
+    /// [`Self::present_with`] draws on.
     #[must_use]
     pub fn target_format(&self) -> wgpu::TextureFormat {
-        self.target.texture.format()
+        self.drawn().texture.format()
     }
 
     /// Compile a custom output shader against this device.
@@ -578,8 +579,9 @@ impl GpuApp {
         self.present_with(|_, _| {})
     }
 
-    /// Present with an optional pass over the scene's resolved color. The
-    /// callback runs before the display blit, on the same device and queue.
+    /// Present with an optional pass over the finished picture, the developed one
+    /// of a photographic app. The callback runs before the display blit, on the
+    /// same device and queue.
     /// This lets a game composite a cockpit or a view weapon with independent
     /// depth without putting foreground geometry in world-space culling.
     ///
@@ -612,7 +614,7 @@ impl GpuApp {
     ///
     /// [`GpuError`] when the target cannot be copied.
     pub fn read_presented(&self) -> Result<PendingReadback, GpuError> {
-        begin_target_copy(&self.renderer, &self.target)
+        begin_target_copy(&self.renderer, self.drawn())
     }
 
     /// Resize if needed, place the camera, draw and present.
@@ -731,7 +733,7 @@ impl GpuApp {
         self.target.options.store_multisampled_depth_buffer = true;
         result?;
         if !direct {
-            pass(&self.renderer, &self.target);
+            pass(&self.renderer, self.drawn());
             // Both targets use the same format (or its sRGB view). The scene
             // already produced display values, so no output shader is needed.
             let mut encoder = self

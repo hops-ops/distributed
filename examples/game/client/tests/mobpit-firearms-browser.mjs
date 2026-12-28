@@ -96,6 +96,15 @@ test(
 					}
 				})
 			);
+			// In the living world, too, a weapon is in the picture that is shown: the dark
+			// paper of its bench covers everything else.
+			await b.keyboard.press('KeyL');
+			await b.locator('.fp-inspect').waitFor({ state: 'visible' });
+			const [, , , drawn] = (await stats(b)).gpu;
+			await b.waitForFunction((n) => window.mobpit.renderer.firearmStats()[3] > n + 1, drawn);
+			for (const [red, green, blue] of await corners(b))
+				assert.ok(red < green && green < blue && blue < 90, `${[red, green, blue]}`);
+			await b.keyboard.press('Escape');
 			await key('KeyL');
 			const model = a.locator('.fp-inspect');
 			await model.waitFor({ state: 'visible' });
@@ -237,6 +246,15 @@ test(
 		}
 	}
 );
+
+// What is seen in the corners, not only what was drawn somewhere.
+const corners = (page) =>
+	page.evaluate(async () => {
+		const bytes = await window.mobpit.renderer.readback();
+		const [width, height] = new Uint32Array(bytes.slice(0, 8).buffer);
+		const at = (x, y) => Array.from(bytes.subarray(8 + 4 * (y * width + x)).subarray(0, 3));
+		return [at(4, 4), at(width - 5, 4), at(4, height - 5), at(width - 5, height - 5)];
+	});
 
 // Size a tap in rendered frames, independent of round trip latency to the
 // test driver. The third frame delivers the release to the actual sampler.
