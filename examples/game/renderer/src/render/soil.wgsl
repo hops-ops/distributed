@@ -488,6 +488,25 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         outcrop=vec3(rock.relief,bare,rock.rough);
         outcrop_tilt=rock.tilt;
     }
+    // Bare soil crumbles into clods and grit, and small stones stick out of it.
+    let naked=(1.-turf)*(1.-dune)*(1.-pale)*(1.-bare)*(1.-shed)*(1.-road_surface.x);
+    if naked>.01 {
+        let q=vec3(p.x,13.,p.y);
+        let clod=stone_noise(q,640.);
+        let crumb=mix(.5,stone_noise(q.zyx,2200.),1.-smoothstep(.006,.018,pixel));
+        let grit=mix(.5,stone_noise(q,7000.),1.-smoothstep(.002,.006,pixel));
+        let light=dot(ground,vec3(.2126,.7152,.0722));
+        var crumbly=mix(ground,light*vec3(1.27,.97,.68),.70)*(.52+.42*clod+.34*crumb+.28*grit);
+        if pixel<.02 {
+            // They lie in patches, where rain washed the soil away.
+            let bits=cobbles(p+vec2(1.7,4.1),720.,mix(.97,.62,smoothstep(.40,.75,stone_noise(q,50.))));
+            let chip=mix(vec3(.20,.17,.14),vec3(.46,.41,.34),bits.w)*(.75+.5*grit);
+            let sticks=smoothstep(.08,.22,bits.z)*(1.-smoothstep(.010,.02,pixel));
+            crumbly=mix(crumbly*select(1.,.75,bits.z>0.),chip,sticks);
+            cobble=mix(cobble,vec4(bits.xy*.8,sticks,bits.w),naked*step(cobble.z,.01));
+        }
+        ground=mix(ground,crumbly,naked*(1.-min(cobble.z,1.)*step(.5,bed)));
+    }
     frost=max(frost,summit_snow(p,s.position.y,s.local_normal.y)*step(underground(s.position),.02));
     // Nothing glistens under water.
     soil_weather=vec2(frost,max(wet,.92*soaked)*mix(1.,smoothstep(-.05,.0,height),fresh));
@@ -510,13 +529,10 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let luma=vec3(.2126,.7152,.0722);
         let tint=shaded/max(dot(shaded,luma),.08);
         var mapped=s6k_srgb(alb.rgb)*mix(vec3(1.),tint,.28)*mix(.72,1.08,nrm.b);
-        // The scan of bare ground is of red clay that dried out. It lends its cracks
-        // to the earth that is here, but not its colour.
-        if layer==2 && !floor_tile {mapped=mix(mapped,tint*dot(mapped,luma)*.85,.80);}
-        // No scan shows earth that is trodden, and turf and snow are drawn above.
+        // No scan shows earth that is trodden, and turf, snow and loose soil are drawn above.
         let trodden=smoothstep(.10,.55,verge);
         // Nor any the bed of a pond.
-        s6k_on=(1.-frost)*(1.-turf*(1.-bare))*(1.-fresh*(1.-smoothstep(.04,.26,height+.06*mottling)));
+        s6k_on=(1.-frost)*(1.-naked)*(1.-turf*(1.-bare))*(1.-fresh*(1.-smoothstep(.04,.26,height+.06*mottling)));
         shaded=mix(shaded,mapped,.82*s6k_on*(1.-trodden));
         s6k_tilt=vec3(nrm.xy*2.-1.,0.);
         s6k_rough=clamp(alb.a,.28,.96);
