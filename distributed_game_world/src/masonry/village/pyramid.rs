@@ -264,8 +264,14 @@ impl Yard {
         // Short boards, those of one side over the edges of the others. Long ones
         // would carry the eaves.
         let turn = (1. / roof.lean()).atan();
+        // They lie on the cover, where the slopes meet further out than below it.
+        let cos = roof.lean().powi(-2);
+        let sin = (1. - cos * cos).sqrt();
+        let out = above * sin / (1. + cos);
+        let thick = f32::from(BOARD);
+        let [edge, lap] = [out - thick * cos / sin, out + thick / sin].map(|v| v.round() as i16);
         for slope in roof.slopes() {
-            for (over, way) in [(0, -1.), (BOARD, 1.)] {
+            for (x, way) in [([-edge, 135], -1.), ([-135, lap], 1.)] {
                 let half = 0.5 * way * turn;
                 let on = self.lattice(
                     Frame {
@@ -274,7 +280,6 @@ impl Yard {
                     }
                     .on(&slope.on),
                 );
-                let x = if way < 0. { [0, 135] } else { [-135, over] };
                 for y in self.lengths([from, end], [260, 360], &[], 0).windows(2) {
                     let lo = [x[0], y[0], 0];
                     self.put(on, [lo, [x[1], y[1], BOARD]], Pine).paint = GREY;
@@ -293,5 +298,72 @@ impl Yard {
             profile: &FINIAL,
             flutes: 0,
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::V3;
+    use super::*;
+
+    /// How far a point is from a board, or how deep in it (mm).
+    fn off(board: &Seat, p: V3) -> f32 {
+        let [lo, hi] = board.ends().map(|v| v.map(f32::from));
+        let beside: V3 = std::array::from_fn(|k| (lo[k] - p[k]).max(p[k] - hi[k]));
+        let deep = beside.into_iter().fold(f32::MIN, f32::max);
+        let far = beside.map(|v| v.max(0.));
+        if deep > 0. {
+            far[0].hypot(far[1]).hypot(far[2])
+        } else {
+            deep
+        }
+    }
+
+    #[test]
+    fn boards_meet_over_the_corners() {
+        for (rise, region) in [
+            (0.95, Region::Forest),
+            (1., Region::Forest),
+            (1., Region::Highlands),
+            (1.15, Region::Highlands),
+        ] {
+            let roof = Pyramid {
+                at: [1500; 2],
+                half: 1500,
+                top: 2900,
+                rise,
+                open: 0,
+                eaves: 330,
+                timber: 100,
+                cover: Cover::flat(region),
+            };
+            let mut yard = Yard {
+                plan: Plan::new(Frame::level([0.; 3])),
+                key: 5,
+                rolls: 0,
+            };
+            yard.corners(&roof);
+            let Plan { frames, seats, .. } = yard.plan;
+            // Those whose edge is on the left are lapped by those of the next slope.
+            let (laps, lapped): (Vec<&Seat>, Vec<&Seat>) =
+                seats.iter().partition(|s| s.at[0] < -s.size[0] / 2);
+            assert!(!laps.is_empty() && !lapped.is_empty());
+            for board in laps {
+                let [lo, hi] = board.ends();
+                let y = f32::from((lo[1] + hi[1]) / 2);
+                // Across its underside, up to its end.
+                let gaps = (0..=60).map(|i| {
+                    let p = [f32::from(hi[0]) - i as f32, y, 0.].map(|v| v * 1e-3);
+                    let p = frames[usize::from(board.frame)].place(p);
+                    let near = lapped.iter().map(|other| {
+                        let p = frames[usize::from(other.frame)].find(p);
+                        off(other, p.map(|v| v * 1e3))
+                    });
+                    near.fold(f32::MAX, f32::min)
+                });
+                let gap = gaps.fold(f32::MAX, f32::min);
+                assert!((-1.5..1.5).contains(&gap), "{rise}: {gap} mm");
+            }
+        }
     }
 }
