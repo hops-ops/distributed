@@ -142,19 +142,21 @@ fn ripples(p:vec2<f32>)->vec2<f32>{
     return vec2(height,smoothstep(0.,.35,phase)*smoothstep(.74,.60,phase)-2.1*smoothstep(.70,.82,phase)*smoothstep(1.,.90,phase));
 }
 // Round stones packed in a stream bed, `n` to 40 m: slope, height above the
-// gravel and a random number of the stone.
-fn cobbles(p:vec2<f32>,n:f32,rare:f32)->vec4<f32>{
+// gravel and a random number of the stone. `rarer` is by how much more `rare` they get
+// in a metre: that counts where the middle of a stone is, or it would be cut in two.
+fn cobbles(p:vec2<f32>,n:f32,rare:f32,rarer:vec2<f32>)->vec4<f32>{
     let q=p*n*.025;
     let base=floor(q);
     var best=vec4(0.);
     for(var k=0;k<9;k++){
         let i=base+vec2(f32(k%3),f32(k/3))-1.;
         let r=stone_cell(vec3(i.x,11.,i.y),n);
-        if r.z<rare {continue;}
+        let d=q-i-.5-.6*(r.xy-.5);
+        let there=smoothstep(0.,.10,r.z-rare+dot(rarer,d)*40./n);
+        if there<=0. {continue;}
         let turn=6.2832*fract(r.x*7.3+r.y);
         let way=vec2(cos(turn),sin(turn));
-        let size=.34+.30*fract(r.z*13.7);
-        let d=q-i-.5-.6*(r.xy-.5);
+        let size=(.34+.30*fract(r.z*13.7))*there;
         let e=vec2(dot(d,way),dot(d,vec2(-way.y,way.x))*1.45)/size;
         let inside=1.-dot(e,e);
         if inside<=0. {continue;}
@@ -402,12 +404,14 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let bed=(1.-smoothstep(-.02,.30,height+.10*mottling))*(1.-smoothstep(.02,.22,saline))*(1.-smoothstep(26.,44.,length(s.view_position)));
     if bed>.01 {
         let rare=1.02-.86*bed*smoothstep(-.75,.35,mottling);
-        let big=cobbles(p+.12*mottling,72.,rare+.25);
-        var small=cobbles(p.yx+vec2(3.1,7.7),200.,rare+.10);
+        let t=clamp((height+.10*mottling+.02)/.32,0.,1.);
+        let rarer=16.*t*(1.-t)*smoothstep(-.75,.35,mottling)*vec2(-s.local_normal.x,s.local_normal.z)/max(s.local_normal.y,.3);
+        let big=cobbles(p+.12*mottling,72.,rare+.25,rarer);
+        var small=cobbles(p.yx+vec2(3.1,7.7),200.,rare+.10,rarer.yx);
         var rise=.07*small.z;
         // Gravel lies between them.
         if small.z<=0. && pixel<.02 {
-            small=cobbles(p+vec2(5.3,1.9),560.,rare-.10);
+            small=cobbles(p+vec2(5.3,1.9),560.,rare-.10,rarer);
             rise=.03*small.z;
         }
         if big.z>.02 {rise=.20*big.z;}
@@ -416,7 +420,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
             let cool=mix(vec3(.17,.185,.20),vec3(.44,.45,.44),fract(one.w*7.1));
             let warm=mix(vec3(.30,.20,.14),vec3(.60,.50,.38),fract(one.w*11.3));
             var pebble=mix(cool,warm,step(.55,one.w));
-            pebble=mix(pebble,vec3(.60,.58,.54),step(.95,one.w));
+            pebble=mix(pebble,vec3(.46,.445,.41),step(.95,one.w));
             pebble*=(.80+.28*grain+.20*(stones.w-.5))
                 // What stands out of the water is dry on top.
                 *mix(.50,1.,smoothstep(.030,.065,height+rise+.02*mottling));
@@ -499,7 +503,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         var crumbly=mix(ground,light*vec3(1.27,.97,.68),.70)*(.52+.42*clod+.34*crumb+.28*grit);
         if pixel<.02 {
             // They lie in patches, where rain washed the soil away.
-            let bits=cobbles(p+vec2(1.7,4.1),720.,mix(.97,.62,smoothstep(.40,.75,stone_noise(q,50.))));
+            let bits=cobbles(p+vec2(1.7,4.1),720.,mix(.97,.62,smoothstep(.40,.75,stone_noise(q,50.))),vec2(0.));
             let chip=mix(vec3(.20,.17,.14),vec3(.46,.41,.34),bits.w)*(.75+.5*grit);
             let sticks=smoothstep(.08,.22,bits.z)*(1.-smoothstep(.010,.02,pixel));
             crumbly=mix(crumbly*select(1.,.75,bits.z>0.),chip,sticks);
@@ -553,7 +557,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         face=mix(face,gravel,smoothstep(.64,1.21,section));
         let vein=sin(36.*section+2.4*streak+4.*soil);
         face*=.91+.115*vein+.12*mottling;
-        let fragments=cobbles(p+vec2(.033,-.06)*mottling,240.,.79);
+        let fragments=cobbles(p+vec2(.033,-.06)*mottling,240.,.79,vec2(0.));
         let rock=smoothstep(.075,.305,fragments.z+.115*mottling);
         let fleck=smoothstep(.13,.53,stones.z)*detail;
         face=mix(face,quartz,fleck*(.34+.38*chips));
