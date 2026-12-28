@@ -65,8 +65,9 @@ function start(command, args, options, ready) {
 	};
 }
 
-test('authenticated WebGPU room and live read models for two players', { timeout: 600_000 }, async () => {
-	// A software renderer needs minutes for this. A timeout should say where they went.
+test('authenticated WebGPU room and live read models for two players', { timeout: 900_000 }, async () => {
+	// A software renderer translates every shader again on each page: up to 90
+	// seconds for each of the five here. A timeout should say where they went.
 	const began = performance.now();
 	const step = (name) => console.log(`${((performance.now() - began) / 1000).toFixed(1).padStart(6)} s  ${name}`);
 	// The leaderboard is the Redis board the services write and
@@ -301,22 +302,11 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await page.keyboard.press('Minus');
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
 		}
-		// Navigation can commit before a slow adapter lets the load event
-		// fire. Require the new account state and a rendered scene below.
-		const previous = await page.evaluate(() => performance.timeOrigin);
-		await page.reload({ waitUntil: 'commit' });
-		await page.waitForFunction(old => performance.timeOrigin !== old, previous, ready);
-		await waitForGame(page);
-		if (companion) {
-			// Restored from the account on a new page without a guest identity.
-			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
-			await page.locator('.pit-companion[data-pet="3"][data-appearance="11"]').waitFor();
-		}
 		// The SvelteKit player stats use the signed-in GraphQL identity.
 		await activate(page.locator('.player-data summary'));
 		await page.getByTestId('xp').waitFor();
 		assert.ok(Number.isFinite(Number(await page.getByTestId('xp').textContent())));
-		if (await page.evaluate(() => !!window.mobpit.renderer)) {
+		if (companion) {
 			// Enter the airfield in the same account, on foot, and leave
 			// through its HUD. The signed character must travel both ways.
 			await activate(page.getByRole('link', { name: 'Fly at Kestrel Sound' }));
@@ -335,6 +325,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await page.waitForURL(`${ORIGIN}/pit?airfield=0`);
 			await waitForGame(page);
 			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0, null, ready);
+			// Restored from the account on a new page without a guest identity.
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
 			await page.locator('.pit-companion[data-pet="3"][data-appearance="11"]').waitFor();
 			await page.keyboard.press('Digit7');
@@ -415,11 +406,12 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		await checkBob();
 		await bob.context().close();
 		bob = await signIn('bob');
-		await waitForGame(bob);
-		await checkBob();
-		// Signed-in practice visits keep the session, ignore guest zone
-		// overrides and resume the field on leaving the range.
-		if (await bob.evaluate(() => !!window.mobpit.renderer)) {
+		if (!companion) {
+			await waitForGame(bob);
+			await checkBob();
+		} else {
+			// Signed-in practice visits keep the session, ignore guest zone
+			// overrides and resume the field on leaving the range.
 			await bob.goto(`${ORIGIN}/pit?range=1&zone=pit.9.9&name=guest`, { waitUntil: 'commit' });
 			await bob.waitForFunction(() => window.mobpit?.firearms?.().training.place === 'range' &&
 				window.mobpit?.renderer?.firearmStats()[3] > 1, null, { ...tick, timeout: 90_000 });
