@@ -51,5 +51,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let color=mix(glass,white,foam)+vec3(.3,.47,.57)*climate.optics.x;
     let raised=smoothstep(.055,.54,elevation)*smoothstep(.045,.22,w.shore.w);
     let alpha=edge*w.life.x*clamp(max(raised*(.54+.37*fresnel),foam*.95),0.,.96);
-    return vec4(color,alpha*smoothstep(w.center.y-.05,w.center.y+.04,u.camera.y));
+    return aired(vec4(color,alpha*smoothstep(w.center.y-.05,w.center.y+.04,u.camera.y)),s);
 }

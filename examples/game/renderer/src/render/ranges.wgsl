@@ -48,7 +48,7 @@ fn ranges(ray:vec3<f32>,behind:vec3<f32>)->vec3<f32> {
     var stone=mix(bare,mix(vec3(.088,.118,.040),vec3(.21,.165,.07),.8*cured),green);
     stone=mix(stone,mix(vec3(.018,.036,.014),vec3(.040,.066,.022),grain),trees);
     // Snow stays longest in the gullies, on ledges and on the shaded side.
-    let line=mix(1.3+.8*cos(6.2831853*(climate.optics.z-.32)),0.,climate.ground.x);
+    let line=snow_line();
     let kept=high+.75*(deep-.5)+.22*(grain-.5)-.35*max(0.,dot(n,vec3(-.72,0.,.42)));
     let snow=smoothstep(line-.09,line+.13,kept)*smoothstep(.40,.60,up+.35*(deep-.5)+.10*(grain-.5));
     let ground=mix(stone,vec3(.80,.84,.90),snow*(1.-.55*trees));
@@ -60,16 +60,5 @@ fn ranges(ray:vec3<f32>,behind:vec3<f32>)->vec3<f32> {
     let moon=vec3(.09,.13,.21)*climate.optics.w*max(0.,dot(n,climate.moon.xyz));
     let lit=ground*(beam+above*open*(.55+.45*up)+moon+vec3(1.2,1.4,1.7)*climate.optics.x);
 
-    // Air lies between, thickest over the plain. It takes the blue out of what
-    // comes through, and shines in the colour of the sky behind it.
-    let thick=vec3(.026,.036,.053)+murk();
-    let h=max(high,.004);
-    let path=r*(thick*1.9*(1.-exp(-h/1.9))+(.08+murk())*.08*(1.-exp(-h/.08)))/h;
-    let through=exp(-path);
-    // After sunset the air down here lies in the shadow of the earth, and only
-    // the blue above still lights it.
-    let day=smoothstep(-.06,.22,sun.y);
-    let haze=linear(climate.haze.rgb+sunward(ray)*day);
-    let veil=haze*mix(vec3(.74,.86,1.)*mix(.35,1.,day),vec3(1.),1.-through);
-    return mix(behind,lit*through+veil*(1.-through),solid);
+    return mix(behind,through_air(lit,r,high,ray),solid);
 }

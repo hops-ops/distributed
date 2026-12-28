@@ -163,8 +163,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // The game targets an unorm canvas. Convert the leaf radiance here
     // before it goes over into the display-space valley fog.
     let color = max((body*light + wax)*occlusion*paw_shade(s.position), vec3(0.));
-    let leaf = vec4(select(12.92*color,1.055*pow(color,vec3(1./2.4))-.055,color>vec3(.0031308)),1.);
-    let fog = smoothstep(turf.fog.x,turf.fog.y,-s.view_position.z);
-    if fog<=0. {return leaf;}
-    return vec4(mix(leaf.rgb,air_at(s.position,turf.fog.y),fog),1.);
+    return aired(vec4(select(12.92*color,1.055*pow(color,vec3(1./2.4))-.055,color>vec3(.0031308)),1.),s);
 }

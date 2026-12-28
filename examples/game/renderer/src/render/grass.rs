@@ -23,7 +23,7 @@ const HEADS: usize = 2;
 const COMMAND_BYTES: usize = 5 * 4;
 const COMMANDS: usize = BLADE_ROWS.len() + 1;
 const WARNINGS: usize = game_sim::mobpit::MAX_MOBS * MAX_ROOMS;
-const STARTS_OFFSET: usize = 64;
+const STARTS_OFFSET: usize = 48;
 const SIDES_OFFSET: usize = STARTS_OFFSET + 16;
 const ROOMS_OFFSET: usize = SIDES_OFFSET + 4 * 16;
 const WARNING_OFFSET: usize = ROOMS_OFFSET + MAX_ROOMS * 48;
@@ -583,10 +583,6 @@ impl Grass {
                 self.length,
             ],
             curve.parameters(),
-            match gpu.scene().fog {
-                Some(Fog::Linear { near, far, .. }) => [near as f32, far as f32, 0., 0.],
-                _ => [f32::MAX; 4],
-            },
         ];
         for (dst, n) in header[..STARTS_OFFSET]
             .as_chunks_mut::<4>()

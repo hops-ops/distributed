@@ -92,5 +92,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let light=.23+.77*climate.sun.w;
     let sparkle=flecks*climate.solar.w*.075;
     let color=mix(vec3(.35,.55,.59),vec3(.85,.93,.91),smoothstep(.12,.82,foam))*light+climate.solar.rgb*sparkle;
-    return vec4(color,alpha*smoothstep(s.position.y-.05,s.position.y+.04,u.camera.y));
+    return aired(vec4(color,alpha*smoothstep(s.position.y-.05,s.position.y+.04,u.camera.y)),s);
 }

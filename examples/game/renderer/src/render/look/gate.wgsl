@@ -27,9 +27,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let seal=step(side,1.)*(1.-.85*cut*step(side,.82));
         let c=mix(painting(at,q,ray,pixel),vec3(.58,.045,.022)*mix(.26,1.,climate.sun.w),seal);
         let torn=smoothstep(.0,.03,inset-.10*veil_noise(q*7.));
-        return vec4(c*(1.+.25*wave),torn);
+        return aired(vec4(c*(1.+.25*wave),torn),s);
     }
     let rim=exp(-inset*9.)*(1.2+.3*sin(climate.field.x*2.+q.y));
     let c=neon(at,place,ray,pixel,gate)+mix(NEON_WARM,NEON_COOL,clamp(q.y/6.,0.,1.))*(rim+.35*max(wave,0.));
-    return vec4(c,1.);
+    return aired(vec4(c,1.),s);
 }

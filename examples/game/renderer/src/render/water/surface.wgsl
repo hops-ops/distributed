@@ -232,6 +232,9 @@ fn sea_under_reflection(v:vec3<f32>,ray:vec3<f32>,fallback:vec3<f32>,detail:f32)
     return fallback;
 }
 fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
+    return aired(sea_surface(surface, base), surface);
+}
+fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let p=surface.uv*40.;let t=contact_grid[0].x;
     let pixel=max(length(dpdx(p)),length(dpdy(p)));
     // The high-water reserve, dry bank and boat cutouts all have zero

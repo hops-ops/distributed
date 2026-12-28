@@ -28,6 +28,7 @@ impl Looks {
         let compile = async |shade: &str| {
             let source = [
                 include_str!("climate.wgsl"),
+                include_str!("air.wgsl"),
                 include_str!("aurora.wgsl"),
                 include_str!("water/optics.wgsl"),
                 include_str!("look/drawn.wgsl"),
@@ -51,7 +52,7 @@ impl Looks {
             p.depth_test = depth_test;
             p.force_single_pass = true;
             p.side = Side::Double;
-            p.fog = false;
+            p.fog = false; // gate.wgsl mixes it in
             p.vertex_uniforms[0][0] = f32::from(look == Look::Neon);
             p.vertex_program = Some(Arc::clone(program));
             Arc::new(Material::Basic(mat))

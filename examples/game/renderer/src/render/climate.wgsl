@@ -18,6 +18,7 @@ struct Climate {
     gain: vec4<f32>, // exposure of the clear sky RGB, light from all of the sky
     glow: vec4<f32>, // how much brighter haze is toward the sun RGB, how much hides the clear sky
     land: vec4<f32>, // the ground far off RGB, height of the eye
+    fog: vec4<f32>, // where it begins and where it is complete (m)
     region_stone: vec4<f32>, // normalized pigment RGB, optional material strength
     region_earth: vec4<f32>,
     region_timber: vec4<f32>,
@@ -140,12 +141,45 @@ fn far_land(ray:vec3<f32>)->vec3<f32> {
     }
     return level*shade;
 }
+// The light of a colour of the frame, and how the frame keeps a light.
+fn linear(color:vec3<f32>)->vec3<f32> {let c=color*color; return c/(1.-min(.4*c,vec3(.9)));}
+fn shown(light:vec3<f32>)->vec3<f32> {return sqrt(light/(1.+.4*light));}
+// How high the snow of the mountains begins (km).
+fn snow_line()->f32 {return mix(1.3+.8*cos(6.2831853*(climate.optics.z-.32)),0.,climate.ground.x);}
+// What is left of a light `r` km away and `high` km up. The air is thickest over
+// the plain. It takes the blue out of what comes through, and shines in the
+// colour of the sky behind it.
+fn through_air(lit:vec3<f32>,r:f32,high:f32,ray:vec3<f32>)->vec3<f32> {
+    let thick=vec3(.026,.036,.053)+murk();
+    let h=max(high,.004);
+    let path=r*(thick*1.9*(1.-exp(-h/1.9))+(.08+murk())*.08*(1.-exp(-h/.08)))/h;
+    let through=exp(-path);
+    // After sunset the air down here lies in the shadow of the earth, and only
+    // the blue above still lights it.
+    let day=smoothstep(-.06,.22,climate.sun.y);
+    let haze=linear(climate.haze.rgb+sunward(ray)*day);
+    let veil=haze*mix(vec3(.74,.86,1.)*mix(.35,1.,day),vec3(1.),1.-through);
+    return lit*through+veil*(1.-through);
+}
+// The mountains of ranges.wgsl without their shapes: woods, then rock, then snow.
+fn slopes(ray:vec3<f32>)->vec3<f32> {
+    let flat=max(length(ray.xz),.001);
+    let r=13.;
+    let high=max(ray.y,0.)/flat*r+.02;
+    let line=snow_line();
+    let stone=mix(vec3(.030,.050,.018),vec3(.165,.160,.125),smoothstep(.7,1.6,high));
+    let ground=mix(stone,vec3(.80,.84,.90),.6*smoothstep(line-.1,line+.8,high));
+    let n=vec3(-.6*ray.x/flat,.8,-.6*ray.z/flat);
+    let beam=climate.solar.rgb*climate.solar.w*1.5*max(0.,dot(n,climate.sun.xyz));
+    let above=climate.gain.w*mix(vec3(.55,.80,1.55),mix(vec3(1.),vec3(.72,.95,1.45),climate.solar.w),climate.sun.w);
+    let moon=vec3(.09,.13,.21)*climate.optics.w*max(0.,dot(n,climate.moon.xyz));
+    return shown(through_air(ground*(beam+.75*above+moon),r,high,ray));
+}
 // What a thing fades into that is far off: the plain, over the horizon the
-// mountains, blue with air until the weather hides them, and then the sky.
+// mountains until the weather hides them, and then the sky.
 fn behind(ray:vec3<f32>)->vec3<f32> {
     let up=normalize(ray).y;
-    let slopes=hazy(ray)*mix(vec3(1.),vec3(.46,.62,.70),exp(-6.*murk()));
-    let over=mix(slopes,heaven(normalize(ray))+sunward(ray),smoothstep(.12,.24,up));
+    let over=mix(slopes(ray),heaven(normalize(ray))+sunward(ray),smoothstep(.12,.24,up));
     return mix(far_land(ray),over,smoothstep(0.,.02,up));
 }
 // How much a mountain hides of the sky that way.

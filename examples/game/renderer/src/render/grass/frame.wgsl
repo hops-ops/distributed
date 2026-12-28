@@ -9,7 +9,6 @@ struct GrassFrame {
     eye: vec4<f32>,          // position, wind multiplier
     contact: vec4<f32>,      // corner xz, texels per metre, height scale
     density: vec4<f32>,      // peak, half distance, exponent, cutoff
-    fog: vec4<f32>,          // where it begins and where it is complete (m)
     starts: vec4<u32>,       // first instance of each detail batch
     sides: array<vec4<f32>,4>, // normalized left, right, bottom and top planes
     rooms: array<GrassRoom,25>,
