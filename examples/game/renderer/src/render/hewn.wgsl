@@ -22,7 +22,7 @@ fn hewn(q:vec3<f32>,up:f32,paint:vec3<f32>,region:i32,pixel:f32)->Stone{
     if region==1 {color=mix(vec3(.430,.335,.225),vec3(.470,.400,.300),zone.x);}
     if region==2 {color=mix(vec3(.350,.340,.285),vec3(.430,.420,.370),zone.x);}
     let tone=dot(paint,vec3(.2126,.7152,.0722));
-    color=mix(color,.62*paint/max(tone,.05)*dot(color,vec3(.2126,.7152,.0722)),.22)*clamp(1.12+2.2*(tone/.70-1.),.55,1.45);
+    color=mix(color,.62*paint/max(tone,.05)*dot(color,vec3(.2126,.7152,.0722)),.22)*clamp(1.08+1.1*(tone/.70-1.),.62,1.35);
     // The beds in which it was laid down.
     let bed=speck(vec3(q.x*.08,q.y+.05*broad.x,q.z*.08),.020,pixel);
     color*=1.+.20*(bed.x-.5)*f32(region!=0);
