@@ -23,7 +23,8 @@ const HEADS: usize = 2;
 const COMMAND_BYTES: usize = 5 * 4;
 const COMMANDS: usize = BLADE_ROWS.len() + 1;
 const WARNINGS: usize = game_sim::mobpit::MAX_MOBS * MAX_ROOMS;
-const SIDES_OFFSET: usize = 64;
+const STARTS_OFFSET: usize = 64;
+const SIDES_OFFSET: usize = STARTS_OFFSET + 16;
 const ROOMS_OFFSET: usize = SIDES_OFFSET + 4 * 16;
 const WARNING_OFFSET: usize = ROOMS_OFFSET + MAX_ROOMS * 48;
 const FRAME_BYTES: usize = WARNING_OFFSET + 16 * (1 + WARNINGS);
@@ -191,6 +192,7 @@ impl Grass {
         let draw = [
             common.as_str(),
             include_str!("sunlight.wgsl"),
+            include_str!("air.wgsl"),
             include_str!("grass/draw.wgsl"),
         ]
         .join("\n");
@@ -211,7 +213,8 @@ impl Grass {
         .map_err(|e| e.to_string())?;
         let mut material = MeshBasicMaterial::default();
         material.properties.side = Side::Double;
-        material.properties.fog = true;
+        // It has the colour of what is behind the grass, see draw.wgsl.
+        material.properties.fog = false;
         material.properties.vertex_program = Some(Arc::new(shader));
         let material = Arc::new(Material::Basic(material));
         let group = gpu.insert_group();
@@ -496,7 +499,7 @@ impl Grass {
             object.visible = count > 0;
             self.stats[4] += count * (2 * BLADE_ROWS[level].len() as u32 - 1);
             self.stats[5] += u32::from(count > 0);
-            let i = 48 + level * 4;
+            let i = STARTS_OFFSET + level * 4;
             header[i..i + 4].copy_from_slice(&offset.to_le_bytes());
             offset += count;
         }
@@ -580,8 +583,12 @@ impl Grass {
                 self.length,
             ],
             curve.parameters(),
+            match gpu.scene().fog {
+                Some(Fog::Linear { near, far, .. }) => [near as f32, far as f32, 0., 0.],
+                _ => [f32::MAX; 4],
+            },
         ];
-        for (dst, n) in header[..48]
+        for (dst, n) in header[..STARTS_OFFSET]
             .as_chunks_mut::<4>()
             .0
             .iter_mut()

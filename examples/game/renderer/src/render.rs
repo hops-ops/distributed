@@ -1373,7 +1373,7 @@ impl Vegetation {
             gpu.renderer(),
             &shader,
             include_str!("render/tissue.wgsl"),
-            "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
+            AIR,
             &[field, &wind, shore, &uprooted],
             &[(&maps.view, &maps.sampler)],
             &[wgpu::TextureViewDimension::D2Array],

@@ -65,10 +65,12 @@ fn sunward(ray:vec3<f32>)->vec3<f32> {
     let k=.5+.5*dot(ray.xz,sun)/max(length(ray.xz)*length(sun),1.e-5);
     return climate.glow.rgb*(k*k*k-.3);
 }
-// The sky, grey under clouds, without its details.
+// The sky, grey under clouds, without its details. Clouds that rain are darker than
+// the haze below them.
 fn heaven(ray:vec3<f32>)->vec3<f32> {
     let high=mix(vec3(.20,.34,.62)*(.06+.94*climate.sun.w),climate.haze.rgb,smoothstep(.35,.85,climate.air.x));
-    return mix(climate.haze.rgb,high,smoothstep(0.,.6,ray.y));
+    let wet=max(max(climate.field.z,climate.air.z),.6*climate.heat.x);
+    return mix(climate.haze.rgb,high,smoothstep(0.,.6,ray.y))*(1.-.42*wet*smoothstep(.02,.25,ray.y));
 }
 // What a mirror shows that way: the sky, or the ground far off.
 fn overhead(ray:vec3<f32>)->vec3<f32> {
@@ -87,10 +89,11 @@ fn sky_noise(p:vec2<f32>)->f32 {
     return mix(mix(sky_rand(i),sky_rand(i+vec2(1.,0.)),h.x),
                mix(sky_rand(i+vec2(0.,1.)),sky_rand(i+vec2(1.)),h.x),h.y);
 }
-// How much of what is so far off is lost in the air.
-fn lost(away:f32)->f32 {
-    let thick=clamp(climate.field.z*1.3+climate.air.z+climate.air.y*1.2+climate.heat.x,0.,1.);
-    return 1.-exp(-away*mix(.0007,.022,thick));
+// How much of what is so far off is lost in the air. Fog lies on the ground, and
+// what stands `rise` high in the distance is seen mostly over it.
+fn lost(away:f32,rise:f32)->f32 {
+    let wet=clamp(climate.field.z*1.3+climate.air.z+climate.heat.x,0.,1.);
+    return 1.-exp(-away*(.0007+.0075*wet+.07*climate.air.y*climate.air.y*min(1.,9./max(rise,1.))));
 }
 // Ground that looks along `face`, under the sky, the sun and the moon, and in the
 // light that the meadows before it throw back.
@@ -109,7 +112,7 @@ fn grown()->vec3<f32> {
 // Level ground, so far away.
 fn plain(ray:vec3<f32>,away:f32)->vec3<f32> {
     let end=climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);
-    return mix(daylit(grown(),vec3(0.,1.,0.)),end,lost(away));
+    return mix(daylit(grown(),vec3(0.,1.,0.)),end,lost(away,0.));
 }
 // What the ground fades into, and the plain from there to the mountains: paler
 // and darker meadows, and rows of trees, each twice as near as the last one.
@@ -156,7 +159,8 @@ fn hidden(ray:vec3<f32>)->f32 {
 // goes over into the plain.
 fn distant(base:vec3<f32>,face:vec3<f32>,rise:f32,ray:vec3<f32>)->vec3<f32> {
     let away=length(ray);
-    return mix(mix(daylit(base,face),hazy(ray),lost(away)),plain(ray,away),1.-smoothstep(1.,17.,rise));
+    let air=heaven(ray/away)+sunward(ray);
+    return mix(mix(daylit(base,face),air,lost(away,rise)),plain(ray,away),1.-smoothstep(1.,17.,rise));
 }
 // A mountain behind a thing, without its details: grass and woods, rock higher
 // up, and the snow of the season.

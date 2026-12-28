@@ -5,13 +5,16 @@ fn cave_air(c:vec4<f32>)->vec4<f32> {
     let s=fragment_surface;
     let fog=smoothstep(u.fog_params.y,u.fog_params.z,-s.view_position.z);
     if fog<=0. {return c;}
-    let ray=s.position-u.camera.xyz;
+    return vec4(c.rgb+fog*(air_at(s.position,u.fog_params.z)-u.fog_color.rgb),c.a);
+}
+// What a thing goes over into that is `end` metres off.
+fn air_at(p:vec3<f32>,end:f32)->vec3<f32> {
+    let ray=p-u.camera.xyz;
     var air=behind(ray);
     let hill=hidden(ray);
     if hill>0. {
-        let far=ray*max(1.,u.fog_params.z/length(ray));
+        let far=ray*max(1.,end/length(ray));
         air=mix(air,hillside(far,u.camera.y+far.y),hill);
     }
-    air*=1.-.94*underground(s.position);
-    return vec4(c.rgb+fog*(air-u.fog_color.rgb),c.a);
+    return air*(1.-.94*underground(p));
 }
