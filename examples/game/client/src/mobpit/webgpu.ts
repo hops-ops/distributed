@@ -114,6 +114,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
 	setFramePixels(pixels: number): void;
+	spareShaders(): void;
 	stageTerrain?(seed: number, x: number, y: number, heights: Float32Array): boolean;
 	primePrediction?(seed: number, x: number, y: number): boolean;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
@@ -688,10 +689,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let materialJob: AbortController | undefined;
 	function prepareMaterials(target: PitView) {
 		const choice = params.get('s6k');
+		const software = softwareAdapter(activeDevice);
+		if (software) target.spareShaders();
 		if (!habitats || choice === '0') return;
 		// The world and portrait already share the CPU on a software adapter.
 		// Keep the extra texture bake off that queue unless requested.
-		const bake = choice === '1' || !softwareAdapter(activeDevice);
+		const bake = choice === '1' || !software;
 		materialJob = new AbortController();
 		const signal = materialJob.signal;
 		requestAnimationFrame(() => {
@@ -1087,7 +1090,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		};
 		const now = performance.now();
 		const fitting = character.take(now);
-		if (character.open()) {
+		// Nobody may hurt a player who cannot see the place yet.
+		const arrival = pit.arrival.snapshot();
+		if (character.open() || (arrival?.status === 'pending' && arrival.kind !== 'handoff')) {
 			chargeQueued = fireQueued = false;
 			clickFrom = undefined;
 			pit.noteArrivalInput(client.sendInput(fitting ?? exploreIdle));
@@ -1189,9 +1194,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		character.draw(now);
 		const software = softwareAdapter(activeDevice);
 		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
-		// A cold room may take time to deliver the account. Allow play
-		// even if the profile never arrives.
-		const waitingForProfile = software && character.awaitingProfile() &&
+		// The first picture keeps a software adapter busy for minutes, and one can
+		// only play once a picture has all that takes. A cold room may take time to
+		// deliver the account. Allow play even if the profile never arrives.
+		const joining = pit.arrival.snapshot();
+		const steers = joining?.status !== 'pending' || joining.kind === 'handoff' || joining.readyAt.controls !== undefined;
+		const incomplete = software && (character.awaitingProfile() || !steers) &&
 			(firstPlayer === undefined || now - firstPlayer < 30_000);
 		// The studio timer may still be driving this tick. Yield back to
 		// the browser to present the save before submitting the landscape.
@@ -1199,8 +1207,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		const closingPreview = previewActive && !studio;
 		previewActive = studio;
 		commandFrames.update(now, sendCommandFrame);
-		const covered = character.open() && pit.arrival.snapshot()?.status === 'playable';
-		if (waitingForProfile || studio || closingPreview || (covered && now - last < 100) || !pacing.canRender(activeDevice)) {
+		const covered = character.open() && joining?.status === 'playable';
+		if (incomplete || studio || closingPreview || (covered && now - last < 100) || !pacing.canRender(activeDevice)) {
 			const owner = pit.me();
 			if (owner) companions.show(playerFields(owner), view.view() === 'first');
 			return;

@@ -125,7 +125,9 @@ test('a doorway into a sleeping room after a bow fight: no correction, no jump',
 		const corrections = [];
 		pit.client.on('correction', (c) => {
 			const me = pit.me();
-			const { x = 0, dead = false } = me === undefined ? {} : playerFields(me);
+			const dead = me !== undefined && playerFields(me).dead;
+			// Where the room put it. What is drawn still eases over from before.
+			const x = pit.client.predicted()?.x ?? 0;
 			const out = Math.max(Math.abs(x), Math.abs(x + (c.errors.x ?? 0)));
 			corrections.push({ room: pit.room(), out, m: Math.hypot(c.errors.x ?? 0, c.errors.y ?? 0), errors: c.errors, dead });
 		});

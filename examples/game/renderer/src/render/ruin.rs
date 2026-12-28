@@ -1079,6 +1079,10 @@ pub(super) async fn looks(
         include_str!("ruin/rooms.wgsl"),
         include_str!("sunlight.wgsl"),
         include_str!("ruin/stones.wgsl"),
+    ]
+    .join("\n");
+    let made = [
+        include_str!("ruin/materials.wgsl"),
         include_str!("ruin/rubble.wgsl"),
         include_str!("ruin/ashlar.wgsl"),
         include_str!("ruin/polished.wgsl"),
@@ -1089,27 +1093,29 @@ pub(super) async fn looks(
         include_str!("ruin/iron.wgsl"),
         include_str!("ruin/goods.wgsl"),
         include_str!("ruin/workshop.wgsl"),
-        include_str!("ruin/litter.wgsl"),
     ]
     .join("\n");
-    let program = async |front: &str| {
+    let program = async |made: &str| {
         ShaderProgram::with_surface(
             gpu.renderer(),
-            &(source.clone() + front),
+            &(source.clone() + made),
             include_str!("cavern.wgsl"),
             AIR,
             &[climate],
             &[],
         )
         .await
+        .map(Arc::new)
         .map_err(|e| e.to_string())
     };
     // Each has only stubs of what no piece of it is made of.
     let plain = [
+        &made,
         include_str!("ruin/village.wgsl"),
         "fn front(c:Cut,material:i32)->Finish{return iron(c);}",
     ];
     let town = [
+        &made,
         include_str!("ruin/laid.wgsl"),
         include_str!("ruin/street.wgsl"),
         "fn canvas(c:Cut)->Finish{return iron(c);}
@@ -1117,9 +1123,10 @@ pub(super) async fn looks(
         fn greyed(c:Cut,wood:vec4<f32>,g:Grain,heart:vec2<f32>)->Finish{return iron(c);}
         fn silvered(c:Cut,wood:vec4<f32>)->vec4<f32>{return wood;}",
     ];
-    let (plain, town) = (
+    let (plain, town, litter) = (
         program(&plain.concat()).await?,
         program(&town.concat()).await?,
+        program(include_str!("ruin/litter.wgsl")).await?,
     );
     let shadow = ShadowProgram::new(
         gpu.renderer(),
@@ -1172,13 +1179,12 @@ pub(super) async fn looks(
     p.force_single_pass = true;
     p.vertex_program = Some(Arc::new(program));
     let clear = Arc::new(Material::Basic(clear));
+    powder.properties.vertex_program = Some(litter);
+    let powder = Arc::new(Material::Standard(powder));
     Ok([plain, town].map(|program| {
-        let program = Arc::new(program);
-        let look = |of: &MeshStandardMaterial| {
-            let mut of = of.clone();
-            of.properties.vertex_program = Some(Arc::clone(&program));
-            Arc::new(Material::Standard(of))
-        };
-        [look(&mat), Arc::clone(&clear), look(&powder)]
+        let mut solid = mat.clone();
+        solid.properties.vertex_program = Some(program);
+        let solid = Arc::new(Material::Standard(solid));
+        [solid, Arc::clone(&clear), Arc::clone(&powder)]
     }))
 }

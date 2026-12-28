@@ -136,37 +136,6 @@ fn into_joint()->f32{
     let soft=.0012+.5*ditch.pixel;
     return 1.-ditch.fill*smoothstep(-soft,soft,edge);
 }
-fn finish(cut:Cut,material:i32)->Finish{
-    var c=cut;
-    var mouth=vec4(0.,0.,0.,1.);
-    if c.paint>=128 && material<26 {
-        c.paint-=128;
-        if max(c.half.x,c.half.y)<1. {mouth=look_into(&c);}
-    }
-    var look:Finish;
-    switch material {
-        case 0,1,3: {look=ashlar(c,material);}
-        case 2,8,9: {look=lumber(c,material);}
-        case 4,7: {look=polished(c,material);}
-        case 5,6: {look=brick(c,material);}
-        case 10,11: {look=lining(c,material);}
-        case 12: {look=opal(c);}
-        case 13,14,15: {look=roofing(c,material);}
-        case 17: {look=ceramic(c);}
-        case 18: {look=tin(c);}
-        case 19: {look=paper(c);}
-        case 20: {look=food(c);}
-        case 21: {look=leaf(c);}
-        case 22: {look=powder(c);}
-        case 24: {look=poured(c);}
-        case 25: {look=steel(c);}
-        case 26,27,28,29,30,31: {look=front(c,material);}
-        default: {look=iron(c);}
-    }
-    look.color*=mouth.w;
-    look.tilt+=mouth.xyz;
-    return look;
-}
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // From afar the sides of a rough piece are flat, and marked below 0
@@ -319,7 +288,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     rough=mix(rough,.92,burnt.x);
     metal*=1.-burnt.x;
     glows=burnt.y;
-    return vec4(color,select(1.,powder_hides(q.xy,s.color.a,pixel),code%32==22 && dressed));
+    return vec4(color,hides(q.xy,s.color.a,pixel));
 }
 var<private> glows:f32;
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{

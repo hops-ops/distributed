@@ -928,6 +928,18 @@ impl PitRenderer {
             .set_pixel_limit(Some(pixels.max(1)));
     }
 
+    /// Without a graphics card it takes many seconds to translate a shader. Do
+    /// without those that only save time, and make none ready before its use.
+    #[wasm_bindgen(js_name = spareShaders)]
+    pub fn spare_shaders(&self) {
+        if let Some(env) = &mut self.inner.borrow_mut().environment {
+            env.solid = Arc::clone(&env.stones[ruin::SOLID]);
+            env.idols[0] = Arc::clone(&env.idols[1]);
+            env.shot_prepared = true;
+            env.road_prepared = true;
+        }
+    }
+
     #[wasm_bindgen(js_name = setReducedMotion)]
     pub fn set_reduced_motion(&self, reduced: bool) {
         let mut inner = self.inner.borrow_mut();
@@ -4446,7 +4458,16 @@ impl Inner {
                 let env = self.environment.as_ref();
                 let plants = env.map(|env| (&env.cover, env.cycle.plant_season()));
                 let ground = |x, y| sample_height(&room.terrain, x, y);
-                wall.mend(&mut self.gpu, room.root, &stones, plants, eye, ground)?;
+                // Nobody arrives before the building in their room is there as a
+                // whole. On foot that was done rooms ahead.
+                let here =
+                    Some((room.context.x, room.context.y)) == self.focus.map(|(_, x, y)| (x, y));
+                loop {
+                    wall.mend(&mut self.gpu, room.root, &stones, plants, eye, ground)?;
+                    if !here || wall.built() {
+                        break;
+                    }
+                }
                 if let Some(env) = env {
                     let flames = &env.fire.material;
                     wall.kindle(&mut self.gpu, room.root, &room.context, flames)?;
