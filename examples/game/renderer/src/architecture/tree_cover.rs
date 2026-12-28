@@ -146,6 +146,8 @@ impl TreeCoverModel {
             let char = f32::from(grade.min(7)) / 7.;
             let foliage = retained * (1. - char).powf(1.16);
             let soot = char.powf(0.85) * 0.90;
+            // The heat of a fire turns leaves to rust, a spray at a time.
+            let green = foliage * (1. - 1.6 * char);
             for i in tree.vertices.clone() {
                 if self.source.materials[i] == Surface::Foliage {
                     let rank = self.ranks[i];
@@ -166,6 +168,12 @@ impl TreeCoverModel {
                         };
                         pigment.copy_from_slice(&tone);
                     }
+                    if char > 0. && rank >= green {
+                        let light = colors[i * 3 + 1];
+                        colors[i * 3..i * 3 + 3]
+                            .copy_from_slice(&[0.92, 0.52, 0.28].map(|v| v * light));
+                    }
+                    continue;
                 }
                 for (v, dark) in colors[i * 3..i * 3 + 3]
                     .iter_mut()
@@ -275,6 +283,20 @@ mod tests {
                     .count()
             };
             assert_eq!(wood(&healthy), wood(&hot));
+            // Some leaves are still as they were, and the others rust, none of them black.
+            let leaves = first
+                .clone()
+                .filter(|&i| healthy.materials[i] == Surface::Foliage);
+            let (green, rust): (Vec<_>, Vec<_>) = leaves
+                .map(|i| 3 * i..3 * i + 3)
+                .partition(|rgb| recovering.colors[rgb.clone()] == healthy.colors[rgb.clone()]);
+            assert!(!green.is_empty() && !rust.is_empty());
+            for rgb in rust {
+                let [r, g, b] = recovering.colors[rgb.clone()] else {
+                    unreachable!()
+                };
+                assert!(r > 1.5 * g && g > 1.5 * b && r > 0.8 * healthy.colors[rgb][1]);
+            }
             let after = healthy.placements[1].vertices.start * 3;
             assert_eq!(hot.colors[after..], healthy.colors[after..]);
             let mut symbols = [b'0'; 100];
