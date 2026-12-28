@@ -159,6 +159,33 @@ fn needled(across_:f32,along_:f32,key:f32,habit:vec4<f32>,fine:f32)->Twig{
     let wood=max(.018-.005*along-out,min(.007-beside,long-t));
     return Twig(max(wood,leaf),step(max(leaf,.0),wood),mix(leaf_hash(id+11.),one,.4)*(.55+.45*smoothstep(0.,thick,axis)),one);
 }
+// The needles of a pine stand in brushes around the ends of its twigs, and those are
+// bare between them. From afar one brush stands for several, and one needle too.
+fn brushes(at:vec2<f32>,key:f32,fine:f32)->Twig{
+    let cell=.17*exp2(ceil(log2(max(fine*6./.17,1.))));
+    let needles=clamp(exp2(floor(log2(2.2*cell/fine))),8.,64.);
+    let shift=vec2(37.*key,0.);
+    let p=(at+shift)/cell;
+    let corner=floor(p-.5);
+    var top=Twig(-1.,0.,0.,0.);
+    for(var k=0;k<4;k++){
+        let one=corner+vec2(f32(k&1),f32(k>>1u));
+        let id=leaf_hash(one);
+        let middle=one+.5+.6*(vec2(fract(id*57.3),fract(id*131.7))-.5);
+        let twig=middle*cell-shift;
+        let out=length(p-middle);
+        if id<.22 || out>.90 || (top.inside>0. && id<top.key) || twig.y<.15 || twig.y>3.1
+            || abs(twig.x)>max(shoot_length(twig.y,1.25,.60),.25) {continue;}
+        let turn=atan2(p.y-middle.y,p.x-middle.x)*needles/6.28319+40.*id;
+        let own=leaf_hash(vec2(floor(turn),one.x+91.*one.y));
+        let left=.45+.45*own-out;
+        // They get thinner to their points.
+        let inside=min(left,(.27-.17*out-abs(fract(turn)-.5))*out*6.28319/needles+.02);
+        if inside>0. {top=Twig(inside*cell,0.,clamp(.05+.75*out+.35*id+.25*(own-.5),0.,1.),id);}
+    }
+    if top.inside>0. || fine>.03 {return top;}
+    return Twig(twigs(at,key,.30),1.,.5,0.);
+}
 // Leaves or tufts strewn over a grid, one in each cell, that lie over one another.
 struct Fleck {
     // How far inside of the topmost one, in cells, its random number and its middle.
@@ -233,7 +260,6 @@ fn spray(uv:vec2<f32>,fine:f32)->Twig{
         case 3: {habit=vec4(.095,1.35,0.,.23);}
         case 4: {habit=vec4(.070,2.2,0.,.24);}
         case 5: {habit=vec4(.230,1.2,1.,.42);}
-        case 6: {habit=vec4(.42,.150,.105,.020);}
         case 7: {habit=vec4(.32,.046,.0135,.009);}
         default: {}
     }
@@ -241,6 +267,7 @@ fn spray(uv:vec2<f32>,fine:f32)->Twig{
     if bare(kind) && leaf_hash(vec2(key,3.))<.4 {return Twig(-1.,1.,.5,0.);}
     if bare(kind) {return Twig(lace(vec2(uv.x-8.*number,uv.y),key,habit.w,fine),1.,.5,0.);}
     if kind<6 {return strewn(uv,fine,habit,false);}
+    if kind==6 {return brushes(vec2(uv.x-8.*number,uv.y),key,fine);}
     if fine<.034 {return needled(uv.x-8.*number,uv.y,key,habit,fine);}
     return strewn(uv,fine,vec4(.10,2.7,0.,0.),true);
 }
