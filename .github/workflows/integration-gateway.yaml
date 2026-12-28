@@ -207,7 +207,7 @@ jobs:
         if: always()
         with:
           name: gateway-delivery-load
-          path: tests/gateway-worker/artifacts/load-report.json
+          path: tests/gateway-worker/artifacts/
       - name: Prove actual DO coordination, SQL reduction, restart and cancellation
         run: 'cargo test --no-default-features --features gateway-graphql-native,sqlite --test graphql graphql_query_protocol::worker_ -- --ignored --nocapture --test-threads=1'
 

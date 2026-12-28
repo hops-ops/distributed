@@ -43,9 +43,11 @@ ignored. Fixture-only `/__coordinators`, origin control routes and distributor
 cancellation headers are test instrumentation; the framework mounts none of
 them.
 
-The multi-isolate runner uses Miniflare's explicit module manifest and v4-option
-converter for its pinned v5 API. A direct workerd listening socket avoids making
-the Node development proxy part of the gateway contract. Plain HTTP disconnects
+The runners use Miniflare's explicit module manifest and v4-option converter for
+its pinned v5 API, with the settings of `wrangler.jsonc`. A direct workerd
+listening socket avoids making the development proxy of `wrangler dev` part of
+the gateway contract. That proxy keeps connections to the Worker, and answers 500
+when it takes one that was idle for five seconds, just as workerd closes it. Plain HTTP disconnects
 before response headers did not trigger Request.signal in this local runtime;
 the configured operation deadline remains the cleanup bound. The explicit
 AbortSignal test proves propagation through service bindings into the DO, and

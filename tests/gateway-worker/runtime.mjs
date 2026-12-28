@@ -1,24 +1,42 @@
-import { spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdir,writeFile } from 'node:fs/promises';
+import { mkdir,readFile,writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 export const root=path.dirname(fileURLToPath(import.meta.url));
 // Never the same port twice in one run: a released port can be handed out again.
 const handedOut=new Set();
 export async function freePort(){for(;;){const server=createServer();server.listen(0,'127.0.0.1');await once(server,'listening');const port=server.address().port;await new Promise(resolve=>server.close(resolve));if(!handedOut.has(port)){handedOut.add(port);return port;}}}
+const {compatibility_date:compatibilityDate,compatibility_flags:compatibilityFlags}=JSON.parse(await readFile(path.join(root,'wrangler.jsonc'),'utf8'));
+// The built Worker with the settings of wrangler.jsonc.
+export const worker=(name,bindings,coordinator={})=>({
+  name,bindings,compatibilityDate,compatibilityFlags,modulesRoot:path.join(root,'build'),
+  modules:[{type:'ESModule',path:path.join(root,'build/index.js')},{type:'CompiledWasm',path:path.join(root,'build/index_bg.wasm')}],
+  durableObjects:{DELIVERY:{className:'DeliveryCoordinator',useSQLite:true,...coordinator}},
+});
+export async function startWorkers(options){
+  const mf=new Miniflare(convertV4MiniflareOptions({cf:false,host:'127.0.0.1',port:await freePort(),...options}));
+  try{await mf.ready;}catch(error){await mf.dispose();throw error;}
+  return mf;
+}
+let built=false;
+function build(){
+  if(built)return;
+  execFileSync('worker-build',['--dev'],{cwd:root,stdio:['ignore','ignore','inherit'],env:{PATH:process.env.PATH,HOME:process.env.HOME,RUSTUP_TOOLCHAIN:process.env.RUSTUP_TOOLCHAIN||'stable'}});
+  built=true;
+}
+// Clients reach workerd's own socket. `wrangler dev` puts a proxy before it that
+// keeps connections, and answers 500 when it takes one that was idle for the
+// five seconds after which workerd closes it.
 export async function startRuntime({apiOrigin,uiOrigin=apiOrigin,mode='all',auth='anonymous',port=0,artifact='query-workerd.log',requestBytes=16*1024*1024}={}){
-  port ||= await freePort(); const publicOrigin=`http://127.0.0.1:${port}`;let log='';
-  const runner=spawn(process.execPath,['node_modules/wrangler/bin/wrangler.js','dev','--local','--ip','127.0.0.1','--port',String(port),'--var',`PUBLIC_ORIGIN:${publicOrigin}`,'--var',`UI_ORIGIN:${uiOrigin}`,'--var',`API_ORIGIN:${apiOrigin}`,'--var',`DELIVERY_MODE:${mode}`,'--var',`AUTH:${auth}`,'--var',`REQUEST_BYTES:${requestBytes}`],{cwd:root,env:{PATH:process.env.PATH,HOME:process.env.HOME,RUSTUP_TOOLCHAIN:process.env.RUSTUP_TOOLCHAIN||'stable',WRANGLER_SEND_METRICS:'false',CI:'1'},stdio:['ignore','pipe','pipe']});
-  runner.stdout.on('data',chunk=>{log+=chunk;});runner.stderr.on('data',chunk=>{log+=chunk;});
-  const stop=async()=>{if(runner.exitCode===null){runner.kill('SIGTERM');await once(runner,'exit');}await mkdir(path.join(root,'artifacts'),{recursive:true});await writeFile(path.join(root,'artifacts',artifact),log);};
-  try{
-    for(let n=0;n<600;n++){
-      if(runner.exitCode!==null)throw Error(`workerd exited: ${log.slice(-7000)}`);
-      try{if((await fetch(`${publicOrigin}/__gateway_health`)).ok)return {publicOrigin,port,stop,logs:()=>log};}catch{}
-      await new Promise(resolve=>setTimeout(resolve,200));
-    }
-    throw Error(`workerd readiness timeout: ${log.slice(-7000)}`);
-  }catch(error){await stop();throw error;}
+  build();port ||= await freePort();const publicOrigin=`http://127.0.0.1:${port}`;let log='';
+  const bindings={PUBLIC_ORIGIN:publicOrigin,UI_ORIGIN:uiOrigin,API_ORIGIN:apiOrigin,DELIVERY_MODE:mode,AUTH:auth,REQUEST_BYTES:String(requestBytes)};
+  const mf=await startWorkers({
+    handleStructuredLogs:({level,message})=>{log+=`${level}: ${message}\n`;},
+    workers:[{...worker('gateway',bindings),unsafeDirectSockets:[{host:'127.0.0.1',port,proxy:false}]}],
+  });
+  const stop=async()=>{await mf.dispose();await mkdir(path.join(root,'artifacts'),{recursive:true});await writeFile(path.join(root,'artifacts',artifact),log);};
+  return {publicOrigin,port,stop,logs:()=>log};
 }
