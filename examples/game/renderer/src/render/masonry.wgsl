@@ -236,10 +236,16 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         masonry=rock.color;
         craft_detail.b=rock.rough;
     }
+    let iron=id==7 && is_iron(s.color.rgb);
+    if iron {
+        rock=forged(s.local_position,s.local_normal.y,s.color.rgb,.7*max(length(dx),length(dy)));
+        masonry=rock.color;
+        craft_detail.b=rock.rough;
+    }
     let lain=mix(n,(u.view*vec4(0.,1.,0.,0.)).xyz,.6*pad);
     let broken=stone_face(normalize(lain+.75*(u.view*vec4(rock.tilt*vec3(1.,1.,-1.),0.)).xyz),s.view_position,rock.relief,1.);
-    craft_normal=select(craft_normal,broken,natural || squared);
-    if climate.region_stone.w>0. && raw_craft(s)<11 && !squared {
+    craft_normal=select(craft_normal,broken,natural || squared || iron);
+    if climate.region_stone.w>0. && raw_craft(s)<11 && !squared && !iron {
         var dye=climate.region_stone.rgb;
         if id==5 { dye=climate.region_timber.rgb; }
         if id>=6 { dye=climate.region_accent.rgb; }

@@ -82,6 +82,8 @@ impl Finishes {
                 "\n",
                 include_str!("hewn.wgsl"),
                 "\n",
+                include_str!("forged.wgsl"),
+                "\n",
                 include_str!("masonry.wgsl")
             )
         );
