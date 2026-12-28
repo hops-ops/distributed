@@ -495,7 +495,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     }
     // Bare soil crumbles into clods and grit, and small stones stick out of it.
     let naked=(1.-turf)*(1.-dune)*(1.-pale)*(1.-bare)*(1.-shed)*(1.-road_surface.x);
+    let floor_tile=cobble.z>.2;
     if naked>.01 {
+        let shown=naked*(1.-min(cobble.z,1.)*step(.5,bed));
         let q=vec3(p.x,13.,p.y);
         let clod=stone_noise(q,640.);
         let crumb=mix(.5,stone_noise(q.zyx,2200.),1.-smoothstep(.006,.018,pixel));
@@ -510,7 +512,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
             crumbly=mix(crumbly*select(1.,.75,bits.z>0.),chip,sticks);
             cobble=mix(cobble,vec4(bits.xy*.8,sticks,bits.w),naked*step(cobble.z,.01));
         }
-        ground=mix(ground,crumbly,naked*(1.-min(cobble.z,1.)*step(.5,bed)));
+        ground=mix(ground,crumbly,shown);
     }
     frost=max(frost,summit_snow(p,s.position.y,s.local_normal.y)*step(underground(s.position),.02));
     // Nothing glistens under water.
@@ -527,7 +529,6 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         if dune>.35 || pale>.35 { layer=1; }
         else if moss_hint(s,mottling) { layer=3; }
         if bare>.45 { layer=4; }
-        let floor_tile=cobble.z>.2;
         let uv=p*.18*select(1.,1.35,floor_tile);
         let alb=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,select(layer,14,floor_tile),0.);
         let nrm=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,select(layer+6,15,floor_tile),0.);
