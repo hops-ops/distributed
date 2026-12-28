@@ -85,51 +85,6 @@ fn riparian_at(s:VertexOut,h:f32)->f32{
 fn riparian(s:VertexOut)->f32{
     return riparian_at(s,s.position.y-climate.ground.w-water_stage(s.uv1).x);
 }
-// Footprints pressed into loose ground: slope XZ, depth and scuffed ripples.
-fn tread(p:vec2<f32>)->vec4<f32>{
-    var result=vec4(0.);
-    for(var i=0;i<64;i++){
-        let print=climate.prints[i];
-        let size=floor(print.w)*.01;
-        let d=p-print.xy;
-        if size<=0. || dot(d,d)>size*size {continue;}
-        let fresh=fract(print.w);
-        let way=vec2(cos(print.z),sin(print.z));
-        // One foot length; y runs toward the toes.
-        let q=vec2(d.x*way.y-d.y*way.x,dot(d,way))/size;
-        let heel=smoothstep(.15,-.25,q.y);
-        var from_axis=q-vec2(0.,clamp(q.y,-.30,.27));
-        var sole=length(from_axis)-mix(.21,.155,heel);
-        if size<.25 {
-            if size>.17 {
-                // Cloven hoof. Leave an unbroken ridge between the two toes.
-                from_axis=q-vec2(select(-.18,.18,q.x>0.),clamp(q.y,-.24,.22));
-                sole=length(from_axis)-.131;
-            } else {
-                from_axis=q+vec2(0.,.156);
-                sole=length(from_axis)-.242;
-                // Central pad and a curved row of four toes.
-                for(var toe=0;toe<4;toe++) {
-                    let x=(f32(toe)-1.5)*.222;
-                    let to=q-vec2(x,.295-1.39*x*x);
-                    let sd=length(to)-.096;
-                    if sd<sole {from_axis=to;sole=sd;}
-                }
-            }
-        }
-        let away=length(from_axis);
-        // Wind rounds old prints off as it fills them in.
-        let soft=mix(.13,.05,fresh);
-        let floor_=smoothstep(soft,-.10,sole);
-        let rim=exp(-pow((sole-.11)/.07,2.));
-        let strength=smoothstep(0.,.35,fresh);
-        // Slope of the wall along the outward normal, up out of the hollow.
-        let wall=(floor_*(1.-floor_)*4.*.95-rim*(sole-.11)/.07*.30)*strength;
-        let out=from_axis/max(away,.001);
-        result+=vec4((out.x*vec2(way.y,-way.x)+out.y*way)*wall,floor_*strength,max(floor_,rim*.6)*strength);
-    }
-    return vec4(clamp(result.xy,vec2(-1.6),vec2(1.6)),min(result.zw,vec2(1.)));
-}
 // Wind ripples: a long climb and a short drop. Wave numbers divide the 1280 m
 // phase lattice, so the pattern is continuous across it.
 // Returns the height and the slope along the wind.
@@ -308,21 +263,25 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // Dunes: ripples combed by the prevailing wind, and grains that flash as
     // the eye passes.
     let dune=clamp(1.-s.color.a,0.,1.)*(1.-.8*wet);
-    loose_slope=vec3(0.,0.,max(dune,settled.x));
-    var pressed=vec4(0.);
-    if loose_slope.z>.01 {
-        if length(s.view_position)<30. {pressed=tread(s.position.xz);}
-        loose_slope=vec3(pressed.xy*1.15,loose_slope.z);
+    let mud=.7*(1.-turf)*smoothstep(.40,.75,max(wet,.92*soaked))*smoothstep(-.01,.02,height);
+    let give=max(max(dune,settled.x),mud);
+    loose_slope=vec3(0.,0.,give);
+    var pressed=Tread(vec2(0.),0.,0.,0.);
+    if give>.05 && length(s.view_position)<30. {
+        let sinks=max(max(.055*settled.x,.030*dune),.026*mud);
+        let crumbs=.6*stone_noise(vec3(p.x,4.,p.y),700.)+.4*stone_noise(vec3(p.x,8.,p.y),2100.);
+        pressed=tread(s.position.xz,s.position-u.camera.xyz,sinks,crumbs,1.-smoothstep(.004,.014,pixel));
+        loose_slope=vec3(pressed.slope,give);
     }
     if dune>.01 {
         let close=1.-smoothstep(7.,24.,length(s.view_position));
         let wave=ripples(p);
-        let calm=(1.-pressed.w)*close*dune;
+        let calm=(1.-pressed.turned)*close*dune;
         loose_slope=vec3(loose_slope.xy+vec2(.928,.371)*wave.y*.17*calm,loose_slope.z);
         let tone=mix(vec3(.66,.41,.21),vec3(.86,.62,.38),clamp(.52+.13*mottling+.7*(grain-.86),0.,1.));
         let spark=fract(sin(dot(floor(p*46.),vec2(12.9898,78.233)))*43758.5453);
         let flash=step(.998,fract(spark+dot(normalize(s.view_position),vec3(3.,5.,2.))*.7));
-        let desert=tone*(.92+.16*wave.x*calm)*(1.-.38*pressed.z)+vec3(1.,.86,.62)*flash*close*climate.solar.w*.55;
+        let desert=tone*(.92+.16*wave.x*calm)+vec3(1.,.86,.62)*flash*close*climate.solar.w*.55;
         inland=mix(inland,desert*(1.-.42*damp_variation),dune);
     }
     // Compacted earth follows actual pavers, with a ragged loose-gravel
@@ -517,7 +476,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     frost=max(frost,summit_snow(p,s.position.y,s.local_normal.y)*step(underground(s.position),.02));
     // Nothing glistens under water.
     soil_weather=vec2(frost,max(wet,.92*soaked)*mix(1.,smoothstep(-.05,.0,height),fresh));
-    let powder=SNOW*(.76+.12*lee+.10*relief+.09*drift)*(1.-.22*pressed.z);
+    let powder=SNOW*(.76+.12*lee+.10*relief+.09*drift);
     var shaded=mix(ground,powder,frost*.92);
     s6k_on=u.custom[0].x;
     s6k_tilt=vec3(0.);
@@ -583,6 +542,13 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let turned=mix(shaded*.52,soil*(.79+.32*grain),.52);
         shaded=mix(shaded,turned,ruts.z)+.17*ruts.w*soil;
         tyre_slope=ruts.xyz;
+    }
+    if pressed.turned>0. {
+        // Less of the sky reaches the bottom, and in snow only its blue. Water seeps into mud.
+        let sky=mix(vec3(1.),mix(vec3(.62),vec3(.50,.565,.63),frost),pressed.deep);
+        let dark=mix(vec3(.38),vec3(.50,.58,.68),frost);
+        shaded*=sky*mix(vec3(1.),dark,pressed.shade*clamp(climate.solar.w,0.,1.));
+        soil_weather.y=max(soil_weather.y,mud*pressed.deep);
     }
     let burnt=burn(s.position,s.position);
     cinders=max(cinders,burnt);

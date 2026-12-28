@@ -5,6 +5,12 @@ adaptations of the following projects. Each grant and copyright notice
 applies to the corresponding portions. The procedural geometry is generated
 locally. No example meshes, textures or wave caches from Any Water are bundled.
 
+## [GroundsJS](https://github.com/maxliebscher/GroundsJS)
+
+By Max Liebscher, Apache License 2.0. The footprints in sand, snow and wet
+earth follow its idea of a print with real depth, a broken rim and the tread
+of a boot. The code is our own; none of its files or pictures are bundled.
+
 ## [AllWeatherJS](https://github.com/maxliebscher/AllWeatherJS/tree/8e715ffa6f6e8761f96f9fff88a0ad16f54db00a)
 
 MIT License

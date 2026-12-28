@@ -3509,7 +3509,9 @@ impl Inner {
                     env.cover.player(position, &entity, dt_ms);
                 }
                 env.grass.actor(&entity, position, room);
-                if entity.drive == 0 && (env.air.frost > 0.05 || tracks::loose(room, &entity)) {
+                if entity.drive == 0
+                    && (env.air.frost > 0.05 || tracks::loose(room, &entity, env.air.wetness))
+                {
                     env.tracks.actor(&entity, room);
                 }
             }
@@ -3840,7 +3842,7 @@ impl Inner {
                         if pet.travel == game_sim::mobpit::living::FOOT {
                             walker.shade(&mut env.companions, at, at.distance(eye), portrait);
                             env.grass.actor(&pet, at, room);
-                            if env.air.frost > 0.05 || tracks::loose(room, &pet) {
+                            if env.air.frost > 0.05 || tracks::loose(room, &pet, env.air.wetness) {
                                 env.tracks.actor(&pet, room);
                             }
                         }

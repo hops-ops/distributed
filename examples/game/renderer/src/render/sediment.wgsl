@@ -18,7 +18,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     let packed=profile*.36+facets*(.22+2.1*aggregate);
     let slope=mix(natural,packed,shoulder)*detail;
     let offset=(u.view*vec4(slope.x,0.,-slope.y,0.)).xyz;
-    let loose=(u.view*vec4(-loose_slope.x,0.,-loose_slope.y,0.)).xyz*smoothstep(.05,.5,max(clamp(1.-s.color.a,0.,1.),snow));
+    let loose=(u.view*vec4(-loose_slope.x,0.,-loose_slope.y,0.)).xyz*smoothstep(.05,.5,loose_slope.z);
     result.normal=normalize(input.normal+offset*(1.-.68*max(snow,clamp(1.-s.color.a,0.,1.)))+loose);
     let broken=(u.view*vec4(outcrop_tilt*vec3(1.,1.,-1.),0.)).xyz;
     let round=(u.view*vec4(cobble.x,0.,-cobble.y,0.)).xyz*cobble.z;
