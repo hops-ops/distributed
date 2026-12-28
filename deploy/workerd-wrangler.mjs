@@ -36,6 +36,11 @@ const text = readFileSync(source, 'utf8')
   .join('\n');
 const config = JSON.parse(text);
 config.no_bundle = true;
+// worker-build's shim.mjs re-exports ../index.js; workerd no_bundle cannot
+// follow that parent import, so point main at the compiled module.
+if (config.main === 'build/worker/shim.mjs') {
+  config.main = 'build/index.js';
+}
 config.vars ??= {};
 if (process.env.CELLD_QUEUE_RELAY_MESH) {
   config.vars.CELLD_QUEUE_RELAY_MESH = process.env.CELLD_QUEUE_RELAY_MESH;

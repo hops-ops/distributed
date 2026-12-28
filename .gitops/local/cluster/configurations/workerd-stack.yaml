@@ -7,7 +7,4 @@ kind: Configuration
 metadata:
   name: hops-ops-workerd-stack
 spec:
-  # First published version tag from hops-ops/workerd-stack main. If that
-  # tag is not on GHCR yet, re-run the workerd-stack main workflow: the
-  # post-merge validate job failed a transient Crossplane CLI install.
-  package: ghcr.io/hops-ops/workerd-stack:v0.1.0
+  package: ghcr.io/hops-ops/workerd-stack:v0.0.1

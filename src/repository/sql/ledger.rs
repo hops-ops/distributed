@@ -145,7 +145,7 @@ pub(crate) async fn preflight<E: SqlExecutor>(
     lock.push(" AND command_id = ");
     lock.push_bind(fence.key().command_id());
     let result = executor.execute(lock).await?;
-    if result != 1 {
+    if !E::wrote_one(result) {
         return Err(CommandLedgerError::AttemptFenced {
             command_id: fence.key().command_id().to_string(),
         });
@@ -214,7 +214,7 @@ pub(crate) async fn insert_reservation<E: SqlExecutor>(
     builder.push(", NULL");
     builder.push(") ON CONFLICT (service_id, principal_partition, command_id) DO NOTHING");
     let result = executor.execute(builder).await?;
-    Ok(result == 1)
+    Ok(E::wrote_one(result))
 }
 
 pub(crate) async fn expire<E: SqlExecutor>(
@@ -270,7 +270,7 @@ pub(crate) async fn reclaim<E: SqlExecutor>(
     builder.push(" AND command_id = ");
     builder.push_bind(record.key.command_id());
     let result = executor.execute(builder).await?;
-    if result != 1 {
+    if !E::wrote_one(result) {
         return Err(CommandLedgerError::AttemptFenced {
             command_id: record.key.command_id().to_string(),
         });
@@ -323,7 +323,7 @@ pub(crate) async fn complete<E: SqlExecutor>(
         push_deadline_is_live::<E>(&mut builder, *deadline)?;
     }
     let result = executor.execute(builder).await?;
-    if result != 1 {
+    if !E::wrote_one(result) {
         return Err(CommandLedgerError::AttemptFenced {
             command_id: fence.key().command_id().to_string(),
         });
@@ -377,7 +377,7 @@ pub(crate) async fn complete_external<E: SqlExecutor>(
         builder.push(" AND ");
         push_deadline_is_live::<E>(&mut builder, *deadline)?;
     }
-    if executor.execute(builder).await? != 1 {
+    if !E::wrote_one(executor.execute(builder).await?) {
         return Err(CommandLedgerError::AttemptFenced {
             command_id: fence.key().command_id().to_string(),
         });
@@ -467,7 +467,7 @@ pub(crate) async fn mark_retryable<E: SqlExecutor>(
         attempt.attempt_number(),
         "command ledger attempt number",
     )?);
-    if executor.execute(builder).await? != 1 {
+    if !E::wrote_one(executor.execute(builder).await?) {
         return Err(CommandLedgerError::AttemptFenced {
             command_id: attempt.key().command_id().to_string(),
         });

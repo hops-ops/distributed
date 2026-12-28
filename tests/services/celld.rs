@@ -21,8 +21,7 @@ use common::env as env_support;
 #[tokio::test]
 #[ignore = "live: needs a celld host at CELLD_URL"]
 async fn live_cell_private_routes_reject_missing_forged_and_malformed_authority() {
-    let base = env_support::require_live("CELLD_URL", "celld live security boundary");
-    let base = base.trim_end_matches('/').to_string();
+    let base = cells_origin("celld live security boundary");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
@@ -84,8 +83,7 @@ async fn live_cell_private_routes_reject_missing_forged_and_malformed_authority(
 #[tokio::test]
 #[ignore = "live: needs a celld host at CELLD_URL"]
 async fn live_todo_cell_create_complete_reopen_archive_and_isolate() {
-    let base = env_support::require_live("CELLD_URL", "celld live Todo cell");
-    let base = base.trim_end_matches('/').to_string();
+    let base = cells_origin("celld live Todo cell");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -253,8 +251,7 @@ async fn live_todo_cell_create_complete_reopen_archive_and_isolate() {
 #[tokio::test]
 #[ignore = "live: needs a celld host at CELLD_URL"]
 async fn live_independent_todo_cells_accept_bursts_while_queue_drain_is_busy() {
-    let base = env_support::require_live("CELLD_URL", "celld live Todo burst");
-    let base = base.trim_end_matches('/').to_string();
+    let base = cells_origin("celld live Todo burst");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -348,8 +345,7 @@ async fn live_independent_todo_cells_accept_bursts_while_queue_drain_is_busy() {
 #[tokio::test]
 #[ignore = "live: needs a celld host at CELLD_URL"]
 async fn live_chat_cell_post_and_isolate() {
-    let base = env_support::require_live("CELLD_URL", "celld live Chat cell");
-    let base = base.trim_end_matches('/').to_string();
+    let base = cells_origin("celld live Chat cell");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -419,6 +415,15 @@ fn unix_millis() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_millis()
+        .to_string()
+}
+
+fn cells_origin(what: &str) -> String {
+    if let Ok(origin) = distributed::cells_runtime::cells_origin_from_env() {
+        return origin;
+    }
+    env_support::require_live("CELLD_URL", what)
+        .trim_end_matches('/')
         .to_string()
 }
 

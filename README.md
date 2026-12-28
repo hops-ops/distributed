@@ -555,9 +555,11 @@ inside its readiness window. `make test` runs the offline suites;
 `make test-browser` runs Playwright against a running `make run`.
 
 ```bash
-# Optional: same application, Todo and chat.post on celld cells
+# Optional: same application, Todo and chat.post on celld or workerd cells
 cd tests/e2e-ui && make up && make up-celld-nats
 cd ../e2e-celld && make run
+# workerd smoke of the same Todo/Chat Worker:
+#   scripts/workerd.sh install && scripts/cells-workerd-smoke.sh
 ```
 
 Demo logins after `make up`: `alice` / `bob` / `admin` · `Password1!`.
@@ -709,7 +711,7 @@ network servers.
 | `redis-streams` | No | `bus::RedisStreamBus` and `bus::RedisStreamPublisher` (Redis Streams `XADD` with id dedupe, consumer groups). Sorted-set leaderboards live in the `distributed_leaderboard` crate (its own `redis` feature). |
 | `metrics` | No | `distributed::metrics`: framework counters and gauges with Prometheus text exposition (no SDK dependency); with `http`, a scrape handler. Bus receive loops record into it. |
 | `otel` | No | OpenTelemetry tracing spans for bus receive loops and `microsvc` dispatch/handlers (`opentelemetry`, `tracing-opentelemetry`). |
-| `cloudflare-workers` | No | Code that runs inside a celld Worker (`wasm32` Durable Objects, Cloudflare `worker` crate): the cell host's Durable Object storage and outbox, and the celld Queue publisher/relay (`bus::CelldQueue*`). |
+| `cloudflare-workers` | No | Code that runs inside a celld or workerd Worker (`wasm32` Durable Objects, Cloudflare `worker` crate): the cell host's Durable Object storage and outbox, and the Queue publisher/relay (`bus::CelldQueue*`). |
 | `gateway` | No | `distributed::gateway`: portable gateway declarations (bindings, routes, dispatch), whole-operation GraphQL selection (parser only) and the delivery identity/freshness contracts (snapshots, coalescing, live sharing). Starts no listeners. |
 | `gateway-native` | No | Native HTTP gateway adapter (hyper/tower), independent of GraphQL and SQL. |
 | `gateway-graphql-native` | No | Native GraphQL execution behind the gateway, including WebSocket `@live` and native delivery (snapshots, coalescing, live sharing; each opt-in at runtime). Implies `gateway-native`, `graphql`. |

@@ -184,8 +184,11 @@ and consumer deployments as separate scripts without changing the relay code.
 
 The live HTTP round trips in `tests/services/celld.rs` are ignored in the root
 suite (`#[ignore = "live: ..."]`). Run them against a running host with
-`CELLD_URL=… DISTRIBUTED_INTERNAL_SECRET=… cargo test --test services celld:: -- --ignored`
-(or `make -C tests/e2e-ui test-celld-http`); without `CELLD_URL` they fail.
+`CELLS_URL=…` (or `CELLD_URL` / `WORKERD_URL`) and
+`DISTRIBUTED_INTERNAL_SECRET=… cargo test --test services celld:: -- --ignored`
+(or `make -C tests/e2e-ui test-celld-http`); without an origin they fail.
+`scripts/cells-workerd-smoke.sh` serves the same Worker on workerd
+(`.workerd-version`) and runs those tests.
 
 The independent storage proof owns a temporary celld fleet and deliberately
 kills only the processes it starts:

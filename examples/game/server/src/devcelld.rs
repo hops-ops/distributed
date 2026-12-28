@@ -175,12 +175,17 @@ impl DevCelld {
     fn launch(&mut self) -> Result<(), LaunchError> {
         self.generation += 1;
         let failed = LaunchError::Failed;
-        let binary = std::env::var(CELLD_BIN_ENV).map_err(|_| {
-            failed(format!(
-                "{CELLD_BIN_ENV} is not set: the demos' cells run on celld (the version in \
-                 .celld-version); point {CELLD_BIN_ENV} at the celld binary"
-            ))
-        })?;
+        let runtime = std::env::var("CELLS_RUNTIME").unwrap_or_else(|_| "celld".into());
+        let binary = if runtime == "workerd" {
+            String::new()
+        } else {
+            std::env::var(CELLD_BIN_ENV).map_err(|_| {
+                failed(format!(
+                    "{CELLD_BIN_ENV} is not set: the demos' cells run on celld (the version in \
+                     .celld-version); point {CELLD_BIN_ENV} at the celld binary, or set CELLS_RUNTIME=workerd"
+                ))
+            })?
+        };
         let mut vars = format!(
             "DISTRIBUTED_INTERNAL_SECRET={}\nGAME_TICKET_SECRET={}\n",
             self.secret, self.ticket_secret
@@ -196,26 +201,45 @@ impl DevCelld {
         let log_path = self.project.join(format!("celld-{}.log", self.generation));
         let log = std::fs::File::create(&log_path).map_err(|e| failed(e.to_string()))?;
         let stdout = log.try_clone().map_err(|e| failed(e.to_string()))?;
-        let mut command = Command::new(&binary);
-        command
-            .arg("dev")
-            .arg(&self.project)
-            .args(["--host", "127.0.0.1", "--port", &self.port.to_string()])
-            .args(["--no-watch", "--logs"])
-            .env("RUST_LOG", "warn")
-            // One node: nothing to balance, and the sampler walks every
-            // cell each interval (hundreds of % CPU on a long-lived dev
-            // state, stalling the rooms' ticks).
-            .env(
-                "CELLD_REBALANCE_INTERVAL_MS",
-                std::env::var("CELLD_REBALANCE_INTERVAL_MS").unwrap_or_else(|_| "0".into()),
-            )
-            .stdin(Stdio::null())
-            .stdout(stdout)
-            .stderr(log);
-        let child = command
-            .spawn()
-            .map_err(|error| failed(format!("cannot start `{binary} dev`: {error}")))?;
+        let child = if runtime == "workerd" {
+            let serve =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/cells-serve.sh");
+            Command::new(&serve)
+                .arg(&self.project)
+                .args(["127.0.0.1", &self.port.to_string()])
+                .env("CELLS_RUNTIME", "workerd")
+                .stdin(Stdio::null())
+                .stdout(stdout)
+                .stderr(log)
+                .spawn()
+                .map_err(|error| {
+                    failed(format!(
+                        "cannot start workerd via {}: {error}",
+                        serve.display()
+                    ))
+                })?
+        } else {
+            let mut command = Command::new(&binary);
+            command
+                .arg("dev")
+                .arg(&self.project)
+                .args(["--host", "127.0.0.1", "--port", &self.port.to_string()])
+                .args(["--no-watch", "--logs"])
+                .env("RUST_LOG", "warn")
+                // One node: nothing to balance, and the sampler walks every
+                // cell each interval (hundreds of % CPU on a long-lived dev
+                // state, stalling the rooms' ticks).
+                .env(
+                    "CELLD_REBALANCE_INTERVAL_MS",
+                    std::env::var("CELLD_REBALANCE_INTERVAL_MS").unwrap_or_else(|_| "0".into()),
+                )
+                .stdin(Stdio::null())
+                .stdout(stdout)
+                .stderr(log);
+            command
+                .spawn()
+                .map_err(|error| failed(format!("cannot start `{binary} dev`: {error}")))?
+        };
         self.child = Some(child);
         let deadline = Instant::now() + Duration::from_secs(90);
         while Instant::now() < deadline {
