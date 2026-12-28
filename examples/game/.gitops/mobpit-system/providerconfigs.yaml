@@ -1,5 +1,7 @@
-# The CelldStack below composes into this namespace; its Helm releases and
-# Objects use these (the provider's own identity, like the machine defaults).
+# The retained CelldStack composes into this namespace; its Helm releases
+# and Objects use these (the provider's own identity, like the machine
+# defaults). Environment WorkerdStacks install matching ProviderConfigs in
+# their own namespace.
 apiVersion: helm.m.crossplane.io/v1beta1
 kind: ProviderConfig
 metadata:

@@ -17,7 +17,7 @@
 //! back in (per 10 s), and with `--json` every room's numbers.
 //!
 //! ```sh
-//! mobpit-recovery --url ws://celld.mobpit-celld.svc.cluster.local:8080 \
+//! mobpit-recovery --url ws://workerd.<environment>-workerd.svc.cluster.local:8787 \
 //!     --secret "$GAME_TICKET_SECRET" --rooms 64 --wake-secs 60
 //! ```
 

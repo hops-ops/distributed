@@ -1,0 +1,10 @@
+# WorkerdStack (hops-ops/workerd-stack), successor to CelldStack. Mob Pit
+# serves the cells Wrangler project from this XR. celld-stack stays
+# installed so the retained CelldStack XR can keep reconciling until
+# operators retire it.
+apiVersion: pkg.crossplane.io/v1
+kind: Configuration
+metadata:
+  name: hops-ops-workerd-stack
+spec:
+  package: ghcr.io/hops-ops/workerd-stack:v0.1.0

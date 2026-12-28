@@ -3,10 +3,10 @@ kind: Environment
 metadata:
   name: mobpit-system
 spec:
-  # Shared by the Mob Pit Environments on the machine Cluster: the celld
-  # fleet (CelldStack with RustFS, namespace mobpit-celld) and the CA the
-  # fleet trusts for its HTTPS outbox relay. Off until
-  # `hops local env enable mobpit-system`.
+  # Shared by the Mob Pit Environments on the machine Cluster: the retained
+  # CelldStack (RustFS, namespace mobpit-celld) so its state is not wiped,
+  # plus ProviderConfigs. Each Environment now runs its own WorkerdStack.
+  # Off until `hops local env enable mobpit-system`.
   scope: cluster
   clusterRef:
     name: hops

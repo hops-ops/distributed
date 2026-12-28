@@ -56,18 +56,19 @@ ENV HOST=0.0.0.0 PORT=5180 NODE_ENV=production
 EXPOSE 5180 2567 8791
 CMD ["/app/game-demos", "mobpit", "--host", "0.0.0.0", "--port", "2567"]
 
-# Standalone versioned worker artifact for the Celld fleet deployment job.
+# Cells Wrangler project served by WorkerdStack from /app (no_bundle).
 FROM tooling AS cells-build
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git --mount=type=cache,id=/cargo-target,target=/src/target \
     cargo install worker-build --version 0.8.7 --locked && \
     cd examples/game/cells && worker-build --release
-FROM ghcr.io/denoland/celld:0.6.3 AS celld-tool
-FROM node:24-trixie-slim AS mobpit-cells
-WORKDIR /worker
-COPY --from=celld-tool /usr/local/bin/celld /usr/local/bin/celld
+FROM node:24-trixie-slim AS mobpit-cells-config
+WORKDIR /src
 COPY --from=cells-build /src/examples/game/cells/build ./build
 COPY --from=cells-build /src/examples/game/cells/wrangler.jsonc ./wrangler.jsonc
-COPY deploy/deploy-cells.mjs /usr/local/lib/deploy-cells.mjs
-RUN npm install --prefix /opt/esbuild esbuild@0.25.5 --no-audit --no-fund
-ENV CELLD_ESBUILD=/opt/esbuild/node_modules/.bin/esbuild
-CMD ["node", "/usr/local/lib/deploy-cells.mjs"]
+COPY deploy/workerd-wrangler.mjs ./workerd-wrangler.mjs
+ENV ZONE_DEV_SETTINGS=0 CELLD_QUEUE_RELAY_MESH=1
+RUN node workerd-wrangler.mjs wrangler.jsonc /out/wrangler.json && \
+    cp -a build /out/build
+FROM docker.io/cloudflare/workerd:1.20261223.1 AS mobpit-cells
+COPY --from=mobpit-cells-config /out/wrangler.json /app/wrangler.json
+COPY --from=mobpit-cells-config /out/build /app/build

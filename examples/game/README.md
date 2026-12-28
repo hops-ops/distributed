@@ -368,33 +368,35 @@ gateway, at a portless HTTPS address per checkout:
 
 ```sh
 hops local env discover .            # from the repo root
-hops local env enable mobpit-system  # once per machine: the celld fleet
+hops local env enable mobpit-system  # once per machine: retained CelldStack + ProviderConfigs
 hops local env enable distributed-mobpit-world
 ```
 
 - **`mobpit-system`** (`.gitops/local/mobpit-system.yaml`, manifests in
-  `.gitops/mobpit-system/`): a `CelldStack` (celld-stack, RustFS) in
-  namespace `mobpit-celld`; its celld pods carry Istio sidecars. Shared by
-  every Mob Pit Environment; the last one to deploy its worker owns it.
+  `.gitops/mobpit-system/`): the retained `CelldStack` (celld-stack, RustFS)
+  in namespace `mobpit-celld`. It stays applied so the fleet bucket is not
+  wiped. Rooms are no longer deployed into it.
 - **The Environment** (`.gitops/local/mobpit.yaml`, chart
   `.gitops/local/`): its setup (`scripts/hops/mobpit-setup.sh`) runs
-  `./run.sh build` on the host (JS SDK, WebAssembly, cells worker) and makes
-  the Environment's secrets. The pod (sidecar too) runs the services +
-  gateway (`cargo run` from the mounted checkout; target dir on a PVC) and
-  Vite (`/` through the gateway). A deployer `celld deploy`s the worker
-  whenever `cells/build` changes, with this Environment's secrets and relay
-  URL.
-- Outbox relay: celld → `http://mobpit.<ns>.svc.cluster.local:2567`, mTLS
-  between the sidecars (not ambient: kind-hops' Dory kernel has no IPv6
-  policy routing, which istio-cni's ambient redirection needs). The worker opts in with `CELLD_QUEUE_RELAY_MESH=1`
+  `./run.sh build` on the host (JS SDK, WebAssembly, cells worker), builds
+  `mobpit-cells:local` (`FROM docker.io/cloudflare/workerd`, project at
+  `/app`, `no_bundle: true`), and makes the Environment's secrets. The chart
+  applies a `WorkerdStack` that serves that image on
+  `http://workerd.<namespace>-workerd.svc.cluster.local:8787`. Relay URL and
+  ticket secrets go through `spec.env`. The pod runs the services + gateway
+  (`cargo run` from the mounted checkout; target dir on a PVC) and Vite
+  (`/` through the gateway).
+- Outbox relay: workerd → `http://mobpit.<ns>.svc.cluster.local:2567`. The
+  worker opts in with `CELLD_QUEUE_RELAY_MESH=1`
   (`CelldQueueHttpPublisher::new_mesh`: HTTP only to `*.svc` hosts);
   without it the relay must be HTTPS.
 - Traffic: browser → Dory (TLS) → Istio Gateway `platform` → HTTPRoute
-  `<checkout>.gitkb.localhost` → gateway → `/zones/{room}` to celld,
+  `<checkout>.gitkb.localhost` → gateway → `/zones/{room}` to workerd,
   `/dev` to the services, `/` to Vite.
 
-The cluster overlay (`.gitops/local/cluster/`) pins the celld-stack
-package; the first boot compiles the services in the pod (minutes).
+The cluster overlay (`.gitops/local/cluster/`) pins the workerd-stack
+package and keeps celld-stack installed for the retained CelldStack; the
+first boot compiles the services in the pod (minutes).
 
 ## Preview environments (pull requests)
 

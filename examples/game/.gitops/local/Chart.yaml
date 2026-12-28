@@ -1,5 +1,5 @@
 apiVersion: v2
 name: mobpit-local
-description: Mob Pit on Hops local (source-mounted dev workload); rooms on the mobpit-system celld fleet.
+description: Mob Pit on Hops local (source-mounted dev workload); rooms on this Environment's WorkerdStack.
 type: application
 version: 0.1.0

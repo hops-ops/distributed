@@ -1,4 +1,5 @@
 apiVersion: v2
 name: mobpit-cells
+description: Mob Pit cells WorkerdStack (workerd serving the cells Wrangler project).
 version: 0.1.0
 type: application

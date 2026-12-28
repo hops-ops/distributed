@@ -1,8 +1,8 @@
 # The Mob Pit pod: the services behind the framework gateway (cargo, from
 # the mounted checkout) and Vite (the client, `/` through the gateway).
-# The pod has an Istio sidecar, like the celld pods, so the celld outbox
-# relay (`/internal/celld-queue/relay` on the `mobpit` Service) is mTLS
-# between the two (the worker opts in with CELLD_QUEUE_RELAY_MESH).
+# The workerd outbox relay (`/internal/celld-queue/relay` on the `mobpit`
+# Service) is HTTP to the cluster Service; the worker opts in with
+# CELLD_QUEUE_RELAY_MESH.
 {{- $repo := include "mobpit.repo" . }}
 {{- $game := include "mobpit.game" . }}
 apiVersion: apps/v1
@@ -54,7 +54,7 @@ spec:
             - name: CARGO_HOME
               value: /cache/cargo
             - name: CELLD_URL
-              value: {{ .Values.celld.url | quote }}
+              value: {{ include "mobpit.workerdUrl" . | quote }}
             - name: PUBLIC_ORIGIN
               value: {{ printf "https://%s" (include "mobpit.host" .) | quote }}
             - name: GAME_DEMOS_UI_ORIGIN
@@ -125,7 +125,7 @@ spec:
       storage: {{ .Values.cache.size }}
 ---
 # The gateway: the page, its API, the rooms (`/zones/{room}`) and, in the
-# cluster, the celld outbox relay.
+# cluster, the workerd outbox relay.
 apiVersion: v1
 kind: Service
 metadata:
