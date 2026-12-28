@@ -15,7 +15,7 @@ fn polished(c:Cut,kind:i32)->Finish{
     let joint=mortar(c,.0012+.0016*(dent.x-.4)*fine(c,.012)+flake,.007,mix(.004,.014,r.x));
 
     // Honey, as iron in it rusts, and white where it is still pure.
-    var color=mix(vec3(.660,.585,.465),vec3(.690,.655,.590),.7*r.x+.3*broad.x);
+    var color=mix(vec3(.715,.650,.550),vec3(.740,.710,.655),.7*r.x+.3*broad.x);
     color*=mix(.93,1.05,r.w);
     // Mica lies in nearly level sheets, some of them bent a little. Few of the
     // veins are wider than a line.
@@ -24,8 +24,8 @@ fn polished(c:Cut,kind:i32)->Finish{
     let layer=lie/.090+.5*sheet.y;
     let own=roll(vec3(floor(layer),floor(c.tone*991.),2.));
     let vein=covers(c,abs(fract(layer)-.5)*.090,.0004+.0022*own.x*sheet.z)*step(.45,own.y)*smoothstep(.35,.65,broad.z);
-    color*=.94+.12*sheet.z;
-    color=mix(color,vec3(.470,.460,.420),(.35*smoothstep(.55,.90,sheet.x)*own.z+.50*vein)*select(1.,.12,white));
+    color*=(.94+.12*sheet.z)*(.93+.14*detail(c,vec3(q.x*.05,lie,q.z*.05),.007).x);
+    color=mix(color,vec3(.470,.460,.420),(.18*smoothstep(.55,.90,sheet.x)*own.z+.50*vein)*select(1.,.12,white));
     if white {color=mix(color,vec3(.800,.735,.625)*(.86+.22*lump.x),.75);}
 
     // Rain runs on over the joints, and so do its stains: they follow the place
@@ -33,15 +33,22 @@ fn polished(c:Cut,kind:i32)->Finish{
     let fell=abs(c.place.y-c.level)>.06;
     let at=select(vec3(c.place.x,c.high,c.place.z)+.03*r.xyz,q,fell);
     let down=select(vec3(0.,1.,0.),c.rise,fell);
-    let run=grains(at*(1.-.96*down),.045);
-    let wide=grains(at*(1.-.96*down),.16);
     let zone=grains(at*(1.-.5*down),.95);
-    let dirt=step(.0001,c.below)*out*smoothstep(.42,.80,zone.x)*smoothstep(.34,.74,.4*run.z+.6*wide.x);
-    color=mix(color,color*vec3(1.,.85,.64),.50*out*smoothstep(.35,.75,.6*zone.y+.4*run.y));
-    // Where no rain gets, soot and gypsum grew to a crust, and it flakes off.
-    let flaked=smoothstep(.36,.54,.50*wide.x+.20*lump.z+.18*dent.x+.12*sugar.y);
-    color=mix(color,color*vec3(.80,.69,.55),.55*flaked*smoothstep(.50,.80,zone.z)*out*old);
-    color=mix(color,color*vec3(.40,.35,.29),.85*flaked*dirt*(.55+.45*dent.y)*old);
+    let run=detail(c,at*(1.-.90*down),.060);
+    let scale=grains(at*(1.-.55*down),.17);
+    let ragged=.46*scale.x+.24*lump.z+.18*mix(.5,dent.x,fine(c,.012))+.12*mix(.5,sugar.y,fine(c,.0024));
+    // A thin skin as golden as honey grew on it. It comes off in scales, and the
+    // stone below is pale. Few of them hold the rust of iron.
+    let skin=smoothstep(-.02,.05,ragged-mix(.62,.34,zone.y))*out*old;
+    color=mix(color,color*vec3(.94,.82,.65),(.45+.40*scale.y)*skin);
+    let rust=smoothstep(.0,.06,ragged-mix(.78,.50,smoothstep(.45,.75,zone.z)))*skin;
+    color=mix(color,color*vec3(.86,.62,.40),(.20+.40*scale.z)*rust);
+    // Where no rain gets, soot and gypsum made a dark crust: under a ledge, and
+    // in runs down some of the faces.
+    let under=1.-smoothstep(-.50,-.10,c.up);
+    let runs=smoothstep(.55,.78,zone.x)*smoothstep(.42,.66,.6*run.x+.4*scale.y);
+    let crust=smoothstep(0.,.05,ragged-mix(.80,.46,max(.85*under*(.4+zone.y),runs)))*step(.0001,c.below+under)*out*old;
+    color=mix(color,color*vec3(.42,.37,.31),(.40+.45*dent.y)*crust);
     // The paint of something round is how many flutes run up it, as many on each
     // quarter. Dirt stays in their hollows.
     if c.paint>=4 && c.below>0. {
@@ -49,7 +56,7 @@ fn polished(c:Cut,kind:i32)->Finish{
         let least=around.x+around.y+around.z-max(around.x,max(around.y,around.z));
         let flute=fract((.5+.6366*asin(least/length(around)))*f32(c.paint/4));
         let hollow=4.*flute*(1.-flute);
-        color*=1.-.34*hollow*hollow*(.45+.55*lump.z)*old;
+        color*=1.-.34*hollow*hollow*(.65+.35*lump.z)*old;
     }
     // And in the folds of a robe.
     color=mix(color,color*vec3(.62,.50,.36),.7*smoothstep(.05,.75,hollow+.35*(lump.z-.5))*old);
@@ -71,7 +78,7 @@ fn polished(c:Cut,kind:i32)->Finish{
     let open=max(out,select(0.,.9,white));
     let hole=pocks(c,q,.045,.5*smoothstep(.45,.75,lump.z))*open;
     color*=(1.+.16*(sugar.x-.5)*fine(c,.003))*(.93+.14*lump.y)*(1.-min(.35,60.*hole));
-    var relief=.0030*broad.x+.0022*lump.y+.0009*dent.y*open*fine(c,.013)+.0003*sugar.x*open*fine(c,.003)-.6*hole-.014*wound*fine(c,.010);
+    var relief=.0014*broad.x+.0013*lump.y+.0009*dent.y*open*fine(c,.013)+.0003*sugar.x*open*fine(c,.003)-.6*hole-.014*wound*fine(c,.010);
     color=mix(color,vec3(.160,.145,.120),.75*joint.fill*old);
     relief+=joint.relief*old;
     // It breaks in a few wide curves, and each is as matt as sugar.

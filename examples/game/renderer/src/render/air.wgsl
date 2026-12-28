@@ -25,3 +25,12 @@ fn air_at(p:vec3<f32>,end:f32)->vec3<f32> {
     }
     return air*(1.-.94*underground(p));
 }
+// What is brighter than a frame can hold levels off. It keeps its colour longer
+// than its light, where each channel by itself would end in white.
+fn held(c:vec3<f32>)->vec3<f32> {
+    let most=max(c.r,max(c.g,c.b));
+    if most<=.80 {return c;}
+    let over=most-.80;
+    let level=.80+.20*over/(over+.20);
+    return mix(c*(level/most),vec3(level),.35*over/(over+1.));
+}
