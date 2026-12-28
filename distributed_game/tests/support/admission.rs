@@ -238,6 +238,42 @@ where
     assert_eq!(answers_error(&mut text, "text").await, error::BAD_MESSAGE);
     closed_as_refused(&mut text, "text").await;
 
+    // An input over the rate is dropped and acknowledged all the same: a
+    // client that waits for its answers would wait forever.
+    let cy = TicketClaims {
+        principal: "cy".into(),
+        ..claims(zone, "hasty")
+    };
+    let mut hasty = connect(&base, zone).await;
+    send(&mut hasty, hello(&key.sign(&cy))).await;
+    let (mut mirror, mut sent, mut limited) = (ClientMirror::new(), 0, false);
+    let deadline = Instant::now() + 2 * ANSWER;
+    while !limited || mirror.ack_seq < sent {
+        // One more at once than the bucket holds. A slow machine may refill it
+        // on the way, and then sends as many again.
+        if !limited && mirror.welcome.is_some() && mirror.ack_seq == sent {
+            for _ in 0..241 {
+                sent += 1;
+                let input = ClientMessage::Input {
+                    seq: sent,
+                    client_tick: 0,
+                    payload: Vec::new(),
+                };
+                send(&mut hasty, input).await;
+            }
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok(Some(Ok(message))) = tokio::time::timeout(left, hasty.next()).await else {
+            panic!("only {} of {sent} inputs acknowledged", mirror.ack_seq);
+        };
+        if let Message::Binary(frame) = message {
+            if let ServerMessage::Error { code, .. } = mirror.apply(&frame).expect("frame") {
+                assert_eq!(code, error::RATE_LIMITED);
+                limited = true;
+            }
+        }
+    }
+
     // Every message after the Welcome is rate limited: a flood of Pings
     // (not inputs) is kicked.
     for _ in 0..2_000 {

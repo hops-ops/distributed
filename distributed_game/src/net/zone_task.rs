@@ -554,7 +554,10 @@ pub(super) async fn run_zone<Z>(
             for cmd in leftovers {
                 if matches!(
                     cmd,
-                    ZoneCmd::Input { .. } | ZoneCmd::Disconnect { .. } | ZoneCmd::ZoneMessage(_)
+                    ZoneCmd::Input { .. }
+                        | ZoneCmd::DropInput { .. }
+                        | ZoneCmd::Disconnect { .. }
+                        | ZoneCmd::ZoneMessage(_)
                 ) {
                     continue;
                 }
@@ -750,6 +753,7 @@ pub(super) fn handle_cmd<Z: Zone>(
                 metrics.record_input(host.zone_id(), outcome);
             }
         }
+        ZoneCmd::DropInput { client, seq } => host.drop_input(client, seq),
         ZoneCmd::Disconnect { client, graceful } => {
             conns.remove(&client);
             host.disconnect(client, graceful);

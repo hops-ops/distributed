@@ -51,7 +51,7 @@ import { FieldPad } from './field-pad.ts';
 import { petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
-import { canSkipIdle } from './idle-input.ts';
+import { canSkipIdle, waitsForRoom } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
@@ -1028,6 +1028,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const sendCommandFrame = (tickMs: number): void => {
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
 		riding = !!body.drive;
+		if (waitsForRoom(body, pit.room(), client.pendingInputCount)) return sampler.keep();
 		if (!riding) drivePacing.reset();
 		if (riding && arms.active) arms.stow();
 		const sample = sampler.sample(body.drive ? 'drive' : 'move');

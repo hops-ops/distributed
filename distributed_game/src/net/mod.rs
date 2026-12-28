@@ -268,6 +268,10 @@ enum ZoneCmd {
         client_tick: u32,
         payload: Vec<u8>,
     },
+    DropInput {
+        client: ClientId,
+        seq: u32,
+    },
     Disconnect {
         client: ClientId,
         graceful: bool,

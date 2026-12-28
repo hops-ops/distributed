@@ -266,7 +266,9 @@ Focus  := 0x07, f32 x, f32 y
   focus, near, content, undecodable frames) is rate limited per
   connection (default 120/s, burst 240): excess messages are dropped and
   the server sends `Error(RATE_LIMITED)` at most once per second; more
-  than a burst dropped within a second gets `Kick(RATE_LIMITED)`.
+  than a burst dropped within a second gets `Kick(RATE_LIMITED)`. An
+  input that is dropped or refused is acknowledged like one that ran,
+  after those before it.
   `client_tick` SHOULD be the latest `server_tick` the client has applied
   (the tick its interpolated view is based on). Servers that do lag
   compensation evaluate shots at `time(client_tick) - interp_delay`, where

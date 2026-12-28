@@ -323,6 +323,8 @@ that to drop inputs the server has already applied when it reconciles.
   gets `on_rejoin`, by default `on_leave(Rejoined)` then `on_join`, so the
   zone re-sends whatever a new client needs.
 - While the world is frozen for an update, inputs are dropped and counted.
+  A dropped or refused input is still acknowledged: a client that has
+  reached its limit of unacknowledged inputs sends nothing until then.
 
 ### What each client sees
 

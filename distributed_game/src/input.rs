@@ -59,6 +59,8 @@ pub struct InputBuffer<I> {
     queue: VecDeque<SequencedInput<I>>,
     capacity: usize,
     last_processed: u32,
+    /// Highest sequence that will never run (see [`discard`](Self::discard)).
+    discarded: u32,
     dropped: u64,
 }
 
@@ -69,11 +71,13 @@ impl<I> InputBuffer<I> {
             queue: VecDeque::new(),
             capacity: capacity.max(1),
             last_processed: 0,
+            discarded: 0,
             dropped: 0,
         }
     }
 
-    /// Highest consumed sequence (0 = none). Sent to the client as `ack_seq`.
+    /// Highest consumed or discarded sequence (0 = none). Sent to the client
+    /// as `ack_seq`.
     pub fn last_processed(&self) -> u32 {
         self.last_processed
     }
@@ -130,10 +134,25 @@ impl<I> InputBuffer<I> {
         PushOutcome::Accepted
     }
 
+    /// Acknowledge an input that will never run, once those queued before it
+    /// have run: a client that waits for its answers would wait forever.
+    pub(crate) fn discard(&mut self, seq: u32) {
+        self.discarded = self.discarded.max(seq);
+        self.ack_discarded();
+    }
+
+    fn ack_discarded(&mut self) {
+        let next = self.queue.front().map(|queued| queued.seq);
+        if next.is_none_or(|seq| seq > self.discarded) {
+            self.last_processed = self.last_processed.max(self.discarded);
+        }
+    }
+
     /// The one-command path used by paced loops, without allocating a Vec.
     pub(crate) fn take_next(&mut self) -> Option<SequencedInput<I>> {
         let input = self.queue.pop_front()?;
         self.last_processed = input.seq;
+        self.ack_discarded();
         Some(input)
     }
 
@@ -152,6 +171,7 @@ impl<I> InputBuffer<I> {
         if let Some(last) = taken.last() {
             self.last_processed = self.last_processed.max(last.seq);
         }
+        self.ack_discarded();
         taken
     }
 
@@ -165,6 +185,7 @@ impl<I> InputBuffer<I> {
     pub fn reset_sequence(&mut self) {
         self.queue.clear();
         self.last_processed = 0;
+        self.discarded = 0;
     }
 }
 
@@ -482,6 +503,36 @@ mod tests {
         assert_eq!(taken[0].input, 5);
         assert_eq!(buf.last_processed(), 5);
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn a_discarded_input_is_acked_once_the_queue_before_it_has_run() {
+        for policy in [
+            ConsumePolicy::Next,
+            ConsumePolicy::Drain,
+            ConsumePolicy::Latest,
+        ] {
+            let mut buf = InputBuffer::new(8);
+            buf.push(1, 0, ());
+            buf.discard(2);
+            assert_eq!(buf.last_processed(), 0, "input 1 still has to run");
+            buf.take(policy);
+            assert_eq!(buf.last_processed(), 2, "{policy:?}");
+            assert_eq!(buf.push(2, 0, ()), PushOutcome::Stale);
+            buf.discard(3);
+            assert_eq!(buf.last_processed(), 3, "nothing is queued");
+        }
+    }
+
+    #[test]
+    fn a_new_session_forgets_what_was_discarded() {
+        let mut buf = InputBuffer::new(8);
+        buf.push(1, 0, ());
+        buf.discard(9);
+        buf.reset_sequence();
+        buf.push(1, 0, ());
+        buf.take_next();
+        assert_eq!(buf.last_processed(), 1);
     }
 
     #[test]
