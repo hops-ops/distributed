@@ -64,11 +64,14 @@ jobs:
             examples/game/cells -> target
           shared-key: game-demos
           save-if: ${{ github.event_name != 'pull_request' }}
-      - name: Install celld (pinned) and worker-build
+      - name: Install celld (pinned)
         run: |
           scripts/celld.sh install
           echo "CELLD_BIN=$HOME/.local/bin/celld" >> "$GITHUB_ENV"
-          cargo install worker-build --version 0.8.7 --locked
+      # Both ready-built: compiling them took four minutes of every run.
+      - uses: taiki-e/install-action@4a76afe23f9e08d2d9550fb56e556444e8611d21 # v2.90.4
+        with:
+          tool: worker-build@0.8.7,wasm-pack@0.15.0
       - name: Install SvelteKit demo dependencies and Chromium
         working-directory: examples/game/sveltekit
         run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
