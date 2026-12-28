@@ -3,6 +3,7 @@
 fn lining(c:Cut,kind:i32)->Finish{
     if kind==11 && c.paint>19 {return canvas(c);}
     if kind==11 && c.paint==13 {return straw(c);}
+    if kind==11 && c.paint==14 {return blind(c);}
     if kind==11 && c.paint>0 {return woven(c);}
     if kind==11 {return wool(c);}
     if c.paint==4 {return daub(c);}
@@ -159,6 +160,16 @@ fn straw(c:Cut)->Finish{
     color=mix(color,vec3(.440,.310,.130)*(.45+.65*twist),band);
     let relief=.009*smoothstep(.15,.75,hand.x)*fine(c,.012)+(.0045*high+.0030*over)*fine(c,.006);
     return Finish(color,mix(relief,.018+.004*twist*fine(c,.012),band),vec3(0.),.88,0.);
+}
+// The blind of a window: stiff cotton, smooth but for some thicker threads, that
+// never hangs quite flat and is yellow where the sun was on it.
+fn blind(c:Cut)->Finish{
+    let q=c.own;
+    let slub=detail(c,vec3(q.x*.06,q.yz),.0016).x+detail(c,vec3(q.x,q.yz*.06),.0016).y-1.;
+    let sway=grains(vec3(q.x,q.y,q.z*.25),.31);
+    let old=grains(q,.45);
+    let color=mix(vec3(.735,.700,.600),vec3(.660,.590,.440),smoothstep(.35,.75,old.x));
+    return Finish(color*(.93+.12*slub)*(.90+.14*sway.x),.0002*slub*fine(c,.003)+.012*sway.x,vec3(0.),.95,0.);
 }
 // A flat rug: each thread goes over one and under the next, and the rows are
 // beaten close together. A curtain of the same hangs in round folds, no two alike,

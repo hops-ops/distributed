@@ -1151,6 +1151,18 @@ mod tests {
     }
 
     #[test]
+    fn a_fluted_piece_keeps_its_paint() {
+        let (mut plan, piece) = drum(20);
+        for (paint, seen) in [(0, 20.), (10, 10.)] {
+            plan.seats[0].paint = paint;
+            let skin = Skin::cluster(&plan, &[piece]);
+            for code in skin.uv1.as_chunks::<2>().0.iter().map(|uv| uv[1] % 8192.) {
+                assert_eq!((code / 32.).floor(), seen);
+            }
+        }
+    }
+
+    #[test]
     fn a_break_that_runs_aslant_has_no_steps() {
         let mut plan = Plan::new(Frame::level([0.; 3]));
         let seat = Seat::new([0; 3], [1200, 1200, 200], Material::Marble);
