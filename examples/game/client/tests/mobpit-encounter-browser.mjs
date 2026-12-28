@@ -9,13 +9,13 @@ import { createMobPitClient } from '../src/mobpit/client.ts';
 import { itemName, wearing } from '../src/mobpit/outfit.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage, sleep, until } from './helpers/demo-server.mjs';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { openPit, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const screenshotDir = process.env.MOBPIT_WEBGPU_SCREENSHOTS;
 async function screenshot(page, name) {
 	if (!screenshotDir) return;
 	mkdirSync(screenshotDir, { recursive: true });
-	await page.screenshot({ path: join(screenshotDir, `${name}.png`) });
+	await picture(page, { path: join(screenshotDir, `${name}.png`) });
 }
 
 /** Poll an async condition. */

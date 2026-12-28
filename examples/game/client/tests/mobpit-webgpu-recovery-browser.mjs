@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { PIT_RULES } from '../src/generated/mobpit/index.ts';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { openPit, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const zone = 'pit.23.-6';
 const options = { player: 'recovery', debug: '0', admin: 'private-admin', ticket: 'private-ticket', guest: 'private-guest' };
@@ -234,7 +234,7 @@ test('WebGPU renders incandescent fissures below the grounded player', { timeout
 			}
 			return sections;
 		});
-		const capture = await page.screenshot();
+		const capture = await picture(page);
 		const coverage = await page.evaluate(async ({ image, sections }) => {
 			const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${image}`)).blob());
 			const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);

@@ -1,7 +1,7 @@
-//! WebGPU can defer a pipeline's native compilation until its first draw.
-//! On a road out of town several expensive materials first enter the
-//! frustum together, and a first shot brings its beam and the dust.
-//! Exercise their real pipelines while the place loads.
+//! What needs a new shader shows only once that is translated, which can take
+//! seconds. On a road out of town several expensive materials first enter the
+//! frustum together, a first shot brings its beam and the dust, and a wall
+//! opens before the camera. Ask for all these once the first picture is there.
 use super::*;
 
 const MIRRORED: Vector3 = Vector3::new(1., 1., -1.);
@@ -68,7 +68,10 @@ impl Inner {
             };
             let dressed = ruin::mesh(nothing, &[])?;
             prepare(gpu, root, powder, &dressed, [false, true], MIRRORED)?;
-            env.shot_prepared = true;
+            // Walls, and those that open before the camera.
+            for look in [&env.solid, &env.stones[ruin::SOLID]] {
+                prepare(gpu, root, look, &dressed, [false, true], MIRRORED)?;
+            }
         }
         Ok(())
     }
@@ -170,7 +173,7 @@ impl Environment {
             node.receive_shadow = receive;
             node.scale = MIRRORED;
         }
-        self.road_prepared = true;
+        self.road_due = false;
         Ok(root)
     }
 }

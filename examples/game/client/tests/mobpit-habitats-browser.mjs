@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIRFIELD_ZONE, PIT_WORLD } from '../src/generated/mobpit/constants.ts';
-import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { delayRoomAdmission, openPit, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 async function prepareField(page) {
 	await page.addStyleTag({ content: 'body > :not(.stage), .labels { visibility: hidden !important; }' });
@@ -68,7 +68,7 @@ async function checkMeadowSlam(page) {
 	for (const [quality, winding] of [[3, false], [0, false], [0, true], [3, true]]) {
 		const triangles = await page.evaluate(([quality, winding]) => window.stageMeadowSlam(quality, winding), [quality, winding]);
 		assert.equal(triangles > 0, quality > 0);
-		captures.push((await page.screenshot({ clip })).toString('base64'));
+		captures.push((await picture(page, { clip })).toString('base64'));
 	}
 	const { covered, visible } = await page.evaluate(async images => {
 		const [tallIdle, bareIdle, bareWarning, tallWarning] = await Promise.all(images.map(window.fieldPixels));
@@ -179,7 +179,7 @@ test('summer grass retains dry high ground and a green hollow beyond blade range
 				const capture = async density => {
 					const count = await page.evaluate(args => window.lookAtPlot(args), [x, up, y, radius, density]);
 					assert.equal(count > 0, density > 0 && radius === 7, `${plot} at ${radius}m drew ${count} grass triangles`);
-					return (await page.screenshot({ clip })).toString('base64');
+					return (await picture(page, { clip })).toString('base64');
 				};
 				// The ground can look dry all by itself. Up close, score only
 				// pixels that change when removing the blades from this plot.

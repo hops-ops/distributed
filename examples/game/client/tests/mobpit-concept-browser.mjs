@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { openPit, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const panel = page => page.locator('#habitat-controls');
 const finish = page => panel(page).locator('[name=finish]');
@@ -252,11 +252,11 @@ test('local reference facade imports, exports a textured GLB, survives remount, 
 		if (capture) {
 			await page.setViewportSize({ width: 1440, height: 950 });
 			await editor.scrollIntoViewIfNeeded();
-			await page.screenshot({ path: capture + '-desktop.png' });
+			await picture(page, { path: capture + '-desktop.png' });
 			await page.setViewportSize({ width: 390, height: 844 });
 			await editor.scrollIntoViewIfNeeded();
 			assert.ok(await editor.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-			await page.screenshot({ path: capture + '-mobile.png' });
+			await picture(page, { path: capture + '-mobile.png' });
 			await page.setViewportSize({ width: 1280, height: 720 });
 		}
 		const beforeDraft = (await calls(page)).length;

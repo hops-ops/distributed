@@ -1,0 +1,48 @@
+/**
+ * Shaders translated side by side. The renderer asks for a pipeline in the frame
+ * that first needs it, and the browser translates one after the other while the
+ * page stands still: 17 seconds on a first visit. Here the renderer gets a
+ * stand-in at once, and what it draws with that is left out until the real one is
+ * there.
+ */
+const waiting = new Map<GPURenderPipeline, GPUDevice>();
+const ready = new WeakMap<GPURenderPipeline, GPURenderPipeline>();
+
+/** Whether what this device draws is all there. */
+export const complete = (device: GPUDevice | undefined): boolean =>
+	![...waiting.values()].some((of) => of === device);
+
+export function translateAside(): void {
+	const { createRenderPipeline } = GPUDevice.prototype;
+	GPUDevice.prototype.createRenderPipeline = function (descriptor) {
+		// Those of the scene, which is drawn anew each frame. The others, such as
+		// that of the sky's light, may draw once and keep what they drew.
+		if (descriptor.label !== 'material pipeline') return createRenderPipeline.call(this, descriptor);
+		const standIn = {} as GPURenderPipeline;
+		waiting.set(standIn, this);
+		void this.createRenderPipelineAsync(descriptor)
+			// Asked again like this, the error goes to those who listen for it.
+			.catch(() => createRenderPipeline.call(this, descriptor))
+			.then((pipeline) => {
+				ready.set(standIn, pipeline);
+				waiting.delete(standIn);
+			});
+		return standIn;
+	};
+
+	const pass = GPURenderPassEncoder.prototype;
+	const { setPipeline } = pass;
+	const without = new WeakSet<GPURenderPassEncoder>();
+	pass.setPipeline = function (pipeline) {
+		if (waiting.has(pipeline)) return void without.add(this);
+		without.delete(this);
+		setPipeline.call(this, ready.get(pipeline) ?? pipeline);
+	};
+	const draws: Record<string, (this: GPURenderPassEncoder, ...what: never[]) => undefined> = pass as never;
+	for (const kind of ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect']) {
+		const draw = draws[kind]!;
+		draws[kind] = function (...what) {
+			if (!without.has(this)) draw.apply(this, what);
+		};
+	}
+}

@@ -1,6 +1,7 @@
 import { playerFields, type WardrobeEvent } from '#mobpit';
 import type { MobPitClient } from './client.ts';
 import { softwareAdapter } from './frame-pacing.ts';
+import { complete } from './pipelines.ts';
 import {
 	choose, cutHair, features, figures, finds, fittingFrames, haircut, itemIndex, itemName, measure, presets, read,
 	requiredRank, sculpt, styles, unowned,
@@ -213,7 +214,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	let selected: Selection = { look: catalog.starters[0], gear: catalog.everyday, physique: 0 };
 	let current: WardrobeEvent | undefined;
 	let fitting: FittingRoom | undefined, mounting = false;
-	let previewQueue: GPUQueue | undefined;
+	let previewDevice: GPUDevice | undefined;
 	let pendingPreview: Promise<void> | undefined;
 	let lastDraw = 0;
 	let target = 0, zoom = 0, angle = -0.18, action = 0, hit = 0, hitAt = 0;
@@ -356,8 +357,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			if (signal.aborted) room.free();
 			else {
 				fitting = room;
-				const device = canvas.getContext('webgpu')?.getConfiguration?.()?.device;
-				previewQueue = device && softwareAdapter(device) ? device.queue : undefined;
+				previewDevice = canvas.getContext('webgpu')?.getConfiguration?.()?.device;
 			}
 		} catch (error) {
 			loading.textContent = 'Preview unavailable. Reopen to retry.';
@@ -428,7 +428,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 	function release() {
 		fitting?.free();
 		fitting = undefined;
-		previewQueue = undefined;
+		previewDevice = undefined;
 		// Releasing the stage cannot cancel its last submitted commands.
 		delete canvas.dataset.rendered;
 	}
@@ -648,7 +648,8 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 				const me = pit.me();
 				if (me) name.title = name.textContent = playerFields(me).name;
 			}
-			if (!fitting || pendingPreview) return;
+			// The first draw asks for the shaders. The next can wait until they are there.
+			if (!fitting || pendingPreview || (lastDraw && !complete(previewDevice))) return;
 			const elapsed = lastDraw ? now - lastDraw : 0;
 			lastDraw = now;
 			zoom = motion.matches ? target : zoom + (target - zoom) * (1 - Math.exp(-0.016 * elapsed));
@@ -660,16 +661,17 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 					Number(light.value), Number(sample.value),
 					live?.condition ?? 0, live?.wear ?? 0, live?.gear ?? 0, selected.physique
 				);
+				if (action >= 1 && action <= 3) action = 0;
+				if (!complete(previewDevice)) return;
 				// The private stage owns a separate device. Bound its software
 				// queue independently, including across closing and reopening.
-				if (previewQueue) {
-					const draw = pendingPreview = previewQueue.onSubmittedWorkDone();
+				if (previewDevice && softwareAdapter(previewDevice)) {
+					const draw = pendingPreview = previewDevice.queue.onSubmittedWorkDone();
 					const done = () => {
 						if (pendingPreview === draw) pendingPreview = undefined;
 					};
 					void draw.then(done, done);
 				}
-				if (action >= 1 && action <= 3) action = 0;
 				loading.hidden = true;
 				if (!canvas.dataset.rendered) canvas.dataset.rendered = 'true';
 			} catch (error) {

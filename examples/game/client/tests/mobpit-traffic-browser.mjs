@@ -264,21 +264,21 @@ test('a utility pole falls on contact, the collision sounds once and the dents s
 });
 
 // A warm OS shader cache can conceal seconds of blocking on the first
-// drive into the forest. Check the actual GPU draw calls without any
-// wall-clock threshold. Creating the shader modules alone is insufficient.
+// drive into the forest. Check which shaders the browser has translated,
+// without any wall-clock threshold. Creating the modules is insufficient.
 function observeRoadMaterials() {
-	const modules = new WeakMap(), pipelines = new WeakMap();
-	window.roadDraws = [];
-	const device = GPUDevice.prototype, pass = GPURenderPassEncoder.prototype;
-	const compile = device.createShaderModule, build = device.createRenderPipeline, bind = pass.setPipeline;
+	const modules = new WeakMap();
+	window.roadShaders = [];
+	const device = GPUDevice.prototype;
+	const compile = device.createShaderModule, build = device.createRenderPipelineAsync;
 	device.createShaderModule = function (descriptor) {
 		const module = compile.call(this, descriptor);
 		const match = descriptor.code.match(/fn (sea_runup|plant_flex|sunbeam|splash_up|surf_hash|frond|fall_hash|puff_age|tyre_slot|vesper_fibers)\(/);
 		if (match) modules.set(module, match[1]);
 		return module;
 	};
-	device.createRenderPipeline = function (descriptor) {
-		const pipeline = build.call(this, descriptor);
+	device.createRenderPipelineAsync = async function (descriptor) {
+		const pipeline = await build.call(this, descriptor);
 		// Droplet deformation only appears in the vertex module. Dust
 		// shares the forest lighting helper in its fragment module.
 		let material = modules.get(descriptor.vertex?.module) ?? modules.get(descriptor.fragment?.module);
@@ -288,15 +288,8 @@ function observeRoadMaterials() {
 			if (descriptor.vertex.entryPoint !== 'vs_main_206') return pipeline;
 			material += '/' + (descriptor.primitive?.frontFace ?? 'ccw');
 		}
-		if (material) pipelines.set(pipeline, material);
+		if (material) window.roadShaders.push(material);
 		return pipeline;
-	};
-	pass.setPipeline = function (pipeline) {
-		if (pipelines.has(pipeline)) {
-			window.roadDraws.push(pipelines.get(pipeline));
-			pipelines.delete(pipeline);
-		}
-		return bind.call(this, pipeline);
 	};
 }
 
@@ -306,7 +299,8 @@ test('the market car drives over the city limit, locks its wheels, parks on the 
 		const { page, errors } = await enter(h, 'BankRoute', undefined, page => page.addInitScript(observeRoadMaterials));
 		await walk(page, 3.51, 8.68);
 		await board(page, 121, 'Car');
-		const prepared = await page.evaluate(() => window.roadDraws);
+		await page.waitForFunction(() => window.mobpit.feel().complete);
+		const prepared = await page.evaluate(() => window.roadShaders);
 		assert.deepEqual([...new Set(prepared)].sort(),
 			['fall_hash', 'frond', 'plant_flex', 'puff_age', 'sea_runup', 'splash_up', 'sunbeam', 'surf_hash', 'tyre_slot',
 				'vesper_fibers/ccw', 'vesper_fibers/cw']);
@@ -338,7 +332,7 @@ test('the market car drives over the city limit, locks its wheels, parks on the 
 			return p[14] > 0.11 && p[15] === 0 && renderer.soundFrame()[86] > 0.11;
 		});
 		await page.keyboard.up('KeyW');
-		assert.deepEqual(await page.evaluate(() => window.roadDraws), prepared);
+		assert.deepEqual(await page.evaluate(() => window.roadShaders), prepared);
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

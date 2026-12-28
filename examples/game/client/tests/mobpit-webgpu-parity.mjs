@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { sleep } from './helpers/demo-server.mjs';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { openPit, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const screenshotDir = process.env.MOBPIT_WEBGPU_SCREENSHOTS;
 const VIEW = { alpha: -Math.PI / 2, beta: 0.95, radius: 20 };
@@ -80,7 +80,7 @@ async function replayGesture(tab) {
 }
 
 async function capturePair(tabs, name) {
-	const captures = await Promise.all(tabs.map(({ page }) => page.screenshot()));
+	const captures = await Promise.all(tabs.map(({ page }) => picture(page)));
 	if (screenshotDir) {
 		mkdirSync(screenshotDir, { recursive: true });
 		captures.forEach((capture, i) => writeFileSync(join(screenshotDir, `${name}-${i === 0 ? 'babylon' : 'webgpu'}.png`), capture));
@@ -219,7 +219,7 @@ test('Babylon and WebGPU match on seed, camera, floors, corners, crossing and re
 		await pinCamera(walker, VIEW);
 		if (screenshotDir) {
 			mkdirSync(screenshotDir, { recursive: true });
-			writeFileSync(join(screenshotDir, 'webgpu-crossing.png'), await walker.page.screenshot());
+			writeFileSync(join(screenshotDir, 'webgpu-crossing.png'), await picture(walker.page));
 		}
 		await walker.page.keyboard.down('KeyA');
 		const rejoined = Date.now() + 30_000;
@@ -229,7 +229,7 @@ test('Babylon and WebGPU match on seed, camera, floors, corners, crossing and re
 		await walker.page.keyboard.up('KeyA');
 		assert.equal((await pos()).zone, startZone, 'rejoined the start room');
 		await pinCamera(walker, VIEW);
-		if (screenshotDir) writeFileSync(join(screenshotDir, 'webgpu-rejoin.png'), await walker.page.screenshot());
+		if (screenshotDir) writeFileSync(join(screenshotDir, 'webgpu-rejoin.png'), await picture(walker.page));
 		assert.deepEqual(walker.errors, []);
 		await walker.page.close();
 		assert.ok(floorError < 8, `connected floors: ${floorError.toFixed(2)}`);
