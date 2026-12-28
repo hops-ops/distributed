@@ -14,7 +14,10 @@
 //! After the Welcome every client message but `Leave` goes through the
 //! connection's [`InputGate`] (a token bucket): excess messages are
 //! dropped (one `Error(RATE_LIMITED)` per second) and more than a burst
-//! of drops within a second is kicked. Undecodable frames count too.
+//! of drops within a second is kicked. Undecodable frames count too. The
+//! driver tells the zone of each dropped input
+//! ([`ZoneHost::drop_input`](crate::ZoneHost::drop_input)), which
+//! acknowledges it: its client may be waiting for that.
 //!
 //! Transport framing (WebSocket frames, Durable Object socket attachments),
 //! transfer custody and zone placement stay with the drivers.

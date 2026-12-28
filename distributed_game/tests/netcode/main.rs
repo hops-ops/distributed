@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arena::{Arena, ArenaConfig};
-use distributed_game::replay::{replay, DivergenceKind, JoinResult, Observed, Recording};
+use distributed_game::replay::{replay, DivergenceKind, Entry, JoinResult, Observed, Recording};
 use distributed_game::rewind::{Historic, HitQuery, RewindConfig, RewindFrame, ShotTiming};
 use distributed_game::{
     fact_channel, spawn_fact_worker, ClientMirror, ConsumePolicy, Ctx, EntitySchema, EntityState,
@@ -192,8 +192,8 @@ fn reconnect_token(out: &[Outbound], client: u32) -> Option<String> {
 }
 
 /// Four players move randomly over uneven clock steps; one drops and
-/// reconnects with its token, one leaves; heartbeat facts settle through a
-/// real async worker.
+/// reconnects with its token, one leaves, one sends too much for a while;
+/// heartbeat facts settle through a real async worker.
 async fn record_session() -> Session {
     let clock = ManualClock::new();
     let config = HostConfig {
@@ -244,7 +244,11 @@ async fn record_session() -> Session {
                 seqs[i] += 1;
                 let dx = rng.range_u32(0, 3) as i8 - 1;
                 let dy = rng.range_u32(0, 3) as i8 - 1;
-                rec.push_input(*client, seqs[i], step, &[dx as u8, dy as u8]);
+                if i == 1 && step % 30 == 0 {
+                    rec.drop_input(*client, seqs[i]);
+                } else {
+                    rec.push_input(*client, seqs[i], step, &[dx as u8, dy as u8]);
+                }
             }
         }
         clock.advance(Duration::from_millis(u64::from(rng.range_u32(10, 70))));
@@ -284,6 +288,8 @@ async fn recorded_session_replays_identically() {
             Observed::Join(JoinResult::Joined(_))
         )
     )));
+    let dropped = |e: &Entry| matches!(e.stimulus, Stimulus::DropInput { .. });
+    assert!(rec.entries.iter().any(dropped));
     assert!(rec.tick_count() > 120, "{}", rec.tick_count());
 
     // Compact file round trip.

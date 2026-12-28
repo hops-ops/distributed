@@ -387,6 +387,9 @@ pub(super) fn put_stimulus(w: &mut Writer, stimulus: &Stimulus) {
         Stimulus::Advance => {
             w.u8(22);
         }
+        Stimulus::DropInput { client, seq } => {
+            w.u8(23).varuint(client.0).varuint(*seq);
+        }
     }
 }
 
@@ -488,6 +491,10 @@ pub(super) fn get_stimulus(r: &mut Reader<'_>) -> Result<Stimulus, RecordingErro
         },
         21 => Stimulus::Dispose,
         22 => Stimulus::Advance,
+        23 => Stimulus::DropInput {
+            client: ClientId(r.varuint()?),
+            seq: r.varuint()?,
+        },
         _ => return Err(bad("stimulus tag")),
     })
 }

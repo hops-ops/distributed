@@ -962,7 +962,7 @@ room, in a room and across a handoff. At the limit `sendInput` neither
 sends nor predicts: the player stands still until the room catches up,
 instead of going where the room will never follow and being thrown back.
 Keep the server's `AdmissionConfig::input_rate` above the rate of your
-inputs: what that limit drops is never acknowledged. A `Predictor` used
+inputs: what that limit drops never runs. A `Predictor` used
 without `GameClient` has no limit: its caller must stop recording there.
 
 `client.on('handoffMetrics', callback)` reports each target or return

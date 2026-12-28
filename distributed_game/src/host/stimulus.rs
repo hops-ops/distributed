@@ -68,6 +68,14 @@ pub enum Stimulus {
         /// Encoded input.
         payload: Vec<u8>,
     },
+    /// An input the driver dropped ([`Gate::Drop`](crate::admission::Gate)):
+    /// it never runs, and is acknowledged once those before it have run.
+    DropInput {
+        /// Connection.
+        client: ClientId,
+        /// Sequence.
+        seq: u32,
+    },
     /// A client patched its content live and now runs `version`
     /// (`ClientMessage::Content`): kept for its player only when it is the
     /// zone's current version (a client can catch up, never get ahead).
@@ -248,6 +256,10 @@ impl<Z: Zone> ZoneHost<Z> {
                 client_tick,
                 payload,
             } => Outcome::Input(self.offer_input(client, seq, client_tick, &payload)),
+            Stimulus::DropInput { client, seq } => {
+                self.discard_input(client, seq);
+                Outcome::Done
+            }
             Stimulus::Content { client, version } => {
                 Outcome::Patched(self.patch_content(client, &version))
             }
@@ -414,6 +426,11 @@ impl<Z: Zone> ZoneHost<Z> {
             Outcome::Input(outcome) => outcome,
             other => unreachable!("input answered {other:?}"),
         }
+    }
+
+    /// [`Stimulus::DropInput`].
+    pub fn drop_input(&mut self, client: ClientId, seq: u32) {
+        self.apply(Stimulus::DropInput { client, seq });
     }
 
     /// [`Stimulus::Content`]: whether it was kept.

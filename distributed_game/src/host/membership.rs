@@ -416,6 +416,16 @@ impl<Z: Zone> ZoneHost<Z> {
             .push(seq, client_tick, input)
     }
 
+    /// [`Stimulus::DropInput`].
+    pub(super) fn discard_input(&mut self, client: ClientId, seq: u32) {
+        let Some(Viewer::Player(player)) = self.viewer_of(client) else {
+            return;
+        };
+        if let Some(slot) = self.core.players.get_mut(&player) {
+            slot.inputs.discard(seq);
+        }
+    }
+
     /// [`Stimulus::Kick`]: every connection of `principal` goes (players
     /// leave with [`LeaveReason::Kicked`]).
     pub(super) fn kick_principal(&mut self, principal: &str, reason: String) -> Delivered {

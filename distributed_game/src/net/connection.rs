@@ -66,6 +66,7 @@ pub(super) enum Inbound {
         client_tick: u32,
         payload: Vec<u8>,
     },
+    DropInput(u32),
     Ping(f64),
     Content(String),
     Focus(f32, f32),
@@ -300,6 +301,7 @@ where
                     _ => break,
                 };
                 let decoded = ClientMessage::decode(&bytes);
+                let mut dropped = false;
                 // Every client message but Leave (undecodable ones too)
                 // spends a token.
                 if !matches!(decoded, Ok(ClientMessage::Leave)) {
@@ -310,7 +312,7 @@ where
                             if warn {
                                 let _ = socket.send(Message::Binary(error_frame(error::RATE_LIMITED, "message dropped").into())).await;
                             }
-                            continue;
+                            dropped = true;
                         }
                         Gate::Kick => {
                             let kick = ServerMessage::Kick { code: kick::RATE_LIMITED, message: "message flood".into() };
@@ -321,6 +323,8 @@ where
                     }
                 }
                 let item = match decoded {
+                    Ok(ClientMessage::Input { seq, .. }) if dropped => Inbound::DropInput(seq),
+                    _ if dropped => continue,
                     Ok(ClientMessage::Input { seq, client_tick, payload }) => {
                         Inbound::Input { seq, client_tick, payload }
                     }
@@ -397,6 +401,7 @@ pub(super) async fn forward_in<Z: Zone>(
             })
             .await
             .is_ok(),
+        Inbound::DropInput(seq) => zone.send(ZoneCmd::DropInput { client, seq }).await.is_ok(),
         Inbound::Content(version) => zone
             .send(ZoneCmd::Content { client, version })
             .await
