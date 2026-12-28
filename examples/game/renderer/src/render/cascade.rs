@@ -3,8 +3,7 @@
 //! water, mist and seasonal ice state is updated while resident.
 use super::*;
 use distributed_game_three::three_rs_wasm::{
-    material::{Filter, MeshStandardMaterial, Wrapping},
-    shader::DEFAULT_SURFACE,
+    material::MeshStandardMaterial, shader::DEFAULT_SURFACE,
 };
 use distributed_game_world::{
     ecology::WaterField,
@@ -48,21 +47,11 @@ pub(super) fn advect_fragments(
     Ok(())
 }
 
-/// Reuse the solid part of the spring in the GPU-independent room export.
-pub(crate) fn static_cliff(
-    site: FallSite,
-    terrain: &RoomTerrain,
-) -> (Vec<f32>, Vec<f32>, Vec<u32>) {
-    let rock = model::cliff(site, terrain);
-    (rock.positions, rock.colors, rock.indices)
-}
-
 pub(super) struct CascadeRenderer {
     pub(super) curtain: Arc<Material>,
     pub(super) pool: Arc<Material>,
     pub(super) spray: Arc<Material>,
     pub(super) ice: Arc<Material>,
-    pub(super) rock: Arc<Material>,
 }
 
 async fn program(
@@ -98,30 +87,22 @@ async fn program(
     Ok(Arc::new(Material::Basic(material)))
 }
 
-/// Ice, which is lit like the snow on it and mirrors the sky.
-async fn frozen(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Material>, String> {
+/// Water and ice, which are lit like the snow and the rock beside them.
+async fn lit(
+    gpu: &GpuApp,
+    climate: &GpuBuffer,
+    source: &str,
+) -> Result<MeshStandardMaterial, String> {
     let source = [
         include_str!("climate.wgsl"),
         include_str!("stone.wgsl"),
         include_str!("sight.wgsl"),
         include_str!("ruin/rooms.wgsl"),
         include_str!("sunlight.wgsl"),
-        include_str!("cascade/ice.wgsl"),
+        source,
     ]
     .join("\n");
-    let surface = concat!(
-        include_str!("cavern.wgsl"),
-        "fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
-            var result=input;
-            result.normal=face*select(-1.,1.,dot(s.normal,input.normal)>=0.);
-            result.roughness=rough;
-            let eye=normalize(u.camera.xyz-s.position);
-            let ray=reflect(-eye,vec3(0.,1.,0.));
-            let part=.02+.98*pow(1.-max(eye.y,0.),5.);
-            result.emissive+=gloss*part*linear(behind(ray));
-            return without_sky(s,result,.6);
-        }"
-    );
+    let surface = include_str!("cavern.wgsl");
     let program =
         ShaderProgram::with_surface(gpu.renderer(), &source, surface, AIR, &[climate], &[])
             .await
@@ -130,7 +111,7 @@ async fn frozen(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Material>, Stri
     material.properties.vertex_program = Some(Arc::new(program));
     material.properties.vertex_colors = true;
     material.properties.side = Side::Double;
-    Ok(Arc::new(Material::Standard(material)))
+    Ok(material)
 }
 
 fn geometry(data: Geometry) -> Result<Arc<BufferGeometry>, String> {
@@ -214,61 +195,20 @@ fn dynamic(
 
 impl CascadeRenderer {
     pub async fn new(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
-        let (curtain, spray, ice) = futures_util::try_join!(
-            program(gpu, climate, include_str!("cascade/curtain.wgsl"), false),
+        let (mut curtain, spray, ice) = futures_util::try_join!(
+            lit(gpu, climate, include_str!("cascade/curtain.wgsl")),
             program(gpu, climate, include_str!("cascade/spray.wgsl"), true),
-            frozen(gpu, climate),
+            lit(gpu, climate, include_str!("cascade/ice.wgsl")),
         )?;
-        // Water crashing from the spring is an aerated, depth-writing
-        // surface. The shallow plunge foam uses the same program but blends
-        // into the surrounding water rather than masking it.
-        let mut pool = Arc::clone(&curtain);
-        let props = Arc::make_mut(&mut pool).properties_mut();
-        props.transparent = true;
-        props.depth_write = false;
-        let mut rock = MeshStandardMaterial::default();
-        let cliff = [
-            include_str!("climate.wgsl"),
-            include_str!("sight.wgsl"),
-            include_str!("cascade/cliff.wgsl"),
-        ]
-        .join("\n");
-        let stone = ShaderProgram::with_surface(
-            gpu.renderer(),
-            &cliff,
-            DEFAULT_SURFACE,
-            AIR,
-            &[climate],
-            &[],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        rock.properties.vertex_program = Some(Arc::new(stone));
-        rock.properties.vertex_colors = true;
-        rock.properties.side = Side::Double;
-        rock.roughness = 0.91;
-        let minerals = distributed_game_world::surface::substrate(0x2f81a53);
-        let tile = |bytes: Vec<u8>| -> Result<Arc<Texture>, String> {
-            let n = distributed_game_world::surface::SIDE as u32;
-            let mut t = Texture::from_rgba(n, n, bytes, false).map_err(|e| e.to_string())?;
-            t.wrap_s = Wrapping::Repeat;
-            t.wrap_t = Wrapping::Repeat;
-            t.anisotropy = 4;
-            t.min_filter = Some(Filter::Linear);
-            t.mipmap_filter = Some(Filter::Linear);
-            Ok(Arc::new(t))
-        };
-        rock.properties.map = Some(tile(minerals.pigment)?);
-        rock.normal_map = Some(tile(minerals.normals)?);
-        let orm = tile(minerals.orm)?;
-        rock.occlusion_map = Some(Arc::clone(&orm));
-        rock.metallic_roughness_map = Some(orm);
+        curtain.properties.transparent = true;
+        curtain.properties.force_single_pass = true;
+        let mut pool = curtain.clone();
+        pool.properties.depth_write = false;
         Ok(Self {
-            curtain,
-            pool,
+            curtain: Arc::new(Material::Standard(curtain)),
+            pool: Arc::new(Material::Standard(pool)),
             spray,
-            ice,
-            rock: Arc::new(Material::Standard(rock)),
+            ice: Arc::new(Material::Standard(ice)),
         })
     }
 
@@ -281,18 +221,6 @@ impl CascadeRenderer {
         terrain: &RoomTerrain,
     ) -> Result<RoomCascade, String> {
         let fall = if let Some(site) = outlet {
-            let rock = attach(
-                gpu,
-                root,
-                geometry(model::cliff(site, terrain))?,
-                Arc::clone(&self.rock),
-                "Spring cliff strata",
-                0,
-            )?;
-            gpu.scene_mut()
-                .get_mut(rock)
-                .map_err(|e| e.to_string())?
-                .receive_shadow = true;
             let mut material = Arc::clone(&self.curtain);
             uniforms(
                 &mut material,
@@ -305,7 +233,7 @@ impl CascadeRenderer {
                 geometry(model::curtain(site))?,
                 material,
                 "Falling water curtain",
-                1,
+                2,
             )?;
             let mut material = Arc::clone(&self.pool);
             uniforms(
@@ -341,7 +269,6 @@ impl CascadeRenderer {
                 .frustum_culled = false;
             Some(Fall {
                 site,
-                rock,
                 curtain,
                 pool,
                 spray,
@@ -378,7 +305,6 @@ impl CascadeRenderer {
 
 struct Fall {
     site: FallSite,
-    rock: Object3D,
     curtain: Object3D,
     pool: Object3D,
     spray: Object3D,
@@ -538,13 +464,6 @@ impl RoomCascade {
                 fall.site.width,
                 0.,
             ];
-            change_uniforms(
-                gpu,
-                fall.rock,
-                params,
-                [fall.site.pool[0], fall.site.pool[1], 0., 0.],
-                fall.supply,
-            )?;
             change_uniforms(gpu, fall.curtain, params, shape, fall.supply)?;
             change_uniforms(
                 gpu,

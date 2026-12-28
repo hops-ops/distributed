@@ -38,6 +38,7 @@ pub(crate) mod halls;
 mod homes;
 mod roads;
 mod scree;
+pub(crate) mod spring;
 pub(crate) mod stones;
 pub(crate) mod strata;
 use roads::Dressing;
@@ -491,6 +492,8 @@ pub(crate) struct SettlementPlan {
     pub(crate) city: city::State,
     pub(crate) cuts: game_sim::mobpit::earth::Excavation,
     recipes: Vec<Recipe>,
+    /// Where a spring falls from a rock.
+    pub(crate) fall: Option<game_sim::mobpit::living::FallSite>,
     /// What is built of pieces on the plot of each obstacle.
     pub(crate) village: Vec<Option<game_sim::mobpit::ruin::Site>>,
     pub(crate) roads: RoadNetwork,
@@ -547,6 +550,7 @@ pub(crate) fn settlement_plan(
         village: game_sim::mobpit::village::sites(layout, &recipes, terrain),
         roads: RoadNetwork::for_room(layout, terrain, &served, living),
         recipes,
+        fall: living.fall,
         authored,
         preview,
     }
@@ -712,6 +716,9 @@ fn assemble(
         plan,
         &mut dressing.footings,
     );
+    if let Some(site) = plan.fall {
+        spring::cliff(&mut mesh, site, terrain, palette.rock);
+    }
     if let Some(trees) = trees.filter(|_| wood) {
         ferns(trees, ctx, layout, terrain, plan);
     }
@@ -1086,7 +1093,8 @@ mod tests {
                 };
                 let mesh = build(&ctx, &pit_room(&ctx), &terrain(&ctx));
                 assert!(mesh.positions.len() <= 440_000);
-                assert!(mesh.indices.len() <= 330_000);
+                // With the rock of a waterfall.
+                assert!(mesh.indices.len() <= 339_000);
                 triangles += mesh.indices.len() / 3;
             }
         }

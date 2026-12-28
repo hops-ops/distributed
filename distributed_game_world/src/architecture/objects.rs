@@ -149,8 +149,9 @@ fn ivy(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Rand
             (add(origin, [far * c, y, far * s]), a)
         })
         .collect();
-    let points: Vec<_> = joints.iter().map(|&(p, _)| p).collect();
+    let points: Vec<_> = joints.iter().step_by(2).map(|&(p, _)| p).collect();
     let radii: Vec<_> = (0..=count)
+        .step_by(2)
         .map(|i| 0.009 - 0.006 * i as f32 / count as f32)
         .collect();
     let bark = blend(palette.moss, [0.16, 0.11, 0.07], 0.8);
@@ -196,8 +197,7 @@ fn ivy(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Rand
 }
 
 /// The outline of a leaf of ivy, along it from its stalk and across.
-const LOBES: [[f32; 2]; 10] = [
-    [0.04, 0.],
+const LOBES: [[f32; 2]; 9] = [
     [-0.14, 0.27],
     [0.13, 0.47],
     [0.38, 0.60],

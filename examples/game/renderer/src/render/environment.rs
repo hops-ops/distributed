@@ -962,9 +962,11 @@ impl Environment {
         let upland = game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y));
         let points = structures.positions.as_chunks::<3>().0;
         let uvs = uv.as_chunks_mut::<2>().0.iter_mut();
-        for ((uv, &[x, _, y]), surface) in uvs.zip(points).zip(&structures.materials) {
+        for ((uv, &at), surface) in uvs.zip(points).zip(&structures.materials) {
             if *surface == Surface::Rock {
-                *uv = strata::code(strata::rock(&upland, layout.biome, x, y));
+                *uv = strata::code(strata::rock(&upland, layout.biome, at[0], at[2]));
+                let wet = |site| architecture::spring::splashed(site, at);
+                uv[0] += 0.45 * plan.fall.map_or(0., wet);
             }
         }
         architecture::windows::project_windows(&structures, &mut uv, &mut radiance);

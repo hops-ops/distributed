@@ -1,5 +1,5 @@
 // Ice on still water is clear, and dark as what is below it. Cracks go down into it, snow
-// lies on it in drifts. A frozen fall is cloudy and blue. The room's mesh has the outlines.
+// lies on it in drifts. A frozen fall is milky, for the air in it. The room's mesh has the outlines.
 var<private> face:vec3<f32>;
 var<private> rough:f32=.45;
 // How much of the clear ice is not under snow, and mirrors.
@@ -107,16 +107,27 @@ fn sheet(s:VertexOut,fine:f32)->vec3<f32>{
 }
 fn pigment(s:VertexOut,fine:f32)->vec3<f32>{
     if u.custom[1].w>=.5 {
-        let q=vec2(s.uv.x*17.,s.uv.y*3.6);
-        let grain=ice_noise(q)*0.76+ice_noise(q*2.9)*0.24;
-        let fissure=(1.-smoothstep(0.02,0.1,abs(sin(s.uv.x*87.+grain*2.))))*0.25;
-        let tint=mix(vec3(0.11,0.39,0.61),vec3(0.73,0.91,0.98),smoothstep(0.08,0.86,grain));
-        return tint+.16*smoothstep(.86,.99,grain)-fissure*vec3(.13,.19,.22);
+        let q=s.local_position;
+        let flow=stone_noise(q*vec3(1.,.13,1.),700.);
+        let thread=mix(stone_noise(q*vec3(1.,.09,1.),2600.),.5,smoothstep(.003,.010,fine));
+        let lump=stone_noise(q*vec3(1.,.42,1.),360.);
+        let bubbles=mix(stone_noise(q,2100.),.5,smoothstep(.003,.010,fine));
+        // An icicle grew in rings, a centimetre each.
+        let steep=1.-smoothstep(.2,.6,abs(s.local_normal.y));
+        let rings=stone_noise(q*vec3(.12,1.,.12),4200.)*steep*(1.-smoothstep(.002,.008,fine));
+        relief=.014*lump+.007*flow+.004*thread+.004*rings+.003*bubbles;
+        let milk=.25+.75*smoothstep(.30,.72,.40*flow+.30*thread+.30*bubbles+.45*(lump-.5)+.16*(1.-steep));
+        gloss=.8;
+        rough=.16;
+        // One looks deeper into it the straighter one looks.
+        let deep=pow(abs(dot(normalize(s.normal),normalize(s.view_position))),2.);
+        let clear=mix(vec3(.42,.52,.55),vec3(.16,.26,.285),deep);
+        return mix(clear,vec3(.80,.86,.88),.90*milk);
     }
     if s.uv.x>=1024. {
         // Loose chips show cloudy white cores and wet blue cleavage.
-        let snow=mix(vec3(.24,.48,.63),vec3(.75,.85,.89),s.color.x);
-        let wet=mix(vec3(.095,.29,.39),vec3(.27,.55,.68),s.color.y);
+        let snow=mix(vec3(.45,.56,.60),vec3(.80,.86,.88),s.color.x);
+        let wet=mix(vec3(.13,.23,.26),vec3(.40,.54,.58),s.color.y);
         return mix(snow,wet,select(0.,.72,s.color.z>.5));
     }
     if s.color.z>.5 {return mix(vec3(.030,.11,.14),vec3(.40,.62,.68),s.uv.y);}
@@ -128,4 +139,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let color=pigment(s,fine);
     face=stone_face(normalize(s.normal),s.view_position,relief,1.);
     return vec4(color,1.);
+}
+fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
+    var result=input;
+    result.normal=face*select(-1.,1.,dot(s.normal,input.normal)>=0.);
+    result.roughness=rough;
+    let eye=normalize(u.camera.xyz-s.position);
+    let out=(vec4(face,0.)*u.view).xyz;
+    let ray=reflect(-eye,out);
+    let part=.02+.98*pow(1.-max(dot(eye,out),0.),5.);
+    result.emissive+=gloss*part*linear(behind(ray));
+    return without_sky(s,result,.6);
 }

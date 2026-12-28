@@ -215,7 +215,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let natural=id==4 && !paved;
     var pad=0.; // of snow on it
     if natural {
-        rock=bedrock(s.local_position,s.uv,s.local_normal,length(s.view_position),deposits.y);
+        // Falling water keeps it wet (architecture/spring.rs).
+        let splash=(s.uv.x-step(.5,s.uv.x))/.45;
+        let wet=max(deposits.y,smoothstep(.40,.60,splash+.7*(stone_noise(s.local_position,90.)-.5))*step(.01,splash));
+        rock=bedrock(s.local_position,s.uv,s.local_normal,length(s.view_position),wet);
         let hue=s.color.rgb/max(dot(s.color.rgb,vec3(.2126,.7152,.0722)),.03);
         masonry=rock.color*mix(vec3(1.),hue,.45);
         craft_detail.b=rock.rough;
