@@ -62,7 +62,13 @@ var<private> outcrop:vec3<f32>;
 var<private> outcrop_tilt:vec3<f32>;
 var<private> cobble:vec4<f32>;
 
-fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32>{return p;}
+// Snow lies on the ground as deep as a slab of a path is high: most of them go under.
+fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32>{
+    let at=(u.model*vec4(p,1.)).xyz;
+    let holds=smoothstep(.55,.85,n.y)*smoothstep(.05,.30,at.y-climate.ground.w);
+    if climate.ground.x<=0. || holds<=0. {return p;}
+    return p+vec3(0.,.064*holds*smoothstep(.1,.8,deposition(at).x),0.);
+}
 
 fn river_mix(s:VertexOut)->vec4<f32>{
     let p=s.uv1*40.;

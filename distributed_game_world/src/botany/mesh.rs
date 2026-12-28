@@ -899,7 +899,8 @@ impl Painter<'_> {
             Organ::Leaf,
             [0.5, 1.],
         );
-        if curved {
+        // One that hangs over keeps its arch as far as single blades are seen.
+        if curved || self.detail >= Detail::Far && span > height * 1.5 {
             let shoulder = radial(
                 a,
                 angle + 0.11,
@@ -920,21 +921,6 @@ impl Painter<'_> {
             );
             self.mesh.quad(l, sl, sr, r);
             self.mesh.tri(sl, tip, sr);
-        } else if self.detail >= Detail::Far && span > height * 1.05 {
-            let shoulder = radial(
-                a,
-                angle + 0.07,
-                span * 0.64,
-                height * if pasture { 1. } else { 1.12 },
-            );
-            let crest = self.point(
-                add(shoulder, mul(side, 0.5)),
-                shade(color, 1.06),
-                Organ::Leaf,
-                [0.25, 0.77],
-            );
-            self.mesh.tri(l, crest, r);
-            self.mesh.tri(crest, tip, r);
         } else {
             self.mesh.tri(l, tip, r);
         }
@@ -2508,6 +2494,7 @@ mod tests {
             for undergrowth in [false, true] {
                 let mut root = Root::new(species, [0.; 3], 17911);
                 root.undergrowth = undergrowth;
+                let stretch = if undergrowth { 1.64 } else { 1. };
                 let counts = if undergrowth {
                     [4, 5, 7, 9, 12]
                 } else {
@@ -2524,7 +2511,22 @@ mod tests {
                 .enumerate()
                 {
                     let mesh = get_plant_data(&root, detail);
-                    assert!(mesh.triangle_count() <= counts[i] * [2, 3, 4, 4, 4][i]);
+                    assert!(mesh.triangle_count() <= counts[i] * [2, 4, 4, 4, 4][i]);
+                    // No face spans the arch of a blade.
+                    let size = |[x, y, z]: Vec3| x.hypot(y).hypot(z);
+                    let p = mesh.positions.as_chunks::<3>().0;
+                    for t in mesh.indices.as_chunks::<3>().0 {
+                        let [a, b, c] = t.map(|i| p[i as usize]);
+                        let longest = [sub(a, b), sub(b, c), sub(c, a)]
+                            .map(size)
+                            .into_iter()
+                            .fold(0., f32::max);
+                        let across = size(cross(sub(b, a), sub(c, a))) / longest;
+                        assert!(
+                            across < root.height * stretch * 0.12,
+                            "{species:?} {detail:?} {across}"
+                        );
+                    }
                 }
                 let mesh = get_plant_data(&root, Detail::Near);
                 let vertices = mesh.positions.as_chunks::<3>().0;
@@ -2535,7 +2537,6 @@ mod tests {
                     // Even undergrowth spreads as thin ribbons, never large
                     // spearheads wider than their individual crown height.
                     let width = (l[0] - r[0]).hypot(l[2] - r[2]);
-                    let stretch = if undergrowth { 1.64 } else { 1. };
                     assert!(width < root.height * stretch * 0.12);
                     arched += usize::from(tip[1] < (sl[1] + sr[1]) * 0.5);
                 }

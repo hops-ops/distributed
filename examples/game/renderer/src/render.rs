@@ -1946,14 +1946,15 @@ impl RoomChunk {
             self.beds.survey(gpu, &mut roots)?;
             let PitRoomContext { seed, x, y } = self.context;
             let level = game_sim::mobpit::upland::upland(seed, (x, y)).level();
-            for root in &mut roots {
+            roots.retain_mut(|root| {
                 self.living.apply(
                     root,
                     season,
                     // Woodland spreads over level country only.
                     self.layout.biome == 2 && vegetation.preset.is_none() && level,
                 );
-            }
+                !habitat::withered(root)
+            });
             let (mut batch, mut catalogue) = habitat::grow_cover(&roots, detail, &self.context);
             self.fields.append(
                 &mut batch,

@@ -190,7 +190,7 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     // Exposed tips collect frost while submerged leaves and roots keep
     // their original pigment. A little of the green shows through the snow.
     let exposure=smoothstep(.02,.29,flex)*terrestrial;
-    var frost=settled.x*exposure*(.51+.49*up);
+    var frost=settled.x*max(exposure*(.51+.49*up),.9*terrestrial*smoothstep(.55,.85,up+.3*(high-.5)));
     // On a leaf it lies in lumps, and slides off where the leaf is steep.
     if carved {frost=settled.x*smoothstep(.95,1.20,.72*up+.62*leaf_noise(s.local_position.xz*29.)+.18*leaf_noise(s.local_position.xz*110.))*select(.2,1.,fragment_front);}
     frost=max(frost,lump);
@@ -203,7 +203,7 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
         leaf=regional_color(leaf,cue,.60);
     }
     let color=mix(leaf*(1.-wet),leaf*vec3(1.15,.83,.68),autumn);
-    let winter=mix(color,color*vec3(.61,.74,.80),settled.x*terrestrial);
+    let winter=mix(color,color*vec3(.80,.75,.70),settled.x*terrestrial);
     let tip=select(0.,smoothstep(.38,.98,chart.y),blade);
     let young=mix(vec3(.78,.89,.84),vec3(1.24,1.13,.92),tip);
     if carved {vein_relief=0.;}
