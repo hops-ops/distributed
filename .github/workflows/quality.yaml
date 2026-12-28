@@ -93,6 +93,13 @@ on:
         required: false
         default: true
 
+env:
+  # Git waits forever for a download that stalls. With a limit it gives up,
+  # and cargo tries again if it uses git's own client.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
 jobs:
   quality:
     name: fmt · clippy · build · test · coverage
