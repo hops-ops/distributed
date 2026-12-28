@@ -50,6 +50,7 @@ mod clouds;
 mod compute;
 #[path = "render/underwater/camera.rs"]
 mod dive_camera;
+mod drifts;
 mod environment;
 mod excavation;
 mod finishes;
@@ -1784,6 +1785,13 @@ impl RoomChunk {
                     season,
                     &mut env.rain,
                 )?;
+            }
+        }
+        if let (Some(group), Some(walls)) = (self.landscape, &mut self.structure) {
+            let ruin = self.ruin.as_ref();
+            if !city && walls.drifts.show(gpu, ruin, env.air.frost)? && budget.admit(distance < 7.)
+            {
+                walls.drifts.lay(gpu, group, &env.snow, ruin)?;
             }
         }
         Ok(())

@@ -89,6 +89,8 @@ pub enum LeafShape {
     Cane = 21,
     /// Ivy: five points around the end of the stalk. As long as it is wide.
     Ivy = 22,
+    /// A cushion of moss or lichen.
+    Moss = 23,
 }
 
 /// Double-sided triangle geometry, with world-local metre positions. The

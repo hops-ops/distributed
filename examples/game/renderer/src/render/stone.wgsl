@@ -245,7 +245,7 @@ fn stone_face(n:vec3<f32>,at:vec3<f32>,relief:f32,strength:f32)->vec3<f32>{
     let dx=dpdx(at); let dy=dpdy(at);
     let r=cross(dy,n); let s=cross(n,dx);
     let det=dot(dx,r);
-    let slope=sign(det)*(dpdx(relief)*r+dpdy(relief)*s);
+    let slope=sign(det)*(dpdxFine(relief)*r+dpdyFine(relief)*s);
     let tilt=slope/max(abs(det),1.e-9);
     let steep=length(tilt);
     return normalize(n-tilt*strength*min(1.,1.6/max(steep,1.e-6)));

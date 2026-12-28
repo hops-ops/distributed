@@ -8,6 +8,7 @@ const PAD:i32=18;
 const PETAL:i32=19;
 const LENTILS:i32=20;
 const CANE:i32=21;
+const MOSS:i32=23;
 // How rough the skin is, and how much light comes through it.
 struct PondSkin {color:vec4<f32>,relief:f32,rough:f32,thin:f32}
 
@@ -98,8 +99,20 @@ fn pond_skin(shape:i32,pigment:vec3<f32>,p:vec2<f32>,key:f32,fine:f32,half:f32,f
             let at=fract(c)-.5-.22*(vec2(h,g)-.5);
             // The patch frays out.
             let here=step(length(i+.5)/9.5+.55*(h-.35),.86);
-            let inside=select(-1.,(.30+.13*g-length(at*vec2(1.,1.+.35*h)))/9.5,here>.5);
-            return PondSkin(vec4(pigment*(.85+.55*g),pond_cover(inside,fine)),half*.02*(1.-length(at)),.42,.5);
+            let one=select(-1.,(.30+.13*g-length(at*vec2(1.,1.+.35*h)))/9.5,here>.5);
+            // From afar they are a carpet with a ragged rim.
+            let far=smoothstep(.04,.10,fine);
+            let inside=mix(one,.72-length(q)+.55*(leaf_noise(q*3.+key*19.)-.5),far);
+            let tone=mix(.85+.55*g,.95+.35*(leaf_noise(q*5.+key*7.)-.5),far);
+            return PondSkin(vec4(pigment*vec3(1.25,.80,1.)*tone,pond_cover(inside,fine)),half*.02*(1.-length(at)),.42,.2);
+        }
+        case MOSS: {
+            let q=vec2(x,2.*y-1.);
+            let lobe=leaf_noise(q*3.4+key*41.);
+            let shoot=leaf_noise(q*34.+key*11.);
+            let inside=.72-length(q)+.62*(lobe-.5)+.16*(shoot-.5)*near;
+            let tone=.40+.50*lobe+.75*(shoot-.5)*near;
+            return PondSkin(vec4(pigment*vec3(.46,.38,.55)*tone,pond_cover(inside,fine)),half*(.10*lobe+.03*shoot*near),.97,0.);
         }
         default: {
             // A stalk, with a ring here and there where a leaf left it.

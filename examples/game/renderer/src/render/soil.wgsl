@@ -142,19 +142,23 @@ fn ripples(p:vec2<f32>)->vec2<f32>{
     return vec2(height,smoothstep(0.,.35,phase)*smoothstep(.74,.60,phase)-2.1*smoothstep(.70,.82,phase)*smoothstep(1.,.90,phase));
 }
 // Round stones packed in a stream bed, `n` to 40 m: slope, height above the
-// gravel and a random number of the stone.
-fn cobbles(p:vec2<f32>,n:f32,rare:f32)->vec4<f32>{
+// gravel and a random number of the stone. Up a `bank` they get `rare`: its height above
+// the water, how much that changes in a metre, and how many more there are in the water.
+// The height at the middle of a stone counts, or it would be cut in two.
+fn cobbles(p:vec2<f32>,n:f32,rare:f32,bank:vec4<f32>)->vec4<f32>{
     let q=p*n*.025;
     let base=floor(q);
     var best=vec4(0.);
     for(var k=0;k<9;k++){
         let i=base+vec2(f32(k%3),f32(k/3))-1.;
         let r=stone_cell(vec3(i.x,11.,i.y),n);
-        if r.z<rare {continue;}
+        let d=q-i-.5-.6*(r.xy-.5);
+        let wet=1.-smoothstep(-.02,.30,bank.x-dot(bank.yz,d)*40./n);
+        let there=smoothstep(0.,.10,r.z-rare+bank.w*wet);
+        if there<=0. {continue;}
         let turn=6.2832*fract(r.x*7.3+r.y);
         let way=vec2(cos(turn),sin(turn));
-        let size=.34+.30*fract(r.z*13.7);
-        let d=q-i-.5-.6*(r.xy-.5);
+        let size=(.34+.30*fract(r.z*13.7))*there;
         let e=vec2(dot(d,way),dot(d,vec2(-way.y,way.x))*1.45)/size;
         let inside=1.-dot(e,e);
         if inside<=0. {continue;}
@@ -401,13 +405,14 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     cobble=vec4(0.);
     let bed=(1.-smoothstep(-.02,.30,height+.10*mottling))*(1.-smoothstep(.02,.22,saline))*(1.-smoothstep(26.,44.,length(s.view_position)));
     if bed>.01 {
-        let rare=1.02-.86*bed*smoothstep(-.75,.35,mottling);
-        let big=cobbles(p+.12*mottling,72.,rare+.25);
-        var small=cobbles(p.yx+vec2(3.1,7.7),200.,rare+.10);
+        let steep=vec2(-s.local_normal.x,s.local_normal.z)/max(s.local_normal.y,.3);
+        let slope=vec4(height+.10*mottling,steep,.86*smoothstep(-.75,.35,mottling));
+        let big=cobbles(p+.12*mottling,72.,1.27,slope);
+        var small=cobbles(p.yx+vec2(3.1,7.7),200.,1.12,slope.xzyw);
         var rise=.07*small.z;
         // Gravel lies between them.
         if small.z<=0. && pixel<.02 {
-            small=cobbles(p+vec2(5.3,1.9),560.,rare-.10);
+            small=cobbles(p+vec2(5.3,1.9),560.,.92,slope);
             rise=.03*small.z;
         }
         if big.z>.02 {rise=.20*big.z;}
@@ -416,7 +421,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
             let cool=mix(vec3(.17,.185,.20),vec3(.44,.45,.44),fract(one.w*7.1));
             let warm=mix(vec3(.30,.20,.14),vec3(.60,.50,.38),fract(one.w*11.3));
             var pebble=mix(cool,warm,step(.55,one.w));
-            pebble=mix(pebble,vec3(.60,.58,.54),step(.95,one.w));
+            pebble=mix(pebble,vec3(.46,.445,.41),step(.95,one.w));
             pebble*=(.80+.28*grain+.20*(stones.w-.5))
                 // What stands out of the water is dry on top.
                 *mix(.50,1.,smoothstep(.030,.065,height+rise+.02*mottling));
@@ -488,6 +493,25 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         outcrop=vec3(rock.relief,bare,rock.rough);
         outcrop_tilt=rock.tilt;
     }
+    // Bare soil crumbles into clods and grit, and small stones stick out of it.
+    let naked=(1.-turf)*(1.-dune)*(1.-pale)*(1.-bare)*(1.-shed)*(1.-road_surface.x);
+    if naked>.01 {
+        let q=vec3(p.x,13.,p.y);
+        let clod=stone_noise(q,640.);
+        let crumb=mix(.5,stone_noise(q.zyx,2200.),1.-smoothstep(.006,.018,pixel));
+        let grit=mix(.5,stone_noise(q,7000.),1.-smoothstep(.002,.006,pixel));
+        let light=dot(ground,vec3(.2126,.7152,.0722));
+        var crumbly=mix(ground,light*vec3(1.27,.97,.68),.70)*(.52+.42*clod+.34*crumb+.28*grit);
+        if pixel<.02 {
+            // They lie in patches, where rain washed the soil away.
+            let bits=cobbles(p+vec2(1.7,4.1),720.,mix(.97,.62,smoothstep(.40,.75,stone_noise(q,50.))),vec4(0.));
+            let chip=mix(vec3(.20,.17,.14),vec3(.46,.41,.34),bits.w)*(.75+.5*grit);
+            let sticks=smoothstep(.08,.22,bits.z)*(1.-smoothstep(.010,.02,pixel));
+            crumbly=mix(crumbly*select(1.,.75,bits.z>0.),chip,sticks);
+            cobble=mix(cobble,vec4(bits.xy*.8,sticks,bits.w),naked*step(cobble.z,.01));
+        }
+        ground=mix(ground,crumbly,naked*(1.-min(cobble.z,1.)*step(.5,bed)));
+    }
     frost=max(frost,summit_snow(p,s.position.y,s.local_normal.y)*step(underground(s.position),.02));
     // Nothing glistens under water.
     soil_weather=vec2(frost,max(wet,.92*soaked)*mix(1.,smoothstep(-.05,.0,height),fresh));
@@ -510,13 +534,10 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let luma=vec3(.2126,.7152,.0722);
         let tint=shaded/max(dot(shaded,luma),.08);
         var mapped=s6k_srgb(alb.rgb)*mix(vec3(1.),tint,.28)*mix(.72,1.08,nrm.b);
-        // The scan of bare ground is of red clay that dried out. It lends its cracks
-        // to the earth that is here, but not its colour.
-        if layer==2 && !floor_tile {mapped=mix(mapped,tint*dot(mapped,luma)*.85,.80);}
-        // No scan shows earth that is trodden, and turf and snow are drawn above.
+        // No scan shows earth that is trodden, and turf, snow and loose soil are drawn above.
         let trodden=smoothstep(.10,.55,verge);
         // Nor any the bed of a pond.
-        s6k_on=(1.-frost)*(1.-turf*(1.-bare))*(1.-fresh*(1.-smoothstep(.04,.26,height+.06*mottling)));
+        s6k_on=(1.-frost)*(1.-naked)*(1.-turf*(1.-bare))*(1.-fresh*(1.-smoothstep(.04,.26,height+.06*mottling)));
         shaded=mix(shaded,mapped,.82*s6k_on*(1.-trodden));
         s6k_tilt=vec3(nrm.xy*2.-1.,0.);
         s6k_rough=clamp(alb.a,.28,.96);
@@ -537,7 +558,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         face=mix(face,gravel,smoothstep(.64,1.21,section));
         let vein=sin(36.*section+2.4*streak+4.*soil);
         face*=.91+.115*vein+.12*mottling;
-        let fragments=cobbles(p+vec2(.033,-.06)*mottling,240.,.79);
+        let fragments=cobbles(p+vec2(.033,-.06)*mottling,240.,.79,vec4(0.));
         let rock=smoothstep(.075,.305,fragments.z+.115*mottling);
         let fleck=smoothstep(.13,.53,stones.z)*detail;
         face=mix(face,quartz,fleck*(.34+.38*chips));

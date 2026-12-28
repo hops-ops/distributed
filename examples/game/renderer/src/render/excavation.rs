@@ -156,6 +156,7 @@ pub(super) struct Masonry {
     pub light: Option<(Walls, Vec<[f32; 4]>)>,
     pub footings: crate::architecture::Footings,
     pub fragments: Option<Object3D>,
+    pub drifts: drifts::Drifts,
 }
 
 impl Masonry {

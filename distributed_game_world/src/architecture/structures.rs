@@ -118,6 +118,9 @@ pub fn gateway(
         let x = side * (inner + outer) / 2.;
         let width = outer - inner;
         frame.block(mesh, [x, 1.49, 0.], [width, 0.165, depth], stone);
+        // Mortar, a little behind the faces.
+        let core = [width - 0.045, 2.2, depth - 0.04];
+        frame.block(mesh, [x, 1.64, 0.], core, tint(stone, 0.4));
         for i in 0..7 {
             frame.block(
                 mesh,
@@ -149,6 +152,8 @@ pub fn portal_ring(mesh: &mut Mesh, origin: Point, half_opening: f32, spring: f3
             [width + 0.16, foot + 0.6, 1.06],
             tint(stone, 0.8),
         );
+        let core = [width - 0.08, spring - foot, 0.74];
+        frame.block(mesh, [side * middle, foot, 0.], core, tint(stone, 0.4));
         for i in 0..COURSES {
             let odd = i % 2 == 1;
             frame.block(

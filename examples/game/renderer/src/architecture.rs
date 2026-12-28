@@ -7,7 +7,7 @@ use distributed_game_world::architecture::{
     add, blend, gateway, portal_ring, rock_cut, tint,
     trees::{self, Plant},
     BuildingStyle, Color, FireBowl, Mesh as Architecture, Palette, PavedDeck, Point, Random,
-    Recipe, Surface, BRONZE, DEEP_TEAL, GOLD,
+    Recipe, Surface, BRONZE, GOLD,
 };
 #[cfg(test)]
 use game_sim::mobpit::DWELLING_FOUNDATION_LOOK;
@@ -26,6 +26,7 @@ use game_sim::{
 };
 use std::f32::consts::FRAC_PI_2;
 
+pub(crate) mod blanket;
 mod boundary;
 pub(crate) mod cavity;
 pub(crate) mod city;
@@ -135,7 +136,7 @@ impl WallFrame {
             0.01,
         );
         for row in 0..3 {
-            let count = (len / 1.95).ceil() as usize + row % 2;
+            let count = (len / 0.86).ceil() as usize + row % 2;
             let mut left = -len * 0.5;
             for i in 0..count {
                 let right = if i + 1 == count {
@@ -212,7 +213,7 @@ impl WallFrame {
         let mut y = 0.17;
         let courses = [0.30, 0.23, 0.33, 0.25, 0.13];
         for (row, course) in courses.into_iter().enumerate() {
-            let count = (len / rng.range(0.85, 1.45)).ceil() as usize + row % 2;
+            let count = (len / rng.range(0.46, 0.74)).ceil() as usize + row % 2;
             let step = len / count as f32;
             let mut left = -len * 0.5;
             for i in 0..count {

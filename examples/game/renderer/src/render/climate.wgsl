@@ -165,8 +165,10 @@ fn through_air(lit:vec3<f32>,r:f32,high:f32,ray:vec3<f32>)->vec3<f32> {
 // The mountains of ranges.wgsl without their shapes: woods, then rock, then snow.
 fn slopes(ray:vec3<f32>)->vec3<f32> {
     let flat=max(length(ray.xz),.001);
-    let r=13.;
-    let high=max(ray.y,0.)/flat*r+.02;
+    let up=max(ray.y,0.)/flat;
+    // Low wooded hills stand before the high ones.
+    let r=mix(4.2,13.,smoothstep(.03,.10,up));
+    let high=up*r+.02;
     let line=snow_line();
     let stone=mix(vec3(.030,.050,.018),vec3(.165,.160,.125),smoothstep(.7,1.6,high));
     let ground=mix(stone,vec3(.80,.84,.90),.6*smoothstep(line-.1,line+.8,high));
