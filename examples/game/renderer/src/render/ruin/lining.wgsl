@@ -168,6 +168,7 @@ fn blind(c:Cut)->Finish{
     let slub=detail(c,vec3(q.x*.06,q.yz),.0016).x+detail(c,vec3(q.x,q.yz*.06),.0016).y-1.;
     let sway=grains(vec3(q.x,q.y,q.z*.25),.31);
     let old=grains(q,.45);
+    sheer=.5;
     let color=mix(vec3(.735,.700,.600),vec3(.660,.590,.440),smoothstep(.35,.75,old.x));
     return Finish(color*(.93+.12*slub)*(.90+.14*sway.x),.0002*slub*fine(c,.003)+.012*sway.x,vec3(0.),.95,0.);
 }
@@ -239,7 +240,11 @@ fn woven(c:Cut)->Finish{
     // A pillow is full on top as well.
     let pillow=c.paint==10 && c.half.y>.15;
     if pillow {stuffed=1.;}
-    if c.paint==10 {color=vec3(.690,.675,.630);}
+    if c.paint==10 {
+        color=vec3(.690,.675,.630);
+        // Curtains of it, thicker where they fold.
+        sheer=.45*hangs*(.5+.5*swell);
+    }
     // Rugs lie flat.
     let rumpled=(1.-hangs)*select(1.,0.,c.paint==8 || c.paint==9 || c.half.y<.02);
     if c.paint==11 {

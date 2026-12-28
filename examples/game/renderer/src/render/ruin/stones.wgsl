@@ -69,6 +69,8 @@ var<private> hollow:f32=0.;
 // Light that comes out of it, and whether it stands in a street and mirrors that.
 var<private> shines:vec3<f32>;
 var<private> town:f32=0.;
+// How much of the light on its other side comes through cloth.
+var<private> sheer:f32=0.;
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 // 1 within `wide` of the edge of a face, and less where that is finer than a
 // pixel.
@@ -335,8 +337,17 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     }
     let gloss=1.-smoothstep(.30,.55,rough);
     if gloss>0. {result.emissive+=gloss*mirrored(s,result.normal);}
+    if sheer>0. {result.emissive+=sheer*through_cloth(s.position,(vec4(result.normal,0.)*u.view).xyz);}
     result.emissive+=shines+glows*mix(vec3(1.7,.20,.02),vec3(5.,2.6,.9),glows);
     return result;
+}
+// What cloth that looks along `n` shows of the light behind it. At a window that is the
+// day, with the shadows of its bars, and from the street a lamp in the room.
+fn through_cloth(p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
+    let at=p-.03*n;
+    let sky=mix(outdoors(.5),room_light(at,-n,outdoors(.6)),indoors(at-.12*n));
+    let sun=climate.solar.rgb*climate.solar.w*max(-dot(n,climate.sun.xyz),0.);
+    return fragment_diffuse.rgb*(.31830989*sky+sunlit(at,-n)*sun);
 }
 // What a polished face shows of the sky, or of a room and its bright windows.
 fn mirrored(s:VertexOut,normal:vec3<f32>)->vec3<f32>{
