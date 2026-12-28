@@ -844,14 +844,18 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			from = at;
 		}
 	}
+	const bolt = (path: Vec3[]) => effect(path, 0xff3b5c, 0.008, 220, undefined, undefined, { kind: 'bolt' });
 	/** What the room said of the last shot, and where that went. */
 	let said: { at: Vec3; hit: boolean; until: number } | undefined;
 	function marker(record: ShotRecord): void {
 		const p = (pt: Vec3) => worldPoint(record.zone, pt);
-		const start = p([record.origin[0], record.origin[1], record.origin[2] - 0.3]);
+		// In first person it leaves the right hand, or one would look along it.
+		const side = view.view() === 'first' ? 0.25 : 0;
+		const [x, y, z] = record.origin;
+		const start = p([x + view.forwardY() * side, y - view.forwardX() * side, z - 0.3]);
 		const points = [start, ...record.path.map((h) => p(h.point))];
 		if (habitats) {
-			effect(points, 0xff3b5c, 0.008, 180);
+			bolt(points);
 			pit.verdict(record.id).then((v) => {
 				const hit = v.hit !== undefined;
 				said = { at: p([v.x, v.y, v.z]), hit, until: performance.now() + 450 };
@@ -892,12 +896,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	pit.on('beam', (b, zone) => {
 		const points = [[b.x, b.y, b.z] as Vec3, ...b.path.map((h): Vec3 => [h.x, h.y, h.z]), [b.endX, b.endY, b.endZ] as Vec3];
 		burn(zone, b.hit !== undefined ? points : points.slice(0, -1));
-		effect(
-			points.map((p) => worldPoint(zone, p)),
-			habitats ? 0xff3b5c : b.hit !== undefined ? 0x3ddc84 : 0xff8a8a,
-			habitats ? 0.008 : 0.04,
-			habitats ? 180 : 440
-		);
+		const path = points.map((p) => worldPoint(zone, p));
+		if (habitats) bolt(path);
+		else effect(path, b.hit !== undefined ? 0x3ddc84 : 0xff8a8a, 0.04, 440);
 	});
 
 	let lastRoom: string | undefined;
@@ -1554,7 +1555,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 							...value.look,
 							age: value.look.age ?? Math.max(0, (now - value.born) / (value.until - value.born))
 						},
-						opacity: value.opacity ?? (value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1)
+						opacity: value.opacity ?? (value.points.length > 1 && !value.look ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1)
 					}))
 				)
 			);

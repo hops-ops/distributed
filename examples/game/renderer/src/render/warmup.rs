@@ -38,24 +38,15 @@ fn prepare(
 }
 
 impl Inner {
-    /// What a shot brings into the picture: its beam, the marks where it lands,
-    /// and dust and powder in a room, whose frame runs the other way along z. It
-    /// stays there with nothing to see, as each number of lights that shine takes
-    /// a pipeline of its own.
+    /// What a shot brings into the picture: its light, and dust and powder in a
+    /// room, whose frame runs the other way along z. It stays there with nothing
+    /// to see, as each number of lights that shine takes a pipeline of its own.
     pub(super) fn prepare_shot(&mut self) -> Result<(), String> {
-        let [solid, fading] = [OPACITY_STEPS, 1].map(|o| self.overlay_material(0, o));
-        let lit = self.lit_overlay(0, 1.0);
-        let marks = [
-            (&solid, &self.beam_geom),
-            (&solid, &self.spark_geom),
-            (&fading, &self.beam_geom),
-            (&lit, &self.sphere_geom),
-        ];
+        let bolt = self.particles.bolt(0, 0.);
         let gpu = &mut self.gpu;
         let root = gpu.scene_mut().insert(NodeKind::Group);
-        for (mark, geometry) in marks {
-            prepare(gpu, root, mark, geometry, [false; 2], Vector3::ZERO)?;
-        }
+        let ribbon = &self.particles.ribbon;
+        prepare(gpu, root, &bolt, ribbon, [false; 2], Vector3::ZERO)?;
         if let Some(env) = &mut self.environment {
             let mut card = triangle()?;
             set_colors(&mut card, vec![1.; 3])?;

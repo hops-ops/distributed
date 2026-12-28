@@ -4212,13 +4212,17 @@ impl Inner {
                 }
                 effect.opacity = opacity;
             }
-            if let (Some(look), Some(&handle)) = (&row.look, effect.slot.meshes.first()) {
-                let node = self
-                    .gpu
-                    .scene_mut()
-                    .get_mut(handle)
-                    .map_err(|err| err.to_string())?;
-                look.update(node, row.radius);
+            if let Some(look) = &row.look {
+                for &mesh in &effect.slot.meshes {
+                    let node = self
+                        .gpu
+                        .scene_mut()
+                        .get_mut(mesh)
+                        .map_err(|err| err.to_string())?;
+                    if node.visible {
+                        look.update(node, row.radius);
+                    }
+                }
             }
             self.gpu
                 .scene_mut()
@@ -4284,6 +4288,7 @@ impl Inner {
             self.overlay_material(row.color, opacity)
         };
         let geometry = match slot.kind {
+            EffectKind::Beam if row.look.is_some() => Arc::clone(&self.particles.ribbon),
             EffectKind::Beam => Arc::clone(&self.beam_geom),
             EffectKind::Spark
                 if row
@@ -4311,7 +4316,7 @@ impl Inner {
             }
             EffectKind::Marker => Arc::clone(&self.sphere_geom),
         };
-        let mut poses = Vec::new();
+        let (mut poses, mut reach) = (Vec::new(), Vec::new());
         if slot.kind == EffectKind::Beam {
             let first = row.points[0];
             let local = |point: [f64; 3]| {
@@ -4321,17 +4326,23 @@ impl Inner {
                     first[1] - point[1],
                 )
             };
-            for pair in row.points.windows(2) {
-                let (a, b) = (local(pair[0]), local(pair[1]));
+            let legs = row.points.windows(2).map(|p| (local(p[0]), local(p[1])));
+            let whole: f64 = legs.clone().map(|(a, b)| a.distance(b)).sum();
+            let mut gone = 0.;
+            for (a, b) in legs {
                 let length = a.distance(b);
                 if length < 0.0001 {
                     continue;
                 }
+                // The shader of a look makes its own width.
+                let width = if row.look.is_some() { 1. } else { row.radius };
                 poses.push((
                     (a + b) / 2.0,
-                    Vector3::new(row.radius, length, row.radius),
+                    Vector3::new(width, length, width),
                     Quaternion::from_rotation_arc(Vector3::Y, (b - a) / length),
                 ));
+                reach.push([gone / whole, length / whole]);
+                gone += length;
             }
         } else {
             let (position, rotation) = if let Some(n) = row.normal {
@@ -4379,6 +4390,9 @@ impl Inner {
                     // A recycled spark slot may hold a disc or a dart bundle.
                     mesh.geometry = Arc::clone(&geometry);
                     mesh.materials[0] = Arc::clone(&material);
+                    if let (Some(_), Some(leg)) = (&row.look, reach.get(i)) {
+                        particles::lay(&mut mesh.materials[0], *leg);
+                    }
                 }
             }
         }

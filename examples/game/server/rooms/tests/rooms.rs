@@ -1153,6 +1153,51 @@ fn a_laser_hits_the_mob_it_was_aimed_at_and_bounces_off_obstacles() {
     assert_eq!(path.len(), 2, "crystal, then the mob: {path:?}");
 }
 
+#[test]
+fn a_shot_is_seen_by_everyone_else_in_the_room() {
+    let clock = ManualClock::new();
+    let mut room = host("pit.0.0", &clock);
+    let (ana, _) = join(&mut room, "ana");
+    let (_bob, _) = join(&mut room, "bob");
+    tick(&mut room, &clock);
+    let shot = PitInput {
+        buttons: PitInput::FIRE | PitInput::NO_COMP,
+        shot: 7,
+        ..PitInput::default()
+    };
+    let shot = distributed_game::GameInput::to_payload(&shot);
+    room.push_input(ana, 1, room.tick() as u32, &shot);
+    let out: Vec<_> = (0..14).flat_map(|_| tick(&mut room, &clock)).collect();
+    let (to_ana, to_bob): (Vec<_>, Vec<_>) = out
+        .into_iter()
+        .partition(|o| matches!(o, Outbound::Frame { client, .. } if *client == ana));
+    let beams = |out: &[Outbound]| {
+        let seen = events(out).into_iter();
+        seen.filter(|e| matches!(e, PitEvent::Beam { .. }))
+            .collect::<Vec<_>>()
+    };
+    // Her own page has drawn it already.
+    assert!(beams(&to_ana).is_empty());
+    let verdict = events(&to_ana).into_iter().find_map(|e| match e {
+        PitEvent::Shot { path, x, y, z, .. } => Some((path, [x, y, z])),
+        _ => None,
+    });
+    let (met, end) = verdict.expect("a verdict");
+    let [PitEvent::Beam {
+        by,
+        path,
+        end_x,
+        end_y,
+        end_z,
+        ..
+    }] = &beams(&to_bob)[..]
+    else {
+        panic!("one beam: {to_bob:?}")
+    };
+    assert_eq!((by.as_str(), path), ("ana", &met));
+    assert_eq!([*end_x, *end_y, *end_z], end);
+}
+
 /// The page draws the shot before the room says what it met.
 #[test]
 fn a_laser_ends_in_wool_as_the_page_drew_it() {
