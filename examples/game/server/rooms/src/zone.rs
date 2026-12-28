@@ -57,7 +57,7 @@ use distributed_game::{
     schema, ConsumePolicy, Ctx, Entities, Entity, EntityId, EntitySchema, FactOutcome,
     FactSettlement, GameEvent, GameInput, GameRecord, GameSurface, InputCreditState, InputCredits,
     LeaveReason, ObserverId, Origin, PlayerId, Project, Replicated, TransferIds, VerifiedPrincipal,
-    View, WorldView, Zone, ZoneSender,
+    View, Viewer, WorldView, Zone, ZoneSender,
 };
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
 use game_sim::mobpit::airfield as flight;
@@ -734,20 +734,20 @@ pub enum PitEvent {
         /// the mob it hit, if any), for the beam and the impact marks.
         path: Vec<LaserHit>,
     },
-    /// A laser beam that came in from the room next door (a shot through
-    /// an open side or a doorway), to everyone watching this room: where it
-    /// entered, what it met, where it stopped.
+    /// A laser beam in this room, to everyone who watches it: where it began,
+    /// what it met, where it stopped. It is another player's, or it came in from
+    /// the room next door (a shot through an open side or a doorway).
     #[game_event(id = 11)]
     Beam {
         /// The shooter's shot id (its own room's [`PitEvent::Shot`]).
         shot: u16,
         /// The shooter's name.
         by: String,
-        /// Where it came in (room-local).
+        /// Where it began (room-local).
         x: f32,
-        /// Where it came in.
+        /// Where it began.
         y: f32,
-        /// Where it came in (height).
+        /// Where it began (height).
         z: f32,
         /// Surfaces it met, as in [`PitEvent::Shot::path`].
         path: Vec<LaserHit>,
@@ -2751,16 +2751,37 @@ impl MobPit {
                     RANGED_DAMAGE,
                 );
             }
+            let by = self
+                .players
+                .get(&fire.player)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
             if let Some(leg) = leaves {
                 // Past this room's side: the room beyond resolves the rest.
-                let by = self
-                    .players
-                    .get(&fire.player)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
                 let (rx, ry) = self.room.room;
                 let to = room_zone((rx + leg.step.0, ry + leg.step.1));
-                ctx.send_zone_for(fire.player, &to, &leg.message(fire.shot, by, age));
+                ctx.send_zone_for(fire.player, &to, &leg.message(fire.shot, by.clone(), age));
+            }
+            let beam = PitEvent::Beam {
+                shot: fire.shot,
+                by,
+                x: fire.origin[0],
+                y: fire.origin[1],
+                z: fire.origin[2],
+                path: path.clone(),
+                end_x: at[0],
+                end_y: at[1],
+                end_z: at[2],
+                hit: mob,
+            };
+            // The shooter's own page has drawn it already.
+            let everyone = ctx.players().map(|p| Viewer::from(p.id));
+            let others: Vec<_> = everyone
+                .chain(ctx.observers().map(|o| o.id.into()))
+                .filter(|&viewer| viewer != fire.player.into())
+                .collect();
+            for viewer in others {
+                ctx.send(viewer, &beam);
             }
             ctx.send(
                 fire.player,

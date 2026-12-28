@@ -17,7 +17,8 @@ import { InputPacer, type EntityFields, type FieldValue, type RenderedEntity } f
 
 import { flightControls } from './flight/controls.ts';
 import { flightState, instrumentState, needsDoorConfirmation, stands, unpackPilot, words, type FlightGlue } from './flight/state.ts';
-import { flightDisplay, flightArrival } from './flight/display.ts';
+import { arrivalPage } from './arrival-page.ts';
+import { flightDisplay } from './flight/display.ts';
 import {
 	ARENA,
 	AIRFIELD_ZONE, aircraftFields, isAircraft,
@@ -63,6 +64,7 @@ import { weaponState } from './arms/command.ts';
 import { HabitatSound } from './habitat-sound.ts';
 import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
 import { host, pitSession } from './host.ts';
+import { complete, translateAside } from './pipelines.ts';
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
@@ -115,6 +117,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	setFocus(seed: number, x: number, y: number): void;
 	setFramePixels(pixels: number): void;
 	spareShaders(): void;
+	prepareMore(): void;
 	stageTerrain?(seed: number, x: number, y: number, heights: Float32Array): boolean;
 	primePrediction?(seed: number, x: number, y: number): boolean;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
@@ -196,7 +199,8 @@ function showStatus(message: string): void {
 
 // The canvas exposes the device that wgpu configured for this view.
 const inputEvents = new AbortController();
-const approach = airfield ? flightArrival(inputEvents.signal) : undefined;
+const cover = airfield ? arrivalPage(inputEvents.signal, 'kestrel', 'Mob Pit / Airfield', 'Kestrel Sound', 'Preparing aircraft')
+	: habitats ? arrivalPage(inputEvents.signal, 'castle', 'An endless world', 'Mob Pit', 'Building the world') : undefined;
 let activeContext: GPUCanvasContext | undefined;
 let activeDevice: GPUDevice | undefined;
 let activeView: PitView | undefined;
@@ -330,6 +334,7 @@ async function loadRenderer() {
 	} catch (error) {
 		throw new Error(`WebGPU renderer failed to load: ${String(error)}`);
 	}
+	translateAside();
 	try {
 		const terrain = !airfield && glue.rendererModule && !inputEvents.signal.aborted
 			? prepareTerrain({ gluePath, module: glue.rendererModule() }, inputEvents.signal)
@@ -581,8 +586,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let view = initial;
 	let avatarsReady = loadAvatars(view);
 	let crewReady = !airfield;
-	if (approach) {
-		approach.joining();
+	if (airfield) {
+		cover?.joining('Joining the airfield');
 		void avatarsReady.then(() => { crewReady = true; });
 	}
 	let remounting: { camera: number[]; effects: number[] } | undefined;
@@ -844,14 +849,18 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			from = at;
 		}
 	}
+	const bolt = (path: Vec3[]) => effect(path, 0xff3b5c, 0.008, 220, undefined, undefined, { kind: 'bolt' });
 	/** What the room said of the last shot, and where that went. */
 	let said: { at: Vec3; hit: boolean; until: number } | undefined;
 	function marker(record: ShotRecord): void {
 		const p = (pt: Vec3) => worldPoint(record.zone, pt);
-		const start = p([record.origin[0], record.origin[1], record.origin[2] - 0.3]);
+		// In first person it leaves the right hand, or one would look along it.
+		const side = view.view() === 'first' ? 0.25 : 0;
+		const [x, y, z] = record.origin;
+		const start = p([x + view.forwardY() * side, y - view.forwardX() * side, z - 0.3]);
 		const points = [start, ...record.path.map((h) => p(h.point))];
 		if (habitats) {
-			effect(points, 0xff3b5c, 0.008, 180);
+			bolt(points);
 			pit.verdict(record.id).then((v) => {
 				const hit = v.hit !== undefined;
 				said = { at: p([v.x, v.y, v.z]), hit, until: performance.now() + 450 };
@@ -892,12 +901,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	pit.on('beam', (b, zone) => {
 		const points = [[b.x, b.y, b.z] as Vec3, ...b.path.map((h): Vec3 => [h.x, h.y, h.z]), [b.endX, b.endY, b.endZ] as Vec3];
 		burn(zone, b.hit !== undefined ? points : points.slice(0, -1));
-		effect(
-			points.map((p) => worldPoint(zone, p)),
-			habitats ? 0xff3b5c : b.hit !== undefined ? 0x3ddc84 : 0xff8a8a,
-			habitats ? 0.008 : 0.04,
-			habitats ? 180 : 440
-		);
+		const path = points.map((p) => worldPoint(zone, p));
+		if (habitats) bolt(path);
+		else effect(path, b.hit !== undefined ? 0x3ddc84 : 0xff8a8a, 0.04, 440);
 	});
 
 	let lastRoom: string | undefined;
@@ -1171,6 +1177,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	document.addEventListener('visibilitychange', () => rideTimings.pause(), { signal });
 	let pacing = new FramePacing();
 	let pixels = 0;
+	let prepared: PitView | undefined;
 	let lastStats = -Infinity;
 	const drawn: Drawn[] = [];
 	const audible: Drawn[] = [];
@@ -1362,7 +1369,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			const displayed = previous !== undefined && now < previous.stopUntil ? { ...previous.row, hp: row.hp, held: true } : row;
 			health.set(row.k, { hp: row.hp, stopUntil: previous?.stopUntil ?? 0, row: displayed });
 			if (mine && row.kind === 'player') {
-				displayed.interest = hello?.viewRadius ?? 0;
+				// The ring belongs to the network demo, not on the grass of a world.
+				displayed.interest = habitats ? 0 : hello?.viewRadius ?? 0;
 				me = displayed;
 				if (me.defense === 4 && previous && previous.row.defense !== 4 && !reduceMotion.matches) trauma.add(0.24);
 			}
@@ -1554,7 +1562,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 							...value.look,
 							age: value.look.age ?? Math.max(0, (now - value.born) / (value.until - value.born))
 						},
-						opacity: value.opacity ?? (value.points.length > 1 ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1)
+						opacity: value.opacity ?? (value.points.length > 1 && !value.look ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1)
 					}))
 				)
 			);
@@ -1575,12 +1583,18 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		if (arrival?.status === 'pending') {
 			pit.reportArrivalFrame({
 				attempt: arrival.id,
-				sceneReady: crewReady && lastRoom === here && lastSeed === seed && roomLayout !== undefined && view.triangles() > 0 && view.built(),
+				sceneReady: crewReady && (arrival.kind === 'handoff' || complete(activeDevice)) && lastRoom === here && lastSeed === seed && roomLayout !== undefined && view.triangles() > 0 && view.built(),
 				// First person uses this body as the camera. In orbit, require
 				// its chest to project through the camera that just rendered.
 				playerRendered: me !== undefined && me.k === `${here}:${hello?.entity}` &&
 					(first || view.project(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y).length === 2)
 			});
+		} else if (arrival?.status === 'playable') {
+			cover?.show();
+			if (prepared !== view && !software && complete(activeDevice)) {
+				prepared = view;
+				view.prepareMore();
+			}
 		}
 		const renderTime = performance.now() - renderStart;
 		if (flight && controls) {
@@ -1589,7 +1603,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			flight.visible(!paused());
 			flight.sound(view);
 			if (state && at && me && crewReady) {
-				approach?.show();
 				packMotion(motion, state);
 				const info = glue.flightInstruments(flightState(motion, state), reports, seed);
 				flight.update(instrumentState(state, info), controls.pad(), first, view.forwardX(), view.forwardY(),
@@ -1791,6 +1804,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			return view.info();
 		},
 		feel: () => ({
+			complete: complete(activeDevice),
 			pacing: pacing.stats(),
 			ride: rideTimings.stats(),
 			trauma: trauma.value,
@@ -1825,8 +1839,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		hud.row('Status', 'connected');
 	})().catch((error: unknown) => {
 		if (!stopped) hud.row('Status', `failed: ${String(error)}`);
+		cover?.show();
 		if (!stopped && airfield) {
-			approach?.remove();
 			showStatus(`Unable to join Kestrel Sound. ${String(error)}`);
 		}
 		if (!stopped) host?.fail(String(error));

@@ -134,6 +134,16 @@ export async function delayRoomAdmission(page, zone, ms, { nextOnly = false, onD
 	else await page.addInitScript(holdRoomMessages, options);
 }
 
+/** What the page shows, once all of it has its shaders. */
+export async function picture(page, options) {
+	await page.evaluate(async () => {
+		const frames = async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); };
+		do await frames(); while (window.mobpit?.feel?.().complete === false);
+		await frames();
+	});
+	return page.screenshot(options);
+}
+
 /** Separate contexts are separate players, even when both renderer pages use localhost. */
 export async function openPit(harness, renderer, name, zone, params = {}, beforeNavigation, pageOptions = {}) {
 	const page = await harness.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, ...pageOptions });

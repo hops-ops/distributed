@@ -1,0 +1,25 @@
+.pit-arrival {
+	position: fixed;
+	inset: 0;
+	z-index: 28;
+	display: grid;
+	align-items: end;
+	padding: 8vh 6vw;
+	background: linear-gradient(24deg, #051218f5, #071924a1 28%, #0b223a11 65%), #162836 var(--still) center/cover;
+	color: #fffcf3;
+	pointer-events: none;
+	transition: opacity .43s ease-out;
+	font-family: 'Helvetica Neue', Arial, sans-serif;
+	text-shadow: 0 2px 6px #10222b55;
+}
+.pit-arrival.arrived { opacity: 0; }
+.pit-arrival h1 { margin: 8px 0 21px; font-size: clamp(36px, 5.2vw, 78px); line-height: 1.1; letter-spacing: -.056em; font-weight: 620; color: inherit; }
+.pit-arrival small { font: 600 12px/1.2 'SFMono-Regular', Menlo, monospace; letter-spacing: .14em; text-transform: uppercase; color: #ffca70; }
+.pit-arrival span { font-size: 15px; display: flex; align-items: center; gap: 10px; }
+.pit-arrival span::before { content: ''; width: 9px; height: 9px; transform: rotate(45deg); border: 2px solid #ffca70; }
+@media (prefers-reduced-motion: no-preference) {
+	.pit-arrival span::before { animation: pit-arrival-beacon 1.45s infinite ease-in-out; }
+	@keyframes pit-arrival-beacon { 50% { opacity: .4; transform: rotate(135deg); background: #ffca70; } }
+}
+.pit-arrival.castle { --still: url('../atlas/castle.webp'); }
+.pit-arrival.kestrel { --still: url('../atlas/kestrel.webp'); }

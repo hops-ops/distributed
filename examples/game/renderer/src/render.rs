@@ -929,15 +929,23 @@ impl PitRenderer {
     }
 
     /// Without a graphics card it takes many seconds to translate a shader. Do
-    /// without those that only save time, and make none ready before its use.
+    /// without those that only save time.
     #[wasm_bindgen(js_name = spareShaders)]
     pub fn spare_shaders(&self) {
         if let Some(env) = &mut self.inner.borrow_mut().environment {
             env.solid = Arc::clone(&env.stones[ruin::SOLID]);
             env.idols[0] = Arc::clone(&env.idols[1]);
-            env.shot_prepared = true;
-            env.road_prepared = true;
         }
+    }
+
+    /// The first picture is there: have the shaders translated that others take.
+    #[wasm_bindgen(js_name = prepareMore)]
+    pub fn prepare_more(&self) -> Result<(), JsValue> {
+        let mut inner = self.inner.borrow_mut();
+        if let Some(env) = &mut inner.environment {
+            env.road_due = true;
+        }
+        inner.prepare_shot().map_err(|e| JsValue::from_str(&e))
     }
 
     #[wasm_bindgen(js_name = setReducedMotion)]
@@ -4212,13 +4220,17 @@ impl Inner {
                 }
                 effect.opacity = opacity;
             }
-            if let (Some(look), Some(&handle)) = (&row.look, effect.slot.meshes.first()) {
-                let node = self
-                    .gpu
-                    .scene_mut()
-                    .get_mut(handle)
-                    .map_err(|err| err.to_string())?;
-                look.update(node, row.radius);
+            if let Some(look) = &row.look {
+                for &mesh in &effect.slot.meshes {
+                    let node = self
+                        .gpu
+                        .scene_mut()
+                        .get_mut(mesh)
+                        .map_err(|err| err.to_string())?;
+                    if node.visible {
+                        look.update(node, row.radius);
+                    }
+                }
             }
             self.gpu
                 .scene_mut()
@@ -4284,6 +4296,7 @@ impl Inner {
             self.overlay_material(row.color, opacity)
         };
         let geometry = match slot.kind {
+            EffectKind::Beam if row.look.is_some() => Arc::clone(&self.particles.ribbon),
             EffectKind::Beam => Arc::clone(&self.beam_geom),
             EffectKind::Spark
                 if row
@@ -4311,7 +4324,7 @@ impl Inner {
             }
             EffectKind::Marker => Arc::clone(&self.sphere_geom),
         };
-        let mut poses = Vec::new();
+        let (mut poses, mut reach) = (Vec::new(), Vec::new());
         if slot.kind == EffectKind::Beam {
             let first = row.points[0];
             let local = |point: [f64; 3]| {
@@ -4321,17 +4334,23 @@ impl Inner {
                     first[1] - point[1],
                 )
             };
-            for pair in row.points.windows(2) {
-                let (a, b) = (local(pair[0]), local(pair[1]));
+            let legs = row.points.windows(2).map(|p| (local(p[0]), local(p[1])));
+            let whole: f64 = legs.clone().map(|(a, b)| a.distance(b)).sum();
+            let mut gone = 0.;
+            for (a, b) in legs {
                 let length = a.distance(b);
                 if length < 0.0001 {
                     continue;
                 }
+                // The shader of a look makes its own width.
+                let width = if row.look.is_some() { 1. } else { row.radius };
                 poses.push((
                     (a + b) / 2.0,
-                    Vector3::new(row.radius, length, row.radius),
+                    Vector3::new(width, length, width),
                     Quaternion::from_rotation_arc(Vector3::Y, (b - a) / length),
                 ));
+                reach.push([gone / whole, length / whole]);
+                gone += length;
             }
         } else {
             let (position, rotation) = if let Some(n) = row.normal {
@@ -4379,6 +4398,9 @@ impl Inner {
                     // A recycled spark slot may hold a disc or a dart bundle.
                     mesh.geometry = Arc::clone(&geometry);
                     mesh.materials[0] = Arc::clone(&material);
+                    if let (Some(_), Some(leg)) = (&row.look, reach.get(i)) {
+                        particles::lay(&mut mesh.materials[0], *leg);
+                    }
                 }
             }
         }
@@ -4820,13 +4842,10 @@ impl Inner {
                 *intensity = std::f64::consts::PI * 0.6 * sky.light;
             }
         }
-        if self.environment.as_ref().is_some_and(|e| !e.shot_prepared) {
-            self.prepare_shot()?;
-        }
         let warmup = if let Some(env) = &mut self.environment {
             // A car parked outside the district may be the next visit's
             // starting point. Prepare the route there as well as in town.
-            if !env.road_prepared
+            if env.road_due
                 && (self.street.current.id() != 0
                     || self
                         .rooms

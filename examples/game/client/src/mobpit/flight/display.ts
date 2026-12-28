@@ -76,38 +76,6 @@ function bindings(s: Instruments, pad: boolean): string[][] {
 	return list;
 }
 
-/** Hide the cold WebGPU compilation and the short interval when only
- * placeholder bodies are available. The background is an in-engine still. */
-export function flightArrival(signal: AbortSignal) {
-	const preload = document.createElement('link');
-	preload.rel = 'preload';
-	preload.as = 'fetch';
-	preload.crossOrigin = 'anonymous';
-	preload.href = '/mobpit-renderer/vesper/vesper-v2.zst';
-	document.head.append(preload);
-	const page = document.createElement('section');
-	page.className = 'ks-arrival';
-	page.innerHTML = `
-		<div>
-			<small>Mob Pit &nbsp; / &nbsp; Airfield</small>
-			<h1>Kestrel Sound</h1>
-			<span role="status">Preparing aircraft</span>
-		</div>`;
-	const label = page.querySelector('span')!;
-	document.body.append(page);
-	const remove = () => { page.remove(); preload.remove(); };
-	signal.addEventListener('abort', remove, {once: true});
-	return {
-		joining() { put(label, 'Joining the airfield'); },
-		show() {
-			if (!page.isConnected || page.classList.contains('ks-arrived')) return;
-			page.classList.add('ks-arrived');
-			window.setTimeout(remove, 550);
-		},
-		remove
-	};
-}
-
 /** The overlay projects the actual step and never supplies a boarding
  * action. Its only interactive controls are navigation and presentation. */
 export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, host: boolean) {

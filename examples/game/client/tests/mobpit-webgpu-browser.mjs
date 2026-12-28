@@ -9,13 +9,13 @@ import { createMobPitClient, MobPitApi } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage, sleep, until } from './helpers/demo-server.mjs';
 import { ADMIN_SECRET } from './helpers/mobpit.mjs';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { openPit, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const screenshotDir = process.env.MOBPIT_WEBGPU_SCREENSHOTS;
 async function screenshot(page, name) {
 	if (!screenshotDir) return;
 	mkdirSync(screenshotDir, { recursive: true });
-	await page.screenshot({ path: join(screenshotDir, `${name}.png`) });
+	await picture(page, { path: join(screenshotDir, `${name}.png`) });
 }
 
 /** Decode the two real compositor captures in Chromium, avoiding a second
@@ -114,7 +114,7 @@ test('WebGPU and Babylon orbit, zoom and presentation agree across the four biom
 					)
 				);
 				await sleep(2350);
-				const captures = await Promise.all(tabs.map(({ page }) => page.screenshot()));
+				const captures = await Promise.all(tabs.map(({ page }) => picture(page)));
 				if (screenshotDir) {
 					mkdirSync(screenshotDir, { recursive: true });
 					captures.forEach((capture, i) =>

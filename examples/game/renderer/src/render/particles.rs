@@ -13,6 +13,7 @@ pub(super) enum Kind {
     Water,
     Fragments,
     Canister,
+    Bolt,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +37,8 @@ pub(super) struct Look {
 
 pub(super) struct Particles {
     program: Arc<ShaderProgram>,
+    light: Arc<ShaderProgram>,
+    pub ribbon: Arc<BufferGeometry>,
     pub fragments: Arc<BufferGeometry>,
     pub volume: Arc<BufferGeometry>,
     pub canister: Arc<BufferGeometry>,
@@ -43,11 +46,15 @@ pub(super) struct Particles {
 
 impl Particles {
     pub async fn new(gpu: &GpuApp) -> Result<Self, String> {
-        let shader = ShaderProgram::new(gpu.renderer(), include_str!("particles.wgsl"), &[])
-            .await
-            .map_err(|e| e.to_string())?;
+        let (program, light) = futures_util::try_join!(
+            ShaderProgram::new(gpu.renderer(), include_str!("particles.wgsl"), &[]),
+            ShaderProgram::new(gpu.renderer(), include_str!("bolt.wgsl"), &[]),
+        )
+        .map_err(|e| e.to_string())?;
         Ok(Self {
-            program: Arc::new(shader),
+            program: Arc::new(program),
+            light: Arc::new(light),
+            ribbon: Arc::new(ribbon()?),
             fragments: Arc::new(fragments()?),
             volume: sphere_geometry(32)?,
             canister: Arc::new(canister()?),
@@ -55,6 +62,9 @@ impl Particles {
     }
 
     pub fn material(&self, row: &EffectRow, look: &Look) -> Arc<Material> {
+        if look.kind == Kind::Bolt {
+            return self.bolt(row.color, row.radius);
+        }
         let mut m = MeshBasicMaterial::default();
         let p = &mut m.properties;
         p.vertex_program = Some(self.program.clone());
@@ -87,6 +97,27 @@ impl Particles {
         ];
         Arc::new(Material::Basic(m))
     }
+
+    /// A shot of light, for a ribbon that is as long as its way.
+    pub fn bolt(&self, color: u32, radius: f64) -> Arc<Material> {
+        let mut m = MeshBasicMaterial::default();
+        let p = &mut m.properties;
+        p.vertex_program = Some(self.light.clone());
+        p.side = Side::Double;
+        p.fog = false;
+        p.transparent = true;
+        p.depth_write = false;
+        p.blending = Some(super::ruin::over());
+        p.color = palette(color);
+        p.vertex_uniforms[1][0] = radius as f32;
+        Arc::new(Material::Basic(m))
+    }
+}
+
+/// Where on the whole way of a bolt one leg begins, and how much of it that is.
+pub(super) fn lay(bolt: &mut Arc<Material>, [begin, part]: [f64; 2]) {
+    let shape = &mut Arc::make_mut(bolt).properties_mut().vertex_uniforms[1];
+    (shape[1], shape[2]) = (begin as f32, part as f32);
 }
 
 impl Look {
@@ -122,6 +153,24 @@ fn canister() -> Result<BufferGeometry, String> {
         uv.extend([v.finish, v.detail[0]]);
     }
     mesh_from(xyz, uv, shape.indices)
+}
+
+// One metre along y, and as wide as its shader makes it. It is cut finer near
+// its start, which may be next to the eye.
+fn ribbon() -> Result<BufferGeometry, String> {
+    const CUTS: u32 = 12;
+    let (mut xyz, mut uv, mut indices) = (vec![], vec![], vec![]);
+    for i in 0..=CUTS {
+        let y = (i as f32 / CUTS as f32).powi(3);
+        for side in [-1., 1.] {
+            xyz.extend([side, y - 0.5, 0.]);
+            uv.extend([side, y]);
+        }
+    }
+    for i in (0..CUTS).map(|i| 2 * i) {
+        indices.extend([0, 1, 2, 2, 1, 3].map(|j| i + j));
+    }
+    attribute_mesh(xyz, uv, indices)
 }
 
 // Each four-faced dart travels on its own arc, along the collision

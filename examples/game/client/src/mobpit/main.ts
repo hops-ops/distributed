@@ -1071,7 +1071,7 @@ function popup(key: string, zoneId: string, x: number, y: number, text: string, 
 	stage.labels.set(`popup:${key}`, p.mesh, text, 0.6, `pit-pop ${className}`);
 }
 
-// A laser that came through from the room next door: that room's leg of it.
+// Another player's laser, or a leg of one that came from the room next door.
 pit.on('beam', (b, zoneId) => {
 	const points = [placeIn(zoneId, b.x, b.y, b.z), ...b.path.map((h) => placeIn(zoneId, h.x, h.y, h.z)), placeIn(zoneId, b.endX, b.endY, b.endZ)];
 	beam(points, b.hit !== undefined ? beamMats.hit : beamMats.miss, 0.04, BEAM_MS * 2);
