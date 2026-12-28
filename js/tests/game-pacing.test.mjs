@@ -222,3 +222,29 @@ test('a room that runs slower than its rate does not fall further and further be
 	const story = await play({ seconds: 20, roomRate: 28 });
 	assert.ok(story.at(-1).pending <= story[2].pending + 3, JSON.stringify(story));
 });
+
+test('inputs that waited in one room do not slow the player down in the next', async () => {
+	const network = new FakeNetwork();
+	const scheduler = new FakeScheduler();
+	network.onMessage = (conn, m) => {
+		if (m.type === 'Hello') conn.send(welcome({ zoneId: conn.zoneId, serverTime: 10_000 }));
+		// The next room has not answered a Ping yet.
+		if (m.type === 'Ping' && conn.zoneId === 'z1') conn.send({ type: 'Pong', clientTime: m.clientTime, serverTime: 10_000 });
+	};
+	const client = new GameClient({
+		url: (zone) => `ws://game.test/zones/${zone}`,
+		ticket: () => 't',
+		socket: network.factory,
+		scheduler,
+		prediction: { encodeInput: () => new Uint8Array(1), predict: (s) => s, controlledEntity: () => 1 }
+	});
+	await client.connect('z1');
+	await scheduler.advance(1_100);
+	for (let i = 0; i < 7; i += 1) client.sendInput(1);
+	for (let i = 0; i < 30; i += 1) network.last('z1').send(delta({ serverTick: 101 + i }));
+	assert.equal(client.waitingInputs, 7);
+	await client.connect('z2');
+	network.last('z2').send(delta({ creates: [avatar(1, 0)] }));
+	assert.equal(client.waitingInputs, 0);
+	client.close();
+});

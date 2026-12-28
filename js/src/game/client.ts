@@ -741,7 +741,11 @@ export class GameClient<TInput = unknown> {
 	}
 
 	#noteWaits({ clock, welcome }: GameConnection): void {
-		if (!clock.synced) return;
+		if (!clock.synced) {
+			// A new connection: what waited at the last one says nothing here.
+			this.#waits.length = 0;
+			return;
+		}
 		const underWay = Math.ceil((clock.rtt * (welcome?.tickRate || 30)) / 1000);
 		this.#waits.push(Math.max(0, this.pendingInputCount - underWay));
 		if (this.#waits.length > WAITS) this.#waits.shift();
