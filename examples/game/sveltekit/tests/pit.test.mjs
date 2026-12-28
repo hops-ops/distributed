@@ -65,7 +65,7 @@ function start(command, args, options, ready) {
 	};
 }
 
-test('authenticated WebGPU room and live read models for two players', { timeout: 900_000 }, async () => {
+test('authenticated WebGPU room and live read models for two players', { timeout: 1_200_000 }, async () => {
 	// A software renderer translates every shader again on each of the five pages
 	// here, for minutes in all. A timeout should say where they went.
 	const began = performance.now();
@@ -220,7 +220,9 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		// Chromium withholds animation callbacks. Use real keyboard controls
 		// and poll on the simulation clock there. Hardware keeps pointer tests.
 		const tick = gpu?.fallback ? { polling: 50 } : {};
-		const ready = { ...tick, timeout: gpu?.fallback ? 90_000 : 45_000 };
+		// A picture counts once all its shaders are translated. Without a graphics card
+		// that takes minutes.
+		const ready = { ...tick, timeout: gpu?.fallback ? 300_000 : 45_000 };
 		const activate = async control => {
 			if (!gpu?.fallback) return control.click();
 			await control.waitFor();
@@ -287,12 +289,12 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				return game.scene?.getActiveIndices() > 0;
 			}, null, ready).catch(report('World did not render'));
 			step(`world drawn by ${backend.split(' ')[0]}`);
-			// A software renderer still translates the shaders of that picture, for
-			// longer than the next click may take.
+			// A software renderer still works on that picture, for longer than the next
+			// click may take.
 			if (gpu?.fallback && backend !== 'babylon') {
 				await p.evaluate(() => document.querySelector('canvas#stage').getContext('webgpu')
 					.getConfiguration().device.queue.onSubmittedWorkDone());
-				step('shaders translated');
+				step('picture finished');
 			}
 		};
 		await waitForGame(page);
