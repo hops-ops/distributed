@@ -8,22 +8,22 @@ const NEAR: f32 = 50.;
 
 pub(crate) type Rims = [[f32; 4]; WAYS / 4];
 
-/// Heights on a square grid around the origin, row by row.
+/// Heights on a square grid, row by row, with its lines at the same places both ways.
 pub(crate) struct Land {
     pub heights: Vec<f32>,
-    pub spacing: f32,
+    pub axis: Vec<f32>,
 }
 
 impl Land {
     /// The height at a place, or nothing past the edge.
     fn at(&self, place: [f32; 2]) -> Option<f32> {
-        let side = self.heights.len().isqrt();
-        let p = place.map(|v| v / self.spacing + 0.5 * (side - 1) as f32);
-        if p.iter().any(|v| !(0. ..(side - 1) as f32).contains(v)) {
-            return None;
-        }
-        let [i, j] = p.map(|v| v as usize);
-        let [u, v] = p.map(f32::fract);
+        let side = self.axis.len();
+        let find = |v: f32| {
+            let i = self.axis.partition_point(|&line| line <= v);
+            let from = *self.axis.get(i.checked_sub(1)?)?;
+            Some((i - 1, (v - from) / (self.axis.get(i)? - from)))
+        };
+        let ((i, u), (j, v)) = (find(place[0])?, find(place[1])?);
         let row = |j: usize| {
             let k = i + j * side;
             self.heights[k] + u * (self.heights[k + 1] - self.heights[k])
@@ -56,15 +56,19 @@ mod tests {
     #[test]
     fn a_hill_stands_before_the_sky_only_where_it_is() {
         // 100 m east and 20 m south of the middle, 40 m high, on level ground.
-        let (side, spacing) = (81, 8.);
-        let axis = |k: usize| (k as f32 - 40.) * spacing;
-        let hill = |k: usize| {
-            let away = (axis(k % side) - 100.).hypot(axis(k / side) - 20.);
-            (40. - away).max(0.)
-        };
+        // Around it the lines are closer together.
+        let lines = |from: i32, to: i32, spacing: f32| (from..to).map(move |k| k as f32 * spacing);
+        let axis: Vec<f32> = lines(-40, -10, 8.)
+            .chain(lines(-40, 80, 2.))
+            .chain(lines(20, 41, 8.))
+            .collect();
+        let hill = |y: f32, x: f32| (40. - (x - 100.).hypot(y - 20.)).max(0.);
         let land = Land {
-            heights: (0..side * side).map(hill).collect(),
-            spacing,
+            heights: axis
+                .iter()
+                .flat_map(|&y| axis.iter().map(move |&x| hill(y, x)))
+                .collect(),
+            axis: axis.clone(),
         };
         let rims = land.rims([0., 0.], 1.7);
         let rim = |way: f32| {

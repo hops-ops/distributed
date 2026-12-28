@@ -8,8 +8,21 @@ use game_sim::mobpit::upland::upland;
 const REACH: i32 = 16;
 /// The sheet moves in steps of this many rooms.
 const STEP: i32 = 4;
-/// Samples along a room.
-const FINE: i32 = 5;
+/// Rooms from the middle of the sheet that are sampled more closely. The hero is up to
+/// half of a step from there.
+const CLOSE: i32 = 8;
+
+/// Where the sheet is sampled along a room, from its corner on.
+fn samples(room: i32) -> impl Iterator<Item = f32> + Clone {
+    let count = if (-CLOSE..CLOSE).contains(&room) {
+        15
+    } else {
+        5
+    };
+    let spacing = ROOM_SIZE / count as f32;
+    // The sheet ends with the corner of the last one.
+    (0..if room == REACH { 1 } else { count }).map(move |i| i as f32 * spacing - HALF)
+}
 
 pub(super) struct Vista {
     material: Arc<Material>,
@@ -94,27 +107,28 @@ impl Vista {
 }
 
 fn sheet((seed, x, y): (u32, i32, i32)) -> Result<Option<(BufferGeometry, Land)>, String> {
-    let side = REACH * 2 * FINE + 1;
-    let spacing = ROOM_SIZE / FINE as f32;
+    let ctx = PitRoomContext { seed, x, y };
+    let place = |room: i32, local: f32| room as f32 * ROOM_SIZE + local;
+    let axis: Vec<f32> = (-REACH..=REACH)
+        .flat_map(|room| samples(room).map(move |local| place(room, local)))
+        .collect();
     let (mut positions, mut phase, mut rock) = (Vec::new(), Vec::new(), Vec::new());
-    for j in 0..side {
-        for i in 0..side {
-            let room = |i: i32| i.div_euclid(FINE) - REACH;
-            let local = |i: i32| i.rem_euclid(FINE) as f32 * spacing - HALF;
-            let (a, b) = (room(i), room(j));
-            let upland = upland(seed, (x + a, y + b));
-            let height = upland.mountain(local(i), local(j));
-            rock.extend(strata::code(upland.rock(local(i), local(j))));
-            let at = |room: i32, local: f32| room as f32 * ROOM_SIZE + local;
-            positions.extend([at(a, local(i)), height, at(b, local(j))]);
-            let ctx = PitRoomContext { seed, x, y };
-            phase.extend(crate::hydrology::phase(
-                &ctx,
-                at(a, local(i)),
-                at(b, local(j)),
-            ));
+    for b in -REACH..=REACH {
+        let row: Vec<_> = (-REACH..=REACH)
+            .map(|a| (a, upland(seed, (x + a, y + b))))
+            .collect();
+        for v in samples(b) {
+            for (a, upland) in &row {
+                for u in samples(*a) {
+                    let at = [place(*a, u), place(b, v)];
+                    positions.extend([at[0], upland.mountain(u, v), at[1]]);
+                    rock.extend(strata::code(upland.rock(u, v)));
+                    phase.extend(crate::hydrology::phase(&ctx, at[0], at[1]));
+                }
+            }
         }
     }
+    let side = axis.len();
     let mut indices = Vec::new();
     for j in 0..side - 1 {
         for i in 0..side - 1 {
@@ -133,7 +147,7 @@ fn sheet((seed, x, y): (u32, i32, i32)) -> Result<Option<(BufferGeometry, Land)>
     }
     let land = Land {
         heights: positions.iter().skip(1).step_by(3).copied().collect(),
-        spacing,
+        axis,
     };
     let mut mesh = mesh_from(positions, rock, indices)?;
     mesh.set_attribute(
