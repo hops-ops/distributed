@@ -7,7 +7,7 @@ use distributed_game_world::architecture::{
     add, blend, gateway, portal_ring, rock_cut, tint,
     trees::{self, Plant},
     BuildingStyle, Color, FireBowl, Mesh as Architecture, Palette, PavedDeck, Point, Random,
-    Recipe, Surface, BRONZE, DEEP_TEAL, GOLD,
+    Recipe, Surface, BRONZE, GOLD,
 };
 #[cfg(test)]
 use game_sim::mobpit::DWELLING_FOUNDATION_LOOK;

@@ -25,7 +25,8 @@ impl Finish {
         let value = stone[0] * 0.21 + stone[1] * 0.72 + stone[2] * 0.07;
         let mineral = blend(stone, [value; 3], 0.42);
         match self.class {
-            _ if self.inlay => blend(mineral, DEEP_TEAL, 0.52),
+            // Setts of slate around the square.
+            _ if self.inlay => blend(mineral, [0.17, 0.19, 0.21], 0.62),
             1 => blend(mineral, palette.rock, 0.21),
             4 => blend(mineral, [0.68, 0.58, 0.48], 0.28),
             _ => mineral,
@@ -656,7 +657,8 @@ fn emit_stone(
         }
     }
     let [r, g, b] = site.finish.stone(palette);
-    let tint_shift = rng.range(-0.095, 0.125);
+    // A path is laid from one quarry.
+    let tint_shift = rng.range(-0.025, 0.04);
     let color = tint(
         [r * (1. + tint_shift), g, b * (1. - tint_shift)],
         rng.range(0.83, 1.15),

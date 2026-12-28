@@ -56,6 +56,22 @@ fn use_finish(s:VertexOut,id:i32)->bool{
 }
 
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
+// Round crusts of lichen on old paving, a few centimetres wide: how much of a place
+// they cover, and which kind it is.
+fn crusts(p:vec2<f32>,fray:f32)->vec2<f32>{
+    let q=p*9.;
+    let base=floor(q-.5);
+    var most=vec2(0.);
+    for(var k=0;k<4;k++){
+        let i=base+vec2(f32(k&1),f32(k>>1u));
+        let r=stone_cell(vec3(i.x,5.,i.y),360.);
+        let own=stone_cell(vec3(i.y,11.,i.x),360.);
+        let wide=(.10+.36*r.z*r.z)*step(own.x,.72);
+        let inside=1.-smoothstep(.78,1.02,length(q-i-.3-.4*r.xy)/max(wide,.001)+.7*(fray-.5));
+        if inside>most.x {most=vec2(inside,own.y);}
+    }
+    return most;
+}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let id=craft(s);
     let paved=pavement(s);
@@ -176,13 +192,19 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let lip=clamp(s.uv2.x,0.,1.);
         let locally=1.-smoothstep(.12,.93,albedo.a*.59+grit_value*.56);
         let pockets=clamp(smoothstep(.44,1.,lip)*.73+lip*.22-.18+weather*.29+(locally-.5)*.43,0.,1.);
-        let mineral=mix(vec3(.76,.81,.86),vec3(1.08,.95,.78),smoothstep(.18,.69,.28*value+.54*strata+.18*crust));
+        let mineral=mix(vec3(.82,.83,.82),vec3(1.,.95,.85),smoothstep(.18,.69,.28*value+.54*strata+.18*crust));
         let aged=mix(vec3(1.,.99,.98),vec3(.64,.58,.46),smoothstep(.41,.93,pockets+.17*(dust.a-.35)));
         let cavity=mix(.83,1.,craft_detail.w)*mix(.61,1.,grit.w);
         let dry=s.color.rgb*min(1.44,face*grain)*(.70+.14*strata)*mineral*aged*cavity;
         let moss=smoothstep(.71,.96,pockets+.20*crust-.16*strata+(.42-grit_value)*.65+.31*(dust.a-.34));
         let plant=mix(vec3(.046,.058,.019),vec3(.204,.257,.085),clamp(.1+grain*.56+weather*.45,0.,1.));
-        masonry=mix(dry,plant*grain*cavity,.73*moss*select(.18,1.,id==2 || id==3));
+        var old=.80*dry;
+        if near_rock>0. {
+            let crusted=crusts(paver_p,grit_value+.5*(dust.a-.35)+.15);
+            let spots=crusted.x*near_rock*smoothstep(.36,.62,crust+.25*(strata-.5));
+            old=mix(old,mix(vec3(.43,.44,.37),vec3(.42,.35,.15),step(.86,crusted.y))*(.62+.55*grain*cavity),.62*spots);
+        }
+        masonry=mix(old,plant*grain*cavity,.73*moss*select(.18,1.,id==2 || id==3));
         craft_detail.b=clamp(.72+.42*(grit.b-.6)+.19*(.47-albedo.a)+pockets*.15,.55,.96);
         if id==6 {
             masonry=mix(masonry,s.color.rgb*grain*(.64+.51*value),.58);
