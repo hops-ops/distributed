@@ -360,6 +360,30 @@ impl Piece {
     /// it that something could fit in, no box covers that.
     pub fn blocks(&self, plan: &Plan) -> Vec<[V3; 2]> {
         let seat = self.seat(plan);
+        let blocks = self.filled(seat).into_iter();
+        blocks.map(|ends| around(seat, ends)).collect()
+    }
+
+    /// The four corners of each side of those boxes, bent like it is, in the room.
+    /// The last one is across from the first.
+    pub fn sides(&self, plan: &Plan) -> Vec<[V3; 4]> {
+        let (seat, frame) = (self.seat(plan), plan.frame(self));
+        let blocks = self.filled(seat).into_iter();
+        let sides = blocks.flat_map(|ends| (0..6).map(move |side| (ends, side)));
+        let corners = sides.map(|(ends, side)| {
+            let axis = side / 2;
+            std::array::from_fn(|i| {
+                let mut at = ends[side % 2];
+                at[(axis + 1) % 3] = ends[i & 1][(axis + 1) % 3];
+                at[(axis + 2) % 3] = ends[i >> 1][(axis + 2) % 3];
+                frame.place(seat.point(at.map(f32::from)))
+            })
+        });
+        corners.collect()
+    }
+
+    /// Those boxes in voxels.
+    fn filled(&self, seat: &Seat) -> Vec<[[u8; 3]; 2]> {
         let cell = seat.cell();
         let mut out = Vec::new();
         let mut open = vec![[[0; 3], seat.grid]];
@@ -386,7 +410,7 @@ impl Piece {
                 None
             };
             let Some((k, first)) = long else {
-                out.push(around(seat, ends));
+                out.push(ends);
                 continue;
             };
             let (mut left, mut right) = (ends, ends);

@@ -110,6 +110,7 @@ pub(super) struct Environment {
     pub temple: temple::Temple,
     pub grotto: grotto::Grotto,
     pub shards: Arc<Material>,
+    pub snow: Arc<Material>,
     pub stones: ruin::Looks,
     /// Those of them that the view does not open.
     pub solid: Arc<Material>,
@@ -290,6 +291,7 @@ impl Environment {
             temple,
             grotto,
             shards,
+            snow,
             [stones, fronts],
             dust,
             vista,
@@ -305,6 +307,7 @@ impl Environment {
             temple::Temple::new(gpu, &field),
             grotto::Grotto::new(gpu, &field),
             shards::material(gpu, &field),
+            drifts::material(gpu, &field),
             ruin::looks(gpu, &field, &pages),
             ruin::Dust::new(gpu, &field),
             vista::Vista::new(gpu, &field),
@@ -468,6 +471,7 @@ impl Environment {
             temple,
             grotto,
             shards,
+            snow,
             solid: Arc::new(ruin::solid(&stones[0])),
             stones,
             fronts,
@@ -960,6 +964,13 @@ impl Environment {
                 radiance[i * 2 + 1] = placement.radius;
             }
         }
+        // The roofs of a city are only painted white.
+        let walls = if layout.city.is_empty() {
+            architecture::blanket::of_mesh(&structures, |x, y| sample_height(terrain, x, y))
+        } else {
+            Vec::new()
+        };
+        let drifts = drifts::Drifts::on(walls);
         let mut uv = architecture::facade_uv(&structures);
         architecture::city::charts(&structures, &tags, &mut uv);
         let upland = game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y));
@@ -1012,6 +1023,7 @@ impl Environment {
                 light: None,
                 footings,
                 fragments: None,
+                drifts,
             },
             trees,
         ))
