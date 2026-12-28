@@ -66,10 +66,11 @@ fn sunward(ray:vec3<f32>)->vec3<f32> {
     let k=.5+.5*dot(ray.xz,sun)/max(length(ray.xz)*length(sun),1.e-5);
     return climate.glow.rgb*(k*k*k-.3);
 }
-// The sky, grey under clouds, without its details. Clouds that rain are darker than
+// The sky, grey under clouds and in fog, without its details. Clouds that rain are darker than
 // the haze below them.
 fn heaven(ray:vec3<f32>)->vec3<f32> {
-    let high=mix(vec3(.20,.34,.62)*(.06+.94*climate.sun.w),climate.haze.rgb,smoothstep(.35,.85,climate.air.x));
+    let clear=(1.-smoothstep(.35,.85,climate.air.x))*(1.-climate.glow.w);
+    let high=mix(climate.haze.rgb,vec3(.20,.34,.62)*(.06+.94*climate.sun.w),clear);
     let wet=max(max(climate.field.z,climate.air.z),.6*climate.heat.x);
     return mix(climate.haze.rgb,high,smoothstep(0.,.6,ray.y))*(1.-.42*wet*smoothstep(.02,.25,ray.y));
 }
