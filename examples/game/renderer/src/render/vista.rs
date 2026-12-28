@@ -100,8 +100,7 @@ impl Vista {
         let Some((_, Some((_, land)))) = &self.drawn else {
             return [[-2.; 4]; _];
         };
-        // The sheet begins and ends with a corner of a room.
-        let [x, y] = self.away.map(|v| v + HALF);
+        let [x, y] = self.away;
         land.rims([x + eye.x as f32, y - eye.z as f32], eye.y as f32)
     }
 }

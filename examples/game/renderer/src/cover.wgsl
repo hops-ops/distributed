@@ -90,8 +90,11 @@ fn leaf_skin(s:VertexOut,shape:i32,pigment:vec3<f32>,p:vec2<f32>,number:f32,fine
     // Few do in summer, half of them in autumn. Frost leaves them brown. A
     // clipped hedge and ivy stay green.
     let year=breeze.motion.z;
-    let spent=.45*(1.-smoothstep(.12,.25,abs(year-.5)))+1.75*(1.-smoothstep(.12,.25,abs(year-.75)));
+    let cold=1.-smoothstep(.12,.25,abs(year-.75));
+    let spent=.45*(1.-smoothstep(.12,.25,abs(year-.5)))+1.75*cold;
     let age=1.5*fract(key*3.)-select(select(1.42,1.62,divided)-spent,1.65,shape==12 || shape==IVY)+dry;
+    // In the cold it is darker, and some of it is purple.
+    if shape==IVY {color*=mix(vec3(1.),mix(vec3(.62,.60,.72),vec3(1.05,.50,.75),smoothstep(.6,.9,fract(key*13.))),cold);}
     color=mix(color,color*vec3(1.8,1.25,.7),smoothstep(.0,.45,age));
     color=mix(color,mix(vec3(.150,.105,.052),vec3(.205,.150,.098),smoothstep(.5,1.,spent))*(.5+speck),smoothstep(.45,.70,age));
     color=mix(color,vec3(.10,.055,.028),smoothstep(.80,.88,speck)*step(.55,key)*.8);
@@ -193,6 +196,12 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     var frost=settled.x*max(exposure*(.51+.49*up),.9*terrestrial*smoothstep(.55,.85,up+.3*(high-.5)));
     // On a leaf it lies in lumps, and slides off where the leaf is steep.
     if carved {frost=settled.x*smoothstep(.95,1.20,.72*up+.62*leaf_noise(s.local_position.xz*29.)+.18*leaf_noise(s.local_position.xz*110.))*select(.2,1.,fragment_front);}
+    // Ivy on a roof carries it in pads that cover many leaves, and it slides off walls.
+    if shape==IVY && settled.x>0. {
+        let pads=.65*leaf_noise(s.local_position.xz*6.5)+.35*leaf_noise(s.local_position.xz*31.);
+        lump=smoothstep(.0,.12,pads+.9*(up-.62)-.42)*smoothstep(0.,.5,settled.x);
+        leaf_normal=normalize(mix(leaf_normal,(u.view*vec4(0.,1.,0.,0.)).xyz*select(-1.,1.,fragment_front),.7*lump));
+    }
     frost=max(frost,lump);
     let autumn=(1.-smoothstep(.10,.25,abs(breeze.motion.z-.5)))*.28*terrestrial;
     let wet=settled.y*.12;

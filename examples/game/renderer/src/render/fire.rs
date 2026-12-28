@@ -353,7 +353,7 @@ impl Flames {
                     // No wind blows and no rain falls on one in a room, and the eye is
                     // used to it there by day and by night.
                     let (sample, seen) = if ruin.is_some_and(|r| r.shelters([x, z, up])) {
-                        (crate::exposure::Sample::CALM, 1.7 - 1.1 * sky.sun.night)
+                        (crate::exposure::Sample::CALM, 1.2 - 0.6 * sky.sun.night)
                     } else {
                         let seen = 0.25 + 0.75 * sky.sun.night;
                         (exposure.at(&room.context, [x, z]), seen)

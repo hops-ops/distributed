@@ -191,11 +191,19 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Natural rock is not dressed. It keeps a trace of the region's hue.
     var rock:Stone;
     let natural=id==4 && !paved;
+    var pad=0.; // of snow on it
     if natural {
         rock=bedrock(s.local_position,s.uv,s.local_normal,length(s.view_position),deposits.y);
         let hue=s.color.rgb/max(dot(s.color.rgb,vec3(.2126,.7152,.0722)),.03);
         masonry=rock.color*mix(vec3(1.),hue,.45);
         craft_detail.b=rock.rough;
+        // Snow lies where a rock is flat enough, thick enough to hide its facets. It
+        // stays in the hollows longest.
+        let flat_=s.local_normal.y+.5*rock.tilt.y+.34*(stone_noise(s.local_position,60.)-.5);
+        let least=mix(.95,.52,smoothstep(0.,.8,deposits.x));
+        pad=smoothstep(0.,.15,deposits.x)*smoothstep(least-.06,least+.06,flat_);
+        rock.tilt*=1.-pad;
+        rock.relief=mix(rock.relief,.045+.03*stone_noise(s.local_position,90.),pad);
     }
     let squared=id<4 && !paved && (finish_code(s)&CITY)==0 && !use_finish(s,id);
     if squared {
@@ -203,7 +211,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         masonry=rock.color;
         craft_detail.b=rock.rough;
     }
-    let broken=stone_face(normalize(n+.75*(u.view*vec4(rock.tilt*vec3(1.,1.,-1.),0.)).xyz),s.view_position,rock.relief,1.);
+    let lain=mix(n,(u.view*vec4(0.,1.,0.,0.)).xyz,.6*pad);
+    let broken=stone_face(normalize(lain+.75*(u.view*vec4(rock.tilt*vec3(1.,1.,-1.),0.)).xyz),s.view_position,rock.relief,1.);
     craft_normal=select(craft_normal,broken,natural || squared);
     if climate.region_stone.w>0. && raw_craft(s)<11 && !squared {
         var dye=climate.region_stone.rgb;
@@ -282,7 +291,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Leave only a trace of tinted diffuse pigment on its surface.
     if id==10 && s.uv1.x<0. { masonry=s.color.rgb*.055; }
     let up=smoothstep(.21,.94,s.local_normal.y);
-    var frost=deposits.x*up*select(1.,0.,id==12);
+    var frost=select(deposits.x*up*select(1.,0.,id==12),pad,natural);
     if id==8 && frost>.0 {
         // Powder rests on the ridges of overlapping sprays. The lower folds
         // shed it, exposing the dark needles even under a heavy snowfall.

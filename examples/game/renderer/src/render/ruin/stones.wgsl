@@ -257,7 +257,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Moss keeps to the damp foot of the wall and to ledges.
     let outward=transpose(mat3x3(u.view[0].xyz,u.view[1].xyz,u.view[2].xyz))*normalize(s.normal);
     // No snow gets into a room of the city.
-    let settled=deposition(s.position+.12*outward)*step(-2.5,s.color.b);
+    // The lower edge of a slate looks down, but is out in the open above the next.
+    let open=vec3(outward.x,select(outward.y,abs(outward.y),side<2),outward.z);
+    let settled=deposition(s.position+.12*open)*step(-2.5,s.color.b);
     let room=(1.-fresh)*(1.-inside)*bed;
     if room>0. {
         let damp=stone_noise(select(built,s.position,dressed),60.);
@@ -276,14 +278,22 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     color=max(mix(vec3(dot(color,vec3(.2126,.7152,.0722))),color,1.+.35*drinks),vec3(0.))*(1.-.52*drinks);
     rough=mix(mix(rough,.36,.8*rain.x),.07,rain.y);
     relief*=1.-.85*rain.y;
+    let snow=snowed(cut,settled.x,outward.y+.12*grit,dressed);
+    if snow>0. {
+        // It fills the joints, and lies smooth.
+        relief=mix(relief,.002*grit,snow);
+        look.tilt*=1.-snow;
+        hollow*=1.-snow;
+        ditch.fill*=1.-snow;
+    }
     let drops=dripped(s.position.xz,pixel);
-    let n=normalize(out+(u.view*vec4(mix(look.tilt,vec3(drops.x,0.,drops.y),rain.y),0.)).xyz);
+    // Over an edge it is round.
+    let heap=mix(out,(u.view*vec4(0.,1.,0.,0.)).xyz,.85*snow*(1.-smoothstep(-.2,.3,outward.y)));
+    let n=normalize(heap+(u.view*vec4(mix(look.tilt,vec3(drops.x,0.,drops.y),rain.y),0.)).xyz);
     let lean=turn*(dpdxFine(relief)*r+dpdyFine(relief)*t)/max(abs(dot(dx,r)),1.e-12);
     face=normalize(n-lean*min(1.,1.6/max(length(lean),1.e-6)));
-    // It hangs over the thin lower edges of shingles and slates.
-    let lip=select(0.,1.-smoothstep(.004,.008,dot(s.uv2,abs(climbs))),dressed && outward.y>-.8);
-    let snow=settled.x*smoothstep(.35,.80,outward.y+.12*grit+1.4*lip);
     rough=mix(rough,.80,snow);
+    metal*=1.-snow;
     color=mix(color,SNOW,.94*snow);
     let burnt=burn(s.position,built);
     color=scorched(color,burnt.x);
@@ -380,6 +390,18 @@ fn rained(c:Cut,up:f32,wet:f32)->vec2<f32>{
     let wall=.30+.70*smoothstep(.36,.66,.5*runs+.5*bend.y+.35*exp(-2.5*c.high));
     let level=smoothstep(.55,.90,up);
     return wet*vec2(mix(wall*smoothstep(-.7,-.1,up),1.,level),smoothstep(.985,.998,up)*smoothstep(.46,.58,bend.x));
+}
+// How much of a face snow hides that looks so far up. It melts in patches.
+fn snowed(c:Cut,deep:f32,up:f32,dressed:bool)->f32{
+    if deep<=0. {return 0.;}
+    // It hangs over the lower edges of the boards, tiles and slates of a roof.
+    let steep=length(ascent);
+    let below=(dot(c.half,abs(ascent))-dot(c.on,ascent))/max(steep,.1);
+    let lip=(1.-smoothstep(.030,.045,below))*f32(dressed && c.face<2)*smoothstep(-.85,-.80,up)*(1.-smoothstep(-.12,-.02,up));
+    let lies=max(smoothstep(.35,.80,up),lip);
+    if lies<=0. || deep>.9 {return lies;}
+    let bare=.65*stone_noise(c.place,36.)+.35*stone_noise(c.place,150.);
+    return lies*smoothstep(-.09,.09,1.2*deep-.1-bare);
 }
 // Where water runs down a wall, soot sticks: few streaks, none like the next.
 // Each begins somewhere in its storey, under a ledge or a leak, and thins out

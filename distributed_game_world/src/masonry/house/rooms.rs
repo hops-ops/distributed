@@ -1,6 +1,7 @@
 //! What is within: plasterboard, floors, a kitchen, and some furniture.
 use super::{goods::KILIM, *};
 use crate::masonry::{
+    furniture::GLOBE,
     material::{BRASS, CHROME, LIT, STEEL},
     Form,
 };
@@ -451,7 +452,7 @@ pub fn lamps(front: &Wall) -> Vec<Seat> {
         let seat = front.seat(at, [wide, wide, top - z], material);
         out.push(match material {
             Iron => seat.paint(CLEAN),
-            Glass => seat.paint(LIT).form(chimney::BOWL),
+            Glass => seat.paint(LIT).form(GLOBE),
             _ => seat.paint(WHITE).form(chimney::SHADE),
         });
     };

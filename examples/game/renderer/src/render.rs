@@ -2217,7 +2217,8 @@ fn around(climate: Option<&GpuBuffer>) -> &'static str {
     match climate {
         Some(_) => concat!(
             include_str!("render/climate.wgsl"),
-            include_str!("render/cavern.wgsl")
+            include_str!("render/cavern.wgsl"),
+            include_str!("render/air.wgsl")
         ),
         None => include_str!("render/homeless.wgsl"),
     }
@@ -5783,10 +5784,11 @@ fn caves_around(ctx: &PitRoomContext) -> environment::Caves {
     caves
 }
 
-/// The end of a material's shader: things far off fade into what is behind them.
+/// The end of a material's shader: things far off fade into what is behind them,
+/// and bright ones stay within what a frame can hold.
 const AIR: &str = concat!(
     include_str!("render/air.wgsl"),
-    "fn transform_output(c:vec4<f32>)->vec4<f32>{return cave_air(c);}"
+    "fn transform_output(c:vec4<f32>)->vec4<f32>{let seen=cave_air(c); return vec4(held(seen.rgb),seen.a);}"
 );
 
 // The pinned three-rs fog first mixes by smoothstep(view depth). Babylon's
