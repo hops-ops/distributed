@@ -132,6 +132,9 @@ pub(super) enum Followed {
 pub(super) struct Leg {
     /// Room offset of the room beyond.
     pub step: (i32, i32),
+    /// Where it leaves this room, and how many surfaces it met before.
+    exit: [f32; 3],
+    met: usize,
     /// Where it crosses (that room's coordinates), its direction, the path
     /// and bounces it has left.
     at: [f32; 3],
@@ -158,6 +161,35 @@ impl Leg {
     }
 }
 
+/// A shot as those see it who watch this room. The room beyond shows the rest
+/// of one that `leaves`.
+pub(super) fn beam(
+    shot: u16,
+    by: String,
+    from: [f32; 3],
+    mut path: Vec<LaserHit>,
+    end: [f32; 3],
+    hit: Option<u32>,
+    leaves: Option<&Leg>,
+) -> PitEvent {
+    let end = leaves.map_or(end, |leg| {
+        path.truncate(leg.met);
+        leg.exit
+    });
+    PitEvent::Beam {
+        shot,
+        by,
+        x: from[0],
+        y: from[1],
+        z: from[2],
+        path,
+        end_x: end[0],
+        end_y: end[1],
+        end_z: end[2],
+        hit,
+    }
+}
+
 /// The first place the beam `origin` → `trace` crosses one of the room's
 /// side lines going out, as a leg for the room beyond (`None`: it stayed
 /// inside, or has nothing left).
@@ -175,6 +207,8 @@ pub(super) fn leaving_leg(
     let step = (exit.side[0], exit.side[1]);
     Some(Leg {
         step,
+        exit: exit.point,
+        met: exit.leg,
         at: [
             exit.point[0] - step.0 as f32 * ROOM_SIZE,
             exit.point[1] - step.1 as f32 * ROOM_SIZE,
@@ -677,18 +711,8 @@ impl MobPit {
                 nz: h.normal[2],
             })
             .collect();
-        ctx.broadcast(&PitEvent::Beam {
-            shot,
-            by: by.clone(),
-            x: at[0],
-            y: at[1],
-            z: at[2],
-            path,
-            end_x: trace.end[0],
-            end_y: trace.end[1],
-            end_z: trace.end[2],
-            hit,
-        });
+        let seen = beam(shot, by.clone(), at, path, trace.end, hit, leaves.as_ref());
+        ctx.broadcast(&seen);
         if let Some(id) = hit {
             self.hurt_mob(ctx, killer, id as usize - 1, RANGED_DAMAGE);
             self.aggro_across(id as usize - 1, back, principal.as_str(), at, ctx.tick());

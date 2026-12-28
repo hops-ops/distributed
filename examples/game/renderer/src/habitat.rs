@@ -706,6 +706,17 @@ pub(crate) fn apply_ecology(
     apply_damage(root, (1. - scar.char * 1.35).max(0.), scar);
 }
 
+/// Most tufts and rosettes of a meadow have died back to the ground in winter.
+pub(crate) fn withered(root: &Root) -> bool {
+    root.state.season == botany::Season::Winter
+        && !root.state.cultivated
+        && matches!(
+            root.species.info().recipe,
+            Recipe::Grass | Recipe::Straw | Recipe::Rosette | Recipe::StrapFern
+        )
+        && grid::unit(root.seed ^ 0x5e1d) < 0.65
+}
+
 /// Sample damage onto the original seeded stand before building cover.
 pub(crate) fn apply_damage(root: &mut Root, regrowth: f32, scar: Scar) {
     if root.pebble.is_some()
@@ -737,6 +748,25 @@ pub(crate) fn apply_damage(root: &mut Root, regrowth: f32, scar: Scar) {
 mod tests {
     use super::*;
     use game_sim::mobpit::{pit_room, terrain, DEFAULT_SEED};
+
+    #[test]
+    fn a_meadow_dies_back_in_winter_and_a_bed_does_not() {
+        use botany::Season;
+        let left = |species, season, cultivated| {
+            let stand = (0..400).map(|seed| {
+                let mut root = Root::new(species, [0.; 3], grid::hash32(seed));
+                root.state.season = season;
+                root.state.cultivated = cultivated;
+                root
+            });
+            stand.filter(|root| !withered(root)).count()
+        };
+        let meadow = left(Species::Meadow, Season::Winter, false);
+        assert!((100..180).contains(&meadow), "{meadow}");
+        assert_eq!(left(Species::Meadow, Season::Autumn, false), 400);
+        assert_eq!(left(Species::Meadow, Season::Winter, true), 400);
+        assert_eq!(left(Species::ShrubRose, Season::Winter, false), 400);
+    }
 
     #[test]
     fn a_burning_verge_leaves_the_neighbouring_trunk_and_harvest_intact() {

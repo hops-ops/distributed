@@ -161,7 +161,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let light = .31830989*fires + 1.35*indirect + beam * (1.25*diffuse + 1.5*scatter + vec3(.40,.36,.22));
     let wax = (gleam*(.031+.057*climate.haze.w)+.036*rim*edge) * beam;
     // The game targets an unorm canvas. Convert the leaf radiance here
-    // before the renderer mixes it with the display-space valley fog.
+    // before it goes over into the display-space valley fog.
     let color = max((body*light + wax)*occlusion*paw_shade(s.position), vec3(0.));
-    return vec4(select(12.92*color,1.055*pow(color,vec3(1./2.4))-.055,color>vec3(.0031308)),1.);
+    return aired(vec4(select(12.92*color,1.055*pow(color,vec3(1./2.4))-.055,color>vec3(.0031308)),1.),s);
 }

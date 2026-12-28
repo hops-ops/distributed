@@ -270,25 +270,32 @@ function observeRoadMaterials() {
 	const modules = new WeakMap();
 	window.roadShaders = [];
 	const device = GPUDevice.prototype;
-	const compile = device.createShaderModule, build = device.createRenderPipelineAsync;
+	const compile = device.createShaderModule, build = device.createRenderPipeline, aside = device.createRenderPipelineAsync;
 	device.createShaderModule = function (descriptor) {
 		const module = compile.call(this, descriptor);
 		const match = descriptor.code.match(/fn (sea_runup|plant_flex|sunbeam|splash_up|surf_hash|frond|fall_hash|puff_age|tyre_slot|vesper_fibers)\(/);
 		if (match) modules.set(module, match[1]);
 		return module;
 	};
-	device.createRenderPipelineAsync = async function (descriptor) {
-		const pipeline = await build.call(this, descriptor);
+	const translated = descriptor => {
 		// Droplet deformation only appears in the vertex module. Dust
 		// shares the forest lighting helper in its fragment module.
 		let material = modules.get(descriptor.vertex?.module) ?? modules.get(descriptor.fragment?.module);
 		// Untextured Vesper accessories have normal, UV, colour, UV1 and UV2
 		// attributes. Track only this layout, not every face and hairstyle.
 		if (material === 'vesper_fibers') {
-			if (descriptor.vertex.entryPoint !== 'vs_main_206') return pipeline;
+			if (descriptor.vertex.entryPoint !== 'vs_main_206') return;
 			material += '/' + (descriptor.primitive?.frontFace ?? 'ccw');
 		}
 		if (material) window.roadShaders.push(material);
+	};
+	device.createRenderPipeline = function (descriptor) {
+		translated(descriptor);
+		return build.call(this, descriptor);
+	};
+	device.createRenderPipelineAsync = async function (descriptor) {
+		const pipeline = await aside.call(this, descriptor);
+		translated(descriptor);
 		return pipeline;
 	};
 }
@@ -332,6 +339,7 @@ test('the market car drives over the city limit, locks its wheels, parks on the 
 			return p[14] > 0.11 && p[15] === 0 && renderer.soundFrame()[86] > 0.11;
 		});
 		await page.keyboard.up('KeyW');
+		await page.waitForFunction(() => window.mobpit.feel().complete);
 		assert.deepEqual(await page.evaluate(() => window.roadShaders), prepared);
 		assert.deepEqual(errors, []);
 	} finally {

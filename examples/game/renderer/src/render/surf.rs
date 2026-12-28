@@ -302,7 +302,12 @@ impl Batch {
     ) -> Result<Attach<Self>, String> {
         let buffer = GpuBuffer::zeroed(gpu.renderer(), bytes as u64, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
-        let source = format!("{}\n{}", include_str!("climate.wgsl"), shader);
+        let source = [
+            include_str!("climate.wgsl"),
+            include_str!("air.wgsl"),
+            shader,
+        ]
+        .join("\n");
         let mut resources = bindings.to_vec();
         resources.push(&buffer);
         let shader = ShaderProgram::new(gpu.renderer(), &source, &resources)
@@ -314,7 +319,7 @@ impl Batch {
         p.depth_write = false;
         p.side = Side::Double;
         p.force_single_pass = true;
-        p.fog = true;
+        p.fog = false; // each shader mixes it in
         p.vertex_program = Some(Arc::new(shader));
         geometry.instance_count = Some(capacity as u32);
         Ok(Box::new(move |gpu| {

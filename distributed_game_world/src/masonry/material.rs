@@ -93,7 +93,7 @@ pub const BARK: u8 = 8;
 pub const BURNING: u8 = 9;
 pub const AGED: u8 = 10;
 /// Paints of marble: white without veins, for a statue, and one that has a spiral
-/// cut into its ends. What is fluted has the number of its flutes instead.
+/// cut into its ends. What is fluted and has none has the number of its flutes.
 pub const STATUARY: u8 = 1;
 pub const VOLUTE: u8 = 2;
 /// The paint of plasterboard that is old plaster on laths.
@@ -114,6 +114,8 @@ pub const DIAL: u8 = 7;
 pub const LACQUER: u8 = 8;
 /// Old bronze, green with age. That of an iron railing is one less.
 pub const BRONZE: u8 = 65;
+/// Leaf of gold, on the letters over a shop.
+pub const GILT: u8 = 66;
 /// Of tin: the shade of a lamp, which hangs, and from the last one on drums that
 /// had different colours once.
 pub const SHADE: u8 = 12;

@@ -116,8 +116,6 @@ const GOING: i16 = 205;
 const WHITE: u8 = 1;
 const BLUE: u8 = 3;
 const OILED: u8 = 4;
-/// Colour of cloth.
-const LINEN: u8 = 2;
 
 pub fn shop(key: u32, on: Frame) -> Plan {
     // It begins at the corner of the walls, behind the pavement.

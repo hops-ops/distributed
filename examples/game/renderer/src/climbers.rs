@@ -6,8 +6,7 @@ use crate::{
     wall_layout::{wall_pieces, WallPiece},
 };
 use distributed_game_world::botany::{
-    creep, creeper_mesh, pigment, Colony as SurfaceColony, ColonyEdit, Detail, Joint, Organ,
-    Season, Species, SurfacePoint,
+    creep, creeper_mesh, pigment, Detail, Joint, Organ, Season, Species,
 };
 use distributed_game_world::masonry::{Frame, Material, Plan, Seat, Touch};
 use game_sim::{
@@ -265,164 +264,6 @@ pub(crate) fn append(
     }
 }
 
-/// Seed small colonies on the physical block faces and upper cap. The
-/// connected graph stays on a single stone surface and can spread through
-/// its triangle seams; open gateways have no corresponding surface cells.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a room sample, season and normalized growth climate"
-)]
-pub(crate) fn append_surface_colonies(
-    mesh: &mut Cover,
-    ctx: &PitRoomContext,
-    layout: &PitRoomLayout,
-    terrain: &RoomTerrain,
-    detail: Detail,
-    season: Season,
-    humidity: f32,
-    age: f32,
-    scars: &CoverScars,
-) {
-    let (level, budget, limit) = match detail {
-        Detail::Macro | Detail::Near => (Detail::Mid, 2500, 3),
-        Detail::Mid => (Detail::Far, 900, 3),
-        _ => return,
-    };
-    let seed = grid::mix(ctx.seed, 0x2420, ctx.x, ctx.y);
-    let mut candidates = Vec::new();
-    for piece in wall_pieces(layout.open) {
-        if crate::architecture::natural_wall(ctx, &piece) {
-            continue;
-        }
-        let Some(wall) = Wall::from_piece(&piece) else {
-            continue;
-        };
-        let key = grid::mix(seed, 0x7c, piece.x.round() as i32, piece.y.round() as i32);
-        let along = wall.center + (chance(key, 24) * 2. - 1.) * (wall.half_length - 2.1);
-        let [x, _, z] = wall.point(along, 0., -OUT);
-        if !clear(layout, x, z) {
-            continue;
-        }
-        let Some((ground, _)) = terrain.surface(x, z) else {
-            continue;
-        };
-        let axis = |p: f32| (p + HALF) * grid::CELL / ROOM_SIZE;
-        let moisture = grid::moisture(ctx.seed, (ctx.x, ctx.y), (axis(x), axis(z)));
-        let shade = wall.shade();
-        let rank = chance(key, 19) + 0.36 * moisture + 0.16 * shade;
-        if rank > 0.46 {
-            candidates.push((rank, wall, key, along, ground, moisture));
-        }
-    }
-    candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
-    let mut remaining = budget;
-    for (_, wall, key, along, ground, moisture) in candidates.into_iter().take(limit) {
-        let [x, _, z] = wall.point(along, 0., -OUT);
-        let scar = scars.at([x, z]);
-        let recovery = (1. - scar.char * 1.2).max(0.);
-        if recovery <= 0.01 {
-            continue;
-        }
-        // Species is established by the permanent substrate and shade,
-        // while weather changes the moisture of that same living surface.
-        let niche =
-            (0.76 * moisture + 0.20 * wall.shade() + 0.04 * chance(key, 0x57)).clamp(0., 1.);
-        let profile = if niche > 0.49 {
-            (key % 3) as u8
-        } else {
-            (3 + key % 3) as u8
-        };
-        let wetness = (0.52 * moisture + 0.48 * humidity + 0.12 * wall.shade()).clamp(0., 1.);
-        let cap = ground > 0.76 || chance(key, 77) < 0.38;
-        let cols = 7;
-        let rows = if cap { 3 } else { 4 };
-        let mut points = Vec::with_capacity(cols * rows);
-        let mut indices = Vec::new();
-        // Blockwork is slightly recessed inside the foundation edge. The
-        // colony adheres to that face, clear of the decorative metal bands.
-        let face_base = ground.clamp(0.22, 0.65);
-        let inward = -wall.face.signum();
-        let normal = if wall.along_x {
-            [0., 0., inward]
-        } else {
-            [inward, 0., 0.]
-        };
-        for j in 0..rows {
-            for i in 0..cols {
-                let u = along + (i as f32 / (cols - 1) as f32 - 0.5) * 1.30;
-                let t = j as f32 / (rows - 1) as f32;
-                let (position, normal) = if cap {
-                    (
-                        wall.point(u, WALL_HEIGHT + 0.002, 0.06 + t * 0.20),
-                        [0., 1., 0.],
-                    )
-                } else {
-                    (
-                        wall.point(u, face_base + (1.06 - face_base) * t, 0.007),
-                        normal,
-                    )
-                };
-                points.push(SurfacePoint { position, normal });
-                if i + 1 < cols && j + 1 < rows {
-                    let q = (j * cols + i) as u32;
-                    let n = cols as u32;
-                    indices.extend([q, q + 1, q + n, q + 1, q + n + 1, q + n]);
-                }
-            }
-        }
-        let mut colony = SurfaceColony::from_mesh(&points, &indices);
-        for cell in &mut colony.cells {
-            cell.species = profile;
-        }
-        // Begin on a few joint pockets, then propagate into the attached
-        // neighbors. Reconstructing this age is independent of camera LOD.
-        for idx in [cols + 1, (rows - 1) * cols + 3, cols + 5] {
-            colony.edit(
-                points[idx].position,
-                0.14 + age.clamp(0., 1.) * 0.05,
-                ColonyEdit::Paint {
-                    species: profile,
-                    amount: (0.48 + age.clamp(0., 1.) * 0.30) * recovery,
-                },
-            );
-        }
-        // Reconstruct perennial coverage from the local niche and age.
-        // A single shower changes pigment, not the colony's occupied cells.
-        let substrate = (0.42 + 0.45 * niche + 0.08 * wall.shade()).clamp(0., 1.);
-        let iterations = ((5. + 28. * age.clamp(0., 1.)) * recovery).round() as usize;
-        for _ in 0..iterations {
-            colony.advance(0.65, substrate);
-        }
-        for cell in &mut colony.cells {
-            cell.moisture = if season == Season::Winter {
-                wetness * 0.83
-            } else {
-                wetness
-            };
-        }
-        let share = remaining.min(budget / limit + budget / 6);
-        let mut patch = colony.mesh(level, key);
-        if patch.triangle_count() > share {
-            patch = colony.mesh(Detail::Stand, key);
-        }
-        if cap && season == Season::Winter {
-            // Frost collects on the sky-facing mat. Vertical sheltered
-            // patches preserve their living winter color beneath the rim.
-            let frost = 0.10 + 0.18 * humidity;
-            for color in patch.colors.as_chunks_mut::<3>().0 {
-                for (v, pale) in color.iter_mut().zip([0.75, 0.82, 0.86]) {
-                    *v += (pale - *v) * frost;
-                }
-            }
-        }
-        let cost = patch.triangle_count();
-        if cost <= remaining {
-            remaining -= cost;
-            mesh.append(patch);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,92 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn surface_colonies_follow_real_stone_and_grow_in_seed_order() {
-        let mut found = false;
-        let mut weather_tint = false;
-        for (x, y) in [(0, 0), (-1, -2), (1, 0), (3, 4), (-3, -1)] {
-            let ctx = PitRoomContext {
-                seed: DEFAULT_SEED,
-                x,
-                y,
-            };
-            let layout = pit_room(&ctx);
-            let ground = terrain(&ctx);
-            let build = |age, humidity, scars: &CoverScars| {
-                let mut cover = Cover::default();
-                append_surface_colonies(
-                    &mut cover,
-                    &ctx,
-                    &layout,
-                    &ground,
-                    Detail::Near,
-                    Season::Summer,
-                    humidity,
-                    age,
-                    scars,
-                );
-                cover
-            };
-            let clear = CoverScars::default();
-            let young = build(0., 0.9, &clear);
-            let mature = build(1., 0.9, &clear);
-            assert_eq!(mature, build(1., 0.9, &clear));
-            let dry = build(1., 0.05, &clear);
-            assert_eq!(mature.positions, dry.positions);
-            assert_eq!(mature.indices, dry.indices);
-            weather_tint |= mature.colors != dry.colors;
-            let burnt = CoverScars::from_woodland(&"_".repeat(100));
-            assert_eq!(build(1., 0.9, &burnt), Cover::default());
-            assert!(mature.triangle_count() <= 2500);
-
-            if young.triangle_count() == 0 {
-                continue;
-            }
-            let area = |cover: &Cover| {
-                let p = cover.positions.as_chunks::<3>().0;
-                cover
-                    .indices
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|&[a, b, c]| {
-                        let [a, b, c] = [p[a as usize], p[b as usize], p[c as usize]];
-                        let ab: [f32; 3] = std::array::from_fn(|i| b[i] - a[i]);
-                        let ac: [f32; 3] = std::array::from_fn(|i| c[i] - a[i]);
-                        let n = [
-                            ab[1] * ac[2] - ab[2] * ac[1],
-                            ab[2] * ac[0] - ab[0] * ac[2],
-                            ab[0] * ac[1] - ab[1] * ac[0],
-                        ];
-                        n.iter().map(|v| v * v).sum::<f32>().sqrt() * 0.5
-                    })
-                    .sum::<f32>()
-            };
-            found |= area(&mature) > area(&young);
-            assert!(mature.maps.iter().all(|&m| m == PlantTexture::Surface));
-            let walls: Vec<_> = wall_pieces(layout.open)
-                .iter()
-                .filter(|p| !crate::architecture::natural_wall(&ctx, p))
-                .filter_map(Wall::from_piece)
-                .collect();
-            for &[x, y, z] in mature.positions.as_chunks::<3>().0 {
-                assert!(
-                    walls.iter().any(|w| {
-                        let (along, transverse) = if w.along_x { (x, z) } else { (z, x) };
-                        (transverse - w.face).abs() < 0.38
-                            && (along - w.center).abs() <= w.half_length - 0.65
-                            && (0.0..=WALL_HEIGHT + 0.15).contains(&y)
-                    }),
-                    "outlying colony position {x}, {y}, {z}"
-                );
-            }
-        }
-        assert!(found);
-        assert!(weather_tint);
-    }
-
-    #[test]
-    fn exposed_rock_spans_have_no_floating_masonry_colonies() {
+    fn nothing_climbs_where_rock_stands_for_the_wall() {
         let mut seen = 0;
         for (x, y) in [(-22, -7), (10, -7), (-6, -6), (-14, -4), (9, -6)] {
             let ctx = PitRoomContext {
@@ -642,24 +398,6 @@ mod tests {
             for c in colonies(&ctx, &layout, &ground) {
                 assert!(!on_rock(c.wall.point(c.along, c.ground, 0.)));
             }
-            let mut cover = Cover::default();
-            append_surface_colonies(
-                &mut cover,
-                &ctx,
-                &layout,
-                &ground,
-                Detail::Near,
-                Season::Summer,
-                0.9,
-                1.0,
-                &CoverScars::default(),
-            );
-            assert!(cover
-                .positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .all(|p| !on_rock(*p)));
         }
         assert!(seen >= 3);
     }

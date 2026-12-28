@@ -173,49 +173,6 @@ impl WallFrame {
             stone,
             0.025,
         );
-
-        for _ in 0..(len / 3.5).ceil() as usize {
-            let x = rng.range(-len * 0.45, len * 0.45);
-            // A spread of moss on the cap, trailing small leaves over the edge.
-            let span = rng.range(0.27, 0.68).min(len * 0.25);
-            for _ in 0..5 {
-                let a = (x + rng.range(-span, span)).clamp(-len * 0.5 + 0.04, len * 0.5 - 0.26);
-                let b = a + rng.range(0.09, 0.18);
-                mesh.face_as(
-                    &[
-                        [a, WALL_HEIGHT + 0.002, -d * 0.22],
-                        [a + 0.07, WALL_HEIGHT + 0.003, d * 0.15],
-                        [b, WALL_HEIGHT + 0.002, d * 0.24],
-                        [b + 0.04, WALL_HEIGHT + 0.002, -d * 0.12],
-                    ]
-                    .map(|p| self.point(p)),
-                    tint(palette.moss, rng.range(0.72, 1.12)),
-                    Surface::Foliage,
-                );
-            }
-            for side in [-1., 1.] {
-                let z = side * (d * 0.5 - 0.002);
-                let steps = 3 + (rng.sample() * 5.) as usize;
-                for j in 0..steps {
-                    let y = 1.48 - j as f32 * 0.14;
-                    let x = x + (j as f32 * 1.6).sin() * 0.10;
-                    let color = tint(palette.moss, rng.range(0.72, 1.18));
-                    for sign in [-1., 1.] {
-                        mesh.face_as(
-                            &[
-                                [x, y + 0.05, z],
-                                [x + sign * 0.14, y + 0.015, z],
-                                [x + sign * 0.15, y - 0.12, z],
-                                [x + sign * 0.045, y - 0.07, z],
-                            ]
-                            .map(|p| self.point(p)),
-                            color,
-                            Surface::Foliage,
-                        );
-                    }
-                }
-            }
-        }
     }
 
     // A low-cost coursed block. Most stones meet at a shallow joint, so

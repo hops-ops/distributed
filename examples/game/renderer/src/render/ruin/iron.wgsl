@@ -4,6 +4,7 @@ fn iron(c:Cut)->Finish{
     let q=c.own;
     if c.paint==64 {return railing(c);}
     if c.paint==65 {return bronze(c);}
+    if c.paint==66 {return gilt(c);}
     if c.paint>0 {return tin(c);}
     let blow=strewn(q,.017);
     let slow=grains(q,.060);
@@ -39,6 +40,17 @@ fn bronze(c:Cut)->Finish{
         return Finish(ash*smoothstep(.30,.24,far),.004*crumb.y*fine(c,.010)-.010*smoothstep(.27,.24,far),vec3(0.),.96,0.);
     }
     return Finish(color,relief,vec3(0.),mix(.36+.12*pit.y,.88,green)-.3*rub,.6*max(1.-green,c.fresh));
+}
+// Leaf of gold on a letter. It lies in squares over red clay, which shows where rain
+// has worn it, and a dark line runs around it.
+fn gilt(c:Cut)->Finish{
+    let slow=grains(c.own,.043);
+    let grit=detail(c,c.own,.0016);
+    let worn=smoothstep(.62,.74,.6*slow.x+.3*grit.x+.16*(1.-smoothstep(0.,.006,c.edge)));
+    var color=vec3(.860,.590,.190)*(.80+.30*slow.y);
+    color=mix(color,vec3(.300,.085,.040),.8*worn);
+    color=mix(color,vec3(.045,.030,.022),.85*(1.-smoothstep(.0014,.0024,c.edge))*fine(c,.003));
+    return Finish(color,.0001*slow.z+.00008*grit.y,vec3(0.),mix(.36,.7,worn),.35*(1.-worn));
 }
 // Iron that is painted black every ten years. It rusts first where two pieces
 // meet and rain stands, in pinholes that run out below.

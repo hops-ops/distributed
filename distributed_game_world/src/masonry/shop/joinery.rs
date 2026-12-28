@@ -5,11 +5,12 @@ use super::works::{leans, Face, Sash, Span, Works};
 use super::{
     cuts, joist_at, Concrete, Form, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard,
     ARCH, BACK, BASE, BEAM, BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOIST, JOISTS, LATHED,
-    LINEN, LINTEL, LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RISE, SHEETS, SILL, STEPS, THICK,
-    UPPER, WELL, WHITE,
+    LINTEL, LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RISE, SHEETS, SILL, STEPS, THICK, UPPER,
+    WELL, WHITE,
 };
 use crate::masonry::{
-    material::{BRASS, LIT},
+    goods::{BLIND, LINEN},
+    material::{GILT, LIT},
     Frame, DRUM,
 };
 
@@ -155,11 +156,11 @@ impl Works {
         }
     }
 
-    /// Brass letters on the board over the front: thick strokes down, thin
+    /// Gilt letters on the board over the front: thick strokes down, thin
     /// ones across, and a serif where one ends.
     fn sign(&mut self, text: &str, foot: i16) {
         const THICK: f32 = 34.;
-        const THIN: f32 = 12.;
+        const THIN: f32 = 16.;
         /// Painters of signs draw letters wide, to be read from across the street.
         const WIDE: f32 = 1.3;
         // Between two letters, and between two words.
@@ -252,7 +253,7 @@ impl Works {
                 // Thin ones lie a little deeper.
                 let out = if thick == THICK { 18 } else { 14 };
                 let stroke = self.lay([[-side, -out, 0], [side, 0, long]], Iron);
-                (stroke.frame, stroke.paint) = (on, BRASS);
+                (stroke.frame, stroke.paint) = (on, GILT);
             }
             left += WIDE * wide + APART;
         }
@@ -349,7 +350,7 @@ impl Works {
         }
         if blind > 0 {
             let sheet = on.space([c + 8, d - 8], [226, 238], [high - blind, high]);
-            self.put(sheet, Glasswool).paint = LINEN;
+            self.put(sheet, Glasswool).paint = BLIND;
             let lath = [high - blind - 22, high - blind];
             self.put(on.space([c + 8, d - 8], [224, 240], lath), Pine);
         } else {

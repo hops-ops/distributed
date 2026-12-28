@@ -55,7 +55,7 @@ impl Wood {
                 gpu.renderer(),
                 &source,
                 include_str!("cavern.wgsl"),
-                "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
+                AIR,
                 &inputs,
                 &[],
             ),

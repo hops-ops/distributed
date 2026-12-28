@@ -52,7 +52,8 @@ pub const LENTILS: u8 = 7;
 const HERB: u8 = 1;
 const FLOWER: u8 = 2;
 
-/// Of cloth: striped linen, a checked throw, a waxed coat, leather, and a mat.
+/// Of cloth: striped linen, a checked throw, a waxed coat, leather, a mat and,
+/// last, the blind of a window.
 pub const TOWEL: u8 = 4;
 pub const PLAID: u8 = 5;
 pub const WAXED: u8 = 6;
@@ -63,6 +64,7 @@ pub const LINEN: u8 = 10;
 pub const SACK: u8 = 11;
 pub const QUILT: u8 = 12;
 pub const CANVAS: u8 = 13;
+pub const BLIND: u8 = 14;
 
 type Profile = &'static [[f32; 2]];
 

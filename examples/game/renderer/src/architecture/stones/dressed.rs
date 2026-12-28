@@ -198,7 +198,7 @@ struct Dress<'a> {
     /// Which side is the [`back`] of a board.
     back: Option<(usize, u8)>,
     middle: V3,
-    /// Kind, and paint or flutes, in `Skin::uv1`.
+    /// Kind, and paint or else flutes, in `Skin::uv1`.
     code: f32,
     tone: f32,
 }
@@ -212,7 +212,7 @@ impl<'a> Dress<'a> {
         let high = f32::from(seat.grid[2]);
         // The shader finds the hollows of a shaft from how many it has.
         let paint = match seat.form {
-            Form::Round { flutes, .. } if flutes > 0 => flutes,
+            Form::Round { flutes, .. } if seat.paint == 0 => flutes,
             _ => seat.paint,
         };
         Self {

@@ -41,7 +41,7 @@ fn seen(map:i32,at:vec3<f32>,n:vec3<f32>)->f32{
     if hits==0. {return 1.;}
     // Narrower than the search, or a pixel here and there finds nothing of an edge
     // that is there, or nothing but it.
-    let soft=clamp(SUN*gap/(hits*deep),.8*texel,.75*reach);
+    let soft=clamp(SUN*gap/(hits*deep),1.4*texel,.75*reach);
     if hits==12. && soft<.5*reach {return 0.;}
     // A wide edge shows its grain.
     let taps=select(16.,24.,soft>1.5*texel);

@@ -1373,7 +1373,7 @@ impl Vegetation {
             gpu.renderer(),
             &shader,
             include_str!("render/tissue.wgsl"),
-            "fn transform_output(c:vec4<f32>)->vec4<f32>{return c;}",
+            AIR,
             &[field, &wind, shore, &uprooted],
             &[(&maps.view, &maps.sampler)],
             &[wgpu::TextureViewDimension::D2Array],
@@ -1946,14 +1946,15 @@ impl RoomChunk {
             self.beds.survey(gpu, &mut roots)?;
             let PitRoomContext { seed, x, y } = self.context;
             let level = game_sim::mobpit::upland::upland(seed, (x, y)).level();
-            for root in &mut roots {
+            roots.retain_mut(|root| {
                 self.living.apply(
                     root,
                     season,
                     // Woodland spreads over level country only.
                     self.layout.biome == 2 && vegetation.preset.is_none() && level,
                 );
-            }
+                !habitat::withered(root)
+            });
             let (mut batch, mut catalogue) = habitat::grow_cover(&roots, detail, &self.context);
             self.fields.append(
                 &mut batch,
@@ -2034,17 +2035,6 @@ impl RoomChunk {
                 );
             }
             if matches!(detail, Detail::Near | Detail::Mid) {
-                crate::climbers::append_surface_colonies(
-                    &mut batch,
-                    &self.context,
-                    &self.layout,
-                    &self.terrain,
-                    detail,
-                    season,
-                    self.living.humidity,
-                    self.living.age,
-                    &self.living.scars,
-                );
                 crate::climbers::append(
                     &mut batch,
                     &self.context,

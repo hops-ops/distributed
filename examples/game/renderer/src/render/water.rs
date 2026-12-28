@@ -213,8 +213,9 @@ impl WaterRenderer {
             GpuBuffer::zeroed(gpu.renderer(), CONTACT_BYTES as u64, BufferAccess::Read)
                 .map_err(|e| e.to_string())?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
+            include_str!("air.wgsl"),
             include_str!("aurora.wgsl"),
             panorama::shader(4),
             include_str!("water/sky.wgsl"),
@@ -249,7 +250,7 @@ impl WaterRenderer {
         mat.properties.force_single_pass = true;
         mat.properties.depth_write = false;
         mat.properties.side = Side::Double;
-        mat.properties.fog = true;
+        mat.properties.fog = false; // surface.wgsl mixes it in
         let material = Arc::new(Material::Basic(mat));
         let mut result = Self {
             material,

@@ -1,19 +1,36 @@
 //! The mountains beyond the rooms that are resident: one coarse sheet of the
 //! same elevation the rooms stand on.
 use super::*;
+use crate::skyline::{Land, Rims};
 use game_sim::mobpit::upland::upland;
 
 /// Rooms from the middle of the sheet to its rim.
 const REACH: i32 = 16;
 /// The sheet moves in steps of this many rooms.
 const STEP: i32 = 4;
-/// Samples along a room.
-const FINE: i32 = 5;
+/// Rooms from the middle of the sheet that are sampled more closely. The hero is up to
+/// half of a step from there.
+const CLOSE: i32 = 8;
+
+/// Where the sheet is sampled along a room, from its corner on.
+fn samples(room: i32) -> impl Iterator<Item = f32> + Clone {
+    let count = if (-CLOSE..CLOSE).contains(&room) {
+        15
+    } else {
+        5
+    };
+    let spacing = ROOM_SIZE / count as f32;
+    // The sheet ends with the corner of the last one.
+    (0..if room == REACH { 1 } else { count }).map(move |i| i as f32 * spacing - HALF)
+}
 
 pub(super) struct Vista {
     material: Arc<Material>,
-    /// Seed and middle of the sheet, and its node unless all of it is level.
-    drawn: Option<((u32, i32, i32), Option<Object3D>)>,
+    /// Seed and middle of the sheet, and unless all of it is level its node and
+    /// the land.
+    drawn: Option<((u32, i32, i32), Option<(Object3D, Land)>)>,
+    /// From the middle of the sheet to the hero's room.
+    away: [f32; 2],
 }
 
 impl Vista {
@@ -35,6 +52,7 @@ impl Vista {
         Ok(Self {
             material: Arc::new(Material::Basic(mat)),
             drawn: None,
+            away: [0.; 2],
         })
     }
 
@@ -42,13 +60,13 @@ impl Vista {
     pub fn follow(&mut self, gpu: &mut GpuApp, ctx: &PitRoomContext) -> Result<(), String> {
         let middle = |v: i32| (v + STEP / 2).div_euclid(STEP) * STEP;
         let key = (ctx.seed, middle(ctx.x), middle(ctx.y));
-        if self.drawn.is_none_or(|(at, _)| at != key) {
-            if let Some((_, Some(old))) = self.drawn.take() {
+        if self.drawn.as_ref().is_none_or(|(at, _)| *at != key) {
+            if let Some((_, Some((old, _)))) = self.drawn.take() {
                 gpu.dispose(old).map_err(|e| e.to_string())?;
             }
             let node = match sheet(key)? {
                 None => None,
-                Some(mesh) => {
+                Some((mesh, land)) => {
                     let parent = gpu.insert_group();
                     let node = gpu
                         .spawn_with_material(
@@ -63,42 +81,54 @@ impl Vista {
                     item.scale.z = -1.;
                     item.frustum_culled = false;
                     item.cast_shadow = false;
-                    Some(node)
+                    Some((node, land))
                 }
             };
             self.drawn = Some((key, node));
         }
-        if let Some((_, Some(node))) = self.drawn {
-            let away = |v: i32| f64::from(v) * f64::from(ROOM_SIZE);
-            let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
-            item.position = Vector3::new(away(key.1 - ctx.x), 0., away(ctx.y - key.2));
+        if let Some((_, Some((node, _)))) = &self.drawn {
+            self.away = [ctx.x - key.1, ctx.y - key.2].map(|v| v as f32 * ROOM_SIZE);
+            let [x, y] = self.away.map(f64::from);
+            let item = gpu.scene_mut().get_mut(*node).map_err(|e| e.to_string())?;
+            item.position = Vector3::new(-x, 0., y);
         }
         Ok(())
     }
+
+    /// How steeply the eye looks up to the land around.
+    pub fn rims(&self, eye: Vector3) -> Rims {
+        let Some((_, Some((_, land)))) = &self.drawn else {
+            return [[-2.; 4]; _];
+        };
+        // The sheet begins and ends with a corner of a room.
+        let [x, y] = self.away.map(|v| v + HALF);
+        land.rims([x + eye.x as f32, y - eye.z as f32], eye.y as f32)
+    }
 }
 
-fn sheet((seed, x, y): (u32, i32, i32)) -> Result<Option<BufferGeometry>, String> {
-    let side = REACH * 2 * FINE + 1;
-    let spacing = ROOM_SIZE / FINE as f32;
+fn sheet((seed, x, y): (u32, i32, i32)) -> Result<Option<(BufferGeometry, Land)>, String> {
+    let ctx = PitRoomContext { seed, x, y };
+    let place = |room: i32, local: f32| room as f32 * ROOM_SIZE + local;
+    let axis: Vec<f32> = (-REACH..=REACH)
+        .flat_map(|room| samples(room).map(move |local| place(room, local)))
+        .collect();
     let (mut positions, mut phase, mut rock) = (Vec::new(), Vec::new(), Vec::new());
-    for j in 0..side {
-        for i in 0..side {
-            let room = |i: i32| i.div_euclid(FINE) - REACH;
-            let local = |i: i32| i.rem_euclid(FINE) as f32 * spacing - HALF;
-            let (a, b) = (room(i), room(j));
-            let upland = upland(seed, (x + a, y + b));
-            let height = upland.mountain(local(i), local(j));
-            rock.extend(strata::code(upland.rock(local(i), local(j))));
-            let at = |room: i32, local: f32| room as f32 * ROOM_SIZE + local;
-            positions.extend([at(a, local(i)), height, at(b, local(j))]);
-            let ctx = PitRoomContext { seed, x, y };
-            phase.extend(crate::hydrology::phase(
-                &ctx,
-                at(a, local(i)),
-                at(b, local(j)),
-            ));
+    for b in -REACH..=REACH {
+        let row: Vec<_> = (-REACH..=REACH)
+            .map(|a| (a, upland(seed, (x + a, y + b))))
+            .collect();
+        for v in samples(b) {
+            for (a, upland) in &row {
+                for u in samples(*a) {
+                    let at = [place(*a, u), place(b, v)];
+                    positions.extend([at[0], upland.mountain(u, v), at[1]]);
+                    rock.extend(strata::code(upland.rock(u, v)));
+                    phase.extend(crate::hydrology::phase(&ctx, at[0], at[1]));
+                }
+            }
         }
     }
+    let side = axis.len();
     let mut indices = Vec::new();
     for j in 0..side - 1 {
         for i in 0..side - 1 {
@@ -115,10 +145,14 @@ fn sheet((seed, x, y): (u32, i32, i32)) -> Result<Option<BufferGeometry>, String
     if indices.is_empty() {
         return Ok(None);
     }
+    let land = Land {
+        heights: positions.iter().skip(1).step_by(3).copied().collect(),
+        axis,
+    };
     let mut mesh = mesh_from(positions, rock, indices)?;
     mesh.set_attribute(
         "uv1",
         Attribute::F32(BufferAttribute::new(phase, 2, false).map_err(|e| e.to_string())?),
     );
-    Ok(Some(mesh))
+    Ok(Some((mesh, land)))
 }

@@ -3,8 +3,6 @@
 // The caller binds sky_pages (clouds.rs). Climate holds offsets into it instead
 // of textures of one camera, so all of them see the same clouds.
 // Light is linear in here. `shown` is how the frame keeps it.
-fn shown(light:vec3<f32>)->vec3<f32> {return sqrt(light/(1.+.4*light));}
-fn linear(color:vec3<f32>)->vec3<f32> {let c=color*color; return c/(1.-min(.4*c,vec3(.9)));}
 
 // The build script integrates Rayleigh, aerosol and ozone paths including
 // multiple scattering. Warp coordinates toward twilight and the solar disc.

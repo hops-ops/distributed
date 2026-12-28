@@ -2,7 +2,7 @@ fn sight_fog(v:vec3<f32>)->f32{
     // A fully fogged crown or arch must reveal the skyline behind it.
     // Stop occluding the dome before its fragments flatten to the fog tint.
     let end=u.fog_params.z;
-    return smoothstep(end-5.,end-1.,length(v));
+    return smoothstep(end-3.,end-1.,-v.z);
 }
 // Whether this pixel shows what is behind a thing that goes out of sight.
 fn faded(s:VertexOut)->bool{
