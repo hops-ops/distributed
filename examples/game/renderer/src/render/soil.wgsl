@@ -20,6 +20,8 @@ var<private> soil_weather:vec2<f32>;
 // Slope of ripples and footprints in loose ground, and how loose it is.
 var<private> loose_slope:vec3<f32>;
 var<private> tyre_slope:vec3<f32>;
+// How much of it is under water that rain left, and how the ripples there lean.
+var<private> pool:vec3<f32>;
 
 // The compressed centre reflects a little more light than the two soft
 // shoulders. Parallel grooves and diagonal tread blocks run along the
@@ -549,6 +551,19 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let dark=mix(vec3(.38),vec3(.50,.58,.68),frost);
         shaded*=sky*mix(vec3(1.),dark,pressed.shade*clamp(climate.solar.w,0.,1.));
         soil_weather.y=max(soil_weather.y,mud*pressed.deep);
+    }
+    // Rain stands between the slabs of a path, only where it is lowest on bare earth, and
+    // runs together in prints.
+    pool=vec3(0.);
+    if settled.y>.05 && height>0. {
+        let low=mix(.034+.06*turf+.10*max(dune,pale),0.,smoothstep(.55,.95,verge));
+        let clod=.012*(stone_noise(vec3(p.x,4.,p.y),700.)-.5)+.02*cobble.z;
+        let deep=standing(s.position.xz,s.local_normal.y,settled.y)-low-clod+.045*mud*pressed.deep;
+        // It is milky with what it washed up.
+        var murky=vec3(.115,.088,.060);
+        if climate.region_stone.w>0. {murky=regional_color(murky,climate.region_earth.rgb,.5);}
+        shaded=mix(shaded*mix(1.,.72,smoothstep(0.,.003,deep)),murky,.9*(1.-exp(-60.*max(deep,0.)))*(1.-frost));
+        pool=vec3(smoothstep(0.,.004,deep)*(1.-frost),dripped(s.position.xz,pixel));
     }
     let burnt=burn(s.position,s.position);
     cinders=max(cinders,burnt);

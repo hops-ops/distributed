@@ -32,8 +32,6 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     result.roughness=clamp(soil_roughness*(1.-.43*wet)-rock.z*.08+.09*exposed,.31,.96);
     result.roughness=mix(result.roughness,outcrop.z,outcrop.y);
     result.roughness=mix(result.roughness,mix(.62,.24,wet),cobble.z);
-    let up=max(dot(result.normal,normalize(-s.view_position)),.0);
-    result.emissive+=pow(1.-up,3.)*wet*climate.haze.rgb*vec3(.065,.094,.13);
     result.roughness=mix(result.roughness,.94,cinders.x*(1.-wet)*.88);
     result.roughness=mix(result.roughness,.88,snow);
     result.roughness=mix(result.roughness,s6k_rough,.72*s6k_on);
@@ -41,5 +39,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     let furrow=(u.view*vec4(tyre_slope.x,0.,tyre_slope.y,0.)).xyz;
     result.normal=normalize(result.normal+furrow);
     result.roughness=mix(result.roughness,.62-.33*wet,tyre_slope.z);
+    if wet>0. {result=filmed(s,result,vec2(.6*wet*(1.-snow),pool.x),pool.yz);}
+    result.roughness=veiled(result.roughness);
     return without_sky(s,result,.24);
 }

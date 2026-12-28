@@ -205,18 +205,24 @@ impl Footings {
 #[derive(Default)]
 pub(crate) struct Dressing {
     caps: Vec<(std::ops::Range<usize>, f32)>,
+    /// How high each of their vertices is over the ground.
+    rises: Vec<f32>,
     pub(crate) footings: Footings,
 }
 
 impl Dressing {
     /// Reserve UV2.x for exposure to the joint. Each top fan interpolates
-    /// out to its own irregular perimeter. UV2.y stays fixed per stone.
+    /// out to its own irregular perimeter. UV2.y is a whole number for each
+    /// stone plus 0.1 plus the height over the ground in eighths of a metre.
     pub(crate) fn project(self, uv: &mut [f32]) -> Footings {
         let uv = uv.as_chunks_mut::<2>().0;
+        let mut rises = self.rises.into_iter();
         for (range, salt) in self.caps {
             let first = range.start;
-            uv[range].fill([1., salt]);
-            uv[first] = [0., salt];
+            for (uv, rise) in uv[range].iter_mut().zip(&mut rises) {
+                *uv = [1., salt + (0.1 + 8. * rise).clamp(0.02, 0.98)];
+            }
+            uv[first][0] = 0.;
         }
         self.footings
     }
@@ -717,7 +723,12 @@ fn emit_stone(
         ];
         mesh.colors[first..first + 12].copy_from_slice(pigments.as_flattened());
     }
+    dressing.rises.extend(
+        mesh.positions.as_chunks::<3>().0[start..]
+            .iter()
+            .map(|&[x, y, z]| y - height(ground, x, z)),
+    );
     dressing
         .caps
-        .push((start..mesh.materials.len(), rng.sample()));
+        .push((start..mesh.materials.len(), (64. * rng.sample()).floor()));
 }

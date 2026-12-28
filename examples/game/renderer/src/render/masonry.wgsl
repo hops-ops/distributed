@@ -81,7 +81,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var strata=.5;
     var crust=.5;
     let paver_p=s.local_position.xz+vec2(.16,-.25)*s.local_position.y;
-    let salt=select(0.,s.uv2.y,paved);
+    let salt=select(0.,floor(s.uv2.y)/64.,paved);
     if paved {
         // Tilt the bedding plane of each cut, independently of the road.
         // Project across its cap and rim in a single frame.
@@ -336,7 +336,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     let rain=deposits.y*select(.09+.19*up,.20+.32*up,paved);
     if paved && deposits.y>0. {
-        film=deposits.y*up*vec2(1.,smoothstep(.54,.66,magma_noise(paver_p*1.1)+.12*(crust-.5)));
+        // Water covers the edge of a low stone, and stands in what is hollow about one. A
+        // street is of one piece, and drained.
+        let laid=s.uv2.y>0.;
+        let high=select(.045,.125*(fract(s.uv2.y)-.1),laid)+.012*(crust-.5)+.006*(dust.a-.35);
+        let deep=standing(s.position.xz,s.local_normal.y,deposits.y)-high;
+        let dish=smoothstep(.58,.62,magma_noise(paver_p*select(1.1,2.6,laid))+.12*(crust-.5)+.16*(dust.a-.35)-.3*smoothstep(.45,.9,s.uv2.x));
+        film=deposits.y*up*(1.-frost)*vec2(1.,max(smoothstep(0.,.004,deep),dish));
+        masonry*=mix(vec3(1.),vec3(.62,.58,.50),up*(1.-exp(-45.*max(deep,0.))));
         film_tilt=dripped(s.position.xz,max(length(dx),length(dy)));
     }
     let burnt=burn(s.position,s.position);
