@@ -201,6 +201,59 @@ fn a_laser_through_a_doorway_kills_a_mob_next_door_for_the_shooter() {
     assert!(kill.key().contains("pit.1.0"), "{}", kill.key());
 }
 
+#[test]
+fn each_room_shows_its_own_part_of_a_shot() {
+    let clock = ManualClock::new();
+    let mut a = host("pit.0.0", &clock);
+    let mut b = host("pit.1.0", &clock);
+    let (client, ana) = join(&mut a, "ana");
+    join(&mut a, "cy");
+    join(&mut b, "bo");
+    for _ in 0..3 {
+        tick(&mut a, &mut b, &clock);
+    }
+    a.zone_mut().place_player(ana, 17.0, 0.0);
+    let seq = a.tick() as u32;
+    let shoot = PitInput {
+        buttons: PitInput::FIRE | PitInput::NO_COMP,
+        shot: 1,
+        ..PitInput::default()
+    };
+    a.push_input(client, 1, seq, &shoot.to_payload());
+    let (mut here, mut beyond) = (Vec::new(), Vec::new());
+    for _ in 0..20 {
+        clock.advance(Duration::from_micros(33_334));
+        a.advance();
+        b.advance();
+        here.extend(events(&a.drain_outbound()));
+        beyond.extend(events(&b.drain_outbound()));
+        pump(&mut a, &mut b);
+    }
+    let ends = |seen: Vec<PitEvent>| {
+        let mut beams = seen.into_iter().filter_map(|e| match e {
+            PitEvent::Beam {
+                x,
+                y,
+                z,
+                path,
+                end_x,
+                end_y,
+                end_z,
+                ..
+            } => Some(([x, y, z], path.len(), [end_x, end_y, end_z])),
+            _ => None,
+        });
+        let first = beams.next().expect("a beam");
+        assert!(beams.next().is_none(), "one shot, one beam in each room");
+        first
+    };
+    // It leaves this room by the doorway where it comes into the next one.
+    let (_, met, left) = ends(here);
+    let (came, ..) = ends(beyond);
+    assert_eq!((met, left[0]), (0, 20.0));
+    assert_eq!(came, [left[0] - 40.0, left[1], left[2]]);
+}
+
 /// A grunt of `a` (pit.0.0) chases ana east through the doorway into `b`
 /// (pit.1.0): returns its id, `b`'s own mob count and ana in `b`.
 fn follow_across(

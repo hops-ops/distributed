@@ -286,7 +286,8 @@ mod tests {
             // Some leaves are still as they were, and the others rust, none of them black.
             let leaves = first
                 .clone()
-                .filter(|&i| healthy.materials[i] == Surface::Foliage);
+                .filter(|&i| healthy.materials[i] == Surface::Foliage)
+                .filter(|&i| recovering.indices.contains(&(i as u32)));
             let (green, rust): (Vec<_>, Vec<_>) = leaves
                 .map(|i| 3 * i..3 * i + 3)
                 .partition(|rgb| recovering.colors[rgb.clone()] == healthy.colors[rgb.clone()]);

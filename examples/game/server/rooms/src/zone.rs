@@ -2756,24 +2756,15 @@ impl MobPit {
                 .get(&fire.player)
                 .map(|p| p.name.clone())
                 .unwrap_or_default();
+            let origin = fire.origin;
+            let leg = leaves.as_ref();
+            let beam = cross::beam(fire.shot, by.clone(), origin, path.clone(), at, mob, leg);
             if let Some(leg) = leaves {
                 // Past this room's side: the room beyond resolves the rest.
                 let (rx, ry) = self.room.room;
                 let to = room_zone((rx + leg.step.0, ry + leg.step.1));
-                ctx.send_zone_for(fire.player, &to, &leg.message(fire.shot, by.clone(), age));
+                ctx.send_zone_for(fire.player, &to, &leg.message(fire.shot, by, age));
             }
-            let beam = PitEvent::Beam {
-                shot: fire.shot,
-                by,
-                x: fire.origin[0],
-                y: fire.origin[1],
-                z: fire.origin[2],
-                path: path.clone(),
-                end_x: at[0],
-                end_y: at[1],
-                end_z: at[2],
-                hit: mob,
-            };
             // The shooter's own page has drawn it already.
             let everyone = ctx.players().map(|p| Viewer::from(p.id));
             let others: Vec<_> = everyone
